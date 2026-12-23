@@ -85,6 +85,12 @@ pub trait Engine: Send + Sync {
         replaces: Option<&Revision>,
     ) -> Result<Revision, EngineError>;
 
+    /// The address of a file's own page on the service, for a person signed in
+    /// there (Drive `webViewLink`, Graph `webUrl`), or `None` if it has none.
+    /// Asking must never create a sharing link or change permissions, and the
+    /// address must not contain a credential.
+    fn web_url(&self, path: &str) -> Result<Option<String>, EngineError>;
+
     /// Deletes a file still at `replaces`. The sync core does not call this
     /// yet: a missing local file is a placeholder, not a deletion (ADR 0020).
     fn delete(&self, path: &str, replaces: &Revision) -> Result<(), EngineError>;

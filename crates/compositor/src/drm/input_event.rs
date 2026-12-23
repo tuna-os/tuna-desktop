@@ -2,25 +2,34 @@
 //! 0015 slice (b1)).
 //!
 //! libinput's contexts, devices and events must not cross threads. The
-//! input source therefore turns every event but the tablets' into an
-//! [`InputRecord`]: owned, `Send` data that an input thread can later hand
-//! to the main loop. Devices are named by a [`DeviceId`] from the
-//! [`Converter`]'s table.
+//! input source therefore turns every event into an [`InputRecord`],
+//! [`ToolRecord`] or [`PadRecord`]: owned, `Send` data that an input thread
+//! can later hand to the main loop. Devices are named by a [`DeviceId`] from
+//! the [`Converter`]'s table.
 //!
-//! Remaining half of (b1): [`SourceEvent`]'s other variants (`DeviceAdded`,
-//! `DeviceRemoved`, `TabletTool`, `TabletPad`) still hold libinput handles,
-//! so [`SourceEvent`] itself is not `Send` yet.
+//! Left of (b1): [`SourceEvent`] itself is not `Send` yet, because three
+//! variants still hold libinput handles. `DeviceAdded` and `DeviceRemoved`
+//! carry the device. `TabletTool` carries, on proximity in only, the tool's
+//! handle beside its record: the pressure range and eraser button settings
+//! are applied to it. That handle goes when device settings become commands.
 
 use smithay::backend::input::{
     AbsolutePositionEvent, ButtonState, Event, GestureBeginEvent, GestureEndEvent,
     GesturePinchUpdateEvent, GestureSwipeUpdateEvent, InputEvent, KeyState, KeyboardKeyEvent,
     PointerButtonEvent, PointerMotionEvent, Switch, SwitchState, SwitchToggleEvent,
+    TabletToolDescriptor, TabletToolEvent,
 };
 use smithay::backend::libinput::LibinputInputBackend;
 use smithay::reexports::input::event::gesture::GestureEventCoordinates;
 use smithay::reexports::input::event::keyboard::KeyboardEventTrait;
+use smithay::reexports::input::event::tablet_pad::{
+    RingAxisSource, StripAxisSource, TabletPadEvent, TabletPadEventTrait,
+};
+use smithay::reexports::input::event::tablet_tool::{
+    ProximityState, TabletTool, TabletToolEventTrait, TipState,
+};
 use smithay::reexports::input::event::touch::TouchEventSlot;
-use smithay::reexports::input::event::{TabletPadEvent, TabletToolEvent};
+use smithay::reexports::input::event::{self, pointer};
 use smithay::reexports::input::{Device, DeviceCapability};
 use smithay::utils::{Logical, Point};
 
@@ -143,10 +152,112 @@ pub enum InputRecord {
     },
 }
 
+/// A tablet tool's axes as libinput reports them, before the stylus
+/// settings; `None` when the tool lacks the axis or, for the wheel, it did
+/// not turn.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct RawToolAxes {
+    /// Not yet through the pressure curve.
+    pub pressure: Option<f64>,
+    pub distance: Option<f64>,
+    pub tilt: Option<(f64, f64)>,
+    pub rotation: Option<f64>,
+    pub slider: Option<f64>,
+    /// Degrees and discrete clicks.
+    pub wheel: Option<(f64, i32)>,
+}
+
+/// Where a tablet tool is and what its axes read.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ToolSample {
+    /// Normalized over the tablet.
+    pub norm: (f64, f64),
+    /// Motion since the tool's last event.
+    pub delta: (f64, f64),
+    pub axes: RawToolAxes,
+}
+
+/// One tablet tool event as plain data.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ToolRecord {
+    pub device: RecordDevice,
+    /// In milliseconds, unlike [`InputRecord`]'s.
+    pub time: u32,
+    pub event: ToolRecordEvent,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum ToolRecordEvent {
+    /// The descriptor has the tool's type (eraser, mouse, lens) and serial.
+    ProximityIn {
+        tool: TabletToolDescriptor,
+        sample: ToolSample,
+    },
+    ProximityOut,
+    Axis(ToolSample),
+    Tip {
+        down: bool,
+        sample: ToolSample,
+    },
+    Button {
+        button: u32,
+        pressed: bool,
+    },
+}
+
+impl ToolRecord {
+    /// The device whose use GNOME's `last-device-changed` follows here (as
+    /// [`InputRecord::device`]): only for a tool that moves or touches.
+    pub fn used_device(&self) -> Option<RecordDevice> {
+        match self.event {
+            ToolRecordEvent::Axis(_) | ToolRecordEvent::Tip { .. } => Some(self.device),
+            ToolRecordEvent::ProximityIn { .. }
+            | ToolRecordEvent::ProximityOut
+            | ToolRecordEvent::Button { .. } => None,
+        }
+    }
+}
+
+/// One tablet pad event as plain data.
+#[derive(Debug, Clone, PartialEq)]
+pub struct PadRecord {
+    pub device: RecordDevice,
+    /// In milliseconds, unlike [`InputRecord`]'s.
+    pub time: u32,
+    pub event: PadRecordEvent,
+}
+
+/// `mode` is the mode of the control's group; a `position` below 0 says the
+/// finger left; `finger` is whether a finger is the source.
+#[derive(Debug, Clone, PartialEq)]
+pub enum PadRecordEvent {
+    Button {
+        button: u32,
+        pressed: bool,
+        mode: u32,
+    },
+    /// `position` is in degrees.
+    Ring {
+        number: u32,
+        mode: u32,
+        position: f64,
+        finger: bool,
+    },
+    /// `position` is 0 to 1.
+    Strip {
+        number: u32,
+        mode: u32,
+        position: f64,
+        finger: bool,
+    },
+}
+
 /// Records are what may cross to another thread.
 const _: () = {
     const fn crosses_threads<T: Send + 'static>() {}
     crosses_threads::<InputRecord>();
+    crosses_threads::<ToolRecord>();
+    crosses_threads::<PadRecord>();
 };
 
 impl InputRecord {
@@ -299,10 +410,20 @@ pub fn over_stage(norm: (f64, f64), (w, h): (f64, f64)) -> (f64, f64) {
 #[derive(Debug)]
 pub enum SourceEvent {
     Input(InputRecord),
-    DeviceAdded { id: DeviceId, device: Device },
-    DeviceRemoved { id: DeviceId, device: Device },
-    TabletTool(TabletToolEvent),
-    TabletPad(TabletPadEvent),
+    DeviceAdded {
+        id: DeviceId,
+        device: Device,
+    },
+    DeviceRemoved {
+        id: DeviceId,
+        device: Device,
+    },
+    TabletTool {
+        record: ToolRecord,
+        /// The tool to apply settings to, on proximity in only.
+        handle: Option<TabletTool>,
+    },
+    TabletPad(PadRecord),
 }
 
 /// The ids of the devices present, by handle.
@@ -348,14 +469,16 @@ impl Default for Converter {
 }
 
 impl Converter {
-    /// Hand `event` to `callback`. A removed device keeps its id until the
-    /// callback has returned.
+    /// Hand `event` to `callback`, unless it is one nothing here takes. A
+    /// removed device keeps its id until the callback has returned.
     pub(super) fn emit(
         &mut self,
         event: InputEvent<LibinputInputBackend>,
         callback: impl FnOnce(SourceEvent),
     ) {
-        let event = self.convert(event);
+        let Some(event) = self.convert(event) else {
+            return;
+        };
         let removed = match &event {
             SourceEvent::DeviceRemoved { id, .. } => Some(*id),
             _ => None,
@@ -367,39 +490,115 @@ impl Converter {
     }
 
     fn device_of(&mut self, event: &impl Event<LibinputInputBackend>) -> RecordDevice {
-        let device = event.device();
+        self.record_device(&event.device())
+    }
+
+    fn record_device(&mut self, device: &Device) -> RecordDevice {
         RecordDevice {
-            id: self.devices.id(&device),
+            id: self.devices.id(device),
             touch: device.has_capability(DeviceCapability::Touch),
         }
     }
 
-    fn convert(&mut self, event: InputEvent<LibinputInputBackend>) -> SourceEvent {
-        SourceEvent::Input(match event {
+    /// A tool event's record. Reads the event it is given and never calls
+    /// `into_tablet_tool_event`: input 0.9 builds that enum from the raw
+    /// pointer and then drops (and destroys) the event it came from.
+    fn tool_record<E>(&mut self, event: &E, kind: ToolRecordEvent) -> ToolRecord
+    where
+        E: Event<LibinputInputBackend> + TabletToolEventTrait,
+    {
+        ToolRecord {
+            device: self.device_of(event),
+            time: TabletToolEventTrait::time(event),
+            event: kind,
+        }
+    }
+
+    /// `None` for the pad event kinds nothing here takes (keys).
+    fn pad_record(&mut self, event: &TabletPadEvent) -> Option<PadRecord> {
+        let kind = match event {
+            TabletPadEvent::Button(event) => PadRecordEvent::Button {
+                button: event.button_number(),
+                pressed: event.button_state() == pointer::ButtonState::Pressed,
+                mode: event.mode(),
+            },
+            TabletPadEvent::Ring(event) => PadRecordEvent::Ring {
+                number: event.number(),
+                mode: event.mode(),
+                position: event.position(),
+                finger: event.source() == RingAxisSource::Finger,
+            },
+            TabletPadEvent::Strip(event) => PadRecordEvent::Strip {
+                number: event.number(),
+                mode: event.mode(),
+                position: event.position(),
+                finger: event.source() == StripAxisSource::Finger,
+            },
+            _ => return None,
+        };
+        Some(PadRecord {
+            device: self.record_device(&event::EventTrait::device(event)),
+            time: TabletPadEventTrait::time(event),
+            event: kind,
+        })
+    }
+
+    fn convert(&mut self, event: InputEvent<LibinputInputBackend>) -> Option<SourceEvent> {
+        Some(SourceEvent::Input(match event {
             InputEvent::DeviceAdded { device } => {
                 let id = self.devices.id(&device);
-                return SourceEvent::DeviceAdded { id, device };
+                return Some(SourceEvent::DeviceAdded { id, device });
             }
             InputEvent::DeviceRemoved { device } => {
                 let id = self.devices.id(&device);
-                return SourceEvent::DeviceRemoved { id, device };
+                return Some(SourceEvent::DeviceRemoved { id, device });
             }
-            // Wrap the event, never `into_tablet_tool_event`: input 0.9
-            // builds the enum from the raw pointer and then drops (and
-            // destroys) the event it came from.
             InputEvent::TabletToolAxis { event } => {
-                return SourceEvent::TabletTool(TabletToolEvent::Axis(event));
+                let kind = ToolRecordEvent::Axis(tool_sample(&event));
+                return Some(SourceEvent::TabletTool {
+                    record: self.tool_record(&event, kind),
+                    handle: None,
+                });
             }
             InputEvent::TabletToolProximity { event } => {
-                return SourceEvent::TabletTool(TabletToolEvent::Proximity(event));
+                let (kind, handle) = match event.proximity_state() {
+                    ProximityState::In => (
+                        ToolRecordEvent::ProximityIn {
+                            tool: TabletToolEvent::tool(&event),
+                            sample: tool_sample(&event),
+                        },
+                        Some(TabletToolEventTrait::tool(&event)),
+                    ),
+                    ProximityState::Out => (ToolRecordEvent::ProximityOut, None),
+                };
+                return Some(SourceEvent::TabletTool {
+                    record: self.tool_record(&event, kind),
+                    handle,
+                });
             }
             InputEvent::TabletToolTip { event } => {
-                return SourceEvent::TabletTool(TabletToolEvent::Tip(event));
+                let kind = ToolRecordEvent::Tip {
+                    down: event.tip_state() == TipState::Down,
+                    sample: tool_sample(&event),
+                };
+                return Some(SourceEvent::TabletTool {
+                    record: self.tool_record(&event, kind),
+                    handle: None,
+                });
             }
             InputEvent::TabletToolButton { event } => {
-                return SourceEvent::TabletTool(TabletToolEvent::Button(event));
+                let kind = ToolRecordEvent::Button {
+                    button: event.button(),
+                    pressed: event.button_state() == pointer::ButtonState::Pressed,
+                };
+                return Some(SourceEvent::TabletTool {
+                    record: self.tool_record(&event, kind),
+                    handle: None,
+                });
             }
-            InputEvent::Special(event) => return SourceEvent::TabletPad(event),
+            InputEvent::Special(event) => {
+                return self.pad_record(&event).map(SourceEvent::TabletPad);
+            }
             InputEvent::PointerMotion { event } => InputRecord::RelativeMotion {
                 device: self.device_of(&event),
                 delta: event.delta(),
@@ -489,7 +688,28 @@ impl Converter {
                 state: SwitchToggleEvent::state(&event),
                 time: event.time(),
             },
-        })
+        }))
+    }
+}
+
+/// Where a tool event has the tool, with every axis the tool has.
+fn tool_sample<E>(event: &E) -> ToolSample
+where
+    E: AbsolutePositionEvent<LibinputInputBackend> + TabletToolEventTrait,
+{
+    let tool = event.tool();
+    ToolSample {
+        norm: normalized(event),
+        delta: (event.dx(), event.dy()),
+        axes: RawToolAxes {
+            pressure: tool.has_pressure().then(|| event.pressure()),
+            distance: tool.has_distance().then(|| event.distance()),
+            tilt: tool.has_tilt().then(|| (event.tilt_x(), event.tilt_y())),
+            rotation: tool.has_rotation().then(|| event.rotation()),
+            slider: tool.has_slider().then(|| event.slider_position()),
+            wheel: (tool.has_wheel() && event.wheel_has_changed())
+                .then(|| (event.wheel_delta(), event.wheel_delta_discrete() as i32)),
+        },
     }
 }
 
@@ -508,7 +728,9 @@ pub(super) fn test_ids() -> impl Iterator<Item = DeviceId> {
 mod tests {
     use super::*;
     use crate::windows::{AxisAmount, AxisStop, ScrollSource};
-    use smithay::backend::input::{AxisRelativeDirection, AxisSource};
+    use smithay::backend::input::{
+        AxisRelativeDirection, AxisSource, TabletToolCapabilities, TabletToolType,
+    };
     use smithay::utils::Rectangle;
 
     const DEVICE: RecordDevice = RecordDevice {
@@ -651,6 +873,45 @@ mod tests {
         };
         assert_eq!(lid.direct_input(), None);
         assert_eq!(lid.device(), None);
+    }
+
+    #[test]
+    fn only_a_tablet_tool_that_moves_or_touches_changes_the_last_device() {
+        let device = RecordDevice {
+            touch: true,
+            ..DEVICE
+        };
+        let sample = ToolSample {
+            norm: (0.5, 0.5),
+            delta: (0.0, 0.0),
+            axes: RawToolAxes::default(),
+        };
+        let used = |event| {
+            ToolRecord {
+                device,
+                time: 5,
+                event,
+            }
+            .used_device()
+        };
+        assert_eq!(used(ToolRecordEvent::Axis(sample)), Some(device));
+        for down in [true, false] {
+            let tip = ToolRecordEvent::Tip { down, sample };
+            assert_eq!(used(tip), Some(device));
+        }
+        let tool = TabletToolDescriptor {
+            tool_type: TabletToolType::Pen,
+            hardware_serial: 1,
+            hardware_id_wacom: 2,
+            capabilities: TabletToolCapabilities::empty(),
+        };
+        assert_eq!(used(ToolRecordEvent::ProximityIn { tool, sample }), None);
+        assert_eq!(used(ToolRecordEvent::ProximityOut), None);
+        let button = ToolRecordEvent::Button {
+            button: 0x14b,
+            pressed: true,
+        };
+        assert_eq!(used(button), None);
     }
 
     #[test]

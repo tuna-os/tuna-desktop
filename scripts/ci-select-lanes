@@ -195,12 +195,13 @@ CODE_OWNED = [
     ("crates/compositor/src/drm/cursor_plane.rs", ["drm-smoke"]),
     # Its proof-only main-loop stall: only D-CURSOR-STALL-CONTROL asks for one.
     ("crates/compositor/src/drm/main_loop_stall.rs", ["drm-smoke"]),
-    # libinput events as owned records (#1931) and the touch mapping: only
-    # drm-smoke's uinput devices (D-INPUT-AT-STARTUP, D-TOUCH*,
-    # D-TOUCHPAD-*, D-HOT-CORNER) go through them.
+    # libinput events as owned records (#1931), the touch mapping and the
+    # tablets: only drm-smoke's uinput devices (D-INPUT-AT-STARTUP, D-TOUCH*,
+    # D-TOUCHPAD-*, D-HOT-CORNER, D-TABLET) go through them.
     ("crates/compositor/src/drm/input_event.rs", ["drm-smoke"]),
     ("crates/compositor/src/drm/input_drain.rs", ["drm-smoke"]),
     ("crates/compositor/src/drm/touch.rs", ["drm-smoke"]),
+    ("crates/compositor/src/drm/tablet.rs", ["drm-smoke"]),
     # The touchscreen's stage gestures (D-TOUCH-CANCEL, D-TOUCH-STRIP).
     ("crates/compositor/src/touch_gesture.rs", ["drm-smoke"]),
     ("crates/compositor/src/runtime/touch.rs", ["drm-smoke"]),
@@ -216,6 +217,8 @@ CODE_OWNED = [
     ("scripts/lib/tuna-pipewire-dump.py", ["portal-security"]),
     # V-STOCK-SOUND-MIXER (#1733): the shell slider following stock Settings.
     ("crates/shell-gtk/src/audio_state.rs", ["portal-security"]),
+    # V-STOCK-SOUND-ALERT (#2365): the bell asking for the alert chosen there.
+    ("crates/compositor/src/bell.rs", ["portal-security"]),
     ("scripts/lib/tuna-stock-sound-proof.py", ["portal-security"]),
     ("scripts/lib/tuna_stock_sound.py", ["portal-security"]),
     ("crates/compositor/src/mutter/*", ["hotplug"]),
@@ -331,6 +334,7 @@ OWNED = [
     # The standalone extension broker's process and link: gtk-shell runs
     # its gate, G-EXTENSION-BROKER.
     ("crates/extension/src/bin/broker.rs", ["gtk-shell"]),
+    ("crates/extension/src/broker_process.rs", ["gtk-shell"]),
     ("crates/extension/src/bin/hello.rs", ["gtk-shell"]),
     # The dbus-talk filter and the sandbox it is part of: gtk-shell runs
     # their process tests (#1903).
@@ -354,6 +358,8 @@ OWNED = [
     ("tests/gnome-reference/workspace-motion.js", ["desktop-proofs"]),
     ("tests/gnome-reference/workspace-swipe.js", ["desktop-proofs"]),
     ("tests/gnome-reference/swipe-motion.js", ["desktop-proofs"]),
+    # What it measured: G-SWIPE-GNOME51 replays it (P-IN-02).
+    ("tests/gnome-reference/swipe-motion-reference.json", ["desktop-proofs", "gtk-shell"]),
     ("scripts/tuna-pointer-a11y-reference", ["desktop-proofs"]),
     ("scripts/lib/tuna-pointer-a11y-reference-tests.py", ["desktop-proofs"]),
     ("tests/gnome-reference/pointer-a11y.js", ["desktop-proofs"]),
@@ -719,6 +725,7 @@ OWNED = [
     ("scripts/lib/vm_shell_gates.py", ["marlin-vm"]),
     ("scripts/lib/vm_search_gates.py", ["marlin-vm"]),
     ("scripts/lib/vm_lockdown_gates.py", ["marlin-vm"]),
+    ("scripts/lib/vm_input_aids.py", ["marlin-vm"]),
     # The nested AT-SPI goldens are also V-A11Y-TREE's baseline on the installed image.
     ("tests/a11y/*.txt", [*CORE, "marlin-vm"]),
     # The nested tray proof's stub, also V-TRAY's fixture in the VM images.
