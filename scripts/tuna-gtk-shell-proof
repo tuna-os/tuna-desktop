@@ -616,6 +616,14 @@
 #                  (not on Power Off…); releasing it swaps back; Boot
 #                  Options has the shell set logind's 60 s boot loader
 #                  menu before the manager's Reboot(true)
+#   G-LOCK-BACKGROUND-COLORS the screen saver's picture-options none,
+#                  primary-color, secondary-color and color-shading-type
+#                  paint dimmed solid, horizontal and vertical lock
+#                  backgrounds live, not the desktop's colours, and stay
+#                  hidden under an opaque picture (#365)
+#   G-LOCK-BACKGROUND-COLORS-RESTART the restarted shell publishes the same
+#                  lock background settings again; no new lock pixels
+#                  (source builds only, in G-QS-EDIT-RESTART's restart)
 #   G-LOCK-POWER-MENU restart-enabled shows Power on the lock screen live;
 #                  Restart… and Power Off… ask through a modal card on the
 #                  lock surface, which Return, Cancel and Escape dismiss, a
@@ -5571,6 +5579,28 @@ wallpaper_colors_restore() {
     tuna_gsettings_set org.gnome.desktop.background picture-options "$colors_before_options"
     sleep 1
 }
+# The same keys of the lock screen's background, for G-LOCK-BACKGROUND-COLORS
+# (part 4) and G-LOCK-BACKGROUND-COLORS-RESTART.
+lock_colors_save() {
+    lock_before_uri=$(gsettings get org.gnome.desktop.screensaver picture-uri)
+    lock_before_options=$(gsettings get org.gnome.desktop.screensaver picture-options)
+    lock_before_primary=$(gsettings get org.gnome.desktop.screensaver primary-color)
+    lock_before_secondary=$(gsettings get org.gnome.desktop.screensaver secondary-color)
+    lock_before_shading=$(gsettings get org.gnome.desktop.screensaver color-shading-type)
+}
+lock_colors_restore() {
+    tuna_gsettings_set org.gnome.desktop.screensaver primary-color "$lock_before_primary"
+    tuna_gsettings_set org.gnome.desktop.screensaver secondary-color "$lock_before_secondary"
+    tuna_gsettings_set org.gnome.desktop.screensaver color-shading-type "$lock_before_shading"
+    tuna_gsettings_set org.gnome.desktop.screensaver picture-uri "$lock_before_uri"
+    tuna_gsettings_set org.gnome.desktop.screensaver picture-options "$lock_before_options"
+}
+# The published file $1 holds wallpaper_colors_restart_prepare's lock
+# settings in its metadata, the fifth line.
+lock_colors_published() {
+    sed -n 5p "$1" 2>/dev/null | jq -e '.lock == {placement: "scaled", shading: "vertical",
+        primary: [255, 255, 0], secondary: [0, 255, 255]}' >/dev/null 2>&1
+}
 # Wait until the upper-left, bottom-left and bottom-right desktop pixels,
 # clear of the panel and the centred dash, are each within 40 of the given
 # "r g b". The tolerance covers a sample's distance from its gradient stop
@@ -5645,6 +5675,12 @@ wallpaper_colors_restart_prepare() {
     tuna_gsettings_set org.gnome.desktop.background secondary-color '#0000ff'
     tuna_gsettings_set org.gnome.desktop.background color-shading-type horizontal
     tuna_gsettings_set org.gnome.desktop.background picture-options none
+    # Lock settings unlike the desktop's and unlike the defaults.
+    lock_colors_save
+    tuna_gsettings_set org.gnome.desktop.screensaver primary-color '#ffff00'
+    tuna_gsettings_set org.gnome.desktop.screensaver secondary-color '#00ffff'
+    tuna_gsettings_set org.gnome.desktop.screensaver color-shading-type vertical
+    tuna_gsettings_set org.gnome.desktop.screensaver picture-options scaled
     icon_theme_before=$(gsettings get org.gnome.desktop.interface icon-theme)
     tuna_gsettings_set org.gnome.desktop.interface accent-color red
     tuna_gsettings_set org.gnome.desktop.interface icon-theme TunaProofIcons
@@ -5658,6 +5694,8 @@ wallpaper_colors_restart_prepare() {
     done
     cp "$XDG_RUNTIME_DIR/tuna-wallpaper" "$ARTIFACTS/wallpaper-drop-before-restart.txt" ||
         fail G-WALLPAPER-COLORS-RESTART "the shell published no background before the restart"
+    lock_colors_published "$ARTIFACTS/wallpaper-drop-before-restart.txt" ||
+        fail G-LOCK-BACKGROUND-COLORS-RESTART "the shell did not publish the new lock background before the restart: $(cat "$ARTIFACTS/wallpaper-drop-before-restart.txt")"
     rm "$XDG_RUNTIME_DIR/tuna-wallpaper"
 }
 wallpaper_colors_restart_check() {
@@ -5679,6 +5717,11 @@ wallpaper_colors_restart_check() {
         fail G-ACCENT-COLOR-RESTART "the restarted shell did not publish the red accent again: $(accent_published)"
     tuna_gsettings_set org.gnome.desktop.interface accent-color blue
     pass G-ACCENT-COLOR-RESTART "the restarted shell publishes the saved accent-color to the compositor again"
+    # Likewise the lock settings: the session is not locked here.
+    lock_colors_published "$XDG_RUNTIME_DIR/tuna-wallpaper" ||
+        fail G-LOCK-BACKGROUND-COLORS-RESTART "the restarted shell did not publish the lock background again: $(cat "$XDG_RUNTIME_DIR/tuna-wallpaper" 2>&1)"
+    lock_colors_restore
+    pass G-LOCK-BACKGROUND-COLORS-RESTART "the restarted shell publishes the saved lock-screen picture-options, colours and shading to the compositor again (republication only, not new lock pixels)"
 }
 # The accent the shell last published to the compositor, as #rrggbb.
 accent_published() { sed -n 3p "$XDG_RUNTIME_DIR/tuna-wallpaper" 2>/dev/null; }

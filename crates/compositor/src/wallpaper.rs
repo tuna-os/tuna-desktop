@@ -3883,6 +3883,55 @@ mod tests {
         assert_ne!(color_key, geometry_key);
     }
 
+    /// #365: the lock screen draws `org.gnome.desktop.screensaver`'s
+    /// placement, shading and colours, whatever the desktop's are.
+    #[test]
+    fn the_lock_background_paints_its_own_settings_not_the_desktops() {
+        let _lock = RUNTIME_DIR_LOCK.lock().expect("runtime lock");
+        let dir = tempfile::TempDir::new().unwrap();
+        let _runtime = RuntimeDirGuard::point_at(dir.path());
+        let metadata = serde_json::to_string(&BackgroundMetadata {
+            version: 1,
+            desktop: PictureSettings {
+                placement: tuna_background::Placement::Zoom,
+                shading: tuna_background::Shading::Solid,
+                primary: [255, 0, 255],
+                secondary: [255, 0, 255],
+            },
+            lock: PictureSettings {
+                placement: tuna_background::Placement::None,
+                shading: tuna_background::Shading::Horizontal,
+                primary: [255, 0, 0],
+                secondary: [0, 0, 255],
+            },
+        })
+        .unwrap();
+        std::fs::write(
+            wallpaper_drop_path(),
+            format!("file:///desktop.png\n#ff00ff\n#3584e4\nfile:///lock.png\n{metadata}\n"),
+        )
+        .unwrap();
+        let mut wallpaper = Wallpaper::new();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
+        let pixels = loop {
+            let ready = wallpaper
+                .refresh_picture((8, 8).into(), true, test_geometry())
+                .and_then(|key| wallpaper.loaded.iter().find(|item| item.uri == key))
+                .and_then(|item| item.pixels.clone());
+            if let Some(pixels) = ready {
+                break pixels;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the lock background was not drawn"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        };
+        // ARGB8888 is blue first: red on the left, blue on the right.
+        assert_eq!(&pixels[..4], &[0, 0, 255, 255]);
+        assert_eq!(&pixels[7 * 4..8 * 4], &[255, 0, 0, 255]);
+    }
+
     #[test]
     fn invalid_metadata_never_selects_the_legacy_zoom_path() {
         let _lock = RUNTIME_DIR_LOCK.lock().expect("runtime lock");
