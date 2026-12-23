@@ -22,6 +22,7 @@ use smithay::wayland::seat::WaylandFocus;
 use smithay::wayland::tablet_manager::{TabletDescriptor, TabletPadDescriptor};
 use tuna_compositor::focus_policy::{FocusMode, FocusPolicy};
 use tuna_compositor::layer::OVERVIEW_NAMESPACE;
+use tuna_compositor::strip_swipe::SwipeTuning;
 use tuna_compositor::tablet::TabletEvent;
 use tuna_compositor::windows::{
     AxisStop, CenterFocusedColumn, FocusIndicator, FocusRing, LayoutMode, ManagerInput,
@@ -3351,7 +3352,9 @@ fn strip_struts_inset_the_strip_and_its_scroll_range_live() {
     assert!(f.manager.focus(&mut f.comp.state, Some(columns[0])));
     assert_eq!(f.manager.strip_offset(), 0.0);
     // A swipe is clamped to and settles on the same end.
-    assert!(f.manager.strip_swipe_begin(&mut f.comp.state, 0));
+    assert!(f
+        .manager
+        .strip_swipe_begin(&mut f.comp.state, 0, SwipeTuning::default()));
     f.manager
         .strip_swipe_update(&mut f.comp.state, 5_000.0, 100);
     f.manager.strip_swipe_end(&mut f.comp.state, 1_000);
@@ -3599,7 +3602,9 @@ fn strip_mouse_mode_keeps_focus_over_gaps_and_swipes_hold_hover_focus() {
     assert_eq!(hover_state(&f), (Some(columns[1]), 0.0));
     hover(&mut f, HOVER_GAP.0, HOVER_GAP.1);
     assert_eq!(hover_state(&f), (Some(columns[1]), 0.0));
-    assert!(f.manager.strip_swipe_begin(&mut f.comp.state, 1000));
+    assert!(f
+        .manager
+        .strip_swipe_begin(&mut f.comp.state, 1000, SwipeTuning::default()));
     hover(&mut f, 200.0, 400.0);
     assert_eq!(hover_state(&f), (Some(columns[1]), 0.0));
 }
@@ -5297,7 +5302,9 @@ fn strip_swipe_fingers_choose_which_swipe_scrolls_the_strip() {
         };
         let strip = StripSwipeFingers::from_nick(nick);
         if ScrollModeSwipe::of(orientation, swipe.fingers(), strip) == ScrollModeSwipe::Strip {
-            assert!(f.manager.strip_swipe_begin(&mut f.comp.state, 1000));
+            assert!(f
+                .manager
+                .strip_swipe_begin(&mut f.comp.state, 1000, SwipeTuning::default()));
             f.manager.strip_swipe_update(&mut f.comp.state, delta, 1010);
         }
         let view = if scrolls { 160.0 } else { 0.0 };
@@ -5318,7 +5325,9 @@ fn three_finger_strip_swipe_follows_snaps_and_focuses_like_niri() {
     while f.manager.step_strip_view(1.0 / 60.0) {}
     assert_eq!(f.manager.strip_view(), 0.0);
 
-    assert!(f.manager.strip_swipe_begin(&mut f.comp.state, 1000));
+    assert!(f
+        .manager
+        .strip_swipe_begin(&mut f.comp.state, 1000, SwipeTuning::default()));
     assert!(f.manager.strip_swiping());
     f.manager.strip_swipe_update(&mut f.comp.state, 150.0, 1010);
     assert_eq!(f.manager.strip_offset(), 160.0);
@@ -5342,7 +5351,9 @@ fn three_finger_strip_swipe_follows_snaps_and_focuses_like_niri() {
 
     // A flick: 120 units in 40 ms carries past the end; gamma is focused
     // and the view leaves with the fingers' velocity.
-    assert!(f.manager.strip_swipe_begin(&mut f.comp.state, 2000));
+    assert!(f
+        .manager
+        .strip_swipe_begin(&mut f.comp.state, 2000, SwipeTuning::default()));
     f.manager.strip_swipe_update(&mut f.comp.state, 60.0, 2020);
     f.manager.strip_swipe_update(&mut f.comp.state, 60.0, 2040);
     assert_eq!(f.manager.strip_view(), 128.0);
@@ -5359,12 +5370,43 @@ fn three_finger_strip_swipe_follows_snaps_and_focuses_like_niri() {
     assert_eq!(screen_xs(&f), (-616, 16, 648));
 
     // Back the other way to the start: alpha, furthest left.
-    assert!(f.manager.strip_swipe_begin(&mut f.comp.state, 3000));
+    assert!(f
+        .manager
+        .strip_swipe_begin(&mut f.comp.state, 3000, SwipeTuning::default()));
     f.manager
         .strip_swipe_update(&mut f.comp.state, -300.0, 3020);
     f.manager.strip_swipe_end(&mut f.comp.state, 3020);
     assert_eq!(f.manager.strip_offset(), 0.0);
     assert_eq!(f.manager.model().focused(), Some(f.id_a));
+}
+
+/// `org.tuna.shell.strip strip-swipe-friction` (#2028): the flick that
+/// carries on to the last column settles back at the strip's start when
+/// the view stops sooner; the fingers move it as far either way.
+#[test]
+fn strip_swipe_friction_decides_where_a_flick_lands() {
+    for (friction, offset, column) in [(1.0, 632.0, 2), (10.0, 0.0, 1)] {
+        let mut f = three_windows();
+        assert!(f.manager.set_scroll(&mut f.comp.state, true));
+        assert!(f.manager.focus(&mut f.comp.state, Some(f.id_a)));
+        while f.manager.step_strip_view(1.0 / 60.0) {}
+        let tuning = SwipeTuning {
+            friction,
+            ..Default::default()
+        };
+        assert!(f.manager.strip_swipe_begin(&mut f.comp.state, 2000, tuning));
+        f.manager.strip_swipe_update(&mut f.comp.state, 60.0, 2020);
+        f.manager.strip_swipe_update(&mut f.comp.state, 60.0, 2040);
+        assert_eq!(f.manager.strip_view(), 128.0, "friction {friction}");
+        f.manager.strip_swipe_end(&mut f.comp.state, 2040);
+        assert_eq!(f.manager.strip_offset(), offset, "friction {friction}");
+        let landed = [f.id_a, f.id_b, f.id_c][column];
+        assert_eq!(
+            f.manager.model().focused(),
+            Some(landed),
+            "friction {friction}"
+        );
+    }
 }
 
 /// Fingers past an end stop the view there, and turning back moves it at
@@ -5375,7 +5417,9 @@ fn strip_swipe_clamps_at_the_ends_without_storing_overscroll() {
     assert!(f.manager.set_scroll(&mut f.comp.state, true));
     assert!(f.manager.focus(&mut f.comp.state, Some(f.id_a)));
     while f.manager.step_strip_view(1.0 / 60.0) {}
-    assert!(f.manager.strip_swipe_begin(&mut f.comp.state, 1000));
+    assert!(f
+        .manager
+        .strip_swipe_begin(&mut f.comp.state, 1000, SwipeTuning::default()));
     f.manager
         .strip_swipe_update(&mut f.comp.state, -600.0, 1010);
     assert_eq!(f.manager.strip_offset(), 0.0);
@@ -5389,13 +5433,17 @@ fn strip_swipe_clamps_at_the_ends_without_storing_overscroll() {
 #[test]
 fn strip_swipe_needs_scroll_mode_and_a_column() {
     let mut f = three_windows();
-    assert!(!f.manager.strip_swipe_begin(&mut f.comp.state, 1000));
+    assert!(!f
+        .manager
+        .strip_swipe_begin(&mut f.comp.state, 1000, SwipeTuning::default()));
     assert!(!f.manager.strip_swiping());
     f.manager.strip_swipe_update(&mut f.comp.state, 300.0, 1010);
     f.manager.strip_swipe_end(&mut f.comp.state, 1020);
     assert_eq!(f.manager.strip_offset(), 0.0);
     assert!(f.manager.set_scroll(&mut f.comp.state, true));
-    assert!(f.manager.strip_swipe_begin(&mut f.comp.state, 1100));
+    assert!(f
+        .manager
+        .strip_swipe_begin(&mut f.comp.state, 1100, SwipeTuning::default()));
     // Leaving scroll mode drops the held swipe.
     f.manager.set_scroll(&mut f.comp.state, false);
     assert!(!f.manager.strip_swiping());
@@ -10899,7 +10947,9 @@ fn strip_touch_mod_drag_ends_cleanly_when_interrupted() {
             f.manager.reconcile(&mut f.comp.state);
         }),
         ("touchpad swipe", |f| {
-            assert!(f.manager.strip_swipe_begin(&mut f.comp.state, 1015));
+            assert!(f
+                .manager
+                .strip_swipe_begin(&mut f.comp.state, 1015, SwipeTuning::default()));
             f.manager.strip_swipe_end(&mut f.comp.state, 1015);
         }),
     ];
