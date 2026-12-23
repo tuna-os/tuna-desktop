@@ -279,7 +279,7 @@ def gpu_reset(record, directory, state, card, uid, yes, host, save, wait=RESET_W
     name = f"gpu-reset-{state}"
     driver = next((g["driver"] for g in gpus(host.drm) if g["card"] == card), None)
     trigger = Path(host.debugfs) / (card or "").removeprefix("card") / "amdgpu_gpu_recover"
-    refusal = gpu_reset_refusal(yes, host.euid(), card, driver, trigger, trigger.exists())
+    refusal = gpu_reset_refusal(yes, host.euid(), card, driver, trigger, os.path.exists(trigger))
     if refusal:
         raise Refused(refusal)
     if name in record["steps"]:

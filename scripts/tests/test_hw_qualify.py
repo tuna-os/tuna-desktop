@@ -189,6 +189,14 @@ class GpuReset(unittest.TestCase):
     def test_refuses_without_root(self):
         self.refused(FakeHost(self.root, uid=1000), "root")
 
+    def test_refuses_when_debugfs_is_closed_to_this_user(self):
+        # /sys/kernel/debug is root's alone; before Python 3.14 Path.exists() raises there.
+        host = FakeHost(self.root, uid=1000)
+        host.debugfs.chmod(0)
+        self.addCleanup(host.debugfs.chmod, 0o700)
+        self.refused(host, "unsaved work", yes=False)
+        self.refused(host, "root")
+
     def test_refuses_a_card_that_is_not_amdgpu(self):
         self.refused(FakeHost(self.root, driver="i915"), "i915")
 
