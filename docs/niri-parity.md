@@ -32,8 +32,19 @@ The ring takes niri's `focus-ring` options from the same schema, live:
 (`#505050`, while a shell menu holds the keyboard) and
 `focus-ring-urgent-color` (`#9b0000`, while the focused window asks for
 attention). As in niri, the ring marks only the focused column, so other
-urgent windows get none. niri's `border` and gradients, and PaperWM's
-separate top and bottom selection radii, have no setting yet
+urgent windows get none.
+
+`focus-ring-active-gradient`, `focus-ring-inactive-gradient` and
+`focus-ring-urgent-gradient` replace the matching colour with a gradient,
+as `#rrggbb #rrggbb [angle]`: from, to and a CSS angle in whole degrees
+(180, top to bottom, when left out). Empty, the default, or a malformed
+value draws the plain colour. The gradient always spans the ring itself
+and is interpolated in plain sRGB, in up to 64 steps a side: niri's
+`relative-to="workspace-view"` and its other colour spaces (`in`) are not
+supported.
+
+niri's `border`, with its own gradients, and PaperWM's separate top and
+bottom selection radii have no setting yet
 ([#2027](https://github.com/tuna-os/tuna-desktop/issues/2027)).
 
 In the strip:
@@ -313,6 +324,11 @@ and its [default binds](https://github.com/YaLTeR/niri/blob/v26.04/resources/def
   moves: sideways first, the view follows the finger 1:1 and settles on a
   column at the lift as a touchpad swipe does; otherwise the finger moves the
   window, with the insert hint, edge scroll and drop of a pointer move.
+- On a touchscreen, one finger dragged sideways from the top bar scrolls the
+  view 1:1 and settles on a column in the same way, as in PaperWM (niri has no
+  bar; [#2013](https://github.com/tuna-os/tuna-desktop/issues/2013)). It starts
+  after 16px; a tap or a vertical drag stays with the bar. The touchpad's
+  `strip-swipe-*` settings do not apply.
 - A client's drag-and-drop scrolls the view at the output's side edges as
   niri's `dnd-edge-view-scroll` does: within 30px of the edge, after a 100ms
   delay, at up to 1500px/s, faster nearer the edge (`DND_EDGE_TRIGGER`,

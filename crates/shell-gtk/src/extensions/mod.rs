@@ -73,10 +73,19 @@ const XML: &str = r#"<node>
 /// The Extensions window, open at extension `id` (`tuna-extensions
 /// --show ID`), launched as the shell launches apps.
 fn open_extensions_window(id: &str) {
+    launch_extensions_window(details_argv(id));
+}
+
+/// The Extensions window at a built-in feature's settings page.
+pub fn open_builtin_settings(id: &str) {
+    launch_extensions_window(builtin_argv(id));
+}
+
+fn launch_extensions_window(argv: Vec<std::ffi::OsString>) {
     let action = tuna_shell_host::apps::DesktopAction {
         id: "show".into(),
         name: "Details".into(),
-        argv: details_argv(id),
+        argv,
         terminal: false,
     };
     if let Err(e) = tuna_shell_host::apps::launch_action("org.tuna.Extensions", &action) {
@@ -87,6 +96,14 @@ fn open_extensions_window(id: &str) {
 /// `tuna-extensions --show ID`: one argument each, never a shell line.
 fn details_argv(id: &str) -> Vec<std::ffi::OsString> {
     vec!["tuna-extensions".into(), "--show".into(), id.into()]
+}
+
+/// `tuna-extensions --extension=builtin:ID`.
+fn builtin_argv(id: &str) -> Vec<std::ffi::OsString> {
+    vec![
+        "tuna-extensions".into(),
+        format!("--extension=builtin:{id}").into(),
+    ]
 }
 
 /// The Quick Settings layout id of an extension's toggle: contributions
@@ -2143,6 +2160,15 @@ mod tests {
     use tuna_extension::Manifest;
 
     use crate::test_settings::{dispatch_until, SettingsFixture};
+
+    /// Quick Settings' "Window Layout Settings" (#2017).
+    #[test]
+    fn window_layout_settings_open_their_extensions_page() {
+        assert_eq!(
+            builtin_argv(crate::layout_mode::SETTINGS_PAGE),
+            ["tuna-extensions", "--extension=builtin:window-layout"]
+        );
+    }
 
     /// GNOME's `addToStatusArea(role, indicator, position, box)` puts the
     /// item at `position` in the box: 0 first, past the end last.

@@ -526,6 +526,52 @@ impl SelectionStyle {
     }
 }
 
+/// A linear gradient (`org.tuna.shell.strip focus-ring-*-gradient`,
+/// #2027), interpolated in plain sRGB across the shape it fills.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Gradient {
+    /// The colour it starts from.
+    pub from: [f32; 3],
+    /// The colour it ends in.
+    pub to: [f32; 3],
+    /// A CSS angle in degrees: 0 runs upwards, 90 to the right.
+    pub angle: i32,
+}
+
+impl Gradient {
+    /// niri's default angle: top to bottom.
+    const DEFAULT_ANGLE: i32 = 180;
+
+    /// `#rrggbb #rrggbb [angle]`; `None` for anything else.
+    pub fn parse(text: &str) -> Option<Self> {
+        let color = |word: &str| {
+            let hex = word.strip_prefix('#')?;
+            // `parse_color` takes a sign for a digit.
+            hex.bytes()
+                .all(|byte| byte.is_ascii_hexdigit())
+                .then(|| crate::wallpaper::parse_color(word))?
+        };
+        let mut words = text.split_whitespace();
+        let from = color(words.next()?)?;
+        let to = color(words.next()?)?;
+        let angle = match words.next() {
+            Some(word) => word.parse().ok()?,
+            None => Self::DEFAULT_ANGLE,
+        };
+        words.next().is_none().then_some(Self { from, to, angle })
+    }
+
+    /// The colour at `(x, y)` from the centre of a `w` by `h` rectangle.
+    /// As in CSS, the ends lie where the corners farthest along the angle
+    /// project onto it.
+    pub fn sample(&self, (x, y): (f64, f64), (w, h): (f64, f64)) -> [f32; 3] {
+        let (sin, cos) = f64::from(self.angle).to_radians().sin_cos();
+        let length = (w * sin).abs() + (h * cos).abs();
+        let t = ((x * sin - y * cos) / length + 0.5).clamp(0.0, 1.0) as f32;
+        std::array::from_fn(|i| self.from[i] + (self.to[i] - self.from[i]) * t)
+    }
+}
+
 /// The look of [`FocusIndicator::Ring`] (`org.tuna.shell.strip
 /// focus-ring-*`, #2027); niri's `focus-ring` by default.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -538,6 +584,12 @@ pub struct FocusRing {
     pub inactive: [f32; 3],
     /// While the window it marks is urgent.
     pub urgent: [f32; 3],
+    /// Drawn instead of `active`.
+    pub active_gradient: Option<Gradient>,
+    /// Drawn instead of `inactive`.
+    pub inactive_gradient: Option<Gradient>,
+    /// Drawn instead of `urgent`.
+    pub urgent_gradient: Option<Gradient>,
 }
 
 impl Default for FocusRing {
@@ -548,6 +600,9 @@ impl Default for FocusRing {
             active: rgb([0x7f, 0xc8, 0xff]),
             inactive: rgb([0x50, 0x50, 0x50]),
             urgent: rgb([0x9b, 0x00, 0x00]),
+            active_gradient: None,
+            inactive_gradient: None,
+            urgent_gradient: None,
         }
     }
 }
@@ -562,17 +617,45 @@ impl FocusRing {
             active: parse_color(active).unwrap_or(default.active),
             inactive: parse_color(inactive).unwrap_or(default.inactive),
             urgent: parse_color(urgent).unwrap_or(default.urgent),
+            ..default
         }
     }
 
-    /// The colour to draw, in niri's order: urgent, then active.
+    /// With the gradient keys' values; one that is not a gradient leaves
+    /// the plain colour.
+    pub fn with_gradients(self, active: &str, inactive: &str, urgent: &str) -> Self {
+        Self {
+            active_gradient: Gradient::parse(active),
+            inactive_gradient: Gradient::parse(inactive),
+            urgent_gradient: Gradient::parse(urgent),
+            ..self
+        }
+    }
+
+    /// The colour to draw where [`Self::gradient`] has none.
     pub fn color(&self, active: bool, urgent: bool) -> [f32; 3] {
+        Self::pick(active, urgent, [self.urgent, self.active, self.inactive])
+    }
+
+    /// The gradient to draw instead of [`Self::color`], if one is set.
+    pub fn gradient(&self, active: bool, urgent: bool) -> Option<Gradient> {
+        let gradients = [
+            self.urgent_gradient,
+            self.active_gradient,
+            self.inactive_gradient,
+        ];
+        Self::pick(active, urgent, gradients)
+    }
+
+    /// One of `[urgent, active, inactive]`, in niri's order: urgent, then
+    /// active.
+    fn pick<T>(active: bool, urgent: bool, [on_urgent, on_active, otherwise]: [T; 3]) -> T {
         if urgent {
-            self.urgent
+            on_urgent
         } else if active {
-            self.active
+            on_active
         } else {
-            self.inactive
+            otherwise
         }
     }
 }
@@ -5621,11 +5704,15 @@ impl WindowManager {
         };
         touch.scroll_x = Some(pos.x);
         self.strip_touch = Some(touch);
-        // The gesture counts touchpad units; undo its scale so the view
-        // stays under the finger.
-        let work_w = f64::from(self.strip_work_area(state).size.w.max(1));
-        let units = crate::strip_swipe::VIEW_GESTURE_WORKING_AREA_MOVEMENT / work_w;
+        let units = self.strip_touch_units(state);
         self.strip_swipe_update(state, (last_x - pos.x) * units, time);
+    }
+
+    /// The touchpad units a strip swipe counts per logical pixel of a
+    /// finger's travel, so that the view stays under the finger.
+    pub fn strip_touch_units(&self, state: &State) -> f64 {
+        let work_w = f64::from(self.strip_work_area(state).size.w.max(1));
+        crate::strip_swipe::VIEW_GESTURE_WORKING_AREA_MOVEMENT / work_w
     }
 
     /// Start moving `id` with the pointer (header-bar drag or Super+drag).
@@ -7667,6 +7754,13 @@ impl WindowManager {
     /// Whether a touch at `pos` would reach a client surface.
     pub fn touch_lands_on_client(&self, state: &State, pos: Point<f64, Logical>) -> bool {
         self.touch_target(state, pos).is_some()
+    }
+
+    /// Whether a touch at `pos` would reach a top bar: not one of its
+    /// menus, nor where the bar is hidden or a fullscreen window covers it.
+    pub fn touch_lands_on_top_bar(&self, state: &State, pos: Point<f64, Logical>) -> bool {
+        self.touch_target(state, pos)
+            .is_some_and(|(surface, _)| crate::layer::is_top_bar_surface(state, &surface))
     }
 
     /// The seat's touch state for the compositor state file.
@@ -9776,19 +9870,32 @@ impl WindowManager {
         self.focus_ring = ring;
     }
 
-    /// The ring's colour now: inactive while another surface (a shell
-    /// menu) holds the keyboard. A seat focus of none is a change under
+    /// The ring's colour now, drawn unless [`Self::focus_ring_gradient`]
+    /// replaces it.
+    pub fn focus_ring_color(&self, state: &State) -> Option<[f32; 3]> {
+        let (active, urgent) = self.focus_ring_state(state)?;
+        Some(self.focus_ring.color(active, urgent))
+    }
+
+    /// The ring's gradient now, if one is set for its state.
+    pub fn focus_ring_gradient(&self, state: &State) -> Option<Gradient> {
+        let (active, urgent) = self.focus_ring_state(state)?;
+        self.focus_ring.gradient(active, urgent)
+    }
+
+    /// Whether the ring is active and urgent now: inactive while another
+    /// surface (a shell menu) holds the keyboard. A seat focus of none is a change under
     /// way or an X11 client that takes the input focus itself, so the
     /// ring does not dim for it. Nor does it while strip navigation has
     /// moved it to a window that Super's release will focus; that window's
     /// urgency is the one shown.
-    pub fn focus_ring_color(&self, state: &State) -> Option<[f32; 3]> {
+    fn focus_ring_state(&self, state: &State) -> Option<(bool, bool)> {
         let id = self.strip_selected()?;
         let keyboard = state.keyboard_focus_root();
         let focused = self.model.focused().and_then(|id| self.surface_of(id));
         let active = keyboard.is_none() || keyboard == focused;
         let urgent = self.is_urgent(id) || self.demands_attention(id);
-        Some(self.focus_ring.color(active, urgent))
+        Some((active, urgent))
     }
 
     /// Where scroll mode opens new windows.

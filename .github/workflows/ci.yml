@@ -567,6 +567,7 @@ jobs:
       - run: python3 scripts/tests/test_vm_desktop_gates.py
       - run: python3 scripts/tests/test_vm_wm_gates.py
       - run: python3 scripts/tests/test_vm_shell_gates.py
+      - run: python3 scripts/tests/test_vm_search_gates.py
       - run: python3 scripts/tests/test_vm_lockdown_gates.py
       # The service-identity probe must compile under the strict -std=c11
       # -Werror flags the image build uses (#1793 merge groups).

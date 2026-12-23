@@ -16,6 +16,10 @@ pub const KEY: &str = "layout-mode";
 const KEY_LAST: &str = "last-selected-layout-mode";
 /// The tile's and its menu's name.
 pub const TITLE: &str = "Window Layout";
+/// The menu's last item, and the page of the Extensions window it opens
+/// (`extension_settings::builtins`, #2017).
+pub const SETTINGS_TITLE: &str = "Window Layout Settings";
+pub const SETTINGS_PAGE: &str = "window-layout";
 
 /// A window layout, in the tile's menu order.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
