@@ -1969,6 +1969,15 @@ if [ -f "$ARTIFACTS/schemas/org.tuna.fixture-keybindings.gschema.xml" ]; then
     GSETTINGS_SCHEMA_DIR="$ARTIFACTS/schemas"
     export GSETTINGS_SCHEMA_DIR
 fi
+# Installed older desktop schemas can lack GNOME 51's screensaver
+# restart-enabled even though org.gnome.desktop.screensaver exists.
+# Preserve their keys in a private fixture overlay (G-LOCK-POWER-MENU).
+"$PY" "$ROOT/scripts/lib/tuna-screensaver-schema.py" "$ARTIFACTS/schemas"
+if [ -f "$ARTIFACTS/schemas/org.gnome.desktop.screensaver.gschema.xml" ]; then
+    glib-compile-schemas "$ARTIFACTS/schemas"
+    GSETTINGS_SCHEMA_DIR="$ARTIFACTS/schemas"
+    export GSETTINGS_SCHEMA_DIR
+fi
 # Tuna's own shell schemas (the Caffeine toggle's, and
 # org.tuna.shell.audio-devices for G-QS-SOUND-HIDE-RENAME), as the
 # packages install them beside GNOME's.

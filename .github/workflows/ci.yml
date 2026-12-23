@@ -481,6 +481,9 @@ jobs:
       # shellchecks each scripts/lib/*.sh without a bash shebang as sh (#2293).
       - run: python3 scripts/tests/test_sh_syntax.py
       - run: python3 scripts/tests/test_proof_shard_helpers.py
+      # The screensaver fixture adds only GNOME 51's `restart-enabled`
+      # (G-LOCK-POWER-MENU, #365).
+      - run: python3 scripts/tests/test_screensaver_schema.py
       # gtk-shell lints each of these just before its proof, which merges do not wait for.
       - run: shellcheck -x scripts/tuna-lock-auth-proof scripts/tuna-magnifier-proof scripts/tuna-osk-proof scripts/tuna-greeter-proof
       # The locked wayland-protocols XML stager's integrity checks (#1744).
