@@ -111,6 +111,7 @@ pass G-WALLPAPER-URI "spaces, Unicode and literal percent escapes identify the a
 
 if [ "$GRID_CANCEL_ONLY" != 1 ]; then
     gnome_xml_wallpaper_gate
+    wallpaper_colors_gate
 fi
 
 # The comparison slice runs old binaries that publish no damage bounds.
@@ -239,14 +240,15 @@ qs_editor_proof() {
         fail G-QS-EDIT "Quick Settings did not stay open on its grid after editing"
     pass G-QS-EDIT "Quick Settings editing stays off by default; accessible controls remove, restore and reorder toggles, and the grid follows the saved layout"
 }
-# The saved layout across one deliberate shell restart, which
-# shell_stable_gate admits by its log range.
+# The saved layout, and the background colours, across one deliberate shell
+# restart, which shell_stable_gate admits by its log range.
 qs_editor_restart_proof() {
     tuna_gsettings_set org.tuna.shell.quick-settings editable true
     tuna_gsettings_set org.tuna.shell.quick-settings hidden "['wifi']"
     tuna_gsettings_set org.tuna.shell.quick-settings layout "['dark-style', 'night-light']"
     QS_RESTART_FROM="$(wc -c <"$LOG")"
     old_shell="$(a11y_shell_pid)" || fail G-QS-EDIT-RESTART "expected exactly one owned shell"
+    wallpaper_colors_restart_prepare
     kill -TERM "$old_shell"
     end=$(($(date +%s) + 20))
     while :; do
@@ -258,6 +260,7 @@ qs_editor_restart_proof() {
     cstate '.layers | any(.namespace == "tuna-panel")' "panel after the Quick Settings restart" 20 ||
         fail G-QS-EDIT-RESTART "the restarted shell did not map its panel"
     QS_RESTART_TO="$(wc -c <"$LOG")"
+    wallpaper_colors_restart_check
     xdotool mousemove --window "$WID" $((WIDTH - 50)) 16 click 1
     # Wired showing means the network tiles have loaded: only then does a
     # missing Wi-Fi toggle mean it is hidden.
@@ -2582,6 +2585,76 @@ sleep 1
 
 xdotool key Escape
 sleep 1
+
+# The image hints (#1982): a sender's picture is drawn beside the text,
+# in the banner and in the date menu's list. image-data holds raw pixels;
+# image-path names a file. Each is a solid colour nothing else draws.
+notify_image() {
+    gdbus call --session --dest org.freedesktop.Notifications \
+        --object-path /org/freedesktop/Notifications \
+        --method org.freedesktop.Notifications.Notify \
+        -- "Tuna Desktop Proof" 0 "" "$1" "Sent with a picture" "[]" "$2" -1 >>"$ARTIFACTS/notify.log" 2>&1
+}
+# Pixels of colour $2 (R,G,B) in the screenshot $1.
+color_count() {
+    "$PY" - "$1" "$2" <<'PYEOF'
+import sys
+from PIL import Image
+want = tuple(int(part) for part in sys.argv[2].split(","))
+colors = Image.open(sys.argv[1]).convert("RGB").getcolors(1 << 24)
+print(sum(n for n, color in colors if all(abs(a - b) <= 4 for a, b in zip(color, want))))
+PYEOF
+}
+# The card draws 48x48 (2304 px); $1 is the screenshot, $2 the colour,
+# $3 where it must show.
+image_drawn() {
+    drawn="$(color_count "$1" "$2")" || fail G-NOTIFY-IMAGE "could not count the pixels of $1"
+    [ "$drawn" -ge 2000 ] || fail G-NOTIFY-IMAGE "$3 draws $drawn px of the picture, not its 48x48"
+}
+clear_image_list() {
+    "$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-shell-gtk "$ARTIFACTS/a11y-image-cleared.json" 20 --press "Clear" ||
+        fail G-NOTIFY-IMAGE "could not press Clear"
+    sleep 1
+    xdotool key Escape
+    sleep 1
+}
+data_color=255,0,200
+path_color=0,255,120
+scrot "$ARTIFACTS/13d-image-before.png" >/dev/null
+for color in "$data_color" "$path_color"; do
+    before="$(color_count "$ARTIFACTS/13d-image-before.png" "$color")" ||
+        fail G-NOTIFY-IMAGE "could not count the pixels before the banner"
+    [ "$before" -lt 50 ] || fail G-NOTIFY-IMAGE "$before px of $color show before any picture was sent"
+done
+image_data="$("$PY" -c 'import sys
+side = 48
+pixel = ", ".join(f"byte {part}" for part in sys.argv[1].split(","))
+data = ", ".join([pixel] * (side * side))
+print(f"{{\"image-data\": <({side}, {side}, {side * 3}, false, 8, 3, [{data}])>}}")' "$data_color")"
+notify_image "Proof Image Data" "$image_data" ||
+    fail G-NOTIFY-IMAGE "Notify with image-data failed: $(tail -c 300 "$ARTIFACTS/notify.log")"
+sleep 1
+scrot "$ARTIFACTS/13e-image-data-banner.png" >/dev/null
+image_drawn "$ARTIFACTS/13e-image-data-banner.png" "$data_color" "the image-data banner"
+open_calendar
+scrot "$ARTIFACTS/13f-image-data-list.png" >/dev/null
+image_drawn "$ARTIFACTS/13f-image-data-list.png" "$data_color" "the date menu's list"
+clear_image_list
+image_file="$("$PY" -c 'import os, sys
+from PIL import Image
+path = os.path.abspath(sys.argv[1])
+Image.new("RGB", (96, 96), tuple(int(part) for part in sys.argv[2].split(","))).save(path)
+print(path)' "$ARTIFACTS/notify-image-path.png" "$path_color")" ||
+    fail G-NOTIFY-IMAGE "could not write the image-path picture"
+notify_image "Proof Image Path" "{'image-path': <'$image_file'>}" ||
+    fail G-NOTIFY-IMAGE "Notify with image-path failed: $(tail -c 300 "$ARTIFACTS/notify.log")"
+sleep 1
+scrot "$ARTIFACTS/13g-image-path-banner.png" >/dev/null
+image_drawn "$ARTIFACTS/13g-image-path-banner.png" "$path_color" "the image-path banner"
+open_calendar
+clear_image_list
+pass G-NOTIFY-IMAGE "an image-data picture shows in the banner and the date menu's list, an image-path one in the banner"
+
 # Do Not Disturb from the quick-settings tile (the calendar's switch
 # shares the same store).
 xdotool mousemove --window "$WID" $((WIDTH - 50)) 16 click 1
