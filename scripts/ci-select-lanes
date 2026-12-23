@@ -164,6 +164,8 @@ CODE_OWNED = [
     # Scroll-mode layout and client DnD's Wayland integration tests emit
     # ledger assertions in the desktop-proofs lane.
     ("crates/compositor/src/windows.rs", ["desktop-proofs"]),
+    # G-SCROLL-EDGE-PREVIEW (#2011).
+    ("crates/compositor/src/windows/edge_preview.rs", ["desktop-proofs"]),
     ("crates/compositor/src/wm_preferences.rs", ["desktop-proofs"]),
     # G-SCROLL-ANIMATIONS (#2025): scroll mode's animation settings.
     ("crates/compositor/src/animation.rs", ["desktop-proofs"]),
