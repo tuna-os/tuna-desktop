@@ -10,8 +10,11 @@ case "$mode" in
         ;;
     0)
         binaries="${TUNA_PROOF_BIN_DIR:-$root/target/debug}"
-        exec "$binaries/tuna-compositor" --backend winit --socket "$socket" \
+        set -- --backend winit --socket "$socket" \
             --shell-bin "${TUNA_PROOF_SHELL_BIN:-$binaries/tuna-shell-gtk}"
+        # As tuna-session starts a login.
+        [ "${TUNA_PROOF_STARTUP_OVERVIEW:-0}" = 0 ] || set -- "$@" --startup-overview
+        exec "$binaries/tuna-compositor" "$@"
         ;;
     *) exit 1 ;;
 esac

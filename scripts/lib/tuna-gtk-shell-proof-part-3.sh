@@ -2574,6 +2574,27 @@ xdotool key Escape
 cstate '.overview_open == false' "scroll thumbnails closed" || fail G-SCROLL-WORKSPACES "overview did not close"
 xdotool key ctrl+alt+Left
 cstate ".active_workspace == $scroll_workspace" "scroll workspace restored" || fail G-SCROLL-WORKSPACES "workspace not restored"
+# niri's focus-workspace-previous (#2003), without a chord by default: twice
+# returns to the start. Then back to the gate's workspace.
+other_workspace=$((scroll_workspace + 1))
+tuna_gsettings_set org.tuna.shell.strip.keybindings focus-workspace-previous "['<Super>y']"
+cstate '.strip_keybindings_changed == {"focus-workspace-previous": ["<Super>y"]}' "bound focus-workspace-previous" 10 ||
+    fail G-SCROLL-WORKSPACES "the compositor did not follow focus-workspace-previous"
+xdotool key ctrl+alt+Right
+cstate ".active_workspace == $other_workspace" "next workspace before Super+Y" ||
+    fail G-SCROLL-WORKSPACES "Ctrl+Alt+Right did not reach workspace $other_workspace"
+xdotool key super+y
+cstate ".active_workspace == $scroll_workspace" "previous workspace" ||
+    fail G-SCROLL-WORKSPACES "focus-workspace-previous did not return to workspace $scroll_workspace"
+xdotool key super+y
+cstate ".active_workspace == $other_workspace" "previous workspace again" ||
+    fail G-SCROLL-WORKSPACES "a second focus-workspace-previous did not go back to workspace $other_workspace"
+tuna_gsettings_reset org.tuna.shell.strip.keybindings focus-workspace-previous
+cstate '.strip_keybindings_changed == {}' "focus-workspace-previous reset" 10 ||
+    fail G-SCROLL-WORKSPACES "the compositor did not follow the reset of focus-workspace-previous"
+xdotool key ctrl+alt+Left
+cstate ".active_workspace == $scroll_workspace and .focused != null" "scroll workspace after focus-workspace-previous" ||
+    fail G-SCROLL-WORKSPACES "workspace not restored after focus-workspace-previous"
 # niri's move-column-to-workspace-down and -up (#2003). Back up, the column
 # lands right of the one focused last there, so take it back to its place.
 order_before="$(column_order)"
@@ -2589,6 +2610,26 @@ cstate ".focused == $moved_column and ${COLUMN_ORDER}[0] == $moved_column" "retu
     fail G-SCROLL-WORKSPACES "the returned column did not move to the first place"
 restore_columns "$order_before" ||
     fail G-SCROLL-WORKSPACES "the columns did not return to $order_before (now $(column_order))"
+# niri's move-column-to-workspace with a number, counted from 1 and without
+# a chord by default: the next workspace's, 2 from the first workspace.
+numbered_key="move-column-to-workspace-$((other_workspace + 1))"
+tuna_gsettings_set org.tuna.shell.strip.keybindings "$numbered_key" "['<Super>y']"
+cstate ".strip_keybindings_changed == {\"$numbered_key\": [\"<Super>y\"]}" "bound $numbered_key" 10 ||
+    fail G-SCROLL-WORKSPACES "the compositor did not follow $numbered_key"
+xdotool key super+y
+cstate ".focused == $moved_column and .active_workspace == $other_workspace and any(.windows[]; .id == $moved_column and .workspace == $other_workspace)" "column on the numbered workspace" ||
+    fail G-SCROLL-WORKSPACES "$numbered_key did not move the focused column to workspace $other_workspace"
+tuna_gsettings_reset org.tuna.shell.strip.keybindings "$numbered_key"
+cstate '.strip_keybindings_changed == {}' "$numbered_key reset" 10 ||
+    fail G-SCROLL-WORKSPACES "the compositor did not follow the reset of $numbered_key"
+xdotool key super+ctrl+Page_Up
+cstate ".focused == $moved_column and .active_workspace == $scroll_workspace and any(.windows[]; .id == $moved_column and .workspace == $scroll_workspace)" "column back from the numbered workspace" ||
+    fail G-SCROLL-WORKSPACES "the column did not return from the numbered workspace"
+xdotool key super+ctrl+Home
+cstate ".focused == $moved_column and ${COLUMN_ORDER}[0] == $moved_column" "column first after the numbered workspace" ||
+    fail G-SCROLL-WORKSPACES "the column back from the numbered workspace did not move to the first place"
+restore_columns "$order_before" ||
+    fail G-SCROLL-WORKSPACES "the columns did not return to $order_before after the numbered workspace (now $(column_order))"
 # niri's move-workspace-up and -down (#2003), with the shell's keys grabbed.
 # GNOME's Super+Shift+Alt+Right still moves one window, which puts windows on
 # two workspaces; the swap then trades every window's workspace.
@@ -2614,7 +2655,7 @@ cstate ".focused == $moved_column and ${COLUMN_ORDER}[0] == $moved_column" "retu
     fail G-SCROLL-WORKSPACES "the returned window's column did not move to the first place"
 restore_columns "$order_before" ||
     fail G-SCROLL-WORKSPACES "the columns did not return to $order_before after the swaps (now $(column_order))"
-pass G-SCROLL-WORKSPACES "workspace switching and overview thumbnails preserve scroll mode; Super+Ctrl+Page_Down and Page_Up move the focused column between workspaces, Super+Shift+Page_Up and Page_Down swap the workspace with its neighbour, windows and all, and Super+Shift+Alt+Right moves one window"
+pass G-SCROLL-WORKSPACES "workspace switching and overview thumbnails preserve scroll mode; Super+Ctrl+Page_Down and Page_Up move the focused column between workspaces, Super+Shift+Page_Up and Page_Down swap the workspace with its neighbour, windows and all, Super+Shift+Alt+Right moves one window, and once bound focus-workspace-previous toggles between two workspaces and a numbered move-column-to-workspace takes the focused column there"
 pass G-SCROLL-OVERVIEW "overview previews coexist with the strip, and its workspaces stack in a column"
 xdotool keydown Alt_L key Tab
 cstate '.session_mode == "scroll" and any(.layers[]; .namespace == "tuna-shell-switcher")' "scroll switcher" || fail G-SCROLL-SWITCHER "switcher changed mode"
@@ -2819,6 +2860,54 @@ xdotool key ctrl+alt+Left
 cstate ".active_workspace == $ws_name_home" "workspace restored after the names" ||
     fail G-SCROLL-WS-NAME "Ctrl+Alt+Left did not return to the first workspace"
 pass G-SCROLL-WS-NAME "the panel shows the active workspace's workspace-names entry in scroll mode only and follows a switch"
+sleep 1
+
+# The colour of a named workspace (#2006): workspace-colors draws a mark
+# just left of the name, live, and the name goes back without it.
+ws_color_label() {
+    a11y_until "$ARTIFACTS/a11y-scroll-ws-color-$1.json" \
+        "any(.[]; .showing and .role == \"label\" and .name == \"Gate Mail\" and .bounds[2] > 0 and ($2))" || return 1
+    read -r ws_color_x ws_color_y <<EOF
+$(jq -r '[.[] | select(.showing and .role == "label" and .name == "Gate Mail")][0].bounds |
+    "\(.[0] | floor) \(.[1] + .[3] / 2 | floor)"' "$ARTIFACTS/a11y-scroll-ws-color-$1.json")
+EOF
+}
+# Whether the pixel $2,$3 of the screenshot $1 is the mark's green.
+ws_color_seen() {
+    ws_color_px="$(px "$1" "$2" "$3")"
+    read -r ws_color_r ws_color_g ws_color_b <<PIXEL
+$ws_color_px
+PIXEL
+    [ "${ws_color_r:-255}" -le 60 ] && [ "${ws_color_g:-0}" -ge 180 ] && [ "${ws_color_b:-255}" -le 60 ]
+}
+tuna_gsettings_set org.gnome.desktop.wm.preferences workspace-names "$ws_name_list"
+tuna_gsettings_set org.tuna.shell.wm layout-mode scrolling
+cstate '.session_mode == "scroll"' "scroll for the workspace colour" ||
+    fail G-SCROLL-WS-COLOR "layout-mode scrolling did not enter scroll mode"
+ws_color_label plain true || fail G-SCROLL-WS-COLOR "the panel does not show the workspace's name"
+ws_color_plain_x="$ws_color_x"
+tuna_gsettings_set org.tuna.shell.strip workspace-colors "{'Gate Mail': '#00c800'}"
+ws_color_label marked ".bounds[0] >= $((ws_color_plain_x + 10))" ||
+    fail G-SCROLL-WS-COLOR "workspace-colors made no room for a mark before the name"
+ws_color_mark_x=$((ws_color_x - 8))
+sleep 0.5
+scrot -o "$ARTIFACTS/24o-scroll-workspace-color.png" >/dev/null
+ws_color_seen "$ARTIFACTS/24o-scroll-workspace-color.png" "$ws_color_mark_x" "$ws_color_y" ||
+    fail G-SCROLL-WS-COLOR "the workspace's colour is not drawn left of its name (pixel $ws_color_px)"
+tuna_gsettings_reset org.tuna.shell.strip workspace-colors
+ws_color_label reset ".bounds[0] < $((ws_color_plain_x + 1))" ||
+    fail G-SCROLL-WS-COLOR "the name did not go back to its place without a colour"
+sleep 0.5
+scrot -o "$ARTIFACTS/24o-scroll-workspace-color-reset.png" >/dev/null
+for ws_color_at in "$ws_color_mark_x" $((ws_color_x - 8)); do
+    ! ws_color_seen "$ARTIFACTS/24o-scroll-workspace-color-reset.png" "$ws_color_at" "$ws_color_y" ||
+        fail G-SCROLL-WS-COLOR "the workspace's colour still shows after the reset (pixel $ws_color_px)"
+done
+tuna_gsettings_reset org.gnome.desktop.wm.preferences workspace-names
+tuna_gsettings_set org.tuna.shell.wm layout-mode windowed
+cstate ".session_mode == \"gnome\" and .active_workspace == $ws_name_home" "floating after the workspace colour" ||
+    fail G-SCROLL-WS-COLOR "layout-mode windowed did not leave scroll mode on the first workspace"
+pass G-SCROLL-WS-COLOR "workspace-colors draws the active workspace's colour just left of its name, live, and a reset removes it"
 sleep 1
 
 # Named workspaces that always exist (#2006): keep-named-workspaces keeps

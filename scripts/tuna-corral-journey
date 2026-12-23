@@ -15,6 +15,9 @@ judge pixels.
 The pointer coordinates assume the 1280x800 output of the desktop VM lane
 profile (KubeVirt bochs-drm) and the Tuna Desktop 1.0.0 beta layout; the run
 stops when the console reports another size. See docs/corral-journey.md.
+
+`--backend qemu` runs the --session-restore journey in a VM on this host
+instead (scripts/lib/corral_qemu.py); it needs KVM, not a cluster.
 """
 import argparse
 import base64
@@ -81,6 +84,7 @@ QUALIFICATION_CORE = {
 GREETER_SID = ('for s in $(loginctl list-sessions --no-legend | awk \'$4=="seat0"{print $1}\'); do '
                '[ "$(loginctl show-session "$s" -p Class --value)" != greeter ] || echo "$s"; done')
 GREETER = f'{GREETER_SID} | grep -q .'
+READY = ('--boot-complete', '--unit', 'gdm.service', '--exec', GREETER, '--paint')
 
 
 class NotExercised(Exception):
@@ -193,6 +197,8 @@ def fresh_account_session(sections):
 class Guest:
     """Root shell in the VM over `corral ssh` (virtctl ssh on KubeVirt)."""
 
+    transport = 'corral ssh'
+
     def __init__(self, identity):
         self.identity = identity
 
@@ -200,15 +206,18 @@ class Guest:
     def vm(self):
         return self.identity.target
 
+    def command(self, script):
+        return ['corral', 'ssh', self.vm, '-u', 'root', '-c', script]
+
     def sh(self, script, user=False, timeout=120):
         if user:
             script = (f'runuser -u {USER} -- env XDG_RUNTIME_DIR=/run/user/$(id -u {USER}) '
                       f'DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/$(id -u {USER})/bus '
                       f'sh -c {shlex.quote(script)}')
         try:
-            r = run(['corral', 'ssh', self.vm, '-u', 'root', '-c', script], timeout=timeout, check=False)
+            r = run(self.command(script), timeout=timeout, check=False)
         except subprocess.TimeoutExpired:
-            return 124, '', f'corral ssh timed out after {timeout}s'
+            return 124, '', f'{self.transport} timed out after {timeout}s'
         return r.returncode, r.stdout.strip(), r.stderr.strip()
 
     def out(self, script, user=False):
@@ -278,6 +287,15 @@ class Guest:
             elif name is not None:
                 sections[name].append(line)
         return sections
+
+
+class QemuGuest(Guest):
+    """Root shell over ssh to the loopback port Corral forwards to the VM."""
+
+    transport = 'ssh'
+
+    def command(self, script):
+        return self.identity.ssh_argv(script)
 
 
 class Console:
@@ -438,6 +456,30 @@ def wait_for(predicate, timeout, what, interval=5):
     raise RuntimeError(f'timed out waiting for {what}')
 
 
+def await_ready(argv, receipt):
+    result = run(argv, timeout=1000, check=False)
+    receipt['ready_command'] = {'argv': argv, 'exit': result.returncode,
+                                 'stdout': result.stdout, 'stderr': result.stderr}
+    ready = json.loads(result.stdout) if result.stdout.strip() else None
+    receipt['ready'] = ready
+    if not (ready or {}).get('ready'):
+        raise RuntimeError(f'corral wait: VM not ready: {json.dumps(ready)[-800:]}')
+
+
+def provision_qemu(args, guest, receipt, vm):
+    """Install the image on this host, then boot it to a painted GDM greeter."""
+    receipt['corral'] = vm.prepare()
+    receipt['provision'] = {}
+    vm.install(USER, PASSWORD, args.disk, receipt['provision'])
+    receipt['vm'].update(vm.create(args.cpu, args.mem, args.disk))
+    await_ready(vm.wait_argv(*READY, '--timeout', '15m'), receipt)
+    vm.acquire(boundary='after-ready')
+    receipt['vm']['pointer'] = vm.pointer()
+    record_guest(args, guest, receipt)
+    receipt['account'] = {'user': USER, 'password': 'public fixture password (packaging/marlin/vm-lane)',
+                          'provisioned': 'created in the installed system before the first boot; image unchanged'}
+
+
 def provision(args, guest, receipt, identity):
     if not args.reuse:
         # The account is created in the installed system at build time; the
@@ -469,8 +511,7 @@ def provision(args, guest, receipt, identity):
                                'complete output retained in provision receipt')
     info = identity.acquire(boundary='before-start')
     receipt['vm'].update(identity.state['identities'][args.vm])
-    wait = ['wait', identity.target, '--boot-complete', '--unit', 'gdm.service', '--exec', GREETER, '--paint',
-            '--timeout', '15m']
+    wait = ['wait', identity.target, *READY, '--timeout', '15m']
     if info.get('status') == 'Running':
         # `corral restart` returns before the guest reboots; wait for a boot
         # other than this one.
@@ -478,14 +519,7 @@ def provision(args, guest, receipt, identity):
         run(['corral', 'restart', identity.target], timeout=300)
     else:
         run(['corral', 'start', identity.target], timeout=300)
-    argv = ['corral', '--json', *wait]
-    result = run(argv, timeout=1000, check=False)
-    receipt['ready_command'] = {'argv': argv, 'exit': result.returncode,
-                                 'stdout': result.stdout, 'stderr': result.stderr}
-    ready = json.loads(result.stdout) if result.stdout.strip() else None
-    receipt['ready'] = ready
-    if not (ready or {}).get('ready'):
-        raise RuntimeError(f'corral wait: VM not ready: {json.dumps(ready)[-800:]}')
+    await_ready(['corral', '--json', *wait], receipt)
     info = corral_json(['info', identity.target])
     if not identity.matches(info, args.vm) or (args.node and info.get('node') != args.node):
         raise RuntimeError(f'post-wait VM identity/placement mismatch: {json.dumps(info)}')
@@ -494,6 +528,13 @@ def provision(args, guest, receipt, identity):
     receipt['vm']['qemu'] = qemu_version(identity, args.vm)
     if not any(i.get('type') == 'tablet' for i in info.get('inputs') or []):
         raise RuntimeError(f"no absolute pointer on the VM (inputs: {info.get('inputs')})")
+    record_guest(args, guest, receipt)
+    receipt['account'] = {'user': USER, 'password': 'public fixture password (packaging/marlin/vm-lane)',
+                          'provisioned': 'corral bootc create --user --password-stdin; image unchanged'}
+
+
+def record_guest(args, guest, receipt):
+    """Check the booted digest and record what the installed system ships."""
     booted = json.loads(guest.out('bootc status --format json'))['status']['booted']['image']
     receipt['image']['booted'] = booted['image']['image']
     receipt['image']['booted_manifest_digest'] = booted.get('imageDigest')
@@ -521,8 +562,6 @@ def provision(args, guest, receipt, identity):
         'boot_id': guest.out('cat /proc/sys/kernel/random/boot_id'),
         'account': guest.out(f'getent passwd {USER}'),
     }
-    receipt['account'] = {'user': USER, 'password': 'public fixture password (packaging/marlin/vm-lane)',
-                          'provisioned': 'corral bootc create --user --password-stdin; image unchanged'}
 
 
 class Journey:
@@ -1063,8 +1102,9 @@ class MultiBootJourney(Journey):
     def wait_reboot_to_gdm(self, check, boundary, old_boot_id, record_list):
         g = self.guest
         g.identity.acquire(boundary=boundary)
-        argv = ['corral', '--json', 'wait', g.identity.target, '--boot-complete', '--unit', 'gdm.service',
-                '--exec', GREETER, '--paint', '--boot-id', old_boot_id, '--timeout', '20m']
+        wait = [*READY, '--boot-id', old_boot_id, '--timeout', '20m']
+        argv = (g.identity.wait_argv(*wait) if isinstance(g, QemuGuest) else
+                ['corral', '--json', 'wait', g.identity.target, *wait])
         result = run(argv, timeout=1300, check=False)
         ready = json.loads(result.stdout) if result.stdout.strip() else None
         record_list.append({'boundary': boundary, 'argv': argv, 'exit': result.returncode, 'ready': ready,
@@ -1778,7 +1818,12 @@ def main():
     p.add_argument('--vm', default='tuna-q-variant-' + datetime.date.today().strftime('%Y%m%d'))
     p.add_argument('--out', required=True, help='new evidence directory')
     p.add_argument('--namespace', default='corral-vms')
-    p.add_argument('--node', required=True, help='KubeVirt node to schedule on and retain in the identity receipt')
+    p.add_argument('--backend', choices=('kubevirt', 'qemu'), default='kubevirt',
+                   help='qemu: a VM on this host with KVM, for --session-restore only')
+    p.add_argument('--node', help='KubeVirt node to schedule on and retain in the identity receipt '
+                                  '(required for kubevirt, refused for qemu)')
+    p.add_argument('--corral-source', type=Path,
+                   help='qemu only: checkout of the Corral release scripts/lib/corral_qemu.py pins')
     p.add_argument('--cpu', type=int, default=4)
     p.add_argument('--mem', default='6G')
     p.add_argument('--disk', default='40Gi')
@@ -1804,6 +1849,13 @@ def main():
         problem = session_restore.validate_args(args)
         if problem:
             p.error(problem)
+    # Imported here: the frozen variant harness carries no QEMU backend.
+    if args.backend == 'qemu' or not args.node or args.corral_source:
+        import corral_qemu
+        problem = corral_qemu.validate_args(args)
+        if problem:
+            p.error(problem)
+    qemu = args.backend == 'qemu'
     if args.upgrade_to:
         problem = upgrade.validate_refs(args.image, args.upgrade_to)
         if problem:
@@ -1819,9 +1871,9 @@ def main():
                'scope': ('session-restore' if args.session_restore else
                          'upgrade-recovery' if args.upgrade_to else
                          'qualification-core' if args.qualification_only else 'daily-driver'),
-               'corral': run(['corral', 'version']).stdout.strip(),
+               'corral': None if qemu else run(['corral', 'version']).stdout.strip(),
                'image': {'ref': args.image},
-               'vm': {'name': args.vm, 'namespace': args.namespace, 'backend': 'kubevirt',
+               'vm': {'name': args.vm, 'namespace': 'local' if qemu else args.namespace, 'backend': args.backend,
                       'requested': {'cpu': args.cpu, 'mem': args.mem, 'disk': args.disk, 'node': args.node}},
                'console': 'corral console page (noVNC), Playwright Chromium, 1:1; frames are the canvas pixels',
                'steps': []}
@@ -1847,17 +1899,24 @@ def main():
         return {'argv': argv, 'exit': result.returncode, 'stdout': result.stdout, 'stderr': result.stderr}
 
     try:
-        identity = Identity.prepare(command, args.vm, args.namespace, args.node, args.image,
-                                    lambda state: save_identity(identity_path, state), reuse=args.reuse)
+        def persist(state):
+            save_identity(identity_path, state)
+        if qemu:
+            identity = corral_qemu.QemuVM(command, args.vm, args.image, out, args.corral_source, persist)
+        else:
+            identity = Identity.prepare(command, args.vm, args.namespace, args.node, args.image,
+                                        persist, reuse=args.reuse)
         receipt['identity'] = identity.state
-        guest = Guest(identity)
-        provision(args, guest, receipt, identity)
+        guest = (QemuGuest if qemu else Guest)(identity)
+        (provision_qemu if qemu else provision)(args, guest, receipt, identity)
         identity.acquire(boundary='before-console-journey')
-        console_proc, endpoint = start_console(identity)
+        console_proc, endpoint = identity.start_console() if qemu else start_console(identity)
         receipt['console_endpoint'] = endpoint
         with sync_playwright() as pw:
             console = Console(pw, endpoint['url'])
             console.open()
+            if qemu and console.size() != [WIDTH, HEIGHT]:
+                raise RuntimeError(f'console is {console.size()}, not {[WIDTH, HEIGHT]}')
             journey_cls = (SessionRestoreJourney if args.session_restore else
                            UpgradeJourney if args.upgrade_to else Journey)
             journey_cls(args, guest, console, receipt, out).run()
@@ -1871,7 +1930,8 @@ def main():
                 raise RuntimeError('no scoped identity receipt; failure screenshot refused')
             identity.acquire(boundary='before-failure-capture')
             frame = out / 'failure-console.png'
-            argv = ['corral', 'screenshot', identity.target, '-o', str(frame)]
+            screenshot = ['screenshot', identity.target, '-o', str(frame)]
+            argv = identity.argv(*screenshot) if qemu else ['corral', *screenshot]
             capture = run(argv, timeout=90, check=False)
             receipt['failure_capture'] = {'argv': argv, 'exit': capture.returncode,
                                           'stdout': capture.stdout, 'stderr': capture.stderr}

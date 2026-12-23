@@ -19,6 +19,10 @@ on:
         description: Run only the native Core image, legs and join, plus what they need. A measurement, not a full run.
         type: boolean
         default: false
+      sound_gates_only:
+        description: Run only the installed-VM sound gates (the lifecycle VM leg and its reports). A measurement, not a full run.
+        type: boolean
+        default: false
   # Merge queue: GitHub builds a temporary branch holding main plus the
   # queued pull requests ahead of an entry and requires this workflow's
   # ci-gate on it. Without this trigger the required check never reports
@@ -128,7 +132,8 @@ jobs:
           echo "skip=$SKIP" >> "$GITHUB_OUTPUT"
       # Which proof lanes this run executes (scripts/ci-select-lanes):
       # every lane on main, nightly and dispatch (a core_apps_only dispatch
-      # runs the native Core consumer alone); the gtk-shell smoke alone
+      # runs the native Core consumer alone, a sound_gates_only one the
+      # lifecycle VM leg and its sound reports); the gtk-shell smoke alone
       # in a merge group; on a pull request only what the change can
       # affect, with a rotating slice of the end-to-end lanes for code
       # changes (repo variable CI_ROUND_ROBIN_SIZE, default 2).
@@ -140,6 +145,7 @@ jobs:
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
           DRAFT: ${{ github.event.pull_request.draft }}
           CORE_APPS_ONLY: ${{ inputs.core_apps_only }}
+          SOUND_GATES_ONLY: ${{ inputs.sound_gates_only }}
           # Set only for a pull request in a GitHub stack (docs/ci-runners.md).
           STACK_POSITION: ${{ github.event.pull_request.stack.position }}
           STACK_SIZE: ${{ github.event.pull_request.stack.size }}
@@ -242,8 +248,13 @@ jobs:
           elif [ -n "$BASE_SHA" ]; then
             git fetch --no-tags --quiet origin "$BASE_SHA"
             git diff --name-only "$BASE_SHA...HEAD" | scripts/ci-select-lanes --changed - --base "$BASE_SHA" >> "$GITHUB_OUTPUT"
+          elif [ "$GITHUB_EVENT_NAME" = workflow_dispatch ] && [ "$CORE_APPS_ONLY" = true ] && [ "$SOUND_GATES_ONLY" = true ]; then
+            echo "::error::core_apps_only and sound_gates_only cannot be combined: dispatch one run for each"
+            exit 1
           elif [ "$GITHUB_EVENT_NAME" = workflow_dispatch ] && [ "$CORE_APPS_ONLY" = true ]; then
             scripts/ci-select-lanes --core-apps-only >> "$GITHUB_OUTPUT"
+          elif [ "$GITHUB_EVENT_NAME" = workflow_dispatch ] && [ "$SOUND_GATES_ONLY" = true ]; then
+            scripts/ci-select-lanes --sound-gates-only >> "$GITHUB_OUTPUT"
           else
             scripts/ci-select-lanes --push-battery "$PUSH_BATTERY" >> "$GITHUB_OUTPUT"
           fi
@@ -502,6 +513,8 @@ jobs:
       - run: python3 scripts/tests/test_toplevel_drag_proof.py
       # The gtk-office-suite qualification lane reporter (#1757).
       - run: python3 scripts/tests/test_office_suite_lane.py
+      # The bare-metal qualification recorder (#1049, #2295); resets no GPU.
+      - run: python3 scripts/tests/test_hw_qualify.py
       # Relative links and repo paths in the Markdown this change edits
       # resolve (#1219); a run whose event has no base, or whose base commit
       # is gone (an ejected merge group, #2143), checks against main.
@@ -588,6 +601,7 @@ jobs:
       - run: python3 scripts/tests/test_vm_suite_search.py
       - run: python3 scripts/tests/test_vm_lockdown_gates.py
       - run: python3 scripts/tests/test_vm_input_aids.py
+      - run: python3 scripts/tests/test_vm_settings_probe.py
       # The service-identity probe must compile under the strict -std=c11
       # -Werror flags the image build uses (#1793 merge groups).
       - run: python3 scripts/tests/test_vm_identity_probe_build.py
@@ -1610,11 +1624,13 @@ jobs:
           mkdir -p "$RUNNER_TEMP/identity"
           if cargo test --locked -p tuna-identityd --test contract -- --exact \
             the_daemon_signs_the_binding_with_the_p2panda_and_device_keys \
-            a_peers_daemon_refuses_a_binding_tampered_with_on_the_server > "$RUNNER_TEMP/identity/test.log" 2>&1 \
-            && grep -q '^test result: ok. 2 passed' "$RUNNER_TEMP/identity/test.log"; then
+            a_peers_daemon_refuses_a_binding_tampered_with_on_the_server \
+            the_chosen_account_is_bound_and_survives_a_restart > "$RUNNER_TEMP/identity/test.log" 2>&1 \
+            && grep -q '^test result: ok. 3 passed' "$RUNNER_TEMP/identity/test.log"; then
             cat "$RUNNER_TEMP/identity/test.log"
             printf '%s\n' 'G-IDENTITY-DEVICE-SIGNED pass WhoAmI returns a binding signed by the p2panda key and by the published Matrix device key, and the same one after a restart' > "$RUNNER_TEMP/identity/assertions.txt"
             printf '%s\n' 'G-IDENTITY-TAMPER pass A peer reads a published binding as unverified, and gets no key once it is tampered with on the homeserver' >> "$RUNNER_TEMP/identity/assertions.txt"
+            printf '%s\n' 'G-IDENTITY-ACCOUNT pass With two Matrix accounts, SetAccount binds the chosen one to the same p2panda key, a restart keeps it, and an unknown ID is refused' >> "$RUNNER_TEMP/identity/assertions.txt"
           else
             cat "$RUNNER_TEMP/identity/test.log"
             exit 1
@@ -1688,8 +1704,14 @@ jobs:
             && cargo test --locked -p tuna-compositor --test windows -- --exact \
               client_resize::strip_window_rule_sets_the_width_of_matching_windows_only \
               client_resize::strip_window_rule_zero_lets_only_the_matching_window_choose \
-              client_resize::strip_window_rule_matches_an_app_id_sent_before_the_first_commit > "$RUNNER_TEMP/scroll-layout-settings/window-rules.log" 2>&1 \
-            && grep -q '^test result: ok. 3 passed' "$RUNNER_TEMP/scroll-layout-settings/window-rules.log"; then
+              client_resize::strip_window_rule_matches_an_app_id_sent_before_the_first_commit \
+              client_resize::strip_window_rule_opens_matching_windows_maximized \
+              client_resize::strip_window_rule_opens_matching_windows_fullscreen \
+              client_resize::strip_window_rule_opens_by_an_app_id_sent_before_the_first_commit \
+              client_resize::strip_window_rule_and_the_state_a_client_asks_for_as_it_opens \
+              client_resize::strip_window_rule_open_states_leave_shared_columns_and_dialogs_alone \
+              client_resize::strip_window_rule_opens_on_another_workspace_without_taking_focus > "$RUNNER_TEMP/scroll-layout-settings/window-rules.log" 2>&1 \
+            && grep -q '^test result: ok. 9 passed' "$RUNNER_TEMP/scroll-layout-settings/window-rules.log"; then
             cat "$RUNNER_TEMP/scroll-layout-settings/test.log"
             printf '%s\n' 'G-SCROLL-LAYOUT-SETTINGS pass Live centering, gaps, preset widths and default width update strip layout' > "$RUNNER_TEMP/scroll-layout-settings/assertions.txt"
             printf '%s\n' 'G-SCROLL-WORKSPACE-VIEW pass Scroll-mode view offset is restored per workspace' >> "$RUNNER_TEMP/scroll-layout-settings/assertions.txt"
@@ -1706,6 +1728,7 @@ jobs:
             printf '%s\n' 'G-SCROLL-STRUTS pass Live struts inset the strip and its scroll range' >> "$RUNNER_TEMP/scroll-layout-settings/assertions.txt"
             printf '%s\n' 'G-SCROLL-STRIP-PROTOCOL pass Control-protocol strip actions focus, move and resize columns, and the reported layout follows' >> "$RUNNER_TEMP/scroll-layout-settings/assertions.txt"
             printf '%s\n' 'G-SCROLL-WINDOW-RULES pass A window rule matched on app id or title sets the width of new columns, and other windows keep the default' >> "$RUNNER_TEMP/scroll-layout-settings/assertions.txt"
+            printf '%s\n' 'G-SCROLL-WINDOW-RULES-OPEN pass A window rule opens matching windows maximized or fullscreen, and leaving either gives the column its own width' >> "$RUNNER_TEMP/scroll-layout-settings/assertions.txt"
             printf '%s\n' 'G-SCROLL-FOCUS-MODE pass Super+Shift+C cycles how the strip positions the focused column' >> "$RUNNER_TEMP/scroll-layout-settings/assertions.txt"
             printf '%s\n' 'G-SCROLL-FOCUS-EDGE pass The edge focus mode aligns the focused column to the nearer edge' >> "$RUNNER_TEMP/scroll-layout-settings/assertions.txt"
           else
@@ -3305,7 +3328,7 @@ jobs:
         timeout-minutes: 25
         run: |
           trap 'podman rmi --force localhost/tuna-portal52-reference localhost/tuna-portal-reference || true' EXIT
-          shellcheck scripts/tuna-portal-security tests/portal-reference/run.sh tests/portal-reference/settings-run.sh tests/portal-reference/global-shortcuts-run.sh tests/portal-reference/backgrounds-run.sh tests/portal-reference/slideshow-run.sh tests/portal-reference/svg-run.sh tests/portal-reference/sound-run.sh tests/portal-reference/gnome52-screencast-run.sh
+          shellcheck scripts/tuna-portal-security tests/portal-reference/run.sh tests/portal-reference/settings-run.sh tests/portal-reference/global-shortcuts-run.sh tests/portal-reference/backgrounds-run.sh tests/portal-reference/slideshow-run.sh tests/portal-reference/svg-run.sh tests/portal-reference/sound-run.sh tests/portal-reference/screen-reader-run.sh tests/portal-reference/gnome52-screencast-run.sh
           python3 scripts/lib/tuna-portal-artifact-tests.py
           python3 scripts/lib/tuna-gtk3-portal-evidence-tests.py
           python3 scripts/lib/tuna-svg-resource-tests.py
@@ -3440,7 +3463,7 @@ jobs:
     env:
       RUSTUP_TOOLCHAIN: stable
     steps:
-      - run: pacman -Syu --noconfirm --needed base-devel git rust python pkgconf clang pipewire gtk4 gtk4-layer-shell libadwaita libgweather-4 libsecret libcanberra sound-theme-freedesktop libxkbcommon libxkbcommon-x11 mesa wayland dbus glib2 gnome-settings-daemon gnome-session colord gnome-color-manager seatd libinput systemd-libs libdrm librsvg glycin gdk-pixbuf2 fontconfig adwaita-fonts namcap
+      - run: pacman -Syu --noconfirm --needed base-devel git rust python pkgconf clang pipewire gtk4 gtk4-layer-shell libadwaita libgweather-4 libsecret libcanberra sound-theme-freedesktop libxkbcommon libxkbcommon-x11 mesa wayland dbus glib2 gnome-settings-daemon gnome-session colord gnome-color-manager seatd libinput systemd-libs libdrm librsvg glycin gdk-pixbuf2 fontconfig adwaita-fonts xdg-dbus-proxy namcap
       - uses: actions/checkout@v7.0.1
         with:
           persist-credentials: false
@@ -4434,6 +4457,22 @@ jobs:
           --meta "base_image=ghcr.io/tuna-os/marlin:gnome@$(cat /mnt/vm/base-digest)"
           --meta "test_image_id=$(cat /mnt/vm/image-id)"
           --meta "commit=$PRODUCT_COMMIT"
+      # #1206: records what GNOME Settings shows for P-ST-10's panels, for the
+      # V-SETTINGS gates to be written against. It gates nothing: the step may
+      # fail, and its output is not the ledger's. It boots the same disk again
+      # (-snapshot left it pristine) on a leg with only one other boot.
+      - name: Record the GNOME Settings panels (non-gating probe)
+        if: ${{ !cancelled() && matrix.profile == 'autotz' }}
+        continue-on-error: true
+        timeout-minutes: 15
+        env:
+          PRODUCT_COMMIT: ${{ steps.fresh-product.outputs.product_commit }}
+        run: >-
+          test -f /mnt/vm/disk.raw &&
+          scripts/tuna-vm-lane --settings-probe --require-kvm
+          --disk /mnt/vm/disk.raw --out vm-lane-artifacts/settings-probe
+          --meta "test_image_id=$(cat /mnt/vm/image-id)"
+          --meta "commit=$PRODUCT_COMMIT"
       # Schedule and dispatch only (scripts/ci-select-lanes VM_REPORT_ONLY).
       - name: Report-only overview search with the FlatPark suite apps
         if: matrix.profile == 'suite-search'
@@ -4623,7 +4662,8 @@ jobs:
         with:
           name: marlin-vm
           path: report-artifact
-      # This step never fails: the release tooling (tuna-beta-plan,
+      # This step never fails (only the last step below does, and only on a
+      # sound_gates_only dispatch): the release tooling (tuna-beta-plan,
       # vm_release.py, native_product.py) needs the entire ci run to be
       # successful, so a red report would block releases. The verdict is an
       # annotation, a step summary line and the uploaded artifact's name instead.
@@ -4694,6 +4734,30 @@ jobs:
           path: report-out/
           if-no-files-found: ignore
           retention-days: ${{ contains(fromJSON('["pull_request", "merge_group"]'), github.event_name) && 7 || 14 }}
+      # A sound_gates_only dispatch is read back from the log tail of its failed
+      # jobs, so there, and only there, a gate that did not pass is a red job
+      # that ends with its reason. Evidence comes from the guest: workflow
+      # commands stay stopped while it prints.
+      - name: Fail a sound-only measurement with its reason
+        if: ${{ !cancelled() && inputs.sound_gates_only && steps.report.outputs.verdict != 'PASS' }}
+        env:
+          REPORT: ${{ matrix.report }}
+          GATE: ${{ matrix.gate }}
+        run: |
+          verdict=$(cat report-out/verdict.txt 2>/dev/null) || verdict="$GATE (report-only): MISSING no verdict was written"
+          token=$(python3 -c 'import secrets; print(secrets.token_hex(16))')
+          echo "::stop-commands::$token"
+          printf '%s\n' "$verdict"
+          for file in "report-out/$REPORT-result.json" "report-out/$REPORT.json"; do
+            if [ -f "$file" ]; then
+              echo "--- $file (last 8 KB)"
+              tail -c 8192 "$file"
+              echo
+            fi
+          done
+          echo "::$token::"
+          printf '%s\n' "$verdict"
+          exit 1
 
   # Native Core applications (#397, docs/vm-lifecycle.md). One boot cannot
   # drive all 28 applications inside a 60-minute job, so the consumer is one
@@ -4908,8 +4972,9 @@ jobs:
     runs-on: *runner-24
     needs: [select-lanes, marlin-vm]
     # The two reference members it downloads are not built on pull requests
-    # (select-lanes' vm_matrix), nor on a core_apps_only dispatch.
-    if: ${{ !cancelled() && !inputs.core_apps_only && github.event_name != 'pull_request' && github.event_name != 'merge_group' && contains(fromJSON(needs.select-lanes.outputs.lanes), 'marlin-vm') }}
+    # (select-lanes' vm_matrix), nor on a core_apps_only or sound_gates_only
+    # dispatch.
+    if: ${{ !cancelled() && !inputs.core_apps_only && !inputs.sound_gates_only && github.event_name != 'pull_request' && github.event_name != 'merge_group' && contains(fromJSON(needs.select-lanes.outputs.lanes), 'marlin-vm') }}
     steps:
       - uses: actions/checkout@v7.0.1
         with:
@@ -5195,6 +5260,7 @@ jobs:
             --assertions ledger-in/portal-security/assertions.txt \
             --assertions ledger-in/portal-security/gnome52-screencast/assertions.txt \
             --assertions ledger-in/portal-security/stock-sound/assertions.txt \
+            --assertions ledger-in/portal-security/stock-screen-reader/assertions.txt \
             --assertions ledger-in/blur-parity/assertions.txt \
             --assertions ledger-in/session-restore-gtk/assertions.txt \
             "${core[@]}"
@@ -5335,8 +5401,9 @@ jobs:
     # longer holds a merge. The check named "ci-gate" on those events, the
     # one ruleset 28229332 requires, is pr-gate below. Requiring
     # "proof-lanes" too makes the lanes block merges again. A core_apps_only
-    # dispatch reports "core-apps-gate": it must never pass for a full run.
-    name: ${{ (github.event_name == 'pull_request' || github.event_name == 'merge_group') && 'proof-lanes' || inputs.core_apps_only && 'core-apps-gate' || 'ci-gate' }}
+    # dispatch reports "core-apps-gate" and a sound_gates_only one
+    # "sound-gates-gate": neither may ever pass for a full run.
+    name: ${{ (github.event_name == 'pull_request' || github.event_name == 'merge_group') && 'proof-lanes' || inputs.core_apps_only && 'core-apps-gate' || inputs.sound_gates_only && 'sound-gates-gate' || 'ci-gate' }}
     timeout-minutes: 10
     # One stable status for the run: lanes the selection skipped report
     # skipped, any failed or cancelled job fails the gate. The native Core

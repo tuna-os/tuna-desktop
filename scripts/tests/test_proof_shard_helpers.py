@@ -39,9 +39,9 @@ def missing(main, parts):
     return found
 
 
-def function(name):
-    """The source of one of the main script's functions."""
-    return re.search(rf"^{name}\(\) \{{\n.*?^\}}\n", MAIN.read_text(), re.M | re.S).group(0)
+def function(name, path=MAIN):
+    """The source of one of the main script's functions, or of another part's."""
+    return re.search(rf"^{name}\(\) \{{[^\n]*\n.*?^\}}\n", path.read_text(), re.M | re.S).group(0)
 
 
 class FailureEvidence(unittest.TestCase):
@@ -94,6 +94,122 @@ class FailureEvidence(unittest.TestCase):
         self.assertEqual(run.returncode, 1)
         self.assertRegex(run.stderr, r"\d\d:\d\d:\d\d waiting for search closed; compositor state was:")
         self.assertIn("overview_open", run.stderr)
+
+
+# A lock screen for G-LOCK-BACKGROUND-COLORS: `px SHOT X Y` answers from the
+# settings files in $SETTINGS as the compositor would, with $FAULT's bug.
+LOCK_PIXEL = """
+import os, sys
+x, y = int(sys.argv[2]), int(sys.argv[3])
+fault = os.environ["FAULT"]
+def key(name, schema="screensaver"):
+    with open(f"{os.environ['SETTINGS']}/org.gnome.desktop.{schema}.{name}") as f:
+        return f.read().strip().strip("'")
+def rgb(name):
+    value = key(name, "background" if fault == "desktop-colours" else "screensaver")
+    return [int(value[i:i + 2], 16) for i in (1, 3, 5)]
+shading = key("color-shading-type")
+if fault == "swapped-axes":
+    shading = {"horizontal": "vertical", "vertical": "horizontal"}.get(shading, shading)
+at = {"horizontal": x / 1280, "vertical": y / 800}.get(shading, 0)
+first, last = rgb("primary-color"), rgb("secondary-color")
+if fault == "solid-uses-secondary" and shading == "solid":
+    first = last
+colour = [a + (b - a) * at for a, b in zip(first, last)]
+over = fault == "colours-over-picture" and shading == "horizontal"
+if fault == "none-ignored" or (key("picture-options") != "none" and not over):
+    colour = [0, 255, 0] if key("picture-uri").endswith("green.png") else [9, 9, 9]
+print(*(round(c * (1 if fault == "not-dimmed" else 0.65)) for c in colour))
+"""
+
+
+class LockBackgroundColors(unittest.TestCase):
+    """G-LOCK-BACKGROUND-COLORS passes a correct lock screen and no other (#365)."""
+
+    ORIGINAL = {
+        "background": {"picture-uri": "'file:///desk.png'", "picture-uri-dark": "'file:///dark.png'",
+                       "picture-options": "'zoom'", "primary-color": "'#023c88'",
+                       "secondary-color": "'#5789ca'", "color-shading-type": "'solid'"},
+        "screensaver": {"picture-uri": "'file:///green.png'", "picture-options": "'zoom'",
+                        "primary-color": "'#023c88'", "secondary-color": "'#5789ca'",
+                        "color-shading-type": "'solid'"},
+    }
+
+    def gate(self, fault="", locked=True):
+        with tempfile.TemporaryDirectory() as td:
+            tmp = Path(td)
+            settings = tmp / "settings"
+            settings.mkdir()
+            for schema, keys in self.ORIGINAL.items():
+                for key, value in keys.items():
+                    (settings / f"org.gnome.desktop.{schema}.{key}").write_text(value + "\n")
+            (tmp / "pixel.py").write_text(LOCK_PIXEL)
+            # Time passes only as it is read, so a failing wait ends at once.
+            (tmp / "now").write_text("0\n")
+            stubs = f"""
+                WIDTH=1280 HEIGHT=800
+                gsettings() {{ cat "$SETTINGS/$2.$3"; }}
+                tuna_gsettings_set() {{ printf '%s\\n' "$3" >"$SETTINGS/$1.$2"; }}
+                scrot() {{ :; }}
+                sleep() {{ :; }}
+                date() {{ n=$(($(cat "$NOW") + 5)); echo "$n" >"$NOW"; echo "$n"; }}
+                px() {{ python3 "$ARTIFACTS/pixel.py" "$@"; }}
+                cstate() {{ {"true" if locked else "false"}; }}
+                pass() {{ echo "$1 pass"; }}
+                fail() {{ echo "$1 fail $2"; exit 1; }}
+            """
+            names = ("wallpaper_colors_save", "wallpaper_colors_restore", "lock_colors_save", "lock_colors_restore")
+            source = "".join(map(function, names)) + "".join(
+                function(name, PARTS[4]) for name in ("lock_colors_near", "lock_background_colors_gate"))
+            run = subprocess.run(
+                ["sh", "-euc", stubs + source + "lock_background_colors_gate"], capture_output=True, text=True, timeout=60,
+                env={**os.environ, "ARTIFACTS": td, "SETTINGS": str(settings), "NOW": f"{td}/now", "FAULT": fault})
+            after = {schema: {key: (settings / f"org.gnome.desktop.{schema}.{key}").read_text().strip()
+                              for key in keys} for schema, keys in self.ORIGINAL.items()}
+            return run, after
+
+    def test_a_correct_lock_screen_passes_and_gets_its_settings_back(self):
+        run, after = self.gate()
+        self.assertEqual((run.returncode, run.stdout), (0, "G-LOCK-BACKGROUND-COLORS pass\n"), run.stderr)
+        self.assertEqual(after, self.ORIGINAL)
+
+    def test_a_wrong_lock_screen_fails(self):
+        for fault, reason in (
+            ("desktop-colours", "did not paint the dimmed primary-color red"),
+            ("colours-over-picture", "showed over an opaque picture"),
+            ("none-ignored", "picture-options none"),
+            ("not-dimmed", "opaque green lock picture did not paint"),
+            ("solid-uses-secondary", "did not paint the dimmed primary-color red"),
+            ("swapped-axes", "horizontal shading did not run"),
+        ):
+            with self.subTest(fault):
+                run, _ = self.gate(fault)
+                self.assertEqual(run.returncode, 1, run.stdout + run.stderr)
+                self.assertIn(reason, run.stdout)
+
+    def test_an_unlocked_session_fails(self):
+        run, _ = self.gate(locked=False)
+        self.assertEqual(run.returncode, 1)
+        self.assertIn("did not stay locked", run.stdout)
+
+
+class LockBackgroundRestart(unittest.TestCase):
+    """G-LOCK-BACKGROUND-COLORS-RESTART reads the lock's metadata, not the desktop's."""
+
+    NEW = '{"placement":"scaled","shading":"vertical","primary":[255,255,0],"secondary":[0,255,255]}'
+    OLD = '{"placement":"zoom","shading":"solid","primary":[2,60,136],"secondary":[87,137,202]}'
+
+    def published(self, desktop, lock):
+        with tempfile.NamedTemporaryFile("w") as drop:
+            drop.write(f'file:///a\n#ff0000\n#e62d42\nfile:///b\n{{"version":1,"desktop":{desktop},"lock":{lock}}}\n')
+            drop.flush()
+            script = function("lock_colors_published") + 'lock_colors_published "$1"'
+            return subprocess.run(["sh", "-euc", script, "sh", drop.name], timeout=30).returncode == 0
+
+    def test_only_the_new_lock_settings_count(self):
+        self.assertTrue(self.published(self.OLD, self.NEW))
+        self.assertFalse(self.published(self.NEW, self.OLD))
+        self.assertFalse(self.published(self.OLD, self.OLD))
 
 
 class ShardHelpers(unittest.TestCase):

@@ -56,6 +56,17 @@ class AurRecipe(unittest.TestCase):
     def in_source(self, pkgbuild, command):
         return bash(f'srcdir="$2"; source "$1"; {command}', pkgbuild, self.tmp / "src")
 
+    def test_ci_installs_every_dependency_of_the_recipe(self):
+        # The arch-package job runs makepkg without --syncdeps: a dependency
+        # missing from its pacman line fails the job before it builds (#2601).
+        workflow = (ROOT / ".github/workflows/ci.yml").read_text()
+        job = workflow.split("\n  arch-package:\n", 1)[1]
+        installed = set(next(line for line in job.splitlines() if "pacman -Syu" in line).split())
+        # gtk4 depends on these; rust provides cargo.
+        implied = {"libx11", "libxfixes", "libxi", "cargo"}
+        wanted = set(self.array(RECIPE, "depends")) | set(self.array(RECIPE, "makedepends"))
+        self.assertEqual(sorted(wanted - installed - implied), [])
+
     def test_name_and_relations(self):
         recipe = self.recipe()
         self.assertEqual(self.evaluate(recipe, 'echo "$pkgname"'), ["tuna-desktop-git"])

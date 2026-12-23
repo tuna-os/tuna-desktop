@@ -5663,6 +5663,52 @@ def fresh_accounts_lane(args):
     log(f"OK: record-free fresh-account journey passed; artifacts in {out}")
 
 
+def settings_probe_lane(args):
+    """#1206: one boot that records GNOME Settings' service-backed panels
+    (scripts/lib/vm_settings_probe.py). It states no gate result; a panel or a
+    boot it could not record makes it exit nonzero, which its CI step reports
+    without failing the job."""
+    import vm_settings_probe
+    out = os.path.abspath(args.out)
+    scratch = os.path.join(out, ".scratch")
+    os.makedirs(scratch, exist_ok=True)
+    manifest = {"lane": "marlin-vm-settings-probe", "gating": False, "disk": os.path.basename(args.disk),
+                "captured_utc": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), "error": None, "panels": {}}
+    for kv in args.meta:
+        key, _, value = kv.partition("=")
+        manifest[key] = value
+    vm, qmp_path, serial_path, manifest["kvm"], agent_path = boot(
+        os.path.abspath(args.disk), out, scratch, args.timeout, args.require_kvm, guest_agent=True)
+    try:
+        qmp = baseline.Qmp(qmp_path)
+        gdm_login(qmp, agent_path, out, lambda step, ok, desc: log(f"settings probe: {step}: {desc}"),
+                  tuna_greeter=True)
+        deadline = time.monotonic() + 180
+        while not SHELL_RE.search(read_text(serial_path)):
+            if time.monotonic() >= deadline or vm.poll() is not None:
+                raise RuntimeError("the shell never came up after the login")
+            time.sleep(2)
+        time.sleep(30)  # as the ordinary lane lets the shell settle
+        qmp.keys("esc")  # the login overview
+        time.sleep(3)
+        manifest["panels"] = vm_settings_probe.run(qmp, lambda: guest_agent.GuestAgent(agent_path), out)
+    except (OSError, RuntimeError, ValueError, KeyError) as error:
+        manifest["error"] = f"{type(error).__name__}: {error}"
+    finally:
+        vm.terminate()
+        try:
+            vm.wait(timeout=30)
+        except subprocess.TimeoutExpired:
+            vm.kill()
+        with open(os.path.join(out, "manifest.json"), "w") as stream:
+            json.dump(manifest, stream, indent=2)
+        shutil.rmtree(scratch, ignore_errors=True)
+    missing = [f"{panel} ({row['error']})" for panel, row in manifest["panels"].items() if not row["recorded"]]
+    if manifest["error"] or missing:
+        sys.exit(f"tuna-vm-lane: settings probe incomplete: {manifest['error'] or '; '.join(missing)}")
+    log(f"settings probe: every panel recorded in {out}")
+
+
 def repeat_boots(args):
     """Keep per-boot evidence and aggregate gates for the parity ledger."""
     out = os.path.abspath(args.out)
@@ -5777,6 +5823,9 @@ def main():
     ap.add_argument("--fresh-accounts", action="store_true",
                     help="tunaOS#4092: run only the record-free standard/admin account GDM journey "
                          "(first login, logout, login, reboot, login), not the tuna-test lane")
+    ap.add_argument("--settings-probe", action="store_true",
+                    help="#1206: only record GNOME Settings' service-backed panels (AT-SPI tree, GSettings, "
+                         "bus name owners); no gate")
     ap.add_argument("--fresh-gdm-trace", action="store_true",
                     help="observe only the first tunastd login: bounded AccountsService call/reply headers "
                          "and pre-existing allowlisted worker markers; never enable GDM debug")
@@ -5825,6 +5874,12 @@ def main():
         if a.tour or a.boots != 1 or a.soak or a.strip_image or a.published or a.app_integration:
             ap.error("--fresh-accounts is its own single current-build boot")
         fresh_accounts_lane(a)
+        return
+    if a.settings_probe:
+        if (a.tour or a.boots != 1 or a.soak or a.strip_image or a.published or a.app_integration
+                or a.profile != "lifecycle"):
+            ap.error("--settings-probe is its own single current-build boot")
+        settings_probe_lane(a)
         return
     if a.soak:
         if a.tour or a.boots != 1:

@@ -163,6 +163,8 @@ gtk-shell	assertions.txt	G-LAUNCH-ZOOM
 gtk-shell	assertions.txt	G-LOCATE-POINTER
 gtk-shell	assertions.txt	G-LOCATE-RIPPLE-PIXELS
 gtk-shell	assertions.txt	G-LOCK-BACKGROUND
+gtk-shell	assertions.txt	G-LOCK-BACKGROUND-COLORS
+gtk-shell	assertions.txt	G-LOCK-BACKGROUND-COLORS-RESTART
 gtk-shell	assertions.txt	G-LOCK-CURTAIN-CLOCK
 gtk-shell	assertions.txt	G-LOCK-CURTAIN-DRAG
 gtk-shell	assertions.txt	G-LOCK-CURTAIN-HINT
@@ -330,6 +332,7 @@ gtk-shell	assertions.txt	G-SCROLL-WHEEL
 gtk-shell	assertions.txt	G-SCROLL-WINDOWED-FULLSCREEN
 gtk-shell	assertions.txt	G-SCROLL-WORKSPACE-SWIPE-FINGERS
 gtk-shell	assertions.txt	G-SCROLL-WORKSPACES
+gtk-shell	assertions.txt	G-SCROLL-WS-COLOR
 gtk-shell	assertions.txt	G-SCROLL-WS-KEEP
 gtk-shell	assertions.txt	G-SCROLL-WS-NAME
 gtk-shell	assertions.txt	G-SCROLL-WS-OPEN
@@ -735,6 +738,7 @@ gtk-shell	protocols/assertions.txt	G-SYNCOBJ
 gtk-shell	protocols/assertions.txt	G-TOPLEVEL-DRAG
 gtk-shell	protocols/assertions.txt	G-WAYLAND-INFO
 gtk-shell	protocols/assertions.txt	G-WL-FIXES
+gtk-shell	protocols/assertions.txt	G-WL-SEAT-10
 gtk-shell	protocols/assertions.txt	G-XDG-FOREIGN-V1
 gtk-shell	protocols/assertions.txt	G-XDG-WM-BASE-7
 gtk-shell	protocols/assertions.txt	G-XWAYLAND-GRAB
@@ -1047,6 +1051,7 @@ tuna-deb-installed-proof	controls/assertions.txt	G-LAUNCH-ZOOM
 tuna-deb-installed-proof	controls/assertions.txt	G-LOCATE-POINTER
 tuna-deb-installed-proof	controls/assertions.txt	G-LOCATE-RIPPLE-PIXELS
 tuna-deb-installed-proof	controls/assertions.txt	G-LOCK-BACKGROUND
+tuna-deb-installed-proof	controls/assertions.txt	G-LOCK-BACKGROUND-COLORS
 tuna-deb-installed-proof	controls/assertions.txt	G-LOCK-CURTAIN-CLOCK
 tuna-deb-installed-proof	controls/assertions.txt	G-LOCK-CURTAIN-DRAG
 tuna-deb-installed-proof	controls/assertions.txt	G-LOCK-CURTAIN-HINT
@@ -1213,6 +1218,7 @@ tuna-deb-installed-proof	controls/assertions.txt	G-SCROLL-WHEEL
 tuna-deb-installed-proof	controls/assertions.txt	G-SCROLL-WINDOWED-FULLSCREEN
 tuna-deb-installed-proof	controls/assertions.txt	G-SCROLL-WORKSPACE-SWIPE-FINGERS
 tuna-deb-installed-proof	controls/assertions.txt	G-SCROLL-WORKSPACES
+tuna-deb-installed-proof	controls/assertions.txt	G-SCROLL-WS-COLOR
 tuna-deb-installed-proof	controls/assertions.txt	G-SCROLL-WS-KEEP
 tuna-deb-installed-proof	controls/assertions.txt	G-SCROLL-WS-NAME
 tuna-deb-installed-proof	controls/assertions.txt	G-SCROLL-WS-OPEN
