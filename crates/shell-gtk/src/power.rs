@@ -404,6 +404,69 @@ pub fn should_cancel_pending(pending: Option<Action>, logout_allowed: bool) -> b
     matches!(pending, Some(action) if !action_allowed(action, logout_allowed))
 }
 
+/// `org.gnome.desktop.screensaver restart-enabled`: whether the lock
+/// screen offers Restart… and Power Off… (gnome-shell 51.0
+/// `js/misc/systemActions.js` `_updatePowerOff` / `_updateReboot` gate
+/// both on it while the session is locked).
+pub const KEY_RESTART_ENABLED: &str = "restart-enabled";
+
+/// The screensaver settings when the schema carries `restart-enabled`.
+pub fn restart_settings() -> Option<gio::Settings> {
+    const SCHEMA: &str = "org.gnome.desktop.screensaver";
+    gio::SettingsSchemaSource::default()
+        .and_then(|source| source.lookup(SCHEMA, true))
+        .filter(|schema| schema.has_key(KEY_RESTART_ENABLED))
+        .map(|_| gio::Settings::new(SCHEMA))
+}
+
+/// `restart-enabled` now; false (the schema default) when absent.
+pub fn restart_enabled() -> bool {
+    use gio::prelude::SettingsExt;
+    restart_settings().is_some_and(|s| s.boolean(KEY_RESTART_ENABLED))
+}
+
+/// Whether the locked screen shows its power rows: `restart-enabled`
+/// is on and at least one of Restart / Power Off is offered by this
+/// session (`actions`) and allowed under `disable-log-out`.
+pub fn lock_power_actions_visible(
+    restart_enabled: bool,
+    actions: &[Action],
+    logout_allowed: bool,
+) -> bool {
+    restart_enabled
+        && actions.iter().any(|action| {
+            matches!(action, Action::Restart | Action::PowerOff)
+                && action_allowed(*action, logout_allowed)
+        })
+}
+
+/// What the end-session confirmation shows when it is drawn inside the
+/// lock surface instead of on the overlay layer (the compositor draws
+/// only lock surfaces while locked, so an overlay dialog is invisible).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LockCard {
+    pub title: String,
+    pub body: String,
+    pub confirm: String,
+}
+
+/// Where the open end-session dialog can be seen now.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DialogPlace {
+    /// Unlocked: its own overlay window.
+    Overlay,
+    /// Locked: the card on the lock surfaces.
+    LockScreen,
+    /// Locked with no lock surface (the only monitor is unplugged, or a
+    /// refused lock is being asked for again): nowhere, so its countdown
+    /// waits rather than ending the session unseen.
+    Nowhere,
+}
+
+/// The lock screen's end of the confirmation: `Some(card)` shows or
+/// updates it, `None` takes it away. Returns where the dialog is seen.
+pub type LockCardHost = Rc<dyn Fn(Option<LockCard>) -> DialogPlace>;
+
 /// Whether this shell runs inside another desktop.
 pub fn is_nested() -> bool {
     std::env::var("TUNA_SESSION_KIND").map_or(true, |kind| kind != "hardware")
@@ -913,6 +976,10 @@ pub struct PowerUi {
     /// "Other users are logged in" and its list (`_sessionSection`).
     sessions: gtk::Box,
     session_list: gtk::Box,
+    /// The lock screen's confirmation card, once it registers.
+    lock_card: RefCell<Option<LockCardHost>>,
+    /// Where the open dialog was last drawn; `None` while closed.
+    drawn_on: Cell<Option<DialogPlace>>,
     /// The open dialog's content.
     content: Cell<Content>,
     /// The user's AccountsService real name, once loaded.
@@ -1032,6 +1099,8 @@ impl PowerUi {
             application_list,
             sessions,
             session_list,
+            lock_card: RefCell::new(None),
+            drawn_on: Cell::new(None),
             content: Cell::new(Content {
                 action: Action::LogOut,
                 update_restart: false,
@@ -1244,13 +1313,12 @@ impl PowerUi {
         self.list_sessions(content, serial);
         self.load_real_name(content);
         self.sync();
-        self.fade.present();
-        // Cancel holds the focus when the dialog opens, as in GNOME.
-        if let Some(cancel) = self.confirm.prev_sibling().and_downcast::<gtk::Button>() {
-            cancel.grab_focus();
-        }
+        self.place(true);
         let me = self.clone();
         let id = glib::timeout_add_local(Duration::from_secs(1), move || {
+            if me.place(false) == DialogPlace::Nowhere {
+                return glib::ControlFlow::Continue;
+            }
             let left = me.left.get().saturating_sub(1);
             me.left.set(left);
             me.sync();
@@ -1281,6 +1349,92 @@ impl PowerUi {
         self.confirm.set_label(confirm);
         self.battery_warning
             .set_visible(content.battery_warning(self.battery_is_low(), checked));
+        if self.drawn_on.get().is_some() {
+            self.place(false);
+        }
+    }
+
+    /// The lock screen registers where the confirmation is drawn while
+    /// the session is locked.
+    pub fn set_lock_card_host(&self, host: LockCardHost) {
+        *self.lock_card.borrow_mut() = Some(host);
+    }
+
+    /// Draw the open dialog where it can be seen: offered to the lock
+    /// screen every time, so it follows the session being locked, lock
+    /// surfaces that go and come back, and the unlock. `opening` a dialog
+    /// gives Cancel the focus, also over a dialog it replaces.
+    fn place(&self, opening: bool) -> DialogPlace {
+        let was = self.drawn_on.get();
+        let host = self.lock_card.borrow().clone();
+        let place = host.map_or(DialogPlace::Overlay, |host| {
+            if opening {
+                host(None);
+            }
+            host(Some(LockCard {
+                title: self.title.text().into(),
+                body: self.body.text().into(),
+                confirm: self.confirm.label().unwrap_or_default().into(),
+            }))
+        });
+        self.drawn_on.set(Some(place));
+        if place != DialogPlace::Overlay {
+            self.fade.hide_now();
+        } else if opening || was != Some(DialogPlace::Overlay) {
+            self.fade.present();
+            // Cancel holds the focus when the dialog opens, as in GNOME.
+            if let Some(cancel) = self.confirm.prev_sibling().and_downcast::<gtk::Button>() {
+                cancel.grab_focus();
+            }
+        }
+        place
+    }
+
+    /// Take the closed dialog off the screen, wherever it is.
+    fn dismiss(&self) {
+        self.drawn_on.set(None);
+        let host = self.lock_card.borrow().clone();
+        match host.map_or(DialogPlace::Overlay, |host| host(None)) {
+            DialogPlace::Overlay => self.fade.hide(),
+            // Locked, maybe before the dialog has moved off its overlay.
+            DialogPlace::LockScreen | DialogPlace::Nowhere => self.fade.hide_now(),
+        }
+    }
+
+    /// Open Restart's dialog as the session manager's `Open` does.
+    #[cfg(test)]
+    pub fn open_restart(self: &Rc<Self>, seconds: u32) {
+        let content = Content {
+            action: Action::Restart,
+            update_restart: false,
+            updates: None,
+        };
+        assert!(self.ask_for(content, seconds, Vec::new(), false));
+    }
+
+    /// A D-Bus `Open` as it arrives, before gnome-software has answered.
+    #[cfg(test)]
+    pub fn open_arrives(&self) {
+        self.supersede();
+    }
+
+    /// The open dialog's seconds left, and whether its overlay shows.
+    #[cfg(test)]
+    pub fn open_state(&self) -> (Option<u32>, bool) {
+        (
+            self.pending.get().map(|_| self.left.get()),
+            self.dialog.is_visible(),
+        )
+    }
+
+    /// The lock card's Cancel (or Escape).
+    pub fn cancel_from_lock(&self) {
+        self.cancel();
+    }
+
+    /// The lock card's confirm button.
+    pub fn confirm_from_lock(self: &Rc<Self>) {
+        self.run_pending(false);
     }
 
     /// `_isBatteryLow`, from UPower's cached DisplayDevice properties.
@@ -1513,11 +1667,24 @@ impl PowerUi {
         self.stop_updates();
         let confirming = self.confirming.replace(false);
         let open = self.pending.take().is_some() || confirming;
-        self.fade.hide();
+        self.dismiss();
         if open {
             self.emit("Canceled");
             self.emit("Closed");
         }
+    }
+
+    /// A new `Open` replaces whatever dialog or confirmation is under
+    /// way, unanswered; nothing shows until it opens its own. Its serial.
+    fn supersede(&self) -> u64 {
+        let serial = self.serial.get() + 1;
+        self.serial.set(serial);
+        self.stop_updates();
+        self.pending.set(None);
+        self.confirming.set(false);
+        self.alt_capture.set(false);
+        self.dismiss();
+        serial
     }
 
     /// `Close`: dismiss without an answer.
@@ -1526,7 +1693,7 @@ impl PowerUi {
         self.stop_updates();
         let confirming = self.confirming.replace(false);
         let open = self.pending.take().is_some() || confirming;
-        self.fade.hide();
+        self.dismiss();
         if open {
             self.emit("Closed");
         }
@@ -1547,7 +1714,7 @@ impl PowerUi {
     /// follows a pending update, and then the confirmation goes out.
     fn run_pending(self: &Rc<Self>, boot_menu: bool) {
         self.stop_updates();
-        self.fade.hide();
+        self.dismiss();
         self.alt_capture.set(false);
         let Some(action) = self.pending.take() else {
             return;
@@ -1714,13 +1881,7 @@ fn serve_end_session_dialog(ui: &Rc<PowerUi>) {
                             // Reserve the request before any await.
                             // Close and a newer Open invalidate this
                             // load as well as any older confirmation.
-                            let serial = ui.serial.get() + 1;
-                            ui.serial.set(serial);
-                            ui.stop_updates();
-                            ui.pending.set(None);
-                            ui.confirming.set(false);
-                            ui.alt_capture.set(false);
-                            ui.fade.hide();
+                            let serial = ui.supersede();
                             // `OpenAsync` asks gnome-software first; a
                             // scheduled update turns Restart into
                             // `UPDATE_RESTART`.
@@ -1848,6 +2009,18 @@ mod tests {
                 Action::LogOut
             ]
         );
+    }
+
+    #[test]
+    fn lock_power_rows_follow_restart_enabled_and_policy() {
+        let hw = menu_actions(false);
+        assert!(!lock_power_actions_visible(false, hw, true));
+        assert!(lock_power_actions_visible(true, hw, true));
+        // disable-log-out denies Restart and Power Off.
+        assert!(!lock_power_actions_visible(true, hw, false));
+        // A nested session offers only Log Out, which never shows here.
+        assert!(!lock_power_actions_visible(true, menu_actions(true), true));
+        assert!(!lock_power_actions_visible(true, &[], true));
     }
 
     #[test]

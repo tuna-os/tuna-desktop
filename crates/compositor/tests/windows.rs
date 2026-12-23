@@ -14,12 +14,15 @@
 
 use std::os::unix::net::UnixStream;
 
+use smithay::backend::input::{TabletToolCapabilities, TabletToolDescriptor, TabletToolType};
 use smithay::desktop::WindowSurface;
 use smithay::reexports::wayland_server::Resource;
 use smithay::utils::{IsAlive, Logical, Point, Rectangle};
 use smithay::wayland::seat::WaylandFocus;
+use smithay::wayland::tablet_manager::{TabletDescriptor, TabletPadDescriptor};
 use tuna_compositor::focus_policy::{FocusMode, FocusPolicy};
 use tuna_compositor::layer::OVERVIEW_NAMESPACE;
+use tuna_compositor::tablet::TabletEvent;
 use tuna_compositor::windows::{
     AxisStop, CenterFocusedColumn, FocusIndicator, LayoutMode, ManagerInput, MosaicOverflow,
     OpenWindowPosition, Scroll, ScrollSource, SessionMode, TileSide, WindowLayout, WindowManager,
@@ -3806,22 +3809,23 @@ fn scroll_arrow_focus_moves_and_clamps_without_reordering() {
 
     press(&mut f.manager, &mut f.comp, SUPER_LEFT_KEYCODE);
     press(&mut f.manager, &mut f.comp, ARROW_RIGHT_KEYCODE);
-    assert_eq!(f.manager.model().focused(), Some(f.id_b));
+    assert_eq!(f.manager.strip_selected(), Some(f.id_b));
     release(&mut f.manager, &mut f.comp, ARROW_RIGHT_KEYCODE);
     press(&mut f.manager, &mut f.comp, ARROW_RIGHT_KEYCODE);
-    assert_eq!(f.manager.model().focused(), Some(f.id_c));
+    assert_eq!(f.manager.strip_selected(), Some(f.id_c));
     release(&mut f.manager, &mut f.comp, ARROW_RIGHT_KEYCODE);
     // Clamped at the end: a third step right stays put.
     press(&mut f.manager, &mut f.comp, ARROW_RIGHT_KEYCODE);
-    assert_eq!(f.manager.model().focused(), Some(f.id_c));
+    assert_eq!(f.manager.strip_selected(), Some(f.id_c));
     release(&mut f.manager, &mut f.comp, ARROW_RIGHT_KEYCODE);
     press(&mut f.manager, &mut f.comp, ARROW_LEFT_KEYCODE);
-    assert_eq!(f.manager.model().focused(), Some(f.id_b));
+    assert_eq!(f.manager.strip_selected(), Some(f.id_b));
     release(&mut f.manager, &mut f.comp, ARROW_LEFT_KEYCODE);
     press(&mut f.manager, &mut f.comp, ARROW_LEFT_KEYCODE);
-    assert_eq!(f.manager.model().focused(), Some(f.id_a));
+    assert_eq!(f.manager.strip_selected(), Some(f.id_a));
     release(&mut f.manager, &mut f.comp, ARROW_LEFT_KEYCODE);
     release(&mut f.manager, &mut f.comp, SUPER_LEFT_KEYCODE);
+    assert_eq!(f.manager.model().focused(), Some(f.id_a));
 
     // Focus motion never reorders columns.
     assert_eq!(column_xs(&f), (0, 632, 1264));
@@ -3836,6 +3840,434 @@ fn scroll_arrow_focus_moves_and_clamps_without_reordering() {
                 .any(|c| c.keys.contains(&(keycode, false))),
             "arrow release {keycode} must still reach a client",
         );
+    }
+}
+
+/// Press and release `keycode`, other keys staying as they are.
+fn tap3(f: &mut ThreeFixture, keycode: u32) {
+    press(&mut f.manager, &mut f.comp, keycode);
+    release(&mut f.manager, &mut f.comp, keycode);
+}
+
+/// PaperWM's navigation: while Super is held the arrows only move the
+/// selection, and the keyboard stays with the window it started on.
+/// Releasing Super focuses the selected window; Escape goes back.
+#[test]
+fn strip_navigation_commits_on_super_release_and_escape_cancels() {
+    let keyboard_focus = |f: &ThreeFixture| {
+        let surface = f.comp.test_seat().get_keyboard().unwrap().current_focus();
+        [f.id_a, f.id_b, f.id_c]
+            .into_iter()
+            .find(|id| surface.is_some() && f.manager.surface_of(*id) == surface)
+    };
+    let mut f = three_windows();
+    f.manager.set_motion_allowed(false);
+    assert!(f.manager.set_scroll(&mut f.comp.state, true));
+    assert!(f.manager.focus(&mut f.comp.state, Some(f.id_a)));
+    sync_three(&mut f);
+    clear_three(&mut f);
+
+    // Two steps right select gamma and scroll to it; alpha keeps focus.
+    press(&mut f.manager, &mut f.comp, SUPER_LEFT_KEYCODE);
+    tap3(&mut f, ARROW_RIGHT_KEYCODE);
+    assert_eq!(f.manager.strip_selected(), Some(f.id_b));
+    tap3(&mut f, ARROW_RIGHT_KEYCODE);
+    assert_eq!(f.manager.strip_selected(), Some(f.id_c));
+    assert_eq!(f.manager.strip_offset(), 632.0);
+    assert_eq!(f.manager.model().focused(), Some(f.id_a));
+    assert_eq!(keyboard_focus(&f), Some(f.id_a));
+    // A tick leaves it so.
+    f.manager.reconcile(&mut f.comp.state);
+    assert_eq!(f.manager.strip_selected(), Some(f.id_c));
+    assert_eq!(f.manager.model().focused(), Some(f.id_a));
+
+    // Escape: alpha again, in view, and no client hears the Escape.
+    tap3(&mut f, ESCAPE_KEYCODE);
+    assert_eq!(f.manager.strip_selected(), Some(f.id_a));
+    assert_eq!(f.manager.strip_offset(), 0.0);
+    release(&mut f.manager, &mut f.comp, SUPER_LEFT_KEYCODE);
+    assert_eq!(f.manager.model().focused(), Some(f.id_a));
+    assert_eq!(keyboard_focus(&f), Some(f.id_a));
+    sync_three(&mut f);
+    for client in [&f.client_a, &f.client_b, &f.client_c] {
+        assert!(!client.keys.iter().any(|(key, _)| *key == ESCAPE_KEYCODE));
+    }
+
+    // Releasing Super commits.
+    press(&mut f.manager, &mut f.comp, SUPER_LEFT_KEYCODE);
+    tap3(&mut f, ARROW_RIGHT_KEYCODE);
+    tap3(&mut f, ARROW_RIGHT_KEYCODE);
+    release(&mut f.manager, &mut f.comp, SUPER_LEFT_KEYCODE);
+    assert_eq!(f.manager.model().focused(), Some(f.id_c));
+    assert_eq!(keyboard_focus(&f), Some(f.id_c));
+    assert_eq!(f.manager.strip_offset(), 632.0);
+
+    // With nothing to cancel, Escape is the client's.
+    clear_three(&mut f);
+    tap3(&mut f, ESCAPE_KEYCODE);
+    sync_three(&mut f);
+    assert!(f.client_c.keys.contains(&(ESCAPE_KEYCODE, true)));
+}
+
+/// Up and Down inside a shared, tabbed column: the selected tab shows,
+/// and Escape brings the first one back.
+#[test]
+fn strip_navigation_previews_tabs_and_columns_remember_the_selection() {
+    let mut f = three_windows();
+    f.manager.set_motion_allowed(false);
+    assert!(f.manager.set_scroll(&mut f.comp.state, true));
+    f.manager.focus(&mut f.comp.state, Some(f.id_a));
+    chord3(&mut f, &[SUPER_LEFT_KEYCODE, I_KEYCODE]);
+    chord3(&mut f, &[SUPER_LEFT_KEYCODE, W_KEYCODE]);
+    assert_eq!(f.manager.tab_hidden_ids(), vec![f.id_b]);
+
+    press(&mut f.manager, &mut f.comp, SUPER_LEFT_KEYCODE);
+    tap3(&mut f, ARROW_DOWN_KEYCODE);
+    assert_eq!(f.manager.tab_hidden_ids(), vec![f.id_a]);
+    assert_eq!(f.manager.model().focused(), Some(f.id_a));
+    // Away and back selects the tab that was selected last.
+    tap3(&mut f, ARROW_RIGHT_KEYCODE);
+    assert_eq!(f.manager.strip_selected(), Some(f.id_c));
+    tap3(&mut f, ARROW_LEFT_KEYCODE);
+    assert_eq!(f.manager.strip_selected(), Some(f.id_b));
+    tap3(&mut f, ESCAPE_KEYCODE);
+    assert_eq!(f.manager.tab_hidden_ids(), vec![f.id_b]);
+    assert_eq!(f.manager.model().focused(), Some(f.id_a));
+
+    tap3(&mut f, ARROW_DOWN_KEYCODE);
+    release(&mut f.manager, &mut f.comp, SUPER_LEFT_KEYCODE);
+    assert_eq!(f.manager.model().focused(), Some(f.id_b));
+    assert_eq!(f.manager.tab_hidden_ids(), vec![f.id_a]);
+}
+
+/// Another chord acts on the selected window, so it commits first; a
+/// window closing elsewhere leaves the navigation alone; and a Super
+/// release the manager never routed (the lock took it) still commits.
+#[test]
+fn strip_navigation_commits_before_other_chords_and_survives_a_close() {
+    let mut f = three_windows();
+    f.manager.set_motion_allowed(false);
+    assert!(f.manager.set_scroll(&mut f.comp.state, true));
+    f.manager.focus(&mut f.comp.state, Some(f.id_a));
+
+    press(&mut f.manager, &mut f.comp, SUPER_LEFT_KEYCODE);
+    tap3(&mut f, ARROW_RIGHT_KEYCODE);
+    let width = f.manager.geometry(f.id_b).unwrap().size.w;
+    tap3(&mut f, EQUAL_KEYCODE);
+    assert_eq!(f.manager.model().focused(), Some(f.id_b));
+    assert!(f.manager.geometry(f.id_b).unwrap().size.w > width);
+
+    // Beta is focused now; gamma is selected when alpha closes.
+    tap3(&mut f, ARROW_RIGHT_KEYCODE);
+    f.client_a.toplevel.as_ref().unwrap().destroy();
+    f.client_a.xdg_surface.as_ref().unwrap().destroy();
+    f.client_a.surface.as_ref().unwrap().destroy();
+    sync_three(&mut f);
+    f.manager.reconcile(&mut f.comp.state);
+    assert!(f.manager.geometry(f.id_a).is_none());
+    assert_eq!(f.manager.model().focused(), Some(f.id_b));
+    assert_eq!(f.manager.strip_selected(), Some(f.id_c));
+
+    f.manager.note_modifiers(&ManagerInput::Key {
+        keycode: SUPER_LEFT_KEYCODE,
+        pressed: false,
+        time: 5000,
+    });
+    f.manager.reconcile(&mut f.comp.state);
+    assert_eq!(f.manager.model().focused(), Some(f.id_c));
+}
+
+/// Three columns in scroll mode, alpha focused, with Super held.
+fn navigating() -> ThreeFixture {
+    let mut f = three_windows();
+    f.manager.set_motion_allowed(false);
+    assert!(f.manager.set_scroll(&mut f.comp.state, true));
+    assert!(f.manager.focus(&mut f.comp.state, Some(f.id_a)));
+    press(&mut f.manager, &mut f.comp, SUPER_LEFT_KEYCODE);
+    f
+}
+
+/// Super+Ctrl+wheel moves the selected column, sideways or to another
+/// workspace, not the one the navigation began on.
+#[test]
+fn strip_navigation_commits_before_a_wheel_moves_the_column() {
+    let mut f = navigating();
+    let (a, b, c) = (f.id_a, f.id_b, f.id_c);
+    tap3(&mut f, ARROW_RIGHT_KEYCODE);
+    press(&mut f.manager, &mut f.comp, CTRL_LEFT_KEYCODE);
+    axis(&mut f.manager, &mut f.comp, 120.0, 0.0);
+    assert_eq!(strip_order(&f), [a, c, b]);
+    assert_eq!(f.manager.model().focused(), Some(b));
+    release(&mut f.manager, &mut f.comp, CTRL_LEFT_KEYCODE);
+
+    tap3(&mut f, ARROW_LEFT_KEYCODE);
+    assert_eq!(f.manager.strip_selected(), Some(c));
+    press(&mut f.manager, &mut f.comp, CTRL_LEFT_KEYCODE);
+    axis(&mut f.manager, &mut f.comp, 0.0, 120.0);
+    let workspaces = [a, b, c].map(|id| f.manager.model().window(id).unwrap().workspace);
+    assert_eq!(workspaces, [0, 0, 1]);
+    assert_eq!(f.manager.model().focused(), Some(c));
+}
+
+/// Committing leaves the view where the selection put it, both on another
+/// window and back on the one the navigation began on.
+#[test]
+fn strip_navigation_commit_keeps_the_previewed_view() {
+    let mut f = navigating();
+    for keycode in [ARROW_RIGHT_KEYCODE, ARROW_RIGHT_KEYCODE, ARROW_LEFT_KEYCODE] {
+        tap3(&mut f, keycode);
+    }
+    assert_eq!(f.manager.strip_selected(), Some(f.id_b));
+    assert_eq!(f.manager.strip_offset(), 632.0);
+    release(&mut f.manager, &mut f.comp, SUPER_LEFT_KEYCODE);
+    assert_eq!(f.manager.model().focused(), Some(f.id_b));
+    assert_eq!(f.manager.strip_offset(), 632.0);
+
+    // Beta to alpha and back: whole in view at the strip's start too.
+    press(&mut f.manager, &mut f.comp, SUPER_LEFT_KEYCODE);
+    tap3(&mut f, ARROW_LEFT_KEYCODE);
+    tap3(&mut f, ARROW_RIGHT_KEYCODE);
+    assert_eq!(f.manager.strip_offset(), 0.0);
+    release(&mut f.manager, &mut f.comp, SUPER_LEFT_KEYCODE);
+    assert_eq!(f.manager.model().focused(), Some(f.id_b));
+    assert_eq!(f.manager.strip_offset(), 0.0);
+}
+
+/// An open switcher owns Super's release and Escape: a wheel step under it
+/// starts no navigation, and a switcher chord ends one under way.
+#[test]
+fn strip_navigation_leaves_super_release_and_escape_to_an_open_switcher() {
+    for (keycode, action) in [
+        (SUPER_LEFT_KEYCODE, SwitcherAction::Commit),
+        (ESCAPE_KEYCODE, SwitcherAction::Cancel),
+    ] {
+        let mut f = navigating();
+        tap3(&mut f, TAB_KEYCODE);
+        assert_eq!(
+            f.manager.take_switcher_queue(),
+            vec![SwitcherAction::Step { forward: true }]
+        );
+        axis(&mut f.manager, &mut f.comp, 120.0, 0.0);
+        assert_eq!(f.manager.model().focused(), Some(f.id_b));
+        if keycode == ESCAPE_KEYCODE {
+            press(&mut f.manager, &mut f.comp, keycode);
+        } else {
+            release(&mut f.manager, &mut f.comp, keycode);
+        }
+        assert_eq!(f.manager.take_switcher_queue(), vec![action]);
+    }
+
+    // The shell may bind a switcher to a navigation key.
+    let mut f = navigating();
+    f.manager
+        .set_switcher_keys(vec![tuna_shell_control::SwitcherKey {
+            kind: tuna_shell_control::SwitcherKeyKind::Applications,
+            keysym: 0xff53, // Right
+            mods: tuna_shell_control::MOD_LOGO,
+        }]);
+    axis(&mut f.manager, &mut f.comp, 120.0, 0.0);
+    assert_eq!(f.manager.strip_selected(), Some(f.id_b));
+    tap3(&mut f, ARROW_RIGHT_KEYCODE);
+    assert_eq!(f.manager.model().focused(), Some(f.id_b));
+    release(&mut f.manager, &mut f.comp, SUPER_LEFT_KEYCODE);
+    assert_eq!(
+        f.manager.take_switcher_queue(),
+        vec![
+            SwitcherAction::Step { forward: true },
+            SwitcherAction::Commit
+        ]
+    );
+}
+
+/// A selected window that is minimized or leaves the workspace is dropped
+/// for the one selected before it, or the starting window.
+#[test]
+fn strip_navigation_drops_a_selected_window_that_goes_away() {
+    // Minimized: back to alpha, in view, and beta stays minimized.
+    let mut f = navigating();
+    tap3(&mut f, ARROW_RIGHT_KEYCODE);
+    assert!(f.manager.minimize(&mut f.comp.state, f.id_b));
+    f.manager.reconcile(&mut f.comp.state);
+    assert_eq!(f.manager.strip_selected(), Some(f.id_a));
+    release(&mut f.manager, &mut f.comp, SUPER_LEFT_KEYCODE);
+    assert_eq!(f.manager.model().focused(), Some(f.id_a));
+    assert!(f.manager.is_minimized(f.id_b));
+
+    // Choosing the column of a window already minimized restores it, as
+    // focusing it does.
+    press(&mut f.manager, &mut f.comp, SUPER_LEFT_KEYCODE);
+    tap3(&mut f, ARROW_RIGHT_KEYCODE);
+    f.manager.reconcile(&mut f.comp.state);
+    assert_eq!(f.manager.strip_selected(), Some(f.id_b));
+    release(&mut f.manager, &mut f.comp, SUPER_LEFT_KEYCODE);
+    assert_eq!(f.manager.model().focused(), Some(f.id_b));
+    assert!(!f.manager.is_minimized(f.id_b));
+
+    // The one selected before it comes first.
+    let mut f = navigating();
+    tap3(&mut f, ARROW_RIGHT_KEYCODE);
+    tap3(&mut f, ARROW_RIGHT_KEYCODE);
+    assert!(f.manager.minimize(&mut f.comp.state, f.id_c));
+    assert_eq!(f.manager.strip_selected(), Some(f.id_b));
+
+    // Moved to another workspace, with and without a tick before the
+    // release.
+    for tick in [true, false] {
+        let mut f = navigating();
+        tap3(&mut f, ARROW_RIGHT_KEYCODE);
+        tap3(&mut f, ARROW_RIGHT_KEYCODE);
+        tap3(&mut f, ARROW_RIGHT_KEYCODE);
+        assert!(f.manager.move_to_workspace(&mut f.comp.state, f.id_b, 1));
+        assert!(f.manager.move_to_workspace(&mut f.comp.state, f.id_c, 1));
+        if tick {
+            f.manager.reconcile(&mut f.comp.state);
+        }
+        assert_eq!(f.manager.strip_selected(), Some(f.id_a));
+        release(&mut f.manager, &mut f.comp, SUPER_LEFT_KEYCODE);
+        assert_eq!(f.manager.model().focused(), Some(f.id_a));
+        assert_eq!(f.manager.strip_offset(), 0.0);
+    }
+}
+
+/// When the starting window is minimized or leaves the workspace, focus
+/// goes to the selected window, not to the top of the stack.
+#[test]
+fn strip_navigation_focuses_the_selection_when_the_starting_window_goes_away() {
+    for minimize in [true, false] {
+        let mut f = navigating();
+        tap3(&mut f, ARROW_RIGHT_KEYCODE);
+        if minimize {
+            assert!(f.manager.minimize(&mut f.comp.state, f.id_a));
+        } else {
+            assert!(f.manager.move_to_workspace(&mut f.comp.state, f.id_a, 1));
+        }
+        assert_eq!(f.manager.model().focused(), Some(f.id_b));
+        f.manager.reconcile(&mut f.comp.state);
+        release(&mut f.manager, &mut f.comp, SUPER_LEFT_KEYCODE);
+        assert_eq!(f.manager.model().focused(), Some(f.id_b));
+    }
+}
+
+/// Beta selected from alpha, with the view drawn where it settles: the
+/// stylus and the pointer hit what is drawn.
+fn beta_selected() -> ThreeFixture {
+    let mut f = navigating();
+    tap3(&mut f, ARROW_RIGHT_KEYCODE);
+    while f.manager.step_strip_view(1.0 / 60.0) {}
+    assert_eq!(f.manager.strip_selected(), Some(f.id_b));
+    assert_eq!(f.manager.model().focused(), Some(f.id_a));
+    assert_eq!(f.manager.window_at((200.0, 400.0).into()), Some(f.id_a));
+    f
+}
+
+/// A stylus tip going down at `pos`, or one of its other presses.
+fn stylus_events(pos: (f64, f64)) -> [TabletEvent; 3] {
+    let tablet = TabletDescriptor {
+        name: "tablet".into(),
+        usb_id: None,
+        syspath: None,
+    };
+    let tool = TabletToolDescriptor {
+        tool_type: TabletToolType::Pen,
+        hardware_serial: 1,
+        hardware_id_wacom: 0,
+        capabilities: TabletToolCapabilities::empty(),
+    };
+    [
+        TabletEvent::Tip {
+            tablet: tablet.clone(),
+            tool: tool.clone(),
+            down: true,
+            pos: pos.into(),
+            time: 5000,
+        },
+        TabletEvent::Button {
+            tablet,
+            tool,
+            button: 0x14b, // BTN_STYLUS
+            pressed: true,
+            time: 5000,
+        },
+        TabletEvent::PadButton {
+            pad: TabletPadDescriptor {
+                name: "pad".into(),
+                syspath: None,
+                buttons: 1,
+                groups: Vec::new(),
+            },
+            button: 0,
+            pressed: true,
+            mode: None,
+            time: 5000,
+        },
+    ]
+}
+
+/// A stylus or pad press ends a navigation as a click does: Super's
+/// release must not take the focus from what was tapped.
+#[test]
+fn strip_navigation_commits_on_a_stylus_or_pad_press() {
+    // The tip on the starting window keeps the focus there.
+    let mut f = beta_selected();
+    let [tip, button, pad] = stylus_events((200.0, 400.0));
+    // Under the lock only the lock surface hears the stylus.
+    let lock = f.manager.surface_of(f.id_c).unwrap();
+    f.manager
+        .tablet_input(&mut f.comp.state, tip.clone(), Some(&lock));
+    assert_eq!(f.manager.model().focused(), Some(f.id_a));
+    assert_eq!(f.manager.strip_selected(), Some(f.id_b));
+    f.manager.tablet_input(&mut f.comp.state, tip, None);
+    assert_eq!(f.manager.strip_selected(), Some(f.id_a));
+    release(&mut f.manager, &mut f.comp, SUPER_LEFT_KEYCODE);
+    assert_eq!(f.manager.model().focused(), Some(f.id_a));
+
+    // The other buttons focus nothing themselves; they act with the
+    // selected window focused.
+    for event in [button, pad] {
+        let mut f = beta_selected();
+        f.manager.tablet_input(&mut f.comp.state, event, None);
+        assert_eq!(f.manager.model().focused(), Some(f.id_b));
+    }
+
+    // A panel menu tapped with the stylus keeps the keyboard.
+    let mut f = beta_selected();
+    let (_conn, _queue, _client, _surface, _layer) =
+        shell_layer(&mut f.comp, "tuna-panel", KeyboardInteractivity::OnDemand);
+    let [tip, ..] = stylus_events((200.0, 100.0));
+    f.manager.tablet_input(&mut f.comp.state, tip, None);
+    let keyboard = f.comp.test_seat().get_keyboard().unwrap();
+    let held = keyboard.current_focus();
+    assert!(held.is_some());
+    assert!([f.id_a, f.id_b, f.id_c]
+        .into_iter()
+        .all(|id| f.manager.surface_of(id) != held));
+    release(&mut f.manager, &mut f.comp, SUPER_LEFT_KEYCODE);
+    assert_eq!(keyboard.current_focus(), held);
+}
+
+/// Activating or hovering the window a navigation began on ends it there,
+/// in view, as focus moving to any other window does.
+#[test]
+fn strip_navigation_ends_when_the_starting_window_is_chosen_again() {
+    // Activated: the shell, or the application's own xdg-activation.
+    let mut f = navigating();
+    tap3(&mut f, ARROW_RIGHT_KEYCODE);
+    tap3(&mut f, ARROW_RIGHT_KEYCODE);
+    assert_eq!(f.manager.strip_offset(), 632.0);
+    assert!(f.manager.focus(&mut f.comp.state, Some(f.id_a)));
+    assert_eq!(f.manager.strip_selected(), Some(f.id_a));
+    assert_eq!(f.manager.strip_offset(), 0.0);
+    release(&mut f.manager, &mut f.comp, SUPER_LEFT_KEYCODE);
+    assert_eq!(f.manager.model().focused(), Some(f.id_a));
+
+    // Hovered, where focus follows the pointer.
+    for mode in [FocusMode::Sloppy, FocusMode::Mouse] {
+        let mut f = beta_selected();
+        f.manager.set_focus_policy(policy(mode));
+        hover(&mut f, 200.0, 400.0);
+        assert_eq!(f.manager.strip_selected(), Some(f.id_a));
+        release(&mut f.manager, &mut f.comp, SUPER_LEFT_KEYCODE);
+        assert_eq!(f.manager.model().focused(), Some(f.id_a));
     }
 }
 
@@ -4152,35 +4584,36 @@ fn super_wheel_focuses_columns_like_niri() {
     let before = f.client_a.pointer_axes;
     press(&mut f.manager, &mut f.comp, SUPER_LEFT_KEYCODE);
     axis(&mut f.manager, &mut f.comp, 120.0, 0.0);
-    assert_eq!(f.manager.model().focused(), Some(f.id_b));
+    assert_eq!(f.manager.strip_selected(), Some(f.id_b));
     // A high-resolution wheel: half a detent does nothing yet.
     axis(&mut f.manager, &mut f.comp, 60.0, 0.0);
-    assert_eq!(f.manager.model().focused(), Some(f.id_b));
+    assert_eq!(f.manager.strip_selected(), Some(f.id_b));
     axis(&mut f.manager, &mut f.comp, 60.0, 0.0);
-    assert_eq!(f.manager.model().focused(), Some(f.id_c));
+    assert_eq!(f.manager.strip_selected(), Some(f.id_c));
     // Past the last column focus stays.
     axis(&mut f.manager, &mut f.comp, 120.0, 0.0);
-    assert_eq!(f.manager.model().focused(), Some(f.id_c));
+    assert_eq!(f.manager.strip_selected(), Some(f.id_c));
     axis(&mut f.manager, &mut f.comp, -120.0, 0.0);
-    assert_eq!(f.manager.model().focused(), Some(f.id_b));
+    assert_eq!(f.manager.strip_selected(), Some(f.id_b));
     press(&mut f.manager, &mut f.comp, SHIFT_LEFT_KEYCODE);
     axis(&mut f.manager, &mut f.comp, 0.0, -120.0);
-    assert_eq!(f.manager.model().focused(), Some(f.id_a));
+    assert_eq!(f.manager.strip_selected(), Some(f.id_a));
     axis(&mut f.manager, &mut f.comp, 0.0, 240.0);
-    assert_eq!(f.manager.model().focused(), Some(f.id_c));
+    assert_eq!(f.manager.strip_selected(), Some(f.id_c));
     // A Shift+wheel click that arrives on both axes (nested X11) is still
     // one column, not two: c -> b, then b -> a is one click each way.
     axis(&mut f.manager, &mut f.comp, -120.0, -120.0);
-    assert_eq!(f.manager.model().focused(), Some(f.id_b));
+    assert_eq!(f.manager.strip_selected(), Some(f.id_b));
     axis(&mut f.manager, &mut f.comp, 120.0, 120.0);
-    assert_eq!(f.manager.model().focused(), Some(f.id_c));
+    assert_eq!(f.manager.strip_selected(), Some(f.id_c));
     // A device that turns Shift+wheel into horizontal scrolling moves one.
     axis(&mut f.manager, &mut f.comp, -120.0, 0.0);
-    assert_eq!(f.manager.model().focused(), Some(f.id_b));
+    assert_eq!(f.manager.strip_selected(), Some(f.id_b));
     axis(&mut f.manager, &mut f.comp, 120.0, 0.0);
-    assert_eq!(f.manager.model().focused(), Some(f.id_c));
+    assert_eq!(f.manager.strip_selected(), Some(f.id_c));
     release(&mut f.manager, &mut f.comp, SHIFT_LEFT_KEYCODE);
     release(&mut f.manager, &mut f.comp, SUPER_LEFT_KEYCODE);
+    assert_eq!(f.manager.model().focused(), Some(f.id_c));
     // The view followed focus, as for Super+arrows.
     assert_eq!(f.manager.strip_offset(), 632.0);
     sync_client(&mut f.comp, &f.conn_a, &mut f.queue_a, &mut f.client_a);
@@ -13853,6 +14286,169 @@ fn mosaic_drop_on_a_slot_reorders_and_persists_across_relaunch() {
     assert_eq!((x(&f, f.id_b), x(&f, f.id_a)), (236, 544));
 }
 
+/// Mosaic (experiment, #2033): held over another window's slot, the tile
+/// preview shows where the dragged window lands: not the slot itself, as
+/// the row is centred again. Over its own slot, or none, there is none.
+#[test]
+fn mosaic_drag_previews_where_the_window_lands() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut f = mosaic_with_order_store(&dir.path().join("mosaic-order.json"));
+    let (a, b) = (f.id_a, f.id_b);
+    for to in [(640.0, 700.0).into(), mosaic_centre(&f, a)] {
+        mosaic_hold(&mut f, a, to);
+        assert_eq!(f.manager.tile_preview(&f.comp.state), None, "at {to:?}");
+        mosaic_let_go(&mut f);
+    }
+
+    let (to, slot) = (mosaic_centre(&f, b), f.manager.geometry(b).unwrap());
+    mosaic_hold(&mut f, a, to);
+    let (dragged, rect) = f.manager.tile_preview(&f.comp.state).expect("a preview");
+    assert_eq!(dragged, a);
+    assert_ne!(rect, slot);
+    mosaic_let_go(&mut f);
+    assert_mosaic_tiled(&f, &[b, a]);
+    assert_eq!(f.manager.geometry(a), Some(rect));
+    assert_eq!(f.manager.tile_preview(&f.comp.state), None);
+}
+
+/// Mosaic (experiment, #2033): the drop ranks shrunk windows by their use
+/// anew, so the preview has the size the dragged window grows back to.
+#[test]
+fn mosaic_drag_previews_the_size_a_shrunk_window_lands_at() {
+    let mut f = mosaic_shrunk(true);
+    let (a, b) = (f.id_a, f.id_b);
+    let shrunk = f.manager.geometry(b).unwrap().size;
+    assert!(shrunk.w < 870, "beta was not shrunk: {shrunk:?}");
+    let to = mosaic_centre(&f, a);
+    mosaic_hold(&mut f, b, to);
+    let (dragged, rect) = f.manager.tile_preview(&f.comp.state).expect("a preview");
+    assert_eq!(dragged, b);
+    assert_eq!((rect.size.w, rect.size.h), (870, 690));
+    mosaic_let_go(&mut f);
+    assert_mosaic_tiled(&f, &[b, a]);
+    assert_eq!(f.manager.geometry(b), Some(rect));
+}
+
+/// Mosaic (experiment, #2033): a window that goes away during the drag is
+/// left out of the preview, as it is out of the layout after the drop.
+#[test]
+fn mosaic_drag_preview_leaves_out_a_window_minimized_meanwhile() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut f = mosaic_with_order_store(&dir.path().join("mosaic-order.json"));
+    let (a, b) = (f.id_a, f.id_b);
+    let c = mosaic_open(&mut f, "c");
+    let to = mosaic_centre(&f, b);
+    mosaic_hold(&mut f, a, to);
+    let (_, with_c) = f.manager.tile_preview(&f.comp.state).expect("a preview");
+    assert!(f.manager.minimize(&mut f.comp.state, c.id));
+    let (_, rect) = f.manager.tile_preview(&f.comp.state).expect("a preview");
+    assert_ne!(rect, with_c);
+    mosaic_let_go(&mut f);
+    assert_mosaic_tiled(&f, &[b, a]);
+    assert_eq!(f.manager.geometry(a), Some(rect));
+}
+
+/// Mosaic (experiment, #2033): a window that opens, or comes back, during
+/// the drag is in the preview, at the place it takes in the layout after the
+/// drop.
+#[test]
+fn mosaic_drag_preview_makes_room_for_a_window_that_joins_meanwhile() {
+    use tuna_shell_control::WindowAction::{ToggleMosaicFloat, ToggleTiledLeft};
+    let lands_with = |f: &mut Fixture, alone: Option<Rectangle<i32, Logical>>, tiled: &[u64]| {
+        let (_, rect) = f.manager.tile_preview(&f.comp.state).expect("a preview");
+        assert_ne!(Some(rect), alone);
+        mosaic_let_go(f);
+        assert_mosaic_tiled(f, tiled);
+        assert_eq!(f.manager.geometry(f.id_a), Some(rect));
+    };
+
+    // Opened: as the newest, also when its app had the first place before.
+    for remembered in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        let mut f = mosaic_with_order_store(&dir.path().join("mosaic-order.json"));
+        let (a, b) = (f.id_a, f.id_b);
+        if remembered {
+            let c = mosaic_open(&mut f, "c");
+            mosaic_drop_on(&mut f, c.id, a);
+            assert_mosaic_tiled(&f, &[c.id, a, b]);
+            mosaic_close(&mut f, c);
+        }
+        let to = mosaic_centre(&f, b);
+        mosaic_hold(&mut f, a, to);
+        let alone = f.manager.tile_preview(&f.comp.state).map(|(_, rect)| rect);
+        let c = mosaic_open(&mut f, "c");
+        lands_with(&mut f, alone, &[b, a, c.id]);
+    }
+
+    // Minimized, floated above the mosaic or tiled to an edge, and back.
+    for action in [None, Some(ToggleMosaicFloat), Some(ToggleTiledLeft)] {
+        let dir = tempfile::tempdir().unwrap();
+        let mut f = mosaic_with_order_store(&dir.path().join("mosaic-order.json"));
+        let (a, b) = (f.id_a, f.id_b);
+        let c = mosaic_open(&mut f, "c");
+        assert!(match action {
+            None => f.manager.minimize(&mut f.comp.state, c.id),
+            Some(action) => f.manager.window_action(&mut f.comp.state, c.id, action),
+        });
+        // Above the tiled one, which covers its corner.
+        assert!(f.manager.focus(&mut f.comp.state, Some(a)));
+        f.manager.reconcile(&mut f.comp.state);
+        assert_mosaic_tiled(&f, &[a, b]);
+        let to = mosaic_centre(&f, b);
+        mosaic_hold(&mut f, a, to);
+        let alone = f.manager.tile_preview(&f.comp.state).map(|(_, rect)| rect);
+        assert!(match action {
+            None => f.manager.focus(&mut f.comp.state, Some(c.id)),
+            Some(action) => f.manager.window_action(&mut f.comp.state, c.id, action),
+        });
+        f.manager.reconcile(&mut f.comp.state);
+        lands_with(&mut f, alone, &[b, a, c.id]);
+    }
+}
+
+/// Mosaic (experiment, #2033): a window that changes its own size during the
+/// drag has the new one in the preview, as in the layout after the drop.
+#[test]
+fn mosaic_drag_preview_follows_a_window_resized_meanwhile() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut f = mosaic_with_order_store(&dir.path().join("mosaic-order.json"));
+    let (a, b) = (f.id_a, f.id_b);
+    let to = mosaic_centre(&f, b);
+    mosaic_hold(&mut f, a, to);
+    let (_, before) = f.manager.tile_preview(&f.comp.state).expect("a preview");
+    fix_beta_size(&mut f, (400, 300));
+    f.manager.reconcile(&mut f.comp.state);
+    let (_, rect) = f.manager.tile_preview(&f.comp.state).expect("a preview");
+    assert_ne!(rect, before);
+    mosaic_let_go(&mut f);
+    assert_mosaic_tiled(&f, &[b, a]);
+    assert_eq!(f.manager.geometry(a), Some(rect));
+}
+
+/// Mosaic (experiment, #2033): at a screen edge a tiled window's preview is
+/// the area it snaps to, and without `edge-tiling` there is none.
+#[test]
+fn mosaic_drag_to_a_screen_edge_previews_the_snap() {
+    for edge_tiling in [true, false] {
+        let dir = tempfile::tempdir().unwrap();
+        let mut f = mosaic_with_order_store(&dir.path().join("mosaic-order.json"));
+        f.manager.apply_workspace_policy(
+            &mut f.comp.state,
+            tuna_shell_control::WorkspacePolicy {
+                edge_tiling,
+                ..Default::default()
+            },
+        );
+        let a = f.id_a;
+        mosaic_hold(&mut f, a, (1279.0, 400.0).into());
+        let right = Rectangle::new((640, 32).into(), (640, 768).into());
+        assert_eq!(
+            f.manager.tile_preview(&f.comp.state),
+            edge_tiling.then_some((a, right))
+        );
+    }
+}
+
 /// A further window of alpha's client.
 struct ExtraWindow {
     id: u64,
@@ -14074,7 +14670,9 @@ fn mosaic_drop_of_an_overflowing_window_keeps_the_order() {
     let mut f = mosaic_overflowing(MosaicOverflow::Transient);
     let (a, b) = (f.id_a, f.id_b);
     let to = mosaic_centre(&f, a) + Point::from((30.0, 0.0));
-    mosaic_drag(&mut f, b, to);
+    mosaic_hold(&mut f, b, to);
+    assert_eq!(f.manager.tile_preview(&f.comp.state), None);
+    mosaic_let_go(&mut f);
     let summary = f.manager.mosaic_summary();
     assert_eq!(summary["tiled"], serde_json::json!([a]));
     assert_eq!(summary["overflow"], serde_json::json!([b]));
@@ -14102,6 +14700,7 @@ fn mosaic_snapping_move_over_a_slot_keeps_the_order() {
     press(&mut f.manager, &mut f.comp, SHIFT_LEFT_KEYCODE);
     f.manager
         .pointer_motion(&mut f.comp.state, to + Point::from((1.0, 0.0)), 12);
+    assert_eq!(f.manager.tile_preview(&f.comp.state), None);
     mosaic_let_go(&mut f);
     release(&mut f.manager, &mut f.comp, SHIFT_LEFT_KEYCODE);
     assert_eq!(f.manager.geometry(a).unwrap(), home);
@@ -14123,11 +14722,14 @@ fn mosaic_drop_on_a_slot_reorders_without_edge_tiling() {
     );
     let (a, b) = (f.id_a, f.id_b);
     let to = mosaic_centre(&f, b);
-    mosaic_drag(&mut f, a, to);
+    mosaic_hold(&mut f, a, to);
+    let (_, rect) = f.manager.tile_preview(&f.comp.state).expect("a preview");
+    mosaic_let_go(&mut f);
     assert_eq!(
         f.manager.mosaic_summary()["tiled"],
         serde_json::json!([b, a])
     );
+    assert_eq!(f.manager.geometry(a), Some(rect));
 }
 
 /// Mosaic (experiment, #2033): a click that ends a keyboard move (Alt+F7)
@@ -14143,6 +14745,7 @@ fn mosaic_click_ending_a_keyboard_move_keeps_the_order() {
         .manager
         .window_action(&mut f.comp.state, a, tuna_shell_control::WindowAction::Move));
     assert!(f.manager.grab_active());
+    assert_eq!(f.manager.tile_preview(&f.comp.state), None);
     f.manager
         .pointer_button(&mut f.comp.state, BTN_LEFT, true, 11);
     f.manager
@@ -14197,7 +14800,9 @@ fn mosaic_drop_on_a_slot_not_shown_keeps_the_order() {
     let (a, b) = (f.id_a, f.id_b);
     let to = mosaic_centre(&f, b);
     mosaic_hold(&mut f, a, to);
+    assert!(f.manager.tile_preview(&f.comp.state).is_some());
     assert!(f.manager.minimize(&mut f.comp.state, b));
+    assert_eq!(f.manager.tile_preview(&f.comp.state), None);
     mosaic_let_go(&mut f);
     assert!(f.manager.focus(&mut f.comp.state, Some(b)));
     f.manager.reconcile(&mut f.comp.state);
@@ -14207,7 +14812,9 @@ fn mosaic_drop_on_a_slot_not_shown_keeps_the_order() {
     let (a, b) = (f.id_a, f.id_b);
     let to = mosaic_centre(&f, b);
     mosaic_hold(&mut f, a, to);
+    assert!(f.manager.tile_preview(&f.comp.state).is_some());
     assert!(f.manager.set_maximized(&mut f.comp.state, b, true));
+    assert_eq!(f.manager.tile_preview(&f.comp.state), None);
     mosaic_let_go(&mut f);
     assert!(f.manager.set_maximized(&mut f.comp.state, b, false));
     f.manager.reconcile(&mut f.comp.state);
@@ -14216,7 +14823,9 @@ fn mosaic_drop_on_a_slot_not_shown_keeps_the_order() {
     let mut f = mosaic_with_order_store(&store);
     let (a, to) = (f.id_a, mosaic_centre(&f, f.id_b));
     mosaic_hold(&mut f, a, to);
+    assert!(f.manager.tile_preview(&f.comp.state).is_some());
     f.manager.set_overview_open(true);
+    assert_eq!(f.manager.tile_preview(&f.comp.state), None);
     mosaic_let_go(&mut f);
     f.manager.set_overview_open(false);
     f.manager.reconcile(&mut f.comp.state);
@@ -14232,7 +14841,9 @@ fn mosaic_drop_on_a_slot_not_shown_keeps_the_order() {
     f.manager.reconcile(&mut f.comp.state);
     let to = mosaic_centre(&f, b);
     mosaic_hold(&mut f, a, to);
+    assert!(f.manager.tile_preview(&f.comp.state).is_some());
     assert!(f.manager.switch_relative(&mut f.comp.state, 1));
+    assert_eq!(f.manager.tile_preview(&f.comp.state), None);
     mosaic_let_go(&mut f);
     assert_mosaic_order_untouched(f, &store);
 }

@@ -87,6 +87,12 @@ port_skip() {
     echo "tuna-gtk-shell-proof: $1 skipped (source build only)"
 }
 
+# manifest_sandboxed FILE: it declares [sandbox] and reads dconf settings.
+# Whether Landlock is in force depends on the runner's kernel.
+manifest_sandboxed() {
+    grep -qx '\[sandbox\]' "$1" && grep -q '^fs-read = \[.*"~/\.config/dconf"' "$1"
+}
+
 syncthing_gate() {
     port_skip G-EXT-SYNCTHING && return 0
     st_dir="$ARTIFACTS/syncthing-standin"
@@ -134,6 +140,11 @@ budslink_gate() {
         kill "$bl_pid" 2>/dev/null || true
         port_stop
         fail G-EXT-BUDSLINK "the earbuds' menu did not open with its rows"
+    }
+    manifest_sandboxed "$port_manifest" || {
+        kill "$bl_pid" 2>/dev/null || true
+        port_stop
+        fail G-EXT-BUDSLINK "the BudsLink manifest does not declare its sandbox needs"
     }
     extension_shot org.tuna.extensions.BudsLink menu right
     kill "$bl_pid" 2>/dev/null || true

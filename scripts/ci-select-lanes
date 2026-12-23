@@ -198,6 +198,10 @@ CODE_OWNED = [
     ("crates/compositor/src/mutter.rs", ["hotplug", "portal-security"]),
     ("scripts/lib/tuna-portal-capture-client.py", ["portal-security"]),
     ("scripts/lib/tuna-pipewire-dump.py", ["portal-security"]),
+    # V-STOCK-SOUND-MIXER (#1733): the shell slider following stock Settings.
+    ("crates/shell-gtk/src/audio_state.rs", ["portal-security"]),
+    ("scripts/lib/tuna-stock-sound-proof.py", ["portal-security"]),
+    ("scripts/lib/tuna_stock_sound.py", ["portal-security"]),
     ("crates/compositor/src/mutter/*", ["hotplug"]),
     ("crates/compositor/src/runtime/display.rs", ["hotplug"]),
     ("crates/shell-gtk/src/lock.rs", ["hotplug"]),
@@ -316,14 +320,18 @@ OWNED = [
     ("crates/extension/src/scope.rs", ["gtk-shell"]),
     ("crates/extension/tests/broker.rs", ["gtk-shell"]),
     # GNOME 51 reference capture diagnostics, its workspace-motion,
-    # workspace-swipe and close-dialog scripts and the workspace-motion distiller are tested
-    # without the container in desktop-proofs.
+    # workspace-swipe, pointer-a11y and close-dialog scripts and the
+    # workspace-motion and pointer-a11y distillers are tested without the
+    # container in desktop-proofs.
     ("scripts/tuna-gnome-reference", ["desktop-proofs"]),
     ("scripts/lib/tuna-gnome-reference-tests.sh", ["desktop-proofs"]),
     ("scripts/tuna-workspace-motion-reference", ["desktop-proofs"]),
     ("scripts/lib/tuna-workspace-motion-reference-tests.py", ["desktop-proofs"]),
     ("tests/gnome-reference/workspace-motion.js", ["desktop-proofs"]),
     ("tests/gnome-reference/workspace-swipe.js", ["desktop-proofs"]),
+    ("scripts/tuna-pointer-a11y-reference", ["desktop-proofs"]),
+    ("scripts/lib/tuna-pointer-a11y-reference-tests.py", ["desktop-proofs"]),
+    ("tests/gnome-reference/pointer-a11y.js", ["desktop-proofs"]),
     ("tests/gnome-reference/close-dialog.js", ["desktop-proofs"]),
     ("scripts/lib/tuna-close-dialog-compare", ["desktop-proofs"]),
     ("scripts/tuna-gtk-shell-proof", ["gtk-shell", "journey"]),

@@ -100,6 +100,9 @@ class Selection(unittest.TestCase):
                      "scripts/lib/tuna-workspace-motion-reference-tests.py",
                      "tests/gnome-reference/workspace-motion.js",
                      "tests/gnome-reference/workspace-swipe.js",
+                     "scripts/tuna-pointer-a11y-reference",
+                     "scripts/lib/tuna-pointer-a11y-reference-tests.py",
+                     "tests/gnome-reference/pointer-a11y.js",
                      "tests/gnome-reference/close-dialog.js",
                      "scripts/lib/tuna-close-dialog-compare"):
             for run in (0, 4):
@@ -385,6 +388,17 @@ class Selection(unittest.TestCase):
                 with self.subTest(path=path, run=run):
                     lanes = pr(path, run=run)
                     self.assertTrue({"portal-security", "gtk-shell", "arch-package"} <= set(lanes))
+        # V-STOCK-SOUND-MIXER (#1733): only portal-security drives stock
+        # Settings' Sound panel; the sources keep the lanes they had.
+        for path in ("crates/shell-gtk/src/audio_state.rs", "scripts/lib/tuna-stock-sound-proof.py",
+                     "scripts/lib/tuna_stock_sound.py"):
+            for run in range(len(m.ROTATION)):
+                with self.subTest(path=path, run=run):
+                    self.assertTrue({"portal-security", "arch-package", *m.CORE, *m.rotation(run, 2)}
+                                    <= set(pr(path, run=run)))
+        self.assertIn("portal-security", pr("tests/portal-reference/sound-run.sh"))
+        # Control: other shell code reaches it only by rotation.
+        self.assertNotIn("portal-security", pr("crates/shell-gtk/src/audio_devices.rs", run=0))
         # Control: other compositor code reaches hotplug only by rotation.
         self.assertNotIn("hotplug", pr("crates/compositor/src/lib.rs", run=0))
         self.assertIn("hotplug", m.ROTATION)

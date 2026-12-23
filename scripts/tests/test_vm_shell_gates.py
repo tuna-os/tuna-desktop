@@ -321,6 +321,8 @@ def sound_case(present=True, peak=None, **changes):
     peak = (9000 if present else 0) if peak is None else peak
     return {"module": "present" if present else "absent", "backend": "wayland", "sink": SINK,
             "module_maps": [MODULE] if present else [], "shown": True, "streams": [],
+            "settings": {"gtk-enable-event-sounds": True, "gtk-enable-input-feedback-sounds": True,
+                         "gtk-sound-theme-name": "freedesktop"},
             "pcm": {"bytes": 384000, "expected_bytes": 384000, "sha256": "cd" * 32, "peak": peak, "rms": peak / 20},
             **changes}
 
@@ -332,6 +334,14 @@ class SoundFeedback(unittest.TestCase):
 
     def test_both_cases_good_pass(self):
         self.assertEqual(self.problems(), [])
+
+    def test_a_silent_module_reports_the_clients_settings_and_streams(self):
+        silent = sound_case(peak=0, streams=[{"id": 52}, {"id": 53}])
+        message, = self.problems(positive=silent)
+        self.assertTrue(message.startswith("with the module, the sink's monitor peaked at 0 (RMS 0.0), not a sound"))
+        self.assertIn(str(silent["settings"]), message)
+        self.assertIn("2 output streams seen", message)
+        self.assertIn("0 output streams seen", "; ".join(self.problems(positive=sound_case(peak=0))))
 
     def test_each_broken_observation_is_named(self):
         sink = sound_identity()["sink"]["sinks"][0]
@@ -1349,6 +1359,18 @@ class SoundGuest(unittest.TestCase):
                                                      if getattr(n, "name", None) == "sound_client"))
         for player in ("subprocess", "canberra-gtk-play", "os.system", "GSound", "Gst", "beep"):
             self.assertNotIn(player, client)
+
+    def test_the_client_lets_the_module_play_before_it_makes_the_dialog(self):
+        source = (ROOT / "packaging" / "marlin" / "vm-lane" / "tuna-vm-desktop-gates").read_text()
+        client = next(n for n in ast.parse(source).body if getattr(n, "name", None) == "sound_client")
+        calls = [n for n in ast.walk(client) if isinstance(n, ast.Call)]
+        dialog = next(n.lineno for n in calls if ast.unparse(n.func) == "Gtk.MessageDialog")
+        enabled = {n.args[0].value: n.lineno for n in calls if ast.unparse(n.func) == "settings.set_property"
+                   and ast.unparse(n.args[1]) == "True"}
+        for name in ("gtk-enable-event-sounds", "gtk-enable-input-feedback-sounds"):
+            with self.subTest(name):
+                self.assertIn(name, enabled)
+                self.assertLess(enabled[name], dialog)
 
 
 def panel_frame(world):

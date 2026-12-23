@@ -54,7 +54,7 @@ bridge yet.
 | Alt+F4 | Ask the focused window to close |
 | Super+Shift+T | Switch the session to scroll mode, or from it back to the previous layout (saved in `org.tuna.shell.wm layout-mode`, like Quick Settings › Scrolling) |
 | Super+R / Super+Shift+R | Step the focused column through width presets (strip mode) |
-| Super+Left / Super+Right | Strip mode: focus the column left / right (plus Shift: move the column) |
+| Super+Left / Super+Right | Strip mode: select the column left / right (plus Shift: move the column). Releasing Super focuses the selected window, Escape goes back to the one you started on (PaperWM) |
 | Super+Up / Super+Down | Strip mode, in a shared column: focus the window above / below (plus Shift: move it); a lone window keeps the gnome meaning above |
 | Super+[ / Super+] | Strip mode: a lone window joins the bottom of the column on that side; a window sharing a column leaves it for a new column on that side (niri `consume-or-expel-window-left/right`) |
 | Super+, / Super+. | Strip mode: take the next column's top window into the focused column / send its bottom window out to a new column on the right (niri `consume-window-into-column` / `expel-window-from-column`) |
