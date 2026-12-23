@@ -1,0 +1,243 @@
+"""V-USB-PROTECTION's judgement, its drive against a scripted session, and
+the guest probe's sysfs reading and restore; no VM."""
+import ast
+import copy
+import json
+import re
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+sys.dont_write_bytecode = True
+ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / "scripts/lib"))
+import vm_usb_protection as gate
+
+TABLET = {"name": "1-1", "vendor": "0627", "product": "0001", "serial": "28754", "authorized": 1,
+          "interfaces": {"1-1:1.0": "usbhid"}}
+
+
+class Session:
+    """A guest with gsd's usb-protection plugin and USBGuard as GNOME 51 and
+    USBGuard 1.1.4 behave, plus the faults the gate must catch."""
+
+    def __init__(self, fault=None):
+        self.fault = fault
+        self.locked = self.protection = self.running = False
+        self.sticks, self.nodes, self.actions, self.inputs, self.plugs = {}, set(), [], [], []
+        self.stopped = 0
+
+    @property
+    def parameter(self):
+        if self.fault == "policy-never-blocks" or not self.protection or not self.locked:
+            return "block" if self.fault == "stays-blocked" and "seen-lock" in self.actions else "apply-policy"
+        return "block"
+
+    def cmd(self, command, **arguments):
+        if command == "human-monitor-command":
+            return "bus: xhci.0\n  type usb-bus\n  dev: usb-tablet\n"
+        if command == "blockdev-add":
+            assert arguments["driver"] == "null-co", arguments
+            self.nodes.add(arguments["node-name"])
+        elif command == "device_add":
+            assert arguments["driver"] == "usb-storage" and arguments["drive"] in self.nodes, arguments
+            assert arguments["bus"] == "xhci.0", arguments
+            allowed = self.parameter == "apply-policy"
+            if self.fault == "blocks-when-off" and not self.protection:
+                allowed = False
+            self.plugs.append((self.protection, self.locked))
+            self.sticks[arguments["id"]] = {"serial": arguments["serial"], "allowed": allowed}
+        elif command == "device_del":
+            if self.sticks.pop(arguments["id"], None) is None:
+                raise RuntimeError("device_del: not found")
+        elif command == "blockdev-del":
+            self.nodes.discard(arguments["node-name"])
+        else:
+            raise AssertionError(command)
+
+    def observation(self):
+        devices, decisions = [dict(TABLET)], ['4: allow id 0627:0001 serial "28754" name "QEMU USB Tablet"']
+        for index, stick in enumerate(self.sticks.values()):
+            allowed = stick["allowed"]
+            devices.append({"name": f"1-{index + 5}", "vendor": "46f4", "product": "0001", "serial": stick["serial"],
+                            "authorized": int(allowed), "interfaces": {"1-5:1.0": "usb-storage"} if allowed else {}})
+            decisions.append(f'{index + 9}: {"allow" if allowed else "block"} id 46f4:0001 serial "{stick["serial"]}"')
+        return {"available": True, "parameter": self.parameter, "devices": devices, "decisions": decisions,
+                "rules": ['1: allow id 0627:0001', '7: allow id *:* label "GNOME_SETTINGS_DAEMON_RULE"'],
+                "settings": {"usb-protection": str(self.protection).lower(), "usb-protection-level": "'lockscreen'"},
+                "locked": self.locked, "screensaver_active": self.locked}
+
+    def run(self, action, *arguments, timeout=30):
+        self.actions.append(action)
+        if action == "usbguard-start":
+            self.running = True
+            if self.fault == "start-fails":
+                return {"usbguard_error": "systemctl start usbguard.service exited 1: usbguard did not start"}
+            return {"version": "usbguard 1.1.4-14", "shipped": self.fault == "shipped",
+                    "available_before": False, "active_before": [], "stock_authorized": False,
+                    "baseline": [dict(TABLET)], **self.observation()}
+        if action == "usbguard-protection":
+            self.protection = arguments == ("true",)
+            return {}
+        if action == "usbguard-observe":
+            return self.observation()
+        if action == "usbguard-stop":
+            self.running, self.stopped = False, self.stopped + 1
+            return {"restored": self.fault != "not-restored", "errors": []}
+        if action == "lock-session":
+            self.locked = True
+            if self.protection:
+                self.actions.append("seen-lock")
+            return {}
+        if action == "unlock-session":
+            self.locked = False
+            if self.fault == "admits-on-unlock":
+                for stick in self.sticks.values():
+                    stick["allowed"] = True
+            return {}
+        assert action == "inventory", action
+        return {"state": {"locked": self.locked, "power_save_mode": 0}}
+
+    def password_unlock(self):
+        self.inputs.append("password")
+        self.locked = False
+
+
+def bus_from_qtree(text):
+    return re.search(r"bus: (\S+)", text).group(1)
+
+
+FAST = dict(POLL=0.005, HOLD=0.01, LOCK_TIMEOUT=0.1, POLICY_TIMEOUT=0.1, DEVICE_TIMEOUT=0.1, RECOVER_TIMEOUT=0.1)
+
+
+@patch.multiple(gate, **FAST)
+class Drive(unittest.TestCase):
+    def drive(self, session):
+        records, error = [], None
+        with tempfile.TemporaryDirectory() as evidence:
+            try:
+                gate.run(session, session, evidence, lambda *args: records.append(args), session.password_unlock,
+                         bus_from_qtree)
+            except RuntimeError as caught:
+                error = caught
+            written = json.loads(Path(evidence, "usb-protection.json").read_text())
+        self.assertEqual(len(records), 1)
+        self.assertEqual(records[0][0], "V-USB-PROTECTION")
+        self.assertFalse(session.sticks, "every hotplugged stick is removed")
+        self.assertEqual(session.stopped, 1, "USBGuard never outlives the gate")
+        self.assertFalse(session.locked)
+        return records[0][1], records[0][2], written, error
+
+    def fails(self, fault, text):
+        ok, detail, written, error = self.drive(Session(fault))
+        self.assertFalse(ok)
+        self.assertIn(text, detail)
+        return written, error
+
+    def test_lock_time_policy_with_its_controls_passes(self):
+        session = Session()
+        ok, detail, written, error = self.drive(session)
+        self.assertTrue(ok, detail)
+        self.assertIsNone(error)
+        # Off while locked (control), on while locked, on once unlocked.
+        self.assertEqual(session.plugs, [(False, True), (True, True), (True, False)])
+        self.assertEqual(session.inputs, [])
+        self.assertIsNone(written["error"])
+
+    def test_a_lock_that_never_blocks_fails(self):
+        self.fails("policy-never-blocks", "InsertedDevicePolicy never became block")
+
+    def test_a_policy_that_outlives_the_lock_fails(self):
+        self.fails("stays-blocked", "never returned to apply-policy")
+
+    def test_a_block_that_the_setting_did_not_cause_fails(self):
+        self.fails("blocks-when-off", "with usb-protection off")
+
+    def test_a_stick_admitted_by_the_unlock_alone_fails(self):
+        self.fails("admits-on-unlock", "authorized by the unlock")
+
+    def test_an_image_that_ships_usbguard_fails_the_disposition(self):
+        self.fails("shipped", "ships usbguard")
+
+    def test_a_failed_start_is_recorded_and_still_cleaned_up(self):
+        written, error = self.fails("start-fails", "usbguard did not start")
+        self.assertIsNone(error)
+        self.assertIn("usbguard did not start", written["error"])
+
+    def test_an_unrestored_guest_fails_and_stops_the_tour(self):
+        _, error = self.fails("not-restored", "not restored")
+        self.assertIsNotNone(error)
+
+
+class Problems(unittest.TestCase):
+    def setUp(self):
+        session = Session()
+        with tempfile.TemporaryDirectory() as evidence, patch.multiple(gate, **FAST):
+            gate.run(session, session, evidence, lambda *args: None, session.password_unlock, bus_from_qtree)
+            self.report = json.loads(Path(evidence, "usb-protection.json").read_text())
+
+    def test_nothing_observed_never_passes(self):
+        self.assertTrue(gate.problems({"start": None, "samples": [], "stop": None, "error": None}))
+        for step in gate.STEPS:
+            report = copy.deepcopy(self.report)
+            report["samples"] = [value for value in report["samples"] if value["step"] != step]
+            self.assertTrue(gate.problems(report), step)
+
+    def test_one_authorized_sample_in_the_hold_fails(self):
+        held = [value for value in self.report["samples"] if value["step"] == "on-locked-plugged"]
+        held[-1]["stick"].update(authorized=1, interfaces={"1-5:1.0": "usb-storage"})
+        self.assertIn("did not stay blocked", "; ".join(gate.problems(self.report)))
+
+    def test_a_missing_stick_is_not_a_blocked_one(self):
+        for value in self.report["samples"]:
+            if value["step"] == "on-locked-plugged":
+                value.update(stick=None, decision=None)
+        self.assertIn("did not stay blocked", "; ".join(gate.problems(self.report)))
+
+    def test_deauthorizing_the_guests_own_devices_fails(self):
+        self.report["start"]["devices"][0]["authorized"] = 0
+        self.assertIn("already plugged in", "; ".join(gate.problems(self.report)))
+
+
+def guest(*names, **scope):
+    source = ROOT / "packaging/marlin/vm-lane/tuna-vm-lifecycle"
+    body = [node for node in ast.parse(source.read_text()).body
+            if isinstance(node, ast.FunctionDef) and node.name in names]
+    assert len(body) == len(names), names
+    scope |= {"pathlib": __import__("pathlib"), "os": __import__("os")}
+    exec(compile(ast.Module(body=body, type_ignores=[]), str(source), "exec"), scope)
+    return scope
+
+
+class Guest(unittest.TestCase):
+    def test_sysfs_devices_are_read_and_their_authorization_restored(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+
+            def device(name, **files):
+                (root / name).mkdir()
+                for key, value in files.items():
+                    (root / name / key).write_text(value + "\n")
+            device("usb1", idVendor="1d6b", idProduct="0002", authorized="1", authorized_default="1")
+            device("1-1", idVendor="0627", idProduct="0001", serial="28754", authorized="1")
+            device("1-1:1.0", bInterfaceClass="03")
+            (root / "drivers-usbhid").mkdir()
+            (root / "1-1:1.0/driver").symlink_to(root / "drivers-usbhid")
+            device("1-5", idVendor="46f4", idProduct="0001", serial="TUNAUSB1", authorized="0")
+            scope = guest("usb_devices", "restore_usb_authorization")
+            before = scope["usb_devices"](root)
+            rows = {row["name"]: row for row in before}
+            self.assertEqual(sorted(rows), ["1-1", "1-5", "usb1"])
+            self.assertEqual(rows["1-1"]["interfaces"], {"1-1:1.0": "drivers-usbhid"})
+            self.assertEqual((rows["1-5"]["authorized"], rows["1-5"]["interfaces"]), (0, {}))
+            self.assertEqual(rows["usb1"]["authorized_default"], 1)
+            # What USBGuard leaves behind with RestoreControllerDeviceState=false.
+            (root / "usb1/authorized_default").write_text("0\n")
+            (root / "1-1/authorized").write_text("0\n")
+            scope["restore_usb_authorization"](before, root)
+            self.assertEqual(scope["usb_devices"](root), before)
+
+
+if __name__ == "__main__":
+    unittest.main()

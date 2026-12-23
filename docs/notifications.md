@@ -33,6 +33,34 @@ Tailscale extension.
 Bodies from `org.gtk.Notifications` and the notices the shell files itself
 are plain text: a tag in them is always shown as typed.
 
+## Images
+
+A picture sent with a `Notify` (an avatar, a preview) is drawn beside the
+text in the banner and the date menu card, apart from the app icon in the
+card's header. It is drawn at GNOME's 48 px, or 16 px for a `-symbolic` theme
+name. The lock screen does not show it.
+
+The first usable hint of these is taken; an invalid one, or one over a limit
+below, counts as not sent:
+
+1. `image-data`, then its old name `image_data`: raw pixels, `(iiibiiay)`,
+   with 8 bits per sample and either 3 channels without alpha or 4 with it.
+   The last row may leave out its padding.
+2. `image-path`, then its old name `image_path`: an icon-theme name (no `/`
+   or `:`), an absolute path, or a `file://` URI with no host or `localhost`.
+3. `icon_data`, the oldest name of `image-data`.
+
+Nothing in a notification makes the shell download anything: any other URI
+scheme or host is ignored. A picture, from pixels or from a file, is copied to
+`$XDG_RUNTIME_DIR/tuna-shell/notification-icons` when the notification
+arrives, so the sender may delete its file once `Notify` returns. The copy is
+removed when no notification shows it any more. An update (`replaces_id`)
+without an image hint clears the picture.
+
+The specification has no capability for the image hints, so
+`GetCapabilities` does not list one. `org.gtk.Notifications` senders use the
+notification's `icon` instead.
+
 ## Limits
 
 | What | Limit | Beyond it |
@@ -42,6 +70,6 @@ are plain text: a tag in them is always shown as typed.
 | App name, summary, action label | 1024 bytes each | Cut at a character boundary |
 | Icon, desktop entry, action key, sound | 4096 bytes each | Dropped |
 | Actions | 8 | The rest are dropped |
-
-The `image-path` and `image-data` hints are not read, and nothing in a
-notification makes the shell download anything.
+| `image-data` size | 1024x1024 pixels | The hint is skipped |
+| Stored picture: `image-data` as PNG, or the `image-path` file | 4 MiB (4194304 bytes), regular files only | The hint is skipped |
+| `image-path` theme name | 4096 bytes | The hint is skipped |
