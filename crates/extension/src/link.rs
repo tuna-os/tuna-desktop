@@ -1,7 +1,7 @@
 //! The link between a stand-alone extension broker and the shell
-//! (ADR 0014; not yet wired into `tuna-shell-gtk`).
+//! (ADR 0014; `tuna-shell-gtk` uses it when it is given a broker's socket).
 //!
-//! Today the shell owns every extension's socket pair, so a shell
+//! By default the shell owns every extension's socket pair, so a shell
 //! restart kills every extension. In the split design a small
 //! `tuna-extension-broker` process owns the extension processes and
 //! their [`Session`]s; the shell uses an initial inherited socket, or

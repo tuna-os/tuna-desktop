@@ -24,11 +24,13 @@
 //!   the key off forgets every window's source.
 //!
 //! The compositor holds the sources as the layouts of one XKB keymap, in
-//! settings order, and switches between them on the shell's relative
-//! `SwitchInputSource` steps. This module tracks the layout the
-//! compositor has active (the keymap keeps it across reloads, falling
-//! back to the first when it no longer exists — `windows.rs`) and sends
-//! the steps that reach the source it activates.
+//! settings order. Every activation sends the source's index
+//! (`SetInputSource`), even one this module already holds as current, so
+//! a restarted shell puts the compositor on the source it shows. An XKB
+//! group toggle (`grp:caps_toggle`) changes the layout without the shell:
+//! the compositor reports it (`InputSourceChanged`) and that source
+//! becomes current here as if the user had picked it, with nothing sent
+//! back.
 //!
 //! Not carried over: IBus input sources take no part (the compositor's
 //! keymap holds the XKB sources only, and the shell does not drive IBus
@@ -234,6 +236,17 @@ impl Manager {
         Activation { index, interactive }
     }
 
+    /// The compositor already made source `index` active (an XKB group
+    /// toggle): it becomes current like one the user picked, with nothing
+    /// to send. False, changing nothing, for an index out of range.
+    pub fn adopt(&mut self, index: usize) -> bool {
+        let known = index < self.sources.len();
+        if known {
+            self.activate(index, true);
+        }
+        known
+    }
+
     /// `_modifiersSwitcher`: the next source by position, wrapping.
     pub fn next_by_position(&mut self) -> Option<Activation> {
         if self.sources.is_empty() {
@@ -280,31 +293,6 @@ impl Manager {
         };
         let index = self.index_of(&source).unwrap_or(0);
         Some(self.activate(index, false))
-    }
-}
-
-/// The `SwitchInputSource` steps from layout `from` to `to` among `n`:
-/// the shorter way round (`true` backward), as many as needed.
-pub fn steps(from: usize, to: usize, n: usize) -> (bool, usize) {
-    if n <= 1 || from == to {
-        return (false, 0);
-    }
-    let forward = (to + n - from % n) % n;
-    let backward = n - forward;
-    if backward < forward {
-        (true, backward)
-    } else {
-        (false, forward)
-    }
-}
-
-/// The layout the compositor keeps after a keymap reload with `n`
-/// layouts: the active one while it exists, else the first.
-pub fn kept_layout(active: usize, n: usize) -> usize {
-    if active < n {
-        active
-    } else {
-        0
     }
 }
 
@@ -504,14 +492,12 @@ pub struct InputSources {
     manager: RefCell<Manager>,
     /// The panel's keyboard indicator.
     panel: Rc<Panel>,
-    /// The layout the compositor has active, as this shell drove it.
-    layout: Cell<usize>,
-    /// The keymap last sent (layouts, variants, options) and its size.
-    keymap: RefCell<Option<(String, String, String)>>,
-    layouts: Cell<usize>,
     settings: Option<gio::Settings>,
     names: XkbNames,
-    step: Rc<dyn Fn(bool)>,
+    /// Sends one `SetInputSource` to the compositor.
+    set: Rc<dyn Fn(u32)>,
+    /// The control connection the current source was last sent on.
+    connection: Cell<Option<u64>>,
     popup: Popup,
     /// Told whenever the current source changes (the on-screen keyboard's
     /// `current-source-changed`).
@@ -532,8 +518,8 @@ fn source_list(settings: &gio::Settings, key: &str) -> Vec<(String, String)> {
 }
 
 impl InputSources {
-    /// `step(backward)` sends one `SwitchInputSource` to the compositor.
-    pub fn new(app: &gtk::Application, step: Rc<dyn Fn(bool)>) -> Rc<Self> {
+    /// `set(index)` sends one `SetInputSource` to the compositor.
+    pub fn new(app: &gtk::Application, set: Rc<dyn Fn(u32)>) -> Rc<Self> {
         let window = gtk::ApplicationWindow::new(app);
         window.add_css_class("tuna-switcher");
         window.add_css_class("tuna-input-source-switcher");
@@ -555,12 +541,10 @@ impl InputSources {
         let ui = Rc::new(Self {
             manager: RefCell::new(Manager::default()),
             panel: Panel::new(),
-            layout: Cell::new(0),
-            keymap: RefCell::new(None),
-            layouts: Cell::new(1),
             settings: schema(),
             names: XkbNames::system(),
-            step,
+            set,
+            connection: Cell::new(None),
             popup: Popup {
                 window,
                 row,
@@ -638,21 +622,15 @@ impl InputSources {
         ui
     }
 
-    /// The input-sources settings changed (or were sent first): mirror
-    /// the keymap the compositor now has, follow `per-window`, and on a
-    /// new `sources` list re-run GNOME's MRU update.
-    pub fn sync(&self, keymap: (String, String, String)) {
+    /// The input-sources settings changed (or were sent first), and the
+    /// compositor has their keymap: follow `per-window`, and on a new
+    /// `sources` list re-run GNOME's MRU update.
+    pub fn sync(&self) {
         let Some(settings) = self.settings.as_ref() else {
             return;
         };
         let list = source_list(settings, "sources");
         let sources = usable_sources(&list);
-        if self.keymap.borrow().as_ref() != Some(&keymap) {
-            let n = sources.len().max(1);
-            self.layout.set(kept_layout(self.layout.get(), n));
-            self.layouts.set(n);
-            *self.keymap.borrow_mut() = Some(keymap);
-        }
         let per_window = settings
             .settings_schema()
             .is_some_and(|s| s.has_key("per-window"))
@@ -702,18 +680,46 @@ impl InputSources {
         self.popup_show(backward, primary_modifier(mask));
     }
 
+    /// The compositor reports layout `index` active without a command of
+    /// ours (`InputSourceChanged`).
+    pub fn adopt(&self, index: u32) {
+        let adopted =
+            usize::try_from(index).is_ok_and(|index| self.manager.borrow_mut().adopt(index));
+        if adopted {
+            self.save_mru();
+            self.current_changed();
+        }
+    }
+
+    /// Send the current source again on a new control connection: a group
+    /// toggle while there was none was reported to nobody.
+    pub fn sync_connection(&self, generation: Option<u64>) {
+        let Some(generation) = generation else {
+            return;
+        };
+        let before = self.connection.replace(Some(generation));
+        if before.is_some_and(|before| before != generation) {
+            self.send_current();
+        }
+    }
+
+    fn send_current(&self) {
+        let current = self.manager.borrow().current;
+        if let Some(index) = current.and_then(|index| u32::try_from(index).ok()) {
+            (self.set)(index);
+        }
+    }
+
     fn apply(&self, activation: Activation) {
-        let n = self.layouts.get();
-        let (backward, count) = steps(self.layout.get(), activation.index, n);
-        for _ in 0..count {
-            (self.step)(backward);
-        }
-        if n > 0 {
-            self.layout.set(activation.index % n);
-        }
+        self.send_current();
         if activation.interactive {
             self.save_mru();
         }
+        self.current_changed();
+    }
+
+    /// The panel and the listeners follow the current source.
+    fn current_changed(&self) {
         self.sync_panel();
         let changed: Vec<Rc<dyn Fn()>> = self.changed.borrow().clone();
         for f in changed {
@@ -1141,17 +1147,24 @@ mod tests {
         let app = gtk::Application::builder()
             .application_id("org.tuna.InputPanelTest")
             .build();
-        let ui = InputSources::new(&app, Rc::new(|_| {}));
+        let sent = Rc::new(RefCell::new(Vec::new()));
+        let ui = InputSources::new(&app, {
+            let sent = sent.clone();
+            Rc::new(move |index| sent.borrow_mut().push(index))
+        });
         let settings = gio::Settings::new(SCHEMA);
         settings
             .set_value("sources", &vec![("xkb", "us")].to_variant())
             .unwrap();
-        ui.sync(("us".into(), String::new(), String::new()));
+        ui.sync();
         assert!(!ui.button().is_visible(), "one source hides the panel");
         settings
             .set_value("sources", &vec![("xkb", "us"), ("xkb", "de")].to_variant())
             .unwrap();
-        ui.sync(("us,de".into(), ",".into(), String::new()));
+        // A fresh record sends its source though it never left the first.
+        assert_eq!(sent.take(), [0]);
+        ui.sync();
+        assert_eq!(sent.take(), [0]);
         assert!(ui.button().is_visible(), "two sources show the panel");
         let names = XkbNames::system();
         let (us_name, us_short) = names.lookup("us");
@@ -1195,9 +1208,36 @@ mod tests {
             "the German row exports no toggle action"
         );
         assert_eq!(ui.panel.label.label(), de_short.as_str());
-        let rows = ui.panel.rows.borrow();
-        assert!(rows[1].is_active());
-        assert!(!rows[0].is_active());
+        assert_eq!(sent.take(), [1]);
+        {
+            let rows = ui.panel.rows.borrow();
+            assert!(rows[1].is_active());
+            assert!(!rows[0].is_active());
+        }
+        // A group toggle the compositor reports: the panel, the saved order
+        // and the listeners follow, and nothing is sent back.
+        let heard = Rc::new(Cell::new(0));
+        ui.connect_changed({
+            let heard = heard.clone();
+            Rc::new(move || heard.set(heard.get() + 1))
+        });
+        ui.adopt(0);
+        assert_eq!(ui.panel.label.label(), us_short.as_str());
+        assert!(ui.panel.rows.borrow()[0].is_active());
+        assert_eq!(
+            source_list(&settings, "mru-sources"),
+            [("xkb".into(), "us".into()), ("xkb".into(), "de".into())]
+        );
+        assert_eq!(heard.get(), 1);
+        ui.adopt(2);
+        assert_eq!(ui.current_id(), "us", "the keymap has no third layout");
+        assert_eq!(heard.get(), 1);
+        assert!(sent.borrow().is_empty());
+        // Only a new control connection sends the source again.
+        for generation in [None, Some(1), Some(1), None, Some(2)] {
+            ui.sync_connection(generation);
+        }
+        assert_eq!(sent.take(), [0]);
     }
 
     #[test]
@@ -1243,14 +1283,32 @@ mod tests {
     }
 
     #[test]
-    fn steps_take_the_short_way_and_reloads_keep_the_layout() {
-        assert_eq!(steps(0, 0, 3), (false, 0));
-        assert_eq!(steps(0, 1, 3), (false, 1));
-        assert_eq!(steps(0, 2, 3), (true, 1));
-        assert_eq!(steps(2, 0, 4), (false, 2));
-        assert_eq!(steps(0, 3, 4), (true, 1));
-        assert_eq!(steps(0, 1, 1), (false, 0));
-        assert_eq!(kept_layout(1, 2), 1);
-        assert_eq!(kept_layout(2, 2), 0);
+    fn a_group_toggle_is_adopted_like_a_pick() {
+        let mut m = Manager::default();
+        m.set_sources(xkb(&["us", "de", "fr"]), &[]);
+        m.set_per_window(true);
+        m.focus(Some(Holder::Window(1)));
+        assert!(m.adopt(1));
+        assert_eq!(m.current, Some(1));
+        assert_eq!(m.mru(), xkb(&["de", "us", "fr"]).as_slice());
+        // Out of range: ignored.
+        assert!(!m.adopt(3));
+        assert_eq!(m.current, Some(1));
+        assert_eq!(m.mru(), xkb(&["de", "us", "fr"]).as_slice());
+        // The window it happened in remembers it.
+        assert_eq!(m.focus(Some(Holder::Window(2))).map(|a| a.index), Some(0));
+        assert_eq!(m.focus(Some(Holder::Window(1))).map(|a| a.index), Some(1));
+    }
+
+    /// A restarted shell knows nothing of the layout the compositor is on:
+    /// its first activation names its own source by index.
+    #[test]
+    fn a_fresh_record_activates_its_own_source_by_index() {
+        for saved in [&["us", "de"][..], &["de", "us"], &["fr", "us"]] {
+            let mut m = Manager::default();
+            let first = m.set_sources(xkb(&["us", "de", "fr"]), &xkb(saved));
+            assert_eq!(m.sources()[first.index], Source::xkb(saved[0]));
+            assert_eq!(m.current, Some(first.index));
+        }
     }
 }
