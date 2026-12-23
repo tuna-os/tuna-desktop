@@ -1,9 +1,10 @@
 """Host side of the marlin-vm app-integration boot (V-PICKER, V-INTROSPECT,
-V-XWAYLAND, V-X11-RESIZE/DIALOG/CLIPBOARD/CAPTURE, V-MULTI-OUTPUT, V-SWITCH-MONITOR, V-SCALE-MIXED).
+V-XWAYLAND, V-X11-RESIZE/DIALOG/CLIPBOARD/CAPTURE, V-MULTI-OUTPUT, V-GLOBAL-SHORTCUTS, V-SWITCH-MONITOR,
+V-SCALE-MIXED).
 
 Drives real QEMU input and display changes against the guest fixtures in
 packaging/marlin/vm-lane (tuna-vm-picker, tuna-vm-introspect-watch,
-tuna-vm-sandbox-client and the root probe tuna-vm-app-integration, reached
+tuna-vm-sandbox-client, tuna-vm-shortcuts-client and the root probe tuna-vm-app-integration, reached
 through tuna-vm-lifecycle's app-* actions; the placed GTK window of
 tuna-vm-desktop-gates through its gates-* actions). The guest never synthesizes
 input; every click and key below is a QMP input event on the VM's own
@@ -13,6 +14,7 @@ scanout hotplug through its D-Bus display (org.qemu.Display1).
 import json
 import math
 import os
+import re
 import secrets
 import subprocess
 import time
@@ -32,6 +34,20 @@ PICKER_CASES = (("OpenFile", "cancel"), ("OpenFile", "accept"), ("SaveFile", "ca
 # with a built-in panel.
 SWITCH_POPUP = "tuna-monitor-switch"
 SWITCH_CHOICES = ("Mirror", "Join Displays", "External Only", "Built-in Only")
+
+# V-GLOBAL-SHORTCUTS: the one shortcut tuna-vm-shortcuts-client binds, GNOME
+# Settings' provider and the shell's shortcut-inhibit question (its layer
+# namespace, tuna_shell_control::SHORTCUT_CONSENT_NAMESPACE, and title).
+SHORTCUT_ID, SHORTCUT_TEXT = "tuna-vm", "Tuna VM shortcut"
+SHORTCUT_PROVIDER = "org.gnome.Settings.GlobalShortcutsProvider"
+CONSENT_LAYER, CONSENT_TITLE = "tuna-shortcut-consent", "Allow inhibiting shortcuts"
+# Per caller, the key the app asks for and the one the user rebinds it to, both
+# with Ctrl+Alt; distinct, so one app's saved binding never collides with the other's.
+SHORTCUT_KEYS = {"native": ("y", "u"), "flatpak": ("i", "o")}
+SHORTCUT_CASES = {"unidentified": ("refused",),
+                  **{role: ("cancel", "add", "rebind", "app-restart", "service-restart") for role in SHORTCUT_KEYS}}
+SHORTCUT_BINARIES = {"frontend": "xdg-desktop-portal", "backend": "xdg-desktop-portal-gnome",
+                     "provider": "gnome-control-center-global-shortcuts-provider"}
 
 
 class AppError(RuntimeError):
@@ -187,6 +203,58 @@ def join_problem(display):
         width, height = monitor["current"]
         x += round((height if lm["transform"] % 2 else width) / lm["scale"])
     return None
+
+
+def accelerators(text):
+    """Every GTK accelerator with a modifier in `text`, each as its set of
+    lower-case modifiers and key: GNOME writes one chord in several spellings."""
+    names = {"primary": "control", "ctrl": "control"}
+    return [frozenset(names.get(part, part) for part in re.findall(r"\w+", found.lower()))
+            for found in re.findall(r"(?:<\w+>)+\w+", text)]
+
+
+def chord(key):
+    return frozenset({"control", "alt", key})
+
+
+def chord_problem(events, session):
+    """Why `events` are not one held and released press for `session`, or None:
+    Activated (repeated while held), then one Deactivated."""
+    names = [event["event"] for event in events]
+    if len(names) < 2 or names != ["Activated"] * (len(names) - 1) + ["Deactivated"]:
+        return f"the chord delivered {names}, not Activated then one Deactivated"
+    if any((event["session"], event["id"]) != (session, SHORTCUT_ID) for event in events):
+        return f"the chord was delivered to another session or shortcut: {events}"
+    return None
+
+
+def shortcut_identity_problems(rows):
+    """The portal, its GNOME backend and GNOME Settings' provider are each the
+    session user's process running the installed, root-owned executable."""
+    problems = []
+    for name, binary in SHORTCUT_BINARIES.items():
+        row = rows.get(name)
+        if not row:
+            problems.append(f"no {name} process")
+        elif (not row["uid"] or row["exe_uid"] != 0 or row["exe_mode"] & 0o022 or not row["package"]
+              or row["exe"] not in (f"/usr/lib/{binary}", f"/usr/libexec/{binary}")):
+            problems.append(f"the {name} is not the installed {binary}: {row}")
+    return problems
+
+
+def focus_is(nodes, name):
+    """The focused node is called `name`, or is the row whose label says it."""
+    for index, node in enumerate(nodes):
+        if not node.get("focused"):
+            continue
+        if node["name"] == name:
+            return True
+        for below in nodes[index + 1:]:
+            if below["depth"] <= node["depth"]:
+                break
+            if below["name"] == name:
+                return True
+    return False
 
 
 class Lane:
@@ -921,6 +989,281 @@ class Lane:
             self.save("introspect-sandbox.json", steps)
         return failures
 
+    # ---- V-GLOBAL-SHORTCUTS ---------------------------------------------
+    def shortcuts(self, action, *args, timeout=60):
+        return self.app(f"app-shortcuts-{action}", *args, timeout=timeout)
+
+    def shortcut_event(self, role, key, names, skip, message, timeout=30):
+        """The caller's first event called one of `names` after its first `skip`."""
+        def seen():
+            events = self.shortcuts("state", role, key)["events"][skip:]
+            return next((event for event in events if event["event"] in names), None)
+        return wait_for(seen, timeout, message)
+
+    def provider_window(self):
+        scene = self.app("app-scene")
+        windows = [w for w in scene["windows"] if w.get("app_id") == SHORTCUT_PROVIDER]
+        return (scene, windows[0]) if len(windows) == 1 else None
+
+    def provider_dialog(self):
+        """GNOME Settings' dialog, mapped and holding the keyboard."""
+        scene, window = wait_for(self.provider_window, 40, "GNOME Settings' shortcut dialog never mapped")
+        if scene["focused"] != window["id"]:
+            # Its title, between Cancel and Add. The dialog has no parent, so
+            # focus-stealing prevention may leave it unfocused.
+            x, y, width, _ = window["rect"]
+            self.qmp.click(int(x + width / 2), int(y + 24))
+        wait_for(lambda: (lambda found: found and found[0]["focused"] == found[1]["id"])(self.provider_window()),
+                 10, "GNOME Settings' shortcut dialog never took the focus")
+
+    def tree(self, consent=False):
+        """The provider's (or the shell question's) controls; none while it
+        is still registering with AT-SPI or has just gone."""
+        try:
+            if consent:
+                return [n for n in self.app("gates-a11y")["nodes"] if n.get("toplevel") == CONSENT_TITLE]
+            return self.shortcuts("tree")["nodes"]
+        except AppError:
+            return []
+
+    def activate(self, name, consent=False):
+        """Tab to the control called `name` and press Enter."""
+        wait_for(lambda: any(n["name"] == name for n in self.tree(consent)), 20, f"no {name!r} control showing")
+        for _ in range(12):
+            if focus_is(self.tree(consent), name):
+                self.qmp.keys("ret")
+                return
+            self.qmp.keys("tab")
+            time.sleep(0.2)
+        raise AppError(f"Tab never focused {name!r}")
+
+    def press_chord(self, role, key, letter):
+        """Hold and release Ctrl+Alt+letter; the activations the caller then had."""
+        def activations():
+            return [event for event in self.shortcuts("state", role, key)["events"]
+                    if event["event"] in ("Activated", "Deactivated")]
+        skip = len(activations())
+        held = []
+        try:
+            for code in ("ctrl", "alt", letter):
+                self.key(code, True)
+                held.append(code)
+            time.sleep(0.4)
+            down = activations()[skip:]
+        finally:
+            for code in reversed(held):
+                self.key(code, False)
+        if any(event["event"] == "Deactivated" for event in down):
+            raise AppError(f"Ctrl+Alt+{letter} was reported released while held")
+        time.sleep(1)
+        return activations()[skip:]
+
+    def expect_chords(self, role, key, session, live, dead):
+        """Ctrl+Alt+`live` reaches the session; Ctrl+Alt+`dead` reaches nobody."""
+        problem = chord_problem(self.press_chord(role, key, live), session)
+        if problem:
+            raise AppError(f"Ctrl+Alt+{live}: {problem}")
+        stray = self.press_chord(role, key, dead)
+        if stray:
+            raise AppError(f"Ctrl+Alt+{dead}, not bound, delivered {stray}")
+
+    def expect_binding(self, role, key, bound, letter):
+        """The portal's answer and the saved binding are both Ctrl+Alt+letter."""
+        rows = bound["shortcuts"]
+        if [row["id"] for row in rows] != [SHORTCUT_ID] or accelerators(rows[0]["trigger"]) != [chord(letter)]:
+            raise AppError(f"the portal reported {rows}, not {SHORTCUT_ID} on Ctrl+Alt+{letter}")
+        # dconf commits after the provider's answer.
+        wait_for(lambda: accelerators(self.shortcuts("state", role, key)["persisted"]) == [chord(letter)], 10,
+                 f"GNOME Settings never saved Ctrl+Alt+{letter} for the {role} app")
+
+    def shortcut_identity(self):
+        rows = self.shortcuts("identity")
+        problems = shortcut_identity_problems(rows)
+        if problems:
+            raise AppError("; ".join(problems))
+        return rows
+
+    def shortcut_caller(self, role, evidence, case):
+        """One caller, native or Flatpak, through the real portal. `case` runs
+        one step, and records it as passed or failed."""
+        asked, rebound = SHORTCUT_KEYS[role]
+        running = []
+
+        def start():
+            key = secrets.token_hex(8)
+            running.append(key)
+            self.shortcuts("start", role, key, asked)
+            session = self.shortcut_event(role, key, ("session", "refused"), 0, "the portal never answered CreateSession")
+            if session["event"] != "session" or session["response"] != 0:
+                raise AppError(f"the portal refused the {role} caller: {session}")
+            if self.shortcuts("state", role, key)["sandboxed"] != (role == "flatpak"):
+                raise AppError(f"the {role} caller's Flatpak sandbox is not as expected")
+            return key, session["session"]
+
+        def stop(key):
+            evidence.setdefault("callers", []).append(self.shortcuts("state", role, key))
+            self.shortcuts("stop", role, key)
+            running.remove(key)
+
+        def bound(key):
+            return self.shortcut_event(role, key, ("bound",), 0, "the portal never answered BindShortcuts")
+
+        def cancel():
+            key, _ = start()
+            before = self.shortcuts("state", role, key)["persisted"]
+            if accelerators(before):
+                raise AppError(f"the {role} app already had a saved binding: {before}")
+            self.provider_dialog()
+            self.frame(f"global-shortcuts-{role}-dialog.png")
+            self.qmp.keys("esc")
+            answer = bound(key)
+            if answer["response"] == 0 or answer["shortcuts"]:
+                raise AppError(f"cancel answered {answer}")
+            stray = self.press_chord(role, key, asked)
+            if stray:
+                raise AppError(f"a cancelled shortcut delivered {stray}")
+            saved = self.shortcuts("state", role, key)["persisted"]
+            if accelerators(saved):
+                raise AppError(f"cancel saved {saved}")
+            stop(key)
+
+        def add():
+            key, session = start()
+            self.provider_dialog()
+            evidence["identity"] = self.shortcut_identity()
+            self.activate("Add")
+            answer = bound(key)
+            if answer["response"] != 0:
+                raise AppError(f"Add answered {answer}")
+            self.expect_binding(role, key, answer, asked)
+            self.expect_chords(role, key, session, asked, rebound)
+            return key, session
+
+        def rebind(key, session):
+            skip = len(self.shortcuts("state", role, key)["events"])
+            self.shortcuts("configure", role, key)
+            self.provider_dialog()
+            self.activate(SHORTCUT_TEXT)
+            wait_for(lambda: any("Enter new keyboard shortcut" in n["name"] for n in self.tree()), 15,
+                     "GNOME Settings' shortcut editor never opened")
+            # The editor asks to inhibit system shortcuts after 100 ms; the
+            # shell's question appears unless the user already answered it.
+            deadline = time.monotonic() + 4
+            while not self.consent_open() and time.monotonic() < deadline:
+                time.sleep(0.3)
+            evidence["inhibit_question"] = self.consent_open()
+            if evidence["inhibit_question"]:
+                self.activate("Allow", consent=True)
+                wait_for(lambda: not self.consent_open(), 10, "the shortcut-inhibit question never closed")
+                self.provider_dialog()
+            self.qmp.keys("ctrl", "alt", rebound)
+            self.frame(f"global-shortcuts-{role}-editor.png")
+            self.activate("Done")
+            wait_for(lambda: not any(n["name"] == "Done" for n in self.tree()), 10, "the shortcut editor never closed")
+            self.activate("Add")
+            changed = self.shortcut_event(role, key, ("changed",), skip, "no ShortcutsChanged after rebinding")
+            self.expect_binding(role, key, changed, rebound)
+            self.expect_chords(role, key, session, rebound, asked)
+
+        def restored(what):
+            """A new caller gets the saved binding back, and nobody is asked."""
+            key, session = start()
+
+            def answered():
+                if self.provider_window():
+                    raise AppError(f"{what} asked the user to add the saved shortcut again")
+                return next((e for e in self.shortcuts("state", role, key)["events"] if e["event"] == "bound"), None)
+            answer = wait_for(answered, 30, f"BindShortcuts never answered after {what}")
+            if answer["response"] != 0:
+                raise AppError(f"BindShortcuts answered {answer} after {what}")
+            self.expect_binding(role, key, answer, rebound)
+            self.expect_chords(role, key, session, rebound, asked)
+            return key
+
+        def app_restart(key):
+            stop(key)
+            return restored("the app restart")
+
+        def service_restart(key):
+            # The caller's session is live while its portal, backend and
+            # provider go away.
+            before = self.shortcut_identity()
+            self.shortcuts("restart", timeout=120)
+            stop(key)
+            key = restored("the service restart")
+            after = evidence["restarted_identity"] = self.shortcut_identity()
+            same = [name for name in SHORTCUT_BINARIES
+                    if (before[name]["pid"], before[name]["start_ticks"])
+                    == (after[name]["pid"], after[name]["start_ticks"])]
+            if same:
+                raise AppError(f"{same} still the same process after the service restart")
+            stop(key)
+
+        try:
+            case(role, "cancel", cancel)
+            key, session = case(role, "add", add)
+            case(role, "rebind", lambda: rebind(key, session))
+            key = case(role, "app-restart", lambda: app_restart(key))
+            case(role, "service-restart", lambda: service_restart(key))
+        finally:
+            for key in list(running):
+                stop(key)
+
+    def consent_open(self):
+        return any(layer.get("namespace") == CONSENT_LAYER for layer in self.app("app-scene")["layers"] or ())
+
+    def run_shortcuts(self):
+        """The GlobalShortcuts portal for a native and a Flatpak caller, and
+        for a host process the portal cannot name. A case a failure kept from
+        running stays unmeasured."""
+        failures = []
+        cases = [{"role": role, "case": name, "result": "unmeasured"}
+                 for role, names in SHORTCUT_CASES.items() for name in names]
+        evidence = {"cases": cases, "native": {}, "flatpak": {}}
+
+        def case(role, name, step):
+            row = next(r for r in cases if (r["role"], r["case"]) == (role, name))
+            try:
+                result = step()
+            except (AppError, KeyError, TypeError) as error:
+                row.update(result="failed", error=f"{type(error).__name__}: {error}")
+                raise AppError(f"{role} {name}: {error}") from error
+            row["result"] = "passed"
+            return result
+
+        def unidentified():
+            key = secrets.token_hex(8)
+            self.shortcuts("start", "unidentified", key, "y")
+            try:
+                answer = evidence["unidentified"] = self.shortcut_event(
+                    "unidentified", key, ("session", "refused"), 0, "the portal never answered CreateSession")
+            finally:
+                self.shortcuts("stop", "unidentified", key)
+            if answer["event"] != "refused" or "NotAllowed" not in answer["error"]:
+                raise AppError(f"a host process without an app ID was not refused: {answer}")
+
+        try:
+            evidence["install"] = self.shortcuts("install", timeout=400)
+            steps = [lambda: case("unidentified", "refused", unidentified)]
+            steps += [lambda role=role: self.shortcut_caller(role, evidence[role], case) for role in SHORTCUT_KEYS]
+            for number, step in enumerate(steps):
+                try:
+                    step()
+                except AppError as error:
+                    failures.append(str(error))
+                    self.frame(f"global-shortcuts-failure-{number}.png")
+                    # Leave no question or dialog behind for the next caller.
+                    for _ in range(3):
+                        if not self.consent_open() and not self.provider_window():
+                            break
+                        self.qmp.keys("esc")
+                        time.sleep(1)
+        except AppError as error:
+            failures.append(str(error))
+        finally:
+            self.save("global-shortcuts.json", evidence)
+        return failures
+
     # ---- V-SWITCH-MONITOR ------------------------------------------------
     def key(self, name, down):
         """One QEMU keyboard event: a key held down or released."""
@@ -1512,7 +1855,8 @@ X11_APP_GATES = {
                      "(app-integration/x11-apps.json)",
 }
 GATES = ("V-XWAYLAND", *X11_APP_GATES, "V-PICKER", "V-PICKER-LOCKED", "V-INTROSPECT-SCREEN", "V-MULTI-OUTPUT",
-         "V-INTROSPECT-SANDBOX", "V-SERVICE-BOUNDARY", "V-SWITCH-MONITOR", "V-SCALE-MIXED")
+         "V-INTROSPECT-SANDBOX", "V-SERVICE-BOUNDARY", "V-GLOBAL-SHORTCUTS", "V-SWITCH-MONITOR",
+         "V-SCALE-MIXED")
 
 
 def boundary_problems(report):
@@ -1610,6 +1954,16 @@ def run(qmp, connect, out, record, display_bus):
                "Introspect, ScreenCast, Screenshot and Screencast; two ordinary tagged displays complete "
                f"wl_display.sync; forged-name outcomes recorded: {outcomes}; names actually acquired "
                f"{acquired or 'none'}, each re-run against all capture controls (app-integration/service-boundary.json)")
+        # After V-SERVICE-BOUNDARY, whose forged provider name is free only
+        # until the real provider runs.
+        shortcuts = lane.run_shortcuts()
+        record("V-GLOBAL-SHORTCUTS", not shortcuts,
+               "; ".join(shortcuts)[:900] if shortcuts else
+               "GlobalShortcuts through the real portal: a host process without an app ID is refused; a native and a "
+               "Flatpak app each get GNOME Settings' dialog, Escape binds and saves nothing, Add saves the binding "
+               "under that app's ID and the real chord delivers Activated then Deactivated; ConfigureShortcuts rebinds "
+               "it to a chord typed in GNOME's editor and the old one goes dead; the rebound chord returns unasked "
+               "after the app, then the portal, backend and provider restart (app-integration/global-shortcuts.json)")
         switch = lane.run_switch_monitor()
         record("V-SWITCH-MONITOR", not switch,
                "; ".join(switch)[:900] if switch else

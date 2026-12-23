@@ -168,6 +168,7 @@ class Run(unittest.TestCase):
                 mock.patch.object(app.Lane, 'run_picker_locked', lambda lane, role: []), \
                 mock.patch.object(app.Lane, 'run_screen_size', lambda lane, multi: []), \
                 mock.patch.object(app.Lane, 'run_sandbox', lambda lane: []), \
+                mock.patch.object(app.Lane, 'run_shortcuts', lambda lane: []), \
                 mock.patch.object(app.Lane, 'run_switch_monitor', lambda lane: ['Mirror never applied']), \
                 mock.patch.object(app.Lane, 'run_scale_mixed', lambda lane: []):
             app.run(guest, lambda: guest, out, lambda gate, ok, desc: recorded.append((gate, ok, desc)), 'unused')
@@ -693,6 +694,237 @@ class X11Apps(unittest.TestCase):
 
     def test_an_x11_app_that_never_starts_fails_every_gate(self):
         self.assertEqual(self.drive('no x11 app')[0], set(app.X11_APP_GATES))
+
+
+class ShortcutGuest:
+    """The portal, GNOME Settings' provider dialog and the keyboard as
+    V-GLOBAL-SHORTCUTS meets them. Each flag breaks one contract."""
+    IDS = {'native': 'org.tuna.VmShortcutsNative', 'flatpak': 'org.tuna.VmShortcuts'}
+    BINARIES = {'frontend': 'xdg-desktop-portal', 'backend': 'xdg-desktop-portal-gnome',
+                'provider': 'gnome-control-center-global-shortcuts-provider'}
+
+    def __init__(self, **faults):
+        self.faults, self.store, self.clients = faults, {}, {}
+        self.dialog = self.consent = None
+        self.granted, self.generation, self.held, self.dialogs = False, 1, [], 0
+
+    # ---- QEMU
+    def frame(self, path):
+        pass
+
+    def keys(self, *codes):
+        if self.consent is not None:
+            if codes == ('tab',):
+                self.consent = (self.consent + 1) % 2
+            elif codes == ('ret',):
+                self.granted, self.consent = self.consent == 1, None
+            return
+        dialog = self.dialog
+        if dialog is None:
+            return
+        if codes == ('esc',):
+            self.dialog = None
+            self.answer(dialog, None)
+        elif codes == ('tab',):
+            dialog['focus'] = (dialog['focus'] + 1) % len(self.stops())
+        elif codes == ('ret',):
+            stop = self.stops()[dialog['focus']]
+            if stop == 'row':
+                dialog.update(editing='keys', focus=0)
+                if not self.granted:
+                    self.consent = 0
+            elif stop == 'Done':
+                dialog.update(editing=None, focus=0, trigger=dialog['new'])
+            elif stop == 'Add':
+                self.dialog = None
+                self.answer(dialog, dialog['trigger'])
+        elif dialog['editing'] == 'keys' and codes[:2] == ('ctrl', 'alt'):
+            dialog.update(editing='done', new='<Control><Alt>' + codes[2])
+
+    def cmd(self, command, **arguments):
+        (event,) = arguments['events']
+        name, down = event['data']['key']['data'], event['data']['down']
+        if down:
+            self.held.append(name)
+        else:
+            self.held.remove(name)
+        chord = {'ctrl', 'alt'} < set(self.held) or (not down and {'ctrl', 'alt'} == set(self.held))
+        for client in self.clients.values():
+            if chord and client.get('trigger') == '<Control><Alt>' + name and not client.get('stale'):
+                self.emit(client, {'event': 'Activated' if down else 'Deactivated', 'id': 'tuna-vm',
+                                   'session': client['session']})
+
+    # ---- the provider's dialog
+    def stops(self):
+        return {None: ('Cancel', 'Add', 'row'), 'keys': ('Cancel',), 'done': ('Cancel', 'Done')}[
+            self.dialog['editing']]
+
+    def open(self, client, trigger):
+        self.dialogs += 1
+        self.dialog = {'client': client, 'trigger': trigger, 'editing': None, 'focus': 0}
+
+    def answer(self, dialog, trigger):
+        client = dialog['client']
+        bound = any(e['event'] == 'bound' for e in client['events'])
+        if trigger is None:
+            self.emit(client, {'event': 'bound', 'response': 2, 'shortcuts': []})
+            if self.faults.get('cancel_persists'):
+                self.store[client['app']] = '<Control><Alt>y'
+            return
+        self.store[client['app']] = trigger
+        if not (bound and self.faults.get('rebind_ignored')):
+            client['trigger'] = trigger
+        self.emit(client, {'event': 'changed' if bound else 'bound', 'response': 0,
+                           'shortcuts': [self.shortcut(trigger)]})
+
+    @staticmethod
+    def shortcut(trigger):
+        return {'id': 'tuna-vm', 'description': 'Tuna VM shortcut', 'trigger': 'Press ' + trigger}
+
+    @staticmethod
+    def emit(client, event):
+        client['events'].append(event)
+
+    def nodes(self):
+        row = [{'role': 'button', 'name': s, 'depth': 3} if s != 'row'
+               else {'role': 'list item', 'name': '', 'depth': 3} for s in self.stops()]
+        for index, node in enumerate(row):
+            node['focused'] = index == self.dialog['focus'] and self.consent is None
+        nodes = []
+        for node in row:
+            nodes.append(node)
+            if node['role'] == 'list item':
+                nodes.append({'role': 'label', 'name': 'Tuna VM shortcut', 'depth': 5, 'focused': False})
+        if self.dialog['editing'] == 'keys':
+            nodes.append({'role': 'label', 'name': 'Enter new keyboard shortcut for “Tuna VM shortcut”',
+                          'depth': 5, 'focused': False})
+        return nodes
+
+    # ---- the guest agent
+    def scene(self):
+        windows = [{'id': 7, 'app_id': 'org.gnome.Settings.GlobalShortcutsProvider',
+                    'rect': [400, 200, 480, 300]}] if self.dialog else []
+        return {'windows': windows, 'focused': 7 if self.dialog and self.consent is None else None,
+                'layers': [{'namespace': 'tuna-shortcut-consent', 'rect': [0, 0, 1280, 800]}]
+                if self.consent is not None else []}
+
+    def identity(self):
+        return {name: {'uid': 1000, 'pid': 100 * self.generation + n, 'exe': f'/usr/lib/{binary}',
+                       'exe_uid': 0, 'exe_mode': 0o755, 'package': f'{binary} 51.0-1', 'start_ticks': self.generation}
+                for n, (name, binary) in enumerate(self.BINARIES.items())}
+
+    def run(self, action, *args, timeout=60):
+        action = action.removeprefix('app-shortcuts-')
+        if action == 'install':
+            return {'installed': 'org.tuna.VmShortcuts'}
+        if action == 'restart':
+            self.generation += not self.faults.get('restart_keeps_processes')
+            for client in self.clients.values():
+                client['stale'] = True
+            return {}
+        if action == 'identity':
+            return self.identity()
+        if action == 'tree':
+            return {'nodes': self.nodes()}
+        if action == 'gates-a11y':
+            return {'nodes': [{'role': 'button', 'name': n, 'toplevel': 'Allow inhibiting shortcuts', 'depth': 4,
+                               'focused': i == self.consent} for i, n in enumerate(('Deny', 'Allow'))]}
+        if action == 'app-scene':
+            return self.scene()
+        role, key = args[:2]
+        if action == 'start':
+            client = self.clients[key] = {'role': role, 'events': [], 'app': self.IDS.get(role)}
+            if role == 'unidentified' and not self.faults.get('unidentified_admitted'):
+                self.emit(client, {'event': 'refused', 'stage': 'CreateSession', 'error':
+                                   'GDBus.Error:org.freedesktop.portal.Error.NotAllowed: An app id is required'})
+                return {}
+            client['session'] = '/session/' + key
+            self.emit(client, {'event': 'session', 'response': 0, 'session': client['session']})
+            stored = self.store.get(client['app'])
+            if stored and not self.faults.get('forgets'):
+                client['trigger'] = stored
+                self.emit(client, {'event': 'bound', 'response': 0, 'shortcuts': [self.shortcut(stored)]})
+            elif role != 'unidentified':
+                self.open(client, '<Control><Alt>' + args[2])
+            return {}
+        client = self.clients[key]
+        if action == 'configure':
+            self.open(client, client['trigger'])
+            return {}
+        if action == 'stop':
+            del self.clients[key]
+            return {}
+        assert action == 'state', action
+        app_id = client['app'] if not self.faults.get('shared_identity') else self.IDS['native']
+        stored = self.store.get(app_id)
+        return {'events': copy.deepcopy(client['events']), 'alive': True,
+                'sandboxed': role == 'flatpak' and not self.faults.get('unsandboxed'),
+                'persisted': f"[('tuna-vm', {{'shortcuts': <['{stored}']>}})]" if stored else '@a(sa{sv}) []'}
+
+    def close(self):
+        pass
+
+
+class GlobalShortcuts(unittest.TestCase):
+    def play(self, **faults):
+        guest = ShortcutGuest(**faults)
+        with tempfile.TemporaryDirectory() as out, mock.patch.object(app, 'time', Clock()):
+            lane = app.Lane(guest, lambda: guest, out, None, 'unix:path=/unused')
+            failures = lane.run_shortcuts()
+            lane.close()
+            evidence = json.loads((Path(out) / 'app-integration/global-shortcuts.json').read_text())
+        self.assertEqual(guest.held, [])
+        self.assertEqual(guest.clients, {})
+        return failures, evidence, guest
+
+    def test_native_and_flatpak_callers_bind_rebind_and_survive_restarts(self):
+        failures, evidence, guest = self.play()
+        self.assertEqual(failures, [])
+        # Per caller: cancelled, added, reconfigured; the two restarts ask nothing.
+        self.assertEqual(guest.dialogs, 6)
+        self.assertEqual(guest.store, {'org.tuna.VmShortcutsNative': '<Control><Alt>u',
+                                       'org.tuna.VmShortcuts': '<Control><Alt>o'})
+        self.assertEqual({(r['role'], r['case']): r['result'] for r in evidence['cases']},
+                         {(role, case): 'passed' for role, cases in app.SHORTCUT_CASES.items() for case in cases})
+
+    def test_each_broken_contract_fails(self):
+        for fault, message in (('unidentified_admitted', 'without an app ID'), ('cancel_persists', 'cancel'),
+                               ('rebind_ignored', 'rebind'), ('forgets', 'restart'),
+                               ('restart_keeps_processes', 'same process'), ('unsandboxed', 'sandbox'),
+                               ('shared_identity', 'flatpak')):
+            with self.subTest(fault=fault):
+                failures, evidence, _ = self.play(**{fault: True})
+                self.assertIn(message, '; '.join(failures))
+                self.assertIn('failed', {row['result'] for row in evidence['cases']})
+
+    def test_a_case_never_reached_is_unmeasured_not_passed(self):
+        _, evidence, _ = self.play(rebind_ignored=True)
+        results = {(r['role'], r['case']): r['result'] for r in evidence['cases']}
+        self.assertEqual(results['native', 'add'], 'passed')
+        self.assertEqual(results['native', 'rebind'], 'failed')
+        self.assertEqual(results['native', 'app-restart'], 'unmeasured')
+
+    def test_accelerators_compare_by_keys_not_spelling(self):
+        self.assertEqual(app.accelerators("Press <Control><Alt>y"), [frozenset({'control', 'alt', 'y'})])
+        self.assertEqual(app.accelerators("[('a', {'shortcuts': <['<Alt><Primary>y']>})]"),
+                         app.accelerators('<ctrl><alt>Y'))
+        self.assertEqual(app.accelerators('@a(sa{sv}) []'), [])
+
+    def test_a_press_is_activations_then_one_release(self):
+        down = {'event': 'Activated', 'id': 'tuna-vm', 'session': '/s'}
+        up = dict(down, event='Deactivated')
+        self.assertIsNone(app.chord_problem([down, down, up], '/s'))
+        for events in ([], [down], [up], [up, down], [down, up, up], [down, up, down],
+                       [dict(down, session='/other'), up], [dict(down, id='x'), up]):
+            self.assertIsNotNone(app.chord_problem(events, '/s'), events)
+
+    def test_an_identity_must_be_the_installed_root_owned_binary(self):
+        good = ShortcutGuest().identity()
+        self.assertEqual(app.shortcut_identity_problems(good), [])
+        for change in ({'uid': 0}, {'exe_uid': 1000}, {'exe_mode': 0o777}, {'exe': '/tmp/provider'}, {'package': None}):
+            bad = dict(good, provider=dict(good['provider'], **change))
+            self.assertTrue(app.shortcut_identity_problems(bad), change)
+        self.assertTrue(app.shortcut_identity_problems(dict(good, provider=None)))
 
 
 if __name__ == '__main__':

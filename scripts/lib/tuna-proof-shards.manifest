@@ -345,6 +345,7 @@ gtk-shell	assertions.txt	G-SUSPEND-LOCK
 gtk-shell	assertions.txt	G-SWIPE-APPGRID
 gtk-shell	assertions.txt	G-SWIPE-DIRECTIONS
 gtk-shell	assertions.txt	G-SWIPE-FOLLOW
+gtk-shell	assertions.txt	G-SWIPE-GNOME51
 gtk-shell	assertions.txt	G-SWIPE-MOMENTUM
 gtk-shell	assertions.txt	G-SWIPE-OVERVIEW-SCROLL
 gtk-shell	assertions.txt	G-SWIPE-PROGRESS
@@ -1196,6 +1197,7 @@ tuna-deb-installed-proof	controls/assertions.txt	G-SUSPEND-LOCK
 tuna-deb-installed-proof	controls/assertions.txt	G-SWIPE-APPGRID
 tuna-deb-installed-proof	controls/assertions.txt	G-SWIPE-DIRECTIONS
 tuna-deb-installed-proof	controls/assertions.txt	G-SWIPE-FOLLOW
+tuna-deb-installed-proof	controls/assertions.txt	G-SWIPE-GNOME51
 tuna-deb-installed-proof	controls/assertions.txt	G-SWIPE-MOMENTUM
 tuna-deb-installed-proof	controls/assertions.txt	G-SWIPE-OVERVIEW-SCROLL
 tuna-deb-installed-proof	controls/assertions.txt	G-SWIPE-PROGRESS

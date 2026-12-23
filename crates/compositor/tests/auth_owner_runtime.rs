@@ -990,6 +990,10 @@ fn smartcard_client() {
     let mut b = connect();
     ask_pin(&mut b, 60);
     answer_for(&mut a, 61, AuthService::Smartcard, 1, PIN);
+    // The state file trails the control replies: see this conversation in
+    // it first, or the wait after the drop could end on the `false` from
+    // before it began, and the next one be denied while its helper retires.
+    wait(|| state(&root)["auth_owner"]["conversations"]["password"] == true);
     drop(b);
     wait(|| state(&root)["auth_owner"]["conversations"]["password"] == false);
     assert!(locked(), "a stale origin's card unlocked the session");

@@ -718,6 +718,10 @@
 #   G-WORKSPACE-SLIDE-GNOME51 a key switch's slide is where gnome-shell 51.2
 #                  drew it at 31/62/125/188 ms of the frozen clock and
 #                  settled at 250 ms (workspace-motion-reference.json, #596)
+#   G-SWIPE-GNOME51 three-finger swipes captured on GNOME 51, replayed event
+#                  for event: held progress within 0.001, the same release
+#                  target, its duration within 1 ms and the same settled
+#                  state (swipe-motion-reference.json, P-IN-02)
 #   G-WS-EDGE-STRETCH edge feedback stretches a swipe past the first
 #                  workspace and springs back; with the key off it holds
 #                  at the edge
@@ -1972,6 +1976,15 @@ if [ -f "$ARTIFACTS/schemas/org.tuna.fixture-keybindings.gschema.xml" ]; then
     GSETTINGS_SCHEMA_DIR="$ARTIFACTS/schemas"
     export GSETTINGS_SCHEMA_DIR
 fi
+# Installed older desktop schemas can lack GNOME 51's screensaver
+# restart-enabled even though org.gnome.desktop.screensaver exists.
+# Preserve their keys in a private fixture overlay (G-LOCK-POWER-MENU).
+"$PY" "$ROOT/scripts/lib/tuna-screensaver-schema.py" "$ARTIFACTS/schemas"
+if [ -f "$ARTIFACTS/schemas/org.gnome.desktop.screensaver.gschema.xml" ]; then
+    glib-compile-schemas "$ARTIFACTS/schemas"
+    GSETTINGS_SCHEMA_DIR="$ARTIFACTS/schemas"
+    export GSETTINGS_SCHEMA_DIR
+fi
 # Tuna's own shell schemas (the Caffeine toggle's, and
 # org.tuna.shell.audio-devices for G-QS-SOUND-HIDE-RENAME), as the
 # packages install them beside GNOME's.
@@ -2118,6 +2131,15 @@ if [ "$SHORTCUTS_OVERLAY_ONLY" = 1 ]; then
 </schemalist>
 CUSTOM_SCHEMA
     fi
+    glib-compile-schemas "$ARTIFACTS/schemas"
+    GSETTINGS_SCHEMA_DIR="$ARTIFACTS/schemas"
+    export GSETTINGS_SCHEMA_DIR
+fi
+# accent-color (GNOME 47) on hosts with older schemas, such as the CI runners:
+# the host's own interface schema plus that key (G-ACCENT-COLOR).
+if ! gsettings range org.gnome.desktop.interface accent-color >/dev/null 2>&1; then
+    mkdir -p "$ARTIFACTS/schemas"
+    "$PY" "$ROOT/scripts/lib/tuna-accent-schema.py" "$ARTIFACTS/schemas/org.tuna.fixture-interface.gschema.xml"
     glib-compile-schemas "$ARTIFACTS/schemas"
     GSETTINGS_SCHEMA_DIR="$ARTIFACTS/schemas"
     export GSETTINGS_SCHEMA_DIR
