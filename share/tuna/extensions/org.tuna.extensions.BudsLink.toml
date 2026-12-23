@@ -19,6 +19,14 @@ key = "enable-battery-indicator-text"
 title = "Battery Level Text"
 subtitle = "Show the battery level next to the top bar icon"
 
+# The OS sandbox (docs/extensions.md, "Sandbox"): dconf for the settings
+# above (its reader opens the runtime file read-write). BlueZ and the
+# BudsLink app are reached over D-Bus, a Unix socket Landlock does not
+# filter; icons are looked up under /usr/share/icons, readable by default.
+[sandbox]
+fs-read = ["~/.config/dconf"]
+fs-write = ["$XDG_RUNTIME_DIR/dconf"]
+
 # Listing pictures, taken by CI (scripts/tuna-extension-screenshots).
 [[screenshot]]
 file = "org.tuna.extensions.BudsLink/menu.png"

@@ -464,6 +464,9 @@ no importer. Re-pair once:
 The phone keeps its KDE Connect settings. GSConnect's old pairing data
 under `~/.config/gsconnect` can be removed afterwards.
 
+The extension runs sandboxed, with only its dconf settings granted
+([extensions](extensions.md#sandbox)).
+
 Proof `G-VALENT-QS` drives the tile against a stand-in Valent
 (`scripts/lib/tuna-valent-mock.py`). Two devices are paired: one connected
 at 64% and charging, one disconnected. The proof checks:
@@ -541,6 +544,8 @@ Known gap:
 - The panel label is the battery level when `enable-battery-indicator-text`
   is set. Rows call `UiAction` on the device.
 - With no device, there is no menu.
+- It runs sandboxed, with only its dconf settings granted
+  ([extensions](extensions.md#sandbox)).
 - Not ported: custom level colours, the hover popup and the system-tray
   indicator mode.
 - Upstream schema shipped unchanged:

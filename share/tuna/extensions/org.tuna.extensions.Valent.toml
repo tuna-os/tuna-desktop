@@ -20,6 +20,15 @@ key = "show-indicators"
 title = "Show Device Indicators"
 subtitle = "A top bar button for each connected device"
 
+# The OS sandbox (docs/extensions.md, "Sandbox"): dconf for the settings
+# above (its reader opens the runtime file read-write). Everything else
+# goes over D-Bus, a Unix socket Landlock does not filter; icons and
+# desktop files are only checked for existence, which it does not filter
+# either.
+[sandbox]
+fs-read = ["~/.config/dconf"]
+fs-write = ["$XDG_RUNTIME_DIR/dconf"]
+
 # Listing pictures, taken by CI (scripts/tuna-extension-screenshots).
 [[screenshot]]
 file = "org.tuna.extensions.Valent/menu.png"
