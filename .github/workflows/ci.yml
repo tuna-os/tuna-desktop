@@ -3205,17 +3205,34 @@ jobs:
             colour_out="$GITHUB_WORKSPACE/native-colour-overlay"
           fi
           su builder -c "cd '$GITHUB_WORKSPACE/packaging/arch' && CARGO_HOME='$CARGO_HOME' CARGO_TARGET_DIR='$CARGO_TARGET_DIR' RUSTUP_TOOLCHAIN=stable TUNA_LOCAL_SRC='$GITHUB_WORKSPACE' TUNA_NATIVE_COLOUR_OUT='$colour_out' makepkg -f --noconfirm"
-      - run: |
+      - name: Install and smoke the Arch package
+        timeout-minutes: 10
+        run: |
           pkg=$(ls packaging/arch/tuna-desktop-[0-9]*.pkg.tar.zst)
           namcap "$pkg" || true
           pacman -U --noconfirm "$pkg"
           for bin in tuna-compositor tuna-session tuna-shell-gtk tuna-ibus-bridge tuna-wallpaper-svg tuna-x11-frames tuna-greeter; do "$bin" --version; done
           test -f /usr/share/wayland-sessions/tuna.desktop
           # The first call starts the Accounts portal from its packaged
-          # activation file (#1548).
-          portal=$(dbus-run-session -- gdbus introspect --session --dest org.tunaos.portal.Accounts --object-path /org/tunaos/portal/Accounts)
+          # activation file (#1548). The portal can outlive its private bus,
+          # so it must never hold a pipe this step reads (#2140): write to
+          # files, bound the call, and stop any portal left behind.
+          portal_logs=$(mktemp -d)
+          portal_status=0
+          timeout --kill-after=5 60 dbus-run-session -- gdbus introspect --session --dest org.tunaos.portal.Accounts --object-path /org/tunaos/portal/Accounts \
+            </dev/null >"$portal_logs/stdout" 2>"$portal_logs/stderr" || portal_status=$?
+          pkill -x -f /usr/bin/tuna-portal-accounts || true
+          if [ "$portal_status" -ne 0 ]; then
+            echo "Accounts portal did not answer introspection within 60 s (exit status $portal_status; 124 or 137 is a timeout)" >&2
+            cat "$portal_logs/stdout" "$portal_logs/stderr" >&2
+            exit 1
+          fi
           for method in GetIdentity ResolveCollaborators SignIn; do
-            case "$portal" in *"$method("*) ;; *) echo "Accounts portal lacks $method" >&2; exit 1 ;; esac
+            if ! grep -qF "$method(" "$portal_logs/stdout"; then
+              echo "Accounts portal lacks $method" >&2
+              cat "$portal_logs/stdout" "$portal_logs/stderr" >&2
+              exit 1
+            fi
           done
           # The login screen ships inactive: its unit and the drop-in an
           # image copies over GDM's, never a file at GDM's own path.
