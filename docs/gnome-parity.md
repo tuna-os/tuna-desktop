@@ -117,8 +117,24 @@ The second command rejects a partial or unanimated capture, writes
 `pointer-a11y-reference.json` to `tests/gnome-reference/` and prints it. The
 `gnome-reference-capture` workflow runs both with mode `pointer-a11y`,
 prints the reference as notices and in the step summary, and uploads it with
-the frames as `gnome51-pointer-a11y`. No capture has
-been committed or compared with Tuna Desktop yet.
+the frames as `gnome51-pointer-a11y`.
+
+The committed reference is GNOME Shell 51.2 with the blue accent at 1280x800
+(run 51267283927). This compares recorded geometry, colours and timing, not a
+pixel diff of the frames:
+
+| Measured on GNOME 51.2 | Tuna Desktop before | Now |
+| --- | --- | --- |
+| Pie: 60 px, 3 px border, linear angle, fade-in over the first quarter, 150 ms zoom to twice the size | same | same |
+| Pie border `#3584e4`, the accent | always blue | follows `accent-color` |
+| Pie fill `#e8f1fc4c`, the accent lightened 40% at 0.3 opacity | the plain accent at 0.3 | same as GNOME |
+| The zoom scales the whole pie, border included | only the radius grew | same as GNOME |
+| The pie stays centred on a pointer 10 px from the corner | shifted into the output | same as GNOME |
+| Chooser button 60x32 | 48 px wide | same as GNOME |
+| Chooser rows 206x37 with no gaps in a 220x162 menu, the label 6 px after the icon | libadwaita's buttons, 12 px after the icon | same as GNOME |
+
+Unit tests in `crates/shell-gtk/src/pointer_a11y.rs` read the reference, and
+`G-A11Y-DWELL-CHOOSER` compares the running chooser's button and rows with it.
 
 ### Shared capture conditions
 

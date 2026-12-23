@@ -438,7 +438,8 @@
 #                  pie timer; gesture mode picks the click by direction
 #                  while the cursor is GNOME's crosshair
 #   G-A11Y-DWELL-CHOOSER real clicks open the top bar's click-type chooser
-#                  and pick Secondary Click for the next dwell alone
+#                  and pick Secondary Click for the next dwell alone; its
+#                  button and rows are the size measured on GNOME 51
 #   G-A11Y-SECONDARY a held primary button makes a secondary click
 #   G-SETTINGS-IDLE GNOME's idle-delay and lock-enabled keys set the
 #                  compositor's idle lock live (#63)
