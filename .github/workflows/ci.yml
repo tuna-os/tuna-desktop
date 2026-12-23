@@ -3907,7 +3907,9 @@ jobs:
     # A core_apps_only dispatch selects the lane for the Core consumer's
     # jobs and skips this matrix.
     if: ${{ !cancelled() && !inputs.core_apps_only && needs.select-lanes.result == 'success' && needs.arch-package.result == 'success' && needs.gdm51-native-package.result == 'success' && contains(fromJSON(needs.select-lanes.outputs.lanes), 'marlin-vm') }}
-    timeout-minutes: 60
+    # The lifecycle leg runs five boots plus the tour and all installed gates;
+    # main run 51300784687 was cancelled before finishing.
+    timeout-minutes: ${{ matrix.profile == 'lifecycle' && 90 || 60 }}
     permissions:
       contents: read
       actions: read
@@ -4424,23 +4426,26 @@ jobs:
       # This step never fails: the release tooling (tuna-beta-plan,
       # vm_release.py, native_product.py) needs the entire ci run to be
       # successful, so a red report would block releases. The verdict is an
-      # annotation and a step summary line instead.
+      # annotation, a step summary line and the uploaded artifact's name instead.
       - name: Report gate result
+        id: report
         env:
           REPORT: ${{ matrix.report }}
           GATE: ${{ matrix.gate }}
         run: |
-          mkdir -p report-artifact
+          mkdir -p report-artifact report-out
           result_file=$(find report-artifact -type f -path "*/shell-gates/$REPORT-result.json" -print -quit)
-          # The detailed evidence is only printed; it never decides the verdict.
+          # The detailed evidence is printed and uploaded; it never decides the verdict.
           evidence_file=$(find report-artifact -type f -path "*/shell-gates/$REPORT.json" -print -quit)
           if [ -n "$evidence_file" ]; then
             echo "$GATE evidence ($REPORT.json):"
             cat "$evidence_file" || true
+            cp "$evidence_file" report-out/ || true
             echo
           fi
           if [ -n "$result_file" ]; then
             cat "$result_file" || true
+            cp "$result_file" report-out/ || true
             echo
           else
             echo "No $REPORT-result.json; downloaded files:"
@@ -4474,7 +4479,21 @@ jobs:
           print(f"::{level}::" + verdict.replace("%", "%25"))
           with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as summary:
               summary.write(verdict + "\n")
+          with open("report-out/verdict.txt", "w", encoding="utf-8") as verdict_file:
+              verdict_file.write(verdict + "\n")
+          # Names the artifact, so only a fixed word: never text from the result.
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as output:
+              output.write(f"verdict={status if path else 'MISSING'}\n")
           PY
+      # The artifact list then tells PASS, FAIL and MISSING (no result file) apart.
+      - uses: actions/upload-artifact@v7.0.2
+        if: always()
+        continue-on-error: true
+        with:
+          name: ${{ matrix.report }}-${{ steps.report.outputs.verdict || 'MISSING' }}
+          path: report-out/
+          if-no-files-found: ignore
+          retention-days: ${{ contains(fromJSON('["pull_request", "merge_group"]'), github.event_name) && 7 || 14 }}
 
   # Native Core applications (#397, docs/vm-lifecycle.md). One boot cannot
   # drive all 28 applications inside a 60-minute job, so the consumer is one
