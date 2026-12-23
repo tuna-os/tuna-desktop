@@ -5899,6 +5899,7 @@ name = "tuna-auth-prompt"
 version = "0.1.0"
 dependencies = [
  "gtk4",
+ "qrcode",
  "tuna-shell-control",
 ]
 
@@ -6020,6 +6021,8 @@ version = "0.1.0"
 dependencies = [
  "gio",
  "glib",
+ "serde",
+ "serde_json",
  "tempfile",
 ]
 
@@ -6034,8 +6037,6 @@ dependencies = [
  "gtk4",
  "gtk4-layer-shell",
  "libadwaita",
- "qrcode",
- "serde",
  "serde_json",
  "tempfile",
  "tuna-auth-prompt",

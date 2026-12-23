@@ -451,9 +451,11 @@ moved to `userVerifier.js` and the auth services):
   signals of a peer-to-peer channel), `channel.rs` (the greeter's channel
   and per-begin re-authentication channels, calls in order),
   `conversation.rs` (`ShellUserVerifier` and the auth services as the
-  machine's `Host`: mechanisms, SSSD's JSON, ChoiceList), `auth_ui.rs`
-  (button, web login dialog with QR code, and the choice list of
-  `crates/auth-prompt/src/choice_list.rs`, shared with the lock screen),
+  machine's `Host`: mechanisms, SSSD's JSON, ChoiceList; the JSON itself is
+  parsed and answered by `crates/gdm/src/sssd.rs`, shared with the lock
+  screen), `auth_ui.rs` (the choice list and web login's button and dialog
+  with QR code, `choice_list.rs` and `web_login.rs` of `crates/auth-prompt`,
+  shared with the lock screen),
   `timed_login.rs`,
   `conflict.rs`, `logind.rs`, `smartcard.rs` (gsd-smartcard tokens; in
   `crates/auth-prompt`, shared with the lock screen),
@@ -472,7 +474,7 @@ moved to `userVerifier.js` and the auth services):
   list, button, web login, answered through the same query sequence),
   `cancel_requested`, soft `restart`, and the entry area's visibility
   (`clear()` hides it until a question); of these the lock screen uses
-  the choice list.
+  the choice list, the button and web login.
 - `crates/osk` (`tuna-osk`): GNOME's on-screen keyboard, shared with the
   shell; the login screen uses its `PromptKeyboard`, which edits only the
   prompt, and GNOME Initial Setup's panel its `SessionKeyboard`, the

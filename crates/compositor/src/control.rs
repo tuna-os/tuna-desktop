@@ -350,6 +350,8 @@ pub struct Session<'a> {
     unlock_pending: Option<u64>,
     /// The fingerprint `BeginVerification` whose result is still owed.
     fingerprint_pending: Option<u64>,
+    /// The web login `BeginVerification` whose result is still owed.
+    web_login_pending: Option<u64>,
     /// Conversations the shell started this round, drained by the hub.
     auth_begin: Vec<(u64, tuna_shell_control::AuthService)>,
     /// Query answers the shell sent this round, drained by the hub.
@@ -505,6 +507,7 @@ impl<'a> Session<'a> {
             unlock_request: None,
             unlock_pending: None,
             fingerprint_pending: None,
+            web_login_pending: None,
             auth_begin: Vec::new(),
             auth_answers: Vec::new(),
             auth_cancel: false,
@@ -667,7 +670,12 @@ impl<'a> Session<'a> {
 
     /// Whether this connection is still owed the result of `request`.
     fn owes_auth(&self, request: u64) -> bool {
-        self.unlock_pending == Some(request) || self.fingerprint_pending == Some(request)
+        [
+            self.unlock_pending,
+            self.fingerprint_pending,
+            self.web_login_pending,
+        ]
+        .contains(&Some(request))
     }
 
     /// Window-menu actions the shell sent since the last call.
@@ -1446,8 +1454,13 @@ impl<'a> Session<'a> {
                     tuna_shell_control::AuthService::Password
                     | tuna_shell_control::AuthService::Smartcard => &mut self.unlock_pending,
                     tuna_shell_control::AuthService::Fingerprint => &mut self.fingerprint_pending,
+                    tuna_shell_control::AuthService::WebLogin => &mut self.web_login_pending,
                 };
-                if pending.is_some() || self.peer_minor < 44 {
+                let since = match service {
+                    tuna_shell_control::AuthService::WebLogin => 91,
+                    _ => 44,
+                };
+                if pending.is_some() || self.peer_minor < since {
                     self.conn.write_frame(&Message::CommandResult {
                         id,
                         status: CommandStatus::Denied {
@@ -3126,6 +3139,8 @@ impl ControlHub {
         let session = &mut self.sessions[index];
         if session.unlock_pending == Some(origin.request) {
             session.unlock_pending = None;
+        } else if session.web_login_pending == Some(origin.request) {
+            session.web_login_pending = None;
         } else {
             session.fingerprint_pending = None;
         }
@@ -3164,11 +3179,15 @@ impl ControlHub {
         else {
             return false;
         };
-        // An older shell cannot decode the choice list: its conversation is
-        // cancelled like one whose shell went away.
-        if matches!(event, tuna_shell_control::AuthEvent::ChoiceQuery { .. })
-            && self.sessions[index].peer_minor < 88
-        {
+        // An older shell cannot decode the choice list or web login: its
+        // conversation is cancelled like one whose shell went away.
+        let since = match (service, &event) {
+            (tuna_shell_control::AuthService::WebLogin, _)
+            | (_, tuna_shell_control::AuthEvent::WebLogin { .. }) => 91,
+            (_, tuna_shell_control::AuthEvent::ChoiceQuery { .. }) => 88,
+            _ => 44,
+        };
+        if self.sessions[index].peer_minor < since {
             return false;
         }
         let sent = self.sessions[index].conn.write_frame(&Message::AuthEvent {

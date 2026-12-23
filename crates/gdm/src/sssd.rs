@@ -1,0 +1,335 @@
+//! SSSD's `auth-mechanisms` requests over GDM's `UserVerifier.CustomJSON`
+//! and the replies to them (gnome-shell 51
+//! `js/gdm/authServicesSSSDSwitchable.js`), shared by the login screen, which
+//! handles every mechanism, and the lock screen, which handles web login
+//! alone ([`web_login`]).
+
+use serde_json::{json, Value};
+
+/// authServicesSSSDSwitchable.js's service.
+pub const SERVICE: &str = "gdm-switchable-auth";
+/// The `protocol` of SSSD's requests.
+pub const PROTOCOL: &str = "auth-mechanisms";
+/// Longest request [`web_login`] reads, bytes.
+pub const MAX_REQUEST_LEN: usize = 64 * 1024;
+
+/// authServices.js `Role`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Role {
+    Password,
+    Smartcard,
+    Passkey,
+    /// `eidp`: web login through an identity provider.
+    WebLogin,
+}
+
+impl Role {
+    pub fn parse(role: &str) -> Option<Self> {
+        match role {
+            "password" => Some(Self::Password),
+            "smartcard" => Some(Self::Smartcard),
+            "passkey" => Some(Self::Passkey),
+            "eidp" => Some(Self::WebLogin),
+            _ => None,
+        }
+    }
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Password => "password",
+            Self::Smartcard => "smartcard",
+            Self::Passkey => "passkey",
+            Self::WebLogin => "eidp",
+        }
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Certificate {
+    pub token_name: String,
+    pub module_name: String,
+    pub key_id: String,
+    pub label: String,
+    pub instruction: String,
+    pub pin_prompt: String,
+}
+
+/// One mechanism of SSSD's `authSelection`.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Switchable {
+    pub id: String,
+    pub role: Role,
+    pub name: String,
+    pub prompt: String,
+    pub certificates: Vec<Certificate>,
+    pub init_prompt: Option<String>,
+    pub link_prompt: Option<String>,
+    pub uri: Option<String>,
+    pub code: Option<String>,
+    pub timeout: u64,
+    /// Never SSSD's: a client marks a mechanism whose `timeout` passed.
+    pub needs_refresh: bool,
+    pub key_connected: bool,
+    pub init_instruction: String,
+    pub pin_prompt: String,
+    pub pin_attempts: i64,
+    pub touch_instruction: String,
+    pub kerberos: Value,
+    pub crypto_challenge: Value,
+}
+
+fn text(value: &Value, key: &str) -> Option<String> {
+    value.get(key).and_then(Value::as_str).map(str::to_owned)
+}
+
+/// SSSD's request, its mechanisms in the order SSSD sent them (the
+/// order `Object.keys` gives gnome-shell, and Login Options' order).
+#[derive(serde::Deserialize)]
+struct Request {
+    #[serde(rename = "authSelection")]
+    auth_selection: Option<Selection>,
+}
+
+#[derive(serde::Deserialize)]
+struct Selection {
+    mechanisms: Option<Ordered>,
+    priority: Option<Vec<String>>,
+}
+
+struct Ordered(Vec<(String, Value)>);
+
+impl<'de> serde::Deserialize<'de> for Ordered {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct Entries;
+        impl<'de> serde::de::Visitor<'de> for Entries {
+            type Value = Ordered;
+            fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+                f.write_str("an object of mechanisms")
+            }
+            fn visit_map<A: serde::de::MapAccess<'de>>(
+                self,
+                mut map: A,
+            ) -> Result<Ordered, A::Error> {
+                let mut entries = Vec::new();
+                while let Some(entry) = map.next_entry::<String, Value>()? {
+                    entries.push(entry);
+                }
+                Ok(Ordered(entries))
+            }
+        }
+        deserializer.deserialize_map(Entries)
+    }
+}
+
+/// SSSD's `authSelection` (`{"authSelection": {"mechanisms": {id: {...}},
+/// "priority": [id, ...]}}`); `None` without mechanisms.
+pub fn parse_selection(json: &str) -> Option<(Vec<Switchable>, Vec<String>)> {
+    let request: Request = serde_json::from_str(json).ok()?;
+    let selection = request.auth_selection?;
+    let mechanisms = selection.mechanisms?.0;
+    let priority = selection.priority.unwrap_or_default();
+    let list = mechanisms
+        .iter()
+        .filter_map(|(id, m)| {
+            let role = Role::parse(m.get("role")?.as_str()?)?;
+            let certificates = m
+                .get("certificates")
+                .and_then(Value::as_array)
+                .map(|certs| {
+                    certs
+                        .iter()
+                        .map(|c| Certificate {
+                            token_name: text(c, "tokenName").unwrap_or_default(),
+                            module_name: text(c, "moduleName").unwrap_or_default(),
+                            key_id: text(c, "keyId").unwrap_or_default(),
+                            label: text(c, "label").unwrap_or_default(),
+                            instruction: text(c, "certInstruction").unwrap_or_default(),
+                            pin_prompt: text(c, "pinPrompt").unwrap_or_default(),
+                        })
+                        .collect()
+                })
+                .unwrap_or_default();
+            Some(Switchable {
+                id: id.clone(),
+                role,
+                name: text(m, "name").unwrap_or_else(|| id.clone()),
+                prompt: text(m, "prompt").unwrap_or_default(),
+                certificates,
+                init_prompt: text(m, "initPrompt").filter(|p| !p.is_empty()),
+                link_prompt: text(m, "linkPrompt").filter(|p| !p.is_empty()),
+                uri: text(m, "uri").filter(|u| !u.is_empty()),
+                code: text(m, "code").filter(|c| !c.is_empty()),
+                timeout: m.get("timeout").and_then(Value::as_u64).unwrap_or(0),
+                needs_refresh: false,
+                key_connected: m
+                    .get("keyConnected")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false),
+                init_instruction: text(m, "initInstruction").unwrap_or_default(),
+                pin_prompt: text(m, "pinPrompt").unwrap_or_default(),
+                pin_attempts: m.get("pinAttempts").and_then(Value::as_i64).unwrap_or(0),
+                touch_instruction: text(m, "touchInstruction").unwrap_or_default(),
+                kerberos: m.get("kerberos").cloned().unwrap_or(Value::Null),
+                crypto_challenge: m.get("cryptoChallenge").cloned().unwrap_or(Value::Null),
+            })
+        })
+        .collect();
+    Some((list, priority))
+}
+
+/// The reply that answers mechanism `id` (`_formatResponse`):
+/// `{"authSelection": {"status": "Ok", id: response}}`.
+pub fn reply(id: &str, response: Value) -> String {
+    let mut selection = serde_json::Map::new();
+    selection.insert("status".to_owned(), json!("Ok"));
+    selection.insert(id.to_owned(), response);
+    json!({ "authSelection": selection }).to_string()
+}
+
+/// The reply once the user logged in online: it carries no credential.
+pub fn web_login_reply(id: &str) -> String {
+    reply(id, json!({}))
+}
+
+/// SSSD's web login (`eidp`), ready to show.
+#[derive(Clone, PartialEq, Eq)]
+pub struct WebLogin {
+    /// The mechanism's id, for [`web_login_reply`].
+    pub id: String,
+    /// The label of the button shown before the dialog, if SSSD wants one.
+    pub button: Option<String>,
+    pub message: String,
+    pub url: String,
+    pub code: Option<String>,
+    /// How long the login may be answered, seconds; 0 for no limit.
+    pub timeout: u64,
+}
+
+/// Never the URL or the code: they are the login.
+impl std::fmt::Debug for WebLogin {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("WebLogin")
+            .field("button", &self.button.is_some())
+            .field("code", &self.code.is_some())
+            .field("timeout", &self.timeout)
+            .finish_non_exhaustive()
+    }
+}
+
+/// The first web login of SSSD's request that can be shown: it has a
+/// message (`linkPrompt`) and an http or https `uri`. `None` for anything
+/// else, an oversized or malformed request too.
+pub fn web_login(json: &str) -> Option<WebLogin> {
+    if json.len() > MAX_REQUEST_LEN {
+        return None;
+    }
+    let (mechanisms, _) = parse_selection(json)?;
+    mechanisms
+        .into_iter()
+        .filter(|m| m.role == Role::WebLogin)
+        .find_map(|m| {
+            Some(WebLogin {
+                message: m.link_prompt?,
+                url: m.uri.filter(|uri| is_web_url(uri))?,
+                id: m.id,
+                button: m.init_prompt,
+                code: m.code,
+                timeout: m.timeout,
+            })
+        })
+}
+
+/// An http or https URL with something after the scheme, and no space or
+/// control character that could disguise it.
+pub fn is_web_url(url: &str) -> bool {
+    let rest = ["https://", "http://"].iter().find_map(|scheme| {
+        url.get(..scheme.len())
+            .filter(|start| start.eq_ignore_ascii_case(scheme))
+            .map(|_| &url[scheme.len()..])
+    });
+    rest.is_some_and(|rest| !rest.is_empty() && !rest.starts_with('/'))
+        && !url.chars().any(|c| c.is_whitespace() || c.is_control())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn request(mechanisms: Value) -> String {
+        json!({"authSelection": {"mechanisms": mechanisms, "priority": ["eidp"]}}).to_string()
+    }
+
+    fn eidp() -> Value {
+        json!({
+            "name": "Web Login", "role": "eidp", "initPrompt": "Log In",
+            "linkPrompt": "Log in online with another device",
+            "uri": "https://idp.example/device", "code": "1234-5678", "timeout": 300,
+        })
+    }
+
+    #[test]
+    fn web_login_is_found_beside_other_mechanisms() {
+        let found = web_login(&request(json!({
+            "password": {"name": "Password", "role": "password", "prompt": "Password"},
+            "idp1": eidp(),
+        })))
+        .unwrap();
+        assert_eq!(
+            found,
+            WebLogin {
+                id: "idp1".into(),
+                button: Some("Log In".into()),
+                message: "Log in online with another device".into(),
+                url: "https://idp.example/device".into(),
+                code: Some("1234-5678".into()),
+                timeout: 300,
+            }
+        );
+        let debug = format!("{found:?}");
+        assert!(!debug.contains("idp.example") && !debug.contains("1234"));
+        // No button, no code, no limit: SSSD may leave them out.
+        let mut bare = eidp();
+        for key in ["initPrompt", "code", "timeout"] {
+            bare.as_object_mut().unwrap().remove(key);
+        }
+        let found = web_login(&request(json!({ "eidp": bare }))).unwrap();
+        assert_eq!((found.button, found.code, found.timeout), (None, None, 0));
+    }
+
+    #[test]
+    fn requests_without_a_usable_web_login_offer_none() {
+        let with = |key: &str, value: Value| {
+            let mut m = eidp();
+            m[key] = value;
+            request(json!({ "eidp": m }))
+        };
+        let oversized = with("code", json!("x".repeat(MAX_REQUEST_LEN)));
+        for (what, json) in [
+            ("not JSON", "{".to_owned()),
+            ("no selection", "{}".to_owned()),
+            (
+                "no eidp",
+                request(json!({"p": {"role": "password", "prompt": "Password"}})),
+            ),
+            ("no message", with("linkPrompt", json!(""))),
+            ("no uri", with("uri", json!(null))),
+            ("a file", with("uri", json!("file:///etc/passwd"))),
+            ("a script", with("uri", json!("javascript:alert(1)"))),
+            ("no host", with("uri", json!("https:///x"))),
+            ("a line break", with("uri", json!("https://a.example/\nb"))),
+            ("oversized", oversized),
+        ] {
+            assert_eq!(web_login(&json), None, "{what}");
+        }
+        assert!(web_login(&with("uri", json!("HTTP://a.example"))).is_some());
+    }
+
+    #[test]
+    fn the_web_login_reply_names_the_mechanism_and_carries_nothing() {
+        let reply: Value = serde_json::from_str(&web_login_reply("idp1")).unwrap();
+        assert_eq!(
+            reply,
+            json!({"authSelection": {"status": "Ok", "idp1": {}}})
+        );
+    }
+}

@@ -19,6 +19,7 @@ const TEXT_LIMIT: usize = 4096;
 static LIVE: OnceLock<Option<Backend>> = OnceLock::new();
 static LIVE_FINGERPRINT: OnceLock<Option<Backend>> = OnceLock::new();
 static LIVE_SMARTCARD: OnceLock<Option<Backend>> = OnceLock::new();
+static LIVE_WEB_LOGIN: OnceLock<Option<Backend>> = OnceLock::new();
 
 type Factory = Arc<
     dyn Fn(Identity, String, String, Duration, Cancellation) -> io::Result<Supervisor>
@@ -320,7 +321,7 @@ impl Drop for OwnerGuard {
 }
 impl Backend {
     pub fn shutdown_live() {
-        for live in [&LIVE, &LIVE_FINGERPRINT, &LIVE_SMARTCARD] {
+        for live in [&LIVE, &LIVE_FINGERPRINT, &LIVE_SMARTCARD, &LIVE_WEB_LOGIN] {
             if let Some(Some(backend)) = live.get() {
                 backend.shutdown();
             }
@@ -342,6 +343,12 @@ impl Backend {
     /// the runtime's Slot), but GDM verifies it on `gdm-smartcard`.
     pub fn live_smartcard() -> Option<Self> {
         Self::live_in(&LIVE_SMARTCARD, crate::gdm_reauth::Reauth::smartcard)
+    }
+    /// The web-login owner. It runs beside the password, as fingerprint
+    /// does, on GDM's `gdm-switchable-auth` only: the private helper has no
+    /// such service and never runs for it.
+    pub fn live_web_login() -> Option<Self> {
+        Self::live_in(&LIVE_WEB_LOGIN, crate::gdm_reauth::Reauth::web_login)
     }
     fn live_in(
         cell: &'static OnceLock<Option<Backend>>,
@@ -414,6 +421,7 @@ impl Backend {
                                 {
                                     reauth.start(&job.user)
                                 }
+                                Some(reauth) if reauth.gdm_only() => Start::Refuse,
                                 _ => Start::Helper,
                             };
                             let alive = match start {
@@ -716,6 +724,11 @@ fn run_job(mut job: Job, factory: &Factory, shutdown: &AtomicBool, state: &Atomi
 /// grant: an abandoned attempt retires as soon as GDM's `Cancel` returned
 /// and its `Reset` came (bounded), so it has no quarantined `Pending`
 /// phase like a helper's.
+///
+/// Web login runs beside the other services and may turn out unavailable at
+/// any time, while GDM's `Cancel` stops every conversation of the channel. So
+/// it calls `Cancel` only when it was cancelled itself; otherwise it leaves
+/// its service ([`Conversation::abandon`](crate::gdm_reauth::Conversation::abandon)).
 fn run_gdm_job(
     mut job: Job,
     mut conversation: crate::gdm_reauth::Conversation,
@@ -733,6 +746,8 @@ fn run_gdm_job(
     let (mut secret_used, mut visible_used) = (false, false);
     let mut sequence = 0u32;
     let mut phase_deadline = legacy_deadline;
+    // What a web login that ended without GDM's result reports.
+    let mut declined = false;
     let finish = 'drive: loop {
         if let Some(relay) = &job.relay {
             let Ok(deadline) = relay.phase() else {
@@ -748,6 +763,10 @@ fn run_gdm_job(
             let message = match step {
                 Step::Finish(finish) => break 'drive Some(finish),
                 Step::Abort => break 'drive None,
+                Step::Decline => {
+                    declined = true;
+                    break 'drive None;
+                }
                 _ if sequence as usize > rounds => break 'drive None,
                 Step::Choose { prompt, choices } => {
                     // The single-password attempt has nobody to ask.
@@ -759,6 +778,25 @@ fn run_gdm_job(
                         break 'drive None;
                     };
                     if conversation.select(key.as_str()).is_err() {
+                        break 'drive None;
+                    }
+                    continue;
+                }
+                Step::WebLogin(offer) => {
+                    let web_login = crate::pam_conversation::WebLogin {
+                        button: offer.button,
+                        url: offer.url,
+                        code: offer.code,
+                        expires: (offer.timeout > 0)
+                            .then(|| Instant::now().checked_add(Duration::from_secs(offer.timeout)))
+                            .flatten(),
+                    };
+                    let done = job.relay.as_mut().is_some_and(|relay| {
+                        relay
+                            .ask_web_login(sequence, offer.message, web_login)
+                            .is_ok()
+                    });
+                    if !done || conversation.web_login_done(&offer.id).is_err() {
                         break 'drive None;
                     }
                     continue;
@@ -800,10 +838,19 @@ fn run_gdm_job(
     drop(secret);
     let Some(finish) = finish else {
         // Nothing outlives this: no helper process waits for retirement.
-        conversation.cancel();
+        if conversation.runs_alone() || job.cancel.is_canceled() || shutdown.load(Ordering::Acquire)
+        {
+            conversation.cancel();
+        } else {
+            conversation.abandon();
+        }
         drop(conversation);
         state.store(FREE, Ordering::Release);
-        let _ = job.reply.send(Reply::Retired(false));
+        let _ = job.reply.send(if declined {
+            Reply::Refused(Refusal::Unavailable)
+        } else {
+            Reply::Retired(false)
+        });
         return true;
     };
     let accepted = finish == Finish::Complete

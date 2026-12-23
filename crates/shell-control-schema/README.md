@@ -212,6 +212,14 @@ before decoding.
   brightness_milli }` (peers >=90) draws the lock background with Blur my
   Shell's lockscreen pipeline, never brighter than GNOME's 0.65; not enabled
   it is GNOME 51's own look (#1946).
+- Lock-screen web login (0.91): `AuthService::WebLogin` and
+  `AuthEvent::WebLogin { sequence, button, message, url, code }` (both
+  appended, peers >=91) offer SSSD's `eidp` login through GDM. `AnswerQuery`
+  answers it with an empty answer once the user is done; anything else is
+  dropped, and only GDM's result unlocks. `web_login_valid` bounds it
+  (`MAX_WEB_LOGIN_LABEL_LEN`, `MAX_WEB_LOGIN_URL_LEN`, `MAX_AUTH_TEXT_LEN`,
+  an http or https URL); decoding refuses anything else, and `Debug` never
+  shows its texts (#366).
 - Messages: `Message`, `StateOp`, `CommandKind`, `CommandStatus`,
   `ErrorKind`.
 - State types: `WindowInfo`, `WorkspaceInfo`, `OutputInfo`, `PreviewInfo`,
