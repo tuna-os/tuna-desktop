@@ -2247,7 +2247,8 @@ window.tuna-screenshot-ui button.screenshot-ui-close-button image {
 }
 
 /* GNOME 51's workspace switcher popup (.workspace-switcher): an OSD pill,
-   12px by 18px of padding, the dots drawn in 32px slots. */
+   12px by 18px of padding, the dots drawn in 32px slots. Scroll mode's is
+   a column (#2004), its padding swapped. */
 window.tuna-workspace-popup {
   background: none;
 }
@@ -2256,6 +2257,9 @@ window.tuna-workspace-popup .workspace-switcher {
   border: 1px solid rgba(255, 255, 255, 0.02);
   border-radius: 999px;
   padding: 12px 18px;
+}
+window.tuna-workspace-popup .workspace-switcher.vertical {
+  padding: 18px 12px;
 }
 
 /* GNOME 51's app folder dialog: the overview dimmed to 20% under a
