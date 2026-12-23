@@ -2076,6 +2076,312 @@ fn windows_past_the_kept_workspaces_still_compact() {
     assert_eq!(f.manager.model().workspaces(), &[0, 1, 2]);
 }
 
+/// Scroll mode with workspaces 0 to 3, alpha focused on the first, and
+/// `app.mail` opening on 'Mail' (`open-on-workspace`, #2006): position 1,
+/// although position 2 has the same name.
+fn opening_on_mail() -> Fixture {
+    let mut f = keeping_workspaces(3);
+    let rules = [
+        ("app.mail", " Mail"),
+        ("app.lower", "mail"),
+        ("app.far", "Far"),
+        ("app.blank", " "),
+    ];
+    f.manager.set_open_on_workspace(
+        rules.map(|(app, name)| (app.into(), name.into())).into(),
+        ["", "Mail ", "Mail", "", "", "Far"]
+            .map(String::from)
+            .to_vec(),
+    );
+    assert!(f.manager.focus(&mut f.comp.state, Some(f.id_a)));
+    f
+}
+
+/// Open a window of alpha's client; it is mapped before any app id when
+/// `app` is `None`.
+fn open_app(f: &mut Fixture, app: Option<&str>, dialog: bool) -> ExtraWindow {
+    let before: Vec<u64> = f.manager.model().windows().map(|w| w.id).collect();
+    let qh = f.queue_a.handle();
+    let surface = f
+        .client_a
+        .compositor
+        .as_ref()
+        .unwrap()
+        .create_surface(&qh, ());
+    let base = f.client_a.xdg_base.as_ref().unwrap();
+    let xdg = base.get_xdg_surface(&surface, &qh, ());
+    let top = xdg.get_toplevel(&qh, ());
+    if let Some(app) = app {
+        top.set_app_id(app.into());
+    }
+    if dialog {
+        top.set_parent(f.client_a.toplevel.as_ref());
+    }
+    surface.commit();
+    sync_client(&mut f.comp, &f.conn_a, &mut f.queue_a, &mut f.client_a);
+    f.manager.reconcile(&mut f.comp.state);
+    let id = f
+        .manager
+        .model()
+        .windows()
+        .map(|w| w.id)
+        .find(|id| !before.contains(id))
+        .unwrap();
+    ExtraWindow {
+        id,
+        surface,
+        xdg,
+        top,
+    }
+}
+
+/// `window`'s client names its app now.
+fn name_app(f: &mut Fixture, window: &ExtraWindow, app: &str) {
+    window.top.set_app_id(app.into());
+    sync_client(&mut f.comp, &f.conn_a, &mut f.queue_a, &mut f.client_a);
+    f.manager.reconcile(&mut f.comp.state);
+}
+
+/// Alpha and beta's rectangles and what has focus on which workspace.
+fn active_strip(f: &Fixture) -> impl PartialEq + std::fmt::Debug {
+    (
+        f.manager.geometry(f.id_a),
+        f.manager.geometry(f.id_b),
+        f.manager.model().focused(),
+        f.manager.model().active_workspace(),
+    )
+}
+
+/// An app in `open-on-workspace` opens on its named workspace as a column
+/// of its own there, whatever `open-window-position` says, and neither the
+/// active workspace nor its focus, columns or view change.
+#[test]
+fn open_on_workspace_opens_on_the_named_workspace_without_focus() {
+    for position in [
+        OpenWindowPosition::Right,
+        OpenWindowPosition::Left,
+        OpenWindowPosition::Start,
+        OpenWindowPosition::End,
+        OpenWindowPosition::Below,
+        OpenWindowPosition::Above,
+    ] {
+        let mut f = opening_on_mail();
+        f.manager.set_open_window_position(position);
+        let before = active_strip(&f);
+        let first = open_app(&mut f, Some("app.mail"), false);
+        let second = open_app(&mut f, Some("app.mail"), false);
+        tick_compaction(&mut f.manager);
+        f.manager.reconcile(&mut f.comp.state);
+        assert_eq!(workspace_of(&f, first.id), 1, "{position:?}");
+        assert_eq!(workspace_of(&f, second.id), 1, "{position:?}");
+        assert_eq!(active_strip(&f), before, "{position:?}");
+
+        // There, two full-height columns in the order they opened.
+        assert!(f.manager.switch_workspace(&mut f.comp.state, 1));
+        let (one, two) = (
+            f.manager.geometry(first.id).unwrap(),
+            f.manager.geometry(second.id).unwrap(),
+        );
+        assert!(one.loc.x < two.loc.x, "{position:?}: {one:?} {two:?}");
+        assert_eq!(one.loc.y, two.loc.y, "{position:?}");
+        assert_eq!(one.size.h, two.size.h, "{position:?}");
+        assert_eq!(f.manager.model().focused(), Some(second.id));
+
+        // Already there, a window opens as any other.
+        let third = open_app(&mut f, Some("app.mail"), false);
+        assert_eq!(workspace_of(&f, third.id), 1);
+        assert_eq!(f.manager.model().focused(), Some(third.id));
+    }
+}
+
+/// The app asks to activate the toplevel created last, with a token made
+/// at `minted`.
+fn activate_last(f: &mut Fixture, minted: std::time::Instant) {
+    use smithay::wayland::xdg_activation::{
+        XdgActivationHandler, XdgActivationToken, XdgActivationTokenData,
+    };
+    let surface = f.comp.state.toplevels().pop().unwrap().wl_surface().clone();
+    f.comp.state.request_activation(
+        XdgActivationToken::from("token".to_owned()),
+        XdgActivationTokenData {
+            timestamp: minted,
+            ..Default::default()
+        },
+        surface,
+    );
+    f.manager.reconcile(&mut f.comp.state);
+}
+
+/// The activations of an app's launch, with the launcher's token or one the
+/// app makes as it opens the window, do not take focus from the active
+/// workspace either; the window demands attention instead.
+#[test]
+fn open_on_workspace_ignores_the_launch_activation() {
+    for late in [false, true] {
+        let mut f = opening_on_mail();
+        let before = active_strip(&f);
+        let launch = std::time::Instant::now();
+        let window = open_app(&mut f, (!late).then_some("app.mail"), false);
+        if late {
+            name_app(&mut f, &window, "app.mail");
+        }
+        assert!(!f.manager.demands_attention(window.id));
+        for minted in [launch, std::time::Instant::now()] {
+            activate_last(&mut f, minted);
+            assert_eq!(active_strip(&f), before, "late app id {late}");
+            assert_eq!(workspace_of(&f, window.id), 1);
+            assert!(f.manager.demands_attention(window.id));
+        }
+        // Going there focuses it, which answers the demand.
+        assert!(f.manager.switch_workspace(&mut f.comp.state, 1));
+        assert_eq!(f.manager.model().focused(), Some(window.id));
+        assert!(!f.manager.demands_attention(window.id));
+    }
+}
+
+/// A later activation is the user's (a notification they clicked) and is
+/// never lost, whether or not the app sent one at launch.
+#[test]
+fn open_on_workspace_follows_a_later_activation() {
+    for at_launch in [false, true] {
+        let mut f = opening_on_mail();
+        let launch = std::time::Instant::now();
+        let window = open_app(&mut f, Some("app.mail"), false);
+        if at_launch {
+            activate_last(&mut f, launch);
+        }
+        assert_eq!(f.manager.model().active_workspace(), 0);
+        let later = std::time::Instant::now() + std::time::Duration::from_secs(2);
+        // Again after the user went back.
+        for _ in 0..2 {
+            activate_last(&mut f, later);
+            f.manager.reconcile(&mut f.comp.state);
+            assert_eq!(f.manager.model().active_workspace(), 1, "{at_launch}");
+            assert_eq!(f.manager.model().focused(), Some(window.id), "{at_launch}");
+            assert!(!f.manager.demands_attention(window.id), "{at_launch}");
+            assert!(f.manager.switch_workspace(&mut f.comp.state, 0));
+        }
+    }
+}
+
+/// Once the user has switched to the workspace the window is on screen, and
+/// even its launch activation focuses it.
+#[test]
+fn open_on_workspace_activates_a_window_on_screen() {
+    let mut f = opening_on_mail();
+    let launch = std::time::Instant::now();
+    let first = open_app(&mut f, Some("app.mail"), false);
+    let last = open_app(&mut f, Some("app.mail"), false);
+    assert!(f.manager.switch_workspace(&mut f.comp.state, 1));
+    assert!(f.manager.focus(&mut f.comp.state, Some(first.id)));
+    activate_last(&mut f, launch);
+    assert_eq!(f.manager.model().focused(), Some(last.id));
+    assert!(!f.manager.demands_attention(last.id));
+}
+
+/// Everything the map does not cover opens focused on the active
+/// workspace, and no workspace is created.
+#[test]
+fn open_on_workspace_needs_scroll_mode_and_an_existing_named_workspace() {
+    // Another case, a name past the last workspace, a blank name, an app
+    // that is not listed.
+    for app in ["app.lower", "app.far", "app.blank", "app.Mail"] {
+        let mut f = opening_on_mail();
+        let window = open_app(&mut f, Some(app), false);
+        tick_compaction(&mut f.manager);
+        assert_eq!(workspace_of(&f, window.id), 0, "{app}");
+        assert_eq!(f.manager.model().focused(), Some(window.id), "{app}");
+        assert_eq!(f.manager.model().workspaces(), &[0, 1, 2, 3], "{app}");
+    }
+
+    // The windowed layout; entering scroll mode later moves nothing.
+    let mut f = opening_on_mail();
+    assert!(f.manager.set_scroll(&mut f.comp.state, false));
+    let window = open_app(&mut f, Some("app.mail"), false);
+    assert_eq!(workspace_of(&f, window.id), 0);
+    assert_eq!(f.manager.model().focused(), Some(window.id));
+    assert!(f.manager.set_scroll(&mut f.comp.state, true));
+    f.manager.reconcile(&mut f.comp.state);
+    assert_eq!(workspace_of(&f, window.id), 0);
+}
+
+#[test]
+fn open_on_workspace_leaves_a_dialog_with_its_parent() {
+    let mut f = opening_on_mail();
+    let dialog = open_app(&mut f, Some("app.mail"), true);
+    assert_eq!(workspace_of(&f, dialog.id), 0);
+    assert_eq!(f.manager.model().focused(), Some(dialog.id));
+    let late = open_app(&mut f, None, true);
+    name_app(&mut f, &late, "app.mail");
+    assert_eq!(workspace_of(&f, late.id), 0);
+}
+
+/// An app id that arrives after mapping places the window once, giving
+/// focus back; a later app id, setting or user move is final.
+#[test]
+fn open_on_workspace_places_a_late_app_id_once() {
+    for position in [OpenWindowPosition::Right, OpenWindowPosition::Below] {
+        let mut f = opening_on_mail();
+        f.manager.set_open_window_position(position);
+        let before = active_strip(&f);
+        let window = open_app(&mut f, None, false);
+        assert_eq!(f.manager.model().focused(), Some(window.id));
+        name_app(&mut f, &window, "app.mail");
+        assert_eq!(workspace_of(&f, window.id), 1, "{position:?}");
+        assert_eq!(active_strip(&f), before, "{position:?}");
+
+        assert!(f.manager.move_to_workspace(&mut f.comp.state, window.id, 0));
+        for app in ["app.other", "app.mail", "", "app.mail"] {
+            name_app(&mut f, &window, app);
+            assert_eq!(workspace_of(&f, window.id), 0, "{app:?}");
+        }
+    }
+
+    // Moved by the user before the app id came.
+    let mut f = opening_on_mail();
+    let window = open_app(&mut f, None, false);
+    assert!(f.manager.move_to_workspace(&mut f.comp.state, window.id, 2));
+    name_app(&mut f, &window, "app.mail");
+    assert_eq!(workspace_of(&f, window.id), 2);
+}
+
+/// A window placed by a late app id is the last column of its named
+/// workspace, after one opened there since it mapped, with the width of a
+/// new column, whichever place or column it had on the active workspace.
+#[test]
+fn open_on_workspace_makes_a_late_window_the_last_column() {
+    for position in [
+        OpenWindowPosition::Right,
+        OpenWindowPosition::Left,
+        OpenWindowPosition::Start,
+        OpenWindowPosition::End,
+        OpenWindowPosition::Below,
+        OpenWindowPosition::Above,
+    ] {
+        let mut f = opening_on_mail();
+        f.manager.set_open_window_position(position);
+        // Alpha's and beta's columns keep their wider default.
+        f.manager.set_strip_default_width(0.25);
+        let before = active_strip(&f);
+        let first = open_app(&mut f, Some("app.mail"), false);
+        let late = open_app(&mut f, None, false);
+        let second = open_app(&mut f, Some("app.mail"), false);
+        name_app(&mut f, &late, "app.mail");
+        assert_eq!(active_strip(&f), before, "{position:?}");
+
+        assert!(f.manager.switch_workspace(&mut f.comp.state, 1));
+        let columns = [&first, &second, &late].map(|window| f.manager.geometry(window.id).unwrap());
+        assert!(
+            columns.windows(2).all(|pair| {
+                pair[0].loc.x < pair[1].loc.x
+                    && pair[0].loc.y == pair[1].loc.y
+                    && pair[0].size == pair[1].size
+            }),
+            "{position:?}: {columns:?}"
+        );
+    }
+}
+
 /// Only scroll mode with dynamic workspaces keeps any, and turning it off
 /// compacts again without losing a window.
 #[test]
@@ -3526,6 +3832,537 @@ fn strip_struts_bound_the_insert_hint_and_the_edge_scroll() {
         f.manager.step_strip_view_with_pointer_dt(0.0, 0.05);
     }
     assert_eq!(f.manager.strip_offset(), 600.0);
+}
+
+/// niri's border, `width` pixels of red, green and blue.
+fn strip_border(width: i32) -> FocusRing {
+    FocusRing::border_default().with_keys(width, "#ff0000", "#00ff00", "#0000ff")
+}
+
+/// #2027: the border goes between the window and the gap, so each window
+/// gives up its own border and the gaps keep their size.
+#[test]
+fn strip_border_makes_room_around_every_column_live() {
+    let (mut f, columns) = hover_strip(0.0, FocusPolicy::default());
+    let plain = [
+        (16, 48, 616, 736),
+        (648, 48, 616, 736),
+        (1280, 48, 616, 736),
+    ];
+    assert_eq!(strip_columns(&f), plain);
+    // niri's default is off, and colours alone move nothing.
+    assert_eq!(f.manager.strip_border(), FocusRing::border_default());
+    assert!(!f
+        .manager
+        .set_strip_border(&mut f.comp.state, strip_border(0)));
+    assert_eq!(strip_columns(&f), plain);
+    assert_eq!(f.manager.bordered_windows(), vec![]);
+
+    // Half-width columns: 16px gap, 8px border, window, border, gap.
+    assert!(f
+        .manager
+        .set_strip_border(&mut f.comp.state, strip_border(8)));
+    assert!(!f
+        .manager
+        .set_strip_border(&mut f.comp.state, strip_border(8)));
+    assert_eq!(
+        strip_columns(&f),
+        [
+            (24, 56, 600, 720),
+            (656, 56, 600, 720),
+            (1288, 56, 600, 720)
+        ]
+    );
+    // The far end shows the last border and the gap whole.
+    f.manager.scroll_strip_view(&mut f.comp.state, 10_000.0);
+    let (x, _, w, _) = strip_columns(&f)[2];
+    assert_eq!(x + w + 8 + 16, 1280);
+    // So does focus, and a swipe settles there too.
+    hover_view(&mut f, 0.0);
+    assert!(f.manager.focus(&mut f.comp.state, Some(columns[2])));
+    assert_eq!(strip_columns(&f)[2].0, x);
+    assert!(f.manager.focus(&mut f.comp.state, Some(columns[0])));
+    assert_eq!(f.manager.strip_offset(), 0.0);
+    assert!(f
+        .manager
+        .strip_swipe_begin(&mut f.comp.state, 0, SwipeTuning::default()));
+    f.manager
+        .strip_swipe_update(&mut f.comp.state, 5_000.0, 100);
+    f.manager.strip_swipe_end(&mut f.comp.state, 1_000);
+    assert_eq!(strip_columns(&f)[2].0, x);
+
+    // The struts stay outside the gap and the border.
+    assert!(f.manager.focus(&mut f.comp.state, Some(columns[0])));
+    hover_view(&mut f, 0.0);
+    assert!(f.manager.set_strip_struts(&mut f.comp.state, STRUTS));
+    assert_eq!(strip_columns(&f)[0], (64, 66, 568, 680));
+    assert!(f
+        .manager
+        .set_strip_struts(&mut f.comp.state, Default::default()));
+    assert!(f
+        .manager
+        .set_strip_border(&mut f.comp.state, FocusRing::border_default()));
+    hover_view(&mut f, 0.0);
+    assert_eq!(strip_columns(&f), plain);
+
+    // A strip scrolled to its last column gets its place back too, as
+    // G-SCROLL-BORDER expects.
+    assert!(f.manager.focus(&mut f.comp.state, Some(columns[2])));
+    let scrolled = strip_columns(&f);
+    assert_eq!(scrolled[2], (648, 48, 616, 736));
+    for width in [8, 0] {
+        assert!(f
+            .manager
+            .set_strip_border(&mut f.comp.state, strip_border(width)));
+    }
+    assert_eq!(strip_columns(&f), scrolled);
+}
+
+#[test]
+fn strip_border_makes_room_between_stacked_windows() {
+    let mut f = three_windows();
+    f.manager.set_motion_allowed(false);
+    assert!(f.manager.set_scroll(&mut f.comp.state, true));
+    f.manager.focus(&mut f.comp.state, Some(f.id_a));
+    chord3(&mut f, &[SUPER_LEFT_KEYCODE, I_KEYCODE]);
+    let stack = |f: &ThreeFixture| {
+        let [a, b, _] = rects3(f);
+        [a, b].map(|g| (g.loc.x, g.loc.y, g.size.w, g.size.h))
+    };
+    assert_eq!(stack(&f), [(16, 48, 616, 360), (16, 424, 616, 360)]);
+    f.manager
+        .set_strip_border(&mut f.comp.state, strip_border(8));
+    // 8 + 16 + 8 between them, and 24 to the work area's ends (32, 800).
+    assert_eq!(stack(&f), [(24, 56, 600, 344), (24, 432, 600, 344)]);
+}
+
+/// Sizes the user or the client gives are the window's own; the border
+/// goes around them.
+#[test]
+fn strip_border_leaves_fixed_and_minimum_sizes_to_the_window() {
+    let (mut f, columns) = hover_strip(0.0, FocusPolicy::default());
+    // Super+minus fixes the first column's width.
+    chord3(&mut f, &[SUPER_LEFT_KEYCODE, MINUS_KEYCODE]);
+    let fixed = f.manager.geometry(columns[0]).unwrap().size.w;
+    assert_eq!(fixed, 616 - 128);
+    f.manager
+        .set_strip_border(&mut f.comp.state, strip_border(8));
+    assert_eq!(f.manager.geometry(columns[0]).unwrap().size.w, fixed);
+    assert_eq!(
+        f.manager.geometry(columns[1]).unwrap().loc.x,
+        24 + fixed + 8 + 16 + 8
+    );
+    // A step stays a tenth of the work area, whatever the border.
+    chord3(&mut f, &[SUPER_LEFT_KEYCODE, MINUS_KEYCODE]);
+    assert_eq!(f.manager.geometry(columns[0]).unwrap().size.w, fixed - 128);
+
+    // A client minimum wider than the column is honoured whole.
+    set_size_limits(&mut f, columns[1], (700, 200), (0, 0));
+    assert_eq!(f.manager.geometry(columns[1]).unwrap().size.w, 700);
+}
+
+/// #2027: active on the focused window unless a shell menu has the
+/// keyboard, inactive on the others, and none on what is not a column.
+#[test]
+fn strip_border_colors_follow_the_focus_and_the_keyboard() {
+    const RED: [f32; 3] = [1.0, 0.0, 0.0];
+    const GREEN: [f32; 3] = [0.0, 1.0, 0.0];
+    let (mut f, columns) = hover_strip(0.0, FocusPolicy::default());
+    let border = strip_border(8).with_gradients("#ff0000 #0000ff", "", "");
+    f.manager.set_strip_border(&mut f.comp.state, border);
+    let looks = |f: &ThreeFixture| {
+        columns.map(|id| {
+            let (color, gradient) = f.manager.strip_border_look(&f.comp.state, id);
+            (color, gradient.is_some())
+        })
+    };
+    assert_eq!(looks(&f), [(RED, true), (GREEN, false), (GREEN, false)]);
+    assert!(f.manager.focus(&mut f.comp.state, Some(columns[1])));
+    assert_eq!(looks(&f), [(GREEN, false), (RED, true), (GREEN, false)]);
+    // Drawn around each window where it is drawn, moving or not.
+    let drawn: Vec<_> = f.manager.bordered_windows();
+    assert_eq!(drawn.len(), 3);
+    for (id, rect, alpha) in drawn {
+        assert_eq!(Some(rect), f.manager.render_geometry(id));
+        assert_eq!(alpha, 1.0);
+    }
+
+    let _menu = shell_layer(
+        &mut f.comp,
+        "tuna-shell-quick-settings",
+        KeyboardInteractivity::Exclusive,
+    );
+    f.manager.reconcile(&mut f.comp.state);
+    assert_eq!(f.manager.model().focused(), Some(columns[1]));
+    assert_eq!(looks(&f), [(GREEN, false); 3]);
+
+    let bordered = |f: &ThreeFixture| -> Vec<u64> {
+        let mut ids: Vec<u64> = f
+            .manager
+            .bordered_windows()
+            .into_iter()
+            .map(|(id, ..)| id)
+            .collect();
+        ids.sort_unstable();
+        ids
+    };
+    assert!(f
+        .manager
+        .set_fullscreen(&mut f.comp.state, columns[1], true));
+    assert!(!bordered(&f).contains(&columns[1]));
+    assert!(f
+        .manager
+        .set_fullscreen(&mut f.comp.state, columns[1], false));
+    assert!(bordered(&f).contains(&columns[1]));
+    assert!(f.manager.minimize(&mut f.comp.state, columns[2]));
+    assert!(!bordered(&f).contains(&columns[2]));
+    assert!(f.manager.set_scroll(&mut f.comp.state, false));
+    assert_eq!(bordered(&f), Vec::<u64>::new());
+}
+
+/// Three 600px columns with an 8px border in the 1280x768 view: at 24, 656
+/// and 1288 with the view at the start, which scrolls 632px at most.
+fn bordered_strip() -> (ThreeFixture, [u64; 3]) {
+    let (mut f, columns) = hover_strip(0.0, FocusPolicy::default());
+    assert!(f
+        .manager
+        .set_strip_border(&mut f.comp.state, strip_border(8)));
+    hover_view(&mut f, 0.0);
+    assert_eq!(
+        strip_columns(&f),
+        [
+            (24, 56, 600, 720),
+            (656, 56, 600, 720),
+            (1288, 56, 600, 720)
+        ]
+    );
+    (f, columns)
+}
+
+/// The hover limit is a fraction of the 1280px view, which the border does
+/// not widen: 532 of them is 0.4156, but only 0.4105 with two borders more.
+#[test]
+fn strip_border_leaves_the_hover_scroll_limit_alone() {
+    for (limit, focuses) in [(0.412, false), (0.416, true)] {
+        let (mut f, columns) = bordered_strip();
+        hover_view(&mut f, 100.0);
+        f.manager.set_focus_policy(policy(FocusMode::Sloppy));
+        f.manager.set_strip_hover_max_scroll(limit);
+        hover(&mut f, HOVER_CUT.0, HOVER_CUT.1);
+        let expected = if focuses {
+            (Some(columns[2]), 632.0)
+        } else {
+            (Some(columns[0]), 100.0)
+        };
+        assert_eq!(hover_state(&f), expected, "limit {limit}");
+    }
+}
+
+/// A swipe's 1200 units and a finger's travel both cross the 1280px view,
+/// whatever the border.
+#[test]
+fn strip_border_leaves_the_swipe_speed_and_touch_units_alone() {
+    let (mut f, _) = bordered_strip();
+    assert_eq!(f.manager.strip_touch_units(&f.comp.state), 1200.0 / 1280.0);
+    assert!(f
+        .manager
+        .strip_swipe_begin(&mut f.comp.state, 1000, SwipeTuning::default()));
+    f.manager.strip_swipe_update(&mut f.comp.state, 150.0, 1010);
+    assert_eq!(f.manager.strip_offset(), 160.0);
+}
+
+/// Steps and limits that are a fraction of the view do not grow with the
+/// border.
+#[test]
+fn strip_border_leaves_the_drift_height_and_width_limits_alone() {
+    use wayland_protocols::xdg::shell::client::xdg_toplevel::ResizeEdge;
+    let (mut f, columns) = bordered_strip();
+    // An eighth of 1280.
+    chord3(&mut f, &[SUPER_LEFT_KEYCODE, RIGHT_BRACE_KEYCODE]);
+    assert_eq!(f.manager.strip_offset(), 160.0);
+    chord3(&mut f, &[SUPER_LEFT_KEYCODE, LEFT_BRACE_KEYCODE]);
+    assert_eq!(f.manager.strip_offset(), 0.0);
+    // A tenth of 768.
+    chord3(&mut f, &SHORTER_CHORD);
+    assert_eq!(height_of(&f, columns[0]), 720 - 76);
+    chord3(&mut f, &TALLER_CHORD);
+    assert_eq!(height_of(&f, columns[0]), 720);
+    // Dragging an edge widens a column to four views at most.
+    let pos = client_resize(&mut f, columns[0], (100, 300), ResizeEdge::Right);
+    f.manager
+        .pointer_motion(&mut f.comp.state, (pos.x + 9_000.0, pos.y).into(), 9_000);
+    assert_eq!(width_of(&f, columns[0]), 4 * 1280);
+}
+
+/// Every height leaves the borders and the gaps out: presets, a drag with
+/// a neighbour's minimum, and full height, which is automatic again.
+#[test]
+fn strip_border_bounds_the_window_heights() {
+    use wayland_protocols::xdg::shell::client::xdg_toplevel::ResizeEdge;
+    let mut f = strip3();
+    f.manager
+        .set_strip_border(&mut f.comp.state, strip_border(8));
+    let (id_a, id_b) = (f.id_a, f.id_b);
+    f.manager.focus(&mut f.comp.state, Some(id_a));
+    let next = [
+        SUPER_LEFT_KEYCODE,
+        CTRL_LEFT_KEYCODE,
+        SHIFT_LEFT_KEYCODE,
+        R_KEYCODE,
+    ];
+    for height in [218, 344, 469] {
+        chord3(&mut f, &next);
+        assert_eq!(height_of(&f, id_a), height);
+    }
+    // One step from 650 is just past full height, which is automatic
+    // again: it follows the border.
+    chord3(&mut f, &RESET_HEIGHT_CHORD);
+    drag_bottom(&mut f, id_a, -70.0);
+    drop_edge(&mut f);
+    assert_eq!(height_of(&f, id_a), 650);
+    chord3(&mut f, &TALLER_CHORD);
+    assert_eq!(height_of(&f, id_a), 720);
+    for (border, height) in [(0, 736), (8, 720)] {
+        f.manager
+            .set_strip_border(&mut f.comp.state, strip_border(border));
+        assert_eq!(height_of(&f, id_a), height);
+    }
+
+    chord3(&mut f, &[SUPER_LEFT_KEYCODE, I_KEYCODE]);
+    assert_eq!((height_of(&f, id_a), height_of(&f, id_b)), (344, 344));
+    // A drag stops where the neighbour's minimum, 8 + 16 + 8 below, begins.
+    set_size_limits(&mut f, id_b, (0, 200), (0, 0));
+    client_resize(&mut f, id_a, (100, 300), ResizeEdge::Bottom);
+    let time = f.press_time + 10;
+    f.manager
+        .pointer_motion(&mut f.comp.state, (200.0, 1_000.0).into(), time);
+    drop_edge(&mut f);
+    assert_eq!((height_of(&f, id_a), height_of(&f, id_b)), (488, 200));
+    // The drag chose 488, rather than more that the layout then cut.
+    set_size_limits(&mut f, id_b, (0, 0), (0, 0));
+    assert_eq!((height_of(&f, id_a), height_of(&f, id_b)), (488, 200));
+}
+
+/// Preset, full and expanded widths, and the widest a client may choose,
+/// leave the borders and the gaps out.
+#[test]
+fn strip_border_bounds_the_column_widths() {
+    use wayland_protocols::xdg::shell::client::xdg_toplevel::ResizeEdge;
+    let mut f = strip3();
+    f.manager
+        .set_strip_border(&mut f.comp.state, strip_border(8));
+    let (id_a, id_b) = (f.id_a, f.id_b);
+    f.manager.focus(&mut f.comp.state, Some(id_a));
+    let preset = [SUPER_LEFT_KEYCODE, R_KEYCODE];
+    for width in [810, 389, 600] {
+        chord3(&mut f, &preset);
+        assert_eq!(width_of(&f, id_a), width);
+    }
+    // From a dragged width the next preset is the next one wider.
+    for (by, dragged, next) in [(10.0, 610, 810), (-215.0, 595, 600)] {
+        let pos = client_resize(&mut f, id_a, (100, 300), ResizeEdge::Right);
+        let time = f.press_time + 10;
+        f.manager
+            .pointer_motion(&mut f.comp.state, (pos.x + by, pos.y).into(), time);
+        drop_edge(&mut f);
+        assert_eq!(width_of(&f, id_a), dragged);
+        chord3(&mut f, &preset);
+        assert_eq!(width_of(&f, id_a), next);
+    }
+    chord3(&mut f, &[SUPER_LEFT_KEYCODE, F_KEYCODE]);
+    assert_eq!(f.manager.geometry(id_a).unwrap().loc.x, 24);
+    assert_eq!(width_of(&f, id_a), 1232);
+    chord3(&mut f, &[SUPER_LEFT_KEYCODE, F_KEYCODE]);
+    for _ in 0..8 {
+        chord3(&mut f, &[SUPER_LEFT_KEYCODE, EQUAL_KEYCODE]);
+    }
+    assert_eq!(width_of(&f, id_a), 1232, "steps stop at full width");
+
+    // 389 + 32 + 600 between the ends leave 211 to expand into.
+    chord3(&mut f, &preset);
+    while width_of(&f, id_a) != 389 {
+        chord3(&mut f, &preset);
+    }
+    hover_view(&mut f, 0.0);
+    chord3(&mut f, &EXPAND_CHORD);
+    assert_eq!((width_of(&f, id_a), width_of(&f, id_b)), (600, 600));
+
+    // With b 16px wider its border and gap do not fit whole beside a, so a
+    // is alone in view and takes all of it.
+    set_size_limits(&mut f, id_b, (616, 0), (0, 0));
+    hover_view(&mut f, 0.0);
+    chord3(&mut f, &EXPAND_CHORD);
+    assert_eq!(width_of(&f, id_a), 1232);
+}
+
+/// Every way to center a column does so in the view, between its ends.
+#[test]
+fn strip_border_keeps_columns_centered_in_the_view() {
+    use tuna_compositor::windows::CenterFocusedColumn;
+    let center = [SUPER_LEFT_KEYCODE, C_KEYCODE];
+    let (mut f, columns) = bordered_strip();
+    let x = |f: &ThreeFixture, id: u64| f.manager.geometry(id).unwrap().loc.x;
+    assert!(f.manager.focus(&mut f.comp.state, Some(columns[1])));
+    chord3(&mut f, &center);
+    assert_eq!(x(&f, columns[1]), (1280 - 600) / 2);
+    hover_view(&mut f, 0.0);
+    // The first two together leave 24 on each side already.
+    chord3(&mut f, &CENTER_VISIBLE_CHORD);
+    assert_eq!(f.manager.strip_offset(), 0.0);
+    // b alone is whole here.
+    hover_view(&mut f, 100.0);
+    chord3(&mut f, &CENTER_VISIBLE_CHORD);
+    assert_eq!(x(&f, columns[1]), (1280 - 600) / 2);
+
+    let mode = |f: &mut ThreeFixture, mode: CenterFocusedColumn| {
+        f.manager
+            .set_strip_preferences(&mut f.comp.state, 16, vec![0.5], mode);
+    };
+    hover_view(&mut f, 0.0);
+    mode(&mut f, CenterFocusedColumn::Always);
+    assert_eq!(x(&f, columns[1]), (1280 - 600) / 2);
+
+    // 1232 fits with its borders and gaps, 1240 does not.
+    for (width, left) in [(1232, 24), (1240, 20)] {
+        mode(&mut f, CenterFocusedColumn::Never);
+        set_size_limits(&mut f, columns[1], (width, 0), (0, 0));
+        hover_view(&mut f, 0.0);
+        mode(&mut f, CenterFocusedColumn::OnOverflow);
+        assert_eq!(x(&f, columns[1]), left, "{width} wide");
+    }
+    // Never centered, its far border and gap are shown whole.
+    hover_view(&mut f, 0.0);
+    mode(&mut f, CenterFocusedColumn::Never);
+    f.manager.focus(&mut f.comp.state, Some(columns[0]));
+    f.manager.focus(&mut f.comp.state, Some(columns[1]));
+    assert_eq!(x(&f, columns[1]) + 1240 + 8 + 16, 1280);
+}
+
+/// A workspace not visited since scroll mode began rests with its focused
+/// column's border and gap whole.
+#[test]
+fn strip_border_is_whole_on_a_workspace_not_visited_yet() {
+    use tuna_compositor::windows::CenterFocusedColumn;
+    for (mode, left) in [
+        (CenterFocusedColumn::Never, 1280 - 24 - 600),
+        (CenterFocusedColumn::Always, (1280 - 600) / 2),
+    ] {
+        for middle in [false, true] {
+            let (mut f, id_d, _client) = strip4();
+            f.manager
+                .set_strip_border(&mut f.comp.state, strip_border(8));
+            f.manager
+                .set_strip_preferences(&mut f.comp.state, 16, vec![0.5], mode);
+            let mut ids = [f.id_a, f.id_b, f.id_c];
+            ids.sort_by_key(|id| f.manager.geometry(*id).unwrap().loc.x);
+            let focused = if middle { ids[1] } else { ids[2] };
+            assert!(f.manager.focus(&mut f.comp.state, Some(focused)));
+            assert!(f.manager.move_to_workspace(&mut f.comp.state, id_d, 1));
+            assert!(f.manager.switch_workspace(&mut f.comp.state, 1));
+            f.manager.set_scroll(&mut f.comp.state, false);
+            f.manager.set_scroll(&mut f.comp.state, true);
+            let x = f.manager.geometry(focused).unwrap().loc.x;
+            // The last column cannot leave the strip's end to be centered.
+            let expected = if middle { left } else { 1280 - 24 - 600 };
+            assert_eq!(x, expected, "{mode:?}, middle {middle}");
+        }
+    }
+}
+
+/// A swipe settles with the column before the gap and border of the view's
+/// edge, on either side.
+#[test]
+fn strip_border_is_whole_where_a_swipe_settles() {
+    // Four columns, so that the view can settle between the strip's ends.
+    let (mut f, id_d, _client) = strip4();
+    f.manager
+        .set_strip_border(&mut f.comp.state, strip_border(8));
+    // a 600, d 389, b 389, c 600: starts 0, 632, 1053, 1474.
+    hover_view(&mut f, 0.0);
+    let settle = |f: &mut ThreeFixture, units: f64| {
+        assert!(f
+            .manager
+            .strip_swipe_begin(&mut f.comp.state, 1000, SwipeTuning::default()));
+        f.manager.strip_swipe_update(&mut f.comp.state, units, 1010);
+        f.manager.strip_swipe_end(&mut f.comp.state, 2000);
+        f.manager.strip_offset()
+    };
+    // b's far edge: 1053 + 389 + 64 - 1296.
+    assert_eq!(settle(&mut f, 180.0), 210.0);
+    assert_eq!(f.manager.geometry(f.id_b).unwrap().loc.x + 389 + 24, 1280);
+    // d's near edge.
+    assert_eq!(settle(&mut f, 390.0), 632.0);
+    assert_eq!(f.manager.geometry(id_d).unwrap().loc.x, 24);
+
+    // At the start the second column shows whole but for its border and
+    // gap, so a short swipe back to there does not focus it.
+    let (mut f, columns) = bordered_strip();
+    set_size_limits(&mut f, columns[1], (632, 0), (0, 0));
+    assert_eq!(settle(&mut f, 10.0), 0.0);
+    assert_eq!(f.manager.model().focused(), Some(columns[0]));
+}
+
+/// The insert hint and the drop keep to the columns and the gaps between
+/// their borders, and edge scrolling stops at the strip's own end.
+#[test]
+fn strip_border_bounds_the_insert_hint_and_the_edge_scroll() {
+    let mut f = strip3();
+    f.manager
+        .set_strip_border(&mut f.comp.state, strip_border(8));
+    let id_a = f.id_a;
+    start_strip_drag(&mut f, id_a);
+    // Beside b's border and gap, over the middle of the next gap, and at
+    // the top and the bottom of b.
+    assert_eq!(insert_hint_at(&mut f, (658, 400)), (324, 56, 300, 720));
+    assert_eq!(insert_hint_at(&mut f, (1200, 400)), (1122, 56, 300, 720));
+    assert_eq!(insert_hint_at(&mut f, (956, 68)), (656, 56, 600, 150));
+    assert_eq!(insert_hint_at(&mut f, (956, 770)), (656, 626, 600, 150));
+    // b takes half the gap beside it: 642 is 2px into it.
+    assert_eq!(insert_hint_at(&mut f, (642, 40)), (656, 56, 600, 150));
+    insert_hint_at(&mut f, (1279, 400));
+    for _ in 0..2_000 {
+        f.manager.step_strip_view_with_pointer_dt(0.0, 0.05);
+    }
+    assert_eq!(f.manager.strip_offset(), 632.0);
+    assert!(f.manager.cancel_strip_pointer(&mut f.comp.state));
+    release(&mut f.manager, &mut f.comp, SUPER_LEFT_KEYCODE);
+
+    // Between two stacked windows, about the middle of their gap (416).
+    f.manager.focus(&mut f.comp.state, Some(f.id_b));
+    chord3(&mut f, &[SUPER_LEFT_KEYCODE, I_KEYCODE]);
+    start_strip_drag(&mut f, id_a);
+    assert_eq!(insert_hint_at(&mut f, (956, 416)), (656, 266, 600, 300));
+    assert!(f.manager.cancel_strip_pointer(&mut f.comp.state));
+    release(&mut f.manager, &mut f.comp, SUPER_LEFT_KEYCODE);
+
+    // The only window of a workspace: where its column would start.
+    for id in [f.id_b, f.id_c] {
+        assert!(f.manager.move_to_workspace(&mut f.comp.state, id, 1));
+    }
+    start_strip_drag(&mut f, id_a);
+    assert_eq!(insert_hint_at(&mut f, (700, 400)), (24, 56, 300, 720));
+}
+
+/// Struts too large for the output shrink until the smallest window fits
+/// between them with its border and gaps.
+#[test]
+fn strip_border_fits_between_struts_too_large_for_the_output() {
+    let (mut f, columns) = bordered_strip();
+    f.manager.set_strip_struts(
+        &mut f.comp.state,
+        tuna_compositor::windows::StripStruts {
+            left: 1024,
+            right: 1024,
+            top: 1024,
+            bottom: 1024,
+        },
+    );
+    chord3(&mut f, &[SUPER_LEFT_KEYCODE, F_KEYCODE]);
+    let g = f.manager.geometry(columns[0]).unwrap();
+    assert_eq!(
+        (g.size.w, g.size.h),
+        tuna_compositor::windows::MIN_WINDOW_SIZE
+    );
 }
 
 /// Three 616px columns, left to right, in scroll mode with the first
@@ -6052,6 +6889,23 @@ fn strip_view_position_follows_the_focused_column_and_the_view() {
     // Scrolling moves the view and leaves the focus.
     assert!(f.manager.scroll_strip_view(&mut f.comp.state, -316.0));
     assert_eq!(seen(&f), (3, Some(2), 165, 835));
+    // A border counts toward the strip's width on both sides of each column
+    // (#2027): the last one still ends the bar.
+    let border = |f: &mut ThreeFixture, width| {
+        f.manager.set_strip_border(
+            &mut f.comp.state,
+            FocusRing {
+                width,
+                ..FocusRing::border_default()
+            },
+        )
+    };
+    assert!(border(&mut f, 40));
+    assert!(f.manager.scroll_strip_view(&mut f.comp.state, 5000.0));
+    assert_eq!(seen(&f), (3, Some(2), 317, 1000));
+    assert!(f.manager.scroll_strip_view(&mut f.comp.state, -5000.0));
+    assert_eq!(seen(&f), (3, Some(2), 0, 683));
+    assert!(border(&mut f, 0));
     // Two half-width columns fit; the other workspace has its own strip.
     assert!(f.manager.move_to_workspace(&mut f.comp.state, f.id_c, 1));
     let (columns, _, start, end) = seen(&f);
@@ -9914,6 +10768,41 @@ fn tab_indicator_has_one_segment_per_member_beside_the_column() {
     assert_eq!(active, vec![false, true, false]);
 }
 
+/// The segments stay in the gap, outside the shown tab's border (#2027),
+/// and only the shown tab has one.
+#[test]
+fn tab_indicator_stays_outside_the_strip_border() {
+    let mut f = three_tabs();
+    f.manager
+        .set_strip_border(&mut f.comp.state, strip_border(8));
+    f.manager.step_strip_view(0.0);
+    let [a, _, _] = rects3(&f);
+    assert_eq!((a.loc.x, a.loc.y, a.size.h), (24, 56, 720));
+    for (_, x, _, w, _, _) in tab_rows(&f) {
+        assert_eq!((x, w), (7, 4));
+        assert!(x + w <= a.loc.x - 8);
+    }
+    let bordered: Vec<u64> = f
+        .manager
+        .bordered_windows()
+        .into_iter()
+        .map(|(id, ..)| id)
+        .collect();
+    assert_eq!(bordered, vec![f.id_a]);
+    // A gap too narrow for the segments still keeps them off the border.
+    f.manager.set_strip_preferences(
+        &mut f.comp.state,
+        3,
+        vec![0.5],
+        tuna_compositor::windows::CenterFocusedColumn::Never,
+    );
+    f.manager.step_strip_view(0.0);
+    let a = f.manager.geometry(f.id_a).unwrap();
+    for (_, x, _, w, _, _) in tab_rows(&f) {
+        assert_eq!((x, w), (a.loc.x - 8 - 3, 3));
+    }
+}
+
 #[test]
 fn tab_indicator_shows_only_for_shared_tabbed_columns_in_scroll_mode() {
     let mut f = three_tabs();
@@ -13674,6 +14563,241 @@ mod unresponsive_windows {
         assert!(f.manager.take_close_dialogs().is_empty());
     }
 
+    /// The shell's dialog surface for one window.
+    struct ShellDialog {
+        conn: Connection,
+        queue: EventQueue<Client>,
+        client: Client,
+        surface: WlSurface,
+        layer: ZwlrLayerSurfaceV1,
+    }
+
+    impl ShellDialog {
+        /// Map it as the GTK shell does: over `rect`, on the Top layer,
+        /// naming its window, with on-demand keyboard.
+        fn map(f: &mut Fixture, window: u64, rect: Rectangle<i32, Logical>) -> Self {
+            let (conn, mut queue, mut client) = connect_shell(&mut f.comp);
+            let qh = queue.handle();
+            let surface = client.compositor.as_ref().unwrap().create_surface(&qh, ());
+            let layer = client.layer_shell.as_ref().unwrap().get_layer_surface(
+                &surface,
+                None,
+                Layer::Top,
+                tuna_shell_control::close_dialog_namespace(window),
+                &qh,
+                (),
+            );
+            layer.set_size(rect.size.w as u32, rect.size.h as u32);
+            layer.set_anchor(Anchor::Top | Anchor::Left);
+            layer.set_margin(rect.loc.y, 0, 0, rect.loc.x);
+            layer.set_exclusive_zone(-1);
+            layer.set_keyboard_interactivity(KeyboardInteractivity::OnDemand);
+            surface.commit();
+            sync_client(&mut f.comp, &conn, &mut queue, &mut client);
+            attach_buffer(&client, &qh, &surface, (rect.size.w, rect.size.h));
+            surface.commit();
+            sync_client(&mut f.comp, &conn, &mut queue, &mut client);
+            f.manager.reconcile(&mut f.comp.state);
+            let mut dialog = Self {
+                conn,
+                queue,
+                client,
+                surface,
+                layer,
+            };
+            dialog.sync(f);
+            dialog
+        }
+
+        fn sync(&mut self, f: &mut Fixture) {
+            sync_client(&mut f.comp, &self.conn, &mut self.queue, &mut self.client);
+        }
+
+        fn unmap(mut self, f: &mut Fixture) {
+            self.layer.destroy();
+            self.surface.destroy();
+            self.sync(f);
+            f.manager.reconcile(&mut f.comp.state);
+        }
+    }
+
+    fn sync_windows(f: &mut Fixture) {
+        sync_client(&mut f.comp, &f.conn_a, &mut f.queue_a, &mut f.client_a);
+        sync_client(&mut f.comp, &f.conn_b, &mut f.queue_b, &mut f.client_b);
+    }
+
+    fn click(f: &mut Fixture, pos: Point<f64, Logical>) {
+        f.manager.pointer_motion(&mut f.comp.state, pos, 6000);
+        for (pressed, time) in [(true, 6001), (false, 6002)] {
+            f.manager
+                .pointer_button(&mut f.comp.state, BTN_LEFT, pressed, time);
+        }
+    }
+
+    /// In both windows: alpha at (0,0) and beta at (50,50), 800x600 each.
+    fn shared_point() -> Point<f64, Logical> {
+        (400.0, 300.0).into()
+    }
+
+    /// closeDialog.js parents the dialog to the window actor: a window
+    /// raised over the hung one covers the dialog and gets the clicks.
+    #[test]
+    fn a_window_over_the_hung_one_covers_its_close_dialog() {
+        let mut f = two_windows();
+        assert!(f.manager.focus(&mut f.comp.state, Some(f.id_b)));
+        let (hung, frame) = (f.id_a, f.manager.geometry(f.id_a).unwrap());
+        let mut dialog = ShellDialog::map(&mut f, hung, frame);
+
+        // Beta is above alpha: its part of the dialog is beta's.
+        click(&mut f, shared_point());
+        sync_windows(&mut f);
+        dialog.sync(&mut f);
+        assert_eq!(f.client_b.pointer_buttons.len(), 2);
+        assert!(dialog.client.pointer_buttons.is_empty());
+        assert!(f
+            .manager
+            .touch_lands_on_client(&f.comp.state, shared_point()));
+
+        // Beside beta the dialog takes the click, and its window rises
+        // and takes focus with it.
+        click(&mut f, alpha_only());
+        sync_windows(&mut f);
+        dialog.sync(&mut f);
+        assert_eq!(dialog.client.pointer_buttons.len(), 2);
+        assert_eq!(dialog.client.pointer_local, Some((10.0, 10.0)));
+        assert!(f.client_a.pointer_buttons.is_empty());
+        assert_eq!(f.manager.model().focused(), Some(f.id_a));
+        assert_eq!(top(&f), Some(f.id_a));
+
+        // Now it is above beta.
+        click(&mut f, shared_point());
+        sync_windows(&mut f);
+        dialog.sync(&mut f);
+        assert_eq!(dialog.client.pointer_buttons.len(), 4);
+        assert_eq!(f.client_b.pointer_buttons.len(), 2);
+
+        // The dialog hides with its window.
+        assert!(f.manager.minimize(&mut f.comp.state, hung));
+        f.manager.reconcile(&mut f.comp.state);
+        click(&mut f, alpha_only());
+        dialog.sync(&mut f);
+        assert_eq!(dialog.client.pointer_buttons.len(), 4);
+    }
+
+    /// closeDialog.js `vfunc_focus`: the dialog has the keyboard whenever
+    /// its window has focus, without a click.
+    #[test]
+    fn the_close_dialog_takes_the_keyboard_with_its_window() {
+        let mut f = two_windows();
+        assert!(f.manager.focus(&mut f.comp.state, Some(f.id_a)));
+        sync_windows(&mut f);
+        let (hung, frame) = (f.id_a, f.manager.geometry(f.id_a).unwrap());
+        let key = |f: &mut Fixture, dialog: &mut ShellDialog| {
+            press(&mut f.manager, &mut f.comp, KEY_A);
+            release(&mut f.manager, &mut f.comp, KEY_A);
+            sync_windows(f);
+            dialog.sync(f);
+            [&f.client_a, &f.client_b, &dialog.client].map(|client| client.keys.len())
+        };
+        // Shown over the focused window, it takes the keyboard at once.
+        let mut dialog = ShellDialog::map(&mut f, hung, frame);
+        assert_eq!(key(&mut f, &mut dialog), [0, 0, 2]);
+        assert_eq!(f.manager.model().focused(), Some(f.id_a));
+
+        // Focus on another window takes it away; focus back returns it.
+        assert!(f.manager.focus(&mut f.comp.state, Some(f.id_b)));
+        f.manager.reconcile(&mut f.comp.state);
+        assert_eq!(key(&mut f, &mut dialog), [0, 2, 2]);
+        assert!(f.manager.focus(&mut f.comp.state, Some(f.id_a)));
+        f.manager.reconcile(&mut f.comp.state);
+        assert_eq!(key(&mut f, &mut dialog), [0, 2, 4]);
+
+        // Unlocking hands it back to the dialog too.
+        f.manager.hold_lock_focus(&mut f.comp.state, None);
+        f.manager.reconcile(&mut f.comp.state);
+        assert_eq!(key(&mut f, &mut dialog), [0, 2, 4]);
+        f.manager.unlock_input(&mut f.comp.state);
+        assert_eq!(key(&mut f, &mut dialog), [0, 2, 6]);
+
+        // Once it hides, its window has the keyboard again.
+        dialog.unmap(&mut f);
+        press(&mut f.manager, &mut f.comp, KEY_A);
+        release(&mut f.manager, &mut f.comp, KEY_A);
+        sync_windows(&mut f);
+        assert_eq!((f.client_a.keys.len(), f.client_b.keys.len()), (2, 2));
+    }
+
+    /// A workspace switch slides the dialog along with its window: the
+    /// pointer has it only where it is drawn, and gets it back at the end
+    /// without moving.
+    #[test]
+    fn a_sliding_close_dialog_takes_the_pointer_where_it_is_drawn() {
+        let mut f = two_windows();
+        f.comp.state.add_output("tuna-0", None, 1280, 800);
+        f.manager.reconcile(&mut f.comp.state);
+        let (hung, frame) = (f.id_a, f.manager.geometry(f.id_a).unwrap());
+        let mut dialog = ShellDialog::map(&mut f, hung, frame);
+        let motion = tuna_shell_control::MotionPolicy::default();
+        let ms = std::time::Duration::from_millis;
+        let observe = |f: &mut Fixture, at| {
+            let active = f.manager.model().active_workspace();
+            let workspaces = f.manager.model().workspaces().to_vec();
+            let slide = f.manager.workspace_slide_mut();
+            slide.observe(active, &workspaces, 1280, motion, false, at);
+        };
+        observe(&mut f, ms(1000));
+        assert!(f.manager.switch_relative(&mut f.comp.state, 1));
+        observe(&mut f, ms(1000));
+        f.manager.workspace_slide_mut().step(ms(2000));
+        // Back again: the window comes in from the left.
+        assert!(f.manager.switch_relative(&mut f.comp.state, -1));
+        observe(&mut f, ms(3000));
+        assert!(f.manager.workspace_slide_mut().step(ms(3125)));
+        let dx = f.manager.slide_dx(hung);
+        assert!((-400..-20).contains(&dx), "{dx}");
+        f.manager.reconcile(&mut f.comp.state);
+
+        // Its right edge has not reached this point yet.
+        let right = f64::from(frame.loc.x + frame.size.w);
+        let pos = Point::from((right - 10.0, f64::from(frame.loc.y) + 10.0));
+        f.manager.pointer_motion(&mut f.comp.state, pos, 1);
+        dialog.sync(&mut f);
+        assert_eq!(dialog.client.pointer_local, None);
+        // Where it is, the client hears the point drawn there.
+        let drawn = Point::from((pos.x + f64::from(dx), pos.y));
+        f.manager.pointer_motion(&mut f.comp.state, drawn, 2);
+        dialog.sync(&mut f);
+        let edge = f64::from(frame.size.w) - 10.0;
+        assert_eq!(dialog.client.pointer_local, Some((edge, 10.0)));
+        f.manager.pointer_motion(&mut f.comp.state, pos, 3);
+
+        assert!(!f.manager.workspace_slide_mut().step(ms(4000)));
+        f.manager.reconcile(&mut f.comp.state);
+        for (pressed, time) in [(true, 4), (false, 5)] {
+            f.manager
+                .pointer_button(&mut f.comp.state, BTN_LEFT, pressed, time);
+        }
+        dialog.sync(&mut f);
+        assert_eq!(dialog.client.pointer_buttons.len(), 2);
+        assert_eq!(dialog.client.pointer_local, Some((edge, 10.0)));
+    }
+
+    /// A dialog that shows over a window without focus leaves the
+    /// keyboard where it is.
+    #[test]
+    fn a_close_dialog_over_an_unfocused_window_takes_no_keyboard() {
+        let mut f = two_windows();
+        assert!(f.manager.focus(&mut f.comp.state, Some(f.id_b)));
+        sync_windows(&mut f);
+        let (hung, frame) = (f.id_a, f.manager.geometry(f.id_a).unwrap());
+        let mut dialog = ShellDialog::map(&mut f, hung, frame);
+        press(&mut f.manager, &mut f.comp, KEY_A);
+        sync_windows(&mut f);
+        dialog.sync(&mut f);
+        assert_eq!(f.client_b.keys, [(KEY_A, true)]);
+        assert!(dialog.client.keys.is_empty());
+    }
+
     #[test]
     fn zero_check_alive_timeout_disables_the_check() {
         let mut f = two_windows();
@@ -14197,6 +15321,21 @@ mod client_resize {
         assert_eq!(size(&f, d).0, 300);
         assert_eq!(size(&f, c).0, 932);
         assert_eq!(size(&f, f.id_a).0, 616);
+    }
+
+    /// #2027: the widest a window may choose leaves its border and gap.
+    #[test]
+    fn strip_border_bounds_the_width_a_window_chooses() {
+        let mut f = layout_windows();
+        assert!(f.manager.set_scroll(&mut f.comp.state, true));
+        f.manager
+            .set_strip_border(&mut f.comp.state, super::strip_border(8));
+        f.manager.set_strip_default_width(0.0);
+        let (conn, mut queue, mut client, id) = open_column(&mut f, "gamma");
+        assert_eq!(client.configure_sizes.last(), Some(&(0, 720)));
+        draw(&mut f.comp, &conn, &mut queue, &mut client, (2000, 720));
+        f.manager.reconcile(&mut f.comp.state);
+        assert_eq!(size(&f, id), (1280 - 2 * (8 + 16), 720));
     }
 
     /// `org.tuna.shell.strip window-rules`, in GVariant text.

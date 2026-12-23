@@ -1720,6 +1720,37 @@ tuna_gsettings_reset org.tuna.shell.strip focus-ring-active-gradient
 cstate '.focus_ring == {"width": 4, "color": [127, 200, 255]} and .focus_ring_gradient == null' "default ring" ||
     fail G-SCROLL-FOCUS-RING-GRADIENT "niri's default ring did not come back: $(jq -c '{focus_ring, focus_ring_gradient}' "$CSTATE")"
 pass G-SCROLL-FOCUS-RING-GRADIENT "focus-ring-active-gradient runs down the ring live"
+# niri's border (#2027): 8px of red just outside the focused window, which
+# gives them up at its top and bottom; the gap stays outside them.
+border_before="$(jq -c .focused_rect "$CSTATE")"
+tuna_gsettings_set org.tuna.shell.strip focus-indicator none
+tuna_gsettings_set org.tuna.shell.strip border-width 8
+tuna_gsettings_set org.tuna.shell.strip border-active-color '#ff0000'
+cstate ".focus_indicator == \"none\" and
+    .strip_border == {\"width\": 8, \"color\": [255, 0, 0], \"gradient\": null} and
+    .focused_rect[1] == ${border_before}[1] + 8 and
+    .focused_rect[3] == ${border_before}[3] - 16" "strip border" ||
+    fail G-SCROLL-BORDER "the border keys were not applied live: $(jq -c '{focus_indicator, strip_border, focused_rect}' "$CSTATE") (was $border_before)"
+sleep 0.5
+border_png="$ARTIFACTS/24j-scroll-border.png"
+scrot "$border_png" >/dev/null
+read -r border_x border_y <<RECT
+$(jq -r '.focused_rect | "\(.[0]) \(.[1])"' "$CSTATE")
+RECT
+border_px="$(px "$border_png" $((border_x - 4)) $((border_y + 200)))"
+read -r border_r border_g border_b <<PIXEL
+$border_px
+PIXEL
+{ [ "${border_r:-0}" -ge 200 ] && [ "${border_g:-255}" -le 60 ] && [ "${border_b:-255}" -le 60 ]; } ||
+    fail G-SCROLL-BORDER "the 8px red border does not show 4px left of the window (pixel $border_px)"
+tuna_gsettings_reset org.tuna.shell.strip border-width
+tuna_gsettings_reset org.tuna.shell.strip border-active-color
+tuna_gsettings_set org.tuna.shell.strip focus-indicator ring
+cstate ".focus_indicator == \"ring\" and .strip_border.width == 0 and
+    .focused_rect == $border_before" "no border" ||
+    fail G-SCROLL-BORDER "the window did not get its place back: $(jq -c '{focus_indicator, strip_border, focused_rect}' "$CSTATE") (was $border_before)"
+sleep 0.5
+pass G-SCROLL-BORDER "border-width makes room for a border-active-color border live"
 tuna_gsettings_set org.tuna.shell.strip focus-indicator paperwm
 cstate '.focus_indicator == "paperwm"' "paperwm indicator" ||
     fail G-SCROLL-SELECTION "focus-indicator 'paperwm' was not restored"
@@ -2869,6 +2900,55 @@ cstate '.session_mode == "gnome"' "floating after keeping workspaces" ||
 pass G-SCROLL-WS-KEEP "keep-named-workspaces keeps every workspace up to the last name, plus an empty one, live in scroll mode"
 sleep 1
 
+# Apps that open on a named workspace (#2006): open-on-workspace sends the
+# window's app id to the kept named workspace, right of the current one,
+# leaving the active workspace and its focus alone.
+ws_open_app="tuna-test-gate open"
+snapshot_state "$CSTATE" "$ARTIFACTS/scroll-ws-open.json"
+ws_open_home="$(jq .active_workspace "$ARTIFACTS/scroll-ws-open.json")"
+ws_open_before="$(jq '.workspaces | length' "$ARTIFACTS/scroll-ws-open.json")"
+ws_open_list="$(jq -r '. as $s | (.workspaces | index($s.active_workspace)) as $at |
+    [range($at + 1) | "\u0027\u0027"] + ["\u0027Gate Open\u0027"] | "[" + join(", ") + "]"' "$ARTIFACTS/scroll-ws-open.json")"
+tuna_gsettings_set org.gnome.desktop.wm.preferences workspace-names "$ws_open_list"
+tuna_gsettings_set org.tuna.shell.strip keep-named-workspaces true
+tuna_gsettings_set org.tuna.shell.strip open-on-workspace "{'$ws_open_app': 'Gate Open'}"
+tuna_gsettings_set org.tuna.shell.wm layout-mode scrolling
+cstate ".session_mode == \"scroll\" and .active_workspace == $ws_open_home" "scroll before opening on a workspace" ||
+    fail G-SCROLL-WS-OPEN "layout-mode scrolling did not enter scroll mode"
+# The layout was set last, so the other keys are read too; let the kept
+# workspaces settle before the window opens.
+sleep 1
+snapshot_state "$CSTATE" "$ARTIFACTS/scroll-ws-open-scroll.json"
+ws_open_focus="$(jq .focused "$ARTIFACTS/scroll-ws-open-scroll.json")"
+WAYLAND_DISPLAY="$SOCKET_NAME" "$PY" "$ROOT/scripts/lib/tuna-test-window.py" \
+    "Gate Open" '#26a269' >"$ARTIFACTS/window-gate-open.log" 2>&1 &
+ws_open_pid=$!
+cstate "any(.windows[]; .app_id == \"$ws_open_app\" and .workspace != $ws_open_home)" "window on the named workspace" ||
+    fail G-SCROLL-WS-OPEN "the window did not open on the named workspace"
+sleep 1
+cstate ".active_workspace == $ws_open_home and .focused == $ws_open_focus" "active workspace kept" ||
+    fail G-SCROLL-WS-OPEN "opening on the named workspace switched workspace or moved focus"
+xdotool key ctrl+alt+Right
+cstate ".active_workspace != $ws_open_home and .focused_app_id == \"$ws_open_app\" and
+    (. as \$s | any(.windows[]; .app_id == \"$ws_open_app\" and .workspace == \$s.active_workspace))" "window there after the switch" ||
+    fail G-SCROLL-WS-OPEN "the window is not on the named workspace after switching to it"
+scrot "$ARTIFACTS/24o-scroll-workspace-open.png" >/dev/null
+kill "$ws_open_pid" 2>/dev/null || true
+wait "$ws_open_pid" 2>/dev/null || true
+cstate "any(.windows[]; .app_id == \"$ws_open_app\") | not" "window on the named workspace closed" ||
+    fail G-SCROLL-WS-OPEN "the window did not close"
+xdotool key ctrl+alt+Left
+cstate ".active_workspace == $ws_open_home" "back from the named workspace" ||
+    fail G-SCROLL-WS-OPEN "Ctrl+Alt+Left did not return to the first workspace"
+tuna_gsettings_reset org.tuna.shell.strip open-on-workspace
+tuna_gsettings_reset org.tuna.shell.strip keep-named-workspaces
+tuna_gsettings_reset org.gnome.desktop.wm.preferences workspace-names
+tuna_gsettings_set org.tuna.shell.wm layout-mode windowed
+cstate ".session_mode == \"gnome\" and (.workspaces | length) == $ws_open_before" "floating after opening on a workspace" ||
+    fail G-SCROLL-WS-OPEN "leaving scroll mode did not restore the $ws_open_before workspaces"
+pass G-SCROLL-WS-OPEN "open-on-workspace opens an app on its named workspace without switching to it or taking focus"
+sleep 1
+
 # Scroll mode's workspaces go up and down (#2004): GNOME's up and down
 # workspace keys act there and only there, the switcher popup is a column,
 # and a layout switch re-arranges an open overview.
@@ -2943,6 +3023,54 @@ tuna_gsettings_set org.tuna.shell.wm layout-mode windowed
 cstate ".session_mode == \"gnome\" and .active_workspace == $ws_vertical_home" "floating after the vertical workspaces" ||
     fail G-SCROLL-WS-VERTICAL "the proof did not end in the layout and workspace it started from"
 pass G-SCROLL-WS-VERTICAL "Ctrl+Alt+Down and Up switch workspace in scroll mode only, the switcher popup is a column there, and a layout switch re-arranges an open overview between a column and a row"
+sleep 1
+
+# The open overview's workspaces follow a three-finger vertical swipe in
+# scroll mode, 300 units each (#2004); four fingers keep GNOME's gesture,
+# which closes the overview. Every release is slow, so it has no velocity.
+overview_swipe_settled='(.overview_motion.scroll | . == null or ((.held | not) and .position == .to))'
+overview_swipe_card() {
+    jq -c --argjson ws "$ws_vertical_home" '[.workspace_cards[] | select(.workspace == $ws)][0].rect' "$ARTIFACTS/$1"
+}
+tuna_gsettings_set org.tuna.shell.wm layout-mode scrolling
+cstate '.session_mode == "scroll" and .workspace_swipe_fingers == 3' "scroll for the overview swipe" ||
+    fail G-SCROLL-OVERVIEW-SWIPE "layout-mode scrolling did not enter scroll mode with three-finger workspace swipes"
+sleep 1
+xdotool key Super_L
+cstate ".overview_open and .overview_progress == 1 and (.overview_app_grid | not) and .active_workspace == $ws_vertical_home and
+    $overview_swipe_settled and .overview_motion.morph == null and
+    ([.workspace_cards[].workspace] | index($ws_vertical_home) != null and length > 1)" "overview for the swipe" ||
+    fail G-SCROLL-OVERVIEW-SWIPE "the overview did not open with at least two workspace cards"
+snapshot_state "$CSTATE" "$ARTIFACTS/scroll-overview-swipe-rest.json"
+overview_swipe_rest="$(overview_swipe_card scroll-overview-swipe-rest.json)"
+strip_swipe begin 0 0 60000
+strip_swipe update 0 -150 60010
+cstate ".touchpad_swipe.active and .touchpad_swipe.orientation == \"vertical\" and .overview_open and .overview_progress == 1 and
+    .active_workspace == $ws_vertical_home and (.overview_motion.scroll | .held and
+        ((.position - (.workspaces | index($ws_vertical_home)) - 0.5) | fabs) < 0.001) and
+    ([.workspace_cards[] | select(.workspace == $ws_vertical_home)][0].rect[1] < ($overview_swipe_rest | .[1]))" "overview held half way up" ||
+    fail G-SCROLL-OVERVIEW-SWIPE "150 units up did not hold the overview's cards half a workspace up: $(jq -c '{overview_open, overview_progress, active_workspace, scroll: .overview_motion.scroll, workspace_cards}' "$CSTATE")"
+scrot "$ARTIFACTS/24p-overview-swipe-held.png" >/dev/null
+strip_swipe update 0 -90 60020
+strip_swipe end 0 0 60600
+cstate "(.touchpad_swipe.active | not) and .active_workspace == $ws_vertical_home + 1 and .overview_open and .overview_progress == 1 and
+    $overview_swipe_settled" "overview swiped to the workspace below" ||
+    fail G-SCROLL-OVERVIEW-SWIPE "three fingers up did not go to the next workspace with the overview open"
+strip_swipe begin 0 0 61000
+strip_swipe update 0 240 61010
+strip_swipe end 0 0 61600
+cstate "(.touchpad_swipe.active | not) and .active_workspace == $ws_vertical_home and .overview_open and .overview_progress == 1 and
+    $overview_swipe_settled" "overview swiped back up" ||
+    fail G-SCROLL-OVERVIEW-SWIPE "three fingers down did not return to the workspace with the overview open"
+strip_swipe begin 0 0 62000 4
+strip_swipe update 0 400 62010
+strip_swipe end 0 0 62600
+cstate "(.touchpad_swipe.active | not) and (.overview_open | not) and .overview_progress == 0 and .active_workspace == $ws_vertical_home" "four fingers closed the overview" ||
+    fail G-SCROLL-OVERVIEW-SWIPE "four fingers down did not close the overview"
+tuna_gsettings_set org.tuna.shell.wm layout-mode windowed
+cstate ".session_mode == \"gnome\" and .active_workspace == $ws_vertical_home" "floating after the overview swipe" ||
+    fail G-SCROLL-OVERVIEW-SWIPE "the proof did not end in the layout and workspace it started from"
+pass G-SCROLL-OVERVIEW-SWIPE "in scroll mode's open overview three fingers up hold the workspace column part way and go to the next workspace, down returns, and four fingers down close the overview"
 sleep 1
 
 # GNOME's workspace switcher popup: a dark pill above the bottom edge

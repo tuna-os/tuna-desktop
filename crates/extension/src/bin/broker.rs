@@ -1451,6 +1451,7 @@ mod tests {
                     label: n.to_string(),
                     tooltip: "x".repeat(28 * 1024),
                     area: Default::default(),
+                    tone: Default::default(),
                 },
             });
         }
@@ -1480,6 +1481,7 @@ mod tests {
                     label: String::new(),
                     tooltip: "x".repeat(MAX_FRAME),
                     area: Default::default(),
+                    tone: Default::default(),
                 },
             })
             .collect();

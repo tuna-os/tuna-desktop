@@ -86,7 +86,9 @@ pub trait Engine: Send + Sync {
     /// web-only item is refused before any byte is written.
     fn fetch(&self, path: &str, into: &mut dyn Write) -> Result<Revision, EngineError>;
 
-    /// Stores a file and returns its new revision. `replaces` is the
+    /// Stores a file and returns its new revision. `size` is the exact number
+    /// of bytes to send: success means that all of them were read from
+    /// `content` and stored, and no more. `replaces` is the
     /// revision being replaced, or `None` for a file that must not exist
     /// yet; otherwise nothing changes and the result is
     /// [`EngineError::RevisionMismatch`].
@@ -94,6 +96,7 @@ pub trait Engine: Send + Sync {
         &self,
         path: &str,
         content: &mut dyn Read,
+        size: u64,
         replaces: Option<&Revision>,
     ) -> Result<Revision, EngineError>;
 

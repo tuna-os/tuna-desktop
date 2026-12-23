@@ -417,6 +417,8 @@ OWNED = [
     # gates (#353) and their bell pixel reader.
     ("scripts/lib/tuna-sound-alerts-proof.sh", ["gtk-shell", "journey"]),
     ("scripts/lib/tuna-bell-pixels.py", ["gtk-shell", "journey"]),
+    # G-EXTENSIONS reads a toned panel icon with it (#1969).
+    ("scripts/lib/tuna-icon-tone.py", ["gtk-shell", "journey"]),
     # Sourced by it: G-WINDOW-ATTENTION (#1185).
     ("scripts/lib/tuna-window-attention-proof.sh", ["gtk-shell", "journey"]),
     # Sourced by it: the keyring prompter gates (#1188), their client and
@@ -454,6 +456,9 @@ OWNED = [
     ("share/ibus/*", ["gtk-shell", *PACKAGE_CONSUMERS]),
     ("scripts/tuna-slow-portal-proof", ["gtk-shell"]),
     ("scripts/tuna-session-restore-proof", ["gtk-shell"]),
+    # The installed journey's store and log checks, which that proof holds to
+    # the real compositor's output (G-SESSION-RESTORE-ORDER, #1632).
+    ("scripts/lib/session_restore_evidence.py", ["gtk-shell"]),
     # G-OSK-* (the IBus source path included, #981; surrounding-text
     # auto-capitalisation and word-wise delete, #1201) and their helpers.
     ("scripts/tuna-osk-proof", ["gtk-shell"]),
@@ -628,6 +633,9 @@ OWNED = [
     # The attended-help invitation library (#1825): its contract test records
     # G-ASSIST-* there, and nothing installs it.
     ("crates/assist/*", ["desktop-proofs"]),
+    # The identity service (#1547): the packages build and install it, and
+    # desktop-proofs runs the built daemon (G-IDENTITY-*).
+    ("crates/identityd/*", ["arch-package", "desktop-proofs"]),
     # The Accounts portal (#1548): arch-package starts it from its packaged
     # activation file, and desktop-proofs calls it as a sandboxed app
     # (G-ACCOUNTS-*) and as an installed Flatpak (G-ACCOUNTS-FLATPAK-*, #2457).
@@ -755,6 +763,7 @@ OWNED = [
     ("scripts/tuna-vm-lane", ["marlin-vm"]),
     ("scripts/lib/vm_unlock_wake.py", ["marlin-vm"]),
     ("scripts/lib/vm_usb_protection.py", ["marlin-vm"]),
+    ("scripts/lib/vm_retention.py", ["marlin-vm"]),
     ("scripts/lib/vm_guest_agent.py", ["marlin-vm"]),
     # The fresh-accounts journey (tuna-vm-lane --fresh-accounts).
     ("scripts/lib/fresh_accounts.py", ["marlin-vm"]),

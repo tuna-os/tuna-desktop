@@ -119,6 +119,9 @@ and plans under `.spektacular/` are historical records, not current state
   (niri, cosmic-comp, Mutter, GNOME Shell); never copy their source.
 - [research/README.md](research/README.md) — evidence rules for research
   notes and upstream reports.
+- [upstream-reports/bazaar-launcher-entry.md](upstream-reports/bazaar-launcher-entry.md)
+  — why install progress on Bazaar's dock icon is left to Bazaar (#1712),
+  with the issue and merge request drafts to file there. Not filed yet.
 - [visual-capture-refresh.md](visual-capture-refresh.md) — how README and
   walkthrough media are produced and refreshed.
 - [visual-capture-matrix.md](visual-capture-matrix.md) — which frame

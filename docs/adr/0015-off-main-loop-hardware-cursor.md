@@ -76,12 +76,16 @@ the thread's boundary runs.
       (`crates/compositor/src/drm/input_event.rs`). An arrival describes its
       device in an owned `DeviceInfo`, and a removal names it. Pointer and
       touchpad settings and keyboard LEDs go to the device table as owned
-      `DeviceCommand`s (`crates/compositor/src/drm/devices.rs`).
-    - Left: the tablet and pad handles that `drm/tablet.rs` holds and their
-      arrivals carry, the tool handle beside a proximity-in record (pressure
-      range and eraser button settings are applied to it), the settings
-      applied to all of these as commands, and the live-state readback
-      (`input_device_states`), which reads the table directly.
+      `DeviceCommand`s (`crates/compositor/src/drm/devices.rs`). Tablets and
+      pads arrive with an owned `TabletInfo`, which names their device group
+      by a `GroupId`. The table keeps the tool in proximity of each tablet,
+      and its proximity-in record names it by a `ToolId`. Tablet, pad and
+      tool settings are `DeviceCommand`s too, so
+      `crates/compositor/src/drm/tablet.rs` holds no libinput handle and
+      `SourceEvent` is `Send`.
+    - Left for (b2): only the live-state readback (`input_device_states` and
+      the tablet calibration in the state file) still reads the table
+      directly. It becomes a request to the input thread there.
   - (b2) Move the libinput context to the thread behind `TUNA_HW_CURSOR=1`.
     The thread moves the plane through `SharedPointer` and leaves motion to
     the main loop while that is constrained. `D-CURSOR-STALL` replaces the
@@ -160,11 +164,18 @@ Decision, revisable as evidence arrives:
 - Unit tests in `crates/compositor/src/drm/devices.rs`: device ids are stable
   and never reused, a command for a device that left does nothing, and
   arrivals and removals give the LED and settings commands Mutter's rules ask
-  for. `D-POINTER-SETTINGS` and `D-KEYBOARD-LEDS` in `scripts/tuna-drm-smoke`
-  read the results back from libinput and the kernel.
+  for. Devices share a group id exactly when they are grouped, tool ids are
+  never reused, and a command for a tool that left, or whose tablet was
+  removed, does nothing. `D-POINTER-SETTINGS` and `D-KEYBOARD-LEDS` in
+  `scripts/tuna-drm-smoke` read the results back from libinput and the
+  kernel.
 - Unit tests in `crates/compositor/src/drm/tablet.rs`: a tool record's raw
   axes, absolute position and relative motion give what the libinput events
-  did. `D-TABLET` in `scripts/tuna-drm-smoke` runs tool and pad records from
-  an emulated Wacom pen and pad.
-- Open: the rest of slice (b1), (b2) with `D-CURSOR-STALL`, and (d), including
-  the physical-device check.
+  did. Tablets and pads pair by group id in either order, and their settings
+  and those of a tool in proximity become the expected commands. `D-TABLET`
+  in `scripts/tuna-drm-smoke` runs tool and pad records from an emulated
+  Wacom pen and pad, and reads the calibration back from libinput.
+- A compile-time assertion in `crates/compositor/src/drm/input_event.rs`:
+  `SourceEvent` and `DeviceCommand` are `Send`.
+- Open: slice (b2) with `D-CURSOR-STALL`, and (d), including the
+  physical-device check.

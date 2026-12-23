@@ -645,10 +645,22 @@ struct ReplyField {
 }
 
 /// Whether an action's button opens a reply field instead of invoking the
-/// action: the freedesktop `inline-reply` key, which has no meaning in
-/// `org.gtk.Notifications`, and never while the session is locked.
+/// action: the freedesktop `inline-reply` key, or an
+/// `org.gtk.Notifications` button whose purpose is a typed reply. Never
+/// while the session is locked.
 fn takes_reply(n: &Notification, action: &str, locked: bool) -> bool {
-    !locked && action == INLINE_REPLY && n.gtk().is_none()
+    !locked
+        && match n.gtk() {
+            Some(origin) => origin.takes_reply(action),
+            None => action == INLINE_REPLY,
+        }
+}
+
+/// Whether an action gets no button at all: an `org.gtk.Notifications`
+/// reply button while locked, which as a plain button would activate the
+/// app without the text it expects.
+fn hides_reply(n: &Notification, action: &str, locked: bool) -> bool {
+    locked && n.gtk().is_some_and(|origin| origin.takes_reply(action))
 }
 
 /// Told when Do Not Disturb turns on or off.
@@ -750,6 +762,17 @@ fn card(n: &Notification) -> Card {
     let body = (!text.is_empty()).then(|| {
         let body = gtk::Label::new(None);
         body.set_markup(&n.body_pango());
+        // Make the links' accessibles as the card enters a window. Left to
+        // GTK (4.22.5), they are made while an assistive tool's first read
+        // registers the label, and register it a second time; that entry
+        // outlives the card, and the next tool to connect aborts the shell
+        // (#2385). Before the label has a root it is too early: GTK sets
+        // the label's accessible role then, which must not be in use yet.
+        body.connect_root_notify(|body| {
+            if body.root().is_some() {
+                let _ = body.first_accessible_child();
+            }
+        });
         body.add_css_class("message-body");
         body.set_xalign(0.0);
         body.set_wrap(true);
@@ -1395,23 +1418,30 @@ impl NotifyUi {
         self.update();
     }
 
-    /// Send the reply typed into the banner `id`, which then goes. A blank
-    /// one is not sent.
-    fn send_reply(self: &Rc<Self>, id: u64, text: &str) {
+    /// Send the reply typed into the banner `id` for its action `key`; the
+    /// banner then goes. A blank one is not sent.
+    fn send_reply(self: &Rc<Self>, id: u64, key: &str, text: &str) {
         if self.locked.get() || text.trim().is_empty() {
             return;
         }
-        let sent = self.bus.borrow().reply(id as u32, text);
-        if sent.is_ok() {
-            self.dispatch_local_action(id, INLINE_REPLY);
+        let sent = self.bus.borrow().reply(id as u32, key, text);
+        if let Ok(invoked) = sent {
+            self.dispatch_local_action(id, key);
+            self.gtk_followup(&invoked);
         }
         self.refresh();
     }
 
-    /// The reply field of the banner `id`, collapsed: a one-line entry
-    /// (Enter sends, Escape collapses) and a Send button. An update of the
-    /// banner being replied to keeps what was typed.
-    fn reply_field(self: &Rc<Self>, id: u64, label: &str, buttons: &gtk::Box) -> ReplyField {
+    /// The reply field for the action `key` of the banner `id`, collapsed: a
+    /// one-line entry (Enter sends, Escape collapses) and a Send button. An
+    /// update of the banner being replied to keeps what was typed.
+    fn reply_field(
+        self: &Rc<Self>,
+        id: u64,
+        key: &str,
+        label: &str,
+        buttons: &gtk::Box,
+    ) -> ReplyField {
         let row = gtk::Box::new(gtk::Orientation::Horizontal, 6);
         row.set_visible(false);
         let entry = gtk::Entry::builder()
@@ -1436,18 +1466,18 @@ impl NotifyUi {
             }
         }
         {
-            let me = Rc::downgrade(self);
+            let (me, key) = (Rc::downgrade(self), key.to_owned());
             entry.connect_activate(move |entry| {
                 if let Some(me) = me.upgrade() {
-                    me.send_reply(id, &entry.text());
+                    me.send_reply(id, &key, &entry.text());
                 }
             });
         }
         {
-            let (me, entry) = (Rc::downgrade(self), entry.downgrade());
+            let (me, entry, key) = (Rc::downgrade(self), entry.downgrade(), key.to_owned());
             send.connect_clicked(move |_| {
                 if let (Some(me), Some(entry)) = (me.upgrade(), entry.upgrade()) {
-                    me.send_reply(id, &entry.text());
+                    me.send_reply(id, &key, &entry.text());
                 }
             });
         }
@@ -2012,10 +2042,13 @@ impl NotifyUi {
                             }
                         });
                         row.append(&button);
-                        let field = self.reply_field(n.id, label, &row);
+                        let field = self.reply_field(n.id, &action.id, label, &row);
                         area.append(&field.row);
                         reply = Some(field);
                     }
+                    continue;
+                }
+                if hides_reply(n, &action.id, self.locked.get()) {
                     continue;
                 }
                 let button = gtk::Button::with_label(&action.label);
@@ -2983,6 +3016,29 @@ mod group_tests {
         assert!(!takes_reply(gtk, "inline-reply", false));
     }
 
+    /// An `org.gtk.Notifications` reply button opens a reply field too, and
+    /// while locked it is left out rather than drawn as a plain button.
+    #[test]
+    fn a_gtk_reply_button_takes_a_reply_and_is_left_out_while_locked() {
+        let mut sent = gtk_sent("org.example.Chat", "room-7:1");
+        sent.gtk.as_mut().unwrap().buttons = [true, false]
+            .map(|reply| tuna_shell_host::notifications::GtkButton {
+                action: "app.reply".to_owned(),
+                target: None,
+                reply,
+            })
+            .to_vec();
+        let mut center = NotificationCenter::new();
+        center.deliver(sent);
+        let n = &center.history()[0];
+        assert!(takes_reply(n, "button-0", false));
+        assert!(!takes_reply(n, "button-0", true), "locked");
+        assert!(!takes_reply(n, "button-1", false), "a plain button");
+        assert!(!hides_reply(n, "button-0", false));
+        assert!(hides_reply(n, "button-0", true));
+        assert!(!hides_reply(n, "button-1", true), "a plain button");
+    }
+
     #[test]
     fn delete_and_backspace_close_messages_without_modifiers() {
         use gtk::gdk::{Key, ModifierType};
@@ -3649,6 +3705,178 @@ mod gtk_list_layout_tests {
     }
 }
 
+/// Notification cards on a real accessibility bus (#2385): GTK's AT-SPI
+/// backend, a `dbus-daemon`, and this test as both the registry and the
+/// assistive tools.
+#[cfg(test)]
+mod gtk_link_accessible_tests {
+    use super::*;
+    use crate::launcher_entry::tests::{connect, private_bus, spin_until};
+
+    const ACCESSIBLE: &str = "org.a11y.atspi.Accessible";
+    const REGISTRY: &str = "org.a11y.atspi.Registry";
+    const ROOT: &str = "/org/a11y/atspi/accessible/root";
+    const REGISTRY_XML: &str = r#"<node><interface name="org.a11y.atspi.Socket">
+        <method name="Embed"><arg type="(so)" direction="in"/><arg type="(so)" direction="out"/></method>
+      </interface><interface name="org.a11y.atspi.Registry">
+        <method name="GetRegisteredEvents"><arg type="a(ss)" direction="out"/></method>
+      </interface></node>"#;
+
+    /// One call to the application under test. It answers from this
+    /// thread's main loop, so the reply is awaited there.
+    fn ask(
+        tool: &gio::DBusConnection,
+        app: &str,
+        path: &str,
+        interface: &str,
+        method: &str,
+    ) -> glib::Variant {
+        let reply = Rc::new(RefCell::new(None));
+        let slot = reply.clone();
+        tool.call(
+            Some(app),
+            path,
+            interface,
+            method,
+            None,
+            None,
+            gio::DBusCallFlags::NONE,
+            5000,
+            gio::Cancellable::NONE,
+            move |result| *slot.borrow_mut() = Some(result),
+        );
+        spin_until(method, || reply.borrow().is_some());
+        let result = reply.borrow_mut().take().unwrap();
+        result.unwrap_or_else(|error| panic!("{method} on {path}: {error}"))
+    }
+
+    /// Every object path under `path`, read as a tool reads the tree.
+    fn read_tree(tool: &gio::DBusConnection, app: &str, path: &str, found: &mut Vec<String>) {
+        found.push(path.to_owned());
+        let children = ask(tool, app, path, ACCESSIBLE, "GetChildren").child_value(0);
+        for child in children.iter() {
+            let child = child.child_value(1);
+            read_tree(tool, app, child.str().unwrap(), found);
+        }
+    }
+
+    /// The object paths `Cache.GetItems` lists: every tool's first call.
+    fn cached(tool: &gio::DBusConnection, app: &str) -> Vec<String> {
+        ask(
+            tool,
+            app,
+            "/org/a11y/atspi/cache",
+            "org.a11y.atspi.Cache",
+            "GetItems",
+        )
+        .child_value(0)
+        .iter()
+        .map(|item| {
+            let path = item.child_value(0).child_value(1);
+            path.str().unwrap().to_owned()
+        })
+        .collect()
+    }
+
+    /// The gtk-shell-shard job (shard 1) runs this under a private Xvfb/D-Bus
+    /// with `TUNA_REQUIRE_NOTIFY_LINK=1` and requires its pass marker;
+    /// anywhere else it skips. Without `card`'s link accessibles GTK aborts this
+    /// process in the last `GetItems`, as it did the shell.
+    #[test]
+    fn actual_gtk_link_card_leaves_the_accessibility_cache() {
+        if std::env::var("TUNA_REQUIRE_NOTIFY_LINK").as_deref() != Ok("1") {
+            eprintln!("skipping actual_gtk_link_card_leaves_the_accessibility_cache: needs TUNA_REQUIRE_NOTIFY_LINK=1");
+            return;
+        }
+        assert!(std::env::var_os("WAYLAND_DISPLAY").is_none());
+        let bus = private_bus().expect("the admitted test needs dbus-daemon");
+        // Read when GTK makes its first accessible, below.
+        std::env::set_var("AT_SPI_BUS_ADDRESS", &bus.1);
+        std::env::remove_var("GTK_A11Y");
+        let tool = connect(&bus.1);
+        let app = Rc::new(RefCell::new(None));
+        let embedded = app.clone();
+        let registry = gio::DBusNodeInfo::for_xml(REGISTRY_XML).unwrap();
+        let interface = |name| registry.lookup_interface(name).unwrap();
+        tool.register_object(ROOT, &interface("org.a11y.atspi.Socket"))
+            .method_call(move |_, sender, _, _, _, _, invocation| {
+                *embedded.borrow_mut() = sender.map(str::to_owned);
+                let root = glib::variant::ObjectPath::try_from(ROOT.to_owned()).unwrap();
+                invocation.return_value(Some(&((REGISTRY, root),).to_variant()));
+            })
+            .build()
+            .unwrap();
+        tool.register_object("/org/a11y/atspi/registry", &interface(REGISTRY))
+            .method_call(|_, _, _, _, _, _, invocation| {
+                // No tool has asked for events.
+                let none: Vec<(String, String)> = Vec::new();
+                invocation.return_value(Some(&(none,).to_variant()));
+            })
+            .build()
+            .unwrap();
+        let owned = Rc::new(Cell::new(false));
+        let owns = owned.clone();
+        let _name = gio::bus_own_name_on_connection(
+            &tool,
+            REGISTRY,
+            gio::BusNameOwnerFlags::NONE,
+            move |_, _| owns.set(true),
+            |_, _| {},
+        );
+        spin_until("the registry's name", || owned.get());
+
+        gtk::init().expect("actual GTK display required");
+        // Making the link's accessible at the wrong moment is a critical.
+        glib::log_set_fatal_mask(
+            Some("Gtk"),
+            glib::LogLevels::LEVEL_CRITICAL | glib::LogLevels::LEVEL_ERROR,
+        );
+        let mut center = NotificationCenter::new();
+        let id = center.deliver(tuna_shell_host::notifications::Incoming {
+            app: "Link fixture".to_owned(),
+            title: "Link".to_owned(),
+            body: "Sent with <a href=\"https://a.example\">a link</a>".to_owned(),
+            markup: true,
+            ..Default::default()
+        });
+        let shown = card(center.history().iter().find(|n| n.id == id).unwrap());
+        assert!(shown.body.as_ref().unwrap().label().contains("<a "));
+        let holder = gtk::Box::new(gtk::Orientation::Vertical, 0);
+        let window = gtk::Window::builder().child(&holder).build();
+        window.present();
+        spin_until("the application on the accessibility bus", || {
+            app.borrow().is_some()
+        });
+        let app = app.borrow().clone().unwrap();
+        // The window alone, then a banner arriving while a tool is there.
+        let mut before = Vec::new();
+        read_tree(&tool, &app, ROOT, &mut before);
+        holder.append(&shown.widget);
+        let mut with_card = Vec::new();
+        read_tree(&tool, &app, ROOT, &mut with_card);
+        // The card, its header's and its own labels, and the link itself.
+        assert!(
+            with_card.len() >= before.len() + 5,
+            "the tool read the card: {with_card:?}"
+        );
+        let mut listed = cached(&tool, &app);
+        let count = listed.len();
+        listed.sort();
+        listed.dedup();
+        assert_eq!(listed.len(), count, "nothing is listed twice");
+        // The banner goes; the next tool to connect asks for everything.
+        holder.remove(&shown.widget);
+        drop(shown);
+        let left = cached(&tool, &app);
+        for path in with_card.iter().filter(|path| !before.contains(path)) {
+            assert!(!left.contains(path), "{path} outlived its card");
+        }
+        assert!(!left.is_empty(), "the window is still listed");
+        window.close();
+        println!("NOTIFY-LINK-A11Y pass a notification card with a link, read over AT-SPI and then removed, leaves no accessible behind for the next assistive tool; actual GTK and dbus-daemon under Xvfb");
+    }
+}
+
 #[cfg(test)]
 mod gtk_action_lifecycle_tests {
     use super::*;
@@ -3914,6 +4142,52 @@ mod gtk_action_lifecycle_tests {
         ui.set_locked(false);
         settle(ui);
         assert!(ui.reply.borrow().is_some(), "offered again once unlocked");
+        ui.clear.emit_clicked();
+        settle(ui);
+
+        // An org.gtk.Notifications reply button, unlabelled, opens the same
+        // field; sending spends that button's own key and is followed up as
+        // any of the app's buttons is.
+        let followed = Rc::new(RefCell::new(Vec::new()));
+        let log = followed.clone();
+        ui.on_gtk_activated(Rc::new(move |app, _| log.borrow_mut().push(app.to_owned())));
+        let button_of = |reply| tuna_shell_host::notifications::GtkButton {
+            action: "reply".into(),
+            target: None,
+            reply,
+        };
+        let action = |id: &str, label: &str| tuna_shell_host::notifications::NotificationAction {
+            id: id.into(),
+            label: label.into(),
+        };
+        let id = center
+            .lock()
+            .unwrap()
+            .deliver(tuna_shell_host::notifications::Incoming {
+                app: "Chat fixture".into(),
+                title: "Tea?".into(),
+                actions: vec![action("button-0", "Mute"), action("button-1", "")],
+                gtk: Some(tuna_shell_host::notifications::GtkOrigin {
+                    app_id: "org.example.Chat".into(),
+                    id: "n1".into(),
+                    buttons: vec![button_of(false), button_of(true)],
+                    ..Default::default()
+                }),
+                ..Default::default()
+            });
+        ui.update();
+        settle(ui);
+        assert_eq!(ui.showing.get(), Some(id));
+        button(&ui.banner_box, "Reply").emit_clicked();
+        entry().set_text("Yes");
+        entry().emit_activate();
+        settle(ui);
+        assert_eq!(ui.showing.get(), None);
+        assert_eq!(*followed.borrow(), ["org.example.Chat"]);
+        assert_eq!(
+            center.lock().unwrap().history()[0].pending_actions(),
+            ["button-0"]
+        );
         ui.clear.emit_clicked();
         settle(ui);
     }

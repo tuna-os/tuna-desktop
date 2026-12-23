@@ -352,7 +352,9 @@ class Selection(unittest.TestCase):
         # G-VISUAL-BELL, G-X11-BELL, G-XSETTINGS-SOUNDS, G-QS-VOLUME-FEEDBACK
         # (#353), G-QS-MIC-FEEDBACK and G-SOUND-ALERT-THEME (#1733) are sourced into it, with
         # their pixel reader.
-        for path in ("scripts/lib/tuna-sound-alerts-proof.sh", "scripts/lib/tuna-bell-pixels.py"):
+        # G-EXTENSIONS's icon tone reader (#1969) is run by it too.
+        for path in ("scripts/lib/tuna-sound-alerts-proof.sh", "scripts/lib/tuna-bell-pixels.py",
+                     "scripts/lib/tuna-icon-tone.py"):
             self.assertEqual(pr(path), ["journey", "gtk-shell"], path)
         # G-OSK-* live in the OSK proof the gtk-shell job runs.
         for path in ("scripts/tuna-osk-proof", "scripts/lib/tuna-osk-probe.py",
@@ -364,6 +366,9 @@ class Selection(unittest.TestCase):
             self.assertEqual(pr(path), ["gtk-shell"], path)
         self.assertEqual(pr("scripts/lib/vm_unlock_wake.py"), ["arch-package", "marlin-vm"])
         self.assertEqual(pr("scripts/lib/vm_usb_protection.py"), ["arch-package", "marlin-vm"])
+        self.assertEqual(pr("scripts/lib/vm_retention.py"), ["arch-package", "marlin-vm"])
+        self.assertEqual(pr("packaging/marlin/vm-lane/tuna-vm-retention-tick.c"),
+                         ["arch-package", "marlin-image", "marlin-vm"])
         # The nested GTK gates (G-*) live in the GTK shell proof; journey
         # runs it against the installed package.
         self.assertEqual(pr("scripts/tuna-gtk-shell-proof"), ["journey", "gtk-shell"])
@@ -763,6 +768,16 @@ class Selection(unittest.TestCase):
                     self.assertIn('desktop-proofs', pr(path, run=run))
                     self.assertNotIn('gtk-shell', pr(path, run=run))
 
+    def test_identityd_runs_the_lane_that_proves_its_binding(self):
+        # #1547: G-IDENTITY-* run the built daemon in desktop-proofs.
+        for path in ("crates/identityd/src/device.rs",
+                     "crates/identityd/tests/contract.rs"):
+            for run in range(len(m.ROTATION)):
+                with self.subTest(path=path, run=run):
+                    self.assertIn('desktop-proofs', pr(path, run=run))
+                    self.assertIn('arch-package', pr(path, run=run))
+                    self.assertNotIn('gtk-shell', pr(path, run=run))
+
     def test_accounts_portal_runs_the_lane_that_activates_it(self):
         # #1548: arch-package installs the package and starts the portal
         # from its activation file.
@@ -812,6 +827,8 @@ class Selection(unittest.TestCase):
                      "scripts/lib/bench_workload.py", "scripts/lib/bench_report.py",
                      "scripts/lib/bench_parity.py"):
             self.assertEqual(pr(path, "docs/x.md", run=3), [], path)
+        # The nested session-restore proof and the installed journey share it (#1632).
+        self.assertEqual(pr("scripts/lib/session_restore_evidence.py"), ["gtk-shell"])
         # Control: a script that is not listed still rotates lanes.
         self.assertIn("gtk-shell", pr("scripts/tuna-journey-helper", run=3))
 
@@ -1532,9 +1549,9 @@ class WorkflowSync(unittest.TestCase):
             self.assertLessEqual(read, built, event)
 
     def test_parity_ledger_reads_every_sharded_proof_gate_it_cites(self):
-        # A gate the ledger cites may run in one lane only: G-LOCK-POWER-MENU
-        # needs a schema key the gtk-shell host lacks, so the installed
-        # journey alone records it. Some file the job reads must hold it.
+        # A gate the ledger cites may run in one lane or several: the gtk-shell
+        # and installed lanes both run G-LOCK-POWER-MENU, as a schema overlay
+        # supplies its key on older hosts. Some file the job reads must hold it.
         job = self.jobs["parity-ledger"]
         paths = {step["with"].get("name", "gtk-shell"): step["with"]["path"] for step in job["steps"]
                  if "actions/download-artifact" in str(step.get("uses", ""))}
@@ -1812,6 +1829,17 @@ class WorkflowSync(unittest.TestCase):
                                  "${{ !cancelled() && steps.desktop-deps.outcome == 'success' }}")
                 self.assertEqual(step["env"]["CARGO_TARGET_DIR"], steps[build]["env"]["CARGO_TARGET_DIR"])
         self.assertLessEqual({"app-content-shots", "scroll-proof-shots"}, set(m._upload_names(job)))
+
+    def test_the_identity_binding_proof_reaches_the_ledger(self):
+        job = self.jobs["desktop-proofs"]
+        step = next(s for s in job["steps"] if "-p tuna-identityd" in str(s.get("run", "")))
+        for gate in ("G-IDENTITY-DEVICE-SIGNED pass", "G-IDENTITY-TAMPER pass"):
+            self.assertIn(gate, step["run"])
+        self.assertIn("identity", m._upload_names(job))
+        ledger = self.jobs["parity-ledger"]["steps"]
+        self.assertIn("identity", [s.get("with", {}).get("name") for s in ledger])
+        self.assertTrue(any("--assertions ledger-in/identity/assertions.txt" in str(s.get("run", ""))
+                            for s in ledger))
 
     def test_the_accounts_portal_proof_reaches_the_ledger(self):
         job = self.jobs["desktop-proofs"]
