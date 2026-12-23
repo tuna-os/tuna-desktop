@@ -18,6 +18,17 @@
         "reis"
       ],
       "dependencyDashboardApproval": true
+    },
+    {
+      "description": "gdm51-native-package's Arch image digest must equal the package factory's probe_images entry at the pinned tunaos-packages commit; bumping the digest alone breaks the job. Change the two together.",
+      "matchFileNames": [
+        ".github/workflows/ci.yml"
+      ],
+      "matchPackageNames": [
+        "archlinux",
+        "docker.io/library/archlinux"
+      ],
+      "enabled": false
     }
   ],
   "customManagers": [
