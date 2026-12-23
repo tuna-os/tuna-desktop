@@ -39,7 +39,7 @@ No live result exists for this source leaf yet. A successful gate qualifies its 
 
 ## Remaining #592 requirements
 
-This menu does not yet list configured XKB/IBus input sources or select a particular configured source. The existing cyclic source shortcut remains. A configured source chooser needs an authoritative active-source mapping and consumer proof. This change does not cover all toolkit composition clients, Unicode offsets, moving caret/windows, or all focus transitions. Existing IME gates remain required. Native installed and hardware cases remain open.
+This menu does not yet list configured XKB/IBus input sources or select a particular configured source. The existing cyclic source shortcut remains. A configured source chooser needs an authoritative active-source mapping and consumer proof. This change does not cover all toolkit composition clients, Unicode offsets, moving caret/windows, or all focus transitions. Existing IME gates remain required. The installed-image composition gate is `V-IME` ([testing.md](../testing.md)); it does not exercise this menu. Its installed case, the published image and hardware cases remain open.
 
 ## Recovery follow-up
 

@@ -108,6 +108,8 @@ COPY packaging/marlin/vm-lane/tuna-vm-input-aids /usr/libexec/tuna-vm-input-aids
 # The FlatPark suite search journey (--profile suite-search, #1756).
 COPY packaging/marlin/vm-lane/tuna-vm-suite-search /usr/libexec/tuna-vm-suite-search
 COPY scripts/lib/tuna-tray-item-stub.py /usr/libexec/tuna-tray-item-stub
+# V-IME's engine (the nested G-IME proof's); IBus itself is the image's own.
+COPY scripts/lib/tuna-ibus-test-engine.py /usr/libexec/tuna-ibus-test-engine
 COPY packaging/marlin/vm-lane/tuna-vm-orca-token /usr/lib/systemd/user-environment-generators/90-tuna-vm-orca-token
 COPY packaging/marlin/vm-lane/tuna-vm-gdm.tmpfiles /usr/lib/tmpfiles.d/tuna-vm-lane.conf
 COPY packaging/marlin/vm-lane/journald.conf /usr/lib/systemd/journald.conf.d/90-tuna-vm-lane.conf
