@@ -2,14 +2,16 @@
 
 Tuna Desktop's shell drawn with [Rune](https://github.com/anomalyco/rune) and
 [rune-adwaita](https://github.com/hanthor/rune-adwaita) instead of GTK. It is a proof of concept
-on its own branch: nothing on `main` uses it, and the GTK shell is unchanged.
+on its own branch: nothing on `main` uses it, and the GTK shell looks and works as before.
 
-> **Its lock screen hasn't had a security review** ([what holds](../docs/spec/runa/lock-screen.md)).
+> **Its lock screen and password dialogs haven't had a security review** (what holds:
+> [lock screen](../docs/spec/runa/lock-screen.md), [dialogs](../docs/spec/runa/prompts.md)).
 > Run it nested or in `tuna-agent`, not as the session you work in.
 
 It has the top bar, quick settings with sound, networks, Bluetooth and the power menu, the calendar
 with notifications, banners, the overview with search, dash, app grid and window previews, Alt+Tab,
-the window menu, dialogs, GNOME's shortcuts, the on-screen display and the lock screen. [What is missing](../docs/spec/runa/surfaces.md) is
+the window menu, dialogs, GNOME's shortcuts, the on-screen display, the lock screen, and the
+questions of polkit, networks, keyrings and apps that want a permission. [What is missing](../docs/spec/runa/surfaces.md) is
 listed surface by surface.
 
 ## Run it
@@ -43,9 +45,12 @@ cd runa && cargo test                  # state and views, without a display
 runa/parity target/debug runa/target/debug/runa-tuna --out target/runa-parity --check
 runa/accessible target/debug runa/target/debug/runa-tuna  # by role, name and keyboard
 runa/locks target/debug runa/target/debug/runa-tuna       # tries to get past the lock screen
+runa/prompts target/debug runa/target/debug/runa-tuna     # passwords and permission
 runa/monitors runa/target/debug/runa-tuna                 # unplugs a monitor, under sway
 runa/gpu target/release runa/target/release/runa-tuna     # costs on a real GPU
 ```
+
+`prompts` also needs `cargo build -p tuna-compositor --example shortcut-inhibit-client`.
 
 `parity` runs both shells side by side, takes the same screenshots of each and compares them. It
 takes about a minute and needs `tuna-shell-gtk` built too. See
@@ -58,8 +63,8 @@ takes about a minute and needs `tuna-shell-gtk` built too. See
 | `src/core.rs` | The session thread: compositor socket, settings, notifications, apps |
 | `src/session.rs` | The state it publishes and the commands it takes |
 | `src/surfaces.rs` | The layer-shell surfaces, and when each is shown |
-| `src/panel.rs`, `overview.rs`, `popups.rs`, `dialogs.rs`, `lock.rs` | What is in them |
-| `src/services.rs`, `shortcuts.rs`, `auth.rs` | Sound, networks and the like; keys; the lock's questions |
+| `src/panel.rs`, `overview.rs`, `popups.rs`, `dialogs.rs`, `prompt.rs`, `lock.rs` | What is in them |
+| `src/services.rs`, `shortcuts.rs`, `auth.rs`, `prompts.rs` | Sound, networks and the like; keys; the lock's questions; those of other programs |
 | `adw::shell` in rune-adwaita | How it looks: sizes, colours and parts. Fix looks there |
 
 To work on both repositories at once, put this in a `config.toml` in a new folder

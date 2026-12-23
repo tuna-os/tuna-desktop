@@ -18,20 +18,27 @@ publish = false
 [dependencies]
 # Every Rune line must name the same revision as rune-adwaita does (./setup checks).
 rune = { git = "https://github.com/anomalyco/rune", rev = "6e57ad774e94b3409cd24ba138678b43e7e9ff5a" }
-adw = { package = "rune-adwaita", git = "https://github.com/hanthor/rune-adwaita", rev = "151fe32084c3a03aa1ca5e6cd8305a9b17e0ce3b", default-features = false }
+adw = { package = "rune-adwaita", git = "https://github.com/hanthor/rune-adwaita", rev = "e0f5b6479604054538f280edd163b0a153f009da", default-features = false }
 tuna-auth-prompt = { path = "../crates/auth-prompt" }
 tuna-backlight = { path = "../crates/backlight" }
 tuna-background = { path = "../crates/background" }
 tuna-shell-host = { path = "../crates/shell-host" }
 tuna-shell-control = { path = "../crates/shell-control-schema", features = ["gio"] }
+aes = "0.9"
 async-channel = "2"
+cbc = "0.2"
 gio = "0.22"
 glib = "0.22"
 glib-unix = "0.22"
+hkdf = "0.13"
 jiff = "1"
 libc = "0.2"
+num-bigint = "0.4"
+rustix = { version = "1.1.6", features = ["process", "rand"] }
 serde_json = "1"
+sha2 = "0.11"
 xkbcommon = "0.9"
+zeroize = "1"
 
 [dev-dependencies]
 tempfile = "3"

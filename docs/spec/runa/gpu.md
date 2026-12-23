@@ -20,11 +20,12 @@ It doesn't cover frame times on a display, more than one monitor, blur, or AMD a
 [`runa-gpu.yml`](../../../.github/workflows/runa-gpu.yml) builds on an ordinary runner and measures
 on an AWS machine from RunsOn. Before its first run:
 
-1. **The workflow has to be on `main`.** GitHub starts by hand only workflows that are there.
+1. **The workflow has to be on `main`** ([#2624](https://github.com/tuna-os/tuna-desktop/pull/2624)). GitHub starts by hand only workflows that are there.
    `tuna-os/ci`'s decision 0004 allows no other way for a branch to use AWS. After that,
    `gh workflow run runa-gpu.yml --ref claude/upbeat-dirac-m6jn8d` tests this branch. Run
    `gh actions-lock` with it, for `actions.lock`.
-2. **`tuna-os/ci` needs a pool with a GPU,** in `.github/runs-on.yml`:
+2. **`tuna-os/ci` needs a pool with a GPU,** in `runs-on.yml`
+   ([tuna-os/ci#161](https://github.com/tuna-os/ci/pull/161)):
 
    ```yaml
    # One NVIDIA GPU, for desktop tests (tuna-desktop's runa-gpu.yml).
@@ -37,7 +38,7 @@ on an AWS machine from RunsOn. Before its first run:
      retry: when-interrupted
    ```
 
-   Its spend guard wants a price for each pool too (`RATES` in `scripts/aws-spend-guard.py`).
+   Its spend guard wants a price for each pool too (`RATES` in `aws-spend-guard.py`).
 3. **RunsOn's GitHub app has to be installed on `tuna-desktop`.**
 4. **The AWS account needs a quota for GPU machines** in us-east-2: at least 4 vCPUs of "All G and
    VT Spot Instance Requests", which is apart from the one for ordinary machines.

@@ -50,6 +50,9 @@ impl LockScreen {
         self.answer.set_secure(new.secret);
         let focus = new.prompt && new.open && (opened || !old.open || new.clears != old.clears);
         self.session = session;
+        if !self.session.reveal {
+            self.answer.set_revealed(false);
+        }
         focus
     }
 
@@ -240,9 +243,9 @@ fn entry(l: &LockScreen) -> El {
     };
     let eye = shell::quick_flat("eye", label, icon, 0.0).on_press(|l: &mut LockScreen| {
         let on = !l.answer.is_revealed();
-        l.answer.set_revealed(on);
+        l.answer.set_revealed(on && l.session.reveal);
     });
-    let eye = v.secret.then(|| eye.ml(8.0).mr(10.0));
+    let eye = (v.secret && l.session.reveal).then(|| eye.ml(8.0).mr(10.0));
     shell::glass_entry(field, eye.into_iter().chain([submit]))
         .grow(1.0)
         .mx(10.0)

@@ -1,6 +1,6 @@
 //! The layer-shell surfaces: which there are, and when each is on screen.
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
@@ -10,7 +10,8 @@ use tuna_shell_control::app_grid::grid_top;
 use tuna_shell_control::{
     APP_GRID_NAMESPACE, CLOSE_DIALOG_NAMESPACE, DASH_NAMESPACE, END_SESSION_NAMESPACE,
     GTK_BANNERS_NAMESPACE, GTK_PANEL_NAMESPACE, OSD_NAMESPACE, OVERVIEW_NAMESPACE,
-    PREVIEW_CHROME_NAMESPACE, SWITCHER_NAMESPACE, WINDOW_MENU_NAMESPACE, WORKSPACE_POPUP_NAMESPACE,
+    POLKIT_NAMESPACE, PREVIEW_CHROME_NAMESPACE, SWITCHER_NAMESPACE, WINDOW_MENU_NAMESPACE,
+    WORKSPACE_POPUP_NAMESPACE,
 };
 
 use crate::core;
@@ -19,6 +20,7 @@ use crate::lock::Locker;
 use crate::overview::{self, Dash, Grid, Search};
 use crate::panel::{self, Panel};
 use crate::popups::{self, Popup};
+use crate::prompt::{self, PromptUi};
 use crate::session::{Cmd, Cmds, Session, Stuck};
 
 /// Space GNOME leaves under the app grid, for the dash.
@@ -75,6 +77,12 @@ impl Content for Popup {
 }
 
 impl Content for Run {
+    fn shown(&mut self) -> &mut bool {
+        &mut self.shown
+    }
+}
+
+impl Content for PromptUi {
     fn shown(&mut self) -> &mut bool {
         &mut self.shown
     }
@@ -317,12 +325,15 @@ pub fn run() {
         ),
         shell::FADE,
     );
-    let over = |name, view| {
+    fn over<T: 'static>(name: &'static str, view: fn(&T, &mut Cx<T>) -> El) -> OverlaySpec<T> {
         layer(name, (1280.0, 800.0), ScreenEdge::Top, view)
             .wayland_layer(WaylandLayer::Overlay)
             .exclusive_zone(ExclusiveZone::Ignore)
-            .options(keys())
-    };
+            .options(OverlayOptions {
+                keys: KeyPolicy::Exclusive,
+                ..regions()
+            })
+    }
     let dialog = Moving::new(
         app.overlay(over(END_SESSION_NAMESPACE, dialogs::dialog), popup()),
         shell::FADE,
@@ -368,7 +379,16 @@ pub fn run() {
         shell::FADE,
     );
 
+    let prompt = Moving::new(
+        app.overlay(
+            over(POLKIT_NAMESPACE, prompt::view).on_key(prompt::key),
+            PromptUi::new(cmds.clone()),
+        ),
+        shell::FADE,
+    );
+
     // Runs on the session thread, after every change.
+    let asked = RefCell::new(None);
     let show = move |s: Arc<Session>| {
         let next = s.clone();
         bar.update(move |p: &mut Panel, tx| p.set(next, tx));
@@ -446,7 +466,10 @@ pub fn run() {
         }
         dialog.handle.resize(s.screen);
         window_menu.handle.resize(s.screen);
-        if dialog.set(on && s.dialog.is_some())
+        // Another question must not find the keys on the button for the last one.
+        let asks = s.dialog.as_ref().map(|d| d.cancel.clone());
+        let other = asked.replace(asks.clone()) != asks;
+        if (dialog.set(on && s.dialog.is_some()) || (on && other))
             && let Some(shown) = &s.dialog
         {
             let button = dialogs::default_button(shown);
@@ -484,7 +507,23 @@ pub fn run() {
         }
         if s.locked {
             run.drop_now();
+            prompt.drop_now();
         }
+        prompt.handle.resize(s.screen);
+        let asks = on && s.prompt.is_some();
+        let came = prompt.set(asks);
+        if came {
+            prompt.handle.request_keys();
+        }
+        let next = s.clone();
+        prompt.handle.update(move |p: &mut PromptUi, tx| {
+            if p.set(next) || came {
+                tx.focus_when_shown(p.first(), true);
+            }
+            if !asks {
+                p.wipe();
+            }
+        });
         run.handle.resize(s.screen);
         if run.set(on && s.run.is_some()) {
             run.handle.request_keys();

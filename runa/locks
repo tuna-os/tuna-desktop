@@ -25,7 +25,13 @@ for python in python3 python3.12 python3.13 python3.14 /usr/bin/python3; do
     "$python" -c 'import gi' 2>/dev/null && break
 done
 agent() { local cmd=$1; shift; "$python" "$root/scripts/tuna-agent" "$cmd" --name "$name" "$@"; }
-trap 'agent stop >/dev/null 2>&1 || true; rm -r "$work"' EXIT
+end() {
+    agent stop >/dev/null 2>&1 || true
+    # Programs that were killed leave the wrapper's folders behind, and it has room for few.
+    grep -rlF "$work/passdb" /tmp/pam.? 2>/dev/null | cut -d/ -f1-3 | sort -u | xargs -r rm -r || true
+    rm -r "$work"
+}
+trap end EXIT
 
 fail() { echo "FAIL: $1" >&2; agent snapshot >&2; exit 1; }
 # check WHAT COMMAND...: the command has to succeed within ten seconds.

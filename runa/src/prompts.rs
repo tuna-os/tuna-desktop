@@ -1,0 +1,694 @@
+//! Questions other programs have for the user: a password for an administrator's right, a keyring
+//! or a network, and permission for a shortcut or the location.
+//!
+//! The GTK shell's own services ask, check who may ask and carry the answers; they are its files,
+//! without its windows. This keeps what they want shown, one question at a time and the oldest
+//! first, so that a new one never takes over the keys in the middle of a password. Each question
+//! has a number, and an answer to any other number goes nowhere. What is typed passes through
+//! [`Prompts::reply`] once and isn't kept.
+
+use std::cell::{Cell, OnceCell, RefCell};
+use std::collections::BTreeMap;
+use std::rc::Rc;
+
+use gio::prelude::*;
+use tuna_shell_control::{Secret, gsettings};
+use zeroize::Zeroizing;
+
+use crate::consent::{self, Choice};
+use crate::keyring_prompter::{self as keyring, Kind};
+use crate::location::{LocationAgent, LocationPrompt};
+use crate::network_agent::{self as network, NetworkAgent};
+use crate::network_secrets::Field;
+use crate::polkit::{self, PolkitAgent};
+use crate::session::{Cmd, Dialog, Needs, Prompt, PromptField};
+use crate::shortcut_consent;
+
+/// Who asks for something to be typed. Each has one question at a time.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Source {
+    Polkit,
+    Network,
+    Keyring,
+}
+
+/// Who asks for permission.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum Topic {
+    Shortcuts,
+    Location,
+}
+
+struct Permission {
+    id: u64,
+    title: String,
+    detail: String,
+    chosen: consent::OnChoice,
+}
+
+/// The questions there are.
+struct Board {
+    last: Cell<u64>,
+    prompts: RefCell<Vec<(Source, Prompt)>>,
+    permissions: RefCell<BTreeMap<Topic, Permission>>,
+    /// Shows the first question again, later: this is called in the middle of things.
+    changed: Box<dyn Fn()>,
+}
+
+impl Board {
+    fn next(&self) -> u64 {
+        self.last.set(self.last.get() + 1);
+        self.last.get()
+    }
+
+    /// Asks something new, in the place of what the source asked before.
+    fn put(&self, source: Source, prompt: Prompt) {
+        let prompt = Prompt {
+            id: self.next(),
+            ..prompt
+        };
+        let mut prompts = self.prompts.borrow_mut();
+        match prompts.iter_mut().find(|(s, _)| *s == source) {
+            Some((_, old)) => *old = prompt,
+            None => prompts.push((source, prompt)),
+        }
+        drop(prompts);
+        (self.changed)();
+    }
+
+    fn edit(&self, source: Source, change: impl FnOnce(&mut Prompt)) {
+        let mut prompts = self.prompts.borrow_mut();
+        if let Some((_, prompt)) = prompts.iter_mut().find(|(s, _)| *s == source) {
+            change(prompt);
+        }
+        drop(prompts);
+        (self.changed)();
+    }
+
+    fn remove(&self, source: Source) {
+        self.prompts.borrow_mut().retain(|(s, _)| *s != source);
+        (self.changed)();
+    }
+}
+
+/// Where polkit's agent shows its dialog.
+struct PolkitView(Rc<Board>);
+
+impl polkit::Dialog for PolkitView {
+    fn present(&self, message: &str, user: &str, administrator: bool) {
+        self.0.put(
+            Source::Polkit,
+            Prompt {
+                title: "Authentication Required".into(),
+                body: message.into(),
+                user: Some((user.into(), administrator)),
+                fields: vec![PromptField {
+                    label: "Password".into(),
+                    secret: true,
+                    needs: Needs::Something,
+                    ..Default::default()
+                }],
+                cancel: "Cancel".into(),
+                ok: "Authenticate".into(),
+                ..Default::default()
+            },
+        );
+    }
+
+    fn hide(&self) {
+        self.0.remove(Source::Polkit);
+    }
+
+    fn ask(&self, hint: &str) {
+        self.0.edit(Source::Polkit, |p| {
+            p.fields.iter_mut().for_each(|f| f.label = hint.into());
+        });
+    }
+
+    fn set_open(&self, open: bool) {
+        self.0.edit(Source::Polkit, |p| {
+            p.open = open;
+            p.retry = false;
+        });
+    }
+
+    fn clear(&self) {
+        self.0.edit(Source::Polkit, |p| p.clears += 1);
+    }
+
+    fn set_error(&self, text: Option<&str>) {
+        self.0
+            .edit(Source::Polkit, |p| p.error = text.map(Into::into));
+    }
+
+    fn set_info(&self, text: Option<&str>) {
+        self.0
+            .edit(Source::Polkit, |p| p.info = text.map(Into::into));
+    }
+
+    fn offer_retry(&self) {
+        self.0.edit(Source::Polkit, |p| {
+            p.open = true;
+            p.retry = true;
+        });
+    }
+}
+
+/// Where NetworkManager's agent shows its dialog.
+struct NetworkView {
+    board: Rc<Board>,
+    /// The passwords that are known already. They aren't shown; an empty field stands for them.
+    known: Rc<RefCell<Vec<Zeroizing<String>>>>,
+}
+
+impl network::Dialog for NetworkView {
+    fn show(&self, title: &str, message: &str, fields: &[Field]) {
+        let known = |f: &Field| match f.password {
+            true => f.value.clone(),
+            false => String::new(),
+        };
+        *self.known.borrow_mut() = fields.iter().map(|f| Zeroizing::new(known(f))).collect();
+        let field = |f: &Field| PromptField {
+            label: f.label.clone(),
+            secret: f.password,
+            fixed: f.key.is_none(),
+            text: match f.password {
+                true => String::new(),
+                false => f.value.clone(),
+            },
+            needs: Needs::Network(Field {
+                value: String::new(),
+                ..f.clone()
+            }),
+            known: f.password && f.valid(&f.value),
+        };
+        self.board.put(
+            Source::Network,
+            Prompt {
+                title: title.into(),
+                body: message.into(),
+                fields: fields.iter().map(field).collect(),
+                cancel: "Cancel".into(),
+                ok: "Connect".into(),
+                open: true,
+                ..Default::default()
+            },
+        );
+    }
+
+    fn close(&self) {
+        self.known.borrow_mut().clear();
+        self.board.remove(Source::Network);
+    }
+}
+
+/// Where the keyring's prompter shows its dialog.
+struct KeyringView {
+    board: Rc<Board>,
+    /// What is asked for now, and whether that is a new password. Nothing once it was answered.
+    asked: Rc<Cell<Option<(Kind, bool)>>>,
+}
+
+impl keyring::Surface for KeyringView {
+    fn show(&self, view: &keyring::View) {
+        let props = &view.props;
+        self.asked.set(Some((view.kind, props.password_new)));
+        let field = |label: &str| PromptField {
+            label: label.into(),
+            secret: true,
+            ..Default::default()
+        };
+        let fields = match (view.kind, props.password_new) {
+            (Kind::Confirm, _) => vec![],
+            (Kind::Password, false) => vec![field("Password")],
+            (Kind::Password, true) => vec![field("Password"), field("Confirm Password")],
+        };
+        let some = |t: &String| (!t.is_empty()).then(|| t.clone());
+        self.board.put(
+            Source::Keyring,
+            Prompt {
+                title: props.message.clone(),
+                body: props.description.clone(),
+                wiggles: u32::from(!props.warning.is_empty()),
+                fields,
+                check: some(&props.choice_label).map(|label| (label, props.choice_chosen)),
+                // Under a password there is always room for it.
+                error: some(&props.warning).or((view.kind == Kind::Password).then(String::new)),
+                cancel: props.cancel_label.clone(),
+                ok: props.continue_label.clone(),
+                open: true,
+                ..Default::default()
+            },
+        );
+    }
+
+    fn close(&self) {
+        self.asked.set(None);
+        self.board.remove(Source::Keyring);
+    }
+}
+
+/// Where a permission is asked for.
+struct PermissionView {
+    board: Rc<Board>,
+    topic: Topic,
+    chosen: consent::OnChoice,
+}
+
+impl consent::View for PermissionView {
+    fn show(&self, title: &str, detail: &str) {
+        let permission = Permission {
+            id: self.board.next(),
+            title: title.into(),
+            detail: detail.into(),
+            chosen: self.chosen.clone(),
+        };
+        let mut permissions = self.board.permissions.borrow_mut();
+        permissions.insert(self.topic, permission);
+        drop(permissions);
+        (self.board.changed)();
+    }
+
+    fn hide(&self) {
+        self.board.permissions.borrow_mut().remove(&self.topic);
+        (self.board.changed)();
+    }
+}
+
+type OnEvent = Rc<dyn Fn(keyring::Event)>;
+
+/// The services that ask, and what they ask.
+pub struct Prompts {
+    board: Rc<Board>,
+    polkit: Rc<PolkitAgent>,
+    network: Rc<NetworkAgent>,
+    known: Rc<RefCell<Vec<Zeroizing<String>>>>,
+    keyring: Rc<keyring::Prompter>,
+    asked: Rc<Cell<Option<(Kind, bool)>>>,
+    on_keyring: Rc<OnceCell<OnEvent>>,
+    shortcuts: Rc<shortcut_consent::Consent>,
+    location: Rc<LocationAgent>,
+    lockdown: Option<gio::Settings>,
+}
+
+impl Prompts {
+    /// Makes the services, which stay off the buses until [`serve`](Self::serve).
+    ///
+    /// `changed` is called whenever there is something else to show, in the middle of things.
+    /// `shortcuts` carries the user's answer about a program that wants the shell's shortcuts,
+    /// and `located` gets the icon that says that something knows where the user is.
+    fn new(
+        changed: impl Fn() + Clone + 'static,
+        shortcuts: shortcut_consent::Answer,
+        located: impl Fn(Option<&str>) + 'static,
+    ) -> Rc<Self> {
+        let board = Rc::new(Board {
+            last: Cell::default(),
+            prompts: RefCell::default(),
+            permissions: RefCell::default(),
+            changed: Box::new(changed.clone()),
+        });
+        let polkit = PolkitAgent::new(|_| Box::new(PolkitView(board.clone())));
+        let known = Rc::default();
+        let network = NetworkAgent::new(|_| {
+            Box::new(NetworkView {
+                board: board.clone(),
+                known: Rc::clone(&known),
+            })
+        });
+        let asked: Rc<Cell<_>> = Rc::default();
+        let on_keyring: Rc<OnceCell<OnEvent>> = Rc::default();
+        let keyring = keyring::Prompter::new({
+            let (board, asked, on_keyring) = (board.clone(), asked.clone(), on_keyring.clone());
+            Box::new(move |on_event| {
+                let _ = on_keyring.set(on_event);
+                Rc::new(KeyringView {
+                    board: board.clone(),
+                    asked: asked.clone(),
+                })
+            })
+        });
+        let permission = |topic| {
+            let board = board.clone();
+            move |chosen| -> Rc<dyn consent::View> {
+                Rc::new(PermissionView {
+                    board,
+                    topic,
+                    chosen,
+                })
+            }
+        };
+        let shortcuts = shortcut_consent::Consent::new(permission(Topic::Shortcuts), shortcuts);
+        let location = LocationAgent::new();
+        location.set_indicator(located);
+        let ask = LocationPrompt::new(permission(Topic::Location));
+        location.on_prompt(move |app, accuracy, respond| ask.show(app, accuracy, respond));
+        let lockdown = gsettings::settings("org.gnome.desktop.lockdown");
+        if let Some(s) = &lockdown {
+            let changed = changed.clone();
+            s.connect_changed(None, move |_, _| changed());
+        }
+        Rc::new(Self {
+            board,
+            polkit,
+            network,
+            known,
+            keyring,
+            asked,
+            on_keyring,
+            shortcuts,
+            location,
+            lockdown,
+        })
+    }
+
+    /// Makes the services and offers them on the buses.
+    pub fn start(
+        changed: impl Fn() + Clone + 'static,
+        shortcuts: shortcut_consent::Answer,
+        located: impl Fn(Option<&str>) + 'static,
+    ) -> Rc<Self> {
+        let me = Self::new(changed, shortcuts, located);
+        polkit::start(me.polkit.clone());
+        network::start(me.network.clone());
+        let (keyring, location) = (me.keyring.clone(), me.location.clone());
+        glib::spawn_future_local(async move {
+            match gio::bus_get_future(gio::BusType::Session).await {
+                Ok(bus) => keyring.own(&bus),
+                Err(e) => eprintln!("runa-tuna: no session bus for the keyring's prompts: {e}"),
+            }
+            if let Ok(bus) = gio::bus_get_future(gio::BusType::System).await {
+                location.attach(&bus);
+            }
+        });
+        me
+    }
+
+    /// The session has been locked or unlocked. The keyring asks nothing meanwhile, and a program
+    /// that wants the shortcuts has to ask again.
+    pub fn lock(&self, locked: bool) {
+        self.keyring.sync_lock(Some(locked));
+        if locked && self.asks_for(Topic::Shortcuts) {
+            self.shortcuts.dismiss();
+        }
+    }
+
+    fn asks_for(&self, topic: Topic) -> bool {
+        self.board.permissions.borrow().contains_key(&topic)
+    }
+
+    /// The compositor asks whether a program may have the shell's shortcuts, or no longer does.
+    pub fn shortcuts(&self, request: Option<(u64, String)>) {
+        self.shortcuts.sync(request);
+    }
+
+    /// The question to show.
+    pub fn first(&self) -> Option<Prompt> {
+        self.board.prompts.borrow().first().map(|(_, p)| p.clone())
+    }
+
+    /// The permission to ask for.
+    pub fn permission(&self) -> Option<Dialog> {
+        let permissions = self.board.permissions.borrow();
+        let p = permissions.values().min_by_key(|p| p.id)?;
+        let answer = |choice| Cmd::Permit(p.id, choice);
+        Some(Dialog {
+            title: p.title.clone(),
+            body: p.detail.clone(),
+            busy: Vec::new(),
+            buttons: vec![
+                ("Deny", answer(Choice::Deny)),
+                ("Allow", answer(Choice::Allow)),
+            ],
+            default: 0,
+            cancel: answer(Choice::Escape),
+        })
+    }
+
+    /// Whether what is typed in secret may be shown.
+    pub fn may_reveal(&self) -> bool {
+        let key = "disable-show-password";
+        let s = self.lockdown.as_ref();
+        s.filter(|s| crate::core::has(s, key))
+            .is_none_or(|s| !s.boolean(key))
+    }
+
+    /// The user's answer to a permission.
+    pub fn permit(&self, id: u64, choice: Choice) {
+        let chosen = {
+            let permissions = self.board.permissions.borrow();
+            let asked = permissions.values().find(|p| p.id == id);
+            asked.map(|p| p.chosen.clone())
+        };
+        if let Some(chosen) = chosen {
+            chosen(choice);
+        }
+    }
+
+    /// Who asked the question of this number, if it is still there.
+    fn source(&self, id: u64) -> Option<Source> {
+        let prompts = self.board.prompts.borrow();
+        prompts.iter().find(|(_, p)| p.id == id).map(|(s, _)| *s)
+    }
+
+    /// The user's answer to a question: a value for each field, and the check mark.
+    pub fn reply(&self, id: u64, values: Vec<Secret>, check: bool) {
+        let mut values: Vec<_> = values.into_iter().map(|v| Zeroizing::new(v.0)).collect();
+        match self.source(id) {
+            Some(Source::Polkit) => {
+                let password = values.first().map_or("", |v| v.as_str());
+                self.polkit.submit(password);
+            }
+            Some(Source::Network) => {
+                let known = self.known.borrow().clone();
+                for (value, known) in values.iter_mut().zip(known) {
+                    if value.is_empty() {
+                        *value = known;
+                    }
+                }
+                // The agent refuses what isn't valid.
+                self.network
+                    .submit(values.iter().map(|v| v.to_string()).collect());
+            }
+            Some(Source::Keyring) => self.answer_keyring(&mut values, check),
+            None => {}
+        }
+    }
+
+    fn answer_keyring(&self, values: &mut Vec<Zeroizing<String>>, choice: bool) {
+        let Some((kind, new)) = self.asked.get() else {
+            return;
+        };
+        let mut values = std::mem::take(values).into_iter();
+        let secret = values.next().unwrap_or_default();
+        let event = match kind {
+            Kind::Confirm => keyring::Event::Confirm { choice },
+            Kind::Password => {
+                let again = values.next().unwrap_or_default();
+                let checked = match new {
+                    true => keyring::check_new_password(&secret, &again, keyring::paranoid()),
+                    false => Ok(()),
+                };
+                if let Err(why) = checked {
+                    self.board.edit(Source::Keyring, |p| {
+                        p.error = Some(why.into());
+                        p.wiggles += 1;
+                    });
+                    return self.tell_keyring(keyring::Event::Warning(why.into()));
+                }
+                keyring::Event::Password { secret, choice }
+            }
+        };
+        self.end_keyring(event);
+    }
+
+    /// The question is answered, and stays without taking anything until the client goes on.
+    fn end_keyring(&self, event: keyring::Event) {
+        self.asked.set(None);
+        self.board.edit(Source::Keyring, |p| {
+            p.open = false;
+            p.clears += 1;
+        });
+        self.tell_keyring(event);
+    }
+
+    fn tell_keyring(&self, event: keyring::Event) {
+        if let Some(tell) = self.on_keyring.get() {
+            tell(event);
+        }
+    }
+
+    /// The user doesn't want to answer a question.
+    pub fn refuse(&self, id: u64) {
+        match self.source(id) {
+            Some(Source::Polkit) => self.polkit.finish(false),
+            Some(Source::Network) => self.network.dismiss(),
+            Some(Source::Keyring) => self.end_keyring(keyring::Event::Cancel),
+            None => {}
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use consent::View as _;
+    use keyring::Surface as _;
+    use network::Dialog as _;
+    use polkit::Dialog as _;
+
+    use super::*;
+
+    type Answers = Rc<RefCell<Vec<(u64, bool)>>>;
+
+    fn prompts() -> (Rc<Prompts>, Answers) {
+        let answers = Answers::default();
+        let shortcuts = {
+            let answers = answers.clone();
+            Rc::new(move |request, allow| answers.borrow_mut().push((request, allow)))
+        };
+        (Prompts::new(|| (), shortcuts, |_| ()), answers)
+    }
+
+    fn polkit(p: &Prompts) -> PolkitView {
+        let view = PolkitView(p.board.clone());
+        view.present("Change the time", "Ada", false);
+        view.set_open(true);
+        view
+    }
+
+    fn wifi() -> Field {
+        Field {
+            key: Some("psk".into()),
+            label: "Password".into(),
+            value: "stored-secret".into(),
+            password: true,
+            validator: Some(network::WifiSecret::Psk),
+        }
+    }
+
+    /// The keyring's dialog, and what it is told.
+    fn keyring_asks(p: &Prompts, new: bool) -> (KeyringView, Rc<RefCell<Vec<String>>>) {
+        let heard = Rc::<RefCell<Vec<String>>>::default();
+        let tell = heard.clone();
+        let _ = p.on_keyring.set(Rc::new(move |event| {
+            tell.borrow_mut().push(match event {
+                keyring::Event::Password { secret, choice } => {
+                    format!("password {} {choice}", *secret)
+                }
+                keyring::Event::Confirm { choice } => format!("confirm {choice}"),
+                keyring::Event::Cancel => "cancel".into(),
+                keyring::Event::Warning(why) => why,
+            });
+        }));
+        let view = KeyringView {
+            board: p.board.clone(),
+            asked: p.asked.clone(),
+        };
+        view.show(&keyring::View {
+            kind: Kind::Password,
+            props: keyring::Props {
+                message: "Unlock".into(),
+                password_new: new,
+                ..Default::default()
+            },
+        });
+        (view, heard)
+    }
+
+    fn secrets(values: &[&str]) -> Vec<Secret> {
+        values.iter().map(|v| Secret((*v).into())).collect()
+    }
+
+    #[test]
+    fn the_oldest_question_shows_until_it_is_over() {
+        let (p, _) = prompts();
+        let first = polkit(&p);
+        let network = NetworkView {
+            board: p.board.clone(),
+            known: p.known.clone(),
+        };
+        network.show("Authentication required", "Home", &[wifi()]);
+        let shown = p.first().unwrap();
+        assert_eq!(shown.title, "Authentication Required");
+        first.hide();
+        let next = p.first().unwrap();
+        assert!(next.body == "Home" && next.id != shown.id);
+        // The stored password is known here and shown to nobody.
+        assert!(next.fields[0].known && !format!("{next:?}").contains("stored-secret"));
+        network.close();
+        assert!(p.first().is_none() && p.known.borrow().is_empty());
+    }
+
+    #[test]
+    fn an_answer_only_reaches_the_question_it_was_typed_for() {
+        let (p, _) = prompts();
+        let (view, heard) = keyring_asks(&p, false);
+        let id = p.first().unwrap().id;
+        // The client asks again, or somebody else does, while the user presses Enter.
+        view.close();
+        polkit(&p);
+        p.reply(id, secrets(&["hunter2"]), false);
+        p.refuse(id);
+        assert!(heard.borrow().is_empty() && p.first().is_some());
+    }
+
+    #[test]
+    fn a_keyring_takes_one_answer_and_a_new_password_twice() {
+        let (p, _) = prompts();
+        let (_view, heard) = keyring_asks(&p, true);
+        let id = p.first().unwrap().id;
+        p.reply(id, secrets(&["one", "two"]), false);
+        assert_eq!(*heard.borrow(), [keyring::MISMATCH]);
+        let shown = p.first().unwrap();
+        assert!(shown.open && shown.id == id && shown.wiggles == 1);
+        p.reply(id, secrets(&["one", "one"]), true);
+        p.reply(id, secrets(&["one", "one"]), true);
+        assert_eq!(heard.borrow()[1..], ["password one true"]);
+        assert!(
+            !p.first().unwrap().open,
+            "nothing more until the client goes on"
+        );
+    }
+
+    #[test]
+    fn a_permission_is_answered_once_and_denied_by_default() {
+        let (p, answers) = prompts();
+        p.shortcuts(Some((5, "no-such-app/".into())));
+        let dialog = p.permission().unwrap();
+        assert_eq!(dialog.title, "Allow this app to inhibit shortcuts?");
+        assert_eq!(dialog.buttons[dialog.default].0, "Deny");
+        let Cmd::Permit(id, Choice::Allow) = dialog.buttons[1].1 else {
+            panic!("the second button allows");
+        };
+        p.permit(id + 1, Choice::Allow);
+        assert!(answers.borrow().is_empty());
+        p.permit(id, Choice::Deny);
+        p.permit(id, Choice::Allow);
+        assert_eq!(*answers.borrow(), [(5, false)]);
+        assert!(p.permission().is_none());
+    }
+
+    #[test]
+    fn locking_takes_the_shortcuts_question_away() {
+        let (p, answers) = prompts();
+        p.shortcuts(Some((5, "no-such-app/".into())));
+        p.lock(true);
+        assert!(p.permission().is_none() && answers.borrow().is_empty());
+    }
+
+    #[test]
+    fn another_question_for_the_same_permission_has_another_number() {
+        let (p, _) = prompts();
+        let view = PermissionView {
+            board: p.board.clone(),
+            topic: Topic::Location,
+            chosen: Rc::new(|_| ()),
+        };
+        view.show("Allow Maps?", "exact");
+        let first = p.permission().unwrap().cancel;
+        view.show("Allow Clock?", "city");
+        assert_ne!(p.permission().unwrap().cancel, first);
+        view.hide();
+        assert!(p.permission().is_none());
+    }
+}

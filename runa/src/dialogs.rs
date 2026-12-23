@@ -56,7 +56,7 @@ pub fn default_button(dialog: &Dialog) -> String {
     format!("answer-{}", dialog.default)
 }
 
-fn over(size: (f32, f32), shade: El, card: El) -> El {
+pub fn over(size: (f32, f32), shade: El, card: El) -> El {
     let page = col()
         .size(size.0, size.1)
         .items_center()

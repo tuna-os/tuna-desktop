@@ -52,7 +52,7 @@ with the GTK shell as the reference. Results are in [parity.md](../spec/runa/par
 
 Works better than ADR 0018 expected:
 
-- **Looks.** Of the 23 elements measured, 18 differ from the GTK shell in under 2.5% of pixels, and
+- **Looks.** Of the 26 elements measured, 18 differ from the GTK shell in under 2.5% of pixels, and
   the worst in 5.7%. What's left is mostly the edges of letters.
 - **Menus from the bar.** Rune can't open them, but a patch to it does. It is kept in rune-adwaita.
 - **Accessibility tree.** Everything, open menus included, can be found and pressed by role and
@@ -66,7 +66,7 @@ Still in the way:
   ([how to](../spec/runa/gpu.md)).
 - **Rune has no releases and takes no pull requests.** The popup patch has to be carried.
 - **Icons with text in them are drawn without it**, so XTerm's, which is only text, is blank.
-- **The lock screen needs a security review** before Runa can be a real session.
+- **The lock screen and the password dialogs need a security review** before Runa can be a real session.
 
 Not measured: frame times, Orca, IBus, and memory and start-up time on a real GPU.
 
@@ -79,7 +79,7 @@ Not measured: frame times, Orca, IBus, and memory and start-up time on a real GP
 
 ## Open questions
 
-1. Is this worth taking past a proof of concept? Suggested bar: its lock screen passes a review, Orca
+1. Is this worth taking past a proof of concept? Suggested bar: its lock screen and password dialogs pass a review, Orca
    can read its menus, it runs without a Vulkan driver, and its memory and frame times on real
    hardware are no worse than the GTK shell's.
 2. Who carries the popup patch if Rune doesn't take it?

@@ -114,6 +114,7 @@ mod blur_my_shell;
 mod brightness;
 mod brightness_service;
 mod bt_menu;
+mod bus_names;
 mod caffeine;
 mod calendar;
 mod captive_portal;
@@ -122,6 +123,8 @@ mod clipboard;
 mod clipboard_consent;
 mod close_dialog;
 mod compass_windows;
+mod consent;
+mod consent_window;
 mod ctrl_alt_tab;
 mod dash_motion;
 mod default_agent;
@@ -176,6 +179,7 @@ mod mount_handler;
 mod mount_operation;
 mod mpris;
 mod network_agent;
+mod network_dialog;
 mod network_secrets;
 mod notify;
 mod orca;
@@ -188,6 +192,7 @@ mod panel_fade;
 mod panel_focus;
 mod pointer_a11y;
 mod polkit;
+mod polkit_dialog;
 mod portal_opt_out;
 mod power;
 mod preview_chrome;
@@ -255,6 +260,7 @@ use libadwaita as adw;
 use tuna_shell_control::gsettings::TOUCHSCREEN_SCHEMA;
 use tuna_shell_host::control::{ControlClient, ControlError, Handled};
 
+use consent_window::ConsentWindow;
 use logic::ClockFormat;
 
 pub(crate) const SHELL_SCHEMA: &str = "org.gnome.shell";
@@ -2620,9 +2626,20 @@ fn quick_settings_popover(
     // the switch, the agent honors it. First-use consent is the
     // overlay dialog (unknown apps prompt, the answer is saved).
     let location_agent = location::LocationAgent::new();
-    location_agent.set_indicator(icons.location);
+    location_agent.set_indicator({
+        let image = icons.location;
+        move |icon| {
+            image.set_visible(icon.is_some());
+            if icon.is_some() {
+                image.set_icon_name(icon);
+            }
+        }
+    });
     {
-        let prompt = location::LocationPrompt::new(app.upcast_ref());
+        let prompt = location::LocationPrompt::new(|chosen| {
+            let (name, namespace) = ("Location access", "tuna-location-consent");
+            ConsentWindow::new(app.upcast_ref(), name, namespace, chosen)
+        });
         location_agent.on_prompt(move |app_id, req, respond| {
             prompt.show(app_id, req, respond);
         });
@@ -4645,12 +4662,12 @@ fn build(app: &adw::Application) {
     };
 
     // GNOME Shell is the session's polkit agent.
-    polkit::start(app.upcast_ref());
+    polkit_dialog::start(app.upcast_ref());
     // GNOME's NetworkManager secret agent (Wi-Fi passwords).
-    network_agent::start(app.upcast_ref());
+    network_dialog::start(app.upcast_ref());
     // GNOME's keyring system prompter (components/keyring.js): password
     // prompts for gnome-keyring and gcr clients.
-    let keyring_prompter = keyring_prompter::start(app.upcast_ref());
+    let keyring_prompter = keyring_dialog::start(app.upcast_ref());
     // GNOME's captive-portal sign-in through its portal helper (#1042).
     captive_portal::start(notify.clone());
     // GNOME's automount and autorun components (#361); off until the
@@ -5543,7 +5560,11 @@ fn build(app: &adw::Application) {
     let shortcut_consent = {
         let shell = shell.clone();
         shortcut_consent::Consent::new(
-            app.upcast_ref(),
+            |chosen| {
+                let name = "Allow inhibiting shortcuts";
+                let namespace = tuna_shell_control::SHORTCUT_CONSENT_NAMESPACE;
+                ConsentWindow::new(app.upcast_ref(), name, namespace, chosen)
+            },
             Rc::new(move |request, allow| {
                 if let Some(control) = shell.borrow_mut().control.as_mut() {
                     let _ = control.shortcut_consent(request, allow);

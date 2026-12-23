@@ -9,4 +9,6 @@ Specs for the shell on Rune, a proof of concept. Why: [RFC 0001](../../rfc/0001-
 - [surfaces.md](surfaces.md): what each surface does, and what is missing against the GTK shell
 - [parity.md](parity.md): how looks are measured, the results, and how to improve one
 - [lock-screen.md](lock-screen.md): how the lock screen works, and what it has to guarantee
+- [prompts.md](prompts.md): passwords and permission for other programs, and what they have to
+  guarantee
 - [gpu.md](gpu.md): measuring on a real GPU, here and in CI

@@ -6,7 +6,7 @@ on-screen display. "Missing" is against `tuna-shell-gtk`.
 | Surface | Done | Missing |
 |---|---|---|
 | Top bar | Activities with workspace dots, clock in GNOME's formats, system button | Input source, tray, extensions, privacy and battery indicators, fading over maximised windows |
-| Quick settings | Sound with its outputs, microphone, brightness, networks, Bluetooth, power mode, Dark Style, Night Light, Do Not Disturb, Caffeine, screenshot, lock, power menu | Passwords for new networks, mobile networks, privacy switches, printers, window layouts, the sound when the volume changes; brightness of one screen only |
+| Quick settings | Sound with its outputs, microphone, brightness, networks, Bluetooth, power mode, Dark Style, Night Light, Do Not Disturb, Caffeine, screenshot, lock, power menu | Mobile networks, privacy switches, printers, window layouts, the sound when the volume changes; brightness of one screen only |
 | Calendar | Month, change month, notifications with actions, Clear, Add World Clocks | Events, world clocks, weather, media controls, first day of the week from the locale |
 | Banners | Text, icon, actions, close; critical ones stay | Stacks per app, images, markup, replies |
 | Search | Installed apps, ranked as the GTK shell does | Search providers, calculator, settings, windows |
@@ -21,7 +21,7 @@ on-screen display. "Missing" is against `tuna-shell-gtk`.
 | Screenshots | The whole screen, by key or button | Choosing a part, recording |
 | On-screen keyboard, input methods, shortcuts overlay | | Everything |
 | Lock screen | Clock, password, messages, one per monitor | [Security review](lock-screen.md), power menu, login options, notifications |
-| polkit, keyring, consent | | Everything, on purpose: [lock-screen.md](lock-screen.md) |
+| Passwords and permission | polkit, networks, keyrings, location, shortcuts | [Security review](prompts.md), the user's picture |
 
 The bar, menus and dialogs follow when a monitor is unplugged. Banners, menus, dialogs, the
 on-screen display and the lock screen move as GNOME's do when they come; menus go without.

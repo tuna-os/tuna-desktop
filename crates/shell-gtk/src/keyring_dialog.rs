@@ -18,47 +18,9 @@ use gtk4::{gdk, glib};
 use gtk4_layer_shell::{Edge, KeyboardMode, Layer, LayerShell};
 use zeroize::Zeroizing;
 
-use crate::keyring_prompter::{Kind, View};
-
-/// What the user did.
-pub enum Event {
-    /// Continue on a password prompt, with the choice check box.
-    Password {
-        secret: Zeroizing<String>,
-        choice: bool,
-    },
-    /// Continue on a confirm prompt.
-    Confirm { choice: bool },
-    /// Cancel or Escape.
-    Cancel,
-    /// The dialog refused the input and says why (passwords differ).
-    Warning(String),
-}
-
-pub const MISMATCH: &str = "Passwords do not match";
-pub const BLANK: &str = "Password cannot be blank";
-
-/// `shell_keyring_prompt_complete`'s checks on a new password: the two
-/// entries match; with `GNOME_KEYRING_PARANOID` set it is not blank.
-/// GNOME's own test there refuses every new password in paranoid mode,
-/// whether or not it is blank; the check is applied as the message says.
-pub fn check_new_password(
-    password: &str,
-    confirm: &str,
-    paranoid: bool,
-) -> Result<(), &'static str> {
-    if password != confirm {
-        return Err(MISMATCH);
-    }
-    if paranoid && password.is_empty() {
-        return Err(BLANK);
-    }
-    Ok(())
-}
-
-fn paranoid() -> bool {
-    std::env::var_os("GNOME_KEYRING_PARANOID").is_some_and(|v| !v.is_empty())
-}
+use crate::keyring_prompter::{
+    self, check_new_password, paranoid, Event, Kind, Prompter, Surface, View,
+};
 
 pub struct KeyringDialog {
     window: gtk::Window,
@@ -331,21 +293,20 @@ impl KeyringDialog {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_new_password_must_be_typed_twice_the_same() {
-        assert_eq!(check_new_password("a", "a", false), Ok(()));
-        assert_eq!(check_new_password("a", "b", false), Err(MISMATCH));
-        assert_eq!(check_new_password("", "", false), Ok(()));
+impl Surface for KeyringDialog {
+    fn show(&self, view: &View) {
+        KeyringDialog::show(self, view);
     }
 
-    #[test]
-    fn paranoid_mode_refuses_a_blank_password() {
-        assert_eq!(check_new_password("", "", true), Err(BLANK));
-        assert_eq!(check_new_password("x", "x", true), Ok(()));
-        assert_eq!(check_new_password("x", "", true), Err(MISMATCH));
+    fn close(&self) {
+        KeyringDialog::close(self);
     }
+}
+
+/// The prompter with this dialog.
+pub fn start(app: &gtk::Application) -> Rc<Prompter> {
+    let app = app.clone();
+    keyring_prompter::start(Box::new(move |on_event| {
+        KeyringDialog::new(&app, on_event) as Rc<dyn Surface>
+    }))
 }

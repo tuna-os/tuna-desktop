@@ -14,15 +14,14 @@
 //! connection by running the setuid `polkit-agent-helper-1 USER`.
 //! Harnesses point `TUNA_POLKIT_HELPER` at a stand-in helper, which then
 //! replaces both.
+//!
+//! [`crate::polkit_dialog`] draws the dialog; it knows nothing of polkit.
 
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
-use std::rc::Rc;
+use std::rc::{Rc, Weak};
 
-use gtk4 as gtk;
-use gtk4::prelude::*;
-use gtk4::{gio, glib};
-use gtk4_layer_shell::{Edge, KeyboardMode, Layer, LayerShell};
+use gio::prelude::*;
 
 const AGENT_PATH: &str = "/org/tuna/PolkitAgent";
 const AUTHORITY: &str = "org.freedesktop.PolicyKit1";
@@ -360,159 +359,47 @@ struct Request {
     answered: bool,
 }
 
+/// The dialog, whose state is the agent's. The password only ever comes
+/// from it, through [`PolkitAgent::submit`].
+pub trait Dialog {
+    /// Show the dialog for a new request, empty, and take the keyboard.
+    fn present(&self, message: &str, user: &str, administrator: bool);
+    fn hide(&self);
+    /// What the password entry asks for.
+    fn ask(&self, hint: &str);
+    /// The entry takes text, and so does its Authenticate button, or not.
+    fn set_open(&self, open: bool);
+    /// Empty the entry.
+    fn clear(&self);
+    fn set_error(&self, text: Option<&str>);
+    fn set_info(&self, text: Option<&str>);
+    /// Authenticate works though nothing is typed: it starts over.
+    fn offer_retry(&self);
+}
+
 pub struct PolkitAgent {
-    window: gtk::Window,
-    /// The modal fade in and out (`ModalDialog`, 100 ms).
-    fade: crate::transient::ModalFade,
-    message: gtk::Label,
-    user_label: gtk::Label,
-    entry: gtk::PasswordEntry,
-    error: gtk::Label,
-    info: gtk::Label,
-    ok: gtk::Button,
+    dialog: Box<dyn Dialog>,
+    /// An error is showing.
+    error: Cell<bool>,
     request: RefCell<Option<Request>>,
     /// The helper is waiting for the password.
     awaiting: Cell<bool>,
 }
 
 impl PolkitAgent {
-    fn new(app: &gtk::Application) -> Rc<Self> {
-        let window = gtk::Window::new();
-        window.set_application(Some(app));
-        window.add_css_class("tuna-end-session");
-        window.add_css_class("tuna-polkit");
-        window.set_title(Some("Authentication Required"));
-        window.init_layer_shell();
-        window.set_layer(Layer::Overlay);
-        window.set_namespace(Some(tuna_shell_control::POLKIT_NAMESPACE));
-        for edge in [Edge::Top, Edge::Bottom, Edge::Left, Edge::Right] {
-            window.set_anchor(edge, true);
-        }
-        window.set_exclusive_zone(-1);
-        window.set_keyboard_mode(KeyboardMode::Exclusive);
-
-        // GNOME's prompt-dialog: a 28em modal card.
-        let card = gtk::Box::new(gtk::Orientation::Vertical, 18);
-        card.add_css_class("modal-dialog");
-        card.add_css_class("prompt-dialog");
-        card.set_halign(gtk::Align::Center);
-        card.set_valign(gtk::Align::Center);
-        card.set_size_request(411, -1);
-        let content = gtk::Box::new(gtk::Orientation::Vertical, 18);
-        content.add_css_class("modal-dialog-content-box");
-        let header = gtk::Box::new(gtk::Orientation::Vertical, 18);
-        let title = gtk::Label::new(Some("Authentication Required"));
-        title.add_css_class("message-dialog-title");
-        let message = gtk::Label::new(None);
-        message.add_css_class("message-dialog-description");
-        message.set_wrap(true);
-        message.set_max_width_chars(1);
-        message.set_hexpand(true);
-        message.set_justify(gtk::Justification::Center);
-        header.append(&title);
-        header.append(&message);
-        content.append(&header);
-        // The user (avatar and name) and the password.
-        let user_box = gtk::Box::new(gtk::Orientation::Vertical, 8);
-        user_box.add_css_class("polkit-dialog-user-layout");
-        let avatar = gtk::Image::from_icon_name("avatar-default-symbolic");
-        avatar.add_css_class("polkit-user-icon");
-        avatar.set_halign(gtk::Align::Center);
-        let user_label = gtk::Label::new(None);
-        user_label.add_css_class("polkit-dialog-user-label");
-        user_box.append(&avatar);
-        user_box.append(&user_label);
-        content.append(&user_box);
-        let entry = gtk::PasswordEntry::new();
-        entry.add_css_class("prompt-dialog-password-entry");
-        entry.set_halign(gtk::Align::Center);
-        entry.set_property("placeholder-text", "Password");
-        // GNOME's polkit dialog is an StPasswordEntry: peek icon shown
-        // unless `disable-show-password` denies, live (#357).
-        crate::lockdown::bind_password_entry(&entry);
-        entry.update_property(&[gtk::accessible::Property::Label("Password")]);
-        content.append(&entry);
-        let error = gtk::Label::new(None);
-        error.add_css_class("prompt-dialog-error-label");
-        error.set_wrap(true);
-        error.set_visible(false);
-        let info = gtk::Label::new(None);
-        info.add_css_class("prompt-dialog-info-label");
-        info.set_wrap(true);
-        info.set_visible(false);
-        content.append(&error);
-        content.append(&info);
-        card.append(&content);
-        let buttons = gtk::Box::new(gtk::Orientation::Horizontal, 12);
-        buttons.add_css_class("modal-dialog-button-box");
-        buttons.set_homogeneous(true);
-        let cancel = gtk::Button::with_label("Cancel");
-        cancel.add_css_class("modal-dialog-button");
-        let ok = gtk::Button::with_label("Authenticate");
-        ok.add_css_class("modal-dialog-button");
-        ok.set_sensitive(false);
-        buttons.append(&cancel);
-        buttons.append(&ok);
-        card.append(&buttons);
-        window.set_child(Some(&card));
-
-        let agent = Rc::new(Self {
-            fade: crate::transient::ModalFade::new(&window),
-            window,
-            message,
-            user_label,
-            entry,
-            error,
-            info,
-            ok,
+    /// `make` gets the agent, to hand it what the user does.
+    pub fn new(make: impl FnOnce(Weak<Self>) -> Box<dyn Dialog>) -> Rc<Self> {
+        Rc::new_cyclic(|weak| Self {
+            dialog: make(weak.clone()),
+            error: Cell::new(false),
             request: RefCell::new(None),
             awaiting: Cell::new(false),
-        });
-        {
-            let weak = Rc::downgrade(&agent);
-            cancel.connect_clicked(move |_| {
-                if let Some(a) = weak.upgrade() {
-                    a.finish(false);
-                }
-            });
-        }
-        {
-            let weak = Rc::downgrade(&agent);
-            agent.ok.connect_clicked(move |_| {
-                if let Some(a) = weak.upgrade() {
-                    a.submit();
-                }
-            });
-        }
-        {
-            let weak = Rc::downgrade(&agent);
-            agent.entry.connect_activate(move |_| {
-                if let Some(a) = weak.upgrade() {
-                    a.submit();
-                }
-            });
-        }
-        {
-            let ok = agent.ok.clone();
-            agent
-                .entry
-                .connect_changed(move |e| ok.set_sensitive(!e.text().is_empty()));
-        }
-        let keys = gtk::EventControllerKey::new();
-        {
-            let weak = Rc::downgrade(&agent);
-            keys.connect_key_pressed(move |_, key, _, _| {
-                if key == gtk::gdk::Key::Escape {
-                    if let Some(a) = weak.upgrade() {
-                        a.finish(false);
-                    }
-                    return glib::Propagation::Stop;
-                }
-                glib::Propagation::Proceed
-            });
-        }
-        agent.window.add_controller(keys);
-        agent
+        })
+    }
+
+    fn set_error(&self, text: Option<&str>) {
+        self.error.set(text.is_some());
+        self.dialog.set_error(text);
     }
 
     /// polkit's BeginAuthentication.
@@ -539,19 +426,8 @@ impl PolkitAgent {
             invocation.return_dbus_error("org.freedesktop.PolicyKit1.Error.Failed", "unknown user");
             return;
         };
-        self.message.set_label(message);
-        if uid == 0 {
-            self.user_label.set_label("Administrator");
-            self.user_label
-                .add_css_class("polkit-dialog-user-root-label");
-        } else {
-            self.user_label.set_label(&display);
-            self.user_label
-                .remove_css_class("polkit-dialog-user-root-label");
-        }
-        self.error.set_visible(false);
-        self.info.set_visible(false);
-        self.entry.set_text("");
+        self.set_error(None);
+        self.dialog.set_info(None);
         *self.request.borrow_mut() = Some(Request {
             cookie: cookie.to_owned(),
             invocation,
@@ -559,8 +435,8 @@ impl PolkitAgent {
             session: None,
             answered: false,
         });
-        self.fade.present();
-        self.entry.grab_focus();
+        let user = if uid == 0 { "Administrator" } else { &display };
+        self.dialog.present(message, user, uid == 0);
         self.start_helper();
     }
 
@@ -582,7 +458,6 @@ impl PolkitAgent {
         });
         match started {
             Ok(session) => {
-                self.ok.set_sensitive(!self.entry.text().is_empty());
                 if let Some(r) = self.request.borrow_mut().as_mut() {
                     r.session = Some(session);
                 }
@@ -591,13 +466,11 @@ impl PolkitAgent {
                 if let StartError::Spawn(e) = &e {
                     eprintln!("tuna-shell-gtk: polkit helper: {e}");
                 }
-                self.error.set_label(match e {
+                self.set_error(Some(match e {
                     StartError::NoHelper => "No authentication helper is installed.",
                     StartError::Spawn(_) => FAILED,
-                });
-                self.error.set_visible(true);
-                // Authenticate tries again.
-                self.ok.set_sensitive(true);
+                }));
+                self.dialog.offer_retry();
             }
         }
     }
@@ -605,24 +478,20 @@ impl PolkitAgent {
     fn on_session_event(self: &Rc<Self>, ev: SessionEvent) {
         match ev {
             SessionEvent::Request { prompt, .. } => {
-                self.entry
-                    .set_property("placeholder-text", prompt_hint(&prompt));
-                self.entry.set_text("");
-                self.entry.set_sensitive(true);
-                self.entry.grab_focus();
+                self.dialog.ask(&prompt_hint(&prompt));
+                self.dialog.clear();
+                self.dialog.set_open(true);
                 self.awaiting.set(true);
             }
             SessionEvent::ShowError(m) => {
-                self.entry.set_text("");
-                self.error.set_label(&m);
-                self.error.set_visible(true);
-                self.info.set_visible(false);
+                self.dialog.clear();
+                self.set_error(Some(&m));
+                self.dialog.set_info(None);
             }
             SessionEvent::ShowInfo(m) => {
-                self.entry.set_text("");
-                self.info.set_label(&m);
-                self.info.set_visible(true);
-                self.error.set_visible(false);
+                self.dialog.clear();
+                self.dialog.set_info(Some(&m));
+                self.set_error(None);
             }
             SessionEvent::Completed(true) => self.finish(true),
             SessionEvent::Completed(false) => {
@@ -634,25 +503,25 @@ impl PolkitAgent {
                     None => return,
                 };
                 self.awaiting.set(false);
-                self.entry.set_text("");
-                self.entry.set_sensitive(true);
+                self.dialog.clear();
+                self.dialog.set_open(true);
                 // GNOME keeps a PAM error that is already showing.
-                if !self.error.is_visible() {
-                    self.error.set_label(FAILED);
-                    self.error.set_visible(true);
+                if !self.error.get() {
+                    self.set_error(Some(FAILED));
                 }
-                self.info.set_visible(false);
+                self.dialog.set_info(None);
                 if restart_at_once(answered) {
                     self.start_helper();
                 } else {
                     eprintln!("tuna-shell-gtk: polkit helper ended before asking for a password");
-                    self.ok.set_sensitive(true);
+                    self.dialog.offer_retry();
                 }
             }
         }
     }
 
-    fn submit(self: &Rc<Self>) {
+    /// Authenticate was pressed with this in the entry.
+    pub fn submit(self: &Rc<Self>, password: &str) {
         let idle = self
             .request
             .borrow()
@@ -660,15 +529,14 @@ impl PolkitAgent {
             .is_some_and(|r| r.session.is_none());
         if idle {
             // The last helper failed without asking: start over.
-            self.entry.set_text("");
-            self.error.set_visible(false);
+            self.dialog.clear();
+            self.set_error(None);
             self.start_helper();
             return;
         }
         if !self.awaiting.get() {
             return;
         }
-        let password = self.entry.text();
         if password.is_empty() {
             return;
         }
@@ -679,23 +547,18 @@ impl PolkitAgent {
         };
         self.awaiting.set(false);
         r.answered = true;
-        // Let GtkText leave focus before making its entry insensitive.
-        if let Some(root) = self.entry.root() {
-            root.set_focus(gtk::Widget::NONE);
-        }
-        self.entry.set_sensitive(false);
-        self.ok.set_sensitive(false);
-        self.error.set_visible(false);
-        self.info.set_visible(false);
-        session.response(&password);
+        self.dialog.set_open(false);
+        self.set_error(None);
+        self.dialog.set_info(None);
+        session.response(password);
         drop(req);
-        self.entry.set_text("");
+        self.dialog.clear();
     }
 
     /// End the request: authorized, or cancelled by the user.
-    fn finish(&self, authorized: bool) {
-        self.fade.hide();
-        self.entry.set_text("");
+    pub fn finish(&self, authorized: bool) {
+        self.dialog.hide();
+        self.dialog.clear();
         self.awaiting.set(false);
         let Some(request) = self.request.borrow_mut().take() else {
             return;
@@ -748,8 +611,7 @@ fn session_subject() -> glib::Variant {
 }
 
 /// Serve the agent and register it with polkit for this session.
-pub fn start(app: &gtk::Application) {
-    let agent = PolkitAgent::new(app);
+pub fn start(agent: Rc<PolkitAgent>) {
     let node = match gio::DBusNodeInfo::for_xml(XML) {
         Ok(n) => n,
         Err(e) => {
@@ -794,7 +656,7 @@ pub fn start(app: &gtk::Application) {
         // its callbacks a NULL connection when the bus goes away, which
         // its Rust binding unwraps.
         let conn2 = conn.clone();
-        crate::services::watch_name(&conn, AUTHORITY, move |owned| {
+        crate::bus_names::watch_name(&conn, AUTHORITY, move |owned| {
             if owned {
                 register(&conn2);
             }

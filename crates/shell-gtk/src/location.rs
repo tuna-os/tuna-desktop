@@ -15,12 +15,11 @@
 
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
-use std::rc::Rc;
+use std::rc::{Rc, Weak};
 
 use gio::prelude::*;
-use gtk::prelude::*;
-use gtk4 as gtk;
-use gtk4_layer_shell::{Edge, KeyboardMode, Layer, LayerShell};
+
+use crate::consent::{Choice, OnChoice, View};
 
 pub const LOCATION_SCHEMA: &str = "org.gnome.system.location";
 pub const ENABLED_KEY: &str = "enabled";
@@ -288,11 +287,14 @@ pub fn indicator_icon(enabled: bool, in_use: bool) -> Option<&'static str> {
 /// answer callback (the user's level, or `NONE`).
 pub type AuthorizePrompt = dyn Fn(String, u32, Rc<dyn Fn(u32)>);
 
+/// Told the panel icon to show, or that there is none.
+pub type Indicator = dyn Fn(Option<&str>);
+
 /// The GeoClue2 agent: the master switch, the `InUse` indicator and
 /// the `AuthorizeApp` dialog hook.
 pub struct LocationAgent {
     settings: Option<gio::Settings>,
-    indicator: RefCell<Option<gtk::Image>>,
+    indicator: RefCell<Option<Rc<Indicator>>>,
     conn: RefCell<Option<gio::DBusConnection>>,
     session: RefCell<Option<gio::DBusConnection>>,
     in_use: Cell<bool>,
@@ -342,8 +344,8 @@ impl LocationAgent {
     }
 
     /// The panel icon that follows `enabled && in_use`.
-    pub fn set_indicator(&self, indicator: gtk::Image) {
-        *self.indicator.borrow_mut() = Some(indicator);
+    pub fn set_indicator(&self, indicator: impl Fn(Option<&str>) + 'static) {
+        *self.indicator.borrow_mut() = Some(Rc::new(indicator));
         self.sync_indicator();
     }
 
@@ -420,7 +422,7 @@ impl LocationAgent {
         }
         let weak = Rc::downgrade(self);
         let conn2 = conn.clone();
-        crate::services::watch_name(conn, GEOCLUE, move |owned| {
+        crate::bus_names::watch_name(conn, GEOCLUE, move |owned| {
             let Some(agent) = weak.upgrade() else { return };
             agent.bump_generation();
             if owned {
@@ -670,13 +672,7 @@ impl LocationAgent {
 
     fn sync_indicator(&self) {
         if let Some(indicator) = self.indicator.borrow().clone() {
-            match indicator_icon(self.enabled(), self.in_use.get()) {
-                Some(icon) => {
-                    indicator.set_visible(true);
-                    indicator.set_icon_name(Some(icon));
-                }
-                None => indicator.set_visible(false),
-            }
+            indicator(indicator_icon(self.enabled(), self.in_use.get()));
         }
     }
 
@@ -704,11 +700,7 @@ impl LocationAgent {
 /// arrives while one is pending denies the older one first (latest
 /// wins, fail closed).
 pub struct LocationPrompt {
-    window: gtk::Window,
-    /// The modal fade in and out (`ModalDialog`, 100 ms).
-    fade: crate::transient::ModalFade,
-    title: gtk::Label,
-    detail: gtk::Label,
+    view: Rc<dyn View>,
     pending: RefCell<Option<PendingPrompt>>,
 }
 
@@ -717,84 +709,18 @@ pub struct LocationPrompt {
 type PendingPrompt = (String, u32, Rc<dyn Fn(u32)>);
 
 impl LocationPrompt {
-    pub fn new(app: &gtk::Application) -> Rc<Self> {
-        let window = gtk::Window::new();
-        window.set_application(Some(app));
-        window.set_title(Some("Location access"));
-        window.add_css_class("tuna-end-session");
-        window.init_layer_shell();
-        window.set_layer(Layer::Overlay);
-        window.set_namespace(Some("tuna-location-consent"));
-        for edge in [Edge::Top, Edge::Bottom, Edge::Left, Edge::Right] {
-            window.set_anchor(edge, true);
-        }
-        window.set_exclusive_zone(-1);
-        window.set_keyboard_mode(KeyboardMode::Exclusive);
-        let card = gtk::Box::new(gtk::Orientation::Vertical, 18);
-        card.add_css_class("modal-dialog");
-        card.set_halign(gtk::Align::Center);
-        card.set_valign(gtk::Align::Center);
-        card.set_margin_top(24);
-        card.set_margin_bottom(24);
-        let title = gtk::Label::new(None);
-        title.add_css_class("message-dialog-title");
-        title.set_wrap(true);
-        title.set_max_width_chars(50);
-        card.append(&title);
-        let detail = gtk::Label::new(None);
-        detail.add_css_class("message-dialog-description");
-        detail.set_wrap(true);
-        card.append(&detail);
-        let buttons = gtk::Box::new(gtk::Orientation::Horizontal, 12);
-        buttons.add_css_class("modal-dialog-button-box");
-        let deny = gtk::Button::with_label("Deny");
-        let allow = gtk::Button::with_label("Allow");
-        for button in [&deny, &allow] {
-            button.add_css_class("modal-dialog-button");
-            buttons.append(button);
-        }
-        card.append(&buttons);
-        window.set_child(Some(&card));
-        let ui = Rc::new(Self {
-            fade: crate::transient::ModalFade::new(&window),
-            window,
-            title,
-            detail,
-            pending: RefCell::new(None),
-        });
-        let weak = Rc::downgrade(&ui);
-        deny.connect_clicked(move |_| {
-            if let Some(ui) = weak.upgrade() {
-                ui.respond(false);
+    pub fn new(make: impl FnOnce(OnChoice) -> Rc<dyn View>) -> Rc<Self> {
+        Rc::new_cyclic(|weak: &Weak<Self>| {
+            let weak = weak.clone();
+            Self {
+                view: make(Rc::new(move |choice| {
+                    if let Some(ui) = weak.upgrade() {
+                        ui.respond(choice == Choice::Allow);
+                    }
+                })),
+                pending: RefCell::new(None),
             }
-        });
-        let weak = Rc::downgrade(&ui);
-        allow.connect_clicked(move |_| {
-            if let Some(ui) = weak.upgrade() {
-                ui.respond(true);
-            }
-        });
-        let keys = gtk::EventControllerKey::new();
-        let weak = Rc::downgrade(&ui);
-        keys.connect_key_pressed(move |_, key, _, _| {
-            if key == gtk::gdk::Key::Escape {
-                if let Some(ui) = weak.upgrade() {
-                    ui.respond(false);
-                }
-                glib::Propagation::Stop
-            } else {
-                glib::Propagation::Proceed
-            }
-        });
-        ui.window.add_controller(keys);
-        let weak = Rc::downgrade(&ui);
-        ui.window.connect_close_request(move |_| {
-            if let Some(ui) = weak.upgrade() {
-                ui.respond(false);
-            }
-            glib::Propagation::Stop
-        });
-        ui
+        })
     }
 
     /// Show first-use consent for `desktop_id` at `req`. Denies any
@@ -803,24 +729,24 @@ impl LocationPrompt {
         if let Some((_, _, old)) = self.pending.borrow_mut().take() {
             old(ACC_NONE);
         }
-        self.title.set_text(&format!(
+        let title = format!(
             "Allow {} to access your location?",
             app_display_name(&desktop_id)
-        ));
+        );
         let level = accuracy_name(req).to_ascii_lowercase();
-        self.detail.set_text(&format!(
+        let detail = format!(
             "This app is asking for {level} location. You can change this later in Settings."
-        ));
+        );
         *self.pending.borrow_mut() = Some((desktop_id, req, respond));
-        self.fade.present();
+        self.view.show(&title, &detail);
     }
 
     fn respond(&self, allow: bool) {
         if let Some((_, req, respond)) = self.pending.borrow_mut().take() {
-            self.fade.hide();
+            self.view.hide();
             respond(if allow { req } else { ACC_NONE });
         } else {
-            self.fade.hide();
+            self.view.hide();
         }
     }
 }

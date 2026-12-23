@@ -889,12 +889,13 @@ fn join(bus: &gio::DBusConnection, device: &str, net: &WifiNetwork) {
             let args = (path(saved), path(device), path("/"));
             send(bus, NM, NM_PATH, NM, "ActivateConnection", args);
         }
-        (None, WifiSecurity::Open) => {
+        // NetworkManager would need more than a password.
+        (None, WifiSecurity::Enterprise) => settings_panel("wifi"),
+        // The secret agent asks for the password (`prompts.rs`).
+        (None, _) => {
             let args = (automatic(), path(device), path(&net.ap));
             send(bus, NM, NM_PATH, NM, "AddAndActivateConnection", args);
         }
-        // Runa has no dialog for passwords (docs/spec/runa); Settings asks.
-        (None, _) => settings_panel("wifi"),
     }
 }
 

@@ -3,39 +3,29 @@
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::path::PathBuf;
-use std::rc::Rc;
+use std::rc::{Rc, Weak};
 
 use glib::variant::ToVariant;
-use gtk::prelude::*;
-use gtk4 as gtk;
-use gtk4_layer_shell::{Edge, KeyboardMode, Layer, LayerShell};
+
+use crate::consent::{Choice, OnChoice, View};
 
 const BUS: &str = "org.freedesktop.impl.portal.PermissionStore";
 const PATH: &str = "/org/freedesktop/impl/portal/PermissionStore";
 const TABLE: &str = "gnome";
 const ID: &str = "shortcuts-inhibitor";
 
-type Answer = Rc<dyn Fn(u64, bool)>;
+const HINT: &str = "You can restore shortcuts by pressing Super+Escape";
 
-/// What the user did with the prompt.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Choice {
-    Allow,
-    Deny,
-    /// GNOME binds Escape to the Deny button, so it is remembered too.
-    Escape,
-    /// The window went away without a button: this request only.
-    Close,
-}
+pub type Answer = Rc<dyn Fn(u64, bool)>;
 
-impl Choice {
-    /// Whether the request is allowed, and whether the verdict is saved.
-    fn response(self) -> (bool, bool) {
-        match self {
-            Self::Allow => (true, true),
-            Self::Deny | Self::Escape => (false, true),
-            Self::Close => (false, false),
-        }
+/// Whether the request is allowed, and whether the verdict is saved.
+/// GNOME binds Escape to the Deny button, so it is remembered too; closing
+/// answers this request only.
+fn response(choice: Choice) -> (bool, bool) {
+    match choice {
+        Choice::Allow => (true, true),
+        Choice::Deny | Choice::Escape => (false, true),
+        Choice::Close => (false, false),
     }
 }
 
@@ -149,98 +139,30 @@ impl Pending {
 }
 
 pub struct Consent {
-    window: gtk::Window,
-    /// The modal fade in and out (`ModalDialog`, 100 ms).
-    fade: crate::transient::ModalFade,
-    title: gtk::Label,
+    view: Rc<dyn View>,
     pending: RefCell<Pending>,
     answer: Answer,
 }
 
 impl Consent {
-    pub fn new(app: &gtk::Application, answer: Answer) -> Rc<Self> {
-        let window = gtk::Window::new();
-        window.set_application(Some(app));
-        window.set_title(Some("Allow inhibiting shortcuts"));
-        window.add_css_class("tuna-end-session");
-        window.init_layer_shell();
-        window.set_layer(Layer::Overlay);
-        window.set_namespace(Some(tuna_shell_control::SHORTCUT_CONSENT_NAMESPACE));
-        for edge in [Edge::Top, Edge::Bottom, Edge::Left, Edge::Right] {
-            window.set_anchor(edge, true);
-        }
-        window.set_exclusive_zone(-1);
-        window.set_keyboard_mode(KeyboardMode::Exclusive);
-        let card = gtk::Box::new(gtk::Orientation::Vertical, 18);
-        card.add_css_class("modal-dialog");
-        card.set_halign(gtk::Align::Center);
-        card.set_valign(gtk::Align::Center);
-        card.set_margin_top(24);
-        card.set_margin_bottom(24);
-        let title = gtk::Label::new(None);
-        title.add_css_class("message-dialog-title");
-        title.set_wrap(true);
-        title.set_max_width_chars(50);
-        card.append(&title);
-        let hint = gtk::Label::new(Some("You can restore shortcuts by pressing Super+Escape"));
-        hint.add_css_class("message-dialog-description");
-        hint.set_wrap(true);
-        card.append(&hint);
-        let buttons = gtk::Box::new(gtk::Orientation::Horizontal, 12);
-        buttons.add_css_class("modal-dialog-button-box");
-        let deny = gtk::Button::with_label("Deny");
-        let allow = gtk::Button::with_label("Allow");
-        for button in [&deny, &allow] {
-            button.add_css_class("modal-dialog-button");
-            buttons.append(button);
-        }
-        card.append(&buttons);
-        window.set_child(Some(&card));
-        let ui = Rc::new(Self {
-            fade: crate::transient::ModalFade::new(&window),
-            window,
-            title,
-            pending: RefCell::default(),
-            answer,
-        });
-        let weak = Rc::downgrade(&ui);
-        deny.connect_clicked(move |_| {
-            if let Some(ui) = weak.upgrade() {
-                ui.choose(Choice::Deny);
+    pub fn new(make: impl FnOnce(OnChoice) -> Rc<dyn View>, answer: Answer) -> Rc<Self> {
+        Rc::new_cyclic(|weak: &Weak<Self>| {
+            let weak = weak.clone();
+            Self {
+                view: make(Rc::new(move |choice| {
+                    if let Some(ui) = weak.upgrade() {
+                        ui.choose(choice);
+                    }
+                })),
+                pending: RefCell::default(),
+                answer,
             }
-        });
-        let weak = Rc::downgrade(&ui);
-        allow.connect_clicked(move |_| {
-            if let Some(ui) = weak.upgrade() {
-                ui.choose(Choice::Allow);
-            }
-        });
-        let keys = gtk::EventControllerKey::new();
-        let weak = Rc::downgrade(&ui);
-        keys.connect_key_pressed(move |_, key, _, _| {
-            if key == gtk::gdk::Key::Escape {
-                if let Some(ui) = weak.upgrade() {
-                    ui.choose(Choice::Escape);
-                }
-                glib::Propagation::Stop
-            } else {
-                glib::Propagation::Proceed
-            }
-        });
-        ui.window.add_controller(keys);
-        let weak = Rc::downgrade(&ui);
-        ui.window.connect_close_request(move |_| {
-            if let Some(ui) = weak.upgrade() {
-                ui.choose(Choice::Close);
-            }
-            glib::Propagation::Stop
-        });
-        ui
+        })
     }
 
     pub fn dismiss(&self) {
         self.pending.borrow_mut().clear();
-        self.fade.hide();
+        self.view.hide();
     }
 
     pub fn sync(self: &Rc<Self>, request: Option<(u64, String)>) {
@@ -251,10 +173,10 @@ impl Consent {
         // Consent also identifies NoDisplay apps, which catalog discovery
         // excludes. Resolve the first desktop file in XDG precedence order.
         let (stable, name) = identify(&app, &tuna_shell_host::apps::default_app_dirs());
-        self.title.set_text(&title(name.as_deref()));
+        let title = title(name.as_deref());
         self.pending.borrow_mut().show(id, stable.clone());
         let Some(app_id) = stable else {
-            self.fade.present();
+            self.view.show(&title, HINT);
             return;
         };
         // Both bus acquisition and calls are asynchronous and bounded;
@@ -271,7 +193,7 @@ impl Consent {
                     return;
                 }
                 let Ok(conn) = result else {
-                    ui.fade.present();
+                    ui.view.show(&title, HINT);
                     return;
                 };
                 let weak = Rc::downgrade(&ui);
@@ -295,7 +217,7 @@ impl Consent {
                         match stored_decision(result.ok().as_ref(), &app_id) {
                             Stored::Granted => ui.respond(true, false),
                             Stored::Denied => ui.respond(false, false),
-                            Stored::Ask => ui.fade.present(),
+                            Stored::Ask => ui.view.show(&title, HINT),
                         }
                     },
                 );
@@ -308,7 +230,7 @@ impl Consent {
     }
 
     fn choose(&self, choice: Choice) {
-        let (allow, remember) = choice.response();
+        let (allow, remember) = response(choice);
         self.respond(allow, remember);
     }
 
@@ -318,7 +240,7 @@ impl Consent {
             return;
         };
         (self.answer)(id, allow);
-        self.fade.hide();
+        self.view.hide();
         if let Some(app) = store {
             gio::bus_get(
                 gio::BusType::Session,
@@ -371,10 +293,10 @@ mod tests {
         // inhibitShortcutsDialog.js: Allow saves GRANTED, Deny (and its
         // Escape key) saves DENIED; a dialog closed without a button
         // denies just this request.
-        assert_eq!(Choice::Allow.response(), (true, true));
-        assert_eq!(Choice::Deny.response(), (false, true));
-        assert_eq!(Choice::Escape.response(), Choice::Deny.response());
-        assert_eq!(Choice::Close.response(), (false, false));
+        assert_eq!(response(Choice::Allow), (true, true));
+        assert_eq!(response(Choice::Deny), (false, true));
+        assert_eq!(response(Choice::Escape), response(Choice::Deny));
+        assert_eq!(response(Choice::Close), (false, false));
     }
 
     #[test]
@@ -511,19 +433,19 @@ mod tests {
     fn only_remembered_answers_for_known_apps_are_saved() {
         let mut pending = Pending::default();
         pending.show(1, Some("app.desktop".into()));
-        let (allow, remember) = Choice::Close.response();
+        let (allow, remember) = response(Choice::Close);
         assert_eq!(pending.answer(allow, remember).unwrap().store, None);
         // A stored verdict replays without rewriting the store.
         pending.show(2, Some("app.desktop".into()));
         assert_eq!(pending.answer(true, false).unwrap().store, None);
         // Window-backed / unknown apps are never remembered.
         pending.show(3, None);
-        let (allow, remember) = Choice::Deny.response();
+        let (allow, remember) = response(Choice::Deny);
         let answered = pending.answer(allow, remember).unwrap();
         assert!(!answered.allow);
         assert_eq!(answered.store, None);
         pending.show(4, Some("app.desktop".into()));
-        let (allow, remember) = Choice::Escape.response();
+        let (allow, remember) = response(Choice::Escape);
         assert_eq!(
             pending.answer(allow, remember),
             Some(Answered {

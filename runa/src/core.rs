@@ -24,6 +24,7 @@ use crate::clock::{self, ClockSettings};
 use crate::commands;
 use crate::logic::{self, ClockFormat};
 use crate::power::{self, EndSession, Wanted};
+use crate::prompts::Prompts;
 use crate::services::Services;
 use crate::session::{
     App, Battery, Cmd, Dialog, Level, LockView, Notice, Osd, PowerAction, RunCommand, Session,
@@ -119,6 +120,9 @@ struct Core {
     keys: Shortcuts,
     auth: Auth,
     hint_timer: Option<glib::SourceId>,
+    prompts: Option<Rc<Prompts>>,
+    /// The icon that says that something knows where the user is.
+    located: Option<String>,
 }
 
 type Shared = Rc<RefCell<Core>>;
@@ -176,6 +180,8 @@ fn run(commands: async_channel::Receiver<Cmd>, sink: Sink) {
         keys: Shortcuts::default(),
         auth: Auth::default(),
         hint_timer: None,
+        prompts: None,
+        located: None,
     }));
     let services = {
         let core = core.clone();
@@ -187,6 +193,8 @@ fn run(commands: async_channel::Receiver<Cmd>, sink: Sink) {
         })
     };
     core.borrow_mut().services = Some(services);
+
+    start_prompts(&core);
 
     watch_settings(&core);
     watch_input_settings(&core);
@@ -316,9 +324,50 @@ fn wait_for(core: &Shared, (token, ms): (u64, u64)) {
     });
 }
 
+/// Lets other programs ask the user something.
+fn start_prompts(core: &Shared) {
+    let later = {
+        let core = core.clone();
+        move || {
+            let core = core.clone();
+            glib::idle_add_local_once(move || refresh(&core));
+        }
+    };
+    let answer = {
+        let core = core.clone();
+        move |request, allow| {
+            if let Some(control) = core.borrow_mut().control.as_mut() {
+                let _ = control.shortcut_consent(request, allow);
+            }
+        }
+    };
+    let located = {
+        let (core, later) = (core.clone(), later.clone());
+        move |icon: Option<&str>| {
+            // It is called with the core in use too, and doesn't matter for that.
+            let (core, later, icon) = (core.clone(), later.clone(), icon.map(str::to_owned));
+            glib::idle_add_local_once(move || {
+                core.borrow_mut().located = icon;
+                later();
+            });
+        }
+    };
+    let prompts = Prompts::start(later, Rc::new(answer), located);
+    core.borrow_mut().prompts = Some(prompts);
+}
+
 /// Rebuilds what is read rather than pushed, and hands it to the surfaces.
 fn refresh(core: &Shared) {
     follow_lock(core);
+    let prompts = core.borrow().prompts.clone();
+    if let Some(prompts) = &prompts {
+        let known = core.borrow().control.is_some();
+        // Without a compositor there is nobody to say that the session is locked.
+        let locked = core.borrow().session.locked;
+        if known {
+            prompts.lock(locked);
+        }
+    }
     let c = &mut *core.borrow_mut();
     c.session.clock = clock::text(
         &jiff::ZonedDateTime::now().datetime(),
@@ -348,7 +397,7 @@ fn refresh(core: &Shared) {
     };
     if let Some(services) = &c.services {
         c.session.quick = services.quick();
-        c.session.status = services.status();
+        c.session.status = c.located.iter().cloned().chain(services.status()).collect();
         c.session.volume = services.volume();
         c.session.outputs = services.outputs();
         c.session.microphone = services.microphone();
@@ -607,6 +656,16 @@ fn handle(core: &Shared, message: Handled) {
                 None => c.stuck.push(request),
             }
         }
+        Handled::ShortcutConsent(request) => {
+            let (prompts, locked) = {
+                let c = core.borrow();
+                let locked = c.control.as_ref().is_some_and(|c| c.locked());
+                (c.prompts.clone(), locked)
+            };
+            if let Some(prompts) = prompts.filter(|_| !locked) {
+                prompts.shortcuts(request);
+            }
+        }
         Handled::HideCloseDialog(window) => {
             core.borrow_mut().stuck.retain(|r| r.window != window);
         }
@@ -649,6 +708,14 @@ fn execute(core: &Shared, cmd: Cmd) {
     if Auth::takes(&cmd) {
         return authenticate(core, |auth, control| auth.execute(control, cmd));
     }
+    // Their answers come back to the core.
+    let prompts = core.borrow().prompts.clone();
+    let cmd = match (cmd, prompts) {
+        (Cmd::Reply(id, values, check), Some(p)) => return p.reply(id, values, check),
+        (Cmd::Refuse(id), Some(p)) => return p.refuse(id),
+        (Cmd::Permit(id, choice), Some(p)) => return p.permit(id, choice),
+        (cmd, _) => cmd,
+    };
     let c = &mut *core.borrow_mut();
     let open = c.session.overview;
     let result = match (cmd, c.control.as_mut()) {
@@ -836,8 +903,15 @@ fn show_dialogs(c: &mut Core) {
             cancel: Cmd::KeepDisplays(false),
         }
     });
-    // The screen may be unusable until the displays are back.
+    // The screen may be unusable until the displays are back, and the session is about to end.
     c.session.dialog = displays.or(ending);
+    let prompts = c.prompts.as_ref();
+    c.session.reveal = prompts.is_none_or(|p| p.may_reveal());
+    let free = c.session.dialog.is_none();
+    c.session.prompt = prompts.filter(|_| free).and_then(|p| p.first());
+    if free && c.session.prompt.is_none() {
+        c.session.dialog = prompts.and_then(|p| p.permission());
+    }
     c.session.stuck = c.stuck.last().map(|r| {
         let name = r.app_id.as_deref().map(|id| {
             let ids: Vec<&str> = c.session.apps.iter().map(|a| a.id.as_str()).collect();

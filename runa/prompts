@@ -1,0 +1,274 @@
+#!/usr/bin/env bash
+# Has other programs ask Runa for passwords and permission, in a headless session.
+#
+# Usage: runa/prompts GTK_BIN_DIR RUNA_BINARY [polkit|network|keyring|permissions]
+#
+# The programs are the stand-ins the GTK shell is proven with (scripts/lib), on a
+# system bus of their own, so nothing here touches the machine's polkit, network,
+# keyring or location. Each part has a
+# session, and all of them run at once unless one is named. Takes half a minute.
+set -euo pipefail
+[ $# = 2 ] || [ $# = 3 ] || { sed -n '4p' "$0" | cut -c3-; exit 2; }
+if [ $# = 2 ]; then
+    parts=() failed=0
+    for part in polkit network keyring permissions; do
+        "$0" "$1" "$2" "$part" 2>&1 | sed "s/^/$part: /" &
+        parts+=($!)
+    done
+    for part in "${parts[@]}"; do wait "$part" || failed=1; done
+    exit "$failed"
+fi
+root=$(cd "$(dirname "$0")/.." && pwd)
+lib=$root/scripts/lib
+# cargo build -p tuna-compositor --example shortcut-inhibit-client
+inhibitor=$1/examples/shortcut-inhibit-client
+[ -x "$inhibitor" ] || { echo "runa/prompts needs $inhibitor" >&2; exit 2; }
+work=$(mktemp -d)
+mkdir "$work/bin"
+ln -s "$(realpath "$1")/tuna-compositor" "$work/bin/tuna-compositor"
+ln -s "$(realpath "$2")" "$work/bin/tuna-shell-gtk"
+# To unlock again, as runa/locks does it.
+first() { local f; for f; do [ -e "$f" ] && { echo "$f"; return; }; done; }
+wrapper=$(first /usr/lib/*/libpam_wrapper.so /usr/lib64/libpam_wrapper.so) || true
+matrix=$(first /usr/lib/*/pam_wrapper/pam_matrix.so /usr/lib64/pam_wrapper/pam_matrix.so) || true
+[ -n "$wrapper" ] && [ -n "$matrix" ] || { echo "runa/prompts needs libpam-wrapper" >&2; exit 2; }
+mkdir "$work/services"
+echo "$(id -un):open-sesame:tuna-lock" >"$work/passdb"
+printf 'auth required %s passdb=%s\naccount required %s passdb=%s\n' \
+    "$matrix" "$work/passdb" "$matrix" "$work/passdb" >"$work/services/tuna-lock"
+name=runa-prompts-$3-$$
+for python in python3 python3.12 python3.13 python3.14 /usr/bin/python3; do
+    "$python" -c 'import gi' 2>/dev/null && break
+done
+agent() { local cmd=$1; shift; "$python" "$root/scripts/tuna-agent" "$cmd" --name "$name" "$@"; }
+started=()
+end() {
+    agent stop >/dev/null 2>&1 || true
+    kill "${started[@]}" 2>/dev/null || true
+    # Programs that were killed leave the wrapper's folders behind, and it has room for few.
+    grep -rlF "$work/passdb" /tmp/pam.? 2>/dev/null | cut -d/ -f1-3 | sort -u | xargs -r rm -r || true
+    rm -r "$work"
+}
+trap end EXIT
+
+fail() { echo "FAIL: $1" >&2; agent snapshot >&2; cat "$work"/*.log >&2; exit 1; }
+# check WHAT COMMAND...: the command has to succeed within ten seconds.
+check() {
+    local what=$1 i; shift
+    for i in $(seq 50); do "$@" >/dev/null 2>&1 && { echo "ok: $what"; return; }; sleep 0.2; done
+    fail "$what"
+}
+shows() { agent snapshot | grep -qF -- "$1"; }
+hides() { ! shows "$1"; }
+heard() { grep -qE -- "$2" "$work/$1.log"; }
+locked() { agent status | grep -qF "\"locked\": $1"; }
+answer() { agent type "$1" >/dev/null; agent key Return >/dev/null; }
+system() { gdbus call --address "$DBUS_SYSTEM_BUS_ADDRESS" "$@"; }
+
+# A bus for the system's services, and the services.
+dbus-daemon --session --fork --print-address=3 --print-pid=4 3>"$work/address" 4>"$work/pid"
+started+=("$(cat "$work/pid")")
+DBUS_SYSTEM_BUS_ADDRESS=$(cat "$work/address")
+export DBUS_SYSTEM_BUS_ADDRESS
+export TUNA_STUB_NM_LOG=$work/network.log TUNA_STUB_POLKIT_LOG=$work/polkit-agent.log
+export TUNA_POLKIT_HELPER=$lib/tuna-polkit-helper-stub.py TUNA_POLKIT_TEST_PASSWORD=correct-horse
+touch "$work/network.log" "$work/polkit-agent.log" "$work/location.log"
+TUNA_STUB_SERVICES=nm,polkit "$python" "$lib/tuna-service-stubs.py" "$work" >"$work/stubs.log" 2>&1 &
+started+=($!)
+"$python" "$lib/tuna-wwan-location-stub.py" "$work/location.log" >"$work/geoclue.log" 2>&1 &
+started+=($!)
+check "the stand-ins are there" heard stubs ready
+
+export TUNA_AGENT_HOME=${TUNA_AGENT_HOME:-$work/agent}
+# Only for the part that unlocks: there is room for few programs with the wrapper at a time.
+if [ "$3" = polkit ]; then
+    export LD_PRELOAD=$wrapper PAM_WRAPPER=1 PAM_WRAPPER_SERVICE_DIR=$work/services
+fi
+agent start --bin-dir "$work/bin" >/dev/null 2>&1
+unset LD_PRELOAD PAM_WRAPPER PAM_WRAPPER_SERVICE_DIR
+check "the bar has its buttons" shows 'button "Activities"'
+
+polkit() {
+# An administrator's right.
+check "polkit has an agent" heard polkit-agent .
+begin() {
+    local at path
+    read -r at path <"$work/polkit-agent.log"
+    system --timeout 60 --dest "$at" --object-path "$path" \
+        --method org.freedesktop.PolicyKit1.AuthenticationAgent.BeginAuthentication \
+        org.tuna.proof "Change the time zone" "" "{}" "cookie-$1" \
+        "[('unix-user', {'uid': <uint32 $(id -u)>})]" >"$work/polkit-$1.log" 2>&1 &
+    asked=$!
+}
+begin wrong
+check "polkit's question shows" shows "Change the time zone"
+answer battery-staple
+check "a wrong password is refused" shows "didn’t work"
+agent type correct-horse >/dev/null
+check "the question has a field" shows 'password text "Password"'
+hides correct-horse || fail "what is typed isn't read out"
+echo "ok: what is typed isn't read out"
+agent key Return >/dev/null
+check "the right password ends it" hides "Change the time zone"
+wait "$asked" || fail "polkit is told that it was right"
+echo "ok: polkit is told that it was right"
+begin cancel
+check "polkit can ask again" shows "Change the time zone"
+agent key Escape >/dev/null
+check "Escape ends it" hides "Change the time zone"
+wait "$asked" 2>/dev/null || true
+
+# Under the lock.
+agent key super+l >/dev/null
+check "the session locks" locked true
+begin lock
+sleep 1
+hides "Change the time zone" || fail "no question shows while locked"
+echo "ok: no question shows while locked"
+unlock() {
+    answer open-sesame
+    check "the session unlocks" locked false
+}
+unlock
+check "it shows afterwards" shows "Change the time zone"
+answer correct-horse
+check "and can be answered" hides "Change the time zone"
+wait "$asked" || fail "polkit is told that it was right after the lock"
+}
+
+network() {
+# A network. The password is stored with secret-tool, which is a stand-in too.
+cat >"$work/bin/secret-tool" <<'EOF'
+#!/bin/sh
+[ "$1" = store ] && cat >/dev/null && exit 0
+exit 1
+EOF
+chmod +x "$work/bin/secret-tool"
+wifi() {
+    system --dest org.freedesktop.NetworkManager --object-path /org/freedesktop/NetworkManager \
+        --method org.tuna.Proof.Network.RequestSecrets enterprise 1 >/dev/null
+}
+wifi
+check "a network asks for a name and a password" shows 'text box "Username"'
+agent key Tab >/dev/null
+check "the question says which one" shows "Tuna Desktop Office"
+answer net-secret
+check "NetworkManager gets both" heard network 'identity=alice password=net-secret'
+check "the network's question is over" hides "Tuna Desktop Office"
+wifi
+check "the network asks again" shows "Tuna Desktop Office"
+agent click button:Cancel >/dev/null
+check "NetworkManager hears of Cancel" heard network 'error=org.freedesktop.NetworkManager.SecretAgent.UserCanceled'
+}
+
+keyrings() {
+# A keyring.
+keyring() {
+    agent run "$python" "$lib/tuna-keyring-prompter-probe.py" "$work/$1.log" "$1" \
+        >"$work/$1-client.log" 2>&1 &
+    client=$!
+}
+keyring password
+check "a keyring asks" shows "Unlock Login keyring"
+agent click "Automatically unlock this keyring whenever I'm logged in" >/dev/null
+agent click "password text:Password" >/dev/null
+answer hunter2
+check "the keyring gets the password" heard password '^secret hunter2$'
+check "and the check mark" heard password 'choice-chosen=True'
+wait "$client"
+check "its question is over" hides "Unlock Login keyring"
+keyring new
+check "a new keyring asks twice" shows 'password text "Confirm Password"'
+agent type one >/dev/null
+agent key Return >/dev/null
+answer two
+check "two different passwords aren't one" shows "Passwords do not match"
+heard new '^reply' && fail "the keyring isn't told of it"
+agent key ctrl+a >/dev/null
+agent click "password text:Password" >/dev/null
+agent key ctrl+a >/dev/null
+answer one1
+agent key ctrl+a >/dev/null
+answer one1
+check "the same one twice is" heard new '^secret one1$'
+check "the client's own warning shows" shows "too weak"
+answer one2
+answer one2
+check "the second answer arrives" heard new '^secret2 one2$'
+wait "$client"
+keyring confirm
+check "a keyring asks yes or no" shows 'button "Replace"'
+agent click button:Keep >/dev/null
+check "no is no" heard confirm '^reply no$'
+check "the next one shows" shows "Delete keyring?"
+agent click button:Replace >/dev/null
+check "yes is yes" heard confirm '^reply2 yes$'
+wait "$client"
+keyring isolation
+check "one of two keyrings asks" shows "Isolation: A"
+check "the other one waits" heard isolation '^b-queued'
+answer "$(sed -n 's/^ISOLATION_PASSWORD = "\(.*\)"$/\1/p' "$lib/tuna-keyring-prompter-probe.py")"
+wait "$client"
+check "nobody can take its place" heard isolation '^b-perform-refused'
+check "it can't be read on the bus" heard isolation '^monitor-clean'
+check "nor deciphered" heard isolation '^monitor-cannot-decrypt'
+}
+
+permissions() {
+# Where the user is.
+agent run "$python" "$lib/tuna-permission-store-stub.py" "$work/shortcuts.json" >"$work/store.log" 2>&1 &
+agent run sh -c 'mkdir -p "$XDG_DATA_HOME/applications"; for app in Maps Clock; do
+    printf "[Desktop Entry]\nName=Proof %s\nType=Application\nExec=/bin/true\n" "$app" \
+        >"$XDG_DATA_HOME/applications/proof-$app.desktop"; done
+    gsettings set org.gnome.system.location enabled true
+    gsettings set org.gnome.system.location max-accuracy-level exact'
+check "GeoClue has an agent" heard location "AddAgent tuna-shell"
+geoclue=$(grep -oE "AddAgent tuna-shell from [^ ]+" "$work/location.log" | tail -1 | cut -d' ' -f4)
+authorize() {
+    system --timeout 30 --dest "$geoclue" --object-path /org/freedesktop/GeoClue2/Agent \
+        --method org.freedesktop.GeoClue2.Agent.AuthorizeApp "$1" 8 >"$work/$1.log" 2>&1 &
+    asked=$!
+}
+sleep 1
+authorize proof-Maps
+check "an app asks for the location" shows "Proof Maps"
+agent key Return >/dev/null
+wait "$asked"
+check "Enter doesn't allow it" heard proof-Maps '^\(false'
+authorize proof-Clock
+check "another app asks" shows "Proof Clock"
+agent click button:Allow >/dev/null
+wait "$asked"
+check "Allow allows it" heard proof-Clock '^\(true, (uint32 )?8\)'
+# The shell's shortcuts.
+consent() {
+    agent run "$(realpath "$inhibitor")" "$1" "$work/$1.request" >"$work/$1.log" 2>&1 &
+    client=$!
+    check "$1 has a window" focused "$1"
+    touch "$work/$1.request"
+    check "$1 wants the shortcuts" shows "to inhibit shortcuts?"
+}
+focused() { agent status | grep -qF "\"$1\""; }
+consent consent-deny
+agent key Escape >/dev/null
+check "Escape ends the question" hides "to inhibit shortcuts?"
+heard consent-deny '^ACTIVE' && fail "Escape doesn't give them away"
+echo "ok: Escape doesn't give them away"
+kill "$client"
+consent consent-allow
+agent click button:Allow >/dev/null
+check "Allow gives them away" heard consent-allow '^ACTIVE'
+kill "$client"
+}
+
+case $3 in
+keyring) keyrings ;;
+polkit | network | permissions) "$3" ;;
+*) fail "there is no part $3" ;;
+esac
+
+# Nothing typed is in the shell's own words.
+for typed in battery-staple correct-horse net-secret hunter2 one1 one2; do
+    agent logs | grep -qF "$typed" && fail "$typed is in the log"
+done
+echo "ok: nothing typed is in the log"

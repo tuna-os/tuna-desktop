@@ -51,5 +51,4 @@ as in the GTK shell.
 - How does this relate to [ADR 0010](../../adr/0010-same-uid-trusted-identity.md) and
   [ADR 0011](../../adr/0011-lock-auth-and-capture-grant-lifecycle.md), which are both still open?
 
-polkit prompts, the keyring and consent dialogs are not built; they need the same kind of decision
-([#2568](https://github.com/tuna-os/tuna-desktop/issues/2568)).
+Passwords for other programs are in [prompts.md](prompts.md).

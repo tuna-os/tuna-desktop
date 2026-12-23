@@ -7,6 +7,8 @@ use rune::Pixels;
 use tuna_auth_prompt::{Ask as Pick, DEFAULT_QUESTION};
 use tuna_shell_control::{PreviewInfo, Secret, WindowAction};
 
+use crate::consent::Choice;
+use crate::network_secrets::Field;
 use crate::services::Ask;
 
 /// An installed application.
@@ -217,6 +219,10 @@ pub struct Session {
     pub power: Vec<PowerAction>,
     /// The dialog over everything.
     pub dialog: Option<Dialog>,
+    /// The question over everything.
+    pub prompt: Option<Prompt>,
+    /// What is typed in secret may be shown when the user wants to see it.
+    pub reveal: bool,
     /// Over a window that doesn't answer.
     pub stuck: Option<Stuck>,
     pub run: Option<RunCommand>,
@@ -358,6 +364,66 @@ pub struct Dialog {
     pub cancel: Cmd,
 }
 
+/// A question of another program with something to type. Never what is typed.
+#[derive(Clone, Debug, Default)]
+pub struct Prompt {
+    /// Another one for each question, so that an answer can't go to a later one.
+    pub id: u64,
+    pub title: String,
+    pub body: String,
+    /// Whose password it is, and whether that is the administrator.
+    pub user: Option<(String, bool)>,
+    pub fields: Vec<PromptField>,
+    /// A check box: its label, and whether it starts out checked.
+    pub check: Option<(String, bool)>,
+    pub error: Option<String>,
+    pub info: Option<String>,
+    pub cancel: String,
+    pub ok: String,
+    /// It takes an answer now.
+    pub open: bool,
+    /// The answer doesn't need anything typed: it starts over.
+    pub retry: bool,
+    /// Counts how often what was typed had to go, and answers were wrong.
+    pub clears: u32,
+    pub wiggles: u32,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct PromptField {
+    pub label: String,
+    /// Isn't to be seen.
+    pub secret: bool,
+    /// Only for reading.
+    pub fixed: bool,
+    /// What it starts with, which is never something secret.
+    pub text: String,
+    /// There is an answer from before, which goes when the field stays empty.
+    pub known: bool,
+    pub needs: Needs,
+}
+
+/// What a field takes.
+#[derive(Clone, Debug, Default)]
+pub enum Needs {
+    #[default]
+    Nothing,
+    Something,
+    /// What this network takes. Its value is empty.
+    Network(Field),
+}
+
+impl PromptField {
+    pub fn takes(&self, text: &str) -> bool {
+        match &self.needs {
+            _ if self.known && text.is_empty() => true,
+            Needs::Nothing => true,
+            Needs::Something => !text.is_empty(),
+            Needs::Network(field) => field.valid(text),
+        }
+    }
+}
+
 /// A window that doesn't answer, and what to do about it.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Stuck {
@@ -413,6 +479,13 @@ pub enum Cmd {
     /// Picks something the lock screen offers.
     Choose(String),
     ClosePrompt,
+    /// Answers a [`Prompt`]: its number, a value for each field, and the check mark. Prints as
+    /// redacted.
+    Reply(u64, Vec<Secret>, bool),
+    /// Cancels it.
+    Refuse(u64),
+    /// Answers a question for permission.
+    Permit(u64, Choice),
     /// The lock screen was refused or taken away while the session is still locked.
     LockAgain,
     /// Monitors came or went, and took the surfaces on them along.

@@ -48,6 +48,9 @@ Share of visibly different pixels, at 1280×800 and scale 1, drawn with Mesa's s
 | log-out | – | 2.7 | 3.6 |
 | lock | – | 0.3 | 0.9 |
 | lock-question | – | 0.2 | 1.2 |
+| polkit | – | 3.1 | 5.0 |
+| polkit-wrong | – | 3.7 | 5.0 |
+| keyring | – | 3.9 | 5.0 |
 
 "First" for quick settings, search, the app grid and the switcher also includes a wrong crop,
 broken search and a different choice of apps, not only looks.

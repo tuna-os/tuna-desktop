@@ -54,12 +54,9 @@ use std::cell::{OnceCell, RefCell};
 use std::collections::{BTreeSet, HashMap, VecDeque};
 use std::rc::Rc;
 
-use gtk4 as gtk;
-use gtk4::prelude::*;
-use gtk4::{gio, glib};
+use gio::prelude::*;
 use zeroize::Zeroizing;
 
-use crate::keyring_dialog::{Event as KeyringEvent, KeyringDialog};
 use crate::keyring_exchange::Exchange;
 
 pub const BUS_NAME: &str = "org.gnome.keyring.SystemPrompter";
@@ -245,6 +242,46 @@ pub fn password_strength(password: &str) -> i32 {
         + f64::from(misc.min(3)) * 1.5
         + f64::from(upper.min(3));
     strength.clamp(1.0, 10.0) as i32
+}
+
+/// What the user did.
+pub enum Event {
+    /// Continue on a password prompt, with the choice check box.
+    Password {
+        secret: Zeroizing<String>,
+        choice: bool,
+    },
+    /// Continue on a confirm prompt.
+    Confirm { choice: bool },
+    /// Cancel or Escape.
+    Cancel,
+    /// The dialog refused the input and says why (passwords differ).
+    Warning(String),
+}
+
+pub const MISMATCH: &str = "Passwords do not match";
+pub const BLANK: &str = "Password cannot be blank";
+
+/// `shell_keyring_prompt_complete`'s checks on a new password: the two
+/// entries match; with `GNOME_KEYRING_PARANOID` set it is not blank.
+/// GNOME's own test there refuses every new password in paranoid mode,
+/// whether or not it is blank; the check is applied as the message says.
+pub fn check_new_password(
+    password: &str,
+    confirm: &str,
+    paranoid: bool,
+) -> Result<(), &'static str> {
+    if password != confirm {
+        return Err(MISMATCH);
+    }
+    if paranoid && password.is_empty() {
+        return Err(BLANK);
+    }
+    Ok(())
+}
+
+pub fn paranoid() -> bool {
+    std::env::var_os("GNOME_KEYRING_PARANOID").is_some_and(|v| !v.is_empty())
 }
 
 /// What the dialog shows for one prompt.
@@ -658,19 +695,9 @@ pub trait Surface {
     fn close(&self);
 }
 
-impl Surface for KeyringDialog {
-    fn show(&self, view: &View) {
-        KeyringDialog::show(self, view);
-    }
-
-    fn close(&self) {
-        KeyringDialog::close(self);
-    }
-}
-
 /// Makes the surface when the first prompt needs it, given where to send
 /// what the user does.
-type MakeSurface = Box<dyn Fn(Rc<dyn Fn(KeyringEvent)>) -> Rc<dyn Surface>>;
+pub type MakeSurface = Box<dyn Fn(Rc<dyn Fn(Event)>) -> Rc<dyn Surface>>;
 
 /// The shell's keyring prompter.
 pub struct Prompter {
@@ -688,11 +715,8 @@ pub struct Prompter {
 /// Own `org.gnome.keyring.SystemPrompter` on the session bus and serve it
 /// with the shell's dialog. Does nothing when the name already has an
 /// owner.
-pub fn start(app: &gtk::Application) -> Rc<Prompter> {
-    let app = app.clone();
-    let me = Prompter::new(Box::new(move |on_event| {
-        KeyringDialog::new(&app, on_event) as Rc<dyn Surface>
-    }));
+pub fn start(make_surface: MakeSurface) -> Rc<Prompter> {
+    let me = Prompter::new(make_surface);
     let owner = me.clone();
     gio::bus_get(
         gio::BusType::Session,
@@ -848,24 +872,22 @@ impl Prompter {
         }
     }
 
-    fn on_event(self: &Rc<Self>, event: KeyringEvent) {
+    fn on_event(self: &Rc<Self>, event: Event) {
         let Some(callback) = self.current.borrow().clone() else {
             return;
         };
         let effects = {
             let mut core = self.core.borrow_mut();
             match event {
-                KeyringEvent::Warning(text) => {
+                Event::Warning(text) => {
                     core.warn(&callback, &text);
                     return;
                 }
-                KeyringEvent::Password { secret, choice } => {
+                Event::Password { secret, choice } => {
                     core.answer(&callback, Answer::Password { secret, choice })
                 }
-                KeyringEvent::Confirm { choice } => {
-                    core.answer(&callback, Answer::Confirm { choice })
-                }
-                KeyringEvent::Cancel => core.answer(&callback, Answer::Cancel),
+                Event::Confirm { choice } => core.answer(&callback, Answer::Confirm { choice }),
+                Event::Cancel => core.answer(&callback, Answer::Cancel),
             }
         };
         self.apply(effects);
@@ -1101,6 +1123,20 @@ mod tests {
 
     /// `shell_keyring_prompt_cancel` with no prompt open closes the dialog:
     /// a client that took its answer and went quiet cannot hold the screen.
+    #[test]
+    fn a_new_password_must_be_typed_twice_the_same() {
+        assert_eq!(check_new_password("a", "a", false), Ok(()));
+        assert_eq!(check_new_password("a", "b", false), Err(MISMATCH));
+        assert_eq!(check_new_password("", "", false), Ok(()));
+    }
+
+    #[test]
+    fn paranoid_mode_refuses_a_blank_password() {
+        assert_eq!(check_new_password("", "", true), Err(BLANK));
+        assert_eq!(check_new_password("x", "x", true), Ok(()));
+        assert_eq!(check_new_password("x", "", true), Err(MISMATCH));
+    }
+
     #[test]
     fn cancel_after_the_answer_closes_a_silent_clients_dialog() {
         let mut core = enabled();
@@ -1562,7 +1598,7 @@ mod bus_tests {
         glib::variant::ObjectPath::try_from(path.to_owned()).unwrap()
     }
 
-    type Handler = Rc<dyn Fn(KeyringEvent)>;
+    type Handler = Rc<dyn Fn(Event)>;
 
     /// What the stand-in dialog saw.
     #[derive(Default)]
@@ -1585,7 +1621,7 @@ mod bus_tests {
     }
 
     impl Seen {
-        fn user(&self, event: KeyringEvent) {
+        fn user(&self, event: Event) {
             let handler = self.on_event.borrow().clone().expect("a prompt was shown");
             handler(event);
         }
@@ -1735,8 +1771,8 @@ mod bus_tests {
         ctx.with_thread_default(test).expect("owns its context");
     }
 
-    fn password(secret: &str) -> KeyringEvent {
-        KeyringEvent::Password {
+    fn password(secret: &str) -> Event {
+        Event::Password {
             secret: Zeroizing::new(secret.to_owned()),
             choice: false,
         }
@@ -1773,7 +1809,7 @@ mod bus_tests {
             assert_eq!(shown.props.choice_label, "Automatically unlock");
             assert!(shown.props.password_new);
 
-            seen.user(KeyringEvent::Password {
+            seen.user(Event::Password {
                 secret: Zeroizing::new("correct horse \u{e9}".to_owned()),
                 choice: true,
             });
@@ -1786,7 +1822,7 @@ mod bus_tests {
             // The client asks again, the user cancels, the client stops.
             client.perform("password", &[]).unwrap();
             pump_until("the retry", || seen.shown.borrow().len() == 2);
-            seen.user(KeyringEvent::Cancel);
+            seen.user(Event::Cancel);
             let (reply, _, secret) = client.next_ready();
             assert_eq!((reply.as_str(), secret), ("no", None));
             client.stop();
@@ -1810,7 +1846,7 @@ mod bus_tests {
             pump_until("the dialog", || !seen.shown.borrow().is_empty());
             assert_eq!(seen.shown.borrow()[0].kind, Kind::Confirm);
             assert_eq!(seen.shown.borrow()[0].props.continue_label, "Delete");
-            seen.user(KeyringEvent::Confirm { choice: false });
+            seen.user(Event::Confirm { choice: false });
             let (reply, _, secret) = client.next_ready();
             assert_eq!((reply.as_str(), secret), ("yes", None));
         });

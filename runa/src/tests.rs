@@ -11,10 +11,12 @@ use crate::lock::{self, LockScreen};
 use crate::overview::{self, Dash, Grid, Search};
 use crate::panel::{self, MenuState, Panel};
 use crate::popups::{self, Popup};
+use crate::prompt::{self, PromptUi};
 use crate::services::Ask;
 use crate::session::{
-    App, BusyApp, Cmd, Cmds, Dialog, Level, LockView, Notice, PowerAction, Quick, QuickMenu,
-    QuickRow, RunCommand, Session, Toggles, Window, WindowMenu, WindowRow,
+    App, BusyApp, Cmd, Cmds, Dialog, Level, LockView, Needs, Notice, PowerAction, Prompt,
+    PromptField, Quick, QuickMenu, QuickRow, RunCommand, Session, Toggles, Window, WindowMenu,
+    WindowRow,
 };
 
 type Sent = async_channel::Receiver<Cmd>;
@@ -639,4 +641,197 @@ fn a_closed_question_takes_no_answer() {
     };
     assert!(!s.runtime.state.key(&key, true));
     assert_eq!(s.click("submit"), []);
+}
+
+fn asks(prompt: Prompt) -> Session {
+    Session {
+        prompt: Some(prompt),
+        reveal: true,
+        ..session()
+    }
+}
+
+fn authentication(id: u64) -> Prompt {
+    Prompt {
+        id,
+        title: "Authentication Required".into(),
+        body: "Change the time".into(),
+        user: Some(("Ada".into(), false)),
+        fields: vec![PromptField {
+            label: "Password".into(),
+            secret: true,
+            needs: Needs::Something,
+            ..Default::default()
+        }],
+        cancel: "Cancel".into(),
+        ok: "Authenticate".into(),
+        open: true,
+        ..Default::default()
+    }
+}
+
+fn prompt_dialog(s: Session) -> Surface<PromptUi> {
+    let make = |session, cmds| {
+        let mut ui = PromptUi::new(cmds);
+        ui.set(session);
+        ui.shown = true;
+        ui
+    };
+    let mut ui = Surface::new(make, prompt::view, (1280.0, 800.0), s);
+    ui.focus();
+    ui
+}
+
+impl Surface<PromptUi> {
+    fn focus(&mut self) {
+        self.runtime
+            .update(|p, tx| tx.focus_when_shown(p.first(), true));
+        self.settle();
+    }
+
+    fn follow(&mut self, s: Session) -> bool {
+        let focus = self.runtime.state.set(Arc::new(s));
+        self.runtime.update(|_, _| ());
+        self.settle();
+        focus
+    }
+
+    fn write(&mut self, text: &str) {
+        for c in text.chars() {
+            self.press(Key::Text(c.to_string().into()));
+        }
+    }
+}
+
+fn reply(id: u64, values: &[&str], check: bool) -> Vec<Cmd> {
+    let values = values.iter().map(|v| Secret((*v).into())).collect();
+    vec![Cmd::Reply(id, values, check)]
+}
+
+#[test]
+fn a_password_goes_out_once_with_its_question_and_nowhere_else() {
+    let mut ui = prompt_dialog(asks(authentication(3)));
+    let read = ui.read();
+    for part in ["Authentication Required", "Change the time", "Ada"] {
+        assert!(read.contains(part), "{part} is missing from {read}");
+    }
+    assert_eq!(ui.press(Key::Enter), [], "nothing is typed yet");
+    ui.write("hunter2");
+    assert!(!ui.read().contains("hunter2"));
+    let sent = ui.press(Key::Enter);
+    assert!(!format!("{sent:?}").contains("hunter2"));
+    assert_eq!(sent, reply(3, &["hunter2"], false));
+
+    // Being checked, it takes nothing more; then it asks again, empty.
+    let busy = Prompt {
+        open: false,
+        clears: 1,
+        ..authentication(3)
+    };
+    assert!(!ui.follow(asks(busy)));
+    assert_eq!(ui.press(Key::Enter), []);
+    let again = Prompt {
+        clears: 1,
+        error: Some("Sorry, that didn’t work.".into()),
+        ..authentication(3)
+    };
+    assert!(ui.follow(asks(again)));
+    ui.focus();
+    assert!(ui.read().contains("Sorry"));
+    assert_eq!(ui.press(Key::Enter), []);
+    assert_eq!(ui.press(Key::Escape), [Cmd::Refuse(3)]);
+}
+
+#[test]
+fn another_question_starts_empty() {
+    let mut ui = prompt_dialog(asks(authentication(3)));
+    ui.write("hunter2");
+    // The same one again, for some other reason, keeps what was typed.
+    assert!(!ui.follow(asks(authentication(3))));
+    assert!(ui.follow(asks(authentication(4))));
+    ui.focus();
+    assert_eq!(ui.press(Key::Enter), []);
+    ui.write("x");
+    assert_eq!(ui.press(Key::Enter), reply(4, &["x"], false));
+}
+
+#[test]
+fn a_lock_forgets_what_was_typed() {
+    let mut ui = prompt_dialog(asks(authentication(3)));
+    ui.write("hunter2");
+    ui.runtime.update(|p, _| p.wipe());
+    ui.focus();
+    assert_eq!(ui.press(Key::Enter), []);
+}
+
+#[test]
+fn a_password_shows_only_while_that_is_allowed() {
+    let mut ui = prompt_dialog(asks(authentication(3)));
+    ui.write("hunter2");
+    ui.click("eye-0");
+    assert!(ui.read().contains("Hide Text"));
+    let denied = Session {
+        reveal: false,
+        ..asks(authentication(3))
+    };
+    ui.follow(denied.clone());
+    assert!(ui.runtime.find("eye-0").is_none() && !ui.read().contains("hunter2"));
+    ui.follow(asks(authentication(3)));
+    assert!(ui.read().contains("Show Text"), "it stays hidden");
+}
+
+#[test]
+fn a_new_password_has_two_fields_and_a_check_box() {
+    let field = |label: &str| PromptField {
+        label: label.into(),
+        secret: true,
+        ..Default::default()
+    };
+    let mut ui = prompt_dialog(asks(Prompt {
+        user: None,
+        fields: vec![field("Password"), field("Confirm Password")],
+        check: Some(("Unlock when I log in".into(), false)),
+        ..authentication(9)
+    }));
+    ui.write("one");
+    assert_eq!(
+        ui.press(Key::Enter),
+        [],
+        "Enter goes on to the second field"
+    );
+    ui.write("two");
+    ui.click("check");
+    assert_eq!(ui.click("ok"), reply(9, &["one", "two"], true));
+}
+
+#[test]
+fn a_question_without_a_field_is_answered_by_its_buttons() {
+    let mut ui = prompt_dialog(asks(Prompt {
+        user: None,
+        fields: vec![],
+        ..authentication(9)
+    }));
+    assert_eq!(ui.press(Key::Enter), reply(9, &[], false));
+    assert_eq!(ui.click("cancel"), [Cmd::Refuse(9)]);
+}
+
+#[test]
+fn the_lock_screen_shows_a_password_only_while_that_is_allowed() {
+    let asks = LockView {
+        prompt: true,
+        open: true,
+        secret: true,
+        question: "Password".into(),
+        ..Default::default()
+    };
+    let mut lock = lock_screen(asks.clone());
+    assert!(lock.runtime.find("eye").is_none());
+    let allowed = Session {
+        reveal: true,
+        ..locked(asks)
+    };
+    lock.runtime.state.set(Arc::new(allowed));
+    lock.redraw();
+    lock.click("eye");
+    assert!(lock.read().contains("Hide Text"));
 }
