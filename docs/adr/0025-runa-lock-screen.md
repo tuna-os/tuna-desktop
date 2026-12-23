@@ -40,8 +40,14 @@ What the compositor on `main` does for any shell:
   only relays questions and answers (ADR 0011).
 - While locked it draws no window or shell layer, only the dimmed background
   and the approved lock surfaces. With no lock surface on the primary output it
-  discards pointer and keyboard input, the recovery overlay's keys included;
-  only media keys still work (`crates/compositor/src/runtime.rs`).
+  discards pointer and keyboard input, the recovery overlay's keys and media
+  keys included (`crates/compositor/src/runtime.rs`).
+- A lock surface counts for as long as it exists and belongs to that shell
+  process (`lock_surface_for` in `crates/compositor/src/session_lock.rs`).
+  Nothing checks that the shell still draws or answers, and the supervisor
+  starts a new shell only after the old one has exited.
+- On a real (DRM) session Ctrl+Alt+F1 to F12 switch VT while locked, with or
+  without a lock surface (`VtChord` in `crates/compositor/src/drm.rs`).
 
 ## Decision (proposed)
 
@@ -55,23 +61,39 @@ What the compositor on `main` does for any shell:
    Runa uses it without the `gtk` feature. No new crate is extracted from
    `crates/shell-gtk/src/lock.rs`; its widgets and animations stay there. PAM
    never moves into a shared crate or a shell.
-3. **If Rune cannot draw, the session stays locked and shows nothing of it.**
+3. **If Rune cannot draw, the session stays locked and its contents stay
+   hidden.**
    This holds without a Vulkan driver, after a lost GPU device, and when the
    shell stalls, crashes or has used up its restarts. Nothing turns locking off,
    delays it or unlocks because the lock screen is missing.
 
-For decision 3, "nothing" is the compositor's dimmed background. The user then
-has no way to unlock on that screen. The ways out are the ones ADR 0011 lists
-under L3: `loginctl unlock-session` from another login of the same user, which
-a parental time limit still refuses, or ending the session, which loses unsaved
-work.
+What the user sees in decision 3 depends on whether a lock surface exists:
+
+- **No lock surface:** the shell never made one, has crashed or has used up its
+  restarts. The screen shows only the compositor's dimmed background, and input
+  is discarded.
+- **A lock surface that no longer updates:** the shell stalls, or loses the GPU
+  device but keeps running. Its last frame stays up and still gets the input. The
+  lock screen looks usable, but what is typed goes to a client that may not
+  answer, and no new shell is started.
+
+In both cases the user may have no way to unlock on that screen. The ways out
+start from another login of the same user. At the machine, Ctrl+Alt and a
+function key switch to another VT to log in there; a nested or headless session
+does not have that switch. From that login:
+
+- `loginctl unlock-session` with the ID of the locked session, one of the ways
+  out ADR 0011 lists under L3. A parental time limit still refuses it.
+- For a stalled shell only: end the shell process. The compositor then starts a
+  new one if restarts are left, and the session stays locked meanwhile.
+- Ending the session, the other way out under L3, which loses unsaved work.
 
 That is acceptable for a proof of concept in nested and headless sessions, not
 for a real one. So before Runa is offered as a login session, it must check at
 startup that it can draw, and refuse to start if it cannot. A user then learns
 it before there is work to lose, not at the first idle lock. This check does not
-help when the GPU fails later; the review must say whether that remaining risk
-is acceptable.
+help when the GPU fails or the shell stalls later; the review must say whether
+that remaining risk is acceptable.
 
 ## Alternatives considered
 
@@ -94,8 +116,11 @@ is acceptable.
 ## Consequences
 
 - Nothing changes on `main`: no code, dependency or protocol.
-- Runa depends on Rune's lock client, which has no releases and is pinned by
-  revision. An update of that pin is a change to a security surface.
+- Runa depends on Rune's lock client, which has no releases. What Runa builds is
+  not the pinned Rune alone: `runa/setup` applies `rune-layer-popups.patch` from
+  `hanthor/rune-adwaita` to it, and `runa/Cargo.toml` pins both repositories by
+  revision. A new `rune-adwaita` pin can change the patch while the Rune pin
+  stays the same, so an update of either pin is a change to a security surface.
 - The password passes through Rune's text field. The shell already handles it
   in the GTK shell, but Rune's handling of it is new code to review.
 - If the owner changes ADR 0010 or ADR 0011, this record must be checked again.
@@ -109,7 +134,10 @@ disposition as in ADR 0010. It must cover:
 
 1. **Failing closed.** Kill, stall and restart the shell while locked; use up
    its restarts; run without a Vulkan driver; lose the GPU device while locked.
-   The branch's `runa/locks` tries only the kill.
+   Stall it both before and after its lock surface is up, and say whether a
+   frozen lock screen that looks usable and still takes a password is
+   acceptable, or whether the compositor must detect it. The branch's
+   `runa/locks` tries only the kill.
 2. **Authority.** Only the supervised shell can lock, and nothing Runa sends
    unlocks without the compositor's own check.
 3. **Secrets.** Where a typed password goes in Rune, Runa and the control
@@ -121,8 +149,12 @@ disposition as in ADR 0010. It must cover:
    than eight: Runa has eight surfaces, and any further monitor stays blank.
 5. **Input and access.** Keyboard layouts, input methods, Orca, and unlocking
    without a physical keyboard. Runa has no on-screen keyboard.
-6. **Rune's lock client** at the pinned revision, and how a new pin is reviewed.
-7. **The way out** when nothing can be drawn, including ADR 0011's risk L1.
+6. **Rune's lock client as Runa builds it:** the pinned Rune with the patch
+   applied, and the pinned `rune-adwaita`, which holds the patch and also draws
+   the frame around the password field. Record both revisions, and say how a
+   change of either pin is reviewed.
+7. **The way out** when nothing can be drawn and when the lock screen is
+   frozen, including the VT switch and ADR 0011's risk L1.
 
 ## Follow-up work
 
@@ -156,6 +188,14 @@ On `main`:
 - `crates/compositor/tests/auth_owner_runtime.rs`
   (`actual_runtime_epoch_invalidation_and_public_sync_unlock`): the compositor
   alone turns a PAM result into an unlock.
+- `crates/compositor/src/drm.rs`
+  (`ctrl_alt_function_key_switches_and_swallows_its_release`) and VM gate
+  `V-VT-KEYS-LOCKED` (`scripts/tuna-vm-lane`): Ctrl+Alt and a function key leave
+  the GTK shell's lock screen, and the session comes back locked.
+
+Read in the code, with no test cited here: that media keys are discarded and
+the VT switch still works without a lock surface, and that a stalled shell's
+last frame stays up.
 
 On the branch, `runa/locks` reports that a wrong password, an empty one,
 shortcuts and killing the shell all left the session locked. It was read, not
