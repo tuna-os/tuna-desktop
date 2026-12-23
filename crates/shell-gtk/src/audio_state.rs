@@ -41,6 +41,57 @@ pub struct Snapshot {
     pub inputs: Vec<Output>,
 }
 
+/// A device whose channels sit at different levels, and where its volume
+/// is written.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Balance {
+    /// Linear channel volumes, at least one above zero.
+    channels: Vec<f64>,
+    node: u64,
+    /// Device id, route index and route device of a card's active port.
+    route: Option<(u64, u64, u64)>,
+}
+
+impl Balance {
+    /// The level in percent: the loudest channel, as `node_level` reads it.
+    pub fn percent(&self) -> f64 {
+        self.loudest().cbrt() * 100.0
+    }
+
+    fn loudest(&self) -> f64 {
+        self.channels.iter().copied().fold(0.0, f64::max)
+    }
+
+    /// The command that puts the loudest channel at `percent` and scales
+    /// the others with it (libpulse's `pa_cvolume_scale`). `wpctl` can only
+    /// write one level to every channel. A card's volume belongs to its
+    /// route, as WirePlumber writes it; any other node holds its own.
+    pub fn write_command(&self, percent: f64) -> [String; 5] {
+        let factor = (percent / 100.0).powi(3) / self.loudest();
+        let channels: Vec<_> = self
+            .channels
+            .iter()
+            .map(|volume| format!("{:.9}", volume * factor))
+            .collect();
+        let props = format!("{{ channelVolumes: [ {} ] }}", channels.join(", "));
+        let (object, param, value) = match self.route {
+            Some((device, index, port)) => (
+                device,
+                "Route",
+                format!("{{ index: {index}, device: {port}, props: {props}, save: true }}"),
+            ),
+            None => (self.node, "Props", props),
+        };
+        [
+            "pw-cli".into(),
+            "set-param".into(),
+            object.to_string(),
+            param.into(),
+            value,
+        ]
+    }
+}
+
 /// Whether `pick` is still one of the live `inputs` (same source node and
 /// route). A choice made from a stale menu row is refused, not applied.
 pub fn still_listed(inputs: &[Output], pick: &Output) -> bool {
@@ -143,6 +194,48 @@ impl AudioState {
                 };
                 value["name"].as_str().map(str::to_owned)
             })
+    }
+
+    /// The default sink's (or source's) channels when they differ; `None`
+    /// when they are level, silent or unknown.
+    pub fn default_balance(&self, source: bool) -> Option<Balance> {
+        let (key, class) = if source {
+            ("default.audio.source", "Audio/Source")
+        } else {
+            ("default.audio.sink", "Audio/Sink")
+        };
+        let name = self.default_name(key)?;
+        let (&node, object) = self.objects.iter().find(|(_, object)| {
+            let props = &object["info"]["props"];
+            props["media.class"] == class && props["node.name"] == name
+        })?;
+        let channels: Vec<f64> = object["info"]["params"]["Props"][0]["channelVolumes"]
+            .as_array()?
+            .iter()
+            .map(Value::as_f64)
+            .collect::<Option<_>>()?;
+        let loudest = channels.iter().copied().fold(0.0, f64::max);
+        let quietest = channels.iter().copied().fold(f64::INFINITY, f64::min);
+        // PipeWire holds 32-bit floats: ignore their rounding.
+        if loudest <= 0.0 || loudest - quietest <= loudest * 1e-4 {
+            return None;
+        }
+        let props = &object["info"]["props"];
+        let route = number(&props["device.id"])
+            .zip(number(&props["card.profile.device"]))
+            .and_then(|(device, port)| {
+                let index = self.objects.get(&device)?["info"]["params"]["Route"]
+                    .as_array()?
+                    .iter()
+                    .find(|route| number(&route["device"]) == Some(port))
+                    .and_then(|route| number(&route["index"]))?;
+                Some((device, index, port))
+            });
+        Some(Balance {
+            channels,
+            node,
+            route,
+        })
     }
 
     /// The owned feedback player must actually be running and linked to

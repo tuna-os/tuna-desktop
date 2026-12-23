@@ -7,6 +7,8 @@ use std::rc::{Rc, Weak};
 use gio::prelude::*;
 use gtk4::{gio, glib};
 
+use crate::audio_state::{AudioState, Balance};
+
 const AMPLIFIED_KEY: &str = "allow-volume-above-100-percent";
 
 /// Opt-in journey diagnostics, enabled only while the harness marker exists.
@@ -248,18 +250,16 @@ impl MediaKeys {
                 .diagnostic_active
                 .set(Some((self.0.diagnostic_clamp.replace(0), "clamp")));
             let this = self.clone();
-            wpctl(&["get-volume", "@DEFAULT_AUDIO_SINK@"], move |out| {
-                let Some((percent, _)) = out.as_deref().and_then(parse_volume) else {
+            read_level(false, move |level| {
+                let Some((percent, _, balance)) = level else {
                     this.finish(false);
                     return;
                 };
                 let limit = output_limit(this.0.sound.as_ref());
                 if percent > limit {
-                    let volume = format!("{:.4}", limit / 100.0);
-                    wpctl(
-                        &["set-volume", "@DEFAULT_AUDIO_SINK@", &volume],
-                        move |result| this.finish(result.is_some()),
-                    );
+                    write_level(false, balance.as_ref(), limit, move |result| {
+                        this.finish(result.is_some());
+                    });
                 } else {
                     this.finish(true);
                 }
@@ -272,14 +272,10 @@ impl MediaKeys {
         };
         self.0.busy.set(true);
         self.0.diagnostic_active.set(Some((token, "key")));
-        let target = if microphone {
-            "@DEFAULT_AUDIO_SOURCE@"
-        } else {
-            "@DEFAULT_AUDIO_SINK@"
-        };
+        let target = default_node(microphone);
         let this = self.clone();
-        wpctl(&["get-volume", target], move |out| {
-            let Some((percent, muted)) = out.as_deref().and_then(parse_volume) else {
+        read_level(microphone, move |level| {
+            let Some((percent, muted, balance)) = level else {
                 this.finish(false);
                 return;
             };
@@ -295,8 +291,8 @@ impl MediaKeys {
                     output_limit(this.0.sound.as_ref())
                 },
             );
-            let volume = format!("{:.4}", percent / 100.0);
-            wpctl(&["set-volume", target, &volume], move |success| {
+            let unbalanced = balance.is_some();
+            write_level(microphone, balance.as_ref(), percent, move |success| {
                 if success.is_none() {
                     this.finish(false);
                     return;
@@ -309,7 +305,11 @@ impl MediaKeys {
                             return;
                         }
                         wpctl(&["get-volume", target], move |out| {
-                            let observed = out.as_deref().and_then(parse_volume);
+                            // wpctl reports one channel, not always the loudest.
+                            let observed =
+                                out.as_deref().and_then(parse_volume).map(|(first, muted)| {
+                                    (if unbalanced { percent } else { first }, muted)
+                                });
                             if let Some((percent, muted)) = observed {
                                 (this.0.osd)(percent, muted, microphone);
                                 if !microphone {
@@ -329,6 +329,52 @@ impl MediaKeys {
     }
 }
 
+fn default_node(microphone: bool) -> &'static str {
+    if microphone {
+        "@DEFAULT_AUDIO_SOURCE@"
+    } else {
+        "@DEFAULT_AUDIO_SINK@"
+    }
+}
+
+/// The default device's level, mute and, when its channels differ, its
+/// balance. Without a readable graph the device counts as balanced.
+fn read_level(microphone: bool, done: impl FnOnce(Option<(f64, bool, Option<Balance>)>) + 'static) {
+    audio_command(&["pw-dump", "--no-colors"], move |graph| {
+        let balance = graph.and_then(|graph| {
+            let mut state = AudioState::default();
+            state.feed(graph.as_bytes()).ok()?;
+            state.default_balance(microphone)
+        });
+        wpctl(&["get-volume", default_node(microphone)], move |out| {
+            done(
+                out.as_deref()
+                    .and_then(parse_volume)
+                    .map(|(percent, muted)| {
+                        let percent = balance.as_ref().map_or(percent, Balance::percent);
+                        (percent, muted, balance)
+                    }),
+            );
+        });
+    });
+}
+
+/// Set the default device's level, keeping the balance `read_level` found.
+fn write_level(
+    microphone: bool,
+    balance: Option<&Balance>,
+    percent: f64,
+    done: impl FnOnce(Option<String>) + 'static,
+) {
+    if let Some(balance) = balance {
+        let argv = balance.write_command(percent);
+        audio_command(&argv.each_ref().map(String::as_str), done);
+    } else {
+        let volume = format!("{:.4}", percent / 100.0);
+        wpctl(&["set-volume", default_node(microphone), &volume], done);
+    }
+}
+
 type AudioCommand = (Vec<String>, Box<dyn FnOnce(Option<String>)>);
 thread_local! {
     static COMMANDS: RefCell<VecDeque<AudioCommand>> = const { RefCell::new(VecDeque::new()) };
@@ -337,17 +383,26 @@ thread_local! {
     static OBSERVERS: RefCell<Vec<Weak<Inner>>> = const { RefCell::new(Vec::new()) };
     #[cfg(test)]
     static DIAGNOSTIC_ROWS: RefCell<Vec<serde_json::Value>> = const { RefCell::new(Vec::new()) };
+    /// A test's audio service: takes a command's argv, returns its stdout.
+    #[cfg(test)]
+    static TEST_AUDIO: RefCell<Option<TestAudio>> = const { RefCell::new(None) };
 }
+#[cfg(test)]
+type TestAudio = Rc<dyn Fn(&[&str]) -> Option<String>>;
 
 /// Serialize slider writes with key mutations and the live policy clamp: an
 /// older amplified slider write must finish before a policy clamp reads it.
 pub(crate) fn wpctl(args: &[&str], done: impl FnOnce(Option<String>) + 'static) {
+    audio_command(&[&["wpctl"], args].concat(), done);
+}
+
+fn audio_command(argv: &[&str], done: impl FnOnce(Option<String>) + 'static) {
     if COMMANDS.with_borrow(|queue| queue.len() >= 128) {
         done(None);
         return;
     }
     COMMANDS.with_borrow_mut(|queue| {
-        queue.push_back((args.iter().map(|s| s.to_string()).collect(), Box::new(done)))
+        queue.push_back((argv.iter().map(|s| s.to_string()).collect(), Box::new(done)))
     });
     next_command();
 }
@@ -373,16 +428,20 @@ fn next_command() {
     };
     COMMAND_BUSY.set(true);
     let argv: Vec<_> = args.iter().map(String::as_str).collect();
-    run_wpctl(&argv, move |result| {
+    run_audio_command(&argv, move |result| {
         done(result);
         COMMAND_BUSY.set(false);
         next_command();
     });
 }
 
-fn run_wpctl(args: &[&str], done: impl FnOnce(Option<String>) + 'static) {
-    let mut argv = vec![std::ffi::OsStr::new("wpctl")];
-    argv.extend(args.iter().map(std::ffi::OsStr::new));
+fn run_audio_command(argv: &[&str], done: impl FnOnce(Option<String>) + 'static) {
+    #[cfg(test)]
+    if let Some(audio) = TEST_AUDIO.with_borrow(Clone::clone) {
+        done(audio(argv));
+        return;
+    }
+    let argv: Vec<_> = argv.iter().map(std::ffi::OsStr::new).collect();
     let launcher = gio::SubprocessLauncher::new(
         gio::SubprocessFlags::STDOUT_PIPE | gio::SubprocessFlags::STDERR_SILENCE,
     );
@@ -492,6 +551,155 @@ mod tests {
         assert_eq!(parse_volume("Volume: 0.40 [MUTED]"), Some((40.0, true)));
         assert_eq!(parse_volume("Volume: NaN"), None);
         assert_eq!(parse_volume("no default sink"), None);
+    }
+}
+
+/// The production key and clamp paths against an in-process audio service.
+#[cfg(test)]
+mod balance_tests {
+    use super::*;
+    use serde_json::json;
+
+    /// A PipeWire graph with one default sink at these linear channel
+    /// volumes, behind a device route when `card`. `wpctl` reports the
+    /// first channel and writes every channel, as WirePlumber does.
+    struct Audio {
+        channels: Vec<f64>,
+        card: bool,
+        dump: bool,
+        writes: Vec<String>,
+    }
+    fn graph(audio: &Audio) -> String {
+        let mut props = json!({"media.class":"Audio/Sink","node.name":"sink"});
+        if audio.card {
+            props["device.id"] = json!(40);
+            props["card.profile.device"] = json!(3);
+        }
+        json!([
+            {"id":48,"type":"PipeWire:Interface:Node","info":{"props":props,
+                "params":{"Props":[{"channelVolumes":audio.channels,"mute":false}]}}},
+            {"id":40,"type":"PipeWire:Interface:Device","info":{"props":{},"params":{
+                "Route":[{"index":7,"device":1},{"index":2,"device":3}]}}},
+            {"id":20,"type":"PipeWire:Interface:Metadata","props":{"metadata.name":"default"},
+                "metadata":[{"subject":0,"key":"default.audio.sink","value":{"name":"sink"}}]}
+        ])
+        .to_string()
+    }
+    /// Run the startup clamp, then `keys`, and return the service with the
+    /// levels the OSD showed.
+    fn play(channels: &[f64], card: bool, dump: bool, keys: &[VolumeKey]) -> (Audio, Vec<f64>) {
+        let audio = Rc::new(RefCell::new(Audio {
+            channels: channels.to_vec(),
+            card,
+            dump,
+            writes: Vec::new(),
+        }));
+        let service = audio.clone();
+        TEST_AUDIO.set(Some(Rc::new(move |argv| {
+            let mut audio = service.borrow_mut();
+            match argv {
+                ["pw-dump", ..] => return audio.dump.then(|| graph(&audio)),
+                ["wpctl", "get-volume", _] => {
+                    return Some(format!("Volume: {:.2}\n", audio.channels[0].cbrt()))
+                }
+                ["wpctl", "set-mute", ..] => {}
+                ["wpctl", "set-volume", _, level] => {
+                    let level = level.parse::<f64>().unwrap().powi(3);
+                    audio.channels.fill(level);
+                    audio.writes.push(argv.join(" "));
+                }
+                ["pw-cli", "set-param", _, _, params] => {
+                    let list = params.split("channelVolumes: [").nth(1).unwrap();
+                    audio.channels = list
+                        .split(']')
+                        .next()
+                        .unwrap()
+                        .split(',')
+                        .map(|v| v.trim().parse().unwrap())
+                        .collect();
+                    audio.writes.push(argv.join(" "));
+                }
+                _ => panic!("unexpected audio command {argv:?}"),
+            }
+            Some(String::new())
+        })));
+        let shown = Rc::new(RefCell::new(Vec::new()));
+        let osd = shown.clone();
+        let media = MediaKeys::with_sound(
+            Rc::new(move |percent, _, _| osd.borrow_mut().push(percent)),
+            None,
+        );
+        for key in keys {
+            media.change(*key, 6.0, false, true);
+        }
+        assert!(!media.0.busy.get() && media.0.queue.borrow().is_empty());
+        TEST_AUDIO.set(None);
+        drop(media);
+        let audio = Rc::try_unwrap(audio).ok().unwrap().into_inner();
+        (audio, shown.take())
+    }
+    fn close(actual: &[f64], expected: &[f64]) {
+        assert_eq!(actual.len(), expected.len());
+        for (a, e) in actual.iter().zip(expected) {
+            assert!((a - e).abs() < 1e-6, "{actual:?} is not {expected:?}");
+        }
+    }
+
+    /// The loudest channel is the level, whichever side it is on: one step
+    /// moves it by the step and the other channel by the same factor.
+    #[test]
+    fn a_key_step_keeps_an_unbalanced_sinks_ratio() {
+        for (key, level) in [(VolumeKey::Up, 0.66_f64), (VolumeKey::Down, 0.54)] {
+            let factor = (level / 0.6).powi(3);
+            for start in [[0.008, 0.216], [0.216, 0.008], [0.0, 0.216]] {
+                let (audio, shown) = play(&start, false, true, &[key]);
+                close(&audio.channels, &start.map(|v| v * factor));
+                close(&shown, &[level * 100.0]);
+            }
+        }
+    }
+
+    #[test]
+    fn the_clamp_keeps_an_unbalanced_sinks_ratio() {
+        // 120 % and 60 %: the quiet side alone is under the limit.
+        for start in [[0.216, 1.728], [1.728, 0.216]] {
+            let (audio, _) = play(&start, false, true, &[]);
+            close(&audio.channels, &start.map(|v| v / 1.728));
+        }
+        // Nothing to clamp, nothing written.
+        assert!(play(&[0.216, 1.0], false, true, &[]).0.writes.is_empty());
+    }
+
+    /// A card's volume belongs to its route, so it is written and saved
+    /// there, as WirePlumber does.
+    #[test]
+    fn a_cards_balance_is_written_to_its_active_route() {
+        let (audio, _) = play(&[0.216, 1.728], true, true, &[]);
+        assert_eq!(
+            audio.writes,
+            ["pw-cli set-param 40 Route { index: 2, device: 3, props: { channelVolumes: [ 0.125000000, 1.000000000 ] }, save: true }"]
+        );
+    }
+
+    #[test]
+    fn balanced_and_unreadable_sinks_keep_the_wpctl_path() {
+        for (channels, dump) in [
+            (vec![0.216, 0.216], true),
+            (vec![0.216], true),
+            (vec![0.216, 0.216], false),
+        ] {
+            let (audio, shown) = play(&channels, true, dump, &[VolumeKey::Up]);
+            assert_eq!(
+                audio.writes,
+                ["wpctl set-volume @DEFAULT_AUDIO_SINK@ 0.6600"]
+            );
+            close(&shown, &[66.0]);
+        }
+        let (audio, _) = play(&[1.728, 1.728], true, true, &[]);
+        assert_eq!(
+            audio.writes,
+            ["wpctl set-volume @DEFAULT_AUDIO_SINK@ 1.0000"]
+        );
     }
 }
 

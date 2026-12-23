@@ -217,6 +217,16 @@ gsd_node_id() {
     "$PW_DUMP_REAL" 2>/dev/null | jq -r --arg n "$1" \
         '.[] | select(.type == "PipeWire:Interface:Node" and .info.props["node.name"] == $n) | .id' | head -1
 }
+# The proof sink's linear channel volumes, and whether they are $1 and $2.
+sink_channels() {
+    "$PW_DUMP_REAL" 2>/dev/null | jq -c \
+        '.[] | select(.type == "PipeWire:Interface:Node" and .info.props["node.name"] == "tuna-gsd-proof-sink")
+            | .info.params.Props[0].channelVolumes'
+}
+sink_channels_are() {
+    sink_channels | jq -e --argjson left "$1" --argjson right "$2" \
+        'length == 2 and (.[0] - $left | fabs) < 0.0005 and (.[1] - $right | fabs) < 0.0005' >/dev/null
+}
 gsd_node_ready() { [ -n "$(gsd_node_id "$1")" ]; }
 gsd_default_is() { "$WPCTL_REAL" inspect "$1" 2>/dev/null | grep -qF "node.name = \"$2\""; }
 # gsd's libgvc client has reached pipewire-pulse.
@@ -466,6 +476,24 @@ WWW_DESKTOP
     echo 0.4200 >"$VOLUME_FILE"
     scrot "$GSD_DIR/native-resume.png" >/dev/null
     pass G-GSD-NATIVE-RESUME "with gsd-media-keys gone the shell rebinds and handles the volume key natively"
+
+    # The native clamp and keys on the real null sink, right louder than left
+    # (60 % and 120 %; PipeWire's channel volumes are the cubes).
+    touch "$REAL_AUDIO"
+    media_policy true
+    "$PW_CLI_REAL" set-param "$gsd_sink" Props '{ channelVolumes: [ 0.216, 1.728 ] }' >/dev/null ||
+        fail G-MEDIA-BALANCE "could not unbalance the null sink"
+    gsd_until 5 sink_channels_are 0.216 1.728 || fail G-MEDIA-BALANCE "the null sink did not take the balance: $(sink_channels)"
+    media_policy false
+    gsd_until 5 sink_channels_are 0.125 1 ||
+        fail G-MEDIA-BALANCE "the clamp did not keep the 1:8 channel ratio at 100 %: $(sink_channels)"
+    media_key XF86AudioLowerVolume
+    gsd_until 5 sink_channels_are 0.103823 0.830584 ||
+        fail G-MEDIA-BALANCE "a volume key did not keep the 1:8 channel ratio at 94 %: $(sink_channels)"
+    tuna_gsettings_reset org.gnome.desktop.sound allow-volume-above-100-percent
+    media_wait
+    rm -f "$REAL_AUDIO"
+    pass G-MEDIA-BALANCE "the amplification clamp and a native volume key keep an unbalanced PipeWire null sink's channel ratio"
 
     rm -f "$TUNA_MEDIA_DIAGNOSTICS"
     kill "$MPRIS_PID" "$GSD_BUS_PID" 2>/dev/null || true
