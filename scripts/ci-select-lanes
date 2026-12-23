@@ -337,6 +337,9 @@ OWNED = [
     # its gate, G-EXTENSION-BROKER.
     ("crates/extension/src/bin/broker.rs", ["gtk-shell"]),
     ("crates/extension/src/broker_process.rs", ["gtk-shell"]),
+    # Its opt-in wiring into the session: G-EXTENSION-BROKER-SHELL.
+    ("crates/compositor/src/extension_broker.rs", ["gtk-shell"]),
+    ("crates/shell-gtk/src/extensions/remote.rs", ["gtk-shell"]),
     ("crates/extension/src/bin/hello.rs", ["gtk-shell"]),
     # What read-system-status tells extensions: G-SYSTEM-STATUS.
     ("crates/extension/src/system_status.rs", ["gtk-shell"]),
@@ -550,6 +553,9 @@ OWNED = [
     ("scripts/lib/tuna-color-filter-check.py", ["gtk-shell"]),
     # Sourced by it: the --shake-only slice (G-SHAKE-*).
     ("scripts/lib/tuna-shake-proof.sh", ["gtk-shell", "journey"]),
+    # Sourced by it: the --extension-broker-only slice
+    # (G-EXTENSION-BROKER-SHELL).
+    ("scripts/lib/tuna-extension-broker-proof.sh", ["gtk-shell", "journey"]),
     # Sourced by it: the --airplane-kbd-only slice (G-QS-AIRPLANE,
     # G-QS-KBD-BACKLIGHT, P-PN-05) and its gsd-rfkill/gsd-power stand-in.
     ("scripts/lib/tuna-airplane-kbd-proof.sh", ["gtk-shell", "journey"]),

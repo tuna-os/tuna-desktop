@@ -1,5 +1,5 @@
-//! Supervising the `tuna-extension-broker` process (ADR 0014; not yet
-//! wired into the session).
+//! Supervising the `tuna-extension-broker` process (ADR 0014). The
+//! compositor runs one when `TUNA_EXTENSION_BROKER=1` is set.
 //!
 //! [`BrokerProcess`] belongs to whoever outlives the shell. It starts the
 //! broker and restarts it after a crash with the budget extensions have
@@ -11,9 +11,12 @@
 use std::io;
 use std::os::fd::OwnedFd;
 use std::os::unix::net::UnixStream;
+use std::os::unix::process::CommandExt;
 use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
 use std::time::Instant;
+
+use rustix::process::{set_parent_process_death_signal, Signal};
 
 use crate::supervisor::{Decision, RestartBudget};
 
@@ -96,10 +99,25 @@ impl BrokerProcess {
         // The broker wants a shell link on stdin. This one is closed at
         // once, so every shell connects through the socket.
         let (link, _) = UnixStream::pair()?;
-        Command::new(&self.program)
+        let mut command = Command::new(&self.program);
+        command
             .env(RECONNECT_SOCKET_ENV, &self.socket)
-            .stdin(Stdio::from(OwnedFd::from(link)))
-            .spawn()
+            .stdin(Stdio::from(OwnedFd::from(link)));
+        let owner = rustix::process::getpid();
+        // An owner that is killed never drops this: its broker must not
+        // stay behind and hold the socket the next session needs.
+        // SAFETY: only async-signal-safe prctl and getppid between fork
+        // and exec.
+        unsafe {
+            command.pre_exec(move || {
+                set_parent_process_death_signal(Some(Signal::KILL))?;
+                if rustix::process::getppid() != Some(owner) {
+                    return Err(rustix::io::Errno::CHILD.into());
+                }
+                Ok(())
+            });
+        }
+        command.spawn()
     }
 
     fn failed(&mut self, reason: std::fmt::Arguments<'_>, now: Instant) {
@@ -156,5 +174,48 @@ mod tests {
             broker.poll(now + Duration::from_secs(3600)),
             BrokerStatus::Unavailable
         );
+    }
+
+    /// The next session needs the socket of one whose owner was killed.
+    /// This test runs itself again as that owner.
+    #[test]
+    fn a_broker_does_not_outlive_a_killed_owner() {
+        use std::io::{BufRead, BufReader};
+        const OWNER: &str = "TUNA_TEST_BROKER_OWNER";
+        if std::env::var_os(OWNER).is_some() {
+            let dir = tempfile::tempdir().unwrap();
+            let script = dir.path().join("broker");
+            std::fs::write(&script, "#!/bin/sh\nexec sleep 60\n").unwrap();
+            let mode = std::os::unix::fs::PermissionsExt::from_mode(0o700);
+            std::fs::set_permissions(&script, mode).unwrap();
+            let broker = BrokerProcess::start(&script, "/nonexistent/socket", Instant::now());
+            eprintln!("broker={}", broker.pid().unwrap());
+            std::thread::sleep(Duration::from_secs(60));
+            return;
+        }
+        let name = "broker_process::tests::a_broker_does_not_outlive_a_killed_owner";
+        let mut owner = Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", name, "--nocapture"])
+            .env(OWNER, "1")
+            .stdout(Stdio::null())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let pid = BufReader::new(owner.stderr.take().unwrap())
+            .lines()
+            .find_map(|line| line.unwrap().strip_prefix("broker=").map(str::to_owned))
+            .unwrap();
+        owner.kill().unwrap();
+        owner.wait().unwrap();
+        // Gone, or a zombie where nothing reaps orphans.
+        let gone = || {
+            std::fs::read_to_string(format!("/proc/{pid}/stat"))
+                .map_or(true, |stat| stat.contains(") Z "))
+        };
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !gone() {
+            assert!(Instant::now() < deadline, "broker {pid} is still running");
+            std::thread::sleep(Duration::from_millis(10));
+        }
     }
 }

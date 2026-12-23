@@ -614,6 +614,11 @@ cursor's actual pixels with `scripts/lib/cursor-pixels.py`: G-SHAKE-OFF
 shake-to-find` on: 24 px, 48 px halfway through 200 ms, 72 px, held 2 s,
 back to 24 px), G-SHAKE-DRAG (no shake with a button held) and
 G-SHAKE-REDUCED (animations off: 72 px at once).
+`scripts/tuna-gtk-shell-proof --extension-broker-only --artifacts DIR`
+runs a session with `TUNA_EXTENSION_BROKER=1`
+(`scripts/lib/tuna-extension-broker-proof.sh`) and kills its shell:
+G-EXTENSION-BROKER-SHELL (the broker and the sample extension keep their
+PIDs, and the restarted shell shows and drives the extension again).
 `scripts/tuna-gtk-shell-proof --airplane-kbd-only --artifacts DIR` proves
 GNOME 51's Airplane Mode and Keyboard tiles (P-PN-05) against emulated
 daemons: `scripts/lib/tuna-gsd-rfkill-kbd-stub.py` stands in for gsd-rfkill

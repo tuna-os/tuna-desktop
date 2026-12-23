@@ -121,6 +121,7 @@ pub mod edge_resistance;
 pub mod edid;
 #[cfg(feature = "drm")]
 pub mod explicit_sync;
+pub mod extension_broker;
 pub(crate) mod focus_caret;
 pub mod focus_policy;
 mod focus_selection;
