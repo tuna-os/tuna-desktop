@@ -2588,9 +2588,10 @@ sleep 1
 
 # The notification above had a link, and assistive tools read its cards.
 # Once another banner replaces them, the next tool to connect must find the
-# same shell: GTK aborted it on the link's stale label (#2385). The tool that
-# connected next was a press, which then found nothing to press: "Do Not
-# Disturb" at first, and G-NOTIFY-IMAGE's "Clear" once that gate came before.
+# same shell: GTK aborted it on the link's stale label (#2385). Full CI runs on
+# main failed first at G-NOTIFY-DND's press and then, once G-NOTIFY-IMAGE ran
+# before it, at that gate's "Clear", because the next tool to connect aborts
+# the shell.
 link_shell="$(a11y_shell_pid)" || notify_fail G-NOTIFY-LINK-A11Y "expected exactly one owned shell"
 notify "Proof After Link" "Replaces the banner with a link" || notify_fail G-NOTIFY-LINK-A11Y "Notify call failed"
 sleep 1

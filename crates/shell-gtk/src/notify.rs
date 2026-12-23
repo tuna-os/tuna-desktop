@@ -3529,9 +3529,9 @@ mod gtk_link_accessible_tests {
         .collect()
     }
 
-    /// The gtk-shell job runs this under a private Xvfb/D-Bus with
-    /// `TUNA_REQUIRE_NOTIFY_LINK=1` and requires its pass marker; anywhere
-    /// else it skips. Without `card`'s link accessibles GTK aborts this
+    /// The gtk-shell-shard job (shard 1) runs this under a private Xvfb/D-Bus
+    /// with `TUNA_REQUIRE_NOTIFY_LINK=1` and requires its pass marker;
+    /// anywhere else it skips. Without `card`'s link accessibles GTK aborts this
     /// process in the last `GetItems`, as it did the shell.
     #[test]
     fn actual_gtk_link_card_leaves_the_accessibility_cache() {
