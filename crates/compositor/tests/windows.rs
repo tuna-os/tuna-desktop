@@ -14565,6 +14565,49 @@ fn mosaic_snaps_without_motion() {
     }
 }
 
+/// The state file tells a spring from a snap (#2035): `drawn` has where
+/// each window still on its way is, `spring_frames` counts the frames that
+/// left one there. Without motion neither changes.
+#[test]
+fn mosaic_state_reports_the_springs() {
+    let state = |f: &Fixture| {
+        let summary = f.manager.mosaic_summary();
+        let frames = summary["spring_frames"].as_u64().expect("a frame count");
+        (summary["drawn"].clone(), frames)
+    };
+    let mut f = mosaic_row();
+    let at_rest = serde_json::json!({});
+    assert_eq!(state(&f), (at_rest.clone(), 0));
+
+    assert!(f.manager.resize_window(f.id_b, 400, 200));
+    f.manager.reconcile(&mut f.comp.state);
+    let start = drawn(&f, f.id_a);
+    assert_ne!(f.manager.geometry(f.id_a), Some(start));
+    for (frame, dt) in [0.0, 0.05].into_iter().enumerate() {
+        assert!(f.manager.step_mosaic(dt));
+        let (drawn_at, frames) = state(&f);
+        let r = drawn(&f, f.id_a);
+        assert_eq!(
+            drawn_at[f.id_a.to_string()],
+            serde_json::json!([r.loc.x, r.loc.y, r.size.w, r.size.h])
+        );
+        assert_eq!(frames, frame as u64 + 1);
+    }
+    assert_ne!(drawn(&f, f.id_a), start);
+
+    mosaic_land(&mut f);
+    let (drawn_at, landed) = state(&f);
+    assert_eq!(drawn_at, at_rest);
+    assert!(landed > 2);
+
+    f.manager.set_motion_allowed(false);
+    assert!(f.manager.resize_window(f.id_b, 300, 200));
+    f.manager.reconcile(&mut f.comp.state);
+    assert_eq!(state(&f), (at_rest.clone(), landed));
+    assert!(!f.manager.step_mosaic(0.05));
+    assert_eq!(state(&f), (at_rest, landed));
+}
+
 /// A window hidden on its way lands (#2035): nothing unseen keeps the
 /// frame loop awake, and it comes back in its place.
 #[test]

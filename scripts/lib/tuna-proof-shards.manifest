@@ -641,6 +641,7 @@ gtk-shell	modal-dim/assertions.txt	MD-OVERVIEW
 gtk-shell	modal-dim/assertions.txt	MD-PREFERENCE
 gtk-shell	modal-dim/assertions.txt	MD-UNDIM
 gtk-shell	modal-dim/assertions.txt	MD-X11
+gtk-shell	mosaic/assertions.txt	G-MOSAIC-ANIMATE
 gtk-shell	mosaic/assertions.txt	G-MOSAIC-ARRANGE
 gtk-shell	mosaic/assertions.txt	G-MOSAIC-COVER-WORKSPACE
 gtk-shell	mosaic/assertions.txt	G-MOSAIC-DRAG
@@ -651,6 +652,7 @@ gtk-shell	mosaic/assertions.txt	G-MOSAIC-GROW
 gtk-shell	mosaic/assertions.txt	G-MOSAIC-KEYS
 gtk-shell	mosaic/assertions.txt	G-MOSAIC-KEYS-SAVED
 gtk-shell	mosaic/assertions.txt	G-MOSAIC-MIGRATE
+gtk-shell	mosaic/assertions.txt	G-MOSAIC-MOTION-OFF
 gtk-shell	mosaic/assertions.txt	G-MOSAIC-NEW-WORKSPACE
 gtk-shell	mosaic/assertions.txt	G-MOSAIC-FLOAT
 gtk-shell	mosaic/assertions.txt	G-MOSAIC-OFF
