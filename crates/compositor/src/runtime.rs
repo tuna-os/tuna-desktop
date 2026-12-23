@@ -7381,7 +7381,7 @@ impl Runtime {
         self.control.set_window_attention(self.manager.attention());
     }
 
-    fn publish_cast_outputs(&self) {
+    fn publish_cast_outputs(&mut self) {
         self.introspect
             .publish_screen_size(self.state.desktop_size());
         let snapshot: Vec<crate::mutter::OutputSnapshot> = self
@@ -7415,7 +7415,7 @@ impl Runtime {
         // Windows for Introspect (signals only on change).
         let model = self.manager.model();
         let active = model.active_workspace();
-        let windows = model
+        let windows: Vec<crate::mutter::WindowSnapshot> = model
             .windows()
             .filter_map(|entry| {
                 let geometry = self.manager.geometry(entry.id)?;
@@ -7447,6 +7447,13 @@ impl Runtime {
                 })
             })
             .collect();
+        // The same apps for the shell (`WindowSandboxes`).
+        self.control.set_window_sandboxes(
+            windows
+                .iter()
+                .filter_map(|window| Some((window.id, window.sandboxed_app_id.clone()?)))
+                .collect(),
+        );
         self.introspect.publish(windows);
     }
 

@@ -1209,14 +1209,17 @@ mod tests {
     /// A broker with no extensions whose first snapshot has been sent,
     /// and the shell's end of its link.
     fn connected_broker() -> (Broker, UnixStream) {
+        // Tests run at once, and two can read the same time from the clock.
+        static COUNT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
         let (link, peer) = UnixStream::pair().unwrap();
         let path = std::env::temp_dir().join(format!(
-            "tuna-extension-broker-test-{}-{}.sock",
+            "tuna-extension-broker-test-{}-{}-{}.sock",
             std::process::id(),
             std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
                 .unwrap()
-                .as_nanos()
+                .as_nanos(),
+            COUNT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
         ));
         let listener = UnixListener::bind(&path).unwrap();
         listener.set_nonblocking(true).unwrap();

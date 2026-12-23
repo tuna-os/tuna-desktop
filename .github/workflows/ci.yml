@@ -5040,10 +5040,12 @@ jobs:
           --tuna native-reference-in/tuna/wm-reference/member.json
           --out native-reference-context
       # P-A11Y-04: the same QMP keys gave a GTK client the same input on both.
+      # One deviation is accepted, as "PASS (explained: ...)": Mutter 51 resets
+      # Mouse Keys acceleration on key autorepeat, Tuna Desktop does not.
       # Report-only: the pair has not yet matched in a CI run, and a red report
       # would block releases, which need the whole ci run to succeed. The verdict
       # is the annotation and input-aids-pair.json. Remove --report-only once a
-      # run records a match.
+      # run records a match, explained or not.
       - name: Compare the keyboard input aids with stock GNOME 51 (report-only)
         if: ${{ !cancelled() }}
         run: >-
