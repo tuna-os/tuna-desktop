@@ -1435,6 +1435,7 @@ jobs:
           node --input-type=module --check < tests/gnome-reference/workspace-motion.js
           node --input-type=module --check < tests/gnome-reference/workspace-swipe.js
           node --input-type=module --check < tests/gnome-reference/close-dialog.js
+          node --input-type=module --check < tests/gnome-reference/pointer-a11y.js
       - uses: dtolnay/rust-toolchain@v1
         with:
           toolchain: stable

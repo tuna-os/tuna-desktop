@@ -87,6 +87,29 @@ so when the two sides placed the window differently. The
 `gnome-reference-capture` workflow runs all three with mode `close-dialog` and
 uploads the pair as `gnome51-close-dialog`. The pair has not been measured yet.
 
+### Hover-click pie timer and click-type chooser (P-A11Y-07)
+
+`scripts/tuna-gnome-reference --pointer-a11y` turns hover click on in GNOME 51,
+rests a virtual pointer on the empty desktop and records the pie timer's
+geometry, style and transitions at fixed points of the timeout and of the
+success zoom, its place with the pointer 10 px from the top-left corner, and
+the panel's click-type menu. `input` in the record says whether Clutter's own
+dwell started the timer (`pointer`) or the script had to emit its signal
+(`signal`).
+
+```sh
+scripts/tuna-gnome-reference --pointer-a11y
+scripts/tuna-pointer-a11y-reference
+```
+
+The second command rejects a partial or unanimated capture, writes
+`pointer-a11y-reference.json` to `tests/gnome-reference/` and prints it. The
+`gnome-reference-capture` workflow runs both with mode `pointer-a11y` and
+uploads the frames and the reference as `gnome51-pointer-a11y`. No capture has
+been committed or compared with Tuna Desktop yet.
+
+### Shared capture conditions
+
 Both sides run the same services: the stubs serve power-profiles and
 logind only, since GNOME's NetworkManager and BlueZ clients need more
 than a stub. The virtual monitor has no backlight and there is no audio

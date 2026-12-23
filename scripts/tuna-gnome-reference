@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Capture GNOME 51 itself in the states Tuna Desktop recreates, for pixel parity.
 #
-# Usage: tuna-gnome-reference [--motion | --overview-motion | --workspace-motion | --workspace-swipe | --close-dialog | --orca] [--out DIR]
+# Usage: tuna-gnome-reference [--motion | --overview-motion | --workspace-motion | --workspace-swipe | --pointer-a11y | --close-dialog | --orca] [--out DIR]
 #
 # Builds tests/gnome-reference/Containerfile (Fedora 45, GNOME Shell
 # 51) with podman, runs gnome-shell headless at 1280x800 with
@@ -28,6 +28,11 @@
 # target/gnome-reference-workspace-swipe);
 # scripts/tuna-workspace-motion-reference --swipe turns them into
 # tests/gnome-reference/workspace-swipe-reference.json.
+# --pointer-a11y runs pointer-a11y.js: the hover-click pie timer sampled at
+# fixed times and the click-type chooser, into DIR/pointer-a11y.json and frames
+# (default DIR target/gnome-reference-pointer-a11y);
+# scripts/tuna-pointer-a11y-reference turns them into
+# tests/gnome-reference/pointer-a11y-reference.json.
 # --close-dialog runs close-dialog.js: the "not responding" dialog over a
 # client held with SIGSTOP, as DIR/24-close-dialog.png, .json and .state.json.
 # DIR stays target/gnome-reference, where scripts/tuna-parity-capture
@@ -52,9 +57,10 @@ while [ $# -gt 0 ]; do
         --overview-motion) SCRIPT=overview-motion.js; DONE='GREF overview motion done'; shift ;;
         --workspace-motion) SCRIPT=workspace-motion.js; DONE='GREF workspace motion done'; shift ;;
         --workspace-swipe) SCRIPT=workspace-swipe.js; DONE='GREF workspace swipe done'; shift ;;
+        --pointer-a11y) SCRIPT=pointer-a11y.js; DONE='GREF pointer a11y done'; shift ;;
         --close-dialog) SCRIPT=close-dialog.js; DONE='GREF close dialog done'; shift ;;
         --orca) SCRIPT=orca.js; DONE='GREF orca done'; shift ;;
-        --help|-h) sed -n '2,42p' "$0"; exit 0 ;;
+        --help|-h) sed -n '2,47p' "$0"; exit 0 ;;
         *) echo "tuna-gnome-reference: unknown argument $1" >&2; exit 1 ;;
     esac
 done
@@ -64,6 +70,7 @@ if [ -z "$OUT" ]; then
         overview-motion.js) OUT="$ROOT/target/gnome-reference-overview-motion" ;;
         workspace-motion.js) OUT="$ROOT/target/gnome-reference-workspace-motion" ;;
         workspace-swipe.js) OUT="$ROOT/target/gnome-reference-workspace-swipe" ;;
+        pointer-a11y.js) OUT="$ROOT/target/gnome-reference-pointer-a11y" ;;
         orca.js) OUT="$ROOT/target/gnome-reference-orca" ;;
         *) OUT="$ROOT/target/gnome-reference" ;;
     esac
@@ -151,7 +158,7 @@ show_logs() {
 }
 # Name the cause in the job's last lines and in one GitHub annotation: the
 # error lines of each gnome-shell log without GNOME's D-Bus noise, and the
-# stage and error workspace-motion.js or workspace-swipe.js records when it fails.
+# stage and error the capture script records when it fails.
 show_failure_summary() {
     local f json="${SCRIPT%.js}.json" record stage="" error=""
     for f in gnome-shell.1.log gnome-shell.log; do
