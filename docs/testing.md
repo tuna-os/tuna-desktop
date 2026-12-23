@@ -190,7 +190,7 @@ A pull request starts one workflow run, `ci`, and its `proof-lanes` check
 | `vm-release` | `vm-release.yml` | the VM release scripts |
 | `perf-baseline` | `performance-baseline.yml` | performance scripts and budgets |
 | `stress` | `stress.yml` | the stress harness |
-| `fuzz` | `fuzz.yml` | `fuzz/`, the schema crates, the extension API and the shell lifecycle registry |
+| `fuzz` | `fuzz.yml` | `fuzz/`, the schema crates, the extension API, `crates/ipp` and the shell lifecycle registry |
 | `bench` | `bench-vs-gnome.yml` | the GNOME-against-Tuna benchmark; one short pass, or the full run with the `bench-full` label |
 | `corral-tools` | `corral-visual-tools.yml` | the corral capture tools |
 
@@ -673,6 +673,13 @@ buttons draw the checked level in the accent colour and Low writes 50;
 off and on again restores 50, GNOME's saved brightness) and
 G-QS-AIRPLANE-KBD-ABSENT (both tiles hide when the daemons leave). No
 radio or keyboard backlight is touched; hardware qualification is #1049.
+`scripts/tuna-gtk-shell-proof --cloud-drives-only --artifacts DIR` proves
+Tuna's Cloud Drives tile (P-EX-CLOUDDRIVE) with the same real clicks
+(`scripts/lib/tuna-cloud-drives-proof.sh`) against an emulated service,
+`scripts/lib/tuna-clouddrive-stub.py`: G-QS-CLOUD-DRIVES (the tile tells the
+service's state, two clicks send SetPaused true and false, and the menu
+opens the folder in a recording handler) and G-QS-CLOUD-DRIVES-ABSENT (no
+tile without the service, without a folder, or after the service leaves).
 
 `scripts/tuna-dock-monitors-proof --out DIR` (hotplug lane; Linux 6.19+
 vkms configfs, sudo) runs the dock on real DRM outputs with the hotplug
@@ -1738,9 +1745,13 @@ The Overview search leg has its own VM journey: the report-only
 `marlin-vm-suite-search` leg types the title of a real document into the
 overview and opens it from the section of the FlatPark build of Letters, Tables
 or Decks ([vm-lifecycle](vm-lifecycle.md#report-only-flatpark-suite-search),
-#1756). It is **not yet run**; it runs on schedule and dispatch only, cannot
-fail `marlin-vm`, and is not a ledger input. Its logic is tested without a
-guest by `python3 scripts/tests/test_vm_suite_search.py`.
+#1756). It first ran in
+[run 51395463699](https://github.com/tuna-os/tuna-desktop/actions/runs/51395463699),
+where no provider was started: the journey lacked the opt-in that Flatpak's
+`DefaultDisabled` requires, which it now makes. **A passing run is still owed.**
+It runs on schedule and dispatch only, cannot fail `marlin-vm`, and is not a
+ledger input. Its logic is tested without a guest by
+`python3 scripts/tests/test_vm_suite_search.py`.
 
 ## GNOME Core applications: installed-image evidence
 
@@ -3146,33 +3157,34 @@ separate lanes.
 
 ## Control decoder fuzzing
 
-The `control decoder fuzz` workflow runs the control decoder targets and
-the extension request-sequence target. The decoder targets exercise both
+The `control decoder fuzz` workflow runs the control decoder targets, the
+extension request-sequence target and the CUPS reply target
+(`ipp_response`). The control decoder targets exercise both
 arbitrary length-prefixed frames and mutated postcard bodies with a
 generated valid length prefix. Successful decodes must re-encode into
 another valid frame. Their seed inputs include a Hello, a truncated
 varint, and an oversized declared frame.
 
-Pull requests touching the decoder or fuzz harness run each target for
+Pull requests touching a fuzzed crate or the fuzz harness run each target for
 60 seconds; the nightly lane runs each for 600 seconds. The address
 sanitizer, five-second per-input timeout and 2 GiB RSS limit turn crashes,
 hangs and runaway allocation into failures. Logs, the resulting corpus,
 and crash artifacts are retained for 14 days. A found crash needs a small
-regression test in the protocol crate before its fix is merged. The
-third target is documented in [Extension request-sequence fuzzing](#extension-request-sequence-fuzzing).
+regression test in the crate it hit before its fix is merged. The
+`extension_sequence` target is documented in [Extension request-sequence fuzzing](#extension-request-sequence-fuzzing).
 
 To reproduce locally, install the pinned tool and toolchain, then run:
 
 ```sh
-rustup toolchain install nightly-2026-11-13
+rustup toolchain install nightly-2026-12-16
 cargo install cargo-fuzz --version 0.13.2 --locked
-cargo +nightly-2026-11-13 fuzz run control_body -- -max_total_time=60 -max_len=1048580 -timeout=5 -rss_limit_mb=2048
+cargo +nightly-2026-12-16 fuzz run control_body -- -max_total_time=60 -max_len=1048580 -timeout=5 -rss_limit_mb=2048
 ```
 
 The `ipp_response` target (#1435) runs the same way over the CUPS reply
 parsers in `crates/ipp`, `decode_response` and `parse_response_head`,
-seeded from that crate's unit-test fixtures. The workflow's matrix does
-not list it yet, so run it by hand after changing either parser.
+seeded from that crate's unit-test fixtures. The workflow runs it on pull
+requests that touch `crates/ipp` or the fuzz harness, and nightly.
 
 This covers the control decoders of #203; Wayland request handlers are
 fuzzed live by the nested stress suite's `protocol` phase.

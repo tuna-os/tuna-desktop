@@ -615,6 +615,10 @@ OWNED = [
     # G-QS-KBD-BACKLIGHT, P-PN-05) and its gsd-rfkill/gsd-power stand-in.
     ("scripts/lib/tuna-airplane-kbd-proof.sh", ["gtk-shell", "journey"]),
     ("scripts/lib/tuna-gsd-rfkill-kbd-stub.py", ["gtk-shell"]),
+    # Sourced by it: the --cloud-drives-only slice (G-QS-CLOUD-DRIVES*,
+    # P-EX-CLOUDDRIVE) and its cloud drive service stand-in.
+    ("scripts/lib/tuna-cloud-drives-proof.sh", ["gtk-shell", "journey"]),
+    ("scripts/lib/tuna-clouddrive-stub.py", ["gtk-shell"]),
     # Shared by G-PANEL-LAYOUT / G-DASH-FAVORITES-RUNNING and installed V-PANEL-LAYOUT (#1198, #1199).
     ("scripts/lib/tuna-panel-dash-check.py", ["gtk-shell", "marlin-vm"]),
     # G-NIGHT-LIGHT-PIXELS rendered tint and cursor pixel gate. Only gtk-shell
