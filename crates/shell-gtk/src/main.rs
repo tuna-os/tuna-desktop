@@ -2407,6 +2407,7 @@ fn quick_settings_popover(
     // slider's menu with the Automatic Screen Brightness switch.
     let brightness_menu_ui = QsMenu::new("display-brightness-symbolic", "Brightness");
     auto_brightness::install(&brightness_row, &brightness_menu_ui);
+    brightness_row.set_visible(false);
 
     // GNOME's Wi-Fi menu: the networks, then All Networks (Settings).
     let wifi_menu_ui = QsMenu::new("network-wireless-symbolic", "Wi\u{2013}Fi");

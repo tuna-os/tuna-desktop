@@ -381,16 +381,24 @@ pub fn attach(w: &Rc<Widgets>) {
     gio::bus_get(
         gio::BusType::System,
         None::<&gio::Cancellable>,
-        move |conn| match conn {
-            Ok(conn) => {
-                network(&conn, &w2);
-                bluetooth(&conn, &w2);
-                location(&conn, &w2);
-                power_profiles(&conn, &w2, 0);
-                brightness(&conn, &w2);
-                battery(&conn, &w2);
+        move |conn| {
+            // The backlight is read from sysfs, with or without the bus.
+            brightness(
+                conn.as_ref().ok(),
+                &w2.brightness_row,
+                &w2.brightness,
+                &w2.brightness_controller,
+            );
+            match conn {
+                Ok(conn) => {
+                    network(&conn, &w2);
+                    bluetooth(&conn, &w2);
+                    location(&conn, &w2);
+                    power_profiles(&conn, &w2, 0);
+                    battery(&conn, &w2);
+                }
+                Err(e) => eprintln!("tuna-shell-gtk: no system bus, service tiles hidden: {e}"),
             }
-            Err(e) => eprintln!("tuna-shell-gtk: no system bus, service tiles hidden: {e}"),
         },
     );
     audio(w);
@@ -895,28 +903,34 @@ fn read_u32(path: &std::path::Path) -> Option<u32> {
     tuna_backlight::scalar(path).ok()
 }
 
-fn brightness(conn: &gio::DBusConnection, w: &Rc<Widgets>) {
+/// The brightness row: shown while a backlight is readable, and following
+/// it. Without the system bus (`conn` is `None`) the slider cannot write.
+fn brightness(
+    conn: Option<&gio::DBusConnection>,
+    row: &gtk::Box,
+    scale: &gtk::Scale,
+    controller: &Rc<crate::brightness_service::Controller>,
+) {
     use std::os::unix::fs::MetadataExt;
     let legacy = backlight()
         .and_then(|(name, dir)| read_u32(&dir.join("max_brightness")).map(|max| (name, dir, max)));
     let syncing = Rc::new(Cell::new(false));
     let read: Rc<dyn Fn()> = {
-        let (w, legacy, syncing) = (w.clone(), legacy.clone(), syncing.clone());
+        let (row, scale, controller) = (row.clone(), scale.clone(), controller.clone());
+        let (legacy, syncing) = (legacy.clone(), syncing.clone());
         Rc::new(move || {
-            let level = if w.brightness_controller.has_output(None) {
-                w.brightness_controller
-                    .level(None)
-                    .map(|level| 100.0 * level)
+            let level = if controller.has_output(None) {
+                controller.level(None).map(|level| 100.0 * level)
             } else {
                 legacy.as_ref().and_then(|(_, dir, max)| {
                     read_u32(&dir.join("brightness"))
                         .map(|value| logic::brightness_percent(value, *max))
                 })
             };
-            w.brightness_row.set_visible(level.is_some());
+            row.set_visible(level.is_some());
             if let Some(level) = level {
                 syncing.set(true);
-                w.brightness.set_value(level);
+                scale.set_value(level);
                 syncing.set(false);
             }
         })
@@ -924,10 +938,7 @@ fn brightness(conn: &gio::DBusConnection, w: &Rc<Widgets>) {
     read();
     // The slider follows the backlight only while quick settings show it
     // (#1542): its row's container is mapped. Hidden, nothing reads.
-    let anchor: gtk::Widget = w
-        .brightness_row
-        .parent()
-        .unwrap_or_else(|| w.brightness_row.clone().upcast());
+    let anchor: gtk::Widget = row.parent().unwrap_or_else(|| row.clone().upcast());
     let timer: Rc<RefCell<Option<glib::SourceId>>> = Rc::default();
     {
         let (read, timer) = (read.clone(), timer.clone());
@@ -951,9 +962,9 @@ fn brightness(conn: &gio::DBusConnection, w: &Rc<Widgets>) {
             id.remove();
         }
     });
-    let conn = conn.clone();
-    let controller = w.brightness_controller.clone();
-    w.brightness.connect_value_changed(move |s| {
+    let conn = conn.cloned();
+    let controller = controller.clone();
+    scale.connect_value_changed(move |s| {
         if syncing.get() {
             return;
         }
@@ -968,6 +979,10 @@ fn brightness(conn: &gio::DBusConnection, w: &Rc<Widgets>) {
                 }),
             );
         } else if let Some((name, dir, max)) = legacy.as_ref() {
+            let Some(conn) = conn.as_ref() else {
+                eprintln!("tuna-shell-gtk: legacy brightness slider: no system bus");
+                return;
+            };
             let kind = match crate::brightness::BacklightKind::read(&dir.join("type")) {
                 Ok(kind) => kind,
                 Err(error) => {
@@ -2182,5 +2197,81 @@ mod bus_watch_tests {
                 watch.unwatch();
             })
             .unwrap();
+    }
+}
+
+#[cfg(test)]
+mod brightness_row_tests {
+    use super::*;
+    use std::time::{Duration, Instant};
+
+    fn run_until(done: &dyn Fn() -> bool) -> bool {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !done() {
+            if Instant::now() > deadline {
+                return false;
+            }
+            if !glib::MainContext::default().iteration(false) {
+                std::thread::sleep(Duration::from_millis(2));
+            }
+        }
+        true
+    }
+
+    /// #2247: the system bus is unreachable. The row hides without a
+    /// backlight; with one it shows and follows it.
+    // Ignored like every widget test in this crate: gtk::init() takes the
+    // default main context for good. ci.yml runs it alone under xvfb.
+    #[test]
+    #[ignore = "initializes GTK; run alone under xvfb (ci.yml)"]
+    fn without_a_system_bus_the_brightness_row_shows_only_with_a_backlight() {
+        gtk::init().expect("actual GTK display required");
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().join("backlight");
+        std::fs::create_dir(&root).unwrap();
+        std::env::set_var("TUNA_BACKLIGHT_ROOT", &root);
+        std::env::remove_var("TUNA_BACKLIGHT_TEST_CONNECTORS");
+        std::env::set_var(
+            "DBUS_SYSTEM_BUS_ADDRESS",
+            format!("unix:path={}", temp.path().join("no-bus").display()),
+        );
+        let bus = gio::bus_get_sync(gio::BusType::System, gio::Cancellable::NONE);
+        assert!(bus.is_err(), "the test needs an unreachable system bus");
+
+        let present = || {
+            let row = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+            let scale = gtk::Scale::with_range(gtk::Orientation::Horizontal, 0.0, 100.0, 1.0);
+            row.append(&scale);
+            let column = gtk::Box::new(gtk::Orientation::Vertical, 0);
+            column.append(&row);
+            let window = gtk::Window::builder().child(&column).build();
+            let controller = crate::brightness_service::start(Rc::new(Vec::new), 0.3);
+            brightness(bus.as_ref().ok(), &row, &scale, &controller);
+            window.present();
+            assert!(run_until(&|| column.is_mapped()), "window never mapped");
+            (window, row, scale)
+        };
+
+        let (window, row, _) = present();
+        assert!(!row.is_visible(), "a dead slider shows without a backlight");
+        window.destroy();
+
+        let device = root.join("tuna-bl");
+        std::fs::create_dir(&device).unwrap();
+        std::fs::write(device.join("type"), "platform\n").unwrap();
+        std::fs::write(device.join("max_brightness"), "1000\n").unwrap();
+        std::fs::write(device.join("brightness"), "500\n").unwrap();
+        let (window, row, scale) = present();
+        assert!(row.is_visible(), "the row hides with a backlight");
+        let first = scale.value();
+        assert_eq!(first, logic::brightness_percent(500, 1000));
+        std::fs::write(device.join("brightness"), "800\n").unwrap();
+        let next = logic::brightness_percent(800, 1000);
+        assert!(
+            run_until(&|| scale.value() == next),
+            "the slider stayed at {} instead of following to {next}",
+            scale.value()
+        );
+        window.destroy();
     }
 }
