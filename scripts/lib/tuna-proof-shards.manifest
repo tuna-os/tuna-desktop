@@ -207,6 +207,7 @@ gtk-shell	assertions.txt	G-NOTIFY-POLICY
 gtk-shell	assertions.txt	G-NOTIFY-RESTORE
 gtk-shell	assertions.txt	G-NOTIFY-SEND
 gtk-shell	assertions.txt	G-NOTIFY-SOUND
+gtk-shell	assertions.txt	G-NOTIFY-THREAD
 gtk-shell	assertions.txt	G-NOTIFY-WAKE
 gtk-shell	assertions.txt	G-NUMLOCK
 gtk-shell	assertions.txt	G-OCCLUSION-CULL
@@ -1047,6 +1048,7 @@ tuna-deb-installed-proof	controls/assertions.txt	G-NOTIFY-POLICY
 tuna-deb-installed-proof	controls/assertions.txt	G-NOTIFY-RESTORE
 tuna-deb-installed-proof	controls/assertions.txt	G-NOTIFY-SEND
 tuna-deb-installed-proof	controls/assertions.txt	G-NOTIFY-SOUND
+tuna-deb-installed-proof	controls/assertions.txt	G-NOTIFY-THREAD
 tuna-deb-installed-proof	controls/assertions.txt	G-NOTIFY-WAKE
 tuna-deb-installed-proof	controls/assertions.txt	G-NUMLOCK
 tuna-deb-installed-proof	controls/assertions.txt	G-OCCLUSION-CULL
