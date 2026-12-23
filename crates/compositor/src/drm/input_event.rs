@@ -1,12 +1,12 @@
 //! libinput events as the DRM backend's consumers take them (#1931, ADR
-//! 0015 slice (b1)).
+//! 0015 slice (b)).
 //!
 //! libinput's contexts, devices and events must not cross threads. The
 //! input source therefore turns every event into an [`InputRecord`],
-//! [`ToolRecord`] or [`PadRecord`]: owned, `Send` data that an input thread
-//! can later hand to the main loop. Devices are named by a [`DeviceId`] from
-//! the [`DeviceTable`], described by the [`DeviceInfo`] their arrival
-//! carries, and changed by commands (`drm/devices.rs`).
+//! [`ToolRecord`] or [`PadRecord`]: owned, `Send` data that the input thread
+//! (`drm/input_thread.rs`) can hand to the main loop. Devices are named by a
+//! [`DeviceId`] from the [`DeviceTable`], described by the [`DeviceInfo`]
+//! their arrival carries, and changed by commands (`drm/devices.rs`).
 //!
 //! Tablet tools are named by a `ToolId` in the same way, and tablets and pads
 //! carry a [`TabletInfo`]. No [`SourceEvent`] holds anything of libinput's.

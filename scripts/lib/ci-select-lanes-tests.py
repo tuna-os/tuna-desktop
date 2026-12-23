@@ -443,6 +443,9 @@ class Selection(unittest.TestCase):
         self.assertEqual(pr("scripts/lib/vm_input_aids.py"), ["arch-package", "marlin-vm"])
         self.assertEqual(pr("packaging/marlin/vm-lane/tuna-vm-input-aids"),
                          ["arch-package", "marlin-image", "marlin-vm"])
+        # G-IME's engine is also V-IME's, copied into the VM image.
+        self.assertEqual(pr("scripts/lib/tuna-ibus-test-engine.py"),
+                         ["journey", "gtk-shell", "arch-package", "marlin-vm"])
         self.assertEqual(pr("scripts/lib/vm_settings_probe.py"), ["arch-package", "marlin-vm"])
         self.assertEqual(pr("packaging/marlin/vm-lane/tuna-vm-settings-probe"),
                          ["arch-package", "marlin-image", "marlin-vm"])
@@ -960,6 +963,13 @@ class Selection(unittest.TestCase):
             for path in ("scripts/lib/drm_primary_plane.py",
                          "crates/compositor/examples/tuna-scanout-client.rs"):
                 self.assertIn("drm-smoke", pr(path, run=run), (path, run))
+
+    def test_the_input_thread_always_runs_drm_smoke(self):
+        # #1931: D-INPUT-THREAD is its only proof on real libinput.
+        for run in range(len(m.ROTATION)):
+            lanes = pr("crates/compositor/src/drm/input_thread.rs", run=run)
+            self.assertIn("drm-smoke", lanes, run)
+            self.assertIn("hotplug", lanes, run)
 
     def test_the_main_loop_stall_always_runs_drm_smoke(self):
         # #1931: only D-CURSOR-STALL-CONTROL stalls the main loop.

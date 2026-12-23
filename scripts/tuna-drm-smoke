@@ -55,6 +55,12 @@
 #              left, and a fullscreen window blocks it
 #   D-HOT-CORNER-RTL the same in a Hebrew (right-to-left) session: the
 #              barrier is at the top-right corner, none at the top-left
+#   D-INPUT-THREAD with TUNA_HW_CURSOR=1 a `tuna-input` thread reads
+#              libinput (#1931, ADR 0015): a live mouse key reaches the
+#              emulated mouse's libinput state, and the mouse leaves and
+#              comes back with the current keys. Without the flag (the
+#              hot-corner sessions) there is no such thread. The plane still
+#              moves on the main loop
 #   D-CURSOR-PLANE with TUNA_HW_CURSOR=1 at scale 1 the kernel's own state
 #              (debugfs, read as root) shows a framebuffer on the CRTC's
 #              cursor plane; injected mouse motion moves that plane by the
@@ -1391,6 +1397,9 @@ tuna_gsettings_set org.gnome.desktop.peripherals.mouse accel-profile flat
 tuna_gsettings_set org.gnome.desktop.peripherals.mouse speed 0
 tuna_gsettings_set org.gnome.desktop.interface enable-hot-corners true
 LOG="$CORNER_LOG"
+# compositor_threads: the names of the compositor's threads, one per line.
+# One may end while its name is read.
+compositor_threads() { cat /proc/"$COMP_PID"/task/*/comm 2>/dev/null || true; }
 # corner_run DIRECTION PHASE [LOCALE]
 corner_run() {
     corner_dir=$1 phase=$2
@@ -1420,6 +1429,13 @@ corner_run() {
     pemu add mouse
     state 'any(.input_devices[]?; .name == "Tuna D-POINTER Mouse" and .accel_profile == "flat")' 15 ||
         fail "$phase" "the emulated mouse did not arrive with flat acceleration: $(jq -c '.input_devices' "$CSTATE")"
+    # Without TUNA_HW_CURSOR the main loop reads libinput (D-INPUT-THREAD).
+    threads="$(compositor_threads)"
+    printf '%s\n' "$threads" | grep -qx tuna-compositor ||
+        fail D-INPUT-THREAD "cannot read the compositor's threads: $threads"
+    if printf '%s\n' "$threads" | grep -qx tuna-input; then
+        fail D-INPUT-THREAD "a session without TUNA_HW_CURSOR has an input thread"
+    fi
     # cm DX DY COUNT INTERVAL_MS: motion, mirrored in right-to-left.
     cm() { pemu move mouse $((SIGN * $1)) "$2" "$3" "$4"; }
     # at X Y: the pointer at logical (X, Y) from the corner's side.
@@ -1549,6 +1565,34 @@ start_pointer_emulator "$ARTIFACTS/cursor-plane-emulator.fifo"
 pemu add mouse
 state 'any(.input_devices[]?; .name == "Tuna D-POINTER Mouse" and .accel_profile == "flat")' 15 ||
     fail D-CURSOR-PLANE "the emulated mouse did not arrive with flat acceleration: $(jq -c '.input_devices' "$CSTATE")"
+
+# libinput on its own thread (#1931, ADR 0015 slice (b2)). Natural scroll
+# leaves the exact-pixel motion below alone, and is reset before it.
+compositor_threads >"$ARTIFACTS/cursor-plane-threads.txt"
+grep -qx tuna-input "$ARTIFACTS/cursor-plane-threads.txt" ||
+    fail D-INPUT-THREAD "TUNA_HW_CURSOR=1 started no tuna-input thread: $(tr '\n' ' ' <"$ARTIFACTS/cursor-plane-threads.txt")"
+# thread_mouse JQ: within 10 s exactly one emulated mouse, flat as set
+# before the session, whose libinput state satisfies JQ.
+thread_mouse() {
+    state "[.input_devices[]? | select($MOUSE)] | length == 1 and all(.accel_profile == \"flat\" and ($1))" 10
+}
+thread_mouse '.natural_scroll | not' ||
+    fail D-INPUT-THREAD "the emulated mouse does not start with GNOME's defaults: $(jq -c '.input_devices' "$CSTATE")"
+tuna_gsettings_set $MOUSE_KEYS natural-scroll true
+thread_mouse '.natural_scroll' ||
+    fail D-INPUT-THREAD "a live mouse key did not reach libinput on the input thread: $(jq -c '.input_devices' "$CSTATE")"
+cp "$CSTATE" "$ARTIFACTS/input-thread-live-key.json"
+pemu remove mouse
+state "[.input_devices[]? | select($MOUSE)] | length == 0" 10 ||
+    fail D-INPUT-THREAD "the unplugged mouse stayed in the snapshot"
+pemu add mouse
+thread_mouse '.natural_scroll' ||
+    fail D-INPUT-THREAD "the replugged mouse did not arrive with the current keys: $(jq -c '.input_devices' "$CSTATE")"
+tuna_gsettings_reset $MOUSE_KEYS natural-scroll
+thread_mouse '.natural_scroll | not' ||
+    fail D-INPUT-THREAD "resetting natural-scroll did not reach libinput: $(jq -c '.input_devices' "$CSTATE")"
+pass D-INPUT-THREAD "with TUNA_HW_CURSOR=1 the tuna-input thread reads libinput: a live natural-scroll key reaches the emulated mouse, which leaves the snapshot when unplugged and comes back with the current keys; the sessions without the flag have no such thread"
+
 sudo mountpoint -q /sys/kernel/debug || sudo mount -t debugfs none /sys/kernel/debug
 PLANE_STATE="/sys/kernel/debug/dri/${CARD#/dev/dri/card}/state"
 sudo test -r "$PLANE_STATE" || fail D-CURSOR-PLANE "no $PLANE_STATE for $CARD"
@@ -1603,7 +1647,7 @@ pass D-CURSOR-PLANE "the kernel's cursor plane has a framebuffer and followed 14
 # The control for a stalled main loop (#1931, ADR 0015 slice (c)). The plane
 # is still moved from the main loop, so it must NOT follow motion injected
 # while that loop sleeps: this proves the measurement sees a frozen cursor,
-# not that the cursor survives. Slice (b) replaces this gate with
+# not that the cursor survives. The rest of slice (b2) replaces this gate with
 # D-CURSOR-STALL, which asserts that the plane follows during the stall.
 plane_gate=D-CURSOR-STALL-CONTROL
 STALL_BEGIN='tuna-compositor: proof: main loop stall begin 3000'

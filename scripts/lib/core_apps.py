@@ -13,7 +13,44 @@ import unicodedata
 import time
 
 import core_apps_legs
-from vm_native_desktop import NativeDesktop
+from vm_native_desktop import LegBudgetExhausted, NativeDesktop
+
+# A leg job is killed at 60 minutes, without a receipt, after about 12 minutes
+# to a logged-in session. Run 51399409689's data leg ended that way and named
+# no cause. The leg stops itself first, with time left to restore its fixtures
+# and write its report.
+LEG_BUDGET_SECONDS = 40 * 60
+
+# Domains undo their own effects in `finally` blocks, before `Desktop.run`
+# reaches its cleanup: those guest operations still run on a spent budget.
+RESTORATIONS = frozenset((
+    'cleanup', 'dav-stop', 'dconf-restore', 'finish', 'fixture-restore', 'geocode-stub-stop',
+    'ime-monitor-stop', 'location-restore', 'location-watch-stop', 'night-light-restore',
+    'permission-restore', 'restore', 'retire-frontends', 'service-restore', 'stop-endpoint'))
+
+
+def _restores(request):
+    """Whether a guest request only puts back what the leg itself changed."""
+    operation, arguments = request.get('operation'), request.get('arguments', {})
+    return (operation in RESTORATIONS or arguments.get('mode') == 'restore'
+            or (operation == 'display-scale' and arguments.get('scale') == 1.0)
+            or (operation == 'ime-engine' and arguments.get('select') is False))
+
+
+def _caused_by(error, cause):
+    """Whether `error` is `cause` or was raised while handling it."""
+    pending, seen = [error], set()
+    while pending:
+        current = pending.pop()
+        if current is None or id(current) in seen:
+            continue
+        if current is cause:
+            return True
+        seen.add(id(current))
+        pending += [current.__cause__, current.__context__]
+    return False
+
+
 PLAIN_KEYS = {' ': 'spc', '\n': 'ret', '\r': 'ret', '\t': 'tab', '-': 'minus', '=': 'equal',
               '[': 'bracket_left', ']': 'bracket_right', '\\': 'backslash', ';': 'semicolon',
               "'": 'apostrophe', ',': 'comma', '.': 'dot', '/': 'slash', '`': 'grave_accent'}
@@ -276,6 +313,11 @@ def _isolate_preedit_ink(crop):
 
 
 class Desktop(NativeDesktop):
+    # The leg budget runs only inside run(), up to its cleanup.
+    _run_began = _budget_ends = _budget_spent = None
+    _last_step = 'none'
+    _announced = ()
+
     def __init__(self, qmp, agent_factory, out, metadata, select_mouse, nonce=None,
                  auth_records=None, auth_refusal=None, *, leg):
         if leg not in core_apps_legs.LEGS:
@@ -305,8 +347,36 @@ class Desktop(NativeDesktop):
         self._ime = {}
         self._actors = {}
 
+    def _within_budget(self, step):
+        """Refuse `step` once the leg budget is spent, with one lasting error."""
+        if self._budget_ends is None:
+            return
+        if self._budget_spent is None:
+            now = time.monotonic()
+            if now < self._budget_ends:
+                return
+            self._budget_spent = LegBudgetExhausted(
+                'native Core leg budget of %d s exhausted after %d s, before %s; last operation: %s' % (
+                    LEG_BUDGET_SECONDS, now - self._run_began, step, self._last_step))
+        raise self._budget_spent
 
+    def _execute(self, action, arguments, label, request):
+        if not _restores(request):
+            self._within_budget(label)
+            self._last_step = label
+        return super()._execute(action, arguments, label, request)
 
+    def await_state(self, label, read, predicate, timeout=10):
+        def within_budget():
+            self._within_budget('readiness ' + label)
+            self._last_step = 'readiness ' + label
+            return read()
+        return super().await_state(label, within_budget, predicate, timeout=timeout)
+
+    def _announce(self, app_id, event):
+        """One flushed job-log line, so a leg killed mid-application still shows where."""
+        if self._run_began is not None:
+            print('native Core: %s %s at %d s' % (app_id, event, time.monotonic() - self._run_began), flush=True)
 
     def lifecycle(self, action):
         if action not in ('capture-input', 'lock'):
@@ -530,6 +600,11 @@ class Desktop(NativeDesktop):
     def start(self, app_id, search_name):
         if app_id not in self.inventory['apps']:
             raise ValueError('app outside actual installed native Core inventory')
+        # Files also opens default handlers in legs that do not own it, and
+        # every application restarts: only an owned one's first start counts.
+        if self._run_began is not None and app_id in (self.assigned or ()) and app_id not in self._announced:
+            self._announced += (app_id,)
+            self._announce(app_id, 'started')
         self._dismiss_welcome()
         before = self.state()
         self.keys('meta_l')
@@ -1588,6 +1663,7 @@ class Desktop(NativeDesktop):
         result['completed_frontend_surface_retired'] = True
         self._results.append(result)
         self.retain('app-result-' + app_id, result)
+        self._announce(app_id, 'completed')
         return result
 
     @staticmethod
@@ -1642,6 +1718,11 @@ class Desktop(NativeDesktop):
         fixture_attempted = False
         prepared = False
         domains = core_apps_legs.LEGS[self.leg]['domains']
+        self._run_began = time.monotonic()
+        self._budget_ends = self._run_began + LEG_BUDGET_SECONDS
+        self._budget_spent = None
+        self._last_step = 'none'
+        self._announced = ()
         try:
             prepared = True
             self.inventory = self.guest('desktop', 'prepare')
@@ -1679,6 +1760,9 @@ class Desktop(NativeDesktop):
                 importlib.import_module('core_apps_web').run(
                     self, prepared=endpoint['prepared'], endpoint=endpoint['endpoint'])
                 self.timezone = importlib.import_module('core_apps_autotz').run(self, manage_fixture=False)
+            if self._budget_spent is not None:
+                # A domain that caught the refusal has not qualified anything.
+                raise self._budget_spent
             observed = {row['app']['app_id'] for row in self._results}
             if observed != set(self.assigned) or len(self._results) != len(observed):
                 raise RuntimeError(
@@ -1686,15 +1770,22 @@ class Desktop(NativeDesktop):
                     + ', '.join(self.assigned) + '; completed '
                     + (', '.join(row['app']['app_id'] for row in self._results) or 'none'))
         except Exception as error:
+            if self._budget_spent is not None and _caused_by(error, self._budget_spent):
+                # Domains reword an expired wait; the spent budget is the cause.
+                error = self._budget_spent
             failure = error
             completed = {row['app']['app_id'] for row in self._results}
             self.retain('incomplete-core-apps-matrix', {
                 'source': self.metadata, 'leg': self.leg, 'completed_actual_app_results': self._results,
                 'not_qualified_apps': sorted(set(self.assigned or ()) - completed),
+                'opened_apps': list(self._actors),
                 'failure_type': type(error).__name__, 'failure_message': str(error)[:2000],
                 'unconfirmed_guest_child': self._uncertain,
                 'installed_signed_release_qualified': False})
         finally:
+            # Restoration is not bounded by the leg budget.
+            self._budget_ends = None
+
             def cleanup(domain, operation, **arguments):
                 if self._uncertain is not None:
                     cleanup_errors.append({'domain': domain, 'operation': operation,

@@ -26,7 +26,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        target: [control_frame, control_body, extension_sequence]
+        target: [control_frame, control_body, extension_sequence, ipp_response]
     steps:
       - uses: actions/checkout@v7.0.1
         with:

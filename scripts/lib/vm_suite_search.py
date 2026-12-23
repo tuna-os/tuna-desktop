@@ -20,11 +20,15 @@ search inside their own Flatpak sandboxes, answer in time and open the result.
 
 The apps are installed in the booted guest, then the session is logged out and
 in, so it meets Flatpak's exports as it would a preinstalled image's: through
-its own XDG_DATA_DIRS. Nothing starts a provider but the search, nothing ends
-one, and the shell keeps its 5 s call timeout: a cold start that misses it is a
-finding. Every key and click is a QMP input event. Guest side:
-packaging/marlin/vm-lane/tuna-vm-suite-search. Observations are pure functions,
-tested in scripts/tests/test_vm_suite_search.py.
+its own XDG_DATA_DIRS. Flatpak marks every provider it exports DefaultDisabled,
+and the shell, as GNOME's, leaves such a provider off until its desktop id is in
+org.gnome.desktop.search-providers `enabled`. So one search is observed with the
+providers as installed (before-opt-in.json, no gate), and then they are switched
+on as a user does in Settings > Search (enabled.json). Nothing starts a provider
+but the search, nothing ends one, and the shell keeps its 5 s call timeout: a
+cold start that misses it is a finding. Every key and click is a QMP input
+event. Guest side: packaging/marlin/vm-lane/tuna-vm-suite-search. Observations
+are pure functions, tested in scripts/tests/test_vm_suite_search.py.
 """
 import re
 import time
@@ -45,6 +49,9 @@ DOWNLOAD_BUDGET_S, ATTEMPT_S = 900, 420
 EXIT_WAIT_S = 90
 # Longer than the shell's 5 s call timeout: no section can still come after it.
 RESULT_WAIT_S = 15
+# The shell reloads its providers when `enabled` changes, without a new login.
+RELOAD_S = 3
+FLATPAK_EXPORTS = "/var/lib/flatpak/exports/share"
 NETWORK_RE = re.compile(r"resolve host|could ?n.t connect|failed to connect|connection|network|timed? ?out|"
                         r"\bcurl\b|\bSSL\b|\bTLS\b|HTTP|status [45]\d\d|unable to load summary|"
                         r"while (?:fetching|pulling|downloading)|no such ref|nothing matches|"
@@ -126,15 +133,25 @@ def running(provider):
     return (provider["sandbox"]["instance"], min(row["started"] for row in rows)) if rows else None
 
 
-def start_problems(app, before, after):
+def not_started_facts(app, data_dirs, facts, enabled):
+    """What decides whether the shell asks a provider at all, for a message."""
+    def said(value):
+        return {True: "yes", False: "no", None: "unknown"}[value]
+    return (f" (shell's XDG_DATA_DIRS has Flatpak's exports: "
+            f"{said(FLATPAK_EXPORTS in [path.rstrip('/') for path in data_dirs])}; "
+            f"DefaultDisabled: {said(facts.get('default_disabled'))}; "
+            f"in 'enabled': {said(f'{app_id(app)}.desktop' in enabled)})")
+
+
+def start_problems(app, before, after, why=""):
     """The search between `before` and `after` started this provider by D-Bus
-    activation, in the app's own sandbox."""
+    activation, in the app's own sandbox. `why` follows "did not start"."""
     was, now = before["providers"][app], after["providers"][app]
     if was["owner"] is not None:
         return [f"{app_id(app)} already had an owner before the search"]
     if now["owner"] is None:
         return [f"the search did not start {app_id(app)}"
-                + ("" if now["activatable"] else ", which the session bus cannot activate")]
+                + ("" if now["activatable"] else ", which the session bus cannot activate") + why]
     sandbox = now["sandbox"] or {}
     if sandbox.get("application") != app_id(app) or not sandbox.get("instance"):
         return [f"{app_id(app)} is owned by PID {now['pid']}, whose Flatpak application is "
@@ -156,6 +173,7 @@ class SuiteSearch(SearchGates):
         self.titles = titles_for(self.key)
         self.installed, self.unopened, self.found = [], {}, []
         self.starts = {}
+        self.facts, self.data_dirs, self.enabled = {}, [], []
 
     def document(self, app):
         return file_name(app, self.titles[app])
@@ -191,6 +209,7 @@ class SuiteSearch(SearchGates):
                 failures[app] = problem
         inventory = self.guest("suite-inventory", timeout=400)
         self.save("install.json", {"steps": log, "failures": failures, "inventory": inventory})
+        self.facts = inventory["apps"]
         self.installed = [app for app in APPS if from_flatpark(inventory["apps"][app])]
         problems = install_problems(inventory, failures)
         if problems:
@@ -262,6 +281,37 @@ class SuiteSearch(SearchGates):
                 self.unopened[app] = f"{type(error).__name__}: {error}"
                 self.rest()
 
+    def observe_before_opt_in(self):
+        """One search with the providers as installed. An observation only: it
+        fails nothing, and `starts` never sees what it started."""
+        app = next((app for app in self.installed if app not in self.unopened), self.installed[0])
+        seen = {"query": self.titles[app], "before": None, "after": None, "started": None, "error": None}
+        try:
+            self.leave()
+            self.open_overview()
+            time.sleep(0.5)
+            seen["before"] = self.providers()
+            self.qmp.type_text(self.titles[app])
+            seen["after"] = self.await_started()
+            seen["started"] = [each for each in self.installed if seen["after"]["providers"][each]["owner"]
+                               and not seen["before"]["providers"][each]["owner"]]
+            self.frame("before-opt-in")
+        except Exception as error:  # noqa: BLE001 - the gates report what still fails
+            seen["error"] = f"{type(error).__name__}: {error}"
+        self.save("before-opt-in.json", seen)
+        self.rest()
+
+    def opt_in(self):
+        """Switch the installed apps' providers on, as Settings > Search does."""
+        value = self.guest("suite-enable", *self.installed)
+        self.enabled = value["after"]["enabled"]
+        self.save("enabled.json", {"apps": self.installed, **value, "default_disabled": {
+            app: self.facts[app].get("default_disabled") for app in self.installed}})
+        time.sleep(RELOAD_S)
+
+    def why(self, app):
+        return not_started_facts(app, self.data_dirs, self.facts[app], self.enabled)
+
     def search(self, app, label):
         """Type the document's title in a fresh overview search. Returns the
         tree with the settled row, the row's rectangle and the providers
@@ -302,7 +352,8 @@ class SuiteSearch(SearchGates):
                 f"{failure} within {RESULT_WAIT_S} s of typing its title; the provider "
                 + ("was already running" if before["providers"][app]["owner"] else
                    f"started {service[1] - before['now']:.1f} s after the search began" if service else
-                   "has no service process") + f" (suite-search/{label}.json)")
+                   "has no service process" + ("" if own["owner"] else self.why(app)))
+                + f" (suite-search/{label}.json)")
         return tree, rects[0], before, after
 
     def await_started(self, timeout=10):
@@ -350,7 +401,7 @@ class SuiteSearch(SearchGates):
     def activation(self):
         problems = [] if self.starts else ["no search ran with a provider's bus name free"]
         for app in self.installed if self.starts else ():
-            problems += (start_problems(app, *self.starts[app]) if app in self.starts else
+            problems += (start_problems(app, *self.starts[app], self.why(app)) if app in self.starts else
                          [f"{app_id(app)} had an owner before every search"])
         if problems:
             raise GateError("; ".join(problems))
@@ -373,7 +424,7 @@ class SuiteSearch(SearchGates):
         self.leave()
         for app in self.found:
             if first["providers"][app]["owner"] is None:
-                problems.append(f"the first search did not start {app_id(app)}")
+                problems.append(f"the first search did not start {app_id(app)}{self.why(app)}")
                 continue
             log[app] = {"exited_after": self.unowned(app)}
             if log[app]["exited_after"] is None:
@@ -405,9 +456,13 @@ def run(qmp, agent, out, record, read_ppm, log_in_again):
         if not gates.installed:
             raise GateError(f"no suite app was installed; see {INSTALL}")
         log_in_again()
-        gates.save("session.json", gates.guest("suite-session", timeout=60))
+        session = gates.guest("suite-session", timeout=60)
+        gates.save("session.json", session)
+        gates.data_dirs = session["data_dirs"]
         gates.idle_desktop()
         gates.prepare()
+        gates.observe_before_opt_in()
+        gates.opt_in()
         for app, name in APP_GATES.items():
             gates.gate(name, gates.journey, app)
         gates.gate(ACTIVATION, gates.activation)
