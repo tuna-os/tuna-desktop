@@ -92,7 +92,9 @@
 #   --app-menu-only runs panel readiness, G-APP-MENU, G-DASH-PIN-DND,
 #   G-FAVORITES-LIVE, G-FAVORITES-IMPORT (the app-icon menu, dash
 #   drag-to-pin, live favorite-apps and the one-time import of the old
-#   favorites.json, #1182, #1183) and G-SHELL-STABLE only.
+#   favorites.json, #1182, #1183), G-SCROLL-NEW-WINDOW (Super+Return
+#   opens a window of the focused app in scroll mode only, #2019) and
+#   G-SHELL-STABLE only.
 #   --smoke-only runs the merge queue's core desktop path only: panel
 #   readiness, G-PANEL, three app windows (G-WINDOWS), the overview
 #   (G-OV-OPEN, G-OV-PICK), locking over the open date menu and quick

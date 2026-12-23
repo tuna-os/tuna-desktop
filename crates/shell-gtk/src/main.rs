@@ -4786,6 +4786,20 @@ fn build(app: &adw::Application) {
                             let _ = tuna_shell_host::apps::launch(&entry);
                         }
                     }
+                    Action::NewWindowOfFocusedApp => {
+                        let app_id = shell.borrow().control.as_ref().and_then(|control| {
+                            let model = control.model();
+                            let focused = model.windows().iter().find(|w| w.active)?;
+                            focused.app_id.clone()
+                        });
+                        let entry =
+                            keybindings::new_window_app(&apps.get(), app_id.as_deref()).cloned();
+                        if let Some(entry) = entry {
+                            if let Err(e) = tuna_shell_host::apps::open_new_window(&entry) {
+                                eprintln!("tuna-shell-gtk: new window {}: {e}", entry.app_id);
+                            }
+                        }
+                    }
                     Action::RunDialog => {
                         run_dialog.open();
                     }
@@ -5072,6 +5086,7 @@ fn build(app: &adw::Application) {
         let mutter_settings = keybindings::mutter_settings();
         let media_settings = keybindings::media_settings();
         let shortcuts_settings = shortcuts_overlay::settings();
+        let layout_settings = layout_mode::settings();
         // gsd-media-keys owns the media-keys schema's bindings whenever it
         // runs (every hardware session, tuna-session.target). Until the
         // watch has answered the shell binds none of them, so a daemon
@@ -5087,6 +5102,7 @@ fn build(app: &adw::Application) {
                 gnome_shell.clone(),
             );
             let shortcuts_settings = shortcuts_settings.clone();
+            let layout_settings = layout_settings.clone();
             let shell = shell.clone();
             let gsd_media_keys = gsd_media_keys.clone();
             let clipboard_keys_settings = clipboard_settings.clone();
@@ -5112,6 +5128,10 @@ fn build(app: &adw::Application) {
                 );
                 let mut list = list;
                 list.extend(shortcuts_overlay::own_bindings(shortcuts_settings.as_ref()));
+                keybindings::add_scroll_bindings(
+                    &mut list,
+                    layout_settings.as_ref().is_some_and(layout_mode::scrolling),
+                );
                 let accels: Vec<(String, u32, u32)> = list
                     .iter()
                     .map(|b| (b.accelerator.clone(), b.modes, b.flags))
@@ -5188,6 +5208,11 @@ fn build(app: &adw::Application) {
             let apply = apply.clone();
             settings.connect_changed(None, move |_, _| apply());
             std::mem::forget(settings);
+        }
+        // Scroll mode's own bindings come and go with it.
+        if let Some(layout) = layout_settings {
+            layout.connect_changed(Some(layout_mode::KEY), move |_, _| apply());
+            std::mem::forget(layout);
         }
     }
 
