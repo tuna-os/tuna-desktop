@@ -840,7 +840,96 @@ fn welcome_names_every_feature() {
     };
     let json = serde_json::to_value(&event).unwrap();
     assert_eq!(json["features"], serde_json::json!(FEATURES));
-    for feature in ["notification-actions", "menu-item-kinds"] {
+    for feature in ["notification-actions", "menu-item-kinds", "system-status"] {
         assert!(FEATURES.contains(&feature), "{feature}");
     }
+}
+
+// --- System status --------------------------------------------------------
+
+const STATUS_CAP: &str = "read-system-status";
+
+/// A welcomed session whose manifest declares `declared`, with `revoked`
+/// taken back.
+fn status_session(declared: &[&str], revoked: &[&str]) -> (Session, Instant) {
+    let caps: Vec<String> = declared.iter().map(|c| format!("\"{c}\"")).collect();
+    let text = format!(
+        "id = \"org.example.Test\"\nname = \"Test\"\nexec = \"/bin/true\"\napi = 1\ncapabilities = [{}]\n",
+        caps.join(", ")
+    );
+    let manifest = Manifest::parse(&text, Path::new("/x/org.example.Test.toml"), true)
+        .expect("the manifest is valid");
+    let revoked = revoked.iter().map(|c| c.parse().unwrap()).collect();
+    let now = Instant::now();
+    let mut s = Session::new(&manifest, &revoked, now);
+    s.handle_frame(&hello(), now).unwrap();
+    (s, now)
+}
+
+fn topic_request(kind: &str, topic: &str) -> Vec<u8> {
+    frame(&serde_json::json!({"type": kind, "topic": topic}))
+}
+
+#[test]
+fn subscribing_needs_read_system_status() {
+    for kind in ["subscribe", "unsubscribe"] {
+        let (mut s, now) = status_session(&[STATUS_CAP], &[STATUS_CAP]);
+        assert_eq!(
+            s.handle_frame(&topic_request(kind, "restart-pending"), now),
+            Ok(deny(kind, "`read-system-status` was revoked"))
+        );
+        // Never declared: a protocol violation, as for any capability.
+        let (mut s, now) = status_session(&["add-indicator"], &[]);
+        let fault = s
+            .handle_frame(&topic_request(kind, "restart-pending"), now)
+            .expect_err("an undeclared capability closes the connection");
+        assert_eq!(
+            fault.to_string(),
+            "used `read-system-status`, which its manifest does not declare"
+        );
+    }
+}
+
+#[test]
+fn unknown_topics_are_denied_so_extensions_can_probe() {
+    let (mut s, now) = status_session(&[STATUS_CAP], &[]);
+    for topic in ["", "battery", "Uptime", "restart-pending "] {
+        for kind in ["subscribe", "unsubscribe"] {
+            assert_eq!(
+                s.handle_frame(&topic_request(kind, topic), now),
+                Ok(deny(kind, "unknown topic")),
+                "{kind} {topic:?}"
+            );
+        }
+    }
+    let known = s.handle_frame(&topic_request("subscribe", "uptime"), now);
+    assert!(!is_denied(&known), "{known:?}");
+}
+
+#[test]
+fn a_subscription_reports_until_it_ends_or_is_revoked() {
+    let readings = Readings {
+        restart: None,
+        uptime: Some(crate::system_status::Uptime { seconds: 7 }),
+    };
+    let status = Event::Status {
+        topic: "uptime".into(),
+        value: serde_json::json!({"seconds": 7}),
+    };
+    let (mut s, now) = status_session(&[STATUS_CAP], &[]);
+    assert!(s.status_due(&readings, now).is_empty(), "not subscribed");
+    let subscribe = topic_request("subscribe", "uptime");
+    assert_eq!(s.handle_frame(&subscribe, now), Ok(Outcome::Subscribed));
+    assert_eq!(s.topics().collect::<Vec<_>>(), [Topic::Uptime]);
+    assert_eq!(s.status_due(&readings, now), [status]);
+    assert!(s.status_due(&readings, now).is_empty(), "sent once");
+    assert_eq!(
+        s.handle_frame(&topic_request("unsubscribe", "uptime"), now),
+        Ok(Outcome::Nothing)
+    );
+    assert_eq!(s.topics().count(), 0);
+    s.handle_frame(&subscribe, now).unwrap();
+    s.revoke(Capability::ReadSystemStatus);
+    assert!(s.status_due(&readings, now).is_empty(), "revoked");
+    assert!(is_denied(&s.handle_frame(&subscribe, now)));
 }

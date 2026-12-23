@@ -210,6 +210,7 @@ pub mod startup;
 pub mod state;
 mod state_snapshot;
 pub mod strip_swipe;
+pub mod strip_view;
 pub mod supervise;
 mod suspend;
 pub mod tablet;
@@ -1411,6 +1412,14 @@ impl State {
         let popup = self.popup_grab.first()?;
         smithay::desktop::find_popup_root_surface(&smithay::desktop::PopupKind::Xdg(popup.clone()))
             .ok()
+    }
+
+    /// Whether a grabbed popup of the layer surface that holds the
+    /// keyboard exclusively is open: a shell menu, such as the dock's
+    /// window previews.
+    pub(crate) fn shell_menu_open(&self) -> bool {
+        self.popup_grab_root()
+            .is_some_and(|root| crate::layer::exclusive_keyboard_layer(self) == Some(root))
     }
 
     /// Whether `surface` is a popup holding (part of) the explicit grab.

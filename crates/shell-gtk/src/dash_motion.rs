@@ -736,7 +736,15 @@ impl Labels {
         let motion = gtk::EventControllerMotion::new();
         {
             let (labels, item) = (Rc::downgrade(self), item.downgrade());
-            motion.connect_enter(move |_, _, _| {
+            motion.connect_enter(move |motion, _, _| {
+                // No label over the item's own open menu (the dock's
+                // window previews).
+                if motion
+                    .widget()
+                    .is_some_and(|w| w.has_css_class("menu-open"))
+                {
+                    return;
+                }
                 if let (Some(labels), Some(item)) = (labels.upgrade(), item.upgrade()) {
                     labels.sync(&item, true);
                 }
@@ -786,7 +794,10 @@ impl Labels {
                 };
                 labels.show_timeout.borrow_mut().take();
                 labels.showing.set(true);
-                if let Some(item) = target.upgrade() {
+                if let Some(item) = target
+                    .upgrade()
+                    .filter(|item| !crate::dock::menu_open(item.upcast_ref()))
+                {
                     item.ease_label(true);
                 }
             });

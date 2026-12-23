@@ -116,10 +116,11 @@ renumbers the rest:
   grid's cards stay in a row, and touchpad swipes stay sideways at 400
   units until #2004's follow-ups. Opening it already settles a running
   slide, so the two are never drawn together.
-- **Workspace popup.** Super+Page_Down/Up keeps GNOME's popup, still a row
-  of dots: it shows an index and a count, not a direction. The new binds
-  show it too, since both change the active workspace's position. As with
-  Super+Page_Down/Up at an end, it also appears when the move does nothing.
+- **Workspace popup.** Super+Page_Down/Up keeps GNOME's popup, with its dots
+  in a column in scroll mode, the first workspace on top (#2004); this ADR
+  first proposed keeping the row. The new binds show it too, since both
+  change the active workspace's position. As with Super+Page_Down/Up at an
+  end, it also appears when the move does nothing.
 - **`org.tuna.shell.strip touchpad-swipe`** (#1648) and
   **`strip-swipe-fingers`** (#2028). Neither changes meaning. Together they
   decide what a touchpad swipe does in scroll mode, outside the overview:
@@ -285,8 +286,8 @@ What it starts from:
 - Per-workspace offsets: `scroll_view_offset_is_restored_per_workspace` in
   `crates/compositor/tests/windows.rs`, reported as
   `G-SCROLL-WORKSPACE-VIEW`.
-- The arrow chords that ignore Alt: the arrow branch of `on_workspace_key`
-  in `crates/compositor/src/windows.rs`, read from source. It takes the
-  Super+Alt arrows that `strip_chord` declines.
+- The arrow chords that ignore Alt: the Super+Alt arrow defaults of
+  `org.tuna.shell.strip.keybindings`
+  (`share/glib-2.0/schemas/org.tuna.shell.gschema.xml`).
 - Open: the owner decision, then slices 1 to 5 with the tests and proofs
   they name.

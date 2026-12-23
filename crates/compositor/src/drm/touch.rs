@@ -15,9 +15,9 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use smithay::reexports::input as li;
 use smithay::utils::{Logical, Point};
 
+use super::devices::DeviceInfo;
 use super::input_event::{over_stage, DeviceId};
 use crate::input_mapper::{
     pick_monitor, stage_size, AbsoluteMapping, InputIdentity, InputKind, Monitor, Picked,
@@ -54,15 +54,15 @@ pub struct Touchscreens {
 
 impl Touchscreens {
     /// A libinput device arrived: a touchscreen joins and is mapped.
-    pub fn device_added(&mut self, id: DeviceId, device: &li::Device) {
-        if !device.has_capability(li::DeviceCapability::Touch) {
+    pub fn device_added(&mut self, id: DeviceId, info: &DeviceInfo) {
+        if !info.touch {
             return;
         }
         let identity = InputIdentity {
-            name: device.name().to_owned(),
-            size_mm: device.size(),
+            name: info.name.clone(),
+            size_mm: info.size_mm,
         };
-        self.add(id, identity, device.id_vendor(), device.id_product());
+        self.add(id, identity, info.vendor, info.product);
     }
 
     fn add(&mut self, id: DeviceId, identity: InputIdentity, vendor: u32, product: u32) {

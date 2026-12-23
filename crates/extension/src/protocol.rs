@@ -42,6 +42,8 @@ pub const FEATURE_DECORATIONS: &str = "decorations";
 /// [`MenuItem::subtitle`], [`MenuItemKind::Switch`] and
 /// [`MenuItemKind::Progress`].
 pub const FEATURE_MENU_ITEM_KINDS: &str = "menu-item-kinds";
+/// [`Request::Subscribe`], [`Request::Unsubscribe`] and [`Event::Status`].
+pub const FEATURE_SYSTEM_STATUS: &str = "system-status";
 
 /// Every API 1 addition this shell names in [`Event::Welcome`], oldest
 /// first. Names are stable: append one per addition, with its row in
@@ -56,6 +58,7 @@ pub const FEATURES: &[&str] = &[
     FEATURE_MENU_ITEM_SHOW_APPLICATIONS,
     FEATURE_DECORATIONS,
     FEATURE_MENU_ITEM_KINDS,
+    FEATURE_SYSTEM_STATUS,
 ];
 
 /// One row of a declarative menu.
@@ -377,6 +380,13 @@ pub enum Request {
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         actions: Vec<NotifyAction>,
     },
+    /// Needs [`Capability::ReadSystemStatus`]. Sends [`Event::Status`]
+    /// for `topic` ([`crate::system_status::Topic`]) once and on every
+    /// change; a topic this shell does not know is refused. Added within
+    /// v1 ([`FEATURE_SYSTEM_STATUS`]).
+    Subscribe { topic: String },
+    /// Needs [`Capability::ReadSystemStatus`]. Ends a subscription.
+    Unsubscribe { topic: String },
     /// The answer to [`Event::Ping`].
     Pong { serial: u64 },
 }
@@ -390,6 +400,9 @@ impl Request {
             Request::SetToggle { .. } => Some(Capability::AddQuickSettingsToggle),
             Request::Notify { .. } => Some(Capability::SendNotification),
             Request::SetDecoration { .. } => Some(Capability::DecorateShell),
+            Request::Subscribe { .. } | Request::Unsubscribe { .. } => {
+                Some(Capability::ReadSystemStatus)
+            }
             Request::Hello { .. } | Request::Remove { .. } | Request::Pong { .. } => None,
         }
     }
@@ -404,6 +417,8 @@ impl Request {
             Request::Remove { .. } => "remove",
             Request::Notify { .. } => "notify",
             Request::SetDecoration { .. } => "set-decoration",
+            Request::Subscribe { .. } => "subscribe",
+            Request::Unsubscribe { .. } => "unsubscribe",
             Request::Pong { .. } => "pong",
         }
     }
@@ -441,6 +456,12 @@ pub enum Event {
     /// actions the extension sent are reported; a dismissal reports
     /// nothing.
     NotificationAction { id: String, action: String },
+    /// A subscribed topic's value: [`crate::system_status::RestartPending`]
+    /// or [`crate::system_status::Uptime`].
+    Status {
+        topic: String,
+        value: serde_json::Value,
+    },
     /// Heartbeat; answer with [`Request::Pong`] (the SDK does).
     Ping { serial: u64 },
     /// A request was refused; the extension keeps running.
@@ -581,7 +602,7 @@ pub fn decode_request(frame: &[u8]) -> Result<Request, DecodeError> {
     serde_json::from_value(value).map_err(|e| DecodeError::Malformed(e.to_string()))
 }
 
-const KNOWN_REQUESTS: [&str; 8] = [
+const KNOWN_REQUESTS: [&str; 10] = [
     "hello",
     "set-indicator",
     "set-panel-menu",
@@ -589,6 +610,8 @@ const KNOWN_REQUESTS: [&str; 8] = [
     "set-decoration",
     "remove",
     "notify",
+    "subscribe",
+    "unsubscribe",
     "pong",
 ];
 
