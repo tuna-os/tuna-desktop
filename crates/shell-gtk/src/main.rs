@@ -3813,6 +3813,38 @@ fn build(app: &adw::Application) {
     // Scroll mode's position bar (#2010).
     let strip_view_bar = strip_view::Bar::new();
     panel_left.append(strip_view_bar.widget());
+    // The wheel over the top bar moves between scroll mode's columns, as in
+    // PaperWM (#2010). It bubbles, so items with a scroll of their own (the
+    // tray's) keep it.
+    {
+        let scroll = gtk::EventControllerScroll::new(
+            gtk::EventControllerScrollFlags::VERTICAL | gtk::EventControllerScrollFlags::DISCRETE,
+        );
+        let (shell, strip_view_bar) = (shell.clone(), strip_view_bar.clone());
+        scroll.connect_scroll(move |scroll, _, dy| {
+            // Not a scroll in a menu, whose popover is a child of its button.
+            let panel = scroll.widget().and_then(|bar| bar.native()?.surface());
+            if scroll.current_event().and_then(|event| event.surface()) != panel {
+                return glib::Propagation::Proceed;
+            }
+            let Some(step) = strip_view::wheel_step(dy, strip_view_bar.view()) else {
+                return glib::Propagation::Proceed;
+            };
+            let mut shell = shell.borrow_mut();
+            let sent = shell.control.as_mut().map(|c| c.focus_strip_column(step));
+            match sent {
+                Some(Ok(Some(_))) => glib::Propagation::Stop,
+                // Not sent: no compositor, or one too old for the command.
+                _ => glib::Propagation::Proceed,
+            }
+        });
+        bar.add_controller(scroll);
+        // Activities is left out, as in PaperWM. Not DISCRETE: part of a
+        // detent must not reach the bar either.
+        let ignored = gtk::EventControllerScroll::new(gtk::EventControllerScrollFlags::VERTICAL);
+        ignored.connect_scroll(|_, _, _| glib::Propagation::Stop);
+        activities.add_controller(ignored);
+    }
     bar.set_start_widget(Some(&panel_left));
     let panel_center = gtk::Box::new(gtk::Orientation::Horizontal, 0);
     panel_center.append(&clock);

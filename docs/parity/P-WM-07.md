@@ -28,6 +28,13 @@
 - cargo:strip_view_is_sent_on_change_and_to_newcomers_from_minor_94
 - cargo:strip_position_bar_draws_the_part_in_view
 - cargo:strip_position_bar_names_the_column_and_the_range
+- proof:G-SCROLL-PANEL-WHEEL
+- cargo:panel_wheel_steps_focus_the_neighbouring_column
+- cargo:panel_wheel_steps_along_a_strip_of_several_columns
+- cargo:hub_adds_up_strip_column_steps_and_gates_zero_lock_and_minor
+- cargo:focus_strip_column_follows_set_input_source_and_round_trips
+- cargo:strip_column_steps_are_not_sent_to_a_compositor_without_them
+- cargo:strip_column_step_is_dropped_when_it_finds_the_compositor_gone
 - proof:G-SCROLL-WS-NAME
 - cargo:workspace_name_shows_in_scroll_mode_only
 - cargo:workspace_name_follows_the_names_the_layout_and_the_switch

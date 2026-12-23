@@ -531,9 +531,15 @@ workspace switches, and shows from two columns on. The compositor reports where
 the view is going (`Message::StripView`), so the bar moves at once and does not
 draw the view's animation.
 
+A mouse wheel over the top bar moves between the columns, as in PaperWM: a step
+down focuses the column to the right and a step up the one to the left, stopping
+at the strip's ends, and the view follows (`G-SCROLL-PANEL-WHEEL`). It needs no
+key held and has no setting. Activities is left out, and panel items with a
+scroll of their own, such as tray items, keep it. In the overview and in other
+layouts it does nothing.
+
 Still to do in [#2010](https://github.com/tuna-os/tuna-desktop/issues/2010):
-PaperWM's minimap while Super is held, and scrolling over the top bar to move
-between columns.
+PaperWM's minimap while Super is held.
 
 ## Gaps against niri 26.04
 

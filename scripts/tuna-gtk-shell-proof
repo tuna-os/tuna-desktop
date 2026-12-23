@@ -944,6 +944,9 @@
 #   G-SCROLL-POSITION the top bar's position bar names the focused column
 #                    and the visible range of the strip, and draws it, at
 #                    both ends of the strip (PaperWM, #2010)
+#   G-SCROLL-PANEL-WHEEL a wheel over the top bar focuses a column to the
+#                    right (down) or left (up) in scroll mode, and the view
+#                    follows (PaperWM, #2010)
 #   G-SCROLL-SWIPE   scroll mode's three-finger swipe follows niri: the
 #                    strip view tracks the fingers, snaps and focuses;
 #                    vertical switches workspaces; four fingers still

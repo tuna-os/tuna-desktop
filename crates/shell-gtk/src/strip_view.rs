@@ -29,6 +29,14 @@ pub fn shown(view: Option<StripView>) -> Option<StripView> {
     view.filter(|view| view.columns > 1)
 }
 
+/// The column step for a wheel over the top bar turned by `dy` (positive:
+/// down): 1 focuses the column to the right, -1 the one to the left, as in
+/// PaperWM. `None` leaves the scroll alone: there is no strip to move along.
+pub fn wheel_step(dy: f64, view: Option<StripView>) -> Option<i32> {
+    shown(view)?;
+    (dy != 0.0).then_some(if dy > 0.0 { 1 } else { -1 })
+}
+
 /// The part in view on a bar `width` wide, as (left edge, width).
 pub fn thumb(view: StripView, width: f64) -> (f64, f64) {
     let at = |part: u32| f64::from(part) * width / f64::from(STRIP_VIEW_SCALE);
@@ -82,6 +90,11 @@ impl Bar {
 
     pub fn widget(&self) -> &gtk::DrawingArea {
         &self.area
+    }
+
+    /// The view last shown: `None` unless there are columns to move between.
+    pub fn view(&self) -> Option<StripView> {
+        self.view.get()
     }
 
     /// Show `view`, or hide the bar.
@@ -139,6 +152,19 @@ mod tests {
         assert_eq!(shown(Some(StripView { columns: 1, ..VIEW })), None);
         let two = StripView { columns: 2, ..VIEW };
         assert_eq!(shown(Some(two)), Some(two));
+    }
+
+    #[test]
+    fn panel_wheel_steps_along_a_strip_of_several_columns() {
+        assert_eq!(wheel_step(1.0, Some(VIEW)), Some(1));
+        assert_eq!(wheel_step(-1.0, Some(VIEW)), Some(-1));
+        // Several detents in one event are still one step.
+        assert_eq!(wheel_step(3.0, Some(VIEW)), Some(1));
+        assert_eq!(wheel_step(0.0, Some(VIEW)), None);
+        // Another layout, and a lone column.
+        assert_eq!(wheel_step(1.0, None), None);
+        let one = StripView { columns: 1, ..VIEW };
+        assert_eq!(wheel_step(1.0, Some(one)), None);
     }
 
     #[test]
