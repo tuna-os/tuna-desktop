@@ -38,7 +38,7 @@ INFRA_STEP = re.compile(r"Set up job$|Set up runner$|Initialize containers$|Run 
                         r"|Check out workflow-owned CI tooling$")
 # Jobs that only report other jobs' results (ci-gate and pr-gate in ci.yml,
 # under every name they take).
-GATES = ("ci-gate", "proof-lanes", "core-apps-gate", "pr-gate")
+GATES = ("ci-gate", "proof-lanes", "core-apps-gate", "sound-gates-gate", "pr-gate")
 # Jobs that join their shards' evidence -> the jobs they join. JOIN_STEP names
 # the steps that fail because a shard did, as opposed to the join's own proofs.
 JOINS = {"journey": ("journey-package", "journey-shard"), "gtk-shell": ("gtk-shell-shard",)}

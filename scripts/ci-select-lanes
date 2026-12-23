@@ -3,7 +3,7 @@
 
 Usage:
   scripts/ci-select-lanes [--event NAME] [--run-number N] [--size K] [--changed FILE|-] [--draft]
-                          [--core-apps-only]
+                          [--core-apps-only | --sound-gates-only]
 
 Prints `lanes=<JSON array>`, the marlin-vm legs as `vm_matrix=<JSON>`
 (VM_PRIMARY etc. below) and `core_apps=true|false` for $GITHUB_OUTPUT; the
@@ -29,7 +29,10 @@ run every lane but the smoke, except a dispatch with ci.yml's core_apps_only
 input (--core-apps-only): it measures the native Core consumer alone. It
 selects arch-package and marlin-vm, the lane the consumer's jobs key on;
 ci.yml skips the VM lifecycle matrix and names the gate core-apps-gate, so
-the run never passes for a full one. A merge group
+the run never passes for a full one. A dispatch with the sound_gates_only
+input (--sound-gates-only) measures the installed-VM sound gates the same
+way: the same two lanes, but only the primary lifecycle leg and no Core
+consumer, with the gate named sound-gates-gate. A merge group
 (merge_group) runs MERGE_QUEUE only: check plus one GTK session, the fast
 battery the queue waits for; every other lane runs on the push to main the
 group becomes. A pull_request runs
@@ -128,6 +131,9 @@ NEEDS = {
 # A core_apps_only dispatch (tuna-desktop#2140): the Core consumer's lane and
 # the package its image installs.
 CORE_APPS_ONLY = ["arch-package", "marlin-vm"]
+# A sound_gates_only dispatch (tuna-desktop#2367): the lifecycle leg, which
+# runs the sound gates, and the package its image installs.
+SOUND_GATES_ONLY = ["arch-package", "marlin-vm"]
 
 # marlin-vm matrix legs; ci.yml names each leg's job and artifact after
 # `artifact`. A marlin-vm run always has the primary lifecycle leg, the
@@ -1076,8 +1082,10 @@ def select(event, run_number, size, changed, wf_lanes=None, push_battery="full")
     return [lane for lane in LANES if lane in chosen], "; ".join(reasons)
 
 
-def vm_matrix(event):
+def vm_matrix(event, sound_gates_only=False):
     """The marlin-vm strategy matrix for this event."""
+    if sound_gates_only:
+        return {"include": [leg for leg in VM_PRIMARY if leg["profile"] == "lifecycle"]}
     legs = list(VM_PRIMARY)
     if event != "pull_request":
         legs += VM_REFERENCES
@@ -1125,14 +1133,22 @@ def main():
                         help="push only: light runs the fast battery (batched, #2062)")
     parser.add_argument("--draft", action="store_true",
                         help="a draft pull request: no proof lane until it is ready for review")
-    parser.add_argument("--core-apps-only", action="store_true",
+    narrow = parser.add_mutually_exclusive_group()
+    narrow.add_argument("--core-apps-only", action="store_true",
                         help="workflow_dispatch only: the native Core consumer and what it needs")
+    narrow.add_argument("--sound-gates-only", action="store_true",
+                        help="workflow_dispatch only: the lifecycle VM leg, which runs the sound gates")
     args = parser.parse_args()
     if args.core_apps_only and args.event != "workflow_dispatch":
         parser.error(f"--core-apps-only needs the event workflow_dispatch, not {args.event}")
+    if args.sound_gates_only and args.event != "workflow_dispatch":
+        parser.error(f"--sound-gates-only needs the event workflow_dispatch, not {args.event}")
     if args.core_apps_only:
         changed, lanes = [], list(CORE_APPS_ONLY)
         reason = "workflow_dispatch: core_apps_only, the native Core image, legs and join; not a full run"
+    elif args.sound_gates_only:
+        changed, lanes = [], list(SOUND_GATES_ONLY)
+        reason = "workflow_dispatch: sound_gates_only, the lifecycle VM leg's sound gates; not a full run"
     elif args.draft:
         changed, lanes, reason = [], [], "draft pull request (check job only) or skipped nightly (no check or proof lane)"
     else:
@@ -1142,8 +1158,8 @@ def main():
             wf_lanes = workflow_lanes(*workflow_texts(args.base))
         lanes, reason = select(args.event, args.run_number, args.size, changed, wf_lanes, args.push_battery)
     print("lanes=" + json.dumps(lanes, separators=(",", ":")))
-    print("vm_matrix=" + json.dumps(vm_matrix(args.event), separators=(",", ":")))
-    core = core_apps(args.event, lanes, changed)
+    print("vm_matrix=" + json.dumps(vm_matrix(args.event, args.sound_gates_only), separators=(",", ":")))
+    core = not args.sound_gates_only and core_apps(args.event, lanes, changed)
     print("core_apps=" + ("true" if core else "false"))
     message = (f"ci lanes: {', '.join(lanes) or 'none'}\nreason: {reason}\n"
                f"native Core consumer (image, legs, join): {'selected' if core else 'not selected'}\n")

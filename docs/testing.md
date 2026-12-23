@@ -31,7 +31,8 @@ threshold are unchanged. Boundary tests are not graphical qualification.
 
 Every push to `main`, the nightly schedule and `workflow_dispatch` run
 every proof lane but the merge queue's `gtk-shell-smoke` (see
-[Merge queue](#merge-queue)); a `core_apps_only` dispatch (below) does not.
+[Merge queue](#merge-queue)); a `core_apps_only` or `sound_gates_only`
+dispatch (below) does not.
 `select-lanes` and `check` always run, except that the nightly
 (05:07 UTC) skips `check` and every proof lane when a push,
 nightly or dispatch already passed the full battery on the same commit; only
@@ -46,7 +47,7 @@ same (`scripts/lib/ci-select-lanes-tests.py` checks it). Such a skipped
 nightly also misses drift in the base images and the native Core consumer,
 which pushes do not run; dispatch `ci` to check those.
 
-To measure only the native Core consumer, dispatch `ci` with its one input:
+To measure only the native Core consumer, dispatch `ci` with one input:
 `gh workflow run ci.yml --ref main -f core_apps_only=true`. That runs the
 Core image, its legs and their join, plus `check` and the packages they need
 (`scripts/ci-select-lanes --core-apps-only`), and skips the VM lifecycle
@@ -54,7 +55,19 @@ matrix. It is a measurement, not a full run: its gate reports as
 `core-apps-gate`, never `ci-gate`, and its `parity-ledger` is skipped, so
 neither the beta plan nor the nightly counts it as a passed battery. While it
 runs, or if it fails, `scripts/tuna-beta-plan` does hold back a beta of that
-commit, as for any `ci` run. A dispatch without the input runs every lane.
+commit, as for any `ci` run. A dispatch without either input runs every lane.
+
+To measure only the installed-VM sound gates (V-SOUND-FEEDBACK,
+V-SOUND-PROFILE, V-SOUND-BALANCE and V-SOUND-PROFILE-RESTART), dispatch
+`gh workflow run ci.yml --ref main -f sound_gates_only=true`. That runs the
+`marlin-vm` lifecycle leg alone, plus `check` and the packages it needs
+(`scripts/ci-select-lanes --sound-gates-only`), and the four
+`sound-*-report` jobs. In this dispatch only, a report whose gate did not pass
+fails, and its log ends with the evidence and the verdict line. It is a
+measurement too: its gate reports as `sound-gates-gate`, never `ci-gate`, and
+does not wait for the reports, `parity-ledger` is skipped, and a run that
+fails holds back a beta of its commit in the same way. The two inputs cannot
+be combined: `select-lanes` fails.
 
 `check` is three jobs side by side: `check` (the Rust tests), `check-scripts`
 (the scripts' own tests) and `check-lint` (formatting, clippy, the vendored
@@ -119,10 +132,11 @@ when any selected job fails or is cancelled. Only unselected proof lanes may
 be skipped, and `check` only on a [skipped nightly](#which-lanes-a-pull-request-runs);
 the `native-core-apps` join in particular must succeed whenever
 its consumer was selected, so a skipped join fails the gate too. To run
-every lane on a branch, dispatch `ci` on it without `core_apps_only`.
+every lane on a branch, dispatch `ci` on it without either input.
 
 On push, schedule and dispatch that job reports as the check `ci-gate`, except
-that a `core_apps_only` dispatch reports it as `core-apps-gate`. On a
+that a `core_apps_only` dispatch reports it as `core-apps-gate` and a
+`sound_gates_only` one as `sound-gates-gate`. On a
 pull request or merge group it reports as `proof-lanes`, and the check named
 `ci-gate` that the ruleset requires comes from `pr-gate`. `pr-gate` waits
 only for `select-lanes` and `check`. A pull request therefore merges on

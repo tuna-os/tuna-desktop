@@ -370,6 +370,12 @@ class Report(unittest.TestCase):
         self.assertIn("  'native-core-apps-data': recovered 1, failed again 0\n"
                       "  'core-apps-gate': recovered 1 (1 as a consequence), failed again 0\n", out)
 
+    def test_a_sound_gates_only_gate_is_a_consequence(self):
+        # A sound_gates_only dispatch reports its gate as "sound-gates-gate".
+        out = self.report([job("marlin-vm", "failure"), job("sound-gates-gate", "failure")],
+                          [job("marlin-vm"), job("sound-gates-gate")], event="workflow_dispatch")
+        self.assertIn("'sound-gates-gate' failure in 'Run the proof': recovered (consequence)\n", out)
+
     def test_a_cancelled_sibling_neither_recovers_nor_causes(self):
         shards = [job("gtk-shell-shard (1)", "cancelled"), job("gtk-shell-shard (3)", "failure")]
         out = self.report([*shards, job("ci-gate", "failure")],

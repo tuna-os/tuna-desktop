@@ -731,7 +731,7 @@ class Workflow(unittest.TestCase):
     def test_sound_feedback_report_names_its_artifact_after_the_verdict(self):
         job = self.jobs['sound-feedback-report']
         report = self.step(job, 'Report gate result')
-        upload = job['steps'][-1]
+        upload = job['steps'][-2]
         self.assertEqual(upload['uses'], 'actions/upload-artifact@v7.0.2')
         self.assertEqual(upload['with']['name'],
                          f"${{{{ matrix.report }}}}-${{{{ steps.{report['id']}.outputs.verdict || 'MISSING' }}}}")
@@ -830,6 +830,58 @@ class Workflow(unittest.TestCase):
                         self.assertFalse(any(out.startswith('::error::') for out in ran.stdout.splitlines()))
                         if evidence is not None:
                             self.assertIn(evidence, ran.stdout)
+
+    def test_only_a_sound_gates_only_dispatch_fails_a_report_that_did_not_pass(self):
+        job = self.jobs['sound-feedback-report']
+        step = job['steps'][-1]
+        self.assertEqual(step['name'], 'Fail a sound-only measurement with its reason')
+        self.assertEqual(step['env'], {'REPORT': '${{ matrix.report }}', 'GATE': '${{ matrix.gate }}'})
+        self.assertNotIn('${{', step['run'])
+        # `inputs` is empty on push, schedule and pull requests, and the input
+        # is false on an ordinary dispatch. An empty verdict is a missing one.
+        self.assertEqual(step['if'], "${{ !cancelled() && inputs.sound_gates_only && "
+                                     "steps.report.outputs.verdict != 'PASS' }}")
+        self.assertEqual([other.get('name') for other in job['steps'] if 'exit 1' in other.get('run', '')],
+                         [step['name']])
+
+    def test_a_failed_sound_only_measurement_ends_with_its_reason(self):
+        step = self.jobs['sound-feedback-report']['steps'][-1]
+        report, gate = 'sound-profile', 'V-SOUND-PROFILE'
+
+        def run_step(files):
+            with tempfile.TemporaryDirectory() as tmp:
+                for name, text in files.items():
+                    path = Path(tmp, 'report-out', name)
+                    path.parent.mkdir(exist_ok=True)
+                    path.write_text(text)
+                ran = subprocess.run(['bash', '-eo', 'pipefail', '-c', step['run']], cwd=tmp,
+                                     env={**os.environ, 'REPORT': report, 'GATE': gate},
+                                     capture_output=True, text=True, timeout=30)
+            self.assertEqual(ran.returncode, 1, ran.stdout + ran.stderr)
+            lines = ran.stdout.splitlines()
+            # Everything but the last line is printed with commands stopped.
+            stop = re.fullmatch(r'::stop-commands::([0-9a-f]{32})', lines[0])
+            self.assertTrue(stop, lines[0])
+            self.assertEqual(lines[-2], f'::{stop[1]}::')
+            return stop[1], lines[1:-2], lines[-1]
+
+        verdict = f'{gate} (report-only): FAIL no profile row'
+        token, body, last = run_step({
+            'verdict.txt': verdict + '\n',
+            # Neither file ends in a newline: the resume line stays its own.
+            f'{report}-result.json': '{"passed": false,\n::error::injected\n"detail": "no profile row"}',
+            f'{report}.json': 'EARLY' + 'x' * 20000 + 'LATE'})
+        self.assertEqual((body[0], last), (verdict, verdict))
+        text = '\n'.join(body)
+        self.assertLess(text.index('::error::injected'), text.index('LATE'))
+        self.assertNotIn('EARLY', text)
+        self.assertLess(len(text), 8192 + 1000)
+        # A new token every time, so evidence cannot know it.
+        other, body, last = run_step({'verdict.txt': f'{gate} (report-only): FAIL result file missing\n'})
+        self.assertNotEqual(token, other)
+        self.assertEqual(last, f'{gate} (report-only): FAIL result file missing')
+        # The report step itself died: still a named reason.
+        self.assertEqual(run_step({})[2], f'{gate} (report-only): MISSING no verdict was written')
 
     def test_accounts_portal_activation_cannot_hold_the_arch_package_step_open(self):
         # A portal left behind by activation inherits the caller's stdout: read
