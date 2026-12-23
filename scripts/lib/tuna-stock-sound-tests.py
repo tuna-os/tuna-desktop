@@ -69,6 +69,44 @@ class GraphTests(unittest.TestCase):
                          {'sink': 'second', 'source': 'mic',
                           'volumes': {'first': [.027, .027], 'gone': None}})
 
+    def test_node_state(self):
+        playing = node('music', [1.0])
+        playing['info']['state'] = 'running'
+        self.assertEqual(sound.node_state([playing], 'music'), 'running')
+        self.assertIsNone(sound.node_state([playing], 'radio'))
+
+
+def record(role, name, ancestors, showing=True):
+    return {'role': role, 'name': name, 'ancestors': ancestors, 'showing': showing}
+
+
+ROWS = [
+    record('list', '', []),
+    record('list item', '', [0]),
+    record('label', 'Music', [0, 1]), record('slider', 'Output Volume', [0, 1]),
+    record('list item', '', [0]),
+    record('label', 'Radio', [0, 4]), record('slider', 'Output Volume', [0, 4])]
+
+
+class RowTests(unittest.TestCase):
+    def test_the_slider_is_the_one_in_the_named_row(self):
+        self.assertEqual(sound.row_control(ROWS, 'Music', 'slider'), 3)
+        self.assertEqual(sound.row_control(ROWS, 'Radio', 'slider'), 6)
+
+    def test_a_missing_row_or_control_is_none(self):
+        self.assertIsNone(sound.row_control(ROWS, 'Video', 'slider'))
+        self.assertIsNone(sound.row_control(ROWS, 'Music', 'button'))
+
+    def test_hidden_rows_do_not_count(self):
+        hidden = [{**item, 'showing': index not in (2, 3)} for index, item in enumerate(ROWS)]
+        self.assertIsNone(sound.row_control(hidden, 'Music', 'slider'))
+
+    def test_an_ambiguous_row_is_refused(self):
+        twice = ROWS + [record('list item', '', [0]), record('label', 'Music', [0, 7]),
+                        record('slider', 'Output Volume', [0, 7])]
+        with self.assertRaisesRegex(ValueError, '2 showing slider controls'):
+            sound.row_control(twice, 'Music', 'slider')
+
 
 if __name__ == '__main__':
     unittest.main()
