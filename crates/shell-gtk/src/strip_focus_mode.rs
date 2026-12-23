@@ -11,12 +11,13 @@ use crate::layout_mode;
 
 const KEY_FOCUS_MODE: &str = "center-focused-column";
 
-/// The panel icon for a mode nick (`never`, `always`, `on-overflow`);
+/// The panel icon for a mode nick (`never`, `always`, `on-overflow`, `edge`);
 /// unknown values read as the default, `never`.
 pub fn icon(nick: &str) -> &'static str {
     match nick {
         "always" => "format-justify-center-symbolic",
         "on-overflow" => "format-justify-fill-symbolic",
+        "edge" => "format-justify-right-symbolic",
         _ => "format-justify-left-symbolic",
     }
 }
@@ -26,6 +27,7 @@ pub fn tooltip(nick: &str) -> &'static str {
     match nick {
         "always" => "Focused column: centered",
         "on-overflow" => "Focused column: centered when too wide",
+        "edge" => "Focused column: at the nearest edge",
         _ => "Focused column: scroll only as needed",
     }
 }
@@ -99,7 +101,7 @@ mod tests {
     use super::*;
     use crate::test_settings::SettingsFixture;
 
-    const NICKS: [&str; 3] = ["never", "always", "on-overflow"];
+    const NICKS: [&str; 4] = ["never", "always", "on-overflow", "edge"];
 
     #[test]
     fn every_focus_mode_has_its_own_icon_and_tooltip() {
@@ -109,6 +111,7 @@ mod tests {
         assert_eq!(tips.len(), NICKS.len());
         assert_eq!(icon("bogus"), icon("never"));
         assert_eq!(tooltip("always"), "Focused column: centered");
+        assert_eq!(tooltip("edge"), "Focused column: at the nearest edge");
     }
 
     #[test]
@@ -129,7 +132,7 @@ mod tests {
         assert!(!shown().0);
         layout.set_string("layout-mode", "scrolling").unwrap();
         assert_eq!(shown(), (true, icon("never"), tooltip("never")));
-        for nick in ["always", "on-overflow"] {
+        for nick in ["always", "on-overflow", "edge"] {
             strip.set_string("center-focused-column", nick).unwrap();
             assert_eq!(shown(), (true, icon(nick), tooltip(nick)));
         }

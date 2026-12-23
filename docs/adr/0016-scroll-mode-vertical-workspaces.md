@@ -285,8 +285,8 @@ What it starts from:
 - Per-workspace offsets: `scroll_view_offset_is_restored_per_workspace` in
   `crates/compositor/tests/windows.rs`, reported as
   `G-SCROLL-WORKSPACE-VIEW`.
-- The arrow chords that ignore Alt: the arrow branch of `on_workspace_key`
-  in `crates/compositor/src/windows.rs`, read from source. It takes the
-  Super+Alt arrows that `strip_chord` declines.
+- The arrow chords that ignore Alt: the Super+Alt arrow defaults of
+  `org.tuna.shell.strip.keybindings`
+  (`share/glib-2.0/schemas/org.tuna.shell.gschema.xml`).
 - Open: the owner decision, then slices 1 to 5 with the tests and proofs
   they name.

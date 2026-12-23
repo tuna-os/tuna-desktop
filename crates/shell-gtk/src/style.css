@@ -86,6 +86,12 @@ window.tuna-panel {
   margin: 0 6px;
 }
 
+/* Scroll mode's position bar (strip_view.rs draws it in this colour). */
+.tuna-panel .strip-view {
+  color: #ffffff;
+  margin: 0 6px;
+}
+
 /* The hover-click chooser's button is 60px wide in GNOME 51. */
 .tuna-panel menubutton.panel-button.dwell-click > button {
   padding: 0 15px;

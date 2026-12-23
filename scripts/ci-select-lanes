@@ -171,6 +171,8 @@ CODE_OWNED = [
     ("crates/compositor/src/animation.rs", ["desktop-proofs"]),
     ("crates/compositor/src/animation_settings.rs", ["desktop-proofs"]),
     ("crates/compositor/src/spring.rs", ["desktop-proofs"]),
+    # G-SCROLL-WINDOW-ANIMATIONS (#2025): its window open and close keys.
+    ("crates/compositor/src/window_lifecycle.rs", ["desktop-proofs"]),
     ("crates/compositor/tests/windows.rs", ["desktop-proofs"]),
     ("crates/compositor/src/dnd_overview.rs", ["desktop-proofs"]),
     ("crates/compositor/src/runtime.rs", ["desktop-proofs", "drm-smoke"]),
@@ -336,6 +338,8 @@ OWNED = [
     ("crates/extension/src/bin/broker.rs", ["gtk-shell"]),
     ("crates/extension/src/broker_process.rs", ["gtk-shell"]),
     ("crates/extension/src/bin/hello.rs", ["gtk-shell"]),
+    # What read-system-status tells extensions: G-SYSTEM-STATUS.
+    ("crates/extension/src/system_status.rs", ["gtk-shell"]),
     # The dbus-talk filter and the sandbox it is part of: gtk-shell runs
     # their process tests (#1903).
     ("crates/extension/src/bus_proxy.rs", ["gtk-shell"]),

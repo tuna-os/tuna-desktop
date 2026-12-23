@@ -1,22 +1,25 @@
 # P-EX-17
 
-**Behavior:** Extension API `tone` (Tuna extension beyond GNOME 51, whose extensions style their own icons): an extension marks its indicator, panel menu or Quick Settings toggle `accent`, `warning` or `error`; the shell colours the icon and says the tone in the accessible description
+**Behavior:** Extension API `read-system-status` (Tuna extension beyond GNOME 51; GNOME Shell extensions read these files themselves): an extension subscribes to `restart-pending` and `uptime` and is sent each value once and again as it changes
 
 **Status:** partial
 
-**Owner:** Not yet: a nested gate for panel menus, toggles and `accent`, which are widget-tested only. Owner: shell; tracked in [#1969](https://github.com/tuna-os/tuna-desktop/issues/1969)
+**Owner:** Not yet: Power Status still detects a pending restart itself. Owner: extension ports
 
 **Tests:**
 
-- proof:G-EXTENSIONS
-- cargo:tones_round_trip_and_a_missing_or_unknown_one_is_normal
-- cargo:with_tone_marks_contributions_and_nothing_else
-- cargo:a_contributions_tone_reaches_the_shell_and_updates_in_place
-- cargo:headless_host_renders_updates_and_stays_bounded_under_a_hostile_sequence
+- proof:G-SYSTEM-STATUS
+- cargo:each_restart_marker_is_detected_with_its_mtime
+- cargo:a_staged_bootc_deployment_is_detected_without_inventing_since
+- cargo:nothing_staged_or_a_failing_bootc_is_not_pending
+- cargo:restart_is_sent_on_subscribe_and_on_change_and_uptime_hourly
+- cargo:subscribing_needs_read_system_status
+- cargo:unknown_topics_are_denied_so_extensions_can_probe
+- cargo:a_restart_marker_reaches_a_subscribed_extension_with_since
 
 **Evidence:**
 
-The shell puts libadwaita's own style class on the icon (`crates/shell-gtk/src/extensions/mod.rs`, `set_tone`), so an extension never names a colour.
-The headless GTK test follows the class and the accessible description of all three contributions through every tone, in place.
-In the nested proof a sample's panel icon goes from plain to warning, error and back: `scripts/lib/tuna-icon-tone.py` reads the description and the icon's pixels.
-See [extensions](../extensions.md#protocol).
+The host that owns the extensions detects and polls (`crates/extension/src/system_status.rs`), in the shell and in the standalone broker alike;
+in the nested proof a fixture `reboot-required` marker appears and the sample extension receives `restart-pending` with the marker's time as `since`, then the all-clear when it goes, and nothing once the capability is revoked.
+`bootc status` is tested with a stand-in program only, not on an image-based system.
+[docs/extensions.md](../extensions.md#system-status), [security-model.md](../security-model.md#system-status-topics)

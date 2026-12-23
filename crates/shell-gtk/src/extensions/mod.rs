@@ -49,6 +49,7 @@ use tuna_extension::protocol::{
     Event, FrameError, FrameReader, IconTone, IndicatorArea, MenuItem, MenuItemKind, PanelBox,
     PanelPlacement,
 };
+use tuna_extension::system_status::{Monitor, Topic};
 use tuna_extension::{supervisor, Capability};
 
 use self::registry::{Action, Registry, Settings, State};
@@ -230,6 +231,8 @@ pub struct Host {
     breadcrumb: RefCell<crash_guard::Breadcrumb>,
     /// Whether a timeout to expire the breadcrumb is pending.
     breadcrumb_timer: std::cell::Cell<bool>,
+    /// Detects what `read-system-status` extensions subscribe to.
+    monitor: RefCell<Monitor>,
 }
 
 impl Host {
@@ -276,6 +279,7 @@ impl Host {
             guard_dir: crash_guard::default_session_dir(),
             breadcrumb: RefCell::new(crash_guard::Breadcrumb::open(None)),
             breadcrumb_timer: std::cell::Cell::new(false),
+            monitor: RefCell::new(Monitor::from_env()),
         });
         let weak = Rc::downgrade(&host);
         glib::spawn_future_local(async move {
@@ -342,7 +346,10 @@ impl Host {
         }
         let labels: Vec<bool> = children
             .iter()
-            .map(|c| c.has_css_class(crate::workspace_names::LABEL_CLASS))
+            .map(|c| {
+                c.has_css_class(crate::workspace_names::LABEL_CLASS)
+                    || c.has_css_class(crate::strip_view::CLASS)
+            })
             .collect();
         let items = panel_items(&labels);
         let after = insert_after(items.len(), placement.position).map(|i| &children[items[i]]);
@@ -981,6 +988,33 @@ impl Host {
                 Err(fault) => self.fault(&id, generation, fault),
             }
         }
+        self.send_status(Instant::now());
+    }
+
+    /// Read the subscribed topics and send each extension what it is
+    /// owed. Nothing is read without a subscriber.
+    fn send_status(self: &Rc<Self>, now: Instant) {
+        let topics: Vec<Topic> = self
+            .conns
+            .borrow()
+            .values()
+            .flat_map(|c| c.session.topics())
+            .collect();
+        if topics.is_empty() {
+            return;
+        }
+        let readings = self.monitor.borrow_mut().read(&topics, now);
+        let due: Vec<(String, Vec<Event>)> = self
+            .conns
+            .borrow_mut()
+            .iter_mut()
+            .map(|(id, c)| (id.clone(), c.session.status_due(&readings, now)))
+            .collect();
+        for (id, events) in due {
+            for event in &events {
+                self.send(&id, event);
+            }
+        }
     }
 
     fn frame(self: &Rc<Self>, id: &str, generation: u64, frame: &[u8]) {
@@ -1007,6 +1041,7 @@ impl Host {
                 self.run(actions);
                 self.changed();
             }
+            Ok(Outcome::Subscribed) => self.send_status(now),
             Ok(Outcome::Reply(event)) => self.send(id, &event),
             Ok(Outcome::Notify {
                 title,
@@ -1952,8 +1987,8 @@ fn insert_after(children: usize, position: u32) -> Option<usize> {
 }
 
 /// The panel items a placement counts, each as the index of its last
-/// widget: the workspace name (`labels`) belongs to the item before it, so
-/// positions stay GNOME's.
+/// widget: the workspace name and the position bar (`labels`) belong to the
+/// item before them, so positions stay GNOME's.
 fn panel_items(labels: &[bool]) -> Vec<usize> {
     (0..labels.len())
         .filter(|&i| labels.get(i + 1) != Some(&true))
@@ -2240,6 +2275,8 @@ mod tests {
         assert_eq!(panel_items(&[false, true, false, false]), [1, 2, 3]);
         // A menu ahead of Activities.
         assert_eq!(panel_items(&[false, false, true]), [0, 2]);
+        // Activities, the workspace name, the position bar, an extension.
+        assert_eq!(panel_items(&[false, true, true, false]), [2, 3]);
     }
 
     /// Build an extension session and its connection inside a headless
@@ -2515,6 +2552,7 @@ mod tests {
         draws_subtitles_switches_and_progress_in_both_menus();
         an_indeterminate_bar_moves_only_while_it_is_on_screen();
         tones_set_the_icons_class_and_the_accessible_description();
+        a_subscribed_extension_is_sent_restart_pending_on_change();
     }
 
     /// Whether `widget`'s accessible description is `text`, or unset for
@@ -2615,6 +2653,36 @@ mod tests {
             }
             render(&host, id, &Request::Remove { key: "k".into() });
         }
+    }
+
+    fn a_subscribed_extension_is_sent_restart_pending_on_change() {
+        let root = tempfile::tempdir().unwrap();
+        std::fs::create_dir(root.path().join("run")).unwrap();
+        let host = Host::headless();
+        host.monitor.replace(Monitor::new(root.path()));
+        let id = "org.example.Status";
+        let sent = connected(&host, id, &[Capability::ReadSystemStatus]);
+        let other = connected(&host, "org.example.Other", &[Capability::ReadSystemStatus]);
+        let next = || {
+            sent.try_recv()
+                .ok()
+                .map(|f| serde_json::from_slice::<serde_json::Value>(&f[4..]).unwrap())
+        };
+        let subscribe = Request::Subscribe {
+            topic: "restart-pending".into(),
+        };
+        render(&host, id, &subscribe);
+        assert_eq!(next().unwrap()["value"]["pending"], false);
+        host.send_status(Instant::now());
+        assert_eq!(next(), None, "unchanged");
+        std::fs::write(root.path().join("run/reboot-required"), "").unwrap();
+        host.send_status(Instant::now());
+        let event = next().expect("the change is sent");
+        assert_eq!(event["type"], "status");
+        assert_eq!(event["topic"], "restart-pending");
+        assert_eq!(event["value"]["source"], "reboot-required");
+        assert!(event["value"]["since"].is_u64());
+        assert!(other.try_recv().is_err(), "only subscribers are told");
     }
 
     /// Every descendant of `root` of type `T`, in order.

@@ -446,7 +446,9 @@ fi
 valent_gate
 command_menu_gate
 tailscale_gate
+power_status_gate
 decoration_gate
+system_status_gate
 
 # The comparison slice runs old binaries that predate these tray gates.
 if [ "$GRID_CANCEL_ONLY" != 1 ]; then

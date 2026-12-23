@@ -20,6 +20,7 @@ use crate::protocol::{
     decode_request, DecodeError, Event, IconTone, IndicatorArea, MenuItem, MenuItemKind,
     NotifyAction, PanelPlacement, Request, FEATURES,
 };
+use crate::system_status::{Readings, Subscriptions, Topic};
 use crate::API_VERSION;
 
 /// What the shell draws for one contribution.
@@ -125,6 +126,8 @@ pub enum Outcome {
         id: String,
         actions: Vec<NotifyAction>,
     },
+    /// A topic was subscribed: send what [`Session::status_due`] owes.
+    Subscribed,
     /// Send this event back (a refusal).
     Reply(Event),
 }
@@ -215,6 +218,7 @@ pub struct Session {
     notices: Vec<(String, BTreeSet<String>)>,
     ping_serial: u64,
     awaiting_pong: Option<u64>,
+    subscriptions: Subscriptions,
 }
 
 impl Session {
@@ -234,6 +238,7 @@ impl Session {
             notices: Vec::new(),
             ping_serial: 0,
             awaiting_pong: None,
+            subscriptions: Subscriptions::default(),
         }
     }
 
@@ -319,6 +324,20 @@ impl Session {
                 }
                 Ok(Outcome::Nothing)
             }
+            Request::Subscribe { topic } => Ok(match Topic::parse(&topic) {
+                Some(topic) => {
+                    self.subscriptions.add(topic);
+                    Outcome::Subscribed
+                }
+                None => deny(kind, "unknown topic"),
+            }),
+            Request::Unsubscribe { topic } => Ok(match Topic::parse(&topic) {
+                Some(topic) => {
+                    self.subscriptions.remove(topic);
+                    Outcome::Nothing
+                }
+                None => deny(kind, "unknown topic"),
+            }),
             Request::Remove { key } => Ok(if self.contributions.remove(&key).is_some() {
                 Outcome::Removed(key)
             } else {
@@ -481,6 +500,9 @@ impl Session {
                 c.items_mut().iter_mut().for_each(|i| i.copy.clear());
             }
         }
+        if cap == Capability::ReadSystemStatus {
+            self.subscriptions.clear();
+        }
         let gone: Vec<String> = self
             .contributions
             .iter()
@@ -491,6 +513,17 @@ impl Session {
             self.contributions.remove(key);
         }
         gone
+    }
+
+    /// The topics this extension is subscribed to.
+    pub fn topics(&self) -> impl Iterator<Item = Topic> + '_ {
+        self.subscriptions.topics()
+    }
+
+    /// The status events owed now: each subscribed topic's first or
+    /// changed value.
+    pub fn status_due(&mut self, readings: &Readings, now: Instant) -> Vec<Event> {
+        self.subscriptions.due(readings, now)
     }
 
     /// The next heartbeat. `Err` when the previous ping went
