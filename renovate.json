@@ -18,6 +18,16 @@
         "reis"
       ],
       "dependencyDashboardApproval": true
+    },
+    {
+      "description": "The gdm51-native-package job's Arch image must equal the factory pin at the tunaos-packages commit named beside it; moving the digest alone fails that job and skips marlin-vm. Update both together by hand (#365).",
+      "matchFileNames": [
+        ".github/workflows/ci.yml"
+      ],
+      "matchPackageNames": [
+        "docker.io/library/archlinux"
+      ],
+      "enabled": false
     }
   ],
   "customManagers": [

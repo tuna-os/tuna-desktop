@@ -9,13 +9,20 @@ own copy, and still refuses anything else (PAM files, session files, a second
 mismatch, or a unit that is not the candidate's). The overlay's Python is
 embedded in a Containerfile heredoc, so this extracts and runs the helper."""
 import hashlib
+import json
 import os
 import pathlib
+import re
 import tempfile
 import unittest
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 CONTAINERFILE = ROOT / "packaging/marlin/vm-lane/gdm51/Containerfile"
+WORKFLOW = ROOT / ".github/workflows/ci.yml"
+RENOVATE = ROOT / "renovate.json"
+FACTORY_COMMIT = "7b52bdf34be22bc60fef62b157be64b589b13f6a"
+FACTORY_IMAGE = ("docker.io/library/archlinux@sha256:"
+                 "2fd1ae548076c67bcd41098ddd44e799058010e8d55f085d453dbb890e706860")
 UNIT_BEFORE = b"[Unit]\nAfter=rc-local.service\n"
 UNIT_AFTER = b"[Unit]\nAfter=rc-local.service\nAfter=accounts-daemon.service\n"
 
@@ -107,6 +114,34 @@ class Reconcile(unittest.TestCase):
         receipt = self.receipt(sha(b"something else"))
         with self.assertRaisesRegex(SystemExit, "not the pre-install gdm.service"):
             self.run_reconcile(receipt)
+
+
+class FactoryPin(unittest.TestCase):
+    """gdm51-native-package refuses an Arch image other than the one that
+    manifests/package-factory.yaml names at the pinned tunaos-packages commit,
+    and marlin-vm is skipped when it does. The two pins move together."""
+
+    def test_workflow_pairs_the_factory_commit_with_its_arch_image(self):
+        job = re.search(r"^  gdm51-native-package:\n(.*?)(?=^  [\w-]+:|\Z)",
+                        WORKFLOW.read_text(), re.M | re.S).group(1)
+        pins = (re.findall(r"^ +ref: (\S+)$", job, re.M),
+                re.findall(r"^ +sha = '([^']+)'$", job, re.M),
+                re.findall(r"^ +image = '([^']+)'$", job, re.M))
+        self.assertEqual(
+            pins, ([FACTORY_COMMIT], [FACTORY_COMMIT], [FACTORY_IMAGE]),
+            "update the tunaos-packages commit and the Arch digest together, both from "
+            "manifests/package-factory.yaml (targets.arch.probe_images.x86_64) at that commit")
+
+    def test_renovate_does_not_move_the_arch_image_alone(self):
+        rules = json.loads(RENOVATE.read_text())["packageRules"]
+        holds = [rule for rule in rules
+                 if rule.get("matchPackageNames") == ["docker.io/library/archlinux"]]
+        self.assertEqual(len(holds), 1, "renovate.json must hold the gdm51 factory Arch digest")
+        # An extra matcher would narrow the hold, so compare the whole rule.
+        self.assertEqual({key: value for key, value in holds[0].items() if key != "description"},
+                         {"matchFileNames": [".github/workflows/ci.yml"],
+                          "matchPackageNames": ["docker.io/library/archlinux"],
+                          "enabled": False})
 
 
 if __name__ == "__main__":
