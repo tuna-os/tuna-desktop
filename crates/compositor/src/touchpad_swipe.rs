@@ -47,8 +47,9 @@ impl Orientation {
     }
 }
 
-/// `org.tuna.shell.strip strip-swipe-fingers`: how many fingers scroll
-/// the strip sideways in scroll mode (#2028).
+/// `org.tuna.shell.strip strip-swipe-fingers` and
+/// `workspace-swipe-fingers`: how many fingers scroll the strip sideways,
+/// and switch workspaces up and down, in scroll mode (#2028).
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub enum StripSwipeFingers {
     /// niri's.
@@ -90,12 +91,17 @@ pub enum ScrollModeSwipe {
 
 impl ScrollModeSwipe {
     /// A sideways swipe with `strip` fingers is the strip's and a
-    /// vertical one with three switches workspaces; every other swipe
-    /// keeps GNOME's gesture.
-    pub fn of(orientation: Orientation, fingers: u32, strip: StripSwipeFingers) -> Self {
+    /// vertical one with `workspace` fingers switches workspaces; every
+    /// other swipe keeps GNOME's gesture.
+    pub fn of(
+        orientation: Orientation,
+        fingers: u32,
+        strip: StripSwipeFingers,
+        workspace: StripSwipeFingers,
+    ) -> Self {
         match orientation {
             Orientation::Horizontal if strip.count() == Some(fingers) => Self::Strip,
-            Orientation::Vertical if fingers == GESTURE_FINGER_COUNT => Self::Workspaces,
+            Orientation::Vertical if workspace.count() == Some(fingers) => Self::Workspaces,
             _ => Self::Gnome,
         }
     }
@@ -266,7 +272,9 @@ mod tests {
             ("unknown", [Strip, Gnome, Gnome]),
         ] {
             let strip = StripSwipeFingers::from_nick(nick);
-            let of = |orientation| [3, 4, 5].map(|n| ScrollModeSwipe::of(orientation, n, strip));
+            let of = |orientation| {
+                [3, 4, 5].map(|n| ScrollModeSwipe::of(orientation, n, strip, Default::default()))
+            };
             assert_eq!(of(Orientation::Horizontal), sideways, "{nick}");
             // The key leaves the vertical gestures alone.
             assert_eq!(
@@ -274,6 +282,26 @@ mod tests {
                 [Workspaces, Gnome, Gnome],
                 "{nick}"
             );
+        }
+    }
+
+    #[test]
+    fn workspace_swipe_fingers_pick_the_vertical_swipe_that_switches_workspaces() {
+        use ScrollModeSwipe::{Gnome, Strip, Workspaces};
+        for (nick, vertical) in [
+            ("three", [Workspaces, Gnome, Gnome]),
+            ("four", [Gnome, Workspaces, Gnome]),
+            ("disabled", [Gnome, Gnome, Gnome]),
+            ("unknown", [Workspaces, Gnome, Gnome]),
+        ] {
+            let workspace = StripSwipeFingers::from_nick(nick);
+            let of = |orientation| {
+                [3, 4, 5]
+                    .map(|n| ScrollModeSwipe::of(orientation, n, Default::default(), workspace))
+            };
+            assert_eq!(of(Orientation::Vertical), vertical, "{nick}");
+            // The key leaves the sideways gestures alone.
+            assert_eq!(of(Orientation::Horizontal), [Strip, Gnome, Gnome], "{nick}");
         }
     }
 

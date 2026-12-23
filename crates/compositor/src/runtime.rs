@@ -1360,6 +1360,9 @@ pub struct Runtime {
     /// `org.tuna.shell.strip strip-swipe-fingers`: the sideways swipe
     /// that scrolls the strip while `strip_swipe_niri`.
     strip_swipe_fingers: crate::touchpad_swipe::StripSwipeFingers,
+    /// `org.tuna.shell.strip workspace-swipe-fingers`: the up or down
+    /// swipe that switches workspaces while `strip_swipe_niri`.
+    workspace_swipe_fingers: crate::touchpad_swipe::StripSwipeFingers,
     /// `org.tuna.shell.strip strip-swipe-sensitivity` and
     /// `strip-swipe-friction`, for the next strip swipe.
     strip_swipe_tuning: crate::strip_swipe::SwipeTuning,
@@ -2303,6 +2306,7 @@ impl Runtime {
             shell_swipe: Default::default(),
             strip_swipe_niri: true,
             strip_swipe_fingers: Default::default(),
+            workspace_swipe_fingers: Default::default(),
             strip_swipe_tuning: Default::default(),
             animation_keys: None,
             swipe_target: SwipeTarget::None,
@@ -3852,6 +3856,7 @@ impl Runtime {
             }),
             "strip_swipe": self.manager.strip_swiping(),
             "strip_swipe_fingers": self.strip_swipe_fingers.count(),
+            "workspace_swipe_fingers": self.workspace_swipe_fingers.count(),
             "strip_swipe_sensitivity": self.strip_swipe_tuning.sensitivity,
             "strip_swipe_friction": self.strip_swipe_tuning.friction,
             // How the focused column is marked (#1497), and where
@@ -4976,9 +4981,10 @@ impl Runtime {
     /// moves the strip's view, vertical switches workspaces. Other swipes
     /// keep GNOME's trackers, so a four-finger vertical swipe opens the
     /// overview as niri's does. `org.tuna.shell.strip strip-swipe-fingers`
-    /// gives the strip four-finger horizontal swipes instead, or none
-    /// (#2028); `touchpad-swipe 'gnome'` keeps GNOME's mapping in scroll
-    /// mode too.
+    /// gives the strip four-finger horizontal swipes instead, or none, and
+    /// `workspace-swipe-fingers` does the same for the vertical swipes
+    /// that switch workspaces (#2028); `touchpad-swipe 'gnome'` keeps
+    /// GNOME's mapping in scroll mode too.
     fn begin_swipe_target(&mut self, orientation: crate::touchpad_swipe::Orientation, time: u32) {
         use crate::touchpad_swipe::{Orientation, ScrollModeSwipe};
         match self.scroll_mode_swipe(orientation) {
@@ -5081,6 +5087,7 @@ impl Runtime {
                 orientation,
                 self.shell_swipe.fingers(),
                 self.strip_swipe_fingers,
+                self.workspace_swipe_fingers,
             )
         } else {
             ScrollModeSwipe::Gnome
@@ -8890,6 +8897,15 @@ impl Runtime {
                     .unwrap_or_default();
                 if fingers != self.strip_swipe_fingers {
                     self.strip_swipe_fingers = fingers;
+                    self.publish_state();
+                }
+                let fingers = strip
+                    .workspace_swipe_fingers
+                    .as_deref()
+                    .map(crate::touchpad_swipe::StripSwipeFingers::from_nick)
+                    .unwrap_or_default();
+                if fingers != self.workspace_swipe_fingers {
+                    self.workspace_swipe_fingers = fingers;
                     self.publish_state();
                 }
                 let tuning = crate::strip_swipe::SwipeTuning {
