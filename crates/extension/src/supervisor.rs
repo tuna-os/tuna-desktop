@@ -19,6 +19,7 @@ use std::os::unix::process::CommandExt;
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
+use crate::bus_proxy::BusProxy;
 use crate::manifest::Manifest;
 use crate::sandbox::{self, Status};
 use crate::API_VERSION;
@@ -121,6 +122,9 @@ pub struct Launched {
     pub socket: UnixStream,
     /// What containment is in force; "not sandboxed" when none.
     pub sandbox: Status,
+    /// The D-Bus filter, when the manifest declares `dbus-talk`. Keep it
+    /// as long as the extension runs: dropping it cuts both buses off.
+    pub proxy: Option<BusProxy>,
 }
 
 /// Where an extension's output goes: its own journal stream, tagged
@@ -134,7 +138,8 @@ fn output(manifest: &Manifest, priority: u8) -> Stdio {
 /// Spawn `manifest`'s binary with a fresh socket pair on its standard
 /// input, sandboxed ([`crate::sandbox`]). Standard output and error go
 /// to the journal under the extension's id (`SYSLOG_IDENTIFIER`), or to
-/// the shell's own output where there is no journald.
+/// the shell's own output where there is no journald. An extension that
+/// declares `dbus-talk` does not start without its filter.
 pub fn launch(manifest: &Manifest) -> io::Result<Launched> {
     launch_with_stderr(manifest, output(manifest, crate::journal::WARNING))
 }
@@ -144,6 +149,12 @@ pub fn launch_with_stderr(manifest: &Manifest, stderr: Stdio) -> io::Result<Laun
     let lookup = |k: &str| std::env::var_os(k);
     let (ours, theirs) = UnixStream::pair()?;
     let env = environment(manifest, lookup);
+    let proxy = manifest
+        .sandbox
+        .as_ref()
+        .and_then(|sandbox| sandbox.dbus_talk.as_deref())
+        .map(|names| BusProxy::start(names, &lookup))
+        .transpose()?;
     let mut command = Command::new(&manifest.exec);
     command
         .env_clear()
@@ -152,8 +163,14 @@ pub fn launch_with_stderr(manifest: &Manifest, stderr: Stdio) -> io::Result<Laun
         .stdin(Stdio::from(OwnedFd::from(theirs)))
         .stdout(output(manifest, crate::journal::INFO))
         .stderr(stderr);
+    if let Some(proxy) = &proxy {
+        command.envs(proxy.environment());
+    }
     let status = if manifest.sandbox.is_some() {
-        let plan = sandbox::plan(manifest, &lookup);
+        let mut plan = sandbox::plan(manifest, &lookup);
+        if let Some(proxy) = &proxy {
+            plan.allow_sockets(&proxy.sockets());
+        }
         let status = plan.status;
         // SAFETY: `plan` allocates nothing and uses only syscalls.
         unsafe {
@@ -169,6 +186,7 @@ pub fn launch_with_stderr(manifest: &Manifest, stderr: Stdio) -> io::Result<Laun
         child,
         socket: ours,
         sandbox: status,
+        proxy,
     })
 }
 
@@ -320,6 +338,7 @@ mod tests {
                 child,
                 socket: ours,
                 sandbox: Status::default(),
+                proxy: None,
             }
         };
         let limits = std::fs::read_to_string(format!("/proc/{}/limits", child.id())).unwrap();

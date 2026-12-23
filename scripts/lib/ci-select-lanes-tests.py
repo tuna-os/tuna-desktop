@@ -292,7 +292,11 @@ class Selection(unittest.TestCase):
         # The extension broker's gate (G-EXTENSION-BROKER) needs no other lane.
         for path in ("crates/extension/src/bin/broker.rs", "crates/extension/src/bin/hello.rs",
                      "crates/extension/src/link.rs", "crates/extension/src/scope.rs",
-                     "crates/extension/tests/broker.rs"):
+                     "crates/extension/tests/broker.rs",
+                     # The dbus-talk filter's process tests run there too.
+                     "crates/extension/src/bus_proxy.rs", "crates/extension/src/sandbox.rs",
+                     "crates/extension/src/supervisor.rs",
+                     "crates/extension/tests/dbus_proxy.rs"):
             with self.subTest(path=path):
                 self.assertEqual(pr(path), ["gtk-shell"])
         # The shard manifest also lists the gates journey checks.
@@ -798,6 +802,15 @@ class Selection(unittest.TestCase):
             lanes = pr("crates/compositor/src/drm/main_loop_stall.rs", run=run)
             self.assertIn("drm-smoke", lanes, run)
             self.assertIn("hotplug", lanes, run)
+
+    def test_the_libinput_boundary_always_runs_drm_smoke(self):
+        # #1931: only drm-smoke's uinput devices reach the DRM backend's
+        # event conversion and touch mapping; drm/* alone gives hotplug.
+        for name in ("input_event", "input_drain", "touch"):
+            for run in range(len(m.ROTATION)):
+                lanes = pr(f"crates/compositor/src/drm/{name}.rs", run=run)
+                self.assertIn("drm-smoke", lanes, (name, run))
+                self.assertIn("hotplug", lanes, (name, run))
 
     def test_touchpad_gestures_always_run_drm_smoke(self):
         # P-IN-02: D-TOUCHPAD-SWIPE is the only real-libinput proof of the

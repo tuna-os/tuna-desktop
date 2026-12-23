@@ -8,11 +8,16 @@
 //!   A kernel without Landlock (or without the TCP rules, ABI < 4)
 //!   degrades: the extension runs and [`Status`] says what is missing.
 //!
-//! Unix-socket connects (the session bus, a daemon's local socket) are
-//! not filtered by Landlock, and there is no D-Bus filter yet. The cgroup
-//! scope is the part of whichever process launches the extension: the
-//! shell (`app_scope::place_extension` in `crates/shell-host`) or
-//! `tuna-extension-broker` ([`crate::scope`]).
+//! * **D-Bus** is filtered for a manifest that declares `dbus-talk`: its
+//!   buses are the sockets of a proxy ([`crate::bus_proxy`]), and Landlock
+//!   ABI 9 closes every other Unix socket outside its writable paths.
+//!   Below ABI 9 the proxy still runs, but the extension can open the
+//!   real bus socket directly. Without the key no Unix-socket connect is
+//!   filtered, the session bus included.
+//!
+//! The cgroup scope is the part of whichever process launches the
+//! extension: the shell (`app_scope::place_extension` in
+//! `crates/shell-host`) or `tuna-extension-broker` ([`crate::scope`]).
 
 use std::ffi::{CString, OsString};
 use std::io;
@@ -33,6 +38,8 @@ const FS_READ_FILE: u64 = 1 << 2;
 const FS_READ_DIR: u64 = 1 << 3;
 const FS_TRUNCATE: u64 = 1 << 14;
 const FS_IOCTL_DEV: u64 = 1 << 15;
+const FS_RESOLVE_UNIX: u64 = 1 << 16;
+const SCOPE_ABSTRACT_UNIX_SOCKET: u64 = 1 << 0;
 const NET_CONNECT_TCP: u64 = 1 << 1;
 const NET_BIND_TCP: u64 = 1 << 0;
 const RULE_PATH: libc::c_int = 1;
@@ -45,6 +52,18 @@ const SYSTEM_READ: &[&str] = &[
 /// Device files an extension may write.
 const DEV_WRITE: &[&str] = &["/dev/null"];
 
+/// What became of the manifest's `dbus-talk`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Dbus {
+    /// Not declared: the buses are not filtered.
+    #[default]
+    Undeclared,
+    /// Only the proxy's sockets can be reached.
+    Filtered,
+    /// The proxy runs, but this kernel leaves the real sockets open.
+    NotEnforced,
+}
+
 /// What containment an extension launched with.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct Status {
@@ -52,12 +71,28 @@ pub struct Status {
     pub filesystem: bool,
     /// TCP bind/connect rules are in force.
     pub network: bool,
+    /// The D-Bus filter.
+    pub dbus: Dbus,
 }
 
 impl Status {
-    /// Nothing is enforced.
+    /// What a kernel speaking `abi` enforces for a `[sandbox]` that
+    /// declares `dbus-talk` or not.
+    fn new(abi: u32, dbus_talk: bool) -> Self {
+        Self {
+            filesystem: abi >= 1,
+            network: abi >= 4,
+            dbus: match dbus_talk {
+                false => Dbus::Undeclared,
+                true if abi >= 9 => Dbus::Filtered,
+                true => Dbus::NotEnforced,
+            },
+        }
+    }
+
+    /// Nothing is enforced and no D-Bus filter runs.
     pub fn none(&self) -> bool {
-        !self.filesystem && !self.network
+        !self.filesystem && !self.network && self.dbus == Dbus::Undeclared
     }
 
     /// One line for the Extensions window.
@@ -65,7 +100,7 @@ impl Status {
         if self.none() {
             return "not sandboxed".into();
         }
-        let parts = [
+        let mut parts = vec![
             if self.filesystem {
                 "filesystem confined"
             } else {
@@ -77,6 +112,11 @@ impl Status {
                 "network not confined"
             },
         ];
+        match self.dbus {
+            Dbus::Undeclared => {}
+            Dbus::Filtered => parts.push("D-Bus filtered"),
+            Dbus::NotEnforced => parts.push("D-Bus filter not enforced by this kernel"),
+        }
         parts.join(", ")
     }
 }
@@ -95,7 +135,9 @@ pub fn landlock_abi() -> u32 {
     u32::try_from(sys(SYS_CREATE_RULESET, 0, 0, CREATE_VERSION as usize, 0)).unwrap_or(0)
 }
 
-fn fs_handled(abi: u32) -> u64 {
+/// The filesystem rights the rules govern. Resolving Unix sockets is one
+/// of them only for an extension that declares `dbus-talk`.
+fn fs_handled(abi: u32, dbus_talk: bool) -> u64 {
     let mut m = (1u64 << 13) - 1; // bits 0..=12
     if abi >= 2 {
         m |= 1 << 13;
@@ -105,6 +147,9 @@ fn fs_handled(abi: u32) -> u64 {
     }
     if abi >= 5 {
         m |= FS_IOCTL_DEV;
+    }
+    if abi >= 9 && dbus_talk {
+        m |= FS_RESOLVE_UNIX;
     }
     m
 }
@@ -123,6 +168,10 @@ pub struct Plan {
     abi: u32,
     paths: Vec<PathRule>,
     ports: Vec<u16>,
+    /// `dbus-talk` is declared, so Unix sockets are closed too.
+    dbus_talk: bool,
+    /// Sockets it may connect to all the same: its bus proxy's.
+    sockets: Vec<CString>,
     pub status: Status,
 }
 
@@ -163,6 +212,8 @@ pub fn plan(manifest: &Manifest, lookup: &dyn Fn(&str) -> Option<OsString>) -> P
             abi: 0,
             paths: Vec::new(),
             ports: Vec::new(),
+            dbus_talk: false,
+            sockets: Vec::new(),
             status: Status::default(),
         };
     };
@@ -199,17 +250,42 @@ pub fn plan(manifest: &Manifest, lookup: &dyn Fn(&str) -> Option<OsString>) -> P
         abi,
         paths,
         ports: spec.connect_ports(),
-        status: Status {
-            filesystem: abi >= 1,
-            network: abi >= 4,
-        },
+        dbus_talk: spec.dbus_talk.is_some(),
+        sockets: Vec::new(),
+        status: Status::new(abi, spec.dbus_talk.is_some()),
     }
 }
 
 #[repr(C)]
+#[derive(Debug, PartialEq, Eq)]
 struct RulesetAttr {
     handled_access_fs: u64,
     handled_access_net: u64,
+    scoped: u64,
+}
+
+/// The ruleset for `abi`, and how many of its bytes that ABI knows.
+fn ruleset(abi: u32, dbus_talk: bool) -> (RulesetAttr, usize) {
+    let scoped = abi >= 6 && dbus_talk;
+    let attr = RulesetAttr {
+        handled_access_fs: fs_handled(abi, dbus_talk),
+        handled_access_net: if abi >= 4 {
+            NET_CONNECT_TCP | NET_BIND_TCP
+        } else {
+            0
+        },
+        scoped: if scoped {
+            SCOPE_ABSTRACT_UNIX_SOCKET
+        } else {
+            0
+        },
+    };
+    let size = match abi {
+        _ if scoped => 24,
+        4.. => 16,
+        _ => 8,
+    };
+    (attr, size)
 }
 
 #[repr(C, packed)]
@@ -225,23 +301,22 @@ struct NetPort {
 }
 
 impl Plan {
+    /// Let the extension connect to `sockets`, the bus proxy's.
+    pub fn allow_sockets(&mut self, sockets: &[PathBuf]) {
+        self.sockets.extend(
+            sockets
+                .iter()
+                .filter_map(|p| CString::new(p.as_os_str().as_bytes()).ok()),
+        );
+    }
+
     /// Apply the rules to the calling process. Meant for `pre_exec`:
     /// it allocates nothing. Without Landlock it does nothing.
     pub fn enforce(&self) -> io::Result<()> {
         if self.abi < 1 {
             return Ok(());
         }
-        let handled_fs = fs_handled(self.abi);
-        let handled_net = if self.abi >= 4 {
-            NET_CONNECT_TCP | NET_BIND_TCP
-        } else {
-            0
-        };
-        let attr = RulesetAttr {
-            handled_access_fs: handled_fs,
-            handled_access_net: handled_net,
-        };
-        let size = if self.abi >= 4 { 16usize } else { 8 };
+        let (attr, size) = ruleset(self.abi, self.dbus_talk);
         let fd = sys(
             SYS_CREATE_RULESET,
             &attr as *const RulesetAttr as usize,
@@ -252,23 +327,38 @@ impl Plan {
         if fd < 0 {
             return Err(io::Error::last_os_error());
         }
-        let result = self.fill_and_restrict(fd as i32, handled_fs);
+        let result = self.fill_and_restrict(fd as i32, attr.handled_access_fs);
         sys(libc::SYS_close, fd as usize, 0, 0, 0);
         result
     }
 
     fn fill_and_restrict(&self, ruleset: i32, handled_fs: u64) -> io::Result<()> {
         let read = (FS_EXECUTE | FS_READ_FILE | FS_READ_DIR) & handled_fs;
-        let file_ok = FS_EXECUTE | FS_WRITE_FILE | FS_READ_FILE | FS_TRUNCATE | FS_IOCTL_DEV;
-        for rule in &self.paths {
+        let file_ok = FS_EXECUTE
+            | FS_WRITE_FILE
+            | FS_READ_FILE
+            | FS_TRUNCATE
+            | FS_IOCTL_DEV
+            | FS_RESOLVE_UNIX;
+        let paths = self
+            .paths
+            .iter()
+            .map(|rule| (&rule.path, if rule.write { handled_fs } else { read }));
+        // Below ABI 9 connecting is not a right a rule can grant.
+        let connect = FS_RESOLVE_UNIX & handled_fs;
+        let sockets = self
+            .sockets
+            .iter()
+            .filter(|_| connect != 0)
+            .map(|path| (path, connect));
+        for (path, mut access) in paths.chain(sockets) {
             let Ok(fd) = rustix::fs::open(
-                rule.path.as_c_str(),
+                path.as_c_str(),
                 rustix::fs::OFlags::PATH | rustix::fs::OFlags::CLOEXEC,
                 rustix::fs::Mode::empty(),
             ) else {
                 continue; // absent paths grant nothing
             };
-            let mut access = if rule.write { handled_fs } else { read };
             if let Ok(st) = rustix::fs::fstat(&fd) {
                 if (st.st_mode & libc::S_IFMT) != libc::S_IFDIR {
                     access &= file_ok;
@@ -439,10 +529,44 @@ mod tests {
     #[test]
     fn status_reports_unsandboxed() {
         assert_eq!(Status::default().describe(), "not sandboxed");
-        let s = Status {
-            filesystem: true,
-            network: true,
-        };
-        assert!(s.describe().contains("network denied"));
+        assert_eq!(
+            Status::new(11, false).describe(),
+            "filesystem confined, network denied"
+        );
+        assert_eq!(Status::new(0, false).describe(), "not sandboxed");
+        assert_eq!(
+            Status::new(9, true).describe(),
+            "filesystem confined, network denied, D-Bus filtered"
+        );
+        assert_eq!(
+            Status::new(8, true).describe(),
+            "filesystem confined, network denied, D-Bus filter not enforced by this kernel"
+        );
+        // The proxy runs even without Landlock.
+        assert_eq!(
+            Status::new(0, true).describe(),
+            "filesystem not confined, network not confined, \
+             D-Bus filter not enforced by this kernel"
+        );
+    }
+
+    #[test]
+    fn unix_sockets_are_closed_only_for_dbus_talk() {
+        for abi in 1..=11 {
+            let (plain, size) = ruleset(abi, false);
+            assert_eq!(plain.handled_access_fs & FS_RESOLVE_UNIX, 0, "{abi}");
+            assert_eq!(plain.scoped, 0, "{abi}");
+            assert_eq!(size, if abi >= 4 { 16 } else { 8 }, "{abi}");
+
+            let (talk, talk_size) = ruleset(abi, true);
+            let added = talk.handled_access_fs ^ plain.handled_access_fs;
+            assert_eq!(added, if abi >= 9 { FS_RESOLVE_UNIX } else { 0 }, "{abi}");
+            assert_eq!(talk.handled_access_net, plain.handled_access_net, "{abi}");
+            if abi >= 6 {
+                assert_eq!((talk.scoped, talk_size), (1, 24), "{abi}");
+            } else {
+                assert_eq!((talk.scoped, talk_size), (0, size), "{abi}");
+            }
+        }
     }
 }
