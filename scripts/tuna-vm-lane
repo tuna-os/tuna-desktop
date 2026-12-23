@@ -1067,13 +1067,17 @@ def failure_report(results):
     return [f"tuna-vm-lane: {test_id} FAIL: {reason}" for test_id, reason in failed_reasons(results)]
 
 
-def failure_annotations(results):
-    """The same lines as GitHub error annotations, readable without the job log."""
+def annotation(level, title, message):
+    """One GitHub Actions workflow command, whatever its text holds."""
     def escape(text):
         return text.replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
 
-    return [f"::error title={escape(test_id).replace(':', '%3A').replace(',', '%2C')}::{escape(reason)}"
-            for test_id, reason in failed_reasons(results)]
+    return f"::{level} title={escape(title).replace(':', '%3A').replace(',', '%2C')}::{escape(message)}"
+
+
+def failure_annotations(results):
+    """The same lines as GitHub error annotations, readable without the job log."""
+    return [annotation("error", test_id, reason) for test_id, reason in failed_reasons(results)]
 
 
 def report_failures(results):
@@ -1082,6 +1086,39 @@ def report_failures(results):
         for line in failure_annotations(results):
             print(line, flush=True)
     print("\n".join(failure_report(results)), file=sys.stderr)
+
+
+def report_only_lines(verdicts, limit):
+    """One bounded line per report-only gate."""
+    return [f"{gate} (report-only): {'PASS' if passed else 'FAIL'} {core_apps_legs.one_line(detail, limit)}"
+            for gate, passed, detail in verdicts]
+
+
+def report_verdicts():
+    """Print the report-only gates' verdicts, and annotate them in a GitHub
+    Actions job. They are never assertions: the lane's status ignores them."""
+    from vm_shell_gates import report_only_verdicts
+    verdicts = report_only_verdicts()
+    print("\n".join(report_only_lines(verdicts, 900)), flush=True)
+    if os.environ.get("GITHUB_ACTIONS") == "true":
+        level = "notice" if all(passed for _, passed, _ in verdicts) else "error"
+        print(annotation(level, "Report-only sound gates", "\n".join(report_only_lines(verdicts, 400))), flush=True)
+
+
+def finish(results, *, tour, video, serial, reached, ok, timeout):
+    """The lane's last lines and its exit status."""
+    failed = [k for k, (passed, _) in results.items() if not passed]
+    if failed:
+        print(excerpt(serial), file=sys.stderr)
+        # The reasons go last, where the job log is read (#2140).
+        report_failures(results)
+    if tour:
+        report_verdicts()
+    if failed:
+        sys.exit(f"tuna-vm-lane: FAILED {', '.join(sorted(failed))} ({reached}; boot limit {timeout}s)")
+    if tour and not video:
+        sys.exit("tuna-vm-lane: assertions passed but the tour video was not produced")
+    log(f"OK: {ok}")
 
 
 def read_ppm(path):
@@ -6148,17 +6185,10 @@ def main():
         os.remove(os.path.join(scratch, name))
     os.rmdir(scratch)
 
-    failed = [k for k, (ok, _) in results.items() if not ok]
-    if a.tour and not failed and not (tour_info and tour_info["video"]):
-        sys.exit("tuna-vm-lane: assertions passed but the tour video was not produced")
-    if failed:
-        print(excerpt(text), file=sys.stderr)
-        # The reasons go last, where the job log is read; `elapsed` is when
-        # the session came up, not when an assertion failed (#2140).
-        report_failures(results)
-        reached = f"session up after {elapsed:.0f}s" if drm and shell else "session not up"
-        sys.exit(f"tuna-vm-lane: FAILED {', '.join(sorted(failed))} ({reached}; boot limit {a.timeout}s)")
-    log(f"OK: Tuna Desktop hardware session up on Marlin in {elapsed:.0f}s; artifacts in {out}")
+    # `elapsed` is when the session came up, not when an assertion failed (#2140).
+    finish(results, tour=a.tour, video=tour_info and tour_info["video"], serial=text, timeout=a.timeout,
+           reached=f"session up after {elapsed:.0f}s" if drm and shell else "session not up",
+           ok=f"Tuna Desktop hardware session up on Marlin in {elapsed:.0f}s; artifacts in {out}")
 
 
 if __name__ == "__main__":

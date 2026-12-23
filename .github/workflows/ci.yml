@@ -4445,6 +4445,8 @@ jobs:
             gate: V-SOUND-FEEDBACK
           - report: sound-profile
             gate: V-SOUND-PROFILE
+          - report: sound-balance
+            gate: V-SOUND-BALANCE
           - report: sound-profile-restart
             gate: V-SOUND-PROFILE-RESTART
     steps:

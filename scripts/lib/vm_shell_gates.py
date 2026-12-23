@@ -48,6 +48,11 @@ checking the same user-visible claim on the real Marlin session:
                                  shell's output list shows it. The lane's own
                                  HDA card has one output profile, for which
                                  Settings hides that row
+  V-SOUND-BALANCE     P-SN-01    (report-only) on the lane's own HDA card, a
+                                 balance set with real keys in stock Settings
+                                 stays when real keys move the shell's
+                                 quick-settings volume slider, on the device's
+                                 active Route and on the sink node
   V-SOUND-PROFILE-RESTART P-SN-01 (report-only) after the guest has rebooted
                                  and logged in again, the same card comes back
                                  with the profile chosen in Settings
@@ -105,7 +110,9 @@ GATES = ("V-OVERVIEW-PICKER", "V-APP-GRID", "V-OVERVIEW-FOCUS", "V-NOTIFY", "V-N
 # Report-only gates run and report in the job log and in
 # shell-gates/<name>-result.json, but never call record(), so they cannot fail
 # the lane. A gate moves into GATES only after a marlin-vm run shows it passing.
-REPORT_ONLY_GATES = ("V-SOUND-FEEDBACK", "V-SOUND-PROFILE", "V-SOUND-PROFILE-RESTART")
+REPORT_ONLY_GATES = ("V-SOUND-FEEDBACK", "V-SOUND-PROFILE", "V-SOUND-BALANCE", "V-SOUND-PROFILE-RESTART")
+# Their verdicts, gate -> (passed, detail), for the lane's last lines.
+VERDICTS = {}
 # QEMU's USB sound card with its 5.1 and 7.1 alternate settings, present only
 # while V-SOUND-PROFILE runs. libgnome-volume-control lists one Configuration
 # per canonical profile of a port, and Settings hides the row below two: the
@@ -114,6 +121,12 @@ PROFILE_CARD = {"driver": "usb-audio", "id": "tuna-vm-surround", "audiodev": "tu
 PROFILE_CARD_LABEL = "USB Audio"
 SETTINGS_APP_ID = "org.gnome.Settings"
 SOUND_MENU_BUTTON = "Open sound output menu"
+VOLUME_SLIDER = "Volume"
+# V-SOUND-BALANCE, on the cubic scale of the sliders and wpctl. The quieter
+# channel must be at most this share of the louder one to count as unbalanced;
+# the share may then change by no more than the tolerance (the codec's volume
+# steps are coarse), while ten key steps must lower the level by at least MOVED.
+UNBALANCED_SHARE, SHARE_TOLERANCE, SHELL_STEPS, MOVED = 0.8, 0.02, 10, 0.05
 # Signed 16-bit PCM levels of the sink's monitor. The lane's sink is digital
 # (QEMU's `none` audio backend), so silence is zeros but for rounding; a theme
 # sound at full sink volume peaks in the thousands. A capture between the two
@@ -589,7 +602,11 @@ def sound_identity_problems(identity):
     problems = [f"{name} is not installed" for name, version in identity["packages"].items() if not version]
     if identity["libcanberra_shipped"] is not True:
         problems.append("libcanberra is not among the image's shipped packages (shipped-packages.txt)")
-    defaults, sinks = identity["sink"]["defaults"], identity["sink"]["sinks"]
+    return problems + hda_sink_problems(identity["sink"])
+
+
+def hda_sink_problems(sink):
+    defaults, sinks, problems = sink["defaults"], sink["sinks"], []
     if len(defaults) != 1 or len(sinks) != 1:
         problems.append(f"{len(defaults)} default sink entries naming {len(sinks)} Audio/Sink nodes, not one default")
     elif not str(sinks[0].get("factory.name")).startswith("api.alsa") \
@@ -688,6 +705,45 @@ def shell_output_problems(nodes, before, now):
     problems = [f"the shell's output list lacks {name!r}" for name in now if name not in shown]
     return problems + [f"the shell's output list still shows {name!r}" for name in before
                        if name not in now and name in shown]
+
+
+def balance_sink_problems(reading):
+    """The default sink is the HDA card's, in stereo, with an active Route."""
+    problems = hda_sink_problems(reading["sink"])
+    if reading["route"] is None:
+        problems.append("the default sink's device has no active output Route")
+    elif len(reading["route"]["volumes"]) != 2 or len(reading["node"]) != 2:
+        problems.append(f"the sink has not two channels: Route {reading['route']['volumes']}, node {reading['node']}")
+    return problems
+
+
+def channel_levels(volumes):
+    """PipeWire's linear channel volumes on the sliders' cubic scale."""
+    return [volume ** (1 / 3) for volume in volumes]
+
+
+def unbalanced(reading):
+    """Both channels sound, one of them clearly quieter."""
+    levels = channel_levels(reading["route"]["volumes"])
+    return 0 < min(levels) <= UNBALANCED_SHARE * max(levels)
+
+
+def balance_problems(before, after):
+    """The shell's slider lowered the loudest channel of the device's Route,
+    kept the left/right ratio, and the sink node agrees with the Route."""
+    problems = balance_sink_problems(after)
+    if problems:
+        return problems
+    old, new = channel_levels(before["route"]["volumes"]), channel_levels(after["route"]["volumes"])
+    if max(old) - max(new) < MOVED:
+        problems.append(f"the Route's loudest channel did not follow the shell's slider down: {old} to {new}")
+    # Each channel's share of the loudest, so that swapped channels differ too.
+    if any(abs(a / max(old) - b / (max(new) or 1)) > SHARE_TOLERANCE for a, b in zip(old, new)):
+        problems.append(f"the channels' ratio changed: Route levels {old} to {new}")
+    node = channel_levels(after["node"])
+    if any(abs(a - b) > SHARE_TOLERANCE for a, b in zip(node, new)):
+        problems.append(f"the sink node's levels {node} disagree with the Route's {new}")
+    return problems
 
 
 # ---- the gates on a live guest ---------------------------------------------
@@ -1209,11 +1265,19 @@ class ShellGates(Gates):
                      f"the shell's output list did not follow the profile to {now}")
             self.frame("sound-profile-shell")
         finally:
-            for _ in range(3):  # the menu, then quick settings
-                if not has(self.dump()["nodes"], SOUND_MENU_BUTTON):
-                    break
-                self.qmp.keys("esc")
-                time.sleep(0.6)
+            self.close_quick_settings(SOUND_MENU_BUTTON)
+
+    def close_quick_settings(self, control):
+        for _ in range(3):  # an open menu, then quick settings
+            if not has(self.dump()["nodes"], control):
+                break
+            self.qmp.keys("esc")
+            time.sleep(0.6)
+
+    def open_sound_settings(self):
+        self.guest("gates-profile", "settings", self.key, timeout=60)
+        self.wait(lambda v: any(w["id"] == v["scene"]["focused"] and w.get("app_id") == SETTINGS_APP_ID
+                                for w in v["scene"]["windows"]), 30, "Settings never took the focus")
 
     def sound_profile(self):
         self.idle_desktop()
@@ -1225,9 +1289,7 @@ class ShellGates(Gates):
             self.qmp.cmd("device_add", **PROFILE_CARD)
             plugged = True
             start = evidence["start"] = self.guest("gates-profile", "attach", self.key, timeout=90)
-            self.guest("gates-profile", "settings", self.key, timeout=60)
-            self.wait(lambda v: any(w["id"] == v["scene"]["focused"] and w.get("app_id") == SETTINGS_APP_ID
-                                    for w in v["scene"]["windows"]), 30, "Settings never took the focus")
+            self.open_sound_settings()
             chosen = self.choose_configuration(start["card"])
             deadline = time.monotonic() + 20
             while True:
@@ -1252,6 +1314,93 @@ class ShellGates(Gates):
                 evidence["released"] = self.guest("gates-profile", "release", self.key, timeout=60)
             finally:
                 self.save("sound-profile.json", evidence)
+
+    # ---- V-SOUND-BALANCE --------------------------------------------------
+    def balance(self, action):
+        return self.guest("gates-balance", action, self.key, timeout=60)
+
+    def balance_when(self, problems_of, timeout):
+        """The first reading without problems, or a failure naming them."""
+        deadline = time.monotonic() + timeout
+        while True:
+            now = self.balance("read")
+            problems = problems_of(now)
+            if not problems:
+                return now
+            if time.monotonic() > deadline:
+                raise GateError("; ".join(problems))
+            time.sleep(0.5)
+
+    def set_settings_balance(self):
+        """Move stock Settings' Balance slider off centre by keys alone."""
+        for _ in range(60):
+            if any(n["role"] == "slider" and n["name"] == "Balance" and n["focused"] for n in self.settings_tree()):
+                break
+            self.qmp.keys("tab")
+            time.sleep(0.2)
+        else:
+            raise GateError("Tab never focused Settings' Balance slider")
+        for _ in range(40):
+            self.qmp.keys("right")
+            time.sleep(0.5)
+            now = self.balance("read")
+            if not balance_sink_problems(now) and unbalanced(now):
+                break
+        else:
+            raise GateError(f"Settings' Balance slider never unbalanced the card's Route: {now['route']}")
+        self.frame("sound-balance-settings")
+
+    def sound_balance(self):
+        evidence = {}
+        try:
+            return self.balance_kept(evidence)
+        except Exception as error:
+            evidence["failure"] = f"{type(error).__name__}: {error}"  # even if the cleanup fails too
+            raise
+        finally:
+            try:
+                self.close_quick_settings(VOLUME_SLIDER)
+            finally:
+                try:
+                    evidence["released"] = self.balance("release")
+                finally:
+                    self.save("sound-balance.json", evidence)
+
+    def balance_kept(self, evidence):
+        self.idle_desktop()
+        # The default output returns to the HDA card once V-SOUND-PROFILE's is unplugged.
+        evidence["initial"] = self.balance_when(balance_sink_problems, 15)
+        evidence["start"] = self.balance("start")
+        self.open_sound_settings()
+        self.set_settings_balance()
+        evidence["settings_closed"] = self.balance("close")
+        self.wait(lambda v: not any(w.get("app_id") == SETTINGS_APP_ID for w in v["scene"]["windows"]), 15,
+                  "Settings' window stayed after it exited")
+        before = evidence["balanced"] = self.balance("read")
+        if balance_sink_problems(before) or not unbalanced(before):
+            raise GateError(f"the balance set in Settings did not stay: {before['route']}")
+
+        def volume(node):
+            return node.get("role") == "slider" and node.get("name") == VOLUME_SLIDER
+        self.qmp.keys("meta_l", "s")
+        self.see(lambda n: any(map(volume, n)), "quick settings showed no volume slider")
+        self.focus_node(volume, [(("tab",), 40), (("shift", "tab"), 40)],
+                        "the keyboard never reached the shell's volume slider")
+        for _ in range(SHELL_STEPS):
+            self.qmp.keys("left")
+            time.sleep(0.2)
+        evidence["moved"] = self.balance_when(lambda now: balance_problems(before, now), 15)
+        self.frame("sound-balance-shell")
+        self.close_quick_settings(VOLUME_SLIDER)
+        # Again once the last key's write has landed.
+        after = evidence["final"] = self.balance("read")
+        problems = balance_problems(before, after)
+        if problems:
+            raise GateError("; ".join(problems))
+        return (f"with the balance set by keys in stock Settings, the shell's volume slider moved "
+                f"{after['sink']['defaults'][0]}'s Route {after['route']['index']} from "
+                f"{before['route']['volumes']} to {after['route']['volumes']}: the ratio held within "
+                f"{SHARE_TOLERANCE} and the sink node agrees (shell-gates/sound-balance.json)")
 
     # ---- V-TILING-KEYS ----------------------------------------------------
     def tiling(self):
@@ -1728,15 +1877,21 @@ class ShellGates(Gates):
 
 
 def _report(name, passed, detail, save):
-    """One job-log line and the result file; never a lane record."""
+    """One job-log line, the result file and VERDICTS; never a lane record."""
     detail = detail if isinstance(detail, str) else json.dumps(detail, default=str)
     detail = detail[:900]
     try:
         save({"gate": name, "report_only": True, "passed": passed, "detail": detail})
     except (OSError, ValueError, TypeError) as error:
         detail = f"{detail} (result file not written: {error})"[:900]
+    VERDICTS[name] = (passed, detail)
     print(f"{name} (report-only): {'PASS' if passed else 'FAIL'} {detail}", flush=True)
     return passed
+
+
+def report_only_verdicts():
+    """(gate, passed, detail) of every report-only gate, one that never ran included."""
+    return [(gate, *VERDICTS.get(gate, (False, "not reached"))) for gate in REPORT_ONLY_GATES]
 
 
 def _report_only(self, name, filename, body):
@@ -1819,6 +1974,7 @@ def run(qmp, agent, out, record, read_ppm):
         gates.gate("V-OVERVIEW-PICKER", gates.picker)
         gates.gate("V-APP-GRID", gates.app_grid)
         gates.report_only("V-SOUND-PROFILE", "sound-profile-result.json", gates.sound_profile)
+        gates.report_only("V-SOUND-BALANCE", "sound-balance-result.json", gates.sound_balance)
     except (GateError, RuntimeError, ValueError, KeyError, TypeError, OSError) as error:
         setup_error = f"{type(error).__name__}: {error}"
     finally:
