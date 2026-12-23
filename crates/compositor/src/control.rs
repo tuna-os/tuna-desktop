@@ -891,12 +891,12 @@ impl<'a> Session<'a> {
     }
 
     /// Send which windows come from a Flatpak or Snap. Peers older than
-    /// 0.101 cannot decode it and receive nothing.
+    /// 0.102 cannot decode it and receive nothing.
     pub fn send_window_sandboxes(
         &mut self,
         windows: &std::collections::BTreeMap<u64, String>,
     ) -> Result<(), ControlError> {
-        if self.peer_minor < 101 {
+        if self.peer_minor < 102 {
             return Ok(());
         }
         self.conn.write_frame(&Message::WindowSandboxes {
@@ -2873,7 +2873,7 @@ pub struct ControlHub {
     /// runtime, and the value every live session holds.
     strip_view: Option<tuna_shell_control::StripView>,
     strip_view_sent: Option<tuna_shell_control::StripView>,
-    /// The sandboxed windows' app ids (0.101), as last set by the runtime,
+    /// The sandboxed windows' app ids (0.102), as last set by the runtime,
     /// and the list every live session holds.
     sandboxes: std::collections::BTreeMap<u64, String>,
     sandboxes_sent: std::collections::BTreeMap<u64, String>,

@@ -1944,11 +1944,11 @@ fn hub_carries_strip_actions_and_layout_and_gates_lock_and_minor() {
 }
 
 /// The sandboxed windows' apps: sent on change, to a shell joining
-/// mid-state, none while locked, and never to a peer older than 0.101.
+/// mid-state, none while locked, and never to a peer older than 0.102.
 #[test]
-fn window_sandboxes_are_sent_on_change_and_to_newcomers_from_minor_101() {
+fn window_sandboxes_are_sent_on_change_and_to_newcomers_from_minor_102() {
     let rio = || std::collections::BTreeMap::from([(7, "com.rioterm.Rio".to_owned())]);
-    for minor in [100, 101] {
+    for minor in [101, 102] {
         let dir = private_tempdir();
         let path = dir.path().join("control.sock");
         let mut hub =
@@ -1990,7 +1990,7 @@ fn window_sandboxes_are_sent_on_change_and_to_newcomers_from_minor_101() {
                 _ => {}
             }
         }
-        let expected = if minor < 101 {
+        let expected = if minor < 102 {
             Vec::new()
         } else {
             let rio: Vec<_> = rio().into_iter().collect();

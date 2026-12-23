@@ -205,7 +205,7 @@ pub enum Handled {
     /// Where scroll mode's view is in the strip (0.93), for the top bar's
     /// position bar; `None` while there is no strip to show.
     StripView(Option<tuna_shell_control::StripView>),
-    /// Which windows come from a Flatpak or Snap changed (0.101); read back
+    /// Which windows come from a Flatpak or Snap changed (0.102); read back
     /// through [`ShellModel::window_app`].
     WindowSandboxes,
     /// An overview window drag started or ended (0.67): the dash fades.
@@ -1697,6 +1697,7 @@ impl ControlClient {
                 mosaic_floated,
                 mosaic_can_toggle,
                 capture_excluded,
+                strip_floated,
             } => Ok(Handled::WindowMenu(WindowMenuRequest {
                 window,
                 x,
@@ -1709,6 +1710,7 @@ impl ControlClient {
                 mosaic_floated,
                 mosaic_can_toggle,
                 capture_excluded,
+                strip_floated,
             })),
             Message::PointerOutput { name } => {
                 self.pointer_output = name;
@@ -2112,6 +2114,8 @@ pub struct WindowMenuRequest {
     /// Whether it is left out of screen casts and screenshots; `None`
     /// while the setting is off (#1725).
     pub capture_excluded: Option<bool>,
+    /// Floated above scroll mode's strip; `None` when it has no choice.
+    pub strip_floated: Option<bool>,
 }
 
 /// Where to show gnome-shell's close dialog: over the frame of a window
