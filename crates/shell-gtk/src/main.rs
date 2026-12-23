@@ -127,6 +127,7 @@ mod dash_motion;
 mod default_agent;
 mod display_change;
 mod dock;
+mod dock_previews;
 mod events;
 mod extension_restore;
 mod extensions;
@@ -5664,6 +5665,13 @@ fn build(app: &adw::Application) {
                 .borrow()
                 .watch_dock_prefs(Rc::new(move || resync_after(Duration::ZERO)));
         }
+        // The dock's window previews move with their menu, not with the
+        // compositor's model (#1950).
+        let dock_previews = overview_ui.borrow().dock_previews();
+        {
+            let resync_after = resync_after.clone();
+            dock_previews.on_frames(Rc::new(move || resync_after(Duration::ZERO)));
+        }
         // So do the blur's styles, pipelines and windows (#1945).
         {
             let resync_after = resync_after.clone();
@@ -5779,8 +5787,17 @@ fn build(app: &adw::Application) {
                     }
                 }
                 // The switcher's window thumbnails: the compositor draws the
-                // windows into the frames, sent whenever they move.
-                let frames = switcher_ui.thumbnail_frames();
+                // windows into the frames, sent whenever they move. The
+                // dock's window previews share the list while the switcher
+                // has no use for it; they close as it opens.
+                let switcher_open = shell
+                    .control
+                    .as_ref()
+                    .is_some_and(|c| c.model().is_switcher_open());
+                let mut frames = switcher_ui.thumbnail_frames();
+                if frames.is_empty() && !switcher_open && !locked {
+                    frames = dock_previews.frames();
+                }
                 if *last_frames.borrow() != frames {
                     if let Some(control) = shell.control.as_mut() {
                         match control.set_switcher_thumbnails(frames.clone()) {
@@ -5825,8 +5842,11 @@ fn build(app: &adw::Application) {
                     })
                     .unwrap_or_default();
                 drop(shell);
+                dock_previews.sync(locked, switcher_open, open);
+                dock_previews.refresh();
                 input_sources.focus(holder);
                 for (window, demands_attention, urgent) in attention_updates {
+                    dock_previews.set_attention(window, demands_attention || urgent);
                     window_attention.update(window, demands_attention, urgent);
                 }
                 {

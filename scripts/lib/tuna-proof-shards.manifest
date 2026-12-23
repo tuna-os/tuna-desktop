@@ -496,6 +496,7 @@ gtk-shell	dock/assertions.txt	G-DOCK-INTELLIHIDE
 gtk-shell	dock/assertions.txt	G-DOCK-OFF
 gtk-shell	dock/assertions.txt	G-DOCK-PLACES
 gtk-shell	dock/assertions.txt	G-DOCK-POSITION
+gtk-shell	dock/assertions.txt	G-DOCK-PREVIEWS
 gtk-shell	dock/assertions.txt	G-DOCK-SCROLL
 gtk-shell	dock/assertions.txt	G-DOCK-STRUT
 gtk-shell	dock/assertions.txt	G-DOCK-VISIBLE
