@@ -781,6 +781,22 @@ handler. The real Xwayland test in crates/compositor/src/xwayland_grab.rs
 sends the message from an X11 client. The isolated diff is retained in
 XWAYLAND-MAY-GRAB-PATCH.diff; the pinned version stays 0.7.0.
 
+Issue #364 additionally changes src/wayland/seat/{mod.rs,keyboard.rs} and
+src/input/keyboard/mod.rs: wl_seat is created at version 10, as Mutter 51
+(META_WL_SEAT_VERSION). Version 10 adds wl_keyboard.key_state.repeated, so
+as meta-wayland-keyboard.c does, version 10 keyboards get repeat_info(0, 0)
+and hear the seat's own repeats of a held key, and older keyboards get the
+rate and no repeats. The additive KeyboardHandle::next_key_repeat and
+repeat_key_if_due let the compositor's loop drive it, and
+KeysymHandle::repeats asks the keymap. A repeat starts only once a press
+reaches a focused version 10 keyboard; it ends with the key's release, a
+newer repeating key, a focus leave, clear_forwarded_pressed_keys or a zero
+rate, and is dropped when the key is no longer physically held. Keys that
+zwp_virtual_keyboard_v1 sends through Smithay's own dispatch do not start
+one; Roost dispatches that request itself. Tests are in
+crates/compositor/tests/input_protocols.rs. The isolated diff is retained in
+WL-SEAT-10-PATCH.diff; the pinned version stays 0.7.1.
+
 Issues #364 and #588 additionally change
 src/wayland/selection/data_device/mod.rs and dnd_grab.rs for
 xdg_toplevel_drag_v1, which Roost implements outside Smithay
@@ -1029,17 +1045,17 @@ isolated diff is retained in X11-MODAL-STATE-PATCH.diff.
 
 ## Patch count
 
-There are 50 `*-PATCH.diff` files in this directory: the 47 re-applied at the
+There are 51 `*-PATCH.diff` files in this directory: the 47 re-applied at the
 0.7.1 re-vendor (none was merged into another or dropped; the "48" in notes
-from before it does not match the files then on disk), plus three made
+from before it does not match the files then on disk), plus four made
 against 0.7.1: X11-SELECTION-API-PATCH.diff (#587),
-X11-MODAL-STATE-PATCH.diff (#498) and EGL-ROBUSTNESS-API-PATCH.diff, for GPU
-reset recovery (#1639).
+X11-MODAL-STATE-PATCH.diff (#498), WL-SEAT-10-PATCH.diff (#364) and
+EGL-ROBUSTNESS-API-PATCH.diff, for GPU reset recovery (#1639).
 
-In addition to those 50 diffs, several in-tree changes in
+In addition to those 51 diffs, several in-tree changes in
 `third-party/smithay/` have no `*-PATCH.diff` file (and `MIPMAP-MINIFY-PATCH.diff`
 only holds a follow-up delta on top of an earlier un-diffed commit). A future
-re-vendor must re-apply the 50 diffs **and** preserve or re-apply every
+re-vendor must re-apply the 51 diffs **and** preserve or re-apply every
 un-diffed change below (or extract isolated diffs against upstream first):
 
 - `src/wayland/compositor/tree.rs` (commit `586e3a310`, issue #203):
@@ -1130,6 +1146,7 @@ Roost's shell; "tuna-specific" means keep it local.
 | TOUCH-SEQUENCE-API-PATCH | upstream candidate | Touch sequence API and touch DnD fix. |
 | UNSCALED-NEAREST-PATCH | tuna-specific | Sampling choice for Roost's scaling policy. |
 | WINDOW-TYPE-API-PATCH | upstream candidate | Completes EWMH window-type atoms; no match in tree is exhaustive. |
+| WL-SEAT-10-PATCH | upstream candidate | Seat-driven key repeat for wl_seat version 10; the compositor's loop calls it. |
 | X11-ACTIVE-WINDOW-API-PATCH | upstream candidate | `_NET_ACTIVE_WINDOW` support in the XWM. |
 | X11-DEMANDS-ATTENTION-API-PATCH | upstream candidate | Demands-attention state in the XWM. |
 | X11-EDGE-CONSTRAINTS-API-PATCH | upstream candidate | Edge-constraint state in the XWM. |

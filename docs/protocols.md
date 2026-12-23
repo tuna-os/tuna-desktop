@@ -80,7 +80,7 @@ inside a security context (`crates/compositor/src/osk_ime_tests.rs`).
 | wl_compositor | 6 | preferred buffer scale sent per surface, for the output it is on |
 | wl_subcompositor | 1 | a subsurface placed above or below its parent is drawn there on the desktop, in the overview's window previews and in window screenshots (G-SUBSURFACE-STACKING, #1255) |
 | wl_shm | 2 | |
-| wl_seat | 9 | |
+| wl_seat | 10 | as Mutter 51 (`meta-wayland-keyboard.c`), a version 10 keyboard is told repeat rate 0 and the seat sends it a held key's repeats as `repeated` on the delay and interval of `org.gnome.desktop.peripherals.keyboard`, one per loop pass at most; an older one is told the rate, repeats by itself and hears none. The last repeating key pressed repeats until it is released, repeat is turned off or the focus leaves (`third-party/smithay/WL-SEAT-10-PATCH.diff`); see the deliberate differences for focus |
 | wl_output | 4 | one per connected output |
 | wl_data_device_manager | 3 | |
 | zwp_primary_selection_device_manager_v1 | 1 | |
@@ -575,7 +575,6 @@ GNOME's version.
 
 | Protocol | GNOME 51 | Tuna Desktop | Why, and where tracked |
 |---|---|---|---|
-| wl_seat | 10 | 9 | Smithay 0.7 creates the seat at 9 and implements nothing newer; bumps with Smithay (#1047, #364) |
 | zwp_linux_dmabuf_feedback_v1 scanout tranches | per-surface feedback adds a scanout tranche for a direct-scanout candidate (`meta_wayland_dma_buf_surface_feedback`) | default feedback only | Tuna Desktop has no direct scanout of client buffers: every surface is composited, so a scanout tranche would point clients at planes nothing uses; it comes with direct scanout (perf lane) |
 | gtk_shell1 | 7 | missing | not planned: GTK4 needs none of it on a GNOME session |
 
@@ -596,6 +595,12 @@ GNOME's version.
   recorded, and alpha-modifier only changes how a client's own surface is
   blended. The foreign toplevel list is offered to the supervised shell
   only, so applications learn no more about other windows than on GNOME.
+
+- **A held key stops repeating when the focus moves.** Mutter 51's seat
+  goes on repeating it, so a version 10 client that takes the focus hears
+  `repeated` for a key it was never sent as pressed. Tuna Desktop ends the
+  repeat with the `leave`, as clients that repeat by themselves do, so a key
+  held in one window never types into the next one or the lock screen.
 
 The clipboard outlives the client that copied it, as Mutter's
 `meta-clipboard-manager.c` keeps it. When a client sets the clipboard

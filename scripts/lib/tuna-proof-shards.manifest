@@ -734,6 +734,7 @@ gtk-shell	protocols/assertions.txt	G-SYNCOBJ
 gtk-shell	protocols/assertions.txt	G-TOPLEVEL-DRAG
 gtk-shell	protocols/assertions.txt	G-WAYLAND-INFO
 gtk-shell	protocols/assertions.txt	G-WL-FIXES
+gtk-shell	protocols/assertions.txt	G-WL-SEAT-10
 gtk-shell	protocols/assertions.txt	G-XDG-FOREIGN-V1
 gtk-shell	protocols/assertions.txt	G-XDG-WM-BASE-7
 gtk-shell	protocols/assertions.txt	G-XWAYLAND-GRAB

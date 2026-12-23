@@ -18,7 +18,7 @@
 #   only.
 #   --protocols-only runs panel readiness, G-WAYLAND-INFO and the Mutter 51
 #   protocol gates driven by a real client (G-XDG-WM-BASE-7,
-#   G-XDG-FOREIGN-V1, G-WL-FIXES, G-BACKGROUND-BLUR, G-SYNCOBJ,
+#   G-XDG-FOREIGN-V1, G-WL-FIXES, G-WL-SEAT-10, G-BACKGROUND-BLUR, G-SYNCOBJ,
 #   G-XWAYLAND-GRAB, G-OSK-INPUT-PANEL, G-TOPLEVEL-DRAG; #364, #588) only.
 #   --subsurface-only runs panel readiness and G-SUBSURFACE-STACKING (a
 #   window's subsurfaces stack where the client placed them) only.
@@ -3500,6 +3500,24 @@ EOF
     wait "$DRAG_PID" || fail G-TOPLEVEL-DRAG "$(grep -m1 '^FAIL' "$drag_log")"
     pass G-TOPLEVEL-DRAG "a toplevel attached to a real pointer drag (unmapped at attach) shows at the pointer less its offset and follows it; release over nothing sends dnd_drop_performed then cancelled and leaves it where it fell"
 }
+# wl_seat 10 (P-SY-09): Mutter 51 repeats a held key itself for version 10
+# keyboards, on the seat's delay and interval, and tells them rate 0. A real
+# key held for two seconds repeats until its release and not after it.
+wl_seat_gate() {
+    seat_log="$ARTIFACTS/protocol-wl-seat-10.log"
+    WAYLAND_DISPLAY="$SOCKET_NAME" "$COMPANIONS/protocol-probe" wl-seat-10 --state "$CSTATE" \
+        >"$seat_log" 2>&1 &
+    SEAT_PID=$!
+    probe_line "$seat_log" ready "$SEAT_PID" G-WL-SEAT-10
+    xdotool keydown a
+    sleep 2
+    xdotool keyup a
+    wait "$SEAT_PID" || {
+        seat_why="$(grep -m1 '^FAIL' "$seat_log" || true)"
+        fail G-WL-SEAT-10 "${seat_why:-protocol-probe wl-seat-10 exited without a verdict}"
+    }
+    pass G-WL-SEAT-10 "a real held key repeats for a version 10 wl_keyboard until its release and not after it; a version 9 one hears the press and release alone ($(sed -n 's/^ok wl_seat 10: //p' "$seat_log"))"
+}
 protocol_gaps_gates() {
     protocol_probe G-XDG-WM-BASE-7 xdg-wm-base-7
     pass G-XDG-WM-BASE-7 "xdg_wm_base 7: a maximized window is tiled and constrained on every edge; a version 6 bind gets the tiled states alone"
@@ -3507,6 +3525,7 @@ protocol_gaps_gates() {
     pass G-XDG-FOREIGN-V1 "a GTK 3 zxdg_exporter_v1 handle imported through zxdg_importer_v2 parents the dialog; revoking the export destroys the import and unparents; v2 export imports through v1; an unknown v1 handle is destroyed"
     protocol_probe G-WL-FIXES wl-fixes
     pass G-WL-FIXES "wl_fixes 1 destroys a registry and the client's connection carries on"
+    wl_seat_gate
     background_blur_gate
     syncobj_gate
     xwayland_grab_gate

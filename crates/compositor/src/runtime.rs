@@ -7568,6 +7568,11 @@ impl Runtime {
             self.state.startup.next_deadline(),
             // The held OSK delete key's next deletion (#1201).
             self.osk_delete_deadline(),
+            // The held key's next repeat for wl_seat 10 clients.
+            self.state
+                .seat
+                .get_keyboard()
+                .and_then(|keyboard| keyboard.next_key_repeat()),
             // The shell's window activation tokens, before they expire.
             self.control.token_deadline(self.manager.model()),
             // A crashed extension broker's restart.
@@ -7738,6 +7743,11 @@ impl Runtime {
         // Motion folded since the last frame reaches the window manager
         // now, before client requests and this tick's frame.
         self.flush_motion_if_due();
+        // The input sources ran before this tick: a release already read
+        // stops the held key.
+        if let Some(keyboard) = self.state.seat.get_keyboard() {
+            keyboard.repeat_key_if_due(Instant::now());
+        }
         let requests = self
             .display
             .dispatch_clients(&mut self.state)

@@ -467,7 +467,10 @@ G-XDG-FOREIGN-V1: a GTK 3 `zxdg_exporter_v1` handle imported through
 `parent_window_id`), revoking the export destroys the import and unparents,
 a v2 handle imports through v1 and an unknown v1 handle is destroyed.
 G-WL-FIXES: `wl_fixes` 1 destroys a second registry and the connection
-carries on. G-BACKGROUND-BLUR: `ext_background_effect_manager_v1` offers
+carries on. G-WL-SEAT-10: with a real key held for two seconds, a version 10
+`wl_keyboard` is told repeat rate 0 and hears `repeated` keys until the
+release and none after it, while a version 9 one is told the seat's rate and
+hears the press and release alone. G-BACKGROUND-BLUR: `ext_background_effect_manager_v1` offers
 blur, and a clear window whose surface is a blur region smooths the
 one-pixel stripes of a maximized window behind it (mean step between
 neighbouring pixels below 16) while beside it they stay sharp (above 128),
