@@ -859,6 +859,9 @@
 #   G-SCROLL         niri's scrollable tiling: gaps, view follows focus, mark
 #   G-SCROLL-SELECTION PaperWM's accent selection frames the focused
 #                    column 10px out, behind it; 'ring' and 'none' live
+#   G-SCROLL-SELECTION-STYLE selection-border-size and
+#                    selection-border-radius restyle the selection live
+#                    (#2027)
 #   G-SCROLL-FOCUS-RING focus-ring-width and focus-ring-active-color restyle
 #                    the 'ring' indicator live (#2027)
 #   G-SCROLL-ROUNDED strip columns keep libadwaita's rounded corners

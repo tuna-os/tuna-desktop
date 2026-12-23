@@ -484,6 +484,46 @@ impl FocusIndicator {
     }
 }
 
+/// The look of [`FocusIndicator::PaperWm`] (`org.tuna.shell.strip
+/// selection-border-*`, #2027).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SelectionStyle {
+    /// Logical pixels past the focused window; 0 draws no selection.
+    pub size: i32,
+    /// The outer corners' radius in logical pixels: 0 is square, -1
+    /// follows the window's corners ([`Self::outer_radius`]).
+    pub radius: i32,
+}
+
+impl Default for SelectionStyle {
+    fn default() -> Self {
+        Self {
+            size: crate::focus_selection::DEFAULT_SIZE,
+            radius: -1,
+        }
+    }
+}
+
+impl SelectionStyle {
+    /// The keys' values, kept within the schema's ranges.
+    pub fn from_keys(size: i32, radius: i32) -> Self {
+        Self {
+            size: size.clamp(0, 64),
+            radius: radius.clamp(-1, 128),
+        }
+    }
+
+    /// The outer corner radius to draw, in logical pixels; concentric
+    /// with the window's corners when automatic.
+    pub fn outer_radius(&self) -> f64 {
+        if self.radius < 0 {
+            crate::focus_selection::WINDOW_RADIUS + f64::from(self.size)
+        } else {
+            f64::from(self.radius)
+        }
+    }
+}
+
 /// The look of [`FocusIndicator::Ring`] (`org.tuna.shell.strip
 /// focus-ring-*`, #2027); niri's `focus-ring` by default.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -1072,6 +1112,9 @@ pub struct WindowManager {
     /// How the focused strip column is marked (`org.tuna.shell.strip
     /// focus-indicator`, #1497).
     focus_indicator: FocusIndicator,
+    /// The selection's look (`org.tuna.shell.strip selection-border-*`,
+    /// #2027).
+    selection_style: SelectionStyle,
     /// The ring's look (`org.tuna.shell.strip focus-ring-*`, #2027).
     focus_ring: FocusRing,
     /// Where scroll mode opens new windows (PaperWM `open-window-position`).
@@ -1490,6 +1533,7 @@ impl WindowManager {
             strip_hover_max_scroll: 0.0,
             center_focused_column: CenterFocusedColumn::default(),
             focus_indicator: FocusIndicator::default(),
+            selection_style: SelectionStyle::default(),
             focus_ring: FocusRing::default(),
             open_position: OpenWindowPosition::default(),
             taken: Vec::new(),
@@ -9470,6 +9514,16 @@ impl WindowManager {
     /// How the focused column is marked.
     pub fn focus_indicator(&self) -> FocusIndicator {
         self.focus_indicator
+    }
+
+    /// The look of the `paperwm` focus indicator.
+    pub fn selection_style(&self) -> SelectionStyle {
+        self.selection_style
+    }
+
+    /// Apply `org.tuna.shell.strip selection-border-*`.
+    pub fn set_selection_style(&mut self, style: SelectionStyle) {
+        self.selection_style = style;
     }
 
     /// The look of the `ring` focus indicator.

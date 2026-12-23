@@ -292,6 +292,7 @@ gtk-shell	assertions.txt	G-SCROLL-LAYOUTS
 gtk-shell	assertions.txt	G-SCROLL-OVERVIEW
 gtk-shell	assertions.txt	G-SCROLL-ROUNDED
 gtk-shell	assertions.txt	G-SCROLL-SELECTION
+gtk-shell	assertions.txt	G-SCROLL-SELECTION-STYLE
 gtk-shell	assertions.txt	G-SCROLL-SETTING
 gtk-shell	assertions.txt	G-SCROLL-SIZES
 gtk-shell	assertions.txt	G-SCROLL-SWIPE
@@ -1123,6 +1124,7 @@ tuna-deb-installed-proof	controls/assertions.txt	G-SCROLL-LAYOUTS
 tuna-deb-installed-proof	controls/assertions.txt	G-SCROLL-OVERVIEW
 tuna-deb-installed-proof	controls/assertions.txt	G-SCROLL-ROUNDED
 tuna-deb-installed-proof	controls/assertions.txt	G-SCROLL-SELECTION
+tuna-deb-installed-proof	controls/assertions.txt	G-SCROLL-SELECTION-STYLE
 tuna-deb-installed-proof	controls/assertions.txt	G-SCROLL-SETTING
 tuna-deb-installed-proof	controls/assertions.txt	G-SCROLL-SIZES
 tuna-deb-installed-proof	controls/assertions.txt	G-SCROLL-SWIPE
