@@ -1,0 +1,34 @@
+#!/usr/bin/env bash
+# Puts Rune in .deps/rune, at the revision Cargo.toml names, with the patch that
+# lets a panel open popup menus. The patch lives in hanthor/rune-adwaita.
+set -euo pipefail
+cd "$(dirname "$0")"
+
+pin() { sed -n "s|^$1 = .*rev = \"\([0-9a-f]\{40\}\)\".*|\1|p" Cargo.toml; }
+rune_rev=$(pin rune)
+adw_rev=$(pin adw)
+[ -n "$rune_rev" ] && [ -n "$adw_rev" ] || { echo "setup: no pins in Cargo.toml" >&2; exit 1; }
+
+checkout() { # checkout DIR URL REV
+    [ -d "$1/.git" ] || git init -q "$1"
+    git -C "$1" cat-file -e "$3^{commit}" 2>/dev/null || git -C "$1" fetch -q --depth 1 "$2" "$3"
+    git -C "$1" checkout -qf "$3"
+}
+
+mkdir -p .deps
+checkout .deps/rune-adwaita https://github.com/hanthor/rune-adwaita "$adw_rev"
+grep -q "anomalyco/rune\", rev = \"$rune_rev\"" .deps/rune-adwaita/Cargo.toml || {
+    echo "setup: rune-adwaita $adw_rev pins another Rune than $rune_rev" >&2
+    exit 1
+}
+
+patch=.deps/rune-adwaita/patches/rune-layer-popups.patch
+want="$rune_rev $(sha256sum "$patch" | cut -d' ' -f1)"
+if [ "$(cat .deps/rune.stamp 2>/dev/null)" != "$want" ]; then
+    # Only our own checkout: files the patch added must go before it is applied again.
+    [ -d .deps/rune/.git ] && git -C .deps/rune clean -qfd
+    checkout .deps/rune https://github.com/anomalyco/rune "$rune_rev"
+    git -C .deps/rune apply "$PWD/$patch"
+    echo "$want" > .deps/rune.stamp
+fi
+echo "Rune ${rune_rev:0:12} with layer popups is in runa/.deps/rune"

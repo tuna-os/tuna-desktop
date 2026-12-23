@@ -1,0 +1,41 @@
+# Runa Tuna: the Tuna Desktop shell on the Rune UI framework (proof of concept).
+#
+# A workspace of its own, so that Rune, its toolchain and its lockfile stay out
+# of the desktop's. Run ./setup first: it puts a patched Rune in .deps/rune.
+[workspace]
+resolver = "3"
+exclude = [".deps"]
+
+[package]
+name = "runa-tuna"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.99"
+license = "GPL-3.0-or-later"
+description = "Tuna Desktop's shell drawn with Rune (proof of concept, docs/rfc/0001-runa-tuna.md)"
+publish = false
+
+[dependencies]
+# Every Rune line must name the same revision as rune-adwaita does (./setup checks).
+rune = { git = "https://github.com/anomalyco/rune", rev = "6e57ad774e94b3409cd24ba138678b43e7e9ff5a" }
+adw = { package = "rune-adwaita", git = "https://github.com/hanthor/rune-adwaita", rev = "a193718981111b76d98b1c3914744af1058cc206", default-features = false }
+tuna-background = { path = "../crates/background" }
+tuna-shell-host = { path = "../crates/shell-host" }
+tuna-shell-control = { path = "../crates/shell-control-schema", features = ["gio"] }
+async-channel = "2"
+gio = "0.22"
+glib = "0.22"
+glib-unix = "0.22"
+jiff = "1"
+serde_json = "1"
+
+[patch."https://github.com/anomalyco/rune"]
+rune = { path = ".deps/rune/crates/rune" }
+rune-headless = { path = ".deps/rune/crates/rune-headless" }
+
+[profile.dev]
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+opt-level = 2
+debug = false

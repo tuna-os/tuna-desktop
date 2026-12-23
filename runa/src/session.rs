@@ -1,0 +1,264 @@
+//! What the surfaces draw: a plain copy of the session's state, and the
+//! commands they send back. No Rune, GLib or socket in here.
+
+use std::sync::Arc;
+
+use rune::Pixels;
+use tuna_shell_control::PreviewInfo;
+
+/// An installed application.
+#[derive(Clone)]
+pub struct App {
+    pub id: String,
+    pub name: String,
+    /// What else it can be found by.
+    pub keywords: Vec<String>,
+    pub icon: Option<Pixels>,
+}
+
+/// An open window.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Window {
+    pub id: u64,
+    pub title: String,
+    /// What it calls its app, and the desktop entry that is, when one is installed.
+    pub app_id: String,
+    pub app: Option<String>,
+    pub focused: bool,
+}
+
+/// A notification, as a banner or in the date menu's list.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Notice {
+    pub id: u64,
+    pub app: String,
+    /// A symbolic icon's name.
+    pub icon: String,
+    pub title: String,
+    pub body: String,
+    pub received: u64,
+    /// `(key, label)`, without the default action.
+    pub actions: Vec<(String, String)>,
+    pub has_default: bool,
+}
+
+/// The on-screen display.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Osd {
+    pub icon: String,
+    pub label: String,
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Battery {
+    pub percent: u8,
+    pub icon: String,
+}
+
+/// The quick settings that are on or off. `None`: the desktop can't do it.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Toggles {
+    pub dark: Option<bool>,
+    pub night_light: Option<bool>,
+    pub do_not_disturb: Option<bool>,
+}
+
+/// One consistent view of the session.
+#[derive(Clone, Default)]
+pub struct Session {
+    pub connected: bool,
+    pub locked: bool,
+    pub clock: String,
+    pub windows: Vec<Window>,
+    pub workspaces: Vec<u32>,
+    pub active_workspace: u32,
+    pub overview: bool,
+    pub app_grid: bool,
+    /// The search entry has text in it.
+    pub searching: bool,
+    pub previews: Vec<PreviewInfo>,
+    pub hovered: Option<u64>,
+    /// The primary monitor.
+    pub screen: (f32, f32),
+    /// Alt+Tab, while it is up: the windows in order and the chosen one.
+    pub switcher: Option<(Vec<u64>, Option<u64>)>,
+    /// The workspace just switched to, and how many there are.
+    pub workspace_popup: Option<(u32, u32)>,
+    pub osd: Option<Osd>,
+    pub apps: Arc<Vec<App>>,
+    /// The icon of an app that has none.
+    pub no_icon: Option<Pixels>,
+    pub favorites: Vec<String>,
+    pub banner: Option<Notice>,
+    pub notices: Vec<Notice>,
+    pub toggles: Toggles,
+    /// The colour of what is on, as `#rrggbb`.
+    pub accent: &'static str,
+    pub battery: Option<Battery>,
+}
+
+/// One item of the dash.
+#[derive(Clone, Debug, PartialEq)]
+pub struct DashItem {
+    pub app: String,
+    pub favorite: bool,
+    pub windows: Vec<u64>,
+}
+
+impl Session {
+    pub fn app(&self, id: &str) -> Option<&App> {
+        self.apps.iter().find(|a| a.id == id)
+    }
+
+    /// The icon to show for an app, installed or not.
+    pub fn icon<'a>(&'a self, app: Option<&'a App>) -> Option<&'a Pixels> {
+        app.and_then(|a| a.icon.as_ref()).or(self.no_icon.as_ref())
+    }
+
+    pub fn window(&self, id: u64) -> Option<&Window> {
+        self.windows.iter().find(|w| w.id == id)
+    }
+
+    /// Pinned apps, then running ones, as GNOME's dash orders them.
+    pub fn dash(&self) -> Vec<DashItem> {
+        let windows = |app: &str| -> Vec<u64> {
+            let own = self.windows.iter().filter(|w| w.app.as_deref() == Some(app));
+            own.map(|w| w.id).collect()
+        };
+        let mut items: Vec<DashItem> = Vec::new();
+        for id in self.favorites.iter().filter(|id| self.app(id).is_some()) {
+            items.push(DashItem { app: id.clone(), favorite: true, windows: windows(id) });
+        }
+        for app in self.windows.iter().filter_map(|w| w.app.as_ref()) {
+            if !items.iter().any(|i| &i.app == app) {
+                items.push(DashItem { app: app.clone(), favorite: false, windows: windows(app) });
+            }
+        }
+        items
+    }
+
+    /// Apps matching `query`: those whose name starts with it, then those with a word that does,
+    /// then those that have it anywhere, each by name.
+    pub fn search(&self, query: &str, limit: usize) -> Vec<&App> {
+        let query = query.trim().to_lowercase();
+        if query.is_empty() {
+            return Vec::new();
+        }
+        let rank = |app: &App| {
+            let name = app.name.to_lowercase();
+            let mut words = name.split(|c: char| !c.is_alphanumeric());
+            let mut rest = app.keywords.iter().chain([&app.id]);
+            if name.starts_with(&query) {
+                Some(0)
+            } else if words.any(|w| w.starts_with(&query)) {
+                Some(1)
+            } else {
+                let found = name.contains(&query) || rest.any(|k| k.to_lowercase().contains(&query));
+                found.then_some(2)
+            }
+        };
+        let mut hits: Vec<_> = self.apps.iter().filter_map(|a| Some((rank(a)?, a))).collect();
+        // The apps are sorted by name, and this keeps that order.
+        hits.sort_by_key(|(rank, _)| *rank);
+        hits.into_iter().take(limit).map(|(_, a)| a).collect()
+    }
+}
+
+/// The desktop entry a window belongs to, from its Wayland app id.
+///
+/// The exact entry, else the same name in another case, else the entry whose
+/// last part it is (`nautilus` for `org.gnome.Nautilus`).
+pub fn match_app<'a>(app_id: &str, entries: &[&'a str]) -> Option<&'a str> {
+    let id = app_id.strip_suffix(".desktop").unwrap_or(app_id);
+    if id.is_empty() {
+        return None;
+    }
+    let find = |test: &dyn Fn(&str) -> bool| entries.iter().copied().find(|e| test(e));
+    find(&|e| e == id)
+        .or_else(|| find(&|e| e.eq_ignore_ascii_case(id)))
+        .or_else(|| find(&|e| e.rsplit('.').next().is_some_and(|n| n.eq_ignore_ascii_case(id))))
+}
+
+/// What a surface asks for.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Cmd {
+    ToggleOverview,
+    CloseOverview,
+    /// Shows the app grid (opening the overview) or goes back to the windows.
+    AppGrid(bool),
+    /// The search entry has text in it.
+    Searching(bool),
+    Activate(u64),
+    CloseWindow(u64),
+    Workspace(u32),
+    /// Focuses the app's window, or launches it when it has none.
+    OpenApp(String),
+    LaunchApp(String),
+    Dark(bool),
+    NightLight(bool),
+    DoNotDisturb(bool),
+    Invoke(u64, String),
+    Dismiss(u64),
+    ClearNotices,
+}
+
+/// Where surfaces send commands.
+#[derive(Clone)]
+pub struct Cmds(pub async_channel::Sender<Cmd>);
+
+impl Cmds {
+    pub fn send(&self, cmd: Cmd) {
+        // The channel is unbounded: this only fails while the shell is quitting.
+        let _ = self.0.try_send(cmd);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn app(id: &str, name: &str) -> App {
+        App { id: id.into(), name: name.into(), keywords: vec![], icon: None }
+    }
+
+    fn window(id: u64, app: Option<&str>) -> Window {
+        Window { id, title: format!("w{id}"), app_id: String::new(), app: app.map(Into::into), focused: false }
+    }
+
+    fn session() -> Session {
+        Session {
+            apps: Arc::new(vec![app("files", "Files"), app("text", "Text Editor"), app("web", "Web")]),
+            favorites: vec!["web".into(), "gone".into(), "files".into()],
+            windows: vec![window(1, Some("text")), window(2, Some("web")), window(3, Some("text")), window(4, None)],
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn dash_has_installed_favorites_then_running_apps() {
+        let dash = session().dash();
+        let got: Vec<_> = dash.iter().map(|i| (i.app.as_str(), i.favorite, i.windows.clone())).collect();
+        assert_eq!(
+            got,
+            [("web", true, vec![2]), ("files", true, vec![]), ("text", false, vec![1, 3])]
+        );
+    }
+
+    #[test]
+    fn windows_find_their_desktop_entry() {
+        let entries = ["org.gnome.Nautilus", "firefox"];
+        assert_eq!(match_app("org.gnome.Nautilus", &entries), Some(entries[0]));
+        assert_eq!(match_app("nautilus", &entries), Some(entries[0]));
+        assert_eq!(match_app("Firefox", &entries), Some(entries[1]));
+        assert_eq!(match_app("xterm", &entries), None);
+        assert_eq!(match_app("", &entries), None);
+    }
+
+    #[test]
+    fn search_ranks_and_ignores_blank_text() {
+        let s = session();
+        assert!(s.search("  ", 5).is_empty());
+        assert_eq!(s.search("file", 5)[0].id, "files");
+        assert!(s.search("zzzz", 5).is_empty());
+    }
+}

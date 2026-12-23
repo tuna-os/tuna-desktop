@@ -1,0 +1,254 @@
+#!/usr/bin/env python3
+"""Compare Runa Tuna with Tuna Desktop's GTK shell, state by state.
+
+Usage: runa/parity GTK_BIN_DIR RUNA_BINARY [--out DIR] [--check] [--score-only]
+
+The method and the state names are docs/gnome-parity.md's, with Tuna Desktop's
+own shell in GNOME Shell's place: both shells run under the same compositor, on
+the same wallpaper, settings, apps and windows, through the same input, at the
+same time. Each element in runa/parity.tsv is then cut out of both and scored by
+scripts/lib/tuna-parity-compare.py, which writes the pairs with their difference
+to DIR/compare.
+
+GTK_BIN_DIR holds tuna-compositor and tuna-shell-gtk. --check fails when a crop
+is further off than runa/parity.tsv allows.
+"""
+import argparse
+import contextlib
+import json
+import os
+import subprocess
+import sys
+import threading
+import time
+from pathlib import Path
+
+RUNA = Path(__file__).resolve().parent
+ROOT = RUNA.parent
+from PIL import Image
+
+sys.path.insert(0, str(ROOT / "scripts" / "lib"))
+from tuna_agent.session import Session, wait_for  # noqa: E402
+
+SIZE = (1280, 800)
+CORNER = (SIZE[0] - 4, SIZE[1] - 4)
+CLOCK = (SIZE[0] // 2, 16)
+SYSTEM = (SIZE[0] - 30, 16)
+WINDOWS = (("Alpha", "#3584e4"), ("Beta", "#2ec27e"), ("Gamma", "#e66100"))
+SETTINGS = (
+    ("org.gnome.desktop.interface", "icon-theme", "Adwaita"),
+    ("org.gnome.desktop.interface", "font-name", "Adwaita Sans 11"),
+    ("org.gnome.desktop.interface", "clock-show-weekday", "true"),
+    ("org.gnome.desktop.interface", "color-scheme", "default"),
+    ("org.gnome.desktop.search-providers", "disable-external", "true"),
+    ("org.gnome.shell", "favorite-apps",
+     "['org.gnome.Nautilus.desktop', 'org.gnome.TextEditor.desktop', 'org.gnome.Calculator.desktop']"),
+)
+
+
+def python_with_gtk():
+    """The test windows need PyGObject, which only the distribution's Python has."""
+    for python in ("python3", "/usr/bin/python3", *sorted(map(str, Path("/usr/bin").glob("python3.??")))):
+        if subprocess.run([python, "-c", "import gi"], capture_output=True).returncode == 0:
+            return python
+    sys.exit("parity: no Python here can import gi (python3-gi)")
+
+
+class Capture:
+    def __init__(self, name, bins, out, python):
+        self.python = python
+        self.name, self.bins, self.out = name, bins, out / name
+        self.out.mkdir(parents=True, exist_ok=True)
+        self.failures = []
+
+    def __enter__(self):
+        with contextlib.suppress(Exception):
+            Session.attach(f"parity-{self.name}").stop()
+        self.session = Session.start(f"parity-{self.name}", SIZE, self.bins)
+        for schema, key, value in SETTINGS:
+            self.run("gsettings", "set", schema, key, value)
+        return self
+
+    def __exit__(self, *_):
+        self.session.stop()
+
+    def run(self, *argv, **options):
+        return self.session.run(list(argv), **options)
+
+    def key(self, *keys):
+        self.run("xdotool", "key", *keys)
+
+    def click(self, at, park=True):
+        self.run("xdotool", "mousemove", *map(str, at), "click", "1")
+        if park:
+            self.park()
+
+    def park(self):
+        self.run("xdotool", "mousemove", *map(str, CORNER))
+
+    def until(self, what, check):
+        """Waits for the compositor's state; a miss is reported, not fatal."""
+        def ready():
+            with contextlib.suppress(Exception):
+                return check(self.session.state())
+        if not wait_for(ready, 8):
+            self.failures.append(f"{self.name}: {what}")
+
+    def overview(self, open_):
+        self.until(f"overview open is {open_}", lambda s: s["overview_open"] is open_)
+
+    def shot(self, state, settle=1.2):
+        time.sleep(settle)
+        self.run("scrot", "-o", str(self.out / f"{state}.png"))
+        (self.out / f"{state}.json").write_text(json.dumps(self.session.state(), indent=1))
+
+    def states(self):
+        self.park()
+        self.shot("01-desktop", 2.5)
+        self.click(CLOCK)
+        self.shot("02-calendar")
+        self.key("Escape")
+        time.sleep(0.5)
+        self.click(SYSTEM)
+        self.shot("03-quick-settings")
+        self.key("Escape")
+        time.sleep(0.5)
+        self.key("super")
+        self.overview(True)
+        self.shot("04-overview-empty")
+        self.run("xdotool", "type", "--delay", "80", "calc")
+        self.shot("18-overview-search", 1.8)
+        self.key("Escape")
+        time.sleep(0.5)
+        show_apps = self.layer_right_end("tuna-shell-dash")
+        self.click(show_apps)
+        self.shot("05-app-grid", 1.8)
+        self.key("Escape")
+        time.sleep(0.6)
+        self.key("Escape")
+        self.overview(False)
+
+        env = dict(self.session.env, WAYLAND_DISPLAY=f"tuna-agent-parity-{self.name}")
+        for count, (title, color) in enumerate(WINDOWS, 1):
+            log = open(self.session.dir / f"window-{title}.log", "wb")
+            subprocess.Popen(
+                [self.python, str(ROOT / "scripts/lib/tuna-test-window.py"), title, color],
+                env=env, stdout=log, stderr=log)
+            self.until(f"{count} windows", lambda s, n=count: len(s["windows"]) == n)
+            time.sleep(0.8)
+        self.shot("06-windows", 1.5)
+        self.run("xdotool", "keydown", "Alt_L", "key", "Tab")
+        self.shot("06b-switcher", 1)
+        self.run("xdotool", "keyup", "Alt_L")
+        time.sleep(0.8)
+        self.key("super")
+        self.overview(True)
+        self.shot("07-overview-windows", 1.5)
+        self.key("Escape")
+        self.overview(False)
+        time.sleep(0.6)
+        self.key("super+Page_Down")
+        self.shot("15-workspace-popup", 0.3)
+        time.sleep(1)
+        self.key("super+Page_Up")
+        time.sleep(1.5)
+        self.run("gdbus", "call", "--session", "--dest", "org.freedesktop.Notifications",
+                 "--object-path", "/org/freedesktop/Notifications", "--method",
+                 "org.freedesktop.Notifications.Notify", "--", "System", "0", "cog-wheel-symbolic",
+                 "Tuna Desktop reference", "A notification banner, as GNOME 51 draws it",
+                 "[]", "{}", "5000")
+        self.shot("08-notification", 1)
+        time.sleep(6)
+        self.click(CLOCK)
+        self.shot("09-calendar-with-notification")
+
+    def layer_right_end(self, namespace):
+        """The middle of a dash's last item, Show Apps."""
+        layer = next((l for l in self.session.state()["layers"] if l["namespace"] == namespace), None)
+        if not layer:
+            self.failures.append(f"{self.name}: no {namespace} layer")
+            return CORNER
+        x, y, w, h = layer["rect"]
+        return (x + w - 50, y + h // 2)
+
+
+def elements():
+    """The lines of parity.tsv: name, state, crop in each shell, most % off."""
+    for line in (RUNA / "parity.tsv").read_text().splitlines():
+        if line and not line.startswith("#"):
+            name, state, gtk, runa, most = line.split("\t")
+            yield name, state, {"gtk": gtk, "runa": gtk if runa == "=" else runa}, float(most)
+
+
+def cut(out, name, state, crops):
+    """Saves the element from both screenshots under its own name."""
+    for side, crop in crops.items():
+        x, y, w, h = map(int, crop.split(","))
+        (out / "crops" / side).mkdir(parents=True, exist_ok=True)
+        with Image.open(out / side / f"{state}.png") as shot:
+            shot.crop((x, y, x + w, y + h)).save(out / "crops" / side / f"{name}.png")
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser.add_argument("gtk", type=Path)
+    parser.add_argument("runa", type=Path)
+    parser.add_argument("--out", type=Path, default=RUNA / "target/parity")
+    parser.add_argument("--check", action="store_true")
+    parser.add_argument("--score-only", action="store_true", help="reuse the screenshots in --out")
+    args = parser.parse_args()
+    out = args.out.resolve()
+
+    # The harness starts the shell under the GTK shell's name.
+    bins = out / "bin"
+    bins.mkdir(parents=True, exist_ok=True)
+    for name, target in (("tuna-compositor", args.gtk / "tuna-compositor"),
+                         ("tuna-shell-gtk", args.runa)):
+        (bins / name).unlink(missing_ok=True)
+        (bins / name).symlink_to(target.resolve(strict=True))
+
+    failures = []
+    python = python_with_gtk()
+
+    def capture(name, directory):
+        try:
+            with Capture(name, directory, out, python) as c:
+                c.states()
+            failures.extend(c.failures)
+        except Exception as error:  # reported below: the other side goes on
+            failures.append(f"{name}: {error}")
+
+    sides = [threading.Thread(target=capture, args=side)
+             for side in (("gtk", args.gtk.resolve()), ("runa", bins))]
+    if not args.score_only:
+        for side in sides:
+            side.start()
+        for side in sides:
+            side.join()
+
+    names, limits = [], []
+    for name, state, crops, most in elements():
+        try:
+            cut(out, name, state, crops)
+        except OSError as error:
+            failures.append(f"{name}: {error}")
+            continue
+        names.append(name)
+        limits.append(most)
+    report = subprocess.run(
+        [sys.executable, str(ROOT / "scripts/lib/tuna-parity-compare.py"), str(out / "crops/gtk"),
+         str(out / "crops/runa"), str(out / "compare"), *names],
+        capture_output=True, text=True, check=True).stdout if names else ""
+    print(report, end="")
+    (out / "report.txt").write_text(report)
+    for line, name, most in zip(report.splitlines()[1:], names, limits):
+        off = float(line.split()[-1])
+        if args.check and off > most:
+            failures.append(f"{name} is {off}% off, {most}% allowed")
+    for failure in failures:
+        print(f"parity: {failure}", file=sys.stderr)
+    return bool(failures)
+
+
+if __name__ == "__main__":
+    sys.exit(main())

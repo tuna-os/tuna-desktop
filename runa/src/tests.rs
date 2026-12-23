@@ -1,0 +1,244 @@
+//! Drives each surface without a window: what it shows, says to assistive technology and sends.
+
+use std::sync::Arc;
+
+use rune::edit::{Key, KeyEvent};
+use rune::{Cx, El, Env, Runtime};
+
+use crate::overview::{self, Dash, Grid, Search};
+use crate::panel::{self, MenuState, Panel};
+use crate::popups::{self, Popup};
+use crate::session::{App, Cmd, Cmds, Notice, Session, Toggles, Window};
+
+type Sent = async_channel::Receiver<Cmd>;
+
+fn app(id: &str, name: &str) -> App {
+    App { id: id.into(), name: name.into(), keywords: Vec::new(), icon: None }
+}
+
+fn notice() -> Notice {
+    Notice {
+        id: 7,
+        app: "Mail".into(),
+        icon: String::new(),
+        title: "New message".into(),
+        body: "Hello".into(),
+        received: 0,
+        actions: vec![("reply".into(), "Reply".into())],
+        has_default: true,
+    }
+}
+
+fn session() -> Session {
+    let window = |id, title: &str| Window {
+        id,
+        title: title.into(),
+        app_id: "editor".into(),
+        app: Some("editor".into()),
+        focused: id == 1,
+    };
+    Session {
+        connected: true,
+        clock: "Wed 13:37".into(),
+        screen: (1280.0, 800.0),
+        overview: true,
+        workspaces: vec![1, 2],
+        active_workspace: 1,
+        apps: Arc::new(vec![app("calc", "Calculator"), app("editor", "Text Editor")]),
+        favorites: vec!["calc".into()],
+        windows: vec![window(1, "One"), window(2, "Two")],
+        toggles: Toggles { dark: Some(false), night_light: None, do_not_disturb: Some(false) },
+        accent: "#3584e4",
+        ..Default::default()
+    }
+}
+
+struct Surface<T: 'static> {
+    runtime: Runtime<T>,
+    sent: Sent,
+}
+
+impl<T: 'static> Surface<T> {
+    fn new(
+        make: impl FnOnce(Arc<Session>, Cmds) -> T,
+        view: fn(&T, &mut Cx<T>) -> El,
+        size: (f32, f32),
+        session: Session,
+    ) -> Self {
+        let (send, sent) = async_channel::unbounded();
+        let state = make(Arc::new(session), Cmds(send));
+        let mut surface =
+            Self { runtime: Runtime::new(state, view, size, Env::new(true, 1.0)), sent };
+        surface.settle();
+        surface
+    }
+
+    fn settle(&mut self) {
+        self.runtime.frame(0.0);
+        for _ in 0..60 {
+            if !self.runtime.frame(1.0 / 60.0) {
+                break;
+            }
+        }
+    }
+
+    fn click(&mut self, key: &str) -> Vec<Cmd> {
+        assert!(self.runtime.find(key).is_some(), "there is no {key:?}");
+        self.runtime.click(key);
+        self.settle();
+        self.commands()
+    }
+
+    fn press(&mut self, key: Key) -> Vec<Cmd> {
+        self.runtime.key(KeyEvent { key, mods: Default::default() });
+        self.settle();
+        self.commands()
+    }
+
+    fn commands(&self) -> Vec<Cmd> {
+        std::iter::from_fn(|| self.sent.try_recv().ok()).collect()
+    }
+
+    /// Everything a screen reader could be told.
+    fn read(&self) -> String {
+        self.runtime.accessibility_json().to_string()
+    }
+}
+
+fn menu(view: fn(&MenuState, &mut Cx<MenuState>) -> El, s: Session) -> Surface<MenuState> {
+    let make = |session, cmds| MenuState { session, cmds, month: 0, sender: None };
+    Surface::new(make, view, (766.0, 489.0), s)
+}
+
+fn popup(view: fn(&Popup, &mut Cx<Popup>) -> El, s: Session) -> Surface<Popup> {
+    Surface::new(|session, cmds| Popup { session, cmds }, view, (600.0, 260.0), s)
+}
+
+fn search() -> Surface<Search> {
+    let make = |session, cmds| {
+        let mut search = Search::new(cmds);
+        search.set(session);
+        search
+    };
+    let mut search = Surface::new(make, overview::search, (980.0, 240.0), session());
+    search.runtime.update(Search::focus);
+    search.settle();
+    search
+}
+
+#[test]
+fn the_panel_opens_the_overview() {
+    let make = |session, cmds| {
+        let mut panel = Panel::new(cmds);
+        panel.set(session);
+        panel
+    };
+    let mut panel = Surface::new(make, panel::view, (1280.0, 32.0), session());
+    assert_eq!(panel.runtime.find("clock").map(|(x, _)| x.round()), Some(640.0));
+    assert_eq!(panel.click("activities"), [Cmd::ToggleOverview]);
+    let read = panel.read();
+    for name in ["Activities", "Wed 13:37", "System"] {
+        assert!(read.contains(name), "{name} is missing from {read}");
+    }
+}
+
+#[test]
+fn quick_settings_send_the_opposite() {
+    let mut s = session();
+    s.toggles.do_not_disturb = Some(true);
+    let mut menu = menu(panel::system_menu, s);
+    assert_eq!(menu.click("dark"), [Cmd::Dark(true)]);
+    assert_eq!(menu.click("dnd"), [Cmd::DoNotDisturb(false)]);
+    assert!(menu.runtime.find("night-light").is_none(), "it isn't supported here");
+}
+
+#[test]
+fn notifications_can_be_opened_closed_and_cleared() {
+    let mut menu = menu(panel::date_menu, Session { notices: vec![notice()], ..session() });
+    assert!(menu.read().contains("New message"));
+    assert_eq!(menu.click("notice-7"), [Cmd::Invoke(7, "default".into())]);
+    assert_eq!(menu.click("close-7"), [Cmd::Dismiss(7)]);
+    assert_eq!(menu.click("clear"), [Cmd::ClearNotices]);
+}
+
+#[test]
+fn nothing_to_clear_without_notifications() {
+    let mut menu = menu(panel::date_menu, session());
+    assert_eq!(menu.click("clear"), []);
+}
+
+#[test]
+fn the_calendar_turns_pages_and_comes_back() {
+    let mut menu = menu(panel::date_menu, session());
+    menu.click("next-month");
+    menu.click("next-month");
+    menu.click("previous-month");
+    assert_eq!(menu.runtime.state.month, 1);
+    menu.click("today");
+    assert_eq!(menu.runtime.state.month, 0);
+}
+
+#[test]
+fn typing_searches_and_enter_opens() {
+    let mut search = search();
+    assert_eq!(search.press(Key::Text("c".into())), [Cmd::Searching(true)]);
+    assert!(search.runtime.find("app-calc").is_some());
+    assert_eq!(search.press(Key::Enter), [Cmd::OpenApp("calc".into())]);
+}
+
+#[test]
+fn clearing_the_search_keeps_the_caret() {
+    let mut search = search();
+    search.press(Key::Text("c".into()));
+    assert_eq!(search.click("clear-search"), [Cmd::Searching(false)]);
+    assert_eq!(search.press(Key::Text("t".into())), [Cmd::Searching(true)]);
+}
+
+#[test]
+fn escape_leaves_one_level_at_a_time() {
+    let mut search = search();
+    search.press(Key::Text("c".into()));
+    assert_eq!(search.press(Key::Escape), [Cmd::Searching(false)]);
+    assert_eq!(search.press(Key::Escape), [Cmd::CloseOverview]);
+}
+
+#[test]
+fn the_dash_opens_apps_and_the_grid() {
+    let make = |session, cmds| Dash { session, cmds };
+    let mut dash = Surface::new(make, overview::dash_view, (500.0, 100.0), session());
+    assert_eq!(dash.click("dash-calc"), [Cmd::OpenApp("calc".into())]);
+    assert_eq!(dash.click("dash-editor"), [Cmd::OpenApp("editor".into())]);
+    assert_eq!(dash.click("show-apps"), [Cmd::AppGrid(true)]);
+    // Two apps, the line between them and Show Apps.
+    assert_eq!(overview::dash_size(&session()), (269.0, 100.0));
+}
+
+#[test]
+fn the_grid_opens_apps() {
+    let make = |session, cmds| Grid { session, cmds };
+    let mut grid = Surface::new(make, overview::grid, (1280.0, 441.0), session());
+    assert_eq!(grid.click("app-editor"), [Cmd::OpenApp("editor".into())]);
+}
+
+#[test]
+fn banners_offer_their_actions() {
+    let mut banner = popup(popups::banner_view, Session { banner: Some(notice()), ..session() });
+    assert_eq!(banner.click("action-reply"), [Cmd::Invoke(7, "reply".into())]);
+    assert_eq!(banner.click("close-banner"), [Cmd::Dismiss(7)]);
+    assert!(banner.read().contains("New message: Hello"));
+}
+
+#[test]
+fn the_switcher_names_the_chosen_window() {
+    let switcher = Some((vec![1, 2], Some(2)));
+    let switcher = popup(popups::switcher, Session { switcher, ..session() });
+    assert!(switcher.runtime.find("switch-1").is_some());
+    assert!(switcher.read().contains("Two"));
+}
+
+#[test]
+fn the_workspace_popup_says_where_it_is() {
+    let shown = Session { workspace_popup: Some((1, 3)), ..session() };
+    let read = popup(popups::workspace_view, shown).read();
+    assert!(read.contains("Workspace 2 of 3"), "{read}");
+}
