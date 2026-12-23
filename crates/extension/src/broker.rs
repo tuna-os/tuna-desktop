@@ -18,12 +18,12 @@ use crate::limits::{self, *};
 use crate::manifest::Manifest;
 use crate::protocol::{
     decode_request, DecodeError, Event, IndicatorArea, MenuItem, MenuItemKind, NotifyAction,
-    PanelPlacement, Request,
+    PanelPlacement, Request, FEATURES,
 };
 use crate::API_VERSION;
 
 /// What the shell draws for one contribution.
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum Contribution {
     Indicator {
         icon: String,
@@ -83,6 +83,7 @@ impl Contribution {
                         | MenuItemKind::Separator
                         | MenuItemKind::Submenu
                         | MenuItemKind::Gauge
+                        | MenuItemKind::Progress
                 )
         })
     }
@@ -292,6 +293,7 @@ impl Session {
                     Ok(Outcome::Welcome(Event::Welcome {
                         api: API_VERSION,
                         granted: self.granted.iter().copied().collect(),
+                        features: FEATURES.iter().map(|f| f.to_string()).collect(),
                     }))
                 }
                 other => Err(Fault::NotHello(other.kind())),
@@ -593,6 +595,11 @@ fn check_items(items: &[MenuItem]) -> Result<(), String> {
     for item in items {
         check_text(&item.label)?;
         check_text(&item.copy)?;
+        check_text(&item.subtitle)?;
+        // Also refuses NaN, which is in no range.
+        if item.fraction.is_some_and(|f| !(0.0..=1.0).contains(&f)) {
+            return Err("a fraction must be 0 to 1".into());
+        }
         if item.value > 100 {
             return Err("a value must be 0 to 100".into());
         }

@@ -754,3 +754,90 @@ fn one_decoration_per_anchor_within_a_session() {
         Ok(Outcome::Upsert("b".into()))
     );
 }
+
+/// A menu's rows as JSON, as an extension in any language sends them.
+fn menu_json(rows: &str) -> Vec<u8> {
+    format!(r#"{{"type":"set-panel-menu","key":"m","icon":"a-symbolic","items":{rows}}}"#)
+        .into_bytes()
+}
+
+#[test]
+fn subtitles_switches_and_progress_are_drawn_and_only_the_switch_reports() {
+    let (mut s, now) = session(&[Capability::AddPanelMenu]);
+    let rows = r#"[
+        {"id":"sw","label":"Share","subtitle":"3 devices","kind":"switch","checked":true},
+        {"id":"half","label":"Copying","kind":"progress","fraction":0.5},
+        {"id":"busy","label":"Waiting","kind":"progress"}]"#;
+    assert_eq!(
+        s.handle_frame(&menu_json(rows), now),
+        Ok(Outcome::Upsert("m".into()))
+    );
+    let json = serde_json::to_value(s.contribution("m").unwrap()).unwrap();
+    let items = &json["PanelMenu"]["items"];
+    assert_eq!(items[0]["kind"], "switch");
+    assert_eq!(items[0]["subtitle"], "3 devices");
+    assert_eq!(items[1]["kind"], "progress");
+    assert_eq!(items[1]["fraction"], 0.5);
+    assert!(items[2].get("fraction").is_none(), "indeterminate");
+    assert_eq!(
+        s.menu_item("m", "sw", None),
+        Some(Event::MenuItem {
+            key: "m".into(),
+            item: "sw".into(),
+            value: None,
+        })
+    );
+    assert_eq!(s.menu_item("m", "half", None), None);
+    assert_eq!(s.menu_item("m", "busy", None), None);
+}
+
+#[test]
+fn subtitle_and_fraction_bounds_refuse_the_menu_and_keep_the_extension() {
+    let (mut s, now) = session(&[Capability::AddPanelMenu]);
+    let long = "x".repeat(MAX_TEXT + 1);
+    for bad in [
+        format!(r#"[{{"id":"a","label":"A","subtitle":"{long}"}}]"#),
+        r#"[{"id":"a","label":"A","subtitle":"two\nlines"}]"#.to_owned(),
+        r#"[{"id":"p","kind":"progress","fraction":1.01}]"#.to_owned(),
+        r#"[{"id":"p","kind":"progress","fraction":-0.01}]"#.to_owned(),
+        r#"[{"id":"","kind":"progress","fraction":0.5}]"#.to_owned(),
+    ] {
+        assert!(is_denied(&s.handle_frame(&menu_json(&bad), now)), "{bad}");
+    }
+    let edge = "x".repeat(MAX_TEXT);
+    let good = format!(
+        r#"[{{"id":"a","label":"A","subtitle":"{edge}"}},
+            {{"id":"p","kind":"progress","fraction":0}},
+            {{"id":"q","kind":"progress","fraction":1}}]"#
+    );
+    assert_eq!(
+        s.handle_frame(&menu_json(&good), now),
+        Ok(Outcome::Upsert("m".into()))
+    );
+}
+
+#[test]
+fn a_row_kind_from_a_newer_api_is_an_action_row() {
+    let (mut s, now) = session(&[Capability::AddPanelMenu]);
+    let rows = r#"[{"id":"new","label":"Colour","kind":"colour-wheel","hue":3}]"#;
+    assert_eq!(
+        s.handle_frame(&menu_json(rows), now),
+        Ok(Outcome::Upsert("m".into()))
+    );
+    let row = s.row("m", "new").expect("the row reports");
+    assert_eq!(
+        (row.label.as_str(), row.kind),
+        ("Colour", MenuItemKind::Action)
+    );
+}
+
+#[test]
+fn welcome_names_the_menu_item_kinds_feature() {
+    let now = Instant::now();
+    let mut s = Session::new(&manifest(&[]), &BTreeSet::new(), now);
+    let Ok(Outcome::Welcome(event)) = s.handle_frame(&hello(), now) else {
+        panic!("no welcome");
+    };
+    let json = serde_json::to_value(&event).unwrap();
+    assert_eq!(json["features"], serde_json::json!(["menu-item-kinds"]));
+}
