@@ -228,7 +228,8 @@ state records its state observation next to its stills and clips.
 | P-SY-18 | GPU reset recovery | `unsupported-in-nested` | No adequate capture | needs the DRM backend; D-GPU-RESET injects the reset under vkms and checks the recovery |
 | P-EX-15 | Editable Quick Settings (opt-in) | `unproven` | No adequate capture | the editor and its restart persistence are proof-gated in the nested session (G-QS-EDIT, G-QS-EDIT-RESTART); no visual-capture stage collects it yet |
 | P-EX-16 | Key to turn off the displays (opt-in) | `nonvisual` | No adequate capture | a blank display has nothing to capture; the key, the release and the wake are proof-gated in the nested session (G-POWER-OFF-KEY) |
-| P-EX-17 | Inline reply in notification banners | `unproven` | No adequate capture | the typed reply is proof-gated in the nested session (G-NOTIFY-REPLY); no visual-capture stage collects the open field yet |
+| P-EX-17 | Extension API `read-system-status`: restart pending and uptime | `nonvisual` | No adequate capture | the topics are protocol events with no pixels of their own; G-SYSTEM-STATUS shows them through a sample extension in the nested GTK proof |
+| P-EX-18 | Inline reply in notification banners | `unproven` | No adequate capture | the typed reply is proof-gated in the nested session (G-NOTIFY-REPLY); no visual-capture stage collects the open field yet |
 
 ## Walkthrough states
 

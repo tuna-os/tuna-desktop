@@ -1,22 +1,25 @@
 # P-EX-17
 
-**Behavior:** Inline reply in notification banners (Tuna addition beyond GNOME 51, which has none; KDE Plasma's freedesktop extension): an `inline-reply` action opens a one-line field with a Send button in the banner, and the app receives the text as `NotificationReplied(id, text)`; never offered while locked
+**Behavior:** Extension API `read-system-status` (Tuna extension beyond GNOME 51; GNOME Shell extensions read these files themselves): an extension subscribes to `restart-pending` and `uptime` and is sent each value once and again as it changes
 
-**Status:** deviation
+**Status:** partial
 
-**Owner:** Deliberate addition; only a sender that offers an `inline-reply` action gets it. Not yet: the portal's `im.reply-with-text` button purpose (org.gtk.Notifications), KDE's `x-kde-reply-*` hints. Owner: shell; tracked in [#1981](https://github.com/tuna-os/tuna-desktop/issues/1981)
+**Owner:** Not yet: Power Status still detects a pending restart itself. Owner: extension ports
 
 **Tests:**
 
-- proof:G-NOTIFY-REPLY
-- cargo:intake::tests::capabilities_list_what_a_sender_may_use
-- cargo:intake::tests::a_reply_reaches_the_sender_once_as_notification_replied
-- cargo:notify::group_tests::a_reply_is_offered_for_inline_reply_and_never_while_locked
-- cargo:notify::gtk_action_lifecycle_tests::actual_gtk_captured_actions_obey_resident_lifecycle
+- proof:G-SYSTEM-STATUS
+- cargo:each_restart_marker_is_detected_with_its_mtime
+- cargo:a_staged_bootc_deployment_is_detected_without_inventing_since
+- cargo:nothing_staged_or_a_failing_bootc_is_not_pending
+- cargo:restart_is_sent_on_subscribe_and_on_change_and_uptime_hourly
+- cargo:subscribing_needs_read_system_status
+- cargo:unknown_topics_are_denied_so_extensions_can_probe
+- cargo:a_restart_marker_reaches_a_subscribed_extension_with_since
 
 **Evidence:**
 
-`GetCapabilities` lists `inline-reply` and `NotificationBus::reply` emits the signal once per notification (`crates/shell-host/src/intake.rs`).
-The banner (`crates/shell-gtk/src/notify.rs`) swaps its buttons for a `GtkEntry`, so the active input method types into it, and holds the keyboard and the banner until the reply is sent or Escape collapses it;
-an update of the notification keeps the draft, and locking the session removes the field.
-The nested proof types a reply into a banner and reads the signal from the session bus.
+The host that owns the extensions detects and polls (`crates/extension/src/system_status.rs`), in the shell and in the standalone broker alike;
+in the nested proof a fixture `reboot-required` marker appears and the sample extension receives `restart-pending` with the marker's time as `since`, then the all-clear when it goes, and nothing once the capability is revoked.
+`bootc status` is tested with a stand-in program only, not on an image-based system.
+[docs/extensions.md](../extensions.md#system-status), [security-model.md](../security-model.md#system-status-topics)

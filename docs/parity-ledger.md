@@ -45,7 +45,7 @@ those still require a native seat/DRM proof. No row status is upgraded.
 
 GNOME 51 takes no typed reply in a notification. Tuna advertises the
 freedesktop `inline-reply` extension and answers with `NotificationReplied`
-([P-EX-17](parity/P-EX-17.md), [notifications.md](notifications.md#inline-reply)).
+([P-EX-18](parity/P-EX-18.md), [notifications.md](notifications.md#inline-reply)).
 It is a deliberate addition, not a parity claim.
 
 ## Tests column

@@ -303,6 +303,7 @@ gtk-shell	assertions.txt	G-SCROLL-DIALOG
 gtk-shell	assertions.txt	G-SCROLL-FOCUS-RING
 gtk-shell	assertions.txt	G-SCROLL-FOCUS-RING-GRADIENT
 gtk-shell	assertions.txt	G-SCROLL-FULL-CENTER
+gtk-shell	assertions.txt	G-SCROLL-KEYBINDINGS
 gtk-shell	assertions.txt	G-SCROLL-LAYOUTS
 gtk-shell	assertions.txt	G-SCROLL-OVERVIEW
 gtk-shell	assertions.txt	G-SCROLL-POSITION
@@ -358,6 +359,7 @@ gtk-shell	assertions.txt	G-SWITCHER-FADE
 gtk-shell	assertions.txt	G-SWITCHER-GROUP
 gtk-shell	assertions.txt	G-SWITCHER-REBIND
 gtk-shell	assertions.txt	G-SWITCHER-WORKSPACE
+gtk-shell	assertions.txt	G-SYSTEM-STATUS
 gtk-shell	assertions.txt	G-TAILSCALE-DROP
 gtk-shell	assertions.txt	G-TAILSCALE-FILES
 gtk-shell	assertions.txt	G-TAILSCALE-INDICATOR
@@ -636,6 +638,7 @@ gtk-shell	mosaic/assertions.txt	G-MOSAIC-ARRANGE
 gtk-shell	mosaic/assertions.txt	G-MOSAIC-COVER-WORKSPACE
 gtk-shell	mosaic/assertions.txt	G-MOSAIC-DRAG
 gtk-shell	mosaic/assertions.txt	G-MOSAIC-DROP-PREVIEW
+gtk-shell	mosaic/assertions.txt	G-MOSAIC-FREE-SPACE
 gtk-shell	mosaic/assertions.txt	G-MOSAIC-FREEZE
 gtk-shell	mosaic/assertions.txt	G-MOSAIC-GROW
 gtk-shell	mosaic/assertions.txt	G-MOSAIC-KEYS
@@ -1157,6 +1160,7 @@ tuna-deb-installed-proof	controls/assertions.txt	G-SCROLL-DIALOG
 tuna-deb-installed-proof	controls/assertions.txt	G-SCROLL-FOCUS-RING
 tuna-deb-installed-proof	controls/assertions.txt	G-SCROLL-FOCUS-RING-GRADIENT
 tuna-deb-installed-proof	controls/assertions.txt	G-SCROLL-FULL-CENTER
+tuna-deb-installed-proof	controls/assertions.txt	G-SCROLL-KEYBINDINGS
 tuna-deb-installed-proof	controls/assertions.txt	G-SCROLL-LAYOUTS
 tuna-deb-installed-proof	controls/assertions.txt	G-SCROLL-OVERVIEW
 tuna-deb-installed-proof	controls/assertions.txt	G-SCROLL-POSITION
