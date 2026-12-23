@@ -4,7 +4,7 @@
 
 **Status:** pass (nested)
 
-**Owner:** paired niri 26.04 frames and measured differences are in `docs/niri-parity.md` (the paired frames cover single-window columns only); plain wheel and touchpad scrolling reach the client and only Super+wheel acts on the strip, as niri's default binds (#1652); fullscreen requests and Super+Shift+F cover the output, hide the panel and restore the column width; maximize makes a full-width column and edge tiling keeps strip membership; strip geometry uses the primary output rather than independent strips per output; measured post-animation transient timing differences remain explicit; the dragged window keeps its slot until the drop instead of leaving the layout; windows with a parent float centered over it, above the strip, as in niri, but cannot be moved or resized by pointer there, and fixed-size windows without a parent still take a column (niri floats them); in-column moves use Super+Shift+Up/Down rather than niri's Mod+Ctrl; no `default-column-display` or `tab-indicator` options (Super+W tabs and their clickable indicator are asserted above), user floating (#1668), the overview's workspace cards and thumbnails stack in a column, but its swipe, the switcher popup, the Activities dots and the up/down workspace keys are not vertical yet (#2004); vertical workspace slides (#1669, proposed in `docs/adr/0016-scroll-mode-vertical-workspaces.md`; per-workspace views are P-WM-17), layout options (#1671); the strip swipe stops at the strip's ends instead of overscrolling; owner #582
+**Owner:** paired niri 26.04 frames and measured differences are in `docs/niri-parity.md` (the paired frames cover single-window columns only); plain wheel and touchpad scrolling reach the client and only Super+wheel acts on the strip, as niri's default binds (#1652); fullscreen requests and Super+Shift+F cover the output, hide the panel and restore the column width; maximize makes a full-width column and edge tiling keeps strip membership; strip geometry uses the primary output rather than independent strips per output; measured post-animation transient timing differences remain explicit; the dragged window keeps its slot until the drop instead of leaving the layout; windows with a parent float centered over it, above the strip, as in niri, but cannot be moved or resized by pointer there, and fixed-size windows without a parent still take a column (niri floats them); in-column moves use Super+Shift+Up/Down rather than niri's Mod+Ctrl; no `default-column-display` or `tab-indicator` options (Super+W tabs and their clickable indicator are asserted above), user floating (#1668), the overview's workspace cards and thumbnails stack in a column, but its workspace swipe is still sideways (#2004); vertical workspace slides (#1669, proposed in `docs/adr/0016-scroll-mode-vertical-workspaces.md`; per-workspace views are P-WM-17), layout options (#1671); the strip swipe stops at the strip's ends instead of overscrolling; owner #582
 
 **Tests:**
 
@@ -32,6 +32,14 @@
 - cargo:workspace_name_shows_in_scroll_mode_only
 - cargo:workspace_name_follows_the_names_the_layout_and_the_switch
 - proof:G-SCROLL-WS-KEEP
+- proof:G-SCROLL-WS-VERTICAL
+- cargo:up_and_down_workspace_keys_act_in_scroll_mode_only
+- cargo:up_and_down_workspace_keys_use_the_users_accelerators
+- cargo:up_and_down_workspace_keys_are_listed_for_scroll_mode_only
+- cargo:the_pill_grows_32px_and_12px_a_workspace_along_its_axis
+- cargo:dots_run_along_the_pill_first_workspace_first
+- cargo:the_popup_is_a_column_in_scroll_mode_only
+- cargo:switching_the_layout_rearranges_an_open_overview_at_once
 - cargo:workspace_names_changed_alone_are_read_live
 - cargo:kept_workspaces_stay_while_empty_with_one_empty_tail
 - cargo:windows_past_the_kept_workspaces_still_compact
@@ -206,6 +214,7 @@ Super+Ctrl+F expands it to the width the other whole columns leave, keeping them
 in scroll mode a three-finger sideways swipe moves the view with the fingers and on release projects their momentum, snaps to a column edge and focuses the furthest whole column (niri `view_offset_gesture_end`), a vertical one switches workspaces and four fingers keep GNOME's overview swipe (`org.tuna.shell.strip touchpad-swipe`, #1648), and `strip-swipe-fingers` gives the strip four-finger sideways swipes instead, or none (#2028), `workspace-swipe-fingers` does the same for the up and down swipes that switch workspaces, leaving the others to the overview (#2028), while `strip-swipe-sensitivity` multiplies how far a swipe moves the strip and `strip-swipe-friction` divides how far it coasts after the fingers lift, both 1.0 (niri's behaviour) by default (#2028);
 on a touchscreen one finger dragged sideways from the top bar scrolls the view 1:1 and settles on a column the same way, while a tap or a vertical drag stays with the bar (PaperWM, #2013; D-TOUCH-STRIP);
 the panel shows the active workspace's GNOME `workspace-names` entry after Activities, in scroll mode only, and `org.tuna.shell.strip keep-named-workspaces` (off by default) keeps every workspace up to the last name, plus an empty one, there (#2006);
+GNOME's up and down workspace keys (Ctrl+Alt+Up/Down, with Shift to move the window) go to the previous and next workspace in scroll mode only, the switcher popup stands in a column there, and a layout switch re-arranges an open overview (#2004; G-SCROLL-WS-VERTICAL, which no cited run has passed yet);
 columns, widths and heights survive a Super+Shift+T round trip while floating rectangles restore exactly, and a window changing workspace leaves its column;
 the Marlin image built from source in CI run 38878636595 drives the strip with real QMP input across 10 installed frames, including a grip resize, a title-drag reorder and a VT cancel, and a stationary edge (V-STRIP-INSTALLED, V-STRIP-EDGE-STATIONARY; `scripts/lib/vm_strip_acceptance.py`), and #812's exact-head run 40811403179 passed 11 frames with a compositor-owned Super+drag;
 main marlin-vm run 43698158084 (`30e46799e`, package `1.0.0beta.3-1`) passed V-STRIP-INSTALLED's 14 installed frames, adding a real Super+] consume, a GTK grip height resize inside the shared column and a Super+] expel, and V-STRIP-EDGE-STATIONARY;

@@ -47,12 +47,12 @@ impl LedMask {
     }
 }
 
-/// An input device that may carry lock LEDs (a libinput device on
-/// hardware; a fake in tests).
+/// An input device that may carry lock LEDs (on hardware, one that a
+/// `drm::devices` command reaches; a fake in tests).
 pub trait LedDevice {
     /// Whether the device is a keyboard (libinput's keyboard capability).
     fn is_keyboard(&self) -> bool;
-    /// `libinput_device_led_update`.
+    /// Light exactly these.
     fn set_leds(&mut self, leds: LedMask);
 }
 
@@ -105,18 +105,6 @@ impl KeyboardLeds {
         for device in devices.iter_mut().filter(|device| device.is_keyboard()) {
             device.set_leds(mask);
         }
-    }
-}
-
-#[cfg(feature = "drm")]
-impl LedDevice for smithay::reexports::input::Device {
-    fn is_keyboard(&self) -> bool {
-        self.has_capability(smithay::reexports::input::DeviceCapability::Keyboard)
-    }
-
-    fn set_leds(&mut self, leds: LedMask) {
-        use smithay::reexports::input::Led;
-        self.led_update(Led::from_bits_truncate(u32::from(leds.bits())));
     }
 }
 

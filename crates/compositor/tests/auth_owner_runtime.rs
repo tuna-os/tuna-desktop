@@ -514,6 +514,45 @@ fn conversation_client() {
     assert_eq!(state(&root)["locked"], true, "cancel cannot unlock");
     // A late answer to the cancelled conversation goes nowhere.
     answer(&mut a, 33, 2, "first-secret");
+    // The parental limit is reached (#1637). The shell that said so goes
+    // away, which clears nothing.
+    let mut b = connect();
+    send(&mut b, 34, CommandKind::SetParentalLock { locked: true });
+    result(&mut b, 34, true);
+    drop(b);
+    wait(|| state(&root)["parental_locked"] == true);
+    wait(|| state(&root)["auth_owner"]["conversations"]["password"] == false);
+    let epoch = state(&root)["auth_owner"]["epoch"].clone();
+    // Every answer is right: PAM accepts them and the session stays locked,
+    // with the reason instead of a wrong-password message.
+    begin(&mut a, 35, AuthService::Password);
+    query(&mut a, 35, 1, "Visible account challenge", false);
+    answer(&mut a, 36, 1, "visible-answer");
+    query(&mut a, 35, 2, "First secret challenge", true);
+    answer(&mut a, 37, 2, "first-secret");
+    assert!(matches!(auth_event(&mut a, 35), AuthEvent::Info { .. }));
+    assert!(matches!(auth_event(&mut a, 35), AuthEvent::Problem { .. }));
+    query(&mut a, 35, 3, "Separate PIN challenge", true);
+    answer(&mut a, 38, 3, "pin-secret");
+    assert_eq!(
+        auth_event(&mut a, 35),
+        AuthEvent::Problem {
+            text: "Screen time limit reached. Ask a parent for more time.".into()
+        }
+    );
+    result(&mut a, 35, false);
+    wait(|| state(&root)["auth_owner"]["conversations"]["password"] == false);
+    assert_eq!(state(&root)["locked"], true, "the limit keeps it locked");
+    assert_eq!(
+        state(&root)["auth_owner"]["epoch"],
+        epoch,
+        "no epoch is spent"
+    );
+    // The release does not unlock by itself.
+    send(&mut a, 39, CommandKind::SetParentalLock { locked: false });
+    result(&mut a, 39, true);
+    wait(|| state(&root)["parental_locked"] == false);
+    assert_eq!(state(&root)["locked"], true, "a release cannot unlock");
     // Third conversation: every fresh correct answer unlocks.
     begin(&mut a, 40, AuthService::Password);
     query(&mut a, 40, 1, "Visible account challenge", false);
@@ -544,6 +583,7 @@ fn conversation_client() {
             "info_and_error_relayed": true,
             "wrong_pin_denied_with_problem": true,
             "cancel_denied_silently": true,
+            "parental_limit_refuses_right_answers": true,
             "fresh_answers_unlock": true,
             "unlock_restores_session_intact": true,
             "scope": "actual nested Runtime + private PAM helper + controlled multi-prompt module; no GTK, reader or installed stack"

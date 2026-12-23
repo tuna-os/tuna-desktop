@@ -406,13 +406,16 @@ impl ProtocolVersion {
     /// `0.94` appends compositor-to-shell `StripView`: where scroll mode's
     /// view is in the active workspace's strip, for the top bar's position
     /// bar (#2010). Positional postcard peers must ship together.
-    /// `0.95` appends `CommandKind::StripAction` and compositor-to-shell
+    /// `0.95` appends `CommandKind::SetParentalLock`: the parental session
+    /// limit is reached, so the compositor refuses to unlock (#1637).
+    /// Positional postcard peers must ship together.
+    /// `0.96` appends `CommandKind::StripAction` and compositor-to-shell
     /// `StripLayout`: focus, move and resize scroll-mode columns, and read
     /// the column layout (#2014). Positional postcard peers must ship
     /// together.
     pub const CURRENT: Self = Self {
         major: 0,
-        minor: 95,
+        minor: 96,
     };
 
     /// Build a version explicitly (handy for `Hello` probes in tests).
@@ -861,13 +864,19 @@ pub enum CommandKind {
     /// displays off, as niri's action does, until the next input. Denied
     /// while locked.
     PowerOffMonitors,
-    /// Since 0.95: act on the focused column of the scroll-mode strip
+    /// Since 0.95: whether the parental session limit is reached (#1637).
+    /// While `locked`, the compositor refuses to unlock the session, after
+    /// a successful authentication and on logind's `Unlock` alike. It
+    /// neither locks nor unlocks by itself, and outlives the shell that
+    /// sent it: only an explicit `locked: false` clears it.
+    SetParentalLock { locked: bool },
+    /// Since 0.96: act on the focused column of the scroll-mode strip
     /// (#2014). Denied while locked and with no focused column (always so
     /// outside scroll mode). The effect shows in [`Message::StripLayout`].
     StripAction { action: StripAction },
 }
 
-/// Since 0.95: what [`CommandKind::StripAction`] does, as niri's actions of
+/// Since 0.96: what [`CommandKind::StripAction`] does, as niri's actions of
 /// the same names. Focus and moves stop at the strip's ends.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum StripAction {
@@ -884,7 +893,7 @@ pub enum StripAction {
     SetColumnWidth { width: u32 },
 }
 
-/// Since 0.95: the active workspace's scroll-mode strip.
+/// Since 0.96: the active workspace's scroll-mode strip.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct StripLayout {
     /// The workspace the strip belongs to.
@@ -2343,10 +2352,10 @@ pub enum Message {
     /// view is one message, not one per frame. Sent on change and in each
     /// handshake while set, only to peers advertising minor >= 94.
     StripView { view: Option<StripView> },
-    /// Since 0.95: the scroll-mode strip's columns, whole on every change
+    /// Since 0.96: the scroll-mode strip's columns, whole on every change
     /// and in each handshake while there is one (#2014). `None` outside
     /// scroll mode, while locked, and past [`MAX_STRIP_WINDOWS`]. Sent only
-    /// to peers advertising minor >= 95.
+    /// to peers advertising minor >= 96.
     StripLayout { layout: Option<StripLayout> },
 }
 
@@ -4238,11 +4247,11 @@ mod tests {
     }
 
     #[test]
-    fn current_version_is_0_95() {
-        assert_eq!(CURRENT_VERSION, ProtocolVersion::new(0, 95));
-        // A 0.93 shell still negotiates; a newer minor does not.
-        assert!(ProtocolVersion::new(0, 93).is_compatible_with(&CURRENT_VERSION));
-        assert!(!ProtocolVersion::new(0, 96).is_compatible_with(&CURRENT_VERSION));
+    fn current_version_is_0_96() {
+        assert_eq!(CURRENT_VERSION, ProtocolVersion::new(0, 96));
+        // A 0.95 shell still negotiates; a newer minor does not.
+        assert!(ProtocolVersion::new(0, 95).is_compatible_with(&CURRENT_VERSION));
+        assert!(!ProtocolVersion::new(0, 97).is_compatible_with(&CURRENT_VERSION));
     }
 
     #[test]
@@ -7025,6 +7034,17 @@ mod blur_effects_wire_tests {
         let message = Message::Command { id: 8, kind: off };
         assert_eq!(decode_frame(&encode_frame(&message)).unwrap(), message);
 
+        // 0.95 appends the parental lock (#1637).
+        for locked in [true, false] {
+            let parental = CommandKind::SetParentalLock { locked };
+            assert_eq!(tag(&parental), lock + 4);
+            let message = Message::Command {
+                id: 9,
+                kind: parental,
+            };
+            assert_eq!(decode_frame(&encode_frame(&message)).unwrap(), message);
+        }
+
         // The older commands carry everything but the refraction.
         let plain = BlurEffects {
             refraction: BlurRefraction::NEUTRAL,
@@ -7161,7 +7181,7 @@ mod strip_wire_tests {
         // Body: the message tag, the id, then the command's tag.
         let last = encode_frame(&Message::Command {
             id: 1,
-            kind: CommandKind::PowerOffMonitors,
+            kind: CommandKind::SetParentalLock { locked: true },
         })[6];
         for (tag, action) in [
             StripAction::FocusColumnLeft,

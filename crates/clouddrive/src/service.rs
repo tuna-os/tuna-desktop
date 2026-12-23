@@ -59,7 +59,7 @@ impl From<DriveError> for Error {
             DriveError::Unsynced => Self::UnsyncedChanges(text),
             DriveError::NoWebUrl => Self::NoWebUrl(text),
             DriveError::Engine(EngineError::Offline) => Self::Offline(text),
-            DriveError::Engine(_) | DriveError::Local(_) => Self::Failed(text),
+            DriveError::Held | DriveError::Engine(_) | DriveError::Local(_) => Self::Failed(text),
         }
     }
 }

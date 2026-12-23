@@ -48,6 +48,9 @@ removes one. The journey checks:
 - **Shell slider:** with Settings closed and the balance off centre, Tab and arrow
   keys lower the shell's quick-settings slider. The loudest channel follows it, the
   left/right ratio stays, and the other devices and both defaults never change.
+  The keys then take the slider to zero, where both channels are silent, and back
+  up to 50%, where the ratio returns. GNOME 51 loses it there: its slider sets the
+  stream to 0, and `pa_cvolume_scale` gives silent channels one level.
 - **Persistence:** with the second pair chosen, that balance and level, Settings,
   the compositor, the shell and the audio daemons stop. They start again on the
   same state directory with the same named nodes, and both defaults and every

@@ -1740,7 +1740,7 @@ fn startup_sequences_require_minor53() {
     }
 }
 
-/// Strip actions reach the window manager only from an unlocked 0.95 peer
+/// Strip actions reach the window manager only from an unlocked 0.96 peer
 /// and with a focused column; the strip's columns are broadcast on change,
 /// handed to newcomers and withheld while locked (#2014).
 #[test]
@@ -1810,7 +1810,7 @@ fn hub_carries_strip_actions_and_layout_and_gates_lock_and_minor() {
     client_write(
         &mut old,
         &Message::Hello {
-            version: ProtocolVersion::new(CURRENT_VERSION.major, 94),
+            version: ProtocolVersion::new(CURRENT_VERSION.major, 95),
         },
     );
     hub.poll(&mut model);
