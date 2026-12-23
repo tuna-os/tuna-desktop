@@ -16,7 +16,8 @@
 //!   `refraction`: a lens along the edge (`strength`, `edge_size`), a tint
 //!   (`tint`, `tint_color`) and a blur of its own (`blur_radius`), with
 //!   the extension's defaults. Its other parameters are ignored, and wave
-//!   is not drawn. A pipeline the part names that does not exist is
+//!   is not drawn, as its animation would repaint continuously
+//!   (docs/dock-and-blur.md). A pipeline the part names that does not exist is
 //!   `pipeline_default`, as the extension's settings updater repairs it
 //!   (`queue_missing_pipeline_references`).
 //!   The root `sigma` and `brightness` are read only without pipelines,
@@ -46,7 +47,7 @@ pub struct PipelineBlur {
     /// `SetBlurPartStyle` (the bar's also for `SetBlurEffects`); neutral
     /// when it has none.
     pub effects: BlurEffects,
-    /// The pipeline's other effects, which Tuna does not draw yet.
+    /// The pipeline's other effects, which Tuna does not draw.
     pub undrawn: Vec<String>,
 }
 
@@ -450,6 +451,31 @@ mod tests {
             ("gaussian_blur", "{'radius': <100>}"),
         ]);
         assert_eq!((capped.radius, capped.wire().0), (100.0, 50));
+    }
+
+    /// Wave is not drawn, by decision (docs/dock-and-blur.md, Effects).
+    #[test]
+    fn a_wave_effect_changes_nothing_else_in_its_pipeline() {
+        let mut effects = vec![
+            (
+                "dual_kawase_blur",
+                "{'unscaled_radius': <30>, 'brightness': <0.6>}",
+            ),
+            ("noise", "{'noise': <0.1>}"),
+            ("refraction", "{'strength': <0.5>}"),
+        ];
+        let without = pipeline_blur(&pipeline_of(&effects), "p").unwrap();
+        effects.push((
+            "wave",
+            "{'flow_animation_enabled': <true>, 'amplitude': <100.0>, \
+             'brightness': <0.1>, 'saturation': <0.0>}",
+        ));
+        let with = pipeline_blur(&pipeline_of(&effects), "p").unwrap();
+        assert_eq!(with.radius, without.radius);
+        assert_eq!(with.brightness, without.brightness);
+        assert_eq!(with.effects, without.effects);
+        assert!(without.undrawn.is_empty(), "{:?}", without.undrawn);
+        assert_eq!(with.undrawn, ["wave"]);
     }
 
     #[test]

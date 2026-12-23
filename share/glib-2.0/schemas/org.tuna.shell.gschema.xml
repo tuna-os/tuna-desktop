@@ -645,7 +645,7 @@
         of the pipeline that part uses, followed by its color, noise,
         luminosity and refraction effects, and sigma and brightness above
         are not read, as Blur my Shell 2 and later ignore them. Wave is
-        not drawn yet.
+        not drawn, since its animation would repaint continuously.
         Empty by default: Tuna's own look.
       </description>
     </key>
