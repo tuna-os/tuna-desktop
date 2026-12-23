@@ -476,7 +476,8 @@ jobs:
       # The agent-driven session's targets, geometry and MCP server; the
       # desktop-proofs job drives a live one.
       - run: python3 scripts/tests/test_tuna_agent.py
-      # `sh` scripts that only bash can parse stop a lane midway (dash is /bin/sh here).
+      # `dash -n` on every `sh` script and every file one sources: one that only
+      # bash can parse stops a lane midway (dash is /bin/sh here).
       - run: python3 scripts/tests/test_sh_syntax.py
       - run: python3 scripts/tests/test_proof_shard_helpers.py
       # gtk-shell lints each of these just before its proof, which merges do not wait for.
