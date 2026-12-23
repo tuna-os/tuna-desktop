@@ -111,6 +111,7 @@ pass G-WALLPAPER-URI "spaces, Unicode and literal percent escapes identify the a
 
 if [ "$GRID_CANCEL_ONLY" != 1 ]; then
     gnome_xml_wallpaper_gate
+    wallpaper_colors_gate
 fi
 
 # The comparison slice runs old binaries that publish no damage bounds.
@@ -239,14 +240,15 @@ qs_editor_proof() {
         fail G-QS-EDIT "Quick Settings did not stay open on its grid after editing"
     pass G-QS-EDIT "Quick Settings editing stays off by default; accessible controls remove, restore and reorder toggles, and the grid follows the saved layout"
 }
-# The saved layout across one deliberate shell restart, which
-# shell_stable_gate admits by its log range.
+# The saved layout, and the background colours, across one deliberate shell
+# restart, which shell_stable_gate admits by its log range.
 qs_editor_restart_proof() {
     tuna_gsettings_set org.tuna.shell.quick-settings editable true
     tuna_gsettings_set org.tuna.shell.quick-settings hidden "['wifi']"
     tuna_gsettings_set org.tuna.shell.quick-settings layout "['dark-style', 'night-light']"
     QS_RESTART_FROM="$(wc -c <"$LOG")"
     old_shell="$(a11y_shell_pid)" || fail G-QS-EDIT-RESTART "expected exactly one owned shell"
+    wallpaper_colors_restart_prepare
     kill -TERM "$old_shell"
     end=$(($(date +%s) + 20))
     while :; do
@@ -258,6 +260,7 @@ qs_editor_restart_proof() {
     cstate '.layers | any(.namespace == "tuna-panel")' "panel after the Quick Settings restart" 20 ||
         fail G-QS-EDIT-RESTART "the restarted shell did not map its panel"
     QS_RESTART_TO="$(wc -c <"$LOG")"
+    wallpaper_colors_restart_check
     xdotool mousemove --window "$WID" $((WIDTH - 50)) 16 click 1
     # Wired showing means the network tiles have loaded: only then does a
     # missing Wi-Fi toggle mean it is hidden.
@@ -1477,17 +1480,9 @@ grid_shown() {
 }
 # A grid drag starts once GTK sees the held pointer pass its threshold,
 # and pages and hints slide on GTK's clock: poll the shell's tree for
-# the state instead of sleeping. a11y_until dumps into $1 until the jq
-# filter $2 holds; a11y_settled until the jq expression $2 is non-empty
-# and unchanged across two dumps in a row. Both give up after ${3:-10} s.
-a11y_until() {
-    a11y_end=$(($(date +%s) + ${3:-10}))
-    until "$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-shell-gtk "$1" 20 >/dev/null &&
-        jq -e "$2" "$1" >/dev/null 2>&1; do
-        [ "$(date +%s)" -lt "$a11y_end" ] || return 1
-        sleep 0.1
-    done
-}
+# the state instead of sleeping, with a11y_until or a11y_settled, which
+# dumps into $1 until the jq expression $2 is non-empty and unchanged
+# across two dumps in a row, or gives up after ${3:-10} s.
 a11y_settled() {
     a11y_end=$(($(date +%s) + ${3:-10}))
     a11y_last=""

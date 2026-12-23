@@ -355,6 +355,8 @@ gtk-shell	assertions.txt	G-TRAY-X11
 gtk-shell	assertions.txt	G-UNLOCK
 gtk-shell	assertions.txt	G-VALENT-QS
 gtk-shell	assertions.txt	G-VISUAL-BELL
+gtk-shell	assertions.txt	G-WALLPAPER-COLORS
+gtk-shell	assertions.txt	G-WALLPAPER-COLORS-RESTART
 gtk-shell	assertions.txt	G-WALLPAPER-CROSSFADE
 gtk-shell	assertions.txt	G-WALLPAPER-GNOME-XML
 gtk-shell	assertions.txt	G-WALLPAPER-URI
@@ -1183,6 +1185,7 @@ tuna-deb-installed-proof	controls/assertions.txt	G-TRAY-X11
 tuna-deb-installed-proof	controls/assertions.txt	G-UNLOCK
 tuna-deb-installed-proof	controls/assertions.txt	G-VALENT-QS
 tuna-deb-installed-proof	controls/assertions.txt	G-VISUAL-BELL
+tuna-deb-installed-proof	controls/assertions.txt	G-WALLPAPER-COLORS
 tuna-deb-installed-proof	controls/assertions.txt	G-WALLPAPER-CROSSFADE
 tuna-deb-installed-proof	controls/assertions.txt	G-WALLPAPER-GNOME-XML
 tuna-deb-installed-proof	controls/assertions.txt	G-WALLPAPER-URI
