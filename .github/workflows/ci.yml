@@ -2161,6 +2161,8 @@ jobs:
         if: matrix.shard == 5
       - run: /usr/bin/python3 scripts/lib/icon-block-tests.py
         if: matrix.shard == 5
+      - run: /usr/bin/python3 scripts/lib/tuna-accent-schema-tests.py
+        if: matrix.shard == 5
       - run: /usr/bin/python3 scripts/lib/cursor-gnome51-tests.py
         if: matrix.shard == 5
       - run: /usr/bin/python3 scripts/lib/wellbeing-pixels-tests.py

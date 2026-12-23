@@ -2116,6 +2116,15 @@ CUSTOM_SCHEMA
     GSETTINGS_SCHEMA_DIR="$ARTIFACTS/schemas"
     export GSETTINGS_SCHEMA_DIR
 fi
+# accent-color (GNOME 47) on hosts with older schemas, such as the CI runners:
+# the host's own interface schema plus that key (G-ACCENT-COLOR).
+if ! gsettings range org.gnome.desktop.interface accent-color >/dev/null 2>&1; then
+    mkdir -p "$ARTIFACTS/schemas"
+    "$PY" "$ROOT/scripts/lib/tuna-accent-schema.py" "$ARTIFACTS/schemas/org.tuna.fixture-interface.gschema.xml"
+    glib-compile-schemas "$ARTIFACTS/schemas"
+    GSETTINGS_SCHEMA_DIR="$ARTIFACTS/schemas"
+    export GSETTINGS_SCHEMA_DIR
+fi
 # Exercise the GNOME 51 enum contract and focus timeout on older CI hosts
 # too. This overlay preserves all four upstream a11y.interface keys and is
 # test-only.
