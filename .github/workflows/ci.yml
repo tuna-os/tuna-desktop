@@ -3012,11 +3012,12 @@ jobs:
         timeout-minutes: 25
         run: |
           trap 'podman rmi --force localhost/tuna-portal52-reference localhost/tuna-portal-reference || true' EXIT
-          shellcheck scripts/tuna-portal-security tests/portal-reference/run.sh tests/portal-reference/settings-run.sh tests/portal-reference/global-shortcuts-run.sh tests/portal-reference/backgrounds-run.sh tests/portal-reference/slideshow-run.sh tests/portal-reference/svg-run.sh tests/portal-reference/gnome52-screencast-run.sh
+          shellcheck scripts/tuna-portal-security tests/portal-reference/run.sh tests/portal-reference/settings-run.sh tests/portal-reference/global-shortcuts-run.sh tests/portal-reference/backgrounds-run.sh tests/portal-reference/slideshow-run.sh tests/portal-reference/svg-run.sh tests/portal-reference/sound-run.sh tests/portal-reference/gnome52-screencast-run.sh
           python3 scripts/lib/tuna-portal-artifact-tests.py
           python3 scripts/lib/tuna-gtk3-portal-evidence-tests.py
           python3 scripts/lib/tuna-svg-resource-tests.py
           python3 scripts/lib/tuna-nautilus-readiness-tests.py
+          python3 scripts/lib/tuna-stock-sound-tests.py
           mkdir -p "$RUNNER_TEMP/portal-security"
           printf '%s\n' "$GITHUB_SHA" > "$RUNNER_TEMP/portal-security/candidate-commit.txt"
           scripts/tuna-portal-security --candidate "$RUNNER_TEMP/candidate" --out "$RUNNER_TEMP/portal-security"
@@ -4665,6 +4666,7 @@ jobs:
             --assertions ledger-in/remote-security/assertions.txt \
             --assertions ledger-in/portal-security/assertions.txt \
             --assertions ledger-in/portal-security/gnome52-screencast/assertions.txt \
+            --assertions ledger-in/portal-security/stock-sound/assertions.txt \
             --assertions ledger-in/blur-parity/assertions.txt \
             --assertions ledger-in/session-restore-gtk/assertions.txt \
             "${core[@]}"
