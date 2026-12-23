@@ -1864,6 +1864,48 @@ cstate "(.focused_windowed_fullscreen | not) and .focused_rect == $windowed_rect
     fail G-SCROLL-WINDOWED-FULLSCREEN "a second Super+Ctrl+Shift+F did not end windowed fullscreen"
 scroll_told false || fail G-SCROLL-WINDOWED-FULLSCREEN "GTK was not told it left fullscreen"
 pass G-SCROLL-WINDOWED-FULLSCREEN "Super+Ctrl+Shift+F tells the focused column's GTK client it is fullscreen and back while the column keeps its rectangle and the panel stays"
+# niri's toggle-window-floating (#1668): Super+Ctrl+V lifts the probe over
+# the strip at a size of its own, where moving along the strip leaves it,
+# and the window menu's Tile puts it back right of the column focused last,
+# its parent column.
+FLOAT_RECT='(.windows[] | select(.id == $probe) | .rect)'
+float_rect() { jq -c --argjson probe "$scroll_probe" "$FLOAT_RECT" "$CSTATE"; }
+xdotool key super+ctrl+v
+cstate ".focused == $scroll_probe and .focused_strip_floating and .focused_rect != $windowed_rect" "probe floats" ||
+    fail G-SCROLL-FLOAT "Super+Ctrl+V did not float the focused column: $(jq -c '{focused, focused_strip_floating, focused_rect}' "$CSTATE")"
+# The size its client picks in answer, before comparing.
+sleep 1
+floated_rect="$(float_rect)"
+scrot "$ARTIFACTS/24k-scroll-float.png" >/dev/null
+xdotool key super+ctrl+shift+v
+cstate ".focused == $scroll_parent and (.focused_strip_floating | not)" "focus back in the strip" ||
+    fail G-SCROLL-FLOAT "Super+Ctrl+Shift+V did not focus the strip from the floating window"
+xdotool key super+Home
+sleep 1
+xdotool key super+End
+sleep 1
+[ "$(float_rect)" = "$floated_rect" ] ||
+    fail G-SCROLL-FLOAT "scrolling the strip moved the floating window from $floated_rect to $(float_rect)"
+for _ in 1 2 3 4 5 6 7 8; do
+    [ "$(jq .focused "$CSTATE")" != "$scroll_parent" ] || break
+    xdotool key super+Left
+    sleep 0.5
+done
+cstate ".focused == $scroll_parent" "parent column focused under the floating window" ||
+    fail G-SCROLL-FLOAT "Super+Left did not return to the parent column"
+xdotool key super+ctrl+shift+v
+cstate ".focused == $scroll_probe and .focused_strip_floating" "focus on the floating window" ||
+    fail G-SCROLL-FLOAT "Super+Ctrl+Shift+V did not focus the floating window from the strip"
+xdotool key alt+space
+sleep 1.5
+"$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-shell-gtk "$ARTIFACTS/a11y-scroll-float-menu.json" 20 \
+    --press "Tile" || fail G-SCROLL-FLOAT "the floating window's menu has no Tile"
+cstate ".focused == $scroll_probe and (.focused_strip_floating | not) and .focused_rect[2:] == ($windowed_rect | .[2:])" "probe tiled again" ||
+    fail G-SCROLL-FLOAT "Tile did not return the window to its column size: $(jq -c '{focused, focused_strip_floating, focused_rect}' "$CSTATE"), was $windowed_rect"
+strip_whole "tiled column whole" || fail G-SCROLL-FLOAT "the tiled column is not whole on screen"
+[ "$(jq -r --argjson id "$scroll_probe" '.strip_offset as $v | .windows[] | select(.id == $id) | (.rect[0] + $v | round)' "$CSTATE")" -eq "$probe_x" ] ||
+    fail G-SCROLL-FLOAT "the tiled window is not right of the column focused last"
+pass G-SCROLL-FLOAT "Super+Ctrl+V floats the focused column over the strip, scrolling the strip leaves it in place, Super+Ctrl+Shift+V moves focus between them, and the window menu's Tile puts it back in the strip"
 scroll_preset_w="$(jq -r '.focused_rect[2]' "$CSTATE")"
 scroll_request 3 maximize
 strip_whole "maximize kept a column" || fail G-SCROLL-LAYOUTS "maximize escaped the strip"

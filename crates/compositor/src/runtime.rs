@@ -3880,6 +3880,13 @@ impl Runtime {
                 .model()
                 .focused()
                 .is_some_and(|id| self.manager.is_windowed_fullscreen(id)),
+            // Super+Ctrl+V: whether the focused window is in scroll mode's
+            // floating layer.
+            "focused_strip_floating": self
+                .manager
+                .model()
+                .focused()
+                .is_some_and(|id| self.manager.floats_over_strip(id)),
             "tab_hidden": self.manager.tab_hidden_ids(),
             "tab_indicators": self
                 .manager
@@ -8120,6 +8127,7 @@ impl Runtime {
                     workspace_right: self.manager.workspace_right_of(window),
                     mosaic_floated: self.manager.mosaic_floated(window),
                     mosaic_can_toggle: self.manager.mosaic_can_toggle(window),
+                    strip_floated: self.manager.strip_floated(window),
                 });
         }
         if !self.control.overview_open() {
@@ -12703,6 +12711,7 @@ fn scene_elements(
             let placement = manager.surface_placement(id, &surface, geometry);
             let committed_width = window.geometry().size.w;
             let scale = if manager.session_mode() == crate::windows::SessionMode::Scroll
+                && !manager.floats_over_strip(id)
                 && committed_width > 0
             {
                 (f64::from(geometry.size.w) / f64::from(committed_width), 1.0)

@@ -40,6 +40,8 @@ pub(super) enum StripAction {
     ExpandColumn,
     ToggleFullscreen,
     ToggleWindowedFullscreen,
+    ToggleFloating,
+    SwitchLayer,
     CenterColumn,
     CenterVisibleColumns,
     SwitchFocusMode,
@@ -77,7 +79,7 @@ impl StripAction {
 
 /// Every key of `org.tuna.shell.strip.keybindings`, with the schema's
 /// default for a session without it.
-const KEYS: [(&str, StripAction, &[&str]); 61] = {
+const KEYS: [(&str, StripAction, &[&str]); 63] = {
     use StripAction as A;
     [
         (
@@ -273,6 +275,16 @@ const KEYS: [(&str, StripAction, &[&str]); 61] = {
             "toggle-windowed-fullscreen",
             A::ToggleWindowedFullscreen,
             &["<Super><Control><Shift>f"],
+        ),
+        (
+            "toggle-window-floating",
+            A::ToggleFloating,
+            &["<Super><Control>v"],
+        ),
+        (
+            "switch-focus-between-floating-and-tiling",
+            A::SwitchLayer,
+            &["<Super><Control><Shift>v"],
         ),
         ("center-column", A::CenterColumn, &["<Super>c"]),
         (

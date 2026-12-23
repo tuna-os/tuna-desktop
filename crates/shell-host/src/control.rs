@@ -1671,6 +1671,7 @@ impl ControlClient {
                 workspace_right,
                 mosaic_floated,
                 mosaic_can_toggle,
+                strip_floated,
             } => Ok(Handled::WindowMenu(WindowMenuRequest {
                 window,
                 x,
@@ -1682,6 +1683,7 @@ impl ControlClient {
                 workspace_right,
                 mosaic_floated,
                 mosaic_can_toggle,
+                strip_floated,
             })),
             Message::PointerOutput { name } => {
                 self.pointer_output = name;
@@ -2076,6 +2078,8 @@ pub struct WindowMenuRequest {
     pub mosaic_floated: Option<bool>,
     /// Whether it can be floated or tiled again as it is now.
     pub mosaic_can_toggle: bool,
+    /// Floated above scroll mode's strip; `None` when it has no choice.
+    pub strip_floated: Option<bool>,
 }
 
 /// Where to show gnome-shell's close dialog: over the frame of a window

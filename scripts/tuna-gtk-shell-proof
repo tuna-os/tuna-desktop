@@ -960,6 +960,8 @@
 #                    (#2002)
 #   G-SCROLL-WINDOWED-FULLSCREEN Super+Ctrl+Shift+F tells the focused
 #                    column's client it is fullscreen, in place (#2029)
+#   G-SCROLL-FLOAT   Super+Ctrl+V and the window menu move a window between
+#                    the strip and the floating layer above it (#1668)
 #   G-SCROLL-SIZES   niri's other width and height binds (#1666): Super+-/=
 #                    and Super+Shift+-/= by a tenth, Super+Ctrl+F expands a
 #                    column, Super+Ctrl+C centers the whole columns,

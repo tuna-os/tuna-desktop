@@ -247,6 +247,8 @@ before decoding.
   `Message::InputSourceChanged { index }` (both appended, peers >=96) reports
   a layout an XKB group toggle locked, never the shell's own commands or a
   keymap reload. `SwitchInputSource` keeps its bytes for the greeter (#346).
+- Scroll-mode floating layer (0.97): appends `WindowAction::ToggleStripFloat`
+  and `Message::WindowMenu`'s `strip_floated` (peers >=97, #1668).
 - Messages: `Message`, `StateOp`, `CommandKind`, `CommandStatus`,
   `ErrorKind`.
 - State types: `WindowInfo`, `WorkspaceInfo`, `OutputInfo`, `PreviewInfo`,

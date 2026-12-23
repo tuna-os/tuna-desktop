@@ -20081,3 +20081,226 @@ fn strip_swap_window_trades_slots_with_a_shared_column() {
     super_tap(&mut f, STRIP_J_KEYCODE);
     assert_eq!(rects3(&f), still);
 }
+
+/// Super+Ctrl+V, niri's `toggle-window-floating` (#1668).
+const FLOAT_CHORD: [u32; 3] = [SUPER_LEFT_KEYCODE, CTRL_LEFT_KEYCODE, STRIP_V_KEYCODE];
+/// Super+Ctrl+Shift+V, niri's `switch-focus-between-floating-and-tiling`.
+const FLOAT_FOCUS_CHORD: [u32; 4] = [
+    SUPER_LEFT_KEYCODE,
+    CTRL_LEFT_KEYCODE,
+    SHIFT_LEFT_KEYCODE,
+    STRIP_V_KEYCODE,
+];
+const STRIP_V_KEYCODE: u32 = 47;
+
+/// Three columns, `id_b` focused, with motion off.
+fn three_columns_on_b() -> ThreeFixture {
+    let mut f = three_windows();
+    f.manager.set_motion_allowed(false);
+    assert!(f.manager.set_scroll(&mut f.comp.state, true));
+    f.manager.focus(&mut f.comp.state, Some(f.id_b));
+    f
+}
+
+/// Super+Ctrl+V takes the focused window out of the strip, at its own
+/// floating place, and back in; scrolling the strip leaves it where it is.
+#[test]
+fn scroll_float_chord_moves_a_window_out_of_the_strip_and_back() {
+    let mut f = three_windows();
+    f.manager.set_motion_allowed(false);
+    f.manager.focus(&mut f.comp.state, Some(f.id_b));
+    let floating = rects3(&f)[1];
+    // GNOME mode has no strip: the keys are the client's.
+    clear_three(&mut f);
+    chord3(&mut f, &FLOAT_CHORD);
+    sync_three(&mut f);
+    assert!(f.client_b.keys.contains(&(STRIP_V_KEYCODE, true)));
+    assert_eq!(rects3(&f)[1], floating);
+
+    // Raised last, C is the last column.
+    f.manager.focus(&mut f.comp.state, Some(f.id_c));
+    assert!(f.manager.set_scroll(&mut f.comp.state, true));
+    f.manager.focus(&mut f.comp.state, Some(f.id_b));
+    let columns = rects3(&f);
+    clear_three(&mut f);
+    chord3(&mut f, &FLOAT_CHORD);
+    f.manager.reconcile(&mut f.comp.state);
+    sync_three(&mut f);
+    assert!(!f.client_b.keys.contains(&(STRIP_V_KEYCODE, true)));
+    assert_eq!(
+        f.manager.window_layout(f.id_b),
+        Some(WindowLayout::Floating)
+    );
+    assert_eq!(f.manager.geometry(f.id_b), Some(floating));
+    assert_eq!(f.manager.model().focused(), Some(f.id_b));
+    // C closes up to A.
+    let [a, _, c] = rects3(&f);
+    assert_eq!(c.loc.x - a.loc.x, columns[1].loc.x - columns[0].loc.x);
+
+    // The strip scrolls under it.
+    for id in [f.id_c, f.id_a, f.id_c] {
+        f.manager.focus(&mut f.comp.state, Some(id));
+        chord3(&mut f, &[SUPER_LEFT_KEYCODE, F_KEYCODE]);
+        assert_eq!(f.manager.geometry(f.id_b), Some(floating));
+        assert_eq!(f.manager.render_geometry(f.id_b), Some(floating));
+        chord3(&mut f, &[SUPER_LEFT_KEYCODE, F_KEYCODE]);
+    }
+
+    // Back right of the column focused last, A.
+    f.manager.focus(&mut f.comp.state, Some(f.id_a));
+    f.manager.focus(&mut f.comp.state, Some(f.id_b));
+    chord3(&mut f, &FLOAT_CHORD);
+    assert_eq!(f.manager.window_layout(f.id_b), Some(WindowLayout::Strip));
+    let back = rects3(&f);
+    assert!(back[0].loc.x < back[1].loc.x && back[1].loc.x < back[2].loc.x);
+    assert_eq!(back.map(|r| r.size), columns.map(|r| r.size));
+}
+
+/// The floating layer is drawn and picked above the strip, a new column
+/// opens beside the last one focused, and the focus chord goes between
+/// the two layers.
+#[test]
+fn scroll_floating_layer_stays_above_and_takes_focus_by_chord() {
+    let mut f = three_columns_on_b();
+    f.manager.focus(&mut f.comp.state, Some(f.id_a));
+    f.manager.focus(&mut f.comp.state, Some(f.id_b));
+    chord3(&mut f, &FLOAT_CHORD);
+    f.manager.focus(&mut f.comp.state, Some(f.id_a));
+    let top = |f: &ThreeFixture| f.manager.render_entries().last().unwrap().0;
+    assert_eq!(top(&f), f.id_b);
+    let rect = f.manager.geometry(f.id_b).unwrap();
+    let middle = Point::from((
+        f64::from(rect.loc.x + rect.size.w / 2),
+        f64::from(rect.loc.y + rect.size.h / 2),
+    ));
+    assert_eq!(f.manager.window_at(middle), Some(f.id_b));
+
+    chord3(&mut f, &FLOAT_FOCUS_CHORD);
+    assert_eq!(f.manager.model().focused(), Some(f.id_b));
+    chord3(&mut f, &FLOAT_FOCUS_CHORD);
+    assert_eq!(f.manager.model().focused(), Some(f.id_a));
+    // The column keys lead back too.
+    chord3(&mut f, &FLOAT_FOCUS_CHORD);
+    chord3(&mut f, &[SUPER_LEFT_KEYCODE, ARROW_LEFT_KEYCODE]);
+    assert_eq!(f.manager.model().focused(), Some(f.id_a));
+
+    // So do the end keys, also to the column focused last.
+    for (key, id) in [(END_KEYCODE, f.id_c), (HOME_KEYCODE, f.id_a)] {
+        f.manager.focus(&mut f.comp.state, Some(id));
+        chord3(&mut f, &FLOAT_FOCUS_CHORD);
+        assert_eq!(f.manager.model().focused(), Some(f.id_b));
+        chord3(&mut f, &[SUPER_LEFT_KEYCODE, key]);
+        assert_eq!(f.manager.model().focused(), Some(id));
+    }
+
+    // A fullscreen column covers the layer, until that has the focus.
+    let fullscreen = [SUPER_LEFT_KEYCODE, SHIFT_LEFT_KEYCODE, F_KEYCODE];
+    chord3(&mut f, &fullscreen);
+    assert_eq!(top(&f), f.id_a);
+    chord3(&mut f, &FLOAT_FOCUS_CHORD);
+    assert_eq!(top(&f), f.id_b);
+    chord3(&mut f, &FLOAT_FOCUS_CHORD);
+    chord3(&mut f, &fullscreen);
+
+    // A window opened over it is a column right of A.
+    chord3(&mut f, &FLOAT_FOCUS_CHORD);
+    let (conn, mut queue, mut client) = connect(&mut f.comp);
+    map_toplevel(&mut f.comp, &conn, &mut queue, &mut client, "delta");
+    f.manager.reconcile(&mut f.comp.state);
+    let delta = f.manager.model().focused().unwrap();
+    assert_eq!(f.manager.window_layout(delta), Some(WindowLayout::Strip));
+    let x = |id| f.manager.geometry(id).unwrap().loc.x;
+    assert!(x(f.id_a) < x(delta) && x(delta) < x(f.id_c));
+}
+
+/// A floating window keeps GNOME's maximize, tiling, move and resize, and
+/// stays in the layer through a Super+Shift+T round trip.
+#[test]
+fn scroll_floating_window_keeps_gnomes_layouts_and_a_mode_round_trip() {
+    use tuna_shell_control::WindowAction;
+    let mut f = three_columns_on_b();
+    chord3(&mut f, &FLOAT_CHORD);
+    let floating = f.manager.geometry(f.id_b).unwrap();
+    let id = f.id_b;
+    let layout = |f: &ThreeFixture| f.manager.window_layout(id).unwrap();
+
+    chord3(&mut f, &[SUPER_LEFT_KEYCODE, ARROW_UP_KEYCODE]);
+    assert_eq!(layout(&f), WindowLayout::Maximized);
+    chord3(&mut f, &[SUPER_LEFT_KEYCODE, ARROW_DOWN_KEYCODE]);
+    assert_eq!(layout(&f), WindowLayout::Floating);
+    assert_eq!(f.manager.geometry(id), Some(floating));
+    assert!(f.manager.set_tiled(&mut f.comp.state, id, TileSide::Left));
+    assert_eq!(layout(&f), WindowLayout::Tiled(TileSide::Left));
+    assert!(f.manager.restore_window(id));
+    assert!(f.manager.set_fullscreen(&mut f.comp.state, id, true));
+    assert_eq!(layout(&f), WindowLayout::Fullscreen);
+    assert!(f.manager.set_fullscreen(&mut f.comp.state, id, false));
+    assert_eq!(f.manager.geometry(id), Some(floating));
+
+    // Moved and resized by pointer.
+    for (action, moved) in [(WindowAction::Move, true), (WindowAction::Resize, false)] {
+        let before = f.manager.geometry(id).unwrap();
+        let start = Point::from((
+            f64::from(before.loc.x + before.size.w / 2),
+            f64::from(before.loc.y + before.size.h / 2),
+        ));
+        f.manager.pointer_motion(&mut f.comp.state, start, 8000);
+        assert!(f.manager.window_action(&mut f.comp.state, id, action));
+        assert!(f.manager.grab_active());
+        f.manager
+            .pointer_motion(&mut f.comp.state, start + Point::from((40.0, 30.0)), 8001);
+        left_click(&mut f);
+        assert!(!f.manager.grab_active());
+        let mut wanted = before;
+        if moved {
+            wanted.loc += (40, 30).into();
+        } else {
+            wanted.size += (40, 30).into();
+        }
+        assert_eq!(f.manager.geometry(id), Some(wanted));
+    }
+
+    let placed = f.manager.geometry(id).unwrap();
+    let mode = [SUPER_LEFT_KEYCODE, SHIFT_LEFT_KEYCODE, T_KEYCODE];
+    chord3(&mut f, &mode);
+    assert_eq!(f.manager.session_mode(), SessionMode::Gnome);
+    assert_eq!(f.manager.geometry(id), Some(placed));
+    chord3(&mut f, &mode);
+    assert_eq!(f.manager.session_mode(), SessionMode::Scroll);
+    assert_eq!(layout(&f), WindowLayout::Floating);
+    assert_eq!(f.manager.geometry(id), Some(placed));
+    for other in [f.id_a, f.id_c] {
+        assert_eq!(f.manager.window_layout(other), Some(WindowLayout::Strip));
+    }
+}
+
+/// A dialog follows its floating parent, above it, and does not scroll
+/// with the strip; it cannot be moved into the strip itself.
+#[test]
+fn scroll_floating_window_carries_its_dialog() {
+    let mut f = three_columns_on_b();
+    chord3(&mut f, &FLOAT_CHORD);
+    let surface = |f: &ThreeFixture, id| f.manager.surface_of(id).unwrap();
+    let (parent, child) = (surface(&f, f.id_b), surface(&f, f.id_c));
+    set_toplevel_parent(&child, Some(parent));
+    f.manager.reconcile(&mut f.comp.state);
+    let centered = |f: &ThreeFixture| {
+        let [_, b, c] = rects3(f);
+        assert_eq!(c.loc.x, b.loc.x + (b.size.w - c.size.w) / 2);
+        assert_eq!(f.manager.render_geometry(f.id_c), Some(c));
+    };
+    assert_eq!(
+        f.manager.window_layout(f.id_c),
+        Some(WindowLayout::Floating)
+    );
+    centered(&f);
+    assert_eq!(f.manager.render_entries().last().unwrap().0, f.id_c);
+    f.manager.focus(&mut f.comp.state, Some(f.id_c));
+    chord3(&mut f, &FLOAT_CHORD);
+    f.manager.reconcile(&mut f.comp.state);
+    assert_eq!(
+        f.manager.window_layout(f.id_c),
+        Some(WindowLayout::Floating)
+    );
+    centered(&f);
+}

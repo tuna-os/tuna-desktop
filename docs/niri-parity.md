@@ -71,6 +71,8 @@ rebound in `org.tuna.shell.strip.keybindings`, see
 | Super+Shift+[ / Super+Shift+] | Join the column on that side, or leave a shared column for a new one |
 | Super+Ctrl+Up / Super+Ctrl+Down | Move the window within its column |
 | Super+Ctrl+Shift+F | Windowed fullscreen: the app is told it is fullscreen while its window stays the same column, for sharing a presentation or video (niri `toggle-windowed-fullscreen`); again, the app leaving fullscreen, the window becoming a dialog or leaving scroll mode ends it |
+| Super+Ctrl+V | Float the focused window above the strip, or put it back (niri `toggle-window-floating`; see [Floating layer](#floating-layer)) |
+| Super+Ctrl+Shift+V | Move focus between the floating windows and the strip (niri `switch-focus-between-floating-and-tiling`) |
 | Super+Shift+F | Fullscreen |
 | Super+Return | Open another window of the focused app (PaperWM `new-window`); nothing for an app with a single main window or no desktop file |
 | Super+Backspace | Close the window |
@@ -407,8 +409,9 @@ Remaining differences: centering stops at the strip's ends, and so does the
 centers it); by default the
 dragged window keeps its slot until the drop, so both sides of that slot name
 it, and with `move-leaves-layout` on it leaves the layout after 8px rather than
-niri's longer start distance with its rubber band; a move cannot toggle the
-window to floating ([#1668](https://github.com/tuna-os/tuna-desktop/issues/1668));
+niri's longer start distance with its rubber band; a right click during a
+move does not toggle the window to floating yet
+([#1668](https://github.com/tuna-os/tuna-desktop/issues/1668));
 dialogs cannot
 be moved or resized by pointer in scroll mode and fixed-size windows without
 a parent still take a column (niri floats both kinds and lets them be
@@ -417,6 +420,25 @@ does not keep its height when another joins its column (niri keeps it and gives
 the newcomer what is left, which can be a sliver); tabbed columns have no
 `default-column-display` or `tab-indicator` options, and a strip without gaps
 draws no tab indicator.
+
+## Floating layer
+
+Super+Ctrl+V, or Float in the window menu, takes a window out of the strip
+([#1668](https://github.com/tuna-os/tuna-desktop/issues/1668),
+`G-SCROLL-FLOAT`). It goes back to its floating rectangle, stays there while
+the strip scrolls, and its dialogs follow it. Floating windows are drawn above
+the columns; a fullscreen column covers them until one of them is focused.
+
+GNOME's window management applies to a floating window: free move and resize,
+maximize and restore (Super+Up / Super+Down), fullscreen and edge tiling by
+dragging. Super+Left and Super+Right, which tile in GNOME mode, lead back to
+the strip instead, to the column focused last, as Super+Ctrl+Shift+V does.
+Super+Ctrl+Page_Up / Page_Down moves it to another workspace.
+
+The same chord, or Tile in the menu, puts the window back as a column of its
+own, right of the column focused last. A floated window stays in the layer
+through a Super+Shift+T round trip. Dialogs already float with their parent and
+have no toggle. Window rules cannot open a window floating yet.
 
 ## Multiple monitors
 
@@ -553,11 +575,11 @@ Audited on 2026-12-09 against niri v26.04 (`resources/default-config.kdl`,
 | Consume / expel | Mod+[ / Mod+], Mod+, / Mod+. | same | done |
 | Focus and move | Mod+arrows, Mod+Ctrl+arrows move, Mod+Home/End, Mod+Ctrl+Home/End move | same, but focused when Super is released and Escape cancels (PaperWM); Shift+arrows move too | by design |
 | Tabbed columns | Mod+W, Up/Down switch tabs | Super+W toggles; Super+Up/Down or a click on the indicator switch tabs; no `default-column-display` or `tab-indicator` options | [#1667](https://github.com/tuna-os/tuna-desktop/issues/1667) |
-| Floating | floating layer, Mod+V toggle, dialogs float | dialogs float with #1597; nothing else can | [#1493](https://github.com/tuna-os/tuna-desktop/issues/1493), [#1668](https://github.com/tuna-os/tuna-desktop/issues/1668) |
+| Floating | floating layer, Mod+V toggle, dialogs float | Super+Ctrl+V or the window menu, Super+Ctrl+Shift+V switches focus, dialogs float (`G-SCROLL-FLOAT`); no `open-floating` rule | [#1493](https://github.com/tuna-os/tuna-desktop/issues/1493), [#1668](https://github.com/tuna-os/tuna-desktop/issues/1668) |
 | Fullscreen / maximize | fullscreen column, maximize to edges | fullscreen covers output and restores the column; maximize requests and Super+Up make a full-width column (gaps kept) and unmaximize restores its width; no gapless maximize to edges | [#1670](https://github.com/tuna-os/tuna-desktop/issues/1670) |
 | Workspaces | per-workspace view, per-output layout, vertical | per-workspace view (ledger row P-WM-17); primary output only, GNOME's horizontal slide; vertical workspaces proposed in [ADR 0016](adr/0016-scroll-mode-vertical-workspaces.md); names from GNOME's `workspace-names`, the active one in the panel, kept while empty with `keep-named-workspaces` (see [Workspace names](#workspace-names)) | [#1669](https://github.com/tuna-os/tuna-desktop/issues/1669), [#2006](https://github.com/tuna-os/tuna-desktop/issues/2006) |
 | Monitors | Mod+Shift+arrows focus, Mod+Shift+Ctrl+arrows move the column | none yet; chords decided in [Multiple monitors](#multiple-monitors), waiting for per-output strips (#1669), whose output model [ADR 0019](adr/0019-scroll-mode-output-model.md) proposes | [#2005](https://github.com/tuna-os/tuna-desktop/issues/2005) |
-| Interactive move | window leaves the layout, configurable 300px insert hint, right click or touch second-tap floats, touch Mod+drag scrolls, DnD edge scroll and hover activation | keeps its slot by default; with `move-leaves-layout` on (off by default) leaves the layout after 8px rather than at niri's start distance; 300px insert hint that can be turned off, edge scroll for its own move and client DnD; client DnD hover activates windows; touch Mod+drag scrolls sideways or moves; floating toggle awaits #1668 | [#1672](https://github.com/tuna-os/tuna-desktop/issues/1672) |
+| Interactive move | window leaves the layout, configurable 300px insert hint, right click or touch second-tap floats, touch Mod+drag scrolls, DnD edge scroll and hover activation | keeps its slot by default; with `move-leaves-layout` on (off by default) leaves the layout after 8px rather than at niri's start distance; 300px insert hint that can be turned off, edge scroll for its own move and client DnD; client DnD hover activates windows; touch Mod+drag scrolls sideways or moves; no floating toggle during a move (#1668) | [#1672](https://github.com/tuna-os/tuna-desktop/issues/1672) |
 | Overview | zoomed-out workspaces, stacked vertically | GNOME's overview, with the workspace cards and thumbnails in a column (see [Overview](#overview)), a vertical switcher popup and working up/down workspace keys; its workspace swipe is still sideways | [#2004](https://github.com/tuna-os/tuna-desktop/issues/2004) |
 
 ### Overview

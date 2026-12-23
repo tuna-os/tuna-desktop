@@ -426,6 +426,7 @@ fn describe_window(action: tuna_shell_control::WindowAction) -> (Category, Strin
         W::ToggleTiledBottomLeft => s("Tile window to bottom left"),
         W::ToggleTiledBottomRight => s("Tile window to bottom right"),
         W::ToggleMosaicFloat => s("Float window above the mosaic"),
+        W::ToggleStripFloat => s("Float window above the strip, or tile it"),
         W::ToggleFullscreen => s("Toggle fullscreen"),
         W::Raise => s("Raise window above other windows"),
         W::Lower => s("Lower window below other windows"),

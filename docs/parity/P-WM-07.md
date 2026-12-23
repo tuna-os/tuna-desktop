@@ -45,6 +45,12 @@
 - cargo:windows_past_the_kept_workspaces_still_compact
 - cargo:workspaces_are_kept_in_scroll_mode_with_dynamic_workspaces_only
 - proof:G-SCROLL-DIALOG
+- proof:G-SCROLL-FLOAT
+- cargo:scroll_float_chord_moves_a_window_out_of_the_strip_and_back
+- cargo:scroll_floating_layer_stays_above_and_takes_focus_by_chord
+- cargo:scroll_floating_window_keeps_gnomes_layouts_and_a_mode_round_trip
+- cargo:scroll_floating_window_carries_its_dialog
+- cargo:scroll_mode_windows_offer_float_or_tile
 - proof:G-SCROLL-SWIPE
 - proof:G-SCROLL-SWIPE-FINGERS
 - proof:G-SCROLL-SWIPE-TUNING
@@ -210,6 +216,7 @@ Super+R then steps to the next larger preset;
 Super+F gives the focused column the full work-area width and back (niri `maximize-column`) and Super+C centers it within the strip's ends (niri `center-column`);
 these chords are the defaults of `org.tuna.shell.strip.keybindings`, one live accelerator list per action matched by keysym, so a letter follows the active layout (#2002, G-SCROLL-KEYBINDINGS);
 niri's `focus-window-or-workspace-*`, `swap-window-*` and looping focus actions and PaperWM's `switch-second` to `switch-eleventh` are keys there too, unbound by default (#2002);
+Super+Ctrl+V, or Float and Tile in the window menu, moves the focused window between the strip and a floating layer above it, where GNOME's move, resize, maximize and edge tiling apply, and Super+Ctrl+Shift+V moves focus between the two (niri `toggle-window-floating`, `switch-focus-between-floating-and-tiling`; #1668, G-SCROLL-FLOAT);
 Super+Ctrl+B hides the top bar and shows it again without moving the strip (PaperWM; #2030);
 Super+Return opens one more window of the focused app (PaperWM `new-window`; `crates/shell-gtk/src/keybindings.rs`), is grabbed only in scroll mode, and does nothing for an app with a single main window or no desktop file (#2019; G-SCROLL-NEW-WINDOW passed in the app-menu proof of CI run 51247709041, gtk-shell shard 2, at `6e5f0517c`);
 Super+Ctrl+F expands it to the width the other whole columns leave, keeping them whole (`expand-column-to-available-width`), Super+Ctrl+C centers the whole columns in view as a group (`center-visible-columns`), Super+Ctrl+Shift+R steps the focused window, alone in its column or not, through the height presets and Super+Ctrl+R gives it its automatic height back, all consumed only in scroll mode;

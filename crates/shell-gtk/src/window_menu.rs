@@ -2,8 +2,8 @@
 //! right click (xdg_toplevel.show_window_menu): Take Screenshot, Hide,
 //! Maximize or Restore, Move, Resize, Always on Top, Always on Visible
 //! Workspace, Move to Workspace Left/Right (not for a window on every
-//! workspace), Close; and Float Above Mosaic while Tuna's Mosaic layout
-//! arranges the window. Drawn as GNOME's popup
+//! workspace), Close; Float Above Mosaic while Tuna's Mosaic layout
+//! arranges the window; and Float or Tile in scroll mode. Drawn as GNOME's popup
 //! menu 7px under the click, first item focused. It opens with
 //! BoxPointer's fade alone (`menu.open({fadeOnly: true})`,
 //! `windowMenu.js:239`) and closes with its full close (fade, 6px rise,
@@ -79,6 +79,15 @@ pub fn rows(req: &WindowMenuRequest) -> Vec<Row> {
             Item::Action(WindowAction::ToggleMosaicFloat),
             req.mosaic_can_toggle,
             floated,
+        ));
+    }
+    // Scroll mode's floating layer (#1668).
+    if let Some(floated) = req.strip_floated {
+        rows.push(row(
+            if floated { "Tile" } else { "Float" },
+            Item::Action(WindowAction::ToggleStripFloat),
+            true,
+            false,
         ));
     }
     // A window on every workspace has nowhere to move to.
@@ -321,6 +330,7 @@ mod tests {
             workspace_right: true,
             mosaic_floated: None,
             mosaic_can_toggle: false,
+            strip_floated: None,
         }
     }
 
@@ -349,6 +359,22 @@ mod tests {
             assert!(!held.sensitive);
             assert_eq!(held.checked, state);
         }
+    }
+
+    #[test]
+    fn scroll_mode_windows_offer_float_or_tile() {
+        let label = |strip_floated| {
+            rows(&WindowMenuRequest {
+                strip_floated,
+                ..req(false, false)
+            })
+            .into_iter()
+            .find(|r| r.item == Some(Item::Action(WindowAction::ToggleStripFloat)))
+            .map(|r| (r.label, r.sensitive, r.checked))
+        };
+        assert_eq!(label(None), None, "GNOME's menu outside scroll mode");
+        assert_eq!(label(Some(false)), Some(("Float", true, false)));
+        assert_eq!(label(Some(true)), Some(("Tile", true, false)));
     }
 
     #[test]

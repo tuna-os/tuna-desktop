@@ -821,6 +821,14 @@
       <default>['&lt;Super&gt;&lt;Control&gt;&lt;Shift&gt;f']</default>
       <summary>Toggle windowed fullscreen</summary>
     </key>
+    <key name="toggle-window-floating" type="as">
+      <default>['&lt;Super&gt;&lt;Control&gt;v']</default>
+      <summary>Float the window above the strip, or tile it again</summary>
+    </key>
+    <key name="switch-focus-between-floating-and-tiling" type="as">
+      <default>['&lt;Super&gt;&lt;Control&gt;&lt;Shift&gt;v']</default>
+      <summary>Switch focus between floating windows and the strip</summary>
+    </key>
     <key name="center-column" type="as">
       <default>['&lt;Super&gt;c']</default>
       <summary>Center the column</summary>
