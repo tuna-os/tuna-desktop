@@ -2086,6 +2086,10 @@ xdotool key ctrl+alt+Right
 cstate ".active_workspace != $scroll_workspace and .session_mode == \"scroll\"" "scroll workspace" || fail G-SCROLL-WORKSPACES "workspace switch failed"
 xdotool key Super_L
 cstate ".overview_open and any(.workspace_cards[]; .active and .workspace != $scroll_workspace) and any(.workspace_cards[]; (.active | not) and .workspace == $scroll_workspace and .rect[2] > 0 and .rect[3] > 0)" "scroll workspace cards" || fail G-SCROLL-WORKSPACES "active and occupied neighbor workspace cards missing"
+# Scroll mode stacks the workspaces in a column, in order (#2004).
+cstate '.overview_progress == 1 and (.workspace_cards | sort_by(.workspace) | length > 1 and (([.[].rect[1]] | . == (sort | unique)) and ([.[].rect | .[0] + .[2] / 2] | max - min <= 1)))
+    and (.thumbnails | sort_by(.workspace) | ([.[].rect[1]] | . == (sort | unique)) and ([.[].rect[0]] | unique | length <= 1))' "scroll workspace column" ||
+    fail G-SCROLL-OVERVIEW "the overview does not stack scroll mode's workspaces in a column"
 sleep 1
 scrot "$ARTIFACTS/24m-scroll-workspaces.png" >/dev/null
 xdotool key Escape
@@ -2093,7 +2097,7 @@ cstate '.overview_open == false' "scroll thumbnails closed" || fail G-SCROLL-WOR
 xdotool key ctrl+alt+Left
 cstate ".active_workspace == $scroll_workspace" "scroll workspace restored" || fail G-SCROLL-WORKSPACES "workspace not restored"
 pass G-SCROLL-WORKSPACES "workspace switching and overview thumbnails preserve scroll mode"
-pass G-SCROLL-OVERVIEW "overview previews coexist with the strip"
+pass G-SCROLL-OVERVIEW "overview previews coexist with the strip, and its workspaces stack in a column"
 xdotool keydown Alt_L key Tab
 cstate '.session_mode == "scroll" and any(.layers[]; .namespace == "tuna-shell-switcher")' "scroll switcher" || fail G-SCROLL-SWITCHER "switcher changed mode"
 sleep 1

@@ -4,7 +4,7 @@
 
 **Status:** pass (nested)
 
-**Owner:** paired niri 26.04 frames and measured differences are in `docs/niri-parity.md` (the paired frames cover single-window columns only); plain wheel and touchpad scrolling reach the client and only Super+wheel acts on the strip, as niri's default binds (#1652); fullscreen requests and Super+Shift+F cover the output, hide the panel and restore the column width; maximize makes a full-width column and edge tiling keeps strip membership; strip geometry uses the primary output rather than independent strips per output; measured post-animation transient timing differences remain explicit; the dragged window keeps its slot until the drop instead of leaving the layout; windows with a parent float centered over it, above the strip, as in niri, but cannot be moved or resized by pointer there, and fixed-size windows without a parent still take a column (niri floats them); in-column moves use Super+Shift+Up/Down rather than niri's Mod+Ctrl; no `default-column-display` or `tab-indicator` options (Super+W tabs and their clickable indicator are asserted above), user floating (#1668), vertical workspaces (#1669, proposed in `docs/adr/0016-scroll-mode-vertical-workspaces.md`; per-workspace views are P-WM-17), layout options (#1671); the strip swipe stops at the strip's ends instead of overscrolling; owner #582
+**Owner:** paired niri 26.04 frames and measured differences are in `docs/niri-parity.md` (the paired frames cover single-window columns only); plain wheel and touchpad scrolling reach the client and only Super+wheel acts on the strip, as niri's default binds (#1652); fullscreen requests and Super+Shift+F cover the output, hide the panel and restore the column width; maximize makes a full-width column and edge tiling keeps strip membership; strip geometry uses the primary output rather than independent strips per output; measured post-animation transient timing differences remain explicit; the dragged window keeps its slot until the drop instead of leaving the layout; windows with a parent float centered over it, above the strip, as in niri, but cannot be moved or resized by pointer there, and fixed-size windows without a parent still take a column (niri floats them); in-column moves use Super+Shift+Up/Down rather than niri's Mod+Ctrl; no `default-column-display` or `tab-indicator` options (Super+W tabs and their clickable indicator are asserted above), user floating (#1668), the overview's workspace cards and thumbnails stack in a column, but its swipe, the switcher popup, the Activities dots and the up/down workspace keys are not vertical yet (#2004); vertical workspace slides (#1669, proposed in `docs/adr/0016-scroll-mode-vertical-workspaces.md`; per-workspace views are P-WM-17), layout options (#1671); the strip swipe stops at the strip's ends instead of overscrolling; owner #582
 
 **Tests:**
 
@@ -12,6 +12,9 @@
 - proof:G-SCROLL-COLUMNS
 - proof:G-SCROLL-WHEEL
 - proof:G-SCROLL-OVERVIEW
+- cargo:scroll_mode_stacks_workspaces_in_gnomes_order
+- cargo:column_drops_hit_thumbnails_cards_and_the_gaps_between
+- cargo:a_columns_placeholder_pushes_later_thumbnails_down
 - proof:G-SCROLL-WORKSPACES
 - proof:G-SCROLL-SWITCHER
 - proof:G-SCROLL-LAYOUTS
