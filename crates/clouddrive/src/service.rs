@@ -46,6 +46,7 @@ pub enum Error {
     NotFound(String),
     UnsyncedChanges(String),
     NoWebUrl(String),
+    WebOnly(String),
     Offline(String),
     Failed(String),
 }
@@ -58,6 +59,7 @@ impl From<DriveError> for Error {
             DriveError::NotFound => Self::NotFound(text),
             DriveError::Unsynced => Self::UnsyncedChanges(text),
             DriveError::NoWebUrl => Self::NoWebUrl(text),
+            DriveError::WebOnly => Self::WebOnly(text),
             DriveError::Engine(EngineError::Offline) => Self::Offline(text),
             DriveError::Held | DriveError::Engine(_) | DriveError::Local(_) => Self::Failed(text),
         }
@@ -69,6 +71,7 @@ fn wire(state: ItemState) -> &'static str {
         ItemState::OnlineOnly => "online-only",
         ItemState::Syncing => "syncing",
         ItemState::Synced => "synced",
+        ItemState::WebOnly => "web-only",
         ItemState::Error => "error",
     }
 }
@@ -126,7 +129,7 @@ impl CloudDrive {
             .collect()
     }
 
-    /// `online-only`, `syncing`, `synced` or `error`.
+    /// `online-only`, `syncing`, `synced`, `web-only` or `error`.
     async fn get_state(&self, path: String) -> Result<String, Error> {
         self.on_drive(path, None, |drive, path, _| drive.state(path))
             .await

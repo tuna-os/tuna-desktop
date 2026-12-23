@@ -37,7 +37,7 @@ use smithay::{
 };
 
 use crate::control::{ControlHub, PeerGate};
-use crate::lock::{content_visible, SessionLock, DEFAULT_IDLE_TIMEOUT_MS};
+use crate::lock::{content_visible, SessionLock, UnlockDecision, DEFAULT_IDLE_TIMEOUT_MS};
 use crate::occlusion::FrameCost;
 
 /// Idle timeout for the session lock: `TUNA_IDLE_TIMEOUT_MS` overrides
@@ -50,6 +50,7 @@ fn idle_timeout_ms() -> u64 {
         .filter(|ms| *ms > 0)
         .unwrap_or(DEFAULT_IDLE_TIMEOUT_MS)
 }
+use crate::extension_broker::{ExtensionBroker, RECONNECT_SOCKET_ENV};
 use crate::overlay::{overlay_key_for_keycode, Overlay, OverlayWindow};
 use crate::state::TokenStore;
 use crate::supervise::{RecoveryAction, RestartPolicy, ShellDriver, ShellStatus};
@@ -1142,6 +1143,8 @@ pub struct Runtime {
     manager: WindowManager,
     control: ControlHub,
     shell: ShellDriver,
+    /// The opt-in extension broker; a shell restart leaves it alone.
+    extension_broker: Option<ExtensionBroker>,
     /// The bound Wayland socket's name (`WAYLAND_DISPLAY`): `--socket`, or
     /// the first free `wayland-N`.
     socket_name: String,
@@ -1166,6 +1169,10 @@ pub struct Runtime {
     /// from input timestamps. The hub mirror carries the flag to shell
     /// snapshots; the shell never owns it.
     lock: SessionLock,
+    /// The parental session limit is reached: nothing unlocks the session
+    /// (#1637). Only the shell's explicit `SetParentalLock` changes it, so
+    /// it outlives a shell that disconnects or crashes.
+    parental_locked: bool,
     blank: crate::lock::IdleBlank,
     /// GNOME's desktop-level transitions (lock curtain, hot-corner
     /// ripples, startup, monitor change), sampled once per frame.
@@ -1371,6 +1378,8 @@ pub struct Runtime {
     strip_swipe_tuning: crate::strip_swipe::SwipeTuning,
     /// `org.tuna.shell.strip`'s animation keys as last applied.
     animation_keys: Option<crate::animation_settings::AnimationKeys>,
+    /// `window-rules` as last applied, so each bad rule is logged once.
+    window_rules: Vec<crate::window_rules::RawRule>,
     swipe_target: SwipeTarget,
     /// The overview's animations (#499): the open/close transition,
     /// the swipe driving it, and the settled scene's own motion.
@@ -1898,6 +1907,11 @@ impl Runtime {
         if let Some(mode) = greeter_mode(session.initial_setup) {
             shell.set_env(GREETER_MODE_ENV, mode);
         }
+        // Opt-in (ADR 0014): extensions that outlive the shell.
+        let extension_broker = ExtensionBroker::start(session.greeter, &socket_name);
+        if let Some(broker) = &extension_broker {
+            shell.set_env(RECONNECT_SOCKET_ENV, broker.socket());
+        }
         let overlay = Overlay::new(shell_policy.max_attempts);
 
         {
@@ -2211,6 +2225,7 @@ impl Runtime {
             manager,
             control,
             shell,
+            extension_broker,
             socket_name: socket_name.clone(),
             greeter: session.greeter,
             initial_setup: session.initial_setup,
@@ -2225,6 +2240,7 @@ impl Runtime {
             cursor: crate::cursor::Cursor::new(),
             triggers: TriggerState::default(),
             lock: SessionLock::new(idle_timeout_ms()),
+            parental_locked: false,
             blank: crate::lock::IdleBlank::default(),
             transitions: crate::transitions::Transitions::new(Duration::ZERO),
             screenshot_flashes: Default::default(),
@@ -2314,6 +2330,7 @@ impl Runtime {
             workspace_swipe_fingers: Default::default(),
             strip_swipe_tuning: Default::default(),
             animation_keys: None,
+            window_rules: Vec::new(),
             swipe_target: SwipeTarget::None,
             overview_motion: Default::default(),
             overview_progress_at: Duration::ZERO,
@@ -2932,12 +2949,27 @@ impl Runtime {
         }
     }
 
+    /// Release the lock for a verified user, consuming `epoch`. The one grant
+    /// of every authentication path. A reached parental limit refuses it
+    /// before the epoch is spent.
     fn apply_verified_unlock(&mut self, epoch: u64) -> bool {
-        if !self.is_locked() || !self.unlock_slot.grant(&self.unlock_generation, epoch) {
+        match self.unlock_decision() {
+            UnlockDecision::NotLocked => return false,
+            UnlockDecision::ParentalLimit => {
+                eprintln!("tuna-compositor: verified unlock refused: parental time limit reached");
+                return false;
+            }
+            UnlockDecision::Release => {}
+        }
+        if !self.unlock_slot.grant(&self.unlock_generation, epoch) {
             return false;
         }
         self.release_lock();
         true
+    }
+
+    fn unlock_decision(&self) -> UnlockDecision {
+        crate::lock::unlock_decision(self.is_locked(), self.parental_locked)
     }
 
     fn release_lock(&mut self) {
@@ -2984,11 +3016,16 @@ impl Runtime {
     /// connects it to `deactivate()`, which ends the lock without a password.
     /// logind only emits it for the session's owner or a polkit-authorized
     /// caller. A password check or conversation in flight is denied, never
-    /// applied.
+    /// applied. While the parental limit is reached the signal does nothing.
     #[cfg(feature = "drm")]
     fn unlock_for_logind(&mut self) {
-        if !self.is_locked() {
-            return;
+        match self.unlock_decision() {
+            UnlockDecision::NotLocked => return,
+            UnlockDecision::ParentalLimit => {
+                eprintln!("tuna-compositor: logind unlock refused: parental time limit reached");
+                return;
+            }
+            UnlockDecision::Release => {}
         }
         self.unlock_slot.release_by_session(&self.unlock_generation);
         self.release_lock();
@@ -3814,6 +3851,7 @@ impl Runtime {
                 "disable_while_typing_timeout_ms": self.input_settings.disable_while_typing_timeout_ms,
             },
             "locked": self.is_locked(),
+            "parental_locked": self.parental_locked,
             // Administrative lockdown backstop (#357): the live
             // `disable-lock-screen` decision `Lock` and idle obey.
             "lock_screen_allowed": self.control.lock_screen_allowed(),
@@ -7493,6 +7531,7 @@ impl Runtime {
             // Tablet and stylus settings: the bounded re-read.
             self.tablet_settings.next_deadline(now),
             self.manager.focus_deadline(),
+            self.state.panel_leave_deadline(),
             // The oldest clipboard history entry's expiry (#1556).
             self.state.clipboard_history.next_deadline(),
             // Pending D-Bus `Paste` waiting for focus to move (#1651).
@@ -7512,6 +7551,10 @@ impl Runtime {
             self.osk_delete_deadline(),
             // The shell's window activation tokens, before they expire.
             self.control.token_deadline(self.manager.model()),
+            // A crashed extension broker's restart.
+            self.extension_broker
+                .as_ref()
+                .and_then(ExtensionBroker::restart_at),
             // An owed frame held to the display rate (#1542).
             paced,
         ]
@@ -8050,6 +8093,15 @@ impl Runtime {
         }
         for backward in outcome.input_source_switches {
             self.switch_input_source_with_aid_reset(backward);
+            // The peer's own step: nothing to report.
+            self.manager.take_input_source_change(&mut self.state);
+        }
+        for index in outcome.input_sources {
+            self.set_input_source_with_aid_reset(index);
+        }
+        // After the commands, which win over a toggle before them.
+        if let Some(index) = self.manager.take_input_source_change(&mut self.state) {
+            self.control.send_input_source_changed(index);
         }
         for input in outcome.osk_inputs {
             self.osk_input(input);
@@ -8091,6 +8143,10 @@ impl Runtime {
         // GNOME's idle and lock settings, from the shell (#63).
         if let Some(ms) = outcome.idle_timeout {
             self.lock.set_timeout(if ms == 0 { u64::MAX } else { ms });
+        }
+        // The parental limit, before anything below can unlock (#1637).
+        if let Some(locked) = outcome.parental_lock {
+            self.parental_locked = locked;
         }
         // Adopt a control-command lock (manual lock set path): the hub
         // flag flipped without the idle machine, so mirror it locally,
@@ -8248,6 +8304,9 @@ impl Runtime {
             ShellStatus::Waiting { delay_ms } => Some(delay_ms),
             _ => None,
         };
+        if let Some(broker) = &mut self.extension_broker {
+            broker.poll(Instant::now());
+        }
         crate::grid_trace::stage(&self.state, "shell_poll");
         // While locked the overlay stays up with its empty list no
         // matter what the shell does: a shell restart while locked
@@ -8949,6 +9008,17 @@ impl Runtime {
                     .set_insert_hint(strip.insert_hint.unwrap_or(true))
                 {
                     self.active_at = now;
+                }
+                let rules = strip.window_rules.clone().unwrap_or_default();
+                if self.window_rules != rules {
+                    let (parsed, skipped) = crate::window_rules::WindowRules::from_raw(&rules);
+                    for reason in skipped {
+                        eprintln!(
+                            "tuna-compositor: org.tuna.shell.strip window-rules: skipped {reason}"
+                        );
+                    }
+                    self.manager.set_window_rules(parsed);
+                    self.window_rules = rules;
                 }
                 if self
                     .manager

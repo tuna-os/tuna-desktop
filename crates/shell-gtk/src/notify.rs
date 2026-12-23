@@ -36,7 +36,7 @@ use std::time::{Duration, Instant};
 use gtk4 as gtk;
 use gtk4::prelude::*;
 use gtk4_layer_shell::{Edge, KeyboardMode, Layer, LayerShell};
-use tuna_shell_host::intake::{Invoked, NotificationBus};
+use tuna_shell_host::intake::{Invoked, NotificationBus, INLINE_REPLY};
 use tuna_shell_host::notification_policy::{GioPolicyStore, LockSource};
 use tuna_shell_host::notifications::{
     Notification, NotificationAction, NotificationCenter, Thread, Urgency,
@@ -595,6 +595,10 @@ pub struct NotifyUi {
     /// The pointer is on the banner (`_pointerInNotification`): it holds
     /// the banner on screen.
     pointer_in: Cell<bool>,
+    /// The banner's reply field, when it offers one (a Tuna addition).
+    reply: RefCell<Option<ReplyField>>,
+    /// The reply field is open: it holds the keyboard and the banner.
+    replying: Cell<bool>,
     /// The groups the user expanded.
     expanded: RefCell<HashSet<GroupKey>>,
     group_widgets: RefCell<HashMap<GroupKey, Rc<crate::group_animation::Group>>>,
@@ -630,6 +634,21 @@ pub struct NotifyUi {
     policy_idle: Cell<bool>,
     /// Runs after an `org.gtk.Notifications` action.
     gtk_activated: RefCell<Option<GtkActivated>>,
+}
+
+/// The inline reply field of the banner on screen: opening it swaps the
+/// action buttons for the entry and its Send button.
+struct ReplyField {
+    buttons: gtk::Box,
+    row: gtk::Box,
+    entry: gtk::Entry,
+}
+
+/// Whether an action's button opens a reply field instead of invoking the
+/// action: the freedesktop `inline-reply` key, which has no meaning in
+/// `org.gtk.Notifications`, and never while the session is locked.
+fn takes_reply(n: &Notification, action: &str, locked: bool) -> bool {
+    !locked && action == INLINE_REPLY && n.gtk().is_none()
 }
 
 /// Told when Do Not Disturb turns on or off.
@@ -1015,6 +1034,8 @@ impl NotifyUi {
             banner_expanded: Cell::new(None),
             banner_expander: RefCell::new(None),
             pointer_in: Cell::new(false),
+            reply: RefCell::new(None),
+            replying: Cell::new(false),
             expanded: RefCell::new(HashSet::new()),
             group_widgets: RefCell::new(HashMap::new()),
             history_stale: Cell::new(false),
@@ -1344,6 +1365,129 @@ impl NotifyUi {
         self.banner_window.set_focus_visible(false);
     }
 
+    /// Open the banner's reply field and give it the keyboard, as
+    /// [`focus_active`](Self::focus_active) gives it to the banner.
+    fn open_reply(&self) {
+        if self.locked.get() {
+            return;
+        }
+        let entry = {
+            let reply = self.reply.borrow();
+            let Some(reply) = reply.as_ref() else {
+                return;
+            };
+            reply.buttons.set_visible(false);
+            reply.row.set_visible(true);
+            reply.entry.clone()
+        };
+        self.replying.set(true);
+        if self.banner_window.is_layer_window() {
+            self.banner_window
+                .set_keyboard_mode(KeyboardMode::Exclusive);
+        }
+        self.banner_window.present();
+        entry.grab_focus_without_selecting();
+    }
+
+    /// Collapse the reply field, keeping what was typed: the keyboard goes
+    /// back and the banner's time on screen starts over.
+    fn close_reply(self: &Rc<Self>) {
+        if !self.replying.replace(false) {
+            return;
+        }
+        if let Some(reply) = self.reply.borrow().as_ref() {
+            reply.row.set_visible(false);
+            reply.buttons.set_visible(true);
+        }
+        if self.banner_window.is_layer_window() {
+            self.release_focus();
+        }
+        *self.timer.borrow_mut() = None;
+        self.update();
+    }
+
+    /// Send the reply typed into the banner `id`, which then goes. A blank
+    /// one is not sent.
+    fn send_reply(self: &Rc<Self>, id: u64, text: &str) {
+        if self.locked.get() || text.trim().is_empty() {
+            return;
+        }
+        let sent = self.bus.borrow().reply(id as u32, text);
+        if sent.is_ok() {
+            self.dispatch_local_action(id, INLINE_REPLY);
+        }
+        self.refresh();
+    }
+
+    /// The reply field of the banner `id`, collapsed: a one-line entry
+    /// (Enter sends, Escape collapses) and a Send button. An update of the
+    /// banner being replied to keeps what was typed.
+    fn reply_field(self: &Rc<Self>, id: u64, label: &str, buttons: &gtk::Box) -> ReplyField {
+        let row = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+        row.set_visible(false);
+        let entry = gtk::Entry::builder()
+            .hexpand(true)
+            .placeholder_text(label)
+            .build();
+        entry.update_property(&[gtk::accessible::Property::Label(label)]);
+        let send = gtk::Button::with_label("Send");
+        send.set_sensitive(false);
+        {
+            let send = send.downgrade();
+            entry.connect_changed(move |entry| {
+                if let Some(send) = send.upgrade() {
+                    send.set_sensitive(!entry.text().trim().is_empty());
+                }
+            });
+        }
+        if let Some(open) = self.reply.borrow().as_ref() {
+            if self.replying.get() {
+                entry.set_text(&open.entry.text());
+                entry.set_position(open.entry.position());
+            }
+        }
+        {
+            let me = Rc::downgrade(self);
+            entry.connect_activate(move |entry| {
+                if let Some(me) = me.upgrade() {
+                    me.send_reply(id, &entry.text());
+                }
+            });
+        }
+        {
+            let (me, entry) = (Rc::downgrade(self), entry.downgrade());
+            send.connect_clicked(move |_| {
+                if let (Some(me), Some(entry)) = (me.upgrade(), entry.upgrade()) {
+                    me.send_reply(id, &entry.text());
+                }
+            });
+        }
+        // Escape collapses the field, not the banner (the window's own
+        // handler), and the card's Delete and BackSpace never close it.
+        let keys = gtk::EventControllerKey::new();
+        let me = Rc::downgrade(self);
+        keys.connect_key_pressed(move |_, key, _, state| {
+            if key == gtk::gdk::Key::Escape {
+                if let Some(me) = me.upgrade() {
+                    me.close_reply();
+                }
+                return glib::Propagation::Stop;
+            }
+            if closes_message(key, state) {
+                return glib::Propagation::Stop;
+            }
+            glib::Propagation::Proceed
+        });
+        row.add_controller(keys);
+        row.append(&entry);
+        row.append(&send);
+        ReplyField {
+            buttons: buttons.clone(),
+            row,
+            entry,
+        }
+    }
+
     /// Follow the session lock: while locked no banner shows (GNOME's
     /// lock screen session mode), and on unlock the queue resumes.
     pub fn set_locked(self: &Rc<Self>, locked: bool) {
@@ -1547,8 +1691,9 @@ impl NotifyUi {
             *timer = None;
             return Due::default();
         };
-        // The pointer on the banner holds it (`!_pointerInNotification`).
-        if self.pointer_in.get() {
+        // The pointer on the banner holds it (`!_pointerInNotification`),
+        // and so does a reply being typed.
+        if self.pointer_in.get() || self.replying.get() {
             return Due::default();
         }
         // Ask for the idle time only while it decides: when the banner
@@ -1786,6 +1931,18 @@ impl NotifyUi {
                     self.banner_box.remove(&child);
                 }
                 self.banner_box.append(&card);
+                if self.replying.get() {
+                    // Updated while a reply was typed: go on in the new
+                    // card, or let go when it takes none.
+                    if self.reply.borrow().is_some() {
+                        self.open_reply();
+                    } else {
+                        self.replying.set(false);
+                        if self.banner_window.is_layer_window() {
+                            self.release_focus();
+                        }
+                    }
+                }
                 let again = self.showing.replace(Some(id)) == Some(id);
                 if !again {
                     self.user_active.set(false);
@@ -1846,9 +2003,32 @@ impl NotifyUi {
             expand.insert_before(&header, Some(&close));
         }
         let has_default = n.actions().iter().any(|a| a.id == "default");
+        let mut reply = None;
         let actions = n.actions().iter().any(|a| a.id != "default").then(|| {
             let row = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+            let area = gtk::Box::new(gtk::Orientation::Vertical, 0);
+            area.append(&row);
             for action in n.actions().iter().filter(|a| a.id != "default") {
+                if takes_reply(n, &action.id, self.locked.get()) {
+                    if reply.is_none() {
+                        let label = match action.label.as_str() {
+                            "" => "Reply",
+                            label => label,
+                        };
+                        let button = gtk::Button::with_label(label);
+                        let me = Rc::downgrade(self);
+                        button.connect_clicked(move |_| {
+                            if let Some(me) = me.upgrade() {
+                                me.open_reply();
+                            }
+                        });
+                        row.append(&button);
+                        let field = self.reply_field(n.id, label, &row);
+                        area.append(&field.row);
+                        reply = Some(field);
+                    }
+                    continue;
+                }
                 let button = gtk::Button::with_label(&action.label);
                 let (me, id, key) = (self.clone(), n.id, action.id.clone());
                 button.connect_clicked(move |_| {
@@ -1871,11 +2051,12 @@ impl NotifyUi {
             // GNOME's action bin scales in under the body as it expands.
             let revealer = gtk::Revealer::builder()
                 .transition_type(gtk::RevealerTransitionType::SlideDown)
-                .child(&row)
+                .child(&area)
                 .build();
             c.append(&revealer);
             revealer
         });
+        *self.reply.borrow_mut() = reply;
         let set_expanded: Rc<dyn Fn(bool, bool)> = {
             let (me, id, c, expand, body, actions) = (
                 Rc::downgrade(self),
@@ -1946,6 +2127,9 @@ impl NotifyUi {
             expand.connect_clicked(move |_| {
                 let on = c.upgrade().is_some_and(|c| c.has_css_class("expanded"));
                 set_expanded(!on, true);
+                if let (true, Some(me)) = (on, me.upgrade()) {
+                    me.close_reply();
+                }
                 // If the banner dropped in under the pointer, clicking
                 // Expand moves within the card without firing `enter`
                 // again: hold it while the pointer stays inside.
@@ -1986,7 +2170,7 @@ impl NotifyUi {
                         return;
                     };
                     let back = motion.upgrade().is_some_and(|m| m.contains_pointer());
-                    if back || !me.pointer_in.replace(false) {
+                    if back || !me.pointer_in.replace(false) || me.replying.get() {
                         return;
                     }
                     let now = Instant::now();
@@ -2044,9 +2228,12 @@ impl NotifyUi {
             click.connect_pressed(move |_, _, _, _| link_opened.set(false));
         }
         {
-            let activate = activate.clone();
+            let (me, activate) = (Rc::downgrade(self), activate.clone());
             click.connect_released(move |_, _, _, _| {
-                if !link_opened.replace(false) {
+                // Nor does one beside an open reply field, which would
+                // lose the reply.
+                let replying = me.upgrade().is_some_and(|me| me.replying.get());
+                if !link_opened.replace(false) && !replying {
                     activate();
                 }
             });
@@ -2418,6 +2605,8 @@ impl NotifyUi {
     /// the next queued one drop in (`_hideNotification`).
     fn leave_banner(self: &Rc<Self>, slide: bool) {
         self.tray.set(TrayState::Hiding);
+        self.replying.set(false);
+        self.reply.borrow_mut().take();
         self.banner_bin.set_can_target(false);
         if self.banner_window.is_layer_window() {
             self.banner_window.set_keyboard_mode(KeyboardMode::None);
@@ -2788,6 +2977,21 @@ mod group_tests {
             announcement("Tuna Proof", "Build finished", ""),
             "Notification, Tuna Proof, Build finished"
         );
+    }
+
+    /// Only a freedesktop `inline-reply` action opens a reply field, and
+    /// none does while the session is locked.
+    #[test]
+    fn a_reply_is_offered_for_inline_reply_and_never_while_locked() {
+        let mut center = NotificationCenter::new();
+        for incoming in [from("Chat"), gtk_sent("org.example.Chat", "room-7:1")] {
+            center.deliver(incoming);
+        }
+        let [chat, gtk] = [&center.history()[0], &center.history()[1]];
+        assert!(takes_reply(chat, "inline-reply", false));
+        assert!(!takes_reply(chat, "inline-reply", true), "locked");
+        assert!(!takes_reply(chat, "reply", false));
+        assert!(!takes_reply(gtk, "inline-reply", false));
     }
 
     #[test]
@@ -3751,6 +3955,152 @@ mod gtk_action_lifecycle_tests {
         )
     }
 
+    /// The `inline-reply` button opens a reply field that holds the banner,
+    /// survives an update, collapses on Escape, sends once on Enter or
+    /// Send, and is gone while the session is locked.
+    fn prove_inline_reply(ui: &Rc<NotifyUi>, center: &Arc<Mutex<NotificationCenter>>) {
+        let post = |title: &str, replaces: Option<u64>| {
+            settle(ui);
+            let id = ui
+                .post_with_actions(
+                    "Chat fixture",
+                    "",
+                    title,
+                    "",
+                    &[
+                        ("inline-reply".into(), "Reply".into()),
+                        ("mute".into(), "Mute".into()),
+                    ],
+                    Urgency::Normal,
+                    replaces,
+                )
+                .unwrap();
+            settle(ui);
+            assert_eq!(ui.showing.get(), Some(id));
+            id
+        };
+        let entry = || {
+            ui.reply
+                .borrow()
+                .as_ref()
+                .expect("a reply field")
+                .entry
+                .clone()
+        };
+        let escape = |entry: &gtk::Entry| {
+            let row = entry.parent().expect("the reply row");
+            let controllers = row.observe_controllers();
+            let keys = (0..controllers.n_items())
+                .find_map(|i| {
+                    controllers
+                        .item(i)
+                        .and_downcast::<gtk::EventControllerKey>()
+                })
+                .expect("the reply row's keys");
+            assert!(keys.emit_by_name::<bool>(
+                "key-pressed",
+                &[
+                    &gtk::glib::translate::IntoGlib::into_glib(gtk::gdk::Key::Escape),
+                    &0u32,
+                    &gtk::gdk::ModifierType::empty(),
+                ],
+            ));
+        };
+        // Whether the center counts the reply as sent.
+        let spent = |id: u64| {
+            let center = center.lock().unwrap();
+            let n = center.history().iter().find(|n| n.id == id).unwrap();
+            !n.pending_actions().contains(&"inline-reply")
+        };
+
+        let id = post("Lunch?", None);
+        let reply = button(&ui.banner_box, "Reply");
+        assert!(!entry().parent().unwrap().get_visible(), "opens collapsed");
+        reply.emit_clicked();
+        assert!(ui.replying.get());
+        assert!(entry().parent().unwrap().get_visible());
+        assert!(!reply.parent().unwrap().get_visible());
+        let send = button(&ui.banner_box, "Send");
+        entry().set_text("  ");
+        assert!(!send.is_sensitive(), "a blank reply cannot be sent");
+        entry().emit_activate();
+        assert_eq!(ui.showing.get(), Some(id));
+        // A reply being typed outlives the banner's time on screen.
+        entry().set_text("On my");
+        entry().set_position(2);
+        *ui.timer.borrow_mut() = Some(BannerTimer {
+            shown: Instant::now() - Duration::from_secs(10),
+            deadline: Some(Instant::now() - Duration::from_secs(1)),
+        });
+        ui.update();
+        assert_eq!(ui.showing.get(), Some(id), "typing holds the banner");
+        // The next message updates the banner: the draft moves with it.
+        let old = entry();
+        assert_eq!(post("Lunch? Now?", Some(id)), id);
+        assert_ne!(entry(), old);
+        assert!(ui.replying.get());
+        assert_eq!((entry().text().as_str(), entry().position()), ("On my", 2));
+        // A stray click on the card does not activate it meanwhile.
+        banner_body(&ui.banner_box).emit_by_name::<()>("released", &[&1i32, &0f64, &0f64]);
+        assert_eq!(ui.showing.get(), Some(id));
+        // Escape collapses the field, not the banner, and keeps the draft.
+        escape(&entry());
+        assert!(!ui.replying.get());
+        assert_eq!(ui.showing.get(), Some(id));
+        assert!(!entry().parent().unwrap().get_visible());
+        button(&ui.banner_box, "Reply").emit_clicked();
+        assert_eq!(entry().text(), "On my");
+        entry().set_text("On my way");
+        assert!(!spent(id));
+        entry().emit_activate();
+        settle(ui);
+        assert_eq!(ui.showing.get(), None, "Enter sends and the banner goes");
+        assert!(!ui.replying.get() && ui.reply.borrow().is_none());
+        assert!(spent(id));
+
+        // The Send button does the same.
+        let id = post("Coffee?", None);
+        button(&ui.banner_box, "Reply").emit_clicked();
+        entry().set_text("Yes");
+        button(&ui.banner_box, "Send").emit_clicked();
+        settle(ui);
+        assert_eq!(ui.showing.get(), None);
+        assert!(spent(id));
+
+        // Locking takes the open field away unsent; captured widgets and
+        // arrivals while locked offer none.
+        let id = post("Tea?", None);
+        let reply = button(&ui.banner_box, "Reply");
+        reply.emit_clicked();
+        entry().set_text("half a rep");
+        let captured = entry();
+        ui.set_locked(true);
+        settle(ui);
+        assert_eq!(ui.showing.get(), None);
+        assert!(!ui.replying.get() && ui.reply.borrow().is_none());
+        captured.emit_activate();
+        reply.emit_clicked();
+        assert!(!ui.replying.get());
+        assert!(!spent(id));
+        ui.post_with_actions(
+            "Chat fixture",
+            "",
+            "Still there?",
+            "",
+            &[("inline-reply".into(), "Reply".into())],
+            Urgency::Critical,
+            None,
+        )
+        .unwrap();
+        settle(ui);
+        assert!(ui.reply.borrow().is_none() && !ui.banner_window.is_visible());
+        ui.set_locked(false);
+        settle(ui);
+        assert!(ui.reply.borrow().is_some(), "offered again once unlocked");
+        ui.clear.emit_clicked();
+        settle(ui);
+    }
+
     #[test]
     #[ignore = "requires an owned Xvfb/private D-Bus session and explicit admission"]
     fn actual_gtk_captured_actions_obey_resident_lifecycle() {
@@ -4033,6 +4383,7 @@ mod gtk_action_lifecycle_tests {
             assert!(center.banners().iter().any(|n| n.id == later));
         }
         ui.clear.emit_clicked();
+        prove_inline_reply(&ui, &center);
         ui.banner_window.close();
         println!("G-NOTIFY-LOCAL-LIFECYCLE pass actual GTK clicked handlers and in-memory NotificationCenter; Xvfb source scope only");
     }

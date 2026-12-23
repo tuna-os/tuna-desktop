@@ -302,9 +302,13 @@ class Selection(unittest.TestCase):
                 with self.subTest(path=path, run=run):
                     self.assertEqual(pr(path, run=run), ["drm-smoke", "arch-package", "marlin-vm"])
         self.assertEqual(pr("docs/walkthrough.tsv"), ["gtk-shell"])
-        # The extension broker's gate (G-EXTENSION-BROKER) needs no other lane.
+        # The extension broker's gates (G-EXTENSION-BROKER,
+        # G-EXTENSION-BROKER-SHELL) need no other lane.
         for path in ("crates/extension/src/bin/broker.rs", "crates/extension/src/bin/hello.rs",
                      "crates/extension/src/broker_process.rs",
+                     # Its opt-in wiring: G-EXTENSION-BROKER-SHELL.
+                     "crates/compositor/src/extension_broker.rs",
+                     "crates/shell-gtk/src/extensions/remote.rs",
                      "crates/extension/src/system_status.rs",
                      "crates/extension/src/link.rs",
                      "crates/extension/tests/broker.rs",
@@ -610,6 +614,12 @@ class Selection(unittest.TestCase):
         # The rest of the compositor keeps the code rule.
         self.assertNotIn("orca-speech", pr("crates/compositor/src/lib.rs", run=0, size=0))
 
+    def test_the_closed_panel_menu_handback_always_runs_the_speech_proof(self):
+        # G-ORCA-SPEECH-PANEL-INACTIVE is its only end-to-end proof.
+        for run in range(len(m.ROTATION)):
+            with self.subTest(run=run):
+                self.assertIn("orca-speech", pr("crates/compositor/src/popup_focus.rs", run=run, size=0))
+
     def test_gdm_reauthentication_always_runs_the_vm_lifecycle(self):
         # V-LOCK-FAILLOCK is the only gate that runs it against GDM itself;
         # a change never waits for the round-robin to pick marlin-vm.
@@ -747,7 +757,9 @@ class Selection(unittest.TestCase):
                     lanes = pr(path, run=run)
                     self.assertIn('arch-package', lanes)
                     self.assertIn('desktop-proofs', lanes)
-        self.assertEqual(pr("scripts/tuna-accounts-portal-proof"), ["desktop-proofs"])
+        for proof in ("scripts/tuna-accounts-portal-proof", "scripts/tuna-accounts-flatpak-proof",
+                      "scripts/lib/playwright-requirements.txt"):
+            self.assertEqual(pr(proof), ["desktop-proofs"])
 
     def test_package_suites_the_journey_job_runs_select_journey(self):
         for path in ("scripts/lib/installed-deb-proof-tests.py",
@@ -839,9 +851,10 @@ class Selection(unittest.TestCase):
 
     def test_the_libinput_boundary_always_runs_drm_smoke(self):
         # #1931: only drm-smoke's uinput devices reach the DRM backend's
-        # event conversion, touch mapping and tablets (D-TABLET); drm/*
+        # event conversion, device table and commands (D-POINTER-SETTINGS,
+        # D-KEYBOARD-LEDS), touch mapping and tablets (D-TABLET); drm/*
         # alone gives hotplug.
-        for name in ("input_event", "input_drain", "touch", "tablet"):
+        for name in ("input_event", "input_drain", "devices", "libinput", "touch", "tablet"):
             for run in range(len(m.ROTATION)):
                 lanes = pr(f"crates/compositor/src/drm/{name}.rs", run=run)
                 self.assertIn("drm-smoke", lanes, (name, run))
@@ -1768,6 +1781,39 @@ class WorkflowSync(unittest.TestCase):
         self.assertTrue(any("--assertions ledger-in/accounts-portal/assertions.txt" in str(s.get("run", ""))
                             for s in ledger))
 
+    def test_the_installed_flatpak_proof_reaches_the_ledger(self):
+        # #2457: the Accounts portal with a real Flatpak, dialog and browser.
+        job = self.jobs["desktop-proofs"]
+        step = next(s for s in job["steps"] if "tuna-accounts-flatpak-proof" in str(s.get("run", "")))
+        self.assertIn("-p tuna-portal-accounts", step["run"])
+        self.assertIn("--browser", step["run"])
+        self.assertIn("accounts-flatpak", m._upload_names(job))
+        ledger = self.jobs["parity-ledger"]["steps"]
+        self.assertIn("accounts-flatpak", [s.get("with", {}).get("name") for s in ledger])
+        self.assertTrue(any("--assertions ledger-in/accounts-flatpak/assertions.txt" in str(s.get("run", ""))
+                            for s in ledger))
+
+    def test_python_packages_are_installed_by_hash(self):
+        # What a workflow step fetches from PyPI runs on the runner, and
+        # Playwright's --with-deps runs apt as root: only the reviewed files
+        # may be installed, and no source package, whose build would fetch
+        # unhashed build requirements.
+        installs = [line for job in self.jobs.values() for step in job.get("steps", [])
+                    for line in str(step.get("run", "")).replace("\\\n", " ").splitlines()
+                    if re.search(r"\bpip3?\"? install\b", line)]
+        self.assertTrue(installs)
+        for line in installs:
+            with self.subTest(line=line):
+                self.assertIn("--require-hashes", line)
+                self.assertIn("--only-binary=:all:", line)
+                name = re.search(r"-r (\S+)$", line.strip())
+                self.assertTrue(name, "only a requirements file is installed")
+                text = (ROOT / name[1]).read_text().replace("\\\n", " ")
+                pins = [pin for pin in text.splitlines() if pin.strip() and not pin.lstrip().startswith("#")]
+                self.assertTrue(pins)
+                for pin in pins:
+                    self.assertRegex(pin, r"^[\w.-]+==[\w.]+(\s+--hash=sha256:[0-9a-f]{64})+\s*$")
+
     def test_the_grid_cancel_comparison_starts_after_check(self):
         # Its admission requires this run attempt's check to have succeeded
         # (#2102): `needs: check`, in the job the contract admits.
@@ -1788,6 +1834,25 @@ class WorkflowSync(unittest.TestCase):
         self.assertIn("grid-cancel-comparison", self.needs(self.jobs["parity-ledger"]))
         self.assertIn("needs.grid-cancel-comparison.result == 'success'", self.jobs["parity-ledger"]["if"])
         self.assertIn("grid-cancel-comparison", self.needs(self.jobs["ci-gate"]))
+
+    def test_the_vm_jobs_wait_for_the_check_jobs_on_a_pull_request(self):
+        # A pull request whose checks failed starts no VM runner (#2055);
+        # every other event runs the VM jobs whatever the checks' result.
+        clause = ("(github.event_name != 'pull_request' || (needs.check.result == 'success' && "
+                  "needs.check-scripts.result == 'success' && needs.check-lint.result == 'success'))")
+        checks = {"check", "check-scripts", "check-lint"}
+        for name in ("marlin-vm", "core-apps-image"):
+            with self.subTest(job=name):
+                job = self.jobs[name]
+                self.assertLessEqual(checks, set(self.needs(job)))
+                self.assertIn("!cancelled() && ", job["if"])
+                self.assertIn(" && " + clause + " && ", job["if"])
+                # Outside the clause, nothing asks for a check's result.
+                self.assertNotIn("needs.check", job["if"].replace(clause, ""))
+        # The packages overlap check, and the shards start beside it.
+        for name in ("arch-package", "gdm51-native-package", "journey-shard", "gtk-shell-shard"):
+            with self.subTest(job=name):
+                self.assertFalse(checks & set(self.needs(self.jobs[name])))
 
     def test_no_job_polls_the_api_for_another_job(self):
         # A polling step holds a runner slot while it waits (#2102); a job

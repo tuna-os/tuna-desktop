@@ -302,6 +302,8 @@ struct Drained {
     menus: Vec<tuna_shell_host::control::WindowMenuRequest>,
     consent: Option<Option<(u64, String)>>,
     clipboard_consent: Option<Option<(u64, String)>>,
+    /// Layouts XKB group toggles made active, in order (wire 0.96, #346).
+    input_sources: Vec<u32>,
     /// The latest display-change confirmation countdown, in seconds.
     display_change: Option<u32>,
     /// Close dialogs over windows that stopped answering pings, in order.
@@ -456,6 +458,7 @@ fn drain(
             Handled::WindowMenu(request) => out.menus.push(request),
             Handled::ShortcutConsent(request) => out.consent = Some(request),
             Handled::ClipboardConsent(request) => out.clipboard_consent = Some(request),
+            Handled::InputSourceChanged(index) => out.input_sources.push(index),
             Handled::ConfirmDisplayChange(secs) => out.display_change = Some(secs),
             Handled::ShowCloseDialog(request) => {
                 out.close_dialogs.push(close_dialog::Update::Show(request));
@@ -3809,14 +3812,14 @@ fn build(app: &adw::Application) {
     bar.set_center_widget(Some(&panel_center));
     // GNOME's input-source policy (#346): MRU switching with its popup,
     // per-window sources, saved order. It drives the compositor's keymap
-    // layouts with relative SwitchInputSource steps.
+    // layouts by index and adopts the ones XKB group toggles choose.
     let input_sources = {
         let shell = shell.clone();
         input_sources::InputSources::new(
             app.upcast_ref(),
-            Rc::new(move |backward| {
+            Rc::new(move |index| {
                 if let Some(control) = shell.borrow_mut().control.as_mut() {
-                    let _ = control.switch_input_source(backward);
+                    let _ = control.set_input_source(index);
                 }
             }),
         )
@@ -4459,6 +4462,7 @@ fn build(app: &adw::Application) {
         let (show_countdown, hide_countdown) = osd_ui.countdown_hooks();
         let lock_shell = shell.clone();
         let effect_shell = shell.clone();
+        let parental_shell = shell.clone();
         let action_notices = notify.clone();
         let register_notices = notify.clone();
         let drop_notices = notify.clone();
@@ -4533,6 +4537,22 @@ fn build(app: &adw::Application) {
                         false
                     }
                 }),
+                // Reconciled like the effects. Before the compositor's Hello
+                // there is nobody to send it to; the next tick tries again.
+                parental_lock: Rc::new(move |locked: bool| {
+                    let mut shell = parental_shell.borrow_mut();
+                    let Some(control) = shell.control.as_mut() else {
+                        return false;
+                    };
+                    match control.reconcile_parental_lock(locked) {
+                        Ok(applied) => applied,
+                        Err(e) if is_would_block(&e) => false,
+                        Err(e) => {
+                            eprintln!("tuna-shell-gtk: wellbeing: parental lock send failed: {e}");
+                            false
+                        }
+                    }
+                }),
                 show_countdown,
                 hide_countdown,
                 lock: Rc::new(move || {
@@ -4599,7 +4619,7 @@ fn build(app: &adw::Application) {
     ibus_panel::start(app.upcast_ref(), ibus_properties.clone());
 
     // GNOME's workspace switcher popup.
-    let workspace_popup = ws_popup::WorkspacePopup::new(app.upcast_ref());
+    let workspace_popup = ws_popup::WorkspacePopup::new(app.upcast_ref(), layout_mode::settings());
     // GNOME's Run a Command dialog (Alt+F2, #357 lockdown gate inside).
     let run_dialog = run_dialog::RunDialog::new(app.upcast_ref());
     // Tuna's Super+? keyboard shortcuts overlay.
@@ -4933,7 +4953,10 @@ fn build(app: &adw::Application) {
                             }
                         }
                     }
-                    Action::Swallow => {}
+                    // `resolve_layout_actions` leaves no InColumn action.
+                    Action::Swallow
+                    | Action::WorkspaceInColumn(_)
+                    | Action::MoveToWorkspaceInColumn(_) => {}
                     Action::Window(what) => {
                         let mut shell = shell.borrow_mut();
                         if let Some(control) = shell.control.as_mut() {
@@ -5182,10 +5205,9 @@ fn build(app: &adw::Application) {
                 );
                 let mut list = list;
                 list.extend(shortcuts_overlay::own_bindings(shortcuts_settings.as_ref()));
-                keybindings::add_scroll_bindings(
-                    &mut list,
-                    layout_settings.as_ref().is_some_and(layout_mode::scrolling),
-                );
+                let scrolling = layout_settings.as_ref().is_some_and(layout_mode::scrolling);
+                keybindings::add_scroll_bindings(&mut list, scrolling);
+                keybindings::resolve_layout_actions(&mut list, scrolling);
                 let accels: Vec<(String, u32, u32)> = list
                     .iter()
                     .map(|b| (b.accelerator.clone(), b.modes, b.flags))
@@ -5263,7 +5285,8 @@ fn build(app: &adw::Application) {
             settings.connect_changed(None, move |_, _| apply());
             std::mem::forget(settings);
         }
-        // Scroll mode's own bindings come and go with it.
+        // Scroll mode's own bindings come and go with it, and the up and
+        // down workspace keys act only there.
         if let Some(layout) = layout_settings {
             layout.connect_changed(Some(layout_mode::KEY), move |_, _| apply());
             std::mem::forget(layout);
@@ -5335,16 +5358,11 @@ fn build(app: &adw::Application) {
                 out.shake_to_find =
                     tuna_shell_control::gsettings::shake_to_find(pointer.as_ref().as_ref());
                 motion::set(out.motion);
-                let keymap = (
-                    out.xkb_layout.clone(),
-                    out.xkb_variant.clone(),
-                    out.xkb_options.clone(),
-                );
                 if let Some(control) = shell.borrow_mut().control.as_mut() {
                     let _ = control.set_input_settings(out);
                 }
                 // After the keymap it may have changed: MRU, per-window.
-                input_sources.sync(keymap);
+                input_sources.sync();
             })
         };
         send();
@@ -5734,6 +5752,7 @@ fn build(app: &adw::Application) {
                     menus,
                     consent,
                     clipboard_consent: clipboard_consent_update,
+                    input_sources: input_source_changes,
                     display_change,
                     close_dialogs: close_dialog_updates,
                     popups,
@@ -5855,6 +5874,12 @@ fn build(app: &adw::Application) {
                     })
                     .unwrap_or_default();
                 drop(shell);
+                // A group toggle belongs to the window it was made in, so
+                // before the focus moves on.
+                for index in input_source_changes {
+                    input_sources.adopt(index);
+                }
+                input_sources.sync_connection(auth_generation);
                 dock_previews.sync(locked, switcher_open, open);
                 dock_previews.refresh();
                 input_sources.focus(holder);

@@ -2681,6 +2681,59 @@ open_calendar
 clear_image_list
 pass G-NOTIFY-IMAGE "an image-data picture shows in the banner and the date menu's list, an image-path one in the banner"
 
+# Inline reply (#1981), a Tuna addition: the banner's inline-reply action
+# opens a field; what is typed there reaches the sender on Enter.
+case "$capabilities" in
+    *"'inline-reply'"*) ;;
+    *) fail G-NOTIFY-REPLY "GetCapabilities answered $capabilities, without inline-reply" ;;
+esac
+REPLY_SIGNALS="$ARTIFACTS/notify-reply-signals.txt"
+gdbus monitor --session --dest org.freedesktop.Notifications \
+    --object-path /org/freedesktop/Notifications >"$REPLY_SIGNALS" 2>&1 &
+reply_monitor=$!
+sleep 0.5
+reply_fail() {
+    kill "$reply_monitor" 2>/dev/null || true
+    fail G-NOTIFY-REPLY "$1"
+}
+# Critical: it opens expanded, its buttons showing, and never times out.
+reply_id="$(gdbus call --session --dest org.freedesktop.Notifications \
+    --object-path /org/freedesktop/Notifications \
+    --method org.freedesktop.Notifications.Notify \
+    -- "Tuna Desktop Proof" 0 "" "Proof Reply" "Lunch?" "['inline-reply', 'Reply']" \
+    "{'urgency': <byte 2>}" -1 2>>"$ARTIFACTS/notify.log")" ||
+    reply_fail "Notify failed: $(tail -1 "$ARTIFACTS/notify.log")"
+reply_id="${reply_id#(uint32 }"
+reply_id="${reply_id%,)}"
+sleep 1
+"$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-shell-gtk "$ARTIFACTS/a11y-reply-open.json" 20 --press "Reply" ||
+    reply_fail "the banner has no Reply button"
+sleep 1
+xdotool type --delay 40 "on my way"
+sleep 0.5
+scrot "$ARTIFACTS/13h-inline-reply.png" >/dev/null
+xdotool key Return
+for _ in $(seq 1 50); do
+    if grep -q "NotificationReplied" "$REPLY_SIGNALS"; then break; fi
+    sleep 0.1
+done
+grep -qF "org.freedesktop.Notifications.NotificationReplied (uint32 $reply_id, 'on my way')" "$REPLY_SIGNALS" ||
+    reply_fail "the sender did not receive the typed reply to $reply_id: $(tail -c 300 "$REPLY_SIGNALS")"
+kill "$reply_monitor" 2>/dev/null || true
+sleep 1
+"$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-shell-gtk "$ARTIFACTS/a11y-reply-sent.json" 20 ||
+    fail G-NOTIFY-REPLY "accessibility dump failed"
+if showing "$ARTIFACTS/a11y-reply-sent.json" "Proof Reply"; then
+    fail G-NOTIFY-REPLY "the banner stays after its reply was sent"
+fi
+open_calendar
+"$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-shell-gtk "$ARTIFACTS/a11y-reply-cleared.json" 20 --press "Clear" ||
+    fail G-NOTIFY-REPLY "could not press Clear"
+sleep 1
+xdotool key Escape
+sleep 1
+pass G-NOTIFY-REPLY "a reply typed into a banner reaches the sender as NotificationReplied and the banner goes"
+
 # Do Not Disturb from the quick-settings tile (the calendar's switch
 # shares the same store).
 xdotool mousemove --window "$WID" $((WIDTH - 50)) 16 click 1
@@ -4729,6 +4782,39 @@ sleep 1
 jq -e '.keyboard.layout == "English (US)"' "$CSTATE" >/dev/null ||
     fail G-INPUT-PER-WINDOW "with per-window off the focus change still switched sources"
 pass G-INPUT-PER-WINDOW "with per-window each window restores its own source on focus, new windows start on the first, and turning it off stops following the focus"
+
+# An XKB group toggle changes the layout without the shell (#346): the
+# compositor reports it and the shell takes that source as current.
+tuna_gsettings_set org.gnome.desktop.input-sources sources "[('xkb', 'us'), ('xkb', 'de'), ('xkb', 'fr')]"
+cstate '.keyboard.layouts == ["English (US)", "German", "French"] and .keyboard.layout == "English (US)" and (.layers | all(.namespace != "tuna-input-source-switcher"))' "three sources, English active" ||
+    fail G-INPUT-SOURCE-SYNC "the three-source list did not keep English (US) active"
+keymap_generation="$(jq '.keyboard.keymap_generation' "$CSTATE")"
+tuna_gsettings_set org.gnome.desktop.input-sources xkb-options "['grp:caps_toggle']"
+cstate ".keyboard.keymap_generation > $keymap_generation and .keyboard.layout == \"English (US)\"" "caps toggle keymap" ||
+    fail G-INPUT-SOURCE-SYNC "grp:caps_toggle did not reload the keymap with English (US) kept"
+# Twice: a shell that missed the toggle still holds English as current, so
+# its tap picks German, or lands on French when it steps from there. The
+# second Caps_Lock also leaves the host X server's Caps Lock off.
+for sync_round in 1 2; do
+    xdotool key Caps_Lock
+    cstate '.keyboard.layout == "German"' "caps toggle $sync_round" ||
+        fail G-INPUT-SOURCE-SYNC "Caps_Lock did not toggle to German (round $sync_round)"
+    mru_wait "[('xkb', 'de'), ('xkb', 'us'), ('xkb', 'fr')]" ||
+        fail G-INPUT-SOURCE-SYNC "the shell did not take the toggled source: $(gsettings get org.gnome.desktop.input-sources mru-sources)"
+    xdotool key super+space
+    cstate '.keyboard.layout == "English (US)" and (.layers | all(.namespace != "tuna-input-source-switcher"))' "tap after the toggle $sync_round" ||
+        fail G-INPUT-SOURCE-SYNC "Super+Space after the toggle did not return to English (US) (round $sync_round)"
+    mru_wait "[('xkb', 'us'), ('xkb', 'de'), ('xkb', 'fr')]" ||
+        fail G-INPUT-SOURCE-SYNC "the tap after the toggle did not save mru-sources"
+done
+keymap_generation="$(jq '.keyboard.keymap_generation' "$CSTATE")"
+tuna_gsettings_reset org.gnome.desktop.input-sources xkb-options
+cstate ".keyboard.keymap_generation > $keymap_generation and .keyboard.layout == \"English (US)\"" "xkb-options reset" ||
+    fail G-INPUT-SOURCE-SYNC "resetting xkb-options did not reload the keymap with English (US) kept"
+tuna_gsettings_set org.gnome.desktop.input-sources sources "[('xkb', 'us'), ('xkb', 'de')]"
+cstate '.keyboard.layouts == ["English (US)", "German"] and .keyboard.layout == "English (US)"' "two sources after the toggle" ||
+    fail G-INPUT-SOURCE-SYNC "the source list did not return to two"
+pass G-INPUT-SOURCE-SYNC "a grp:caps_toggle switch becomes the shell's current source and saves mru-sources, and the next Super+Space returns to the source before it"
 
 # The panel's keyboard indicator (keyboard.js InputSourceIndicator):
 # GNOME's "Keyboard" panel button shows the current source's short name
