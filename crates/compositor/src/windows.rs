@@ -15,6 +15,7 @@
 mod accelerators;
 mod alive;
 mod attention;
+mod capture_exclusion;
 mod edge_preview;
 pub use edge_preview::EdgePreviewSettings;
 mod modifiers;
@@ -1481,6 +1482,8 @@ pub struct WindowManager {
     /// underneath scroll mode, which is how leaving scroll mode finds the
     /// previous layout.
     mosaic: mosaic::Mosaic,
+    /// Windows hidden from captures ([`Self::capture_excluded`]).
+    capture_marks: HashSet<u64>,
     /// Verified launcher app ids (`org.tuna.shell.launcher app-ids`, #1686).
     launcher_app_ids: HashSet<String>,
 }
@@ -1661,6 +1664,9 @@ impl WindowManager {
         policy: tuna_shell_control::WorkspacePolicy,
     ) {
         self.workspace_policy = policy;
+        if !policy.capture_exclusion {
+            self.capture_marks.clear();
+        }
         self.refresh_workspace_affinity(state);
         if self
             .model
@@ -1881,6 +1887,7 @@ impl WindowManager {
             suspension: Default::default(),
             attention: Default::default(),
             mosaic: Default::default(),
+            capture_marks: HashSet::new(),
             launcher_app_ids: HashSet::new(),
         }
     }
@@ -3451,6 +3458,7 @@ impl WindowManager {
         // Toplevels attached to a drag since the last tick, now mapped.
         self.reconcile_toplevel_drag(state);
         self.apply_mapped_session_restores(state);
+        self.follow_capture_marks();
         for (surface, id) in &self.surface_index {
             self.model.set_icon(*id, state.window_icons.get(surface));
         }
@@ -9114,6 +9122,7 @@ impl WindowManager {
                 self.toggle_tiled(state, id, TileSide::BottomRight)
             }
             WindowAction::ToggleMosaicFloat => self.toggle_mosaic_float(state, id),
+            WindowAction::ToggleCaptureExclusion => self.toggle_capture_exclusion(id),
             WindowAction::MoveToWorkspace { workspace } => {
                 self.move_to_workspace(state, id, workspace)
             }

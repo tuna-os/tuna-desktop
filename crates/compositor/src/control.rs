@@ -890,13 +890,13 @@ impl<'a> Session<'a> {
         self.conn.write_frame(&Message::StripView { view })
     }
 
-    /// Send the strip's minimap. Peers older than 0.100 cannot decode it and
+    /// Send the strip's minimap. Peers older than 0.101 cannot decode it and
     /// receive nothing.
     pub fn send_strip_minimap(
         &mut self,
         map: Option<&tuna_shell_control::StripMinimap>,
     ) -> Result<(), ControlError> {
-        if self.peer_minor < 100 {
+        if self.peer_minor < 101 {
             return Ok(());
         }
         self.conn
@@ -2868,7 +2868,7 @@ pub struct ControlHub {
     /// runtime, and the value every live session holds.
     strip_view: Option<tuna_shell_control::StripView>,
     strip_view_sent: Option<tuna_shell_control::StripView>,
-    /// The strip in small during a strip navigation (0.100), likewise.
+    /// The strip in small during a strip navigation (0.101), likewise.
     strip_minimap: Option<tuna_shell_control::StripMinimap>,
     strip_minimap_sent: Option<tuna_shell_control::StripMinimap>,
     /// A window preview is being dragged in the overview (0.67).

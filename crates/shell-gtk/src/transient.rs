@@ -23,13 +23,8 @@ const BANNER_SCALE: f64 = 0.9;
 pub const MESSAGE_MS: f64 = 100.0;
 /// `modalDialog.js` OPEN_AND_CLOSE_TIME, also the lightbox fade.
 pub const MODAL_MS: f64 = 100.0;
-/// `boxpointer.js` POPUP_ANIMATION_TIME: panel menus.
-pub const MENU_MS: f64 = 150.0;
-/// `-arrow-rise` of `.popup-menu-boxpointer` (`$base_padding`,
-/// `_popovers.scss`): how far a panel menu rises toward the panel.
-pub const MENU_RISE: f64 = 6.0;
-/// `BoxPointer.open` grows a panel menu from 96%.
-const MENU_SCALE: f64 = 0.96;
+/// BoxPointer's constants, shared with the login screen's menus.
+pub use tuna_osk::boxpointer::{MENU_MS, MENU_RISE, MENU_SCALE};
 /// `quickSettings.js` POPUP_ANIMATION_TIME: a submenu opens in two
 /// halves, height then fade (closing: fade then height).
 pub const SUBMENU_MS: f64 = 400.0;
@@ -206,11 +201,11 @@ pub fn submenu(t: f64, opening: bool) -> Frame {
 /// arrow on top): it fades in while dropping from [`MENU_RISE`] above
 /// and growing from 96% about its top centre, all ease-out quad.
 pub fn menu_open(t: f64) -> Frame {
-    let e = ease_out_quad(t);
+    let frame = tuna_osk::boxpointer::open(t, true);
     Frame {
-        opacity: e,
-        dy: lerp(-MENU_RISE, 0.0, e),
-        scale: lerp(MENU_SCALE, 1.0, e),
+        opacity: frame.opacity,
+        dy: frame.dy,
+        scale: frame.scale,
         extent: 1.0,
     }
 }
@@ -661,14 +656,7 @@ pub fn boxpointer_transform(
     width: i32,
     height: i32,
 ) -> (f64, f64, f64, f64) {
-    let w = f64::from(width);
-    let h = f64::from(height);
-    match position {
-        gtk::PositionType::Top => (0.0, -frame.dy, w / 2.0, h),
-        gtk::PositionType::Left => (-frame.dy, 0.0, w, h / 2.0),
-        gtk::PositionType::Right => (frame.dy, 0.0, 0.0, h / 2.0),
-        _ => (0.0, frame.dy, w / 2.0, 0.0),
-    }
+    tuna_osk::boxpointer::transform(frame.dy, position, width, height)
 }
 
 /// `PopupMenuManager._changeMenu` opens a menu fade-only when another menu
@@ -777,28 +765,17 @@ mod menu_imp {
 
         fn snapshot(&self, snapshot: &gtk::Snapshot) {
             let frame = self.frame.get();
-            if frame.dy == 0.0 && frame.scale == 1.0 {
-                self.parent_snapshot(snapshot);
-                return;
-            }
             // BoxPointer pivots about the arrow edge (top centre for
             // panel menus, bottom centre for OSK popups).
-            let (dx, dy, cx, cy) = boxpointer_transform(
-                frame,
-                self.obj().position(),
-                self.obj().width(),
-                self.obj().height(),
+            let popover = self.obj();
+            tuna_osk::boxpointer::draw(
+                snapshot,
+                &*popover,
+                popover.position(),
+                frame.dy,
+                frame.scale,
+                |snapshot| self.parent_snapshot(snapshot),
             );
-            let scale = frame.scale.max(0.0) as f32;
-            snapshot.save();
-            snapshot.translate(&gtk::graphene::Point::new(
-                (cx + dx) as f32,
-                (cy + dy) as f32,
-            ));
-            snapshot.scale(scale, scale);
-            snapshot.translate(&gtk::graphene::Point::new(-cx as f32, -cy as f32));
-            self.parent_snapshot(snapshot);
-            snapshot.restore();
         }
     }
 

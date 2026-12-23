@@ -342,7 +342,7 @@ struct Drained {
     /// Where scroll mode's view is in the strip, when it changed (wire
     /// 0.93): the top bar's position bar.
     strip_view: Option<Option<tuna_shell_control::StripView>>,
-    /// The strip in small, when it changed (wire 0.99).
+    /// The strip in small, when it changed (wire 0.101).
     strip_minimap: Option<Option<tuna_shell_control::StripMinimap>>,
     /// An overview window drag started or ended (wire 0.67).
     overview_window_drag: Option<bool>,
@@ -4657,7 +4657,8 @@ fn build(app: &adw::Application) {
     };
 
     // GNOME Shell is the session's polkit agent.
-    polkit::start(app.upcast_ref());
+    let polkit_agent = polkit::start(app.upcast_ref());
+    lock_ui.host_polkit(&polkit_agent);
     // GNOME's NetworkManager secret agent (Wi-Fi passwords).
     network_agent::start(app.upcast_ref());
     // GNOME's keyring system prompter (components/keyring.js): password
@@ -5987,6 +5988,7 @@ fn build(app: &adw::Application) {
                 lock_ui.sync_connection_generation(auth_generation);
                 if let Some(locked) = authoritative_lock {
                     lock_ui.sync(locked);
+                    polkit_agent.set_locked(locked);
                     lock_ui.resume_verification();
                 }
                 // GNOME runs automount and autorun only in the `user`

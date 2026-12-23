@@ -22191,3 +22191,57 @@ fn strip_swap_window_trades_slots_with_a_shared_column() {
     super_tap(&mut f, STRIP_J_KEYCODE);
     assert_eq!(rects3(&f), still);
 }
+
+/// Hide from Screen Sharing (#1725): nothing without its setting; with it,
+/// the window menu's action hides a window and its dialogs from captures,
+/// from either one, until it is toggled again or the setting goes off.
+#[test]
+fn capture_exclusion_marks_a_window_and_its_dialogs_only_with_its_setting() {
+    use tuna_shell_control::WindowAction::ToggleCaptureExclusion;
+    let mut f = two_windows();
+    let (a, b) = (f.id_a, f.id_b);
+    let set = |f: &mut Fixture, capture_exclusion| {
+        let policy = tuna_shell_control::WorkspacePolicy {
+            capture_exclusion,
+            ..Default::default()
+        };
+        f.manager.apply_workspace_policy(&mut f.comp.state, policy);
+    };
+    let toggle = |f: &mut Fixture, id| {
+        f.manager
+            .window_action(&mut f.comp.state, id, ToggleCaptureExclusion)
+    };
+    let excluded = |f: &Fixture| {
+        let mut ids: Vec<u64> = f.manager.capture_excluded().into_iter().collect();
+        ids.sort_unstable();
+        ids
+    };
+    // Off is GNOME 51: no menu item, and the action does nothing.
+    assert_eq!(f.manager.capture_exclusion_of(a), None);
+    assert!(!toggle(&mut f, a));
+    assert!(excluded(&f).is_empty());
+
+    set(&mut f, true);
+    assert_eq!(f.manager.capture_exclusion_of(a), Some(false));
+    assert!(toggle(&mut f, a));
+    assert_eq!(excluded(&f), [a]);
+    // A dialog opened later is hidden with it, still on screen.
+    let (dialog, _keep) = map_dialog_of(&mut f, a, false);
+    assert_eq!(excluded(&f), [a, dialog]);
+    assert_eq!(f.manager.capture_exclusion_of(dialog), Some(true));
+    assert_eq!(f.manager.capture_exclusion_of(b), Some(false));
+    assert_eq!(f.manager.visible_windows().len(), 3);
+
+    // From the dialog the action is the whole family's.
+    f.manager.reconcile(&mut f.comp.state);
+    assert!(toggle(&mut f, dialog));
+    assert!(excluded(&f).is_empty());
+    assert!(toggle(&mut f, dialog));
+    assert_eq!(excluded(&f), [a, dialog]);
+
+    // The setting going off shows everything again, for good.
+    set(&mut f, false);
+    assert!(excluded(&f).is_empty());
+    set(&mut f, true);
+    assert!(excluded(&f).is_empty());
+}
