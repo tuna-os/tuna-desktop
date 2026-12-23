@@ -1421,6 +1421,7 @@ mod tests {
             categories: categories.iter().map(|c| (*c).to_owned()).collect(),
             new_window: Default::default(),
             terminal: false,
+            startup_wm_class: None,
         }
     }
 
