@@ -5,7 +5,8 @@
 # one-pixel black and white columns. It runs its own session bus: the
 # shell and gsettings share one dconf, so every step changes the key live.
 # Writes, in OUT, shell-<step>.png (the Xvfb frame) and shell-<step>.json
-# (the compositor's layer surfaces with their committed blur regions):
+# (the compositor's layer surfaces with their committed blur regions, and
+# its lock state):
 #   off           key unset (GNOME 51's default)
 #   off-overview  the overview open, key unset
 #   on            enabled while the shell runs
@@ -23,6 +24,9 @@
 #   osk-off       the keyboard still showing, blur-keyboard false
 #   osk-disabled  the keyboard still showing, the whole blur disabled live
 #   off-again     disabled while the shell runs
+#   lock          locked, the blur enabled without pipelines: GNOME's look
+#   lock-pipeline still locked, a lockscreen pipeline of brightness 0.3 set
+#   lock-off      still locked, lockscreen blur false: GNOME's look again
 # plus shell-off.offset, the size the compositor log (the shell's
 # WAYLAND_DEBUG=client requests among it) had when the key was set.
 set -eu
@@ -65,6 +69,9 @@ for key in picture-uri picture-uri-dark; do
     gsettings set org.gnome.desktop.background "$key" "file://$OUT/shell-stripes.png"
 done
 gsettings set org.gnome.desktop.background picture-options zoom
+# The lock screen has a picture of its own.
+gsettings set org.gnome.desktop.screensaver picture-uri "file://$OUT/shell-stripes.png"
+gsettings set org.gnome.desktop.screensaver picture-options zoom
 Xvfb "$DISPLAY" -screen 0 1920x1200x24 >"$OUT/shell-xvfb.log" 2>&1 &
 pids="$!"
 for _ in $(seq 1 50); do xdotool getdisplaygeometry >/dev/null 2>&1 && break; sleep 0.2; done
@@ -98,7 +105,7 @@ PANEL='.layers[] | select(.namespace == "tuna-panel")'
 capture() {
     sleep 2
     scrot -o "$OUT/shell-$1.png"
-    jq '{layers}' "$TUNA_COMPOSITOR_STATE" >"$OUT/shell-$1.json"
+    jq '{layers, locked, lock_blur}' "$TUNA_COMPOSITOR_STATE" >"$OUT/shell-$1.json"
 }
 # overview STEP: open the overview (Super), capture STEP, close it.
 overview() {
@@ -267,5 +274,34 @@ kill "$client"
 wait_for ".windows | length == 0" "osk: the entry window is gone"
 wait_for "$PANEL | .blur_region == null"
 capture off-again
+# The lock screen, last: nothing here has to unlock. Without pipelines it
+# stays GNOME's, whatever Tuna's root sigma and brightness are.
+gsettings set org.tuna.shell.blur enabled true
+wait_for "$PANEL | .blur_region != null" "lock: the blur is on again"
+xdotool windowfocus --sync "$wid"
+xdotool key --clearmodifiers super+l
+wait_for '.locked == true and .lock_blur == null' "lock: Super+L locks, with no lock blur"
+# The curtain lands, then a manual lock fades to black; moving the pointer
+# (one of the two is a real motion) lights that off and opens no prompt.
+wait_for '.transitions.manual_fade.phase | IN("lit", "off")' "lock: the curtain lands and the manual fade ends"
+xdotool mousemove --window "$wid" 960 1000
+xdotool mousemove --window "$wid" 961 1000
+wait_for '.transitions.manual_fade.phase == "off"' "lock: pointer motion lights the manual fade off"
+# capture_lock STEP: capture once the blur worker is done with the picture;
+# the flat colour shows until then and the state does not tell.
+capture_lock() {
+    sleep 3
+    capture "$1"
+}
+capture_lock lock
+LOCK_PIPELINES="{'pipeline_lock': {'name': <'Proof dim lock'>, 'effects': <[<{'type': <'dual_kawase_blur'>, 'id': <'effect_lock_blur'>, 'params': <{'unscaled_radius': <30>, 'brightness': <0.3>}>}>]>}}"
+gsettings set org.tuna.shell.blur-my-shell.lockscreen pipeline-auto-mode false
+gsettings set org.tuna.shell.blur-my-shell.lockscreen pipeline pipeline_lock
+gsettings set org.tuna.shell.blur-my-shell pipelines "$LOCK_PIPELINES"
+wait_for '.locked and .lock_blur.sigma == 15 and (.lock_blur.brightness * 1000 | round) == 300' "lock-pipeline: the pipeline reaches the locked compositor"
+capture_lock lock-pipeline
+gsettings set org.tuna.shell.blur-my-shell.lockscreen blur false
+wait_for '.locked == true and .lock_blur == null' "lock-off: the switch brings GNOME's look back"
+capture_lock lock-off
 grep -h 'tuna-shell-gtk: shell blur' "$OUT/shell-compositor.log" >"$OUT/shell-blur-states.txt" || true
 echo "shell blur done"

@@ -298,6 +298,23 @@ struct Blur {
     key: Option<String>,
 }
 
+/// The lock background's look: `blur`'s sigma (physical pixels) and
+/// brightness under a cache key of its own, or GNOME's under the bare URI.
+fn lock_look(blur: Option<(f32, f32)>) -> Blur {
+    match blur {
+        Some((sigma, brightness)) => Blur {
+            sigma,
+            brightness,
+            key: Some(format!("lock:{}:{}", sigma.to_bits(), brightness.to_bits())),
+        },
+        None => Blur {
+            sigma: tuna_wallpaper::LOCK_BLUR_SIGMA,
+            brightness: tuna_wallpaper::LOCK_BRIGHTNESS,
+            key: None,
+        },
+    }
+}
+
 /// The lock screen's blur (`tuna_wallpaper::blur_dim_argb`, a CPU box
 /// blur of the whole output) off the event loop. Run inline it held the
 /// loop for 100-200 ms the first time a lock showed a picture: on
@@ -1383,14 +1400,17 @@ impl Wallpaper {
     /// when there is none (the caller clears to the dimmed
     /// primary-color).
     ///
+    /// `blur` is Blur my Shell's lockscreen look instead (`SetLockBlur`):
+    /// sigma in logical pixels and brightness.
+    ///
     /// `lift` raises it by that many physical pixels and `alpha` fades
     /// it: the lock curtain's slide (or, under reduced motion, fade).
     pub fn lock_element(
         &mut self,
         renderer: &mut GlesRenderer,
-        w: i32,
-        h: i32,
+        (w, h): (i32, i32),
         geometry: Geometry,
+        blur: Option<(f32, f32)>,
         lift: i32,
         alpha: f32,
     ) -> Option<MemoryRenderBufferRenderElement<GlesRenderer>> {
@@ -1400,11 +1420,9 @@ impl Wallpaper {
             renderer,
             output,
             uri,
-            Blur {
-                sigma: tuna_wallpaper::LOCK_BLUR_SIGMA,
-                brightness: tuna_wallpaper::LOCK_BRIGHTNESS,
-                key: None,
-            },
+            lock_look(
+                blur.map(|(sigma, brightness)| (sigma * geometry.scale() as f32, brightness)),
+            ),
             lift,
             alpha,
         )
@@ -2804,6 +2822,26 @@ mod tests {
             .poll("file:///b.png", size, None, &wake, |_, _| unreachable!())
             .is_none());
         assert!(blurs.jobs.is_empty());
+    }
+
+    #[test]
+    fn the_locks_configured_blur_has_a_cache_key_of_its_own() {
+        // GNOME's look: the constants, under the bare URI.
+        let gnome = lock_look(None);
+        assert_eq!(
+            (gnome.sigma, gnome.brightness, gnome.key),
+            (
+                tuna_wallpaper::LOCK_BLUR_SIGMA,
+                tuna_wallpaper::LOCK_BRIGHTNESS,
+                None
+            )
+        );
+        let dim = lock_look(Some((15.0, 0.3)));
+        assert_eq!((dim.sigma, dim.brightness), (15.0, 0.3));
+        let key = dim.key.unwrap();
+        assert!(key.starts_with("lock:"), "{key}");
+        assert_ne!(Some(&key), lock_look(Some((30.0, 0.3))).key.as_ref());
+        assert_ne!(Some(&key), lock_look(Some((15.0, 0.4))).key.as_ref());
     }
 
     #[test]
