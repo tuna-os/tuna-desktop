@@ -1135,7 +1135,7 @@ fn hub_carries_the_switch_monitor_state_and_choices() {
 }
 
 /// What the resize popup shows (#1946): broadcast when it changes, replayed
-/// to a newcomer only while it shows, never sent to a peer older than 0.97.
+/// to a newcomer only while it shows, never sent to a peer older than 0.98.
 #[test]
 fn hub_carries_the_resize_popup_and_replays_it() {
     let popup = tuna_shell_control::ResizePopup {
@@ -1178,7 +1178,7 @@ fn hub_carries_the_resize_popup_and_replays_it() {
     client_write(
         &mut old,
         &Message::Hello {
-            version: ProtocolVersion::new(CURRENT_VERSION.major, 96),
+            version: ProtocolVersion::new(CURRENT_VERSION.major, 97),
         },
     );
     let mut session = Session::handshake(conn, &StateModel::new()).unwrap();
@@ -1350,6 +1350,96 @@ fn hub_carries_power_off_monitors_and_gates_lock_and_minor() {
             kind: ErrorKind::UnknownCommand
         })
     ));
+    assert!(matches!(
+        client_read(&mut old),
+        Message::Error {
+            kind: ErrorKind::UnknownCommand,
+            ..
+        }
+    ));
+}
+
+/// `FocusStripColumn` (#2010) requires negotiated minor 97, is denied for 0
+/// and while locked, and otherwise adds its sign to the poll outcome.
+#[test]
+fn hub_adds_up_strip_column_steps_and_gates_zero_lock_and_minor() {
+    let dir = private_tempdir();
+    let path = dir.path().join("control.sock");
+    let mut hub =
+        ControlHub::bind(path.clone(), std::rc::Rc::new(TokenStore::new()), SEAT_NAME).unwrap();
+    let mut model = StateModel::new();
+    let mut client = hub_client(&path);
+    hub_handshake(&mut hub, &mut model, &mut client);
+    let command = |id, step| Message::Command {
+        id,
+        kind: CommandKind::FocusStripColumn { step },
+    };
+    let denied = |id, reason: &str| Message::CommandResult {
+        id,
+        status: CommandStatus::Denied {
+            reason: reason.into(),
+        },
+    };
+
+    // Steps between two polls add up, by their sign alone.
+    for (id, step) in [(1, 1), (2, 5), (3, 1), (4, -7)] {
+        client_write(&mut client, &command(id, step));
+    }
+    let mut steps = 0;
+    for _ in 0..4 {
+        steps += hub.poll(&mut model).strip_column_steps;
+    }
+    assert_eq!(steps, 2);
+    for id in 1..=4 {
+        assert_eq!(
+            client_read(&mut client),
+            Message::CommandResult {
+                id,
+                status: CommandStatus::Applied,
+            }
+        );
+    }
+    assert_eq!(
+        hub.poll(&mut model).strip_column_steps,
+        0,
+        "handed over once"
+    );
+
+    client_write(&mut client, &command(5, 0));
+    assert_eq!(hub.poll(&mut model).strip_column_steps, 0);
+    assert_eq!(
+        client_read(&mut client),
+        denied(5, "focus strip column needs a direction")
+    );
+
+    hub.set_locked(true);
+    hub.poll(&mut model);
+    assert!(matches!(
+        client_read(&mut client),
+        Message::Snapshot { locked: true, .. }
+    ));
+    client_write(&mut client, &command(6, 1));
+    assert_eq!(hub.poll(&mut model).strip_column_steps, 0);
+    assert_eq!(client_read(&mut client), denied(6, "locked"));
+
+    let (conn, mut old) = pair();
+    client_write(
+        &mut old,
+        &Message::Hello {
+            version: ProtocolVersion::new(CURRENT_VERSION.major, 96),
+        },
+    );
+    let mut session = Session::handshake(conn, &StateModel::new()).unwrap();
+    assert!(matches!(client_read(&mut old), Message::Hello { .. }));
+    assert!(matches!(client_read(&mut old), Message::Snapshot { .. }));
+    client_write(&mut old, &command(7, 1));
+    assert!(matches!(
+        session.handle_next(&mut StateModel::new()),
+        Ok(Handled::ErrorSent {
+            kind: ErrorKind::UnknownCommand
+        })
+    ));
+    assert_eq!(session.take_strip_column_steps(), 0);
     assert!(matches!(
         client_read(&mut old),
         Message::Error {

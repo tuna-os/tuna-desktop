@@ -938,12 +938,18 @@
 #   G-SCROLL-WS-KEEP keep-named-workspaces keeps every workspace up to the
 #                    last workspace-names entry, plus an empty one, live
 #                    in scroll mode (#2006)
+#   G-SCROLL-WS-OPEN open-on-workspace opens an app's window on its named
+#                    workspace without switching to it or taking focus
+#                    (#2006)
 #   G-SCROLL-WS-VERTICAL Ctrl+Alt+Down and Up switch workspace in scroll
 #                    mode only, with the switcher popup a column, and a
 #                    layout switch re-arranges an open overview (#2004)
 #   G-SCROLL-POSITION the top bar's position bar names the focused column
 #                    and the visible range of the strip, and draws it, at
 #                    both ends of the strip (PaperWM, #2010)
+#   G-SCROLL-PANEL-WHEEL a wheel over the top bar focuses a column to the
+#                    right (down) or left (up) in scroll mode, and the view
+#                    follows (PaperWM, #2010)
 #   G-SCROLL-SWIPE   scroll mode's three-finger swipe follows niri: the
 #                    strip view tracks the fingers, snaps and focuses;
 #                    vertical switches workspaces; four fingers still
