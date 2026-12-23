@@ -766,6 +766,16 @@ class Selection(unittest.TestCase):
                     self.assertIn('desktop-proofs', pr(path, run=run))
                     self.assertNotIn('gtk-shell', pr(path, run=run))
 
+    def test_identityd_runs_the_lane_that_proves_its_binding(self):
+        # #1547: G-IDENTITY-* run the built daemon in desktop-proofs.
+        for path in ("crates/identityd/src/device.rs",
+                     "crates/identityd/tests/contract.rs"):
+            for run in range(len(m.ROTATION)):
+                with self.subTest(path=path, run=run):
+                    self.assertIn('desktop-proofs', pr(path, run=run))
+                    self.assertIn('arch-package', pr(path, run=run))
+                    self.assertNotIn('gtk-shell', pr(path, run=run))
+
     def test_accounts_portal_runs_the_lane_that_activates_it(self):
         # #1548: arch-package installs the package and starts the portal
         # from its activation file.
@@ -1817,6 +1827,17 @@ class WorkflowSync(unittest.TestCase):
                                  "${{ !cancelled() && steps.desktop-deps.outcome == 'success' }}")
                 self.assertEqual(step["env"]["CARGO_TARGET_DIR"], steps[build]["env"]["CARGO_TARGET_DIR"])
         self.assertLessEqual({"app-content-shots", "scroll-proof-shots"}, set(m._upload_names(job)))
+
+    def test_the_identity_binding_proof_reaches_the_ledger(self):
+        job = self.jobs["desktop-proofs"]
+        step = next(s for s in job["steps"] if "-p tuna-identityd" in str(s.get("run", "")))
+        for gate in ("G-IDENTITY-DEVICE-SIGNED pass", "G-IDENTITY-TAMPER pass"):
+            self.assertIn(gate, step["run"])
+        self.assertIn("identity", m._upload_names(job))
+        ledger = self.jobs["parity-ledger"]["steps"]
+        self.assertIn("identity", [s.get("with", {}).get("name") for s in ledger])
+        self.assertTrue(any("--assertions ledger-in/identity/assertions.txt" in str(s.get("run", ""))
+                            for s in ledger))
 
     def test_the_accounts_portal_proof_reaches_the_ledger(self):
         job = self.jobs["desktop-proofs"]
