@@ -35,6 +35,10 @@
 - cargo:denied_requests_answer_invalid_params
 - cargo:tablet_osd_messages_decode_to_handled
 - cargo:pad_osd_commands_carry_fresh_request_ids
+- cargo:raw_tool_axes_take_the_pressure_curve_and_absent_axes_stay_absent
+- cargo:absolute_tablet_positions_scale_to_the_truncated_stage
+- cargo:relative_tablet_motion_accumulates_and_stays_on_the_monitors
+- cargo:only_a_tablet_tool_that_moves_or_touches_changes_the_last_device
 
 **Evidence:**
 

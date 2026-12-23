@@ -4854,6 +4854,12 @@ fn build(app: &adw::Application) {
                             let _ = control.rotate_monitor();
                         }
                     }
+                    Action::PowerOffMonitors => {
+                        let mut shell = shell.borrow_mut();
+                        if let Some(control) = shell.control.as_mut() {
+                            let _ = control.power_off_monitors();
+                        }
+                    }
                     Action::ShowScreenshotUi => screenshot_ui.open(),
                     Action::ShowScreenRecordingUi => screenshot_ui.open_recording(),
                     Action::Screenshot => take_screenshot(false, notify.clone()),

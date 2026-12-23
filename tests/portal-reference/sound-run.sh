@@ -98,9 +98,19 @@ start_app() { # NAME DESCRIPTION
     until_ok "the stream $1 never appeared" 15 node_id "$1"
 }
 start_session() { # PHASE
-    env -u WAYLAND_DISPLAY /candidate/usr/bin/tuna-compositor --backend winit --socket sound-proof --width 1280 --height 800 --shell-bin /candidate/usr/bin/tuna-shell-gtk > "/out/compositor-$1.log" 2>&1 & compositor_pid=$!
+    env -u WAYLAND_DISPLAY PATH="/out/bin:$PATH" /candidate/usr/bin/tuna-compositor --backend winit --socket sound-proof --width 1280 --height 800 --shell-bin /candidate/usr/bin/tuna-shell-gtk > "/out/compositor-$1.log" 2>&1 & compositor_pid=$!
     until_ok "$1: the compositor did not start" 30 session_ready
 }
+
+# The compositor's and shell's libcanberra player: a stand-in that logs one line
+# of tab-separated arguments per event sound and plays nothing.
+mkdir -p /out/bin
+cat > /out/bin/canberra-gtk-play <<'CANBERRA'
+#!/bin/sh
+IFS="$(printf '\t')"
+printf '%s\n' "$*" >> /out/canberra-calls
+CANBERRA
+chmod +x /out/bin/canberra-gtk-play
 
 Xvfb :99 -screen 0 1280x800x24 -ac -nolisten tcp >/out/xvfb.log 2>&1 &
 sleep 1
@@ -136,4 +146,5 @@ start_audio restarted
 start_session restarted
 python3 /repo/scripts/lib/tuna-stock-sound-proof.py restarted > /out/journey-restarted.log 2>&1 || { cat /out/journey-restarted.log >&2; exit 1; }
 printf '%s\n' 'V-STOCK-SOUND-MIXER pass the unmodified GNOME 51 Settings Sound panel chooses the default output and input and sets the balance of null PipeWire devices, the shell slider follows, a playing application'\''s level on its Volume Levels page changes only that stream and neither a sink nor a second playing stream, an untouched panel changes nothing, the choices and channel volumes survive a restart of the desktop and audio daemons, and a vanished output falls back in both' \
-    'V-STOCK-SOUND-BALANCE pass real arrow keys on the quick-settings volume slider scale both channels of a null output whose balance was set in stock Settings, so its loudest channel follows the slider and the balance stays, also after a move to zero and back, no other device or default changes, and the level and balance survive a restart of the desktop and audio daemons' > /out/assertions.txt
+    'V-STOCK-SOUND-BALANCE pass real arrow keys on the quick-settings volume slider scale both channels of a null output whose balance was set in stock Settings, so its loudest channel follows the slider and the balance stays, also after a move to zero and back, no other device or default changes, and the level and balance survive a restart of the desktop and audio daemons' \
+    'V-STOCK-SOUND-ALERT pass an alert chosen with real keys on the unmodified GNOME 51 Settings Alert Sound page makes Settings write its __custom sound theme for that alert, one bell from a Wayland client then makes the compositor ask its player (a logging stand-in) for that theme exactly once, reopening the page and leaving it alone changes neither the setting nor a theme file, no device, stream or default changes, and the choice survives a restart of the desktop, whose first bell asks for the same theme and whose Settings shows the alert selected' > /out/assertions.txt
