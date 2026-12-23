@@ -33,6 +33,10 @@ The installed-image proof of rows the nested session already passes:
                                 reading Gtk.Settings) follows the session's
                                 enable-animations preference live, false then
                                 true, in step with the compositor's own state
+  V-A11Y-RESTART       P-A11Y-05 the always-shown accessibility menu and a row
+                                toggled in it outlive one shell restart (Alt+F2
+                                `r`), windows untouched; a GTK3 client then
+                                follows enable-animations as V-A11Y-CLIENT's does
   V-NIGHT-LIGHT        P-DS-01 an installed framebuffer's 2700 K Night Light
                                 pixels against GNOME 51's colord reference
   V-BACKGROUND-COLORS  P-ST-11 the desktop background's primary-color,
@@ -73,7 +77,8 @@ _PIXELS = importlib.util.module_from_spec(_PIXELS_SPEC)
 _PIXELS_LOADER.exec_module(_PIXELS)
 
 GATES = ("V-CURSOR", "V-APP-POPOVER", "V-WINDOW-BUTTONS", "V-MINIMIZE-ANIMATION", "V-MOTION-POLICY",
-         "V-TRAY", "V-A11Y-CLIENT", "V-NIGHT-LIGHT", "V-BACKGROUND-COLORS", "V-CLOSE-DIALOG")
+         "V-TRAY", "V-A11Y-CLIENT", "V-A11Y-RESTART", "V-NIGHT-LIGHT", "V-BACKGROUND-COLORS",
+         "V-CLOSE-DIALOG")
 WIDTH, HEIGHT = 1280, 800
 # GNOME Shell 51 windowManager.js MINIMIZE_WINDOW_ANIMATION_TIME.
 MINIMIZE_MS = 400
@@ -97,6 +102,8 @@ RED, BLUE, YELLOW = (255, 0, 0), (0, 0, 255), (255, 255, 0)
 BACKGROUND_KEYS = ("primary-color", "secondary-color", "color-shading-type", "picture-uri", "picture-uri-dark",
                    "picture-options")
 TRAY_TITLE, TRAY_ROW = "Tuna Desktop Tray Probe", "Open Probe"
+A11Y_MENU, A11Y_ROW = "Accessibility", "Visual Alerts"
+RUN_DIALOG_LAYER = "tuna-run-dialog"
 
 
 class GateError(RuntimeError):
@@ -481,9 +488,12 @@ def clip(rect):
     return [x0, y0, max(0, x1 - x0), max(0, y1 - y0)]
 
 
-def a11y_client_problems(value):
+def a11y_client_problems(value, gtk=None):
     """The guest's two preference flips: each must have reached the external
-    client's toolkit and the compositor, in the order set."""
+    client's toolkit and the compositor, in the order set. `gtk` is the major
+    version that client must have run."""
+    if gtk is not None and (not isinstance(value, dict) or value.get("gtk") != gtk):
+        return [f"the external client is not a GTK {gtk} one"]
     steps = value.get("steps") if isinstance(value, dict) else None
     if not isinstance(steps, list) or [s.get("set") for s in steps] != ["false", "true"]:
         return ["the guest did not report the false-then-true preference flips"]
@@ -497,6 +507,21 @@ def a11y_client_problems(value):
     return problems
 
 
+def baseline_after_restarts(before, restarts):
+    """The lifecycle's inventory baseline with the shell process each reported
+    restart replaced. Only that exact old shell becomes that exact new one, so
+    any other change of process still differs from the baseline."""
+    processes = list(before["processes"])
+    for restart in restarts:
+        old = [p for p in processes if p["executable"] == "tuna-shell-gtk"
+               and all(p[key] == value for key, value in restart["old"].items())]
+        if len(old) != 1:
+            raise RuntimeError("the restarted shell was not the lifecycle baseline's")
+        processes.remove(old[0])
+        processes.append({**old[0], **restart["new"]})
+    return {**before, "processes": sorted(processes, key=lambda p: p["pid"])}
+
+
 def tray_nodes(observed, name):
     return [n for n in observed.get("nodes") or [] if n.get("name") == name]
 
@@ -508,13 +533,17 @@ def contains(outer, inner):
 
 
 def tray_point(observed, scene):
-    """The item's centre on screen: the top bar layer's origin plus the
+    """The tray item's centre on screen."""
+    return bar_button_point([n for n in tray_nodes(observed, TRAY_TITLE) if n.get("showing")], scene)
+
+
+def bar_button_point(nodes, scene):
+    """The centre on screen of the top bar button these nodes describe: the top bar layer's origin plus the
     button's window-relative AT-SPI extents (Wayland exposes no global ones).
     GTK's MenuButton exposes the item twice under one name (the outer
     `button` and its inner `toggle button`); those nest and count as one
     item, clicked at the innermost. Two items that don't nest are refused."""
-    items = [n for n in tray_nodes(observed, TRAY_TITLE)
-             if n.get("showing") and len(n.get("extents") or ()) == 4]
+    items = [n for n in nodes if len(n.get("extents") or ()) == 4]
     bar = top_bar(scene, primary_output(scene))
     if not items or bar is None:
         return None
@@ -524,6 +553,14 @@ def tray_point(observed, scene):
     x, y, w, h = inner["extents"]
     point = (bar[0] + x + w // 2, bar[1] + y + h // 2)
     return point if w > 0 and h > 0 and inside(point, bar) else None
+
+
+def named(nodes, name):
+    return [n for n in nodes if n.get("name") == name]
+
+
+def run_dialog_open(value):
+    return any(layer.get("namespace") == RUN_DIALOG_LAYER for layer in value["scene"].get("layers") or [])
 
 
 def window_mapped(scene, ident):
@@ -626,6 +663,7 @@ class Gates:
         self.key = secrets.token_hex(16)
         self.log = []
         self.recorded = set()
+        self.shell_restarts = []  # deliberate ones: baseline_after_restarts
 
     def guest(self, action, *args, timeout=40):
         value = self.agent.run(action, *args, timeout=timeout)
@@ -1121,6 +1159,132 @@ class Gates:
                 "and the compositor's animations_enabled agreed after each change "
                 "(desktop-gates/a11y-client.json)")
 
+    # ---- V-A11Y-RESTART -------------------------------------------------
+    def wait_guest(self, action, args, predicate, timeout, message):
+        """Poll a guest read that may itself fail while the shell restarts."""
+        deadline = time.monotonic() + timeout
+        last = None
+        while time.monotonic() < deadline:
+            try:
+                last = self.guest(action, *args, timeout=60)
+                if predicate(last):
+                    return last
+            except GateError as error:
+                last = {"error": str(error)}
+            time.sleep(0.3)
+        self.save(f"timeout-{len(self.log):03d}.json", {"message": message, "last": last})
+        raise GateError(message)
+
+    def wait_bar(self, predicate, message, timeout=30):
+        return self.wait_guest("gates-a11y", ["Top Bar"], lambda o: predicate(o["nodes"]), timeout, message)
+
+    def wait_menu_key(self, name, want, message):
+        return self.wait_guest("gates-a11y-menu", ["get"], lambda v: v[name] == want, 10, message)
+
+    def open_a11y_menu(self, when):
+        """Click the indicator, then Tab to the row. Returns its node."""
+        shown = self.wait_bar(lambda nodes: named(nodes, A11Y_MENU),
+                              f"the accessibility indicator did not show {when}")
+        point = bar_button_point(named(shown["nodes"], A11Y_MENU), shown["scene"])
+        if point is None:
+            raise GateError(f"the accessibility indicator is not one top bar button {when}")
+        self.qmp.click(*point)
+        opened = self.wait_bar(lambda nodes: named(nodes, A11Y_ROW),
+                               f"a click on the indicator did not open its menu {when}")
+        for _ in range(16):
+            rows = [n for n in named(opened["nodes"], A11Y_ROW) if n["focused"]]
+            if len(rows) == 1:
+                return rows[0]
+            self.qmp.keys("tab")
+            time.sleep(0.3)
+            opened = self.guest("gates-a11y", "Top Bar", timeout=60)
+        raise GateError(f"Tab never reached {A11Y_ROW} in the accessibility menu {when}")
+
+    def close_a11y_menu(self):
+        self.qmp.keys("esc")
+        self.wait_bar(lambda nodes: not named(nodes, A11Y_ROW), "Escape left the accessibility menu open")
+
+    def dismiss_a11y(self):
+        """Whatever a failed step left open: the run dialog or the menu."""
+        if run_dialog_open(self.state()):
+            self.qmp.keys("esc")
+            self.wait(lambda v: not run_dialog_open(v), 10, "Escape left the run dialog open")
+        if named(self.guest("gates-a11y", "Top Bar", timeout=60)["nodes"], A11Y_ROW):
+            self.close_a11y_menu()
+
+    def restart_shell(self):
+        """Alt+F2, r, Return: GNOME's internal restart command."""
+        before = self.guest("gates-shell")
+        if len(before["shells"]) != 1 or before["shells"][0]["pid"] != before["supervised"]:
+            raise GateError(f"not one supervised shell before the restart: {before}")
+        self.qmp.keys("alt", "f2")
+        self.wait(run_dialog_open, 10, "Alt+F2 did not open the run dialog")
+        time.sleep(1)  # its fade, and the entry's focus
+        self.qmp.keys("r")
+        self.qmp.keys("ret")
+        after = self.wait_guest(
+            "gates-shell", [], lambda v: len(v["shells"]) == 1 and v["shells"] != before["shells"]
+            and v["shells"][0]["pid"] == v["supervised"], 30, "Alt+F2 r did not restart the shell")
+        self.shell_restarts.append({"old": before["shells"][0], "new": after["shells"][0]})
+        if after["restarts_used"] != before["restarts_used"]:
+            raise GateError(f"the restart spent the crash budget: {before} -> {after}")
+
+    def a11y_restart(self):
+        original = self.guest("gates-a11y-menu", "get")
+        evidence = {"original": original}
+        try:
+            for name in original:
+                self.guest("gates-a11y-menu", "set", name, "false")
+            self.wait_bar(lambda nodes: nodes and not named(nodes, A11Y_MENU),
+                          "the accessibility indicator shows with always-show off and no feature on")
+            self.guest("gates-a11y-menu", "set", "always-show", "true")
+            evidence["row"] = self.open_a11y_menu("before the restart")
+            if evidence["row"]["checked"]:
+                raise GateError(f"{A11Y_ROW} is checked with visual-bell off")
+            self.qmp.keys("spc")
+            self.wait_menu_key("visual-bell", "true", f"Space on {A11Y_ROW} did not set visual-bell")
+            self.frame("a11y-menu-before-restart")
+            self.close_a11y_menu()
+
+            windows = sorted(w["id"] for w in self.state()["scene"]["windows"])
+            self.restart_shell()
+            evidence["restart"] = self.shell_restarts[-1]
+            evidence["kept"] = self.guest("gates-a11y-menu", "get")
+            if evidence["kept"] != {"always-show": "true", "visual-bell": "true"}:
+                raise GateError(f"always-show or visual-bell did not persist: {evidence['kept']}")
+            evidence["restarted_row"] = self.open_a11y_menu("after the restart")
+            self.frame("a11y-menu-after-restart")
+            if not evidence["restarted_row"]["checked"]:
+                raise GateError(f"the restarted menu shows {A11Y_ROW} unchecked")
+            now = sorted(w["id"] for w in self.state()["scene"]["windows"])
+            if now != windows:
+                raise GateError(f"the open windows changed across the restart: {windows} -> {now}")
+            self.qmp.keys("spc")
+            self.wait_menu_key("visual-bell", "false", f"the restarted menu's {A11Y_ROW} did not clear visual-bell")
+            self.close_a11y_menu()
+            # The preference alone still holds the indicator up, until it goes.
+            self.wait_bar(lambda nodes: named(nodes, A11Y_MENU),
+                          "always-show did not keep the restarted shell's indicator up")
+            self.guest("gates-a11y-menu", "set", "always-show", "false")
+            self.wait_bar(lambda nodes: nodes and not named(nodes, A11Y_MENU),
+                          "the restarted shell's indicator did not follow always-show off")
+
+            evidence["gtk3"] = self.guest("gates-a11y-client", self.key, "3.0", timeout=120)
+            problems = a11y_client_problems(evidence["gtk3"], gtk=3)
+            if problems:
+                raise GateError("; ".join(problems))
+        finally:
+            self.save("a11y-restart.json", evidence)
+            self.unwind(self.dismiss_a11y,
+                        *[lambda name=name: self.guest("gates-a11y-menu", "set", name, original[name])
+                          for name in original])
+        old, new = evidence["restart"]["old"]["pid"], evidence["restart"]["new"]["pid"]
+        return (f"always-show-universal-access-status shows the accessibility menu and Space checks {A11Y_ROW}; "
+                f"Alt+F2 r restarts the shell once ({old} -> {new}) with every window kept, and its menu shows again, "
+                "the row still checked, and follows both settings live; an external GTK3 client followed "
+                "enable-animations false then true with the compositor (desktop-gates/a11y-restart.json, "
+                "a11y-menu-*.png)")
+
     def night_light(self):
         original = self.guest("gates-night-light", "get")
         cursor_moved = False
@@ -1358,7 +1522,8 @@ class Gates:
 def run(qmp, agent, out, record, read_ppm):
     """All gates; each records pass or fail on its own. Raises only when
     fixture cleanup is unconfirmed, which would leave the lifecycle's own
-    window baseline changed."""
+    window baseline changed. Returns the deliberate shell restarts, for
+    `baseline_after_restarts`."""
     gates = Gates(qmp, agent, out, record, read_ppm)
     setup_error = None
     original = None
@@ -1394,6 +1559,7 @@ def run(qmp, agent, out, record, read_ppm):
         gates.recorded.add("V-WINDOW-BUTTONS")
         gates.gate("V-TRAY", gates.tray)
         gates.gate("V-A11Y-CLIENT", gates.a11y_client)
+        gates.gate("V-A11Y-RESTART", gates.a11y_restart)
         gates.gate("V-NIGHT-LIGHT", gates.night_light)
         gates.gate("V-BACKGROUND-COLORS", gates.background_colors)
         gates.gate("V-CLOSE-DIALOG", gates.close_dialog)
@@ -1415,3 +1581,4 @@ def run(qmp, agent, out, record, read_ppm):
             record(name, False, f"not reached: {setup_error or cleanup_error}"[:900])
     if cleanup_error:
         raise RuntimeError(f"desktop gate fixtures not retired: {cleanup_error}")
+    return gates.shell_restarts

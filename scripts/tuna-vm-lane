@@ -3075,8 +3075,12 @@ def run_lifecycle(qmp, agent, out, serial_path, record, strip_image=None, reconn
     # Installed desktop gates (P-IN-03, P-WM-06, P-WM-05, P-AN-03, P-TR-01):
     # real GTK clients and a StatusNotifierItem as the session user. Each
     # gate records its own result; only unconfirmed fixture cleanup raises.
-    from vm_desktop_gates import run as run_desktop_gates
-    on_tablet("desktop-gates", lambda: run_desktop_gates(qmp, agent, out, record, read_ppm))
+    from vm_desktop_gates import baseline_after_restarts, run as run_desktop_gates
+    restarts = []
+    on_tablet("desktop-gates", lambda: restarts.extend(run_desktop_gates(qmp, agent, out, record, read_ppm)))
+    # V-A11Y-RESTART restarts the shell on purpose; any other restart still
+    # fails the comparison with this baseline before the VT switch.
+    before = baseline_after_restarts(before, restarts)
 
     # Installed window-manager gates (P-WM-05's window menu, P-SY-04's X11
     # focus, iconic state and server restart): a GTK client and a plain Xlib
