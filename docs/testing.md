@@ -985,7 +985,10 @@ Each proof job builds the workspace, runs the nested compositor on a
 private Xvfb (unless `DISPLAY` already works), drives it with real X input,
 and writes frames, logs, and usually an `assertions.txt` into the
 artifacts directory. A nonzero exit is a failure; the frames are for human
-review. CI shellchecks each script before running it.
+review. CI shellchecks each script before running it. The `scripts/lib/*.sh`
+libraries they source run in dash, so `scripts/tests/test_sh_syntax.py`
+(`check-scripts`) shellchecks each one as `sh` unless it has a bash shebang;
+`.shellcheckrc` allows `local`.
 
 Every nested proof that starts a private bus, AT-SPI bus, IBus, PipeWire,
 Xvfb or other helper daemons runs as one owned session in
