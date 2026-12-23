@@ -878,7 +878,8 @@
 #               restarting only the affected extension without resetting
 #               its crash budget. The toggle menu's switch row reports and
 #               its progress row follows in place. Its indicator reacts to a press and
-#               supersedes a tray item only while it runs. The dev CLI
+#               supersedes a tray item only while it runs. A panel icon
+#               follows its extension's warning and error tones. The dev CLI
 #               streams stderr across rebuilds and removes its extension
 #               on exit (docs/extensions.md).
 #   G-PANEL-EXT-PLACEMENT Custom Command Menu at Bluefin's left,
@@ -4284,6 +4285,37 @@ EXT
         ext_retry ext_shows hidden "Extension witness" || ext_fail "the witness did not stop when disabled"
     rm -f "$EXT_OTHER_MANIFEST"
     rm -f "$EXT_NEEDS_MANIFEST"
+
+    # Tones (#1969): the Tone sample's panel icon turns warning, then error,
+    # then plain again, one press each. The description names the tone and the
+    # icon's own pixels show that libadwaita's class colours it.
+    EXT_TONE_ID=org.tuna.extensions.Tone
+    EXT_TONE_MANIFEST="$EXT_DIR/$EXT_TONE_ID.toml"
+    cat >"$EXT_TONE_MANIFEST.new" <<EXT
+id = "$EXT_TONE_ID"
+name = "Tone"
+exec = "$EXT_BIN"
+api = 1
+capabilities = ["add-indicator"]
+EXT
+    mv -f "$EXT_TONE_MANIFEST.new" "$EXT_TONE_MANIFEST"
+    # ext_tone normal|warning|error: the button is described, and coloured, so.
+    ext_tone() {
+        ext_dump && scrot -o "$ARTIFACTS/ext-tone-$1.png" >/dev/null &&
+            "$PY" "$ROOT/scripts/lib/tuna-icon-tone.py" "$ARTIFACTS/a11y-ext.json" \
+                "$ARTIFACTS/ext-tone-$1.png" Tone "$1" >"$ARTIFACTS/ext-tone-$1.txt" 2>&1
+    }
+    tuna_gsettings_set org.tuna.shell.extensions enabled-extensions "['$EXT_TONE_ID']"
+    ext_retry ext_tone normal || ext_fail "the Tone sample's plain icon never showed"
+    ext_dump --press "Tone" || ext_fail "could not press the Tone sample's icon"
+    ext_retry ext_tone warning || ext_fail "the icon did not turn to the warning tone"
+    ext_dump --press "Tone" || ext_fail "could not press the warning icon"
+    ext_retry ext_tone error || ext_fail "the icon did not go from the warning to the error tone"
+    ext_dump --press "Tone" || ext_fail "could not press the error icon"
+    ext_retry ext_tone normal || ext_fail "the icon kept a tone after going back to normal"
+    tuna_gsettings_set org.tuna.shell.extensions enabled-extensions "[]"
+    ext_retry ext_shows hidden "Tone" || ext_fail "the Tone sample did not stop when disabled"
+    rm -f "$EXT_TONE_MANIFEST"
     kill "$EXT_TRAY_PID" 2>/dev/null || true
     EXT_TRAY_PID=
 
@@ -4331,7 +4363,7 @@ EXT
             ext_fail "dev changed extension settings"
         EXT_DEV_EVIDENCE="; dev streamed raw stderr across a rebuild and removed its extension on exit"
     fi
-    pass G-EXTENSIONS "live install, edit and removal includes adding and removing its Quick Settings toggle; its menu's switch row toggled and reported and its progress row followed in place; one affected process rebuilt without changing its crash budget; indicator input, tray superseding, a crash loop turned off with a banner offering Restart and Details; Restart from the banner and disable worked$EXT_DEV_EVIDENCE"
+    pass G-EXTENSIONS "live install, edit and removal includes adding and removing its Quick Settings toggle; its menu's switch row toggled and reported and its progress row followed in place; one affected process rebuilt without changing its crash budget; indicator input, tray superseding, a crash loop turned off with a banner offering Restart and Details; Restart from the banner and disable worked; a panel icon followed its extension from the warning to the error tone and back, in colour and in its accessible description$EXT_DEV_EVIDENCE"
 }
 
 # Shell crash recovery (#1900, docs/extensions.md "Shell crash recovery and

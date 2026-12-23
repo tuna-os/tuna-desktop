@@ -11,6 +11,7 @@
 //!     label: "Hi".into(),
 //!     tooltip: String::new(),
 //!     area: Default::default(),
+//!     tone: Default::default(),
 //! })?;
 //! while let Some(event) = ext.next_event()? {
 //!     if let Event::Activate { key, .. } = event {
@@ -261,6 +262,7 @@ mod tests {
             label: String::new(),
             tooltip: String::new(),
             area: Default::default(),
+            tone: Default::default(),
         })
         .unwrap();
         assert_eq!(

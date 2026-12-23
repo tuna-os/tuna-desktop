@@ -92,9 +92,9 @@ Each frame is a 4-byte big-endian length followed by UTF-8 JSON, at most
 | Extension to shell | Needs |
 |---|---|
 | `hello {api, id}` | first and only once |
-| `set-indicator {key, icon, label, tooltip, area}` | `add-indicator` |
-| `set-panel-menu {key, icon, label, tooltip, items, placement}` | `add-panel-menu` |
-| `set-toggle {key, title, subtitle, icon, active, menu_title, items}` | `add-quick-settings-toggle` |
+| `set-indicator {key, icon, label, tooltip, area, tone}` | `add-indicator` |
+| `set-panel-menu {key, icon, label, tooltip, items, placement, tone}` | `add-panel-menu` |
+| `set-toggle {key, title, subtitle, icon, active, menu_title, items, tone}` | `add-quick-settings-toggle` |
 | `set-decoration {key, anchor, tone, badge}` | `decorate-shell` |
 | `remove {key}` | none |
 | `notify {title, body, icon, id, actions}` | `send-notification` |
@@ -102,7 +102,7 @@ Each frame is a 4-byte big-endian length followed by UTF-8 JSON, at most
 
 | Shell to extension | When |
 |---|---|
-| `welcome {api, granted, features}` | after hello; `features` names the API 1 additions this shell draws (`menu-item-kinds`), and an older shell sends none |
+| `welcome {api, granted, features}` | after hello; `features` names the API 1 additions this shell draws (`menu-item-kinds`, `tone`), and an older shell sends none |
 | `activate {key, active}` | an indicator or menu button was pressed, or a toggle switched (`active` is the requested state) |
 | `menu-item {key, item, value}` | a menu row was chosen; only rows the extension drew are ever reported. `value` comes only from a slider |
 | `notification-action {id, action}` | a button on a notification the extension sent was pressed; only actions it sent on that `id` are reported, and a dismissal reports nothing |
@@ -163,6 +163,17 @@ tooltip, as in GNOME: its label, or else its tooltip, is its accessible
 name. An area the shell doesn't know becomes `panel`, and so does every
 area on a shell that predates `area`.
 
+An indicator, panel menu or toggle may carry a `tone` for its icon:
+`normal` (the default), `accent`, `warning` or `error`. The shell puts
+libadwaita's style class of that name on the icon, so the colour follows the
+theme and high contrast, and adds the tone to the control's accessible
+description, after a tooltip that isn't already its name. Sending the
+contribution again with another tone updates both in place. A toggle that is
+on keeps its icon's own colour for `accent`, which it already has behind it.
+A tone the shell doesn't know is `normal`. It needs no capability beyond the
+contribution's own, and a shell whose `welcome` lacks the feature `tone`
+ignores it.
+
 ### Icons
 
 Icon names resolve in the user's icon theme first. An extension can
@@ -191,6 +202,7 @@ ext.send(&Request::SetIndicator {
     label: "Hi".into(),
     tooltip: String::new(),
     area: Default::default(),
+    tone: Default::default(),
 })?;
 while let Some(event) = ext.next_event()? {
     if let Event::Activate { key, .. } = event {
@@ -223,6 +235,20 @@ if ext.has_feature(FEATURE_MENU_ITEM_KINDS) {
     items.push(MenuItem::progress("copy", "Copying", Some(0.4)).with_subtitle("2 of 5"));
 }
 ```
+
+#### Tones
+
+`Request::with_tone` marks an indicator, panel menu or toggle, and `tone`
+is also a field of each:
+
+```rust
+use tuna_extension::protocol::IconTone;
+
+ext.send(&indicator().with_tone(IconTone::Warning))?;
+```
+
+`ext.has_feature(FEATURE_TONE)` says whether the shell draws tones, for an
+extension that would otherwise show its state another way.
 
 #### Notification actions
 
@@ -711,6 +737,8 @@ Each page lists only keys the port reads.
   indicator, which reacts to a press. The switch row in its toggle's menu
   is pressed: it turns on, and the progress row below it follows on the
   same accessible objects. It hides a tray item while it runs.
+  A second sample's panel icon goes from `normal` to `warning`, `error` and
+  back, in its pixels and its accessible description.
   The sample is then killed (SIGKILL) and made to fail on every relaunch.
   The item comes back at once and stays while the restart budget runs
   out and the extension is turned off. After Restart from

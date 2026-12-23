@@ -110,6 +110,7 @@ pub fn request(status: Status) -> Option<Request> {
             MenuItem::action(RESTART, "Restart…").with_icon("system-reboot-symbolic"),
         ],
         placement: None,
+        tone: Default::default(),
     })
 }
 
