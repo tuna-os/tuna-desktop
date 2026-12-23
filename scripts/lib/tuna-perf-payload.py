@@ -68,26 +68,39 @@ def regular(path, limit):
 # bound equals MAX_BYTES in github_api.py, which fetches it.
 MAX_RUN_CANDIDATES = 60
 MAX_RUNS_PAGE = 4 * 1024 * 1024
+# A full run may hold more than one 100-job page. A page can exceed 1 MiB too.
+MAX_JOB_PAGES = 5
+MAX_JOBS_PAGE = 4 * 1024 * 1024
+# The ci.yml triggers that build main itself.
+MAIN_EVENTS = ("push", "schedule", "workflow_dispatch")
 
 
-def latest_run(response, repository, skipped=()):
-    """Choose newest creation time from one retained, bounded API page.
+def latest_run(pages, repository, skipped=(), failed_package=()):
+    """Choose newest creation time from the union of retained, bounded API pages.
 
-    A run that never built a package (a light push battery) may be passed over
-    through `skipped`, and the receipt records it. Do not fall back to an older
-    package if a run's package exists and later fails validation: that must
-    fail. The whole page is validated, skipped runs included. This selection is
-    provenance only, not merge qualification.
+    A completed run is accepted whatever its own conclusion, because an
+    unrelated lane may be red; `select` requires its `arch-package` job to have
+    succeeded. A run with no live package (`skipped`) or whose `arch-package`
+    job did not succeed (`failed_package`) may be passed over, and the receipt
+    records it. Do not fall back to an older package if a run's successfully
+    built package later fails validation: that must fail. Every page is
+    validated whole, skipped runs included, and a run may appear only once.
+    One page may be empty, the union may not. This selection is provenance
+    only, not merge qualification.
     """
     require(isinstance(repository, str)
             and re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", repository),
             "expected repository identity invalid")
-    require(isinstance(response, dict), "workflow run API response must be an object")
-    runs = response.get("workflow_runs")
-    count = response.get("total_count")
-    require(isinstance(runs, list) and 0 < len(runs) <= MAX_RUN_CANDIDATES
-            and type(count) is int and count >= len(runs),
-            "workflow run candidate page is empty, malformed or exceeds bound")
+    runs = []
+    for response in pages:
+        require(isinstance(response, dict), "workflow run API response must be an object")
+        page = response.get("workflow_runs")
+        count = response.get("total_count")
+        require(isinstance(page, list) and len(page) <= MAX_RUN_CANDIDATES
+                and type(count) is int and count >= len(page) and (page or count == 0),
+                "workflow run candidate page is malformed or exceeds bound")
+        runs += page
+    require(runs, "no completed main ci run on any candidate page")
     candidates = []
     ids = set()
     for run in runs:
@@ -108,35 +121,79 @@ def latest_run(response, repository, skipped=()):
             datetime.datetime.strptime(created, "%Y-%m-%dT%H:%M:%SZ")
         except ValueError:
             raise Refusal("workflow run candidate creation time invalid") from None
-        require(run.get("head_branch") == "main" and run.get("event") == "push"
-                and run.get("status") == "completed" and run.get("conclusion") == "success"
+        require(run.get("head_branch") == "main" and run.get("event") in MAIN_EVENTS
+                and run.get("status") == "completed"
                 and run.get("path") == ".github/workflows/ci.yml"
                 and isinstance(repo, dict) and repo.get("full_name") == repository
                 and isinstance(head_repo, dict) and head_repo.get("full_name") == repository,
-                "candidate is not completed successful original repository MAIN ci push")
+                "candidate is not a completed original repository MAIN ci run")
         ids.add(run_id)
-        candidates.append({"run_id": run_id, "head_sha": head, "created_at": created})
-    skipped = list(skipped)
-    require(ids.issuperset(skipped), "skipped workflow run is not on the candidate page")
-    remaining = [candidate for candidate in candidates if candidate["run_id"] not in skipped]
-    require(remaining, "no workflow run candidate on the page is left to select")
+        candidates.append({"run_id": run_id, "head_sha": head, "created_at": created,
+                           "event": run["event"], "run_conclusion": run.get("conclusion")})
+    skipped, failed_package = list(skipped), list(failed_package)
+    passed_over = {*skipped, *failed_package}
+    require(ids.issuperset(passed_over), "skipped workflow run is not on a candidate page")
+    remaining = [candidate for candidate in candidates if candidate["run_id"] not in passed_over]
+    require(remaining, "no workflow run candidate is left to select")
     newest = max(remaining, key=lambda candidate: (candidate["created_at"], candidate["run_id"]))
     return {**newest, "candidate_count": len(candidates), "candidates": candidates,
-            "skipped_without_package": skipped,
-            "scope": "newest creation time in original bounded workflow API page"}
+            "skipped_without_package": skipped, "skipped_failed_package_job": failed_package,
+            "scope": "newest creation time in the union of original bounded workflow API pages"}
 
 
-def metadata(run, artifact, selected_run, expected_repository=None, expected_sha=None):
+def arch_package_conclusion(pages):
+    """Return the conclusion of the run's one completed `arch-package` job.
+
+    The pages must add up to the complete jobs listing: an incomplete or
+    malformed one proves nothing, so it is refused rather than read as a run
+    without a package.
+    """
+    require(0 < len(pages) <= MAX_JOB_PAGES, "workflow jobs page count is outside its bound")
+    jobs, counts = [], []
+    for page in pages:
+        require(isinstance(page, dict) and isinstance(page.get("jobs"), list)
+                and all(isinstance(job, dict) and type(job.get("id")) is int for job in page["jobs"])
+                and type(page.get("total_count")) is int, "workflow jobs page is malformed")
+        jobs += page["jobs"]
+        counts.append(page["total_count"])
+    require(set(counts) == {len(jobs)} and len({job["id"] for job in jobs}) == len(jobs),
+            "workflow jobs listing is incomplete or inconsistent")
+    packages = [job for job in jobs if job.get("name") == "arch-package"]
+    require(len(packages) == 1 and packages[0].get("status") == "completed"
+            and isinstance(packages[0].get("conclusion"), str),
+            "original run does not hold exactly one completed arch-package job")
+    return packages[0]["conclusion"]
+
+
+def require_arch_package(pages):
+    """With main provenance, this job qualifies a package even from a red run."""
+    require(arch_package_conclusion(pages) == "success", "original run's arch-package job did not succeed")
+
+
+def metadata(run, artifact, selected_run, expected_repository, expected_sha=None):
+    """Bind the artifact to its original run, head and repository.
+
+    Without `expected_sha` the run must be a completed main ci run. It may be
+    red; the caller also requires its `arch-package` job. With `expected_sha`
+    it is a dispatched candidate, whose whole run must have succeeded.
+    """
     require(isinstance(run, dict) and isinstance(artifact, dict),
             "run and artifact API metadata must be objects")
     owner = artifact.get("workflow_run", {})
     repository = run.get("repository", {})
     require(isinstance(owner, dict) and isinstance(repository, dict),
             "workflow run and repository API metadata must be objects")
-    if expected_repository is None and expected_sha is None:
+    if expected_sha is None:
+        head_repository = run.get("head_repository")
+        require(isinstance(expected_repository, str)
+                and re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", expected_repository),
+                "expected repository identity invalid")
         require(run.get("id") == selected_run and run.get("head_branch") == "main"
-                and run.get("event") == "push" and run.get("conclusion") == "success",
-                "original run is not successful trusted MAIN push")
+                and run.get("event") in MAIN_EVENTS and run.get("status") == "completed"
+                and run.get("path") == ".github/workflows/ci.yml"
+                and repository.get("full_name") == expected_repository
+                and isinstance(head_repository, dict) and head_repository.get("full_name") == expected_repository,
+                "original run is not a completed trusted MAIN ci run")
     else:
         require(isinstance(expected_repository, str)
                 and re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", expected_repository)
@@ -171,7 +228,9 @@ def metadata(run, artifact, selected_run, expected_repository=None, expected_sha
             and re.fullmatch(r"sha256:[0-9a-f]{64}", digest)), "artifact digest malformed")
     result = {"run_id": selected_run, "head_sha": head, "artifact_id": artifact["id"],
               "artifact_size": artifact["size_in_bytes"], "artifact_digest": digest}
-    if expected_sha is not None:
+    if expected_sha is None:
+        result.update(event=run["event"], run_conclusion=run.get("conclusion"))
+    else:
         require(isinstance(digest, str), "candidate artifact requires API SHA256 digest")
         result.update(acquisition_mode="explicit-dispatched-candidate", release_qualified=False,
                       repository=expected_repository, head_branch=run["head_branch"],
@@ -386,11 +445,16 @@ def runtime(directory, report):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("action", choices=("latest-run", "select", "select-candidate", "archive", "copy", "installed", "runtime"))
+    parser.add_argument("action", choices=("latest-run", "package-job", "select", "select-candidate", "archive", "copy", "installed", "runtime"))
     parser.add_argument("--out", type=Path, required=True)
-    parser.add_argument("--runs", type=Path)
+    parser.add_argument("--runs", type=Path, action="append", default=[],
+                        help="latest-run: one page of workflow runs (repeatable; the newest of all pages is chosen)")
     parser.add_argument("--skip-run", type=int, action="append", default=[],
-                        help="latest-run: pass over a run that built no package (repeatable)")
+                        help="latest-run: pass over a run that holds no live package (repeatable)")
+    parser.add_argument("--skip-failed-package", type=int, action="append", default=[],
+                        help="latest-run: pass over a run whose arch-package job did not succeed (repeatable)")
+    parser.add_argument("--jobs", type=Path, action="append", default=[],
+                        help="package-job, select: one page of the run's jobs (repeatable; together the whole listing)")
     parser.add_argument("--repository")
     parser.add_argument("--expected-sha")
     parser.add_argument("--run", type=Path)
@@ -408,9 +472,13 @@ def main():
     try:
         load = lambda path, limit=1024 * 1024: json.loads(regular(path, limit)[0])
         if args.action == "latest-run":
-            result.update(latest_run(load(args.runs, MAX_RUNS_PAGE), args.repository, args.skip_run))
+            result.update(latest_run([load(path, MAX_RUNS_PAGE) for path in args.runs], args.repository,
+                                     args.skip_run, args.skip_failed_package))
+        elif args.action == "package-job":
+            result["conclusion"] = arch_package_conclusion([load(path, MAX_JOBS_PAGE) for path in args.jobs])
         elif args.action == "select":
-            result.update(metadata(load(args.run), load(args.artifact), args.run_id))
+            require_arch_package([load(path, MAX_JOBS_PAGE) for path in args.jobs])
+            result.update(metadata(load(args.run), load(args.artifact), args.run_id, args.repository))
         elif args.action == "select-candidate":
             require(args.repository is not None and args.expected_sha is not None, "candidate exact source/repository required")
             result.update(metadata(load(args.run), load(args.artifact), args.run_id,
@@ -436,6 +504,8 @@ def main():
         args.out.write_text(json.dumps(result, indent=2) + "\n")
     if args.action == "latest-run":
         print(result["run_id"])
+    elif args.action == "package-job":
+        print(result["conclusion"])
     elif args.action in ("select", "select-candidate"):
         print(result["artifact_id"])
 

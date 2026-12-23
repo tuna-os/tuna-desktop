@@ -106,31 +106,63 @@ jobs:
           if [[ "$PACKAGE_SOURCE" == candidate ]]; then
             [[ "$WORKFLOW_EVENT" == workflow_dispatch && "$run" =~ ^[0-9]+$ && "$CANDIDATE_COMMIT" =~ ^[0-9a-f]{40}$ ]] || { echo 'candidate requires explicit dispatched run and source SHA' >&2; exit 2; }
           fi
+          # Fetch the whole jobs listing of one run into job_pages. The payload
+          # script refuses pages that do not add up to total_count.
+          fetch_jobs() {
+            local page file total have=0
+            job_pages=()
+            for page in 1 2 3 4 5; do
+              file="perf-artifacts/package-jobs-$1-$page-api.json"
+              python3 scripts/lib/github_api.py "repos/$GITHUB_REPOSITORY/actions/runs/$1/jobs?filter=latest&per_page=100&page=$page" > "$file"
+              job_pages+=(--jobs "$file")
+              total=$(jq -er '.total_count | numbers' "$file")
+              have=$((have + $(jq -er '.jobs | arrays | length' "$file")))
+              if (( have >= total )); then break; fi
+            done
+          }
+          job_pages=()
           if [[ -z "$run" ]]; then
-            python3 scripts/lib/github_api.py "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs?branch=main&event=push&status=success&per_page=60" > perf-artifacts/package-candidates-api.json
-            # A light push battery succeeds without building a package. Pass over
-            # only runs with no live tuna-arch artifact; a package that exists
-            # and fails a later check still fails the step. Each pass skips one
-            # more run of the page, and latest-run refuses once none is left.
+            # Red runs count too: an unrelated lane says nothing about the
+            # package, whose own arch-package job must have succeeded. The event
+            # filter keeps out pull requests from a fork branch named main.
+            run_pages=()
+            for event in push schedule workflow_dispatch; do
+              page="perf-artifacts/package-candidates-$event-api.json"
+              python3 scripts/lib/github_api.py "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs?branch=main&event=$event&status=completed&per_page=60" > "$page"
+              run_pages+=(--runs "$page")
+            done
+            # Pass over only runs with no live tuna-arch artifact (a light push
+            # battery builds none) or whose arch-package job did not succeed. A
+            # successfully built package that fails a later check still fails
+            # the step. Each pass skips one more run of the three pages, and
+            # latest-run refuses once none is left.
             skip=()
             while :; do
-              if ! run=$(python3 scripts/lib/tuna-perf-payload.py latest-run --runs perf-artifacts/package-candidates-api.json --repository "$GITHUB_REPOSITORY" "${skip[@]}" --out perf-artifacts/package-candidate-selection.json); then
-                echo "no main ci run selected after passing over $((${#skip[@]} / 2)) without a tuna-arch package: $(jq -r '.error' perf-artifacts/package-candidate-selection.json)" >&2
+              if ! run=$(python3 scripts/lib/tuna-perf-payload.py latest-run "${run_pages[@]}" --repository "$GITHUB_REPOSITORY" "${skip[@]}" --out perf-artifacts/package-candidate-selection.json); then
+                echo "no main ci run selected after passing over $((${#skip[@]} / 2)) without a usable tuna-arch package: $(jq -r '.error' perf-artifacts/package-candidate-selection.json)" >&2
                 exit 1
               fi
               python3 scripts/lib/github_api.py "repos/$GITHUB_REPOSITORY/actions/runs/$run/artifacts?name=tuna-arch&per_page=100" > perf-artifacts/package-artifacts-api.json
               # An incomplete or malformed listing is an error, never "no package".
               packages=$(jq -er 'if (.artifacts | type) == "array" and .total_count == (.artifacts | length) then [.artifacts[] | select(.name == "tuna-arch" and .expired == false)] | length else error("artifact listing is malformed or incomplete") end' perf-artifacts/package-artifacts-api.json)
-              if (( packages > 0 )); then break; fi
-              echo "passing over ci run $run: it has no live tuna-arch package"
-              skip+=(--skip-run "$run")
+              if (( packages == 0 )); then
+                echo "passing over ci run $run: it has no live tuna-arch package"
+                skip+=(--skip-run "$run")
+                continue
+              fi
+              fetch_jobs "$run"
+              package_job=$(python3 scripts/lib/tuna-perf-payload.py package-job "${job_pages[@]}" --out perf-artifacts/package-job.json)
+              if [[ "$package_job" == success ]]; then break; fi
+              echo "passing over ci run $run: its arch-package job concluded $package_job"
+              skip+=(--skip-failed-package "$run")
             done
           fi
           [[ "$run" =~ ^[0-9]+$ ]]
           printf '%s\n' "$run" > perf-artifacts/selected-package-run
           python3 scripts/lib/github_api.py "repos/$GITHUB_REPOSITORY/actions/runs/$run" > perf-artifacts/package-run.json
           if [[ "$PACKAGE_SOURCE" != candidate ]]; then
-            jq -e '.head_branch == "main" and .event == "push" and .conclusion == "success"' perf-artifacts/package-run.json
+            jq -e --arg repository "$GITHUB_REPOSITORY" '.head_branch == "main" and (.event == "push" or .event == "schedule" or .event == "workflow_dispatch") and .status == "completed" and .path == ".github/workflows/ci.yml" and .repository.full_name == $repository and .head_repository.full_name == $repository' perf-artifacts/package-run.json
+            if (( ${#job_pages[@]} == 0 )); then fetch_jobs "$run"; fi
           fi
           python3 scripts/lib/github_api.py "repos/$GITHUB_REPOSITORY/actions/runs/$run/artifacts?name=tuna-arch&per_page=100" > perf-artifacts/package-artifacts-api.json
           jq -e '.total_count <= 100 and (.artifacts | length) == .total_count and ([.artifacts[] | select(.name == "tuna-arch" and .expired == false)] | length) == 1' perf-artifacts/package-artifacts-api.json
@@ -139,8 +171,9 @@ jobs:
           if [[ "$PACKAGE_SOURCE" == candidate ]]; then
             python3 scripts/lib/tuna-perf-payload.py select-candidate --repository "$GITHUB_REPOSITORY" --expected-sha "$CANDIDATE_COMMIT" --run-id "$run" --run perf-artifacts/package-run.json --artifact perf-artifacts/package-artifact-api.json --out perf-artifacts/package-selection.json
           else
-            python3 scripts/lib/tuna-perf-payload.py select --run-id "$run" --run perf-artifacts/package-run.json --artifact perf-artifacts/package-artifact-api.json --out perf-artifacts/package-selection.json
+            python3 scripts/lib/tuna-perf-payload.py select --repository "$GITHUB_REPOSITORY" --run-id "$run" --run perf-artifacts/package-run.json "${job_pages[@]}" --artifact perf-artifacts/package-artifact-api.json --out perf-artifacts/package-selection.json
           fi
+          jq -r '"selected package: ci run \(.id) (\(.event)), head \(.head_sha), run conclusion \(.conclusion)"' perf-artifacts/package-run.json
           if [[ -n "$CANDIDATE_COMMIT" ]]; then
             [[ "$(jq -r '.head_sha' perf-artifacts/package-selection.json)" == "$CANDIDATE_COMMIT" ]] || { echo 'selected package does not match requested candidate source' >&2; exit 2; }
           fi
