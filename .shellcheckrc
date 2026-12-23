@@ -1,0 +1,6 @@
+# ShellCheck settings for every script in the repository.
+#
+# SC3043: `local` is not in POSIX, but dash (CI's /bin/sh), busybox sh and
+# bash all support it, and proof functions use it to keep their variables
+# from leaking into the shell that sources them.
+disable=SC3043

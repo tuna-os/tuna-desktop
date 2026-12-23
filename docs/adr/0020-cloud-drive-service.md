@@ -180,7 +180,7 @@ For the service itself:
   stores, and failed saves.
 - `crates/clouddrive/tests/contract.rs`: the interface on a private bus.
   CI records it as `G-CLOUDDRIVE-PLACEHOLDER`, `G-CLOUDDRIVE-PIN`,
-  `G-CLOUDDRIVE-CONFLICT` and `G-CLOUDDRIVE-RESTART` for the `P-EX-CLOUDDRIVE` row of the
-  [parity ledger](../parity-ledger.md).
+  `G-CLOUDDRIVE-CONFLICT` and `G-CLOUDDRIVE-RESTART` for ledger row
+  [P-EX-CLOUDDRIVE](../parity/P-EX-CLOUDDRIVE.md).
 - Open: a real engine, accounts, Files integration, notifications and the
   Flatpak portal journey.

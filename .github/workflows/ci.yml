@@ -477,7 +477,8 @@ jobs:
       # desktop-proofs job drives a live one.
       - run: python3 scripts/tests/test_tuna_agent.py
       # `dash -n` on every `sh` script and every file one sources: one that only
-      # bash can parse stops a lane midway (dash is /bin/sh here).
+      # bash can parse stops a lane midway (dash is /bin/sh here). It also
+      # shellchecks each scripts/lib/*.sh without a bash shebang as sh (#2293).
       - run: python3 scripts/tests/test_sh_syntax.py
       - run: python3 scripts/tests/test_proof_shard_helpers.py
       # gtk-shell lints each of these just before its proof, which merges do not wait for.

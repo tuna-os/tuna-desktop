@@ -17,7 +17,7 @@ and plans under `.spektacular/` are historical records, not current state
 | Looking for | Read |
 |---|---|
 | How close v1 is, with evidence per item | [v1.md](v1.md), its status section |
-| Which GNOME 51 capabilities pass, and which test proves each | [parity-ledger.md](parity-ledger.md) |
+| Which GNOME 51 capabilities pass, and which test proves each | [parity/](parity/), one file per capability |
 | GNOME 52's colour-management move and Tuna's upstream gate | [gnome-52-colour-management-spike.md](gnome-52-colour-management-spike.md) |
 | What is planned and in what order | [roadmap.md](roadmap.md) and the GitHub roadmap project |
 | Installing or test-driving a build | [install.md](install.md) |
@@ -131,8 +131,9 @@ and plans under `.spektacular/` are historical records, not current state
 
 ## Parity and v1 qualification
 
-- [parity-ledger.md](parity-ledger.md) — one row per GNOME 51 capability
-  with status and the tests that prove it; CI checks it.
+- [parity-ledger.md](parity-ledger.md) — the ledger's rules and format. Each GNOME 51
+  capability is a file in [parity/](parity/) with its status and the tests
+  that prove it; CI checks them.
 - [gnome-parity.md](gnome-parity.md) — pixel measurements against GNOME 51,
   element by element.
 - [settings-map.md](settings-map.md) — how GNOME 51 GSettings schemas map
