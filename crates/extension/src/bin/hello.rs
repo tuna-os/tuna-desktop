@@ -17,6 +17,7 @@ use std::time::Duration;
 use tuna_extension::limits::{MAX_CONTRIBUTIONS, MAX_MENU_ITEMS};
 use tuna_extension::protocol::{Event, MenuItem, NotifyAction, Request};
 use tuna_extension::sdk::Extension;
+use tuna_extension::system_status::{RestartPending, Topic};
 
 fn main() -> io::Result<()> {
     let id =
@@ -108,6 +109,34 @@ fn main() -> io::Result<()> {
             })?;
             drain(ext)
         }
+        "SystemStatus" => {
+            // Shows the restart-pending topic (G-SYSTEM-STATUS). The
+            // unknown topic's refusal shows that probing is harmless.
+            let mut ext = Extension::connect(&id)?;
+            for topic in ["no-such-topic", Topic::RestartPending.as_str()] {
+                ext.send(&Request::Subscribe {
+                    topic: topic.into(),
+                })?;
+            }
+            let mut refused = 0;
+            while let Some(event) = ext.next_event()? {
+                match event {
+                    Event::Denied { request, .. } if request == "subscribe" => refused += 1,
+                    Event::Status { topic, value } if topic == Topic::RestartPending.as_str() => {
+                        let restart: RestartPending = serde_json::from_value(value)?;
+                        ext.send(&Request::SetIndicator {
+                            key: "status".into(),
+                            icon: "system-reboot-symbolic".into(),
+                            label: restart_label(&restart, refused),
+                            tooltip: String::new(),
+                            area: Default::default(),
+                        })?;
+                    }
+                    _ => {}
+                }
+            }
+            Ok(())
+        }
         "Undeclared" => {
             let ext = Extension::connect(&id)?;
             ext.send(&cell(0))?;
@@ -191,6 +220,18 @@ fn main() -> io::Result<()> {
         }
         _ => hello(&id),
     }
+}
+
+/// `restart pending=true since=1700000000 source=reboot-required refused=1`.
+fn restart_label(restart: &RestartPending, refused: u32) -> String {
+    let mut label = format!("restart pending={}", restart.pending);
+    if let Some(since) = restart.since {
+        label += &format!(" since={since}");
+    }
+    if let Some(source) = restart.source.and_then(|s| serde_json::to_value(s).ok()) {
+        label += &format!(" source={}", source.as_str().unwrap_or_default());
+    }
+    label + &format!(" refused={refused}")
 }
 
 /// As many menus as an extension may draw, each near the frame limit.

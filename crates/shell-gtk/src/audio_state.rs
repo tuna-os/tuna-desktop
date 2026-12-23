@@ -13,6 +13,16 @@ pub struct AudioState {
     pending: Vec<u8>,
     state_bytes: usize,
     authoritative: bool,
+    /// The loudest channel volumes seen of each sink and source whose
+    /// channels differ, by node id: near zero the graph has no ratio left.
+    balances: BTreeMap<u64, Balance>,
+}
+
+struct Balance {
+    channels: Vec<f64>,
+    /// The device route the volumes belong to: another port behind the same
+    /// node has its own.
+    route: Option<(u64, u64, u64)>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -79,6 +89,7 @@ impl AudioState {
                     continue;
                 };
                 if object.get("info").is_some_and(Value::is_null) {
+                    self.balances.remove(&id);
                     if let Some(old) = self.objects.remove(&id) {
                         self.state_bytes = self.state_bytes.saturating_sub(old.to_string().len());
                     }
@@ -120,6 +131,7 @@ impl AudioState {
                     self.objects.insert(id, object);
                 }
             }
+            self.remember_balances();
         }
         if changed {
             // The initial pw-dump array is complete only after JSON framing
@@ -316,10 +328,53 @@ impl AudioState {
         snapshot
     }
 
-    /// The default sink (or source): its id, node and linear channel
-    /// volumes, and the loudest of them. None when the channels are level,
-    /// silent or unknown, so there is no balance to keep.
-    fn unbalanced_default(&self, output: bool) -> Option<(u64, &Value, Vec<f64>, f64)> {
+    /// Bring `balances` up to date with the graph. Channels that are the
+    /// remembered ones turned down, to zero or near it, keep them; any others
+    /// replace them or, when level, drop them, whoever set them.
+    fn remember_balances(&mut self) {
+        let mut balances = BTreeMap::new();
+        for (&id, node) in &self.objects {
+            let class = &node["info"]["props"]["media.class"];
+            if class != "Audio/Sink" && class != "Audio/Source" {
+                continue;
+            }
+            let Some(channels) = channel_volumes(node) else {
+                continue;
+            };
+            let loudest = channels.iter().copied().fold(0.0, f64::max);
+            let quietest = channels.iter().copied().fold(f64::INFINITY, f64::min);
+            let route = self.active_route(node);
+            let kept = self
+                .balances
+                .remove(&id)
+                .filter(|kept| kept.route == route && scaled_down(&kept.channels, &channels));
+            // Below a thousandth is rounding, not a balance.
+            let unbalanced = loudest - quietest > loudest * 1e-3;
+            if let Some(balance) =
+                kept.or_else(|| unbalanced.then_some(Balance { channels, route }))
+            {
+                balances.insert(id, balance);
+            }
+        }
+        self.balances = balances;
+    }
+
+    /// The active route behind a node: its device, index and profile device.
+    fn active_route(&self, node: &Value) -> Option<(u64, u64, u64)> {
+        let props = &node["info"]["props"];
+        let device = number(&props["device.id"])?;
+        let profile_device = number(&props["card.profile.device"])?;
+        let index = self.objects.get(&device)?["info"]["params"]["Route"]
+            .as_array()?
+            .iter()
+            .find(|route| number(&route["device"]) == Some(profile_device))
+            .and_then(|route| number(&route["index"]))?;
+        Some((device, index, profile_device))
+    }
+
+    /// The default sink (or source): its id, node and balance. None when its
+    /// channels are level or unknown, so there is no balance to keep.
+    fn unbalanced_default(&self, output: bool) -> Option<(u64, &Value, &Balance)> {
         let (key, class) = if output {
             ("default.audio.sink", "Audio/Sink")
         } else {
@@ -330,57 +385,38 @@ impl AudioState {
             let props = &object["info"]["props"];
             props["media.class"] == class && props["node.name"] == name
         })?;
-        let channels: Vec<f64> = node["info"]["params"]["Props"][0]["channelVolumes"]
-            .as_array()?
-            .iter()
-            .map(Value::as_f64)
-            .collect::<Option<_>>()?;
-        let loudest = channels.iter().copied().reduce(f64::max)?;
-        let quietest = channels.iter().copied().reduce(f64::min)?;
-        // Below a thousandth is rounding, not a balance.
-        if loudest <= 0.0 || loudest - quietest <= loudest * 1e-3 {
-            return None;
-        }
-        Some((*id, node, channels, loudest))
+        Some((*id, node, self.balances.get(id)?))
     }
 
     /// The loudest channel's level in percent when the default sink (or
     /// source) has a balance to keep: exactly when
     /// [`Self::balanced_volume_write`] has a write for it.
     pub fn unbalanced_level(&self, output: bool) -> Option<f64> {
-        let (_, _, _, loudest) = self.unbalanced_default(output)?;
-        Some(loudest.cbrt() * 100.0)
+        let (_, node, _) = self.unbalanced_default(output)?;
+        node_level(node).map(|(percent, _)| percent)
     }
 
     /// The `pw-cli` arguments that put the default sink (or source) at
     /// `percent` and keep its balance: every channel is scaled by the same
     /// factor and the loudest lands on the level, as libgvc does with
     /// `pa_cvolume_scale` (`wpctl set-volume` writes one level to all of
-    /// them). None when there is no balance to keep.
+    /// them). From zero, where GNOME 51 loses the balance (`pa_cvolume_scale`
+    /// levels silent channels), the last audible one returns. None when there
+    /// is no balance to keep.
     pub fn balanced_volume_write(&self, output: bool, percent: f64) -> Option<[String; 4]> {
-        let (id, node, old, loudest) = self.unbalanced_default(output)?;
+        let (id, node, balance) = self.unbalanced_default(output)?;
+        let loudest = balance.channels.iter().copied().reduce(f64::max)?;
         // PipeWire's channel volumes are linear, the slider's level cubic.
         let scale = (percent.max(0.0) / 100.0).powi(3) / loudest;
-        let channels = old
+        let channels = balance
+            .channels
             .iter()
             .map(|volume| format!("{:.12}", volume * scale))
             .collect::<Vec<_>>()
             .join(", ");
         let props = format!("{{ channelVolumes: [ {channels} ] }}");
         // A device with a route owns its nodes' volumes and restores them.
-        let node_props = &node["info"]["props"];
-        let route = number(&node_props["device.id"])
-            .zip(number(&node_props["card.profile.device"]))
-            .and_then(|(device, profile_device)| {
-                let routes = &self.objects.get(&device)?["info"]["params"]["Route"];
-                let index = routes
-                    .as_array()?
-                    .iter()
-                    .find(|route| number(&route["device"]) == Some(profile_device))
-                    .and_then(|route| number(&route["index"]))?;
-                Some((device, index, profile_device))
-            });
-        let (target, param, value) = match route {
+        let (target, param, value) = match self.active_route(node) {
             Some((device, index, profile_device)) => (
                 device,
                 "Route",
@@ -491,6 +527,29 @@ fn node_running(node: &Value) -> Option<bool> {
 fn number(v: &Value) -> Option<u64> {
     v.as_u64().or_else(|| v.as_str()?.parse().ok())
 }
+/// A node's linear channel volumes; None when any is unknown.
+fn channel_volumes(node: &Value) -> Option<Vec<f64>> {
+    node["info"]["params"]["Props"][0]["channelVolumes"]
+        .as_array()?
+        .iter()
+        .map(Value::as_f64)
+        .collect()
+}
+/// Whether `now` can be `before` scaled by one factor of at most 1. pw-dump
+/// rounds to six decimals, so near zero it no longer tells the ratio.
+fn scaled_down(before: &[f64], now: &[f64]) -> bool {
+    const ROUNDING: f64 = 0.51e-6;
+    let (mut low, mut high) = (0.0_f64, 1.0_f64);
+    for (before, now) in before.iter().zip(now) {
+        if *before > 0.0 {
+            low = low.max((now - ROUNDING) / before);
+            high = high.min((now + ROUNDING) / before);
+        } else if *now > ROUNDING {
+            return false;
+        }
+    }
+    before.len() == now.len() && low <= high
+}
 fn node_level(node: &Value) -> Option<(f64, bool)> {
     let props = node["info"]["params"]["Props"].as_array()?.first()?;
     let volume = props["channelVolumes"]
@@ -591,6 +650,132 @@ mod tests {
             AudioState::default().balanced_volume_write(true, 50.0),
             None
         );
+    }
+
+    /// pw-dump reports a node again with these channel volumes.
+    fn set_channels(state: &mut AudioState, id: u64, volumes: Value) {
+        let mut node = state.objects[&id].clone();
+        node["info"]["params"]["Props"][0]["channelVolumes"] = volumes;
+        feed(state, json!([node]));
+    }
+
+    /// The slider's own way to zero and back: the ratio is in no channel at
+    /// zero, for the output and the microphone alike.
+    #[test]
+    fn a_volume_write_after_zero_restores_the_balance() {
+        for (output, id) in [(true, 48), (false, 49)] {
+            for old in [[0.2, 0.8], [0.8, 0.2], [0.0, 0.8]] {
+                let mut state = mixer(json!(old), json!(old), json!([]));
+                let zero = state.balanced_volume_write(output, 0.0).unwrap();
+                set_channels(&mut state, id, json!(written(&zero)));
+                assert_eq!(state.unbalanced_level(output), Some(0.0));
+                // A second report of the same silence forgets nothing.
+                set_channels(&mut state, id, json!([0.0, 0.0]));
+                let raised = written(&state.balanced_volume_write(output, 50.0).unwrap());
+                assert_eq!(raised, old.map(|v| v / 0.8 * 0.125));
+                // Raised, the live channels count again.
+                set_channels(&mut state, id, json!(raised));
+                let level = state.unbalanced_level(output).unwrap();
+                assert!((level - 50.0).abs() < 0.001, "{level}");
+            }
+        }
+    }
+
+    /// pw-dump prints six decimals: near zero its channels no longer tell the
+    /// ratio, on the way down and on the way up.
+    #[test]
+    fn steps_through_rounded_levels_keep_the_balance() {
+        for old in [[0.117649, 0.343], [0.343, 0.000343]] {
+            let mut state = mixer(json!(old), json!([0.1]), json!([]));
+            for percent in (0..70).rev().chain(1..=50) {
+                let write = state.balanced_volume_write(true, f64::from(percent));
+                let reported = written(&write.unwrap()).into_iter();
+                let reported: Vec<f64> = reported.map(|v| (v * 1e6).round() / 1e6).collect();
+                set_channels(&mut state, 48, json!(reported));
+            }
+            let raised = written(&state.balanced_volume_write(true, 70.0).unwrap());
+            for (new, old) in raised.iter().zip(old) {
+                assert!((new - old).abs() < 1e-5, "{raised:?} is not {old:?}");
+            }
+        }
+        // A balance another client sets at a low level still counts.
+        let mut state = mixer(json!([0.2, 0.8]), json!([0.1]), json!([]));
+        set_channels(&mut state, 48, json!([0.000125, 0.000125]));
+        assert_eq!(state.balanced_volume_write(true, 50.0), None);
+    }
+
+    #[test]
+    fn a_balanced_node_has_no_balance_after_zero() {
+        let mut state = mixer(json!([0.5, 0.5]), json!([0.1]), json!([]));
+        set_channels(&mut state, 48, json!([0.0, 0.0]));
+        assert_eq!(state.balanced_volume_write(true, 50.0), None);
+    }
+
+    #[test]
+    fn a_newer_balance_replaces_the_remembered_one() {
+        // Another client levels the channels, before or after the zero.
+        for reports in [
+            vec![json!([0.5, 0.5]), json!([0.0, 0.0])],
+            vec![json!([0.0, 0.0]), json!([0.5, 0.5])],
+            vec![json!([0.0, 0.0]), json!([0.5, 0.5]), json!([0.0, 0.0])],
+            // Other channels than the remembered ones.
+            vec![json!([0.0, 0.0, 0.0])],
+        ] {
+            let mut state = mixer(json!([0.2, 0.8]), json!([0.1]), json!([]));
+            for volumes in &reports {
+                set_channels(&mut state, 48, volumes.clone());
+            }
+            assert_eq!(state.balanced_volume_write(true, 50.0), None, "{reports:?}");
+        }
+        let mut state = mixer(json!([0.2, 0.8]), json!([0.1]), json!([]));
+        for volumes in [json!([0.0, 0.0]), json!([0.8, 0.4]), json!([0.0, 0.0])] {
+            set_channels(&mut state, 48, volumes);
+        }
+        let raised = state.balanced_volume_write(true, 50.0).unwrap();
+        assert_eq!(written(&raised), [0.125, 0.0625]);
+        // Reports that arrive in one read count one by one.
+        let mut state = mixer(json!([0.2, 0.8]), json!([0.1]), json!([]));
+        let report = |volumes: Value| {
+            let mut node = state.objects[&48].clone();
+            node["info"]["params"]["Props"][0]["channelVolumes"] = volumes;
+            json!([node]).to_string()
+        };
+        let read = report(json!([0.5, 0.5])) + &report(json!([0.0, 0.0]));
+        state.feed(read.as_bytes()).unwrap();
+        assert_eq!(state.balanced_volume_write(true, 50.0), None);
+    }
+
+    #[test]
+    fn a_remembered_balance_stays_with_its_device() {
+        let routes = |index: u64| json!([{"index":index,"device":7}]);
+        let silent = || {
+            let mut state = mixer(json!([0.2, 0.8]), json!([0.1]), routes(5));
+            set_channels(&mut state, 48, json!([0.0, 0.0]));
+            state
+        };
+        assert!(silent().balanced_volume_write(true, 50.0).is_some());
+        // Another silent sink becomes the default.
+        let mut state = silent();
+        set_channels(&mut state, 47, json!([0.5, 0.5]));
+        set_channels(&mut state, 47, json!([0.0, 0.0]));
+        feed(
+            &mut state,
+            json!([{"id":20,"type":"PipeWire:Interface:Metadata","props":{"metadata.name":"default"},"metadata":[
+                {"subject":0,"key":"default.audio.sink","value":{"name":"other"}}]}]),
+        );
+        assert_eq!(state.balanced_volume_write(true, 50.0), None);
+        // The node goes away and its id is used again, in one event.
+        let mut state = silent();
+        let node = state.objects[&48].clone();
+        feed(&mut state, json!([{"id":48,"info":null}, node]));
+        assert_eq!(state.balanced_volume_write(true, 50.0), None);
+        // The card switches to another port behind the same node.
+        let mut state = silent();
+        feed(
+            &mut state,
+            json!([{"id":40,"info":{"props":{},"params":{"Route":routes(6)}}}]),
+        );
+        assert_eq!(state.balanced_volume_write(true, 50.0), None);
     }
 
     #[test]
