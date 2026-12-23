@@ -4878,6 +4878,25 @@ class TunaLoginScreen(unittest.TestCase):
         self.assertIn("tuna-compositor --greeter (pid 901)", detail)
         self.assertTrue(lane.tuna_greeter_ready(greeter))
 
+    def test_the_shown_page_is_read_from_the_running_login_screens_trace(self):
+        asked = []
+
+        def page(journal, kind="tuna-greeter", pids=("912",)):
+            def fake_call(*args, check=True):
+                asked.append(args)
+                return journal
+            scope = lifecycle_scope("greeter_page", "GREETER", PREFIX="tuna", call=fake_call)
+            return scope["greeter_page"]({"greeter_kind": kind, "greeter_pids": list(pids)})
+        self.assertIsNone(page("tuna-greeter: greeter registered\ntuna-greeter: greeter users names=tuna"))
+        self.assertIn("_PID=912", asked[-1])
+        self.assertIn("--boot", asked[-1])
+        self.assertEqual(page("tuna-greeter: greeter page users\n"
+                              "tuna-greeter: greeter page prompt user=tuna"), "prompt")
+        asked.clear()
+        self.assertIsNone(page("tuna-greeter: greeter page users", kind="gnome-shell"))
+        self.assertIsNone(page("tuna-greeter: greeter page users", pids=()))
+        self.assertEqual(asked, [])
+
     def test_gnome_shell_greeter_is_ready_but_not_tuna(self):
         greeter = self.probe([(700, "gnome-shell", ["/usr/bin/gnome-shell", "--mode=gdm"], 650,
                                "org.gnome.Shell@gdm.service")])

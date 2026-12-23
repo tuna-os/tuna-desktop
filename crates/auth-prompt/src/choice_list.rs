@@ -48,10 +48,15 @@ impl ChoiceList {
     /// `choose(key)` when a row is activated.
     pub fn connect(self: &Rc<Self>, choose: impl Fn(String) + 'static) {
         let weak = Rc::downgrade(self);
-        self.list.connect_row_activated(move |_, row| {
+        self.list.connect_row_activated(move |list, row| {
             let Some(ui) = weak.upgrade() else {
                 return;
             };
+            // A row that left the list has no index: before GTK 4.18 (4.14
+            // seen) asking for it reads the freed sequence node and crashes.
+            if row.parent().as_ref() != Some(list.upcast_ref()) {
+                return;
+            }
             let key = usize::try_from(row.index()).ok().and_then(|i| {
                 let shown = ui.shown.borrow();
                 shown.as_ref()?.1.get(i).map(|choice| choice.key.clone())

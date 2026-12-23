@@ -22,7 +22,8 @@ use std::time::Duration;
 use smithay::utils::Point;
 use tuna_compositor::control::{ControlConn, Session};
 use tuna_compositor::windows::{
-    ManagerInput, SessionMode, TileSide, WindowLayout, WindowManager, SUPER_LEFT_KEYCODE,
+    ManagerInput, SessionMode, TileSide, WindowLayout, WindowManager, CTRL_LEFT_KEYCODE,
+    END_KEYCODE, SUPER_LEFT_KEYCODE,
 };
 use tuna_compositor::TestCompositor;
 use tuna_shell_control::{decode_frame, encode_frame, Message, WindowAction, CURRENT_VERSION};
@@ -719,6 +720,52 @@ fn verified_launcher_dropped_on_a_mosaic_slot_keeps_the_order() {
     );
     drop(manager);
     assert!(!store.exists(), "an order was saved");
+}
+
+/// An open launcher takes no column, and must not block column moves.
+#[test]
+fn strip_columns_move_while_a_launcher_is_open() {
+    let mut comp = TestCompositor::new();
+    comp.state.add_output("DP-1", None, 1280, 800);
+    let mut manager = comp.window_manager();
+    manager.set_launcher_app_ids(&mut comp.state, ["org.tunaos.compass"]);
+    assert!(manager.set_scroll(&mut comp.state, true));
+    let dir = tempfile::tempdir().unwrap();
+    let mut host = connect_host(&mut comp);
+    pump(&mut comp, &mut manager, &mut [&mut host]);
+    let mut compass = connect_sandboxed(
+        &mut comp,
+        &mut manager,
+        &mut host,
+        dir.path(),
+        Some("org.tunaos.compass"),
+    );
+    let size = Some((400, 300));
+    let _first = create_window(&mut host, "First", Some("org.example.First"), size);
+    pump(&mut comp, &mut manager, &mut [&mut host, &mut compass]);
+    let _second = create_window(&mut host, "Second", Some("org.example.Second"), size);
+    pump(&mut comp, &mut manager, &mut [&mut host, &mut compass]);
+    let _launcher = create_window(&mut compass, "Compass", Some("org.tunaos.compass"), size);
+    pump(&mut comp, &mut manager, &mut [&mut host, &mut compass]);
+    let [first, second, launcher] =
+        ["First", "Second", "Compass"].map(|title| window_id_by_title(&manager, title));
+    assert!(manager.is_launcher(launcher));
+    assert!(manager.focus(&mut comp.state, Some(first)));
+    let x = |manager: &WindowManager, id| manager.geometry(id).unwrap().loc.x;
+    assert!(x(&manager, first) < x(&manager, second));
+
+    let keys = [SUPER_LEFT_KEYCODE, CTRL_LEFT_KEYCODE, END_KEYCODE];
+    let presses = keys.iter().map(|key| (*key, true));
+    let releases = keys.iter().rev().map(|key| (*key, false));
+    for (keycode, pressed) in presses.chain(releases) {
+        let input = ManagerInput::Key {
+            keycode,
+            pressed,
+            time: 1,
+        };
+        manager.on_input(&mut comp.state, input);
+    }
+    assert!(x(&manager, first) > x(&manager, second));
 }
 
 #[test]

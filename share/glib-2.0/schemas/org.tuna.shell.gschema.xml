@@ -175,6 +175,46 @@
         default 16 keeps today's layout.
       </description>
     </key>
+    <key name="strut-left" type="i">
+      <range min="0" max="1024"/>
+      <default>0</default>
+      <summary>Space kept to the left of the scrolling layout, in logical pixels</summary>
+      <description>
+        Reserved at the left edge of the work area besides gaps, as
+        niri's struts and PaperWM's margins are. Columns still show
+        through this space as the strip scrolls; its ends stop short of it.
+      </description>
+    </key>
+    <key name="strut-right" type="i">
+      <range min="0" max="1024"/>
+      <default>0</default>
+      <summary>Space kept to the right of the scrolling layout, in logical pixels</summary>
+      <description>
+        Reserved at the right edge of the work area besides gaps, as
+        niri's struts and PaperWM's margins are. See
+        strut-left.
+      </description>
+    </key>
+    <key name="strut-top" type="i">
+      <range min="0" max="1024"/>
+      <default>0</default>
+      <summary>Space kept above the scrolling layout, in logical pixels</summary>
+      <description>
+        Reserved at the top edge of the work area besides gaps, as
+        niri's struts and PaperWM's margins are. The top bar
+        and docks already have their own space.
+      </description>
+    </key>
+    <key name="strut-bottom" type="i">
+      <range min="0" max="1024"/>
+      <default>0</default>
+      <summary>Space kept below the scrolling layout, in logical pixels</summary>
+      <description>
+        Reserved at the bottom edge of the work area besides gaps, as
+        niri's struts and PaperWM's margins are. See
+        strut-top.
+      </description>
+    </key>
     <key name="preset-column-widths" type="ad">
       <default>[0.3333333333, 0.5, 0.6666666667]</default>
       <summary>Column width presets as fractions of the work area</summary>
@@ -249,6 +289,55 @@
         fingers keeps GNOME's gesture and switches workspaces. Up and
         down swipes do not change. Used only while touchpad-swipe is
         "niri".
+      </description>
+    </key>
+    <key name="animation-time" type="d">
+      <range min="0.0" max="10.0"/>
+      <default>0.25</default>
+      <summary>Length of scrolling-layout animations, in seconds</summary>
+      <description>
+        PaperWM's animation-time: how long an "easing" animation of the
+        keys below takes when it has no duration-ms of its own. A spring
+        takes the time its parameters give it. Reduced Motion and
+        disabled animations always win over these keys.
+      </description>
+    </key>
+    <key name="workspace-switch-animation" type="s">
+      <default>'easing'</default>
+      <summary>Animation of a workspace switch in the scrolling layout</summary>
+      <description>
+        "off", "easing" or "spring", optionally followed by niri's
+        parameters: "easing duration-ms=250 curve=ease-out-cubic" (or
+        linear, ease-out-quad, ease-out-expo), or "spring
+        damping-ratio=1.0 stiffness=1000 epsilon=0.0001". The default is
+        GNOME's slide; "spring" is niri's. A swipe follows the fingers
+        and settles as in GNOME whatever this says. An invalid value
+        acts as the default.
+      </description>
+    </key>
+    <key name="view-movement-animation" type="s">
+      <default>'spring'</default>
+      <summary>Animation of the scrolling layout's view</summary>
+      <description>
+        How the strip scrolls to a column, written as in
+        workspace-switch-animation. Its spring's stiffness is 800 unless
+        given.
+      </description>
+    </key>
+    <key name="window-movement-animation" type="s">
+      <default>'spring'</default>
+      <summary>Animation of windows moving in the scrolling layout</summary>
+      <description>
+        How a column or window, and the mark on the focused column, moves
+        to a new place, written as in view-movement-animation.
+      </description>
+    </key>
+    <key name="window-resize-animation" type="s">
+      <default>'spring'</default>
+      <summary>Animation of windows resizing in the scrolling layout</summary>
+      <description>
+        How a column or window changes size, written as in
+        view-movement-animation.
       </description>
     </key>
   </schema>
@@ -631,6 +720,28 @@
       <summary>The pipeline in the dark style</summary>
     </key>
   </schema>
+  <schema id="org.tuna.shell.blur-my-shell.lockscreen" path="/org/gnome/shell/extensions/blur-my-shell/lockscreen/">
+    <key name="blur" type="b">
+      <default>true</default>
+      <summary>Draw the lock screen with its pipeline's blur</summary>
+    </key>
+    <key name="pipeline" type="s">
+      <default>'pipeline_default'</default>
+      <summary>The pipeline this part uses</summary>
+    </key>
+    <key name="pipeline-auto-mode" type="b">
+      <default>true</default>
+      <summary>Pick the light or dark pipeline by the style</summary>
+    </key>
+    <key name="pipeline-light" type="s">
+      <default>'pipeline_default_light'</default>
+      <summary>The pipeline in the light style</summary>
+    </key>
+    <key name="pipeline-dark" type="s">
+      <default>'pipeline_default'</default>
+      <summary>The pipeline in the dark style</summary>
+    </key>
+  </schema>
   <!-- Blur my Shell's applications component, at the extension's dconf
        path with its key names and types: windows the compositor blurs
        behind as a whole. Read only while org.tuna.shell.blur is on (or
@@ -647,6 +758,22 @@
         no blur behind app windows (enable-all alone does not turn it on).
         Apps that ask for a blur region themselves keep theirs.
       </description>
+    </key>
+    <key name="pipeline" type="s">
+      <default>'pipeline_default'</default>
+      <summary>The pipeline this part uses</summary>
+    </key>
+    <key name="pipeline-auto-mode" type="b">
+      <default>true</default>
+      <summary>Pick the light or dark pipeline by the style</summary>
+    </key>
+    <key name="pipeline-light" type="s">
+      <default>'pipeline_default_light'</default>
+      <summary>The pipeline in the light style</summary>
+    </key>
+    <key name="pipeline-dark" type="s">
+      <default>'pipeline_default'</default>
+      <summary>The pipeline in the dark style</summary>
     </key>
     <key name="enable-all" type="b">
       <default>false</default>

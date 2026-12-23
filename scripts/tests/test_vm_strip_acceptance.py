@@ -325,6 +325,28 @@ class Tests(unittest.TestCase):
         self.assertEqual(proof.insert_hint_x(columns, 2), 1130)
         self.assertEqual(proof.insert_hint_x([column(16)], 0), -150)
 
+    def test_frame_check_samples_the_window_beside_the_insert_hint(self):
+        # marlin-vm run 51175949666: the held edge drag's hint covers Delta's
+        # right end, tinting the last sampled column of its own color.
+        delta, hint = [648, 48, 616, 736], {'window': 1, 'rect': [1130, 48, 300, 736]}
+        own, tint = bytes(proof.COLORS['delta']), bytes((100, 115, 205))
+        row = own * 1130 + tint * 150
+        frame = (1280, 800, row * 800)
+        with self.assertRaises(proof.NotReady):
+            proof.colored_frame(frame, delta, proof.COLORS['delta'])
+        body = proof.clear_of_hint(delta, hint)
+        self.assertEqual(body, [648, 48, 482, 736])
+        self.assertTrue(proof.colored_frame(frame, body, proof.COLORS['delta']))
+        # A wrong color beside the hint is still refused.
+        with self.assertRaises(proof.NotReady):
+            proof.colored_frame((1280, 800, tint * 1280 * 800), body, proof.COLORS['delta'])
+        self.assertEqual(proof.clear_of_hint(delta, None), delta)
+        self.assertEqual(proof.clear_of_hint([16, 48, 616, 736], hint), [16, 48, 616, 736])
+        self.assertEqual(proof.clear_of_hint(delta, {'rect': [498, 48, 300, 736]}), [798, 48, 466, 736])
+        # Covered from end to end leaves nothing that could pass.
+        with self.assertRaises(proof.NotReady):
+            proof.colored_frame(frame, proof.clear_of_hint([1140, 48, 200, 736], hint), proof.COLORS['delta'])
+
     def test_actual_drag_targets_choose_the_intended_gaps(self):
         # Geometry of the installed proof after its grip step widened (+53)
         # or narrowed (-53) Alpha, for the title reorder, VT cancellation

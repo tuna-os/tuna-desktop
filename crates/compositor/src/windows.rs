@@ -503,6 +503,45 @@ impl CenterFocusedColumn {
     }
 }
 
+/// Space reserved at each edge of the work area around the scroll-mode
+/// strip, in logical pixels (niri `struts`, PaperWM's screen margins),
+/// besides the gap around columns.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct StripStruts {
+    pub left: i32,
+    pub right: i32,
+    pub top: i32,
+    pub bottom: i32,
+}
+
+impl StripStruts {
+    /// `area` less the struts. Struts that would leave less than `min`
+    /// (or than the area itself, when smaller) shrink in proportion.
+    fn inset(
+        self,
+        area: Rectangle<i32, Logical>,
+        min: Size<i32, Logical>,
+    ) -> Rectangle<i32, Logical> {
+        let axis = |len: i32, start: i32, end: i32, min: i32| {
+            let room = i64::from(len.saturating_sub(min).max(0));
+            let (start, end) = (i64::from(start.max(0)), i64::from(end.max(0)));
+            let total = start + end;
+            let (start, total) = if total > room {
+                (start * room / total, room)
+            } else {
+                (start, total)
+            };
+            (start as i32, len - total as i32)
+        };
+        let (x, w) = axis(area.size.w, self.left, self.right, min.w);
+        let (y, h) = axis(area.size.h, self.top, self.bottom, min.h);
+        Rectangle::new(
+            (area.loc.x.saturating_add(x), area.loc.y.saturating_add(y)).into(),
+            (w, h).into(),
+        )
+    }
+}
+
 /// Session-wide window-management mode (scrollable-tiling spec).
 /// Manager-local like [`WindowLayout`]: the shell never sees it, it
 /// only sees resulting geometry through rendering.
@@ -947,9 +986,11 @@ pub struct WindowManager {
     strip_shown: f64,
     animations_enabled: bool,
     column_animations: HashMap<u64, crate::animation::ColumnSpring>,
-    /// The running view spring and its elapsed seconds, while the drawn
+    /// `org.tuna.shell.strip`'s animation keys (#2025).
+    animation_settings: crate::animation_settings::AnimationSettings,
+    /// The running view animation and its elapsed seconds, while the drawn
     /// view has not settled on the target.
-    strip_anim: Option<(crate::spring::Spring, f64)>,
+    strip_anim: Option<(crate::animation_settings::Track, f64)>,
     /// Super+wheel travel short of a whole detent, per axis (value120).
     strip_wheel: (f64, f64),
     /// When Super+wheel last switched workspace, for niri's cooldown.
@@ -976,6 +1017,7 @@ pub struct WindowManager {
     strip_tabbed: HashSet<u64>,
     /// niri's live scrolling-layout options.
     strip_gap: i32,
+    strip_struts: StripStruts,
     strip_presets: Vec<f64>,
     /// Whether a strip move shows where it would drop
     /// (`org.tuna.shell.strip insert-hint`).
@@ -996,9 +1038,9 @@ pub struct WindowManager {
     taken: Vec<u64>,
     /// `org.gnome.desktop.a11y.interface high-contrast`.
     high_contrast: bool,
-    /// The PaperWM-style selection: the window it marks and its spring in
-    /// strip coordinates (the columns' own, before the view's offset).
-    selection: Option<(u64, crate::animation::ColumnSpring)>,
+    /// The PaperWM-style selection, in strip coordinates (the columns'
+    /// own, before the view's offset).
+    selection: Option<crate::animation::FocusMark>,
     /// Layouts chosen from the keyboard, for the runtime to write back to
     /// `org.tuna.shell.wm layout-mode` so the choice persists.
     mode_writes: Vec<LayoutMode>,
@@ -1393,6 +1435,7 @@ impl WindowManager {
             strip_shown: 0.0,
             animations_enabled: true,
             column_animations: HashMap::new(),
+            animation_settings: Default::default(),
             strip_anim: None,
             strip_wheel: (0.0, 0.0),
             strip_wheel_workspace_at: None,
@@ -1404,6 +1447,7 @@ impl WindowManager {
             strip_widths: HashMap::new(),
             strip_tabbed: HashSet::new(),
             strip_gap: Self::STRIP_GAP,
+            strip_struts: StripStruts::default(),
             strip_presets: Self::STRIP_PRESETS.to_vec(),
             insert_hint: true,
             strip_default_width: Self::STRIP_DEFAULT_PROPORTION,
@@ -2510,6 +2554,32 @@ impl WindowManager {
         &self.workspace_slide
     }
 
+    /// Follow the active workspace once a frame
+    /// ([`WorkspaceSlide::observe`](crate::workspace_slide::WorkspaceSlide::observe)).
+    pub fn observe_workspace_slide(
+        &mut self,
+        output_width: i32,
+        policy: tuna_shell_control::MotionPolicy,
+        suspended: bool,
+        now: std::time::Duration,
+    ) {
+        let settings = if self.mode == SessionMode::Scroll {
+            self.animation_settings
+        } else {
+            Default::default()
+        };
+        self.workspace_slide
+            .set_switch_animation(settings.workspace_switch, settings.time);
+        self.workspace_slide.observe(
+            self.model.active_workspace(),
+            self.model.workspaces(),
+            output_width,
+            policy,
+            suspended,
+            now,
+        );
+    }
+
     pub fn workspace_slide_mut(&mut self) -> &mut crate::workspace_slide::WorkspaceSlide {
         &mut self.workspace_slide
     }
@@ -2613,6 +2683,16 @@ impl WindowManager {
         (requested.0.clamp(x.0, x.1), requested.1.clamp(y.0, y.1))
     }
 
+    /// Where strip coordinate `x` of window `id` is drawn. The layout may
+    /// round the view offset another way than drawing does; at rest a
+    /// window is drawn exactly where it was laid out.
+    fn strip_drawn_x(&self, id: u64, x: i32) -> i32 {
+        let rounding = (self.strip_offset().round() as i32)
+            .saturating_sub(self.strip_column_layout_offset(id));
+        x.saturating_add(rounding)
+            .saturating_sub(self.strip_shown.round() as i32)
+    }
+
     fn strip_shifted(
         &self,
         id: u64,
@@ -2621,10 +2701,7 @@ impl WindowManager {
         if self.mode == SessionMode::Scroll && self.window_layout(id) == Some(WindowLayout::Strip) {
             if let Some(animation) = self.column_animations.get(&id) {
                 geometry = animation.value();
-                geometry.loc.x = geometry
-                    .loc
-                    .x
-                    .saturating_sub(self.strip_shown.round() as i32);
+                geometry.loc.x = self.strip_drawn_x(id, geometry.loc.x);
             } else {
                 geometry.loc.x = geometry
                     .loc
@@ -5203,6 +5280,7 @@ impl WindowManager {
     ) -> Option<Rectangle<i32, Logical>> {
         const SIZE: i32 = 300;
         let gap = self.strip_gap;
+        let area = self.strip_area(owner.work);
         let (columns, insert) = self.strip_insert_target(owner.id);
         let drawn = |id: &u64| self.geometry(*id).map(|g| self.shifted(*id, g));
         match insert {
@@ -5232,7 +5310,7 @@ impl WindowManager {
                 };
                 let x = if columns.is_empty() {
                     // The only column starts at the strip's start.
-                    owner.work.loc.x.saturating_add(gap)
+                    area.loc.x.saturating_add(gap)
                 } else if slot == 0 {
                     edge(0)?.loc.x.saturating_sub(gap + SIZE)
                 } else if let Some(next) = edge(slot) {
@@ -5245,10 +5323,10 @@ impl WindowManager {
                 Some(Rectangle::new(
                     (
                         x.min(view - SIZE / 2).max(-SIZE / 2),
-                        owner.work.loc.y.saturating_add(gap),
+                        area.loc.y.saturating_add(gap),
                     )
                         .into(),
-                    (SIZE, (owner.work.size.h - 2 * gap).max(1)).into(),
+                    (SIZE, (area.size.h - 2 * gap).max(1)).into(),
                 ))
             }
         }
@@ -5614,7 +5692,8 @@ impl WindowManager {
                     owner,
                     edges,
                     pointer_start: pointer,
-                    width_start: self.strip_column_pixels(&members, owner.work.size.w),
+                    width_start: self
+                        .strip_column_pixels(&members, self.strip_area(owner.work).size.w),
                     width_before: self.strip_column_width(id),
                     height_start: self.windows[&id].geometry.size.h,
                 });
@@ -5848,7 +5927,11 @@ impl WindowManager {
                     };
                     let width = width_start.saturating_add(delta).clamp(
                         MIN_WINDOW_SIZE.0,
-                        owner.work.size.w.saturating_mul(4).max(MIN_WINDOW_SIZE.0),
+                        self.strip_area(owner.work)
+                            .size
+                            .w
+                            .saturating_mul(4)
+                            .max(MIN_WINDOW_SIZE.0),
                     );
                     let column = self.windows[&owner.id].strip_column;
                     let current = self.strip_column_width(owner.id);
@@ -5882,7 +5965,7 @@ impl WindowManager {
                     };
                     changed |= self.set_strip_window_height(
                         owner.workspace,
-                        owner.work,
+                        self.strip_area(owner.work),
                         owner.id,
                         height_start.saturating_add(delta),
                     );
@@ -6490,7 +6573,7 @@ impl WindowManager {
         if self.mode != SessionMode::Scroll {
             return true;
         }
-        let limit = self.strip_hover_max_scroll * f64::from(Self::work_area(state).size.w);
+        let limit = self.strip_hover_max_scroll * f64::from(self.strip_work_area(state).size.w);
         self.strip_follow_offset(state, self.modal_target(id))
             .is_none_or(|target| (target - self.strip_offset()).abs() <= limit)
     }
@@ -8646,6 +8729,22 @@ impl WindowManager {
         work_area_within(w, h, state.primary_reserved())
     }
 
+    /// The part of the work area the strip is laid out and scrolled in:
+    /// `work` less the struts. Neighbouring columns are still drawn
+    /// through the struts, as niri draws them.
+    fn strip_area(&self, work: Rectangle<i32, Logical>) -> Rectangle<i32, Logical> {
+        let min = |window: i32| window + 2 * self.strip_gap;
+        self.strip_struts.inset(
+            work,
+            (min(MIN_WINDOW_SIZE.0), min(MIN_WINDOW_SIZE.1)).into(),
+        )
+    }
+
+    /// [`Self::strip_area`] of the current work area.
+    fn strip_work_area(&self, state: &State) -> Rectangle<i32, Logical> {
+        self.strip_area(Self::work_area(state))
+    }
+
     /// Whole output, including the panel strip, for a fullscreen window
     /// whose floating rectangle is `floating`: the output that rectangle
     /// is on, as Mutter fullscreens a window on its own monitor
@@ -8723,7 +8822,7 @@ impl WindowManager {
     /// A width a window chose for its column, at most the work area's
     /// width inside the gaps.
     fn fit_client_width(&self, state: &State, width: i32) -> i32 {
-        let work_w = Self::work_area(state).size.w;
+        let work_w = self.strip_work_area(state).size.w;
         if work_w <= 0 {
             return width;
         }
@@ -9066,7 +9165,7 @@ impl WindowManager {
     /// top to bottom with gaps, sharing the work area's height. Columns
     /// past the right edge overflow; the strip never squeezes.
     fn strip_layout(&self, state: &State, workspace: u32) -> Vec<StripColumnLayout> {
-        let work = Self::work_area(state);
+        let work = self.strip_work_area(state);
         let columns = self.strip_columns_on(workspace);
         let Some(first) = columns.first().and_then(|(_, members)| members.first()) else {
             return Vec::new();
@@ -9116,7 +9215,7 @@ impl WindowManager {
     /// Initial view for a workspace not visited since entering scroll
     /// mode: follow its most recently focused column from the strip's start.
     fn strip_resting_offset(&self, state: &State, workspace: u32) -> i32 {
-        let work = Self::work_area(state);
+        let work = self.strip_work_area(state);
         let columns = self.strip_columns_on(workspace);
         let focused = self
             .focus_history
@@ -9145,7 +9244,7 @@ impl WindowManager {
     /// One strip window's rectangle: its column's x and width, its own
     /// y and height inside the column.
     fn strip_column_area(&self, state: &State, id: u64) -> Rectangle<i32, Logical> {
-        let work = Self::work_area(state);
+        let work = self.strip_work_area(state);
         let workspace = self
             .model
             .window(id)
@@ -9176,7 +9275,7 @@ impl WindowManager {
     /// The farthest the view scrolls: the strip with its end gaps,
     /// less the view.
     fn strip_max_offset(&self, state: &State) -> f64 {
-        let work = Self::work_area(state);
+        let work = self.strip_work_area(state);
         let total =
             self.strip_total(&self.strip_active_columns(), work.size.w) + 2 * self.strip_gap;
         (total - work.size.w).max(0) as f64
@@ -9225,7 +9324,7 @@ impl WindowManager {
     /// active workspace.
     fn strip_follow_offset(&self, state: &State, id: u64) -> Option<f64> {
         let focused = self.strip_anchor(id);
-        let work = Self::work_area(state);
+        let work = self.strip_work_area(state);
         let mut start = 0;
         let mut width = None;
         for (_, members) in self.strip_active_columns() {
@@ -9286,7 +9385,7 @@ impl WindowManager {
     }
 
     /// Where the strip view is drawn this frame; equals
-    /// [`strip_offset`](Self::strip_offset) once the spring settles.
+    /// [`strip_offset`](Self::strip_offset) once its animation settles.
     pub fn strip_view(&self) -> f64 {
         self.strip_shown
     }
@@ -9350,14 +9449,32 @@ impl WindowManager {
         self.strip_gap = gap;
         self.strip_presets = presets;
         self.center_focused_column = centering;
-        if self.mode == SessionMode::Scroll {
-            let before = self.strip_offset();
-            self.follow_focus(state);
-            let target = self.strip_offset();
-            self.set_strip_offset(before);
-            self.scroll_strip_view(state, target - before);
-            self.relayout_strip(state);
+        self.apply_strip_setting(state);
+        true
+    }
+
+    /// Lay the strip out again after a layout setting changed, the
+    /// focused column kept in view.
+    fn apply_strip_setting(&mut self, state: &mut State) {
+        if self.mode != SessionMode::Scroll {
+            return;
         }
+        let before = self.strip_offset();
+        self.follow_focus(state);
+        let target = self.strip_offset();
+        self.set_strip_offset(before);
+        self.scroll_strip_view(state, target - before);
+        self.relayout_strip(state);
+    }
+
+    /// Apply `org.tuna.shell.strip strut-*` live. Returns whether they
+    /// changed.
+    pub fn set_strip_struts(&mut self, state: &mut State, struts: StripStruts) -> bool {
+        if self.strip_struts == struts {
+            return false;
+        }
+        self.strip_struts = struts;
+        self.apply_strip_setting(state);
         true
     }
 
@@ -9388,6 +9505,15 @@ impl WindowManager {
         } else {
             0.0
         };
+    }
+
+    /// Apply `org.tuna.shell.strip`'s animation keys. A motion already
+    /// running finishes as it began unless its target moves.
+    pub fn set_animation_settings(
+        &mut self,
+        settings: crate::animation_settings::AnimationSettings,
+    ) {
+        self.animation_settings = settings;
     }
 
     /// Whether high contrast is on (the selection draws opaque).
@@ -9458,55 +9584,52 @@ impl WindowManager {
         std::mem::take(&mut self.position_writes)
     }
 
-    /// The focused strip window and where its column is now, in strip
-    /// coordinates; `None` when nothing in the strip holds the focus.
-    fn selection_target(&self) -> Option<(u64, Rectangle<i32, Logical>)> {
+    /// The focused strip window and its column's motion; `None` when
+    /// nothing in the strip holds the focus.
+    fn selection_target(&self) -> Option<(u64, crate::animation::ColumnSpring)> {
         if self.mode != SessionMode::Scroll {
             return None;
         }
         let id = self.model.focused()?;
-        Some((id, self.column_animations.get(&id)?.value()))
+        Some((id, *self.column_animations.get(&id)?))
     }
 
-    /// Whether the selection still has to move: it springs between
+    /// Whether the selection still has to move: it is on its way between
     /// windows, or focus moved since the last frame stepped it.
     fn selection_moving(&self) -> bool {
         if self.focus_indicator != FocusIndicator::PaperWm {
             return false;
         }
         match (&self.selection, self.selection_target()) {
-            (Some((id, spring)), Some((target, _))) => *id != target || spring.running(),
+            (Some(mark), Some((target, _))) => mark.id != target || mark.running(),
             (None, Some(_)) => true,
             (Some(_), None) => true,
             (None, None) => false,
         }
     }
 
-    /// Step the selection toward the focused column: it appears at once,
-    /// springs (niri's window-movement spring, as the columns) to a newly
-    /// focused window, and otherwise moves with its column. Reduced
-    /// motion jumps. True while it moves.
+    /// Aim the selection at the focused column, before this frame moves
+    /// either: it appears there at once, and goes to a newly focused window
+    /// with the columns' own animations.
+    fn aim_selection(&mut self) {
+        let target = self.selection_target();
+        let settings = self.animation_settings;
+        match (&mut self.selection, target) {
+            (Some(mark), Some((id, column))) => mark.retarget(id, &column, &settings),
+            (selection, target) => {
+                *selection = target.map(|(id, column)| crate::animation::FocusMark::on(id, &column))
+            }
+        }
+    }
+
+    /// Step the selection along with the focused column, already stepped.
+    /// Reduced motion jumps. True while it moves between windows.
     fn step_selection(&mut self, dt: f64) -> bool {
-        use crate::animation::ColumnSpring;
-        let Some((id, rect)) = self.selection_target() else {
-            self.selection = None;
-            return false;
-        };
+        let target = self.selection_target();
         let animate = self.animations_enabled;
-        match &mut self.selection {
-            Some((current, spring)) => {
-                if *current != id || spring.running() {
-                    spring.retarget(rect);
-                    *current = id;
-                } else {
-                    *spring = ColumnSpring::new(rect, rect);
-                }
-                spring.step(dt, animate)
-            }
-            None => {
-                self.selection = Some((id, ColumnSpring::new(rect, rect)));
-                false
-            }
+        match (&mut self.selection, target) {
+            (Some(mark), Some((_, column))) => mark.step(dt, &column, animate),
+            _ => false,
         }
     }
 
@@ -9521,9 +9644,8 @@ impl WindowManager {
         if matches!(self.grab, Some(PointerGrab::StripMove { .. })) {
             return self.render_geometry(target);
         }
-        let (_, spring) = self.selection.as_ref()?;
-        let mut rect = spring.value();
-        rect.loc.x = rect.loc.x.saturating_sub(self.strip_shown.round() as i32);
+        let mut rect = self.selection.as_ref()?.value();
+        rect.loc.x = self.strip_drawn_x(target, rect.loc.x);
         Some(rect)
     }
 
@@ -9542,6 +9664,8 @@ impl WindowManager {
             for animation in self.column_animations.values_mut() {
                 animation.step(0.0, false);
             }
+            self.aim_selection();
+            self.step_selection(0.0);
         }
     }
 
@@ -9551,7 +9675,11 @@ impl WindowManager {
         self.strip_edge_first_frame = false;
     }
 
+    /// The farthest edge scrolling goes in work area `work`. The bands
+    /// that start it stay at the edges of `work`, outside any struts, as
+    /// niri's do.
     fn strip_edge_max(&self, work: Rectangle<i32, Logical>) -> f64 {
+        let work = self.strip_area(work);
         let extent = self
             .strip_active_columns()
             .into_iter()
@@ -9699,17 +9827,26 @@ impl WindowManager {
         } = source;
         let old = self.strip_offset();
         let next = (old + pressure * speed * moving_dt).clamp(0.0, self.strip_edge_max(work));
-        let shift = (next.round() as i32).saturating_sub(old.round() as i32);
-        self.set_strip_offset(next);
         // View translation does not configure a new client size. Restrict it
         // to real active-workspace strip actors and preserve their restores.
-        for (id, window) in &mut self.windows {
-            if (window.layout == WindowLayout::Strip || self.scroll_dialogs.contains(id))
-                && self
-                    .model
-                    .window(*id)
-                    .is_some_and(|entry| entry.workspace == workspace)
-            {
+        // Move them as a relayout would, in its own rounding: otherwise their
+        // place in the strip flips by a pixel and restarts their easing.
+        let actors: Vec<(u64, i32)> = self
+            .windows
+            .iter()
+            .filter(|(id, window)| {
+                (window.layout == WindowLayout::Strip || self.scroll_dialogs.contains(id))
+                    && self
+                        .model
+                        .window(**id)
+                        .is_some_and(|entry| entry.workspace == workspace)
+            })
+            .map(|(id, _)| (*id, self.strip_column_layout_offset(*id)))
+            .collect();
+        self.set_strip_offset(next);
+        for (id, before) in actors {
+            let shift = self.strip_column_layout_offset(id).saturating_sub(before);
+            if let Some(window) = self.windows.get_mut(&id) {
                 window.geometry.loc.x = window.geometry.loc.x.saturating_sub(shift);
             }
         }
@@ -9720,21 +9857,22 @@ impl WindowManager {
         self.strip_pointer_edge_pressure() != 0.0
     }
 
-    /// Advance the drawn strip view `dt` seconds toward the target on
-    /// niri's default view-movement spring (critically damped,
-    /// stiffness 800, epsilon 0.0001). A target that moved mid-flight
-    /// restarts the spring from the drawn position with its current
-    /// velocity, as niri does. Called once per frame by the runtime;
-    /// returns whether the view is still moving (frames keep coming
-    /// only while it does).
+    /// Advance the drawn strip view `dt` seconds toward the target with
+    /// the view-movement animation: niri's default spring (critically
+    /// damped, stiffness 800, epsilon 0.0001) unless set otherwise. A
+    /// target that moved mid-flight restarts it from the drawn position,
+    /// a spring with its current velocity, as niri does. Called once per
+    /// frame by the runtime; returns whether the view is still moving
+    /// (frames keep coming only while it does).
     pub fn step_strip_view(&mut self, dt: f64) -> bool {
         self.step_strip_view_with_pointer_dt(dt, dt)
     }
 
-    /// Springs use adjusted animation time; direct pointer manipulation uses
-    /// the actual frame interval, independent of the user's slow-animation aid.
+    /// Animations use adjusted animation time; direct pointer manipulation
+    /// uses the actual frame interval, independent of the user's slow-animation aid.
     pub fn step_strip_view_with_pointer_dt(&mut self, dt: f64, pointer_dt: f64) -> bool {
-        use crate::spring::Spring;
+        use crate::animation_settings::Track;
+        let settings = self.animation_settings;
         let edge_demand = self.step_strip_pointer_edge(pointer_dt);
         if matches!(self.grab, Some(PointerGrab::StripResize { .. })) {
             self.snap_strip_columns();
@@ -9744,19 +9882,25 @@ impl WindowManager {
             .into_iter()
             .filter(|(id, _, _)| self.window_layout(*id) == Some(WindowLayout::Strip))
             .map(|(id, _, mut rect)| {
-                rect.loc.x += self.strip_offset().round() as i32;
+                // The layout's own rounding: a view scrolled by part of a
+                // pixel must not move the target and restart an easing.
+                rect.loc.x += self.strip_column_layout_offset(id);
                 (id, rect)
             })
             .collect();
         self.column_animations
             .retain(|id, _| columns.iter().any(|(other, _)| id == other));
-        let mut columns_moving = false;
         for (id, rect) in columns {
             let animation = self
                 .column_animations
                 .entry(id)
                 .or_insert_with(|| crate::animation::ColumnSpring::new(rect, rect));
+            animation.set_settings(&settings);
             animation.retarget(rect);
+        }
+        self.aim_selection();
+        let mut columns_moving = false;
+        for animation in self.column_animations.values_mut() {
             columns_moving |= animation.step(dt, self.animations_enabled);
         }
         columns_moving |= self.step_selection(dt);
@@ -9770,14 +9914,20 @@ impl WindowManager {
         }
         let target = self.strip_offset();
         let (spring, t) = match self.strip_anim {
-            Some((spring, t)) if spring.to == target => (spring, t + dt.max(0.0)),
+            Some((spring, t)) if spring.to() == target => (spring, t + dt.max(0.0)),
             Some((spring, t)) => (
-                Spring::view_movement(spring.value_at(t), target, spring.velocity_at(t)),
+                Track::new(
+                    settings.view_movement,
+                    spring.value_at(t),
+                    target,
+                    spring.velocity_at(t),
+                ),
                 0.0,
             ),
-            None if self.strip_shown != target => {
-                (Spring::view_movement(self.strip_shown, target, 0.0), 0.0)
-            }
+            None if self.strip_shown != target => (
+                Track::new(settings.view_movement, self.strip_shown, target, 0.0),
+                0.0,
+            ),
             None => return columns_moving || edge_demand,
         };
         if spring.done_at(t) {
@@ -9827,7 +9977,7 @@ impl WindowManager {
         let held = self.strip_shown.clamp(0.0, max);
         self.strip_gesture = Some(crate::strip_swipe::StripGesture::new(
             held,
-            Self::work_area(state).size.w,
+            self.strip_work_area(state).size.w,
             time,
         ));
         self.scroll_strip_view(state, held - self.strip_offset());
@@ -9864,7 +10014,7 @@ impl WindowManager {
         if self.mode != SessionMode::Scroll {
             return;
         }
-        let work_w = Self::work_area(state).size.w;
+        let work_w = self.strip_work_area(state).size.w;
         let max = self.strip_max_offset(state);
         let (current, projected, velocity) = gesture.release(time, max);
         let columns = self.strip_active_columns();
@@ -9909,7 +10059,12 @@ impl WindowManager {
             self.snap_strip_view();
         } else {
             self.strip_anim = Some((
-                crate::spring::Spring::view_movement(current, self.strip_offset(), velocity),
+                crate::animation_settings::Track::new(
+                    self.animation_settings.view_movement,
+                    current,
+                    self.strip_offset(),
+                    velocity,
+                ),
                 0.0,
             ));
         }
@@ -9919,6 +10074,7 @@ impl WindowManager {
     /// (`resources/default-config.kdl`): Super+wheel down/up focuses the
     /// workspace below/above (`cooldown-ms=150`), Super+wheel right/left
     /// and Super+Shift+wheel down/up focus the column to the right/left.
+    /// With Ctrl each moves the focused column there instead.
     /// Only a mouse wheel binds (niri's `WheelScroll*`, in value120 per
     /// detent; a high-resolution wheel fires once per whole detent), so
     /// touchpad and continuous scrolling always reach the client. True
@@ -9961,12 +10117,20 @@ impl WindowManager {
                 .is_some_and(|at| time.wrapping_sub(at) < Self::STRIP_WHEEL_COOLDOWN_MS);
             if !cooling {
                 self.strip_wheel_workspace_at = Some(time);
-                self.switch_relative_key(state, down.signum());
+                if self.modifiers.ctrl_held() {
+                    self.move_column_to_workspace(state, down.signum());
+                } else {
+                    self.switch_relative_key(state, down.signum());
+                }
             }
         }
         if columns != 0 {
-            self.cancel_strip_pointer(state);
-            self.focus_neighbor_in_strip(state, columns);
+            if self.modifiers.ctrl_held() {
+                self.move_focused_in_strip(state, columns);
+            } else {
+                self.cancel_strip_pointer(state);
+                self.focus_neighbor_in_strip(state, columns);
+            }
         }
         true
     }
@@ -10007,7 +10171,7 @@ impl WindowManager {
         let Some((_, _, columns, index, _)) = self.strip_focus_columns() else {
             return false;
         };
-        let work_w = Self::work_area(state).size.w;
+        let work_w = self.strip_work_area(state).size.w;
         let start: i32 = columns[..index]
             .iter()
             .map(|(_, members)| self.strip_column_pixels(members, work_w) + self.strip_gap)
@@ -10040,7 +10204,7 @@ impl WindowManager {
         };
         let current = self.strip_column_width(focused);
         let next = if current.fixed.is_some() || current.full {
-            let work_w = Self::work_area(state).size.w;
+            let work_w = self.strip_work_area(state).size.w;
             let members = self
                 .strip_active_columns()
                 .into_iter()
@@ -10135,18 +10299,16 @@ impl WindowManager {
     /// columns. The windows must be exactly the strip's current ones.
     /// A window left alone in its column goes back to full height.
     fn write_strip_columns(&mut self, workspace: u32, columns: Vec<(u64, Vec<u64>)>) -> bool {
+        let members: HashSet<u64> = self
+            .strip_columns_on(workspace)
+            .into_iter()
+            .flat_map(|(_, members)| members)
+            .collect();
         let positions: Vec<usize> = self
             .stacking
             .iter()
             .enumerate()
-            .filter(|(_, id)| {
-                self.windows.contains_key(id)
-                    && !self.scroll_attached(**id)
-                    && self
-                        .model
-                        .window(**id)
-                        .is_some_and(|entry| entry.workspace == workspace)
-            })
+            .filter(|(_, id)| members.contains(id))
             .map(|(index, _)| index)
             .collect();
         let flat: Vec<u64> = columns
@@ -10425,10 +10587,10 @@ impl WindowManager {
         true
     }
 
-    /// Move the focused column one strip slot left/right (niri
-    /// `move-column-left/right`), following it with focus. Only the two
-    /// swapped columns change geometry; the rest of the strip is
-    /// untouched. False with no movable window.
+    /// Move the focused column `delta` strip slots right (left when
+    /// negative), clamped at the ends, following it with focus (niri
+    /// `move-column-left/right`, `move-column-to-first/last`). The columns
+    /// it passes keep their order. False with no movable window.
     fn move_focused_in_strip(&mut self, state: &mut State, delta: i32) -> bool {
         self.cancel_strip_pointer(state);
         let Some(focused) = self.model.focused() else {
@@ -10453,8 +10615,86 @@ impl WindowManager {
         if other == column {
             return true;
         }
-        columns.swap(column, other);
+        let moved = columns.remove(column);
+        columns.insert(other, moved);
         self.finish_strip_change(state, active, columns)
+    }
+
+    /// Move the focused column, its windows and their dialogs together,
+    /// to the workspace above/below (negative/positive delta) and follow
+    /// it (niri `move-column-to-workspace-up/down`). It lands right of the
+    /// column focused last there, itself or through a dialog. False with
+    /// no column, or no workspace that way.
+    fn move_column_to_workspace(&mut self, state: &mut State, delta: i32) -> bool {
+        self.cancel_strip_pointer(state);
+        let Some(focused) = self.model.focused() else {
+            return false;
+        };
+        let current = self.model.active_workspace();
+        let mut columns = self.strip_columns_on(current);
+        let Some((index, _)) = Self::strip_locate(&columns, self.strip_anchor(focused)) else {
+            return false;
+        };
+        let Some(target) = current.checked_add_signed(delta) else {
+            return false;
+        };
+        let (column, mut moved) = columns.remove(index);
+        // Read the dialogs before the first window moves: one is attached
+        // only while its parent is on the same workspace.
+        let family: Vec<u64> = self
+            .windows
+            .keys()
+            .copied()
+            .filter(|id| {
+                moved.contains(&self.strip_anchor(*id))
+                    && self
+                        .model
+                        .window(*id)
+                        .is_some_and(|entry| entry.workspace == current)
+            })
+            .collect();
+        for id in family {
+            // Refused only for a workspace past a fixed count, so for the
+            // first window or for none.
+            if !self.model.update(
+                id,
+                WindowUpdate {
+                    workspace: Some(target),
+                    ..Default::default()
+                },
+            ) {
+                return false;
+            }
+        }
+        if !self.activate_workspace(target) {
+            return false;
+        }
+        // Read the target's columns only now: a dialog that was a column of
+        // its own on either workspace floats once its parent is there too.
+        moved.retain(|id| !self.scroll_attached(*id));
+        let mut arranged = self.strip_columns_on(target);
+        for (_, members) in &mut arranged {
+            members.retain(|id| !moved.contains(id));
+        }
+        arranged.retain(|(_, members)| !members.is_empty());
+        // The moved windows and their dialogs have no column in `arranged`,
+        // so this finds the column focused last before they came.
+        let slot = self
+            .focus_history
+            .iter()
+            .find_map(|id| Self::strip_locate(&arranged, self.strip_anchor(*id)))
+            .map_or(arranged.len(), |(last, _)| last + 1);
+        if !moved.is_empty() {
+            arranged.insert(slot, (column, moved));
+        }
+        if !self.write_strip_columns(target, arranged) {
+            return false;
+        }
+        self.sync_scroll_dialogs(state);
+        self.apply_focus(state, Some(focused));
+        self.follow_focus(state);
+        self.relayout_strip(state);
+        true
     }
 
     /// Re-resolve every strip column (after slot moves, preset
@@ -13209,6 +13449,10 @@ impl WindowManager {
             HOME_KEYCODE | END_KEYCODE if !shift && !ctrl && !alt => {
                 self.focus_neighbor_in_strip(state, step * i32::from(u16::MAX));
             }
+            // niri `move-column-to-first` / `move-column-to-last`.
+            HOME_KEYCODE | END_KEYCODE if ctrl && !shift && !alt => {
+                self.move_focused_in_strip(state, step * i32::from(u16::MAX));
+            }
             I_KEYCODE if !shift && !ctrl && !alt => {
                 self.consume_into_column(state);
             }
@@ -13259,7 +13503,7 @@ impl WindowManager {
         let Some(column) = self.windows.get(&focused).map(|w| w.strip_column) else {
             return false;
         };
-        let work_w = Self::work_area(state).size.w;
+        let work_w = self.strip_work_area(state).size.w;
         let width = self.strip_column_pixels(&columns[index].1, work_w);
         let max = Self::strip_width(work_w, self.strip_gap, 1.0).max(MIN_WINDOW_SIZE.0);
         let next = (width + step * work_w / 10).clamp(MIN_WINDOW_SIZE.0, max);
@@ -13290,7 +13534,7 @@ impl WindowManager {
         if columns[index].1.len() < 2 {
             return false;
         }
-        let work_h = Self::work_area(state).size.h;
+        let work_h = self.strip_work_area(state).size.h;
         let Some(height) = self.windows.get(&focused).map(|w| w.geometry.size.h) else {
             return false;
         };
@@ -13387,7 +13631,7 @@ impl WindowManager {
         if self.center_focused_column == CenterFocusedColumn::Always {
             return self.set_strip_column_full_width(state, focused, true);
         }
-        let work_w = Self::work_area(state).size.w;
+        let work_w = self.strip_work_area(state).size.w;
         let Some(whole) = self.strip_whole_columns(&columns, index, work_w) else {
             return false;
         };
@@ -13428,7 +13672,7 @@ impl WindowManager {
         if self.center_focused_column == CenterFocusedColumn::Always {
             return false;
         }
-        let work_w = Self::work_area(state).size.w;
+        let work_w = self.strip_work_area(state).size.w;
         let Some(whole) = self.strip_whole_columns(&columns, index, work_w) else {
             return false;
         };
@@ -13489,7 +13733,7 @@ impl WindowManager {
         if self.strip_focus_columns().is_none() {
             return false;
         }
-        let by = f64::from(step * Self::work_area(state).size.w / 8);
+        let by = f64::from(step * self.strip_work_area(state).size.w / 8);
         let offset = (self.strip_offset() + by).clamp(0.0, self.strip_max_offset(state));
         self.set_strip_offset(offset);
         self.relayout_strip(state);
@@ -14288,6 +14532,37 @@ mod tests {
         assert!(!at(0, -600, 1280, 600));
         // Partly on the bar's output counts, as Mutter's monitor would.
         assert!(at(1200, 32, 400, 300));
+    }
+
+    #[test]
+    fn strip_struts_shrink_and_offset_the_usable_area() {
+        let work = Rectangle::new((0, 32).into(), (1280, 768).into());
+        let min: Size<i32, Logical> = (200, 100).into();
+        let inset = |left, right, top, bottom| {
+            let area = StripStruts {
+                left,
+                right,
+                top,
+                bottom,
+            }
+            .inset(work, min);
+            (area.loc.x, area.loc.y, area.size.w, area.size.h)
+        };
+        assert_eq!(inset(0, 0, 0, 0), (0, 32, 1280, 768));
+        assert_eq!(inset(40, 24, 10, 30), (40, 42, 1216, 728));
+        assert_eq!(inset(-40, -24, -10, -30), (0, 32, 1280, 768));
+        // Too wide for the output: shrunk in proportion, never inverted.
+        assert_eq!(inset(1024, 1024, 0, 0), (540, 32, 200, 768));
+        assert_eq!(inset(i32::MAX, 0, 0, i32::MAX), (1080, 32, 200, 100));
+        // An area already below the minimum keeps its size.
+        let small = Rectangle::new((5, 5).into(), (50, 0).into());
+        let struts = StripStruts {
+            left: 9,
+            right: 9,
+            top: 9,
+            bottom: 9,
+        };
+        assert_eq!(struts.inset(small, min), small);
     }
 
     #[test]

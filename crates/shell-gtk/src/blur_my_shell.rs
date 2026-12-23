@@ -3,7 +3,7 @@
 //! setup carries over to Tuna's built-in blur (blur.rs):
 //!
 //! - Each part's `blur` switch (panel, dash-to-dock, popup and its
-//!   `blur-*` switches, appfolder, overview). A part is blurred when
+//!   `blur-*` switches, appfolder, overview, lockscreen). A part is blurred when
 //!   `org.tuna.shell.blur` and Blur my Shell both say so; both default
 //!   to on, so either can turn a part off.
 //! - Its effect pipelines (settings 2 and later): each part names one,
@@ -371,6 +371,38 @@ mod tests {
         );
     }
 
+    /// Upstream's `applications` schema has the same four pipeline keys
+    /// as the other parts, with the same defaults.
+    #[test]
+    fn the_applications_part_uses_its_own_pipeline_or_the_default_one() {
+        let fixture = fixture();
+        let root = fixture.settings("org.tuna.shell.blur-my-shell");
+        let apps = fixture.settings("org.tuna.shell.blur-my-shell.applications");
+        root.set_value("pipelines", &owner_pipelines()).unwrap();
+        let wire = |dark| part_blur(Some(&root), Some(&apps), dark).unwrap().wire();
+        // Auto mode, the default, picks by the style.
+        assert!(apps.boolean("pipeline-auto-mode"));
+        assert_eq!(apps.string("pipeline"), "pipeline_default");
+        assert_eq!(component_pipeline(Some(&apps), true), "pipeline_default");
+        assert_eq!(
+            component_pipeline(Some(&apps), false),
+            "pipeline_default_light"
+        );
+        assert_eq!((wire(true), wire(false)), ((15, 600), (15, 1000)));
+        apps.set_string("pipeline-dark", "pipeline_migrated_dynamic_blur")
+            .unwrap();
+        assert_eq!((wire(true), wire(false)), ((30, 600), (15, 1000)));
+        // Without it `pipeline` alone, in both styles.
+        apps.set_boolean("pipeline-auto-mode", false).unwrap();
+        assert_eq!((wire(true), wire(false)), ((15, 600), (15, 600)));
+        apps.set_string("pipeline", "pipeline_migrated_dynamic_blur")
+            .unwrap();
+        assert_eq!((wire(true), wire(false)), ((30, 600), (30, 600)));
+        // A pipeline that is gone is the default one.
+        apps.set_string("pipeline", "pipeline_deleted").unwrap();
+        assert_eq!((wire(true), wire(false)), ((15, 600), (15, 600)));
+    }
+
     #[test]
     fn switches_and_styles_keep_blur_my_shells_keys_and_defaults() {
         let fixture = fixture();
@@ -380,6 +412,7 @@ mod tests {
             ("org.tuna.shell.blur-my-shell.popup", "popup"),
             ("org.tuna.shell.blur-my-shell.appfolder", "appfolder"),
             ("org.tuna.shell.blur-my-shell.overview", "overview"),
+            ("org.tuna.shell.blur-my-shell.lockscreen", "lockscreen"),
         ];
         for (id, part) in paths {
             let settings = fixture.settings(id);

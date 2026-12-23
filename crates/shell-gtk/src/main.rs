@@ -610,6 +610,8 @@ type SentBlurParts = (u64, Vec<tuna_shell_control::BlurPartStyle>);
 /// The overview blur last sent: connection generation, sigma and
 /// brightness (or off).
 type SentOverviewBlur = (u64, Option<(u32, u32)>);
+/// The lock background's blur last sent, the same way (off: GNOME's).
+type SentLockBlur = (u64, Option<(u32, u32)>);
 
 /// The Activities span last sent: connection generation, start, width.
 type SentActivitiesBounds = (u64, (u32, u32));
@@ -5508,6 +5510,7 @@ fn build(app: &adw::Application) {
         let blur_effects_sent: Rc<Cell<Option<(u64, tuna_shell_control::BlurEffects)>>> =
             Rc::default();
         let overview_blur_sent: Rc<Cell<Option<SentOverviewBlur>>> = Rc::default();
+        let lock_blur_sent: Rc<Cell<Option<SentLockBlur>>> = Rc::default();
         let dock_pressure_sent: Rc<Cell<Option<(u64, u32)>>> = Rc::default();
         let clipboard_sent: Rc<Cell<Option<(u64, ClipboardWire)>>> = Rc::default();
         let clipboard_clients_sent: Rc<RefCell<Option<SentClipboardClients>>> = Rc::default();
@@ -5956,6 +5959,14 @@ fn build(app: &adw::Application) {
                                 && control.set_overview_blur(key.1).is_ok()
                             {
                                 overview_blur_sent.set(Some(key));
+                            }
+                            // Its lockscreen: the lock background's look,
+                            // while locked too.
+                            let key = (control.connection_generation(), shell_blur.lock_blur());
+                            if lock_blur_sent.get() != Some(key)
+                                && control.set_lock_blur(key.1).is_ok()
+                            {
+                                lock_blur_sent.set(Some(key));
                             }
                         }
                     }

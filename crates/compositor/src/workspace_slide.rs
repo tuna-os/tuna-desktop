@@ -22,11 +22,15 @@
 //! workspace order and only the drawn offsets mirror. Swipe phases also publish the
 //! strip position for the shell's Activities dots
 //! ([`WorkspaceSlide::take_progress`]).
+//! Scroll mode can time the key switch differently
+//! ([`WorkspaceSlide::set_switch_animation`], #2025): another easing,
+//! niri's spring or none. A swipe's release keeps GNOME's timing.
 //! Times are animation-clock time ([`crate::animation_clock`]).
 
 use std::collections::VecDeque;
 use std::time::Duration;
 
+use crate::animation_settings::{Animation, Curve, Track};
 use tuna_shell_control::MotionPolicy;
 
 /// `WINDOW_ANIMATION_TIME`: the keyboard switch.
@@ -310,6 +314,37 @@ impl SlideRecord {
     }
 }
 
+/// How an eased motion covers its way: a track from 0 to 1 sampled over
+/// `length` of its own seconds, whatever the wall duration.
+#[derive(Debug, Clone, Copy)]
+struct Pace {
+    track: Track,
+    length: f64,
+}
+
+impl Pace {
+    /// `curve` over the whole duration.
+    fn eased(curve: Curve) -> Self {
+        let easing = Animation::Easing {
+            seconds: 1.0,
+            curve,
+        };
+        Self {
+            track: Track::new(easing, 0.0, 1.0, 0.0),
+            length: 1.0,
+        }
+    }
+
+    /// Progress `t` (0..1) through the duration.
+    fn at(&self, t: f64) -> f64 {
+        if t >= 1.0 {
+            1.0
+        } else {
+            self.track.value_at(t * self.length)
+        }
+    }
+}
+
 #[derive(Debug, Clone)]
 enum Phase {
     Idle,
@@ -318,6 +353,7 @@ enum Phase {
         to: f64,
         start: Duration,
         duration: Duration,
+        pace: Pace,
     },
     /// The keyboard bump: the view runs past an edge and returns.
     Bump {
@@ -367,6 +403,9 @@ pub struct WorkspaceSlide {
     edge_feedback: bool,
     /// The shell's text direction is right-to-left.
     right_to_left: bool,
+    /// The key switch's animation, and how many seconds Reduced Motion's
+    /// crossfade takes in place of a spring.
+    switch: (Animation, f64),
 }
 
 impl Default for WorkspaceSlide {
@@ -385,6 +424,13 @@ impl Default for WorkspaceSlide {
             progress_out: None,
             edge_feedback: false,
             right_to_left: false,
+            switch: (
+                Animation::Easing {
+                    seconds: SWITCH_MS / 1000.0,
+                    curve: Curve::EaseOutCubic,
+                },
+                SWITCH_MS / 1000.0,
+            ),
         }
     }
 }
@@ -409,6 +455,57 @@ impl WorkspaceSlide {
     /// Follow `org.tuna.shell.workspaces edge-feedback`.
     pub fn set_edge_feedback(&mut self, enabled: bool) {
         self.edge_feedback = enabled;
+    }
+
+    /// Time key switches from the next one on with `animation`; under
+    /// Reduced Motion a spring becomes a crossfade of `fade` seconds.
+    pub fn set_switch_animation(&mut self, animation: Animation, fade: f64) {
+        self.switch = (animation, fade);
+    }
+
+    /// The wall duration and pace of a key switch over `distance` slots
+    /// that starts at `velocity` slots a second.
+    fn plan_switch(&self, policy: MotionPolicy, distance: f64, velocity: f64) -> (Duration, Pace) {
+        let (animation, fade) = self.switch;
+        let (seconds, pace) = match animation {
+            Animation::Off => (0.0, Pace::eased(Curve::Linear)),
+            Animation::Easing { seconds, curve } => (seconds, Pace::eased(curve)),
+            Animation::Spring { .. } if !policy.allows_motion() => {
+                (fade, Pace::eased(Curve::EaseOutCubic))
+            }
+            Animation::Spring { .. } => {
+                let velocity = if distance.abs() > SNAP_EPSILON {
+                    velocity / distance
+                } else {
+                    0.0
+                };
+                let track = Track::new(animation, 0.0, 1.0, velocity);
+                let length = match &track {
+                    Track::Spring(spring) => spring.settle_time(),
+                    Track::Eased { seconds, .. } => *seconds,
+                };
+                (length, Pace { track, length })
+            }
+        };
+        (scaled(policy, seconds * 1000.0), pace)
+    }
+
+    /// The speed a switch in flight moves at, in slots per second of its
+    /// spring (0 for an easing, as in niri).
+    fn velocity(&self, now: Duration) -> f64 {
+        match &self.phase {
+            Phase::Easing {
+                from,
+                to,
+                start,
+                duration,
+                pace,
+            } if !duration.is_zero() => {
+                let t = now.saturating_sub(*start).as_secs_f64() / duration.as_secs_f64();
+                (to - from) * pace.track.velocity_at(t.min(1.0) * pace.length)
+            }
+            _ => 0.0,
+        }
     }
 
     /// Lay the strip out right to left (the shell's text direction).
@@ -485,13 +582,14 @@ impl WorkspaceSlide {
                 to,
                 start,
                 duration,
+                pace,
             } => {
                 let t = if duration.is_zero() {
                     1.0
                 } else {
                     now.saturating_sub(*start).as_secs_f64() / duration.as_secs_f64()
                 };
-                Some(from + (to - from) * ease_out_cubic(t))
+                Some(from + (to - from) * pace.at(t))
             }
         }
     }
@@ -676,7 +774,7 @@ impl WorkspaceSlide {
             }
             _ => self.slot(previous).unwrap_or(to),
         };
-        let duration = scaled(policy, SWITCH_MS);
+        let (duration, pace) = self.plan_switch(policy, to - from, self.velocity(now));
         let drawn = self.drawn();
         match &mut self.record {
             Some(record) => {
@@ -708,6 +806,7 @@ impl WorkspaceSlide {
             to,
             start: now,
             duration,
+            pace,
         };
     }
 
@@ -953,6 +1052,7 @@ impl WorkspaceSlide {
             to: end,
             start: now,
             duration,
+            pace: Pace::eased(Curve::EaseOutCubic),
         };
         self.publish(end, duration_ms);
         // Animations off: GNOME eases the release over 0 ms.
@@ -1003,6 +1103,44 @@ mod tests {
 
     fn ms(n: u64) -> Duration {
         Duration::from_millis(n)
+    }
+
+    #[test]
+    fn a_sprung_switch_keeps_its_speed_when_retargeted_and_ignores_reduced_motion() {
+        let spring = Animation::Spring {
+            damping_ratio: 1.0,
+            stiffness: 1000.0,
+            epsilon: 0.0001,
+        };
+        let full = MotionPolicy::default();
+        let mut slide = WorkspaceSlide::default();
+        slide.set_switch_animation(spring, 0.3);
+        slide.observe(0, &[0, 1, 2], 1280, full, false, ms(0));
+        slide.observe(1, &[0, 1, 2], 1280, full, false, ms(0));
+        slide.step(ms(60));
+        let speed = |slide: &WorkspaceSlide, at: u64| {
+            let near = |n: u64| slide.value(ms(n)).unwrap();
+            (near(at + 1) - near(at)) * 1000.0
+        };
+        let (shown, before) = (slide.value(ms(60)).unwrap(), speed(&slide, 60));
+        assert!(
+            shown > 0.0 && shown < 1.0 && before > 1.0,
+            "{shown} {before}"
+        );
+        slide.observe(2, &[0, 1, 2], 1280, full, false, ms(60));
+        assert!((slide.value(ms(60)).unwrap() - shown).abs() < 1e-9);
+        let after = speed(&slide, 60);
+        // The farther target pulls harder, but the speed does not restart
+        // from zero (which would leave about 1 slot a second here).
+        assert!(after >= before, "{before} then {after}");
+        assert!(!slide.step(ms(1000)));
+        assert!(!slide.finished.back().unwrap().reversed);
+
+        // Reduced Motion crossfades for the fade time, not the spring's.
+        let reduced = policy(MotionLevel::FadeOnly, 2.0);
+        slide.observe(1, &[0, 1, 2], 1280, reduced, false, ms(2000));
+        assert_eq!(slide.record.as_ref().unwrap().duration_ms, 600.0);
+        assert_eq!(slide.placement(1, ms(2100)).unwrap().dx, 0);
     }
 
     #[test]

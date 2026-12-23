@@ -2,7 +2,7 @@
 # Capture Tuna Desktop in the states scripts/tuna-gnome-reference captures GNOME
 # 51 in, at the same size and with the same service stubs.
 #
-# Usage: tuna-parity-capture [--out DIR] [--workspace-insertion-only]
+# Usage: tuna-parity-capture [--out DIR] [--workspace-insertion-only | --close-dialog-only]
 #
 # Runs the nested compositor and GTK shell on a private Xvfb and buses,
 # then writes DIR/<state>.png for: 00-startup-overview, 01-desktop, 02-calendar,
@@ -12,6 +12,9 @@
 # 14-screenshot-ui, 15-workspace-popup, 16-overview-workspaces, 17-tile-preview,
 # 18-overview-search, 19-app-popover,
 # 11-lock-screen, 11b-unlock-prompt.
+# --close-dialog-only writes just 24-close-dialog: the "not responding" dialog
+# over a client held with SIGSTOP, alone on the desktop, the pair of
+# scripts/tuna-gnome-reference --close-dialog.
 # Run scripts/tuna-gnome-reference first: it exports GNOME's wallpapers.
 # Compare with scripts/lib/tuna-parity-compare.py.
 set -eu
@@ -25,13 +28,15 @@ ROOT="$(cd -- "$(dirname -- "$0")/.." && pwd)"
 . "$ROOT/scripts/lib/tuna-settings.sh"
 OUT="$ROOT/target/tuna-parity"
 INSERTION_ONLY=0
+CLOSE_DIALOG_ONLY=0
 WIDTH=1280
 HEIGHT=800
 while [ $# -gt 0 ]; do
     case "$1" in
         --out) OUT="$2"; shift 2 ;;
         --workspace-insertion-only) INSERTION_ONLY=1; shift ;;
-        --help|-h) sed -n '2,11p' "$0"; exit 0 ;;
+        --close-dialog-only) CLOSE_DIALOG_ONLY=1; shift ;;
+        --help|-h) sed -n '2,20p' "$0"; exit 0 ;;
         *) echo "tuna-parity-capture: unknown argument $1" >&2; exit 1 ;;
     esac
 done
@@ -41,7 +46,14 @@ WORK="$(mktemp -d)"
 PY=/usr/bin/python3
 [ -x "$PY" ] || PY=python3
 PIDS=""
+HUNG_PID=""
 cleanup() {
+    if [ -n "$HUNG_PID" ]; then
+        # Stopped, it would hold any other signal until it continues.
+        kill -CONT "$HUNG_PID" 2>/dev/null || true
+        kill -KILL "$HUNG_PID" 2>/dev/null || true
+        HUNG_PID=""
+    fi
     if [ -n "$PIDS" ]; then
         # shellcheck disable=SC2086
         kill $PIDS 2>/dev/null || true
@@ -218,6 +230,49 @@ window_menu() {
 
 # A fresh wallpaper decodes once (then comes from the cache): wait for it.
 for _ in $(seq 1 60); do grep -q "wallpaper decoded" "$LOG" 2>/dev/null && break; sleep 0.5; done
+state_wait() {
+    # state_wait <jq filter> <what>: fail unless the compositor state
+    # matches within 20 s.
+    end=$(($(date +%s) + 20))
+    while [ "$(date +%s)" -le "$end" ]; do
+        jq -e "$1" "$TUNA_COMPOSITOR_STATE" >/dev/null 2>&1 && return 0
+        sleep 0.3
+    done
+    echo "tuna-parity-capture: $2" >&2
+    exit 1
+}
+if [ "$CLOSE_DIALOG_ONLY" = 1 ]; then
+    # Exit on a signal: cleanup then runs once, from the EXIT trap.
+    trap 'exit 129' HUP
+    trap 'exit 130' INT
+    trap 'exit 143' TERM
+    sleep 3
+    xdotool key Escape
+    park
+    state_wait '(.overview_open | not) and (.windows | length) == 0' "the startup overview did not close"
+    WAYLAND_DISPLAY="$SOCKET_NAME" "$PY" "$ROOT/scripts/lib/tuna-test-window.py" Hung '#1a5fb4' \
+        >"$OUT/window-Hung.log" 2>&1 &
+    HUNG_PID=$!
+    state_wait '.focused_app_id == "tuna-test-hung"' "the Hung window never took focus"
+    sleep 2
+    kill -STOP "$HUNG_PID"
+    # Pointer motion over the window pings it, as in Mutter; the ping goes
+    # unanswered for check-alive-timeout (5 s).
+    hung_xy="$(jq -er '.focused_rect | "\(.[0] + .[2] / 2 | floor) \(.[1] + .[3] / 2 | floor)"' "$TUNA_COMPOSITOR_STATE")"
+    for step in 0 5 9; do
+        xdotool mousemove --window "$WID" $((${hung_xy% *} + step)) "${hung_xy#* }"
+        sleep 0.5
+    done
+    dialog_shown='any(.layers[]; .namespace == "tuna-close-dialog")'
+    state_wait "$dialog_shown" "no close dialog for the stopped window"
+    park
+    shot 24-close-dialog
+    jq -e "$dialog_shown" "$OUT/24-close-dialog.json" >/dev/null || {
+        echo "tuna-parity-capture: the close dialog went away before its frame" >&2; exit 1;
+    }
+    echo "tuna-parity-capture: close dialog frame in $OUT"
+    exit 0
+fi
 # A login opens on the overview, as GNOME's does; Escape leaves it.
 shot 00-startup-overview 3
 xdotool key Escape

@@ -14,6 +14,7 @@
 //! and the consumer on GNOME 51's defaults ([`FocusPolicy::default`]).
 //!
 //! [`FocusPolicy::default`]: crate::focus_policy::FocusPolicy
+use crate::animation_settings::AnimationKeys;
 use crate::focus_policy::{RawFocusSettings, MUTTER_SCHEMA, WM_SCHEMA};
 use crate::night_light::ReadError;
 use crate::night_light_settings::CacheStatus;
@@ -55,10 +56,19 @@ const KEY_FOCUS_INDICATOR: &str = "focus-indicator";
 const KEY_OPEN_WINDOW_POSITION: &str = "open-window-position";
 const KEY_CENTER_FOCUSED_COLUMN: &str = "center-focused-column";
 const KEY_STRIP_GAPS: &str = "gaps";
+const KEY_STRUT_LEFT: &str = "strut-left";
+const KEY_STRUT_RIGHT: &str = "strut-right";
+const KEY_STRUT_TOP: &str = "strut-top";
+const KEY_STRUT_BOTTOM: &str = "strut-bottom";
 const KEY_PRESET_COLUMN_WIDTHS: &str = "preset-column-widths";
 const KEY_INSERT_HINT: &str = "insert-hint";
 const KEY_DEFAULT_COLUMN_WIDTH: &str = "default-column-width";
 const KEY_FOCUS_FOLLOWS_MOUSE_MAX_SCROLL: &str = "focus-follows-mouse-max-scroll";
+const KEY_ANIMATION_TIME: &str = "animation-time";
+const KEY_WORKSPACE_SWITCH_ANIMATION: &str = "workspace-switch-animation";
+const KEY_VIEW_MOVEMENT_ANIMATION: &str = "view-movement-animation";
+const KEY_WINDOW_MOVEMENT_ANIMATION: &str = "window-movement-animation";
+const KEY_WINDOW_RESIZE_ANIMATION: &str = "window-resize-animation";
 /// Tuna Desktop's Mosaic experiment (`share/glib-2.0/schemas`).
 pub(crate) const MOSAIC_SCHEMA: &str = "org.tuna.shell.mosaic";
 /// Where a window Mosaic has no room for goes (#2177).
@@ -134,6 +144,8 @@ pub(crate) struct RawStripSettings {
     pub(crate) center_focused_column: Option<String>,
     /// `gaps`; `None` when the schema lacks it.
     pub(crate) gaps: Option<i32>,
+    /// The `strut-*` keys; `None` when the schema lacks one.
+    pub(crate) struts: Option<crate::windows::StripStruts>,
     /// `preset-column-widths`; `None` when the schema lacks it.
     pub(crate) preset_column_widths: Option<Vec<f64>>,
     /// `insert-hint`; `None` when the schema lacks it.
@@ -142,6 +154,8 @@ pub(crate) struct RawStripSettings {
     pub(crate) default_column_width: Option<f64>,
     /// `focus-follows-mouse-max-scroll`; `None` when the schema lacks it.
     pub(crate) focus_follows_mouse_max_scroll: Option<f64>,
+    /// The animation keys; `None` when the schema lacks any of them.
+    pub(crate) animations: Option<AnimationKeys>,
 }
 
 #[derive(Clone, Copy)]
@@ -580,6 +594,8 @@ struct GioReader {
     strip_centering: bool,
     /// Whether `strip` has `gaps` (a signed integer).
     strip_gaps: bool,
+    /// Whether `strip` has every `strut-*` key (signed integers).
+    strip_struts: bool,
     /// Whether `strip` has `preset-column-widths` (an array of doubles).
     strip_presets: bool,
     /// Whether `strip` has `insert-hint` (a boolean).
@@ -588,6 +604,8 @@ struct GioReader {
     strip_default_width: bool,
     /// Whether `strip` has `focus-follows-mouse-max-scroll` (a double).
     strip_hover_max_scroll: bool,
+    /// Whether `strip` has every animation key (added together, #2025).
+    strip_animations: bool,
     /// `org.gnome.desktop.a11y.interface`, when it has `high-contrast`.
     a11y: Option<gio::Settings>,
     /// `org.tuna.shell.mosaic`, when installed with `overflow`.
@@ -742,6 +760,18 @@ impl GioReader {
                 .is_some_and(|schema| schema_matches(schema, &[(KEY_CENTER_FOCUSED_COLUMN, "s")]));
         self.strip_gaps = self.strip.is_some()
             && strip.is_some_and(|schema| schema_matches(schema, &[(KEY_STRIP_GAPS, "i")]));
+        self.strip_struts = self.strip.is_some()
+            && strip.is_some_and(|schema| {
+                schema_matches(
+                    schema,
+                    &[
+                        (KEY_STRUT_LEFT, "i"),
+                        (KEY_STRUT_RIGHT, "i"),
+                        (KEY_STRUT_TOP, "i"),
+                        (KEY_STRUT_BOTTOM, "i"),
+                    ],
+                )
+            });
         self.strip_presets = self.strip.is_some()
             && strip
                 .is_some_and(|schema| schema_matches(schema, &[(KEY_PRESET_COLUMN_WIDTHS, "ad")]));
@@ -753,6 +783,19 @@ impl GioReader {
         self.strip_hover_max_scroll = self.strip.is_some()
             && strip.is_some_and(|schema| {
                 schema_matches(schema, &[(KEY_FOCUS_FOLLOWS_MOUSE_MAX_SCROLL, "d")])
+            });
+        self.strip_animations = self.strip.is_some()
+            && strip.is_some_and(|schema| {
+                schema_matches(
+                    schema,
+                    &[
+                        (KEY_ANIMATION_TIME, "d"),
+                        (KEY_WORKSPACE_SWITCH_ANIMATION, "s"),
+                        (KEY_VIEW_MOVEMENT_ANIMATION, "s"),
+                        (KEY_WINDOW_MOVEMENT_ANIMATION, "s"),
+                        (KEY_WINDOW_RESIZE_ANIMATION, "s"),
+                    ],
+                )
             });
         self.a11y = a11y
             .filter(|schema| schema_matches(schema, &[(KEY_HIGH_CONTRAST, "b")]))
@@ -801,10 +844,12 @@ impl GioReader {
             open_position: false,
             strip_centering: false,
             strip_gaps: false,
+            strip_struts: false,
             strip_presets: false,
             strip_insert_hint: false,
             strip_default_width: false,
             strip_hover_max_scroll: false,
+            strip_animations: false,
             a11y: None,
             mosaic: None,
             launcher: None,
@@ -966,6 +1011,17 @@ impl NativeReader for GioReader {
                 } else {
                     None
                 },
+                struts: if self.strip_struts {
+                    let strut = |key| strip.value(key).get::<i32>().ok_or_else(error);
+                    Some(crate::windows::StripStruts {
+                        left: strut(KEY_STRUT_LEFT)?,
+                        right: strut(KEY_STRUT_RIGHT)?,
+                        top: strut(KEY_STRUT_TOP)?,
+                        bottom: strut(KEY_STRUT_BOTTOM)?,
+                    })
+                } else {
+                    None
+                },
                 insert_hint: if self.strip_insert_hint {
                     Some(
                         strip
@@ -1008,6 +1064,21 @@ impl NativeReader for GioReader {
                             .get::<f64>()
                             .ok_or_else(error)?,
                     )
+                } else {
+                    None
+                },
+                animations: if self.strip_animations {
+                    let text = |key| strip.value(key).get::<String>().ok_or_else(error);
+                    Some(AnimationKeys {
+                        time: strip
+                            .value(KEY_ANIMATION_TIME)
+                            .get::<f64>()
+                            .ok_or_else(error)?,
+                        workspace_switch: text(KEY_WORKSPACE_SWITCH_ANIMATION)?,
+                        view_movement: text(KEY_VIEW_MOVEMENT_ANIMATION)?,
+                        window_movement: text(KEY_WINDOW_MOVEMENT_ANIMATION)?,
+                        window_resize: text(KEY_WINDOW_RESIZE_ANIMATION)?,
+                    })
                 } else {
                     None
                 },
@@ -1442,10 +1513,14 @@ mod tests {
     /// keys at once, so one the watch missed would hide behind the others.
     #[test]
     fn each_strip_key_changed_alone_is_read_live() {
-        const CHANGES: [(&str, &str); 10] = [
+        const CHANGES: [(&str, &str); 19] = [
             (KEY_FOCUS_INDICATOR, "'ring'"),
             (KEY_CENTER_FOCUSED_COLUMN, "'on-overflow'"),
             (KEY_STRIP_GAPS, "24"),
+            (KEY_STRUT_LEFT, "40"),
+            (KEY_STRUT_RIGHT, "24"),
+            (KEY_STRUT_TOP, "10"),
+            (KEY_STRUT_BOTTOM, "30"),
             (KEY_PRESET_COLUMN_WIDTHS, "[0.25, 0.75]"),
             (KEY_INSERT_HINT, "false"),
             (KEY_DEFAULT_COLUMN_WIDTH, "0.25"),
@@ -1453,6 +1528,11 @@ mod tests {
             (KEY_OPEN_WINDOW_POSITION, "'left'"),
             (KEY_TOUCHPAD_SWIPE, "'gnome'"),
             (KEY_STRIP_SWIPE_FINGERS, "'four'"),
+            (KEY_ANIMATION_TIME, "0.1"),
+            (KEY_WORKSPACE_SWITCH_ANIMATION, "'spring'"),
+            (KEY_VIEW_MOVEMENT_ANIMATION, "'off'"),
+            (KEY_WINDOW_MOVEMENT_ANIMATION, "'off'"),
+            (KEY_WINDOW_RESIZE_ANIMATION, "'off'"),
         ];
         let dir = tempfile::tempdir().unwrap();
         std::fs::write(
@@ -1500,6 +1580,16 @@ mod tests {
             assert_ne!(after, before, "{key} was re-read but not picked up");
             before = after;
         }
+        // Each edge reads its own key.
+        assert_eq!(
+            before.unwrap().struts,
+            Some(crate::windows::StripStruts {
+                left: 40,
+                right: 24,
+                top: 10,
+                bottom: 30,
+            })
+        );
         retire(&reader);
     }
 
