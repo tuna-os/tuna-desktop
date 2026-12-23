@@ -607,7 +607,11 @@ class Desktop(NativeDesktop):
             self._announce(app_id, 'started')
         self._dismiss_welcome()
         before = self.state()
-        self.keys('meta_l')
+        # A login opens the overview, and since #2595 Escape on the welcome
+        # dialog leaves it open. Meta would close it, and the search below
+        # would type into the bare desktop (run 51452332841, all five legs).
+        if not before['overview_open']:
+            self.keys('meta_l')
         # Overview search is an unranked substring match over name, id,
         # generic name and keywords, so a display name hits whichever entry
         # sorts first: "Document Viewer" launched the image's own Evince
