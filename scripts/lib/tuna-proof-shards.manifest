@@ -265,6 +265,7 @@ gtk-shell	assertions.txt	G-QS-VOLUME
 gtk-shell	assertions.txt	G-QS-VOLUME-FEEDBACK
 gtk-shell	assertions.txt	G-QS-WIFI
 gtk-shell	assertions.txt	G-QS-WIFI-MENU
+gtk-shell	assertions.txt	G-QS-WINDOW-LAYOUT
 gtk-shell	assertions.txt	G-QS-WIRED
 gtk-shell	assertions.txt	G-QS-WWAN
 gtk-shell	assertions.txt	G-QS-WWAN-ABSENT
@@ -1093,6 +1094,7 @@ tuna-deb-installed-proof	controls/assertions.txt	G-QS-VOLUME
 tuna-deb-installed-proof	controls/assertions.txt	G-QS-VOLUME-FEEDBACK
 tuna-deb-installed-proof	controls/assertions.txt	G-QS-WIFI
 tuna-deb-installed-proof	controls/assertions.txt	G-QS-WIFI-MENU
+tuna-deb-installed-proof	controls/assertions.txt	G-QS-WINDOW-LAYOUT
 tuna-deb-installed-proof	controls/assertions.txt	G-QS-WIRED
 tuna-deb-installed-proof	controls/assertions.txt	G-QS-WWAN
 tuna-deb-installed-proof	controls/assertions.txt	G-QS-WWAN-ABSENT

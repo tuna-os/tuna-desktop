@@ -2088,7 +2088,7 @@ sleep 1
 
 # The scroll-mode setting (#1492, #1497): Super+Shift+T saved its last
 # switch in org.tuna.shell.wm layout-mode; the key moves the session live,
-# and Quick Settings' "Scrolling" toggle shows it and sets it.
+# and Quick Settings' "Window Layout" tile shows it and sets it.
 layout_key() {
     end=$(($(date +%s) + 5))
     until [ "$(gsettings get org.tuna.shell.wm layout-mode)" = "'$1'" ]; do
@@ -2105,11 +2105,11 @@ cstate '.session_mode == "gnome"' "floating from the key" ||
     fail G-SCROLL-SETTING "layout-mode windowed did not leave scroll mode"
 xdotool mousemove --window "$WID" $((WIDTH - 50)) 16 click 1
 sleep 2
-"$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-shell-gtk "$ARTIFACTS/a11y-scrolling.json" 20 --press "Scrolling" ||
-    fail G-SCROLL-SETTING "could not press the Scrolling quick-settings toggle"
+"$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-shell-gtk "$ARTIFACTS/a11y-scrolling.json" 20 --press "Window Layout" ||
+    fail G-SCROLL-SETTING "could not press the Window Layout quick-settings tile"
 cstate '.session_mode == "scroll"' "scroll from quick settings" ||
-    fail G-SCROLL-SETTING "the Scrolling toggle did not enter scroll mode"
-layout_key scrolling || fail G-SCROLL-SETTING "the Scrolling toggle did not set the key"
+    fail G-SCROLL-SETTING "the Window Layout tile did not go back to scroll mode"
+layout_key scrolling || fail G-SCROLL-SETTING "the Window Layout tile did not set the key"
 sleep 1
 scrot "$ARTIFACTS/24o-scroll-quick-settings.png" >/dev/null
 xdotool key Escape
@@ -2118,7 +2118,42 @@ xdotool key super+shift+t
 cstate '.session_mode == "gnome"' "floating after the toggle" ||
     fail G-SCROLL-SETTING "Super+Shift+T did not leave scroll mode after the toggle"
 layout_key windowed || fail G-SCROLL-SETTING "Super+Shift+T did not save the floating mode after the toggle"
-pass G-SCROLL-SETTING "org.tuna.shell.wm layout-mode moves the session live; Super+Shift+T and the Quick Settings Scrolling toggle write it"
+pass G-SCROLL-SETTING "org.tuna.shell.wm layout-mode moves the session live; Super+Shift+T and the Quick Settings Window Layout tile write it"
+sleep 1
+
+# The Window Layout tile (#2016): its menu picks Mosaic, which closes the
+# panel, and presses then go to Windowed and back to Mosaic, not to the
+# scroll mode used before it.
+qs_layout_press() {
+    "$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-shell-gtk "$ARTIFACTS/a11y-window-layout.json" 20 --press "$1" ||
+        fail G-QS-WINDOW-LAYOUT "could not press $1"
+}
+xdotool mousemove --window "$WID" $((WIDTH - 50)) 16 click 1
+sleep 2
+qs_layout_press "Window Layout Menu"
+a11y_until "$ARTIFACTS/a11y-window-layout-menu.json" \
+    '[.[] | select(.showing and (.role | test("button")) and (.name == "Windowed" or .name == "Mosaic" or .name == "Scrolling")) | .name] == ["Windowed", "Mosaic", "Scrolling"]' ||
+    fail G-QS-WINDOW-LAYOUT "the menu does not list Windowed, Mosaic and Scrolling"
+scrot "$ARTIFACTS/24o-window-layout-menu.png" >/dev/null
+qs_layout_press "Mosaic"
+layout_key mosaic || fail G-QS-WINDOW-LAYOUT "the Mosaic item did not set the key"
+cstate '.mosaic.active and .session_mode == "gnome"' "mosaic from quick settings" ||
+    fail G-QS-WINDOW-LAYOUT "the Mosaic item did not start Mosaic"
+a11y_until "$ARTIFACTS/a11y-window-layout-closed.json" 'any(.[]; .showing and .name == "Window Layout") | not' ||
+    fail G-QS-WINDOW-LAYOUT "choosing a layout did not close the panel"
+xdotool mousemove --window "$WID" $((WIDTH - 50)) 16 click 1
+sleep 2
+qs_layout_press "Window Layout"
+layout_key windowed || fail G-QS-WINDOW-LAYOUT "pressing the tile did not go back to Windowed"
+qs_layout_press "Window Layout"
+layout_key mosaic || fail G-QS-WINDOW-LAYOUT "pressing the tile again did not go back to Mosaic"
+qs_layout_press "Window Layout"
+layout_key windowed || fail G-QS-WINDOW-LAYOUT "the tile did not leave Mosaic"
+cstate '.mosaic.active | not' "mosaic off from quick settings" ||
+    fail G-QS-WINDOW-LAYOUT "Windowed did not stop Mosaic"
+xdotool key Escape
+tuna_gsettings_reset org.tuna.shell.wm last-selected-layout-mode
+pass G-QS-WINDOW-LAYOUT "the Window Layout tile's menu picks Mosaic; pressing it switches between Windowed and Mosaic"
 sleep 1
 
 # Scroll mode's workspace name (#2006): GNOME's workspace-names, by

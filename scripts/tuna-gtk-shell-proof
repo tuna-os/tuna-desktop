@@ -856,7 +856,10 @@
 #   G-SCROLL-ROUNDED strip columns keep libadwaita's rounded corners
 #   G-SCROLL-DIALOG  GTK dialogs float over their parent in the strip
 #   G-SCROLL-SETTING org.tuna.shell.wm layout-mode moves the session live;
-#                    Super+Shift+T and the Scrolling toggle write it
+#                    Super+Shift+T and the Window Layout tile write it
+#   G-QS-WINDOW-LAYOUT the Window Layout tile's menu picks Mosaic, and
+#                    pressing the tile switches between Windowed and the
+#                    last other layout (#2016)
 #   G-SCROLL-WS-NAME the panel shows the active workspace's GNOME
 #                    workspace-names entry after Activities, in scroll
 #                    mode only, and follows a workspace switch (#2006)
@@ -1471,6 +1474,17 @@ cstate() {
     echo "tuna-gtk-shell-proof: compositor state was:" >&2
     cat "$CSTATE" >&2 2>/dev/null || true
     return 1
+}
+
+# Dump the shell's accessible tree into $1 until the jq filter $2 holds,
+# giving up after ${3:-10} s. Here, not in a part: parts 1 and 3 use it.
+a11y_until() {
+    a11y_end=$(($(date +%s) + ${3:-10}))
+    until "$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-shell-gtk "$1" 20 >/dev/null &&
+        jq -e "$2" "$1" >/dev/null 2>&1; do
+        [ "$(date +%s)" -lt "$a11y_end" ] || return 1
+        sleep 0.1
+    done
 }
 
 # Select the rendered icon through actual accessibility bounds, including

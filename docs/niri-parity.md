@@ -2,11 +2,12 @@
 
 ## Turning it on
 
-Open Quick Settings and turn on **Scrolling**, or press **Super+Shift+T**.
-Every window in the session joins one strip of columns. Do the same again
-to go back to the previous layout, floating unless
-[Mosaic](experimental-modes.md) was on, and each window returns to its
-floating size and position. Both write `org.tuna.shell.wm layout-mode`, so
+Open Quick Settings and choose **Scrolling** in the **Window Layout**
+tile's menu, or press **Super+Shift+T**. Every window in the session joins
+one strip of columns. Press Super+Shift+T again to go back to the previous
+layout, floating unless [Mosaic](experimental-modes.md) was on, or press
+the tile to go to Windowed, and each window returns to its floating size
+and position. Both write `org.tuna.shell.wm layout-mode`, so
 the choice is kept across logins;
 `gsettings set org.tuna.shell.wm layout-mode scrolling` works too. The mode applies to the whole session, not to one workspace.
 
