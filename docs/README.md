@@ -320,7 +320,7 @@ format. Architecture decisions are recorded there, not in other documents.
   the sync engine behind a trait. Accepted for the contract, mock,
   record store and new local files slices.
 - [0021](adr/0021-dynamic-screencast-target.md) — switching what a running
-  screencast shows needs its own consent. Proposed.
+  screencast shows needs its own consent. Declined for now.
 
 Design proposals, not yet decisions:
 

@@ -83,13 +83,29 @@ Every strip-mode chord above except Super+Shift+T, Super+Return and the
 wheel, drag and swipe rows is a key of
 `org.tuna.shell.strip.keybindings`, which lists accelerators as GNOME's
 keybinding keys do and is read live. An empty list unbinds the action. For
-example, to add niri's H and L (GNOME's minimize and lock, which the strip
-then takes in strip mode only):
+example, to add niri's H, J, K and L to the arrows (H and L are GNOME's
+minimize and lock, which the strip then takes in strip mode only):
 
 ```sh
-gsettings set org.tuna.shell.strip.keybindings focus-column-left "['<Super>Left', '<Super>h']"
-gsettings set org.tuna.shell.strip.keybindings focus-column-right "['<Super>Right', '<Super>l']"
+gsettings set org.tuna.shell.strip.keybindings focus-column-left "['<Super>Left', '<Super>comma', '<Super><Alt>Left', '<Super><Control><Alt>Left', '<Super>h']"
+gsettings set org.tuna.shell.strip.keybindings focus-window-down "['<Super>Down', '<Super><Alt>Down', '<Super><Control><Alt>Down', '<Super>j']"
+gsettings set org.tuna.shell.strip.keybindings focus-window-up "['<Super>Up', '<Super><Alt>Up', '<Super><Control><Alt>Up', '<Super>k']"
+gsettings set org.tuna.shell.strip.keybindings focus-column-right "['<Super>Right', '<Super>period', '<Super><Alt>Right', '<Super><Control><Alt>Right', '<Super>l']"
 ```
+
+`gsettings reset` on a key brings its default back.
+
+These keys are empty by default, so their actions have no chord until you
+set one ([niri-parity.md](niri-parity.md) names their niri and PaperWM
+equivalents):
+
+| Key | Effect |
+|---|---|
+| `focus-window-or-workspace-up` / `-down` | Select the window above / below in the column; at the column's end, go to the previous / next workspace |
+| `swap-window-left` / `-right` | Swap the focused window with the active one of the column on that side |
+| `focus-column-left-or-last` / `focus-column-right-or-first` | Select the column left / right, going round at the strip's ends |
+| `focus-window-up-or-bottom` / `focus-window-down-or-top` | Select the window above / below, going round inside the column |
+| `focus-column-second`, `-third`, `-fourth`, `-fifth`, `-sixth`, `-seventh`, `-eighth`, `-ninth`, `-tenth`, `-eleventh` | Select that column of the workspace; nothing when there is none |
 
 A letter means the key that types it on the active layout, so Super+R is
 the key labelled R on Dvorak too. On a layout without Latin letters, such

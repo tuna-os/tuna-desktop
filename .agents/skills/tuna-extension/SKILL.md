@@ -197,6 +197,8 @@ Event-loop rules:
   add names; they never override the theme.
 - **`Event::Shutdown` and EOF both mean exit now.** `next_event*` returns
   `None` for both.
+- **Check features.** `ext.supports(FEATURE_…)` says whether this shell
+  implements an API 1 addition; `tuna-extensions dev` prints the list.
 - **Check revocations.** `ext.granted(Capability::…)` says what the user
   left you. A revoked request comes back as `Event::Denied`, and you keep
   running.

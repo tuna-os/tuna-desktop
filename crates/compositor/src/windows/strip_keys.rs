@@ -50,6 +50,13 @@ pub(super) enum StripAction {
     TakeWindow,
     TakeAnotherWindow,
     CloseWindow,
+    FocusWindowOrWorkspace(i32),
+    SwapWindow(i32),
+    /// As `FocusColumn` and `FocusWindow`, wrapping at either end.
+    FocusColumnLoop(i32),
+    FocusWindowLoop(i32),
+    /// The column at this index, from 0 at the left.
+    FocusNthColumn(usize),
 }
 
 impl StripAction {
@@ -58,14 +65,20 @@ impl StripAction {
     pub(super) fn navigates(self) -> bool {
         matches!(
             self,
-            Self::FocusColumn(_) | Self::FocusColumnEnd(_) | Self::FocusWindow(_)
+            Self::FocusColumn(_)
+                | Self::FocusColumnEnd(_)
+                | Self::FocusWindow(_)
+                | Self::FocusWindowOrWorkspace(_)
+                | Self::FocusColumnLoop(_)
+                | Self::FocusWindowLoop(_)
+                | Self::FocusNthColumn(_)
         )
     }
 }
 
 /// Every key of `org.tuna.shell.strip.keybindings`, with the schema's
 /// default for a session without it.
-const KEYS: [(&str, StripAction, &[&str]); 45] = {
+const KEYS: [(&str, StripAction, &[&str]); 63] = {
     use StripAction as A;
     [
         (
@@ -283,6 +296,33 @@ const KEYS: [(&str, StripAction, &[&str]); 45] = {
             &["<Super><Control>t"],
         ),
         ("close-window", A::CloseWindow, &["<Super>BackSpace"]),
+        // niri's and PaperWM's further actions, without a chord.
+        (
+            "focus-window-or-workspace-up",
+            A::FocusWindowOrWorkspace(-1),
+            &[],
+        ),
+        (
+            "focus-window-or-workspace-down",
+            A::FocusWindowOrWorkspace(1),
+            &[],
+        ),
+        ("swap-window-left", A::SwapWindow(-1), &[]),
+        ("swap-window-right", A::SwapWindow(1), &[]),
+        ("focus-column-left-or-last", A::FocusColumnLoop(-1), &[]),
+        ("focus-column-right-or-first", A::FocusColumnLoop(1), &[]),
+        ("focus-window-up-or-bottom", A::FocusWindowLoop(-1), &[]),
+        ("focus-window-down-or-top", A::FocusWindowLoop(1), &[]),
+        ("focus-column-second", A::FocusNthColumn(1), &[]),
+        ("focus-column-third", A::FocusNthColumn(2), &[]),
+        ("focus-column-fourth", A::FocusNthColumn(3), &[]),
+        ("focus-column-fifth", A::FocusNthColumn(4), &[]),
+        ("focus-column-sixth", A::FocusNthColumn(5), &[]),
+        ("focus-column-seventh", A::FocusNthColumn(6), &[]),
+        ("focus-column-eighth", A::FocusNthColumn(7), &[]),
+        ("focus-column-ninth", A::FocusNthColumn(8), &[]),
+        ("focus-column-tenth", A::FocusNthColumn(9), &[]),
+        ("focus-column-eleventh", A::FocusNthColumn(10), &[]),
     ]
 };
 
@@ -501,6 +541,25 @@ mod tests {
                     .any(|o| (o.keysym, o.mods) == (b.keysym, b.mods)),
                 "{b:?} is bound twice"
             );
+        }
+    }
+
+    #[test]
+    fn the_nth_column_keys_count_from_the_second() {
+        let nth: Vec<_> = KEYS
+            .into_iter()
+            .filter_map(|(name, action, _)| match action {
+                StripAction::FocusNthColumn(index) => Some((name, index)),
+                _ => None,
+            })
+            .collect();
+        let ordinals = [
+            "second", "third", "fourth", "fifth", "sixth", "seventh", "eighth", "ninth", "tenth",
+            "eleventh",
+        ];
+        assert_eq!(nth.len(), ordinals.len());
+        for (i, ordinal) in ordinals.into_iter().enumerate() {
+            assert_eq!(nth[i], (format!("focus-column-{ordinal}").as_str(), i + 1));
         }
     }
 
