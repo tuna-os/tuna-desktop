@@ -2154,6 +2154,13 @@ jobs:
         run: |
           cargo test --locked -p tuna-shell-gtk --bin tuna-shell-gtk --no-run
           env -u WAYLAND_DISPLAY -u WAYLAND_SOCKET dbus-run-session -- xvfb-run -a env GDK_BACKEND=x11 TUNA_REQUIRE_DISPLAY=1 cargo test --locked -p tuna-shell-gtk --bin tuna-shell-gtk extensions::tests::headless_host -- --include-ignored --test-threads=1 --nocapture
+      # The brightness row without a system bus (#2247): hidden without a
+      # backlight, shown and following one with it, on real GTK widgets.
+      - name: Prove the brightness row without a system bus
+        if: matrix.shard == 1
+        run: |
+          cargo test --locked -p tuna-shell-gtk --bin tuna-shell-gtk --no-run
+          env -u WAYLAND_DISPLAY -u WAYLAND_SOCKET dbus-run-session -- xvfb-run -a env GDK_BACKEND=x11 TUNA_BRIGHTNESS_ROW_TEST=1 cargo test --locked -p tuna-shell-gtk --bin tuna-shell-gtk services::brightness_row_tests -- --test-threads=1 --nocapture
       # Extension sandbox (#1903): an extension that declares `dbus-talk`
       # reaches only the names it lists, through a real xdg-dbus-proxy on
       # a private bus, and the proxy ends with it.
