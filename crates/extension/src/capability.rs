@@ -39,10 +39,12 @@ pub enum Capability {
     /// ([`crate::decoration`]). Never changes what the control says or
     /// does.
     DecorateShell,
+    /// Subscribe to the read-only topics of [`crate::system_status`].
+    ReadSystemStatus,
 }
 
 impl Capability {
-    pub const ALL: [Capability; 7] = [
+    pub const ALL: [Capability; 8] = [
         Capability::AddIndicator,
         Capability::AddPanelMenu,
         Capability::AddQuickSettingsToggle,
@@ -50,6 +52,7 @@ impl Capability {
         Capability::SupersedeTrayItems,
         Capability::SetClipboard,
         Capability::DecorateShell,
+        Capability::ReadSystemStatus,
     ];
 
     /// The manifest and settings spelling.
@@ -62,6 +65,7 @@ impl Capability {
             Capability::SupersedeTrayItems => "supersede-tray-items",
             Capability::SetClipboard => "set-clipboard",
             Capability::DecorateShell => "decorate-shell",
+            Capability::ReadSystemStatus => "read-system-status",
         }
     }
 
@@ -77,6 +81,9 @@ impl Capability {
             Capability::SetClipboard => "Copy to the clipboard when you choose a menu row",
             Capability::DecorateShell => {
                 "Mark the Quick Settings power button with a colour and a badge"
+            }
+            Capability::ReadSystemStatus => {
+                "See how long the system has been on and whether an update is waiting for a restart"
             }
         }
     }

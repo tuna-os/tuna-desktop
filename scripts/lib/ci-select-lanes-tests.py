@@ -304,6 +304,7 @@ class Selection(unittest.TestCase):
         # The extension broker's gate (G-EXTENSION-BROKER) needs no other lane.
         for path in ("crates/extension/src/bin/broker.rs", "crates/extension/src/bin/hello.rs",
                      "crates/extension/src/broker_process.rs",
+                     "crates/extension/src/system_status.rs",
                      "crates/extension/src/link.rs", "crates/extension/src/scope.rs",
                      "crates/extension/tests/broker.rs",
                      # The dbus-talk filter's process tests run there too.
