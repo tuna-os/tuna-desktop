@@ -119,6 +119,12 @@ class Selection(unittest.TestCase):
         self.assertEqual(pr("tests/gnome-reference/pointer-a11y-reference.json"),
                          ["desktop-proofs", "gtk-shell"])
 
+    def test_the_measured_close_dialog_reference_runs_what_reads_it(self):
+        # The capture tooling's lane, and G-CLOSE-DIALOG's measured sizes.
+        for run in (0, 4):
+            self.assertEqual(pr("tests/gnome-reference/close-dialog-reference.json", run=run),
+                             ["desktop-proofs", "gtk-shell"])
+
     def test_the_measured_swipe_reference_runs_what_reads_it(self):
         # The distiller's lane, and G-SWIPE-GNOME51's replay of the capture.
         for run in (0, 4):
@@ -415,6 +421,9 @@ class Selection(unittest.TestCase):
                          ["arch-package", "marlin-image", "marlin-vm"])
         self.assertEqual(pr("scripts/lib/vm_shell_gates.py"), ["arch-package", "marlin-vm"])
         self.assertEqual(pr("scripts/lib/vm_search_gates.py"), ["arch-package", "marlin-vm"])
+        self.assertEqual(pr("scripts/lib/vm_suite_search.py"), ["arch-package", "marlin-vm"])
+        self.assertEqual(pr("packaging/marlin/vm-lane/tuna-vm-suite-search"),
+                         ["arch-package", "marlin-image", "marlin-vm"])
         self.assertEqual(pr("scripts/lib/vm_lockdown_gates.py"), ["arch-package", "marlin-vm"])
         self.assertEqual(pr("scripts/lib/vm_input_aids.py"), ["arch-package", "marlin-vm"])
         self.assertEqual(pr("packaging/marlin/vm-lane/tuna-vm-input-aids"),
@@ -546,8 +555,13 @@ class Selection(unittest.TestCase):
         # cites, so a pull request running parity-ledger adds no leg; the
         # references stay off pull requests.
         self.assertEqual(legs("pull_request"), primary)
-        for event in ("push", "schedule", "workflow_dispatch"):
-            self.assertEqual(legs(event), primary + ["native-gnome51-reference", "native-tuna-reference"])
+        full = primary + ["native-gnome51-reference", "native-tuna-reference"]
+        for event in ("push", "merge_group"):
+            self.assertEqual(legs(event), full)
+        # The report-only FlatPark suite search (#1756) downloads from
+        # FlatPark and Flathub: nothing that merges or lands waits for it.
+        for event in ("schedule", "workflow_dispatch"):
+            self.assertEqual(legs(event), full + ["marlin-vm-suite-search"])
         self.assertFalse(any("orca" in leg for event in ("pull_request", "push")
                              for leg in m.vm_matrix(event)["include"]))
 
@@ -736,6 +750,16 @@ class Selection(unittest.TestCase):
         # library, so no other lane sees it.
         for path in ("crates/clouddrive/src/drive.rs",
                      "crates/clouddrive/tests/contract.rs"):
+            for run in range(len(m.ROTATION)):
+                with self.subTest(path=path, run=run):
+                    self.assertIn('desktop-proofs', pr(path, run=run))
+                    self.assertNotIn('gtk-shell', pr(path, run=run))
+
+    def test_assist_runs_the_lane_that_proves_its_contract(self):
+        # #1825: G-ASSIST-* run in desktop-proofs; nothing installs the
+        # library, so no other lane sees it.
+        for path in ("crates/assist/src/invitation.rs",
+                     "crates/assist/tests/contract.rs"):
             for run in range(len(m.ROTATION)):
                 with self.subTest(path=path, run=run):
                     self.assertIn('desktop-proofs', pr(path, run=run))
@@ -1538,7 +1562,7 @@ class WorkflowSync(unittest.TestCase):
         # the fresh-account journey and the app-integration boot each have one
         # step, on one leg, and both legs run whenever marlin-vm does.
         steps = self.jobs["marlin-vm"]["steps"]
-        profiles = {leg["profile"] for leg in [*m.VM_PRIMARY, *m.VM_REFERENCES]}
+        profiles = {leg["profile"] for leg in [*m.VM_PRIMARY, *m.VM_REFERENCES, *m.VM_REPORT_ONLY]}
         primary = {leg["profile"] for leg in m.VM_PRIMARY}
 
         def legs(step):
@@ -1561,7 +1585,8 @@ class WorkflowSync(unittest.TestCase):
                     self.assertTrue(owners[0]["run"].startswith("test -f /mnt/vm/disk.raw && "))
                     self.assertEqual(owners[0]["env"]["PRODUCT_COMMIT"],
                                      "${{ steps.fresh-product.outputs.product_commit }}")
-        self.assertNotIn("continue-on-error", self.jobs["marlin-vm"])
+        # Only the report-only suite search may fail without failing the job.
+        self.assertEqual(self.jobs["marlin-vm"]["continue-on-error"], "${{ matrix.profile == 'suite-search' }}")
         # The integration leg builds and admits the ordinary fixture image
         # itself, from this run's package.
         by_id = {step["id"]: step for step in steps if "id" in step}
@@ -1570,7 +1595,24 @@ class WorkflowSync(unittest.TestCase):
             self.assertIn("matrix.profile == 'integration'", by_id[name]["if"], name)
         self.assertNotIn("integration", by_id["native-product"]["if"])
         self.assertEqual(by_id["bind-image"]["env"]["IMAGE_FIXTURE"],
-                         "${{ matrix.profile == 'integration' && 'lifecycle' || matrix.profile }}")
+                         "${{ (matrix.profile == 'integration' || matrix.profile == 'suite-search') "
+                         "&& 'lifecycle' || matrix.profile }}")
+
+    def test_the_suite_search_leg_reports_and_gates_nothing(self):
+        # #1756: its own boot of the ordinary fixture image, built and
+        # admitted as the integration leg's is; no other leg runs it and the
+        # ledger never reads its artifact.
+        steps = self.jobs["marlin-vm"]["steps"]
+        owner = next(step for step in steps if "--profile suite-search" in str(step.get("run", "")))
+        self.assertEqual(owner["if"], "matrix.profile == 'suite-search'")
+        for flag in ("--require-kvm", "--boots 1", "--strip-image vm-lane-artifacts/strip-image.json"):
+            self.assertIn(flag, owner["run"])
+        by_id = {step["id"]: step for step in steps if "id" in step}
+        for name in ("native-base", "fresh-product", "build-fixture", "gdm51-overlay",
+                     "inspect-image", "bind-image"):
+            self.assertIn("matrix.profile == 'suite-search'", by_id[name]["if"], name)
+        self.assertNotIn("suite-search", json.dumps(self.jobs["parity-ledger"]))
+        self.assertEqual(self.jobs["marlin-vm"]["permissions"], {"contents": "read", "actions": "read"})
 
     def test_vm_matrix_names_the_artifacts_the_vm_job_uploads(self):
         uploads = m._upload_names(self.jobs["marlin-vm"])

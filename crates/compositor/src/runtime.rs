@@ -8530,10 +8530,11 @@ impl Runtime {
             let strip_was_animating = self.manager.strip_animating();
             let mosaic_was_animating = self.manager.mosaic_animating();
             self.render()?;
-            // Mosaic's windows landed: the pointer resting on one hears where
-            // it is now, and the state file too, before the loop goes idle.
-            if mosaic_was_animating && !self.manager.mosaic_animating() {
-                if !self.is_locked() {
+            // Rendering stepped Mosaic's springs: the state file says where
+            // this frame drew its windows. Once they landed, the pointer
+            // resting on one hears where it is now, before the loop goes idle.
+            if mosaic_was_animating {
+                if !self.manager.mosaic_animating() && !self.is_locked() {
                     self.manager.repick_pointer_window(&mut self.state);
                 }
                 self.publish_state();
@@ -9024,6 +9025,9 @@ impl Runtime {
                 {
                     self.active_at = now;
                 }
+                // Read when the next strip move starts: nothing to redraw.
+                self.manager
+                    .set_move_leaves_layout(strip.move_leaves_layout.unwrap_or(false));
                 let rules = strip.window_rules.clone().unwrap_or_default();
                 if self.window_rules != rules {
                     let (parsed, skipped) = crate::window_rules::WindowRules::from_raw(&rules);
@@ -9045,6 +9049,11 @@ impl Runtime {
                 if self.manager.set_kept_workspaces(raw.kept_workspaces()) {
                     self.active_at = now;
                 }
+                self.manager.set_strip_drift_speed(
+                    strip
+                        .drift_speed
+                        .unwrap_or(crate::windows::WindowManager::STRIP_DRIFT_SPEED),
+                );
                 let keys = strip.animations.clone().unwrap_or_default();
                 if self.animation_keys.as_ref() != Some(&keys) {
                     let (settings, invalid) =

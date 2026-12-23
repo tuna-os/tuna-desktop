@@ -65,6 +65,9 @@ pub const OSD_NAMESPACE: &str = "tuna-osd";
 pub const POLKIT_NAMESPACE: &str = "tuna-polkit";
 /// GTK mount-operation prompt surface (volume passphrases and questions).
 pub const MOUNT_OPERATION_NAMESPACE: &str = "tuna-mount-operation";
+/// GTK keyring prompt surface (gnome-shell's KeyringDialog: the system
+/// prompter's passwords and confirmations for gnome-keyring and gcr clients).
+pub const KEYRING_PROMPT_NAMESPACE: &str = "tuna-keyring-prompt";
 /// GTK end-session dialog surface.
 pub const END_SESSION_NAMESPACE: &str = "tuna-shell-end-session";
 /// GTK overview preview chrome surface. Like the app grid, it takes the
