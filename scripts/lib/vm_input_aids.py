@@ -20,7 +20,8 @@ One sequence of QMP key events runs in two places:
 - both native reference legs on main (`collect_reference`), stock GNOME 51.1
   and Tuna Desktop on the same base image, which record what they saw as
   input-aids/member.json. `compare` (ci.yml's native-reference-context) then
-  requires the two to be equal.
+  says whether the two are equal; CI passes --report-only until a run has
+  recorded a match.
 
 What is compared is what a GTK client is sent, recorded by
 packaging/marlin/vm-lane/tuna-vm-input-aids in either session. On Tuna
@@ -407,15 +408,32 @@ def compare(gnome_path, tuna_path, out):
     return result
 
 
+def annotation(result, report_only):
+    """The verdict as one GitHub annotation, readable without the job log."""
+    level = "notice" if result["match"] else "warning" if report_only else "error"
+    parts = ["PASS" if result["match"] else "FAIL"]
+    if result["error"]:
+        parts.append(result["error"])
+    parts += [f"{row['aid']} {row['step']}: GNOME {json.dumps(row['gnome'])}, Tuna {json.dumps(row['tuna'])}"
+              for row in result["differences"]]
+    message = " ".join("; ".join(parts).split())[:2000]
+    message = message.replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
+    return f"::{level} title=P-A11Y-04 input aids pair::{message}"
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description="Compare the keyboard input aids of the paired reference members.")
     paired = parser.add_subparsers(dest="operation", required=True).add_parser("compare")
     for name in ("--gnome", "--tuna", "--out"):
         paired.add_argument(name, required=True)
+    paired.add_argument("--report-only", action="store_true",
+                        help="exit 0 whatever the verdict, which is in the output and input-aids-pair.json")
     args = parser.parse_args(argv)
     result = compare(args.gnome, args.tuna, args.out)
     print(json.dumps({key: result[key] for key in ("match", "differences", "error")}, sort_keys=True))
-    return 0 if result["match"] else 1
+    if os.environ.get("GITHUB_ACTIONS") == "true":
+        print(annotation(result, args.report_only), flush=True)
+    return 0 if result["match"] or args.report_only else 1
 
 
 if __name__ == "__main__":

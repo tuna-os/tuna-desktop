@@ -1274,9 +1274,12 @@ witness cannot qualify the paired stock reference.
 After the switcher, both members also run the keyboard input aids' sequence
 (`scripts/lib/vm_input_aids.py`, the V-A11Y-* gates' own) and keep
 `input-aids/member.json`. The leg does not judge it. `native-reference-context`
-runs `vm_input_aids.py compare`, which writes `input-aids-pair.json` and fails
-when a member is missing or incomplete, when GNOME 51 did not do what the
-installed gates require, or when a client was sent different input on the two.
+runs `vm_input_aids.py compare`, which writes `input-aids-pair.json`. Its
+verdict is FAIL when a member is missing or incomplete, when GNOME 51 did not do
+what the installed gates require, or when a client was sent different input on
+the two. The comparison is report-only (`--report-only`) until a run records a
+match: read the verdict from the `P-A11Y-04 input aids pair` annotation and the
+JSON, not from the job's colour.
 Mouse Keys distances are recorded, not compared. Toggle Keys' bell is not
 visible on GNOME, so the pair compares only that Caps Lock still works.
 

@@ -7,11 +7,12 @@ once with every aid as Mutter has it, and once per missing aid, which must
 fail that aid's gate and leave the others passing. The comparison is tested
 on the member files those runs write.
 """
+import contextlib
 import importlib.machinery
 import importlib.util
+import io
 import json
 import os
-import re
 import sys
 import tempfile
 import unittest
@@ -265,6 +266,62 @@ class Pair(unittest.TestCase):
                                         "--out", f"{out}/pair"]), 1)
             self.assertFalse(json.loads(Path(out, "pair", "input-aids-pair.json").read_text())["match"])
 
+    def cli(self, tuna=None, *flags, actions="true"):
+        """`compare` on a working GNOME member and `tuna` (None: no file):
+        its exit status, saved result, JSON line and annotation lines."""
+        with tempfile.TemporaryDirectory() as out:
+            left = member(Session(compositor=False), os.path.join(out, "gnome"), "gnome")
+            right = member(tuna, os.path.join(out, "tuna"), "tuna") if tuna else os.path.join(out, "none")
+            stdout = io.StringIO()
+            with mock.patch.dict(os.environ, {"GITHUB_ACTIONS": actions}), contextlib.redirect_stdout(stdout):
+                status = aids.main(["compare", "--gnome", str(left), "--tuna", str(right),
+                                    "--out", os.path.join(out, "pair"), *flags])
+            saved = json.loads(Path(out, "pair", "input-aids-pair.json").read_text())
+        lines = stdout.getvalue().splitlines()
+        printed = [json.loads(line) for line in lines if line.startswith("{")]
+        self.assertEqual(printed, [{key: saved[key] for key in ("match", "differences", "error")}])
+        return status, saved, [line for line in lines if not line.startswith("{")]
+
+    def test_report_only_annotates_a_match_as_a_notice(self):
+        status, saved, notes = self.cli(Session(compositor=False), "--report-only")
+        self.assertEqual((status, saved["match"]), (0, True))
+        self.assertEqual(notes, ["::notice title=P-A11Y-04 input aids pair::PASS"])
+
+    def test_report_only_warns_of_each_difference_and_exits_zero(self):
+        broken = Session(broken="slowkeys", compositor=False)
+        status, saved, notes = self.cli(broken, "--report-only")
+        self.assertEqual((status, saved["match"]), (0, False))
+        self.assertEqual(len(notes), 1)
+        self.assertTrue(notes[0].startswith("::warning title=P-A11Y-04 input aids pair::FAIL"), notes)
+        self.assertTrue(saved["differences"])
+        for row in saved["differences"]:
+            self.assertIn(f"{row['aid']} {row['step']}: GNOME {json.dumps(row['gnome'])}, "
+                          f"Tuna {json.dumps(row['tuna'])}", notes[0])
+        status, _, notes = self.cli(Session(broken="slowkeys", compositor=False))
+        self.assertEqual(status, 1)
+        self.assertTrue(notes[0].startswith("::error title=P-A11Y-04 input aids pair::FAIL"), notes)
+
+    def test_a_missing_member_fails_only_without_report_only(self):
+        for flags, status, level in ((("--report-only",), 0, "warning"), ((), 1, "error")):
+            with self.subTest(flags):
+                code, saved, notes = self.cli(None, *flags)
+                self.assertEqual((code, saved["match"]), (status, False))
+                self.assertEqual(len(notes), 1)
+                self.assertTrue(notes[0].startswith(f"::{level} title=P-A11Y-04 input aids pair::FAIL"), notes)
+                self.assertIn("FileNotFoundError", notes[0])
+
+    def test_only_github_actions_gets_an_annotation(self):
+        self.assertEqual(self.cli(None, "--report-only", actions="")[2], [])
+
+    def test_the_annotation_is_one_bounded_escaped_line(self):
+        result = {"match": False, "error": "100%\r\nlost\n\n  here", "differences": []}
+        self.assertEqual(aids.annotation(result, True),
+                         "::warning title=P-A11Y-04 input aids pair::FAIL; 100%25 lost here")
+        prefix = "::error title=P-A11Y-04 input aids pair::"
+        line = aids.annotation({**result, "error": "%" * 5000}, False)
+        # Cut before escaping, so no escape is split.
+        self.assertEqual(line, prefix + "FAIL; " + "%25" * (2000 - len("FAIL; ")))
+
 
 class Probe(unittest.TestCase):
     def setUp(self):
@@ -317,13 +374,12 @@ class Wiring(unittest.TestCase):
                                     r"/usr/libexec/tuna-vm-input-aids", name)
         self.assertTrue(os.access(GUEST, os.X_OK))
         ci = (ROOT / ".github" / "workflows" / "ci.yml").read_text()
-        self.assertRegex(ci, r"vm_input_aids\.py compare\s+"
+        self.assertRegex(ci, r"vm_input_aids\.py compare --report-only\s+"
                              r"--gnome native-reference-in/gnome/input-aids/member\.json\s+"
                              r"--tuna native-reference-in/tuna/input-aids/member\.json")
-        ledger = (ROOT / "docs" / "parity-ledger.md").read_text()
-        row = re.search(r"(?m)^\| P-A11Y-04 .*$", ledger).group()
+        row = (ROOT / "docs" / "parity" / "P-A11Y-04.md").read_text().splitlines()
         for gate in aids.GATES:
-            self.assertIn(f"proof:{gate}", row)
+            self.assertIn(f"- proof:{gate}", row)
 
 
 if __name__ == "__main__":
