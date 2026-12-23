@@ -31,6 +31,8 @@ mod unmanaged;
 mod x11;
 #[cfg(all(test, feature = "xwayland"))]
 mod x11_modal_tests;
+#[cfg(all(test, feature = "xwayland"))]
+mod x11_open_on_workspace_tests;
 
 pub use mosaic::MosaicOverflow;
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -201,11 +203,16 @@ struct ManagedWindow {
 enum OpenRule {
     /// No app id yet, and nobody chose a workspace for the window.
     Pending,
-    /// Sent to its named workspace; the activation it asks for as it
-    /// starts must not take focus.
-    Sent,
+    /// Sent to its named workspace at this time; the activation it asks
+    /// for as it starts must not take focus.
+    Sent(std::time::Instant),
     Done,
 }
+
+/// How long after a window was sent to its named workspace the activations
+/// it asks for still belong to its launch: an app that is already running
+/// makes the token for its new window once it has opened it.
+const LAUNCH_ACTIVATION_GRACE: std::time::Duration = std::time::Duration::from_secs(1);
 
 impl ManagedWindow {
     /// Change the presentation layout. Every change goes through here, so
@@ -3761,7 +3768,7 @@ impl WindowManager {
                 ..Default::default()
             },
         );
-        self.set_open_rule(id, OpenRule::Sent);
+        self.set_open_rule(id, OpenRule::Sent(std::time::Instant::now()));
         true
     }
 
@@ -3801,7 +3808,7 @@ impl WindowManager {
         let parents = self.transient_parents();
         crate::transient_family::raise_family(&mut self.stacking, id, &parents);
         if workspace != self.model.active_workspace() {
-            self.set_open_rule(id, OpenRule::Sent);
+            self.set_open_rule(id, OpenRule::Sent(std::time::Instant::now()));
         }
         self.follow_focus(state);
         self.relayout_strip(state);
@@ -3813,17 +3820,30 @@ impl WindowManager {
         }
     }
 
-    /// Whether this activation is the one a window sends as it starts on
-    /// the named workspace it was sent to, out of sight.
-    fn is_sent_launch_activation(&mut self, id: u64) -> bool {
+    /// Whether an activation asked for at `asked` (when its token was made)
+    /// belongs to the launch of a window sent to its named workspace, out
+    /// of sight. The launcher's token is older than the window; one from a
+    /// later click is not, and activates.
+    fn is_sent_launch_activation(&self, id: u64, asked: std::time::Instant) -> bool {
+        self.windows.get(&id).is_some_and(|window| {
+            matches!(window.open_rule, OpenRule::Sent(at) if asked < at + LAUNCH_ACTIVATION_GRACE)
+        }) && !self.on_active_workspace(id)
+    }
+
+    /// Activate `id` as its client asked. A window sent to its named
+    /// workspace opened where the user was not looking, so this goes there:
+    /// focus on a hidden workspace would not hold.
+    fn activate_for_client(&mut self, state: &mut State, id: u64) {
         let sent = self
             .windows
             .get(&id)
-            .is_some_and(|window| window.open_rule == OpenRule::Sent);
-        if sent {
-            self.set_open_rule(id, OpenRule::Done);
+            .is_some_and(|window| matches!(window.open_rule, OpenRule::Sent(_)));
+        if sent && !self.on_active_workspace(id) {
+            if let Some(workspace) = self.model.window(id).map(|entry| entry.workspace) {
+                self.switch_to_workspace(state, workspace);
+            }
         }
-        sent && !self.on_active_workspace(id)
+        self.activate(state, Some(id), self.focus_policy.raise_on_click);
     }
 
     /// Where a new floating window goes. With a real output this follows
@@ -5039,7 +5059,7 @@ impl WindowManager {
                     }
                 }
                 WindowRequest::Move(..) | WindowRequest::Resize(..) => {}
-                WindowRequest::Activate => {
+                WindowRequest::Activate(asked) => {
                     if self.is_launcher(id) {
                         let active = self.model.active_workspace();
                         if self.model.window(id).is_some_and(|w| w.workspace != active) {
@@ -5055,10 +5075,12 @@ impl WindowManager {
                             self.center_launcher(state, id);
                         }
                         self.activate(state, Some(id), true);
-                    } else if !self.is_sent_launch_activation(id) {
+                    } else if self.is_sent_launch_activation(id, asked) {
+                        self.set_demands_attention(id);
+                    } else {
                         // xdg-activation is META_CLIENT_TYPE_APPLICATION:
                         // Mutter raises it only with raise-on-click.
-                        self.activate(state, Some(id), self.focus_policy.raise_on_click);
+                        self.activate_for_client(state, id);
                     }
                 }
                 WindowRequest::DemandAttention => {

@@ -47,6 +47,9 @@
 - proof:G-SCROLL-WS-OPEN
 - cargo:open_on_workspace_opens_on_the_named_workspace_without_focus
 - cargo:open_on_workspace_ignores_the_launch_activation
+- cargo:open_on_workspace_follows_a_later_activation
+- cargo:open_on_workspace_activates_a_window_on_screen
+- cargo:open_on_workspace_places_x11_windows_by_class
 - cargo:open_on_workspace_needs_scroll_mode_and_an_existing_named_workspace
 - cargo:open_on_workspace_leaves_a_dialog_with_its_parent
 - cargo:open_on_workspace_places_a_late_app_id_once

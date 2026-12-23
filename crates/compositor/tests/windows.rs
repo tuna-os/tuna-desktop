@@ -2194,26 +2194,89 @@ fn open_on_workspace_opens_on_the_named_workspace_without_focus() {
     }
 }
 
-/// The activation an app sends with its launch token does not take focus
-/// from the active workspace either.
-#[test]
-fn open_on_workspace_ignores_the_launch_activation() {
+/// The app asks to activate the toplevel created last, with a token made
+/// at `minted`.
+fn activate_last(f: &mut Fixture, minted: std::time::Instant) {
     use smithay::wayland::xdg_activation::{
         XdgActivationHandler, XdgActivationToken, XdgActivationTokenData,
     };
-    let mut f = opening_on_mail();
-    let before = active_strip(&f);
-    let window = open_app(&mut f, Some("app.mail"), false);
-    // The toplevel created last.
     let surface = f.comp.state.toplevels().pop().unwrap().wl_surface().clone();
     f.comp.state.request_activation(
-        XdgActivationToken::from("launch".to_owned()),
-        XdgActivationTokenData::default(),
+        XdgActivationToken::from("token".to_owned()),
+        XdgActivationTokenData {
+            timestamp: minted,
+            ..Default::default()
+        },
         surface,
     );
     f.manager.reconcile(&mut f.comp.state);
-    assert_eq!(active_strip(&f), before);
-    assert_eq!(workspace_of(&f, window.id), 1);
+}
+
+/// The activations of an app's launch, with the launcher's token or one the
+/// app makes as it opens the window, do not take focus from the active
+/// workspace either; the window demands attention instead.
+#[test]
+fn open_on_workspace_ignores_the_launch_activation() {
+    for late in [false, true] {
+        let mut f = opening_on_mail();
+        let before = active_strip(&f);
+        let launch = std::time::Instant::now();
+        let window = open_app(&mut f, (!late).then_some("app.mail"), false);
+        if late {
+            name_app(&mut f, &window, "app.mail");
+        }
+        assert!(!f.manager.demands_attention(window.id));
+        for minted in [launch, std::time::Instant::now()] {
+            activate_last(&mut f, minted);
+            assert_eq!(active_strip(&f), before, "late app id {late}");
+            assert_eq!(workspace_of(&f, window.id), 1);
+            assert!(f.manager.demands_attention(window.id));
+        }
+        // Going there focuses it, which answers the demand.
+        assert!(f.manager.switch_workspace(&mut f.comp.state, 1));
+        assert_eq!(f.manager.model().focused(), Some(window.id));
+        assert!(!f.manager.demands_attention(window.id));
+    }
+}
+
+/// A later activation is the user's (a notification they clicked) and is
+/// never lost, whether or not the app sent one at launch.
+#[test]
+fn open_on_workspace_follows_a_later_activation() {
+    for at_launch in [false, true] {
+        let mut f = opening_on_mail();
+        let launch = std::time::Instant::now();
+        let window = open_app(&mut f, Some("app.mail"), false);
+        if at_launch {
+            activate_last(&mut f, launch);
+        }
+        assert_eq!(f.manager.model().active_workspace(), 0);
+        let later = std::time::Instant::now() + std::time::Duration::from_secs(2);
+        // Again after the user went back.
+        for _ in 0..2 {
+            activate_last(&mut f, later);
+            f.manager.reconcile(&mut f.comp.state);
+            assert_eq!(f.manager.model().active_workspace(), 1, "{at_launch}");
+            assert_eq!(f.manager.model().focused(), Some(window.id), "{at_launch}");
+            assert!(!f.manager.demands_attention(window.id), "{at_launch}");
+            assert!(f.manager.switch_workspace(&mut f.comp.state, 0));
+        }
+    }
+}
+
+/// Once the user has switched to the workspace the window is on screen, and
+/// even its launch activation focuses it.
+#[test]
+fn open_on_workspace_activates_a_window_on_screen() {
+    let mut f = opening_on_mail();
+    let launch = std::time::Instant::now();
+    let first = open_app(&mut f, Some("app.mail"), false);
+    let last = open_app(&mut f, Some("app.mail"), false);
+    assert!(f.manager.switch_workspace(&mut f.comp.state, 1));
+    assert!(f.manager.focus(&mut f.comp.state, Some(first.id)));
+    activate_last(&mut f, launch);
+    assert_eq!(f.manager.model().focused(), Some(last.id));
+    assert!(!f.manager.demands_attention(last.id));
 }
 
 /// Everything the map does not cover opens focused on the active

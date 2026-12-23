@@ -469,8 +469,14 @@ only in scroll mode:
   case-sensitive; the first workspace with the name wins.
 - The window becomes the last column of that workspace, without focus. The
   active workspace, its focus and its columns stay as they are, whatever
-  `open-window-position` says, and the activation an app sends as it starts
-  does not take focus either.
+  `open-window-position` says.
+- The activation an app asks for as it starts does not take focus while the
+  window is out of sight: the window demands attention instead, so GNOME's
+  "is ready" notification leads to it. On Wayland that is an activation whose
+  token was made before the window was sent there or within a second after; on
+  X11, where a request has no token, one made within that second. A later one,
+  such as from a notification you click, switches to the workspace and focuses
+  the window.
 - No workspace is created: when the name's position does not exist, the window
   opens as usual. `keep-named-workspaces` guarantees that the names exist.
 - It applies once, when a window first has an app id. If that is after the
