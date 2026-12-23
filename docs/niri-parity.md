@@ -448,6 +448,21 @@ Deferred in [#2006](https://github.com/tuna-os/tuna-desktop/issues/2006):
 - `open-on-workspace` by name: it needs window rules, which Tuna does not have;
 - PaperWM's per-workspace colour, background, directory and top-bar visibility.
 
+## Position in the strip
+
+In scroll mode the top bar shows a position bar after Activities and the
+workspace name, for the same purpose as PaperWM's window position bar: the
+bright part is the part of the active workspace's strip in view, on a track for
+the whole strip. Its tooltip and accessible name read "Column 2 of 4, showing
+25–75% of the strip" (`G-SCROLL-POSITION`). It follows focus changes, swipes and
+workspace switches, and shows from two columns on. The compositor reports where
+the view is going (`Message::StripView`), so the bar moves at once and does not
+draw the view's animation.
+
+Still to do in [#2010](https://github.com/tuna-os/tuna-desktop/issues/2010):
+PaperWM's minimap while Super is held, and scrolling over the top bar to move
+between columns.
+
 ## Gaps against niri 26.04
 
 Audited on 2026-12-09 against niri v26.04 (`resources/default-config.kdl`,
@@ -461,7 +476,7 @@ Audited on 2026-12-09 against niri v26.04 (`resources/default-config.kdl`,
 | Window heights | Mod+Ctrl+Shift+R presets, Mod+Ctrl+R reset, Mod+Shift+Minus/Equal, double-click edge resets | Super+Ctrl+Shift+R presets, Super+Ctrl+R reset, Super+Shift+Minus/Equal, pointer resize, double-click edge resets | done |
 | Centering | Mod+C, Mod+Ctrl+C, `center-focused-column`, `always-center-single-column` | Super+C, Super+Ctrl+C, clamped to the strip's ends; `center-focused-column` as a setting that Super+Shift+C cycles, with a panel icon (`G-SCROLL-FOCUS-MODE`); no `always-center-single-column`, and no PaperWM edge-snap focus mode | [#1671](https://github.com/tuna-os/tuna-desktop/issues/1671), [#2009](https://github.com/tuna-os/tuna-desktop/issues/2009) |
 | Layout options | presets, default width, gaps, struts, focus-follows-mouse `max-scroll-amount` | presets, default width, gaps, struts (`strut-left`, `-right`, `-top`, `-bottom`; no negative values) and `focus-follows-mouse-max-scroll` (with GNOME's sloppy or mouse `focus-mode`; 0 by default) in `org.tuna.shell.strip` | done |
-| Animations | `animations {}`: off, spring or easing per action, `slowdown` | off, spring or easing for workspace switches, view movement, window movement and window resize, plus PaperWM's `animation-time`, in `org.tuna.shell.strip`; no `cubic-bezier` curve and no settings for window open and close | [#2025](https://github.com/tuna-os/tuna-desktop/issues/2025) |
+| Animations | `animations {}`: off, spring or easing per action, `slowdown` | off, spring or easing for workspace switches, view movement, window movement, window resize, window open and window close (GNOME's effects by default), plus PaperWM's `animation-time`, in `org.tuna.shell.strip`; no `cubic-bezier` curve and no PaperWM `drift-speed` | [#2025](https://github.com/tuna-os/tuna-desktop/issues/2025) |
 | Windowed fullscreen | `toggle-windowed-fullscreen` | Super+Ctrl+Shift+F keeps the column and tells its client it is fullscreen (`G-SCROLL-WINDOWED-FULLSCREEN`) | done |
 | Consume / expel | Mod+[ / Mod+], Mod+, / Mod+. | same | done |
 | Focus and move | Mod+arrows, Mod+Ctrl+arrows move, Mod+Home/End, Mod+Ctrl+Home/End move | same, but focused when Super is released and Escape cancels (PaperWM); Shift+arrows move too | by design |
