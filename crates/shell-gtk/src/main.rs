@@ -3807,11 +3807,17 @@ fn build(app: &adw::Application) {
     // Scroll mode's workspace name (#2006), beside the button so that
     // Activities keeps its name and its press area.
     let workspace_label = workspace_names::label();
+    let workspace_swatch = workspace_names::Swatch::new();
+    panel_left.append(workspace_swatch.widget());
     panel_left.append(&workspace_label);
     let workspace_names = workspace_names::WorkspaceNames::new(
         workspace_names::settings(),
         layout_mode::settings(),
-        move |text| workspace_names::show(&workspace_label, text),
+        settings(STRIP_SCHEMA),
+        move |text, color| {
+            workspace_names::show(&workspace_label, text);
+            workspace_swatch.set(color);
+        },
     );
     workspace_names.set_active(active_workspace_position(&shell.borrow()));
     // Scroll mode's position bar (#2010).
@@ -3882,6 +3888,8 @@ fn build(app: &adw::Application) {
                 .is_none_or(|c| !c.input_method_actions_allowed())
         })
     });
+    // IBus input sources: their engines' names, and the global engine.
+    input_sources.connect_ibus(&ibus_properties);
     let input = ibus_properties.button.clone();
     // Escape inside a tray popover: the popover's grab delivers the key
     // to the popover, never to our window controller — each tray menu

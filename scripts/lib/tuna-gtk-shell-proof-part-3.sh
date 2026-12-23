@@ -1628,6 +1628,113 @@ PY_IBUS_PHASE
     [ "$(cat "$XIM_OUT" 2>/dev/null)" = 你好 ] || fail G-IME-XIM "X11 field did not compose through XIM: $(cat "$XIM_OUT" 2>/dev/null)"
     kill "$XIM_WINDOW" 2>/dev/null || true
     pass G-IME-XIM "the X11 field composes through XIM on the private XWayland display"
+    # IBus input sources switch like XKB ones (#346, keyboard.js
+    # activateInputSource): choosing one sets IBus's global engine, choosing
+    # an XKB source the pass-through one. The test engine is still running
+    # and the IME window has its field.
+    ibus_engine() {
+        env -u DISPLAY -u IBUS_ADDRESS -u WAYLAND_SOCKET WAYLAND_DISPLAY="$SOCKET_NAME" \
+            timeout 5 ibus engine "$@" 2>/dev/null
+    }
+    # Wait for IBus's global engine $1 and the saved order $2.
+    ibus_source_wait() {
+        end=$(($(date +%s) + 15))
+        until { [ "$(ibus_engine)" = "$1" ] &&
+            [ "$(gsettings get org.gnome.desktop.input-sources mru-sources)" = "$2" ]; } ||
+            [ "$(date +%s)" -gt "$end" ]; do sleep 0.2; done
+        [ "$(ibus_engine)" = "$1" ] ||
+            fail G-INPUT-SOURCE-IBUS "$3: IBus's engine is $(ibus_engine), not $1"
+        [ "$(gsettings get org.gnome.desktop.input-sources mru-sources)" = "$2" ] ||
+            fail G-INPUT-SOURCE-IBUS "$3: mru-sources is $(gsettings get org.gnome.desktop.input-sources mru-sources), not $2"
+    }
+    # The switcher is gone and the field has the keyboard and its input
+    # method again. The bridge's focus report is advisory, as in
+    # G-IME-CANDIDATES; what the typing leaves in the field decides.
+    ibus_source_field() {
+        cstate '.focused_app_id == "tuna-ime" and (.layers | all(.namespace != "tuna-input-source-switcher"))' "IME field after $1" ||
+            fail G-INPUT-SOURCE-IBUS "$1: the IME window does not have the keyboard"
+        end=$(($(date +%s) + 5))
+        until [ "$(grep -c 'tuna-ibus-bridge: text field focused' "$LOG")" -gt \
+                "$(grep -c 'tuna-ibus-bridge: text field left' "$LOG")" ] ||
+            [ "$(date +%s)" -gt "$end" ]; do sleep 0.2; done
+        xdotool key End
+    }
+    # Type "nihao " and wait for the field to hold $1.
+    ibus_source_type() {
+        xdotool type --delay 100 nihao
+        xdotool key space
+        end=$(($(date +%s) + 10))
+        until [ "$(cat "$IME_OUT")" = "$1" ] || [ "$(date +%s)" -gt "$end" ]; do sleep 0.2; done
+        [ "$(cat "$IME_OUT")" = "$1" ] ||
+            fail G-INPUT-SOURCE-IBUS "$2: the field holds '$(cat "$IME_OUT")', not '$1'"
+    }
+    ibus_sources_before="$(gsettings get org.gnome.desktop.input-sources sources)"
+    ibus_mru_before="$(gsettings get org.gnome.desktop.input-sources mru-sources)"
+    ibus_engine_before="$(ibus_engine)" || fail G-INPUT-SOURCE-IBUS "IBus names no global engine"
+    ibus_keyboard_before="$(jq -c '[.keyboard.layouts, .keyboard.layout]' "$CSTATE")"
+    cstate '.windows | any(.app_id == "tuna-xim") | not' "XIM window gone" ||
+        fail G-INPUT-SOURCE-IBUS "the XIM window did not close"
+    # Click the field, as G-IME-CANDIDATES does, and empty it.
+    "$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-ime "$ARTIFACTS/a11y-ibus-source-field.json" 20 ||
+        fail G-INPUT-SOURCE-IBUS "entry dump failed"
+    read -r ime_x ime_y <<EOF
+$(jq -r '.windows[] | select(.app_id == "tuna-ime") | .rect | "\(.[0]) \(.[1])"' "$CSTATE")
+EOF
+    read -r ex ey ew eh <<EOF
+$(jq -r '[.[] | select(.name == "IME Field") | .bounds] | .[0] | "\(.[0]) \(.[1]) \(.[2]) \(.[3])"' "$ARTIFACTS/a11y-ibus-source-field.json")
+EOF
+    { [ "$ex" = null ] || [ -z "$ex" ]; } && fail G-INPUT-SOURCE-IBUS "no IME Field bounds to click"
+    [ -n "$ime_y" ] || fail G-INPUT-SOURCE-IBUS "the IME window is gone"
+    xdotool mousemove --window "$WID" $((ime_x + ex + ew / 2)) $((ime_y + ey + eh / 2)) click 1
+    ibus_source_field "clicking the field"
+    xdotool key ctrl+a
+    xdotool key BackSpace
+    end=$(($(date +%s) + 10))
+    until [ ! -s "$IME_OUT" ] || [ "$(date +%s)" -gt "$end" ]; do sleep 0.2; done
+    [ ! -s "$IME_OUT" ] || fail G-INPUT-SOURCE-IBUS "the field did not empty: $(cat "$IME_OUT")"
+    # One source first, so that English (US) is the most recent of three.
+    tuna_gsettings_set org.gnome.desktop.input-sources sources "[('xkb', 'us')]"
+    cstate '.keyboard.layouts == ["English (US)"]' "one source before IBus" ||
+        fail G-INPUT-SOURCE-IBUS "the source list did not become one"
+    tuna_gsettings_set org.gnome.desktop.input-sources sources "[('xkb', 'us'), ('xkb', 'de'), ('ibus', 'tuna-test')]"
+    # The keymap holds the XKB sources only.
+    cstate '.keyboard.layouts == ["English (US)", "German"] and .keyboard.layout == "English (US)"' "two layouts, three sources" ||
+        fail G-INPUT-SOURCE-IBUS "the XKB sources did not become the keymap"
+    # An XKB source is current: the shell takes the test engine, which made
+    # itself global, off the field.
+    ibus_source_wait xkb:us::eng "$ibus_mru_before" "with English (US) current"
+    ibus_source_field "the new sources"
+    ibus_source_type "nihao " "with English (US) current"
+    # Held: the third most recent source is the engine, by its name.
+    xdotool keydown Super_L
+    xdotool key space
+    cstate '.layers | any(.namespace == "tuna-input-source-switcher")' "held switcher" ||
+        { xdotool keyup Super_L; fail G-INPUT-SOURCE-IBUS "Super+Space did not open the switcher"; }
+    xdotool key space
+    a11y_until "$ARTIFACTS/a11y-ibus-source-popup.json" 'any(.[]; .name == "Tuna Desktop Test" and .showing)' ||
+        { xdotool keyup Super_L; fail G-INPUT-SOURCE-IBUS "the held switcher did not list Tuna Desktop Test"; }
+    scrot -o "$ARTIFACTS/ibus-source-popup.png" >/dev/null
+    xdotool keyup Super_L
+    ibus_source_wait tuna-test "[('ibus', 'tuna-test'), ('xkb', 'us'), ('xkb', 'de')]" "after the held switch"
+    jq -e '.keyboard.layout == "English (US)"' "$CSTATE" >/dev/null ||
+        fail G-INPUT-SOURCE-IBUS "the engine's us layout is not active"
+    ibus_source_field "the held switch"
+    ibus_source_type "nihao 你好" "with the IBus source current"
+    # A tap flips back to the source before it.
+    xdotool key super+space
+    ibus_source_wait xkb:us::eng "[('xkb', 'us'), ('ibus', 'tuna-test'), ('xkb', 'de')]" "after the tap back"
+    ibus_source_field "the tap back"
+    ibus_source_type "nihao 你好nihao " "back on English (US)"
+    # As it was: without an IBus source the shell sets the pass-through
+    # engine once more and then leaves IBus alone.
+    tuna_gsettings_set org.gnome.desktop.input-sources sources "$ibus_sources_before"
+    cstate "[.keyboard.layouts, .keyboard.layout] == $ibus_keyboard_before" "keymap restored" ||
+        fail G-INPUT-SOURCE-IBUS "the keymap did not return to $ibus_keyboard_before"
+    tuna_gsettings_set org.gnome.desktop.input-sources mru-sources "$ibus_mru_before"
+    ibus_source_wait xkb:us::eng "$ibus_mru_before" "with the sources restored"
+    ibus_engine "$ibus_engine_before" >/dev/null || true
+    ibus_source_wait "$ibus_engine_before" "$ibus_mru_before" "with the engine restored"
+    pass G-INPUT-SOURCE-IBUS "Super+Space switches to an IBus source and back: its engine composes 你好 between Latin text, the held switcher shows its name, and mru-sources keeps it"
     # shellcheck disable=SC2086 # two pids
     kill $IME_PIDS 2>/dev/null || true
     IME_PIDS=""
@@ -2932,6 +3039,54 @@ xdotool key ctrl+alt+Left
 cstate ".active_workspace == $ws_name_home" "workspace restored after the names" ||
     fail G-SCROLL-WS-NAME "Ctrl+Alt+Left did not return to the first workspace"
 pass G-SCROLL-WS-NAME "the panel shows the active workspace's workspace-names entry in scroll mode only and follows a switch"
+sleep 1
+
+# The colour of a named workspace (#2006): workspace-colors draws a mark
+# just left of the name, live, and the name goes back without it.
+ws_color_label() {
+    a11y_until "$ARTIFACTS/a11y-scroll-ws-color-$1.json" \
+        "any(.[]; .showing and .role == \"label\" and .name == \"Gate Mail\" and .bounds[2] > 0 and ($2))" || return 1
+    read -r ws_color_x ws_color_y <<EOF
+$(jq -r '[.[] | select(.showing and .role == "label" and .name == "Gate Mail")][0].bounds |
+    "\(.[0] | floor) \(.[1] + .[3] / 2 | floor)"' "$ARTIFACTS/a11y-scroll-ws-color-$1.json")
+EOF
+}
+# Whether the pixel $2,$3 of the screenshot $1 is the mark's green.
+ws_color_seen() {
+    ws_color_px="$(px "$1" "$2" "$3")"
+    read -r ws_color_r ws_color_g ws_color_b <<PIXEL
+$ws_color_px
+PIXEL
+    [ "${ws_color_r:-255}" -le 60 ] && [ "${ws_color_g:-0}" -ge 180 ] && [ "${ws_color_b:-255}" -le 60 ]
+}
+tuna_gsettings_set org.gnome.desktop.wm.preferences workspace-names "$ws_name_list"
+tuna_gsettings_set org.tuna.shell.wm layout-mode scrolling
+cstate '.session_mode == "scroll"' "scroll for the workspace colour" ||
+    fail G-SCROLL-WS-COLOR "layout-mode scrolling did not enter scroll mode"
+ws_color_label plain true || fail G-SCROLL-WS-COLOR "the panel does not show the workspace's name"
+ws_color_plain_x="$ws_color_x"
+tuna_gsettings_set org.tuna.shell.strip workspace-colors "{'Gate Mail': '#00c800'}"
+ws_color_label marked ".bounds[0] >= $((ws_color_plain_x + 10))" ||
+    fail G-SCROLL-WS-COLOR "workspace-colors made no room for a mark before the name"
+ws_color_mark_x=$((ws_color_x - 8))
+sleep 0.5
+scrot -o "$ARTIFACTS/24o-scroll-workspace-color.png" >/dev/null
+ws_color_seen "$ARTIFACTS/24o-scroll-workspace-color.png" "$ws_color_mark_x" "$ws_color_y" ||
+    fail G-SCROLL-WS-COLOR "the workspace's colour is not drawn left of its name (pixel $ws_color_px)"
+tuna_gsettings_reset org.tuna.shell.strip workspace-colors
+ws_color_label reset ".bounds[0] < $((ws_color_plain_x + 1))" ||
+    fail G-SCROLL-WS-COLOR "the name did not go back to its place without a colour"
+sleep 0.5
+scrot -o "$ARTIFACTS/24o-scroll-workspace-color-reset.png" >/dev/null
+for ws_color_at in "$ws_color_mark_x" $((ws_color_x - 8)); do
+    ! ws_color_seen "$ARTIFACTS/24o-scroll-workspace-color-reset.png" "$ws_color_at" "$ws_color_y" ||
+        fail G-SCROLL-WS-COLOR "the workspace's colour still shows after the reset (pixel $ws_color_px)"
+done
+tuna_gsettings_reset org.gnome.desktop.wm.preferences workspace-names
+tuna_gsettings_set org.tuna.shell.wm layout-mode windowed
+cstate ".session_mode == \"gnome\" and .active_workspace == $ws_name_home" "floating after the workspace colour" ||
+    fail G-SCROLL-WS-COLOR "layout-mode windowed did not leave scroll mode on the first workspace"
+pass G-SCROLL-WS-COLOR "workspace-colors draws the active workspace's colour just left of its name, live, and a reset removes it"
 sleep 1
 
 # Named workspaces that always exist (#2006): keep-named-workspaces keeps

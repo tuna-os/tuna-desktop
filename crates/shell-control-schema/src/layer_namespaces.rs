@@ -72,6 +72,9 @@ pub const MOUNT_OPERATION_NAMESPACE: &str = "tuna-mount-operation";
 pub const KEYRING_PROMPT_NAMESPACE: &str = "tuna-keyring-prompt";
 /// GTK end-session dialog surface.
 pub const END_SESSION_NAMESPACE: &str = "tuna-shell-end-session";
+/// GTK welcome dialog surface (gnome-shell's WelcomeDialog). A login opens
+/// it over the overview, whose keyboard it takes until it closes.
+pub const WELCOME_NAMESPACE: &str = "tuna-welcome";
 /// GTK overview preview chrome surface. Like the app grid, it takes the
 /// keyboard from the search surface while it asks for it exclusively
 /// (keyboard navigation of GNOME's window picker).

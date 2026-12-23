@@ -36,7 +36,7 @@ use tuna_compositor::windows::{
     TAB_KEYCODE, T_KEYCODE, W_KEYCODE,
 };
 use tuna_compositor::TestCompositor;
-use tuna_shell_control::SwitcherAction;
+use tuna_shell_control::{SwitcherAction, WELCOME_NAMESPACE};
 use wayland_client::{
     protocol::{
         wl_buffer::WlBuffer,
@@ -3492,6 +3492,91 @@ fn overview_keyboard_moves_into_the_app_grid_and_back_to_search() {
     f.manager.reconcile(&mut f.comp.state);
     assert!(!f.manager.overview_focus_held());
     assert_eq!(f.manager.model().focused(), Some(f.id_a));
+}
+
+/// Escape as the welcome dialog's and the overview's clients see it.
+fn tap_escape(f: &mut Fixture, dialog: &mut ShellLayer, search: &mut ShellLayer) {
+    dialog.2.keys.clear();
+    search.2.keys.clear();
+    press(&mut f.manager, &mut f.comp, ESCAPE_KEYCODE);
+    release(&mut f.manager, &mut f.comp, ESCAPE_KEYCODE);
+    for layer in [dialog, search] {
+        layer.2.synced = false;
+        layer.0.display().sync(&layer.1.handle(), ());
+        pump(&mut f.comp, &mut layer.1, &mut layer.2, |c| c.synced);
+    }
+}
+
+type ShellLayer = (
+    Connection,
+    EventQueue<Client>,
+    Client,
+    WlSurface,
+    ZwlrLayerSurfaceV1,
+);
+
+/// A login opens the overview, and GNOME's welcome dialog is modal over it
+/// (#2530): the dialog has the keyboard whichever of the two maps first, and
+/// closing it gives the keyboard to the search entry.
+#[test]
+fn the_welcome_dialog_holds_the_keyboard_over_the_startup_overview() {
+    for dialog_first in [true, false] {
+        let mut f = two_windows();
+        f.manager.set_overview_open(true);
+        let mut map = |namespace| {
+            let layer = shell_layer(&mut f.comp, namespace, KeyboardInteractivity::Exclusive);
+            f.manager.reconcile(&mut f.comp.state);
+            layer
+        };
+        let (mut dialog, mut search) = if dialog_first {
+            let dialog = map(WELCOME_NAMESPACE);
+            (dialog, map(OVERVIEW_NAMESPACE))
+        } else {
+            let search = map(OVERVIEW_NAMESPACE);
+            (map(WELCOME_NAMESPACE), search)
+        };
+        assert!(f.manager.overview_focus_held());
+        assert!(f.comp.state.welcome_dialog_open());
+        let escape = vec![(ESCAPE_KEYCODE, true), (ESCAPE_KEYCODE, false)];
+        tap_escape(&mut f, &mut dialog, &mut search);
+        assert_eq!(dialog.2.keys, escape, "dialog first: {dialog_first}");
+        assert!(search.2.keys.is_empty(), "Escape leaked to the overview");
+
+        // Skip: the dialog goes, the overview is still open.
+        dialog.4.destroy();
+        dialog.3.destroy();
+        dialog.2.synced = false;
+        dialog.0.display().sync(&dialog.1.handle(), ());
+        pump(&mut f.comp, &mut dialog.1, &mut dialog.2, |c| c.synced);
+        f.manager.reconcile(&mut f.comp.state);
+        assert!(!f.comp.state.welcome_dialog_open());
+        tap_escape(&mut f, &mut dialog, &mut search);
+        assert_eq!(search.2.keys, escape, "dialog first: {dialog_first}");
+    }
+}
+
+/// An exclusive surface mapped before the overview opened has the keyboard
+/// again once it closes, not the window behind it (#2530).
+#[test]
+fn an_exclusive_layer_gets_the_keyboard_back_when_the_overview_closes() {
+    let mut f = two_windows();
+    let mut dialog = shell_layer(
+        &mut f.comp,
+        "a-modal-dialog",
+        KeyboardInteractivity::Exclusive,
+    );
+    f.manager.reconcile(&mut f.comp.state);
+    let mut search = shell_layer(&mut f.comp, OVERVIEW_NAMESPACE, KeyboardInteractivity::None);
+    f.manager.set_overview_open(true);
+    f.manager.reconcile(&mut f.comp.state);
+    assert!(f.manager.overview_focus_held());
+    f.manager.set_overview_open(false);
+    f.manager.reconcile(&mut f.comp.state);
+    tap_escape(&mut f, &mut dialog, &mut search);
+    assert_eq!(
+        dialog.2.keys,
+        vec![(ESCAPE_KEYCODE, true), (ESCAPE_KEYCODE, false)]
+    );
 }
 
 #[test]

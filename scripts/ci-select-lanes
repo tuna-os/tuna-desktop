@@ -542,6 +542,9 @@ OWNED = [
     # G-STARTUP-ANIM-* (#1452): GNOME 51 runStartupAnimation pixel proof.
     ("scripts/tuna-startup-animation-proof", ["gtk-shell"]),
     ("scripts/lib/startup_anim_proof.py", ["gtk-shell"]),
+    # G-SCREENSHOT-FLASH-* (#492): GNOME 51's Flashspot by nested pixels.
+    ("scripts/tuna-screenshot-flash-proof", ["gtk-shell"]),
+    ("scripts/lib/tuna-screenshot-flash-client.py", ["gtk-shell"]),
     # G-LAUNCHER-* (#1686): launcher placement rule against wp_security_context_v1.
     ("scripts/tuna-launcher-proof", ["gtk-shell"]),
     ("crates/compositor/examples/tuna-launcher-bridge.rs", ["gtk-shell"]),
@@ -870,6 +873,8 @@ NO_LANE = [
     "scripts/try-tuna-desktop*",
     "scripts/tuna-corral-*",
     "scripts/lib/corral_*.py",
+    "scripts/lib/corral_qemu_disk.go",
+    ".github/workflows/session-restore-journey.yml",
     "scripts/tuna-variant-qualification",
     "scripts/tuna-hero-media",
     # The real-Chromium xdg_toplevel_drag stage (#1742): run by hand against an
