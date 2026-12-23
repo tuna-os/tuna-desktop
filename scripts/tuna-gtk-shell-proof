@@ -417,6 +417,10 @@
 #                  proves libinput device state
 #   G-INPUT-PANEL  the panel's keyboard indicator hides for one source,
 #                  lists the sources and opens Keyboard Settings
+#   G-INPUT-SOURCE-IBUS an IBus source switches like an XKB one: its engine
+#                  becomes IBus's global engine and composes, an XKB source
+#                  types Latin again, the held popup shows its name and
+#                  mru-sources keeps it (#346)
 #   G-INPUT-SOURCE-MRU Super+Space flips between the two most recent
 #                  sources (also when Super is up before the popup holds
 #                  the keyboard), the held popup steps through the MRU
