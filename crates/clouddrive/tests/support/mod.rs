@@ -61,6 +61,11 @@ impl MockRemote {
         Some(String::from_utf8(content.clone()).unwrap())
     }
 
+    /// Every file on the remote, sorted.
+    pub fn paths(&self) -> Vec<String> {
+        self.lock().files.keys().cloned().collect()
+    }
+
     pub fn set_offline(&self, offline: bool) {
         self.lock().offline = offline;
     }

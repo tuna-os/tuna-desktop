@@ -3,8 +3,9 @@
 //!
 //! - [`engine::Engine`] is what a storage service must do. No real engine
 //!   exists yet; the tests have an in-memory one.
-//! - [`drive::Drive`] keeps a local folder in step with an engine, and its
-//!   pins and synced versions across a restart.
+//! - [`drive::Drive`] keeps a local folder in step with an engine, uploads
+//!   the new files it finds there, and keeps its pins and synced versions
+//!   across a restart.
 //! - [`service`] serves drives as `org.tuna.CloudDrive1`.
 //!
 //! This is a library only: nothing installs or starts it.

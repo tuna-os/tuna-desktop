@@ -227,7 +227,8 @@ fn assert_rejected(f: &mut Fixture, identity: &str) {
     f.drive = Some(f.open(identity).unwrap());
     let aside = f.drive().rejected_store().expect("rejected").to_owned();
     assert_eq!(fs::read(&aside).unwrap(), rejected);
-    assert!(!f.store().exists());
+    // Replaced by a store without records.
+    assert!(f.stored().contains("\"items\":{}"), "{}", f.stored());
     f.sync();
     assert_eq!(f.read("a.txt"), "one");
     assert_eq!(f.names(), ["a.txt"]);
@@ -270,7 +271,9 @@ fn a_damaged_store_is_kept_aside_and_loses_no_file() {
     // Each is a change to a good store: (what, by what).
     for (from, to) in [
         ("{", "not json {"),
-        ("\"version\":1", "\"version\":2"),
+        ("\"version\":2", "\"version\":1"),
+        ("\"version\":2", "\"version\":3"),
+        ("\"local_files_held\":false,", ""),
         ("\"a.txt\"", "\"../a.txt\""),
         ("\"a.txt\"", "\"/a.txt\""),
         ("\"digest\":\"", "\"digest\":\"0"),
@@ -400,12 +403,15 @@ fn a_store_inside_the_drive_is_refused() {
 #[test]
 fn the_store_is_private_and_written_only_when_it_changes() {
     let f = Fixture::new(&[("a.txt", "one"), ("b.txt", "one")]);
+    // Written on opening. Each save makes a new file, so a new inode.
+    let opened = fs::metadata(f.store()).unwrap();
+    assert_eq!(opened.permissions().mode() & 0o7777, 0o600);
     f.sync();
-    assert!(!f.store().exists());
+    assert_eq!(fs::metadata(f.store()).unwrap().ino(), opened.ino());
     f.pin("a.txt").unwrap();
     let metadata = fs::metadata(f.store()).unwrap();
+    assert_ne!(metadata.ino(), opened.ino());
     assert_eq!(metadata.permissions().mode() & 0o7777, 0o600);
-    // Each save makes a new file, so a new inode.
     f.pin("a.txt").unwrap();
     f.drive().open("a.txt", &|_| {}).unwrap();
     f.sync();
@@ -495,4 +501,91 @@ fn a_later_operation_retries_a_failed_save() {
     assert_eq!(f.names(), ["a.txt"]);
     let conflicts = |event: &Event| matches!(event, Event::Conflict { .. });
     assert!(!events.borrow().iter().any(conflicts));
+}
+
+#[test]
+fn local_files_of_another_account_are_held_until_accepted() {
+    let mut f = Fixture::new(&[]);
+    f.write("private.txt", "alice's");
+    f.sync();
+    f.stop();
+    f.remote.remove("private.txt");
+    f.remote.write("both.txt", "remote");
+    f.write("both.txt", "remote");
+
+    // Another account's drive over the same folder.
+    let bob = "mock:bob";
+    f.drive = Some(f.open(bob).unwrap());
+    assert!(f.drive().rejected_store().is_some());
+    for restarted in [false, true] {
+        if restarted {
+            f.stop();
+            f.drive = Some(f.open(bob).unwrap());
+            assert_eq!(f.drive().rejected_store(), None);
+        }
+        assert!(f.drive().local_files_held());
+        let report = f.drive().sync(&|_| {}).unwrap();
+        assert_eq!(report.held, ["private.txt"]);
+        assert!(report.failed.is_empty(), "{:?}", report.failed);
+        // What the remote lists syncs as ever.
+        assert_eq!(f.state("both.txt"), ItemState::Synced);
+        assert_eq!(f.remote.paths(), ["both.txt"]);
+        assert_eq!(f.read("private.txt"), "alice's");
+    }
+
+    f.drive().accept_local_files().unwrap();
+    assert!(!f.drive().local_files_held());
+    // Lifted for good, also before anything else is saved.
+    f.stop();
+    f.drive = Some(f.open(bob).unwrap());
+    assert!(!f.drive().local_files_held());
+    assert!(f.drive().sync(&|_| {}).unwrap().held.is_empty());
+    assert_eq!(f.remote.read("private.txt").unwrap(), "alice's");
+}
+
+#[test]
+fn a_lost_store_over_a_folder_with_files_holds_them() {
+    let mut f = Fixture::new(&[]);
+    f.write("a.txt", "one");
+    f.stop();
+    fs::remove_file(f.store()).unwrap();
+    f.restart();
+    assert!(f.drive().local_files_held());
+    assert_eq!(f.drive().sync(&|_| {}).unwrap().held, ["a.txt"]);
+    assert!(f.remote.paths().is_empty());
+}
+
+#[test]
+fn a_drive_that_started_empty_does_not_hold_after_a_restart() {
+    let mut f = Fixture::new(&[]);
+    assert!(!f.drive().local_files_held());
+    // Nothing but the opening has written the store.
+    f.write("a.txt", "one");
+    f.restart();
+    assert!(!f.drive().local_files_held());
+    f.sync();
+    assert_eq!(f.remote.read("a.txt").unwrap(), "one");
+}
+
+#[test]
+fn a_failed_save_leaves_local_files_held() {
+    let mut f = Fixture::new(&[]);
+    f.write("a.txt", "one");
+    f.stop();
+    fs::remove_file(f.store()).unwrap();
+    f.start();
+    f.break_store();
+    assert!(matches!(
+        f.drive().accept_local_files(),
+        Err(DriveError::Local(_))
+    ));
+    assert!(f.drive().local_files_held());
+    f.mend_store();
+    assert_eq!(f.drive().sync(&|_| {}).unwrap().held, ["a.txt"]);
+    assert!(f.remote.paths().is_empty());
+    f.restart();
+    assert!(f.drive().local_files_held());
+    f.drive().accept_local_files().unwrap();
+    f.sync();
+    assert_eq!(f.remote.paths(), ["a.txt"]);
 }
