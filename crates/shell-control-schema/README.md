@@ -221,8 +221,16 @@ before decoding.
   older two keep their bytes (`PlainBlurEffects`, `PlainBlurPartStyle`): a
   0.90 shell's still decode, and the shell sends them to a 0.90 compositor
   (#2244).
-- Strip position (0.92): `Message::StripView { view: Option<StripView> }`
-  (compositor to shell, peers >=92) tells the top bar's position bar how many
+- Lock-screen web login (0.92): `AuthService::WebLogin` and
+  `AuthEvent::WebLogin { sequence, button, message, url, code }` (both
+  appended, peers >=92) offer SSSD's `eidp` login through GDM. `AnswerQuery`
+  answers it with an empty answer once the user is done; anything else is
+  dropped, and only GDM's result unlocks. `web_login_valid` bounds it
+  (`MAX_WEB_LOGIN_LABEL_LEN`, `MAX_WEB_LOGIN_URL_LEN`, `MAX_AUTH_TEXT_LEN`,
+  an http or https URL); decoding refuses anything else, and `Debug` never
+  shows its texts (#366).
+- Strip position (0.93): `Message::StripView { view: Option<StripView> }`
+  (compositor to shell, peers >=93) tells the top bar's position bar how many
   columns the active workspace's scroll-mode strip has, which one is focused
   and which part of the strip is in view, in thousandths
   (`STRIP_VIEW_SCALE`). `None` outside scroll mode, on an empty strip and

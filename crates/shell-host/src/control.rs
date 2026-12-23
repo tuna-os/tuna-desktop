@@ -194,7 +194,7 @@ pub enum Handled {
     /// Whether a window reaches the GTK top bar (0.63): the opt-in shell
     /// blur turns the bar opaque while it holds.
     WindowNearPanel(bool),
-    /// Where scroll mode's view is in the strip (0.92), for the top bar's
+    /// Where scroll mode's view is in the strip (0.93), for the top bar's
     /// position bar; `None` while there is no strip to show.
     StripView(Option<tuna_shell_control::StripView>),
     /// An overview window drag started or ended (0.67): the dash fades.

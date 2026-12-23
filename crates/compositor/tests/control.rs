@@ -1656,16 +1656,16 @@ fn startup_sequences_require_minor53() {
 }
 
 /// The position bar's view (#2010): sent on change, to a shell joining
-/// mid-state, and never to a peer older than 0.92.
+/// mid-state, and never to a peer older than 0.93.
 #[test]
-fn strip_view_is_sent_on_change_and_to_newcomers_from_minor_92() {
+fn strip_view_is_sent_on_change_and_to_newcomers_from_minor_93() {
     let view = Some(tuna_shell_control::StripView {
         columns: 3,
         focused: Some(0),
         start: 0,
         end: 669,
     });
-    for minor in [91, 92] {
+    for minor in [92, 93] {
         let dir = private_tempdir();
         let path = dir.path().join("control.sock");
         let mut hub =
@@ -1703,7 +1703,7 @@ fn strip_view_is_sent_on_change_and_to_newcomers_from_minor_92() {
                 _ => {}
             }
         }
-        let expected = if minor >= 92 {
+        let expected = if minor >= 93 {
             vec![view, None]
         } else {
             vec![]

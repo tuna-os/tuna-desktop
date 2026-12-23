@@ -737,7 +737,10 @@ Exit: two VMs with two accounts.
 
 ### Phase 3: accounts portal prototype (2 to 3 weeks)
 
-Tracked in #1548.
+Tracked in #1548. The prototype has landed, with
+`scripts/tuna-accounts-portal-proof` as its proof. The Settings row is
+follow-up work in tuna-os/ohio; the installed-Flatpak proof and the
+upstream proposal continue under phase 5 (#1549).
 
 Build `org.tunaos.portal.Accounts`, the consent dialog in the shell, and
 the grants in Settings.
