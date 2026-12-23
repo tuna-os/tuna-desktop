@@ -149,6 +149,38 @@ impl<T: Write> Write for Hashing<T> {
     }
 }
 
+/// Reads exactly `left` more bytes: the rest of a longer source is left alone,
+/// and a shorter one fails.
+pub struct Exactly<T> {
+    inner: T,
+    left: u64,
+}
+
+impl<T> Exactly<T> {
+    pub fn new(inner: T, size: u64) -> Self {
+        Self { inner, left: size }
+    }
+
+    pub fn left(&self) -> u64 {
+        self.left
+    }
+}
+
+impl<T: Read> Read for Exactly<T> {
+    fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+        let most = usize::try_from(self.left).map_or(buffer.len(), |left| left.min(buffer.len()));
+        if most == 0 {
+            return Ok(0);
+        }
+        let count = self.inner.read(&mut buffer[..most])?;
+        if count == 0 {
+            return Err(io::ErrorKind::UnexpectedEof.into());
+        }
+        self.left -= count as u64;
+        Ok(count)
+    }
+}
+
 /// A finished or partial download beside its target; removed when dropped
 /// unless it was installed.
 pub struct Temporary {
@@ -574,6 +606,21 @@ pub mod tests {
         if let Some(hook) = WHILE_ASIDE.take() {
             hook();
         }
+    }
+
+    #[test]
+    fn exactly_the_given_size_is_read() {
+        let read = |size| {
+            let mut read = Vec::new();
+            let result = Exactly::new(&b"12345"[..], size).read_to_end(&mut read);
+            (result.map_err(|error| error.kind()), read)
+        };
+        // A file that grew is read as far as it went before.
+        assert_eq!(read(3), (Ok(3), b"123".to_vec()));
+        assert_eq!(read(5), (Ok(5), b"12345".to_vec()));
+        assert_eq!(read(0), (Ok(0), Vec::new()));
+        // One that shrank is not taken for complete.
+        assert_eq!(read(6).0, Err(io::ErrorKind::UnexpectedEof));
     }
 
     #[test]

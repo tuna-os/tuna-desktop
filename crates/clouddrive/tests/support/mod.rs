@@ -4,6 +4,8 @@
 // Each test binary uses its own part of this module.
 #![allow(dead_code)]
 
+pub mod webdav;
+
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::{Read, Write};
 use std::sync::{Mutex, MutexGuard};
@@ -195,12 +197,14 @@ impl Engine for MockRemote {
         &self,
         path: &str,
         content: &mut dyn Read,
+        size: u64,
         replaces: Option<&Revision>,
     ) -> Result<Revision, EngineError> {
         let mut bytes = Vec::new();
         content
             .read_to_end(&mut bytes)
             .map_err(EngineError::Local)?;
+        assert_eq!(bytes.len() as u64, size, "{path}");
         let hook = self.up()?.before_upload.take();
         if let Some(hook) = hook {
             hook();
