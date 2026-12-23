@@ -15,6 +15,7 @@
 - cargo:window_rules_match_the_exact_app_id_or_a_regex_between_slashes
 - cargo:window_rules_need_every_matcher_and_the_last_match_wins
 - cargo:window_rules_skip_and_report_each_invalid_rule
+- cargo:window_rules_documented_command_survives_the_shell
 - cargo:each_strip_key_changed_alone_is_read_live
 
 **Evidence:**

@@ -204,4 +204,32 @@ mod tests {
         );
         assert_eq!(rules.default_column_width(Some("a"), ""), Some(0.25));
     }
+
+    /// Runs the guide's command through a shell, as a reader pastes it: its
+    /// quoting must leave the regular expression it shows.
+    #[test]
+    fn window_rules_documented_command_survives_the_shell() {
+        let guide = include_str!("../../../docs/niri-parity.md");
+        let command = guide
+            .split("```sh\n")
+            .skip(1)
+            .filter_map(|block| block.split("```").next())
+            .find(|block| block.contains("org.tuna.shell.strip window-rules"))
+            .unwrap();
+        // Stands in for the real command and prints the value it is given.
+        let script = format!("gsettings() {{ printf %s \"$4\"; }}\n{command}");
+        let output = std::process::Command::new("sh")
+            .args(["-c", &script])
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{output:?}");
+        let rules = valid(&String::from_utf8(output.stdout).unwrap());
+        let width = |app_id, title| rules.default_column_width(Some(app_id), title);
+        let player = "Picture-in-Picture";
+        assert_eq!(width("org.gnome.Nautilus", "Home"), Some(0.33));
+        assert_eq!(width("org.mozilla.firefox", player), Some(0.25));
+        assert_eq!(width("org.mozilla.firefox", "Mozilla Firefox"), None);
+        assert_eq!(width("orgxmozilla.firefox", player), None, "a literal dot");
+        assert_eq!(width("org.mozillax", player), None, "a literal dot");
+    }
 }

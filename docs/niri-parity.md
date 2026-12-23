@@ -432,13 +432,15 @@ rule can set the width of a new column (`G-SCROLL-WINDOW-RULES`):
 
 ```sh
 gsettings set org.tuna.shell.strip window-rules \
-  "[{'app-id': <'org.gnome.Nautilus'>, 'default-column-width': <0.33>},
-    {'app-id': <'/^org\\.mozilla\\./'>, 'title': <'/YouTube/'>, 'default-column-width': <1.0>}]"
+  '[{"app-id": <"org.gnome.Nautilus">, "default-column-width": <0.33>},
+    {"app-id": <"/^org\\.mozilla\\./">, "title": <"Picture-in-Picture">, "default-column-width": <0.25>}]'
 ```
 
 - `app-id` and `title`: at least one, and all given must match. Text matches
   exactly; between slashes it is a regular expression, found anywhere in the
   text, as in PaperWM. An X11 window's app id comes from its `WM_CLASS`.
+  GVariant text needs each backslash doubled (`\\.` for `\.`); keep the whole
+  value in single quotes, as above, or the shell removes one of the two.
 - `default-column-width`: as the key of that name, a fraction of the work-area
   width from 0 to 1, where 0 lets the window choose.
 
