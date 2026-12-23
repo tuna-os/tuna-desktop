@@ -378,6 +378,20 @@ extension's 1.5 s window quarantines that extension for the session, and
 a crash that GTK defers past the window names nothing; the second crash
 then turns on safe mode.
 
+### Extensions that outlive the shell (opt-in)
+
+By default the shell runs every extension, so a shell restart restarts
+them all. With `TUNA_EXTENSION_BROKER=1` in the session's environment the
+compositor runs `tuna-extension-broker` beside the shell and the broker
+runs them instead ([ADR 0014](adr/0014-extension-broker-process.md)):
+after a shell crash the extensions keep running and the new shell draws
+what they show. While the broker is away their items stay in place,
+insensitive; when its restart budget is spent they go, and the Extensions
+window lists them as failed. The crash guard above still applies. This is
+a prototype: Restart for one extension, `tuna-extensions dev`, the reason
+an extension failed and picking up a replaced executable do not work in
+this mode yet.
+
 ### Process environment
 
 The shell rebuilds the environment from an allowlist: home, locale,

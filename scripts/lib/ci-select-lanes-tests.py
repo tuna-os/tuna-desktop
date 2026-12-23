@@ -302,9 +302,13 @@ class Selection(unittest.TestCase):
                 with self.subTest(path=path, run=run):
                     self.assertEqual(pr(path, run=run), ["drm-smoke", "arch-package", "marlin-vm"])
         self.assertEqual(pr("docs/walkthrough.tsv"), ["gtk-shell"])
-        # The extension broker's gate (G-EXTENSION-BROKER) needs no other lane.
+        # The extension broker's gates (G-EXTENSION-BROKER,
+        # G-EXTENSION-BROKER-SHELL) need no other lane.
         for path in ("crates/extension/src/bin/broker.rs", "crates/extension/src/bin/hello.rs",
                      "crates/extension/src/broker_process.rs",
+                     # Its opt-in wiring: G-EXTENSION-BROKER-SHELL.
+                     "crates/compositor/src/extension_broker.rs",
+                     "crates/shell-gtk/src/extensions/remote.rs",
                      "crates/extension/src/system_status.rs",
                      "crates/extension/src/link.rs",
                      "crates/extension/tests/broker.rs",

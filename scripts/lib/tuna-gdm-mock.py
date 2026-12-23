@@ -63,7 +63,8 @@ Conversations (gdm-session-worker.c through PAM):
                  keyConnected is SetPasskey's; its reply (the PIN, kerberos
                  and cryptoChallenge echoed) waits for TouchPasskey(). A
                  smartcard mechanism's reply names one of its certificates
-                 and carries the card's PIN. A "password_expired" user's
+                 and carries the card's PIN; one with usesKeypad takes the
+                 PIN on the reader, which is always wrong. A "password_expired" user's
                  right password gets pam_sss's 'Password expired. Change
                  your password now.' (Info), then 'New Password: ' and
                  'Reenter new Password: ' (SecretInfoQuery, AnswerQuery).
@@ -579,6 +580,12 @@ class Peer:
                      and all(response.get(k) == cert.get(k)
                              for k in ("tokenName", "moduleName", "label"))
                      and response.get("pin") == self.mock.secrets.get("smartcard@pin"))
+            if cert is not None and cert.get("usesKeypad"):
+                # The PIN is typed on the reader, wrongly: SSSD denies.
+                detail["keypad"] = (response == {"pin": "", **{
+                    k: cert.get(k) for k in
+                    ("usesKeypad", "tokenName", "moduleName", "keyId", "label")}})
+                right = False
         elif "password" in response:
             right = self.mock.check("password", conversation, response["password"])
         else:
