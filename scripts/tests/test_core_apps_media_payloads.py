@@ -341,6 +341,85 @@ class ShowtimeSeekControls(unittest.TestCase):
             self.seek(self.Player(60, 0, press_s=10), "Go Forward 10 Seconds", 1)
 
 
+class TransportButtonControls(unittest.TestCase):
+    """Run 51399409689: Showtime's Pause was looked for once, after its
+    auto-hiding controls had probably gone."""
+
+    class Player:
+        """`shown[n]` is how many buttons of the name exist after n Tabs."""
+
+        def __init__(self, *shown):
+            self.shown, self.tabs, self.pressed = shown, 0, []
+
+        def keys(self, *keys):
+            assert keys == ("tab",)
+            self.tabs += 1
+
+        def tree(self, actor):
+            count = self.shown[min(self.tabs, len(self.shown) - 1)]
+            return {"nodes": [{"name": "Pause", "role": "button", "path": [0, index], "showing": True,
+                               "sensitive": True} for index in range(count)]}
+
+        def press(self, actor, name, role=None):
+            self.pressed.append(name)
+
+        def press_observed(self, actor, tree, node):
+            assert node in tree["nodes"]
+            self.pressed.append(node["name"])
+
+        def await_state(self, label, read, predicate, timeout=10):
+            assert timeout == (10 if label.startswith("showtime-revealed-") else 30)
+            for _ in range(3):
+                observed = read()
+                if predicate(observed):
+                    return observed
+            expired = TimeoutError("actual readiness absolute deadline expired: " + label)
+            expired.last_observation = observed
+            raise expired
+
+    def test_a_hidden_button_is_revealed_and_pressed_once(self):
+        for shown, tabs in (((0, 1), 1), ((0, 0, 1), 2)):
+            d = self.Player(*shown)
+            with self.subTest(shown), mock.patch.object(core_apps_media, "_monitor", return_value={}), \
+                    mock.patch.object(core_apps_media, "_video", side_effect=RuntimeError("stop")), \
+                    self.assertRaisesRegex(RuntimeError, r"\('Play',\)"):
+                # The whole probe: Pause is revealed; Play, absent here, still fails.
+                core_apps_media._playback_probe(d, {}, "showtime-x", video=True)
+            self.assertEqual(d.pressed, ["Pause"])
+            self.assertEqual(d.tabs, tabs + 2)
+
+    def test_a_button_that_never_appears_or_is_ambiguous_is_not_pressed(self):
+        for count in (0, 2):
+            d = self.Player(count)
+            with self.subTest(count), self.assertRaises(RuntimeError) as caught:
+                core_apps_media._showtime_button(d, {}, "Pause")
+            self.assertEqual(str(caught.exception),
+                             f"no unique real native action: ('Pause',); matches: {count}")
+            self.assertEqual(caught.exception.last_observation, d.tree({}))
+            self.assertEqual((d.pressed, d.tabs), ([], 2))
+
+    def test_other_apps_look_once_and_report_what_they_saw(self):
+        for count in (0, 2):
+            d = self.Player(count)
+            with self.subTest(count), self.assertRaises(RuntimeError) as caught:
+                core_apps_media._playback_probe(d, {}, "decibels-x")
+            self.assertEqual(str(caught.exception),
+                             f"no unique real native action: ('Pause',); matches: {count}")
+            self.assertEqual(caught.exception.last_observation, d.tree({}))
+            self.assertEqual((d.pressed, d.tabs), ([], 0))
+
+    def test_only_showtimes_default_consumer_reveals(self):
+        for name, tabs in (("org.gnome.Showtime", 2), ("org.gnome.Decibels", 0)):
+            d = self.Player(1)
+            actor = {"id": name, "pid": 1, "window_id": 1}
+            d.start = lambda *a, actor=actor: actor
+            d.open_default = lambda source, actor=actor: {"actor": actor, "default_handler": actor["id"] + ".desktop"}
+            d.close = lambda target: None
+            with self.subTest(name), mock.patch.object(core_apps_media, "_monitor", return_value={}):
+                core_apps_media._default_consumer(d, "tone.ogg", "x", name, "x")
+            self.assertEqual((d.pressed, d.tabs), (["Pause"], tabs))
+
+
 class SongRowControls(unittest.TestCase):
     """Run 46173659269: the search entry's own text is not a result row."""
 

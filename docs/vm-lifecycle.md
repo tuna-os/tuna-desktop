@@ -145,6 +145,16 @@ with the assertion id, so the cause shows on the run page without the log. The
 seconds in the final `FAILED` line are when the session came up, not when the
 leg stopped.
 
+The job limit kills a leg without a receipt, so `Desktop.run` has its own
+budget of 40 minutes (`LEG_BUDGET_SECONDS`), counted from its start. Once it is
+spent, the next guest action or readiness poll fails with
+`LegBudgetExhausted`, which names the step it refused and the last operation
+before it. The leg then fails through the same row and
+`incomplete-core-apps-matrix.json`, never as a pass. Guest operations that only
+restore the leg's own changes still run, and the budget ends before the final
+cleanup. The job log also gets one line, with the seconds since `Desktop.run`
+began, when each of the leg's applications first starts and when it completes.
+
 `native-core-apps` runs whenever the consumer was selected, whatever happened
 to the image job and the legs (`core_apps_legs.py join`). It passes only when
 
