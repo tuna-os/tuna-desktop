@@ -16,9 +16,10 @@ cc -std=c11 -O2 -Wall -Wextra -Werror -I"$build" /build/tuna-vm-sandbox-client.c
   "$build/xdg-shell-protocol.c" $(pkg-config --cflags --libs wayland-client) \
   -o "$build/tuna-vm-sandbox-client"
 install -Dm755 "$build/tuna-vm-sandbox-client" /usr/libexec/tuna-vm-sandbox-client
-# shellcheck disable=SC2046 # pkg-config flags are meant to split
+gio=$(pkg-config --cflags --libs gio-unix-2.0) # its own command, so a failure stops the build
+read -ra gio_flags <<< "$gio"
 cc -std=c11 -O2 -Wall -Wextra -Werror /build/tuna-vm-shortcuts-client.c \
-  $(pkg-config --cflags --libs gio-unix-2.0) -o "$build/tuna-vm-shortcuts-client"
+  "${gio_flags[@]}" -o "$build/tuna-vm-shortcuts-client"
 install -Dm755 "$build/tuna-vm-shortcuts-client" /usr/libexec/tuna-vm-shortcuts-client
 
 # Runtime: the clients' dynamic loader and libraries under /usr/lib (with
