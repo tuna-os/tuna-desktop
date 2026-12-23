@@ -343,7 +343,8 @@ then turns on safe mode.
 ### Process environment
 
 The shell rebuilds the environment from an allowlist: home, locale,
-`XDG_*` dirs, the session bus address, `GSETTINGS_BACKEND`, a fixed
+`XDG_*` dirs, the session bus address (with `dbus-talk`, the
+[filtered](#sandbox) address of both buses), `GSETTINGS_BACKEND`, a fixed
 `PATH`, and `TUNA_EXTENSION_ID`. The settings backend is passed so an
 extension reads the same dconf/keyfile store as the shell (a proof's
 private keyfile, for example), not the user's dconf defaults. There is no
@@ -382,10 +383,27 @@ confined ([below](#in-tree-extensions)):
 - On an older kernel the extension still runs with whatever the ABI
   offers, and `supervisor::Launched::sandbox` reports "not sandboxed" or
   the missing part.
+- D-Bus: with `dbus-talk`, the extension reaches only the names it lists,
+  on the session and the system bus alike
+  (`crates/extension/src/bus_proxy.rs`). The supervisor starts one
+  `xdg-dbus-proxy` per extension and points both bus addresses at its
+  sockets; it ends with the extension.
+  - An empty list allows no name. Leaving the key out leaves the buses
+    unfiltered, as before.
+  - The extension does not start when `/usr/bin/xdg-dbus-proxy` is missing
+    or does not get ready within 2 s; that counts as a failed start.
+  - An extension that writes its settings must list `ca.desrt.dconf`.
+  - Landlock also closes every other Unix socket, so the real bus sockets
+    cannot be opened around the proxy: abstract ones from ABI 6, those with
+    a path from ABI 9. Below ABI 9 the proxy still runs, but the extension
+    can connect to the real bus itself, and `supervisor::Launched::sandbox`
+    reports "D-Bus filter not enforced by this kernel".
+  - `fs-write` on a directory also permits connecting to the sockets under
+    it, so do not grant the directory of a bus socket.
 - **Not filtered:**
-  - Unix-socket connects, including the session bus and a daemon's local
-    socket. An extension can still reach any service whose socket it can
-    open.
+  - Unix-socket connects without `dbus-talk`, including the session bus
+    and a daemon's local socket. Such an extension can still reach any
+    service whose socket it can open.
   - UDP and every other non-TCP socket, so a confined extension can still
     send data out.
   - Signals to the user's other processes, and changes to their priority
@@ -408,8 +426,6 @@ confined ([below](#in-tree-extensions)):
   limit stays. The memory-hog acceptance test is not automated yet: CI has
   no systemd user manager.
 
-Not shipped yet: no `dbus-talk` key (it is refused as an unknown key).
-
 Needs beyond the default are declared in the manifest. The keys are
 append-only and unknown keys are still refused:
 
@@ -418,7 +434,12 @@ append-only and unknown keys are still refused:
 fs-read = ["~/.config/syncthing"]   # absolute, ~/ or $XDG_RUNTIME_DIR/
 fs-write = []
 net-connect = ["127.0.0.1:8384"]    # host:port; Landlock filters the port
+dbus-talk = ["org.freedesktop.UPower"]  # optional; well-known names only
 ```
+
+`dbus-talk` takes no wildcards or unique names, and refuses
+`org.freedesktop.systemd1` and `org.freedesktop.Flatpak`, which can start
+programs outside the sandbox.
 
 #### In-tree extensions
 
@@ -660,7 +681,12 @@ Each page lists only keys the port reads.
   - process-level containment with real processes
     (`crates/extension/tests/process.rs`): crash, hang, spoofed id,
     undeclared capability, flood, an orphaned child, and an oversized
-    raw frame.
+    raw frame;
+  - `dbus-talk` behind a real `xdg-dbus-proxy` on a private bus
+    (`crates/extension/tests/dbus_proxy.rs`; gtk-shell lane, step "Prove
+    dbus-talk reaches only declared services"): only declared names
+    answer, the real bus socket is closed (Landlock ABI 9), and the proxy
+    ends with its extension.
 - `cargo test -p tuna-shell-gtk extensions:: tray::`: the lifecycle
   (enable, disable, crash loop, notice, manual restart, stale
   connections) and tray superseding on hide, restore, crash and revoke.

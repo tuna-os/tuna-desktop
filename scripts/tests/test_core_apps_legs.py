@@ -665,10 +665,13 @@ class Workflow(unittest.TestCase):
 
     def test_sound_feedback_report_covers_every_report_only_gate(self):
         job = self.jobs['sound-feedback-report']
-        self.assertEqual(job['name'], 'sound-feedback-report (report-only)')
+        self.assertEqual(job['name'], '${{ matrix.report }}-report (report-only)')
+        self.assertIs(job['strategy']['fail-fast'], False)
+        rows = job['strategy']['matrix']['include']
+        self.assertEqual(rows, [{'report': gate.removeprefix('V-').lower(), 'gate': gate}
+                                for gate in vm_shell_gates.REPORT_ONLY_GATES])
         step = self.step(job, 'Report gate result')
-        self.assertEqual(step['env'], {'REPORT': 'sound-feedback', 'GATE': 'V-SOUND-FEEDBACK'})
-        self.assertEqual((step['env']['GATE'],), vm_shell_gates.REPORT_ONLY_GATES)
+        self.assertEqual(step['env'], {'REPORT': '${{ matrix.report }}', 'GATE': '${{ matrix.gate }}'})
         self.assertNotIn('${{', step['run'])
 
     def test_sound_feedback_report_handles_pass_fail_and_invalid_results(self):
@@ -681,13 +684,14 @@ class Workflow(unittest.TestCase):
         self.assertIs(fetch.get('continue-on-error'), True)
         download = fetch['with']
         self.assertEqual(download, {'name': 'marlin-vm', 'path': 'report-artifact'})
-        report, gate = step['env']['REPORT'], step['env']['GATE']
+        report, gate = 'sound-feedback', 'V-SOUND-FEEDBACK'
 
         def run_step(root):
             summary = root / 'summary.md'
             summary.unlink(missing_ok=True)
             ran = subprocess.run(['bash', '-euo', 'pipefail', '-c', step['run']], cwd=root,
-                                 env={**os.environ, **step['env'], 'GITHUB_STEP_SUMMARY': str(summary)},
+                                 env={**os.environ, 'REPORT': report, 'GATE': gate,
+                                      'GITHUB_STEP_SUMMARY': str(summary)},
                                  capture_output=True, text=True, timeout=30)
             return ran, summary.read_text() if summary.exists() else ''
 
@@ -742,6 +746,21 @@ class Workflow(unittest.TestCase):
                         self.assertFalse(any(out.startswith('::error::') for out in ran.stdout.splitlines()))
                         if evidence is not None:
                             self.assertIn(evidence, ran.stdout)
+
+    def test_accounts_portal_activation_cannot_hold_the_arch_package_step_open(self):
+        # A portal left behind by activation inherits the caller's stdout: read
+        # through a pipe, it hung arch-package and so skipped marlin-vm (#1734).
+        run, = (step['run'] for step in self.jobs['arch-package']['steps']
+                if '--dest org.tunaos.portal.Accounts' in step.get('run', ''))
+        script = '\n'.join(line for line in run.replace('\\\n', ' ').splitlines()
+                           if not line.lstrip().startswith('#'))
+        call, = (line.strip() for line in script.splitlines() if 'dbus-run-session' in line)
+        # The whole line: bounded, not captured, and both streams sent to
+        # files. "[^|`]" leaves no room for a pipe before the final "||".
+        self.assertRegex(call, r'^timeout --kill-after=\d+ \d+ dbus-run-session -- gdbus introspect '
+                               r'[^|`]*>"\$[\w/]+" 2>(?:"\$[\w/]+"|&1)(?: \|\|.*)?$')
+        self.assertRegex(script, r'for method in GetIdentity ResolveCollaborators SignIn; do\n'
+                                 r'(?:(?!\ndone\b)[\s\S])*\$method\((?:(?!\ndone\b)[\s\S])*exit 1\n')
 
 
 if __name__ == '__main__':

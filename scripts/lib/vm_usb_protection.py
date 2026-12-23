@@ -259,15 +259,20 @@ def run(qmp, agent, evidence, record, password_unlock, usb_bus):
     # Whatever the verdict, the tour goes on from an unlocked, lit session.
     def state():
         return agent.run("inventory")["state"]
-    if state()["locked"] is True:
+    current = state()
+    if current["locked"] is True:
         password_unlock()
+    elif current["power_save_mode"] != 0:
+        # gsd-power may have blanked the output; only input lights it again.
+        qmp.keys("ctrl")
     deadline = time.monotonic() + RECOVER_TIMEOUT
     while True:
         current = state()
         if current["locked"] is False and current["power_save_mode"] == 0:
             break
         if time.monotonic() >= deadline:
-            raise RuntimeError(f"the session did not come back unlocked and lit after {GATE}")
+            raise RuntimeError(f"the session did not come back unlocked and lit after {GATE}: "
+                               f"locked={current['locked']} at PowerSaveMode {current['power_save_mode']}")
         time.sleep(POLL)
     if not report["stop"]["restored"]:
         raise RuntimeError(f"USBGuard's changes to the guest were not undone: {report['stop']['errors']}")

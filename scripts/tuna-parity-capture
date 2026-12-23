@@ -186,6 +186,9 @@ tuna_gsettings_set org.gnome.desktop.interface font-name 'Adwaita Sans 11'
 tuna_gsettings_set org.gnome.desktop.interface document-font-name 'Adwaita Sans 11'
 tuna_gsettings_set org.gnome.desktop.interface monospace-font-name 'Adwaita Mono 11'
 tuna_gsettings_set org.gnome.shell favorite-apps "['org.mozilla.firefox.desktop', 'org.gnome.Calendar.desktop', 'org.gnome.Nautilus.desktop', 'org.gnome.Software.desktop', 'org.gnome.TextEditor.desktop', 'org.gnome.Calculator.desktop']"
+# No first-login welcome dialog over the session: GNOME's reference marks it
+# as shown too.
+tuna_gsettings_set org.gnome.shell welcome-dialog-last-shown-version "'99999'"
 # Search shows apps only, as in GNOME's reference (the host and the image
 # have different search providers).
 tuna_gsettings_set org.gnome.desktop.search-providers disable-external true
@@ -262,6 +265,7 @@ if [ "$CLOSE_DIALOG_ONLY" = 1 ]; then
     close_dialog_close_overview
     park
     state_wait '(.overview_open | not) and (.windows | length) == 0' "the startup overview did not close"
+    close_dialog_check_welcome
     WAYLAND_DISPLAY="$SOCKET_NAME" "$PY" "$ROOT/scripts/lib/tuna-test-window.py" Hung '#1a5fb4' \
         >"$OUT/window-Hung.log" 2>&1 &
     HUNG_PID=$!
