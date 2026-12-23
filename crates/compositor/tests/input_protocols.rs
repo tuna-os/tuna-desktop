@@ -23,7 +23,7 @@ use wayland_client::{
         wl_seat::{self, WlSeat},
         wl_surface::WlSurface,
     },
-    Connection, Dispatch, EventQueue, QueueHandle,
+    Connection, Dispatch, EventQueue, Proxy, QueueHandle,
 };
 use wayland_protocols::wp::{
     pointer_constraints::zv1::client::{
@@ -77,6 +77,7 @@ const ROUNDS: usize = 20;
 struct Client {
     compositor: Option<WlCompositor>,
     seat: Option<WlSeat>,
+    seat_name: Option<u32>,
     wm: Option<XdgWmBase>,
     text_input_manager: Option<ZwpTextInputManagerV3>,
     input_method_manager: Option<ZwpInputMethodManagerV2>,
@@ -85,6 +86,10 @@ struct Client {
     vk_manager_name: Option<u32>,
     vk: Option<ZwpVirtualKeyboardV1>,
     keyboard_keys: Vec<(u32, wl_keyboard::KeyState)>,
+    /// `keyboard_keys` with the version of the wl_keyboard that heard each.
+    versioned_keys: Vec<(u32, u32, wl_keyboard::KeyState)>,
+    /// wl_keyboard.repeat_info per binding version: (version, rate, delay).
+    keyboard_repeat_info: Vec<(u32, i32, i32)>,
     relative_manager: Option<ZwpRelativePointerManagerV1>,
     constraints: Option<ZwpPointerConstraintsV1>,
     pointer: Option<WlPointer>,
@@ -139,7 +144,10 @@ impl Dispatch<WlRegistry, ()> for Client {
             match interface.as_str() {
                 "wl_compositor" => state.compositor = Some(registry.bind(name, 4, qh, ())),
                 "zwlr_layer_shell_v1" => state.layer_shell = Some(registry.bind(name, 4, qh, ())),
-                "wl_seat" => state.seat = Some(registry.bind(name, 7, qh, ())),
+                "wl_seat" => {
+                    state.seat_name = Some(name);
+                    state.seat = Some(registry.bind(name, 7, qh, ()))
+                }
                 "xdg_wm_base" => state.wm = Some(registry.bind(name, 1, qh, ())),
                 "zwp_text_input_manager_v3" => {
                     state.text_input_manager = Some(registry.bind(name, 1, qh, ()))
@@ -171,19 +179,29 @@ impl Dispatch<WlRegistry, ()> for Client {
 impl Dispatch<WlKeyboard, ()> for Client {
     fn event(
         state: &mut Self,
-        _: &WlKeyboard,
+        keyboard: &WlKeyboard,
         event: wl_keyboard::Event,
         _: &(),
         _: &Connection,
         _: &QueueHandle<Self>,
     ) {
-        if let wl_keyboard::Event::Key {
-            key,
-            state: wayland_client::WEnum::Value(key_state),
-            ..
-        } = event
-        {
-            state.keyboard_keys.push((key, key_state));
+        match event {
+            wl_keyboard::Event::Key {
+                key,
+                state: wayland_client::WEnum::Value(key_state),
+                ..
+            } => {
+                state.keyboard_keys.push((key, key_state));
+                state
+                    .versioned_keys
+                    .push((keyboard.version(), key, key_state));
+            }
+            wl_keyboard::Event::RepeatInfo { rate, delay } => {
+                state
+                    .keyboard_repeat_info
+                    .push((keyboard.version(), rate, delay));
+            }
+            _ => {}
         }
     }
 }
@@ -809,6 +827,219 @@ fn input_method_grab_receives_live_repeat_settings_and_usable_keymaps() {
     let _replacement = im.grab_keyboard(&qh, ());
     pump(&mut comp, &mut manager, &mut [&mut ime]);
     assert_eq!(ime.client.ime_repeat_events.last(), Some(&(30, 90)));
+}
+
+/// GNOME's repeat keys, at values the rate rounds exactly.
+fn repeat_settings(repeat: bool) -> tuna_shell_control::InputSettings {
+    tuna_shell_control::InputSettings {
+        repeat,
+        repeat_interval_ms: 50,
+        repeat_delay_ms: 350,
+        ..Default::default()
+    }
+}
+
+fn press(
+    comp: &mut TestCompositor,
+    manager: &mut WindowManager,
+    keycode: u32,
+    pressed: bool,
+    time: u32,
+) {
+    manager.on_input(
+        &mut comp.state,
+        ManagerInput::Key {
+            keycode,
+            pressed,
+            time,
+        },
+    );
+}
+
+const KEY_A: u32 = 30;
+const KEY_S: u32 = 31;
+const KEY_LEFTSHIFT: u32 = 42;
+
+/// Mutter 51 (meta-wayland-keyboard.c): a version 10 keyboard is told rate
+/// 0 and hears the seat's own repeats as `repeated`; an older one keeps
+/// repeating by itself and hears none of them.
+#[test]
+fn a_version_10_keyboard_hears_the_seat_repeat_a_held_key() {
+    use wl_keyboard::KeyState::{Pressed, Released, Repeated};
+    let mut comp = TestCompositor::new();
+    comp.state.set_output_size(1280, 800);
+    let mut manager = comp.window_manager();
+    manager.apply_keyboard_repeat(&repeat_settings(true));
+    let mut app = connect(&mut comp);
+    pump(&mut comp, &mut manager, &mut [&mut app]);
+    let _seat: WlSeat =
+        app.registry
+            .bind(app.client.seat_name.unwrap(), 10, &app.queue.handle(), ());
+    window(&mut app);
+    pump(&mut comp, &mut manager, &mut [&mut app]);
+    let mut info = app.client.keyboard_repeat_info.clone();
+    info.sort_unstable();
+    assert_eq!(info, [(7, 20, 350), (10, 0, 0)]);
+    let keyboard = comp.test_seat().get_keyboard().unwrap();
+    assert_eq!(keyboard.next_key_repeat(), None);
+
+    let before = std::time::Instant::now();
+    press(&mut comp, &mut manager, KEY_A, true, 1000);
+    let first = keyboard.next_key_repeat().expect("the held key repeats");
+    assert!(first >= before + std::time::Duration::from_millis(350));
+    assert!(!keyboard.repeat_key_if_due(first - std::time::Duration::from_millis(1)));
+    assert!(keyboard.repeat_key_if_due(first));
+    let second = keyboard.next_key_repeat().unwrap();
+    assert_eq!(second - first, std::time::Duration::from_millis(50));
+    // Shift does not repeat, so it leaves the held key repeating.
+    press(&mut comp, &mut manager, KEY_LEFTSHIFT, true, 1360);
+    press(&mut comp, &mut manager, KEY_LEFTSHIFT, false, 1370);
+    assert_eq!(keyboard.next_key_repeat(), Some(second));
+    // A stalled loop sends one repeat, never a burst.
+    let late = second + std::time::Duration::from_secs(5);
+    assert!(keyboard.repeat_key_if_due(late));
+    assert!(!keyboard.repeat_key_if_due(late));
+    pump(&mut comp, &mut manager, &mut [&mut app]);
+    let heard = |app: &Peer, version: u32| -> Vec<_> {
+        app.client
+            .versioned_keys
+            .iter()
+            .filter(|(v, key, _)| *v == version && *key != KEY_LEFTSHIFT)
+            .map(|(_, key, state)| (*key, *state))
+            .collect()
+    };
+    assert_eq!(
+        heard(&app, 10),
+        [(KEY_A, Pressed), (KEY_A, Repeated), (KEY_A, Repeated)]
+    );
+    assert_eq!(heard(&app, 7), [(KEY_A, Pressed)]);
+
+    // The last repeating key pressed is the one that repeats, until it is
+    // released.
+    press(&mut comp, &mut manager, KEY_S, true, 7000);
+    press(&mut comp, &mut manager, KEY_A, false, 7010);
+    assert!(keyboard.repeat_key_if_due(keyboard.next_key_repeat().unwrap()));
+    press(&mut comp, &mut manager, KEY_S, false, 7400);
+    assert_eq!(keyboard.next_key_repeat(), None);
+    pump(&mut comp, &mut manager, &mut [&mut app]);
+    assert_eq!(
+        heard(&app, 10)[3..],
+        [
+            (KEY_S, Pressed),
+            (KEY_A, Released),
+            (KEY_S, Repeated),
+            (KEY_S, Released)
+        ]
+    );
+
+    // Turning repeat off stops a held key; on again, a new press repeats.
+    press(&mut comp, &mut manager, KEY_A, true, 8000);
+    assert!(keyboard.next_key_repeat().is_some());
+    manager.apply_keyboard_repeat(&repeat_settings(false));
+    assert_eq!(keyboard.next_key_repeat(), None);
+    press(&mut comp, &mut manager, KEY_A, false, 8100);
+    press(&mut comp, &mut manager, KEY_A, true, 8200);
+    assert_eq!(keyboard.next_key_repeat(), None);
+    press(&mut comp, &mut manager, KEY_A, false, 8300);
+    manager.apply_keyboard_repeat(&repeat_settings(true));
+    pump(&mut comp, &mut manager, &mut [&mut app]);
+    assert_eq!(
+        app.client
+            .keyboard_repeat_info
+            .iter()
+            .filter(|(version, ..)| *version == 10)
+            .collect::<Vec<_>>(),
+        [&(10, 0, 0); 3],
+        "a version 10 keyboard is never told to repeat by itself"
+    );
+
+    // Another window taking the focus ends the repeat with the leave.
+    press(&mut comp, &mut manager, KEY_A, true, 9000);
+    assert!(keyboard.next_key_repeat().is_some());
+    let mut other = connect(&mut comp);
+    pump(&mut comp, &mut manager, &mut [&mut app, &mut other]);
+    window(&mut other);
+    pump(&mut comp, &mut manager, &mut [&mut app, &mut other]);
+    assert_eq!(keyboard.next_key_repeat(), None);
+}
+
+#[test]
+fn older_keyboards_never_arm_the_seat_repeat() {
+    let mut comp = TestCompositor::new();
+    comp.state.set_output_size(1280, 800);
+    let mut manager = comp.window_manager();
+    manager.apply_keyboard_repeat(&repeat_settings(true));
+    let mut app = connect(&mut comp);
+    pump(&mut comp, &mut manager, &mut [&mut app]);
+    window(&mut app);
+    pump(&mut comp, &mut manager, &mut [&mut app]);
+    press(&mut comp, &mut manager, KEY_A, true, 1000);
+    pump(&mut comp, &mut manager, &mut [&mut app]);
+    assert_eq!(
+        app.client.keyboard_keys,
+        [(KEY_A, wl_keyboard::KeyState::Pressed)]
+    );
+    let keyboard = comp.test_seat().get_keyboard().unwrap();
+    assert_eq!(keyboard.next_key_repeat(), None, "no wakeups for nobody");
+}
+
+/// The input method repeats what it keeps; the seat repeats only a key it
+/// hands back, and only while that key is physically down.
+#[test]
+fn a_key_the_input_method_hands_back_repeats_while_it_is_held() {
+    use wl_keyboard::KeyState::{Pressed, Repeated};
+    let mut comp = TestCompositor::new();
+    comp.state.set_output_size(1280, 800);
+    let mut manager = comp.window_manager();
+    manager.apply_keyboard_repeat(&repeat_settings(true));
+    let mut app = connect(&mut comp);
+    let mut ime = connect_ime_bridge(&mut comp);
+    pump(&mut comp, &mut manager, &mut [&mut app, &mut ime]);
+    let _seat: WlSeat =
+        app.registry
+            .bind(app.client.seat_name.unwrap(), 10, &app.queue.handle(), ());
+    window(&mut app);
+    let qh = ime.queue.handle();
+    let seat = ime.client.seat.clone().unwrap();
+    let im = ime
+        .client
+        .input_method_manager
+        .as_ref()
+        .unwrap()
+        .get_input_method(&seat, &qh, ());
+    let _grab = im.grab_keyboard(&qh, ());
+    let vk = ime
+        .client
+        .vk_manager
+        .as_ref()
+        .unwrap()
+        .create_virtual_keyboard(&seat, &qh, ());
+    pump(&mut comp, &mut manager, &mut [&mut app, &mut ime]);
+    let keyboard = comp.test_seat().get_keyboard().unwrap();
+
+    press(&mut comp, &mut manager, KEY_A, true, 1000);
+    pump(&mut comp, &mut manager, &mut [&mut app, &mut ime]);
+    assert_eq!(keyboard.next_key_repeat(), None, "the input method has it");
+    vk.key(1000, KEY_A, 1);
+    pump(&mut comp, &mut manager, &mut [&mut app, &mut ime]);
+    assert!(keyboard.repeat_key_if_due(keyboard.next_key_repeat().expect("handed back")));
+
+    // Released, but the input method never hands the release back.
+    press(&mut comp, &mut manager, KEY_A, false, 1500);
+    if let Some(due) = keyboard.next_key_repeat() {
+        assert!(!keyboard.repeat_key_if_due(due), "the key is up");
+    }
+    assert_eq!(keyboard.next_key_repeat(), None);
+    pump(&mut comp, &mut manager, &mut [&mut app, &mut ime]);
+    assert_eq!(
+        app.client
+            .versioned_keys
+            .iter()
+            .filter(|(version, ..)| *version == 10)
+            .map(|(_, key, state)| (*key, *state))
+            .collect::<Vec<_>>(),
+        [(KEY_A, Pressed), (KEY_A, Repeated)]
+    );
 }
 
 #[test]
