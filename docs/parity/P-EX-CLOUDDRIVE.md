@@ -12,6 +12,7 @@
 - proof:G-CLOUDDRIVE-PIN
 - proof:G-CLOUDDRIVE-CONFLICT
 - proof:G-CLOUDDRIVE-RESTART
+- proof:G-CLOUDDRIVE-NEWFILE
 - proof:G-CLOUDDRIVE-WEB-URL
 - cargo:a_listed_item_is_an_online_only_placeholder_until_it_is_opened
 - cargo:a_pinned_item_is_readable_offline_and_follows_the_remote
@@ -37,6 +38,22 @@
 - cargo:an_out_of_date_store_loses_no_content
 - cargo:a_store_inside_the_drive_is_refused
 - cargo:a_failed_save_is_reported_and_leaves_no_pin
+- cargo:a_new_local_file_is_uploaded_once
+- cargo:a_new_file_made_while_offline_is_uploaded_once_online
+- cargo:a_new_file_created_remotely_during_its_upload_keeps_both_versions
+- cargo:links_special_files_and_temporary_files_are_not_uploaded
+- cargo:a_name_that_is_not_utf8_is_reported_and_other_files_still_sync
+- cargo:a_file_and_folder_clash_is_reported_and_changes_nothing
+- cargo:a_deleted_or_renamed_local_file_does_not_delete_the_remote_one
+- cargo:local_files_of_another_account_are_held_until_accepted
+- cargo:a_held_file_that_differs_from_the_remote_one_is_left_alone
+- cargo:a_held_file_is_not_uploaded_when_the_remote_one_is_deleted
+- cargo:a_held_file_cannot_be_pinned_until_accepted
+- cargo:a_file_saved_during_a_download_is_held_too
+- cargo:a_synced_file_still_syncs_and_conflicts_while_others_are_held
+- cargo:a_lost_store_over_a_folder_with_files_holds_them
+- cargo:a_drive_that_started_empty_does_not_hold_after_a_restart
+- cargo:a_failed_save_leaves_local_files_held
 - cargo:a_web_address_leaves_a_placeholder_online_only
 - cargo:a_file_without_a_web_address_and_a_folder_are_told_apart
 - cargo:an_unsafe_web_address_is_refused_and_not_repeated
@@ -44,7 +61,7 @@
 
 **Evidence:**
 
-Only the `org.tuna.CloudDrive1` D-Bus contract and the sync core exist (`crates/clouddrive`, a library, which keeps pins and synced versions across a restart), tested against a mock remote on a private bus.
+Only the `org.tuna.CloudDrive1` D-Bus contract and the sync core exist (`crates/clouddrive`, a library, which keeps pins and synced versions across a restart and uploads new local files when asked to sync), tested against a mock remote on a private bus.
 The contract can give a file's web address, the base for Open in browser and Copy link ([#1979](https://github.com/tuna-os/tuna-desktop/issues/1979)); nothing calls it yet.
 Nothing is installed or user-visible yet: no real engine, GOA accounts, FUSE placeholders, Files menu or emblems, notifications or Flatpak portal journey.
 Contract, data-safety rules and open questions: [ADR 0020](../adr/0020-cloud-drive-service.md).

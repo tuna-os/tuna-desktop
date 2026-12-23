@@ -282,7 +282,8 @@ sleep 0.5
 
 # Super+Shift+C cycles PaperWM's focus mode over center-focused-column
 # (never -> always) and writes the key the panel indicator shows (#2009).
-# Two more presses come back to never, so the later steps see it.
+# The next press reaches PaperWM's edge mode; two more pass on-overflow and
+# come back to never, so the later steps see it.
 xdotool key Super_L+Shift+c
 for _ in $(seq 1 20); do
     grep -q "center-focused-column written always" "$LOG" && break
@@ -291,6 +292,16 @@ done
 if ! grep -q "center-focused-column now Always" "$LOG" \
     || ! grep -q "center-focused-column written always" "$LOG"; then
     echo "tuna-scroll-proof: Super+Shift+C did not switch and save center-focused-column" >&2
+    tail -30 "$LOG" >&2 || true
+    exit 1
+fi
+xdotool key Super_L+Shift+c
+for _ in $(seq 1 20); do
+    grep -q "center-focused-column now Edge" "$LOG" && break
+    sleep 0.5
+done
+if ! grep -q "center-focused-column now Edge" "$LOG"; then
+    echo "tuna-scroll-proof: Super+Shift+C did not reach center-focused-column edge" >&2
     tail -30 "$LOG" >&2 || true
     exit 1
 fi

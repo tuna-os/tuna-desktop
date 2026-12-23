@@ -739,8 +739,10 @@ Exit: two VMs with two accounts.
 
 Tracked in #1548. The prototype has landed, with
 `scripts/tuna-accounts-portal-proof` as its proof. The Settings row is
-follow-up work in tuna-os/ohio; the installed-Flatpak proof and the
-upstream proposal continue under phase 5 (#1549).
+follow-up work in tuna-os/ohio. `scripts/tuna-accounts-flatpak-proof`
+(#2457) repeats the proof with an installed Flatpak, the real consent
+dialog and a real browser. The upstream proposal continues under phase 5
+(#1549).
 
 Build `org.tunaos.portal.Accounts`, the consent dialog in the shell, and
 the grants in Settings.

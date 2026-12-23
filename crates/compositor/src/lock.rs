@@ -109,6 +109,27 @@ impl SessionLock {
     }
 }
 
+/// What a request to unlock may do, however it was authorised.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum UnlockDecision {
+    /// Nothing is locked.
+    NotLocked,
+    /// The parental session limit is reached: the session stays locked.
+    ParentalLimit,
+    /// The lock may be released.
+    Release,
+}
+
+/// Decide a verified unlock or logind's `Unlock`. `parental_locked` is the
+/// shell's last `SetParentalLock` (#1637).
+pub fn unlock_decision(locked: bool, parental_locked: bool) -> UnlockDecision {
+    match (locked, parental_locked) {
+        (false, _) => UnlockDecision::NotLocked,
+        (true, true) => UnlockDecision::ParentalLimit,
+        (true, false) => UnlockDecision::Release,
+    }
+}
+
 /// Whether window and layer content may be presented this frame.
 ///
 /// While locked nothing beneath the lock surface may show: no window
@@ -198,6 +219,17 @@ mod tests {
     fn zero_timeout_locks_on_first_check() {
         let mut lock = SessionLock::new(0);
         assert!(lock.check_timeout(0));
+    }
+
+    #[test]
+    fn parental_limit_refuses_verified_and_logind_unlocks_until_cleared() {
+        // `Runtime::apply_verified_unlock` and `Runtime::unlock_for_logind`
+        // both act on this one decision.
+        assert_eq!(unlock_decision(true, true), UnlockDecision::ParentalLimit);
+        assert_eq!(unlock_decision(true, false), UnlockDecision::Release);
+        // The flag alone neither locks nor makes an unlocked session refuse.
+        assert_eq!(unlock_decision(false, true), UnlockDecision::NotLocked);
+        assert_eq!(unlock_decision(false, false), UnlockDecision::NotLocked);
     }
 
     #[test]
