@@ -171,7 +171,7 @@ state records its state observation next to its stills and clips.
 | P-AN-10 | Lock, flash, wallpaper, ripple transitions | stage:system `partial` | Transition clip required | lock stills only; curtain/flash/crossfade/ripple/startup transitions unproven |
 | P-SY-11 | Clipboard kept after the copying app closes | `nonvisual` | No adequate capture | pasted bytes are checked by socketpair clients (`crates/compositor/tests/data_device.rs`) and by real GTK apps in G-CLIPBOARD-PERSIST |
 | P-WM-10 | Server-side frames on X11 windows | `unproven` | No adequate capture | tuna-x11-frames frames implemented and proof-gated (G-X11-FRAME, G-X11-FRAME-ACTIONS, G-X11-FRAME-CSD, G-X11-FRAME-RECOVERY); no capture stage state shows a framed X11 window yet |
-| P-WM-11 | "Not responding" dialog | stage:windows `partial` | No adequate capture | the `close-dialog` state captures the dialog over a client held with SIGSTOP; the behaviour is proof-gated (G-CLOSE-DIALOG, G-X11-PING, and V-CLOSE-DIALOG on the installed image). The paired GNOME 51 frame is scripted (`gnome-reference-capture`, mode `close-dialog`) but not measured yet |
+| P-WM-11 | "Not responding" dialog | stage:windows `partial` | No adequate capture | the `close-dialog` state captures the dialog over a client held with SIGSTOP; the behaviour is proof-gated (G-CLOSE-DIALOG, G-X11-PING, and V-CLOSE-DIALOG on the installed image). The paired GNOME 51 frame (`gnome-reference-capture`, mode `close-dialog`) was captured and compared in run 51293513225; its figures, which later runs also print as job notices, are not reviewed yet |
 | P-PN-04 | World Clocks and Weather in the calendar | `missing-product` | No adequate capture | calendar popover has neither section |
 | P-NT-04 | Media players in the notification list | `missing-product` | No adequate capture | no media section on main; lock-screen and calendar media are in open PRs |
 | P-PN-05 | Airplane Mode and keyboard backlight toggles | `unproven` | No adequate capture | tiles implemented; need gsd-rfkill and a keyboard backlight (fixture or hardware) to show |
@@ -229,6 +229,7 @@ state records its state observation next to its stills and clips.
 | P-SY-18 | GPU reset recovery | `unsupported-in-nested` | No adequate capture | needs the DRM backend; D-GPU-RESET injects the reset under vkms and checks the recovery |
 | P-EX-15 | Editable Quick Settings (opt-in) | `unproven` | No adequate capture | the editor and its restart persistence are proof-gated in the nested session (G-QS-EDIT, G-QS-EDIT-RESTART); no visual-capture stage collects it yet |
 | P-EX-16 | Key to turn off the displays (opt-in) | `nonvisual` | No adequate capture | a blank display has nothing to capture; the key, the release and the wake are proof-gated in the nested session (G-POWER-OFF-KEY) |
+| P-EX-17 | Extension API `read-system-status`: restart pending and uptime | `nonvisual` | No adequate capture | the topics are protocol events with no pixels of their own; G-SYSTEM-STATUS shows them through a sample extension in the nested GTK proof |
 
 ## Walkthrough states
 

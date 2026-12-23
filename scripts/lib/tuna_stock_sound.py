@@ -4,20 +4,32 @@ import json
 
 DEFAULT_SINK = 'default.audio.sink'
 DEFAULT_SOURCE = 'default.audio.source'
+# Where pipewire-pulse keeps PulseAudio's `sink-input-by-media-role:event`,
+# the entry GNOME Settings' System Sounds slider writes.
+SYSTEM_SOUNDS = 'restore.stream.Output/Audio.media.role:Notification'
 
 
-def default_node(graph, key):
-    """The node name the `default` metadata holds for `key`, or None."""
+def metadata_value(graph, name, key):
+    """The global `key` of the metadata called `name`, decoded, or None."""
     for item in graph:
-        if (item.get('props') or {}).get('metadata.name') != 'default':
+        if (item.get('props') or {}).get('metadata.name') != name:
             continue
         for entry in item.get('metadata') or []:
             if entry.get('subject') == 0 and entry.get('key') == key:
                 value = entry.get('value')
-                if isinstance(value, str):
-                    value = json.loads(value)
-                return value.get('name') if isinstance(value, dict) else None
+                return json.loads(value) if isinstance(value, str) else value
     return None
+
+
+def default_node(graph, key):
+    """The node name the `default` metadata holds for `key`, or None."""
+    value = metadata_value(graph, 'default', key)
+    return value.get('name') if isinstance(value, dict) else None
+
+
+def system_sounds(graph):
+    """The stored System Sounds entry, or None before anything set it."""
+    return metadata_value(graph, 'route-settings', SYSTEM_SOUNDS)
 
 
 def named_node(graph, name):
@@ -39,12 +51,46 @@ def node_state(graph, name):
 def channel_volumes(graph, name):
     """The node's linear per-channel volumes, or None without the node."""
     node = named_node(graph, name)
-    if node is None:
-        return None
+    return None if node is None else node_volumes(node, name)
+
+
+def node_volumes(node, name):
     for props in (node['info'].get('params') or {}).get('Props') or []:
         if props.get('channelVolumes'):
             return [float(volume) for volume in props['channelVolumes']]
     raise ValueError(f'{name} reports no channel volumes')
+
+
+def monitor_updates(text):
+    """The complete updates `pw-dump --monitor` wrote: one array after another."""
+    decoder, updates, position = json.JSONDecoder(), [], 0
+    while (position := text.find('[', position)) >= 0:
+        try:
+            update, position = decoder.raw_decode(text, position)
+        except json.JSONDecodeError:  # still being written
+            break
+        updates.append(update)
+    return updates
+
+
+def played_alerts(updates, event):
+    """The channel volumes of each `event` sound that played and ended.
+
+    libcanberra names the sound in `event.id`, and pipewire-pulse gives its
+    `event` role as `Notification`. WirePlumber restores the level just after
+    the stream appears, so the last reading is what was heard.
+    """
+    alive, played = {}, []
+    for item in (item for update in updates for item in update):
+        if item.get('info') is None:
+            last = alive.pop(item['id'], None)
+            if last is not None and last['info'].get('state') == 'running':
+                played.append(node_volumes(last, event))
+            continue
+        props = item['info'].get('props') or {}
+        if props.get('media.role') == 'Notification' and props.get('event.id') == event:
+            alive[item['id']] = item
+    return played
 
 
 def slider_percent(volumes):

@@ -4,7 +4,7 @@
 
 **Status:** partial
 
-**Owner:** Sandbox is opt-in per manifest (`[sandbox]`); extensions without the table run unconfined. Four in-tree manifests are ported (Power Status, Syncthing, Valent and BudsLink); Tailscale, Command Menu and Agent Quota stay unconfined for the reasons in [extensions](../extensions.md#in-tree-extensions). Unix sockets, including the session bus, are filtered only for a manifest that declares `dbus-talk`, and the real bus socket is closed only from Landlock ABI 9; no in-tree manifest declares it yet. Each extension is also moved into a limited `app-tuna-ext-*.scope` (512 MiB, 256 tasks, one CPU) best effort in `session.slice` (`app_scope::place_extension`). Porting the in-tree manifests to `dbus-talk` and the automated memory-hog test remain tracked in [#1903](https://github.com/tuna-os/tuna-desktop/issues/1903). The Extensions window lists the declared needs and sandbox status; the no-shell fallback marks status unknown.
+**Owner:** Sandbox is opt-in per manifest (`[sandbox]`); extensions without the table run unconfined. Four in-tree manifests are ported (Power Status, Syncthing, Valent and BudsLink); Tailscale, Command Menu and Agent Quota stay unconfined for the reasons in [extensions](../extensions.md#in-tree-extensions). Unix sockets, including the session bus, are filtered only for a manifest that declares `dbus-talk`, and the real bus socket is closed only from Landlock ABI 9; no in-tree manifest declares it yet. Each extension is also moved into a limited `app-tuna-ext-*.scope` (512 MiB without swap, 256 tasks, one CPU) best effort in `session.slice` (`app_scope::place_extension`). Porting the in-tree manifests to `dbus-talk` remains tracked in [#1903](https://github.com/tuna-os/tuna-desktop/issues/1903). The Extensions window lists the declared needs and sandbox status; the no-shell fallback marks status unknown.
 
 **Tests:**
 
@@ -17,7 +17,8 @@
 - cargo:power_status_reports_a_staged_update_under_its_sandbox
 - cargo:syncthing_reaches_only_its_declared_port_under_its_sandbox
 - cargo:extension_scopes_are_named_and_escaped_like_app_scopes
-- cargo:the_extension_scope_carries_the_four_limit_properties
+- cargo:the_extension_scope_carries_its_limit_properties
+- cargo:a_memory_hog_is_killed_by_its_scope_and_counts_as_one_failure
 - cargo:headless_host_renders_updates_and_stays_bounded_under_a_hostile_sequence
 - cargo:fallback_list_includes_sandbox_needs_and_null_when_absent
 - cargo:sandbox_rows_show_status_and_only_declared_needs
@@ -25,6 +26,7 @@
 - cargo:the_real_bus_socket_is_unreachable_under_dbus_talk
 - cargo:the_proxy_ends_with_its_extension
 - cargo:unix_sockets_are_closed_only_for_dbus_talk
+- proof:D-EXTENSION-MEMORY
 - proof:G-EXTENSIONS
 - proof:G-VALENT-QS
 
@@ -34,3 +36,5 @@
 kernels without the needed Landlock ABI run the extension unsandboxed and `Launched.sandbox` reports it (logged in the fault log's `Conn.sandbox`).
 The shell's `List` response and the no-shell fallback include manifest needs and sandbox status;
 the G-EXTENSIONS fixture asserts the JSON needs.
+D-EXTENSION-MEMORY (`scripts/tuna-extension-memory-proof`, in `drm-smoke`) runs the broker under a real systemd user manager:
+an extension that takes 1 GiB is killed at its scope's memory limit and counted as one failure.

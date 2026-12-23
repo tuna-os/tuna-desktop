@@ -95,6 +95,7 @@
     <value nick="never" value="0"/>
     <value nick="always" value="1"/>
     <value nick="on-overflow" value="2"/>
+    <value nick="edge" value="3"/>
   </enum>
   <!-- Tuna's top-level shell settings. -->
   <schema id="org.tuna.shell" path="/org/tuna/shell/">
@@ -258,7 +259,9 @@
         "never" scrolls only far enough to show the focused column whole.
         "always" centers it in the work area where the strip's ends allow.
         "on-overflow" centers it only when the column and its gaps are
-        wider than the work area. Gesture snapping uses the same mode.
+        wider than the work area. "edge" keeps it at the nearer edge of
+        the work area, a gap in, where the strip's ends allow. Gesture
+        snapping uses the same mode.
         Super+Shift+C cycles the value, and the top panel shows it while
         the scrolling layout is on.
       </description>
@@ -498,6 +501,269 @@
         How a column or window changes size, written as in
         view-movement-animation.
       </description>
+    </key>
+    <key name="window-open-animation" type="s">
+      <default>'default'</default>
+      <summary>Animation of windows opening in the scrolling layout</summary>
+      <description>
+        "default" is GNOME's effect: 150 ms for a window and 100 ms for a
+        dialog. Any other value, written as in view-movement-animation,
+        replaces its timing and keeps its look; "off" shows the window at
+        once. An invalid value acts as the default.
+      </description>
+    </key>
+    <key name="window-close-animation" type="s">
+      <default>'default'</default>
+      <summary>Animation of windows closing in the scrolling layout</summary>
+      <description>
+        Written as in window-open-animation; "off" removes the window at
+        once.
+      </description>
+    </key>
+  </schema>
+  <!-- Scroll mode's shortcuts (#2002). Their defaults are also in
+       crates/compositor/src/windows/strip_keys.rs, for a session without
+       this schema; a unit test keeps the two the same. -->
+  <schema id="org.tuna.shell.strip.keybindings" path="/org/tuna/shell/strip/keybindings/">
+    <key name="focus-column-left" type="as">
+      <default>[
+        '&lt;Super&gt;Left',
+        '&lt;Super&gt;comma',
+        '&lt;Super&gt;&lt;Alt&gt;Left',
+        '&lt;Super&gt;&lt;Control&gt;&lt;Alt&gt;Left'
+      ]</default>
+      <summary>Focus the column on the left</summary>
+    </key>
+    <key name="focus-column-right" type="as">
+      <default>[
+        '&lt;Super&gt;Right',
+        '&lt;Super&gt;period',
+        '&lt;Super&gt;&lt;Alt&gt;Right',
+        '&lt;Super&gt;&lt;Control&gt;&lt;Alt&gt;Right'
+      ]</default>
+      <summary>Focus the column on the right</summary>
+    </key>
+    <key name="focus-column-first" type="as">
+      <default>['&lt;Super&gt;Home']</default>
+      <summary>Focus the first column</summary>
+    </key>
+    <key name="focus-column-last" type="as">
+      <default>['&lt;Super&gt;End']</default>
+      <summary>Focus the last column</summary>
+    </key>
+    <key name="focus-window-up" type="as">
+      <default>[
+        '&lt;Super&gt;Up',
+        '&lt;Super&gt;&lt;Alt&gt;Up',
+        '&lt;Super&gt;&lt;Control&gt;&lt;Alt&gt;Up'
+      ]</default>
+      <summary>Focus the window above in the column</summary>
+      <description>
+        In a column of one window, an arrow keeps its GNOME meaning.
+      </description>
+    </key>
+    <key name="focus-window-down" type="as">
+      <default>[
+        '&lt;Super&gt;Down',
+        '&lt;Super&gt;&lt;Alt&gt;Down',
+        '&lt;Super&gt;&lt;Control&gt;&lt;Alt&gt;Down'
+      ]</default>
+      <summary>Focus the window below in the column</summary>
+      <description>
+        In a column of one window, an arrow keeps its GNOME meaning.
+      </description>
+    </key>
+    <key name="move-column-left" type="as">
+      <default>[
+        '&lt;Super&gt;&lt;Shift&gt;Left',
+        '&lt;Super&gt;&lt;Control&gt;Left',
+        '&lt;Super&gt;&lt;Control&gt;&lt;Shift&gt;Left',
+        '&lt;Super&gt;&lt;Shift&gt;comma',
+        '&lt;Super&gt;&lt;Control&gt;comma',
+        '&lt;Super&gt;&lt;Control&gt;&lt;Shift&gt;comma',
+        '&lt;Super&gt;&lt;Shift&gt;&lt;Alt&gt;Left',
+        '&lt;Super&gt;&lt;Control&gt;&lt;Shift&gt;&lt;Alt&gt;Left'
+      ]</default>
+      <summary>Move the column left</summary>
+    </key>
+    <key name="move-column-right" type="as">
+      <default>[
+        '&lt;Super&gt;&lt;Shift&gt;Right',
+        '&lt;Super&gt;&lt;Control&gt;Right',
+        '&lt;Super&gt;&lt;Control&gt;&lt;Shift&gt;Right',
+        '&lt;Super&gt;&lt;Shift&gt;period',
+        '&lt;Super&gt;&lt;Control&gt;period',
+        '&lt;Super&gt;&lt;Control&gt;&lt;Shift&gt;period',
+        '&lt;Super&gt;&lt;Shift&gt;&lt;Alt&gt;Right',
+        '&lt;Super&gt;&lt;Control&gt;&lt;Shift&gt;&lt;Alt&gt;Right'
+      ]</default>
+      <summary>Move the column right</summary>
+    </key>
+    <key name="move-column-to-first" type="as">
+      <default>['&lt;Super&gt;&lt;Control&gt;Home']</default>
+      <summary>Move the column to the first place</summary>
+    </key>
+    <key name="move-column-to-last" type="as">
+      <default>['&lt;Super&gt;&lt;Control&gt;End']</default>
+      <summary>Move the column to the last place</summary>
+    </key>
+    <key name="move-column-to-workspace-up" type="as">
+      <default>['&lt;Super&gt;&lt;Control&gt;Page_Up']</default>
+      <summary>Move the column to the previous workspace</summary>
+    </key>
+    <key name="move-column-to-workspace-down" type="as">
+      <default>['&lt;Super&gt;&lt;Control&gt;Page_Down']</default>
+      <summary>Move the column to the next workspace</summary>
+    </key>
+    <key name="move-window-up" type="as">
+      <default>[
+        '&lt;Super&gt;&lt;Shift&gt;Up',
+        '&lt;Super&gt;&lt;Control&gt;Up',
+        '&lt;Super&gt;&lt;Control&gt;&lt;Shift&gt;Up',
+        '&lt;Super&gt;&lt;Shift&gt;&lt;Alt&gt;Up',
+        '&lt;Super&gt;&lt;Control&gt;&lt;Shift&gt;&lt;Alt&gt;Up'
+      ]</default>
+      <summary>Move the window up in the column</summary>
+      <description>
+        In a column of one window, Shift with an arrow keeps its GNOME
+        meaning.
+      </description>
+    </key>
+    <key name="move-window-down" type="as">
+      <default>[
+        '&lt;Super&gt;&lt;Shift&gt;Down',
+        '&lt;Super&gt;&lt;Control&gt;Down',
+        '&lt;Super&gt;&lt;Control&gt;&lt;Shift&gt;Down',
+        '&lt;Super&gt;&lt;Shift&gt;&lt;Alt&gt;Down',
+        '&lt;Super&gt;&lt;Control&gt;&lt;Shift&gt;&lt;Alt&gt;Down'
+      ]</default>
+      <summary>Move the window down in the column</summary>
+      <description>
+        In a column of one window, Shift with an arrow keeps its GNOME
+        meaning.
+      </description>
+    </key>
+    <key name="drift-left" type="as">
+      <default>['&lt;Super&gt;bracketleft']</default>
+      <summary>Slide the view left without moving focus</summary>
+    </key>
+    <key name="drift-right" type="as">
+      <default>['&lt;Super&gt;bracketright']</default>
+      <summary>Slide the view right without moving focus</summary>
+    </key>
+    <key name="consume-or-expel-window-left" type="as">
+      <default>['&lt;Super&gt;&lt;Shift&gt;bracketleft']</default>
+      <summary>Move the window into or out of the column on the left</summary>
+    </key>
+    <key name="consume-or-expel-window-right" type="as">
+      <default>['&lt;Super&gt;&lt;Shift&gt;bracketright']</default>
+      <summary>Move the window into or out of the column on the right</summary>
+    </key>
+    <key name="consume-window-into-column" type="as">
+      <default>['&lt;Super&gt;i']</default>
+      <summary>Take the next column's top window into this column</summary>
+    </key>
+    <key name="expel-window-from-column" type="as">
+      <default>['&lt;Super&gt;o']</default>
+      <summary>Move the column's bottom window out</summary>
+    </key>
+    <key name="expel-focused-window" type="as">
+      <default>['&lt;Super&gt;&lt;Shift&gt;o']</default>
+      <summary>Move the focused window out of its column</summary>
+    </key>
+    <key name="decrease-column-width" type="as">
+      <default>['&lt;Super&gt;minus']</default>
+      <summary>Shrink the column</summary>
+    </key>
+    <key name="increase-column-width" type="as">
+      <default>['&lt;Super&gt;equal']</default>
+      <summary>Grow the column</summary>
+    </key>
+    <key name="decrease-window-height" type="as">
+      <default>['&lt;Super&gt;&lt;Shift&gt;minus']</default>
+      <summary>Shrink the window's height</summary>
+    </key>
+    <key name="increase-window-height" type="as">
+      <default>['&lt;Super&gt;&lt;Shift&gt;equal']</default>
+      <summary>Grow the window's height</summary>
+    </key>
+    <key name="cycle-column-width" type="as">
+      <default>['&lt;Super&gt;r']</default>
+      <summary>Cycle the column width</summary>
+    </key>
+    <key name="cycle-column-width-backward" type="as">
+      <default>['&lt;Super&gt;&lt;Alt&gt;r']</default>
+      <summary>Cycle the column width backward</summary>
+    </key>
+    <key name="cycle-window-height" type="as">
+      <default>[
+        '&lt;Super&gt;&lt;Shift&gt;r',
+        '&lt;Super&gt;&lt;Control&gt;&lt;Shift&gt;r'
+      ]</default>
+      <summary>Cycle the window height</summary>
+    </key>
+    <key name="cycle-window-height-backward" type="as">
+      <default>[
+        '&lt;Super&gt;&lt;Shift&gt;&lt;Alt&gt;r',
+        '&lt;Super&gt;&lt;Control&gt;&lt;Shift&gt;&lt;Alt&gt;r'
+      ]</default>
+      <summary>Cycle the window height backward</summary>
+    </key>
+    <key name="reset-window-height" type="as">
+      <default>['&lt;Super&gt;&lt;Control&gt;r']</default>
+      <summary>Give the window its automatic height back</summary>
+    </key>
+    <key name="toggle-full-width" type="as">
+      <default>['&lt;Super&gt;f']</default>
+      <summary>Give the column the full width, or its width back</summary>
+    </key>
+    <key name="expand-column-to-available-width" type="as">
+      <default>['&lt;Super&gt;&lt;Control&gt;f']</default>
+      <summary>Widen the column to the free space in view</summary>
+    </key>
+    <key name="toggle-fullscreen" type="as">
+      <default>['&lt;Super&gt;&lt;Shift&gt;f']</default>
+      <summary>Toggle fullscreen in the strip</summary>
+    </key>
+    <key name="toggle-windowed-fullscreen" type="as">
+      <default>['&lt;Super&gt;&lt;Control&gt;&lt;Shift&gt;f']</default>
+      <summary>Toggle windowed fullscreen</summary>
+    </key>
+    <key name="center-column" type="as">
+      <default>['&lt;Super&gt;c']</default>
+      <summary>Center the column</summary>
+    </key>
+    <key name="center-visible-columns" type="as">
+      <default>['&lt;Super&gt;&lt;Control&gt;c']</default>
+      <summary>Center the columns in view</summary>
+    </key>
+    <key name="switch-focus-mode" type="as">
+      <default>['&lt;Super&gt;&lt;Shift&gt;c']</default>
+      <summary>Switch how the focused column is centered</summary>
+    </key>
+    <key name="switch-open-window-position" type="as">
+      <default>['&lt;Super&gt;&lt;Shift&gt;w']</default>
+      <summary>Switch where new windows open</summary>
+    </key>
+    <key name="toggle-column-tabbed" type="as">
+      <default>['&lt;Super&gt;w']</default>
+      <summary>Show the column's windows as tabs, or stacked</summary>
+    </key>
+    <key name="toggle-top-bar" type="as">
+      <default>['&lt;Super&gt;&lt;Control&gt;b']</default>
+      <summary>Hide or show the top bar</summary>
+    </key>
+    <key name="take-window" type="as">
+      <default>['&lt;Super&gt;t']</default>
+      <summary>Take the window, or drop the taken windows</summary>
+    </key>
+    <key name="take-another-window" type="as">
+      <default>['&lt;Super&gt;&lt;Control&gt;t']</default>
+      <summary>Take another window</summary>
+    </key>
+    <key name="close-window" type="as">
+      <default>['&lt;Super&gt;BackSpace']</default>
+      <summary>Close the focused window</summary>
     </key>
   </schema>
   <!-- The keys org.tuna.shell.wm layout-mode replaced, at their old

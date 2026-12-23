@@ -1,15 +1,17 @@
 //! File access below a drive's root that never follows a symlink and never
 //! overwrites content it has not looked at.
 
+use std::ffi::OsStr;
 use std::fs::File;
 use std::io::{self, Read, Write};
 use std::os::fd::OwnedFd;
-use std::path::Path;
+use std::os::unix::ffi::OsStrExt;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use rustix::fs::{
-    fchmod, fsync, mkdirat, open, openat, renameat_with, statat, unlinkat, AtFlags, FileType, Mode,
-    OFlags, RenameFlags,
+    fchmod, fstat, fsync, mkdirat, open, openat, renameat_with, statat, unlinkat, AtFlags, Dir,
+    FileType, Mode, OFlags, RenameFlags,
 };
 use rustix::io::Errno;
 use serde::{Deserialize, Serialize};
@@ -19,6 +21,12 @@ pub type Digest = [u8; 32];
 
 /// The longest file name Linux file systems take, in bytes.
 const NAME_MAX: usize = 255;
+/// How deep a folder tree is followed, on either side: the most components a
+/// path found in one has.
+pub const MAX_DEPTH: usize = 128;
+
+const TEMPORARY_PREFIX: &str = ".tuna-clouddrive-";
+const TEMPORARY_SUFFIX: &str = ".tmp";
 
 /// A checked path below the root: no empty, `.` or `..` component, no NUL,
 /// not absolute.
@@ -54,6 +62,12 @@ impl RelPath {
 
     pub fn as_str(&self) -> &str {
         &self.0
+    }
+
+    /// The folders the path is in, outermost first.
+    pub fn parents(&self) -> impl Iterator<Item = Self> + '_ {
+        let ends = self.0.match_indices('/').map(|(end, _)| end);
+        ends.map(|end| Self(self.0[..end].to_owned()))
     }
 
     fn split(&self) -> (Option<&str>, &str) {
@@ -163,23 +177,147 @@ pub enum Removal {
     KeptBoth(RelPath),
 }
 
+/// What [`Tree::scan`] found.
+#[derive(Default)]
+pub struct Scan {
+    /// Regular files, in no particular order.
+    pub files: Vec<RelPath>,
+    /// Entries that could not be used, relative to the root and as on disk.
+    /// The root itself is the empty path.
+    pub problems: Vec<(PathBuf, io::Error)>,
+}
+
+/// Entries a scan leaves out without a word:
+///
+/// - anything but files and folders: symlinks, devices, pipes and sockets;
+/// - our own temporary files, `.tuna-clouddrive-*.tmp`;
+/// - GLib's temporary files, `.goutputstream-*`, which an app is still
+///   writing.
+///
+/// Other hidden files are ordinary files.
+fn left_out(name: &[u8], kind: FileType) -> bool {
+    !matches!(kind, FileType::RegularFile | FileType::Directory)
+        || name.starts_with(TEMPORARY_PREFIX.as_bytes())
+            && name.ends_with(TEMPORARY_SUFFIX.as_bytes())
+        || name.starts_with(b".goutputstream-")
+}
+
+/// Whether an entry seen a moment ago is gone, or no longer a folder.
+fn vanished(error: &io::Error) -> bool {
+    use io::ErrorKind::{NotADirectory, NotFound};
+    matches!(error.kind(), NotFound | NotADirectory)
+}
+
 pub struct Tree {
     root: OwnedFd,
+    /// The file system of the root.
+    device: u64,
 }
 
 impl Tree {
     pub fn open(root: &Path) -> io::Result<Self> {
         let flags = OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC;
-        Ok(Self {
-            root: open(root, flags, Mode::empty())?,
-        })
+        let root = open(root, flags, Mode::empty())?;
+        let device = fstat(&root)?.st_dev;
+        Ok(Self { root, device })
     }
 
-    /// The folder holding `path`, one component at a time so that a symlink
-    /// anywhere in it is an error.
+    /// Whether the root has no entries at all.
+    pub fn is_empty(&self) -> io::Result<bool> {
+        for entry in Dir::read_from(&self.root)? {
+            if !matches!(entry?.file_name().to_bytes(), b"." | b"..") {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
+
+    /// Finds the regular files below the root, without following a symlink,
+    /// opening anything but folders or entering another file system. What
+    /// cannot be used is a problem in the result and does not stop the scan;
+    /// what vanishes meanwhile is not.
+    pub fn scan(&self) -> Scan {
+        let mut scan = Scan::default();
+        let mut folders = vec![(None, 0)];
+        while let Some((folder, depth)) = folders.pop() {
+            let folder: Option<RelPath> = folder;
+            if let Err(error) = self.scan_folder(folder.as_ref(), depth, &mut folders, &mut scan) {
+                if folder.is_none() || !vanished(&error) {
+                    let path = folder.as_ref().map_or("", RelPath::as_str);
+                    scan.problems.push((path.into(), error));
+                }
+            }
+        }
+        scan
+    }
+
+    /// Adds the files of one folder to `scan` and its folders to `folders`.
+    /// `depth` is the number of components of `path`.
+    fn scan_folder(
+        &self,
+        path: Option<&RelPath>,
+        depth: usize,
+        folders: &mut Vec<(Option<RelPath>, usize)>,
+        scan: &mut Scan,
+    ) -> io::Result<()> {
+        if depth >= MAX_DEPTH {
+            return Err(io::Error::other("the folder is too deep in the drive"));
+        }
+        let folder = self.descend(path.map(RelPath::as_str), false)?;
+        // Only folders are compared: on an overlay file system a file may
+        // have another device than the folder it is in.
+        if fstat(&folder)?.st_dev != self.device {
+            return Err(io::Error::other("the folder is on another file system"));
+        }
+        for entry in Dir::read_from(&folder)? {
+            let entry = entry?;
+            let name = entry.file_name();
+            if matches!(name.to_bytes(), b"." | b"..") {
+                continue;
+            }
+            let on_disk = || {
+                Path::new(path.map_or("", RelPath::as_str)).join(OsStr::from_bytes(name.to_bytes()))
+            };
+            // Not the entry's own type, which some file systems leave out.
+            let kind = match statat(&folder, name, AtFlags::SYMLINK_NOFOLLOW) {
+                Ok(stat) => FileType::from_raw_mode(stat.st_mode),
+                Err(Errno::NOENT) => continue,
+                Err(error) => {
+                    scan.problems.push((on_disk(), error.into()));
+                    continue;
+                }
+            };
+            if left_out(name.to_bytes(), kind) {
+                continue;
+            }
+            let child = name.to_str().ok().and_then(|n| RelPath::child(path, n));
+            match child {
+                None => {
+                    let error = io::Error::new(
+                        io::ErrorKind::InvalidData,
+                        "the name is not UTF-8, so it cannot be synced",
+                    );
+                    scan.problems.push((on_disk(), error));
+                }
+                Some(child) if kind == FileType::Directory => {
+                    folders.push((Some(child), depth + 1));
+                }
+                Some(child) => scan.files.push(child),
+            }
+        }
+        Ok(())
+    }
+
+    /// The folder holding `path`.
     fn folder(&self, path: &RelPath, create: bool) -> io::Result<OwnedFd> {
+        self.descend(path.split().0, create)
+    }
+
+    /// The folder at `path` (`None` for the root), one component at a time so
+    /// that a symlink anywhere in it is an error.
+    fn descend(&self, path: Option<&str>, create: bool) -> io::Result<OwnedFd> {
         let mut folder = self.root.try_clone()?;
-        for name in path.split().0.into_iter().flat_map(|f| f.split('/')) {
+        for name in path.into_iter().flat_map(|path| path.split('/')) {
             if create {
                 match mkdirat(&folder, name, permission_bits()) {
                     Ok(()) | Err(Errno::EXIST) => {}
@@ -410,7 +548,8 @@ fn digest_of(mut file: File) -> io::Result<Digest> {
 pub fn unused_name() -> String {
     static NEXT: AtomicU64 = AtomicU64::new(0);
     let number = NEXT.fetch_add(1, Ordering::Relaxed);
-    format!(".tuna-clouddrive-{}-{number}.tmp", std::process::id())
+    let process = std::process::id();
+    format!("{TEMPORARY_PREFIX}{process}-{number}{TEMPORARY_SUFFIX}")
 }
 
 #[cfg(test)]
@@ -494,5 +633,58 @@ pub mod tests {
         assert_eq!(read("a.txt"), "second save");
         assert_eq!(read(copy.as_str()), "first save");
         assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 2);
+    }
+
+    /// The files and the paths of the problems, sorted.
+    fn scanned(tree: &Tree) -> (Vec<String>, Vec<PathBuf>) {
+        let scan = tree.scan();
+        let mut files: Vec<_> = scan.files.into_iter().map(|path| path.0).collect();
+        let mut problems: Vec<_> = scan.problems.into_iter().map(|(path, _)| path).collect();
+        files.sort();
+        problems.sort();
+        (files, problems)
+    }
+
+    #[test]
+    fn a_scan_reports_a_folder_below_the_depth_limit() {
+        let dir = tempfile::tempdir().unwrap();
+        let deepest = vec!["d"; MAX_DEPTH - 1].join("/");
+        std::fs::create_dir_all(dir.path().join(&deepest).join("below")).unwrap();
+        for file in ["a.txt".into(), format!("{deepest}/b.txt")] {
+            std::fs::write(dir.path().join(file), "").unwrap();
+        }
+        std::fs::write(dir.path().join(&deepest).join("below/c.txt"), "").unwrap();
+        let (files, problems) = scanned(&Tree::open(dir.path()).unwrap());
+        assert_eq!(files, ["a.txt".to_owned(), format!("{deepest}/b.txt")]);
+        assert_eq!(problems, [Path::new(&deepest).join("below")]);
+    }
+
+    #[test]
+    fn a_scan_reports_a_folder_it_cannot_read() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let closed = dir.path().join("closed");
+        std::fs::create_dir(&closed).unwrap();
+        std::fs::write(dir.path().join("a.txt"), "").unwrap();
+        let mode = |mode| std::fs::set_permissions(&closed, PermissionsExt::from_mode(mode));
+        mode(0o000).unwrap();
+        // Root may read it all the same.
+        let unreadable = std::fs::read_dir(&closed).is_err();
+        let (files, problems) = scanned(&Tree::open(dir.path()).unwrap());
+        mode(0o700).unwrap();
+        assert_eq!(files, ["a.txt"]);
+        assert_eq!(problems.len(), usize::from(unreadable));
+    }
+
+    #[test]
+    fn a_scan_does_not_enter_another_file_system() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir(dir.path().join("mounted")).unwrap();
+        std::fs::write(dir.path().join("mounted/a.txt"), "").unwrap();
+        let mut tree = Tree::open(dir.path()).unwrap();
+        assert_eq!(scanned(&tree).0, ["mounted/a.txt"]);
+        // A mount needs privileges, so the root is what differs here.
+        tree.device += 1;
+        assert_eq!(scanned(&tree), (vec![], vec![PathBuf::new()]));
     }
 }
