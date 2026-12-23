@@ -1737,7 +1737,8 @@ class StatusClick(unittest.TestCase):
         ok, detail, world, saved = run_status_click_world()
         self.assertTrue(ok, detail)
         self.assertIn("(1240, 12)", detail)
-        self.assertFalse(world.qs or world.muted)
+        self.assertFalse(world.qs)
+        self.assertIs(world.muted, World().muted, "the mute state is put back")
         cases = [(row["case"], row["mouse"]) for row in saved["clicks"]]
         self.assertEqual(cases[0], ("tour-routing", "QEMU Virtio Mouse"))
         self.assertEqual(cases[-1], ("osd-showing", "QEMU HID Tablet"))
