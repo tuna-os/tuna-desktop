@@ -549,6 +549,9 @@ OWNED = [
     # in both packages and the images; journey checks the installed layout.
     ("share/systemd/user/tuna-greeter.service", ["journey", *CORE, *PACKAGE_CONSUMERS]),
     ("share/greeter/*", ["journey", *CORE, *PACKAGE_CONSUMERS]),
+    # The cloud drive library (#1977): its contract test records
+    # G-CLOUDDRIVE-* there, and nothing installs it.
+    ("crates/clouddrive/*", ["desktop-proofs"]),
     # The Accounts portal (#1548): arch-package starts it from its packaged
     # activation file, and desktop-proofs calls it as a sandboxed app
     # (G-ACCOUNTS-*).
