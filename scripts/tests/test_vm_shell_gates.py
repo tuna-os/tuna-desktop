@@ -1,6 +1,6 @@
 """Harness logic of the installed shell gates (scripts/lib/vm_shell_gates.py):
 V-OVERVIEW-PICKER, V-APP-GRID, V-OVERVIEW-FOCUS, V-NOTIFY, V-NOTIFY-DND,
-V-CAPTIVE-PORTAL, V-SOUND-FEEDBACK, V-TILING-KEYS, V-WORKSPACE-KEYS,
+V-CAPTIVE-PORTAL, V-SOUND-FEEDBACK, V-SOUND-PROFILE, V-TILING-KEYS, V-WORKSPACE-KEYS,
 V-WINDOW-MOVE-RESIZE and V-A11Y-TREE.
 
 The observations are checked on data shaped like the first real marlin-vm
@@ -372,6 +372,42 @@ class SoundFeedback(unittest.TestCase):
                 self.assertIn(message, "; ".join(self.problems(**changes)))
 
 
+STEREO = {"name": "output:analog-stereo", "description": "Analog Stereo Output"}
+SURROUND = {"name": "output:analog-surround-51", "description": "Analog Surround 5.1 Output"}
+CARD = "alsa_card.usb-QEMU_QEMU_USB_Audio_1-00"
+HDA_OUTPUT = "Line Out \u2013 Built-in Audio Analog Stereo"
+
+
+class SoundProfile(unittest.TestCase):
+    def reading(self, active=SURROUND, **changes):
+        return {"card": {"id": 70, "name": CARD, "active": active, "profiles": [STEREO, SURROUND]},
+                "default": "usb." + active["name"], "default_device": 70, "stored": active["name"],
+                "outputs": [HDA_OUTPUT, "Analog Output \u2013 QEMU USB Audio " + active["description"]], **changes}
+
+    def test_a_followed_profile_passes_and_each_miss_is_named(self):
+        start = self.reading(STEREO)
+        self.assertEqual(shell.profile_problems(start, self.reading(), SURROUND["description"]), [])
+        for changes, message in (({"card": start["card"]}, "active profile"), ({"card": None}, "card is gone"),
+                                 ({"default_device": 44}, "default output"), ({"outputs": start["outputs"]}, "outputs"),
+                                 ({"stored": None}, "stored")):
+            with self.subTest(message):
+                self.assertIn(message, "; ".join(
+                    shell.profile_problems(start, self.reading(**changes), SURROUND["description"])))
+
+    def test_the_shell_list_shows_the_new_output_and_not_the_old_one(self):
+        old, new = self.reading(STEREO)["outputs"], self.reading()["outputs"]
+        rows = [{"role": "button", "name": name} for name in new]
+        self.assertEqual(shell.shell_output_problems(rows, old, new), [])
+        self.assertTrue(shell.shell_output_problems(rows[:1], old, new))
+        self.assertTrue(shell.shell_output_problems(rows + [{"role": "button", "name": old[1]}], old, new))
+
+    def test_labels_belong_to_the_row_above_them(self):
+        nodes = [{"role": "combo box", "name": "Output Device", "depth": 3}, {"role": "label", "name": "x", "depth": 5},
+                 {"role": "combo box", "name": "Configuration", "depth": 3}, {"role": "label", "name": "y", "depth": 4}]
+        self.assertEqual(shell.labels_under(nodes, 0), ["x"])
+        self.assertEqual(shell.labels_under(nodes, 2), ["y"])
+
+
 # ---- a fake session the gates drive ----------------------------------------
 
 class Clock:
@@ -418,6 +454,8 @@ class World:
         self.qs = self.date = self.expanded = False
         self.ui_focus, self.banner_focus = 0, False
         self.notes, self.events, self.dnd, self.next_note = [], [], False, 1
+        self.card = self.stored = self.settings_focus = self.profile_item = None
+        self.sound_menu = False
         self.apps, self.page, self.launch_name = [f"Base App {i:02d}" for i in range(10)], 0, None
         self.connectivity, self.portal_requests, self.portal_win = 4, [], None
         self.portal_conn, self.portal_stopped = "Wired connection 1", False
@@ -437,6 +475,62 @@ class World:
         if module == "present":
             return sound_case(peak=0 if silent else None, backend=backend)
         return sound_case(False, peak=9000 if "sound-in-control" in self.quirks else 0, backend=backend)
+
+    def settings_nodes(self):
+        """Stock Settings' Sound panel: Tab reaches Configuration, whose list opens on the active profile."""
+        nodes = [{"role": "list item", "name": "", "depth": 4, "focused": False},
+                 {"role": "label", "name": "Sound", "depth": 5, "focused": False},
+                 {"role": "combo box", "name": "Output Device", "depth": 4, "focused": self.settings_focus == 1},
+                 {"role": "label", "name": "Analog Output - QEMU USB Audio", "depth": 5, "focused": False}]
+        if "profile-one-choice" not in self.quirks:
+            nodes += [{"role": "combo box", "name": "Configuration", "depth": 4,
+                       "focused": self.settings_focus == 2 and self.profile_item is None},
+                      {"role": "label", "name": self.card["description"], "depth": 5, "focused": False}]
+        if self.profile_item is not None:
+            for index, profile in enumerate((STEREO, SURROUND)):
+                nodes += [{"role": "list item", "name": "", "depth": 6, "focused": index == self.profile_item},
+                          {"role": "label", "name": profile["description"], "depth": 7, "focused": False}]
+        return nodes
+
+    def settings_key(self, names):
+        if names == ("tab",):
+            self.settings_focus = (self.settings_focus + 1) % 4
+        elif names == ("ret",) and self.profile_item is not None:
+            self.card = self.card if "profile-ignored" in self.quirks else (STEREO, SURROUND)[self.profile_item]
+            self.stored, self.profile_item = self.card["name"], None
+        elif names == ("ret",) and self.settings_focus == 2:
+            self.profile_item = (STEREO, SURROUND).index(self.card)
+        elif names in (("down",), ("up",)) and self.profile_item is not None:
+            self.profile_item = max(0, min(1, self.profile_item + (1 if names == ("down",) else -1)))
+
+    def shell_outputs(self):
+        card = STEREO if "profile-shell-stale" in self.quirks else self.card
+        return [HDA_OUTPUT] + (["Analog Output \u2013 QEMU USB Audio " + card["description"]] if card else [])
+
+    def profile(self, sub):
+        if sub == "settings":
+            self.settings_focus = 0
+            self.windows[90] = {"id": 90, "app_id": "org.gnome.Settings", "rect": [100, 100, 900, 600], "workspace": 0,
+                                "layout": "floating", "stash": None}
+            self.stack.append(90)
+            self.focus(90)
+            return {"pid": 900}
+        if sub == "tree":
+            return {"nodes": self.settings_nodes()}
+        if sub == "release":
+            assert self.card is None, "the card is unplugged first"
+            if self.windows.pop(90, None):
+                self.stack.remove(90)
+                self.mru.remove(90)
+                self.focus(self.mru[0])
+            self.settings_focus = self.profile_item = None
+            return {"released": True}
+        assert sub in ("read", "attach", "await")
+        if self.card is None:
+            return {"card": None, "default": SINK, "default_device": 40, "stored": self.stored, "outputs": [HDA_OUTPUT]}
+        outputs = [HDA_OUTPUT, "Analog Output \u2013 QEMU USB Audio " + self.card["description"]]
+        return {"card": {"id": 70, "name": CARD, "active": self.card, "profiles": [STEREO, SURROUND]},
+                "default": "usb", "default_device": 70, "stored": self.stored, "outputs": outputs}
 
     def logical_width(self):
         return round(1280 / self.scale)
@@ -575,6 +669,8 @@ class World:
             return
         if self.qs or self.date or self.banner_focus:
             return self.ui_key(names)
+        if self.focused == 90 and names[0] != "meta_l":
+            return self.settings_key(names)
         if self.overview and names == ("esc",):
             return self.close_overview(restore="escape-drops-focus" not in self.quirks)
         if names[0] == "meta_l" and names[-1] in ("up", "down", "left", "right") and self.focused is not None:
@@ -874,6 +970,8 @@ class World:
             item = items[self.ui_focus]
             if item == "Do Not Disturb":
                 self.dnd = not self.dnd
+            elif item == "Open sound output menu":
+                self.sound_menu = not self.sound_menu
             elif item == self.APP:
                 self.expanded = True
                 self.ui_focus = self.date_items().index("Collapse")
@@ -885,6 +983,8 @@ class World:
             if self.date and self.expanded:
                 self.expanded = False
                 self.ui_focus = self.date_items().index(self.APP)
+            elif self.sound_menu:
+                self.sound_menu = False
             else:
                 self.qs = self.date = False
 
@@ -907,6 +1007,9 @@ class World:
             lines("quick-settings", "Top Bar", ABSENT + (("Night Light",) if "qs-drops-night-light" in self.quirks else ()))
         else:
             lines("panel", "Top Bar")
+        if self.sound_menu:
+            for name in self.shell_outputs():
+                add("Top Bar", "button", name)
         if self.date:
             items = self.date_items()
             for name in ("Previous month", "Next month"):
@@ -995,6 +1098,15 @@ class FakeQmp:
         if name == "screendump":
             Path(args["filename"]).write_bytes(b"")
             return {}
+        if name == "device_add":
+            assert args == {"driver": "usb-audio", "id": "tuna-vm-surround", "audiodev": "tuna-audio", "multi": True}
+            forgot = "profile-forgotten" in self.world.quirks
+            self.world.card = SURROUND if self.world.stored == SURROUND["name"] and not forgot else STEREO
+            return {}
+        if name == "device_del":
+            assert args == {"id": "tuna-vm-surround"}
+            self.world.card = None
+            return {}
         assert name == "input-send-event", name
         events = args["events"]
         if events[0]["type"] == "abs":
@@ -1067,6 +1179,9 @@ class FakeAgent:
         if action == "gates-sound":
             assert args[1] and timeout >= 60
             return w.sound(args[0], *args[2:])
+        if action == "gates-profile":
+            assert args[1] and timeout >= 60
+            return w.profile(args[0])
         if action == "gates-stop":
             return {"confirmed": True}
         raise AssertionError(f"unexpected guest action {action}")
@@ -1151,7 +1266,7 @@ class EndToEnd(unittest.TestCase):
 
     def test_sound_feedback_is_report_only(self):
         self.assertNotIn("V-SOUND-FEEDBACK", shell.GATES)
-        self.assertEqual(shell.REPORT_ONLY_GATES, ("V-SOUND-FEEDBACK",))
+        self.assertIn("V-SOUND-FEEDBACK", shell.REPORT_ONLY_GATES)
         good = {}
         records, world, _ = run_world(results=good)
         self.assertNotIn("V-SOUND-FEEDBACK", records)
@@ -1166,6 +1281,40 @@ class EndToEnd(unittest.TestCase):
                 self.assertIs(bad["passed"], False)
                 self.assertEqual(len(bad_world.sound_plays), plays)
                 self.assertTrue(bad_world.sound_stopped)
+
+    def test_sound_profile_is_report_only_and_survives_a_restart(self):
+        def outcome(quirk=None):
+            world, clock, records = World({quirk} if quirk else ()), Clock(), {}
+            with tempfile.TemporaryDirectory() as out, mock.patch("time.sleep", clock.sleep), \
+                    mock.patch("time.monotonic", clock.monotonic):
+                qmp, agent = FakeQmp(world), FakeAgent(world)
+                shell.run(qmp, agent, out, lambda name, ok, detail: records.__setitem__(name, ok),
+                          lambda _path: accent(world))
+                shell.run_sound_profile_restart(qmp, agent, out)
+                results = [json.loads(Path(out, "shell-gates", f"{name}-result.json").read_text())
+                           for name in ("sound-profile", "sound-profile-restart")]
+            self.assertEqual(records, dict.fromkeys(shell.GATES, True))
+            self.assertIsNone(world.card, "the card is unplugged")
+            self.assertNotIn(90, world.windows, "Settings is closed")
+            return results
+        for name in ("V-SOUND-PROFILE", "V-SOUND-PROFILE-RESTART"):
+            self.assertIn(name, shell.REPORT_ONLY_GATES)
+            self.assertNotIn(name, shell.GATES)
+        profile, restart = outcome()
+        self.assertEqual((profile["passed"], restart["passed"]), (True, True), (profile, restart))
+        self.assertIn("output:analog-surround-51", restart["detail"])
+        for quirk, passed, message in (("profile-one-choice", (False, False), "Configuration"),
+                                       ("profile-ignored", (False, False), "active profile"),
+                                       ("profile-shell-stale", (False, True), "output list"),
+                                       ("profile-forgotten", (True, False), "output:analog-stereo")):
+            with self.subTest(quirk):
+                results = outcome(quirk)
+                self.assertEqual(tuple(r["passed"] for r in results), passed, results)
+                self.assertIn(message, next(r["detail"] for r in results if not r["passed"]))
+
+    def test_the_restart_half_never_raises(self):
+        with tempfile.TemporaryDirectory() as out:
+            self.assertFalse(shell.run_sound_profile_restart(mock.Mock(), mock.Mock(), out))
 
     def test_a_module_silent_on_wayland_runs_both_cases_through_xwayland(self):
         result = {}
@@ -1371,6 +1520,52 @@ class SoundGuest(unittest.TestCase):
             with self.subTest(name):
                 self.assertIn(name, enabled)
                 self.assertLess(enabled[name], dialog)
+
+
+class ProfileGuest(unittest.TestCase):
+    """The pure part of the guest's gates-profile action."""
+    @staticmethod
+    def objects(active="output:analog-surround-51"):
+        def node(ident, name, description, device, port):
+            return {"id": ident, "info": {"props": {
+                "media.class": "Audio/Sink", "node.name": name, "node.description": description,
+                "device.id": device, "card.profile.device": port}}}
+        profiles = [{"index": 0, "name": "off", "description": "Off"}, {"index": 1, **STEREO}, {"index": 2, **SURROUND}]
+        route = {"index": 0, "direction": "Output", "description": "Analog Output", "available": "unknown",
+                 "devices": [0, 1]}
+        return [
+            {"id": 30, "props": {"metadata.name": "default"}, "metadata": [
+                {"subject": 0, "key": "default.audio.sink", "value": {"name": "usb"}},
+                {"subject": 0, "key": "default.configured.audio.sink", "value": {"name": "old"}}]},
+            {"id": 40, "info": {"props": {"media.class": "Audio/Device", "device.bus": "pci"}, "params": {"EnumRoute": [
+                {**route, "description": "Line Out", "devices": [3]}, {**route, "available": "no", "devices": [3]},
+                {**route, "direction": "Input", "devices": [3]}]}}},
+            {"id": 70, "info": {"props": {"media.class": "Audio/Device", "device.bus": "usb", "device.name": CARD},
+                                "params": {"EnumProfile": profiles, "EnumRoute": [route],
+                                           "Profile": [p for p in profiles if p["name"] == active]}}},
+            node(44, SINK, "Built-in Audio", 40, 3), node(71, "usb", "QEMU USB Audio 5.1", 70, 1)]
+
+    def test_the_reading_names_the_card_its_profile_and_the_shells_rows(self):
+        scope = guest_scope("metadata_name", "usb_card", "profile_reading")
+        reading = scope["profile_reading"](self.objects())
+        self.assertEqual(reading["card"], {"id": 70, "name": CARD, "active": SURROUND,
+                                           "profiles": [{"name": "off", "description": "Off"}, STEREO, SURROUND]})
+        self.assertEqual((reading["default"], reading["configured"], reading["default_device"]), ("usb", "old", 70))
+        self.assertEqual(reading["outputs"],
+                         ["Line Out \u2013 Built-in Audio", "Analog Output \u2013 QEMU USB Audio 5.1"])
+
+    def test_no_usb_card_is_none_and_two_are_refused(self):
+        scope = guest_scope("metadata_name", "usb_card", "profile_reading")
+        hda = [obj for obj in self.objects() if obj["id"] != 70]
+        self.assertIsNone(scope["profile_reading"](hda)["card"])
+        with self.assertRaises(RuntimeError):
+            scope["usb_card"](self.objects() + self.objects())
+
+    def test_wireplumbers_stored_profile_is_read_by_card_name(self):
+        scope = guest_scope("stored_profile")
+        text = f"[default-profile]\nother=off\n{CARD}=output:analog-stereo\n{CARD}:eld=x\n"
+        self.assertEqual(scope["stored_profile"](text, CARD), "output:analog-stereo")
+        self.assertIsNone(scope["stored_profile"](text, "missing"))
 
 
 def panel_frame(world):

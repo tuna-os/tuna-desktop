@@ -22,6 +22,11 @@
 - proof:G-SCROLL-WS-NAME
 - cargo:workspace_name_shows_in_scroll_mode_only
 - cargo:workspace_name_follows_the_names_the_layout_and_the_switch
+- proof:G-SCROLL-WS-KEEP
+- cargo:workspace_names_changed_alone_are_read_live
+- cargo:kept_workspaces_stay_while_empty_with_one_empty_tail
+- cargo:windows_past_the_kept_workspaces_still_compact
+- cargo:workspaces_are_kept_in_scroll_mode_with_dynamic_workspaces_only
 - proof:G-SCROLL-DIALOG
 - proof:G-SCROLL-SWIPE
 - proof:G-SCROLL-SWIPE-FINGERS
@@ -166,7 +171,7 @@ Super+Ctrl+B hides the top bar and shows it again without moving the strip (Pape
 Super+Return opens one more window of the focused app (PaperWM `new-window`; `crates/shell-gtk/src/keybindings.rs`), is grabbed only in scroll mode, and does nothing for an app with a single main window or no desktop file (#2019; G-SCROLL-NEW-WINDOW passed in the app-menu proof of CI run 51247709041, gtk-shell shard 2, at `6e5f0517c`);
 Super+Ctrl+F expands it to the width the other whole columns leave, keeping them whole (`expand-column-to-available-width`), Super+Ctrl+C centers the whole columns in view as a group (`center-visible-columns`), Super+Ctrl+Shift+R steps the focused window, alone in its column or not, through the height presets and Super+Ctrl+R gives it its automatic height back, all consumed only in scroll mode;
 in scroll mode a three-finger sideways swipe moves the view with the fingers and on release projects their momentum, snaps to a column edge and focuses the furthest whole column (niri `view_offset_gesture_end`), a vertical one switches workspaces and four fingers keep GNOME's overview swipe (`org.tuna.shell.strip touchpad-swipe`, #1648), and `strip-swipe-fingers` gives the strip four-finger sideways swipes instead, or none (#2028), while `strip-swipe-sensitivity` multiplies how far a swipe moves the strip and `strip-swipe-friction` divides how far it coasts after the fingers lift, both 1.0 (niri's behaviour) by default (#2028);
-the panel shows the active workspace's GNOME `workspace-names` entry after Activities, in scroll mode only (#2006);
+the panel shows the active workspace's GNOME `workspace-names` entry after Activities, in scroll mode only, and `org.tuna.shell.strip keep-named-workspaces` (off by default) keeps every workspace up to the last name, plus an empty one, there (#2006);
 columns, widths and heights survive a Super+Shift+T round trip while floating rectangles restore exactly, and a window changing workspace leaves its column;
 the Marlin image built from source in CI run 38878636595 drives the strip with real QMP input across 10 installed frames, including a grip resize, a title-drag reorder and a VT cancel, and a stationary edge (V-STRIP-INSTALLED, V-STRIP-EDGE-STATIONARY; `scripts/lib/vm_strip_acceptance.py`), and #812's exact-head run 40811403179 passed 11 frames with a compositor-owned Super+drag;
 main marlin-vm run 43698158084 (`30e46799e`, package `1.0.0beta.3-1`) passed V-STRIP-INSTALLED's 14 installed frames, adding a real Super+] consume, a GTK grip height resize inside the shared column and a Super+] expel, and V-STRIP-EDGE-STATIONARY;

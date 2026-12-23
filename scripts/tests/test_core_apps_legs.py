@@ -665,10 +665,13 @@ class Workflow(unittest.TestCase):
 
     def test_sound_feedback_report_covers_every_report_only_gate(self):
         job = self.jobs['sound-feedback-report']
-        self.assertEqual(job['name'], 'sound-feedback-report (report-only)')
+        self.assertEqual(job['name'], '${{ matrix.report }}-report (report-only)')
+        self.assertIs(job['strategy']['fail-fast'], False)
+        rows = job['strategy']['matrix']['include']
+        self.assertEqual(rows, [{'report': gate.removeprefix('V-').lower(), 'gate': gate}
+                                for gate in vm_shell_gates.REPORT_ONLY_GATES])
         step = self.step(job, 'Report gate result')
-        self.assertEqual(step['env'], {'REPORT': 'sound-feedback', 'GATE': 'V-SOUND-FEEDBACK'})
-        self.assertEqual((step['env']['GATE'],), vm_shell_gates.REPORT_ONLY_GATES)
+        self.assertEqual(step['env'], {'REPORT': '${{ matrix.report }}', 'GATE': '${{ matrix.gate }}'})
         self.assertNotIn('${{', step['run'])
 
     def test_sound_feedback_report_handles_pass_fail_and_invalid_results(self):
@@ -681,13 +684,14 @@ class Workflow(unittest.TestCase):
         self.assertIs(fetch.get('continue-on-error'), True)
         download = fetch['with']
         self.assertEqual(download, {'name': 'marlin-vm', 'path': 'report-artifact'})
-        report, gate = step['env']['REPORT'], step['env']['GATE']
+        report, gate = 'sound-feedback', 'V-SOUND-FEEDBACK'
 
         def run_step(root):
             summary = root / 'summary.md'
             summary.unlink(missing_ok=True)
             ran = subprocess.run(['bash', '-euo', 'pipefail', '-c', step['run']], cwd=root,
-                                 env={**os.environ, **step['env'], 'GITHUB_STEP_SUMMARY': str(summary)},
+                                 env={**os.environ, 'REPORT': report, 'GATE': gate,
+                                      'GITHUB_STEP_SUMMARY': str(summary)},
                                  capture_output=True, text=True, timeout=30)
             return ran, summary.read_text() if summary.exists() else ''
 
