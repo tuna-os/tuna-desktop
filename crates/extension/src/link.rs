@@ -1,5 +1,5 @@
 //! The link between a stand-alone extension broker and the shell
-//! (ADR 0014; prototype, not yet wired into `tuna-shell-gtk`).
+//! (ADR 0014; not yet wired into `tuna-shell-gtk`).
 //!
 //! Today the shell owns every extension's socket pair, so a shell
 //! restart kills every extension. In the split design a small
@@ -19,6 +19,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::{self, Write};
+use std::path::PathBuf;
 use std::time::Instant;
 
 use serde::{Deserialize, Serialize};
@@ -87,6 +88,11 @@ pub enum ToShell {
     Unavailable {
         extension: String,
     },
+    /// The extension is no longer enabled: the shell drops all it knows
+    /// of it, as if a snapshot had left it out.
+    Forgotten {
+        extension: String,
+    },
 }
 
 /// Shell to broker.
@@ -105,6 +111,13 @@ pub enum FromShell {
     SetRevoked {
         revoked: BTreeMap<String, BTreeSet<Capability>>,
     },
+    /// The absolute manifest paths of every enabled extension. This is
+    /// the whole set, not a delta: an extension left out is stopped and
+    /// forgotten. One whose manifest is listed but cannot be read keeps
+    /// running as it is. The shell sends it after [`FromShell::SetRevoked`] on
+    /// every connection and again whenever the set or a manifest changes.
+    /// Unchanged extensions keep running.
+    SetExtensions { manifests: Vec<PathBuf> },
     Press {
         extension: String,
         key: String,
@@ -157,6 +170,16 @@ impl Hub {
         }
     }
 
+    /// The extension is no longer enabled: later snapshots do not
+    /// mention it, and the shell is told to drop it.
+    pub fn forget(&mut self, id: &str) -> ToShell {
+        self.sessions.remove(id);
+        self.down.remove(id);
+        ToShell::Forgotten {
+            extension: id.to_owned(),
+        }
+    }
+
     /// The full state, as the frames to send a newly connected shell.
     pub fn snapshot(&self) -> Vec<ToShell> {
         let mut frames = vec![ToShell::SnapshotBegin];
@@ -198,7 +221,9 @@ impl Hub {
     /// extension did not draw yield `None`.
     pub fn route(&self, request: &FromShell) -> Option<(String, Event)> {
         let (id, event) = match request {
-            FromShell::Reconnect | FromShell::SetRevoked { .. } => return None,
+            FromShell::Reconnect
+            | FromShell::SetRevoked { .. }
+            | FromShell::SetExtensions { .. } => return None,
             FromShell::Press {
                 extension,
                 key,
@@ -315,6 +340,12 @@ impl ShellView {
             ToShell::Unavailable { extension } => {
                 *self.entry(extension) = ExtensionState::default();
             }
+            ToShell::Forgotten { extension } => {
+                self.incoming
+                    .as_mut()
+                    .unwrap_or(&mut self.extensions)
+                    .remove(&extension);
+            }
         }
     }
 
@@ -329,6 +360,12 @@ impl ShellView {
     /// Whether the extension is running, as far as the shell knows.
     pub fn available(&self, id: &str) -> bool {
         self.state == LinkState::Connected && self.extensions.get(id).is_some_and(|e| e.available)
+    }
+
+    /// Whether the extension is enabled, running or not, as far as the
+    /// shell knows.
+    pub fn knows(&self, id: &str) -> bool {
+        self.extensions.contains_key(id)
     }
 
     /// The connection to the broker dropped. Returns what to do about
@@ -523,6 +560,47 @@ mod tests {
             "revoked": {"org.example.Test": ["no-such-capability"]},
         });
         assert!(serde_json::from_value::<FromShell>(unknown).is_err());
+    }
+
+    #[test]
+    fn set_extensions_round_trips_and_is_not_routed() {
+        let message = FromShell::SetExtensions {
+            manifests: vec![
+                "/x/org.example.A.toml".into(),
+                "/y/org.example.B.toml".into(),
+            ],
+        };
+        let json = serde_json::json!({
+            "type": "set_extensions",
+            "manifests": ["/x/org.example.A.toml", "/y/org.example.B.toml"],
+        });
+        assert_eq!(serde_json::to_value(&message).unwrap(), json);
+        assert_eq!(
+            serde_json::from_slice::<FromShell>(&frame(&message)).unwrap(),
+            message
+        );
+        assert!(Hub::new().route(&message).is_none());
+    }
+
+    #[test]
+    fn a_forgotten_extension_is_in_no_snapshot() {
+        let (running, down) = ("org.example.Running", "org.example.Down");
+        let mut hub = Hub::new();
+        welcome(&mut hub, running, Instant::now());
+        hub.mark_down(down);
+        let mut v = ShellView::new();
+        hub.snapshot().into_iter().for_each(|f| v.apply(f));
+        assert!(v.knows(running) && v.knows(down));
+
+        // The deltas and a later snapshot agree.
+        v.apply(hub.forget(running));
+        assert!(!v.knows(running) && v.knows(down));
+        v.apply(hub.forget(down));
+        assert!(!v.knows(down));
+        assert_eq!(
+            hub.snapshot(),
+            [ToShell::SnapshotBegin, ToShell::SnapshotEnd]
+        );
     }
 
     #[test]
