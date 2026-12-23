@@ -75,19 +75,90 @@ pub enum Event {
     WindowOpened,
     ColumnFocused,
     ColumnMoved,
-    /// The column took another of the preset widths.
+    /// The column took another of the preset widths, or its full width or
+    /// back (a double click on its side edge).
     ColumnWidthCycled,
     /// The column grew or shrank to a width of its own.
     ColumnWidthAdjusted,
     WindowJoinedColumn,
     WindowLeftColumn,
-    /// The view moved along the strip: drift keys or a swipe.
+    /// The view moved along the strip: drift keys, a swipe, or a window
+    /// dragged to the screen's edge.
     ViewMoved,
     WorkspaceSwitched,
     WindowMovedToWorkspace,
     OverviewOpened,
-    /// The session left the tour's layout.
+    /// The session left the tour's layout. The last step asks for it, and
+    /// it ends the tour at any other.
     LayoutLeft,
+}
+
+/// Scroll mode's touchpad swipes, as `org.tuna.shell.strip` sets them. The
+/// shortcuts overlay lists GNOME's, which differ: in scroll mode three
+/// fingers move the strip and switch workspaces up and down. "Up" is with
+/// natural scrolling, the touchpad's default, as it is in the overlay.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Swipes {
+    /// The fingers that slide the view sideways, if any do.
+    strip: Option<u32>,
+    /// The fingers that switch workspaces up and down, if any do.
+    workspace: Option<u32>,
+}
+
+impl Swipes {
+    /// Read them from the `org.tuna.shell.strip` settings; a key an older
+    /// schema lacks has its default, as in the compositor.
+    pub fn read(strip: Option<&gio::Settings>) -> Self {
+        let nick = |key: &str| {
+            strip
+                .filter(|settings| {
+                    settings
+                        .settings_schema()
+                        .is_some_and(|schema| schema.has_key(key))
+                })
+                .map(|settings| settings.string(key))
+        };
+        if nick("touchpad-swipe").as_deref() == Some("gnome") {
+            return Self {
+                strip: None,
+                workspace: None,
+            };
+        }
+        let fingers = |key| match nick(key).as_deref() {
+            Some("four") => Some(4),
+            Some("disabled") => None,
+            _ => Some(3),
+        };
+        Self {
+            strip: fingers("strip-swipe-fingers"),
+            workspace: fingers("workspace-swipe-fingers"),
+        }
+    }
+
+    /// The swipe that makes `event` happen, if one does. A swipe scroll mode
+    /// does not take is GNOME's: sideways for workspaces, up for the overview.
+    fn hint(self, event: Event) -> Option<String> {
+        let (way, fingers) = match event {
+            Event::ViewMoved => ("sideways", self.strip?),
+            Event::WorkspaceSwitched => match self.workspace {
+                Some(fingers) => ("up or down", fingers),
+                None => ("sideways", gnome_fingers(self.strip)),
+            },
+            Event::OverviewOpened => ("up", gnome_fingers(self.workspace)),
+            _ => return None,
+        };
+        let fingers = if fingers == 3 { "three" } else { "four" };
+        Some(format!("swipe {way} with {fingers} fingers"))
+    }
+}
+
+/// The fewest fingers whose swipe is GNOME's when scroll mode has `taken`.
+fn gnome_fingers(taken: Option<u32>) -> u32 {
+    if taken == Some(3) {
+        4
+    } else {
+        3
+    }
 }
 
 /// One thing to try.
@@ -97,6 +168,8 @@ struct Step {
     ask: &'static str,
     /// The keyboard shortcuts overlay's rows that do it.
     rows: &'static [&'static str],
+    /// How to do it with a pointer alone.
+    pointer: &'static str,
     /// What the compositor reports once it is done.
     done: Event,
 }
@@ -105,6 +178,7 @@ const SCROLLING: [Step; 12] = [
     Step {
         ask: "Open a window",
         rows: &["Open a new window of the app"],
+        pointer: "click an app in the overview",
         done: Event::WindowOpened,
     },
     Step {
@@ -113,21 +187,25 @@ const SCROLLING: [Step; 12] = [
             "Focus the column on the left",
             "Focus the column on the right",
         ],
+        pointer: "click a window in it",
         done: Event::ColumnFocused,
     },
     Step {
         ask: "Move the column left or right",
         rows: &["Move the column left", "Move the column right"],
+        pointer: "drag its window's title bar to another gap between columns",
         done: Event::ColumnMoved,
     },
     Step {
         ask: "Step the column through its widths",
         rows: &["Cycle the column width"],
+        pointer: "double-click its window's left or right edge",
         done: Event::ColumnWidthCycled,
     },
     Step {
         ask: "Make the column a little wider or narrower",
         rows: &["Grow the column", "Shrink the column"],
+        pointer: "drag its window's left or right edge",
         done: Event::ColumnWidthAdjusted,
     },
     Step {
@@ -136,11 +214,13 @@ const SCROLLING: [Step; 12] = [
             "Take the next column's top window into this column",
             "Move the window into or out of the column on the left",
         ],
+        pointer: "drag one's title bar to the other's top or bottom edge",
         done: Event::WindowJoinedColumn,
     },
     Step {
         ask: "Take a window out of the column",
         rows: &["Move the column's bottom window out"],
+        pointer: "drag its title bar to a gap between columns",
         done: Event::WindowLeftColumn,
     },
     Step {
@@ -149,6 +229,7 @@ const SCROLLING: [Step; 12] = [
             "Slide the view left without moving focus",
             "Slide the view right without moving focus",
         ],
+        pointer: "drag a window's title bar to the left or right edge of the screen",
         done: Event::ViewMoved,
     },
     Step {
@@ -157,6 +238,7 @@ const SCROLLING: [Step; 12] = [
             "Move to workspace on the left",
             "Move to workspace on the right",
         ],
+        pointer: "click one in the overview",
         done: Event::WorkspaceSwitched,
     },
     Step {
@@ -165,16 +247,19 @@ const SCROLLING: [Step; 12] = [
             "Move window one workspace to the left",
             "Move window one workspace to the right",
         ],
+        pointer: "drag it there in the overview",
         done: Event::WindowMovedToWorkspace,
     },
     Step {
         ask: "Open the overview",
         rows: &["Show the overview"],
+        pointer: "click Activities in the top bar",
         done: Event::OverviewOpened,
     },
     Step {
         ask: "Turn Scrolling off",
         rows: &["Switch between floating and scroll mode"],
+        pointer: "choose another layout in Quick Settings, Window Layout",
         done: Event::LayoutLeft,
     },
 ];
@@ -195,12 +280,17 @@ impl Tour {
         }
     }
 
-    /// Take a compositor event: true when it is what the current step waits
-    /// for, and the tour went on to the next one.
+    /// Take a compositor event: true when the tour went on to its next step
+    /// or ended. It goes on when the event is what the current step waits
+    /// for. Leaving the layout ends it at any step: the rest cannot be done.
     pub fn handle(&mut self, event: Event) -> bool {
         match self.left.split_first() {
             Some((step, rest)) if step.done == event => {
                 self.left = rest;
+                true
+            }
+            Some(_) if event == Event::LayoutLeft => {
+                self.left = &[];
                 true
             }
             _ => false,
@@ -212,26 +302,31 @@ impl Tour {
         self.left = &[];
     }
 
-    /// Whether the tour is over: every step done, or skipped.
+    /// Whether the tour is over: every step done, skipped, or the layout left.
     pub fn finished(&self) -> bool {
         self.left.is_empty()
     }
 
-    /// What to show for the current step, with the keys that do it in the
-    /// overlay's `entries` (read them again when a shortcut changes). A row
-    /// nothing is bound to is left out. `None` once the tour is over.
-    pub fn prompt(&self, entries: &[Entry]) -> Option<String> {
+    /// What to show for the current step: the keys that do it in the
+    /// overlay's `entries`, the swipe in `swipes` and the way with a pointer
+    /// (read the first two again when a setting changes). A row nothing is
+    /// bound to is left out. `None` once the tour is over.
+    pub fn prompt(&self, entries: &[Entry], swipes: Swipes) -> Option<String> {
         let step = self.left.first()?;
         let chords: Vec<String> = step
             .rows
             .iter()
             .filter_map(|row| chord(entries, row))
             .collect();
-        Some(if chords.is_empty() {
-            step.ask.to_owned()
-        } else {
-            format!("{}: {}", step.ask, chords.join(" or "))
-        })
+        let ways: Vec<String> = [
+            (!chords.is_empty()).then(|| chords.join(" or ")),
+            swipes.hint(step.done),
+            Some(step.pointer.to_owned()),
+        ]
+        .into_iter()
+        .flatten()
+        .collect();
+        Some(format!("{}: {}", step.ask, ways.join("; or ")))
     }
 }
 
@@ -264,6 +359,16 @@ mod tests {
         }
     }
 
+    /// The shipped swipes.
+    fn swipes() -> Swipes {
+        Swipes::read(None)
+    }
+
+    /// The prompt's part with the keys, without the pointer's.
+    fn keys(prompt: Option<String>) -> String {
+        prompt.unwrap().split("; or ").next().unwrap().to_owned()
+    }
+
     /// Scrolling's tour at the step that waits for `event`.
     fn tour_at(event: Event) -> Tour {
         let mut tour = Tour::new(Layout::Scrolling).unwrap();
@@ -292,18 +397,33 @@ mod tests {
         let all = entries(&defaults());
         let mut tour = Tour::new(Layout::Scrolling).unwrap();
         for expected in events {
-            let prompt = tour.prompt(&all);
-            for other in events.into_iter().filter(|event| *event != expected) {
+            let prompt = tour.prompt(&all, swipes());
+            // Leaving the layout ends the tour instead, at any step.
+            for other in events
+                .into_iter()
+                .filter(|event| ![expected, Event::LayoutLeft].contains(event))
+            {
                 assert!(!tour.handle(other), "{other:?} at {expected:?}");
-                assert_eq!(tour.prompt(&all), prompt);
+                assert_eq!(tour.prompt(&all, swipes()), prompt);
             }
             assert!(!tour.finished());
             assert!(tour.handle(expected));
-            assert_ne!(tour.prompt(&all), prompt);
+            assert_ne!(tour.prompt(&all, swipes()), prompt);
         }
         assert!(tour.finished());
-        assert_eq!(tour.prompt(&all), None);
+        assert_eq!(tour.prompt(&all, swipes()), None);
         assert!(!tour.handle(Event::LayoutLeft));
+    }
+
+    #[test]
+    fn leaving_the_layout_ends_the_tour_at_any_step() {
+        for step in &SCROLLING {
+            let mut tour = tour_at(step.done);
+            assert!(tour.handle(Event::LayoutLeft), "{:?}", step.done);
+            assert!(tour.finished(), "{:?}", step.done);
+            assert_eq!(tour.prompt(&entries(&defaults()), swipes()), None);
+            assert!(!tour.handle(step.done));
+        }
     }
 
     #[test]
@@ -313,7 +433,7 @@ mod tests {
             tour.skip();
             assert!(tour.finished());
             assert!(!tour.handle(step.done));
-            assert_eq!(tour.prompt(&entries(&defaults())), None);
+            assert_eq!(tour.prompt(&entries(&defaults()), swipes()), None);
         }
     }
 
@@ -329,7 +449,7 @@ mod tests {
         for row in SCROLLING.iter().flat_map(|step| step.rows) {
             assert!(chord(&all, row).is_some(), "{row}");
         }
-        let prompt = |event| tour_at(event).prompt(&all).unwrap();
+        let prompt = |event| keys(tour_at(event).prompt(&all, swipes()));
         assert_eq!(
             prompt(Event::ColumnMoved),
             "Move the column left or right: Super+Shift+← or Super+Shift+→"
@@ -363,7 +483,7 @@ mod tests {
             )],
             ..Sources::default()
         };
-        let prompt = |sources: &Sources| tour.prompt(&entries(sources)).unwrap();
+        let prompt = |sources: &Sources| keys(tour.prompt(&entries(sources), swipes()));
         assert_eq!(
             prompt(&sources),
             "Switch to another workspace: Super+F7 or Super+F8"
@@ -376,7 +496,11 @@ mod tests {
         sources.bindings.remove(0);
         assert_eq!(prompt(&sources), "Switch to another workspace: Ctrl+F9");
         sources.bindings.clear();
-        assert_eq!(prompt(&sources), "Switch to another workspace");
+        assert_eq!(
+            tour.prompt(&entries(&sources), swipes()).unwrap(),
+            "Switch to another workspace: swipe up or down with three fingers; \
+             or click one in the overview"
+        );
     }
 
     #[test]
@@ -387,7 +511,7 @@ mod tests {
                 strip,
                 ..Sources::default()
             };
-            tour.prompt(&entries(&sources)).unwrap()
+            keys(tour.prompt(&entries(&sources), swipes()))
         };
         assert_eq!(
             prompt(strip_keys(|_| ())),
@@ -403,6 +527,104 @@ mod tests {
             prompt(rebound),
             "Make the column a little wider or narrower: Super+F7"
         );
+    }
+
+    #[test]
+    fn every_step_can_be_done_without_the_keyboard() {
+        let all = entries(&defaults());
+        for step in &SCROLLING {
+            let prompt = tour_at(step.done).prompt(&all, swipes()).unwrap();
+            assert!(!step.pointer.is_empty());
+            assert!(
+                prompt.ends_with(&format!("; or {}", step.pointer)),
+                "{prompt}"
+            );
+        }
+        let prompt = |event| tour_at(event).prompt(&all, swipes()).unwrap();
+        assert_eq!(
+            prompt(Event::ViewMoved),
+            "Slide the view along the strip: Super+[ or Super+]; \
+             or swipe sideways with three fingers; \
+             or drag a window's title bar to the left or right edge of the screen"
+        );
+        assert_eq!(
+            prompt(Event::OverviewOpened),
+            "Open the overview: Super; or swipe up with four fingers; \
+             or click Activities in the top bar"
+        );
+        assert!(prompt(Event::LayoutLeft).contains(crate::layout_mode::TITLE));
+    }
+
+    #[test]
+    fn a_prompt_names_the_swipe_the_strip_settings_give() {
+        let _guard = crate::test_dispatch_guard();
+        let fixture = SettingsFixture::new(include_str!(
+            "../../../share/glib-2.0/schemas/org.tuna.shell.gschema.xml"
+        ));
+        let settings = fixture.settings("org.tuna.shell.strip");
+        assert_eq!(Swipes::read(Some(&settings)), swipes());
+        let (three, four) = ("three", "four");
+        let off = "disabled";
+        for (mode, strip, workspace, view, switch, overview) in [
+            (
+                "niri",
+                three,
+                three,
+                Some(three),
+                "up or down with three",
+                four,
+            ),
+            (
+                "niri",
+                four,
+                three,
+                Some(four),
+                "up or down with three",
+                four,
+            ),
+            (
+                "niri",
+                three,
+                four,
+                Some(three),
+                "up or down with four",
+                three,
+            ),
+            ("niri", three, off, Some(three), "sideways with four", three),
+            ("niri", four, off, Some(four), "sideways with three", three),
+            ("niri", off, off, None, "sideways with three", three),
+            ("gnome", four, four, None, "sideways with three", three),
+        ] {
+            settings.set_string("touchpad-swipe", mode).unwrap();
+            settings.set_string("strip-swipe-fingers", strip).unwrap();
+            settings
+                .set_string("workspace-swipe-fingers", workspace)
+                .unwrap();
+            let swipe = |event| {
+                let prompt = tour_at(event).prompt(&[], Swipes::read(Some(&settings)));
+                let prompt = prompt.unwrap();
+                let swipe = prompt.split_once("swipe ")?.1;
+                Some(swipe.split_once(" fingers")?.0.to_owned())
+            };
+            let case = (mode, strip, workspace);
+            assert_eq!(
+                swipe(Event::ViewMoved),
+                view.map(|n| format!("sideways with {n}")),
+                "{case:?}"
+            );
+            assert_eq!(
+                swipe(Event::WorkspaceSwitched).as_deref(),
+                Some(switch),
+                "{case:?}"
+            );
+            assert_eq!(
+                swipe(Event::OverviewOpened),
+                Some(format!("up with {overview}")),
+                "{case:?}"
+            );
+            // The other steps have no swipe.
+            assert_eq!(swipe(Event::ColumnMoved), None);
+        }
     }
 
     #[test]
@@ -445,6 +667,8 @@ mod tests {
         );
         let settings = fixture.settings("org.tuna.shell.wm");
         assert!(!take_offer(&settings, Layout::Scrolling));
+        // Nor does one without the swipe keys abort.
+        assert_eq!(Swipes::read(Some(&settings)), swipes());
         remember_answer(&settings, Layout::Scrolling, Answer::Skip);
     }
 }
