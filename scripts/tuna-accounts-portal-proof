@@ -1,0 +1,410 @@
+#!/usr/bin/env python3
+"""tuna-accounts-portal-proof — a sandboxed app against the Accounts portal.
+
+Usage: scripts/tuna-accounts-portal-proof --bin-dir DIR --artifacts DIR
+           [--permission-store PATH]
+
+Runs the built tuna-portal-accounts (org.tunaos.portal.Accounts, #1548) and
+the real xdg-permission-store on a private session bus. The test app is this
+script under bubblewrap with a /.flatpak-info, as Flatpak sets one up. The
+identity service, the consent dialog and the browser launcher are stand-ins
+that record what the portal asks of them. Needs dbus-daemon, bubblewrap,
+xdg-desktop-portal's permission store and PyGObject; no display. Writes
+assertions.txt ("<ID> pass|fail <description>"), calls.json and logs:
+
+  G-ACCOUNTS-CONSENT   GetIdentity asks once, naming the app, then answers
+  G-ACCOUNTS-DENY      a refused app gets AccessDenied and is not asked again
+  G-ACCOUNTS-SIGNIN    SignIn opens the app's own request with a login_hint
+  G-ACCOUNTS-REVOKE    a revoked app gets nothing from any method
+  G-ACCOUNTS-NO-TOKEN  no reply, error or opened URL holds a token or key
+
+Exits 1 when any of them fails, a missing sandbox included.
+"""
+import argparse
+import json
+import os
+import shutil
+import signal
+import subprocess
+import sys
+import tempfile
+import time
+import traceback
+from pathlib import Path
+
+from gi.repository import Gio, GLib
+
+PORTAL = "org.tunaos.portal.Accounts"
+PORTAL_PATH = "/org/tunaos/portal/Accounts"
+STORE = "org.freedesktop.impl.portal.PermissionStore"
+STORE_PATH = "/org/freedesktop/impl/portal/PermissionStore"
+DENIED = "org.freedesktop.DBus.Error.AccessDenied"
+
+APP = "org.tuna.AccountsProof"
+REFUSED_APP = "org.tuna.AccountsRefused"
+
+ACCESS_TOKEN = "syt_SENTINEL_ACCESS_TOKEN"
+PRIVATE_KEY = "SENTINEL_PRIVATE_KEY"
+IDENTITY = {
+    "user-id": "@ada:example.org",
+    "display-name": "Ada",
+    "avatar": "mxc://example.org/ada",
+    "homeserver-url": "https://matrix.example.org",
+    "p2panda-key": "ada-public-key",
+}
+FRIEND, FRIEND_KEY = "@bob:example.org", "bob-public-key"
+QUERIES = [FRIEND, FRIEND_KEY, "@nobody:example.org"]
+COLLABORATORS = [[FRIEND, "", True], [FRIEND, "", True], ["", "", False]]
+SIGN_IN_URL = ("https://auth.example.org/authorize?response_type=code&client_id=proof-client"
+               "&redirect_uri=http%3A%2F%2F127.0.0.1%2Fcb&state=s1"
+               "&code_challenge=E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM"
+               "&code_challenge_method=S256")
+SIGN_IN_OPENED = SIGN_IN_URL + "&login_hint=mxid%3A%40ada%3Aexample.org"
+
+# (bus name, object path, interface XML) of each stand-in; the signatures
+# are the ones crates/portal-accounts/src/host.rs calls.
+FAKES = (
+    ("org.tunaos.Identity1", "/org/tunaos/Identity1", """
+      <node><interface name="org.tunaos.Identity1">
+        <method name="WhoAmI"><arg type="a{sv}" direction="out"/></method>
+        <method name="ResolveUser"><arg type="s" direction="in"/>
+          <arg type="as" direction="out"/><arg type="b" direction="out"/></method>
+        <method name="ResolveKey"><arg type="s" direction="in"/>
+          <arg type="s" direction="out"/><arg type="b" direction="out"/></method>
+      </interface></node>"""),
+    ("org.freedesktop.impl.portal.desktop.gtk", "/org/freedesktop/portal/desktop", """
+      <node><interface name="org.freedesktop.impl.portal.Access">
+        <method name="AccessDialog"><arg type="o" direction="in"/>
+          <arg type="s" direction="in"/><arg type="s" direction="in"/>
+          <arg type="s" direction="in"/><arg type="s" direction="in"/>
+          <arg type="s" direction="in"/><arg type="a{sv}" direction="in"/>
+          <arg type="u" direction="out"/><arg type="a{sv}" direction="out"/></method>
+      </interface></node>"""),
+    ("org.freedesktop.portal.Desktop", "/org/freedesktop/portal/desktop", """
+      <node><interface name="org.freedesktop.portal.OpenURI">
+        <method name="OpenURI"><arg type="s" direction="in"/>
+          <arg type="s" direction="in"/><arg type="a{sv}" direction="in"/>
+          <arg type="o" direction="out"/></method>
+      </interface></node>"""),
+)
+
+# Service directories are left out on purpose: only what the proof starts
+# can own a name.
+BUS_CONFIG = """<!DOCTYPE busconfig PUBLIC "-//freedesktop//DTD D-Bus Bus Configuration 1.0//EN"
+ "http://www.freedesktop.org/standards/dbus/1.0/busconfig.dtd">
+<busconfig>
+  <type>session</type>
+  <listen>unix:path={socket}</listen>
+  <auth>EXTERNAL</auth>
+  <policy context="default">
+    <allow send_destination="*" eavesdrop="true"/>
+    <allow eavesdrop="true"/>
+    <allow own="*"/>
+  </policy>
+</busconfig>
+"""
+
+
+def connect(address):
+    flags = (Gio.DBusConnectionFlags.AUTHENTICATION_CLIENT
+             | Gio.DBusConnectionFlags.MESSAGE_BUS_CONNECTION)
+    return Gio.DBusConnection.new_for_address_sync(address, flags, None, None)
+
+
+def client(method, arguments):
+    """The test app: one portal call, its outcome printed as JSON. It holds
+    its connection until the reply, so the portal can look its process up."""
+    bus = connect(os.environ["DBUS_SESSION_BUS_ADDRESS"])
+    signature = {"GetIdentity": "()", "ResolveCollaborators": "(as)", "SignIn": "(ss)"}[method]
+    out = {"sandboxed": os.path.exists("/.flatpak-info")}
+    try:
+        reply = bus.call_sync(PORTAL, PORTAL_PATH, PORTAL, method,
+                              GLib.Variant(signature, tuple(arguments)), None,
+                              Gio.DBusCallFlags.NO_AUTO_START, 20000, None)
+        out.update(reply=reply.unpack(), raw=reply.print_(True))
+    except GLib.Error as error:
+        out.update(error=Gio.DBusError.get_remote_error(error) or "local", message=error.message)
+    print(json.dumps(out))
+
+
+def sandbox_prefix():
+    """The command prefix that may create a user namespace here. Ubuntu
+    24.04 allows it only under a profile such as Flatpak's own."""
+    for prefix in ([], ["aa-exec", "-p", "flatpak", "--"]):
+        if prefix and not shutil.which(prefix[0]):
+            continue
+        try:
+            done = subprocess.run([*prefix, "bwrap", "--ro-bind", "/", "/", "true"],
+                                  capture_output=True, timeout=30)
+        except FileNotFoundError:
+            continue
+        if done.returncode == 0:
+            return prefix
+    raise RuntimeError("bubblewrap cannot create a sandbox here")
+
+
+def sandboxed(prefix, info, command):
+    """`command` in a mount namespace whose root holds `info` as
+    /.flatpak-info (gn_sandbox in tuna-gtk-notifications-proof.sh)."""
+    argv = [*prefix, "bwrap", "--die-with-parent", "--tmpfs", "/"]
+    for entry in sorted(Path("/").iterdir()):
+        if entry.name not in ("proc", "dev", "lost+found") and entry.is_dir():
+            argv += ["--dev-bind", str(entry), str(entry)]
+    return argv + ["--proc", "/proc", "--dev-bind", "/dev", "/dev",
+                   "--ro-bind", str(info), "/.flatpak-info", *command]
+
+
+def require(condition, what):
+    if not condition:
+        raise AssertionError(what)
+
+
+class Proof:
+    def __init__(self, args, work):
+        self.work, self.artifacts = work, args.artifacts
+        self.portal_binary = args.bin_dir.resolve() / "tuna-portal-accounts"
+        self.store_binary = args.permission_store
+        self.children, self.logs = [], []
+        self.dialogs, self.opened, self.identity_calls = [], [], []
+        self.answer = 1  # AccessDialog's response: 0 allows, 1 refuses
+        self.calls = []
+
+    def start(self):
+        self.prefix = sandbox_prefix()
+        self.env = {k: v for k, v in os.environ.items()
+                    if k not in ("DISPLAY", "WAYLAND_DISPLAY", "DBUS_STARTER_ADDRESS")}
+        self.env["HOME"] = str(self.work / "home")
+        for name in ("CONFIG_HOME", "DATA_HOME", "CACHE_HOME", "STATE_HOME", "RUNTIME_DIR"):
+            self.env[f"XDG_{name}"] = str(self.work / name.lower())
+        for key in ("HOME", *(k for k in self.env if k.startswith("XDG_") and
+                              k.endswith(("_HOME", "RUNTIME_DIR")))):
+            Path(self.env[key]).mkdir(mode=0o700, exist_ok=True)
+        socket, config = self.work / "bus", self.work / "bus.conf"
+        config.write_text(BUS_CONFIG.format(socket=socket))
+        self.env["DBUS_SESSION_BUS_ADDRESS"] = f"unix:path={socket}"
+        self.spawn("dbus-daemon", ["dbus-daemon", f"--config-file={config}", "--nofork"])
+        self.wait("the private bus", socket.exists)
+        self.bus = connect(self.env["DBUS_SESSION_BUS_ADDRESS"])
+        for name, path, xml in FAKES:
+            interface = Gio.DBusNodeInfo.new_for_xml(xml).interfaces[0]
+            self.bus.register_object(path, interface, self.serve, None, None)
+            self.own(name)
+        self.spawn("permission-store", [str(self.store_binary)])
+        self.wait("the permission store", lambda: self.owned(STORE))
+        self.spawn("portal", [str(self.portal_binary)])
+        self.wait("the Accounts portal", lambda: self.owned(PORTAL))
+
+    def spawn(self, name, argv):
+        log = open(self.artifacts / f"{name}.log", "wb")
+        self.logs.append(log)
+        self.children.append(subprocess.Popen(argv, env=self.env, stdin=subprocess.DEVNULL,
+                                              stdout=log, stderr=subprocess.STDOUT))
+
+    def stop(self):
+        for child in reversed(self.children):
+            child.terminate()
+            try:
+                child.wait(5)
+            except subprocess.TimeoutExpired:
+                child.kill()
+                child.wait()
+        for log in self.logs:
+            log.close()
+
+    def wait(self, what, check, seconds=15):
+        end = time.monotonic() + seconds
+        while not check():
+            require(all(c.poll() is None for c in self.children), f"a process died before {what}")
+            require(time.monotonic() < end, f"{what} never appeared")
+            time.sleep(0.05)
+
+    def daemon(self, method, signature, *arguments):
+        return self.bus.call_sync("org.freedesktop.DBus", "/org/freedesktop/DBus",
+                                  "org.freedesktop.DBus", method,
+                                  GLib.Variant(signature, arguments), None,
+                                  Gio.DBusCallFlags.NONE, 5000, None).unpack()[0]
+
+    def own(self, name):
+        require(self.daemon("RequestName", "(su)", name, 4) == 1, f"cannot own {name}")
+
+    def owned(self, name):
+        return self.daemon("NameHasOwner", "(s)", name)
+
+    def serve(self, _bus, _sender, _path, _interface, method, parameters, invocation):
+        """Every stand-in's methods."""
+        arguments = parameters.unpack()
+        if method == "AccessDialog":
+            self.dialogs.append(arguments)
+            reply = GLib.Variant("(ua{sv})", (self.answer, {}))
+        elif method == "OpenURI":
+            self.opened.append(arguments[1])
+            reply = GLib.Variant("(o)", ("/org/freedesktop/portal/desktop/request/proof/1",))
+        else:
+            self.identity_calls.append(method)
+            if method == "WhoAmI":
+                fields = {**IDENTITY, "access-token": ACCESS_TOKEN, "private-key": PRIVATE_KEY}
+                reply = GLib.Variant("(a{sv})", ({k: GLib.Variant("s", v)
+                                                  for k, v in fields.items()},))
+            elif method == "ResolveUser":
+                known = arguments[0] == FRIEND
+                reply = GLib.Variant("(asb)", ([FRIEND_KEY] if known else [], known))
+            else:
+                known = arguments[0] == FRIEND_KEY
+                reply = GLib.Variant("(sb)", (FRIEND if known else "", known))
+        invocation.return_value(reply)
+
+    def call(self, app, method, *arguments):
+        """`method` called by the sandboxed test app `app`."""
+        info = self.work / f"{app}.flatpak-info"
+        info.write_text(f"[Application]\nname={app}\n")
+        command = [sys.executable, str(Path(__file__).resolve()), "--client", method,
+                   json.dumps(arguments)]
+        with tempfile.TemporaryFile("w+") as out:
+            app_process = subprocess.Popen(sandboxed(self.prefix, info, command), env=self.env,
+                                           stdin=subprocess.DEVNULL, stdout=out,
+                                           stderr=subprocess.STDOUT)
+            end = time.monotonic() + 30
+            # The stand-ins answer from this loop while the app waits.
+            while app_process.poll() is None:
+                if time.monotonic() > end:
+                    app_process.kill()
+                    app_process.wait()
+                    raise AssertionError(f"{app}'s {method} never finished")
+                if not GLib.MainContext.default().iteration(False):
+                    time.sleep(0.01)
+            out.seek(0)
+            text = out.read()
+        require(app_process.returncode == 0, f"the test app failed: {text}")
+        result = json.loads(text.splitlines()[-1])
+        self.calls.append({"app": app, "method": method, "arguments": arguments, **result})
+        require(result["sandboxed"], "the test app has no /.flatpak-info")
+        return result
+
+    def refused(self, app, method, *arguments):
+        result = self.call(app, method, *arguments)
+        require(result.get("error") == DENIED and "reply" not in result,
+                f"{method} was not refused with AccessDenied: {result}")
+
+    def consent(self):
+        self.answer = 0
+        first = self.call(APP, "GetIdentity")
+        require(first.get("reply") == [IDENTITY], f"GetIdentity answered {first}")
+        require(len(self.dialogs) == 1, f"{len(self.dialogs)} dialogs, not one")
+        require(self.dialogs[0][1] == APP, f"the dialog names {self.dialogs[0][1]!r}")
+        second = self.call(APP, "GetIdentity")
+        require(second.get("reply") == [IDENTITY], f"the second GetIdentity answered {second}")
+        require(len(self.dialogs) == 1, "the app was asked again")
+
+    def deny(self):
+        self.answer = 1
+        before, asked = len(self.dialogs), len(self.identity_calls)
+        self.refused(REFUSED_APP, "GetIdentity")
+        require([d[1] for d in self.dialogs[before:]] == [REFUSED_APP],
+                f"the dialogs shown were {self.dialogs[before:]}")
+        # Were it asked again, it would now be allowed.
+        self.answer = 0
+        self.refused(REFUSED_APP, "GetIdentity")
+        require(len(self.dialogs) == before + 1, "the refused app was asked again")
+        require(len(self.identity_calls) == asked, "the identity was read for a refused app")
+
+    def sign_in(self):
+        before = len(self.opened)
+        result = self.call(APP, "SignIn", SIGN_IN_URL, "")
+        require(result.get("reply") == [], f"SignIn answered {result}")
+        require(self.opened[before:] == [SIGN_IN_OPENED], f"SignIn opened {self.opened[before:]}")
+
+    def revoke(self):
+        # Control: the grant covers this method too until it is revoked.
+        granted = self.call(APP, "ResolveCollaborators", QUERIES)
+        require(granted.get("reply") == [COLLABORATORS],
+                f"ResolveCollaborators answered {granted}")
+        self.bus.call_sync(STORE, STORE_PATH, STORE, "SetPermission",
+                           GLib.Variant("(sbssas)", ("accounts", False, "identity", APP, ["no"])),
+                           None, Gio.DBusCallFlags.NONE, 5000, None)
+        self.answer = 0
+        before = len(self.dialogs), len(self.opened), len(self.identity_calls)
+        self.refused(APP, "GetIdentity")
+        self.refused(APP, "ResolveCollaborators", QUERIES)
+        self.refused(APP, "SignIn", SIGN_IN_URL, "")
+        after = len(self.dialogs), len(self.opened), len(self.identity_calls)
+        require(after == before, "after revocation (dialogs, opened URLs, identity reads) went "
+                f"from {before} to {after}")
+
+    def no_token(self):
+        replies = [c for c in self.calls if "raw" in c]
+        identities = [c["reply"][0] for c in replies if c["method"] == "GetIdentity"]
+        # Nothing collected would prove nothing.
+        require({c["method"] for c in replies} ==
+                {"GetIdentity", "ResolveCollaborators", "SignIn"}, "not every method replied")
+        require(any("error" in c for c in self.calls) and self.opened, "no error or URL collected")
+        require("WhoAmI" in self.identity_calls, "the sentinels were never offered")
+        for keys in map(set, identities):
+            require(keys == set(IDENTITY), f"GetIdentity's fields are {sorted(keys)}")
+        collected = [c.get("raw", "") + c.get("error", "") + c.get("message", "")
+                     for c in self.calls] + self.opened
+        for text in collected:
+            require(ACCESS_TOKEN not in text and PRIVATE_KEY not in text,
+                    f"a sentinel secret left the portal: {text}")
+
+
+STEPS = (
+    ("G-ACCOUNTS-CONSENT", Proof.consent, "A sandboxed app's first GetIdentity shows one dialog "
+     "naming the app and returns the identity; the second shows none"),
+    ("G-ACCOUNTS-DENY", Proof.deny, "An app whose dialog is refused gets AccessDenied and no "
+     "identity, and is not asked again"),
+    ("G-ACCOUNTS-SIGNIN", Proof.sign_in, "SignIn opens one URL, the app's own request plus the "
+     "encoded login_hint, and returns nothing"),
+    ("G-ACCOUNTS-REVOKE", Proof.revoke, "Once the permission store says no, GetIdentity, "
+     "ResolveCollaborators and SignIn are refused without data and no URL opens"),
+    ("G-ACCOUNTS-NO-TOKEN", Proof.no_token, "No reply, error or opened URL holds the access token "
+     "or private key, and GetIdentity has only its five fields"),
+)
+
+
+def main():
+    if sys.argv[1:2] == ["--client"]:
+        client(sys.argv[2], json.loads(sys.argv[3]))
+        return 0
+    parser = argparse.ArgumentParser(description=__doc__,
+                                     formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("--bin-dir", type=Path, required=True)
+    parser.add_argument("--artifacts", type=Path, required=True)
+    parser.add_argument("--permission-store", type=Path,
+                        default=Path("/usr/libexec/xdg-permission-store"))
+    args = parser.parse_args()
+    args.artifacts = args.artifacts.resolve()
+    args.artifacts.mkdir(parents=True, exist_ok=True)
+    report = args.artifacts / "assertions.txt"
+    report.unlink(missing_ok=True)
+    # A stopped run still ends the processes it started.
+    signal.signal(signal.SIGTERM, lambda *_: sys.exit(143))
+    lines = []
+    with tempfile.TemporaryDirectory(prefix="tuna-accounts-") as work:
+        proof = Proof(args, Path(work))
+        try:
+            started = True
+            try:
+                proof.start()
+            except Exception:  # noqa: BLE001 - a setup failure fails every gate
+                traceback.print_exc()
+                started = False
+            for ident, step, words in STEPS:
+                verdict = "fail"
+                if started:
+                    try:
+                        step(proof)
+                        verdict = "pass"
+                    except Exception:  # noqa: BLE001 - every gate reports its own verdict
+                        traceback.print_exc()
+                lines.append(f"{ident} {verdict} {words}")
+                print(lines[-1], flush=True)
+        finally:
+            proof.stop()
+            report.write_text("".join(line + "\n" for line in lines))
+            (args.artifacts / "calls.json").write_text(json.dumps(
+                {"calls": proof.calls, "dialogs": proof.dialogs, "opened": proof.opened}, indent=2))
+    return int(any(" fail " in line for line in lines))
+
+
+if __name__ == "__main__":
+    sys.exit(main())

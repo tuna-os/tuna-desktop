@@ -542,9 +542,11 @@ OWNED = [
     # in both packages and the images; journey checks the installed layout.
     ("share/systemd/user/tuna-greeter.service", ["journey", *CORE, *PACKAGE_CONSUMERS]),
     ("share/greeter/*", ["journey", *CORE, *PACKAGE_CONSUMERS]),
-    # The Accounts portal (#1548): only arch-package runs it, started from its
-    # packaged activation file.
-    ("crates/portal-accounts/*", ["arch-package"]),
+    # The Accounts portal (#1548): arch-package starts it from its packaged
+    # activation file, and desktop-proofs calls it as a sandboxed app
+    # (G-ACCOUNTS-*).
+    ("crates/portal-accounts/*", ["arch-package", "desktop-proofs"]),
+    ("scripts/tuna-accounts-portal-proof", ["desktop-proofs"]),
     ("share/dbus-1/services/org.tunaos.portal.Accounts.service", ["arch-package"]),
     ("share/systemd/user/tuna-portal-accounts.service", ["arch-package"]),
     ("scripts/tuna-app-content", ["desktop-proofs"]),
