@@ -1463,6 +1463,32 @@ tuna_gsettings_reset org.tuna.shell.strip focus-ring-active-color
 cstate '.focus_ring == {"width": 4, "color": [127, 200, 255]}' "default ring" ||
     fail G-SCROLL-FOCUS-RING "niri's default ring did not come back: $(jq -c .focus_ring "$CSTATE")"
 pass G-SCROLL-FOCUS-RING "focus-ring-width and focus-ring-active-color restyle the ring live"
+# niri's gradient (#2027): without an angle it runs down the ring, red
+# beside the column's top and blue beside its bottom.
+tuna_gsettings_set org.tuna.shell.strip focus-ring-width 8
+tuna_gsettings_set org.tuna.shell.strip focus-ring-active-gradient '#ff0000 #0000ff'
+cstate '.focus_ring.width == 8 and
+    .focus_ring_gradient == {"from": [255, 0, 0], "to": [0, 0, 255], "angle": 180}' "ring gradient" ||
+    fail G-SCROLL-FOCUS-RING-GRADIENT "the gradient key was not applied live: $(jq -c '{focus_ring, focus_ring_gradient}' "$CSTATE")"
+sleep 0.5
+gradient_png="$ARTIFACTS/24j-scroll-ring-gradient.png"
+scrot "$gradient_png" >/dev/null
+fh="$(jq -r '.focused_rect[3]' "$CSTATE")"
+gradient_top="$(px "$gradient_png" $((fx - 6)) $((fy + 20)))"
+gradient_bottom="$(px "$gradient_png" $((fx - 6)) $((fy + fh - 20)))"
+read -r top_r top_g top_b bottom_r bottom_g bottom_b <<PIXELS
+$gradient_top $gradient_bottom
+PIXELS
+echo "tuna-gtk-shell-proof: ring gradient top $gradient_top bottom $gradient_bottom"
+{ [ "${top_r:-0}" -ge 200 ] && [ "${top_g:-255}" -le 60 ] && [ "${top_b:-255}" -le 60 ]; } ||
+    fail G-SCROLL-FOCUS-RING-GRADIENT "the ring is not red beside the column's top (pixel $gradient_top)"
+{ [ "${bottom_r:-255}" -le 60 ] && [ "${bottom_g:-255}" -le 60 ] && [ "${bottom_b:-0}" -ge 200 ]; } ||
+    fail G-SCROLL-FOCUS-RING-GRADIENT "the ring is not blue beside the column's bottom (pixel $gradient_bottom)"
+tuna_gsettings_reset org.tuna.shell.strip focus-ring-width
+tuna_gsettings_reset org.tuna.shell.strip focus-ring-active-gradient
+cstate '.focus_ring == {"width": 4, "color": [127, 200, 255]} and .focus_ring_gradient == null' "default ring" ||
+    fail G-SCROLL-FOCUS-RING-GRADIENT "niri's default ring did not come back: $(jq -c '{focus_ring, focus_ring_gradient}' "$CSTATE")"
+pass G-SCROLL-FOCUS-RING-GRADIENT "focus-ring-active-gradient runs down the ring live"
 tuna_gsettings_set org.tuna.shell.strip focus-indicator paperwm
 cstate '.focus_indicator == "paperwm"' "paperwm indicator" ||
     fail G-SCROLL-SELECTION "focus-indicator 'paperwm' was not restored"
