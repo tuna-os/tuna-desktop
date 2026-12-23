@@ -15,6 +15,10 @@ fn the_broker_and_shell_give_extensions_the_same_scope() {
         );
     }
     assert_eq!(scope::EXTENSION_MEMORY_MAX, app_scope::EXTENSION_MEMORY_MAX);
+    assert_eq!(
+        scope::EXTENSION_MEMORY_SWAP_MAX,
+        app_scope::EXTENSION_MEMORY_SWAP_MAX
+    );
     assert_eq!(scope::EXTENSION_TASKS_MAX, app_scope::EXTENSION_TASKS_MAX);
     assert_eq!(
         scope::EXTENSION_CPU_QUOTA_USEC,

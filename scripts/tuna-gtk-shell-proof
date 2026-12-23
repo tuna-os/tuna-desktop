@@ -862,6 +862,9 @@
 #   G-SYSTEM-STATUS a fixture restart marker appears and the SystemStatus
 #               sample, subscribed to `restart-pending`, receives it with
 #               `since`; a revoked grant ends it (docs/extensions.md)
+#   G-EXT-POWER-STATUS an update staged just now turns the power button
+#                   yellow, one staged 8 days ago red (checked in pixels),
+#                   and a top-bar menu says why
 #   G-TAILSCALE-INDICATOR the Tailscale extension against a stand-in
 #               LocalAPI: the Tailscale logo among the system indicators
 #               while connected, the exit-node icon after it while one

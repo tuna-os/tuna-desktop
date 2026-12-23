@@ -1716,11 +1716,17 @@ class PublicOrcaNavigation(unittest.TestCase):
         prepare("Take Screenshot", "push button")
         self.assertEqual(keys, [("tab",)] * 4 + [("shift", "tab")])
 
+    def test_screenshot_route_goes_round_the_menu_when_it_opens_on_the_target(self):
+        target = {"label": "Take Screenshot", "role": "push button", "focused": True}
+        prepare, keys = self.tab_preparation(iter([[]] * 20 + [[target], []]))
+        prepare("Take Screenshot", "push button")
+        self.assertEqual(keys, [("tab",)] * 21 + [("shift", "tab")])
+
     def test_screenshot_route_stays_bounded_and_rejects_failed_departure(self):
-        prepare, keys = self.tab_preparation(iter([[]] * 16))
+        prepare, keys = self.tab_preparation(iter([[]] * 48))
         with self.assertRaisesRegex(RuntimeError, "bounded physical Tab"):
             prepare("Take Screenshot", "push button")
-        self.assertEqual(keys, [("tab",)] * 16)
+        self.assertEqual(keys, [("tab",)] * 48)
         target = {"label": "Take Screenshot", "role": "push button", "focused": True}
         prepare, keys = self.tab_preparation(iter([[target], [target]]))
         with self.assertRaisesRegex(RuntimeError, "reverse Tab"):

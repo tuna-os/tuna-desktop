@@ -52,6 +52,7 @@ Fixture state files (mode 0600, the session's runtime
 directory) hold counts, GTK's own state and widget bounds, nothing else.
 """
 import array
+import ast
 import hashlib
 import json
 import os
@@ -116,6 +117,22 @@ NM_CONF_FILE = NM_CONF_DIR / "zz-tuna-vm-captive-portal.conf"
 PORTAL_HELPER_NAME = "org.gnome.Shell.PortalHelper"
 PORTAL_HELPER_PATH = "/org/gnome/Shell/PortalHelper"
 SCALE_VALUES = ("1.0", "1.25")
+# V-BACKGROUND-COLORS and V-ACCENT-COLOR: each key's schema and the new values
+# it accepts. The first `get` keeps the originals, which `set` always accepts;
+# a picture URI takes nothing else.
+COLOR = re.compile(r"#[0-9a-f]{6}")
+APPEARANCE_SAVED = pathlib.Path("/run/tuna-vm-appearance.json")
+APPEARANCE = {
+    "picture-uri": ("org.gnome.desktop.background", ()),
+    "picture-uri-dark": ("org.gnome.desktop.background", ()),
+    "picture-options": ("org.gnome.desktop.background",
+                        ("none", "wallpaper", "centered", "scaled", "stretched", "zoom", "spanned")),
+    "primary-color": ("org.gnome.desktop.background", COLOR),
+    "secondary-color": ("org.gnome.desktop.background", COLOR),
+    "color-shading-type": ("org.gnome.desktop.background", ("horizontal", "vertical", "solid")),
+    "accent-color": ("org.gnome.desktop.interface",
+                     ("blue", "teal", "green", "yellow", "orange", "red", "pink", "purple", "slate")),
+}
 # V-SOUND-FEEDBACK: what the evidence names, and one bounded capture, 8 s of
 # the sink's monitor in signed 16-bit mono.
 SOUND_PACKAGES = ("libcanberra", "gtk3", "tuna-desktop")
@@ -184,7 +201,7 @@ def window_fixture(role, key, connector=None):
     state = {"role": role, "nonce": key, "pid": os.getpid(), "uid": os.getuid(),
              "app_id": app_id(role, key), "mapped": False, "active": False, "size": [0, 0],
              "maximized": False, "fullscreen": False, "tiled": False, "surface": [0, 0],
-             "presses": 0, "releases": 0, "keys": 0, "nav_keys": 0,
+             "presses": 0, "releases": 0, "last_button": 0, "keys": 0, "nav_keys": 0,
              "popover_shows": 0, "popover_hides": 0, "popover_visible": False, "minimize_requests": 0,
              "dialog_open": False, "bounds": {}, "connector": connector, "connectors": [], "errors": []}
     publish = publisher(state_path(role, key), state)
@@ -275,8 +292,9 @@ def window_fixture(role, key, connector=None):
         clicks.set_button(0)
         clicks.set_propagation_phase(Gtk.PropagationPhase.CAPTURE)
 
-        def pressed(*_):
+        def pressed(gesture, *_):
             state["presses"] += 1
+            state["last_button"] = gesture.get_current_button()
             publish()
 
         def released(*_):
@@ -1064,6 +1082,27 @@ def motion_settings(action, *values):
     elif action != "get" or values:
         raise ValueError("unknown motion settings action")
     return {name: call_user("gsettings", "get", schema, name).strip("'") for schema, name, _ in keys}
+
+
+def appearance(action, key=None, value=None):
+    """The desktop background's keys and accent-color, as plain values:
+    gsettings prints and takes strings and enums as quoted GVariant text."""
+    def read(name):
+        return ast.literal_eval(call_user("gsettings", "get", APPEARANCE[name][0], name))
+    if action == "get" and key is None:
+        values = {name: read(name) for name in APPEARANCE}
+        if not APPEARANCE_SAVED.exists():
+            APPEARANCE_SAVED.write_text(json.dumps(values))
+        return values
+    if action != "set" or key not in APPEARANCE or not isinstance(value, str):
+        raise ValueError("invalid appearance request")
+    schema, accepted = APPEARANCE[key]
+    saved = json.loads(APPEARANCE_SAVED.read_text()) if APPEARANCE_SAVED.exists() else {}
+    known = accepted.fullmatch(value) if accepted is COLOR else value in accepted
+    if not known and value != saved.get(key):
+        raise ValueError(f"invalid {key}")
+    call_user("gsettings", "set", schema, key, repr(value))
+    return {key: read(key)}
 
 
 def night_light_settings(action, enabled=None, temperature=None):
@@ -2647,6 +2686,8 @@ def main():
         result = motion_settings(*args)
     elif action == "gates-night-light":
         result = night_light_settings(*args)
+    elif action == "gates-appearance":
+        result = appearance(*args)
     elif action.startswith("gates-tray-"):
         result = tray(action.removeprefix("gates-tray-"), nonce(args[0]))
     elif action == "gates-a11y":

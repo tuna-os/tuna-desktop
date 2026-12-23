@@ -87,14 +87,21 @@ so when the two sides placed the window differently. The
 `gnome-reference-capture` workflow runs all three with mode `close-dialog` and
 uploads the pair as `gnome51-close-dialog`. When the Tuna Desktop
 side fails, its job annotation names the cause and the artifact holds
-`close-dialog-failure.png`. The pair has not been measured yet: in the first
-dispatched run (51186239284) the GNOME side was captured and the Tuna Desktop
-side failed. The second (51257921188) also failed on the Tuna Desktop side,
-with no close dialog for the stopped window. The suspected cause, not
-confirmed, is the first-login welcome dialog: its layer covers the output and
-would take the pointer motion that pings the window. The capture now marks it
-as already shown, as GNOME's reference does, and fails if the dialog is still
-open just before it opens the test window.
+`close-dialog-failure.png`.
+
+The first two dispatched runs (51186239284 and 51257921188) failed on the Tuna
+Desktop side, the second with no close dialog for the stopped window. The
+suspected cause was the first-login welcome dialog: its layer covers the output
+and would take the pointer motion that pings the window. The capture now marks
+it as already shown, as GNOME's reference does, and fails if the dialog is
+still open just before it opens the test window. With that change, run
+51293513225 (main 1dd8d5630) captured and compared both sides. Its figures have
+not been reviewed or recorded here yet.
+
+In GitHub Actions the comparison also prints three job notices, so a run can be
+read without its artifact: the comparison table with the window rectangles,
+GNOME's dialog (rectangles, text, fonts and colours of the card, its labels and
+its buttons), and Tuna Desktop's dialog layer with the hung window's rectangle.
 
 ### Hover-click pie timer and click-type chooser (P-A11Y-07)
 

@@ -422,12 +422,14 @@ confined ([below](#in-tree-extensions)):
 - **cgroup scope:** after spawning, the shell moves the extension into a
   transient user scope `app-tuna-ext-<escaped id>-<pid>.scope` in
   `app.slice` (`StartTransientUnit`, as for apps), limited to 512 MiB
-  (`MemoryMax`), 256 tasks (`TasksMax`) and one CPU (`CPUQuotaPerSecUSec`).
+  (`MemoryMax`) with no swap (`MemorySwapMax`), 256 tasks (`TasksMax`) and
+  one CPU (`CPUQuotaPerSecUSec`). The kernel kills an extension that
+  exceeds the memory limit, which counts as one failure
+  (`scripts/tuna-extension-memory-proof`).
   It applies only when the shell runs in `session.slice`; otherwise, or
   when the user manager or bus is unavailable, it is logged and the
   extension keeps running in the direct spawn. The 2 GiB address-space
-  limit stays. The memory-hog acceptance test is not automated yet: CI has
-  no systemd user manager.
+  limit stays.
 
 Needs beyond the default are declared in the manifest. The keys are
 append-only and unknown keys are still refused:
@@ -448,7 +450,7 @@ programs outside the sandbox.
 
 | Extension | Sandbox | Why |
 |---|---|---|
-| Power Status | confined, nothing declared | It checks restart markers for existence, reads `/proc/uptime` and calls the session manager over D-Bus |
+| Power Status | confined, nothing declared | It checks restart markers for existence and age, reads `/proc/uptime` and calls the session manager over D-Bus |
 | Syncthing | confined: dconf and `127.0.0.1:8384` | It reads its settings and the health endpoint; `systemctl --user` uses Unix sockets. A `port` setting other than 8384 also needs that port in the manifest's `net-connect`, or the tile shows Error |
 | Valent | confined: dconf | It reads its settings and drives Valent over D-Bus; icons and desktop files are only checked for existence |
 | BudsLink | confined: dconf | It reads its settings and reaches BlueZ and the BudsLink app over D-Bus; icons are looked up under `/usr/share/icons` |

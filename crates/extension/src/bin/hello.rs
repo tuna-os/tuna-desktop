@@ -167,6 +167,24 @@ fn main() -> io::Result<()> {
             }
             Ok(())
         }
+        "MemoryHog" => {
+            // Shows its pid; a press makes it take 1 GiB. That is over its
+            // scope's memory limit and under the address-space limit, so
+            // only the cgroup can stop it (tests/memory_limit.rs).
+            let mut ext = Extension::connect(&id)?;
+            ext.send(&labelled_cell(std::process::id().to_string()))?;
+            while let Some(event) = ext.next_event()? {
+                if matches!(event, Event::Activate { .. }) {
+                    let mut held = Vec::new();
+                    for _ in 0..64 {
+                        held.push(std::hint::black_box(vec![1u8; 16 * 1024 * 1024]));
+                    }
+                    ext.send(&labelled_cell("survived".into()))?;
+                    return drain(ext);
+                }
+            }
+            Ok(())
+        }
         "Orphan" => {
             // Leaves a child running and exits: the shell must still
             // see the connection close.
@@ -234,14 +252,18 @@ fn fill(ext: &Extension) -> io::Result<()> {
 }
 
 fn cell(presses: u32) -> Request {
+    labelled_cell(if presses == 0 {
+        "Hello".into()
+    } else {
+        format!("Hello ×{presses}")
+    })
+}
+
+fn labelled_cell(label: String) -> Request {
     Request::SetIndicator {
         key: "cell".into(),
         icon: "face-smile-symbolic".into(),
-        label: if presses == 0 {
-            "Hello".into()
-        } else {
-            format!("Hello ×{presses}")
-        },
+        label,
         tooltip: "Tuna extension sample".into(),
         area: Default::default(),
     }
