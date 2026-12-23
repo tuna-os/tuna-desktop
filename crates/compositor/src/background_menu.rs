@@ -33,9 +33,18 @@ pub const LONG_PRESS: Duration = Duration::from_millis(500);
 /// `DEFAULT_CANCEL_THRESHOLD` of `ClutterPressGesture`, in pixels.
 pub const CANCEL_THRESHOLD: f64 = 36.0;
 
+/// What holds a long press: only its own motion and release end it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Source {
+    Pointer,
+    /// The finger with this touch slot.
+    Touch(u32),
+}
+
 /// A held primary press that becomes a long press at `due`.
 #[derive(Debug, Clone, Copy)]
 struct Pending {
+    source: Source,
     origin: Point<f64, Logical>,
     due: Instant,
 }
@@ -58,20 +67,38 @@ impl Gestures {
                 self.pending = None;
                 self.recognized.push(pos);
             }
-            BTN_LEFT => {
-                self.pending = Some(Pending {
-                    origin: pos,
-                    due: now + LONG_PRESS,
-                });
-            }
+            BTN_LEFT => self.arm(Source::Pointer, pos, now),
             _ => self.pending = None,
         }
+    }
+
+    /// The finger `slot` came down on the bare wallpaper at `pos`: it arms
+    /// the long press as the primary button does.
+    pub fn touch_down(&mut self, slot: u32, pos: Point<f64, Logical>, now: Instant) {
+        self.arm(Source::Touch(slot), pos, now);
+    }
+
+    fn arm(&mut self, source: Source, origin: Point<f64, Logical>, now: Instant) {
+        self.pending = Some(Pending {
+            source,
+            origin,
+            due: now + LONG_PRESS,
+        });
     }
 
     /// The pointer moved: a press dragged past the threshold is no long
     /// press.
     pub fn motion(&mut self, pos: Point<f64, Logical>) {
-        if let Some(pending) = self.pending {
+        self.moved(Source::Pointer, pos);
+    }
+
+    /// The finger `slot` moved, with the pointer's threshold.
+    pub fn touch_motion(&mut self, slot: u32, pos: Point<f64, Logical>) {
+        self.moved(Source::Touch(slot), pos);
+    }
+
+    fn moved(&mut self, source: Source, pos: Point<f64, Logical>) {
+        if let Some(pending) = self.pending.filter(|pending| pending.source == source) {
             let distance = (pos.x - pending.origin.x).hypot(pos.y - pending.origin.y);
             if distance > CANCEL_THRESHOLD {
                 self.pending = None;
@@ -82,6 +109,17 @@ impl Gestures {
     /// A button went up: releasing the primary one ends the long press.
     pub fn release(&mut self, button: u32) {
         if button == BTN_LEFT {
+            self.ended(Source::Pointer);
+        }
+    }
+
+    /// The finger `slot` lifted.
+    pub fn touch_up(&mut self, slot: u32) {
+        self.ended(Source::Touch(slot));
+    }
+
+    fn ended(&mut self, source: Source) {
+        if self.pending.is_some_and(|pending| pending.source == source) {
             self.pending = None;
         }
     }
@@ -173,6 +211,32 @@ mod tests {
         taken.cancel();
         taken.tick(now + LONG_PRESS);
         assert!(taken.take().is_empty());
+    }
+
+    #[test]
+    fn only_the_point_that_pressed_moves_or_ends_the_long_press() {
+        let now = Instant::now();
+        let far = at(500.0, 500.0);
+        let mut mouse = Gestures::default();
+        mouse.press(BTN_LEFT, at(1.0, 1.0), now);
+        mouse.touch_motion(0, far);
+        mouse.touch_up(0);
+        assert!(mouse.deadline().is_some());
+        mouse.release(BTN_LEFT);
+        assert!(mouse.deadline().is_none());
+
+        let mut finger = Gestures::default();
+        finger.touch_down(3, at(1.0, 1.0), now);
+        finger.motion(far);
+        finger.release(BTN_LEFT);
+        finger.touch_motion(4, far);
+        finger.touch_up(4);
+        assert!(finger.deadline().is_some());
+        finger.touch_up(3);
+        assert!(finger.deadline().is_none());
+        finger.touch_down(3, at(1.0, 1.0), now);
+        finger.touch_motion(3, far);
+        assert!(finger.deadline().is_none());
     }
 
     #[test]

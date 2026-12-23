@@ -158,7 +158,7 @@ pub enum Handled {
     /// the screen, or the session locked).
     HideCloseDialog(u64),
     /// A right click or long press on the bare wallpaper: show GNOME's
-    /// background menu there (0.99).
+    /// background menu there (0.100).
     BackgroundMenu(BackgroundMenuRequest),
     /// Whether the lock screen is shown: the curtain has landed on the
     /// locked session (0.51). Read it back through

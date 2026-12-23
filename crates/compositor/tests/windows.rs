@@ -21684,6 +21684,45 @@ mod background_menu {
         assert!(f.manager.background_menu_deadline().is_none());
     }
 
+    /// A finger held on a window and the mouse on the wallpaper are two
+    /// points: neither one's motion or release ends the other's press.
+    #[test]
+    fn a_finger_and_the_mouse_do_not_end_each_others_long_press() {
+        let far = Point::from((0.0, -CANCEL_THRESHOLD - 1.0));
+        let mut f = two_windows();
+        output(&mut f);
+        f.manager.set_touch_capability(&mut f.comp.state, true);
+        f.manager
+            .touch_down(&mut f.comp.state, 0, alpha_only(), 1000);
+        click(&mut f, BTN_LEFT, desktop());
+        assert!(f.manager.background_menu_deadline().is_some());
+        f.manager
+            .touch_motion(&mut f.comp.state, 0, alpha_only() + far, 1010);
+        assert!(
+            f.manager.background_menu_deadline().is_some(),
+            "finger moved"
+        );
+        f.manager.touch_up(&mut f.comp.state, 0, 1020);
+        assert!(
+            f.manager.background_menu_deadline().is_some(),
+            "finger lifted"
+        );
+        f.manager
+            .pointer_button(&mut f.comp.state, BTN_LEFT, false, 1030);
+        assert!(f.manager.background_menu_deadline().is_none());
+
+        // The finger's own press outlives the mouse moving elsewhere.
+        f.manager.touch_down(&mut f.comp.state, 0, desktop(), 1040);
+        f.manager
+            .pointer_motion(&mut f.comp.state, alpha_only(), 1050);
+        assert!(
+            f.manager.background_menu_deadline().is_some(),
+            "mouse moved"
+        );
+        f.manager.touch_up(&mut f.comp.state, 0, 1060);
+        assert!(f.manager.background_menu_deadline().is_none());
+    }
+
     #[test]
     fn the_menu_position_is_local_to_the_output_it_is_on() {
         let mut f = two_windows();

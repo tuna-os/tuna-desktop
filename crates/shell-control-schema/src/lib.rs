@@ -421,12 +421,13 @@ impl ProtocolVersion {
     /// `0.98` appends `AuthService::Passkey` and `AuthEvent::Passkey`: SSSD's
     /// passkey on the lock screen through GDM, on web login's conversation
     /// (#366). Positional postcard peers must ship together.
-    /// `0.99` appends compositor-to-shell `BackgroundMenu`: a right click or
+    /// `0.99` is scroll mode's column actions and layout (#2014).
+    /// `0.100` appends compositor-to-shell `BackgroundMenu`: a right click or
     /// long press on the bare wallpaper opens gnome-shell's background menu
     /// (#1184). Positional postcard peers must ship together.
     pub const CURRENT: Self = Self {
         major: 0,
-        minor: 99,
+        minor: 100,
     };
 
     /// Build a version explicitly (handy for `Hello` probes in tests).
@@ -2373,13 +2374,13 @@ pub enum Message {
     /// One read before the result of a later `SetInputSource` is overtaken
     /// by that command.
     InputSourceChanged { index: u32 },
-    /// Since 0.99: a right click, or a primary press or touch held 500 ms
+    /// Since 0.100: a right click, or a primary press or touch held 500 ms
     /// within 36 px, on the bare wallpaper (no window, layer surface or
     /// popup there): open gnome-shell 51's background menu
     /// (`backgroundMenu.js`: "Change Background…", "Display Settings",
     /// "Settings") at that point. `x`/`y` are logical pixels local to the
     /// output `connector` (`None`: the primary output). Sent only to peers
-    /// advertising minor >= 99, never while locked.
+    /// advertising minor >= 100, never while locked.
     BackgroundMenu {
         connector: Option<String>,
         x: i32,
@@ -4296,11 +4297,11 @@ mod tests {
     }
 
     #[test]
-    fn current_version_is_0_99() {
-        assert_eq!(CURRENT_VERSION, ProtocolVersion::new(0, 99));
-        // A 0.98 shell still negotiates; a newer minor does not.
-        assert!(ProtocolVersion::new(0, 98).is_compatible_with(&CURRENT_VERSION));
-        assert!(!ProtocolVersion::new(0, 100).is_compatible_with(&CURRENT_VERSION));
+    fn current_version_is_0_100() {
+        assert_eq!(CURRENT_VERSION, ProtocolVersion::new(0, 100));
+        // A 0.99 shell still negotiates; a newer minor does not.
+        assert!(ProtocolVersion::new(0, 99).is_compatible_with(&CURRENT_VERSION));
+        assert!(!ProtocolVersion::new(0, 101).is_compatible_with(&CURRENT_VERSION));
     }
 
     #[test]

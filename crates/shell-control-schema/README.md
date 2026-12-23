@@ -259,8 +259,8 @@ before decoding.
   an answer to the passkey or to the web login of the same request uses up
   both. `passkey_valid` bounds its texts. SSSD's challenge, kerberos value and
   mechanism id stay in the compositor (#366).
-- Background menu (0.99): `Message::BackgroundMenu { connector, x, y }`
-  (appended, peers >=99) asks for gnome-shell's background menu ("Change
+- Background menu (0.100): `Message::BackgroundMenu { connector, x, y }`
+  (appended, peers >=100) asks for gnome-shell's background menu ("Change
   Background…", "Display Settings", "Settings") after a right click, or a
   press or touch held 500 ms, on the bare wallpaper. `x`/`y` are logical
   pixels local to the output `connector` (`None`: the primary output). Never

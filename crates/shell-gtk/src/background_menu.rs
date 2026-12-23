@@ -8,7 +8,7 @@
 //! close first in GNOME; here the menu closes and Settings opens.
 //!
 //! The compositor recognizes the gestures
-//! (`crates/compositor/src/background_menu.rs`, wire 0.99
+//! (`crates/compositor/src/background_menu.rs`, wire 0.100
 //! `BackgroundMenu`) because the wallpaper is its own, not a shell
 //! surface; the shell draws the menu with the window menu's popup
 //! ([`crate::window_menu::WindowMenu::show`]), opened with BoxPointer's
@@ -193,14 +193,16 @@ mod tests {
 
     /// The shell draws the compositor's request as GNOME's menu: its
     /// three rows and one separator, each row opening its panel and
-    /// closing the menu.
+    /// closing the menu. The gtk-shell job runs this alone under private
+    /// Xvfb with `TUNA_REQUIRE_BACKGROUND_MENU=1`, as gtk::init() takes the
+    /// default main context for good, and requires its pass marker;
+    /// anywhere else it skips.
     #[test]
-    #[ignore = "requires owned Xvfb/private D-Bus and explicit background menu admission"]
     fn actual_gtk_background_menu_lists_gnomes_rows_and_opens_their_panels() {
-        assert_eq!(
-            std::env::var("TUNA_REQUIRE_BACKGROUND_MENU").as_deref(),
-            Ok("1")
-        );
+        if std::env::var("TUNA_REQUIRE_BACKGROUND_MENU").as_deref() != Ok("1") {
+            eprintln!("skipping actual_gtk_background_menu_lists_gnomes_rows_and_opens_their_panels: needs TUNA_REQUIRE_BACKGROUND_MENU=1");
+            return;
+        }
         gtk::init().expect("actual GTK display required");
         let app = gtk::Application::builder()
             .application_id("org.tuna.BackgroundMenuProof")

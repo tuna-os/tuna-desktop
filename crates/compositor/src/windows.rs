@@ -8065,7 +8065,8 @@ impl WindowManager {
             return;
         }
         self.touch_points.insert(slot, pos);
-        // A second finger ends the wallpaper's long press.
+        // A finger coming down ends any long press in progress; the only
+        // one, on the bare wallpaper, begins its own below.
         self.background.cancel();
         if self.touch_begin_focus(state, slot, pos, time) {
             if self.touch_grab != Some(slot) {
@@ -8075,7 +8076,7 @@ impl WindowManager {
         }
         if self.touch_points.len() == 1 && self.on_bare_wallpaper(state, pos) {
             self.background
-                .press(crate::tablet::BTN_LEFT, pos, std::time::Instant::now());
+                .touch_down(slot, pos, std::time::Instant::now());
         }
         let focus = self.touch_target(state, pos);
         let serial = SERIAL_COUNTER.next_serial();
@@ -8121,7 +8122,7 @@ impl WindowManager {
         }
         if let Some(point) = self.touch_points.get_mut(&slot) {
             *point = pos;
-            self.background.motion(pos);
+            self.background.touch_motion(slot, pos);
         }
         if self.touch_grab == Some(slot) {
             self.grab_pos = pos;
@@ -8162,7 +8163,7 @@ impl WindowManager {
     /// A touch point lifted.
     pub fn touch_up(&mut self, state: &mut State, slot: u32, time: u32) {
         self.touch_points.remove(&slot);
-        self.background.release(crate::tablet::BTN_LEFT);
+        self.background.touch_up(slot);
         state.touch_presses.remove(&slot);
         let swallowed = self.touch_swallowed.remove(&slot);
         if self.touch_grab == Some(slot) {
