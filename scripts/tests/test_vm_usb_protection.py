@@ -27,6 +27,7 @@ class Session:
         self.locked = self.protection = self.running = False
         self.sticks, self.nodes, self.actions, self.inputs, self.plugs = {}, set(), [], [], []
         self.stopped = 0
+        self.dark = fault in ("blanked", "stays-dark")
 
     @property
     def parameter(self):
@@ -97,7 +98,12 @@ class Session:
                     stick["allowed"] = True
             return {}
         assert action == "inventory", action
-        return {"state": {"locked": self.locked, "power_save_mode": 0}}
+        return {"state": {"locked": self.locked, "power_save_mode": 3 if self.dark else 0}}
+
+    def keys(self, *names):
+        self.inputs.append(names)
+        if self.fault != "stays-dark":
+            self.dark = False
 
     def password_unlock(self):
         self.inputs.append("password")
@@ -164,6 +170,18 @@ class Drive(unittest.TestCase):
         written, error = self.fails("start-fails", "usbguard did not start")
         self.assertIsNone(error)
         self.assertIn("usbguard did not start", written["error"])
+
+    def test_a_blanked_output_is_lit_again_for_the_rest_of_the_tour(self):
+        session = Session("blanked")
+        ok, detail, _, error = self.drive(session)
+        self.assertTrue(ok, detail)
+        self.assertIsNone(error)
+        self.assertEqual(session.inputs, [("ctrl",)])
+
+    def test_an_output_that_stays_dark_stops_the_tour_and_says_so(self):
+        _, _, _, error = self.drive(Session("stays-dark"))
+        self.assertIn("did not come back unlocked and lit", str(error))
+        self.assertIn("locked=False at PowerSaveMode 3", str(error))
 
     def test_an_unrestored_guest_fails_and_stops_the_tour(self):
         _, error = self.fails("not-restored", "not restored")

@@ -3,8 +3,9 @@
 - [docs/README.md](docs/README.md) maps every document and says which are
   living references and which are dated, historical evidence.
 - [docs/v1.md](docs/v1.md) is the v1 checklist and its current evidence;
-  [docs/parity-ledger.md](docs/parity-ledger.md) records each GNOME 51
-  capability's status and the tests that prove it.
+  [docs/parity-ledger.md](docs/parity-ledger.md) explains the ledger, whose
+  `docs/parity/<ID>.md` files record each GNOME 51 capability's status and
+  the tests that prove it.
 - [docs/testing.md](docs/testing.md) runs every CI check locally
   (`just check`, `just proof <name>`) and explains lane selection.
 - [docs/agent-testing.md](docs/agent-testing.md) drives a headless session

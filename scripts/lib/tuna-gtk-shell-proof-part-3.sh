@@ -2114,6 +2114,10 @@ xdotool key ctrl+alt+Right
 cstate ".active_workspace != $scroll_workspace and .session_mode == \"scroll\"" "scroll workspace" || fail G-SCROLL-WORKSPACES "workspace switch failed"
 xdotool key Super_L
 cstate ".overview_open and any(.workspace_cards[]; .active and .workspace != $scroll_workspace) and any(.workspace_cards[]; (.active | not) and .workspace == $scroll_workspace and .rect[2] > 0 and .rect[3] > 0)" "scroll workspace cards" || fail G-SCROLL-WORKSPACES "active and occupied neighbor workspace cards missing"
+# Scroll mode stacks the workspaces in a column, in order (#2004).
+cstate '.overview_progress == 1 and (.workspace_cards | sort_by(.workspace) | length > 1 and (([.[].rect[1]] | . == (sort | unique)) and ([.[].rect | .[0] + .[2] / 2] | max - min <= 1)))
+    and (.thumbnails | sort_by(.workspace) | ([.[].rect[1]] | . == (sort | unique)) and ([.[].rect[0]] | unique | length <= 1))' "scroll workspace column" ||
+    fail G-SCROLL-OVERVIEW "the overview does not stack scroll mode's workspaces in a column"
 sleep 1
 scrot "$ARTIFACTS/24m-scroll-workspaces.png" >/dev/null
 xdotool key Escape
@@ -2121,7 +2125,7 @@ cstate '.overview_open == false' "scroll thumbnails closed" || fail G-SCROLL-WOR
 xdotool key ctrl+alt+Left
 cstate ".active_workspace == $scroll_workspace" "scroll workspace restored" || fail G-SCROLL-WORKSPACES "workspace not restored"
 pass G-SCROLL-WORKSPACES "workspace switching and overview thumbnails preserve scroll mode"
-pass G-SCROLL-OVERVIEW "overview previews coexist with the strip"
+pass G-SCROLL-OVERVIEW "overview previews coexist with the strip, and its workspaces stack in a column"
 xdotool keydown Alt_L key Tab
 cstate '.session_mode == "scroll" and any(.layers[]; .namespace == "tuna-shell-switcher")' "scroll switcher" || fail G-SCROLL-SWITCHER "switcher changed mode"
 sleep 1
@@ -2304,6 +2308,43 @@ xdotool key ctrl+alt+Left
 cstate ".active_workspace == $ws_name_home" "workspace restored after the names" ||
     fail G-SCROLL-WS-NAME "Ctrl+Alt+Left did not return to the first workspace"
 pass G-SCROLL-WS-NAME "the panel shows the active workspace's workspace-names entry in scroll mode only and follows a switch"
+sleep 1
+
+# Named workspaces that always exist (#2006): keep-named-workspaces keeps
+# every position up to the last name, plus one empty workspace, in scroll
+# mode. The one name goes past every workspace there is now.
+snapshot_state "$CSTATE" "$ARTIFACTS/scroll-ws-keep.json"
+ws_keep_home="$(jq .active_workspace "$ARTIFACTS/scroll-ws-keep.json")"
+ws_keep_before="$(jq '.workspaces | length' "$ARTIFACTS/scroll-ws-keep.json")"
+ws_keep_named=$((ws_keep_before + 1))
+ws_keep_after=$((ws_keep_named + 1))
+ws_keep_list="$(jq -r '[.workspaces[] | "\u0027\u0027"] + ["\u0027Gate Keep\u0027"] | "[" + join(", ") + "]"' "$ARTIFACTS/scroll-ws-keep.json")"
+tuna_gsettings_set org.gnome.desktop.wm.preferences workspace-names "$ws_keep_list"
+tuna_gsettings_set org.tuna.shell.wm layout-mode scrolling
+cstate ".session_mode == \"scroll\" and (.workspaces | length) == $ws_keep_before" "scroll before keeping workspaces" ||
+    fail G-SCROLL-WS-KEEP "names alone changed the $ws_keep_before workspaces in scroll mode"
+tuna_gsettings_set org.tuna.shell.strip keep-named-workspaces true
+cstate "(.workspaces | length) == $ws_keep_after" "named workspaces kept" ||
+    fail G-SCROLL-WS-KEEP "keep-named-workspaces did not keep $ws_keep_named workspaces and an empty one"
+xdotool key ctrl+alt+Right
+cstate ".active_workspace != $ws_keep_home and (.workspaces | length) == $ws_keep_after" "kept after switching away" ||
+    fail G-SCROLL-WS-KEEP "switching to an empty kept workspace changed the workspaces"
+xdotool key ctrl+alt+Left
+cstate ".active_workspace == $ws_keep_home" "back from the kept workspace" ||
+    fail G-SCROLL-WS-KEEP "Ctrl+Alt+Left did not return to the first workspace"
+# Past the departed workspace's grace, only the key keeps it.
+sleep 2
+cstate "(.workspaces | length) == $ws_keep_after" "kept after switching back" ||
+    fail G-SCROLL-WS-KEEP "the empty kept workspaces went away after switching back"
+tuna_gsettings_set org.tuna.shell.strip keep-named-workspaces false
+cstate "(.workspaces | length) == $ws_keep_before and .active_workspace == $ws_keep_home" "named workspaces compacted" ||
+    fail G-SCROLL-WS-KEEP "turning keep-named-workspaces off did not compact the workspaces"
+tuna_gsettings_reset org.tuna.shell.strip keep-named-workspaces
+tuna_gsettings_reset org.gnome.desktop.wm.preferences workspace-names
+tuna_gsettings_set org.tuna.shell.wm layout-mode windowed
+cstate '.session_mode == "gnome"' "floating after keeping workspaces" ||
+    fail G-SCROLL-WS-KEEP "layout-mode windowed did not leave scroll mode"
+pass G-SCROLL-WS-KEEP "keep-named-workspaces keeps every workspace up to the last name, plus an empty one, live in scroll mode"
 sleep 1
 
 # GNOME's workspace switcher popup: a dark pill above the bottom edge
@@ -2493,14 +2534,26 @@ xdotool key super+Page_Down
 # Frozen at the start: the model switched, the old workspace still fills the screen.
 cstate ".active_workspace == $slide_home + 1 and (.workspace_slide.in_flight | .position == .from_slot and .to_slot == .from_slot + 1 and .record.motion == \"slide\")" "slide started" ||
     fail G-WORKSPACE-SLIDE "Super+Page_Down did not start a slide from the current workspace"
-anim_clock 10125
-# Ease-out-cubic is 87.5% of the way at half time.
-cstate '.workspace_slide.in_flight | ((.position - .from_slot) - 0.875 | . < 0.001 and . > -0.001)' "slide half way" ||
-    fail G-WORKSPACE-SLIDE "the slide was not 87.5% across at 125 ms"
-snapshot_state "$CSTATE" "$ARTIFACTS/workspace-slide-in-flight.json"
-scrot "$ARTIFACTS/24g-workspace-slide-mid.png" >/dev/null 2>&1 || true
+# At each time gnome-shell 51.2 was sampled (workspace-motion.js), the strip
+# is where GNOME drew it.
+slide_gnome="$ROOT/tests/gnome-reference/workspace-motion-reference.json"
+for slide_ms in 31 62 125 188; do
+    slide_expected="$(jq -er --argjson t "$slide_ms" '.switch.samples[] | select(.t_ms == $t) | .progress' "$slide_gnome")" ||
+        fail G-WORKSPACE-SLIDE-GNOME51 "the GNOME 51 capture has no sample at $slide_ms ms"
+    anim_clock $((10000 + slide_ms))
+    if [ "$slide_ms" = 125 ]; then
+        # Ease-out-cubic is 87.5% of the way at half time.
+        cstate '.workspace_slide.in_flight | ((.position - .from_slot) - 0.875 | . < 0.001 and . > -0.001)' "slide half way" ||
+            fail G-WORKSPACE-SLIDE "the slide was not 87.5% across at 125 ms"
+        snapshot_state "$CSTATE" "$ARTIFACTS/workspace-slide-in-flight.json"
+        scrot "$ARTIFACTS/24g-workspace-slide-mid.png" >/dev/null 2>&1 || true
+    fi
+    cstate ".workspace_slide.in_flight | ((.position - .from_slot) - $slide_expected | . < 0.001 and . > -0.001)" "slide at GNOME's $slide_ms ms position" ||
+        fail G-WORKSPACE-SLIDE-GNOME51 "the slide was not $slide_expected across at $slide_ms ms, where GNOME 51 drew it"
+done
 anim_clock 10250
 slide_settled $((slide_home + 1)) "slide settled" || fail G-WORKSPACE-SLIDE "the slide had not settled at 250 ms"
+pass G-WORKSPACE-SLIDE-GNOME51 "a key switch's slide is within 0.001 of the gnome-shell 51.2 capture at 31/62/125/188 ms and settled at 250 ms"
 slide_last >"$ARTIFACTS/workspace-slide-key.json"
 jq -e --argjson home "$slide_home" \
     '.motion == "slide" and (.gesture | not) and .from == $home and .to == $home + 1

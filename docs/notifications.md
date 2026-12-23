@@ -1,8 +1,9 @@
 # Notification content and limits
 
 What the shell accepts in a notification, for people writing senders.
-The parity evidence is in the [parity ledger](parity-ledger.md) rows
-P-NT-01, P-NT-02, P-NT-03 and P-NT-06.
+The parity evidence is in the ledger rows [P-NT-01](parity/P-NT-01.md),
+[P-NT-02](parity/P-NT-02.md), [P-NT-03](parity/P-NT-03.md) and
+[P-NT-06](parity/P-NT-06.md).
 
 ## Body markup
 
@@ -61,6 +62,29 @@ The specification has no capability for the image hints, so
 `GetCapabilities` does not list one. `org.gtk.Notifications` senders use the
 notification's `icon` instead.
 
+## Conversations
+
+The date menu groups notifications per app, as GNOME 51 does. As a Tuna
+addition, two or more notifications of one conversation stack as their own
+group, with their count beside the group's Close or Collapse button. A sender
+names the conversation:
+
+- `Notify`: the string hint `x-tuna-thread`, any non-empty identifier, along
+  with the standard `category` hint. Notifications share a conversation when
+  both are equal; a missing `category` counts as empty. A `category` alone
+  names no conversation. `GetCapabilities` lists `x-tuna-thread`.
+- `org.gtk.Notifications`: the prefix of the notification's own id, which is
+  everything before its last `:` or `/`. The prefix counts only if it has a
+  character other than `:` and `/`, and something follows the separator:
+  `room-7:42` is in `room-7` and `chat/alice/9` in `chat/alice`, while
+  `new-mail`, `:4` and `room:` name none.
+
+Two apps never share a conversation, whatever they send. A notification alone
+in its conversation, or without one, stays in its app's group. An update
+(`replaces_id`) without `x-tuna-thread` takes the notification out of its
+conversation. Banners, Do Not Disturb, the per-app settings and the lock
+screen, which groups by app, ignore conversations.
+
 ## Limits
 
 | What | Limit | Beyond it |
@@ -69,6 +93,7 @@ notification's `icon` instead.
 | Nested markup | 16 levels | Deeper tags are literal text |
 | App name, summary, action label | 1024 bytes each | Cut at a character boundary |
 | Icon, desktop entry, action key, sound | 4096 bytes each | Dropped |
+| `category`, `x-tuna-thread` | 4096 bytes each | Neither is used: the notification has no conversation |
 | Actions | 8 | The rest are dropped |
 | `image-data` size | 1024x1024 pixels | The hint is skipped |
 | Stored picture: `image-data` as PNG, or the `image-path` file | 4 MiB (4194304 bytes), regular files only | The hint is skipped |

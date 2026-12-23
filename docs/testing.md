@@ -76,7 +76,7 @@ selects all five. The selection:
   `scripts/tuna-crate-boundaries`, which `check` runs): no
   proof lanes. The selector-owned documentation exceptions are
   `docs/nested-session.md` (`arch-package`), `docs/walkthrough*`
-  (`gtk-shell`) and `docs/parity-ledger.md` (`parity-ledger`), each plus the
+  (`gtk-shell`) and `docs/parity/*` (`parity-ledger`), each plus the
   lanes whose artifacts it needs. `scripts/ci-select-lanes` (`OWNED` and
   `NO_LANE`) is the authoritative, ordered mapping.
 - a lane's own proof script, reference fixtures or packaging: that lane
@@ -985,7 +985,10 @@ Each proof job builds the workspace, runs the nested compositor on a
 private Xvfb (unless `DISPLAY` already works), drives it with real X input,
 and writes frames, logs, and usually an `assertions.txt` into the
 artifacts directory. A nonzero exit is a failure; the frames are for human
-review. CI shellchecks each script before running it.
+review. CI shellchecks each script before running it. The `scripts/lib/*.sh`
+libraries they source run in dash, so `scripts/tests/test_sh_syntax.py`
+(`check-scripts`) shellchecks each one as `sh` unless it has a bash shebang;
+`.shellcheckrc` allows `local`.
 
 Every nested proof that starts a private bus, AT-SPI bus, IBus, PipeWire,
 Xvfb or other helper daemons runs as one owned session in
@@ -2207,6 +2210,16 @@ Gates `G-WS-POPUP-CLOCK`, `G-WS-DOTS-CLOCK`, `G-WS-DOTS-SWIPE` and their
 `-POLICY` variants sample them; the swipe gates check the dots against the
 release time the compositor records for the strip.
 
+`G-WORKSPACE-SLIDE-GNOME51` steps the same clock through a Super+Page_Down and
+compares the strip's progress with a gnome-shell 51.2 capture
+(`tests/gnome-reference/workspace-motion-reference.json`) at 31, 62, 125 and
+188 ms, within 0.001, and requires the slide to be settled at 250 ms.
+`cargo:a_key_switch_matches_the_gnome_51_capture` also compares the drawn
+offset, within 2 px. Both pair positions and timing, not pixels, and not the
+popup's fade: the capture's popup is opaque at every sample. The
+`gnome-motion-reference` workflow records the capture and
+`scripts/tuna-workspace-motion-reference` distils it.
+
 The workspace popup's 100 ms fade starts at the display/fade request, not
 the first GTK tick. A delayed first frame therefore samples the fade's
 elapsed time rather than restarting it while the independent 600 ms hide
@@ -2532,16 +2545,16 @@ scripts/tuna-ledger check --tests test-list.txt \
   --assertions vm-lane-artifacts/assertions.txt
 ```
 
-`scripts/tuna-ledger summary` prints status counts only.
+`scripts/tuna-ledger summary` prints status counts only, and
+`scripts/tuna-ledger table` prints every row as one table.
 
 The rule, from [the parity ledger](parity-ledger.md): a row is `pass` only
 when a test or recorded review compares Tuna Desktop against GNOME 51 baseline
 evidence, and `untested` is not a pass. The check fails when a row whose
 status starts with `pass` cites no test, when a cited `cargo:` test does
 not exist in the test list, when a cited `journey:` or `proof:` assertion
-is not recorded as passing, or when the table is malformed or repeats an
-ID. If your change renames or removes a test, update every ledger row that
-cites it in the same PR.
+is not recorded as passing, or when a row file is malformed. If your change
+renames or removes a test, update every ledger row that cites it in the same PR.
 
 ## Release screenshots
 
@@ -2596,9 +2609,10 @@ release's duration and target, and the settled state, with a frame per hold and
 per settled state. `scripts/tuna-swipe-motion-reference` distils it to
 `swipe-motion-reference.json` and rejects a failed or incomplete capture, a hold
 that never moved and a swipe that ended in the wrong place. The manual
-`gnome-motion-reference` workflow runs both and prints the distilled JSON in its
-log. No reference has been recorded yet and no gate compares Tuna Desktop with
-one.
+`gnome-motion-reference` workflow runs both, prints the distilled JSON in its
+log and also publishes it as a job notice (one per swipe if it is too long for a
+single notice) and in the step summary. No reference has been recorded yet and
+no gate compares Tuna Desktop with one.
 
 ## Rounded background blur parity
 

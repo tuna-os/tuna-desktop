@@ -17,7 +17,7 @@ and plans under `.spektacular/` are historical records, not current state
 | Looking for | Read |
 |---|---|
 | How close v1 is, with evidence per item | [v1.md](v1.md), its status section |
-| Which GNOME 51 capabilities pass, and which test proves each | [parity-ledger.md](parity-ledger.md) |
+| Which GNOME 51 capabilities pass, and which test proves each | [parity/](parity/), one file per capability |
 | GNOME 52's colour-management move and Tuna's upstream gate | [gnome-52-colour-management-spike.md](gnome-52-colour-management-spike.md) |
 | What is planned and in what order | [roadmap.md](roadmap.md) and the GitHub roadmap project |
 | Installing or test-driving a build | [install.md](install.md) |
@@ -103,7 +103,7 @@ and plans under `.spektacular/` are historical records, not current state
 - [portal-service-integration.md](portal-service-integration.md) — adding or
   changing a D-Bus interface or portal backend.
 - [notifications.md](notifications.md) — the body markup, sizes and counts
-  a notification may use.
+  a notification may use, and how it names its conversation.
 - [extensions.md](extensions.md) — the current Rhai script host and the
   planned extension architecture.
 - [extension-ports.md](extension-ports.md) — where each of Dakota's GNOME
@@ -131,8 +131,9 @@ and plans under `.spektacular/` are historical records, not current state
 
 ## Parity and v1 qualification
 
-- [parity-ledger.md](parity-ledger.md) — one row per GNOME 51 capability
-  with status and the tests that prove it; CI checks it.
+- [parity-ledger.md](parity-ledger.md) — the ledger's rules and format. Each GNOME 51
+  capability is a file in [parity/](parity/) with its status and the tests
+  that prove it; CI checks them.
 - [gnome-parity.md](gnome-parity.md) — pixel measurements against GNOME 51,
   element by element.
 - [settings-map.md](settings-map.md) — how GNOME 51 GSettings schemas map
@@ -308,14 +309,15 @@ format. Architecture decisions are recorded there, not in other documents.
   the compositor's main loop. Accepted.
 - [0016](adr/0016-scroll-mode-vertical-workspaces.md) — scroll mode stacks
   workspaces vertically, as niri does. Proposed.
-- [0017](adr/0017-cloud-drive-service.md) — cloud drive D-Bus contract, with
-  the sync engine behind a trait. Accepted for the contract and mock slice.
 - [0017](adr/0017-google-drive-gvfs-backend.md) — Google Drive returns to
   Files through a Drive v3 gvfs backend. Accepted, not implemented.
 - [0018](adr/0018-rune-ui-framework-evaluation.md) — Rune does not replace
   GTK4 and libadwaita in the shell. Proposed.
 - [0019](adr/0019-scroll-mode-output-model.md) — scroll mode keeps a
   strip per output on one shared workspace list. Proposed.
+- [0020](adr/0020-cloud-drive-service.md) — cloud drive D-Bus contract, with
+  the sync engine behind a trait. Accepted for the contract, mock and
+  record store slices.
 
 Design proposals, not yet decisions:
 

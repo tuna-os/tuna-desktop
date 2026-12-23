@@ -1,8 +1,8 @@
 # Visual capture coverage matrix
 
 Per-feature visual capture of Tuna Desktop v1 from the frozen Wave 3
-integration head. Every one of the 103 parity-ledger rows
-(`docs/parity-ledger.md`) and all 46 walkthrough entries
+integration head. Every parity-ledger row
+(`docs/parity/`) and all 46 walkthrough entries
 (`docs/walkthrough.tsv`) maps below to the capture stage(s) that collect
 it, or to an explicit reason nested fixtures cannot show it. Checked by
 `scripts/tuna-visual-capture --check-matrix` in CI.
@@ -151,7 +151,9 @@ state records its state observation next to its stills and clips.
 | P-EX-10 | Agent quota meter in the top bar | `unproven` | No adequate capture | unit-tested against captured readings (`crates/extension-ports`); no visual-capture stage state shows the top-bar button or its account menu yet |
 | P-EX-11 | Tuna extensions: live install and update, `tuna-extensions dev` | `unproven` | No adequate capture | G-EXTENSIONS drives live install, edit, removal, a rebuild and the turned-off banner in the nested GTK proof; no visual-capture stage state films them |
 | P-EX-12 | Extension API `decorate-shell`: tone and badge on the Quick Settings power control | `unproven` | No adequate capture | G-DECORATE-SHELL proves the tone, badge and accessible description in the nested GTK proof; no visual-capture stage state shows the decorated power control yet |
+| P-EX-ACCOUNTS | Accounts portal consent for a Flatpak app's identity request | `unproven` | No adequate capture | the accounts-portal proof's assertions reach the ledger; no visual-capture stage state shows the consent dialog |
 | P-EX-AGENT | Agent Skill and the allowlisted `tuna-mcp` server | `nonvisual` | No adequate capture | a stdio MCP server with no pixels of its own; evidence is its unit and stdio tests (`crates/mcp`) |
+| P-EX-CLOUDDRIVE | Cloud drives with files on demand | `unproven` | No adequate capture | the clouddrive proof's assertions reach the ledger; no visual-capture stage state shows a cloud drive |
 | P-EX-DEFAULT-AGENT | Default coding agent, open-agent shortcut, crash-to-agent | `unproven` | No adequate capture | the registry, launch plans and crash limiter are unit-tested (`crates/agent`, `crates/crash-agent`); no visual-capture stage state shows the shortcut's launch or the crash notification |
 | P-EX-DICTATION | Dictation (Tuna) IBus input method | `unproven` | No adequate capture | G-DICTATION-* drive the engine through IBus in the nested proof; no visual-capture stage state shows the input source or its recording indicator |
 | P-EX-LAUNCHER | Launcher placement rule (Compass slice T1, opt-in) | `unproven` | No adequate capture | `scripts/tuna-launcher-proof` checks default off, centred floating, exclusion, host-spoofing refusal and focus return against a real `wp_security_context_v1` client; no visual-capture stage collects it yet ([#1686](https://github.com/tuna-os/tuna-desktop/issues/1686)) |
@@ -218,10 +220,11 @@ state records its state observation next to its stills and clips.
 | P-WM-19 | Windows return to the work area when Mosaic is turned off | `unproven` | No adequate capture | the restored sizes and places are proof-gated (G-MOSAIC-OFF); no visual-capture stage collects them yet |
 | P-WM-22 | Scroll-mode insert hint and touchscreen Mod+drag | `unproven` | No adequate capture | the hint areas and turning them off (G-SCROLL-INSERT-HINT) and the touchscreen Mod+drag (G-SCROLL-TOUCH-VIEW) are proof-gated; no visual-capture stage collects them yet |
 | P-WM-23 | Float a window above the Mosaic tiling and tile it again (opt-in experiment) | `unproven` | No adequate capture | the toggle is proof-gated (G-MOSAIC-FLOAT); no visual-capture stage collects it yet |
+| P-WM-24 | Scroll-mode edge previews | `unproven` | No adequate capture | the preview's place and its click are proof-gated (G-SCROLL-EDGE-PREVIEW); no visual-capture stage collects them yet |
 | P-EX-13 | Extension OS sandbox | `unproven` | No adequate capture | Landlock enforcement is cargo-tested and has nothing to show; no visual-capture stage collects the settings rows that list an extension's declared needs yet |
 | P-EX-14 | Bump at the first and last workspace (opt-in) | `unproven` | No adequate capture | the bump and stretch are proof-gated in the nested session (G-WS-EDGE-OFF, G-WS-EDGE-BUMP, G-WS-EDGE-MOTION, G-WS-EDGE-STRETCH); no visual-capture stage collects them yet |
 | P-EX-BROKER | Extension broker process | `nonvisual` | No adequate capture | processes, contributions and notifications kept across a shell reconnect are proof-gated (G-EXTENSION-BROKER) |
-| P-ST-15 | Parental-controls session limits | `unproven` | No adequate capture | the warning, lock and refused unlock are proof-gated in the nested session (G-WELLBEING-PARENTAL); no visual-capture stage collects them yet |
+| P-ST-15 | Parental-controls session limits | `unproven` | No adequate capture | the warning and the lock at the limit are proof-gated in the nested session (G-WELLBEING-PARENTAL); no visual-capture stage collects them yet |
 | P-SY-18 | GPU reset recovery | `unsupported-in-nested` | No adequate capture | needs the DRM backend; D-GPU-RESET injects the reset under vkms and checks the recovery |
 | P-EX-15 | Editable Quick Settings (opt-in) | `unproven` | No adequate capture | the editor and its restart persistence are proof-gated in the nested session (G-QS-EDIT, G-QS-EDIT-RESTART); no visual-capture stage collects it yet |
 

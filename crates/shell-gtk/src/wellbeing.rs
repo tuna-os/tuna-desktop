@@ -45,9 +45,11 @@
 //!   and posts its separate 60 s warning and reached notice. `malcontent.rs`
 //!   feeds it from AccountsService and malcontent-timerd on the system bus,
 //!   and reports active time back to timerd (`malcontent_usage.rs`) from the
-//!   same polls, whether or not history is enabled. The screen lock at the
-//!   limit, lock-screen authentication refusal, the parent-extension flow and
-//!   the compositor logind `Unlock` guard are pending (#1637).
+//!   same polls, whether or not history is enabled. Reaching the limit locks
+//!   the screen through the compositor lock. Lock-screen authentication
+//!   refusal, the parent-extension flow and the compositor logind `Unlock`
+//!   guard are pending (#1637): until they land the user can still unlock
+//!   with their password.
 //! - Grayscale and break fade-screen expose *desired* state
 //!   ([`ScreenTimeEvent::GrayscaleChanged`], [`BreakUiEvent::FadeScreen`]);
 //!   tuna-compositor has no desaturate/brightness effect hook yet, so applying
@@ -730,8 +732,9 @@ impl ParentalLimitSource {
 
     /// False while the parental limit is hard-locked: from reaching the
     /// deadline until timerd reports an extended deadline, no limit, or
-    /// limits disabled. Losing timerd keeps the lock. The lock-screen and
-    /// logind paths are deliberately not connected in this slice.
+    /// limits disabled. Losing timerd keeps the lock. Reaching the limit
+    /// locks the screen, but nothing enforces this verdict yet: the lock
+    /// screen's authentication and logind `Unlock` do not consult it (#1637).
     pub fn unlock_allowed(&self) -> bool {
         self.state != ParentalLimitState::ParentalLimitReached
     }
@@ -2590,6 +2593,10 @@ pub fn dispatch_screen_time(
     }
 }
 
+/// Deliver parental-limit events: the resident notice, and the screen lock
+/// when the limit is reached. Nothing here unlocks: after an extension the
+/// session stays locked until the user authenticates. The compositor denies
+/// the lock when `disable-lock-screen` is set.
 fn dispatch_parental_limit(
     hooks: &ShellHooks,
     resident: &mut Option<u64>,
@@ -2629,6 +2636,10 @@ fn dispatch_parental_limit(
             replaces,
         );
         log_notice("parental-limit", &notice, replaces, *resident);
+        if *event == ParentalLimitEvent::ParentalLimitReached {
+            eprintln!("tuna-shell-gtk: wellbeing: parental limit locks the screen");
+            (hooks.lock)();
+        }
     }
 }
 
@@ -3409,6 +3420,93 @@ mod tests {
 
         assert_eq!(resident, None);
         assert_eq!(seen.removals.borrow().as_slice(), &[id]);
+    }
+
+    /// One screen tick for the parental source: poll, then dispatch.
+    fn parental_tick(
+        source: &mut ParentalLimitSource,
+        hooks: &ShellHooks,
+        resident: &mut Option<u64>,
+        now_secs: i64,
+    ) {
+        let events = source.poll(now_secs);
+        dispatch_parental_limit(hooks, resident, &events);
+    }
+
+    #[test]
+    fn parental_limit_locks_the_screen_once_at_the_limit_not_at_the_warning() {
+        let (hooks, seen) = recorded();
+        let mut source = ParentalLimitSource::new(parental_snapshot(true, true, Some(T0 + 100)));
+        let mut resident = None;
+
+        parental_tick(&mut source, &hooks, &mut resident, T0 + 40);
+        assert!(resident.is_some(), "the warning is on screen");
+        assert_eq!(seen.locks.get(), 0);
+
+        parental_tick(&mut source, &hooks, &mut resident, T0 + 100);
+        assert_eq!(seen.locks.get(), 1);
+
+        for now_secs in [T0 + 101, T0 + 130, T0 + 1000] {
+            parental_tick(&mut source, &hooks, &mut resident, now_secs);
+        }
+        assert_eq!(seen.locks.get(), 1);
+    }
+
+    #[test]
+    fn parental_limit_release_does_not_lock_and_the_extended_deadline_locks_again() {
+        // Limits switched off, or no limit any more: nothing locks later.
+        for release in [
+            parental_snapshot(true, false, None),
+            parental_snapshot(true, true, None),
+        ] {
+            let (hooks, seen) = recorded();
+            let mut source =
+                ParentalLimitSource::new(parental_snapshot(true, true, Some(T0 + 100)));
+            let mut resident = None;
+            parental_tick(&mut source, &hooks, &mut resident, T0 + 100);
+            source.estimated_times_changed(release, T0 + 101);
+            parental_tick(&mut source, &hooks, &mut resident, T0 + 101);
+            parental_tick(&mut source, &hooks, &mut resident, T0 + 500);
+            assert_eq!(seen.locks.get(), 1, "{release:?}");
+        }
+
+        let (hooks, seen) = recorded();
+        let mut source = ParentalLimitSource::new(parental_snapshot(true, true, Some(T0 + 100)));
+        let mut resident = None;
+        parental_tick(&mut source, &hooks, &mut resident, T0 + 100);
+        source.estimated_times_changed(parental_snapshot(true, true, Some(T0 + 300)), T0 + 101);
+        for now_secs in [T0 + 101, T0 + 240, T0 + 299] {
+            parental_tick(&mut source, &hooks, &mut resident, now_secs);
+            assert_eq!(seen.locks.get(), 1);
+        }
+        parental_tick(&mut source, &hooks, &mut resident, T0 + 300);
+        assert_eq!(seen.locks.get(), 2);
+    }
+
+    #[test]
+    fn parental_limit_already_passed_at_session_start_locks_on_the_first_poll() {
+        let (hooks, seen) = recorded();
+        let mut source = ParentalLimitSource::new(parental_snapshot(true, true, Some(T0 - 100)));
+        let mut resident = None;
+
+        parental_tick(&mut source, &hooks, &mut resident, T0);
+
+        assert_eq!(seen.locks.get(), 1);
+    }
+
+    #[test]
+    fn parental_limit_losing_timerd_after_the_limit_does_not_lock_again() {
+        let (hooks, seen) = recorded();
+        let mut source = ParentalLimitSource::new(parental_snapshot(true, true, Some(T0 + 100)));
+        let mut resident = None;
+        parental_tick(&mut source, &hooks, &mut resident, T0 + 100);
+
+        source.estimated_times_changed(parental_snapshot(false, true, None), T0 + 101);
+        parental_tick(&mut source, &hooks, &mut resident, T0 + 101);
+        source.estimated_times_changed(parental_snapshot(true, true, Some(T0 + 100)), T0 + 102);
+        parental_tick(&mut source, &hooks, &mut resident, T0 + 102);
+
+        assert_eq!(seen.locks.get(), 1);
     }
 
     #[test]

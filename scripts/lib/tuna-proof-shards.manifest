@@ -30,6 +30,8 @@ gtk-shell	assertions.txt	G-A11Y-SHORTCUTS
 gtk-shell	assertions.txt	G-A11Y-SLOW
 gtk-shell	assertions.txt	G-A11Y-STICKY
 gtk-shell	assertions.txt	G-ACCEL
+gtk-shell	assertions.txt	G-ACCENT-COLOR
+gtk-shell	assertions.txt	G-ACCENT-COLOR-RESTART
 gtk-shell	assertions.txt	G-ANIMATION-CLOCK
 gtk-shell	assertions.txt	G-ANIMATIONS-OFF
 gtk-shell	assertions.txt	G-APP-DRAG
@@ -126,6 +128,8 @@ gtk-shell	assertions.txt	G-GSD-VOLUME-ONCE
 gtk-shell	assertions.txt	G-HOT-CORNER
 gtk-shell	assertions.txt	G-HOT-CORNER-FULLSCREEN
 gtk-shell	assertions.txt	G-HOT-CORNER-RIPPLES
+gtk-shell	assertions.txt	G-ICON-THEME
+gtk-shell	assertions.txt	G-ICON-THEME-RESTART
 gtk-shell	assertions.txt	G-IDLE-FADE
 gtk-shell	assertions.txt	G-IME
 gtk-shell	assertions.txt	G-IME-CANDIDATES
@@ -204,6 +208,7 @@ gtk-shell	assertions.txt	G-NOTIFY-POLICY
 gtk-shell	assertions.txt	G-NOTIFY-RESTORE
 gtk-shell	assertions.txt	G-NOTIFY-SEND
 gtk-shell	assertions.txt	G-NOTIFY-SOUND
+gtk-shell	assertions.txt	G-NOTIFY-THREAD
 gtk-shell	assertions.txt	G-NOTIFY-WAKE
 gtk-shell	assertions.txt	G-NUMLOCK
 gtk-shell	assertions.txt	G-OCCLUSION-CULL
@@ -307,6 +312,7 @@ gtk-shell	assertions.txt	G-SCROLL-TOP-BAR
 gtk-shell	assertions.txt	G-SCROLL-WHEEL
 gtk-shell	assertions.txt	G-SCROLL-WINDOWED-FULLSCREEN
 gtk-shell	assertions.txt	G-SCROLL-WORKSPACES
+gtk-shell	assertions.txt	G-SCROLL-WS-KEEP
 gtk-shell	assertions.txt	G-SCROLL-WS-NAME
 gtk-shell	assertions.txt	G-SCROLL-X11
 gtk-shell	assertions.txt	G-SEARCH-ACTIVATE
@@ -389,6 +395,7 @@ gtk-shell	assertions.txt	G-WM-KEYS
 gtk-shell	assertions.txt	G-WM-KEYS-PARITY
 gtk-shell	assertions.txt	G-WM-REBIND
 gtk-shell	assertions.txt	G-WORKSPACE-SLIDE
+gtk-shell	assertions.txt	G-WORKSPACE-SLIDE-GNOME51
 gtk-shell	assertions.txt	G-WS-DOTS-CLOCK
 gtk-shell	assertions.txt	G-WS-DOTS-POLICY
 gtk-shell	assertions.txt	G-WS-DOTS-SWIPE
@@ -869,6 +876,7 @@ tuna-deb-installed-proof	controls/assertions.txt	G-A11Y-SHORTCUTS
 tuna-deb-installed-proof	controls/assertions.txt	G-A11Y-SLOW
 tuna-deb-installed-proof	controls/assertions.txt	G-A11Y-STICKY
 tuna-deb-installed-proof	controls/assertions.txt	G-ACCEL
+tuna-deb-installed-proof	controls/assertions.txt	G-ACCENT-COLOR
 tuna-deb-installed-proof	controls/assertions.txt	G-ANIMATION-CLOCK
 tuna-deb-installed-proof	controls/assertions.txt	G-ANIMATIONS-OFF
 tuna-deb-installed-proof	controls/assertions.txt	G-APP-DRAG
@@ -961,6 +969,7 @@ tuna-deb-installed-proof	controls/assertions.txt	G-GSD-VOLUME-ONCE
 tuna-deb-installed-proof	controls/assertions.txt	G-HOT-CORNER
 tuna-deb-installed-proof	controls/assertions.txt	G-HOT-CORNER-FULLSCREEN
 tuna-deb-installed-proof	controls/assertions.txt	G-HOT-CORNER-RIPPLES
+tuna-deb-installed-proof	controls/assertions.txt	G-ICON-THEME
 tuna-deb-installed-proof	controls/assertions.txt	G-IDLE-FADE
 tuna-deb-installed-proof	controls/assertions.txt	G-IME
 tuna-deb-installed-proof	controls/assertions.txt	G-IME-CANDIDATES
@@ -1042,6 +1051,7 @@ tuna-deb-installed-proof	controls/assertions.txt	G-NOTIFY-POLICY
 tuna-deb-installed-proof	controls/assertions.txt	G-NOTIFY-RESTORE
 tuna-deb-installed-proof	controls/assertions.txt	G-NOTIFY-SEND
 tuna-deb-installed-proof	controls/assertions.txt	G-NOTIFY-SOUND
+tuna-deb-installed-proof	controls/assertions.txt	G-NOTIFY-THREAD
 tuna-deb-installed-proof	controls/assertions.txt	G-NOTIFY-WAKE
 tuna-deb-installed-proof	controls/assertions.txt	G-NUMLOCK
 tuna-deb-installed-proof	controls/assertions.txt	G-OCCLUSION-CULL
@@ -1144,6 +1154,7 @@ tuna-deb-installed-proof	controls/assertions.txt	G-SCROLL-TOP-BAR
 tuna-deb-installed-proof	controls/assertions.txt	G-SCROLL-WHEEL
 tuna-deb-installed-proof	controls/assertions.txt	G-SCROLL-WINDOWED-FULLSCREEN
 tuna-deb-installed-proof	controls/assertions.txt	G-SCROLL-WORKSPACES
+tuna-deb-installed-proof	controls/assertions.txt	G-SCROLL-WS-KEEP
 tuna-deb-installed-proof	controls/assertions.txt	G-SCROLL-WS-NAME
 tuna-deb-installed-proof	controls/assertions.txt	G-SCROLL-X11
 tuna-deb-installed-proof	controls/assertions.txt	G-SEARCH-ACTIVATE
@@ -1224,6 +1235,7 @@ tuna-deb-installed-proof	controls/assertions.txt	G-WM-KEYS
 tuna-deb-installed-proof	controls/assertions.txt	G-WM-KEYS-PARITY
 tuna-deb-installed-proof	controls/assertions.txt	G-WM-REBIND
 tuna-deb-installed-proof	controls/assertions.txt	G-WORKSPACE-SLIDE
+tuna-deb-installed-proof	controls/assertions.txt	G-WORKSPACE-SLIDE-GNOME51
 tuna-deb-installed-proof	controls/assertions.txt	G-WS-DOTS-CLOCK
 tuna-deb-installed-proof	controls/assertions.txt	G-WS-DOTS-POLICY
 tuna-deb-installed-proof	controls/assertions.txt	G-WS-DOTS-SWIPE

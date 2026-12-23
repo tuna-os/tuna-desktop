@@ -164,6 +164,8 @@ CODE_OWNED = [
     # Scroll-mode layout and client DnD's Wayland integration tests emit
     # ledger assertions in the desktop-proofs lane.
     ("crates/compositor/src/windows.rs", ["desktop-proofs"]),
+    # G-SCROLL-EDGE-PREVIEW (#2011).
+    ("crates/compositor/src/windows/edge_preview.rs", ["desktop-proofs"]),
     ("crates/compositor/src/wm_preferences.rs", ["desktop-proofs"]),
     # G-SCROLL-ANIMATIONS (#2025): scroll mode's animation settings.
     ("crates/compositor/src/animation.rs", ["desktop-proofs"]),
@@ -477,6 +479,8 @@ OWNED = [
     ("scripts/lib/tuna-x11-icon-geometry-client.py", ["gtk-shell"]),
     ("scripts/lib/tuna-x11-modal-client.py", ["gtk-shell"]),
     ("tests/gnome-reference/motion-reference.json", ["gtk-shell"]),
+    # G-WORKSPACE-SLIDE-GNOME51 (#596).
+    ("tests/gnome-reference/workspace-motion-reference.json", ["gtk-shell"]),
     # GNOME 51's cursor sprites and their capture script: tuna-scale-proof's
     # S-CURSOR-GNOME51 (#1523).
     ("tests/gnome-reference/cursor/*", ["gtk-shell"]),
@@ -715,7 +719,8 @@ OWNED = [
     # VM lane's G-DATETIME-* gates run it in the guest.
     ("scripts/lib/tuna-datetime-proof.py", ["marlin-image", "marlin-vm"]),
     ("scripts/tuna-ledger", ["parity-ledger"]),
-    ("docs/parity-ledger.md", ["parity-ledger"]),
+    ("scripts/lib/parity_ledger.py", ["parity-ledger"]),
+    ("docs/parity/*", ["parity-ledger"]),
     ("scripts/tuna-docs-shots", ["docs-shots"]),
 ]
 
@@ -741,6 +746,9 @@ NO_LANE = [
     # is code and still selects lanes; check enforces its layering.
     ".crate-boundaries.toml",
     "scripts/tuna-crate-boundaries",
+    # Moves old ledger table edits to the row files: only the check job runs
+    # its tests (#2292).
+    "scripts/tuna-ledger-move",
     # The sweep that reruns a failed ci run once (rerun-failed-ci.yml): the
     # check job runs its tests (#2112).
     "scripts/tuna-ci-rerun",

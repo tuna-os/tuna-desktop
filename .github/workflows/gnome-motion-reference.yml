@@ -73,14 +73,18 @@ jobs:
           name: gnome-reference-overview-motion
           path: gnome-reference-overview-motion
           if-no-files-found: warn
-      # Last, so the references (or a rejected capture's raw measurements) are
-      # in the tail of the job log.
-      - name: Distil and publish the GNOME 51 touchpad swipes
-        if: always() && steps.swipe-motion.outcome == 'success'
-        run: scripts/tuna-swipe-motion-reference --capture "$PWD/gnome-reference-swipe-motion" --out "$RUNNER_TEMP/swipe-motion-reference.json" --publish
-      - name: Distil and publish the GNOME 51 workspace swipes
-        if: always() && steps.workspace-swipe.outcome == 'success'
-        run: scripts/tuna-workspace-motion-reference --swipe --capture "$PWD/gnome-reference-workspace-swipe" --out "$RUNNER_TEMP/workspace-swipe-reference.json" --publish
+      # After the recordings, so the references (or a rejected capture's raw
+      # measurements) are near the end of the job log.
       - name: Distil and publish the GNOME 51 workspace switch
         if: always() && steps.workspace-switch.outcome == 'success'
         run: scripts/tuna-workspace-motion-reference --capture "$PWD/gnome-reference-workspace-motion" --out "$RUNNER_TEMP/workspace-motion-reference.json" --publish
+      # Its reference is also in job notices and the step summary, so it does
+      # not need the tail of the log.
+      - name: Distil and publish the GNOME 51 touchpad swipes
+        if: always() && steps.swipe-motion.outcome == 'success'
+        run: scripts/tuna-swipe-motion-reference --capture "$PWD/gnome-reference-swipe-motion" --out "$RUNNER_TEMP/swipe-motion-reference.json" --publish
+      # The very last step: its WORKSPACE-SWIPE-VALUES line has to be in the
+      # last 3,000 or so characters of the job log.
+      - name: Distil and publish the GNOME 51 workspace swipes
+        if: always() && steps.workspace-swipe.outcome == 'success'
+        run: scripts/tuna-workspace-motion-reference --swipe --capture "$PWD/gnome-reference-workspace-swipe" --out "$RUNNER_TEMP/workspace-swipe-reference.json" --publish

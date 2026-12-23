@@ -1,9 +1,9 @@
-# ADR 0017: One cloud drive service, with a replaceable engine
+# ADR 0020: One cloud drive service, with a replaceable engine
 
-- Status: Accepted for the contract and mock slice, as directed on
-  [#1977](https://github.com/tuna-os/tuna-desktop/issues/1977). The mechanism
+- Status: Accepted for the contract, mock and record store slices, as directed
+  on [#1977](https://github.com/tuna-os/tuna-desktop/issues/1977). The mechanism
   is revisable, and the D-Bus contract is unstable until a real engine ships.
-- Date: 2026-12-23
+- Date: 2026-12-23. First numbered 0017, which the Google Drive ADR keeps.
 - Owner: project
 - Related: [#1977](https://github.com/tuna-os/tuna-desktop/issues/1977),
   [#1980](https://github.com/tuna-os/tuna-desktop/issues/1980),
@@ -76,10 +76,50 @@ not folders. A file changed on one side and waiting for a sync is `syncing`.
 - A temporary file left by a crash is never deleted automatically, because it
   may hold the user's content.
 
-**This slice.** `crates/clouddrive` is a library with the contract, the
-`Engine` trait and the sync core, tested against an in-memory remote. Nothing
-is installed or started. A placeholder is a record in memory and an explicit
+**Stored records.** `Drive::with_store` keeps what must survive a restart in
+one JSON file. The caller chooses the file, and an identity for the account
+and remote that is not a secret.
+
+- The file holds a format version, the identity, the drive's root and, for
+  each path, the pin and the base: the revision and SHA-256 digest both sides
+  last agreed on. A conflict copy not uploaded yet is listed without a base.
+  Credentials and error texts are never stored.
+- The file must be outside the drive, with symlinks in its folder resolved.
+  It has mode 0600 and is replaced in one rename, with the file and its folder
+  synced to disk.
+- A base from another account could make the core delete local files as
+  remotely deleted. So a file that is malformed, of an unknown version or for
+  another identity or root supplies nothing, and one invalid path or digest
+  rejects all of it. The drive starts without records, the file is kept beside
+  its old place with `.rejected-1` (or the next free number) added to its
+  name, and `Drive::rejected_store` tells the caller. If it cannot be read or
+  moved, the drive does not open.
+- A stored record without a local file is a placeholder, downloaded again if
+  it is pinned. It never deletes the remote file.
+- `Pin`, `FreeUpSpace`, open and sync save once before they return, also when
+  they fail part way, and only if a stored value changed. A failed save is a
+  local error, leaves no new pin, and is retried by the next operation.
+- After a crash between a transfer and the save, the old base still describes
+  an old revision, so the next sync changes nothing or keeps a conflict copy.
+  Content is synced to disk before its base is recorded: otherwise a power
+  failure could bring back old content that looks like a local edit.
+- Limit: with an out-of-date store, a local file set back to exactly the
+  content of the old base counts as unchanged.
+
+**So far.** `crates/clouddrive` is a library with the contract, the `Engine`
+trait, the sync core and its store, tested against an in-memory remote.
+Nothing is installed or started. A placeholder is a record and an explicit
 open call, not a file on disk.
+
+**Next slices**, in order:
+
+1. An rclone engine behind the `Engine` trait, tested against a local remote
+   served by rclone. First answer how it gives revisions and refuses stale
+   uploads.
+2. Noticing local changes and new files.
+3. GOA accounts, and what happens to unsynced changes when one is disabled.
+4. Placeholders on disk, and the document portal.
+5. The Files menu, emblems and conflict notifications.
 
 ## Alternatives
 
@@ -106,6 +146,7 @@ None of these has been verified. For the rclone slice:
 - GOA 3.58 switched off its Google Files feature
   ([accounts design](../design/accounts-collab-office.md)). Does a GOA Google
   token still have Drive scope?
+- How does rclone give each file a revision, and refuse a stale upload?
 - How do short-lived GOA tokens reach rclone without being written to disk?
 - Do bisync and the VFS mount give per-file placeholders and pinning, or must
   the core keep them and use rclone only for transfers?
@@ -114,9 +155,6 @@ None of these has been verified. For the rclone slice:
 
 For the service itself:
 
-- Records and pins are only in memory. Without them, a file that differs from
-  the remote after a restart becomes a conflict copy: safe, but noisy. They
-  must be stored before a real engine ships.
 - How are local changes and new files noticed (a watch, a scan, or FUSE)?
   Today the core looks at the files it knows when it is asked to sync.
 - Should deleting a local file delete the remote one, and how is that told
@@ -138,9 +176,11 @@ For the service itself:
 
 - `crates/clouddrive/tests/sync.rs`: states, pinning, free up space,
   conflicts, races, hostile names and symlinks.
+- `crates/clouddrive/tests/store.rs`: restarts, rejected and out-of-date
+  stores, and failed saves.
 - `crates/clouddrive/tests/contract.rs`: the interface on a private bus.
-  CI records it as `G-CLOUDDRIVE-PLACEHOLDER`, `G-CLOUDDRIVE-PIN` and
-  `G-CLOUDDRIVE-CONFLICT` for the `P-EX-CLOUDDRIVE` row of the
-  [parity ledger](../parity-ledger.md).
+  CI records it as `G-CLOUDDRIVE-PLACEHOLDER`, `G-CLOUDDRIVE-PIN`,
+  `G-CLOUDDRIVE-CONFLICT` and `G-CLOUDDRIVE-RESTART` for ledger row
+  [P-EX-CLOUDDRIVE](../parity/P-EX-CLOUDDRIVE.md).
 - Open: a real engine, accounts, Files integration, notifications and the
   Flatpak portal journey.

@@ -1,12 +1,13 @@
 //! `org.tuna.CloudDrive1` on a private bus, over the mock remote
-//! (G-CLOUDDRIVE-PLACEHOLDER, G-CLOUDDRIVE-PIN, G-CLOUDDRIVE-CONFLICT).
+//! (G-CLOUDDRIVE-PLACEHOLDER, G-CLOUDDRIVE-PIN, G-CLOUDDRIVE-CONFLICT,
+//! G-CLOUDDRIVE-RESTART).
 
 mod support;
 
 use std::io::BufRead;
 use std::process::{Child, Command, Stdio};
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use futures_lite::{future, StreamExt};
 use support::MockRemote;
@@ -29,9 +30,15 @@ struct Session {
     root: String,
     remote: Arc<MockRemote>,
     client: Connection,
-    _server: Connection,
+    /// `None` while the service is stopped.
+    server: Option<Connection>,
+    address: String,
     _bus: Bus,
-    _dir: tempfile::TempDir,
+    dir: tempfile::TempDir,
+}
+
+fn connect(address: &str) -> Builder<'_> {
+    Builder::address(address).method_timeout(Duration::from_secs(10))
 }
 
 impl Session {
@@ -45,26 +52,23 @@ impl Session {
         std::io::BufReader::new(bus.0.stdout.take().unwrap())
             .read_line(&mut address)
             .unwrap();
-        let builder = || Builder::address(address.trim()).method_timeout(Duration::from_secs(10));
+        let address = address.trim().to_owned();
 
         let dir = tempfile::tempdir().unwrap();
-        let remote = MockRemote::with(files);
-        let drive = Drive::new(dir.path(), remote.clone()).unwrap();
-        drive.refresh(&|_| {}).unwrap();
-        // Served before the connection is built: an object added afterwards
-        // could miss the first call.
-        let folder = Folder::new("Mock Drive", drive);
-        let server = zbus::block_on(service::serve(builder(), vec![folder]).build()).unwrap();
-        let client = zbus::block_on(builder().build()).unwrap();
-
+        std::fs::create_dir(dir.path().join("root")).unwrap();
+        let client = zbus::block_on(connect(&address).build()).unwrap();
         let mut session = Self {
             root: String::new(),
-            remote,
+            remote: MockRemote::with(files),
             client,
-            _server: server,
+            server: None,
+            address,
             _bus: bus,
-            _dir: dir,
+            dir,
         };
+        let drive = session.open_drive();
+        drive.refresh(&|_| {}).unwrap();
+        session.serve(drive);
         let folders: Vec<(String, String)> = session.call("ListFolders", &()).unwrap();
         let [(name, root)] = folders.as_slice() else {
             panic!("expected one folder, got {folders:?}");
@@ -72,6 +76,32 @@ impl Session {
         assert_eq!(name, "Mock Drive");
         session.root = root.clone();
         session
+    }
+
+    fn open_drive(&self) -> Drive {
+        let path = |name| self.dir.path().join(name);
+        let (root, store) = (path("root"), path("store.json"));
+        Drive::with_store(&root, self.remote.clone(), &store, "mock").unwrap()
+    }
+
+    fn serve(&mut self, drive: Drive) {
+        // Served before the connection is built: an object added afterwards
+        // could miss the first call.
+        let folder = Folder::new("Mock Drive", drive);
+        let builder = service::serve(connect(&self.address), vec![folder]);
+        self.server = Some(zbus::block_on(builder.build()).unwrap());
+    }
+
+    /// Ends the service and waits until its drive is gone too.
+    fn stop(&mut self) {
+        let server = self.server.take().unwrap();
+        zbus::block_on(server.graceful_shutdown());
+        let deadline = Instant::now() + Duration::from_secs(10);
+        // The drive holds the only other reference.
+        while Arc::strong_count(&self.remote) > 1 {
+            assert!(Instant::now() < deadline, "the drive outlives its service");
+            std::thread::sleep(Duration::from_millis(5));
+        }
     }
 
     fn path(&self, name: &str) -> String {
@@ -213,6 +243,38 @@ fn a_two_sided_change_keeps_both_files_and_signals_over_the_bus() {
     );
     assert_eq!(std::fs::read_to_string(&file).unwrap(), "theirs");
     assert_eq!(std::fs::read_to_string(&copy).unwrap(), "mine");
+}
+
+#[test]
+fn a_pin_survives_a_service_restart_over_the_bus() {
+    let mut session = Session::start(&[("docs/a.txt", "one")]);
+    session.pin("docs/a.txt").unwrap();
+    session.stop();
+    session.remote.write("docs/a.txt", "two");
+
+    // The interface has no sync, and another Pin would hide a lost one.
+    let drive = session.open_drive();
+    let report = drive.sync(&|_| {}).unwrap();
+    assert!(report.failed.is_empty(), "{:?}", report.failed);
+    session.serve(drive);
+
+    assert_eq!(session.state("docs/a.txt"), "synced");
+    let file = session.path("docs/a.txt");
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), "two");
+    let names: Vec<_> = std::fs::read_dir(session.path("docs"))
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name())
+        .collect();
+    assert_eq!(names, ["a.txt"]);
+
+    // Still pinned: a lost file comes back.
+    session.stop();
+    std::fs::remove_file(&file).unwrap();
+    let drive = session.open_drive();
+    drive.sync(&|_| {}).unwrap();
+    session.serve(drive);
+    assert_eq!(session.state("docs/a.txt"), "synced");
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), "two");
 }
 
 #[test]
