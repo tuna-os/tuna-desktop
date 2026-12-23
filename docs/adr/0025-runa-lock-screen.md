@@ -1,4 +1,4 @@
-# ADR 0024: The Runa shell draws its own lock screen; the compositor keeps the lock
+# ADR 0025: The Runa shell draws its own lock screen; the compositor keeps the lock
 
 - Status: Proposed (#2567); owner decision pending. Needs a security review
   before any use outside the proof of concept
@@ -9,6 +9,8 @@
   [ADR 0010](0010-same-uid-trusted-identity.md) (who is trusted) and
   [ADR 0011](0011-lock-auth-and-capture-grant-lifecycle.md) (lock lifecycle),
   both still proposed, [ADR 0018](0018-rune-ui-framework-evaluation.md) (Rune),
+  [ADR 0024](0024-runa-polkit-keyring-consent.md) (Runa's other password
+  dialogs, proposed),
   [security model](../security-model.md)
 
 ## Context
@@ -111,7 +113,10 @@ disposition as in ADR 0010. It must cover:
 2. **Authority.** Only the supervised shell can lock, and nothing Runa sends
    unlocks without the compositor's own check.
 3. **Secrets.** Where a typed password goes in Rune, Runa and the control
-   connection: logs, accessibility tree, copies that are not wiped.
+   connection: logs, accessibility tree, copies that are not wiped. Check it
+   against the rules in part 3 of ADR 0024, which name what the lock screen on
+   the branch does not follow yet. Whether a password may be typed into Rune at
+   all is one question for both records.
 4. **Coverage.** Several monitors, one plugged in while locked, and more
    than eight: Runa has eight surfaces, and any further monitor stays blank.
 5. **Input and access.** Keyboard layouts, input methods, Orca, and unlocking
@@ -130,7 +135,9 @@ File these as issues only after the review, changed by what it finds:
 3. What the lock screen still lacks, from the branch's lock-screen.md: the
    on-screen keyboard first, then the power menu and Login Options.
 
-Prompts for other passwords are [#2568](https://github.com/tuna-os/tuna-desktop/issues/2568).
+Prompts for other passwords are [#2568](https://github.com/tuna-os/tuna-desktop/issues/2568)
+and ADR 0024, whose follow-up 2 also changes how the lock screen passes on its
+answers.
 Whether Runa goes on is [#2569](https://github.com/tuna-os/tuna-desktop/issues/2569).
 If it does not, none of this work is needed.
 
