@@ -104,6 +104,16 @@
 - cargo:strip_protocol_actions_focus_move_and_resize_columns
 - cargo:strip_protocol_actions_commit_a_navigation_and_carry_shared_columns
 - cargo:hub_carries_strip_actions_and_layout_and_gates_lock_and_minor
+- proof:G-SCROLL-STRIP-DBUS
+- cargo:strip_dbus::tests::a_native_caller_runs_every_method_on_a_private_bus
+- cargo:strip_dbus::tests::disabled_and_locked_refuse_every_method_but_not_version
+- cargo:strip_dbus::tests::sandboxed_foreign_and_unidentified_callers_are_not_allowed
+- cargo:strip_dbus::tests::only_native_processes_of_the_user_are_allowed
+- cargo:strip_dbus::tests::calls_need_the_switch_on_and_an_unlocked_session
+- cargo:strip_dbus::tests::layout_json_has_ids_and_widths_only
+- cargo:strip_dbus::tests::calls_over_the_rate_limit_are_too_busy
+- cargo:strip_scripting_is_off_by_default_and_followed_live
+- cargo:confinement_tells_sandboxes_from_native_app_scopes
 - cargo:strip_actions_and_layout_are_appended_and_round_trip
 - cargo:strip_layouts_out_of_bounds_are_refused_on_decode
 - cargo:strip_navigation_commits_on_super_release_and_escape_cancels
@@ -250,6 +260,7 @@ a Tuna Desktop extra with niri 26.04 as its reference (`docs/niri-parity.md`): 1
 the view glides to its target on niri's default view-movement spring (critically damped, stiffness 800, epsilon 0.0001; `crates/compositor/src/spring.rs`), settling in about 0.4 s, while clients are configured once at the target and only drawn positions animate, windows moving and changing height inside a column on the same spring;
 columns hold several windows: Super+Shift+[ / Super+Shift+] consume a lone window into the bottom of the neighboring column or expel a shared one into a new column on that side keeping the column's width, Super+I / Super+O take the next column's top window and send the bottom one out (niri's actions; niri binds them to Mod+[ / Mod+] / Mod+, / Mod+., which PaperWM's keys took in #1989; GNOME 51 binds none of these chords), Super+Up/Down move focus inside a shared column and Shift moves the window;
 the shell control protocol focuses, moves and resizes the focused column and reports the columns (`StripAction`, `StripLayout`; #2014);
+with `org.tuna.shell.strip scripting` on (off by default), the user's own scripts do the same over the session bus through `org.tuna.Shell.Strip`, refused while locked and to Flatpak and Snap apps (`crates/compositor/src/strip_dbus.rs`; G-SCROLL-STRIP-DBUS proves it on a private bus, not in a live session; #2014);
 while Super is held these focus keys only select (PaperWM's navigation): Super's release focuses the selected window and Escape goes back to the first;
 windows share the column height by weight, minimums are met and one resized window keeps a fixed height (niri `update_tile_sizes`), and column widths clamp to the clients' min/max sizes, re-sizing when a client changes them;
 pointer move (Super+drag, or a client title drag through xdg move) carries the window as a drawn actor and drops it at the boundary nearest the pointer (niri `insert_position`): a column edge makes a new column, a window's top or bottom edge inside the column under the pointer joins that column, shown by niri's 300px insert hint (`insert_hint_area`; P-WM-22);

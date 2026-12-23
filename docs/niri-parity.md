@@ -483,8 +483,42 @@ has niri's `focus-column-left`, `focus-column-right`, `move-column-left`,
 `move-column-right` and `set-column-width` (logical pixels only) as
 `CommandKind::StripAction`, and reports the active workspace's columns in
 `Message::StripLayout` ([#2014](https://github.com/tuna-os/tuna-desktop/issues/2014)).
-There is no `niri msg` equivalent yet: in a session the compositor accepts
-only its own shell on the control socket, so scripts cannot connect to it.
+In a session the compositor accepts only its own shell on that socket.
+
+Scripts use the session bus instead. `org.tuna.Shell.Strip` has the same five
+actions and the layout, off until you turn it on:
+
+```sh
+gsettings set org.tuna.shell.strip scripting true
+
+strip() {
+    method=$1; shift
+    gdbus call --session --dest org.tuna.Shell.Strip \
+        --object-path /org/tuna/Shell/Strip \
+        --method "org.tuna.Shell.Strip1.$method" "$@"
+}
+strip FocusColumnRight      # also FocusColumnLeft, MoveColumnLeft, MoveColumnRight
+strip SetColumnWidth 800    # logical pixels
+strip GetLayout
+```
+
+An action answers `(true,)` when it changed something, and `(false,)` when it
+did not, as at the strip's end or outside scroll mode. `GetLayout` answers one
+JSON string, or `null` outside scroll mode:
+
+```json
+{"workspace":0,"columns":[{"windows":[3,5],"width":800},{"windows":[8],"width":616}],"focused_column":0}
+```
+
+Columns run left to right and a column's windows top to bottom, by window id;
+`focused_column` is an index into `columns` or `null`. Titles and app ids are
+left out. Calls fail with `org.tuna.Shell.Strip.Error.Disabled` while the key
+is off, `Locked` while the session is locked, `NotAllowed` for Flatpak and Snap
+apps, and `TooBusy` past 20 calls a second from one connection
+([security model](security-model.md#session-bus-interfaces)).
+
+Still missing compared with `niri msg`: niri's other actions, an event stream
+(read `GetLayout` again instead) and a dedicated command.
 
 ## Multiple monitors
 

@@ -71,6 +71,7 @@ const KEY_STRUT_TOP: &str = "strut-top";
 const KEY_STRUT_BOTTOM: &str = "strut-bottom";
 const KEY_PRESET_COLUMN_WIDTHS: &str = "preset-column-widths";
 const KEY_INSERT_HINT: &str = "insert-hint";
+const KEY_SCRIPTING: &str = "scripting";
 const KEY_MOVE_LEAVES_LAYOUT: &str = "move-leaves-layout";
 const KEY_EDGE_PREVIEW_ENABLE: &str = "edge-preview-enable";
 const KEY_EDGE_PREVIEW_SCALE: &str = "edge-preview-scale";
@@ -182,6 +183,15 @@ impl RawWmPreferences {
             .iter()
             .rposition(|name| keep && !name.trim().is_empty())
             .map_or(0, |last| (last + 1).min(MAX_KEPT_WORKSPACES) as u32)
+    }
+
+    /// Whether `scripting` lets scripts use `org.tuna.Shell.Strip` (#2014);
+    /// off when the schema or the key is missing.
+    pub(crate) fn strip_scripting(&self) -> bool {
+        self.strip
+            .as_ref()
+            .and_then(|strip| strip.scripting)
+            .unwrap_or(false)
     }
 }
 
@@ -311,6 +321,8 @@ pub(crate) struct RawStripSettings {
     pub(crate) animations: Option<AnimationKeys>,
     /// `drift-speed`; `None` when the schema lacks it.
     pub(crate) drift_speed: Option<i32>,
+    /// `scripting`; `None` when the schema lacks it.
+    pub(crate) scripting: Option<bool>,
 }
 
 #[derive(Clone, Copy)]
@@ -814,6 +826,8 @@ struct GioReader {
     strip_animations: bool,
     /// Whether `strip` has `drift-speed` (an integer).
     strip_drift_speed: bool,
+    /// Whether `strip` has `scripting` (a boolean).
+    strip_scripting: bool,
     /// `org.gnome.desktop.a11y.interface`, when it has `high-contrast`.
     a11y: Option<gio::Settings>,
     /// `org.tuna.shell.mosaic`, when installed with `overflow`.
@@ -1066,6 +1080,8 @@ impl GioReader {
         self.strip_presets = self.strip.is_some()
             && strip
                 .is_some_and(|schema| schema_matches(schema, &[(KEY_PRESET_COLUMN_WIDTHS, "ad")]));
+        self.strip_scripting = self.strip.is_some()
+            && strip.is_some_and(|schema| schema_matches(schema, &[(KEY_SCRIPTING, "b")]));
         self.strip_insert_hint = self.strip.is_some()
             && strip.is_some_and(|schema| schema_matches(schema, &[(KEY_INSERT_HINT, "b")]));
         self.strip_move_leaves_layout = self.strip.is_some()
@@ -1184,6 +1200,7 @@ impl GioReader {
             strip_hover_max_scroll: false,
             strip_animations: false,
             strip_drift_speed: false,
+            strip_scripting: false,
             a11y: None,
             mosaic: None,
             launcher: None,
@@ -1466,6 +1483,11 @@ impl NativeReader for GioReader {
                         top: strut(KEY_STRUT_TOP)?,
                         bottom: strut(KEY_STRUT_BOTTOM)?,
                     })
+                } else {
+                    None
+                },
+                scripting: if self.strip_scripting {
+                    Some(strip.value(KEY_SCRIPTING).get::<bool>().ok_or_else(error)?)
                 } else {
                     None
                 },
@@ -2170,6 +2192,7 @@ mod tests {
             (KEY_WINDOW_OPEN_ANIMATION, "'off'"),
             (KEY_WINDOW_CLOSE_ANIMATION, "'spring'"),
             (KEY_DRIFT_SPEED, "5"),
+            (KEY_SCRIPTING, "true"),
         ];
         // Keys only the GTK shell reads; its `workspace_names` tests cover them.
         const SHELL_ONLY: &[&str] = &["workspace-colors"];
@@ -2427,6 +2450,52 @@ mod tests {
                 .unwrap();
             assert_eq!(strip.drift_speed, speed);
             assert_eq!(strip.animations, Some(AnimationKeys::default()));
+            retire(&reader);
+        }
+    }
+
+    /// The switch of the strip's D-Bus interface (#2014) ships off, is
+    /// followed live both ways, and is off in a schema from before it.
+    #[test]
+    fn strip_scripting_is_off_by_default_and_followed_live() {
+        let shipped = include_str!("../../../share/glib-2.0/schemas/org.tuna.shell.gschema.xml");
+        let (before, rest) = shipped.split_once("<key name=\"scripting\"").unwrap();
+        let (_, after) = rest.split_once("</key>").unwrap();
+        for (schema, has_key) in [
+            (shipped.to_owned(), true),
+            (format!("{before}{after}"), false),
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            std::fs::write(dir.path().join("ship.gschema.xml"), schema).unwrap();
+            compile(
+                dir.path(),
+                &format!("<schemalist>{ENUM_XML}{WM_XML}</schemalist>"),
+            );
+            let (wake, mut loop_) = wake_loop();
+            let poll_at = Instant::now();
+            let reader = gio_reader(&wake, dir.path().to_path_buf(), false, false);
+            let mut read = completed(&reader, &mut loop_, poll_at);
+            assert!(!read.strip_scripting());
+            assert_eq!(
+                read.strip.as_ref().unwrap().scripting,
+                has_key.then_some(false)
+            );
+            for on in [true, false].into_iter().filter(|_| has_key) {
+                let source = glib::idle_source_new(None, glib::Priority::DEFAULT, move || {
+                    LOCAL.with(|local| {
+                        let local = local.borrow();
+                        let native = local.as_ref().unwrap().native.as_ref().unwrap();
+                        native.set_strip_key(KEY_SCRIPTING, if on { "true" } else { "false" });
+                    });
+                    glib::ControlFlow::Break
+                });
+                source.attach(Some(&reader.shared.context));
+                read = completed(&reader, &mut loop_, poll_at);
+                assert_eq!(read.strip_scripting(), on);
+            }
+            // Without the schema nothing turns it on.
+            read.strip = None;
+            assert!(!read.strip_scripting());
             retire(&reader);
         }
     }

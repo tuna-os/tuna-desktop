@@ -1718,7 +1718,11 @@ jobs:
               client_resize::strip_window_rule_and_the_state_a_client_asks_for_as_it_opens \
               client_resize::strip_window_rule_open_states_leave_shared_columns_and_dialogs_alone \
               client_resize::strip_window_rule_opens_on_another_workspace_without_taking_focus > "$RUNNER_TEMP/scroll-layout-settings/window-rules.log" 2>&1 \
-            && grep -q '^test result: ok. 9 passed' "$RUNNER_TEMP/scroll-layout-settings/window-rules.log"; then
+            && grep -q '^test result: ok. 9 passed' "$RUNNER_TEMP/scroll-layout-settings/window-rules.log" \
+            && cargo test --locked -p tuna-compositor --lib strip_dbus::tests:: > "$RUNNER_TEMP/scroll-layout-settings/strip-dbus.log" 2>&1 \
+            && grep -Eq '^test result: ok\. [1-9][0-9]* passed' "$RUNNER_TEMP/scroll-layout-settings/strip-dbus.log" \
+            && cargo test --locked -p tuna-compositor --lib wm_preferences::tests::strip_scripting_is_off_by_default_and_followed_live -- --exact > "$RUNNER_TEMP/scroll-layout-settings/strip-scripting.log" 2>&1 \
+            && grep -q '^test result: ok\. 1 passed' "$RUNNER_TEMP/scroll-layout-settings/strip-scripting.log"; then
             cat "$RUNNER_TEMP/scroll-layout-settings/test.log"
             printf '%s\n' 'G-SCROLL-LAYOUT-SETTINGS pass Live centering, gaps, preset widths and default width update strip layout' > "$RUNNER_TEMP/scroll-layout-settings/assertions.txt"
             printf '%s\n' 'G-SCROLL-WORKSPACE-VIEW pass Scroll-mode view offset is restored per workspace' >> "$RUNNER_TEMP/scroll-layout-settings/assertions.txt"
@@ -1734,6 +1738,7 @@ jobs:
             printf '%s\n' 'G-SCROLL-WINDOW-ANIMATIONS pass Scroll-mode settings time window open and close, with GNOME effects as the default and Reduced Motion fades only' >> "$RUNNER_TEMP/scroll-layout-settings/assertions.txt"
             printf '%s\n' 'G-SCROLL-STRUTS pass Live struts inset the strip and its scroll range' >> "$RUNNER_TEMP/scroll-layout-settings/assertions.txt"
             printf '%s\n' 'G-SCROLL-STRIP-PROTOCOL pass Control-protocol strip actions focus, move and resize columns, and the reported layout follows' >> "$RUNNER_TEMP/scroll-layout-settings/assertions.txt"
+            printf '%s\n' 'G-SCROLL-STRIP-DBUS pass On a private bus, org.tuna.Shell.Strip routes its five actions and GetLayout to the event loop, and refuses callers while off or locked and sandboxed or foreign ones' >> "$RUNNER_TEMP/scroll-layout-settings/assertions.txt"
             printf '%s\n' 'G-SCROLL-WINDOW-RULES pass A window rule matched on app id or title sets the width of new columns, and other windows keep the default' >> "$RUNNER_TEMP/scroll-layout-settings/assertions.txt"
             printf '%s\n' 'G-SCROLL-WINDOW-RULES-OPEN pass A window rule opens matching windows maximized or fullscreen, and leaving either gives the column its own width' >> "$RUNNER_TEMP/scroll-layout-settings/assertions.txt"
             printf '%s\n' 'G-SCROLL-FOCUS-MODE pass Super+Shift+C cycles how the strip positions the focused column' >> "$RUNNER_TEMP/scroll-layout-settings/assertions.txt"
@@ -1741,6 +1746,8 @@ jobs:
           else
             cat "$RUNNER_TEMP/scroll-layout-settings/test.log"
             cat "$RUNNER_TEMP/scroll-layout-settings/window-rules.log" || true
+            cat "$RUNNER_TEMP/scroll-layout-settings/strip-dbus.log" || true
+            cat "$RUNNER_TEMP/scroll-layout-settings/strip-scripting.log" || true
             exit 1
           fi
       - name: Verify opt-in corner tiling
