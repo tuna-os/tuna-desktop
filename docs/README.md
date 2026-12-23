@@ -330,6 +330,9 @@ format. Architecture decisions are recorded there, not in other documents.
 - [0023](adr/0023-remote-assistance-pairing-handshake.md) — pairing handshake
   for remote help: a password-authenticated key exchange over the code, then
   identity signatures. Proposed; needs a security review before any code.
+- [0024](adr/0024-runa-lock-screen.md) — the Runa proof of concept draws its
+  own lock screen; the compositor keeps the lock and PAM, and the session
+  stays locked if Rune cannot draw. Proposed; needs a security review.
 
 Design proposals, not yet decisions:
 
