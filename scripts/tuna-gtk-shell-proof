@@ -897,6 +897,8 @@
 #                    (#2027)
 #   G-SCROLL-FOCUS-RING focus-ring-width and focus-ring-active-color restyle
 #                    the 'ring' indicator live (#2027)
+#   G-SCROLL-FOCUS-RING-GRADIENT focus-ring-active-gradient colours the ring
+#                    from its top to its bottom live (#2027)
 #   G-SCROLL-ROUNDED strip columns keep libadwaita's rounded corners
 #   G-SCROLL-DIALOG  GTK dialogs float over their parent in the strip
 #   G-SCROLL-SETTING org.tuna.shell.wm layout-mode moves the session live;
