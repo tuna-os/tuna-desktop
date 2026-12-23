@@ -160,7 +160,7 @@ pub enum Handled {
     /// the screen, or the session locked).
     HideCloseDialog(u64),
     /// A right click or long press on the bare wallpaper: show GNOME's
-    /// background menu there (0.101).
+    /// background menu there (0.102).
     BackgroundMenu(BackgroundMenuRequest),
     /// Whether the lock screen is shown: the curtain has landed on the
     /// locked session (0.51). Read it back through
@@ -1694,6 +1694,7 @@ impl ControlClient {
                 mosaic_floated,
                 mosaic_can_toggle,
                 capture_excluded,
+                strip_floated,
             } => Ok(Handled::WindowMenu(WindowMenuRequest {
                 window,
                 x,
@@ -1706,6 +1707,7 @@ impl ControlClient {
                 mosaic_floated,
                 mosaic_can_toggle,
                 capture_excluded,
+                strip_floated,
             })),
             Message::PointerOutput { name } => {
                 self.pointer_output = name;
@@ -2112,6 +2114,8 @@ pub struct WindowMenuRequest {
     /// Whether it is left out of screen casts and screenshots; `None`
     /// while the setting is off (#1725).
     pub capture_excluded: Option<bool>,
+    /// Floated above scroll mode's strip; `None` when it has no choice.
+    pub strip_floated: Option<bool>,
 }
 
 /// Where to show gnome-shell's close dialog: over the frame of a window

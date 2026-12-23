@@ -309,6 +309,7 @@ gtk-shell	assertions.txt	G-SCREENSHOT-WINDOWS-DENY
 gtk-shell	assertions.txt	G-SCROLL
 gtk-shell	assertions.txt	G-SCROLL-COLUMNS
 gtk-shell	assertions.txt	G-SCROLL-DIALOG
+gtk-shell	assertions.txt	G-SCROLL-FLOAT
 gtk-shell	assertions.txt	G-SCROLL-FOCUS-RING
 gtk-shell	assertions.txt	G-SCROLL-FOCUS-RING-GRADIENT
 gtk-shell	assertions.txt	G-SCROLL-BORDER
@@ -491,6 +492,10 @@ gtk-shell	clipboard/assertions.txt	G-CLIPBOARD-SENSITIVE
 gtk-shell	clipboard/assertions.txt	G-SHELL-CAIRO
 gtk-shell	clipboard/assertions.txt	G-SHELL-STABLE
 gtk-shell	close-dialog-scale-in/assertions.txt	CLOSE-DIALOG-SCALE-IN
+gtk-shell	cloud-drives/assertions.txt	G-QS-CLOUD-DRIVES
+gtk-shell	cloud-drives/assertions.txt	G-QS-CLOUD-DRIVES-ABSENT
+gtk-shell	cloud-drives/assertions.txt	G-SHELL-CAIRO
+gtk-shell	cloud-drives/assertions.txt	G-SHELL-STABLE
 gtk-shell	color-filter/assertions.txt	G-COLOR-FILTER-CAPTURE
 gtk-shell	color-filter/assertions.txt	G-COLOR-FILTER-MENU
 gtk-shell	color-filter/assertions.txt	G-COLOR-FILTER-OFF
@@ -608,8 +613,11 @@ gtk-shell	initial-setup/assertions.txt	G-INITIAL-SETUP-A11Y
 gtk-shell	initial-setup/assertions.txt	G-INITIAL-SETUP-NO-LAUNCH
 gtk-shell	initial-setup/assertions.txt	G-INITIAL-SETUP-OSK
 gtk-shell	initial-setup/assertions.txt	G-INITIAL-SETUP-PANEL
+gtk-shell	keyring-prompter/assertions.txt	G-KEYRING-GNOME-KEYRING
 gtk-shell	keyring-prompter/assertions.txt	G-KEYRING-ISOLATION
+gtk-shell	keyring-prompter/assertions.txt	G-KEYRING-PINENTRY
 gtk-shell	keyring-prompter/assertions.txt	G-KEYRING-PROMPTER
+gtk-shell	keyring-prompter/assertions.txt	G-KEYRING-SSH-AGENT
 gtk-shell	keyring-prompter/assertions.txt	G-SHELL-CAIRO
 gtk-shell	keyring-prompter/assertions.txt	G-SHELL-STABLE
 gtk-shell	launcher/assertions.txt	G-LAUNCHER-EXCLUSION
@@ -745,18 +753,24 @@ gtk-shell	preview-close/assertions.txt	G-OV-CLOSE-X11
 gtk-shell	preview-close/assertions.txt	G-SHELL-CAIRO
 gtk-shell	preview-close/assertions.txt	G-SHELL-STABLE
 gtk-shell	protocols/assertions.txt	G-BACKGROUND-BLUR
+gtk-shell	protocols/assertions.txt	G-FRAME-PACING
+gtk-shell	protocols/assertions.txt	G-IDLE-INHIBITOR
 gtk-shell	protocols/assertions.txt	G-OSK-INPUT-PANEL
 gtk-shell	protocols/assertions.txt	G-SHELL-CAIRO
 gtk-shell	protocols/assertions.txt	G-SYNCOBJ
 gtk-shell	protocols/assertions.txt	G-TOPLEVEL-DRAG
+gtk-shell	protocols/assertions.txt	G-VIEWPORTER
 gtk-shell	protocols/assertions.txt	G-WAYLAND-INFO
 gtk-shell	protocols/assertions.txt	G-WL-FIXES
 gtk-shell	protocols/assertions.txt	G-WL-SEAT-10
+gtk-shell	protocols/assertions.txt	G-XDG-ACTIVATION
+gtk-shell	protocols/assertions.txt	G-XDG-DIALOG
 gtk-shell	protocols/assertions.txt	G-XDG-FOREIGN-V1
 gtk-shell	protocols/assertions.txt	G-XDG-WM-BASE-7
 gtk-shell	protocols/assertions.txt	G-XWAYLAND-GRAB
 gtk-shell	qs-dim/assertions.txt	QS-DIM
 gtk-shell	remote-access-indicator/assertions.txt	REMOTE-ACCESS-INDICATOR
+gtk-shell	scale-1.25/assertions.txt	S-FRACTIONAL
 gtk-shell	scale-1.25/assertions.txt	S-INPUT
 gtk-shell	scale-1.25/assertions.txt	S-LOGICAL
 gtk-shell	scale-1.25/assertions.txt	S-PANEL
@@ -764,6 +778,7 @@ gtk-shell	scale-1.25/assertions.txt	S-WINDOW
 gtk-shell	scale-1.25/assertions.txt	S-X11-INPUT
 gtk-shell	scale-1.25/assertions.txt	S-X11-SCALE
 gtk-shell	scale-1.25/assertions.txt	S-X11-WINDOW
+gtk-shell	scale-1.5/assertions.txt	S-FRACTIONAL
 gtk-shell	scale-1.5/assertions.txt	S-INPUT
 gtk-shell	scale-1.5/assertions.txt	S-LOGICAL
 gtk-shell	scale-1.5/assertions.txt	S-PANEL
@@ -772,6 +787,7 @@ gtk-shell	scale-1.5/assertions.txt	S-X11-INPUT
 gtk-shell	scale-1.5/assertions.txt	S-X11-SCALE
 gtk-shell	scale-1.5/assertions.txt	S-X11-WINDOW
 gtk-shell	scale-1/assertions.txt	S-CURSOR-GNOME51
+gtk-shell	scale-1/assertions.txt	S-FRACTIONAL
 gtk-shell	scale-1/assertions.txt	S-INPUT
 gtk-shell	scale-1/assertions.txt	S-LOGICAL
 gtk-shell	scale-1/assertions.txt	S-PANEL
@@ -780,6 +796,7 @@ gtk-shell	scale-1/assertions.txt	S-X11-INPUT
 gtk-shell	scale-1/assertions.txt	S-X11-SCALE
 gtk-shell	scale-1/assertions.txt	S-X11-WINDOW
 gtk-shell	scale-2/assertions.txt	S-CURSOR-GNOME51
+gtk-shell	scale-2/assertions.txt	S-FRACTIONAL
 gtk-shell	scale-2/assertions.txt	S-INPUT
 gtk-shell	scale-2/assertions.txt	S-LOGICAL
 gtk-shell	scale-2/assertions.txt	S-PANEL
@@ -788,6 +805,7 @@ gtk-shell	scale-2/assertions.txt	S-X11-INPUT
 gtk-shell	scale-2/assertions.txt	S-X11-SCALE
 gtk-shell	scale-2/assertions.txt	S-X11-WINDOW
 gtk-shell	scale/assertions.txt	S-CURSOR-GNOME51
+gtk-shell	scale/assertions.txt	S-FRACTIONAL
 gtk-shell	scale/assertions.txt	S-INPUT
 gtk-shell	scale/assertions.txt	S-LOGICAL
 gtk-shell	scale/assertions.txt	S-PANEL
@@ -1209,6 +1227,7 @@ tuna-deb-installed-proof	controls/assertions.txt	G-SCREENSHOT-WINDOWS-DENY
 tuna-deb-installed-proof	controls/assertions.txt	G-SCROLL
 tuna-deb-installed-proof	controls/assertions.txt	G-SCROLL-COLUMNS
 tuna-deb-installed-proof	controls/assertions.txt	G-SCROLL-DIALOG
+tuna-deb-installed-proof	controls/assertions.txt	G-SCROLL-FLOAT
 tuna-deb-installed-proof	controls/assertions.txt	G-SCROLL-FOCUS-RING
 tuna-deb-installed-proof	controls/assertions.txt	G-SCROLL-FOCUS-RING-GRADIENT
 tuna-deb-installed-proof	controls/assertions.txt	G-SCROLL-BORDER

@@ -270,8 +270,10 @@ before decoding.
 - Hide from Screen Sharing (0.100): appends `WorkspacePolicy::capture_exclusion`,
   `WindowAction::ToggleCaptureExclusion` and `Message::WindowMenu`'s
   `capture_excluded`, `None` while the setting is off (peers >=100, #1725).
-- Background menu (0.101): `Message::BackgroundMenu { connector, x, y }`
-  (appended, peers >=101) asks for gnome-shell's background menu ("Change
+- Scroll-mode floating layer (0.101): appends `WindowAction::ToggleStripFloat`
+  and `Message::WindowMenu`'s `strip_floated` (peers >=101, #1668).
+- Background menu (0.102): `Message::BackgroundMenu { connector, x, y }`
+  (appended, peers >=102) asks for gnome-shell's background menu ("Change
   Background…", "Display Settings", "Settings") after a right click, or a
   press or touch held 500 ms, on the bare wallpaper. `x`/`y` are logical
   pixels local to the output `connector` (`None`: the primary output). Never

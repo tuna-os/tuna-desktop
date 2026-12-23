@@ -145,6 +145,16 @@ with the assertion id, so the cause shows on the run page without the log. The
 seconds in the final `FAILED` line are when the session came up, not when the
 leg stopped.
 
+The job limit kills a leg without a receipt, so `Desktop.run` has its own
+budget of 40 minutes (`LEG_BUDGET_SECONDS`), counted from its start. Once it is
+spent, the next guest action or readiness poll fails with
+`LegBudgetExhausted`, which names the step it refused and the last operation
+before it. The leg then fails through the same row and
+`incomplete-core-apps-matrix.json`, never as a pass. Guest operations that only
+restore the leg's own changes still run, and the budget ends before the final
+cleanup. The job log also gets one line, with the seconds since `Desktop.run`
+began, when each of the leg's applications first starts and when it completes.
+
 `native-core-apps` runs whenever the consumer was selected, whatever happened
 to the image job and the legs (`core_apps_legs.py join`). It passes only when
 
@@ -294,9 +304,14 @@ vets it. Missing evidence is a failure, never a pass.
 
 ## Report-only FlatPark suite search
 
-**Not yet run.** `marlin-vm-suite-search` (`--profile suite-search
---require-kvm --boots 1`) is written and unit-tested; no installed image has
-run it, so nothing below is evidence yet. It asks what the
+**No passing run yet.** `marlin-vm-suite-search` (`--profile suite-search
+--require-kvm --boots 1`) first ran on an installed image in
+[run 51395463699](https://github.com/tuna-os/tuna-desktop/actions/runs/51395463699).
+The three apps installed, but the search started none of their providers: the
+journey lacked the opt-in that Flatpak's `DefaultDisabled` requires (below).
+That cause was inferred from the code and Flatpak's source, and the journey with
+the opt-in has not run on an installed image. A passing run is still owed, so
+nothing below is parity evidence yet. The leg asks what the
 `J-SEARCH-COMPOSE-*` fixtures cannot: whether the FlatPark builds of Letters,
 Tables and Decks are started by an overview search inside their own Flatpak
 sandboxes, answer within the shell's 5 s, and open the result (#1756).
@@ -313,6 +328,21 @@ FlatPark's signed remote and Flathub (for the GNOME runtime) from their own
 `.flatpakrepo` files and installs the three apps' `stable` branch, with 15
 minutes for all downloads and one retry each. The session then logs out and in,
 so it meets Flatpak's exports as a preinstalled image's session would.
+
+Flatpak writes `DefaultDisabled=true` into every search provider `.ini` it
+exports, and the shell, like GNOME's, leaves such a provider off until its
+desktop id is in `org.gnome.desktop.search-providers` `enabled`. **For a user,
+a Flatpak-installed provider therefore stays off in the overview until it is
+switched on in Settings > Search, or the image ships a default for `enabled`.**
+The journey first searches once with the providers as installed and saves which
+started (`suite-search/before-opt-in.json`: an observation, not a gate, and not
+activation evidence). It then adds the installed apps to the session user's
+`enabled` list, as Settings does, and saves the search settings before and after
+(`suite-search/enabled.json`). The shell reloads its providers live, so there is
+no second login. When a search starts no provider, the failure itself says
+whether the shell's `XDG_DATA_DIRS` has Flatpak's exports, whether the `.ini` has
+`DefaultDisabled`, and whether the app is in `enabled`.
+
 `scripts/lib/vm_suite_search.py` records each assertion on its own; one that is
 not reached is a failure.
 

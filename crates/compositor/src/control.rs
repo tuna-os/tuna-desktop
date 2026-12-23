@@ -718,7 +718,7 @@ impl<'a> Session<'a> {
     /// older than 0.45 the tablet OSD messages, nor older than 0.48
     /// `WorkspaceProgress`, nor older than 0.49 `OverviewSwipe`, nor older
     /// than 0.50 the close-dialog messages, nor older than 0.61
-    /// `OskGesture`, nor older than 0.101 `BackgroundMenu`, and receive
+    /// `OskGesture`, nor older than 0.102 `BackgroundMenu`, and receive
     /// nothing.
     pub fn send_window_menu(&mut self, menu: &Message) -> Result<(), ControlError> {
         if matches!(menu, Message::ConfirmDisplayChange { .. }) && self.peer_minor < 42 {
@@ -737,7 +737,7 @@ impl<'a> Session<'a> {
         {
             return Ok(());
         }
-        if matches!(menu, Message::BackgroundMenu { .. }) && self.peer_minor < 101 {
+        if matches!(menu, Message::BackgroundMenu { .. }) && self.peer_minor < 102 {
             return Ok(());
         }
         let tablet = matches!(

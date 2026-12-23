@@ -19,7 +19,9 @@
 #   --protocols-only runs panel readiness, G-WAYLAND-INFO and the Mutter 51
 #   protocol gates driven by a real client (G-XDG-WM-BASE-7,
 #   G-XDG-FOREIGN-V1, G-WL-FIXES, G-WL-SEAT-10, G-BACKGROUND-BLUR, G-SYNCOBJ,
-#   G-XWAYLAND-GRAB, G-OSK-INPUT-PANEL, G-TOPLEVEL-DRAG; #364, #588) only.
+#   G-XWAYLAND-GRAB, G-OSK-INPUT-PANEL, G-TOPLEVEL-DRAG, G-VIEWPORTER,
+#   G-FRAME-PACING, G-IDLE-INHIBITOR, G-XDG-DIALOG, G-XDG-ACTIVATION;
+#   #364, #588) only.
 #   --subsurface-only runs panel readiness and G-SUBSURFACE-STACKING (a
 #   window's subsurfaces stack where the client placed them) only.
 #   --grid-hover-only runs panel readiness, G-GRID-HOVER, G-GRID-REORDER,
@@ -80,7 +82,10 @@
 #   it, #1185) and G-SHELL-STABLE only.
 #   --keyring-prompter-only runs panel readiness, G-KEYRING-PROMPTER and
 #   G-KEYRING-ISOLATION (a gcr client's password prompts in the shell's
-#   system-modal dialog, #1188) and G-SHELL-STABLE only.
+#   system-modal dialog, #1188), G-KEYRING-GNOME-KEYRING,
+#   G-KEYRING-SSH-AGENT and G-KEYRING-PINENTRY (the real gnome-keyring,
+#   gcr-ssh-agent and pinentry-gnome3 through it, #2572) and G-SHELL-STABLE
+#   only.
 #   --background-menu-only runs panel readiness, G-BACKGROUND-MENU (a right
 #   click or held press on the wallpaper opens GNOME's background menu,
 #   whose rows open Settings, #1184) and G-SHELL-STABLE only.
@@ -145,6 +150,10 @@
 #   Mode and keyboard backlight tiles, clicked with real input against an
 #   emulated gsd-rfkill and gsd-power over UPower's KbdBacklight, P-PN-05,
 #   #1038; scripts/lib/tuna-airplane-kbd-proof.sh) and G-SHELL-STABLE only.
+#   --cloud-drives-only runs panel readiness, G-QS-CLOUD-DRIVES and
+#   G-QS-CLOUD-DRIVES-ABSENT (Tuna's Cloud Drives tile, clicked with real
+#   input against an emulated cloud drive service, P-EX-CLOUDDRIVE, #1978;
+#   scripts/lib/tuna-cloud-drives-proof.sh) and G-SHELL-STABLE only.
 #   Run at most one --*-only slice at a time.
 #   --shard N runs the full proof's gates in part N of 4 alone (CI runs the
 #   four parts as parallel jobs; scripts/lib/tuna-proof-shards.py checks
@@ -348,6 +357,11 @@
 #               the saved brightness (emulated gsd-power and UPower)
 #   G-QS-AIRPLANE-KBD-ABSENT (--airplane-kbd-only) both tiles hide when
 #               their daemons leave the bus
+#   G-QS-CLOUD-DRIVES (--cloud-drives-only) the Cloud Drives tile tells the
+#               service's state, real clicks pause and resume syncing, and
+#               its menu opens a drive's folder (emulated service)
+#   G-QS-CLOUD-DRIVES-ABSENT (--cloud-drives-only) no tile without the
+#               service, without a folder, or after the service leaves
 #   G-GL-WINDOW      a GTK window on the GL renderer maps and paints
 #                    (linux-dmabuf, #89)
 #   G-WAYLAND-INFO   wayland-info lists every global GNOME 51's Mutter
@@ -928,7 +942,8 @@
 #               its crash budget. The toggle menu's switch row reports and
 #               its progress row follows in place. Its indicator reacts to a press and
 #               supersedes a tray item only while it runs. A panel icon
-#               follows its extension's warning and error tones. The dev CLI
+#               and a panel menu follow their extension's accent, warning and
+#               error tones, and a Quick Settings toggle its accent. The dev CLI
 #               streams stderr across rebuilds and removes its extension
 #               on exit (docs/extensions.md).
 #   G-PANEL-EXT-PLACEMENT Custom Command Menu at Bluefin's left,
@@ -1007,6 +1022,8 @@
 #                    (#2002)
 #   G-SCROLL-WINDOWED-FULLSCREEN Super+Ctrl+Shift+F tells the focused
 #                    column's client it is fullscreen, in place (#2029)
+#   G-SCROLL-FLOAT   Super+Ctrl+V and the window menu move a window between
+#                    the strip and the floating layer above it (#1668)
 #   G-SCROLL-SIZES   niri's other width and height binds (#1666): Super+-/=
 #                    and Super+Shift+-/= by a tenth, Super+Ctrl+F expands a
 #                    column, Super+Ctrl+C centers the whole columns,
@@ -1107,6 +1124,7 @@ DOCK_ONLY=0
 BLUR_APPS_ONLY=0
 COLOR_FILTER_ONLY=0
 AIRPLANE_KBD_ONLY=0
+CLOUD_DRIVES_ONLY=0
 EXTENSIONS_ONLY=0
 EXTENSION_BROKER_ONLY=0
 SOUND_ALERTS_ONLY=0
@@ -1177,6 +1195,7 @@ while [ $# -gt 0 ]; do
         --shake-only) SHAKE_ONLY=1; only_mode "$1" source-build no-media-source no-examples no-camera-policy; shift ;;
         --color-filter-only) COLOR_FILTER_ONLY=1; only_mode "$1" source-build no-media-source no-examples no-camera-policy; shift ;;
         --airplane-kbd-only) AIRPLANE_KBD_ONLY=1; only_mode "$1" no-media-source no-examples no-camera-policy; shift ;;
+        --cloud-drives-only) CLOUD_DRIVES_ONLY=1; only_mode "$1" no-media-source no-examples no-camera-policy; shift ;;
         --dock-only) DOCK_ONLY=1; only_mode "$1" source-build no-media-source no-examples no-camera-policy; shift ;;
         --extensions-only) EXTENSIONS_ONLY=1; only_mode "$1" source-build no-media-source no-examples no-camera-policy; shift ;;
         --extension-broker-only) EXTENSION_BROKER_ONLY=1; only_mode "$1" source-build no-media-source no-examples no-camera-policy; shift ;;
@@ -1865,11 +1884,14 @@ pass G-GRID-ON-DEMAND "no grid tiles on the window picker or after close; a held
 . "$ROOT/scripts/lib/tuna-shake-proof.sh"
 . "$ROOT/scripts/lib/tuna-extension-broker-proof.sh"
 . "$ROOT/scripts/lib/tuna-airplane-kbd-proof.sh"
+. "$ROOT/scripts/lib/tuna-cloud-drives-proof.sh"
 . "$ROOT/scripts/lib/tuna-sound-alerts-proof.sh"
 . "$ROOT/scripts/lib/tuna-dnd-overview-proof.sh"
 . "$ROOT/scripts/lib/tuna-inhibit-portal-proof.sh"
 . "$ROOT/scripts/lib/tuna-preview-close-proof.sh"
 . "$ROOT/scripts/lib/tuna-night-light-proof.sh"
+# Set up before the shell starts, which reads the default handlers.
+if [ "$CLOUD_DRIVES_ONLY" = 1 ]; then cloud_drives_handler; fi
 
 # A pointer drag from ($1, $2) to ($3, $4) in 20 steps: G-FOLDER-DND's
 # grid drags and part 3's G-SCROLL-LAYOUTS edge snap.
@@ -3528,6 +3550,32 @@ EOF
     wait "$DRAG_PID" || fail G-TOPLEVEL-DRAG "$(grep -m1 '^FAIL' "$drag_log")"
     pass G-TOPLEVEL-DRAG "a toplevel attached to a real pointer drag (unmapped at attach) shows at the pointer less its offset and follows it; release over nothing sends dnd_drop_performed then cancelled and leaves it where it fell"
 }
+# wp_viewporter (P-SY-06): the window shows the green right half of its red
+# and green buffer, at the viewport's size, not the buffer's.
+viewporter_gate() {
+    viewport_log="$ARTIFACTS/protocol-viewporter.log"
+    WAYLAND_DISPLAY="$SOCKET_NAME" "$COMPANIONS/protocol-probe" viewporter --state "$CSTATE" \
+        >"$viewport_log" 2>&1 &
+    VIEWPORT_PID=$!
+    probe_line "$viewport_log" ready "$VIEWPORT_PID" G-VIEWPORTER
+    # The map animation settles, with the pointer off the window.
+    xdotool mousemove --window "$WID" $((WIDTH - 2)) $((HEIGHT - 2))
+    sleep 1
+    scrot "$ARTIFACTS/viewporter.png" >/dev/null
+    read -r view_x view_y view_w view_h <<EOF
+$(jq -r '.windows[] | select(.app_id == "tuna-probe-viewport") | .rect | map(tostring) | join(" ")' "$CSTATE")
+EOF
+    kill "$VIEWPORT_PID" 2>/dev/null || true
+    # Near the left and right edges and in the middle.
+    for view_at in 12 $((view_w / 2)) $((view_w - 12)); do
+        view_rgb="$(px "$ARTIFACTS/viewporter.png" $((view_x + view_at)) $((view_y + view_h / 2)))"
+        [ "$view_rgb" = "51 209 122" ] ||
+            fail G-VIEWPORTER "the pixel $view_at px into the ${view_w}x$view_h window is $view_rgb, not the source's green 51 209 122"
+    done
+    cstate '(.windows | any(.app_id == "tuna-probe-viewport")) | not' "viewport probe gone" ||
+        fail G-VIEWPORTER "the probe's window outlived it"
+    pass G-VIEWPORTER "a 160x200 source of a 320x200 buffer fills a 480x300 window with that half alone; a second viewport, a zero destination and a source past the buffer raise viewport_exists, bad_value and out_of_buffer"
+}
 # wl_seat 10 (P-SY-09): Mutter 51 repeats a held key itself for version 10
 # keyboards, on the seat's delay and interval, and tells them rate 0. A real
 # key held for two seconds repeats until its release and not after it.
@@ -3559,6 +3607,17 @@ protocol_gaps_gates() {
     xwayland_grab_gate
     osk_input_panel_gate
     toplevel_drag_gate
+    viewporter_gate
+    protocol_probe G-FRAME-PACING frame-pacing
+    pass G-FRAME-PACING "five updates committed at once behind wp_fifo_v1 barriers are each presented in turn, timed by wp_presentation on CLOCK_MONOTONIC; without barriers the last supersedes the others, whose feedback is discarded"
+    # No input reaches the session while the probe watches it go idle.
+    protocol_probe G-IDLE-INHIBITOR idle-inhibit
+    pass G-IDLE-INHIBITOR "a shown window's zwp_idle_inhibitor_v1 keeps the session from going idle while input-only idleness passes; it lapses while the window is minimized and ends when destroyed"
+    protocol_probe G-XDG-DIALOG xdg-dialog
+    pass G-XDG-DIALOG "a modal xdg_dialog_v1 dims its parent and keeps the focus the parent asks for until unset_modal; a second one for a toplevel raises already_used"
+    # Last: a refused activation leaves GNOME's 'is ready' notification.
+    protocol_probe G-XDG-ACTIVATION activation
+    pass G-XDG-ACTIVATION "the focused client's xdg-activation token with an input serial focuses another client's window, once; a token without a serial or from an unfocused client demands attention and takes no focus"
 }
 
 # G-SUBSURFACE-STACKING: a window's subsurfaces stack where the client
@@ -4057,6 +4116,7 @@ if [ "$KEYRING_PROMPTER_ONLY" = 1 ]; then
     # Let the startup cover settle before the first prompt.
     sleep 3
     keyring_prompter_proof
+    keyring_real_clients_proof
     grep -q panicked "$LOG" && fail G-NOPANIC "panic in nested log"
     shell_stable_gate
     exit 0
@@ -4199,6 +4259,15 @@ if [ "$AIRPLANE_KBD_ONLY" = 1 ]; then
         fail G-QS-AIRPLANE "desktop never became ready"
     sleep 3
     airplane_kbd_gates
+    grep -q panicked "$LOG" && fail G-NOPANIC "panic in nested log"
+    shell_stable_gate
+    exit 0
+fi
+if [ "$CLOUD_DRIVES_ONLY" = 1 ]; then
+    cstate '.active_workspace != null and .locked == false' "cloud drives desktop ready" ||
+        fail G-QS-CLOUD-DRIVES "desktop never became ready"
+    sleep 3
+    cloud_drives_gates
     grep -q panicked "$LOG" && fail G-NOPANIC "panic in nested log"
     shell_stable_gate
     exit 0
@@ -4541,9 +4610,12 @@ EXT
     rm -f "$EXT_OTHER_MANIFEST"
     rm -f "$EXT_NEEDS_MANIFEST"
 
-    # Tones (#1969): the Tone sample's panel icon turns warning, then error,
-    # then plain again, one press each. The description names the tone and the
-    # icon's own pixels show that libadwaita's class colours it.
+    # Tones (#1969, #2576): the Tone sample's panel icon and panel menu turn
+    # accent, warning, error, then plain again, one press of the icon each.
+    # The description names the tone and the icon's own pixels show that
+    # libadwaita's class colours it. Its Quick Settings toggle is checked in
+    # accent: off, as the icon; on, by its description only, since it then
+    # keeps its own colour over the accent fill.
     EXT_TONE_ID=org.tuna.extensions.Tone
     EXT_TONE_MANIFEST="$EXT_DIR/$EXT_TONE_ID.toml"
     cat >"$EXT_TONE_MANIFEST.new" <<EXT
@@ -4551,23 +4623,44 @@ id = "$EXT_TONE_ID"
 name = "Tone"
 exec = "$EXT_BIN"
 api = 1
-capabilities = ["add-indicator"]
+capabilities = ["add-indicator", "add-panel-menu", "add-quick-settings-toggle"]
 EXT
     mv -f "$EXT_TONE_MANIFEST.new" "$EXT_TONE_MANIFEST"
-    # ext_tone normal|warning|error: the button is described, and coloured, so.
+    # ext_tone normal|accent|warning|error: the icon and the menu's button
+    # are described, and coloured, so.
     ext_tone() {
-        ext_dump && scrot -o "$ARTIFACTS/ext-tone-$1.png" >/dev/null &&
+        ext_dump && scrot -o "$ARTIFACTS/ext-tone-$1.png" >/dev/null || return 1
+        for ext_toned in "Tone" "Tone menu"; do
             "$PY" "$ROOT/scripts/lib/tuna-icon-tone.py" "$ARTIFACTS/a11y-ext.json" \
-                "$ARTIFACTS/ext-tone-$1.png" Tone "$1" >"$ARTIFACTS/ext-tone-$1.txt" 2>&1
+                "$ARTIFACTS/ext-tone-$1.png" "$ext_toned" "$1" || return 1
+        done >"$ARTIFACTS/ext-tone-$1.txt" 2>&1
+    }
+    # ext_tone_toggle off|on: the toggle is in that state and in accent.
+    ext_tone_toggle() {
+        ext_dump && scrot -o "$ARTIFACTS/ext-tone-toggle-$1.png" >/dev/null &&
+            snapshot_state "$CSTATE" "$ARTIFACTS/ext-tone-toggle-$1.json" &&
+            "$PY" "$ROOT/scripts/lib/tuna-icon-tone.py" "$ARTIFACTS/a11y-ext.json" \
+                "$ARTIFACTS/ext-tone-toggle-$1.png" "Tone toggle" accent \
+                "$1" "$ARTIFACTS/ext-tone-toggle-$1.json" \
+                >"$ARTIFACTS/ext-tone-toggle-$1.txt" 2>&1
     }
     tuna_gsettings_set org.tuna.shell.extensions enabled-extensions "['$EXT_TONE_ID']"
-    ext_retry ext_tone normal || ext_fail "the Tone sample's plain icon never showed"
+    ext_retry ext_tone normal || ext_fail "the Tone sample's plain icon and menu never showed"
     ext_dump --press "Tone" || ext_fail "could not press the Tone sample's icon"
-    ext_retry ext_tone warning || ext_fail "the icon did not turn to the warning tone"
+    ext_retry ext_tone accent || ext_fail "the icon and the menu did not turn to the accent tone"
+    xdotool mousemove --window "$WID" $((WIDTH - 50)) 16 click 1
+    ext_retry ext_qs_toggle_visible "Tone toggle" || ext_fail "the Tone sample's toggle never showed"
+    ext_retry ext_tone_toggle off || ext_fail "the unchecked toggle is not in the accent tone"
+    ext_dump --press "Tone toggle" || ext_fail "could not press the toned toggle"
+    ext_retry ext_tone_toggle on || ext_fail "the checked toggle is not described as accent"
+    xdotool key Escape
+    ext_retry ext_qs_toggle_absent "Tone toggle" || ext_fail "Escape did not close Quick Settings over the toned toggle"
+    ext_dump --press "Tone" || ext_fail "could not press the accent icon"
+    ext_retry ext_tone warning || ext_fail "the icon and the menu did not go from the accent to the warning tone"
     ext_dump --press "Tone" || ext_fail "could not press the warning icon"
-    ext_retry ext_tone error || ext_fail "the icon did not go from the warning to the error tone"
+    ext_retry ext_tone error || ext_fail "the icon and the menu did not go from the warning to the error tone"
     ext_dump --press "Tone" || ext_fail "could not press the error icon"
-    ext_retry ext_tone normal || ext_fail "the icon kept a tone after going back to normal"
+    ext_retry ext_tone normal || ext_fail "the icon or the menu kept a tone after going back to normal"
     tuna_gsettings_set org.tuna.shell.extensions enabled-extensions "[]"
     ext_retry ext_shows hidden "Tone" || ext_fail "the Tone sample did not stop when disabled"
     rm -f "$EXT_TONE_MANIFEST"
@@ -4623,7 +4716,7 @@ EXT
             ext_fail "dev changed extension settings"
         EXT_DEV_EVIDENCE="; dev printed the API version, capabilities and features, streamed raw stderr across a rebuild and removed its extension on exit"
     fi
-    pass G-EXTENSIONS "live install, edit and removal includes adding and removing its Quick Settings toggle; its menu's switch row toggled and reported and its progress row followed in place; one affected process rebuilt without changing its crash budget; indicator input, tray superseding, a crash loop turned off with a banner offering Restart and Details; Restart from the banner and disable worked; a panel icon followed its extension from the warning to the error tone and back, in colour and in its accessible description$EXT_DEV_EVIDENCE"
+    pass G-EXTENSIONS "live install, edit and removal includes adding and removing its Quick Settings toggle; its menu's switch row toggled and reported and its progress row followed in place; one affected process rebuilt without changing its crash budget; indicator input, tray superseding, a crash loop turned off with a banner offering Restart and Details; Restart from the banner and disable worked; a panel icon and a panel menu followed their extension through the accent, warning and error tones and back, in colour and in their accessible descriptions; an unchecked Quick Settings toggle showed the accent tone in both, a checked one in its description$EXT_DEV_EVIDENCE"
 }
 
 # Shell crash recovery (#1900, docs/extensions.md "Shell crash recovery and

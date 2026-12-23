@@ -32,21 +32,60 @@ def _wait_text(d, actor, label, text, timeout=10):
     return d.await_state(label, lambda: d.tree(actor), lambda t: _contains(t, text), timeout=timeout)
 
 
-def _button(d, actor, names):
-    if isinstance(names, str):
-        names = (names,)
-    tree = d.tree(actor)
+def _actions(tree, names):
     candidates = [n for n in _nodes(tree) if n["name"] in names and n["sensitive"]
                   and n["role"] in ("push button", "toggle button", "button", "menu button",
                                     "menu item", "radio menu item", "check menu item")]
     # A GtkMenuButton is a button holding a same-named toggle button; only
     # the toggle has an accessible action (run 46173659269). Keep the leaf.
     paths = [n["path"] for n in candidates]
-    candidates = [n for n in candidates
-                  if not any(other != n["path"] and other[:len(n["path"])] == n["path"] for other in paths)]
-    _require(len(candidates) == 1, "no unique real native action: " + repr(names))
+    return [n for n in candidates
+            if not any(other != n["path"] and other[:len(n["path"])] == n["path"] for other in paths)]
+
+
+def _not_unique(names, tree):
+    """The failure naming how many matches `tree` held; the leg's report then
+    says what was on screen."""
+    found = "no tree was read" if tree is None else "matches: " + str(len(_actions(tree, names)))
+    failure = RuntimeError("no unique real native action: " + repr(names) + "; " + found)
+    failure.last_observation = tree
+    return failure
+
+
+def _button(d, actor, names):
+    if isinstance(names, str):
+        names = (names,)
+    tree = d.tree(actor)
+    candidates = _actions(tree, names)
+    if len(candidates) != 1:
+        raise _not_unique(names, tree)
     node = candidates[0]
     d.press(actor, node["name"], role=node["role"])
+    return node
+
+
+def _showtime_button(d, actor, name):
+    """Reveal Showtime's transport controls and press one of them, once.
+
+    Showtime hides them about 2 s after the last pointer motion or focus
+    move, so one look after a slow check can miss a control that is merely
+    hidden, the likely cause of run 51399409689's missing Pause. Moving the
+    focus reveals them; a second Tab covers controls that hid again before a
+    read. The press uses the observation that found the button, as another
+    read could come after the controls hid.
+    """
+    names = (name,)
+    for last in (False, True):
+        d.keys("tab")
+        try:
+            tree = d.await_state("showtime-revealed-" + name, lambda: d.tree(actor),
+                                 lambda t: len(_actions(t, names)) == 1)
+            break
+        except TimeoutError as error:
+            if last:
+                raise _not_unique(names, getattr(error, "last_observation", None)) from error
+    node = _actions(tree, names)[0]
+    d.press_observed(actor, tree, node)
     return node
 
 
@@ -129,7 +168,8 @@ def _default_consumer(d, source, label, app_id, search_name):
     _wait_text(d, target, label + "-transport", "Pause", timeout=30)
     payload = (_video(d, target, label) if source.endswith(".webm")
                else _monitor(d, target, label + "-monitor", True))
-    _button(d, target, "Pause")
+    press = _showtime_button if target["id"] == "org.gnome.Showtime" else _button
+    press(d, target, "Pause")
     stopped = _monitor(d, target, label + "-closed-stream-silence", False)
     d.close(target)
     if (admitted["pid"], admitted["window_id"]) != (target["pid"], target["window_id"]):
@@ -259,11 +299,10 @@ def _video(d, actor, label):
 
 
 def _playback_probe(d, actor, label, video=False):
-    if video:
-        d.keys("tab")
-    _button(d, actor, "Pause")
+    press = _showtime_button if video else _button
+    press(d, actor, "Pause")
     paused = _monitor(d, actor, label + "-paused", False)
-    _button(d, actor, "Play")
+    press(d, actor, "Play")
     playing = _video(d, actor, label) if video else _monitor(d, actor, label + "-playing", True)
     return {"pause": paused, "play": playing, "observation": d.observe(label, actor)}
 
@@ -487,7 +526,7 @@ def _showtime(d, fixtures):
     d.await_state("showtime-reopened-paused", lambda: d.tree(actor),
                   lambda t: any(n["name"] == "Play" and n["sensitive"] and n["role"] in ("push button", "button", "toggle button")
                                 for n in _nodes(t)), timeout=30)
-    _button(d, actor, "Play")
+    _showtime_button(d, actor, "Play")
     _wait_text(d, actor, "showtime-resumed", "Pause", timeout=30)
     actor, evidence["service"] = _audio_service_cycle(d, actor, fixtures["video"], "showtime-pulse", "Video Player")
     evidence["ime"] = _no_editable_interface(d, actor,
@@ -508,8 +547,7 @@ def _showtime(d, fixtures):
             # state is replayed; a pause anywhere else still fails below.
             ended = position(current)
             _require(ended["position_us"] < 1_000_000, "Showtime paused mid-video, not at its end of stream")
-            d.keys("tab")
-            _button(d, current, "Play")
+            _showtime_button(d, current, "Play")
             _wait_text(d, current, "showtime-" + phase + "-replayed", "Pause", timeout=30)
         observed = _playback_probe(d, current, "showtime-" + phase, video=True)
         if ended is not None:
@@ -531,7 +569,7 @@ def _showtime(d, fixtures):
                     break
                 _seek(d, current, lambda: position(current), "showtime-native-seek-" + str(step),
                       "Go Forward 10 Seconds", 1)
-            _button(d, current, "Pause")
+            _showtime_button(d, current, "Pause")
             expected_resume[0] = position(current)["position_us"]
             _require(expected_resume[0] >= 60_000_000, "native seek did not reach resumable position")
             _require(expected_resume[0] <= 120_000_000, "native seek left too little of the fixture for the restart probe")
@@ -553,8 +591,7 @@ def _showtime(d, fixtures):
         return {"reset": reset, "native_persisted_history_and_restored_seek": history,
                 "persisted_codec_consumer": probe(current, phase)}
     evidence["crosscut"] = d.crosscut(actor, probe, restart_probe=restarted)
-    d.keys("tab")
-    _button(d, latest[0], "Pause")
+    _showtime_button(d, latest[0], "Pause")
     evidence["retirement_silence"] = _monitor(d, latest[0], "showtime-final-silence", False)
     return d.result(latest[0], "native-vp8-vorbis-render-motion-and-monitor", evidence,
                     ime_applicability=evidence["ime"], installed_signed_release_qualified=False)
