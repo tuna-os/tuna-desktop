@@ -282,7 +282,8 @@ Maximized and fullscreen windows hold the current layout until restored,
 so windows behind them do not churn. The miniatures stay in their slots,
 right below the covering window: they are there while it grows, shrinks or
 is dragged off maximize. One focused over the covering window shows there
-at full size until that window is on top again.
+at full size until that window is on top again, or for good if it is
+[floated](#floating-a-window) there.
 
 Turned off, Mosaic gives the windows it shrank their own sizes back and
 leaves them where they are, moved only as far as needed to lie inside
