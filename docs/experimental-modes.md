@@ -295,10 +295,11 @@ the layout order, and the mosaic is laid out again. Nothing happens at the
 edge, while a maximized or fullscreen window covers the mosaic, or when
 the sizes do not let the window move that way with every tiled window
 still tiled. From an overflowing window the arrows focus the nearest tiled
-window that way; Alt+Tab goes back to it. With Mosaic off, in scroll mode
-and in the overview the keys are not taken, and a binding the user gives
-the same keys in the shell wins. The nested proof checks the chords as
-`G-MOSAIC-KEYS`.
+window that way; Alt+Tab goes back to it. Where focus follows the pointer,
+the window keeps the focus after either chord until the pointer moves. With
+Mosaic off, in scroll mode and in the overview the keys are not taken, and a
+binding the user gives the same keys in the shell wins. The nested proof
+checks the chords as `G-MOSAIC-KEYS`.
 
 While the user moves or resizes a window with the pointer, Mosaic waits.
 When the grab ends it arranges again, and a resized window is laid out at

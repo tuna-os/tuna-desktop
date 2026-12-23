@@ -4671,16 +4671,22 @@ impl WindowManager {
         } else {
             self.apply_focus_raise(state, id, raise);
         }
-        // meta_display_maybe_update_sticky_mouse_focus: the activated window
-        // survives the restack under a stationary pointer (an overview pick,
-        // Alt+Tab) until the pointer moves.
-        self.sticky_focus = (self.focus_policy.mode.follows_pointer() && id.is_some())
-            .then_some(StickyFocus { distance: 0.0 });
+        // The activated window survives the restack under a stationary
+        // pointer (an overview pick, Alt+Tab).
+        self.stick_focus(id);
         // meta_window_activate_full ends with meta_window_check_alive.
         if let Some(id) = id {
             self.check_alive(id);
         }
         true
+    }
+
+    /// meta_display_maybe_update_sticky_mouse_focus: in sloppy or mouse
+    /// mode the focus on `id` holds against what comes under a stationary
+    /// pointer, until the pointer moves.
+    fn stick_focus(&mut self, id: Option<u64>) {
+        self.sticky_focus = (self.focus_policy.mode.follows_pointer() && id.is_some())
+            .then_some(StickyFocus { distance: 0.0 });
     }
 
     /// Whether `id` is a modal dialog of another window, as focus treats

@@ -1626,6 +1626,9 @@ impl WindowManager {
                     .sort_by_key(|tile| order.iter().position(|id| *id == tile.id));
             }
             self.arrange_mosaic(state);
+            // The neighbour may now lie under a resting pointer: the window
+            // that moved keeps the focus.
+            self.stick_focus(self.model.focused());
         } else {
             let tiled = current.placed.iter().any(|(id, _)| *id == focused);
             let next = if tiled {
@@ -1634,7 +1637,7 @@ impl WindowManager {
                 self.mosaic_nearest(&current, focused, direction)
             };
             if next.is_some() {
-                self.apply_focus(state, next);
+                self.focus(state, next);
             }
         }
         true
