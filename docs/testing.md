@@ -532,8 +532,19 @@ client's `WAYLAND_DEBUG` trace that `get_xdg_toplevel_drag` and `attach`
 were actually sent, a tab torn out of the strip follows the pointer, a
 release sends `dnd_drop_performed`, a drop over the original window's strip
 reattaches it, Escape sends `cancelled`, and the owner's exit releases the
-grab. It is not a CI lane (no Chromium in the lane images); its parsing and
-geometry checks run in the `check` job (`scripts/tests/test_toplevel_drag_proof.py`).
+grab. After each move it waits until the state file reports the pointer
+there, so no check reads a snapshot from before the move. CI runs it as
+G-TOPLEVEL-DRAG-BROWSER in the `blur-parity` lane, whose Fedora 45 image holds
+Fedora's Chromium: `tests/blur-reference/run-toplevel-drag.sh` starts the
+packaged compositor on an Xvfb and session bus of its own and runs the proof
+with `--browser-no-sandbox` (the container runs as root; `manifest.json`
+records it as `no_sandbox`). `scripts/tuna-blur-parity` runs it whether or not
+the background-effect capture passed, for eight minutes at most, and records
+one pass or fail line; a missing request, an incomplete manifest or a timeout
+fails the lane. The manifest, browser log, state snapshots and screenshots are
+in the artifact's `toplevel-drag/`. The proof's parsing, geometry and option
+checks run in the `check` job (`scripts/tests/test_toplevel_drag_proof.py`). It
+qualifies nested Chromium, not Firefox or native hardware.
 
 G-OSK-INPUT-PANEL, in the same slice: with `screen-keyboard-enabled` on, a
 `zwp_text_input_manager_v3` version 2 field (`protocol-probe text-input-v2`)
