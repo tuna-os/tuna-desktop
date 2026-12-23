@@ -37,9 +37,16 @@ FIRST_SOURCE, SECOND_SOURCE = 'tuna-sound-first-source', 'tuna-sound-second-sour
 NODES = (FIRST_SINK, SECOND_SINK, FIRST_SOURCE, SECOND_SOURCE)
 LABELS = {FIRST_SINK: 'Tuna First Speakers', SECOND_SINK: 'Tuna Second Speakers',
           FIRST_SOURCE: 'Tuna First Microphone', SECOND_SOURCE: 'Tuna Second Microphone'}
+# Two applications playing in the first session only.
+FIRST_APP, SECOND_APP = 'tuna-sound-first-app', 'tuna-sound-second-app'
+APPS = {FIRST_APP: 'Tuna First Player', SECOND_APP: 'Tuna Second Player'}
+EVERY = (*NODES, *APPS)
 # PulseAudio's 16-bit cubic volumes round what Settings writes.
 ROUNDING = 1e-3
+# PA_VOLUME_NORM: what Settings' volume sliders call 100%.
+PULSE_NORM = 65536
 BALANCE = .3
+APP_LEVEL = 40
 SHELL_STEPS = 10
 
 
@@ -114,7 +121,7 @@ def graph():
 
 
 def reading():
-    return sound.summary(graph(), NODES)
+    return sound.summary(graph(), EVERY)
 
 
 def tree(pid, label):
@@ -319,12 +326,12 @@ class Settings:
         names = [name for name in labels_under(records, combo) if name in LABELS.values()]
         return names[0] if len(names) == 1 else None
 
-    def focus(self, role, name):
-        """Reach a control with genuine Tabs only."""
+    def focus(self, role, name, find=only):
+        """Reach the control `find` picks with genuine Tabs only."""
         self.focused()
         for _ in range(60):
             nodes, records = self.tree()
-            index = only(records, role, name)
+            index = find(records, role, name)
             if index is not None and records[index]['focused']:
                 return
             key('Tab')
@@ -374,6 +381,44 @@ class Settings:
             key('Right' if value < target else 'Left')
         raise RuntimeError(f'{self.case}: arrow keys never moved Balance to {target}')
 
+    def open_levels(self):
+        """Open the Volume Levels page, which lists every playing application."""
+        self.focus('button', 'Volume Levels')
+        key('Return')
+        for name in APPS:
+            wait_for(lambda name=name: self.app_level(name) is not None,
+                     f'{self.case}: Volume Levels has no slider for {APPS[name]}')
+
+    def app_level(self, name):
+        """One application's slider, in percent of its full level."""
+        _, records = self.tree()
+        index = app_slider(records, 'slider', APPS[name])
+        return None if index is None else records[index]['value'] / PULSE_NORM * 100
+
+    def move_app(self, name, target):
+        """Arrow keys on one application's focused slider, 1% at a time."""
+        self.focus('slider', APPS[name], app_slider)
+        for _ in range(60):
+            level = self.app_level(name)
+            if level is None:
+                raise RuntimeError(f'{self.case}: the slider of {APPS[name]} is missing')
+            if abs(level - target) < .6:
+                return
+            key('Right' if level < target else 'Left')
+        raise RuntimeError(f'{self.case}: arrow keys never moved {APPS[name]} to {target}%')
+
+
+def app_slider(records, role, label):
+    return sound.row_control(records, label, role)
+
+
+def playing(case):
+    """Both applications still play, so their volumes are of live streams."""
+    now = graph()
+    states = {name: sound.node_state(now, name) for name in APPS}
+    if set(states.values()) != {'running'}:
+        raise RuntimeError(f'{case}: the applications are not playing: {states}')
+
 
 def reaches(case, expected, label):
     """Wait for a PipeWire reading that `expected` accepts, and keep it."""
@@ -391,7 +436,7 @@ def reaches(case, expected, label):
     return seen
 
 
-def unchanged(case, before, after, names=NODES, keys=('sink', 'source'), tolerance=ROUNDING):
+def unchanged(case, before, after, names=EVERY, keys=('sink', 'source'), tolerance=ROUNDING):
     """`names` keep their volumes and `keys` their defaults."""
     for entry in keys:
         if before[entry] != after[entry]:
@@ -432,15 +477,42 @@ def flushed():
             before, quiet = now, time.monotonic()
 
 
+def app_volume(baseline):
+    """One application's slider moves that application's stream only."""
+    playing('app-volume-control')
+    untouched('app-volume-control', baseline, Settings.open_levels)
+    others = tuple(name for name in EVERY if name != FIRST_APP)
+
+    def level(percent):
+        return lambda now: all(abs(volume ** (1 / 3) * 100 - percent) < 1 for volume in now['volumes'][FIRST_APP])
+
+    with Settings('app-volume') as settings:
+        settings.open_levels()
+        settings.move_app(FIRST_APP, APP_LEVEL)
+        reaches('app-volume', level(APP_LEVEL), 'the stream did not follow its slider')
+        # Give a write to a wrong target time to arrive.
+        time.sleep(1)
+        after = reading()
+        save('app-volume-pipewire', after)
+        if not level(APP_LEVEL)(after):
+            raise RuntimeError(f'app-volume: the stream did not keep its level: {after}')
+        unchanged('app-volume', baseline, after, names=others)
+        playing('app-volume')
+        screenshot('app-volume')
+        settings.guard()
+    baseline['volumes'][FIRST_APP] = after['volumes'][FIRST_APP]
+
+
 def initial():
     baseline = reaches('baseline', lambda now: now['sink'] == FIRST_SINK and now['source'] == FIRST_SOURCE
-                       and all(now['volumes'][name] for name in NODES), 'the fixture devices are not the defaults')
-    for pair in ((FIRST_SINK, SECOND_SINK), (FIRST_SOURCE, SECOND_SOURCE)):
+                       and all(now['volumes'][name] for name in EVERY), 'the fixture devices are not the defaults')
+    for pair in ((FIRST_SINK, SECOND_SINK), (FIRST_SOURCE, SECOND_SOURCE), tuple(APPS)):
         levels = [sound.slider_percent(baseline['volumes'][name]) for name in pair]
         if abs(levels[0] - levels[1]) < 20:
             raise RuntimeError(f'baseline: {pair} do not have clearly different levels: {levels}')
     shell_follows('baseline', FIRST_SINK)
     untouched('negative-control', baseline)
+    app_volume(baseline)
 
     with Settings('output') as settings:
         settings.choose('Output Device', SECOND_SINK)
@@ -457,7 +529,7 @@ def initial():
         screenshot('input')
         settings.guard()
     chosen = after
-    others = tuple(name for name in NODES if name != SECOND_SINK)
+    others = tuple(name for name in EVERY if name != SECOND_SINK)
 
     def right(now):
         left, loud = now['volumes'][SECOND_SINK]
