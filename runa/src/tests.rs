@@ -13,7 +13,12 @@ use crate::session::{App, Cmd, Cmds, Notice, Session, Toggles, Window};
 type Sent = async_channel::Receiver<Cmd>;
 
 fn app(id: &str, name: &str) -> App {
-    App { id: id.into(), name: name.into(), keywords: Vec::new(), icon: None }
+    App {
+        id: id.into(),
+        name: name.into(),
+        keywords: Vec::new(),
+        icon: None,
+    }
 }
 
 fn notice() -> Notice {
@@ -33,7 +38,6 @@ fn session() -> Session {
     let window = |id, title: &str| Window {
         id,
         title: title.into(),
-        app_id: "editor".into(),
         app: Some("editor".into()),
         focused: id == 1,
     };
@@ -44,10 +48,17 @@ fn session() -> Session {
         overview: true,
         workspaces: vec![1, 2],
         active_workspace: 1,
-        apps: Arc::new(vec![app("calc", "Calculator"), app("editor", "Text Editor")]),
+        apps: Arc::new(vec![
+            app("calc", "Calculator"),
+            app("editor", "Text Editor"),
+        ]),
         favorites: vec!["calc".into()],
         windows: vec![window(1, "One"), window(2, "Two")],
-        toggles: Toggles { dark: Some(false), night_light: None, do_not_disturb: Some(false) },
+        toggles: Toggles {
+            dark: Some(false),
+            night_light: None,
+            do_not_disturb: Some(false),
+        },
         accent: "#3584e4",
         ..Default::default()
     }
@@ -67,8 +78,10 @@ impl<T: 'static> Surface<T> {
     ) -> Self {
         let (send, sent) = async_channel::unbounded();
         let state = make(Arc::new(session), Cmds(send));
-        let mut surface =
-            Self { runtime: Runtime::new(state, view, size, Env::new(true, 1.0)), sent };
+        let mut surface = Self {
+            runtime: Runtime::new(state, view, size, Env::new(true, 1.0)),
+            sent,
+        };
         surface.settle();
         surface
     }
@@ -90,7 +103,10 @@ impl<T: 'static> Surface<T> {
     }
 
     fn press(&mut self, key: Key) -> Vec<Cmd> {
-        self.runtime.key(KeyEvent { key, mods: Default::default() });
+        self.runtime.key(KeyEvent {
+            key,
+            mods: Default::default(),
+        });
         self.settle();
         self.commands()
     }
@@ -106,12 +122,22 @@ impl<T: 'static> Surface<T> {
 }
 
 fn menu(view: fn(&MenuState, &mut Cx<MenuState>) -> El, s: Session) -> Surface<MenuState> {
-    let make = |session, cmds| MenuState { session, cmds, month: 0, sender: None };
+    let make = |session, cmds| MenuState {
+        session,
+        cmds,
+        month: 0,
+        sender: None,
+    };
     Surface::new(make, view, (766.0, 489.0), s)
 }
 
 fn popup(view: fn(&Popup, &mut Cx<Popup>) -> El, s: Session) -> Surface<Popup> {
-    Surface::new(|session, cmds| Popup { session, cmds }, view, (600.0, 260.0), s)
+    Surface::new(
+        |session, cmds| Popup { session, cmds },
+        view,
+        (600.0, 260.0),
+        s,
+    )
 }
 
 fn search() -> Surface<Search> {
@@ -134,7 +160,10 @@ fn the_panel_opens_the_overview() {
         panel
     };
     let mut panel = Surface::new(make, panel::view, (1280.0, 32.0), session());
-    assert_eq!(panel.runtime.find("clock").map(|(x, _)| x.round()), Some(640.0));
+    assert_eq!(
+        panel.runtime.find("clock").map(|(x, _)| x.round()),
+        Some(640.0)
+    );
     assert_eq!(panel.click("activities"), [Cmd::ToggleOverview]);
     let read = panel.read();
     for name in ["Activities", "Wed 13:37", "System"] {
@@ -149,12 +178,21 @@ fn quick_settings_send_the_opposite() {
     let mut menu = menu(panel::system_menu, s);
     assert_eq!(menu.click("dark"), [Cmd::Dark(true)]);
     assert_eq!(menu.click("dnd"), [Cmd::DoNotDisturb(false)]);
-    assert!(menu.runtime.find("night-light").is_none(), "it isn't supported here");
+    assert!(
+        menu.runtime.find("night-light").is_none(),
+        "it isn't supported here"
+    );
 }
 
 #[test]
 fn notifications_can_be_opened_closed_and_cleared() {
-    let mut menu = menu(panel::date_menu, Session { notices: vec![notice()], ..session() });
+    let mut menu = menu(
+        panel::date_menu,
+        Session {
+            notices: vec![notice()],
+            ..session()
+        },
+    );
     assert!(menu.read().contains("New message"));
     assert_eq!(menu.click("notice-7"), [Cmd::Invoke(7, "default".into())]);
     assert_eq!(menu.click("close-7"), [Cmd::Dismiss(7)]);
@@ -217,13 +255,26 @@ fn the_dash_opens_apps_and_the_grid() {
 fn the_grid_opens_apps() {
     let make = |session, cmds| Grid { session, cmds };
     let mut grid = Surface::new(make, overview::grid, (1280.0, 441.0), session());
+    assert!(
+        grid.runtime.find("app-calc").is_none(),
+        "it is in the dash already"
+    );
     assert_eq!(grid.click("app-editor"), [Cmd::OpenApp("editor".into())]);
 }
 
 #[test]
 fn banners_offer_their_actions() {
-    let mut banner = popup(popups::banner_view, Session { banner: Some(notice()), ..session() });
-    assert_eq!(banner.click("action-reply"), [Cmd::Invoke(7, "reply".into())]);
+    let mut banner = popup(
+        popups::banner_view,
+        Session {
+            banner: Some(notice()),
+            ..session()
+        },
+    );
+    assert_eq!(
+        banner.click("action-reply"),
+        [Cmd::Invoke(7, "reply".into())]
+    );
     assert_eq!(banner.click("close-banner"), [Cmd::Dismiss(7)]);
     assert!(banner.read().contains("New message: Hello"));
 }
@@ -231,14 +282,46 @@ fn banners_offer_their_actions() {
 #[test]
 fn the_switcher_names_the_chosen_window() {
     let switcher = Some((vec![1, 2], Some(2)));
-    let switcher = popup(popups::switcher, Session { switcher, ..session() });
+    let switcher = popup(
+        popups::switcher,
+        Session {
+            switcher,
+            ..session()
+        },
+    );
     assert!(switcher.runtime.find("switch-1").is_some());
     assert!(switcher.read().contains("Two"));
 }
 
 #[test]
 fn the_workspace_popup_says_where_it_is() {
-    let shown = Session { workspace_popup: Some((1, 3)), ..session() };
+    let shown = Session {
+        workspace_popup: Some((1, 3)),
+        ..session()
+    };
     let read = popup(popups::workspace_view, shown).read();
     assert!(read.contains("Workspace 2 of 3"), "{read}");
+}
+#[test]
+fn a_hovered_preview_can_be_closed() {
+    let preview = |window, x| tuna_shell_control::PreviewInfo {
+        window,
+        x,
+        y: 100,
+        width: 300,
+        height: 200,
+    };
+    let previews = vec![preview(1, 100), preview(2, 500)];
+    let s = Session {
+        previews,
+        hovered: Some(2),
+        ..session()
+    };
+    let make = |session, cmds| Popup { session, cmds };
+    let mut chrome = Surface::new(make, overview::previews, (1280.0, 800.0), s);
+    // The middle of the button is the corner of the window.
+    assert_eq!(chrome.runtime.find("close-2"), Some((800.0, 100.0)));
+    assert!(chrome.runtime.find("close-1").is_none());
+    assert!(chrome.read().contains("Two"));
+    assert_eq!(chrome.click("close-2"), [Cmd::CloseWindow(2)]);
 }

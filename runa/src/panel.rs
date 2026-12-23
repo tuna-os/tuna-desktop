@@ -45,7 +45,8 @@ impl Panel {
             self.close();
         }
         if let Some((_, id)) = self.open {
-            self.host.update_popup_state(id, |m: &mut MenuState| m.session = session);
+            self.host
+                .update_popup_state(id, |m: &mut MenuState| m.session = session);
         }
     }
 
@@ -71,7 +72,12 @@ impl Panel {
         let spec = PopupSpec::new(PopupPlacement::below(anchor, size, 0.0))
             .grab(PopupGrabPolicy::PreferGrab);
         let (session, cmds) = (self.session.clone(), self.cmds.clone());
-        let make = |sender| MenuState { session, cmds, month: 0, sender: Some(sender) };
+        let make = |sender| MenuState {
+            session,
+            cmds,
+            month: 0,
+            sender: Some(sender),
+        };
         match self.host.open_stateful(&spec, make, view) {
             PopupOutcome::Native(handle) => self.open = Some((menu, handle.id())),
             PopupOutcome::FallbackInWindow(why) => eprintln!("runa-tuna: no menu: {why:?}"),
@@ -91,7 +97,9 @@ pub fn poll(panel: &mut Panel, _: f64, tx: &mut Tx) -> bool {
     let mut changed = false;
     for action in actions {
         if action.id() == OPEN_APP {
-            panel.cmds.send(Cmd::OpenApp(action.payload().unwrap_or_default().into()));
+            panel
+                .cmds
+                .send(Cmd::OpenApp(action.payload().unwrap_or_default().into()));
         }
     }
     for note in notes {
@@ -110,7 +118,11 @@ pub fn view(p: &Panel, _: &mut Cx<Panel>) -> El {
     if s.locked {
         return el();
     }
-    let active = s.workspaces.iter().position(|id| *id == s.active_workspace).unwrap_or(0);
+    let active = s
+        .workspaces
+        .iter()
+        .position(|id| *id == s.active_workspace)
+        .unwrap_or(0);
     let activities = shell::panel_button("activities", "Activities", 12.0, s.overview)
         .on_press(|p: &mut Panel| p.cmds.send(Cmd::ToggleOverview))
         .child(shell::workspace_dots(s.workspaces.len(), active));
@@ -134,11 +146,18 @@ pub fn view(p: &Panel, _: &mut Cx<Panel>) -> El {
     if s.toggles.night_light == Some(true) {
         system = system.child(shell::panel_icon("night-light-symbolic"));
     }
-    let power = s.battery.as_ref().map_or("system-shutdown-symbolic", |b| &b.icon);
+    let power = s
+        .battery
+        .as_ref()
+        .map_or("system-shutdown-symbolic", |b| &b.icon);
     system = system.child(shell::panel_icon(power));
 
     // Over the wallpaper in the overview, black otherwise, as in GNOME.
-    let bar = if s.overview { shell::panel() } else { shell::panel().fill(Color::BLACK) };
+    let bar = if s.overview {
+        shell::panel()
+    } else {
+        shell::panel().fill(Color::BLACK)
+    };
     bar.child(shell::panel_side().child(activities))
         .child(clock)
         .child(shell::panel_side().justify_end().child(system))
@@ -172,8 +191,20 @@ type Set = fn(bool) -> Cmd;
 fn toggles(s: &Session) -> Vec<(&'static str, &'static str, &'static str, bool, Set)> {
     let t = s.toggles;
     let all: [(_, _, _, _, Set); 3] = [
-        ("dark", "Dark Style", "dark-mode-symbolic", t.dark, Cmd::Dark),
-        ("night-light", "Night Light", "night-light-symbolic", t.night_light, Cmd::NightLight),
+        (
+            "dark",
+            "Dark Style",
+            "dark-mode-symbolic",
+            t.dark,
+            Cmd::Dark,
+        ),
+        (
+            "night-light",
+            "Night Light",
+            "night-light-symbolic",
+            t.night_light,
+            Cmd::NightLight,
+        ),
         (
             "dnd",
             "Do Not Disturb",
@@ -182,12 +213,16 @@ fn toggles(s: &Session) -> Vec<(&'static str, &'static str, &'static str, bool, 
             Cmd::DoNotDisturb,
         ),
     ];
-    all.into_iter().filter_map(|(k, n, i, on, set)| Some((k, n, i, on?, set))).collect()
+    all.into_iter()
+        .filter_map(|(k, n, i, on, set)| Some((k, n, i, on?, set)))
+        .collect()
 }
 
 /// The settings app that is installed.
 fn settings_app(s: &Session) -> Option<&'static str> {
-    ["org.tunaos.Settings", "org.gnome.Settings"].into_iter().find(|id| s.app(id).is_some())
+    ["org.tunaos.Settings", "org.gnome.Settings"]
+        .into_iter()
+        .find(|id| s.app(id).is_some())
 }
 
 /// The first row only shows when there is something in it.
@@ -199,7 +234,11 @@ fn system_size(s: &Session) -> (f32, f32) {
     let rows = toggles(s).len().div_ceil(2) as f32;
     let (width, height) = shell::QUICK_TOGGLE;
     let gap = shell::QUICK_GAP;
-    let first = if has_first_row(s) { shell::ROUND_BUTTON + gap } else { 0.0 };
+    let first = if has_first_row(s) {
+        shell::ROUND_BUTTON + gap
+    } else {
+        0.0
+    };
     let content = (2.0 * width + gap, first + rows * (height + gap) - gap);
     shell::menu_size(content, shell::QUICK_PADDING)
 }
@@ -211,7 +250,12 @@ pub fn system_menu(m: &MenuState, _: &mut Cx<MenuState>) -> El {
         let mut first = row().w_full().gap(shell::QUICK_GAP);
         if let Some(b) = &s.battery {
             let level = format!("{}%", b.percent);
-            first = first.child(shell::quick_pill("battery", &format!("Battery {level}"), &b.icon, &level));
+            first = first.child(shell::quick_pill(
+                "battery",
+                &format!("Battery {level}"),
+                &b.icon,
+                &level,
+            ));
         }
         if let Some(app) = settings_app(s) {
             let button = shell::round_button("settings", "Settings", "org.gnome.Settings-symbolic");
@@ -255,7 +299,12 @@ fn notices(m: &MenuState) -> El {
     let list = if some {
         let now = jiff::Timestamp::now().as_second() as u64;
         let cards = s.notices.iter().map(|n| card(n, now));
-        col().grow(1.0).min_h(0.0).pr(12.0).scroll(ScrollSpec::default()).children(cards)
+        col()
+            .grow(1.0)
+            .min_h(0.0)
+            .pr(12.0)
+            .scroll(ScrollSpec::default())
+            .children(cards)
     } else {
         // In the middle of the whole column, as if Clear weren't there.
         shell::placeholder("no-notifications-symbolic", "No Notifications").pt(49.0)
@@ -280,8 +329,18 @@ fn card(n: &Notice, now: u64) -> El {
 
 /// What a notification says, for its card in the menu and its banner.
 pub fn message<'a>(n: &'a Notice, time: &'a str) -> shell::Message<'a> {
-    let icon = if n.icon.is_empty() { "application-x-executable-symbolic" } else { &n.icon };
-    shell::Message { source: &n.app, icon, time, title: &n.title, body: &n.body }
+    let icon = if n.icon.is_empty() {
+        "application-x-executable-symbolic"
+    } else {
+        &n.icon
+    };
+    shell::Message {
+        source: &n.app,
+        icon,
+        time,
+        title: &n.title,
+        body: &n.body,
+    }
 }
 
 fn calendar(m: &MenuState) -> El {
@@ -318,7 +377,9 @@ fn calendar(m: &MenuState) -> El {
         })
         .collect();
     let same_year = month.year() == today.year();
-    let title = month.strftime(if same_year { "%B" } else { "%B %Y" }).to_string();
+    let title = month
+        .strftime(if same_year { "%B" } else { "%B %Y" })
+        .to_string();
     let pagers = [
         shell::calendar_pager("previous-month", "Previous month", "pan-start-symbolic")
             .on_press(|m: &mut MenuState| m.month -= 1),
@@ -332,6 +393,8 @@ fn calendar(m: &MenuState) -> El {
     if m.session.app(CLOCKS).is_none() {
         return column;
     }
-    let clocks = shell::section("world-clocks", "Add World Clocks…").mx(4.0).mt(15.0);
+    let clocks = shell::section("world-clocks", "Add World Clocks…")
+        .mx(4.0)
+        .mt(15.0);
     column.child(m.opens(clocks, CLOCKS))
 }

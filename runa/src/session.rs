@@ -21,8 +21,7 @@ pub struct App {
 pub struct Window {
     pub id: u64,
     pub title: String,
-    /// What it calls its app, and the desktop entry that is, when one is installed.
-    pub app_id: String,
+    /// The desktop entry of its app, or what it calls itself when there is none.
     pub app: Option<String>,
     pub focused: bool,
 }
@@ -122,16 +121,27 @@ impl Session {
     /// Pinned apps, then running ones, as GNOME's dash orders them.
     pub fn dash(&self) -> Vec<DashItem> {
         let windows = |app: &str| -> Vec<u64> {
-            let own = self.windows.iter().filter(|w| w.app.as_deref() == Some(app));
+            let own = self
+                .windows
+                .iter()
+                .filter(|w| w.app.as_deref() == Some(app));
             own.map(|w| w.id).collect()
         };
         let mut items: Vec<DashItem> = Vec::new();
         for id in self.favorites.iter().filter(|id| self.app(id).is_some()) {
-            items.push(DashItem { app: id.clone(), favorite: true, windows: windows(id) });
+            items.push(DashItem {
+                app: id.clone(),
+                favorite: true,
+                windows: windows(id),
+            });
         }
         for app in self.windows.iter().filter_map(|w| w.app.as_ref()) {
             if !items.iter().any(|i| &i.app == app) {
-                items.push(DashItem { app: app.clone(), favorite: false, windows: windows(app) });
+                items.push(DashItem {
+                    app: app.clone(),
+                    favorite: false,
+                    windows: windows(app),
+                });
             }
         }
         items
@@ -153,11 +163,16 @@ impl Session {
             } else if words.any(|w| w.starts_with(&query)) {
                 Some(1)
             } else {
-                let found = name.contains(&query) || rest.any(|k| k.to_lowercase().contains(&query));
+                let found =
+                    name.contains(&query) || rest.any(|k| k.to_lowercase().contains(&query));
                 found.then_some(2)
             }
         };
-        let mut hits: Vec<_> = self.apps.iter().filter_map(|a| Some((rank(a)?, a))).collect();
+        let mut hits: Vec<_> = self
+            .apps
+            .iter()
+            .filter_map(|a| Some((rank(a)?, a)))
+            .collect();
         // The apps are sorted by name, and this keeps that order.
         hits.sort_by_key(|(rank, _)| *rank);
         hits.into_iter().take(limit).map(|(_, a)| a).collect()
@@ -176,7 +191,13 @@ pub fn match_app<'a>(app_id: &str, entries: &[&'a str]) -> Option<&'a str> {
     let find = |test: &dyn Fn(&str) -> bool| entries.iter().copied().find(|e| test(e));
     find(&|e| e == id)
         .or_else(|| find(&|e| e.eq_ignore_ascii_case(id)))
-        .or_else(|| find(&|e| e.rsplit('.').next().is_some_and(|n| n.eq_ignore_ascii_case(id))))
+        .or_else(|| {
+            find(&|e| {
+                e.rsplit('.')
+                    .next()
+                    .is_some_and(|n| n.eq_ignore_ascii_case(id))
+            })
+        })
 }
 
 /// What a surface asks for.
@@ -188,9 +209,7 @@ pub enum Cmd {
     AppGrid(bool),
     /// The search entry has text in it.
     Searching(bool),
-    Activate(u64),
     CloseWindow(u64),
-    Workspace(u32),
     /// Focuses the app's window, or launches it when it has none.
     OpenApp(String),
     LaunchApp(String),
@@ -218,18 +237,37 @@ mod tests {
     use super::*;
 
     fn app(id: &str, name: &str) -> App {
-        App { id: id.into(), name: name.into(), keywords: vec![], icon: None }
+        App {
+            id: id.into(),
+            name: name.into(),
+            keywords: vec![],
+            icon: None,
+        }
     }
 
     fn window(id: u64, app: Option<&str>) -> Window {
-        Window { id, title: format!("w{id}"), app_id: String::new(), app: app.map(Into::into), focused: false }
+        Window {
+            id,
+            title: format!("w{id}"),
+            app: app.map(Into::into),
+            focused: false,
+        }
     }
 
     fn session() -> Session {
         Session {
-            apps: Arc::new(vec![app("files", "Files"), app("text", "Text Editor"), app("web", "Web")]),
+            apps: Arc::new(vec![
+                app("files", "Files"),
+                app("text", "Text Editor"),
+                app("web", "Web"),
+            ]),
             favorites: vec!["web".into(), "gone".into(), "files".into()],
-            windows: vec![window(1, Some("text")), window(2, Some("web")), window(3, Some("text")), window(4, None)],
+            windows: vec![
+                window(1, Some("text")),
+                window(2, Some("web")),
+                window(3, Some("text")),
+                window(4, None),
+            ],
             ..Default::default()
         }
     }
@@ -237,10 +275,17 @@ mod tests {
     #[test]
     fn dash_has_installed_favorites_then_running_apps() {
         let dash = session().dash();
-        let got: Vec<_> = dash.iter().map(|i| (i.app.as_str(), i.favorite, i.windows.clone())).collect();
+        let got: Vec<_> = dash
+            .iter()
+            .map(|i| (i.app.as_str(), i.favorite, i.windows.clone()))
+            .collect();
         assert_eq!(
             got,
-            [("web", true, vec![2]), ("files", true, vec![]), ("text", false, vec![1, 3])]
+            [
+                ("web", true, vec![2]),
+                ("files", true, vec![]),
+                ("text", false, vec![1, 3])
+            ]
         );
     }
 

@@ -7,8 +7,8 @@ use adw::shell::PANEL_HEIGHT as PANEL;
 use rune::*;
 use tuna_shell_control::app_grid::grid_top;
 use tuna_shell_control::{
-    APP_GRID_NAMESPACE, GTK_BANNERS_NAMESPACE, DASH_NAMESPACE, OSD_NAMESPACE, OVERVIEW_NAMESPACE,
-    GTK_PANEL_NAMESPACE, SWITCHER_NAMESPACE, WORKSPACE_POPUP_NAMESPACE,
+    APP_GRID_NAMESPACE, DASH_NAMESPACE, GTK_BANNERS_NAMESPACE, GTK_PANEL_NAMESPACE, OSD_NAMESPACE,
+    OVERVIEW_NAMESPACE, PREVIEW_CHROME_NAMESPACE, SWITCHER_NAMESPACE, WORKSPACE_POPUP_NAMESPACE,
 };
 
 use crate::core;
@@ -37,7 +37,10 @@ fn layer<T: 'static>(
 
 /// Takes the pointer where something is drawn, and passes on the rest.
 fn regions() -> OverlayOptions {
-    OverlayOptions { input: OverlayInput::Regions, ..Default::default() }
+    OverlayOptions {
+        input: OverlayInput::Regions,
+        ..Default::default()
+    }
 }
 
 /// Shows and hides a surface once per change.
@@ -48,7 +51,10 @@ struct Shown<T: 'static> {
 
 impl<T: 'static> Shown<T> {
     fn new(handle: OverlayHandle<T>) -> Self {
-        Self { handle, on: Cell::new(false) }
+        Self {
+            handle,
+            on: Cell::new(false),
+        }
     }
 
     /// True when it has just been shown.
@@ -56,7 +62,11 @@ impl<T: 'static> Shown<T> {
         if self.on.replace(on) == on {
             return false;
         }
-        if on { self.handle.show() } else { self.handle.hide() }
+        if on {
+            self.handle.show()
+        } else {
+            self.handle.hide()
+        }
         on
     }
 }
@@ -68,47 +78,113 @@ pub fn run() {
     let mut app = App::new(spec).windowless();
 
     let bar = app.overlay(
-        layer(GTK_PANEL_NAMESPACE, (1280.0, PANEL), ScreenEdge::Top, panel::view)
-            .exclusive_zone(ExclusiveZone::Reserve(PANEL as u32))
-            .span_edge(true)
-            .poll(panel::poll),
+        layer(
+            GTK_PANEL_NAMESPACE,
+            (1280.0, PANEL),
+            ScreenEdge::Top,
+            panel::view,
+        )
+        .exclusive_zone(ExclusiveZone::Reserve(PANEL as u32))
+        .span_edge(true)
+        .poll(panel::poll),
         Panel::new(cmds.clone()),
     );
     let parent = bar.clone();
     bar.update(move |p: &mut Panel, _| p.host.bind_overlay(&parent));
     bar.show();
 
-    let keys = OverlayOptions { keys: KeyPolicy::Exclusive, ..regions() };
-    let search = Shown::new(app.overlay(
-        layer(OVERVIEW_NAMESPACE, overview::SEARCH_SIZE, ScreenEdge::Top, overview::search)
+    let keys = OverlayOptions {
+        keys: KeyPolicy::Exclusive,
+        ..regions()
+    };
+    let search = Shown::new(
+        app.overlay(
+            layer(
+                OVERVIEW_NAMESPACE,
+                overview::SEARCH_SIZE,
+                ScreenEdge::Top,
+                overview::search,
+            )
             .options(keys),
-        Search::new(cmds.clone()),
-    ));
-    let grid = Shown::new(app.overlay(
-        layer(APP_GRID_NAMESPACE, (1280.0, 400.0), ScreenEdge::Bottom, overview::grid)
+            Search::new(cmds.clone()),
+        ),
+    );
+    let grid = Shown::new(
+        app.overlay(
+            layer(
+                APP_GRID_NAMESPACE,
+                (1280.0, 400.0),
+                ScreenEdge::Bottom,
+                overview::grid,
+            )
             .margin(GRID_BOTTOM)
             .span_edge(true),
-        Grid { session: Arc::default(), cmds: cmds.clone() },
-    ));
-    let dash = Shown::new(app.overlay(
-        layer(DASH_NAMESPACE, (600.0, 100.0), ScreenEdge::Bottom, overview::dash_view)
+            Grid {
+                session: Arc::default(),
+                cmds: cmds.clone(),
+            },
+        ),
+    );
+    let dash = Shown::new(
+        app.overlay(
+            layer(
+                DASH_NAMESPACE,
+                (600.0, 100.0),
+                ScreenEdge::Bottom,
+                overview::dash_view,
+            )
             .margin(overview::DASH_MARGIN),
-        Dash { session: Arc::default(), cmds: cmds.clone() },
-    ));
+            Dash {
+                session: Arc::default(),
+                cmds: cmds.clone(),
+            },
+        ),
+    );
 
-    let popup = || Popup { session: Arc::default(), cmds: cmds.clone() };
-    let switcher = Shown::new(app.overlay(
-        layer(SWITCHER_NAMESPACE, (400.0, 160.0), ScreenEdge::Top, popups::switcher)
+    let popup = || Popup {
+        session: Arc::default(),
+        cmds: cmds.clone(),
+    };
+    // Everywhere, as the previews are given in the screen's coordinates.
+    let previews = Shown::new(
+        app.overlay(
+            layer(
+                PREVIEW_CHROME_NAMESPACE,
+                (1280.0, 800.0),
+                ScreenEdge::Top,
+                overview::previews,
+            )
+            .exclusive_zone(ExclusiveZone::Ignore)
+            .options(regions()),
+            popup(),
+        ),
+    );
+    let switcher = Shown::new(
+        app.overlay(
+            layer(
+                SWITCHER_NAMESPACE,
+                (400.0, 160.0),
+                ScreenEdge::Top,
+                popups::switcher,
+            )
             .interactive(false)
             .wayland_layer(WaylandLayer::Overlay)
             .exclusive_zone(ExclusiveZone::Ignore),
-        popup(),
-    ));
-    let banner = Shown::new(app.overlay(
-        layer(GTK_BANNERS_NAMESPACE, popups::BANNER_SIZE, ScreenEdge::Top, popups::banner_view)
+            popup(),
+        ),
+    );
+    let banner = Shown::new(
+        app.overlay(
+            layer(
+                GTK_BANNERS_NAMESPACE,
+                popups::BANNER_SIZE,
+                ScreenEdge::Top,
+                popups::banner_view,
+            )
             .options(regions()),
-        popup(),
-    ));
+            popup(),
+        ),
+    );
     let floating = |name, view| {
         layer(name, popups::OSD_SIZE, ScreenEdge::Bottom, view)
             .margin(popups::OSD_MARGIN)
@@ -117,9 +193,10 @@ pub fn run() {
             .exclusive_zone(ExclusiveZone::Ignore)
     };
     let osd = Shown::new(app.overlay(floating(OSD_NAMESPACE, popups::osd_view), popup()));
-    let workspace = Shown::new(
-        app.overlay(floating(WORKSPACE_POPUP_NAMESPACE, popups::workspace_view), popup()),
-    );
+    let workspace = Shown::new(app.overlay(
+        floating(WORKSPACE_POPUP_NAMESPACE, popups::workspace_view),
+        popup(),
+    ));
 
     // Runs on the session thread, after every change.
     let show = move |s: Arc<Session>| {
@@ -151,6 +228,13 @@ pub fn run() {
         dash.handle.resize(overview::dash_size(&s));
         dash.set(open);
 
+        let next = s.clone();
+        previews
+            .handle
+            .update(move |v: &mut Popup, _| v.session = next);
+        previews.handle.resize(s.screen);
+        previews.set(open && !s.searching && !s.previews.is_empty());
+
         let on = !s.locked;
         for (popup, on) in [
             (&switcher, on && s.switcher.is_some()),
@@ -161,14 +245,21 @@ pub fn run() {
             // The last content stays while a surface goes away.
             if on {
                 let next = s.clone();
-                popup.handle.update(move |v: &mut Popup, _| v.session = next);
+                popup
+                    .handle
+                    .update(move |v: &mut Popup, _| v.session = next);
             }
             popup.set(on);
         }
         if s.switcher.is_some() {
             let [x, y, width, height] = popups::switcher_rect(&s);
             switcher.handle.resize((width, height));
-            let at = OverlayPlacement::Rect { x, y, width, height };
+            let at = OverlayPlacement::Rect {
+                x,
+                y,
+                width,
+                height,
+            };
             switcher.handle.set_placement(Some(at));
         }
     };

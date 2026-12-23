@@ -11,14 +11,19 @@ use tuna_shell_control::gsettings::settings;
 /// Publishes now, and after every change.
 pub fn watch() {
     let all = Rc::new(
-        ["org.gnome.desktop.background", "org.gnome.desktop.interface", "org.gnome.desktop.screensaver"]
-            .map(settings),
+        [
+            "org.gnome.desktop.background",
+            "org.gnome.desktop.interface",
+            "org.gnome.desktop.screensaver",
+        ]
+        .map(settings),
     );
     let publish = {
         let all = all.clone();
         move || {
             let Some(text) = describe(&all) else { return };
-            let dir = std::env::var_os("XDG_RUNTIME_DIR").map_or_else(std::env::temp_dir, Into::into);
+            let dir =
+                std::env::var_os("XDG_RUNTIME_DIR").map_or_else(std::env::temp_dir, Into::into);
             if let Err(e) = write(&dir, &text) {
                 eprintln!("runa-tuna: the wallpaper was not published: {e}");
             }
@@ -36,24 +41,42 @@ pub fn watch() {
 fn describe([background, interface, screensaver]: &[Option<gio::Settings>; 3]) -> Option<String> {
     let background = background.as_ref()?;
     let text = |s: &gio::Settings, key: &str| {
-        let known = s.settings_schema().is_some_and(|schema| schema.has_key(key));
+        let known = s
+            .settings_schema()
+            .is_some_and(|schema| schema.has_key(key));
         known.then(|| s.string(key).to_string())
     };
-    let interface = |key| interface.as_ref().and_then(|s| text(s, key)).unwrap_or_default();
+    let interface = |key| {
+        interface
+            .as_ref()
+            .and_then(|s| text(s, key))
+            .unwrap_or_default()
+    };
     let desktop = picture(|key| text(background, key))?;
-    let lock = screensaver.as_ref().map_or(Some(desktop), |s| picture(|key| text(s, key)))?;
+    let lock = screensaver
+        .as_ref()
+        .map_or(Some(desktop), |s| picture(|key| text(s, key)))?;
     let dark = interface("color-scheme") == "prefer-dark";
     let uri = uri(|key| text(background, key).unwrap_or_default(), dark);
-    let lock_uri = screensaver.as_ref().and_then(|s| text(s, "picture-uri")).unwrap_or_default();
+    let lock_uri = screensaver
+        .as_ref()
+        .and_then(|s| text(s, "picture-uri"))
+        .unwrap_or_default();
     // Only local files, in the escaped form the compositor decodes.
     let lock_uri = gio::File::for_uri(&lock_uri)
         .path()
         .map_or(String::new(), |p| gio::File::for_path(p).uri().to_string());
     let primary = text(background, "primary-color")?;
     let accent = accent(&interface("accent-color"));
-    let metadata = BackgroundMetadata { version: 1, desktop, lock };
+    let metadata = BackgroundMetadata {
+        version: 1,
+        desktop,
+        lock,
+    };
     let metadata = serde_json::to_string(&metadata).ok()?;
-    Some(format!("{uri}\n{primary}\n{accent}\n{lock_uri}\n{metadata}\n"))
+    Some(format!(
+        "{uri}\n{primary}\n{accent}\n{lock_uri}\n{metadata}\n"
+    ))
 }
 
 /// The picture for the style in use, if there is to be one.
@@ -61,8 +84,16 @@ fn uri(get: impl Fn(&str) -> String, dark: bool) -> String {
     if get("picture-options") == "none" {
         return String::new();
     }
-    let for_dark = if dark { get("picture-uri-dark") } else { String::new() };
-    if for_dark.is_empty() { get("picture-uri") } else { for_dark }
+    let for_dark = if dark {
+        get("picture-uri-dark")
+    } else {
+        String::new()
+    };
+    if for_dark.is_empty() {
+        get("picture-uri")
+    } else {
+        for_dark
+    }
 }
 
 fn picture(get: impl Fn(&str) -> Option<String>) -> Option<PictureSettings> {
@@ -127,7 +158,10 @@ mod tests {
     #[test]
     fn a_bad_colour_is_black_and_a_bad_placement_nothing() {
         let found = picture(|key| Some(keys("zoom")(key))).unwrap();
-        assert_eq!((found.primary, found.secondary), ([0x02, 0x3c, 0x88], [0, 0, 0]));
+        assert_eq!(
+            (found.primary, found.secondary),
+            ([0x02, 0x3c, 0x88], [0, 0, 0])
+        );
         assert!(picture(|key| Some(keys("sideways")(key))).is_none());
     }
 }

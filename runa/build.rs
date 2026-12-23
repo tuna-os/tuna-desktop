@@ -11,11 +11,24 @@ fn main() {
             .join(context);
         println!("cargo:rerun-if-changed={}", dir.display());
         let files = std::fs::read_dir(&dir).expect("the GTK shell's icons are there");
-        let mut files: Vec<_> = files.map(|f| f.expect("a readable folder").path()).collect();
+        let mut files: Vec<_> = files
+            .map(|f| f.expect("a readable folder").path())
+            .collect();
         files.sort();
-        for file in files.iter().filter(|f| f.extension().is_some_and(|e| e == "svg")) {
-            let name = file.file_stem().expect("a file with an extension").to_string_lossy();
-            writeln!(list, "    ({name:?}, include_str!({:?})),", file.display().to_string()).unwrap();
+        for file in files
+            .iter()
+            .filter(|f| f.extension().is_some_and(|e| e == "svg"))
+        {
+            let name = file
+                .file_stem()
+                .expect("a file with an extension")
+                .to_string_lossy();
+            writeln!(
+                list,
+                "    ({name:?}, include_str!({:?})),",
+                file.display().to_string()
+            )
+            .unwrap();
         }
     }
     list.push_str("]\n");

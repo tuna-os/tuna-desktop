@@ -52,7 +52,9 @@ fn attach() -> Option<ControlClient> {
     let mut greeted = false;
     while Instant::now() < deadline {
         let step = if greeted {
-            control.poll().map(|h| matches!(h, Handled::Snapshot { .. }))
+            control
+                .poll()
+                .map(|h| matches!(h, Handled::Snapshot { .. }))
         } else {
             control.await_hello().map(|()| {
                 greeted = true;
@@ -96,7 +98,9 @@ fn run(commands: async_channel::Receiver<Cmd>, sink: Sink) {
     // Rune never touches GLib, so this thread takes the default context: GIO
     // and the notification policy deliver there.
     let context = glib::MainContext::default();
-    let _owner = context.acquire().expect("nothing else runs GLib's main loop");
+    let _owner = context
+        .acquire()
+        .expect("nothing else runs GLib's main loop");
 
     let control = attach();
     if control.is_none() {
@@ -116,7 +120,10 @@ fn run(commands: async_channel::Receiver<Cmd>, sink: Sink) {
 
     let interface = settings("org.gnome.desktop.interface");
     let core = Rc::new(RefCell::new(Core {
-        session: Session { connected: control.is_some(), ..Default::default() },
+        session: Session {
+            connected: control.is_some(),
+            ..Default::default()
+        },
         control,
         sink,
         entries: Vec::new(),
@@ -165,7 +172,8 @@ fn run(commands: async_channel::Receiver<Cmd>, sink: Sink) {
 }
 
 fn has(s: &gio::Settings, key: &str) -> bool {
-    s.settings_schema().is_some_and(|schema| schema.has_key(key))
+    s.settings_schema()
+        .is_some_and(|schema| schema.has_key(key))
 }
 
 fn boolean(s: &Option<gio::Settings>, key: &str) -> Option<bool> {
@@ -186,21 +194,30 @@ fn refresh(core: &Shared) {
         Some(s) => {
             // The desktop entries here go by their name without the extension.
             let ids = s.strv("favorite-apps");
-            ids.iter().map(|id| id.trim_end_matches(".desktop").to_owned()).collect()
-        },
+            ids.iter()
+                .map(|id| id.trim_end_matches(".desktop").to_owned())
+                .collect()
+        }
         None => Vec::new(),
     };
     let accent = c.interface.as_ref().filter(|s| has(s, "accent-color"));
-    c.session.accent =
-        crate::background::accent(&accent.map_or_else(Default::default, |s| s.string("accent-color")));
+    c.session.accent = crate::background::accent(
+        &accent.map_or_else(Default::default, |s| s.string("accent-color")),
+    );
     c.session.toggles = Toggles {
-        dark: c.interface.as_ref().map(|s| s.string("color-scheme") == "prefer-dark"),
+        dark: c
+            .interface
+            .as_ref()
+            .map(|s| s.string("color-scheme") == "prefer-dark"),
         night_light: boolean(&c.color, "night-light-enabled"),
         do_not_disturb: boolean(&c.notifications, "show-banners").map(|show| !show),
     };
     {
         let center = c.center.lock().unwrap_or_else(|e| e.into_inner());
-        let banner = center.banners().first().map(|n| (notice(n), n.urgency == Urgency::Critical));
+        let banner = center
+            .banners()
+            .first()
+            .map(|n| (notice(n), n.urgency == Urgency::Critical));
         c.session.notices = center.history().iter().rev().map(notice).collect();
         let (banner, critical) = banner.map_or((None, false), |(b, c)| (Some(b), c));
         if banner.as_ref().map(|b| b.id) != c.session.banner.as_ref().map(|b| b.id) {
@@ -233,8 +250,10 @@ fn read_control(control: &ControlClient, session: &mut Session) {
         .map(|w| Window {
             id: w.id,
             title: w.title.clone(),
-            app_id: w.app_id.clone().unwrap_or_default(),
-            app: w.app_id.as_deref().and_then(|id| match_app(id, &ids)).map(str::to_owned),
+            app: w
+                .app_id
+                .as_deref()
+                .map(|id| match_app(id, &ids).unwrap_or(id).to_owned()),
             focused: w.active,
         })
         .collect();
@@ -244,8 +263,9 @@ fn read_control(control: &ControlClient, session: &mut Session) {
     let (previews, hovered) = control.overview_previews();
     session.previews = previews.to_vec();
     session.hovered = hovered;
-    session.switcher =
-        model.is_switcher_open().then(|| (model.switcher_items(), model.switcher_selection()));
+    session.switcher = model
+        .is_switcher_open()
+        .then(|| (model.switcher_items(), model.switcher_selection()));
     let outputs = control.outputs();
     if let Some(o) = outputs.iter().find(|o| o.primary).or(outputs.first()) {
         session.screen = (o.width as f32, o.height as f32);
@@ -281,7 +301,11 @@ fn clock_settings(s: &gio::Settings) -> ClockSettings {
 
 /// Shows the time again when the next minute (or second) starts.
 fn tick_clock(core: &Shared) {
-    let seconds = core.borrow().clock.as_ref().is_some_and(|s| s.boolean("clock-show-seconds"));
+    let seconds = core
+        .borrow()
+        .clock
+        .as_ref()
+        .is_some_and(|s| s.boolean("clock-show-seconds"));
     let wait = clock::until_next(&jiff::ZonedDateTime::now().datetime(), seconds);
     let core = core.clone();
     glib::timeout_add_local_once(wait, move || {
@@ -328,24 +352,38 @@ fn watch_input_settings(core: &Shared) {
 }
 
 fn watch_control(core: &Shared) {
-    let watched = core.borrow().control.as_ref().map(|c| (c.as_raw_fd(), c.connection_generation()));
-    let Some((fd, generation)) = watched else { return };
+    let watched = core
+        .borrow()
+        .control
+        .as_ref()
+        .map(|c| (c.as_raw_fd(), c.connection_generation()));
+    let Some((fd, generation)) = watched else {
+        return;
+    };
     let source = core.clone();
-    glib_unix::unix_fd_add_local(fd, glib::IOCondition::IN | glib::IOCondition::HUP, move |_, _| {
-        let alive = drain(&source);
-        refresh(&source);
-        if !alive {
-            // The compositor restarts its shell with a new socket.
-            eprintln!("runa-tuna: the compositor closed the control socket");
-            std::process::exit(1);
-        }
-        let now = source.borrow().control.as_ref().map(|c| c.connection_generation());
-        if now != Some(generation) {
-            watch_control(&source);
-            return glib::ControlFlow::Break;
-        }
-        glib::ControlFlow::Continue
-    });
+    glib_unix::unix_fd_add_local(
+        fd,
+        glib::IOCondition::IN | glib::IOCondition::HUP,
+        move |_, _| {
+            let alive = drain(&source);
+            refresh(&source);
+            if !alive {
+                // The compositor restarts its shell with a new socket.
+                eprintln!("runa-tuna: the compositor closed the control socket");
+                std::process::exit(1);
+            }
+            let now = source
+                .borrow()
+                .control
+                .as_ref()
+                .map(|c| c.connection_generation());
+            if now != Some(generation) {
+                watch_control(&source);
+                return glib::ControlFlow::Break;
+            }
+            glib::ControlFlow::Continue
+        },
+    );
     // What came with the first snapshot is in the buffer already.
     drain(core);
 }
@@ -442,7 +480,11 @@ fn execute(core: &Shared, cmd: Cmd) {
         (Cmd::ToggleOverview, Some(control)) => control.toggle_overview().map(drop),
         (Cmd::CloseOverview, Some(control)) if open => control.toggle_overview().map(drop),
         (Cmd::AppGrid(show), Some(control)) => {
-            let opened = if show && !open { control.toggle_overview().map(drop) } else { Ok(()) };
+            let opened = if show && !open {
+                control.toggle_overview().map(drop)
+            } else {
+                Ok(())
+            };
             set_app_grid(c, show);
             opened
         }
@@ -450,9 +492,7 @@ fn execute(core: &Shared, cmd: Cmd) {
             c.session.searching = active;
             control.set_overview_search(active).map(drop)
         }
-        (Cmd::Activate(id), Some(control)) => control.activate_window(id).map(drop),
         (Cmd::CloseWindow(id), Some(control)) => control.close_window(id).map(drop),
-        (Cmd::Workspace(id), Some(control)) => control.focus_workspace(id).map(drop),
         (Cmd::OpenApp(id), _) => {
             open_app(c, &id, true);
             Ok(())
@@ -463,15 +503,21 @@ fn execute(core: &Shared, cmd: Cmd) {
         }
         (Cmd::Dark(on), _) => {
             let scheme = if on { "prefer-dark" } else { "default" };
-            c.interface.iter().for_each(|s| report(s.set_string("color-scheme", scheme)));
+            c.interface
+                .iter()
+                .for_each(|s| report(s.set_string("color-scheme", scheme)));
             Ok(())
         }
         (Cmd::NightLight(on), _) => {
-            c.color.iter().for_each(|s| report(s.set_boolean("night-light-enabled", on)));
+            c.color
+                .iter()
+                .for_each(|s| report(s.set_boolean("night-light-enabled", on)));
             Ok(())
         }
         (Cmd::DoNotDisturb(on), _) => {
-            c.notifications.iter().for_each(|s| report(s.set_boolean("show-banners", !on)));
+            c.notifications
+                .iter()
+                .for_each(|s| report(s.set_boolean("show-banners", !on)));
             Ok(())
         }
         (Cmd::Invoke(id, action), _) => {
@@ -483,14 +529,20 @@ fn execute(core: &Shared, cmd: Cmd) {
         }
         (Cmd::Dismiss(id), _) => {
             let _ = c.bus.dismiss_banner(id as u32, DISMISSED);
-            c.center.lock().unwrap_or_else(|e| e.into_inner()).remove(id);
+            c.center
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .remove(id);
             Ok(())
         }
         (Cmd::ClearNotices, _) => {
             for n in &c.session.notices {
                 let _ = c.bus.dismiss_banner(n.id as u32, DISMISSED);
             }
-            c.center.lock().unwrap_or_else(|e| e.into_inner()).clear_history();
+            c.center
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .clear_history();
             Ok(())
         }
         // No compositor, or an overview that is closed already.
@@ -520,7 +572,10 @@ fn open_app(c: &mut Core, id: &str, focus: bool) {
         .collect();
     let recent = c.control.as_ref().and_then(|control| {
         let used = control.model().mru_order();
-        used.iter().find(|w| running.contains(w)).or(running.first()).copied()
+        used.iter()
+            .find(|w| running.contains(w))
+            .or(running.first())
+            .copied()
     });
     if let Some(window) = recent {
         if let Some(control) = c.control.as_mut() {
@@ -542,12 +597,13 @@ fn open_app(c: &mut Core, id: &str, focus: bool) {
 
 /// Big enough for search results, and for the dash on a screen of twice the density.
 fn app_icon(name: &str) -> Option<rune::Pixels> {
-    adw::icon::picture(name, 96, 2)
+    adw::icon::picture(name, 96, 2, adw::shell::overview_text())
 }
 
 /// Lists the applications now and whenever one is installed or removed.
 fn watch_apps(core: &Shared) {
-    let (found, list) = async_channel::unbounded::<(Vec<AppEntry>, Vec<App>, Option<rune::Pixels>)>();
+    let (found, list) =
+        async_channel::unbounded::<(Vec<AppEntry>, Vec<App>, Option<rune::Pixels>)>();
     let load = move || {
         let found = found.clone();
         // Reading and rasterizing a few hundred icons takes a while.
@@ -601,8 +657,13 @@ fn watch_battery(core: &Shared) {
             let get = |name| device.cached_property(name);
             let present = get("IsPresent").and_then(|v| v.get::<bool>()) == Some(true);
             core.borrow_mut().session.battery = present.then(|| Battery {
-                percent: get("Percentage").and_then(|v| v.get::<f64>()).unwrap_or(0.0).round() as u8,
-                icon: get("IconName").and_then(|v| v.get::<String>()).unwrap_or_default(),
+                percent: get("Percentage")
+                    .and_then(|v| v.get::<f64>())
+                    .unwrap_or(0.0)
+                    .round() as u8,
+                icon: get("IconName")
+                    .and_then(|v| v.get::<String>())
+                    .unwrap_or_default(),
             });
             refresh(&core);
         };

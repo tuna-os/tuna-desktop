@@ -15,7 +15,12 @@ pub struct ClockSettings {
 
 impl Default for ClockSettings {
     fn default() -> Self {
-        Self { twelve_hour: false, weekday: true, date: true, seconds: false }
+        Self {
+            twelve_hour: false,
+            weekday: true,
+            date: true,
+            seconds: false,
+        }
     }
 }
 
@@ -82,9 +87,23 @@ mod tests {
     fn clock_follows_the_settings() {
         let t = date(2026, 3, 7).at(15, 4, 9, 0);
         let s = ClockSettings::default();
-        assert_eq!(text(&t, ClockSettings { weekday: false, ..s }), "Mar 7\u{2002}15:04");
+        assert_eq!(
+            text(
+                &t,
+                ClockSettings {
+                    weekday: false,
+                    ..s
+                }
+            ),
+            "Mar 7\u{2002}15:04"
+        );
         assert_eq!(text(&t, s), "Sat Mar 7\u{2002}15:04");
-        let bare = ClockSettings { weekday: false, date: false, twelve_hour: true, seconds: true, ..s };
+        let bare = ClockSettings {
+            weekday: false,
+            date: false,
+            twelve_hour: true,
+            seconds: true,
+        };
         assert_eq!(text(&t, bare), "\u{2007}3:04:09 PM");
     }
 
@@ -110,9 +129,18 @@ mod tests {
     fn month_pages_start_on_sunday() {
         let page: Vec<Date> = month_page(jiff::civil::date(2026, 12, 23)).collect();
         assert_eq!(page.len(), 42);
-        assert_eq!((page[0], page[41]), (jiff::civil::date(2026, 11, 29), jiff::civil::date(2027, 1, 9)));
+        assert_eq!(
+            (page[0], page[41]),
+            (
+                jiff::civil::date(2026, 11, 29),
+                jiff::civil::date(2027, 1, 9)
+            )
+        );
         // A month that starts on a Sunday starts its page.
-        assert_eq!(month_page(jiff::civil::date(2026, 2, 5)).next(), Some(jiff::civil::date(2026, 2, 1)));
+        assert_eq!(
+            month_page(jiff::civil::date(2026, 2, 5)).next(),
+            Some(jiff::civil::date(2026, 2, 1))
+        );
         assert!(is_weekend(page[0]) && !is_weekend(page[1]));
     }
 }

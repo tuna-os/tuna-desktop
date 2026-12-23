@@ -8,6 +8,7 @@ use adw::icon::symbolic;
 use adw::shell;
 use rune::*;
 
+use crate::popups::Popup;
 use crate::session::{App, Cmd, Cmds, DashItem, Session};
 
 /// The search surface with the entry only, and with results under it.
@@ -19,7 +20,13 @@ pub const RESULTS_HEIGHT: f32 = 240.0;
 /// An app under its icon, `size` points big.
 fn tile(s: &Session, app: &App, size: f32, selected: bool) -> El {
     let picture = s.icon(Some(app));
-    shell::app_tile(&format!("app-{}", app.id), &app.name, picture, size, selected)
+    shell::app_tile(
+        &format!("app-{}", app.id),
+        &app.name,
+        picture,
+        size,
+        selected,
+    )
 }
 
 pub struct Search {
@@ -32,7 +39,12 @@ pub struct Search {
 
 impl Search {
     pub fn new(cmds: Cmds) -> Self {
-        Self { session: Arc::default(), cmds, edit: TextEdit::default(), selected: 0 }
+        Self {
+            session: Arc::default(),
+            cmds,
+            edit: TextEdit::default(),
+            selected: 0,
+        }
     }
 
     pub fn set(&mut self, session: Arc<Session>) {
@@ -56,7 +68,8 @@ impl Search {
 
     fn edited(&mut self) {
         self.selected = 0;
-        self.cmds.send(Cmd::Searching(!self.edit.text.trim().is_empty()));
+        self.cmds
+            .send(Cmd::Searching(!self.edit.text.trim().is_empty()));
     }
 
     fn escape(&mut self) {
@@ -117,6 +130,8 @@ pub fn search(s: &Search, _: &mut Cx<Search>) -> El {
                 .single_line()
                 .grow(1.0)
                 .color(color)
+                // It waits for text out of sight.
+                .caret_color(if typed { color } else { Color::TRANSPARENT })
                 .placeholder("Type to search", color.alpha(0.5))
                 .on_edit(|s: &mut Search| &mut s.edit)
                 .on_input_change(|s: &mut Search, _| s.edited())
@@ -158,11 +173,14 @@ pub struct Grid {
 const CELL: f32 = 113.0;
 const CELL_GAP: f32 = 12.0;
 
-/// Every application, by name. It scrolls; GNOME's grid has pages.
+/// The other applications, by name. It scrolls; GNOME's grid has pages.
 pub fn grid(g: &Grid, cx: &mut Cx<Grid>) -> El {
     let width = cx.window_size().0;
     let columns = (((width - 2.0 * 48.0 + CELL_GAP) / (CELL + CELL_GAP)) as usize).clamp(1, 8);
-    let cells = g.session.apps.iter().map(|app| {
+    // As in GNOME, what is pinned to the dash is only there.
+    let pinned = &g.session.favorites;
+    let apps = g.session.apps.iter().filter(|a| !pinned.contains(&a.id));
+    let cells = apps.map(|app| {
         let id = app.id.clone();
         tile(&g.session, app, 64.0, false)
             .on_press(move |g: &mut Grid| g.cmds.send(Cmd::OpenApp(id.clone())))
@@ -175,6 +193,42 @@ pub fn grid(g: &Grid, cx: &mut Cx<Grid>) -> El {
         .scroll(ScrollSpec::default())
         .py(24.0)
         .child(row().w(inner).flex_wrap().gap(CELL_GAP).children(cells))
+}
+
+/// What the shell adds to the previews that the compositor draws: each window's app, and the
+/// title and close button of the one under the pointer.
+pub fn previews(p: &Popup, cx: &mut Cx<Popup>) -> El {
+    let s = &*p.session;
+    let width = cx.window_size().0;
+    let mut page = el().w_full().h_full();
+    for preview in &s.previews {
+        let Some(window) = s.window(preview.window) else {
+            continue;
+        };
+        let at = [preview.x, preview.y, preview.width, preview.height].map(|v| v as f32);
+        let app = window.app.as_deref().and_then(|a| s.app(a));
+        let (x, y) = shell::window_icon_at(at);
+        page = page.child(shell::app_icon(s.icon(app), shell::WINDOW_ICON).absolute(x, y));
+        if s.hovered != Some(window.id) {
+            continue;
+        }
+        // Centred under the icon, as far as the screen goes.
+        let room = 2.0 * (x + shell::WINDOW_ICON / 2.0).min(width - x - shell::WINDOW_ICON / 2.0);
+        let caption = row()
+            .w(room)
+            .justify_center()
+            .child(shell::window_caption(&window.title).max_w(room - 24.0));
+        let left = x + (shell::WINDOW_ICON - room) / 2.0;
+        page = page.child(caption.absolute(left, y + shell::WINDOW_ICON + 6.0));
+
+        let id = window.id;
+        let (x, y, ..) = preview.close_button();
+        let close = shell::window_close(&format!("close-{id}"), "Close window")
+            .on_press(move |p: &mut Popup| p.cmds.send(Cmd::CloseWindow(id)))
+            .hit();
+        page = page.child(close.absolute(x as f32, y as f32));
+    }
+    page
 }
 
 pub struct Dash {
@@ -216,7 +270,11 @@ pub fn dash_view(d: &Dash, _: &mut Cx<Dash>) -> El {
         bar = bar.child(icon);
     }
     let shown = s.app_grid;
-    let picture = symbolic("view-app-grid-symbolic", shell::DASH_ICON, shell::search_color(true));
+    let picture = symbolic(
+        "view-app-grid-symbolic",
+        shell::DASH_ICON,
+        shell::search_color(true),
+    );
     bar.child(
         shell::dash_item("show-apps", "Show Apps", picture, false, shown)
             .checked(shown)

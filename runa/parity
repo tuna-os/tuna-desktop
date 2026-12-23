@@ -144,6 +144,10 @@ class Capture:
         self.key("super")
         self.overview(True)
         self.shot("07-overview-windows", 1.5)
+        # Over the lowest window, whose close button is clear of the others.
+        self.run("xdotool", "mousemove", "640", "560")
+        self.shot("07b-overview-hover", 1)
+        self.park()
         self.key("Escape")
         self.overview(False)
         time.sleep(0.6)

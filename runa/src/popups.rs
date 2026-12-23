@@ -45,25 +45,35 @@ pub fn switcher_rect(s: &Session) -> [f32; 4] {
 
 pub fn switcher(p: &Popup, _: &mut Cx<Popup>) -> El {
     let s = &*p.session;
-    let Some((items, chosen)) = &s.switcher else { return el() };
+    let Some((items, chosen)) = &s.switcher else {
+        return el();
+    };
     let (_, icon) = switcher_fit(items.len(), s.screen.0);
     let cells = items.iter().map(|id| {
-        let window = s.window(*id);
-        let app = window.and_then(|w| w.app.as_deref()).and_then(|a| s.app(a));
-        let (title, id_) = window.map_or(("", ""), |w| (&w.title, &w.app_id));
-        let name = app.map_or(id_, |a| &a.name);
+        let on = Some(*id) == *chosen;
         let key = format!("switch-{id}");
-        shell::switcher_item(&key, title, name, s.icon(app), icon, Some(*id) == *chosen)
+        let window = s.window(*id);
+        let title = window.map_or("", |w| &w.title);
+        let id = window.and_then(|w| w.app.as_deref()).unwrap_or_default();
+        let app = s.app(id);
+        let name = app.map_or(id, |a| &a.name);
+        shell::switcher_item(&key, title, name, s.icon(app), icon, on)
     });
     let row = row().gap(shell::SWITCHER_GAP).children(cells);
-    col().w_full().h_full().padding(SWITCHER_MARGIN).child(shell::switcher().w_full().child(row))
+    col()
+        .w_full()
+        .h_full()
+        .padding(SWITCHER_MARGIN)
+        .child(shell::switcher().w_full().child(row))
 }
 
 /// Wide enough for GNOME's banner, and as high as the longest one.
 pub const BANNER_SIZE: (f32, f32) = (521.0, 260.0);
 
 pub fn banner_view(p: &Popup, _: &mut Cx<Popup>) -> El {
-    let Some(n) = &p.session.banner else { return el() };
+    let Some(n) = &p.session.banner else {
+        return el();
+    };
     let id = n.id;
     let close = shell::message_button("close-banner", "Close", "window-close-symbolic")
         .on_press(move |p: &mut Popup| p.cmds.send(Cmd::Dismiss(id)));
@@ -112,8 +122,13 @@ pub fn osd_view(p: &Popup, _: &mut Cx<Popup>) -> El {
 }
 
 pub fn workspace_view(p: &Popup, _: &mut Cx<Popup>) -> El {
-    let Some((index, count)) = p.session.workspace_popup else { return el() };
-    floating(shell::workspace_switcher(count.min(12) as usize, index as usize))
+    let Some((index, count)) = p.session.workspace_popup else {
+        return el();
+    };
+    floating(shell::workspace_switcher(
+        count.min(12) as usize,
+        index as usize,
+    ))
 }
 
 #[cfg(test)]
@@ -122,7 +137,10 @@ mod tests {
 
     #[test]
     fn switcher_shrinks_to_fit_the_screen() {
-        assert_eq!(switcher_fit(3, 1280.0), (3.0 * 127.0 + 2.0 * 12.0 + 26.0, 96.0));
+        assert_eq!(
+            switcher_fit(3, 1280.0),
+            (3.0 * 127.0 + 2.0 * 12.0 + 26.0, 96.0)
+        );
         let (w, icon) = switcher_fit(12, 1280.0);
         assert!(w <= 1280.0 - 48.0 && icon < 96.0, "{w} {icon}");
     }
