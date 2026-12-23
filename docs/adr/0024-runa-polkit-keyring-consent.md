@@ -1,7 +1,7 @@
 # ADR 0024: polkit, keyring, network password and consent dialogs in Runa
 
-- Status: Proposed; owner decision pending. The parts that handle passwords also need a security
-  review before any code
+- Status: Proposed; owner decision pending. A first version is built on the Runa branch and has had
+  no security review; it needs one before any of it is used on `main`
 - Date: 2026-12-23
 - Owner: project
 - Related: [#2568](https://github.com/tuna-os/tuna-desktop/issues/2568),
@@ -11,19 +11,24 @@
   [ADR 0010](0010-same-uid-trusted-identity.md) (same-user trust limits),
   [ADR 0018](0018-rune-ui-framework-evaluation.md) (Rune does not replace GTK)
 
-Nothing here is implemented. Runa is a proof of concept on the branch
-[`claude/upbeat-dirac-m6jn8d`](https://github.com/tuna-os/tuna-desktop/tree/claude/upbeat-dirac-m6jn8d);
-statements about it are from commit `1c6da408e87c`. This record does not bring Runa or Rune to
-`main`, and does not change ADR 0018. Statements about other projects are from reading their
-source on 2026-12-23, not from running them: GeoClue `d76cf14`, polkit `d19a62d`,
+Runa is a proof of concept on the branch
+[`claude/upbeat-dirac-m6jn8d`](https://github.com/tuna-os/tuna-desktop/tree/claude/upbeat-dirac-m6jn8d).
+While this record was being written, the owner asked for the dialogs there, and five of the seven
+were built (`d4ce999d`, described in the branch's
+[prompts.md](https://github.com/tuna-os/tuna-desktop/blob/claude/upbeat-dirac-m6jn8d/docs/spec/runa/prompts.md)).
+That settles neither the design for `main` nor the security review. This record proposes the design.
+It does not bring Runa or Rune to `main`, and does not change ADR 0018.
+
+Statements about the branch are from reading it at `4ee14466`, not from running it. Statements about
+other projects are from reading their source on 2026-12-23: GeoClue `d76cf14`, polkit `d19a62d`,
 gcr `f54fba9` and its 3.41 branch, NetworkManager `main`, and Rune at the revision Runa pins.
 
 ## Context
 
-The GTK shell answers seven kinds of request that Runa does not. Each mixes a part that talks to a
-service with a part that draws, to a different degree:
+The GTK shell answers seven kinds of request. On `main`, each mixes a part that talks to a service
+with a part that draws, to a different degree:
 
-| Request | In `crates/shell-gtk/src` | Is the service part separate from GTK today? |
+| Request | In `crates/shell-gtk/src` | Is the service part separate from GTK on `main`? |
 |---|---|---|
 | Keyring | `keyring_prompter.rs`, `keyring_exchange.rs`, `keyring_dialog.rs` | Nearly: `Core` does no I/O, and the dialog is behind the `Surface` trait. Only `start` and the dialog's event type tie it to GTK |
 | polkit | `polkit.rs` | Partly: `Requests` and `HelperSession` have no widgets, but `PolkitAgent` owns both the D-Bus object and the dialog |
@@ -32,6 +37,10 @@ service with a part that draws, to a different degree:
 | Shortcuts | `shortcut_consent.rs` | No: one type looks up the verdict and draws |
 | Clipboard history | `clipboard_consent.rs` | No, but the compositor makes the decision and only asks |
 | Window list | `compass_windows.rs`, `windows_consent.rs` | The contract is, behind the `Backend` trait; the prompt is not |
+
+On the branch, the first five are split: the service files have no GTK in them, the windows are in
+files of their own, and Runa includes the service files by path. Runa has neither clipboard history
+nor the window list, so nothing asks for those two.
 
 Runa has the right shape for sharing. Its session thread runs a GLib main loop and owns all
 D-Bus work, its surfaces draw an immutable `Session` and send commands, and the lock screen already
@@ -54,32 +63,35 @@ GTK, Rune or Wayland; a rule in `.crate-boundaries.toml` enforces that. Both she
 
 The code is **moved, not copied**, one service per pull request on `main`, with no change in
 behaviour: the existing `G-KEYRING-*`, `G-POLKIT*`, `G-QS-LOCATION*`, `G-SHORTCUT-CONSENT`,
-`G-CLIPBOARD-*` and `G-WINDOWS` assertions must pass unchanged. The keyring goes first, because it is
-nearly separate already.
+`G-CLIPBOARD-*` and `G-WINDOWS` assertions must pass unchanged. For five of the seven, the branch's
+split is the starting point. The keyring goes first, because it is nearly separate already.
 
 The moves wait until #2569 decides that Runa goes on. Without a second shell they are churn in
-security code. The refusals below do not wait.
+security code. Until then the branch keeps its split and includes the files by path.
 
-### 2. Until then Runa refuses at once, and nothing waits
+### 2. Where Runa has no dialog it refuses at once, and nothing waits
 
-Doing nothing is right for some services and wrong for others:
+The five dialogs on the branch replace a refusal. This rule holds for the rest: a service Runa does
+not have yet, and any dialog that the security review takes out again. Doing nothing is right for
+some services and wrong for others:
 
-| Request | With nothing in Runa | What Runa does |
+| Request | With nothing in Runa | What Runa does without a dialog |
 |---|---|---|
 | polkit | Refused at once: polkit returns the result without a challenge | **Registers no agent.** One that refuses would take precedence over the fallback agent `pkttyagent --fallback` registers, and so break `pkexec` in a terminal |
-| Network passwords | Refused at once: NetworkManager reports that no agent is available. Networks whose secrets NetworkManager stores itself still connect | **Registers no agent.** For a new network Runa keeps opening Settings, as it does now |
+| Network passwords | Refused at once: NetworkManager reports that no agent is available. Networks whose secrets NetworkManager stores itself still connect | **Registers no agent.** Runa then opens Settings for a new network, as it did before it had the dialog |
 | Window list | Refused at once: Runa owns `org.gnome.Shell` but has no such object | **Nothing** |
 | Keyring | Fails at once, unless gcr 3's `gcr-prompter` is installed: D-Bus then starts that, a dialog outside the shell | **Owns `org.gnome.keyring.SystemPrompter`** (without queueing or taking it from another owner) and answers `BeginPrompting` with `org.freedesktop.DBus.Error.Failed` |
 | Location | **Waits.** `GetClient` is queued until an agent registers, with no time limit. A client whose agent has gone waits five seconds in `Start` | **Registers a GeoClue agent** under the allowed id `tuna-shell`, with `MaxAccuracyLevel` 0 and `AuthorizeApp` always false. This also refuses system programs, which without an agent would wait. Where GeoClue's configuration does not allow that id, requests still wait; the Marlin image allows it |
 | Shortcuts | **Waits.** The compositor keeps the request pending, and starts no other until it is answered, the session locks or another window gets the focus | **Answers `ShortcutConsent` with `allow: false`** as soon as it arrives |
-| Clipboard history | The app is refused at once, but the prompt stays pending and holds up the queue behind it | **Answers `ClipboardConsent` with `allow: None`** as soon as it arrives |
+| Clipboard history | Refused at once: the compositor keeps no history until the shell turns it on, which Runa does not, and it only asks while history is on | **Nothing.** If Runa turns history on before it has the dialog, it answers `ClipboardConsent` with `allow: None`; otherwise the first prompt stays pending and holds up the queue behind it |
 
 A refusal never saves a verdict: the user has not been asked, and the GTK shell reads the same
 stores. So the clipboard's answer is `None`, not `Some(false)`, which the compositor would remember.
-Runa also ignores saved grants for now. Each refusal writes one line to the log with the kind of
-request, without the app's text. When a dialog lands, its refusal goes in the same pull request.
+Each refusal writes one line to the log with the kind of request, without the app's text.
 
 ### 3. A password has one way through, and it isn't `Session`
+
+These are the rules. The branch follows some of them; the table after them says where it does not.
 
 1. **Its own type.** The shared crate has a secret type that is wiped when dropped, prints as
    redacted, and is not `Clone`, `PartialEq` or serialisable. `Secret` in `tuna-shell-control` is
@@ -90,8 +102,7 @@ request, without the app's text. When a dialog lands, its refusal goes in the sa
    one. Runa's answer is then "keep it" or a new one. The GTK dialog, which shows it today, fetches
    it with a separate call that moves the secret out once.
 3. **Not in `Cmd`.** `Cmd` is cloned, compared and printed. Answers go from the surface to the session
-   thread through a channel of their own, by move. The lock screen's `Cmd::Answer` predates this
-   and should follow.
+   thread through a channel of their own, by move. That goes for the lock screen's answers too.
 4. **In the surface, Rune's `SecretInput`,** not `TextEdit`: it cannot be cloned, is always secure
    and is wiped, and `take_secret` moves the text out. The field is emptied when the dialog is
    answered, cancelled, replaced or locked away.
@@ -105,69 +116,81 @@ What stays: Rune keeps a copy for each frame and wipes it, but text shaping may 
 while the password is revealed. GLib's D-Bus messages and the socket buffers are not wiped. This
 lowers the number of copies and is no defence against a process of the same user (ADR 0010).
 
-**The check that proves it** is `runa/secrets`, a script on the branch modelled on its `runa/locks`.
-In a headless session it opens the polkit, keyring and network dialogs against the stand-ins that
-the GTK proof uses, types a different random password into each, and then:
+| Rule | The branch at `4ee14466` |
+|---|---|
+| 1. Own type | **Not yet.** Answers are `tuna-shell-control`'s `Secret` until the session thread wraps them in `Zeroizing`. The network agent takes them, and holds stored ones, as a plain `String` |
+| 2. Not in a view | Followed: `Session` says only that there is a stored password. But its fields carry a `network_secrets::Field`, which has room for a value and is emptied by hand; the type should not allow one |
+| 3. Not in `Cmd` | **Not yet.** `Cmd::Reply` and the lock screen's `Cmd::Answer` carry them. Both print as redacted |
+| 4. `SecretInput` | **Not yet.** The dialog uses a secure `TextEdit` and copies its text to send it. It empties the fields for a new question, when the service asks for that, when the question is over and at the lock |
+| 5. Not in the log | Followed for what the check types |
+| 6. Not in the accessibility tree | Checked in a session only for polkit, with the password hidden; a unit test does the same for one dialog |
 
-- searches the accessibility tree while the password is hidden and again while it is revealed, and
-  the session's log at the end; finding one of the passwords fails the check
-- does so after an accepted, a refused and a cancelled request, and one ended by the lock
-- makes sure that the stand-in received the password, so that an empty field cannot pass
+**The check that proves it** is `runa/prompts`, a script that is on the branch already. In headless
+sessions it has stand-ins for polkit, NetworkManager, a keyring and GeoClue ask, answers them, makes
+sure that the stand-in received the password, so that an empty field cannot pass, and searches the
+log for everything typed. To prove the rules above it still has to:
 
-`Session` cannot be searched from outside, so a unit test beside it feeds each prompt's answer
-through the session thread and searches everything `Session` and `Cmd` print, as
-`what_is_typed_on_the_lock_screen_stays_there` does for the lock screen. The secret type gets
-compile-fail tests for `Clone` and serialisation, and one that its `Debug` is redacted. The branch
-runs no tests in CI yet ([#2566](https://github.com/tuna-os/tuna-desktop/issues/2566)); until it
-does, a pull request with one of these dialogs quotes the output of `runa/secrets`.
+- type a different random password into each dialog
+- search the accessibility tree for it in the network and keyring dialogs too, and in all three
+  again while it is revealed
+- do so, and search the log, after an accepted, a refused and a cancelled request, and after one
+  that the lock interrupted, which has not been tried in a session
+
+`Session` cannot be searched from outside, so a unit test beside it feeds each prompt's answer, and
+a stored network password, through the session thread and searches everything `Session` and `Cmd`
+print. The branch's `a_password_goes_out_once_with_its_question_and_nowhere_else` does this for one
+dialog's `Cmd` and what it draws, not for `Session`. The secret type gets compile-fail tests for
+`Clone` and serialisation, and one that its `Debug` is redacted. The branch runs no tests in CI yet
+([#2566](https://github.com/tuna-os/tuna-desktop/issues/2566)); until it does, a change to one of
+these dialogs quotes the output of `runa/prompts`.
 
 ## Alternatives
 
 - **Write the service parts again for Runa.** Fast for one dialog, but gives two versions of the
   keyring's key exchange, polkit's helper protocol and the lock rules, to review and fix twice.
-- **Include the GTK shell's files by path,** as Runa does with `logic.rs`. Works only for files
-  without GTK, which of these is `keyring_exchange.rs`. The rest must be taken apart first, and
-  then a crate is no more work and has a checked boundary.
+- **Go on including the GTK shell's files by path,** as the branch does since the split. Good enough
+  for a proof of concept. But each shell has to declare the same modules, and only Runa's build,
+  which `main` does not have, would notice GTK coming back into one. A crate has a checked boundary.
 - **A separate GTK program that draws these dialogs for both shells.** Leaves passwords out of Rune
   altogether, but it needs its own trusted identity (ADR 0010, still open), its own supervision and
   a way to follow the lock. Worth another look if the security review rejects Rune for passwords.
 - **Register an agent that refuses, for every service.** Uniform, but breaks `pkexec` in a terminal.
-- **Leave everything as it is until the dialogs exist.** Location and shortcut requests hang.
+- **Do nothing where a dialog is missing.** Location and shortcut requests hang.
 
 ## Consequences
 
-- Runa stays for nested and headless use. Actions that need polkit fail in it, except from a
-  terminal; a locked keyring stays locked; nothing gets a location, which includes what the desktop
-  itself asks GeoClue for.
+- Runa stays for nested and headless use until the review is done.
+- If the review takes a dialog out, its refusal comes back: without polkit's, actions that need it
+  fail except from a terminal; without the keyring's, a locked keyring stays locked; without
+  location's, nothing gets a location, which includes what the desktop itself asks GeoClue for.
 - `main` gains a crate and the GTK shell loses code, with no change for users. The service parts can
   be tested without a display.
-- If Runa is dropped, only the refusals and this record were spent.
+- If Runa is dropped, `main` has changed only by this record.
 - No parity row changes.
 
 ## Issues to file once this is accepted
 
-None is filed yet. In order; those marked † handle passwords or authorisation and need the security
-review first.
+None is filed yet, and #2568 stays open until they are. In order; those marked † handle passwords or
+authorisation.
 
-1. **Runa: refuse location, shortcut, clipboard and keyring requests at once.** On the branch. Tests:
-   each is answered within a second, a second shortcut request is not blocked by the first, no
-   verdict is saved, and `pkexec` in a terminal still asks there.
-2. **† Shared crate `tuna-shell-agents`: the secret type, the boundary rule and the keyring.** On
-   `main`, after #2569, as are 3 to 5.
-3. **† Move the polkit agent,** with its rules for the lock screen.
-4. **† Move the network agent,** with stored passwords out of the view.
+1. **† Security review of the dialogs on the branch,** against this record and `prompts.md`. It says
+   which dialogs stay; one that goes is replaced by its refusal from part 2.
+2. **† Runa: close the gaps in part 3.** On the branch: the secret type, the answer channel, for the
+   lock screen too, `SecretInput`, a `Session` that has no room for a secret, and the missing parts
+   of `runa/prompts` and the unit test.
+3. **† Shared crate `tuna-shell-agents`: the secret type, the boundary rule and the keyring.** On
+   `main`, after the review and #2569, as are 4 to 6.
+4. **† Move the polkit agent,** with its rules for the lock screen.
+5. **† Move the network agent,** with stored passwords out of the view.
    Today `Field` in `network_secrets.rs` holds one in a plain `String` and can be cloned and printed.
-5. **† Move location and the three consent prompts,** which share one view: a question, Deny and Allow.
-6. **† Runa: the consent and location dialogs.** On the branch, after 5. No passwords, so they come
-   first and prove the pattern.
-7. **† Runa: polkit, keyring and network password dialogs, with `runa/secrets`.** One pull request for
-   each dialog; the first brings the script and the answer channel, and moves the lock screen to it.
+6. **† Move location and the three consent prompts,** which share one view: a question, Deny and Allow.
+7. **Runa: use the crate** in place of the files included by path. On the branch, after each move.
 
 ## Questions for the owner
 
 1. Is one shared crate right, and may the moves wait for #2569? *Proposed: yes to both.*
-2. May Runa refuse location altogether, also for the desktop's own use? *Proposed: yes. The
-   alternative is that requests hang.*
+2. Where a dialog is missing or taken out, may Runa refuse location altogether, also for the
+   desktop's own use? *Proposed: yes. The alternative is that requests hang.*
 3. May a password be typed into Rune at all? *Proposed: yes, for nested and headless use, after the
    review. The lock screen's review
    ([#2567](https://github.com/tuna-os/tuna-desktop/issues/2567)) asks the same question, so one
