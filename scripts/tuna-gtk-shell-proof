@@ -934,7 +934,8 @@
 #               its crash budget. The toggle menu's switch row reports and
 #               its progress row follows in place. Its indicator reacts to a press and
 #               supersedes a tray item only while it runs. A panel icon
-#               follows its extension's warning and error tones. The dev CLI
+#               and a panel menu follow their extension's accent, warning and
+#               error tones, and a Quick Settings toggle its accent. The dev CLI
 #               streams stderr across rebuilds and removes its extension
 #               on exit (docs/extensions.md).
 #   G-PANEL-EXT-PLACEMENT Custom Command Menu at Bluefin's left,
@@ -4548,9 +4549,12 @@ EXT
     rm -f "$EXT_OTHER_MANIFEST"
     rm -f "$EXT_NEEDS_MANIFEST"
 
-    # Tones (#1969): the Tone sample's panel icon turns warning, then error,
-    # then plain again, one press each. The description names the tone and the
-    # icon's own pixels show that libadwaita's class colours it.
+    # Tones (#1969, #2576): the Tone sample's panel icon and panel menu turn
+    # accent, warning, error, then plain again, one press of the icon each.
+    # The description names the tone and the icon's own pixels show that
+    # libadwaita's class colours it. Its Quick Settings toggle is checked in
+    # accent: off, as the icon; on, by its description only, since it then
+    # keeps its own colour over the accent fill.
     EXT_TONE_ID=org.tuna.extensions.Tone
     EXT_TONE_MANIFEST="$EXT_DIR/$EXT_TONE_ID.toml"
     cat >"$EXT_TONE_MANIFEST.new" <<EXT
@@ -4558,23 +4562,44 @@ id = "$EXT_TONE_ID"
 name = "Tone"
 exec = "$EXT_BIN"
 api = 1
-capabilities = ["add-indicator"]
+capabilities = ["add-indicator", "add-panel-menu", "add-quick-settings-toggle"]
 EXT
     mv -f "$EXT_TONE_MANIFEST.new" "$EXT_TONE_MANIFEST"
-    # ext_tone normal|warning|error: the button is described, and coloured, so.
+    # ext_tone normal|accent|warning|error: the icon and the menu's button
+    # are described, and coloured, so.
     ext_tone() {
-        ext_dump && scrot -o "$ARTIFACTS/ext-tone-$1.png" >/dev/null &&
+        ext_dump && scrot -o "$ARTIFACTS/ext-tone-$1.png" >/dev/null || return 1
+        for ext_toned in "Tone" "Tone menu"; do
             "$PY" "$ROOT/scripts/lib/tuna-icon-tone.py" "$ARTIFACTS/a11y-ext.json" \
-                "$ARTIFACTS/ext-tone-$1.png" Tone "$1" >"$ARTIFACTS/ext-tone-$1.txt" 2>&1
+                "$ARTIFACTS/ext-tone-$1.png" "$ext_toned" "$1" || return 1
+        done >"$ARTIFACTS/ext-tone-$1.txt" 2>&1
+    }
+    # ext_tone_toggle off|on: the toggle is in that state and in accent.
+    ext_tone_toggle() {
+        ext_dump && scrot -o "$ARTIFACTS/ext-tone-toggle-$1.png" >/dev/null &&
+            snapshot_state "$CSTATE" "$ARTIFACTS/ext-tone-toggle-$1.json" &&
+            "$PY" "$ROOT/scripts/lib/tuna-icon-tone.py" "$ARTIFACTS/a11y-ext.json" \
+                "$ARTIFACTS/ext-tone-toggle-$1.png" "Tone toggle" accent \
+                "$1" "$ARTIFACTS/ext-tone-toggle-$1.json" \
+                >"$ARTIFACTS/ext-tone-toggle-$1.txt" 2>&1
     }
     tuna_gsettings_set org.tuna.shell.extensions enabled-extensions "['$EXT_TONE_ID']"
-    ext_retry ext_tone normal || ext_fail "the Tone sample's plain icon never showed"
+    ext_retry ext_tone normal || ext_fail "the Tone sample's plain icon and menu never showed"
     ext_dump --press "Tone" || ext_fail "could not press the Tone sample's icon"
-    ext_retry ext_tone warning || ext_fail "the icon did not turn to the warning tone"
+    ext_retry ext_tone accent || ext_fail "the icon and the menu did not turn to the accent tone"
+    xdotool mousemove --window "$WID" $((WIDTH - 50)) 16 click 1
+    ext_retry ext_qs_toggle_visible "Tone toggle" || ext_fail "the Tone sample's toggle never showed"
+    ext_retry ext_tone_toggle off || ext_fail "the unchecked toggle is not in the accent tone"
+    ext_dump --press "Tone toggle" || ext_fail "could not press the toned toggle"
+    ext_retry ext_tone_toggle on || ext_fail "the checked toggle is not described as accent"
+    xdotool key Escape
+    ext_retry ext_qs_toggle_absent "Tone toggle" || ext_fail "Escape did not close Quick Settings over the toned toggle"
+    ext_dump --press "Tone" || ext_fail "could not press the accent icon"
+    ext_retry ext_tone warning || ext_fail "the icon and the menu did not go from the accent to the warning tone"
     ext_dump --press "Tone" || ext_fail "could not press the warning icon"
-    ext_retry ext_tone error || ext_fail "the icon did not go from the warning to the error tone"
+    ext_retry ext_tone error || ext_fail "the icon and the menu did not go from the warning to the error tone"
     ext_dump --press "Tone" || ext_fail "could not press the error icon"
-    ext_retry ext_tone normal || ext_fail "the icon kept a tone after going back to normal"
+    ext_retry ext_tone normal || ext_fail "the icon or the menu kept a tone after going back to normal"
     tuna_gsettings_set org.tuna.shell.extensions enabled-extensions "[]"
     ext_retry ext_shows hidden "Tone" || ext_fail "the Tone sample did not stop when disabled"
     rm -f "$EXT_TONE_MANIFEST"
@@ -4630,7 +4655,7 @@ EXT
             ext_fail "dev changed extension settings"
         EXT_DEV_EVIDENCE="; dev printed the API version, capabilities and features, streamed raw stderr across a rebuild and removed its extension on exit"
     fi
-    pass G-EXTENSIONS "live install, edit and removal includes adding and removing its Quick Settings toggle; its menu's switch row toggled and reported and its progress row followed in place; one affected process rebuilt without changing its crash budget; indicator input, tray superseding, a crash loop turned off with a banner offering Restart and Details; Restart from the banner and disable worked; a panel icon followed its extension from the warning to the error tone and back, in colour and in its accessible description$EXT_DEV_EVIDENCE"
+    pass G-EXTENSIONS "live install, edit and removal includes adding and removing its Quick Settings toggle; its menu's switch row toggled and reported and its progress row followed in place; one affected process rebuilt without changing its crash budget; indicator input, tray superseding, a crash loop turned off with a banner offering Restart and Details; Restart from the banner and disable worked; a panel icon and a panel menu followed their extension through the accent, warning and error tones and back, in colour and in their accessible descriptions; an unchecked Quick Settings toggle showed the accent tone in both, a checked one in its description$EXT_DEV_EVIDENCE"
 }
 
 # Shell crash recovery (#1900, docs/extensions.md "Shell crash recovery and
