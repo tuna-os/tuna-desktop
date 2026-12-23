@@ -270,6 +270,8 @@ before decoding.
 - Hide from Screen Sharing (0.100): appends `WorkspacePolicy::capture_exclusion`,
   `WindowAction::ToggleCaptureExclusion` and `Message::WindowMenu`'s
   `capture_excluded`, `None` while the setting is off (peers >=100, #1725).
+- Scroll-mode floating layer (0.101): appends `WindowAction::ToggleStripFloat`
+  and `Message::WindowMenu`'s `strip_floated` (peers >=101, #1668).
 - Messages: `Message`, `StateOp`, `CommandKind`, `CommandStatus`,
   `ErrorKind`.
 - State types: `WindowInfo`, `WorkspaceInfo`, `OutputInfo`, `PreviewInfo`,
