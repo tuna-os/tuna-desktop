@@ -351,16 +351,17 @@ mod tests {
     }
 
     /// The card as GTK draws it: scaling in with animations on, at its
-    /// size at once with them off. Ignored like every widget test in
-    /// this crate: gtk::init() takes the default main context for good.
-    /// ci.yml runs it alone under xvfb.
+    /// size at once with them off. The gtk-shell job runs this alone under
+    /// private Xvfb with `TUNA_REQUIRE_CLOSE_DIALOG_GTK=1`, as gtk::init()
+    /// takes the default main context for good, and requires its pass
+    /// marker; anywhere else it skips.
     #[test]
-    #[ignore = "initializes GTK; run alone under xvfb (ci.yml)"]
     fn actual_gtk_card_scales_in_unless_animations_are_off() {
-        assert_eq!(
-            std::env::var("TUNA_REQUIRE_CLOSE_DIALOG_GTK").as_deref(),
-            Ok("1")
-        );
+        if std::env::var("TUNA_REQUIRE_CLOSE_DIALOG_GTK").as_deref() != Ok("1") {
+            eprintln!("skipping actual_gtk_card_scales_in_unless_animations_are_off: needs TUNA_REQUIRE_CLOSE_DIALOG_GTK=1");
+            return;
+        }
+        assert!(std::env::var_os("WAYLAND_DISPLAY").is_none());
         gtk::init().expect("actual GTK display required");
         let css = gtk::CssProvider::new();
         css.connect_parsing_error(|_, section, error| {
@@ -380,13 +381,22 @@ mod tests {
             let window = gtk::Window::new();
             window.add_css_class("tuna-close-dialog");
             window.set_default_size(600, 400);
+            let spin = |ms| {
+                let end = std::time::Instant::now() + std::time::Duration::from_millis(ms);
+                while std::time::Instant::now() < end {
+                    glib::MainContext::default().iteration(false);
+                    std::thread::sleep(std::time::Duration::from_millis(2));
+                }
+            };
+            // A window's first frame sets up its renderer, which can take
+            // longer than the animation: have it over before the card maps.
+            window.present();
+            spin(300);
             let (shade, card) = shaded_card();
             card.set_size_request(300, 150);
-            window.set_child(Some(&shade));
             let widths = Rc::new(RefCell::new(Vec::new()));
             let seen = widths.clone();
             let drawn = card.clone();
-            window.present();
             // What each frame painted, once it is on screen.
             let shown = window.clone();
             window
@@ -398,11 +408,8 @@ mod tests {
                         seen.borrow_mut().push(bounds.width());
                     }
                 });
-            let end = std::time::Instant::now() + std::time::Duration::from_millis(800);
-            while std::time::Instant::now() < end {
-                glib::MainContext::default().iteration(false);
-                std::thread::sleep(std::time::Duration::from_millis(2));
-            }
+            window.set_child(Some(&shade));
+            spin(800);
             window.destroy();
             let widths = widths.borrow();
             let settled = *widths.last().expect("a drawn card");

@@ -1321,6 +1321,8 @@ pub struct WindowManager {
     exclusive_held: Option<WlSurface>,
     /// The focused window's close dialog, which has the keyboard for it.
     close_dialog_held: Option<WlSurface>,
+    /// Where the close dialogs were drawn at the pointer's last repick.
+    close_dialogs_picked: Vec<(u64, SurfacePlacement)>,
     /// Maximize/tile/fullscreen transitions (#496): layout changes
     /// queue here and the runtime draws them.
     size_changes: crate::size_change::SizeChanges<crate::size_change::Snapshot>,
@@ -1723,6 +1725,7 @@ impl WindowManager {
             overview_held: None,
             exclusive_held: None,
             close_dialog_held: None,
+            close_dialogs_picked: Vec::new(),
             size_changes: Default::default(),
             window_lifecycle: Default::default(),
             workspace_policy: Default::default(),
@@ -6913,6 +6916,14 @@ impl WindowManager {
     /// grab (an implicit button press) keeps its focus; a drag-and-drop's
     /// target follows the scene, as it follows the pointer.
     fn repick_pointer_surface(&mut self, state: &mut State) {
+        // A close dialog moves with its window's effects, which change
+        // nothing else a pick sees.
+        let dialogs = self.close_dialog_places(state);
+        if dialogs != self.close_dialogs_picked {
+            self.close_dialogs_picked = dialogs;
+            self.pointer_scene_dirty.set(true);
+            self.pointer_scene_moved.set(true);
+        }
         // Picking builds the popup/layer presentation. Do not rebuild an
         // unchanged scene on every idle tick, especially in click-focus
         // mode. Buffer commits conservatively invalidate the pick too.
@@ -13972,6 +13983,10 @@ impl WindowManager {
                 .unwrap_or(window.geometry.size);
             let shadow = crate::popup::window_geometry_loc(surface);
             return Some((placement, Rectangle::new(shadow, size)));
+        }
+        if let Some(id) = state.close_dialog_window(surface) {
+            let dialog = self.close_dialog_drawn(state, id)?;
+            return Some((dialog.placement, Rectangle::from_size(dialog.size)));
         }
         if let Some((_, (x, y), _)) = crate::layer::layer_layout(state)
             .into_iter()

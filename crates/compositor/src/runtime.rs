@@ -12476,11 +12476,22 @@ fn scene_elements(
          elements: &mut Vec<PreviewElement>,
          id: u64,
          clip: Option<Rectangle<i32, smithay::utils::Physical>>| {
-            if let Some((surface, rect)) = manager.close_dialog_over(state, id) {
-                let mut at = rect.loc;
-                at.x += manager.slide_dx(id);
-                tree(renderer, elements, &surface, at, (1.0, 1.0), 1.0, clip);
-            }
+            let Some(dialog) = manager.close_dialog_drawn(state, id) else {
+                return;
+            };
+            let at = dialog.placement;
+            let placement = lifecycle_placement(view, at.origin, at.scale);
+            elements.extend(
+                surface_tree_bottom_to_top(
+                    renderer,
+                    &dialog.surface,
+                    placement.anchor,
+                    view.scale,
+                    dialog.alpha,
+                )
+                .into_iter()
+                .map(|e| crate::scaled_surface::ScaledSurface::new(e, placement).clipped(clip)),
+            );
         };
     // Size-change snapshots with the bottom-to-top index they sit at.
     let mut snapshots = Vec::new();
@@ -12644,6 +12655,7 @@ fn scene_elements(
                         crate::scaled_surface::ScaledSurface::new(e, placement).clipped(clip),
                     );
                 }
+                close_dialog(renderer, &mut elements, id, clip);
                 owners.resize(elements.len(), Some(id));
                 continue;
             }
@@ -12664,6 +12676,7 @@ fn scene_elements(
                         crate::scaled_surface::ScaledSurface::new(e, placement).clipped(clip),
                     );
                 }
+                close_dialog(renderer, &mut elements, id, clip);
                 owners.resize(elements.len(), Some(id));
                 continue;
             }

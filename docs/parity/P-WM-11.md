@@ -18,6 +18,8 @@
 - cargo:the_close_dialog_takes_the_keyboard_with_its_window
 - cargo:a_close_dialog_over_an_unfocused_window_takes_no_keyboard
 - cargo:a_close_dialog_is_drawn_right_above_its_window
+- cargo:a_close_dialog_follows_its_windows_animations
+- cargo:a_sliding_close_dialog_takes_the_pointer_where_it_is_drawn
 - cargo:the_scale_in_is_clutters_ease_out_back
 - proof:G-X11-PING
 - proof:G-CLOSE-DIALOG
@@ -32,6 +34,7 @@ X11 windows without `_NET_WM_PING` are never pinged, as in Mutter.
 G-X11-PING proves it nested with a GTK 3 window on Xwayland held by SIGSTOP.
 G-CLOSE-DIALOG proves the Wayland path nested, from the source build and from the installed `.deb`: a libadwaita window held by SIGSTOP gets the dialog, a click on Wait hides it and leaves the app running, it comes back while the app is still hung, and a click on Force Quit kills the app.
 The dialog is part of its window, as a child of GNOME's window actor is ([#2498](https://github.com/tuna-os/tuna-desktop/issues/2498)): its layer surface names the window, and the compositor draws and hit-tests it right above that window and gives it the keyboard while the window has focus.
+It moves, scales and fades with the window through a workspace switch, a size change and the restore and map effects, and takes input where it is drawn.
 G-CLOSE-DIALOG proves that too: a window over the hung one covers the dialog and gets the click there, and with no click first Escape answers Wait and Enter answers Force Quit.
 The card scales in from 0.8 over 150 ms with Clutter's `EASE_OUT_BACK`, and not at all with animations off; CLOSE-DIALOG-SCALE-IN measures both on the real GTK card.
 Remaining differences: the dialog hides at once, without GNOME's 150 ms fade and scale-out, and follows a moving window as the shell receives its new frame.

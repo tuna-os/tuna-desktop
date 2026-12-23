@@ -13098,6 +13098,61 @@ mod unresponsive_windows {
         assert_eq!((f.client_a.keys.len(), f.client_b.keys.len()), (2, 2));
     }
 
+    /// A workspace switch slides the dialog along with its window: the
+    /// pointer has it only where it is drawn, and gets it back at the end
+    /// without moving.
+    #[test]
+    fn a_sliding_close_dialog_takes_the_pointer_where_it_is_drawn() {
+        let mut f = two_windows();
+        f.comp.state.add_output("tuna-0", None, 1280, 800);
+        f.manager.reconcile(&mut f.comp.state);
+        let (hung, frame) = (f.id_a, f.manager.geometry(f.id_a).unwrap());
+        let mut dialog = ShellDialog::map(&mut f, hung, frame);
+        let motion = tuna_shell_control::MotionPolicy::default();
+        let ms = std::time::Duration::from_millis;
+        let observe = |f: &mut Fixture, at| {
+            let active = f.manager.model().active_workspace();
+            let workspaces = f.manager.model().workspaces().to_vec();
+            let slide = f.manager.workspace_slide_mut();
+            slide.observe(active, &workspaces, 1280, motion, false, at);
+        };
+        observe(&mut f, ms(1000));
+        assert!(f.manager.switch_relative(&mut f.comp.state, 1));
+        observe(&mut f, ms(1000));
+        f.manager.workspace_slide_mut().step(ms(2000));
+        // Back again: the window comes in from the left.
+        assert!(f.manager.switch_relative(&mut f.comp.state, -1));
+        observe(&mut f, ms(3000));
+        assert!(f.manager.workspace_slide_mut().step(ms(3125)));
+        let dx = f.manager.slide_dx(hung);
+        assert!((-400..-20).contains(&dx), "{dx}");
+        f.manager.reconcile(&mut f.comp.state);
+
+        // Its right edge has not reached this point yet.
+        let right = f64::from(frame.loc.x + frame.size.w);
+        let pos = Point::from((right - 10.0, f64::from(frame.loc.y) + 10.0));
+        f.manager.pointer_motion(&mut f.comp.state, pos, 1);
+        dialog.sync(&mut f);
+        assert_eq!(dialog.client.pointer_local, None);
+        // Where it is, the client hears the point drawn there.
+        let drawn = Point::from((pos.x + f64::from(dx), pos.y));
+        f.manager.pointer_motion(&mut f.comp.state, drawn, 2);
+        dialog.sync(&mut f);
+        let edge = f64::from(frame.size.w) - 10.0;
+        assert_eq!(dialog.client.pointer_local, Some((edge, 10.0)));
+        f.manager.pointer_motion(&mut f.comp.state, pos, 3);
+
+        assert!(!f.manager.workspace_slide_mut().step(ms(4000)));
+        f.manager.reconcile(&mut f.comp.state);
+        for (pressed, time) in [(true, 4), (false, 5)] {
+            f.manager
+                .pointer_button(&mut f.comp.state, BTN_LEFT, pressed, time);
+        }
+        dialog.sync(&mut f);
+        assert_eq!(dialog.client.pointer_buttons.len(), 2);
+        assert_eq!(dialog.client.pointer_local, Some((edge, 10.0)));
+    }
+
     /// A dialog that shows over a window without focus leaves the
     /// keyboard where it is.
     #[test]
