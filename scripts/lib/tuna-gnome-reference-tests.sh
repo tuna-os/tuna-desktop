@@ -39,6 +39,9 @@ case "$1" in
                     exit 0
                 fi
                 if [ "$TUNA_GREF_TEST_MODE" = swipe-error ]; then
+                    printf 'GREF overview showing stage=drag-next stack=show@overview.js:501 <- fake_caller@fake.js:7\n'
+                    # Only the failure summary can still show the line above.
+                    for _ in $(seq 200); do printf 'fake D-Bus noise\n'; done
                     for arg in "$@"; do
                         case "$arg" in
                             *:/out:Z) printf '{"stage":"drag-next","error":"fake swipe boom"}\n' >"${arg%:/out:Z}/workspace-swipe.json" ;;
@@ -172,6 +175,9 @@ check_failure_log success 'GREF workspace motion done' --workspace-swipe
 grep -Fq "capture incomplete (no 'GREF workspace swipe done')" "$TMP/success.stderr"
 check_failure_log swipe-error 'workspace-swipe.json: stage=drag-next error=fake swipe boom' --workspace-swipe
 check_annotation swipe-error 'workspace-swipe.js stage=drag-next: fake swipe boom'
+# What opened the overview reaches the summary, on the line that says it opened.
+grep -Fxq 'GREF overview showing stage=drag-next stack=show@overview.js:501 <- fake_caller@fake.js:7' \
+    "$TMP/swipe-error.stderr"
 # The container plays motion only for scripts run.sh lists.
 [ "$(grep -c 'workspace-swipe\.js' "$ROOT/tests/gnome-reference/run.sh")" = 2 ]
 
