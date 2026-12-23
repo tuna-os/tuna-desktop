@@ -2244,8 +2244,13 @@ offset, within 2 px. Both pair positions and timing, not pixels, and not the
 popup's fade: the capture's popup is opaque at every sample. The
 `gnome-motion-reference` workflow records the capture and
 `scripts/tuna-workspace-motion-reference` distils it. `G-SWIPE-GNOME51`, described
-below, pairs the finger-following swipe's holds and release the same way; the
-strip's positions part way through a release are not paired yet.
+below, pairs the finger-following swipe's holds, release target and release time.
+`cargo:a_swipe_matches_the_gnome_51_capture` also checks the strip's positions
+part way through a release, within 0.005 of a workspace, against the measured
+key-switch curve applied to the captured release target and time. GNOME's
+release itself was not sampled part way;
+`tests/gnome-reference/workspace-swipe.js` can record it as optional
+confirmation.
 
 The workspace popup's 100 ms fade starts at the display/fade request, not
 the first GTK tick. A delayed first frame therefore samples the fade's
