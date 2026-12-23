@@ -326,6 +326,7 @@ OWNED = [
     # The standalone extension broker's process and link: gtk-shell runs
     # its gate, G-EXTENSION-BROKER.
     ("crates/extension/src/bin/broker.rs", ["gtk-shell"]),
+    ("crates/extension/src/broker_process.rs", ["gtk-shell"]),
     ("crates/extension/src/bin/hello.rs", ["gtk-shell"]),
     # The dbus-talk filter and the sandbox it is part of: gtk-shell runs
     # their process tests (#1903).
