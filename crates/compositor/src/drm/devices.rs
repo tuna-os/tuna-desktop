@@ -1,28 +1,35 @@
 //! The seat's libinput devices as the DRM backend's main loop knows them
 //! (#1931, ADR 0015 slice (b1)).
 //!
-//! libinput's devices must not cross threads. The [`DeviceTable`] is what
-//! holds them, beside the input source, and an input thread will take it
-//! over. The main loop knows a device by its [`DeviceId`] and the
-//! [`DeviceInfo`] read when it arrived ([`SeatDevices`]), and changes it by
-//! a [`DeviceCommand`] that the table carries out. Both of those are owned,
-//! `Send` data.
+//! libinput's devices and tablet tools must not cross threads. The
+//! [`DeviceTable`] is what holds them, beside the input source, and an input
+//! thread will take it over. The main loop knows a device by its
+//! [`DeviceId`] and the [`DeviceInfo`] (and, for tablets and pads,
+//! [`TabletInfo`]) read when it arrived, and a tool by the [`ToolConfig`]
+//! read when it came into proximity. It changes them by a [`DeviceCommand`]
+//! that the table carries out. All of those are owned, `Send` data.
 //!
 //! For now everything runs on the main loop and shares the table through a
-//! [`SharedDeviceTable`]. The tablets (`drm/tablet.rs`) still hold their own
-//! handles.
+//! [`SharedDeviceTable`]. Only the state file's live readback
+//! (`DrmBackend::input_device_states` and the tablets' calibration) still
+//! reads the table directly.
 
 use std::cell::RefCell;
 use std::rc::Rc;
 
 use smithay::input::keyboard::LedState;
 use smithay::reexports::input::event::switch::Switch;
+use smithay::reexports::input::event::tablet_tool::TabletTool;
 use smithay::reexports::input::{Device, DeviceCapability, Led};
+use smithay::wayland::tablet_manager::{
+    TabletDescriptor, TabletPadDescriptor, TabletPadGroupDescriptor,
+};
 use tuna_shell_control::InputSettings;
 
 use super::input_event::DeviceId;
 use super::libinput::{self, libinput_policy, DeviceCaps, LibinputPolicy};
 use crate::keyboard_leds::{KeyboardLeds, LedDevice, LedMask};
+use crate::tablet::EraserButtonMode;
 
 /// What the main loop needs to know of a device, read once when it arrives.
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -73,7 +80,93 @@ impl DeviceInfo {
     }
 }
 
-/// A change to one device, for the [`DeviceTable`] to carry out.
+/// A libinput device group: two present devices have the same id exactly when
+/// libinput groups them (a tablet with its pad).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct GroupId(pub(super) u64);
+
+/// What the tablets need to know of a tablet or pad beyond its
+/// [`DeviceInfo`], read once when it arrives.
+#[derive(Debug, Clone, PartialEq)]
+pub struct TabletInfo {
+    pub group: GroupId,
+    /// Set for a device with the tablet tool capability.
+    pub tablet: Option<TabletDescriptor>,
+    /// Set for a device with the tablet pad capability.
+    pub pad: Option<TabletPadDescriptor>,
+    /// Whether it takes a calibration matrix, and libinput's default one.
+    pub calibration: bool,
+    pub default_calibration: Option<[f32; 6]>,
+    /// Whether it takes left-handed.
+    pub left_handed: bool,
+}
+
+impl TabletInfo {
+    pub fn of(device: &Device, group: GroupId) -> Self {
+        let has = |capability| device.has_capability(capability);
+        Self {
+            group,
+            tablet: has(DeviceCapability::TabletTool).then(|| TabletDescriptor::from(device)),
+            pad: has(DeviceCapability::TabletPad).then(|| pad_descriptor(device)),
+            calibration: device.config_calibration_has_matrix(),
+            default_calibration: device.config_calibration_default_matrix(),
+            left_handed: device.config_left_handed_is_available(),
+        }
+    }
+}
+
+fn pad_descriptor(device: &Device) -> TabletPadDescriptor {
+    let buttons = device.tablet_pad_number_of_buttons().max(0) as u32;
+    let rings = device.tablet_pad_number_of_rings().max(0) as u32;
+    let strips = device.tablet_pad_number_of_strips().max(0) as u32;
+    let groups = (0..device.tablet_pad_number_of_mode_groups().max(0) as u32)
+        .filter_map(|index| device.tablet_pad_mode_group(index))
+        .map(|group| TabletPadGroupDescriptor {
+            buttons: (0..buttons).filter(|b| group.has_button(*b)).collect(),
+            mode_switch_buttons: (0..buttons)
+                .filter(|b| group.has_button(*b) && group.button_is_toggle(*b))
+                .collect(),
+            rings: (0..rings).filter(|r| group.has_ring(*r)).collect(),
+            strips: (0..strips).filter(|s| group.has_strip(*s)).collect(),
+            modes: group.number_of_modes(),
+        })
+        .collect();
+    TabletPadDescriptor {
+        name: device.name().to_owned(),
+        syspath: smithay::backend::input::Device::syspath(device),
+        buttons,
+        groups,
+    }
+}
+
+/// One tool from its proximity in to its proximity out. Never reused within
+/// a session.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ToolId(pub(super) u64);
+
+/// A tool's id for commands, and what libinput can configure of it, read
+/// once as it comes into proximity.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ToolConfig {
+    pub id: ToolId,
+    /// Whether it has a firmware eraser button libinput can turn into a
+    /// button; `None` when this libinput has no such calls.
+    pub eraser_button: Option<bool>,
+    /// Whether this libinput has the pressure range calls.
+    pub pressure_range: bool,
+}
+
+impl ToolConfig {
+    pub fn of(id: ToolId, tool: &TabletTool) -> Self {
+        Self {
+            id,
+            eraser_button: libinput::has_eraser_button(tool),
+            pressure_range: libinput::has_pressure_range_config(),
+        }
+    }
+}
+
+/// A change to one device or tool, for the [`DeviceTable`] to carry out.
 #[derive(Debug, Clone, PartialEq)]
 pub enum DeviceCommand {
     /// Apply GNOME's settings, already resolved for the device.
@@ -83,6 +176,18 @@ pub enum DeviceCommand {
     },
     /// Light exactly these lock LEDs.
     SetLeds { id: DeviceId, leds: LedMask },
+    /// Set what is given on a tablet or pad.
+    ConfigureTablet {
+        id: DeviceId,
+        calibration: Option<[f32; 6]>,
+        left_handed: Option<bool>,
+    },
+    /// Set a tool's pressure range and, if given, its eraser button.
+    ConfigureTool {
+        id: ToolId,
+        pressure_range: [f64; 2],
+        eraser_button: Option<EraserButtonMode>,
+    },
 }
 
 /// What a [`DeviceCommand`] does to a device (a libinput device on
@@ -90,6 +195,19 @@ pub enum DeviceCommand {
 pub trait CommandTarget {
     fn configure(&mut self, policy: &LibinputPolicy);
     fn set_leds(&mut self, leds: LedMask);
+    fn set_calibration(&mut self, matrix: [f32; 6]);
+    fn set_left_handed(&mut self, left_handed: bool);
+}
+
+/// What a [`DeviceCommand`] does to a tablet tool.
+pub trait ToolTarget {
+    fn set_pressure_range(&mut self, range: [f64; 2]);
+    fn set_eraser_button(&mut self, mode: EraserButtonMode);
+}
+
+/// Whether libinput has two devices in one device group.
+pub trait Grouped {
+    fn same_group(&self, other: &Self) -> bool;
 }
 
 impl CommandTarget for Device {
@@ -101,13 +219,50 @@ impl CommandTarget for Device {
     fn set_leds(&mut self, leds: LedMask) {
         self.led_update(Led::from_bits_truncate(u32::from(leds.bits())));
     }
+
+    fn set_calibration(&mut self, matrix: [f32; 6]) {
+        let _ = self.config_calibration_set_matrix(matrix);
+    }
+
+    fn set_left_handed(&mut self, left_handed: bool) {
+        let _ = self.config_left_handed_set(left_handed);
+    }
 }
 
-/// The devices present, by id.
+impl ToolTarget for TabletTool {
+    fn set_pressure_range(&mut self, range: [f64; 2]) {
+        libinput::set_pressure_range(self, range);
+    }
+
+    fn set_eraser_button(&mut self, mode: EraserButtonMode) {
+        libinput::set_eraser_button(self, mode);
+    }
+}
+
+impl Grouped for Device {
+    fn same_group(&self, other: &Self) -> bool {
+        self.device_group() == other.device_group()
+    }
+}
+
+/// The devices present and the tools in proximity, by id.
 #[derive(Debug)]
-pub struct DeviceTable<D> {
-    next: u64,
-    known: Vec<(DeviceId, D)>,
+pub struct DeviceTable<D, T = TabletTool> {
+    /// The next id of each kind.
+    next_device: u64,
+    next_group: u64,
+    next_tool: u64,
+    known: Vec<Known<D>>,
+    /// The tool in proximity of each tablet.
+    tools: Vec<(ToolId, DeviceId, T)>,
+}
+
+#[derive(Debug)]
+struct Known<D> {
+    id: DeviceId,
+    device: D,
+    /// Assigned to tablets and pads only.
+    group: Option<GroupId>,
 }
 
 /// The table as the input source and the backend share it. The source calls
@@ -115,53 +270,135 @@ pub struct DeviceTable<D> {
 /// nothing may hold a borrow while an event callback runs.
 pub type SharedDeviceTable = Rc<RefCell<DeviceTable<Device>>>;
 
-impl<D> Default for DeviceTable<D> {
+impl<D, T> Default for DeviceTable<D, T> {
     fn default() -> Self {
         Self {
-            next: 0,
+            next_device: 0,
+            next_group: 0,
+            next_tool: 0,
             known: Vec::new(),
+            tools: Vec::new(),
         }
     }
 }
 
-impl<D> DeviceTable<D> {
+impl<D, T> DeviceTable<D, T> {
     pub fn get(&self, id: DeviceId) -> Option<&D> {
         self.known
             .iter()
-            .find(|(known, _)| *known == id)
-            .map(|(_, device)| device)
+            .find(|known| known.id == id)
+            .map(|known| &known.device)
     }
 
+    /// Drop a device that left, with the tool in its proximity.
     pub(super) fn forget(&mut self, id: DeviceId) {
-        self.known.retain(|(known, _)| *known != id);
+        self.known.retain(|known| known.id != id);
+        self.forget_tool(id);
+    }
+
+    /// `tool` came into proximity of `tablet`, in place of any other.
+    pub(super) fn tool_in(&mut self, tablet: DeviceId, tool: T) -> ToolId {
+        self.forget_tool(tablet);
+        let id = ToolId(self.next_tool);
+        self.next_tool += 1;
+        self.tools.push((id, tablet, tool));
+        id
+    }
+
+    /// Drop the tool that left the proximity of `tablet`.
+    pub(super) fn forget_tool(&mut self, tablet: DeviceId) {
+        self.tools.retain(|(_, on, _)| *on != tablet);
     }
 }
 
-impl<D: PartialEq + Clone> DeviceTable<D> {
+impl<D: PartialEq + Clone, T> DeviceTable<D, T> {
     /// The id of `device`, assigned on first sight.
     pub(super) fn id(&mut self, device: &D) -> DeviceId {
-        if let Some((id, _)) = self.known.iter().find(|(_, known)| known == device) {
-            return *id;
+        if let Some(known) = self.known.iter().find(|known| known.device == *device) {
+            return known.id;
         }
-        let id = DeviceId(self.next);
-        self.next += 1;
-        self.known.push((id, device.clone()));
+        let id = DeviceId(self.next_device);
+        self.next_device += 1;
+        self.known.push(Known {
+            id,
+            device: device.clone(),
+            group: None,
+        });
         id
     }
 }
 
-impl<D: CommandTarget> DeviceTable<D> {
-    /// Carry out `commands` in order. One for a device that is not here
-    /// (any more) is ignored.
+impl<D: PartialEq + Clone + Grouped, T> DeviceTable<D, T> {
+    /// The id of a tablet's or pad's device group: that of a present one in
+    /// the same group, else a new one.
+    pub(super) fn group(&mut self, device: &D) -> GroupId {
+        let id = self.id(device);
+        let found = self
+            .known
+            .iter()
+            .filter(|known| known.device.same_group(device))
+            .find_map(|known| known.group);
+        let group = found.unwrap_or_else(|| {
+            let group = GroupId(self.next_group);
+            self.next_group += 1;
+            group
+        });
+        if let Some(known) = self.known.iter_mut().find(|known| known.id == id) {
+            known.group = Some(group);
+        }
+        group
+    }
+}
+
+impl<D: CommandTarget, T: ToolTarget> DeviceTable<D, T> {
+    fn device_mut(&mut self, id: DeviceId) -> Option<&mut D> {
+        self.known
+            .iter_mut()
+            .find(|known| known.id == id)
+            .map(|known| &mut known.device)
+    }
+
+    /// Carry out `commands` in order. One for a device or tool that is not
+    /// here (any more) is ignored.
     pub fn execute(&mut self, commands: impl IntoIterator<Item = DeviceCommand>) {
         for command in commands {
-            let (DeviceCommand::Configure { id, .. } | DeviceCommand::SetLeds { id, .. }) = command;
-            let Some((_, device)) = self.known.iter_mut().find(|(known, _)| *known == id) else {
-                continue;
-            };
             match command {
-                DeviceCommand::Configure { policy, .. } => device.configure(&policy),
-                DeviceCommand::SetLeds { leds, .. } => device.set_leds(leds),
+                DeviceCommand::Configure { id, policy } => {
+                    if let Some(device) = self.device_mut(id) {
+                        device.configure(&policy);
+                    }
+                }
+                DeviceCommand::SetLeds { id, leds } => {
+                    if let Some(device) = self.device_mut(id) {
+                        device.set_leds(leds);
+                    }
+                }
+                DeviceCommand::ConfigureTablet {
+                    id,
+                    calibration,
+                    left_handed,
+                } => {
+                    if let Some(device) = self.device_mut(id) {
+                        if let Some(matrix) = calibration {
+                            device.set_calibration(matrix);
+                        }
+                        if let Some(left_handed) = left_handed {
+                            device.set_left_handed(left_handed);
+                        }
+                    }
+                }
+                DeviceCommand::ConfigureTool {
+                    id,
+                    pressure_range,
+                    eraser_button,
+                } => {
+                    if let Some((_, _, tool)) = self.tools.iter_mut().find(|(t, ..)| *t == id) {
+                        tool.set_pressure_range(pressure_range);
+                        if let Some(mode) = eraser_button {
+                            tool.set_eraser_button(mode);
+                        }
+                    }
+                }
             }
         }
     }
@@ -306,6 +543,10 @@ mod tests {
     enum Write {
         Policy(LibinputPolicy),
         Leds(LedMask),
+        Calibration([f32; 6]),
+        LeftHanded(bool),
+        PressureRange([f64; 2]),
+        EraserButton(EraserButtonMode),
     }
 
     impl Fake {
@@ -335,12 +576,41 @@ mod tests {
         fn set_leds(&mut self, leds: LedMask) {
             self.writes.borrow_mut().push(Write::Leds(leds));
         }
+
+        fn set_calibration(&mut self, matrix: [f32; 6]) {
+            self.writes.borrow_mut().push(Write::Calibration(matrix));
+        }
+
+        fn set_left_handed(&mut self, left_handed: bool) {
+            self.writes
+                .borrow_mut()
+                .push(Write::LeftHanded(left_handed));
+        }
+    }
+
+    impl ToolTarget for Fake {
+        fn set_pressure_range(&mut self, range: [f64; 2]) {
+            self.writes.borrow_mut().push(Write::PressureRange(range));
+        }
+
+        fn set_eraser_button(&mut self, mode: EraserButtonMode) {
+            self.writes.borrow_mut().push(Write::EraserButton(mode));
+        }
+    }
+
+    type FakeTable = DeviceTable<Fake, Fake>;
+
+    /// Grouped by the name up to the first space.
+    impl Grouped for &str {
+        fn same_group(&self, other: &Self) -> bool {
+            self.split(' ').next() == other.split(' ').next()
+        }
     }
 
     /// The table and the main loop's list, joined as the backend joins them.
     #[derive(Default)]
     struct Seat {
-        table: DeviceTable<Fake>,
+        table: FakeTable,
         devices: SeatDevices,
         settings: InputSettings,
     }
@@ -416,7 +686,7 @@ mod tests {
 
     #[test]
     fn device_ids_are_stable_and_never_reused() {
-        let mut table = DeviceTable::default();
+        let mut table: DeviceTable<&str> = DeviceTable::default();
         let mouse = table.id(&"mouse");
         let keyboard = table.id(&"keyboard");
         assert_ne!(mouse, keyboard);
@@ -433,7 +703,7 @@ mod tests {
     #[test]
     fn a_command_for_an_unknown_or_removed_device_does_nothing() {
         let (gone, stays) = (Fake::new("gone"), Fake::new("stays"));
-        let mut table = DeviceTable::default();
+        let mut table = FakeTable::default();
         let (gone_id, stays_id) = (table.id(&gone), table.id(&stays));
         table.forget(gone_id);
         let settings = InputSettings::default();
@@ -460,6 +730,75 @@ mod tests {
             stays.take(),
             [Write::Policy(policy), Write::Leds(LedMask::CAPS_LOCK)]
         );
+    }
+
+    #[test]
+    fn devices_share_a_group_id_exactly_when_libinput_groups_them() {
+        let mut table: DeviceTable<&str> = DeviceTable::default();
+        let pen = table.group(&"cintiq pen");
+        assert_eq!(table.group(&"cintiq pen"), pen, "stable");
+        let other = table.group(&"intuos pen");
+        assert_ne!(other, pen);
+        assert_eq!(table.group(&"cintiq pad"), pen);
+        // The group lives on in the pad while the pen is away.
+        let pen_id = table.id(&"cintiq pen");
+        table.forget(pen_id);
+        assert_eq!(table.group(&"cintiq pen"), pen);
+        // Once every member has left, the group is a new one.
+        for device in ["cintiq pen", "cintiq pad"] {
+            let id = table.id(&device);
+            table.forget(id);
+        }
+        let back = table.group(&"cintiq pad");
+        assert!(back != pen && back != other);
+    }
+
+    #[test]
+    fn tablet_and_tool_commands_reach_only_what_is_there() {
+        let (tablet, pen, eraser) = (Fake::new("tablet"), Fake::new("pen"), Fake::new("eraser"));
+        let mut table = FakeTable::default();
+        let tablet_id = table.id(&tablet);
+        let configure_tool = |id| DeviceCommand::ConfigureTool {
+            id,
+            pressure_range: [0.25, 1.0],
+            eraser_button: Some(EraserButtonMode::Button),
+        };
+        let tool_writes = [
+            Write::PressureRange([0.25, 1.0]),
+            Write::EraserButton(EraserButtonMode::Button),
+        ];
+        let matrix = [2.0, 0.0, -0.5, 0.0, 1.0, 0.0];
+        let configure_tablet = |calibration, left_handed| DeviceCommand::ConfigureTablet {
+            id: tablet_id,
+            calibration,
+            left_handed,
+        };
+
+        table.execute([
+            configure_tablet(Some(matrix), Some(true)),
+            configure_tablet(None, None),
+        ]);
+        assert_eq!(
+            tablet.take(),
+            [Write::Calibration(matrix), Write::LeftHanded(true)]
+        );
+        let pen_id = table.tool_in(tablet_id, pen.clone());
+        table.execute([configure_tool(pen_id)]);
+        assert_eq!(pen.take(), tool_writes);
+
+        // Out of proximity: the pen's id is dead, also once the pen is back.
+        table.forget_tool(tablet_id);
+        let eraser_id = table.tool_in(tablet_id, eraser.clone());
+        table.execute([configure_tool(pen_id)]);
+        assert_eq!((pen.take(), eraser.take()), (vec![], vec![]));
+        table.forget_tool(tablet_id);
+        let back = table.tool_in(tablet_id, pen.clone());
+        assert!(back != pen_id && back != eraser_id);
+
+        // A removed tablet takes its tool with it.
+        table.forget(tablet_id);
+        table.execute([configure_tool(back), configure_tablet(None, Some(false))]);
+        assert_eq!((pen.take(), tablet.take()), (vec![], vec![]));
     }
 
     #[test]

@@ -4,6 +4,8 @@
 // Each test binary uses its own part of this module.
 #![allow(dead_code)]
 
+pub mod webdav;
+
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::{Read, Write};
 use std::sync::{Mutex, MutexGuard};
@@ -25,6 +27,7 @@ struct Remote {
     failure: Option<String>,
     during_fetch: Option<Hook>,
     during_revision: Option<Hook>,
+    during_upload: Option<Hook>,
     before_upload: Option<Hook>,
 }
 
@@ -107,6 +110,11 @@ impl MockRemote {
     /// Runs once while the next revision query is in progress.
     pub fn during_next_revision(&self, hook: impl FnOnce() + Send + 'static) {
         self.lock().during_revision = Some(Box::new(hook));
+    }
+
+    /// Runs once as the next upload starts, before any of its content is read.
+    pub fn during_next_upload(&self, hook: impl FnOnce() + Send + 'static) {
+        self.lock().during_upload = Some(Box::new(hook));
     }
 
     /// Runs once as the next upload arrives, before its revision check.
@@ -195,12 +203,18 @@ impl Engine for MockRemote {
         &self,
         path: &str,
         content: &mut dyn Read,
+        size: u64,
         replaces: Option<&Revision>,
     ) -> Result<Revision, EngineError> {
+        let hook = self.lock().during_upload.take();
+        if let Some(hook) = hook {
+            hook();
+        }
         let mut bytes = Vec::new();
         content
             .read_to_end(&mut bytes)
             .map_err(EngineError::Local)?;
+        assert_eq!(bytes.len() as u64, size, "{path}");
         let hook = self.up()?.before_upload.take();
         if let Some(hook) = hook {
             hook();

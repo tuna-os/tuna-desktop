@@ -15,6 +15,7 @@ members = [
     "crates/gdm",
     "crates/greeter",
     "crates/identityd",
+    "crates/ipp",
     "crates/ibus",
     "crates/dictation",
     "crates/osk",

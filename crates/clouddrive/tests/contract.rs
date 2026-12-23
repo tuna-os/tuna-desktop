@@ -1,5 +1,6 @@
-//! `org.tuna.CloudDrive1` on a private bus, over the mock remote
-//! (G-CLOUDDRIVE-PLACEHOLDER, G-CLOUDDRIVE-PIN, G-CLOUDDRIVE-CONFLICT,
+//! `org.tuna.CloudDrive1` on a private bus, over the mock remote and, in one
+//! test, over the WebDAV engine and a test server (G-CLOUDDRIVE-WEBDAV,
+//! G-CLOUDDRIVE-PLACEHOLDER, G-CLOUDDRIVE-PIN, G-CLOUDDRIVE-CONFLICT,
 //! G-CLOUDDRIVE-RESTART, G-CLOUDDRIVE-NEWFILE, G-CLOUDDRIVE-WEB-URL,
 //! G-CLOUDDRIVE-WEB-ONLY, G-CLOUDDRIVE-STATUS).
 
@@ -11,8 +12,10 @@ use std::sync::{mpsc, Arc};
 use std::time::{Duration, Instant};
 
 use futures_lite::{future, StreamExt};
+use support::webdav::DavServer;
 use support::MockRemote;
 use tuna_clouddrive::drive::Drive;
+use tuna_clouddrive::engine::Engine;
 use tuna_clouddrive::service::{self, Folder};
 use zbus::connection::Builder;
 use zbus::Connection;
@@ -27,9 +30,9 @@ impl Drop for Bus {
     }
 }
 
-struct Session {
+struct Session<E = MockRemote> {
     root: String,
-    remote: Arc<MockRemote>,
+    remote: Arc<E>,
     client: Connection,
     /// `None` while the service is stopped.
     server: Option<Connection>,
@@ -65,6 +68,12 @@ where
 
 impl Session {
     fn start(files: &[(&str, &str)]) -> Self {
+        Self::over(MockRemote::with(files))
+    }
+}
+
+impl<E: Engine + 'static> Session<E> {
+    fn over(remote: Arc<E>) -> Self {
         let mut bus = Bus(Command::new("dbus-daemon")
             .args(["--session", "--nofork", "--print-address=1"])
             .stdout(Stdio::piped())
@@ -81,7 +90,7 @@ impl Session {
         let client = zbus::block_on(connect(&address).build()).unwrap();
         let mut session = Self {
             root: String::new(),
-            remote: MockRemote::with(files),
+            remote,
             client,
             server: None,
             address,
@@ -362,6 +371,25 @@ fn a_web_only_item_opens_in_the_browser_and_is_never_downloaded_over_the_bus() {
     assert_eq!(session.state("docs/a.gdoc"), "web-only");
     // Not even the folder a download would create.
     assert_eq!(std::fs::read_dir(&session.root).unwrap().count(), 0);
+}
+
+#[test]
+fn a_webdav_drive_syncs_over_the_bus() {
+    let server = DavServer::with(&[("docs/a.txt", "one")]);
+    let session = Session::over(Arc::new(server.engine()));
+    let file = session.path("docs/a.txt");
+    assert_eq!(session.state("docs/a.txt"), "online-only");
+
+    session.pin("docs/a.txt").unwrap();
+    assert_eq!(session.state("docs/a.txt"), "synced");
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), "one");
+
+    // The interface has no sync, but Pin uploads a change.
+    std::fs::write(&file, "mine").unwrap();
+    assert_eq!(session.state("docs/a.txt"), "syncing");
+    session.pin("docs/a.txt").unwrap();
+    assert_eq!(server.read("docs/a.txt").unwrap(), "mine");
+    assert_eq!(session.state("docs/a.txt"), "synced");
 }
 
 #[test]

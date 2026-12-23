@@ -57,6 +57,7 @@ fn indicator(key: &str) -> Request {
         label: String::new(),
         tooltip: String::new(),
         area: Default::default(),
+        tone: Default::default(),
     }
 }
 
@@ -69,6 +70,7 @@ fn toggle(key: &str) -> Request {
         active: false,
         menu_title: String::new(),
         items: vec![MenuItem::action("a", "A")],
+        tone: Default::default(),
     }
 }
 
@@ -90,6 +92,7 @@ fn each_request_succeeds_only_with_its_capability() {
                 tooltip: String::new(),
                 items: vec![],
                 placement: None,
+                tone: Default::default(),
             },
             Capability::AddPanelMenu,
         ),
@@ -297,6 +300,7 @@ fn icons_must_be_theme_names_not_paths() {
             label: String::new(),
             tooltip: String::new(),
             area: Default::default(),
+            tone: Default::default(),
         };
         assert!(is_denied(&s.handle_frame(&frame(&r), now)), "{icon}");
     }
@@ -317,6 +321,7 @@ fn text_is_bounded_and_free_of_controls() {
             label,
             tooltip: String::new(),
             area: Default::default(),
+            tone: Default::default(),
         };
         assert!(is_denied(&s.handle_frame(&frame(&r), now)));
     }
@@ -352,6 +357,7 @@ fn menu_bounds_and_duplicate_ids() {
         items: (0..=MAX_MENU_ITEMS)
             .map(|i| MenuItem::action(&format!("i{i}"), "x"))
             .collect(),
+        tone: Default::default(),
     };
     assert!(is_denied(&s.handle_frame(&frame(&too_many), now)));
     let dup = Request::SetToggle {
@@ -362,6 +368,7 @@ fn menu_bounds_and_duplicate_ids() {
         active: false,
         menu_title: String::new(),
         items: vec![MenuItem::action("a", "A"), MenuItem::action("a", "B")],
+        tone: Default::default(),
     };
     assert!(is_denied(&s.handle_frame(&frame(&dup), now)));
 }
@@ -544,6 +551,7 @@ fn events_only_name_what_the_extension_drew() {
             MenuItem::action("go", "Go"),
             MenuItem::action("off", "Off").insensitive(),
         ],
+        tone: Default::default(),
     };
     s.handle_frame(&frame(&r), now).unwrap();
     assert!(s.menu_item("t", "go", None).is_some());
@@ -578,6 +586,7 @@ fn menu_details_are_bounded_like_labels() {
         active: false,
         menu_title: String::new(),
         items: vec![MenuItem::action("d", "Phone").with_detail(detail, icon)],
+        tone: Default::default(),
     };
     assert!(matches!(
         s.handle_frame(
@@ -603,6 +612,7 @@ fn a_panel_menu_keeps_its_placement_and_a_resend_moves_it() {
         tooltip: String::new(),
         items: vec![MenuItem::action("a", "A")],
         placement,
+        tone: Default::default(),
     };
     let first = Some(PanelPlacement {
         panel_box: PanelBox::Left,
@@ -850,9 +860,31 @@ fn welcome_names_every_feature() {
         "menu-item-kinds",
         "system-status",
         "search-provider",
+        "tone",
     ] {
         assert!(FEATURES.contains(&feature), "{feature}");
     }
+}
+
+#[test]
+fn a_contributions_tone_reaches_the_shell_and_updates_in_place() {
+    let (mut s, now) = session(&[Capability::AddIndicator, Capability::AddQuickSettingsToggle]);
+    for request in [indicator("i"), toggle("t")] {
+        for tone in [IconTone::Warning, IconTone::Error, IconTone::Normal] {
+            let sent = request.clone().with_tone(tone);
+            let Ok(Outcome::Upsert(key)) = s.handle_frame(&frame(&sent), now) else {
+                panic!("{tone:?} refused");
+            };
+            match s.contribution(&key) {
+                Some(
+                    Contribution::Indicator { tone: drawn, .. }
+                    | Contribution::Toggle { tone: drawn, .. },
+                ) => assert_eq!(*drawn, tone),
+                other => panic!("{other:?}"),
+            }
+        }
+    }
+    assert_eq!(s.contributions().len(), 2);
 }
 
 // --- System status --------------------------------------------------------

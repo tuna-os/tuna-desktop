@@ -395,6 +395,7 @@ pub fn indicators(devices: &[Device]) -> Vec<Request> {
                 tooltip: bounded(&device.name),
                 items,
                 placement: None,
+                tone: Default::default(),
             }
         })
         .collect()
@@ -437,6 +438,7 @@ pub fn toggle(active: bool, devices: &[Device], icon: &str) -> Request {
         active,
         menu_title: "Devices".into(),
         items,
+        tone: Default::default(),
     }
 }
 

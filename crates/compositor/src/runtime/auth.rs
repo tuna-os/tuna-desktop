@@ -11,7 +11,8 @@
 //! services run PAM's auth and account stacks; nothing unlocks on a
 //! fingerprint match alone (#1162 F5). In a session GDM started a third
 //! one may run beside them: web login on GDM's `gdm-switchable-auth`, which
-//! offers a URL to log in at and unlocks only on GDM's own result.
+//! offers a URL to log in at, a passkey or both, and unlocks only on GDM's
+//! own result.
 //!
 //! Ownership rules (docs/security/lock-conversations.md): each
 //! conversation holds its own Slot attempt — the password one the common
@@ -210,12 +211,14 @@ impl FingerprintConversation {
     }
 }
 
-/// A web login offer on the lock screen.
+/// SSSD's request on the lock screen: its web login's terms, and the response
+/// that a passkey's PIN ([`WebLoginConversation::pin_asked`]) uses as well.
 struct WebOffer {
     binding: Binding,
     /// The relay's sequence.
     sequence: u32,
-    /// The wire sequence Done must name; `None` once answered or expired.
+    /// The wire sequence Done must name; `None` once expired, or when only a
+    /// passkey was offered.
     asked: Option<u32>,
     expires: Option<Instant>,
     /// Kept until Done: dropping it would cancel the conversation, and with
@@ -243,11 +246,14 @@ struct WebLoginConversation {
     ticket: ConversationTicket,
     source: Option<calloop::RegistrationToken>,
     offer: Option<WebOffer>,
+    /// The wire sequence a passkey's PIN must name, while its key is in. The
+    /// web login's time does not end it.
+    pin_asked: Option<u32>,
     /// Offers sent so far: the wire sequence.
     offers: u32,
     /// Done went to GDM: a failure from now on is the user's to know.
     answered: bool,
-    /// The shell was told the offer is gone.
+    /// The shell was told there is no web login, or none any more.
     withdrawn: bool,
     canceled: bool,
 }
@@ -256,8 +262,15 @@ impl WebLoginConversation {
     fn cancel(&mut self) {
         self.canceled = true;
         self.offer = None;
+        self.pin_asked = None;
         self.ticket.cancel();
     }
+}
+
+/// Whether `answer` is a passkey's PIN for the offer that asks for one as
+/// `asked`: its own sequence, and not empty.
+fn takes_pin(asked: Option<u32>, sequence: u32, answer: &AnswerText) -> bool {
+    asked == Some(sequence) && !answer.as_str().is_empty()
 }
 
 /// A verified success waiting for the common Slot to be free.
@@ -389,6 +402,7 @@ fn service_name(service: AuthService) -> &'static str {
         AuthService::Fingerprint => "fingerprint",
         AuthService::Smartcard => "smartcard",
         AuthService::WebLogin => "web-login",
+        AuthService::Passkey => "passkey",
     }
 }
 
@@ -485,7 +499,7 @@ impl Runtime {
             AuthEvent::ChoiceQuery { .. } => "choices",
             AuthEvent::FingerprintScan { .. } => "scan",
             AuthEvent::Unavailable => "unavailable",
-            AuthEvent::WebLogin { .. } => "offer",
+            AuthEvent::WebLogin { .. } | AuthEvent::Passkey { .. } => "offer",
         };
         let detail = match &event {
             AuthEvent::Query {
@@ -497,6 +511,11 @@ impl Runtime {
             AuthEvent::FingerprintScan { swipe } => serde_json::json!({ "swipe": swipe }),
             // Never its URL or code.
             AuthEvent::WebLogin { sequence, .. } => serde_json::json!({ "sequence": sequence }),
+            AuthEvent::Passkey {
+                sequence,
+                key_connected,
+                ..
+            } => serde_json::json!({ "sequence": sequence, "key_connected": key_connected }),
             _ => serde_json::json!({}),
         };
         let sent = self.control.send_auth_event(origin, service, event);
@@ -534,6 +553,8 @@ impl Runtime {
             }
             AuthService::Fingerprint => self.begin_fingerprint(origin),
             AuthService::WebLogin => self.begin_web_login(origin),
+            // Web login's conversation offers it; the hub refuses it before.
+            AuthService::Passkey => self.control.finish_unlock(origin, false),
         }
     }
 
@@ -591,6 +612,7 @@ impl Runtime {
                     ticket,
                     source,
                     offer: None,
+                    pin_asked: None,
                     offers: 0,
                     answered: false,
                     withdrawn: false,
@@ -830,8 +852,8 @@ impl Runtime {
         answer: Secret,
     ) {
         let answer = AnswerText::new(answer.0);
-        if service == AuthService::WebLogin {
-            return self.answer_web_login(connection, sequence, answer);
+        if matches!(service, AuthService::WebLogin | AuthService::Passkey) {
+            return self.answer_web_login(connection, service, sequence, answer);
         }
         let Some(conversation) = self.auth.password.as_mut().filter(|conversation| {
             service == conversation.service
@@ -863,21 +885,30 @@ impl Runtime {
         );
     }
 
-    /// The shell's Done for the web login offer `sequence`. It only tells
-    /// GDM to look: GDM's `VerificationComplete` alone unlocks.
-    fn answer_web_login(&mut self, connection: u64, sequence: u32, answer: AnswerText) {
+    /// The shell's Done for the web login offer `sequence`, or the PIN for the
+    /// passkey offered with it; either one uses up both. It only tells GDM to
+    /// look: GDM's `VerificationComplete` alone unlocks.
+    fn answer_web_login(
+        &mut self,
+        connection: u64,
+        service: AuthService,
+        sequence: u32,
+        answer: AnswerText,
+    ) {
         let Some(conversation) = self.auth.web_login.as_mut().filter(|conversation| {
             !conversation.canceled && conversation.origin.connection == connection
         }) else {
             return;
         };
         let origin = conversation.origin;
-        let Some(offer) = conversation
-            .offer
-            .take_if(|offer| offer.takes(sequence, &answer, Instant::now()))
-        else {
+        let pin_asked = conversation.pin_asked;
+        let Some(offer) = conversation.offer.take_if(|offer| match service {
+            AuthService::Passkey => takes_pin(pin_asked, sequence, &answer),
+            _ => offer.takes(sequence, &answer, Instant::now()),
+        }) else {
             return;
         };
+        conversation.pin_asked = None;
         conversation.answered = true;
         let submitted = offer.response.is_some_and(|response| {
             response
@@ -893,7 +924,7 @@ impl Runtime {
         });
         self.trace_conversation(
             "answer",
-            AuthService::WebLogin,
+            service,
             origin,
             serde_json::json!({ "sequence": sequence, "submitted": submitted }),
         );
@@ -1378,8 +1409,8 @@ impl Runtime {
         self.control.finish_unlock(origin, false);
     }
 
-    /// Relay web login's offer and messages, withdraw an offer whose time
-    /// passed, then act on the retired result.
+    /// Relay web login's and the passkey's offers and their messages, withdraw
+    /// a web login whose time passed, then act on the retired result.
     fn poll_web_login(&mut self) {
         const SERVICE: AuthService = AuthService::WebLogin;
         let Some(conversation) = self.auth.web_login.as_ref() else {
@@ -1389,6 +1420,7 @@ impl Runtime {
         if !conversation.canceled && !self.conversation_live(attempt, origin) {
             self.auth.web_login.as_mut().expect("checked").cancel();
         }
+        let takes_passkey = self.control.takes_passkey(origin);
         let conversation = self.auth.web_login.as_mut().expect("checked");
         let mut events = Vec::new();
         if !conversation.canceled {
@@ -1398,31 +1430,64 @@ impl Runtime {
                         .messages
                         .first()
                         .map(|m| (m.style, m.text.clone()));
-                    match (challenge.web_login, text) {
-                        (Some(offer), Some((_, message))) => {
+                    let offered = challenge.web_login.is_some() || challenge.passkey.is_some();
+                    match text {
+                        Some((_, message)) if offered => {
                             conversation.offers = conversation.offers.saturating_add(1);
+                            let sequence = conversation.offers;
+                            let web_login = challenge.web_login;
+                            // An older shell is told nothing of the passkey.
+                            let passkey = challenge.passkey.filter(|_| takes_passkey);
                             conversation.offer = Some(WebOffer {
                                 binding: challenge.binding,
                                 sequence: challenge.sequence,
-                                asked: Some(conversation.offers),
-                                expires: offer.expires,
+                                asked: web_login.is_some().then_some(sequence),
+                                expires: web_login.as_ref().and_then(|offer| offer.expires),
                                 response: Some(challenge.response),
                             });
-                            events.push(AuthEvent::WebLogin {
-                                sequence: conversation.offers,
-                                button: offer.button,
-                                message,
-                                url: offer.url,
-                                code: offer.code,
-                            });
+                            conversation.pin_asked = passkey
+                                .as_ref()
+                                .is_some_and(|offer| offer.key_connected)
+                                .then_some(sequence);
+                            conversation.withdrawn = web_login.is_none();
+                            // The passkey first: the shell knows with the web
+                            // login, or that there is none, that the request
+                            // is complete.
+                            if let Some(offer) = passkey {
+                                events.push((
+                                    AuthService::Passkey,
+                                    AuthEvent::Passkey {
+                                        sequence,
+                                        key_connected: offer.key_connected,
+                                        init_instruction: offer.init_instruction,
+                                        pin_prompt: offer.pin_prompt,
+                                        pin_attempts: offer.pin_attempts,
+                                        touch_instruction: offer.touch_instruction,
+                                    },
+                                ));
+                            }
+                            events.push((
+                                SERVICE,
+                                match web_login {
+                                    Some(offer) => AuthEvent::WebLogin {
+                                        sequence,
+                                        button: offer.button,
+                                        message,
+                                        url: offer.url,
+                                        code: offer.code,
+                                    },
+                                    None => AuthEvent::Unavailable,
+                                },
+                            ));
                         }
-                        (None, Some((style @ (Style::Info | Style::Error), text))) => {
+                        Some((style @ (Style::Info | Style::Error), text)) => {
                             if !text.is_empty() {
-                                events.push(if style == Style::Info {
+                                let event = if style == Style::Info {
                                     AuthEvent::Info { text }
                                 } else {
                                     AuthEvent::Problem { text }
-                                });
+                                };
+                                events.push((SERVICE, event));
                             }
                             let _ = challenge.response.submit(
                                 challenge.binding,
@@ -1448,15 +1513,16 @@ impl Runtime {
                 .filter(|offer| offer.asked.is_some() && offer.expired(now))
             {
                 // The conversation stays until the shell's next reset
-                // cancels it: ending it here would stop the password too.
+                // cancels it: ending it here would stop the password too, and
+                // a passkey offered with it can still be used.
                 offer.asked = None;
                 conversation.withdrawn = true;
-                events.push(AuthEvent::Unavailable);
+                events.push((SERVICE, AuthEvent::Unavailable));
             }
         }
-        for event in events {
+        for (service, event) in events {
             // Recheck before every step: never show a stale one.
-            if !self.conversation_live(attempt, origin) || !self.send_auth(origin, SERVICE, event) {
+            if !self.conversation_live(attempt, origin) || !self.send_auth(origin, service, event) {
                 if let Some(conversation) = self.auth.web_login.as_mut() {
                     conversation.cancel();
                 }
@@ -1637,6 +1703,15 @@ mod tests {
             ..offer(None)
         };
         assert!(!withdrawn.takes(2, &done, now));
+    }
+
+    #[test]
+    fn a_passkey_takes_only_a_pin_for_its_own_offer() {
+        let pin = AnswerText::new("4711".into());
+        assert!(takes_pin(Some(2), 2, &pin));
+        assert!(!takes_pin(Some(2), 1, &pin), "stale");
+        assert!(!takes_pin(None, 2, &pin), "answered, or no key in");
+        assert!(!takes_pin(Some(2), 2, &AnswerText::new(String::new())));
     }
 
     #[test]

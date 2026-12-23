@@ -131,6 +131,9 @@ pub struct GtkButton {
     pub action: String,
     /// Its `target`, D-Bus encoded as a variant.
     pub target: Option<Vec<u8>>,
+    /// Its `purpose` asks for a typed reply
+    /// ([`crate::gtk_notifications::REPLY_PURPOSE`]).
+    pub reply: bool,
 }
 
 impl GtkOrigin {
@@ -138,6 +141,17 @@ impl GtkOrigin {
     /// ([`gtk_thread_prefix`]).
     pub fn thread_prefix(&self) -> Option<&str> {
         gtk_thread_prefix(&self.id)
+    }
+
+    /// Whether the action `key` is a button that takes a typed reply.
+    pub fn takes_reply(&self, key: &str) -> bool {
+        self.button(key).is_some_and(|button| button.reply)
+    }
+
+    /// The button whose action key is `key`.
+    pub(crate) fn button(&self, key: &str) -> Option<&GtkButton> {
+        let index = (0..self.buttons.len()).find(|n| gtk_button_key(*n) == key)?;
+        self.buttons.get(index)
     }
 }
 
@@ -579,6 +593,7 @@ fn encode_gtk(origin: &GtkOrigin) -> serde_json::Value {
         "buttons": origin.buttons.iter().map(|b| serde_json::json!({
             "action": b.action,
             "target": target(&b.target),
+            "reply": b.reply,
         })).collect::<Vec<_>>(),
     })
 }
@@ -608,6 +623,10 @@ fn decode_gtk(item: &serde_json::Value) -> Option<GtkOrigin> {
                     Some(GtkButton {
                         action: row.get("action")?.as_str()?.to_owned(),
                         target: target(row.get("target"))?,
+                        reply: row
+                            .get("reply")
+                            .and_then(serde_json::Value::as_bool)
+                            .unwrap_or(false),
                     })
                 })
                 .collect::<Option<Vec<_>>>()
@@ -2122,10 +2141,12 @@ mod tests {
                 GtkButton {
                     action: "app.reply".into(),
                     target: None,
+                    reply: true,
                 },
                 GtkButton {
                     action: "snooze".into(),
                     target: Some(vec![1, b's', 0, 0, 1, 0, 0, 0, b'x', 0]),
+                    reply: false,
                 },
             ],
         };
@@ -2153,6 +2174,30 @@ mod tests {
             ..Incoming::default()
         });
         assert_eq!(c.gtk_notification("org.example.Notes", "n1"), None);
+    }
+
+    /// A queue file from before reply buttons has no `reply` field.
+    #[test]
+    fn a_gtk_button_without_a_reply_flag_loads_as_a_plain_one() {
+        let mut origin = GtkOrigin {
+            app_id: "org.example.Notes".into(),
+            id: "n1".into(),
+            buttons: vec![GtkButton {
+                action: "app.reply".into(),
+                target: None,
+                reply: true,
+            }],
+            ..GtkOrigin::default()
+        };
+        let mut saved = encode_gtk(&origin);
+        assert_eq!(decode_gtk(&saved).as_ref(), Some(&origin));
+        saved["buttons"][0]
+            .as_object_mut()
+            .unwrap()
+            .remove("reply")
+            .expect("the flag is saved");
+        origin.buttons[0].reply = false;
+        assert_eq!(decode_gtk(&saved), Some(origin));
     }
 
     fn thread(category: &str, id: &str) -> Option<Thread> {
@@ -2806,6 +2851,7 @@ mod tests {
         let big_target = vec![0xabu8; MAX_NAME_BYTES + 1];
         let buttons = (0..MAX_ACTIONS + 4)
             .map(|i| GtkButton {
+                reply: false,
                 action: if i == 0 {
                     "x".repeat(MAX_NAME_BYTES + 1)
                 } else {

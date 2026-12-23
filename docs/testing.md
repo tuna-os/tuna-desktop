@@ -430,7 +430,11 @@ a pointer click on its Reply button must reach the app as
 `app.reply("thread-7")` (G-GTK-NOTIFY-PORTAL). What
 xdg-desktop-portal-gnome 51 forwards, a button naming no `app.` action, must
 come back as `ActionInvoked`, and `RemoveNotification` must take a
-notification away (G-GTK-NOTIFY-INVOKED). An `app.` action whose app owns no
+notification away (G-GTK-NOTIFY-INVOKED). A button with the purpose
+`im.reply-with-text` must open the banner's reply field, and the text typed
+there must come back as `ActionInvoked` with the target, the platform data and
+the text (G-GTK-NOTIFY-REPLY, #1981); its client calls org.gtk.Notifications
+directly, not through the portal. An `app.` action whose app owns no
 bus name and has no `.service` activation fails with `ServiceUnknown` and
 must fall back to opening the app once without replaying arguments
 (G-GTK-NOTIFY-NO-OWNER-OPEN, #1855). Needs `bubblewrap` and `flatpak`.
@@ -3122,6 +3126,11 @@ rustup toolchain install nightly-2026-11-13
 cargo install cargo-fuzz --version 0.13.2 --locked
 cargo +nightly-2026-11-13 fuzz run control_body -- -max_total_time=60 -max_len=1048580 -timeout=5 -rss_limit_mb=2048
 ```
+
+The `ipp_response` target (#1435) runs the same way over the CUPS reply
+parsers in `crates/ipp`, `decode_response` and `parse_response_head`,
+seeded from that crate's unit-test fixtures. The workflow's matrix does
+not list it yet, so run it by hand after changing either parser.
 
 This covers the control decoders of #203; Wayland request handlers are
 fuzzed live by the nested stress suite's `protocol` phase.

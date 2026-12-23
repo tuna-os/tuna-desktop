@@ -865,6 +865,9 @@ struct Swipe {
 struct Scroll {
     workspaces: Vec<u32>,
     position: Tween,
+    /// Touchpad units of travel for one workspace, for the held movement
+    /// and the release alike.
+    distance: f64,
     /// The fingers hold it: the closest workspace when they went down
     /// and their recent `(time, delta)` events.
     held: Option<(f64, crate::workspace_slide::SwipeHistory)>,
@@ -1314,8 +1317,9 @@ impl OverviewMotion {
     /// (`_switchWorkspaceBegin`, workspacesView.js:960-982): every one
     /// of `workspaces` is a snap point, and the strip starts where it is
     /// drawn (a release still easing is caught mid-flight) or at
-    /// `active`.
-    pub fn scroll_begin(&mut self, time: u32, workspaces: Vec<u32>, active: u32) {
+    /// `active`. `distance` is the travel for one workspace, in touchpad
+    /// units, until the fingers lift.
+    pub fn scroll_begin(&mut self, time: u32, workspaces: Vec<u32>, active: u32, distance: f64) {
         let at = match &self.scroll {
             Some(scroll) if scroll.workspaces == workspaces => scroll.position.value(),
             _ => workspaces.iter().position(|w| *w == active).unwrap_or(0) as f64,
@@ -1325,6 +1329,7 @@ impl OverviewMotion {
         self.scroll = Some(Scroll {
             workspaces,
             position: Tween::settled(at),
+            distance,
             held: Some((at.round(), history)),
         });
     }
@@ -1344,8 +1349,7 @@ impl OverviewMotion {
         };
         history.append(time, delta);
         let last = scroll.workspaces.len().saturating_sub(1) as f64;
-        let at = (scroll.position.value() + delta / crate::workspace_slide::TOUCHPAD_BASE_WIDTH)
-            .clamp(0.0, last);
+        let at = (scroll.position.value() + delta / scroll.distance).clamp(0.0, last);
         scroll.position = Tween::settled(at);
     }
 
@@ -1369,7 +1373,7 @@ impl OverviewMotion {
             slots,
             velocity,
             cancelled,
-            crate::workspace_slide::TOUCHPAD_BASE_WIDTH,
+            scroll.distance,
         );
         let duration = motion.adjust_ms(duration);
         scroll.position = if duration > 0.0 {
@@ -2838,6 +2842,7 @@ pub fn hit(layout: &OverviewLayout, pos: Point<f64, Logical>) -> OverviewHit {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::workspace_slide::TOUCHPAD_BASE_WIDTH;
 
     #[test]
     fn fixed_workspace_layout_has_exact_slots_and_no_insertion_placeholder() {
@@ -4141,7 +4146,7 @@ mod tests {
         let mut motion = OverviewMotion::default();
         opened(&mut motion);
         motion.step_scene(0.0, &at(0), cues(false, false), None, AWAY);
-        motion.scroll_begin(0, strip.clone(), 0);
+        motion.scroll_begin(0, strip.clone(), 0, TOUCHPAD_BASE_WIDTH);
         // The strip follows the fingers, 400 units a workspace.
         motion.scroll_update(10, 200.0);
         assert_eq!(motion.workspace_scroll(), Some((&strip[..], 0.5)));
@@ -4158,7 +4163,7 @@ mod tests {
         // 180 units over 60 ms: 3 units/ms projects from 0.45 past 1.5,
         // so the release crosses two workspaces in one ease
         // (1.55 / (3 / 400) * 3 = 620 ms, under 400 * log2(3)).
-        motion.scroll_begin(1000, strip.clone(), 0);
+        motion.scroll_begin(1000, strip.clone(), 0, TOUCHPAD_BASE_WIDTH);
         for i in 1..=6 {
             motion.scroll_update(1000 + 10 * i, 30.0);
         }
@@ -4181,7 +4186,7 @@ mod tests {
         motion.step_scene(0.0, &resting(&motion), cues(false, false), None, AWAY);
         assert!(motion.diagnostics()["morph"].is_null());
         // Fingers back down mid-ease catch the strip where it is drawn.
-        motion.scroll_begin(2000, strip.clone(), 2);
+        motion.scroll_begin(2000, strip.clone(), 2, TOUCHPAD_BASE_WIDTH);
         assert!((motion.workspace_scroll().unwrap().1 - mid).abs() < 1e-9);
         motion.scroll_update(2010, 0.0);
         assert_eq!(motion.scroll_end(2400, false, FULL), Some(2));
@@ -4190,10 +4195,58 @@ mod tests {
         assert_eq!(motion.workspace_scroll(), None);
         assert!(motion.diagnostics()["morph"].is_null());
         // Animations off: the release lands at once.
-        motion.scroll_begin(3000, strip.clone(), 2);
+        motion.scroll_begin(3000, strip.clone(), 2, TOUCHPAD_BASE_WIDTH);
         motion.scroll_update(3010, -400.0);
         assert_eq!(motion.scroll_end(3500, false, OFF), Some(1));
         assert_eq!(motion.workspace_scroll().unwrap().1, 1.0);
+    }
+
+    #[test]
+    fn a_vertical_overview_swipe_takes_300_units_a_workspace() {
+        use crate::touchpad_swipe::TOUCHPAD_BASE_HEIGHT;
+        let windows = [win(1, 0, 320, 182, 640, 420), win(2, 1, 320, 182, 640, 420)];
+        let strip = vec![0, 1, 2, 3];
+        let at = |workspace| {
+            layout_directed(
+                output(),
+                32,
+                &strip,
+                workspace,
+                &windows,
+                false,
+                Arrangement::of(SessionMode::Scroll, false),
+            )
+        };
+        // 150 units hold the column half way, where sideways needs 200.
+        for (distance, travel) in [(TOUCHPAD_BASE_HEIGHT, 150.0), (TOUCHPAD_BASE_WIDTH, 200.0)] {
+            let mut motion = OverviewMotion::default();
+            opened(&mut motion);
+            motion.step_scene(0.0, &at(0), cues(false, false), None, AWAY);
+            motion.scroll_begin(0, strip.clone(), 0, distance);
+            motion.scroll_update(10, travel);
+            assert_eq!(motion.workspace_scroll(), Some((&strip[..], 0.5)));
+            let held = motion.resting(0, false, |w, _| at(w));
+            assert_eq!(held, blend(&at(0), &at(1), 0.5));
+            let rect = |l: &OverviewLayout| {
+                let card = l.cards.iter().find(|c| c.workspace == 0);
+                card.unwrap().rect
+            };
+            assert!(rect(&held).loc.y < rect(&at(0)).loc.y);
+        }
+        // The sideways test's flick (180 units over 60 ms) starts from 0.6
+        // here, not 0.45, and its release keeps the fingers' speed at the
+        // same 300 units: 1.4 / (3 / 300) * 3 = 420 ms.
+        let mut motion = OverviewMotion::default();
+        opened(&mut motion);
+        motion.scroll_begin(1000, strip.clone(), 0, TOUCHPAD_BASE_HEIGHT);
+        for i in 1..=6 {
+            motion.scroll_update(1000 + 10 * i, 30.0);
+        }
+        assert!((motion.workspace_scroll().unwrap().1 - 0.6).abs() < 1e-9);
+        assert_eq!(motion.scroll_end(1060, false, FULL), Some(2));
+        let release = &motion.diagnostics()["scroll_release"];
+        let duration = release["duration_ms"].as_f64().unwrap();
+        assert!((duration - 420.0).abs() < 1e-6, "{duration}");
     }
 
     #[test]
@@ -4214,7 +4267,7 @@ mod tests {
             let mut motion = OverviewMotion::default();
             opened(&mut motion);
             motion.step_scene(0.0, &at(0), cues(false, false), None, AWAY);
-            motion.scroll_begin(0, strip.clone(), 0);
+            motion.scroll_begin(0, strip.clone(), 0, TOUCHPAD_BASE_WIDTH);
             motion.scroll_update(10, travel);
             motion.resting(0, false, |w, _| at(w))
         };

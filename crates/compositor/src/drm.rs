@@ -2389,8 +2389,10 @@ impl DrmBackend {
                 self.device_table.borrow_mut().execute(commands);
                 let monitors = self.mapped_monitors();
                 self.tablets.set_monitors(monitors);
-                if let Some(device) = &tablet {
-                    self.tablets.device_added(id, device);
+                self.run_tablet_commands();
+                if let Some(tablet) = tablet {
+                    self.tablets.device_added(id, &info, tablet);
+                    self.run_tablet_commands();
                 }
                 self.sync_touch_monitors();
                 self.touchscreens.device_added(id, &info);
@@ -2407,8 +2409,8 @@ impl DrmBackend {
                 Vec::new()
             }
             // Drawing tablets (P-IN-05): queued for the window manager.
-            SourceEvent::TabletTool { record, handle } => {
-                self.tablet_tool(record, handle);
+            SourceEvent::TabletTool(record) => {
+                self.tablet_tool(record);
                 Vec::new()
             }
             SourceEvent::TabletPad(record) => {
@@ -2598,9 +2600,7 @@ impl DrmBackend {
                 None
             }
             SourceEvent::Input(record) => record.device().map(|device| device.touch),
-            SourceEvent::TabletTool { record, .. } => {
-                record.used_device().map(|device| device.touch)
-            }
+            SourceEvent::TabletTool(record) => record.used_device().map(|device| device.touch),
             _ => None,
         };
         if let Some(touchscreen) = touchscreen {
@@ -2660,14 +2660,18 @@ impl DrmBackend {
             .collect()
     }
 
-    fn tablet_tool(
-        &mut self,
-        record: input_event::ToolRecord,
-        handle: Option<smithay::reexports::input::event::tablet_tool::TabletTool>,
-    ) {
+    fn tablet_tool(&mut self, record: input_event::ToolRecord) {
         let monitors = self.mapped_monitors();
         self.tablets.set_monitors(monitors);
-        self.tablets.tool_event(record, handle);
+        self.run_tablet_commands();
+        self.tablets.tool_event(record);
+        self.run_tablet_commands();
+    }
+
+    /// Apply the settings the tablets just resolved.
+    fn run_tablet_commands(&mut self) {
+        let commands = self.tablets.take_commands();
+        self.device_table.borrow_mut().execute(commands);
     }
 
     /// Tablet events the last libinput dispatch produced, in order.
@@ -2699,7 +2703,9 @@ impl DrmBackend {
             .set_outputs(std::mem::take(&mut snapshot.touchscreens));
         let monitors = self.mapped_monitors();
         self.tablets.set_monitors(monitors);
+        self.run_tablet_commands();
         self.tablets.set_settings(snapshot);
+        self.run_tablet_commands();
     }
 
     /// Touchscreens for the compositor state file.
@@ -2707,9 +2713,13 @@ impl DrmBackend {
         self.touchscreens.introspect()
     }
 
-    /// Tablets and pads for the compositor state file.
+    /// Tablets and pads for the compositor state file. Like
+    /// [`Self::input_device_states`], it reads the calibration directly from
+    /// the devices until slice (b2).
     pub fn tablets_introspect(&self) -> serde_json::Value {
-        self.tablets.introspect()
+        let table = self.device_table.borrow();
+        self.tablets
+            .introspect(|id| table.get(id)?.config_calibration_matrix())
     }
 
     /// Move the drawn cursor to where the window manager put the pointer.

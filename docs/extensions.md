@@ -97,9 +97,9 @@ Each frame is a 4-byte big-endian length followed by UTF-8 JSON, at most
 | Extension to shell | Needs |
 |---|---|
 | `hello {api, id}` | first and only once |
-| `set-indicator {key, icon, label, tooltip, area}` | `add-indicator` |
-| `set-panel-menu {key, icon, label, tooltip, items, placement}` | `add-panel-menu` |
-| `set-toggle {key, title, subtitle, icon, active, menu_title, items}` | `add-quick-settings-toggle` |
+| `set-indicator {key, icon, label, tooltip, area, tone}` | `add-indicator` |
+| `set-panel-menu {key, icon, label, tooltip, items, placement, tone}` | `add-panel-menu` |
+| `set-toggle {key, title, subtitle, icon, active, menu_title, items, tone}` | `add-quick-settings-toggle` |
 | `set-decoration {key, anchor, tone, badge}` | `decorate-shell` |
 | `subscribe {topic}`, `unsubscribe {topic}` | `read-system-status` |
 | `search-results {serial, results}` | `add-search-provider` |
@@ -173,6 +173,17 @@ tooltip, as in GNOME: its label, or else its tooltip, is its accessible
 name. An area the shell doesn't know becomes `panel`, and so does every
 area on a shell that predates `area`.
 
+An indicator, panel menu or toggle may carry a `tone` for its icon:
+`normal` (the default), `accent`, `warning` or `error`. The shell puts
+libadwaita's style class of that name on the icon, so the colour follows the
+theme and high contrast, and adds the tone to the control's accessible
+description, after a tooltip that isn't already its name. Sending the
+contribution again with another tone updates both in place. A toggle that is
+on keeps its icon's own colour for `accent`, which it already has behind it.
+A tone the shell doesn't know is `normal`. It needs no capability beyond the
+contribution's own, and a shell whose `welcome` lacks the feature `tone`
+ignores it.
+
 #### Features
 
 API 1 only grows, and a shell ignores a field it does not know. So
@@ -194,6 +205,7 @@ send none, even for additions they have.
 | `menu-item-kinds` | The row kinds `switch` and `progress`, and `subtitle` and `fraction` on rows | #2380 |
 | `system-status` | `subscribe` and `unsubscribe`, and the `status` event ([System status](#system-status)) | #2485 |
 | `search-provider` | The `search` and `activate-result` events, and `search-results` ([Answering searches](#answering-searches)) | #1911 |
+| `tone` | `tone` on `set-indicator`, `set-panel-menu` and `set-toggle` | #2496 |
 
 A new addition appends its name to `FEATURES` in
 `crates/extension/src/protocol.rs` and its row here; a unit test compares
@@ -227,6 +239,7 @@ ext.send(&Request::SetIndicator {
     label: "Hi".into(),
     tooltip: String::new(),
     area: Default::default(),
+    tone: Default::default(),
 })?;
 while let Some(event) = ext.next_event()? {
     if let Event::Activate { key, .. } = event {
@@ -259,6 +272,22 @@ if ext.supports(FEATURE_MENU_ITEM_KINDS) {
     items.push(MenuItem::progress("copy", "Copying", Some(0.4)).with_subtitle("2 of 5"));
 }
 ```
+
+#### Tones
+
+`Request::with_tone` marks an indicator, panel menu or toggle, and `tone`
+is also a field of each:
+
+```rust
+use tuna_extension::protocol::IconTone;
+
+// `indicator()` builds the extension's `Request::SetIndicator`.
+ext.send(&indicator().with_tone(IconTone::Warning))?;
+```
+
+`ext.supports(FEATURE_TONE)` (from `tuna_extension::protocol`) says whether
+the shell draws tones, for an extension that would otherwise show its state
+another way.
 
 #### Notification actions
 
@@ -895,7 +924,9 @@ Each page lists only keys the port reads.
   The item comes back at once and stays while the restart budget runs
   out and the extension is turned off. After Restart from
   `org.tuna.Shell.Extensions` it hides again, and it comes back when the
-  sample is disabled. `--extensions-only` runs this gate alone.
+  sample is disabled. Then a `Tone` sample's panel icon goes from `normal`
+  to `warning`, `error` and back, in its pixels and its accessible
+  description. `--extensions-only` runs this gate alone.
 - `cargo test -p tuna-shell-gtk --bin tuna-extensions` (the schema-to-widget
   mapping, range parsing, command slot packing, sound output listing, and
   every built-in row naming a key of `org.tuna.shell.gschema.xml`) and

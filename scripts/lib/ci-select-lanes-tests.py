@@ -352,7 +352,9 @@ class Selection(unittest.TestCase):
         # G-VISUAL-BELL, G-X11-BELL, G-XSETTINGS-SOUNDS, G-QS-VOLUME-FEEDBACK
         # (#353), G-QS-MIC-FEEDBACK and G-SOUND-ALERT-THEME (#1733) are sourced into it, with
         # their pixel reader.
-        for path in ("scripts/lib/tuna-sound-alerts-proof.sh", "scripts/lib/tuna-bell-pixels.py"):
+        # G-EXTENSIONS's icon tone reader (#1969) is run by it too.
+        for path in ("scripts/lib/tuna-sound-alerts-proof.sh", "scripts/lib/tuna-bell-pixels.py",
+                     "scripts/lib/tuna-icon-tone.py"):
             self.assertEqual(pr(path), ["journey", "gtk-shell"], path)
         # G-OSK-* live in the OSK proof the gtk-shell job runs.
         for path in ("scripts/tuna-osk-proof", "scripts/lib/tuna-osk-probe.py",

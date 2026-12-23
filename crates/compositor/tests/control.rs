@@ -1830,7 +1830,7 @@ fn startup_sequences_require_minor53() {
     }
 }
 
-/// Strip actions reach the window manager only from an unlocked 0.98 peer
+/// Strip actions reach the window manager only from an unlocked 0.99 peer
 /// and with a focused column; the strip's columns are broadcast on change,
 /// handed to newcomers and withheld while locked (#2014).
 #[test]
@@ -1894,13 +1894,13 @@ fn hub_carries_strip_actions_and_layout_and_gates_lock_and_minor() {
     hub_handshake(&mut hub, &mut model, &mut newcomer);
     assert_eq!(client_read(&mut newcomer), shown);
 
-    // A 0.97 peer is sent no layout and cannot send actions.
+    // A 0.98 peer is sent no layout and cannot send actions.
     let mut old = hub_client(&path);
     hub.poll(&mut model);
     client_write(
         &mut old,
         &Message::Hello {
-            version: ProtocolVersion::new(CURRENT_VERSION.major, 97),
+            version: ProtocolVersion::new(CURRENT_VERSION.major, 98),
         },
     );
     hub.poll(&mut model);

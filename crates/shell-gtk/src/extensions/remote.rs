@@ -352,6 +352,7 @@ mod tests {
             label: label.into(),
             tooltip: String::new(),
             area: IndicatorArea::Panel,
+            tone: Default::default(),
         }
     }
 

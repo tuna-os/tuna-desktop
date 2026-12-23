@@ -261,6 +261,7 @@ impl From<&FuzzRequest> for Request {
                 label: label.clone(),
                 tooltip: tooltip.clone(),
                 area: (*area).into(),
+                tone: Default::default(),
             },
             FuzzRequest::SetPanelMenu {
                 key,
@@ -279,6 +280,7 @@ impl From<&FuzzRequest> for Request {
                     panel_box: p.panel_box,
                     position: p.position,
                 }),
+                tone: Default::default(),
             },
             FuzzRequest::SetToggle {
                 key,
@@ -296,6 +298,7 @@ impl From<&FuzzRequest> for Request {
                 active: *active,
                 menu_title: menu_title.clone(),
                 items: items.iter().map(MenuItem::from).collect(),
+                tone: Default::default(),
             },
             FuzzRequest::Remove { key } => Request::Remove { key: key.clone() },
             FuzzRequest::Notify { title, body, icon } => Request::Notify {

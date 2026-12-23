@@ -1,8 +1,9 @@
 //! Cloud drives (#1977): the contract the shell and apps see, and the sync
 //! core behind it. `docs/adr/0020-cloud-drive-service.md` records the design.
 //!
-//! - [`engine::Engine`] is what a storage service must do. No real engine
-//!   exists yet; the tests have an in-memory one.
+//! - [`engine::Engine`] is what a storage service must do.
+//! - [`webdav::WebDav`] is the engine for Nextcloud, over WebDAV. It has been
+//!   tested only against the server in `tests/support`, not a real Nextcloud.
 //! - [`drive::Drive`] keeps a local folder in step with an engine, uploads
 //!   the new files it finds there, and keeps its pins and synced versions
 //!   across a restart.
@@ -23,3 +24,4 @@ pub mod engine;
 pub mod service;
 mod store;
 mod tree;
+pub mod webdav;
