@@ -17,9 +17,10 @@
 //!
 //! - The windows keep their given order (open order, until the user's
 //!   drags change it: [`drop_order`], [`swap_order`]). Every way to cut
-//!   that order into consecutive shelves is a candidate, as rows (shelves stacked top to bottom) and as columns
-//!   (shelves side by side). Up to [`EXHAUSTIVE_LIMIT`] windows every cut
-//!   is tried; past it only even cuts into k shelves.
+//!   that order into consecutive shelves is a candidate, as rows (shelves
+//!   stacked top to bottom) and as columns (shelves side by side). Up to
+//!   [`EXHAUSTIVE_LIMIT`] windows every cut is tried; past it only even
+//!   cuts into k shelves.
 //! - A candidate fits when every shelf fits the work area (less a
 //!   [`GAP`] margin) along its axis and the shelves together fit across.
 //!   Each shelf is centred along its axis, the block of shelves is

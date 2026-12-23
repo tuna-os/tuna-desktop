@@ -332,6 +332,16 @@ struct MosaicDrop {
     swapped_out: Option<u64>,
 }
 
+/// The log line for window `id` dropped on `target`.
+fn drop_message(id: u64, target: u64, swap: bool) -> String {
+    let did = if swap {
+        "swapped with"
+    } else {
+        "dropped on the slot of"
+    };
+    format!("tuna-compositor: mosaic window {id} {did} {target}")
+}
+
 /// Every output's name and rectangle ([`State::output_slices`]).
 type Outputs = [(String, Rectangle<i32, Logical>)];
 
@@ -828,7 +838,7 @@ impl WindowManager {
             if let Some(transient) = swapped_out {
                 layout.front.insert(workspace, transient);
             }
-            eprintln!("tuna-compositor: mosaic window {id} dropped on the slot of {target}");
+            eprintln!("{}", drop_message(id, target, swapped_out.is_some()));
         }
     }
 
@@ -2341,5 +2351,17 @@ mod tests {
         let buffer = stash_buffer(slot, 0.2, (20, 20).into(), (1320, 740).into());
         assert_eq!((buffer.loc.x, buffer.loc.y), (4.0, 648.0));
         assert_eq!((buffer.size.w, buffer.size.h), (264.0, 148.0));
+    }
+
+    #[test]
+    fn mosaic_drop_message_tells_a_swap_from_a_reorder() {
+        assert_eq!(
+            drop_message(3, 1, true),
+            "tuna-compositor: mosaic window 3 swapped with 1"
+        );
+        assert_eq!(
+            drop_message(3, 1, false),
+            "tuna-compositor: mosaic window 3 dropped on the slot of 1"
+        );
     }
 }
