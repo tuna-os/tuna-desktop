@@ -793,18 +793,22 @@ class AlarmConfigFailure(unittest.TestCase):
         return {'name': name, 'role': role, 'path': path, 'showing': showing, 'text': text,
                 'bounds': list(bounds) if showing else None}
 
-    def tree(self):
+    def tree(self, row_role='list item'):
+        """Clocks 51.0 alarm-row.ui: row > box > [labels box, controls box]."""
         n = self.row_node
         return {'nodes': [
             n('Clocks', 'frame', [0], bounds=(0, 0, 870, 690)),
             n('World', 'page tab', [0, 0]),
-            n('', 'list item', [0, 1, 0]),
-            n('Enable Alarm', 'switch', [0, 1, 0, 0]),
-            n('Delete', 'button', [0, 1, 0, 1, 0]),
-            n('', 'label', [0, 1, 0, 1, 1], text='07:05'),
-            n('', 'label', [0, 1, 0, 1, 2], showing=False)]}
+            n('', row_role, [0, 1, 0], bounds=(9, 8, 700, 90)),
+            n('', 'panel', [0, 1, 0, 0]),
+            n('', 'panel', [0, 1, 0, 0, 0]),
+            n('', 'label', [0, 1, 0, 0, 0, 0], text='07:05'),
+            n('', 'label', [0, 1, 0, 0, 0, 1], showing=False),
+            n('', 'panel', [0, 1, 0, 0, 1]),
+            n('Enable Alarm', 'switch', [0, 1, 0, 0, 1, 0]),
+            n('Delete', 'button', [0, 1, 0, 0, 1, 1])]}
 
-    def fail(self, alarms, observation, guest_error=None):
+    def expire(self, alarms, observation, guest_error=None):
         from core_apps_web import alarm_config_content
         expired = TimeoutError(self.EXPIRED)
         expired.last_observation = observation
@@ -826,34 +830,55 @@ class AlarmConfigFailure(unittest.TestCase):
 
     def test_persisted_alarm_still_fails_and_describes_its_row(self):
         tree = self.tree()
-        _, failure = self.fail([self.SAVED], tree)
+        _, failure = self.expire([self.SAVED], tree)
         self.assertEqual(str(failure), self.EXPIRED + '; alarm persisted: yes; alarm row: '
+                         'row [9,8,700,90], frame [0,0,870,690]; '
                          'label "" text shown [1,2,3,4], label "" no-text hidden no-bounds, '
-                         'list item "" no-text shown [1,2,3,4], '
+                         'list item "" no-text shown [9,8,700,90], '
+                         + 'panel "" no-text shown [1,2,3,4], ' * 3 +
                          'switch "Enable Alarm" no-text shown [1,2,3,4], '
                          'button "Delete" no-text shown [1,2,3,4]')
         self.assertIs(failure.last_observation, tree)
 
+    def test_without_a_list_item_the_controls_parent_is_the_row(self):
+        _, failure = self.expire([self.SAVED], self.tree(row_role='panel'))
+        self.assertIn("alarm row: no list item found, using the parent of the controls' box; "
+                      'row [1,2,3,4], frame [0,0,870,690]; label "" text shown', str(failure))
+
+    def test_a_filtered_label_with_the_expected_name_is_named_and_still_fails(self):
+        for key in ('name', 'text'):
+            for state, bounds, why in ((True, (1, 700, 3, 4), 'outside the window [1,700,3,4]'),
+                                       (False, None, 'not showing no-bounds')):
+                with self.subTest(key=key, why=why):
+                    tree = self.tree()
+                    label = next(node for node in tree['nodes'] if node['role'] == 'label')
+                    label.update({key: 'core-alarm-x', 'showing': state, 'bounds': bounds and list(bounds)})
+                    _, failure = self.expire([self.SAVED], tree)
+                    self.assertIn('; alarm row: the label with the expected name is in the row but filtered out: '
+                                  + why + '; row ', str(failure))
+        _, failure = self.expire([self.SAVED], self.tree())
+        self.assertNotIn('filtered out', str(failure))
+
     def test_a_different_alarm_is_not_the_persisted_one(self):
         for change in ({'name': 'other'}, {'hour': 8}, {'minute': 6}):
             with self.subTest(change):
-                _, failure = self.fail([self.SAVED | change], self.tree())
+                _, failure = self.expire([self.SAVED | change], self.tree())
                 self.assertIn('; alarm persisted: no; ', str(failure))
 
     def test_a_missing_row_or_tree_is_named(self):
-        for observation in (None, {'nodes': self.tree()['nodes'][:4]}):
-            _, failure = self.fail([], observation)
+        for observation in (None, {'nodes': self.tree()['nodes'][:9]}):
+            _, failure = self.expire([], observation)
             self.assertEqual(str(failure), self.EXPIRED + '; alarm persisted: no; alarm row: not found')
 
     def test_a_failed_guest_read_keeps_the_original_error(self):
-        expired, failure = self.fail([], self.tree(), RuntimeError('guest read failed'))
+        expired, failure = self.expire([], self.tree(), RuntimeError('guest read failed'))
         self.assertIs(failure, expired)
         self.assertEqual(str(failure), self.EXPIRED)
 
     def test_the_visible_name_is_what_passes(self):
         from core_apps_web import alarm_config_content
         shown = self.tree()
-        shown['nodes'].append(self.row_node('core-alarm-x', 'label', [0, 1, 0, 1, 3]))
+        shown['nodes'].append(self.row_node('core-alarm-x', 'label', [0, 1, 0, 0, 0, 2]))
 
         class Desktop:
             def await_state(self, label, read, predicate, timeout=10):

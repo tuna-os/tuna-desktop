@@ -83,17 +83,21 @@ the thread's boundary runs.
       tool settings are `DeviceCommand`s too, so
       `crates/compositor/src/drm/tablet.rs` holds no libinput handle and
       `SourceEvent` is `Send`.
-    - Left for (b2): only the live-state readback (`input_device_states` and
-      the tablet calibration in the state file) still reads the table
-      directly. It becomes a request to the input thread there.
-  - (b2) Move the libinput context to the thread behind `TUNA_HW_CURSOR=1`.
-    The thread moves the plane through `SharedPointer` and leaves motion to
-    the main loop while that is constrained. `D-CURSOR-STALL` replaces the
-    control gate of (c).
+  - (b2) The thread itself, behind `TUNA_HW_CURSOR=1`, in two parts:
+    - The thread owns the libinput context and sends the main loop its
+      events. Done (`crates/compositor/src/drm/input_thread.rs`,
+      `D-INPUT-THREAD`). The live-state readback (`input_device_states` and
+      the tablet calibration in the state file) comes from snapshots the
+      thread sends. Unset, libinput stays on the main loop as before.
+    - Left: the thread moves the plane through `SharedPointer` and leaves
+      motion to the main loop while that is constrained. `D-CURSOR-STALL`
+      replaces the control gate of (c). Until then the cursor still freezes
+      with the main loop.
 - (c) A test hook that stalls the main loop, and a vkms proof that the plane
   follows injected motion during the stall. Done: the hook
   (`TUNA_PROOF_STALL_FILE`) and `D-CURSOR-STALL-CONTROL`, which shows that the
-  plane freezes today. The proof itself, `D-CURSOR-STALL`, comes with (b2).
+  plane freezes today. The proof itself, `D-CURSOR-STALL`, comes with the
+  rest of (b2).
 - (d) On by default, once the performance, pointer and lock lanes show no
   regression and the cursor stays responsive on a physical device under
   memory pressure.
@@ -123,6 +127,25 @@ Decision, revisable as evidence arrives:
 - The thread sends the main loop owned, `Send` event data.
 - Device settings, keyboard LEDs, suspend and resume go to the thread as
   commands.
+
+As built in the first part of (b2):
+
+- **Batches.** All events of one libinput dispatch cross in one message, and
+  the main loop hands them over in one dispatch. A VT switch makes libinput
+  release the held buttons and remove the device in one dispatch, and the
+  runtime cancels a strip move or resize only if it sees both together.
+- **Startup is the exception to never waiting.** The backend's constructor
+  waits until the thread has assigned the seat, so that a failure is still a
+  startup error. It answers the thread's open and close requests meanwhile,
+  so the two cannot deadlock, and a thread that dies is an error too. At
+  shutdown nothing joins the thread; it ends when its channels close, and an
+  open left without an answer fails with an errno.
+- **Settings arrive a little later.** On the main loop a new device was
+  configured before its next event was read. The thread may read events
+  before the settings command arrives, and those use libinput's defaults.
+- **Readback.** After an arrival, a removal or commands, the thread sends the
+  libinput state of every device present. The main loop keeps the latest, and
+  its message wakes the loop, which rewrites the state file.
 
 ## Alternatives
 
@@ -177,5 +200,14 @@ Decision, revisable as evidence arrives:
   Wacom pen and pad, and reads the calibration back from libinput.
 - A compile-time assertion in `crates/compositor/src/drm/input_event.rs`:
   `SourceEvent` and `DeviceCommand` are `Send`.
-- Open: slice (b2) with `D-CURSOR-STALL`, and (d), including the
+- Unit tests in `crates/compositor/src/drm/input_thread.rs`, on doubles: opens
+  and closes go through the main loop's session with its errnos, an open
+  without an answer is an errno, one dispatch stays one batch in order,
+  commands run in order, the thread ends with the main side, and a new
+  readback replaces the last. The messages are asserted `Send` at compile
+  time.
+- `D-INPUT-THREAD` in `scripts/tuna-drm-smoke`: with the flag a `tuna-input`
+  thread exists, and a live mouse key, an unplug and a replug reach libinput
+  and its readback through it. Without the flag there is no such thread.
+- Open: the rest of slice (b2) with `D-CURSOR-STALL`, and (d), including the
   physical-device check.
