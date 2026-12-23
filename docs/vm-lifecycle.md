@@ -292,6 +292,44 @@ uupd's notifier reaches the session; the lane's own notifications come from
 on every boot, naming the timer, until the test layers mask it or the lane
 vets it. Missing evidence is a failure, never a pass.
 
+## Report-only FlatPark suite search
+
+**Not yet run.** `marlin-vm-suite-search` (`--profile suite-search
+--require-kvm --boots 1`) is written and unit-tested; no installed image has
+run it, so nothing below is evidence yet. It asks what the
+`J-SEARCH-COMPOSE-*` fixtures cannot: whether the FlatPark builds of Letters,
+Tables and Decks are started by an overview search inside their own Flatpak
+sandboxes, answer within the shell's 5 s, and open the result (#1756).
+
+`scripts/ci-select-lanes` (`VM_REPORT_ONLY`) adds the leg on schedule and
+dispatch only, never on a pull request, merge group or push, and not on a
+dispatch with `core_apps_only`. Its job sets `continue-on-error`, and the
+parity ledger does not read its artifact: an outage at FlatPark or Flathub, or
+an app's own bug, fails the leg alone. It boots the ordinary fixture image,
+built fresh as the integration leg's is.
+
+In the booted guest, `packaging/marlin/vm-lane/tuna-vm-suite-search` adds
+FlatPark's signed remote and Flathub (for the GNOME runtime) from their own
+`.flatpakrepo` files and installs the three apps' `stable` branch, with 15
+minutes for all downloads and one retry each. The session then logs out and in,
+so it meets Flatpak's exports as a preinstalled image's session would.
+`scripts/lib/vm_suite_search.py` records each assertion on its own; one that is
+not reached is a failure.
+
+| Assertion | What must hold |
+|---|---|
+| `V-SUITE-SEARCH-INSTALL` | All three apps come from the `flatpark` remote with GPG verification on, and Flatpak exports each one's search provider `.ini` and D-Bus service file. A download that fails says `network or remote failure, not a product failure`. Refs, commits and origins: `suite-search/install.json` |
+| `V-SUITE-SEARCH-LETTERS`, `-TABLES`, `-DECKS` | A new document in Documents is opened once in the app, which is quit until its bus name is free. Its unique title, typed in the overview, shows the document in the app's own section (Files may list it too), and a click opens that app with that document and closes the overview |
+| `V-SUITE-SEARCH-ACTIVATION` | Each provider's bus name had no owner before a search, and then belonged to the app's own Flatpak instance (`/.flatpak-info` of the owner's PID, which is the instance's D-Bus proxy), where a process newer than the search runs with `--gapplication-service` |
+| `V-SUITE-SEARCH-IDLE` | Providers that only a search started exit by themselves within 90 s, and a second search starts them again and shows the results. One that stays is reported and left running |
+
+Nothing starts a provider ahead of its search and the shell's timeout is
+unchanged, so a cold start slower than 5 s fails the app's assertion and says
+how long the provider took. File an app's failure against
+`tuna-os/gtk-office-suite`, a missing exported file against
+`flatpark/flatpark`. Lifafa and Mandelbrot are not on FlatPark and have no
+assertion here.
+
 ## Required independent native automatic timezone
 
 Whenever `marlin-vm` is selected, its matrix also requires `marlin-vm-autotz`.
@@ -1369,7 +1407,7 @@ feature tour:
 | V-OVERVIEW-FOCUS | Super then Escape returns keyboard focus to the window that had it, at its rectangle and on top, for the main fixture and then for the maximized one after a click focused it; a key typed afterwards reaches that client (shell-gates/overview-focus-*.json) |
 | V-OVERVIEW-PICKER | Super+Shift+Page Down puts the main window on the next workspace and Super+Page Up comes back; the overview previews every shown window of the workspace scaled down; the strip is three 43x26 thumbnails 49 px apart at y 102 ending in an empty workspace, the active card 849x509 at y 152, with a vivid accent pixel 2 px left of the active thumbnail in the screendump; a thumbnail click switches with the overview open; the window's preview dragged onto the first workspace's thumbnail moves the window there (shell-gates/overview-*.json, overview-*.png) |
 | V-APP-GRID | Thirty `.desktop` entries and one launch fixture in the session user's `~/.local/share/applications`: a QMP click on Show Apps (the dash layer's origin plus the toggle's AT-SPI extents) opens the grid (`overview_state` 2, the `tuna-shell-appgrid` layer); it shows Page 1 and Page 2 and Next Page but no Previous Page; a click on Next Page turns it; a click on the launch fixture's tile, on whatever page it is on screen, launches it (a focused, mapped GTK window) and closes the overview. The entries are removed at cleanup (shell-gates/app-grid.json, app-grid.png) |
-| J-SEARCH-COMPOSE-SOURCES / -CAPS / -DEDUP / -SLOW / -ACTIVATE / -CANCEL / -FAIL | After the shell gates, `scripts/lib/vm_search_gates.py`: the [search composition rules](design/search-result-composition.md) with QMP typing and clicks in the overview. The guest probe installs fixture apps and `gnome-shell/search-providers` files in the session user's data directory, serves the providers from one process on a bus name each, puts one in `sort-order` and the image's own providers in `disabled`; both keys are reset and the files removed at cleanup. The gates start once the shell has searched every provider. SOURCES: the app row, then the sections in selection order though the providers answer in reverse. CAPS: 6 of 8 matching apps, 3 rows of 4 or 5 results. DEDUP: an app that is also a provider keeps its tile and section, and a second `.ini` for its desktop id is never searched. SLOW: with one provider answering after 10 s, the app and two others show within 5 s, the late answer gets no section and the same overview searches again. ACTIVATE: Return on the default, a click on a row and a click on a section's app icon reach the owning provider's `ActivateResult` or `LaunchSearch` with the query's terms. CANCEL: a newer query replaces the results, and the older one's answer, logged after the newer was asked, never shows. FAIL: a provider whose bus name left the bus blocks no other; its `ServiceUnknown` error is saved apart from a provider that answered with nothing. Not covered: Flatpak sandbox activation, the FlatPark suite apps and Compass (#1756) (search-gates/*.json, composed.png) |
+| J-SEARCH-COMPOSE-SOURCES / -CAPS / -DEDUP / -SLOW / -ACTIVATE / -CANCEL / -FAIL | After the shell gates, `scripts/lib/vm_search_gates.py`: the [search composition rules](design/search-result-composition.md) with QMP typing and clicks in the overview. The guest probe installs fixture apps and `gnome-shell/search-providers` files in the session user's data directory, serves the providers from one process on a bus name each, puts one in `sort-order` and the image's own providers in `disabled`; both keys are reset and the files removed at cleanup. The gates start once the shell has searched every provider. SOURCES: the app row, then the sections in selection order though the providers answer in reverse. CAPS: 6 of 8 matching apps, 3 rows of 4 or 5 results. DEDUP: an app that is also a provider keeps its tile and section, and a second `.ini` for its desktop id is never searched. SLOW: with one provider answering after 10 s, the app and two others show within 5 s, the late answer gets no section and the same overview searches again. ACTIVATE: Return on the default, a click on a row and a click on a section's app icon reach the owning provider's `ActivateResult` or `LaunchSearch` with the query's terms. CANCEL: a newer query replaces the results, and the older one's answer, logged after the newer was asked, never shows. FAIL: a provider whose bus name left the bus blocks no other; its `ServiceUnknown` error is saved apart from a provider that answered with nothing. Not covered here: Flatpak sandbox activation and the FlatPark suite apps, which have [their own report-only leg](#report-only-flatpark-suite-search), and Compass (#1756) (search-gates/*.json, composed.png) |
 | V-VT | VT away/back, DRM pause/activate events, unchanged process identities and app rectangles, matching body plus a fresh visible count update from the real GTK client |
 | V-VT-KEYS | Three keyboard round trips by QMP keys (#1417): Ctrl+Alt+F<away> goes through the compositor's own binding (libseat `change_vt`, the `drm: switching to VT` log line), and Ctrl+Alt+F<session> on the other VT, which the kernel console handles, comes back. Each round must make the session inactive in logind while away and active again after the return. After the three rounds, a plain F<away> key must not switch the VT, the process identities must not change, the body difference must stay below 20%, and the GTK client must get a fresh key and repaint (lifecycle/vt-keys.json) |
 | V-SLEEP-DELAY-INHIBITOR | On the unlocked desktop the compositor's snapshot records its logind sleep delay inhibitor held, and logind's inhibitor list (`systemd-inhibit --list`) shows a `delay` inhibitor on `sleep` from "Tuna Desktop" for the session user's compositor PID, as GNOME 51's screen shield holds one while unlocked (lifecycle/sleep-delay-before.json) |

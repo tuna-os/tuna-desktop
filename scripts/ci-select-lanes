@@ -154,6 +154,14 @@ VM_REFERENCES = [
     {"profile": "gnome-reference", "session": "gnome", "artifact": "native-gnome51-reference"},
     {"profile": "tuna-reference", "session": "tuna", "artifact": "native-tuna-reference"},
 ]
+# The FlatPark builds of Letters, Tables and Decks in the overview's search
+# (#1756). Report-only: the leg downloads from FlatPark and Flathub, ci.yml
+# lets it fail without failing marlin-vm, and the ledger does not read it.
+# Schedule and dispatch only, so no pull request, merge group or push waits
+# for it.
+VM_REPORT_ONLY = [
+    {"profile": "suite-search", "artifact": "marlin-vm-suite-search"},
+]
 
 # Code (still CORE plus the rotation) whose only end-to-end proof is one
 # lane, which it therefore always runs. The nested backend has one fixed
@@ -751,6 +759,7 @@ OWNED = [
     ("scripts/lib/vm_wm_gates.py", ["marlin-vm"]),
     ("scripts/lib/vm_shell_gates.py", ["marlin-vm"]),
     ("scripts/lib/vm_search_gates.py", ["marlin-vm"]),
+    ("scripts/lib/vm_suite_search.py", ["marlin-vm"]),
     ("scripts/lib/vm_lockdown_gates.py", ["marlin-vm"]),
     ("scripts/lib/vm_input_aids.py", ["marlin-vm"]),
     # The nested AT-SPI goldens are also V-A11Y-TREE's baseline on the installed image.
@@ -1049,6 +1058,8 @@ def vm_matrix(event):
     legs = list(VM_PRIMARY)
     if event != "pull_request":
         legs += VM_REFERENCES
+    if event in ("schedule", "workflow_dispatch"):
+        legs += VM_REPORT_ONLY
     return {"include": legs}
 
 
