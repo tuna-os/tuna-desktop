@@ -32,7 +32,7 @@ mod x11;
 mod x11_modal_tests;
 
 pub use mosaic::MosaicOverflow;
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 /// Fixed audio-key observations only; no arbitrary key or application data.
 pub(crate) fn trace_media(stage: &str, details: serde_json::Value, locked: bool) {
@@ -79,7 +79,7 @@ use smithay::{
     },
     desktop::{Window, WindowSurface},
     input::{
-        keyboard::{xkb, FilterResult, KeyboardHandle, Keycode, XkbConfig},
+        keyboard::{xkb, FilterResult, KeyboardHandle, Keycode, SerializedMods, XkbConfig},
         pointer::{AxisFrame, ButtonEvent, MotionEvent, PointerHandle},
     },
     reexports::wayland_server::protocol::wl_surface::WlSurface,
@@ -10014,8 +10014,9 @@ impl WindowManager {
         self.strip_keys.set(read)
     }
 
-    /// The `org.tuna.shell.strip.keybindings` keys not at their defaults.
-    pub fn changed_strip_keybindings(&self) -> Vec<&'static str> {
+    /// The `org.tuna.shell.strip.keybindings` keys not at their defaults,
+    /// with their accelerators.
+    pub fn changed_strip_keybindings(&self) -> BTreeMap<String, Vec<String>> {
         self.strip_keys.changed()
     }
 
@@ -12785,6 +12786,15 @@ impl<'a> KeymapView<'a> {
         self.0.num_levels_for_key(key, layout)
     }
 
+    /// The keysym `key` gives on `layout` under `mods`, as the seat's own
+    /// state would: asked of a state that lives for this query only, so
+    /// its ref-count of the keymap does not escape the view either.
+    fn modified_sym(&self, key: Keycode, layout: u32, mods: &SerializedMods) -> xkb::Keysym {
+        let mut state = xkb::State::new(self.0);
+        state.update_mask(mods.depressed, mods.latched, mods.locked, 0, 0, layout);
+        state.key_get_one_sym(key)
+    }
+
     /// Whether `layout` types every letter from a to z unmodified.
     fn has_latin_letters(&self, layout: u32) -> bool {
         let (min, max) = self.keycode_range();
@@ -14092,15 +14102,14 @@ impl WindowManager {
     /// bindings.
     fn pressed_key(&self, state: &mut State, keycode: u32) -> Option<PressedKey> {
         let keyboard = self.keyboard.clone()?;
+        let mods = keyboard.modifier_state().serialized;
         keyboard.with_xkb_state(state, |context| {
             let xkb = context.xkb().lock().ok()?;
             let code = keycode.saturating_add(XKB_X11_OFFSET).into();
             let active = xkb.active_layout();
             let keymap = KeymapView::of(&xkb);
             let raw = keymap.syms_by_level(code, active.0, 0);
-            // SAFETY: the reference is used for one query and does not
-            // outlive the locked `xkb`.
-            let modified = unsafe { xkb.state() }.key_get_one_sym(code).raw();
+            let modified = keymap.modified_sym(code, active.0, &mods).raw();
             let ascii = raw
                 .iter()
                 .all(|sym| sym.key_char().is_none_or(|c| c.is_ascii()));

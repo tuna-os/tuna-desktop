@@ -17985,3 +17985,44 @@ fn strip_chords_follow_a_keymap_that_swaps_alt_and_super() {
     chord3(&mut f, &[ALT_LEFT_KEYCODE, R_KEYCODE]);
     assert_ne!(focused_width(&f), width, "Alt's key is Super");
 }
+
+#[test]
+fn strip_chords_match_the_keysym_under_the_held_modifiers() {
+    const SLASH_KEYCODE: u32 = 53;
+    const RIGHT_ALT_KEYCODE: u32 = 100;
+    const DIGIT_8_KEYCODE: u32 = 9;
+    let mut f = strip_key_fixture();
+    bind_strip_keys(
+        &mut f,
+        &[
+            ("cycle-column-width", &["<Super>question"]),
+            ("toggle-full-width", &["<Super>bracketleft"]),
+            ("drift-left", &[]),
+        ],
+    );
+    let width = focused_width(&f);
+    chord3(&mut f, &[SUPER_LEFT_KEYCODE, SLASH_KEYCODE]);
+    assert_eq!(focused_width(&f), width, "Super+/ is not Super+?");
+    chord3(
+        &mut f,
+        &[SUPER_LEFT_KEYCODE, SHIFT_LEFT_KEYCODE, SLASH_KEYCODE],
+    );
+    let wider = focused_width(&f);
+    assert_ne!(wider, width, "Shift+/ types ?");
+
+    // A German layout types [ with AltGr+8, here the second of two layouts.
+    use_layout(&mut f, "us,de", "");
+    chord3(
+        &mut f,
+        &[SUPER_LEFT_KEYCODE, RIGHT_ALT_KEYCODE, DIGIT_8_KEYCODE],
+    );
+    assert_eq!(focused_width(&f), wider, "the US layout is active");
+    f.manager.switch_input_source(&mut f.comp.state, false);
+    chord3(&mut f, &[SUPER_LEFT_KEYCODE, DIGIT_8_KEYCODE]);
+    assert_eq!(focused_width(&f), wider, "8 alone is not [");
+    chord3(
+        &mut f,
+        &[SUPER_LEFT_KEYCODE, RIGHT_ALT_KEYCODE, DIGIT_8_KEYCODE],
+    );
+    assert_ne!(focused_width(&f), wider, "AltGr+8 types [");
+}

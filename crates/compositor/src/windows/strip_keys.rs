@@ -4,7 +4,7 @@
 //! The bindings live here, owned by [`super::WindowManager`], which reads
 //! the press's keysyms off the live keymap and carries the action out.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::sync::OnceLock;
 
 use smithay::input::keyboard::xkb;
@@ -352,15 +352,16 @@ impl StripKeys {
         true
     }
 
-    /// The keys whose accelerators are not the defaults, for the state file.
-    pub(super) fn changed(&self) -> Vec<&'static str> {
-        KEYS.iter()
-            .filter(|(name, _, defaults)| {
-                self.read
-                    .iter()
-                    .any(|(key, accels)| key == name && accels != defaults)
+    /// The keys whose accelerators are not the defaults, with the
+    /// accelerators they have, for the state file.
+    pub(super) fn changed(&self) -> BTreeMap<String, Vec<String>> {
+        self.read
+            .iter()
+            .filter(|(key, accels)| {
+                KEYS.iter()
+                    .any(|(name, _, defaults)| key == name && accels != defaults)
             })
-            .map(|(name, ..)| *name)
+            .cloned()
             .collect()
     }
 
@@ -527,7 +528,18 @@ mod tests {
             keys.action(&typed('y', 'y'), MOD_ALT),
             Some(StripAction::CycleColumnWidth(1))
         );
-        assert_eq!(keys.changed(), ["cycle-column-width"]);
+        assert_eq!(
+            keys.changed(),
+            read("cycle-column-width", &["<Alt>y", "<Hyper>r", "", "<Super"])
+                .into_iter()
+                .collect()
+        );
+        // Cleared reads differently from rebound.
+        assert!(keys.set(&read("cycle-column-width", &[])));
+        assert_eq!(
+            keys.changed(),
+            read("cycle-column-width", &[]).into_iter().collect()
+        );
         assert!(keys.set(&[]));
         assert_eq!(
             keys.action(&r, MOD_LOGO),
