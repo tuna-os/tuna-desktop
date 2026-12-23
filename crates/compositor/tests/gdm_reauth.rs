@@ -88,6 +88,9 @@ struct Card {
     json_enabled: AtomicBool,
     /// Whether the user logged in online.
     approved: Arc<AtomicBool>,
+    /// The one reply (the right PIN, everything echoed) that lets a passkey
+    /// in, whatever `approved` says.
+    passkey_reply: Option<&'static str>,
 }
 
 impl Card {
@@ -500,7 +503,14 @@ fn json_reply(
             )
             .unwrap();
     };
-    if card.approved.load(Ordering::SeqCst) {
+    let value = |json: &str| serde_json::from_str::<serde_json::Value>(json).unwrap();
+    let right = match card.passkey_reply {
+        Some(right) if value(&json)["authSelection"].get("key1").is_some() => {
+            value(&json) == value(right)
+        }
+        _ => card.approved.load(Ordering::SeqCst),
+    };
+    if right {
         emit("VerificationComplete", (service.as_str(),).to_variant());
     } else {
         let text = "Sorry, that didn’t work. Please try again.";
@@ -806,6 +816,7 @@ impl Web {
         let card = Card {
             json: json.map(|json| (WEB, json)),
             approved: approved.clone(),
+            passkey_reply: Some(PASSKEY_REPLY),
             ..Card::default()
         };
         let gdm = FakeGdm::with_card(false, right_password(), card);
@@ -926,6 +937,132 @@ fn a_cancelled_expired_or_stale_web_login_stays_locked() {
     }
 }
 
+/// The right PIN with what the request carried for SSSD echoed.
+const PASSKEY_REPLY: &str = r#"{"authSelection": {"status": "Ok", "key1":
+    {"pin": "4711", "kerberos": false, "cryptoChallenge": "challenge-1"}}}"#;
+
+/// SSSD's request with a passkey, and with web login beside it.
+fn passkey_request(connected: bool, web_timeout: Option<u64>) -> String {
+    let mut request: serde_json::Value = match web_timeout {
+        Some(timeout) => serde_json::from_str(&web_request(timeout)).unwrap(),
+        None => serde_json::json!({"authSelection": {"mechanisms": {}, "priority": []}}),
+    };
+    request["authSelection"]["mechanisms"]["key1"] = serde_json::json!({
+        "name": "Passkey", "role": "passkey",
+        "initInstruction": "Insert your passkey", "keyConnected": connected,
+        "pinPrompt": "Security key PIN", "pinAttempts": 2,
+        "touchInstruction": "Touch security key",
+        "kerberos": false, "cryptoChallenge": "challenge-1",
+    });
+    request.to_string()
+}
+
+/// The conversation's passkey, as SSSD offered it.
+fn passkey_offer(ticket: &ConversationTicket, connected: bool) -> Challenge {
+    let offer = challenge(ticket);
+    let passkey = offer.passkey.as_ref().expect("a passkey");
+    assert_eq!(passkey.key_connected, connected);
+    assert_eq!(passkey.init_instruction, "Insert your passkey");
+    assert_eq!(passkey.pin_prompt, "Security key PIN");
+    assert_eq!(passkey.pin_attempts, 2);
+    assert_eq!(passkey.touch_instruction, "Touch security key");
+    offer
+}
+
+/// The PIN goes back once with SSSD's challenge echoed, and only GDM's
+/// completion unlocks; the password beside it goes on.
+#[test]
+fn a_passkey_unlocks_only_with_the_right_pin() {
+    let web = Web::start(Some(passkey_request(true, None)), true);
+    // Never the web login's approval.
+    web.approved.store(true, Ordering::SeqCst);
+    let mut typed = conversation(&web.password, 1);
+    for (request, pin, right) in [(2, "1234", false), (3, "4711", true)] {
+        let mut ticket = conversation(&web.web, request);
+        let offer = passkey_offer(&ticket, true);
+        assert!(offer.web_login.is_none());
+        assert!(ticket.try_outcome().is_none(), "an offer is no result");
+        reply(offer, request, pin);
+        assert_eq!(
+            outcome(&mut ticket),
+            Verification::Retired {
+                authenticated: right
+            }
+        );
+    }
+    assert_eq!(web.gdm.count("Reply"), 2);
+    assert_eq!(web.gdm.count("Cancel"), 0);
+    answer_password(&typed, 1, "right");
+    assert!(outcome(&mut typed).authenticated());
+    web.finish();
+}
+
+/// Nothing but a PIN for this request, with the key in, goes to GDM.
+#[test]
+fn a_cancelled_empty_stale_or_keyless_passkey_stays_locked() {
+    for case in ["cancel", "empty", "stale", "no key"] {
+        let connected = case != "no key";
+        let web = Web::start(Some(passkey_request(connected, None)), true);
+        web.approved.store(true, Ordering::SeqCst);
+        let mut ticket = conversation(&web.web, 1);
+        let offer = passkey_offer(&ticket, connected);
+        match case {
+            "cancel" => {
+                ticket.cancel();
+                drop(offer);
+            }
+            "empty" => reply(offer, 1, ""),
+            "stale" => {
+                let sequence = offer.sequence + 1;
+                let answer = Answer {
+                    index: 0,
+                    text: Some(AnswerText::new("4711".into())),
+                };
+                assert!(offer
+                    .response
+                    .submit(binding(1), sequence, vec![answer])
+                    .is_err());
+            }
+            _ => reply(offer, 1, "4711"),
+        }
+        assert!(!outcome(&mut ticket).authenticated(), "{case}");
+        assert_eq!(web.gdm.count("Reply"), 0, "{case}");
+        web.finish();
+    }
+}
+
+/// One request with both offers both, and takes one answer, for either.
+/// Web login's time ends web login alone.
+#[test]
+fn a_passkey_and_a_web_login_share_one_request_and_one_answer() {
+    for (case, timeout, answer, unlocks) in [
+        ("passkey", 0, "4711", true),
+        ("web login", 0, "", true),
+        ("passkey after the web login expired", 1, "4711", true),
+        ("expired web login", 1, "", false),
+        // Its limit cannot be kept: only the passkey is offered.
+        ("passkey alone", u64::MAX, "4711", true),
+    ] {
+        let web = Web::start(Some(passkey_request(true, Some(timeout))), true);
+        web.approved.store(true, Ordering::SeqCst);
+        let mut ticket = conversation(&web.web, 1);
+        let offer = passkey_offer(&ticket, true);
+        assert_eq!(offer.web_login.is_some(), timeout != u64::MAX, "{case}");
+        let expires = offer.web_login.as_ref().and_then(|web| web.expires);
+        if let Some(expires) = expires {
+            std::thread::sleep(expires.saturating_duration_since(Instant::now()));
+        }
+        reply(offer, 1, answer);
+        assert_eq!(outcome(&mut ticket).authenticated(), unlocks, "{case}");
+        assert_eq!(web.gdm.count("Reply"), usize::from(unlocks), "{case}");
+        let begins = web
+            .gdm
+            .count("BeginVerificationForUser(gdm-switchable-auth");
+        assert_eq!(begins, 1, "one conversation for both");
+        web.finish();
+    }
+}
+
 /// Without a web login to offer the service is left as it is: no `Cancel`,
 /// which would stop the password too, and no second begin until GDM reset.
 #[test]
@@ -939,6 +1076,14 @@ fn an_unavailable_web_login_leaves_the_password_alone() {
         // pam_unix behind the switchable stack.
         ("plain PAM", None),
         ("no eidp", Some(password_only.to_owned())),
+        (
+            "a passkey without its prompt",
+            Some(passkey_request(true, None).replace("Security key PIN", "")),
+        ),
+        (
+            "a passkey with too long a prompt",
+            Some(passkey_request(true, None).replace("Security key PIN", &"x".repeat(5000))),
+        ),
         ("malformed", Some("{\"authSelection\": ".to_owned())),
         ("oversized", Some(oversized)),
         ("a long code", Some(unbounded)),

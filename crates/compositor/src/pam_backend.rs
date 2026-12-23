@@ -782,23 +782,47 @@ fn run_gdm_job(
                     }
                     continue;
                 }
-                Step::WebLogin(offer) => {
-                    let Ok(expires) = web_login_expiry(Instant::now(), offer.timeout) else {
+                Step::Offer { web_login, passkey } => {
+                    use crate::pam_conversation::{Offered, Passkey, WebLogin};
+                    // A web login whose limit cannot be kept is not offered.
+                    let web_login = web_login.and_then(|offer| {
+                        let expires = web_login_expiry(Instant::now(), offer.timeout).ok()?;
+                        Some((offer, expires))
+                    });
+                    if web_login.is_none() && passkey.is_none() {
                         declined = true;
                         break 'drive None;
-                    };
-                    let web_login = crate::pam_conversation::WebLogin {
-                        button: offer.button,
-                        url: offer.url,
-                        code: offer.code,
-                        expires,
-                    };
-                    let done = job.relay.as_mut().is_some_and(|relay| {
-                        relay
-                            .ask_web_login(sequence, offer.message, web_login)
-                            .is_ok()
+                    }
+                    let (id, web_login) = web_login
+                        .map(|(offer, expires)| {
+                            let shown = WebLogin {
+                                button: offer.button,
+                                url: offer.url,
+                                code: offer.code,
+                                expires,
+                            };
+                            (offer.id, (offer.message, shown))
+                        })
+                        .unzip();
+                    let shown = passkey.as_ref().map(|offer| Passkey {
+                        key_connected: offer.key_connected,
+                        init_instruction: offer.init_instruction.clone(),
+                        pin_prompt: offer.pin_prompt.clone(),
+                        pin_attempts: offer.pin_attempts,
+                        touch_instruction: offer.touch_instruction.clone(),
                     });
-                    if !done || conversation.web_login_done(&offer.id).is_err() {
+                    let answer = job
+                        .relay
+                        .as_mut()
+                        .and_then(|relay| relay.ask_offer(sequence, web_login, shown).ok());
+                    let sent = match (answer, &id, &passkey) {
+                        (Some(Offered::WebLogin), Some(id), _) => conversation.web_login_done(id),
+                        (Some(Offered::Passkey(pin)), _, Some(passkey)) => {
+                            conversation.passkey_pin(passkey, pin.as_str())
+                        }
+                        _ => break 'drive None,
+                    };
+                    if sent.is_err() {
                         break 'drive None;
                     }
                     continue;

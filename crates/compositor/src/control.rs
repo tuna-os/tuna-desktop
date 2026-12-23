@@ -1579,13 +1579,19 @@ impl<'a> Session<'a> {
                     tuna_shell_control::AuthService::Password
                     | tuna_shell_control::AuthService::Smartcard => &mut self.unlock_pending,
                     tuna_shell_control::AuthService::Fingerprint => &mut self.fingerprint_pending,
-                    tuna_shell_control::AuthService::WebLogin => &mut self.web_login_pending,
+                    tuna_shell_control::AuthService::WebLogin
+                    | tuna_shell_control::AuthService::Passkey => &mut self.web_login_pending,
                 };
                 let since = match service {
                     tuna_shell_control::AuthService::WebLogin => 92,
                     _ => 44,
                 };
-                if pending.is_some() || self.peer_minor < since {
+                // Web login's conversation offers the passkey: GDM has one for
+                // both, so the passkey never begins its own.
+                if service == tuna_shell_control::AuthService::Passkey
+                    || pending.is_some()
+                    || self.peer_minor < since
+                {
                     self.conn.write_frame(&Message::CommandResult {
                         id,
                         status: CommandStatus::Denied {
@@ -3365,6 +3371,13 @@ impl ControlHub {
         }
     }
 
+    /// Whether the shell of `origin` knows the passkey (0.98).
+    pub fn takes_passkey(&self, origin: crate::auth_owner::Origin) -> bool {
+        self.sessions
+            .iter()
+            .any(|s| s.connection_id == origin.connection && s.peer_minor >= 98)
+    }
+
     /// Relay one conversation step to the connection that owns `origin`,
     /// only while that request is still owed to a live admitted shell.
     /// A write failure drops that connection, which ends its conversation.
@@ -3385,8 +3398,11 @@ impl ControlHub {
             return false;
         };
         // An older shell cannot decode the choice list or web login: its
-        // conversation is cancelled like one whose shell went away.
+        // conversation is cancelled like one whose shell went away. (The
+        // runtime asks `takes_passkey` before it sends a passkey.)
         let since = match (service, &event) {
+            (tuna_shell_control::AuthService::Passkey, _)
+            | (_, tuna_shell_control::AuthEvent::Passkey { .. }) => 98,
             (tuna_shell_control::AuthService::WebLogin, _)
             | (_, tuna_shell_control::AuthEvent::WebLogin { .. }) => 92,
             (_, tuna_shell_control::AuthEvent::ChoiceQuery { .. }) => 88,
@@ -4635,6 +4651,68 @@ mod auth_origin_tests {
                     [(2, CommandStatus::Denied { .. })]
                 ));
                 assert!(hub.origin_pending_live(password), "the password goes on");
+            }
+        }
+    }
+    /// The passkey is new in 0.98: a 0.97 shell is sent nothing of it and
+    /// still gets web login, and no shell begins it by itself.
+    #[test]
+    fn passkey_requires_minor98_and_is_never_begun() {
+        use tuna_shell_control::{AuthEvent, AuthService};
+        let web = || AuthEvent::WebLogin {
+            sequence: 1,
+            button: None,
+            message: "Log in online".into(),
+            url: "https://idp.example/device".into(),
+            code: None,
+        };
+        let passkey = || AuthEvent::Passkey {
+            sequence: 1,
+            key_connected: true,
+            init_instruction: String::new(),
+            pin_prompt: "PIN".into(),
+            pin_attempts: 0,
+            touch_instruction: "Touch it".into(),
+        };
+        for minor in [97, 98] {
+            let (_dir, mut hub, mut model) = setup();
+            let mut client = connect_as(&mut hub, &mut model, ProtocolVersion::new(0, minor));
+            let begin = |client: &mut ControlConn, id, service| {
+                client
+                    .write_frame(&Message::Command {
+                        id,
+                        kind: CommandKind::BeginVerification { service },
+                    })
+                    .unwrap();
+            };
+            begin(&mut client, 1, AuthService::Passkey);
+            assert!(hub.poll(&mut model).auth_begin.is_empty(), "0.{minor}");
+            assert!(matches!(
+                drain(&mut client).as_slice(),
+                [(1, CommandStatus::Denied { .. })]
+            ));
+            begin(&mut client, 2, AuthService::WebLogin);
+            let begun = hub.poll(&mut model).auth_begin;
+            let [(origin, AuthService::WebLogin)] = begun[..] else {
+                panic!("0.{minor} begins web login: {begun:?}");
+            };
+            assert_eq!(hub.takes_passkey(origin), minor == 98);
+            let sent = hub.send_auth_event(origin, AuthService::Passkey, passkey());
+            assert_eq!(sent, minor == 98);
+            assert!(hub.send_auth_event(origin, AuthService::WebLogin, web()));
+            let mut expected = vec![(AuthService::WebLogin, web())];
+            if minor == 98 {
+                expected.insert(0, (AuthService::Passkey, passkey()));
+            }
+            for (service, event) in expected {
+                assert_eq!(
+                    client.read_frame().unwrap(),
+                    Message::AuthEvent {
+                        request: 2,
+                        service,
+                        event,
+                    }
+                );
             }
         }
     }
