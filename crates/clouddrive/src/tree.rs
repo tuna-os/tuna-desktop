@@ -8,10 +8,11 @@ use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use rustix::fs::{
-    fchmod, mkdirat, open, openat, renameat_with, statat, unlinkat, AtFlags, FileType, Mode,
+    fchmod, fsync, mkdirat, open, openat, renameat_with, statat, unlinkat, AtFlags, FileType, Mode,
     OFlags, RenameFlags,
 };
 use rustix::io::Errno;
+use serde::{Deserialize, Serialize};
 use sha2::{Digest as _, Sha256};
 
 pub type Digest = [u8; 32];
@@ -21,8 +22,17 @@ const NAME_MAX: usize = 255;
 
 /// A checked path below the root: no empty, `.` or `..` component, no NUL,
 /// not absolute.
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(try_from = "String")]
 pub struct RelPath(String);
+
+impl TryFrom<String> for RelPath {
+    type Error = &'static str;
+
+    fn try_from(path: String) -> Result<Self, Self::Error> {
+        Self::new(&path).ok_or("not a path in a cloud drive")
+    }
+}
 
 impl RelPath {
     pub fn new(path: &str) -> Option<Self> {
@@ -196,6 +206,11 @@ impl Tree {
 
     pub fn digest(&self, path: &RelPath) -> io::Result<Option<Digest>> {
         self.read(path)?.map(digest_of).transpose()
+    }
+
+    /// Makes what the folder of `path` now holds survive a power failure.
+    pub fn sync_folder(&self, path: &RelPath) -> io::Result<()> {
+        Ok(fsync(self.folder(path, false)?)?)
     }
 
     /// A new file in the folder of `path`, created if needed. It is no more
@@ -392,7 +407,7 @@ fn digest_of(mut file: File) -> io::Result<Digest> {
 
 /// A file left behind by a crash keeps this name and is never deleted: it
 /// may hold the user's content.
-fn unused_name() -> String {
+pub fn unused_name() -> String {
     static NEXT: AtomicU64 = AtomicU64::new(0);
     let number = NEXT.fetch_add(1, Ordering::Relaxed);
     format!(".tuna-clouddrive-{}-{number}.tmp", std::process::id())
