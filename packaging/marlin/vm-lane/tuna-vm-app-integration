@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""CI-only root probes for V-PICKER, V-INTROSPECT, V-XWAYLAND, V-X11-*, V-GLOBAL-SHORTCUTS, V-SWITCH-MONITOR and V-IME (reached through tuna-vm-lifecycle).
+"""CI-only root probes for V-PICKER, V-INTROSPECT, V-XWAYLAND, V-X11-*, V-GLOBAL-SHORTCUTS, V-SWITCH-MONITOR, V-PICKER-FLATPAK and V-IME (reached through tuna-vm-lifecycle).
 
 Every action prints one JSON object. Clients run as the fixture session's
 own user with the session's real Wayland/X11 displays and session bus; this
@@ -14,6 +14,7 @@ import os
 import pathlib
 import pwd
 import re
+import secrets
 import signal
 import subprocess
 import sys
@@ -41,6 +42,9 @@ SHORTCUTS_APPS = {"native": "org.tuna.VmShortcutsNative", "flatpak": "org.tuna.V
 SHORTCUTS_SERVICES = {"frontend": "org.freedesktop.portal.Desktop",
                       "backend": "org.freedesktop.impl.portal.desktop.gnome",
                       "provider": "org.gnome.Settings.GlobalShortcutsProvider"}
+# V-PICKER-FLATPAK: the Flatpak FileChooser caller and its binary's name.
+DOCUMENTS_APP = "org.tuna.VmDocuments"
+DOCUMENTS_CLIENT = "tuna-vm-documents-client"
 # V-IME: the nested proof's IBus engine (scripts/lib/tuna-ibus-test-engine.py)
 # and the installed programs it composes through.
 IME_ENGINE = "/usr/libexec/tuna-ibus-test-engine"
@@ -821,17 +825,26 @@ def shortcuts_log(role, key):
     return RUNTIME / f"tuna-vm-shortcuts-{role}-{key}.jsonl"
 
 
-def shortcuts_process(key):
-    """The caller's own process, not flatpak's or bwrap's that carry its arguments."""
+def caller_process(binary, key):
+    """The portal caller's own process, not flatpak's or bwrap's that carry its arguments."""
     for proc in pathlib.Path("/proc").iterdir():
         try:
             if (proc.name.isdigit() and proc.stat().st_uid == OWNER.pw_uid
-                    and pathlib.Path(os.readlink(proc / "exe")).name == "tuna-vm-shortcuts-client"
+                    and pathlib.Path(os.readlink(proc / "exe")).name == binary
                     and key.encode() in (proc / "cmdline").read_bytes().split(b"\0")):
                 return proc
         except OSError:
             continue
     return None
+
+
+def shortcuts_process(key):
+    return caller_process("tuna-vm-shortcuts-client", key)
+
+
+def json_events(log):
+    """A portal caller's reports; a line still being written has no newline yet."""
+    return [json.loads(line) for line in log.read_text().splitlines(keepends=True) if line.endswith("\n")]
 
 
 def shortcuts_start(role, key, letter):
@@ -861,9 +874,7 @@ def shortcuts_start(role, key, letter):
 
 
 def shortcuts_state(role, key):
-    # A line still being written has no newline yet.
-    events = [json.loads(line) for line in shortcuts_log(role, key).read_text().splitlines(keepends=True)
-              if line.endswith("\n")]
+    events = json_events(shortcuts_log(role, key))
     proc = shortcuts_process(key)
     result = {"events": events, "alive": proc is not None, "sandboxed": None, "cgroup": None, "persisted": ""}
     if proc is not None:
@@ -959,6 +970,121 @@ def shortcuts(action, *args):
         shortcuts_log(role, key).unlink()
         return {"stopped": role}
     raise ValueError("unknown shortcuts action")
+
+
+# ---- V-PICKER-FLATPAK ------------------------------------------------------
+def documents_paths(key):
+    """The caller's log, the file the user picks and one in the same folder
+    that is never picked."""
+    home = pathlib.Path(OWNER.pw_dir)
+    return (RUNTIME / f"tuna-vm-documents-{key}.jsonl", home / f"tuna-vm-documents-{key}.txt",
+            home / f"tuna-vm-ungranted-{key}.txt")
+
+
+def private_file(path, text=""):
+    """A new file of the session user's own."""
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+    with os.fdopen(fd, "w") as stream:
+        stream.write(text)
+    os.chown(path, OWNER.pw_uid, OWNER.pw_gid)
+
+
+def user_documents(clear=False):
+    """Session user: what the document portal grants DOCUMENTS_APP, and to
+    whom else each of those documents is granted; or revoke all of it."""
+    from gi.repository import Gio, GLib
+    bus = Gio.bus_get_sync(Gio.BusType.SESSION, None)
+
+    def ask(method, *arguments):
+        return bus.call_sync("org.freedesktop.portal.Documents", "/org/freedesktop/portal/documents",
+                             "org.freedesktop.portal.Documents", method,
+                             GLib.Variant("(s)", arguments) if arguments else None, None,
+                             Gio.DBusCallFlags.NONE, 10000, None).unpack()
+
+    def path(value):
+        return os.fsdecode(bytes(value).rstrip(b"\0"))
+    if clear:
+        for doc in ask("List", DOCUMENTS_APP)[0]:
+            ask("Delete", doc)
+    documents = {}
+    for doc in ask("List", DOCUMENTS_APP)[0]:
+        host, apps = ask("Info", doc)
+        documents[doc] = {"path": os.path.realpath(path(host)), "apps": apps}
+    return {"mount": path(ask("GetMountPoint")[0]), "documents": documents}
+
+
+def documents_start(key, method):
+    if method not in ("OpenFile", "SaveFile"):
+        raise ValueError("unknown document request")
+    log, target, sibling = documents_paths(key)
+    if target.exists():
+        raise RuntimeError("the document already exists")
+    content = secrets.token_hex(32)
+    private_file(log)
+    private_file(sibling, secrets.token_hex(32))
+    arguments = [key, method, str(target), str(sibling)]
+    if method == "OpenFile":
+        private_file(target, content)  # the app is never told what it holds
+    else:
+        arguments.append(content)
+    with log.open("a") as stream:
+        spawn_user("flatpak", "run", DOCUMENTS_APP, *arguments, stdout=stream)
+    return {"target": str(target), "sibling": str(sibling), "content": content}
+
+
+def documents_state(key):
+    proc, current = caller_process(DOCUMENTS_CLIENT, key), scene()
+    windows = [w for w in current["windows"] if w.get("app_id") == DOCUMENTS_APP and w.get("x11_window_id") is None]
+    return {"events": json_events(documents_paths(key)[0]), "alive": proc is not None,
+            "sandboxed": proc is not None and (proc / "root/.flatpak-info").exists(),
+            "window": windows[0] if len(windows) == 1 else None, "scene": current}
+
+
+def documents_result(key):
+    """The app's grants, and the chosen host path as root reads it."""
+    target = documents_paths(key)[1]
+    exists = target.is_file()
+    return {**json.loads(as_user(sys.executable, __file__, "user-documents").stdout),
+            "file": {"path": os.path.realpath(target), "exists": exists,
+                     "owner_uid": target.stat().st_uid if exists else None,
+                     "content": target.read_text() if exists else None}}
+
+
+def documents_stop(key):
+    """End the caller, then revoke its grants and remove its files."""
+    try:
+        proc = caller_process(DOCUMENTS_CLIENT, key)
+        if proc is not None:
+            os.kill(int(proc.name), signal.SIGTERM)
+        wait_for(lambda: caller_process(DOCUMENTS_CLIENT, key) is None, 10, "the Flatpak caller did not exit")
+        left = json.loads(as_user(sys.executable, __file__, "user-documents-clear").stdout)["documents"]
+        if left:
+            raise RuntimeError(f"document grants were not revoked: {left}")
+    finally:
+        for path in documents_paths(key):
+            path.unlink(missing_ok=True)
+    return {"stopped": key}
+
+
+def documents(action, *args):
+    if action == "install":
+        return flatpak_install(DOCUMENTS_APP)
+    key = nonce(args[0])
+    if action == "start":
+        return documents_start(key, args[1])
+    if action == "state":
+        return documents_state(key)
+    if action == "request":
+        proc = caller_process(DOCUMENTS_CLIENT, key)
+        if proc is None:
+            raise RuntimeError("the Flatpak caller is not running")
+        os.kill(int(proc.name), signal.SIGUSR1)
+        return {"requested": int(proc.name)}
+    if action == "result":
+        return documents_result(key)
+    if action == "stop":
+        return documents_stop(key)
+    raise ValueError("unknown documents action")
 
 
 # ---- V-IME -----------------------------------------------------------------
@@ -1165,6 +1291,9 @@ def main():
     if len(sys.argv) == 2 and sys.argv[1] == "user-shortcut-owners":
         print(json.dumps(user_shortcut_owners()))
         return
+    if len(sys.argv) == 2 and sys.argv[1] in ("user-documents", "user-documents-clear"):
+        print(json.dumps(user_documents(clear=sys.argv[1].endswith("-clear"))))
+        return
     if len(sys.argv) == 4 and sys.argv[1] == "--scale-client":
         scale_client_worker(sys.argv[2], sys.argv[3])
         return
@@ -1218,6 +1347,8 @@ def main():
         result = drm(action.removeprefix("app-drm-"))
     elif action.startswith("app-shortcuts-"):
         result = shortcuts(action.removeprefix("app-shortcuts-"), *sys.argv[2:])
+    elif action.startswith("app-documents-"):
+        result = documents(action.removeprefix("app-documents-"), *sys.argv[2:])
     elif action.startswith("app-ime-"):
         result = ime(action.removeprefix("app-ime-"), sys.argv[2])
     elif action == "app-service-boundary":
