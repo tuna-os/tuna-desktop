@@ -28,8 +28,9 @@ use zbus::object_server::SignalEmitter;
 use crate::gtk_notifications::{
     AppLookup, AppOpener, GtkNotifications, GTK_NOTIFICATIONS_NAME, GTK_NOTIFICATIONS_PATH,
 };
+use crate::notification_image::image_hint;
 use crate::notifications::{
-    Incoming, NotificationAction, NotificationCenter, NotificationError, Sound, Urgency,
+    Incoming, NotificationAction, NotificationCenter, NotificationError, Sound, Thread, Urgency,
 };
 
 /// Well-known notifications name (freedesktop Desktop Notifications).
@@ -107,6 +108,16 @@ fn system_scope_hint(hints: &HashMap<String, zbus::OwnedVariant>) -> bool {
     string_hint(hints, "x-gnome-privacy-scope") == "system"
 }
 
+/// The conversation the notification belongs to: Tuna's `x-tuna-thread`
+/// hint, told apart by the standard `category`. A category alone names
+/// none.
+fn thread_hint(hints: &HashMap<String, zbus::OwnedVariant>) -> Option<Thread> {
+    Thread::new(
+        string_hint(hints, "category"),
+        string_hint(hints, "x-tuna-thread"),
+    )
+}
+
 /// Run after a wire call changed the center (on a zbus thread).
 pub type OnChange = Arc<dyn Fn() + Send + Sync>;
 
@@ -146,6 +157,10 @@ impl Notifications {
         hints: HashMap<String, zbus::OwnedVariant>,
         _expire_timeout: i32,
     ) -> u32 {
+        // Decoded and stored without the center's lock, which the shell
+        // paints under.
+        let icons = self.center.lock().ok().and_then(|c| c.icon_dir());
+        let picture = image_hint(&hints, icons.clone());
         // The source's notification policy (GNOME Settings) decides
         // whether it is filed at all, its banner and its sound.
         let incoming = Incoming {
@@ -160,14 +175,24 @@ impl Notifications {
             desktop_entry: string_hint(&hints, "desktop-entry"),
             sound: sound_hints(&hints),
             system_scope: system_scope_hint(&hints),
-            image: String::new(),
+            image: picture
+                .as_ref()
+                .map(|picture| picture.image.clone())
+                .unwrap_or_default(),
             gtk: None,
+            thread: thread_hint(&hints),
         };
+        drop(hints);
         let center = self.center.clone();
         let file = move || {
             center
                 .lock()
-                .map(|mut center| center.deliver(incoming))
+                .map(|mut center| {
+                    if let Some(picture) = &picture {
+                        picture.restore(icons);
+                    }
+                    center.deliver(incoming)
+                })
                 .unwrap_or(0) as u32
         };
         // The reply waits for the filing, so the sender's next call
@@ -206,13 +231,16 @@ impl Notifications {
     /// Server capabilities: banner actions, queue persistence and, as
     /// notificationDaemon.js 51 lists them, `body-markup`
     /// ([`crate::body_markup`]) and `sound` (banners play their
-    /// `sound-name` or `sound-file`).
+    /// `sound-name` or `sound-file`). `x-tuna-thread`, in the
+    /// specification's form for vendor capabilities, says that the hint
+    /// of that name groups a conversation ([`thread_hint`]).
     fn get_capabilities(&self) -> Vec<String> {
         vec![
             "actions".to_owned(),
             "body-markup".to_owned(),
             "persistence".to_owned(),
             "sound".to_owned(),
+            "x-tuna-thread".to_owned(),
         ]
     }
 
@@ -651,6 +679,122 @@ mod tests {
         assert!(!system_scope_hint(&hints));
     }
 
+    #[test]
+    fn a_conversation_needs_an_x_tuna_thread_hint() {
+        use zbus::Variant;
+
+        let read = |pairs: &[(&str, Variant<'static>)]| {
+            thread_hint(&wrapped_hints(pairs)).map(|t| (t.category, t.id))
+        };
+        let category = ("category", Variant::from("im.received"));
+        let id = ("x-tuna-thread", Variant::from("room-7"));
+        assert_eq!(
+            read(&[category.clone(), id.clone()]),
+            Some(("im.received".to_owned(), "room-7".to_owned()))
+        );
+        assert_eq!(
+            read(std::slice::from_ref(&id)),
+            Some((String::new(), "room-7".to_owned()))
+        );
+        assert_eq!(read(&[]), None);
+        assert_eq!(read(std::slice::from_ref(&category)), None);
+        assert_eq!(
+            read(&[category.clone(), ("x-tuna-thread", Variant::from(""))]),
+            None
+        );
+        assert_eq!(
+            read(&[category.clone(), ("x-tuna-thread", Variant::U8(7))]),
+            None
+        );
+        let long = "t".repeat(crate::notifications::MAX_NAME_BYTES + 1);
+        assert_eq!(
+            read(&[category, ("x-tuna-thread", Variant::from(long.clone()))]),
+            None
+        );
+        assert_eq!(read(&[("category", Variant::from(long)), id]), None);
+    }
+
+    #[test]
+    fn conversations_are_advertised_and_filed() {
+        use zbus::Variant;
+
+        let daemon = Notifications {
+            center: Arc::new(Mutex::new(NotificationCenter::new())),
+            on_change: None,
+            deliver_in: None,
+        };
+        assert!(daemon
+            .get_capabilities()
+            .iter()
+            .any(|c| c == "x-tuna-thread"));
+        zbus::block_on(daemon.notify(
+            "Chat".to_owned(),
+            0,
+            String::new(),
+            "Hello".to_owned(),
+            String::new(),
+            Vec::new(),
+            wrapped_hints(&[("x-tuna-thread", Variant::from("room-7"))]),
+            -1,
+        ));
+        let center = daemon.center.lock().unwrap();
+        assert_eq!(
+            center.history()[0].thread(),
+            Thread::new(String::new(), "room-7".to_owned()).as_ref()
+        );
+    }
+
+    /// The image hints reach the card's image through `Notify`; a
+    /// replacement updates or clears it and its old file goes.
+    #[test]
+    fn notify_files_the_image_hint_and_a_replacement_updates_it() {
+        use zbus::Variant;
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut center = NotificationCenter::new();
+        center.icon_dir_override = Some(dir.path().to_owned());
+        let daemon = Notifications {
+            center: Arc::new(Mutex::new(center)),
+            on_change: None,
+            deliver_in: None,
+        };
+        let notify = |replaces: u32, hints: &[(&str, Variant<'static>)]| {
+            let id = zbus::block_on(daemon.notify(
+                "Chat".into(),
+                replaces,
+                "chat-app".into(),
+                "Sender".into(),
+                "Hello".into(),
+                Vec::new(),
+                wrapped_hints(hints),
+                -1,
+            ));
+            let center = daemon.center.lock().unwrap();
+            let newest = center.history().back().unwrap();
+            assert_eq!(newest.id, u64::from(id));
+            (id, newest.image().to_owned())
+        };
+        let pixel = |v: u8| Variant::from((1i32, 1i32, 3i32, false, 8i32, 3i32, vec![v; 3]));
+        let files = || std::fs::read_dir(dir.path()).unwrap().count();
+
+        let (id, first) = notify(0, &[("image-data", pixel(1))]);
+        assert!(std::path::Path::new(&first).is_file());
+        assert_eq!(notify(id, &[("image-data", pixel(1))]), (id, first.clone()));
+        assert!(std::path::Path::new(&first).is_file(), "same picture");
+        let (_, second) = notify(id, &[("image-data", pixel(2))]);
+        assert_ne!(first, second);
+        assert_eq!(files(), 1, "the replaced picture is gone");
+        assert_eq!(
+            notify(id, &[("image-path", Variant::from("face-smile"))]).1,
+            "face-smile"
+        );
+        assert_eq!(files(), 0);
+        notify(id, &[("image-data", pixel(3))]);
+        assert_eq!(notify(id, &[]).1, "", "no hint clears it");
+        assert_eq!(files(), 0);
+        assert_eq!(notify(0, &[("image-data", Variant::U8(1))]).1, "");
+    }
+
     /// Live stubs over a private session bus: a stub client speaks
     /// the freedesktop `Notify` shape to the real [`NotificationBus`]
     /// edge and listens for its signals. Each test owns its daemon
@@ -819,7 +963,8 @@ mod tests {
                     "actions".to_owned(),
                     "body-markup".to_owned(),
                     "persistence".to_owned(),
-                    "sound".to_owned()
+                    "sound".to_owned(),
+                    "x-tuna-thread".to_owned()
                 ]
             );
 

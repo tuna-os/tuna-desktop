@@ -11,6 +11,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
+import parity_ledger
 import yaml
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -98,15 +99,25 @@ class Selection(unittest.TestCase):
                      "scripts/lib/tuna-gnome-reference-tests.sh",
                      "scripts/tuna-workspace-motion-reference",
                      "scripts/lib/tuna-workspace-motion-reference-tests.py",
+                     "scripts/tuna-swipe-motion-reference",
+                     "scripts/lib/tuna-swipe-motion-reference-tests.py",
                      "tests/gnome-reference/workspace-motion.js",
+                     "tests/gnome-reference/swipe-motion.js",
                      "tests/gnome-reference/workspace-swipe.js",
                      "scripts/tuna-pointer-a11y-reference",
                      "scripts/lib/tuna-pointer-a11y-reference-tests.py",
                      "tests/gnome-reference/pointer-a11y.js",
                      "tests/gnome-reference/close-dialog.js",
-                     "scripts/lib/tuna-close-dialog-compare"):
+                     "scripts/lib/tuna-close-dialog-compare",
+                     "scripts/tuna-parity-capture",
+                     "scripts/lib/tuna-parity-close-dialog.sh"):
             for run in (0, 4):
                 self.assertEqual(pr(path, run=run), ["desktop-proofs"], path)
+
+    def test_the_measured_pointer_a11y_reference_runs_what_reads_it(self):
+        # The distiller's tests, and G-A11Y-DWELL-CHOOSER's measured layout.
+        self.assertEqual(pr("tests/gnome-reference/pointer-a11y-reference.json"),
+                         ["desktop-proofs", "gtk-shell"])
 
     def test_shared_inputs_run_every_lane(self):
         for path in (".github/workflows/ci.yml", "Cargo.lock", "Cargo.toml",
@@ -141,8 +152,24 @@ class Selection(unittest.TestCase):
     def test_the_copr_spec_runs_the_fedora_package_lane(self):
         # #1365: the spec is built into an RPM only by fedora-package.
         for run in range(len(m.ROTATION)):
-            self.assertEqual(pr("packaging/copr/tuna-desktop.spec", run=run), ["fedora-package"])
+            for path in ("packaging/copr/tuna-desktop.spec", ".copr/Makefile", "scripts/tuna-copr-srpm"):
+                self.assertEqual(pr(path, run=run), ["fedora-package"], path)
         self.assertNotIn("fedora-package", m.ROTATION)
+
+    def test_the_fedora_package_job_builds_as_copr_does(self):
+        # COPR runs .copr/Makefile's srpm target, then rebuilds the SRPM with
+        # no define: the version must be in the spec the SRPM carries.
+        ci = (ROOT / ".github/workflows/ci.yml").read_text()
+        job = ci.split("\n  fedora-package:\n", 1)[1].split("\n  aur-package:\n", 1)[0]
+        self.assertIn("make -f .copr/Makefile srpm ", job)
+        self.assertIn("rpmbuild --rebuild ", job)
+        for bypass in ("rpmbuild -b", "--define", "tuna_semver"):
+            self.assertNotIn(bypass, job)
+        # A stamp equal to the spec's fallback would not show a lost one.
+        stamp = re.search(r"^ +semver=(\S+)$", job, re.MULTILINE)[1]
+        self.assertNotIn(stamp, (ROOT / "packaging/copr/tuna-desktop.spec").read_text())
+        # The source RPM lies beside the package: dnf must not install it.
+        self.assertIn("dnf -y install fedora-rpms/tuna-desktop-[0-9]*.x86_64.rpm", job)
 
     def test_the_fedora_package_job_proves_the_installed_rpm(self):
         ci = (ROOT / ".github/workflows/ci.yml").read_text()
@@ -271,7 +298,11 @@ class Selection(unittest.TestCase):
         # The extension broker's gate (G-EXTENSION-BROKER) needs no other lane.
         for path in ("crates/extension/src/bin/broker.rs", "crates/extension/src/bin/hello.rs",
                      "crates/extension/src/link.rs", "crates/extension/src/scope.rs",
-                     "crates/extension/tests/broker.rs"):
+                     "crates/extension/tests/broker.rs",
+                     # The dbus-talk filter's process tests run there too.
+                     "crates/extension/src/bus_proxy.rs", "crates/extension/src/sandbox.rs",
+                     "crates/extension/src/supervisor.rs",
+                     "crates/extension/tests/dbus_proxy.rs"):
             with self.subTest(path=path):
                 self.assertEqual(pr(path), ["gtk-shell"])
         # The shard manifest also lists the gates journey checks.
@@ -304,6 +335,7 @@ class Selection(unittest.TestCase):
                      "scripts/lib/tuna-magnifier-pixels.py", "scripts/lib/tuna-caret-probe.py"):
             self.assertEqual(pr(path), ["gtk-shell"], path)
         self.assertEqual(pr("scripts/lib/vm_unlock_wake.py"), ["arch-package", "marlin-vm"])
+        self.assertEqual(pr("scripts/lib/vm_usb_protection.py"), ["arch-package", "marlin-vm"])
         # The nested GTK gates (G-*) live in the GTK shell proof; journey
         # runs it against the installed package.
         self.assertEqual(pr("scripts/tuna-gtk-shell-proof"), ["journey", "gtk-shell"])
@@ -311,12 +343,17 @@ class Selection(unittest.TestCase):
         for path in ("scripts/tuna-motion-pairing-proof", "scripts/tuna-x11-icon-geometry-proof",
                      "scripts/tuna-modal-dim-proof", "scripts/lib/tuna-x11-modal-client.py",
                      "scripts/lib/motion_pairing.py",
-                     "tests/gnome-reference/motion-reference.json"):
+                     "tests/gnome-reference/motion-reference.json",
+                     # G-WORKSPACE-SLIDE-GNOME51 reads it.
+                     "tests/gnome-reference/workspace-motion-reference.json"):
             self.assertEqual(pr(path), ["gtk-shell"], path)
         for path in ("scripts/lib/tuna-gtk3-portal-proof.py", "scripts/lib/tuna_gtk3_portal_evidence.py",
                      "scripts/lib/tuna_picker_gtk3.py", "scripts/lib/tuna-portal-filechooser-client.py"):
             self.assertIn("portal-security", pr(path), path)
-        self.assertEqual(pr("docs/parity-ledger.md"),
+        # The page that describes the ledger holds no row (#2292).
+        self.assertEqual(pr("docs/parity-ledger.md"), [])
+        self.assertEqual(pr("scripts/lib/parity_ledger.py"), pr("scripts/tuna-ledger"))
+        self.assertEqual(pr("docs/parity/P-WM-07.md"),
                          ["journey", "drm-smoke", "hotplug", "desktop-proofs", "gtk-shell", "orca-speech", "portal-security",
                           "remote-security", "blur-parity", "session-restore-gtk", "arch-package",
                           "marlin-vm", "parity-ledger"])
@@ -328,6 +365,7 @@ class Selection(unittest.TestCase):
             self.assertEqual(pr(path), ["blur-parity", "arch-package"], path)
         self.assertIn("blur-parity", pr("crates/compositor/src/background_blur.rs"))
         self.assertIn("blur-parity", pr("crates/compositor/src/runtime.rs"))
+        self.assertIn("blur-parity", pr("crates/shell-gtk/src/blur_my_shell.rs"))
         self.assertNotIn("blur-parity", pr("crates/compositor/src/occlusion.rs", run=0))
         # The real-GTK session restore gate (#1631): its harness and pinned
         # GTK build alone, and the window session code beside the code lanes.
@@ -352,6 +390,7 @@ class Selection(unittest.TestCase):
         self.assertEqual(pr("packaging/marlin/vm-lane/tuna-vm-wm-gates"),
                          ["arch-package", "marlin-image", "marlin-vm"])
         self.assertEqual(pr("scripts/lib/vm_shell_gates.py"), ["arch-package", "marlin-vm"])
+        self.assertEqual(pr("scripts/lib/vm_search_gates.py"), ["arch-package", "marlin-vm"])
         self.assertEqual(pr("scripts/lib/vm_lockdown_gates.py"), ["arch-package", "marlin-vm"])
         self.assertEqual(pr("scripts/lib/tuna-tray-item-stub.py"),
                          ["journey", "gtk-shell", "arch-package", "marlin-vm"])
@@ -658,15 +697,35 @@ class Selection(unittest.TestCase):
         # Control: the session target beside it still rotates journey.
         self.assertNotIn('journey', pr("share/systemd/user/tuna-session.target", run=1))
 
+    def test_clouddrive_runs_the_lane_that_proves_its_contract(self):
+        # #1977: G-CLOUDDRIVE-* run in desktop-proofs; nothing installs the
+        # library, so no other lane sees it.
+        for path in ("crates/clouddrive/src/drive.rs",
+                     "crates/clouddrive/tests/contract.rs"):
+            for run in range(len(m.ROTATION)):
+                with self.subTest(path=path, run=run):
+                    self.assertIn('desktop-proofs', pr(path, run=run))
+                    self.assertNotIn('gtk-shell', pr(path, run=run))
+
     def test_accounts_portal_runs_the_lane_that_activates_it(self):
         # #1548: arch-package installs the package and starts the portal
-        # from its activation file; no other lane runs it.
+        # from its activation file.
         for path in ("crates/portal-accounts/src/service.rs",
                      "share/dbus-1/services/org.tunaos.portal.Accounts.service",
                      "share/systemd/user/tuna-portal-accounts.service"):
             for run in range(len(m.ROTATION)):
                 with self.subTest(path=path, run=run):
                     self.assertIn('arch-package', pr(path, run=run))
+
+    def test_accounts_portal_runs_its_sandboxed_app_proof(self):
+        # #1548: G-ACCOUNTS-* run the built portal in desktop-proofs.
+        for path in ("crates/portal-accounts/src/service.rs", "crates/portal-accounts/Cargo.toml"):
+            for run in range(len(m.ROTATION)):
+                with self.subTest(path=path, run=run):
+                    lanes = pr(path, run=run)
+                    self.assertIn('arch-package', lanes)
+                    self.assertIn('desktop-proofs', lanes)
+        self.assertEqual(pr("scripts/tuna-accounts-portal-proof"), ["desktop-proofs"])
 
     def test_package_suites_the_journey_job_runs_select_journey(self):
         for path in ("scripts/lib/installed-deb-proof-tests.py",
@@ -755,6 +814,24 @@ class Selection(unittest.TestCase):
             lanes = pr("crates/compositor/src/drm/main_loop_stall.rs", run=run)
             self.assertIn("drm-smoke", lanes, run)
             self.assertIn("hotplug", lanes, run)
+
+    def test_the_libinput_boundary_always_runs_drm_smoke(self):
+        # #1931: only drm-smoke's uinput devices reach the DRM backend's
+        # event conversion and touch mapping; drm/* alone gives hotplug.
+        for name in ("input_event", "input_drain", "touch"):
+            for run in range(len(m.ROTATION)):
+                lanes = pr(f"crates/compositor/src/drm/{name}.rs", run=run)
+                self.assertIn("drm-smoke", lanes, (name, run))
+                self.assertIn("hotplug", lanes, (name, run))
+
+    def test_touchscreen_gestures_always_run_drm_smoke(self):
+        # P-DS-04, #2013: only drm-smoke's uinput touchscreen drives the
+        # stage gestures (D-TOUCH-CANCEL, D-TOUCH-STRIP).
+        for path in ("touch_gesture.rs", "runtime/touch.rs"):
+            for run in range(len(m.ROTATION)):
+                lanes = pr(f"crates/compositor/src/{path}", run=run)
+                self.assertIn("drm-smoke", lanes, (path, run))
+                self.assertTrue(set(m.CORE) <= set(lanes), (path, run))
 
     def test_touchpad_gestures_always_run_drm_smoke(self):
         # P-IN-02: D-TOUCHPAD-SWIPE is the only real-libinput proof of the
@@ -1159,6 +1236,79 @@ class WorkflowSync(unittest.TestCase):
         self.assertIn('test -f /usr/share/tuna-desktop/greeter/gnome-login.session.conf', smoke)
         self.assertIn('test ! -e /etc/systemd/user/gnome-session@gnome-login.target.d', smoke)
 
+    def arch_portal_check(self):
+        """The arch-package install step and its Accounts portal fragment."""
+        step = next(step for step in self.jobs['arch-package']['steps']
+                    if 'pacman -U' in step.get('run', ''))
+        run = step['run']
+        return step, run[run.index('# The first call starts the Accounts portal'):
+                         run.index('# The login screen ships inactive')]
+
+    def test_arch_package_portal_introspection_is_bounded(self):
+        # #2140: the activated portal outlived its private bus, and a command
+        # substitution waiting on its stdout would hang the job.
+        step, fragment = self.arch_portal_check()
+        self.assertLessEqual(step.get('timeout-minutes', 360), 10)
+        code = re.sub(r'^\s*#.*\n', '', fragment, flags=re.MULTILINE).replace('\\\n', ' ')
+        calls = [line.strip() for line in code.splitlines() if 'gdbus introspect' in line]
+        self.assertEqual(len(calls), 1)
+        # `\s`, not a space: test_proof_session.py refuses the literal command
+        # in scripts/lib, where proofs must use tuna-proof-session.
+        self.assertRegex(calls[0], r'^timeout --kill-after=5 60 dbus-run-session\s-- gdbus introspect ')
+        self.assertNotRegex(code, r'(\$\(|`)[^)`]*gdbus introspect')
+        self.assertRegex(calls[0], r' </dev/null >"\$portal_logs/stdout" 2>"\$portal_logs/stderr" ')
+        self.assertIn('for method in GetIdentity ResolveCollaborators SignIn; do', code)
+
+    def run_arch_portal_check(self, session):
+        """Run the fragment as the container does, with `session` as the body
+        of dbus-run-session. pkill is a stub too: the real one would stop the
+        portal of the desktop running this test."""
+        _, fragment = self.arch_portal_check()
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            stubs = tmp / 'bin'
+            stubs.mkdir()
+            for name, body in (('dbus-run-session', session),
+                               ('pkill', 'echo "$*" >>"$STUB_DIR/pkill"; exit 1')):
+                (stubs / name).write_text(f'#!/bin/sh\n{body}\n')
+                (stubs / name).chmod(0o755)
+            env = {**os.environ, 'PATH': f"{stubs}:{os.environ['PATH']}",
+                   'STUB_DIR': str(tmp), 'TMPDIR': str(tmp)}
+            # A file, not a pipe: a survivor must not make this test hang.
+            with (tmp / 'output').open('w') as output:
+                try:
+                    status = subprocess.run(['sh', '-e', '-c', fragment], env=env, stdout=output,
+                                            stderr=subprocess.STDOUT, timeout=10, check=False).returncode
+                except subprocess.TimeoutExpired:
+                    self.fail('the portal check hangs on a process that outlives the bus')
+                finally:
+                    if (tmp / 'survivor').exists():
+                        subprocess.run(['kill', (tmp / 'survivor').read_text().strip()], check=False)
+            stopped = (tmp / 'pkill').read_text() if (tmp / 'pkill').exists() else ''
+            return status, (tmp / 'output').read_text(), stopped
+
+    def test_arch_package_portal_check_survives_a_lingering_portal(self):
+        methods = 'printf "%s(\\n" GetIdentity ResolveCollaborators SignIn'
+        status, output, stopped = self.run_arch_portal_check(
+            f'sleep 60 &\necho $! >"$STUB_DIR/survivor"\n{methods}')
+        self.assertEqual(status, 0, output)
+        self.assertEqual(stopped, '-x -f /usr/bin/tuna-portal-accounts\n')
+
+    def test_arch_package_portal_check_fails_with_diagnostics(self):
+        stop = '-x -f /usr/bin/tuna-portal-accounts\n'
+        status, output, stopped = self.run_arch_portal_check('echo "node /"')
+        self.assertEqual((status, stopped), (1, stop), output)
+        self.assertIn('Accounts portal lacks GetIdentity', output)
+        self.assertIn('node /', output)
+        for code in (1, 124):
+            with self.subTest(code=code):
+                status, output, stopped = self.run_arch_portal_check(
+                    f'echo partial; echo "no such name" >&2; exit {code}')
+                self.assertEqual((status, stopped), (1, stop), output)
+                self.assertIn('Accounts portal did not answer introspection within 60 s', output)
+                self.assertIn('partial', output)
+                self.assertIn('no such name', output)
+
     def test_nix_package_runs_the_smoke_on_the_flakes_own_app(self):
         # #1365: a package that does not start must not ship, so the lane
         # drives `nix run .#nested`'s launcher with the nested smoke proof,
@@ -1320,6 +1470,30 @@ class WorkflowSync(unittest.TestCase):
         for event in ("pull_request", "push", "schedule", "workflow_dispatch"):
             built = {leg["artifact"] for leg in m.vm_matrix(event)["include"]}
             self.assertLessEqual(read, built, event)
+
+    def test_parity_ledger_reads_every_sharded_proof_gate_it_cites(self):
+        # A gate the ledger cites may run in one lane only: G-LOCK-POWER-MENU
+        # needs a schema key the gtk-shell host lacks, so the installed
+        # journey alone records it. Some file the job reads must hold it.
+        job = self.jobs["parity-ledger"]
+        paths = {step["with"].get("name", "gtk-shell"): step["with"]["path"] for step in job["steps"]
+                 if "actions/download-artifact" in str(step.get("uses", ""))}
+        command = next(step["run"] for step in job["steps"] if "tuna-ledger check" in str(step.get("run", "")))
+        inputs = set(re.findall(r"--assertions (\S+)", command))
+        recorded, read = set(), set()
+        for line in (ROOT / "scripts/lib/tuna-proof-shards.manifest").read_text().splitlines():
+            if line.startswith("#"):
+                continue
+            artifact, file, gate = line.split("\t")
+            recorded.add(gate)
+            if f"{paths.get(artifact)}/{file}" in inputs:
+                read.add(gate)
+        rows, errors = parity_ledger.load(ROOT / "docs/parity")
+        self.assertEqual(errors, [])
+        cited = {ref.split(":", 1)[1] for row in rows for ref in row["tests"]
+                 if ref.startswith(("proof:", "journey:"))}
+        self.assertIn("G-LOCK-POWER-MENU", cited)
+        self.assertEqual((cited & recorded) - read, set())
 
     def test_lifecycle_and_integration_legs_run_each_vm_workload_exactly_once(self):
         # No coverage dropped by the split (#2057): the five-boot lifecycle,
@@ -1560,6 +1734,16 @@ class WorkflowSync(unittest.TestCase):
                                  "${{ !cancelled() && steps.desktop-deps.outcome == 'success' }}")
                 self.assertEqual(step["env"]["CARGO_TARGET_DIR"], steps[build]["env"]["CARGO_TARGET_DIR"])
         self.assertLessEqual({"app-content-shots", "scroll-proof-shots"}, set(m._upload_names(job)))
+
+    def test_the_accounts_portal_proof_reaches_the_ledger(self):
+        job = self.jobs["desktop-proofs"]
+        step = next(s for s in job["steps"] if "tuna-accounts-portal-proof" in str(s.get("run", "")))
+        self.assertIn("cargo build --locked -p tuna-portal-accounts", step["run"])
+        self.assertIn("accounts-portal", m._upload_names(job))
+        ledger = self.jobs["parity-ledger"]["steps"]
+        self.assertIn("accounts-portal", [s.get("with", {}).get("name") for s in ledger])
+        self.assertTrue(any("--assertions ledger-in/accounts-portal/assertions.txt" in str(s.get("run", ""))
+                            for s in ledger))
 
     def test_the_grid_cancel_comparison_starts_after_check(self):
         # Its admission requires this run attempt's check to have succeeded

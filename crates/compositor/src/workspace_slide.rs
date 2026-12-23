@@ -1177,6 +1177,65 @@ mod tests {
         assert_eq!(history[0]["reversed"], false);
     }
 
+    /// The keyboard switch gnome-shell 51.2 drew on a 1280 px monitor
+    /// (`tests/gnome-reference/workspace-motion.js`): the strip's progress
+    /// and position at each sampled animation time.
+    #[test]
+    fn a_key_switch_matches_the_gnome_51_capture() {
+        let reference: serde_json::Value = serde_json::from_str(include_str!(
+            "../../../tests/gnome-reference/workspace-motion-reference.json"
+        ))
+        .unwrap();
+        let gnome = &reference["switch"];
+        let transition = gnome["transitions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|t| t["property"] == "progress")
+            .unwrap();
+        assert_eq!(transition["mode"], "EASE_OUT_CUBIC");
+        let width = gnome["monitor_width"].as_f64().unwrap() as i32;
+        assert_eq!(width, 1280);
+
+        let t0 = Duration::from_secs(10);
+        let mut slide = WorkspaceSlide::default();
+        let on = MotionPolicy::default();
+        slide.observe(0, &[0, 1], width, on, false, t0);
+        slide.observe(1, &[0, 1], width, on, false, t0);
+        let samples = gnome["samples"].as_array().unwrap();
+        let times: Vec<_> = samples
+            .iter()
+            .map(|s| s["t_ms"].as_u64().unwrap())
+            .collect();
+        assert_eq!(times, [0, 31, 62, 125, 188, 250]);
+        for (sample, t) in samples.iter().zip(times) {
+            let now = t0 + ms(t);
+            let progress = slide.value(now).unwrap();
+            let expected = sample["progress"].as_f64().unwrap();
+            assert!(
+                (progress - expected).abs() < 0.001,
+                "{t} ms: progress {progress}, GNOME {expected}"
+            );
+            // A workspace a full slot away is off the output and not drawn.
+            let dx = slide
+                .placement(0, now)
+                .map_or(-(width + WORKSPACE_SPACING), |p| p.dx);
+            let container_x = sample["container_x"].as_i64().unwrap() as i32;
+            assert!(
+                (dx - container_x).abs() <= 2,
+                "{t} ms: dx {dx}, GNOME {container_x}"
+            );
+            assert_eq!(sample["spacing"], WORKSPACE_SPACING);
+        }
+        assert!(!slide.step(t0 + ms(250)));
+        let history = &slide.snapshot(t0 + ms(250))["history"][0];
+        assert_eq!(
+            history["duration_ms"],
+            transition["duration_ms"].as_f64().unwrap()
+        );
+        assert_eq!(history["duration_ms"], 250.0);
+    }
+
     #[test]
     fn a_second_press_retargets_from_the_drawn_offset() {
         let t0 = Duration::from_secs(10);

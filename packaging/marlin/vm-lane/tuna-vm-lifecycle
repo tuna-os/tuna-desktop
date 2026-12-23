@@ -792,6 +792,26 @@ POWER_BUTTON_SESSION_LOG = pathlib.Path("/run/tuna-vm-power-button-session.log")
 POWER_BUTTON_SYSTEM_LOG = pathlib.Path("/run/tuna-vm-power-button-system.log")
 POWER_BUTTON_LOG_BOUND = 64 << 20
 MEDIA_KEYS = "org.gnome.SettingsDaemon.MediaKeys"
+# V-USB-PROTECTION (#356): usbguard is installed in this test layer only and
+# never enabled; usbguard-start and usbguard-stop bracket its one use.
+USB_PROTECTION = "org.gnome.SettingsDaemon.UsbProtection"
+USBGUARD_UNITS = ("usbguard.service", "usbguard-dbus.service")
+USBGUARD_STATE = pathlib.Path("/run/tuna-vm-usbguard.json")
+USBGUARD_RULES = pathlib.Path("/etc/usbguard/rules.conf")
+USBGUARD_KEYS = ("usb-protection", "usb-protection-level")
+# USBGuard's polkit defaults ask for an administrator's password on every
+# write, and gsd's calls do not allow interaction, so an unconfigured
+# USBGuard refuses gsd. An administrator who wants GNOME to drive it grants
+# the wheel group these actions.
+USBGUARD_POLKIT = pathlib.Path("/etc/polkit-1/rules.d/70-tuna-vm-usbguard.rules")
+USBGUARD_POLKIT_RULE = """polkit.addRule(function(action, subject) {
+    if (["org.usbguard.Policy1.listRules", "org.usbguard.Policy1.appendRule",
+         "org.usbguard.Devices1.applyDevicePolicy", "org.usbguard.Devices1.listDevices",
+         "org.usbguard1.getParameter", "org.usbguard1.setParameter"].indexOf(action.id) >= 0 &&
+        subject.active && subject.local && subject.isInGroup("wheel"))
+        return polkit.Result.YES;
+});
+"""
 # gsd-media-keys' GrabAccelerators/AcceleratorActivated exchange with the
 # org.gnome.Shell key grabber, gnome-session's Shutdown entry point (and the
 # power menu's Suspend, Reboot and Logout, GNOME Shell 51 systemActions.js)
@@ -1114,13 +1134,13 @@ def power_button_start():
             "systemd": saved["systemd"], **power_button_observe()}
 
 
-def restart_media_keys():
-    """Restart gsd-media-keys so it rereads hostnamed's chassis. The unit
-    refuses manual start/stop, but restarting its PartOf target propagates."""
-    old = bus_owner(MEDIA_KEYS)
-    unit = user_unit(MEDIA_KEYS + ".service")
+def restart_gsd_plugin(name):
+    """Restart one gsd plugin. Its unit refuses manual start/stop, but
+    restarting its PartOf target propagates."""
+    old = bus_owner(name)
+    unit = user_unit(name + ".service")
     try:
-        call("systemctl", "--user", "restart", MEDIA_KEYS + ".target", user=True)
+        call("systemctl", "--user", "restart", name + ".target", user=True)
         route = "target"
     except subprocess.CalledProcessError:
         # Restart=on-failure brings an unclean exit back.
@@ -1130,6 +1150,170 @@ def restart_media_keys():
         os.kill(pid, signal.SIGKILL)
         route = "sigkill"
     return {"old_owner": old, "route": route}
+
+
+def restart_media_keys():
+    """Restart gsd-media-keys so it rereads hostnamed's chassis."""
+    return restart_gsd_plugin(MEDIA_KEYS)
+
+
+def usb_devices(root=pathlib.Path("/sys/bus/usb/devices")):
+    """The kernel's USB devices: identity, authorization and the interfaces
+    (with their bound driver) an unauthorized device does not have."""
+    def attribute(path, name):
+        try:
+            return (path / name).read_text().strip()
+        except FileNotFoundError:
+            return None
+    rows = []
+    for path in sorted(root.iterdir()):
+        if ":" in path.name or not (path / "authorized").exists():
+            continue
+        row = {"name": path.name, "vendor": attribute(path, "idVendor"), "product": attribute(path, "idProduct"),
+               "serial": attribute(path, "serial"), "authorized": int(attribute(path, "authorized")),
+               "interfaces": {entry.name: (entry / "driver").resolve().name if (entry / "driver").exists() else None
+                              for entry in sorted(root.glob(path.name + ":*"))}}
+        default = attribute(path, "authorized_default")
+        if default is not None:
+            row["authorized_default"] = int(default)
+        rows.append(row)
+    return rows
+
+
+def restore_usb_authorization(baseline, root=pathlib.Path("/sys/bus/usb/devices")):
+    """Undo USBGuard's controller defaults, which it leaves in place when it
+    stops (RestoreControllerDeviceState=false), and any deauthorized device."""
+    for row in baseline:
+        for name in ("authorized_default", "authorized"):
+            path = root / row["name"] / name
+            if name in row and path.exists() and int(path.read_text()) != row[name]:
+                path.write_text(str(row[name]))
+
+
+def usb_protection_available():
+    return call("busctl", "--user", "get-property", USB_PROTECTION, "/org/gnome/SettingsDaemon/UsbProtection",
+                USB_PROTECTION, "Available", user=True) == "b true"
+
+
+def restart_usb_protection():
+    """A gsd-usb-protection that found no USBGuard at login never looks
+    again, so it restarts with the daemon, as the next login would."""
+    old = restart_gsd_plugin(USB_PROTECTION)["old_owner"]
+    await_fixture(lambda: (owner := bus_owner(USB_PROTECTION)) is not None and owner != old, 15,
+                  "a restarted gsd-usb-protection")
+
+
+def usbguard_authorized(pid):
+    """Whether polkit lets this gsd change USBGuard without interaction."""
+    stat = pathlib.Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()
+    return subprocess.run(["pkcheck", "--action-id", "org.usbguard1.setParameter",
+                           "--process", f"{pid},{stat[19]},{OWNER.pw_uid}"],
+                          capture_output=True, timeout=15).returncode == 0
+
+
+def usbguard_bridge_ready():
+    """Whether usbguard-dbus answers for the daemon. It owns its bus name
+    before it reaches the daemon and refuses every call until then, and gsd
+    reads the parameters once, when it starts."""
+    try:
+        return call("busctl", "--system", "call", "org.usbguard1", "/org/usbguard1", "org.usbguard1",
+                    "getParameter", "s", "InsertedDevicePolicy") == 's "apply-policy"'
+    except subprocess.CalledProcessError:
+        return False
+
+
+def usbguard_observe():
+    """USBGuard's own policy and decisions, the kernel's devices, and the
+    lock as the screen saver and the compositor report it."""
+    return {"available": usb_protection_available(),
+            "parameter": call("usbguard", "get-parameter", "InsertedDevicePolicy"),
+            "rules": call("usbguard", "list-rules").splitlines(),
+            "decisions": call("usbguard", "list-devices").splitlines(),
+            "devices": usb_devices(),
+            "settings": {key: call("gsettings", "get", "org.gnome.desktop.privacy", key, user=True)
+                         for key in USBGUARD_KEYS},
+            "screensaver_active": call("busctl", "--user", "call", "org.gnome.ScreenSaver", "/org/gnome/ScreenSaver",
+                                       "org.gnome.ScreenSaver", "GetActive", user=True) == "b true",
+            "locked": json.loads(STATE.read_text())["locked"]}
+
+
+def usbguard_start():
+    """Configure and run the sideloaded USBGuard as its administrator would:
+    a policy generated from the devices present, then the two services."""
+    if USBGUARD_STATE.exists():
+        raise RuntimeError("usbguard fixture already started")
+    shipped = pathlib.Path("/usr/share/tuna-vm/shipped-packages.txt").read_text().splitlines()
+    result = {"version": call("pacman", "-Q", "usbguard"),
+              "shipped": any(line.split(" ")[0] == "usbguard" for line in shipped),
+              "active_before": [unit for unit in USBGUARD_UNITS
+                                if call("systemctl", "is-active", unit, check=False) == "active"],
+              "available_before": usb_protection_available(),
+              "baseline": usb_devices()}
+    USBGUARD_STATE.write_text(json.dumps({
+        "baseline": result["baseline"], "rules": USBGUARD_RULES.read_text(),
+        "settings": {key: call("gsettings", "get", "org.gnome.desktop.privacy", key, user=True)
+                     for key in USBGUARD_KEYS}}))
+    result["stock_authorized"] = usbguard_authorized(bus_owner(USB_PROTECTION)[1])
+    USBGUARD_POLKIT.write_text(USBGUARD_POLKIT_RULE)
+    USBGUARD_POLKIT.chmod(0o644)
+    policy = call("usbguard", "generate-policy")
+    if not policy:
+        raise RuntimeError("usbguard generated no policy for the devices present")
+    # Keeps the package's 0600 mode, which the daemon insists on.
+    USBGUARD_RULES.write_text(policy + "\n")
+    for unit in USBGUARD_UNITS:
+        call("systemctl", "start", unit)
+    await_fixture(lambda: system_bus_pid("org.usbguard1") is not None, 15, "org.usbguard1 on the system bus")
+    await_fixture(usbguard_bridge_ready, 30, "usbguard-dbus never connected to the USBGuard daemon")
+    # polkitd reloads its rules directory on its own.
+    await_fixture(lambda: usbguard_authorized(bus_owner(USB_PROTECTION)[1]), 15, "the fixture polkit rule")
+    restart_usb_protection()
+    await_fixture(usb_protection_available, 15, "gsd-usb-protection to report USBGuard available")
+    return result | usbguard_observe()
+
+
+def usbguard_protection(value):
+    if value not in ("true", "false"):
+        raise ValueError("usb-protection must be true or false")
+    for key, wanted in (("usb-protection-level", "'lockscreen'"), ("usb-protection", value)):
+        call("gsettings", "set", "org.gnome.desktop.privacy", key, wanted, user=True)
+        if call("gsettings", "get", "org.gnome.desktop.privacy", key, user=True) != wanted:
+            raise RuntimeError(f"{key} did not persist")
+    return {"stored": value}
+
+
+def usbguard_stop():
+    """Undo usbguard-start, whatever point it reached."""
+    if not USBGUARD_STATE.exists():
+        # Nothing was changed before the state was written.
+        return {"restored": True, "errors": []}
+    saved, errors = json.loads(USBGUARD_STATE.read_text()), []
+
+    def attempt(step, *args, **kwargs):
+        try:
+            return step(*args, **kwargs)
+        except (OSError, RuntimeError, ValueError, subprocess.SubprocessError) as error:
+            errors.append(f"{type(error).__name__}: {error}")
+    for unit in reversed(USBGUARD_UNITS):
+        attempt(call, "systemctl", "stop", unit)
+        call("systemctl", "reset-failed", unit, check=False)
+    attempt(restore_usb_authorization, saved["baseline"])
+    for key, value in saved["settings"].items():
+        attempt(call, "gsettings", "set", "org.gnome.desktop.privacy", key, value, user=True)
+    attempt(USBGUARD_RULES.write_text, saved["rules"])
+    attempt(USBGUARD_POLKIT.unlink, missing_ok=True)
+    attempt(restart_usb_protection)
+
+    def authorization():
+        return [{key: row.get(key) for key in ("name", "authorized", "authorized_default")} for row in usb_devices()]
+    wanted = [{key: row.get(key) for key in ("name", "authorized", "authorized_default")} for row in saved["baseline"]]
+    attempt(await_fixture, lambda: authorization() == wanted, 10, "the original USB devices and authorization")
+    active = [unit for unit in USBGUARD_UNITS if call("systemctl", "is-active", unit, check=False) == "active"]
+    if active:
+        errors.append(f"still active: {active}")
+    if not errors:
+        USBGUARD_STATE.unlink()
+    return {"restored": not errors, "errors": errors, "devices": usb_devices()}
 
 
 def power_button_chassis(mode):
@@ -1282,6 +1466,22 @@ def await_fixture(predicate, timeout, what):
         if time.monotonic() >= deadline:
             raise RuntimeError(what)
         time.sleep(0.1)
+
+
+def usbguard_action(action, *arguments):
+    """One V-USB-PROTECTION operation. A failed command reports itself and
+    its stderr, which the guest agent's exit status alone would lose; none
+    of these commands sees a credential."""
+    try:
+        return USBGUARD_ACTIONS[action](*arguments)
+    except subprocess.CalledProcessError as error:
+        return {"usbguard_error": f"{' '.join(error.cmd[-4:])} exited {error.returncode}: {error.stderr.strip()[-600:]}"}
+    except (OSError, RuntimeError, ValueError, subprocess.TimeoutExpired) as error:
+        return {"usbguard_error": f"{type(error).__name__}: {error}"[:800]}
+
+
+USBGUARD_ACTIONS = {"usbguard-start": usbguard_start, "usbguard-observe": usbguard_observe,
+                    "usbguard-protection": usbguard_protection, "usbguard-stop": usbguard_stop}
 
 
 def solid_png(size, rgb):
@@ -4011,6 +4211,8 @@ print(json.dumps(result))
             "--compositor-pid",str(compositor["pid"]),"--compositor-start",str(compositor["start_ticks"]),
             "--session-id",original["session"]["Id"],user=True))
         result["original_session_inventory"]=original
+    elif action in USBGUARD_ACTIONS:
+        result = usbguard_action(action, *sys.argv[2:])
     elif action == "gsd-plugins":
         result = gsd_plugins()
     elif action == "datetime":

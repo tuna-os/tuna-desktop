@@ -56,5 +56,7 @@ prove('lock::auth_transport_ui_tests::actual_gtk_auth_send_failure_and_generatio
 prove('lock::auth_transport_ui_tests::actual_gtk_two_question_conversation_and_back_soft_reset','TUNA_REQUIRE_AUTH_PROMPT_GTK','auth-prompt','real GTK AuthPrompt conversation callbacks; compositor relay and nested session proven separately')
 # GDM's choice list on the prompt (#366).
 prove('lock::auth_transport_ui_tests::actual_gtk_choice_list_sends_the_chosen_key_once','TUNA_REQUIRE_AUTH_PROMPT_GTK','auth-choice-list','real GTK choice list callbacks; compositor relay and nested session proven separately')
+# Web login on the prompt (#366).
+prove('lock::auth_transport_ui_tests::actual_gtk_web_login_replaces_the_entry_and_done_answers_once','TUNA_REQUIRE_AUTH_PROMPT_GTK','auth-web-login','real GTK web login callbacks; compositor relay and nested session proven separately')
 # Login Options: the smart card chosen instead of the password (#366).
 prove('lock::auth_transport_ui_tests::actual_gtk_login_options_choose_the_smart_card','TUNA_REQUIRE_AUTH_PROMPT_GTK','auth-mechanisms','real GTK Login Options callbacks; compositor relay and nested session proven separately')

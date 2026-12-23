@@ -270,6 +270,52 @@ class LegRun(unittest.TestCase):
         self.assertNotIn('\n', message)
         self.assertLess(len(message), 1000)
 
+    def incomplete(self, observation=None):
+        """The leg's row for a readiness timeout that last saw `observation`."""
+        desktop = self.desktop('web', self.own)
+        failure = TimeoutError('actual readiness absolute deadline expired: clocks-real-alarm-config')
+        if observation is not None:
+            failure.last_observation = observation
+        return desktop._incomplete(failure, [])
+
+    PLAIN = ('actual Core matrix incomplete: TimeoutError: actual readiness absolute deadline expired: '
+             'clocks-real-alarm-config (before any application was assigned)')
+    RETAINED = '; original failure evidence retained'
+
+    @staticmethod
+    def shown(role, name, **changes):
+        return {'role': role, 'name': name, 'showing': True, 'text': None} | changes
+
+    def test_failed_wait_names_what_was_on_screen_dialogs_first(self):
+        message = self.incomplete({'nodes': [
+            self.shown('frame', 'Clocks'), self.shown('panel', ''), self.shown('panel', None),
+            self.shown('label', 'Hidden', showing=False), self.shown('text', 'Title', text='typed value'),
+            self.shown('label', 'two\nlines'), self.shown('frame', 'Clocks'),
+            self.shown('dialog', 'New Alarm')]})
+        self.assertEqual(message, self.PLAIN + '; last on screen: dialog "New Alarm", frame "Clocks", '
+                                               'text "Title", label "two lines"' + self.RETAINED)
+
+    def test_on_screen_summary_never_carries_a_password_field(self):
+        message = self.incomplete({'nodes': [
+            self.shown('password text', 'secret-name', text='secret-text'), self.shown('frame', 'Clocks')]})
+        self.assertNotIn('secret', message)
+        self.assertIn('last on screen: frame "Clocks"', message)
+        self.assertEqual(self.incomplete({'nodes': [self.shown('password text', 'secret-name')]}),
+                         self.PLAIN + self.RETAINED)
+
+    def test_on_screen_summary_is_one_bounded_line(self):
+        message = self.incomplete({'nodes': [self.shown('label', 'row %d\n' % n) for n in range(500)]})
+        summary = message.removeprefix(self.PLAIN + '; ').removesuffix(self.RETAINED)
+        self.assertNotIn('\n', message)
+        self.assertGreater(len(summary), 500)
+        self.assertLessEqual(len(summary), 600)
+
+    def test_failure_without_an_observed_tree_keeps_its_row(self):
+        # await_state also polls state, counts and file rows, which hold no tree.
+        for observation in (None, {'nodes': 3}, {'nodes': []}, {'locked': False}, [{'path': 'x'}]):
+            with self.subTest(observation=observation):
+                self.assertEqual(self.incomplete(observation), self.PLAIN + self.RETAINED)
+
     def test_leg_that_fails_before_its_assignment_says_so(self):
         desktop = self.desktop('data', self.own)
         desktop._observer_members = {'/usr/libexec/tuna-core-apps/guest.py': '9' * 64}
@@ -665,10 +711,13 @@ class Workflow(unittest.TestCase):
 
     def test_sound_feedback_report_covers_every_report_only_gate(self):
         job = self.jobs['sound-feedback-report']
-        self.assertEqual(job['name'], 'sound-feedback-report (report-only)')
+        self.assertEqual(job['name'], '${{ matrix.report }}-report (report-only)')
+        self.assertIs(job['strategy']['fail-fast'], False)
+        rows = job['strategy']['matrix']['include']
+        self.assertEqual(rows, [{'report': gate.removeprefix('V-').lower(), 'gate': gate}
+                                for gate in vm_shell_gates.REPORT_ONLY_GATES])
         step = self.step(job, 'Report gate result')
-        self.assertEqual(step['env'], {'REPORT': 'sound-feedback', 'GATE': 'V-SOUND-FEEDBACK'})
-        self.assertEqual((step['env']['GATE'],), vm_shell_gates.REPORT_ONLY_GATES)
+        self.assertEqual(step['env'], {'REPORT': '${{ matrix.report }}', 'GATE': '${{ matrix.gate }}'})
         self.assertNotIn('${{', step['run'])
 
     def test_sound_feedback_report_handles_pass_fail_and_invalid_results(self):
@@ -681,13 +730,14 @@ class Workflow(unittest.TestCase):
         self.assertIs(fetch.get('continue-on-error'), True)
         download = fetch['with']
         self.assertEqual(download, {'name': 'marlin-vm', 'path': 'report-artifact'})
-        report, gate = step['env']['REPORT'], step['env']['GATE']
+        report, gate = 'sound-feedback', 'V-SOUND-FEEDBACK'
 
         def run_step(root):
             summary = root / 'summary.md'
             summary.unlink(missing_ok=True)
             ran = subprocess.run(['bash', '-euo', 'pipefail', '-c', step['run']], cwd=root,
-                                 env={**os.environ, **step['env'], 'GITHUB_STEP_SUMMARY': str(summary)},
+                                 env={**os.environ, 'REPORT': report, 'GATE': gate,
+                                      'GITHUB_STEP_SUMMARY': str(summary)},
                                  capture_output=True, text=True, timeout=30)
             return ran, summary.read_text() if summary.exists() else ''
 
@@ -742,6 +792,21 @@ class Workflow(unittest.TestCase):
                         self.assertFalse(any(out.startswith('::error::') for out in ran.stdout.splitlines()))
                         if evidence is not None:
                             self.assertIn(evidence, ran.stdout)
+
+    def test_accounts_portal_activation_cannot_hold_the_arch_package_step_open(self):
+        # A portal left behind by activation inherits the caller's stdout: read
+        # through a pipe, it hung arch-package and so skipped marlin-vm (#1734).
+        run, = (step['run'] for step in self.jobs['arch-package']['steps']
+                if '--dest org.tunaos.portal.Accounts' in step.get('run', ''))
+        script = '\n'.join(line for line in run.replace('\\\n', ' ').splitlines()
+                           if not line.lstrip().startswith('#'))
+        call, = (line.strip() for line in script.splitlines() if 'dbus-run-session' in line)
+        # The whole line: bounded, not captured, and both streams sent to
+        # files. "[^|`]" leaves no room for a pipe before the final "||".
+        self.assertRegex(call, r'^timeout --kill-after=\d+ \d+ dbus-run-session -- gdbus introspect '
+                               r'[^|`]*>"\$[\w/]+" 2>(?:"\$[\w/]+"|&1)(?: \|\|.*)?$')
+        self.assertRegex(script, r'for method in GetIdentity ResolveCollaborators SignIn; do\n'
+                                 r'(?:(?!\ndone\b)[\s\S])*\$method\((?:(?!\ndone\b)[\s\S])*exit 1\n')
 
 
 if __name__ == '__main__':

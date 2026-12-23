@@ -1316,6 +1316,9 @@ pub struct Runtime {
     /// write with when it was made (the write's grace window).
     position_setting: Option<crate::windows::OpenWindowPosition>,
     position_written: Option<(crate::windows::OpenWindowPosition, Instant)>,
+    /// The same for `center-focused-column` and Super+Shift+C.
+    centering_setting: Option<crate::windows::CenterFocusedColumn>,
+    centering_written: Option<(crate::windows::CenterFocusedColumn, Instant)>,
     /// GNOME's per-device tablet and stylus settings (owned GIO reader).
     tablet_settings: crate::tablet_settings::Reader,
     tablet_settings_status: Option<crate::night_light_settings::CacheStatus>,
@@ -1360,6 +1363,9 @@ pub struct Runtime {
     /// `org.tuna.shell.strip strip-swipe-fingers`: the sideways swipe
     /// that scrolls the strip while `strip_swipe_niri`.
     strip_swipe_fingers: crate::touchpad_swipe::StripSwipeFingers,
+    /// `org.tuna.shell.strip strip-swipe-sensitivity` and
+    /// `strip-swipe-friction`, for the next strip swipe.
+    strip_swipe_tuning: crate::strip_swipe::SwipeTuning,
     /// `org.tuna.shell.strip`'s animation keys as last applied.
     animation_keys: Option<crate::animation_settings::AnimationKeys>,
     swipe_target: SwipeTarget,
@@ -1696,7 +1702,7 @@ impl Runtime {
                         if rt.strip_release_held.is_some()
                             && matches!(
                                 event,
-                                smithay::backend::input::InputEvent::DeviceRemoved { .. }
+                                crate::drm::input_event::SourceEvent::DeviceRemoved { .. }
                             )
                         {
                             rt.manager.cancel_strip_pointer(&mut rt.state);
@@ -2229,6 +2235,8 @@ impl Runtime {
             layout_written: None,
             position_setting: None,
             position_written: None,
+            centering_setting: None,
+            centering_written: None,
             // Tablet and stylus settings, read on their own GIO thread as
             // Mutter's meta-input-settings.c reads them in-process.
             tablet_settings: crate::tablet_settings::Reader::new(&wake),
@@ -2300,6 +2308,7 @@ impl Runtime {
             shell_swipe: Default::default(),
             strip_swipe_niri: true,
             strip_swipe_fingers: Default::default(),
+            strip_swipe_tuning: Default::default(),
             animation_keys: None,
             swipe_target: SwipeTarget::None,
             overview_motion: Default::default(),
@@ -3837,16 +3846,56 @@ impl Runtime {
                     })
                 })
                 .collect::<Vec<_>>(),
+            // The off-screen column's window shown small at the edge the
+            // pointer is on.
+            "edge_preview": self.manager.edge_preview(&self.state).map(|preview| {
+                let r = preview.rect;
+                serde_json::json!({
+                    "window": preview.id,
+                    "rect": [r.loc.x, r.loc.y, r.size.w, r.size.h],
+                })
+            }),
             "strip_swipe": self.manager.strip_swiping(),
             "strip_swipe_fingers": self.strip_swipe_fingers.count(),
+            "strip_swipe_sensitivity": self.strip_swipe_tuning.sensitivity,
+            "strip_swipe_friction": self.strip_swipe_tuning.friction,
             // How the focused column is marked (#1497), and where
             // PaperWM's selection frames this frame (the window rectangle;
-            // the selection reaches 10px past it).
+            // the selection reaches `selection_style.size` past it).
             "focus_indicator": match self.manager.focus_indicator() {
                 crate::windows::FocusIndicator::PaperWm => "paperwm",
                 crate::windows::FocusIndicator::Ring => "ring",
                 crate::windows::FocusIndicator::None => "none",
             },
+            // The selection's keys (#2027): `radius` is -1 when it follows
+            // the window's corners.
+            "selection_style": {
+                "size": self.manager.selection_style().size,
+                "radius": self.manager.selection_style().radius,
+            },
+            // The ring's width and its colour now (#2027), drawn only when
+            // it is the indicator.
+            "focus_ring": {
+                "width": self.manager.focus_ring().width,
+                "color": self
+                    .manager
+                    .focus_ring_color(&self.state)
+                    .map(|color| color.map(|channel| (channel * 255.0).round() as u8)),
+            },
+            // The gradient drawn instead of that colour, if one is set.
+            "focus_ring_gradient": self
+                .manager
+                .focus_ring_gradient(&self.state)
+                .map(|gradient| {
+                    let rgb = |color: [f32; 3]| {
+                        color.map(|channel| (channel * 255.0).round() as u8)
+                    };
+                    serde_json::json!({
+                        "from": rgb(gradient.from),
+                        "to": rgb(gradient.to),
+                        "angle": gradient.angle,
+                    })
+                }),
             "high_contrast": self.manager.high_contrast(),
             "selection_rect": self
                 .manager
@@ -4365,24 +4414,30 @@ impl Runtime {
         let windows = self.manager.overview_windows();
         let dynamic = model.fixed_workspace_count().is_none();
         let rtl = self.input_settings.right_to_left;
+        let arrangement = crate::overview::Arrangement::of(self.manager.session_mode(), rtl);
+        let top = crate::windows::WORK_AREA_TOP;
+        let shown = model.workspaces();
         self.overview_motion.resting(
             model.active_workspace(),
             self.overview_app_grid,
             |workspace, app_grid| {
-                let layout = if app_grid {
-                    crate::overview::app_grid_layout_directed
+                if app_grid {
+                    // The app grid leaves room for one row of cards, so
+                    // scroll mode keeps GNOME's there.
+                    crate::overview::app_grid_layout_directed(
+                        output, top, shown, workspace, &windows, dynamic, rtl,
+                    )
                 } else {
-                    crate::overview::layout_directed
-                };
-                layout(
-                    output,
-                    crate::windows::WORK_AREA_TOP,
-                    model.workspaces(),
-                    workspace,
-                    &windows,
-                    dynamic,
-                    rtl,
-                )
+                    crate::overview::layout_directed(
+                        output,
+                        top,
+                        shown,
+                        workspace,
+                        &windows,
+                        dynamic,
+                        arrangement,
+                    )
+                }
             },
         )
     }
@@ -4480,13 +4535,15 @@ impl Runtime {
 
     /// Advance the scroll-mode strip view on its spring by the time
     /// since the last frame (niri's view-movement animation), slowed by
-    /// GNOME's slow-down factor.
+    /// GNOME's slow-down factor, and Mosaic's window springs with it.
     fn step_strip_view(&mut self) {
         let now = self.animation_clock.now();
         let dt = now.saturating_sub(self.strip_view_at).as_secs_f64();
         self.strip_view_at = now;
+        let animation_dt = dt / self.input_settings.motion.slowdown();
         self.manager
-            .step_strip_view_with_pointer_dt(dt / self.input_settings.motion.slowdown(), dt);
+            .step_strip_view_with_pointer_dt(animation_dt, dt);
+        self.manager.step_mosaic(animation_dt);
     }
 
     /// Start and advance GNOME's size-change transitions (#496) before
@@ -4945,7 +5002,11 @@ impl Runtime {
         use crate::touchpad_swipe::{Orientation, ScrollModeSwipe};
         match self.scroll_mode_swipe(orientation) {
             ScrollModeSwipe::Strip => {
-                self.swipe_target = if self.manager.strip_swipe_begin(&mut self.state, time) {
+                self.swipe_target = if self.manager.strip_swipe_begin(
+                    &mut self.state,
+                    time,
+                    self.strip_swipe_tuning,
+                ) {
                     SwipeTarget::Strip
                 } else {
                     SwipeTarget::None
@@ -5695,9 +5756,12 @@ impl Runtime {
             elements
                 .tile
                 .extend(tab_indicator_elements(&self.manager, view, accent));
-            elements
-                .tile
-                .extend(focus_ring_elements(&self.manager, view, accent));
+            elements.tile.extend(focus_ring_elements(
+                &self.manager,
+                &self.state,
+                view,
+                accent,
+            ));
         }
         elements.top = switcher_elements(
             renderer,
@@ -7258,6 +7322,7 @@ impl Runtime {
             || self.overview_motion.animating()
             || self.manager.workspace_slide().running()
             || self.manager.strip_animating()
+            || self.manager.mosaic_animating()
             || self.manager.size_changes().in_flight()
             || self.manager.osk_slide_running()
             || self.manager.window_lifecycle().running()
@@ -8759,7 +8824,12 @@ impl Runtime {
                         .as_deref()
                         .unwrap_or_default(),
                 ));
-            let look = (self.manager.focus_indicator(), self.manager.high_contrast());
+            let look = (
+                self.manager.focus_indicator(),
+                self.manager.selection_style(),
+                self.manager.focus_ring(),
+                self.manager.high_contrast(),
+            );
             self.manager
                 .set_high_contrast(raw.high_contrast.unwrap_or(false));
             if let Some(strip) = &raw.strip {
@@ -8767,11 +8837,27 @@ impl Runtime {
                     .set_focus_indicator(crate::windows::FocusIndicator::from_nick(
                         &strip.focus_indicator,
                     ));
-                let center = strip
-                    .center_focused_column
-                    .as_deref()
-                    .map(crate::windows::CenterFocusedColumn::from_nick)
-                    .unwrap_or_default();
+                self.manager.set_selection_style(
+                    strip
+                        .selection_style
+                        .as_ref()
+                        .map(crate::windows::SelectionStyle::from)
+                        .unwrap_or_default(),
+                );
+                self.manager.set_focus_ring(
+                    strip
+                        .focus_ring
+                        .as_ref()
+                        .map(crate::windows::FocusRing::from)
+                        .unwrap_or_default(),
+                );
+                let center = follow_centering(
+                    strip.center_focused_column.as_deref(),
+                    self.manager.centering_mode(),
+                    &mut self.centering_setting,
+                    &mut self.centering_written,
+                    now,
+                );
                 let presets = strip
                     .preset_column_widths
                     .clone()
@@ -8801,6 +8887,10 @@ impl Runtime {
                 {
                     self.active_at = now;
                 }
+                // The next tick reconciles the workspaces.
+                if self.manager.set_kept_workspaces(raw.kept_workspaces()) {
+                    self.active_at = now;
+                }
                 let keys = strip.animations.clone().unwrap_or_default();
                 if self.animation_keys.as_ref() != Some(&keys) {
                     let (settings, invalid) =
@@ -8821,6 +8911,14 @@ impl Runtime {
                     .unwrap_or_default();
                 if fingers != self.strip_swipe_fingers {
                     self.strip_swipe_fingers = fingers;
+                    self.publish_state();
+                }
+                let tuning = crate::strip_swipe::SwipeTuning {
+                    sensitivity: strip.strip_swipe_sensitivity.unwrap_or(1.0),
+                    friction: strip.strip_swipe_friction.unwrap_or(1.0),
+                };
+                if tuning != self.strip_swipe_tuning {
+                    self.strip_swipe_tuning = tuning;
                     self.publish_state();
                 }
                 if let Some(nick) = &strip.open_window_position {
@@ -8859,7 +8957,14 @@ impl Runtime {
                 raw.launcher_app_ids.as_deref().unwrap_or_default(),
             );
             // A new look repaints at once, even with nothing else moving.
-            if look != (self.manager.focus_indicator(), self.manager.high_contrast()) {
+            if look
+                != (
+                    self.manager.focus_indicator(),
+                    self.manager.selection_style(),
+                    self.manager.focus_ring(),
+                    self.manager.high_contrast(),
+                )
+            {
                 self.active_at = now;
             }
         }
@@ -8884,6 +8989,17 @@ impl Runtime {
             );
             self.wm_preferences
                 .write_open_window_position(position.nick());
+        }
+        // And Super+Shift+C cycles.
+        for mode in self.manager.take_centering_writes() {
+            self.centering_setting = Some(mode);
+            self.centering_written = Some((mode, now));
+            // Greppable end-to-end signal for the CI proof.
+            eprintln!(
+                "tuna-compositor: center-focused-column written {}",
+                mode.nick()
+            );
+            self.wm_preferences.write_center_focused_column(mode.nick());
         }
         if !self.is_locked() {
             self.manager.repick_pointer_window(&mut self.state);
@@ -9375,9 +9491,12 @@ impl Runtime {
                         elements
                             .tile
                             .extend(tab_indicator_elements(&self.manager, view, accent));
-                        elements
-                            .tile
-                            .extend(focus_ring_elements(&self.manager, view, accent));
+                        elements.tile.extend(focus_ring_elements(
+                            &self.manager,
+                            &self.state,
+                            view,
+                            accent,
+                        ));
                     }
                     elements.top = switcher_elements(
                         renderer,
@@ -9874,9 +9993,12 @@ impl Runtime {
                         elements
                             .tile
                             .extend(tab_indicator_elements(&self.manager, view, accent));
-                        elements
-                            .tile
-                            .extend(focus_ring_elements(&self.manager, view, accent));
+                        elements.tile.extend(focus_ring_elements(
+                            &self.manager,
+                            &self.state,
+                            view,
+                            accent,
+                        ));
                     }
                     elements.top = switcher_elements(
                         renderer,
@@ -10967,13 +11089,14 @@ impl Scene {
                     crate::background_blur::EffectParams::default(),
                 ),
             };
+            let frame_scale = sx.max(sy);
             let behind = crate::background_blur::Behind {
                 index: under,
                 rects,
-                radius: (radius * sx.max(sy)) as f32,
+                radius: (radius * frame_scale) as f32,
                 alpha: element.alpha(),
                 brightness,
-                effects,
+                effects: effects.scaled(frame_scale as f32),
             };
             let Some(sample) = behind.sample() else {
                 continue;
@@ -11184,10 +11307,10 @@ fn tile_elements(
 }
 
 /// Whether a read key the keyboard also writes (`open-window-position`,
-/// `layout-mode`) changes the manager's value, and the pending-write
-/// record to keep. A key still showing the pre-write value inside
-/// [`STRIP_WRITE_GRACE`] of a Super+Shift+W or Super+Shift+T write is
-/// stale and must not undo it.
+/// `center-focused-column`, `layout-mode`) changes the manager's value,
+/// and the pending-write record to keep. A key still showing the pre-write
+/// value inside [`STRIP_WRITE_GRACE`] of a Super+Shift+W, +C or +T write
+/// is stale and must not undo it.
 fn follow_written_key<T: Copy + PartialEq>(
     key: T,
     setting: Option<T>,
@@ -11201,6 +11324,75 @@ fn follow_written_key<T: Copy + PartialEq>(
         return (false, written);
     }
     (setting != Some(key), None)
+}
+
+/// The centering mode to apply with the other strip preferences: the read
+/// key's, or `current` while the read predates a Super+Shift+C write or
+/// the schema lacks the key.
+fn follow_centering(
+    nick: Option<&str>,
+    current: crate::windows::CenterFocusedColumn,
+    setting: &mut Option<crate::windows::CenterFocusedColumn>,
+    written: &mut Option<(crate::windows::CenterFocusedColumn, Instant)>,
+    now: Instant,
+) -> crate::windows::CenterFocusedColumn {
+    let Some(nick) = nick else {
+        return current;
+    };
+    let key = crate::windows::CenterFocusedColumn::from_nick(nick);
+    let (apply, pending) = follow_written_key(key, *setting, *written, now);
+    *written = pending;
+    if !apply {
+        return current;
+    }
+    *setting = Some(key);
+    key
+}
+
+#[cfg(test)]
+mod centering_follow_tests {
+    use super::*;
+    use crate::windows::CenterFocusedColumn as C;
+
+    #[test]
+    fn a_stale_read_does_not_undo_a_focus_mode_cycle() {
+        let now = Instant::now();
+        // Super+Shift+C just wrote `always`; the read still says `never`.
+        let (mut setting, mut written) = (Some(C::Always), Some((C::Always, now)));
+        let mut read = |nick, current, at| {
+            let mode = follow_centering(nick, current, &mut setting, &mut written, at);
+            (mode, written.is_some())
+        };
+        assert_eq!(read(Some("never"), C::Always, now), (C::Always, true));
+        // The read catches up, and a change made elsewhere applies at once.
+        assert_eq!(read(Some("always"), C::Always, now), (C::Always, false));
+        assert_eq!(
+            read(Some("on-overflow"), C::Always, now),
+            (C::OnOverflow, false)
+        );
+        // A schema without the key leaves the mode alone.
+        assert_eq!(read(None, C::Always, now), (C::Always, false));
+    }
+
+    #[test]
+    fn a_read_past_the_grace_window_sets_the_focus_mode() {
+        let now = Instant::now();
+        let (mut setting, mut written) = (Some(C::Always), Some((C::Always, now)));
+        let later = now + STRIP_WRITE_GRACE * 2;
+        assert_eq!(
+            follow_centering(Some("never"), C::Always, &mut setting, &mut written, later),
+            C::Never
+        );
+        assert_eq!((setting, written), (Some(C::Never), None));
+    }
+
+    #[test]
+    fn centering_nicks_round_trip() {
+        for mode in [C::Never, C::Always, C::OnOverflow] {
+            assert_eq!(C::from_nick(mode.nick()), mode);
+        }
+        assert_eq!(C::from_nick("bogus"), C::Never);
+    }
 }
 
 #[cfg(test)]
@@ -11258,6 +11450,7 @@ mod open_position_follow_tests {
 /// ring, or nothing. Drawn with the tile preview, beneath the windows.
 fn focus_ring_elements(
     manager: &WindowManager,
+    state: &State,
     view: View,
     accent: [f32; 3],
 ) -> Vec<smithay::backend::renderer::element::solid::SolidColorRenderElement> {
@@ -11265,10 +11458,17 @@ fn focus_ring_elements(
         return Vec::new();
     }
     match manager.focus_indicator() {
-        crate::windows::FocusIndicator::PaperWm => {
-            selection_elements(manager, view, accent, manager.high_contrast())
-        }
-        crate::windows::FocusIndicator::Ring => niri_ring_elements(manager, view),
+        crate::windows::FocusIndicator::PaperWm => match manager.selection_rect() {
+            Some(rect) => selection_elements(
+                rect,
+                manager.selection_style(),
+                accent,
+                manager.high_contrast(),
+                view,
+            ),
+            None => Vec::new(),
+        },
+        crate::windows::FocusIndicator::Ring => niri_ring_elements(manager, state, view),
         crate::windows::FocusIndicator::None => Vec::new(),
     }
 }
@@ -11381,21 +11581,23 @@ mod tab_indicator_tests {
 
 /// PaperWM's selection ([`crate::focus_selection`]): the accent, half
 /// opaque with a soft edge (opaque with a plain edge in high contrast),
-/// as a rounded rectangle 10px outside the focused window, concentric
-/// with its 15px corners.
+/// as a rounded rectangle around `rect`, the focused window, in the size
+/// and corner radius of `style`.
 fn selection_elements(
-    manager: &WindowManager,
-    view: View,
+    rect: Rectangle<i32, Logical>,
+    style: crate::windows::SelectionStyle,
     accent: [f32; 3],
     high_contrast: bool,
+    view: View,
 ) -> Vec<smithay::backend::renderer::element::solid::SolidColorRenderElement> {
-    use crate::focus_selection::{pieces, FEATHER, OPACITY, PROTRUSION, WINDOW_RADIUS};
+    use crate::focus_selection::{pieces, FEATHER, OPACITY};
     use smithay::backend::renderer::element::solid::SolidColorRenderElement;
     use smithay::backend::renderer::element::Id;
-    let Some(rect) = manager.selection_rect() else {
+    use smithay::backend::renderer::utils::CommitCounter;
+    let p = style.size;
+    if p <= 0 {
         return Vec::new();
-    };
-    let p = PROTRUSION;
+    }
     let outer = Rectangle::from_extremities(
         view.physical(f64::from(rect.loc.x - p), f64::from(rect.loc.y - p)),
         view.physical(
@@ -11403,17 +11605,31 @@ fn selection_elements(
             f64::from(rect.loc.y + rect.size.h + p),
         ),
     );
-    let radius = (WINDOW_RADIUS + f64::from(p)) * view.scale;
+    let radius = style.outer_radius() * view.scale;
     let (ramp, opacity) = if high_contrast {
         (1.0, 1.0)
     } else {
         (1.0 + FEATHER * view.scale, OPACITY)
     };
     let [r, g, b] = accent;
-    // Stable ids per piece index keep damage tracking quiet at rest.
+    // Stable ids per piece index keep damage tracking quiet at rest. A new
+    // look can leave a piece in place with another colour or coverage, so
+    // it damages the selection through a new commit.
+    type Look = (crate::windows::SelectionStyle, [f32; 3], f32);
     thread_local! {
         static IDS: std::cell::RefCell<Vec<Id>> = const { std::cell::RefCell::new(Vec::new()) };
+        static LAST: std::cell::RefCell<(CommitCounter, Option<Look>)> =
+            std::cell::RefCell::new((CommitCounter::default(), None));
     }
+    let commit = LAST.with(|last| {
+        let (commit, last) = &mut *last.borrow_mut();
+        let look = Some((style, accent, opacity));
+        if *last != look {
+            *last = look;
+            commit.increment();
+        }
+        *commit
+    });
     let pieces = pieces(outer, radius, ramp);
     IDS.with(|ids| {
         let mut ids = ids.borrow_mut();
@@ -11429,7 +11645,7 @@ fn selection_elements(
                 SolidColorRenderElement::new(
                     id.clone(),
                     geo,
-                    0usize,
+                    commit,
                     Color32F::new(r * a, g * a, b * a, a),
                     Kind::Unspecified,
                 )
@@ -11438,54 +11654,513 @@ fn selection_elements(
     })
 }
 
-/// niri's focus ring in scroll mode (its default `focus-ring`): 4px of
-/// #7fc8ff around the focused column, outside its edges, where the
-/// strip's 16px gaps leave room.
+#[cfg(test)]
+mod selection_style_tests {
+    use super::*;
+    use crate::windows::SelectionStyle;
+    use smithay::backend::renderer::element::solid::SolidColorRenderElement;
+    use smithay::backend::renderer::element::Element;
+    use smithay::utils::Physical;
+
+    const VIEW: View = View {
+        offset: (0, 0),
+        scale: 1.0,
+    };
+    const ACCENT: [f32; 3] = [0.2, 0.4, 0.8];
+
+    fn draw(style: SelectionStyle) -> Vec<SolidColorRenderElement> {
+        let rect = Rectangle::new((100, 50).into(), (300, 200).into());
+        selection_elements(rect, style, ACCENT, false, VIEW)
+    }
+
+    /// The rectangle all the pieces fill.
+    fn extents(elements: &[SolidColorRenderElement]) -> Option<Rectangle<i32, Physical>> {
+        elements
+            .iter()
+            .map(|element| element.geometry(1.0.into()))
+            .reduce(|all, geo| all.merge(geo))
+    }
+
+    /// The opacity drawn at one pixel.
+    fn alpha(elements: &[SolidColorRenderElement], x: i32, y: i32) -> f32 {
+        elements
+            .iter()
+            .find(|element| element.geometry(1.0.into()).contains((x, y)))
+            .map_or(0.0, |element| element.color().a())
+    }
+
+    #[test]
+    fn selection_size_changes_the_drawn_extents() {
+        let sized = |size| {
+            extents(&draw(SelectionStyle {
+                size,
+                ..SelectionStyle::default()
+            }))
+        };
+        // By default 10px past the window, with 25px corners.
+        assert_eq!(SelectionStyle::default().outer_radius(), 25.0);
+        assert_eq!(
+            extents(&draw(SelectionStyle::default())),
+            Some(Rectangle::new((90, 40).into(), (320, 220).into()))
+        );
+        assert_eq!(
+            sized(14),
+            Some(Rectangle::new((86, 36).into(), (328, 228).into()))
+        );
+        assert_eq!(sized(0), None);
+    }
+
+    #[test]
+    fn selection_radius_shapes_the_drawn_corner() {
+        let square = SelectionStyle {
+            radius: 0,
+            ..SelectionStyle::default()
+        };
+        let explicit = SelectionStyle {
+            radius: 25,
+            ..SelectionStyle::default()
+        };
+        // 5px inside the outer corner at (90, 40).
+        assert_eq!(alpha(&draw(SelectionStyle::default()), 95, 45), 0.0);
+        assert_eq!(alpha(&draw(explicit), 95, 45), 0.0);
+        assert_eq!(alpha(&draw(square), 95, 45), 0.5);
+    }
+
+    /// A piece can keep its place while its colour or coverage changes, so
+    /// only a new commit repaints it.
+    #[test]
+    fn a_new_selection_style_damages_the_drawn_selection() {
+        let rect = Rectangle::new((100, 50).into(), (300, 200).into());
+        let commit = |style, accent, high_contrast| {
+            let elements = selection_elements(rect, style, accent, high_contrast, VIEW);
+            let commit = elements[0].current_commit();
+            assert!(elements.iter().all(|e| e.current_commit() == commit));
+            commit
+        };
+        let default = SelectionStyle::default();
+        let wide = SelectionStyle {
+            size: 14,
+            ..default
+        };
+        let square = SelectionStyle { radius: 0, ..wide };
+        let red = [1.0, 0.0, 0.0];
+        let mut last = commit(default, ACCENT, false);
+        for (style, accent, high_contrast) in [
+            (wide, ACCENT, false),
+            (square, ACCENT, false),
+            (square, red, false),
+            (square, red, true),
+        ] {
+            let changed = commit(style, accent, high_contrast);
+            assert_ne!(changed, last, "{style:?} {accent:?} {high_contrast}");
+            assert_eq!(commit(style, accent, high_contrast), changed);
+            last = changed;
+        }
+    }
+
+    #[test]
+    fn selection_keys_clamp_to_their_ranges() {
+        let style = |size, radius| SelectionStyle { size, radius };
+        assert_eq!(SelectionStyle::from_keys(10, -1), SelectionStyle::default());
+        assert_eq!(SelectionStyle::from_keys(-3, -9), style(0, -1));
+        assert_eq!(SelectionStyle::from_keys(500, 500), style(64, 128));
+    }
+}
+
+/// niri's focus ring in scroll mode, around the focused column, in the
+/// width and colours or gradients of `org.tuna.shell.strip focus-ring-*` (#2027).
 fn niri_ring_elements(
     manager: &WindowManager,
+    state: &State,
+    view: View,
+) -> Vec<smithay::backend::renderer::element::solid::SolidColorRenderElement> {
+    let rect = manager
+        .strip_selected()
+        .and_then(|id| manager.render_geometry(id));
+    match (rect, manager.focus_ring_color(state)) {
+        (Some(rect), Some(color)) => ring_elements(
+            rect,
+            manager.focus_ring().width,
+            color,
+            manager.focus_ring_gradient(state),
+            view,
+        ),
+        _ => Vec::new(),
+    }
+}
+
+/// A ring `width` logical pixels wide just outside `rect`, as four
+/// solids: top, bottom, left and right. A gradient replaces `color` and
+/// splits each of them into [`gradient_segments`].
+fn ring_elements(
+    rect: Rectangle<i32, Logical>,
+    width: i32,
+    color: [f32; 3],
+    gradient: Option<crate::windows::Gradient>,
     view: View,
 ) -> Vec<smithay::backend::renderer::element::solid::SolidColorRenderElement> {
     use smithay::backend::renderer::element::solid::SolidColorRenderElement;
     use smithay::backend::renderer::element::Id;
-    const WIDTH: i32 = 4;
-    let Some(rect) = manager
-        .strip_selected()
-        .and_then(|id| manager.render_geometry(id))
-    else {
+    use smithay::backend::renderer::utils::CommitCounter;
+    if width <= 0 {
         return Vec::new();
-    };
-    let outer = view.physical(f64::from(rect.loc.x - WIDTH), f64::from(rect.loc.y - WIDTH));
+    }
+    let outer = view.physical(f64::from(rect.loc.x - width), f64::from(rect.loc.y - width));
     let outer_end = view.physical(
-        f64::from(rect.loc.x + rect.size.w + WIDTH),
-        f64::from(rect.loc.y + rect.size.h + WIDTH),
+        f64::from(rect.loc.x + rect.size.w + width),
+        f64::from(rect.loc.y + rect.size.h + width),
     );
     let r = Rectangle::from_extremities(outer, outer_end);
-    let b = (f64::from(WIDTH) * view.scale).round().max(1.0) as i32;
+    let b = (f64::from(width) * view.scale).round().max(1.0) as i32;
     let (w, h) = (r.size.w, r.size.h);
     if w <= 2 * b || h <= 2 * b {
         return Vec::new();
     }
-    let color = Color32F::new(0x7f as f32 / 255.0, 0xc8 as f32 / 255.0, 1.0, 1.0);
+    let [red, green, blue] = color;
+    let color = Color32F::new(red, green, blue, 1.0);
     let at = |x: i32, y: i32, w: i32, h: i32| -> Rectangle<i32, smithay::utils::Physical> {
         Rectangle::new((r.loc.x + x, r.loc.y + y).into(), (w, h).into())
     };
+    let sides = [
+        at(0, 0, w, b),
+        at(0, h - b, w, b),
+        at(0, b, b, h - 2 * b),
+        at(w - b, b, b, h - 2 * b),
+    ];
+    let pieces: Vec<_> = match gradient {
+        None => sides.into_iter().map(|side| (side, color)).collect(),
+        Some(gradient) => sides
+            .into_iter()
+            .zip([true, true, false, false])
+            .flat_map(|(side, across)| gradient_segments(side, across, r, gradient))
+            .collect(),
+    };
+    // Stable ids per piece index keep damage tracking quiet at rest. A new
+    // colour moves nothing, so it damages the ring only through a new
+    // commit, and so does a resize that recolours a segment in place. The
+    // size is logical: outputs at different scales share the commit.
+    type Look = (
+        Color32F,
+        Option<(crate::windows::Gradient, smithay::utils::Size<i32, Logical>)>,
+    );
     thread_local! {
-        static IDS: [Id; 4] = std::array::from_fn(|_| Id::new());
+        static IDS: std::cell::RefCell<Vec<Id>> = const { std::cell::RefCell::new(Vec::new()) };
+        static LAST: std::cell::RefCell<(CommitCounter, Option<Look>)> =
+            std::cell::RefCell::new((CommitCounter::default(), None));
     }
+    let commit = LAST.with(|last| {
+        let (commit, last) = &mut *last.borrow_mut();
+        let size = smithay::utils::Size::from((rect.size.w + 2 * width, rect.size.h + 2 * width));
+        let look = Some((color, gradient.map(|gradient| (gradient, size))));
+        if *last != look {
+            *last = look;
+            commit.increment();
+        }
+        *commit
+    });
     IDS.with(|ids| {
-        [
-            at(0, 0, w, b),
-            at(0, h - b, w, b),
-            at(0, b, b, h - 2 * b),
-            at(w - b, b, b, h - 2 * b),
-        ]
-        .into_iter()
-        .zip(ids.iter())
-        .map(|(geo, id)| {
-            SolidColorRenderElement::new(id.clone(), geo, 0usize, color, Kind::Unspecified)
-        })
-        .collect()
+        let mut ids = ids.borrow_mut();
+        while ids.len() < pieces.len() {
+            ids.push(Id::new());
+        }
+        pieces
+            .into_iter()
+            .zip(ids.iter())
+            .map(|((geo, color), id)| {
+                SolidColorRenderElement::new(id.clone(), geo, commit, color, Kind::Unspecified)
+            })
+            .collect()
     })
+}
+
+/// One side of a ring as adjoining solids, split along x (`across`) or y,
+/// each in the colour `gradient` has at its centre within `outer`, the
+/// whole ring.
+fn gradient_segments(
+    side: Rectangle<i32, smithay::utils::Physical>,
+    across: bool,
+    outer: Rectangle<i32, smithay::utils::Physical>,
+    gradient: crate::windows::Gradient,
+) -> impl Iterator<Item = (Rectangle<i32, smithay::utils::Physical>, Color32F)> {
+    const MAX_SEGMENTS: i32 = 64;
+    let length = if across { side.size.w } else { side.size.h };
+    let count = length.min(MAX_SEGMENTS);
+    (0..count).map(move |index| {
+        let start = length * index / count;
+        let extent = length * (index + 1) / count - start;
+        let mut geo = side;
+        if across {
+            geo.loc.x += start;
+            geo.size.w = extent;
+        } else {
+            geo.loc.y += start;
+            geo.size.h = extent;
+        }
+        // The segment's centre, measured from the ring's.
+        let from_center = |loc: i32, size: i32, outer_loc: i32, outer_size: i32| {
+            f64::from(loc - outer_loc) + f64::from(size - outer_size) / 2.0
+        };
+        let center = (
+            from_center(geo.loc.x, geo.size.w, outer.loc.x, outer.size.w),
+            from_center(geo.loc.y, geo.size.h, outer.loc.y, outer.size.h),
+        );
+        let size = (f64::from(outer.size.w), f64::from(outer.size.h));
+        let [red, green, blue] = gradient.sample(center, size);
+        (geo, Color32F::new(red, green, blue, 1.0))
+    })
+}
+
+#[cfg(test)]
+mod focus_ring_tests {
+    use super::*;
+    use crate::windows::{FocusRing, Gradient};
+    use smithay::backend::renderer::element::solid::SolidColorRenderElement;
+    use smithay::backend::renderer::element::Element;
+
+    const VIEW: View = View {
+        offset: (0, 0),
+        scale: 2.0,
+    };
+
+    fn draw(ring: FocusRing, active: bool, urgent: bool) -> Vec<SolidColorRenderElement> {
+        let rect = Rectangle::new((100, 50).into(), (300, 200).into());
+        let gradient = ring.gradient(active, urgent);
+        ring_elements(rect, ring.width, ring.color(active, urgent), gradient, VIEW)
+    }
+
+    const RED: [f32; 3] = [1.0, 0.0, 0.0];
+    const BLUE: [f32; 3] = [0.0, 0.0, 1.0];
+
+    /// A ring 4 wide from red to blue around a column of `size`.
+    fn red_to_blue(angle: i32, size: (i32, i32), view: View) -> Vec<SolidColorRenderElement> {
+        let rect = Rectangle::new((100, 50).into(), size.into());
+        let gradient = Gradient {
+            from: RED,
+            to: BLUE,
+            angle,
+        };
+        ring_elements(rect, 4, [0.0; 3], Some(gradient), view)
+    }
+
+    /// The colour drawn at one physical pixel; only one segment may cover it.
+    fn at(elements: &[SolidColorRenderElement], x: i32, y: i32) -> Color32F {
+        let mut covering = elements
+            .iter()
+            .filter(|element| element.geometry(1.0.into()).contains((x, y)));
+        let color = covering.next().expect("a segment here").color();
+        assert!(covering.next().is_none(), "segments overlap at {x},{y}");
+        color
+    }
+
+    #[test]
+    fn focus_ring_gradient_keys_parse_strictly() {
+        let gradient = |angle| {
+            Some(Gradient {
+                from: RED,
+                to: BLUE,
+                angle,
+            })
+        };
+        assert_eq!(Gradient::parse("#ff0000 #0000ff"), gradient(180));
+        assert_eq!(Gradient::parse("#FF0000 #0000ff 90"), gradient(90));
+        assert_eq!(Gradient::parse(" #ff0000  #0000ff -45 "), gradient(-45));
+        for malformed in [
+            "",
+            "#ff0000",
+            "#ff0000 90",
+            "red blue",
+            "#ff0000 #00f",
+            "#ff0000 #+f00+f",
+            "#ff0000#0000ff",
+            "#ff0000 #0000ff 45.5",
+            "#ff0000 #0000ff 90deg",
+            "#ff0000 #0000ff 90 1",
+        ] {
+            assert_eq!(Gradient::parse(malformed), None, "{malformed:?}");
+            let ring = FocusRing::default().with_gradients(malformed, malformed, malformed);
+            assert_eq!(ring, FocusRing::default());
+            let drawn = draw(ring, true, false);
+            assert_eq!(drawn.len(), 4);
+            let [r, g, b] = ring.active;
+            assert!(drawn
+                .iter()
+                .all(|solid| solid.color() == Color32F::new(r, g, b, 1.0)));
+        }
+    }
+
+    /// The outer ring spans x 192..808 and y 92..508.
+    #[test]
+    fn focus_ring_gradient_runs_along_its_angle() {
+        let red = |color: Color32F| color.r() > 0.95 && color.b() < 0.05;
+        let blue = |color: Color32F| color.b() > 0.95 && color.r() < 0.05;
+        let down = red_to_blue(180, (300, 200), VIEW);
+        for x in [192, 500, 807] {
+            assert!(red(at(&down, x, 92)));
+            assert!(blue(at(&down, x, 507)));
+        }
+        let middle = at(&down, 192, 300);
+        assert!((middle.r() - 0.5).abs() < 0.02 && (middle.b() - 0.5).abs() < 0.02);
+        let right = red_to_blue(90, (300, 200), VIEW);
+        for y in [92, 300, 507] {
+            assert!(red(at(&right, 192, y)));
+            assert!(blue(at(&right, 807, y)));
+        }
+        let up = red_to_blue(0, (300, 200), VIEW);
+        assert!(blue(at(&up, 500, 92)) && red(at(&up, 500, 507)));
+        // Diagonally, the ends are the corners.
+        let diagonal = red_to_blue(135, (300, 200), VIEW);
+        assert!(red(at(&diagonal, 192, 92)) && blue(at(&diagonal, 807, 507)));
+    }
+
+    /// Every ring pixel lies in one segment, and nothing lies elsewhere.
+    #[test]
+    fn focus_ring_gradient_segments_cover_each_side_exactly() {
+        // The second is too short for 64 segments a side.
+        for (size, scale) in [((301, 199), 1.25), ((30, 21), 1.0)] {
+            let view = View {
+                offset: (0, 0),
+                scale,
+            };
+            let rect = Rectangle::new((100, 50).into(), size.into());
+            let solids = ring_elements(rect, 4, RED, None, view);
+            let segments = red_to_blue(180, size, view);
+            assert_eq!(solids.len(), 4);
+            assert!(segments.len() > 4 && segments.len() <= 4 * 64);
+            let area = |elements: &[SolidColorRenderElement]| -> i32 {
+                elements
+                    .iter()
+                    .map(|element| element.geometry(1.0.into()).size)
+                    .map(|size| size.w * size.h)
+                    .sum()
+            };
+            assert_eq!(area(&segments), area(&solids));
+            for solid in &solids {
+                let side = solid.geometry(1.0.into());
+                for x in side.loc.x..side.loc.x + side.size.w {
+                    for y in side.loc.y..side.loc.y + side.size.h {
+                        at(&segments, x, y);
+                    }
+                }
+            }
+        }
+    }
+
+    /// A segment can keep its place while its colour changes, so a new
+    /// gradient or logical size needs a new commit; a redraw, a move or
+    /// another output's scale must not damage the ring.
+    #[test]
+    fn focus_ring_gradient_damages_only_what_changes() {
+        let commit = |elements: Vec<SolidColorRenderElement>| {
+            let commit = elements[0].current_commit();
+            assert!(elements.iter().all(|e| e.current_commit() == commit));
+            commit
+        };
+        let size = (300, 200);
+        let first = red_to_blue(180, size, VIEW);
+        let still = red_to_blue(180, size, VIEW);
+        assert!(first.iter().zip(&still).all(|(a, b)| a.id() == b.id()));
+        let ids: std::collections::HashSet<_> = first.iter().map(|e| e.id().clone()).collect();
+        assert_eq!(ids.len(), first.len(), "each segment has its own id");
+        let drawn = commit(first);
+        assert_eq!(commit(still), drawn);
+        let elsewhere = View {
+            offset: (40, 0),
+            scale: 1.5,
+        };
+        assert_eq!(commit(red_to_blue(180, size, elsewhere)), drawn);
+        let turned = commit(red_to_blue(90, size, VIEW));
+        assert_ne!(turned, drawn);
+        let resized = commit(red_to_blue(90, (300, 201), VIEW));
+        assert_ne!(resized, turned);
+        // Without a gradient a resize needs no commit: the solids move.
+        let plain = |size: (i32, i32)| {
+            let rect = Rectangle::new((100, 50).into(), size.into());
+            commit(ring_elements(rect, 4, [0.0; 3], None, VIEW))
+        };
+        let solid = plain(size);
+        assert_ne!(solid, resized);
+        assert_eq!(plain((300, 201)), solid);
+    }
+
+    #[test]
+    fn focus_ring_gradient_follows_the_ring_state() {
+        let ring = FocusRing::from_keys(4, "", "", "").with_gradients(
+            "#ff0000 #ff0000",
+            "#00ff00 #00ff00",
+            "#0000ff #0000ff",
+        );
+        let color = |ring, active, urgent| at(&draw(ring, active, urgent), 192, 92);
+        assert_eq!(color(ring, true, false), Color32F::new(1.0, 0.0, 0.0, 1.0));
+        assert_eq!(color(ring, false, false), Color32F::new(0.0, 1.0, 0.0, 1.0));
+        assert_eq!(color(ring, true, true), Color32F::new(0.0, 0.0, 1.0, 1.0));
+        assert_eq!(color(ring, false, true), Color32F::new(0.0, 0.0, 1.0, 1.0));
+        // A state without a gradient keeps its colour.
+        let only_active = FocusRing::default().with_gradients("#ff0000 #0000ff", "", "");
+        assert_eq!(draw(only_active, false, false).len(), 4);
+        assert!(draw(only_active, true, false).len() > 4);
+    }
+
+    #[test]
+    fn focus_ring_width_changes_the_drawn_ring() {
+        let left = |width| {
+            let ring = FocusRing {
+                width,
+                ..FocusRing::default()
+            };
+            draw(ring, true, false)
+                .get(2)
+                .map(|element| element.geometry(1.0.into()))
+        };
+        // Outside the column, at twice its logical size.
+        assert_eq!(
+            left(FocusRing::default().width),
+            Some(Rectangle::new((192, 100).into(), (8, 400).into()))
+        );
+        assert_eq!(
+            left(10),
+            Some(Rectangle::new((180, 100).into(), (20, 400).into()))
+        );
+        assert_eq!(left(0), None);
+    }
+
+    /// A new colour moves nothing, so only a new commit repaints the ring.
+    #[test]
+    fn focus_ring_colors_change_and_damage_the_drawn_ring() {
+        let ring = FocusRing::from_keys(4, "#ff0000", "#00ff00", "#0000ff");
+        let active = draw(ring, true, false);
+        let still = draw(ring, true, false);
+        let inactive = draw(ring, false, false);
+        let urgent = draw(ring, true, true);
+        for index in 0..4 {
+            assert_eq!(active[index].color(), Color32F::new(1.0, 0.0, 0.0, 1.0));
+            assert_eq!(inactive[index].color(), Color32F::new(0.0, 1.0, 0.0, 1.0));
+            assert_eq!(urgent[index].color(), Color32F::new(0.0, 0.0, 1.0, 1.0));
+            assert_eq!(active[index].id(), urgent[index].id());
+            assert_eq!(
+                active[index].current_commit(),
+                still[index].current_commit()
+            );
+            assert_ne!(
+                active[index].current_commit(),
+                inactive[index].current_commit()
+            );
+            assert_ne!(
+                inactive[index].current_commit(),
+                urgent[index].current_commit()
+            );
+        }
+    }
+
+    #[test]
+    fn focus_ring_keys_fall_back_to_niris_defaults() {
+        let default = FocusRing::default();
+        assert_eq!(
+            FocusRing::from_keys(4, "#7fc8ff", "#505050", "#9b0000"),
+            default
+        );
+        assert_eq!(FocusRing::from_keys(4, "blue", "", "#12"), default);
+        assert_eq!(FocusRing::from_keys(-3, "", "", "").width, 0);
+    }
 }
 
 /// Window and layer-shell elements for one output whose top-left sits
@@ -11664,11 +12339,11 @@ fn scene_elements(
                 elements: &mut Vec<PreviewElement>,
                 surface: &smithay::reexports::wayland_server::protocol::wl_surface::WlSurface,
                 at: Point<i32, Logical>,
-                sx: f64,
+                scale: (f64, f64),
                 alpha: f32,
                 clip: Option<Rectangle<i32, smithay::utils::Physical>>| {
         let origin = view.physical(f64::from(at.x), f64::from(at.y));
-        let placement = crate::scaled_surface::Placement::about(origin, (sx, 1.0), view.scale);
+        let placement = crate::scaled_surface::Placement::about(origin, scale, view.scale);
         elements.extend(
             surface_tree_bottom_to_top(renderer, surface, origin, view.scale, alpha)
                 .into_iter()
@@ -11863,17 +12538,24 @@ fn scene_elements(
             }
             let origin = crate::popup::surface_origin(&surface, geometry.loc);
             let committed_width = window.geometry().size.w;
-            let sx = if manager.session_mode() == crate::windows::SessionMode::Scroll
+            let (at, scale) = if manager.session_mode() == crate::windows::SessionMode::Scroll
                 && committed_width > 0
             {
-                f64::from(geometry.size.w) / f64::from(committed_width)
+                let sx = f64::from(geometry.size.w) / f64::from(committed_width);
+                (origin, (sx, 1.0))
+            } else if let Some(scale) = crate::windows::committed_size(&surface)
+                .and_then(|committed| manager.mosaic_scale(id, committed))
+            {
+                // Springing to its place in the mosaic.
+                let at = crate::popup::scaled_surface_origin(&surface, geometry.loc, scale);
+                (at.to_i32_round(), scale)
             } else {
                 // An unmapped tree has no committed bounds to scale yet.
-                1.0
+                (origin, (1.0, 1.0))
             };
             // Below 1 only while a fade-only workspace switch crossfades.
             let alpha = manager.render_alpha(&window);
-            tree(renderer, &mut elements, &surface, origin, sx, alpha, clip);
+            tree(renderer, &mut elements, &surface, at, scale, alpha, clip);
             // Popups (#88) right above their window, or above the
             // miniatures while there is a stash (`stack_layers`).
             for popup in crate::popup::placed_popups(&surface, origin, true) {
@@ -11886,7 +12568,7 @@ fn scene_elements(
                     },
                     &popup.surface,
                     popup.origin,
-                    1.0,
+                    (1.0, 1.0),
                     alpha,
                     clip,
                 );
@@ -11913,6 +12595,13 @@ fn scene_elements(
                 .map(|e| (elements.len(), e, 1.0)),
         );
     }
+    // The strip's edge preview, over the windows and under the shell.
+    // Its window counts as off screen, so these elements have no owner.
+    if let Some(preview) = manager.edge_preview(state) {
+        let front = previews_to_elements(renderer, mipmaps, manager, view, &[preview]);
+        elements.extend(front.into_iter().rev());
+        owners.resize(elements.len(), None);
+    }
     // Unmanaged X11 windows (menus, tooltips) sit above every window and
     // the shell's Top layer (the top bar), below its Overlay layer, where
     // GNOME Shell stacks Mutter's top window group (windows/unmanaged.rs).
@@ -11924,7 +12613,15 @@ fn scene_elements(
         #[cfg(feature = "xwayland")]
         if layer == smithay::wayland::shell::wlr_layer::Layer::Overlay {
             for (surface, rect) in unmanaged.drain(..) {
-                tree(renderer, &mut elements, &surface, rect.loc, 1.0, 1.0, None);
+                tree(
+                    renderer,
+                    &mut elements,
+                    &surface,
+                    rect.loc,
+                    (1.0, 1.0),
+                    1.0,
+                    None,
+                );
             }
         }
         #[cfg(not(feature = "xwayland"))]
@@ -11939,7 +12636,7 @@ fn scene_elements(
             &mut elements,
             &surface,
             (x, y).into(),
-            1.0,
+            (1.0, 1.0),
             1.0,
             None,
         );
@@ -11949,7 +12646,7 @@ fn scene_elements(
                 &mut elements,
                 &popup.surface,
                 popup.origin,
-                1.0,
+                (1.0, 1.0),
                 1.0,
                 None,
             );
@@ -11965,7 +12662,15 @@ fn scene_elements(
     }
     #[cfg(feature = "xwayland")]
     for (surface, rect) in unmanaged {
-        tree(renderer, &mut elements, &surface, rect.loc, 1.0, 1.0, None);
+        tree(
+            renderer,
+            &mut elements,
+            &surface,
+            rect.loc,
+            (1.0, 1.0),
+            1.0,
+            None,
+        );
     }
     // `elements` accumulates bottom-to-top (windows, then
     // background-to-overlay layers); Smithay 0.7 draws the first
@@ -12563,15 +13268,7 @@ fn draw_slots(
                     .iter()
                     .flat_map(|rect| visible.iter().filter_map(|v| v.intersection(*rect)))
                     .collect();
-                crate::background_blur::draw_behind(
-                    frame,
-                    &under,
-                    blur.radius,
-                    blur.alpha,
-                    blur.brightness,
-                    &blur.effects,
-                    output,
-                )?;
+                crate::background_blur::draw_behind(frame, blur, &under, output)?;
             }
         }
         let visible = std::slice::from_ref(visible);

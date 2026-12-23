@@ -43,11 +43,13 @@
 //!   not reproduced.
 //! - The parental session-limit source is polled by the GTK wellbeing runtime
 //!   and posts its separate 60 s warning and reached notice. `malcontent.rs`
-//!   feeds it from AccountsService and malcontent-timerd on the system bus.
-//!   Usage recording (`RecordUsage`), the screen lock at the limit,
-//!   lock-screen authentication refusal, the parent-extension flow and the
-//!   compositor logind `Unlock` guard are pending. Without usage recording, a
-//!   daily limit's estimate depends on what timerd already knows.
+//!   feeds it from AccountsService and malcontent-timerd on the system bus,
+//!   and reports active time back to timerd (`malcontent_usage.rs`) from the
+//!   same polls, whether or not history is enabled. Reaching the limit locks
+//!   the screen through the compositor lock. Lock-screen authentication
+//!   refusal, the parent-extension flow and the compositor logind `Unlock`
+//!   guard are pending (#1637): until they land the user can still unlock
+//!   with their password.
 //! - Grayscale and break fade-screen expose *desired* state
 //!   ([`ScreenTimeEvent::GrayscaleChanged`], [`BreakUiEvent::FadeScreen`]);
 //!   tuna-compositor has no desaturate/brightness effect hook yet, so applying
@@ -622,8 +624,40 @@ impl ClockSample {
         self.wall_ms.div_euclid(1000)
     }
 
-    fn offset_ms(self) -> i64 {
+    pub(crate) fn offset_ms(self) -> i64 {
         self.wall_ms - self.mono_ms
+    }
+}
+
+/// What the wall clock did between two polls, beyond keeping time.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ClockJump {
+    None,
+    /// The machine slept: the gap was not use.
+    Suspend,
+    /// The clock was set: earlier wall times shift by this many seconds.
+    Step(i64),
+}
+
+impl ClockJump {
+    /// Compare two samples and move the baseline `offset_ms`
+    /// (wall-minus-monotonic) that recorded wall times agree with.
+    pub(crate) fn between(last: ClockSample, now: ClockSample, offset_ms: &mut i64) -> Self {
+        let wall_elapsed_ms = now.wall_ms - last.wall_ms;
+        let mono_elapsed_ms = now.mono_ms - last.mono_ms;
+        if wall_elapsed_ms > 0 && wall_elapsed_ms - mono_elapsed_ms > SUSPEND_GAP_SECONDS * 1000 {
+            *offset_ms = now.offset_ms();
+            return Self::Suspend;
+        }
+        let delta_ms = now.offset_ms() - *offset_ms;
+        if delta_ms.abs() < CLOCK_STEP_THRESHOLD_MS {
+            return Self::None;
+        }
+        // Round to the history's whole seconds; the sub-second remainder
+        // stays pending in the baseline.
+        let delta_secs = (delta_ms + 500).div_euclid(1000);
+        *offset_ms += delta_secs * 1000;
+        Self::Step(delta_secs)
     }
 }
 
@@ -698,8 +732,9 @@ impl ParentalLimitSource {
 
     /// False while the parental limit is hard-locked: from reaching the
     /// deadline until timerd reports an extended deadline, no limit, or
-    /// limits disabled. Losing timerd keeps the lock. The lock-screen and
-    /// logind paths are deliberately not connected in this slice.
+    /// limits disabled. Losing timerd keeps the lock. Reaching the limit
+    /// locks the screen, but nothing enforces this verdict yet: the lock
+    /// screen's authentication and logind `Unlock` do not consult it (#1637).
     pub fn unlock_allowed(&self) -> bool {
         self.state != ParentalLimitState::ParentalLimitReached
     }
@@ -1038,26 +1073,19 @@ impl ScreenTimeTracker {
         // Suspend gap vs. clock step, from the wall/monotonic comparison.
         let mut dirty = false;
         if let Some(last) = self.last_poll {
-            let wall_elapsed_ms = now.wall_ms - last.wall_ms;
-            let mono_elapsed_ms = now.mono_ms - last.mono_ms;
-            if wall_elapsed_ms > 0 && wall_elapsed_ms - mono_elapsed_ms > SUSPEND_GAP_SECONDS * 1000
-            {
+            match ClockJump::between(last, now, &mut self.clock_offset_ms) {
+                ClockJump::None => {}
                 // Suspend (or hibernate): the gap counts as inactive,
                 // backdated to the last poll, as PreparingForSleep does.
-                if self.user_state == UserState::Active {
-                    self.push_clamped(UserState::Active, UserState::Inactive, last.wall_secs());
-                    self.user_state = UserState::Inactive;
-                    dirty = true;
+                ClockJump::Suspend => {
+                    if self.user_state == UserState::Active {
+                        self.push_clamped(UserState::Active, UserState::Inactive, last.wall_secs());
+                        self.user_state = UserState::Inactive;
+                        dirty = true;
+                    }
                 }
-                self.clock_offset_ms = now.offset_ms();
-            } else {
-                let delta_ms = now.offset_ms() - self.clock_offset_ms;
-                if delta_ms.abs() >= CLOCK_STEP_THRESHOLD_MS {
-                    // Round to the history's whole seconds; the sub-second
-                    // remainder stays pending in the baseline.
-                    let delta_secs = (delta_ms + 500).div_euclid(1000);
+                ClockJump::Step(delta_secs) => {
                     self.adjust_all_times(delta_secs);
-                    self.clock_offset_ms += delta_secs * 1000;
                     dirty = true;
                 }
             }
@@ -2565,6 +2593,10 @@ pub fn dispatch_screen_time(
     }
 }
 
+/// Deliver parental-limit events: the resident notice, and the screen lock
+/// when the limit is reached. Nothing here unlocks: after an extension the
+/// session stays locked until the user authenticates. The compositor denies
+/// the lock when `disable-lock-screen` is set.
 fn dispatch_parental_limit(
     hooks: &ShellHooks,
     resident: &mut Option<u64>,
@@ -2604,6 +2636,10 @@ fn dispatch_parental_limit(
             replaces,
         );
         log_notice("parental-limit", &notice, replaces, *resident);
+        if *event == ParentalLimitEvent::ParentalLimitReached {
+            eprintln!("tuna-shell-gtk: wellbeing: parental limit locks the screen");
+            (hooks.lock)();
+        }
     }
 }
 
@@ -2789,6 +2825,9 @@ fn screen_tick(rt: &Rc<RefCell<Runtime>>) {
         if controlled != r.last_controlled {
             r.last_controlled = controlled;
             r.tracker.resync_clock_baseline(now);
+            if let Some(feed) = &r.parental_feed {
+                feed.clock_switched(now);
+            }
         }
         let active = is_user_active(idle_time(), session_idle_delay());
         let poll = r.tracker.poll(now, active);
@@ -2799,6 +2838,7 @@ fn screen_tick(rt: &Rc<RefCell<Runtime>>) {
             eprintln!("tuna-shell-gtk: wellbeing: {e}");
         }
         if let Some(feed) = &r.parental_feed {
+            feed.usage_polled(now, active);
             feed.clock_reached(now.wall_secs());
         }
         let parental_events = r.parental.poll(now.wall_secs());
@@ -3109,8 +3149,11 @@ pub fn start(
             if let Some(monitor) = r.clock_monitor.take() {
                 monitor.cancel();
             }
-            let now_wall = r.clock.sample().wall_secs();
-            if let Err(e) = r.tracker.shutdown(now_wall) {
+            let now = r.clock.sample();
+            if let Some(feed) = &r.parental_feed {
+                feed.shutdown(now);
+            }
+            if let Err(e) = r.tracker.shutdown(now.wall_secs()) {
                 eprintln!("tuna-shell-gtk: wellbeing: shutdown flush failed: {e}");
             }
         });
@@ -3377,6 +3420,93 @@ mod tests {
 
         assert_eq!(resident, None);
         assert_eq!(seen.removals.borrow().as_slice(), &[id]);
+    }
+
+    /// One screen tick for the parental source: poll, then dispatch.
+    fn parental_tick(
+        source: &mut ParentalLimitSource,
+        hooks: &ShellHooks,
+        resident: &mut Option<u64>,
+        now_secs: i64,
+    ) {
+        let events = source.poll(now_secs);
+        dispatch_parental_limit(hooks, resident, &events);
+    }
+
+    #[test]
+    fn parental_limit_locks_the_screen_once_at_the_limit_not_at_the_warning() {
+        let (hooks, seen) = recorded();
+        let mut source = ParentalLimitSource::new(parental_snapshot(true, true, Some(T0 + 100)));
+        let mut resident = None;
+
+        parental_tick(&mut source, &hooks, &mut resident, T0 + 40);
+        assert!(resident.is_some(), "the warning is on screen");
+        assert_eq!(seen.locks.get(), 0);
+
+        parental_tick(&mut source, &hooks, &mut resident, T0 + 100);
+        assert_eq!(seen.locks.get(), 1);
+
+        for now_secs in [T0 + 101, T0 + 130, T0 + 1000] {
+            parental_tick(&mut source, &hooks, &mut resident, now_secs);
+        }
+        assert_eq!(seen.locks.get(), 1);
+    }
+
+    #[test]
+    fn parental_limit_release_does_not_lock_and_the_extended_deadline_locks_again() {
+        // Limits switched off, or no limit any more: nothing locks later.
+        for release in [
+            parental_snapshot(true, false, None),
+            parental_snapshot(true, true, None),
+        ] {
+            let (hooks, seen) = recorded();
+            let mut source =
+                ParentalLimitSource::new(parental_snapshot(true, true, Some(T0 + 100)));
+            let mut resident = None;
+            parental_tick(&mut source, &hooks, &mut resident, T0 + 100);
+            source.estimated_times_changed(release, T0 + 101);
+            parental_tick(&mut source, &hooks, &mut resident, T0 + 101);
+            parental_tick(&mut source, &hooks, &mut resident, T0 + 500);
+            assert_eq!(seen.locks.get(), 1, "{release:?}");
+        }
+
+        let (hooks, seen) = recorded();
+        let mut source = ParentalLimitSource::new(parental_snapshot(true, true, Some(T0 + 100)));
+        let mut resident = None;
+        parental_tick(&mut source, &hooks, &mut resident, T0 + 100);
+        source.estimated_times_changed(parental_snapshot(true, true, Some(T0 + 300)), T0 + 101);
+        for now_secs in [T0 + 101, T0 + 240, T0 + 299] {
+            parental_tick(&mut source, &hooks, &mut resident, now_secs);
+            assert_eq!(seen.locks.get(), 1);
+        }
+        parental_tick(&mut source, &hooks, &mut resident, T0 + 300);
+        assert_eq!(seen.locks.get(), 2);
+    }
+
+    #[test]
+    fn parental_limit_already_passed_at_session_start_locks_on_the_first_poll() {
+        let (hooks, seen) = recorded();
+        let mut source = ParentalLimitSource::new(parental_snapshot(true, true, Some(T0 - 100)));
+        let mut resident = None;
+
+        parental_tick(&mut source, &hooks, &mut resident, T0);
+
+        assert_eq!(seen.locks.get(), 1);
+    }
+
+    #[test]
+    fn parental_limit_losing_timerd_after_the_limit_does_not_lock_again() {
+        let (hooks, seen) = recorded();
+        let mut source = ParentalLimitSource::new(parental_snapshot(true, true, Some(T0 + 100)));
+        let mut resident = None;
+        parental_tick(&mut source, &hooks, &mut resident, T0 + 100);
+
+        source.estimated_times_changed(parental_snapshot(false, true, None), T0 + 101);
+        parental_tick(&mut source, &hooks, &mut resident, T0 + 101);
+        source.estimated_times_changed(parental_snapshot(true, true, Some(T0 + 100)), T0 + 102);
+        parental_tick(&mut source, &hooks, &mut resident, T0 + 102);
+
+        assert_eq!(seen.locks.get(), 1);
     }
 
     #[test]

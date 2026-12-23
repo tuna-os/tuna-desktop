@@ -5899,6 +5899,7 @@ name = "tuna-auth-prompt"
 version = "0.1.0"
 dependencies = [
  "gtk4",
+ "qrcode",
  "tuna-shell-control",
 ]
 
@@ -5918,6 +5919,20 @@ dependencies = [
  "libc",
  "tempfile",
  "tuna-output",
+]
+
+[[package]]
+name = "tuna-clouddrive"
+version = "0.1.0"
+dependencies = [
+ "blocking",
+ "futures-lite",
+ "rustix 1.1.6",
+ "serde",
+ "serde_json",
+ "sha2 0.11.3",
+ "tempfile",
+ "zbus",
 ]
 
 [[package]]
@@ -6020,6 +6035,8 @@ version = "0.1.0"
 dependencies = [
  "gio",
  "glib",
+ "serde",
+ "serde_json",
  "tempfile",
 ]
 
@@ -6034,8 +6051,6 @@ dependencies = [
  "gtk4",
  "gtk4-layer-shell",
  "libadwaita",
- "qrcode",
- "serde",
  "serde_json",
  "tempfile",
  "tuna-auth-prompt",
@@ -6187,6 +6202,7 @@ dependencies = [
  "futures-lite",
  "gio",
  "jiff",
+ "png",
  "rustix 1.1.6",
  "serde_json",
  "tempfile",

@@ -22,11 +22,12 @@ use smithay::wayland::seat::WaylandFocus;
 use smithay::wayland::tablet_manager::{TabletDescriptor, TabletPadDescriptor};
 use tuna_compositor::focus_policy::{FocusMode, FocusPolicy};
 use tuna_compositor::layer::OVERVIEW_NAMESPACE;
+use tuna_compositor::strip_swipe::SwipeTuning;
 use tuna_compositor::tablet::TabletEvent;
 use tuna_compositor::windows::{
-    AxisStop, CenterFocusedColumn, FocusIndicator, LayoutMode, ManagerInput, MosaicOverflow,
-    OpenWindowPosition, Scroll, ScrollSource, SessionMode, TileSide, WindowLayout, WindowManager,
-    ALT_LEFT_KEYCODE, ARROW_DOWN_KEYCODE, ARROW_LEFT_KEYCODE, ARROW_RIGHT_KEYCODE,
+    AxisStop, CenterFocusedColumn, FocusIndicator, FocusRing, LayoutMode, ManagerInput,
+    MosaicOverflow, OpenWindowPosition, Scroll, ScrollSource, SessionMode, TileSide, WindowLayout,
+    WindowManager, ALT_LEFT_KEYCODE, ARROW_DOWN_KEYCODE, ARROW_LEFT_KEYCODE, ARROW_RIGHT_KEYCODE,
     ARROW_UP_KEYCODE, B_KEYCODE, COMMA_KEYCODE, CTRL_LEFT_KEYCODE, C_KEYCODE, DOT_KEYCODE,
     END_KEYCODE, EQUAL_KEYCODE, ESCAPE_KEYCODE, F4_KEYCODE, F_KEYCODE, GRAVE_KEYCODE, HOME_KEYCODE,
     I_KEYCODE, LEFT_BRACE_KEYCODE, MINUS_KEYCODE, O_KEYCODE, PAGE_DOWN_KEYCODE, PAGE_UP_KEYCODE,
@@ -1996,6 +1997,106 @@ fn tick_compaction(manager: &mut WindowManager) {
     );
 }
 
+/// Scroll mode keeping `kept` workspaces (`keep-named-workspaces`, #2006),
+/// both windows on the first one.
+fn keeping_workspaces(kept: u32) -> Fixture {
+    let mut f = layout_windows();
+    f.manager.set_motion_allowed(false);
+    assert!(f.manager.set_scroll(&mut f.comp.state, true));
+    tick_compaction(&mut f.manager);
+    assert_eq!(f.manager.model().workspaces(), &[0, 1]);
+    assert!(f.manager.set_kept_workspaces(kept));
+    assert!(!f.manager.set_kept_workspaces(kept), "unchanged");
+    tick_compaction(&mut f.manager);
+    f
+}
+
+/// Kept workspaces exist while empty, with one empty workspace after them
+/// and whichever is active; compacting again changes nothing.
+#[test]
+fn kept_workspaces_stay_while_empty_with_one_empty_tail() {
+    let mut comp = TestCompositor::new();
+    let mut empty = comp.window_manager();
+    empty.set_scroll(&mut comp.state, true);
+    empty.set_kept_workspaces(2);
+    tick_compaction(&mut empty);
+    assert_eq!(empty.model().workspaces(), &[0, 1, 2]);
+
+    // Three kept: a name, a blank entry and a name.
+    let mut f = keeping_workspaces(3);
+    assert_eq!(f.manager.model().workspaces(), &[0, 1, 2, 3]);
+    for active in [1, 2, 3, 0] {
+        assert!(f.manager.switch_workspace(&mut f.comp.state, active));
+        for _ in 0..2 {
+            tick_compaction(&mut f.manager);
+            assert_eq!(f.manager.model().active_workspace(), active);
+            assert_eq!(f.manager.model().workspaces(), &[0, 1, 2, 3]);
+        }
+    }
+    assert_eq!((workspace_of(&f, f.id_a), workspace_of(&f, f.id_b)), (0, 0));
+}
+
+/// Past the kept workspaces, windows still compact and get their own tail.
+#[test]
+fn windows_past_the_kept_workspaces_still_compact() {
+    let mut f = keeping_workspaces(2);
+    let beta = f.id_b;
+    for to in [2, 3] {
+        assert!(f.manager.move_to_workspace(&mut f.comp.state, beta, to));
+        tick_compaction(&mut f.manager);
+        assert_eq!(workspace_of(&f, beta), 2, "moved to {to}");
+        assert_eq!(f.manager.model().workspaces(), &[0, 1, 2, 3]);
+    }
+    assert!(f.manager.move_to_workspace(&mut f.comp.state, beta, 1));
+    tick_compaction(&mut f.manager);
+    assert_eq!(workspace_of(&f, beta), 1, "a kept position does not move");
+    assert_eq!(f.manager.model().workspaces(), &[0, 1, 2]);
+}
+
+/// Only scroll mode with dynamic workspaces keeps any, and turning it off
+/// compacts again without losing a window.
+#[test]
+fn workspaces_are_kept_in_scroll_mode_with_dynamic_workspaces_only() {
+    let mut f = keeping_workspaces(3);
+    let beta = f.id_b;
+    assert!(f.manager.move_to_workspace(&mut f.comp.state, beta, 2));
+    tick_compaction(&mut f.manager);
+    assert_eq!(workspace_of(&f, beta), 2);
+    assert_eq!(f.manager.model().workspaces(), &[0, 1, 2, 3]);
+
+    // The key off, or no names left.
+    assert!(f.manager.set_kept_workspaces(0));
+    tick_compaction(&mut f.manager);
+    assert_eq!((workspace_of(&f, f.id_a), workspace_of(&f, beta)), (0, 1));
+    assert_eq!(f.manager.model().workspaces(), &[0, 1, 2]);
+
+    // The windowed layout, and back.
+    assert!(f.manager.set_kept_workspaces(4));
+    tick_compaction(&mut f.manager);
+    assert_eq!(f.manager.model().workspaces(), &[0, 1, 2, 3, 4]);
+    assert!(f.manager.set_scroll(&mut f.comp.state, false));
+    tick_compaction(&mut f.manager);
+    assert_eq!(f.manager.model().workspaces(), &[0, 1, 2]);
+    assert!(f.manager.set_scroll(&mut f.comp.state, true));
+    tick_compaction(&mut f.manager);
+    assert_eq!(f.manager.model().workspaces(), &[0, 1, 2, 3, 4]);
+
+    // A fixed count.
+    let mut policy = tuna_shell_control::WorkspacePolicy {
+        dynamic: false,
+        fixed_count: 2,
+        ..Default::default()
+    };
+    f.manager.apply_workspace_policy(&mut f.comp.state, policy);
+    tick_compaction(&mut f.manager);
+    assert_eq!(f.manager.model().workspaces(), &[0, 1]);
+    policy.dynamic = true;
+    f.manager.apply_workspace_policy(&mut f.comp.state, policy);
+    tick_compaction(&mut f.manager);
+    assert_eq!(f.manager.model().workspaces(), &[0, 1, 2, 3, 4]);
+    assert_eq!((workspace_of(&f, f.id_a), workspace_of(&f, beta)), (0, 1));
+}
+
 #[test]
 fn super_page_down_sticks_after_the_tick_compaction_on_empty_workspaces() {
     // J-WS-NEXT headless mirror: with both workspaces empty (the CI
@@ -3351,7 +3452,9 @@ fn strip_struts_inset_the_strip_and_its_scroll_range_live() {
     assert!(f.manager.focus(&mut f.comp.state, Some(columns[0])));
     assert_eq!(f.manager.strip_offset(), 0.0);
     // A swipe is clamped to and settles on the same end.
-    assert!(f.manager.strip_swipe_begin(&mut f.comp.state, 0));
+    assert!(f
+        .manager
+        .strip_swipe_begin(&mut f.comp.state, 0, SwipeTuning::default()));
     f.manager
         .strip_swipe_update(&mut f.comp.state, 5_000.0, 100);
     f.manager.strip_swipe_end(&mut f.comp.state, 1_000);
@@ -3599,7 +3702,9 @@ fn strip_mouse_mode_keeps_focus_over_gaps_and_swipes_hold_hover_focus() {
     assert_eq!(hover_state(&f), (Some(columns[1]), 0.0));
     hover(&mut f, HOVER_GAP.0, HOVER_GAP.1);
     assert_eq!(hover_state(&f), (Some(columns[1]), 0.0));
-    assert!(f.manager.strip_swipe_begin(&mut f.comp.state, 1000));
+    assert!(f
+        .manager
+        .strip_swipe_begin(&mut f.comp.state, 1000, SwipeTuning::default()));
     hover(&mut f, 200.0, 400.0);
     assert_eq!(hover_state(&f), (Some(columns[1]), 0.0));
 }
@@ -4794,6 +4899,46 @@ fn super_ctrl_wheel_moves_the_column_between_workspaces() {
     assert_eq!((b_rect.loc.x, b_rect.size.w), (a_rect.loc.x, 826));
 }
 
+/// niri's Mod+Ctrl+Page_Down/Up: every window of a shared column goes to
+/// the next/previous workspace, focus follows, and the first and last
+/// workspace stop it. The keys never reach the client.
+#[test]
+fn super_ctrl_page_keys_move_the_whole_column_between_workspaces() {
+    let mut f = three_windows();
+    f.manager.set_motion_allowed(false);
+    f.manager.model_mut().set_fixed_workspace_count(Some(2));
+    assert!(f.manager.set_scroll(&mut f.comp.state, true));
+    let (a, b, c) = (f.id_a, f.id_b, f.id_c);
+    assert!(f.manager.focus(&mut f.comp.state, Some(a)));
+    // B shares A's column.
+    chord3(&mut f, &[SUPER_LEFT_KEYCODE, I_KEYCODE]);
+    let shared = rects3(&f);
+    clear_three(&mut f);
+    let down = [SUPER_LEFT_KEYCODE, CTRL_LEFT_KEYCODE, PAGE_DOWN_KEYCODE];
+    let up = [SUPER_LEFT_KEYCODE, CTRL_LEFT_KEYCODE, PAGE_UP_KEYCODE];
+    // Workspaces of A, B and C, after a chord that keeps A focused.
+    let after = |f: &mut ThreeFixture, chord: &[u32]| {
+        chord3(f, chord);
+        assert_eq!(f.manager.model().focused(), Some(a));
+        let on = [a, b, c].map(|id| f.manager.model().window(id).unwrap().workspace);
+        assert_eq!(f.manager.model().active_workspace(), on[0]);
+        on
+    };
+
+    assert_eq!(after(&mut f, &up), [0, 0, 0], "nothing above the first");
+    assert_eq!(rects3(&f), shared);
+    assert_eq!(after(&mut f, &down), [1, 1, 0]);
+    assert_eq!(rects3(&f)[..2], shared[..2], "the column keeps its shape");
+    assert_eq!(after(&mut f, &down), [1, 1, 0], "nothing below the last");
+    assert_eq!(rects3(&f)[..2], shared[..2]);
+    assert_eq!(after(&mut f, &up), [0, 0, 0]);
+
+    sync_three(&mut f);
+    for key in [PAGE_UP_KEYCODE, PAGE_DOWN_KEYCODE] {
+        assert!(!f.client_a.keys.contains(&(key, true)));
+    }
+}
+
 /// Moves windows to workspace 1 one by one, the last ending up focused
 /// there, and goes back to workspace 0.
 fn send_to_second_workspace(f: &mut ThreeFixture, ids: &[u64]) {
@@ -4860,6 +5005,11 @@ fn super_ctrl_wheel_moves_a_dialogs_column_to_its_parents_workspace() {
     assert!(f.manager.focus(&mut f.comp.state, Some(dialog)));
     chord3(&mut f, &[SUPER_LEFT_KEYCODE, I_KEYCODE]);
     assert!(f.manager.geometry(c).unwrap().size.h < full_height);
+    // C's own height goes with the column it shared.
+    assert!(f.manager.focus(&mut f.comp.state, Some(c)));
+    chord3(&mut f, &SHORTER_CHORD);
+    assert_eq!(height_of(&f, c), 284);
+    assert!(f.manager.focus(&mut f.comp.state, Some(dialog)));
 
     super_ctrl_wheel(&mut f, -120.0, 7000);
     assert_eq!(f.manager.model().active_workspace(), 0);
@@ -5087,6 +5237,64 @@ fn paperwm_selection_springs_to_the_focused_column_and_follows_it() {
     assert_eq!(FocusIndicator::from_nick("bogus"), FocusIndicator::PaperWm);
 }
 
+/// #2027: niri's `active-color` while the column has the keyboard and
+/// `inactive-color` while a shell menu holds it, live from the settings.
+#[test]
+fn focus_ring_color_follows_the_settings_and_the_keyboard() {
+    let mut f = three_windows();
+    assert!(f.manager.set_scroll(&mut f.comp.state, true));
+    assert!(f.manager.focus(&mut f.comp.state, Some(f.id_a)));
+    let ring = FocusRing::from_keys(8, "#ff0000", "#00ff00", "#0000ff").with_gradients(
+        "#ff0000 #0000ff",
+        "#00ff00 #0000ff 90",
+        "",
+    );
+    let angle = |f: &ThreeFixture| {
+        f.manager
+            .focus_ring_gradient(&f.comp.state)
+            .map(|gradient| gradient.angle)
+    };
+    assert_eq!(angle(&f), None);
+    assert_eq!(
+        f.manager.focus_ring_color(&f.comp.state),
+        Some(FocusRing::default().active)
+    );
+    f.manager.set_focus_ring(ring);
+    assert_eq!(f.manager.focus_ring().width, 8);
+    assert_eq!(
+        f.manager.focus_ring_color(&f.comp.state),
+        Some([1.0, 0.0, 0.0])
+    );
+    assert_eq!(angle(&f), Some(180));
+
+    let (conn, mut queue, mut client, surface, layer) = shell_layer(
+        &mut f.comp,
+        "tuna-shell-quick-settings",
+        KeyboardInteractivity::Exclusive,
+    );
+    f.manager.reconcile(&mut f.comp.state);
+    assert_eq!(f.manager.model().focused(), Some(f.id_a));
+    assert_eq!(
+        f.manager.focus_ring_color(&f.comp.state),
+        Some([0.0, 1.0, 0.0])
+    );
+    assert_eq!(angle(&f), Some(90));
+
+    set_layer_keyboard(
+        &mut f.comp,
+        &conn,
+        &mut queue,
+        &mut client,
+        (&surface, &layer),
+        KeyboardInteractivity::None,
+    );
+    f.manager.reconcile(&mut f.comp.state);
+    assert_eq!(
+        f.manager.focus_ring_color(&f.comp.state),
+        Some([1.0, 0.0, 0.0])
+    );
+}
+
 #[test]
 fn super_shift_t_asks_for_the_mode_to_be_saved() {
     let mut f = three_windows();
@@ -5246,7 +5454,9 @@ fn strip_swipe_fingers_choose_which_swipe_scrolls_the_strip() {
         };
         let strip = StripSwipeFingers::from_nick(nick);
         if ScrollModeSwipe::of(orientation, swipe.fingers(), strip) == ScrollModeSwipe::Strip {
-            assert!(f.manager.strip_swipe_begin(&mut f.comp.state, 1000));
+            assert!(f
+                .manager
+                .strip_swipe_begin(&mut f.comp.state, 1000, SwipeTuning::default()));
             f.manager.strip_swipe_update(&mut f.comp.state, delta, 1010);
         }
         let view = if scrolls { 160.0 } else { 0.0 };
@@ -5267,7 +5477,9 @@ fn three_finger_strip_swipe_follows_snaps_and_focuses_like_niri() {
     while f.manager.step_strip_view(1.0 / 60.0) {}
     assert_eq!(f.manager.strip_view(), 0.0);
 
-    assert!(f.manager.strip_swipe_begin(&mut f.comp.state, 1000));
+    assert!(f
+        .manager
+        .strip_swipe_begin(&mut f.comp.state, 1000, SwipeTuning::default()));
     assert!(f.manager.strip_swiping());
     f.manager.strip_swipe_update(&mut f.comp.state, 150.0, 1010);
     assert_eq!(f.manager.strip_offset(), 160.0);
@@ -5291,7 +5503,9 @@ fn three_finger_strip_swipe_follows_snaps_and_focuses_like_niri() {
 
     // A flick: 120 units in 40 ms carries past the end; gamma is focused
     // and the view leaves with the fingers' velocity.
-    assert!(f.manager.strip_swipe_begin(&mut f.comp.state, 2000));
+    assert!(f
+        .manager
+        .strip_swipe_begin(&mut f.comp.state, 2000, SwipeTuning::default()));
     f.manager.strip_swipe_update(&mut f.comp.state, 60.0, 2020);
     f.manager.strip_swipe_update(&mut f.comp.state, 60.0, 2040);
     assert_eq!(f.manager.strip_view(), 128.0);
@@ -5308,12 +5522,43 @@ fn three_finger_strip_swipe_follows_snaps_and_focuses_like_niri() {
     assert_eq!(screen_xs(&f), (-616, 16, 648));
 
     // Back the other way to the start: alpha, furthest left.
-    assert!(f.manager.strip_swipe_begin(&mut f.comp.state, 3000));
+    assert!(f
+        .manager
+        .strip_swipe_begin(&mut f.comp.state, 3000, SwipeTuning::default()));
     f.manager
         .strip_swipe_update(&mut f.comp.state, -300.0, 3020);
     f.manager.strip_swipe_end(&mut f.comp.state, 3020);
     assert_eq!(f.manager.strip_offset(), 0.0);
     assert_eq!(f.manager.model().focused(), Some(f.id_a));
+}
+
+/// `org.tuna.shell.strip strip-swipe-friction` (#2028): the flick that
+/// carries on to the last column settles back at the strip's start when
+/// the view stops sooner; the fingers move it as far either way.
+#[test]
+fn strip_swipe_friction_decides_where_a_flick_lands() {
+    for (friction, offset, column) in [(1.0, 632.0, 2), (10.0, 0.0, 1)] {
+        let mut f = three_windows();
+        assert!(f.manager.set_scroll(&mut f.comp.state, true));
+        assert!(f.manager.focus(&mut f.comp.state, Some(f.id_a)));
+        while f.manager.step_strip_view(1.0 / 60.0) {}
+        let tuning = SwipeTuning {
+            friction,
+            ..Default::default()
+        };
+        assert!(f.manager.strip_swipe_begin(&mut f.comp.state, 2000, tuning));
+        f.manager.strip_swipe_update(&mut f.comp.state, 60.0, 2020);
+        f.manager.strip_swipe_update(&mut f.comp.state, 60.0, 2040);
+        assert_eq!(f.manager.strip_view(), 128.0, "friction {friction}");
+        f.manager.strip_swipe_end(&mut f.comp.state, 2040);
+        assert_eq!(f.manager.strip_offset(), offset, "friction {friction}");
+        let landed = [f.id_a, f.id_b, f.id_c][column];
+        assert_eq!(
+            f.manager.model().focused(),
+            Some(landed),
+            "friction {friction}"
+        );
+    }
 }
 
 /// Fingers past an end stop the view there, and turning back moves it at
@@ -5324,7 +5569,9 @@ fn strip_swipe_clamps_at_the_ends_without_storing_overscroll() {
     assert!(f.manager.set_scroll(&mut f.comp.state, true));
     assert!(f.manager.focus(&mut f.comp.state, Some(f.id_a)));
     while f.manager.step_strip_view(1.0 / 60.0) {}
-    assert!(f.manager.strip_swipe_begin(&mut f.comp.state, 1000));
+    assert!(f
+        .manager
+        .strip_swipe_begin(&mut f.comp.state, 1000, SwipeTuning::default()));
     f.manager
         .strip_swipe_update(&mut f.comp.state, -600.0, 1010);
     assert_eq!(f.manager.strip_offset(), 0.0);
@@ -5338,13 +5585,17 @@ fn strip_swipe_clamps_at_the_ends_without_storing_overscroll() {
 #[test]
 fn strip_swipe_needs_scroll_mode_and_a_column() {
     let mut f = three_windows();
-    assert!(!f.manager.strip_swipe_begin(&mut f.comp.state, 1000));
+    assert!(!f
+        .manager
+        .strip_swipe_begin(&mut f.comp.state, 1000, SwipeTuning::default()));
     assert!(!f.manager.strip_swiping());
     f.manager.strip_swipe_update(&mut f.comp.state, 300.0, 1010);
     f.manager.strip_swipe_end(&mut f.comp.state, 1020);
     assert_eq!(f.manager.strip_offset(), 0.0);
     assert!(f.manager.set_scroll(&mut f.comp.state, true));
-    assert!(f.manager.strip_swipe_begin(&mut f.comp.state, 1100));
+    assert!(f
+        .manager
+        .strip_swipe_begin(&mut f.comp.state, 1100, SwipeTuning::default()));
     // Leaving scroll mode drops the held swipe.
     f.manager.set_scroll(&mut f.comp.state, false);
     assert!(!f.manager.strip_swiping());
@@ -9818,7 +10069,7 @@ fn strip_window_height_resize_inside_column_commits_and_cancels() {
     let [a, b, _] = rects3(&f);
     assert_eq!((a.size.h, b.size.h), (720 - 200, 200));
 
-    // Back alone, A is full height and its vertical edges stay inert.
+    // Back alone, A is full height, and its bottom edge still drags.
     f.manager.focus(&mut f.comp.state, Some(f.id_b));
     chord3(
         &mut f,
@@ -9826,9 +10077,375 @@ fn strip_window_height_resize_inside_column_commits_and_cancels() {
     );
     assert_eq!(f.manager.geometry(f.id_a).unwrap().size.h, 736);
     client_resize(&mut f, id_a, (100, 300), ResizeEdge::Bottom);
-    assert!(!f.manager.grab_active());
+    assert!(f.manager.grab_active());
     f.manager
         .pointer_button(&mut f.comp.state, BTN_LEFT, false, 29);
+}
+
+fn height_of(f: &ThreeFixture, id: u64) -> i32 {
+    f.manager.geometry(id).unwrap().size.h
+}
+
+/// Drag `id`'s bottom edge by `dy`, leaving the button held.
+fn drag_bottom(f: &mut ThreeFixture, id: u64, dy: f64) {
+    use wayland_protocols::xdg::shell::client::xdg_toplevel::ResizeEdge;
+    let pos = client_resize(f, id, (100, 40), ResizeEdge::Bottom);
+    assert!(f.manager.grab_active());
+    let time = f.press_time + 10;
+    f.manager
+        .pointer_motion(&mut f.comp.state, (pos.x, pos.y + dy).into(), time);
+}
+
+fn drop_edge(f: &mut ThreeFixture) {
+    let time = f.press_time + 20;
+    f.manager
+        .pointer_button(&mut f.comp.state, BTN_LEFT, false, time);
+    assert!(!f.manager.grab_active());
+}
+
+const SHORTER_CHORD: [u32; 3] = [SUPER_LEFT_KEYCODE, SHIFT_LEFT_KEYCODE, MINUS_KEYCODE];
+const TALLER_CHORD: [u32; 3] = [SUPER_LEFT_KEYCODE, SHIFT_LEFT_KEYCODE, EQUAL_KEYCODE];
+const RESET_HEIGHT_CHORD: [u32; 3] = [SUPER_LEFT_KEYCODE, CTRL_LEFT_KEYCODE, R_KEYCODE];
+
+/// niri: a vertical resize shortens a window alone in its column.
+#[test]
+fn strip_lone_window_height_resizes_from_the_bottom_edge() {
+    use wayland_protocols::xdg::shell::client::xdg_toplevel::ResizeEdge;
+    let mut f = strip3();
+    let id_a = f.id_a;
+    f.manager.focus(&mut f.comp.state, Some(id_a));
+    let full = rects3(&f);
+    assert_eq!((full[0].loc.y, full[0].size.h), (48, 736));
+
+    drag_bottom(&mut f, id_a, -200.0);
+    let [a, b, c] = rects3(&f);
+    assert_eq!((a.loc, a.size.w), (full[0].loc, full[0].size.w));
+    assert_eq!(a.size.h, 536);
+    assert_eq!([b, c], [full[1], full[2]]);
+    pump(&mut f.comp, &mut f.queue_a, &mut f.client_a, |c| {
+        c.configure_sizes.last() == Some(&(616, 536))
+    });
+    press(&mut f.manager, &mut f.comp, ESCAPE_KEYCODE);
+    assert!(!f.manager.grab_active());
+    assert_eq!(rects3(&f), full);
+    release(&mut f.manager, &mut f.comp, ESCAPE_KEYCODE);
+    drop_edge(&mut f);
+
+    // The release keeps it, and Escape gives a chosen height back too.
+    drag_bottom(&mut f, id_a, -200.0);
+    drop_edge(&mut f);
+    assert_eq!(height_of(&f, id_a), 536);
+    drag_bottom(&mut f, id_a, -100.0);
+    assert_eq!(height_of(&f, id_a), 436);
+    press(&mut f.manager, &mut f.comp, ESCAPE_KEYCODE);
+    release(&mut f.manager, &mut f.comp, ESCAPE_KEYCODE);
+    drop_edge(&mut f);
+    assert_eq!(height_of(&f, id_a), 536);
+
+    // The top edge is the column's.
+    client_resize(&mut f, id_a, (100, 100), ResizeEdge::Top);
+    assert!(!f.manager.grab_active());
+    drop_edge(&mut f);
+
+    // The client's minimum and the interactive one are the floors.
+    set_size_limits(&mut f, id_a, (0, 300), (0, 0));
+    drag_bottom(&mut f, id_a, -500.0);
+    drop_edge(&mut f);
+    assert_eq!(height_of(&f, id_a), 300);
+    set_size_limits(&mut f, id_a, (0, 0), (0, 0));
+    drag_bottom(&mut f, id_a, -500.0);
+    drop_edge(&mut f);
+    assert_eq!(height_of(&f, id_a), 80);
+
+    // Full height is the ceiling. Grown there the window is automatic
+    // again: a window joining the column gets an even share.
+    drag_bottom(&mut f, id_a, 2000.0);
+    drop_edge(&mut f);
+    assert_eq!(rects3(&f), full);
+    chord3(&mut f, &[SUPER_LEFT_KEYCODE, I_KEYCODE]);
+    assert_eq!((height_of(&f, id_a), height_of(&f, f.id_b)), (360, 360));
+}
+
+/// The height step, preset and reset chords on a window alone in its
+/// column.
+#[test]
+fn strip_lone_window_height_follows_the_height_chords() {
+    let mut f = strip3();
+    let id_a = f.id_a;
+    f.manager.focus(&mut f.comp.state, Some(id_a));
+    let full = rects3(&f);
+    clear_three(&mut f);
+
+    chord3(&mut f, &SHORTER_CHORD);
+    assert_eq!(height_of(&f, id_a), 736 - 76);
+    assert_eq!(rects3(&f)[1..], full[1..]);
+    chord3(&mut f, &SHORTER_CHORD);
+    chord3(&mut f, &TALLER_CHORD);
+    assert_eq!(height_of(&f, id_a), 736 - 76);
+    // Growing stops at full height, automatic again.
+    for _ in 0..3 {
+        chord3(&mut f, &TALLER_CHORD);
+        assert_eq!(rects3(&f), full);
+    }
+    chord3(&mut f, &[SUPER_LEFT_KEYCODE, I_KEYCODE]);
+    assert_eq!((height_of(&f, id_a), height_of(&f, f.id_b)), (360, 360));
+    chord3(&mut f, &[SUPER_LEFT_KEYCODE, O_KEYCODE]);
+    assert_eq!(rects3(&f), full);
+
+    let next = [
+        SUPER_LEFT_KEYCODE,
+        CTRL_LEFT_KEYCODE,
+        SHIFT_LEFT_KEYCODE,
+        R_KEYCODE,
+    ];
+    for height in [234, 360, 485, 234] {
+        chord3(&mut f, &next);
+        assert_eq!(height_of(&f, id_a), height);
+    }
+    chord3(&mut f, &RESET_HEIGHT_CHORD);
+    assert_eq!(rects3(&f), full);
+    chord3(
+        &mut f,
+        &[
+            SUPER_LEFT_KEYCODE,
+            CTRL_LEFT_KEYCODE,
+            ALT_LEFT_KEYCODE,
+            SHIFT_LEFT_KEYCODE,
+            R_KEYCODE,
+        ],
+    );
+    assert_eq!(height_of(&f, id_a), 485);
+    chord3(&mut f, &RESET_HEIGHT_CHORD);
+    assert_eq!(rects3(&f), full);
+    sync_three(&mut f);
+    for key in [R_KEYCODE, MINUS_KEYCODE, EQUAL_KEYCODE] {
+        assert!(!f.client_a.keys.contains(&(key, true)));
+    }
+}
+
+/// A lone window's height is its own while its column moves and other
+/// columns change, and goes once it has shared a column.
+#[test]
+fn strip_lone_window_height_survives_moves_until_the_column_is_shared() {
+    let mut f = strip3();
+    let (id_a, id_b, id_c) = (f.id_a, f.id_b, f.id_c);
+    f.manager.focus(&mut f.comp.state, Some(id_a));
+    chord3(&mut f, &SHORTER_CHORD);
+    assert_eq!(height_of(&f, id_a), 660);
+    chord3(
+        &mut f,
+        &[SUPER_LEFT_KEYCODE, CTRL_LEFT_KEYCODE, DOT_KEYCODE],
+    );
+    assert_eq!(strip_column_order(&f), vec![id_b, id_a, id_c]);
+    assert_eq!(height_of(&f, id_a), 660);
+    chord3(
+        &mut f,
+        &[SUPER_LEFT_KEYCODE, CTRL_LEFT_KEYCODE, DOT_KEYCODE],
+    );
+    assert_eq!(strip_column_order(&f), vec![id_b, id_c, id_a]);
+    // B and C join and part beside it.
+    f.manager.focus(&mut f.comp.state, Some(id_b));
+    chord3(&mut f, &[SUPER_LEFT_KEYCODE, I_KEYCODE]);
+    assert_eq!((height_of(&f, id_b), height_of(&f, id_c)), (360, 360));
+    assert_eq!(height_of(&f, id_a), 660);
+    chord3(&mut f, &[SUPER_LEFT_KEYCODE, O_KEYCODE]);
+    assert_eq!((height_of(&f, id_b), height_of(&f, id_c)), (736, 736));
+    assert_eq!(height_of(&f, id_a), 660);
+
+    // Consumed into C's column and expelled again, A is full height.
+    f.manager.focus(&mut f.comp.state, Some(id_c));
+    chord3(&mut f, &[SUPER_LEFT_KEYCODE, I_KEYCODE]);
+    assert_eq!((height_of(&f, id_c), height_of(&f, id_a)), (360, 360));
+    chord3(&mut f, &[SUPER_LEFT_KEYCODE, O_KEYCODE]);
+    assert_eq!((height_of(&f, id_c), height_of(&f, id_a)), (736, 736));
+
+    // So is a short window that took another in, once that one leaves.
+    chord3(&mut f, &SHORTER_CHORD);
+    assert_eq!(height_of(&f, id_c), 660);
+    chord3(&mut f, &[SUPER_LEFT_KEYCODE, I_KEYCODE]);
+    chord3(&mut f, &[SUPER_LEFT_KEYCODE, O_KEYCODE]);
+    assert_eq!((height_of(&f, id_c), height_of(&f, id_a)), (736, 736));
+}
+
+/// A window of alpha's client in A's column, below A: (its id, its
+/// surface, xdg surface and toplevel), without a parent.
+fn share_with_a(f: &mut ThreeFixture, title: &str) -> (u64, WlSurface, XdgSurface, XdgToplevel) {
+    f.manager.focus(&mut f.comp.state, Some(f.id_a));
+    let window = map_strip_dialog(f, title);
+    set_parent_a(f, &window.3, false);
+    assert_eq!(f.manager.window_layout(window.0), Some(WindowLayout::Strip));
+    f.manager.focus(&mut f.comp.state, Some(f.id_a));
+    chord3(f, &[SUPER_LEFT_KEYCODE, I_KEYCODE]);
+    window
+}
+
+/// Make `top` a dialog of A, or a window of its own.
+fn set_parent_a(f: &mut ThreeFixture, top: &XdgToplevel, dialog: bool) {
+    top.set_parent(f.client_a.toplevel.as_ref().filter(|_| dialog));
+    sync_three(f);
+    f.manager.reconcile(&mut f.comp.state);
+}
+
+fn close_window(f: &mut ThreeFixture, window: (u64, WlSurface, XdgSurface, XdgToplevel)) {
+    window.3.destroy();
+    window.2.destroy();
+    window.1.destroy();
+    sync_three(f);
+    f.manager.reconcile(&mut f.comp.state);
+    assert_eq!(f.manager.window_layout(window.0), None);
+}
+
+/// A window whose column partner becomes its floating dialog is alone, so
+/// full height; the height it is then given is its own, whatever the
+/// dialog does.
+#[test]
+fn strip_window_left_alone_by_a_new_dialog_is_full_height() {
+    use wayland_protocols::xdg::shell::client::xdg_toplevel::ResizeEdge;
+    let mut f = strip3();
+    let id_a = f.id_a;
+    let other = share_with_a(&mut f, "partner");
+    chord3(&mut f, &SHORTER_CHORD);
+    assert_eq!((height_of(&f, id_a), height_of(&f, other.0)), (284, 436));
+    set_parent_a(&mut f, &other.3, true);
+    assert_eq!(
+        f.manager.window_layout(other.0),
+        Some(WindowLayout::Floating)
+    );
+    assert_eq!(height_of(&f, id_a), 736);
+
+    // Back in the column, and out of it during a resize: the resize ends
+    // without bringing the shared height back.
+    set_parent_a(&mut f, &other.3, false);
+    chord3(&mut f, &SHORTER_CHORD);
+    assert!(height_of(&f, id_a) < 360);
+    client_resize(&mut f, id_a, (100, 40), ResizeEdge::Bottom);
+    assert!(f.manager.grab_active());
+    set_parent_a(&mut f, &other.3, true);
+    drop_edge(&mut f);
+    assert_eq!(height_of(&f, id_a), 736);
+
+    // The dialog closing changes no column.
+    chord3(&mut f, &SHORTER_CHORD);
+    assert_eq!(height_of(&f, id_a), 660);
+    close_window(&mut f, other);
+    assert_eq!(height_of(&f, id_a), 660);
+}
+
+/// A dialog that was a window of the column does not count as one when
+/// the last other window closes or moves to another workspace.
+#[test]
+fn strip_window_left_alone_with_its_dialog_is_full_height() {
+    for close in [true, false] {
+        let mut f = strip3();
+        let id_a = f.id_a;
+        let dialog = share_with_a(&mut f, "dialog");
+        let other = share_with_a(&mut f, "partner");
+        chord3(&mut f, &SHORTER_CHORD);
+        set_parent_a(&mut f, &dialog.3, true);
+        // Two windows left: A keeps its height among them.
+        let shared = height_of(&f, id_a);
+        assert_eq!(shared + height_of(&f, other.0) + 16, 736);
+        assert!(shared < 360);
+        if close {
+            close_window(&mut f, other);
+        } else {
+            f.manager.focus(&mut f.comp.state, Some(other.0));
+            assert!(f.manager.move_to_workspace(&mut f.comp.state, other.0, 1));
+            f.manager.reconcile(&mut f.comp.state);
+        }
+        assert_eq!(height_of(&f, id_a), 736, "close: {close}");
+    }
+}
+
+/// A window joining a shortened lone one shares the column evenly with
+/// it, however it joins, and is never told a sliver of a size.
+#[test]
+fn strip_window_joining_a_shortened_one_shares_evenly() {
+    let mut f = strip3();
+    let (id_a, id_b) = (f.id_a, f.id_b);
+    f.manager.focus(&mut f.comp.state, Some(id_a));
+    drag_bottom(&mut f, id_a, -20.0);
+    drop_edge(&mut f);
+    assert_eq!(height_of(&f, id_a), 716);
+    chord3(&mut f, &[SUPER_LEFT_KEYCODE, I_KEYCODE]);
+    assert_eq!((height_of(&f, id_a), height_of(&f, id_b)), (360, 360));
+    chord3(&mut f, &[SUPER_LEFT_KEYCODE, O_KEYCODE]);
+
+    // B joining from its side with Super+Shift+[.
+    drag_bottom(&mut f, id_a, -20.0);
+    drop_edge(&mut f);
+    f.manager.focus(&mut f.comp.state, Some(id_b));
+    chord3(
+        &mut f,
+        &[SUPER_LEFT_KEYCODE, SHIFT_LEFT_KEYCODE, LEFT_BRACE_KEYCODE],
+    );
+    assert_eq!((height_of(&f, id_a), height_of(&f, id_b)), (360, 360));
+    chord3(&mut f, &[SUPER_LEFT_KEYCODE, O_KEYCODE]);
+
+    // A window opening below.
+    f.manager.focus(&mut f.comp.state, Some(id_a));
+    drag_bottom(&mut f, id_a, -20.0);
+    drop_edge(&mut f);
+    f.manager
+        .set_open_window_position(OpenWindowPosition::Below);
+    let (conn, mut queue, mut client) = connect(&mut f.comp);
+    map_toplevel(&mut f.comp, &conn, &mut queue, &mut client, "delta");
+    f.manager.reconcile(&mut f.comp.state);
+    sync_client(&mut f.comp, &conn, &mut queue, &mut client);
+    let id_d = f.manager.model().focused().unwrap();
+    assert_eq!((height_of(&f, id_a), height_of(&f, id_d)), (360, 360));
+    assert!(client
+        .configure_sizes
+        .iter()
+        .all(|(_, h)| *h == 0 || *h >= 360));
+    // The first height it is given there holds.
+    chord3(&mut f, &SHORTER_CHORD);
+    assert_eq!((height_of(&f, id_a), height_of(&f, id_d)), (436, 284));
+}
+
+/// Leaving scroll mode and coming back keeps a lone window's height, and
+/// drops that of a window whose column partner closed meanwhile.
+#[test]
+fn strip_heights_across_a_mode_round_trip() {
+    let mut f = strip3();
+    let id_a = f.id_a;
+    let other = share_with_a(&mut f, "partner");
+    chord3(&mut f, &SHORTER_CHORD);
+    assert!(f.manager.set_scroll(&mut f.comp.state, false));
+    close_window(&mut f, other);
+    assert!(f.manager.set_scroll(&mut f.comp.state, true));
+    assert_eq!(height_of(&f, id_a), 736);
+
+    // A's dialog, once in its column, is no partner in GNOME mode either.
+    let dialog = share_with_a(&mut f, "dialog");
+    set_parent_a(&mut f, &dialog.3, true);
+    f.manager.focus(&mut f.comp.state, Some(id_a));
+    chord3(&mut f, &SHORTER_CHORD);
+    assert_eq!(height_of(&f, id_a), 660);
+    assert!(f.manager.set_scroll(&mut f.comp.state, false));
+    close_window(&mut f, dialog);
+    assert!(f.manager.set_scroll(&mut f.comp.state, true));
+    assert_eq!(height_of(&f, id_a), 660);
+}
+
+/// Tabs share the full column height whatever height their first window
+/// has; a tabbed column of one window shows that window's own.
+#[test]
+fn strip_tabbed_column_is_full_height_unless_its_window_is_alone() {
+    let mut f = strip3();
+    let (id_a, id_b) = (f.id_a, f.id_b);
+    f.manager.focus(&mut f.comp.state, Some(id_a));
+    chord3(&mut f, &[SUPER_LEFT_KEYCODE, I_KEYCODE]);
+    chord3(&mut f, &SHORTER_CHORD);
+    assert_eq!((height_of(&f, id_a), height_of(&f, id_b)), (284, 436));
+    chord3(&mut f, &[SUPER_LEFT_KEYCODE, W_KEYCODE]);
+    assert_eq!((height_of(&f, id_a), height_of(&f, id_b)), (736, 736));
+
+    // Alone in the tabbed column.
+    chord3(&mut f, &[SUPER_LEFT_KEYCODE, O_KEYCODE]);
+    assert_eq!((height_of(&f, id_a), height_of(&f, id_b)), (736, 736));
+    chord3(&mut f, &SHORTER_CHORD);
+    assert_eq!((height_of(&f, id_a), height_of(&f, id_b)), (660, 736));
 }
 
 /// A press at `time` whose client asks to resize from `edge`, and its
@@ -9935,12 +10552,26 @@ fn strip_double_click_on_a_horizontal_edge_or_corner_resets_the_height() {
     assert!(!click_edge(&mut f, id_a, ResizeEdge::Right, 20_200));
     assert_eq!(rects3(&f), even);
 
-    // A lone window stays full height.
+    // A lone window's bottom edge drags too, and either edge gives it the
+    // full height back.
     let id_c = f.id_c;
     let c = f.manager.geometry(id_c).unwrap().size;
-    assert!(!click_edge(&mut f, id_c, ResizeEdge::Bottom, 30_000));
+    assert!(click_edge(&mut f, id_c, ResizeEdge::Bottom, 30_000));
     assert!(!click_edge(&mut f, id_c, ResizeEdge::Bottom, 30_200));
     assert_eq!(f.manager.geometry(id_c).unwrap().size, c);
+    for (edge, drags, time) in [
+        (ResizeEdge::Bottom, true, 50_000),
+        (ResizeEdge::Top, false, 60_000),
+    ] {
+        f.press_time = time - 5_000;
+        drag_bottom(&mut f, id_c, -200.0);
+        drop_edge(&mut f);
+        assert_eq!(height_of(&f, id_c), 536);
+        assert_eq!(click_edge(&mut f, id_c, edge, time), drags);
+        assert_eq!(height_of(&f, id_c), 536);
+        assert!(!click_edge(&mut f, id_c, edge, time + 200));
+        assert_eq!(f.manager.geometry(id_c).unwrap().size, c);
+    }
 }
 
 #[test]
@@ -10061,6 +10692,67 @@ fn strip_modifier_double_click_acts_on_the_pressed_edge() {
     release(&mut f.manager, &mut f.comp, SUPER_LEFT_KEYCODE);
     sync_three(&mut f);
     assert!(f.client_a.pointer_buttons.is_empty(), "nothing leaked");
+}
+
+/// G-SCROLL-SIZES' sequence (#2307) with the strip animating: a height
+/// step, then a Super+middle double click at the bottom edge it leads to.
+/// Until the windows are drawn there, the window below still takes the
+/// first press, so the strip must count as moving from the step on.
+#[test]
+fn strip_counts_as_moving_until_a_stepped_height_is_drawn() {
+    const BTN_MIDDLE: u32 = BTN_LEFT + 2;
+    let mut f = strip3();
+    f.manager.set_motion_allowed(true);
+    let settle = |f: &mut ThreeFixture| {
+        for _ in 0..600 {
+            if !f.manager.step_strip_view(1.0 / 60.0) {
+                break;
+            }
+        }
+        assert!(!f.manager.strip_animating());
+    };
+    let double_click = |f: &mut ThreeFixture, at: (i32, i32), time: u32| {
+        let pos: Point<f64, Logical> = (f64::from(at.0), f64::from(at.1)).into();
+        press(&mut f.manager, &mut f.comp, SUPER_LEFT_KEYCODE);
+        f.manager.pointer_motion(&mut f.comp.state, pos, time);
+        for time in [time, time + 24] {
+            f.manager
+                .pointer_button(&mut f.comp.state, BTN_MIDDLE, true, time);
+            f.manager
+                .pointer_button(&mut f.comp.state, BTN_MIDDLE, false, time + 12);
+        }
+        release(&mut f.manager, &mut f.comp, SUPER_LEFT_KEYCODE);
+    };
+    let id_a = f.id_a;
+    f.manager.focus(&mut f.comp.state, Some(id_a));
+    chord3(&mut f, &[SUPER_LEFT_KEYCODE, I_KEYCODE]);
+    settle(&mut f);
+    let even = rects3(&f);
+    for (time, full) in [(10_000, true), (11_200, false)] {
+        let g = f.manager.geometry(id_a).unwrap();
+        let right = (g.loc.x + g.size.w - 40, g.loc.y + g.size.h / 2);
+        double_click(&mut f, right, time);
+        assert_eq!(width_of(&f, id_a) == 1248, full);
+        settle(&mut f);
+    }
+    assert_eq!(rects3(&f), even);
+
+    // The new height is the target at once, before any frame draws it.
+    chord3(&mut f, &TALLER_CHORD);
+    let g = f.manager.geometry(id_a).unwrap();
+    assert_eq!(g.size.h, even[0].size.h + 76);
+    assert_eq!(strip_drawn_geometry(&f.manager, id_a), Some(even[0]));
+    let bottom = (g.loc.x + g.size.w / 2, g.loc.y + g.size.h - 30);
+    let at: Point<f64, Logical> = (f64::from(bottom.0), f64::from(bottom.1)).into();
+    assert_eq!(f.manager.window_at(at), Some(f.id_b));
+    assert!(f.manager.strip_animating(), "the step is still to be drawn");
+    assert!(f.manager.step_strip_view(1.0 / 60.0));
+    assert!(f.manager.strip_animating());
+
+    settle(&mut f);
+    assert_eq!(f.manager.window_at(at), Some(id_a));
+    double_click(&mut f, bottom, 20_000);
+    assert_eq!(rects3(&f), even);
 }
 
 #[test]
@@ -10226,6 +10918,146 @@ fn strip_drop_joins_a_column_near_a_window_edge_and_a_gap_near_a_column_edge() {
     assert_eq!((a.loc.y, a.size.h), (48, 736));
 }
 
+/// Three half-width columns, the view at the strip's start: A and B are
+/// whole on screen and C is just past the right edge.
+fn edge_preview_strip() -> ThreeFixture {
+    let mut f = three_windows();
+    f.manager.set_motion_allowed(false);
+    assert!(f.manager.set_scroll(&mut f.comp.state, true));
+    f.manager.focus(&mut f.comp.state, Some(f.id_a));
+    f.manager.step_strip_view(0.0);
+    let [a, b, c] = rects3(&f);
+    assert_eq!((a.loc.x, b.loc.x, c.loc.x), (16, 648, 1280));
+    f
+}
+
+/// Move the pointer to `at` and return the edge preview then shown.
+fn edge_preview_at(f: &mut ThreeFixture, at: (f64, f64)) -> Option<(u64, (i32, i32, i32, i32))> {
+    f.manager.pointer_motion(&mut f.comp.state, at.into(), 7000);
+    let preview = f.manager.edge_preview(&f.comp.state)?;
+    let r = preview.rect;
+    Some((preview.id, (r.loc.x, r.loc.y, r.size.w, r.size.h)))
+}
+
+fn left_click(f: &mut ThreeFixture) {
+    for (pressed, time) in [(true, 7001), (false, 7002)] {
+        f.manager.on_input(
+            &mut f.comp.state,
+            ManagerInput::Button {
+                button: BTN_LEFT,
+                pressed,
+                time,
+            },
+        );
+    }
+}
+
+/// PaperWM's edge preview (`stackoverlay.js`): the window at 0.15 of its
+/// size, flush with the edge and level with the pointer, inside the work
+/// area.
+#[test]
+fn strip_edge_preview_shows_the_off_screen_column_at_the_edge() {
+    let mut f = edge_preview_strip();
+    let (a, c) = (f.id_a, f.id_c);
+    // C is 616x736: 92.4x110.4 at PaperWM's scale.
+    assert_eq!(
+        edge_preview_at(&mut f, (1279.0, 400.0)),
+        Some((c, (1188, 345, 92, 110)))
+    );
+    // Kept inside the work area at its top and bottom.
+    assert_eq!(
+        edge_preview_at(&mut f, (1279.0, 40.0)),
+        Some((c, (1188, 32, 92, 110)))
+    );
+    assert_eq!(
+        edge_preview_at(&mut f, (1279.0, 798.0)),
+        Some((c, (1188, 690, 92, 110)))
+    );
+    // It stays while the pointer is on it, and goes when the pointer leaves.
+    assert!(edge_preview_at(&mut f, (1200.0, 720.0)).is_some());
+    assert_eq!(edge_preview_at(&mut f, (1100.0, 720.0)), None);
+    assert_eq!(edge_preview_at(&mut f, (1200.0, 720.0)), None);
+    // The strip starts at the left edge: nothing is before A.
+    assert_eq!(edge_preview_at(&mut f, (0.0, 400.0)), None);
+
+    // At the strip's end A is the one off screen.
+    f.manager.focus(&mut f.comp.state, Some(c));
+    f.manager.step_strip_view(0.0);
+    assert_eq!(rects3(&f)[0].loc.x, -616);
+    assert_eq!(
+        edge_preview_at(&mut f, (0.0, 400.0)),
+        Some((a, (0, 345, 92, 110)))
+    );
+    assert_eq!(edge_preview_at(&mut f, (1279.0, 400.0)), None);
+}
+
+#[test]
+fn strip_edge_preview_is_only_for_fully_off_screen_columns_in_the_strip() {
+    let mut f = edge_preview_strip();
+    // C partly in view is its own preview.
+    assert!(f.manager.scroll_strip_view(&mut f.comp.state, 100.0));
+    assert_eq!(rects3(&f)[2].loc.x, 1180);
+    assert_eq!(edge_preview_at(&mut f, (1279.0, 400.0)), None);
+    // A is still partly in view too.
+    assert_eq!(edge_preview_at(&mut f, (0.0, 400.0)), None);
+    assert!(f.manager.scroll_strip_view(&mut f.comp.state, -100.0));
+    assert!(edge_preview_at(&mut f, (1279.0, 400.0)).is_some());
+    // The overview, a strip move and a fullscreen window show none.
+    f.manager.set_overview_open(true);
+    assert_eq!(f.manager.edge_preview(&f.comp.state), None);
+    f.manager.set_overview_open(false);
+    assert!(edge_preview_at(&mut f, (1279.0, 400.0)).is_some());
+    let id_a = f.id_a;
+    start_strip_drag(&mut f, id_a);
+    assert_eq!(edge_preview_at(&mut f, (1279.0, 400.0)), None);
+    assert!(f.manager.cancel_strip_pointer(&mut f.comp.state));
+    release(&mut f.manager, &mut f.comp, SUPER_LEFT_KEYCODE);
+    let chord = [SUPER_LEFT_KEYCODE, SHIFT_LEFT_KEYCODE, F_KEYCODE];
+    chord3(&mut f, &chord);
+    assert_eq!(edge_preview_at(&mut f, (1279.0, 400.0)), None);
+    chord3(&mut f, &chord);
+    // Outside scroll mode there is no strip.
+    assert!(f.manager.set_scroll(&mut f.comp.state, false));
+    assert_eq!(edge_preview_at(&mut f, (1279.0, 400.0)), None);
+}
+
+/// A press on the preview, at the edge or elsewhere on it, focuses its
+/// column, scrolls it into view and reaches no client.
+#[test]
+fn strip_edge_preview_click_focuses_and_scrolls_to_its_column() {
+    let mut f = edge_preview_strip();
+    let (a, c) = (f.id_a, f.id_c);
+    assert!(edge_preview_at(&mut f, (1279.0, 400.0)).is_some());
+    // Over B, but on the preview.
+    assert!(edge_preview_at(&mut f, (1220.0, 400.0)).is_some());
+    left_click(&mut f);
+    f.manager.step_strip_view(0.0);
+    assert_eq!(f.manager.model().focused(), Some(c));
+    assert_eq!(rects3(&f)[2].loc.x, 648, "C is whole in view");
+    assert_eq!(f.manager.edge_preview(&f.comp.state), None);
+
+    assert!(edge_preview_at(&mut f, (0.0, 400.0)).is_some());
+    left_click(&mut f);
+    f.manager.step_strip_view(0.0);
+    assert_eq!(f.manager.model().focused(), Some(a));
+    assert_eq!(rects3(&f)[0].loc.x, 16, "A is whole in view");
+
+    // The focused column scrolled away comes back the same way.
+    assert!(f.manager.scroll_strip_view(&mut f.comp.state, 632.0));
+    assert_eq!(f.manager.model().focused(), Some(a));
+    assert!(edge_preview_at(&mut f, (0.0, 400.0)).is_some());
+    left_click(&mut f);
+    f.manager.step_strip_view(0.0);
+    assert_eq!(rects3(&f)[0].loc.x, 16, "A is back in view");
+
+    sync_client(&mut f.comp, &f.conn_a, &mut f.queue_a, &mut f.client_a);
+    sync_client(&mut f.comp, &f.conn_b, &mut f.queue_b, &mut f.client_b);
+    sync_client(&mut f.comp, &f.conn_c, &mut f.queue_c, &mut f.client_c);
+    assert!(f.client_a.pointer_buttons.is_empty());
+    assert!(f.client_b.pointer_buttons.is_empty());
+    assert!(f.client_c.pointer_buttons.is_empty());
+}
+
 /// The insert hint shown with the pointer at `at` during a strip move.
 fn insert_hint_at(f: &mut ThreeFixture, at: (i32, i32)) -> (i32, i32, i32, i32) {
     let at = (f64::from(at.0), f64::from(at.1)).into();
@@ -10296,6 +11128,219 @@ fn strip_insert_hint_can_be_turned_off_during_a_move() {
         .pointer_button(&mut f.comp.state, BTN_LEFT, false, 13);
     let [a, b, c] = rects3(&f);
     assert!(b.loc.x < a.loc.x && a.loc.x < c.loc.x);
+}
+
+/// Scroll mode with alpha focused at the strip's start, and a finger put
+/// down on alpha with Super held (slot 0, time 1000). Returns where.
+fn strip_touch_mod_down(f: &mut ThreeFixture) -> Point<f64, Logical> {
+    f.manager.set_motion_allowed(false);
+    f.manager.set_touch_capability(&mut f.comp.state, true);
+    f.manager.set_scroll(&mut f.comp.state, true);
+    assert!(f.manager.focus(&mut f.comp.state, Some(f.id_a)));
+    assert!(!f.manager.step_strip_view(0.0));
+    assert_eq!(screen_xs(f), (16, 648, 1280));
+    press(&mut f.manager, &mut f.comp, SUPER_LEFT_KEYCODE);
+    let at = (400.0, 300.0).into();
+    f.manager.touch_down(&mut f.comp.state, 0, at, 1000);
+    assert_strip_touch_idle(f);
+    at
+}
+
+fn strip_touch_move(f: &mut ThreeFixture, x: f64, y: f64, time: u32) {
+    f.manager
+        .touch_motion(&mut f.comp.state, 0, (x, y).into(), time);
+}
+
+/// No grab or view gesture is held, and no client has a touch sequence.
+fn assert_strip_touch_idle(f: &ThreeFixture) {
+    assert!(!f.manager.grab_active());
+    assert!(!f.manager.strip_swiping());
+    let touch = f.manager.touch_introspect(&f.comp.state);
+    assert_eq!(touch["grab"], false);
+    assert_eq!(touch["sequences"], 0);
+}
+
+/// With Super released, a touch on alpha reaches it and drives nothing.
+fn assert_strip_touch_reaches_client(f: &mut ThreeFixture) {
+    release(&mut f.manager, &mut f.comp, SUPER_LEFT_KEYCODE);
+    assert!(f.manager.focus(&mut f.comp.state, Some(f.id_a)));
+    let before = screen_xs(f);
+    let at = (f64::from(before.0 + 200), 300.0).into();
+    f.manager.touch_down(&mut f.comp.state, 0, at, 9000);
+    let sequences =
+        |f: &ThreeFixture| f.manager.touch_introspect(&f.comp.state)["sequences"].clone();
+    assert_eq!(sequences(f), 1);
+    strip_touch_move(f, at.x - 150.0, 300.0, 9010);
+    assert_eq!(screen_xs(f), before);
+    f.manager.touch_up(&mut f.comp.state, 0, 9020);
+    assert_strip_touch_idle(f);
+}
+
+/// niri's touch Mod+drag (#1672): sideways first scrolls the view with the
+/// finger, within the strip's ends, and moves no window.
+#[test]
+fn strip_touch_mod_drag_sideways_scrolls_the_view() {
+    let mut f = three_windows();
+    let at = strip_touch_mod_down(&mut f);
+    let order = column_xs(&f);
+    strip_touch_move(&mut f, at.x - 100.0, at.y + 20.0, 1010);
+    assert!(f.manager.strip_swiping());
+    assert!(!f.manager.grab_active());
+    assert_eq!(f.manager.strip_view(), 100.0);
+    strip_touch_move(&mut f, at.x - 250.0, at.y + 300.0, 1020);
+    assert_eq!(f.manager.strip_view(), 250.0, "the choice holds");
+    assert_eq!(screen_xs(&f), (-234, 398, 1030));
+    // Past the start the view stops, and turning back moves it at once.
+    strip_touch_move(&mut f, at.x + 200.0, at.y, 1030);
+    assert_eq!(f.manager.strip_view(), 0.0);
+    strip_touch_move(&mut f, at.x - 200.0, at.y, 1040);
+    assert_eq!(f.manager.strip_view(), 400.0);
+    assert_eq!(f.manager.model().focused(), Some(f.id_a));
+    // Lifted at rest: the end is the nearest edge, gamma the furthest
+    // column shown there.
+    f.manager.touch_up(&mut f.comp.state, 0, 2000);
+    assert_strip_touch_idle(&f);
+    assert_eq!(f.manager.strip_offset(), 632.0);
+    assert_eq!(f.manager.model().focused(), Some(f.id_c));
+    assert_eq!(column_xs(&f), order);
+    assert_strip_touch_reaches_client(&mut f);
+}
+
+/// Up or down first moves the window, following the finger rather than the
+/// mouse pointer, and the lift drops it.
+#[test]
+fn strip_touch_mod_drag_vertical_first_moves_the_window() {
+    let mut f = three_windows();
+    f.manager
+        .pointer_motion(&mut f.comp.state, (30.0, 700.0).into(), 5);
+    let at = strip_touch_mod_down(&mut f);
+    let before = strip_drawn_geometry(&f.manager, f.id_a).unwrap();
+    strip_touch_move(&mut f, at.x + 5.0, at.y + 30.0, 1010);
+    assert!(f.manager.grab_active());
+    assert!(!f.manager.strip_swiping());
+    let drawn = strip_drawn_geometry(&f.manager, f.id_a).unwrap();
+    assert_eq!(drawn.loc, before.loc + Point::from((5, 30)));
+    strip_touch_move(&mut f, 1200.0, 400.0, 1020);
+    let (_, hint) = f.manager.tile_preview(&f.comp.state).unwrap();
+    assert_eq!((hint.loc.x, hint.size.w), (1122, 300));
+    f.manager.touch_up(&mut f.comp.state, 0, 1030);
+    assert_strip_touch_idle(&f);
+    let [a, b, c] = rects3(&f);
+    assert!(b.loc.x < a.loc.x && a.loc.x < c.loc.x);
+    assert_strip_touch_reaches_client(&mut f);
+
+    // A move the device cancels, or one Escape ends, drops nothing, and
+    // the finger that held it drives nothing more.
+    for escape in [false, true] {
+        let mut f = three_windows();
+        let at = strip_touch_mod_down(&mut f);
+        let order = column_xs(&f);
+        strip_touch_move(&mut f, at.x, at.y + 30.0, 1010);
+        strip_touch_move(&mut f, 1200.0, 400.0, 1020);
+        assert!(f.manager.grab_active());
+        if escape {
+            assert!(f.manager.cancel_strip_pointer(&mut f.comp.state));
+            strip_touch_move(&mut f, 1100.0, 400.0, 1030);
+            f.manager.touch_up(&mut f.comp.state, 0, 1040);
+        } else {
+            f.manager.cancel_touch(&mut f.comp.state);
+        }
+        assert_strip_touch_idle(&f);
+        assert_eq!(column_xs(&f), order);
+        assert_strip_touch_reaches_client(&mut f);
+    }
+}
+
+/// Under 8px of travel the finger only focuses.
+#[test]
+fn strip_touch_mod_drag_under_the_threshold_only_focuses() {
+    let mut f = three_windows();
+    strip_touch_mod_down(&mut f);
+    f.manager.touch_up(&mut f.comp.state, 0, 1005);
+    f.manager
+        .touch_down(&mut f.comp.state, 0, (900.0, 300.0).into(), 1010);
+    assert_eq!(f.manager.model().focused(), Some(f.id_b));
+    let before = (screen_xs(&f), column_xs(&f));
+    for (x, y) in [(907.0, 300.0), (900.0, 293.0), (905.0, 305.0)] {
+        strip_touch_move(&mut f, x, y, 1020);
+        assert_strip_touch_idle(&f);
+    }
+    f.manager.touch_up(&mut f.comp.state, 0, 1030);
+    assert_strip_touch_idle(&f);
+    assert_eq!((screen_xs(&f), column_xs(&f)), before);
+    assert_eq!(f.manager.model().focused(), Some(f.id_b));
+    assert_strip_touch_reaches_client(&mut f);
+}
+
+/// Whatever ends the drag early, waiting or scrolling, leaves nothing held
+/// and the finger still down drives nothing until it lifts.
+#[test]
+fn strip_touch_mod_drag_ends_cleanly_when_interrupted() {
+    type Interrupt = fn(&mut ThreeFixture);
+    let interrupts: [(&str, Interrupt); 7] = [
+        ("cancel", |f| f.manager.cancel_touch(&mut f.comp.state)),
+        ("shell gesture", |f| {
+            f.manager.claim_touches(&mut f.comp.state)
+        }),
+        ("scroll mode off", |f| {
+            f.manager.set_scroll(&mut f.comp.state, false);
+        }),
+        ("overview", |f| {
+            f.manager.set_overview_open(true);
+            f.manager.reconcile(&mut f.comp.state);
+        }),
+        ("workspace", |f| {
+            assert!(f.manager.switch_relative(&mut f.comp.state, 1));
+        }),
+        ("close", |f| {
+            f.client_a.toplevel.as_ref().unwrap().destroy();
+            f.client_a.xdg_surface.as_ref().unwrap().destroy();
+            f.client_a.surface.as_ref().unwrap().destroy();
+            sync_three(f);
+            f.manager.reconcile(&mut f.comp.state);
+        }),
+        ("touchpad swipe", |f| {
+            assert!(f
+                .manager
+                .strip_swipe_begin(&mut f.comp.state, 1015, SwipeTuning::default()));
+            f.manager.strip_swipe_end(&mut f.comp.state, 1015);
+        }),
+    ];
+    for (name, interrupt) in interrupts {
+        for scrolling in [false, true] {
+            eprintln!("{name}, scrolling: {scrolling}");
+            let mut f = three_windows();
+            let at = strip_touch_mod_down(&mut f);
+            if scrolling {
+                strip_touch_move(&mut f, at.x - 100.0, at.y, 1010);
+                assert!(f.manager.strip_swiping());
+            }
+            interrupt(&mut f);
+            assert_strip_touch_idle(&f);
+            let offset = f.manager.strip_offset();
+            if name == "cancel" {
+                assert_eq!(offset, 0.0, "the focused column is whole again");
+            } else {
+                strip_touch_move(&mut f, at.x - 300.0, at.y, 1020);
+                assert_strip_touch_idle(&f);
+                assert_eq!(f.manager.strip_offset(), offset);
+                f.manager.touch_up(&mut f.comp.state, 0, 1030);
+                assert_strip_touch_idle(&f);
+            }
+            match name {
+                "close" => continue,
+                "overview" => {
+                    f.manager.set_overview_open(false);
+                    f.manager.reconcile(&mut f.comp.state);
+                }
+                "workspace" => {
+                    assert!(f.manager.switch_workspace(&mut f.comp.state, 0));
+                }
+                _ => {}
+            }
+            assert_strip_touch_reaches_client(&mut f);
+        }
+    }
 }
 
 #[test]
@@ -12777,6 +13822,412 @@ fn mosaic_keeps_the_stash_below_a_covering_window() {
     assert_eq!(f.manager.mosaic_summary()["stash"], stash_before);
 }
 
+/// `id`'s position and size as drawn this frame.
+fn drawn(f: &Fixture, id: u64) -> smithay::utils::Rectangle<i32, smithay::utils::Logical> {
+    f.manager.render_geometry(id).expect("window is mapped")
+}
+
+/// Alpha 500x400 and beta 300x200 tiled in one row, at rest.
+fn mosaic_row() -> Fixture {
+    let mut f = layout_windows();
+    f.manager.set_motion_allowed(true);
+    assert!(f.manager.resize_window(f.id_a, 500, 400));
+    assert!(f.manager.resize_window(f.id_b, 300, 200));
+    f.manager.set_mosaic(true);
+    f.manager.reconcile(&mut f.comp.state);
+    f
+}
+
+/// Step Mosaic's springs at 60 Hz until they land.
+fn mosaic_land(f: &mut Fixture) {
+    let mut frames = 0;
+    while f.manager.step_mosaic(1.0 / 60.0) {
+        frames += 1;
+        assert!(frames < 60, "never settled");
+    }
+    assert!(!f.manager.mosaic_animating());
+    for id in [f.id_a, f.id_b] {
+        assert_eq!(f.manager.render_geometry(id), f.manager.geometry(id));
+    }
+}
+
+/// Mosaic's moves and resizes spring (#2035): geometry and configure are
+/// at the target at once, the drawn window trails it and lands on it, and
+/// a retarget mid-flight goes on from where it is drawn.
+#[test]
+fn mosaic_springs_windows_to_their_new_places() {
+    let mut f = mosaic_row();
+    // Windows joining the arrangement appear in their place.
+    assert!(!f.manager.mosaic_animating());
+    let (a, b) = (f.id_a, f.id_b);
+    let start = (drawn(&f, a), drawn(&f, b));
+
+    // Beta grows past the room there is: both shrink and move.
+    assert!(f.manager.resize_window(b, 1300, 200));
+    let wide = drawn(&f, b);
+    f.manager.reconcile(&mut f.comp.state);
+    let target = f.manager.geometry(a).expect("alpha is mapped");
+    assert_ne!(target, start.0);
+    assert!(f.manager.mosaic_animating());
+    assert_eq!((drawn(&f, a), drawn(&f, b)), (start.0, wide));
+    // An idle session's long last frame does not eat the animation.
+    assert!(f.manager.step_mosaic(10.0));
+    assert_eq!(drawn(&f, a), start.0);
+    assert!(f.manager.step_mosaic(0.05));
+    let mid = drawn(&f, a);
+    let between = |v: i32, p: i32, q: i32| v > p.min(q) && v < p.max(q);
+    assert!(between(mid.loc.x, start.0.loc.x, target.loc.x), "{mid:?}");
+    assert!(between(mid.size.w, 500, target.size.w), "{mid:?}");
+    assert!(between(drawn(&f, b).size.w, 1300, 360), "{mid:?}");
+    assert_eq!(f.manager.geometry(a), Some(target));
+    // The client's 500x400 buffer is drawn scaled to the spring's size.
+    let scale = f.manager.mosaic_scale(a, (500, 400).into());
+    assert_eq!(
+        scale,
+        Some((f64::from(mid.size.w) / 500.0, f64::from(mid.size.h) / 400.0))
+    );
+
+    // Back to the row mid-flight: no jump, then home.
+    assert!(f.manager.resize_window(b, 300, 200));
+    f.manager.reconcile(&mut f.comp.state);
+    assert_eq!(drawn(&f, a), mid);
+    mosaic_land(&mut f);
+    assert_eq!(drawn(&f, a), start.0);
+    assert_eq!(f.manager.mosaic_scale(a, (500, 400).into()), None);
+}
+
+/// Opening, overflowing and closing a window spring the ones already
+/// there (#2035); the window that opens appears in its place.
+#[test]
+fn mosaic_springs_on_open_overflow_and_close() {
+    let mut f = mosaic_row();
+    let row = drawn(&f, f.id_a);
+    // Overflow: beta floats to the centre, alpha moves to fill the room.
+    fix_beta_size(&mut f, (1000, 700));
+    let from = drawn(&f, f.id_b);
+    f.manager.reconcile(&mut f.comp.state);
+    assert_eq!(
+        f.manager.mosaic_summary()["overflow"],
+        serde_json::json!([f.id_b])
+    );
+    assert_eq!((drawn(&f, f.id_a), drawn(&f, f.id_b)), (row, from));
+    assert_ne!(f.manager.geometry(f.id_b), Some(from));
+    mosaic_land(&mut f);
+
+    // Open: beta comes back from being minimized, beside alpha.
+    assert!(f.manager.minimize(&mut f.comp.state, f.id_b));
+    fix_beta_size(&mut f, (300, 200));
+    f.manager.reconcile(&mut f.comp.state);
+    mosaic_land(&mut f);
+    let alone = drawn(&f, f.id_a);
+    assert!(f.manager.focus(&mut f.comp.state, Some(f.id_b)));
+    f.manager.reconcile(&mut f.comp.state);
+    assert_eq!(drawn(&f, f.id_a), alone);
+    assert_ne!(f.manager.geometry(f.id_a), Some(alone));
+    assert_eq!(Some(drawn(&f, f.id_b)), f.manager.geometry(f.id_b));
+    mosaic_land(&mut f);
+    assert_eq!(drawn(&f, f.id_a), row);
+
+    // Close: alpha springs back to the centre.
+    f.client_b
+        .toplevel
+        .take()
+        .expect("beta's toplevel")
+        .destroy();
+    sync_client(&mut f.comp, &f.conn_b, &mut f.queue_b, &mut f.client_b);
+    f.manager.reconcile(&mut f.comp.state);
+    assert!(f.manager.geometry(f.id_b).is_none());
+    assert_eq!(drawn(&f, f.id_a), row);
+    assert_eq!(f.manager.geometry(f.id_a), Some(alone));
+    while f.manager.step_mosaic(1.0 / 60.0) {}
+    assert_eq!(drawn(&f, f.id_a), alone);
+}
+
+/// Swapped from the keyboard (#2034), both windows spring to each other's
+/// place (#2035).
+#[test]
+fn mosaic_springs_windows_swapped_from_the_keyboard() {
+    let mut f = mosaic_row();
+    let before = (drawn(&f, f.id_a), drawn(&f, f.id_b));
+    assert!(before.0.loc.x < before.1.loc.x);
+    assert!(f.manager.focus(&mut f.comp.state, Some(f.id_b)));
+    for key in [
+        SUPER_LEFT_KEYCODE,
+        CTRL_LEFT_KEYCODE,
+        SHIFT_LEFT_KEYCODE,
+        ARROW_LEFT_KEYCODE,
+    ] {
+        press(&mut f.manager, &mut f.comp, key);
+    }
+    f.manager.reconcile(&mut f.comp.state);
+    assert_eq!((drawn(&f, f.id_a), drawn(&f, f.id_b)), before);
+    mosaic_land(&mut f);
+    assert!(drawn(&f, f.id_b).loc.x < drawn(&f, f.id_a).loc.x);
+}
+
+/// A stashed window comes forward on a spring from its miniature; the one
+/// it swaps with is in its slot at once (#2035).
+#[test]
+fn mosaic_springs_a_stashed_window_forward_from_its_miniature() {
+    let (mut f, front, stashed) = mosaic_two_overflowing((1300, 700), (1300, 700));
+    f.manager.set_motion_allowed(true);
+    let (slot, _) = f.manager.mosaic_stash(stashed).unwrap();
+    let place = f.manager.geometry(stashed).unwrap();
+    assert!(!f.manager.mosaic_animating());
+
+    assert!(f.manager.focus(&mut f.comp.state, Some(stashed)));
+    f.manager.reconcile(&mut f.comp.state);
+    assert_eq!(f.manager.mosaic_stash(stashed), None);
+    assert!(f.manager.mosaic_stash(front).is_some());
+    assert_eq!(f.manager.geometry(stashed), Some(place));
+    assert_eq!(drawn(&f, stashed), slot);
+    assert_eq!(f.manager.mosaic_drawn_stash(front).unwrap().0, slot);
+
+    f.manager.step_mosaic(0.0);
+    assert!(f.manager.step_mosaic(0.05));
+    let now = drawn(&f, stashed);
+    assert!(
+        slot.size.w < now.size.w && now.size.w < place.size.w,
+        "{now:?}"
+    );
+    // Sent back on its way, it is in its slot at once.
+    assert!(f.manager.focus(&mut f.comp.state, Some(front)));
+    f.manager.reconcile(&mut f.comp.state);
+    assert!(f.manager.mosaic_stash(stashed).is_some());
+    assert_eq!(Some(drawn(&f, stashed)), f.manager.geometry(stashed));
+    assert_eq!(drawn(&f, front), slot);
+    while f.manager.step_mosaic(1.0 / 60.0) {}
+    assert_eq!(Some(drawn(&f, front)), f.manager.geometry(front));
+
+    // Minimized from its slot, it does not spring to where nothing shows it.
+    assert!(f.manager.minimize(&mut f.comp.state, stashed));
+    f.manager.reconcile(&mut f.comp.state);
+    assert_eq!(Some(drawn(&f, stashed)), f.manager.geometry(stashed));
+}
+
+/// Without motion (Reduced Motion or `enable-animations` off) Mosaic
+/// snaps, a move already in flight included (#2035).
+#[test]
+fn mosaic_snaps_without_motion() {
+    use tuna_shell_control::MotionPolicy;
+    for policy in [
+        MotionPolicy::from_gnome(true, true, 1.0),
+        MotionPolicy::from_gnome(false, false, 1.0),
+    ] {
+        let mut f = mosaic_row();
+        assert!(f.manager.resize_window(f.id_b, 400, 200));
+        f.manager.reconcile(&mut f.comp.state);
+        f.manager.step_mosaic(0.0);
+        assert!(f.manager.step_mosaic(0.05));
+        assert_ne!(Some(drawn(&f, f.id_a)), f.manager.geometry(f.id_a));
+        f.manager.set_motion_allowed(policy.allows_motion());
+        assert!(!f.manager.mosaic_animating());
+        assert_eq!(Some(drawn(&f, f.id_a)), f.manager.geometry(f.id_a));
+
+        let before = drawn(&f, f.id_a);
+        assert!(f.manager.resize_window(f.id_b, 300, 200));
+        f.manager.reconcile(&mut f.comp.state);
+        assert!(!f.manager.mosaic_animating());
+        assert_ne!(drawn(&f, f.id_a), before);
+        assert_eq!(Some(drawn(&f, f.id_a)), f.manager.geometry(f.id_a));
+        assert!(!f.manager.step_mosaic(0.05));
+    }
+}
+
+/// A window hidden on its way lands (#2035): nothing unseen keeps the
+/// frame loop awake, and it comes back in its place.
+#[test]
+fn mosaic_lands_a_window_that_is_hidden() {
+    use tuna_shell_control::WindowAction;
+    let springing = || {
+        let mut f = mosaic_row();
+        assert!(f.manager.resize_window(f.id_b, 700, 200));
+        f.manager.reconcile(&mut f.comp.state);
+        f.manager.step_mosaic(0.0);
+        assert!(f.manager.step_mosaic(0.05));
+        for id in [f.id_a, f.id_b] {
+            assert_ne!(f.manager.render_geometry(id), f.manager.geometry(id));
+        }
+        f
+    };
+
+    // Minimized: beta, still shown, springs on.
+    let mut f = springing();
+    assert!(f.manager.minimize(&mut f.comp.state, f.id_a));
+    assert_eq!(Some(drawn(&f, f.id_a)), f.manager.geometry(f.id_a));
+    assert_ne!(Some(drawn(&f, f.id_b)), f.manager.geometry(f.id_b));
+    assert!(f.manager.mosaic_animating());
+    assert!(f.manager.focus(&mut f.comp.state, Some(f.id_a)));
+    assert_eq!(Some(drawn(&f, f.id_a)), f.manager.geometry(f.id_a));
+
+    // Show Desktop hides both: nothing is left to animate.
+    let mut f = springing();
+    assert!(f
+        .manager
+        .window_action(&mut f.comp.state, 0, WindowAction::ToggleShowDesktop));
+    assert!(!f.manager.mosaic_animating());
+    assert!(f
+        .manager
+        .window_action(&mut f.comp.state, 0, WindowAction::ToggleShowDesktop));
+    for id in [f.id_a, f.id_b] {
+        assert_eq!(f.manager.render_geometry(id), f.manager.geometry(id));
+    }
+
+    // Moved to a workspace out of view: the next frame lands it.
+    let mut f = springing();
+    assert!(f.manager.move_to_workspace(&mut f.comp.state, f.id_a, 1));
+    assert!(f.manager.step_mosaic(0.01));
+    assert_eq!(Some(drawn(&f, f.id_a)), f.manager.geometry(f.id_a));
+    assert_ne!(Some(drawn(&f, f.id_b)), f.manager.geometry(f.id_b));
+}
+
+/// [`mosaic_row`] with a dialog over beta, on its way after beta grew to
+/// 700x200.
+#[allow(clippy::type_complexity)]
+fn mosaic_springing_dialog() -> (Fixture, u64, (WlSurface, XdgSurface, XdgToplevel)) {
+    let mut f = mosaic_row();
+    let (dialog, keep) = open_beta_dialog(&mut f);
+    assert!(f.manager.resize_window(dialog, 200, 100));
+    f.manager.reconcile(&mut f.comp.state);
+    mosaic_land(&mut f);
+    assert!(f.manager.resize_window(f.id_b, 700, 200));
+    f.manager.reconcile(&mut f.comp.state);
+    f.manager.step_mosaic(0.0);
+    assert!(f.manager.step_mosaic(0.05));
+    assert_ne!(
+        f.manager.render_geometry(dialog),
+        f.manager.geometry(dialog)
+    );
+    (f, dialog, keep)
+}
+
+/// A target that changes on every frame does not hold the springs back:
+/// the windows follow it (#2035).
+#[test]
+fn mosaic_springs_on_while_the_target_changes_every_frame() {
+    let mut f = mosaic_row();
+    let (a, b) = (f.id_a, f.id_b);
+    let (start, mut last) = (drawn(&f, a), drawn(&f, a).loc.x);
+    for frame in 1..=30 {
+        assert!(f.manager.resize_window(b, 300 + 4 * frame, 200));
+        f.manager.reconcile(&mut f.comp.state);
+        f.manager.step_mosaic(1.0 / 60.0);
+        let x = drawn(&f, a).loc.x;
+        assert!(x <= last, "frame {frame}: {x} after {last}");
+        last = x;
+    }
+    let target = f.manager.geometry(a).unwrap().loc.x;
+    assert!(target <= start.loc.x - 50);
+    assert!(
+        last - target < (start.loc.x - target) / 2,
+        "alpha is at {last}, from {} to {target}",
+        start.loc.x
+    );
+    let width = drawn(&f, b).size.w;
+    assert!(width > 360, "beta is drawn {width} px wide of 420");
+}
+
+/// Maximizing, tiling or stretching a window on its way starts the size
+/// change where it is drawn, and as large; its dialog springs on (#2035).
+#[test]
+fn mosaic_size_changes_start_where_a_springing_window_is_drawn() {
+    use tuna_shell_control::WindowAction;
+    for action in [
+        WindowAction::Maximize,
+        WindowAction::ToggleTiledLeft,
+        WindowAction::ToggleFullscreen,
+        WindowAction::MaximizeVertically,
+    ] {
+        let (mut f, dialog, _keep) = mosaic_springing_dialog();
+        f.manager.size_changes_mut().take_requests();
+        let (from, over) = (drawn(&f, f.id_b), drawn(&f, dialog));
+        assert_ne!(Some(from), f.manager.geometry(f.id_b));
+        assert!(f.manager.window_action(&mut f.comp.state, f.id_b, action));
+        assert_eq!(drawn(&f, dialog), over, "{action:?}");
+        let requests = f.manager.size_changes_mut().take_requests();
+        assert_eq!(requests.len(), 1, "{action:?}");
+        assert_eq!((requests[0].id, requests[0].old), (f.id_b, from));
+        assert_eq!(Some(requests[0].new), f.manager.geometry(f.id_b));
+        // The transition draws the window from here on, not its spring.
+        assert_eq!(
+            f.manager.render_geometry(f.id_b),
+            f.manager.geometry(f.id_b)
+        );
+        while f.manager.step_mosaic(1.0 / 60.0) {}
+        assert_eq!(
+            f.manager.render_geometry(dialog),
+            f.manager.geometry(dialog)
+        );
+    }
+}
+
+/// Input goes by where a springing window will be, as its client has been
+/// told; grabbed there on its way, it lands under the pointer (#2035).
+#[test]
+fn mosaic_lands_a_springing_window_when_grabbed() {
+    let mut f = mosaic_row();
+    assert!(f.manager.resize_window(f.id_b, 700, 200));
+    f.manager.reconcile(&mut f.comp.state);
+    f.manager.step_mosaic(0.0);
+    assert!(f.manager.step_mosaic(0.05));
+    let target = f.manager.geometry(f.id_a).unwrap();
+    assert_ne!(drawn(&f, f.id_a).loc, target.loc);
+
+    let at = Point::from((
+        f64::from(target.loc.x + 5),
+        f64::from(target.loc.y + target.size.h / 2),
+    ));
+    assert_eq!(f.manager.window_at(at), Some(f.id_a));
+    let surface = f.manager.surface_of(f.id_a).unwrap();
+    assert_eq!(
+        f.manager.input_origin(f.id_a, &surface, at),
+        target.loc.to_f64()
+    );
+    f.manager.pointer_motion(&mut f.comp.state, at, 1);
+    press(&mut f.manager, &mut f.comp, SUPER_LEFT_KEYCODE);
+    f.manager
+        .pointer_button(&mut f.comp.state, BTN_LEFT, true, 2);
+    assert!(f.manager.grab_active());
+    assert_eq!(drawn(&f, f.id_a), target);
+    f.manager
+        .pointer_motion(&mut f.comp.state, at + Point::from((40.0, 30.0)), 3);
+    assert_eq!(drawn(&f, f.id_a).loc - target.loc, (40, 30).into());
+}
+
+/// A dialog springs in step with the window it is over, and the two land
+/// together when either is grabbed (#2035).
+#[test]
+fn mosaic_springs_a_dialog_along_with_its_window() {
+    let offset = |f: &Fixture, dialog| drawn(f, dialog).loc - drawn(f, f.id_b).loc;
+    let (mut f, dialog, _keep) = mosaic_springing_dialog();
+    let target = f.manager.geometry(dialog).unwrap().loc - f.manager.geometry(f.id_b).unwrap().loc;
+    let mut frames = 0;
+    while f.manager.step_mosaic(1.0 / 60.0) {
+        let off = offset(&f, dialog) - target;
+        assert!(off.x.abs() <= 1 && off.y.abs() <= 1, "{off:?} apart");
+        frames += 1;
+    }
+    assert!(frames > 3, "{frames}");
+
+    for grab_dialog in [false, true] {
+        let (mut f, dialog, _keep) = mosaic_springing_dialog();
+        let id = if grab_dialog { dialog } else { f.id_b };
+        f.manager
+            .pointer_motion(&mut f.comp.state, (640.0, 400.0).into(), 4);
+        assert!(f.manager.window_action(
+            &mut f.comp.state,
+            id,
+            tuna_shell_control::WindowAction::Move
+        ));
+        assert!(f.manager.grab_active());
+        for id in [dialog, f.id_b] {
+            assert_eq!(Some(drawn(&f, id)), f.manager.geometry(id));
+        }
+        // Alpha, on its own, springs on.
+        assert_ne!(Some(drawn(&f, f.id_a)), f.manager.geometry(f.id_a));
+    }
+}
+
 /// Two fixed-size windows of the given sizes with Mosaic on, neither
 /// fitting beside the other: `(fixture, front, stashed)`.
 fn mosaic_two_overflowing(size_a: (i32, i32), size_b: (i32, i32)) -> (Fixture, u64, u64) {
@@ -13853,6 +15304,98 @@ fn mosaic_float_keeps_a_grown_window_on_its_output() {
     );
 }
 
+/// Mosaic (experiment, #2304): a window floated while a maximized one holds
+/// the layout never shows in the slot the held layout has for it; the other
+/// miniatures keep their slots and stacking.
+#[test]
+fn mosaic_floated_window_is_never_a_miniature() {
+    use tuna_shell_control::WindowAction::ToggleMosaicFloat;
+    let (mut f, _, _) = mosaic_two_overflowing((1300, 700), (1300, 700));
+    let (conn_c, mut queue_c, mut client_c) = connect(&mut f.comp);
+    map_toplevel(&mut f.comp, &conn_c, &mut queue_c, &mut client_c, "gamma");
+    let toplevel = client_c.toplevel.as_ref().unwrap();
+    toplevel.set_min_size(1300, 700);
+    toplevel.set_max_size(1300, 700);
+    client_c.surface.as_ref().unwrap().commit();
+    sync_client(&mut f.comp, &conn_c, &mut queue_c, &mut client_c);
+    f.manager.reconcile(&mut f.comp.state);
+    let front = f
+        .manager
+        .model()
+        .windows()
+        .find(|w| w.title == "gamma")
+        .unwrap()
+        .id;
+    assert!(f.manager.resize_window(front, 1300, 700));
+    assert!(f.manager.focus(&mut f.comp.state, Some(front)));
+    f.manager.reconcile(&mut f.comp.state);
+    let (floated, other) = (f.id_a, f.id_b);
+    assert!(f.manager.mosaic_stash(floated).is_some());
+    let slot = f.manager.mosaic_stash(other);
+    assert!(slot.is_some());
+
+    assert!(f.manager.set_maximized(&mut f.comp.state, front, true));
+    f.manager.reconcile(&mut f.comp.state);
+    assert!(f.manager.focus(&mut f.comp.state, Some(floated)));
+    f.manager.reconcile(&mut f.comp.state);
+    assert!(f.manager.mosaic_stash(floated).is_none());
+    assert!(f
+        .manager
+        .window_action(&mut f.comp.state, floated, ToggleMosaicFloat));
+    f.manager.reconcile(&mut f.comp.state);
+    assert_eq!(f.manager.mosaic_floated(floated), Some(true));
+    assert!(f.manager.mosaic_stash(floated).is_none());
+    let place = real_rect(&f, floated);
+
+    // Under the maximized window again, at full size.
+    assert!(f.manager.focus(&mut f.comp.state, Some(front)));
+    f.manager.reconcile(&mut f.comp.state);
+    assert_eq!(f.manager.mosaic_stash(floated), None);
+    assert_eq!(real_rect(&f, floated), place);
+    assert_eq!(f.manager.mosaic_stash(other), slot);
+    assert!(f.manager.mosaic_stash_covered(other));
+    assert_eq!(drawn_order(&f), [floated, other, front]);
+
+    // Restored, the other one is still a miniature, above every window.
+    assert!(f.manager.set_maximized(&mut f.comp.state, front, false));
+    f.manager.reconcile(&mut f.comp.state);
+    assert_eq!(f.manager.mosaic_stash(floated), None);
+    assert_eq!(real_rect(&f, floated), place);
+    assert!(f.manager.mosaic_stash(other).is_some());
+    assert!(!f.manager.mosaic_stash_covered(other));
+    assert_eq!(f.manager.window_at(slot_center(&f, other)), Some(other));
+    assert_eq!(f.manager.window_at((640.0, 100.0).into()), Some(floated));
+}
+
+/// Mosaic (experiment, #2304): floating a covered miniature, or tiling it
+/// again, changes what is under a resting pointer without any motion.
+#[test]
+fn mosaic_float_toggle_repicks_the_window_under_a_resting_pointer() {
+    use tuna_shell_control::WindowAction::ToggleMosaicFloat;
+    let (mut f, front, stashed) = mosaic_two_overflowing((1300, 700), (1300, 700));
+    f.comp.state.add_output("side", None, 1280, 800);
+    f.comp.state.set_output_location("side", (1280, 0));
+    f.manager.reconcile(&mut f.comp.state);
+    assert!(f.manager.set_maximized(&mut f.comp.state, front, true));
+    f.manager.reconcile(&mut f.comp.state);
+    // At full size the miniature reaches past the maximized window.
+    assert_eq!(real_rect(&f, stashed), (0, 66, 1300, 700));
+    f.manager
+        .pointer_motion(&mut f.comp.state, (1290.0, 400.0).into(), 1);
+    f.manager.reconcile(&mut f.comp.state);
+    f.manager.repick_pointer_window(&mut f.comp.state);
+    let pointer = f.comp.test_seat().get_pointer().unwrap();
+    assert!(pointer.current_focus().is_none());
+    for under in [f.manager.surface_of(stashed), None] {
+        assert!(f
+            .manager
+            .window_action(&mut f.comp.state, stashed, ToggleMosaicFloat));
+        f.manager.reconcile(&mut f.comp.state);
+        f.manager.repick_pointer_window(&mut f.comp.state);
+        assert_eq!(pointer.current_focus(), under);
+    }
+}
+
 /// Mosaic (experiment, #2038): a window maximized or made fullscreen while
 /// its dialog has the focus covers the floated windows, dialog on top;
 /// restored, both are under them again.
@@ -14157,12 +15700,17 @@ fn mosaic_with_order_store(store: &std::path::Path) -> Fixture {
 /// Super+drag `id` from near its corner to `to`, and keep holding it.
 fn mosaic_hold(f: &mut Fixture, id: u64, to: Point<f64, Logical>) {
     let from = f.manager.geometry(id).unwrap().loc + Point::from((20, 20));
-    f.manager
-        .pointer_motion(&mut f.comp.state, from.to_f64(), 10);
+    mosaic_hold_from(f, id, from.to_f64(), to);
+}
+
+/// Super+drag `id`, which is under `from`, to `to`, and keep holding it.
+fn mosaic_hold_from(f: &mut Fixture, id: u64, from: Point<f64, Logical>, to: Point<f64, Logical>) {
+    f.manager.pointer_motion(&mut f.comp.state, from, 10);
     press(&mut f.manager, &mut f.comp, SUPER_LEFT_KEYCODE);
     f.manager
         .pointer_button(&mut f.comp.state, BTN_LEFT, true, 11);
     assert!(f.manager.grab_active());
+    assert_eq!(f.manager.model().focused(), Some(id));
     f.manager.pointer_motion(&mut f.comp.state, to, 12);
     f.manager.reconcile(&mut f.comp.state);
 }
@@ -14219,6 +15767,45 @@ fn mosaic_drop_on_a_slot_reorders_and_persists_across_relaunch() {
     let f = mosaic_with_order_store(&store);
     assert_eq!(tiled(&f), serde_json::json!([f.id_b, f.id_a]));
     assert_eq!((x(&f, f.id_b), x(&f, f.id_a)), (236, 544));
+}
+
+/// Mosaic (experiment, #2298): a keyboard swap (Super+Ctrl+Shift+arrow) is
+/// kept across relaunches as a drop is; a focus move and a refused swap
+/// save nothing.
+#[test]
+fn mosaic_keyboard_swap_persists_across_relaunch() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = dir.path().join("tuna/mosaic-order.json");
+    let chord = |f: &mut Fixture, keys: &[u32]| {
+        let keys = [&[SUPER_LEFT_KEYCODE, CTRL_LEFT_KEYCODE], keys].concat();
+        for key in &keys {
+            press(&mut f.manager, &mut f.comp, *key);
+        }
+        for key in keys.iter().rev() {
+            release(&mut f.manager, &mut f.comp, *key);
+        }
+        f.manager.reconcile(&mut f.comp.state);
+    };
+
+    let mut f = mosaic_with_order_store(&store);
+    let (a, b) = (f.id_a, f.id_b);
+    assert!(f.manager.focus(&mut f.comp.state, Some(a)));
+    chord(&mut f, &[ARROW_RIGHT_KEYCODE]);
+    assert_eq!(f.manager.model().focused(), Some(b), "the focus moved");
+    // Beta is at the right edge already.
+    chord(&mut f, &[SHIFT_LEFT_KEYCODE, ARROW_RIGHT_KEYCODE]);
+    assert_mosaic_order_untouched(f, &store);
+
+    let mut f = mosaic_with_order_store(&store);
+    let (a, b) = (f.id_a, f.id_b);
+    assert!(f.manager.focus(&mut f.comp.state, Some(b)));
+    chord(&mut f, &[SHIFT_LEFT_KEYCODE, ARROW_LEFT_KEYCODE]);
+    assert_mosaic_tiled(&f, &[b, a]);
+
+    // A new compositor, its windows opened alpha first as before.
+    drop(f);
+    let f = mosaic_with_order_store(&store);
+    assert_mosaic_tiled(&f, &[f.id_b, f.id_a]);
 }
 
 /// Mosaic (experiment, #2033): held over another window's slot, the tile
@@ -14598,19 +16185,187 @@ fn mosaic_window_moved_to_another_output_joins_as_the_newest() {
     assert_mosaic_tiled(&f, &[a, b]);
 }
 
-/// Mosaic (experiment, #2033): an overflowing window dragged over a slot
-/// stays where it is dropped; swapping it in is a later slice.
-#[test]
-fn mosaic_drop_of_an_overflowing_window_keeps_the_order() {
+/// Alpha and beta as [`mosaic_with_order_store`] has them, then beta takes
+/// a fixed 1000x700, too large to fit beside alpha however small that is.
+fn mosaic_overflowing_with_order_store(store: &std::path::Path) -> Fixture {
+    let mut f = mosaic_with_order_store(store);
+    fix_beta_size(&mut f, (1000, 700));
+    f.manager.reconcile(&mut f.comp.state);
+    f
+}
+
+/// What [`mosaic_with_miniature`] opened. Alpha and `small` are tiled,
+/// `front` is the transient in front and beta a miniature.
+struct WithMiniature {
+    f: Fixture,
+    small: ExtraWindow,
+    front: ExtraWindow,
+}
+
+/// Alpha 1000x700 (it can shrink) and a fixed 200x200 window tiled, a
+/// fixed 1000x700 beta stashed over alpha's slot, and a fixed 900x700
+/// window in front.
+fn mosaic_with_miniature() -> WithMiniature {
     let mut f = mosaic_overflowing(MosaicOverflow::Transient);
+    assert!(f.manager.resize_window(f.id_a, 1000, 700));
+    let small = mosaic_open(&mut f, "small");
+    let front = mosaic_open(&mut f, "front");
+    front.top.set_min_size(900, 700);
+    front.top.set_max_size(900, 700);
+    front.surface.commit();
+    sync_client(&mut f.comp, &f.conn_a, &mut f.queue_a, &mut f.client_a);
+    assert!(f.manager.resize_window(front.id, 900, 700));
+    assert!(f.manager.focus(&mut f.comp.state, Some(front.id)));
+    f.manager.reconcile(&mut f.comp.state);
+    assert_mosaic_tiled(&f, &[f.id_a, small.id]);
+    assert_mosaic_transients(&f, front.id, &[f.id_b]);
+    let slot = f.manager.geometry(f.id_a).unwrap().to_f64();
+    assert!(slot.contains(slot_center(&f, f.id_b)));
+    WithMiniature { f, small, front }
+}
+
+/// `front` is the transient in front, and `stashed` are the miniatures.
+#[track_caller]
+fn assert_mosaic_transients(f: &Fixture, front: u64, stashed: &[u64]) {
+    let summary = f.manager.mosaic_summary();
+    assert_eq!(summary["front"], front, "{summary}");
+    let stash = summary["stash"].as_array().unwrap();
+    let ids: Vec<u64> = stash.iter().map(|s| s["id"].as_u64().unwrap()).collect();
+    assert_eq!(ids, stashed, "{summary}");
+    let overflow = summary["overflow"].as_array().unwrap();
+    assert_eq!(overflow.len(), 1 + stashed.len(), "{summary}");
+    assert!(overflow.contains(&front.into()), "{summary}");
+}
+
+/// Mosaic (experiment, #2033): the transient dropped on a tiled window's
+/// slot swaps with it, landing where the preview showed, and the order
+/// outlives the compositor.
+#[test]
+fn mosaic_drop_of_the_transient_on_a_slot_swaps_and_persists_across_relaunch() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = dir.path().join("mosaic-order.json");
+    let mut f = mosaic_overflowing_with_order_store(&store);
+    let (a, b) = (f.id_a, f.id_b);
+    assert!(f.manager.focus(&mut f.comp.state, Some(b)));
+    f.manager.reconcile(&mut f.comp.state);
+    assert_mosaic_tiled(&f, &[a]);
+    assert_mosaic_transients(&f, b, &[]);
+    let to = mosaic_centre(&f, a) + Point::from((30.0, 0.0));
+    mosaic_hold(&mut f, b, to);
+    let (dragged, rect) = f.manager.tile_preview(&f.comp.state).expect("a preview");
+    assert_eq!(dragged, b);
+    mosaic_let_go(&mut f);
+    assert_mosaic_tiled(&f, &[b]);
+    assert_mosaic_transients(&f, a, &[]);
+    assert_eq!(f.manager.geometry(b), Some(rect));
+
+    // A new compositor, its windows opened alpha first as before.
+    drop(f);
+    let f = mosaic_overflowing_with_order_store(&store);
+    assert_mosaic_tiled(&f, &[f.id_b]);
+    assert_mosaic_transients(&f, f.id_a, &[]);
+}
+
+/// Mosaic (experiment, #2033): the tiled window a transient swaps with is
+/// the one in front, not a window that overflowed before it.
+#[test]
+fn mosaic_swapped_out_window_is_the_transient_in_front() {
+    let WithMiniature {
+        mut f,
+        small,
+        front,
+    } = mosaic_with_miniature();
+    let (a, b) = (f.id_a, f.id_b);
+    let to = mosaic_centre(&f, a);
+    mosaic_hold(&mut f, front.id, to);
+    let (_, rect) = f.manager.tile_preview(&f.comp.state).expect("a preview");
+    mosaic_let_go(&mut f);
+    assert_mosaic_tiled(&f, &[front.id, small.id]);
+    assert_mosaic_transients(&f, a, &[b]);
+    assert_eq!(f.manager.geometry(front.id), Some(rect));
+}
+
+/// Mosaic (experiment, #2033): a tiled window dropped on a miniature, here
+/// over its own slot, swaps with it and lands centred, as the preview shows.
+#[test]
+fn mosaic_drop_on_a_miniature_swaps_with_it() {
+    let WithMiniature {
+        mut f,
+        small,
+        front,
+    } = mosaic_with_miniature();
+    let (a, b) = (f.id_a, f.id_b);
+    // Above the transient in front, which covers its corner.
+    assert!(f.manager.focus(&mut f.comp.state, Some(a)));
+    f.manager.reconcile(&mut f.comp.state);
+    let (tile, to) = (f.manager.geometry(a), slot_center(&f, b));
+    mosaic_hold(&mut f, a, to);
+    let (dragged, rect) = f.manager.tile_preview(&f.comp.state).expect("a preview");
+    assert_eq!(dragged, a);
+    assert_eq!(rect, Rectangle::new((140, 66).into(), (1000, 700).into()));
+    assert_ne!(Some(rect), tile);
+    mosaic_let_go(&mut f);
+    assert_mosaic_tiled(&f, &[b, small.id]);
+    assert_mosaic_transients(&f, a, &[front.id]);
+    assert_eq!(f.manager.geometry(a), Some(rect));
+}
+
+/// Mosaic (experiment, #2033): a swap that would leave another tiled window
+/// without room, and a transient dropped on a miniature, change nothing.
+#[test]
+fn mosaic_refused_swap_keeps_the_order_and_shows_no_preview() {
+    let WithMiniature {
+        mut f,
+        small,
+        front,
+    } = mosaic_with_miniature();
+    let (a, b) = (f.id_a, f.id_b);
+    let (slot, miniature) = (mosaic_centre(&f, small.id), slot_center(&f, b));
+    for (id, to) in [
+        (front.id, slot),
+        (front.id, miniature),
+        (small.id, miniature),
+    ] {
+        assert!(f.manager.focus(&mut f.comp.state, Some(id)));
+        f.manager.reconcile(&mut f.comp.state);
+        mosaic_hold(&mut f, id, to);
+        let dropped = f.manager.geometry(front.id);
+        assert_eq!(f.manager.tile_preview(&f.comp.state), None, "at {to:?}");
+        mosaic_let_go(&mut f);
+        assert_mosaic_tiled(&f, &[a, small.id]);
+        assert_mosaic_transients(&f, front.id, &[b]);
+        assert_eq!(f.manager.geometry(front.id), dropped, "stays there");
+    }
+}
+
+/// Mosaic (experiment, #2033): the transient lies over the tiled windows,
+/// so a click or a nudge of up to 8 px on it is no swap.
+#[test]
+fn mosaic_nudge_of_the_transient_over_a_slot_does_not_swap() {
+    for (travel, swaps) in [(0.0, false), (8.0, false), (9.0, true)] {
+        let mut f = mosaic_overflowing(MosaicOverflow::Transient);
+        let (a, b) = (f.id_a, f.id_b);
+        let from = mosaic_centre(&f, a);
+        mosaic_hold_from(&mut f, b, from, from + Point::from((travel, 0.0)));
+        let preview = f.manager.tile_preview(&f.comp.state);
+        assert_eq!(preview.is_some(), swaps, "after {travel} px");
+        mosaic_let_go(&mut f);
+        assert_mosaic_tiled(&f, &[if swaps { b } else { a }]);
+    }
+}
+
+/// Mosaic (experiment, #2033): under `new-workspace` the overflowing window
+/// is about to leave, so dropping it on a slot swaps nothing.
+#[test]
+fn mosaic_new_workspace_policy_does_not_swap() {
+    let mut f = mosaic_overflowing(MosaicOverflow::NewWorkspace);
     let (a, b) = (f.id_a, f.id_b);
     let to = mosaic_centre(&f, a) + Point::from((30.0, 0.0));
     mosaic_hold(&mut f, b, to);
     assert_eq!(f.manager.tile_preview(&f.comp.state), None);
     mosaic_let_go(&mut f);
-    let summary = f.manager.mosaic_summary();
-    assert_eq!(summary["tiled"], serde_json::json!([a]));
-    assert_eq!(summary["overflow"], serde_json::json!([b]));
+    assert_mosaic_tiled(&f, &[a]);
+    assert_mosaic_transients(&f, b, &[]);
 }
 
 /// Alpha is still ahead of beta, and no order was saved.
@@ -15300,6 +17055,62 @@ fn super_shift_w_asks_for_the_position_to_be_saved() {
     // Applying the key (read back) writes nothing.
     f.manager.set_open_window_position(OpenWindowPosition::End);
     assert!(f.manager.take_position_writes().is_empty());
+}
+
+const FOCUS_MODE_CHORD: [u32; 3] = [SUPER_LEFT_KEYCODE, SHIFT_LEFT_KEYCODE, C_KEYCODE];
+
+/// Super+Shift+C (PaperWM's focus-mode switch, #2009) steps through every
+/// centering mode and wraps, and asks once per press for it to be saved.
+#[test]
+fn super_shift_c_cycles_the_focus_mode_and_asks_for_it_to_be_saved() {
+    let mut f = three_windows();
+    assert!(f.manager.set_scroll(&mut f.comp.state, true));
+    f.manager.focus(&mut f.comp.state, Some(f.id_a));
+    clear_three(&mut f);
+    assert_eq!(f.manager.centering_mode(), CenterFocusedColumn::Never);
+    for mode in [
+        CenterFocusedColumn::Always,
+        CenterFocusedColumn::OnOverflow,
+        CenterFocusedColumn::Never,
+    ] {
+        chord3(&mut f, &FOCUS_MODE_CHORD);
+        assert_eq!(f.manager.centering_mode(), mode);
+        assert_eq!(f.manager.take_centering_writes(), vec![mode]);
+    }
+    sync_three(&mut f);
+    assert!(!f.client_a.keys.contains(&(C_KEYCODE, true)));
+    // Applying the setting (read back) writes nothing.
+    assert!(f.manager.set_strip_preferences(
+        &mut f.comp.state,
+        24,
+        vec![0.5],
+        CenterFocusedColumn::Always
+    ));
+    assert!(f.manager.take_centering_writes().is_empty());
+}
+
+/// The new mode moves the view at once, without a focus change, while
+/// Super+C centers once and leaves the mode alone.
+#[test]
+fn super_shift_c_centers_the_focused_column_at_once() {
+    let mut f = three_windows();
+    f.manager.set_motion_allowed(false);
+    assert!(f.manager.set_scroll(&mut f.comp.state, true));
+    f.manager.focus(&mut f.comp.state, Some(f.id_b));
+    assert_eq!(f.manager.strip_offset(), 632.0);
+    chord3(&mut f, &FOCUS_MODE_CHORD);
+    // Centered: gap + start - (work - width) / 2 = 16 + 632 - 332.
+    assert_eq!(f.manager.strip_offset(), 316.0);
+    assert_eq!(f.manager.geometry(f.id_b).unwrap().loc.x, 332);
+
+    let mut f = three_windows();
+    f.manager.set_motion_allowed(false);
+    assert!(f.manager.set_scroll(&mut f.comp.state, true));
+    f.manager.focus(&mut f.comp.state, Some(f.id_b));
+    chord3(&mut f, &[SUPER_LEFT_KEYCODE, C_KEYCODE]);
+    assert_eq!(f.manager.strip_offset(), 316.0);
+    assert_eq!(f.manager.centering_mode(), CenterFocusedColumn::Never);
+    assert!(f.manager.take_centering_writes().is_empty());
 }
 
 fn strip_titles(f: &Fixture) -> Vec<String> {

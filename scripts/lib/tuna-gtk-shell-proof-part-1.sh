@@ -111,6 +111,7 @@ pass G-WALLPAPER-URI "spaces, Unicode and literal percent escapes identify the a
 
 if [ "$GRID_CANCEL_ONLY" != 1 ]; then
     gnome_xml_wallpaper_gate
+    wallpaper_colors_gate
 fi
 
 # The comparison slice runs old binaries that publish no damage bounds.
@@ -239,14 +240,15 @@ qs_editor_proof() {
         fail G-QS-EDIT "Quick Settings did not stay open on its grid after editing"
     pass G-QS-EDIT "Quick Settings editing stays off by default; accessible controls remove, restore and reorder toggles, and the grid follows the saved layout"
 }
-# The saved layout across one deliberate shell restart, which
-# shell_stable_gate admits by its log range.
+# The saved layout, background colours, accent and icon theme across one
+# deliberate shell restart, which shell_stable_gate admits by its log range.
 qs_editor_restart_proof() {
     tuna_gsettings_set org.tuna.shell.quick-settings editable true
     tuna_gsettings_set org.tuna.shell.quick-settings hidden "['wifi']"
     tuna_gsettings_set org.tuna.shell.quick-settings layout "['dark-style', 'night-light']"
     QS_RESTART_FROM="$(wc -c <"$LOG")"
     old_shell="$(a11y_shell_pid)" || fail G-QS-EDIT-RESTART "expected exactly one owned shell"
+    wallpaper_colors_restart_prepare
     kill -TERM "$old_shell"
     end=$(($(date +%s) + 20))
     while :; do
@@ -258,6 +260,8 @@ qs_editor_restart_proof() {
     cstate '.layers | any(.namespace == "tuna-panel")' "panel after the Quick Settings restart" 20 ||
         fail G-QS-EDIT-RESTART "the restarted shell did not map its panel"
     QS_RESTART_TO="$(wc -c <"$LOG")"
+    wallpaper_colors_restart_check
+    icon_theme_restart_check
     xdotool mousemove --window "$WID" $((WIDTH - 50)) 16 click 1
     # Wired showing means the network tiles have loaded: only then does a
     # missing Wi-Fi toggle mean it is hidden.
@@ -625,6 +629,10 @@ cstate ".tile_preview.rect == [0, 32, $((WIDTH / 2)), $((HEIGHT - 32))]" "tile p
     fail G-TILE-PREVIEW "no left-half tile preview at the left edge"
 sleep 0.5
 scrot "$ARTIFACTS/08-tile-preview.png" >/dev/null
+# The comparison slice skips the accent on the held preview.
+if [ "$GRID_CANCEL_ONLY" != 1 ]; then
+    accent_color_gate
+fi
 xdotool mousemove --window "$WID" $((bx + 120)) $((by + 20))
 cstate '.tile_preview == null' "no preview" 5 ||
     fail G-TILE-PREVIEW "the preview stayed after leaving the edge"
@@ -1244,6 +1252,9 @@ showing "$ARTIFACTS/a11y-search.json" "Tuna Probe" ||
     fail G-OV-SEARCH "typing did not list the probe app"
 pass G-OV-SEARCH "typing in the overview lists matching apps"
 scrot "$ARTIFACTS/10-search.png" >/dev/null
+if [ "$GRID_CANCEL_ONLY" != 1 ]; then
+    icon_theme_gate
+fi
 # GNOME Shell's caret is steady (StEntry, ClutterText): with the search
 # entry focused and nothing changing, the overview draws no frames (#503).
 # A blinking GTK caret would redraw the entry at the display rate. The
@@ -1477,17 +1488,9 @@ grid_shown() {
 }
 # A grid drag starts once GTK sees the held pointer pass its threshold,
 # and pages and hints slide on GTK's clock: poll the shell's tree for
-# the state instead of sleeping. a11y_until dumps into $1 until the jq
-# filter $2 holds; a11y_settled until the jq expression $2 is non-empty
-# and unchanged across two dumps in a row. Both give up after ${3:-10} s.
-a11y_until() {
-    a11y_end=$(($(date +%s) + ${3:-10}))
-    until "$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-shell-gtk "$1" 20 >/dev/null &&
-        jq -e "$2" "$1" >/dev/null 2>&1; do
-        [ "$(date +%s)" -lt "$a11y_end" ] || return 1
-        sleep 0.1
-    done
-}
+# the state instead of sleeping, with a11y_until or a11y_settled, which
+# dumps into $1 until the jq expression $2 is non-empty and unchanged
+# across two dumps in a row, or gives up after ${3:-10} s.
 a11y_settled() {
     a11y_end=$(($(date +%s) + ${3:-10}))
     a11y_last=""
@@ -2582,6 +2585,76 @@ sleep 1
 
 xdotool key Escape
 sleep 1
+
+# The image hints (#1982): a sender's picture is drawn beside the text,
+# in the banner and in the date menu's list. image-data holds raw pixels;
+# image-path names a file. Each is a solid colour nothing else draws.
+notify_image() {
+    gdbus call --session --dest org.freedesktop.Notifications \
+        --object-path /org/freedesktop/Notifications \
+        --method org.freedesktop.Notifications.Notify \
+        -- "Tuna Desktop Proof" 0 "" "$1" "Sent with a picture" "[]" "$2" -1 >>"$ARTIFACTS/notify.log" 2>&1
+}
+# Pixels of colour $2 (R,G,B) in the screenshot $1.
+color_count() {
+    "$PY" - "$1" "$2" <<'PYEOF'
+import sys
+from PIL import Image
+want = tuple(int(part) for part in sys.argv[2].split(","))
+colors = Image.open(sys.argv[1]).convert("RGB").getcolors(1 << 24)
+print(sum(n for n, color in colors if all(abs(a - b) <= 4 for a, b in zip(color, want))))
+PYEOF
+}
+# The card draws 48x48 (2304 px); $1 is the screenshot, $2 the colour,
+# $3 where it must show.
+image_drawn() {
+    drawn="$(color_count "$1" "$2")" || fail G-NOTIFY-IMAGE "could not count the pixels of $1"
+    [ "$drawn" -ge 2000 ] || fail G-NOTIFY-IMAGE "$3 draws $drawn px of the picture, not its 48x48"
+}
+clear_image_list() {
+    "$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-shell-gtk "$ARTIFACTS/a11y-image-cleared.json" 20 --press "Clear" ||
+        fail G-NOTIFY-IMAGE "could not press Clear"
+    sleep 1
+    xdotool key Escape
+    sleep 1
+}
+data_color=255,0,200
+path_color=0,255,120
+scrot "$ARTIFACTS/13d-image-before.png" >/dev/null
+for color in "$data_color" "$path_color"; do
+    before="$(color_count "$ARTIFACTS/13d-image-before.png" "$color")" ||
+        fail G-NOTIFY-IMAGE "could not count the pixels before the banner"
+    [ "$before" -lt 50 ] || fail G-NOTIFY-IMAGE "$before px of $color show before any picture was sent"
+done
+image_data="$("$PY" -c 'import sys
+side = 48
+pixel = ", ".join(f"byte {part}" for part in sys.argv[1].split(","))
+data = ", ".join([pixel] * (side * side))
+print(f"{{\"image-data\": <({side}, {side}, {side * 3}, false, 8, 3, [{data}])>}}")' "$data_color")"
+notify_image "Proof Image Data" "$image_data" ||
+    fail G-NOTIFY-IMAGE "Notify with image-data failed: $(tail -c 300 "$ARTIFACTS/notify.log")"
+sleep 1
+scrot "$ARTIFACTS/13e-image-data-banner.png" >/dev/null
+image_drawn "$ARTIFACTS/13e-image-data-banner.png" "$data_color" "the image-data banner"
+open_calendar
+scrot "$ARTIFACTS/13f-image-data-list.png" >/dev/null
+image_drawn "$ARTIFACTS/13f-image-data-list.png" "$data_color" "the date menu's list"
+clear_image_list
+image_file="$("$PY" -c 'import os, sys
+from PIL import Image
+path = os.path.abspath(sys.argv[1])
+Image.new("RGB", (96, 96), tuple(int(part) for part in sys.argv[2].split(","))).save(path)
+print(path)' "$ARTIFACTS/notify-image-path.png" "$path_color")" ||
+    fail G-NOTIFY-IMAGE "could not write the image-path picture"
+notify_image "Proof Image Path" "{'image-path': <'$image_file'>}" ||
+    fail G-NOTIFY-IMAGE "Notify with image-path failed: $(tail -c 300 "$ARTIFACTS/notify.log")"
+sleep 1
+scrot "$ARTIFACTS/13g-image-path-banner.png" >/dev/null
+image_drawn "$ARTIFACTS/13g-image-path-banner.png" "$path_color" "the image-path banner"
+open_calendar
+clear_image_list
+pass G-NOTIFY-IMAGE "an image-data picture shows in the banner and the date menu's list, an image-path one in the banner"
+
 # Do Not Disturb from the quick-settings tile (the calendar's switch
 # shares the same store).
 xdotool mousemove --window "$WID" $((WIDTH - 50)) 16 click 1
@@ -2633,6 +2706,69 @@ done
 showing "$ARTIFACTS/a11y-group-cleared.json" "No Notifications" ||
     fail G-NOTIFY-GROUP "Clear did not empty the grouped list"
 pass G-NOTIFY-GROUP "an app's notifications group, collapsed, and expand on press"
+
+# Conversations (#1982), a Tuna addition: two notifications sharing a
+# category and an x-tuna-thread stack as their own group with a visible
+# count; one alone in its conversation stays in the app's group with the
+# plain one. The calendar is open on an empty list.
+notify_thread() {
+    gdbus call --session --dest org.freedesktop.Notifications \
+        --object-path /org/freedesktop/Notifications \
+        --method org.freedesktop.Notifications.Notify \
+        -- "Tuna Desktop Proof" 0 "" "$1" "Sent in a conversation" "[]" \
+        "{'category': <'im.received'>, 'x-tuna-thread': <'$2'>}" -1 >>"$ARTIFACTS/notify.log" 2>&1
+}
+# In the dump $1, a showing group (not its title label) named $2 holds a
+# showing node named $3. The dump lists each node before its children.
+group_holds() {
+    jq -e --arg group "$2" --arg name "$3" '
+        . as $all
+        | any(range(length);
+            . as $at | $all[$at] as $node
+            | $node.name == $group and $node.showing and $node.role != "label"
+            and ([label $end | $all[$at + 1:][]
+                    | if .depth <= $node.depth then break $end else . end]
+                | any(.[]; .showing and .name == $name)))' "$1" >/dev/null
+}
+notify_thread "Thread One" "room-7" || fail G-NOTIFY-THREAD "Notify call failed"
+notify_thread "Other Thread" "room-8" || fail G-NOTIFY-THREAD "Notify call failed"
+notify_thread "Thread Two" "room-7" || fail G-NOTIFY-THREAD "Notify call failed"
+notify "No Thread" "A note outside any conversation" || fail G-NOTIFY-THREAD "Notify call failed"
+sleep 1.5
+"$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-shell-gtk "$ARTIFACTS/a11y-thread.json" 20 ||
+    fail G-NOTIFY-THREAD "accessibility dump failed"
+scrot "$ARTIFACTS/14d-notification-thread.png" >/dev/null
+THREAD_GROUP="Tuna Desktop Proof: Thread Two"
+button_showing "$ARTIFACTS/a11y-thread.json" "$THREAD_GROUP" ||
+    fail G-NOTIFY-THREAD "no collapsed group named for the conversation"
+group_holds "$ARTIFACTS/a11y-thread.json" "$THREAD_GROUP" "2" ||
+    fail G-NOTIFY-THREAD "the collapsed conversation does not show its count"
+button_showing "$ARTIFACTS/a11y-thread.json" "Tuna Desktop Proof" ||
+    fail G-NOTIFY-THREAD "the app's other notifications have no group of their own"
+group_holds "$ARTIFACTS/a11y-thread.json" "Tuna Desktop Proof" "No Thread" ||
+    fail G-NOTIFY-THREAD "the app's group does not show its newest card"
+for name in "Thread One" "Other Thread"; do
+    if showing "$ARTIFACTS/a11y-thread.json" "$name"; then
+        fail G-NOTIFY-THREAD "\"$name\" shows in full in a collapsed group"
+    fi
+done
+"$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-shell-gtk "$ARTIFACTS/a11y-thread-open.json" 20 \
+    --press "$THREAD_GROUP" || fail G-NOTIFY-THREAD "could not press the conversation"
+scrot "$ARTIFACTS/14e-notification-thread-expanded.png" >/dev/null
+for name in "Thread Two" "Thread One" "2" "Collapse"; do
+    group_holds "$ARTIFACTS/a11y-thread-open.json" "$THREAD_GROUP" "$name" ||
+        fail G-NOTIFY-THREAD "the expanded conversation does not show \"$name\""
+done
+button_showing "$ARTIFACTS/a11y-thread-open.json" "Tuna Desktop Proof" ||
+    fail G-NOTIFY-THREAD "the app's group did not stay collapsed"
+if showing "$ARTIFACTS/a11y-thread-open.json" "Other Thread"; then
+    fail G-NOTIFY-THREAD "expanding the conversation expanded the app's group"
+fi
+"$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-shell-gtk "$ARTIFACTS/a11y-thread-cleared.json" 20 \
+    --press "Clear" || fail G-NOTIFY-THREAD "could not press Clear"
+showing "$ARTIFACTS/a11y-thread-cleared.json" "No Notifications" ||
+    fail G-NOTIFY-THREAD "Clear did not empty the list"
+pass G-NOTIFY-THREAD "a conversation groups apart from its app's others, with its count, and expands on press"
 xdotool key Escape
 # The next click belongs to the panel, after the calendar's popup grab
 # has actually closed and returned pointer focus.
@@ -5590,6 +5726,11 @@ cstate '.input_aids.pointer.dwell_click and (.input_aids.pointer.dwell_gesture |
 dwell_button='[.[] | select(.showing and .name == "Dwell Click" and ((.bounds[2] // 0) > 0) and ((.bounds[3] // 0) > 0))][0].bounds | select(. != null)'
 a11y_settled "$ARTIFACTS/a11y-dwell-chooser-button.json" "$dwell_button" ||
     fail G-A11Y-DWELL-CHOOSER "window mode showed no Dwell Click button in the top bar"
+# GNOME 51's measured chooser. Sizes and pitch only: the output's size and
+# GTK's popover frame place it differently.
+dwell_gnome="$ROOT/tests/gnome-reference/pointer-a11y-reference.json"
+jq -e --slurpfile gnome "$dwell_gnome" "$dwell_button"' | (.[2] - $gnome[0].chooser.button.rect[2] | fabs) <= 1' "$ARTIFACTS/a11y-dwell-chooser-button.json" >/dev/null ||
+    fail G-A11Y-DWELL-CHOOSER "the Dwell Click button is not as wide as GNOME's: $(jq -c "$dwell_button" "$ARTIFACTS/a11y-dwell-chooser-button.json")"
 dwell_point="$(jq -r "$dwell_button | \"\\(.[0] + .[2] / 2 | floor) \\(.[1] + .[3] / 2 | floor)\"" "$ARTIFACTS/a11y-dwell-chooser-button.json")"
 xdotool mousemove --window "$WID" "${dwell_point% *}" "${dwell_point#* }" click 1
 dwell_popups='[.layers[] | select(.namespace == "tuna-panel") | .popups[]]'
@@ -5601,6 +5742,10 @@ dwell_rows='[.[] | select(.showing and (.role == "push button" or .role == "butt
 a11y_settled "$ARTIFACTS/a11y-dwell-chooser.json" "$dwell_rows | map(.bounds)" ||
     fail G-A11Y-DWELL-CHOOSER "the chooser does not show GNOME's four click types"
 scrot -o "$ARTIFACTS/a11y-dwell-chooser.png" >/dev/null
+# Each row's width, height and distance below the first, by name.
+dwell_layout='def layout: (map(.rect[1]) | min) as $top | map({key: .name, value: [.rect[2], .rect[3], .rect[1] - $top]}) | from_entries;'
+jq -e --slurpfile gnome "$dwell_gnome" "$dwell_layout $dwell_rows"' | (map({name, rect: .bounds}) | layout) as $rows | ($gnome[0].chooser.rows | map({name: .label, rect}) | layout) as $want | ($want | length) == 4 and all($want | to_entries[]; .key as $name | .value as $row | all(range(3); ($rows[$name][.] - $row[.] | fabs) <= 1))' "$ARTIFACTS/a11y-dwell-chooser.json" >/dev/null ||
+    fail G-A11Y-DWELL-CHOOSER "the chooser's rows are not GNOME's size and pitch: $(jq -c "$dwell_rows | map([.name, .bounds])" "$ARTIFACTS/a11y-dwell-chooser.json")"
 dwell_popup="$(jq -c "${dwell_popups}[0].rect" "$CSTATE")"
 dwell_point="$(jq -er --argjson popup "$dwell_popup" "$dwell_rows"' | (map(.bounds[1]) | min) as $top | (map(.bounds[1] + .bounds[3]) | max) as $bottom | (.[] | select(.name == "Secondary Click") | .bounds) as $row | "\($popup[0] + $popup[2] / 2 | floor) \($popup[1] + $popup[3] / 2 + $row[1] + $row[3] / 2 - ($top + $bottom) / 2 | floor)"' "$ARTIFACTS/a11y-dwell-chooser.json")" ||
     fail G-A11Y-DWELL-CHOOSER "the Secondary Click row has no place on screen"

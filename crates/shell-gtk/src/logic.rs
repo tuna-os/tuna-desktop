@@ -1027,11 +1027,6 @@ pub fn power_mode_label(profile: &str) -> &'static str {
     }
 }
 
-/// `wpctl set-volume` argument for a 0..=100 slider value.
-pub fn wpctl_volume_arg(percent: f64) -> String {
-    wpctl_volume_arg_with_limit(percent, 100.0)
-}
-
 /// GNOME Gvc's PA_VOLUME_UI_MAX: +11dB on PulseAudio's cubic scale,
 /// rounded to an integer PA volume (99957 / PA_VOLUME_NORM=65536).
 pub fn volume_limit(amplified: bool) -> f64 {
@@ -1042,6 +1037,7 @@ pub fn volume_limit(amplified: bool) -> f64 {
     }
 }
 
+/// `wpctl set-volume` argument for a 0..=`limit` slider value.
 pub fn wpctl_volume_arg_with_limit(percent: f64, limit: f64) -> String {
     let percent = percent.clamp(0.0, limit);
     if percent <= 100.0 {
@@ -1219,8 +1215,8 @@ mod service_tests {
 
     #[test]
     fn wpctl_volume_argument_is_bounded() {
-        assert_eq!(wpctl_volume_arg(40.0), "0.40");
-        assert_eq!(wpctl_volume_arg(250.0), "1.00");
+        assert_eq!(wpctl_volume_arg_with_limit(40.0, 100.0), "0.40");
+        assert_eq!(wpctl_volume_arg_with_limit(250.0, 100.0), "1.00");
     }
 
     #[test]
@@ -1339,6 +1335,75 @@ pub fn accent_hex(name: &str) -> &'static str {
         "slate" => "#6f8396",
         _ => "#3584e4",
     }
+}
+
+/// The red, green and blue of `#rrggbb`, each 0 to 1 (0 for a channel
+/// that does not parse).
+pub fn hex_rgb(color: &str) -> [f64; 3] {
+    let hex = color.trim_start_matches('#');
+    [0, 2, 4].map(|i| {
+        hex.get(i..i + 2)
+            .and_then(|c| u8::from_str_radix(c, 16).ok())
+            .map_or(0.0, |c| f64::from(c) / 255.0)
+    })
+}
+
+/// `st-lighten(color, amount)` as St resolves it
+/// (`get_color_from_lighten_term`: HSL luminance plus `amount`, 0 to 1).
+/// `color` is `#rrggbb`.
+pub fn lighten(color: &str, amount: f64) -> String {
+    let [r, g, b] = hex_rgb(color);
+    let (max, min) = (r.max(g).max(b), r.min(g).min(b));
+    let l = (max + min) / 2.0;
+    let (h, s) = if max == min {
+        (0.0, 0.0)
+    } else {
+        let d = max - min;
+        let s = if l > 0.5 {
+            d / (2.0 - max - min)
+        } else {
+            d / (max + min)
+        };
+        let h = if max == r {
+            (g - b) / d + if g < b { 6.0 } else { 0.0 }
+        } else if max == g {
+            (b - r) / d + 2.0
+        } else {
+            (r - g) / d + 4.0
+        };
+        (h / 6.0, s)
+    };
+    let l = (l + amount).clamp(0.0, 1.0);
+    let (r, g, b) = if s == 0.0 {
+        (l, l, l)
+    } else {
+        let q = if l < 0.5 {
+            l * (1.0 + s)
+        } else {
+            l + s - l * s
+        };
+        let p = 2.0 * l - q;
+        let hue = |mut t: f64| {
+            if t < 0.0 {
+                t += 1.0;
+            }
+            if t > 1.0 {
+                t -= 1.0;
+            }
+            if t < 1.0 / 6.0 {
+                p + (q - p) * 6.0 * t
+            } else if t < 0.5 {
+                q
+            } else if t < 2.0 / 3.0 {
+                p + (q - p) * (2.0 / 3.0 - t) * 6.0
+            } else {
+                p
+            }
+        };
+        (hue(h + 1.0 / 3.0), hue(h), hue(h - 1.0 / 3.0))
+    };
+    let byte = |v: f64| (v * 255.0).round().clamp(0.0, 255.0) as u8;
+    format!("#{:02x}{:02x}{:02x}", byte(r), byte(g), byte(b))
 }
 
 #[cfg(test)]

@@ -85,7 +85,16 @@ scripts/lib/tuna-close-dialog-compare target/gnome-reference target/tuna-parity 
 The last command compares the whole frame and the window's rectangle, and says
 so when the two sides placed the window differently. The
 `gnome-reference-capture` workflow runs all three with mode `close-dialog` and
-uploads the pair as `gnome51-close-dialog`. The pair has not been measured yet.
+uploads the pair as `gnome51-close-dialog`. When the Tuna Desktop
+side fails, its job annotation names the cause and the artifact holds
+`close-dialog-failure.png`. The pair has not been measured yet: in the first
+dispatched run (51186239284) the GNOME side was captured and the Tuna Desktop
+side failed. The second (51257921188) also failed on the Tuna Desktop side,
+with no close dialog for the stopped window. The suspected cause, not
+confirmed, is the first-login welcome dialog: its layer covers the output and
+would take the pointer motion that pings the window. The capture now marks it
+as already shown, as GNOME's reference does, and fails if the dialog is still
+open just before it opens the test window.
 
 ### Hover-click pie timer and click-type chooser (P-A11Y-07)
 
@@ -102,11 +111,30 @@ scripts/tuna-gnome-reference --pointer-a11y
 scripts/tuna-pointer-a11y-reference
 ```
 
+When GNOME Shell exits non-zero after the capture's done marker, the first
+command keeps a complete record and prints a warning with the exit status.
 The second command rejects a partial or unanimated capture, writes
 `pointer-a11y-reference.json` to `tests/gnome-reference/` and prints it. The
-`gnome-reference-capture` workflow runs both with mode `pointer-a11y` and
-uploads the frames and the reference as `gnome51-pointer-a11y`. No capture has
-been committed or compared with Tuna Desktop yet.
+`gnome-reference-capture` workflow runs both with mode `pointer-a11y`,
+prints the reference as notices and in the step summary, and uploads it with
+the frames as `gnome51-pointer-a11y`.
+
+The committed reference is GNOME Shell 51.2 with the blue accent at 1280x800
+(run 51267283927). This compares recorded geometry, colours and timing, not a
+pixel diff of the frames:
+
+| Measured on GNOME 51.2 | Tuna Desktop before | Now |
+| --- | --- | --- |
+| Pie: 60 px, 3 px border, linear angle, fade-in over the first quarter, 150 ms zoom to twice the size | same | same |
+| Pie border `#3584e4`, the accent | always blue | follows `accent-color` |
+| Pie fill `#e8f1fc4c`, the accent lightened 40% at 0.3 opacity | the plain accent at 0.3 | same as GNOME |
+| The zoom scales the whole pie, border included | only the radius grew | same as GNOME |
+| The pie stays centred on a pointer 10 px from the corner | shifted into the output | same as GNOME |
+| Chooser button 60x32 | 48 px wide | same as GNOME |
+| Chooser rows 206x37 with no gaps in a 220x162 menu, the label 6 px after the icon | libadwaita's buttons, 12 px after the icon | same as GNOME |
+
+Unit tests in `crates/shell-gtk/src/pointer_a11y.rs` read the reference, and
+`G-A11Y-DWELL-CHOOSER` compares the running chooser's button and rows with it.
 
 ### Shared capture conditions
 

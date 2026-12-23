@@ -26,7 +26,7 @@
 //!   notification without a default action opens its app.
 //! - `RemoveNotification(app_id, id)` takes it away.
 //!
-//! Where Tuna differs, documented in docs/parity-ledger.md: GNOME 51 plays
+//! Where Tuna differs, documented in docs/parity/P-NT-06.md: GNOME 51 plays
 //! no sound for these, and neither does Tuna for the portal's `default`;
 //! a `("file", path)` sound plays like a freedesktop `sound-file`, and
 //! `silent` stays silent. `bytes` icons are written once to the runtime
@@ -36,6 +36,7 @@
 
 use std::collections::HashMap;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 use gio::glib;
@@ -54,8 +55,9 @@ pub const GTK_NOTIFICATIONS_NAME: &str = "org.gtk.Notifications";
 pub const GTK_NOTIFICATIONS_PATH: &str = "/org/gtk/Notifications";
 /// `org.freedesktop.Application`, which `app.` actions go through.
 pub const APPLICATION_INTERFACE: &str = "org.freedesktop.Application";
-/// Biggest `bytes` icon written out; a bigger one draws nothing.
-const MAX_ICON_BYTES: usize = 4 * 1024 * 1024;
+/// Biggest `bytes` icon (or freedesktop image hint) written out; a bigger
+/// one draws nothing.
+pub(crate) const MAX_ICON_BYTES: usize = 4 * 1024 * 1024;
 
 /// What the source shows for an installed app.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -172,7 +174,7 @@ fn fnv1a(bytes: &[u8]) -> u64 {
 }
 
 /// Write a `bytes` icon once under `dir`, returning its path.
-fn bytes_icon_in(dir: Option<PathBuf>, bytes: &[u8]) -> Option<String> {
+pub(crate) fn bytes_icon_in(dir: Option<PathBuf>, bytes: &[u8]) -> Option<String> {
     if bytes.is_empty() || bytes.len() > MAX_ICON_BYTES {
         return None;
     }
@@ -180,9 +182,16 @@ fn bytes_icon_in(dir: Option<PathBuf>, bytes: &[u8]) -> Option<String> {
     let path = dir.join(format!("{:016x}-{}", fnv1a(bytes), bytes.len()));
     if std::fs::read(&path).ok().as_deref() != Some(bytes) {
         std::fs::create_dir_all(&dir).ok()?;
-        let tmp = path.with_extension("tmp");
-        std::fs::write(&tmp, bytes).ok()?;
-        std::fs::rename(&tmp, &path).ok()?;
+        // Its own temporary name: freedesktop image hints are stored without
+        // the center's lock, so two writers may store the same picture.
+        static WRITES: AtomicU64 = AtomicU64::new(0);
+        let write = WRITES.fetch_add(1, Ordering::Relaxed);
+        let tmp = path.with_extension(format!("{write}.tmp"));
+        let stored = std::fs::write(&tmp, bytes).and_then(|()| std::fs::rename(&tmp, &path));
+        if stored.is_err() {
+            let _ = std::fs::remove_file(&tmp);
+            return None;
+        }
     }
     path.to_str().map(str::to_owned)
 }
@@ -318,6 +327,8 @@ fn incoming(
             default_target,
             buttons,
         }),
+        // Its conversation is the prefix of the id kept above.
+        thread: None,
     }
 }
 

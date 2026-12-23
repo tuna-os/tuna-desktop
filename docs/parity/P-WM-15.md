@@ -1,0 +1,79 @@
+# P-WM-15
+
+**Behavior:** Niri scroll-layout preferences: focused-column centering, gaps, preset column widths, default column width, struts, the focus ring's width, colours and gradients, the PaperWM selection's size and corner radius, the focus-follows-mouse scroll limit and animations
+
+**Status:** partial
+
+**Owner:** niri's negative struts are not accepted; window open and close animations and PaperWM's `drift-speed` in #2025. niri's border (with its own gradients) and separate top and bottom selection radii are tracked in #2027. PaperWM's edge-snap focus mode is missing (#2009).
+
+**Tests:**
+
+- proof:G-SCROLL-SELECTION-STYLE
+- cargo:selection_size_changes_the_drawn_extents
+- cargo:selection_radius_shapes_the_drawn_corner
+- cargo:a_new_selection_style_damages_the_drawn_selection
+- cargo:selection_keys_clamp_to_their_ranges
+- proof:G-SCROLL-FOCUS-RING
+- cargo:focus_ring_width_changes_the_drawn_ring
+- cargo:focus_ring_colors_change_and_damage_the_drawn_ring
+- proof:G-SCROLL-FOCUS-RING-GRADIENT
+- cargo:focus_ring_gradient_keys_parse_strictly
+- cargo:focus_ring_gradient_runs_along_its_angle
+- cargo:focus_ring_gradient_segments_cover_each_side_exactly
+- cargo:focus_ring_gradient_damages_only_what_changes
+- cargo:focus_ring_gradient_follows_the_ring_state
+- cargo:a_schema_without_ring_gradients_keeps_the_ring_keys
+- cargo:focus_ring_color_follows_the_settings_and_the_keyboard
+- cargo:focus_ring_is_urgent_while_the_focused_window_asks_for_attention
+- cargo:actual_gio_watch_delivers_live_strip_layout_setting_changes_on_owned_context
+- cargo:each_strip_key_changed_alone_is_read_live
+- cargo:strip_layout_settings_apply_live_to_gap_presets_and_centering
+- cargo:strip_default_width_fraction_applies_to_columns_opened_afterwards
+- cargo:strip_default_width_zero_lets_the_window_choose
+- cargo:centering_modes_choose_their_niri_snap_points
+- cargo:centered_snap_keeps_its_column_when_multiple_columns_fit
+- proof:G-SCROLL-LAYOUT-SETTINGS
+- proof:G-SCROLL-FOCUS-MODE
+- cargo:super_shift_c_cycles_the_focus_mode_and_asks_for_it_to_be_saved
+- cargo:super_shift_c_centers_the_focused_column_at_once
+- cargo:centering_nicks_round_trip
+- cargo:a_stale_read_does_not_undo_a_focus_mode_cycle
+- cargo:focus_mode_writes_are_read_back_live
+- cargo:strip_focus_mode::tests::every_focus_mode_has_its_own_icon_and_tooltip
+- cargo:strip_focus_mode::tests::focus_mode_indicator_shows_only_in_scroll_mode
+- cargo:strip_focus_mode::tests::focus_mode_indicator_reads_both_keys
+- cargo:strip_hover_never_focuses_in_click_mode
+- cargo:strip_hover_at_zero_focuses_only_whole_columns
+- cargo:strip_hover_limit_applies_live_on_the_next_entry
+- cargo:strip_hover_limit_compares_the_scroll_with_the_work_area_width
+- cargo:strip_hover_limit_measures_the_centering_modes_target
+- cargo:strip_view_scrolling_under_a_still_pointer_never_focuses
+- cargo:strip_pointer_rest_respects_the_scroll_limit
+- cargo:strip_sticky_focus_release_respects_the_scroll_limit_and_the_pointer
+- cargo:strip_mouse_mode_keeps_focus_over_gaps_and_swipes_hold_hover_focus
+- cargo:strip_hover_on_a_modal_parent_is_limited_like_its_dialog
+- proof:G-SCROLL-FOCUS-LIMIT
+- cargo:strip_struts_shrink_and_offset_the_usable_area
+- cargo:strip_struts_inset_the_strip_and_its_scroll_range_live
+- cargo:strip_struts_leave_maximized_windows_the_whole_work_area
+- cargo:strip_struts_bound_the_insert_hint_and_the_edge_scroll
+- proof:G-SCROLL-STRUTS
+- cargo:strip_animation_settings_time_workspace_switches_in_scroll_mode_only
+- cargo:strip_animation_settings_drive_view_and_window_motion
+- cargo:strip_animation_settings_ease_the_focus_mark_onto_a_moving_column
+- cargo:strip_animation_settings_keep_time_while_the_view_scrolls_by_part_pixels
+- cargo:a_new_size_or_position_does_not_restart_the_other_axes
+- cargo:animation_settings_override_each_action_and_the_shared_time
+- proof:G-SCROLL-ANIMATIONS
+
+**Evidence:**
+
+The `org.tuna.shell.strip` centering mode, gap, struts, preset widths and default width are read live;
+the struts (0 by default) inset the area the strip is laid out and scrolled in;
+layout and gesture snap points follow centering mode, and the default width (or, at 0, the window's own) applies to columns opened afterwards.
+With sloppy or mouse focus, hovering focuses a window only if showing its column scrolls the view by at most the live `focus-follows-mouse-max-scroll` (0 by default).
+Super+Shift+C cycles the centering mode, applies it at once and writes it back, and a top-panel icon shows it in scroll mode (also asserted by scripts/tuna-scroll-proof).
+The nested proof verifies a live layout change;
+the struts and the scroll limit are proven by compositor tests.
+`animation-time` and an off, easing or spring setting each for workspace switches, view movement, window movement and window resize are read live and proven by compositor tests;
+Reduced Motion wins over them.

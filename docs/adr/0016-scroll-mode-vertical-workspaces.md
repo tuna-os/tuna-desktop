@@ -3,8 +3,9 @@
 - Status: Proposed (#1669); owner decision pending
 - Date: 2026-12-21
 - Owner: project (decision pending)
-- Related: [scroll mode and niri](../niri-parity.md), ledger rows P-WM-07
-  and P-WM-17 in [the parity ledger](../parity-ledger.md), #1648 (touchpad
+- Related: [scroll mode and niri](../niri-parity.md), ledger rows
+  [P-WM-07](../parity/P-WM-07.md) and
+  [P-WM-17](../parity/P-WM-17.md), #1648 (touchpad
   swipes), #2028 (`strip-swipe-fingers`), #1652 (Super+wheel), #2183
   (per-workspace view offsets)
 
@@ -25,7 +26,8 @@ and Super+wheel down or up. The slide it draws is still GNOME's:
   niri binds that chord to `move-workspace-down/up`, and
   Super+Ctrl+Page_Down/Up to `move-column-to-workspace-down/up`
   ([`resources/default-config.kdl`](https://github.com/YaLTeR/niri/blob/v26.04/resources/default-config.kdl)).
-  Neither niri action exists in scroll mode.
+  Scroll mode has the second (#2003, over GNOME's sideways slide) but not
+  the first.
 
 Some sideways swipes switch workspaces in scroll mode too, where niri has no
 such gesture. On a touchpad, `ScrollModeSwipe::of`
@@ -41,10 +43,9 @@ arrangement needs.
 ## Options
 
 **A. Keep GNOME's horizontal slide in scroll mode.** There is one
-arrangement to draw and test, and it matches the overview, whose workspaces
-stay in a row. But the strip itself scrolls sideways, so a sideways slide
-looks like a jump along the strip, and a vertical swipe never moves the
-screen with the fingers.
+arrangement to draw and test. But the strip itself scrolls sideways, so a
+sideways slide looks like a jump along the strip, and a vertical swipe never
+moves the screen with the fingers.
 
 **B. Use niri's layout in scroll mode.** Workspaces are stacked vertically,
 with a vertical slide, a 300-unit vertical swipe and niri's two pairs of
@@ -110,10 +111,11 @@ renumbers the rest:
 
 ### What this affects
 
-- **Overview.** It stays GNOME's: workspace cards and thumbnails in a row,
-  and sideways touchpad swipes at 400 units. Opening it already
-  settles a running slide, so the two arrangements are never drawn
-  together.
+- **Overview.** Its workspace cards and thumbnails stand in a column in
+  scroll mode (#2004); this ADR first proposed keeping GNOME's row. The app
+  grid's cards stay in a row, and touchpad swipes stay sideways at 400
+  units until #2004's follow-ups. Opening it already settles a running
+  slide, so the two are never drawn together.
 - **Workspace popup.** Super+Page_Down/Up keeps GNOME's popup, still a row
   of dots: it shows an index and a count, not a direction. The new binds
   show it too, since both change the active workspace's position. As with

@@ -2016,6 +2016,12 @@ def run_lifecycle(qmp, agent, out, serial_path, record, strip_image=None, reconn
         qmp.keys("ret")
     prove_unlock_wake(qmp, agent, evidence, record, password_unlock)
 
+    # USB protection at lock time with USBGuard sideloaded (#356). Only the
+    # source-built layer installs it; the published image must stay as shipped.
+    if not published:
+        from vm_usb_protection import run as prove_usb_protection
+        prove_usb_protection(qmp, agent, evidence, record, password_unlock, usb_bus_from_qtree)
+
     # The lock screen verifies through GDM's reauthentication channel in this
     # GDM session, as GNOME 51's does, so the login service's pam_faillock
     # counts and enforces lock-screen failures exactly as at GDM's login.
@@ -3040,6 +3046,10 @@ def run_lifecycle(qmp, agent, out, serial_path, record, strip_image=None, reconn
     # AT-SPI tree on the real session, by the same QMP keyboard and tablet.
     from vm_shell_gates import run as run_shell_gates
     on_tablet("shell-gates", lambda: run_shell_gates(qmp, agent, out, record, read_ppm))
+    # Installed overview-search gates (P-OV-04): the composition rules of
+    # docs/design/search-result-composition.md against fixture search providers.
+    from vm_search_gates import run as run_search_gates
+    on_tablet("search-gates", lambda: run_search_gates(qmp, agent, out, record, read_ppm))
     # Live installed lockdown gates (P-ST-05): lock-screen peek icon and
     # user-switching visibility under live GSettings flips, before VT/sleep/logout.
     from vm_lockdown_gates import run_live as run_lockdown_live
@@ -4373,6 +4383,9 @@ def run_confirmed_power_gates(qmp, agent_path, out, serial_path, vm, record, *, 
         agent, result["before_restart"] = await_new_greeter(qmp, agent_path, scratch_ppm, result["lane_boot"],
                                                             published=published)
         log_in_again(qmp, agent, out, serial_path, "restart")
+        # Report-only and never raises: the first new session since V-SOUND-PROFILE's reboot.
+        from vm_shell_gates import run_sound_profile_restart
+        run_sound_profile_restart(qmp, agent, out)
         confirm_end_session(qmp, agent, serial_path, "restart", "Restart", "Reboot")
         agent.close()
         agent, result["after_restart"] = await_new_greeter(qmp, agent_path, scratch_ppm, result["before_restart"],
@@ -6011,6 +6024,7 @@ def main():
         from vm_desktop_gates import GATES as DESKTOP_GATES
         from vm_wm_gates import CLEANUP_GATE, GATES as WM_GATES
         from vm_shell_gates import GATES as SHELL_GATES
+        from vm_search_gates import GATES as SEARCH_GATES
         from vm_lockdown_gates import GATES as LOCKDOWN_GATES
 
         from vm_shell_gates import GATES as SHELL_GATES, PANEL_LAYOUT_GATE
@@ -6021,6 +6035,8 @@ def main():
         results.setdefault(CLEANUP_GATE, (False, "the lifecycle never reached its Log Out"))
         for gate in SHELL_GATES:
             results.setdefault(gate, (False, "the lifecycle never reached the installed shell gates"))
+        for gate in SEARCH_GATES:
+            results.setdefault(gate, (False, "the lifecycle never reached the installed search gates"))
         for gate in LOCKDOWN_GATES:
             results.setdefault(gate, (False, "the lifecycle never reached the installed lockdown gates"))
 

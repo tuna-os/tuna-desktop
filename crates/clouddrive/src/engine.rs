@@ -1,0 +1,91 @@
+//! What the drive needs from a storage service.
+
+use std::fmt;
+use std::io::{self, Read, Write};
+
+/// The remote's name for one version of a file. Opaque: only compared.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Revision(String);
+
+impl Revision {
+    pub fn new(revision: impl Into<String>) -> Self {
+        Self(revision.into())
+    }
+
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ItemKind {
+    Folder,
+    File(Revision),
+}
+
+/// One entry of a remote folder. The name is untrusted: the drive checks it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RemoteItem {
+    pub name: String,
+    pub kind: ItemKind,
+}
+
+#[derive(Debug)]
+pub enum EngineError {
+    /// The service cannot be reached; trying again later may work.
+    Offline,
+    /// No such file.
+    NotFound,
+    /// The remote file is not at the revision the call named.
+    RevisionMismatch,
+    /// Reading or writing the local content the drive passed in failed.
+    Local(io::Error),
+    /// Anything else. The text may hold request details, so it never leaves
+    /// the process: `Display` and the D-Bus service leave it out.
+    Other(String),
+}
+
+impl fmt::Display for EngineError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Offline => f.write_str("the storage service cannot be reached"),
+            Self::NotFound => f.write_str("the storage service has no such file"),
+            Self::RevisionMismatch => f.write_str("the file changed on the storage service"),
+            Self::Local(error) => write!(f, "local file: {error}"),
+            Self::Other(_) => f.write_str("the storage service reported an error"),
+        }
+    }
+}
+
+impl std::error::Error for EngineError {}
+
+/// A storage service. Paths are relative to the drive, with `/` between
+/// components; `""` is the top folder. Calls may block, and the drive never
+/// makes them on a D-Bus thread.
+///
+/// Only [`list`](Self::list) knows folders: to the other calls a folder is
+/// [`EngineError::NotFound`].
+pub trait Engine: Send + Sync {
+    fn list(&self, folder: &str) -> Result<Vec<RemoteItem>, EngineError>;
+
+    /// The current revision of a file.
+    fn revision(&self, path: &str) -> Result<Revision, EngineError>;
+
+    /// Writes a file's content to `into` and returns the revision it had.
+    fn fetch(&self, path: &str, into: &mut dyn Write) -> Result<Revision, EngineError>;
+
+    /// Stores a file and returns its new revision. `replaces` is the
+    /// revision being replaced, or `None` for a file that must not exist
+    /// yet; otherwise nothing changes and the result is
+    /// [`EngineError::RevisionMismatch`].
+    fn upload(
+        &self,
+        path: &str,
+        content: &mut dyn Read,
+        replaces: Option<&Revision>,
+    ) -> Result<Revision, EngineError>;
+
+    /// Deletes a file still at `replaces`. The sync core does not call this
+    /// yet: a missing local file is a placeholder, not a deletion (ADR 0020).
+    fn delete(&self, path: &str, replaces: &Revision) -> Result<(), EngineError>;
+}

@@ -102,7 +102,7 @@ Each frame is a 4-byte big-endian length followed by UTF-8 JSON, at most
 
 | Shell to extension | When |
 |---|---|
-| `welcome {api, granted}` | after hello |
+| `welcome {api, granted, features}` | after hello; `features` names the API 1 additions this shell draws (`menu-item-kinds`), and an older shell sends none |
 | `activate {key, active}` | an indicator or menu button was pressed, or a toggle switched (`active` is the requested state) |
 | `menu-item {key, item, value}` | a menu row was chosen; only rows the extension drew are ever reported. `value` comes only from a slider |
 | `notification-action {id, action}` | a button on a notification the extension sent was pressed; only actions it sent on that `id` are reported, and a dismissal reports nothing |
@@ -119,12 +119,16 @@ starts with Activities and the center box with the clock). Without it the
 menu sits with the other extension items left of the tray. A changed
 placement moves the menu.
 Menu rows have `id`, `label`, `icon` and `kind`, plus `checked` and
-`sensitive`. The kinds:
+`sensitive`. A row's optional `subtitle` is a second, smaller line under
+its label, on action, check, radio, submenu, switch and progress rows. The
+kinds:
 
 | `kind` | Row |
 |---|---|
 | `action`, `check`, `radio` | A row to choose |
 | `header`, `separator` | A section label, a line |
+| `switch` | An on/off row, on when `checked`. Choosing it reports the item like any row and changes nothing by itself: send the menu again with the new state |
+| `progress` | The label over a progress bar at `fraction` (0 to 1); without a `fraction` the bar is indeterminate. It needs an `id` and reports nothing |
 | `submenu` | Opens in place onto the rows whose `parent` is its `id`, which must come after it. A submenu may hold one more level of submenus. It reports nothing |
 | `slider` | A slider at `value` (0 to 100); where it comes to rest is reported |
 | `segment` | Neighbouring segments are one row of linked toggle buttons; choosing one leaves the menu open |
@@ -132,8 +136,18 @@ Menu rows have `id`, `label`, `icon` and `kind`, plus `checked` and
 
 A row may also carry `copy` (needs `set-clipboard`) and
 `show_applications`, which opens the app grid when the user chooses the
-row. These kinds and fields were added within API 1: a shell that
-predates them rejects a menu that uses them.
+row. These kinds and fields were added within API 1. A shell draws a kind
+it does not know as an `action` row, so give every row but a header or
+separator an `id`. The first shell to do that is the one whose `welcome`
+lists the feature `menu-item-kinds`, which covers `subtitle`, `switch` and
+`progress`. A shell without the feature closes the connection on a kind it
+does not know and ignores `subtitle`, so send the new kinds only when the
+feature is there.
+
+A menu sent again with only the text, state or `sensitive` of its switch
+and progress rows changed is updated in place, so an open menu keeps its
+keyboard focus. Any other change, and a menu with a slider or segment,
+redraws its rows.
 Icons are themed icon names only, never paths or URIs. Text is plain
 (never markup), bounded, and free of control characters, line and paragraph separators and bidi controls. It holds on every path: the Extensions window shows manifest and fault text as plain text, and a fault never repeats bytes the process sent.
 
@@ -192,6 +206,23 @@ from. An extension that stops reading its events misses the heartbeat
 and is restarted. The sample, `crates/extension/src/bin/hello.rs`
 (`tuna-extension-hello`), shows an indicator, a toggle with a menu and a
 notification.
+
+#### Switch and progress rows
+
+`MenuItem::switch(id, label, on)`, `MenuItem::progress(id, label, fraction)`
+and `with_subtitle(text)` build the `menu-item-kinds` rows, and
+`Extension::has_feature` says whether the shell draws them:
+
+```rust
+use tuna_extension::protocol::{MenuItem, FEATURE_MENU_ITEM_KINDS};
+
+let mut items = vec![MenuItem::action("open", "Open").with_subtitle("In a window")];
+if ext.has_feature(FEATURE_MENU_ITEM_KINDS) {
+    items.push(MenuItem::switch("share", "Share", sharing));
+    // `None` while the size is unknown.
+    items.push(MenuItem::progress("copy", "Copying", Some(0.4)).with_subtitle("2 of 5"));
+}
+```
 
 #### Notification actions
 
@@ -312,7 +343,8 @@ then turns on safe mode.
 ### Process environment
 
 The shell rebuilds the environment from an allowlist: home, locale,
-`XDG_*` dirs, the session bus address, `GSETTINGS_BACKEND`, a fixed
+`XDG_*` dirs, the session bus address (with `dbus-talk`, the
+[filtered](#sandbox) address of both buses), `GSETTINGS_BACKEND`, a fixed
 `PATH`, and `TUNA_EXTENSION_ID`. The settings backend is passed so an
 extension reads the same dconf/keyfile store as the shell (a proof's
 private keyfile, for example), not the user's dconf defaults. There is no
@@ -351,10 +383,27 @@ confined ([below](#in-tree-extensions)):
 - On an older kernel the extension still runs with whatever the ABI
   offers, and `supervisor::Launched::sandbox` reports "not sandboxed" or
   the missing part.
+- D-Bus: with `dbus-talk`, the extension reaches only the names it lists,
+  on the session and the system bus alike
+  (`crates/extension/src/bus_proxy.rs`). The supervisor starts one
+  `xdg-dbus-proxy` per extension and points both bus addresses at its
+  sockets; it ends with the extension.
+  - An empty list allows no name. Leaving the key out leaves the buses
+    unfiltered, as before.
+  - The extension does not start when `/usr/bin/xdg-dbus-proxy` is missing
+    or does not get ready within 2 s; that counts as a failed start.
+  - An extension that writes its settings must list `ca.desrt.dconf`.
+  - Landlock also closes every other Unix socket, so the real bus sockets
+    cannot be opened around the proxy: abstract ones from ABI 6, those with
+    a path from ABI 9. Below ABI 9 the proxy still runs, but the extension
+    can connect to the real bus itself, and `supervisor::Launched::sandbox`
+    reports "D-Bus filter not enforced by this kernel".
+  - `fs-write` on a directory also permits connecting to the sockets under
+    it, so do not grant the directory of a bus socket.
 - **Not filtered:**
-  - Unix-socket connects, including the session bus and a daemon's local
-    socket. An extension can still reach any service whose socket it can
-    open.
+  - Unix-socket connects without `dbus-talk`, including the session bus
+    and a daemon's local socket. Such an extension can still reach any
+    service whose socket it can open.
   - UDP and every other non-TCP socket, so a confined extension can still
     send data out.
   - Signals to the user's other processes, and changes to their priority
@@ -377,8 +426,6 @@ confined ([below](#in-tree-extensions)):
   limit stays. The memory-hog acceptance test is not automated yet: CI has
   no systemd user manager.
 
-Not shipped yet: no `dbus-talk` key (it is refused as an unknown key).
-
 Needs beyond the default are declared in the manifest. The keys are
 append-only and unknown keys are still refused:
 
@@ -387,7 +434,12 @@ append-only and unknown keys are still refused:
 fs-read = ["~/.config/syncthing"]   # absolute, ~/ or $XDG_RUNTIME_DIR/
 fs-write = []
 net-connect = ["127.0.0.1:8384"]    # host:port; Landlock filters the port
+dbus-talk = ["org.freedesktop.UPower"]  # optional; well-known names only
 ```
+
+`dbus-talk` takes no wildcards or unique names, and refuses
+`org.freedesktop.systemd1` and `org.freedesktop.Flatpak`, which can start
+programs outside the sandbox.
 
 #### In-tree extensions
 
@@ -548,6 +600,7 @@ what each key holds.
 |---|---|---|
 | Dock | `org.tuna.shell.dock enabled` | position, icon size, panel mode, all displays; always show, intellihide and its mode, autohide, fullscreen; favorites, running apps, Show Apps, trash, volumes; click and scroll actions, running indicator ([dock and blur](dock-and-blur.md#dock)) |
 | Blur | `org.tuna.shell.blur enabled` | top bar, opaque next to windows, dash and dock, Quick Settings; `blur-my-shell` sigma and brightness; app windows, all apps, blurred and never-blurred app lists ([dock and blur](dock-and-blur.md#blur)) |
+| Window Layout | none | `org.tuna.shell.wm layout-mode`; from `org.tuna.shell.strip`, the focus indicator, centering, new and preset column widths, gaps, hover focus scroll limit, margins (`strut-*`) and three-finger swipe ([scroll mode](niri-parity.md)). Quick Settings › Window Layout › Window Layout Settings opens it (#2017) |
 | Caffeine | `org.tuna.shell.caffeine show-toggle` | top-bar icon, announcements, time left, restore at login |
 | App Indicators | `org.tuna.shell.tray enabled` | none |
 | Fuzzy App Search | `org.tuna.shell.search fuzzy-app-search` | none |
@@ -629,7 +682,12 @@ Each page lists only keys the port reads.
   - process-level containment with real processes
     (`crates/extension/tests/process.rs`): crash, hang, spoofed id,
     undeclared capability, flood, an orphaned child, and an oversized
-    raw frame.
+    raw frame;
+  - `dbus-talk` behind a real `xdg-dbus-proxy` on a private bus
+    (`crates/extension/tests/dbus_proxy.rs`; gtk-shell lane, step "Prove
+    dbus-talk reaches only declared services"): only declared names
+    answer, the real bus socket is closed (Landlock ABI 9), and the proxy
+    ends with its extension.
 - `cargo test -p tuna-shell-gtk extensions:: tray::`: the lifecycle
   (enable, disable, crash loop, notice, manual restart, stale
   connections) and tray superseding on hide, restore, crash and revoke.
@@ -648,7 +706,9 @@ Each page lists only keys the port reads.
   path.
 - Proof `G-EXTENSIONS` (`scripts/tuna-gtk-shell-proof`): in a nested
   session the sample is enabled through gsettings and draws its
-  indicator, which reacts to a press. It hides a tray item while it runs.
+  indicator, which reacts to a press. The switch row in its toggle's menu
+  is pressed: it turns on, and the progress row below it follows on the
+  same accessible objects. It hides a tray item while it runs.
   The sample is then killed (SIGKILL) and made to fail on every relaunch.
   The item comes back at once and stays while the restart budget runs
   out and the extension is turned off. After Restart from
@@ -660,7 +720,7 @@ Each page lists only keys the port reads.
   `--test extension_settings`. On real GTK widgets under xvfb (gtk-shell
   lane, step "Prove the Extensions window's settings rows write their
   keys"), the built-in switches, the Dock's combo, spin and switch rows,
-  Blur's brightness and app list, Caffeine's indicator, the sound output
+  Blur's brightness and app list, every Window Layout row, Caffeine's indicator, the sound output
   switches and names, and Custom Command Menu's button type and command
   list each write the key the shell watches, and follow outside writes.
   `cargo test -p tuna-extension-ports --test manifests` checks that every

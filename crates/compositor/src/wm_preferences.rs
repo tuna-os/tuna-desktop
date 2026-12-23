@@ -35,6 +35,11 @@ const KEY_AUTO_RAISE_DELAY: &str = "auto-raise-delay";
 const KEY_RAISE_ON_CLICK: &str = "raise-on-click";
 const KEY_MOUSE_BUTTON_MODIFIER: &str = "mouse-button-modifier";
 const KEY_RESIZE_WITH_RIGHT_BUTTON: &str = "resize-with-right-button";
+/// GNOME's workspace names, by position. Read only when the installed
+/// schema has it.
+const KEY_WORKSPACE_NAMES: &str = "workspace-names";
+/// The most workspaces the names keep, GNOME's limit for a fixed count.
+const MAX_KEPT_WORKSPACES: usize = 36;
 const KEY_POINTER_REST: &str = "focus-change-on-pointer-rest";
 const KEY_CHECK_ALIVE_TIMEOUT: &str = "check-alive-timeout";
 /// Mutter's Wayland settings (`meta-settings.c` `wayland_settings`).
@@ -62,6 +67,16 @@ const KEY_STRUT_TOP: &str = "strut-top";
 const KEY_STRUT_BOTTOM: &str = "strut-bottom";
 const KEY_PRESET_COLUMN_WIDTHS: &str = "preset-column-widths";
 const KEY_INSERT_HINT: &str = "insert-hint";
+const KEY_KEEP_NAMED_WORKSPACES: &str = "keep-named-workspaces";
+const KEY_SELECTION_BORDER_SIZE: &str = "selection-border-size";
+const KEY_SELECTION_BORDER_RADIUS: &str = "selection-border-radius";
+const KEY_FOCUS_RING_WIDTH: &str = "focus-ring-width";
+const KEY_FOCUS_RING_ACTIVE_COLOR: &str = "focus-ring-active-color";
+const KEY_FOCUS_RING_INACTIVE_COLOR: &str = "focus-ring-inactive-color";
+const KEY_FOCUS_RING_URGENT_COLOR: &str = "focus-ring-urgent-color";
+const KEY_FOCUS_RING_ACTIVE_GRADIENT: &str = "focus-ring-active-gradient";
+const KEY_FOCUS_RING_INACTIVE_GRADIENT: &str = "focus-ring-inactive-gradient";
+const KEY_FOCUS_RING_URGENT_GRADIENT: &str = "focus-ring-urgent-gradient";
 const KEY_DEFAULT_COLUMN_WIDTH: &str = "default-column-width";
 const KEY_FOCUS_FOLLOWS_MOUSE_MAX_SCROLL: &str = "focus-follows-mouse-max-scroll";
 const KEY_ANIMATION_TIME: &str = "animation-time";
@@ -85,6 +100,10 @@ const KEY_TOUCHPAD_SWIPE: &str = "touchpad-swipe";
 /// The fingers that scroll the strip sideways: `three`, `four` or
 /// `disabled` (#2028). Read only when the installed schema has it.
 const KEY_STRIP_SWIPE_FINGERS: &str = "strip-swipe-fingers";
+/// Multipliers of the strip swipe's travel and deceleration (#2028). Each
+/// is read only when the installed schema has it.
+const KEY_STRIP_SWIPE_SENSITIVITY: &str = "strip-swipe-sensitivity";
+const KEY_STRIP_SWIPE_FRICTION: &str = "strip-swipe-friction";
 /// GNOME's high-contrast switch, which the selection honours.
 const A11Y_SCHEMA: &str = "org.gnome.desktop.a11y.interface";
 const KEY_HIGH_CONTRAST: &str = "high-contrast";
@@ -118,6 +137,25 @@ pub(crate) struct RawWmPreferences {
     pub(crate) launcher_app_ids: Option<Vec<String>>,
     /// `org.tuna.shell.workspaces edge-feedback`; `None` when not installed.
     pub(crate) edge_feedback: Option<bool>,
+    /// `workspace-names`; `None` when the schema lacks it.
+    pub(crate) workspace_names: Option<Vec<String>>,
+}
+
+impl RawWmPreferences {
+    /// How many leading workspaces `keep-named-workspaces` keeps: up to the
+    /// last one with a name that is not blank, 0 when the key is off.
+    pub(crate) fn kept_workspaces(&self) -> u32 {
+        let keep = self
+            .strip
+            .as_ref()
+            .and_then(|strip| strip.keep_named_workspaces)
+            .unwrap_or(false);
+        let names = self.workspace_names.as_deref().unwrap_or_default();
+        names
+            .iter()
+            .rposition(|name| keep && !name.trim().is_empty())
+            .map_or(0, |last| (last + 1).min(MAX_KEPT_WORKSPACES) as u32)
+    }
 }
 
 /// The window layout as read.
@@ -129,15 +167,75 @@ pub(crate) struct RawLayout {
     pub(crate) previous: LayoutMode,
 }
 
+/// `org.tuna.shell.strip focus-ring-*` as read.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct RawFocusRing {
+    /// `focus-ring-width`.
+    pub(crate) width: i32,
+    /// `focus-ring-active-color`, unparsed.
+    pub(crate) active: String,
+    /// `focus-ring-inactive-color`, unparsed.
+    pub(crate) inactive: String,
+    /// `focus-ring-urgent-color`, unparsed.
+    pub(crate) urgent: String,
+    /// The `focus-ring-*-gradient` keys; `None` when the schema lacks them.
+    pub(crate) gradients: Option<RawRingGradients>,
+}
+
+/// `org.tuna.shell.strip focus-ring-*-gradient` as read, unparsed.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct RawRingGradients {
+    /// `focus-ring-active-gradient`.
+    pub(crate) active: String,
+    /// `focus-ring-inactive-gradient`.
+    pub(crate) inactive: String,
+    /// `focus-ring-urgent-gradient`.
+    pub(crate) urgent: String,
+}
+
+impl From<&RawFocusRing> for crate::windows::FocusRing {
+    fn from(raw: &RawFocusRing) -> Self {
+        let ring = Self::from_keys(raw.width, &raw.active, &raw.inactive, &raw.urgent);
+        match &raw.gradients {
+            Some(raw) => ring.with_gradients(&raw.active, &raw.inactive, &raw.urgent),
+            None => ring,
+        }
+    }
+}
+
+/// `org.tuna.shell.strip selection-border-*` as read.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct RawSelectionStyle {
+    /// `selection-border-size`.
+    pub(crate) size: i32,
+    /// `selection-border-radius`.
+    pub(crate) radius: i32,
+}
+
+impl From<&RawSelectionStyle> for crate::windows::SelectionStyle {
+    fn from(raw: &RawSelectionStyle) -> Self {
+        Self::from_keys(raw.size, raw.radius)
+    }
+}
+
 /// `org.tuna.shell.strip` as read.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct RawStripSettings {
     /// `focus-indicator`'s nick.
     pub(crate) focus_indicator: String,
+    /// The `selection-border-*` keys; `None` when the schema lacks them.
+    pub(crate) selection_style: Option<RawSelectionStyle>,
+    /// The `focus-ring-*` keys; `None` when the schema lacks them.
+    pub(crate) focus_ring: Option<RawFocusRing>,
     /// `touchpad-swipe`'s nick; `None` when the schema lacks the key.
     pub(crate) touchpad_swipe: Option<String>,
     /// `strip-swipe-fingers`' nick; `None` when the schema lacks the key.
     pub(crate) strip_swipe_fingers: Option<String>,
+    /// `strip-swipe-sensitivity`, within its range; `None` when the schema
+    /// lacks the key or the value is not finite.
+    pub(crate) strip_swipe_sensitivity: Option<f64>,
+    /// `strip-swipe-friction`, likewise.
+    pub(crate) strip_swipe_friction: Option<f64>,
     /// `open-window-position`'s nick; `None` when the schema lacks the key.
     pub(crate) open_window_position: Option<String>,
     /// `center-focused-column`'s nick; `None` when the schema lacks it.
@@ -150,6 +248,8 @@ pub(crate) struct RawStripSettings {
     pub(crate) preset_column_widths: Option<Vec<f64>>,
     /// `insert-hint`; `None` when the schema lacks it.
     pub(crate) insert_hint: Option<bool>,
+    /// `keep-named-workspaces`; `None` when the schema lacks it.
+    pub(crate) keep_named_workspaces: Option<bool>,
     /// `default-column-width`; `None` when the schema lacks it.
     pub(crate) default_column_width: Option<f64>,
     /// `focus-follows-mouse-max-scroll`; `None` when the schema lacks it.
@@ -186,6 +286,8 @@ trait NativeReader {
     fn write_previous_layout_mode(&mut self, _mode: LayoutMode) {}
     /// Write `org.tuna.shell.strip open-window-position`.
     fn write_open_window_position(&mut self, _nick: &'static str) {}
+    /// Write `org.tuna.shell.strip center-focused-column`.
+    fn write_center_focused_column(&mut self, _nick: &'static str) {}
     #[cfg(test)]
     fn change(&self) {
         panic!("not a native watch fixture");
@@ -193,6 +295,11 @@ trait NativeReader {
     /// Change one `org.tuna.shell.strip` key to `value`, in GVariant text.
     #[cfg(test)]
     fn set_strip_key(&self, _key: &str, _value: &str) {
+        panic!("not a native watch fixture");
+    }
+    /// Change `workspace-names` alone.
+    #[cfg(test)]
+    fn set_workspace_names(&self, _names: &[&str]) {
         panic!("not a native watch fixture");
     }
 }
@@ -323,6 +430,10 @@ impl Reader {
     /// Persist a Super+Shift+W cycle, like [`Self::write_layout_mode`].
     pub(crate) fn write_open_window_position(&self, nick: &'static str) {
         self.write(move |native| native.write_open_window_position(nick));
+    }
+    /// Persist a Super+Shift+C cycle, like [`Self::write_layout_mode`].
+    pub(crate) fn write_center_focused_column(&self, nick: &'static str) {
+        self.write(move |native| native.write_center_focused_column(nick));
     }
     /// Run one write on the owned worker, in the order requested.
     fn write(&self, write: impl Fn(&mut dyn NativeReader) + Send + 'static) {
@@ -521,6 +632,12 @@ impl Shared {
     }
 }
 
+/// A strip swipe multiplier within the range its key allows; `None`, the
+/// default, for a value that is not finite.
+fn swipe_multiplier(value: f64) -> Option<f64> {
+    value.is_finite().then(|| value.clamp(0.1, 10.0))
+}
+
 fn schema_matches(schema: &gio::SettingsSchema, keys: &[(&str, &str)]) -> bool {
     keys.iter().all(|(key, signature)| {
         schema.has_key(key) && schema.key(key).value_type().as_str() == *signature
@@ -572,6 +689,8 @@ fn migrate_layout_mode(
 
 struct GioReader {
     wm: gio::Settings,
+    /// Whether `wm` has `workspace-names` (an array of strings).
+    workspace_names: bool,
     /// `org.gnome.mutter`, when installed with either key read from it.
     mutter: Option<gio::Settings>,
     /// Whether `mutter` has `focus-change-on-pointer-rest` (a boolean).
@@ -584,10 +703,20 @@ struct GioReader {
     layout: Option<gio::Settings>,
     /// `org.tuna.shell.strip`, when installed with `focus-indicator`.
     strip: Option<gio::Settings>,
+    /// Whether `strip` has the `selection-border-*` keys (integers).
+    selection_style: bool,
+    /// Whether `strip` has the `focus-ring-*` keys (an integer, strings).
+    focus_ring: bool,
+    /// Whether `strip` has the `focus-ring-*-gradient` keys (strings).
+    focus_ring_gradients: bool,
     /// Whether `strip` has `touchpad-swipe` (an enum, read as its nick).
     touchpad_swipe: bool,
     /// Whether `strip` has `strip-swipe-fingers` (an enum).
     strip_swipe_fingers: bool,
+    /// Whether `strip` has `strip-swipe-sensitivity` (a double).
+    strip_swipe_sensitivity: bool,
+    /// Whether `strip` has `strip-swipe-friction` (a double).
+    strip_swipe_friction: bool,
     /// Whether `strip` has `open-window-position` (an enum, read as its nick).
     open_position: bool,
     /// Whether `strip` has `center-focused-column` (an enum).
@@ -600,6 +729,8 @@ struct GioReader {
     strip_presets: bool,
     /// Whether `strip` has `insert-hint` (a boolean).
     strip_insert_hint: bool,
+    /// Whether `strip` has `keep-named-workspaces` (a boolean).
+    strip_keep_named: bool,
     /// Whether `strip` has `default-column-width` (a double).
     strip_default_width: bool,
     /// Whether `strip` has `focus-follows-mouse-max-scroll` (a double).
@@ -747,11 +878,51 @@ impl GioReader {
         self.strip = strip
             .filter(|schema| schema_matches(schema, &[(KEY_FOCUS_INDICATOR, "s")]))
             .map(|schema| gio::Settings::new_full(schema, backend, None));
+        self.selection_style = self.strip.is_some()
+            && strip.is_some_and(|schema| {
+                schema_matches(
+                    schema,
+                    &[
+                        (KEY_SELECTION_BORDER_SIZE, "i"),
+                        (KEY_SELECTION_BORDER_RADIUS, "i"),
+                    ],
+                )
+            });
+        self.focus_ring = self.strip.is_some()
+            && strip.is_some_and(|schema| {
+                schema_matches(
+                    schema,
+                    &[
+                        (KEY_FOCUS_RING_WIDTH, "i"),
+                        (KEY_FOCUS_RING_ACTIVE_COLOR, "s"),
+                        (KEY_FOCUS_RING_INACTIVE_COLOR, "s"),
+                        (KEY_FOCUS_RING_URGENT_COLOR, "s"),
+                    ],
+                )
+            });
+        self.focus_ring_gradients = self.strip.is_some()
+            && strip.is_some_and(|schema| {
+                schema_matches(
+                    schema,
+                    &[
+                        (KEY_FOCUS_RING_ACTIVE_GRADIENT, "s"),
+                        (KEY_FOCUS_RING_INACTIVE_GRADIENT, "s"),
+                        (KEY_FOCUS_RING_URGENT_GRADIENT, "s"),
+                    ],
+                )
+            });
         self.touchpad_swipe = self.strip.is_some()
             && strip.is_some_and(|schema| schema_matches(schema, &[(KEY_TOUCHPAD_SWIPE, "s")]));
         self.strip_swipe_fingers = self.strip.is_some()
             && strip
                 .is_some_and(|schema| schema_matches(schema, &[(KEY_STRIP_SWIPE_FINGERS, "s")]));
+        self.strip_swipe_sensitivity = self.strip.is_some()
+            && strip.is_some_and(|schema| {
+                schema_matches(schema, &[(KEY_STRIP_SWIPE_SENSITIVITY, "d")])
+            });
+        self.strip_swipe_friction = self.strip.is_some()
+            && strip
+                .is_some_and(|schema| schema_matches(schema, &[(KEY_STRIP_SWIPE_FRICTION, "d")]));
         self.open_position = self.strip.is_some()
             && strip
                 .is_some_and(|schema| schema_matches(schema, &[(KEY_OPEN_WINDOW_POSITION, "s")]));
@@ -777,6 +948,9 @@ impl GioReader {
                 .is_some_and(|schema| schema_matches(schema, &[(KEY_PRESET_COLUMN_WIDTHS, "ad")]));
         self.strip_insert_hint = self.strip.is_some()
             && strip.is_some_and(|schema| schema_matches(schema, &[(KEY_INSERT_HINT, "b")]));
+        self.strip_keep_named = self.strip.is_some()
+            && strip
+                .is_some_and(|schema| schema_matches(schema, &[(KEY_KEEP_NAMED_WORKSPACES, "b")]));
         self.strip_default_width = self.strip.is_some()
             && strip
                 .is_some_and(|schema| schema_matches(schema, &[(KEY_DEFAULT_COLUMN_WIDTH, "d")]));
@@ -815,6 +989,7 @@ impl GioReader {
         if !schema_matches(wm, &WM_KEYS) {
             return Err(ReadError("wm preferences key/type mismatch".into()));
         }
+        let workspace_names = schema_matches(wm, &[(KEY_WORKSPACE_NAMES, "as")]);
         let wm = gio::Settings::new_full(wm, backend, None);
         let pointer_rest =
             mutter.is_some_and(|schema| schema_matches(schema, &[(KEY_POINTER_REST, "b")]));
@@ -833,20 +1008,27 @@ impl GioReader {
             .collect();
         Ok(Self {
             wm,
+            workspace_names,
             mutter,
             pointer_rest,
             check_alive,
             wayland,
             layout: None,
             strip: None,
+            selection_style: false,
+            focus_ring: false,
+            focus_ring_gradients: false,
             touchpad_swipe: false,
             strip_swipe_fingers: false,
+            strip_swipe_sensitivity: false,
+            strip_swipe_friction: false,
             open_position: false,
             strip_centering: false,
             strip_gaps: false,
             strip_struts: false,
             strip_presets: false,
             strip_insert_hint: false,
+            strip_keep_named: false,
             strip_default_width: false,
             strip_hover_max_scroll: false,
             strip_animations: false,
@@ -890,6 +1072,16 @@ impl NativeReader for GioReader {
                     .set_string(KEY_STRIP_SWIPE_FINGERS, "four")
                     .expect("set the strip-swipe-fingers fixture");
             }
+            if self.strip_swipe_sensitivity {
+                strip
+                    .set_double(KEY_STRIP_SWIPE_SENSITIVITY, 2.0)
+                    .expect("set the strip-swipe-sensitivity fixture");
+            }
+            if self.strip_swipe_friction {
+                strip
+                    .set_double(KEY_STRIP_SWIPE_FRICTION, 4.0)
+                    .expect("set the strip-swipe-friction fixture");
+            }
             if self.strip_default_width {
                 strip
                     .set_double(KEY_DEFAULT_COLUMN_WIDTH, 0.0)
@@ -931,6 +1123,12 @@ impl NativeReader for GioReader {
         strip
             .set_value(key, &value)
             .expect("set the strip key fixture");
+    }
+    #[cfg(test)]
+    fn set_workspace_names(&self, names: &[&str]) {
+        self.wm
+            .set_strv(KEY_WORKSPACE_NAMES, names)
+            .expect("set the workspace-names fixture");
     }
     fn read(&mut self) -> Result<RawWmPreferences, ReadError> {
         // Watches connected BEFORE these reads; GSettings emits `changed`
@@ -976,6 +1174,38 @@ impl NativeReader for GioReader {
                     .value(KEY_FOCUS_INDICATOR)
                     .get::<String>()
                     .ok_or_else(error)?,
+                selection_style: if self.selection_style {
+                    let pixels = |key| strip.value(key).get::<i32>().ok_or_else(error);
+                    Some(RawSelectionStyle {
+                        size: pixels(KEY_SELECTION_BORDER_SIZE)?,
+                        radius: pixels(KEY_SELECTION_BORDER_RADIUS)?,
+                    })
+                } else {
+                    None
+                },
+                focus_ring: if self.focus_ring {
+                    let text = |key| strip.value(key).get::<String>().ok_or_else(error);
+                    Some(RawFocusRing {
+                        width: strip
+                            .value(KEY_FOCUS_RING_WIDTH)
+                            .get::<i32>()
+                            .ok_or_else(error)?,
+                        active: text(KEY_FOCUS_RING_ACTIVE_COLOR)?,
+                        inactive: text(KEY_FOCUS_RING_INACTIVE_COLOR)?,
+                        urgent: text(KEY_FOCUS_RING_URGENT_COLOR)?,
+                        gradients: if self.focus_ring_gradients {
+                            Some(RawRingGradients {
+                                active: text(KEY_FOCUS_RING_ACTIVE_GRADIENT)?,
+                                inactive: text(KEY_FOCUS_RING_INACTIVE_GRADIENT)?,
+                                urgent: text(KEY_FOCUS_RING_URGENT_GRADIENT)?,
+                            })
+                        } else {
+                            None
+                        },
+                    })
+                } else {
+                    None
+                },
                 touchpad_swipe: if self.touchpad_swipe {
                     Some(
                         strip
@@ -993,6 +1223,18 @@ impl NativeReader for GioReader {
                             .get::<String>()
                             .ok_or_else(error)?,
                     )
+                } else {
+                    None
+                },
+                strip_swipe_sensitivity: if self.strip_swipe_sensitivity {
+                    let value = strip.value(KEY_STRIP_SWIPE_SENSITIVITY).get::<f64>();
+                    swipe_multiplier(value.ok_or_else(error)?)
+                } else {
+                    None
+                },
+                strip_swipe_friction: if self.strip_swipe_friction {
+                    let value = strip.value(KEY_STRIP_SWIPE_FRICTION).get::<f64>();
+                    swipe_multiplier(value.ok_or_else(error)?)
                 } else {
                     None
                 },
@@ -1026,6 +1268,16 @@ impl NativeReader for GioReader {
                     Some(
                         strip
                             .value(KEY_INSERT_HINT)
+                            .get::<bool>()
+                            .ok_or_else(error)?,
+                    )
+                } else {
+                    None
+                },
+                keep_named_workspaces: if self.strip_keep_named {
+                    Some(
+                        strip
+                            .value(KEY_KEEP_NAMED_WORKSPACES)
                             .get::<bool>()
                             .ok_or_else(error)?,
                     )
@@ -1134,6 +1386,15 @@ impl NativeReader for GioReader {
             ),
             None => None,
         };
+        let workspace_names = if self.workspace_names {
+            Some(
+                value(KEY_WORKSPACE_NAMES)
+                    .get::<Vec<String>>()
+                    .ok_or_else(error)?,
+            )
+        } else {
+            None
+        };
         Ok(RawWmPreferences {
             focus,
             xwayland_grab_access_rules,
@@ -1143,6 +1404,7 @@ impl NativeReader for GioReader {
             mosaic_overflow,
             launcher_app_ids,
             edge_feedback,
+            workspace_names,
         })
     }
     fn write_layout_mode(&mut self, mode: LayoutMode) {
@@ -1153,6 +1415,9 @@ impl NativeReader for GioReader {
     }
     fn write_open_window_position(&mut self, nick: &'static str) {
         self.write_position(nick);
+    }
+    fn write_center_focused_column(&mut self, nick: &'static str) {
+        self.write_centering(nick);
     }
 }
 impl GioReader {
@@ -1167,6 +1432,13 @@ impl GioReader {
         if let Some(strip) = self.strip.as_ref().filter(|_| self.open_position) {
             if strip.string(KEY_OPEN_WINDOW_POSITION) != nick {
                 let _ = strip.set_string(KEY_OPEN_WINDOW_POSITION, nick);
+            }
+        }
+    }
+    fn write_centering(&self, nick: &str) {
+        if let Some(strip) = self.strip.as_ref().filter(|_| self.strip_centering) {
+            if strip.string(KEY_CENTER_FOCUSED_COLUMN) != nick {
+                let _ = strip.set_string(KEY_CENTER_FOCUSED_COLUMN, nick);
             }
         }
     }
@@ -1268,6 +1540,8 @@ mod tests {
         <value nick='disabled' value='2'/>\
         </enum><schema id='org.tuna.shell.strip' path='/tuna/strip-proof/'>\
         <key name='strip-swipe-fingers' enum='org.tuna.shell.StripSwipeFingers'><default>'three'</default></key>\
+        <key name='strip-swipe-sensitivity' type='d'><range min='0.1' max='10.0'/><default>1.0</default></key>\
+        <key name='strip-swipe-friction' type='d'><range min='0.1' max='10.0'/><default>1.0</default></key>\
         <key name='focus-indicator' type='s'><default>'follow'</default></key>\
         <key name='open-window-position' enum='org.tuna.shell.OpenWindowPosition'><default>'right'</default></key>\
         <key name='center-focused-column' enum='org.tuna.shell.CenterFocusedColumn'><default>'never'</default></key>\
@@ -1442,6 +1716,11 @@ mod tests {
             strip.strip_swipe_fingers.clone()
         };
         assert_eq!(fingers(&first).as_deref(), Some("three"));
+        let tuning = |read: &RawWmPreferences| {
+            let strip = read.strip.as_ref()?;
+            Some((strip.strip_swipe_sensitivity?, strip.strip_swipe_friction?))
+        };
+        assert_eq!(tuning(&first), Some((1.0, 1.0)));
 
         let source = glib::idle_source_new(
             Some("tuna-wm-preferences-open-position-watch-proof"),
@@ -1506,6 +1785,7 @@ mod tests {
             Some(0.25)
         );
         assert_eq!(fingers(&changed).as_deref(), Some("four"));
+        assert_eq!(tuning(&changed), Some((2.0, 4.0)));
         retire(&reader);
     }
 
@@ -1513,8 +1793,17 @@ mod tests {
     /// keys at once, so one the watch missed would hide behind the others.
     #[test]
     fn each_strip_key_changed_alone_is_read_live() {
-        const CHANGES: [(&str, &str); 19] = [
+        const CHANGES: [(&str, &str); 31] = [
             (KEY_FOCUS_INDICATOR, "'ring'"),
+            (KEY_SELECTION_BORDER_SIZE, "14"),
+            (KEY_SELECTION_BORDER_RADIUS, "0"),
+            (KEY_FOCUS_RING_WIDTH, "8"),
+            (KEY_FOCUS_RING_ACTIVE_COLOR, "'#ff0000'"),
+            (KEY_FOCUS_RING_INACTIVE_COLOR, "'#00ff00'"),
+            (KEY_FOCUS_RING_URGENT_COLOR, "'#0000ff'"),
+            (KEY_FOCUS_RING_ACTIVE_GRADIENT, "'#ff0000 #0000ff'"),
+            (KEY_FOCUS_RING_INACTIVE_GRADIENT, "'#00ff00 #000000 90'"),
+            (KEY_FOCUS_RING_URGENT_GRADIENT, "'#0000ff #ffffff 45'"),
             (KEY_CENTER_FOCUSED_COLUMN, "'on-overflow'"),
             (KEY_STRIP_GAPS, "24"),
             (KEY_STRUT_LEFT, "40"),
@@ -1523,11 +1812,14 @@ mod tests {
             (KEY_STRUT_BOTTOM, "30"),
             (KEY_PRESET_COLUMN_WIDTHS, "[0.25, 0.75]"),
             (KEY_INSERT_HINT, "false"),
+            (KEY_KEEP_NAMED_WORKSPACES, "true"),
             (KEY_DEFAULT_COLUMN_WIDTH, "0.25"),
             (KEY_FOCUS_FOLLOWS_MOUSE_MAX_SCROLL, "0.25"),
             (KEY_OPEN_WINDOW_POSITION, "'left'"),
             (KEY_TOUCHPAD_SWIPE, "'gnome'"),
             (KEY_STRIP_SWIPE_FINGERS, "'four'"),
+            (KEY_STRIP_SWIPE_SENSITIVITY, "2.0"),
+            (KEY_STRIP_SWIPE_FRICTION, "4.0"),
             (KEY_ANIMATION_TIME, "0.1"),
             (KEY_WORKSPACE_SWITCH_ANIMATION, "'spring'"),
             (KEY_VIEW_MOVEMENT_ANIMATION, "'off'"),
@@ -1580,9 +1872,36 @@ mod tests {
             assert_ne!(after, before, "{key} was re-read but not picked up");
             before = after;
         }
+        let last = before.unwrap();
+        // The selection's size and radius each read their own key.
+        assert_eq!(
+            last.selection_style
+                .as_ref()
+                .map(crate::windows::SelectionStyle::from),
+            Some(crate::windows::SelectionStyle {
+                size: 14,
+                radius: 0,
+            })
+        );
+        // Each part of the ring reads its own key.
+        let gradient = |from, to, angle| Some(crate::windows::Gradient { from, to, angle });
+        assert_eq!(
+            last.focus_ring
+                .as_ref()
+                .map(crate::windows::FocusRing::from),
+            Some(crate::windows::FocusRing {
+                width: 8,
+                active: [1.0, 0.0, 0.0],
+                inactive: [0.0, 1.0, 0.0],
+                urgent: [0.0, 0.0, 1.0],
+                active_gradient: gradient([1.0, 0.0, 0.0], [0.0, 0.0, 1.0], 180),
+                inactive_gradient: gradient([0.0, 1.0, 0.0], [0.0; 3], 90),
+                urgent_gradient: gradient([0.0, 0.0, 1.0], [1.0; 3], 45),
+            })
+        );
         // Each edge reads its own key.
         assert_eq!(
-            before.unwrap().struts,
+            last.struts,
             Some(crate::windows::StripStruts {
                 left: 40,
                 right: 24,
@@ -1590,6 +1909,100 @@ mod tests {
                 bottom: 30,
             })
         );
+        retire(&reader);
+    }
+
+    /// A schema from before the gradient keys keeps the ring's width and
+    /// colours (#2027).
+    #[test]
+    fn a_schema_without_ring_gradients_keeps_the_ring_keys() {
+        let dir = tempfile::tempdir().unwrap();
+        let shipped = include_str!("../../../share/glib-2.0/schemas/org.tuna.shell.gschema.xml");
+        let (before, rest) = shipped
+            .split_once("<key name=\"focus-ring-active-gradient\"")
+            .unwrap();
+        let (_, after) = rest
+            .split_once("<key name=\"center-focused-column\"")
+            .unwrap();
+        let older = format!("{before}<key name=\"center-focused-column\"{after}").replace(
+            "<default>'#7fc8ff'</default>",
+            "<default>'#ff0000'</default>",
+        );
+        assert!(!older.contains("-gradient\""));
+        std::fs::write(dir.path().join("ship.gschema.xml"), older).unwrap();
+        compile(
+            dir.path(),
+            &format!("<schemalist>{ENUM_XML}{WM_XML}</schemalist>"),
+        );
+        let (wake, mut loop_) = wake_loop();
+        let reader = gio_reader(&wake, dir.path().to_path_buf(), false, false);
+        let raw = completed(&reader, &mut loop_, Instant::now());
+        let ring = raw.strip.unwrap().focus_ring.unwrap();
+        assert_eq!(ring.gradients, None);
+        assert_eq!(
+            crate::windows::FocusRing::from(&ring),
+            crate::windows::FocusRing {
+                active: [1.0, 0.0, 0.0],
+                ..crate::windows::FocusRing::default()
+            }
+        );
+        retire(&reader);
+    }
+
+    /// `workspace-names` alone causes the re-read, and with
+    /// `keep-named-workspaces` on says how many workspaces to keep (#2006).
+    #[test]
+    fn workspace_names_changed_alone_are_read_live() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(
+            dir.path().join("ship.gschema.xml"),
+            include_str!("../../../share/glib-2.0/schemas/org.tuna.shell.gschema.xml"),
+        )
+        .unwrap();
+        let wm = WM_XML.replace(
+            "</schema>",
+            "<key name='workspace-names' type='as'><default>[]</default></key></schema>",
+        );
+        compile(
+            dir.path(),
+            &format!("<schemalist>{ENUM_XML}{wm}</schemalist>"),
+        );
+        let (wake, mut loop_) = wake_loop();
+        // A frozen poll clock: only the `changed` callback may re-read.
+        let poll_at = Instant::now();
+        let reader = gio_reader(&wake, dir.path().to_path_buf(), false, false);
+        let first = completed(&reader, &mut loop_, poll_at);
+        assert_eq!(first.workspace_names, Some(Vec::new()));
+        assert_eq!(
+            first.strip.as_ref().and_then(|s| s.keep_named_workspaces),
+            Some(false),
+            "off by default"
+        );
+        let mut change = |act: fn(&dyn NativeReader)| {
+            let source = glib::idle_source_new(None, glib::Priority::DEFAULT, move || {
+                LOCAL.with(|local| {
+                    let local = local.borrow();
+                    act(local.as_ref().unwrap().native.as_deref().unwrap());
+                });
+                glib::ControlFlow::Break
+            });
+            source.attach(Some(&reader.shared.context));
+            completed(&reader, &mut loop_, poll_at)
+        };
+        let named = change(|native| native.set_workspace_names(&["Mail", "", "Code", " "]));
+        assert_eq!(
+            named.workspace_names.as_deref(),
+            Some(["Mail", "", "Code", " "].map(String::from).as_slice())
+        );
+        assert_eq!(named.kept_workspaces(), 0, "the key is off");
+        let mut kept = change(|native| native.set_strip_key(KEY_KEEP_NAMED_WORKSPACES, "true"));
+        assert_eq!(kept.kept_workspaces(), 3, "up to the last name");
+        kept.workspace_names = Some(vec!["Name".into(); 40]);
+        assert_eq!(kept.kept_workspaces(), 36);
+        kept.workspace_names = Some(vec![String::new(), " ".into()]);
+        assert_eq!(kept.kept_workspaces(), 0, "every name is blank");
+        kept.workspace_names = None;
+        assert_eq!(kept.kept_workspaces(), 0, "no such key");
         retire(&reader);
     }
 
@@ -1605,6 +2018,7 @@ mod tests {
         let raw = completed(&reader, &mut loop_, Instant::now());
         assert_eq!(raw.focus.focus_change_on_pointer_rest, None);
         assert_eq!(raw.focus.check_alive_timeout_ms, None);
+        assert_eq!(raw.workspace_names, None);
         // Mutter's built-in grab rules alone then apply.
         assert_eq!(raw.xwayland_grab_access_rules, None);
         let mut policy = FocusPolicy::default();
@@ -1946,6 +2360,25 @@ mod tests {
     }
 
     #[test]
+    fn focus_mode_writes_are_read_back_live() {
+        let dir = tempfile::tempdir().unwrap();
+        compile(
+            dir.path(),
+            &format!("<schemalist>{ENUM_XML}{WM_XML}{STRIP_XML}</schemalist>"),
+        );
+        let (wake, mut loop_) = wake_loop();
+        let poll_at = Instant::now();
+        let reader = gio_reader(&wake, dir.path().to_path_buf(), false, false);
+        let mode = |raw: RawWmPreferences| raw.strip.and_then(|strip| strip.center_focused_column);
+        let first = completed(&reader, &mut loop_, poll_at);
+        assert_eq!(mode(first).as_deref(), Some("never"));
+        reader.write_center_focused_column("on-overflow");
+        let changed = completed(&reader, &mut loop_, poll_at);
+        assert_eq!(mode(changed).as_deref(), Some("on-overflow"));
+        retire(&reader);
+    }
+
+    #[test]
     fn ship_schema_has_one_layout_mode_instead_of_two_enabled_keys() {
         let dir = tempfile::tempdir().unwrap();
         let xml = include_str!("../../../share/glib-2.0/schemas/org.tuna.shell.gschema.xml");
@@ -2009,6 +2442,43 @@ mod tests {
         for (nick, count) in [("three", Some(3)), ("four", Some(4)), ("disabled", None)] {
             settings.set_string(KEY_STRIP_SWIPE_FINGERS, nick).unwrap();
             assert_eq!(StripSwipeFingers::from_nick(nick).count(), count);
+        }
+    }
+
+    #[test]
+    fn ship_schema_keeps_niris_strip_swipe_tuning_by_default() {
+        let dir = tempfile::tempdir().unwrap();
+        let xml = include_str!("../../../share/glib-2.0/schemas/org.tuna.shell.gschema.xml");
+        compile(dir.path(), xml);
+        let schemas = gio::SettingsSchemaSource::from_directory(dir.path(), None, false).unwrap();
+        let schema = schemas.lookup(STRIP_SCHEMA, false).unwrap();
+        let backend = gio::memory_settings_backend_new();
+        let settings = gio::Settings::new_full(&schema, Some(&backend), None);
+        for key in [KEY_STRIP_SWIPE_SENSITIVITY, KEY_STRIP_SWIPE_FRICTION] {
+            assert!(schema_matches(&schema, &[(key, "d")]), "{key}");
+            assert_eq!(settings.double(key), 1.0, "{key}");
+            for (value, allowed) in [(0.1, true), (10.0, true), (0.05, false), (10.5, false)] {
+                let value = value.to_variant();
+                assert_eq!(
+                    schema.key(key).range_check(&value),
+                    allowed,
+                    "{key} {value}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn strip_swipe_multipliers_are_finite_and_in_range() {
+        for (value, read) in [
+            (1.0, Some(1.0)),
+            (0.0, Some(0.1)),
+            (-3.0, Some(0.1)),
+            (50.0, Some(10.0)),
+            (f64::NAN, None),
+            (f64::INFINITY, None),
+        ] {
+            assert_eq!(swipe_multiplier(value), read, "{value}");
         }
     }
 

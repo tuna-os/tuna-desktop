@@ -10,7 +10,7 @@ use crate::touch_gesture::{Allowed, Gesture, Output, TouchGestures};
 use crate::touchpad_swipe::Orientation;
 use crate::windows::ManagerInput;
 
-use super::Runtime;
+use super::{Runtime, SwipeTarget};
 
 /// `BTN_LEFT`: the overview previews' press.
 const OVERVIEW_BUTTON: u32 = 0x110;
@@ -29,6 +29,7 @@ pub(super) struct RuntimeTouch {
     overview_swipes: u64,
     workspace_swipes: u64,
     osk_edge_drags: u64,
+    strip_swipes: u64,
     last: Option<Gesture>,
     /// The latest touch event's time (the input clock): the swipe
     /// trackers' velocity history must stay on one clock.
@@ -48,6 +49,11 @@ impl Runtime {
             overview_swipe: normal,
             workspace_swipe: normal && !self.control.overview_open(),
             osk_edge_drag: normal && !osk_shown,
+            // A touchpad swipe already under way keeps its tracker.
+            strip_swipe: normal
+                && !self.control.overview_open()
+                && self.manager.session_mode() == crate::windows::SessionMode::Scroll
+                && matches!(self.swipe_target, SwipeTarget::None),
         }
     }
 
@@ -72,9 +78,14 @@ impl Runtime {
                     .into_iter()
                     .map(|(rect, _)| rect)
                     .collect();
-                self.touch
+                let outputs = self
+                    .touch
                     .gestures
-                    .down(slot, pos, time, &monitors, allowed)
+                    .down(slot, pos, time, &monitors, allowed);
+                if allowed.strip_swipe && self.manager.touch_lands_on_top_bar(&self.state, pos) {
+                    self.touch.gestures.arm_top_bar(slot, allowed);
+                }
+                outputs
             }
             ManagerInput::TouchMotion { slot, pos, time } => {
                 self.touch.gestures.motion(slot, pos, time, allowed)
@@ -94,13 +105,14 @@ impl Runtime {
         for output in outputs {
             match output {
                 Output::Claim(gesture) => {
-                    self.manager.cancel_client_touches(&mut self.state);
+                    self.manager.claim_touches(&mut self.state);
                     self.cancel_touch_overview();
                     self.touch.last = Some(gesture);
                     match gesture {
                         Gesture::OverviewSwipe => self.touch.overview_swipes += 1,
                         Gesture::WorkspaceSwipe => self.touch.workspace_swipes += 1,
                         Gesture::OskEdgeDrag => self.touch.osk_edge_drags += 1,
+                        Gesture::StripSwipe => self.touch.strip_swipes += 1,
                     }
                     // The recognizer already committed the axis
                     // (Clutter.PanGesture), so the tracker starts at once,
@@ -115,12 +127,28 @@ impl Runtime {
                             self.begin_swipe_target(Orientation::Horizontal, time)
                         }
                         Gesture::OskEdgeDrag => {}
+                        // The touchpad's tuning would move the view off
+                        // the finger.
+                        Gesture::StripSwipe => {
+                            let tuning = crate::strip_swipe::SwipeTuning::default();
+                            self.swipe_target =
+                                if self
+                                    .manager
+                                    .strip_swipe_begin(&mut self.state, time, tuning)
+                                {
+                                    SwipeTarget::Strip
+                                } else {
+                                    SwipeTarget::None
+                                };
+                        }
                     }
                 }
                 Output::PanUpdate { delta, time } => {
                     let rtl = self.input_settings.right_to_left;
+                    let strip_units = self.manager.strip_touch_units(&self.state);
                     if let Some(gesture) = self.touch.last {
-                        if let Some(step) = touch_swipe_step(gesture, delta, size, rtl) {
+                        if let Some(step) = touch_swipe_step(gesture, delta, size, strip_units, rtl)
+                        {
                             self.update_swipe_target(step, time);
                         }
                     }
@@ -138,7 +166,7 @@ impl Runtime {
     /// The lock engaged or released: every touch is taken from whoever
     /// had it, and recognized gestures cancel.
     pub(super) fn reset_touch_ownership(&mut self) {
-        self.manager.cancel_client_touches(&mut self.state);
+        self.manager.claim_touches(&mut self.state);
         self.cancel_touch_overview();
         let time = self.touch.time;
         let outputs = self.touch.gestures.cancel(time);
@@ -224,6 +252,7 @@ impl Runtime {
             "overview_swipe": self.touch.overview_swipes,
             "workspace_swipe": self.touch.workspace_swipes,
             "osk_edge_drag": self.touch.osk_edge_drags,
+            "strip_swipe": self.touch.strip_swipes,
         });
         doc["last_gesture"] = serde_json::json!(self.touch.last.map(Gesture::name));
         doc["overview_press"] = serde_json::json!(self.touch.overview.is_some());
@@ -237,20 +266,24 @@ impl Runtime {
 /// the screen as the tracker's distance, in touchpad units so the
 /// trackers' base distances move 1:1 with the fingers. Horizontal
 /// trackers negate once more right-to-left (swipeTracker.js:593-595).
+/// The strip's tracker takes `strip_units` per pixel instead
+/// ([`crate::windows::WindowManager::strip_touch_units`]).
 /// `None` for a gesture that drives no tracker.
 fn touch_swipe_step(
     gesture: Gesture,
     delta: Point<f64, Logical>,
     size: Size<i32, Logical>,
+    strip_units: f64,
     rtl: bool,
 ) -> Option<f64> {
+    let sideways = |step: f64| Some(if rtl { -step } else { step });
     match gesture {
         Gesture::OverviewSwipe => Some(-delta.y * TOUCHPAD_BASE_HEIGHT / f64::from(size.h.max(1))),
         Gesture::WorkspaceSwipe => {
             let width = f64::from(size.w + crate::workspace_slide::WORKSPACE_SPACING).max(1.0);
-            let step = -delta.x * TOUCHPAD_BASE_WIDTH / width;
-            Some(if rtl { -step } else { step })
+            sideways(-delta.x * TOUCHPAD_BASE_WIDTH / width)
         }
+        Gesture::StripSwipe => sideways(-delta.x * strip_units),
         Gesture::OskEdgeDrag => None,
     }
 }
@@ -266,27 +299,47 @@ mod tests {
         // Fingers up the whole screen height: the overview's whole step,
         // opening (GNOME's sign), whatever natural scrolling says.
         assert_eq!(
-            touch_swipe_step(Gesture::OverviewSwipe, p(0.0, -768.0), size, false),
+            touch_swipe_step(Gesture::OverviewSwipe, p(0.0, -768.0), size, 1.0, false),
             Some(TOUCHPAD_BASE_HEIGHT)
         );
         assert_eq!(
-            touch_swipe_step(Gesture::OverviewSwipe, p(0.0, 384.0), size, false),
+            touch_swipe_step(Gesture::OverviewSwipe, p(0.0, 384.0), size, 1.0, false),
             Some(-TOUCHPAD_BASE_HEIGHT / 2.0)
         );
         // Fingers left one workspace pitch: the next workspace, whole;
         // right-to-left reverses it.
         let pitch = f64::from(1024 + crate::workspace_slide::WORKSPACE_SPACING);
         assert_eq!(
-            touch_swipe_step(Gesture::WorkspaceSwipe, p(-pitch, 0.0), size, false),
+            touch_swipe_step(Gesture::WorkspaceSwipe, p(-pitch, 0.0), size, 1.0, false),
             Some(TOUCHPAD_BASE_WIDTH)
         );
         assert_eq!(
-            touch_swipe_step(Gesture::WorkspaceSwipe, p(-pitch, 0.0), size, true),
+            touch_swipe_step(Gesture::WorkspaceSwipe, p(-pitch, 0.0), size, 1.0, true),
             Some(-TOUCHPAD_BASE_WIDTH)
         );
         assert_eq!(
-            touch_swipe_step(Gesture::OskEdgeDrag, p(0.0, -90.0), size, false),
+            touch_swipe_step(Gesture::OskEdgeDrag, p(0.0, -90.0), size, 1.0, false),
             None
         );
+    }
+
+    #[test]
+    fn the_strip_stays_under_a_touch_from_the_top_bar() {
+        let p = |x: f64, y: f64| Point::<f64, Logical>::from((x, y));
+        // A finger across the whole work area moves the view by its
+        // width: the strip tracker's 1200 units (`strip_touch_units`).
+        let step = |delta, rtl| {
+            touch_swipe_step(
+                Gesture::StripSwipe,
+                delta,
+                Size::from((1024, 768)),
+                1200.0 / 1000.0,
+                rtl,
+            )
+        };
+        assert_eq!(step(p(-1000.0, 0.0), false), Some(1200.0));
+        assert_eq!(step(p(500.0, 0.0), false), Some(-600.0));
+        // `update_swipe_target` undoes the right-to-left flip.
+        assert_eq!(step(p(-1000.0, 0.0), true), Some(-1200.0));
     }
 }

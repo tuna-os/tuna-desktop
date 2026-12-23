@@ -3,6 +3,7 @@
 import importlib.machinery
 import importlib.util
 import io
+import os
 import re
 import subprocess
 import sys
@@ -83,6 +84,79 @@ class ProofCommands(unittest.TestCase):
         self.assertEqual(self.run_helper("count", "lock-type", "●"), (0, "2\n"))
 
 
+class WeekLater(unittest.TestCase):
+    """`week-later` reads the calendar's two-digit day numbers a step apart."""
+
+    TODAY = "2026-12-23"
+
+    def run_log(self, log, today):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "spoken.log"
+            path.write_text(log, encoding="utf-8")
+            out, err = io.StringIO(), io.StringIO()
+            with redirect_stdout(out), redirect_stderr(err):
+                status = m.main(["tuna-orca-speech.py", "week-later", str(path), "day", "week", today])
+        return status, out.getvalue(), err.getvalue()
+
+    def week_later(self, first, second, today=TODAY):
+        return self.run_log("\n".join(["=== day", *first, "=== week", *second]) + "\n", today)
+
+    def test_the_first_day_and_the_day_a_week_later_pass_and_are_printed(self):
+        self.assertEqual(
+            self.week_later(["tab", "29", "button."], ["down", "06", "button."]),
+            (0, "29\n06\n", ""))
+
+    def test_the_length_of_the_month_before_counts(self):
+        for today, first, second in (
+                ("2027-01-15", "27", "03"),  # December of the year before
+                ("2028-03-10", "27", "05"),  # leap February
+                ("2027-03-10", "28", "07"),
+                # March 1 2027 is a Monday: a Monday week start shows a full
+                # week of February first.
+                ("2027-03-31", "22", "01"),
+                ("2026-12-01", "30", "07")):
+            with self.subTest(today):
+                self.assertEqual(self.week_later([first], [second], today),
+                                 (0, f"{first}\n{second}\n", ""))
+
+    def test_the_same_numbers_fail_after_a_month_of_another_length(self):
+        self.assertEqual(self.week_later(["27"], ["05"], "2027-03-10")[0], 1)
+        self.assertEqual(self.week_later(["29"], ["06"], "2027-01-15")[0], 1)
+
+    def test_any_other_interval_fails(self):
+        for second in ("05", "07", "13", "29", "30"):
+            status, out, err = self.week_later(["29"], [second])
+            self.assertEqual((status, out), (1, ""), second)
+            self.assertIn(second, err)
+
+    def test_a_first_day_outside_the_last_week_of_the_month_before_fails(self):
+        # Each pair is seven days apart; the grid never starts there.
+        for first, second in (("23", "30"), ("01", "08"), ("31", "08"), ("00", "07")):
+            status, out, err = self.week_later([first], [second])
+            self.assertEqual((status, out), (1, ""), first)
+            self.assertIn(f"'{first}'", err)
+
+    def test_a_step_without_a_day_number_fails_and_reports_what_was_said(self):
+        for other in ([], ["tab", "button."], ["6"], ["006"], ["06 button"],
+                      ["Sunday, December 6 2026"]):
+            for steps, name in (((other, ["06"]), "day"), ((["29"], other), "week")):
+                status, out, err = self.week_later(*steps)
+                self.assertEqual((status, out), (1, ""), other)
+                self.assertIn(f"'{name}'", err)
+                for line in other:
+                    self.assertIn(line, err)
+
+    def test_two_distinct_numbers_in_a_step_fail_but_a_repeat_does_not(self):
+        self.assertEqual(self.week_later(["29", "29"], ["06"])[0], 0)
+        self.assertEqual(self.week_later(["29", "06"], ["06"])[0], 1)
+        self.assertEqual(self.week_later(["29"], ["29", "06"])[0], 1)
+
+    def test_a_missing_marker_fails(self):
+        status, out, err = self.run_log("=== day\n29\n", self.TODAY)
+        self.assertEqual((status, out), (1, ""))
+        self.assertIn("'week'", err)
+
+
 class Report(unittest.TestCase):
     """`report` shows a whole recording and fails when it is incomplete."""
 
@@ -126,6 +200,108 @@ class Report(unittest.TestCase):
         status, _, err = self.report("", "one")
         self.assertEqual(status, 1)
         self.assertIn("one", err)
+
+
+class Failures(unittest.TestCase):
+    """The proof's own fail() and calendar gate, run on a scripted Orca."""
+
+    PROOF = (ROOT / "scripts/tuna-orca-speech-proof").read_text(encoding="utf-8")
+    TODAY, DAY, WEEK = "2026-12-23", "29", "06"
+    HEARD = {
+        "calendar": ["Previous month", "button."],
+        "calendar-next": ["Next month", "button."],
+        "calendar-day": [DAY, "button."],
+        "calendar-week": [WEEK, "button."],
+        "calendar-close": ["Date and Time", "menu.", "Alpha button"],
+    }
+
+    def shell(self, body, actions="true"):
+        """Run `body` after the proof's pass() and fail(); (status, stderr, assertions)."""
+        functions = self.PROOF[self.PROOF.index("\npass() {"):self.PROOF.index("\ncstate() {")]
+        with tempfile.TemporaryDirectory() as tmp:
+            # The helper, without its waits: the scripted speech is all there.
+            python = Path(tmp) / "python"
+            python.write_text(
+                '#!/bin/sh\nlib="$1"; command="$2"; shift 2\n'
+                'if [ "$command" = expect ]; then log="$1"; mark="$2"; shift 3; set -- "$log" "$mark" 0 "$@"; fi\n'
+                f'exec "{sys.executable}" "$lib" "$command" "$@"\n', encoding="utf-8")
+            python.chmod(0o755)
+            setup = (
+                'set -eu\nARTIFACTS="$1" LIB="$2" PY="$1/python"\n'
+                'ASSERTIONS="$1/assertions.txt" SPOKEN="$1/spoken.log" LOG="$1/nested.log" CSTATE="$1/state"\n'
+                ': >"$ASSERTIONS"; : >"$SPOKEN"; : >"$LOG"\n'
+                'snapshot_state() { echo snapshot >>"$LOG"; }\nsleep() { :; }\ncstate() { return "${FOCUS:-0}"; }\n')
+            done = subprocess.run(
+                ["sh", "-c", setup + functions + "\n" + body, "sh", tmp,
+                 str(ROOT / "scripts/lib/tuna-orca-speech.py")],
+                capture_output=True, encoding="utf-8",
+                env={**os.environ, "GITHUB_ACTIONS": actions, "LC_ALL": "C.UTF-8"})
+            return done.returncode, done.stderr, (Path(tmp) / "assertions.txt").read_text(encoding="utf-8")
+
+    def calendar(self, focus=0, **heard):
+        """The calendar gate when Orca says `heard` instead at those steps."""
+        spoken = {**self.HEARD, **{k.replace("_", "-"): v for k, v in heard.items()}}
+        cases = "".join(
+            f"{name}) printf '%s\\n' {' '.join(repr(line) for line in lines)} ;;\n" if lines
+            else f"{name}) ;;\n" for name, lines in spoken.items())
+        start = self.PROOF.index("# ---- G-ORCA-SPEECH-CALENDAR")
+        block = self.PROOF[start:self.PROOF.index("# ---- ", start + 1)]
+        said = self.PROOF[self.PROOF.index("\nsaid() {"):self.PROOF.index("\n}\n", self.PROOF.index("\nsaid() {")) + 3]
+        step = f'step() {{ {{ echo "=== $1"; case "$1" in {cases}esac; }} >>"$SPOKEN"; }}\n'
+        # The walk is judged against the scripted day, whatever day it is now.
+        date = f'date() {{ [ "$*" = +%Y-%m-%d ] && echo {self.TODAY}; }}\n'
+        return self.shell(f"FOCUS={focus}\n{said}{step}{date}{block}")
+
+    def annotations(self, stderr):
+        return [line for line in stderr.splitlines() if line.startswith("::")]
+
+    def test_a_failure_is_one_escaped_annotation(self):
+        status, err, assertions = self.shell('fail G-X "$(printf \'50%% off%%0A\\r\\nnext\')"')
+        self.assertEqual(status, 1)
+        self.assertEqual(self.annotations(err), ["::error title=G-X::50%25 off%250A%0D%0Anext"])
+        self.assertIn("tuna-orca-speech-proof: G-X FAIL: 50% off%0A", err)
+        self.assertIn("snapshot", err)
+        # The ledger reads one result per line.
+        self.assertEqual(len(assertions.splitlines()), 1)
+        self.assertTrue(assertions.startswith("G-X fail 50% off%0A"))
+
+    def test_nothing_is_annotated_outside_github_actions(self):
+        for actions in ("", "false"):
+            status, err, assertions = self.shell("fail G-X broken", actions)
+            self.assertEqual((status, self.annotations(err)), (1, []))
+            self.assertEqual(assertions, "G-X fail broken\n")
+
+    def test_the_calendar_walk_passes_as_specified(self):
+        status, err, assertions = self.calendar()
+        self.assertEqual((status, self.annotations(err)), (0, []), err)
+        self.assertTrue(assertions.startswith("G-ORCA-SPEECH-CALENDAR pass "))
+        self.assertIn(f"Tab: '{self.DAY}', 'button.'", assertions)
+        self.assertIn(f"a week later: '{self.WEEK}', 'button.'", assertions)
+
+    def test_every_calendar_failure_names_itself_and_lists_all_five_steps(self):
+        for heard, reason in (
+                ({"calendar": ["Clear", "button."]}, "'Previous month'"),
+                ({"calendar_next": ["button.", "Next month"]}, "'Next month'"),
+                ({"calendar_next": []}, "'Next month'"),
+                ({"calendar_day": ["tab", "button."]}, "'calendar-day' Orca spoke 0 day numbers"),
+                ({"calendar_day": ["22", "button."]}, "'calendar-day' spoke '22'"),
+                ({"calendar_day": ["button.", self.DAY]}, f"'{self.DAY}', 'button.'"),
+                ({"calendar_week": [self.DAY, "button."]}, f"'calendar-week' spoke '{self.DAY}', not '{self.WEEK}'"),
+                ({"calendar_week": ["button.", self.WEEK]}, f"'{self.WEEK}', 'button.'"),
+                ({"calendar_close": ["Alpha button"]}, "'Date and Time'"),
+                ({"focus": 1}, "did not return the keyboard to Alpha")):
+            with self.subTest(heard):
+                status, err, assertions = self.calendar(**heard)
+                self.assertEqual(status, 1)
+                self.assertTrue(assertions.startswith("G-ORCA-SPEECH-CALENDAR fail "), assertions)
+                self.assertEqual(len(assertions.splitlines()), 1)
+                found = self.annotations(err)
+                self.assertEqual(len(found), 1)
+                self.assertIn(reason, found[0].split("%0A")[0])
+                spoken = {**self.HEARD, **{k.replace("_", "-"): v for k, v in heard.items() if k != "focus"}}
+                self.assertEqual(found[0].split("%0A")[1:], [
+                    line for name, lines in spoken.items()
+                    for line in (f"=== {name}", *(lines or ["(silent)"]))])
 
 
 class GnomeReferenceRecorder(unittest.TestCase):

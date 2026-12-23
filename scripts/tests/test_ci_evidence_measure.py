@@ -258,6 +258,70 @@ class Measures(unittest.TestCase):
         self.assertEqual(tool.spread([]), {"n": 0, "median": None, "p90": None})
 
 
+class JobDurations(unittest.TestCase):
+    HEADER = ("| Job | Before median / p90 min (n) | After median / p90 min (n) | Change of the median "
+              "| Before failed/decided | After failed/decided |")
+
+    @staticmethod
+    def report(before, after):
+        """One push run per list of jobs; the runs of `after` start after the split."""
+        runs = [run(n) for n in range(1, len(before) + 1)]
+        runs += [run(100 + n, "2026-12-23T10:00:00Z") for n in range(len(after))]
+        return build(runs, {**dict(enumerate(before, 1)), **dict(enumerate(after, 100))})
+
+    def rows(self, report, event="push"):
+        section = tool.markdown(report).split("\n## Job durations\n")[1].split("\n## ")[0]
+        lines = section.split(f"\n### Event: {event}\n")[1].split("\n### ")[0].splitlines()
+        return lines[lines.index(self.HEADER) + 2:] if self.HEADER in lines else lines
+
+    def test_only_successful_timed_jobs_are_timed(self):
+        measured = scope([run(1), run(2)], {
+            1: [job("lane", 0, 40)],
+            2: [job("lane", 0, 1, "failure"), job("lane", 0, 2, "cancelled"), job("lane", 0, 3, "skipped"),
+                job("lane", 0, None), job("lane", 9, 5)]}, name="push")["job_durations"]
+        self.assertEqual(measured, {"lane": {"seconds": {"n": 1, "median": 2400, "p90": 2400},
+                                             "failed": 1, "decided": 4}})
+
+    def test_a_run_gives_one_sample_from_its_latest_successful_attempt(self):
+        first, second = job("lane", 0, 40, run_attempt=1), job("lane", 60, 90, run_attempt=2)
+        failed = job("lane", 100, 101, "failure", run_attempt=3)
+        for listed in ([first, second, failed], [failed, second, first]):
+            measured = scope([run(1)], {1: listed}, name="push")["job_durations"]["lane"]
+            self.assertEqual(measured["seconds"], {"n": 1, "median": 1800, "p90": 1800})
+            self.assertEqual((measured["failed"], measured["decided"]), (1, 3))
+
+    def test_failed_and_decided_count_every_attempt(self):
+        report = self.report([[job("lane", 0, 5, "failure"), job("lane", 10, 20)], [job("lane", 0, 9, "timed_out")],
+                              [job("lane", 0, 9, "cancelled"), job("never", 0, 9, "skipped")]],
+                             [[job("lane", 0, 5)]])
+        self.assertEqual(self.rows(report), ["| `lane` | 10.0 / 10.0 (1) | 5.0 / 5.0 (1) | -50.0% | 2/3 | 0/1 |"])
+
+    def test_a_job_in_only_one_window_prints_n_a(self):
+        report = self.report([[job("gone", 0, 20)]], [[job("new", 0, 10), job("broken", 0, 1, "failure")]])
+        self.assertEqual(self.rows(report), ["| `gone` | 20.0 / 20.0 (1) | n/a | n/a | 0/1 | n/a |",
+                                             "| `new` | n/a | 10.0 / 10.0 (1) | n/a | n/a | 0/1 |",
+                                             "| `broken` | n/a | n/a | n/a | n/a | 1/1 |"])
+
+    def test_rows_are_ordered_by_the_larger_median_then_name(self):
+        report = self.report([[job("b", 0, 10), job("a", 0, 10), job("shrunk", 0, 40), job("grown", 0, 1)]],
+                             [[job("b", 0, 10), job("a", 0, 5), job("shrunk", 0, 2), job("grown", 0, 30)]])
+        self.assertEqual([row.split("`")[1] for row in self.rows(report)], ["shrunk", "grown", "a", "b"])
+
+    def test_rows_are_capped_and_the_rest_counted(self):
+        names = [f"j{n:02}" for n in range(43)]
+        rows = self.rows(self.report([[job(name) for name in names]], []))
+        self.assertEqual([row.split("`")[1] for row in rows if row.startswith("|")], names[:40])
+        self.assertIn("3 more jobs are left out; report.json has them all.", rows)
+        rows = self.rows(self.report([[job(name) for name in names[:40]]], []))
+        self.assertEqual(len(rows), 40)
+
+    def test_events_have_their_own_tables_and_names_are_escaped(self):
+        report = build([run(1), run(2, event="pull_request")], {1: [job("a|b", 0, 10)], 2: [job("lane", 0, 20)]})
+        self.assertEqual(self.rows(report), ["| `a\\|b` | 10.0 / 10.0 (1) | n/a | n/a | 0/1 | n/a |"])
+        self.assertEqual(self.rows(report, "pull_request"), ["| `lane` | 20.0 / 20.0 (1) | n/a | n/a | 0/1 | n/a |"])
+        self.assertIn("No job succeeded or failed in the runs read.", self.rows(build([])))
+
+
 class Uploads(unittest.TestCase):
     def test_default_step_names(self):
         for name, expected in ((UPLOAD, True), ("Run actions/upload-artifact@0123abc", True),
@@ -386,13 +450,13 @@ class Workflow(unittest.TestCase):
     """Reads the text: only the standard library is available."""
     TEXT = (tool.WORKFLOWS / "ci-evidence-measure.yml").read_text(encoding="utf-8")
 
-    def test_the_issue_input_offers_only_the_two_issues(self):
+    def test_the_issue_input_offers_only_the_three_issues(self):
         block = re.search(r"^      issue:\n((?: {8}.*\n)+)", self.TEXT, re.M)
         self.assertIsNotNone(block, "no issue input")
         lines = [line.strip() for line in block[1].splitlines()]
         self.assertIn("type: choice", lines)
         self.assertIn("default: '2103'", lines)
-        self.assertEqual(lines[lines.index("options:") + 1:], ["- '2103'", "- '2144'"])
+        self.assertEqual(lines[lines.index("options:") + 1:], ["- '2103'", "- '2144'", "- '2057'"])
 
     def test_the_post_job_takes_the_issue_through_env(self):
         post = self.TEXT.split("\n  post:\n")[1]
@@ -401,7 +465,7 @@ class Workflow(unittest.TestCase):
         script = post.split("        run: ")[1]
         self.assertIn('gh issue comment "$ISSUE" ', script)
         self.assertNotIn("${{", script)
-        self.assertNotRegex(post, r"2103|2144")
+        self.assertNotRegex(post, r"2103|2144|2057")
 
 
 if __name__ == "__main__":
