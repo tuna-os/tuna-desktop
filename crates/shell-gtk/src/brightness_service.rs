@@ -16,6 +16,43 @@ const XML: &str = r#"<node><interface name="org.gnome.Shell.Brightness">
 <signal name="BrightnessChanged"/>
 </interface></node>"#;
 type Done = Box<dyn FnOnce(Result<f64, String>)>;
+/// The policy fields one request sets. A request deferred behind a write is
+/// kept as this, never as a whole `Policy`: the write in flight has not
+/// committed yet, so a copy taken then would put its old values back (#2401).
+#[derive(Clone, Copy, Debug, Default)]
+struct PolicyChange {
+    dimming: Option<bool>,
+    auto: Option<f64>,
+    idle: Option<f64>,
+}
+impl PolicyChange {
+    fn onto(self, policy: Policy) -> Policy {
+        Policy {
+            dimming: self.dimming.unwrap_or(policy.dimming),
+            idle: self.idle.unwrap_or(policy.idle),
+            auto: self.auto.unwrap_or(policy.auto),
+        }
+    }
+    /// Both changes; `later` wins where they set the same field.
+    fn then(self, later: Self) -> Self {
+        Self {
+            dimming: later.dimming.or(self.dimming),
+            auto: later.auto.or(self.auto),
+            idle: later.idle.or(self.idle),
+        }
+    }
+    /// The part that is accepted without a backlight.
+    fn without_hardware(self) -> Self {
+        Self {
+            dimming: self.dimming.filter(|dimming| !dimming),
+            auto: self.auto.filter(|auto| *auto < 0.0),
+            idle: self.idle,
+        }
+    }
+    fn needs_hardware(self) -> bool {
+        self.dimming == Some(true) || self.auto.is_some_and(|auto| auto >= 0.0)
+    }
+}
 pub struct Controller {
     model: RefCell<Model>,
     outputs: Rc<dyn Fn() -> Vec<tuna_output::NativeOutputInfo>>,
@@ -26,9 +63,9 @@ pub struct Controller {
     busy: Cell<bool>,
     available: Cell<bool>,
     idle_requested: Cell<Option<f64>>,
-    /// The latest dimming / auto-brightness policy that arrived while a
-    /// write was in flight; applied when it completes (gsd-power never retries).
-    policy_requested: Cell<Option<(Policy, bool)>>,
+    /// The dimming / auto-brightness changes that arrived while a write was
+    /// in flight; applied when it completes (gsd-power never retries).
+    policy_requested: Cell<Option<PolicyChange>>,
     settings: RefCell<Option<gio::Settings>>,
     /// `org.tuna.shell.brightness` `floor`, the user's setting.
     floor_setting: Cell<Floor>,
@@ -93,6 +130,33 @@ impl Drop for Watch {
     }
 }
 impl Controller {
+    fn new(
+        outputs: Rc<dyn Fn() -> Vec<tuna_output::NativeOutputInfo>>,
+        model: Model,
+        root: PathBuf,
+        fixture_manifest: Option<PathBuf>,
+    ) -> Self {
+        Self {
+            model: RefCell::new(model),
+            outputs,
+            fixture_manifest,
+            root,
+            session: RefCell::new(None),
+            system: RefCell::new(None),
+            busy: Cell::new(false),
+            available: Cell::new(false),
+            idle_requested: Cell::new(None),
+            policy_requested: Cell::new(None),
+            settings: RefCell::new(None),
+            floor_setting: Cell::new(Floor::Gnome),
+            locked: Cell::new(false),
+            floor_requested: Cell::new(false),
+            floor_settings: RefCell::new(None),
+            watches: RefCell::new(Vec::new()),
+            refresh_queued: Cell::new(false),
+            inventory_error: RefCell::new(InventoryError::default()),
+        }
+    }
     fn output_inventory(&self) -> Result<Vec<tuna_output::NativeOutputInfo>, String> {
         if let Some(path) = &self.fixture_manifest {
             return brightness::controlled_outputs(path);
@@ -424,10 +488,9 @@ impl Controller {
                 return;
             }
         }
-        if let Some((policy, reset)) = self.policy_requested.take() {
+        if let Some(change) = self.policy_requested.take() {
             self.policy(
-                policy,
-                reset,
+                change,
                 Box::new(|result| {
                     if let Err(error) = result {
                         eprintln!("tuna-shell-gtk: deferred brightness policy: {error}");
@@ -444,11 +507,11 @@ impl Controller {
             self.idle_requested.set(Some(idle));
             return;
         }
-        let mut policy = self.model.borrow().policy;
-        policy.idle = idle;
         self.policy(
-            policy,
-            true,
+            PolicyChange {
+                idle: Some(idle),
+                ..Default::default()
+            },
             Box::new(|result| {
                 if let Err(error) = result {
                     eprintln!("tuna-shell-gtk: live idle brightness: {error}");
@@ -465,29 +528,34 @@ impl Controller {
             }
         });
     }
-    fn policy(self: &Rc<Self>, policy: Policy, reset: bool, done: Done) {
+    fn policy(self: &Rc<Self>, change: PolicyChange, done: Done) {
         self.refresh();
-        if !policy.auto.is_finite() {
+        if change.auto.is_some_and(|auto| !auto.is_finite()) {
             done(Err("non-finite automatic brightness target".into()));
             return;
         }
+        // A change still waiting for its turn comes before this one.
+        let earlier = self.policy_requested.take().unwrap_or_default();
+        let merged = earlier.then(change);
         if self.busy.get() {
             // Dropping SetDimming(false) here left `dimming` set and every
-            // brightness target clamped to the idle level. Keep the latest.
-            self.policy_requested.set(Some((policy, reset)));
+            // brightness target clamped to the idle level.
+            self.policy_requested.set(Some(merged));
             done(Ok(0.0));
             return;
         }
         if !self.available.get() {
-            if reset {
-                self.model.borrow_mut().policy = policy;
-                done(Ok(0.0));
-            } else {
+            let old = self.model.borrow().policy;
+            self.model.borrow_mut().policy = merged.without_hardware().onto(old);
+            if change.needs_hardware() {
                 done(Err("no associated backlight".into()));
+            } else {
+                done(Ok(0.0));
             }
             return;
         }
         let old = self.model.borrow().policy;
+        let policy = merged.onto(old);
         self.model.borrow_mut().policy = policy;
         let targets = self.model.borrow().targets();
         self.model.borrow_mut().policy = old;
@@ -627,32 +695,15 @@ pub fn start(
 ) -> Rc<Controller> {
     let mut model = Model::default();
     model.policy.idle = idle.clamp(0.0, 1.0);
-    let service = Rc::new(Controller {
-        model: RefCell::new(model),
-        outputs,
-        fixture_manifest: if std::env::var_os("TUNA_BACKLIGHT_ROOT").is_some() {
-            std::env::var_os("TUNA_BACKLIGHT_TEST_CONNECTORS").map(PathBuf::from)
-        } else {
-            None
-        },
-        root: std::env::var_os("TUNA_BACKLIGHT_ROOT")
-            .map(PathBuf::from)
-            .unwrap_or_else(|| "/sys/class/backlight".into()),
-        session: RefCell::new(None),
-        system: RefCell::new(None),
-        busy: Cell::new(false),
-        available: Cell::new(false),
-        idle_requested: Cell::new(None),
-        policy_requested: Cell::new(None),
-        settings: RefCell::new(None),
-        floor_setting: Cell::new(Floor::Gnome),
-        locked: Cell::new(false),
-        floor_requested: Cell::new(false),
-        floor_settings: RefCell::new(None),
-        watches: RefCell::new(Vec::new()),
-        refresh_queued: Cell::new(false),
-        inventory_error: RefCell::new(InventoryError::default()),
-    });
+    let fixture_manifest = if std::env::var_os("TUNA_BACKLIGHT_ROOT").is_some() {
+        std::env::var_os("TUNA_BACKLIGHT_TEST_CONNECTORS").map(PathBuf::from)
+    } else {
+        None
+    };
+    let root = std::env::var_os("TUNA_BACKLIGHT_ROOT")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| "/sys/class/backlight".into());
+    let service = Rc::new(Controller::new(outputs, model, root, fixture_manifest));
     let weak = Rc::downgrade(&service);
     gio::bus_get(gio::BusType::System, gio::Cancellable::NONE, move |conn| {
         if let Some(service) = weak.upgrade() {
@@ -681,8 +732,7 @@ pub fn start(
                 .method_call(move |_, _, _, _, method, params, invocation| {
                     // Observe external user changes before deriving the next policy.
                     methods.refresh();
-                    let mut policy = methods.model.borrow().policy;
-                    let reset = match method {
+                    let change = match method {
                         "SetDimming" => {
                             let Some((value,)) = params.get::<(bool,)>() else {
                                 invocation.return_dbus_error(
@@ -691,8 +741,10 @@ pub fn start(
                                 );
                                 return;
                             };
-                            policy.dimming = value;
-                            !value
+                            PolicyChange {
+                                dimming: Some(value),
+                                ..Default::default()
+                            }
                         }
                         "SetAutoBrightnessTarget" => {
                             let Some((value,)) = params.get::<(f64,)>() else {
@@ -709,8 +761,10 @@ pub fn start(
                                 );
                                 return;
                             }
-                            policy.auto = value;
-                            value < 0.0
+                            PolicyChange {
+                                auto: Some(value),
+                                ..Default::default()
+                            }
                         }
                         _ => {
                             invocation.return_dbus_error(
@@ -721,8 +775,7 @@ pub fn start(
                         }
                     };
                     methods.policy(
-                        policy,
-                        reset,
+                        change,
                         Box::new(move |result| match result {
                             Ok(_) => invocation.return_value(Some(&().to_variant())),
                             Err(e) => invocation
@@ -753,7 +806,114 @@ pub fn start(
 
 #[cfg(test)]
 mod tests {
-    use super::InventoryError;
+    use super::*;
+
+    /// A controller with no bus and an empty backlight root.
+    fn controller() -> Rc<Controller> {
+        Rc::new(Controller::new(
+            Rc::new(Vec::new),
+            Model::default(),
+            "/nonexistent-tuna-backlight".into(),
+            None,
+        ))
+    }
+
+    /// Issue #2401: sysfs already shows the restored idle level while the
+    /// write's completion is outstanding, so SetDimming(false) arrives busy.
+    /// Replaying a snapshot taken then put the old idle level back.
+    #[test]
+    fn a_request_deferred_behind_an_idle_change_keeps_the_new_idle_level() {
+        let service = controller();
+        service.model.borrow_mut().policy = Policy {
+            dimming: true,
+            idle: 0.2,
+            auto: -1.0,
+        };
+        service.busy.set(true);
+        service.policy(
+            PolicyChange {
+                dimming: Some(false),
+                ..Default::default()
+            },
+            Box::new(|r| assert!(r.is_ok())),
+        );
+        // The idle write completes and commits its policy.
+        service.model.borrow_mut().policy.idle = 0.3;
+        service.busy.set(false);
+        service.drain_idle();
+        let policy = service.model.borrow().policy;
+        assert!(!policy.dimming);
+        assert_eq!(policy.idle, 0.3);
+    }
+
+    #[test]
+    fn without_a_backlight_only_resets_are_accepted() {
+        let service = controller();
+        service.policy(
+            PolicyChange {
+                dimming: Some(true),
+                ..Default::default()
+            },
+            Box::new(|r| assert!(r.is_err())),
+        );
+        service.policy(
+            PolicyChange {
+                auto: Some(0.8),
+                ..Default::default()
+            },
+            Box::new(|r| assert!(r.is_err())),
+        );
+        let policy = service.model.borrow().policy;
+        assert!(!policy.dimming);
+        assert_eq!(policy.auto, -1.0);
+    }
+
+    #[test]
+    fn a_new_request_wins_over_one_still_deferred() {
+        let service = controller();
+        service.busy.set(true);
+        for dimming in [true, false] {
+            service.policy(
+                PolicyChange {
+                    dimming: Some(dimming),
+                    ..Default::default()
+                },
+                Box::new(|r| assert!(r.is_ok())),
+            );
+        }
+        let change = service.policy_requested.get().unwrap();
+        assert_eq!(change.dimming, Some(false));
+    }
+
+    #[test]
+    fn requests_deferred_together_all_apply() {
+        let service = controller();
+        service.model.borrow_mut().policy = Policy {
+            dimming: true,
+            idle: 0.3,
+            auto: 0.8,
+        };
+        service.busy.set(true);
+        service.policy(
+            PolicyChange {
+                dimming: Some(false),
+                ..Default::default()
+            },
+            Box::new(|r| assert!(r.is_ok())),
+        );
+        service.policy(
+            PolicyChange {
+                auto: Some(-1.0),
+                ..Default::default()
+            },
+            Box::new(|r| assert!(r.is_ok())),
+        );
+        service.busy.set(false);
+        service.drain_idle();
+        let policy = service.model.borrow().policy;
+        assert!(!policy.dimming);
+        assert_eq!(policy.auto, -1.0);
+    }
 
     #[test]
     fn a_repeated_inventory_failure_is_logged_once_per_change() {

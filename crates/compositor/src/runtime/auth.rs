@@ -9,11 +9,13 @@
 //! runs `gdm-fingerprint`), and unlocks only through the shared
 //! [`apply_verified_unlock`](Runtime::apply_verified_unlock) grant. Both
 //! services run PAM's auth and account stacks; nothing unlocks on a
-//! fingerprint match alone (#1162 F5).
+//! fingerprint match alone (#1162 F5). In a session GDM started a third
+//! one may run beside them: web login on GDM's `gdm-switchable-auth`, which
+//! offers a URL to log in at and unlocks only on GDM's own result.
 //!
 //! Ownership rules (docs/security/lock-conversations.md): each
 //! conversation holds its own Slot attempt — the password one the common
-//! unlock Slot, the fingerprint one its own — and answers its
+//! unlock Slot, the fingerprint and web login ones their own — and answers its
 //! `BeginVerification` only when that attempt has retired (helper reaped,
 //! or a refused start's probe joined). Every prompt and every grant
 //! rechecks the original connection, request and lock epoch; a lock-epoch
@@ -40,6 +42,9 @@ pub(crate) const PASSWORD_FAILED: &str =
 /// GDM 51's `get_generic_error_message` for `gdm-smartcard`.
 pub(crate) const SMARTCARD_FAILED: &str =
     "Sorry, smart card authentication didn’t work. Please try again.";
+/// GDM 51's `get_generic_error_message` for any other service, web login's
+/// `gdm-switchable-auth` among them.
+pub(crate) const WEB_LOGIN_FAILED: &str = "Sorry, that didn’t work. Please try again.";
 /// GDM 51's `get_generic_error_message` for `gdm-fingerprint`.
 pub(crate) const FINGERPRINT_FAILED: &str =
     "Sorry, fingerprint authentication didn’t work. Please try again.";
@@ -55,6 +60,8 @@ pub(crate) const ACCOUNT_EXPIRED: &str = "Your account was given a time limit th
 const LOGIN_SCREEN_SCHEMA: &str = "org.gnome.login-screen";
 /// Whether the fingerprint service may run at all.
 const FINGERPRINT_KEY: &str = "enable-fingerprint-authentication";
+/// Whether SSSD's mechanisms, web login among them, may run at all.
+const SWITCHABLE_KEY: &str = "enable-switchable-authentication";
 /// Whether the smart-card service may run at all.
 const SMARTCARD_KEY: &str = "enable-smartcard-authentication";
 
@@ -76,6 +83,13 @@ const POLICY: Policy = Policy {
 const FINGERPRINT_POLICY: Policy = Policy {
     backend_phase: Duration::from_secs(60),
     total: Duration::from_secs(300),
+};
+
+/// Web login's policy. SSSD asks the identity provider before it offers the
+/// login and again after Done, so a backend phase gets the longest bound.
+const WEB_LOGIN_POLICY: Policy = Policy {
+    backend_phase: Duration::from_secs(120),
+    total: Duration::from_secs(900),
 };
 
 /// Failed fingerprint conversations admitted per lock epoch.
@@ -192,6 +206,56 @@ impl FingerprintConversation {
     }
 }
 
+/// A web login offer on the lock screen.
+struct WebOffer {
+    binding: Binding,
+    /// The relay's sequence.
+    sequence: u32,
+    /// The wire sequence Done must name; `None` once answered or expired.
+    asked: Option<u32>,
+    expires: Option<Instant>,
+    /// Kept until Done: dropping it would cancel the conversation, and with
+    /// it every other one on GDM's channel.
+    response: Option<ResponseHandle>,
+}
+
+impl WebOffer {
+    /// Whether `answer` is Done for this offer: its own sequence, no text,
+    /// and in time.
+    fn takes(&self, sequence: u32, answer: &AnswerText, now: Instant) -> bool {
+        self.asked == Some(sequence) && answer.as_str().is_empty() && !self.expired(now)
+    }
+
+    fn expired(&self, now: Instant) -> bool {
+        self.expires.is_some_and(|expires| now >= expires)
+    }
+}
+
+/// Web login's conversation, beside the password's.
+struct WebLoginConversation {
+    attempt: Attempt,
+    origin: Origin,
+    binding: Binding,
+    ticket: ConversationTicket,
+    source: Option<calloop::RegistrationToken>,
+    offer: Option<WebOffer>,
+    /// Offers sent so far: the wire sequence.
+    offers: u32,
+    /// Done went to GDM: a failure from now on is the user's to know.
+    answered: bool,
+    /// The shell was told the offer is gone.
+    withdrawn: bool,
+    canceled: bool,
+}
+
+impl WebLoginConversation {
+    fn cancel(&mut self) {
+        self.canceled = true;
+        self.offer = None;
+        self.ticket.cancel();
+    }
+}
+
 /// A verified success waiting for the common Slot to be free.
 #[derive(Clone, Copy)]
 struct Winner {
@@ -210,6 +274,10 @@ pub(super) struct Conversations {
     fingerprint_quarantined: bool,
     /// Failed fingerprint conversations: (lock epoch, count).
     fingerprint_failures: (u64, u32),
+    web_login: Option<WebLoginConversation>,
+    web_login_slot: Slot,
+    /// A web login attempt did not retire: the service stays refused.
+    web_login_quarantined: bool,
     winner: Option<Winner>,
 }
 
@@ -221,6 +289,7 @@ impl Conversations {
             "fingerprint": self.fingerprint.is_some(),
             "fingerprint_slot": self.fingerprint_slot.active(),
             "fingerprint_failures": self.fingerprint_failures.1,
+            "web_login": self.web_login.is_some(),
             "winner": self.winner.is_some(),
         })
     }
@@ -245,7 +314,24 @@ impl Conversations {
                     FingerprintStage::Pam { ticket, .. } => ticket.next_deadline(),
                     FingerprintStage::Probe(_) => None,
                 });
-        password.into_iter().chain(fingerprint).min()
+        let web_login = self.web_login.as_ref().and_then(|conversation| {
+            let expires = conversation
+                .offer
+                .as_ref()
+                .filter(|offer| offer.asked.is_some())
+                .and_then(|offer| offer.expires);
+            conversation
+                .ticket
+                .next_deadline()
+                .into_iter()
+                .chain(expires)
+                .min()
+        });
+        password
+            .into_iter()
+            .chain(fingerprint)
+            .chain(web_login)
+            .min()
     }
 
     /// Whether this lock epoch used up its failed fingerprint conversations.
@@ -267,6 +353,16 @@ impl Conversations {
     /// idle watch restarts on any input, so the relay's inactivity watch
     /// does too while a question is outstanding.
     pub(super) fn note_user_input(&mut self) {
+        if let Some(offer) = self
+            .web_login
+            .as_mut()
+            .and_then(|conversation| conversation.offer.as_mut())
+        {
+            let (binding, sequence) = (offer.binding, offer.sequence);
+            if let Some(response) = offer.response.as_mut() {
+                let _ = response.note_user_input(binding, sequence);
+            }
+        }
         let Some(batch) = self
             .password
             .as_mut()
@@ -288,6 +384,7 @@ fn service_name(service: AuthService) -> &'static str {
         AuthService::Password => "password",
         AuthService::Fingerprint => "fingerprint",
         AuthService::Smartcard => "smartcard",
+        AuthService::WebLogin => "web-login",
     }
 }
 
@@ -320,6 +417,16 @@ fn fingerprint_enabled() -> bool {
 /// for each conversation, with the same defaults as the fingerprint key.
 fn smartcard_enabled() -> bool {
     login_screen_enabled(SMARTCARD_KEY)
+}
+
+/// `org.gnome.login-screen enable-switchable-authentication`, read afresh
+/// for each channel and each web login. Without GDM's schema (or the key,
+/// in an older GDM) there is no such service, so it is off.
+pub(crate) fn switchable_enabled() -> bool {
+    gio::SettingsSchemaSource::default()
+        .and_then(|source| source.lookup(LOGIN_SCREEN_SCHEMA, true))
+        .is_some_and(|schema| schema.has_key(SWITCHABLE_KEY))
+        && login_screen_enabled(SWITCHABLE_KEY)
 }
 
 fn login_screen_enabled(key: &'static str) -> bool {
@@ -374,6 +481,7 @@ impl Runtime {
             AuthEvent::ChoiceQuery { .. } => "choices",
             AuthEvent::FingerprintScan { .. } => "scan",
             AuthEvent::Unavailable => "unavailable",
+            AuthEvent::WebLogin { .. } => "offer",
         };
         let detail = match &event {
             AuthEvent::Query {
@@ -383,6 +491,8 @@ impl Runtime {
                 sequence, choices, ..
             } => serde_json::json!({ "sequence": sequence, "count": choices.len() }),
             AuthEvent::FingerprintScan { swipe } => serde_json::json!({ "swipe": swipe }),
+            // Never its URL or code.
+            AuthEvent::WebLogin { sequence, .. } => serde_json::json!({ "sequence": sequence }),
             _ => serde_json::json!({}),
         };
         let sent = self.control.send_auth_event(origin, service, event);
@@ -419,6 +529,80 @@ impl Runtime {
                 }
             }
             AuthService::Fingerprint => self.begin_fingerprint(origin),
+            AuthService::WebLogin => self.begin_web_login(origin),
+        }
+    }
+
+    /// Start web login beside the password. Whether it is available (the
+    /// setting, a GDM channel, a mechanism of SSSD's) is found off the loop
+    /// by its backend ([`crate::gdm_reauth`]), which refuses otherwise.
+    fn begin_web_login(&mut self, origin: Origin) {
+        const SERVICE: AuthService = AuthService::WebLogin;
+        if self.auth.web_login_quarantined {
+            self.refuse_verification(origin, SERVICE);
+            return;
+        }
+        if self.auth.web_login.is_some() {
+            self.control.finish_unlock(origin, false);
+            return;
+        }
+        let (Some(user), Some(backend)) = (
+            crate::unlock::session_user(),
+            crate::pam_backend::Backend::live_web_login(),
+        ) else {
+            self.refuse_verification(origin, SERVICE);
+            return;
+        };
+        let epoch = self.unlock_generation.load(Ordering::Acquire);
+        let Some(attempt) =
+            self.auth
+                .web_login_slot
+                .begin_method(Some(origin), epoch, MethodKind::PamConversation)
+        else {
+            self.control.finish_unlock(origin, false);
+            return;
+        };
+        let binding = Binding {
+            origin,
+            attempt: attempt.serial,
+            epoch,
+        };
+        match backend.begin_conversation(
+            crate::gdm_reauth::WEB_LOGIN_SERVICE.to_owned(),
+            user,
+            binding,
+            WEB_LOGIN_POLICY,
+            crate::pam_cancel::Cancellation::default(),
+        ) {
+            Ok(mut ticket) => {
+                let source = ticket.take_notice_source().and_then(|ping| {
+                    self.loop_handle
+                        .insert_source(ping, |_, _, _: &mut Runtime| {})
+                        .ok()
+                });
+                self.auth.web_login = Some(WebLoginConversation {
+                    attempt,
+                    origin,
+                    binding,
+                    ticket,
+                    source,
+                    offer: None,
+                    offers: 0,
+                    answered: false,
+                    withdrawn: false,
+                    canceled: false,
+                });
+            }
+            Err(result) => {
+                if !self.auth.web_login_slot.retire_pam_method(
+                    attempt,
+                    MethodKind::PamConversation,
+                    result,
+                ) {
+                    self.auth.web_login_quarantined = true;
+                }
+                self.refuse_verification(origin, SERVICE);
+            }
         }
     }
 
@@ -642,6 +826,9 @@ impl Runtime {
         answer: Secret,
     ) {
         let answer = AnswerText::new(answer.0);
+        if service == AuthService::WebLogin {
+            return self.answer_web_login(connection, sequence, answer);
+        }
         let Some(conversation) = self.auth.password.as_mut().filter(|conversation| {
             service == conversation.service
                 && !conversation.canceled
@@ -672,6 +859,42 @@ impl Runtime {
         );
     }
 
+    /// The shell's Done for the web login offer `sequence`. It only tells
+    /// GDM to look: GDM's `VerificationComplete` alone unlocks.
+    fn answer_web_login(&mut self, connection: u64, sequence: u32, answer: AnswerText) {
+        let Some(conversation) = self.auth.web_login.as_mut().filter(|conversation| {
+            !conversation.canceled && conversation.origin.connection == connection
+        }) else {
+            return;
+        };
+        let origin = conversation.origin;
+        let Some(offer) = conversation
+            .offer
+            .take_if(|offer| offer.takes(sequence, &answer, Instant::now()))
+        else {
+            return;
+        };
+        conversation.answered = true;
+        let submitted = offer.response.is_some_and(|response| {
+            response
+                .submit(
+                    offer.binding,
+                    offer.sequence,
+                    vec![Answer {
+                        index: 0,
+                        text: Some(answer),
+                    }],
+                )
+                .is_ok()
+        });
+        self.trace_conversation(
+            "answer",
+            AuthService::WebLogin,
+            origin,
+            serde_json::json!({ "sequence": sequence, "submitted": submitted }),
+        );
+    }
+
     /// The shell's `CancelVerification`: stop every conversation it owns.
     /// Each result follows once that conversation has retired.
     pub(super) fn cancel_verification(&mut self, connection: u64) {
@@ -686,6 +909,14 @@ impl Runtime {
         if let Some(conversation) = self
             .auth
             .fingerprint
+            .as_mut()
+            .filter(|conversation| conversation.origin.connection == connection)
+        {
+            conversation.cancel();
+        }
+        if let Some(conversation) = self
+            .auth
+            .web_login
             .as_mut()
             .filter(|conversation| conversation.origin.connection == connection)
         {
@@ -706,6 +937,9 @@ impl Runtime {
         if let Some(conversation) = self.auth.fingerprint.as_mut() {
             conversation.cancel();
         }
+        if let Some(conversation) = self.auth.web_login.as_mut() {
+            conversation.cancel();
+        }
     }
 
     /// Whether `attempt` may still show prompts and apply a result: the
@@ -722,6 +956,7 @@ impl Runtime {
     pub(super) fn poll_conversations(&mut self) {
         self.poll_password();
         self.poll_fingerprint();
+        self.poll_web_login();
         self.grant_winner();
     }
 
@@ -1139,7 +1374,158 @@ impl Runtime {
         self.control.finish_unlock(origin, false);
     }
 
-    /// Apply a verified success: cancel the other conversation, then grant
+    /// Relay web login's offer and messages, withdraw an offer whose time
+    /// passed, then act on the retired result.
+    fn poll_web_login(&mut self) {
+        const SERVICE: AuthService = AuthService::WebLogin;
+        let Some(conversation) = self.auth.web_login.as_ref() else {
+            return;
+        };
+        let (attempt, origin) = (conversation.attempt, conversation.origin);
+        if !conversation.canceled && !self.conversation_live(attempt, origin) {
+            self.auth.web_login.as_mut().expect("checked").cancel();
+        }
+        let conversation = self.auth.web_login.as_mut().expect("checked");
+        let mut events = Vec::new();
+        if !conversation.canceled {
+            match conversation.ticket.try_challenge() {
+                Ok(challenge) if challenge.binding == conversation.binding => {
+                    let text = challenge
+                        .messages
+                        .first()
+                        .map(|m| (m.style, m.text.clone()));
+                    match (challenge.web_login, text) {
+                        (Some(offer), Some((_, message))) => {
+                            conversation.offers = conversation.offers.saturating_add(1);
+                            conversation.offer = Some(WebOffer {
+                                binding: challenge.binding,
+                                sequence: challenge.sequence,
+                                asked: Some(conversation.offers),
+                                expires: offer.expires,
+                                response: Some(challenge.response),
+                            });
+                            events.push(AuthEvent::WebLogin {
+                                sequence: conversation.offers,
+                                button: offer.button,
+                                message,
+                                url: offer.url,
+                                code: offer.code,
+                            });
+                        }
+                        (None, Some((style @ (Style::Info | Style::Error), text))) => {
+                            if !text.is_empty() {
+                                events.push(if style == Style::Info {
+                                    AuthEvent::Info { text }
+                                } else {
+                                    AuthEvent::Problem { text }
+                                });
+                            }
+                            let _ = challenge.response.submit(
+                                challenge.binding,
+                                challenge.sequence,
+                                vec![Answer {
+                                    index: 0,
+                                    text: None,
+                                }],
+                            );
+                        }
+                        // The backend relays no other question.
+                        _ => conversation.cancel(),
+                    }
+                }
+                // A challenge for another binding: never shown.
+                Ok(_) => conversation.cancel(),
+                Err(_) => {}
+            }
+            let now = Instant::now();
+            if let Some(offer) = conversation
+                .offer
+                .as_mut()
+                .filter(|offer| offer.asked.is_some() && offer.expired(now))
+            {
+                // The conversation stays until the shell's next reset
+                // cancels it: ending it here would stop the password too.
+                offer.asked = None;
+                conversation.withdrawn = true;
+                events.push(AuthEvent::Unavailable);
+            }
+        }
+        for event in events {
+            // Recheck before every step: never show a stale one.
+            if !self.conversation_live(attempt, origin) || !self.send_auth(origin, SERVICE, event) {
+                if let Some(conversation) = self.auth.web_login.as_mut() {
+                    conversation.cancel();
+                }
+                break;
+            }
+        }
+        // The result: only an actual retirement frees web login's Slot.
+        let conversation = self.auth.web_login.as_mut().expect("checked");
+        let Some(result) = conversation.ticket.try_outcome() else {
+            return;
+        };
+        let refusal = conversation.ticket.refusal();
+        let conversation = self.auth.web_login.take().expect("checked");
+        if let Some(source) = conversation.source {
+            self.loop_handle.remove(source);
+        }
+        let live = self.control.origin_pending_live(origin);
+        let completion_live =
+            self.auth
+                .web_login_slot
+                .completion_live(attempt, &self.unlock_generation, live);
+        let retired = self.auth.web_login_slot.retire_pam_method(
+            attempt,
+            MethodKind::PamConversation,
+            result,
+        );
+        if !retired {
+            self.auth.web_login_quarantined = true;
+        }
+        let authenticated = retired
+            && result.authenticated()
+            && completion_live
+            && !conversation.canceled
+            && self.auth.winner.is_none();
+        self.trace_conversation(
+            "retired",
+            SERVICE,
+            origin,
+            serde_json::json!({
+                "retired": retired,
+                "authenticated": authenticated,
+                "canceled": conversation.canceled,
+            }),
+        );
+        if authenticated {
+            self.auth.winner = Some(Winner {
+                origin,
+                service: SERVICE,
+                epoch: attempt.epoch,
+            });
+            return;
+        }
+        if !conversation.canceled && live && self.auth.winner.is_none() {
+            // Before Done it is only not there; after it, it failed.
+            let event = if !conversation.answered {
+                (!conversation.withdrawn).then_some(AuthEvent::Unavailable)
+            } else if refusal == Some(Refusal::Expired) {
+                Some(AuthEvent::Problem {
+                    text: ACCOUNT_EXPIRED.to_owned(),
+                })
+            } else {
+                Some(AuthEvent::Problem {
+                    text: WEB_LOGIN_FAILED.to_owned(),
+                })
+            };
+            if let Some(event) = event {
+                self.send_auth(origin, SERVICE, event);
+            }
+        }
+        self.control.finish_unlock(origin, false);
+    }
+
+    /// Apply a verified success: cancel the other conversations, then grant
     /// once the common Slot is free, through the same epoch CAS as every
     /// other unlock. A stale winner (epoch or origin changed) is denied.
     fn grant_winner(&mut self) {
@@ -1156,6 +1542,11 @@ impl Runtime {
         }
         if winner.service != AuthService::Fingerprint {
             if let Some(conversation) = self.auth.fingerprint.as_mut() {
+                conversation.cancel();
+            }
+        }
+        if winner.service != AuthService::WebLogin {
+            if let Some(conversation) = self.auth.web_login.as_mut() {
                 conversation.cancel();
             }
         }
@@ -1204,6 +1595,32 @@ mod tests {
             answers: Vec::new(),
             asked: Some(3),
         }
+    }
+
+    #[test]
+    fn a_web_login_takes_only_done_for_its_own_offer_in_time() {
+        let now = Instant::now();
+        let offer = |expires| WebOffer {
+            binding: batch(Style::Visible, None).binding,
+            sequence: 1,
+            asked: Some(2),
+            expires,
+            response: None,
+        };
+        let done = AnswerText::new(String::new());
+        let open = offer(Some(now + Duration::from_secs(1)));
+        assert!(open.takes(2, &done, now));
+        assert!(offer(None).takes(2, &done, now), "no timeout");
+        for sequence in [1, 3] {
+            assert!(!open.takes(sequence, &done, now), "stale {sequence}");
+        }
+        assert!(!open.takes(2, &AnswerText::new("x".into()), now));
+        assert!(!open.takes(2, &done, now + Duration::from_secs(1)));
+        let withdrawn = WebOffer {
+            asked: None,
+            ..offer(None)
+        };
+        assert!(!withdrawn.takes(2, &done, now));
     }
 
     #[test]

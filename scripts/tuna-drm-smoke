@@ -86,6 +86,10 @@
 #   D-TOUCH-CANCEL  GNOME Shell's three-finger workspace swipe and
 #              bottom-edge keyboard drag claim the touches: the client's
 #              sequences are cancelled, the compositor counts the gestures
+#   D-TOUCH-STRIP  in scroll mode one finger dragged sideways from the top
+#              bar scrolls the strip 1:1 and settles on a column (PaperWM,
+#              #2013); a vertical drag there does not, and a tap still
+#              opens quick settings (G-TOUCH-SHELL runs in scroll mode)
 #   D-ORIENT   a mock iio-sensor-proxy on a private system bus: tablet mode
 #              makes DisplayConfig's PanelOrientationManaged true and the
 #              accelerometer is claimed; the sensor rotates the built-in
@@ -2152,7 +2156,8 @@ CLIENT_LOG="$ARTIFACTS/touch-client.jsonl"
 EMU_OUT="$ARTIFACTS/touch-emulator.log"
 SENSOR_OUT="$ARTIFACTS/sensor-proxy.log"
 mkdir -p "$ARTIFACTS/config-touch" "$ARTIFACTS/schemas-touch"
-cp "$ROOT/tests/settings/gnome51-peripherals-touchscreen.gschema.xml" "$ARTIFACTS/schemas-touch/"
+cp "$ROOT/tests/settings/gnome51-peripherals-touchscreen.gschema.xml" \
+    "$ROOT/share/glib-2.0/schemas/org.tuna.shell.gschema.xml" "$ARTIFACTS/schemas-touch/"
 glib-compile-schemas "$ARTIFACTS/schemas-touch"
 GSETTINGS_SCHEMA_DIR="$ARTIFACTS/schemas-touch:$GSETTINGS_SCHEMA_DIR"
 XDG_CONFIG_HOME="$ARTIFACTS/config-touch"
@@ -2547,7 +2552,47 @@ records "len(seqs('touch-begin')) == 1 and at('touch-begin', W * 0.5, H * 0.995)
     fail D-TOUCH-CANCEL "the client's touch at (0.5 W, 0.995 H) was not cancelled by the edge drag, or events followed the cancel: $(raw_tail)"
 pass D-TOUCH-CANCEL "bottom-edge drag (0.5, 0.995) -> (0.5, 0.8): recognized ($edge_drags -> $(jq -r '.touch.gestures.osk_edge_drag' "$CSTATE")), last gesture osk-edge-drag, the client's sequence cancelled with nothing after"
 kill "$CLIENT_PID" 2>/dev/null || true
+wait "$CLIENT_PID" 2>/dev/null || true
 CLIENT_PID=""
+
+# PaperWM's one-finger drag along the top bar (#2013): in scroll mode the
+# strip follows the finger, over three half-width columns.
+emu_gate=D-TOUCH-STRIP
+state "$MONITOR | .transform == 0" || fail D-TOUCH-STRIP "the panel is not upright: $(jq -c "$MONITOR" "$CSTATE")"
+tuna_gsettings_set org.tuna.shell.wm layout-mode scrolling
+state '.session_mode == "scroll"' || fail D-TOUCH-STRIP "layout-mode scrolling did not enter scroll mode"
+env -u DISPLAY XDG_RUNTIME_DIR="$RUNTIME" WAYLAND_DISPLAY=tuna-drm-touch GDK_BACKEND=wayland \
+    python3 "$ROOT/scripts/lib/tuna-touch-client.py" --windows 3 >"$ARTIFACTS/touch-strip-client.jsonl" 2>"$ARTIFACTS/touch-strip-client.stderr" &
+CLIENT_PID=$!
+state '[.windows[] | select(.app_id == "org.tuna.TouchProof")] | length == 3' 20 ||
+    fail D-TOUCH-STRIP "three windows did not map: $(tail -3 "$ARTIFACTS/touch-strip-client.stderr")"
+strip_json() { jq -c '{strip_swipe, strip_offset, strip_view, focused, touch}' "$CSTATE"; }
+strip_swipes() { jq -r '.touch.gestures.strip_swipe' "$CSTATE"; }
+bar_y="$(jq -r --argjson h "$H0" 'first(.layers[] | select(.namespace == "tuna-panel")) | .rect | (.[1] + .[3] / 2) / $h' "$CSTATE")"
+before=$(strip_swipes)
+# Down from the bar first is the shell's, whatever follows: the exact count
+# after the next drag shows that it scrolled nothing.
+emu "down 0 0.4 $bar_y ; move 0 0.4 0.1 ; move 0 0.4 0.2 ; move 0 0.6 0.2"
+emu up 0
+# Toward the last column, wherever opening them left the view.
+emu "down 0 0.8 $bar_y ; move 0 0.7 $bar_y ; move 0 0.6 $bar_y ; move 0 0.5 $bar_y ; move 0 0.4 $bar_y ; move 0 0.3 $bar_y ; move 0 0.2 $bar_y"
+state ".strip_swipe and .touch.gestures.strip_swipe == $before + 1 and .touch.last_gesture == \"strip-swipe\"" ||
+    fail D-TOUCH-STRIP "a sideways drag from the top bar was not the one recognized strip swipe (a vertical one came before it): $(strip_json)"
+emu up 0
+state '(.strip_swipe | not) and .strip_offset > 100 and .strip_view == .strip_offset and .touch.sequences == 0' ||
+    fail D-TOUCH-STRIP "the strip did not settle at its last columns: $(strip_json)"
+end_offset=$(jq -r .strip_offset "$CSTATE")
+end_focus=$(jq -r .focused "$CSTATE")
+# Back by 0.2 of the width: held, the view is exactly that far.
+emu "down 0 0.4 $bar_y ; move 0 0.45 $bar_y ; move 0 0.5 $bar_y ; move 0 0.55 $bar_y ; move 0 0.6 $bar_y"
+state ".strip_swipe and .strip_view == .strip_offset and (($end_offset - .strip_offset - $W0 * 0.2) | fabs) < 4 and .focused == $end_focus" ||
+    fail D-TOUCH-STRIP "the held strip is not 0.2 of ${W0}px back from $end_offset under the finger: $(strip_json)"
+emu "move 0 0.7 $bar_y ; move 0 0.8 $bar_y ; move 0 0.9 $bar_y"
+emu up 0
+state "(.strip_swipe | not) and .strip_offset == 0 and .strip_view == 0 and .focused != $end_focus" ||
+    fail D-TOUCH-STRIP "the lifted strip did not settle on its first column: $(strip_json)"
+emu_gate=D-TOUCH
+pass D-TOUCH-STRIP "one finger along the top bar scrolled the strip to $end_offset and back to 0, held 1:1 at 0.2 of ${W0}px, settling on a column each time; a vertical drag left it alone"
 
 # GNOME Shell's Auto Rotate toggle (autoRotate.js), driven over AT-SPI as
 # a screen reader would: quick settings opens from the panel's System
@@ -2589,7 +2634,11 @@ python3 "$A11Y_DUMP" tuna-shell-gtk "$ARTIFACTS/a11y-touch-shell-close.json" 20 
     fail G-TOUCH-SHELL "could not press the System button over AT-SPI to close quick settings"
 a11y_wait "$ARTIFACTS/a11y-touch-shell-closed.json" 'any(.[]; .name == "Auto Rotate" and .showing) | not' ||
     fail G-TOUCH-SHELL "quick settings did not close"
-pass G-TOUCH-SHELL "a touch at the panel System button's centre ($system_point of the panel) opened quick settings"
+pass G-TOUCH-SHELL "in scroll mode, a touch at the panel System button's centre ($system_point of the panel) opened quick settings"
+kill "$CLIENT_PID" 2>/dev/null || true
+CLIENT_PID=""
+tuna_gsettings_reset org.tuna.shell.wm layout-mode
+state '.session_mode == "gnome"' || fail D-TOUCH-STRIP "layout-mode's default did not leave scroll mode"
 
 python3 "$A11Y_DUMP" tuna-shell-gtk "$ARTIFACTS/a11y-touch-panel.json" 60 --press System ||
     fail G-AUTOROTATE "could not press the panel's System button over AT-SPI"

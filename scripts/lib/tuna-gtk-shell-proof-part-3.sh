@@ -217,6 +217,16 @@ gsd_node_id() {
     "$PW_DUMP_REAL" 2>/dev/null | jq -r --arg n "$1" \
         '.[] | select(.type == "PipeWire:Interface:Node" and .info.props["node.name"] == $n) | .id' | head -1
 }
+# The proof sink's linear channel volumes, and whether they are $1 and $2.
+sink_channels() {
+    "$PW_DUMP_REAL" 2>/dev/null | jq -c \
+        '.[] | select(.type == "PipeWire:Interface:Node" and .info.props["node.name"] == "tuna-gsd-proof-sink")
+            | .info.params.Props[0].channelVolumes'
+}
+sink_channels_are() {
+    sink_channels | jq -e --argjson left "$1" --argjson right "$2" \
+        'length == 2 and (.[0] - $left | fabs) < 0.0005 and (.[1] - $right | fabs) < 0.0005' >/dev/null
+}
 gsd_node_ready() { [ -n "$(gsd_node_id "$1")" ]; }
 gsd_default_is() { "$WPCTL_REAL" inspect "$1" 2>/dev/null | grep -qF "node.name = \"$2\""; }
 # gsd's libgvc client has reached pipewire-pulse.
@@ -236,6 +246,236 @@ gsd_once() {
     [ "$(gsd_fixture)" = "$5" ] || fail "$1" "the native wpctl stand-in changed while gsd-media-keys owned the keys"
     [ "$(gsd_bus activations "$GSD_DIR/bus.jsonl" "$3" "$4")" = 1 ] ||
         fail "$1" "the key did not fire gsd's grab $3 exactly once"
+}
+# Start gsd-media-keys on the nested session and wait until the shell has
+# yielded the media keys to it ($1 gate). Sets GSD_OWNER (its bus name) and
+# gsd_off (the log offset before the start).
+gsd_start() {
+    gsd_off="$(log_mark)"
+    env -u DISPLAY GDK_BACKEND=wayland WAYLAND_DISPLAY="$SOCKET_NAME" PULSE_SERVER="$gsd_pulse" \
+        "$GSD_BIN" --verbose >>"$GSD_DIR/gsd-media-keys.log" 2>&1 &
+    GSD_MEDIA_KEYS_PID=$!
+    GSD_OWNER=""
+    gsd_end=$(($(date +%s) + 20))
+    while [ -z "$GSD_OWNER" ]; do
+        kill -0 "$GSD_MEDIA_KEYS_PID" 2>/dev/null || fail "$1" "gsd-media-keys exited during startup"
+        [ "$(date +%s)" -le "$gsd_end" ] ||
+            fail "$1" "gsd-media-keys never owned org.gnome.SettingsDaemon.MediaKeys"
+        sleep 0.3
+        GSD_OWNER="$(gsd_owner)"
+    done
+    gsd_owner_pid="$(gdbus call --session --dest org.freedesktop.DBus --object-path /org/freedesktop/DBus \
+        --method org.freedesktop.DBus.GetConnectionUnixProcessID "$GSD_OWNER" | sed -n 's/^(uint32 \([0-9]*\),)$/\1/p')"
+    [ "$gsd_owner_pid" = "$GSD_MEDIA_KEYS_PID" ] ||
+        fail "$1" "org.gnome.SettingsDaemon.MediaKeys is owned by pid $gsd_owner_pid, not gsd-media-keys"
+    log_wait "$gsd_off" "tuna-shell-gtk: media keys: gsd-media-keys owns the media-keys bindings" 10 ||
+        fail "$1" "the shell did not hand the media keys to gsd-media-keys"
+}
+# End gsd-media-keys and wait until the shell has the media keys back
+# ($1 gate). Sets gsd_off (the log offset before the end).
+gsd_stop() {
+    gsd_off="$(log_mark)"
+    kill "$GSD_MEDIA_KEYS_PID"
+    (sleep 10; kill -9 "$GSD_MEDIA_KEYS_PID" 2>/dev/null) &
+    gsd_watchdog=$!
+    gsd_status=0
+    wait "$GSD_MEDIA_KEYS_PID" || gsd_status=$?
+    kill "$gsd_watchdog" 2>/dev/null || true
+    echo "gsd-media-keys exit status after SIGTERM: $gsd_status" >>"$GSD_DIR/version.txt"
+    GSD_MEDIA_KEYS_PID=""
+    gsd_until 10 gsd_released || fail "$1" "org.gnome.SettingsDaemon.MediaKeys outlived gsd-media-keys"
+    log_wait "$gsd_off" "tuna-shell-gtk: media keys: no gsd-media-keys, native volume and lock bindings" 10 ||
+        fail "$1" "the shell did not take the media keys back"
+}
+
+# Custom shortcuts as GNOME Settings 51.0 edits them (#346). These make the
+# same GSettings writes in the same order as its keyboard panel
+# (panels/keyboard/cc-keyboard-manager.c, cc-keyboard-item.c and
+# cc-keyboard-shortcut-editor.c at tag 51.0); the panel's own window is not
+# driven. $1 is always the shortcut's number N in .../custom-keybindings/customN/.
+GSD_KEYS=org.gnome.settings-daemon.plugins.media-keys
+gsd_custom_path() { echo "/org/gnome/settings-daemon/plugins/media-keys/custom-keybindings/custom$1/"; }
+gsd_custom_schema() { echo "$GSD_KEYS.custom-keybinding:$(gsd_custom_path "$1")"; }
+# The custom-keybindings list with shortcut $1 appended (add) or dropped.
+gsd_custom_list() {
+    gsettings get "$GSD_KEYS" custom-keybindings | "$PY" -c '
+import ast, sys
+op, path = sys.argv[1:]
+paths = ast.literal_eval(sys.stdin.read().replace("@as ", ""))
+print([p for p in paths if p != path] + [path] * (op == "add"))' "$2" "$(gsd_custom_path "$1")"
+}
+# Edit: N NAME COMMAND BINDING. The old binding is cleared before the new.
+gsd_settings_edit() {
+    tuna_gsettings_set "$(gsd_custom_schema "$1")" binding ""
+    tuna_gsettings_set "$(gsd_custom_schema "$1")" binding "$4"
+    tuna_gsettings_set "$(gsd_custom_schema "$1")" name "$2"
+    tuna_gsettings_set "$(gsd_custom_schema "$1")" command "$3"
+}
+# Add: N NAME COMMAND BINDING. The path is listed once its keys are written.
+gsd_settings_add() {
+    for gsd_key in name command binding; do
+        tuna_gsettings_reset "$(gsd_custom_schema "$1")" "$gsd_key"
+    done
+    gsd_settings_edit "$@"
+    tuna_gsettings_set "$GSD_KEYS" custom-keybindings "$(gsd_custom_list "$1" add)"
+}
+# Remove: N.
+gsd_settings_remove() {
+    for gsd_key in name command binding; do
+        tuna_gsettings_reset "$(gsd_custom_schema "$1")" "$gsd_key"
+    done
+    tuna_gsettings_set "$GSD_KEYS" custom-keybindings "$(gsd_custom_list "$1" drop)"
+}
+# The row's Reset button: N. Only the binding returns to its default, none.
+gsd_settings_reset() { tuna_gsettings_reset "$(gsd_custom_schema "$1")" binding; }
+
+# Wait until gsd holds chord $2 ($1 gate). Any live grab passes, so where
+# another shortcut held the chord, wait for gsd_custom_gone first. gsd rereads
+# a changed command without a new grab, and the compositor gets a grab after
+# the shell answers it: neither shows on the bus, so leave them a moment.
+gsd_custom_holds() {
+    gsd_bus grabs "$GSD_DIR/bus.jsonl" "$GSD_OWNER" "$2" --timeout 10 >/dev/null ||
+        fail "$1" "gsd-media-keys never held $2"
+    sleep 1
+}
+gsd_custom_gone() {
+    gsd_bus released "$GSD_DIR/bus.jsonl" "$GSD_OWNER" "$2" --timeout 10 ||
+        fail "$1" "gsd-media-keys kept its grab of $2"
+}
+gsd_custom_ran() { wc -l <"$gsd_custom_runs"; }
+gsd_custom_ran_past() { [ "$(gsd_custom_ran)" -gt "$1" ]; }
+# Press chord $2 with real keys: the commands that ran must be exactly $3
+# (one probe name, or empty for none). $1 gate, $4 what is tested.
+gsd_custom_press() {
+    gsd_ran="$(gsd_custom_ran)"
+    xdotool key "$2"
+    if [ -n "$3" ]; then
+        gsd_until 10 gsd_custom_ran_past "$gsd_ran" || fail "$1" "$4: $2 ran no command, not $3"
+    fi
+    # A second or a wrong command would have run by now.
+    sleep 1.5
+    gsd_got="$(tail -n +"$((gsd_ran + 1))" "$gsd_custom_runs" | tr '\n' ' ')"
+    [ "$gsd_got" = "${3:+$3 }" ] || fail "$1" "$4: $2 ran '$gsd_got', not '$3'"
+}
+gsd_custom_quick_settings() {
+    "$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-shell-gtk "$GSD_DIR/a11y-custom-$2.json" 20 ||
+        fail "$1" "accessibility dump failed"
+    "$3" "$GSD_DIR/a11y-custom-$2.json" "Dark Style"
+}
+gsd_custom_journey() {
+    gsd_custom_runs="$GSD_DIR/custom-runs.txt"
+    : >"$gsd_custom_runs"
+    gsd_probe="$ARTIFACTS/bin/tuna-gsd-custom-probe"
+    cat >"$gsd_probe" <<CUSTOM_PROBE
+#!/bin/sh
+echo "\$1" >>"$gsd_custom_runs"
+CUSTOM_PROBE
+    chmod +x "$gsd_probe"
+
+    # Add, Edit (chord, then command alone), Reset, Remove.
+    gsd_gate=G-GSD-CUSTOM-SETTINGS
+    gsd_custom_press "$gsd_gate" ctrl+alt+y "" "before Add"
+    gsd_settings_add 0 "Proof One" "$gsd_probe one" '<Control><Alt>y'
+    gsd_custom_holds "$gsd_gate" '<Control><Alt>y'
+    gsd_custom_press "$gsd_gate" ctrl+alt+y one "after Add"
+    gsd_settings_edit 0 "Proof Edited" "$gsd_probe edited" '<Control><Alt>u'
+    gsd_custom_gone "$gsd_gate" '<Control><Alt>y'
+    gsd_custom_holds "$gsd_gate" '<Control><Alt>u'
+    gsd_custom_press "$gsd_gate" ctrl+alt+y "" "the chord Edit replaced"
+    gsd_custom_press "$gsd_gate" ctrl+alt+u edited "the chord Edit set"
+    gsd_settings_reset 0
+    gsd_custom_gone "$gsd_gate" '<Control><Alt>u'
+    gsd_custom_press "$gsd_gate" ctrl+alt+u "" "after Reset"
+    gsd_settings_edit 0 "Proof One" "$gsd_probe one" '<Control><Alt>y'
+    gsd_custom_holds "$gsd_gate" '<Control><Alt>y'
+    gsd_custom_press "$gsd_gate" ctrl+alt+y one "set again after Reset"
+    gsd_settings_remove 0
+    gsd_custom_gone "$gsd_gate" '<Control><Alt>y'
+    gsd_custom_press "$gsd_gate" ctrl+alt+y "" "after Remove"
+    pass "$gsd_gate" "the writes of GNOME Settings' Add, Edit, Reset and Remove each take effect at once: only the current chord runs only the current command, once a press"
+
+    # Two shortcuts on one chord: the first keeps it. Settings' Replace
+    # blanks the holder before it sets the new one.
+    gsd_gate=G-GSD-CUSTOM-CONFLICT
+    gsd_settings_add 0 "Proof One" "$gsd_probe one" '<Control><Alt>y'
+    gsd_custom_holds "$gsd_gate" '<Control><Alt>y'
+    gsd_since="$(gsd_now)"
+    gsd_settings_add 1 "Proof Two" "$gsd_probe two" '<Control><Alt>y'
+    gsd_bus refused "$GSD_DIR/bus.jsonl" "$GSD_OWNER" "$gsd_since" '<Control><Alt>y' --timeout 10 ||
+        fail "$gsd_gate" "org.gnome.Shell did not refuse a second grab of a held chord"
+    gsd_custom_press "$gsd_gate" ctrl+alt+y one "two shortcuts on one chord"
+    tuna_gsettings_set "$(gsd_custom_schema 0)" binding ""
+    gsd_custom_gone "$gsd_gate" '<Control><Alt>y'
+    gsd_settings_edit 1 "Proof Two" "$gsd_probe two" '<Control><Alt>y'
+    gsd_custom_holds "$gsd_gate" '<Control><Alt>y'
+    gsd_custom_press "$gsd_gate" ctrl+alt+y two "after Replace"
+    # The shell's own Super+S wins over a custom shortcut until Replace
+    # takes it out of the shell's keybindings.
+    gsd_since="$(gsd_now)"
+    gsd_settings_edit 0 "Proof One" "$gsd_probe one" '<Super>s'
+    gsd_bus refused "$GSD_DIR/bus.jsonl" "$GSD_OWNER" "$gsd_since" '<Super>s' --timeout 10 ||
+        fail "$gsd_gate" "org.gnome.Shell did not refuse a grab of its own Super+S"
+    gsd_custom_press "$gsd_gate" super+s "" "the shell's own chord"
+    gsd_custom_quick_settings "$gsd_gate" own-chord showing ||
+        fail "$gsd_gate" "a refused custom shortcut took Super+S from quick settings"
+    xdotool key Escape
+    sleep 1
+    tuna_gsettings_set org.gnome.shell.keybindings toggle-quick-settings "[]"
+    gsd_settings_edit 0 "Proof One" "$gsd_probe one" '<Super>s'
+    gsd_custom_holds "$gsd_gate" '<Super>s'
+    gsd_custom_press "$gsd_gate" super+s one "after Replace of the shell's chord"
+    gsd_custom_quick_settings "$gsd_gate" replaced hidden ||
+        fail "$gsd_gate" "quick settings still opened on the replaced Super+S"
+    gsd_settings_remove 0
+    gsd_custom_gone "$gsd_gate" '<Super>s'
+    tuna_gsettings_reset org.gnome.shell.keybindings toggle-quick-settings
+    pass "$gsd_gate" "a chord already held by a custom shortcut or the shell stays with its holder, and moves when Settings' Replace unbinds that"
+
+    # gsd grabs custom shortcuts for the desktop and the overview only.
+    # The media diagnostics marker never exists on a locked session.
+    gsd_gate=G-GSD-CUSTOM-LOCK
+    if [ -n "$PAM_ON" ]; then
+        rm -f "$TUNA_MEDIA_DIAGNOSTICS"
+        gsd_custom_press "$gsd_gate" ctrl+alt+y two "before locking"
+        xdotool key super+l
+        cstate '.locked' "locked with a custom shortcut" 10 || fail "$gsd_gate" "Super+L did not lock"
+        sleep 1
+        gsd_custom_press "$gsd_gate" ctrl+alt+y "" "on the lock screen"
+        cstate '.locked' "still locked after the custom shortcut" 5 ||
+            fail "$gsd_gate" "the custom shortcut unlocked the session"
+        xdotool mousemove --window "$WID" $((WIDTH / 2)) $((HEIGHT * 3 / 4)) click 1
+        sleep 1
+        xdotool type --delay 30 "$UNLOCK_PASSWORD"
+        xdotool key Return
+        cstate '(.locked | not)' "unlocked after the custom shortcut" 15 ||
+            fail "$gsd_gate" "the password did not unlock the session"
+        sleep 1
+        gsd_custom_press "$gsd_gate" ctrl+alt+y two "after unlocking"
+        touch "$TUNA_MEDIA_DIAGNOSTICS"
+        pass "$gsd_gate" "a custom shortcut runs nothing on the lock screen and runs again once unlocked"
+    else
+        echo "tuna-gtk-shell-proof: $gsd_gate not run, missing: pam_wrapper" >&2
+    fi
+
+    # The shell has no custom shortcuts of its own, as GNOME Shell has none:
+    # without gsd the chord runs nothing. The next gsd, as at the next login,
+    # reads the saved shortcuts, one added while it was away included.
+    gsd_gate=G-GSD-CUSTOM-RESTART
+    gsd_stop "$gsd_gate"
+    gsd_custom_press "$gsd_gate" ctrl+alt+y "" "without gsd-media-keys"
+    gsd_settings_add 0 "Proof Three" "$gsd_probe three" '<Control><Alt>u'
+    gsd_custom_press "$gsd_gate" ctrl+alt+u "" "added without gsd-media-keys"
+    gsd_start "$gsd_gate"
+    gsd_custom_holds "$gsd_gate" '<Control><Alt>y'
+    gsd_custom_holds "$gsd_gate" '<Control><Alt>u'
+    gsd_custom_press "$gsd_gate" ctrl+alt+y two "saved before the restart"
+    gsd_custom_press "$gsd_gate" ctrl+alt+u three "saved while gsd-media-keys was away"
+    gsd_settings_remove 0
+    gsd_settings_remove 1
+    gsd_custom_gone "$gsd_gate" '<Control><Alt>y'
+    gsd_custom_gone "$gsd_gate" '<Control><Alt>u'
+    tuna_gsettings_reset "$GSD_KEYS" custom-keybindings
+    pass "$gsd_gate" "without gsd-media-keys a custom shortcut runs nothing; a new gsd-media-keys runs every saved one"
 }
 gsd_media_keys_proof() {
     mkdir -p "$GSD_DIR"
@@ -309,25 +549,7 @@ WWW_DESKTOP
     gsd_fixture_before="$(gsd_fixture)"
     touch "$TUNA_MEDIA_DIAGNOSTICS"
 
-    gsd_off="$(log_mark)"
-    env -u DISPLAY GDK_BACKEND=wayland WAYLAND_DISPLAY="$SOCKET_NAME" PULSE_SERVER="$gsd_pulse" \
-        "$GSD_BIN" --verbose >"$GSD_DIR/gsd-media-keys.log" 2>&1 &
-    GSD_MEDIA_KEYS_PID=$!
-    GSD_OWNER=""
-    gsd_end=$(($(date +%s) + 20))
-    while [ -z "$GSD_OWNER" ]; do
-        kill -0 "$GSD_MEDIA_KEYS_PID" 2>/dev/null || fail G-GSD-MEDIA-OWNER "gsd-media-keys exited during startup"
-        [ "$(date +%s)" -le "$gsd_end" ] ||
-            fail G-GSD-MEDIA-OWNER "gsd-media-keys never owned org.gnome.SettingsDaemon.MediaKeys"
-        sleep 0.3
-        GSD_OWNER="$(gsd_owner)"
-    done
-    gsd_owner_pid="$(gdbus call --session --dest org.freedesktop.DBus --object-path /org/freedesktop/DBus \
-        --method org.freedesktop.DBus.GetConnectionUnixProcessID "$GSD_OWNER" | sed -n 's/^(uint32 \([0-9]*\),)$/\1/p')"
-    [ "$gsd_owner_pid" = "$GSD_MEDIA_KEYS_PID" ] ||
-        fail G-GSD-MEDIA-OWNER "org.gnome.SettingsDaemon.MediaKeys is owned by pid $gsd_owner_pid, not gsd-media-keys"
-    log_wait "$gsd_off" "tuna-shell-gtk: media keys: gsd-media-keys owns the media-keys bindings" 10 ||
-        fail G-GSD-MEDIA-OWNER "the shell did not hand the media keys to gsd-media-keys"
+    gsd_start G-GSD-MEDIA-OWNER
     gsd_grabs="$(gsd_bus grabs "$GSD_DIR/bus.jsonl" "$GSD_OWNER" \
         XF86AudioMicMute XF86AudioRaiseVolume XF86AudioPlay XF86WWW --timeout 20)" ||
         fail G-GSD-MEDIA-OWNER "org.gnome.Shell refused gsd-media-keys' grabs"
@@ -435,19 +657,10 @@ WWW_DESKTOP
     fi
     pass G-GSD-CUSTOM "Bluefin's Ctrl+Alt+T custom shortcut runs its command through gsd-media-keys' grab"
 
+    gsd_custom_journey
+
     gsd_sink_held="$(real_volume @DEFAULT_AUDIO_SINK@)"
-    gsd_off="$(log_mark)"
-    kill "$GSD_MEDIA_KEYS_PID"
-    (sleep 10; kill -9 "$GSD_MEDIA_KEYS_PID" 2>/dev/null) &
-    gsd_watchdog=$!
-    gsd_status=0
-    wait "$GSD_MEDIA_KEYS_PID" || gsd_status=$?
-    kill "$gsd_watchdog" 2>/dev/null || true
-    echo "gsd-media-keys exit status after SIGTERM: $gsd_status" >>"$GSD_DIR/version.txt"
-    GSD_MEDIA_KEYS_PID=""
-    gsd_until 10 gsd_released || fail G-GSD-NATIVE-RESUME "org.gnome.SettingsDaemon.MediaKeys outlived gsd-media-keys"
-    log_wait "$gsd_off" "tuna-shell-gtk: media keys: no gsd-media-keys, native volume and lock bindings" 10 ||
-        fail G-GSD-NATIVE-RESUME "the shell did not take the media keys back"
+    gsd_stop G-GSD-NATIVE-RESUME
     sleep 0.7
     [ "$(cat "$VOLUME_FILE")" = 0.4200 ] || fail G-GSD-NATIVE-RESUME "unexpected stand-in baseline $(cat "$VOLUME_FILE")"
     MEDIA_SINCE="$(gsd_now)"
@@ -466,6 +679,24 @@ WWW_DESKTOP
     echo 0.4200 >"$VOLUME_FILE"
     scrot "$GSD_DIR/native-resume.png" >/dev/null
     pass G-GSD-NATIVE-RESUME "with gsd-media-keys gone the shell rebinds and handles the volume key natively"
+
+    # The native clamp and keys on the real null sink, right louder than left
+    # (60 % and 120 %; PipeWire's channel volumes are the cubes).
+    touch "$REAL_AUDIO"
+    media_policy true
+    "$PW_CLI_REAL" set-param "$gsd_sink" Props '{ channelVolumes: [ 0.216, 1.728 ] }' >/dev/null ||
+        fail G-MEDIA-BALANCE "could not unbalance the null sink"
+    gsd_until 5 sink_channels_are 0.216 1.728 || fail G-MEDIA-BALANCE "the null sink did not take the balance: $(sink_channels)"
+    media_policy false
+    gsd_until 5 sink_channels_are 0.125 1 ||
+        fail G-MEDIA-BALANCE "the clamp did not keep the 1:8 channel ratio at 100 %: $(sink_channels)"
+    media_key XF86AudioLowerVolume
+    gsd_until 5 sink_channels_are 0.103823 0.830584 ||
+        fail G-MEDIA-BALANCE "a volume key did not keep the 1:8 channel ratio at 94 %: $(sink_channels)"
+    tuna_gsettings_reset org.gnome.desktop.sound allow-volume-above-100-percent
+    media_wait
+    rm -f "$REAL_AUDIO"
+    pass G-MEDIA-BALANCE "the amplification clamp and a native volume key keep an unbalanced PipeWire null sink's channel ratio"
 
     rm -f "$TUNA_MEDIA_DIAGNOSTICS"
     kill "$MPRIS_PID" "$GSD_BUS_PID" 2>/dev/null || true
@@ -1463,6 +1694,32 @@ tuna_gsettings_reset org.tuna.shell.strip focus-ring-active-color
 cstate '.focus_ring == {"width": 4, "color": [127, 200, 255]}' "default ring" ||
     fail G-SCROLL-FOCUS-RING "niri's default ring did not come back: $(jq -c .focus_ring "$CSTATE")"
 pass G-SCROLL-FOCUS-RING "focus-ring-width and focus-ring-active-color restyle the ring live"
+# niri's gradient (#2027): without an angle it runs down the ring, red
+# beside the column's top and blue beside its bottom.
+tuna_gsettings_set org.tuna.shell.strip focus-ring-width 8
+tuna_gsettings_set org.tuna.shell.strip focus-ring-active-gradient '#ff0000 #0000ff'
+cstate '.focus_ring.width == 8 and
+    .focus_ring_gradient == {"from": [255, 0, 0], "to": [0, 0, 255], "angle": 180}' "ring gradient" ||
+    fail G-SCROLL-FOCUS-RING-GRADIENT "the gradient key was not applied live: $(jq -c '{focus_ring, focus_ring_gradient}' "$CSTATE")"
+sleep 0.5
+gradient_png="$ARTIFACTS/24j-scroll-ring-gradient.png"
+scrot "$gradient_png" >/dev/null
+fh="$(jq -r '.focused_rect[3]' "$CSTATE")"
+gradient_top="$(px "$gradient_png" $((fx - 6)) $((fy + 20)))"
+gradient_bottom="$(px "$gradient_png" $((fx - 6)) $((fy + fh - 20)))"
+read -r top_r top_g top_b bottom_r bottom_g bottom_b <<PIXELS
+$gradient_top $gradient_bottom
+PIXELS
+echo "tuna-gtk-shell-proof: ring gradient top $gradient_top bottom $gradient_bottom"
+{ [ "${top_r:-0}" -ge 200 ] && [ "${top_g:-255}" -le 60 ] && [ "${top_b:-255}" -le 60 ]; } ||
+    fail G-SCROLL-FOCUS-RING-GRADIENT "the ring is not red beside the column's top (pixel $gradient_top)"
+{ [ "${bottom_r:-255}" -le 60 ] && [ "${bottom_g:-255}" -le 60 ] && [ "${bottom_b:-0}" -ge 200 ]; } ||
+    fail G-SCROLL-FOCUS-RING-GRADIENT "the ring is not blue beside the column's bottom (pixel $gradient_bottom)"
+tuna_gsettings_reset org.tuna.shell.strip focus-ring-width
+tuna_gsettings_reset org.tuna.shell.strip focus-ring-active-gradient
+cstate '.focus_ring == {"width": 4, "color": [127, 200, 255]} and .focus_ring_gradient == null' "default ring" ||
+    fail G-SCROLL-FOCUS-RING-GRADIENT "niri's default ring did not come back: $(jq -c '{focus_ring, focus_ring_gradient}' "$CSTATE")"
+pass G-SCROLL-FOCUS-RING-GRADIENT "focus-ring-active-gradient runs down the ring live"
 tuna_gsettings_set org.tuna.shell.strip focus-indicator paperwm
 cstate '.focus_indicator == "paperwm"' "paperwm indicator" ||
     fail G-SCROLL-SELECTION "focus-indicator 'paperwm' was not restored"
@@ -1905,9 +2162,10 @@ sizes_p1="${sizes_ids%%,*}"
 sizes_p2="${sizes_ids#*, }"
 sizes_p2="${sizes_p2%%,*}"
 # $1, a jq condition over P1's and P2's rectangles as $a and $b, holds
-# once the view has settled.
+# once the strip has settled: the state names the new rectangles before the
+# windows are drawn there, and a click lands on what is drawn (#2307).
 sizes_are() {
-    cstate "((.strip_view - .strip_offset) | fabs) < 0.1 and
+    cstate ".strip_animating == false and
         ([.windows[] | select(.id == $sizes_p1) | .rect][0] as \$a |
          [.windows[] | select(.id == $sizes_p2) | .rect][0] as \$b | $1)" "$2" 10 && return 0
     fail G-SCROLL-SIZES "$3: $(jq -c '[.focused, .strip_offset, [.windows[] | [.id, .rect]]]' "$CSTATE")"
@@ -1971,9 +2229,6 @@ sizes_are "\$a[2] == $sizes_third and \$b[2] == $sizes_third and \$a[3] == $size
     "a second Super+middle double click did not give the column its width back"
 xdotool key super+shift+equal
 sizes_are "\$a[3] == $((sizes_even + (HEIGHT - 32) / 10))" "taller again" "Super+Shift+= did not grow the window before the double click"
-# The state names the new height before the windows draw it: a click at the
-# new bottom edge would still land on the window below.
-sleep 1
 sizes_double_click '.[0] + .[2] / 2' '.[1] + .[3] - 30'
 sizes_are "\$a[2] == $sizes_third and \$a[3] == $sizes_even and \$b[3] == $sizes_even" "height reset by double click" \
     "a Super+middle double click on the bottom did not reset the window's height"
@@ -2086,6 +2341,10 @@ xdotool key ctrl+alt+Right
 cstate ".active_workspace != $scroll_workspace and .session_mode == \"scroll\"" "scroll workspace" || fail G-SCROLL-WORKSPACES "workspace switch failed"
 xdotool key Super_L
 cstate ".overview_open and any(.workspace_cards[]; .active and .workspace != $scroll_workspace) and any(.workspace_cards[]; (.active | not) and .workspace == $scroll_workspace and .rect[2] > 0 and .rect[3] > 0)" "scroll workspace cards" || fail G-SCROLL-WORKSPACES "active and occupied neighbor workspace cards missing"
+# Scroll mode stacks the workspaces in a column, in order (#2004).
+cstate '.overview_progress == 1 and (.workspace_cards | sort_by(.workspace) | length > 1 and (([.[].rect[1]] | . == (sort | unique)) and ([.[].rect | .[0] + .[2] / 2] | max - min <= 1)))
+    and (.thumbnails | sort_by(.workspace) | ([.[].rect[1]] | . == (sort | unique)) and ([.[].rect[0]] | unique | length <= 1))' "scroll workspace column" ||
+    fail G-SCROLL-OVERVIEW "the overview does not stack scroll mode's workspaces in a column"
 sleep 1
 scrot "$ARTIFACTS/24m-scroll-workspaces.png" >/dev/null
 xdotool key Escape
@@ -2093,7 +2352,7 @@ cstate '.overview_open == false' "scroll thumbnails closed" || fail G-SCROLL-WOR
 xdotool key ctrl+alt+Left
 cstate ".active_workspace == $scroll_workspace" "scroll workspace restored" || fail G-SCROLL-WORKSPACES "workspace not restored"
 pass G-SCROLL-WORKSPACES "workspace switching and overview thumbnails preserve scroll mode"
-pass G-SCROLL-OVERVIEW "overview previews coexist with the strip"
+pass G-SCROLL-OVERVIEW "overview previews coexist with the strip, and its workspaces stack in a column"
 xdotool keydown Alt_L key Tab
 cstate '.session_mode == "scroll" and any(.layers[]; .namespace == "tuna-shell-switcher")' "scroll switcher" || fail G-SCROLL-SWITCHER "switcher changed mode"
 sleep 1
@@ -2240,9 +2499,30 @@ qs_layout_press "Window Layout"
 layout_key windowed || fail G-QS-WINDOW-LAYOUT "the tile did not leave Mosaic"
 cstate '.mosaic.active | not' "mosaic off from quick settings" ||
     fail G-QS-WINDOW-LAYOUT "Windowed did not stop Mosaic"
-xdotool key Escape
+# The menu's last item opens the Extensions window's page (#2017). A
+# stand-in records how it was launched; the page itself is proved by
+# `cargo test -p tuna-shell-gtk --test extension_settings`.
+cat >"$ARTIFACTS/bin/tuna-extensions" <<EXTENSIONS
+#!/bin/sh
+printf '%s\n' "\$*" >>"$ARTIFACTS/window-layout-settings-calls"
+EXTENSIONS
+chmod +x "$ARTIFACTS/bin/tuna-extensions"
+qs_layout_press "Window Layout Menu"
+a11y_until "$ARTIFACTS/a11y-window-layout-settings.json" \
+    'any(.[]; .showing and (.role | test("button")) and .name == "Window Layout Settings")' ||
+    fail G-QS-WINDOW-LAYOUT "the menu has no Window Layout Settings"
+qs_layout_press "Window Layout Settings"
+settings_end=$(($(date +%s) + 5))
+until [ "$(cat "$ARTIFACTS/window-layout-settings-calls" 2>/dev/null)" = "--extension=builtin:window-layout" ]; do
+    [ "$(date +%s)" -lt "$settings_end" ] ||
+        fail G-QS-WINDOW-LAYOUT "Window Layout Settings did not open its page: $(cat "$ARTIFACTS/window-layout-settings-calls" 2>&1)"
+    sleep 0.2
+done
+a11y_until "$ARTIFACTS/a11y-window-layout-closed.json" 'any(.[]; .showing and .name == "Window Layout") | not' ||
+    fail G-QS-WINDOW-LAYOUT "Window Layout Settings did not close the panel"
+rm "$ARTIFACTS/bin/tuna-extensions"
 tuna_gsettings_reset org.tuna.shell.wm last-selected-layout-mode
-pass G-QS-WINDOW-LAYOUT "the Window Layout tile's menu picks Mosaic; pressing it switches between Windowed and Mosaic"
+pass G-QS-WINDOW-LAYOUT "the Window Layout tile's menu picks Mosaic and opens its settings page; pressing it switches between Windowed and Mosaic"
 sleep 1
 
 # Scroll mode's workspace name (#2006): GNOME's workspace-names, by
@@ -2502,14 +2782,26 @@ xdotool key super+Page_Down
 # Frozen at the start: the model switched, the old workspace still fills the screen.
 cstate ".active_workspace == $slide_home + 1 and (.workspace_slide.in_flight | .position == .from_slot and .to_slot == .from_slot + 1 and .record.motion == \"slide\")" "slide started" ||
     fail G-WORKSPACE-SLIDE "Super+Page_Down did not start a slide from the current workspace"
-anim_clock 10125
-# Ease-out-cubic is 87.5% of the way at half time.
-cstate '.workspace_slide.in_flight | ((.position - .from_slot) - 0.875 | . < 0.001 and . > -0.001)' "slide half way" ||
-    fail G-WORKSPACE-SLIDE "the slide was not 87.5% across at 125 ms"
-snapshot_state "$CSTATE" "$ARTIFACTS/workspace-slide-in-flight.json"
-scrot "$ARTIFACTS/24g-workspace-slide-mid.png" >/dev/null 2>&1 || true
+# At each time gnome-shell 51.2 was sampled (workspace-motion.js), the strip
+# is where GNOME drew it.
+slide_gnome="$ROOT/tests/gnome-reference/workspace-motion-reference.json"
+for slide_ms in 31 62 125 188; do
+    slide_expected="$(jq -er --argjson t "$slide_ms" '.switch.samples[] | select(.t_ms == $t) | .progress' "$slide_gnome")" ||
+        fail G-WORKSPACE-SLIDE-GNOME51 "the GNOME 51 capture has no sample at $slide_ms ms"
+    anim_clock $((10000 + slide_ms))
+    if [ "$slide_ms" = 125 ]; then
+        # Ease-out-cubic is 87.5% of the way at half time.
+        cstate '.workspace_slide.in_flight | ((.position - .from_slot) - 0.875 | . < 0.001 and . > -0.001)' "slide half way" ||
+            fail G-WORKSPACE-SLIDE "the slide was not 87.5% across at 125 ms"
+        snapshot_state "$CSTATE" "$ARTIFACTS/workspace-slide-in-flight.json"
+        scrot "$ARTIFACTS/24g-workspace-slide-mid.png" >/dev/null 2>&1 || true
+    fi
+    cstate ".workspace_slide.in_flight | ((.position - .from_slot) - $slide_expected | . < 0.001 and . > -0.001)" "slide at GNOME's $slide_ms ms position" ||
+        fail G-WORKSPACE-SLIDE-GNOME51 "the slide was not $slide_expected across at $slide_ms ms, where GNOME 51 drew it"
+done
 anim_clock 10250
 slide_settled $((slide_home + 1)) "slide settled" || fail G-WORKSPACE-SLIDE "the slide had not settled at 250 ms"
+pass G-WORKSPACE-SLIDE-GNOME51 "a key switch's slide is within 0.001 of the gnome-shell 51.2 capture at 31/62/125/188 ms and settled at 250 ms"
 slide_last >"$ARTIFACTS/workspace-slide-key.json"
 jq -e --argjson home "$slide_home" \
     '.motion == "slide" and (.gesture | not) and .from == $home and .to == $home + 1

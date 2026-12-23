@@ -40,54 +40,24 @@
 
 use std::cell::RefCell;
 
-use serde_json::{json, Value};
+use serde_json::json;
 use tuna_auth_prompt::{Ask, Choice, Host};
 use tuna_shell_control::{AuthEvent, AuthService};
 
+use crate::gdm::sssd::{self, parse_selection, Certificate, Switchable};
 use crate::gdm::{Call, Signal};
+
+pub use crate::gdm::sssd::{Role, SERVICE as SWITCHABLE_SERVICE};
 
 /// authServicesLegacy.js's services.
 pub const PASSWORD_SERVICE: &str = "gdm-password";
 pub const SMARTCARD_SERVICE: &str = "gdm-smartcard";
-/// authServicesSSSDSwitchable.js's service.
-pub const SWITCHABLE_SERVICE: &str = "gdm-switchable-auth";
 
 /// authServicesSSSDSwitchable.js: SSSD warns before a passkey locks.
 const PASSKEY_ATTEMPTS: &str =
     "You have %d attempts left. If the passkey gets locked, you may not able to access your account.";
 /// SSSD reports an expired password only as PAM text.
 const PASSWORD_EXPIRED: &str = "Password expired. Change your password now";
-
-/// authServices.js `Role`.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Role {
-    Password,
-    Smartcard,
-    Passkey,
-    /// `eidp`: web login through an identity provider.
-    WebLogin,
-}
-
-impl Role {
-    fn parse(role: &str) -> Option<Self> {
-        match role {
-            "password" => Some(Self::Password),
-            "smartcard" => Some(Self::Smartcard),
-            "passkey" => Some(Self::Passkey),
-            "eidp" => Some(Self::WebLogin),
-            _ => None,
-        }
-    }
-
-    pub fn name(self) -> &'static str {
-        match self {
-            Self::Password => "password",
-            Self::Smartcard => "smartcard",
-            Self::Passkey => "passkey",
-            Self::WebLogin => "eidp",
-        }
-    }
-}
 
 /// `org.gnome.login-screen`'s authentication keys (GDM 51.1.1
 /// `org.gnome.login-screen.gschema.xml`, all true by default).
@@ -202,138 +172,6 @@ enum PromptStatus {
     WebIntro,
     WebDialog,
     WebWaiting,
-}
-
-#[derive(Clone, Debug, Default, PartialEq)]
-struct Certificate {
-    token_name: String,
-    module_name: String,
-    key_id: String,
-    label: String,
-    instruction: String,
-    pin_prompt: String,
-}
-
-/// One mechanism of SSSD's `authSelection`.
-#[derive(Clone, Debug, PartialEq)]
-struct Switchable {
-    id: String,
-    role: Role,
-    name: String,
-    prompt: String,
-    certificates: Vec<Certificate>,
-    init_prompt: Option<String>,
-    link_prompt: Option<String>,
-    uri: Option<String>,
-    code: Option<String>,
-    timeout: u64,
-    needs_refresh: bool,
-    key_connected: bool,
-    init_instruction: String,
-    pin_prompt: String,
-    pin_attempts: i64,
-    touch_instruction: String,
-    kerberos: Value,
-    crypto_challenge: Value,
-}
-
-fn text(value: &Value, key: &str) -> Option<String> {
-    value.get(key).and_then(Value::as_str).map(str::to_owned)
-}
-
-/// SSSD's request, its mechanisms in the order SSSD sent them (the
-/// order `Object.keys` gives gnome-shell, and Login Options' order).
-#[derive(serde::Deserialize)]
-struct Request {
-    #[serde(rename = "authSelection")]
-    auth_selection: Option<Selection>,
-}
-
-#[derive(serde::Deserialize)]
-struct Selection {
-    mechanisms: Option<Ordered>,
-    priority: Option<Vec<String>>,
-}
-
-struct Ordered(Vec<(String, Value)>);
-
-impl<'de> serde::Deserialize<'de> for Ordered {
-    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        struct Entries;
-        impl<'de> serde::de::Visitor<'de> for Entries {
-            type Value = Ordered;
-            fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
-                f.write_str("an object of mechanisms")
-            }
-            fn visit_map<A: serde::de::MapAccess<'de>>(
-                self,
-                mut map: A,
-            ) -> Result<Ordered, A::Error> {
-                let mut entries = Vec::new();
-                while let Some(entry) = map.next_entry::<String, Value>()? {
-                    entries.push(entry);
-                }
-                Ok(Ordered(entries))
-            }
-        }
-        deserializer.deserialize_map(Entries)
-    }
-}
-
-/// SSSD's `authSelection` (`{"authSelection": {"mechanisms": {id: {...}},
-/// "priority": [id, ...]}}`); `None` without mechanisms.
-fn parse_selection(json: &str) -> Option<(Vec<Switchable>, Vec<String>)> {
-    let request: Request = serde_json::from_str(json).ok()?;
-    let selection = request.auth_selection?;
-    let mechanisms = selection.mechanisms?.0;
-    let priority = selection.priority.unwrap_or_default();
-    let list = mechanisms
-        .iter()
-        .filter_map(|(id, m)| {
-            let role = Role::parse(m.get("role")?.as_str()?)?;
-            let certificates = m
-                .get("certificates")
-                .and_then(Value::as_array)
-                .map(|certs| {
-                    certs
-                        .iter()
-                        .map(|c| Certificate {
-                            token_name: text(c, "tokenName").unwrap_or_default(),
-                            module_name: text(c, "moduleName").unwrap_or_default(),
-                            key_id: text(c, "keyId").unwrap_or_default(),
-                            label: text(c, "label").unwrap_or_default(),
-                            instruction: text(c, "certInstruction").unwrap_or_default(),
-                            pin_prompt: text(c, "pinPrompt").unwrap_or_default(),
-                        })
-                        .collect()
-                })
-                .unwrap_or_default();
-            Some(Switchable {
-                id: id.clone(),
-                role,
-                name: text(m, "name").unwrap_or_else(|| id.clone()),
-                prompt: text(m, "prompt").unwrap_or_default(),
-                certificates,
-                init_prompt: text(m, "initPrompt").filter(|p| !p.is_empty()),
-                link_prompt: text(m, "linkPrompt").filter(|p| !p.is_empty()),
-                uri: text(m, "uri").filter(|u| !u.is_empty()),
-                code: text(m, "code").filter(|c| !c.is_empty()),
-                timeout: m.get("timeout").and_then(Value::as_u64).unwrap_or(0),
-                needs_refresh: false,
-                key_connected: m
-                    .get("keyConnected")
-                    .and_then(Value::as_bool)
-                    .unwrap_or(false),
-                init_instruction: text(m, "initInstruction").unwrap_or_default(),
-                pin_prompt: text(m, "pinPrompt").unwrap_or_default(),
-                pin_attempts: m.get("pinAttempts").and_then(Value::as_i64).unwrap_or(0),
-                touch_instruction: text(m, "touchInstruction").unwrap_or_default(),
-                kerberos: m.get("kerberos").cloned().unwrap_or(Value::Null),
-                crypto_challenge: m.get("cryptoChallenge").cloned().unwrap_or(Value::Null),
-            })
-        })
-        .collect();
-    Some((list, priority))
 }
 
 /// `_parseCertInstruction`: the first line describes, the second is the
@@ -955,10 +793,7 @@ impl Conversations {
             }),
             Role::WebLogin => json!({}),
         };
-        let mut selection = serde_json::Map::new();
-        selection.insert("status".to_owned(), json!("Ok"));
-        selection.insert(m.id.clone(), response);
-        let json = json!({ "authSelection": selection }).to_string();
+        let json = sssd::reply(&m.id, response);
         state.calls.push((
             Call::JsonReply {
                 service: SWITCHABLE_SERVICE.to_owned(),
@@ -1414,6 +1249,7 @@ impl Host for Conversations {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::Value;
 
     const USER: &str = "alice";
 

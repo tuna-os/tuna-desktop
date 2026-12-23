@@ -10,7 +10,9 @@
 //! in unless critical; the list shows history newest first, one group
 //! per app (GNOME 51's NotificationMessageGroup: a collapsed stack that
 //! expands on click); Do Not Disturb keeps banners away (critical ones
-//! still show) while history keeps filling.
+//! still show) while history keeps filling. Two or more notifications of
+//! one conversation (a Tuna addition, see [`GroupKey::Thread`]) stack as
+//! their own group.
 //!
 //! Above the groups sit the media players (GNOME 51's `MessageView`
 //! `_setupMpris`: one `MediaMessage` per player that can play, newest
@@ -37,7 +39,7 @@ use gtk4_layer_shell::{Edge, KeyboardMode, Layer, LayerShell};
 use tuna_shell_host::intake::{Invoked, NotificationBus};
 use tuna_shell_host::notification_policy::{GioPolicyStore, LockSource};
 use tuna_shell_host::notifications::{
-    Notification, NotificationAction, NotificationCenter, Urgency,
+    Notification, NotificationAction, NotificationCenter, Thread, Urgency,
 };
 
 use crate::lock_notifications::{LockEntry, MediaActions, MediaEntry, MediaMessage};
@@ -308,13 +310,89 @@ pub fn stack_layout(count: usize) -> Vec<(i32, i32)> {
         .collect()
 }
 
+/// What a list group holds.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
+enum GroupKey {
+    /// A source's notifications, as GNOME 51 groups them.
+    App(String),
+    /// One conversation of a source, which GNOME does not have.
+    Thread {
+        source: String,
+        conversation: Conversation,
+    },
+}
+
+/// How a conversation is named, by the interface it came through.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
+enum Conversation {
+    /// A `Notify` call's `category` and `x-tuna-thread` hints.
+    Hints { category: String, id: String },
+    /// The prefix of an `org.gtk.Notifications` id.
+    GtkPrefix(String),
+}
+
 /// The source a notification groups under: its desktop entry when it
 /// names one, else the sender's app name (GNOME's per-app sources).
-fn group_key(n: &Notification) -> String {
+fn source_key(n: &Notification) -> String {
     if n.desktop_entry().is_empty() {
         n.app().to_owned()
     } else {
         n.desktop_entry().to_owned()
+    }
+}
+
+/// The conversation group a notification asks for, if it names one.
+fn thread_key(n: &Notification) -> Option<GroupKey> {
+    let conversation = match (n.thread(), n.gtk()) {
+        (Some(Thread { category, id }), _) => Conversation::Hints {
+            category: category.clone(),
+            id: id.clone(),
+        },
+        (None, Some(gtk)) => Conversation::GtkPrefix(gtk.thread_prefix()?.to_owned()),
+        (None, None) => return None,
+    };
+    Some(GroupKey::Thread {
+        source: source_key(n),
+        conversation,
+    })
+}
+
+/// The list's groups ([`group_ids`]), one per source and one per
+/// conversation of two or more. A conversation's only notification stays
+/// with its source, so an app whose ids merely contain a separator keeps
+/// its GNOME stack.
+fn history_groups(center: &NotificationCenter) -> Vec<(GroupKey, Vec<u64>)> {
+    let newest_first = || center.history().iter().rev();
+    let mut listed: HashMap<GroupKey, usize> = HashMap::new();
+    for key in newest_first().filter_map(thread_key) {
+        *listed.entry(key).or_default() += 1;
+    }
+    group_ids(newest_first().map(|n| {
+        let key = thread_key(n)
+            .filter(|key| listed[key] > 1)
+            .unwrap_or_else(|| GroupKey::App(source_key(n)));
+        (n.id, key)
+    }))
+}
+
+/// A conversation group's visible count; `None` for an app's group, which
+/// shows none, as in GNOME.
+fn count_label(key: &GroupKey, count: usize) -> Option<gtk::Label> {
+    matches!(key, GroupKey::Thread { .. }).then(|| {
+        let label = gtk::Label::new(Some(&count.to_string()));
+        label.add_css_class("message-group-count");
+        label.set_valign(gtk::Align::Center);
+        label
+    })
+}
+
+/// A group's accessible name: its app's, and for a conversation its newest
+/// summary too, which tells it from the app's own group.
+fn group_name(key: &GroupKey, newest: &Notification) -> String {
+    let (app, _) = source_of(newest);
+    match key {
+        GroupKey::App(_) => app,
+        GroupKey::Thread { .. } => format!("{app}: {}", newest.summary()),
     }
 }
 
@@ -391,7 +469,7 @@ struct Shown {
     history: Vec<u64>,
     /// The store's in-place replacements: an id kept, its text changed.
     replacements: u64,
-    expanded: Vec<String>,
+    expanded: Vec<GroupKey>,
     dnd: bool,
 }
 
@@ -517,9 +595,9 @@ pub struct NotifyUi {
     /// The pointer is on the banner (`_pointerInNotification`): it holds
     /// the banner on screen.
     pointer_in: Cell<bool>,
-    /// The groups the user expanded, by source key.
-    expanded: RefCell<HashSet<String>>,
-    group_widgets: RefCell<HashMap<String, Rc<crate::group_animation::Group>>>,
+    /// The groups the user expanded.
+    expanded: RefCell<HashSet<GroupKey>>,
+    group_widgets: RefCell<HashMap<GroupKey, Rc<crate::group_animation::Group>>>,
     /// The history list's widgets lag the store: they are built only while
     /// the list is on screen, and when it next maps.
     history_stale: Cell<bool>,
@@ -1416,7 +1494,7 @@ impl NotifyUi {
     /// keeps the menu open (calendar.js's message list key controller).
     /// Returns whether a group collapsed.
     pub fn collapse_expanded(self: &Rc<Self>) -> bool {
-        let keys: Vec<String> = self.expanded.borrow().iter().cloned().collect();
+        let keys: Vec<GroupKey> = self.expanded.borrow().iter().cloned().collect();
         for key in &keys {
             self.set_expanded(key, false);
         }
@@ -1611,13 +1689,13 @@ impl NotifyUi {
         // remove/prune entries independently of this UI; stale widgets may
         // still exist, but their local callbacks must no longer own state.
         self.local_actions.borrow_mut().retain_history(&center);
-        let groups = group_ids(center.history().iter().rev().map(|n| (n.id, group_key(n))));
+        let groups = history_groups(&center);
         // A group that falls back to one card (or goes) forgets it was
         // expanded.
         self.expanded
             .borrow_mut()
             .retain(|k| groups.iter().any(|(g, ids)| g == k && ids.len() > 1));
-        let mut expanded: Vec<String> = self.expanded.borrow().iter().cloned().collect();
+        let mut expanded: Vec<GroupKey> = self.expanded.borrow().iter().cloned().collect();
         expanded.sort();
         let now = Shown {
             history: center.history().iter().rev().map(|n| n.id).collect(),
@@ -2001,7 +2079,7 @@ impl NotifyUi {
         let Ok(center) = self.center.try_lock() else {
             return;
         };
-        let groups = group_ids(center.history().iter().rev().map(|n| (n.id, group_key(n))));
+        let groups = history_groups(&center);
         let (listed, expanded) = {
             let shown = self.shown.borrow();
             let shown = shown.as_ref();
@@ -2018,9 +2096,9 @@ impl NotifyUi {
     fn build_history(
         self: &Rc<Self>,
         center: &NotificationCenter,
-        groups: &[(String, Vec<u64>)],
+        groups: &[(GroupKey, Vec<u64>)],
         listed: &[u64],
-        expanded: &[String],
+        expanded: &[GroupKey],
     ) {
         self.history_stale.set(false);
         self.group_widgets.borrow_mut().clear();
@@ -2389,9 +2467,9 @@ impl NotifyUi {
         self.refresh();
     }
 
-    fn set_expanded(self: &Rc<Self>, key: &str, on: bool) {
+    fn set_expanded(self: &Rc<Self>, key: &GroupKey, on: bool) {
         if on {
-            self.expanded.borrow_mut().insert(key.to_owned());
+            self.expanded.borrow_mut().insert(key.clone());
         } else {
             self.expanded.borrow_mut().remove(key);
         }
@@ -2415,7 +2493,7 @@ impl NotifyUi {
     /// closes the whole group.
     fn collapsed_group(
         self: &Rc<Self>,
-        key: &str,
+        key: &GroupKey,
         members: &[&Notification],
     ) -> (gtk::Button, gtk::Button) {
         let Card {
@@ -2429,6 +2507,13 @@ impl NotifyUi {
         if let Some(body) = &body {
             body.set_can_target(false);
             body.set_focusable(false);
+        }
+        if let Some(count) = count_label(key, members.len()) {
+            // In the card's header, before Close.
+            count.insert_before(
+                &close.parent().expect("Close is in the header"),
+                Some(&close),
+            );
         }
         let layout = stack_layout(members.len());
         let reveal = layout.last().map_or(0, |&(_, reach)| reach);
@@ -2463,16 +2548,15 @@ impl NotifyUi {
         group.set_child(Some(&overlay));
         group.add_css_class("message-group");
         group.add_css_class("collapsed");
-        let (title, _) = source_of(members[0]);
         group.update_property(&[
-            gtk::accessible::Property::Label(&title),
+            gtk::accessible::Property::Label(&group_name(key, members[0])),
             gtk::accessible::Property::Description(&format!(
                 "{} notifications, collapsed",
                 members.len()
             )),
         ]);
         {
-            let (me, key) = (self.clone(), key.to_owned());
+            let (me, key) = (self.clone(), key.clone());
             group.connect_clicked(move |_| me.set_expanded(&key, true));
         }
         // The collapsed group's focus is the group itself; Delete closes
@@ -2496,7 +2580,7 @@ impl NotifyUi {
 
     /// An expanded group: a header with the app name and a round
     /// collapse button, then every card.
-    fn expanded_group(self: &Rc<Self>, key: &str, members: &[&Notification]) -> gtk::Box {
+    fn expanded_group(self: &Rc<Self>, key: &GroupKey, members: &[&Notification]) -> gtk::Box {
         let (title, _) = source_of(members[0]);
         let group = gtk::Box::builder()
             .orientation(gtk::Orientation::Vertical)
@@ -2504,7 +2588,9 @@ impl NotifyUi {
             .build();
         group.add_css_class("message-group");
         group.add_css_class("expanded");
-        group.update_property(&[gtk::accessible::Property::Label(&title)]);
+        group.update_property(&[gtk::accessible::Property::Label(&group_name(
+            key, members[0],
+        ))]);
         let header = gtk::Box::new(gtk::Orientation::Horizontal, 0);
         header.add_css_class("message-group-header");
         let label = gtk::Label::new(Some(&title));
@@ -2512,12 +2598,15 @@ impl NotifyUi {
         label.set_hexpand(true);
         label.set_xalign(0.0);
         header.append(&label);
+        if let Some(count) = count_label(key, members.len()) {
+            header.append(&count);
+        }
         let collapse = gtk::Button::from_icon_name("group-collapse-symbolic");
         collapse.add_css_class("message-collapse-button");
         collapse.set_valign(gtk::Align::Center);
         collapse.update_property(&[gtk::accessible::Property::Label("Collapse")]);
         {
-            let (me, key) = (self.clone(), key.to_owned());
+            let (me, key) = (self.clone(), key.clone());
             collapse.connect_clicked(move |_| me.set_expanded(&key, false));
         }
         header.append(&collapse);
@@ -2732,6 +2821,116 @@ mod group_tests {
             vec![("b", vec![5, 1]), ("a", vec![4, 3]), ("c", vec![2])]
         );
         assert!(group_ids(Vec::<(u64, &str)>::new()).is_empty());
+    }
+
+    use tuna_shell_host::notifications::{GtkOrigin, Incoming};
+
+    /// File these, oldest first, and return the list's groups as member
+    /// ids, which count up from 1.
+    fn grouped(sent: impl IntoIterator<Item = Incoming>) -> Vec<Vec<u64>> {
+        let mut center = NotificationCenter::new();
+        for n in sent {
+            center.deliver(n);
+        }
+        history_groups(&center)
+            .into_iter()
+            .map(|(_, ids)| ids)
+            .collect()
+    }
+
+    fn from(app: &str) -> Incoming {
+        Incoming {
+            app: app.to_owned(),
+            ..Default::default()
+        }
+    }
+
+    fn threaded(app: &str, category: &str, id: &str) -> Incoming {
+        Incoming {
+            thread: Thread::new(category.to_owned(), id.to_owned()),
+            ..from(app)
+        }
+    }
+
+    fn gtk_sent(app: &str, id: &str) -> Incoming {
+        Incoming {
+            desktop_entry: app.to_owned(),
+            gtk: Some(GtkOrigin {
+                app_id: app.to_owned(),
+                id: id.to_owned(),
+                ..Default::default()
+            }),
+            ..from(app)
+        }
+    }
+
+    #[test]
+    fn a_conversation_of_two_leaves_its_apps_group() {
+        assert_eq!(
+            grouped([
+                from("chat"),
+                threaded("chat", "im", "room-7"),
+                // Alone in its conversation, so with the app's others.
+                threaded("chat", "im", "room-8"),
+                threaded("chat", "im", "room-7"),
+                from("mail"),
+                from("chat"),
+            ]),
+            [vec![6, 3, 1], vec![5], vec![4, 2]]
+        );
+    }
+
+    #[test]
+    fn a_conversation_is_one_apps_and_one_categorys() {
+        assert_eq!(
+            grouped([
+                threaded("chat", "im", "7"),
+                threaded("mail", "im", "7"),
+                threaded("chat", "im", "7"),
+                threaded("mail", "im", "7"),
+                threaded("chat", "call", "7"),
+                threaded("chat", "call", "7"),
+            ]),
+            [vec![6, 5], vec![4, 2], vec![3, 1]]
+        );
+        // No joined string can make two conversations one.
+        assert_eq!(
+            grouped([
+                threaded("chat", "a:b", "c"),
+                threaded("chat", "a:b", "c"),
+                threaded("chat", "a", "b:c"),
+                threaded("chat", "a", "b:c"),
+            ]),
+            [vec![4, 3], vec![2, 1]]
+        );
+    }
+
+    #[test]
+    fn gtk_id_prefixes_group_a_conversation() {
+        assert_eq!(
+            grouped([
+                gtk_sent("org.example.Chat", "room-7:1"),
+                gtk_sent("org.example.Chat", "new-mail"),
+                gtk_sent("org.example.Chat", "room-7:2"),
+                gtk_sent("org.example.Chat", "room-8:1"),
+                gtk_sent("org.example.Other", "room-7:3"),
+            ]),
+            [vec![5], vec![4, 2], vec![3, 1]]
+        );
+    }
+
+    #[test]
+    fn notifications_without_a_conversation_group_per_app() {
+        assert_eq!(
+            grouped([
+                from("b"),
+                gtk_sent("a", "x:1"),
+                from("c"),
+                gtk_sent("a", "y/1"),
+                from("b"),
+            ]),
+            [vec![5, 1], vec![4, 2], vec![3]]
+        );
     }
 
     #[test]
@@ -3091,6 +3290,78 @@ mod gtk_list_layout_tests {
         while !done.get() {
             glib::MainContext::default().iteration(true);
         }
+    }
+
+    /// The visible count labels (`message-group-count`) under `root`.
+    fn counts(root: &gtk::Widget) -> Vec<String> {
+        let mut found = Vec::new();
+        if let Some(label) = root.downcast_ref::<gtk::Label>() {
+            if label.has_css_class("message-group-count") && label.is_mapped() {
+                found.push(label.text().to_string());
+            }
+        }
+        let mut child = root.first_child();
+        while let Some(widget) = child {
+            found.extend(counts(&widget));
+            child = widget.next_sibling();
+        }
+        found
+    }
+
+    /// A conversation's group shows its count collapsed and expanded, and
+    /// expands apart from its app's group, which shows none (#1982). Run
+    /// like [`prove_many_notifications_stack_without_overlap`].
+    pub(super) fn prove_conversation_groups_show_their_count(app: &gtk::Application) {
+        let center = Arc::new(Mutex::new(NotificationCenter::new()));
+        let ui = NotifyUi::build(app, center.clone(), false);
+        ui.set_banner_blocked(true);
+        for (title, thread) in [
+            ("Plain 1", ""),
+            ("Plain 2", ""),
+            ("Room 1", "room"),
+            ("Room 2", "room"),
+            ("Room 3", "room"),
+        ] {
+            center
+                .lock()
+                .unwrap()
+                .deliver(tuna_shell_host::notifications::Incoming {
+                    app: "Chat".to_owned(),
+                    title: title.to_owned(),
+                    thread: Thread::new(String::new(), thread.to_owned()),
+                    ..Default::default()
+                });
+        }
+        ui.refresh();
+        let window = gtk::Window::builder()
+            .application(app)
+            .default_width(380)
+            .default_height(420)
+            .child(&ui.pane)
+            .build();
+        window.present();
+        run_for(500);
+        let root = ui.list.upcast_ref::<gtk::Widget>();
+        assert_eq!(ui.group_widgets.borrow().len(), 2);
+        assert_eq!(counts(root), ["3"], "collapsed");
+        let room = ui
+            .group_widgets
+            .borrow()
+            .keys()
+            .find(|key| matches!(key, GroupKey::Thread { .. }))
+            .cloned()
+            .expect("the conversation's group");
+        ui.set_expanded(&room, true);
+        run_for(500);
+        assert_eq!(counts(root), ["3"], "expanded");
+        assert_eq!(*ui.expanded.borrow(), HashSet::from([room]));
+        ui.set_expanded(&GroupKey::App("Chat".to_owned()), true);
+        run_for(500);
+        assert_eq!(counts(root), ["3"], "the app's group shows no count");
+        assert!(ui.collapse_expanded());
+        assert!(ui.expanded.borrow().is_empty());
+        window.close();
+        ui.banner_window.close();
     }
 
     /// Many notifications (#1561): once the list outgrows the calendar's
@@ -3493,6 +3764,7 @@ mod gtk_action_lifecycle_tests {
             .build();
         app.register(gio::Cancellable::NONE).unwrap();
         super::gtk_list_layout_tests::prove_many_notifications_stack_without_overlap(&app);
+        super::gtk_list_layout_tests::prove_conversation_groups_show_their_count(&app);
         let center = Arc::new(Mutex::new(NotificationCenter::new()));
         let ui = NotifyUi::build(&app, center.clone(), false);
         // Real clicked callbacks, retained even after their widgets leave the UI.

@@ -350,6 +350,8 @@ pub struct Session<'a> {
     unlock_pending: Option<u64>,
     /// The fingerprint `BeginVerification` whose result is still owed.
     fingerprint_pending: Option<u64>,
+    /// The web login `BeginVerification` whose result is still owed.
+    web_login_pending: Option<u64>,
     /// Conversations the shell started this round, drained by the hub.
     auth_begin: Vec<(u64, tuna_shell_control::AuthService)>,
     /// Query answers the shell sent this round, drained by the hub.
@@ -505,6 +507,7 @@ impl<'a> Session<'a> {
             unlock_request: None,
             unlock_pending: None,
             fingerprint_pending: None,
+            web_login_pending: None,
             auth_begin: Vec::new(),
             auth_answers: Vec::new(),
             auth_cancel: false,
@@ -667,7 +670,12 @@ impl<'a> Session<'a> {
 
     /// Whether this connection is still owed the result of `request`.
     fn owes_auth(&self, request: u64) -> bool {
-        self.unlock_pending == Some(request) || self.fingerprint_pending == Some(request)
+        [
+            self.unlock_pending,
+            self.fingerprint_pending,
+            self.web_login_pending,
+        ]
+        .contains(&Some(request))
     }
 
     /// Window-menu actions the shell sent since the last call.
@@ -1485,8 +1493,13 @@ impl<'a> Session<'a> {
                     tuna_shell_control::AuthService::Password
                     | tuna_shell_control::AuthService::Smartcard => &mut self.unlock_pending,
                     tuna_shell_control::AuthService::Fingerprint => &mut self.fingerprint_pending,
+                    tuna_shell_control::AuthService::WebLogin => &mut self.web_login_pending,
                 };
-                if pending.is_some() || self.peer_minor < 44 {
+                let since = match service {
+                    tuna_shell_control::AuthService::WebLogin => 92,
+                    _ => 44,
+                };
+                if pending.is_some() || self.peer_minor < since {
                     self.conn.write_frame(&Message::CommandResult {
                         id,
                         status: CommandStatus::Denied {
@@ -3167,6 +3180,8 @@ impl ControlHub {
         let session = &mut self.sessions[index];
         if session.unlock_pending == Some(origin.request) {
             session.unlock_pending = None;
+        } else if session.web_login_pending == Some(origin.request) {
+            session.web_login_pending = None;
         } else {
             session.fingerprint_pending = None;
         }
@@ -3205,11 +3220,15 @@ impl ControlHub {
         else {
             return false;
         };
-        // An older shell cannot decode the choice list: its conversation is
-        // cancelled like one whose shell went away.
-        if matches!(event, tuna_shell_control::AuthEvent::ChoiceQuery { .. })
-            && self.sessions[index].peer_minor < 88
-        {
+        // An older shell cannot decode the choice list or web login: its
+        // conversation is cancelled like one whose shell went away.
+        let since = match (service, &event) {
+            (tuna_shell_control::AuthService::WebLogin, _)
+            | (_, tuna_shell_control::AuthEvent::WebLogin { .. }) => 92,
+            (_, tuna_shell_control::AuthEvent::ChoiceQuery { .. }) => 88,
+            _ => 44,
+        };
+        if self.sessions[index].peer_minor < since {
             return false;
         }
         let sent = self.sessions[index].conn.write_frame(&Message::AuthEvent {
@@ -4284,12 +4303,15 @@ mod auth_origin_tests {
         (dir, hub, StateModel::new())
     }
     pub(super) fn connect(hub: &mut ControlHub, model: &mut StateModel) -> ControlConn {
+        connect_as(hub, model, CURRENT_VERSION)
+    }
+    fn connect_as(
+        hub: &mut ControlHub,
+        model: &mut StateModel,
+        version: ProtocolVersion,
+    ) -> ControlConn {
         let mut client = ControlConn::new(UnixStream::connect(hub.socket_path()).unwrap()).unwrap();
-        client
-            .write_frame(&Message::Hello {
-                version: CURRENT_VERSION,
-            })
-            .unwrap();
+        client.write_frame(&Message::Hello { version }).unwrap();
         for _ in 0..3 {
             hub.poll(model);
         }
@@ -4316,6 +4338,74 @@ mod auth_origin_tests {
                 },
             })
             .unwrap();
+    }
+    /// Web login is new in 0.92: a 0.91 shell cannot begin it and is sent
+    /// none of its events, which it could not decode.
+    #[test]
+    fn web_login_requires_minor92() {
+        use tuna_shell_control::{AuthEvent, AuthService};
+        let offer = || AuthEvent::WebLogin {
+            sequence: 1,
+            button: None,
+            message: "Log in online".into(),
+            url: "https://idp.example/device".into(),
+            code: None,
+        };
+        let begin = |client: &mut ControlConn, id, service| {
+            client
+                .write_frame(&Message::Command {
+                    id,
+                    kind: CommandKind::BeginVerification { service },
+                })
+                .unwrap();
+        };
+        for minor in [91, 92] {
+            let (_dir, mut hub, mut model) = setup();
+            let mut client = connect_as(&mut hub, &mut model, ProtocolVersion::new(0, minor));
+
+            begin(&mut client, 1, AuthService::Password);
+            let begun = hub.poll(&mut model).auth_begin;
+            let [(password, AuthService::Password)] = begun[..] else {
+                panic!("0.{minor} begins the password: {begun:?}");
+            };
+            begin(&mut client, 2, AuthService::WebLogin);
+            let begun = hub.poll(&mut model).auth_begin;
+            if minor < 92 {
+                assert!(begun.is_empty());
+                assert!(matches!(
+                    drain(&mut client).as_slice(),
+                    [(2, CommandStatus::Denied { .. })]
+                ));
+                // Not even on a conversation it does own.
+                for (service, event) in [
+                    (AuthService::Password, offer()),
+                    (AuthService::WebLogin, AuthEvent::Unavailable),
+                ] {
+                    assert!(!hub.send_auth_event(password, service, event));
+                }
+                assert!(matches!(client.read_frame(), Err(ControlError::WouldBlock)));
+                assert!(hub.origin_pending_live(password), "the password goes on");
+            } else {
+                let [(origin, AuthService::WebLogin)] = begun[..] else {
+                    panic!("0.92 begins web login: {begun:?}");
+                };
+                assert!(hub.send_auth_event(origin, AuthService::WebLogin, offer()));
+                assert_eq!(
+                    client.read_frame().unwrap(),
+                    Message::AuthEvent {
+                        request: 2,
+                        service: AuthService::WebLogin,
+                        event: offer(),
+                    }
+                );
+                hub.finish_unlock(origin, false);
+                assert!(matches!(
+                    drain(&mut client).as_slice(),
+                    [(2, CommandStatus::Denied { .. })]
+                ));
+                assert!(hub.origin_pending_live(password), "the password goes on");
+            }
+        }
     }
     #[test]
     fn set_blur_part_style_reaches_the_outcome_and_out_of_range_is_denied() {
