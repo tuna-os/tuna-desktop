@@ -851,6 +851,8 @@
 #   G-SCROLL         niri's scrollable tiling: gaps, view follows focus, mark
 #   G-SCROLL-SELECTION PaperWM's accent selection frames the focused
 #                    column 10px out, behind it; 'ring' and 'none' live
+#   G-SCROLL-FOCUS-RING focus-ring-width and focus-ring-active-color restyle
+#                    the 'ring' indicator live (#2027)
 #   G-SCROLL-ROUNDED strip columns keep libadwaita's rounded corners
 #   G-SCROLL-DIALOG  GTK dialogs float over their parent in the strip
 #   G-SCROLL-SETTING org.tuna.shell.wm layout-mode moves the session live;
