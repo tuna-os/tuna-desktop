@@ -1,6 +1,6 @@
 //! `org.tuna.CloudDrive1` on a private bus, over the mock remote
 //! (G-CLOUDDRIVE-PLACEHOLDER, G-CLOUDDRIVE-PIN, G-CLOUDDRIVE-CONFLICT,
-//! G-CLOUDDRIVE-RESTART, G-CLOUDDRIVE-WEB-URL).
+//! G-CLOUDDRIVE-RESTART, G-CLOUDDRIVE-NEWFILE, G-CLOUDDRIVE-WEB-URL).
 
 mod support;
 
@@ -275,6 +275,25 @@ fn a_pin_survives_a_service_restart_over_the_bus() {
     session.serve(drive);
     assert_eq!(session.state("docs/a.txt"), "synced");
     assert_eq!(std::fs::read_to_string(&file).unwrap(), "two");
+}
+
+#[test]
+fn a_new_local_file_is_uploaded_and_synced_over_the_bus() {
+    let mut session = Session::start(&[("docs/a.txt", "one")]);
+    std::fs::create_dir(session.path("new")).unwrap();
+    std::fs::write(session.path("new/b.txt"), "mine").unwrap();
+    assert_eq!(session.state("new/b.txt"), "syncing");
+    session.stop();
+
+    // The interface has no sync.
+    let drive = session.open_drive();
+    let report = drive.sync(&|_| {}).unwrap();
+    assert!(report.failed.is_empty(), "{:?}", report.failed);
+    session.serve(drive);
+
+    assert_eq!(session.state("new/b.txt"), "synced");
+    assert_eq!(session.remote.read("new/b.txt").unwrap(), "mine");
+    assert_eq!(session.state("docs/a.txt"), "online-only");
 }
 
 #[test]

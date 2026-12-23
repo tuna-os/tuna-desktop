@@ -11460,7 +11460,7 @@ mod centering_follow_tests {
 
     #[test]
     fn centering_nicks_round_trip() {
-        for mode in [C::Never, C::Always, C::OnOverflow] {
+        for mode in [C::Never, C::Always, C::OnOverflow, C::Edge] {
             assert_eq!(C::from_nick(mode.nick()), mode);
         }
         assert_eq!(C::from_nick("bogus"), C::Never);
