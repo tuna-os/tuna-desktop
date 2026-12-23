@@ -758,6 +758,19 @@ class Selection(unittest.TestCase):
                     self.assertIn('desktop-proofs', pr(path, run=run))
                     self.assertNotIn('gtk-shell', pr(path, run=run))
 
+    def test_the_clouddrive_files_plugin_runs_the_lane_that_proves_it(self):
+        # #1979: G-CLOUDDRIVE-FILES-MENU runs in desktop-proofs, beside the
+        # lanes every Nautilus plugin selects.
+        plugins = "share/nautilus-python/extensions/"
+        others = pr(plugins + "tuna-tailscale.py")
+        self.assertNotIn('desktop-proofs', others)
+        for run in range(len(m.ROTATION)):
+            with self.subTest(run=run):
+                self.assertCountEqual(pr(plugins + "tuna-clouddrive.py", run=run),
+                                      [*others, 'desktop-proofs'])
+        # Only the check job runs its unit tests.
+        self.assertEqual(pr("scripts/tests/test_nautilus_clouddrive.py"), [])
+
     def test_assist_runs_the_lane_that_proves_its_contract(self):
         # #1825: G-ASSIST-* run in desktop-proofs; nothing installs the
         # library, so no other lane sees it.

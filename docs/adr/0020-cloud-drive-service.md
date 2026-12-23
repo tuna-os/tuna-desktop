@@ -238,15 +238,38 @@ The engine says which items are like that; the core knows no provider's types.
   the pin it had before. `FreeUpSpace` drops such an old pin.
 - The store does not hold the kind: the next listing tells it again.
 
+**Files menu (#1979).** `share/nautilus-python/extensions/tuna-clouddrive.py`, a
+nautilus-python plugin, adds Open in Browser and Copy Link to Files. Both use
+`GetWebUrl`, so neither creates a sharing link.
+
+- Both show for exactly one local file strictly below a root from `ListFolders`,
+  compared by whole path components. Several items, a folder, an address that
+  is not `file:` and a path that is not UTF-8 have none.
+- Building the menu makes no call, as it would hold up Files. The plugin watches
+  the bus name, asks for the folders when it appears and forgets them when it
+  vanishes. It never starts the service. `GetState` is not used here, because it
+  hashes the file.
+- A click asks for the address without blocking, for at most 30 seconds. Only an
+  `https` address is used. Open in Browser gives it to the default handler, and
+  Copy Link puts it on the clipboard as text.
+- A failure is one notification with a fixed text, chosen by the name of the
+  D-Bus error. The address and the error's own text are never shown or logged.
+- No package installs the plugin yet: it ships together with the service.
+- Limits: a placeholder is not a file on disk, so until that slice lands, Files
+  can offer the items only for files with local content. GVFS locations are not
+  covered. The roots have symlinks resolved, so a folder opened through one, such
+  as `/home` where it links to `/var/home`, gets no items. The folders are read
+  once each time the service appears. The plugin has not been tested inside a
+  running Nautilus.
+
 Later slices of #1979:
 
-1. Files menu entries for Open in browser and Copy link, only on cloud items.
-2. Opening a web-only item in the browser by default. This also needs the Files
-   integration: so far the core only refuses to download it.
-3. Version history: list revisions, then restore one.
-4. Share: people, link scope, and view or edit access. This changes who can
+1. Opening a web-only item in the browser by default. This needs placeholders on
+   disk: so far the core only refuses to download it.
+2. Version history: list revisions, then restore one.
+3. Share: people, link scope, and view or edit access. This changes who can
    see a file, so it needs its own design and security review.
-5. Send to a cloud folder from the share portal.
+4. Send to a cloud folder from the share portal.
 
 **Overall status and pause (#1978).**
 
@@ -297,6 +320,7 @@ in order:
 **So far.** `crates/clouddrive` is a library with the contract, the `Engine`
 trait, the sync core with its store and its scan for new local files, and the
 WebDAV engine, tested against an in-memory remote and a WebDAV test server.
+The Files menu plugin has Open in Browser and Copy Link.
 Nothing is installed or started. A placeholder is a record and an explicit
 open call, not a file on disk.
 
@@ -306,7 +330,8 @@ open call, not a file on disk.
 2. GOA accounts, starting with Nextcloud: what happens to unsynced changes when
    one is disabled, and asking about held local files.
 3. Placeholders on disk, and the document portal.
-4. The Files menu, emblems and conflict notifications.
+4. Installing the Files menu plugin with the service, emblems and conflict
+   notifications.
 5. OneDrive and Google Drive. rclone is still the candidate, and its open
    questions below come first.
 
@@ -386,10 +411,14 @@ For the service itself:
 - `crates/clouddrive/tests/contract.rs`: the interface on a private bus.
   CI records it as `G-CLOUDDRIVE-PLACEHOLDER`, `G-CLOUDDRIVE-PIN`,
   `G-CLOUDDRIVE-CONFLICT`, `G-CLOUDDRIVE-RESTART`, `G-CLOUDDRIVE-NEWFILE`,
-  `G-CLOUDDRIVE-WEB-URL`, `G-CLOUDDRIVE-WEB-ONLY`, `G-CLOUDDRIVE-WEBDAV` and
-  `G-CLOUDDRIVE-STATUS` for ledger row
-  [P-EX-CLOUDDRIVE](../parity/P-EX-CLOUDDRIVE.md).
+  `G-CLOUDDRIVE-WEB-URL`, `G-CLOUDDRIVE-WEB-ONLY`, `G-CLOUDDRIVE-FILES-MENU`,
+  `G-CLOUDDRIVE-WEBDAV` and `G-CLOUDDRIVE-STATUS` for ledger row
+  [P-EX-CLOUDDRIVE](../parity/P-EX-CLOUDDRIVE.md). The Files menu test runs the
+  plugin's own functions with PyGObject; only the launcher and the clipboard are
+  stand-ins.
+- `scripts/tests/test_nautilus_clouddrive.py`: when the menu items show, that
+  building the menu calls nothing, refused addresses, and each failure message.
 - `crates/clouddrive/tests/webdav.rs`: the WebDAV engine under a drive, against
   the test server.
-- Open: a real Nextcloud, OneDrive and Google Drive, accounts, Files
-  integration, notifications and the Flatpak portal journey.
+- Open: a real Nextcloud, OneDrive and Google Drive, accounts, the menu in a
+  running Files, conflict notifications and the Flatpak portal journey.

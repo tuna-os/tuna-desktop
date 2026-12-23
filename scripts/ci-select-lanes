@@ -615,6 +615,10 @@ OWNED = [
     # The Tailscale extension's Nautilus plugin: check runs its suite on the
     # source, journey on the copy in the built .deb, and the
     # Arch package ships it too.
+    # The cloud drive's plugin beside it also runs in desktop-proofs, against
+    # the real service (G-CLOUDDRIVE-FILES-MENU, #1979). No package has it yet.
+    ("share/nautilus-python/extensions/tuna-clouddrive.py",
+     ["journey", "arch-package", "desktop-proofs"]),
     ("share/nautilus-python/*", ["journey", "arch-package"]),
     ("scripts/tests/test_nautilus_tailscale.py", ["journey"]),
     ("scripts/lib/tuna_localapi_fake.py", ["journey"]),
@@ -628,7 +632,8 @@ OWNED = [
     ("share/systemd/user/tuna-greeter.service", ["journey", *CORE, *PACKAGE_CONSUMERS]),
     ("share/greeter/*", ["journey", *CORE, *PACKAGE_CONSUMERS]),
     # The cloud drive library (#1977): its contract test records
-    # G-CLOUDDRIVE-* there, and nothing installs it.
+    # G-CLOUDDRIVE-* there, the Files plugin's included, and nothing installs
+    # it.
     ("crates/clouddrive/*", ["desktop-proofs"]),
     # The attended-help invitation library (#1825): its contract test records
     # G-ASSIST-* there, and nothing installs it.
