@@ -682,6 +682,8 @@ OWNED = [
     ("scripts/lib/drm_kms_readback.py", ["drm-smoke"]),
     ("scripts/lib/drm_cursor_plane.py", ["drm-smoke"]),
     ("scripts/lib/drm_input_startup.py", ["drm-smoke"]),
+    # D-TOUCHPAD-PINCH-HOLD's comparison of a fling with a held one.
+    ("scripts/lib/drm_touchpad_fling.py", ["drm-smoke"]),
     # The screenshot UI's per-monitor screen selectors: the two-output leg's
     # D-SCREENSHOT-KEYS-MULTI proves them, the GTK shell proof its keys.
     ("crates/shell-gtk/src/screenshot_ui.rs", [*CORE, "drm-smoke"]),
