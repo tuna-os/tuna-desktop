@@ -301,6 +301,11 @@ class Selection(unittest.TestCase):
             for run in (0, 4, 19):
                 with self.subTest(path=path, run=run):
                     self.assertEqual(pr(path, run=run), ["drm-smoke", "arch-package", "marlin-vm"])
+        # D-TOUCHPAD-PINCH-HOLD's fling comparison is tested beside it (#593).
+        for run in (0, 4, 19):
+            with self.subTest(run=run):
+                self.assertEqual(pr("scripts/lib/drm_touchpad_fling.py", run=run),
+                                 ["drm-smoke", "arch-package", "marlin-vm"])
         # The two-output vkms leg (scripts/tuna-drm-dual) runs in drm-smoke.
         for path in ("scripts/tuna-drm-dual", "scripts/lib/drm_dual.py",
                      "scripts/lib/drm_kms_readback.py", "scripts/tests/test_drm_dual.py"):
@@ -359,6 +364,9 @@ class Selection(unittest.TestCase):
         # G-OSK-* live in the OSK proof the gtk-shell job runs.
         for path in ("scripts/tuna-osk-proof", "scripts/lib/tuna-osk-probe.py",
                      "scripts/lib/tuna-osk-proof.py"):
+            self.assertEqual(pr(path), ["gtk-shell"], path)
+        # G-THUNDERBOLT-* live in the boltd proof the same job runs.
+        for path in ("scripts/tuna-thunderbolt-proof", "scripts/lib/tuna-bolt-testbed.py"):
             self.assertEqual(pr(path), ["gtk-shell"], path)
         # M-* live in the magnifier proof the same job runs.
         for path in ("scripts/tuna-magnifier-proof", "scripts/lib/tuna-magnifier-probe.py",
@@ -433,6 +441,9 @@ class Selection(unittest.TestCase):
         self.assertEqual(pr("scripts/lib/vm_input_aids.py"), ["arch-package", "marlin-vm"])
         self.assertEqual(pr("packaging/marlin/vm-lane/tuna-vm-input-aids"),
                          ["arch-package", "marlin-image", "marlin-vm"])
+        self.assertEqual(pr("scripts/lib/vm_settings_probe.py"), ["arch-package", "marlin-vm"])
+        self.assertEqual(pr("packaging/marlin/vm-lane/tuna-vm-settings-probe"),
+                         ["arch-package", "marlin-image", "marlin-vm"])
         self.assertEqual(pr("scripts/lib/tuna-tray-item-stub.py"),
                          ["journey", "gtk-shell", "arch-package", "marlin-vm"])
         # The goldens the nested gtk-shell proof checks are the installed V-A11Y-TREE's
@@ -461,6 +472,9 @@ class Selection(unittest.TestCase):
         # H-CAST-REMOVED's wait for the portal backend's display state.
         self.assertEqual(pr("scripts/lib/tuna_display_state_watch.py"), ["hotplug"])
         self.assertEqual(pr("scripts/tests/test_display_state_watch.py"), ["hotplug"])
+        # H-TABLET-CYCLE's oracle (#1262).
+        self.assertEqual(pr("scripts/lib/tuna_tablet_cycle.py"), ["hotplug"])
+        self.assertEqual(pr("scripts/tests/test_tablet_cycle.py"), ["hotplug"])
 
     def test_hotplug_code_always_runs_the_hotplug_lane_beside_the_code_lanes(self):
         # #203: window re-homing, lock surfaces on new outputs, colord
@@ -500,6 +514,14 @@ class Selection(unittest.TestCase):
                     self.assertTrue({"portal-security", "arch-package", *m.CORE, *m.rotation(run, 2)}
                                     <= set(pr(path, run=run)))
         self.assertIn("portal-security", pr("tests/portal-reference/sound-run.sh"))
+        # V-STOCK-SCREEN-READER (#352): only portal-security turns Orca on in
+        # stock Settings; the reader's source keeps the lanes it had.
+        for path in ("crates/compositor/src/orca.rs", "scripts/lib/tuna-stock-screen-reader-proof.py"):
+            for run in range(len(m.ROTATION)):
+                with self.subTest(path=path, run=run):
+                    self.assertTrue({"portal-security", "arch-package", *m.CORE, *m.rotation(run, 2)}
+                                    <= set(pr(path, run=run)))
+        self.assertIn("portal-security", pr("tests/portal-reference/screen-reader-run.sh"))
         # Control: other shell code reaches it only by rotation.
         self.assertNotIn("portal-security", pr("crates/shell-gtk/src/audio_devices.rs", run=0))
         # Control: other compositor code reaches hotplug only by rotation.
@@ -760,6 +782,19 @@ class Selection(unittest.TestCase):
                     self.assertIn('desktop-proofs', pr(path, run=run))
                     self.assertNotIn('gtk-shell', pr(path, run=run))
 
+    def test_the_clouddrive_files_plugin_runs_the_lane_that_proves_it(self):
+        # #1979: G-CLOUDDRIVE-FILES-MENU runs in desktop-proofs, beside the
+        # lanes every Nautilus plugin selects.
+        plugins = "share/nautilus-python/extensions/"
+        others = pr(plugins + "tuna-tailscale.py")
+        self.assertNotIn('desktop-proofs', others)
+        for run in range(len(m.ROTATION)):
+            with self.subTest(run=run):
+                self.assertCountEqual(pr(plugins + "tuna-clouddrive.py", run=run),
+                                      [*others, 'desktop-proofs'])
+        # Only the check job runs its unit tests.
+        self.assertEqual(pr("scripts/tests/test_nautilus_clouddrive.py"), [])
+
     def test_assist_runs_the_lane_that_proves_its_contract(self):
         # #1825: G-ASSIST-* run in desktop-proofs; nothing installs the
         # library, so no other lane sees it.
@@ -870,10 +905,16 @@ class Selection(unittest.TestCase):
     def test_uinput_emulators_run_drm_smoke_without_rotation(self):
         # Only tuna-drm-smoke drives them; as code paths they rotated lanes
         # and could skip drm-smoke.
-        for name in ("keyboard", "touchpad", "tablet"):
+        for name in ("keyboard", "touchpad"):
             for run in range(len(m.ROTATION)):
                 self.assertEqual(pr(f"scripts/lib/tuna-uinput-{name}.py", run=run),
                                  ["drm-smoke", "arch-package", "marlin-vm"], name)
+        # The hotplug storm drives the tablet too (H-TABLET-CYCLE, #1262).
+        for path in ("scripts/lib/tuna-uinput-tablet.py",
+                     "tests/settings/gnome51-peripherals-tablet.gschema.xml"):
+            for run in range(len(m.ROTATION)):
+                self.assertEqual(pr(path, run=run),
+                                 ["drm-smoke", "hotplug", "arch-package", "marlin-vm"], path)
 
     def test_the_cursor_plane_always_runs_drm_smoke(self):
         # #1931: D-CURSOR-PLANE is the only proof against a kernel. The
@@ -1630,6 +1671,22 @@ class WorkflowSync(unittest.TestCase):
             self.assertIn("matrix.profile == 'suite-search'", by_id[name]["if"], name)
         self.assertNotIn("suite-search", json.dumps(self.jobs["parity-ledger"]))
         self.assertEqual(self.jobs["marlin-vm"]["permissions"], {"contents": "read", "actions": "read"})
+
+    def test_the_settings_probe_records_and_gates_nothing(self):
+        # #1206: a second boot on the automatic-timezone leg, after its required
+        # one, that can neither fail the leg nor reach the ledger.
+        steps = self.jobs["marlin-vm"]["steps"]
+        runs = [str(step.get("run", "")) for step in steps]
+        (index,) = [i for i, run in enumerate(runs) if "--settings-probe" in run]
+        self.assertGreater(index, next(i for i, run in enumerate(runs) if "--profile autotz" in run))
+        self.assertLess(index, next(i for i, step in enumerate(steps)
+                                    if "actions/upload-artifact" in str(step.get("uses", ""))))
+        probe = steps[index]
+        self.assertEqual(probe["if"], "${{ !cancelled() && matrix.profile == 'autotz' }}")
+        self.assertIs(probe["continue-on-error"], True)
+        self.assertLessEqual(probe["timeout-minutes"], 15)
+        self.assertIn("--out vm-lane-artifacts/settings-probe", probe["run"])
+        self.assertNotIn("settings-probe", json.dumps(self.jobs["parity-ledger"]))
 
     def test_vm_matrix_names_the_artifacts_the_vm_job_uploads(self):
         uploads = m._upload_names(self.jobs["marlin-vm"])

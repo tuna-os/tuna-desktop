@@ -98,6 +98,8 @@ pub enum Handled {
     WindowMenu(WindowMenuRequest),
     /// Connector under the compositor pointer changed.
     PointerOutput,
+    /// The scroll-mode strip's columns changed (`None`: no strip).
+    StripLayout(Option<tuna_shell_control::StripLayout>),
     /// Show or dismiss the shortcut consent dialog.
     ShortcutConsent(Option<(u64, String)>),
     /// Show or dismiss the clipboard-history access consent dialog (#1651).
@@ -172,7 +174,7 @@ pub enum Handled {
         has_builtin: bool,
         current: Option<tuna_shell_control::MonitorSwitchConfig>,
     },
-    /// What the resize popup shows (0.99): the size of the X11 window being
+    /// What the resize popup shows (0.100): the size of the X11 window being
     /// resized, `None` once the resize ends.
     ResizePopup(Option<tuna_shell_control::ResizePopup>),
     /// The keyboard switched Sticky or Slow Keys: save and confirm.
@@ -1707,6 +1709,7 @@ impl ControlClient {
                 self.pointer_output = name;
                 Ok(Handled::PointerOutput)
             }
+            Message::StripLayout { layout } => Ok(Handled::StripLayout(layout)),
             Message::ShortcutConsent { request } => Ok(Handled::ShortcutConsent(request)),
             Message::ClipboardConsent { request } => Ok(Handled::ClipboardConsent(request)),
             Message::InputSourceChanged { index } => Ok(if self.input_source_pending.is_some() {
@@ -2137,6 +2140,7 @@ fn message_label(msg: &Message) -> &'static str {
         Message::WorkspaceProgress { .. } => "WorkspaceProgress",
         Message::ScreenReader { .. } => "ScreenReader",
         Message::PointerOutput { .. } => "PointerOutput",
+        Message::StripLayout { .. } => "StripLayout",
         Message::ShortcutConsent { .. } => "ShortcutConsent",
         Message::ConfirmDisplayChange { .. } => "ConfirmDisplayChange",
         Message::AuthEvent { .. } => "AuthEvent",

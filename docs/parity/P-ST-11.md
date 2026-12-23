@@ -17,6 +17,8 @@
 - proof:G-LOCK-POWER-UNLOCK
 - proof:G-WALLPAPER-COLORS
 - proof:G-WALLPAPER-COLORS-RESTART
+- proof:G-LOCK-BACKGROUND-COLORS
+- proof:G-LOCK-BACKGROUND-COLORS-RESTART
 - proof:G-ACCENT-COLOR
 - proof:G-ACCENT-COLOR-RESTART
 - proof:G-ICON-THEME
@@ -34,4 +36,6 @@ their matched-image capture is unmeasured: V-BACKGROUND-COLORS (`scripts/lib/vm_
 So do `accent-color`, on the compositor's tile preview (`proof:G-ACCENT-COLOR`; `proof:G-ACCENT-COLOR-RESTART` proves republication only), and `icon-theme`, on an overview search result (`proof:G-ICON-THEME`, `proof:G-ICON-THEME-RESTART`);
 matched-image capture for both is unmeasured: V-ACCENT-COLOR (`scripts/lib/vm_shell_gates.py`) is written to check `accent-color` on the installed image's tile preview only, and `icon-theme` has no installed-image gate.
 Neither written gate restarts the shell or compares with a paired GNOME 51 capture.
-Key-count coverage is not behaviour coverage: 18 GNOME-Settings-exposed implemented keys still have only consumer tests (listed as `observable proof pending`), and 2 keys are unimplemented ([#365](https://github.com/tuna-os/tuna-desktop/issues/365))
+The lock screen's own `picture-options`, `primary-color`, `secondary-color` and `color-shading-type` are shown on dimmed lock-screen pixels, apart from the desktop's colours (`proof:G-LOCK-BACKGROUND-COLORS`; of the placements only `none` and `zoom`), and `proof:G-LOCK-BACKGROUND-COLORS-RESTART` proves that a restarted shell publishes them again, not new lock pixels;
+their matched-image capture is unmeasured, and no installed-image gate is written.
+Key-count coverage is not behaviour coverage: 14 GNOME-Settings-exposed implemented keys still have only consumer tests (listed as `observable proof pending`), and 2 keys are unimplemented ([#365](https://github.com/tuna-os/tuna-desktop/issues/365))

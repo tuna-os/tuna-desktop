@@ -259,8 +259,16 @@ before decoding.
   an answer to the passkey or to the web login of the same request uses up
   both. `passkey_valid` bounds its texts. SSSD's challenge, kerberos value and
   mechanism id stay in the compositor (#366).
-- Resize popup (0.99): `Message::ResizePopup { popup: Option<ResizePopup> }`
-  (appended, peers >=99) carries the client area of an X11 window with resize
+- Scroll-mode strip (0.99): `CommandKind::StripAction { action: StripAction }`
+  focuses or moves the focused column left or right, or sets its width in
+  logical pixels (`FocusColumnLeft`, `FocusColumnRight`, `MoveColumnLeft`,
+  `MoveColumnRight`, `SetColumnWidth { width }`); it is denied while locked and
+  with no focused column. `Message::StripLayout { layout }` (peers >=99) sends
+  the active workspace's columns, left to right, with their windows, width and
+  which one is focused, on every change; `None` outside scroll mode and while
+  locked. `StripLayout::is_valid` bounds it (`MAX_STRIP_WINDOWS`) (#2014).
+- Resize popup (0.100): `Message::ResizePopup { popup: Option<ResizePopup> }`
+  (appended, peers >=100) carries the client area of an X11 window with resize
   increments while it is resized, and its size in them (a terminal's columns
   and rows); `None` once the resize ends. Decoding bounds the rectangle as
   `ShowCloseDialog`'s and refuses a negative count (#1946).

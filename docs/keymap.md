@@ -106,6 +106,20 @@ equivalents):
 | `focus-column-left-or-last` / `focus-column-right-or-first` | Select the column left / right, going round at the strip's ends |
 | `focus-window-up-or-bottom` / `focus-window-down-or-top` | Select the window above / below, going round inside the column |
 | `focus-column-second`, `-third`, `-fourth`, `-fifth`, `-sixth`, `-seventh`, `-eighth`, `-ninth`, `-tenth`, `-eleventh` | Select that column of the workspace; nothing when there is none |
+| `focus-workspace-previous` | Go to the workspace used before this one; pressed twice, back again |
+| `move-column-to-workspace-previous` | Move the focused column, with every window in it, to that workspace and follow it |
+| `move-column-to-workspace-1` to `-9` | Move the focused column to that workspace and follow it; past the last workspace, to the last |
+
+Super+digit (the dash's apps) and Super+Above_Tab (`switch-group`) stay
+GNOME's. For example, to send a column to the second workspace with
+Super+Alt+2:
+
+```sh
+gsettings set org.tuna.shell.strip.keybindings move-column-to-workspace-2 "['<Super><Alt>2']"
+```
+
+To go to a workspace by number, bind GNOME's `switch-to-workspace-1` to
+`-12` in `org.gnome.desktop.wm.keybindings`.
 
 A letter means the key that types it on the active layout, so Super+R is
 the key labelled R on Dvorak too. On a layout without Latin letters, such

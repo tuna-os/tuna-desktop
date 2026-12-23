@@ -179,7 +179,8 @@ CODE_OWNED = [
     ("crates/compositor/src/animation.rs", ["desktop-proofs"]),
     ("crates/compositor/src/animation_settings.rs", ["desktop-proofs"]),
     ("crates/compositor/src/spring.rs", ["desktop-proofs"]),
-    # G-SCROLL-WINDOW-RULES (#2007): per-app column widths.
+    # G-SCROLL-WINDOW-RULES, G-SCROLL-WINDOW-RULES-OPEN (#2007): per-app
+    # column widths, and opening maximized or fullscreen.
     ("crates/compositor/src/window_rules.rs", ["desktop-proofs"]),
     # G-SCROLL-WINDOW-ANIMATIONS (#2025): its window open and close keys.
     ("crates/compositor/src/window_lifecycle.rs", ["desktop-proofs"]),
@@ -238,6 +239,10 @@ CODE_OWNED = [
     ("crates/compositor/src/bell.rs", ["portal-security"]),
     ("scripts/lib/tuna-stock-sound-proof.py", ["portal-security"]),
     ("scripts/lib/tuna_stock_sound.py", ["portal-security"]),
+    # V-STOCK-SCREEN-READER (#352): the compositor's Orca following the
+    # Screen Reader switch of stock Settings.
+    ("crates/compositor/src/orca.rs", ["portal-security"]),
+    ("scripts/lib/tuna-stock-screen-reader-proof.py", ["portal-security"]),
     ("crates/compositor/src/mutter/*", ["hotplug"]),
     ("crates/compositor/src/runtime/display.rs", ["hotplug"]),
     ("crates/shell-gtk/src/lock.rs", ["hotplug"]),
@@ -527,6 +532,9 @@ OWNED = [
     ("scripts/tuna-magnifier-scroll-proof", ["gtk-shell"]),
     # G-BATGAUGE-* (#1724): the battery gauge in the top bar and the pill.
     ("scripts/tuna-battery-gauge-proof", ["gtk-shell"]),
+    # G-THUNDERBOLT-* (#1208): thunderbolt.js against boltd over umockdev.
+    ("scripts/tuna-thunderbolt-proof", ["gtk-shell"]),
+    ("scripts/lib/tuna-bolt-testbed.py", ["gtk-shell"]),
     # G-STARTUP-ANIM-* (#1452): GNOME 51 runStartupAnimation pixel proof.
     ("scripts/tuna-startup-animation-proof", ["gtk-shell"]),
     ("scripts/lib/startup_anim_proof.py", ["gtk-shell"]),
@@ -564,6 +572,7 @@ OWNED = [
     ("scripts/tests/test_drm_dual.py", ["drm-smoke"]),
     ("scripts/tests/test_drm_input_startup.py", ["drm-smoke"]),
     ("scripts/tests/test_display_state_watch.py", ["hotplug"]),
+    ("scripts/tests/test_tablet_cycle.py", ["hotplug"]),
     ("scripts/tests/test_native_product.py", ["marlin-vm"]),
     ("scripts/tests/test_remote_security_failure_report.py", ["remote-security"]),
     ("scripts/tuna-gtk-accessibility-proof", ["gtk-shell"]),
@@ -617,6 +626,10 @@ OWNED = [
     # The Tailscale extension's Nautilus plugin: check runs its suite on the
     # source, journey on the copy in the built .deb, and the
     # Arch package ships it too.
+    # The cloud drive's plugin beside it also runs in desktop-proofs, against
+    # the real service (G-CLOUDDRIVE-FILES-MENU, #1979). No package has it yet.
+    ("share/nautilus-python/extensions/tuna-clouddrive.py",
+     ["journey", "arch-package", "desktop-proofs"]),
     ("share/nautilus-python/*", ["journey", "arch-package"]),
     ("scripts/tests/test_nautilus_tailscale.py", ["journey"]),
     ("scripts/lib/tuna_localapi_fake.py", ["journey"]),
@@ -630,7 +643,8 @@ OWNED = [
     ("share/systemd/user/tuna-greeter.service", ["journey", *CORE, *PACKAGE_CONSUMERS]),
     ("share/greeter/*", ["journey", *CORE, *PACKAGE_CONSUMERS]),
     # The cloud drive library (#1977): its contract test records
-    # G-CLOUDDRIVE-* there, and nothing installs it.
+    # G-CLOUDDRIVE-* there, the Files plugin's included, and nothing installs
+    # it.
     ("crates/clouddrive/*", ["desktop-proofs"]),
     # The attended-help invitation library (#1825): its contract test records
     # G-ASSIST-* there, and nothing installs it.
@@ -686,6 +700,8 @@ OWNED = [
     ("scripts/lib/drm_kms_readback.py", ["drm-smoke"]),
     ("scripts/lib/drm_cursor_plane.py", ["drm-smoke"]),
     ("scripts/lib/drm_input_startup.py", ["drm-smoke"]),
+    # D-TOUCHPAD-PINCH-HOLD's comparison of a fling with a held one.
+    ("scripts/lib/drm_touchpad_fling.py", ["drm-smoke"]),
     # The screenshot UI's per-monitor screen selectors: the two-output leg's
     # D-SCREENSHOT-KEYS-MULTI proves them, the GTK shell proof its keys.
     ("crates/shell-gtk/src/screenshot_ui.rs", [*CORE, "drm-smoke"]),
@@ -701,7 +717,11 @@ OWNED = [
     ("scripts/lib/tuna-state-snapshot.sh", ["gtk-shell", "journey", "drm-smoke", "orca-speech"]),
     # tuna_gsettings_set/reset: a write waits until the shell has seen it.
     ("scripts/lib/tuna-settings.sh", ["gtk-shell", "journey", "drm-smoke", "orca-speech"]),
-    # The uinput keyboard, touchpad and tablet emulators tuna-drm-smoke drives.
+    # D-TABLET's emulated tablet and GNOME's schemas for it, also
+    # H-TABLET-CYCLE's on three outputs (#1262).
+    ("scripts/lib/tuna-uinput-tablet.py", ["drm-smoke", "hotplug"]),
+    ("tests/settings/gnome51-peripherals-tablet.gschema.xml", ["drm-smoke", "hotplug"]),
+    # The uinput keyboard and touchpad emulators tuna-drm-smoke drives.
     ("scripts/lib/tuna-uinput-*.py", ["drm-smoke"]),
     # D-TOUCHPAD-SWIPE's GTK client (P-IN-02): what a toolkit hears of
     # touchpad scrolls, swipes, pinches and holds.
@@ -725,6 +745,7 @@ OWNED = [
     # Also the churn lane's (scripts/tuna-stress, nested stress workflow).
     ("scripts/lib/tuna_process_metrics.py", ["hotplug"]),
     ("scripts/lib/tuna_display_state_watch.py", ["hotplug"]),
+    ("scripts/lib/tuna_tablet_cycle.py", ["hotplug"]),
     # Helpers only the remote desktop reference harness runs.
     ("scripts/lib/tuna-portal-remote-client.py", ["remote-security"]),
     ("scripts/lib/tuna-remote-*", ["remote-security"]),
@@ -787,6 +808,8 @@ OWNED = [
     ("scripts/lib/vm_suite_search.py", ["marlin-vm"]),
     ("scripts/lib/vm_lockdown_gates.py", ["marlin-vm"]),
     ("scripts/lib/vm_input_aids.py", ["marlin-vm"]),
+    # The GNOME Settings panel probe (tuna-vm-lane --settings-probe).
+    ("scripts/lib/vm_settings_probe.py", ["marlin-vm"]),
     # The nested AT-SPI goldens are also V-A11Y-TREE's baseline on the installed image.
     ("tests/a11y/*.txt", [*CORE, "marlin-vm"]),
     # The nested tray proof's stub, also V-TRAY's fixture in the VM images.
