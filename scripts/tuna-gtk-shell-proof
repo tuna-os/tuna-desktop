@@ -1431,10 +1431,23 @@ px() {
         od -An -tu1 | tr -s ' ' | sed 's/^ //; s/ $//'
 }
 pass() { echo "$1 pass $2" >>"$ASSERTIONS"; echo "tuna-gtk-shell-proof: $1 pass: $2"; }
+# $1, at most 2000 characters of it, escaped as a GitHub annotation's message.
+annotation_escape() {
+    printf '%.2000s\n' "$1" | LC_ALL=C awk '
+        { gsub(/%/, "%25"); gsub(/\r/, "%0D"); printf "%s%s", (NR > 1 ? "%0A" : ""), $0 }'
+}
+# Name the failed gate where the job page and the checks API show it. The log
+# tail before it may end mid-line, hence the leading newline.
+annotation_error() {
+    [ "${GITHUB_ACTIONS:-}" = true ] || return 0
+    printf '\n::error title=%s::%s\n' \
+        "$(annotation_escape "$1" | sed 's/:/%3A/g; s/,/%2C/g')" "$(annotation_escape "$2")" >&2
+}
 fail() {
     echo "$1 fail $2" >>"$ASSERTIONS"
     echo "tuna-gtk-shell-proof: $1 FAIL: $2" >&2
     tail -30 "$LOG" >&2 || true
+    annotation_error "$1" "$2" || true
     exit 1
 }
 
