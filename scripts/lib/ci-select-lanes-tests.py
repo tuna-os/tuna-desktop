@@ -385,6 +385,9 @@ class Selection(unittest.TestCase):
         for path in ("scripts/tuna-motion-pairing-proof", "scripts/tuna-x11-icon-geometry-proof",
                      "scripts/tuna-modal-dim-proof", "scripts/lib/tuna-x11-modal-client.py",
                      "scripts/lib/motion_pairing.py",
+                     # G-SCREENSHOT-FLASH-* (#492).
+                     "scripts/tuna-screenshot-flash-proof",
+                     "scripts/lib/tuna-screenshot-flash-client.py",
                      "tests/gnome-reference/motion-reference.json",
                      # G-WORKSPACE-SLIDE-GNOME51 reads it.
                      "tests/gnome-reference/workspace-motion-reference.json"):
@@ -512,7 +515,8 @@ class Selection(unittest.TestCase):
                 with self.subTest(path=path, run=run):
                     self.assertTrue({"portal-security", "arch-package", *m.CORE, *m.rotation(run, 2)}
                                     <= set(pr(path, run=run)))
-        self.assertIn("portal-security", pr("tests/portal-reference/sound-run.sh"))
+        for path in ("tests/portal-reference/sound-run.sh", "tests/portal-reference/journey-report.sh"):
+            self.assertIn("portal-security", pr(path))
         # V-STOCK-SCREEN-READER (#352): only portal-security turns Orca on in
         # stock Settings; the reader's source keeps the lanes it had.
         for path in ("crates/compositor/src/orca.rs", "scripts/lib/tuna-stock-screen-reader-proof.py"):
