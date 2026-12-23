@@ -394,7 +394,7 @@ fn describe(action: Action) -> (Category, String, bool) {
         }
         // GNOME grabs these so the chord does not reach the focused app,
         // even though the layout gives them nothing to do.
-        Action::Swallow => s(C::System, "Reserved by the desktop (does nothing)"),
+        Action::Swallow => s(C::System, "Reserved (does nothing)"),
     }
 }
 
@@ -545,8 +545,9 @@ const GESTURES: [(Category, &str, &str); 4] = [
     ),
     (
         Category::System,
-        "Show the on-screen keyboard",
-        "Swipe up from the bottom edge of a touchscreen",
+        // A gesture cannot wrap, so the longer half goes in the title.
+        "Show the on-screen keyboard on a touchscreen",
+        "Swipe up from the bottom",
     ),
 ];
 
@@ -2283,7 +2284,7 @@ pub(crate) mod tests {
         // cycle-panels alone is left doing nothing.
         let reserved = all
             .iter()
-            .find(|e| e.title == "Reserved by the desktop (does nothing)")
+            .find(|e| e.title == "Reserved (does nothing)")
             .unwrap();
         assert_eq!(
             reserved.accels,

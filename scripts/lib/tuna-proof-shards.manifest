@@ -92,6 +92,7 @@ gtk-shell	assertions.txt	G-END-SESSION-POWEROFF
 gtk-shell	assertions.txt	G-END-SESSION-REALNAME
 gtk-shell	assertions.txt	G-END-SESSION-RESTART
 gtk-shell	assertions.txt	G-END-SESSION-USERS
+gtk-shell	assertions.txt	G-EXT-BUDSLINK
 gtk-shell	assertions.txt	G-EXT-POWER-STATUS
 gtk-shell	assertions.txt	G-EXT-RESTORE
 gtk-shell	assertions.txt	G-EXTENSION-BROKER
@@ -306,6 +307,7 @@ gtk-shell	assertions.txt	G-SCROLL-COLUMNS
 gtk-shell	assertions.txt	G-SCROLL-DIALOG
 gtk-shell	assertions.txt	G-SCROLL-FOCUS-RING
 gtk-shell	assertions.txt	G-SCROLL-FOCUS-RING-GRADIENT
+gtk-shell	assertions.txt	G-SCROLL-BORDER
 gtk-shell	assertions.txt	G-SCROLL-FULL-CENTER
 gtk-shell	assertions.txt	G-SCROLL-KEYBINDINGS
 gtk-shell	assertions.txt	G-SCROLL-LAYOUTS
@@ -473,6 +475,7 @@ gtk-shell	clipboard/assertions.txt	G-CLIPBOARD-PERSIST
 gtk-shell	clipboard/assertions.txt	G-CLIPBOARD-SENSITIVE
 gtk-shell	clipboard/assertions.txt	G-SHELL-CAIRO
 gtk-shell	clipboard/assertions.txt	G-SHELL-STABLE
+gtk-shell	close-dialog-scale-in/assertions.txt	CLOSE-DIALOG-SCALE-IN
 gtk-shell	color-filter/assertions.txt	G-COLOR-FILTER-CAPTURE
 gtk-shell	color-filter/assertions.txt	G-COLOR-FILTER-MENU
 gtk-shell	color-filter/assertions.txt	G-COLOR-FILTER-OFF
@@ -780,6 +783,7 @@ gtk-shell	search-leak/assertions.txt	G-SHELL-CAIRO
 gtk-shell	search-leak/assertions.txt	G-SHELL-STABLE
 gtk-shell	session-restore/assertions.txt	G-SESSION-RESTORE
 gtk-shell	session-restore/assertions.txt	G-SESSION-RESTORE-OPTIN
+gtk-shell	session-restore/assertions.txt	G-SESSION-RESTORE-ORDER
 gtk-shell	session-restore/assertions.txt	G-SESSION-RESTORE-STATE
 gtk-shell	shake/assertions.txt	G-SHAKE-DRAG
 gtk-shell	shake/assertions.txt	G-SHAKE-GROW
@@ -1180,6 +1184,7 @@ tuna-deb-installed-proof	controls/assertions.txt	G-SCROLL-COLUMNS
 tuna-deb-installed-proof	controls/assertions.txt	G-SCROLL-DIALOG
 tuna-deb-installed-proof	controls/assertions.txt	G-SCROLL-FOCUS-RING
 tuna-deb-installed-proof	controls/assertions.txt	G-SCROLL-FOCUS-RING-GRADIENT
+tuna-deb-installed-proof	controls/assertions.txt	G-SCROLL-BORDER
 tuna-deb-installed-proof	controls/assertions.txt	G-SCROLL-FULL-CENTER
 tuna-deb-installed-proof	controls/assertions.txt	G-SCROLL-KEYBINDINGS
 tuna-deb-installed-proof	controls/assertions.txt	G-SCROLL-LAYOUTS

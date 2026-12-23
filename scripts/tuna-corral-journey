@@ -38,6 +38,7 @@ from PIL import Image, ImageChops
 sys.path.insert(0, str(Path(__file__).resolve().parent / 'lib'))
 from corral_identity import Identity, save_identity
 import corral_session_restore as session_restore
+import session_restore_evidence
 import corral_upgrade as upgrade
 
 USER, PASSWORD = 'tuna-test', 'tuna'  # public fixture account, as in packaging/marlin/vm-lane
@@ -1660,8 +1661,22 @@ class SessionRestoreJourney(MultiBootJourney):
 
         def move_before_reboot(check):
             main_w, aux_w = state['after_logout_windows']
+            # The restored aux is maximized above main: put it back to its floating
+            # rectangle first, or the drag below lands on it instead.
+            others = [w['rect'] for w in (self.read_compositor_state() or {}).get('windows', [])
+                      if w['id'] not in (main_w['id'], aux_w['id'])]
+            c.click_at(*session_restore.grip_point(aux_w['rect'], others), wait=1000)
+            c.key('Meta+Down', wait=2000)
+            main_w, aux_w = wait_for(
+                lambda: (
+                    lambda ws: ws if len(ws) >= 2 and ws[1]['rect'] != aux_w['rect'] else None
+                )(session_restore.matching_windows(self.read_compositor_state())),
+                20,
+                'aux window unmaximized',
+                interval=1,
+            )[:2]
             # Focus and move main to a fresh position so reboot must capture the latest layout.
-            grip = session_restore.grip_point(main_w['rect'], [])
+            grip = session_restore.grip_point(main_w['rect'], [aux_w['rect'], *others])
             c.click_at(*grip, wait=1000)
             dx, dy = self.safe_drag_target(main_w['rect'], -140, -70)
             c.drag(grip, (grip[0] + dx, grip[1] + dy))
@@ -1679,7 +1694,7 @@ class SessionRestoreJourney(MultiBootJourney):
             check('main moved to new rect before reboot',
                   moved[0]['rect'] != state['arranged']['main']['rect'],
                   {'before': state['arranged']['main']['rect'], 'after': moved[0]['rect']})
-        self.step('sr-move-before-reboot', 'Move main to a fresh position before reboot', move_before_reboot)
+        self.step('sr-move-before-reboot', 'Unmaximize aux and move main to a fresh position before reboot', move_before_reboot)
 
         def reboot_power_menu(check):
             old_boot_id = g.out('cat /proc/sys/kernel/random/boot_id')
@@ -1700,8 +1715,7 @@ class SessionRestoreJourney(MultiBootJourney):
             )
             self.sr['shutdown_ordering'] = ordering
             self.sr['store_after_reboot'] = after_store
-            check('shutdown ordering measured', ordering['order'] != 'unknown' or bool(ordering['matched_lines']),
-                  ordering)
+            check('shutdown ordering measured', ordering['order'] != 'unknown', ordering)
             problems = session_restore.verify_store_session(
                 after_store.get('doc'), state['session_id'], state['reboot_arranged']['main']['rect'],
                 state['reboot_arranged']['aux']['rect'],
@@ -1819,6 +1833,8 @@ def main():
         receipt['session_restore'] = {
             'logic': 'scripts/lib/corral_session_restore.py',
             'logic_sha256': hashlib.sha256(Path(session_restore.__file__).read_bytes()).hexdigest(),
+            'evidence': 'scripts/lib/session_restore_evidence.py',
+            'evidence_sha256': hashlib.sha256(Path(session_restore_evidence.__file__).read_bytes()).hexdigest(),
             'client': 'scripts/lib/corral_session_restore_client.py',
             'client_sha256': hashlib.sha256(session_restore.CLIENT_PATH.read_bytes()).hexdigest(),
         }

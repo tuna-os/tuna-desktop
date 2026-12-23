@@ -32,6 +32,9 @@ subtitle = "An icon name; empty uses the default"
 
 # The OS sandbox (docs/extensions.md, "Sandbox"): dconf for the settings
 # above (its reader opens the runtime file read-write) and the health check.
+# No `dbus-talk`, so its buses are not filtered: it runs `systemctl --user`,
+# which needs the user manager's socket. `dbus-talk` closes that socket and
+# refuses org.freedesktop.systemd1, which can start unconfined programs.
 [sandbox]
 fs-read = ["~/.config/dconf"]
 fs-write = ["$XDG_RUNTIME_DIR/dconf"]

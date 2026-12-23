@@ -385,9 +385,10 @@ impl Session {
         [g.loc.x, g.loc.y, g.size.w, g.size.h]
     }
 
-    /// Exit: record every session window and write the store.
-    fn exit(mut self) {
-        self.manager.save_window_sessions(&mut self.comp.state);
+    /// Exit: record every session window and write the store. Returns how
+    /// many windows were still open in a session.
+    fn exit(mut self) -> usize {
+        self.manager.save_window_sessions(&mut self.comp.state)
     }
 }
 
@@ -435,7 +436,7 @@ fn first_run(store: &Path) -> String {
     assert!(run.manager.minimize(&mut run.comp.state, side));
     run.pump(&mut [&mut peer]);
     assert_eq!(run.rect(main), [200, 150, 640, 480]);
-    run.exit();
+    assert_eq!(run.exit(), 3, "every open window is recorded at exit");
     drop(keep);
     id
 }
@@ -771,6 +772,11 @@ fn windows_record_their_state_when_they_close_not_when_their_session_goes() {
         serde_json::json!([300, 200, 500, 400])
     );
     assert!(saved["sessions"][&id]["toplevels"].get("two").is_none());
+    assert_eq!(
+        run.exit(),
+        0,
+        "a client that left first has nothing recorded"
+    );
 }
 
 #[test]

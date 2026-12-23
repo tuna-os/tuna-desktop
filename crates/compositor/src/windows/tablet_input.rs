@@ -86,6 +86,9 @@ impl WindowManager {
             return None;
         }
         let id = self.window_at(pos)?;
+        if let Some(dialog) = self.close_dialog_hit(state, id, pos) {
+            return Some(dialog);
+        }
         if self.modal_target(id) != id {
             return None;
         }
@@ -128,12 +131,12 @@ impl WindowManager {
             return false;
         }
         if let Some(id) = self.window_at(pos) {
-            if self.modal_target(id) != id {
+            if self.modal_blocks(state, id, pos) {
                 self.apply_focus_raise(state, Some(id), self.focus_policy.raise_on_click);
                 return true;
             }
-            let keyboard_matches =
-                self.keyboard.is_none() || state.keyboard_focus_root() == self.surface_of(id);
+            let keyboard_matches = self.keyboard.is_none()
+                || state.keyboard_focus_root() == self.keyboard_surface(state, id);
             if self.model.focused() != Some(id) || !keyboard_matches {
                 self.apply_focus_raise(state, Some(id), self.focus_policy.raise_on_click);
             } else if self.focus_policy.raise_on_click && self.mode == super::SessionMode::Gnome {

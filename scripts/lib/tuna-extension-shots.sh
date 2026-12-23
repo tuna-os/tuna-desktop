@@ -103,6 +103,12 @@ manifest_sandboxed() {
     grep -qx '\[sandbox\]' "$1" && grep -q '^fs-read = \[.*"~/\.config/dconf"' "$1"
 }
 
+# manifest_talks_to FILE NAME: its `dbus-talk` lists the bus name NAME, so
+# the port reaches it only through the D-Bus filter.
+manifest_talks_to() {
+    grep '^dbus-talk = \[' "$1" | grep -qF "\"$2\""
+}
+
 syncthing_gate() {
     port_skip G-EXT-SYNCTHING && return 0
     st_dir="$ARTIFACTS/syncthing-standin"
@@ -136,10 +142,11 @@ budslink_gate() {
     "$PY" "$ROOT/scripts/lib/tuna-budslink-mock.py" >"$bl_dir/mock.log" 2>&1 &
     bl_pid=$!
     for _ in $(seq 1 20); do grep -q owns "$bl_dir/mock.log" && break; sleep 0.5; done
-    # BlueZ is on the system bus: point the port's at the session bus.
+    # BlueZ is on the system bus: point the port's at the session bus, the
+    # filtered one its wrapper sees at run time, not this shell's real bus.
     port_start org.tuna.extensions.BudsLink tuna-ext-budslink \
         org.gnome.shell.extensions.BudsLink-Companion \
-        "DBUS_SYSTEM_BUS_ADDRESS=$DBUS_SESSION_BUS_ADDRESS"
+        "DBUS_SYSTEM_BUS_ADDRESS=\$DBUS_SESSION_BUS_ADDRESS"
     port_wait "Pixel Buds Pro 80%" || {
         kill "$bl_pid" 2>/dev/null || true
         port_stop
@@ -151,7 +158,7 @@ budslink_gate() {
         port_stop
         fail G-EXT-BUDSLINK "the earbuds' menu did not open with its rows"
     }
-    manifest_sandboxed "$port_manifest" || {
+    { manifest_sandboxed "$port_manifest" && manifest_talks_to "$port_manifest" org.bluez; } || {
         kill "$bl_pid" 2>/dev/null || true
         port_stop
         fail G-EXT-BUDSLINK "the BudsLink manifest does not declare its sandbox needs"
@@ -214,6 +221,10 @@ power_status_gate() {
     port_wait "$ps_name" || {
         port_stop
         fail G-EXT-POWER-STATUS "no restart-due menu button"
+    }
+    manifest_talks_to "$port_manifest" org.gnome.SessionManager || {
+        port_stop
+        fail G-EXT-POWER-STATUS "the Power Status manifest does not declare the session manager"
     }
     port_press "$ps_name"
     port_wait "Restart…" || {

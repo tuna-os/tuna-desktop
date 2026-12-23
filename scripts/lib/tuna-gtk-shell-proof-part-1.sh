@@ -446,6 +446,7 @@ fi
 valent_gate
 command_menu_gate
 tailscale_gate
+budslink_gate
 power_status_gate
 decoration_gate
 system_status_gate

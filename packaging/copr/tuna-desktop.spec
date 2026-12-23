@@ -63,13 +63,13 @@ Requires:       libcanberra-gtk3
 # Only recommended by libcanberra since Fedora 45. Without it event sounds
 # miss the sound server and the System Sounds level in GNOME Settings.
 Requires:       libcanberra-backend-pulse
+# The D-Bus filter of extensions that declare dbus-talk, in-tree ones
+# included; without it they do not start.
+Requires:       xdg-dbus-proxy
 Recommends:     geoclue2
 Recommends:     xorg-x11-server-Xwayland
 Recommends:     xdg-desktop-portal-gnome
 Recommends:     gnome-keyring
-# The D-Bus filter of extensions that declare dbus-talk; without it they
-# do not start.
-Recommends:     xdg-dbus-proxy
 Suggests:       orca
 # pw-record for the opt-in Dictation input source (#1915).
 Suggests:       pipewire-utils
