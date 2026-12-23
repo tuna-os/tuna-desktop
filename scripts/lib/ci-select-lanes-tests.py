@@ -337,7 +337,9 @@ class Selection(unittest.TestCase):
         for path in ("scripts/tuna-motion-pairing-proof", "scripts/tuna-x11-icon-geometry-proof",
                      "scripts/tuna-modal-dim-proof", "scripts/lib/tuna-x11-modal-client.py",
                      "scripts/lib/motion_pairing.py",
-                     "tests/gnome-reference/motion-reference.json"):
+                     "tests/gnome-reference/motion-reference.json",
+                     # G-WORKSPACE-SLIDE-GNOME51 reads it.
+                     "tests/gnome-reference/workspace-motion-reference.json"):
             self.assertEqual(pr(path), ["gtk-shell"], path)
         for path in ("scripts/lib/tuna-gtk3-portal-proof.py", "scripts/lib/tuna_gtk3_portal_evidence.py",
                      "scripts/lib/tuna_picker_gtk3.py", "scripts/lib/tuna-portal-filechooser-client.py"):
