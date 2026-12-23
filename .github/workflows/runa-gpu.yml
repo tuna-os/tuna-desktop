@@ -34,7 +34,7 @@ jobs:
           persist-credentials: false
       - run: test -x runa/gpu || { echo "::error::This branch has no runa/gpu. Start this with --ref claude/upbeat-dirac-m6jn8d"; exit 1; }
       - run: scripts/ci-apt-get update && scripts/ci-apt-get install -y libseat-dev libinput-dev libudev-dev libgbm-dev libdrm-dev libxkbcommon-dev libxkbcommon-x11-dev pkg-config libgtk-4-dev libfontconfig1-dev libpipewire-0.3-dev libadwaita-1-dev libgweather-4-dev libpam0g-dev libglib2.0-dev meson ninja-build libwayland-dev wayland-protocols
-      - uses: ./.github/actions/ci-tool
+      - uses: $/.github/actions/ci-tool
         with:
           tool: gtk4-layer-shell
           version: 948622589fbfc8cb6bf1f436ba06592d5802e255
