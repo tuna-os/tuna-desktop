@@ -2,7 +2,8 @@
 //! test, over the WebDAV engine and a test server (G-CLOUDDRIVE-WEBDAV,
 //! G-CLOUDDRIVE-PLACEHOLDER, G-CLOUDDRIVE-PIN, G-CLOUDDRIVE-CONFLICT,
 //! G-CLOUDDRIVE-RESTART, G-CLOUDDRIVE-NEWFILE, G-CLOUDDRIVE-WEB-URL,
-//! G-CLOUDDRIVE-WEB-ONLY, G-CLOUDDRIVE-STATUS).
+//! G-CLOUDDRIVE-WEB-ONLY, G-CLOUDDRIVE-FILES-MENU, G-CLOUDDRIVE-STATUS). The
+//! Files menu test needs `/usr/bin/python3` with PyGObject, and fails without.
 
 mod support;
 
@@ -370,6 +371,61 @@ fn a_web_only_item_opens_in_the_browser_and_is_never_downloaded_over_the_bus() {
     );
     assert_eq!(session.state("docs/a.gdoc"), "web-only");
     // Not even the folder a download would create.
+    assert_eq!(std::fs::read_dir(&session.root).unwrap().count(), 0);
+}
+
+#[test]
+fn the_files_menu_opens_and_copies_the_web_address_over_the_bus() {
+    let files = [("a.txt", "one"), ("b.gdoc", "bytes"), ("c.txt", "three")];
+    let mut session = Session::start(&files);
+    let urls = [
+        ("a.txt", "https://drive.example/file/d/1/view"),
+        ("b.gdoc", "https://drive.example/document/d/2/edit"),
+    ];
+    for (name, url) in urls {
+        session.remote.set_web_url(name, url);
+    }
+    session.remote.set_web_only("b.gdoc");
+    // The interface has no refresh.
+    session.stop();
+    let drive = session.open_drive();
+    drive.refresh(&|_| {}).unwrap();
+    session.serve(drive);
+    let states = || (session.state("a.txt"), session.state("b.gdoc"));
+    let before = ("online-only".to_owned(), "web-only".to_owned());
+    assert_eq!(states(), before);
+
+    // Beside the root, and with the root's path as a prefix.
+    let outside = format!("{}2/a.txt", session.root);
+    let manifest = env!("CARGO_MANIFEST_DIR");
+    let output = Command::new("/usr/bin/python3")
+        .arg(format!("{manifest}/tests/files_menu.py"))
+        .arg(format!(
+            "{manifest}/../../share/nautilus-python/extensions/tuna-clouddrive.py"
+        ))
+        .args([session.path("c.txt"), outside])
+        .args(urls.map(|(name, _)| session.path(name)))
+        .env("DBUS_SESSION_BUS_ADDRESS", &session.address)
+        .env("PYTHONDONTWRITEBYTECODE", "1")
+        .output()
+        .unwrap();
+    let errors = String::from_utf8_lossy(&output.stderr);
+    assert!(output.status.success(), "needs PyGObject: {errors}");
+    let seen: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+
+    assert_eq!(seen["outside"], serde_json::json!([]));
+    for (name, url) in urls {
+        let expected = serde_json::json!({
+            "labels": ["Open in Browser", "Copy Link"],
+            "used": [["launch", url], ["copy", url]],
+        });
+        assert_eq!(seen["items"][session.path(name)], expected, "{name}");
+    }
+    assert_eq!(seen["no_page"], "This file has no web page.");
+    assert_eq!(errors, "");
+
+    // Nothing was downloaded.
+    assert_eq!(states(), before);
     assert_eq!(std::fs::read_dir(&session.root).unwrap().count(), 0);
 }
 

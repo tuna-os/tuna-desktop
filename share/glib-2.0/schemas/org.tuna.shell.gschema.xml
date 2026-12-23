@@ -418,13 +418,13 @@
       </description>
     </key>
     <key name="move-leaves-layout" type="b">
-      <default>false</default>
+      <default>true</default>
       <summary>Take a moved window out of the scrolling layout</summary>
       <description>
         During a scroll-mode window move the window leaves the strip and
-        the other columns close up, as in niri. When off, the window keeps
-        its place in the strip until it is dropped. A change applies from
-        the next move.
+        the other columns close up, as in niri. Turn this off to keep the
+        window's place in the strip until it is dropped. A change applies
+        from the next move.
       </description>
     </key>
     <key name="edge-preview-enable" type="b">
@@ -1005,6 +1005,50 @@
     <key name="focus-column-eleventh" type="as">
       <default>[]</default>
       <summary>Focus the eleventh column</summary>
+    </key>
+    <key name="focus-workspace-previous" type="as">
+      <default>[]</default>
+      <summary>Focus the workspace used before this one</summary>
+    </key>
+    <key name="move-column-to-workspace-previous" type="as">
+      <default>[]</default>
+      <summary>Move the column to the workspace used before this one</summary>
+    </key>
+    <key name="move-column-to-workspace-1" type="as">
+      <default>[]</default>
+      <summary>Move the column to workspace 1</summary>
+    </key>
+    <key name="move-column-to-workspace-2" type="as">
+      <default>[]</default>
+      <summary>Move the column to workspace 2</summary>
+    </key>
+    <key name="move-column-to-workspace-3" type="as">
+      <default>[]</default>
+      <summary>Move the column to workspace 3</summary>
+    </key>
+    <key name="move-column-to-workspace-4" type="as">
+      <default>[]</default>
+      <summary>Move the column to workspace 4</summary>
+    </key>
+    <key name="move-column-to-workspace-5" type="as">
+      <default>[]</default>
+      <summary>Move the column to workspace 5</summary>
+    </key>
+    <key name="move-column-to-workspace-6" type="as">
+      <default>[]</default>
+      <summary>Move the column to workspace 6</summary>
+    </key>
+    <key name="move-column-to-workspace-7" type="as">
+      <default>[]</default>
+      <summary>Move the column to workspace 7</summary>
+    </key>
+    <key name="move-column-to-workspace-8" type="as">
+      <default>[]</default>
+      <summary>Move the column to workspace 8</summary>
+    </key>
+    <key name="move-column-to-workspace-9" type="as">
+      <default>[]</default>
+      <summary>Move the column to workspace 9</summary>
     </key>
   </schema>
   <!-- The keys org.tuna.shell.wm layout-mode replaced, at their old
