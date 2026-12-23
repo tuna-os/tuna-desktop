@@ -92,6 +92,7 @@ gtk-shell	assertions.txt	G-END-SESSION-POWEROFF
 gtk-shell	assertions.txt	G-END-SESSION-REALNAME
 gtk-shell	assertions.txt	G-END-SESSION-RESTART
 gtk-shell	assertions.txt	G-END-SESSION-USERS
+gtk-shell	assertions.txt	G-EXT-BUDSLINK
 gtk-shell	assertions.txt	G-EXT-POWER-STATUS
 gtk-shell	assertions.txt	G-EXT-RESTORE
 gtk-shell	assertions.txt	G-EXTENSION-BROKER

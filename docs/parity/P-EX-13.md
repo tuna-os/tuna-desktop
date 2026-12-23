@@ -4,7 +4,7 @@
 
 **Status:** partial
 
-**Owner:** Sandbox is opt-in per manifest (`[sandbox]`); extensions without the table run unconfined. Four in-tree manifests are ported (Power Status, Syncthing, Valent and BudsLink); Tailscale, Command Menu and Agent Quota stay unconfined for the reasons in [extensions](../extensions.md#in-tree-extensions). Unix sockets, including the session bus, are filtered only for a manifest that declares `dbus-talk`, and the real bus socket is closed only from Landlock ABI 9; no in-tree manifest declares it yet. Each extension is also moved into a limited `app-tuna-ext-*.scope` (512 MiB without swap, 256 tasks, one CPU) best effort in `session.slice` (`app_scope::place_extension`). Porting the in-tree manifests to `dbus-talk` remains tracked in [#1903](https://github.com/tuna-os/tuna-desktop/issues/1903). The Extensions window lists the declared needs and sandbox status; the no-shell fallback marks status unknown.
+**Owner:** Sandbox is opt-in per manifest (`[sandbox]`); extensions without the table run unconfined. Four in-tree manifests are ported (Power Status, Syncthing, Valent and BudsLink); Tailscale, Command Menu and Agent Quota stay unconfined for the reasons in [extensions](../extensions.md#in-tree-extensions). Unix sockets, including the session bus, are filtered only for a manifest that declares `dbus-talk`, and the real bus socket is closed only from Landlock ABI 9. Power Status, Valent and BudsLink declare it, each for the services it calls. Syncthing does not: `systemctl --user` needs the user manager's socket, which `dbus-talk` closes, and `dbus-talk` refuses `org.freedesktop.systemd1` because it can start unconfined programs. Each extension is also moved into a limited `app-tuna-ext-*.scope` (512 MiB without swap, 256 tasks, one CPU) best effort in `session.slice` (`app_scope::place_extension`). The remaining limits are listed in [Containment gaps to close first](../design/extensions-marketplace.md#containment-gaps-to-close-first). The Extensions window lists the declared needs and sandbox status; the no-shell fallback marks status unknown.
 
 **Tests:**
 
@@ -29,6 +29,8 @@
 - proof:D-EXTENSION-MEMORY
 - proof:G-EXTENSIONS
 - proof:G-VALENT-QS
+- proof:G-EXT-BUDSLINK
+- proof:G-EXT-POWER-STATUS
 
 **Evidence:**
 
@@ -36,5 +38,6 @@
 kernels without the needed Landlock ABI run the extension unsandboxed and `Launched.sandbox` reports it (logged in the fault log's `Conn.sandbox`).
 The shell's `List` response and the no-shell fallback include manifest needs and sandbox status;
 the G-EXTENSIONS fixture asserts the JSON needs.
+G-VALENT-QS, G-EXT-BUDSLINK and G-EXT-POWER-STATUS run the three ports that declare `dbus-talk` behind its filter.
 D-EXTENSION-MEMORY (`scripts/tuna-extension-memory-proof`, in `drm-smoke`) runs the broker under a real systemd user manager:
 an extension that takes 1 GiB is killed at its scope's memory limit and counted as one failure.
