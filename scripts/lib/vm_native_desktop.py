@@ -19,6 +19,10 @@ class LegBudgetExhausted(TimeoutError):
     """The whole consumer's time is spent: no readiness wait may retry past it."""
 
 
+class PointerTargetGone(RuntimeError):
+    """The page changed before a click: no pointer input was sent for it."""
+
+
 class NativeDesktop:
     def __init__(self, qmp, agent_factory, out, metadata, *, action, source_members, nonce=None):
         if action not in ('core-apps', 'autotz'):

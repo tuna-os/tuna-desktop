@@ -120,7 +120,7 @@ that a `core_apps_only` dispatch reports it as `core-apps-gate` and a
 `sound_gates_only` one as `sound-gates-gate`. On a
 pull request or merge group it reports as `proof-lanes`, and the check named
 `ci-gate` that the ruleset requires comes from `pr-gate`. `pr-gate` waits
-only for `select-lanes` and `check`. A pull request therefore merges on
+only for `select-lanes`, `check` and `ratchet`. A pull request therefore merges on
 `pr-gate` without waiting on
 the proof lanes in GitHub's hosted queue. A red `proof-lanes` still shows on
 the pull request. See [ci-runners.md](../ci-runners.md#the-required-ci-gate).
@@ -132,7 +132,8 @@ queue entry: a temporary branch holding `main` plus the queued pull
 requests ahead of that entry. A merge group is not a `pull_request`; it
 runs a fixed fast battery: `scripts/ci-select-lanes` selects only
 `gtk-shell-smoke` (its `MERGE_QUEUE`), so the group runs `select-lanes` and
-that one GTK session, and `check`. `gtk-shell-smoke` runs `scripts/tuna-gtk-shell-proof
+that one GTK session, `check`, and `ratchet`, because two pull requests can
+exceed a budget together. `gtk-shell-smoke` runs `scripts/tuna-gtk-shell-proof
 --smoke-only`: session start, the bar (`G-PANEL`, `A11Y-PANEL`), three app
 windows (`G-WINDOWS`), the overview (`G-OV-OPEN`, `G-OV-PICK`), locking
 over the bar's menus and unlocking through PAM (`G-LOCK-WITH-MENU-OPEN`)
@@ -164,7 +165,7 @@ A pull request starts one workflow run, `ci`, and its `proof-lanes` check
 | `ci` job | Workflow | Runs when the change touches |
 |---|---|---|
 | `actions-security` | `actions-security.yml` | anything under `.github/`, `action.yml` files |
-| `ratchet` | `ratchet.yml` | every pull request |
+| `ratchet` | `ratchet.yml` | every pull request and merge group |
 | `coverage` | `measured-coverage.yml` | `crates/`, `Cargo.*`, the coverage scripts and floors |
 | `visual-capture` | `visual-capture.yml` | the capture scripts, `docs/visual-capture-*` |
 | `site` | `pages.yml` | `site/` |

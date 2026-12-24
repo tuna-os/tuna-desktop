@@ -1068,28 +1068,29 @@ class NotReached(str):
     """The detail of a gate failed by default because its stage never ran."""
 
 
-def failed_reasons(results):
-    """(assertion id, bounded one-line reason) of each failed assertion: what
-    stopped the lifecycle, the gates that ran and failed, then those that were
-    never reached. GitHub shows only a step's first annotations."""
-    def order(row):
-        test_id, (_, detail) = row
-        return isinstance(detail, NotReached), test_id != "V-LIFECYCLE", test_id
+# The same, by its wording: a boot's manifest keeps no mark, and the gate modules
+# set none. A gate that ran can say "Tab never reached ..." of its own target:
+# that one is a cause.
+UNREACHED_RE = re.compile(r"the (?:lifecycle|tour) never reached |not reached(?::|$)")
 
-    return [(test_id, core_apps_legs.one_line(detail, 2000))
-            for test_id, (ok, detail) in sorted(results.items(), key=order) if not ok]
+
+def failed_reasons(results):
+    """(assertion id, bounded one-line reason) of each failed assertion, in two
+    lists: those that ran and failed, V-LIFECYCLE first, and those never reached."""
+    causes, unreached = [], []
+    for test_id, (ok, detail) in sorted(results.items(), key=lambda item: (item[0] != "V-LIFECYCLE", item[0])):
+        if not ok:
+            reason = core_apps_legs.one_line(detail, 2000)
+            never_ran = isinstance(detail, NotReached) or UNREACHED_RE.match(reason)
+            (unreached if never_ran else causes).append((test_id, reason))
+    return causes, unreached
 
 
 def failure_report(results):
-    """One bounded line per failed assertion; assertions.txt keeps the full text.
-
-    A log is read from its end: the never-reached gates come first here, and
-    what stopped the lifecycle last."""
-    def order(row):
-        return not isinstance(results[row[0]][1], NotReached), row[0] == "V-LIFECYCLE", row[0]
-
-    return [f"tuna-vm-lane: {test_id} FAIL: {reason}"
-            for test_id, reason in sorted(failed_reasons(results), key=order)]
+    """One bounded line per failed assertion, the root causes last, where the
+    log's tail is read; assertions.txt keeps the full text."""
+    causes, unreached = failed_reasons(results)
+    return [f"tuna-vm-lane: {test_id} FAIL: {reason}" for test_id, reason in unreached + causes]
 
 
 def annotation(level, title, message):
@@ -1101,8 +1102,18 @@ def annotation(level, title, message):
 
 
 def failure_annotations(results):
-    """The same lines as GitHub error annotations, readable without the job log."""
-    return [annotation("error", test_id, reason) for test_id, reason in failed_reasons(results)]
+    """GitHub error annotations, readable without the job log: one per root
+    cause, then one for every gate never reached (GitHub shows only the first few)."""
+    causes, unreached = failed_reasons(results)
+    lines = [annotation("error", test_id, reason) for test_id, reason in causes]
+    if unreached:
+        # A "not reached: <error>" reason can be the only word of a failed setup.
+        reasons = sorted({core_apps_legs.one_line(reason, 400) for _, reason in unreached},
+                         key=lambda reason: (not reason.startswith("not reached:"), reason))
+        ids = core_apps_legs.one_line(", ".join(test_id for test_id, _ in unreached), 2000)
+        lines.append(annotation("error", "Assertions not reached", core_apps_legs.one_line(
+            f"{len(unreached)} not reached: {ids}. Reasons: {'; '.join(reasons)}", 4000)))
+    return lines
 
 
 def report_failures(results):
@@ -5789,6 +5800,22 @@ def settings_probe_lane(args):
     log(f"settings probe: every panel recorded in {out}")
 
 
+def repeat_failure_line(manifests, boot_results, coverage):
+    """One bounded line: the boots that returned nonzero, and each failing boot's root causes."""
+    nonzero = [f"{row['boot']} (exit {row['returncode']})" for row in boot_results if row["returncode"]]
+    parts = [f"boots that returned nonzero: {', '.join(nonzero) or 'none'}"]
+    for row, manifest in zip(boot_results, manifests, strict=True):
+        causes, unreached = failed_reasons({name: (assertion["pass"], assertion.get("detail", ""))
+                                            for name, assertion in manifest["assertions"].items()})
+        reasons = [f"{name}: {core_apps_legs.one_line(reason, 300)}" for name, reason in causes or unreached]
+        reasons += [f"{name}: missing from its manifest" for name, case in coverage.items()
+                    if row["boot"] in case["missing_boots"]]
+        if reasons or row["returncode"]:
+            text = core_apps_legs.one_line("; ".join(reasons) or "no failed assertion", 700)
+            parts.append(f"boot {row['boot']}: {text}")
+    return "tuna-vm-lane: " + core_apps_legs.one_line("; ".join(parts), 4000)
+
+
 def repeat_boots(args):
     """Keep per-boot evidence and aggregate gates for the parity ledger."""
     out = os.path.abspath(args.out)
@@ -5859,6 +5886,7 @@ def repeat_boots(args):
                           f"missing baseline indices {case['missing_boots']}")
             stream.write(f"{name} {'pass' if passed else 'fail'} {detail}\n")
     if not all(combined.values()):
+        print(repeat_failure_line(manifests, boot_results, coverage), file=sys.stderr)
         sys.exit("tuna-vm-lane: repeated boot gate failed")
 
 

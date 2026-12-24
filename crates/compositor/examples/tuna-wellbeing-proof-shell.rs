@@ -78,6 +78,10 @@ fn main() {
         _ => panic!("missing hello"),
     }
     match receive(&mut stream).unwrap() {
+        Message::Features { .. } => {}
+        _ => panic!("missing feature list"),
+    }
+    match receive(&mut stream).unwrap() {
         Message::Snapshot { locked: false, .. } => {}
         _ => panic!("missing unlocked snapshot"),
     }

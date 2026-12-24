@@ -13,7 +13,9 @@
 //! components/panel/panel_style.js), and turns opaque again while a
 //! window reaches it (`override-background-dynamically`,
 //! components/panel/window_proximity.js; the compositor reports it as
-//! `WindowNearPanel`). High contrast turns the blur off, and so does a
+//! `WindowNearPanel`). The Power Saver profile turns every blur off, the
+//! compositor's too, unless Blur my Shell's `power-saver` key is false
+//! (extension.js). High contrast turns the blur off, and so does a
 //! GTK too old to send regions or a compositor that does not offer blur:
 //! the parts then keep GNOME's opaque colours rather than going
 //! translucent with nothing blurred behind them.
@@ -54,8 +56,8 @@ const SHELL_SCHEMA: &str = "org.gnome.shell";
 /// path: which windows the compositor blurs behind as a whole.
 pub const APPS_SCHEMA: &str = "org.tuna.shell.blur-my-shell.applications";
 
-/// Blur my Shell's root keys (`sigma`, `brightness`), at the extension's
-/// dconf path.
+/// Blur my Shell's root keys (`sigma`, `brightness`, `power-saver`), at the
+/// extension's dconf path.
 pub const STYLE_SCHEMA: &str = "org.tuna.shell.blur-my-shell";
 /// Blur my Shell's parts, at their dconf paths: their `blur` switches and
 /// pipelines (blur_my_shell.rs).
@@ -688,6 +690,12 @@ impl Prefs {
     }
 }
 
+/// Whether the Power Saver profile (`power_saver`: it is active) turns
+/// every blur off: Blur my Shell's root `power-saver` key, on by default.
+fn power_saver_stops_blur(style: Option<&gio::Settings>, power_saver: bool) -> bool {
+    power_saver && crate::blur_my_shell::switch(style, "power-saver")
+}
+
 /// What, besides the keys, decides the blur.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Conditions {
@@ -699,6 +707,9 @@ pub struct Conditions {
     pub overview: bool,
     /// A window reaches the bar (`WindowNearPanel`).
     pub window_near_panel: bool,
+    /// The power profile is power-saver. It counts through
+    /// [`Prefs::enabled`] ([`ShellBlur::prefs`]), as it stops every blur.
+    pub power_saver: bool,
 }
 
 /// Which parts are blurred.
@@ -1088,6 +1099,18 @@ impl ShellBlur {
         self.update(|now| now.window_near_panel = near);
     }
 
+    /// The power profile became power-saver, or stopped being it. Windows,
+    /// the overview and the lock screen hear of it from a sync, as of a
+    /// settings change.
+    pub fn set_power_saver(&self, on: bool) {
+        let mut now = self.now.get();
+        if now.power_saver != on {
+            now.power_saver = on;
+            self.now.set(now);
+            self.settings_changed();
+        }
+    }
+
     fn update(&self, change: impl FnOnce(&mut Conditions)) {
         let mut now = self.now.get();
         change(&mut now);
@@ -1097,10 +1120,19 @@ impl ShellBlur {
         }
     }
 
-    fn apply(&self) {
+    /// The keys now, not `enabled` while the Power Saver profile stops
+    /// the blur: every blur, the compositor's too, needs `enabled`.
+    fn prefs(&self) -> Prefs {
         let mut prefs = Prefs::read(self.settings.as_ref()).with_blur_my_shell(&self.bms);
         prefs.enabled |=
             crate::dock::shell_extension_enabled(self.shell.as_ref(), &[EXTENSION_UUID]);
+        prefs.enabled &=
+            !power_saver_stops_blur(self.style_settings.as_ref(), self.now.get().power_saver);
+        prefs
+    }
+
+    fn apply(&self) {
+        let prefs = self.prefs();
         let mut now = self.now.get();
         now.high_contrast = self.a11y.as_ref().is_some_and(|a11y| {
             a11y.settings_schema()
@@ -1191,6 +1223,7 @@ mod tests {
         high_contrast: false,
         overview: false,
         window_near_panel: false,
+        power_saver: false,
     };
     const ALL: Blurred = Blurred {
         panel: true,
@@ -2248,5 +2281,113 @@ mod tests {
         lockscreen.set_boolean("blur", false).unwrap();
         dispatch_until(&glib::MainContext::default(), || asked.get() == 1);
         assert_eq!(blur.lock_blur(), None);
+    }
+
+    /// Blur my Shell's root `power-saver` key, with its type and default.
+    #[test]
+    fn the_power_saver_switch_matches_the_extension() {
+        let fixture = SettingsFixture::new(include_str!(
+            "../../../share/glib-2.0/schemas/org.tuna.shell.gschema.xml"
+        ));
+        let root = fixture.settings(STYLE_SCHEMA);
+        let schema = root.settings_schema().unwrap();
+        assert!(schema.has_key("power-saver"));
+        let key = schema.key("power-saver");
+        assert_eq!(key.value_type().as_str(), "b");
+        assert_eq!(key.default_value().get::<bool>(), Some(true));
+        assert!(power_saver_stops_blur(Some(&root), true));
+        assert!(!power_saver_stops_blur(Some(&root), false));
+        root.set_boolean("power-saver", false).unwrap();
+        assert!(!power_saver_stops_blur(Some(&root), true));
+        assert!(!power_saver_stops_blur(Some(&root), false));
+        // Without the schema the key is its default, on.
+        assert!(power_saver_stops_blur(None, true));
+        assert!(!power_saver_stops_blur(None, false));
+    }
+
+    /// The Power Saver profile turns off the shell's parts, the windows',
+    /// the overview's and the lock screen's blur, all live, unless the key
+    /// is off.
+    #[test]
+    fn power_saver_turns_every_blur_off_and_back_on() {
+        let _guard = crate::test_dispatch_guard();
+        let fixture = SettingsFixture::new(include_str!(
+            "../../../share/glib-2.0/schemas/org.tuna.shell.gschema.xml"
+        ));
+        let settings = fixture.settings(SCHEMA);
+        settings.set_boolean("enabled", true).unwrap();
+        let apps = fixture.settings(APPS_SCHEMA);
+        apps.set_boolean("blur", true).unwrap();
+        let root = fixture.settings(STYLE_SCHEMA);
+        let pipelines = glib::Variant::parse(
+            Some(glib::VariantTy::new("a{sa{sv}}").unwrap()),
+            "{'pipeline_default': {'effects': <[<{'type': <'dual_kawase_blur'>, 'params': <{'unscaled_radius': <30>, 'brightness': <0.6>}>}>]>}}",
+        )
+        .unwrap();
+        root.set_value("pipelines", &pipelines).unwrap();
+        let blur = Rc::new(ShellBlur {
+            settings: Some(settings.clone()),
+            apps: Some(apps),
+            // There is no display to load the rules on.
+            supported: Cell::new(Some(false)),
+            ..shell_blur(
+                &root,
+                BlurMyShell {
+                    overview: Some(fixture.settings(OVERVIEW_SCHEMA)),
+                    lockscreen: Some(fixture.settings(LOCKSCREEN_SCHEMA)),
+                    ..BlurMyShell::default()
+                },
+            )
+        });
+        blur.follow();
+        blur.apply();
+        let all_on = |blur: &ShellBlur| {
+            blurred(blur.prefs(), SUPPORTED) == ALL
+                && !blur.window_blur().apps.is_empty()
+                && blur.overview_blur() == Some((15, 600))
+                && blur.lock_blur() == Some((15, 600))
+        };
+        let all_off = |blur: &ShellBlur| {
+            blurred(blur.prefs(), SUPPORTED) == Blurred::default()
+                && blur.window_blur() == WindowBlur::default()
+                && blur.overview_blur().is_none()
+                && blur.lock_blur().is_none()
+        };
+        // Balanced and performance.
+        assert!(all_on(&blur));
+        blur.set_power_saver(true);
+        assert!(all_off(&blur));
+        blur.set_power_saver(false);
+        assert!(all_on(&blur));
+        // The key off keeps the blur in power saver, and applies live.
+        blur.set_power_saver(true);
+        assert!(all_off(&blur));
+        let context = glib::MainContext::default();
+        root.set_boolean("power-saver", false).unwrap();
+        dispatch_until(&context, || all_on(&blur));
+        root.reset("power-saver");
+        dispatch_until(&context, || all_off(&blur));
+    }
+
+    /// Windows, the overview and the lock screen are blurred by the
+    /// compositor, which hears of a new profile only from a sync.
+    #[test]
+    fn a_power_profile_change_asks_for_a_sync() {
+        let _guard = crate::test_dispatch_guard();
+        let fixture = SettingsFixture::new(include_str!(
+            "../../../share/glib-2.0/schemas/org.tuna.shell.gschema.xml"
+        ));
+        let blur = shell_blur(&fixture.settings(STYLE_SCHEMA), BlurMyShell::default());
+        let asked = Rc::new(Cell::new(0));
+        let seen = asked.clone();
+        blur.watch(Rc::new(move || seen.set(seen.get() + 1)));
+        blur.set_power_saver(false);
+        assert_eq!(asked.get(), 0);
+        blur.set_power_saver(true);
+        assert_eq!(asked.get(), 1);
+        blur.set_power_saver(true);
+        assert_eq!(asked.get(), 1);
+        blur.set_power_saver(false);
+        assert_eq!(asked.get(), 2);
     }
 }

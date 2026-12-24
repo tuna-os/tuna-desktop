@@ -118,6 +118,7 @@ fn live_client(h: &mut Harness) -> ControlClient {
     assert!(client.needs_snapshot());
     client.send_hello().unwrap();
     drive_hello(h, &mut client);
+    assert_eq!(drive(h, &mut client), Handled::Features);
     match drive(h, &mut client) {
         Handled::Snapshot { .. } => {}
         other => panic!("expected initial Snapshot, got {other:?}"),

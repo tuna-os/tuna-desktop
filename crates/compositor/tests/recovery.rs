@@ -78,7 +78,11 @@ fn client_read(stream: &mut UnixStream) -> Message {
     stream.read_exact(&mut body).unwrap();
     let mut frame = prefix.to_vec();
     frame.extend_from_slice(&body);
-    decode_frame(&frame).unwrap()
+    match decode_frame(&frame).unwrap() {
+        // Every greeted peer gets it; tests/control_features.rs covers it.
+        Message::Features { .. } => client_read(stream),
+        message => message,
+    }
 }
 
 fn client_send(stream: &mut UnixStream, msg: &Message) {
