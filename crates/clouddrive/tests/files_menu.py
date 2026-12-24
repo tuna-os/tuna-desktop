@@ -49,7 +49,9 @@ def main():
     for path in paths:
         entries = plugin.items_for([path])
         used.clear()
-        for count, entry in enumerate(entries, 1):
+        # Version History is version_history.py's.
+        addresses = [e for e in entries if not e.name.endswith("::VersionHistory")]
+        for count, entry in enumerate(addresses, 1):
             entry.action()
             wait_until(lambda: len(used) == count)
         items[path] = {"labels": [entry.label for entry in entries], "used": list(used)}
@@ -68,4 +70,5 @@ def main():
     }))
 
 
-main()
+if __name__ == "__main__":
+    main()
