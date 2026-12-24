@@ -1675,16 +1675,16 @@ EOF
     xdotool type --delay 30 "$UNLOCK_PASSWORD"
     xdotool key Return
     cstate '(.locked | not)' "shortcut lock unlocked through PAM" 15 || fail G-LOCK-KEY "shortcut lock did not unlock"
-    # Only after PAM: the curtain lifts off the session over 300 ms, from
+    # Only after PAM: the curtain lifts off the session over 250 ms, from
     # the frozen clock where the unlock happened (850 ms after the lock
     # landed, once the manual lock's fade has run its course).
     cstate ".transitions.lock_curtain.started > $curtain_started" "curtain lifting" 10 ||
         fail G-LOCK-SLIDE "the curtain did not start lifting after unlocking"
     tvalue lock_curtain 0 || fail G-LOCK-SLIDE "the lift did not start from the covering curtain"
-    anim_clock 1000
-    tvalue lock_curtain 0.75 || fail G-LOCK-SLIDE "the curtain was not at ease-out-quad 75% up 150 ms into the lift"
-    scrot "$ARTIFACTS/25b-unlock-curtain-150ms.png" >/dev/null
-    anim_clock 1150
+    anim_clock 975
+    tvalue lock_curtain 0.75 || fail G-LOCK-SLIDE "the curtain was not at ease-out-quad 75% up 125 ms into the lift"
+    scrot "$ARTIFACTS/25b-unlock-curtain-125ms.png" >/dev/null
+    anim_clock 1100
     tsettled lock_curtain "$curtain_started" "$curtain_frames" ||
         fail G-LOCK-SLIDE "the curtain did not lift and settle after unlocking"
     cstate '.transitions.lock_curtain.value == null' "curtain gone" 5 ||

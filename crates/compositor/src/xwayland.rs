@@ -718,8 +718,9 @@ mod handlers {
                     xwm_slot($state(self))
                 }
 
-                fn new_window(&mut self, _xwm: XwmId, _window: X11Surface) {
+                fn new_window(&mut self, _xwm: XwmId, window: X11Surface) {
                     // Unmapped yet: nothing to manage until map_window_request.
+                    crate::windows::x11_identity::note_first_seen(&window);
                 }
 
                 fn new_override_redirect_window(&mut self, _xwm: XwmId, _window: X11Surface) {
