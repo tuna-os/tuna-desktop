@@ -1456,8 +1456,7 @@ class ConfirmedPowerGates(unittest.TestCase):
                     patch.object(lane, "await_login", lambda agent, _deadline: (agent.logged_in, None)):
                 lane.run_confirmed_power_gates(guest, "unused.sock", out, serial, guest, record, published=published)
             evidence = json.loads(Path(out, "lifecycle", "confirmed-power.json").read_text())
-        self.assertEqual(set(recorded),
-                         set(lane.CONFIRMED_POWER_GATES) | (set() if published else {"V-PRIVACY-PERSIST"}))
+        self.assertEqual(set(recorded), {*lane.CONFIRMED_POWER_GATES, "V-PRIVACY-PERSIST"})
         return guest, recorded, evidence
 
     def test_both_gates_pass_from_the_session_lockdown_left_logged_in(self):
@@ -1468,13 +1467,14 @@ class ConfirmedPowerGates(unittest.TestCase):
                                     "after_restart": "boot-3", "qemu_exit": 0})
 
     def test_privacy_keys_are_read_back_after_the_restart_and_restored(self):
-        """#356: on the source-built image only."""
-        guest, recorded, _ = self.drive()
-        self.assertTrue(recorded["V-PRIVACY-PERSIST"][0], recorded)
-        self.assertIn("boot-2 -> boot-3", recorded["V-PRIVACY-PERSIST"][1])
-        self.assertEqual(guest.privacy, FakePowerGuest(None).privacy)
-        _, recorded, _ = self.drive(published=True)
-        self.assertTrue(recorded["V-POWER-OFF"][0], recorded)
+        """#356: on the source-built and the published image."""
+        for published in (False, True):
+            with self.subTest(published=published):
+                guest, recorded, _ = self.drive(published=published)
+                self.assertTrue(recorded["V-PRIVACY-PERSIST"][0], recorded)
+                self.assertIn("boot-2 -> boot-3", recorded["V-PRIVACY-PERSIST"][1])
+                self.assertEqual(guest.privacy, FakePowerGuest(None).privacy)
+                self.assertTrue(recorded["V-POWER-OFF"][0], recorded)
 
     def test_a_failed_privacy_probe_costs_neither_power_gate_its_verdict(self):
         _, recorded, _ = self.drive("privacy-probe-hangs")
