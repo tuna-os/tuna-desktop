@@ -4,7 +4,7 @@
 
 **Status:** partial
 
-**Owner:** —
+**Owner:** Deviation: a "not responding" dialog on its way out goes at once, without the rest of its 150 ms exit animation, when its window goes (after Force Quit) or when the dialog shows again for that window; owner: compositor and shell
 
 **Tests:**
 
@@ -58,6 +58,9 @@ The layout fix corrected the card: it had 12 px instead of 18 px between the tit
 It changed the default button's background too, so the improvement is not the layout's alone.
 The layout now follows GNOME's figures, committed as `tests/gnome-reference/close-dialog-reference.json` and measured the same in the repeat runs: the cargo test holds the code's widths, gaps and paddings to them, and G-CLOSE-DIALOG the running card's and buttons' sizes.
 This is still not a pixel match: 2.8% of the window crop is off, so the row stays `partial`.
-Remaining differences, followed up in [#2623](https://github.com/tuna-os/tuna-desktop/issues/2623): that window crop, and after Force Quit the dialog goes with its killed window instead of fading out over the window's close effect.
-A dialog on its way out also goes at once when the dialog shows again for the same window, where GNOME draws both.
+What makes up that 2.8% has not been broken down: it is a recorded measurement, not a known defect with a fix waiting, and this row tracks it.
+Accepted difference: after Force Quit the dialog goes at once with its killed window instead of fading out over the window's close effect, and a dialog on its way out goes at once when the dialog shows again for the same window, where GNOME draws both.
+After Force Quit: the dialog is a layer surface that the compositor draws only as part of its window, so it goes when the window does.
+Shown again: the compositor takes one dialog per window, so the shell removes the leaving one when it shows the new one.
+The difference is at most the 150 ms exit animation, neither the answer nor input is affected, and no follow-up is planned.
 ([#1035](https://github.com/tuna-os/tuna-desktop/issues/1035))

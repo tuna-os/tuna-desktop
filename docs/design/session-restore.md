@@ -10,10 +10,10 @@ how Tuna Desktop should implement it. The short answer: GNOME 51 shipped
 only the window-placement half, and no stock GNOME 51 app uses it. The
 app-relaunch half is postponed to GNOME 52 or later. Tuna already ships
 the window-placement half (P-SY-08), proven with a real GTK app (a pinned
-GTK 4.23.2 build, nested) and across logout and reboot of the installed
-image. What is left is to prove it on multi-output hardware and with a
-stock GTK 4.26 app, and to be ready to turn the relaunch half on the day
-those apps ask for it.
+GTK 4.23.2 build, nested, #1631) and across logout and reboot of the
+installed image (#1632). What is left is to prove it on multi-output
+hardware and with a stock GTK 4.26 app, harden it, and get ready for the
+relaunch half so Tuna can turn it on the day those apps ask for it.
 
 Labels used below: **shipped** (in a stable release), **merged** (on a
 main branch or in a development release, not yet in a stable release a
