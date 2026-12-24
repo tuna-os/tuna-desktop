@@ -33,6 +33,14 @@ pub struct RemoteItem {
     pub kind: ItemKind,
 }
 
+/// A file that a search found. Both are untrusted: the caller checks them.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SearchHit {
+    /// Relative to the drive's root, as for the other calls.
+    pub path: String,
+    pub name: String,
+}
+
 /// An earlier version of a file.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Version {
@@ -54,6 +62,8 @@ pub enum EngineError {
     RevisionMismatch,
     /// The item has no bytes ([`ItemKind::WebOnly`]).
     WebOnly,
+    /// This storage service cannot do what was asked.
+    Unsupported,
     /// Reading or writing the local content the drive passed in failed.
     Local(io::Error),
     /// Anything else. The text may hold request details, so it never leaves
@@ -68,6 +78,7 @@ impl fmt::Display for EngineError {
             Self::NotFound => f.write_str("the storage service has no such file"),
             Self::RevisionMismatch => f.write_str("the file changed on the storage service"),
             Self::WebOnly => f.write_str("the file can only be opened in the browser"),
+            Self::Unsupported => f.write_str("the storage service cannot do this"),
             Self::Local(error) => write!(f, "local file: {error}"),
             Self::Other(_) => f.write_str("the storage service reported an error"),
         }
@@ -122,6 +133,14 @@ pub trait Engine: Send + Sync {
     /// means that it has a history but no earlier version. Read-only: asking
     /// must never create, restore or delete a version.
     fn versions(&self, path: &str) -> Result<Option<Vec<Version>>, EngineError>;
+
+    /// Files whose name contains `query`, at most `limit` of them, without
+    /// regard to case if the service ignores it. Every character of the query
+    /// is literal. Read-only. Should give up after a few seconds: a person is
+    /// waiting, and later searches wait for this one.
+    fn search(&self, _query: &str, _limit: usize) -> Result<Vec<SearchHit>, EngineError> {
+        Err(EngineError::Unsupported)
+    }
 
     /// Deletes a file still at `replaces`. The sync core does not call this
     /// yet: a missing local file is a placeholder, not a deletion (ADR 0020).

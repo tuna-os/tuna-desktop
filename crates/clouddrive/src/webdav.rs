@@ -12,7 +12,7 @@
 use std::fmt;
 use std::io::{self, Read, Write};
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use base64::prelude::{Engine as _, BASE64_STANDARD};
 use percent_encoding::{
@@ -23,7 +23,7 @@ use ureq::http::{header, HeaderMap, HeaderValue, Request, Response};
 use ureq::{AsSendBody, Body, SendBody};
 use url::{Host, Url};
 
-use crate::engine::{Engine, EngineError, ItemKind, RemoteItem, Revision, Version};
+use crate::engine::{Engine, EngineError, ItemKind, RemoteItem, Revision, SearchHit, Version};
 use crate::tree::Exactly;
 
 /// For the name lookup, and again for the connection with its TLS handshake.
@@ -35,6 +35,8 @@ const STALL_TIMEOUT: Duration = Duration::from_secs(5 * 60);
 /// For one whole request or answer body, however steadily it moves. A file that
 /// needs longer cannot be synced.
 const TRANSFER_TIMEOUT: Duration = Duration::from_secs(6 * 60 * 60);
+/// For both requests of a search together: a person is waiting.
+const SEARCH_TIMEOUT: Duration = Duration::from_secs(3);
 /// The largest answer to a listing. It is held in memory.
 const MAX_LISTING: u64 = 64 * 1024 * 1024;
 
@@ -45,6 +47,38 @@ const PROPFIND: &str = r#"<?xml version="1.0" encoding="utf-8"?>
 /// Asks who is signed in (RFC 5397).
 const PROPFIND_PRINCIPAL: &str = r#"<?xml version="1.0" encoding="utf-8"?>
 <d:propfind xmlns:d="DAV:"><d:prop><d:resourcetype/><d:current-user-principal/></d:prop></d:propfind>"#;
+
+/// Nextcloud's search for files by name. `scope` and `pattern` are XML text.
+fn search_request(scope: &str, pattern: &str, limit: usize) -> String {
+    format!(
+        r#"<?xml version="1.0" encoding="utf-8"?>
+<d:searchrequest xmlns:d="DAV:"><d:basicsearch><d:select><d:prop><d:resourcetype/></d:prop></d:select><d:from><d:scope><d:href>{scope}</d:href><d:depth>infinity</d:depth></d:scope></d:from><d:where><d:and><d:like><d:prop><d:displayname/></d:prop><d:literal>{pattern}</d:literal></d:like><d:not><d:is-collection/></d:not></d:and></d:where><d:orderby/><d:limit><d:nresults>{limit}</d:nresults></d:limit></d:basicsearch></d:searchrequest>"#
+    )
+}
+
+/// `text` as XML character data, or `None` if XML cannot hold it.
+fn xml_text(text: &str) -> Option<String> {
+    if text
+        .chars()
+        .any(|c| c.is_control() || matches!(c, '\u{fffe}' | '\u{ffff}'))
+    {
+        return None;
+    }
+    Some(
+        text.replace('&', "&amp;")
+            .replace('<', "&lt;")
+            .replace('>', "&gt;"),
+    )
+}
+
+/// A `like` pattern for names that contain `text` (RFC 5323, 5.11).
+fn containing(text: &str) -> String {
+    let literal = text
+        .replace('\\', "\\\\")
+        .replace('%', "\\%")
+        .replace('_', "\\_");
+    format!("%{literal}%")
+}
 
 /// All but the characters that never need encoding (RFC 3986, 2.3).
 const COMPONENT: &AsciiSet = &NON_ALPHANUMERIC
@@ -485,6 +519,18 @@ impl WebDav {
         headers: &[(&str, &str)],
         body: impl AsSendBody,
     ) -> Result<Response<Body>, EngineError> {
+        self.send_until(None, method, address, headers, body)
+    }
+
+    /// Like [`send`](Self::send), but with the answer read by `deadline`.
+    fn send_until(
+        &self,
+        deadline: Option<Instant>,
+        method: &str,
+        address: &str,
+        headers: &[(&str, &str)],
+        body: impl AsSendBody,
+    ) -> Result<Response<Body>, EngineError> {
         let mut request = Request::builder()
             .method(method)
             .uri(address)
@@ -492,7 +538,15 @@ impl WebDav {
         for (name, value) in headers {
             request = request.header(*name, *value);
         }
-        let request = request.body(body).map_err(|error| failure(error.into()))?;
+        let mut request = request.body(body).map_err(|error| failure(error.into()))?;
+        if let Some(deadline) = deadline {
+            let left = deadline.saturating_duration_since(Instant::now());
+            request = self
+                .agent
+                .configure_request(request)
+                .timeout_global(Some(left))
+                .build();
+        }
         self.agent.run(request).map_err(failure)
     }
 
@@ -502,7 +556,7 @@ impl WebDav {
         folder: bool,
         depth: &str,
     ) -> Result<Vec<Resource>, EngineError> {
-        self.propfind_at(&self.address(path, folder)?, depth, PROPFIND)
+        self.propfind_at(&self.address(path, folder)?, depth, PROPFIND, None)
     }
 
     /// `address` must be made of the account's own and checked parts, never of
@@ -512,17 +566,23 @@ impl WebDav {
         address: &str,
         depth: &str,
         asked: &str,
+        deadline: Option<Instant>,
     ) -> Result<Vec<Resource>, EngineError> {
         let headers = [
             ("Depth", depth),
             ("Content-Type", "application/xml; charset=utf-8"),
         ];
-        let response = self.send("PROPFIND", address, &headers, asked)?;
+        let response = self.send_until(deadline, "PROPFIND", address, &headers, asked)?;
         match response.status().as_u16() {
             207 => {}
             404 => return Err(EngineError::NotFound),
             _ => return Err(refusal("PROPFIND", &response)),
         }
+        self.listing(response)
+    }
+
+    /// The content of a `207 Multi-Status` answer.
+    fn listing(&self, response: Response<Body>) -> Result<Vec<Resource>, EngineError> {
         let mut body = Vec::new();
         let mut reader = response.into_body().into_reader().take(MAX_LISTING + 1);
         reader
@@ -580,7 +640,7 @@ impl WebDav {
         let user = match below[..] {
             [b"dav", b"files", user, ..] => user.to_vec(),
             // What GNOME Online Accounts gives every Nextcloud account.
-            [b"webdav", ..] => match self.signed_in_user(&path)? {
+            [b"webdav", ..] => match self.signed_in_user(&path, None)? {
                 Some(user) => user,
                 None => return Ok(None),
             },
@@ -593,9 +653,13 @@ impl WebDav {
 
     /// The id of the user on Nextcloud, whose DAV entry point is at `entry`.
     /// `None` if there is nothing at `entry`.
-    fn signed_in_user(&self, entry: &[Vec<u8>]) -> Result<Option<Vec<u8>>, EngineError> {
+    fn signed_in_user(
+        &self,
+        entry: &[Vec<u8>],
+        deadline: Option<Instant>,
+    ) -> Result<Option<Vec<u8>>, EngineError> {
         let address = format!("{}{}/", self.origin, encode(entry));
-        let found = match self.propfind_at(&address, "0", PROPFIND_PRINCIPAL) {
+        let found = match self.propfind_at(&address, "0", PROPFIND_PRINCIPAL, deadline) {
             Err(EngineError::NotFound) => return Ok(None),
             found => found?,
         };
@@ -615,7 +679,7 @@ impl WebDav {
         let address = format!("{}{}/", self.origin, encode(collection));
         let mut itself = false;
         let mut versions = Vec::new();
-        for resource in self.propfind_at(&address, "1", PROPFIND)? {
+        for resource in self.propfind_at(&address, "1", PROPFIND, None)? {
             match resource.path.strip_prefix(collection) {
                 Some([]) if resource.folder => itself = true,
                 Some([id]) if !resource.folder => versions.push(resource.version(id)?),
@@ -626,6 +690,31 @@ impl WebDav {
             return Err(other("the list of versions does not have its collection"));
         }
         Ok(versions)
+    }
+
+    /// Where Nextcloud searches this collection, if it is a user's files or a
+    /// folder in them: the DAV entry point, the user id, and the folders below
+    /// the user's files.
+    #[allow(clippy::type_complexity)]
+    fn search_root(
+        &self,
+        deadline: Instant,
+    ) -> Result<Option<(Vec<Vec<u8>>, Vec<u8>, &[Vec<u8>])>, EngineError> {
+        let Some(at) = self.collection.iter().position(|n| n == b"remote.php") else {
+            return Ok(None);
+        };
+        let mut entry = self.collection[..=at].to_vec();
+        entry.push(b"dav".to_vec());
+        let found = match &self.collection[at + 1..] {
+            [dav, files, user, below @ ..] if dav == b"dav" && files == b"files" => {
+                Some((user.clone(), below))
+            }
+            [webdav, below @ ..] if webdav == b"webdav" => self
+                .signed_in_user(&entry, Some(deadline))?
+                .map(|user| (user, below)),
+            _ => None,
+        };
+        Ok(found.map(|(user, below)| (entry, user, below)))
     }
 
     /// Creates the folders above `path` that do not exist. Never the collection
@@ -819,6 +908,64 @@ impl Engine for WebDav {
             .ok_or_else(|| other("the server gives no valid time for a file"))?;
         versions.retain(|version| version.modified != current);
         Ok(Some(versions))
+    }
+
+    /// Nextcloud's WebDAV `SEARCH`. Other servers are not searched.
+    fn search(&self, query: &str, limit: usize) -> Result<Vec<SearchHit>, EngineError> {
+        let deadline = Instant::now() + SEARCH_TIMEOUT;
+        let Some(pattern) = xml_text(&containing(query)) else {
+            // No name that can be listed has such a character.
+            return Ok(Vec::new());
+        };
+        let Some((mut root, user, below)) = self.search_root(deadline)? else {
+            return Err(EngineError::Unsupported);
+        };
+        let address = format!("{}{}/", self.origin, encode(&root));
+        // A relative scope is a path as it is: Nextcloud does not decode it.
+        let mut scope = String::new();
+        for name in [&b"files"[..], &user]
+            .into_iter()
+            .chain(below.iter().map(Vec::as_slice))
+        {
+            let name = std::str::from_utf8(name).map_err(|_| EngineError::Unsupported)?;
+            scope.push('/');
+            scope.push_str(name);
+        }
+        let scope = xml_text(&scope).ok_or(EngineError::Unsupported)?;
+        let request = search_request(&scope, &pattern, limit);
+        let headers = [("Content-Type", "text/xml; charset=utf-8")];
+        let response = self.send_until(
+            Some(deadline),
+            "SEARCH",
+            &address,
+            &headers,
+            request.as_str(),
+        )?;
+        match response.status().as_u16() {
+            207 => {}
+            404 | 405 | 501 => return Err(EngineError::Unsupported),
+            _ => return Err(refusal("SEARCH", &response)),
+        }
+        // Results are below the user's files, not at the collection's address.
+        root.extend([b"files".to_vec(), user]);
+        root.extend_from_slice(below);
+        let hit = |resource: Resource| {
+            let names = resource.path.strip_prefix(root.as_slice())?;
+            let names: Vec<&str> = names
+                .iter()
+                .map(|name| std::str::from_utf8(name).ok())
+                .collect::<Option<_>>()?;
+            let unsafe_name = |name: &&str| matches!(*name, "." | "..") || name.contains('/');
+            if resource.folder || names.iter().any(unsafe_name) {
+                return None;
+            }
+            Some(SearchHit {
+                name: (*names.last()?).to_owned(),
+                path: names.join("/"),
+            })
+        };
+        let resources = self.listing(response)?;
+        Ok(resources.into_iter().filter_map(hit).take(limit).collect())
     }
 
     fn delete(&self, path: &str, replaces: &Revision) -> Result<(), EngineError> {

@@ -9,7 +9,9 @@
 //!   across a restart.
 //! - [`service`] serves drives as `org.tuna.CloudDrive1`, and syncs them by
 //!   itself on a [`schedule::Schedule`] once told to start. It can also pause by
-//!   itself on a metered connection and in power-saver mode.
+//!   itself on a metered connection and in power-saver mode. It also answers the
+//!   shell's search with files found on the drives, though no provider file is
+//!   installed yet.
 //! - [`accounts::follow`] gives a running service a drive for each Nextcloud
 //!   account in GNOME Online Accounts, and follows their changes.
 //!   [`accounts::open`] reads them only once.

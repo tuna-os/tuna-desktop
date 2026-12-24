@@ -549,11 +549,30 @@ later slice:
    the pause. A pause by the user, or for a reason the shell does not know, is
    only "Paused". Limit: the tile is proved in the nested shell only against a
    stub service.
-4. Remote search and Recent, once a real engine and GOA accounts exist. Search
-   is served as `org.gnome.Shell.SearchProvider2`, which the shell already
-   queries asynchronously with a deadline (`crates/shell-gtk/src/providers.rs`),
-   so it cannot hold up local results. No remote request is made for an account
-   whose Files switch is off in GOA.
+4. Search: done in the service for Nextcloud, not installed. **Next are Recent and
+   installing the provider** (a service binary's package, its `.ini` and desktop
+   file).
+   - The service serves `org.gnome.Shell.SearchProvider2` on its own name, at
+     `/org/tuna/CloudDrive/SearchProvider`. The shell already queries providers
+     asynchronously with a 5 second deadline (`crates/shell-gtk/src/providers.rs`),
+     so it cannot hold up local results.
+   - `Engine::search` is read-only. An engine without it says "not supported". The
+     WebDAV engine sends Nextcloud's `SEARCH` for files whose name contains the
+     query, below the drive's own root, and drops any result outside it. The query
+     is literal. Other WebDAV servers are not searched.
+   - Only the drives that are open are searched, so no request is made for an
+     account whose Files switch is off in GOA. A query below 3 characters is not
+     sent. A pause stops syncing only, not a search.
+   - The drives are searched at the same time, for 3 seconds at most. One that is
+     slow or fails gives nothing. Each drive has one search running at a time, and
+     of those that wait only the latest is sent. Each gives 5 results at most,
+     and they take turns, because the shell shows only the first 3.
+   - A result's description is the drive's name. Activating it opens the file's web
+     address through the desktop portal (`OpenURI`), if it has one, and downloads
+     nothing. `LaunchSearch` does nothing.
+   - Limits: not tested against a real Nextcloud or portal. No provider `.ini` or
+     desktop file is installed, as no package has the service, so users see
+     nothing.
 
 **So far.** `crates/clouddrive` has the contract, the `Engine`
 trait, the sync core with its store and its scan for new local files, the timer
