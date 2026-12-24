@@ -340,7 +340,7 @@ format. Architecture decisions are recorded there, not in other documents.
 - [0025](adr/0025-runa-lock-screen.md) — the Runa proof of concept draws its
   own lock screen; the compositor keeps the lock and PAM, and the session
   stays locked if Rune cannot draw. Accepted for the proof of concept only;
-  needs a security review before any use on `main`.
+  needs a security review before any use on `main` or in a real session.
 
 Design proposals, not yet decisions:
 
