@@ -14,7 +14,7 @@ use crate::input_source_policy::initial_selection;
 use crate::input_views::{self, Chooser};
 use crate::picking::Picking;
 use crate::session::{Cmd, Session};
-use crate::words::tr;
+use crate::words::{later, tr};
 
 /// `POPUP_APPICON_SIZE`.
 const ICON: f32 = 96.0;
@@ -51,11 +51,11 @@ impl Part {
 
     pub fn name(self) -> String {
         tr(match self {
-            Self::Windows | Self::Previews => "Windows",
-            Self::TopBar => "Top Bar",
-            Self::Dash => "Dash",
-            Self::Apps => "Apps",
-            Self::Search => "Search",
+            Self::Windows | Self::Previews => later("Windows"),
+            Self::TopBar => later("Top Bar"),
+            Self::Dash => later("Dash"),
+            Self::Apps => later("Apps"),
+            Self::Search => later("Search"),
         })
     }
 

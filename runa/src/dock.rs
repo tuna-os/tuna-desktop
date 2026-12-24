@@ -630,7 +630,7 @@ pub fn places(p: Prefs, picture: impl Fn(&str) -> Option<rune::Pixels>) -> Vec<P
         let info = trash.query_info(COUNT, none, gio::Cancellable::NONE);
         let full = info.is_ok_and(|i| i.attribute_uint32(COUNT) > 0);
         places.push(Place {
-            name: crate::words::tr("Trash"),
+            name: "Trash".into(),
             uri: "trash:///".into(),
             icon: picture(if full {
                 "user-trash-full"

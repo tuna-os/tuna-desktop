@@ -603,7 +603,7 @@ pub fn run() {
     a11y::name(&previews.handle, "Window Previews");
     a11y::name(&switcher.handle, "Switch Windows");
     a11y::name(&switcher_icons.handle, "Icons");
-    a11y::name(&switcher_windows.handle, "Windows");
+    a11y::name(&switcher_windows.handle, trs("Windows"));
     a11y::name(&banner.handle, "Notifications");
     a11y::name(&osd.handle, "On-Screen Display");
     a11y::name(&workspace.handle, "Workspace");
