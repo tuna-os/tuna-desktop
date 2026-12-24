@@ -167,6 +167,9 @@ and plans under `.spektacular/` are historical records, not current state
   account added in Settings in an Ohio VM, checked on D-Bus and on the
   server (#1546); run of 2026-12-09 in
   [accounts/2026-12-09-matrix-journey](accounts/2026-12-09-matrix-journey/README.md).
+- [identity-vm-journey.md](identity-vm-journey.md) — `tuna-identityd`
+  between two people on three Ohio VMs, with SAS done by hand in a Matrix
+  client (#1547); no run recorded yet.
 - [marlin-tuna-nightly.md](marlin-tuna-nightly.md) — the nightly run
   against the published Marlin Tuna image.
 - [upgrade-recovery.md](upgrade-recovery.md) — the upgrade, rollback and

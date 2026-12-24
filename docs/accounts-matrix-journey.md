@@ -136,6 +136,10 @@ Its browser input clicks MAS's username field, fills the form, closes
 Firefox's save-password prompt and accepts MAS's consent page. The
 evidence README has the full command.
 
+Use `--keep-account` to leave out the `remove` step, so the VM stays signed
+in for the [identity journey](identity-vm-journey.md). The receipt then
+says `account_kept`.
+
 Use `--manual-browser` to do the browser part by hand in `corral viewer`
 while the script waits, for a server whose pages the input list does not
 cover.
