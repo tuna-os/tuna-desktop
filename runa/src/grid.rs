@@ -7,7 +7,7 @@ use adw::shell;
 use rune::*;
 use tuna_shell_control::app_grid::grid_top;
 
-use crate::app_menu::Anchor;
+use crate::app_menu::{self, Anchor};
 use crate::drag::{self, Dragging, Links, TURN, Target};
 use crate::keynav::{self, At, Keys, Place, Step};
 use crate::launcher::{Do, Item, Side, View};
@@ -384,7 +384,7 @@ fn cell(g: &Grid, item: &Item, held: Option<&drag::Held>) -> El {
             menu(
                 tile,
                 id,
-                |g: &Grid| ([0.0, top(g.session.screen)], false),
+                |g: &Grid| ([0.0, top(g.session.screen)], app_menu::Side::Beside),
                 |g| &g.cmds,
             )
             .on_press(move |g: &mut Grid| g.cmds.send(open.clone()))
@@ -398,21 +398,21 @@ fn cell(g: &Grid, item: &Item, held: Option<&drag::Held>) -> El {
 }
 
 /// Opens the menu of an app on a secondary press, a long touch and the keys for it. `place` says
-/// where the surface is on the screen, and whether the menu goes above.
+/// where the surface is on the screen, and on which side the menu goes.
 pub fn menu<S: 'static>(
     tile: El,
     id: &str,
-    place: fn(&S) -> ([f32; 2], bool),
+    place: fn(&S) -> ([f32; 2], app_menu::Side),
     cmds: fn(&S) -> &Cmds,
 ) -> El {
     let open = {
         let id = id.to_owned();
         move |s: &mut S, p: PointerEvent, tx: &mut Tx| {
-            let ([left, top], above) = place(s);
+            let ([left, top], side) = place(s);
             let icon = [p.window_x - p.x + left, p.window_y - p.y + top, p.w, p.h];
             let at = Anchor {
                 icon,
-                above,
+                side,
                 keyboard: tx.focus_visible(),
             };
             cmds(s).send(Cmd::Launcher(Do::Menu(id.clone(), at)));

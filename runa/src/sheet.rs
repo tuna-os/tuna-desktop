@@ -6,7 +6,7 @@ use std::sync::Arc;
 use adw::shell::{self, FOLDER_CARD};
 use rune::*;
 
-use crate::app_menu::{Menu, Row};
+use crate::app_menu::{Menu, Row, Side};
 use crate::drag::{self, Dragging, Links, Target};
 use crate::grid;
 use crate::keynav::{self, Step};
@@ -330,7 +330,7 @@ fn app(s: &Sheet, id: &str) -> El {
     }
     let (open, new) = (Cmd::OpenApp(id.to_owned()), Cmd::LaunchApp(id.to_owned()));
     let app = id.to_owned();
-    grid::menu(tile, id, |_: &Sheet| ([0.0; 2], false), |s| &s.cmds)
+    grid::menu(tile, id, |_: &Sheet| ([0.0; 2], Side::Beside), |s| &s.cmds)
         .click_slop(drag::FAR)
         .on_drag(move |s: &mut Sheet, d, tx| s.dragged(&app, d, tx))
         .on_press(move |s: &mut Sheet| s.cmds.send(open.clone()))
@@ -366,13 +366,14 @@ fn menu_width(rows: &[Row]) -> f32 {
 fn menu_at(menu: &Menu, screen: (f32, f32)) -> (f32, f32) {
     let (width, height) = (menu_width(&menu.rows), menu_height(&menu.rows));
     let [x, y, w, h] = menu.at.icon;
-    let (mut left, up) = match menu.at.above {
-        true => (x + (w - width) / 2.0, y - height - MENU_AWAY),
-        false => (x + w + MENU_AWAY, y + (h - height) / 2.0),
+    let at_left = x - width - MENU_AWAY;
+    let (middle, center) = (x + (w - width) / 2.0, y + (h - height) / 2.0);
+    let (left, up) = match menu.at.side {
+        Side::Above => (middle, y - height - MENU_AWAY),
+        Side::Below => (middle, y + h + MENU_AWAY),
+        Side::Beside if x + w + MENU_AWAY + width <= screen.0 => (x + w + MENU_AWAY, center),
+        Side::Beside | Side::Left => (at_left, center),
     };
-    if !menu.at.above && left + width > screen.0 {
-        left = x - width - MENU_AWAY;
-    }
     let fit = |at: f32, size: f32, from: f32, to: f32| at.min(to - size).max(from).floor();
     (
         fit(left, width, 0.0, screen.0),
@@ -406,22 +407,25 @@ mod tests {
 
     #[test]
     fn the_menu_stays_on_the_screen() {
-        let menu = |icon, above| Menu {
+        let menu = |icon, side| Menu {
             app: "a".into(),
             rows: vec![Row::Item("Quit".into(), Command::Quit)],
             at: Anchor {
                 icon,
-                above,
+                side,
                 keyboard: false,
             },
         };
         let screen = (1280.0, 800.0);
-        let at = |icon, above| menu_at(&menu(icon, above), screen);
+        let at = |icon, side| menu_at(&menu(icon, side), screen);
         // Above the dash, in its middle.
-        assert_eq!(at([600.0, 700.0, 76.0, 76.0], true), (521.0, 643.0));
+        assert_eq!(at([600.0, 700.0, 76.0, 76.0], Side::Above), (521.0, 643.0));
+        // Under a dock at the top, and beside one at the right.
+        assert_eq!(at([600.0, 40.0, 60.0, 60.0], Side::Below), (513.0, 106.0));
+        assert_eq!(at([1200.0, 300.0, 60.0, 60.0], Side::Left).0, 960.0);
         // Beside an app of the grid, on the side with room.
-        assert_eq!(at([200.0, 300.0, 113.0, 113.0], false).0, 319.0);
-        assert_eq!(at([1100.0, 300.0, 113.0, 113.0], false).0, 860.0);
-        assert_eq!(at([0.0, 700.0, 76.0, 76.0], true).0, 0.0);
+        assert_eq!(at([200.0, 300.0, 113.0, 113.0], Side::Beside).0, 319.0);
+        assert_eq!(at([1100.0, 300.0, 113.0, 113.0], Side::Beside).0, 860.0);
+        assert_eq!(at([0.0, 700.0, 76.0, 76.0], Side::Above).0, 0.0);
     }
 }

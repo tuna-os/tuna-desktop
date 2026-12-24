@@ -11,7 +11,10 @@ use std::time::{Duration, Instant};
 
 use gio::prelude::*;
 use tuna_shell_control::gsettings::{self, settings};
-use tuna_shell_control::{CloseDialogResponse, CommandStatus, WindowAction};
+use tuna_shell_control::{
+    CloseDialogResponse, CommandStatus, MAX_WINDOW_ICON_GEOMETRIES, WindowAction,
+    WindowIconGeometry,
+};
 use tuna_shell_host::apps::{self, AppEntry};
 use tuna_shell_host::control::{
     CloseDialogRequest, ControlClient, ControlError, Handled, WindowMenuRequest,
@@ -28,6 +31,7 @@ use crate::commands;
 use crate::dates::Dates;
 use crate::device_dialog::Devices;
 use crate::displays::{self, Sources};
+use crate::dock::{self, Dock, Overlap, Plan};
 use crate::extras::Extras;
 use crate::indicators::{self, Place, Status};
 use crate::input::Input;
@@ -187,6 +191,12 @@ struct Core {
     /// The icon that says that something knows where the user is.
     located: Option<String>,
     input: Option<Rc<Input>>,
+    dock: Dock,
+    dock_timer: Option<glib::SourceId>,
+    /// While the dock shows the trash.
+    trash: Option<gio::FileMonitor>,
+    /// Where the compositor was told that the icons of the windows are, and in which connection.
+    icons: (u64, Vec<WindowIconGeometry>),
     switching: Follow,
     /// For when the windows of the chosen app show, and for their motion.
     switch_timer: Option<glib::SourceId>,
@@ -303,6 +313,10 @@ fn run(
         prompts: None,
         located: None,
         input: None,
+        dock: Dock::default(),
+        dock_timer: None,
+        trash: None,
+        icons: Default::default(),
         switching: Follow::default(),
         switch_timer: None,
         switch_moves: false,
@@ -341,6 +355,9 @@ fn run(
     }
 
     watch_settings(&core);
+    let shell = core.borrow().shell.clone();
+    core.borrow_mut().dock = Dock::new(shell, dock_changed(&core));
+    read_dock(&core);
     crate::a11y::watch({
         let core = core.clone();
         move || {
@@ -589,6 +606,7 @@ fn refresh(core: &Shared) {
         }
     }
     let c = &mut *core.borrow_mut();
+    follow_dock(core, c);
     let settings = c.clock.as_ref().map(clock_settings).unwrap_or_default();
     c.session.twelve_hour = settings.twelve_hour;
     let now = jiff::ZonedDateTime::now().datetime();
@@ -663,6 +681,7 @@ fn refresh(core: &Shared) {
         crate::a11y::publish_reader(control);
     }
     follow_switcher(core, c);
+    tell_icons(c);
     show_dialogs(c);
     let redraw = match &mut c.drawn {
         Some(drawn) => c.session.redraw(drawn),
@@ -671,6 +690,80 @@ fn refresh(core: &Shared) {
     c.drawn = Some(c.session.clone());
     if redraw != Redraw::Nothing {
         (c.sink)(Arc::new(c.session.clone()), redraw);
+    }
+}
+
+/// Has the dock come or go.
+fn follow_dock(core: &Shared, c: &mut Core) {
+    if let Some(timer) = c.dock_timer.take() {
+        timer.remove();
+    }
+    let outputs = c.control.as_ref().map_or(&[][..], |c| c.outputs());
+    let primary = outputs.iter().find(|o| o.primary).or(outputs.first());
+    let primary = primary.map(|o| o.name.clone());
+    let held = c.session.launcher.menu.is_some();
+    let overview = c.session.overview;
+    let wait = c
+        .dock
+        .follow(Instant::now(), primary.as_deref(), overview, held);
+    if let Some(wait) = wait {
+        rearm(core, &mut c.dock_timer, wait, |c| c.dock_timer = None);
+    }
+    c.session.dock = c.dock.view();
+    if let Some(control) = c.control.as_mut()
+        && let Some(pressure) = c.dock.pressure(control.connection_generation())
+    {
+        let _ = control.set_dock_pressure(pressure);
+    }
+}
+
+/// Says where windows go that are minimized.
+fn tell_icons(c: &mut Core) {
+    let Some(control) = c.control.as_mut() else {
+        return;
+    };
+    if !c.session.overview && c.session.dock.is_none() {
+        return;
+    }
+    let icons = crate::dash::icons(&c.session).into_iter();
+    let icons = icons.take(MAX_WINDOW_ICON_GEOMETRIES).map(|(window, at)| {
+        let [x, y, width, height] = at.map(|v| v.round() as i32);
+        WindowIconGeometry {
+            window,
+            x,
+            y,
+            width,
+            height,
+        }
+    });
+    let icons = (control.connection_generation(), icons.collect());
+    if icons != c.icons {
+        let _ = control.set_window_icon_geometries(icons.1.clone());
+        c.icons = icons;
+    }
+}
+
+/// A setting of the dock has changed, or one of its places.
+fn read_dock(core: &Shared) {
+    {
+        let c = &mut *core.borrow_mut();
+        c.dock.read();
+        let prefs = c.dock.prefs();
+        c.dock
+            .set_places(prefs.map_or_else(Vec::new, |p| dock::places(p, app_icon)));
+        if prefs.is_some() && c.trash.is_none() {
+            c.trash = dock::watch_places(dock_changed(core));
+        }
+    }
+    refresh(core);
+}
+
+fn dock_changed(core: &Shared) -> impl Fn() + Clone + 'static {
+    let core = Rc::downgrade(core);
+    move || {
+        if let Some(core) = core.upgrade() {
+            glib::idle_add_local_once(move || read_dock(&core));
+        }
     }
 }
 
@@ -1177,7 +1270,32 @@ fn handle(core: &Shared, message: Handled) {
                 apps::set_launch_environment(control.environment().to_vec());
             }
         }
-        Handled::Overview { open: false } => set_app_grid(&mut core.borrow_mut(), false),
+        Handled::Overview { open: false } => {
+            let c = &mut *core.borrow_mut();
+            c.session.launcher.menu = None;
+            set_app_grid(c, false);
+        }
+        Handled::DockOverlap {
+            output,
+            any,
+            focused_app,
+            maximized,
+            fullscreen,
+        } => {
+            let overlap = Overlap {
+                any,
+                focused_app,
+                maximized,
+                fullscreen,
+            };
+            core.borrow_mut().dock.overlaps(output, overlap);
+        }
+        Handled::DockPressure { output } => {
+            let c = &mut *core.borrow_mut();
+            let outputs = c.control.as_ref().map_or(&[][..], |c| c.outputs());
+            let primary = outputs.iter().find(|o| o.primary).or(outputs.first());
+            c.dock.pushed(&output, primary.map(|o| o.name.as_str()));
+        }
         Handled::ShowOsd { icon, label, .. } => {
             let osd = Osd {
                 icon,
@@ -1354,6 +1472,9 @@ fn execute(core: &Shared, cmd: Cmd) {
         return input.into_iter().for_each(|i| i.ask(request.clone()));
     }
     let c = &mut *core.borrow_mut();
+    if let Cmd::Dock(what) = cmd {
+        return use_dock(c, what);
+    }
     let open = c.session.overview;
     let result = match (cmd, c.control.as_mut()) {
         (Cmd::ToggleOverview, Some(control)) => control.toggle_overview().map(drop),
@@ -2337,6 +2458,110 @@ fn taken(core: &Shared, taken: Option<Taken>) {
 fn report(written: Result<(), glib::BoolError>) {
     if let Err(e) = written {
         eprintln!("runa-tuna: a setting was not saved: {e}");
+    }
+}
+
+/// The windows of an app, the last used one first.
+fn windows_of(c: &Core, id: &str) -> Vec<u64> {
+    let own = c.session.windows.iter();
+    let own = own.filter(|w| w.app.as_deref() == Some(id)).map(|w| w.id);
+    let mut own: Vec<_> = own.collect();
+    let used = c.control.as_ref().map(|c| c.model().mru_order());
+    let used = used.unwrap_or_default();
+    own.sort_by_key(|w| used.iter().position(|u| u == w).unwrap_or(usize::MAX));
+    own
+}
+
+/// Does what was asked for on the dock.
+fn use_dock(c: &mut Core, what: dock::Do) {
+    let Some(prefs) = c.dock.prefs() else {
+        return;
+    };
+    let focused = c.session.windows.iter().find(|w| w.focused).map(|w| w.id);
+    let focused = c.dock.focused(focused);
+    match what {
+        dock::Do::Over(over) => c.dock.point(over),
+        dock::Do::AtEdge(on) => c.dock.point_at_edge(on),
+        dock::Do::Open(uri) => {
+            let none = gio::AppLaunchContext::NONE;
+            if let Err(e) = gio::AppInfo::launch_default_for_uri(&uri, none) {
+                eprintln!("runa-tuna: {uri} did not open: {e}");
+            }
+            leave_overview(c);
+        }
+        dock::Do::Click {
+            app,
+            middle,
+            shift,
+            plain,
+        } => {
+            let action = match (middle, shift) {
+                (false, false) => prefs.click,
+                (false, true) => prefs.shift_click,
+                (true, false) => prefs.middle_click,
+                (true, true) => prefs.shift_middle_click,
+            };
+            let windows = windows_of(c, &app);
+            let plan = dock::plan(action, &windows, focused, plain);
+            if !matches!(plan, Plan::Minimize(_)) {
+                c.dock.minimized(&windows, false);
+            }
+            match plan {
+                Plan::Default => open_app(c, &app, true),
+                Plan::Launch => open_app(c, &app, false),
+                Plan::Activate(window) => {
+                    if let Some(control) = c.control.as_mut() {
+                        let _ = control.activate_window(window);
+                    }
+                    leave_overview(c);
+                }
+                Plan::Minimize(all) => {
+                    c.dock.minimized(&all, true);
+                    for window in all {
+                        if let Some(control) = c.control.as_mut() {
+                            let _ = control.window_action(window, WindowAction::Minimize);
+                        }
+                    }
+                }
+                Plan::Close(all) => {
+                    for window in all {
+                        if let Some(control) = c.control.as_mut() {
+                            let _ = control.close_window(window);
+                        }
+                    }
+                }
+                Plan::Overview => {
+                    if !c.session.overview
+                        && let Some(control) = c.control.as_mut()
+                    {
+                        let _ = control.toggle_overview();
+                    }
+                }
+            }
+        }
+        dock::Do::Scroll {
+            app: Some(app),
+            down,
+        } => {
+            let windows = windows_of(c, &app);
+            if let Some(window) = dock::cycle(&windows, focused, !down)
+                && let Some(control) = c.control.as_mut()
+            {
+                c.dock.minimized(&windows, false);
+                let _ = control.activate_window(window);
+            }
+        }
+        dock::Do::Scroll { app: None, down } => {
+            let all = &c.session.workspaces;
+            let at = all.iter().position(|w| *w == c.session.active_workspace);
+            let to = at.and_then(|at| match down {
+                true => all.get(at + 1),
+                false => all.get(at.checked_sub(1)?),
+            });
+            if let (Some(to), Some(control)) = (to, c.control.as_mut()) {
+                let _ = control.focus_workspace(*to);
+            }
+        }
     }
 }
 

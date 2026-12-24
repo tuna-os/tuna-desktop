@@ -135,6 +135,7 @@ mod dates;
 mod device_dialog;
 mod dialogs;
 mod displays;
+mod dock;
 mod drag;
 mod extras;
 mod grid;

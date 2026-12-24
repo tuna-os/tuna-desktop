@@ -6,7 +6,7 @@ use rune::edit::Mods;
 use rune::{GesturePhase, Tx, WheelEvent};
 
 use super::*;
-use crate::app_menu::{Anchor, Command, Menu, Row};
+use crate::app_menu::{self, Anchor, Command, Menu, Row};
 use crate::dash::Names;
 use crate::drag::{Links, Target};
 use crate::grid::{self as app_grid, Grid};
@@ -29,7 +29,7 @@ pub fn dash(s: Session) -> Surface<Dash> {
     let size = overview::dash_size(&s);
     let make = |session, cmds| {
         let mut dash = Dash::new(cmds, Keys::default(), Names::default(), Links::default());
-        dash.session = session;
+        dash.set(session);
         dash
     };
     Surface::new(make, overview::dash_view, size, s)
@@ -354,7 +354,7 @@ fn a_secondary_press_opens_the_menu_of_an_app() {
     let top = app_grid::top((1280.0, 800.0));
     match &grid.secondary("app-app00")[..] {
         [Cmd::Launcher(Do::Menu(app, at))] => {
-            assert_eq!((app.as_str(), at.above), ("app00", false));
+            assert_eq!((app.as_str(), at.side), ("app00", app_menu::Side::Beside));
             let [left, above, width, height] = at.icon;
             assert_eq!((left + width / 2.0, above + height / 2.0), (x, y + top));
         }
@@ -362,7 +362,7 @@ fn a_secondary_press_opens_the_menu_of_an_app() {
     }
     match &dash(session()).secondary("dash-calc")[..] {
         [Cmd::Launcher(Do::Menu(app, at))] => {
-            assert_eq!((app.as_str(), at.above), ("calc", true));
+            assert_eq!((app.as_str(), at.side), ("calc", app_menu::Side::Above));
             // Where it is on the screen, not in the dash.
             let (width, _) = overview::dash_size(&session());
             assert_eq!(at.icon[0], ((1280.0 - width) / 2.0).floor() + 12.0);
@@ -383,7 +383,7 @@ fn a_menu_is_used_with_the_keyboard_and_the_pointer() {
         ],
         at: Anchor {
             icon: [600.0, 700.0, 76.0, 76.0],
-            above: true,
+            side: app_menu::Side::Above,
             keyboard: true,
         },
     });
@@ -569,7 +569,7 @@ fn the_surface_of_a_menu_goes_by_its_app() {
         rows: Vec::new(),
         at: Anchor {
             icon: [0.0; 4],
-            above: false,
+            side: app_menu::Side::Beside,
             keyboard: true,
         },
     });

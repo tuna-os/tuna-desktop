@@ -320,7 +320,11 @@ impl Launcher {
         view.results = self.finder.found();
         // What was over the overview goes with it.
         if !session.overview {
-            (view.folder, view.menu) = (None, None);
+            view.folder = None;
+            // A dock has menus without it.
+            if session.dock.is_none() {
+                view.menu = None;
+            }
         }
         if !self.stale.replace(false) && self.shape == shape {
             return;

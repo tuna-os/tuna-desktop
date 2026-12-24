@@ -10,10 +10,10 @@ use adw::shell;
 use rune::*;
 
 use crate::app_favorites::{beside_itself, desktop_id, drop_position, placeholder_slot};
+use crate::dash;
 use crate::grid;
 use crate::launcher::{Do, Item, Side};
 use crate::logic::{DropEdge, drop_edge};
-use crate::overview;
 use crate::session::{Cmd, Session};
 
 /// How far the pointer goes before a press is a drag.
@@ -193,29 +193,28 @@ fn drop(session: &Session, item: Item, folder: Option<String>, target: Target) -
 }
 
 /// What of the dash is at a point of the screen. It is wider while it makes room.
-pub fn dash_at(s: &Session, held: &Held, [x, y]: [f32; 2]) -> Option<Target> {
+pub fn dash_at(s: &Session, held: &Held, at: [f32; 2]) -> Option<Target> {
     let Item::App(app) = &held.item else {
         return None;
     };
-    let (mut width, height) = overview::dash_size(s);
-    if let Some(Target::Dash(_)) = held.target {
-        width += shell::DASH_ITEM;
-    }
-    let left = ((s.screen.0 - width) / 2.0).floor();
-    let top = s.screen.1 - overview::DASH_MARGIN - height;
-    if !s.launcher.pins || x < left || x >= left + width || y < top {
+    let l = dash::layout(s, matches!(held.target, Some(Target::Dash(_))));
+    if !s.launcher.pins || !l.has(at) {
         return None;
     }
     let items = s.dash();
     let pinned = items.iter().filter(|i| i.favorite).count();
     let own = items.iter().position(|i| i.favorite && i.app == *app);
-    if x >= left + width - 10.0 - shell::DASH_ITEM {
+    let (along, room) = (l.along(at), l.look.item());
+    let on_apps = match l.apps_first {
+        true => along < l.start(),
+        false => along >= l.length - 10.0 - room,
+    };
+    if l.show_apps && on_apps {
         return own.map(|_| Target::Unpin);
     }
-    let row = items.len() as f32 * shell::DASH_ITEM;
     let slot = placeholder_slot(
-        f64::from(x - left - 10.0),
-        f64::from(row),
+        f64::from(along - l.start()),
+        f64::from(items.len() as f32 * room),
         items.len(),
         pinned,
         items.is_empty(),

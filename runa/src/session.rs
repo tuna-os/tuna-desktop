@@ -15,6 +15,7 @@ use crate::capture::Shot;
 use crate::consent::Choice;
 use crate::dates::Dates;
 use crate::displays::Displays;
+use crate::dock;
 use crate::indicators::Status;
 use crate::input::{InputState, Request};
 use crate::keynav::Place;
@@ -341,6 +342,8 @@ pub struct Session {
     pub window_menu: Option<WindowMenu>,
     /// The screenshot tool.
     pub shot: crate::capture::Tool,
+    /// The dash outside of the overview, when the user has turned that on.
+    pub dock: Option<dock::View>,
     /// Ctrl+Alt+Tab.
     pub parts: Option<parts::Choice>,
     /// Super+P.
@@ -423,14 +426,17 @@ impl Session {
             own.map(|w| w.id).collect()
         };
         let mut items: Vec<DashItem> = Vec::new();
-        for id in self.favorites.iter().filter(|id| self.app(id).is_some()) {
+        let shows = |of: fn(&dock::Prefs) -> bool| self.dock.as_ref().is_none_or(|d| of(&d.prefs));
+        let favorites = self.favorites.iter().filter(|_| shows(|p| p.favorites));
+        for id in favorites.filter(|id| self.app(id).is_some()) {
             items.push(DashItem {
                 app: id.clone(),
                 favorite: true,
                 windows: windows(id),
             });
         }
-        for app in self.windows.iter().filter_map(|w| w.app.as_ref()) {
+        let running = self.windows.iter().filter(|_| shows(|p| p.running));
+        for app in running.filter_map(|w| w.app.as_ref()) {
             if !items.iter().any(|i| &i.app == app) {
                 items.push(DashItem {
                     app: app.clone(),
@@ -750,6 +756,7 @@ pub enum Cmd {
     Monitors(Request),
     /// The same for Ctrl+Alt+Tab.
     Parts(Request),
+    Dock(dock::Do),
     /// Something about how text gets typed.
     Input(Request),
 }
