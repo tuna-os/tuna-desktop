@@ -1106,15 +1106,17 @@ def screencast_worker(key, consume=False, remote=False):
             os.close(fd)
 
     def notify():
-        """One key and one click through the portal; the first refusal."""
-        refused = None
+        """One key and one click through the portal: what refused each call."""
+        refused = {}
         for method, signature, code in (("NotifyKeyboardKeycode", "(oa{sv}iu)", 30),
                                         ("NotifyPointerButton", "(oa{sv}iu)", 0x110)):
             for pressed in (1, 0):
+                edge = f"{method} {'press' if pressed else 'release'}"
                 try:
                     call(interface, method, GLib.Variant(signature, (state["session"], {}, code, pressed)))
+                    refused[edge] = None
                 except GLib.Error as error:
-                    refused = refused or Gio.DBusError.get_remote_error(error) or str(error)[:200]
+                    refused[edge] = Gio.DBusError.get_remote_error(error) or str(error)[:200]
         return refused
 
     def inject_until_stopped():

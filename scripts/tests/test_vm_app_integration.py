@@ -3806,13 +3806,28 @@ class RemoteGuest(CaptureGuest):
 
     def inject(self, value):
         dead = value['closed_at'] is not None or value['eis_disconnected_at'] is not None
-        lives = (not dead or (self.fault == 'input while locked' and self.locked)
-                 or (self.fault == 'input after unlock' and self.unlocked_again))
+        # A locked session hands the window nothing, whatever a route still accepts.
+        lives = not self.locked and (not dead or (self.fault == 'input after unlock' and self.unlocked_again))
         if lives and self.fault != 'no delivery':
             self.typed += [30] if self.fault == 'eis not delivered' else [30, 48]
             self.clicks += 1 if self.fault == 'eis not delivered' else 2
-        attempt = {'notify': app.DBUS_ERROR + 'AccessDenied' if dead else None,
-                   'eis': 'dead' if dead else 'sent', 'fd': 'hangup' if dead else 'open'}
+        notify = dict.fromkeys(app.NOTIFY_CALLS, app.DBUS_ERROR + 'AccessDenied' if dead else None)
+        attempt = {'notify': notify, 'eis': 'dead' if dead else 'sent', 'fd': 'hangup' if dead else 'open'}
+        if self.locked or self.unlocked_again:  # one route, or part of one, left standing
+            when, _, fault = (self.fault or '').partition(': ')
+            if when == ('after' if self.unlocked_again else 'locked'):
+                if fault == 'notify accepted':
+                    attempt['notify'] = dict.fromkeys(notify)
+                elif fault == 'pointer accepted':
+                    attempt['notify'] = {call: None if 'Pointer' in call else error for call, error in notify.items()}
+                elif fault == 'portal gone':
+                    attempt['notify'] = dict.fromkeys(notify, app.DBUS_ERROR + 'ServiceUnknown')
+                elif fault == 'no notify answer':
+                    attempt['notify'] = {}
+                elif fault == 'eis sends':
+                    attempt['eis'] = 'sent'
+                elif fault == 'socket open':
+                    attempt['fd'] = 'open'
         value['attempts'].append(attempt)
         return attempt
 
@@ -3868,19 +3883,15 @@ class RemoteLock(unittest.TestCase):
         return failures, evidence, guest
 
     def test_a_lock_ends_the_grant_for_good(self):
-        # Either the portal's Closed or the EIS disconnect is enough.
-        for fault in (None, 'no Closed', 'no disconnect'):
-            with self.subTest(fault):
-                failures, evidence, guest = self.play(fault)
-                self.assertEqual(failures, [])
-                self.assertEqual([(row['case'], row['result']) for row in evidence['cases']],
-                                 [(case, 'passed') for case in app.REMOTE_CASES])
-                self.assertEqual(evidence['granted']['identity']['provider']['exe'], '/usr/bin/tuna-compositor')
-                revoked = evidence['lock-revokes']
-                self.assertEqual(('closed_after' in revoked, 'eis_disconnected_after' in revoked),
-                                 (fault != 'no Closed', fault != 'no disconnect'))
-                self.assertEqual(evidence['asks-again']['answer']['response'], 1)
-                self.assertEqual((guest.clients, guest.open, guest.asking, guest.locked), ({}, [], None, False))
+        failures, evidence, guest = self.play()
+        self.assertEqual(failures, [])
+        self.assertEqual([(row['case'], row['result']) for row in evidence['cases']],
+                         [(case, 'passed') for case in app.REMOTE_CASES])
+        self.assertEqual(evidence['granted']['identity']['provider']['exe'], '/usr/bin/tuna-compositor')
+        self.assertIn('closed_after', evidence['lock-revokes'])
+        self.assertIn('eis_disconnected_after', evidence['lock-revokes'])
+        self.assertEqual(evidence['asks-again']['answer']['response'], 1)
+        self.assertEqual((guest.clients, guest.open, guest.asking, guest.locked), ({}, [], None, False))
 
     def test_each_broken_contract_fails_its_case_and_leaves_nothing_behind(self):
         for fault, case, message in (
@@ -3891,8 +3902,18 @@ class RemoteLock(unittest.TestCase):
                 ('no delivery', 'granted', 'did not reach the window'),
                 ('eis not delivered', 'granted', 'did not reach the window'),
                 ('never locks', 'lock-revokes', 'never locked'),
-                ('nothing revoked', 'lock-revokes', 'neither Closed nor'),
-                ('input while locked', 'lock-revokes', 'reached the window'),
+                ('nothing revoked', 'lock-revokes', 'no portal Closed or EIS disconnect'),
+                ('no Closed', 'lock-revokes', 'no portal Closed 15 s'),
+                ('no disconnect', 'lock-revokes', 'no EIS disconnect 15 s'),
+                ('locked: notify accepted', 'lock-revokes', 'did not refuse NotifyKeyboardKeycode press'),
+                ('locked: pointer accepted', 'lock-revokes', 'did not refuse NotifyPointerButton press'),
+                ('locked: portal gone', 'lock-revokes', 'did not refuse'),
+                ('locked: no notify answer', 'lock-revokes', 'did not refuse'),
+                ('locked: eis sends', 'lock-revokes', 'EIS client still sends'),
+                ('locked: socket open', 'lock-revokes', 'EIS socket is still open'),
+                ('after: notify accepted', 'stays-revoked', 'did not refuse'),
+                ('after: eis sends', 'stays-revoked', 'EIS client still sends'),
+                ('after: socket open', 'stays-revoked', 'EIS socket is still open'),
                 ('input after unlock', 'stays-revoked', 'reached the window'),
                 ('input lost', 'granted', 'never reached the window'),
                 ('keyboard lost', 'stays-revoked', 'real key'),
@@ -4004,9 +4025,10 @@ class RemoteLock(unittest.TestCase):
                                       ('NotifyPointerButton', (0x110, 1)), ('NotifyPointerButton', (0x110, 0))])
         self.assertEqual(calls[-1][:2], ('Close', 'Session'))
         self.assertEqual((state['response'], state['devices']), (0, 3))
-        self.assertEqual(state['attempts'], [{'notify': None, 'eis': 'sent', 'fd': 'open'},
-                                             {'notify': app.DBUS_ERROR + 'AccessDenied', 'eis': 'dead',
-                                              'fd': 'hangup'}])
+        self.assertEqual(state['attempts'], [
+            {'notify': dict.fromkeys(app.NOTIFY_CALLS), 'eis': 'sent', 'fd': 'open'},
+            {'notify': dict.fromkeys(app.NOTIFY_CALLS, app.DBUS_ERROR + 'AccessDenied'), 'eis': 'dead',
+             'fd': 'hangup'}])
         self.assertIsNotNone(state['closed_at'])
         self.assertIsNotNone(state['eis_disconnected_at'])
 

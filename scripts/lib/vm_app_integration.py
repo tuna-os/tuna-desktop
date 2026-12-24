@@ -137,6 +137,8 @@ PORTAL_GONE = tuple("org.freedesktop.DBus.Error." + name for name in (
 REMOTE_CASES = CAPTURE_CASES
 REMOTE_SWITCH = "Allow Remote Interaction"
 INJECTED_KEYS, REAL_KEY = (30, 48), ("c", 46)
+NOTIFY_CALLS = tuple(f"{method} {edge}" for method in ("NotifyKeyboardKeycode", "NotifyPointerButton")
+                     for edge in ("press", "release"))
 REMOTE_BINARIES = {
     "frontend": ("/usr/lib/xdg-desktop-portal", "/usr/libexec/xdg-desktop-portal"),
     "backend": ("/usr/lib/xdg-desktop-portal-gnome", "/usr/libexec/xdg-desktop-portal-gnome"),
@@ -621,6 +623,24 @@ def remote_identity_problems(rows):
         elif (not row["uid"] or row["exe_uid"] != 0 or row["exe_mode"] & 0o022 or not row["package"]
               or row["exe"] not in executables):
             problems.append(f"the {name} is not the installed {executables[0]}: {row}")
+    return problems
+
+
+def route_problems(attempt, when):
+    """Both injection routes of a revoked RemoteDesktop session are dead: the
+    portal itself refused each Notify* call, the EIS client was disconnected
+    and the compositor closed its socket. A locked session hands the test
+    window no input, so this, unlike the window, shows a route left live."""
+    problems = []
+    live = [call for call in NOTIFY_CALLS
+            if not (error := attempt["notify"].get(call)) or not error.startswith("org.freedesktop.")
+            or error in PORTAL_GONE]
+    if live:
+        problems.append(f"the portal did not refuse {', '.join(live)} {when}: {attempt['notify']}")
+    if attempt["eis"] != "dead":
+        problems.append(f"the EIS client still sends {when}")
+    if attempt["fd"] != "hangup":
+        problems.append(f"the EIS socket is still open {when}")
     return problems
 
 
@@ -2332,8 +2352,9 @@ class Lane:
     # ---- V-REMOTE-LOCK --------------------------------------------------
     def run_remote_lock(self):
         """Locking the session ends a RemoteDesktop grant of keyboard and
-        pointer, and it stays ended. Injected input is judged by what a test
-        window receives, never by what the calls answer."""
+        pointer, and it stays ended. A grant is judged by what a test window
+        receives. A locked session hands that window nothing, so the end of a
+        grant is also judged by what each route answers (route_problems)."""
         return self.run_lock_cases("remote-lock", REMOTE_CASES, (
             self.remote_granted, self.remote_revoked, self.remote_stays_revoked, self.remote_asks_again))
 
@@ -2432,21 +2453,22 @@ class Lane:
         shared["locked"] = True
         self.app("lock-session")
         wait_for(lambda: self.app("app-scene").get("locked") is True, 15, "session never locked")
-        ends = {"closed_at": "closed_after", "eis_disconnected_at": "eis_disconnected_after"}
+        ends = {"closed_at": ("closed_after", "portal Closed"),
+                "eis_disconnected_at": ("eis_disconnected_after", "EIS disconnect")}
         deadline = time.monotonic() + REVOKE_SECONDS
         while True:
             state = detail["after"] = self.capture_state(shared)
-            for seen, after in ends.items():
+            for seen, (after, _) in ends.items():
                 if state[seen] is not None:
                     detail[after] = round(state[seen] - asked, 3)
-            if all(after in detail for after in ends.values()) or time.monotonic() >= deadline:
+            missing = [name for after, name in ends.values() if after not in detail]
+            if not missing or time.monotonic() >= deadline:
                 break
             time.sleep(0.2)
-        if not any(after in detail for after in ends.values()):
-            return [f"the caller got neither Closed nor an EIS disconnect {REVOKE_SECONDS} s after the lock"]
-        before = detail["window"] = self.remote_window(shared)
+        if missing:
+            return [f"the caller got no {' or '.join(missing)} {REVOKE_SECONDS} s after the lock"]
         detail["attempt"] = self.app("app-screencast-inject", shared["client"])
-        problems = self.remote_untouched(shared, before, "while the session was locked")
+        problems = route_problems(detail["attempt"], "while the session was locked")
         if self.app("app-scene").get("locked") is not True:
             problems.append("the session was not locked throughout")
         return problems
@@ -2455,7 +2477,8 @@ class Lane:
         self.capture_unlock(shared)
         before = detail["before"] = self.remote_focus_click(shared)
         detail["attempt"] = self.app("app-screencast-inject", shared["client"])
-        problems = self.remote_untouched(shared, before, "after the unlock")
+        problems = (route_problems(detail["attempt"], "after the unlock")
+                    + self.remote_untouched(shared, before, "after the unlock"))
         if problems:
             return problems
         # The window still takes keys, so the silence above means something.
@@ -4289,9 +4312,10 @@ def run(qmp, connect, out, record, display_bus):
         record("V-REMOTE-LOCK", not remote,
                "; ".join(remote)[:900] if remote else
                "a RemoteDesktop grant of keyboard and pointer, given with real keys in the GNOME consent dialog, "
-               "reaches a test window through Notify* and EIS; loginctl lock-session ends it (portal Closed or EIS "
-               "disconnect) and neither route reaches the window while locked or after unlock-session, while real "
-               "input does; a new request shows the dialog again and Escape grants nothing "
+               "reaches a test window through Notify* and EIS; loginctl lock-session ends it (portal Closed and EIS "
+               "disconnect), and while locked and after unlock-session the portal refuses every Notify* call and the "
+               "EIS socket is hung up; after the unlock neither route reaches the window, while real input does; a "
+               "new request shows the dialog again and Escape grants nothing "
                "(app-integration/remote-lock.json)")
         shortcuts = lane.run_shortcuts()
         record("V-GLOBAL-SHORTCUTS", not shortcuts,
