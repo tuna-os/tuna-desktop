@@ -734,6 +734,14 @@ pub fn date_menu(m: &MenuState, cx: &mut Cx<MenuState>) -> El {
         .grow(1.0)
         .min_h(0.0)
         .padding(4.0)
+        .on_key(|m: &mut MenuState, key, _| {
+            // It closes the groups first, and then the menu.
+            let closes = key.key == Key::Escape && !m.open_groups.is_empty();
+            if closes {
+                m.open_groups.clear();
+            }
+            closes
+        })
         .child(notices::list(m))
         .child(line)
         .child(calendar(m));

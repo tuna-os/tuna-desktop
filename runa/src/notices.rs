@@ -297,18 +297,17 @@ fn group(m: &MenuState, g: &Group) -> El {
         "group-collapse-symbolic",
     )
     .on_press(move |m: &mut MenuState| _ = m.open_groups.remove(&key));
-    let cards = g.notices.iter().map(|n| card(m, n).mb(12.0));
+    let cards = g.notices.iter().map(|n| card(m, n));
     col()
         .key(format!("group-{}", g.key))
         .role("group")
         .label(name)
         .w_full()
-        .mb(-12.0)
         .child(shell::message_group(
             &newest.app,
             number.into_iter().chain([collapse]),
         ))
-        .children(cards)
+        .child(col().w_full().gap(12.0).children(cards))
 }
 
 /// A closed group: one button that opens it.

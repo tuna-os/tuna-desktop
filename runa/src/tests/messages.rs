@@ -55,6 +55,10 @@ fn three_notifications_of_an_app_are_one_group_that_opens() {
             .all(|t| open.contains(t))
     );
     assert_eq!(menu.click("close-8"), [Cmd::Dismiss(8)]);
+    menu.focus_on("notice-8");
+    menu.press(Key::Escape);
+    assert!(!menu.read().contains("Second"));
+    menu.click("stack-9");
     menu.click("collapse-9");
     assert!(!menu.read().contains("Second"));
     // Closing the closed group closes all of it.
