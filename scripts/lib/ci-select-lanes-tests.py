@@ -464,6 +464,7 @@ class Selection(unittest.TestCase):
         self.assertEqual(pr("scripts/lib/vm_usb_protection.py"), ["arch-package", "marlin-vm"])
         self.assertEqual(pr("scripts/lib/vm_removable_media.py"), ["arch-package", "marlin-vm"])
         self.assertEqual(pr("scripts/lib/vm_mount_handler.py"), ["arch-package", "marlin-vm"])
+        self.assertEqual(pr("scripts/lib/vm_encrypted_media.py"), ["arch-package", "marlin-vm"])
         self.assertEqual(pr("scripts/lib/vm_lock_fprint.py"), ["arch-package", "marlin-vm"])
         self.assertEqual(pr("scripts/lib/vm_lock_smartcard.py"), ["arch-package", "marlin-vm"])
         self.assertEqual(pr("scripts/lib/vm_lock_keyring.py"), ["arch-package", "marlin-vm"])
@@ -997,8 +998,8 @@ class Selection(unittest.TestCase):
             with self.subTest(run=run):
                 self.assertCountEqual(pr(plugins + "tuna-clouddrive.py", run=run),
                                       [*others, 'desktop-proofs'])
-        # Only the check job runs its unit tests.
-        self.assertEqual(pr("scripts/tests/test_nautilus_clouddrive.py"), [])
+        # Beside check, journey runs its unit tests on the .deb's copy.
+        self.assertEqual(pr("scripts/tests/test_nautilus_clouddrive.py"), ['journey'])
 
     def test_assist_runs_the_lane_that_proves_its_contract(self):
         # #1825: G-ASSIST-* run in desktop-proofs; nothing installs the
@@ -1657,6 +1658,41 @@ class WorkflowSync(unittest.TestCase):
                       ' '.join(step.get('run', '') for step in ledger))
         self.assertIn('proof:G-IDENTITY-DEB', (ROOT / 'docs/parity/P-EX-IDENTITY.md').read_text())
         self.assertIn('proof:G-CLOUDDRIVE-DEB', (ROOT / 'docs/parity/P-EX-CLOUDDRIVE.md').read_text())
+
+    def test_the_packaged_cloud_drive_files_plugin_reaches_the_ledger(self):
+        # #1979: G-CLOUDDRIVE-FILES-DEB is written only after the plugin's
+        # suite passed on the copy extracted from the built .deb.
+        steps = self.jobs['journey-package']['steps']
+        clean = next(i for i, step in enumerate(steps)
+                     if 'scripts/check-deb-clean-install package-artifacts' in step.get('run', ''))
+        index = next(i for i, step in enumerate(steps)
+                     if 'TUNA_NAUTILUS_CLOUDDRIVE_PLUGIN=' in step.get('run', ''))
+        # After the step that starts the assertions file, before its upload.
+        self.assertEqual(index, clean + 1)
+        self.assertNotIn('if', steps[index])
+        script = steps[index]['run'].replace('/usr/bin/python3', 'fake-python3')
+        for status in (0, 1):
+            with self.subTest(status=status), tempfile.TemporaryDirectory() as temp:
+                for name, body in (
+                        ('dpkg-deb', 'exit 0'),
+                        ('fake-python3', 'printf "%s" "$TUNA_NAUTILUS_CLOUDDRIVE_PLUGIN" '
+                                         f'>"$RUNNER_TEMP/tested"; exit {status}')):
+                    tool = Path(temp) / name
+                    tool.write_text(f'#!/bin/sh\n{body}\n')
+                    tool.chmod(0o755)
+                assertions = Path(temp) / 'identity-deb/assertions.txt'
+                assertions.parent.mkdir()
+                assertions.write_text('earlier\n')
+                result = subprocess.run(
+                    ['bash', '-e', '-c', script], cwd=temp, capture_output=True, timeout=30,
+                    env=dict(os.environ, RUNNER_TEMP=temp, PATH=temp + os.pathsep + os.environ['PATH']))
+                self.assertEqual(result.returncode, status)
+                self.assertTrue((Path(temp) / 'tested').read_text().endswith(
+                    '/usr/share/nautilus-python/extensions/tuna-clouddrive.py'))
+                self.assertEqual([row.split(' pass ')[0] for row in assertions.read_text().splitlines()],
+                                 ['earlier'] + (['G-CLOUDDRIVE-FILES-DEB'] if status == 0 else []))
+        self.assertIn('proof:G-CLOUDDRIVE-FILES-DEB',
+                      (ROOT / 'docs/parity/P-EX-CLOUDDRIVE.md').read_text())
 
     def test_journey_proves_the_installed_greeter(self):
         # The login screen from the installed .deb's own binaries, after

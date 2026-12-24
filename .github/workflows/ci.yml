@@ -593,6 +593,7 @@ jobs:
       - run: python3 scripts/tests/test_vm_app_integration.py
       - run: python3 scripts/tests/test_vm_removable_media.py
       - run: python3 scripts/tests/test_vm_mount_handler.py
+      - run: python3 scripts/tests/test_vm_encrypted_media.py
       - run: python3 scripts/tests/test_gnome_reference_guest.py
       - run: python3 scripts/tests/test_colour_registry_retry.py
       - run: python3 scripts/tests/test_native_switcher_reference.py
@@ -912,6 +913,15 @@ jobs:
           printf '%s\n' 'G-IDENTITY-DEB pass On a clean Ubuntu 26.04 install of the .deb, the packaged D-Bus activation file starts tuna-identityd, and WhoAmI answers NoAccount without Online Accounts' > "$RUNNER_TEMP/identity-deb/assertions.txt"
           grep -Fxq 'cloud drive service: installed, not enabled' "$RUNNER_TEMP/identity-deb/clean-install.log"
           printf '%s\n' 'G-CLOUDDRIVE-DEB pass On a clean Ubuntu 26.04 install of the .deb, tuna-clouddrive and its user unit are installed, and nothing enables or starts the service' >> "$RUNNER_TEMP/identity-deb/assertions.txt"
+      # The cloud drive's Files plugin as the .deb installs it, on a stand-in
+      # bus (#1979). After the step above, which starts the assertions file.
+      - name: Test the packaged Nautilus cloud drive plugin
+        run: |
+          plugin_root="$(mktemp -d)"
+          dpkg-deb -x package-artifacts/*.deb "$plugin_root"
+          TUNA_NAUTILUS_CLOUDDRIVE_PLUGIN="$plugin_root/usr/share/nautilus-python/extensions/tuna-clouddrive.py" \
+            /usr/bin/python3 scripts/tests/test_nautilus_clouddrive.py
+          printf '%s\n' 'G-CLOUDDRIVE-FILES-DEB pass The cloud drive Files plugin that the .deb installs passes its unit tests on a stand-in bus, outside Nautilus' >> "$RUNNER_TEMP/identity-deb/assertions.txt"
       - uses: actions/upload-artifact@v7.0.2
         if: always()
         with:
@@ -3265,6 +3275,7 @@ jobs:
               ('qs-dim', 'TUNA_REQUIRE_QS_DIM=1', 'qs_grid_tests::actual_gtk_every_grid_toggle_dims_under_any_open_menu', 'QS-DIM pass ', 'actual GTK quick-settings grid, toggles and menus under private X11 (#1615); the drawn dimming of the real panel is proven by G-QS-DIM-ALL'),
               ('end-session-users', 'TUNA_REQUIRE_END_SESSION_UI=1', 'power::tests::actual_gtk_other_users_show_before_accountsservice_answers', 'END-SESSION-USERS-PROMPT pass ', 'actual GTK end-session dialog widgets under private X11 with logind and AccountsService stand-ins on a private bus (#1210); the dialog of the running shell is proven by G-END-SESSION-USERS and G-END-SESSION-ACCOUNT-LIVE'),
               ('end-session-dialog-name', 'TUNA_REQUIRE_END_SESSION_UI=1', 'power::tests::actual_gtk_other_users_show_before_accountsservice_answers', 'END-SESSION-DIALOG-NAME pass ', 'actual GTK end-session card role and relations under private X11 (#352); what Orca says of the running shell is proven by G-ORCA-SPEECH-DIALOG'),
+              ('run-dialog-role', 'TUNA_REQUIRE_RUN_DIALOG_GTK=1', 'run_dialog::tests::actual_gtk_card_is_a_dialog_to_assistive_technology', 'RUN-DIALOG-ROLE pass ', 'actual GTK Run a Command card role under private X11 (#352); what Orca says of the running shell is proven by G-ORCA-SPEECH-DIALOG'),
               ('notify-stack', 'TUNA_REQUIRE_NOTIFY_UI=1', 'notify::gtk_action_lifecycle_tests::actual_gtk_captured_actions_obey_resident_lifecycle', 'NOTIFY-STACK pass ', 'actual GTK calendar message list layout under private X11 (#1561): an overflowing list keeps every message at its natural height without overlap; the layer-shell date menu on hardware was checked by hand'),
               ('shortcuts-layout', 'TUNA_REQUIRE_SHORTCUTS_LAYOUT=1', 'shortcuts_overlay::gtk_layout_tests::actual_gtk_card_fits_small_outputs_and_large_text', 'SHORTCUTS-LAYOUT pass ', 'actual GTK shortcuts overlay card laid out in windows of 1920x1080, 1280x800 and 1024x768 at text scale 1, and of the two smaller sizes at 1.5, under a private 1920x1080 X11 screen (#2245); the layer surface with Large Text is proven by G-SHORTCUTS-OVERLAY'),
               ('remote-access-indicator', 'TUNA_REQUIRE_REMOTE_ACCESS_INDICATOR=1', 'remote_access::tests::actual_gtk_indicator_shows_stops_and_hides', 'REMOTE-ACCESS-INDICATOR pass ', 'actual GTK button and icon visibility, Stop clicks and the five-second GLib hold under private X11; the compositor grants and the real Stop are proven by G-REMOTE-ACCESS-INDICATOR and R-REMOTE-INDICATOR'),
@@ -4429,8 +4440,9 @@ jobs:
           df -h / /mnt
       # qemu-system-modules-opengl holds QEMU's D-Bus display (ui-dbus.so),
       # which the app-integration boot uses for virtio-gpu output hotplug;
-      # dosfstools and mtools make its V-REMOVABLE-MEDIA and V-MOUNT-HANDLER sticks.
-      - run: scripts/ci-apt-get update -qq && scripts/ci-apt-get install -y --no-install-recommends qemu-system-x86 qemu-system-modules-opengl qemu-utils ovmf ffmpeg python3-pil fonts-dejavu-core zstd dbus-daemon libglib2.0-bin dosfstools mtools
+      # dosfstools and mtools make its V-REMOVABLE-MEDIA and V-MOUNT-HANDLER sticks,
+      # and with cryptsetup-bin its V-ENCRYPTED-MEDIA ones.
+      - run: scripts/ci-apt-get update -qq && scripts/ci-apt-get install -y --no-install-recommends qemu-system-x86 qemu-system-modules-opengl qemu-utils ovmf ffmpeg python3-pil fonts-dejavu-core zstd dbus-daemon libglib2.0-bin dosfstools mtools cryptsetup-bin
       - name: Install the owned virgl DEV launcher
         if: matrix.profile == 'colour'
         # libegl-mesa0 is only the Mesa vendor ICD; QEMU's gtk,gl=on display
@@ -4831,6 +4843,8 @@ jobs:
       # V-REMOVABLE-MEDIA: hotplugged USB sticks through automount and autorun
       # and V-MOUNT-HANDLER: a GTK app unmounting a busy one through gvfs and the
       # shell's dialog (their FAT images need the runner's own mkfs.vfat and mcopy);
+      # V-ENCRYPTED-MEDIA: LUKS2 sticks unlocked through the shell's passphrase
+      # dialog (the runner's cryptsetup encrypts their images, without root);
       # V-SHORTCUT-INHIBIT answers the shortcut-inhibit question with real
       # keys, V-VIEWPORTER reads a viewport's pixels from the scanout and
       # V-PROTOCOL-CLIENTS runs protocol-probe as a client of that session.
@@ -5515,6 +5529,7 @@ jobs:
             --assertions ledger-in/gtk-shell/mosaic/assertions.txt \
             --assertions ledger-in/gtk-shell/osk/assertions.txt \
             --assertions ledger-in/gtk-shell/end-session-dialog-name/assertions.txt \
+            --assertions ledger-in/gtk-shell/run-dialog-role/assertions.txt \
             --assertions ledger-in/gtk-shell/end-session-users/assertions.txt \
             --assertions ledger-in/gtk-shell/auto-brightness/assertions.txt \
             --assertions ledger-in/gtk-shell/startup-animation/assertions.txt \

@@ -1043,10 +1043,14 @@
 #                    other layout (#2016)
 #   G-SCROLL-TOUR    the same menu starts the Scrolling tour on two practice
 #                    windows on an empty workspace; its card goes on with what
-#                    the user does, and Skip and Super+Shift+T close both and
-#                    go back to the user's window (#2015)
+#                    the user does, starting it answers the offer, Super+Return on
+#                    a practice window opens a third, and Skip and
+#                    Super+Shift+T close them and
+#                    go back to the user's window; the shortcuts overlay's
+#                    button starts it too, by keyboard (#2015)
 #   G-SCROLL-TOUR-OFFER the first switch to Scrolling offers the tour on a
-#                    card that leaves focus alone; Skip is remembered and
+#                    card that leaves focus alone and says which windows it
+#                    would use; Skip is remembered and
 #                    the next switch offers nothing (#2015)
 #   G-SCROLL-WS-NAME the panel shows the active workspace's GNOME
 #                    workspace-names entry after Activities, in scroll

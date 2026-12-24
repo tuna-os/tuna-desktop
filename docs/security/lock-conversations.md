@@ -497,9 +497,12 @@ idle or sleep lock), origin loss or unlock cancels the conversation.
   in GDM's worker, ends unavailable without a question and is not tried again,
   the session stays locked and the password unlocks. It proves no smart-card
   unlock.
-- `scripts/tuna-vm-lane` V-LOCK-KEYRING (marlin-vm, KVM, CI only, source-built
-  image; `scripts/lib/vm_lock_keyring.py`): the login keyring with the real
-  GDM, `pam_gnome_keyring.so` and `gnome-keyring-daemon`. GDM's password login
+- `scripts/tuna-vm-lane` V-LOCK-KEYRING (marlin-vm, KVM, CI only;
+  `scripts/lib/vm_lock_keyring.py`): the login keyring with the real
+  GDM, `pam_gnome_keyring.so` and `gnome-keyring-daemon`. It runs on the
+  source-built image, and is wired for the published image from the first
+  release whose harness contains it; no published run has happened yet.
+  GDM's password login
   leaves it unlocked; locked over D-Bus, it stays locked with the session, one
   wrong password opens neither, and the right one opens both without a prompt.
   The unlock is the module's auth phase in GDM's reauthentication worker: it
@@ -516,7 +519,9 @@ idle or sleep lock), origin loss or unlock cancels the conversation.
   locks the session and goes to GDM's login window. The same user's password
   is verified there over GDM's re-authentication channel; a wrong one leaves
   the session locked and the right one returns to the same logind session and
-  compositor, unlocked.
+  compositor, unlocked. It does not run on the published image: its login
+  screen is GNOME Shell's until tunaOS enables the Tuna greeter
+  ([greeter.md](../greeter.md)).
 - `crates/compositor/tests/auth_owner_runtime.rs`
   `actual_main_runtime_smartcard_through_pam` (emulated `pam_sss`, no sssd,
   reader or card): the actual runtime and private helper; no card, a blocked
