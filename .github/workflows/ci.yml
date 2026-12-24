@@ -587,6 +587,7 @@ jobs:
       - run: python3 scripts/tests/test_vm_lock_fprint.py
       - run: python3 scripts/tests/test_vm_lock_smartcard.py
       - run: python3 scripts/tests/test_vm_lock_keyring.py
+      - run: python3 scripts/tests/test_vm_lock_user_switch.py
       - run: python3 scripts/tests/test_vm_retention.py
       - run: python3 scripts/tests/test_vm_app_integration.py
       - run: python3 scripts/tests/test_vm_removable_media.py
@@ -897,7 +898,8 @@ jobs:
       # development libraries must not conceal missing package dependencies.
       # Its last check starts tuna-identityd from the packaged D-Bus
       # activation file (P-EX-IDENTITY, #1547). The gate is recorded only
-      # when the whole check passed and printed that check's line.
+      # when the whole check passed and printed that check's line. The cloud
+      # drive service's gate (P-EX-CLOUDDRIVE, #1977) is recorded the same way.
       - name: Install the package on a clean Ubuntu image
         run: |
           set -o pipefail
@@ -905,6 +907,8 @@ jobs:
           scripts/check-deb-clean-install package-artifacts/*.deb ubuntu:26.04 | tee "$RUNNER_TEMP/identity-deb/clean-install.log"
           grep -Fxq 'identity service: packaged D-Bus activation OK (WhoAmI answers NoAccount)' "$RUNNER_TEMP/identity-deb/clean-install.log"
           printf '%s\n' 'G-IDENTITY-DEB pass On a clean Ubuntu 26.04 install of the .deb, the packaged D-Bus activation file starts tuna-identityd, and WhoAmI answers NoAccount without Online Accounts' > "$RUNNER_TEMP/identity-deb/assertions.txt"
+          grep -Fxq 'cloud drive service: installed, not enabled' "$RUNNER_TEMP/identity-deb/clean-install.log"
+          printf '%s\n' 'G-CLOUDDRIVE-DEB pass On a clean Ubuntu 26.04 install of the .deb, tuna-clouddrive and its user unit are installed, and nothing enables or starts the service' >> "$RUNNER_TEMP/identity-deb/assertions.txt"
       - uses: actions/upload-artifact@v7.0.2
         if: always()
         with:
@@ -1199,7 +1203,7 @@ jobs:
           version: 948622589fbfc8cb6bf1f436ba06592d5802e255
       - name: Install real colour capture consumers
         run: apt=scripts/ci-apt-get; [ -x "$apt" ] || apt='sudo apt-get -o Acquire::Retries=3'; $apt install -y libegl-dev libgles-dev gdb xvfb xdotool scrot pipewire wireplumber gstreamer1.0-pipewire gstreamer1.0-tools gstreamer1.0-plugins-good python3-pil gir1.2-gstreamer-1.0 gir1.2-gst-plugins-base-1.0
-      - run: shellcheck -x scripts/ci-install-vkms scripts/tuna-drm-smoke scripts/tuna-idle-wakeups-proof scripts/tuna-extension-memory-proof scripts/lib/colord-startup.sh scripts/tuna-frame-pacer-build
+      - run: shellcheck -x scripts/ci-install-vkms scripts/tuna-drm-smoke scripts/tuna-idle-wakeups-proof scripts/tuna-extension-memory-proof scripts/lib/colord-startup.sh scripts/tuna-frame-pacer-build scripts/tuna-drm-cost
       - run: bash -n scripts/tuna-drm-smoke scripts/lib/colord-startup.sh
       - run: python3 scripts/tests/test_colord_startup.py
       - run: python3 -m py_compile scripts/tuna-drm-dual scripts/lib/drm_dual.py scripts/lib/drm_kms_readback.py scripts/tuna-scroll-parity-proof scripts/lib/tuna-uinput-scroll.py tests/gnome-reference/scroll-logind.py
@@ -1905,8 +1909,10 @@ jobs:
             a_second_service_process_fails_before_it_reads_an_account_or_makes_a_folder \
             the_service_process_ends_successfully_with_the_session_bus \
             the_service_process_pauses_by_itself_if_there_is_a_system_bus \
-            an_engine_error_text_never_reaches_the_bus > "$RUNNER_TEMP/clouddrive/test.log" 2>&1 \
-            && grep -q '^test result: ok. 21 passed' "$RUNNER_TEMP/clouddrive/test.log"; then
+            an_engine_error_text_never_reaches_the_bus \
+            a_version_is_restored_over_the_bus \
+            a_webdav_version_is_restored_over_the_bus > "$RUNNER_TEMP/clouddrive/test.log" 2>&1 \
+            && grep -q '^test result: ok. 23 passed' "$RUNNER_TEMP/clouddrive/test.log"; then
             cat "$RUNNER_TEMP/clouddrive/test.log"
             printf '%s\n' 'G-CLOUDDRIVE-PLACEHOLDER pass A listed cloud item is online-only over D-Bus and has no local content' > "$RUNNER_TEMP/clouddrive/assertions.txt"
             printf '%s\n' 'G-CLOUDDRIVE-PIN pass Pin keeps content readable offline; free up space drops it, but never unsynced changes' >> "$RUNNER_TEMP/clouddrive/assertions.txt"
@@ -1919,6 +1925,8 @@ jobs:
             printf '%s\n' 'G-CLOUDDRIVE-FILES-MENU pass The Files plugin offers Open in Browser and Copy Link only below a cloud folder, and both get the web address without a download' >> "$RUNNER_TEMP/clouddrive/assertions.txt"
             printf '%s\n' 'G-CLOUDDRIVE-WEBDAV pass Pin downloads from and uploads to a WebDAV test server, and the item is synced over D-Bus' >> "$RUNNER_TEMP/clouddrive/assertions.txt"
             printf '%s\n' 'G-CLOUDDRIVE-WEBDAV-VERSIONS pass ListVersions returns the earlier versions of a file on a WebDAV test server shaped like Nextcloud, newest first and without the current one, and sends only PROPFIND' >> "$RUNNER_TEMP/clouddrive/assertions.txt"
+            printf '%s\n' 'G-CLOUDDRIVE-RESTORE pass RestoreVersion restores an earlier version of a file and updates its local copy, and refuses unsynced changes and names each refusal' >> "$RUNNER_TEMP/clouddrive/assertions.txt"
+            printf '%s\n' 'G-CLOUDDRIVE-WEBDAV-RESTORE pass RestoreVersion restores a version on a WebDAV test server shaped like Nextcloud, and the local copy follows' >> "$RUNNER_TEMP/clouddrive/assertions.txt"
             printf '%s\n' 'G-CLOUDDRIVE-STATUS pass GetStatus and SetPaused answer during a transfer, and StatusChanged tells each change once' >> "$RUNNER_TEMP/clouddrive/assertions.txt"
             printf '%s\n' 'G-CLOUDDRIVE-SCHEDULE pass The service uploads a new file by itself and signals it as synced, syncs nothing while paused, and syncs when resumed' >> "$RUNNER_TEMP/clouddrive/assertions.txt"
             printf '%s\n' 'G-CLOUDDRIVE-AUTO-PAUSE pass The service pauses by itself on a metered connection and in power-saver mode, gives the reason, can be overridden until the reason ends, and syncs again without a call' >> "$RUNNER_TEMP/clouddrive/assertions.txt"

@@ -3,6 +3,7 @@
 //! G-CLOUDDRIVE-PLACEHOLDER, G-CLOUDDRIVE-PIN, G-CLOUDDRIVE-CONFLICT,
 //! G-CLOUDDRIVE-RESTART, G-CLOUDDRIVE-NEWFILE, G-CLOUDDRIVE-WEB-URL,
 //! G-CLOUDDRIVE-VERSIONS, G-CLOUDDRIVE-WEBDAV-VERSIONS,
+//! G-CLOUDDRIVE-RESTORE, G-CLOUDDRIVE-WEBDAV-RESTORE,
 //! G-CLOUDDRIVE-WEB-ONLY, G-CLOUDDRIVE-FILES-MENU, G-CLOUDDRIVE-STATUS,
 //! G-CLOUDDRIVE-SCHEDULE, G-CLOUDDRIVE-AUTO-PAUSE, G-CLOUDDRIVE-ACCOUNT,
 //! G-CLOUDDRIVE-ACCOUNT-LIVE), and the built `tuna-clouddrive` as a child
@@ -478,6 +479,63 @@ fn the_versions_of_a_webdav_file_are_listed_over_the_bus() {
     assert_eq!(session.state("docs/a.txt"), "online-only");
     assert_eq!(std::fs::read_dir(&session.root).unwrap().count(), 0);
     server.each_request(|request| assert_eq!(request.method, "PROPFIND"));
+}
+
+#[test]
+fn a_version_is_restored_over_the_bus() {
+    let session = Session::start(&[("a.txt", "two"), ("b.txt", "other"), ("c.gdoc", "x")]);
+    session
+        .remote
+        .add_version("a.txt", "v1", 1_700_000_000, "one");
+    session.remote.set_web_only("c.gdoc");
+    let restore = |path: String, id: &str| session.call::<_, ()>("RestoreVersion", &(path, id));
+    let refused = |path: String, id: &str, name: &str| {
+        let error = restore(path, id).unwrap_err();
+        let expected = format!("org.tuna.CloudDrive.Error.{name}: ");
+        assert!(error.starts_with(&expected), "{error}");
+        assert!(!error.contains("s3cret"), "{error}");
+    };
+    let file = session.path("a.txt");
+    let local = || std::fs::read_to_string(&file).unwrap();
+
+    refused(file.clone(), "s3cret", "NotFound");
+    refused(session.path("b.txt"), "v1", "NoVersions");
+    refused(session.path("c.gdoc"), "v1", "WebOnly");
+    refused(session.path("missing"), "v1", "NotFound");
+    refused("/etc/passwd".to_owned(), "v1", "InvalidPath");
+    session.pin("a.txt").unwrap();
+    std::fs::write(&file, "edited").unwrap();
+    refused(file.clone(), "v1", "UnsyncedChanges");
+    std::fs::write(&file, "two").unwrap();
+    session.remote.set_offline(true);
+    refused(file.clone(), "v1", "Offline");
+    session.remote.set_offline(false);
+    assert_eq!(local(), "two");
+    assert_eq!(session.remote.read("a.txt").unwrap(), "two");
+
+    restore(file.clone(), "v1").unwrap();
+    assert_eq!(local(), "one");
+    assert_eq!(session.remote.read("a.txt").unwrap(), "one");
+    assert_eq!(session.state("a.txt"), "synced");
+}
+
+#[test]
+fn a_webdav_version_is_restored_over_the_bus() {
+    let server = DavServer::with(&[("docs/a.txt", "current")]);
+    server.set_file_id("4711");
+    let old = ("784111777", "Sun, 06 Nov 1994 08:49:37 GMT", 3);
+    server.set_versions("docs/a.txt", &[old]);
+    server.set_version_content("784111777", "old");
+    let session = Session::over(Arc::new(server.account_engine()));
+    session.pin("docs/a.txt").unwrap();
+
+    let path = session.path("docs/a.txt");
+    let body = (path.clone(), "784111777");
+    session.call::<_, ()>("RestoreVersion", &body).unwrap();
+
+    assert_eq!(server.read("docs/a.txt").unwrap(), "old");
+    assert_eq!(std::fs::read_to_string(path).unwrap(), "old");
+    assert_eq!(session.state("docs/a.txt"), "synced");
 }
 
 #[test]
