@@ -14,6 +14,13 @@ runa/parity GTK_BIN_DIR RUNA_BINARY --out DIR --check   # fails over a limit
 runa/parity GTK_BIN_DIR RUNA_BINARY --out DIR --score-only  # only compares again
 ```
 
+`DIR/failures.txt` has a line for everything that went wrong: a state that didn't come, an
+exception, and with `--check` an exceeded limit (`dash is 1.2% off, 0.8% allowed`). They go to
+stderr too. The file is empty when nothing did, and any line makes `runa/parity` fail.
+
+It doesn't start without the settings' schemas it needs. One is Night Light's, from
+gnome-settings-daemon: its button moves the others in quick settings.
+
 ![The GTK shell on the left, Runa on the right](parity.png)
 
 *The GTK shell on the left, Runa on the right: overview, app grid, calendar and a hovered window.*
@@ -69,7 +76,8 @@ What is left:
   most of the difference in the bar, messages and labels.
 - **Labels** in the app grid are cut off a letter or two later.
 - **XTerm's icon** is made of text, which Rune leaves out of icons.
-- **Quick settings** lack some of the GTK shell's buttons, so they are compared one row apart.
+- **Quick settings** lack some of the GTK shell's buttons, so Do Not Disturb, which is compared, is
+  in another column.
 
 Not compared: scale 2, light style, high contrast, hovering and pressing (other than previews),
 and anything in motion.

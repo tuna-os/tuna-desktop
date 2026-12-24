@@ -68,7 +68,8 @@ runa/card target/release runa/target/release/runa-tuna    # on a virtual card (C
 `prompts` also needs `cargo build -p tuna-compositor --example shortcut-inhibit-client`.
 
 `parity` runs both shells side by side, takes the same screenshots of each and compares them. It
-takes about a minute and needs `tuna-shell-gtk` built too. See
+takes about a minute and needs `tuna-shell-gtk` built too. `scripts/lib/runa-parity-tests.py` tests
+what it reports. See
 [parity.md](../docs/spec/runa/parity.md) and [gpu.md](../docs/spec/runa/gpu.md).
 
 ## Where things are

@@ -259,6 +259,20 @@ fn nothing_to_clear_without_notifications() {
     assert_eq!(menu.click("clear"), []);
 }
 
+/// As tall as the GTK shell's, which has no gap where the clocks' card would be.
+#[test]
+fn the_date_menu_is_shorter_without_clocks() {
+    let without = session();
+    let mut apps = without.apps.to_vec();
+    apps.push(app("org.gnome.clocks", "Clocks"));
+    let with = Session {
+        apps: Same::new(apps),
+        ..session()
+    };
+    assert_eq!(panel::date_size(&with), (766.0, 489.0));
+    assert_eq!(panel::date_size(&without), (766.0, 425.0));
+}
+
 #[test]
 fn the_calendar_turns_pages_and_comes_back() {
     let mut menu = menu(panel::date_menu, session());

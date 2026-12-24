@@ -724,18 +724,20 @@ fn unfolded(m: &MenuState, key: &str, menu: &QuickMenu, accent: Option<Color>) -
     shell::quick_menu(&menu.title, &menu.icon, on, accent, rows)
 }
 
-/// GNOME's, with the calendar and one section below it.
-fn date_size(s: &Session) -> (f32, f32) {
-    // What bigger text adds to what is above and below the month.
+/// GNOME's, with the calendar and, if Clocks is installed, its card below it.
+pub fn date_size(s: &Session) -> (f32, f32) {
+    // What bigger text adds to what is above the month, and to the card.
     let line = shell::body().line_height - 19.0;
-    let text = 2.0 * line + shell::large(800.0).line_height - 25.0;
+    let text = line + shell::large(800.0).line_height - 25.0;
+    let card = s.app(CLOCKS).map_or(0.0, |_| 64.0 + line);
     let (width, height) = (shell::calendar_width(), shell::calendar_height());
-    let height = 489.0 + height - 307.0 + text;
+    let height = 425.0 + height - 307.0 + text + card;
     (
         766.0 + width - 280.0,
         height.min(s.screen.1 - panel_height()),
     )
 }
+
 /// The app behind Add World Clocks.
 const CLOCKS: &str = "org.gnome.clocks";
 
