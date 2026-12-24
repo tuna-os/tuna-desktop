@@ -218,6 +218,40 @@ fn only_a_shell_that_lists_a_feature_is_sent_it() {
     assert_eq!(waiting(&mut capable), []);
 }
 
+/// What the user did in scroll mode (#2015) is an event: in order, to the
+/// shells that list it then, and not again to one that lists it later.
+#[test]
+fn layout_events_are_sent_once_in_order_to_a_shell_that_lists_them() {
+    use features::layout_event::LayoutEvent;
+    let mut rig = Rig::new();
+    let (mut old, _) = rig.connect(FEATURES_MINOR - 1);
+    let (mut silent, _) = rig.connect(CURRENT_VERSION.minor);
+    let (mut capable, _) = rig.connect(CURRENT_VERSION.minor);
+    let listed = Message::Features {
+        names: features::ours(),
+    };
+    assert_eq!(rig.exchange(&mut capable, &listed), []);
+    let done = [
+        LayoutEvent::ColumnMoved,
+        LayoutEvent::ViewMoved,
+        LayoutEvent::ColumnMoved,
+    ];
+    for event in &done {
+        rig.hub.send_feature(event).unwrap();
+    }
+    rig.poll();
+    let sent = done.map(|event| Message::Feature {
+        name: "layout_event".to_owned(),
+        body: features::encode(&event).unwrap(),
+    });
+    assert_eq!(waiting(&mut capable), sent);
+    rig.poll();
+    assert_eq!(waiting(&mut capable), []);
+    assert_eq!(waiting(&mut old), []);
+    assert_eq!(waiting(&mut silent), []);
+    assert_eq!(rig.exchange(&mut silent, &listed), []);
+}
+
 #[test]
 fn a_newcomer_is_sent_held_state_when_its_list_arrives() {
     let mut rig = Rig::new();

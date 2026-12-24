@@ -84,18 +84,19 @@ but not one that differs from Tuna Desktop. The `gnome-motion-reference`
 workflow runs both and publishes the result as above, with one notice per
 transition if it is too long.
 
-The recorded reference is `tests/gnome-reference/desktop-motion-reference.json`
-(run 51550053887). Unit tests in `tuna-compositor` compare Tuna Desktop's own
-curves with it at every sampled time:
-`cargo:the_flash_matches_the_gnome_51_capture` the flash's duration and opacity,
-`cargo:the_crossfade_matches_the_gnome_51_capture` the crossfade's duration and
-the outgoing picture's opacity, and
-`cargo:hot_corner_ripples_match_the_gnome_51_capture` each ring's delay,
-duration, scale and opacity. Opacity must agree within one step of 255, which
-GNOME rounds down to (two for the rings, whose start opacity GNOME rounds down
-as well), and scale within 0.00001. They compare timing and values, not pixels.
-The lock curtain, startup and monitor-change captures are not
-scripted yet ([#1455](https://github.com/tuna-os/tuna-desktop/issues/1455)).
+The recorded reference is `tests/gnome-reference/desktop-motion-reference.json`.
+`cargo:flashes_match_the_gnome_51_capture`,
+`cargo:the_crossfade_matches_the_gnome_51_capture` and
+`cargo:ripples_match_the_gnome_51_capture` compare Tuna Desktop's timing,
+opacity and scale with it.
+`cargo:a_wallpaper_swap_matches_the_gnome_51_capture` and
+`cargo:hot_corner_ripples_match_the_gnome_51_capture` do so through the state
+that draws the wallpaper swap and the hot-corner ripples.
+`G-SCREENSHOT-FLASH-CLOCK` takes the opacities it
+expects in the output pixels from it. The wallpaper's and the ripples' pixels
+are not compared with GNOME's. Captures of the lock curtain, startup and monitor
+change are not scripted yet
+([#1455](https://github.com/tuna-os/tuna-desktop/issues/1455)).
 
 `scripts/tuna-gnome-reference --transient-motion` records GNOME 51's transient
 surfaces in the same way (`tests/gnome-reference/transient-motion.js`), full

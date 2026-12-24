@@ -5,9 +5,8 @@ use std::time::Duration;
 
 pub const MAX_FLASHES: usize = 32;
 
-/// How long GNOME 51's Flashspot fades (`screenshot.js`), before the motion
-/// policy adjusts it.
-pub const FLASH_MS: u64 = 500;
+/// How long a flash fades at normal animation speed, in ms.
+pub const FLASH_MS: f64 = 500.0;
 
 struct Entry {
     area: [i32; 4],
@@ -82,38 +81,52 @@ mod tests {
         assert!(flash.entries.is_empty());
     }
 
-    /// GNOME 51's own flashes of the screen and of an area, sampled by
-    /// `tests/gnome-reference/desktop-motion.js`.
+    /// The flashes gnome-shell 51.2 drew over the screen and over one area
+    /// (`tests/gnome-reference/desktop-motion.js`).
     #[test]
-    fn the_flash_matches_the_gnome_51_capture() {
+    fn flashes_match_the_gnome_51_capture() {
         let reference: serde_json::Value = serde_json::from_str(include_str!(
             "../../../tests/gnome-reference/desktop-motion-reference.json"
         ))
         .unwrap();
-        for name in ["flash-screen", "flash-area"] {
-            let family = &reference["families"][name];
-            let transitions = family["transitions"].as_array().unwrap();
-            assert_eq!(transitions.len(), 1, "{name}");
-            assert_eq!(transitions[0]["property"], "opacity", "{name}");
-            assert_eq!(transitions[0]["delay_ms"], 0, "{name}");
-            assert_eq!(transitions[0]["duration_ms"], FLASH_MS, "{name}");
+        for family in ["flash-screen", "flash-area"] {
+            let gnome = &reference["families"][family];
+            let transitions = gnome["transitions"].as_array().unwrap();
+            assert_eq!(transitions.len(), 1, "{family}");
+            assert_eq!(transitions[0]["property"], "opacity");
+            assert_eq!(transitions[0]["mode"], "EASE_OUT_QUAD");
+            assert_eq!(transitions[0]["delay_ms"].as_f64(), Some(0.0));
+            assert_eq!(transitions[0]["duration_ms"].as_f64(), Some(FLASH_MS));
 
-            let area: [i32; 4] = serde_json::from_value(family["area"].clone()).unwrap();
+            let area: [i32; 4] = serde_json::from_value(gnome["area"].clone()).unwrap();
+            let start = Duration::from_secs(10);
             let mut flash = Flashes::default();
-            flash.trigger(area, Duration::ZERO, Duration::from_millis(FLASH_MS));
-            let samples = family["samples"].as_array().unwrap();
-            assert_eq!(samples.len(), 5, "{name}");
-            for sample in samples {
-                let t = sample["t_ms"].as_u64().unwrap();
-                let ours = flash
-                    .samples(Duration::from_millis(t))
-                    .first()
-                    .map_or(0.0, |(_, opacity)| f64::from(*opacity));
-                let gnome = sample["flash"]["opacity"].as_f64().unwrap() / 255.0;
-                // GNOME cuts an opacity to a whole step of 255.
+            flash.trigger(area, start, Duration::from_secs_f64(FLASH_MS / 1000.0));
+            let samples = gnome["samples"].as_array().unwrap();
+            let times: Vec<_> = samples
+                .iter()
+                .map(|s| s["t_ms"].as_u64().unwrap())
+                .collect();
+            assert_eq!(times, [0, 125, 250, 375, 500]);
+            for (sample, t) in samples.iter().zip(times) {
+                let color: [f64; 4] =
+                    serde_json::from_value(sample["flash"]["color"].clone()).unwrap();
+                assert_eq!(color[..3], [255.0; 3], "Tuna's flash is white");
+                let expected =
+                    sample["flash"]["opacity"].as_f64().unwrap() / 255.0 * color[3] / 255.0;
+                let drawn = flash.samples(start + Duration::from_millis(t));
+                let opacity = match drawn[..] {
+                    [] if t == 500 => 0.0,
+                    [(at, opacity)] => {
+                        assert_eq!(at, area, "{family} at {t} ms");
+                        f64::from(opacity)
+                    }
+                    _ => panic!("{family} at {t} ms: drew {drawn:?}"),
+                };
+                // GNOME truncates opacity to 8 bits.
                 assert!(
-                    (ours - gnome).abs() <= 1.0 / 255.0,
-                    "{name} at {t} ms: {ours}, GNOME {gnome}"
+                    (opacity - expected).abs() < 1.0 / 255.0 + 1e-4,
+                    "{family} at {t} ms: opacity {opacity}, GNOME {expected}"
                 );
             }
         }

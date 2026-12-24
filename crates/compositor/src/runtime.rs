@@ -1408,6 +1408,8 @@ pub struct Runtime {
     overview_motion: crate::overview::OverviewMotion,
     overview_progress_at: Duration,
     tile_animation: Option<(u64, crate::animation::EaseRect, Duration)>,
+    /// What the user did in scroll mode since the last tick (#2015).
+    layout_events: crate::layout_events::LayoutEvents,
     /// Last strip-view spring step, for the per-frame time delta.
     strip_view_at: Duration,
     /// Time base for the animations above: real, or manual for proofs.
@@ -2377,6 +2379,7 @@ impl Runtime {
             overview_motion: Default::default(),
             overview_progress_at: Duration::ZERO,
             tile_animation: None,
+            layout_events: Default::default(),
             strip_view_at: Duration::ZERO,
             animation_clock: crate::animation_clock::AnimationClock::real(),
             scale: clamp_scale(session.scale),
@@ -5408,9 +5411,9 @@ impl Runtime {
             return None;
         }
         let now = self.animation_clock.now();
-        let nominal = crate::screenshot_flash::FLASH_MS as f64;
+        let flash_ms = crate::screenshot_flash::FLASH_MS;
         let duration =
-            Duration::from_secs_f64(self.input_settings.motion.adjust_ms(nominal) / 1000.0);
+            Duration::from_secs_f64(self.input_settings.motion.adjust_ms(flash_ms) / 1000.0);
         self.screenshot_flashes.trigger(area, now, duration);
         now.checked_add(duration)
     }
@@ -7407,6 +7410,22 @@ impl Runtime {
         self.control.set_strip_view(view);
     }
 
+    /// What the user did in scroll mode since the last tick
+    /// (`LayoutEvent`), for its tour (#2015). What changes behind the lock
+    /// screen is not reported, then or later.
+    fn publish_layout_events(&mut self) {
+        if self.is_locked() {
+            self.layout_events.reset();
+            return;
+        }
+        let events = self.layout_events.observe(self.manager.layout_snapshot());
+        for event in events {
+            if let Err(error) = self.control.send_feature(&event) {
+                eprintln!("tuna-compositor: layout event not sent: {error}");
+            }
+        }
+    }
+
     /// The size of an X11 window being resized, for gnome-shell's resize
     /// popup (`ResizePopup`); never while locked.
     fn publish_resize_popup(&mut self) {
@@ -8741,6 +8760,7 @@ impl Runtime {
         crate::grid_trace::stage(&self.state, "publish_overview_previews");
         self.publish_strip_view();
         self.publish_strip_minimap();
+        self.publish_layout_events();
         self.publish_panel_proximity();
         crate::grid_trace::stage(&self.state, "publish_panel_proximity");
         self.publish_resize_popup();
@@ -10550,12 +10570,13 @@ impl Runtime {
                     // The cursor plane shows the pointer (#1931): the frame
                     // leaves the sprite out, so a pure move changes nothing
                     // in it and queues no flip.
-                    let output = Rectangle::new(out.loc.into(), out.logical_size().into()).to_f64();
+                    let output = Rectangle::new(out.loc.into(), out.logical_size().into());
                     if let Some(plane) = &mut out.cursor_plane {
                         let magnification = self.cursor.shake.magnification(cursor_now);
                         let candidate = crate::drm::cursor_plane::Candidate {
+                            output,
                             crtc_lit: out.last_frame.is_some(),
-                            over_output: output.contains(pointer),
+                            over_output: output.to_f64().contains(pointer),
                             locked,
                             tablet_tool: cursor_pos_override.is_some(),
                             // Not loaded where scale already rules it out.
@@ -10572,8 +10593,7 @@ impl Runtime {
                         };
                         let drawn =
                             cursor.sprite_visible(view.scale, Rectangle::from_size(logical));
-                        if plane.present(&candidate, (pointer - output.loc).to_physical(1.0), drawn)
-                        {
+                        if plane.present(&candidate, pointer, drawn) {
                             cursor.remove_sprite();
                         }
                     }
@@ -14563,9 +14583,14 @@ fn run_loop(
     }
     // The session's logind object, as GNOME's screen shield follows it:
     // Lock/Unlock signals in, LockedHint out (#846). Nested runs share
-    // the host's session and leave it alone.
+    // the host's session and leave it alone, except in a proof that
+    // brings its own logind (#1637).
     #[cfg(feature = "drm")]
-    let mut logind_session = if matches!(runtime.backend, Backend::Drm(_)) {
+    let mut logind_session = if crate::logind_session::follows_session(
+        matches!(runtime.backend, Backend::Drm(_)),
+        std::env::var_os(crate::logind_session::PROOF_SESSION_ENV).as_deref(),
+        std::env::var_os("DBUS_SYSTEM_BUS_ADDRESS").as_deref(),
+    ) {
         match crate::logind_session::Session::start() {
             Ok(session) => Some(session),
             Err(error) => {
@@ -15336,7 +15361,7 @@ mod power_save_frame_tests {
 #[path = "runtime_surface_order_tests.rs"]
 mod surface_order_tests;
 
-/// Whether the cursor thread must decline motion and leave it to the main
+/// Whether the input thread must move no cursor and leave it to the main
 /// loop: session lock, an active or eligible Wayland pointer constraint, or
 /// active InputCapture (#1931).
 #[cfg(feature = "drm")]
@@ -15622,7 +15647,7 @@ mod cursor_constraint_sync_tests {
             vec![Rectangle::new((0, 0).into(), (1280, 800).into())],
         );
 
-        // Unlocked, unconstrained, uncaptured: the cursor thread moves freely.
+        // Unlocked, unconstrained, uncaptured: the input thread moves freely.
         sync_shared(&shared, false, &manager, &comp.state, false);
         assert!(!shared.is_constrained());
         assert_eq!(

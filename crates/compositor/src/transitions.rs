@@ -1316,10 +1316,9 @@ mod tests {
                     .and_then(|(_, _, since)| ripple_ring(ring, fx.elapsed(since)))
                     .unwrap_or((final_scale, 0.0));
                 let gnome = sample[&actor]["opacity"].as_f64().unwrap() / 255.0;
-                // GNOME cuts an opacity to a whole step of 255 twice: the
-                // ring's start value, then each value eased from it.
+                // GNOME truncates opacity to 8 bits.
                 assert!(
-                    (opacity - gnome).abs() <= 2.0 / 255.0,
+                    (opacity - gnome).abs() < 1.0 / 255.0 + 1e-4,
                     "{actor} opacity at {t} ms: {opacity}, GNOME {gnome}"
                 );
                 for axis in 0..2 {
