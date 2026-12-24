@@ -651,6 +651,8 @@ struct Shell {
 type SentBlurStyle = (u64, (u32, u32));
 /// The per-part blur styles last sent: connection generation, styles.
 type SentBlurParts = (u64, Vec<tuna_shell_control::BlurPartStyle>);
+/// The parts with a static blur last sent, the same way.
+type SentStaticBlur = (u64, tuna_shell_control::features::static_blur::StaticBlur);
 /// The overview blur last sent: connection generation, sigma and
 /// brightness (or off).
 type SentOverviewBlur = (u64, Option<(u32, u32)>);
@@ -5804,6 +5806,7 @@ fn build(app: &adw::Application) {
         let blur_windows_sent: Rc<RefCell<Option<(u64, blur::WindowBlur)>>> = Rc::default();
         let blur_style_sent: Rc<Cell<Option<SentBlurStyle>>> = Rc::default();
         let blur_parts_sent: Rc<RefCell<Option<SentBlurParts>>> = Rc::default();
+        let static_blur_sent: Rc<Cell<Option<SentStaticBlur>>> = Rc::default();
         let blur_effects_sent: Rc<Cell<Option<(u64, tuna_shell_control::BlurEffects)>>> =
             Rc::default();
         let overview_blur_sent: Rc<Cell<Option<SentOverviewBlur>>> = Rc::default();
@@ -6329,6 +6332,16 @@ fn build(app: &adw::Application) {
                                 if sent {
                                     *blur_parts_sent.borrow_mut() = Some(key);
                                 }
+                            }
+                            // Its static blur. A compositor without the
+                            // feature is sent nothing and blurs live; one
+                            // that has not listed its features yet
+                            // (`WouldBlock`) is asked again next time.
+                            let key = (control.connection_generation(), shell_blur.static_blur());
+                            if static_blur_sent.get() != Some(key)
+                                && control.send_feature(&key.1).is_ok()
+                            {
+                                static_blur_sent.set(Some(key));
                             }
                             // Blur my Shell's overview: the compositor
                             // blurs the wallpaper behind the overview.
