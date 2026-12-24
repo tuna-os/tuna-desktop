@@ -246,20 +246,16 @@ pub fn view(p: &Panel, cx: &mut Cx<Panel>) -> El {
         .map_or("system-shutdown-symbolic", |b| &b.icon);
     system = system.child(shell::panel_icon(power));
 
-    // Over the wallpaper in the overview, black otherwise, as in GNOME.
-    let bar = if s.overview {
-        shell::panel()
-    } else {
-        shell::panel().fill(Color::BLACK)
-    };
-    let bar = bar
+    let bar = shell::panel()
         .key("bar")
         .focusable(true)
         .on_key(|p: &mut Panel, key, _| match p.open {
             Some((_, id)) => p.host.forward_key(id, key),
             None => false,
         });
-    bar.child(shell::panel_side().child(activities))
+    // Over the wallpaper in the overview, black otherwise, as in GNOME.
+    bar.child(shell::panel_black(!s.overview))
+        .child(shell::panel_side().child(activities))
         .child(clock)
         .child(shell::panel_side().justify_end().child(system))
 }
