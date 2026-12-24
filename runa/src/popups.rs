@@ -77,7 +77,11 @@ pub fn osd_size() -> (f32, f32) {
 }
 
 fn floating(pill: El) -> El {
-    let page = row().w_full().h_full().items_end().justify_center();
+    let page = crate::direction::read(row())
+        .w_full()
+        .h_full()
+        .items_end()
+        .justify_center();
     page.child(shell::fading(pill))
 }
 

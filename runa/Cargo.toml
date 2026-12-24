@@ -26,6 +26,7 @@ tuna-auth-prompt = { path = "../crates/auth-prompt" }
 tuna-backlight = { path = "../crates/backlight" }
 tuna-background = { path = "../crates/background" }
 tuna-ibus = { path = "../crates/ibus" }
+tuna-magnifier = { path = "../crates/magnifier", features = ["gio"] }
 tuna-output = { path = "../crates/output" }
 tuna-osk = { path = "../crates/osk", default-features = false }
 tuna-shell-host = { path = "../crates/shell-host" }
@@ -41,9 +42,11 @@ jiff = "1"
 libc = "0.2"
 libgweather = "4.8"
 num-bigint = "0.4"
-rustix = { version = "1.1.6", features = ["process", "rand"] }
+rustix = { version = "1.1.6", features = ["event", "process", "rand"] }
 serde_json = "1"
 sha2 = "0.11"
+wayland-client = "0.31"
+wayland-protocols = { version = "0.32", features = ["client", "staging"] }
 xkbcommon = "0.9"
 zeroize = "1"
 

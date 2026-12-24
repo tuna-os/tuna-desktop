@@ -12,6 +12,7 @@ use rune::*;
 
 use crate::a11y;
 use crate::core::{GNOME_SETTINGS, TUNA_SETTINGS};
+use crate::direction;
 use crate::displays;
 use crate::input_menu;
 use crate::logic;
@@ -494,7 +495,8 @@ pub fn view(p: &Panel, cx: &mut Cx<Panel>) -> El {
         })
         .directional_focus();
     // Over the wallpaper in the overview, black otherwise, as in GNOME.
-    bar.child(shell::panel_black(!s.overview))
+    direction::read(bar)
+        .child(shell::panel_black(!s.overview))
         .child(shell::panel_side().child(activities))
         .child(clock)
         .child(
@@ -551,7 +553,7 @@ impl MenuState {
 
     /// The menu, which moves in once its surface is there.
     pub fn unfolding(&self, menu: El) -> El {
-        let surface = col().w_full().h_full();
+        let surface = direction::read(col().w_full().h_full());
         match self.shown {
             true => surface.child(shell::unfolding(menu).enter_in_instant()),
             false => surface,

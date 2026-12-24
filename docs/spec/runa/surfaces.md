@@ -16,8 +16,8 @@ shortcuts. "Missing" is against `tuna-shell-gtk`.
 | Alt+Tab | Windows with icon and title | Previews, several windows of an app as one |
 | Workspace popup, on-screen display | Both; levels over 100 %, labels; numbers on the monitors for Settings | The display on one given monitor |
 | Window menu | All of its rows | |
-| Dialogs | Log out, restart and power off, Run a Command with Tab completion, each window that doesn't answer, keep display changes, which audio device was plugged in | |
-| Shortcuts | GNOME's for windows, workspaces, the overview, volume, brightness (of all monitors or the one with the pointer), switching monitors (Super+P) and screenshots; those of other programs; the list of all of them (Super+?) | A choice of parts with Ctrl+Alt+Tab, magnifier zoom, the coding agent |
+| Dialogs | Log out, restart and power off, Run a Command with Tab completion, where `r` or `restart` starts the shell again, each window that doesn't answer, keep display changes, which audio device was plugged in | |
+| Shortcuts | GNOME's for windows, workspaces, the overview, volume, brightness (of all monitors or the one with the pointer), switching monitors (Super+P) and screenshots; the magnifier and its zoom; those of other programs; the list of all of them (Super+?) | A choice of parts with Ctrl+Alt+Tab, the coding agent |
 | Screenshots | An area, a monitor or a window, with GNOME's keys; the whole screen or the focused window at once; only to the clipboard where saving is forbidden | [Recording](#screenshots), Open in Gradia; the pointer in a picture, as in the GTK shell |
 | Input source switcher | Super+Space and Shift+Super+Space, with each source's short name | |
 | Input methods | IBus engines as sources, candidates with paging, at the text cursor | Engine settings |
@@ -78,6 +78,27 @@ and its words from GNOME Shell's translations, as the GTK shell does: a text goe
 or `ptr` of `runa/src/words.rs`. The clock, calendar, notifications and banners do. The other
 surfaces are still in English.
 
+## Settings the compositor carries out
+
+Runa only passes these on, and `runa/effects` checks in a session that they arrive:
+
+| Setting | How |
+|---|---|
+| The screen magnifier, with scrolling to zoom | The GTK shell's `magnifier_sync.rs`, through a file in `$XDG_RUNTIME_DIR` |
+| `org.tuna.shell.color-filter`, `org.tuna.shell.pointer shake-to-find`, `org.gnome.mutter overlay-key` and `auto-maximize` | With the keyboard's and pointers' settings (`runa/src/input_settings.rs`) |
+
+The pointer is busy from when the dash, the app grid or search starts an app until its window is
+there. An app that a key or a notification calls gets an activation token, with which it may come to
+the front. Runa asks for it over a Wayland connection of its own (`runa/src/tokens.rs`).
+
+## Right to left
+
+The user's locale says the direction, as in GTK (`runa/src/direction.rs`), and the compositor hears
+of it for the hot corner and workspaces. The top bar, its menus, banners, the on-screen display, the
+window menu, dialogs and the list of shortcuts are mirrored, with the icons that point somewhere. A
+surface asks for it with `direction::read`. Not mirrored yet: the app grid, whose pages and drags
+count from the left, the dash, search, the window switcher, and what asks for passwords.
+
 ## Services for other programs
 
 Who may call `org.gnome.Shell` is the GTK shell's own list, in the same file
@@ -85,7 +106,7 @@ Who may call `org.gnome.Shell` is the GTK shell's own list, in the same file
 
 | Service | Runa |
 |---|---|
-| `org.gnome.Shell`: on-screen display, search, app grid, monitor labels, reserved keys, version | As the GTK shell, without a token to raise a window with `AcceleratorActivated` |
+| `org.gnome.Shell`: on-screen display, search, app grid, monitor labels, reserved keys, version | As the GTK shell |
 | `org.gnome.Shell.Introspect` | As the GTK shell: passed on to the compositor, which decides who may ask |
 | `org.freedesktop.Notifications`, `org.gtk.Notifications` | The same code as the GTK shell |
 | End-session dialog, keyring prompter, polkit, network and location agents | See [prompts](prompts.md) |

@@ -10,7 +10,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use gio::prelude::*;
-use tuna_shell_control::gsettings::{self, settings};
+use tuna_shell_control::gsettings::settings;
 use tuna_shell_control::{CloseDialogResponse, CommandStatus, WindowAction};
 use tuna_shell_host::apps::{self, AppEntry};
 use tuna_shell_host::control::{
@@ -215,6 +215,7 @@ fn run(
         let _ = changed.try_send(());
     });
     bus.deliver_in(context.clone());
+    bus.activation_tokens(Box::new(|app| crate::tokens::mint(Some(app))));
     let (open, to_open) = async_channel::unbounded::<String>();
     bus.on_open_app(move |id| {
         let _ = open.try_send(id.to_owned());
@@ -337,6 +338,8 @@ fn run(
         }
     });
     watch_input_settings(&core);
+    crate::magnifier_sync::start_sync();
+    crate::magnifier_sync::start_zoom_requests();
     crate::background::watch();
     start_programs(&core);
     watch_control(&core);
@@ -1001,12 +1004,12 @@ fn watch_settings(core: &Shared) {
 /// Keyboard layout, pointers and touchpad follow GNOME's settings, which the
 /// compositor hears about from its shell.
 fn watch_input_settings(core: &Shared) {
-    let all = Rc::new(gsettings::input_schemas());
+    let all = Rc::new(crate::input_settings::Watched::new());
     let send = {
         let (core, all) = (core.clone(), all.clone());
         move || {
             if let Some(control) = core.borrow_mut().control.as_mut() {
-                let _ = control.set_input_settings(gsettings::input_settings(&all, false));
+                let _ = control.set_input_settings(all.read());
             }
             // The compositor knows the layouts now, by their places.
             let input = core.borrow().input.clone();
@@ -1014,7 +1017,7 @@ fn watch_input_settings(core: &Shared) {
         }
     };
     send();
-    for s in all.iter().flatten() {
+    for s in all.all() {
         let send = send.clone();
         s.connect_changed(None, move |_, _| {
             let send = send.clone();
@@ -1825,6 +1828,7 @@ fn try_press(core: &Shared, does: Does) -> Result<(), ControlError> {
             c.services.iter().for_each(|s| s.toggle_microphone());
         }
         Does::Accessibility(key) => shortcuts::flip(key),
+        Does::Zoom(closer) => crate::magnifier_sync::zoom(closer),
         does => {
             let focused = c.session.windows.iter().find(|w| w.focused).map(|w| w.id);
             let Some(control) = c.control.as_mut() else {
@@ -1938,6 +1942,7 @@ fn start_programs(core: &Shared) {
         ask: Box::new(ask),
         overview: Box::new(overview),
         grab: Box::new(grab),
+        token: Box::new(|| crate::tokens::mint(None)),
     });
     core.borrow_mut().programs = Some(programs);
 }
@@ -2252,8 +2257,13 @@ fn open_app(c: &mut Core, id: &str, focus: bool) {
             let _ = control.activate_window(window);
         }
     } else if let Some(entry) = c.entries.iter().find(|e| e.app_id == id) {
-        if let Err(e) = apps::launch(entry) {
-            eprintln!("runa-tuna: {id} did not start: {e}");
+        match apps::launch(entry) {
+            // The pointer says that it is coming, until its window is there.
+            Ok(_) => {
+                let control = c.control.as_mut();
+                _ = control.map(|control| control.begin_startup_sequence(id));
+            }
+            Err(e) => eprintln!("runa-tuna: {id} did not start: {e}"),
         }
     } else {
         eprintln!("runa-tuna: {id} is not installed");
