@@ -1,11 +1,11 @@
 # Remote assistance over p2panda
 
 Status: **accepted as the base**, 2026-12-23; written 2026-12-13. Only the
-invitation library exists (`crates/assist`, slice 1a): no transport, service,
-app, consent dialog or media, and nothing is installed. The decisions are in
-[ADR 0022](../adr/0022-attended-remote-assistance.md). The pairing handshake is
-accepted in [ADR 0023](../adr/0023-remote-assistance-pairing-handshake.md) but
-not built. Tracking: #1825.
+invitation and pairing handshake library exists (`crates/assist`, slice 1a and
+step 1 of slice 1b): no transport, service, app, consent dialog or media, and
+nothing is installed. The decisions are in
+[ADR 0022](../adr/0022-attended-remote-assistance.md) and, for the handshake,
+[ADR 0023](../adr/0023-remote-assistance-pairing-handshake.md). Tracking: #1825.
 
 The owner asked for a Linux/GNOME/Tuna equivalent of Windows Quick Assist
 and Apple Remote Desktop, on "the latest best tech", with p2panda as the
@@ -234,8 +234,8 @@ requires.
      [ADR 0023](../adr/0023-remote-assistance-pairing-handshake.md). Each step
      is one pull request with its own tests and gate, and the code of steps 2
      and 3 each needs a security review before it merges:
-     1. The handshake as a transport-free state machine in `crates/assist`,
-        not installed.
+     1. The handshake as a transport-free state machine in `crates/assist`
+        (built), not installed.
      2. The narrow signing method in `tuna-identityd`.
      3. The `tuna-assisted` service with LAN discovery. It reports the
         helper's verified Matrix ID when one exists. The gate is two instances
