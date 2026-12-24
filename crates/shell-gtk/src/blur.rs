@@ -46,6 +46,7 @@ use crate::gtk;
 use gtk::prelude::*;
 use std::cell::{Cell, OnceCell};
 use std::rc::{Rc, Weak};
+use tuna_shell_control::features::lock_effects::LockEffects;
 
 /// Tuna's shell blur settings.
 pub const SCHEMA: &str = "org.tuna.shell.blur";
@@ -766,6 +767,29 @@ pub fn lock_blur(
     crate::blur_my_shell::part_blur(root, lockscreen, dark).map(|pipeline| pipeline.wire())
 }
 
+/// The lock background's colour, noise and luminosity (the `lock_effects`
+/// feature): the same pipeline's as [`lock_blur`], and neutral whenever that
+/// is `None`.
+pub fn lock_effects(
+    prefs: Prefs,
+    high_contrast: bool,
+    root: Option<&gio::Settings>,
+    lockscreen: Option<&gio::Settings>,
+    dark: bool,
+) -> LockEffects {
+    if lock_blur(prefs, high_contrast, root, lockscreen, dark).is_none() {
+        return LockEffects::NEUTRAL;
+    }
+    crate::blur_my_shell::part_blur(root, lockscreen, dark).map_or(LockEffects::NEUTRAL, |p| {
+        LockEffects {
+            color_rgba_milli: p.effects.color_rgba_milli,
+            blend_mode: p.effects.blend_mode,
+            noise_milli: p.effects.noise_milli,
+            saturation_milli: p.effects.saturation_milli,
+        }
+    })
+}
+
 /// Whether this GTK sends `backdrop-filter` boxes as blur regions: 4.24
 /// does (GTK !10145); Ubuntu 24.04's 4.14 has neither the property nor
 /// the protocol.
@@ -854,6 +878,7 @@ pub struct ShellBlur {
     overview: Cell<Option<(u32, u32)>>,
     /// The lock background's blur now ([`lock_blur`]).
     lock: Cell<Option<(u32, u32)>>,
+    lock_effects: Cell<LockEffects>,
     /// The [`css_for`] rules loaded now.
     css: std::cell::RefCell<String>,
     /// The windows blurred behind now ([`window_blur`]).
@@ -898,6 +923,7 @@ impl ShellBlur {
             interface: crate::settings(INTERFACE_SCHEMA),
             overview: Cell::new(None),
             lock: Cell::new(None),
+            lock_effects: Cell::default(),
             css: Default::default(),
             windows: Default::default(),
             now: Cell::default(),
@@ -1064,6 +1090,12 @@ impl ShellBlur {
         self.lock.get()
     }
 
+    /// The lock background's colour, noise and luminosity now, for the
+    /// `lock_effects` feature.
+    pub fn lock_effects(&self) -> LockEffects {
+        self.lock_effects.get()
+    }
+
     /// The windows blurred behind as a whole now.
     pub fn window_blur(&self) -> WindowBlur {
         self.windows.borrow().clone()
@@ -1178,6 +1210,16 @@ impl ShellBlur {
         );
         if self.lock.replace(lock) != lock {
             eprintln!("tuna-shell-gtk: lock blur: {lock:?}");
+        }
+        let effects = lock_effects(
+            prefs,
+            now.high_contrast,
+            self.style_settings.as_ref(),
+            self.bms.lockscreen.as_ref(),
+            crate::blur_my_shell::dark_style(self.interface.as_ref()),
+        );
+        if self.lock_effects.replace(effects) != effects {
+            eprintln!("tuna-shell-gtk: lock effects: {effects:?}");
         }
         // Nothing is asked of GTK or the compositor while blur is off.
         now.supported = prefs.enabled && self.supported();
@@ -1988,6 +2030,7 @@ mod tests {
             interface: None,
             overview: Cell::default(),
             lock: Cell::default(),
+            lock_effects: Cell::default(),
             css: Default::default(),
             windows: Default::default(),
             now: Cell::default(),
@@ -2271,6 +2314,56 @@ mod tests {
         assert_eq!(blur(ON, true, true), None);
         lockscreen.set_boolean("blur", false).unwrap();
         assert_eq!(blur(ON, false, true), None);
+    }
+
+    /// The lockscreen pipeline's colour, noise and luminosity, light or
+    /// dark, only while its blur applies.
+    #[test]
+    fn the_lock_effects_are_the_lockscreen_pipelines_while_its_blur_applies() {
+        let fixture = SettingsFixture::new(include_str!(
+            "../../../share/glib-2.0/schemas/org.tuna.shell.gschema.xml"
+        ));
+        let root = fixture.settings(STYLE_SCHEMA);
+        let lockscreen = fixture.settings(LOCKSCREEN_SCHEMA);
+        let bms = BlurMyShell {
+            lockscreen: Some(lockscreen.clone()),
+            ..BlurMyShell::default()
+        };
+        let effects = |high_contrast, dark| {
+            lock_effects(
+                ON.with_blur_my_shell(&bms),
+                high_contrast,
+                Some(&root),
+                bms.lockscreen.as_ref(),
+                dark,
+            )
+        };
+        assert_eq!(effects(false, true), LockEffects::NEUTRAL, "no pipelines");
+        let pipelines = glib::Variant::parse(
+            Some(glib::VariantTy::new("a{sa{sv}}").unwrap()),
+            "{'pipeline_default': {'effects': <[<{'type': <'color'>, 'params': <{'color': <(1.0, 0.0, 0.5, 0.8)>, 'blend_mode': <2>}>}>, <{'type': <'noise'>, 'params': <{'noise': <0.1>}>}>, <{'type': <'luminosity'>, 'params': <{'saturation_multiplicator': <1.1>}>}>]>}, 'pipeline_default_light': {'effects': <[<{'type': <'noise'>, 'params': <{'noise': <0.2>}>}>]>}}",
+        )
+        .unwrap();
+        root.set_value("pipelines", &pipelines).unwrap();
+        assert_eq!(
+            effects(false, true),
+            LockEffects {
+                color_rgba_milli: [1000, 0, 500, 800],
+                blend_mode: 2,
+                noise_milli: 100,
+                saturation_milli: 1100,
+            }
+        );
+        assert_eq!(
+            effects(false, false),
+            LockEffects {
+                noise_milli: 200,
+                ..LockEffects::NEUTRAL
+            }
+        );
+        assert_eq!(effects(true, true), LockEffects::NEUTRAL);
+        lockscreen.set_boolean("blur", false).unwrap();
+        assert_eq!(effects(false, true), LockEffects::NEUTRAL);
     }
 
     /// A lockscreen key asks the shell to send `SetLockBlur`, as nothing

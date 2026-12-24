@@ -983,7 +983,10 @@ impl CaptureSession {
             .map_err(|_| fdo::Error::Failed("compositor gone".into()))?;
         let keymap = answer
             .recv_timeout(std::time::Duration::from_secs(2))
-            .map_err(|_| fdo::Error::Failed("keyboard unavailable".into()))?;
+            .map_err(|_| fdo::Error::Failed("keyboard unavailable".into()))?
+            .lock()
+            .map_err(|_| fdo::Error::Failed("keyboard unavailable".into()))?
+            .to_string();
         self.admitted(&header)?;
         let (server, client) = UnixStream::pair()
             .map_err(|e| fdo::Error::Failed(format!("Failed to create socket: {e}")))?;

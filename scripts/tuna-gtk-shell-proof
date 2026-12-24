@@ -1040,9 +1040,10 @@
 #                    opens its settings page (#2017), and pressing
 #                    the tile switches between Windowed and the last
 #                    other layout (#2016)
-#   G-SCROLL-TOUR    the same menu starts the Scrolling tour, whose card goes
-#                    on with what the user does; Skip and Super+Shift+T
-#                    close it (#2015)
+#   G-SCROLL-TOUR    the same menu starts the Scrolling tour on two practice
+#                    windows on an empty workspace; its card goes on with what
+#                    the user does, and Skip and Super+Shift+T close both and
+#                    go back to the user's window (#2015)
 #   G-SCROLL-TOUR-OFFER the first switch to Scrolling offers the tour on a
 #                    card that leaves focus alone; Skip is remembered and
 #                    the next switch offers nothing (#2015)

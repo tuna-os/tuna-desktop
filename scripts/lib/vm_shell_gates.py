@@ -180,7 +180,8 @@ GOLDEN = Path(__file__).resolve().parents[2] / "tests" / "a11y"
 # The compositor snapshot's layer namespace of each AT-SPI top-level frame
 # the lane clicks in (overview.rs, notify.rs, the panel).
 FRAME_LAYERS = {"Top Bar": "tuna-panel", "Search": "tuna-shell-overview", "Dash": "tuna-shell-dash",
-                "App Grid": "tuna-shell-appgrid", "Notifications": "tuna-shell-banners"}
+                "App Grid": "tuna-shell-appgrid", "Notifications": "tuna-shell-banners",
+                "Volume is busy": "tuna-mount-operation"}
 # GNOME Shell 51 at 1280x800 (overview.rs thumbnails_strip_matches_gnome_51).
 THUMBNAIL, CARD, STRIP_Y, CARD_Y, PITCH = (43, 26), (849, 509), 102, 152, 49
 # GNOME Shell 51 workspacesView.js WORKSPACE_ANIMATION_TIME.
