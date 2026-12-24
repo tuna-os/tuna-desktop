@@ -1920,6 +1920,10 @@ while [ "$(date +%s)" -le "$end" ]; do
         # The banner lives BANNER_TIMEOUT (4 s) once shown.
         end=$((skip_due_epoch + 6))
     fi
+    # A break banner opens collapsed; Super+N shows its actions.
+    xdotool key super+n || fail G-WELLBEING-ACTION-SKIP "could not expand the due banner"
+    sleep 0.3
+    wb_a11y_dump "$ARTIFACTS/a11y-wb-skip-due.json" 20 >/dev/null 2>&1 || continue
     if jq -e 'any(.[]; (.name == "Take" or .name == "Delay" or .name == "Skip")
             and .role != "label" and .showing)' \
         "$ARTIFACTS/a11y-wb-skip-due.json" >/dev/null; then
