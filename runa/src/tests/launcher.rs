@@ -543,3 +543,37 @@ fn an_app_is_dragged_out_of_a_folder() {
         [Cmd::Launcher(Do::CloseFolder), Cmd::Launcher(out_of)],
     );
 }
+
+#[test]
+fn a_folder_starts_over_each_time_it_opens() {
+    let mut s = with_folder(12);
+    s.launcher.folder = Some("tools".into());
+    let s = std::sync::Arc::new(s);
+    let mut sheet = Sheet::new(Cmds(async_channel::unbounded().0), Links::default());
+    assert_eq!(sheet.set(s.clone()).as_deref(), Some("rename"));
+    sheet.shown = true;
+    assert_eq!(sheet.set(s.clone()), None, "it is open already");
+    sheet.page = 1;
+    sheet.shown = false;
+    assert_eq!(sheet.set(s).as_deref(), Some("rename"));
+    assert_eq!(sheet.page, 0);
+}
+
+#[test]
+fn the_surface_of_a_menu_goes_by_its_app() {
+    let mut s = session();
+    let app = s.apps[0].clone();
+    s.launcher.menu = Some(Menu {
+        app: app.id,
+        rows: Vec::new(),
+        at: Anchor {
+            icon: [0.0; 4],
+            above: false,
+            keyboard: true,
+        },
+    });
+    assert_eq!(sheet(s).runtime.state.title(), app.name);
+    let mut s = with_folder(3);
+    s.launcher.folder = Some("tools".into());
+    assert_eq!(sheet(s).runtime.state.title(), "App Folder");
+}
