@@ -19,7 +19,8 @@ pub struct Width {
     pub awaits_client: bool,
     /// How often the user gave the column a width of its own. Shrinking
     /// from full width to the width kept underneath looks the same as
-    /// toggling full width off, but for this.
+    /// toggling full width off, but for this, and a width the user sets
+    /// looks the same as one its window chooses.
     pub own_sets: u64,
 }
 
@@ -46,8 +47,8 @@ pub struct Snapshot {
     /// How often a rule or a restored session, not the user, moved each
     /// window to another workspace.
     pub sent_moves: BTreeMap<u64, u64>,
-    /// The windows still opening, whose `window-rules` may yet set their
-    /// column's width.
+    /// The windows still opening, whose `window-rules` or client may yet
+    /// make their column full width.
     pub opening: BTreeSet<u64>,
     /// The focused window, or the one its dialog belongs to.
     pub focused: Option<u64>,
@@ -172,30 +173,41 @@ pub fn between(before: &Snapshot, after: Option<&Snapshot>) -> Vec<LayoutEvent> 
         events.push(LayoutEvent::WindowLeftColumn);
     }
 
-    let widths: BTreeMap<u64, Width> = before
+    let widths: BTreeMap<u64, (Width, bool)> = before
         .workspaces
         .values()
         .flatten()
-        .filter(|column| column.windows.iter().all(|id| !before.opening.contains(id)))
-        .map(|column| (column.id, column.width))
+        .map(|column| {
+            let opening = column.windows.iter().any(|id| before.opening.contains(id));
+            (column.id, (column.width, opening))
+        })
         .collect();
     let mut cycled = false;
     let mut adjusted = false;
     for column in after.workspaces.values().flatten() {
         let new = column.width;
-        let Some(old) = widths.get(&column.id) else {
+        let Some(&(old, opening)) = widths.get(&column.id) else {
             continue;
         };
-        if old.awaits_client && !new.awaits_client && new.fixed.is_some() {
-            // Its window chose it.
+        let set = new.own_sets != old.own_sets;
+        // Its window, not the user, chose the width of its own.
+        let chosen = old.awaits_client && !new.awaits_client && !set;
+        let lost_own = old.fixed.is_some() && new.fixed.is_none();
+        if opening {
+            // Full width may be from a rule or the client, but only the
+            // user sets a width or picks a preset.
+            if set {
+                adjusted = true;
+            } else if new.preset != old.preset || lost_own {
+                cycled = true;
+            }
         } else if new.fixed.is_some()
             && !new.full
-            && (new.fixed != old.fixed || (old.full && new.own_sets != old.own_sets))
+            && !chosen
+            && (new.fixed != old.fixed || (old.full && set))
         {
             adjusted = true;
-        } else if (new.preset, new.full) != (old.preset, old.full)
-            || (old.fixed.is_some() && new.fixed.is_none())
-        {
+        } else if (new.preset, new.full) != (old.preset, old.full) || lost_own {
             cycled = true;
         }
     }
@@ -497,10 +509,26 @@ mod tests {
             ..Width::default()
         };
         check(&widened(&opened, asked), &widened(&opened, chosen), &[]);
+        // Set by the user before it chose, also from full width.
+        let set = Width {
+            own_sets: 1,
+            ..chosen
+        };
+        let full = Width {
+            full: true,
+            ..asked
+        };
+        for from in [asked, full] {
+            let events = &[E::ColumnWidthAdjusted];
+            check(&widened(&opened, from), &widened(&opened, set), events);
+        }
+        // Full width toggled off, and its window chose at once.
+        let events = &[E::ColumnWidthCycled];
+        check(&widened(&opened, full), &widened(&opened, chosen), events);
     }
 
     #[test]
-    fn a_width_set_while_a_window_opens_is_no_event() {
+    fn full_width_given_while_a_window_opens_is_no_event() {
         let opened = layout(&[&[&[1]]], 1);
         let opening = with(opened.clone(), |s| {
             s.opening.insert(1);
@@ -511,6 +539,25 @@ mod tests {
         };
         check(&opening, &widened(&opened, full), &[]);
         check(&opened, &widened(&opened, full), &[E::ColumnWidthCycled]);
+        // No rule sets these: the user did.
+        let own = Width {
+            fixed: Some(300),
+            own_sets: 1,
+            ..Width::default()
+        };
+        let preset = Width {
+            preset: Some(2),
+            ..Width::default()
+        };
+        check(&opening, &widened(&opened, own), &[E::ColumnWidthAdjusted]);
+        check(&opening, &widened(&opened, preset), &[E::ColumnWidthCycled]);
+        // Even if the rule made the column full width in the same tick.
+        let ruled = Width { full: true, ..own };
+        check(
+            &opening,
+            &widened(&opened, ruled),
+            &[E::ColumnWidthAdjusted],
+        );
     }
 
     #[test]

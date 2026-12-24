@@ -53,7 +53,10 @@ console frames for each step.
    `tuna` or empty. The receipt keeps both under `fresh_account`.
 5. Every step writes its frame, its guest-side checks, and the `tuna-*`
    journal lines it caused to `manifest.json` with timestamps. A step's
-   result is `pass`, `fail` or `not-exercised` (with the reason). Then
+   result is `pass`, `fail` or `not-exercised` (with the reason). Below a
+   failed step's line, the job log names each failed check and shows what it
+   observed, on one line cut at 300 characters. The guest password and key
+   material are masked there. Then
    `corral delete --wait` removes the VM, its disks and any build
    leftovers, and `corral list` must no longer show the VM. Give `--keep`
    to keep the VM.
@@ -116,14 +119,25 @@ For the installed session-restore proof (P-SY-08,
 it stages the test-payload Wayland client (`scripts/lib/corral_session_restore_client.py`,
 not shipped in `tuna-desktop`) inside systemd user scopes, moves and resizes
 windows via real noVNC input, logs out and reboots from the power menu,
-verifies window geometry restoration, checks a `--no-session` negative control
-and records reboot shutdown ordering under `session_restore` with
+verifies window geometry restoration, checks a `--no-session` negative control,
+kills the compositor with SIGKILL and checks the last recorded layout comes back
+at the next login, and records reboot shutdown ordering under `session_restore` with
 `scope: session-restore`. The order comes from the compositor's own journal lines
 after `logind Reboot sent`: `window sessions saved at exit: N open windows` means
 it went first and recorded them; `a client left its window session: N open windows
 not recorded` before that means the apps went first and their latest layout is
 lost. An image from before those lines yields `unknown`, which fails the step,
 unless its journal shows the session's scope stopping first.
+
+Each restore step needs what the steps before it produced: the arranged
+windows, the logout, the reboot. When an earlier step failed before producing
+it, the later step is `not-exercised` and its reason names that step. The run
+still exits nonzero because of the failed step. The negative control needs only
+a logged-in session and the staged client, so it runs even after a failed
+restore step, and it ignores the client windows that are already open. If no
+restored main rectangle is known, it cannot compare against one: its other
+checks still count, and the step is `not-exercised`, never `pass`.
+`session_restore.negative_control` records the rectangle it compared with.
 
 ### Session restore on a hosted runner
 

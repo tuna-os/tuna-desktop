@@ -26,6 +26,12 @@ their first commit.
                            first in (both windows recorded) from one the app
                            leaves first in (its windows not recorded), as the
                            installed journey reads it (#1632)
+  G-SESSION-RESTORE-CRASH  a compositor killed with SIGKILL saves nothing on
+                           the way out: the next one restores what was on disk,
+                           which is `main` where it was closed with Alt+F4
+                           before the kill, and `aux` maximized as last recorded
+                           although it was unmaximized since. The store holds
+                           no window title or app id
 
 Without --bin-dir the compositor and client are built into the Cargo target
 directory first. Assertions go to DIR/assertions.txt for the parity ledger.
@@ -190,6 +196,23 @@ def first(events, prefix):
     return next((i for i, e in enumerate(events) if e.startswith(prefix)), None)
 
 
+def check_restored(document, report, main_rect):
+    """The reconnected client's windows: `main` at `main_rect` on workspace 2, `aux` maximized on 1."""
+    events = wait(lambda: (e if all(first(e := read(report)["events"], f"configure {n}") is not None for n in ("main", "aux")) else False),
+                  "restored windows configured")
+    main, aux = proof_windows(document)
+    assert "session restored" in events and "session created" not in events, events
+    for name in ("main", "aux"):
+        assert f"restored {name}" in events, events
+        assert events.index(f"restored {name}") < first(events, f"configure {name}"), events
+    assert events[first(events, "configure main")] == f"configure main {main_rect[2]}x{main_rect[3]}", events
+    assert main["rect"] == main_rect, (main, main_rect)
+    assert main["workspace"] == 1, main
+    assert document["focused"] != main["id"], "a window restored to another workspace is not focused"
+    assert aux["rect"] == [0, PANEL, WIDTH, HEIGHT - PANEL] and aux["workspace"] == 0, aux
+    return events
+
+
 success = False
 try:
     bus = runtime / "bus"
@@ -263,18 +286,7 @@ try:
     core, window = start_compositor("compositor-2")
     client, report = start_client("client-2", "--session", session_id)
     restored = settle(lambda d: len(proof_windows(d)) == 2 and d["active_workspace"] == 0, "restored windows mapped")
-    events = wait(lambda: (e if all(first(e := read(report)["events"], f"configure {n}") is not None for n in ("main", "aux")) else False),
-                  "restored windows configured")
-    main, aux = proof_windows(restored)
-    assert "session restored" in events and "session created" not in events, events
-    for name in ("main", "aux"):
-        assert f"restored {name}" in events, events
-        assert events.index(f"restored {name}") < first(events, f"configure {name}"), events
-    assert events[first(events, "configure main")] == f"configure main {saved_main['rect'][2]}x{saved_main['rect'][3]}", events
-    assert main["rect"] == saved_main["rect"], (main, saved_main)
-    assert main["workspace"] == 1, main
-    assert restored["focused"] != main["id"], "a window restored to another workspace is not focused"
-    assert aux["rect"] == [0, PANEL, WIDTH, HEIGHT - PANEL] and aux["workspace"] == 0, aux
+    events = check_restored(restored, report, saved_main["rect"])
     receipt["runs"].append({"restored": proof_windows(restored), "events": events})
 
     # The same app without a session: placed as usual, nothing restored.
@@ -296,6 +308,45 @@ try:
     order = shutdown_order("compositor-2")
     assert (order["order"], order["left_unrecorded"]) == ("scope_before_compositor", 2), order
     receipt["app_first"] = order
+
+    # Run 3: a crash. `main` is moved and closed, which is saved while the
+    # compositor runs; `aux` is unmaximized and still open when SIGKILL comes.
+    core, window = start_compositor("compositor-3")
+    client, report = start_client("client-4", "--session", session_id)
+    restored = settle(lambda d: len(proof_windows(d)) == 2 and d["active_workspace"] == 0, "windows back before the crash")
+    check_restored(restored, report, saved_main["rect"])
+    run(["xdotool", "key", "--clearmodifiers", "super+Next"])
+    settle(lambda d: d["active_workspace"] == 1, "on the second workspace")
+    x, y, mw, mh = saved_main["rect"]
+    drag(window, (x + 20, y + 20), (x + 20 + 200, y + 20 + 100))
+    crash_rect = [x + 200, y + 100, mw, mh]
+    settle(lambda d: proof_windows(d)[0]["rect"] == crash_rect, "main moved before the crash")
+    run(["xdotool", "key", "--clearmodifiers", "alt+F4"])
+    wait(lambda: "closed main" in read(report)["events"], "main closed with Alt+F4")
+    wait(lambda: read(store)["sessions"][session_id]["toplevels"]["main"]["floating-rect"] == crash_rect,
+         "the closed window saved while the compositor runs")
+    run(["xdotool", "key", "--clearmodifiers", "super+Prior"])
+    settle(lambda d: d["active_workspace"] == 0 and d["focused"] == proof_windows(d)[0]["id"], "aux focused before the crash")
+    run(["xdotool", "key", "--clearmodifiers", "super+Down"])
+    crashed = settle(lambda d: proof_windows(d)[0]["rect"][2:] == [420, 300], "aux unmaximized before the crash")
+    assert core.poll() is None, "compositor-3 exited before the kill"
+    on_disk = store.read_bytes()
+    core.kill()
+    assert core.wait(timeout=10) == -signal.SIGKILL, "compositor-3 was not killed"
+    assert client.wait(timeout=10) == 0, "client-4 did not exit with its display"
+    assert "saved at exit" not in (art / "compositor-3.log").read_text(errors="replace"), "a killed compositor saved"
+    assert store.read_bytes() == on_disk, "the store changed after the kill"
+    for private in (b"Session main", b"Session aux", APP_ID.encode()):
+        assert private not in on_disk, f"{private} is in the store"
+    receipt["runs"].append({"crashed": proof_windows(crashed), "store": json.loads(on_disk)})
+
+    # Run 4: the login after the crash.
+    core, window = start_compositor("compositor-4")
+    client, report = start_client("client-5", "--session", session_id)
+    recovered = settle(lambda d: len(proof_windows(d)) == 2 and d["active_workspace"] == 0, "windows back after the crash")
+    events = check_restored(recovered, report, crash_rect)
+    receipt["runs"].append({"recovered": proof_windows(recovered), "events": events})
+    assert stop(core, "compositor-4") == 0, "compositor-4 exited uncleanly"
     success = True
 finally:
     for proc in reversed(children):
@@ -321,5 +372,7 @@ finally:
     "G-SESSION-RESTORE-STATE pass a maximized session window comes back maximized on its workspace\n"
     "G-SESSION-RESTORE-OPTIN pass the same app without a session is placed as usual, nothing restored\n"
     "G-SESSION-RESTORE-ORDER pass the compositor's log tells a shutdown it exits first in, both windows recorded, "
-    "from one the app leaves first in, its windows not recorded\n")
+    "from one the app leaves first in, its windows not recorded\n"
+    "G-SESSION-RESTORE-CRASH pass after SIGKILL the next compositor restores the layout last saved, a window closed "
+    "before the kill included; the store holds no title or app id\n")
 print(f"session restore proof passed: {art}")

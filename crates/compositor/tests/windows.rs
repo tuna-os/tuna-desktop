@@ -16055,6 +16055,128 @@ mod client_resize {
         }
     }
 
+    /// The user can set the width of a column whose window was to choose it
+    /// (`default-column-width` 0) and has not yet, as a full-width one has
+    /// not. That is the user's width, not the window's.
+    #[test]
+    fn layout_events_report_a_width_set_before_the_window_chose_one() {
+        const BTN_MIDDLE: u32 = BTN_LEFT + 2;
+        #[derive(Debug, Clone, Copy)]
+        enum By {
+            Key,
+            Protocol,
+            Edge,
+        }
+        let cases = [true, false].into_iter().flat_map(|rule| {
+            [true, false].into_iter().flat_map(move |full| {
+                [By::Key, By::Protocol, By::Edge].map(move |by| (rule, full, by))
+            })
+        });
+        for (rule, full, by) in cases {
+            let case = format!("opened full by rule: {rule}, still full: {full}, {by:?}");
+            let mut f = layout_windows();
+            f.manager.set_motion_allowed(false);
+            assert!(f.manager.set_scroll(&mut f.comp.state, true));
+            let maximized = if rule {
+                ", 'open-maximized': <true>"
+            } else {
+                ""
+            };
+            set_rules(
+                &mut f,
+                &format!("[{{'title': <'gamma'>, 'default-column-width': <0.0>{maximized}}}]"),
+            );
+            let (conn, mut queue, mut client) = open_late(&mut f, |toplevel| {
+                toplevel.set_title("gamma".to_owned());
+                if !rule {
+                    toplevel.set_maximized();
+                }
+            });
+            let id = id_of(&f, "gamma");
+            draw(&mut f.comp, &conn, &mut queue, &mut client, (1248, 736));
+            f.manager.reconcile(&mut f.comp.state);
+            assert_eq!(size(&f, id).0, 1248, "{case}");
+            let mut events = tuna_compositor::layout_events::LayoutEvents::default();
+            assert_eq!(events.observe(f.manager.layout_snapshot()), []);
+            if !full {
+                assert!(f.manager.set_maximized(&mut f.comp.state, id, false));
+                let toggled = events.observe(f.manager.layout_snapshot());
+                assert_eq!(toggled, [LayoutEvent::ColumnWidthCycled], "{case}");
+            }
+
+            let before = size(&f, id).0;
+            let snapshot = f.manager.layout_snapshot().unwrap();
+            let mut columns = snapshot.workspaces.values().flatten();
+            let column = columns.find(|column| column.windows == [id]).unwrap();
+            assert!(column.width.awaits_client, "{case}");
+            match by {
+                By::Key => {
+                    for key in [SUPER_LEFT_KEYCODE, MINUS_KEYCODE] {
+                        press(&mut f.manager, &mut f.comp, key);
+                    }
+                    for key in [MINUS_KEYCODE, SUPER_LEFT_KEYCODE] {
+                        release(&mut f.manager, &mut f.comp, key);
+                    }
+                }
+                By::Protocol => {
+                    let action = tuna_shell_control::StripAction::SetColumnWidth { width: 500 };
+                    assert!(f.manager.strip_action(&mut f.comp.state, action));
+                }
+                By::Edge => {
+                    // With Super, so that the client has no say in it.
+                    press(&mut f.manager, &mut f.comp, SUPER_LEFT_KEYCODE);
+                    let g = strip_drawn_geometry(&f.manager, id).unwrap();
+                    let (x, y) = (g.loc.x + g.size.w - 40, g.loc.y + g.size.h / 2);
+                    let state = &mut f.comp.state;
+                    let from = (f64::from(x), f64::from(y)).into();
+                    f.manager.pointer_motion(state, from, 1000);
+                    f.manager.pointer_button(state, BTN_MIDDLE, true, 1000);
+                    assert!(f.manager.grab_active(), "{case}");
+                    let to = (f64::from(x - 40), f64::from(y)).into();
+                    f.manager.pointer_motion(state, to, 1010);
+                    f.manager.pointer_button(state, BTN_MIDDLE, false, 1020);
+                    release(&mut f.manager, &mut f.comp, SUPER_LEFT_KEYCODE);
+                }
+            }
+            f.manager.reconcile(&mut f.comp.state);
+            assert!(size(&f, id).0 < before, "{case}");
+            let set = events.observe(f.manager.layout_snapshot());
+            assert_eq!(set, [LayoutEvent::ColumnWidthAdjusted], "{case}");
+            assert_eq!(events.observe(f.manager.layout_snapshot()), [], "{case}");
+        }
+    }
+
+    /// Nor is a width the user picks for a window that is still opening its
+    /// window rule's, which can only make the column full width after it.
+    #[test]
+    fn layout_events_report_a_width_set_while_a_window_opens() {
+        let mut f = layout_windows();
+        f.manager.set_motion_allowed(false);
+        assert!(f.manager.set_scroll(&mut f.comp.state, true));
+        set_rules(&mut f, "[{'title': <'gamma'>, 'open-maximized': <true>}]");
+        let mut window = map_uncommitted(&mut f, |_| {});
+        let mut events = tuna_compositor::layout_events::LayoutEvents::default();
+        assert_eq!(events.observe(f.manager.layout_snapshot()), []);
+        for (key, event) in [
+            (MINUS_KEYCODE, LayoutEvent::ColumnWidthAdjusted),
+            (R_KEYCODE, LayoutEvent::ColumnWidthCycled),
+            (MINUS_KEYCODE, LayoutEvent::ColumnWidthAdjusted),
+        ] {
+            press(&mut f.manager, &mut f.comp, SUPER_LEFT_KEYCODE);
+            press(&mut f.manager, &mut f.comp, key);
+            release(&mut f.manager, &mut f.comp, key);
+            release(&mut f.manager, &mut f.comp, SUPER_LEFT_KEYCODE);
+            f.manager.reconcile(&mut f.comp.state);
+            assert_eq!(events.observe(f.manager.layout_snapshot()), [event]);
+            assert_eq!(events.observe(f.manager.layout_snapshot()), [], "once");
+        }
+        first_commit(&mut f, &mut window, |toplevel| {
+            toplevel.set_title("gamma".to_owned());
+        });
+        assert_eq!(size(&f, id_of(&f, "gamma")).0, 1248, "the rule's");
+        assert_eq!(events.observe(f.manager.layout_snapshot()), []);
+    }
+
     /// What a client asks for before its first commit adds to its rules and
     /// takes nothing from them: it has not been told of them yet.
     #[test]
@@ -22947,6 +23069,414 @@ fn strip_swap_window_trades_slots_with_a_shared_column() {
     let still = rects3(&f);
     super_tap(&mut f, STRIP_J_KEYCODE);
     assert_eq!(rects3(&f), still);
+}
+
+/// gnome-shell 51 `backgroundMenu.js`: a right click, or a primary press
+/// held 500 ms, on the bare wallpaper opens the background menu; presses
+/// that land on a window, the overview or the lock screen do not.
+mod background_menu {
+    use super::*;
+    use std::time::Instant;
+    use tuna_compositor::background_menu::{CANCEL_THRESHOLD, LONG_PRESS};
+    use tuna_shell_control::{Message, WindowAction};
+
+    const BTN_RIGHT: u32 = 0x111;
+
+    fn output(f: &mut Fixture) {
+        f.comp.state.set_output_size(1280, 800);
+    }
+
+    fn click(f: &mut Fixture, button: u32, at: Point<f64, Logical>) {
+        f.manager.pointer_motion(&mut f.comp.state, at, 1);
+        f.manager.pointer_button(&mut f.comp.state, button, true, 2);
+    }
+
+    fn menus(f: &mut Fixture, now: Instant, locked: bool) -> Vec<Message> {
+        f.manager.take_background_menus(&f.comp.state, now, locked)
+    }
+
+    #[test]
+    fn a_right_click_on_the_bare_wallpaper_opens_the_menu_at_the_pointer() {
+        let mut f = two_windows();
+        output(&mut f);
+        click(&mut f, BTN_RIGHT, desktop());
+        assert_eq!(
+            menus(&mut f, Instant::now(), false),
+            vec![Message::BackgroundMenu {
+                connector: Some("tuna-0".into()),
+                x: 1000,
+                y: 700,
+            }]
+        );
+        assert!(menus(&mut f, Instant::now(), false).is_empty(), "once");
+    }
+
+    #[test]
+    fn a_right_click_on_a_window_leaves_the_menu_to_the_app() {
+        let mut f = two_windows();
+        output(&mut f);
+        click(&mut f, BTN_RIGHT, alpha_only());
+        click(&mut f, BTN_RIGHT, beta_only());
+        assert!(menus(&mut f, Instant::now() + LONG_PRESS, false).is_empty());
+    }
+
+    #[test]
+    fn a_held_primary_press_on_the_wallpaper_opens_it_after_500_ms() {
+        let mut f = two_windows();
+        output(&mut f);
+        let pressed = Instant::now();
+        click(&mut f, BTN_LEFT, desktop());
+        assert!(f.manager.background_menu_deadline().is_some());
+        assert!(menus(&mut f, pressed, false).is_empty(), "not yet");
+        // A wobble inside the threshold keeps the long press.
+        f.manager.pointer_motion(
+            &mut f.comp.state,
+            desktop() + Point::from((CANCEL_THRESHOLD - 1.0, 0.0)),
+            3,
+        );
+        let due = f.manager.background_menu_deadline().unwrap();
+        assert!(due >= pressed + LONG_PRESS);
+        let opened = menus(&mut f, due, false);
+        assert_eq!(opened.len(), 1, "{opened:?}");
+        assert!(f.manager.background_menu_deadline().is_none());
+    }
+
+    #[test]
+    fn a_released_or_dragged_press_is_no_long_press() {
+        let mut f = two_windows();
+        output(&mut f);
+        let pressed = Instant::now();
+        click(&mut f, BTN_LEFT, desktop());
+        f.manager
+            .pointer_button(&mut f.comp.state, BTN_LEFT, false, 3);
+        assert!(f.manager.background_menu_deadline().is_none());
+        assert!(menus(&mut f, pressed + LONG_PRESS * 20, false).is_empty());
+        click(&mut f, BTN_LEFT, desktop());
+        f.manager.pointer_motion(
+            &mut f.comp.state,
+            desktop() + Point::from((CANCEL_THRESHOLD + 1.0, 0.0)),
+            4,
+        );
+        assert!(menus(&mut f, pressed + LONG_PRESS * 20, false).is_empty());
+    }
+
+    #[test]
+    fn a_press_on_a_window_is_no_long_press() {
+        let mut f = two_windows();
+        output(&mut f);
+        click(&mut f, BTN_LEFT, alpha_only());
+        assert!(f.manager.background_menu_deadline().is_none());
+    }
+
+    #[test]
+    fn the_overview_and_the_lock_screen_open_no_menu() {
+        let mut f = two_windows();
+        output(&mut f);
+        f.manager.set_overview_open(true);
+        click(&mut f, BTN_RIGHT, desktop());
+        assert!(menus(&mut f, Instant::now(), false).is_empty());
+        f.manager.set_overview_open(false);
+        click(&mut f, BTN_RIGHT, desktop());
+        // The session locks before the runtime hands the click on.
+        assert!(menus(&mut f, Instant::now(), true).is_empty());
+        assert!(
+            menus(&mut f, Instant::now(), false).is_empty(),
+            "a click made before the lock is dropped, not delivered after"
+        );
+        // The overview opens (Super) while the press is still held.
+        let pressed = Instant::now();
+        click(&mut f, BTN_LEFT, desktop());
+        f.manager.set_overview_open(true);
+        assert!(menus(&mut f, pressed + LONG_PRESS * 20, false).is_empty());
+    }
+
+    #[test]
+    fn a_finger_held_on_the_wallpaper_opens_it_after_500_ms() {
+        let mut f = two_windows();
+        output(&mut f);
+        f.manager.set_touch_capability(&mut f.comp.state, true);
+        let touched = Instant::now();
+        f.manager.touch_down(&mut f.comp.state, 0, desktop(), 1000);
+        f.manager.touch_motion(
+            &mut f.comp.state,
+            0,
+            desktop() + Point::from((CANCEL_THRESHOLD - 1.0, 0.0)),
+            1010,
+        );
+        assert!(menus(&mut f, touched, false).is_empty(), "not yet");
+        let due = f.manager.background_menu_deadline().unwrap();
+        assert!(due >= touched + LONG_PRESS);
+        assert_eq!(
+            menus(&mut f, due, false),
+            vec![Message::BackgroundMenu {
+                connector: Some("tuna-0".into()),
+                x: 1000,
+                y: 700,
+            }]
+        );
+    }
+
+    #[test]
+    fn a_tap_a_drag_a_second_finger_or_a_claimed_touch_is_no_long_press() {
+        type End = fn(&mut Fixture);
+        let ends: [(&str, End); 5] = [
+            ("tap", |f| f.manager.touch_up(&mut f.comp.state, 0, 1010)),
+            ("drag", |f| {
+                let to = desktop() + Point::from((0.0, -CANCEL_THRESHOLD - 1.0));
+                f.manager.touch_motion(&mut f.comp.state, 0, to, 1010);
+            }),
+            ("second finger", |f| {
+                let at = desktop() + Point::from((20.0, 0.0));
+                f.manager.touch_down(&mut f.comp.state, 1, at, 1010);
+            }),
+            ("shell gesture", |f| {
+                f.manager.claim_touches(&mut f.comp.state)
+            }),
+            ("device cancel", |f| {
+                f.manager.cancel_touch(&mut f.comp.state)
+            }),
+        ];
+        for (name, end) in ends {
+            let mut f = two_windows();
+            output(&mut f);
+            f.manager.set_touch_capability(&mut f.comp.state, true);
+            f.manager.touch_down(&mut f.comp.state, 0, desktop(), 1000);
+            assert!(f.manager.background_menu_deadline().is_some(), "{name}");
+            end(&mut f);
+            assert!(f.manager.background_menu_deadline().is_none(), "{name}");
+        }
+        // A finger on a window is the app's.
+        let mut f = two_windows();
+        output(&mut f);
+        f.manager.set_touch_capability(&mut f.comp.state, true);
+        f.manager
+            .touch_down(&mut f.comp.state, 0, alpha_only(), 1000);
+        assert!(f.manager.background_menu_deadline().is_none());
+    }
+
+    /// A finger held on a window and the mouse on the wallpaper are two
+    /// points: neither one's motion or release ends the other's press.
+    #[test]
+    fn a_finger_and_the_mouse_do_not_end_each_others_long_press() {
+        let far = Point::from((0.0, -CANCEL_THRESHOLD - 1.0));
+        let mut f = two_windows();
+        output(&mut f);
+        f.manager.set_touch_capability(&mut f.comp.state, true);
+        f.manager
+            .touch_down(&mut f.comp.state, 0, alpha_only(), 1000);
+        click(&mut f, BTN_LEFT, desktop());
+        assert!(f.manager.background_menu_deadline().is_some());
+        f.manager
+            .touch_motion(&mut f.comp.state, 0, alpha_only() + far, 1010);
+        assert!(
+            f.manager.background_menu_deadline().is_some(),
+            "finger moved"
+        );
+        f.manager.touch_up(&mut f.comp.state, 0, 1020);
+        assert!(
+            f.manager.background_menu_deadline().is_some(),
+            "finger lifted"
+        );
+        f.manager
+            .pointer_button(&mut f.comp.state, BTN_LEFT, false, 1030);
+        assert!(f.manager.background_menu_deadline().is_none());
+
+        // The finger's own press outlives the mouse moving elsewhere.
+        f.manager.touch_down(&mut f.comp.state, 0, desktop(), 1040);
+        f.manager
+            .pointer_motion(&mut f.comp.state, alpha_only(), 1050);
+        assert!(
+            f.manager.background_menu_deadline().is_some(),
+            "mouse moved"
+        );
+        f.manager.touch_up(&mut f.comp.state, 0, 1060);
+        assert!(f.manager.background_menu_deadline().is_none());
+    }
+
+    /// A right press, then a held primary press, at `at`: the menus opened.
+    fn menus_of_presses(
+        comp: &mut TestCompositor,
+        manager: &mut WindowManager,
+        at: Point<f64, Logical>,
+    ) -> usize {
+        manager.pointer_motion(&mut comp.state, at, 10);
+        manager.pointer_button(&mut comp.state, BTN_RIGHT, true, 11);
+        let now = Instant::now();
+        let mut opened = manager.take_background_menus(&comp.state, now, false).len();
+        manager.pointer_button(&mut comp.state, BTN_LEFT, true, 12);
+        let due = Instant::now() + LONG_PRESS;
+        opened += manager.take_background_menus(&comp.state, due, false).len();
+        opened
+    }
+
+    #[test]
+    fn a_window_move_or_resize_keeps_its_presses_and_touches() {
+        for action in [WindowAction::Move, WindowAction::Resize] {
+            let grabbed = || {
+                let mut f = two_windows();
+                output(&mut f);
+                f.manager.set_touch_capability(&mut f.comp.state, true);
+                f.manager.pointer_motion(&mut f.comp.state, desktop(), 1);
+                let id = f.id_a;
+                assert!(f.manager.window_action(&mut f.comp.state, id, action));
+                assert!(f.manager.grab_active());
+                f
+            };
+            let mut f = grabbed();
+            f.manager
+                .pointer_button(&mut f.comp.state, BTN_RIGHT, true, 2);
+            assert!(
+                menus(&mut f, Instant::now(), false).is_empty(),
+                "{action:?}"
+            );
+
+            let mut f = grabbed();
+            f.manager
+                .pointer_button(&mut f.comp.state, BTN_LEFT, true, 2);
+            assert!(f.manager.background_menu_deadline().is_none(), "{action:?}");
+            assert!(menus(&mut f, Instant::now() + LONG_PRESS, false).is_empty());
+
+            let mut f = grabbed();
+            f.manager.touch_down(&mut f.comp.state, 0, desktop(), 2);
+            assert!(f.manager.background_menu_deadline().is_none(), "{action:?}");
+            assert!(menus(&mut f, Instant::now() + LONG_PRESS, false).is_empty());
+        }
+    }
+
+    #[test]
+    fn a_move_or_resize_begun_during_the_press_cancels_the_long_press() {
+        for action in [WindowAction::Move, WindowAction::Resize] {
+            for touch in [false, true] {
+                let mut f = two_windows();
+                output(&mut f);
+                f.manager.set_touch_capability(&mut f.comp.state, true);
+                if touch {
+                    f.manager.touch_down(&mut f.comp.state, 0, desktop(), 1);
+                } else {
+                    click(&mut f, BTN_LEFT, desktop());
+                }
+                assert!(f.manager.background_menu_deadline().is_some());
+                let id = f.id_a;
+                assert!(f.manager.window_action(&mut f.comp.state, id, action));
+                let opened = menus(&mut f, Instant::now() + LONG_PRESS, false);
+                assert!(opened.is_empty(), "{action:?}, touch {touch}: {opened:?}");
+                assert!(f.manager.background_menu_deadline().is_none());
+            }
+        }
+    }
+
+    #[test]
+    fn a_button_held_from_a_window_keeps_the_pointer() {
+        let mut f = two_windows();
+        output(&mut f);
+        f.manager.set_touch_capability(&mut f.comp.state, true);
+        click(&mut f, BTN_LEFT, alpha_only());
+        click(&mut f, BTN_RIGHT, desktop());
+        assert!(menus(&mut f, Instant::now(), false).is_empty());
+        f.manager.touch_down(&mut f.comp.state, 0, desktop(), 3);
+        assert!(f.manager.background_menu_deadline().is_none(), "finger");
+        f.manager.touch_up(&mut f.comp.state, 0, 4);
+        // Both buttons up: the wallpaper hears the next press.
+        for button in [BTN_LEFT, BTN_RIGHT] {
+            f.manager
+                .pointer_button(&mut f.comp.state, button, false, 5);
+        }
+        click(&mut f, BTN_RIGHT, desktop());
+        assert_eq!(menus(&mut f, Instant::now(), false).len(), 1);
+    }
+
+    /// Super+right on a window is the window menu's press: the client never
+    /// hears it, so no seat grab shows that the button is held.
+    #[test]
+    fn a_button_the_compositor_took_on_a_window_keeps_the_pointer() {
+        let mut f = two_windows();
+        output(&mut f);
+        press(&mut f.manager, &mut f.comp, SUPER_LEFT_KEYCODE);
+        click(&mut f, BTN_RIGHT, alpha_only());
+        assert_eq!(f.manager.take_menu_requests().len(), 1);
+        click(&mut f, BTN_LEFT, desktop());
+        assert!(f.manager.background_menu_deadline().is_none());
+    }
+
+    #[test]
+    fn a_right_press_while_the_primary_is_held_on_the_wallpaper_opens_one_menu() {
+        let mut f = two_windows();
+        output(&mut f);
+        click(&mut f, BTN_LEFT, desktop());
+        click(&mut f, BTN_RIGHT, desktop());
+        assert_eq!(menus(&mut f, Instant::now(), false).len(), 1);
+        assert!(menus(&mut f, Instant::now() + LONG_PRESS, false).is_empty());
+    }
+
+    /// GNOME's Alt+Tab popup is modal: the wallpaper hears no press.
+    #[test]
+    fn an_open_window_switcher_opens_no_menu() {
+        const LEFT_ALT_KEYCODE: u32 = 56;
+        let mut f = two_windows();
+        output(&mut f);
+        click(&mut f, BTN_LEFT, desktop());
+        press(&mut f.manager, &mut f.comp, LEFT_ALT_KEYCODE);
+        press(&mut f.manager, &mut f.comp, TAB_KEYCODE);
+        assert!(menus(&mut f, Instant::now() + LONG_PRESS, false).is_empty());
+        assert!(f.manager.background_menu_deadline().is_none());
+        assert_eq!(menus_of_presses(&mut f.comp, &mut f.manager, desktop()), 0);
+    }
+
+    /// Scroll mode's own surfaces lie over the wallpaper, and a finger that
+    /// holds a column owns the strip before its move begins.
+    #[test]
+    fn the_strips_tabs_previews_and_held_column_are_not_the_wallpaper() {
+        let bare = Point::from((400.0, 798.0));
+        let mut f = edge_preview_strip();
+        assert_eq!(menus_of_presses(&mut f.comp, &mut f.manager, bare), 2);
+
+        let mut f = three_tabs();
+        let tab = f.manager.tab_indicators()[0].rect;
+        let at = Point::from((
+            f64::from(tab.loc.x) + f64::from(tab.size.w) / 2.0,
+            f64::from(tab.loc.y) + f64::from(tab.size.h) / 2.0,
+        ));
+        assert_eq!(menus_of_presses(&mut f.comp, &mut f.manager, at), 0, "tab");
+
+        let mut f = edge_preview_strip();
+        // The preview's part below the windows and their resize borders.
+        assert!(edge_preview_at(&mut f, (1279.0, 798.0)).is_some());
+        let at = Point::from((1220.0, 798.0));
+        assert_eq!(
+            menus_of_presses(&mut f.comp, &mut f.manager, at),
+            0,
+            "edge preview"
+        );
+
+        let mut f = edge_preview_strip();
+        f.manager.set_touch_capability(&mut f.comp.state, true);
+        press(&mut f.manager, &mut f.comp, SUPER_LEFT_KEYCODE);
+        f.manager
+            .touch_down(&mut f.comp.state, 0, (200.0, 400.0).into(), 1);
+        assert!(!f.manager.grab_active(), "it has not travelled yet");
+        assert_eq!(
+            menus_of_presses(&mut f.comp, &mut f.manager, bare),
+            0,
+            "held column"
+        );
+    }
+
+    #[test]
+    fn the_menu_position_is_local_to_the_output_it_is_on() {
+        let mut f = two_windows();
+        f.comp.state.add_output("DP-1", None, 1280, 800);
+        f.comp.state.add_output("DP-2", None, 1920, 1080);
+        // DP-2 tiles to the right of DP-1.
+        click(&mut f, BTN_RIGHT, (1280.0 + 400.0, 900.0).into());
+        assert_eq!(
+            menus(&mut f, Instant::now(), false),
+            vec![Message::BackgroundMenu {
+                connector: Some("DP-2".into()),
+                x: 400,
+                y: 900,
+            }]
+        );
+    }
 }
 
 /// Super+Ctrl+V, niri's `toggle-window-floating` (#1668).

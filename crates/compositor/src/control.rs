@@ -718,7 +718,8 @@ impl<'a> Session<'a> {
     /// older than 0.45 the tablet OSD messages, nor older than 0.48
     /// `WorkspaceProgress`, nor older than 0.49 `OverviewSwipe`, nor older
     /// than 0.50 the close-dialog messages, nor older than 0.61
-    /// `OskGesture`, and receive nothing.
+    /// `OskGesture`, nor older than 0.105 `BackgroundMenu`, and receive
+    /// nothing.
     pub fn send_window_menu(&mut self, menu: &Message) -> Result<(), ControlError> {
         if matches!(menu, Message::ConfirmDisplayChange { .. }) && self.peer_minor < 42 {
             return Ok(());
@@ -734,6 +735,9 @@ impl<'a> Session<'a> {
             Message::ShowCloseDialog { .. } | Message::HideCloseDialog { .. }
         ) && self.peer_minor < 50
         {
+            return Ok(());
+        }
+        if matches!(menu, Message::BackgroundMenu { .. }) && self.peer_minor < 105 {
             return Ok(());
         }
         let tablet = matches!(
@@ -908,13 +912,13 @@ impl<'a> Session<'a> {
         })
     }
 
-    /// Send what the user just did in scroll mode. Peers older than 0.105
+    /// Send what the user just did in scroll mode. Peers older than 0.106
     /// cannot decode it and receive nothing.
     pub fn send_layout_event(
         &mut self,
         event: tuna_shell_control::LayoutEvent,
     ) -> Result<(), ControlError> {
-        if self.peer_minor < 105 {
+        if self.peer_minor < 106 {
             return Ok(());
         }
         self.conn.write_frame(&Message::LayoutEvent { event })
@@ -2249,6 +2253,7 @@ impl<'a> Session<'a> {
             | Message::MonitorSwitch { .. }
             | Message::InputSourceChanged { .. }
             | Message::ResizePopup { .. }
+            | Message::BackgroundMenu { .. }
             | Message::Error { .. } => {
                 let _ = self.conn.write_frame(&Message::Error {
                     kind: ErrorKind::UnknownCommand,
@@ -2318,6 +2323,7 @@ fn message_kind(msg: &Message) -> &'static str {
         Message::WindowSandboxes { .. } => "WindowSandboxes",
         Message::LayoutEvent { .. } => "LayoutEvent",
         Message::InputSourceChanged { .. } => "InputSourceChanged",
+        Message::BackgroundMenu { .. } => "BackgroundMenu",
         Message::ShowOsd { .. } => "ShowOsd",
         Message::ShowPadOsd(_) => "ShowPadOsd",
         Message::PadOsdLabels { .. } => "PadOsdLabels",
@@ -2872,7 +2878,7 @@ pub struct ControlHub {
     switcher_queue: Vec<SwitcherAction>,
     /// Outputs whose hidden dock a push revealed, not yet sent.
     dock_pressure_queue: Vec<String>,
-    /// What the user did in scroll mode (0.105) since the last poll.
+    /// What the user did in scroll mode (0.106) since the last poll.
     layout_event_queue: Vec<tuna_shell_control::LayoutEvent>,
     /// The connection whose switcher thumbnails are drawn. The shell
     /// clears them when its popup's fade ends; a shell that goes away

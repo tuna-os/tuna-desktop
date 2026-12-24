@@ -779,14 +779,25 @@ pub const MINORS: &[u16] = &[
     // resize ends. Decoding bounds the rectangle as `ShowCloseDialog`'s and
     // refuses a negative count (#1946).
     104,
-    // `0.105` appends the compositor-to-shell `LayoutEvent` message: what
+    // `0.105` appends the compositor-to-shell `BackgroundMenu` message: a
+    // right click or long press on the bare wallpaper opens gnome-shell's
+    // background menu (#1184).
+    //
+    // Background menu (0.105): `Message::BackgroundMenu { connector, x, y }`
+    // (appended, peers >=105) asks for gnome-shell's background menu
+    // ("Change Background…", "Display Settings", "Settings") after a right
+    // click, or a press or touch held 500 ms, on the bare wallpaper.
+    // `x`/`y` are logical pixels local to the output `connector` (`None`:
+    // the primary output). Never sent while locked (#1184).
+    105,
+    // `0.106` appends the compositor-to-shell `LayoutEvent` message: what
     // the user just did in scroll mode, for the layout's tour (#2015).
     //
-    // Layout event (0.105): `Message::LayoutEvent { event }` (appended,
-    // peers >=105) names the action, such as `ColumnMoved` or `ViewMoved`,
+    // Layout event (0.106): `Message::LayoutEvent { event }` (appended,
+    // peers >=106) names the action, such as `ColumnMoved` or `ViewMoved`,
     // once per action. It names no window, and what happens while locked is
     // not reported (#2015).
-    105,
+    106,
 ];
 
 /// The newest minor. Does not compile unless [`MINORS`] ascends without a

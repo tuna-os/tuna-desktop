@@ -33,6 +33,17 @@ pub struct RemoteItem {
     pub kind: ItemKind,
 }
 
+/// An earlier version of a file.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Version {
+    /// The remote's name for it. Opaque and untrusted: the drive checks it.
+    pub id: String,
+    /// When its content was saved, in seconds since the Unix epoch.
+    pub modified: i64,
+    /// In bytes.
+    pub size: u64,
+}
+
 #[derive(Debug)]
 pub enum EngineError {
     /// The service cannot be reached; trying again later may work.
@@ -73,9 +84,9 @@ impl std::error::Error for EngineError {}
 /// [`EngineError::NotFound`].
 ///
 /// For an [`ItemKind::WebOnly`] item [`revision`](Self::revision),
-/// [`fetch`](Self::fetch) and [`upload`](Self::upload) return
-/// [`EngineError::WebOnly`], and [`web_url`](Self::web_url) works as for a
-/// file.
+/// [`fetch`](Self::fetch), [`upload`](Self::upload) and
+/// [`versions`](Self::versions) return [`EngineError::WebOnly`], and
+/// [`web_url`](Self::web_url) works as for a file.
 pub trait Engine: Send + Sync {
     fn list(&self, folder: &str) -> Result<Vec<RemoteItem>, EngineError>;
 
@@ -105,6 +116,12 @@ pub trait Engine: Send + Sync {
     /// Asking must never create a sharing link or change permissions, and the
     /// address must not contain a credential.
     fn web_url(&self, path: &str) -> Result<Option<String>, EngineError>;
+
+    /// The earlier versions of a file, in any order and without the current one,
+    /// or `None` if the service offers no version history for it. An empty list
+    /// means that it has a history but no earlier version. Read-only: asking
+    /// must never create, restore or delete a version.
+    fn versions(&self, path: &str) -> Result<Option<Vec<Version>>, EngineError>;
 
     /// Deletes a file still at `replaces`. The sync core does not call this
     /// yet: a missing local file is a placeholder, not a deletion (ADR 0020).
