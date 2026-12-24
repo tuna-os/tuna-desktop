@@ -71,6 +71,10 @@ def drawn(scene, *states):
 
 def background_colors(scene):
     drawn(scene, "picture", "picture-over-primary", *SHADING, "restored")
+    # A wallpaper that failed to load leaves primary-color where it should be.
+    primary = tuple(bytes.fromhex(scene["primary"].removeprefix("#")))
+    if all(near(seen, primary, SAME) for seen in scene["picture"]):
+        raise Inconclusive(f"the wallpaper did not load: the frame is primary-color {scene['primary']}")
     problems = []
     if not all_near(scene["picture-over-primary"], scene["picture"], SAME):
         problems.append("primary-color showed over the picture")

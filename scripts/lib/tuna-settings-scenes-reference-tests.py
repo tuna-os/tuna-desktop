@@ -54,7 +54,7 @@ def capture():
     picture = [[9, 40, 90]] * 3
     return {"gnome_shell": "51.0", "scenes": {
         "V-BACKGROUND-COLORS": {"picture": picture, "picture-over-primary": picture, "restored": picture,
-                                **shades(1)},
+                                "primary": "#023c88", **shades(1)},
         "V-ACCENT-COLOR": {"baseline": [[20, 20, 20], [0, 0, 60]], "blue": [[50, 90, 140], [0, 0, 60]],
                            "red": [[140, 30, 40], [0, 0, 60]], "blue-again": [[50, 90, 140], [0, 0, 60]]},
         "V-LOCK-BACKGROUND-COLORS": {**shades(0.65), "lit": {state: 5000 for state in shades(1)}},
@@ -171,7 +171,14 @@ class Judge(unittest.TestCase):
             for state in ("before", "changed", "restored"):
                 s[state] = {**s[state], "asked": []}
 
+        def unloaded(s):
+            # GNOME paints primary-color where the picture should be.
+            flat = [[2, 60, 136]] * 3
+            s.update({"picture": flat, "restored": flat, "picture-over-primary": [[255, 0, 255]] * 3})
+
         cases = [
+            ("V-BACKGROUND-COLORS", "wallpaper never loaded", unloaded),
+            ("V-BACKGROUND-COLORS", "primary-color not recorded", lambda s: s.pop("primary")),
             ("V-BACKGROUND-COLORS", "missing state", lambda s: s.pop("solid")),
             ("V-BACKGROUND-COLORS", "blank frames",
              lambda s: black(s, "picture", "picture-over-primary", "restored", *shades(1))),

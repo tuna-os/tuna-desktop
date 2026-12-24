@@ -121,6 +121,8 @@ async function backgroundColors(record) {
     const keys = ['picture-options', 'color-shading-type', 'primary-color', 'secondary-color'];
     try {
         await settle();
+        // What GNOME paints in the picture's place if it never loads.
+        record.primary = background.get_string('primary-color');
         record.picture = await sample('background-picture', CORNERS);
         background.set_string('primary-color', '#ff00ff');
         await settle();
