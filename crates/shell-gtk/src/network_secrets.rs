@@ -8,7 +8,7 @@ use std::path::Path;
 use crate::network_agent::WifiSecret;
 use gio::prelude::*;
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Field {
     pub key: Option<String>,
     pub label: String,

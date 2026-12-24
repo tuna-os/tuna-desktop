@@ -24,6 +24,7 @@ mod commands;
 mod consent;
 mod core;
 mod dialogs;
+mod guard;
 #[rustfmt::skip]
 #[path = "../../crates/shell-gtk/src/keybindings.rs"]
 #[allow(dead_code)]
@@ -57,7 +58,7 @@ mod overview;
 mod panel;
 #[rustfmt::skip]
 #[path = "../../crates/shell-gtk/src/polkit.rs"]
-#[allow(dead_code)]
+#[allow(dead_code, clippy::collapsible_if)]
 mod polkit;
 mod popups;
 mod power;
@@ -152,6 +153,7 @@ fn test_dispatch_guard() -> impl Drop {
 }
 
 fn main() {
-    adw::icon::bundle(include!(concat!(env!("OUT_DIR"), "/icons.rs")));
+    guard::start();
+    adw::icon::add(include!(concat!(env!("OUT_DIR"), "/icons.rs")));
     surfaces::run();
 }

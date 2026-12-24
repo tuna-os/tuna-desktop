@@ -15,8 +15,8 @@ use crate::prompt::{self, PromptUi};
 use crate::services::Ask;
 use crate::session::{
     App, BusyApp, Cmd, Cmds, Dialog, Level, LockView, Needs, Notice, PowerAction, Prompt,
-    PromptField, Quick, QuickMenu, QuickRow, RunCommand, Session, Toggles, Window, WindowMenu,
-    WindowRow,
+    PromptField, Quick, QuickMenu, QuickRow, Redraw, RunCommand, Same, Session, Toggles, Window,
+    WindowMenu, WindowRow,
 };
 
 type Sent = async_channel::Receiver<Cmd>;
@@ -57,7 +57,7 @@ fn session() -> Session {
         overview: true,
         workspaces: vec![1, 2],
         active_workspace: 1,
-        apps: Arc::new(vec![
+        apps: Same::new(vec![
             app("calc", "Calculator"),
             app("editor", "Text Editor"),
         ]),
@@ -556,7 +556,7 @@ impl Surface<LockScreen> {
     fn early(&mut self, text: &str) {
         for c in text.chars() {
             let key = KeyEvent {
-                key: Key::Text(c.to_string().into()),
+                key: Key::Text(c.to_string()),
                 mods: Default::default(),
             };
             assert!(self.runtime.state.key(&key, true));
@@ -698,7 +698,7 @@ impl Surface<PromptUi> {
 
     fn write(&mut self, text: &str) {
         for c in text.chars() {
-            self.press(Key::Text(c.to_string().into()));
+            self.press(Key::Text(c.to_string()));
         }
     }
 }
@@ -834,4 +834,33 @@ fn the_lock_screen_shows_a_password_only_while_that_is_allowed() {
     lock.redraw();
     lock.click("eye");
     assert!(lock.read().contains("Hide Text"));
+}
+
+/// While the overview moves the compositor reports every frame, and nothing but what lies over the
+/// previews may be drawn for that.
+#[test]
+fn only_what_changed_is_drawn_again() {
+    let old = session();
+    let redraw = |change: &dyn Fn(&mut Session)| {
+        let mut new = old.clone();
+        change(&mut new);
+        let previews = new.previews.clone();
+        let redraw = new.redraw(&mut old.clone());
+        assert_eq!(new.previews, previews);
+        redraw
+    };
+    let preview = tuna_shell_control::PreviewInfo {
+        window: 1,
+        x: 1,
+        y: 2,
+        width: 3,
+        height: 4,
+    };
+    assert_eq!(redraw(&|_| {}), Redraw::Nothing);
+    assert_eq!(redraw(&|s| s.previews = vec![preview]), Redraw::Previews);
+    assert_eq!(redraw(&|s| s.hovered = Some(1)), Redraw::Previews);
+    assert_eq!(redraw(&|s| s.clock = "Wed 13:38".into()), Redraw::All);
+    assert_eq!(redraw(&|s| s.apps = Same::new(Vec::new())), Redraw::All);
+    // Always, as the lock screen follows more than this.
+    assert_eq!(redraw(&|s| s.locked = true), Redraw::All);
 }

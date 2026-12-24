@@ -6,13 +6,17 @@ on its own branch: nothing on `main` uses it, and the GTK shell looks and works 
 
 > **Its lock screen and password dialogs haven't had a security review** (what holds:
 > [lock screen](../docs/spec/runa/lock-screen.md), [dialogs](../docs/spec/runa/prompts.md)).
-> Run it nested or in `tuna-agent`, not as the session you work in.
+> Run it nested or in `tuna-agent`, or as the extra session below on a machine you can reinstall.
 
 It has the top bar, quick settings with sound, networks, Bluetooth and the power menu, the calendar
 with notifications, banners, the overview with search, dash, app grid and window previews, Alt+Tab,
 the window menu, dialogs, GNOME's shortcuts, the on-screen display, the lock screen, and the
 questions of polkit, networks, keyrings and apps that want a permission. [What is missing](../docs/spec/runa/surfaces.md) is
 listed surface by surface.
+
+[Tuna Settings](https://github.com/hanthor/rune-adwaita/tree/main/apps/tuna-settings), also drawn
+with Rune, is its settings app: quick settings open it at the panel they are about, and GNOME
+Settings leaves the app grid. Without `tuna-settings` installed, GNOME Settings opens as before.
 
 ## Run it
 
@@ -25,6 +29,12 @@ runa/setup                             # fetches Rune and patches it for menus f
 cd runa && cargo build && cd ..
 TUNA_SHELL_BIN=$PWD/runa/target/debug/runa-tuna target/debug/tuna-compositor
 ```
+
+As a session at the login screen, next to Tuna Desktop's own: install `runa-tuna` and
+`tuna-settings` beside `tuna-session`, and [`data/runa.desktop`](data/runa.desktop) in
+`/usr/share/wayland-sessions`. It is called "Runa Tuna (experimental)". On a computer without a
+Vulkan driver, or when Runa fails three times before it has drawn its top bar, the GTK shell starts
+in its place (`src/guard.rs`).
 
 Without a display, use [`tuna-agent`](../docs/agent-testing.md). It takes a folder with the two
 programs, where Runa goes by the GTK shell's name:
@@ -46,6 +56,8 @@ runa/parity target/debug runa/target/debug/runa-tuna --out target/runa-parity --
 runa/accessible target/debug runa/target/debug/runa-tuna  # by role, name and keyboard
 runa/locks target/debug runa/target/debug/runa-tuna       # tries to get past the lock screen
 runa/prompts target/debug runa/target/debug/runa-tuna     # passwords and permission
+runa/settings target/debug runa/target/debug/runa-tuna TUNA_SETTINGS ITS_DESKTOP_FILE
+runa/fallback target/debug runa/target/debug/runa-tuna    # a computer without Vulkan
 runa/monitors runa/target/debug/runa-tuna                 # unplugs a monitor, under sway
 runa/gpu target/release runa/target/release/runa-tuna     # costs on a real GPU
 runa/card target/release runa/target/release/runa-tuna    # on a virtual card (CI: loads a kernel module)
@@ -64,6 +76,7 @@ takes about a minute and needs `tuna-shell-gtk` built too. See
 | `src/core.rs` | The session thread: compositor socket, settings, notifications, apps |
 | `src/session.rs` | The state it publishes and the commands it takes |
 | `src/surfaces.rs` | The layer-shell surfaces, and when each is shown |
+| `src/guard.rs` | Starts the GTK shell where Runa can't draw |
 | `src/panel.rs`, `overview.rs`, `popups.rs`, `dialogs.rs`, `prompt.rs`, `lock.rs` | What is in them |
 | `src/services.rs`, `shortcuts.rs`, `auth.rs`, `prompts.rs` | Sound, networks and the like; keys; the lock's questions; those of other programs |
 | `adw::shell` in rune-adwaita | How it looks: sizes, colours and parts. Fix looks there |

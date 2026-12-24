@@ -16,6 +16,7 @@ use glib::Variant;
 use glib::variant::ObjectPath;
 
 use crate::audio_state::{AudioState, Output, Snapshot};
+use crate::commands::settings_panel;
 use crate::keybindings;
 use crate::logic::{
     self, AccessPoint, BtDevice, WifiNetwork, WifiSecurity, WiredAction, WiredConnection,
@@ -1147,15 +1148,6 @@ async fn follow_pipewire(s: &Rc<Services>) -> Option<()> {
         if new {
             (s.changed)();
         }
-    }
-}
-
-fn settings_panel(panel: &str) {
-    let started = tuna_shell_host::apps::application_command("gnome-control-center")
-        .arg(panel)
-        .spawn();
-    if let Err(e) = started {
-        eprintln!("runa-tuna: Settings did not start: {e}");
     }
 }
 

@@ -4,6 +4,8 @@ name: Runa on a GPU
 #
 # Every pull request with Runa in it: runa/card, on vkms, the kernel's virtual card with a display, on
 # an ordinary runner. Mesa draws with the CPU, so this finds faults and says nothing about speed.
+# Then, in a session without a display, Runa with Tuna Settings, with a screen reader's eyes, and on
+# a computer without Vulkan.
 #
 # By hand: speed, on the GPU of karnataka in tuna-os/cluster. Its runner refuses everything but a
 # dispatch of this file, so a pull request's code never gets there. GitHub needs this file on main
@@ -36,7 +38,7 @@ jobs:
   build:
     strategy:
       matrix:
-        shell: [gtk, runa]
+        shell: [gtk, runa, settings]
     runs-on: ubuntu-24.04
     timeout-minutes: 120
     steps:
@@ -62,6 +64,14 @@ jobs:
           ./setup
           cargo build --release --locked
           cp target/release/runa-tuna ../bin/
+      # Tuna Settings, from the same rune-adwaita as Runa.
+      - if: matrix.shell == 'settings'
+        run: |
+          mkdir bin
+          runa/setup
+          cd runa/.deps/rune-adwaita
+          cargo build --release --locked -p tuna-settings
+          cp target/release/tuna-settings apps/tuna-settings/data/org.tunaos.Settings.desktop ../../../bin/
       - uses: actions/upload-artifact@v7.0.2
         with:
           name: runa-gpu-bin-${{ matrix.shell }}
@@ -99,6 +109,35 @@ jobs:
           name: runa-card-report
           path: card-report
           if-no-files-found: ignore
+
+  session:
+    needs: build
+    if: github.event_name != 'workflow_dispatch'
+    runs-on: ubuntu-26.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v8.0.2
+        with:
+          pattern: runa-gpu-bin-*
+          merge-multiple: true
+          path: bin
+      - run: scripts/ci-apt-get update && scripts/ci-apt-get install -y --no-install-recommends xwayland mesa-vulkan-drivers libgl1-mesa-dri xvfb xdotool scrot dbus dbus-x11 dconf-gsettings-backend dconf-service libglib2.0-bin at-spi2-core python3-gi gir1.2-atspi-2.0 python3-pil adwaita-icon-theme gsettings-desktop-schemas gnome-settings-daemon-common gnome-calculator fonts-inter libadwaita-1-0 libgtk-4-1 libgweather-4-0t64 libpipewire-0.3-0t64 libseat1 libinput10 libgbm1 libegl1 libpam0g libxkbcommon-x11-0
+      - run: chmod +x bin/tuna-compositor bin/tuna-shell-gtk bin/runa-tuna bin/tuna-settings
+      - name: Without Vulkan
+        env: &programs
+          LD_LIBRARY_PATH: ${{ github.workspace }}/bin
+        run: /usr/bin/python3 runa/fallback bin bin/runa-tuna
+      - name: With Tuna Settings
+        if: '!cancelled()'
+        env: *programs
+        run: runa/settings bin bin/runa-tuna bin/tuna-settings bin/org.tunaos.Settings.desktop
+      - name: By role, name and keyboard
+        if: '!cancelled()'
+        env: *programs
+        run: runa/accessible bin bin/runa-tuna
 
   gpu:
     needs: build

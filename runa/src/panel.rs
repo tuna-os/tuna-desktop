@@ -7,6 +7,7 @@ use jiff::ToSpan;
 use rune::*;
 
 use crate::clock;
+use crate::core::{GNOME_SETTINGS, TUNA_SETTINGS};
 use crate::services::Ask;
 use crate::session::{
     Cmd, Cmds, Level, Notice, OpenMenu, PowerAction, Quick, QuickMenu, QuickRow, Session,
@@ -368,7 +369,7 @@ fn toggles(s: &Session) -> Vec<Quick> {
 
 /// The settings app that is installed.
 fn settings_app(s: &Session) -> Option<&'static str> {
-    ["org.tunaos.Settings", "org.gnome.Settings"]
+    [TUNA_SETTINGS, GNOME_SETTINGS]
         .into_iter()
         .find(|id| s.app(id).is_some())
 }

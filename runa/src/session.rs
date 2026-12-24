@@ -173,8 +173,48 @@ impl Default for LockView {
     }
 }
 
+/// Something big that is only ever replaced: the same when it is the very same one.
+#[derive(Default)]
+pub struct Same<T>(Arc<T>);
+
+impl<T> Same<T> {
+    pub fn new(value: T) -> Self {
+        Self(Arc::new(value))
+    }
+}
+
+impl<T> Clone for Same<T> {
+    fn clone(&self) -> Self {
+        Self(self.0.clone())
+    }
+}
+
+impl<T> PartialEq for Same<T> {
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+}
+
+impl<T> std::ops::Deref for Same<T> {
+    type Target = T;
+
+    fn deref(&self) -> &T {
+        &self.0
+    }
+}
+
+/// What has to be drawn again after a change.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Redraw {
+    Nothing,
+    /// The compositor says where the previews are on every frame of the overview's motion. Only
+    /// what lies over them follows it.
+    Previews,
+    All,
+}
+
 /// One consistent view of the session.
-#[derive(Clone, Default)]
+#[derive(Clone, Default, PartialEq)]
 pub struct Session {
     pub connected: bool,
     pub locked: bool,
@@ -196,9 +236,9 @@ pub struct Session {
     /// The workspace just switched to, and how many there are.
     pub workspace_popup: Option<(u32, u32)>,
     pub osd: Option<Osd>,
-    pub apps: Arc<Vec<App>>,
+    pub apps: Same<Vec<App>>,
     /// The icon of an app that has none.
-    pub no_icon: Option<Pixels>,
+    pub no_icon: Same<Option<Pixels>>,
     pub favorites: Vec<String>,
     pub banner: Option<Notice>,
     pub notices: Vec<Notice>,
@@ -240,6 +280,24 @@ pub struct DashItem {
 }
 
 impl Session {
+    /// What differs from an earlier state. Takes `&mut` only to compare without copying.
+    pub fn redraw(&mut self, old: &mut Session) -> Redraw {
+        // The lock screen also follows what isn't in here: monitors and the lock itself.
+        if self.locked || old.locked {
+            return Redraw::All;
+        }
+        let moved = self.previews != old.previews || self.hovered != old.hovered;
+        let new = (std::mem::take(&mut self.previews), self.hovered.take());
+        (old.previews, old.hovered) = Default::default();
+        let same = self == old;
+        (self.previews, self.hovered) = new;
+        match (same, moved) {
+            (false, _) => Redraw::All,
+            (true, true) => Redraw::Previews,
+            (true, false) => Redraw::Nothing,
+        }
+    }
+
     pub fn app(&self, id: &str) -> Option<&App> {
         self.apps.iter().find(|a| a.id == id)
     }
@@ -365,7 +423,7 @@ pub struct Dialog {
 }
 
 /// A question of another program with something to type. Never what is typed.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct Prompt {
     /// Another one for each question, so that an answer can't go to a later one.
     pub id: u64,
@@ -389,7 +447,7 @@ pub struct Prompt {
     pub wiggles: u32,
 }
 
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct PromptField {
     pub label: String,
     /// Isn't to be seen.
@@ -404,7 +462,7 @@ pub struct PromptField {
 }
 
 /// What a field takes.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub enum Needs {
     #[default]
     Nothing,
@@ -561,7 +619,7 @@ mod tests {
 
     fn session() -> Session {
         Session {
-            apps: Arc::new(vec![
+            apps: Same::new(vec![
                 app("files", "Files"),
                 app("text", "Text Editor"),
                 app("web", "Web"),

@@ -1,5 +1,6 @@
 //! What Run a Command does with a line, and its history.
 
+use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
 
 use gio::prelude::*;
@@ -65,14 +66,28 @@ fn in_terminal(line: &str) -> Result<String, String> {
     }
 }
 
+/// Opens a panel of Tuna Settings, or of GNOME Settings where that isn't installed. Both go by the
+/// same names for the panels that the shell opens.
+pub fn settings_panel(panel: &str) {
+    let args = [panel.into()];
+    let started = start("tuna-settings".as_ref(), &args)
+        .or_else(|_| start("gnome-control-center".as_ref(), &args));
+    if let Err(e) = started {
+        eprintln!("runa-tuna: Settings did not start: {e}");
+    }
+}
+
 fn spawn(line: &str) -> Result<(), String> {
     let argv = glib::shell_parse_argv(line).map_err(|e| e.message().to_owned())?;
     let (program, args) = argv.split_first().ok_or("Text was empty")?;
-    let child = apps::application_command(program).args(args).spawn();
-    let child = child.map_err(|e| match e.kind() {
+    start(program, args).map_err(|e| match e.kind() {
         std::io::ErrorKind::NotFound => "Command not found".to_owned(),
         _ => e.to_string(),
-    })?;
+    })
+}
+
+fn start(program: &OsStr, args: &[OsString]) -> std::io::Result<()> {
+    let child = apps::application_command(program).args(args).spawn()?;
     // Its own scope, so that it outlives this shell.
     app_scope::place(&program.to_string_lossy(), child.id());
     if let Ok(pid) = i32::try_from(child.id()) {

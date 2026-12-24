@@ -1,6 +1,6 @@
 # RFC 0001: Runa Tuna, the shell on Rune
 
-- Status: Proof of concept built, on a branch; whether to go further is open
+- Status: Proof of concept built, on a branch; goes to Ohio as an extra, experimental session
 - Date: 2026-12-23
 - Decision: [ADR 0023](../adr/0023-runa-tuna-proof-of-concept.md)
 - Work: epic [#2570](https://github.com/tuna-os/tuna-desktop/issues/2570)
@@ -67,7 +67,7 @@ Still in the way:
   drawn by Mesa's software Vulkan, except one measurement on an AMD GPU.
 - **Rune has no releases and takes no pull requests.** The popup patch has to be carried.
 - **Icons with text in them are drawn without it**, so XTerm's, which is only text, is blank.
-- **The lock screen and the password dialogs need a security review** before Runa can be a real session.
+- **The lock screen and the password dialogs need a security review** before Runa can be anyone's usual session. Ohio offers it before that, as an extra one marked experimental, because the owner asked for it.
 
 Not measured: frame times, Orca, IBus, and GPUs other than AMD's.
 

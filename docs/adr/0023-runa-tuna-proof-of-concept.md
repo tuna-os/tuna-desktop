@@ -33,7 +33,11 @@ it. Tuna Desktop has no users whom a branch could break.
 
 ## Consequences
 
-- Until that review Runa is only for nested and headless use.
+- Until that review Runa is not for `main`. On 2026-12-24 the owner asked to ship it in TunaOS's
+  Ohio image all the same. It goes there as an extra session that a person has to pick at the
+  login screen, called experimental; Tuna Desktop's own session stays the default and is unchanged.
+- Runa follows `main` only where it has to. Ohio takes the compositor and the GTK shell from `main`
+  and only Runa from the branch; the compositor accepts a shell of an older control protocol.
 - Rune and rune-adwaita are pinned by revision, and one patch to Rune is carried.
 - `runa/` depends on several crates of this repository, and on files of the GTK shell, some
   of which were split for it. When the control protocol changes, the branch

@@ -16,12 +16,13 @@ use tuna_shell_control::{
 
 use crate::core;
 use crate::dialogs::{self, Run};
+use crate::guard;
 use crate::lock::Locker;
 use crate::overview::{self, Dash, Grid, Search};
 use crate::panel::{self, Panel};
 use crate::popups::{self, Popup};
 use crate::prompt::{self, PromptUi};
-use crate::session::{Cmd, Cmds, Session, Stuck};
+use crate::session::{Cmd, Cmds, Redraw, Session, Stuck};
 
 /// Space GNOME leaves under the app grid, for the dash.
 const GRID_BOTTOM: f32 = 127.0;
@@ -202,7 +203,12 @@ pub fn run() {
             keys: KeyPolicy::Exclusive,
             ..Default::default()
         })
-        .poll(panel::poll),
+        .poll(panel::poll)
+        .on_availability(|_, a, _| {
+            if a == Availability::Unavailable {
+                guard::failed();
+            }
+        }),
         Panel::new(cmds.clone()),
     );
     let parent = bar.clone();
@@ -211,6 +217,7 @@ pub fn run() {
         p.bar = Some(parent);
     });
     bar.show();
+    bar.after_presented(|_, _, _| guard::drawn());
 
     let locker = Locker::new(&mut app, &cmds);
     let keys = || OverlayOptions {
@@ -389,13 +396,23 @@ pub fn run() {
 
     // Runs on the session thread, after every change.
     let asked = RefCell::new(None);
-    let show = move |s: Arc<Session>| {
+    let show = move |s: Arc<Session>, redraw: Redraw| {
+        // The compositor draws the lock screen; nothing of ours may cover it.
+        let open = s.overview && !s.locked;
+        let next = s.clone();
+        previews
+            .handle
+            .update(move |v: &mut Popup, _| v.session = next);
+        previews.handle.resize(s.screen);
+        previews.set(open && !s.searching && !s.previews.is_empty());
+        if redraw != Redraw::All {
+            return;
+        }
+
         let next = s.clone();
         bar.update(move |p: &mut Panel, tx| p.set(next, tx));
         bar.show();
 
-        // The compositor draws the lock screen; nothing of ours may cover it.
-        let open = s.overview && !s.locked;
         let next = s.clone();
         search.handle.update(move |v: &mut Search, _| v.set(next));
         if search.set(open) {
@@ -419,13 +436,6 @@ pub fn run() {
         dash.handle.update(move |v: &mut Dash, _| v.session = next);
         dash.handle.resize(overview::dash_size(&s));
         dash.set(open);
-
-        let next = s.clone();
-        previews
-            .handle
-            .update(move |v: &mut Popup, _| v.session = next);
-        previews.handle.resize(s.screen);
-        previews.set(open && !s.searching && !s.previews.is_empty());
 
         let on = !s.locked;
         if on && s.switcher.is_some() {

@@ -20,6 +20,21 @@ Idle, neither shell uses any CPU or GPU. Runa takes less memory, starts later an
 as much for the overview. Memory is the process's own share (PSS); what the driver keeps on the GPU
 may not be in it.
 
+### What made it slower
+
+Found with software rendering, five openings and closings of the overview:
+
+- **The top bar was drawn far too often.** Its colours changed over Rune's usual 0.5 s, where GNOME
+  takes 0.25 s. That was most of the bar's frames: 552 frames with 1.24 s of CPU time became 463
+  with 0.87 s.
+- **Nothing is redrawn for news that changes nothing.** The session was published again for every
+  message of the compositor. Now it is compared first, and new window previews reach only the
+  previews.
+- **Later starts are quick, the first isn't.** Mesa compiles Rune's shaders once and keeps them:
+  2.1 s to the first top bar without its cache, 0.9 s with it, against 0.7 s for GTK.
+
+The table above is from before the first two.
+
 ## Running it
 
 ```sh
@@ -47,6 +62,9 @@ nothing happens.
 It can't test how Runa hands frames over on a GPU. Mesa's Vulkan driver for the CPU always gives
 windows to the compositor in ordinary memory (`sw_device` in its `lvp_wsi.c`), on vgem as well: that
 was tried first. Only a run on a real GPU covers it.
+
+Next to it, `runa/fallback`, `runa/settings` and `runa/accessible` run in sessions without a
+display.
 
 **By hand: speed on a real GPU,** the one in karnataka, through `tuna-os/cluster`'s runner
 `tuna-iso-gpu`:

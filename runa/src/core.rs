@@ -27,8 +27,8 @@ use crate::power::{self, EndSession, Wanted};
 use crate::prompts::Prompts;
 use crate::services::Services;
 use crate::session::{
-    App, Battery, Cmd, Dialog, Level, LockView, Notice, Osd, PowerAction, RunCommand, Session,
-    Stuck, Toggles, Window, WindowMenu, WindowRow, match_app,
+    App, Battery, Cmd, Dialog, Level, LockView, Notice, Osd, PowerAction, Redraw, RunCommand, Same,
+    Session, Stuck, Toggles, Window, WindowMenu, WindowRow, match_app,
 };
 use crate::shortcuts::{self, Does, Shortcuts};
 
@@ -46,10 +46,13 @@ const LOCK_AGAIN: Duration = Duration::from_millis(500);
 const EXPIRED: u32 = 1;
 const DISMISSED: u32 = 2;
 
-type Sink = Box<dyn Fn(Arc<Session>)>;
+type Sink = Box<dyn Fn(Arc<Session>, Redraw)>;
 
 /// Starts the session thread. `sink` runs on it, once per change.
-pub fn spawn(commands: async_channel::Receiver<Cmd>, sink: impl Fn(Arc<Session>) + Send + 'static) {
+pub fn spawn(
+    commands: async_channel::Receiver<Cmd>,
+    sink: impl Fn(Arc<Session>, Redraw) + Send + 'static,
+) {
     std::thread::Builder::new()
         .name("session".into())
         .spawn(move || run(commands, Box::new(sink)))
@@ -95,6 +98,8 @@ fn attach() -> Option<ControlClient> {
 struct Core {
     control: Option<ControlClient>,
     session: Session,
+    /// What the surfaces have.
+    drawn: Option<Session>,
     sink: Sink,
     entries: Vec<AppEntry>,
     center: Arc<Mutex<NotificationCenter>>,
@@ -158,6 +163,7 @@ fn run(commands: async_channel::Receiver<Cmd>, sink: Sink) {
             ..Default::default()
         },
         control,
+        drawn: None,
         sink,
         entries: Vec::new(),
         center,
@@ -246,7 +252,7 @@ fn show_again(core: &Shared) {
         let core = core.clone();
         glib::timeout_add_local_once(Duration::from_millis(wait), move || {
             let c = core.borrow();
-            (c.sink)(Arc::new(c.session.clone()));
+            (c.sink)(Arc::new(c.session.clone()), Redraw::All);
         });
     }
 }
@@ -428,7 +434,14 @@ fn refresh(core: &Shared) {
         c.session.banner = banner;
     }
     show_dialogs(c);
-    (c.sink)(Arc::new(c.session.clone()));
+    let redraw = match &mut c.drawn {
+        Some(drawn) => c.session.redraw(drawn),
+        None => Redraw::All,
+    };
+    c.drawn = Some(c.session.clone());
+    if redraw != Redraw::Nothing {
+        (c.sink)(Arc::new(c.session.clone()), redraw);
+    }
 }
 
 fn read_control(control: &ControlClient, session: &mut Session) {
@@ -1307,6 +1320,10 @@ fn open_app(c: &mut Core, id: &str, focus: bool) {
     }
 }
 
+/// The settings app of Tuna Desktop, and the one used where it isn't installed.
+pub const TUNA_SETTINGS: &str = "org.tunaos.Settings";
+pub const GNOME_SETTINGS: &str = "org.gnome.Settings";
+
 /// Big enough for search results, and for the dash on a screen of twice the density.
 fn app_icon(name: &str) -> Option<rune::Pixels> {
     adw::icon::picture(name, 96, 2, adw::shell::overview_text())
@@ -1330,6 +1347,10 @@ fn watch_apps(core: &Shared) {
                     icon: e.icon.as_deref().and_then(app_icon),
                 })
                 .collect();
+            // One Settings is enough: the one the shell opens.
+            if shown.iter().any(|a| a.id == TUNA_SETTINGS) {
+                shown.retain(|a| a.id != GNOME_SETTINGS);
+            }
             shown.sort_by_key(|a| a.name.to_lowercase());
             let _ = found.send_blocking((entries, shown, app_icon("application-x-executable")));
         });
@@ -1343,8 +1364,8 @@ fn watch_apps(core: &Shared) {
         while let Ok((entries, shown, no_icon)) = list.recv().await {
             let c = &mut *core.borrow_mut();
             c.entries = entries;
-            c.session.apps = Arc::new(shown);
-            c.session.no_icon = no_icon;
+            c.session.apps = Same::new(shown);
+            c.session.no_icon = Same::new(no_icon);
             let core = core.clone();
             glib::idle_add_local_once(move || refresh(&core));
         }
