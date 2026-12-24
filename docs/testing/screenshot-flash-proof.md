@@ -7,7 +7,7 @@ scripts/tuna-screenshot-flash-proof --compositor target/debug/tuna-compositor --
 
 It needs system Python with Pillow and PyGObject, Xvfb, scrot, xdotool, and D-Bus. CI runs it in the gtk-shell lane, and the parity ledger reads its `assertions.txt` for P-AN-10.
 
-The nested compositor supervises a fixture (`scripts/lib/tuna-screenshot-flash-client.py`) in the shell's place. The fixture opens the control session and declares its session-bus name there, as the shell does, and then calls the production screenshot service. `tuna-color-cast-client` encodes and decodes its control frames. A private display and bus isolate each run. This exercises real rendered pixels and saved PNGs; it does not exercise the GTK screenshot picker or physical display hardware.
+The nested compositor supervises a fixture (`scripts/lib/tuna-screenshot-flash-client.py`) in the shell's place. The fixture opens the control session and declares its session-bus name there, as the shell does, and then calls the production screenshot service. `tuna-color-cast-client` encodes and decodes its control frames. A private display and bus isolate each run. The runtime directory is a new one in `/tmp`, removed at the end: below a CI checkout the control socket's path would pass the 108-byte limit. This exercises real rendered pixels and saved PNGs; it does not exercise the GTK screenshot picker or physical display hardware.
 
 The gates:
 

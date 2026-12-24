@@ -617,7 +617,10 @@ OWNED = [
     ("scripts/tests/test_remote_security_failure_report.py", ["remote-security"]),
     ("scripts/tuna-gtk-accessibility-proof", ["gtk-shell"]),
     ("scripts/tuna-a11y-golden", ["gtk-shell"]),
-    ("scripts/tuna-wayland-info-compare", ["gtk-shell"]),
+    # G-WAYLAND-INFO in the nested session, V-WAYLAND-INFO in the installed
+    # one; the native list is an input of both.
+    ("scripts/tuna-wayland-info-compare", ["gtk-shell", "marlin-vm"]),
+    ("tests/protocols/marlin-gnome51-globals.tsv", [*CORE, "marlin-vm"]),
     ("scripts/lib/tuna-a11y-proof-guard.py", ["gtk-shell"]),
     # Sourced by every GTK proof run, journey's installed run included.
     ("scripts/lib/tuna-panel-dash-proof.sh", ["gtk-shell", "journey"]),
@@ -773,7 +776,9 @@ OWNED = [
     # H-TABLET-CYCLE's on three outputs (#1262).
     ("scripts/lib/tuna-uinput-tablet.py", ["drm-smoke", "hotplug"]),
     ("tests/settings/gnome51-peripherals-tablet.gschema.xml", ["drm-smoke", "hotplug"]),
-    # The uinput keyboard and touchpad emulators tuna-drm-smoke drives.
+    # D-TOUCHPAD-SWIPE's emulated clickpad, also V-TOUCHPAD-SWIPE's in the VM images.
+    ("scripts/lib/tuna-uinput-touchpad.py", ["drm-smoke", "marlin-vm"]),
+    # The uinput keyboard and pointer emulators tuna-drm-smoke drives.
     ("scripts/lib/tuna-uinput-*.py", ["drm-smoke"]),
     # D-TOUCHPAD-SWIPE's GTK client (P-IN-02): what a toolkit hears of
     # touchpad scrolls, swipes, pinches and holds.
