@@ -254,7 +254,8 @@ windows, Tuna's turns opaque), so Tuna keeps its own schema,
 | `overview blur`, `appfolder blur`, `lockscreen blur` | The lock screen is blurred as in GNOME 51 (sigma 20, brightness 0.65) unless `pipelines` are set: then, while the shell blur and `lockscreen blur` are on and high contrast is off, its background takes the lockscreen pipeline's radius and brightness (`SetLockBlur`, control 0.90), live, while locked too. Two deliberate differences: the brightness is capped at GNOME's 0.65, so the clock and the prompt never sit on a brighter backdrop than in GNOME, and without pipelines the root `sigma` and `brightness` are not used for it (Tuna's 12 and 1 would brighten it). Not yet: the lockscreen pipeline's colour, noise and other effects. The overview's backdrop is the wallpaper blurred with the overview pipeline's radius and brightness, fading in with the overview (`overview`, a cached CPU blur like the lock's); the app folder dialog is translucent and blurred (`app-folder`) |
 | Panel, dash, pop-up and app folder tints | GNOME's colours at brightness 1. A lower `brightness` darkens the worst backdrop (white), so each tint thins to the alpha that keeps the same contrast, by the brightness its own part is drawn at: the bar by the panel pipeline's, the dash and dock by dash-to-dock's, quick settings and every other pop-up but the screenshot UI's panel by popup's, the app folder dialog by appfolder's (all by the root `brightness` without pipelines). A `color` effect that lightens the backdrop is not counted. Blur my Shell's 0.6 leaves the bar about half as opaque, the dash about a fifth |
 | `applications blur`, `whitelist`, `enable-all`, `blacklist` | Honoured, as `org.tuna.shell.blur-my-shell.applications` at Blur my Shell's dconf path with its key names and types: while the shell blur is on, the compositor blurs behind the whole window (its frame, not its client-side shadow) of each app in `whitelist`, or of every app with `enable-all`, never of one in `blacklist`. Names match an app id or its last part, case-insensitively (`Ghostty` names `com.mitchellh.ghostty`). `blur` is off by default, as in Blur my Shell, so `enable-all` alone blurs nothing; Tuna's `whitelist` default holds Blueshell (`org.tunaos.blueshell`) and Ghostty. Apps that ask for a region themselves keep theirs. Blur my Shell's `opacity` and `dynamic-opacity` are not read: Tuna does not make windows translucent, only blurs behind ones that already are |
-| `static-blur`, `power-saver` | Not yet: the blur is drawn live each frame, as Mutter's is |
+| `power-saver` | Honoured, as `org.tuna.shell.blur-my-shell power-saver`, on by default as in Blur my Shell: while the power profile is Power Saver (power-profiles-daemon's `ActiveProfile`) nothing is blurred: the shell's own surfaces, the windows of `applications` and the overview, and the lock screen keeps GNOME's own look. The blur comes back live with another profile, or with the key false |
+| `static-blur` | Not yet: the blur is drawn live each frame, as Mutter's is |
 
 The shell sends the windows to blur behind with `SetBlurWindows`
 (control protocol 0.71); the compositor gives each matching toplevel a
@@ -308,7 +309,10 @@ frozen stripes behind it, by pixels alone, white text keeps 4.5:1, and
 G-SHELL-BLUR-RESIZE (resizing an X11 window with resize increments shows its
 columns and rows in the middle of it, the popup's layer commits a region,
 white text keeps 4.5:1, and `blur-my-shell/popup blur-resize-popups false`
-removes the region), and
+removes the region),
+G-SHELL-BLUR-POWER-SAVER (in the Power Saver profile no layer keeps a region
+and the bar is opaque; `blur-my-shell power-saver false`, or the balanced
+profile, brings the bar's blur back live), and
 G-SHELL-BLUR-OSK (the `tuna-osk` layer commits a region, white text keeps
 4.5:1, and `blur-my-shell/popup blur-keyboard false` or disabling the blur live
 removes it). G-SHELL-BLUR-LOCK there proves the lock screen: GNOME's look

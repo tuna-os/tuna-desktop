@@ -461,6 +461,10 @@ class Selection(unittest.TestCase):
         self.assertIn("blur-parity", pr("crates/shell-gtk/src/blur_my_shell.rs"))
         self.assertIn("blur-parity", pr("crates/shell-gtk/src/resize_popup.rs"))
         self.assertIn("blur-parity", pr("crates/compositor/src/windows/resize_popup.rs"))
+        # G-SHELL-BLUR-POWER-SAVER, beside gtk-shell's G-QS-POWER.
+        for path in ("crates/shell-gtk/src/services.rs", "scripts/lib/tuna-service-stubs.py"):
+            self.assertIn("blur-parity", pr(path, run=0), path)
+            self.assertIn("gtk-shell", pr(path, run=0), path)
         self.assertNotIn("blur-parity", pr("crates/compositor/src/occlusion.rs", run=0))
         # The real-GTK session restore gate (#1631): its harness and pinned
         # GTK build alone, and the window session code beside the code lanes.
