@@ -5538,8 +5538,12 @@ impl Runtime {
         }
         let path =
             crate::screenshot::target_path(requested, &crate::screenshot::jiff_like::Stamp::now())?;
-        let (w, h, rgba) =
-            self.render_window_pixels(id, None, smithay::backend::allocator::Fourcc::Abgr8888)?;
+        let (w, h, rgba) = self.render_window_pixels(
+            id,
+            None,
+            smithay::backend::allocator::Fourcc::Abgr8888,
+            None,
+        )?;
         crate::screenshot::save_png(&path, w as u32, h as u32, &rgba).ok()?;
         eprintln!(
             "tuna-compositor: window screenshot saved to {}",
@@ -5595,9 +5599,12 @@ impl Runtime {
                 .window(id)
                 .map(|w| w.title.clone())
                 .unwrap_or_default();
-            let Some((w, h, rgba)) =
-                self.render_window_pixels(id, None, smithay::backend::allocator::Fourcc::Abgr8888)
-            else {
+            let Some((w, h, rgba)) = self.render_window_pixels(
+                id,
+                None,
+                smithay::backend::allocator::Fourcc::Abgr8888,
+                None,
+            ) else {
                 continue;
             };
             let path = directory.join(format!("window-{id}.png"));
@@ -5749,12 +5756,15 @@ impl Runtime {
 
     /// Render one window offscreen with its visible geometry at (0, 0),
     /// into `size` physical pixels (default: the window's own), and read
-    /// it back in `fourcc` byte order. Never while locked.
+    /// it back in `fourcc` byte order, with the pointer's hotspot drawn at
+    /// `pointer` in the buffer when there is one (embedded screen casts
+    /// only; screenshots pass none). Never while locked.
     fn render_window_pixels(
         &mut self,
         id: u64,
         size: Option<(i32, i32)>,
         fourcc: smithay::backend::allocator::Fourcc,
+        pointer: Option<(i32, i32)>,
     ) -> Option<(i32, i32, Vec<u8>)> {
         use smithay::backend::renderer::{ExportMem, Offscreen};
         if self.is_locked() {
@@ -5768,11 +5778,22 @@ impl Runtime {
             scale,
         };
         let wellbeing = self.wellbeing_effects.sample(self.animation_clock.now());
+        let pointer = pointer.map(|at| (self.session_pointer(), at));
+        let now = self.animation_clock.now();
         let renderer = match &mut self.backend {
             Backend::Winit(backend) => backend.renderer(),
             #[cfg(feature = "drm")]
             Backend::Drm(drm) => drm.renderer_mut(),
         };
+        let pointer_sprite = pointer.map(|(what, (x, y))| {
+            self.cursor.sprite_at(
+                renderer,
+                &what,
+                (f64::from(x), f64::from(y)).into(),
+                scale,
+                now,
+            )
+        });
         let color_effect = crate::wellbeing_effects::FrameColor::new(renderer, wellbeing, None);
         let colors = crate::color_render::ColorFrame::for_capture(renderer, &mut self.state);
         // Surface-local origin such that the window geometry (inside any
@@ -5822,6 +5843,10 @@ impl Runtime {
                 &[],
             )
             .ok()?;
+            if let Some(sprite) = pointer_sprite.as_ref() {
+                let full = [Rectangle::from_size(size)];
+                crate::cursor::draw_sprite(&mut frame, sprite, scale, &full, None).ok()?;
+            }
             let _ = frame.finish().ok()?;
         }
         let mapping = renderer
@@ -6097,6 +6122,7 @@ impl Runtime {
             cards,
             excluded,
         );
+        elements.blur_clones(&self.state, &previews, view.scale);
         let paper = backdrop(
             &mut self.wallpaper,
             renderer,
@@ -6292,6 +6318,40 @@ impl Runtime {
         let pointer = self.manager.pointer_pos();
         let position =
             crate::screencast::frame_position((pointer.x, pointer.y), offset, scale, source)?;
+        self.cursor_sample_at(position, scale)
+    }
+
+    /// Where a `size` frame of window `id` has the pointer, and the
+    /// window's scale. `None` while locked, while there is no pointer
+    /// [on screen](Self::pointer_on_screen), while the magnifier is on (as
+    /// for monitor casts) and while the pointer is not
+    /// [in the stream](crate::windows::Manager::window_stream_pointer).
+    fn window_pointer(&mut self, id: u64, size: (i32, i32)) -> Option<((i32, i32), f64)> {
+        if self.is_locked() || self.magnifier.is_on() || !self.pointer_on_screen() {
+            return None;
+        }
+        let (_, scale) = self.window_pixel_size(id)?;
+        let excluded = self.manager.capture_excluded();
+        let (placement, shadow) = self
+            .manager
+            .window_stream_pointer(&self.state, id, &excluded)?;
+        let pointer = self.manager.pointer_pos();
+        let position = crate::screencast::window_frame_position(
+            (pointer.x, pointer.y),
+            placement,
+            (shadow.x, shadow.y),
+            scale,
+            size,
+        )?;
+        Some((position, scale))
+    }
+
+    /// The metadata for a pointer at `position` in a frame at `scale`.
+    fn cursor_sample_at(
+        &mut self,
+        position: (i32, i32),
+        scale: f64,
+    ) -> Option<crate::screencast::CursorSample> {
         if matches!(self.session_pointer(), crate::cursor::Pointer::Hidden) {
             return Some(crate::screencast::CursorSample::hidden(position));
         }
@@ -6599,7 +6659,17 @@ impl Runtime {
                     let (w, h) = size;
                     Some((w, h, vec![0; w.max(0) as usize * h.max(0) as usize * 4]))
                 }
-                CastTarget::Window(id) => self.render_window_pixels(*id, Some(size), fourcc),
+                CastTarget::Window(id) => {
+                    let pointer = (embed || metadata)
+                        .then(|| self.window_pointer(*id, size))
+                        .flatten();
+                    let drawn = pointer.filter(|_| embed).map(|(at, _)| at);
+                    let frame = self.render_window_pixels(*id, Some(size), fourcc, drawn);
+                    if let Some((at, scale)) = pointer.filter(|_| metadata && frame.is_some()) {
+                        cursor = self.cursor_sample_at(at, scale);
+                    }
+                    frame
+                }
                 CastTarget::Monitor(connector) => {
                     #[cfg(not(feature = "drm"))]
                     let _ = connector;
@@ -10350,6 +10420,7 @@ impl Runtime {
                         cards,
                         &HashSet::new(),
                     );
+                    elements.blur_clones(&self.state, &previews, view.scale);
                     let paper = backdrop(
                         &mut self.wallpaper,
                         renderer,
@@ -10573,7 +10644,7 @@ impl Runtime {
                             &mut self.state.protocols.background_effects,
                             &self.wake,
                         ) {
-                            elements.blur.clear();
+                            elements.clear_blur();
                         }
                         let drew = match (zoom_plan.as_ref(), zoomed) {
                             (Some(plan), Some((scene, zoom, drew))) => {
@@ -10883,6 +10954,7 @@ impl Runtime {
                         cards,
                         &HashSet::new(),
                     );
+                    elements.blur_clones(&self.state, &previews, view.scale);
                     let paper = backdrop(
                         &mut self.wallpaper,
                         renderer,
@@ -11307,7 +11379,7 @@ impl Runtime {
                             &mut self.state.protocols.background_effects,
                             &self.wake,
                         ) {
-                            elements.blur.clear();
+                            elements.clear_blur();
                         }
                         let drew = match (zoom_plan.as_ref(), zoomed) {
                             (Some(plan), Some((scene, zoom, drew))) => {
@@ -12126,6 +12198,10 @@ struct Scene {
     owners: Vec<Option<u64>>,
     /// Surfaces with an ext-background-effect blur region, by element.
     blur: Vec<crate::background_blur::Behind>,
+    /// The same for the window clones drawn with this scene, by element:
+    /// the overview's previews and `top` (the switcher's thumbnails).
+    preview_blur: Vec<crate::background_blur::Behind>,
+    top_blur: Vec<crate::background_blur::Behind>,
     /// Their sample areas, for damage tracking only (never drawn): a
     /// region that changes or moves repaints old and new areas.
     blur_markers: Vec<smithay::backend::renderer::element::solid::SolidColorRenderElement>,
@@ -12174,6 +12250,68 @@ impl BlurSources {
     }
 }
 
+/// `surface`'s blur under element `index` of a pass at `scale`, drawn by
+/// `element` on `quad`: its region and radius scale as the surface does.
+fn blur_behind(
+    surface: &crate::background_effect::Blurred,
+    index: usize,
+    element: &PreviewElement,
+    quad: Rectangle<f64, smithay::utils::Physical>,
+    scale: f64,
+    look: Option<crate::wallpaper::StillLook>,
+) -> crate::background_blur::Behind {
+    use smithay::backend::renderer::element::Element;
+    let sx = quad.size.w / f64::from(surface.size.w);
+    let sy = quad.size.h / f64::from(surface.size.h);
+    let drawn = element.geometry(scale.into());
+    let rects = crate::background_blur::quad_rects(&surface.rects, quad, drawn, sx, sy);
+    let (radius, brightness, effects) = match (surface.styled, surface.style) {
+        (true, Some(style)) => (style.radius, style.brightness, style.effects),
+        _ => (
+            crate::background_blur::BLUR_RADIUS,
+            1.0,
+            crate::background_blur::EffectParams::default(),
+        ),
+    };
+    let frame_scale = sx.max(sy);
+    crate::background_blur::Behind {
+        index,
+        rects,
+        radius: (radius * frame_scale) as f32,
+        alpha: element.alpha(),
+        brightness,
+        effects: effects.scaled(frame_scale as f32),
+        look,
+        still: None,
+        marker: surface.marker.clone(),
+        commit: surface.commit,
+    }
+}
+
+/// The blurs of window clones (front to back), one per clone of a surface
+/// with a committed region. Blur my Shell's whole-window blur is not
+/// among them.
+fn clone_blurs(
+    blurred: &[crate::background_effect::Blurred],
+    clones: &[PreviewElement],
+    scale: f64,
+) -> Vec<crate::background_blur::Behind> {
+    use smithay::backend::renderer::element::Element;
+    clones
+        .iter()
+        .enumerate()
+        .filter_map(|(index, element)| {
+            let surface = blurred
+                .iter()
+                .find(|b| !b.styled && b.id == *element.id())
+                .filter(|b| b.size.w > 0 && b.size.h > 0)?;
+            let quad = element.exact(scale.into());
+            let behind = blur_behind(surface, index, element, quad, scale, None);
+            (!behind.rects.is_empty()).then_some(behind)
+        })
+        .collect()
+}
+
 /// A size-change snapshot, drawn at scale 1.
 type SnapshotElement = smithay::backend::renderer::element::texture::TextureRenderElement<
     smithay::backend::renderer::gles::GlesTexture,
@@ -12199,6 +12337,8 @@ impl Scene {
             dim_program: None,
             owners: vec![None; above],
             blur: Vec::new(),
+            preview_blur: Vec::new(),
+            top_blur: Vec::new(),
             blur_markers: Vec::new(),
             stills: Vec::new(),
         }
@@ -12228,34 +12368,11 @@ impl Scene {
             .unwrap_or(index);
             // Logical surface pixels to frame pixels, rescaling included.
             let geometry = element.geometry(scale.into());
-            let sx = f64::from(geometry.size.w) / f64::from(surface.size.w);
-            let sy = f64::from(geometry.size.h) / f64::from(surface.size.h);
-            let rects = crate::background_blur::frame_rects(&surface.rects, geometry, sx, sy);
-            let (radius, brightness, effects) = match (surface.styled, surface.style) {
-                (true, Some(style)) => (style.radius, style.brightness, style.effects),
-                _ => (
-                    crate::background_blur::BLUR_RADIUS,
-                    1.0,
-                    crate::background_blur::EffectParams::default(),
-                ),
-            };
-            let frame_scale = sx.max(sy);
             let look = surface
                 .style
                 .filter(|_| surface.still)
                 .and_then(|style| style.still_look(scale));
-            let behind = crate::background_blur::Behind {
-                index: under,
-                rects,
-                radius: (radius * frame_scale) as f32,
-                alpha: element.alpha(),
-                brightness,
-                effects: effects.scaled(frame_scale as f32),
-                look,
-                still: None,
-                marker: surface.marker.clone(),
-                commit: surface.commit,
-            };
+            let behind = blur_behind(surface, under, element, geometry.to_f64(), scale, look);
             let Some(mark) = behind.mark() else {
                 continue;
             };
@@ -12263,6 +12380,40 @@ impl Scene {
             self.blur.push(behind);
         }
         self
+    }
+
+    /// The blurs of the window clones drawn with this scene, the
+    /// overview's `previews` and the switcher's `top`: Mutter paints a
+    /// surface's blur in every clone of it, scaled with the clone. Only
+    /// the regions clients committed (no blurred surface: no work).
+    fn blur_clones(&mut self, state: &State, previews: &[PreviewElement], scale: f64) {
+        if previews.is_empty() && self.top.is_empty() {
+            return;
+        }
+        let blurred = state.protocols.background_effects.blurred();
+        if blurred.is_empty() {
+            return;
+        }
+        self.preview_blur = clone_blurs(&blurred, previews, scale);
+        self.top_blur = clone_blurs(&blurred, &self.top, scale);
+        let marks = self.preview_blur.iter().chain(&self.top_blur);
+        self.blur_markers
+            .extend(marks.filter_map(crate::background_blur::Behind::mark));
+    }
+
+    /// Draw no blur: the renderer cannot.
+    fn clear_blur(&mut self) {
+        self.blur.clear();
+        self.preview_blur.clear();
+        self.top_blur.clear();
+    }
+
+    /// Every blur of the frame, the clones' included.
+    fn all_blurs(&self) -> impl Iterator<Item = &crate::background_blur::Behind> {
+        self.blur
+            .iter()
+            .chain(&self.preview_blur)
+            .chain(&self.top_blur)
     }
 
     /// Blur my Shell's static blur: give each surface that asks for it the
@@ -12309,7 +12460,7 @@ impl Scene {
 
     /// Whether a blur reads what is beneath its surface.
     fn blurs_live(&self) -> bool {
-        self.blur.iter().any(|blur| blur.still.is_none())
+        self.all_blurs().any(|blur| blur.still.is_none())
     }
 
     /// The surfaces drawn with a blur on `output`, by element, and whether
@@ -12339,7 +12490,9 @@ impl Scene {
             return damage;
         }
         crate::native_repaint::coalesce(crate::background_blur::expand_damage(
-            damage, &self.blur, output,
+            damage,
+            self.all_blurs(),
+            output,
         ))
     }
 
@@ -14113,6 +14266,8 @@ fn scene_elements(
         snapshots,
         owners: crate::layer::front_to_back(owners),
         blur: Vec::new(),
+        preview_blur: Vec::new(),
+        top_blur: Vec::new(),
         blur_markers: Vec::new(),
         stills: Vec::new(),
     }
@@ -14306,22 +14461,36 @@ struct Target<'a> {
 
 /// Draw window clones (front to back) over their occlusion `plan`, each
 /// at its own window's brightness: runs of equal brightness share a pass.
+#[allow(clippy::too_many_arguments)]
 fn draw_clones(
     frame: &mut smithay::backend::renderer::gles::GlesFrame<'_, '_>,
+    output: Rectangle<i32, smithay::utils::Physical>,
     scale: f64,
     clones: &[PreviewElement],
     plan: &[Vec<Rectangle<i32, smithay::utils::Physical>>],
+    blurs: &[crate::background_blur::Behind],
     colors: &crate::color_render::ColorFrame,
     effects: crate::color_render::Effects<'_>,
     opaque: bool,
 ) -> Result<(), smithay::backend::renderer::gles::GlesError> {
+    let blur_of = |index: usize| blurs.iter().find(|blur| blur.index == index);
     let mut end = clones.len();
     while end > 0 {
         let brightness = clones[end - 1].brightness();
-        let start = clones[..end]
-            .iter()
-            .rposition(|clone| clone.brightness() != brightness)
+        // A blur reads what is beneath its clone: that clone starts a
+        // run, after its blur is painted.
+        let start = (0..end - 1)
+            .rev()
+            .find(|&at| clones[at].brightness() != brightness || blur_of(at).is_some())
             .map_or(0, |other| other + 1);
+        if let Some(blur) = blur_of(end - 1) {
+            let under: Vec<_> = blur
+                .rects
+                .iter()
+                .flat_map(|rect| plan[end - 1].iter().filter_map(|v| v.intersection(*rect)))
+                .collect();
+            crate::background_blur::draw_behind(frame, blur, &under, output)?;
+        }
         crate::color_render::draw_planned(
             frame,
             scale,
@@ -14414,7 +14583,7 @@ fn draw_scene(
         .map(|(_, e)| recolor_solid(e))
         .collect();
     let bell_plan = occlusion.plan(1.0, &fullscreen_bell);
-    let top_plan = occlusion.plan(scale, &scene.top);
+    let top_plan = plan_clones(&mut occlusion, scale, &scene.top, &scene.top_blur);
     // Beneath the tile preview, the preview (blended), then the
     // dragged window and the layers over it, each half with the
     // size-change snapshots among its elements (#496).
@@ -14427,7 +14596,7 @@ fn draw_scene(
     let (over_plan, over_shown) = plan_slots(&mut occlusion, scale, scene, &over);
     let tile_plan = occlusion.plan(1.0, &scene.tile);
     let (under_plan, under_shown) = plan_slots(&mut occlusion, scale, scene, &under);
-    let previews_plan = occlusion.plan(scale, previews);
+    let previews_plan = plan_clones(&mut occlusion, scale, previews, &scene.preview_blur);
     // Solid shapes under the surfaces (overview cards, hover ring).
     let decor_plan: Vec<_> = decor
         .iter()
@@ -14456,9 +14625,11 @@ fn draw_scene(
     };
     draw_clones(
         frame,
+        output,
         scale,
         previews,
         &previews_plan,
+        &scene.preview_blur,
         colors,
         effects,
         opaque,
@@ -14481,7 +14652,18 @@ fn draw_scene(
         frame, output, scale, scene, &over, &over_plan, tint, colors, opaque,
     )
     .map_err(error)?;
-    draw_clones(frame, scale, &scene.top, &top_plan, colors, effects, opaque).map_err(error)?;
+    draw_clones(
+        frame,
+        output,
+        scale,
+        &scene.top,
+        &top_plan,
+        &scene.top_blur,
+        colors,
+        effects,
+        opaque,
+    )
+    .map_err(error)?;
     draw_planned::<GlesRenderer, _>(frame, 1.0, &fullscreen_bell, &bell_plan, opaque)
         .map_err(error)?;
     draw_planned::<GlesRenderer, _>(
@@ -14620,6 +14802,31 @@ fn scene_slots(
         }
     }
     slots
+}
+
+/// The repaint plan of window clones (front to back); what a clone's blur
+/// reads repaints beneath it.
+fn plan_clones(
+    occlusion: &mut crate::occlusion::Occlusion,
+    scale: f64,
+    clones: &[PreviewElement],
+    blurs: &[crate::background_blur::Behind],
+) -> Vec<Vec<crate::occlusion::PhysicalRect>> {
+    clones
+        .iter()
+        .enumerate()
+        .map(|(index, clone)| {
+            let plan = occlusion.plan(scale, std::slice::from_ref(clone)).remove(0);
+            if let Some(sample) = blurs
+                .iter()
+                .find(|blur| blur.index == index)
+                .and_then(crate::background_blur::Behind::sample)
+            {
+                occlusion.uncover(&[sample]);
+            }
+            plan
+        })
+        .collect()
 }
 
 /// Each slot's repaint plan, and whether it shows on the output.

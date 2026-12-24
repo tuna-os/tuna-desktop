@@ -18,6 +18,8 @@
 //!   and hears `repeated` keys until the release and none after it; the
 //!   version 9 one is told the seat's rate and hears the press and the
 //!   release alone, as Mutter 51 sends them.
+//! - `background-blur-clone --state FILE`: a clear window over a subsurface
+//!   of bars, the window's left half a blur region, held for the overview.
 //! - `background-blur --state FILE`: ext_background_effect_manager_v1
 //!   offers blur; a maximized window of one-pixel stripes is mapped with a
 //!   clear window above it whose whole surface is a blur region. Prints
@@ -98,6 +100,8 @@ use wayland_client::{
         wl_seat::WlSeat,
         wl_shm::{self, WlShm},
         wl_shm_pool::WlShmPool,
+        wl_subcompositor::WlSubcompositor,
+        wl_subsurface::WlSubsurface,
         wl_surface::WlSurface,
     },
     Connection, Dispatch, EventQueue, Proxy, QueueHandle,
@@ -180,6 +184,9 @@ enum Fill {
     Solid(u32),
     /// One-pixel black and white vertical stripes.
     Stripes,
+    /// Eight-pixel black and white vertical bars, which still show as
+    /// bars in a scaled window clone.
+    Bars,
     /// Left half red, right half green.
     Halves,
     /// Fully transparent.
@@ -372,6 +379,8 @@ fn buffer(probe: &Probe, qh: &QueueHandle<Probe>, fill: Fill, (w, h): (i32, i32)
             Fill::Solid(color) => color,
             Fill::Stripes if x % 2 == 0 => 0xff00_0000,
             Fill::Stripes => 0xffff_ffff,
+            Fill::Bars if (x / 8) % 2 == 0 => 0xff00_0000,
+            Fill::Bars => 0xffff_ffff,
             Fill::Halves if x < w / 2 => 0xffe0_1b24,
             Fill::Halves => 0xff33_d17a,
             Fill::Clear => 0,
@@ -808,6 +817,43 @@ fn background_blur(state: &Path) {
         state,
         "tuna-probe-blur-frost",
         "the frost window to map",
+        |_| true,
+    );
+    hold(&mut client)
+}
+
+/// A clear window over a subsurface of bars below it, the left half of the
+/// window a blur region: overview previews never overlap, so what a clone
+/// blurs has to be in the window itself.
+fn background_blur_clone(state: &Path) {
+    const SIZE: (i32, i32) = (480, 320);
+    let mut client = Client::connect();
+    let manager: ExtBackgroundEffectManagerV1 = client.bind("ext_background_effect_manager_v1", 1);
+    let subcompositor: WlSubcompositor = client.bind("wl_subcompositor", 1);
+    client.until("the background effect capabilities", |p| {
+        p.blur_capabilities.is_some()
+    });
+    let wm: XdgWmBase = client.bind("xdg_wm_base", 1);
+    let index = client.window(&wm, "tuna-probe-blur-clone", Fill::Clear, SIZE);
+    let surface = client.probe.windows[index].surface.clone();
+    let qh = client.qh();
+    let compositor = client.probe.compositor.clone().unwrap();
+    let below = compositor.create_surface(&qh, ());
+    let subsurface = subcompositor.get_subsurface(&below, &surface, &qh, ());
+    subsurface.place_below(&surface);
+    below.attach(Some(&buffer(&client.probe, &qh, Fill::Bars, SIZE)), 0, 0);
+    below.commit();
+    let effect = manager.get_background_effect(&surface, &qh, ());
+    let region: WlRegion = compositor.create_region(&qh, ());
+    region.add(0, 0, SIZE.0 / 2, SIZE.1);
+    effect.set_blur_region(Some(&region));
+    region.destroy();
+    surface.commit();
+    await_state(
+        &mut [&mut client],
+        state,
+        "tuna-probe-blur-clone",
+        "the window to map",
         |_| true,
     );
     hold(&mut client)
@@ -1835,6 +1881,7 @@ fn main() {
         Some("wl-fixes") => wl_fixes(),
         Some("wl-seat-10") => wl_seat_10(&need_state()),
         Some("background-blur") => background_blur(&need_state()),
+        Some("background-blur-clone") => background_blur_clone(&need_state()),
         Some("syncobj-unoffered") => syncobj_unoffered(),
         #[cfg(feature = "xwayland")]
         Some("xwayland-grab") => match (args.get(1), args.get(2)) {
@@ -2048,6 +2095,8 @@ wayland_client::delegate_noop!(Probe: ignore WlShmPool);
 wayland_client::delegate_noop!(Probe: ignore WlBuffer);
 wayland_client::delegate_noop!(Probe: ignore WlSurface);
 wayland_client::delegate_noop!(Probe: ignore WlRegion);
+wayland_client::delegate_noop!(Probe: WlSubcompositor);
+wayland_client::delegate_noop!(Probe: WlSubsurface);
 wayland_client::delegate_noop!(Probe: WlFixes);
 wayland_client::delegate_noop!(Probe: ZxdgExporterV1);
 wayland_client::delegate_noop!(Probe: ZxdgImporterV1);

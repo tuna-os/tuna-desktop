@@ -19,6 +19,7 @@ use wayland_client::{
         wl_buffer::WlBuffer,
         wl_callback::WlCallback,
         wl_compositor::WlCompositor,
+        wl_region::WlRegion,
         wl_registry::{self, WlRegistry},
         wl_shm::{Format, WlShm},
         wl_shm_pool::WlShmPool,
@@ -27,6 +28,10 @@ use wayland_client::{
         wl_surface::WlSurface,
     },
     Connection, Dispatch, EventQueue, Proxy, QueueHandle,
+};
+use wayland_protocols::ext::background_effect::v1::client::{
+    ext_background_effect_manager_v1::ExtBackgroundEffectManagerV1,
+    ext_background_effect_surface_v1::ExtBackgroundEffectSurfaceV1,
 };
 use wayland_protocols::xdg::dialog::v1::client::{
     xdg_dialog_v1::XdgDialogV1, xdg_wm_dialog_v1::XdgWmDialogV1,
@@ -53,6 +58,7 @@ struct Globals {
     xdg_base: Option<XdgWmBase>,
     layer_shell: Option<ZwlrLayerShellV1>,
     dialogs: Option<XdgWmDialogV1>,
+    effects: Option<ExtBackgroundEffectManagerV1>,
     synced: bool,
     /// `xdg_surface` configures acked so far.
     configures: u32,
@@ -83,6 +89,9 @@ impl Dispatch<WlRegistry, ()> for Globals {
             "wl_shm" => state.shm = Some(registry.bind(name, 1, qh, ())),
             "xdg_wm_base" => state.xdg_base = Some(registry.bind(name, version.min(6), qh, ())),
             "xdg_wm_dialog_v1" => state.dialogs = Some(registry.bind(name, 1, qh, ())),
+            "ext_background_effect_manager_v1" => {
+                state.effects = Some(registry.bind(name, 1, qh, ()))
+            }
             "zwlr_layer_shell_v1" => {
                 state.layer_shell = Some(registry.bind(name, version.min(4), qh, ()))
             }
@@ -194,6 +203,9 @@ empty!(
     ZwlrLayerShellV1,
     XdgWmDialogV1,
     XdgDialogV1,
+    WlRegion,
+    ExtBackgroundEffectManagerV1,
+    ExtBackgroundEffectSurfaceV1,
 );
 
 /// One client connection.
@@ -1714,4 +1726,236 @@ fn a_window_hidden_from_captures_is_left_out_of_every_scene_but_the_screens() {
         assert_eq!(on_screen, 1);
         assert_eq!(shown(&s, &mut renderer, &capture), (vec![other], 1, 1, 0));
     }
+}
+
+/// Mutter paints a surface's background blur inside the surface actor's own
+/// paint (meta-surface-content.c), so the window clones blur too, their
+/// region and radius scaled with them: the overview's previews and the
+/// Alt+Tab switcher's thumbnails.
+#[cfg(feature = "drm")]
+#[test]
+fn window_clones_blur_what_is_behind_their_blur_region() {
+    use smithay::backend::{
+        allocator::Fourcc,
+        renderer::{gles::GlesTexture, Bind, ExportMem, Offscreen, Renderer},
+    };
+    const W: i32 = 160;
+    const H: i32 = 96;
+    let Some(mut renderer) = headless_renderer() else {
+        eprintln!("no surfaceless EGL: skipped");
+        return;
+    };
+    let mut s = Session::new();
+    let surface = s.app.surface();
+    let base = s.app.globals.xdg_base.clone().unwrap();
+    let xdg = base.get_xdg_surface(&surface, &s.app.qh, ());
+    let _toplevel = xdg.get_toplevel(&s.app.qh, ());
+    surface.commit();
+    s.pump(|s| s.app.globals.configures >= 1);
+    let server = s.app.server_surface(&s.comp, &surface);
+    let id = s
+        .manager
+        .window_ids()
+        .find(|id| s.manager.surface_of(*id).as_ref() == Some(&server))
+        .unwrap();
+    let size = s.manager.geometry(id).unwrap().size;
+    // A clear window: all that shows in its clone is the blur.
+    s.app.fill(&surface, size.w, size.h, [0; 4]);
+    s.roundtrip();
+    let effects = &mut s.comp.state.protocols.background_effects;
+    effects.set_blur_supported(true);
+    let manager = s.app.globals.effects.clone().unwrap();
+    let effect = manager.get_background_effect(&surface, &s.app.qh, ());
+    let compositor = s.app.globals.compositor.clone().unwrap();
+
+    let view = View {
+        offset: (0, 0),
+        scale: 1.0,
+    };
+    let slot = Rectangle::new((16, 16).into(), (64, 48).into());
+    let preview = |clip| crate::overview::OverviewLayout {
+        previews: vec![crate::overview::Preview {
+            id,
+            rect: slot,
+            exact: slot.to_f64(),
+            scale: 64.0 / f64::from(size.w),
+            active: false,
+            alpha: 1.0,
+            clip,
+        }],
+        ..Default::default()
+    };
+    // One-pixel white stripes on black, under the clones.
+    let stripes = [(
+        Color32F::new(1.0, 1.0, 1.0, 1.0),
+        (0..W / 2)
+            .map(|x| Rectangle::new((2 * x, 0).into(), (1, H).into()))
+            .collect::<Vec<_>>(),
+    )];
+    // The mean step between neighbouring pixels of row `y` over `x`:
+    // about 255 across sharp stripes, near 0 where they are blurred.
+    let step = |pixels: &[u8], x: std::ops::Range<i32>, y: i32| {
+        let red = |x: i32| i32::from(pixels[((y * W + x) * 4) as usize]);
+        let count = x.len() as i32;
+        x.map(|x| (red(x + 1) - red(x)).abs()).sum::<i32>() / count
+    };
+    let mut draw =
+        |s: &Session, layout: Option<&crate::overview::OverviewLayout>, thumbnails: &[_]| {
+            let mut mipmaps = crate::scaled_surface::Mipmaps::default();
+            let mut scene = scene_elements(
+                &mut renderer,
+                &s.manager,
+                &mut mipmaps,
+                &Default::default(),
+                &s.comp.state,
+                view,
+                true,
+                // The overview's scene has no windows of its own.
+                Some(&Default::default()),
+                None,
+                None,
+                Ghosts::Omitted,
+                &HashSet::new(),
+            );
+            scene.top = switcher_elements(
+                &mut renderer,
+                &mut mipmaps,
+                &s.comp.state,
+                &s.manager,
+                view,
+                thumbnails,
+                &HashSet::new(),
+            );
+            let previews = preview_elements(
+                &mut renderer,
+                &mut mipmaps,
+                &s.manager,
+                view,
+                layout,
+                &HashSet::new(),
+            );
+            scene.blur_clones(&s.comp.state, &previews, view.scale);
+            let output = Rectangle::from_size((W, H).into());
+            let mut texture: GlesTexture = renderer
+                .create_buffer(Fourcc::Abgr8888, (W, H).into())
+                .unwrap();
+            let mut target = renderer.bind(&mut texture).unwrap();
+            let mut frame = renderer
+                .render(&mut target, output.size, Transform::Normal)
+                .unwrap();
+            draw_scene(
+                &mut frame,
+                Color32F::BLACK,
+                &[],
+                &scene,
+                Target {
+                    output,
+                    damage: &[output],
+                    scale: 1.0,
+                    blank_alpha: 0.0,
+                    tint: None,
+                    colors: &Default::default(),
+                    opaque: false,
+                },
+                &stripes,
+                &previews,
+            )
+            .unwrap();
+            let _ = frame.finish().unwrap();
+            let mapping = renderer
+                .copy_framebuffer(
+                    &target,
+                    Rectangle::from_size((W, H).into()),
+                    Fourcc::Abgr8888,
+                )
+                .unwrap();
+            let pixels = renderer.map_texture(&mapping).unwrap().to_vec();
+            // What a change under one pixel of the clone repaints.
+            let damage =
+                scene.blur_damage(vec![Rectangle::new((40, 40).into(), (1, 1).into())], output);
+            (pixels, scene.blurs_live(), damage)
+        };
+    let commit_region = |s: &mut Session, rect: Option<(i32, i32, i32, i32)>| {
+        let region = rect.map(|(x, y, w, h)| {
+            let region = compositor.create_region(&s.app.qh, ());
+            region.add(x, y, w, h);
+            region
+        });
+        effect.set_blur_region(region.as_ref());
+        surface.commit();
+        s.roundtrip();
+    };
+    let inside = 20..76;
+    let beside = 100..150;
+
+    // No region: a sharp clone, and nothing extra to draw or repaint.
+    let layout = preview(None);
+    let (pixels, live, damage) = draw(&s, Some(&layout), &[]);
+    assert!(step(&pixels, inside.clone(), 40) > 128);
+    assert!(!live);
+    assert_eq!(damage.len(), 1);
+
+    commit_region(&mut s, Some((0, 0, size.w, size.h)));
+    let (pixels, live, damage) = draw(&s, Some(&layout), &[]);
+    assert!(
+        step(&pixels, inside.clone(), 40) < 16,
+        "preview not blurred: {}",
+        step(&pixels, inside.clone(), 40)
+    );
+    // Outside the preview the stripes stay sharp.
+    assert!(step(&pixels, beside.clone(), 40) > 128);
+    assert!(step(&pixels, inside.clone(), 8) > 128);
+    assert!(step(&pixels, inside.clone(), 72) > 128);
+    // A change beneath repaints all the blur samples.
+    assert!(live);
+    assert!(
+        damage.iter().any(|d| d.contains_rect(slot_physical(slot))),
+        "{damage:?}"
+    );
+
+    // The region is mapped into the scaled clone: the left half alone.
+    commit_region(&mut s, Some((0, 0, size.w / 2, size.h)));
+    let (pixels, ..) = draw(&s, Some(&layout), &[]);
+    assert!(step(&pixels, 20..44, 40) < 16);
+    assert!(step(&pixels, 52..76, 40) > 128);
+
+    // A clipped clone blurs nothing past its clip.
+    commit_region(&mut s, Some((0, 0, size.w, size.h)));
+    let clipped = preview(Some(Rectangle::new((0, 0).into(), (48, H).into())));
+    let (pixels, ..) = draw(&s, Some(&clipped), &[]);
+    assert!(step(&pixels, 20..44, 40) < 16);
+    assert!(step(&pixels, 52..76, 40) > 128);
+
+    // The switcher's thumbnail.
+    let thumbnails = [tuna_shell_control::SwitcherThumbnail {
+        window: id,
+        x: 16,
+        y: 16,
+        width: 64,
+        height: 48,
+        opacity: 255,
+    }];
+    let at = switcher_previews(&s.manager, &thumbnails)[0].rect;
+    let row = at.loc.y + at.size.h / 2;
+    let (pixels, ..) = draw(&s, None, &thumbnails);
+    let within = at.loc.x + 4..at.loc.x + at.size.w - 4;
+    assert!(
+        step(&pixels, within.clone(), row) < 16,
+        "thumbnail not blurred"
+    );
+    assert!(step(&pixels, beside.clone(), row) > 128);
+
+    // Region removed: sharp again.
+    commit_region(&mut s, None);
+    let (pixels, live, _) = draw(&s, Some(&layout), &thumbnails);
+    assert!(step(&pixels, inside, 40) > 128);
+    assert!(!live);
+}
+
+#[cfg(feature = "drm")]
+fn slot_physical(slot: Rectangle<i32, Logical>) -> Rectangle<i32, smithay::utils::Physical> {
+    Rectangle::new(
+        (slot.loc.x, slot.loc.y).into(),
+        (slot.size.w, slot.size.h).into(),
+    )
 }
