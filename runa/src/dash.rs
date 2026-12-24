@@ -23,7 +23,7 @@ const REST: Duration = Duration::from_millis(300);
 const STEP: f32 = 30.0;
 
 /// The margin GNOME keeps under it.
-const MARGIN: f32 = 12.0;
+pub const MARGIN: f32 = 12.0;
 /// What a dock keeps between it and the edge of the screen.
 const DOCK_MARGIN: f32 = 8.0;
 
@@ -413,8 +413,7 @@ pub fn name_rect(named: &Named) -> [f32; 4] {
 }
 
 /// The name of an item.
-pub fn name(named: &Option<Named>, _: &mut Cx<Option<Named>>) -> El {
-    let Some(named) = named else { return el() };
+pub fn name(named: &Named) -> El {
     // The item has the same name for screen readers.
     let label = shell::dash_label(&named.name).max_w(NAME_WIDTH);
     let line = row().w_full().h_full().a11y_hidden();

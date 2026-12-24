@@ -132,6 +132,7 @@ mod clock;
 mod commands;
 mod core;
 mod dash;
+mod dash_name;
 mod dates;
 mod device_dialog;
 mod dialogs;

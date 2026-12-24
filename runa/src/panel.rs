@@ -511,6 +511,7 @@ pub fn view(p: &Panel, cx: &mut Cx<Panel>) -> El {
     // Over the wallpaper in the overview, black otherwise, as in GNOME.
     direction::read(bar)
         .child(shell::panel_black(!s.overview))
+        .child(shell::panel_dim(s.overview && s.launcher.folder.is_some()))
         .child(shell::panel_side().child(activities))
         .child(clock)
         .child(

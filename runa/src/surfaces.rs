@@ -17,7 +17,8 @@ use tuna_shell_control::{
 use crate::a11y;
 use crate::banner::{self, Banner};
 use crate::core;
-use crate::dash::{self, Named, Names};
+use crate::dash::{self, Names};
+use crate::dash_name;
 use crate::dialogs::{self, Run, Warning};
 use crate::drag::{self, Carried, Links, Tell};
 use crate::grid::{self, Grid};
@@ -633,9 +634,15 @@ pub fn run() {
     a11y::name(&sheet.handle, "App Folder");
     let carried = app.overlay(untouched("tuna-shell-drag", drag::carried), None::<Carried>);
     let label = app.overlay(
-        untouched("tuna-shell-dash-label", dash::name),
-        None::<Named>,
+        untouched("tuna-shell-dash-label", dash_name::view).poll(dash_name::poll),
+        dash_name::Card::default(),
     );
+    dash_name::start(&label);
+    let zoom = app.overlay(
+        untouched("tuna-shell-launch-zoom", zoom::view).poll(zoom::poll),
+        zoom::Zoom::default(),
+    );
+    zoom::start(&zoom);
     navigate(
         &nav,
         &search.handle,
@@ -645,21 +652,7 @@ pub fn run() {
     );
     names.connect({
         let label = label.clone();
-        move |named| {
-            let Some(named) = named else {
-                return label.hide();
-            };
-            let [x, y, width, height] = dash::name_rect(&named);
-            label.resize((width, height));
-            label.set_placement(Some(OverlayPlacement::Rect {
-                x,
-                y,
-                width,
-                height,
-            }));
-            label.update(move |shown, _| *shown = Some(named));
-            label.show();
-        }
+        move |named| dash_name::show(&label, named)
     });
     links.connect({
         let dash = dash.handle.clone();
@@ -855,7 +848,7 @@ pub fn run() {
             nav.go(place, At::First);
         }
         if !(open || dock.is_some_and(|d| d.shown)) || s.launcher.menu.is_some() {
-            label.hide();
+            dash_name::show(&label, None);
         }
 
         let (folder, menu) = (&s.launcher.folder, &s.launcher.menu);

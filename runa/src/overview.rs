@@ -465,7 +465,8 @@ pub fn dash_view(d: &Dash, cx: &mut Cx<Dash>) -> El {
         if dock.is_some_and(|d| d.prefs.scroll == Scroll::CycleWindows) {
             icon = icon.on_wheel(move |d: &mut Dash, w, tx| d.wheel(Some(&over), w, tx));
         }
-        all.push(dash::item(icon, &item.app, name, i, d));
+        let icon = dash::item(icon, &item.app, name, i, d);
+        all.push(shell::dash_item_coming(icon));
     }
     if room.is_some_and(|slot| slot >= count) {
         all.push(shell::dash_room(look));
@@ -495,7 +496,8 @@ pub fn dash_view(d: &Dash, cx: &mut Cx<Dash>) -> El {
         all.insert(at, dash::named(button, label, None));
     }
     let [x, y, width, height] = l.bar;
-    let mut bar = shell::dash(look).children(all);
+    let bar = shell::dash(look).children(all);
+    let mut bar = shell::dash_dimmed(bar, s.dragging);
     let long = if look.vertical() { height } else { width };
     if l.length > long {
         bar = match look.vertical() {
