@@ -33,6 +33,11 @@ def following(before, after, delta, tolerance=2):
     return all(abs(after[i] - before[i] - delta[i]) <= tolerance for i in (0, 1))
 
 
+def pointer_at(document, x, y):
+    """Whether the state snapshot was taken after a move to (x, y)."""
+    return following((x, y), document["pointer_position"], (0, 0), tolerance=1)
+
+
 def trace_counts(text):
     return {
         "create": len(re.findall(r"xdg_toplevel_drag_manager_v1[^\n]*\.get_xdg_toplevel_drag\(", text)),
@@ -42,7 +47,15 @@ def trace_counts(text):
     }
 
 
-def main():
+def browser_command(browser, profile, fixtures, no_sandbox=False):
+    return [str(browser), "--ozone-platform=wayland", "--enable-features=WaylandXdgToplevelDrag",
+            "--disable-renderer-accessibility", "--no-first-run", "--no-default-browser-check",
+            "--disable-session-crashed-bubble", "--remote-debugging-port=0",
+            *(["--no-sandbox"] if no_sandbox else []),
+            f"--user-data-dir={profile}", "--window-size=800,600", "--new-window", *fixtures]
+
+
+def argument_parser():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--browser", type=Path, required=True)
     parser.add_argument("--compositor-pid", type=int, required=True)
@@ -54,6 +67,13 @@ def main():
     parser.add_argument("--source-status", type=Path, required=True, help="retained observer git status")
     parser.add_argument("--tab-x", type=int, default=110, help="first tab hotspot relative to window")
     parser.add_argument("--tab-y", type=int, default=18)
+    parser.add_argument("--browser-no-sandbox", action="store_true",
+                        help="pass --no-sandbox to the browser: only for a throwaway container running as root")
+    return parser
+
+
+def main():
+    parser = argument_parser()
     args = parser.parse_args()
     if len(args.source_revision) != 40 or any(c not in "0123456789abcdef" for c in args.source_revision):
         parser.error("--source-revision must identify the actual 40-hex checkout")
@@ -74,7 +94,7 @@ def main():
         "source_dirty": bool(source_status.strip()),
         "source_status_sha256": digest(args.source_status),
         "scope": "nested real Chromium, winit/Xvfb input and rendered pixels; not native GPU proof",
-        "browser": {"path": str(browser), "sha256": digest(browser),
+        "browser": {"path": str(browser), "sha256": digest(browser), "no_sandbox": args.browser_no_sandbox,
                     "version": subprocess.check_output([str(browser), "--version"], text=True).strip()},
         "compositor": {"pid": args.compositor_pid, "exe": str(compositor_exe),
                        "sha256": digest(f"/proc/{args.compositor_pid}/exe"),
@@ -85,7 +105,7 @@ def main():
         "assertions": [],
     }
     hosts = subprocess.check_output(
-        ["xdotool", "search", "--onlyvisible", "--pid", str(args.compositor_pid), "--name", "^Smithay"],
+        ["xdotool", "search", "--all", "--onlyvisible", "--pid", str(args.compositor_pid), "--name", "^Smithay"],
         env=environment, text=True, timeout=5).split()
     if len(hosts) != 1:
         raise AssertionError("expected exactly one visible host owned by the original compositor")
@@ -135,7 +155,15 @@ def main():
         subprocess.run(["xdotool", *map(str, command)], env=environment, check=True)
 
     def move(x, y):
+        # xdotool's --sync covers the X server alone. A snapshot from before
+        # the compositor handled the motion would pass for the result of it
+        # (software rendering lags by up to a second), so wait for its pointer.
         input_("mousemove", "--sync", "--window", host, x, y)
+        deadline = time.monotonic() + 10
+        while not pointer_at(state(), x, y):
+            if time.monotonic() >= deadline:
+                raise AssertionError(f"the compositor's pointer never reached {x}, {y}")
+            time.sleep(.05)
         time.sleep(.15)
 
     def capture(label):
@@ -189,10 +217,7 @@ def main():
         nonlocal browser_process
         log = (art / "browser.log").open("a")
         logs.append(log)
-        command = [str(browser), "--ozone-platform=wayland", "--enable-features=WaylandXdgToplevelDrag",
-                   "--disable-renderer-accessibility", "--no-first-run", "--no-default-browser-check",
-                   "--disable-session-crashed-bubble", "--remote-debugging-port=0",
-                   f"--user-data-dir={profile}", "--window-size=800,600", "--new-window", *fixtures]
+        command = browser_command(browser, profile, fixtures, args.browser_no_sandbox)
         browser_process = subprocess.Popen(command, env=environment, stdout=log, stderr=subprocess.STDOUT,
                                            start_new_session=True)
         processes.append(browser_process)

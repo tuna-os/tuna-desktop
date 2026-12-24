@@ -16,15 +16,19 @@ the dispatched `gnome-reference-capture` workflow runs its
 a host with podman: Orca (Fedora 45's, installed beside GNOME Shell 51) is
 turned on through `screen-reader-enabled` and driven by
 `tests/gnome-reference/orca.js`. It first hides the overview GNOME opens at
-login, and returns to the desktop before each part: the dash (Super, a quick
-Ctrl+Alt+Tab onto its first item, Right twice), the app grid (opened and
+login, and returns to the desktop before each part. First come the dash (Super,
+a quick Ctrl+Alt+Tab onto its first item, Right twice), the app grid (opened and
 closed; no app tile is focused), the calendar and a held Ctrl+Alt+Tab, on the
 desktop and again with the overview open. In the calendar, Super+V focuses the
 message list's Clear button; five Tabs go to the today button, Previous month,
 the month, Next month and today's weekday heading, the first of seven headings
 that come before the days. Down then moves to the first day under that heading
 (`calendar-day`), and Down again to the day a week later (`calendar-arrow`).
-The job log says whether the overview was open as each step started.
+The script then opens the speech proof's two windows and walks the top bar,
+overview search, window previews, app grid tiles, quick settings, Alt+Tab and a
+notification with that proof's keys, for a later comparison with its gates; the
+lock screen is left out, because the container's GDM is a stub. The job log says
+whether the overview was open and which window had the focus as each step started.
 `target/gnome-reference-orca/spoken.log` holds what it
 said, one `=== <step>` mark per step, and `image.txt` the package versions. The
 script prints both, keeps the speech as `spoken-report.txt`, and fails when a
@@ -63,7 +67,8 @@ positions and timing from synthetic events, not pixels or a physical touchpad.
 GNOME 51 overview transitions on a host with podman
 (`tests/gnome-reference/overview-transitions.js`): the window picker to app grid
 swap and back, and search shown and cleared. Every transition GNOME starts is
-paused and seeked to the sample time minus its own delay.
+paused and seeked to the sample time minus its own delay. The sampled search is
+the session's second: GNOME shows the results of the first without a fade.
 `overview-transitions.json` lists each transition's target, property, duration,
 easing and delay, and at each sample and once settled the overview state and the
 opacity and rectangle of the active workspace's card, the app display, the

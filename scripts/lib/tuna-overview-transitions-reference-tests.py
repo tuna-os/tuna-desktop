@@ -160,6 +160,9 @@ class OverviewTransitionsReference(unittest.TestCase):
                 ("search-show: samples at", lambda d: d[2]["samples"].pop()),
                 ("app-grid-hide: the sampled values never move",
                  lambda d: [s.update(state=1) for s in d[1]["samples"]]),
+                # A session's first search: GNOME shows its results without a fade.
+                ("search-show: the sampled values never move",
+                 lambda d: [s["search_results"].update(paint_opacity=255) for s in d[2]["samples"]]),
                 ("search-clear: the sampled values never move",
                  lambda d: [s["search_results"].update(paint_opacity=255) for s in d[3]["samples"]]),
                 ("app-grid-show: transition: missing delay_ms", lambda d: d[0]["transitions"][0].pop("delay_ms")),

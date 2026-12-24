@@ -11,11 +11,18 @@
 // issued it, for one that starts while sampling), so a delayed fade is still
 // at its start until its delay is over.
 //
+// search-show is not the first search of the session. GNOME creates the search
+// controller hidden but opaque, so that search shows its results without a
+// fade; only clearing it leaves the opacity at 0, from where every later search
+// fades in. One unsampled search and clear come first for that reason.
+//
 // Sources relied on, gnome-shell tag 51.0 (js/ui/):
 //   overviewControls.js:_onShowAppsButtonToggled: the Show Apps button eases
 //     the state adjustment between 1 (window picker) and 2 (app grid).
 //   overviewControls.js:_onSearchChanged: search fades the workspaces, the app
 //     display, the thumbnails and the search controller.
+//   searchController.js: SearchController is created with visible: false and no
+//     opacity.
 //   workspacesView.js: WorkspacesDisplay._workspacesViews, one per monitor, and
 //     WorkspacesView._workspaces, one per workspace.
 //   search.js:_updateSearchProgress: _scrollView shows once there are results.
@@ -181,22 +188,36 @@ async function waitFor(what, condition) {
 const showApps = checked => () => {
     Main.overview.dash.showAppsButton.checked = checked;
 };
+const showSearch = () => {
+    Main.overview.searchEntry.grab_key_focus();
+    Main.overview.searchEntry.set_text(QUERY);
+};
+const clearSearch = () => Main.overview.searchEntry.set_text('');
+// GNOME starts searching 150 ms after the text changes.
+const searchResults = () => waitFor(`results for ${QUERY}`,
+    () => controls()._searchController._searchResults._scrollView.visible);
 const DIRECTIONS = [
     {name: 'app-grid-show', times: GRID_TIMES, trigger: showApps(true)},
     {name: 'app-grid-hide', times: GRID_TIMES, trigger: showApps(false)},
     {
-        name: 'search-show', times: SEARCH_TIMES,
-        trigger: () => {
-            Main.overview.searchEntry.grab_key_focus();
-            Main.overview.searchEntry.set_text(QUERY);
-        },
-        // GNOME starts searching 150 ms after the text changes. Every frame
-        // has the results, so none depends on how fast they came.
-        ready: () => waitFor(`results for ${QUERY}`,
-            () => controls()._searchController._searchResults._scrollView.visible),
+        name: 'search-show', times: SEARCH_TIMES, trigger: showSearch,
+        // Every frame has the results, so none depends on how fast they came.
+        ready: searchResults,
     },
-    {name: 'search-clear', times: SEARCH_TIMES, trigger: () => Main.overview.searchEntry.set_text('')},
+    {name: 'search-clear', times: SEARCH_TIMES, trigger: clearSearch},
 ];
+
+// The session's first search, which does not fade in (see above), unsampled.
+async function firstSearch() {
+    showSearch();
+    await searchResults();
+    clearSearch();
+    const search = controls()._searchController;
+    await waitFor('the first search to clear', () => !search.visible && search.opacity === 0);
+    // Where GNOME leaves the focus once the overview is open.
+    controls().grab_key_focus();
+    await Scripting.sleep(1500);
+}
 
 // Fills `result` as it goes, so a failure leaves what was measured.
 async function sample({name, times, trigger, ready}, result) {
@@ -251,6 +272,7 @@ export async function run() {
         await waitFor('the overview to open', () => Main.overview.visible &&
             !Main.overview.animationInProgress && controls()._stateAdjustment.value === 1);
         await Scripting.sleep(1500);
+        await firstSearch();
         for (const direction of DIRECTIONS) {
             enter(direction.name);
             const result = {};

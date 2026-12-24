@@ -1363,6 +1363,12 @@ pub struct WindowManager {
     open_on_workspace: HashMap<String, String>,
     /// GNOME's `workspace-names`, by position.
     workspace_names: Vec<String>,
+    /// Names of the workspaces scroll mode shows without the top bar,
+    /// trimmed (`org.tuna.shell.strip workspaces-without-top-bar`).
+    without_top_bar: HashSet<String>,
+    /// The names in `without_top_bar` whose bar Super+Ctrl+B brought back,
+    /// for the session.
+    top_bar_back: HashSet<String>,
     /// Width of columns opened from now on; 0 lets the window choose.
     strip_default_width: f64,
     /// Per-app rules for columns opened from now on (#2007).
@@ -1405,8 +1411,9 @@ pub struct WindowManager {
     position_writes: Vec<OpenWindowPosition>,
     /// Super+Shift+C cycles not yet written to `center-focused-column`.
     centering_writes: Vec<CenterFocusedColumn>,
-    /// Super+Ctrl+B's choice, kept for the session; it applies in scroll
-    /// mode only ([`Self::top_bar_hidden`]).
+    /// Super+Ctrl+B's choice for the workspaces not in `without_top_bar`,
+    /// kept for the session; it applies in scroll mode only
+    /// ([`Self::top_bar_hidden`]).
     top_bar_off: bool,
     /// Last strip column id handed out.
     next_strip_column: u64,
@@ -1844,6 +1851,8 @@ impl WindowManager {
             kept_workspaces: 0,
             open_on_workspace: HashMap::new(),
             workspace_names: Vec::new(),
+            without_top_bar: HashSet::new(),
+            top_bar_back: HashSet::new(),
             strip_default_width: Self::STRIP_DEFAULT_PROPORTION,
             window_rules: WindowRules::default(),
             opening: HashMap::new(),
@@ -11166,6 +11175,20 @@ impl WindowManager {
         self.workspace_names = names;
     }
 
+    /// Apply `org.tuna.shell.strip workspaces-without-top-bar`: names from
+    /// `workspace-names`. A name that leaves the list forgets what
+    /// Super+Ctrl+B chose for it.
+    pub fn set_workspaces_without_top_bar(&mut self, names: &[String]) {
+        self.without_top_bar = names
+            .iter()
+            .map(|name| name.trim())
+            .filter(|name| !name.is_empty())
+            .map(String::from)
+            .collect();
+        self.top_bar_back
+            .retain(|name| self.without_top_bar.contains(name));
+    }
+
     /// Apply `org.tuna.shell.strip default-column-width`: the work-area
     /// fraction columns opened from now on take, or 0 for the width their
     /// window chooses. Columns already in the strip keep theirs.
@@ -11224,10 +11247,38 @@ impl WindowManager {
         self.high_contrast = on;
     }
 
-    /// Whether Super+Ctrl+B has hidden the top bar. Only scroll mode hides
-    /// it: the chord that brings it back exists nowhere else.
+    /// Whether the top bar is hidden: on a workspace listed in
+    /// `workspaces-without-top-bar` unless Super+Ctrl+B brought it back
+    /// there, on any other when Super+Ctrl+B has hidden it. Only scroll mode
+    /// hides it: the chord that brings it back exists nowhere else.
     pub fn top_bar_hidden(&self) -> bool {
-        self.mode == SessionMode::Scroll && self.top_bar_off
+        self.mode == SessionMode::Scroll
+            && match self.name_without_top_bar() {
+                Some(name) => !self.top_bar_back.contains(name),
+                None => self.top_bar_off,
+            }
+    }
+
+    /// The active workspace's trimmed name, if `workspaces-without-top-bar`
+    /// lists it.
+    fn name_without_top_bar(&self) -> Option<&str> {
+        let active = self.model.active_workspace();
+        let position = self.model.workspaces().iter().position(|w| *w == active)?;
+        let name = self.workspace_names.get(position)?.trim();
+        self.without_top_bar.contains(name).then_some(name)
+    }
+
+    /// Super+Ctrl+B: on a listed workspace only that name's bar changes,
+    /// for the session; on any other the session-wide choice does.
+    fn toggle_top_bar(&mut self) {
+        match self.name_without_top_bar().map(String::from) {
+            Some(name) => {
+                if !self.top_bar_back.remove(&name) {
+                    self.top_bar_back.insert(name);
+                }
+            }
+            None => self.top_bar_off = !self.top_bar_off,
+        }
     }
 
     /// Layouts chosen from the keyboard since the last call.
@@ -15951,7 +16002,7 @@ impl WindowManager {
             }
             // PaperWM's `toggle-top-and-position-bar`: the bar only, its
             // place in the work area stays so nothing moves.
-            A::ToggleTopBar => self.top_bar_off = !self.top_bar_off,
+            A::ToggleTopBar => self.toggle_top_bar(),
             // PaperWM's take mode: take-window picks the focused window up,
             // take-another-window adds one, and take-window again drops
             // them all as columns right of the focused column.

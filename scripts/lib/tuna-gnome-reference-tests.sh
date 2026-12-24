@@ -458,8 +458,8 @@ check_annotation overview-transitions-error 'overview-transitions.js stage=searc
 grep -Fq -- '# --overview-transitions runs overview-transitions.js' "$TMP/help"
 
 # overview-transitions.js itself, run against a fake GNOME whose transitions
-# move only when seeked. Its durations are made up. The record it saves must
-# satisfy the distiller.
+# move only when seeked, or when the script sleeps without holding them. Its
+# durations are made up. The record it saves must satisfy the distiller.
 cat >"$TMP/overview-transitions-tests.mjs" <<'NODE'
 import assert from 'node:assert/strict';
 import {readFileSync, writeFileSync} from 'node:fs';
@@ -468,8 +468,10 @@ const source = readFileSync(process.argv[2], 'utf8')
     .replace(/^import .*;$/gm, '').replace(/^export /gm, '');
 const out = process.argv[3];
 
-function load({results = true} = {}) {
+// `searches` is how many searches find something before they stop doing so.
+function load({searches = Infinity} = {}) {
     const stdout = [];
+    const focused = [];
     let saved = null;
     class Transition {
         constructor(target, name, to, {duration, delay = 0, mode, onComplete}) {
@@ -490,6 +492,9 @@ function load({results = true} = {}) {
         }
         start() {
             assert.equal(this.elapsed, this.duration, `${this.name} released before its end`);
+            this.finish();
+        }
+        finish() {
             this.target[this.name] = this.to;
             this.target.transitions.delete(this.name);
             this.onComplete?.();
@@ -520,7 +525,8 @@ function load({results = true} = {}) {
         ease(value, params) { this.animate('value', value, params); }
     }
     const card = new Actor({style: 'workspace-background'});
-    const search = new Actor({visible: false, opacity: 0, _searchResults: {_scrollView: {visible: false}}});
+    // As GNOME creates it: hidden, but opaque until a first search is cleared.
+    const search = new Actor({visible: false, _searchResults: {_scrollView: {visible: true}}});
     const grid = new Actor();
     const controls = {
         _stateAdjustment: new Adjustment(),
@@ -528,6 +534,7 @@ function load({results = true} = {}) {
         _appDisplay: new Actor(),
         _thumbnailsBox: null,
         _searchController: search,
+        grab_key_focus() { focused.push('controls'); },
     };
     const fakes = {
         Clutter: {Actor, AnimationMode: {EASE_OUT_QUAD: 3, EASE_OUT_SINE: 7}},
@@ -564,10 +571,10 @@ function load({results = true} = {}) {
                     controls._appDisplay.ease({opacity: on ? 254 : 255, duration: 200, mode: 3});
                 }}},
                 searchEntry: {
-                    grab_key_focus() {},
+                    grab_key_focus() { focused.push('entry'); },
                     set_text(text) {
                         const on = text !== '';
-                        search._searchResults._scrollView.visible = on && results;
+                        search._searchResults._scrollView.visible = on && searches-- > 0;
                         search.visible = true;
                         search.ease({opacity: on ? 255 : 0, duration: 200, mode: 3,
                             onComplete: () => (search.visible = on)});
@@ -575,7 +582,12 @@ function load({results = true} = {}) {
                 },
             },
         },
-        Scripting: {sleep: async () => {}, disableHelperAutoExit: async () => {}},
+        Scripting: {sleep: async () => {
+            for (const target of [search, grid, controls._appDisplay, controls._stateAdjustment]) {
+                for (const transition of [...target.transitions.values()].filter(t => !t.paused))
+                    transition.finish();
+            }
+        }, disableHelperAutoExit: async () => {}},
         global: {
             workspace_manager: {get_active_workspace_index: () => 1},
             stage: {
@@ -589,16 +601,22 @@ function load({results = true} = {}) {
     };
     const script = new Function(...Object.keys(fakes),
         `"use strict";\n${source}\nreturn {run};`)(...Object.values(fakes));
-    return {script, stdout, grid, saved: () => saved};
+    return {script, stdout, focused, grid, saved: () => saved};
 }
 
-// A query without results fails, and the record says where.
-const broken = load({results: false});
-await assert.rejects(broken.script.run(), /timed out waiting for results for calc/);
-assert.equal(broken.saved().stage, 'search-show');
-assert.match(broken.saved().error, /results for calc/);
-assert.deepEqual(broken.saved().directions.map(d => d.name), ['app-grid-show', 'app-grid-hide', 'search-show']);
-assert(!broken.stdout.includes('GREF overview transitions done'));
+// A query without results fails, and the record says where: in the unsampled
+// first search, or in the sampled one.
+for (const [searches, stage, directions] of [
+    [0, 'fixture', []],
+    [1, 'search-show', ['app-grid-show', 'app-grid-hide', 'search-show']],
+]) {
+    const broken = load({searches});
+    await assert.rejects(broken.script.run(), /timed out waiting for results for calc/);
+    assert.equal(broken.saved().stage, stage);
+    assert.match(broken.saved().error, /results for calc/);
+    assert.deepEqual(broken.saved().directions.map(d => d.name), directions);
+    assert(!broken.stdout.includes('GREF overview transitions done'));
+}
 
 const fake = load();
 // The delayed fade as drawn at each sample.
@@ -615,7 +633,7 @@ fake.grid.ease = function (props) {
 };
 await fake.script.run();
 assert.equal(fake.stdout.at(-1), 'GREF overview transitions done');
-const [show, , search] = fake.saved().directions;
+const [show, , search, clear] = fake.saved().directions;
 assert.deepEqual(fade.slice(0, 9), [0, 0, 0, 30, 80, 130, 180, 280, 300]);
 assert.deepEqual(show.transitions, [
     {target: 'FakeAdjustment', property: 'value', duration_ms: 200, mode: 'EASE_OUT_SINE', delay_ms: 0, since_ms: 0},
@@ -626,7 +644,13 @@ assert.deepEqual(show.samples.map(s => s.state), [1, 1.25, 1.5, 1.75, 2, 2, 2, 2
 assert.deepEqual(show.samples[0].card, {visible: true, opacity: 255, paint_opacity: 255, rect: [1, 2, 3, 4]});
 assert.equal(show.samples[0].thumbnails, null);
 assert.deepEqual(search.samples.map(s => s.t_ms), [0, 50, 100, 150, 200, 250]);
+// The sampled search fades in from 0, as every search but a session's first does.
+assert.deepEqual(search.samples.map(s => s.search_results.paint_opacity), [0, 63.75, 127.5, 191.25, 255, 255]);
 assert.equal(search.settled.search_results.opacity, 255);
+assert.deepEqual(clear.samples.map(s => s.search_results.paint_opacity), [255, 191.25, 127.5, 63.75, 0, 0]);
+// The app grid is sampled with the search hidden and the entry unfocused.
+assert.deepEqual([...new Set(show.samples.map(s => s.search_results.visible))], [false]);
+assert.deepEqual(fake.focused, ['entry', 'controls', 'entry']);
 NODE
 mkdir "$TMP/fake-transitions"
 node "$TMP/overview-transitions-tests.mjs" "$ROOT/tests/gnome-reference/overview-transitions.js" "$TMP/fake-transitions"
@@ -799,7 +823,14 @@ run_orca() {
 }
 steps="overview dash-enter dash-first dash-second dash-close app-grid app-grid-close
     calendar calendar-tab calendar-tab-2 calendar-tab-3 calendar-tab-4 calendar-tab-5
-    calendar-day calendar-arrow calendar-close group-switcher group-switcher-overview"
+    calendar-day calendar-arrow calendar-close group-switcher group-switcher-overview
+    panel panel-next panel-leave
+    search search-type search-next search-default search-clear search-close
+    previews previews-first previews-next previews-back previews-up previews-close
+    grid grid-first grid-next grid-up grid-close
+    qs qs-next qs-next-2 qs-close
+    switcher switcher-next switcher-release
+    notify notify-focus notify-close"
 mkdir -p "$TMP/orca-complete" "$TMP/orca-missing" "$TMP/orca-local"
 {
     echo 'fake startup speech'
@@ -833,7 +864,11 @@ if grep -E '^[[:space:]]*::' "$TMP/orca-complete.stdout" | grep -v '^::notice ti
     echo 'a spoken line reads as a workflow command' >&2
     exit 1
 fi
-[ "$(grep -c '^::notice title=' "$TMP/orca-complete.stdout")" = 5 ]
+[ "$(grep -c '^::notice title=' "$TMP/orca-complete.stdout")" = 10 ] # GitHub shows ten a step
+grep -Fxq '::notice title=GNOME 51 Orca group switcher::=== group-switcher%0A  | fake group-switcher%0A=== group-switcher-overview%0A  | fake group-switcher-overview' \
+    "$TMP/orca-complete.stdout"
+grep -Fxq '::notice title=GNOME 51 Orca notification::=== notify%0A  | fake notify%0A=== notify-focus%0A  | fake notify-focus%0A=== notify-close%0A  | fake notify-close' \
+    "$TMP/orca-complete.stdout"
 grep -Fxq '::notice title=GNOME 51 Orca calendar::=== calendar%0A  | 100%25 fake%0A  | ::error::fake speech%0A=== calendar-tab%0A  | fake calendar-tab%0A=== calendar-tab-2%0A  | fake calendar-tab-2%0A=== calendar-tab-3%0A  | fake calendar-tab-3%0A=== calendar-tab-4%0A  | fake calendar-tab-4%0A=== calendar-tab-5%0A  | fake calendar-tab-5%0A=== calendar-day%0A  | fake calendar-day%0A=== calendar-arrow%0A  | fake calendar-arrow%0A=== calendar-close%0A  | fake calendar-close' \
     "$TMP/orca-complete.stdout"
 # Every step reaches exactly one notice.
@@ -855,6 +890,184 @@ grep -Fq 'calendar-tab' "$TMP/orca-missing.stderr"
 grep -Fq 'recording is incomplete' "$TMP/orca-missing.stderr"
 grep -Fxq '  | fake group-switcher' "$TMP/orca-missing.stdout"
 grep -Fxq '  | fake group-switcher' "$TMP/orca-missing.summary"
+
+# run.sh gives orca.js alone the search's two apps and the longer time limit.
+# Runs its per-script part and its gnome-shell command with the container's
+# paths moved under $TMP and the commands stubbed.
+run_sh="$ROOT/tests/gnome-reference/run.sh"
+mkdir -p "$TMP/run-sh-bin"
+for command in gsettings gnome-shell; do
+    printf '#!/bin/sh\n' >"$TMP/run-sh-bin/$command"
+done
+printf '#!/bin/sh\nshift\nexec "$@"\n' >"$TMP/run-sh-bin/dbus-run-session"
+cat >"$TMP/run-sh-bin/timeout" <<'SH'
+#!/bin/sh
+echo "$1" >"$RUN_SH_ROOT/timeout"
+SH
+chmod +x "$TMP/run-sh-bin"/*
+for script in capture.js motion.js close-dialog.js pointer-a11y.js orca.js; do
+    fake="$TMP/run-sh-$script"
+    mkdir -p "$fake/root" "$fake/out" "$fake/tmp"
+    { echo 'set -eu'; sed -n '/^export GREF_SCRIPT=/,$p' "$run_sh"; } |
+        sed -E "s#/(root|out|tmp)/#@FAKE@/\\1/#g; s#@FAKE@#$fake#g
+            s#/usr/libexec/at-spi-bus-launcher#true#" >"$fake/run.sh"
+    RUN_SH_ROOT="$fake" GREF_SCRIPT="$script" PATH="$TMP/run-sh-bin:$PATH" sh "$fake/run.sh" >"$fake/log"
+    apps="$(find "$fake/root" -name '*.desktop' -exec grep -h '^Name=' {} + | sort | tr '\n' ' ')"
+    case "$script" in
+        orca.js) want='600 Name=Grid Probe Name=Speech Probe ' ;;
+        *) want='240 ' ;;
+    esac
+    if [ "$(cat "$fake/timeout") $apps" != "$want" ]; then
+        echo "run.sh $script: got [$(cat "$fake/timeout") $apps], want [$want]" >&2
+        exit 1
+    fi
+done
+# The entries are the ones scripts/tuna-orca-speech-proof searches.
+for app in "tuna-speech-probe:Speech Probe" "tuna-grid-probe:Grid Probe"; do
+    grep -Fq "\"$app\"" "$ROOT/scripts/tuna-orca-speech-proof"
+    printf '[Desktop Entry]\nType=Application\nName=%s\nExec=true\nIcon=utilities-terminal\n' "${app#*:}" |
+        cmp - "$TMP/run-sh-orca.js/root/.local/share/applications/${app%%:*}.desktop"
+done
+
+# orca.js itself, in a fake shell: the keys each new step presses, and that a
+# failure leaves neither Alt held nor a probe window open.
+cat >"$TMP/orca-tests.mjs" <<'NODE'
+import assert from 'node:assert/strict';
+import {readFileSync} from 'node:fs';
+
+const source = readFileSync(process.argv[2], 'utf8')
+    .replace(/^import .*;$/gm, '').replace(/^export /gm, '');
+
+// failAt: the step whose mark throws. unmapped: a probe that never maps.
+function load({failAt = null, unmapped = null} = {}) {
+    const events = [], windows = [], running = new Set(), held = new Set(), steps = new Map();
+    let keys = null;
+    const fakes = {
+        Clutter: {
+            InputDeviceType: {KEYBOARD_DEVICE: 'keyboard'},
+            KeyState: {PRESSED: '+', RELEASED: '-'},
+            ...Object.fromEntries(['Super_L', 'Control_L', 'Alt_L', 'Shift_L', 'Tab', 'Escape', 'Left',
+                'Right', 'Up', 'Down', ...'avnsprobe'].map(key => [`KEY_${key}`, key])),
+        },
+        Gio: {
+            _promisify() {},
+            DBusConnection: class {},
+            DBusCallFlags: {NONE: 0},
+            FileCreateFlags: {NONE: 0},
+            SubprocessFlags: {NONE: 0},
+            Settings: class { set_boolean() {} },
+            DBus: {session: {call: async (_name, _path, _iface, method, args) => {
+                if (method === 'Notify')
+                    keys.push(args.value);
+                return {deepUnpack: () => [true]};
+            }}},
+            File: {new_for_path: () => ({append_to: () => ({
+                write_all: bytes => {
+                    const name = new TextDecoder().decode(bytes).match(/^=== (.*)\n$/)[1];
+                    if (name === failAt)
+                        throw new Error(`fake failure at ${name}`);
+                    steps.set(name, keys = []);
+                },
+                close() {},
+            })})},
+            Subprocess: {new: argv => {
+                assert.deepEqual(argv.slice(0, 3),
+                    ['/usr/bin/python3', '/proof-lib/tuna-orca-speech.py', 'window']);
+                const title = argv[3];
+                events.push(`open ${title}`);
+                running.add(title);
+                if (title !== unmapped)
+                    windows.push(title);
+                return {send_signal: signal => signal === 15 && running.delete(title)};
+            }},
+        },
+        GLib: {
+            getenv: () => null,
+            get_monotonic_time: () => 0,
+            Variant: class { constructor(type, value) { Object.assign(this, {type, value}); } },
+        },
+        Main: {overview: {visible: false, hide() {}}},
+        Scripting: {sleep: async () => {}, disableHelperAutoExit: async () => {}},
+        global: {
+            display: {focus_window: null},
+            get_window_actors: () => windows.map(title => ({meta_window: {get_title: () => title}})),
+            stage: {context: {get_backend: () => ({get_default_seat: () => ({create_virtual_device: () => ({
+                notify_keyval: (_time, key, state) => {
+                    assert(key, 'an unknown key');
+                    held[state === '+' ? 'add' : 'delete'](key);
+                    keys?.push(`${state}${key}`);
+                },
+            })})})}},
+        },
+        print: line => events.push(line),
+    };
+    const run = new Function(...Object.keys(fakes),
+        `"use strict";\n${source}\nreturn run;`)(...Object.values(fakes));
+    return {run, events, running, held, steps};
+}
+
+const tap = key => `+${key} -${key}`;
+const combo = (modifier, key) => `+${modifier} ${tap(key)} -${modifier}`;
+const tests = {
+    async 'the added steps press the keys of the speech proof'() {
+        const fake = load();
+        await fake.run();
+        const pressed = Object.fromEntries([...fake.steps].map(([name, keys]) => [name, keys.join(' ')]));
+        const want = {
+            'panel': '+Control_L +Alt_L +Tab -Tab -Alt_L -Control_L',
+            'panel-next': tap('Right'), 'panel-leave': tap('Escape'),
+            'search': tap('Super_L'), 'search-type': [...'probe'].map(tap).join(' '),
+            'search-next': tap('Tab'), 'search-default': combo('Shift_L', 'Tab'),
+            'search-clear': tap('Escape'), 'search-close': tap('Escape'),
+            'previews': tap('Super_L'), 'previews-first': tap('Tab'), 'previews-next': tap('Right'),
+            'previews-back': tap('Left'), 'previews-up': tap('Up'), 'previews-close': tap('Escape'),
+            'grid': combo('Super_L', 'a'), 'grid-first': tap('Tab'), 'grid-next': tap('Right'),
+            'grid-up': tap('Up'), 'grid-close': tap('Escape'),
+            'qs': combo('Super_L', 's'), 'qs-next': tap('Tab'), 'qs-next-2': tap('Tab'),
+            'qs-close': tap('Escape'),
+            'switcher': `+Alt_L ${tap('Tab')}`, 'switcher-next': tap('Tab'), 'switcher-release': '-Alt_L',
+            'notify': 'Tuna Proof,0,,Build finished,All tests passed,,[object Object],-1',
+            'notify-focus': combo('Super_L', 'n'), 'notify-close': tap('Escape'),
+        };
+        assert.deepEqual(Object.fromEntries(Object.keys(want).map(name => [name, pressed[name]])), want);
+        assert.equal(fake.events.at(-1), 'GREF orca done');
+    },
+    async 'Alpha then Beta open between the group switcher and the top bar, and close at the end'() {
+        const fake = load();
+        await fake.run();
+        assert.deepEqual(fake.events.map(e => e.replace(/^GREF orca step (\S+) .*/, '$1'))
+            .filter((e, i, all) => i > all.indexOf('group-switcher')).slice(0, 4),
+            ['group-switcher-overview', 'open Alpha', 'open Beta', 'panel']);
+        assert.equal(fake.running.size, 0);
+    },
+    async 'a failure releases Alt and closes the windows'() {
+        for (const failAt of ['switcher-next', 'switcher-release', 'notify']) {
+            const fake = load({failAt});
+            await assert.rejects(fake.run(), {message: `fake failure at ${failAt}`});
+            assert.deepEqual([...fake.held], [], failAt);
+            assert.equal(fake.running.size, 0, failAt);
+            assert(!fake.events.includes('GREF orca done'));
+        }
+    },
+    async 'a window that never maps is named'() {
+        const fake = load({unmapped: 'Beta'});
+        await assert.rejects(fake.run(), {message: 'probe window Beta never mapped'});
+        assert.equal(fake.running.size, 0);
+        assert(!fake.steps.has('panel'));
+    },
+};
+let failed = 0;
+for (const [name, test] of Object.entries(tests)) {
+    try {
+        await test();
+    } catch (error) {
+        failed++;
+        console.error(`FAIL orca.js: ${name}\n${error.stack}`);
+    }
+}
+process.exitCode = failed ? 1 : 0;
+NODE
+node "$TMP/orca-tests.mjs" "$ROOT/tests/gnome-reference/orca.js"
 
 # Tuna Desktop's side of the close-dialog pair (P-WM-11, #1035): the script's
 # own helpers against a stubbed xdotool and a compositor state file.

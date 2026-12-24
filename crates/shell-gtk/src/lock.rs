@@ -271,7 +271,9 @@ impl AuthMenu {
         // the pressed one (GNOME's dot).
         let items: Vec<_> = [
             (AuthService::Password, "Password"),
+            // One smart card is ever listed: GDM's own, or SSSD's in its place.
             (AuthService::Smartcard, tuna_auth_prompt::SMARTCARD_NAME),
+            (AuthService::SssdSmartcard, tuna_auth_prompt::SMARTCARD_NAME),
             (AuthService::Passkey, tuna_auth_prompt::PASSKEY_NAME),
             (AuthService::WebLogin, tuna_auth_prompt::WEB_LOGIN_NAME),
         ]
@@ -1005,7 +1007,9 @@ impl LockUi {
         // its hint until the next prompt begins with the password.
         if verifying {
             self.hints.set_auth_hint(match selected {
-                AuthService::Smartcard => Some(tuna_auth_prompt::SMARTCARD_CLOCK_HINT),
+                AuthService::Smartcard | AuthService::SssdSmartcard => {
+                    Some(tuna_auth_prompt::SMARTCARD_CLOCK_HINT)
+                }
                 _ => None,
             });
         }
@@ -3171,6 +3175,129 @@ mod auth_transport_ui_tests {
         assert!(!input.choices.is_shown() && entry.current().is_sensitive());
         assert_eq!(entry.password.text(), "");
         assert_eq!(calls.cancels.get(), 1, "leaving restarts nothing");
+        window.destroy();
+    }
+
+    /// SSSD's smart card chosen in Login Options (#366), where it takes the
+    /// place of GDM's: its certificates in the entry's place, then the PIN on
+    /// the same entry, which never carries the typed password over; Back to
+    /// the list, and a keypad's instruction alone.
+    ///
+    /// Admitted like the Login Options test above.
+    #[test]
+    fn actual_gtk_sssd_smart_card_lists_its_certificates_and_asks_the_pin() {
+        if std::env::var_os("TUNA_REQUIRE_AUTH_PROMPT_GTK").is_none() {
+            eprintln!("SSSD smart card GTK test: not admitted, skipped");
+            return;
+        }
+        gtk::init().expect("actual GTK display required");
+        crate::motion::set(tuna_shell_control::MotionPolicy::from_gnome(
+            false, false, 1.0,
+        ));
+        let calls = Rc::new(Calls::default());
+        calls.web_login.set(true);
+        calls.smartcard.set(true);
+        let (ui, window) = lock_ui(&calls);
+        let (curtain, input, menu, entry, hint) = {
+            let s = &ui.screens.borrow()[0];
+            (
+                s.curtain.clone(),
+                s.input.clone(),
+                s.auth_menu.clone(),
+                s.entry.clone(),
+                s.hint_label.clone(),
+            )
+        };
+        ui.lift(&curtain, &input, None);
+        let begun = |service| {
+            let begins = calls.begins.borrow();
+            begins.iter().rev().find(|(s, _)| *s == service).unwrap().1
+        };
+        ui.auth_event(
+            begun(AuthService::Password),
+            AuthService::Password,
+            &AuthEvent::Query {
+                sequence: 1,
+                question: "Password: ".into(),
+                secret: true,
+            },
+        );
+        let listed = || -> Vec<AuthService> {
+            let shown = menu.items.iter().filter(|(_, item)| item.get_visible());
+            shown.map(|(service, _)| *service).collect()
+        };
+        assert_eq!(listed(), [AuthService::Password, AuthService::Smartcard]);
+        let certificate = |sequence, uses_keypad| tuna_shell_control::SmartcardCertificate {
+            sequence,
+            title: format!("Ada {sequence}"),
+            subtitle: Some("Signing".into()),
+            pin_prompt: format!("PIN {sequence}"),
+            uses_keypad,
+        };
+        ui.auth_event(
+            begun(AuthService::WebLogin),
+            AuthService::SssdSmartcard,
+            &AuthEvent::SssdSmartcard {
+                certificates: vec![certificate(2, false), certificate(3, false)],
+            },
+        );
+        assert_eq!(
+            listed(),
+            [AuthService::Password, AuthService::SssdSmartcard]
+        );
+        assert!(!input.choices.is_shown(), "an offer alone changes nothing");
+        entry.password.set_text("typed-password");
+        let item = menu
+            .items
+            .iter()
+            .find(|(s, _)| *s == AuthService::SssdSmartcard);
+        let item = item.unwrap().1.clone();
+        assert_eq!(item.label().unwrap(), "Smartcard");
+        item.emit_clicked();
+        assert_eq!(entry.password.text(), "", "typed text went");
+        assert_eq!(hint.label(), "Insert smartcard");
+        assert!(input.choices.is_shown() && !entry.current().is_sensitive());
+        let root = input.choices.root.clone().upcast::<gtk::Widget>();
+        let title = by_class(&root, "login-dialog-auth-list-title-label").unwrap();
+        let title = title.downcast::<gtk::Label>().unwrap();
+        assert_eq!(title.label(), "Select Identity");
+        let rows = by_class(&root, "login-dialog-auth-list").unwrap();
+        let rows = rows.downcast::<gtk::ListBox>().unwrap();
+        assert!(rows.row_at_index(1).is_some() && rows.row_at_index(2).is_none());
+        let second = || rows.row_at_index(1).unwrap();
+        rows.emit_by_name::<()>("row-activated", &[&second()]);
+        assert!(!input.choices.is_shown() && entry.current().is_sensitive());
+        assert_eq!(entry.password.placeholder_text().unwrap(), "PIN 3");
+        // Back: the list, and nothing of the PIN.
+        entry.password.set_text("47");
+        ui.cancel_prompt();
+        assert!(input.choices.is_shown());
+        assert_eq!(entry.password.text(), "");
+        rows.emit_by_name::<()>("row-activated", &[&second()]);
+        assert!(calls.answers.borrow().is_empty());
+        entry.password.set_text("4711");
+        entry.password.emit_activate();
+        assert_eq!(*calls.answers.borrow(), [(3, "4711".to_owned())]);
+        assert_eq!(entry.password.text(), "", "the PIN went");
+        assert!(!entry.current().is_sensitive(), "it is being checked");
+        // The password's question is still there, and has nothing of the PIN.
+        ui.select_mechanism(AuthService::Password);
+        assert!(entry.current().is_sensitive());
+        assert_eq!(entry.password.text(), "");
+        assert_eq!(calls.cancels.get(), 0, "nothing restarted");
+        // A reader with its own keypad: its instruction, answered empty.
+        ui.auth_event(
+            begun(AuthService::WebLogin),
+            AuthService::SssdSmartcard,
+            &AuthEvent::SssdSmartcard {
+                certificates: vec![certificate(4, true)],
+            },
+        );
+        ui.select_mechanism(AuthService::SssdSmartcard);
+        assert!(input.choices.is_shown() && !entry.current().is_sensitive());
+        assert_eq!(title.label(), "PIN 4");
+        assert!(rows.row_at_index(0).is_none());
+        assert_eq!(calls.answers.borrow()[1..], [(4, String::new())]);
         window.destroy();
     }
 

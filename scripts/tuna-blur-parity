@@ -21,6 +21,12 @@
 #   G-BACKGROUND-EFFECT-LIFETIME  blur is absent before the commit, present
 #       while the effect object lives and gone after destroy; a capture that
 #       fails or is unsupported fails the run (OUT/background-effect-status.txt)
+# and tests/blur-reference/run-toplevel-drag.sh, in the same image because it
+# holds the only Chromium beside the packaged compositor:
+#   G-TOPLEVEL-DRAG-BROWSER  real Chromium tears a tab off through
+#       xdg_toplevel_drag_v1, drops, reattaches and cancels it, and exits
+#       mid-drag (scripts/tuna-toplevel-drag-proof; OUT/toplevel-drag)
+# These last two run whatever the other's outcome, and each adds one line.
 # PODMAN overrides the podman command.
 set -eu
 ROOT="$(cd -- "$(dirname -- "$0")/.." && pwd)"
@@ -31,17 +37,22 @@ while [ $# -gt 0 ]; do
     case "$1" in
         --candidate) CANDIDATE="$2"; shift 2 ;;
         --out) OUT="$2"; shift 2 ;;
-        --help|-h) sed -n '2,24p' "$0"; exit 0 ;;
+        --help|-h) sed -n '2,30p' "$0"; exit 0 ;;
         *) echo "tuna-blur-parity: unknown argument $1" >&2; exit 2 ;;
     esac
 done
 [ -n "$CANDIDATE" ] || { echo 'tuna-blur-parity: --candidate is required' >&2; exit 2; }
 CANDIDATE="$(cd "$CANDIDATE" && pwd)"
 [ -x "$CANDIDATE/usr/bin/tuna-compositor" ] || { echo "tuna-blur-parity: no usr/bin/tuna-compositor in $CANDIDATE" >&2; exit 2; }
+# The checkout the browser proof runs from, read before OUT adds to it. An
+# unknown revision fails that proof, not the blur stages.
+SOURCE_REVISION="$(git -C "$ROOT" rev-parse HEAD)" || SOURCE_REVISION=unknown
+SOURCE_STATUS="$(git -C "$ROOT" status --porcelain)" || SOURCE_REVISION=unknown
 mkdir -p "$OUT"
 OUT="$(cd "$OUT" && pwd)"
 [ ! -e "$OUT/assertions.txt" ] || { echo 'tuna-blur-parity: use a fresh output directory' >&2; exit 2; }
-[ ! -e "$OUT/background-effect" ] && [ ! -e "$OUT/background-effect-client-build" ] ||
+[ ! -e "$OUT/background-effect" ] && [ ! -e "$OUT/background-effect-client-build" ] &&
+    [ ! -e "$OUT/toplevel-drag" ] ||
     { echo 'tuna-blur-parity: use a fresh output directory' >&2; exit 2; }
 PODMAN="${PODMAN:-podman}"
 # PODMAN may carry a wrapper such as sudo: split it into words once (as
@@ -52,9 +63,10 @@ IMAGE=localhost/tuna-blur-reference
 "${podman[@]}" build -q -t "$IMAGE" "$ROOT/tests/blur-reference" >/dev/null
 # GNOME 51 decodes images through glycin's bwrap sandbox, which needs the
 # user namespaces the default profile denies (as tuna-gnome-reference).
+# Chromium's shared memory outgrows podman's 64 MB /dev/shm.
 run() {
     "${podman[@]}" run --rm --pull=never --security-opt seccomp=unconfined --security-opt apparmor=unconfined \
-        --security-opt label=disable --cap-add SYS_ADMIN \
+        --security-opt label=disable --cap-add SYS_ADMIN --shm-size=1g \
         -e GREF_BLUR_SCALES="$SCALES" -e BLUR_SCALES="$SCALES" \
         -v "$ROOT/tests/blur-reference:/bref:ro" -v "$ROOT/scripts/lib:/proof-lib:ro" \
         -v "$ROOT/scripts:/proof-scripts:ro" \
@@ -92,6 +104,14 @@ effect_status=0
 run /bref/run-background-effect.sh >"$OUT/background-effect.log" 2>&1 || effect_status=$?
 if [ "$effect_status" -ne 0 ]; then
     tail -n 40 "$OUT/background-effect.log" >&2
+fi
+# The script bounds the journey itself; this bounds its startup and cleanup.
+drag_status=0
+printf '%s' "${SOURCE_STATUS:+$SOURCE_STATUS$'\n'}" >"$OUT/toplevel-drag-source-status.txt"
+run timeout --kill-after=10 480 /bref/run-toplevel-drag.sh \
+    "$SOURCE_REVISION" /out/toplevel-drag-source-status.txt >"$OUT/toplevel-drag.log" 2>&1 || drag_status=$?
+if [ "$drag_status" -ne 0 ]; then
+    tail -n 90 "$OUT/toplevel-drag.log" >&2
 fi
 status=0
 run python3 /proof-lib/tuna-blur-parity.py /out "${scales[@]}" || status=1
@@ -147,10 +167,58 @@ PY
         >"$OUT/background-effect-status.txt"
     printf 'G-BACKGROUND-EFFECT-LIFETIME fail %s\n' "$effect_reason" >>"$OUT/assertions.txt"
 fi
-# Keep this the last output: a failed CI job shows its cause there.
-if [ "$effect_status" -eq 0 ]; then
-    echo 'tuna-blur-parity: background-effect lifetime: passed' >&2
+# One line: the manifest's pass, or why the journey failed.
+drag_reason="$(python3 - "$OUT/toplevel-drag/manifest.json" "$OUT/toplevel-drag.log" \
+    "$drag_status" "$SOURCE_REVISION" <<'PY'
+import json
+import sys
+from pathlib import Path
+
+manifest_path, log_path, status, revision = sys.argv[1:]
+unreadable = ""
+try:
+    manifest = json.loads(Path(manifest_path).read_text())
+except (OSError, json.JSONDecodeError) as error:
+    manifest, unreadable = {}, f"cannot read the browser journey's manifest: {error}"
+if status == "0":
+    # The journey's four steps, each asserted by the proof before it is listed.
+    steps = ("real tab detaches", "real detached tab reattaches", "Escape cancels", "owner exit releases")
+    passed = manifest.get("assertions", [])
+    if (not unreadable and manifest.get("result") == "pass" and manifest.get("source_revision") == revision
+            and len(passed) == len(steps) and all(map(str.startswith, passed, steps))):
+        raise SystemExit
+    reason = unreadable or "the browser journey's manifest does not show every step passing"
+else:
+    try:
+        log = Path(log_path).read_text(errors="replace").splitlines()
+    except OSError:
+        log = []
+    reason = (manifest.get("error") or "; ".join(manifest.get("cleanup", {}).get("errors", []))
+              or next((line for line in reversed(log) if line.strip()), "no failure reason available"))
+print(" ".join(reason.split()))
+raise SystemExit(1)
+PY
+)" || [ "$drag_status" -ne 0 ] || drag_status=1
+if [ "$drag_status" -eq 0 ]; then
+    printf '%s\n' 'G-TOPLEVEL-DRAG-BROWSER pass real Chromium on the nested packaged compositor detaches a tab through xdg_toplevel_drag_v1, which follows the pointer, stays where dropped and reattaches; Escape cancels and the owner exiting releases the drag' >>"$OUT/assertions.txt"
 else
-    echo "tuna-blur-parity: background-effect lifetime: failed (exit $effect_status): $effect_reason" >&2
+    status=1
+    printf 'G-TOPLEVEL-DRAG-BROWSER fail %s\n' "$drag_reason" >>"$OUT/assertions.txt"
 fi
+# Keep this the last output, failures after passes: a failed CI job shows its
+# cause there.
+outcomes() {
+    if [ "$effect_status" -eq 0 ]; then
+        echo 'passed tuna-blur-parity: background-effect lifetime: passed'
+    else
+        echo "failed tuna-blur-parity: background-effect lifetime: failed (exit $effect_status): $effect_reason"
+    fi
+    if [ "$drag_status" -eq 0 ]; then
+        echo 'passed tuna-blur-parity: browser toplevel drag: passed'
+    else
+        echo "failed tuna-blur-parity: browser toplevel drag: failed (exit $drag_status): $drag_reason"
+    fi
+}
+outcomes | sed -n 's/^passed //p' >&2
+outcomes | sed -n 's/^failed //p' >&2
 exit "$status"
