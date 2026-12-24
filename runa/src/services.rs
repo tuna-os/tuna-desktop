@@ -54,6 +54,8 @@ const POWER: [(&str, &str); 2] = [
     ),
     ("net.hadess.PowerProfiles", "/net/hadess/PowerProfiles"),
 ];
+/// Of the sound settings.
+const LOUDER: &str = "allow-volume-above-100-percent";
 /// `wpctl`'s and `pw-cli`'s words for the devices in use.
 const SINK: &str = "@DEFAULT_AUDIO_SINK@";
 const SOURCE: &str = "@DEFAULT_AUDIO_SOURCE@";
@@ -198,6 +200,15 @@ impl Services {
             });
         });
         glib::spawn_future_local(listen_to_audio(services.clone()));
+        if let Some(sound) = &services.sound {
+            let s = Rc::downgrade(&services);
+            sound.connect_changed(Some(LOUDER), move |_, _| {
+                if let Some(s) = s.upgrade() {
+                    s.keep_limit();
+                    (s.changed)();
+                }
+            });
+        }
         services
     }
 
@@ -308,8 +319,21 @@ impl Services {
     }
 
     fn limit(&self) -> f64 {
-        const KEY: &str = "allow-volume-above-100-percent";
-        logic::volume_limit(self.sound.as_ref().is_some_and(|s| s.boolean(KEY)))
+        logic::volume_limit(self.sound.as_ref().is_some_and(|s| s.boolean(LOUDER)))
+    }
+
+    /// Turns down what is louder than the user allows (any more), muted or not.
+    fn keep_limit(self: &Rc<Self>) {
+        let limit = self.limit();
+        let loud = {
+            let state = self.state.borrow();
+            let level = state.sound.sink.map(|(percent, _)| percent);
+            level.map(|percent| state.audio.unbalanced_level(true).unwrap_or(percent))
+        };
+        if loud.is_some_and(|loud| too_loud(loud, limit)) {
+            let s = self.clone();
+            glib::spawn_future_local(async move { write_level(&s, true, limit, limit).await });
+        }
     }
 
     /// The toggles for what this computer has, in GNOME's order.
@@ -1194,15 +1218,28 @@ async fn set_level(s: Rc<Services>, output: bool, percent: f64) {
         false => (SOURCE, 100.0),
     };
     let percent = percent.clamp(0.0, limit);
-    let (balanced, muted) = {
+    let muted = {
         let state = s.state.borrow();
         let level = if output {
             state.sound.sink
         } else {
             state.sound.source
         };
-        let muted = level.is_some_and(|(_, muted)| muted);
-        (state.audio.balanced_volume_write(output, percent), muted)
+        level.is_some_and(|(_, muted)| muted)
+    };
+    write_level(&s, output, percent, limit).await;
+    // Zero is mute, and moving the slider ends it, as in GNOME.
+    if muted != (percent <= 0.0) {
+        finish(&["wpctl", "set-mute", node, flag(percent <= 0.0)]).await;
+    }
+}
+
+/// Sets how loud it is and nothing else.
+async fn write_level(s: &Services, output: bool, percent: f64, limit: f64) {
+    let node = if output { SINK } else { SOURCE };
+    let balanced = {
+        let state = s.state.borrow();
+        state.audio.balanced_volume_write(output, percent)
     };
     match balanced {
         Some([command, target, param, value]) => {
@@ -1213,10 +1250,11 @@ async fn set_level(s: Rc<Services>, output: bool, percent: f64) {
             finish(&["wpctl", "set-volume", node, &level]).await;
         }
     }
-    // Zero is mute, and moving the slider ends it, as in GNOME.
-    if muted != (percent <= 0.0) {
-        finish(&["wpctl", "set-mute", node, flag(percent <= 0.0)]).await;
-    }
+}
+
+/// More than the limit, by more than reading it back can differ.
+fn too_loud(percent: f64, limit: f64) -> bool {
+    percent > limit + 0.1
 }
 
 async fn use_output(output: Output) {
@@ -1232,8 +1270,9 @@ async fn use_output(output: Output) {
 
 /// Follows PipeWire for as long as the shell runs, through restarts of it.
 async fn listen_to_audio(s: Rc<Services>) {
+    let mut heard = false;
     loop {
-        follow_pipewire(&s).await;
+        follow_pipewire(&s, &mut heard).await;
         let had = {
             let state = &mut *s.state.borrow_mut();
             state.audio = AudioState::default();
@@ -1246,7 +1285,7 @@ async fn listen_to_audio(s: Rc<Services>) {
     }
 }
 
-async fn follow_pipewire(s: &Rc<Services>) -> Option<()> {
+async fn follow_pipewire(s: &Rc<Services>, heard: &mut bool) -> Option<()> {
     let argv = ["pw-dump", "--monitor", "--no-colors"].map(std::ffi::OsStr::new);
     let quiet = gio::SubprocessFlags::STDOUT_PIPE | gio::SubprocessFlags::STDERR_SILENCE;
     let dump = gio::Subprocess::newv(&argv, quiet).ok()?;
@@ -1279,6 +1318,11 @@ async fn follow_pipewire(s: &Rc<Services>) -> Option<()> {
             }
         };
         if new {
+            // Only once: other programs may be louder, as in GNOME.
+            if !*heard && s.state.borrow().sound.sink.is_some() {
+                *heard = true;
+                s.keep_limit();
+            }
             (s.changed)();
         }
     }
@@ -1330,6 +1374,15 @@ mod tests {
             precise: true,
         };
         assert_eq!(stepped(40.0, false, 100.0, 6.0, Some(little)).0, 42.0);
+    }
+
+    #[test]
+    fn only_what_is_over_the_limit_is_too_loud() {
+        assert!(too_loud(130.0, 100.0));
+        assert!(!too_loud(100.0, 100.0));
+        // As PipeWire rounds it.
+        assert!(!too_loud(100.000_01, 100.0));
+        assert!(!too_loud(130.0, logic::volume_limit(true)));
     }
 
     #[test]
