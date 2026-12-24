@@ -170,7 +170,7 @@ impl ScaledSurface {
     }
 
     /// The scaled quad, unrounded.
-    fn exact(&self, scale: Scale<f64>) -> Rectangle<f64, Physical> {
+    pub(crate) fn exact(&self, scale: Scale<f64>) -> Rectangle<f64, Physical> {
         let inner = self.element.geometry(scale).to_f64();
         Rectangle::new(
             self.place(inner.loc),
