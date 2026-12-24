@@ -193,6 +193,8 @@ CODE_OWNED = [
     # (#2007): per-app column widths, and opening maximized, fullscreen, on a
     # named workspace or in the floating layer.
     ("crates/compositor/src/window_rules.rs", ["desktop-proofs"]),
+    # G-SCROLL-TOUR-EVENTS (#2015): what scroll mode's tour waits for.
+    ("crates/compositor/src/layout_events.rs", ["desktop-proofs"]),
     # G-SCROLL-WINDOW-ANIMATIONS (#2025): its window open and close keys.
     ("crates/compositor/src/window_lifecycle.rs", ["desktop-proofs"]),
     ("crates/compositor/tests/windows.rs", ["desktop-proofs"]),
