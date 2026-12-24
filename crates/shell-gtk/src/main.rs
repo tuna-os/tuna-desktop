@@ -222,6 +222,7 @@ mod shortcut_consent;
 mod shortcuts_overlay;
 mod sound_feedback;
 mod startup_animation;
+mod status_shapes;
 mod strip_focus_mode;
 mod strip_minimap;
 mod strip_position;
@@ -3300,6 +3301,7 @@ fn build(app: &adw::Application) {
             gtk::STYLE_PROVIDER_PRIORITY_APPLICATION,
         );
         high_contrast::install(&display, settings(A11Y_INTERFACE_SCHEMA));
+        status_shapes::install(settings(A11Y_INTERFACE_SCHEMA));
         // GNOME Shell's bundled icons (dark-mode, screenshooter...).
         register_resource(bundled_resource!("icons.gresource")).ok();
         gtk::IconTheme::for_display(&display).add_resource_path("/org/tuna/Shell/icons");
