@@ -21,8 +21,7 @@ One sequence of QMP key events runs in two places:
   and Tuna Desktop on the same base image, which record what they saw as
   input-aids/member.json. `compare` (ci.yml's native-reference-context) then
   says whether the two are equal, apart from the one deviation it explains
-  (`explained_deviation`); CI passes --report-only until a run has recorded a
-  match.
+  (`explained_deviation`); any other difference fails that job.
 
 What is compared is what a GTK client is sent, recorded by
 packaging/marlin/vm-lane/tuna-vm-input-aids in either session. On Tuna

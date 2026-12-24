@@ -15,6 +15,7 @@
 - proof:G-TRANSIENT-MESSAGE-CLOCK
 - proof:G-OSK-POPUP-MOTION
 - proof:G-GREETER-MENU-MOTION
+- proof:G-GREETER-MENU-CLOSE
 - cargo:boxpointer::tests::login_menus_follow_gnome_51_boxpointer_open
 - cargo:boxpointer::tests::reduced_motion_keeps_only_the_login_menus_fade
 - cargo:login_screen_menus_open_as_boxpointers
@@ -32,6 +33,9 @@
 - cargo:menu_close::tests::closes_with_gnome_51_boxpointer_curve
 - cargo:menu_close::tests::fade_only_and_reduced_motion_drop_the_rise
 - cargo:menu_close::tests::shrinks_about_the_top_centre_and_rises
+- cargo:menu_close::tests::a_menu_above_its_button_drops_and_shrinks_about_its_bottom_centre
+- cargo:the_shells_bar_and_the_login_screen_have_boxpointer_menus
+- cargo:a_menu_flipped_above_its_button_stands_above_it
 - proof:G-TRANSIENT-CLOSE-CLOCK
 - proof:G-NM-WIRED
 - cargo:transient::tests::ease_out_expo_matches_clutter
@@ -66,4 +70,5 @@ Quick-settings submenus grow then fade over 400 ms;
 Reduced Motion keeps only the fades and animations off lands them at once (`crates/shell-gtk/src/transient.rs`, G-TRANSIENT-SETTLE, G-TRANSIENT-OFF).
 The on-screen keyboard's extended-key and language popups (`keyboard.js:289,1462`, FULL BoxPointer above the key via `boxpointer_transform`) open as bottom-arrow BoxPointers in the shell (`tuna_osk::view::set_popover_factory`, `MenuPopover`, `G-OSK-POPUP-MOTION` samples 0/75/150 ms on the proof clock with +6→0 px rise and 96%→100% scale, and checks the language popup opens with BoxPointer motion).
 The login screen's menus (accessibility, keyboard, quick settings, Login Options) and its on-screen keyboard's popups open with the same curve and drawing (`tuna_osk::boxpointer`), turned to the side of the button GTK put the menu on, and follow `enable-animations` and `reduced-motion` live: G-GREETER-MENU-MOTION reads the running greeter's frames for a menu above and one below its button, and an actual-GTK X11 test in CI covers both sides and all three motion levels.
-Remains: menu close is sampled as compositor state rather than pixels, the OSD's fade, level ease and panel-menu rise are proven by trace timings and unit frames rather than pixel captures, popup submenu frames are proven under X11 GTK only and no proof drives an IBus property submenu, the login screen's menus and keyboard popups close at once instead of with `BoxPointer.close` and no proof opens a keyboard popup there, and paired GNOME 51 intermediate-frame captures remain missing ([#501](https://github.com/tuna-os/tuna-desktop/issues/501))
+The login screen's menus close with `BoxPointer.close` too, drawn by the compositor in greeter mode as the shell's panel menus are, a menu above its button dropping 6px about its bottom centre: G-GREETER-MENU-CLOSE samples the Accessibility (above) and System (below) menus at 0/75/150 ms on the proof clock, the fade alone under Reduced Motion and no close with animations off.
+Remains: menu close is sampled as compositor state rather than pixels, the OSD's fade, level ease and panel-menu rise are proven by trace timings and unit frames rather than pixel captures, popup submenu frames are proven under X11 GTK only and no proof drives an IBus property submenu, the on-screen keyboard's popups (the shell's and the login screen's) close at once instead of with `BoxPointer.close`, as they take no grab and the compositor cannot tell them from tooltips, and no proof opens a keyboard popup at the login screen, and paired GNOME 51 intermediate-frame captures remain missing ([#501](https://github.com/tuna-os/tuna-desktop/issues/501))

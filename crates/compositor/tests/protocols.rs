@@ -77,6 +77,10 @@ use wayland_protocols::wp::{
         wp_security_context_manager_v1::WpSecurityContextManagerV1,
         wp_security_context_v1::WpSecurityContextV1,
     },
+    tearing_control::v1::client::{
+        wp_tearing_control_manager_v1::{self, WpTearingControlManagerV1},
+        wp_tearing_control_v1::{PresentationHint, WpTearingControlV1},
+    },
 };
 wayland_client::delegate_noop!(Client: ignore ExtIdleNotifierV1);
 wayland_client::delegate_noop!(Client: ignore WpContentTypeManagerV1);
@@ -85,6 +89,8 @@ wayland_client::delegate_noop!(Client: ignore ZwpIdleInhibitManagerV1);
 wayland_client::delegate_noop!(Client: ignore ZwpIdleInhibitorV1);
 wayland_client::delegate_noop!(Client: ignore WpSecurityContextManagerV1);
 wayland_client::delegate_noop!(Client: ignore WpSecurityContextV1);
+wayland_client::delegate_noop!(Client: ignore WpTearingControlManagerV1);
+wayland_client::delegate_noop!(Client: ignore WpTearingControlV1);
 
 const ROUNDS: usize = 200;
 
@@ -1713,6 +1719,132 @@ fn content_type_hint_is_recorded_per_surface_on_commit() {
     surface.commit();
     pump(&mut comp, &mut manager, &mut [&mut peer]);
     assert_eq!(surface_content_type(&mapped), Type::Video);
+}
+
+/// #2660: opt-in, and only for a device that flips async. The golden list
+/// (`EXPECTED`) is what clients see without both.
+#[test]
+fn tearing_control_is_advertised_only_with_the_flag_and_async_page_flips() {
+    use tuna_compositor::tearing_control::TearingSupport;
+    for (enabled, async_flips) in [(false, false), (false, true), (true, false), (true, true)] {
+        let offered = enabled && async_flips;
+        let mut comp = TestCompositor::new();
+        let mut manager = comp.window_manager();
+        let support = TearingSupport {
+            enabled,
+            async_flips,
+        };
+        assert_eq!(comp.state.enable_tearing_control(support), offered);
+        let mut peer = connect(&mut comp);
+        pump(&mut comp, &mut manager, &mut [&mut peer]);
+        assert_eq!(
+            peer.client
+                .globals
+                .get("wp_tearing_control_manager_v1")
+                .map(|g| g.1),
+            offered.then_some(1),
+            "flag {enabled}, async page flips {async_flips}"
+        );
+    }
+}
+
+/// A client with a mapped window, its mapped surface in the compositor and
+/// the bound tearing control manager.
+fn tearing_client(
+    comp: &mut TestCompositor,
+    manager: &mut WindowManager,
+) -> (
+    Peer,
+    WlSurface,
+    wayland_server::protocol::wl_surface::WlSurface,
+    WpTearingControlManagerV1,
+) {
+    use tuna_compositor::tearing_control::TearingSupport;
+    assert!(comp.state.enable_tearing_control(TearingSupport {
+        enabled: true,
+        async_flips: true,
+    }));
+    let mut peer = connect(comp);
+    pump(comp, manager, &mut [&mut peer]);
+    let surface = window(&mut peer, "game");
+    pump(comp, manager, &mut [&mut peer]);
+    let id = manager.model().windows().next().unwrap().id;
+    let mapped = manager.surface_of(id).unwrap();
+    let (name, _) = peer.client.globals["wp_tearing_control_manager_v1"];
+    let tearing = peer.registry.bind(name, 1, &peer.queue.handle(), ());
+    (peer, surface, mapped, tearing)
+}
+
+#[test]
+fn tearing_hint_is_double_buffered_and_reverts_when_its_object_goes() {
+    use smithay::reexports::wayland_protocols::wp::tearing_control::v1::server::wp_tearing_control_v1::PresentationHint as Hint;
+    use smithay::backend::renderer::element::Id;
+    use tuna_compositor::tearing_control::{hint_of_element, presentation_hint};
+
+    let mut comp = TestCompositor::new();
+    let mut manager = comp.window_manager();
+    let (mut peer, surface, mapped, tearing) = tearing_client(&mut comp, &mut manager);
+    let qh = peer.queue.handle();
+    assert_eq!(presentation_hint(&mapped), Hint::Vsync, "the default");
+
+    let control = tearing.get_tearing_control(&surface, &qh, ());
+    control.set_presentation_hint(PresentationHint::Async);
+    pump(&mut comp, &mut manager, &mut [&mut peer]);
+    assert_eq!(presentation_hint(&mapped), Hint::Vsync, "not committed");
+    surface.commit();
+    pump(&mut comp, &mut manager, &mut [&mut peer]);
+    assert_eq!(presentation_hint(&mapped), Hint::Async);
+    surface.commit();
+    pump(&mut comp, &mut manager, &mut [&mut peer]);
+    assert_eq!(presentation_hint(&mapped), Hint::Async, "kept");
+    let roots = [mapped.clone()];
+    let element = Id::from_wayland_resource(&mapped);
+    assert_eq!(hint_of_element(&roots, &element), Hint::Async);
+    assert_eq!(hint_of_element(&roots, &Id::new()), Hint::Vsync, "another");
+
+    control.destroy();
+    pump(&mut comp, &mut manager, &mut [&mut peer]);
+    assert_eq!(presentation_hint(&mapped), Hint::Async, "not committed");
+    surface.commit();
+    pump(&mut comp, &mut manager, &mut [&mut peer]);
+    assert_eq!(presentation_hint(&mapped), Hint::Vsync);
+
+    // The surface may take a new object, which outlives it harmlessly.
+    let control = tearing.get_tearing_control(&surface, &qh, ());
+    let bare = peer
+        .client
+        .compositor
+        .as_ref()
+        .unwrap()
+        .create_surface(&qh, ());
+    let inert = tearing.get_tearing_control(&bare, &qh, ());
+    bare.destroy();
+    inert.set_presentation_hint(PresentationHint::Async);
+    inert.destroy();
+    control.set_presentation_hint(PresentationHint::Async);
+    control.set_presentation_hint(PresentationHint::Vsync);
+    surface.commit();
+    pump(&mut comp, &mut manager, &mut [&mut peer]);
+    assert_eq!(presentation_hint(&mapped), Hint::Vsync);
+    assert!(peer._conn.protocol_error().is_none());
+}
+
+#[test]
+fn a_second_tearing_control_for_a_surface_is_a_protocol_error() {
+    let mut comp = TestCompositor::new();
+    let mut manager = comp.window_manager();
+    let (mut peer, surface, _, tearing) = tearing_client(&mut comp, &mut manager);
+    let qh = peer.queue.handle();
+    let _first = tearing.get_tearing_control(&surface, &qh, ());
+    pump(&mut comp, &mut manager, &mut [&mut peer]);
+    let _second = tearing.get_tearing_control(&surface, &qh, ());
+    assert!(refused(&mut comp, &mut peer));
+    let error = peer._conn.protocol_error().unwrap();
+    assert_eq!(
+        error.code,
+        wp_tearing_control_manager_v1::Error::TearingControlExists as u32
+    );
+    assert_eq!(error.object_interface, "wp_tearing_control_manager_v1");
 }
 
 /// #1193, mutter 51 `token_commit` / `maybe_activate`: a minted

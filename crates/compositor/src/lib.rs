@@ -219,6 +219,7 @@ mod suspend;
 pub mod tablet;
 pub mod tablet_actions;
 pub(crate) mod tablet_settings;
+pub mod tearing_control;
 pub(crate) mod toplevel_drag;
 pub mod touch_gesture;
 mod touch_grab;

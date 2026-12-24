@@ -1472,7 +1472,7 @@ class UpgradeJourney(MultiBootJourney):
 
 
 class SessionRestoreJourney(MultiBootJourney):
-    """`--session-restore`: installed logout, reboot and shutdown-ordering proof (#1632)."""
+    """`--session-restore`: installed logout, reboot, shutdown-ordering and compositor-crash proof (#1632, #338)."""
 
     def __init__(self, *args):
         super().__init__(*args)
@@ -1828,6 +1828,40 @@ class SessionRestoreJourney(MultiBootJourney):
                   {'problems': problems, 'report': plain_report, 'windows': plain_windows})
         self.step('sr-negative-control', 'Negative control: same client without a session is placed as usual',
                   negative_control)
+
+        def compositor_crash(check):
+            before = self.read_store()
+            compositor = self.pid('tuna-compositor')
+            check('compositor running before the kill', bool(compositor), compositor)
+            g.out(f'kill -KILL {int(compositor)}')
+            self.wait_logout_complete(check)
+            after = self.read_store()
+            self.sr['compositor_crash'] = {'killed': compositor, 'signal': 'KILL',
+                                           'store_before': before, 'store_after': after}
+            # Nothing was saved on the way out: the layout is the one last recorded.
+            problems = session_restore.verify_store_session(
+                after.get('doc'), state['session_id'], state['reboot_arranged']['main']['rect'],
+                state['reboot_arranged']['aux']['rect'],
+            )
+            check('stored session survived the kill', not problems, problems)
+        self.step('sr-compositor-crash', 'SIGKILL the compositor: the session ends at GDM, the stored layout survives',
+                  compositor_crash)
+
+        def login_after_crash(check):
+            self.login(check)
+            c.key('Escape', wait=2500)
+            report_path = f'{self.home}/.cache/tuna-session-restore-payload/session-4.json'
+            report4, windows4 = self.launch_and_wait_client(
+                'tuna-sr-session-4', report_path, session_id=state['session_id']
+            )
+            problems = session_restore.verify_restored_report(report4, state['reboot_arranged']['main']['rect'][2:])
+            check('client received restored before first configure after the crash', not problems,
+                  {'problems': problems, 'report': report4})
+            for name, window in zip(('main', 'aux'), windows4):
+                expected = state['reboot_arranged'][name]['rect']
+                check(f'{name} window restored to the last recorded rect', window['rect'] == expected,
+                      {'expected': expected, 'actual': window['rect']})
+        self.step('sr-login-after-crash', 'Log back in and assert layout restored after the crash', login_after_crash)
 
 
 def main():

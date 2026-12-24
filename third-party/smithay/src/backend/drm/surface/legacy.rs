@@ -334,6 +334,20 @@ impl LegacyDrmSurface {
     #[instrument(level = "trace", parent = &self.span, skip(self))]
     #[profiling::function]
     pub fn page_flip(&self, framebuffer: framebuffer::Handle, event: bool) -> Result<(), Error> {
+        self.page_flip_with_flags(framebuffer, event, PageFlipFlags::empty())
+    }
+
+    /// [`LegacyDrmSurface::page_flip`] without waiting for a vblank.
+    pub fn page_flip_async(&self, framebuffer: framebuffer::Handle, event: bool) -> Result<(), Error> {
+        self.page_flip_with_flags(framebuffer, event, PageFlipFlags::ASYNC)
+    }
+
+    fn page_flip_with_flags(
+        &self,
+        framebuffer: framebuffer::Handle,
+        event: bool,
+        flags: PageFlipFlags,
+    ) -> Result<(), Error> {
         trace!("Queueing Page flip");
 
         if !self.active.load(Ordering::SeqCst) {
@@ -351,11 +365,12 @@ impl LegacyDrmSurface {
             &*self.fd,
             self.crtc,
             framebuffer,
-            if event {
-                PageFlipFlags::EVENT
-            } else {
-                PageFlipFlags::empty()
-            },
+            flags
+                | if event {
+                    PageFlipFlags::EVENT
+                } else {
+                    PageFlipFlags::empty()
+                },
             None,
         )
         .map_err(|source| {
