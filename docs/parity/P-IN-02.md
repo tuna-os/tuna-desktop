@@ -59,7 +59,14 @@ other swipes, and every pinch and hold, reach apps;
 the overview follows a vertical three-finger swipe and settles where GNOME's swipe tracker projects the release, finishing with an out-cubic whose duration follows the fingers' velocity.
 While a swipe holds the overview part-way, the window clones keep window stacking order (workspace.js `syncStacking`), so the focused window stays over the windows below it: OV-SWIPE-STACK holds a swipe at progress 0, 0.1 and 0.5 over a focused linux-dmabuf window opened before the window under it and eases a slow release back to the same desktop (#1512).
 Four swipes are paired with a GNOME 51 capture (`tests/gnome-reference/swipe-motion-reference.json`, recorded by `.github/workflows/gnome-motion-reference.yml`): a slow one and a flick on each axis, as synthetic events handed to GNOME's own swipe trackers (`swipe-motion.js`), not libinput.
-G-SWIPE-GNOME51 replays the same events through the nested session's gesture handler and `a_swipe_matches_the_gnome_51_capture` through the trackers: held progress within 0.001, the same release target and settled state, the release duration within 1 ms, and in the unit test the strip's offset within 1 px of GNOME's on a 1280 px monitor. No pixels are paired.
+G-SWIPE-GNOME51 replays the same events through the nested session's gesture handler and `a_swipe_matches_the_gnome_51_capture` through the trackers: held progress within 0.001, the same release target and settled state, the release duration within 1 ms, and in the unit test the strip's offset within 1 px of GNOME's on a 1280 px monitor.
+Frames of both sides are now recorded.
+GNOME 51's are `swipe-<case>-held-<n>.png` and `swipe-<case>-settled.png` in the `gnome-reference-swipe-motion` artifact of `.github/workflows/gnome-motion-reference.yml`;
+Tuna's are `swipe-gnome51-<case>-held-<n>.png` and `swipe-gnome51-<case>-settled.png` in the gtk-shell proof's artifacts (`.github/workflows/ci.yml`), saved by G-SWIPE-GNOME51.
+Both sets cover `overview-return` and `workspace-return` (two held points and the settled state each) and `overview-flick` and `workspace-flick` (settled only).
+The gate fails on a frame that is missing, blank or not 1280x800, and on a held frame that does not differ below the top bar from its settled frame (`scripts/lib/tuna-swipe-frames.py`).
+The output size is the same, 1280x800; the scenes are not: GNOME's fixture is one test window on each of the first two workspaces over its default wallpaper, Tuna's frames show the nested proof session as its earlier gates left it (its own windows, wallpaper and shell).
+No pixel comparison between the two has been made or passed yet ([#2825](https://github.com/tuna-os/tuna-desktop/issues/2825)).
 Real libinput (proof:D-TOUCHPAD-SWIPE, drm-smoke on vkms): a uinput Synaptics TM3053-004 clickpad (the rmi4 driver's capabilities, libinput's litest-device-synaptics-rmi4.c) whose kernel-timestamped finger motion libinput classifies as a touchpad and turns into GESTURE_SWIPE events.
 Through it, three fingers up hold the overview part way (0.42, then 0.77) and open it eased;
 down closes it;
