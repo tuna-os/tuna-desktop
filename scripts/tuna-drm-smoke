@@ -71,6 +71,13 @@
 #              same pixels, moved by the input thread; after the stall the
 #              pointer and the plane are at that position, so no motion is
 #              lost or counted twice (#1931, ADR 0015)
+#   D-CURSOR-CONSTRAINED last in that session, the same stall while the
+#              input thread may not move the plane: a fullscreen client's
+#              zwp_locked_pointer_v1 holds the kernel's plane at its exact
+#              position during and after the stall; with the lock destroyed
+#              the same motion moves it (the control); and on the lock
+#              screen, whose cursor is composited, the plane has no
+#              framebuffer and gets none (#1931, ADR 0015)
 #   D-DIRECT-SCANOUT with TUNA_DIRECT_SCANOUT=1 the kernel's primary plane
 #              (debugfs) reads a fullscreen client's own dmabuf, told from
 #              the compositor's buffers by its pitch, for 60 frames and
@@ -205,13 +212,15 @@ ROOT="$(cd -- "$(dirname -- "$0")/.." && pwd)"
 . "$ROOT/scripts/lib/colord-startup.sh"
 # shellcheck source=scripts/lib/tuna-state-snapshot.sh
 . "$ROOT/scripts/lib/tuna-state-snapshot.sh"
+# shellcheck source=scripts/lib/drm_main_loop_stall.sh
+. "$ROOT/scripts/lib/drm_main_loop_stall.sh"
 ARTIFACTS="$ROOT/drm-smoke-artifacts"
 SECONDS_UP=20
 while [ $# -gt 0 ]; do
     case "$1" in
         --artifacts) ARTIFACTS="$2"; shift 2 ;;
         --seconds) SECONDS_UP="$2"; shift 2 ;;
-        --help|-h) sed -n '2,197p' "$0"; exit 0 ;;
+        --help|-h) sed -n '2,203p' "$0"; exit 0 ;;
         *) echo "tuna-drm-smoke: unknown argument $1" >&2; exit 1 ;;
     esac
 done
@@ -388,7 +397,8 @@ echo "tuna-drm-smoke: building"
 cargo build --quiet --manifest-path "$ROOT/Cargo.toml" -p tuna-compositor -p tuna-shell-gtk -p tuna-x11-frames
 # `--example` alone would build only the example, so it is a second build.
 cargo build --quiet --manifest-path "$ROOT/Cargo.toml" -p tuna-compositor \
-    --example tuna-color-pixel-client --example tuna-scanout-client
+    --example tuna-color-pixel-client --example tuna-scanout-client \
+    --example tuna-pointer-lock-client
 "$ROOT/scripts/tuna-frame-pacer-build" "$ARTIFACTS/frame-pacer"
 # D-LEASE's client, built like the frame pacer from the system protocol XML.
 LEASE_PROBE="$ARTIFACTS/lease-probe/tuna-drm-lease-probe"
@@ -1574,6 +1584,7 @@ if grep -q panicked "$CORNER_LOG"; then fail D-NOPANIC "panic in the hot-corner 
 # motion is exact pixels) at scale 1. The kernel is the witness: the card's
 # debugfs `state` file, not only what the compositor says of itself.
 PLANE_LOG="$ARTIFACTS/compositor-cursor-plane.log"
+STALL_LOG="$PLANE_LOG"
 STALL_FILE="$ARTIFACTS/main-loop-stall"
 rm -f "$STALL_FILE" "$STALL_FILE.new"
 CSTATE="$ARTIFACTS/compositor-state-cursor-plane.json"
@@ -1676,34 +1687,32 @@ pass D-CURSOR-PLANE "the kernel's cursor plane has a framebuffer and followed 14
 # it, the main loop must arrive at that same position: nothing is lost,
 # counted twice or pulled back.
 plane_gate=D-CURSOR-STALL
-STALL_BEGIN='tuna-compositor: proof: main loop stall begin 3000'
-STALL_END='tuna-compositor: proof: main loop stall end'
-# stall_logged LINE SECONDS: the compositor logs LINE within SECONDS.
-stall_logged() {
-    end=$(($(date +%s) + $2))
-    until grep -qxF "$1" "$PLANE_LOG"; do
-        kill -0 "$COMP_PID" 2>/dev/null || return 1
-        [ "$(date +%s)" -le "$end" ] || return 1
-        sleep 0.05
-    done
+# stalled_motion STATE: hold the main loop for 3 s and inject 40,30 px of
+# motion meanwhile. Leaves the kernel's state from inside the stall in the
+# file STATE and its cursor planes in kernel_planes. A miss fails $plane_gate.
+stalled_motion() {
+    stall_start 3000 5 || fail "$plane_gate" "the main loop never took the stall request"
+    pemu move mouse -4 -3 10 20
+    # Ten moves 20 ms apart; the rest is slack for the input thread, well
+    # inside the stall.
+    sleep 0.5
+    sudo cat "$PLANE_STATE" | tee "$1" >/dev/null
+    if stall_over; then
+        fail "$plane_gate" "the measurement missed the stall window: the main loop was running again before the kernel's plane was read"
+    fi
+    kernel_planes="$(sudo python3 "$ROOT/scripts/lib/drm_cursor_plane.py" "$CARD" "$1" 2>&1)" ||
+        fail "$plane_gate" "$kernel_planes"
+}
+# kernel_plane_at X Y: kernel_planes has a cursor plane on screen there.
+kernel_plane_at() {
+    printf '%s' "$kernel_planes" |
+        jq -e "any(.[]; .fb != 0 and .crtc != null and .position == [$1, $2])" >/dev/null
 }
 stall_x=$plane_x stall_y=$plane_y
-echo 3000 >"$STALL_FILE.new"
-mv "$STALL_FILE.new" "$STALL_FILE"
-stall_logged "$STALL_BEGIN" 5 || fail D-CURSOR-STALL "the main loop never took the stall request"
-pemu move mouse -4 -3 10 20
-# Ten moves 20 ms apart; the rest is slack for the input thread, well inside
-# the stall.
-sleep 0.5
-sudo cat "$PLANE_STATE" | tee "$ARTIFACTS/cursor-stall-kernel-during.txt" >/dev/null
-if grep -qxF "$STALL_END" "$PLANE_LOG"; then
-    fail D-CURSOR-STALL "the measurement missed the stall window: the main loop was running again before the kernel's plane was read"
-fi
-kernel_planes="$(sudo python3 "$ROOT/scripts/lib/drm_cursor_plane.py" "$CARD" "$ARTIFACTS/cursor-stall-kernel-during.txt" 2>&1)" ||
-    fail D-CURSOR-STALL "$kernel_planes"
-printf '%s' "$kernel_planes" | jq -e "any(.[]; .fb != 0 and .crtc != null and .position == [$((stall_x - 40)), $((stall_y - 30))])" >/dev/null ||
+stalled_motion "$ARTIFACTS/cursor-stall-kernel-during.txt"
+kernel_plane_at $((stall_x - 40)) $((stall_y - 30)) ||
     fail D-CURSOR-STALL "40,30 px of motion while the main loop stalled did not move the kernel's plane from $stall_x,$stall_y to $((stall_x - 40)),$((stall_y - 30)): $kernel_planes"
-stall_logged "$STALL_END" 10 || fail D-CURSOR-STALL "the main loop never came back from the stall"
+stall_wait_end 10 || fail D-CURSOR-STALL "the main loop never came back from the stall"
 plane_at $((MODE_W - 481)) $((MODE_H - 431))
 sudo cat "$PLANE_STATE" | tee "$ARTIFACTS/cursor-stall-kernel-after.txt" >/dev/null
 [ $((stall_x - plane_x)) = 40 ] && [ $((stall_y - plane_y)) = 30 ] ||
@@ -1854,6 +1863,101 @@ grep -q '^TEARING absent$' "$SCANOUT_LOG" ||
 state '.direct_scanout[0] | .frames >= 60 and .async_frames == 0 and .async_refused == 0' 5 ||
     fail D-TEARING-CONTROL "a frame was flipped async: $(jq -c .direct_scanout "$CSTATE")"
 pass D-TEARING-CONTROL "with TUNA_TEARING_CONTROL=1 the kernel reports no async page flips on vkms, the global is absent and all $direct_frames direct frames were normal flips; the tearing path needs a physical GPU"
+
+# Constraints (#1931, ADR 0015), last in this session, which ends locked:
+# D-CURSOR-STALL's stall and motion, where the input thread may not move the
+# plane.
+plane_gate=D-CURSOR-CONSTRAINED
+LOCK_LOG="$ARTIFACTS/pointer-lock-client.log"
+env -u DISPLAY XDG_RUNTIME_DIR="$RUNTIME" WAYLAND_DISPLAY=tuna-drm-plane \
+    "$ROOT/target/debug/examples/tuna-pointer-lock-client" >"$LOCK_LOG" 2>&1 7>&- &
+CLIENT_PID=$!
+# The first motion over the window makes the pointer enter it, and the next
+# after the client's request activates the lock.
+end=$(($(date +%s) + 20))
+until grep -qx LOCKED "$LOCK_LOG"; do
+    kill -0 "$CLIENT_PID" 2>/dev/null ||
+        fail D-CURSOR-CONSTRAINED "the pointer lock client exited: $(tail -n 3 "$LOCK_LOG")"
+    [ "$(date +%s)" -le "$end" ] ||
+        fail D-CURSOR-CONSTRAINED "the client never got its pointer lock: $(tail -n 3 "$LOCK_LOG")"
+    pemu move mouse -1 -1 1 0
+    sleep 0.2
+done
+# Pointer lock: the plane shows the pointer and must hold still, also once the
+# main loop has taken the ten motions that queued up during the stall.
+sleep 0.5
+lock_x="$(jq '.pointer_position[0] | floor' "$CSTATE")"
+lock_y="$(jq '.pointer_position[1] | floor' "$CSTATE")"
+plane_at "$lock_x" "$lock_y"
+held_x=$plane_x held_y=$plane_y
+motions="$(jq '.native_relative_motion_count' "$CSTATE")"
+stalled_motion "$ARTIFACTS/cursor-constrained-kernel-locked-during.txt"
+kernel_plane_at "$held_x" "$held_y" ||
+    fail D-CURSOR-CONSTRAINED "motion under a pointer lock moved the kernel's plane from $held_x,$held_y while the main loop stalled: $kernel_planes"
+stall_wait_end 10 || fail D-CURSOR-CONSTRAINED "the main loop never came back from the stall under a pointer lock"
+state ".native_relative_motion_count >= $((motions + 10))" 5 ||
+    fail D-CURSOR-CONSTRAINED "the motion under a pointer lock never reached the main loop: $(jq .native_relative_motion_count "$CSTATE") motions, $motions before it"
+sleep 0.5
+plane_at "$lock_x" "$lock_y"
+sudo cat "$PLANE_STATE" | tee "$ARTIFACTS/cursor-constrained-kernel-locked-after.txt" >/dev/null
+[ "$plane_x" = "$held_x" ] && [ "$plane_y" = "$held_y" ] ||
+    fail D-CURSOR-CONSTRAINED "after the stall under a pointer lock the kernel's plane is at $plane_x,$plane_y, not $held_x,$held_y"
+# Control: without the lock the same motion does move it. The single pixel
+# first shows that the lock is gone and that nothing it held back came late.
+kill -USR1 "$CLIENT_PID"
+end=$(($(date +%s) + 10))
+until grep -qx UNLOCKED "$LOCK_LOG"; do
+    [ "$(date +%s)" -le "$end" ] ||
+        fail D-CURSOR-CONSTRAINED "the client never gave up its pointer lock: $(tail -n 3 "$LOCK_LOG")"
+    sleep 0.1
+done
+pemu move mouse -1 -1 1 0
+plane_at $((lock_x - 1)) $((lock_y - 1))
+free_x=$plane_x free_y=$plane_y
+stalled_motion "$ARTIFACTS/cursor-constrained-kernel-free-during.txt"
+kernel_plane_at $((free_x - 40)) $((free_y - 30)) ||
+    fail D-CURSOR-CONSTRAINED "with the pointer lock gone, 40,30 px of motion while the main loop stalled did not move the kernel's plane from $free_x,$free_y to $((free_x - 40)),$((free_y - 30)): $kernel_planes"
+stall_wait_end 10 || fail D-CURSOR-CONSTRAINED "the main loop never came back from the stall after the pointer lock"
+plane_at $((lock_x - 41)) $((lock_y - 31))
+sudo cat "$PLANE_STATE" | tee "$ARTIFACTS/cursor-constrained-kernel-free-after.txt" >/dev/null
+[ $((free_x - plane_x)) = 40 ] && [ $((free_y - plane_y)) = 30 ] ||
+    fail D-CURSOR-CONSTRAINED "after the stall without a pointer lock the kernel's plane is at $plane_x,$plane_y, not 40,30 px from $free_x,$free_y"
+# Lock screen: the plane that was on screen a moment ago is taken away, and
+# motion during a stall must not bring it back.
+# plane_hidden WHEN: no cursor plane in kernel_planes has a framebuffer.
+plane_hidden() {
+    printf '%s' "$kernel_planes" | jq -e 'all(.[]; .fb == 0)' >/dev/null ||
+        fail D-CURSOR-CONSTRAINED "$1 the kernel's cursor plane has a framebuffer: $kernel_planes"
+}
+# read_planes STATE: the kernel's state into the file STATE and its cursor
+# planes into kernel_planes.
+read_planes() {
+    sudo cat "$PLANE_STATE" | tee "$1" >/dev/null
+    kernel_planes="$(sudo python3 "$ROOT/scripts/lib/drm_cursor_plane.py" "$CARD" "$1" 2>&1)" ||
+        fail D-CURSOR-CONSTRAINED "$kernel_planes"
+}
+end=$(($(date +%s) + 10))
+until gdbus call --session --dest org.gnome.ScreenSaver --object-path /org/gnome/ScreenSaver \
+    --method org.gnome.ScreenSaver.Lock >/dev/null 2>&1; do
+    [ "$(date +%s)" -le "$end" ] || fail D-CURSOR-CONSTRAINED "could not lock the session"
+    sleep 0.2
+done
+state '.locked and (.cursor_planes[0] | (.in_use | not) and .fallback == "locked")' ||
+    fail D-CURSOR-CONSTRAINED "the lock screen did not take the pointer off the plane: $(jq -c '{locked, cursor_planes}' "$CSTATE")"
+read_planes "$ARTIFACTS/cursor-constrained-kernel-screen-before.txt"
+plane_hidden "on the lock screen"
+stalled_motion "$ARTIFACTS/cursor-constrained-kernel-screen-during.txt"
+plane_hidden "with motion on the lock screen while the main loop stalled"
+stall_wait_end 10 || fail D-CURSOR-CONSTRAINED "the main loop never came back from the stall on the lock screen"
+sleep 1
+read_planes "$ARTIFACTS/cursor-constrained-kernel-screen-after.txt"
+plane_hidden "after the stall on the lock screen"
+state '.locked and (.cursor_planes[0].in_use | not)' 5 ||
+    fail D-CURSOR-CONSTRAINED "after the stall the session is not locked with its pointer off the plane: $(jq -c '{locked, cursor_planes}' "$CSTATE")"
+kill "$CLIENT_PID" 2>/dev/null || true
+wait "$CLIENT_PID" 2>/dev/null || true
+CLIENT_PID=""
+pass D-CURSOR-CONSTRAINED "with 40,30 px of motion injected during a 3000 ms main-loop stall the kernel's cursor plane stayed at $held_x,$held_y under a client's pointer lock, moved from $free_x,$free_y to $plane_x,$plane_y once the lock was gone, and had no framebuffer during and after the stall on the lock screen"
 exec 7>&-
 wait "$POINTER_EMU_PID" 2>/dev/null || true
 POINTER_EMU_PID=""
