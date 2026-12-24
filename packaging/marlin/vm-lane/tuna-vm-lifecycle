@@ -1856,10 +1856,12 @@ def userswitch_sessions():
     return [properties for row in rows if row.split() if (properties := userswitch_session(row.split()[0]))]
 
 
-def userswitch_compositors():
-    """The fixture user's session compositors: not a compositor's own child."""
+def userswitch_compositors(uid=None):
+    """A user's (by default the fixture user's) session compositors: not a
+    compositor's own child."""
     found = {}
-    for pid in call("pgrep", "-u", str(OWNER.pw_uid), "-x", COMPOSITOR_COMM, check=False).splitlines():
+    owner = OWNER.pw_uid if uid is None else uid
+    for pid in call("pgrep", "-u", str(owner), "-x", COMPOSITOR_COMM, check=False).splitlines():
         process = greeter_process(pid)
         if process is None:
             continue
@@ -1975,6 +1977,124 @@ def userswitch_stop():
     else:
         USERSWITCH_STATE.unlink()
     return result
+
+
+# V-LOCK-SECOND-USER (#366): a throwaway second account that logs in while the
+# fixture user is switched away. It exists only between seconduser-start and
+# seconduser-stop; its password is set only in this test guest
+# (scripts/lib/vm_lock_second_user.py types it). The first user's side is
+# observed and restored by the userswitch-* operations.
+SECONDUSER = "tuna-zz-second"
+SECONDUSER_PASSWORD = "tunasecond"
+SECONDUSER_STATE = pathlib.Path("/run/tuna-vm-seconduser.json")
+SESSION_ENVIRONMENT = pathlib.Path("/usr/share/tuna-vm/environment.conf")
+
+
+def seconduser_account():
+    try:
+        return pwd.getpwnam(SECONDUSER)
+    except KeyError:
+        return None
+
+
+def seconduser_listed(uid):
+    """Whether AccountsService's cached list, the login screen's, has it."""
+    return f"/org/freedesktop/Accounts/User{uid}" in shlex.split(
+        call("busctl", "--system", "call", "org.freedesktop.Accounts", "/org/freedesktop/Accounts",
+             "org.freedesktop.Accounts", "ListCachedUsers"))
+
+
+def seconduser_start():
+    """Make the account with its password, its compositor state file for the
+    lane to read, and nothing that would open over its first desktop."""
+    if SECONDUSER_STATE.exists() or seconduser_account() is not None:
+        raise RuntimeError("the second account already exists")
+    SECONDUSER_STATE.write_text(json.dumps({"name": SECONDUSER}))
+    call("useradd", "-m", "-U", "-s", "/bin/bash", SECONDUSER)
+    # On stdin, so the password is in no argv.
+    subprocess.run(["chpasswd"], input=f"{SECONDUSER}:{SECONDUSER_PASSWORD}\n", check=True, capture_output=True,
+                   text=True, timeout=15)
+    entry = seconduser_account()
+    config = pathlib.Path(entry.pw_dir, ".config")
+    (config / "environment.d").mkdir(parents=True, exist_ok=True)
+    # The fixture session's state file and fixed locale, without its traces.
+    (config / "environment.d/90-tuna-vm.conf").write_text(
+        f"TUNA_COMPOSITOR_STATE=/run/user/{entry.pw_uid}/tuna-vm-state.json\nLC_ALL=C.UTF-8\nLANGUAGE=C\n")
+    (config / "gnome-initial-setup-done").write_text("yes\n")
+    call("chown", "-R", f"{SECONDUSER}:{SECONDUSER}", str(config))
+    # The welcome dialog would hold the keyboard.
+    call("runuser", "-u", SECONDUSER, "--", "env", f"HOME={entry.pw_dir}", "dbus-run-session", "gsettings", "set",
+         "org.gnome.shell", "welcome-dialog-last-shown-version", "999", timeout=30)
+    call("busctl", "--system", "call", "org.freedesktop.Accounts", "/org/freedesktop/Accounts",
+         "org.freedesktop.Accounts", "CacheUser", "s", SECONDUSER)
+    path = account_path(SECONDUSER)
+    await_fixture(lambda: seconduser_listed(entry.pw_uid) and account_property(path, "Locked") is False, 15,
+                  "AccountsService never listed the second account unlocked")
+    return {"name": SECONDUSER, "listed": True}
+
+
+def seconduser_observe():
+    """The second user's login sessions, compositor processes, its own
+    compositor's lock and whether its shell runs; a lock it cannot say is
+    None, never unlocked."""
+    uid = seconduser_account().pw_uid
+    try:
+        state = json.loads(pathlib.Path(f"/run/user/{uid}/tuna-vm-state.json").read_text())
+    except FileNotFoundError:
+        state = {}
+    return {"sessions": [{"id": row["Id"], "locked_hint": row.get("LockedHint"), "active": row.get("Active") == "yes"}
+                         for row in userswitch_sessions()
+                         if row.get("User") == str(uid) and row.get("Service") == LOGIN_SERVICE],
+            "compositors": userswitch_compositors(uid), "locked": state.get("locked"),
+            "overview_open": state.get("overview_open"),
+            "shell": bool(call("pgrep", "-u", str(uid), "-x", SHELL_GTK[:15], check=False))}
+
+
+def seconduser_shell_controls():
+    """shell-controls for the second user's shell, observed as that user."""
+    entry = seconduser_account()
+    runtime = f"/run/user/{entry.pw_uid}"
+    if json.loads(pathlib.Path(runtime, "tuna-vm-state.json").read_text())["locked"]:
+        raise RuntimeError("locked accessibility trees are never queried")
+    pids = call("pgrep", "-u", str(entry.pw_uid), "-x", SHELL_GTK[:15], check=False).split()
+    if len(pids) != 1:
+        raise RuntimeError("one second-user shell is required")
+    ticks = pathlib.Path(f"/proc/{pids[0]}/stat").read_text().rsplit(")", 1)[1].split()[19]
+    displays = [item.split(b"=", 1)[1].decode()
+                for item in pathlib.Path(f"/proc/{pids[0]}/environ").read_bytes().split(b"\0")
+                if item.startswith(b"WAYLAND_DISPLAY=")]
+    if len(displays) != 1:
+        raise RuntimeError("the shell's Wayland display is not one value")
+    receipt = json.loads(call("runuser", "-u", SECONDUSER, "--", "env", f"XDG_RUNTIME_DIR={runtime}",
+                              f"DBUS_SESSION_BUS_ADDRESS=unix:path={runtime}/bus", "/usr/libexec/tuna-vm-shell-focus",
+                              pids[0], ticks, SHELL_GTK, displays[0], "end-session"))
+    return {"public_controls": receipt["public_controls"]}
+
+
+def seconduser_stop():
+    """End the second user's sessions and remove the account and every trace
+    of it, until AccountsService no longer lists it; safe to repeat."""
+    entry = seconduser_account()
+    if entry is not None:
+        uid = entry.pw_uid
+        call("loginctl", "terminate-user", str(uid), check=False)
+
+        def ended():
+            return not other_user_sessions(uid) and not call("pgrep", "-u", str(uid), check=False)
+        try:
+            await_fixture(ended, 20, "the second user's session did not end")
+        except RuntimeError:
+            call("pkill", "-KILL", "-u", str(uid), check=False)
+            await_fixture(ended, 10, "the second user's session did not end")
+        call("userdel", "-r", SECONDUSER, check=False)
+        if seconduser_account() is not None:
+            raise RuntimeError("the second account was not removed")
+        await_fixture(lambda: not seconduser_listed(uid), 15,
+                      "AccountsService still lists the removed second account")
+    for trace in (ACCOUNTS_STATE / "users" / SECONDUSER, ACCOUNTS_STATE / "icons" / SECONDUSER):
+        trace.unlink(missing_ok=True)
+    SECONDUSER_STATE.unlink(missing_ok=True)
+    return {"removed": True}
 
 
 def privacy_get(key):
@@ -2304,7 +2424,7 @@ def await_fixture(predicate, timeout, what):
 
 def fixture_action(action, *arguments):
     """One V-USB-PROTECTION, V-LOCK-FPRINT, V-LOCK-SMARTCARD-MISSING,
-    V-LOCK-KEYRING, V-LOCK-USER-SWITCH, V-RETENTION, V-PRIVACY-PERSIST or V-DATETIME-PERSIST
+    V-LOCK-KEYRING, V-LOCK-USER-SWITCH, V-LOCK-SECOND-USER, V-RETENTION, V-PRIVACY-PERSIST or V-DATETIME-PERSIST
     operation. A failed command reports itself and its
     stderr, which the guest agent's exit status alone would lose; none of
     these commands sees a credential."""
@@ -2328,6 +2448,8 @@ FIXTURE_ACTIONS = {"usbguard-start": usbguard_start, "usbguard-observe": usbguar
                    "keyring-records": keyring_records, "keyring-stop": keyring_stop,
                    "userswitch-start": userswitch_start, "userswitch-observe": userswitch_observe,
                    "userswitch-activate": userswitch_activate, "userswitch-stop": userswitch_stop,
+                   "seconduser-start": seconduser_start, "seconduser-observe": seconduser_observe,
+                   "seconduser-shell-controls": seconduser_shell_controls, "seconduser-stop": seconduser_stop,
                    "retention-start": retention_start, "retention-plugin": retention_plugin,
                    "retention-observe": retention_observe, "retention-empty": retention_empty,
                    "retention-stop": retention_stop,

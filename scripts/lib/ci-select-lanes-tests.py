@@ -208,6 +208,14 @@ class Selection(unittest.TestCase):
             self.assertEqual(pr("tests/gnome-reference/shield-motion-reference.json", run=run),
                              ["desktop-proofs", "gtk-shell"])
 
+    def test_the_measured_overview_transitions_reference_runs_what_reads_it(self):
+        # The distiller's lane. The compositor tests that embed it (P-AN-07)
+        # run in check, on every pull request.
+        self.assertIn("check", m.WORKFLOW_ALWAYS_ON_JOBS)
+        for run in (0, 4):
+            self.assertEqual(pr("tests/gnome-reference/overview-transitions-reference.json", run=run),
+                             ["desktop-proofs"])
+
     def test_shared_inputs_run_every_lane(self):
         for path in (".github/workflows/ci.yml", "Cargo.lock", "Cargo.toml", "rust-toolchain.toml",
                      "third-party/smithay/src/lib.rs", "scripts/ci-prepare-artifacts",
@@ -469,6 +477,7 @@ class Selection(unittest.TestCase):
         self.assertEqual(pr("scripts/lib/vm_lock_smartcard.py"), ["arch-package", "marlin-vm"])
         self.assertEqual(pr("scripts/lib/vm_lock_keyring.py"), ["arch-package", "marlin-vm"])
         self.assertEqual(pr("scripts/lib/vm_lock_user_switch.py"), ["arch-package", "marlin-vm"])
+        self.assertEqual(pr("scripts/lib/vm_lock_second_user.py"), ["arch-package", "marlin-vm"])
         # The fprintd mock serves the nested lock proof and V-LOCK-FPRINT,
         # whichever lanes the rotation would pick.
         for run in range(len(m.ROTATION)):
@@ -981,7 +990,9 @@ class Selection(unittest.TestCase):
         for path in ("crates/clouddrive/src/drive.rs",
                      "crates/clouddrive/src/main.rs",
                      "crates/clouddrive/tests/contract.rs",
-                     "share/systemd/user/tuna-clouddrive.service"):
+                     "share/systemd/user/tuna-clouddrive.service",
+                     "share/gnome-shell/search-providers/org.tuna.CloudDrive.search-provider.ini",
+                     "share/applications/org.tuna.CloudDrive.desktop"):
             for run in range(len(m.ROTATION)):
                 with self.subTest(path=path, run=run):
                     lanes = pr(path, run=run)
@@ -1167,6 +1178,14 @@ class Selection(unittest.TestCase):
             for path in ("scripts/lib/drm_frame_cost.py", "scripts/tests/test_drm_frame_cost.py",
                          "scripts/tuna-drm-cost"):
                 self.assertEqual(pr(path, run=run), ["drm-smoke", "arch-package", "marlin-vm"], (path, run))
+
+    def test_small_damage_gate_inputs_run_drm_smoke(self):
+        # D-SMALL-DAMAGE's client, judge and unit tests run nowhere else.
+        for run in range(len(m.ROTATION)):
+            for path in ("crates/compositor/examples/tuna-small-damage-client.rs",
+                         "scripts/lib/drm_small_damage.py",
+                         "scripts/tests/test_drm_small_damage.py"):
+                self.assertIn("drm-smoke", pr(path, run=run), (path, run))
 
     def test_vrr_always_runs_drm_smoke(self):
         # #2659: D-VRR is the only session with it.

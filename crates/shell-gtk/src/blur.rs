@@ -1244,6 +1244,25 @@ impl ShellBlur {
         .collect()
     }
 
+    /// Where each part's refraction looks up the backdrop, for the
+    /// `refraction_sampling` feature.
+    pub fn refraction_sampling(
+        &self,
+    ) -> tuna_shell_control::features::refraction_sampling::RefractionSampling {
+        let dark = crate::blur_my_shell::dark_style(self.interface.as_ref());
+        let of = |part: Option<&gio::Settings>| {
+            crate::blur_my_shell::part_blur(self.style_settings.as_ref(), part, dark)
+                .map_or_else(Default::default, |pipeline| pipeline.sampling)
+        };
+        tuna_shell_control::features::refraction_sampling::RefractionSampling {
+            panel: of(self.bms.panel.as_ref()),
+            dash_to_dock: of(self.bms.dash.as_ref()),
+            popup: of(self.bms.popup.as_ref()),
+            appfolder: of(self.bms.appfolder.as_ref()),
+            applications: of(self.apps.as_ref()),
+        }
+    }
+
     /// Which parts show the wallpaper blurred once instead of the live
     /// scene: Blur my Shell's `static-blur` of the bar and of the dash and
     /// dock. None while the blur is off, so that the compositor keeps no
@@ -2475,6 +2494,19 @@ mod tests {
         assert_eq!(changed.len(), 1, "{changed:?}");
         assert_eq!(changed[0].part, BlurPart::Applications);
         assert_eq!(changed[0].effects.color_rgba_milli, [1000, 0, 0, 1000]);
+        // `backdrop_zoom` changes no part style, but is asked for too, in
+        // the applications' sampling alone.
+        let zoomed = glib::Variant::parse(
+            Some(glib::VariantTy::new("a{sa{sv}}").unwrap()),
+            "{'red': {'effects': <[<{'type': <'color'>, 'params': <{'color': <(1.0, 0.0, 0.0, 1.0)>, 'blend_mode': <0>}>}>, <{'type': <'refraction'>, 'params': <{'backdrop_zoom': <2.0>, 'blur_radius': <0>, 'tint': <0>}>}>]>}}",
+        )
+        .unwrap();
+        let asked_before = asked.get();
+        root.set_value("pipelines", &zoomed).unwrap();
+        dispatch_until(&context, || asked.get() > asked_before);
+        let sampling = blur.refraction_sampling();
+        assert_eq!(sampling.applications.backdrop_zoom_milli, 2000);
+        assert_eq!(sampling.panel.backdrop_zoom_milli, 1000);
     }
 
     #[test]

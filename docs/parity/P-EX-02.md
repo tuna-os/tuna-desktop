@@ -120,6 +120,14 @@
 - cargo:the_glass_is_the_regions_extents_with_the_corners_its_rows_round
 - cargo:the_lens_bends_inward_most_at_the_edge_and_nothing_past_its_band
 - cargo:refraction_bends_the_edge_band_and_nothing_else
+- cargo:refraction_samples_follow_falloff_fringing_and_zoom
+- cargo:falloff_shapes_how_the_bend_fades_across_the_lens
+- cargo:a_zoom_needs_no_lens_and_the_sampling_alone_draws_nothing
+- cargo:a_parts_refraction_takes_its_own_sampling_and_a_zoom_blurs_live
+- cargo:a_refractions_sampling_has_the_extensions_defaults_and_bounds
+- cargo:refraction_sampling_roundtrips_and_is_bounded
+- cargo:a_compositor_without_refraction_sampling_is_sent_nothing
+- cargo:the_refraction_sampling_of_a_shell_reaches_the_compositor_as_sent
 - cargo:a_radius_of_zero_copies_what_is_behind_unblurred
 
 **Evidence:**
@@ -136,10 +144,12 @@ The compositor's blur composite supports colour blend modes (`cargo:blend_modes_
 Panel, dash-to-dock, popup, appfolder and application windows each draw with their own configured pipeline (`SetBlurPartStyle`, control 0.86; `cargo:set_blur_part_style_appends_roundtrips_and_is_bounded`, `cargo:layer_namespaces_fall_into_the_blur_parts`, `cargo:a_part_draws_with_its_own_style_and_the_rest_keep_the_global_one`, `cargo:set_blur_part_style_reaches_the_outcome_and_out_of_range_is_denied`);
 the blur-parity lane's `G-SHELL-BLUR-PART-STYLES` gate configures distinct red panel and green popup pipelines and checks their rendered pixels, and `G-BLUR-APPS-PIPELINE` does so for a red applications pipeline behind the Blueshell probe window.
 A pipeline's refraction is drawn as Tuna's own simplified lens along the blurred shape's edge, with its tint and blur (`BlurRefraction`, control 0.91), and `G-BLUR-APPS-REFRACTION` checks its pixels behind that window.
+The refraction's `falloff`, `rgb_fringing` and `backdrop_zoom` are drawn too (the `refraction_sampling` control feature; `cargo:refraction_samples_follow_falloff_fringing_and_zoom`), and the same gate changes `backdrop_zoom` live.
 The resize popup is gnome-shell's (`crates/shell-gtk/src/resize_popup.rs`): the size of an X11 window with resize increments, in them, while it is resized (`ResizePopup`, control 0.104; G-SHELL-BLUR-RESIZE).
 In the Power Saver profile nothing is blurred, application windows and the overview included, and the lock screen keeps GNOME's look, unless Blur my Shell's root `power-saver` key (on by default) is false; the blur comes back live (`ShellBlur::set_power_saver`, from the shell's power-profiles-daemon client; G-SHELL-BLUR-POWER-SAVER checks the bar).
 The bar and the dock show the wallpaper blurred once and cached while Blur my Shell's `static-blur` key for each (on by default) is true, and blur live otherwise and wherever a copy cannot show their look (the `static_blur` control feature, `Wallpaper::still_element`; G-SHELL-BLUR-STATIC checks the bar, the dock by unit tests only).
 In the open overview, over its blurred backdrop, Blur my Shell's `override-overview-component-style` (on) and `style-components` (0 light, 1 dark, 2 transparent, 3 or any other value by `color-scheme`) restyle the search entry, the dash and the app grid's folders in Tuna's own light, dark and transparent looks, each with text at 4.5:1 (a transparent or unblurred dash keeps its own look); high contrast, the override off or a closed overview keep GNOME's (G-SHELL-BLUR-OVERVIEW-STYLE checks the search entry, light, dark and override off).
 Wave is not drawn, by decision: its default animation repaints continuously (`docs/dock-and-blur.md`, Effects), and the rest of its pipeline is drawn without it.
-Not yet: refraction's other glass parameters (falloff, style, rim, fringing, gloss, fresnel, specular, shadows, glow and zoom);
+Not yet: refraction's other glass parameters (style, rim width, reach, gloss, fresnel, specular, shadows, glow and texture repeat);
+the window switcher's full-screen vignette;
 the Extensions app (`tuna-extensions`, #1573) turns the blur on and edits its parts, sigma, brightness and app lists under Built-in Features, writing the same keys

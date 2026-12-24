@@ -81,9 +81,10 @@ pub struct EffectParams {
 
 /// Blur my Shell's refraction effect as Tuna draws it: the backdrop bends
 /// inward along the inner edge of the blurred shape ([`Glass`]), as
-/// through the rounded rim of a sheet of glass, and a tint covers the
-/// shape. The lens is Tuna's own, not a copy of the extension's.
-#[derive(Debug, Clone, Copy, Default, PartialEq)]
+/// through the rounded rim of a sheet of glass, magnified or shrunk about
+/// its centre, and a tint covers the shape. The lens is Tuna's own, not a
+/// copy of the extension's.
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Refraction {
     /// How far the lens bends, 0 to 1; 0 draws none.
     pub strength: f32,
@@ -92,12 +93,49 @@ pub struct Refraction {
     pub edge_size: f32,
     /// Straight RGBA tint; alpha 0 draws nothing.
     pub tint: [f32; 4],
+    /// The power by which the bend fades across the lens.
+    pub falloff: f32,
+    /// How far apart the lens bends red and blue, 0 to 1.
+    pub fringing: f32,
+    /// The magnification of the backdrop about the shape's centre; 1
+    /// changes nothing. It needs no lens.
+    pub zoom: f32,
+}
+
+impl Default for Refraction {
+    /// No lens, tint or zoom; a square falloff without fringing.
+    fn default() -> Self {
+        Self {
+            strength: 0.0,
+            edge_size: 0.0,
+            tint: [0.0; 4],
+            falloff: 2.0,
+            fringing: 0.0,
+            zoom: 1.0,
+        }
+    }
 }
 
 impl Refraction {
     /// Whether the lens moves anything.
     fn bends(&self) -> bool {
         self.strength > 0.0 && self.edge_size > 0.0
+    }
+
+    /// Whether any pixel is looked up elsewhere than where it is drawn,
+    /// which takes the shape of the whole region.
+    fn moves(&self) -> bool {
+        self.bends() || self.zoom != 1.0
+    }
+
+    /// Take the sampling of the `refraction_sampling` feature.
+    pub(crate) fn set_sampling(
+        &mut self,
+        sampling: tuna_shell_control::features::refraction_sampling::GlassSampling,
+    ) {
+        self.falloff = sampling.falloff_milli.clamp(250, 20_000) as f32 / 1000.0;
+        self.fringing = sampling.rgb_fringing_milli.min(1000) as f32 / 1000.0;
+        self.zoom = sampling.backdrop_zoom_milli.clamp(100, 4000) as f32 / 1000.0;
     }
 }
 
@@ -138,6 +176,7 @@ impl EffectParams {
                     .min(tuna_shell_control::BlurRefraction::MAX_EDGE_SIZE)
                     as f32,
                 tint: effects.refraction.tint_rgba_milli.map(unit),
+                ..Refraction::default()
             },
         }
     }
@@ -150,7 +189,7 @@ impl EffectParams {
         self.saturation == neutral.saturation
             && self.noise == neutral.noise
             && self.color[3] <= 0.0
-            && !self.refraction.bends()
+            && !self.refraction.moves()
             && self.refraction.tint[3] <= 0.0
     }
 
@@ -371,6 +410,7 @@ pub(crate) fn lens(
     corner: f32,
     edge_size: f32,
     strength: f32,
+    falloff: f32,
 ) -> [f32; 2] {
     let band = edge_size.min(half[0].min(half[1]));
     let q = [p[0].abs() - half[0] + corner, p[1].abs() - half[1] + corner];
@@ -388,7 +428,7 @@ pub(crate) fn lens(
         [0.0, 1.0]
     };
     let slope = 1.0 - (depth / band).clamp(0.0, 1.0);
-    let bend = strength * band * slope * slope;
+    let bend = strength * band * slope.powf(falloff);
     [
         -normal[0] * p[0].signum() * bend,
         -normal[1] * p[1].signum() * bend,
@@ -650,6 +690,9 @@ struct Programs {
     glass_corner: ffi::types::GLint,
     glass_band: ffi::types::GLint,
     glass_strength: ffi::types::GLint,
+    glass_falloff: ffi::types::GLint,
+    glass_fringing: ffi::types::GLint,
+    glass_zoom: ffi::types::GLint,
     glass_tint: ffi::types::GLint,
 }
 
@@ -738,6 +781,9 @@ uniform vec2 glass_half;
 uniform float glass_corner;
 uniform float glass_band;
 uniform float glass_strength;
+uniform float glass_falloff;
+uniform float glass_fringing;
+uniform float glass_zoom;
 uniform vec4 glass_tint;
 varying vec2 v_uv;
 float overlay_channel(float b, float s) {
@@ -769,8 +815,9 @@ float blend_channel(int mode, float b, float s) {
 float random_noise(vec2 position) {
     return fract(52.9829189 * fract(dot(position, vec2(0.06711056, 0.00583715))));
 }
-// Where to look up the pixel at v_uv: nearer the middle within glass_band
-// of the edge of the rounded glass, exactly v_uv further in.
+// How far inward, in pixels of the sampled area, the lens moves the lookup
+// of the pixel at v_uv: nothing further in than glass_band from the edge of
+// the rounded glass.
 vec2 lens() {
     vec2 p = v_uv * noise_size - glass_center;
     vec2 q = abs(p) - glass_half + glass_corner;
@@ -778,22 +825,38 @@ vec2 lens() {
     float reach = length(outside);
     float depth = glass_corner - min(max(q.x, q.y), 0.0) - reach;
     if (depth >= glass_band) {
-        return v_uv;
+        return vec2(0.0);
     }
     vec2 normal = q.x > q.y ? vec2(1.0, 0.0) : vec2(0.0, 1.0);
     if (q.x > 0.0 && q.y > 0.0) {
         normal = outside / reach;
     }
     float slope = 1.0 - clamp(depth / glass_band, 0.0, 1.0);
-    vec2 bend = normal * sign(p) * glass_strength * glass_band * slope * slope;
-    return clamp(v_uv - bend / noise_size, 0.0, 1.0);
+    return normal * sign(p) * glass_strength * glass_band * pow(slope, glass_falloff);
 }
 void main() {
+    // The backdrop magnified about the glass's centre, then bent.
     vec2 uv = v_uv;
-    if (glass_strength > 0.0 && glass_band > 0.0) {
-        uv = lens();
+    if (glass_zoom != 1.0) {
+        vec2 centre = glass_center / noise_size;
+        uv = centre + (v_uv - centre) / glass_zoom;
     }
-    vec4 color_out = texture2D(tex, uv) * alpha;
+    vec2 bend = vec2(0.0);
+    if (glass_strength > 0.0 && glass_band > 0.0) {
+        bend = lens() / noise_size;
+    }
+    vec2 fringe = bend * 0.25 * glass_fringing;
+    uv -= bend;
+    if (glass_zoom != 1.0 || bend != vec2(0.0)) {
+        uv = clamp(uv, 0.0, 1.0);
+    }
+    vec4 sampled = texture2D(tex, uv);
+    if (fringe != vec2(0.0)) {
+        // Red bends a little further than green, blue a little less.
+        sampled.r = texture2D(tex, clamp(uv - fringe, 0.0, 1.0)).r;
+        sampled.b = texture2D(tex, clamp(uv + fringe, 0.0, 1.0)).b;
+    }
+    vec4 color_out = sampled * alpha;
     if (color_out.a > 0.0) {
         vec3 color = color_out.rgb / color_out.a;
         float luma = dot(color, vec3(0.299, 0.587, 0.114));
@@ -910,6 +973,9 @@ unsafe fn programs(gl: &ffi::Gles2) -> Option<Programs> {
         glass_corner: uniform(&composite, c"glass_corner"),
         glass_band: uniform(&composite, c"glass_band"),
         glass_strength: uniform(&composite, c"glass_strength"),
+        glass_falloff: uniform(&composite, c"glass_falloff"),
+        glass_fringing: uniform(&composite, c"glass_fringing"),
+        glass_zoom: uniform(&composite, c"glass_zoom"),
         glass_tint: uniform(&composite, c"glass_tint"),
         blur,
         composite,
@@ -1089,9 +1155,9 @@ pub(crate) fn draw_behind(
     if alpha <= 0.0 || visible.is_empty() {
         return Ok(());
     }
-    // The lens looks up pixels further inside the region than those it
-    // draws, so it needs all of the region in the copy.
-    let glass = glass(&blur.rects).filter(|_| effects.refraction.bends());
+    // The lens and the zoom look up other pixels than those they draw, so
+    // they need all of the region in the copy.
+    let glass = glass(&blur.rects).filter(|_| effects.refraction.moves());
     let sampled = if glass.is_some() {
         &blur.rects
     } else {
@@ -1250,8 +1316,15 @@ pub(crate) fn draw_behind(
         );
         let [r, g, b, a] = effects.refraction.tint;
         gl.Uniform4f(programs.glass_tint, r, g, b, a.clamp(0.0, 1.0));
-        let strength = glass.map_or(0.0, |_| effects.refraction.strength.min(1.0));
+        let lens = glass.filter(|_| effects.refraction.bends());
+        let strength = lens.map_or(0.0, |_| effects.refraction.strength.min(1.0));
         gl.Uniform1f(programs.glass_strength, strength);
+        gl.Uniform1f(programs.glass_falloff, effects.refraction.falloff);
+        gl.Uniform1f(programs.glass_fringing, effects.refraction.fringing);
+        gl.Uniform1f(
+            programs.glass_zoom,
+            glass.map_or(1.0, |_| effects.refraction.zoom),
+        );
         if let Some(glass) = glass {
             // In window pixels, as the quads' texture coordinates are.
             let shape = to_window(&projection, viewport, glass.rect);
@@ -1615,7 +1688,7 @@ mod tests {
     #[test]
     fn the_lens_bends_inward_most_at_the_edge_and_nothing_past_its_band() {
         let (half, corner, edge) = ([100.0, 60.0], 15.0, 32.0);
-        let at = |x: f32, y: f32| lens([x, y], half, corner, edge, 1.0);
+        let at = |x: f32, y: f32| lens([x, y], half, corner, edge, 1.0, 2.0);
         // The whole band at the very edge, on every side; a quarter of it
         // halfway in; nothing from the band inward.
         assert_eq!(at(100.0, 0.0), [-32.0, 0.0]);
@@ -1623,23 +1696,23 @@ mod tests {
         assert_eq!(at(0.0, 60.0)[1], -32.0);
         assert_eq!(at(0.0, -60.0)[1], 32.0);
         assert_eq!(at(84.0, 0.0), [-8.0, 0.0]);
-        assert_eq!(lens([84.0, 0.0], half, corner, edge, 0.5), [-4.0, 0.0]);
+        assert_eq!(lens([84.0, 0.0], half, corner, edge, 0.5, 2.0), [-4.0, 0.0]);
         for p in [[68.0, 0.0], [0.0, 28.0], [0.0, 0.0], [60.0, -20.0]] {
             assert_eq!(at(p[0], p[1]), [0.0; 2], "{p:?}");
         }
-        assert_eq!(lens([100.0, 0.0], half, corner, edge, 0.0), [0.0; 2]);
+        assert_eq!(lens([100.0, 0.0], half, corner, edge, 0.0, 2.0), [0.0; 2]);
         // On a corner's arc it points at the arc's centre.
         let diagonal = 15.0 * std::f32::consts::FRAC_1_SQRT_2;
         let [dx, dy] = at(85.0 + diagonal, 45.0 + diagonal);
         assert!((dx - dy).abs() < 1e-3 && (dx.hypot(dy) - 32.0).abs() < 1e-3);
         // A lens wider than the shape stops at its middle.
-        assert_eq!(lens([0.0, 60.0], half, corner, 500.0, 1.0)[1], -60.0);
+        assert_eq!(lens([0.0, 60.0], half, corner, 500.0, 1.0, 2.0)[1], -60.0);
         // Everywhere: toward the middle, and never across it.
         for x in -100..=100 {
             for y in -60..=60 {
                 let (x, y) = (x as f32, y as f32);
                 for edge in [1.0, 32.0, 500.0] {
-                    let [dx, dy] = lens([x, y], half, corner, edge, 1.0);
+                    let [dx, dy] = lens([x, y], half, corner, edge, 1.0, 2.0);
                     assert!(dx * x <= 0.0 && dy * y <= 0.0, "{x},{y}: {dx},{dy}");
                     assert!(
                         dx.abs() <= x.abs() + 0.01 && dy.abs() <= y.abs() + 0.01,
@@ -1648,6 +1721,52 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn falloff_shapes_how_the_bend_fades_across_the_lens() {
+        let (half, edge) = ([100.0, 60.0], 32.0);
+        // Halfway in: half the band times a half to the power of `falloff`.
+        let halfway = |falloff| lens([84.0, 0.0], half, 0.0, edge, 1.0, falloff)[0];
+        assert_eq!(halfway(1.0), -16.0);
+        assert_eq!(halfway(2.0), -8.0);
+        assert_eq!(halfway(4.0), -2.0);
+        // Whatever the falloff: all of the band at the edge, none past it.
+        for falloff in [0.25, 1.25, 20.0] {
+            assert_eq!(
+                lens([100.0, 0.0], half, 0.0, edge, 1.0, falloff),
+                [-32.0, 0.0]
+            );
+            assert_eq!(lens([68.0, 0.0], half, 0.0, edge, 1.0, falloff), [0.0; 2]);
+        }
+    }
+
+    #[test]
+    fn a_zoom_needs_no_lens_and_the_sampling_alone_draws_nothing() {
+        use tuna_shell_control::features::refraction_sampling::GlassSampling;
+        let sampled = |falloff_milli, rgb_fringing_milli, backdrop_zoom_milli| {
+            let mut effects = EffectParams::default();
+            effects.refraction.set_sampling(GlassSampling {
+                falloff_milli,
+                rgb_fringing_milli,
+                backdrop_zoom_milli,
+            });
+            effects
+        };
+        assert_eq!(sampled(2000, 0, 1000), EffectParams::default());
+        // Without a lens, neither falloff nor fringing moves a pixel.
+        assert!(sampled(1250, 1000, 1000).is_neutral());
+        for zoom in [500, 2000] {
+            let effects = sampled(2000, 0, zoom);
+            assert!(!effects.is_neutral(), "{zoom}");
+            assert!(effects.refraction.moves() && !effects.refraction.bends());
+        }
+        // Over-range values are clamped even if validation was skipped.
+        let glass = sampled(u32::MAX, u32::MAX, 0).refraction;
+        assert_eq!(
+            (glass.falloff, glass.fringing, glass.zoom),
+            (20.0, 1.0, 0.1)
+        );
     }
 
     #[test]
@@ -1900,6 +2019,7 @@ mod tests {
                 strength,
                 edge_size: edge as f32,
                 tint,
+                ..Refraction::default()
             },
             ..EffectParams::default()
         };
@@ -1951,7 +2071,7 @@ mod tests {
             let half = [region.size.w as f32 / 2.0, region.size.h as f32 / 2.0];
             for (x, i) in row.iter().enumerate() {
                 let p = [x as f32 + 0.5 - half[0], 60.5 - 30.0 - half[1]];
-                let [dx, _] = lens(p, half, 0.0, edge as f32, 1.0);
+                let [dx, _] = lens(p, half, 0.0, edge as f32, 1.0, 2.0);
                 let at = region.loc.x as f32 + x as f32 + dx;
                 let stripe = |x: f32| if x.rem_euclid(8.0) < 4.0 { 255.0 } else { 0.0 };
                 let (low, part) = (at.floor(), at.fract());
@@ -1972,6 +2092,103 @@ mod tests {
                 assert_eq!(tinted[i * 4..i * 4 + 4], [0, 255, 0, 255], "{label}");
             }
             assert_eq!(changed(&plain, &tinted).len(), inside.len(), "{label}");
+        }
+        // Release the GL context before the surfaceless display drops.
+        drop(renderer);
+    }
+
+    /// `falloff`, `rgb_fringing` and `backdrop_zoom` on the GPU over sharp
+    /// stripes: each channel is looked up where [`lens`], spread by a
+    /// quarter of the fringing for red and blue, and the zoom about the
+    /// glass's centre say.
+    #[cfg(feature = "drm")]
+    #[test]
+    fn refraction_samples_follow_falloff_fringing_and_zoom() {
+        use smithay::utils::Transform;
+        let Some(mut renderer) = headless_renderer() else {
+            eprintln!("background blur GL test skipped: no surfaceless EGL");
+            return;
+        };
+        let region = rect(40, 30, 81, 60);
+        let edge = 16;
+        let sample = sample_area(&[region], 0.0).unwrap();
+        let effects = |strength, falloff, fringing, zoom| EffectParams {
+            noise: 0.0,
+            saturation: 1.0,
+            refraction: Refraction {
+                strength,
+                edge_size: edge as f32,
+                tint: [0.0; 4],
+                falloff,
+                fringing,
+                zoom,
+            },
+            ..EffectParams::default()
+        };
+        for transform in [Transform::Normal, Transform::_90, Transform::Flipped180] {
+            let size =
+                transform.transform_size(smithay::utils::Size::<i32, Physical>::from((160, 120)));
+            let mut frame = |effects, mark| {
+                draw_effects(
+                    &mut renderer,
+                    (size.w, size.h),
+                    transform,
+                    &[region],
+                    None,
+                    0.0,
+                    1.0,
+                    effects,
+                    mark,
+                )
+            };
+            let none = effects(0.0, 2.0, 0.0, 1.0);
+            let plain = frame(none, None);
+            // Without a lens or a zoom the sampling changes nothing.
+            assert_eq!(frame(effects(0.0, 1.25, 1.0, 1.0), None), plain);
+            let inside = changed(&plain, &frame(none, Some(region)));
+            // The pixels at mid-height from the left edge to the middle.
+            let row: Vec<usize> = (0..region.size.w / 2)
+                .map(|x| {
+                    let mark = rect(region.loc.x + x, 60, 1, 1);
+                    changed(&plain, &frame(none, Some(mark)))[0]
+                })
+                .collect();
+            for (strength, falloff, fringing, zoom) in [
+                (1.0, 1.0, 0.0, 1.0),
+                (1.0, 6.0, 0.0, 1.0),
+                (1.0, 2.0, 1.0, 1.0),
+                (0.0, 2.0, 0.0, 2.0),
+                (0.0, 2.0, 0.0, 0.5),
+                (1.0, 1.25, 0.5, 1.5),
+            ] {
+                let label = format!("{transform:?} {strength} {falloff} {fringing} {zoom}");
+                let drawn = frame(effects(strength, falloff, fringing, zoom), None);
+                assert!(
+                    changed(&plain, &drawn).iter().all(|i| inside.contains(i)),
+                    "{label}: outside"
+                );
+                let half = [region.size.w as f32 / 2.0, region.size.h as f32 / 2.0];
+                for (x, i) in row.iter().enumerate() {
+                    let p = [x as f32 + 0.5 - half[0], 60.5 - 30.0 - half[1]];
+                    let [dx, _] = lens(p, half, 0.0, edge as f32, strength, falloff);
+                    for (channel, spread) in [1.0, 0.0, -1.0].into_iter().enumerate() {
+                        let at = (region.loc.x as f32 + half[0] + p[0] / zoom - 0.5
+                            + dx * (1.0 + 0.25 * fringing * spread))
+                            .clamp(
+                                sample.loc.x as f32,
+                                (sample.loc.x + sample.size.w - 1) as f32,
+                            );
+                        let stripe = |x: f32| if x.rem_euclid(8.0) < 4.0 { 255.0 } else { 0.0 };
+                        let (low, part) = (at.floor(), at.fract());
+                        let want = stripe(low) * (1.0 - part) + stripe(low + 1.0) * part;
+                        let got = f32::from(drawn[i * 4 + channel]);
+                        assert!(
+                            (got - want).abs() <= 8.0,
+                            "{label} x {x} channel {channel}: {got} for {want}"
+                        );
+                    }
+                }
+            }
         }
         // Release the GL context before the surfaceless display drops.
         drop(renderer);

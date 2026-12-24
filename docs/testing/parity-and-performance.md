@@ -182,7 +182,18 @@ thumbnails and the search results, with a frame.
 incomplete capture and a direction that never moved. The
 `gnome-reference-capture` workflow runs both with mode `overview-transitions`
 and publishes the distilled JSON in its log, one job notice per direction and
-the step summary. No reference has been recorded yet.
+the step summary.
+
+The committed reference,
+`tests/gnome-reference/overview-transitions-reference.json`, is run 51590356307
+(GNOME 51.2). Run 51627310092 measured the same values; only the image digest
+differs. All four directions are paired with what the compositor draws:
+`the_app_grid_swap_matches_the_gnome_51_capture` (grid shown and hidden:
+duration, delay, easing, controls state, active workspace card) and
+`search_fades_match_the_gnome_51_capture` (search shown and cleared: duration,
+delay, easing, card rectangle and paint opacity). The `check` job runs both. The
+app display and search results are the GTK shell's and are not paired;
+[P-AN-07](../parity/P-AN-07.md) lists those open differences with their numbers.
 
 ## Runa against the GTK shell
 

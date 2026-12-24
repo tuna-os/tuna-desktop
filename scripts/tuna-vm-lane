@@ -2284,6 +2284,15 @@ def run_lifecycle(qmp, agent, out, serial_path, record, strip_image=None, reconn
         prove_lock_user_switch(qmp, agent, evidence, record,
                                lambda: open_power_menu_row(qmp, agent, "Switch User…"), password_unlock)
 
+    # A second account logs in while the first user is switched away, and
+    # switches back (#366). Source-built only, as above.
+    if not published:
+        from vm_lock_second_user import SecondShell, run as prove_lock_second_user
+        prove_lock_second_user(qmp, agent, evidence, record,
+                               lambda: open_power_menu_row(qmp, agent, "Switch User…"),
+                               lambda: open_power_menu_row(qmp, SecondShell(agent), "Switch User…"),
+                               password_unlock)
+
     # Real distribution Orca owns a credential-verified bus name under the ordinary
     # session user. Settings writes trigger Tuna Desktop's consumer, not test start/stop.
     orca_observations = []

@@ -114,6 +114,7 @@
 - proof:V-LOCK-SMARTCARD-MISSING
 - proof:V-LOCK-KEYRING
 - proof:V-LOCK-USER-SWITCH
+- proof:V-LOCK-SECOND-USER
 
 **Evidence:**
 
@@ -139,8 +140,10 @@ V-LOCK-KEYRING runs the login keyring on the VM image built from source with the
 the gate is wired for the published image from the first release whose harness contains it, and no published run has happened yet, so the keyring on the published image is not proven;
 the keyring after an unlock without the password is not proven.
 V-LOCK-USER-SWITCH switches users on the VM image built from source, nothing emulated: Switch User… in the power menu locks the session behind GDM's login window, where the same user is verified over GDM's re-authentication channel; a wrong password leaves it locked and the right one returns to the same logind session and compositor process, unlocked, with no second session;
-switching to a second user who logs in, and the published image, are not proven.
-V-LOCK-USER-SWITCH does not run on the published image because tunaOS does not yet enable the Tuna greeter there, and the gate judges that login screen's traces.
+switching to a second user who logs in is V-LOCK-SECOND-USER's, and the published image is not proven.
+V-LOCK-SECOND-USER, on the same source-built image and with nothing emulated, switches to a throwaway second account that logs in with its own password into its own logind session and compositor process while the first session stays locked; Switch User… from it locks it, its password is refused for the first user, and the first user's password returns to the same first logind session and compositor process, leaving the second session locked;
+two accounts on one VM seat, so no more users, no second seat, no real hardware, and not the published image.
+Neither gate runs on the published image because tunaOS does not yet enable the Tuna greeter there, and both judge that login screen's traces.
 In a session GDM started, a list a PAM module offers through GDM's ChoiceList extension (which certificate of a smart card) shows on the lock prompt in the entry's place and the chosen key goes back with `SelectChoice` before the PIN is asked (shell protocol 0.88);
 proven emulated (ADR 0008) with the greeter proof's GDM mock and a card of two certificates, not with a real GDM, sssd or card, and the private helper has no such list.
 In a session GDM started, with `org.gnome.login-screen enable-switchable-authentication` on, SSSD's web login (`eidp` on GDM's `gdm-switchable-auth`) runs beside the password (shell protocol 0.92): Login Options lists it once it is offered, its dialog shows the message, QR code, URL and code, and only GDM's completion after Done unlocks.
