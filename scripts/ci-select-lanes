@@ -760,10 +760,11 @@ OWNED = [
     # in both packages and the images; journey checks the installed layout.
     ("share/systemd/user/tuna-greeter.service", ["journey", *CORE, *PACKAGE_CONSUMERS]),
     ("share/greeter/*", ["journey", *CORE, *PACKAGE_CONSUMERS]),
-    # The cloud drive library (#1977): its contract test records
-    # G-CLOUDDRIVE-* there, the Files plugin's included, and nothing installs
-    # it.
+    # The cloud drive service (#1977): its contract test records
+    # G-CLOUDDRIVE-* there, the Files plugin's and the built binary's
+    # included. No package has the binary or its user unit yet.
     ("crates/clouddrive/*", ["desktop-proofs"]),
+    ("share/systemd/user/tuna-clouddrive.service", ["desktop-proofs"]),
     # The attended-help invitation library (#1825): its contract test records
     # G-ASSIST-* there, and nothing installs it.
     ("crates/assist/*", ["desktop-proofs"]),
@@ -928,6 +929,7 @@ OWNED = [
     ("packaging/marlin/*", ["marlin-image", "marlin-vm"]),
     ("scripts/tuna-vm-lane", ["marlin-vm"]),
     ("scripts/lib/vm_unlock_wake.py", ["marlin-vm"]),
+    ("scripts/lib/vm_notify_lock.py", ["marlin-vm"]),
     ("scripts/lib/vm_usb_protection.py", ["marlin-vm"]),
     ("scripts/lib/vm_lock_fprint.py", ["marlin-vm"]),
     ("scripts/lib/vm_lock_smartcard.py", ["marlin-vm"]),

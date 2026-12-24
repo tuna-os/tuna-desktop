@@ -98,6 +98,10 @@ class DeviceInventoryProjection(unittest.TestCase):
         projected = self.inventory(state)["state"]
         self.assertEqual((projected["power_save_mode"], projected["rendered_frames"]), (3, 1234))
         self.assertIsNone(self.inventory(self.state())["state"]["rendered_frames"])
+        # V-NOTIFY-LOCK compares no frame under the compositor's idle fade.
+        self.assertIsNone(self.inventory(self.state())["state"]["idle_blank_alpha"])
+        faded = self.inventory(self.state() | {"idle_blank_alpha": 0.5})["state"]
+        self.assertEqual(faded["idle_blank_alpha"], 0.5)
 
 
 class OrcaUnreadyDiagnostic(unittest.TestCase):
