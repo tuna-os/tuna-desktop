@@ -1371,13 +1371,18 @@ const source = readFileSync(process.argv[2], 'utf8')
 
 // failAt: the step whose mark throws. unmapped: a probe that never maps.
 // shield: whether GNOME has a screen shield; prompts: whether Return raises
-// the unlock prompt.
-function load({failAt = null, unmapped = null, shield = true, prompts = true} = {}) {
-    const events = [], windows = [], running = new Set(), held = new Set(), steps = new Map();
+// the unlock prompt; cancels: whether Escape cancels it.
+function load({failAt = null, unmapped = null, shield = true, prompts = true, cancels = true} = {}) {
+    const events = [], windows = [], running = new Set(), held = new Set(), steps = new Map(), pages = new Map();
     let keys = null;
-    const dialog = {_promptBox: {}, _activePage: null, _authPrompt: null, _fail: () => {
-        throw new Error('the failed verification dropped the prompt');
+    // UnlockDialog, as far as the script sees it. _fail shows the curtain.
+    const dialog = {_promptBox: {}, _clock: {}, _authPrompt: null, _fail() {
+        this._activePage = this._clock;
+        events.push('curtain');
     }};
+    dialog._activePage = dialog._clock;
+    let onFailed = null, onCancelled = null;
+    const up = () => dialog._activePage === dialog._promptBox;
     const screenShield = {
         _dialog: dialog,
         lock: animate => events.push(`lock ${animate}`),
@@ -1389,8 +1394,12 @@ function load({failAt = null, unmapped = null, shield = true, prompts = true} = 
             setMessage() {},
             setQuestion: question => events.push(`question ${question}`),
         };
+        // As GNOME 51's _ensureAuthPrompt(): both signals are bound to the
+        // _fail of this moment, so reassigning it later changes nothing.
+        onFailed = dialog._fail.bind(dialog);
+        onCancelled = dialog._fail.bind(dialog);
         // The stubbed display manager fails the verification.
-        dialog._fail();
+        onFailed();
     };
     const fakes = {
         Clutter: {
@@ -1417,6 +1426,7 @@ function load({failAt = null, unmapped = null, shield = true, prompts = true} = 
                     if (name === failAt)
                         throw new Error(`fake failure at ${name}`);
                     steps.set(name, keys = []);
+                    pages.set(name, up() ? 'prompt' : 'curtain');
                 },
                 close() {},
             })})},
@@ -1446,8 +1456,16 @@ function load({failAt = null, unmapped = null, shield = true, prompts = true} = 
                     assert(key, 'an unknown key');
                     held[state === '+' ? 'add' : 'delete'](key);
                     keys?.push(`${state}${key}`);
-                    if (key === 'Return' && state === '-' && prompts)
+                    if (state !== '-')
+                        return;
+                    if (key === 'Return' && prompts)
                         raisePrompt();
+                    else if (key === 'Escape') {
+                        if (up() && cancels)
+                            onCancelled();
+                    } else if (up()) {
+                        onFailed();
+                    }
                 },
             })})})}},
         },
@@ -1455,7 +1473,7 @@ function load({failAt = null, unmapped = null, shield = true, prompts = true} = 
     };
     const run = new Function(...Object.keys(fakes),
         `"use strict";\n${source}\nreturn run;`)(...Object.values(fakes));
-    return {run, events, running, held, steps};
+    return {run, events, running, held, steps, pages, up};
 }
 
 const tap = key => `+${key} -${key}`;
@@ -1495,6 +1513,20 @@ const tests = {
         ]);
         assert(fake.events.includes('lock false'));
         assert(fake.events.includes('question Password'));
+    },
+    async 'the prompt outlives the stubbed failure until Escape leaves it'() {
+        const fake = load();
+        await fake.run();
+        // The page each step starts on, and the one the run ends on.
+        assert.equal(fake.pages.get('lock-type'), 'prompt');
+        assert.equal(fake.pages.get('lock-leave'), 'prompt');
+        assert(!fake.up(), 'lock-leave never reached the curtain');
+        assert.equal(fake.events.filter(e => e === 'curtain').length, 1);
+    },
+    async 'an Escape that leaves the prompt up is named'() {
+        const fake = load({cancels: false});
+        await assert.rejects(fake.run(), {message: 'Escape left the unlock prompt up'});
+        assert(!fake.events.includes('GREF orca done'));
     },
     async 'no screen shield or no prompt is named'() {
         const bare = load({shield: false});

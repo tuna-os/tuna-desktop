@@ -15,9 +15,10 @@
 // a stub, so the password question is set by this script. Each part starts
 // from the desktop, not the overview GNOME opens at login. Everything Orca
 // says reaches OUT/spoken.log through the speech-dispatcher module run.sh
-// configures; before each step this script appends a "=== <step>" line to the same file, the format
-// scripts/lib/tuna-orca-speech.py section() reads. It asserts no utterance:
-// the log is the reference the G-ORCA-SPEECH gates are derived from.
+// configures; before each step this script appends a "=== <step>" line to the
+// same file, the format scripts/lib/tuna-orca-speech.py section() reads. It
+// asserts no utterance: the log is the reference the G-ORCA-SPEECH gates are
+// derived from.
 import Clutter from 'gi://Clutter';
 import Gio from 'gi://Gio';
 import GLib from 'gi://GLib';
@@ -343,8 +344,16 @@ async function runSession() {
     if (!dialog)
         throw new Error('the screen shield has no unlock dialog');
     // As capture.js: the stubbed display manager fails every verification,
-    // which would send the dialog back to the curtain.
-    dialog._fail = () => {};
+    // which would send the dialog back to the curtain. Unlike capture.js this
+    // script leaves the prompt again, and Escape returns through the same
+    // _fail. The prompt binds it when lock-prompt creates it, so the wrapper
+    // is released by a flag, not by reassigning _fail.
+    const fail = dialog._fail.bind(dialog);
+    let keepPrompt = true;
+    dialog._fail = () => {
+        if (!keepPrompt)
+            fail();
+    };
     await step('lock-prompt', async () => {
         await chord([Clutter.KEY_Return]);
         if (!dialog._authPrompt)
@@ -366,7 +375,12 @@ async function runSession() {
             Clutter.KEY_s, Clutter.KEY_p, Clutter.KEY_e, Clutter.KEY_a, Clutter.KEY_k])
             await chord([key]);
     });
-    await step('lock-leave', () => chord([Clutter.KEY_Escape]));
+    await step('lock-leave', async () => {
+        keepPrompt = false;
+        await chord([Clutter.KEY_Escape]);
+        if (dialog._activePage !== dialog._clock)
+            throw new Error('Escape left the unlock prompt up');
+    });
 
     print('GREF orca done');
 }
