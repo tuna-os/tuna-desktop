@@ -3444,7 +3444,7 @@ mod tests {
     /// sampled time: the duration, delay, easing, the card's rectangle and
     /// its paint opacity (the workspaces fade under two fading parents).
     /// Not compared, as the GTK shell draws them: the search results' and
-    /// app grid's own fades (docs/parity/P-AN-07.md records them open).
+    /// app grid's own fades (`crates/shell-gtk/src/search_fade.rs`).
     #[test]
     fn search_fades_match_the_gnome_51_capture() {
         let base = layout(output(), 32, &[0], 0, &[]);

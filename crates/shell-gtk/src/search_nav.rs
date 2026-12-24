@@ -343,6 +343,8 @@ pub struct Selection {
     entry: gtk::SearchEntry,
     default: RefCell<Option<gtk::Widget>>,
     highlight: Cell<bool>,
+    /// The results are fading out: none of them is a result any more.
+    suspended: Cell<bool>,
     speech: RefCell<DefaultSpeech>,
     speech_wait: RefCell<Option<glib::SourceId>>,
 }
@@ -390,6 +392,7 @@ impl Selection {
             entry,
             default: RefCell::new(None),
             highlight: Cell::new(false),
+            suspended: Cell::new(false),
             speech: RefCell::default(),
             speech_wait: RefCell::new(None),
         }
@@ -404,6 +407,20 @@ impl Selection {
             .borrow_mut()
             .search(text, has_default, self.highlight.get());
         self.apply(wait);
+    }
+
+    /// The results still drawn are fading out: no default, so Enter
+    /// reaches none of them, until [`Self::resume`].
+    pub fn suspend(self: &Rc<Self>) {
+        self.suspended.set(true);
+        if let Some(old) = self.default.take() {
+            set_selected(&old, false);
+        }
+        self.update_wait();
+    }
+
+    pub fn resume(&self) {
+        self.suspended.set(false);
     }
 
     /// The default or the entry's focus changed: wait again, or stop.
@@ -458,6 +475,9 @@ impl Selection {
     /// section's first result is its first row, not its provider icon),
     /// and then stays the default until it goes (#1759).
     pub fn refresh(self: &Rc<Self>) {
+        if self.suspended.get() {
+            return;
+        }
         let first = || {
             self.roots.iter().find_map(|root| {
                 if !root.is_visible() {
