@@ -522,6 +522,10 @@ idle or sleep lock), origin loss or unlock cancels the conversation.
   compositor, unlocked. It does not run on the published image: its login
   screen is GNOME Shell's until tunaOS enables the Tuna greeter
   ([greeter.md](../greeter.md)).
+- `scripts/tuna-vm-lane` V-LOCK-SECOND-USER (same image and limits;
+  `scripts/lib/vm_lock_second_user.py`): a second account logs in at that
+  login window while the first session stays locked, then switches back. Its
+  password does not unlock the first session; the first user's does.
 - `crates/compositor/tests/auth_owner_runtime.rs`
   `actual_main_runtime_smartcard_through_pam` (emulated `pam_sss`, no sssd,
   reader or card): the actual runtime and private helper; no card, a blocked

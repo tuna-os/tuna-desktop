@@ -980,6 +980,7 @@ OWNED = [
     ("scripts/lib/vm_lock_smartcard.py", ["marlin-vm"]),
     ("scripts/lib/vm_lock_keyring.py", ["marlin-vm"]),
     ("scripts/lib/vm_lock_user_switch.py", ["marlin-vm"]),
+    ("scripts/lib/vm_lock_second_user.py", ["marlin-vm"]),
     # The nested lock proof's fprintd (gtk-shell), also V-LOCK-FPRINT's in
     # the VM image.
     ("scripts/lib/tuna-fprintd-mock.py", [*CORE, "marlin-vm"]),
