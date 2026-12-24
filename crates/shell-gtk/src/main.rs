@@ -123,6 +123,7 @@ mod clipboard;
 mod clipboard_consent;
 mod close_dialog;
 mod cloud_drives;
+mod color_picker;
 mod compass_windows;
 mod ctrl_alt_tab;
 mod dash_motion;
@@ -142,6 +143,7 @@ mod gradia;
 mod grid_animation;
 mod grid_pager;
 mod group_animation;
+mod high_contrast;
 mod hotplug_sniffer;
 mod i18n;
 mod ibus_panel;
@@ -156,10 +158,8 @@ mod keyring_exchange;
 mod keyring_prompter;
 mod launcher_entry;
 mod layout_mode;
-// The tour's window, which drives this with the `layout_event`
-// feature, is a later part of #2015.
-#[cfg_attr(not(test), expect(dead_code))]
 mod layout_tour;
+mod layout_tour_window;
 mod live_apps;
 mod location;
 mod lock;
@@ -381,6 +381,8 @@ struct Drained {
     monitor_switch: Option<(bool, bool, Option<tuna_shell_control::MonitorSwitchConfig>)>,
     /// What the resize popup shows, when it changed: `Some(None)` hides it.
     resize_popup: Option<Option<tuna_shell_control::ResizePopup>>,
+    /// What the user did in scroll mode, in order, for its tour (#2015).
+    layout_events: Vec<layout_tour::Event>,
 }
 
 /// `org.tuna.shell.clipboard` as the compositor takes it: enabled, max
@@ -598,6 +600,9 @@ fn drain(
                 service,
                 event,
             } => out.auth_events.push((request, service, event)),
+            Handled::Feature { name, body } => {
+                out.layout_events.extend(layout_tour::event(&name, &body));
+            }
             _ => {}
         }
     }
@@ -2059,7 +2064,11 @@ fn quick_settings_popover(
     brightness_controller: &Rc<brightness_service::Controller>,
     icons: PanelIcons,
     extension_host: &Rc<extensions::Host>,
-) -> (gtk::Popover, Rc<services::PowerSaver>) {
+) -> (
+    gtk::Popover,
+    Rc<services::PowerSaver>,
+    Rc<layout_tour_window::LayoutTourWindow>,
+) {
     let power_saver = Rc::new(services::PowerSaver::default());
     let popover = transient::MenuPopover::new_popover();
     popover.add_css_class("tuna-shell-popover");
@@ -2592,6 +2601,15 @@ fn quick_settings_popover(
         })
         .collect();
     layout_menu_ui.separator();
+    let layout_tour = layout_tour_window::LayoutTourWindow::new(app.upcast_ref());
+    let (take_tour, _) = layout_menu_ui.item(None, layout_mode::TOUR_TITLE);
+    take_tour.connect_clicked({
+        let (popover, layout_tour) = (popover.clone(), layout_tour.clone());
+        move |_| {
+            popover.popdown();
+            layout_tour.start();
+        }
+    });
     let (layout_settings, _) = layout_menu_ui.item(None, layout_mode::SETTINGS_TITLE);
     layout_settings.connect_clicked(|_| {
         extensions::open_builtin_settings(layout_mode::SETTINGS_PAGE);
@@ -3121,7 +3139,7 @@ fn quick_settings_popover(
         });
     }
     popover.set_child(Some(&scroll));
-    (popover, power_saver)
+    (popover, power_saver, layout_tour)
 }
 
 /// Open a GNOME Settings panel, as the quick-settings menus' "… Settings"
@@ -3278,6 +3296,7 @@ fn build(app: &adw::Application) {
             &provider,
             gtk::STYLE_PROVIDER_PRIORITY_APPLICATION,
         );
+        high_contrast::install(&display, settings(A11Y_INTERFACE_SCHEMA));
         // GNOME Shell's bundled icons (dark-mode, screenshooter...).
         register_resource(bundled_resource!("icons.gresource")).ok();
         gtk::IconTheme::for_display(&display).add_resource_path("/org/tuna/Shell/icons");
@@ -3781,7 +3800,7 @@ fn build(app: &adw::Application) {
             }
         });
     }
-    let (qs, power_saver) = quick_settings_popover(
+    let (qs, power_saver, layout_tour) = quick_settings_popover(
         app,
         &shell,
         &notify,
@@ -4729,8 +4748,10 @@ fn build(app: &adw::Application) {
             }),
         )
     };
-    // Apps' interactive screenshots, asked for through the portal.
-    screenshot_request::serve(&screenshot_ui);
+    // Apps' interactive screenshots and colour picks, asked for through the
+    // portal.
+    let color_picker = color_picker::ColorPicker::new(app.upcast_ref(), &screenshot_ui);
+    screenshot_request::serve(&screenshot_ui, &color_picker);
 
     // GNOME Shell is the session's polkit agent.
     let polkit_agent = polkit::start(app.upcast_ref());
@@ -5933,6 +5954,7 @@ fn build(app: &adw::Application) {
                     outputs_changed,
                     monitor_switch: monitor_switch_state,
                     resize_popup: resize_popup_update,
+                    layout_events,
                 } = drained;
                 if outputs_changed {
                     brightness_controller.refresh_soon();
@@ -6096,6 +6118,7 @@ fn build(app: &adw::Application) {
                 thunderbolt.sync_lock(authoritative_lock);
                 // A lock closes the screenshot UI and drops its frozen screen.
                 screenshot_ui.sync_lock(authoritative_lock);
+                color_picker.sync_lock(authoritative_lock);
                 // The keyring's prompts work only in an unlocked session
                 // (keyring.js `enable`/`disable` by session mode).
                 keyring_prompter.sync_lock(authoritative_lock);
@@ -6162,6 +6185,9 @@ fn build(app: &adw::Application) {
                 if let Some(popup) = resize_popup_update.filter(|_| !locked) {
                     resize_popup_ui.set(popup.as_ref());
                 }
+                // Scroll mode's tour goes on with what the user did.
+                layout_tour.set_locked(locked);
+                layout_tour.handle(layout_events);
                 // GNOME's remote access indicators: a new connection
                 // replays the grants still active.
                 remote_access.sync_connection(auth_generation);

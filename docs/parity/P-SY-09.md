@@ -4,7 +4,7 @@
 
 **Status:** partial
 
-**Owner:** Remaining: explicit sync on a physical GPU (emulated virgl timeline syncobjs and feedback are proven by V-SYNCOBJ without virtio QMP surface capture; physical GPU drivers remain hardware-only), direct scanout of a fullscreen client and its dmabuf scanout tranche are off by default (`TUNA_DIRECT_SCANOUT=1`) and unmeasured on a GPU (#1045), async page flips on a physical GPU (`TUNA_TEARING_CONTROL=1`, beyond GNOME 51; vkms has none; #2660), blur behind overview/Alt+Tab clones; Mutter's `xwayland-allow-grabs` focus lock for override-redirect windows (Tuna Desktop shows none); the colour protocols are tracked under P-DS-03. DRM lease: leasing a real VR headset (`non-desktop`) is hardware-only and unqualified; Mutter's monitors.xml for-lease option and per-GPU lease devices on multi-GPU systems are not implemented (Tuna Desktop drives one DRM device). Text-input v2 never sends action, language or preedit_hint (Mutter sends no language and no reachable action; preedit hints need IBus attributes input-method-v2 lacks). Toplevel drag: a window shaken loose is not maximized again on another monitor when edge tiling is off, no move in scroll mode, no Firefox tab-detach proof, and Chromium proven nested only, not on native hardware
+**Owner:** Remaining: explicit sync on a physical GPU (emulated virgl timeline syncobjs and feedback are proven by V-SYNCOBJ without virtio QMP surface capture; physical GPU drivers remain hardware-only), direct scanout of a fullscreen client and its dmabuf scanout tranche are off by default (`TUNA_DIRECT_SCANOUT=1`) and unmeasured on a GPU (#1045), async page flips on a physical GPU (`TUNA_TEARING_CONTROL=1`, beyond GNOME 51; vkms has none; #2660), blur behind overview/Alt+Tab clones; Mutter's `xwayland-allow-grabs` focus lock for override-redirect windows (Tuna Desktop shows none); the colour protocols are tracked under P-DS-03. DRM lease: leasing a real VR headset (`non-desktop`) is hardware-only and unqualified; per-GPU lease devices on multi-GPU systems are not implemented (Tuna Desktop drives one DRM device). Text-input v2 never sends action, language or preedit_hint (Mutter sends no language and no reachable action; preedit hints need IBus attributes input-method-v2 lacks). Toplevel drag: a window shaken loose is not maximized again on another monitor when edge tiling is off, no move in scroll mode, no Firefox tab-detach proof, and Chromium proven nested only, not on native hardware
 
 **Tests:**
 
@@ -43,6 +43,16 @@
 - proof:G-BACKGROUND-BLUR-ROUNDED-GNOME-15
 - proof:G-BACKGROUND-EFFECT-LIFETIME
 - proof:D-LEASE
+- proof:D-LEASE-CONFIGURED
+- cargo:monitors_for_lease_round_trip_in_mutter_format
+- cargo:a_monitor_for_lease_that_is_not_disabled_invalidates_its_configuration
+- cargo:saving_keeps_and_clears_the_lease_flag_of_a_monitor_set
+- cargo:verify_leases_only_switched_off_known_monitors
+- cargo:layouts_offer_only_switched_off_connected_monitors_for_lease
+- cargo:the_lease_flag_follows_a_monitor_that_stays_off
+- cargo:monitors_for_lease_are_read_and_reported
+- cargo:only_switched_off_monitors_for_lease_give_up_their_resources
+- cargo:a_configured_monitor_leases_its_own_crtc
 - cargo:mutter_debug_list_syntax
 - cargo:non_desktop_connectors_are_for_lease
 - cargo:named_desktop_connectors_are_for_lease
@@ -150,6 +160,8 @@ non-desktop connectors and those named in `TUNA_DEBUG_LEASE_CONNECTORS` (Mutter'
 a lease takes a free CRTC with its primary (and cursor) plane, withdraws the connector, and ends on destroy, lease-fd close, hotplug removal or VT switch.
 D-LEASE on vkms: the normal session advertises the global with no connector;
 with the env var the vkms connector is offered, leased (the lessee fd holds it and a CRTC), withdrawn and offered again after destroy and after the fd closes.
+A monitor switched off and configured for lease (`monitors-for-lease`, monitors.xml `<forlease>`) is offered as in Mutter 51 and stays listed with `is-for-lease`.
+D-LEASE-CONFIGURED on two emulated vkms outputs (`scripts/tuna-drm-dual`): B off without the property is not offered; with it B's CRTC is off and B alone is offered, leased, withdrawn and offered again while A scans out; kept on the dialog, the next session offers it; extending to B while a client scans out on its lease ends the lease, withdraws B and relights it in the kernel. No physical hardware is claimed.
 wp_linux_drm_syncobj_manager_v1 1 behind Mutter's checks (meta-wayland-linux-drm-syncobj.c: native fence sync, EGL device node, DRM_CAP_SYNCOBJ_TIMELINE, syncobj eventfd) on either backend;
 commit errors in Mutter's order via `third-party/smithay/DRM-SYNCOBJ-PATCH.diff`;
 acquire points hold commits on the event loop, release points signal when the buffer is dropped, or at once for commits still held when their surface is destroyed.

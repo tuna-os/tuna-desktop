@@ -21,6 +21,7 @@ gtk-shell	assertions.txt	A11Y-QS
 gtk-shell	assertions.txt	G-A11Y-BOUNCE
 gtk-shell	assertions.txt	G-A11Y-DWELL
 gtk-shell	assertions.txt	G-A11Y-DWELL-CHOOSER
+gtk-shell	assertions.txt	G-A11Y-HIGH-CONTRAST
 gtk-shell	assertions.txt	G-A11Y-KEYMAP
 gtk-shell	assertions.txt	G-A11Y-MENU-CLOSE-STABLE
 gtk-shell	assertions.txt	G-A11Y-MENU-RESTART
@@ -341,6 +342,7 @@ gtk-shell	assertions.txt	G-SCROLL-SWIPE-TUNING
 gtk-shell	assertions.txt	G-SCROLL-SWITCHER
 gtk-shell	assertions.txt	G-SCROLL-TABS
 gtk-shell	assertions.txt	G-SCROLL-TOP-BAR
+gtk-shell	assertions.txt	G-SCROLL-TOUR
 gtk-shell	assertions.txt	G-SCROLL-WHEEL
 gtk-shell	assertions.txt	G-SCROLL-WINDOWED-FULLSCREEN
 gtk-shell	assertions.txt	G-SCROLL-WORKSPACE-SWIPE-FINGERS
@@ -1287,6 +1289,7 @@ tuna-deb-installed-proof	controls/assertions.txt	G-SCROLL-SWIPE-TUNING
 tuna-deb-installed-proof	controls/assertions.txt	G-SCROLL-SWITCHER
 tuna-deb-installed-proof	controls/assertions.txt	G-SCROLL-TABS
 tuna-deb-installed-proof	controls/assertions.txt	G-SCROLL-TOP-BAR
+tuna-deb-installed-proof	controls/assertions.txt	G-SCROLL-TOUR
 tuna-deb-installed-proof	controls/assertions.txt	G-SCROLL-WHEEL
 tuna-deb-installed-proof	controls/assertions.txt	G-SCROLL-WINDOWED-FULLSCREEN
 tuna-deb-installed-proof	controls/assertions.txt	G-SCROLL-WORKSPACE-SWIPE-FINGERS

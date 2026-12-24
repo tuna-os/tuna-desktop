@@ -1703,9 +1703,7 @@ impl Runtime {
                 flips = Some(FlipLoop::new(sources.drm, &handle)?);
                 // Connector hotplug and lessee changes (Mutter's
                 // resources-changed and lease-changed) arrive as udev
-                // changes of the device: the lease device updates its
-                // leases and connectors first, so the desktop rescan sees
-                // the CRTCs leases still hold.
+                // changes of the device.
                 if let Some(udev) = sources.udev {
                     handle
                         .insert_source(udev, |event, _, rt: &mut Runtime| {
@@ -1718,9 +1716,6 @@ impl Runtime {
                             }
                             if matches!(&rt.backend, Backend::Drm(drm) if drm.is_device(device_id))
                             {
-                                if let Some(lease) = rt.state.protocols.drm_lease.as_mut() {
-                                    lease.device_changed();
-                                }
                                 rt.on_drm_hotplug();
                             }
                         })
@@ -2710,8 +2705,9 @@ impl Runtime {
             self.engage_lock();
             #[cfg(feature = "drm")]
             {
+                let leased = self.leased_crtcs();
                 if let Backend::Drm(drm) = &mut self.backend {
-                    drm.resume_from_sleep();
+                    drm.resume_from_sleep(&leased);
                 }
                 // Monitors (and their HDR signalling) may have changed
                 // while suspended.
@@ -7131,8 +7127,11 @@ impl Runtime {
                 eprintln!("tuna-compositor: display power save mode {mode}");
                 self.power_save_beat = None;
                 #[cfg(feature = "drm")]
-                if let Backend::Drm(drm) = &mut self.backend {
-                    drm.power_off(disable_outputs);
+                {
+                    let leased = self.leased_crtcs();
+                    if let Backend::Drm(drm) = &mut self.backend {
+                        drm.power_off(disable_outputs, &leased);
+                    }
                 }
                 #[cfg(not(feature = "drm"))]
                 let _ = disable_outputs;
@@ -9601,7 +9600,21 @@ impl Runtime {
     fn recover_gpu(&mut self, status: crate::gpu_reset::ResetStatus) -> Result<(), RuntimeError> {
         let released = self.invalidate_gpu_resources();
         if let Backend::Drm(drm) = &mut self.backend {
+            // Every CRTC is reset and every surface made again, those of
+            // monitors for lease too.
+            if let Some(lease) = self.state.protocols.drm_lease.as_mut() {
+                lease.pause();
+            }
             drm.recover_gpu(status).map_err(RuntimeError::Dispatch)?;
+            if let Some(lease) = self
+                .state
+                .protocols
+                .drm_lease
+                .as_mut()
+                .filter(|_| drm.active)
+            {
+                lease.resume();
+            }
             let blank =
                 crate::buffer_upload::restore_released(drm.renderer_mut(), &self.state, &released);
             if blank > 0 {
