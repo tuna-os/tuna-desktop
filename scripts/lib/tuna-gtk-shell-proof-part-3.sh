@@ -1422,9 +1422,10 @@ if command -v ibus-daemon >/dev/null 2>&1 &&
     for _ in $(seq 1 30); do grep -q ready "$ARTIFACTS/ibus-engine.log" && break; sleep 0.5; done
     grep -q ready "$ARTIFACTS/ibus-engine.log" || fail G-IME "the test engine did not register with IBus"
     IME_OUT="$ARTIFACTS/ime.txt"
-    rm -f "$IME_OUT"
+    IME_PASSWORD_OUT="$ARTIFACTS/ime-password.txt"
+    rm -f "$IME_OUT" "$IME_PASSWORD_OUT"
     focused_before="$(grep -c 'tuna-ibus-bridge: text field focused' "$LOG" || true)"
-    WAYLAND_DISPLAY="$SOCKET_NAME" "$PY" "$ROOT/scripts/lib/tuna-ime-window.py" "$IME_OUT" \
+    WAYLAND_DISPLAY="$SOCKET_NAME" "$PY" "$ROOT/scripts/lib/tuna-ime-window.py" "$IME_OUT" "$IME_PASSWORD_OUT" \
         >"$ARTIFACTS/ime-window.log" 2>&1 &
     IME_WINDOW="$!"
     IME_PIDS="$IME_PIDS $IME_WINDOW"
@@ -1780,6 +1781,8 @@ PY_IBUS_PHASE
         env -u DISPLAY -u IBUS_ADDRESS -u WAYLAND_SOCKET WAYLAND_DISPLAY="$SOCKET_NAME" \
             timeout 5 ibus engine "$@" 2>/dev/null
     }
+    # The helpers below fail this gate.
+    ibus_gate=G-INPUT-SOURCE-IBUS
     # Wait for IBus's global engine $1 and the saved order $2.
     ibus_source_wait() {
         end=$(($(date +%s) + 15))
@@ -1787,16 +1790,16 @@ PY_IBUS_PHASE
             [ "$(gsettings get org.gnome.desktop.input-sources mru-sources)" = "$2" ]; } ||
             [ "$(date +%s)" -gt "$end" ]; do sleep 0.2; done
         [ "$(ibus_engine)" = "$1" ] ||
-            fail G-INPUT-SOURCE-IBUS "$3: IBus's engine is $(ibus_engine), not $1"
+            fail "$ibus_gate" "$3: IBus's engine is $(ibus_engine), not $1"
         [ "$(gsettings get org.gnome.desktop.input-sources mru-sources)" = "$2" ] ||
-            fail G-INPUT-SOURCE-IBUS "$3: mru-sources is $(gsettings get org.gnome.desktop.input-sources mru-sources), not $2"
+            fail "$ibus_gate" "$3: mru-sources is $(gsettings get org.gnome.desktop.input-sources mru-sources), not $2"
     }
     # The switcher is gone and the field has the keyboard and its input
     # method again. The bridge's focus report is advisory, as in
     # G-IME-CANDIDATES; what the typing leaves in the field decides.
     ibus_source_field() {
         cstate '.focused_app_id == "tuna-ime" and (.layers | all(.namespace != "tuna-input-source-switcher"))' "IME field after $1" ||
-            fail G-INPUT-SOURCE-IBUS "$1: the IME window does not have the keyboard"
+            fail "$ibus_gate" "$1: the IME window does not have the keyboard"
         end=$(($(date +%s) + 5))
         until [ "$(grep -c 'tuna-ibus-bridge: text field focused' "$LOG")" -gt \
                 "$(grep -c 'tuna-ibus-bridge: text field left' "$LOG")" ] ||
@@ -1810,7 +1813,7 @@ PY_IBUS_PHASE
         end=$(($(date +%s) + 10))
         until [ "$(cat "$IME_OUT")" = "$1" ] || [ "$(date +%s)" -gt "$end" ]; do sleep 0.2; done
         [ "$(cat "$IME_OUT")" = "$1" ] ||
-            fail G-INPUT-SOURCE-IBUS "$2: the field holds '$(cat "$IME_OUT")', not '$1'"
+            fail "$ibus_gate" "$2: the field holds '$(cat "$IME_OUT")', not '$1'"
     }
     ibus_sources_before="$(gsettings get org.gnome.desktop.input-sources sources)"
     ibus_mru_before="$(gsettings get org.gnome.desktop.input-sources mru-sources)"
@@ -1879,6 +1882,69 @@ EOF
     ibus_engine "$ibus_engine_before" >/dev/null || true
     ibus_source_wait "$ibus_engine_before" "$ibus_mru_before" "with the engine restored"
     pass G-INPUT-SOURCE-IBUS "Super+Space switches to an IBus source and back: its engine composes 你好 between Latin text, the held switcher shows its name, and mru-sources keeps it"
+    # A password field drops the IBus sources and leaving it brings them
+    # back (#346, keyboard.js _ibusSetContentType). The IME window adds the
+    # field only now, so that the gates above see the window as it was.
+    ibus_gate=G-INPUT-SOURCE-IBUS-PASSWORD
+    # Click the IME window's field named $1, wherever it is now.
+    ibus_password_click() {
+        end=$(($(date +%s) + 15))
+        ex=null
+        until [ "$ex" != null ] || [ "$(date +%s)" -gt "$end" ]; do
+            "$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-ime "$ARTIFACTS/a11y-ibus-password-field.json" 20 ||
+                fail G-INPUT-SOURCE-IBUS-PASSWORD "entry dump failed"
+            read -r ex ey ew eh <<EOF
+$(jq -r --arg name "$1" '[.[] | select(.name == $name and .showing) | .bounds | select(. != null and .[2] > 0)] | .[0] | "\(.[0]) \(.[1]) \(.[2]) \(.[3])"' "$ARTIFACTS/a11y-ibus-password-field.json")
+EOF
+            [ "$ex" != null ] || sleep 0.3
+        done
+        [ "$ex" != null ] || fail G-INPUT-SOURCE-IBUS-PASSWORD "no $1 bounds to click"
+        read -r ime_x ime_y <<EOF
+$(jq -r '.windows[] | select(.app_id == "tuna-ime") | .rect | "\(.[0]) \(.[1])"' "$CSTATE")
+EOF
+        [ -n "$ime_y" ] || fail G-INPUT-SOURCE-IBUS-PASSWORD "the IME window is gone"
+        xdotool mousemove --window "$WID" $((ime_x + ex + ew / 2)) $((ime_y + ey + eh / 2)) click 1
+    }
+    kill -USR1 "$IME_WINDOW" || fail G-INPUT-SOURCE-IBUS-PASSWORD "the IME window is gone"
+    # One source first, so that a tap picks the IBus one of two.
+    tuna_gsettings_set org.gnome.desktop.input-sources sources "[('xkb', 'us')]"
+    cstate '.keyboard.layouts == ["English (US)"]' "one source before the password field" ||
+        fail G-INPUT-SOURCE-IBUS-PASSWORD "the source list did not become one"
+    tuna_gsettings_set org.gnome.desktop.input-sources sources "[('xkb', 'us'), ('ibus', 'tuna-test')]"
+    ibus_source_wait xkb:us::eng "$ibus_mru_before" "with English (US) current"
+    ibus_password_click "IME Field"
+    ibus_source_field "clicking the field"
+    xdotool key super+space
+    ibus_password_mru="[('ibus', 'tuna-test'), ('xkb', 'us')]"
+    ibus_source_wait tuna-test "$ibus_password_mru" "after the tap"
+    ibus_source_field "the tap"
+    # The password field: the pass-through engine, the saved order as it
+    # was, and the dummy text as typed. The window writes only whether its
+    # text is the dummy, never the text.
+    ibus_password_click "IME Password Field"
+    ibus_source_wait xkb:us::eng "$ibus_password_mru" "in the password field"
+    ibus_source_field "clicking the password field"
+    xdotool type --delay 100 nihao
+    xdotool key space
+    end=$(($(date +%s) + 10))
+    until [ "$(cat "$IME_PASSWORD_OUT" 2>/dev/null)" = match ] || [ "$(date +%s)" -gt "$end" ]; do sleep 0.2; done
+    [ "$(cat "$IME_PASSWORD_OUT" 2>/dev/null)" = match ] ||
+        fail G-INPUT-SOURCE-IBUS-PASSWORD "the password field does not hold the keys as typed"
+    ibus_source_wait xkb:us::eng "$ibus_password_mru" "after typing the password"
+    # The normal field: the IBus source is current again and composes.
+    ibus_password_text="$(cat "$IME_OUT")"
+    ibus_password_click "IME Field"
+    ibus_source_wait tuna-test "$ibus_password_mru" "back in the normal field"
+    ibus_source_field "leaving the password field"
+    ibus_source_type "${ibus_password_text}你好" "back in the normal field"
+    tuna_gsettings_set org.gnome.desktop.input-sources sources "$ibus_sources_before"
+    cstate "[.keyboard.layouts, .keyboard.layout] == $ibus_keyboard_before" "keymap restored after the password field" ||
+        fail G-INPUT-SOURCE-IBUS-PASSWORD "the keymap did not return to $ibus_keyboard_before"
+    tuna_gsettings_set org.gnome.desktop.input-sources mru-sources "$ibus_mru_before"
+    ibus_source_wait xkb:us::eng "$ibus_mru_before" "with the sources restored"
+    ibus_engine "$ibus_engine_before" >/dev/null || true
+    ibus_source_wait "$ibus_engine_before" "$ibus_mru_before" "with the engine restored"
+    pass G-INPUT-SOURCE-IBUS-PASSWORD "a password field drops the IBus source: IBus's engine is xkb:us::eng, the keys arrive as typed and mru-sources stays; the normal field has the IBus source back and composes 你好"
     # shellcheck disable=SC2086 # two pids
     kill $IME_PIDS 2>/dev/null || true
     IME_PIDS=""

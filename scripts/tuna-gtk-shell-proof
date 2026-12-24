@@ -455,6 +455,9 @@
 #                  becomes IBus's global engine and composes, an XKB source
 #                  types Latin again, the held popup shows its name and
 #                  mru-sources keeps it (#346)
+#   G-INPUT-SOURCE-IBUS-PASSWORD a password field drops the IBus sources: its
+#                  keys arrive as typed through xkb:us::eng and mru-sources
+#                  stays; the normal field has the IBus source back (#346)
 #   G-INPUT-SOURCE-MRU Super+Space flips between the two most recent
 #                  sources (also when Super is up before the popup holds
 #                  the keyboard), the held popup steps through the MRU
