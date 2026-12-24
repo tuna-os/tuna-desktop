@@ -90,6 +90,9 @@ pub enum DriveError {
     /// The local file may be another account's
     /// ([`Drive::local_files_held`]) and is not what the remote has.
     Held,
+    /// The files listed for [`Drive::accept_held_files`] are not the ones
+    /// held, or those are not known yet.
+    HeldChanged,
     /// The storage service has no web page for the file.
     NoWebUrl,
     /// The storage service offers no version history for the file.
@@ -107,6 +110,7 @@ impl fmt::Display for DriveError {
             Self::NotFound => f.write_str("no such file in the cloud drive"),
             Self::Unsynced => f.write_str("the file has changes that are not synced"),
             Self::Held => f.write_str("the local file may belong to another account"),
+            Self::HeldChanged => f.write_str("these are not the held files"),
             Self::NoWebUrl => f.write_str("the file has no web address"),
             Self::NoVersions => f.write_str("the file has no version history"),
             Self::WebOnly => EngineError::WebOnly.fmt(f),
@@ -238,6 +242,9 @@ pub struct Drive {
     rejected_store: Option<PathBuf>,
     /// New local files are not uploaded. Changed only by an operation.
     held: AtomicBool,
+    /// The files the last completed sync found held, `None` before the first.
+    /// Never held during a transfer.
+    found_held: Mutex<Option<BTreeSet<String>>>,
     /// Set at any time, also during an operation.
     paused: AtomicBool,
     /// The last contact with the engine ended with [`EngineError::Offline`].
@@ -299,6 +306,7 @@ impl Drive {
             engine,
             operation: Mutex::default(),
             records: Mutex::default(),
+            found_held: Mutex::default(),
             rejected_store: None,
             paused: AtomicBool::default(),
             offline: AtomicBool::default(),
@@ -356,9 +364,36 @@ impl Drive {
     /// The local files belong to this account: the next sync uploads them.
     /// If this cannot be saved, they stay held.
     pub fn accept_local_files(&self) -> Result<(), DriveError> {
+        self.lift_hold(&mut lock(&self.operation))
+    }
+
+    /// The held files, sorted, as the last completed sync found them: `None`
+    /// before one, and none once the hold is lifted. Does not wait for a
+    /// running operation.
+    pub fn held_files(&self) -> Option<Vec<String>> {
+        let found = lock(&self.found_held);
+        let found = found.as_ref()?.iter();
+        let held = self.local_files_held();
+        Some(found.filter(|_| held).cloned().collect())
+    }
+
+    /// As [`accept_local_files`](Self::accept_local_files), if `paths` are
+    /// exactly the [held files](Self::held_files), in any order: so that nobody
+    /// accepts a list they were not shown. The hold covers the whole drive, so
+    /// a file saved since that sync is accepted too.
+    pub fn accept_held_files(&self, paths: &[String]) -> Result<(), DriveError> {
         let mut store = lock(&self.operation);
+        let listed: BTreeSet<&String> = paths.iter().collect();
+        let held = self.held_files().ok_or(DriveError::HeldChanged)?;
+        if !held.iter().eq(listed) {
+            return Err(DriveError::HeldChanged);
+        }
+        self.lift_hold(&mut store)
+    }
+
+    fn lift_hold(&self, store: &mut Option<Store>) -> Result<(), DriveError> {
         let before = self.local_files_held();
-        let result = self.saving(&mut store, || {
+        let result = self.saving(store, || {
             self.held.store(false, Ordering::Relaxed);
             Ok(())
         });
@@ -579,9 +614,25 @@ impl Drive {
                 self.untold_failure.store(untold, Ordering::Relaxed);
             }
             report.held.sort();
+            if !report.paused {
+                self.note_held(&report);
+            }
             report.rejected = listing.rejected;
             Ok(report)
         })
+    }
+
+    /// Keeps the held files of a completed sync: those it reports as held, and
+    /// those that failed before it could tell, such as when comparing one.
+    fn note_held(&self, report: &SyncReport) {
+        let failed = report.failed.iter().map(|(path, _)| path);
+        let failed = failed.filter(|path| {
+            RelPath::new(path).is_some_and(|path| {
+                self.holds(&path) && !matches!(self.tree.digest(&path), Ok(None))
+            })
+        });
+        let held = report.held.iter().chain(failed).cloned().collect();
+        *lock(&self.found_held) = Some(held);
     }
 
     /// Whether a file that is not on the remote has content to upload. One

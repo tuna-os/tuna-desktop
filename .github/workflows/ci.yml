@@ -1921,8 +1921,10 @@ jobs:
             the_service_process_pauses_by_itself_if_there_is_a_system_bus \
             an_engine_error_text_never_reaches_the_bus \
             a_version_is_restored_over_the_bus \
-            a_webdav_version_is_restored_over_the_bus > "$RUNNER_TEMP/clouddrive/test.log" 2>&1 \
-            && grep -q '^test result: ok. 23 passed' "$RUNNER_TEMP/clouddrive/test.log"; then
+            a_webdav_version_is_restored_over_the_bus \
+            held_files_are_listed_and_upload_once_accepted_over_the_bus \
+            a_refused_acceptance_of_held_files_uploads_nothing_over_the_bus > "$RUNNER_TEMP/clouddrive/test.log" 2>&1 \
+            && grep -q '^test result: ok. 25 passed' "$RUNNER_TEMP/clouddrive/test.log"; then
             cat "$RUNNER_TEMP/clouddrive/test.log"
             printf '%s\n' 'G-CLOUDDRIVE-PLACEHOLDER pass A listed cloud item is online-only over D-Bus and has no local content' > "$RUNNER_TEMP/clouddrive/assertions.txt"
             printf '%s\n' 'G-CLOUDDRIVE-PIN pass Pin keeps content readable offline; free up space drops it, but never unsynced changes' >> "$RUNNER_TEMP/clouddrive/assertions.txt"
@@ -1943,6 +1945,7 @@ jobs:
             printf '%s\n' 'G-CLOUDDRIVE-ACCOUNT pass A Nextcloud account in a stand-in for Online Accounts gets a synced folder, which keeps an unsynced edit while Files is switched off and uploads it afterwards' >> "$RUNNER_TEMP/clouddrive/assertions.txt"
             printf '%s\n' 'G-CLOUDDRIVE-ACCOUNT-LIVE pass Without a service restart, an account switched on in a stand-in for Online Accounts gets a synced folder, which is not listed while Files is switched off, keeps an edit made then, and uploads it once Files is on again' >> "$RUNNER_TEMP/clouddrive/assertions.txt"
             printf '%s\n' 'G-CLOUDDRIVE-SERVICE pass The built service process gives an account in a stand-in for Online Accounts a folder synced with a WebDAV test server, goes on with it after a restart, pauses on a metered connection, ends with the session bus, and refuses to run twice' >> "$RUNNER_TEMP/clouddrive/assertions.txt"
+            printf '%s\n' 'G-CLOUDDRIVE-HELD pass ListHeld lists the held files after a sync, AcceptLocalFiles uploads them and keeps both versions of a differing one, and a refused call uploads nothing' >> "$RUNNER_TEMP/clouddrive/assertions.txt"
           else
             cat "$RUNNER_TEMP/clouddrive/test.log"
             exit 1
