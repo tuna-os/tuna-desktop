@@ -437,13 +437,17 @@ impl ProtocolVersion {
     /// Snap each sandboxed window comes from, so the shell can tell which
     /// app a window belongs to. Positional postcard peers must ship
     /// together.
-    /// `0.103` appends the compositor-to-shell `ResizePopup` message: the
+    /// `0.103` appends `AuthService::SssdSmartcard` and
+    /// `AuthEvent::SssdSmartcard`: SSSD's smart card on the lock screen
+    /// through GDM, on web login's conversation (#366). Positional postcard
+    /// peers must ship together.
+    /// `0.104` appends the compositor-to-shell `ResizePopup` message: the
     /// size gnome-shell's resize popup shows while an X11 window with
     /// resize increments is resized (#1946). Positional postcard peers
     /// must ship together.
     pub const CURRENT: Self = Self {
         major: 0,
-        minor: 103,
+        minor: 104,
     };
 
     /// Build a version explicitly (handy for `Hello` probes in tests).
@@ -1481,6 +1485,11 @@ pub enum AuthService {
     /// It names the offer, its answer and the choice in Login Options; a
     /// [`CommandKind::BeginVerification`] of it is refused.
     Passkey,
+    /// Since 0.103: SSSD's smart card, offered by the conversation that
+    /// [`Self::WebLogin`] begins, as [`Self::Passkey`] is; not GDM's own
+    /// `gdm-smartcard`, which is [`Self::Smartcard`]. A
+    /// [`CommandKind::BeginVerification`] of it is refused.
+    SssdSmartcard,
 }
 
 /// Longest PAM prompt, message or answer text on the wire.
@@ -1548,8 +1557,53 @@ pub fn passkey_valid(
             .all(|text| text.len() <= MAX_AUTH_TEXT_LEN)
 }
 
+/// One certificate of [`AuthEvent::SssdSmartcard`], as the prompt shows it.
+/// What SSSD needs to find it again stays with the compositor.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SmartcardCertificate {
+    /// Names this certificate in [`CommandKind::AnswerQuery`].
+    pub sequence: u32,
+    pub title: String,
+    pub subtitle: Option<String>,
+    /// The PIN's question, or with `uses_keypad` the instruction to type it
+    /// on the reader.
+    pub pin_prompt: String,
+    /// The reader takes the PIN: the answer is empty.
+    pub uses_keypad: bool,
+}
+
+/// Never whose certificate it is.
+impl std::fmt::Debug for SmartcardCertificate {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SmartcardCertificate")
+            .field("sequence", &self.sequence)
+            .field("uses_keypad", &self.uses_keypad)
+            .finish_non_exhaustive()
+    }
+}
+
+/// Whether SSSD's smart card may be shown: at most [`MAX_AUTH_CHOICES`]
+/// certificates (none asks for the card), every text within its bound, a PIN
+/// prompt for each, and no sequence twice (an answer names one certificate).
+pub fn sssd_smartcard_valid(certificates: &[SmartcardCertificate]) -> bool {
+    certificates.len() <= MAX_AUTH_CHOICES
+        && certificates.iter().enumerate().all(|(index, cert)| {
+            !cert.pin_prompt.is_empty()
+                && cert.pin_prompt.len() <= MAX_AUTH_TEXT_LEN
+                && cert.title.len() <= MAX_AUTH_CHOICE_LEN
+                && cert
+                    .subtitle
+                    .as_ref()
+                    .is_none_or(|text| text.len() <= MAX_AUTH_CHOICE_LEN)
+                && !certificates[..index]
+                    .iter()
+                    .any(|other| other.sequence == cert.sequence)
+        })
+}
+
 /// Since 0.44: one step of an authentication conversation (GDM's
-/// UserVerifier signals). `Debug` leaves out [`Self::WebLogin`]'s texts.
+/// UserVerifier signals). `Debug` leaves out the texts of [`Self::WebLogin`],
+/// [`Self::Passkey`] and [`Self::SssdSmartcard`].
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum AuthEvent {
     /// An informational message (`PAM_TEXT_INFO`, GDM `Info`).
@@ -1608,6 +1662,15 @@ pub enum AuthEvent {
         pin_attempts: u32,
         touch_instruction: String,
     },
+    /// Since 0.103: SSSD's smart card is offered, on web login's request.
+    /// Without a certificate there is no card to use and nothing to answer.
+    /// Else one certificate is answered, once, with
+    /// [`CommandKind::AnswerQuery`] of [`AuthService::SssdSmartcard`] naming
+    /// its sequence: the PIN, or nothing when it `uses_keypad`. Always
+    /// [`sssd_smartcard_valid`].
+    SssdSmartcard {
+        certificates: Vec<SmartcardCertificate>,
+    },
 }
 
 /// The derived form, but a web login's texts are the login: they never
@@ -1655,6 +1718,10 @@ impl std::fmt::Debug for AuthEvent {
                 .field("sequence", sequence)
                 .field("key_connected", key_connected)
                 .finish_non_exhaustive(),
+            Self::SssdSmartcard { certificates } => f
+                .debug_struct("SssdSmartcard")
+                .field("certificates", certificates)
+                .finish(),
         }
     }
 }
@@ -2473,11 +2540,11 @@ pub enum Message {
     /// and in each handshake while not empty, only to peers advertising
     /// minor >= 102.
     WindowSandboxes { windows: Vec<(WindowId, String)> },
-    /// Since 0.103: what gnome-shell's resize popup (`resizePopup.js`) shows
+    /// Since 0.104: what gnome-shell's resize popup (`resizePopup.js`) shows
     /// while an interactive resize runs on an X11 window with resize
     /// increments, `None` once none does (mutter's `show-resize-popup`
     /// signal). Sent whenever it changes and to a newcomer while it shows,
-    /// only to peers advertising minor >= 103.
+    /// only to peers advertising minor >= 104.
     ResizePopup { popup: Option<ResizePopup> },
 }
 
@@ -3894,6 +3961,14 @@ fn validate_titles(msg: &Message) -> Result<(), DecodeError> {
                 postcard::Error::DeserializeBadEncoding,
             ));
         }
+        Message::AuthEvent {
+            event: AuthEvent::SssdSmartcard { certificates },
+            ..
+        } if !sssd_smartcard_valid(certificates) => {
+            return Err(DecodeError::Malformed(
+                postcard::Error::DeserializeBadEncoding,
+            ));
+        }
         Message::AuthEvent { event, .. } => {
             let text = match event {
                 AuthEvent::Passkey { pin_prompt, .. } => pin_prompt.as_str(),
@@ -3901,7 +3976,9 @@ fn validate_titles(msg: &Message) -> Result<(), DecodeError> {
                 AuthEvent::ChoiceQuery { prompt, .. } => prompt.as_str(),
                 AuthEvent::Info { text } | AuthEvent::Problem { text } => text.as_str(),
                 AuthEvent::Query { question, .. } => question.as_str(),
-                AuthEvent::FingerprintScan { .. } | AuthEvent::Unavailable => "",
+                AuthEvent::FingerprintScan { .. }
+                | AuthEvent::Unavailable
+                | AuthEvent::SssdSmartcard { .. } => "",
             };
             if text.len() > MAX_AUTH_TEXT_LEN {
                 return Err(DecodeError::TitleTooLong {
@@ -4449,11 +4526,11 @@ mod tests {
     }
 
     #[test]
-    fn current_version_is_0_103() {
-        assert_eq!(CURRENT_VERSION, ProtocolVersion::new(0, 103));
-        // A 0.102 shell still negotiates; a newer minor does not.
-        assert!(ProtocolVersion::new(0, 102).is_compatible_with(&CURRENT_VERSION));
-        assert!(!ProtocolVersion::new(0, 104).is_compatible_with(&CURRENT_VERSION));
+    fn current_version_is_0_104() {
+        assert_eq!(CURRENT_VERSION, ProtocolVersion::new(0, 104));
+        // A 0.103 shell still negotiates; a newer minor does not.
+        assert!(ProtocolVersion::new(0, 103).is_compatible_with(&CURRENT_VERSION));
+        assert!(!ProtocolVersion::new(0, 105).is_compatible_with(&CURRENT_VERSION));
     }
 
     #[test]
@@ -5825,6 +5902,8 @@ mod auth_conversation_wire_tests {
         assert_eq!(index(AuthService::WebLogin), 3);
         // 0.98 appends the passkey.
         assert_eq!(index(AuthService::Passkey), 4);
+        // 0.103 appends SSSD's smart card.
+        assert_eq!(index(AuthService::SssdSmartcard), 5);
     }
 
     #[test]
@@ -6103,6 +6182,88 @@ mod auth_conversation_wire_tests {
             passkey(false, ["i", "", ""]),
             passkey(true, ["", "PIN", ""]),
         ] {
+            assert_eq!(decode_frame(&encode_frame(&fits)).unwrap(), fits);
+        }
+    }
+
+    fn certificate(sequence: u32, texts: [&str; 3], uses_keypad: bool) -> SmartcardCertificate {
+        let [title, subtitle, pin_prompt] = texts.map(str::to_owned);
+        SmartcardCertificate {
+            sequence,
+            title,
+            subtitle: Some(subtitle).filter(|text| !text.is_empty()),
+            pin_prompt,
+            uses_keypad,
+        }
+    }
+
+    fn sssd_smartcard(certificates: Vec<SmartcardCertificate>) -> Message {
+        Message::AuthEvent {
+            request: 9,
+            service: AuthService::SssdSmartcard,
+            event: AuthEvent::SssdSmartcard { certificates },
+        }
+    }
+
+    #[test]
+    fn sssd_smartcards_are_appended_round_trip_and_never_debug_their_texts() {
+        let index = |message: &Message| {
+            let Message::AuthEvent { event, .. } = message else {
+                unreachable!()
+            };
+            let mut buffer = [0_u8; 256];
+            postcard::to_slice(event, &mut buffer).unwrap()[0]
+        };
+        // 0.103 sits after 0.98's passkey.
+        let key = passkey(true, ["i", "PIN", "t"]);
+        for certificates in [
+            vec![],
+            vec![certificate(2, ["Ada", "", "PIN"], false)],
+            vec![
+                certificate(2, ["Ada", "Login", "PIN"], false),
+                certificate(3, ["Ada", "Signing", "Use the keypad"], true),
+            ],
+        ] {
+            let message = sssd_smartcard(certificates);
+            assert_eq!(index(&message), index(&key) + 1);
+            assert_eq!(decode_frame(&encode_frame(&message)).unwrap(), message);
+            let debug = format!("{message:?}");
+            assert!(!debug.contains("Ada") && !debug.contains("Signing"));
+        }
+    }
+
+    #[test]
+    fn sssd_smartcards_out_of_bounds_are_refused_on_decode() {
+        let text = "x".repeat(MAX_AUTH_TEXT_LEN + 1);
+        let label = "x".repeat(MAX_AUTH_CHOICE_LEN + 1);
+        let many = |count: usize| {
+            (0..count)
+                .map(|i| certificate(i as u32, ["Ada", "", "PIN"], false))
+                .collect()
+        };
+        let one = |texts| vec![certificate(1, texts, false)];
+        for (what, certificates) in [
+            ("too many", many(MAX_AUTH_CHOICES + 1)),
+            ("title", one([&label, "", "PIN"])),
+            ("subtitle", one(["Ada", &label, "PIN"])),
+            ("prompt", one(["Ada", "", &text])),
+            ("no prompt", one(["Ada", "", ""])),
+            (
+                "sequence twice",
+                vec![
+                    certificate(1, ["Ada", "", "PIN"], false),
+                    certificate(1, ["Bob", "", "PIN"], false),
+                ],
+            ),
+        ] {
+            let message = sssd_smartcard(certificates);
+            assert!(decode_frame(&encode_frame(&message)).is_err(), "{what}");
+        }
+        for certificates in [
+            many(MAX_AUTH_CHOICES),
+            one([&label[1..], &label[1..], &text[1..]]),
+        ] {
+            let fits = sssd_smartcard(certificates);
             assert_eq!(decode_frame(&encode_frame(&fits)).unwrap(), fits);
         }
     }
@@ -6975,7 +7136,7 @@ mod resize_popup_wire_tests {
             let mut buffer = [0_u8; 64];
             postcard::to_slice(message, &mut buffer).unwrap()[0]
         };
-        // 0.103 appends after 0.102's WindowSandboxes.
+        // 0.104 appends after 0.102's WindowSandboxes.
         let sandboxes = tag(&Message::WindowSandboxes {
             windows: Vec::new(),
         });

@@ -174,7 +174,7 @@ pub enum Handled {
         has_builtin: bool,
         current: Option<tuna_shell_control::MonitorSwitchConfig>,
     },
-    /// What the resize popup shows (0.103): the size of the X11 window being
+    /// What the resize popup shows (0.104): the size of the X11 window being
     /// resized, `None` once the resize ends.
     ResizePopup(Option<tuna_shell_control::ResizePopup>),
     /// The keyboard switched Sticky or Slow Keys: save and confirm.
