@@ -159,6 +159,62 @@ nothing else on the system; and never reboots. Results go to
 second, `processes.json`, `run.log`), and `~/bench/report.md` aggregates every
 run so far, so running it under Ohio and then under Utah gives the comparison.
 
+## Package sleep (C-states)
+
+[`scripts/tuna-package-sleep`](../scripts/tuna-package-sleep) finds what keeps
+the CPU package out of deep sleep
+([#2923](https://github.com/tuna-os/tuna-desktop/issues/2923)). It is separate
+from the benchmark above: one phase takes under a minute, and it lets the
+screen blank. It waits 8 s, then records over 30 s the residency of each
+package state, RAPL package watts, i915 interrupts per second, AC or battery,
+the USB devices and the powered PCH blocks. A source it cannot read is shown
+as `unreadable`.
+
+Run the phases in this order, on battery, from one directory (results go to
+`./package-sleep/`). Change only what the step names.
+
+1. **Display off, nothing on USB.** Unplug every USB device. In a terminal in
+   the Tuna session, then leave the keyboard and pointer alone for a minute:
+
+   ```sh
+   sudo -v
+   display() { busctl --user set-property org.gnome.Mutter.DisplayConfig /org/gnome/Mutter/DisplayConfig org.gnome.Mutter.DisplayConfig PowerSaveMode i "$1"; }
+   display 3; sudo scripts/tuna-package-sleep measure no-usb; display 0
+   ```
+
+2. **If C3 or deeper appeared:** plug devices back one at a time, and repeat
+   step 1's last line after each, with a new label (`hub`, `ethernet`,
+   `phone`).
+3. **Otherwise, a text console:** stop the graphical session
+   (`sudo systemctl isolate multi-user.target`), log in on the console, then:
+
+   ```sh
+   sudo sh -c 'echo 4 > /sys/class/graphics/fb0/blank; scripts/tuna-package-sleep measure console'
+   ```
+
+4. **Wi-Fi off**, still on the console:
+
+   ```sh
+   nmcli radio wifi off
+   sudo sh -c 'echo 4 > /sys/class/graphics/fb0/blank; scripts/tuna-package-sleep measure console-wifi-off'
+   ```
+
+   Then `nmcli radio wifi on`.
+5. **GNOME 51** on the same laptop: repeat the phases that mattered, with
+   labels such as `gnome-no-usb`.
+
+Then print the phases side by side:
+
+```sh
+scripts/tuna-package-sleep compare package-sleep
+```
+
+It names the deepest state each phase reached (at least 1 % of the window) and
+judges each step from one phase to the next, in the order measured. A change
+is called a blocker only when the deepest state differs across it. A step is
+not comparable if the power source changed. Where a step changed more than one
+thing (another desktop, say), pass just the two files to compare.
+
 ## Confounders
 
 Read the numbers with these in mind:
