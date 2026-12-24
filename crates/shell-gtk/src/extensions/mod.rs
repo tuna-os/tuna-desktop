@@ -3232,6 +3232,7 @@ mod tests {
         let selection = Rc::new(crate::search_nav::Selection::new(
             vec![parent.clone().upcast()],
             parent.clone().upcast(),
+            gtk::SearchEntry::new(),
         ));
         let search = crate::extension_search::ExtensionSearch::new(
             host.clone(),
