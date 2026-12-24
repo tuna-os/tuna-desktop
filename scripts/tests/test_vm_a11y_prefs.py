@@ -2,9 +2,19 @@
 (scripts/lib/vm_a11y_prefs.py, P-A11Y-05).
 
 The sequence runs end to end against a simulated session on a virtual clock,
-as documented for GNOME 51 and for Tuna Desktop, and with one thing broken at
-a time. The comparison is tested on the member files those runs write. None
-of this is a measurement of GNOME."""
+and with one thing broken at a time. The comparison is tested on the member
+files those runs write. None of this is a measurement of GNOME.
+
+The simulated GNOME follows GNOME Shell 51.0's source:
+- js/ui/status/accessibility.js: the menu's rows, and when the indicator shows
+- data/theme/gnome-shell-sass/_drawing.scss: the panel button's `:focus` fill
+- js/ui/overviewControls.js and js/misc/animationUtils.js: the overview eases
+  for 250 ms unless animations are off, and never reads reduced-motion (only
+  windowManager.js, boxpointer.js, unlockDialog.js and screenShield.js do)
+- js/ui/main.js `_shouldEnableAnimations`: software rendering inhibits
+  animations whatever enable-animations says
+- js/misc/introspect.js: AnimationsEnabled is the value after that inhibition
+Its tree is that of tests/a11y/gnome51/*.json."""
 import contextlib
 import functools
 import importlib.machinery
@@ -36,12 +46,16 @@ TITLE = "title=P-A11Y-05 accessibility preferences pair"
 class Session:
     """A desktop session: the QMP device, the guest probe and the clock in
     one. GNOME names its rows only by the label in them and keeps a focused
-    button lit; Tuna nests each button's toggle and clears the fill. `broken`
-    names the one thing that goes wrong, `capture` how long a screendump takes."""
+    button lit; Tuna nests each button's toggle and clears the fill. GNOME's
+    overview ignores reduced-motion and Tuna's snaps at `reduce`. `broken`
+    names the one thing that goes wrong, `capture` how long a screendump
+    takes, `software` a session without hardware rendering, where GNOME
+    inhibits animations and Tuna does not."""
     BAR = {"start": (0, 0, 62, 32), "centre": (570, 0, 140, 32), "a11y": (1150, 0, 40, 32), "end": (1190, 0, 90, 32)}
 
-    def __init__(self, profile="gnome", broken=None, capture=0.03):
+    def __init__(self, profile="gnome", broken=None, capture=0.03, software=False):
         self.tuna, self.broken, self.capture = profile == "tuna", broken, capture
+        self.software = software
         self.now, self.keys_sent, self.held = 50.0, [], set()
         self.settings = {name: "false" for name in prefs.BASELINE}
         self.settings.update({"text-scaling-factor": "1.25", "keyboard-focus-visible-timeout": "7",
@@ -104,11 +118,16 @@ class Session:
                 if key == "meta_l" and not down and self.broken != "super does nothing":
                     self.toggle()
 
+    def animations_enabled(self):
+        """org.gnome.Shell.Introspect's AnimationsEnabled."""
+        return (self.settings["enable-animations"] == "true" and self.broken != "animations off"
+                and (self.tuna or not self.software))
+
     def progress(self):
         """0 at the desktop, 1 in the overview."""
-        animated = (self.settings["enable-animations"] == "true"
-                    and (self.settings["reduced-motion"] != "reduce" or self.broken == "reduce animates")
-                    and self.broken != "never animates")
+        snaps = {"never animates": True, "reduce animates": False}.get(
+            self.broken, self.settings["reduced-motion"] == "reduce" and (self.tuna or self.broken == "reduce snaps"))
+        animated = self.animations_enabled() and not snaps
         share = min(1.0, (self.now - self.moved_at) / 0.25) if animated else 1.0
         return share if self.overview else 1 - share
 
@@ -208,6 +227,10 @@ class Session:
             if self.broken == "no tree":
                 return {"gates_error": "RuntimeError: no accessibility root"}
             return self.tree()
+        if action == "prefs-animations":
+            if self.broken == "no introspection":
+                return {"gates_error": "CalledProcessError: gdbus"}
+            return {"enabled": self.animations_enabled()}
         assert action == "prefs-settings", action
         if args[0] == "set":
             _, name, value = args
@@ -257,18 +280,19 @@ class Pair(unittest.TestCase):
         path.write_text(json.dumps(value))
         return path
 
-    def test_the_documented_sessions_match_with_both_deviations_explained(self):
+    def test_the_documented_sessions_match_with_every_deviation_explained(self):
         result = self.compare()
         self.assertEqual(result["verdict"], "PASS", result)
         self.assertTrue(result["match"])
-        self.assertEqual(result["explained"], [prefs.MENU_EXPLAINED, prefs.FOCUS_EXPLAINED])
+        self.assertEqual(result["explained"], [prefs.MENU_EXPLAINED, prefs.FOCUS_EXPLAINED, prefs.MOTION_EXPLAINED])
         self.assertEqual(result["differences"], [])
         self.assertEqual(result["observed"]["gnome"]["menu"]["rows"][:2], [["High Contrast", False], ["Zoom", False]])
         self.assertEqual(result["observed"]["tuna"]["focus"]["2"]["tab"],
                          {"focused": ["centre"], "onset": ["centre"], "later": []})
-        self.assertEqual(result["observed"]["gnome"]["motion"],
-                         {"default": {"open": "intermediate", "close": "intermediate"},
-                          "reduce": {"open": "none", "close": "none"}})
+        animated = {"animations": True, "open": "intermediate", "close": "intermediate"}
+        self.assertEqual(result["observed"]["gnome"]["motion"], {"default": animated, "reduce": animated})
+        self.assertEqual(result["observed"]["tuna"]["motion"],
+                         {"default": animated, "reduce": {"animations": True, "open": "none", "close": "none"}})
         self.assertEqual(result["measured"]["tuna"]["menu"]["indicator"]["names"], ["Accessibility"])
         self.assertTrue(prefs.annotation(result, True).startswith(f"::notice {TITLE}::PASS (explained: "))
 
@@ -317,11 +341,56 @@ class Pair(unittest.TestCase):
                          {"2 top_bar later", "2 tab later", "0 tab later"})
 
     def test_a_shared_break_does_not_pass_as_parity(self):
-        for broken in ("row checked", "never animates", "no fill", "reduce animates"):
+        for broken in ("row checked", "never animates", "no fill", "reduce animates", "animations off"):
             with self.subTest(broken):
                 result = self.compare({"broken": broken}, {"broken": broken})
                 self.assertEqual(result["verdict"], "FAIL", result)
                 self.assertTrue(result["error"])
+
+    def test_gnome_without_hardware_rendering_leaves_motion_inconclusive(self):
+        """The reference legs' plain virtio-vga: GNOME inhibits animations, so
+        its snapping overview is no broken control and no difference."""
+        for capture in (0.03, 0.4):
+            with self.subTest(capture=capture):
+                result = self.compare(gnome={"software": True, "capture": capture}, tuna={"software": True})
+                self.assertEqual((result["verdict"], result["match"]), ("INCONCLUSIVE", False), result)
+                self.assertIsNone(result["error"])
+                self.assertEqual(result["differences"], [])
+                self.assertEqual(result["inconclusive"], prefs.MOTION_INHIBITED + ": default, reduce")
+                self.assertEqual(result["explained"], [prefs.MENU_EXPLAINED, prefs.FOCUS_EXPLAINED])
+                self.assertIs(result["observed"]["gnome"]["motion"]["default"]["animations"], False)
+                self.assertIn(prefs.MOTION_INHIBITED, prefs.annotation(result, True))
+
+    def test_inhibited_gnome_animations_hide_no_other_failure(self):
+        for broken in ("row missing", "never clears", "never animates", "reduce animates", "animations off"):
+            with self.subTest(broken):
+                result = self.compare(gnome={"software": True}, tuna={"broken": broken})
+                self.assertEqual(result["verdict"], "FAIL", result)
+                self.assertTrue(result["inconclusive"])
+
+    def test_gnome_that_animates_nothing_with_animations_on_did_not_behave(self):
+        result = self.compare(gnome={"broken": "never animates"})
+        self.assertEqual(result["verdict"], "FAIL")
+        self.assertIn("GNOME: motion default open is none", result["error"])
+
+    def test_reduced_motion_is_explained_only_as_documented(self):
+        # GNOME snapping too would be plain equality, with nothing to explain.
+        result = self.compare(gnome={"broken": "reduce snaps"})
+        self.assertEqual(result["verdict"], "PASS", result)
+        self.assertNotIn(prefs.MOTION_EXPLAINED, result["explained"])
+
+        def change(value):
+            value["observed"]["motion"]["reduce"]["close"] = "none"
+        result = self.compare(gnome=self.changed("gnome", change))
+        self.assertEqual(result["verdict"], "FAIL")
+        self.assertNotIn(prefs.MOTION_EXPLAINED, result["explained"])
+        self.assertEqual([row["step"] for row in result["differences"]], ["reduce open"])
+
+        def slow(value):
+            value["observed"]["motion"]["reduce"]["close"] = "unresolved"
+        result = self.compare(gnome=self.changed("gnome", slow))
+        self.assertEqual((result["verdict"], result["differences"]), ("INCONCLUSIVE", []))
+        self.assertIn(prefs.MOTION_EXPLAINED, result["explained"])
 
     def test_slow_captures_make_motion_inconclusive_never_a_match(self):
         for slow in ({"gnome": {"capture": 0.4}}, {"tuna": {"capture": 0.4}},
@@ -429,7 +498,7 @@ class Collect(unittest.TestCase):
                 self.assertIn("menu.png", self.files)
                 self.assertIn("focus-2-tab-later.png", self.files)
                 self.assertIn("motion-default-open-intermediate.png", self.files)
-                self.assertNotIn("motion-reduce-open-intermediate.png", self.files)
+                self.assertEqual("motion-reduce-open-intermediate.png" in self.files, profile == "gnome")
                 self.assertFalse([name for name in self.files if name.endswith(".ppm")])
 
     def test_escape_that_keeps_focus_still_leaves_the_top_bar(self):
@@ -440,7 +509,8 @@ class Collect(unittest.TestCase):
         self.assertPutBack(session)
 
     def test_a_broken_step_is_recorded_incomplete_and_everything_put_back(self):
-        for broken in ("no indicator", "indicator stays", "no focus state", "super does nothing", "key fails"):
+        for broken in ("no indicator", "indicator stays", "no focus state", "super does nothing", "key fails",
+                       "no introspection"):
             for profile in ("gnome", "tuna"):
                 with self.subTest(broken=broken, profile=profile):
                     session = Session(profile, broken=broken)
@@ -506,6 +576,18 @@ class Probe(unittest.TestCase):
                             *(("keyboard-focus-visible-timeout", value) for value in prefs.TIMEOUTS),
                             *(("reduced-motion", value) for value in prefs.MOTIONS.values())]:
             self.assertTrue(self.guest.SETTINGS[name][2].fullmatch(value), (name, value))
+
+    def test_effective_animations_are_read_from_the_shells_introspection(self):
+        for printed, enabled in (("(<true>,)", True), ("(<false>,)", False)):
+            with self.subTest(printed), \
+                    mock.patch.object(self.guest.AIDS, "call_user", return_value=printed) as call:
+                self.assertEqual(self.guest.animations(), {"enabled": enabled})
+            call.assert_called_once_with(
+                "gdbus", "call", "--session", "--dest", "org.gnome.Shell.Introspect",
+                "--object-path", "/org/gnome/Shell/Introspect", "--method", "org.freedesktop.DBus.Properties.Get",
+                "org.gnome.Shell.Introspect", "AnimationsEnabled")
+        with mock.patch.object(self.guest.AIDS, "call_user", return_value="()"), self.assertRaises(RuntimeError):
+            self.guest.animations()
 
     def test_the_tree_is_the_one_session_shells(self):
         done = mock.Mock(stdout='{"nodes": [], "visited": 1}')

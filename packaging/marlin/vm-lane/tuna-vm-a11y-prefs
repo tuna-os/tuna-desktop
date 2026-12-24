@@ -6,6 +6,7 @@ actions, each printing one JSON object (a failure prints {"gates_error": ...}):
 
   prefs-settings get          the fixed preferences below, as plain values
   prefs-settings set KEY VAL  set one of them, as the session user
+  prefs-animations            whether the shell itself has animations on
   prefs-tree                  the session shell's showing AT-SPI nodes
 
 The tree is tuna-vm-desktop-gates' own read-only walk, run as the session user
@@ -74,6 +75,20 @@ def settings(action, *args):
     return {name: read(name)}
 
 
+def animations():
+    """Introspect's AnimationsEnabled: enable-animations, unless GNOME Shell
+    inhibits animations (main.js _shouldEnableAnimations). Any client may read
+    the property."""
+    name = "org.gnome.Shell.Introspect"
+    printed = AIDS.call_user("gdbus", "call", "--session", "--dest", name, "--object-path",
+                             "/org/gnome/Shell/Introspect", "--method", "org.freedesktop.DBus.Properties.Get",
+                             name, "AnimationsEnabled")
+    values = {"(<true>,)": True, "(<false>,)": False}
+    if printed not in values:
+        raise RuntimeError(f"AnimationsEnabled is not a boolean: {printed}")
+    return {"enabled": values[printed]}
+
+
 def shells():
     """The session user's shell processes, as (pid, executable name)."""
     found, uid = [], AIDS.owner().pw_uid
@@ -105,6 +120,8 @@ def main():
     action, args = sys.argv[1], sys.argv[2:]
     if action == "prefs-settings":
         result = settings(*args)
+    elif action == "prefs-animations" and not args:
+        result = animations()
     elif action == "prefs-tree" and not args:
         result = tree()
     else:

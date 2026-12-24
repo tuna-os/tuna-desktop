@@ -165,9 +165,10 @@ Scope and remaining differences from GNOME 51:
 
 - These gates run in the nested GTK session on the CI host's GTK 4.14, so the older-toolkit timer path is exercised. The native `gtk-keyboard-focus-visible-timeout` property path (GTK 4.23.3 and later) is exercised in the running shell on the installed Marlin image by V-A11Y-FOCUS ([vm-lifecycle.md](vm-lifecycle.md)), which fails if the image's GTK lacks the property.
 - The installed-package run proves only the focus gates. It keeps its original shell for G-INSTALLED-STABLE, so it skips the restart gate.
-- A paired GNOME 51 comparison of the menu, top bar focus and reduced motion exists (`scripts/lib/vm_a11y_prefs.py`, [vm-lifecycle.md](vm-lifecycle.md)). It runs in the native reference legs, on main and not on pull requests, and is report-only. No main run has recorded a result yet, so nothing here is measured against GNOME by it. Hardware sessions are still missing.
+- A paired GNOME 51 comparison of the menu, top bar focus and reduced motion exists (`scripts/lib/vm_a11y_prefs.py`, [vm-lifecycle.md](vm-lifecycle.md)). It runs in the native reference legs, on main and not on pull requests, and is report-only. No main run has recorded a result yet, so nothing here is measured against GNOME by it. Its motion part is expected to be inconclusive there, because GNOME Shell inhibits animations without hardware rendering. Hardware sessions are still missing.
 - High contrast, text size, status shapes and always-visible scrollbars across the shell's own dialogs are not yet verified ([#351](https://github.com/tuna-os/tuna-desktop/issues/351)).
 - GNOME Shell's own St chrome does not read `keyboard-focus-visible-timeout`: a focused GNOME panel button stays lit for as long as it has key focus. Tuna's shell is GTK and applies the key, so with the default its panel indication clears after three seconds while focus stays. This is a known difference, not a GNOME behaviour.
+- GNOME Shell 51.0's overview does not read `reduced-motion`. Only `windowManager.js`, `boxpointer.js`, `unlockDialog.js` and `screenShield.js` do, so with `reduce` GNOME's overview still animates for 250 ms. Tuna's overview applies the key and snaps (`crates/compositor/src/overview.rs`, `allows_motion`; G-ANIMATIONS-OFF). This is a known difference, read from GNOME's source and not yet measured.
 
 ## On-screen keyboard (#349)
 

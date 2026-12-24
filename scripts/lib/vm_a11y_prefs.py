@@ -12,13 +12,17 @@ input aids and keep a11y-prefs/member.json with its PNG frames:
   and which show the focus fill at onset and after at least 6 s.
 - motion: Super opens and closes the overview with animations on, with
   reduced-motion at its default and at `reduce`. Whether rapid framebuffer
-  grabs caught a frame between the two settled states.
+  grabs caught a frame between the two settled states, and whether the shell
+  itself reports animations on (Introspect's AnimationsEnabled).
 
 `compare` (ci.yml's native-reference-context) then says whether the two are
-equal, apart from two explained deviations: Tuna Desktop's Color Filter row,
-and GNOME's St panel ignoring the focus timeout that Tuna's GTK panel applies
-(docs/accessibility-shell.md). Motion is INCONCLUSIVE, never a match, when a
-capture was too slow to show the default animation or to rule one out.
+equal, apart from three explained deviations (docs/accessibility-shell.md):
+Tuna Desktop's Color Filter row, GNOME's St panel ignoring the focus timeout
+that Tuna's GTK panel applies, and GNOME's overview ignoring the reduced-motion
+that Tuna's applies. Motion is INCONCLUSIVE, never a match, when a capture was
+too slow to show the default animation or to rule one out, or when GNOME
+inhibited its animations, as it does without hardware rendering (main.js
+_shouldEnableAnimations).
 
 Controls are found by role and position, as the two shells may name them
 differently. The names seen, and all timings, are recorded under `measured`
@@ -56,7 +60,7 @@ DIRECTIONS = ("open", "close")
 STEPS = (*(("menu", step) for step in ("appears", "rows", "goes")),
          *(("focus", f"{timeout} {step} {what}") for timeout in TIMEOUTS for step in CHORDS
            for what in ("focused", "onset", "later")),
-         *(("motion", f"{motion} {direction}") for motion in MOTIONS for direction in DIRECTIONS))
+         *(("motion", f"{motion} {what}") for motion in MOTIONS for what in ("animations", *DIRECTIONS)))
 BUTTON_ROLES = {"menu", "button", "push button", "toggle button"}
 ROW_ROLES = {"check menu item", "menu item", "check box", "switch", "button", "push button", "toggle button"}
 SEARCH_ROLES = {"entry", "search box"}
@@ -74,6 +78,9 @@ EXTENSION = ["Color Filter", False]
 MENU_EXPLAINED = "Tuna Desktop's menu has an eleventh feature row, Color Filter, a documented extension"
 FOCUS_EXPLAINED = ("GNOME's St panel ignores keyboard-focus-visible-timeout and keeps the focused control lit; "
                    "Tuna Desktop's GTK panel clears it")
+MOTION_EXPLAINED = "GNOME's overview ignores reduced-motion and still animates; Tuna Desktop's snaps"
+MOTION_INHIBITED = ("GNOME Shell reports its animations off with enable-animations on, as it does without "
+                    "hardware rendering, so its motion was not measured")
 ERRORS = (*vm_input_aids.ERRORS, LookupError, AttributeError)
 
 
@@ -446,7 +453,10 @@ class Sequence:
         for name, value in MOTIONS.items():
             self.set("reduced-motion", value)
             time.sleep(1.5)
-            seen[name], measured[name] = {}, {}
+            # What the shell makes of enable-animations: GNOME inhibits its
+            # animations under software rendering.
+            seen[name] = {"animations": self.gates.guest("prefs-animations")["enabled"]}
+            measured[name] = {}
             for direction in DIRECTIONS:
                 seen[name][direction], measured[name][direction] = self.transition(
                     direction, f"motion-{name}-{direction}")
@@ -554,14 +564,28 @@ def misbehaved(profile, seen):
             # Tuna Desktop's documented behaviour, whatever GNOME's proves to be.
             if profile == "tuna" and later != ([] if timeout == "2" else focused):
                 problems.append(f"focus {timeout} {step} later: {later} lit")
+    # GNOME's animations may be inhibited (`inhibited`); Tuna Desktop has no such case.
+    if profile == "tuna":
+        problems += [f"motion {motion} animations is {seen['motion', f'{motion} animations']}"
+                     for motion in MOTIONS if seen["motion", f"{motion} animations"] is not True]
     for motion, wrong in (("default", "none"), *([("reduce", "intermediate")] if profile == "tuna" else [])):
+        if profile == "gnome" and motion in inhibited(seen):
+            continue
         problems += [f"motion {motion} {direction} is {wrong}" for direction in DIRECTIONS
                      if seen["motion", f"{motion} {direction}"] == wrong]
     return problems
 
 
-def unresolved(seen):
-    return [f"motion {step}" for part, step in STEPS if part == "motion" and seen[part, step] == "unresolved"]
+def inhibited(gnome):
+    """The motion settings under which GNOME ran no animations, though the
+    sequence had turned enable-animations on: a limit of the session, not
+    GNOME's answer to reduced-motion."""
+    return [motion for motion in MOTIONS if gnome["motion", f"{motion} animations"] is False]
+
+
+def unresolved(seen, skipped=()):
+    return [f"motion {step}" for part, step in STEPS
+            if part == "motion" and step.split()[0] not in skipped and seen[part, step] == "unresolved"]
 
 
 def explanations(gnome, tuna):
@@ -576,6 +600,11 @@ def explanations(gnome, tuna):
                    == (seen["focus", f"{timeout} {step} focused"] if lit else []) for step in CHORDS)
     if later(gnome, "2", True) and later(gnome, "0", True) and later(tuna, "2", False) and later(tuna, "0", True):
         found.update({("focus", f"2 {step} later"): FOCUS_EXPLAINED for step in CHORDS})
+
+    def reduced(seen, result):
+        return all(seen["motion", f"reduce {direction}"] in (result, "unresolved") for direction in DIRECTIONS)
+    if reduced(gnome, "intermediate") and reduced(tuna, "none"):
+        found.update({("motion", f"reduce {direction}"): MOTION_EXPLAINED for direction in DIRECTIONS})
     return found
 
 
@@ -588,14 +617,18 @@ def compare(gnome_path, tuna_path, out):
                       observed={name: member["observed"] for name, member in members.items()},
                       measured={name: member["measured"] for name, member in members.items()})
         gnome, tuna = (flat(member) for member in members.values())
-        open_steps = [f"{name} {step}" for name, seen in (("GNOME", gnome), ("Tuna", tuna))
-                      for step in unresolved(seen)]
+        off, reasons = inhibited(gnome), []
+        if off:
+            reasons.append(f"{MOTION_INHIBITED}: {', '.join(off)}")
+        open_steps = [*(f"GNOME {step}" for step in unresolved(gnome, off)),
+                      *(f"Tuna {step}" for step in unresolved(tuna))]
         if open_steps:
-            result["inconclusive"] = "captures too slow to tell motion: " + ", ".join(open_steps)
+            reasons.append("captures too slow to tell motion: " + ", ".join(open_steps))
+        result["inconclusive"] = "; ".join(reasons) or None
         notes = explanations(gnome, tuna)
         for part, step in STEPS:
             left, right = gnome[part, step], tuna[part, step]
-            if left == right or "unresolved" in (left, right):
+            if left == right or "unresolved" in (left, right) or part == "motion" and step.split()[0] in off:
                 continue
             if (part, step) in notes:
                 if notes[part, step] not in result["explained"]:
