@@ -14,7 +14,7 @@ use crate::dock::{self, Scroll};
 use crate::drag::{Dragging, Links, Target};
 use crate::keynav::{self, At, Keys, Place, Step};
 use crate::launcher::Do;
-use crate::session::{App, Cmd, Cmds, DashItem, Session};
+use crate::session::{App, Cmd, Cmds, Session};
 use crate::words::{tr, tr_or};
 use crate::{grid, results};
 

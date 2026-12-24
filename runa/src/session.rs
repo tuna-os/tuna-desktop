@@ -26,11 +26,11 @@ use crate::network_agent::WifiSecret;
 use crate::network_secrets::Field;
 use crate::notices::{Notice, Player};
 use crate::parts;
+use crate::quick_layout::QsMove;
 use crate::secret::{Typed, never};
 use crate::services::Ask;
 use crate::shortcuts_overlay::Entry;
 use crate::switcher::Switcher;
-use crate::quick_layout::QsMove;
 use crate::tiles::Tiles;
 use crate::tray::{TrayAsk, TrayItem};
 

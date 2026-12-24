@@ -234,8 +234,8 @@ mod surfaces;
 mod switcher;
 #[cfg(test)]
 mod tests;
-mod tokens;
 mod tiles;
+mod tokens;
 mod tray;
 mod tray_view;
 mod turning;
