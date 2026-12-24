@@ -45,7 +45,8 @@ closes.
 
 A click on a banner or a date menu card, or Enter or Space with the keyboard
 focus on it, runs the notification's `default` action. Without one it opens the
-sender's app, when the notification names an installed one. In a collapsed
+sender's app, when the notification names an installed one, and the app's other
+`Notify` notifications leave with it, except `resident` ones. In a collapsed
 group a click expands the group instead. The default action or an action button
 emits `ActionInvoked` (or activates the `org.gtk.Notifications` app); the
 notification then leaves both the banner and the date menu, with
