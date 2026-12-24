@@ -304,6 +304,8 @@
 #                    and the session's shortcuts still work
 #   G-NOTIFY-LIST-EXPANDED a date-menu card's expand button shows the
 #                    whole body and the actions, which reach the sender
+#   G-NOTIFY-LIST-ACTIVATE a click on a date-menu card runs its default
+#                    action and takes it away, as an action on a banner does
 #   G-NOTIFY-CALENDAR-MEDIA an MPRIS player lists in the date menu above
 #                    the notifications, its controls reach it, by its
 #                    app's enable, gone when it leaves the bus (#1037)

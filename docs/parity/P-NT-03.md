@@ -4,7 +4,7 @@
 
 **Status:** partial
 
-**Owner:** Nested proofs only: installed-image, GNOME Settings panel writes, a paired GNOME 51 VM capture and audible hardware output are unmeasured; G-NOTIFY-WAKE runs without gnome-settings-daemon, so only the signal, not gsd's display power-on, is observed. After a wake Tuna's idle fade starts again once `idle-delay` passes; GNOME keeps its lightbox off until the next idle and leaves re-blanking to gnome-settings-daemon. The lock screen's media rows do not animate in. The lock screen shows bodies as plain text, a `body-markup` body without its tags ([limits](../notifications.md)). Date-menu cards of the shell's own notices draw no action buttons, since those actions end with the banner, and cards draw no typed-reply button; a click on a card does nothing, where GNOME's runs the default action; a notification acted on from its banner stays in the date menu without the used action, where GNOME removes it unless it is resident; a card's expand button takes keyboard focus, which GNOME's does not. A hovered banner gives the keyboard back when the pointer leaves it, where GNOME's critical banner keeps it until focus moves; owner #348
+**Owner:** Nested proofs only: installed-image, GNOME Settings panel writes, a paired GNOME 51 VM capture and audible hardware output are unmeasured; G-NOTIFY-WAKE runs without gnome-settings-daemon, so only the signal, not gsd's display power-on, is observed. After a wake Tuna's idle fade starts again once `idle-delay` passes; GNOME keeps its lightbox off until the next idle and leaves re-blanking to gnome-settings-daemon. The lock screen's media rows do not animate in. The lock screen shows bodies as plain text, a `body-markup` body without its tags ([limits](../notifications.md)). Date-menu cards of the shell's own notices draw no action buttons, since those actions end with the banner, and cards draw no typed-reply button; a card's expand button takes keyboard focus, which GNOME's does not. A hovered banner gives the keyboard back when the pointer leaves it, where GNOME's critical banner keeps it until focus moves; owner #348
 
 **Tests:**
 
@@ -51,6 +51,8 @@
 - cargo:notifications::tests::a_resident_notifications_actions_are_not_spent
 - proof:G-NOTIFY-HOVER-FOCUS
 - proof:G-NOTIFY-LIST-EXPANDED
+- cargo:notifications::tests::actions_replay_guard_like_tokens
+- proof:G-NOTIFY-LIST-ACTIVATE
 - cargo:lock_notifications::tests::a_new_or_recounted_source_wakes_the_screen_like_gnome
 - cargo:wake_up_screen_applies_only_while_locked_and_never_unlocks
 - cargo:wake_up_screen_follows_the_0_54_stop_remote_access
@@ -73,4 +75,6 @@ Banners are GNOME's collapsible `Message`: one title line and one body line with
 critical banners and an app's `force-expanded`, read as each banner shows, open expanded (messageTray.js `_updateShowingNotification`; G-NOTIFY-EXPANDED).
 The pointer on a shown banner also gives it the keyboard (`_ensureBannerFocused`) without a modal grab, so the session's shortcuts still work (G-NOTIFY-HOVER-FOCUS); an open menu keeps the keyboard until it closes.
 Date-menu cards are the same collapsible `Message`: one body line until the header's expand button shows up to six and the actions; in a collapsed group it expands the group and that card, and collapsing the group collapses its cards; a pressed action reaches the sender and takes the card away, unless the sender set the `resident` hint, which keeps the notification and its actions (messageList.js; G-NOTIFY-LIST-EXPANDED).
+A click on a banner or a card, or Enter or Space with the keyboard focus on it, activates the notification: its default action runs, or without one the installed app its policy resolved opens (never for the shell's own notices), and it leaves the banner and the date menu unless it is resident, as after an action button (messageTray.js `activate`, `addAction`; G-NOTIFY-LIST-ACTIVATE).
+A click on a body link opens only the link, a collapsed group's click expands it, and nothing activates while locked.
 Global show-banners and Do Not Disturb stay live (P-NT-02) ([#348](https://github.com/tuna-os/tuna-desktop/issues/348))

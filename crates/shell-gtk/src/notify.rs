@@ -691,7 +691,7 @@ fn hides_reply(n: &Notification, action: &str, locked: bool) -> bool {
 }
 
 /// The action buttons a date-menu card shows expanded: those still to be
-/// used, but for the default (a press on the banner itself) and a typed
+/// used, but for the default (a press on the message itself) and a typed
 /// reply, which only the banner takes. None for the shell's own notices, whose actions
 /// are spent with their banner ([`ActionDispatch`]).
 fn list_buttons(n: &Notification) -> Vec<&NotificationAction> {
@@ -1401,6 +1401,104 @@ impl NotifyUi {
                 hook(app_id, *open_app);
             }
         }
+    }
+
+    /// Run the action `key` of the notification `id`, as messageTray.js
+    /// `addAction` does: bus first, whose per-key replay guard rejects
+    /// unknown and used keys, then the shell's own callback, which fires
+    /// only for an admitted shell-own (id, key) pair and retires its
+    /// siblings. Returns whether the notification now goes: it ran and is
+    /// not resident. The caller removes it, after the dispatch: the bus
+    /// finds the app of an `org.gtk.Notifications` one in the store.
+    /// Nothing runs while the session is locked.
+    fn press(&self, id: u64, key: &str) -> bool {
+        if self.locked.get() {
+            return false;
+        }
+        let resident = self.center.lock().is_ok_and(|center| {
+            let mut history = center.history().iter();
+            history.any(|n| n.id == id && n.resident())
+        });
+        let invoked = self.bus.borrow().invoke_action(id as u32, key);
+        let Ok(invoked) = invoked else {
+            return false;
+        };
+        self.dispatch_local_action(id, key);
+        self.gtk_followup(&invoked);
+        !resident
+    }
+
+    /// Activate the notification `id`, as messageTray.js `activate()`: its
+    /// default action, else its installed app opens (never for a notice of
+    /// the shell's own). Returns whether the notification now goes, for
+    /// the caller to remove. One already gone or a locked session does
+    /// nothing.
+    fn activate(&self, id: u64) -> bool {
+        if self.locked.get() {
+            return false;
+        }
+        let found = self.center.lock().ok().and_then(|center| {
+            let n = center.history().iter().find(|n| n.id == id)?;
+            let app = (!n.shell_owned() && !n.app_id().is_empty()).then(|| n.app_id().to_owned());
+            let has_default = n.actions().iter().any(|a| a.id == "default");
+            Some((has_default, app, n.resident()))
+        });
+        let Some((has_default, app, resident)) = found else {
+            return false;
+        };
+        if has_default {
+            // A default action already used leaves nothing to run.
+            self.press(id, "default");
+        } else if let Some(app_id) = app {
+            self.gtk_followup(&Invoked::Gtk {
+                app_id,
+                open_app: true,
+            });
+        }
+        !resident
+    }
+
+    /// Make a message GNOME's focusable button (messageList.js): a click
+    /// on it, or Enter or Space with the keyboard focus on it, calls
+    /// `activate`. A click on a link in its `body` opens only the link,
+    /// and its buttons keep their own clicks and keys.
+    fn activatable(
+        self: &Rc<Self>,
+        message: &gtk::Box,
+        body: Option<&gtk::Label>,
+        activate: Rc<dyn Fn()>,
+    ) {
+        message.set_focusable(true);
+        let link_opened = Rc::new(Cell::new(false));
+        self.open_links(body, link_opened.clone());
+        let click = gtk::GestureClick::new();
+        {
+            let link_opened = link_opened.clone();
+            click.connect_pressed(move |_, _, _, _| link_opened.set(false));
+        }
+        {
+            let activate = activate.clone();
+            click.connect_released(move |_, _, _, _| {
+                if !link_opened.replace(false) {
+                    activate();
+                }
+            });
+        }
+        message.add_controller(click);
+        let keys = gtk::EventControllerKey::new();
+        keys.connect_key_pressed(move |keys, key, _, _| {
+            use gtk::gdk::Key;
+            // Only the message's own focus: its buttons handle their keys.
+            let on_message = keys.widget().is_some_and(|message| message.is_focus());
+            match key {
+                Key::Return | Key::KP_Enter | Key::space if on_message => {
+                    activate();
+                    glib::Propagation::Stop
+                }
+                _ => glib::Propagation::Proceed,
+            }
+        });
+        message.add_controller(keys);
     }
 
     /// Open the links in a card's `body` with their default app, then
@@ -2198,7 +2296,6 @@ impl NotifyUi {
     fn banner_card(self: &Rc<Self>, n: &Notification, expanded: bool) -> gtk::Box {
         let card = card(n);
         card.widget.add_css_class("banner");
-        let has_default = n.actions().iter().any(|a| a.id == "default");
         let mut reply = None;
         let actions = n.actions().iter().any(|a| a.id != "default").then(|| {
             let row = gtk::Box::new(gtk::Orientation::Horizontal, 6);
@@ -2231,19 +2328,11 @@ impl NotifyUi {
                 let button = gtk::Button::with_label(&action.label);
                 let (me, id, key) = (self.clone(), n.id, action.id.clone());
                 button.connect_clicked(move |_| {
-                    // Bus first: its per-key replay guard rejects
-                    // unknown/replayed keys. Local dispatch then fires
-                    // only for admitted shell-own (id, key) pairs and
-                    // retires the whole resident on success, so no
-                    // sibling key captured before the press can fire
-                    // afterwards. Unregistered notices behave exactly
-                    // as before.
-                    let invoked = me.bus.borrow().invoke_action(id as u32, &key);
-                    if let Ok(invoked) = invoked {
-                        me.dispatch_local_action(id, &key);
-                        me.gtk_followup(&invoked);
+                    if me.press(id, &key) {
+                        me.remove(&[id]);
+                    } else {
+                        me.refresh();
                     }
-                    me.refresh();
                 });
                 row.append(&button);
             }
@@ -2351,67 +2440,27 @@ impl NotifyUi {
                 me.refresh();
             });
         }
-        // GNOME's banner is a focusable button (messageList.js): the
-        // focus-active-notification key lands on it, and Enter or Space
-        // does what a click does.
-        c.set_focusable(true);
-        let activate: Rc<dyn Fn()> = {
-            let (me, id) = (self.clone(), n.id);
+        // The focus-active-notification key lands on the banner itself.
+        let (me, id) = (Rc::downgrade(self), n.id);
+        self.activatable(
+            &c,
+            body.as_ref(),
             Rc::new(move || {
-                let bus = me.bus.borrow();
-                let result = if has_default {
-                    bus.invoke_action(id as u32, "default").ok()
-                } else {
-                    let _ = bus.dismiss_banner(id as u32, REASON_DISMISSED);
-                    None
+                let Some(me) = me.upgrade() else {
+                    return;
                 };
-                drop(bus);
-                let invoked = result.is_some();
-                if let Some(result) = &result {
-                    me.gtk_followup(result);
+                // Not beside an open reply field, which would lose the
+                // reply.
+                if me.replying.get() {
+                    return;
                 }
-                // A shell-own notice's activation runs like its buttons:
-                // only after the bus admitted the key.
-                if !(invoked && me.dispatch_local_action(id, "default")) {
-                    me.retire_local_actions(id);
+                if me.activate(id) {
+                    me.remove(&[id]);
+                } else {
+                    me.refresh();
                 }
-                me.refresh();
-            })
-        };
-        // A click on a link opens the link only.
-        let link_opened = Rc::new(Cell::new(false));
-        self.open_links(body.as_ref(), link_opened.clone());
-        let click = gtk::GestureClick::new();
-        {
-            let link_opened = link_opened.clone();
-            click.connect_pressed(move |_, _, _, _| link_opened.set(false));
-        }
-        {
-            let (me, activate) = (Rc::downgrade(self), activate.clone());
-            click.connect_released(move |_, _, _, _| {
-                // Nor does one beside an open reply field, which would
-                // lose the reply.
-                let replying = me.upgrade().is_some_and(|me| me.replying.get());
-                if !link_opened.replace(false) && !replying {
-                    activate();
-                }
-            });
-        }
-        c.add_controller(click);
-        let keys = gtk::EventControllerKey::new();
-        keys.connect_key_pressed(move |keys, key, _, _| {
-            use gtk::gdk::Key;
-            // Only the card's own focus: its buttons handle their keys.
-            let on_card = keys.widget().is_some_and(|card| card.has_focus());
-            match key {
-                Key::Return | Key::KP_Enter | Key::space if on_card => {
-                    activate();
-                    glib::Propagation::Stop
-                }
-                _ => glib::Propagation::Proceed,
-            }
-        });
-        c.add_controller(keys);
+            }),
+        );
         c
     }
 
@@ -2504,29 +2553,34 @@ impl NotifyUi {
     }
 
     /// One card of the list, alone or in its expanded group: collapsed
-    /// until its expand button is pressed. A pressed action takes the
-    /// notification away unless it is resident, as messageTray.js
-    /// `addAction` does.
+    /// until its expand button is pressed. Activating it, or pressing an
+    /// action, takes the notification away unless it is resident.
     fn list_card(self: &Rc<Self>, key: &GroupKey, n: &Notification) -> Card {
         let card = card(n);
-        self.open_links(card.body.as_ref(), Rc::default());
+        {
+            let (me, close, id) = (Rc::downgrade(self), card.close.downgrade(), n.id);
+            self.activatable(
+                &card.widget,
+                card.body.as_ref(),
+                Rc::new(move || {
+                    let goes = me.upgrade().is_some_and(|me| me.activate(id));
+                    if let Some(close) = close.upgrade().filter(|_| goes) {
+                        close.emit_clicked();
+                    }
+                }),
+            );
+        }
         let buttons = list_buttons(n);
         let actions = (!buttons.is_empty()).then(|| {
             let row = gtk::Box::new(gtk::Orientation::Horizontal, 6);
             for action in buttons {
                 let button = gtk::Button::with_label(&action.label);
                 let (me, close) = (Rc::downgrade(self), card.close.downgrade());
-                let (id, key, resident) = (n.id, action.id.clone(), n.resident());
+                let (id, key) = (n.id, action.id.clone());
                 button.connect_clicked(move |_| {
-                    let Some(me) = me.upgrade() else {
-                        return;
-                    };
-                    let invoked = me.bus.borrow().invoke_action(id as u32, &key);
-                    if let Ok(invoked) = invoked {
-                        me.gtk_followup(&invoked);
-                        if let Some(close) = close.upgrade().filter(|_| !resident) {
-                            close.emit_clicked();
-                        }
+                    let goes = me.upgrade().is_some_and(|me| me.press(id, &key));
+                    if let Some(close) = close.upgrade().filter(|_| goes) {
+                        close.emit_clicked();
                     }
                 });
                 row.append(&button);
@@ -4803,6 +4857,305 @@ mod gtk_action_lifecycle_tests {
         println!("NOTIFY-LIST-EXPAND pass date-menu cards open on one body line and expand to six with their actions, alone and from a collapsed group; actual GTK under Xvfb");
     }
 
+    /// A policy store that knows one installed app, by its desktop id.
+    struct OneApp;
+
+    impl tuna_shell_host::notification_policy::PolicyStore for OneApp {
+        fn app_for(&self, desktop_entry: &str, app_name: &str) -> Option<String> {
+            tuna_shell_host::notification_policy::resolve_app(desktop_entry, app_name, |id| {
+                id == "org.example.Installed"
+            })
+        }
+        fn global(&self) -> tuna_shell_host::notification_policy::GlobalPrefs {
+            Default::default()
+        }
+        fn app(&self, _: &str) -> tuna_shell_host::notification_policy::AppPrefs {
+            Default::default()
+        }
+        fn register(&self, _: &str) {}
+    }
+
+    /// A primary click on a message, off its buttons and links.
+    fn click(message: &gtk::Widget) {
+        let controllers = message.observe_controllers();
+        let gesture = (0..controllers.n_items())
+            .find_map(|i| controllers.item(i).and_downcast::<gtk::GestureClick>())
+            .expect("the message takes clicks");
+        for signal in ["pressed", "released"] {
+            gesture.emit_by_name::<()>(signal, &[&1i32, &0f64, &0f64]);
+        }
+    }
+
+    /// `key` pressed with the keyboard focus on `message`; whether it was
+    /// handled there.
+    fn press_key(message: &gtk::Widget, key: gtk::gdk::Key) -> bool {
+        let controllers = message.observe_controllers();
+        let keys: Vec<gtk::EventControllerKey> = (0..controllers.n_items())
+            .filter_map(|i| controllers.item(i).and_downcast())
+            .collect();
+        keys.iter().any(|keys| {
+            keys.emit_by_name::<bool>(
+                "key-pressed",
+                &[
+                    &gtk::glib::translate::IntoGlib::into_glib(key),
+                    &0u32,
+                    &gtk::gdk::ModifierType::empty(),
+                ],
+            )
+        })
+    }
+
+    /// Activating a notification, from its date-menu card or its banner,
+    /// is messageTray.js's `activate()`: the default action, else the
+    /// sender's app, then the notification goes unless it is resident.
+    fn prove_activation(app: &gtk::Application) {
+        use gtk::gdk::Key;
+        use tuna_shell_host::notifications::{GtkOrigin, Incoming};
+        let center = Arc::new(Mutex::new(NotificationCenter::new()));
+        center.lock().unwrap().set_policy(Arc::new(OneApp));
+        let ui = NotifyUi::build(app, center.clone(), false);
+        ui.set_banner_blocked(true);
+        let window = gtk::Window::builder()
+            .application(app)
+            .default_width(380)
+            .default_height(600)
+            .child(&ui.pane)
+            .build();
+        window.present();
+        let list = ui.list.clone().upcast::<gtk::Widget>();
+        let left = || -> Vec<u64> {
+            let center = center.lock().unwrap();
+            center.history().iter().map(|n| n.id).collect()
+        };
+        let emptied = || wait_for("the placeholder", || ui.empty.is_mapped());
+        // What the shell is asked to follow up, and whether the
+        // notification was still there for the bus to route by.
+        let followed = Rc::new(RefCell::new(Vec::new()));
+        {
+            let (log, center) = (followed.clone(), center.clone());
+            ui.on_gtk_activated(Rc::new(move |app: &str, open: bool| {
+                let kept = !center.lock().unwrap().history().is_empty();
+                log.borrow_mut().push((app.to_owned(), open, kept));
+            }));
+        }
+        let action = |id: &str, label: &str| NotificationAction {
+            id: id.to_owned(),
+            label: label.to_owned(),
+        };
+        let file = |n: Incoming| {
+            let title = n.title.clone();
+            let id = center.lock().unwrap().deliver(n);
+            ui.refresh();
+            wait_for("the card is on screen", || {
+                card_titled(&list, &title).is_some_and(|card| card.is_mapped())
+            });
+            (id, card_titled(&list, &title).unwrap())
+        };
+        let with_default = |title: &str| Incoming {
+            app: "Activate fixture".to_owned(),
+            title: title.to_owned(),
+            body: "Body <a href=\"x\">".to_owned(),
+            actions: vec![action("default", ""), action("open", "Open")],
+            ..Default::default()
+        };
+        let count = |id: u64| {
+            let fired = Rc::new(Cell::new(0));
+            let fires = fired.clone();
+            ui.on_notification_action(id, "default", Rc::new(move || fires.set(fires.get() + 1)));
+            fired
+        };
+
+        // A click runs the default action once and the card goes.
+        let (id, card) = file(with_default("Clicked"));
+        let fired = count(id);
+        click(&card);
+        assert!(left().is_empty(), "the notification went with the click");
+        click(&card);
+        assert_eq!(fired.get(), 1, "once, though clicked again as it leaves");
+        emptied();
+
+        // The keyboard does the same, only with the focus on the card.
+        for key in [Key::Return, Key::KP_Enter, Key::space] {
+            let (id, card) = file(with_default("Keyed"));
+            let fired = count(id);
+            assert!(card.is_focusable());
+            button(&card, "close").grab_focus();
+            assert!(!press_key(&card, key), "Close has its own keys");
+            assert_eq!((fired.get(), left()), (0, vec![id]));
+            card.grab_focus();
+            assert!(press_key(&card, key));
+            assert_eq!((fired.get(), left()), (1, vec![]));
+            emptied();
+        }
+
+        // A click on a link in the body opens only the link.
+        let (id, card) = file(with_default("Linked"));
+        let fired = count(id);
+        let controllers = card.observe_controllers();
+        let gesture = (0..controllers.n_items())
+            .find_map(|i| controllers.item(i).and_downcast::<gtk::GestureClick>())
+            .expect("the card takes clicks");
+        gesture.emit_by_name::<()>("pressed", &[&1i32, &0f64, &0f64]);
+        // No app handles this scheme, so nothing is started.
+        body_label(&card).emit_by_name::<bool>("activate-link", &[&"x-tuna-no-handler:x"]);
+        gesture.emit_by_name::<()>("released", &[&1i32, &0f64, &0f64]);
+        assert_eq!((fired.get(), left()), (0, vec![id]));
+        // Nor does its expand button activate it, or a click while locked.
+        button(&card, "expand").emit_clicked();
+        assert_eq!((fired.get(), left()), (0, vec![id]));
+        ui.set_locked(true);
+        click(&card);
+        button(&card, "Open").emit_clicked();
+        assert_eq!((fired.get(), left()), (0, vec![id]));
+        ui.set_locked(false);
+        click(&card);
+        assert_eq!((fired.get(), left()), (1, vec![]));
+        emptied();
+        followed.borrow_mut().clear();
+
+        // An org.gtk.Notifications one reaches its app before it goes; a
+        // resident one stays, to be activated again.
+        for resident in [false, true] {
+            let (id, card) = file(Incoming {
+                resident,
+                gtk: Some(GtkOrigin {
+                    app_id: "org.example.Gtk".to_owned(),
+                    id: "n1".to_owned(),
+                    ..Default::default()
+                }),
+                ..with_default("Routed")
+            });
+            click(&card);
+            let reached = ("org.example.Gtk".to_owned(), true, true);
+            assert_eq!(followed.take(), std::slice::from_ref(&reached));
+            if resident {
+                run_for(300);
+                assert_eq!(left(), [id]);
+                click(&card_titled(&list, "Routed").unwrap());
+                assert_eq!(followed.take(), [reached]);
+                assert_eq!(left(), [id]);
+                ui.remove(&[id]);
+            }
+            assert!(left().is_empty());
+            emptied();
+        }
+
+        // Without a default action its app opens, when the notification
+        // names an installed one; the sender's display name opens nothing.
+        for (entry, opened) in [("org.example.Installed", true), ("", false)] {
+            let (_, card) = file(Incoming {
+                app: "Installed".to_owned(),
+                desktop_entry: entry.to_owned(),
+                actions: Vec::new(),
+                ..with_default("Plain")
+            });
+            click(&card);
+            assert!(left().is_empty());
+            let expected = opened.then(|| (entry.to_owned(), true, true));
+            assert_eq!(followed.take(), Vec::from_iter(expected));
+            emptied();
+        }
+        // The shell's own notice under an app's source opens no app.
+        ui.post_for_app("org.example.Installed", "Installed", "", "Ready", "")
+            .unwrap();
+        wait_for("the app's notice", || {
+            card_titled(&list, "Ready").is_some_and(|card| card.is_mapped())
+        });
+        click(&card_titled(&list, "Ready").unwrap());
+        assert!(left().is_empty() && followed.borrow().is_empty());
+        emptied();
+
+        // The shell's own notice runs its handler while it has one, and
+        // nothing once its banner ended.
+        for ended in [false, true] {
+            let id = ui
+                .post_with_actions(
+                    "Shell",
+                    "",
+                    "Own",
+                    "",
+                    &[("default".into(), String::new())],
+                    Urgency::Normal,
+                    None,
+                )
+                .unwrap();
+            wait_for("the shell's own card", || {
+                card_titled(&list, "Own").is_some_and(|card| card.is_mapped())
+            });
+            let fired = count(id);
+            if ended {
+                ui.expire(id);
+                ui.refresh();
+            }
+            click(&card_titled(&list, "Own").unwrap());
+            assert_eq!(fired.get(), u32::from(!ended));
+            assert!(left().is_empty() && followed.borrow().is_empty());
+            emptied();
+        }
+
+        // In a group, the collapsed card's click expands the group; a card
+        // of the expanded group activates, alone.
+        let (one, _) = file(with_default("One"));
+        let two = center.lock().unwrap().deliver(with_default("Two"));
+        ui.refresh();
+        let group = with_class(&list, "collapsed").expect("a collapsed group");
+        wait_for("the group is on screen", || group.is_mapped());
+        group
+            .downcast_ref::<gtk::Button>()
+            .expect("the group is a button")
+            .emit_clicked();
+        assert_eq!(left(), [one, two], "expanding activates nothing");
+        wait_for("the older card is on screen", || {
+            card_titled(&list, "One").is_some_and(|card| card.is_mapped())
+        });
+        click(&card_titled(&list, "One").unwrap());
+        assert_eq!(left(), [two]);
+        ui.remove(&[two]);
+        emptied();
+        window.close();
+
+        // On the banner: the default action, a button, and no default
+        // action each take the notification out of the date menu too; a
+        // resident one keeps its banner and its card.
+        ui.set_banner_blocked(false);
+        for (pressed, resident) in [
+            ("body", false),
+            ("Open", false),
+            ("plain", false),
+            ("body", true),
+            ("Open", true),
+            ("plain", true),
+        ] {
+            settle(&ui);
+            let mut n = Incoming {
+                resident,
+                ..with_default("Banner")
+            };
+            if pressed == "plain" {
+                n.actions.clear();
+            }
+            let id = center.lock().unwrap().deliver(n);
+            ui.refresh();
+            settle(&ui);
+            assert_eq!(ui.showing.get(), Some(id));
+            let presses = if resident { 2 } else { 1 };
+            for _ in 0..presses {
+                match pressed {
+                    "Open" => button(&ui.banner_box, "Open").emit_clicked(),
+                    _ => click(&with_class(ui.banner_box.upcast_ref(), "banner").unwrap()),
+                }
+            }
+            settle(&ui);
+            let stays = resident.then_some(id);
+            assert_eq!(left(), Vec::from_iter(stays), "{pressed} {resident}");
+            assert_eq!(ui.showing.get(), stays, "{pressed} {resident}");
+            ui.clear.emit_clicked();
+            settle(&ui);
+        }
+        ui.banner_window.close();
+        println!("NOTIFY-LIST-ACTIVATE pass a click, Enter or Space on a date-menu card and an action on a banner run once and take the notification away unless it is resident; actual GTK under Xvfb");
+    }
+
     #[test]
     #[ignore = "requires an owned Xvfb/private D-Bus session and explicit admission"]
     fn actual_gtk_captured_actions_obey_resident_lifecycle() {
@@ -4833,7 +5186,10 @@ mod gtk_action_lifecycle_tests {
             1,
             "Take wins exactly once, stale sibling stays inert"
         );
-        assert_eq!(center.lock().unwrap().history().len(), 1);
+        assert!(
+            center.lock().unwrap().history().is_empty(),
+            "a notification acted on from its banner is destroyed"
+        );
         ui.clear.emit_clicked();
         assert!(center.lock().unwrap().history().is_empty());
         assert!(ui.bus.borrow().invoke_action(id as u32, "delay").is_err());
@@ -4903,6 +5259,13 @@ mod gtk_action_lifecycle_tests {
                 1,
                 "callback capture not released after {terminal}"
             );
+            // A banner only closed, timed out or updated stays listed.
+            let gone = matches!(
+                terminal,
+                "clear" | "history-close" | "center-remove" | "remove"
+            );
+            let listed = center.lock().unwrap().history().iter().any(|n| n.id == id);
+            assert_eq!(listed, !gone, "history after {terminal}");
             take.emit_clicked();
             delay.emit_clicked();
             assert_eq!(
@@ -4910,14 +5273,7 @@ mod gtk_action_lifecycle_tests {
                 0,
                 "captured old callbacks fired after {terminal}"
             );
-            if matches!(
-                terminal,
-                "clear" | "history-close" | "center-remove" | "remove"
-            ) {
-                assert!(ui.bus.borrow().invoke_action(id as u32, "take").is_err());
-            } else {
-                assert!(center.lock().unwrap().history().iter().any(|n| n.id == id));
-            }
+            assert!(ui.bus.borrow().invoke_action(id as u32, "take").is_err());
             ui.clear.emit_clicked();
             let (_, new_take, _, new_fired) = post(&ui);
             new_take.emit_clicked();
@@ -4928,8 +5284,9 @@ mod gtk_action_lifecycle_tests {
             );
             ui.clear.emit_clicked();
         }
-        // External notices have no local handler. Dismiss keeps each history
-        // action invokable once, including a captured button after dismissal.
+        // External notices have no local handler. Dismiss keeps the history
+        // entry and its actions, a captured button's too; the first one used
+        // takes the notification away.
         settle(&ui);
         let id = ui
             .post_with_actions(
@@ -4948,11 +5305,12 @@ mod gtk_action_lifecycle_tests {
         let take = button(&ui.banner_box, "Take");
         let delay = button(&ui.banner_box, "Delay");
         button(&ui.banner_box, "close").emit_clicked();
+        assert_eq!(center.lock().unwrap().history().len(), 1);
         take.emit_clicked();
+        assert!(center.lock().unwrap().history().is_empty());
         delay.emit_clicked();
         assert!(ui.bus.borrow().invoke_action(id as u32, "take").is_err());
         assert!(ui.bus.borrow().invoke_action(id as u32, "delay").is_err());
-        assert_eq!(center.lock().unwrap().history().len(), 1);
         ui.clear.emit_clicked();
         // Activating a shell-own notice by its body (GNOME's `activated`:
         // the removable-media notice opens the file manager) runs its
@@ -5089,6 +5447,7 @@ mod gtk_action_lifecycle_tests {
         prove_hover_takes_the_keyboard(&ui, &center);
         ui.banner_window.close();
         prove_list_cards_expand(&app);
+        prove_activation(&app);
         println!("G-NOTIFY-LOCAL-LIFECYCLE pass actual GTK clicked handlers and in-memory NotificationCenter; Xvfb source scope only");
     }
 }

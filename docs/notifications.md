@@ -41,10 +41,18 @@ breaks drawn as spaces. Expanded, by the arrow in its header, it shows up to
 six lines of body and the action buttons. The pointer coming onto a banner
 expands it and gives it the keyboard until the pointer leaves; the session's
 shortcuts keep working meanwhile, and an open menu keeps the keyboard until it
-closes. An action pressed on a date menu card emits `ActionInvoked` (or
-activates the `org.gtk.Notifications` app) and removes the card. A `Notify`
+closes.
+
+A click on a banner or a date menu card, or Enter or Space with the keyboard
+focus on it, runs the notification's `default` action. Without one it opens the
+sender's app, when the notification names an installed one. In a collapsed
+group a click expands the group instead. The default action or an action button
+emits `ActionInvoked` (or activates the `org.gtk.Notifications` app); the
+notification then leaves both the banner and the date menu, with
+`NotificationClosed` reason 2 for a `Notify` sender. A `Notify`
 with the `resident` hint stays instead, on its banner and in the date menu,
 and its actions can be used again, for a sender that updates it in place.
+A banner that times out or is closed stays in the date menu.
 Notices the shell files itself have no buttons in the date menu: their
 actions end with the banner.
 
