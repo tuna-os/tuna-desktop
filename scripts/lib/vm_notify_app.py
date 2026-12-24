@@ -39,7 +39,8 @@ TREE_TIMEOUT = 75
 BANNERS = "Notifications"
 MENU = "Previous month"
 ACTION = "Reply"
-STAGES = ("plain", "forced", "listed", "whole", "disabled")
+POLICY_STAGES = ("plain", "forced", "listed", "whole")
+STAGES = (*POLICY_STAGES, "disabled")
 # Where the pointer rests, as fractions of the output: off the banners.
 AWAY = ((0.15, 0.80), (0.16, 0.80))
 
@@ -72,10 +73,10 @@ def body_height(tree, body):
     return max(heights, default=0)
 
 
-def problems(report):
-    """What the recorded run fails of V-NOTIFY-APP; [] when it holds."""
+def policy_problems(report):
+    """What the recorded banners, date menu and tree fail of the four policies."""
     found, trees, sent = [], report["trees"], report["texts"]
-    missing = [stage for stage in STAGES if stage not in trees]
+    missing = [stage for stage in POLICY_STAGES if stage not in trees]
     if missing:
         found.append(f"the {', '.join(missing)} trees were never read")
     for role, setting in (("quiet", "show-banners=false"), ("off", "enable=false")):
@@ -114,7 +115,16 @@ def problems(report):
             if holders:
                 found.append(f"the enable=false app's {secret!r} is in the accessible tree "
                              f"({'showing' if holders[0].get('showing') else 'not showing'})")
-    if "disabled" in trees:
+    return found
+
+
+def problems(report):
+    """What the recorded run fails of V-NOTIFY-APP; [] when it holds."""
+    found, trees, sent = policy_problems(report), report["trees"], report["texts"]
+    if "disabled" not in trees:
+        found.append("the disabled trees were never read")
+    else:
+        quiet = sent["quiet"][0]
         listed = names_shown(trees["disabled"])
         plain = {sent[key][0] for key in ("plain", "control-quiet", "control-off")}
         if MENU not in listed or quiet not in listed:
@@ -126,76 +136,74 @@ def problems(report):
     return found
 
 
-def run(qmp, agent, evidence, record, password_unlock):
-    """Drive and record V-NOTIFY-APP, leaving the session unlocked and lit.
+class Banners:
+    """The fixture apps of the guest probe's `action`, and what the shell
+    shows of their notifications, recorded in `report`."""
 
-    Raises only when the fixtures' cleanup or the session's recovery fails.
-    """
-    key = os.urandom(8).hex()
-    report = {"names": {}, "texts": texts(key[:8]), "trees": {}, "watched": {}, "stop": None, "error": None}
-    sent, trees = report["texts"], report["trees"]
-    nudges = [0]
+    def __init__(self, qmp, agent, report, action, key):
+        self.qmp, self.agent, self.report, self.action, self.key = qmp, agent, report, action, key
+        self.nudges, self.opened = 0, False
 
-    def guest(action, *arguments, timeout=FIXTURE_TIMEOUT):
-        result = agent.run(action, *arguments, timeout=timeout)
+    def guest(self, action, *arguments, timeout=FIXTURE_TIMEOUT):
+        result = self.agent.run(action, *arguments, timeout=timeout)
         if "gates_error" in result:
             raise RuntimeError(f"{action}: {result['gates_error']}")
         return result
 
-    def fixture(operation, *arguments):
-        return guest("gates-notify-app", operation, key, *arguments)
+    def fixture(self, operation, *arguments):
+        return self.guest(self.action, operation, self.key, *arguments)
 
-    def nudge():
+    def nudge(self):
         """Pointer motion off the banners: a banner waits for an away user."""
-        nudges[0] += 1
-        x, y = AWAY[nudges[0] % 2]
-        qmp.cmd("input-send-event", events=[
+        self.nudges += 1
+        x, y = AWAY[self.nudges % 2]
+        self.qmp.cmd("input-send-event", events=[
             {"type": "abs", "data": {"axis": axis, "value": int(at * 32767)}} for axis, at in (("x", x), ("y", y))])
 
-    def dump(*frames):
-        nudge()
-        return guest("gates-a11y", *frames, timeout=TREE_TIMEOUT)
+    def dump(self, *frames):
+        self.nudge()
+        return self.guest("gates-a11y", *frames, timeout=TREE_TIMEOUT)
 
-    def until(predicate, timeout, message, *frames):
+    def until(self, predicate, timeout, message, *frames):
         deadline = time.monotonic() + timeout
         while True:
-            tree = dump(*frames)
+            tree = self.dump(*frames)
             if predicate(tree):
                 return tree
             if time.monotonic() >= deadline:
                 raise RuntimeError(message)
             time.sleep(POLL)
 
-    def notify(role, text, urgency="normal"):
-        fixture("send", role, *sent[text], urgency)
+    def notify(self, role, text, urgency="normal"):
+        self.fixture("send", role, *self.report["texts"][text], urgency)
 
-    def banner(text):
+    def banner(self, text):
         """The banner of the notification `text`, settled."""
-        title = sent[text][0]
-        until(lambda tree: title in banner_names(tree), SHOW_TIMEOUT, f"no banner for the {text} notification",
-              BANNERS)
+        title = self.report["texts"][text][0]
+        self.until(lambda tree: title in banner_names(tree), SHOW_TIMEOUT, f"no banner for the {text} notification",
+                   BANNERS)
         time.sleep(SETTLE)
-        return dump(BANNERS)
+        return self.dump(BANNERS)
 
-    def left(text):
-        title = sent[text][0]
-        return until(lambda tree: title not in banner_names(tree), GONE_TIMEOUT,
-                     f"the {text} banner never left", BANNERS)
+    def left(self, text):
+        title = self.report["texts"][text][0]
+        return self.until(lambda tree: title not in banner_names(tree), GONE_TIMEOUT,
+                          f"the {text} banner never left", BANNERS)
 
-    def watch(role, urgency):
+    def watch(self, role, urgency):
         """Send `role`'s notification behind a default banner and record every
         banner until a while after that one left."""
         control = f"control-{role}"
-        notify("plain", control)
-        samples = report["watched"][role] = []
-        title = sent[control][0]
-        until(lambda tree: title in banner_names(tree), SHOW_TIMEOUT, f"no banner for the {control} notification",
-              BANNERS)
+        self.notify("plain", control)
+        samples = self.report["watched"][role] = []
+        title = self.report["texts"][control][0]
+        self.until(lambda tree: title in banner_names(tree), SHOW_TIMEOUT, f"no banner for the {control} notification",
+                   BANNERS)
         samples.append([title])
-        notify(role, role, urgency)
+        self.notify(role, role, urgency)
         deadline, gone = time.monotonic() + GONE_TIMEOUT, None
         while True:
-            names = banner_names(dump(BANNERS))
+            names = banner_names(self.dump(BANNERS))
             samples.append(names)
             now = time.monotonic()
             if title not in names:
@@ -208,42 +216,58 @@ def run(qmp, agent, evidence, record, password_unlock):
                 return
             time.sleep(POLL)
 
-    def menu(predicate):
+    def menu(self, predicate):
         """The open date menu once `predicate` accepts it, or as it last was."""
         deadline = time.monotonic() + MENU_TIMEOUT
         while True:
-            tree = dump()
+            tree = self.dump()
             if predicate(names_shown(tree)) or time.monotonic() >= deadline:
                 return tree
             time.sleep(POLL)
 
-    opened = False
-    try:
-        report["names"] = fixture("start")["names"]
+    def prove_policy(self):
+        """Record the four policies' banners, then the date menu and the whole
+        tree, leaving the menu open."""
+        sent, trees = self.report["texts"], self.report["trees"]
         for role in ("plain", "forced"):
-            notify(role, role)
-            trees[role] = banner(role)
-            left(role)
-        watch("quiet", "normal")
-        watch("off", "critical")
-        qmp.keys("meta_l", "v")
-        opened = True
-        until(lambda tree: MENU in names_shown(tree), MENU_TIMEOUT, "Super+V never opened the date menu")
+            self.notify(role, role)
+            trees[role] = self.banner(role)
+            self.left(role)
+        self.watch("quiet", "normal")
+        self.watch("off", "critical")
+        self.qmp.keys("meta_l", "v")
+        self.opened = True
+        self.until(lambda tree: MENU in names_shown(tree), MENU_TIMEOUT, "Super+V never opened the date menu")
         newest, quiet = sent["control-off"][0], sent["quiet"][0]
-        trees["listed"] = menu(lambda shown: {newest, quiet} <= shown)
+        trees["listed"] = self.menu(lambda shown: {newest, quiet} <= shown)
         for _ in range(TREE_TRIES):
-            trees["whole"] = guest("gates-a11y-whole", timeout=TREE_TIMEOUT)
+            trees["whole"] = self.guest("gates-a11y-whole", timeout=TREE_TIMEOUT)
             if not trees["whole"]["lost"]:
                 break
-        fixture("enable", "plain", "false")
-        trees["disabled"] = menu(lambda shown: newest not in shown and quiet in shown)
+
+
+def run(qmp, agent, evidence, record, password_unlock):
+    """Drive and record V-NOTIFY-APP, leaving the session unlocked and lit.
+
+    Raises only when the fixtures' cleanup or the session's recovery fails.
+    """
+    key = os.urandom(8).hex()
+    report = {"names": {}, "texts": texts(key[:8]), "trees": {}, "watched": {}, "stop": None, "error": None}
+    sent, trees = report["texts"], report["trees"]
+    banners = Banners(qmp, agent, report, "gates-notify-app", key)
+    try:
+        report["names"] = banners.fixture("start")["names"]
+        banners.prove_policy()
+        newest, quiet = sent["control-off"][0], sent["quiet"][0]
+        banners.fixture("enable", "plain", "false")
+        trees["disabled"] = banners.menu(lambda shown: newest not in shown and quiet in shown)
     except (OSError, RuntimeError, ValueError, KeyError) as caught:
         report["error"] = f"{type(caught).__name__}: {caught}"
     finally:
-        if opened:
+        if banners.opened:
             qmp.keys("esc")
         try:
-            report["stop"] = fixture("stop")
+            report["stop"] = banners.fixture("stop")
         except (OSError, RuntimeError, ValueError, KeyError) as caught:
             report["stop"] = {"restored": False, "errors": [f"{type(caught).__name__}: {caught}"]}
         with open(os.path.join(evidence, "notify-app.json"), "w") as stream:

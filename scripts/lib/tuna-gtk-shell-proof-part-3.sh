@@ -3822,25 +3822,103 @@ xdotool key super+shift+t
 tour_gone "Super+Shift+T" "$tour_count"
 # From the shortcuts overlay, by keyboard alone: Shift+Tab goes from the
 # search entry round to the footer's button.
-xdotool key super+question
-a11y_until "$ARTIFACTS/a11y-scroll-tour-shortcuts.json" \
-    'any(.[]; .showing and .name == "Keyboard Shortcuts") and any(.[]; .showing and .name == "Take the Scrolling Tour")' ||
-    fail G-SCROLL-TOUR "the shortcuts overlay does not show Take the Scrolling Tour"
-xdotool key shift+Tab
-a11y_until "$ARTIFACTS/a11y-scroll-tour-shortcuts-focus.json" \
-    'any(.[]; .name == "Take the Scrolling Tour" and .focused)' ||
-    fail G-SCROLL-TOUR "Shift+Tab did not focus the overlay's Take the Scrolling Tour"
-scrot -o "$ARTIFACTS/24o-scroll-tour-shortcuts.png" >/dev/null
-xdotool key Return
-cstate 'all(.layers[]; .namespace != "tuna-shortcuts")' "shortcuts overlay closed for the tour" ||
-    fail G-SCROLL-TOUR "Take the Scrolling Tour did not close the shortcuts overlay"
-tour_started "the shortcuts overlay"
+tour_from_overlay() {
+    xdotool key super+question
+    a11y_until "$ARTIFACTS/a11y-scroll-tour-shortcuts.json" \
+        'any(.[]; .showing and .name == "Keyboard Shortcuts") and any(.[]; .showing and .name == "Take the Scrolling Tour")' ||
+        fail G-SCROLL-TOUR "the shortcuts overlay does not show Take the Scrolling Tour"
+    xdotool key shift+Tab
+    a11y_until "$ARTIFACTS/a11y-scroll-tour-shortcuts-focus.json" \
+        'any(.[]; .name == "Take the Scrolling Tour" and .focused)' ||
+        fail G-SCROLL-TOUR "Shift+Tab did not focus the overlay's Take the Scrolling Tour"
+    scrot -o "$ARTIFACTS/24o-scroll-tour-shortcuts.png" >/dev/null
+    xdotool key Return
+    cstate 'all(.layers[]; .namespace != "tuna-shortcuts")' "shortcuts overlay closed for the tour" ||
+        fail G-SCROLL-TOUR "Take the Scrolling Tour did not close the shortcuts overlay"
+    tour_started "the shortcuts overlay"
+}
+tour_from_overlay
 tour_step 1 "Open a window"
 "$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-shell-gtk "$ARTIFACTS/a11y-scroll-tour.json" 20 --press "Skip the Scrolling Tour" ||
     fail G-SCROLL-TOUR "could not press Skip"
 tour_gone "Skip after the overlay" "$tour_count"
+# The whole tour by keyboard alone, from the overlay to its last step. Each
+# key is a default of the row the card names (SCROLLING in layout_tour.rs).
+# A step is pressed only once the card shows it.
+tour_places="$(jq -c '[.windows[] | {id, workspace}] | sort_by(.id)' "$CSTATE")"
+tour_from_overlay
+tour_step 1 "Open a window"
+tour_practice="$(jq -r .focused "$CSTATE")"
+xdotool key super+Return
+cstate "(.windows | length) == $((tour_count + 3)) and .focused != $tour_practice" "third window for the whole tour" ||
+    fail G-SCROLL-TOUR "Super+Return opened no window in the whole tour"
+tour_step 2 "Focus the column to the left or right"
+xdotool key super+Left
+cstate ".focused == $tour_practice" "left column in the whole tour" ||
+    fail G-SCROLL-TOUR "Super+Left did not focus the column on the left"
+tour_step 3 "Move the column left or right"
+# The third window is to its right, so there is room that way.
+tour_order="$(column_order)"
+xdotool key super+shift+Right
+cstate ".focused == $tour_practice and $COLUMN_ORDER != $tour_order" "column moved" ||
+    fail G-SCROLL-TOUR "Super+Shift+Right did not move the column: $tour_order then $(column_order)"
+tour_step 4 "Step the column through its widths"
+tour_width="$(jq '.focused_rect[2]' "$CSTATE")"
+xdotool key super+r
+cstate ".focused_rect[2] != $tour_width" "width cycled" ||
+    fail G-SCROLL-TOUR "Super+R did not change the column's width from $tour_width"
+tour_step 5 "Make the column a little wider or narrower"
+tour_width="$(jq '.focused_rect[2]' "$CSTATE")"
+xdotool key super+equal
+cstate ".focused_rect[2] > $tour_width" "column grown" ||
+    fail G-SCROLL-TOUR "Super+= did not widen the column from $tour_width"
+tour_step 6 "Put two windows in one column"
+# From the first column, which has one to its right to take from.
+xdotool key super+Home
+cstate ".focused == ($COLUMN_ORDER | first)" "first column focused" ||
+    fail G-SCROLL-TOUR "Super+Home did not focus the first column: $(column_order)"
+tour_moved="$(jq -r .focused "$CSTATE")"
+tour_next="$(column_order | jq '.[1]')"
+xdotool key super+i
+cstate ".focused == $tour_moved and (.focused_rect[0] as \$x | any(.windows[]; .id == $tour_next and .rect[0] == \$x))" "two windows in one column" ||
+    fail G-SCROLL-TOUR "Super+I did not take window $tour_next into the column"
+tour_step 7 "Take a window out of the column"
+xdotool key super+o
+cstate ".focused == $tour_moved and (.focused_rect[0] as \$x | any(.windows[]; .id == $tour_next and .rect[0] != \$x))" "window out of the column" ||
+    fail G-SCROLL-TOUR "Super+O did not move window $tour_next out of the column"
+tour_step 8 "Slide the view along the strip"
+# Three columns, the first two over half the screen, leave room to slide.
+tour_offset="$(jq .strip_offset "$CSTATE")"
+xdotool key super+bracketright
+cstate ".focused == $tour_moved and .strip_offset > $tour_offset" "view slid" ||
+    fail G-SCROLL-TOUR "Super+] did not slide the view from $tour_offset"
+tour_step 9 "Switch to another workspace"
+tour_there="$(jq .active_workspace "$CSTATE")"
+# Down to the empty one, not up to the user's, and back for the next step.
+xdotool key super+Page_Down
+cstate ".active_workspace != $tour_there and .active_workspace != $tour_ws" "workspace switched" ||
+    fail G-SCROLL-TOUR "Super+Page_Down did not switch workspace"
+tour_step 10 "Move the window to another workspace: Super+Alt+Shift+"
+xdotool key super+Page_Up
+cstate ".active_workspace == $tour_there and .focused == $tour_moved" "back to the practice workspace" ||
+    fail G-SCROLL-TOUR "Super+Page_Up did not go back to window $tour_moved on workspace $tour_there"
+xdotool key super+shift+alt+Right
+cstate ".focused == $tour_moved and .active_workspace != $tour_there and
+    (.active_workspace as \$here | any(.windows[]; .id == $tour_moved and .workspace == \$here))" "window moved to another workspace" ||
+    fail G-SCROLL-TOUR "Super+Shift+Alt+Right did not move window $tour_moved to another workspace"
+tour_step 11 "Open the overview"
+xdotool key Super_L
+cstate '.overview_open' "tour overview" || fail G-SCROLL-TOUR "Super did not open the overview"
+tour_step 12 "Turn Scrolling off"
+xdotool key Escape
+cstate '.overview_open | not' "tour overview closed" || fail G-SCROLL-TOUR "Escape did not close the overview"
+xdotool key super+shift+t
+# The practice window moved away in step 10 goes too.
+tour_gone "the last step" "$tour_count"
+cstate "([.windows[] | {id, workspace}] | sort_by(.id)) == $tour_places" "user windows in place" ||
+    fail G-SCROLL-TOUR "the whole tour moved a user window: $tour_places then $(jq -c '[.windows[] | {id, workspace}]' "$CSTATE")"
 tuna_gsettings_reset org.tuna.shell.wm last-selected-layout-mode
-pass G-SCROLL-TOUR "Take the Scrolling Tour turns Scrolling on and opens two practice windows on an empty workspace, with one card; starting it answers the offer; Super+Return opens a third practice window and, with Super+Left, moves it on; Skip and Super+Shift+T close the practice windows, go back to Windowed and to the user's workspace and window; the shortcuts overlay's button, reached by keyboard, closes the overlay and starts it too"
+pass G-SCROLL-TOUR "Take the Scrolling Tour turns Scrolling on and opens two practice windows on an empty workspace, with one card; starting it answers the offer; Super+Return opens a third practice window and, with Super+Left, moves it on; Skip and Super+Shift+T close the practice windows, go back to Windowed and to the user's workspace and window; the shortcuts overlay's button, reached by keyboard, closes the overlay and starts it too; by keyboard alone all 12 steps go on in turn to the end, which closes every practice window and leaves the user's windows where they were"
 sleep 1
 
 # The offer of the tour (#2015), made once, on the first switch to Scrolling.
