@@ -234,7 +234,7 @@ class PackagePolicy(unittest.TestCase):
         self.tools.mkdir()
         self.stage = self.dir / 'stage'
         self.stage.mkdir()
-        for name in (*M.BINS, 'tuna-identityd'):
+        for name in (*M.BINS, 'tuna-identityd', 'tuna-clouddrive'):
             p = self.stage / 'usr/bin' / name
             p.parent.mkdir(parents=True, exist_ok=True)
             p.write_text('#!/bin/sh\nprintf "%s\\n" "' + name + ' 0.1.0"\n')
@@ -254,6 +254,7 @@ class PackagePolicy(unittest.TestCase):
                 ('usr/lib/systemd/user/tuna-identityd.service', 'share/systemd/user/tuna-identityd.service'),
                 ('usr/share/dbus-1/services/org.tunaos.Identity1.service',
                  'share/dbus-1/services/org.tunaos.Identity1.service'),
+                ('usr/lib/systemd/user/tuna-clouddrive.service', 'share/systemd/user/tuna-clouddrive.service'),
                 ('usr/share/glib-2.0/schemas/org.tuna.shell.gschema.xml',
                  'share/glib-2.0/schemas/org.tuna.shell.gschema.xml'),
                 ('usr/share/gnome-control-center/keybindings/50-tuna-shell.xml',
@@ -390,6 +391,66 @@ esac''')
         daemon.chmod(0o755)
         self.assertEqual(self.check(), 0)
 
+    def test_missing_or_invalid_cloud_drive_service_rejected(self):
+        daemon = self.stage / 'usr/bin/tuna-clouddrive'
+        unit = self.stage / 'usr/lib/systemd/user/tuna-clouddrive.service'
+        for path in (daemon, unit):
+            with self.subTest(missing=path.name):
+                original, mode = path.read_bytes(), path.stat().st_mode
+                path.unlink()
+                self.assertNotEqual(self.check(), 0)
+                path.write_bytes(original)
+                path.chmod(mode)
+        daemon.chmod(0o644)
+        self.assertNotEqual(self.check(), 0)
+        daemon.chmod(0o755)
+        text = unit.read_text()
+        for line in ('ExecStart=/usr/bin/tuna-clouddrive', 'BusName=org.tuna.CloudDrive'):
+            with self.subTest(wrong=line):
+                unit.write_text(text.replace(line + '\n', line + '2\n'))
+                self.assertNotEqual(self.check(), 0)
+        unit.write_text(text)
+        self.assertEqual(self.check(), 0)
+
+    def test_package_that_starts_or_enables_the_cloud_drive_service_rejected(self):
+        for name, body in (
+                ('usr/share/dbus-1/services/org.tuna.CloudDrive.service',
+                 '[D-BUS Service]\nName=org.tuna.CloudDrive\nExec=/usr/bin/tuna-clouddrive\n'),
+                ('usr/share/dbus-1/services/other.service',
+                 '[D-BUS Service]\nName=org.example.Other\nSystemdService=tuna-clouddrive.service\n'),
+                ('usr/lib/systemd/user/graphical-session.target.wants/tuna-clouddrive.service', ''),
+                ('usr/lib/systemd/user/tuna-session.target.requires/tuna-clouddrive.service', '')):
+            with self.subTest(added=name):
+                path = self.stage / name
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text(body)
+                self.assertNotEqual(self.check(), 0)
+                path.unlink()
+        alias = self.stage / 'usr/lib/systemd/user/tuna-drive.service'
+        alias.symlink_to('tuna-clouddrive.service')
+        self.assertNotEqual(self.check(), 0)
+        alias.unlink()
+        self.assertEqual(self.check(), 0)
+
+    def test_every_package_recipe_ships_the_cloud_drive_service(self):
+        for recipe, lines in (
+                ('packaging/arch/PKGBUILD', ('-p tuna-clouddrive', '"$pkgdir/usr/bin/tuna-clouddrive"',
+                                             '"$pkgdir/usr/lib/systemd/user/tuna-clouddrive.service"')),
+                ('packaging/copr/tuna-desktop.spec', ('-p tuna-clouddrive',
+                                                      '%{buildroot}%{_userunitdir}/tuna-clouddrive.service',
+                                                      '\n%{_userunitdir}/tuna-clouddrive.service\n')),
+                ('flake.nix', ('"-p" "tuna-clouddrive"',))):
+            text = (ROOT / recipe).read_text()
+            for line in lines:
+                with self.subTest(recipe=recipe, line=line):
+                    self.assertIn(line, text)
+        for recipe in ('packaging/arch/PKGBUILD', 'packaging/copr/tuna-desktop.spec'):
+            loops = [line for line in (ROOT / recipe).read_text().splitlines()
+                     if line.strip().startswith('for bin in') and 'tuna-identityd' in line]
+            self.assertTrue(loops)
+            for line in loops:
+                self.assertIn(' tuna-clouddrive', line, recipe)
+
     def test_missing_preferred_gtk(self):
         (self.stage / 'usr/bin/tuna-shell-gtk').unlink()
         self.assertNotEqual(self.check(), 0)
@@ -484,7 +545,7 @@ class ReleaseDelegatePolicy(unittest.TestCase):
                 path.write_text('#!/bin/sh\nset -eu\n' + body + '\n')
                 path.chmod(0o755)
             tool('git', 'echo v0.1.0')
-            tool('cargo', 'test "$*" = "build --locked --release -p tuna-compositor -p tuna-wallpaper-svg -p tuna-shell-gtk -p tuna-shell-host -p tuna-x11-frames -p tuna-greeter -p tuna-extension-ports -p tuna-dictation -p tuna-identityd"')
+            tool('cargo', 'test "$*" = "build --locked --release -p tuna-compositor -p tuna-wallpaper-svg -p tuna-shell-gtk -p tuna-shell-host -p tuna-x11-frames -p tuna-greeter -p tuna-extension-ports -p tuna-dictation -p tuna-identityd -p tuna-clouddrive"')
             tool('dpkg-shlibdeps', 'exit 9' if failure == 'shlibs' else ('echo unknown' if failure == 'malformed' else 'echo "shlibs:Depends=libc6 (>= 2.36)"'))
             # tuna-rename: keep-begin
             tool('dpkg-deb', '''test "$1" = --root-owner-group
@@ -506,6 +567,8 @@ for path in usr/share/ibus/component/tuna-dictation.xml usr/share/glib-2.0/schem
     test -f "$3/$path"; test ! -L "$3/$path"; assert_mode 644 "$3/$path"
 done
 assert_mode 755 "$3/usr/bin/tuna-identityd"
+assert_mode 755 "$3/usr/bin/tuna-clouddrive"
+assert_mode 644 "$3/usr/lib/systemd/user/tuna-clouddrive.service"
 for path in usr/lib/systemd/user/tuna-identityd.service usr/share/dbus-1/services/org.tunaos.Identity1.service; do
     test -f "$3/$path"; test ! -L "$3/$path"; assert_mode 644 "$3/$path"
 done
@@ -520,12 +583,12 @@ cp "$3/DEBIAN/control" "$OUTPUT"''')
             # tuna-rename: keep-end
             # tuna-extensions (the Extensions window) is built with
             # tuna-shell-gtk and reports no version of its own.
-            for name in (*M.BINS, 'tuna-identityd', 'tuna-extensions', 'tuna-dictation-engine'):
+            for name in (*M.BINS, 'tuna-identityd', 'tuna-clouddrive', 'tuna-extensions', 'tuna-dictation-engine'):
                 path = root / 'target/release' / name
                 path.parent.mkdir(parents=True, exist_ok=True)
                 path.write_text('#!/bin/sh\necho "' + name + ' 0.1.0"\nexit ' + str(version_exit if name == 'tuna-shell-gtk' else 0) + '\n')
                 path.chmod(0o755)
-            for name in ('share/wayland-sessions/tuna.desktop', 'share/systemd/user/tuna-session.target', 'share/systemd/user/tuna-greeter.service', 'share/greeter/gnome-login.session.conf', 'share/systemd/user/tuna-initial-setup.service', 'share/initial-setup/gnome-initial-setup.conf', 'share/pam.d/tuna-lock', 'share/pam.d/tuna-lock-fingerprint', 'share/xdg-desktop-portal/portals/tuna.portal', 'share/dbus-1/services/org.kde.StatusNotifierWatcher.service', 'packaging/marlin/tuna-portals.conf', 'share/glib-2.0/schemas/org.tuna.shell.gschema.xml', 'packaging/marlin/tuna-geoclue-agent-policy', 'share/compat/wayland-sessions/roost.desktop', 'share/compat/pam.d/roost-lock', 'share/applications/org.tuna.Extensions.desktop', 'share/gnome-shell/search-providers/org.tuna.Extensions.search-provider.ini', 'share/dbus-1/services/org.tuna.Extensions.service', 'share/gnome-control-center/keybindings/50-tuna-shell.xml', 'share/nautilus-python/extensions/tuna-tailscale.py', 'share/ibus/component/tuna-dictation.xml', 'share/glib-2.0/schemas/org.tuna.dictation.gschema.xml', 'share/systemd/user/tuna-identityd.service', 'share/dbus-1/services/org.tunaos.Identity1.service'):  # tuna-rename: keep
+            for name in ('share/wayland-sessions/tuna.desktop', 'share/systemd/user/tuna-session.target', 'share/systemd/user/tuna-greeter.service', 'share/greeter/gnome-login.session.conf', 'share/systemd/user/tuna-initial-setup.service', 'share/initial-setup/gnome-initial-setup.conf', 'share/pam.d/tuna-lock', 'share/pam.d/tuna-lock-fingerprint', 'share/xdg-desktop-portal/portals/tuna.portal', 'share/dbus-1/services/org.kde.StatusNotifierWatcher.service', 'packaging/marlin/tuna-portals.conf', 'share/glib-2.0/schemas/org.tuna.shell.gschema.xml', 'packaging/marlin/tuna-geoclue-agent-policy', 'share/compat/wayland-sessions/roost.desktop', 'share/compat/pam.d/roost-lock', 'share/applications/org.tuna.Extensions.desktop', 'share/gnome-shell/search-providers/org.tuna.Extensions.search-provider.ini', 'share/dbus-1/services/org.tuna.Extensions.service', 'share/gnome-control-center/keybindings/50-tuna-shell.xml', 'share/nautilus-python/extensions/tuna-tailscale.py', 'share/ibus/component/tuna-dictation.xml', 'share/glib-2.0/schemas/org.tuna.dictation.gschema.xml', 'share/systemd/user/tuna-identityd.service', 'share/dbus-1/services/org.tunaos.Identity1.service', 'share/systemd/user/tuna-clouddrive.service'):  # tuna-rename: keep
                 path = root / name
                 path.parent.mkdir(parents=True, exist_ok=True)
                 shutil.copyfile(ROOT / name, path)
