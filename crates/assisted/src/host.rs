@@ -10,6 +10,7 @@ use tokio::task::JoinSet;
 use tokio::time::{timeout_at, Instant as Deadline};
 use tuna_assist::{EndReason, Endpoints, Host, Invitation, Paired, PairingError, State, RUN_LIMIT};
 
+use crate::mdns;
 use crate::signer::IdentitySigner;
 use crate::wire::{self, RunError, PAIRING_ALPN};
 
@@ -67,12 +68,16 @@ impl<S> Shared<S> {
     }
 }
 
+/// Starts to announce. What it returns stops that when dropped.
+type Announcer = Box<dyn FnOnce(&Endpoint, [u8; 16]) -> Result<Box<dyn Send>, RunError> + Send>;
+
 /// The host of one invitation, on an endpoint with a key made for it.
 ///
 /// Dropping it, or the future of [`run`](Self::run), cancels the invitation.
 pub struct PairingHost<S> {
     shared: Shared<S>,
     events: mpsc::UnboundedReceiver<HostEvent>,
+    announcer: Option<Announcer>,
 }
 
 impl<S: IdentitySigner + 'static> PairingHost<S> {
@@ -98,7 +103,17 @@ impl<S: IdentitySigner + 'static> PairingHost<S> {
                 events: send,
             },
             events,
+            announcer: None,
         })
+    }
+
+    /// Has [`run`](Self::run) announce the invitation over mDNS, for as long
+    /// as it is waiting: its identifier, the endpoint's key and its addresses,
+    /// and nothing else (ADR 0023, requirement 6).
+    pub fn announce_on_lan(&mut self) {
+        self.announcer = Some(Box::new(|endpoint, invitation| {
+            Ok(Box::new(mdns::announce(endpoint, invitation)?))
+        }));
     }
 
     /// The key to announce with the invitation identifier.
@@ -118,13 +133,35 @@ impl<S: IdentitySigner + 'static> PairingHost<S> {
 
     /// Serves helpers until one claims the invitation or it ends.
     pub async fn run(self, mut report: impl FnMut(HostEvent) + Send) -> Result<Paired, HostError> {
-        let Self { shared, mut events } = self;
+        let Self {
+            shared,
+            mut events,
+            announcer,
+        } = self;
         let shared = Arc::new(shared);
+        // Dropped, and so stopped, as soon as the invitation stops waiting.
+        let mut announcement = None;
+        let waiting = shared.invitation().state(Instant::now()) == State::Waiting;
+        if let Some(announce) = announcer.filter(|_| waiting) {
+            let id = shared.invitation().id();
+            match announce(&shared.endpoint, id) {
+                Ok(started) => announcement = Some(started),
+                Err(error) => {
+                    shared.endpoint.close().await;
+                    return Err(HostError::Endpoint(error));
+                }
+            }
+        }
         let unstarted = Arc::new(Semaphore::new(MAX_UNSTARTED));
         let mut runs = JoinSet::new();
         let mut check = tokio::time::interval(CHECK);
         let result = loop {
-            let ended = match shared.invitation().state(Instant::now()) {
+            let state = shared.invitation().state(Instant::now());
+            if state != State::Waiting {
+                // Even if a connection lives on.
+                announcement = None;
+            }
+            let ended = match state {
                 State::Ended(reason) => Some(reason),
                 State::Waiting | State::Claimed(_) => None,
             };
@@ -156,6 +193,8 @@ impl<S: IdentitySigner + 'static> PairingHost<S> {
                 _ = check.tick() => {}
             }
         };
+        // Before the endpoint closes.
+        drop(announcement);
         runs.shutdown().await;
         while let Ok(event) = events.try_recv() {
             report(event);
@@ -246,4 +285,182 @@ async fn exchange<S: IdentitySigner>(
     let host = host.receive(&mut shared.invitation(), &fifth, Instant::now())?;
     let signature = shared.signer.sign(host.request()).await?;
     Ok(host.sign(&mut shared.invitation(), &signature, Instant::now())?)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::net::Ipv4Addr;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    use p2panda_core::{Signature, SigningKey, VerifyingKey};
+    use tokio::task::JoinHandle;
+    use tokio::time::timeout;
+    use tuna_assist::{InvitationCode, SigningRequest, LIFETIME, MAX_ATTEMPTS};
+
+    use super::*;
+    use crate::{pair, FoundHost, HostList, SignError, Subnet};
+
+    const WAIT: Duration = Duration::from_secs(30);
+
+    struct Key(SigningKey);
+
+    impl IdentitySigner for Key {
+        fn identity(&self) -> VerifyingKey {
+            self.0.verifying_key()
+        }
+
+        async fn sign(&self, request: &SigningRequest) -> Result<Signature, SignError> {
+            Ok(self.0.sign(&request.signed_bytes(&self.identity())))
+        }
+    }
+
+    fn loopback() -> SocketAddr {
+        SocketAddr::from((Ipv4Addr::LOCALHOST, 0))
+    }
+
+    /// How often announcing started and stopped.
+    #[derive(Clone, Default)]
+    struct Probe {
+        started: Arc<AtomicUsize>,
+        stopped: Arc<AtomicUsize>,
+    }
+
+    impl Probe {
+        fn counts(&self) -> (usize, usize) {
+            (
+                self.started.load(Ordering::SeqCst),
+                self.stopped.load(Ordering::SeqCst),
+            )
+        }
+
+        /// Stands in for mDNS.
+        fn watch(&self, host: &mut PairingHost<Key>) {
+            struct Stops(Arc<AtomicUsize>);
+            impl Drop for Stops {
+                fn drop(&mut self) {
+                    self.0.fetch_add(1, Ordering::SeqCst);
+                }
+            }
+            let probe = self.clone();
+            host.announcer = Some(Box::new(move |_, _| {
+                probe.started.fetch_add(1, Ordering::SeqCst);
+                Ok(Box::new(Stops(probe.stopped)))
+            }));
+        }
+
+        async fn until(&self, counts: (usize, usize)) {
+            timeout(WAIT, async {
+                while self.counts() != counts {
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+            })
+            .await
+            .unwrap();
+        }
+    }
+
+    async fn host(made: Instant) -> (PairingHost<Key>, Option<String>) {
+        let key = Key(SigningKey::generate());
+        let mut invitation = Invitation::new(key.identity(), made).unwrap();
+        let code = invitation.code(made).map(|c| c.reveal().to_string());
+        let host = PairingHost::bind(invitation, key, Some(loopback()))
+            .await
+            .unwrap();
+        (host, code)
+    }
+
+    fn found(host: &PairingHost<Key>) -> FoundHost {
+        let mut list = HostList::new(vec![Subnet::new(Ipv4Addr::LOCALHOST.into(), 8)]);
+        let id = host.shared.invitation().id();
+        let key = iroh::PublicKey::from_bytes(&host.endpoint_key()).unwrap();
+        let address = iroh::TransportAddr::Ip(host.sockets()[0]);
+        list.add(id, &EndpointAddr::from_parts(key, [address]));
+        list.hosts()[0].clone()
+    }
+
+    fn run(host: PairingHost<Key>) -> JoinHandle<Result<Paired, HostError>> {
+        tokio::spawn(host.run(|_| {}))
+    }
+
+    async fn outcome(run: JoinHandle<Result<Paired, HostError>>) -> Result<Paired, HostError> {
+        timeout(WAIT, run).await.unwrap().unwrap()
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn announcing_stops_when_the_invitation_is_claimed() {
+        let (mut host, code) = host(Instant::now()).await;
+        let probe = Probe::default();
+        probe.watch(&mut host);
+        let target = found(&host);
+        let run = run(host);
+        probe.until((1, 0)).await;
+        let code: InvitationCode = code.unwrap().parse().unwrap();
+        let helper = Key(SigningKey::generate());
+        pair(&target, code, &helper, Some(loopback()))
+            .await
+            .unwrap();
+        outcome(run).await.unwrap();
+        assert_eq!(probe.counts(), (1, 1));
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn announcing_stops_when_the_attempts_are_spent() {
+        let (mut host, code) = host(Instant::now()).await;
+        let probe = Probe::default();
+        probe.watch(&mut host);
+        let target = found(&host);
+        let run = run(host);
+        let mut wrong = code.unwrap();
+        let last = if wrong.pop() == Some('0') { '2' } else { '0' };
+        wrong.push(last);
+        for _ in 0..MAX_ATTEMPTS {
+            assert_eq!(probe.counts().1, 0);
+            let helper = Key(SigningKey::generate());
+            let code = wrong.parse().unwrap();
+            pair(&target, code, &helper, Some(loopback()))
+                .await
+                .unwrap_err();
+        }
+        let ended = HostError::Ended(EndReason::TooManyWrongCodes);
+        assert_eq!(outcome(run).await.unwrap_err(), ended);
+        assert_eq!(probe.counts(), (1, 1));
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn announcing_stops_when_the_invitation_expires() {
+        // Two seconds of its lifetime are left.
+        let made = Instant::now()
+            .checked_sub(LIFETIME - Duration::from_secs(2))
+            .unwrap();
+        let (mut host, _) = host(made).await;
+        let probe = Probe::default();
+        probe.watch(&mut host);
+        let run = run(host);
+        probe.until((1, 1)).await;
+        let ended = HostError::Ended(EndReason::Expired);
+        assert_eq!(outcome(run).await.unwrap_err(), ended);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_cancelled_invitation_is_never_announced() {
+        let (mut host, _) = host(Instant::now()).await;
+        let probe = Probe::default();
+        probe.watch(&mut host);
+        host.shared.invitation().cancel(Instant::now());
+        let ended = HostError::Ended(EndReason::Cancelled);
+        assert_eq!(outcome(run(host)).await.unwrap_err(), ended);
+        assert_eq!(probe.counts(), (0, 0));
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn announcing_stops_when_the_host_is_dropped() {
+        let (mut host, _) = host(Instant::now()).await;
+        let probe = Probe::default();
+        probe.watch(&mut host);
+        // Dropping the future of `run` is how a running host is cancelled.
+        let run = run(host);
+        probe.until((1, 0)).await;
+        run.abort();
+        probe.until((1, 1)).await;
+    }
 }

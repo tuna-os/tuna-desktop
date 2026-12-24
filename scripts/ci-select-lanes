@@ -809,8 +809,8 @@ OWNED = [
     # The attended-help invitation library (#1825): its contract test records
     # G-ASSIST-* there, and nothing installs it.
     ("crates/assist/*", ["desktop-proofs"]),
-    # Its LAN transport (#1825, ADR 0023 step 3a): G-ASSIST-LAN-* there, and
-    # nothing installs it either.
+    # Its LAN transport and discovery (#1825, ADR 0023 steps 3a and 3b-i):
+    # G-ASSIST-LAN-* there, and nothing installs it either.
     ("crates/assisted/*", ["desktop-proofs"]),
     # The identity service (#1547): the packages build and install it,
     # desktop-proofs runs the built daemon (G-IDENTITY-*), and journey starts
