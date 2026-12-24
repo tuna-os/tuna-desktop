@@ -5498,7 +5498,9 @@ jobs:
 
   ratchet:
     needs: select-lanes
-    if: ${{ !cancelled() && needs.select-lanes.result == 'success' && github.event_name == 'pull_request' && contains(fromJSON(needs.select-lanes.outputs.workflows), 'ratchet') }}
+    # Also in every merge group: two pull requests that each stay within a
+    # budget can exceed it together (#2744).
+    if: ${{ !cancelled() && needs.select-lanes.result == 'success' && (github.event_name == 'merge_group' || github.event_name == 'pull_request' && contains(fromJSON(needs.select-lanes.outputs.workflows), 'ratchet')) }}
     permissions:
       contents: read
     uses: $/.github/workflows/ratchet.yml
@@ -5603,7 +5605,8 @@ jobs:
 
   pr-gate:
     # The required "ci-gate" of a pull request or merge group (ruleset
-    # 28229332): the lane selection and check's three jobs. Nothing else, so
+    # 28229332): the lane selection, check's three jobs and Ratchet (a pull
+    # request that does not select Ratchet skips it). Nothing else, so
     # a pull request merges as soon as they are green, without waiting on the proof
     # lanes in the hosted queue. The proof lanes
     # report through ci-gate's job above as "proof-lanes". Skipped, under
@@ -5612,11 +5615,11 @@ jobs:
     name: ${{ (github.event_name == 'pull_request' || github.event_name == 'merge_group') && 'ci-gate' || 'pr-gate' }}
     timeout-minutes: 5
     if: ${{ !cancelled() && (github.event_name == 'pull_request' || github.event_name == 'merge_group') }}
-    needs: [select-lanes, check, check-scripts, check-lint]
+    needs: [select-lanes, check, check-scripts, check-lint, ratchet]
     runs-on: *runner-light
     steps:
       - env:
           RESULTS: ${{ toJSON(needs) }}
         run: |
           jq -r 'to_entries[] | "\(.key): \(.value.result)"' <<<"$RESULTS"
-          jq -e '.["select-lanes"].result == "success" and .check.result == "success" and .["check-scripts"].result == "success" and .["check-lint"].result == "success"' <<<"$RESULTS" >/dev/null
+          jq -e '.["select-lanes"].result == "success" and .check.result == "success" and .["check-scripts"].result == "success" and .["check-lint"].result == "success" and (.ratchet.result == "success" or (env.GITHUB_EVENT_NAME == "pull_request" and .ratchet.result == "skipped"))' <<<"$RESULTS" >/dev/null
