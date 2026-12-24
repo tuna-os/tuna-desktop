@@ -37,6 +37,12 @@ The installed-image proof of rows the nested session already passes:
                                 toggled in it outlive one shell restart (Alt+F2
                                 `r`), windows untouched; a GTK3 client then
                                 follows enable-animations as V-A11Y-CLIENT's does
+  V-A11Y-FOCUS         P-A11Y-05 keyboard-focus-visible-timeout through GTK's own
+                                gtk-keyboard-focus-visible-timeout property:
+                                Ctrl+Alt+Tab, Tab and Shift+Tab light exactly the
+                                focused top bar control, and the fill clears at
+                                3 s by default, at 2 and 5 s when set and never
+                                at 0, live, with keyboard focus kept
   V-NIGHT-LIGHT        P-DS-01 an installed framebuffer's 2700 K Night Light
                                 pixels against GNOME 51's colord reference
   V-BACKGROUND-COLORS  P-ST-11 the desktop background's primary-color,
@@ -84,8 +90,8 @@ _PIXELS = importlib.util.module_from_spec(_PIXELS_SPEC)
 _PIXELS_LOADER.exec_module(_PIXELS)
 
 GATES = ("V-CURSOR", "V-APP-POPOVER", "V-WINDOW-BUTTONS", "V-MINIMIZE-ANIMATION", "V-MOTION-POLICY",
-         "V-TRAY", "V-A11Y-CLIENT", "V-A11Y-RESTART", "V-NIGHT-LIGHT", "V-BACKGROUND-COLORS",
-         "V-BACKGROUND-PLACEMENT", "V-BACKGROUND-SLIDESHOW", "V-CLOSE-DIALOG")
+         "V-TRAY", "V-A11Y-CLIENT", "V-A11Y-RESTART", "V-A11Y-FOCUS", "V-NIGHT-LIGHT",
+         "V-BACKGROUND-COLORS", "V-BACKGROUND-PLACEMENT", "V-BACKGROUND-SLIDESHOW", "V-CLOSE-DIALOG")
 WIDTH, HEIGHT = 1280, 800
 # GNOME Shell 51 windowManager.js MINIMIZE_WINDOW_ANIMATION_TIME.
 MINIMIZE_MS = 400
@@ -138,6 +144,18 @@ STAGES = (("day", 0, 0.1), ("day-to-night", 0.3, 0.7), ("night", 0.9, 1), ("nigh
 TRAY_TITLE, TRAY_ROW = "Tuna Desktop Tray Probe", "Open Probe"
 A11Y_MENU, A11Y_ROW = "Accessibility", "Visual Alerts"
 RUN_DIALOG_LAYER = "tuna-run-dialog"
+# V-A11Y-FOCUS: each setting and the seconds its fill shows, None for ever; -1
+# is GTK's own default (gtkwindow.c DEFAULT_VISIBLE_FOCUS_DURATION).
+FOCUS_PROPERTY = "gtk-keyboard-focus-visible-timeout"
+FOCUS_CASES = (("default", -1, 3), ("two", 2, 2), ("five", 5, 5), ("forever", 0, None))
+ACTIVITIES, CLOCK, SYSTEM = "Activities", "Date and Time", "System"
+FOCUS_FILL = 0.17  # style.css: the focused panel button is white at 17%
+FOCUS_ONSET_SECONDS, FOREVER_SECONDS = 2, 8
+# g_timeout_add_seconds lands every timer of a process on one sub-second phase:
+# N seconds take from N - 0.25 to N + 0.75. The windows of 2 and 3 s only
+# touch. A measurement that is not clearly in or out is taken again.
+FOCUS_EARLY, FOCUS_LATE, FOCUS_MARGIN = 0.15, 0.85, 0.15
+FOCUS_ATTEMPTS = 4
 
 
 class GateError(RuntimeError):
@@ -626,12 +644,12 @@ def tray_point(observed, scene):
     return bar_button_point([n for n in tray_nodes(observed, TRAY_TITLE) if n.get("showing")], scene)
 
 
-def bar_button_point(nodes, scene):
-    """The centre on screen of the top bar button these nodes describe: the top bar layer's origin plus the
+def bar_button_rect(nodes, scene):
+    """The rectangle on screen of the top bar button these nodes describe: the top bar layer's origin plus the
     button's window-relative AT-SPI extents (Wayland exposes no global ones).
     GTK's MenuButton exposes the item twice under one name (the outer
     `button` and its inner `toggle button`); those nest and count as one
-    item, clicked at the innermost. Two items that don't nest are refused."""
+    item, the innermost. Two items that don't nest are refused."""
     items = [n for n in nodes if len(n.get("extents") or ()) == 4]
     bar = top_bar(scene, primary_output(scene))
     if not items or bar is None:
@@ -640,8 +658,86 @@ def bar_button_point(nodes, scene):
     if not all(contains(n["extents"], inner["extents"]) for n in items):
         return None
     x, y, w, h = inner["extents"]
-    point = (bar[0] + x + w // 2, bar[1] + y + h // 2)
-    return point if w > 0 and h > 0 and inside(point, bar) else None
+    centre = (bar[0] + x + w // 2, bar[1] + y + h // 2)
+    return [bar[0] + x, bar[1] + y, w, h] if w > 0 and h > 0 and inside(centre, bar) else None
+
+
+def bar_button_point(nodes, scene):
+    """That button's centre, where it is clicked."""
+    rect = bar_button_rect(nodes, scene)
+    return rect and (rect[0] + rect[2] // 2, rect[1] + rect[3] // 2)
+
+
+def focus_level(reference, image, rect):
+    """How much of the focus fill a top bar button shows, per channel: 0 as in
+    the unlit `reference`, 1 at white 17%. The median over a strip in the middle
+    half of its width, above the label or icons: the clock's text never
+    reaches it."""
+    if tuple(reference[:2]) != (WIDTH, HEIGHT) or tuple(image[:2]) != (WIDTH, HEIGHT):
+        raise GateError(f"the framebuffer is {image[:2]}, not {(WIDTH, HEIGHT)}")
+    x, y, w, h = rect
+    if w < 24 or h < 20:
+        raise GateError(f"a top bar button at {rect} is too small to sample")
+    before, now, level = _PixelFrame(reference), _PixelFrame(image), []
+    points = [(column, row) for row in range(y + 2, y + 6) for column in range(x + w // 4, x + w - w // 4)]
+    for channel in range(3):
+        shares = []
+        for point in points:
+            dark = before.getpixel(point)[channel]
+            if dark > 128:
+                raise GateError(f"the unlit top bar is not dark at {point}: {before.getpixel(point)}")
+            shares.append((now.getpixel(point)[channel] - dark) / (FOCUS_FILL * (255 - dark)))
+        level.append(round(sorted(shares)[len(shares) // 2], 2))
+    return level
+
+
+def fill_shows(level):
+    return min(level) >= 0.5
+
+
+def unlit(level):
+    return max(level) <= 0.2
+
+
+def focus_verdict(run, seconds):
+    """One key's timeline against a timeout of `seconds`, None for ever:
+    (pass, fail or again, why, [least, most] seconds the fill showed).
+
+    A frame shows the screen at some moment between its `start` and `end`. So
+    the fill showed for at least the time from the end of its first lit frame
+    to the start of its last, and for at most the time from the key to the end
+    of the first unlit one. A slow capture only widens that; a span too wide
+    to judge is `again`, never a pass or a fail."""
+    target, samples = run["target"], run["samples"]
+    for sample in samples:
+        others = [name for name, level in sample["levels"].items() if name != target and not unlit(level)]
+        if others:
+            return "fail", f"{', '.join(others)} lit while {target} was the focused control", None
+    lit = [sample for sample in samples if fill_shows(sample["levels"][target])]
+    if not lit:
+        return "fail", f"{target} showed no focus fill within {FOCUS_ONSET_SECONDS} s", None
+    if any(max(sample["levels"][target]) > 1.3 for sample in lit):
+        return "fail", f"{target} is brighter than white at 17%: not the focus fill", None
+    first = lit[0]
+    after = samples[samples.index(first):]
+    dark = next((n for n, sample in enumerate(after) if not fill_shows(sample["levels"][target])), None)
+    if dark is None:
+        shown = round(after[-1]["start"] - first["end"], 3)
+        if seconds is None:
+            if shown >= FOREVER_SECONDS:
+                return "pass", f"{target} still lit after {shown} s", [shown, None]
+            return "again", f"{target} was watched for {shown} s only", [shown, None]
+        return "fail", f"{target}'s fill never cleared: still lit after {shown} s, not {seconds} s", [shown, None]
+    span = [round(max(0.0, after[dark - 1]["start"] - first["end"]), 3), round(after[dark]["end"] - run["key"], 3)]
+    if seconds is None:
+        return "fail", f"{target}'s fill cleared at {span[0]} to {span[1]} s with a timeout of 0", span
+    least, most = seconds - FOCUS_EARLY, seconds + FOCUS_LATE
+    if least <= span[0] and span[1] <= most:
+        return "pass", f"{target} cleared at {span[0]} to {span[1]} s", span
+    for missed, what in ((span[1] < least - FOCUS_MARGIN, "early"), (span[0] > most + FOCUS_MARGIN, "late")):
+        if missed:
+            return "fail", f"{target}'s fill cleared too {what}: at {span[0]} to {span[1]} s, not {seconds} s", span
+    return "again", f"{target}'s fill cleared at {span[0]} to {span[1]} s: not clearly {seconds} s", span
 
 
 def named(nodes, name):
@@ -802,6 +898,10 @@ class Gates:
 
     def frame(self, label):
         self.qmp.frame(os.path.join(self.evidence, f"{label}.png"))
+        return self.grab(label)
+
+    def grab(self, label):
+        """The framebuffer now, without the PNG `frame` keeps as evidence."""
         ppm = os.path.join(self.evidence, f"{label}.ppm")
         self.qmp.cmd("screendump", filename=ppm, format="ppm")
         image = self.read_ppm(ppm)
@@ -1374,6 +1474,119 @@ class Gates:
                 "enable-animations false then true with the compositor (desktop-gates/a11y-restart.json, "
                 "a11y-menu-*.png)")
 
+    # ---- V-A11Y-FOCUS ---------------------------------------------------
+    def bar_sample(self, run, reference, rects, label=None):
+        """One frame's fill levels, timed on this clock before and after its
+        capture; kept as a PNG when it has a label."""
+        start = time.monotonic()
+        image = self.frame(label) if label else self.grab("a11y-focus-sample")
+        sample = {"start": start, "end": time.monotonic(),
+                  "levels": {name: focus_level(reference, image, rect) for name, rect in rects.items()}}
+        run["samples"].append(sample)
+        return sample
+
+    def focus_run(self, run, seconds, chord, reference, rects):
+        """Press `chord` and follow the fill until it clears, or long enough to
+        say that it does not."""
+        label, target = f"a11y-focus-{run['case']}", run["target"]
+        before = self.bar_sample({"samples": []}, reference, rects, f"{label}-before")
+        shown = [name for name, level in before["levels"].items() if not unlit(level)]
+        if shown:
+            raise GateError(f"{', '.join(shown)} lit before {'+'.join(chord)}")
+        if run["phase"] is not None:
+            # GTK's timers end on one sub-second phase. A key 0.45 s past it
+            # keeps the time shown clear of where that rounding jumps.
+            time.sleep((run["phase"] + 0.45 - time.monotonic()) % 1)
+        run["key"] = time.monotonic()
+        self.qmp.keys(*chord)
+        lit = None
+        while True:
+            sample = self.bar_sample(run, reference, rects)
+            shows = fill_shows(sample["levels"][target])
+            if lit is None and shows:
+                lit = sample["end"]
+                self.bar_sample(run, reference, rects, f"{label}-lit")
+            elif lit is None and sample["end"] - run["key"] > FOCUS_ONSET_SECONDS:
+                break
+            elif lit is not None and (not shows or sample["start"] - lit
+                                      >= (FOREVER_SECONDS if seconds is None else seconds + 2)):
+                break
+            time.sleep(0.03)
+        self.frame(f"{label}-end")
+
+    def bar_focus(self, message):
+        """The names of the top bar controls AT-SPI reports focused."""
+        nodes = self.wait_bar(bool, message)["nodes"]
+        return sorted({n["name"] for n in nodes if n["focused"]})
+
+    def leave_bar(self):
+        self.qmp.keys("esc")
+        self.wait_bar(lambda nodes: nodes and not any(n["focused"] for n in nodes),
+                      "Escape did not return the keyboard from the top bar")
+
+    def restore_focus_timeout(self, original):
+        value = self.guest("gates-a11y-focus", "restore")
+        if value["timeout"] != original:
+            raise GateError(f"keyboard-focus-visible-timeout is {value['timeout']}, not the original {original}")
+
+    def a11y_focus(self):
+        toolkit = self.guest("gates-a11y-focus", "get")
+        evidence = {"toolkit": toolkit, "runs": []}
+        spans = {}
+        try:
+            if toolkit["property"] is not True:
+                raise GateError(f"GTK {toolkit['gtk']} has no {FOCUS_PROPERTY} property: "
+                                "this image would only test the shell's fallback timer")
+            shell = self.guest("gates-shell")["shells"]
+            self.move(1200, 780)  # a hovered button has the same fill
+            bar = self.wait_bar(lambda nodes: all(named(nodes, name) for name in (ACTIVITIES, CLOCK, SYSTEM)),
+                                "the top bar does not show its three buttons")
+            rects = {name: bar_button_rect(named(bar["nodes"], name), bar["scene"])
+                     for name in (ACTIVITIES, CLOCK, SYSTEM)}
+            evidence["rects"] = rects
+            if None in rects.values():
+                raise GateError(f"a top bar control is not one button: {rects}")
+            time.sleep(1)  # the hover fill fades
+            reference = self.frame("a11y-focus-reference")
+
+            target, phase = None, None
+            for case, value, seconds in FOCUS_CASES:
+                self.guest("gates-a11y-focus", "set", value)
+                time.sleep(0.5)
+                for _ in range(FOCUS_ATTEMPTS):
+                    target, chord = {None: (ACTIVITIES, ("ctrl", "alt", "tab")), ACTIVITIES: (CLOCK, ("tab",)),
+                                     CLOCK: (ACTIVITIES, ("shift", "tab"))}[target]
+                    run = {"case": case, "timeout": value, "target": target, "chord": chord, "phase": phase,
+                           "samples": []}
+                    evidence["runs"].append(run)
+                    self.focus_run(run, seconds, chord, reference, rects)
+                    run["verdict"], run["why"], run["seconds"] = verdict, why, span = focus_verdict(run, seconds)
+                    if verdict == "fail":
+                        raise GateError(f"timeout {value}: {why}")
+                    run["focused"] = self.bar_focus("the top bar's AT-SPI tree did not answer")
+                    if run["focused"] != [target]:
+                        raise GateError(f"timeout {value}: AT-SPI reports keyboard focus on {run['focused']}, "
+                                        f"not only {target}, at the end of its fill")
+                    if span[1] is not None:
+                        phase = run["samples"][-1]["start"]  # the first unlit frame
+                    if verdict == "pass":
+                        spans[case] = span
+                        break
+                else:
+                    raise GateError(f"timeout {value}: captures too slow to time the fill in {FOCUS_ATTEMPTS} "
+                                    f"tries, the last: {why}")
+            now = self.guest("gates-shell")["shells"]
+            if now != shell:
+                raise GateError(f"the shell restarted during the gate: {shell} -> {now}")
+        finally:
+            self.save("a11y-focus.json", evidence)
+            self.unwind(self.leave_bar, lambda: self.restore_focus_timeout(toolkit["timeout"]))
+        return (f"GTK {toolkit['gtk']} has {FOCUS_PROPERTY}; Ctrl+Alt+Tab, Tab and Shift+Tab light exactly the "
+                "focused top bar control, and with no shell restart its fill clears after "
+                + ", ".join(f"{least} to {most} s ({case})" for case, (least, most) in spans.items() if most)
+                + f" and is still lit after {spans['forever'][0]} s at 0, with keyboard focus kept "
+                "(desktop-gates/a11y-focus.json, a11y-focus-*.png)")
+
     def night_light(self):
         original = self.guest("gates-night-light", "get")
         cursor_moved = False
@@ -1732,6 +1945,7 @@ def run(qmp, agent, out, record, read_ppm):
         gates.gate("V-TRAY", gates.tray)
         gates.gate("V-A11Y-CLIENT", gates.a11y_client)
         gates.gate("V-A11Y-RESTART", gates.a11y_restart)
+        gates.gate("V-A11Y-FOCUS", gates.a11y_focus)
         gates.gate("V-NIGHT-LIGHT", gates.night_light)
         gates.gate("V-BACKGROUND-COLORS", gates.background_colors)
         gates.gate("V-BACKGROUND-PLACEMENT", gates.background_placement)

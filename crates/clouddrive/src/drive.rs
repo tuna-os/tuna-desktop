@@ -15,12 +15,14 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use url::Url;
 
-use crate::engine::{Engine, EngineError, ItemKind, Revision};
+use crate::engine::{Engine, EngineError, ItemKind, Revision, Version};
 use crate::store::{Base, Entries, Entry, Store};
 use crate::tree::{Digest, Exactly, Hashing, RelPath, Removal, Tree, MAX_DEPTH};
 
 /// How often one sync starts over because the remote changed under it.
 const ATTEMPTS: usize = 4;
+/// The longest id of a version, in bytes.
+const MAX_VERSION_ID: usize = 1024;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ItemState {
@@ -90,6 +92,8 @@ pub enum DriveError {
     Held,
     /// The storage service has no web page for the file.
     NoWebUrl,
+    /// The storage service offers no version history for the file.
+    NoVersions,
     /// The item has no bytes and opens only in the browser.
     WebOnly,
     Local(io::Error),
@@ -104,6 +108,7 @@ impl fmt::Display for DriveError {
             Self::Unsynced => f.write_str("the file has changes that are not synced"),
             Self::Held => f.write_str("the local file may belong to another account"),
             Self::NoWebUrl => f.write_str("the file has no web address"),
+            Self::NoVersions => f.write_str("the file has no version history"),
             Self::WebOnly => EngineError::WebOnly.fmt(f),
             Self::Local(error) => write!(f, "local file: {error}"),
             Self::Engine(error) => error.fmt(f),
@@ -265,6 +270,17 @@ fn safe_web_url(url: &str) -> Option<String> {
         && url.username().is_empty()
         && url.password().is_none();
     safe.then(|| url.into())
+}
+
+/// Whether each id is usable and names only one version.
+fn are_safe_ids(versions: &[Version]) -> bool {
+    let mut seen = BTreeSet::new();
+    versions.iter().all(|Version { id, .. }| {
+        !id.is_empty()
+            && id.len() <= MAX_VERSION_ID
+            && !id.contains(char::is_control)
+            && seen.insert(id)
+    })
 }
 
 impl Drive {
@@ -429,6 +445,22 @@ impl Drive {
         // The address may be a secret, so the error does not repeat it.
         safe_web_url(&url)
             .ok_or_else(|| EngineError::Other("the web address is not safe to open".into()).into())
+    }
+
+    /// The earlier versions of a file, the newest first, without the current
+    /// one. Transfers and records nothing, and does not wait for a running
+    /// operation.
+    pub fn versions(&self, path: &str) -> Result<Vec<Version>, DriveError> {
+        let path = parse(path)?;
+        let mut versions = self
+            .contact(self.engine.versions(path.as_str()))?
+            .ok_or(DriveError::NoVersions)?;
+        if !are_safe_ids(&versions) {
+            // The error does not repeat the untrusted id.
+            return Err(EngineError::Other("a version has an unusable id".into()).into());
+        }
+        versions.sort_by(|a, b| b.modified.cmp(&a.modified).then_with(|| a.id.cmp(&b.id)));
+        Ok(versions)
     }
 
     /// Reads the remote's listing, without transferring content. Returns
