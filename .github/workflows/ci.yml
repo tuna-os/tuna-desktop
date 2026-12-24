@@ -5102,6 +5102,18 @@ jobs:
           name: native-core-apps-receipt-${{ matrix.leg }}
           path: vm-lane-artifacts/core-apps-leg.json
           retention-days: ${{ contains(fromJSON('["pull_request", "merge_group"]'), github.event_name) && 7 || 14 }}
+      # Diagnostic only, for reading a failure without the full artifact; the
+      # join never downloads it.
+      - name: Collect the bounded diagnostic evidence
+        if: always()
+        continue-on-error: true
+        run: python3 scripts/lib/core_apps_legs.py evidence --lane vm-lane-artifacts --out native-core-apps-evidence
+      - uses: actions/upload-artifact@v7.0.2
+        if: always()
+        with:
+          name: native-core-apps-evidence-${{ matrix.leg }}
+          path: native-core-apps-evidence/
+          retention-days: ${{ contains(fromJSON('["pull_request", "merge_group"]'), github.event_name) && 7 || 14 }}
       - uses: actions/upload-artifact@v7.0.2
         if: always()
         with:

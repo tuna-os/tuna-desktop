@@ -161,6 +161,17 @@ restore the leg's own changes still run, and the budget ends before the final
 cleanup. The job log also gets one line, with the seconds since `Desktop.run`
 began, when each of the leg's applications first starts and when it completes.
 
+Each leg also uploads `native-core-apps-evidence-<leg>`, a small copy to
+diagnose a failure from (`core_apps_legs.py evidence`). Its `timeline.json`
+lists every numbered file of `core-apps/` with its size, time and the gap since
+the previous one, totals per label, and what was refused or left out. Beside it
+are `assertions.txt`, `core-apps-leg.json`, the incomplete matrix with each
+completed application reduced to its id, the failure files, and then the JSON
+and PNG files leading up to the failure, newest first. A leg's copy holds at
+most 800 files and 96 MiB (`EVIDENCE_MAX_FILES`, `EVIDENCE_MAX_BYTES`). It is
+diagnostic only: it states no verdict and the join never reads it. The full
+`native-core-apps-<leg>` artifact is still the complete record.
+
 `native-core-apps` runs whenever the consumer was selected, whatever happened
 to the image job and the legs (`core_apps_legs.py join`). It passes only when
 
