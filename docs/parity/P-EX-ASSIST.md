@@ -14,6 +14,12 @@
 - proof:G-ASSIST-PAIR
 - proof:G-ASSIST-TAMPER
 - proof:G-ASSIST-CPACE
+- proof:G-ASSIST-LAN-PAIR
+- proof:G-ASSIST-LAN-WRONG-CODE
+- proof:G-ASSIST-LAN-EARLY-DATA
+- proof:G-ASSIST-LAN-LIMITS
+- proof:G-ASSIST-LAN-KEYS
+- proof:G-ASSIST-LAN-FILTER
 - proof:G-IDENTITY-ASSIST-SIGN
 - proof:G-IDENTITY-ASSIST-REFUSED
 - cargo:the_assist_signed_bytes_match_the_pairing_library
@@ -78,11 +84,27 @@
 - cargo:a_failed_random_source_is_an_error_and_never_a_weaker_one
 - cargo:the_handshake_hash_and_confirmation_tags_match_fixed_values
 - cargo:the_signed_bytes_match_fixed_values
+- cargo:two_endpoints_pair_and_each_gets_the_others_identity_key
+- cargo:a_wrong_code_does_not_pair_and_spends_an_attempt
+- cargo:each_run_has_a_new_helper_endpoint_key_and_each_invitation_a_new_host_key
+- cargo:message_one_sent_as_early_data_is_not_read
+- cargo:an_oversized_message_is_refused_before_it_is_read
+- cargo:connections_that_send_nothing_are_capped_and_time_out
+- cargo:a_stalled_run_times_out
+- cargo:the_third_concurrent_run_is_refused
+- cargo:relay_urls_and_addresses_outside_the_local_subnets_are_dropped
+- cargo:an_empty_or_boundless_subnet_admits_nothing
+- cargo:the_hosts_and_their_addresses_are_capped
+- cargo:a_host_with_no_local_address_is_not_listed
+- cargo:the_label_comes_from_the_invitation_and_the_endpoint_key
+- cargo:one_identifier_with_two_endpoint_keys_is_warned_about_and_not_chosen
+- cargo:a_full_list_still_warns_about_a_second_endpoint_key
 
 **Evidence:**
 
-Only a library exists (`crates/assist`): the invitation (the code, its single use, expiry, cancelling, the limit on attempts, and the binding to one helper key) and the pairing handshake as a state machine over byte messages.
+Only libraries exist. `crates/assist` has the invitation (the code, its single use, expiry, cancelling, the limit on attempts, and the binding to one helper key) and the pairing handshake as a state machine over byte messages.
 The handshake uses CPace over the code, key confirmation both ways and a signature by each identity key, so a claim needs a helper key that was proved. The CPace crates are unaudited and accepted for LAN use only.
 `tuna-identityd` can sign one pairing transcript with the p2panda key (`SignAssistPairing`), only for the installed, root-owned `tuna-assisted` that owns `org.tunaos.Assist1`. Nothing installs that binary, so the shipped daemon refuses every caller; the accepted path is tested with a policy that admits the test process.
-Nothing is user-visible or networked: there is no transport, assist service, app, consent dialog or screen sharing yet. Consent stays with the portal.
+`crates/assisted` (ADR 0023 step 3a) runs the handshake between two iroh endpoints with direct addresses, no relay, port mapper or address lookup, and filters announced addresses. Its tests use loopback, so they do not prove what reaches a network or that no relay is contacted; iroh's own NAT traversal can probe addresses a peer gives it.
+Nothing is user-visible or installed: there is no mDNS discovery, assist service, app, consent dialog or screen sharing yet. Consent stays with the portal.
 Decisions and rules: [ADR 0022](../adr/0022-attended-remote-assistance.md) and [ADR 0023](../adr/0023-remote-assistance-pairing-handshake.md). Later slices: [design](../design/remote-assist.md#delivery-slices).

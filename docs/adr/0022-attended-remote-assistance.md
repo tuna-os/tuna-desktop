@@ -31,7 +31,9 @@ fixes the rules for the first slice.
 4. **A helper on other desktops is a test client only** until the host side
    works.
 5. **The crate stays in this workspace** (ADR 0004) and imports no workspace
-   crate, so a later split is a file move.
+   crate, so a later split is a file move. The one exception is the transport,
+   `crates/assisted`, which imports `tuna-assist` for the handshake; the two
+   would move together.
 6. **The short code is never exposed to offline guessing.** The networked slice
    must not derive a publicly discoverable topic, or a value a guess can be
    checked against offline, directly from the code. It must use a reviewed
