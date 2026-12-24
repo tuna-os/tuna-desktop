@@ -6,6 +6,7 @@
 
 pub mod bus;
 pub mod goa;
+pub mod system;
 pub mod webdav;
 
 use std::collections::{BTreeMap, BTreeSet};

@@ -1,7 +1,8 @@
 """Host side of the marlin-vm app-integration boot (V-PICKER, V-INTROSPECT,
 V-XWAYLAND, V-X11-RESIZE/DIALOG/CLIPBOARD/CAPTURE, V-MULTI-OUTPUT, V-GLOBAL-SHORTCUTS, V-SWITCH-MONITOR,
-V-SCALE-MIXED, V-BACKGROUND-OUTPUTS, V-PICKER-OUTPUTS, V-PICKER-FLATPAK, V-PICKER-TEARDOWN, V-IME,
-V-SHORTCUT-INHIBIT, V-VIEWPORTER, V-PROTOCOL-CLIENTS).
+V-SCALE-MIXED, V-BACKGROUND-OUTPUTS, V-PICKER-OUTPUTS, V-PICKER-FLATPAK, V-PICKER-TEARDOWN,
+V-REMOVABLE-MEDIA, V-IME, V-SHORTCUT-INHIBIT, V-VIEWPORTER,
+V-PROTOCOL-CLIENTS).
 
 Drives real QEMU input and display changes against the guest fixtures in
 packaging/marlin/vm-lane (tuna-vm-picker, tuna-vm-introspect-watch,
@@ -3456,7 +3457,8 @@ X11_APP_GATES = {
 GATES = ("V-XWAYLAND", *X11_APP_GATES, "V-PICKER", "V-PICKER-LOCKED", "V-INTROSPECT-SCREEN", "V-MULTI-OUTPUT",
          "V-INTROSPECT-SANDBOX", "V-INTROSPECT-TRANSIENT", "V-INTROSPECT-PICK", "V-SERVICE-BOUNDARY",
          "V-PICKER-FLATPAK", "V-PICKER-TEARDOWN", "V-GLOBAL-SHORTCUTS", "V-SWITCH-MONITOR", "V-SCALE-MIXED", "V-BACKGROUND-OUTPUTS",
-         "V-PICKER-OUTPUTS", "V-IME", "V-SHORTCUT-INHIBIT", "V-VIEWPORTER", "V-PROTOCOL-CLIENTS")
+         "V-PICKER-OUTPUTS", "V-REMOVABLE-MEDIA", "V-IME", "V-SHORTCUT-INHIBIT", "V-VIEWPORTER",
+         "V-PROTOCOL-CLIENTS")
 
 
 DBUS_ERROR = "org.freedesktop.DBus.Error."
@@ -3694,6 +3696,9 @@ def run(qmp, connect, out, record, display_bus):
                "X11 and native Wayland callers on a hotplugged 125% output beside the 100% primary one: Nautilus "
                "OpenFile/SaveFile cancel/accept dialogs open on the caller's output, centred and stacked above it; "
                "exposed-parent clicks blocked, focus and input returned (app-integration/picker-outputs.json)")
+        from vm_removable_media import PASSED as media_passed, run as run_removable_media
+        media = run_removable_media(lane)
+        record("V-REMOVABLE-MEDIA", not media, "; ".join(media)[:900] if media else media_passed)
         # After the GTK input gates: it changes the session's global IBus
         # engine for its duration.
         ime = lane.run_ime()

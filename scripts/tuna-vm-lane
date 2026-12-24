@@ -1064,8 +1064,13 @@ def excerpt(serial, n=60):
             "\n--- last raw serial lines ---\n" + "\n".join(lines[-40:]))
 
 
-# The details main() and the gate modules give a gate that never ran. A gate that
-# ran can say "Tab never reached ..." of its own target: that one is a cause.
+class NotReached(str):
+    """The detail of a gate failed by default because its stage never ran."""
+
+
+# The same, by its wording: a boot's manifest keeps no mark, and the gate modules
+# set none. A gate that ran can say "Tab never reached ..." of its own target:
+# that one is a cause.
 UNREACHED_RE = re.compile(r"the (?:lifecycle|tour) never reached |not reached(?::|$)")
 
 
@@ -1076,7 +1081,8 @@ def failed_reasons(results):
     for test_id, (ok, detail) in sorted(results.items(), key=lambda item: (item[0] != "V-LIFECYCLE", item[0])):
         if not ok:
             reason = core_apps_legs.one_line(detail, 2000)
-            (unreached if UNREACHED_RE.match(reason) else causes).append((test_id, reason))
+            never_ran = isinstance(detail, NotReached) or UNREACHED_RE.match(reason)
+            (unreached if never_ran else causes).append((test_id, reason))
     return causes, unreached
 
 
@@ -2239,6 +2245,14 @@ def run_lifecycle(qmp, agent, out, serial_path, record, strip_image=None, reconn
         from vm_lock_fprint import run as prove_lock_fprint
         prove_lock_fprint(qmp, agent, evidence, record, lambda: len(complete_serial(serial_path)),
                           lambda mark: lock_password("tuna", mark=mark)[0], password_unlock)
+
+    # GDM's gdm-smartcard service as installed names a PAM module that no
+    # package provides, so the smart card must fail closed (#366).
+    if not published:
+        from vm_lock_smartcard import run as prove_lock_smartcard
+        prove_lock_smartcard(qmp, agent, evidence, record, lambda: len(complete_serial(serial_path)),
+                             lambda mark: session_records(complete_serial(serial_path)[mark:]),
+                             lambda mark: lock_password("tuna", mark=mark)[0], password_unlock)
 
     # Real distribution Orca owns a credential-verified bus name under the ordinary
     # session user. Settings writes trigger Tuna Desktop's consumer, not test start/stop.
@@ -6290,7 +6304,7 @@ def main():
 
     if a.app_integration:
         for gate in app_integration.GATES:
-            results.setdefault(gate, (False, "session never came up; app-integration not run"))
+            results.setdefault(gate, (False, NotReached("session never came up; app-integration not run")))
     text = read_text(serial_path)
     drm = drm or DRM_RE.search(text)
     shell = shell or SHELL_RE.search(text)
@@ -6304,15 +6318,15 @@ def main():
     record("V-SHELL", bool(shell) and EXHAUSTED not in text,
            "tuna-shell-gtk started under supervision" if shell
            else "no tuna-shell-gtk: keybindings line")
-    results.setdefault("V-PANEL", (False, "session never came up, no screendump checked"))
+    results.setdefault("V-PANEL", (False, NotReached("session never came up, no screendump checked")))
     if not a.published:
-        results.setdefault("V-WAYLAND-0", (False, "the session's socket was never read"))
+        results.setdefault("V-WAYLAND-0", (False, NotReached("the session's socket was never read")))
     if not a.published and a.profile == "lifecycle":
-        results.setdefault("V-WAYLAND-INFO", (False, "the session's globals were never read"))
+        results.setdefault("V-WAYLAND-INFO", (False, NotReached("the session's globals were never read")))
     if a.profile == "colour":
-        results.setdefault("V-COLOUR", (False, "native session never admitted; required colour consumer did not run"))
+        results.setdefault("V-COLOUR", (False, NotReached("native session never admitted; required colour consumer did not run")))
     if a.profile == "explicit-sync":
-        results.setdefault("V-SYNCOBJ", (False, "native session never admitted; required explicit-sync consumer did not run"))
+        results.setdefault("V-SYNCOBJ", (False, NotReached("native session never admitted; required explicit-sync consumer did not run")))
     if a.tour:
         from vm_desktop_gates import GATES as DESKTOP_GATES
         from vm_wm_gates import CLEANUP_GATE, GATES as WM_GATES
@@ -6323,43 +6337,43 @@ def main():
 
         from vm_shell_gates import GATES as SHELL_GATES, PANEL_LAYOUT_GATE, STATUS_CLICK_GATE
         for gate in DESKTOP_GATES:
-            results.setdefault(gate, (False, "the lifecycle never reached the installed desktop gates"))
+            results.setdefault(gate, (False, NotReached("the lifecycle never reached the installed desktop gates")))
         for gate in WM_GATES:
-            results.setdefault(gate, (False, "the lifecycle never reached the installed window-manager gates"))
-        results.setdefault(CLEANUP_GATE, (False, "the lifecycle never reached its Log Out"))
+            results.setdefault(gate, (False, NotReached("the lifecycle never reached the installed window-manager gates")))
+        results.setdefault(CLEANUP_GATE, (False, NotReached("the lifecycle never reached its Log Out")))
         for gate in SHELL_GATES:
-            results.setdefault(gate, (False, "the lifecycle never reached the installed shell gates"))
+            results.setdefault(gate, (False, NotReached("the lifecycle never reached the installed shell gates")))
         for gate in SEARCH_GATES:
-            results.setdefault(gate, (False, "the lifecycle never reached the installed search gates"))
+            results.setdefault(gate, (False, NotReached("the lifecycle never reached the installed search gates")))
         for gate in LOCKDOWN_GATES:
-            results.setdefault(gate, (False, "the lifecycle never reached the installed lockdown gates"))
+            results.setdefault(gate, (False, NotReached("the lifecycle never reached the installed lockdown gates")))
         for gate in INPUT_AID_GATES:
-            results.setdefault(gate, (False, "the lifecycle never reached the installed keyboard input aids"))
+            results.setdefault(gate, (False, NotReached("the lifecycle never reached the installed keyboard input aids")))
 
         for gate in ("V-QUERY-END-SESSION", "V-END-SESSION-ACCOUNTS", "V-END-SESSION-USERS",
                      *CONFIRMED_POWER_GATES):
-            results.setdefault(gate, (False, "the lifecycle never reached the end-session gates"))
+            results.setdefault(gate, (False, NotReached("the lifecycle never reached the end-session gates")))
 
         from vm_datetime_persist import GATE as DATETIME_PERSIST_GATE
         from vm_retention import GATE as RETENTION_GATE, PERSIST_GATE
         for gate in (RETENTION_GATE, PERSIST_GATE):
-            results.setdefault(gate, (False, "the lifecycle never reached the privacy retention gates"))
-        results.setdefault(DATETIME_PERSIST_GATE, (False, "the lifecycle never reached the time zone restart gate"))
+            results.setdefault(gate, (False, NotReached("the lifecycle never reached the privacy retention gates")))
+        results.setdefault(DATETIME_PERSIST_GATE, (False, NotReached("the lifecycle never reached the time zone restart gate")))
 
-        results.setdefault(PANEL_LAYOUT_GATE, (False, "the tour never reached the installed panel layout gate"))
-        results.setdefault(STATUS_CLICK_GATE, (False, "the tour never reached the status area click gate"))
+        results.setdefault(PANEL_LAYOUT_GATE, (False, NotReached("the tour never reached the installed panel layout gate")))
+        results.setdefault(STATUS_CLICK_GATE, (False, NotReached("the tour never reached the status area click gate")))
     if a.profile == "autotz":
-        results.setdefault("V-AUTOTZ", (False, "native session never admitted; required consumer did not run"))
-        results.setdefault("V-NIGHT-LIGHT-GEOCLUE", (False, "native session never admitted; required consumer did not run"))
+        results.setdefault("V-AUTOTZ", (False, NotReached("native session never admitted; required consumer did not run")))
+        results.setdefault("V-NIGHT-LIGHT-GEOCLUE", (False, NotReached("native session never admitted; required consumer did not run")))
     if a.profile == "suite-search":
         from vm_suite_search import GATES as SUITE_SEARCH_GATES
         for gate in SUITE_SEARCH_GATES:
-            results.setdefault(gate, (False, "not reached: the native session never admitted the suite search"))
+            results.setdefault(gate, (False, NotReached("not reached: the native session never admitted the suite search")))
     if a.soak:
-        results.setdefault("V-SOAK", (False, "the session never became ready, so the soak did not run"))
+        results.setdefault("V-SOAK", (False, NotReached("the session never became ready, so the soak did not run")))
     if a.profile == "core-apps":
         results.setdefault(core_apps_legs.LEG_ASSERTION,
-                           (False, f"native Core leg {a.core_leg}: original native session never admitted its consumer"))
+                           (False, NotReached(f"native Core leg {a.core_leg}: original native session never admitted its consumer")))
     # GDM starting its greeter on the login VT takes DRM master from the
     # running session; say so instead of leaving a bare pixel failure.
     paused = "tuna-compositor: drm: session paused" in text
