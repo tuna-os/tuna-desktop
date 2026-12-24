@@ -204,6 +204,10 @@ NOTIFY_LOCK_ROLES = {"private": None, "detailed": ("details-in-lock-screen", "tr
                      "hidden": ("show-in-lock-screen", "false"), "off": ("enable", "false")}
 NOTIFY_LOCK_GLOBALS = ("show-banners", "show-in-lock-screen")
 NOTIFY_LOCK_RUN = pathlib.Path("/run")
+# V-NOTIFY-APP: its own four apps. Their bodies are long enough to wrap.
+NOTIFY_APP_ROLES = {"plain": None, "quiet": ("show-banners", "false"), "off": ("enable", "false"),
+                    "forced": ("force-expanded", "true")}
+NOTIFY_APP_BODY = re.compile(r"[A-Za-z0-9][A-Za-z0-9 ._-]{0,191}")
 # J-SEARCH-COMPOSE-*: the providers, by desktop id in alphabetical order.
 # `zlate` heads sort-order; `shadow` is a second .ini for burst's desktop id;
 # `optin` alone is DefaultDisabled, so off until `enabled` names it.
@@ -1900,12 +1904,23 @@ def notify(action, key, *args):
     raise ValueError("unknown notify action")
 
 
-def notify_lock(action, key, *args):
-    """V-NOTIFY-LOCK's four apps, each with its own lock-screen policy, and
-    their notifications through the real Notify call. `stop` undoes it all."""
-    saved = NOTIFY_LOCK_RUN / f"tuna-vm-notify-lock-{key}.json"
-    ids = {role: f"tuna-vm-gates-{key}-lock-{role}" for role in NOTIFY_LOCK_ROLES}
-    names = {role: f"Tuna VM Lock {role.title()} {key[:8]}" for role in NOTIFY_LOCK_ROLES}
+def notify_app(action, key, *args):
+    """V-NOTIFY-APP's four apps, each with its own unlocked policy."""
+    return notify_lock(action, key, *args, kind="app")
+
+
+def notify_lock(action, key, *args, kind="lock"):
+    """V-NOTIFY-LOCK's four apps, each with its own lock-screen policy (or
+    V-NOTIFY-APP's), and their notifications through the real Notify call.
+    `stop` undoes it all."""
+    roles, unnamed, body_text, actions = {
+        # Listed, the names that must be nowhere would label the app grid.
+        "lock": (NOTIFY_LOCK_ROLES, ("hidden", "off"), TEXT, "[]"),
+        "app": (NOTIFY_APP_ROLES, ("off",), NOTIFY_APP_BODY, "['reply', 'Reply']"),
+    }[kind]
+    saved = NOTIFY_LOCK_RUN / f"tuna-vm-notify-{kind}-{key}.json"
+    ids = {role: f"tuna-vm-gates-{key}-{kind}-{role}" for role in roles}
+    names = {role: f"Tuna VM {kind.title()} {role.title()} {key[:8]}" for role in roles}
     entries = {role: APPS_DIR / f"{ident}.desktop" for role, ident in ids.items()}
     # The ids are canonical already (notification_policy.rs canonical_app_id).
     paths = {role: f"{NOTIFY_SCHEMA}.application:/org/gnome/desktop/notifications/application/{ident}/"
@@ -1929,14 +1944,13 @@ def notify_lock(action, key, *args):
         saved.write_text(json.dumps({"globals": original, "sent": []}))
         ensure_user_dir(APPS_DIR)
         for role, path in entries.items():
-            # Listed, the two names that must be nowhere would label the app
-            # grid. The shell reads a NoDisplay app's policy all the same.
-            unlisted = "NoDisplay=true\n" if role in ("hidden", "off") else ""
+            # The shell reads a NoDisplay app's policy all the same.
+            unlisted = "NoDisplay=true\n" if role in unnamed else ""
             fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o644)
             with os.fdopen(fd, "w") as stream:
                 stream.write(f"[Desktop Entry]\nType=Application\nName={names[role]}\nExec=true\n{unlisted}")
             os.chown(path, OWNER.pw_uid, OWNER.pw_gid)
-        for role, policy in NOTIFY_LOCK_ROLES.items():
+        for role, policy in roles.items():
             if policy is not None:
                 setting("set", paths[role], *policy)
         for name in NOTIFY_LOCK_GLOBALS:
@@ -1944,7 +1958,8 @@ def notify_lock(action, key, *args):
         return {"names": names}
     if action == "send" and len(args) in (4, 5):
         role, title, body, urgency, replaces = (*args, "0")[:5]
-        if not (role in ids and TEXT.fullmatch(title) and TEXT.fullmatch(body) and urgency in ("normal", "critical")):
+        if not (role in ids and TEXT.fullmatch(title) and body_text.fullmatch(body)
+                and urgency in ("normal", "critical")):
             raise ValueError("invalid lock notification")
         state = json.loads(saved.read_text()) if saved.exists() else None
         if state is None:
@@ -1952,14 +1967,19 @@ def notify_lock(action, key, *args):
         if replaces not in ("0", *map(str, state["sent"])):
             raise ValueError("only this fixture's own notifications may be replaced")
         # The sender's name is the app's, so a leak is one name to look for.
-        reply = bus("Notify", names[role], replaces, "", title, body, "[]",
+        reply = bus("Notify", names[role], replaces, "", title, body, actions,
                     f"{{'desktop-entry': <'{ids[role]}'>, 'urgency': <byte {2 if urgency == 'critical' else 1}>}}",
                     "-1")
         ident = int(re.fullmatch(r"\(uint32 ([0-9]+),\)", reply)[1])
         state["sent"] = sorted({*state["sent"], ident})
         saved.write_text(json.dumps(state))
         return {"id": ident}
-    if action == "details" and len(args) == 1 and args[0] in ("true", "false"):
+    if action == "enable" and kind == "app" and len(args) == 2 and args[0] == "plain" and args[1] in ("true", "false"):
+        if not saved.exists():
+            raise RuntimeError("the lock notification fixtures were not started")
+        setting("set", paths["plain"], "enable", args[1])
+        return {"enable": args[1]}
+    if action == "details" and kind == "lock" and len(args) == 1 and args[0] in ("true", "false"):
         if not saved.exists():
             raise RuntimeError("the lock notification fixtures were not started")
         setting("set", paths["private"], "details-in-lock-screen", args[0])
@@ -3625,6 +3645,8 @@ def main():
         result = notify(args[0], nonce(args[1]), *args[2:])
     elif action == "gates-notify-lock":
         result = notify_lock(args[0], nonce(args[1]), *args[2:])
+    elif action == "gates-notify-app":
+        result = notify_app(args[0], nonce(args[1]), *args[2:])
     elif action == "gates-banners":
         result = banners(*args)
     elif action == "gates-portal":
