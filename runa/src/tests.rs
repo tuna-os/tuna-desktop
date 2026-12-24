@@ -810,6 +810,19 @@ fn answer(text: &str) -> Vec<Typed> {
 }
 
 #[test]
+fn another_user_can_log_in_from_the_question() {
+    let alone = lock_screen(asked());
+    assert!(!alone.read().contains("Log in as another user"));
+    let with = LockView {
+        other_user: true,
+        ..asked()
+    };
+    let mut s = lock_screen(with);
+    assert!(s.read().contains("Log in as another user"));
+    assert_eq!(s.click("other-user"), [Cmd::OtherUser]);
+}
+
+#[test]
 fn the_lock_screen_asks_after_a_key_or_a_click() {
     let mut s = lock_screen(LockView::default());
     let read = s.read();

@@ -15,11 +15,15 @@ use crate::guard::{self, Thread};
 use crate::logic;
 use crate::secret::Entry;
 use crate::session::{Answer, Cmd, Cmds, LockView, Session};
+use crate::user_switch::{LABEL, OTHER_USER_LABEL};
 
 /// As many monitors as can have a lock screen. Any more stay dark, and locked.
 const MONITORS: usize = 8;
 const WIDTH: f32 = 440.0;
 const TITLE: f32 = 1.818;
+/// The button for another user, and how far it is from the edges.
+const BUTTON: f32 = 52.0;
+const EDGE: f32 = 32.0;
 /// How far the clock and the question go when they change places.
 const AWAY: f32 = 200.0;
 
@@ -135,7 +139,10 @@ pub fn view(l: &LockScreen, cx: &mut Cx<LockScreen>) -> El {
     let screen = screen.child(power.absolute(width - 32.0, 8.0));
     if v.prompt {
         let question = place(col().child(question(l)), question_top);
-        return screen.child(shell::curtain(question.key("question"), AWAY));
+        let others = v.other_user.then(|| other_user(width, height));
+        return screen
+            .child(shell::curtain(question.key("question"), AWAY))
+            .children(others);
     }
     let time = TextStyle {
         // Digits of one width, so that the clock stays where it is.
@@ -163,6 +170,21 @@ pub fn view(l: &LockScreen, cx: &mut Cx<LockScreen>) -> El {
         place(col().child(clock), clock_top).key("lock-clock"),
         -AWAY,
     ))
+}
+
+/// The button that shows the login screen, in the corner.
+fn other_user(width: f32, height: f32) -> El {
+    let button = shell::quick_button("other-user", OTHER_USER_LABEL, LABEL)
+        .h(BUTTON)
+        .radius(BUTTON / 2.0)
+        .fill(shell::tint(0.1))
+        .hover_fill(shell::tint(0.15))
+        .on_press(|l: &mut LockScreen| l.cmds.send(Cmd::OtherUser));
+    row()
+        .absolute(0.0, height - EDGE - BUTTON)
+        .w(width - EDGE)
+        .justify_end()
+        .child(button)
 }
 
 fn question(l: &LockScreen) -> El {

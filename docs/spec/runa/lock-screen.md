@@ -52,7 +52,8 @@ GNOME's settings decide, and Runa passes them on as the GTK shell does, with the
 - An administrator's `disable-lock-screen`: then nothing locks and the button is gone.
   `disable-log-out` does the same for logging out, restarting and powering off. Both are followed
   while the session runs. `disable-user-switching` takes [Switch User…](surfaces.md#leaving) out of
-  the power menu
+  the power menu and "Log in as another user" from under the question. That button stops the question
+  and asks logind or GDM for the login screen. It neither locks nor unlocks
 
 `runa/policy` checks these. The compositor locks on the lock key itself, whichever program has it.
 
@@ -65,7 +66,7 @@ under two minutes, and no password could unlock the session.
 
 ## Not there
 
-- The restart and power off menu (the icon is only a picture), Login Options, switching users
+- The restart and power off menu (the icon is only a picture), Login Options
 - Notifications and media controls, the battery, the Caps Lock warning
 - Swiping the clock away, the hint for touch screens, the on-screen keyboard
 - Web login. A list to choose from is drawn but was never tried, as smart cards and fingerprints
