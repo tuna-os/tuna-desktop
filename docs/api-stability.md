@@ -15,8 +15,8 @@ pinned. Release (package) versioning is a separate policy, described in
   shell control protocol, D-Bus interfaces, and shared files. These are
   versioned on their own terms (below). A component built from one commit
   is only guaranteed to work with the other components from that commit.
-- **No MSRV is declared.** The supported toolchain is the current stable
-  Rust that CI installs.
+- **No MSRV is declared.** The supported toolchain is the Rust release
+  [`rust-toolchain.toml`](../rust-toolchain.toml) pins.
 
 ## Crates and tiers
 

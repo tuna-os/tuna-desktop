@@ -10,19 +10,40 @@ ROOT = Path(__file__).resolve().parents[2]
 
 # A channel that moves on its own: stable, beta, or a nightly without a date.
 FLOATING = r"""['"]?(?:stable|beta|nightly(?!-\d{4}-\d{2}-\d{2}))\b"""
-UNPINNED = re.compile(
+# Keys that name a toolchain, as a step input or a matrix axis.
+KEY = r"\b(?:toolchain|rust|rust-version|rust_toolchain|rust-toolchain):"
+UNPINNED = re.compile("|".join((
     # The action reads no rust-toolchain.toml: it installs a second toolchain.
-    r"dtolnay/rust-toolchain|actions-rs/toolchain|"
-    r"(?:\btoolchain:|RUSTUP_TOOLCHAIN\s*[:=]|--default-toolchain|(?<=\s)\+|"
-    r"\brustup\s+(?:toolchain\s+install|default|override\s+set|run|install))"
-    r"\s*" + FLOATING
-)
+    r"dtolnay/rust-toolchain|actions-rs/toolchain",
+    # A scalar or a [list].
+    KEY + r"\s*(?:\[[^\]#]*?)?(?<![\w.-])" + FLOATING,
+    r"(?:RUSTUP_TOOLCHAIN\s*[:=]|--(?:default-)?toolchain(?:\s+|=)|(?<=\s)\+)\s*" + FLOATING,
+    # Any later argument of the same command: options may come first.
+    r"\brustup\s+(?:-\S+\s+)*(?:(?:toolchain\s+(?:install|add|update)|"
+    r"override\s+(?:set|add)|default|install|update)\b[^;&|#]*?(?<=\s)"
+    r"|run\s+(?:-\S+\s+)*)" + FLOATING,
+    # The rustup installer takes stable unless told otherwise.
+    r"(?:sh\.rustup\.rs|\brustup-init(?:\.sh)?(?=\s|$))(?!.*--default-toolchain)",
+)))
 
 
 def unpinned(text):
     """The lines of a workflow (comments apart) that ask for a floating Rust."""
-    return [line.strip() for line in text.splitlines()
-            if not line.lstrip().startswith("#") and UNPINNED.search(line)]
+    found, block = [], None
+    # A command continued with a backslash is one line.
+    for line in re.sub(r"[ \t]*\\\n\s*", " ", text).splitlines():
+        bare = line.strip()
+        if not bare or bare.startswith("#"):
+            continue
+        # The items of a block list under one of the keys.
+        item = block is not None and bare.startswith("- ") and \
+            len(line) - len(line.lstrip()) >= block
+        if not item:
+            key = re.match(r"[ \t-]*" + KEY + r"\s*(?:#.*)?$", line)
+            block = len(line) - len(line.lstrip()) if key else None
+        if UNPINNED.search(line) or (item and re.match("- " + FLOATING, bare)):
+            found.append(bare)
+    return found
 
 
 class Pin(unittest.TestCase):
@@ -35,6 +56,8 @@ class Pin(unittest.TestCase):
     def test_no_workflow_asks_for_an_unpinned_toolchain(self):
         files = sorted((ROOT / ".github/workflows").glob("*.yml"))
         files += sorted((ROOT / ".github/actions").glob("*/action.yml"))
+        # The CI helpers install toolchains too (ci-pac-bootstrap).
+        files += sorted(path for path in (ROOT / "scripts").glob("ci-*") if path.is_file())
         self.assertTrue(files)
         found = {str(path.relative_to(ROOT)): unpinned(path.read_text()) for path in files}
         self.assertEqual({name: lines for name, lines in found.items() if lines}, {})
@@ -54,13 +77,38 @@ class Detector(unittest.TestCase):
                      "      RUSTUP_TOOLCHAIN: stable", "  RUSTUP_TOOLCHAIN=stable cargo build",
                      "  rustup toolchain install stable --profile minimal",
                      "  cargo +stable build", "  rustup default stable",
-                     "  - uses: dtolnay/rust-toolchain@stable"):
+                     "  - uses: dtolnay/rust-toolchain@stable",
+                     "  rustup update stable", "  rustup toolchain add stable",
+                     "  rustup toolchain update beta", "  rustup override add stable",
+                     "  rustup override set nightly", "  rustup install stable",
+                     "  rustup toolchain install --profile minimal stable",
+                     "  rustup toolchain install -c clippy,rustfmt stable",
+                     "  rustup update 1.101.0 stable", "  rustup -q update stable",
+                     "  rustup run --install stable cargo test",
+                     "  sh -s -- -y --default-toolchain=stable",
+                     "  rustup component add clippy --toolchain stable",
+                     "  rustup target add wasm32-wasip1 --toolchain=stable",
+                     "        toolchain: [stable, 1.101.0]", "        rust: [1.101.0, beta]",
+                     "  curl -fsSL https://sh.rustup.rs | sh -s -- -y --profile minimal"):
             self.assertEqual(unpinned(line), [line.strip()], line)
+
+    def test_requests_over_several_lines_are_found(self):
+        self.assertEqual(unpinned("  matrix:\n    toolchain:\n      - 1.101.0\n      - stable\n"),
+                         ["- stable"])
+        self.assertEqual(unpinned("  rustup toolchain install --profile minimal \\\n    stable\n"),
+                         ["rustup toolchain install --profile minimal stable"])
 
     def test_pinned_requests_pass(self):
         for line in ("  run: rustup toolchain install", "  toolchain: 1.101.0",
                      "  RUSTUP_TOOLCHAIN: nightly-2026-12-17", "  cargo +1.101.0 build",
-                     "  go-version: stable", "  # cargo +stable build"):
+                     "  go-version: stable", "  # cargo +stable build",
+                     "  rustup toolchain install && rustup component add llvm-tools-preview",
+                     "  rustup show active-toolchain || rustup toolchain install",
+                     "  rustup toolchain install  # not stable",
+                     "  rustup default 1.101.0; echo stable", "        toolchain: [1.101.0]",
+                     "  rustup component add rust-src --toolchain nightly-2026-12-17",
+                     "  curl https://sh.rustup.rs | sh -s -- -y --default-toolchain none",
+                     '  ) 9>"$cache/locks/rustup-init.lock"'):
             self.assertEqual(unpinned(line), [], line)
 
 
