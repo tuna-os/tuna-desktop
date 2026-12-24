@@ -144,7 +144,10 @@ nl_shot() {
 # button named BUTTON, of the date menu's card TITLE. GTK reports a
 # popover's bounds in its own frame, so the card is found on screen by its
 # fill (style.css .message): the first row with a run of it as wide as the
-# card is the card's top edge.
+# card is the card's top edge. The title is placed from there by its reported
+# offset. That offset is off by the paddings GTK leaves out, which is more
+# than the round expand button's radius, so that button (BUTTON "Expand") is
+# found by its own fill in the header: the second round button from the right.
 nl_card_point() {
     "$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-shell-gtk "$ARTIFACTS/a11y-notify-$1.json" 20 || return 1
     scrot -o "$ARTIFACTS/notify-lock-$1.png" >/dev/null || return 1
@@ -162,6 +165,29 @@ if len(cards) != 1 or len(targets) != 1:
 (cx, cy, cw, _), (tx, ty, tw, th) = cards[0], targets[0]
 px, (width, height) = image.load(), image.size
 fill = lambda p: all(abs(a - b) <= 3 for a, b in zip(p, (0x54, 0x54, 0x5A)))
+def header_button(left, top):
+    # White at 15% over the card (style.css .message-expand-button). Only
+    # runs of 10px count: text has no flat runs of this colour.
+    chip = lambda p: all(abs(a - b) <= 4 for a, b in zip(p, (0x6E, 0x6E, 0x73)))
+    buttons = []  # [x0, x1, y0, y1]
+    for y in range(top, min(top + 48, height)):
+        start = None
+        for x in range(max(left, 0), min(left + cw, width) + 1):
+            if x < min(left + cw, width) and chip(px[x, y]):
+                start = x if start is None else start
+                continue
+            if start is not None and x - start >= 10:
+                for b in buttons:
+                    if start <= b[1] and x - 1 >= b[0]:
+                        b[:] = [min(b[0], start), max(b[1], x - 1), b[2], y]
+                        break
+                else:
+                    buttons.append([start, x - 1, y, y])
+            start = None
+    if len(buttons) != 2:
+        sys.exit(f"{len(buttons)} round buttons in the card's header, not two")
+    x0, x1, y0, y1 = min(buttons)
+    print((x0 + x1) // 2, (y0 + y1) // 2)
 for y in range(32, height):
     start = None
     for x in range(width + 1):
@@ -171,7 +197,10 @@ for y in range(32, height):
         # The corners round the top row off by their radius at most.
         if start is not None and cw - 40 <= x - start <= cw + 2:
             left = (start + x) / 2 - cw / 2
-            print(round(left + tx - cx + tw / 2), round(y + ty - cy + th / 2))
+            if button:
+                header_button(round(left), y)
+            else:
+                print(round(left + tx - cx + tw / 2), round(y + ty - cy + th / 2))
             sys.exit()
         start = None
 sys.exit(f"no {cw} px wide card on screen")
