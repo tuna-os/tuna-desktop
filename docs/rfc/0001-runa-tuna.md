@@ -58,17 +58,18 @@ Works better than ADR 0018 expected:
 - **Accessibility tree.** Everything, open menus included, can be found and pressed by role and
   name (`runa/accessible`). Orca itself wasn't tried.
 - **Lock screen.** Rune has a client for it. A crash leaves the session locked (`runa/locks`).
+- **On an AMD GPU** it needs about 40% less memory than the GTK shell, but starts 0.4 to 0.7 s later
+  and uses about twice the CPU and GPU time for the overview ([numbers](../spec/runa/gpu.md)).
 
 Still in the way:
 
 - **Vulkan is required.** There is no fallback for layer surfaces on Linux. Everything here was
-  drawn by Mesa's software Vulkan; no real GPU was tried yet
-  ([how to](../spec/runa/gpu.md)).
+  drawn by Mesa's software Vulkan, except one measurement on an AMD GPU.
 - **Rune has no releases and takes no pull requests.** The popup patch has to be carried.
 - **Icons with text in them are drawn without it**, so XTerm's, which is only text, is blank.
 - **The lock screen and the password dialogs need a security review** before Runa can be a real session.
 
-Not measured: frame times, Orca, IBus, and memory and start-up time on a real GPU.
+Not measured: frame times, Orca, IBus, and GPUs other than AMD's.
 
 ## Alternatives
 
