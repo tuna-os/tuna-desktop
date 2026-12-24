@@ -243,7 +243,7 @@ impl Ease {
         let Some(since) = self.since else {
             return self.to;
         };
-        let part = now.saturating_duration_since(since).as_secs_f32() / shell::FADE;
+        let part = now.saturating_duration_since(since).as_secs_f32() / shell::time(shell::FADE);
         let left = 1.0 - part.min(1.0);
         self.to + (self.from - self.to) * left * left
     }
@@ -258,7 +258,10 @@ impl Ease {
 
     fn moves(&mut self, now: Instant) -> bool {
         let over = |since: Instant| now.saturating_duration_since(since).as_secs_f32();
-        if self.since.is_some_and(|since| over(since) >= shell::FADE) {
+        if self
+            .since
+            .is_some_and(|since| over(since) >= shell::time(shell::FADE))
+        {
             self.since = None;
         }
         self.since.is_some()
@@ -412,13 +415,13 @@ pub fn words(s: &Session) -> Option<(u64, bool, String)> {
 }
 
 /// A card with room for its shadow, that comes and goes in this way.
-fn card(p: &Popup, at: &Card, moving: fn(El) -> El, content: El) -> El {
+fn card(p: &Popup, look: fn() -> El, at: &Card, moving: fn(El) -> El, content: El) -> El {
     let [_, _, width, height] = at.at;
     let page = el().w_full().h_full().padding(MARGIN);
     if !p.shown {
         return page;
     }
-    let card = shell::switcher()
+    let card = look()
         .size(width, height)
         .label(tr("Windows"))
         .child(content);
@@ -453,12 +456,12 @@ pub fn view(p: &Popup, cx: &mut Cx<Popup>) -> El {
     };
     let row = shell::switcher_row((at.view(), height), at.scroll, items);
     if !switcher.all {
-        return card(p, at, shell::fading_out, row);
+        return card(p, shell::switcher, at, shell::fading_out, row);
     }
     let words = switcher.chosen.map_or("", |id| title(s, id));
     let words = shell::switcher_title(words, at.view());
     let content = col().gap(12.0).child(row).child(words);
-    card(p, at, shell::fading_out, content)
+    card(p, shell::window_switcher, at, shell::fading_out, content)
 }
 
 fn app_icon(s: &Session, window: u64) -> Option<&Pixels> {
@@ -506,7 +509,7 @@ pub fn windows(p: &Popup, cx: &mut Cx<Popup>) -> El {
         shell::switcher_window(&key, title, at.picture, Some(title), on)
     });
     let row = shell::switcher_row((at.view(), at.item.1), at.scroll, items);
-    card(p, at, shell::fading, row)
+    card(p, shell::switcher, at, shell::fading, row)
 }
 
 #[cfg(test)]

@@ -17,13 +17,17 @@ mod shared {
     pub mod audio_selection_service;
     pub mod audio_state;
     pub mod battery;
+    pub mod blur_my_shell;
+    pub mod blur_state;
     #[allow(unused_imports)]
     pub mod brightness;
     pub mod brightness_service;
     pub mod bus_names;
     pub mod caffeine;
     pub mod captive_portal;
-    /// Runa doesn't offer it yet.
+    pub mod client_grants;
+    pub mod clipboard_rules;
+    pub mod cloud_state;
     pub mod compass_windows;
     pub mod consent;
     pub mod events;
@@ -37,9 +41,11 @@ mod shared {
         pub mod watch;
     }
     pub mod folders;
+    pub mod gradia;
     pub mod hotplug_sniffer;
     pub mod i18n;
     pub mod ibus_lookup;
+    pub mod idle_lock;
     pub mod introspect_forward;
     pub mod kbd_backlight;
     pub mod keybindings;
@@ -58,6 +64,7 @@ mod shared {
     pub mod removable_media;
     pub mod rfkill;
     pub mod run_completion;
+    pub mod screensaver;
     pub mod screenshot_rules;
     pub mod screenshot_screens;
     pub mod screenshot_selection;
@@ -73,6 +80,7 @@ mod shared {
     pub mod switcheroo;
     pub mod tray_identity;
     pub mod tray_switch;
+    pub mod uninstall;
     pub mod updates;
     pub mod weather;
     pub mod welcome_rules;
@@ -112,21 +120,47 @@ mod shared {
 use shared::test_settings;
 use shared::{
     app_favorites, app_integration, audio_devices, audio_selection_service, audio_state, battery,
-    brightness, brightness_service, bus_names, caffeine, captive_portal, compass_windows, consent,
-    events, extensions, folders, hotplug_sniffer, i18n, ibus_lookup, introspect_forward,
+    blur_my_shell, blur_state, brightness, brightness_service, bus_names, caffeine, captive_portal,
+    client_grants, clipboard_rules, cloud_state, compass_windows, consent, events, extensions,
+    folders, gradia, hotplug_sniffer, i18n, ibus_lookup, idle_lock, introspect_forward,
     kbd_backlight, keybindings, keyring_exchange, layout_mode, location, logic, magnifier_sync,
     monitor_switch_rules, mpris, network_secrets, printers, privacy, providers, quick_layout,
-    remote_access_rules, removable_media, rfkill, run_completion, screenshot_rules,
+    remote_access_rules, removable_media, rfkill, run_completion, screensaver, screenshot_rules,
     screenshot_screens, screenshot_selection, shell_callers, shell_dbus, shortcut_consent,
     shortcuts_overlay, sound_feedback, store, strip_focus_mode, strip_position, switcheroo,
-    tray_identity, tray_switch, updates, weather, welcome_rules, window_attention, wwan,
+    tray_identity, tray_switch, uninstall, updates, weather, welcome_rules, window_attention, wwan,
 };
 mod a11y;
+#[cfg(test)]
+mod a11y_tests;
 mod app_menu;
 mod attention;
 mod auth;
 mod background;
 mod banner;
+mod blur;
+mod capture;
+mod clipboard;
+mod clipboard_menu;
+mod clock;
+mod commands;
+mod compass;
+mod core;
+mod dash;
+mod dash_name;
+mod dates;
+mod device_dialog;
+mod dialogs;
+mod direction;
+mod displays;
+mod dock;
+mod dots;
+mod drag;
+mod ext;
+mod ext_view;
+mod extras;
+mod font;
+mod grid;
 /// The agents that ask for passwords. They began as the GTK shell's, which has gone on with its own.
 #[path = "agents/keyring_prompter.rs"]
 #[allow(dead_code, clippy::collapsible_if)]
@@ -137,35 +171,6 @@ mod network_agent;
 #[path = "agents/polkit.rs"]
 #[allow(dead_code, clippy::collapsible_if)]
 mod polkit;
-/// The GTK shell's clipboard history, which Runa doesn't have: it has no shortcuts.
-mod clipboard {
-    pub fn settings() -> Option<gio::Settings> {
-        None
-    }
-
-    pub fn accelerators(_: Option<&gio::Settings>) -> Vec<String> {
-        Vec::new()
-    }
-}
-#[cfg(test)]
-mod a11y_tests;
-mod capture;
-mod clock;
-mod commands;
-mod core;
-mod dash;
-mod dates;
-mod device_dialog;
-mod dialogs;
-mod direction;
-mod displays;
-mod dock;
-mod drag;
-mod ext;
-mod ext_view;
-mod extras;
-mod font;
-mod grid;
 /// The one function `brightness_service` needs from the GTK shell's `fd_watch.rs`.
 mod fd_watch {
     pub use glib_unix::unix_fd_add_local as add_local;
@@ -226,6 +231,7 @@ mod lock_notifications {
 mod messages;
 mod mobile;
 mod monitors;
+mod motion;
 /// What `removable_media` mounts a drive with. The GTK shell's asks for the password of an encrypted
 /// one; this answers no question, so that such a drive stays locked.
 mod mount_operation {
@@ -256,6 +262,7 @@ mod notify;
 mod overview;
 mod panel;
 mod parts;
+mod permits;
 mod picking;
 mod pictures;
 mod popups;
@@ -263,6 +270,7 @@ mod power;
 mod programs;
 mod prompt;
 mod prompts;
+mod removal;
 mod restart;
 mod results;
 mod screenshot;
@@ -283,6 +291,7 @@ mod tray_view;
 mod turning;
 mod welcome;
 mod words;
+mod zoom;
 /// The one function `compass_windows` needs from the GTK shell's `workspace_names.rs`.
 mod workspace_names {
     pub fn name_at(names: &[String], position: usize) -> Option<&str> {
@@ -301,6 +310,10 @@ mod media_keys {
 // Several of the GTK shell's files look for it here.
 use tuna_shell_control::gsettings::settings;
 
+/// What the shell calls itself in the journal, and what draws it.
+const NAME: &str = "runa-tuna";
+const TOOLKIT: &str = "Rune";
+
 /// Only one test at a time may use GLib's main context.
 #[cfg(test)]
 fn test_dispatch_guard() -> impl Drop {
@@ -311,6 +324,7 @@ fn test_dispatch_guard() -> impl Drop {
 fn main() {
     words::start();
     guard::start();
+    motion::start();
     adw::icon::add(include!(concat!(env!("OUT_DIR"), "/icons.rs")));
     surfaces::run();
 }

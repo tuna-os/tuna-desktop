@@ -76,6 +76,7 @@ fn menu(
         editing: false,
         tray: None,
         ext: Default::default(),
+        clip: Default::default(),
         shown: true,
         keyboard: true,
         sender: None,

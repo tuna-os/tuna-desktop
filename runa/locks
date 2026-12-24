@@ -5,6 +5,7 @@
 #
 # The compositor checks the password with PAM; libpam-wrapper gives it a private
 # password file, so this needs no root and leaves the machine's accounts alone.
+# Several monitors are in runa/lock-monitors: the compositor has one when it is a window.
 set -euo pipefail
 [ $# = 2 ] || { sed -n '4p' "$0" | cut -c3-; exit 2; }
 root=$(cd "$(dirname "$0")/.." && pwd)
@@ -16,7 +17,8 @@ work=$(mktemp -d)
 mkdir "$work/bin" "$work/services"
 ln -s "$(realpath "$1")/tuna-compositor" "$work/bin/tuna-compositor"
 ln -s "$(realpath "$2")" "$work/bin/tuna-shell-gtk"
-right=correct-horse-$$ wrong=battery-staple-$$
+random() { od -An -N8 -tx1 /dev/urandom | tr -d ' \n'; }
+right=$(random) wrong=$(random) early=$(random)
 echo "$(id -un):$right:tuna-lock" >"$work/passdb"
 printf 'auth required %s passdb=%s\naccount required %s passdb=%s\n' \
     "$matrix" "$work/passdb" "$matrix" "$work/passdb" >"$work/services/tuna-lock"
@@ -53,9 +55,50 @@ still_locked() {
 shell() { pgrep -f "^$work/bin/tuna-shell-gtk" | head -1; }
 restarted() { local now; now=$(shell) && [ -n "$now" ] && [ "$now" != "$old" ]; }
 
+# An app that is all red and writes down what is typed into it.
+cat >"$work/app.py" <<'EOF'
+import sys
+import gi
+gi.require_version("Gtk", "4.0")
+from gi.repository import Gdk, Gtk
+css = Gtk.CssProvider()
+css.load_from_data("window, entry { background: #ff0000; }")
+app = Gtk.Application(application_id="org.tuna.proof.Typed")
+def start(app):
+    Gtk.StyleContext.add_provider_for_display(Gdk.Display.get_default(), css, 900)
+    entry = Gtk.Entry()
+    entry.connect("changed", lambda e: open(sys.argv[1], "w").write(e.get_text()))
+    window = Gtk.ApplicationWindow(application=app, title="Typed", child=entry)
+    window.fullscreen()
+    window.present()
+app.connect("activate", start)
+app.run([])
+EOF
+typed() { grep -qF -- "$1" "$work/typed"; }
+# red: whether the app can be seen, in more than one pixel in a thousand.
+red() {
+    agent screenshot "$work/shot.png" >/dev/null || return
+    "$python" - "$work/shot.png" <<'EOF'
+import sys
+from PIL import Image
+image = Image.open(sys.argv[1]).convert("RGB")
+red = sum(n for n, (r, g, b) in image.getcolors(1 << 24) if r > 200 and g < 60 and b < 60)
+sys.exit(red * 1000 <= image.width * image.height)
+EOF
+}
+not_red() { ! red && [ -s "$work/shot.png" ]; }
+
 export TUNA_AGENT_HOME=${TUNA_AGENT_HOME:-$work/agent}
-LD_PRELOAD=$wrapper PAM_WRAPPER=1 PAM_WRAPPER_SERVICE_DIR=$work/services \
-    agent start --bin-dir "$work/bin" >/dev/null 2>&1
+start() {
+    LD_PRELOAD=$wrapper PAM_WRAPPER=1 PAM_WRAPPER_SERVICE_DIR=$work/services \
+        agent start --bin-dir "$work/bin" >/dev/null 2>&1
+}
+no_password_in_log() {
+    ! grep -qaF -e "$right" -e "$wrong" -e "$early" "$TUNA_AGENT_HOME/$name/session.log" ||
+        fail "no password in the log"
+    echo "ok: no password in the log"
+}
+start
 
 agent key super+l >/dev/null
 check "the shortcut locks the session" locked
@@ -93,5 +136,70 @@ check "it locks again" locked
 sleep 1
 agent type "$right" >/dev/null; sleep 1; agent key Return >/dev/null
 check "and unlocks again" unlocked
-! grep -rqaF -e "$right" -e "$wrong" "$TUNA_AGENT_HOME/$name/session.log" || fail "no password in the log"
-echo "ok: no password in the log"
+
+# The compositor locks on the key itself, whatever the shell does, and only once.
+old=$(shell); kill -STOP "$old"
+timeout 5 "$python" "$root/scripts/tuna-agent" key --name "$name" super+l >/dev/null 2>&1 || true
+check "the shortcut locks while the shell is stopped" locked
+kill -CONT "$old"
+check "the lock screen comes when the shell goes on" shows 'Click or press a key'
+sleep 1
+agent type "$right" >/dev/null; sleep 1; agent key Return >/dev/null
+check "the password unlocks that too" unlocked
+for i in $(seq 10); do unlocked || fail "it doesn't lock again"; sleep 0.2; done
+echo "ok: it doesn't lock again"
+
+no_password_in_log
+
+# A shell that doesn't answer, in a session that locks by itself. First one that has stopped
+# before it hears of the lock.
+agent stop >/dev/null
+start
+touch "$work/typed"
+agent run "$python" "$work/app.py" "$work/typed" >"$work/app.log" 2>&1 &
+check "an app is in front" red
+agent type "before" >/dev/null
+check "it gets what is typed" typed before
+# The lock comes ten seconds later, after GNOME's fade.
+agent run gsettings set org.gnome.desktop.session idle-delay 1
+old=$(shell); kill -STOP "$old"
+for i in $(seq 10); do locked && break; sleep 1; done
+check "the session locks while the shell is stopped" locked
+agent run gsettings set org.gnome.desktop.session idle-delay 0
+check "the app can't be seen then" not_red
+agent type "$early" >/dev/null; agent key Return >/dev/null
+still_locked "and the session stays locked"
+not_red || fail "the app can't be seen later either"
+echo "ok: the app can't be seen later either"
+! typed "$early" || fail "the app doesn't get what is typed"
+echo "ok: the app doesn't get what is typed"
+kill -CONT "$old"
+check "the lock screen comes when the shell goes on" shows '"Lock Screen"'
+still_locked "which doesn't unlock"
+not_red || fail "the app is still covered"
+echo "ok: the app is still covered"
+shows 'button "Unlock"' || fail "what was typed meanwhile went nowhere"
+echo "ok: what was typed meanwhile went nowhere"
+# Then one that stops over the question.
+agent type "$wrong" >/dev/null
+check "the question can be answered" shows 'password text "Password"'
+kill -STOP "$old"
+agent key Return >/dev/null
+still_locked "a shell that stops over the question doesn't unlock"
+not_red || fail "nor uncovers the app"
+echo "ok: nor uncovers the app"
+kill -KILL "$old"
+still_locked "nor does one that is killed then"
+not_red || fail "the app is covered without a shell"
+echo "ok: the app is covered without a shell"
+check "another shell comes" restarted
+sleep 2
+! typed "$wrong" || fail "the app got nothing"
+agent type "$right" >/dev/null
+check "it asks" shows 'password text "Password"'
+agent key Return >/dev/null
+check "the password unlocks after all that" unlocked
+check "the app is back" red
+agent type "after" >/dev/null
+check "and gets what is typed" typed beforeafter
+no_password_in_log

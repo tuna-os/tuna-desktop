@@ -17,8 +17,10 @@ use crate::app_menu::{self, Anchor, Command, Facts, Menu};
 use crate::folders::{self, FolderWatch};
 use crate::live_apps::LiveApps;
 use crate::logic;
+use crate::removal::Removal;
 use crate::results::{Finder, Program, Section};
 use crate::session::{Same, Session, match_app};
+use crate::store::{is_flatpak, open_store_page, store_app, store_pages_enabled};
 use crate::switcheroo::Switcheroo;
 
 /// A folder of the app grid with the apps in it.
@@ -65,6 +67,8 @@ pub struct View {
     pub results: Same<Vec<Section>>,
     /// Apps can be pinned to the dash.
     pub pins: bool,
+    /// Apps that are being uninstalled.
+    pub leaving: Vec<String>,
 }
 
 impl View {
@@ -237,8 +241,9 @@ pub struct Launcher {
     /// How many apps the pages were made for.
     shape: (usize, usize),
     finder: Finder,
-    /// Whether a software store can show an app's page.
-    store: Cell<bool>,
+    /// Whether GNOME Software can show an app's page.
+    software: Cell<bool>,
+    pub removal: Removal,
 }
 
 const SOFTWARE: &str = "org.gnome.Software";
@@ -272,6 +277,7 @@ impl Launcher {
             order.connect_changed(Some("app-picker-layout"), move |_, _| touch());
         }
         Self {
+            removal: Removal::new(changed.clone()),
             finder: Finder::new(apps.clone(), changed),
             apps,
             favorites,
@@ -281,7 +287,7 @@ impl Launcher {
             classes: HashMap::new(),
             stale,
             shape: (0, 0),
-            store: Cell::new(false),
+            software: Cell::new(false),
         }
     }
 
@@ -292,7 +298,7 @@ impl Launcher {
         self.apps.set(entries);
         self.stale.set(true);
         self.finder.reload();
-        self.store.set(apps::desktop_file_exists(SOFTWARE));
+        self.software.set(apps::desktop_file_exists(SOFTWARE));
     }
 
     pub fn connect(&mut self, bus: &gio::DBusConnection) {
@@ -319,6 +325,7 @@ impl Launcher {
         let view = &mut session.launcher;
         view.pins = self.favorites.writable();
         view.results = self.finder.found();
+        view.leaving = self.removal.leaving();
         // What was over the overview goes with it.
         if !session.overview {
             view.folder = None;
@@ -468,7 +475,11 @@ impl Launcher {
                 .map(|e| self.favorites.is_favorite(&desktop_id(&e.app_id))),
             dual_gpu: self.gpus.has_dual_gpu(),
             prefers_other_gpu: menu.prefers_non_default_gpu,
-            details: self.store.get(),
+            software: self.software.get(),
+            store_page: entry.is_some_and(|e| {
+                let file = desktop_id(&e.app_id);
+                store_pages_enabled() && is_flatpak(&file) && store_app().is_some()
+            }),
             windows,
         }
     }
@@ -509,8 +520,17 @@ impl Launcher {
                 return false;
             }
             (Command::Details, Some(_)) => {
-                show_details(&desktop_id(app));
+                match self.facts(app, session).store_page {
+                    true => open_store_page(&desktop_id(app)),
+                    false => show_details(&desktop_id(app)),
+                }
                 return true;
+            }
+            (Command::Uninstall, Some(entry)) => {
+                if let Some(store) = store_app() {
+                    self.removal.start(app, &entry.name, &store);
+                }
+                return false;
             }
             (Command::NewWindow, Some(entry)) => apps::open_new_window(&entry),
             (Command::Action(id), Some(_)) => {

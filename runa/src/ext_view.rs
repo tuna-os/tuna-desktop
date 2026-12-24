@@ -432,7 +432,10 @@ fn rows(m: &MenuState, item: &Item, within: Within) -> Vec<El> {
                 first &= !focus;
                 if focus { drawn.autofocus() } else { drawn }
             }
-            Line::Progress(row) => progress(item, row).h(height),
+            Line::Progress(row) => {
+                let accent = hex(m.session.accent).unwrap_or(shell::tint(0.9));
+                progress(item, row, accent).h(height)
+            }
             Line::Slider(row) => slider(m, item, row).h(height),
             Line::Segments(all) => segments(m, item, &all).h(height),
             Line::Gauges(all) => gauges(&all).h(height),
@@ -590,7 +593,7 @@ fn row_of() -> El {
 }
 
 /// The row's text over a bar. There is nothing in it to choose.
-fn progress(item: &Item, row: &MenuItem) -> El {
+fn progress(item: &Item, row: &MenuItem, accent: Color) -> El {
     let trough = |inner: El| {
         el().w_full()
             .h(BAR)
@@ -600,7 +603,7 @@ fn progress(item: &Item, row: &MenuItem) -> El {
     };
     let filled = |share: f32| el().w_frac(share).h(BAR).radius(BAR / 2.0);
     let bar = match row.fraction {
-        Some(done) => trough(filled(done as f32).fill(shell::tint(0.9))),
+        Some(done) => trough(filled(done as f32).fill(accent)),
         // It says that something goes on, and nothing of how far.
         None => trough(filled(1.0).fill(shell::tint(0.35))),
     };

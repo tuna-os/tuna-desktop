@@ -11,12 +11,16 @@ use rune::edit::Key;
 use rune::*;
 
 use crate::a11y;
+use crate::clipboard::Request;
+use crate::clipboard_menu::{self, COPIED_WORDS};
 use crate::core::{GNOME_SETTINGS, TUNA_SETTINGS};
 use crate::direction;
 use crate::displays;
+use crate::dots::Dots;
 use crate::ext::{self, Slot};
 use crate::input_menu;
 use crate::logic;
+use crate::motion::Leaving;
 use crate::notices;
 use crate::remote_access_rules::STOP_SHARING;
 use crate::services::Ask;
@@ -35,6 +39,7 @@ pub enum Menu {
     Input,
     System,
     Access,
+    Clipboard,
     /// Of this program in the tray.
     Tray(u64),
     /// Of this item of an extension.
@@ -48,6 +53,9 @@ pub struct Panel {
     /// The bar itself, to ask for the keyboard. `None` in tests.
     pub bar: Option<OverlayHandle<Panel>>,
     open: Option<(Menu, PopupId)>,
+    dots: Dots,
+    /// The menu gets smaller, which its surface does last.
+    shrinking: Leaving,
     /// The menu open in quick settings, by the key of its button.
     unfolded: Option<String>,
     /// Quick settings show their editor.
@@ -60,6 +68,8 @@ pub struct Panel {
     input_at: [f32; 4],
     system_at: [f32; 4],
     access_at: [f32; 4],
+    clipboard_at: Option<[f32; 4]>,
+    clipboard_shape: clipboard_menu::Shape,
     tray_at: BTreeMap<u64, [f32; 4]>,
     /// The program in the tray that was pressed, until it is known not to be a double click, and
     /// which press it was.
@@ -79,6 +89,8 @@ impl Panel {
             host: PopupHost::default(),
             bar: None,
             open: None,
+            dots: Dots::default(),
+            shrinking: Leaving::default(),
             unfolded: None,
             editing: false,
             day: None,
@@ -87,11 +99,22 @@ impl Panel {
             input_at: [0.0; 4],
             system_at: [0.0; 4],
             access_at: [0.0; 4],
+            clipboard_at: None,
+            clipboard_shape: Default::default(),
             tray_at: BTreeMap::new(),
             tray_wait: (0, None),
             ext: ext_view::Bar::default(),
             activities_at: None,
             held: false,
+        }
+    }
+
+    /// The dots of the workspaces go with a swipe between them.
+    pub fn swipe(&mut self, s: &Session, tx: &mut Tx) {
+        let mut all = s.workspaces.iter();
+        let active = all.position(|id| *id == s.active_workspace);
+        if active.is_some_and(|a| self.dots.follow(a, s.swipe.workspace)) {
+            tx.animated();
         }
     }
 
@@ -102,6 +125,11 @@ impl Panel {
             self.session = session.clone();
             match asked.1 {
                 Some(OpenMenu::Date) => self.toggle(Menu::Date, true, tx),
+                Some(OpenMenu::Clipboard) => {
+                    if session.clipboard.enabled {
+                        self.toggle(Menu::Clipboard, true, tx);
+                    }
+                }
                 Some(OpenMenu::System) => self.toggle(Menu::System, true, tx),
                 None => _ = self.close(),
             }
@@ -117,12 +145,21 @@ impl Panel {
         if session.leave_bar != self.session.leave_bar {
             self.leave(tx);
         }
+        self.swipe(&session, tx);
         let close = session.overview && !self.session.overview;
         self.session = session.clone();
         self.editing &= self.session.tiles.editable;
         let gone = self.is_open(Menu::Input) && self.session.input.current().is_none();
         if close || gone || self.session.locked {
             self.close();
+        }
+        if self.is_open(Menu::Clipboard) {
+            if !self.session.clipboard.enabled {
+                self.close();
+            }
+        } else {
+            // Nobody waits for them any more.
+            self.session.clipboard.shown.take();
         }
         if !self.session.access_shown && self.is_open(Menu::Access) {
             self.close();
@@ -144,12 +181,12 @@ impl Panel {
         if let Some((_, id)) = self.open {
             self.host
                 .update_popup_state(id, |m: &mut MenuState| m.set(session));
-            self.fit();
+            self.resize(tx);
         }
     }
 
     /// Opens a part of quick settings, or closes it when it is open.
-    fn unfold(&mut self, key: &str) {
+    fn unfold(&mut self, key: &str, tx: &mut Tx) {
         if self.ext.unfold(key) {
             if let Some((_, popup)) = self.open {
                 let open = self.ext.open.clone();
@@ -184,7 +221,23 @@ impl Panel {
             self.host.update_popup_state(id, |m: &mut MenuState| {
                 (m.editing, m.unfolded) = now;
             });
+            self.resize(tx);
+        }
+    }
+
+    /// Gives the menu's surface room at once, but takes that away only when what was in it is gone.
+    fn resize(&mut self, tx: &mut Tx) {
+        let Some((menu, _)) = self.open else { return };
+        let (width, height) = self.room(menu).1;
+        let moves = menu == Menu::System && !shell::look().still;
+        let same_width = width == self.size.0;
+        if height == self.size.1 && same_width {
+            self.shrinking.stop();
+        } else if height > self.size.1 || !same_width || !moves {
+            self.shrinking.stop();
             self.fit();
+        } else if !self.shrinking.under_way() {
+            self.shrinking.start(shell::time(shell::SUBMENU), tx);
         }
     }
 
@@ -231,6 +284,15 @@ impl Panel {
                 ),
             ),
             Menu::Access => (self.access_at, a11y::menu_size(&self.session)),
+            Menu::Clipboard => {
+                // The button may only come with the menu, to the left of quick settings.
+                let [x, y, _, h] = self.system_at;
+                let at = self.clipboard_at.unwrap_or([x - 34.0, y, 34.0, h]);
+                (
+                    at,
+                    clipboard_menu::size(&self.session, &self.clipboard_shape),
+                )
+            }
             Menu::Input => (self.input_at, input_menu::size(&self.session)),
             Menu::Tray(id) => (
                 self.tray_at.get(&id).copied().unwrap_or_default(),
@@ -262,8 +324,10 @@ impl Panel {
         PopupPlacement::below(anchor, size, 0.0)
     }
 
+    /// The compositor draws how a menu goes away (`menu_close.rs`), whoever closes it.
     fn close(&mut self) -> Option<Menu> {
         let (menu, id) = self.open.take()?;
+        self.shrinking.stop();
         self.cmds.send(Cmd::ListOpen(false));
         self.host.dismiss(id, PopupDismissReason::Programmatic);
         self.release_keys();
@@ -275,6 +339,7 @@ impl Panel {
     fn closed(&mut self, menu: Menu) {
         match menu {
             Menu::System => self.cmds.send(Cmd::QuickClosed),
+            Menu::Clipboard => self.cmds.send(Cmd::Clip(Request::Leave)),
             Menu::Tray(id) => {
                 self.unfold_tray(id, None);
                 self.cmds.send(Cmd::Tray(TrayAsk::Opened(id, 0, false)));
@@ -294,6 +359,14 @@ impl Panel {
         let say = |row: i32, open| self.cmds.send(Cmd::Tray(TrayAsk::Opened(id, row, open)));
         old[same..].iter().rev().for_each(|row| say(*row, false));
         new[same..].iter().for_each(|row| say(*row, true));
+    }
+
+    pub fn clipboard_moved(&mut self, at: [f32; 4]) {
+        self.clipboard_at = Some(at);
+    }
+
+    pub fn clipboard_pressed(&mut self, tx: &mut Tx) {
+        self.toggle(Menu::Clipboard, false, tx);
     }
 
     pub fn tray_open(&self, id: u64) -> bool {
@@ -375,11 +448,13 @@ impl Panel {
             Menu::Date => (DATE, date_menu),
             Menu::System => (QUICK, system_menu),
             Menu::Access => (*ACCESS, a11y::menu),
+            Menu::Clipboard => ("Clipboard", clipboard_menu::view),
             Menu::Input => (*KEYBOARD, input_menu::view),
             Menu::Tray(_) => ("Tray Icon Menu", tray_view::view),
             Menu::Extension(_) => ("Extension Menu", ext_view::menu),
         };
         (self.unfolded, self.day, self.editing) = (None, None, false);
+        self.clipboard_shape = Default::default();
         let keyboard = keyboard || self.held;
         let (at, size) = self.room(menu);
         self.size = size;
@@ -415,6 +490,7 @@ impl Panel {
             editing: false,
             tray,
             ext,
+            clip: Default::default(),
             shown: false,
             keyboard,
             sender: Some(sender),
@@ -450,13 +526,21 @@ pub fn poll(panel: &mut Panel, _: f64, tx: &mut Tx) -> bool {
         let payload = action.payload().unwrap_or_default();
         match action.id() {
             OPEN_APP => panel.cmds.send(Cmd::OpenApp(payload.into())),
-            UNFOLD => panel.unfold(payload),
+            UNFOLD => panel.unfold(payload, tx),
             DAY => {
                 panel.day = payload.parse().ok();
                 panel.fit();
             }
+            clipboard_menu::SHAPE => {
+                panel.clipboard_shape = clipboard_menu::Shape::read(payload);
+                panel.fit();
+            }
+            clipboard_menu::COPIED => tx.announce(COPIED_WORDS, LiveRegion::Polite),
             _ => {}
         }
+    }
+    if panel.shrinking.done(tx) {
+        panel.fit();
     }
     for note in notes {
         if let PopupNotification::Placed { id, .. } = note {
@@ -484,11 +568,6 @@ pub fn view(p: &Panel, cx: &mut Cx<Panel>) -> El {
     if s.locked {
         return el();
     }
-    let active = s
-        .workspaces
-        .iter()
-        .position(|id| *id == s.active_workspace)
-        .unwrap_or(0);
     let activities = shell::panel_button("activities", &tr("Activities"), 12.0, s.overview)
         .checked(s.overview)
         .on_layout(Panel::activities_moved)
@@ -496,7 +575,7 @@ pub fn view(p: &Panel, cx: &mut Cx<Panel>) -> El {
             p.leave(tx);
             p.cmds.send(Cmd::ToggleOverview);
         })
-        .child(shell::workspace_dots(s.workspaces.len(), active));
+        .child(p.dots.view(s.workspaces.len()));
 
     let open = p.is_open(Menu::Date);
     let clock = shell::panel_button("clock", DATE, 12.0, open)
@@ -584,6 +663,7 @@ pub fn view(p: &Panel, cx: &mut Cx<Panel>) -> El {
         ("sharing", stop.into_iter().collect()),
         ("accessibility", access.into_iter().collect()),
         ("input-source", input.into_iter().collect()),
+        ("clipboard", clipboard_menu::button(p).into_iter().collect()),
         ("system", vec![system]),
     ]);
     let slots = ext::arranged(PARTS, EXTENSIONS, &s.extensions.items);
@@ -597,6 +677,7 @@ pub fn view(p: &Panel, cx: &mut Cx<Panel>) -> El {
     // Over the wallpaper in the overview, black otherwise, as in GNOME.
     direction::read(bar)
         .child(shell::panel_black(!s.overview))
+        .child(shell::panel_dim(s.overview && s.launcher.folder.is_some()))
         .child(shell::panel_side().children(left))
         .child(row().items_center().children(center))
         .child(shell::panel_side().justify_end().children(right))
@@ -641,6 +722,8 @@ pub struct MenuState {
     /// The program in the tray whose menu this is.
     pub tray: Option<u64>,
     pub ext: ext_view::Rows,
+    /// What the clipboard's menu has of its own.
+    pub clip: clipboard_menu::Local,
     /// Not in the first frame, so that the menu moves in.
     pub shown: bool,
     /// It was opened with a key: its first control gets the keyboard.
@@ -665,6 +748,7 @@ fn events_needed(s: &Session, months: i32) -> Cmd {
 impl MenuState {
     fn set(&mut self, session: Arc<Session>) {
         self.session = session;
+        self.clip.follow(&self.session.clipboard);
         self.editing &= self.session.tiles.editable;
         notices::still_open(&self.session, &mut self.open_groups);
     }
@@ -919,12 +1003,16 @@ pub fn system_menu(m: &MenuState, cx: &mut Cx<MenuState>) -> El {
     };
     let mut content = col().gap(shell::QUICK_GAP).child(dim(first_row(m)));
     // A menu goes under the row its button is in.
-    let menu_under = |content: El, keys: &[&str]| match (&menu, open) {
-        (Some(menu), Some(key)) if keys.contains(&key) => content.child(match menu {
-            Below::Own(menu) => unfolded(m, key, menu, accent),
-            Below::Extension(item) => ext_view::unfolded(m, item, accent),
-        }),
-        _ => content,
+    let menu_under = |content: El, keys: &[&str]| {
+        let menu = match (&menu, open) {
+            (Some(menu), Some(key)) if keys.contains(&key) => Some(match menu {
+                Below::Own(menu) => unfolded(m, key, menu, accent),
+                Below::Extension(item) => ext_view::unfolded(m, item, accent),
+            }),
+            _ => None,
+        };
+        let place = format!("under-{}", keys.first().unwrap_or(&""));
+        content.child(shell::submenu_place(&place, menu, shell::QUICK_GAP))
     };
     content = menu_under(content, &[POWER_MENU]);
 
@@ -983,10 +1071,21 @@ pub fn system_menu(m: &MenuState, cx: &mut Cx<MenuState>) -> El {
     }
     let content = content.grow(1.0).min_h(0.0).scroll(ScrollSpec::default());
     let content = content.directional_focus();
-    m.unfolding(match menu {
+    let card = match menu {
         Some(_) => shell::dimmed_menu(36.0, shell::QUICK_PADDING, content),
-        None => shell::menu(36.0, shell::QUICK_PADDING, content),
-    })
+        None => shell::quick_settings_menu(36.0, shell::QUICK_PADDING, content),
+    };
+    // Its surface has room for all of it already, or still.
+    let height = system_size(s, open, &m.ext.open, m.editing).1;
+    let motion = shell::submenu_height(menu.is_some());
+    // On a low screen it has less, and what is in it scrolls.
+    let card = el()
+        .w_full()
+        .shrink()
+        .min_h(0.0)
+        .animated_height(height, motion)
+        .child(card);
+    m.unfolding(card)
 }
 
 /// Adds the button of a slider's menu, when it has one.
@@ -1033,7 +1132,9 @@ fn first_row(m: &MenuState) -> El {
         "system-lock-screen-symbolic",
     )
     .on_press(|m: &mut MenuState| m.cmds.send(Cmd::Lock));
-    first = first.child(lock);
+    if !s.never_locks {
+        first = first.child(lock);
+    }
     if !s.power.is_empty() {
         let power = shell::round_button(
             POWER_MENU,
@@ -1226,7 +1327,7 @@ pub fn date_menu(m: &MenuState, cx: &mut Cx<MenuState>) -> El {
         .child(notices::list(m))
         .child(line)
         .child(calendar(m));
-    m.unfolding(shell::menu(30.0, 6.0, content))
+    m.unfolding(shell::calendar_menu(30.0, 6.0, content))
 }
 
 fn calendar(m: &MenuState) -> El {

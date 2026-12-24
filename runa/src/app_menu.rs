@@ -17,6 +17,8 @@ pub enum Command {
     },
     TogglePin,
     Details,
+    /// Asks first.
+    Uninstall,
     Quit,
 }
 
@@ -70,8 +72,10 @@ pub struct Facts {
     pub favorite: Option<bool>,
     pub dual_gpu: bool,
     pub prefers_other_gpu: bool,
-    /// Something can show its page in a software store.
-    pub details: bool,
+    /// GNOME Software can show its page.
+    pub software: bool,
+    /// It is a Flatpak app, which the store can show and the user uninstall.
+    pub store_page: bool,
 }
 
 pub fn rows(facts: &Facts) -> Vec<Row> {
@@ -108,8 +112,11 @@ pub fn rows(facts: &Facts) -> Vec<Row> {
         all.push(item(&label, Command::TogglePin));
     }
     all.push(Row::Line);
-    if facts.installed && facts.details {
+    if facts.installed && (facts.software || facts.store_page) {
         all.push(item(&tr("App Details"), Command::Details));
+    }
+    if facts.installed && facts.store_page {
+        all.push(item("Uninstall…", Command::Uninstall));
     }
     all.push(Row::Line);
     if !facts.windows.is_empty() {
@@ -146,7 +153,7 @@ mod tests {
             installed: true,
             can_open_new_window: true,
             favorite: Some(false),
-            details: true,
+            software: true,
             ..Default::default()
         }
     }
@@ -157,7 +164,7 @@ mod tests {
         assert_eq!(labels(&app()), want);
         let other = Facts {
             dual_gpu: true,
-            details: false,
+            software: false,
             ..app()
         };
         let gpu = "Launch Using Discrete Graphics Card";
@@ -186,6 +193,18 @@ mod tests {
             "Quit",
         ];
         assert_eq!(labels(&facts), want);
+    }
+
+    #[test]
+    fn a_flatpak_app_has_its_store_page_and_can_go() {
+        let facts = Facts {
+            software: false,
+            store_page: true,
+            ..app()
+        };
+        let want = ["New Window", "---", "Pin to Dash", "---"];
+        assert_eq!(labels(&facts)[..4], want);
+        assert_eq!(labels(&facts)[4..], ["App Details", "Uninstall…"]);
     }
 
     #[test]

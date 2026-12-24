@@ -38,6 +38,12 @@ pub mod smartcard;
 pub mod web_login;
 
 use tuna_shell_control::{AuthEvent, AuthService, SmartcardCertificate};
+use zeroize::Zeroizing;
+
+/// The answer itself, for the host, which wipes it from here on.
+fn handed_over(mut answer: Zeroizing<String>) -> String {
+    std::mem::take(&mut *answer)
+}
 
 /// userVerifier.js `USER_READ_TIME`: 48 ms to read each character.
 pub const USER_READ_TIME_MS: u64 = 48;
@@ -444,14 +450,14 @@ pub struct AuthMachine {
     /// authPrompt.js `_queryingService === 'gdm-password'`.
     queried: bool,
     step: u32,
-    preemptive_answer: Option<String>,
+    preemptive_answer: Option<Zeroizing<String>>,
     preemptive_input: bool,
     /// An answer held until queued messages are read
     /// (`_completePendingCallback` awaits `handlePendingMessages`).
-    deferred: Option<(u64, u32, String)>,
+    deferred: Option<(u64, u32, Zeroizing<String>)>,
     /// A held answer the queue released (`no-more-messages`), sent once
     /// the input that drained the queue is handled.
-    ready_answer: Option<(u64, u32, String)>,
+    ready_answer: Option<(u64, u32, Zeroizing<String>)>,
     /// The soft reset waiting on queued messages, by timer token.
     reset_wait: Option<u64>,
     /// The soft reset is due once the current input is handled.
@@ -727,6 +733,7 @@ impl AuthMachine {
 
     /// Enter or Submit (authPrompt.js `_activateNext`).
     pub fn submit(&mut self, host: &dyn Host, text: String) {
+        let text = Zeroizing::new(text);
         if self.beside.is_some() {
             if self.status != Status::Succeeded {
                 match self.beside {
@@ -934,9 +941,9 @@ impl AuthMachine {
     }
 
     /// The chosen certificate's PIN from the entry, sent once.
-    fn submit_certificate_pin(&mut self, host: &dyn Host, pin: String) {
+    fn submit_certificate_pin(&mut self, host: &dyn Host, pin: Zeroizing<String>) {
         if let Some(sequence) = self.certificate_pin_asked().filter(|_| !pin.is_empty()) {
-            self.answer_certificate(host, sequence, pin);
+            self.answer_certificate(host, sequence, handed_over(pin));
         }
     }
 
@@ -1057,13 +1064,16 @@ impl AuthMachine {
 
     /// The passkey's PIN, sent once: nothing typed stays, and the web login of
     /// the same request can no longer be answered.
-    fn submit_pin(&mut self, host: &dyn Host, pin: String) {
+    fn submit_pin(&mut self, host: &dyn Host, pin: Zeroizing<String>) {
         let asked = self.pin_asked() && !pin.is_empty();
         let Some(offer) = self.passkey_offer.as_ref().filter(|_| asked) else {
             return;
         };
         let sequence = offer.sequence;
-        if host.answer(AuthService::Passkey, sequence, pin).is_some() {
+        if host
+            .answer(AuthService::Passkey, sequence, handed_over(pin))
+            .is_some()
+        {
             self.web_waiting = true;
             self.web_offer = None;
             self.smartcard_offer = None;
@@ -1227,7 +1237,7 @@ impl AuthMachine {
             self.ask = None;
             self.sensitive = false;
         }
-        self.complete_pending(host, sequence, answer);
+        self.complete_pending(host, sequence, answer.into());
         self.flush(host);
     }
 
@@ -1978,7 +1988,7 @@ impl AuthMachine {
     }
 
     /// `_completePendingCallback`: answers wait for queued messages.
-    fn complete_pending(&mut self, host: &dyn Host, sequence: u32, answer: String) {
+    fn complete_pending(&mut self, host: &dyn Host, sequence: u32, answer: Zeroizing<String>) {
         let Some(request) = self.password else {
             return;
         };
@@ -1990,11 +2000,20 @@ impl AuthMachine {
     }
 
     /// Answer `sequence` of `request`, if that conversation still runs.
-    fn send_answer(&mut self, host: &dyn Host, request: u64, sequence: u32, answer: String) {
+    fn send_answer(
+        &mut self,
+        host: &dyn Host,
+        request: u64,
+        sequence: u32,
+        answer: Zeroizing<String>,
+    ) {
         if self.password != Some(request) {
             return;
         }
-        if host.answer(self.selected, sequence, answer).is_some() {
+        if host
+            .answer(self.selected, sequence, handed_over(answer))
+            .is_some()
+        {
             self.smartcard_in_progress = self.selected == AuthService::Smartcard;
             self.effects.push(Effect::Trace(format!(
                 "lock auth answer service={} step={}",
@@ -2024,7 +2043,7 @@ impl AuthMachine {
         }
     }
 
-    fn legacy_submit(&mut self, host: &dyn Host, password: String) {
+    fn legacy_submit(&mut self, host: &dyn Host, password: Zeroizing<String>) {
         if self.legacy_pending.is_some() {
             return;
         }
@@ -2032,7 +2051,7 @@ impl AuthMachine {
             .push(Effect::Trace("lock password submitted".to_owned()));
         self.clear_message_queue();
         self.set_sensitive(false);
-        match host.unlock(password) {
+        match host.unlock(handed_over(password)) {
             Some(id) => self.legacy_pending = Some(id),
             None => self.legacy_failed(host),
         }

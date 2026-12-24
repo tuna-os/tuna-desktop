@@ -15,6 +15,7 @@ use crate::launcher::{Do, Item, Side, View};
 use crate::logic::{DropEdge, grid_move_in_pages};
 use crate::session::{Cmd, Cmds, Session};
 use crate::turning::{Turn, Turning};
+use crate::zoom;
 
 /// An item's size and the space between two.
 pub const CELL: f32 = 113.0;
@@ -65,6 +66,11 @@ pub fn cell_at(at: usize, columns: usize, width: f32) -> (f32, f32) {
 }
 
 pub struct Grid {
+    /// It comes and goes with a fade.
+    pub shown: bool,
+    /// How far fingers have it in, and how many seconds it takes to get there: none while they
+    /// hold it.
+    pub pull: Option<(f32, f32)>,
     pub session: Arc<Session>,
     pub cmds: Cmds,
     pub keys: Keys,
@@ -80,6 +86,8 @@ pub struct Grid {
 impl Grid {
     pub fn new(cmds: Cmds, keys: Keys, links: Links) -> Self {
         Self {
+            shown: false,
+            pull: None,
             session: Arc::default(),
             cmds,
             keys,
@@ -317,12 +325,21 @@ pub fn picture(s: &Session, item: &Item, size: f32) -> El {
 }
 
 /// An app or folder with its name.
+/// An app that is being uninstalled is grey and can't be started.
+pub fn greyed(tile: El, s: &Session, app: &str) -> El {
+    match s.launcher.leaving.iter().any(|l| l == app) {
+        true => tile.grayscale(1.0).opacity(0.7).disabled(true),
+        false => tile,
+    }
+}
+
 pub fn tile(s: &Session, item: &Item, icon: f32) -> El {
     match item {
         Item::App(id) => {
             let app = s.app(id);
             let name = app.map_or(id.as_str(), |a| &a.name);
-            shell::app_tile(&item.key(), name, s.icon(app), icon, false).help(name)
+            let tile = shell::app_tile(&item.key(), name, s.icon(app), icon, false).help(name);
+            greyed(tile, s, id)
         }
         Item::Folder(folder) => {
             shell::folder_tile(&item.key(), &folder.name, picture(s, item, icon), icon)
@@ -362,24 +379,31 @@ pub fn strip(
     el().size(width, height).clip_soft(0.0).child(all)
 }
 
-/// A dot for each page. There are none when there is one page.
+/// A dot for each page, which follow the pages. There are none when there is one page.
 pub fn dots<S: 'static>(
     count: usize,
     page: usize,
+    turning: &Turning,
     turn: impl Fn(&mut S, usize, &mut Tx) + Clone + 'static,
 ) -> El {
     if count < 2 {
         return el();
     }
+    let (at, motion) = turning.drawn(page);
     row().justify_center().children((0..count).map(|i| {
         let turn = turn.clone();
-        shell::page_dot(&format!("dot-{i}"), &format!("Page {}", i + 1), i == page)
+        let part = 1.0 - (i as f32 - at).abs();
+        let (key, label) = (format!("dot-{i}"), format!("Page {}", i + 1));
+        shell::page_dot(&key, &label, i == page, part, motion)
             .on_press(move |s: &mut S, tx: &mut Tx| turn(s, i, tx))
     }))
 }
 
 pub fn grid(g: &Grid, cx: &mut Cx<Grid>) -> El {
     shell::focus_ring(cx);
+    if !g.shown && g.pull.is_none() {
+        return el();
+    }
     let view = g.view();
     let (width, height) = cx.window_size();
     let held = g.drag.held.as_ref();
@@ -395,10 +419,10 @@ pub fn grid(g: &Grid, cx: &mut Cx<Grid>) -> El {
             // It moves from where it was on this page.
             let from = was.iter().position(|w| w == item).unwrap_or(i);
             let (left, top) = place(from);
-            let mut motion = Anim::from(Curve::tween(MOVE_TIME, shell::EASE_OUT_QUAD));
+            let mut motion = Anim::from(shell::tween(MOVE_TIME, shell::EASE_OUT_QUAD));
             if from != i {
                 motion = motion.delay(later);
-                later += MOVE_LATER;
+                later += shell::time(MOVE_LATER);
             }
             cell(g, item, held)
                 .absolute(left, top)
@@ -424,15 +448,16 @@ pub fn grid(g: &Grid, cx: &mut Cx<Grid>) -> El {
         })
         .child(strip((width, height), g.page, &g.turning, pages))
         .child(
-            dots(shown.len(), g.page, Grid::turn_to)
+            dots(shown.len(), g.page, &g.turning, Grid::turn_to)
                 .w(width)
                 .absolute(0.0, height - DOTS),
         );
     let middle = (height - DOTS - ARROW) / 2.0;
     let arrow = |key, label, icon, on: bool, x: f32| {
-        shell::page_arrow(key, label, icon)
+        let arrow = shell::page_arrow(key, label, icon)
             .on_press(move |g: &mut Grid, tx: &mut Tx| g.turn(on, tx))
-            .absolute(x, middle.max(0.0))
+            .absolute(x, middle.max(0.0));
+        shell::arrow_fading(arrow)
     };
     if g.page > 0 {
         let icon = "go-previous-symbolic";
@@ -448,7 +473,17 @@ pub fn grid(g: &Grid, cx: &mut Cx<Grid>) -> El {
             width - ARROW - 6.0,
         ));
     }
-    all
+    let (part, motion) = match g.pull {
+        Some((part, seconds)) => (part, shell::settling(seconds)),
+        None => (1.0, Curve::Instant),
+    };
+    let all = all
+        .key("pages")
+        .opacity(part)
+        .opacity_motion(motion)
+        .offset(0.0, (1.0 - part) * height)
+        .offset_motion(motion);
+    el().size(width, height).child(shell::grid_fading(all))
 }
 
 /// One item with all that can be done with it.
@@ -476,13 +511,32 @@ fn cell(g: &Grid, item: &Item, held: Option<&drag::Held>) -> El {
                 |g: &Grid| ([0.0, top(g.session.screen)], app_menu::Side::Beside),
                 |g| &g.cmds,
             )
-            .on_press(move |g: &mut Grid| g.cmds.send(open.clone()))
-            .on_middle_press(move |g: &mut Grid| g.cmds.send(new.clone()))
+            .on_press(launching(id, open, false))
+            .on_middle_press(launching(id, new, true))
         }
         Item::Folder(folder) => {
             let open = Cmd::Launcher(Do::OpenFolder(folder.id.clone()));
-            tile.on_press(move |g: &mut Grid| g.cmds.send(open.clone()))
+            let away = g.session.launcher.folder.as_ref() == Some(&folder.id);
+            shell::folder_icon(tile, away).on_press(move |g: &mut Grid| g.cmds.send(open.clone()))
         }
+    }
+}
+
+/// Opens an app, or a `new` window of it.
+fn launching(id: &str, cmd: Cmd, new: bool) -> impl Fn(&mut Grid, &mut Tx) + 'static {
+    let id = id.to_owned();
+    move |g, tx| {
+        let origin = [0.0, top(g.session.screen)];
+        let what = zoom::What::Tile(ICON);
+        zoom::launch::<Grid>(
+            &format!("app-{id}"),
+            origin,
+            &g.session,
+            (&id, new),
+            what,
+            tx,
+        );
+        g.cmds.send(cmd.clone());
     }
 }
 

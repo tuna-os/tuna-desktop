@@ -6,11 +6,11 @@ shortcuts. "Missing" is against `tuna-shell-gtk`.
 | Surface | Done | Missing |
 |---|---|---|
 | Top bar | Activities with workspace dots, clock in GNOME's formats, input source with its menu, accessibility and system buttons, other programs' [tray icons](#tray-icons) with their menus, the buttons and menus of [extensions](#extensions), what uses the microphone, the camera, the screen or the location, Stop Screen Sharing, the battery with its percentage, and the smaller indicators | An IBus engine's own settings in the input source menu, the Thunderbolt indicator, a submenu of the tray with the Right and Left keys |
-| Quick settings | Sound with its inputs and outputs and the sound when the volume changes, microphone, brightness, keyboard backlight, networks, mobile networks, Bluetooth, airplane mode, power mode, printers, window layouts, updates, Dark Style, Night Light, Do Not Disturb, Caffeine, screenshot, Tuna Settings, lock, power menu; the user's own order and hidden toggles, with [their editor](#quick-settings); the toggles of [extensions](#extensions) | Auto Rotate |
+| Quick settings | Sound with its inputs and outputs and the sound when the volume changes, microphone, brightness, keyboard backlight, networks, mobile networks, Bluetooth, airplane mode, power mode, printers, window layouts, updates, Dark Style, Night Light, Do Not Disturb, Caffeine, [cloud drives](#cloud-drives), screenshot, Tuna Settings, lock, power menu; the user's own order and hidden toggles, with [their editor](#quick-settings); the toggles of [extensions](#extensions) | Auto Rotate |
 | Calendar | Month in the user's language and week order, with week numbers for who wants them (`show-weekdate`), pick a day, its events, world clocks, weather; notifications grouped per app, with pictures, markup and links, Clear; media players with cover art | |
 | Banners | Text with markup and links, picture, actions, inline reply, expand, close, sound, per-app settings; critical ones stay, and one waits for a user who is away; Super+N opens it and goes to it; [the shell's own](#what-the-shell-tells) for windows, drives and login pages | |
-| Search | Installed apps, ranked as the GTK shell does; search providers in GNOME's order and with its settings, which include the calculator and Settings; the results of [extensions](#extensions) | |
-| Dash | Pinned and running apps, running dots, Show Apps, menus, names, dragging to pin, move and unpin; as a [dock](#dock) | Uninstall and store pages in menus |
+| Search | Installed apps, ranked as the GTK shell does, by some of their letters too with `org.tuna.shell.search fuzzy-app-search`; search providers in GNOME's order and with its settings, which include the calculator and Settings; the results of [extensions](#extensions) | |
+| Dash | Pinned and running apps, running dots, Show Apps, menus, names, dragging to pin, move and unpin; as a [dock](#dock); [store pages and Uninstall](#apps-from-the-store) for Flatpak apps | |
 | App grid | Pages by wheel, keys, arrows and dots, and that follow fingers on a touchpad; folders; menus; dragging to move, with the others moving aside, to make and fill folders, and to the dash | Swiping pages on a touch screen, dropping on another monitor |
 | Window previews | Icon, title and close button, which fade in; keyboard navigation | |
 | Alt+Tab | Apps with a list of their windows, the windows of one app, or single windows; previews; arrow keys | Choosing with the pointer, as in the GTK shell |
@@ -18,7 +18,8 @@ shortcuts. "Missing" is against `tuna-shell-gtk`.
 | Window menu | All of its rows | |
 | Dialogs | Log out, restart and power off, Run a Command with Tab completion, where `r` or `restart` starts the shell again, each window that doesn't answer, keep display changes, which audio device was plugged in, the welcome with GNOME's tour | |
 | Shortcuts | GNOME's for windows, workspaces, the overview, volume, brightness (of all monitors or the one with the pointer), switching monitors (Super+P) and screenshots; the magnifier and its zoom; those of other programs; the list of all of them (Super+?); the choice of parts with Ctrl+Alt+Tab | The coding agent |
-| Screenshots | An area, a monitor or a window, with GNOME's keys; the whole screen or the focused window at once; only to the clipboard where saving is forbidden | [Recording](#screenshots), Open in Gradia; the pointer in a picture, as in the GTK shell |
+| Screenshots | An area, a monitor or a window, with GNOME's keys; the whole screen or the focused window at once; only to the clipboard where saving is forbidden; Open in Gradia and Extract Text on the notification, with `org.tuna.shell.screenshot gradia-integration` and Gradia installed | [Recording](#screenshots); the pointer in a picture, as in the GTK shell |
+| Clipboard | [What was copied before](#clipboard), with search, a page to change a text, and masked secrets | |
 | Input source switcher | Super+Space and Shift+Super+Space, with each source's short name | |
 | Input methods | IBus engines as sources, candidates with paging, at the text cursor | Engine settings |
 | On-screen keyboard | GNOME's layouts, shift and its lock, more characters, emoji, input sources, the edge swipe | On the lock screen, the arrow of its popups, word suggestions |
@@ -29,8 +30,8 @@ While IBus runs, characters that the current layout has no key for (accented let
 emoji) don't arrive from the on-screen keyboard of either shell: IBus hands them back to the
 compositor, which can only press keys. They do arrive with `TUNA_IBUS=0`.
 
-The bar, menus and dialogs follow when a monitor is unplugged. Banners, menus, dialogs, the
-on-screen display and the lock screen move as GNOME's do when they come; menus go without.
+The bar, menus and dialogs follow when a monitor is unplugged. How things move is
+[below](#motion).
 
 The bar doesn't change over a maximised window: neither GNOME 51's nor the GTK shell's does.
 
@@ -66,6 +67,68 @@ from windows as the compositor reports them and comes back when the pointer push
   `preferred-monitor-by-connector`).
 - The click actions that show an app's windows in the GTK shell's popup open the overview.
 
+## Blur
+
+`org.tuna.shell.blur` with the rules of the GTK shell (`crates/shell-gtk/src/blur_state.rs`,
+`runa/src/blur.rs`). The compositor blurs what is behind the parts of a surface that ask for it over
+`ext-background-effect-v1`; Runa only makes them translucent (`adw::shell::Glass`). So the bar, the
+dash and dock, quick settings, menus, banners, dialogs, the switcher, the on-screen display and
+the on-screen keyboard are glass, each with the setting it has in the GTK shell. Menus are `xdg_popup`s,
+which need `rune-popup-blur.patch`.
+
+Runa says in its log what it blurs when that changes, and when a dock that hides itself shows, in the
+GTK shell's words after its own name.
+
+## Clipboard
+
+`org.tuna.shell.clipboard` turns the history on, and Super+Shift+V or the button in the top bar opens
+it. The compositor keeps it (`crates/compositor/src/clipboard_history.rs`,
+[the design](../../design/clipboard-history.md)), and with it the rules: a copy that is marked as
+secret is masked, goes after five minutes or when the screen locks, and no other program gets it.
+Runa has the text of a secret only while the menu that asked for it is open
+(`runa/src/clipboard.rs`), and never in the session that the other surfaces see.
+
+An app that isn't in `org.tuna.shell.launcher clipboard-history-allowed-clients` is asked about once
+(`runa/src/permits.rs`). A question goes away when the screen locks.
+
+## Cloud drives
+
+The toggle shows while `org.tuna.CloudDrive` has a drive and has told its status
+([ADR 0020](../../adr/0020-cloud-drive-service.md)). A click pauses or resumes, and the menu also opens
+each drive. Runa tells of files that were kept twice and of errors. All of that but the looks is one
+file for both shells (`crates/shell-gtk/src/cloud_state.rs`). Unlike in the GTK shell, pausing from
+the menu closes it, as every row does.
+
+## Apps from the store
+
+With `org.tuna.shell.app-menu flatpak-store-pages` the menu of a Flatpak app has App Details, which
+opens the store (`store-app-id`), and Uninstall…, which asks what is to become of the app's data
+(`runa/src/removal.rs`). An app that is installed twice is left to the store.
+
+`runa/defaults` checks this, the clipboard, cloud drives, blur and the dock in a session, with
+stand-ins for `flatpak` and the service of cloud drives.
+
+## Motion
+
+Surfaces move with the GTK shell's durations and curves, which are in `adw::shell` of rune-adwaita.
+Each goes through `tween` or `time` there, which take in `GNOME_SHELL_SLOWDOWN_FACTOR` as the
+compositor does; the lock screen's own motion doesn't. `runa/motion` looks at them part of the way
+in a slowed down session, and checks that nothing is drawn once they are over.
+
+- Runa says where each window's icon is in the dash or dock. The compositor sends a minimized
+  window to a corner of the screen all the same, as GNOME does ([why](../../parity/P-AN-03.md)).
+- The dots of Activities and the app grid follow fingers on a touchpad, and take the compositor's
+  time to settle when those let go.
+- What is started from the dash, the grid, a folder or the search grows and fades on a surface of
+  its own, `tuna-shell-launch-zoom`.
+- The compositor draws how a menu of the top bar closes (`menu_close.rs`), whoever closes it.
+- Quick settings get a surface that is high enough before a part of them opens, and lose the rest
+  after it closed; only what they draw changes in between.
+
+Not as in the GTK shell: an app that leaves the dash is gone at once and the others don't slide, the
+dots between two workspaces that aren't next to each other don't swell in passing, a new window from
+an app's menu doesn't zoom, and submenus of the tray open without motion.
+
 ## Accessibility
 
 - Every surface is a window with a name on the accessibility bus, and the one that has the keyboard
@@ -84,7 +147,7 @@ from windows as the compositor reports them and comes back when the pointer push
   grows. Without `enable-animations` nothing moves. All of it is `adw::shell::Look`, and follows the settings at once. The weight and slant of
   `font-name` aren't followed, which the GTK shell does.
 
-Also missing across all surfaces: blur, and a mirrored layout for languages written from the right.
+Also missing across all surfaces: a mirrored layout for languages written from the right.
 
 ## Languages
 
@@ -164,9 +227,11 @@ Who may call `org.gnome.Shell` is the GTK shell's own list, in the same file
 | `org.gnome.Shell.Wacom.PadOsd` | Missing |
 | `org.kde.StatusNotifierWatcher` | The same code as the GTK shell, while the tray is on |
 | `org.tuna.Shell.Extensions` | The same code as the GTK shell |
-| `com.canonical.Unity.LauncherEntry`, IBus panel, Compass's windows | Missing |
+| `org.tunaos.compass.Shell.Windows` (Compass's windows) | The same code as the GTK shell: the apps of `org.tuna.shell.launcher list-windows-allowed-clients` get the list, others are asked about once |
+| `org.tuna.Shell.ClipboardHistory1` | The compositor's, with either shell. Runa asks the user once for each app |
+| `com.canonical.Unity.LauncherEntry`, IBus panel | Missing |
 | `org.gtk.MountOperationHandler` | Missing. It asks for passwords |
-| `org.gnome.ScreenSaver` | Missing. It locks the session |
+| `org.gnome.ScreenSaver`, which locks the session | The same code as the GTK shell |
 | `org.gnome.Shell.Screencast`, the portal for the camera and microphone switches | Missing. They are about consent to capture |
 
 ## Extensions
@@ -196,7 +261,11 @@ settings, choosing a row leaves the menu open, as in the GTK shell.
 stand-ins for what they are about, and ones that hang, flood, crash, lie about who they are or send
 what they may not.
 
-Different from the GTK shell: the separators in menus of the top bar have GNOME's height.
+Different from the GTK shell, in menus of the top bar: separators have GNOME's height, headings and
+second lines are dimmed, and what is chosen has a check mark, all as in quick settings.
+
+An icon can ask for attention with a colour (`tone`), and a screen reader says it. The colours are
+libadwaita's on a dark ground (`ext_view::tint`).
 
 ## Rules for new surfaces
 

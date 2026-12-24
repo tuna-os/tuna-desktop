@@ -448,6 +448,7 @@ pub fn view(k: &Osk, cx: &mut Cx<Osk>) -> El {
         .hit()
         .child(el().w_full().h(1.0).fill(shell::tint(0.02)))
         .child(content);
+    let card = shell::behind(card, shell::glass().keyboard);
     match board.pulled.filter(|_| !board.visible) {
         Some(distance) => {
             let part = gesture_fraction(distance, size.1 as i32) as f32;
@@ -457,7 +458,7 @@ pub fn view(k: &Osk, cx: &mut Cx<Osk>) -> El {
             )
         }
         None => {
-            let curve = Curve::tween(SLIDE, Easing::cubic(0.5, 1.0, 0.89, 1.0));
+            let curve = shell::tween(SLIDE, shell::EASE_OUT_QUAD);
             card.transition(Transition::move_edge(Edge::Bottom))
                 .transition_motion(curve, curve)
         }

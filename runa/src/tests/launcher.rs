@@ -19,6 +19,7 @@ pub fn grid(s: Session) -> Surface<Grid> {
     let size = (s.screen.0, app_grid::height(s.screen));
     let make = |session, cmds| {
         let mut grid = Grid::new(cmds, Keys::default(), Links::default());
+        grid.shown = true;
         _ = grid.set(session);
         grid
     };
@@ -632,4 +633,81 @@ fn pages_go_with_the_fingers() {
     assert_eq!(swipe(-300.0, GesturePhase::Moved), (start - 300.0, 0));
     assert_eq!(swipe(-400.0, GesturePhase::Moved), (start - 700.0, 0));
     assert_eq!(swipe(0.0, GesturePhase::Ended).1, 1);
+}
+
+fn seen<T: 'static>(rt: &Runtime<T>, key: &str) -> Option<rune::ElementInfo> {
+    let mut all = rt.elements().into_iter();
+    all.find(|e| e.key.as_deref() == Some(key))
+}
+
+/// Rune draws what has another size once more, 0.1 seconds after its motion.
+fn rests<T: 'static>(rt: &mut Runtime<T>) -> bool {
+    (0..6).any(|_| !rt.frame(0.02))
+}
+
+#[test]
+fn the_grid_fades_and_follows_fingers() {
+    let mut s = grid(many());
+    s.runtime.update(|g, tx| {
+        g.shown = false;
+        tx.animated();
+    });
+    s.runtime.frame(0.0);
+    s.runtime.frame(0.2);
+    let going = seen(&s.runtime, "pages").expect("it is still seen").opacity;
+    assert!((0.05..0.95).contains(&going), "{going}");
+    s.runtime.frame(0.21);
+    assert!(rests(&mut s.runtime), "it is drawn after its end");
+    assert!(seen(&s.runtime, "pages").is_none());
+    // It is where the fingers are, without a motion of its own.
+    let height = app_grid::height((1280.0, 800.0));
+    for part in [0.25, 0.75] {
+        s.runtime.update(move |g, tx| {
+            g.pull = Some((part, 0.0));
+            tx.instant();
+        });
+        s.runtime.frame(0.0);
+        let pages = seen(&s.runtime, "pages").unwrap();
+        assert!((pages.opacity - part).abs() < 0.01, "{}", pages.opacity);
+        assert!((pages.rect[1] - (1.0 - part) * height).abs() < 1.0);
+    }
+    // They let go, and it goes on for as long as the compositor says.
+    s.runtime.update(|g, tx| {
+        (g.pull, g.shown) = (Some((1.0, 0.2)), true);
+        tx.animated();
+    });
+    s.runtime.frame(0.0);
+    s.runtime.frame(0.05);
+    let pages = seen(&s.runtime, "pages").unwrap();
+    assert!((0.76..0.99).contains(&pages.opacity), "{}", pages.opacity);
+    s.runtime.frame(0.16);
+    assert!(rests(&mut s.runtime));
+    assert_eq!(seen(&s.runtime, "pages").unwrap().rect[1], 0.0);
+}
+
+#[test]
+fn a_folder_starts_at_its_icon() {
+    let mut s = with_folder(5);
+    s.launcher.folder = Some("tools".into());
+    let mut sheet = sheet(s);
+    sheet.runtime.update(|s, tx| {
+        s.shown = false;
+        tx.animated();
+    });
+    sheet.runtime.frame(0.0);
+    sheet.runtime.frame(0.05);
+    let card = seen(&sheet.runtime, "card").unwrap();
+    assert!((0.05..0.95).contains(&card.opacity), "{}", card.opacity);
+    assert!((0.15..0.95).contains(&card.scale), "{}", card.scale);
+    sheet.runtime.frame(0.16);
+    assert!(rests(&mut sheet.runtime), "it is drawn after its end");
+    let card = seen(&sheet.runtime, "card").unwrap();
+    let screen = sheet.runtime.state.session.screen;
+    let (x, y) = app_grid::cell_at(0, sheet.runtime.state.session.launcher.columns, screen.0);
+    assert!(
+        (card.rect[0] - x).abs() < 1.0,
+        "{:?} and not {x}",
+        card.rect
+    );
+    assert!((card.rect[1] - y - app_grid::top(screen)).abs() < 1.0);
 }

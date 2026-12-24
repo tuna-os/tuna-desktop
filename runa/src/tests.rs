@@ -16,6 +16,7 @@ use crate::overview::{self, Dash, Previews, Search};
 use crate::panel::{self, MenuState, Panel};
 use crate::popups::{self, Popup};
 use crate::prompt::{self, PromptUi};
+use crate::removal;
 use crate::services::Ask;
 use crate::session::{
     Answer, App, BusyApp, Cmd, Cmds, Dialog, Level, LockView, Needs, PowerAction, Prompt,
@@ -214,6 +215,7 @@ pub fn menu(view: fn(&MenuState, &mut Cx<MenuState>) -> El, s: Session) -> Surfa
         editing: false,
         tray: None,
         ext: Default::default(),
+        clip: Default::default(),
         shown: true,
         keyboard: false,
         sender: None,
@@ -538,6 +540,19 @@ fn the_power_menu_offers_what_the_session_can_do() {
     assert!(!read.contains("Restart"), "it isn't offered");
 }
 
+#[test]
+fn the_lock_button_goes_when_it_isnt_allowed() {
+    let read = |never_locks| {
+        let session = Session {
+            never_locks,
+            ..with_services()
+        };
+        menu(panel::system_menu, session).read()
+    };
+    assert!(read(false).contains("Lock Screen"));
+    assert!(!read(true).contains("Lock Screen"));
+}
+
 fn log_out() -> Dialog {
     Dialog {
         title: "Log Out".into(),
@@ -580,6 +595,33 @@ fn dialogs_say_what_they_ask_and_answer_once() {
 
     let mut dialog = over_the_screen(dialogs::dialog, shown());
     assert_eq!(dialog.press(Key::Escape), [Cmd::EndSession(None)]);
+}
+
+#[test]
+fn an_app_is_uninstalled_with_or_without_its_data() {
+    let (dialog, delete_data) = removal::tests::question();
+    let mut dialog = over_the_screen(
+        dialogs::dialog,
+        Session {
+            dialog: Some(dialog),
+            delete_data,
+            ..session()
+        },
+    );
+    let read = dialog.read();
+    for part in ["Remove Draw?", "radio-group", "Keep Data", "Permanently"] {
+        assert!(read.contains(part), "{part} is missing from {read}");
+    }
+    let chosen = Cmd::Remove(removal::Answer::DeleteData(true));
+    assert_eq!(dialog.click("delete-data"), [chosen]);
+    assert_eq!(
+        dialog.click("answer-1"),
+        [Cmd::Remove(removal::Answer::Uninstall)]
+    );
+    assert_eq!(
+        dialog.press(Key::Escape),
+        [Cmd::Remove(removal::Answer::Close)]
+    );
 }
 
 #[test]
@@ -1029,6 +1071,10 @@ fn only_what_changed_is_drawn_again() {
     assert_eq!(redraw(&|_| {}), Redraw::Nothing);
     assert_eq!(redraw(&|s| s.previews = vec![preview]), Redraw::Previews);
     assert_eq!(redraw(&|s| s.hovered = Some(1)), Redraw::Previews);
+    assert_eq!(
+        redraw(&|s| s.swipe.workspace = Some((0.5, 0.0))),
+        Redraw::Previews
+    );
     assert_eq!(redraw(&|s| s.clock = "Wed 13:38".into()), Redraw::All);
     assert_eq!(redraw(&|s| s.apps = Same::new(Vec::new())), Redraw::All);
     // Always, as the lock screen follows more than this.

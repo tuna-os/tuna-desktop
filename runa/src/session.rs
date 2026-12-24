@@ -9,6 +9,7 @@ use jiff::civil::Date;
 use rune::Pixels;
 use tuna_auth_prompt::{Ask as Pick, DEFAULT_QUESTION};
 use tuna_shell_control::{PreviewInfo, Secret, WindowAction};
+use tuna_shell_host::fuzzy;
 
 use crate::audio_selection_service::Device;
 use crate::capture::Shot;
@@ -248,8 +249,8 @@ impl<T> std::ops::Deref for Same<T> {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Redraw {
     Nothing,
-    /// The compositor says where the previews are on every frame of the overview's motion. Only
-    /// what lies over them follows it.
+    /// The compositor says where the previews are on every frame of the overview's motion, and
+    /// where fingers are on every move. Only what follows those is drawn.
     Previews,
     All,
 }
@@ -275,6 +276,15 @@ impl Access {
     }
 }
 
+/// Where fingers on the touchpad have things.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Swipe {
+    pub workspace: Option<crate::dots::Swiped>,
+    /// The overview: 0 is the desktop, 1 the windows and 2 the app grid. With how many seconds it
+    /// takes to get there, once the fingers are gone.
+    pub overview: Option<(f32, Option<f32>)>,
+}
+
 /// One consistent view of the session.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Session {
@@ -292,6 +302,9 @@ pub struct Session {
     pub launcher: View,
     pub previews: Vec<PreviewInfo>,
     pub hovered: Option<u64>,
+    pub swipe: Swipe,
+    /// A window is dragged in the overview.
+    pub dragging: bool,
     /// The primary monitor.
     pub screen: (f32, f32),
     /// Alt+Tab, while it is up.
@@ -338,6 +351,8 @@ pub struct Session {
     pub brightness: Option<Level>,
     /// What the power menu offers.
     pub power: Vec<PowerAction>,
+    /// The administrator allows no lock screen.
+    pub never_locks: bool,
     /// The dialog over everything.
     pub dialog: Option<Dialog>,
     /// The question over everything.
@@ -372,8 +387,16 @@ pub struct Session {
     pub go_to: (u32, Option<Place>),
     /// The keyboard is on the banner.
     pub on_banner: bool,
+    /// The dialog asks whether to delete an app's data, and this is chosen now.
+    pub delete_data: Option<bool>,
+    /// The search finds apps by some of their letters too.
+    pub fuzzy: bool,
+    /// The clipboard and what was copied before.
+    pub clipboard: crate::clipboard::Clip,
     /// How the user wants everything to look.
     pub look: adw::shell::Look,
+    /// Which parts are over a blur, and their colours then.
+    pub glass: adw::shell::Glass,
     /// The fonts to look for, best first.
     pub fonts: String,
     /// The switches of the accessibility menu, and whether the top bar has its button.
@@ -403,9 +426,11 @@ impl Session {
         if self.locked || old.locked {
             return Redraw::All;
         }
-        let moved = self.previews != old.previews || self.hovered != old.hovered;
+        let moved =
+            self.previews != old.previews || self.hovered != old.hovered || self.swipe != old.swipe;
         let new = (std::mem::take(&mut self.previews), self.hovered.take());
         (old.previews, old.hovered) = Default::default();
+        old.swipe = self.swipe;
         let same = self == old;
         (self.previews, self.hovered) = new;
         match (same, moved) {
@@ -488,7 +513,17 @@ impl Session {
             .collect();
         // The apps are sorted by name, and this keeps that order.
         hits.sort_by_key(|(rank, _)| *rank);
-        hits.into_iter().take(limit).map(|(_, a)| a).collect()
+        let mut hits: Vec<_> = hits.into_iter().map(|(_, a)| a).collect();
+        if self.fuzzy {
+            let score = |a: &&App| fuzzy::app_score(&query, &a.name, &a.keywords);
+            let others = self.apps.iter().filter(|a| rank(a).is_none());
+            let mut others: Vec<_> = others.map(|a| (score(&a), a)).collect();
+            others.retain(|(score, _)| *score > 0.0);
+            others.sort_by(|a, b| b.0.total_cmp(&a.0));
+            hits.extend(others.into_iter().map(|(_, a)| a));
+        }
+        hits.truncate(limit);
+        hits
     }
 }
 
@@ -585,6 +620,12 @@ pub enum FieldKind {
     Plain { text: String },
 }
 
+impl FieldKind {
+    pub fn is_secret(&self) -> bool {
+        matches!(self, Self::Secret { .. })
+    }
+}
+
 impl Default for FieldKind {
     fn default() -> Self {
         Self::Secret { known: false }
@@ -665,6 +706,7 @@ pub struct RunCommand {
 /// A menu to open from the keyboard.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum OpenMenu {
+    Clipboard,
     Date,
     System,
 }
@@ -708,6 +750,12 @@ pub enum Cmd {
     DoNotDisturb(bool),
     /// Does what a notification offers.
     Invoke(u64, String),
+    /// Of the clipboard history. Prints without texts.
+    Clip(crate::clipboard::Request),
+    /// Answers the question of [`crate::removal`].
+    Remove(crate::removal::Answer),
+    /// Answers a question of [`crate::permits`], by its number.
+    Grant(u64, crate::client_grants::Choice),
     /// Answers a notification. Prints as redacted.
     ReplyTo(u64, Secret),
     /// Takes a notification out of the list, and its banner away.
@@ -995,6 +1043,16 @@ mod tests {
     fn search_ranks_and_ignores_blank_text() {
         let s = session();
         assert!(s.search("  ", 5).is_empty());
+        assert_eq!(s.search("file", 5)[0].id, "files");
+        assert!(s.search("zzzz", 5).is_empty());
+    }
+
+    #[test]
+    fn some_letters_find_an_app_only_when_that_is_on_and_after_the_others() {
+        let mut s = session();
+        assert!(s.search("fls", 5).is_empty());
+        s.fuzzy = true;
+        assert_eq!(s.search("fls", 5)[0].id, "files");
         assert_eq!(s.search("file", 5)[0].id, "files");
         assert!(s.search("zzzz", 5).is_empty());
     }

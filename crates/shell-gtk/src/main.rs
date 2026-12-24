@@ -113,6 +113,7 @@ mod battery;
 mod battery_gauge;
 mod blur;
 mod blur_my_shell;
+mod blur_state;
 mod brightness;
 mod brightness_service;
 mod bt_menu;
@@ -122,10 +123,13 @@ mod caffeine_tile;
 mod calendar;
 mod captive_portal;
 mod cli;
+mod client_grants;
 mod clipboard;
 mod clipboard_consent;
+mod clipboard_rules;
 mod close_dialog;
 mod cloud_drives;
+mod cloud_state;
 mod color_picker;
 mod compass_windows;
 mod consent;
@@ -154,6 +158,7 @@ mod i18n;
 mod ibus_lookup;
 mod ibus_panel;
 mod ibus_property_menu;
+mod idle_lock;
 mod image_types;
 mod input_sources;
 mod introspect_forward;
@@ -255,6 +260,7 @@ mod transient;
 mod tray;
 mod tray_identity;
 mod tray_switch;
+mod uninstall;
 mod updates;
 mod updates_tile;
 mod user_switch;
@@ -295,13 +301,15 @@ use consent_window::ConsentWindow;
 use logic::ClockFormat;
 
 pub(crate) const SHELL_SCHEMA: &str = "org.gnome.shell";
+/// Who logs, in the files Runa shares.
+const NAME: &str = "tuna-shell-gtk";
+const TOOLKIT: &str = "GTK";
 const INTERFACE_SCHEMA: &str = "org.gnome.desktop.interface";
 /// Tuna Desktop's scroll-mode keys (`share/glib-2.0/schemas`).
 const STRIP_SCHEMA: &str = "org.tuna.shell.strip";
 const A11Y_INTERFACE_SCHEMA: &str = "org.gnome.desktop.a11y.interface";
 const NOTIFICATIONS_SCHEMA: &str = "org.gnome.desktop.notifications";
 const COLOR_SCHEMA: &str = "org.gnome.settings-daemon.plugins.color";
-const SESSION_SCHEMA: &str = "org.gnome.desktop.session";
 const SCREENSAVER_SCHEMA: &str = "org.gnome.desktop.screensaver";
 
 fn release_version() -> &'static str {
@@ -3201,6 +3209,7 @@ fn take_screenshot(window: bool, notify: Rc<notify::NotifyUi>, done: screenshot_
                             // Gradia's hand-off when it is installed.
                             gradia::post_saved(
                                 &notify,
+                                "Screenshot",
                                 "Screenshot captured",
                                 &name,
                                 Some(&file),
@@ -4378,7 +4387,7 @@ fn build(app: &adw::Application) {
         .borrow()
         .attach_extension_search(extension_host.clone());
     // Tuna's opt-in Blur my Shell (org.tuna.shell.blur, off by default).
-    let shell_blur = blur::ShellBlur::new(&window, &overview_ui.borrow().dash_background(), &qs);
+    let shell_blur = blur::new(&window, &overview_ui.borrow().dash_background(), &qs);
     {
         // Blur my Shell's `power-saver`: no blur in the Power Saver profile.
         let blur = Rc::downgrade(&shell_blur);
@@ -4694,7 +4703,10 @@ fn build(app: &adw::Application) {
         }),
         Some(Rc::new(CompassWindows {
             shell: shell.clone(),
-            consent: windows_consent::Consent::new(app.upcast_ref(), windows_consent::settings()),
+            consent: windows_consent::Consent::new(
+                app.upcast_ref(),
+                client_grants::settings(client_grants::WINDOWS),
+            ),
             workspace_names: workspace_names.clone(),
         })),
     );
@@ -4709,7 +4721,7 @@ fn build(app: &adw::Application) {
             Rc::new(move |done| take_screenshot(true, notify_shot.clone(), done)),
             Rc::new(
                 move |summary: &str, body: &str, file: Option<&std::path::Path>| {
-                    gradia::post_saved(&notify_post, summary, body, file);
+                    gradia::post_saved(&notify_post, "Screenshot", summary, body, file);
                 },
             ),
             recorder.clone(),
@@ -5530,69 +5542,13 @@ fn build(app: &adw::Application) {
         std::mem::forget(pointer);
     }
 
-    // GNOME's idle and lock settings drive the compositor's idle lock
-    // (#63): sent now and on every change.
     {
-        let session = settings(SESSION_SCHEMA);
-        let screensaver = settings(SCREENSAVER_SCHEMA);
-        let interface = settings(INTERFACE_SCHEMA);
-        let a11y = settings(A11Y_INTERFACE_SCHEMA);
-        let lockdown_settings = settings(lockdown::SCHEMA);
-        let send: Rc<dyn Fn()> = {
-            let (shell, session, screensaver, interface, a11y) = (
-                shell.clone(),
-                session.clone(),
-                screensaver.clone(),
-                interface.clone(),
-                a11y.clone(),
-            );
-            Rc::new(move || {
-                let idle = session
-                    .as_ref()
-                    .map(|s| s.uint("idle-delay"))
-                    .unwrap_or(300);
-                let (enabled, delay) = screensaver
-                    .as_ref()
-                    .map(|s| (s.boolean("lock-enabled"), s.uint("lock-delay")))
-                    .unwrap_or((true, 0));
-                // GNOME's idle shield is a fade: reduced motion keeps it,
-                // and the slow-down factor stretches it (screenShield.js).
-                let fade_ms =
-                    tuna_shell_control::gsettings::motion_policy(interface.as_ref(), a11y.as_ref())
-                        .adjust_ms(logic::IDLE_FADE_MS as f64)
-                        .round() as u64;
-                let ms = logic::idle_lock_ms(idle, enabled, delay, fade_ms);
-                // Administrative lockdown (#357): a disabled lock screen
-                // never locks on idle (the compositor backstops this
-                // mapping by denying `Lock` and idle engagement itself).
-                let ms = if lockdown::read().entry_visibility().lock_screen {
-                    ms
-                } else {
-                    0
-                };
-                if let Some(dir) = std::env::var_os("XDG_RUNTIME_DIR") {
-                    let dir = std::path::PathBuf::from(dir);
-                    let temporary = dir.join(".tuna-idle-blank.tmp");
-                    let policy = format!("{}\n{}\n", u64::from(idle) * 1000, fade_ms);
-                    if std::fs::write(&temporary, policy).is_ok() {
-                        let _ = std::fs::rename(temporary, dir.join("tuna-idle-blank"));
-                    }
-                }
-                if let Some(control) = shell.borrow_mut().control.as_mut() {
-                    let _ = control.set_idle_timeout(ms);
-                }
-            })
-        };
-        send();
-        for settings in [session, screensaver, interface, a11y, lockdown_settings]
-            .into_iter()
-            .flatten()
-        {
-            let send = send.clone();
-            settings.connect_changed(None, move |_, _| send());
-            // Keep the settings object (and its signal) alive.
-            std::mem::forget(settings);
-        }
+        let shell = shell.clone();
+        idle_lock::follow(move |ms| {
+            if let Some(control) = shell.borrow_mut().control.as_mut() {
+                let _ = control.set_idle_timeout(ms);
+            }
+        });
     }
 
     // PanelMenu.Button.vfunc_hide: a panel button hidden under its open
@@ -5664,7 +5620,7 @@ fn build(app: &adw::Application) {
         let shell = shell.clone();
         clipboard_consent::Consent::new(
             app.upcast_ref(),
-            clipboard_consent::settings(),
+            client_grants::settings(client_grants::CLIPBOARD),
             Rc::new(move |request, allow| {
                 if let Some(control) = shell.borrow_mut().control.as_mut() {
                     let _ = control.clipboard_consent(request, allow);
@@ -5782,7 +5738,7 @@ fn build(app: &adw::Application) {
         };
         let chrome_apps = apps.clone();
         let shell_rc = shell.clone();
-        let blur_windows_sent: Rc<RefCell<Option<(u64, blur::WindowBlur)>>> = Rc::default();
+        let blur_windows_sent: Rc<RefCell<Option<(u64, blur_state::WindowBlur)>>> = Rc::default();
         let blur_style_sent: Rc<Cell<Option<SentBlurStyle>>> = Rc::default();
         let blur_parts_sent: Rc<RefCell<Option<SentBlurParts>>> = Rc::default();
         let static_blur_sent: Rc<Cell<Option<SentStaticBlur>>> = Rc::default();

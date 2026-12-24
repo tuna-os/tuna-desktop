@@ -233,6 +233,7 @@ fn toggles_of_extensions_can_be_hidden_and_moved() {
     let mut menu = open_menu(panel::system_menu, s);
     assert!(menu.runtime.find(&format!("extension-{n}")).is_some());
     menu.click(crate::tiles::EDIT);
+    menu.settle();
     let id = "extension:a:vpn";
     let row = format!("show-{id}");
     menu.runtime.update(|_, tx| tx.scroll_into_view(row));

@@ -15,7 +15,7 @@ use crate::quick_layout::{self as rules, QS_CATEGORIES, QsMove};
 use crate::services::{mobile_name, power_mode_name, wifi_name, wired_name};
 use crate::session::{Cmd, Quick, Session};
 use crate::words::{tr, trs};
-use crate::{caffeine, kbd_backlight, layout_mode, rfkill, updates};
+use crate::{caffeine, cloud_state, kbd_backlight, layout_mode, rfkill, updates};
 use tuna_extension::broker::Contribution;
 
 pub const SCHEMA: &str = "org.tuna.shell.quick-settings";
@@ -142,7 +142,7 @@ const PRIVACY: usize = 3;
 const OTHERS: &str = QS_CATEGORIES[PERSONALIZATION];
 
 /// In the order they have until the user changes it.
-const ALL: [Known; 14] = [
+const ALL: [Known; 15] = [
     tile("wifi", "wifi", CONNECTIVITY),
     tile("wired", "wired", CONNECTIVITY),
     tile("bluetooth", "bluetooth", CONNECTIVITY),
@@ -156,6 +156,7 @@ const ALL: [Known; 14] = [
     tile("airplane-mode", "airplane", CONNECTIVITY),
     tile("scrolling", "layout", DEVICE),
     tile("caffeine", "caffeine", DEVICE),
+    tile("cloud-drives", "cloud-drives", CONNECTIVITY),
     tile("updates", "updates", DEVICE),
 ];
 
@@ -175,6 +176,7 @@ fn title(id: &str) -> &'static str {
         "airplane-mode" => trs(rfkill::TITLE),
         "scrolling" => layout_mode::TITLE,
         "caffeine" => caffeine::TITLE,
+        "cloud-drives" => cloud_state::TITLE,
         _ => updates::TITLE,
     }
 }
@@ -345,8 +347,8 @@ mod tests {
         assert_eq!(tiles.hidden, ["extension:a:b"]);
         tiles.shift("wifi", QsMove::Up, &none);
         assert_eq!(tiles.layout[..3], ["extension:a:b", "wifi", "wired"]);
-        assert_eq!(tiles.place("wifi", &none), Some((1, 5)));
-        assert_eq!(tiles.place("wired", &none), Some((2, 5)));
+        assert_eq!(tiles.place("wifi", &none), Some((1, 6)));
+        assert_eq!(tiles.place("wired", &none), Some((2, 6)));
         let same = tiles.clone();
         tiles.shift("wifi", QsMove::Up, &none);
         assert_eq!(tiles, same, "it is the first of its group");
@@ -382,7 +384,7 @@ mod tests {
         menu.runtime.take_announcements();
         assert_eq!(menu.click("down-wifi"), moves);
         let said = menu.runtime.take_announcements();
-        assert_eq!(said[0].0, format!("{}, 2 of 5", title("wifi")));
+        assert_eq!(said[0].0, format!("{}, 2 of 6", title("wifi")));
         let back = [Cmd::MoveTile("wifi".into(), QsMove::Up)];
         assert_eq!(menu.click("up-wifi"), back);
         menu.click(EDIT);

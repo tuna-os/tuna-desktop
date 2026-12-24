@@ -77,8 +77,8 @@ These copies remain. Nothing wipes GLib's variants, key files, entries or D-Bus 
 | 7. `disable-show-password` hides the button that shows what is typed, here and on the lock screen | `tests.rs` |
 
 `runa/prompts` types a different random password into each dialog, and the stand-ins confirm what they
-received, and that they got no cancelled one. It searches the tree as `tuna-agent snapshot` prints
-it: names, descriptions and the text of plain fields, not what a password field gives as its text.
+received, and that they got no cancelled one. It searches the whole tree, with what a password field
+gives as its text (`runa/words`).
 
 `runa/prompts` has stand-ins for polkit, NetworkManager, GeoClue and a keyring ask, on buses of
 their own. The real ones were not tried, and neither were Orca, VPN
@@ -90,11 +90,24 @@ Still open, in an issue of its own: no pull request runs `cargo test` in `runa/`
 The shell's shortcuts, and so Super+L, do nothing while a question is open. That is the
 compositor's rule for windows that take all keys, in both shells.
 
+## Input methods
+
+While a password is asked for, in a question here, on the lock screen or in an app's password field,
+only the keyboard layouts are left of the input sources, as in GNOME (`Input::set_aside` in
+`runa/src/input.rs`): IBus is told to pass keys on, and shows nothing. Afterwards the source from
+before is back. `runa/methods` checks it with an input method that composes into every field.
+
+- Without any keyboard layout among the sources it is the US one, where GNOME leaves the input
+  method in use
+- Runa's own password fields send nothing to IBus: Rune turns text input off in them. From an app's
+  field IBus still hears each key and hands it back, as in GNOME. If it doesn't answer when it is
+  told to, it keeps the input method it had
+- As no text input is on, the on-screen keyboard doesn't come by itself over Runa's own password
+  fields
+
 ## Not there
 
 - The user's picture; the disc stays a symbol
-- Clipboard history and the list of windows ask for permission too, in the GTK shell. Runa has
-  neither, so nothing asks
 - What the portals ask, such as sharing the screen, is not the shell's to draw
 
 ## Check release builds

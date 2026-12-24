@@ -12,8 +12,8 @@ use std::time::{Duration, Instant};
 use gio::prelude::*;
 use tuna_shell_control::gsettings::settings;
 use tuna_shell_control::{
-    CloseDialogResponse, CommandStatus, MAX_WINDOW_ICON_GEOMETRIES, WindowAction,
-    WindowIconGeometry,
+    CloseDialogResponse, CommandStatus, MAX_WINDOW_ICON_GEOMETRIES, OVERVIEW_STATE_SCALE,
+    WORKSPACE_PROGRESS_SCALE, WindowAction, WindowIconGeometry,
 };
 use tuna_shell_host::apps::{self, AppEntry};
 use tuna_shell_host::control::{
@@ -25,15 +25,19 @@ use tuna_shell_host::notifications::{NotificationAction, NotificationCenter, Urg
 
 use crate::auth::{Auth, Timers};
 use crate::battery;
+use crate::blur::Blur;
 use crate::capture::{self, Shot, Taken};
+use crate::clipboard::{self, Clipboard};
 use crate::clock::{self, ClockSettings};
 use crate::commands;
+use crate::compass::{self, Windows};
 use crate::dates::Dates;
 use crate::device_dialog::Devices;
 use crate::displays::{self, Sources};
 use crate::dock::{self, Dock, Overlap, Plan};
 use crate::ext::Extensions;
 use crate::extras::Extras;
+use crate::idle_lock;
 use crate::indicators::{self, Place, Status};
 use crate::input::Input;
 use crate::keynav;
@@ -46,12 +50,14 @@ use crate::mount_operation::ShellMountOperation;
 use crate::mpris::Mpris;
 use crate::notify::NotifyUi;
 use crate::parts::{Part, Parts};
+use crate::permits::Permits;
 use crate::pictures::Pictures;
 use crate::power::{self, EndSession, Wanted};
 use crate::programs::{self, Asked, Programs};
 use crate::prompts::Prompts;
 use crate::removable_media::RemovableMedia;
 use crate::run_completion::{command_completion, completion_dirs, completion_prefix};
+use crate::screensaver;
 use crate::services::{Ask, Services, brightness_level};
 use crate::session::{
     Answer, App, Battery, Cmd, Dialog, Level, LockView, Osd, PowerAction, Redraw, RunCommand, Same,
@@ -66,7 +72,7 @@ use crate::tiles::{self, Tiles};
 use crate::tray::{Tray, TrayItem};
 use crate::window_attention::WindowAttention;
 use crate::words::{ntr, ptr, ptrs, tr, tr_or, trs};
-use crate::{attention, bus_names, captive_portal, keybindings, tray_switch};
+use crate::{attention, bus_names, captive_portal, gradia, keybindings, tray_switch};
 
 /// `osdWindow.HIDE_TIMEOUT` of GNOME Shell 51, and the workspace popup's `DISPLAY_TIMEOUT`.
 const OSD_TIMEOUT: Duration = Duration::from_millis(1500);
@@ -146,6 +152,7 @@ struct Core {
     shell: Option<gio::Settings>,
     /// The user's own order of quick settings.
     tiles: Option<gio::Settings>,
+    search: Option<gio::Settings>,
     launcher: Launcher,
     undo: Undo,
     /// What the shell itself says.
@@ -192,6 +199,11 @@ struct Core {
     activities_told: Option<(u64, (u32, u32))>,
     session_bus: Option<gio::DBusConnection>,
     end_session: Option<Rc<EndSession>>,
+    /// What the power menu could offer, if the administrator allows it.
+    power: Vec<PowerAction>,
+    lockdown: Option<gio::Settings>,
+    /// `org.gnome.ScreenSaver`, which other programs lock the session with.
+    screensaver: Option<Rc<screensaver::Service>>,
     /// The end-session dialog, and the seconds left of all it had.
     ending: Option<(Wanted, u32)>,
     /// The seconds left to keep a change of the displays.
@@ -211,6 +223,10 @@ struct Core {
     /// The icon that says that something knows where the user is.
     located: Option<String>,
     input: Option<Rc<Input>>,
+    clipboard: Clipboard,
+    permits: Permits,
+    /// What is blurred behind the shell.
+    blur: Option<Blur>,
     dock: Dock,
     dock_timer: Option<glib::SourceId>,
     /// While the dock shows the trash.
@@ -303,6 +319,7 @@ fn run(
         notifications: settings("org.gnome.desktop.notifications"),
         shell: settings("org.gnome.shell"),
         tiles: settings(tiles::SCHEMA),
+        search: settings("org.tuna.shell.search"),
         launcher,
         undo: undo.clone(),
         own,
@@ -336,6 +353,9 @@ fn run(
         activities_told: None,
         session_bus: None,
         end_session: None,
+        power: Vec::new(),
+        lockdown: settings("org.gnome.desktop.lockdown"),
+        screensaver: None,
         ending: None,
         displays: None,
         display_timer: None,
@@ -348,6 +368,9 @@ fn run(
         prompts: None,
         located: None,
         input: None,
+        clipboard: Clipboard::default(),
+        permits: Permits::default(),
+        blur: None,
         dock: Dock::default(),
         dock_timer: None,
         trash: None,
@@ -395,6 +418,22 @@ fn run(
     let shell = core.borrow().shell.clone();
     core.borrow_mut().dock = Dock::new(shell, dock_changed(&core));
     read_dock(&core);
+    let blur = {
+        let core = core.clone();
+        Blur::start(move || {
+            let core = core.clone();
+            glib::idle_add_local_once(move || refresh(&core));
+        })
+    };
+    core.borrow_mut().blur = Some(blur);
+    let clipboard = {
+        let core = core.clone();
+        Clipboard::new(move || {
+            let core = core.clone();
+            glib::idle_add_local_once(move || refresh(&core));
+        })
+    };
+    core.borrow_mut().clipboard = clipboard;
     crate::a11y::watch({
         let core = core.clone();
         move || {
@@ -403,6 +442,19 @@ fn run(
         }
     });
     watch_input_settings(&core);
+    {
+        let core = core.clone();
+        idle_lock::follow(move |ms| {
+            // A setting the shell writes signals while the core is taken.
+            let core = core.clone();
+            glib::idle_add_local_once(move || {
+                if let Some(control) = core.borrow_mut().control.as_mut() {
+                    let _ = control.set_idle_timeout(ms);
+                }
+            });
+        });
+    }
+    start_screensaver(&core);
     crate::magnifier_sync::start_sync();
     crate::magnifier_sync::start_zoom_requests();
     crate::switcher::watch({
@@ -650,6 +702,10 @@ fn refresh(core: &Shared) {
         }
     }
     let c = &mut *core.borrow_mut();
+    if let (Some(screensaver), Some(control)) = (&c.screensaver, &c.control) {
+        let locked = (!control.needs_snapshot()).then(|| control.locked());
+        screensaver.sync(locked, control.lock_screen_shown());
+    }
     follow_dock(core, c);
     let settings = c.clock.as_ref().map(clock_settings).unwrap_or_default();
     c.session.twelve_hour = settings.twelve_hour;
@@ -658,6 +714,7 @@ fn refresh(core: &Shared) {
     c.launcher.write(&mut c.session);
     read_extensions(c);
     tell_activities(c);
+    follow_lockdown(c);
     let accent = c.interface.as_ref().filter(|s| has(s, "accent-color"));
     c.session.accent = crate::background::accent(
         &accent.map_or_else(Default::default, |s| s.string("accent-color")),
@@ -670,6 +727,7 @@ fn refresh(core: &Shared) {
         night_light: boolean(&c.color, "night-light-enabled"),
         do_not_disturb: boolean(&c.notifications, "show-banners").map(|show| !show),
     };
+    c.session.fuzzy = boolean(&c.search, "fuzzy-app-search") == Some(true);
     c.session.tiles = Tiles::read(c.tiles.as_ref());
     if let Some(services) = &c.services {
         let extras = c.extras.as_ref();
@@ -722,12 +780,27 @@ fn refresh(core: &Shared) {
     }
     c.session.on_banner &= c.session.banner.is_some();
     crate::a11y::read(&mut c.session);
+    show_dialogs(c);
+    // After the dialogs, for it has to know when one asks for a password.
     if let Some(input) = c.input.clone() {
         c.session.input = input.follow(&c.session, c.control.as_mut());
     }
     if let Some(control) = c.control.as_mut() {
         crate::a11y::publish_reader(control);
     }
+    if let Some(blur) = &mut c.blur {
+        let saving = c.services.as_ref().is_some_and(|s| s.power_saver());
+        blur.power_saver(saving);
+        c.session.glass = blur.glass(c.session.overview);
+        c.control.iter_mut().for_each(|c| blur.send(c));
+    }
+    if c.session.locked {
+        c.clipboard.lock();
+        c.permits.dismiss();
+        c.launcher.removal.dismiss();
+    }
+    c.clipboard.follow(c.control.as_mut());
+    c.session.clipboard = c.clipboard.view.clone();
     follow_switcher(core, c);
     tell_icons(c);
     show_dialogs(c);
@@ -739,6 +812,46 @@ fn refresh(core: &Shared) {
     if redraw != Redraw::Nothing {
         (c.sink)(Arc::new(c.session.clone()), redraw);
     }
+}
+
+/// What the administrator allows now, in the menus and in a dialog that is open.
+fn follow_lockdown(c: &mut Core) {
+    c.session.never_locks = boolean(&c.lockdown, "disable-lock-screen") == Some(true);
+    let kept = boolean(&c.lockdown, "disable-log-out") == Some(true);
+    let power = c.power.iter().copied();
+    c.session.power = power.filter(|a| power::offers(*a, kept)).collect();
+    let denied = |(w, _): &mut (Wanted, u32)| !power::offers(w.action, kept);
+    if c.ending.take_if(denied).is_some() {
+        c.end_session.iter().for_each(|e| e.answer(None));
+    }
+}
+
+/// Lets other programs lock the session and hear that it is, as GNOME's settings daemon does.
+fn start_screensaver(core: &Shared) {
+    let lock = {
+        let core = core.clone();
+        move || {
+            let c = &mut *core.borrow_mut();
+            if boolean(&c.lockdown, "disable-lock-screen") == Some(true) {
+                eprintln!("runa-tuna: lock refused by administrator policy");
+                return Err("lock screen disabled by administrator");
+            }
+            let control = c.control.as_mut().ok_or("compositor unavailable")?;
+            let asked = control.lock().map(drop);
+            asked.map_err(|_| "compositor refused the lock request")
+        }
+    };
+    let active = {
+        let core = core.clone();
+        move || {
+            core.borrow()
+                .control
+                .as_ref()
+                .is_some_and(ControlClient::lock_screen_shown)
+        }
+    };
+    let served = screensaver::start(Rc::new(lock), Rc::new(active));
+    core.borrow_mut().screensaver = Some(served);
 }
 
 /// Has the dock come or go.
@@ -1128,7 +1241,7 @@ fn start_extras(core: &Shared) {
         let core = core.clone();
         Parts::new(move |part| go_to(&core, part), changed.clone())
     };
-    let extras = Extras::start(changed, notify);
+    let extras = Extras::start(changed, notify, core.borrow().own.clone());
     let c = &mut *core.borrow_mut();
     c.extras = Some(extras);
     c.light = Some(light);
@@ -1287,7 +1400,16 @@ fn tick_clock(core: &Shared) {
 fn watch_settings(core: &Shared) {
     let all = {
         let c = core.borrow();
-        [&c.interface, &c.color, &c.notifications, &c.shell, &c.tiles].map(Clone::clone)
+        [
+            &c.interface,
+            &c.color,
+            &c.notifications,
+            &c.shell,
+            &c.lockdown,
+            &c.tiles,
+            &c.search,
+        ]
+        .map(Clone::clone)
     };
     for s in all.into_iter().flatten() {
         let core = core.clone();
@@ -1351,7 +1473,10 @@ fn watch_control(core: &Shared) {
                 .as_ref()
                 .map(|c| c.connection_generation());
             let programs = source.borrow().programs.clone();
-            programs.iter().for_each(|p| p.control_changed(now));
+            for p in programs.iter() {
+                p.control_changed(now);
+                p.sync_compass_windows();
+            }
             if now != Some(generation) {
                 share(&source, |s, at| s.connected(now.unwrap_or(0), at));
                 authenticate(&source, Auth::reconnected);
@@ -1420,6 +1545,7 @@ fn handle(core: &Shared, message: Handled) {
         Handled::Overview { open: false } => {
             let c = &mut *core.borrow_mut();
             c.session.launcher.menu = None;
+            c.session.swipe.overview = None;
             set_app_grid(c, false);
         }
         Handled::DockOverlap {
@@ -1437,6 +1563,20 @@ fn handle(core: &Shared, message: Handled) {
             };
             core.borrow_mut().dock.overlaps(output, overlap);
         }
+        Handled::ClipboardHistory { current, items } => {
+            let c = &mut *core.borrow_mut();
+            if c.clipboard.update(current, items, c.session.look.still) {
+                rearm(core, &mut c.clipboard.flash_timer, clipboard::FLASH, |c| {
+                    c.clipboard.flash_timer = None;
+                    c.clipboard.view.lit = false;
+                });
+            }
+        }
+        Handled::ClipboardRevealed { id, text } => core.borrow_mut().clipboard.reveal(id, text),
+        Handled::ClipboardConsent(request) => core.borrow_mut().permits.clipboard(request),
+        Handled::WindowNearPanel(near) => {
+            core.borrow().blur.iter().for_each(|b| b.near(near));
+        }
         Handled::DockPressure { output } => {
             let c = &mut *core.borrow_mut();
             let outputs = c.control.as_ref().map_or(&[][..], |c| c.outputs());
@@ -1452,6 +1592,26 @@ fn handle(core: &Shared, message: Handled) {
                 limit: 1.0,
             };
             show_osd(core, &mut core.borrow_mut(), osd);
+        }
+        Handled::WorkspaceProgress {
+            position,
+            duration_us,
+        } => {
+            let at = position as f32 / WORKSPACE_PROGRESS_SCALE as f32;
+            let seconds = duration_us as f32 / 1e6;
+            core.borrow_mut().session.swipe.workspace = Some((at, seconds));
+        }
+        Handled::OverviewSwipe { state, settle_us } => {
+            let c = &mut *core.borrow_mut();
+            let at = state as f32 / OVERVIEW_STATE_SCALE as f32;
+            let settle = settle_us.map(|us| us as f32 / 1e6);
+            c.session.swipe.overview = Some((at, settle));
+            if settle.is_some() && c.session.overview && !c.session.searching {
+                set_app_grid(c, at >= 2.0);
+            }
+        }
+        Handled::OverviewWindowDrag(dragging) => {
+            core.borrow_mut().session.dragging = dragging;
         }
         Handled::WorkspacePopup { index, count } => {
             show_workspace(core, &mut core.borrow_mut(), index, count);
@@ -1765,11 +1925,37 @@ fn execute(core: &Shared, cmd: Cmd) {
             c.services.iter().for_each(|s| s.ask(ask.clone()));
             Ok(())
         }
+        (Cmd::Clip(request), Some(control)) => {
+            if c.clipboard.ask(request, control) {
+                rearm(core, &mut c.clipboard.type_timer, clipboard::TYPED, |c| {
+                    c.clipboard.type_timer = None;
+                    if let Some(control) = c.control.as_mut() {
+                        c.clipboard.keep(control);
+                    }
+                });
+            }
+            Ok(())
+        }
+        (Cmd::Remove(answer), _) => {
+            c.launcher.removal.answer(answer);
+            Ok(())
+        }
+        (Cmd::Grant(id, choice), control) => {
+            c.permits.answer(id, choice, control);
+            Ok(())
+        }
         (Cmd::CloseShortcuts, _) => {
             c.session.shortcuts = None;
             Ok(())
         }
-        (Cmd::Lock, Some(control)) => control.lock().map(drop),
+        (Cmd::Lock, Some(control)) => {
+            if c.session.never_locks {
+                eprintln!("runa-tuna: lock refused by administrator policy");
+                Ok(())
+            } else {
+                control.lock().map(drop)
+            }
+        }
         (Cmd::Power(action), _) => {
             if let Some(bus) = c.session_bus.clone() {
                 glib::spawn_future_local(async move { power::ask(&bus, action).await });
@@ -2016,6 +2202,15 @@ fn show_dialogs(c: &mut Core) {
     c.session.prompt = prompts.filter(|_| free).and_then(|p| p.first());
     if free && c.session.prompt.is_none() {
         c.session.dialog = prompts.and_then(|p| p.permission());
+        c.session.dialog = c.session.dialog.take().or_else(|| c.permits.dialog());
+    }
+    c.session.delete_data = None;
+    if free
+        && c.session.prompt.is_none()
+        && c.session.dialog.is_none()
+        && let Some((dialog, delete)) = c.launcher.removal.dialog()
+    {
+        (c.session.dialog, c.session.delete_data) = (Some(dialog), delete);
     }
     let stuck = c.stuck.iter().map(|r| {
         let name = r.app_id.as_deref().map(|id| {
@@ -2382,12 +2577,29 @@ fn start_programs(core: &Shared) {
             Some(request)
         }
     };
-    let programs = programs::start(Programs {
+    let programs = Programs {
         ask: Box::new(ask),
         overview: Box::new(overview),
         grab: Box::new(grab),
         token: Box::new(|| crate::tokens::mint(None)),
-    });
+    };
+    let lent = core.clone();
+    let asked = core.clone();
+    let windows = Windows {
+        control: Box::new(move |f| match lent.try_borrow_mut() {
+            Ok(mut c) => c.control.as_mut().map(f).is_some(),
+            Err(_) => false,
+        }),
+        ask: Box::new(move |app| {
+            let (core, app) = (asked.clone(), app.to_owned());
+            glib::idle_add_local_once(move || {
+                core.borrow_mut().permits.windows(app);
+                refresh(&core);
+            });
+        }),
+        names: compass::names(),
+    };
+    let programs = programs::start(programs, Some(Rc::new(windows)));
     core.borrow_mut().programs = Some(programs);
 }
 
@@ -2512,7 +2724,7 @@ fn join_session_bus(core: &Shared) {
             });
         }
         let offered = power::offered(&bus).await;
-        core.borrow_mut().session.power = offered;
+        core.borrow_mut().power = offered;
         core.borrow_mut().launcher.connect(&bus);
         core.borrow_mut().session_bus = Some(bus);
         refresh(&core);
@@ -2664,17 +2876,13 @@ fn taken(core: &Shared, taken: Option<Taken>) {
             let copy = &mut c.session.shot.copy;
             *copy = (copy.0.wrapping_add(1), Some(Same::new(image)));
         }
-        let mut center = c.center.lock().unwrap_or_else(|e| e.into_inner());
-        let title = tr_or("Screenshot Captured", "Screenshot captured");
-        let id = center.notify(
+        gradia::post_saved(
+            &c.own,
             &tr_or("Screen Capture", "Screenshot"),
-            &title,
+            &tr_or("Screenshot Captured", "Screenshot captured"),
             &body,
-            Vec::new(),
-            Urgency::Normal,
-            None,
+            file.as_deref(),
         );
-        center.set_source(id, "screenshot-recorded-symbolic", "");
     }
     refresh(core);
 }

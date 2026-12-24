@@ -20,6 +20,7 @@ use std::rc::{Rc, Weak};
 use gio::prelude::*;
 
 use crate::consent::{Choice, OnChoice, View};
+use crate::NAME;
 
 pub const LOCATION_SCHEMA: &str = "org.gnome.system.location";
 pub const ENABLED_KEY: &str = "enabled";
@@ -632,8 +633,8 @@ impl LocationAgent {
             10_000,
             gio::Cancellable::NONE,
             |res| match res {
-                Ok(_) => eprintln!("tuna-shell-gtk: location agent registered: {AGENT_ID}"),
-                Err(e) => eprintln!("tuna-shell-gtk: location agent not registered: {e}"),
+                Ok(_) => eprintln!("{NAME}: location agent registered: {AGENT_ID}"),
+                Err(e) => eprintln!("{NAME}: location agent not registered: {e}"),
             },
         );
     }

@@ -1,0 +1,443 @@
+#!/usr/bin/env python3
+"""Checks that Runa's parts move, by looking at them part of the way there.
+
+Usage: runa/motion GTK_BIN_DIR RUNA_BINARY [--out DIR] [PART...]
+
+A headless session in which everything is eight times slower than usual, by the
+variable that GNOME has for that. A motion counts when there is a picture that
+is neither the one before nor the one after it, and when nothing is drawn any
+more once it is over. Takes about three minutes. DIR gets the pictures. PART is
+one of grid, folder, launch, menus, messages, minimize, dots, overview and start.
+"""
+import argparse
+import json
+import os
+import subprocess
+import sys
+import tempfile
+import time
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT / "scripts" / "lib"))
+from PIL import Image, ImageChops, ImageStat  # noqa: E402
+from tuna_agent.session import Session  # noqa: E402
+
+SLOWER = 8
+SCREEN = (1280, 800)
+# The first ones want a desktop without windows.
+PARTS = ("grid", "folder", "launch", "menus", "messages", "minimize", "dots", "overview")
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser.add_argument("gtk", type=Path)
+    parser.add_argument("runa", type=Path)
+    parser.add_argument("--out", type=Path)
+    parser.add_argument("parts", nargs="*", choices=[[], *PARTS, "start"])
+    args = parser.parse_args()
+    with tempfile.TemporaryDirectory(prefix="runa-motion-") as folder:
+        folder = Path(folder)
+        out = (args.out or folder / "out").resolve()
+        out.mkdir(parents=True, exist_ok=True)
+        bins = folder / "bins"
+        bins.mkdir()
+        (bins / "tuna-compositor").symlink_to((args.gtk / "tuna-compositor").resolve(strict=True))
+        (bins / "tuna-shell-gtk").symlink_to(args.runa.resolve(strict=True))
+        os.environ["GNOME_SHELL_SLOWDOWN_FACTOR"] = str(SLOWER)
+        os.environ["TUNA_LIFECYCLE_COMMAND"] = str(folder / "command.json")
+        os.environ["TUNA_PROOF_SWIPE_INPUT"] = str(folder / "swipe.json")
+        parts = args.parts or [*PARTS, "start"]
+        if rest := [part for part in parts if part != "start"]:
+            session = Session.start(f"runa-motion-{os.getpid()}", SCREEN, bins)
+            if not checked(session, out, lambda: Check(session, folder, out).all(rest)):
+                return 1
+        if "start" in parts:
+            # Sessions of users start in the overview, those of tuna-agent on the desktop.
+            compositor = bins / "tuna-compositor"
+            real = compositor.resolve()
+            compositor.unlink()
+            compositor.write_text(f'#!/bin/bash\nexec "{real}" "$@" --startup-overview\n')
+            compositor.chmod(0o755)
+            session = Session.start(f"runa-motion-start-{os.getpid()}", SCREEN, bins)
+            if not checked(session, out, lambda: Check(session, folder, out).start()):
+                return 1
+    print("ok: nothing crashed")
+    return 0
+
+
+def checked(session, out, check):
+    """Whether it went well. Ends the session."""
+    try:
+        check()
+        log = (session.dir / "session.log").read_text(errors="replace")
+        assert "panicked" not in log, "a panic is in the log"
+        return True
+    except AssertionError as error:
+        print(f"FAIL: {error}", file=sys.stderr)
+        return False
+    finally:
+        for name in ("session.log", "state.json"):
+            if (session.dir / name).exists():
+                (out / name).write_bytes((session.dir / name).read_bytes())
+        session.stop()
+
+
+def python_with_gi():
+    """The interpreter for windows of GTK, which needn't be the one with Pillow."""
+    for python in (sys.executable, "python3.12", "python3.13", "python3.14", "/usr/bin/python3"):
+        try:
+            subprocess.run([python, "-c", "import gi"], check=True, capture_output=True)
+            return python
+        except (OSError, subprocess.CalledProcessError):
+            pass
+    sys.exit("motion: no Python with gi")
+
+
+def apart(a, b):
+    """How much two pictures differ, from 0 to 255."""
+    return max(ImageStat.Stat(ImageChops.difference(a, b)).mean)
+
+
+def first_light(column, rows):
+    """The first of these rows of a grey picture that isn't as dark as the overview."""
+    dark = column.getpixel((0, rows[0]))
+    return next((y for y in rows if abs(column.getpixel((0, y)) - dark) > 12), None)
+
+
+class Check:
+    def __init__(self, session, folder, out):
+        self.session, self.files, self.out = session, folder, out
+        self.python = python_with_gi()
+        self.swipes = 0
+        self.pressing = None
+
+    # What the session is asked.
+
+    def state(self):
+        return json.loads((self.session.dir / "state.json").read_text())
+
+    def run(self, *argv):
+        self.session.run(list(argv), check=True)
+
+    def key(self, *keys):
+        self.run("xdotool", "key", *keys)
+
+    def pointer(self, x, y, *more):
+        self.run("xdotool", "mousemove", str(int(x)), str(int(y)), *more)
+
+    def setting(self, schema, key, value):
+        self.run("gsettings", "set", schema, key, value)
+
+    def picture(self, at=(0, 0, *SCREEN)):
+        path = self.files / "now.png"
+        self.run("scrot", "--overwrite", str(path))
+        x, y, width, height = at
+        return Image.open(path).convert("RGB").crop((x, y, x + width, y + height))
+
+    def wait(self, what, check, seconds=15):
+        end = time.monotonic() + seconds
+        while time.monotonic() < end:
+            try:
+                if found := check():
+                    return found
+            except (ValueError, KeyError, IndexError):
+                pass  # it was being written
+            time.sleep(0.05)
+        raise AssertionError(what)
+
+    def rests(self, what):
+        """Nothing is drawn for a second. The clock may change once meanwhile."""
+        # The pointer turns for up to 15 seconds after an app was started.
+        self.wait("the pointer is busy", lambda: not self.state()["startup"]["busy"], 20)
+        for _ in range(12):
+            before = self.state()["rendered_frames"]
+            time.sleep(1.0)
+            if self.state()["rendered_frames"] - before <= 2:
+                return
+        raise AssertionError(f"{what}: something is still drawn")
+
+    def swipe(self, phase, dx=0, dy=0, at=0):
+        self.swipes += 1
+        body = dict(phase=phase, dx=dx, dy=dy, time=at, sequence=self.swipes)
+        new = self.files / "swipe.new"
+        new.write_text(json.dumps(body))
+        new.replace(self.files / "swipe.json")
+        self.wait("the swipe arrives", lambda: self.state().get("proof_swipe_sequence") == self.swipes)
+
+    def window(self, title, size):
+        self.session.launch(["env", f"TUNA_TEST_SIZE={size}", self.python,
+                             str(ROOT / "scripts/lib/tuna-test-window.py"), title])
+        return self.opened(f"tuna-test-{title.lower()}")
+
+    def opened(self, name):
+        windows = lambda: [w for w in self.state()["windows"] if w["app_id"] == name]  # noqa: E731
+        return self.wait(f"{name} opens", windows)[0]["id"]
+
+    # What is checked.
+
+    def fades(self, what, at, act, seconds, wait=0.0):
+        """`act` makes the words here come or go within so many seconds, and not at once, whatever
+        moves behind them."""
+        self.rests(what)
+        seen = lambda: self.picture(at).convert("L").getextrema()[1]  # noqa: E731
+        first = seen()
+        act()
+        start, values = time.monotonic(), []
+        while (now := time.monotonic() - start) < (seconds + wait) * SLOWER + 1.5:
+            values.append((now, seen()))
+        self.pressed()
+        self.rests(what)
+        last = seen()
+        low, high = sorted((first, last))
+        assert high - low > 80, f"{what}: nothing changes, {first} to {last}"
+        tenth = (high - low) / 10
+        between = [(t, v) for t, v in values if low + tenth < v < high - tenth]
+        assert between, f"{what}: it is there at once"
+        took = between[-1][0] - between[0][0]
+        assert took > seconds * SLOWER / 4, f"{what}: it takes {took:.1f} s only"
+        some = ", ".join(f"{v} at {t:.1f} s" for t, v in between[::max(1, len(between) // 4)])
+        print(f"ok: {what}: from {first} to {last}, {some}", flush=True)
+
+    def moves(self, what, at, act, seconds, wait=0.0):
+        """`act` changes this part of the screen within so many seconds, and not at once."""
+        self.rests(what)
+        before = self.picture(at)
+        act()
+        pictures, end = [], time.monotonic() + (seconds + wait) * SLOWER + 1.5
+        start = time.monotonic()
+        # tuna-agent needs a moment to find a control.
+        end += 3.0 if self.pressing else 0.0
+        while time.monotonic() < end:
+            pictures.append((time.monotonic() - start, self.picture(at)))
+        self.pressed()
+        self.rests(what)
+        after = self.picture(at)
+        whole = apart(before, after)
+        peak = max(max(apart(p, before) for _, p in pictures), whole)
+        name = "".join(c if c.isalnum() else "-" for c in what)
+        before.save(self.out / f"{name}-0.png")
+        after.save(self.out / f"{name}-2.png")
+        assert peak > 0.05, f"{what}: nothing changes"
+        between = [(t, p) for t, p in pictures
+                   if min(apart(p, before), apart(p, after)) > 0.12 * peak]
+        assert between, f"{what}: it is there at once"
+        between[len(between) // 2][1].save(self.out / f"{name}-1.png")
+        first, last = between[0][0], between[-1][0]
+        print(f"ok: {what}: {len(between)} pictures of the way, {first:.1f} to {last:.1f} s", flush=True)
+        return between
+
+    def all(self, parts):
+        for part in parts:
+            getattr(self, part)()
+            if self.state()["overview_open"]:
+                self.key("super")
+                self.wait("the overview closes", lambda: not self.state()["overview_open"])
+
+    def start(self):
+        """The search falls and the dash rises after it, as the session starts."""
+        middle, entry, dash = 640, [], []
+        begin = time.monotonic()
+        while (now := time.monotonic() - begin) < 1.0 * SLOWER + 2:
+            column = self.picture((middle, 0, 1, SCREEN[1])).convert("L")
+            entry.append((now, first_light(column, range(33, 200))))
+            dash.append((now, first_light(column, range(664, 799))))
+        self.rests("the start")
+        self.picture().save(self.out / "start.png")
+        for name, seen in (("the search", entry), ("the dash", dash)):
+            places = sorted({place for _, place in seen if place is not None})
+            assert len(places) > 3, f"{name} doesn't come by degrees: {seen}"
+        end = {name: next(t for t, place in seen if place == seen[-1][1])
+               for name, seen in (("search", entry), ("dash", dash))}
+        assert end["search"] < end["dash"], f"the dash isn't the last: {end}"
+        print(f"ok: the search is there after {end['search']:.1f} s, and the dash after {end['dash']:.1f} s")
+
+    def minimize(self):
+        """The compositor knows where each window's own icon is. As in GNOME, a window goes to a
+        corner of the screen all the same: that one's compositor doesn't use the places of Wayland's
+        windows either (docs/parity/P-AN-03.md)."""
+        self.window("Other", "300x200")
+        # It minimizes itself when it is told to.
+        self.session.launch([self.python, str(ROOT / "scripts/lib/tuna-window-lifecycle-client.py")])
+        window = self.opened("tuna-window-lifecycle-proof")
+        self.key("super")
+        icons = self.wait("the icon of each window is known", lambda: {
+            row[0]: row[1:] for row in self.state()["dash_icon_targets"]
+            if len(self.state()["dash_icon_targets"]) == 2})
+        x, y, width, height = icon = icons[window]
+        assert len({tuple(i) for i in icons.values()}) == 2, f"two apps share an icon: {icons}"
+        time.sleep(0.4 * SLOWER + 1)
+        self.pointer(x + width / 2, y + height / 2, "click", "1")
+        self.wait("a press there goes to the window", lambda: not self.state()["overview_open"]
+                  and self.state()["focused"] == window)
+        self.pointer(5, 500)
+        command = self.files / "command.new"
+        command.write_text(json.dumps(dict(action="minimize", generation=1)))
+        command.replace(self.files / "command.json")
+        going = lambda: [w for w in self.state()["window_lifecycle"]["minimizing"]  # noqa: E731
+                         if 0.1 < w["alpha"] < 0.95]
+        now = self.wait("the window is seen on its way", going)[0]
+        assert now["icon"] == [0, 0, 0, 0], f"it goes to {now['icon']}"
+        print(f"ok: a minimized window is seen at {now['rect']}, and its icon is at {icon}", flush=True)
+        self.wait("it is gone", lambda: not self.state()["window_lifecycle"]["minimizing"])
+
+    def pill(self):
+        """Where the light part of the Activities button is, from its left to its right."""
+        part = self.picture((0, 8, 90, 16)).convert("L")
+        lit = [x for x in range(part.width) if part.getpixel((x, 8)) > 160]
+        return (lit[0], lit[-1]) if lit else (0, 0)
+
+    def dots(self):
+        """The pill follows fingers between workspaces, and goes on when they let go."""
+        self.window("Two", "300x200")
+        self.rests("the windows are there")
+        left = self.pill()
+        self.swipe("begin")
+        seen = []
+        for step in range(4):
+            self.swipe("update", dx=-60, at=20 * step + 20)
+            time.sleep(0.3)
+            seen.append(self.pill())
+        assert len(set(seen)) >= 3 and seen[-1] != left, f"the pill doesn't follow: {left}, {seen}"
+        self.swipe("end", at=120)
+        time.sleep(0.4)
+        going = self.pill()
+        self.rests("the dots")
+        there = self.pill()
+        assert there != left, "the workspace is the same"
+        assert going not in (left, there), f"the pill jumps: {left}, {going}, {there}"
+        print(f"ok: the pill follows the fingers: {left}, {seen}, {going}, {there}")
+        self.moves("the pill goes with a key", (0, 0, 100, 32),
+                   lambda: self.key("super+Prior"), 0.25)
+
+    def overview(self):
+        bar = (300, 4, 200, 24)
+        self.moves("the bar gets clear in the overview", bar, lambda: self.key("super"), 0.25)
+        dash = self.wait("the dash is there", lambda: self.state()["dash_icon_targets"])
+        x, y, width, height = dash[0][1:]
+        self.moves("a name fades in over the dash", (int(x) - 100, int(y) - 65, 264, 44),
+                   lambda: self.pointer(x + width / 2, y + height / 2), 0.15, 0.3)
+        self.moves("and out", (int(x) - 100, int(y) - 65, 264, 44),
+                   lambda: self.pointer(5, 500), 0.1)
+
+    def grid(self):
+        words = (520, 466, 130, 26)
+        self.key("super")
+        time.sleep(0.4 * SLOWER)
+        self.fades("the app grid fades in", words, lambda: self.key("super+a"), 0.4, 0.1)
+        self.fades("and out", words, lambda: self.press("Show Apps"), 0.4, 3.0 / SLOWER)
+
+        def pull():
+            self.swipe("begin")
+            for step in range(5):
+                self.swipe("update", dy=-40, at=20 * step + 20)
+
+        # How bright the words are, whichever row they are on.
+        seen = lambda: self.picture((100, 250, 1080, 410)).convert("L").getextrema()[1]  # noqa: E731
+        self.pointer(5, 500)
+        self.rests("the pointer")
+        none = seen()
+        pull()
+        self.rests("what the fingers hold")
+        self.picture().save(self.out / "pulled.png")
+        held = seen()
+        self.swipe("end", at=120)
+        time.sleep(0.4 * SLOWER + 1)
+        self.rests("the app grid")
+        there = seen()
+        self.picture().save(self.out / "let-go.png")
+        assert none + 20 < held < there - 20, f"the app grid isn't with the fingers: {none}, {held}, {there}"
+        print(f"ok: the app grid is with the fingers: {none}, {held} and {there}", flush=True)
+
+    def app(self, name, title, command):
+        apps = self.session.dir / "home/.local/share/applications"
+        apps.mkdir(parents=True, exist_ok=True)
+        (apps / f"{name}.desktop").write_text(
+            f"[Desktop Entry]\nType=Application\nName={title}\nExec={command}\n"
+            "Icon=org.gnome.Calculator\n")
+
+    def press(self, target):
+        """Presses a control of the shell by its name, without waiting for what that does."""
+        argv = [self.python, str(ROOT / "scripts/tuna-agent"), "click", target,
+                "--name", self.session.dir.name]
+        self.pressing = target, subprocess.Popen(argv, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+
+    def pressed(self):
+        if self.pressing:
+            (target, agent), self.pressing = self.pressing, None
+            said = agent.communicate(timeout=30)[0].decode().strip()
+            assert agent.returncode == 0, f"{target} can't be pressed: {said}"
+
+    def apps(self):
+        for i in range(3):
+            self.app(f"org.tunaos.Motion{i}", f"Motion {i}", "sleep 5")
+
+    def folder(self):
+        self.apps()
+        folders = "org.gnome.desktop.app-folders"
+        path = f"{folders}.folder:/org/gnome/desktop/app-folders/folders/motion/"
+        self.setting(path, "name", "Moving")
+        self.setting(path, "apps", str([f"org.tunaos.Motion{i}.desktop" for i in range(2)]))
+        self.setting(folders, "folder-children", "['motion']")
+        self.key("super+a")
+        self.rests("the grid")
+        whole = (200, 40, 880, 740)
+        self.moves("a folder grows out of its icon", whole,
+                   lambda: self.press("button:Moving"), 0.2)
+        self.moves("and goes back into it", whole, lambda: self.key("Escape"), 0.2)
+
+    def launch(self):
+        self.apps()
+        self.key("super+a")
+        time.sleep(0.5 * SLOWER)
+        self.rests("the grid")
+        self.press("button:Motion 2")
+        zoom = lambda: [layer["rect"] for layer in self.state()["layers"]  # noqa: E731
+                        if layer["namespace"] == "tuna-shell-launch-zoom"]
+        x, y, width, height = self.wait("it grows on a surface of its own", zoom)[0]
+        self.picture().save(self.out / "launch.png")
+        # How many pixels have the orange of its icon, however faint.
+        orange = []
+        while zoom():
+            red, _, blue = self.picture((x, y, width, height)).split()
+            more = ImageChops.subtract(red, blue).histogram()
+            orange.append(sum(more[40:]))
+        self.pressed()
+        assert max(orange) > 2 * orange[0], f"it doesn't grow: {orange}"
+        assert len([n for n in orange if orange[0] < n < max(orange)]) > 1, f"it jumps: {orange}"
+        print(f"ok: an app that starts grows and fades: {orange}", flush=True)
+        self.rests("the launch")
+
+    def menus(self):
+        corner = (820, 32, 460, 560)
+        system = (1240, 16)
+        self.moves("quick settings unfold", corner,
+                   lambda: self.pointer(*system, "click", "1"), 0.15)
+        press = lambda: self.press("button:Power Off Menu")  # noqa: E731
+        opening = self.moves("a part of them opens", corner, press, 0.4)
+        self.moves("and closes", corner, press, 0.4)
+        assert opening[-1][0] - opening[0][0] > 0.5, "it opens faster than GNOME's"
+        self.moves("they fold up with the button", corner,
+                   lambda: self.pointer(*system, "click", "1"), 0.15)
+
+    def messages(self):
+        def send(app, title):
+            self.run("gdbus", "call", "--session", "--dest", "org.freedesktop.Notifications",
+                     "--object-path", "/org/freedesktop/Notifications",
+                     "--method", "org.freedesktop.Notifications.Notify",
+                     app, "0", "", title, "More", "[]", "{}", "5000")
+
+        self.setting("org.gnome.desktop.notifications", "show-banners", "false")
+        for title in ("One", "Two"):
+            send("Group", title)
+        send("Single", "Alone")
+        left = (250, 40, 420, 420)
+        self.pointer(640, 16, "click", "1")
+        self.rests("the date menu")
+        self.moves("a group of notifications opens", left, lambda: self.press("button:Group"), 0.2)
+        self.moves("a notification comes", left, lambda: send("Third", "New"), 0.1)
+        self.key("Escape")
+
+
+if __name__ == "__main__":
+    sys.exit(main())
