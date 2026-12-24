@@ -12,6 +12,17 @@
 - proof:D-MODES
 - proof:D-MIRROR-DISABLE
 - proof:D-LAYOUT-KEEP
+- proof:D-VRR
+- cargo:vrr_is_off_unless_the_flag_is_exactly_one
+- cargo:vrr_wants_one_window_opaque_over_the_whole_output
+- cargo:vrr_names_what_rules_it_out
+- cargo:vrr_follows_the_fullscreen_window
+- cargo:vrr_leaves_a_connector_without_support_alone
+- cargo:vrr_asks_a_refusing_kernel_again_only_for_a_new_scene
+- cargo:vrr_goes_off_when_the_first_commit_with_it_fails
+- cargo:vrr_refused_off_stays_reported_on_until_the_kernel_takes_it
+- cargo:vrr_goes_off_with_the_vt_the_mode_and_the_output
+- cargo:variable_refresh_reports_and_waits_for_no_fixed_interval
 - cargo:display_settings_requests_are_checked
 - cargo:display_settings_apply_requested_modes_and_disabled_outputs
 - cargo:display_rotation_validates_mutter_transforms
@@ -45,6 +56,8 @@ P-DS-03 adds capability-gated SDR/BT.2100 colour modes and commit-aware persiste
 its separate colour runtime qualification is recorded there.
 `org.gnome.Shell` `ShowMonitorLabels`/`HideMonitorLabels` (allowlisted callers only) put a large label in the top-left corner of each named monitor, per caller as `osdMonitorLabeler.js` and dropped when the caller leaves the bus (`crates/shell-gtk/src/monitor_labels.rs`, `shell_dbus.rs`);
 the call parsing and per-caller merge are unit-tested, the layer-surface drawing has no nested or VM gate yet ([#1187](https://github.com/tuna-os/tuna-desktop/issues/1187)).
+Variable refresh rate is opt-in (`TUNA_VRR=1`, `crates/compositor/src/drm/vrr.rs`, [#2659](https://github.com/tuna-os/tuna-desktop/issues/2659)): on only while one opaque fullscreen window is all a capable output shows, with presentation feedback reporting a variable refresh;
+the decision, its transitions and a refused property change are unit-tested, while D-VRR (drm-smoke) shows only that the flag is harmless on vkms, which has no VRR, so VRR itself is unproven without a physical monitor;
 Unproven/different: Mutter advertises a wl_output per mirrored monitor where Tuna advertises the leader only;
 Mutter's synthesized fallback modes for `scaling mode` connectors, VRR modes, physical layout mode, underscanning and native-SDR colour mode 2 are not offered;
 the nested output exposes only its window-size mode and cannot rotate, and rotation has no DRM runtime gate ([#340](https://github.com/tuna-os/tuna-desktop/issues/340), rotation from [#345](https://github.com/tuna-os/tuna-desktop/issues/345))

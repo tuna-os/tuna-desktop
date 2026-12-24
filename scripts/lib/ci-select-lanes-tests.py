@@ -999,6 +999,13 @@ class Selection(unittest.TestCase):
                          "crates/compositor/examples/tuna-scanout-client.rs"):
                 self.assertIn("drm-smoke", pr(path, run=run), (path, run))
 
+    def test_vrr_always_runs_drm_smoke(self):
+        # #2659: D-VRR is the only session with it.
+        for run in range(len(m.ROTATION)):
+            lanes = pr("crates/compositor/src/drm/vrr.rs", run=run)
+            self.assertIn("drm-smoke", lanes, run)
+            self.assertIn("hotplug", lanes, run)
+
     def test_the_input_thread_always_runs_drm_smoke(self):
         # #1931: D-INPUT-THREAD is its only proof on real libinput.
         for run in range(len(m.ROTATION)):

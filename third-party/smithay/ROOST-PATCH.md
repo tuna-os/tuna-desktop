@@ -1063,20 +1063,28 @@ queue_buffer wraps its slot in. The isolated diff applies on top of
 SLEEP-RESET-API-PATCH.diff and NATIVE-HDR-API-PATCH.diff and is retained in
 DIRECT-SCANOUT-API-PATCH.diff.
 
+Issue #2659 changes AtomicDrmSurface::use_vrr in
+src/backend/drm/surface/atomic.rs. Its atomic tests ran on the state before
+the change, so a kernel that refuses VRR_ENABLED was noticed only when the
+page flip failed, and a change that needs a modeset was committed without
+one. The tests now carry the requested value. The public API is unchanged.
+The isolated diff is retained in VRR-TEST-STATE-PATCH.diff.
+
 ## Patch count
 
-There are 52 `*-PATCH.diff` files in this directory: the 47 re-applied at the
+There are 54 `*-PATCH.diff` files in this directory: the 47 re-applied at the
 0.7.1 re-vendor (none was merged into another or dropped; the "48" in notes
-from before it does not match the files then on disk), plus five made
+from before it does not match the files then on disk), plus seven made
 against 0.7.1: X11-SELECTION-API-PATCH.diff (#587),
 X11-MODAL-STATE-PATCH.diff (#498), WL-SEAT-10-PATCH.diff (#364),
-EGL-ROBUSTNESS-API-PATCH.diff, for GPU reset recovery (#1639), and
-DIRECT-SCANOUT-API-PATCH.diff (#1045).
+EGL-ROBUSTNESS-API-PATCH.diff, for GPU reset recovery (#1639),
+DIRECT-SCANOUT-API-PATCH.diff (#1045), VIEWPORT-EXISTS-ERROR-PATCH.diff and
+VRR-TEST-STATE-PATCH.diff (#2659).
 
-In addition to those 52 diffs, several in-tree changes in
+In addition to those 54 diffs, several in-tree changes in
 `third-party/smithay/` have no `*-PATCH.diff` file (and `MIPMAP-MINIFY-PATCH.diff`
 only holds a follow-up delta on top of an earlier un-diffed commit). A future
-re-vendor must re-apply the 52 diffs **and** preserve or re-apply every
+re-vendor must re-apply the 54 diffs **and** preserve or re-apply every
 un-diffed change below (or extract isolated diffs against upstream first):
 
 - `src/wayland/compositor/tree.rs` (commit `586e3a310`, issue #203):
@@ -1169,6 +1177,7 @@ Roost's shell; "tuna-specific" means keep it local.
 | UNSCALED-NEAREST-PATCH | tuna-specific | Sampling choice for Roost's scaling policy. |
 | VIEWPORT-EXISTS-ERROR-PATCH | upstream candidate | Raises `viewport_exists` on the object that defines it. |
 | WINDOW-TYPE-API-PATCH | upstream candidate | Completes EWMH window-type atoms; no match in tree is exhaustive. |
+| VRR-TEST-STATE-PATCH | upstream candidate | `use_vrr` tests the state it is about to commit. |
 | WL-SEAT-10-PATCH | upstream candidate | Seat-driven key repeat for wl_seat version 10; the compositor's loop calls it. |
 | X11-ACTIVE-WINDOW-API-PATCH | upstream candidate | `_NET_ACTIVE_WINDOW` support in the XWM. |
 | X11-DEMANDS-ATTENTION-API-PATCH | upstream candidate | Demands-attention state in the XWM. |

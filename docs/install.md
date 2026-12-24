@@ -10,7 +10,9 @@
 > KMS cursor plane instead where one can show the pointer; it is off by
 > default ([ADR 0015](adr/0015-off-main-loop-hardware-cursor.md)).
 > `TUNA_DIRECT_SCANOUT=1`, also off by default, lets the display read a
-> fullscreen client's buffer directly instead of compositing it.
+> fullscreen client's buffer directly instead of compositing it. `TUNA_VRR=1`,
+> off by default too, uses a monitor's variable refresh rate while one
+> fullscreen window is all it shows; no physical monitor has qualified it yet.
 
 ## Test-drive in a VM (one command)
 

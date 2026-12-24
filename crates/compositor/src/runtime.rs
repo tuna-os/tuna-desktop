@@ -4494,6 +4494,9 @@ impl Runtime {
             if let Some(outputs) = drm.direct_scanout() {
                 doc["direct_scanout"] = serde_json::json!(outputs);
             }
+            if let Some(outputs) = drm.vrr() {
+                doc["vrr"] = serde_json::json!(outputs);
+            }
         }
         let doc = crate::grid_trace::operation(&self.state, "state_serialize", || doc.to_string());
         publisher.publish(doc);
@@ -8768,7 +8771,7 @@ impl Runtime {
         if let Some(mut queued) = flip.flip {
             queued.feedback.presented::<_, Monotonic>(
                 time,
-                smithay::wayland::presentation::Refresh::fixed(flip.refresh),
+                crate::frame_timing::flip_refresh(flip.refresh, flip.varies),
                 flip.sequence,
                 flags,
             );
@@ -10595,6 +10598,18 @@ impl Runtime {
                             callbacks,
                         }
                     };
+                    // Before the frame is tested or queued: its commit
+                    // carries the change (#2659).
+                    if out.vrr.is_some() {
+                        let window = crate::drm::vrr::sole_window(
+                            &elements.elements,
+                            &elements.owners,
+                            view.scale,
+                            Rectangle::from_size(logical),
+                        )
+                        .filter(|id| self.manager.is_fullscreen(*id));
+                        out.vrr_frame(zoom_plan.is_some(), &signature, SCENE_PASS, window);
+                    }
                     // One opaque client buffer is all there is to show (#1045):
                     // the plane reads it itself.
                     let client_frame = out.client_frame(
@@ -10628,6 +10643,7 @@ impl Runtime {
                             if let Some(direct) = &mut out.direct_scanout {
                                 direct.refuse(format, &e.to_string());
                             }
+                            out.vrr_commit_failed(&e.to_string());
                             out.last_frame = None;
                             out.damage_tracker = None;
                             owed = true;
@@ -10635,6 +10651,9 @@ impl Runtime {
                         }
                         if let Some(direct) = &mut out.direct_scanout {
                             direct.queued(true);
+                        }
+                        if let Some(vrr) = &mut out.vrr {
+                            vrr.queued();
                         }
                         out.trace_wake_submission();
                         out.pending = true;
@@ -10853,6 +10872,7 @@ impl Runtime {
                         queued_flip,
                     ) {
                         eprintln!("tuna-compositor: drm: queue_buffer {}: {e}", out.name);
+                        out.vrr_commit_failed(&e.to_string());
                         // Never reuse history after an unsubmitted partial update.
                         out.last_frame = None;
                         out.damage_tracker = None;
@@ -10871,6 +10891,9 @@ impl Runtime {
                     }
                     if let Some(direct) = &mut out.direct_scanout {
                         direct.queued(false);
+                    }
+                    if let Some(vrr) = &mut out.vrr {
+                        vrr.queued();
                     }
                     out.mode_committed();
                     out.trace_wake_submission();
@@ -10945,6 +10968,18 @@ impl Runtime {
             })
     }
 
+    /// Whether the primary output's refresh interval varies now (#2659).
+    fn refresh_varies(&self) -> bool {
+        #[cfg(feature = "drm")]
+        if let Backend::Drm(drm) = &self.backend {
+            return self
+                .state
+                .primary_output_name()
+                .is_some_and(|name| drm.refresh_varies(&name));
+        }
+        false
+    }
+
     /// Dispatch what a skipped timing-only frame owed (#1180): frame
     /// callbacks and the refresh cycle, at most once per refresh, as
     /// [`power_save_flip`] does for a dummy flip. No scanout, no
@@ -10961,7 +10996,9 @@ impl Runtime {
         {
             return;
         }
-        if power_save_flip(&mut self.state, &self.manager, throttled) {
+        // A flip's cycle looks one refresh ahead; this one has no flip.
+        let lookahead = crate::frame_timing::idle_lookahead(interval, self.refresh_varies());
+        if flipless_cycle(&mut self.state, &self.manager, throttled, lookahead) {
             self.timing_beat = Some(now);
             self.timing_waiting = false;
         }
@@ -11041,13 +11078,27 @@ fn power_save_flip(
     manager: &WindowManager,
     throttled: &[smithay::reexports::wayland_server::protocol::wl_surface::WlSurface],
 ) -> bool {
-    let Some(output) = state.primary_output() else {
+    let refresh = state
+        .primary_output()
+        .map(|output| crate::frame_timing::refresh_of(&output));
+    refresh.is_some_and(|refresh| flipless_cycle(state, manager, throttled, refresh))
+}
+
+/// A refresh cycle without a scanout: the frame callbacks, fifo barriers
+/// and commit timers due within `lookahead`. False without an output.
+fn flipless_cycle(
+    state: &mut State,
+    manager: &WindowManager,
+    throttled: &[smithay::reexports::wayland_server::protocol::wl_surface::WlSurface],
+    lookahead: Duration,
+) -> bool {
+    if state.primary_output().is_none() {
         return false;
-    };
+    }
     send_frame_callbacks(state, manager, throttled);
     let roots = crate::frame_timing::frame_roots(state, manager);
     let time = state.presentation_now();
-    state.refresh_cycle(&roots, time, crate::frame_timing::refresh_of(&output));
+    state.refresh_cycle(&roots, time, lookahead);
     true
 }
 

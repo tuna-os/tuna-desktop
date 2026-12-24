@@ -669,10 +669,16 @@ impl AtomicDrmSurface {
             }),
         };
 
+        // Test the requested value, not the one it replaces.
+        let requested = State {
+            vrr: value,
+            ..pending.clone()
+        };
+
         if *current == *pending {
             // Try a non modesetting commit
             if self
-                .test_state_internal([plane_config.clone()], false, &current, &pending)
+                .test_state_internal([plane_config.clone()], false, &current, &requested)
                 .is_ok()
             {
                 current.vrr = value;
@@ -682,7 +688,7 @@ impl AtomicDrmSurface {
         }
 
         // Try a modeset commit
-        self.test_state_internal([plane_config], true, &current, &pending)?;
+        self.test_state_internal([plane_config], true, &current, &requested)?;
         pending.vrr = value;
         Ok(())
     }

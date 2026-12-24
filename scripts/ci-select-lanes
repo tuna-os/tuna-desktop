@@ -224,6 +224,8 @@ CODE_OWNED = [
     # Direct scanout (#1045): only D-DIRECT-SCANOUT on vkms reads it back.
     ("crates/compositor/src/drm/direct_scanout.rs", ["drm-smoke"]),
     ("crates/compositor/examples/tuna-scanout-client.rs", ["drm-smoke"]),
+    # Variable refresh rate (#2659): only D-VRR runs a session with it.
+    ("crates/compositor/src/drm/vrr.rs", ["drm-smoke"]),
     # libinput events as owned records and device settings and keyboard LEDs
     # as commands (#1931), the touch mapping and the tablets: only drm-smoke's
     # uinput devices (D-INPUT-AT-STARTUP, D-POINTER-SETTINGS, D-KEYBOARD-LEDS,

@@ -87,6 +87,30 @@ pub fn refresh_of(output: &Output) -> Duration {
         .unwrap_or(DEFAULT_REFRESH)
 }
 
+/// The refresh reported with a frame that flipped. `refresh` is the mode's
+/// interval; with variable refresh rate (`varies`, #2659) that is only the
+/// shortest one, which presentation-time reports as such (and as unknown to
+/// version 1 clients).
+pub fn flip_refresh(refresh: Duration, varies: bool) -> Refresh {
+    if varies {
+        Refresh::variable(refresh)
+    } else {
+        Refresh::fixed(refresh)
+    }
+}
+
+/// How far ahead of `now` a refresh cycle without a flip releases commit
+/// timers. A fixed-rate output's next vblank is up to `refresh` away. One
+/// with variable refresh rate shows a released update at once, so it is
+/// released only when due: commit-timing asks for "not before".
+pub fn idle_lookahead(refresh: Duration, varies: bool) -> Duration {
+    if varies {
+        Duration::ZERO
+    } else {
+        refresh
+    }
+}
+
 /// Mutter's KMS presentation flags (meta-onscreen-native.c page flip
 /// handler, meta-wayland-presentation-time.c): a page flip is vsync'd
 /// and its completion reported by the hardware; the time is the
@@ -610,6 +634,15 @@ pub fn pace_early_flip_interval(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn variable_refresh_reports_and_waits_for_no_fixed_interval() {
+        let refresh = DEFAULT_REFRESH;
+        assert_eq!(flip_refresh(refresh, false), Refresh::Fixed(refresh));
+        assert_eq!(flip_refresh(refresh, true), Refresh::Variable(refresh));
+        assert_eq!(idle_lookahead(refresh, false), refresh);
+        assert_eq!(idle_lookahead(refresh, true), Duration::ZERO);
+    }
+
     #[test]
     fn early_flips_are_capped_at_the_refresh_rate() {
         use std::time::Instant;
