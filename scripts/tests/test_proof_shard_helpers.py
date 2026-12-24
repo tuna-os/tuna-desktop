@@ -244,6 +244,7 @@ class CloudDrives(unittest.TestCase):
             ak_open_qs() { :; }
             ak_absent() { :; }
             jq() { :; }
+            tuna_gsettings_set() { :; }
             fail() { echo "$1 fail $2"; exit 1; }
             cd_called() { fail "$1" "forced, stand-in $CD_STUB_PID"; }
             cloud_drives_gates

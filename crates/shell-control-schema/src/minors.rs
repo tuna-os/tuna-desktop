@@ -779,6 +779,17 @@ pub const MINORS: &[u16] = &[
     // resize ends. Decoding bounds the rectangle as `ShowCloseDialog`'s and
     // refuses a negative count (#1946).
     104,
+    // `0.105` appends the compositor-to-shell `BackgroundMenu` message: a
+    // right click or long press on the bare wallpaper opens gnome-shell's
+    // background menu (#1184).
+    //
+    // Background menu (0.105): `Message::BackgroundMenu { connector, x, y }`
+    // (appended, peers >=105) asks for gnome-shell's background menu
+    // ("Change Background…", "Display Settings", "Settings") after a right
+    // click, or a press or touch held 500 ms, on the bare wallpaper.
+    // `x`/`y` are logical pixels local to the output `connector` (`None`:
+    // the primary output). Never sent while locked (#1184).
+    105,
 ];
 
 /// The newest minor. Does not compile unless [`MINORS`] ascends without a
