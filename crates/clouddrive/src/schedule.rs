@@ -47,9 +47,10 @@ impl Schedule {
 pub(crate) enum Woken {
     /// No further sync may start.
     Stopped,
-    /// The connection may have closed.
-    Connection,
-    /// Syncing was resumed.
+    /// A future that the thread watches may be ready, such as the closing of
+    /// the connection.
+    Watched,
+    /// [`Alarm::resume`]: syncing was resumed, or a drive is gone.
     Resumed,
     /// The time is over.
     Due,
@@ -58,12 +59,13 @@ pub(crate) enum Woken {
 #[derive(Default)]
 struct Signals {
     stopped: bool,
-    connection: bool,
+    watched: bool,
     resumed: bool,
 }
 
-/// What ends the wait of one drive's worker early. A signal given while the
-/// worker is syncing ends its next wait.
+/// What ends the wait of a thread early: of one drive's worker, or of the one
+/// that follows the accounts. A signal given while the thread is busy ends its
+/// next wait.
 #[derive(Default)]
 pub(crate) struct Alarm {
     signals: Mutex<Signals>,
@@ -93,8 +95,8 @@ impl Alarm {
             if signals.stopped {
                 return Woken::Stopped;
             }
-            if std::mem::take(&mut signals.connection) {
-                return Woken::Connection;
+            if std::mem::take(&mut signals.watched) {
+                return Woken::Watched;
             }
             if std::mem::take(&mut signals.resumed) {
                 return Woken::Resumed;
@@ -117,10 +119,11 @@ impl Alarm {
     }
 }
 
-/// Lets the worker watch its connection's `closed` future while it waits.
+/// Lets the thread watch futures while it waits, such as the `closed` one of its
+/// connection.
 impl Wake for Alarm {
     fn wake(self: Arc<Self>) {
-        self.signals().connection = true;
+        self.signals().watched = true;
         self.given.notify_all();
     }
 }

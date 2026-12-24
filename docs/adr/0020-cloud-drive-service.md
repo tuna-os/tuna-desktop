@@ -1,7 +1,8 @@
 # ADR 0020: One cloud drive service, with a replaceable engine
 
 - Status: Accepted for the contract, mock, record store, new local files,
-  WebDAV engine, schedule and Nextcloud account slices, as directed on
+  WebDAV engine, schedule, Nextcloud account and account change slices, as
+  directed on
   [#1977](https://github.com/tuna-os/tuna-desktop/issues/1977). The mechanism is
   revisable, and the D-Bus contract is unstable until a service ships.
 - Date: 2026-12-23. First numbered 0017, which the Google Drive ADR keeps.
@@ -211,9 +212,11 @@ external program. It has been tested only against the small server in
   server that ignores the conditional headers is not safe, and the engine cannot
   tell. An empty folder made for an upload that then fails stays.
 
-**Accounts.** `accounts::open` opens a drive for each Nextcloud account in GOA, for
-`service::serve`. Only the tests call it so far. It comes before a file watch,
-which only shortens a delay: without accounts the service has no drive at all.
+**Accounts.** `accounts::follow` gives a running service a drive for each
+Nextcloud account in GOA and follows their changes. `accounts::open` reads them
+once, with the same checks. Only the tests call them so far. They come before a
+file watch, which only shortens a delay: without accounts the service has no drive
+at all.
 
 - *Which accounts.* Those of the provider type `owncloud` with the Files
   interface and `FilesDisabled` false. Others are not drives and are not
@@ -249,13 +252,42 @@ which only shortens a delay: without accounts the service has no drive at all.
 - *Disabled or removed.* The account is not opened. Its folder, store and
   remembered name stay, so no local change is lost, and it goes on where it was
   when it is enabled again.
+- *Changes.* `follow` subscribes to GOA's signals, then lists the accounts. A signal
+  that an object, a property or the owner of GOA's name changed only leads to a new
+  listing, half a second later for all signals up to then. What it says about an
+  account is not used, and signals from any other sender are ignored.
+  - An account with the same ID, address and user name keeps its drive, and its
+    password is not asked for again.
+  - An account that is gone, switched off, needs attention or accepts any
+    certificate is closed. Its folder is no longer listed or counted in the overall
+    status, calls about its paths give `InvalidPath`, and no signal about its files
+    follows. A sync that is running ends after its current file. Nothing on disk
+    is deleted or moved.
+  - An account that can be used again gets its old folder and store. If the
+    address or user name changed, the drive is closed and opened again, and the
+    store is rejected as above, so the local files are held.
+  - Two drives never share a folder or store. If the old one is still finishing a
+    file or a call, the new one waits until it is gone. This and a password that is
+    slow to come delay no other account.
+  - If a listing fails or GOA leaves the bus, all drives stay as they are, and the
+    accounts are listed again when GOA is back. After the first listing the service
+    does not start GOA itself.
+  - A damaged `folders.json` opens nothing new, and closes nothing that GOA still
+    lists as usable.
+  - A folder added while the service is paused starts paused. The pause is kept
+    without any folder too.
 - Limits:
-  - Accounts are read once, at the start. A change needs a restart of the service.
+  - Nothing asks about unsynced changes when an account is disabled or removed. They
+    simply stay on disk.
+  - No signal tells that the folders changed. `StatusChanged` comes only if the
+    overall status is another one then.
+  - An account that could not be opened, for example without a password, is tried
+    again only at the next change in GOA, not on a timer. So is a failed listing.
   - An account that is added again gets a new ID from GOA, and so a new folder.
   - If the address or user name of an account changes, its store no longer counts
     as its own, and its local files are held. Nothing asks about them yet.
-  - GOA may wait for the user to unlock the keyring, and the other accounts wait
-    with it. The caller must set a method timeout on the connection.
+  - GOA may wait for the user to unlock the keyring. With `open` the other accounts
+    wait with it. The caller must set a method timeout on the connection.
   - Tested only against a stand-in for GOA and the WebDAV test server, **not
     against a real GOA or a real Nextcloud**.
 
@@ -377,9 +409,10 @@ Later slices of #1979:
 itself, on a timer. `serve` alone starts nothing. The timer comes before a file
 watch because a watch cannot see remote changes, so a timer is needed anyway.
 
-- Each drive has a thread of its own, so a slow drive does not delay another and
-  no sync runs on a D-Bus thread. The first sync runs at once. The next is due a
-  delay after the last one ended, so syncs of a drive never overlap or queue up.
+- Each drive has a thread of its own, also one that is added later, so a slow drive
+  does not delay another and no sync runs on a D-Bus thread. The first sync runs at
+  once. The next is due a delay after the last one ended, so syncs of a drive never
+  overlap or queue up.
 - The delay is 20 times what the last sync took, at least 5 minutes and at most
   1 hour, because each sync reads and hashes every file in the folder.
 - After a sync that failed, or in which a file failed, the delay is twice the one
@@ -429,16 +462,17 @@ and 4 are later slices, in order:
 **So far.** `crates/clouddrive` is a library with the contract, the `Engine`
 trait, the sync core with its store and its scan for new local files, the timer
 that syncs the drives, the WebDAV engine, and the drives for Nextcloud accounts,
-tested against an in-memory remote, a WebDAV test server and a stand-in for GOA.
+which follow GOA while the service runs, tested against an in-memory remote, a
+WebDAV test server and a stand-in for GOA.
 The Files menu plugin has Open in Browser and Copy Link.
 Nothing is installed or started. A placeholder is a record and an explicit
 open call, not a file on disk.
 
 **Next slices**, in order:
 
-1. Accounts that change while the service runs, including asking about unsynced
-   changes when one is disabled, and about held local files.
-2. A service binary with its user unit, not enabled by default.
+1. A service binary with its user unit, not enabled by default.
+2. Asking about unsynced changes when an account is disabled, and about held local
+   files.
 3. A file watch that wakes the timer, so that a local change syncs soon.
 4. Placeholders on disk, and the document portal.
 5. Installing the Files menu plugin with the service, emblems and conflict
@@ -526,7 +560,8 @@ For the service itself:
   `G-CLOUDDRIVE-CONFLICT`, `G-CLOUDDRIVE-RESTART`, `G-CLOUDDRIVE-NEWFILE`,
   `G-CLOUDDRIVE-WEB-URL`, `G-CLOUDDRIVE-VERSIONS`, `G-CLOUDDRIVE-WEB-ONLY`,
   `G-CLOUDDRIVE-FILES-MENU`, `G-CLOUDDRIVE-WEBDAV`, `G-CLOUDDRIVE-STATUS`,
-  `G-CLOUDDRIVE-SCHEDULE` and `G-CLOUDDRIVE-ACCOUNT` for ledger row
+  `G-CLOUDDRIVE-SCHEDULE`, `G-CLOUDDRIVE-ACCOUNT` and
+  `G-CLOUDDRIVE-ACCOUNT-LIVE` for ledger row
   [P-EX-CLOUDDRIVE](../parity/P-EX-CLOUDDRIVE.md). The Files menu test runs the
   plugin's own functions with PyGObject; only the launcher and the clipboard are
   stand-ins.
@@ -539,6 +574,9 @@ For the service itself:
   across restarts, refusals and failures, and that nothing private is told,
   against the stand-in for GOA in
   `crates/clouddrive/tests/support/goa.rs`.
+- `crates/clouddrive/tests/follow.rs`: accounts that change while the service runs,
+  also during a transfer, a pause and a password question, a restart of GOA, and
+  signals from another sender, against the same stand-in.
 - `crates/clouddrive/tests/webdav.rs`: the WebDAV engine under a drive, against
   the test server.
 - Open: a real GOA and Nextcloud, OneDrive and Google Drive, the menu in a

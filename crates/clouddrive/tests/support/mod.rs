@@ -11,8 +11,35 @@ pub mod webdav;
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::{Read, Write};
 use std::sync::{Mutex, MutexGuard};
+use std::time::{Duration, Instant};
 
 use tuna_clouddrive::engine::{Engine, EngineError, ItemKind, RemoteItem, Revision, Version};
+use tuna_clouddrive::schedule::Schedule;
+
+/// Many syncs a second.
+pub const FAST: Schedule = Schedule {
+    shortest: Duration::from_millis(10),
+    longest: Duration::from_millis(50),
+};
+
+/// The first sync, and then none that a test could see.
+pub const ONCE: Schedule = Schedule {
+    shortest: Duration::from_secs(3600),
+    longest: Duration::from_secs(3600),
+};
+
+pub fn wait_until(what: &str, mut done: impl FnMut() -> bool) {
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while !done() {
+        assert!(Instant::now() < deadline, "not in time: {what}");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+/// Time for a sync that must not come. Being too short cannot fail a test.
+pub fn give_it_time() {
+    std::thread::sleep(Duration::from_millis(200));
+}
 
 type Hook = Box<dyn FnOnce() + Send>;
 
