@@ -2130,6 +2130,11 @@ def run_lifecycle(qmp, agent, out, serial_path, record, strip_image=None, reconn
     from vm_notify_lock import run as prove_notify_lock
     prove_notify_lock(qmp, agent, evidence, record, password_unlock, frame)
 
+    # The unlocked per-app banner, list and disable policy (#348, P-NT-03),
+    # this early so that a later step's failure cannot leave it unreached.
+    from vm_notify_app import run as prove_notify_app
+    prove_notify_app(qmp, agent, evidence, record, password_unlock)
+
     # USB protection at lock time with USBGuard sideloaded (#356). Only the
     # source-built layer installs it; the published image must stay as shipped.
     if not published:
@@ -6495,6 +6500,8 @@ def main():
         from vm_custom_shortcuts import CustomShortcuts, NumlockPersist
         from vm_notify_lock import GATE as NOTIFY_LOCK_GATE
         results.setdefault(NOTIFY_LOCK_GATE, (False, NotReached("the lifecycle never reached the lock-screen notifications")))
+        from vm_notify_app import GATE as NOTIFY_APP_GATE
+        results.setdefault(NOTIFY_APP_GATE, (False, NotReached("the lifecycle never reached the per-app notifications")))
         from vm_background_persist import GATE as BACKGROUND_PERSIST_GATE
         from vm_datetime_persist import GATE as DATETIME_PERSIST_GATE
         from vm_focus_persist import GATE as FOCUS_PERSIST_GATE

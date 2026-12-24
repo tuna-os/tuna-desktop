@@ -291,10 +291,11 @@ source shows that they can meet requirement 6, but not with the defaults:
 
 **Runtime and toolchain.** p2panda-net and iroh both need tokio, so `tuna-assisted` stays its own
 process, away from `tuna-identityd`. p2panda-net 0.8.3 declares `rust-version` 1.96; iroh 1.7.0 and
-the mDNS crate declare 1.91. Most CI jobs use rustup's `stable`, 1.100.1 today, which
-`measured-coverage.yml` pins. The packaging jobs in `ci.yml` use the distribution's Rust: 1.100.1
-in Arch and Fedora 45, and 1.99.1 in the nixpkgs that `flake.lock` pins. All are new enough today;
-step 3 checks again, because those jobs would build `tuna-assisted`.
+the mDNS crate declare 1.91. CI's rustup jobs use the release
+`rust-toolchain.toml` pins (1.101.0 when the file was added, #2859). The packaging jobs in `ci.yml`
+use the distribution's Rust: 1.100.1 in Arch and Fedora 45, and 1.99.1 in the nixpkgs that
+`flake.lock` pins. All are new enough today; step 3 checks again, because those jobs would build
+`tuna-assisted`.
 
 **No relay and no outside service.** The endpoint starts from iroh's `Minimal` preset, with
 `RelayMode::Disabled` and the port mapper disabled. The host's only address lookup is the mDNS
