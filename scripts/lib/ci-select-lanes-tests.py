@@ -131,12 +131,17 @@ class Selection(unittest.TestCase):
                      "tests/gnome-reference/close-dialog.js",
                      "scripts/lib/tuna-close-dialog-compare",
                      "tests/gnome-reference/keyring-prompt.js",
-                     "scripts/lib/tuna-keyring-prompt-client.sh",
                      "scripts/lib/tuna-keyring-prompt-compare",
                      "scripts/tuna-parity-capture",
                      "scripts/lib/tuna-parity-close-dialog.sh"):
             for run in (0, 4):
                 self.assertEqual(pr(path, run=run), ["desktop-proofs"], path)
+
+    def test_the_keyring_prompt_client_runs_both_proofs_that_drive_it(self):
+        # P-SY-19's paired frames, and G-ORCA-SPEECH-DIALOG-SECRET.
+        for run in (0, 4):
+            self.assertEqual(pr("scripts/lib/tuna-keyring-prompt-client.sh", run=run),
+                             ["desktop-proofs", "orca-speech"])
 
     def test_the_measured_pointer_a11y_reference_runs_what_reads_it(self):
         # The distiller's tests, and G-A11Y-DWELL-CHOOSER's measured layout.
@@ -439,6 +444,7 @@ class Selection(unittest.TestCase):
                      "scripts/lib/tuna-magnifier-pixels.py", "scripts/lib/tuna-caret-probe.py"):
             self.assertEqual(pr(path), ["gtk-shell"], path)
         self.assertEqual(pr("scripts/lib/vm_unlock_wake.py"), ["arch-package", "marlin-vm"])
+        self.assertEqual(pr("scripts/lib/vm_notify_lock.py"), ["arch-package", "marlin-vm"])
         self.assertEqual(pr("scripts/lib/vm_usb_protection.py"), ["arch-package", "marlin-vm"])
         self.assertEqual(pr("scripts/lib/vm_removable_media.py"), ["arch-package", "marlin-vm"])
         self.assertEqual(pr("scripts/lib/vm_lock_fprint.py"), ["arch-package", "marlin-vm"])
@@ -813,6 +819,14 @@ class Selection(unittest.TestCase):
                 with self.subTest(path=path, run=run):
                     self.assertIn("orca-speech", pr(path, run=run, size=0))
 
+    def test_the_spoken_dialogs_always_run_the_speech_proof(self):
+        # G-ORCA-SPEECH-DIALOG and -SECRET; the code rule's lanes stay.
+        for name in ("run_dialog", "power", "keyring_dialog"):
+            for run in range(len(m.ROTATION)):
+                with self.subTest(name=name, run=run):
+                    lanes = pr(f"crates/shell-gtk/src/{name}.rs", run=run, size=0)
+                    self.assertEqual(lanes, ["desktop-proofs", "gtk-shell", "orca-speech"])
+
     def test_the_panel_clocks_text_always_runs_the_speech_proof(self):
         # G-ORCA-SPEECH-CLOCK is the only proof that the time is spoken.
         for run in range(len(m.ROTATION)):
@@ -931,14 +945,20 @@ class Selection(unittest.TestCase):
         self.assertNotIn('journey', pr("share/systemd/user/tuna-session.target", run=1))
 
     def test_clouddrive_runs_the_lane_that_proves_its_contract(self):
-        # #1977: G-CLOUDDRIVE-* run in desktop-proofs; nothing installs the
-        # library, so no other lane sees it.
+        # #1977: G-CLOUDDRIVE-* run in desktop-proofs; no package has the
+        # service, so no other lane sees it.
         for path in ("crates/clouddrive/src/drive.rs",
+                     "crates/clouddrive/src/main.rs",
                      "crates/clouddrive/tests/contract.rs"):
             for run in range(len(m.ROTATION)):
                 with self.subTest(path=path, run=run):
                     self.assertIn('desktop-proofs', pr(path, run=run))
                     self.assertNotIn('gtk-shell', pr(path, run=run))
+        # Its user unit, which no package has either.
+        for run in range(len(m.ROTATION)):
+            with self.subTest(run=run):
+                self.assertEqual(pr("share/systemd/user/tuna-clouddrive.service", run=run),
+                                 ['desktop-proofs'])
 
     def test_the_clouddrive_files_plugin_runs_the_lane_that_proves_it(self):
         # #1979: G-CLOUDDRIVE-FILES-MENU runs in desktop-proofs, beside the

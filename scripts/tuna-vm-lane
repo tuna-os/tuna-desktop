@@ -2125,6 +2125,11 @@ def run_lifecycle(qmp, agent, out, serial_path, record, strip_image=None, reconn
         qmp.keys("ret")
     prove_unlock_wake(qmp, agent, evidence, record, password_unlock)
 
+    # Lock-screen notification privacy, and the arrival that lights the
+    # output gsd-power blanked (#348, P-NT-03).
+    from vm_notify_lock import run as prove_notify_lock
+    prove_notify_lock(qmp, agent, evidence, record, password_unlock, frame)
+
     # USB protection at lock time with USBGuard sideloaded (#356). Only the
     # source-built layer installs it; the published image must stay as shipped.
     if not published:
@@ -6460,6 +6465,8 @@ def main():
                      *CONFIRMED_POWER_GATES):
             results.setdefault(gate, (False, NotReached("the lifecycle never reached the end-session gates")))
 
+        from vm_notify_lock import GATE as NOTIFY_LOCK_GATE
+        results.setdefault(NOTIFY_LOCK_GATE, (False, NotReached("the lifecycle never reached the lock-screen notifications")))
         from vm_datetime_persist import GATE as DATETIME_PERSIST_GATE
         from vm_focus_persist import GATE as FOCUS_PERSIST_GATE
         from vm_multitasking import PERSIST_GATE as WORKSPACES_PERSIST_GATE
