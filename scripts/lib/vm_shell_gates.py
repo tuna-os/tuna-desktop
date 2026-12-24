@@ -65,7 +65,7 @@ checking the same user-visible claim on the real Marlin session:
                                  evidence has the stored profile before the
                                  reboot, after the login and with the card
                                  back, and the audio services' journal
-  V-SETTINGS-NETWORK  P-ST-10    (report-only) real keys on the Wired switch
+  V-SETTINGS-NETWORK  P-ST-10    (report-only) real clicks on the Wired switch
                                  of stock Settings' Network panel take the
                                  VM's virtio-net device down and up again:
                                  NetworkManager reports it disconnected, then
@@ -126,7 +126,7 @@ import uuid
 from pathlib import Path
 
 from vm_desktop_gates import (GateError, Gates, HEIGHT, REPAINT_SECONDS, WIDTH, clear_point, contains, fixture_window,
-                              inside, near_color, primary_output, top_bar, work_area)
+                              inside, near_color, primary_output, top_bar, widget_point, work_area)
 from vm_strip_acceptance import exposed_point
 
 GATES = ("V-OVERVIEW-PICKER", "V-APP-GRID", "V-OVERVIEW-FOCUS", "V-NOTIFY", "V-NOTIFY-DND",
@@ -958,9 +958,9 @@ def network_conclusion(diagnosis, up):
         reason = re.search(r'reason="([^"]+)"', refusal)
         fact = f"refused: {(reason[1] if reason else refusal[-160:])[:160]}"
     elif "error" in switch:
-        fact = "the switch could not be read after Space"
+        fact = "the switch could not be read after the click"
     elif switch["checked"] is None:
-        fact = "the switch is gone after Space"
+        fact = "the switch is gone after the click"
     elif switch["checked"] is up:
         fact = f"the switch reads {want}, but the device did not follow"
     else:
@@ -1719,7 +1719,7 @@ class ShellGates(Gates):
             time.sleep(0.5)
 
     def network_follows(self, evidence, up, timeout):
-        """network_when after a key press on the switch. A failure starts with
+        """network_when after a click on the switch. A failure starts with
         why, and leaves its diagnosis in the evidence while Settings is open."""
         states = []
         try:
@@ -1757,32 +1757,29 @@ class ShellGates(Gates):
         finally:
             self.close_quick_settings(WIRED)
 
-    def press_wired_switch(self, reads):
-        """Press Settings' Wired switch by keys alone, once it `reads` on or
-        off. Space follows only two focused reads in a row with no key between
-        them: a Tab still queued may move the focus on after the first."""
+    def click_wired_switch(self, evidence, reads):
+        """Click Settings' Wired switch with the pointer, once it `reads` on or
+        off and two reads in a row have it at the same place. Not by keys: in
+        ci run 51577526825 AT-SPI had the switch focused, yet Space left it on
+        and Settings' search took the focus."""
         self.settings_focused()
-        deadline = time.monotonic() + 20
+        deadline, extents = time.monotonic() + 20, None
         while True:
-            switch = wired_switch(self.settings_tree())
-            if switch is not None and switch["checked"] is reads:
+            switch, before = wired_switch(self.settings_tree()), extents
+            extents = switch["extents"] if switch is not None and switch["checked"] is reads else None
+            if extents is not None and extents == before:
                 break
             if time.monotonic() > deadline:
                 raise GateError("Settings' Network panel has no switch in its Wired group" if switch is None else
-                                f"Settings' Wired switch never read {'on' if reads else 'off'}")
+                                f"Settings' Wired switch never settled {'on' if reads else 'off'}")
             time.sleep(0.5)
-        focused = False
-        for _ in range(60):
-            switch, before = wired_switch(self.settings_tree()), focused
-            focused = switch is not None and switch["focused"]
-            if focused and before:
-                break
-            if not focused:
-                self.qmp.keys("tab")
-            time.sleep(0.2)
-        else:
-            raise GateError("Tab never focused Settings' Wired switch")
-        self.qmp.keys("spc")
+        scene = self.state()["scene"]
+        window = window_of(scene, scene["focused"])
+        if window is None or window.get("app_id") != SETTINGS_APP_ID:
+            raise GateError("Settings lost the focus before the click on its Wired switch")
+        point = widget_point(window["rect"], extents)
+        evidence["click"] = {"point": list(point), "window": window["rect"], "extents": extents}
+        self.qmp.click(*point)
 
     def settings_network(self):
         evidence = {}
@@ -1812,15 +1809,15 @@ class ShellGates(Gates):
             raise GateError("; ".join(problems))
         self.shell_wired(True)
         self.network("settings")
-        self.press_wired_switch(True)
+        self.click_wired_switch(evidence, True)
         evidence["off"] = self.network_follows(evidence, False, 20)
         self.shell_wired(False, "settings-network-off")
-        self.press_wired_switch(False)
+        self.click_wired_switch(evidence, False)
         evidence["on"] = self.network_follows(evidence, True, 45)  # DHCP included
         self.shell_wired(True, "settings-network-on")
-        return (f"the Wired switch of stock Settings' Network panel, pressed by keys, took {start['interface']} down "
-                f"and up again on {start['connection']['id']!r} in NetworkManager, and the shell's Wired tile went "
-                "off and on with it (shell-gates/settings-network.json)")
+        return (f"the Wired switch of stock Settings' Network panel, clicked with the pointer, took "
+                f"{start['interface']} down and up again on {start['connection']['id']!r} in NetworkManager, and the "
+                "shell's Wired tile went off and on with it (shell-gates/settings-network.json)")
 
     # ---- V-TILING-KEYS ----------------------------------------------------
     def tiling(self):
