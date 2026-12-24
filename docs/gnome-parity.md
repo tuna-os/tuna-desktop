@@ -279,8 +279,10 @@ left:
 | Page buttons | hidden for one page | same |
 
 The unit tests in `crates/shell-gtk/src/ibus_panel.rs` hold the placement and
-style to these figures, and G-IME-CANDIDATES checks the live rows' height and
-pitch. The distilled `ibus-candidates-reference.json` is not committed yet, so
+style to these figures. One of them,
+`actual_gtk_candidate_rows_are_laid_out_like_gnome_51s`, lays the real popup
+out under Xvfb in the `gtk-shell` job and checks its rows, labels and the index
+text at the top. G-IME-CANDIDATES checks the live rows' height and pitch. The distilled `ibus-candidates-reference.json` is not committed yet, so
 the tests carry the figures themselves. The capture has one vertical page: the
 horizontal layout, page buttons, hover, the preedit and auxiliary texts and the
 shadow were not measured. Row width depends on the font and is not compared,

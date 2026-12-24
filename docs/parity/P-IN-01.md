@@ -35,7 +35,7 @@
 - cargo:the_popup_sits_under_the_cursor_and_stays_on_the_monitor
 - cargo:the_popup_is_placed_where_gnome_51_placed_it
 - cargo:the_popup_is_styled_like_gnome_51s
-- cargo:the_rows_add_up_to_gnome_51s
+- cargo:actual_gtk_candidate_rows_are_laid_out_like_gnome_51s
 - cargo:a_press_never_gives_the_keyboard_to_a_surface_that_wants_none
 - proof:G-IME-CANDIDATES
 - proof:G-IME-PROPERTIES
@@ -76,6 +76,6 @@ the text cursor reaches `SetCursorLocation` in global coordinates (the bridge ho
 the GTK shell is IBus's panel as GNOME Shell is (it owns `org.freedesktop.IBus.Panel` on IBus's bus, so the daemon started with `--panel disable` routes the lookup table, auxiliary text and cursor location to it) and draws GNOME 51's candidate popup (`ibusCandidatePopup.js`, `_ibus-popup.scss`): the page's candidates with index labels, the cursor's row highlighted, vertical or horizontal, page buttons, 6px under the cursor;
 a click is `CandidateClicked` (the popup never takes the keyboard), the page buttons `PageUp`/`PageDown`, the wheel `CursorUp`/`CursorDown`;
 the popup was compared with a GNOME 51.2 capture (`gnome-reference-capture` run 51494957184): recorded geometry and style, not a pixel diff ([measured against Tuna](../gnome-parity.md#ibus-candidate-popup-p-in-01));
-unit tests hold its place under the caret, padding, border width, radii, colours and font to the measured figures, and G-IME-CANDIDATES the live rows' height and pitch to the padding plus the label's height;
+unit tests hold its place under the caret, padding, border width, radii, colours and font to the measured figures, a GTK test the real popup's row and label positions and the index text at the top of its row (the `gtk-shell` job runs it under Xvfb), and G-IME-CANDIDATES the live rows' height and pitch to the padding plus the label's height;
 the panel also consumes IBus engine properties as GNOME 51's `keyboard.js` does (`crates/shell-gtk/src/ibus_property_menu.rs`, `crates/ibus/src/ibus_properties.rs`): toggles, radio groups, submenus and actions with hidden/disabled state, an InputMode symbol on the indicator, provenance-pinned daemon peers and actions retired on engine/context/owner/lock changes (G-IME-PROPERTIES, G-IME-PROPERTIES-LIFECYCLE; [scope](../testing/ibus-properties.md));
 the installed-image gate V-IME (`marlin-vm-integration`, source-built Marlin image) requires that real QEMU keys and clicks compose, delete around the cursor, move the caret with the window and choose a candidate in a GTK 4 entry through the image's own IBus daemon and bridge ([docs/testing.md](../testing.md#marlin-vm-lane))

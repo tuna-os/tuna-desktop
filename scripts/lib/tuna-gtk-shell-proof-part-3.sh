@@ -1639,9 +1639,13 @@ if command -v ibus-daemon >/dev/null 2>&1 &&
         "$ARTIFACTS/a11y-ime-candidates.json")"
     { [ -n "$row1" ] && [ -n "$label_height" ]; } ||
         fail G-IME-CANDIDATES "no second row ($row1) or candidate label height ($label_height) to measure"
-    # shellcheck disable=SC2086 # four and four numbers
-    set -- $row0 $row1
-    row_height=$4 row_pitch=$(($6 - $2)) row_expected=$((label_height + 12))
+    read -r _ row0_y _ row_height <<ROW
+$row0
+ROW
+    read -r _ row1_y _ _ <<ROW
+$row1
+ROW
+    row_pitch=$((row1_y - row0_y)) row_expected=$((label_height + 12))
     rows_measured="row height $row_height, pitch $row_pitch; expected $row_expected (label $label_height + 12); GNOME 51.2: 35 (label 23 + 12)"
     echo "tuna-gtk-shell-proof: G-IME-CANDIDATES measured: $rows_measured"
     for size in "$row_height" "$row_pitch"; do
