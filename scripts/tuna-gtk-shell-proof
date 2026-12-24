@@ -1023,6 +1023,9 @@
 #   G-SCROLL-WS-BACKGROUND workspace-backgrounds publishes and decodes the
 #                    active named workspace's picture, live, and
 #                    GNOME's returns on another workspace (#2006)
+#   G-SCROLL-WS-DIRECTORY workspace-directories starts the Run dialog's
+#                    command in the active named workspace's directory,
+#                    and not on another workspace or after a reset (#2006)
 #   G-SCROLL-WS-KEEP keep-named-workspaces keeps every workspace up to the
 #                    last workspace-names entry, plus an empty one, live
 #                    in scroll mode (#2006)
