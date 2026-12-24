@@ -40,8 +40,8 @@ impl Runtime {
         if let super::Backend::Drm(drm) = &self.backend {
             let mode = drm.touch_mode();
             let (touch_mode, has_touchscreen) = (mode.touch_mode(), mode.has_touchscreen);
-            self.manager
-                .set_touch_capability(&mut self.state, has_touchscreen);
+            let present = self.has_touchscreen();
+            self.manager.set_touch_capability(&mut self.state, present);
             if (
                 self.orientation.touch_mode,
                 self.orientation.has_touchscreen,

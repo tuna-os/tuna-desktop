@@ -62,6 +62,8 @@ where
         Err(zbus::Error::MethodError(name, text, _)) => {
             Err(format!("{name}: {}", text.unwrap_or_default()))
         }
+        // Of the bus itself, such as that there is no service.
+        Err(zbus::Error::FDO(error)) => Err(error.to_string()),
         Err(error) => panic!("{method}: {error}"),
     }
 }
