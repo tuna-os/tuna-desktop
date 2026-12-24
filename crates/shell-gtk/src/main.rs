@@ -200,6 +200,7 @@ mod public_search_diagnostic;
 mod remote_access;
 mod removable_media;
 mod renderer;
+mod resize_popup;
 mod rfkill;
 mod run_dialog;
 mod screencast;
@@ -368,6 +369,8 @@ struct Drained {
     outputs_changed: bool,
     /// What the switch-monitor popup reads, when the compositor changed it.
     monitor_switch: Option<(bool, bool, Option<tuna_shell_control::MonitorSwitchConfig>)>,
+    /// What the resize popup shows, when it changed: `Some(None)` hides it.
+    resize_popup: Option<Option<tuna_shell_control::ResizePopup>>,
 }
 
 /// `org.tuna.shell.clipboard` as the compositor takes it: enabled, max
@@ -573,6 +576,7 @@ fn drain(
                 has_builtin,
                 current,
             } => out.monitor_switch = Some((can_switch, has_builtin, current)),
+            Handled::ResizePopup(popup) => out.resize_popup = Some(popup),
             Handled::CommandResult { id, status } => out.results.push((
                 id,
                 matches!(status, tuna_shell_control::CommandStatus::Applied),
@@ -5635,6 +5639,9 @@ fn build(app: &adw::Application) {
             }),
         )
     };
+    // gnome-shell's resize popup: the size of an X11 terminal being resized.
+    let resize_popup_ui = resize_popup::ResizePopupUi::new(app.upcast_ref());
+    let resize_popup_generation = Cell::new(None);
     // gnome-shell's pad OSD and its org.gnome.Shell.Wacom.PadOsd service.
     let pad_osd_ui = {
         let (closed_shell, request_shell) = (shell.clone(), shell.clone());
@@ -5869,6 +5876,7 @@ fn build(app: &adw::Application) {
                     remote_access: remote_access_update,
                     outputs_changed,
                     monitor_switch: monitor_switch_state,
+                    resize_popup: resize_popup_update,
                 } = drained;
                 if outputs_changed {
                     brightness_controller.refresh_soon();
@@ -6085,6 +6093,13 @@ fn build(app: &adw::Application) {
                         let entry = app_id.and_then(|id| providers::window_entry(&apps, id));
                         close_dialog::app_name(entry.map(|entry| entry.name.as_str()), app_id)
                     });
+                }
+                // A new connection replays the popup only while it shows.
+                if resize_popup_generation.replace(auth_generation) != auth_generation || locked {
+                    resize_popup_ui.set(None);
+                }
+                if let Some(popup) = resize_popup_update.filter(|_| !locked) {
+                    resize_popup_ui.set(popup.as_ref());
                 }
                 // GNOME's remote access indicators: a new connection
                 // replays the grants still active.

@@ -165,6 +165,28 @@ def row_control(records, label, role):
     return found.pop() if found else None
 
 
+def sliders(records):
+    """Every slider of an accessible tree, hidden ones too."""
+    return [{key: record[key] for key in ('name', 'value', 'showing', 'focused')}
+            for record in records if record['role'] == 'slider']
+
+
+def failure_report(parts):
+    """One line per labelled reading, for the log of a journey that failed.
+
+    A reading that fails itself is named in its line: the report must not
+    replace the error it explains.
+    """
+    lines = []
+    for label, read in parts.items():
+        try:
+            value = repr(read())
+        except Exception as error:  # whatever is broken is what is reported
+            value = f'not readable: {error!r}'
+        lines.append(f'at the failure, {label}: {value}')
+    return lines
+
+
 def options(records, names):
     """The showing radio button of each of `names` that has one."""
     found = {}

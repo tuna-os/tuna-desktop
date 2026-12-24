@@ -502,8 +502,11 @@ Only Allow activates the inhibitor; Deny cannot be undone by refocusing.
 Known desktop apps use GNOME's PermissionStore (`gnome` table,
 `shortcuts-inhibitor` id, `GRANTED`/`DENIED` values), so remembered grants
 skip the dialog. Unknown apps are never remembered. An unavailable store
-opens the dialog. Background requests, stale responses, destroyed surfaces
-and requests outstanding at lock or a switch to another app fail closed.
+opens the dialog. As in GNOME Shell (`APP_ALLOWLIST`), GNOME Settings is
+allowed without a dialog or a stored verdict: it reads the chord of a
+keyboard shortcut this way (V-STOCK-CUSTOM-SHORTCUTS). Background requests,
+stale responses, destroyed surfaces and requests outstanding at lock or a
+switch to another app fail closed.
 The non-GTK fallback shell has no consent UI and keeps requests inactive.
 Super+Escape always takes granted shortcuts back until the window is
 focused again. `scripts/tuna-shortcut-proof` exercises Allow, Deny, refocus,

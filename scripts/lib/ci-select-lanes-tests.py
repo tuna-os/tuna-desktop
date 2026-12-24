@@ -115,6 +115,10 @@ class Selection(unittest.TestCase):
                      "scripts/tuna-pointer-a11y-reference",
                      "scripts/lib/tuna-pointer-a11y-reference-tests.py",
                      "tests/gnome-reference/pointer-a11y.js",
+                     "scripts/tuna-ibus-candidates-reference",
+                     "scripts/lib/tuna-ibus-candidates-reference-tests.py",
+                     "tests/gnome-reference/ibus-candidates.js",
+                     "tests/gnome-reference/ibus-client.py",
                      "tests/gnome-reference/close-dialog.js",
                      "scripts/lib/tuna-close-dialog-compare",
                      "scripts/tuna-parity-capture",
@@ -425,6 +429,8 @@ class Selection(unittest.TestCase):
             self.assertIn("blur-parity", pr(path), path)
             self.assertIn("gtk-shell", pr(path), path)
         self.assertIn("blur-parity", pr("crates/shell-gtk/src/blur_my_shell.rs"))
+        self.assertIn("blur-parity", pr("crates/shell-gtk/src/resize_popup.rs"))
+        self.assertIn("blur-parity", pr("crates/compositor/src/windows/resize_popup.rs"))
         self.assertNotIn("blur-parity", pr("crates/compositor/src/occlusion.rs", run=0))
         # The real-GTK session restore gate (#1631): its harness and pinned
         # GTK build alone, and the window session code beside the code lanes.
@@ -542,6 +548,15 @@ class Selection(unittest.TestCase):
                     self.assertTrue({"portal-security", "arch-package", *m.CORE, *m.rotation(run, 2)}
                                     <= set(pr(path, run=run)))
         self.assertIn("portal-security", pr("tests/portal-reference/screen-reader-run.sh"))
+        # V-STOCK-CUSTOM-SHORTCUTS (#346): only portal-security has stock
+        # Settings capture a chord; the consent keeps the lanes it had.
+        for path in ("crates/shell-gtk/src/shortcut_consent.rs",
+                     "scripts/lib/tuna-stock-custom-shortcuts-proof.py"):
+            for run in range(len(m.ROTATION)):
+                with self.subTest(path=path, run=run):
+                    self.assertTrue({"portal-security", "arch-package", *m.CORE, *m.rotation(run, 2)}
+                                    <= set(pr(path, run=run)))
+        self.assertIn("portal-security", pr("tests/portal-reference/custom-shortcuts-run.sh"))
         # Control: other shell code reaches it only by rotation.
         self.assertNotIn("portal-security", pr("crates/shell-gtk/src/audio_devices.rs", run=0))
         # Control: other compositor code reaches hotplug only by rotation.

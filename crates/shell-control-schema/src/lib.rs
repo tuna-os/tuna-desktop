@@ -50,9 +50,10 @@ pub use layer_namespaces::{
     INITIAL_SETUP_PANEL_NAMESPACE, KBD_A11Y_NAMESPACE, KEYRING_PROMPT_NAMESPACE,
     MOUNT_OPERATION_NAMESPACE, NETWORK_AGENT_NAMESPACE, OSD_NAMESPACE, OSK_NAMESPACE,
     OVERVIEW_NAMESPACE, PAD_OSD_NAMESPACE, PANEL_NAMESPACE, POINTER_A11Y_NAMESPACE,
-    POLKIT_NAMESPACE, PREVIEW_CHROME_NAMESPACE, SCREENSHOT_NAMESPACE, SHORTCUT_CONSENT_NAMESPACE,
-    SWITCHER_ICONS_NAMESPACE, SWITCHER_NAMESPACE, SWITCHER_THUMBNAILS_NAMESPACE, WELCOME_NAMESPACE,
-    WINDOW_MENU_NAMESPACE, WORKSPACE_POPUP_NAMESPACE,
+    POLKIT_NAMESPACE, PREVIEW_CHROME_NAMESPACE, RESIZE_POPUP_NAMESPACE, SCREENSHOT_NAMESPACE,
+    SHORTCUT_CONSENT_NAMESPACE, SWITCHER_ICONS_NAMESPACE, SWITCHER_NAMESPACE,
+    SWITCHER_THUMBNAILS_NAMESPACE, WELCOME_NAMESPACE, WINDOW_MENU_NAMESPACE,
+    WORKSPACE_POPUP_NAMESPACE,
 };
 
 /// Panel height in pixels (compositor ↔ shell contract).
@@ -441,9 +442,13 @@ impl ProtocolVersion {
     /// `AuthEvent::SssdSmartcard`: SSSD's smart card on the lock screen
     /// through GDM, on web login's conversation (#366). Positional postcard
     /// peers must ship together.
+    /// `0.104` appends the compositor-to-shell `ResizePopup` message: the
+    /// size gnome-shell's resize popup shows while an X11 window with
+    /// resize increments is resized (#1946). Positional postcard peers
+    /// must ship together.
     pub const CURRENT: Self = Self {
         major: 0,
-        minor: 103,
+        minor: 104,
     };
 
     /// Build a version explicitly (handy for `Hello` probes in tests).
@@ -2536,6 +2541,12 @@ pub enum Message {
     /// and in each handshake while not empty, only to peers advertising
     /// minor >= 102.
     WindowSandboxes { windows: Vec<(WindowId, String)> },
+    /// Since 0.104: what gnome-shell's resize popup (`resizePopup.js`) shows
+    /// while an interactive resize runs on an X11 window with resize
+    /// increments, `None` once none does (mutter's `show-resize-popup`
+    /// signal). Sent whenever it changes and to a newcomer while it shows,
+    /// only to peers advertising minor >= 104.
+    ResizePopup { popup: Option<ResizePopup> },
 }
 
 /// Windows one [`Message::WindowSandboxes`] names at most.
@@ -2568,6 +2579,23 @@ impl StripView {
             && self.start < self.end
             && self.end <= STRIP_VIEW_SCALE
     }
+}
+
+/// The size shown over a window being resized ([`Message::ResizePopup`]).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ResizePopup {
+    /// The output the window overlaps most.
+    pub connector: Option<String>,
+    /// The window's client area, local to `connector`'s output, in logical
+    /// pixels; each side is 1 to [`MAX_CLOSE_DIALOG_SIDE`].
+    pub x: i32,
+    pub y: i32,
+    pub width: i32,
+    pub height: i32,
+    /// The client area in the window's resize increments: a terminal's
+    /// columns and rows.
+    pub columns: i32,
+    pub rows: i32,
 }
 
 /// [`Message::WorkspaceProgress`] positions are workspace indices times
@@ -3702,6 +3730,22 @@ pub fn decode_frame(bytes: &[u8]) -> Result<Message, DecodeError> {
     Ok(msg)
 }
 
+/// A window's rectangle as sent to the shell: each side 1 to
+/// [`MAX_CLOSE_DIALOG_SIDE`], its far corner within `i32`.
+fn check_window_rect(x: i32, y: i32, width: i32, height: i32) -> Result<(), DecodeError> {
+    let side = 1..=MAX_CLOSE_DIALOG_SIDE;
+    if side.contains(&width)
+        && side.contains(&height)
+        && x.checked_add(width).is_some()
+        && y.checked_add(height).is_some()
+    {
+        return Ok(());
+    }
+    Err(DecodeError::Malformed(
+        postcard::Error::DeserializeBadEncoding,
+    ))
+}
+
 /// Reject messages carrying titles over [`MAX_TITLE_LEN`] bytes.
 fn validate_titles(msg: &Message) -> Result<(), DecodeError> {
     fn check_len(len: usize) -> Result<(), DecodeError> {
@@ -4112,15 +4156,7 @@ fn validate_titles(msg: &Message) -> Result<(), DecodeError> {
             for text in [app_id, connector].into_iter().flatten() {
                 check_title(text)?;
             }
-            if !(1..=MAX_CLOSE_DIALOG_SIDE).contains(width)
-                || !(1..=MAX_CLOSE_DIALOG_SIDE).contains(height)
-                || x.checked_add(*width).is_none()
-                || y.checked_add(*height).is_none()
-            {
-                return Err(DecodeError::Malformed(
-                    postcard::Error::DeserializeBadEncoding,
-                ));
-            }
+            check_window_rect(*x, *y, *width, *height)?;
         }
         Message::HideCloseDialog { .. } | Message::LockScreenShown { .. } => {}
         Message::RemoteAccess { handles } => {
@@ -4175,6 +4211,18 @@ fn validate_titles(msg: &Message) -> Result<(), DecodeError> {
                 check_title(app_id)?;
             }
         }
+        Message::ResizePopup { popup: Some(popup) } => {
+            if let Some(connector) = &popup.connector {
+                check_title(connector)?;
+            }
+            check_window_rect(popup.x, popup.y, popup.width, popup.height)?;
+            if popup.columns < 0 || popup.rows < 0 {
+                return Err(DecodeError::Malformed(
+                    postcard::Error::DeserializeBadEncoding,
+                ));
+            }
+        }
+        Message::ResizePopup { popup: None } => {}
     }
     Ok(())
 }
@@ -4479,11 +4527,11 @@ mod tests {
     }
 
     #[test]
-    fn current_version_is_0_103() {
-        assert_eq!(CURRENT_VERSION, ProtocolVersion::new(0, 103));
-        // A 0.102 shell still negotiates; a newer minor does not.
-        assert!(ProtocolVersion::new(0, 102).is_compatible_with(&CURRENT_VERSION));
-        assert!(!ProtocolVersion::new(0, 104).is_compatible_with(&CURRENT_VERSION));
+    fn current_version_is_0_104() {
+        assert_eq!(CURRENT_VERSION, ProtocolVersion::new(0, 104));
+        // A 0.103 shell still negotiates; a newer minor does not.
+        assert!(ProtocolVersion::new(0, 103).is_compatible_with(&CURRENT_VERSION));
+        assert!(!ProtocolVersion::new(0, 105).is_compatible_with(&CURRENT_VERSION));
     }
 
     #[test]
@@ -7068,6 +7116,53 @@ mod input_panel_wire_tests {
 }
 
 #[cfg(test)]
+mod resize_popup_wire_tests {
+    use super::*;
+
+    fn popup() -> ResizePopup {
+        ResizePopup {
+            connector: Some("DP-1".into()),
+            x: -40,
+            y: 80,
+            width: 800,
+            height: 480,
+            columns: 80,
+            rows: 24,
+        }
+    }
+
+    #[test]
+    fn resize_popup_follows_window_sandboxes_and_bounds_the_window() {
+        let tag = |message: &Message| {
+            let mut buffer = [0_u8; 64];
+            postcard::to_slice(message, &mut buffer).unwrap()[0]
+        };
+        // 0.104 appends after 0.102's WindowSandboxes.
+        let sandboxes = tag(&Message::WindowSandboxes {
+            windows: Vec::new(),
+        });
+        for popup in [Some(popup()), None] {
+            let message = Message::ResizePopup { popup };
+            assert_eq!(tag(&message), sandboxes + 1);
+            assert_eq!(decode_frame(&encode_frame(&message)).unwrap(), message);
+        }
+        let mut bad = vec![popup(); 5];
+        bad[0].width = 0;
+        bad[1].height = MAX_CLOSE_DIALOG_SIDE + 1;
+        bad[2].x = i32::MAX;
+        bad[3].rows = -1;
+        bad[4].connector = Some("x".repeat(MAX_TITLE_LEN + 1));
+        for popup in bad {
+            let message = Message::ResizePopup { popup: Some(popup) };
+            assert!(
+                decode_frame(&encode_frame(&message)).is_err(),
+                "{message:?}"
+            );
+        }
+    }
+}
+
+#[cfg(test)]
 mod monitor_switch_wire_tests {
     use super::*;
 
@@ -7466,6 +7561,10 @@ mod blur_effects_wire_tests {
         );
         assert_eq!(BlurPart::of_namespace(OSD_NAMESPACE), BlurPart::Popup);
         assert_eq!(BlurPart::of_namespace(OSK_NAMESPACE), BlurPart::Popup);
+        assert_eq!(
+            BlurPart::of_namespace(RESIZE_POPUP_NAMESPACE),
+            BlurPart::Popup
+        );
         assert_eq!(
             BlurPart::of_namespace(IBUS_CANDIDATES_NAMESPACE),
             BlurPart::Popup

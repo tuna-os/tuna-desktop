@@ -61,7 +61,7 @@ removes one. The journey checks:
 - **Unavailable device:** the selected sink's node is destroyed with Settings open.
   The default, Settings and the shell slider move to the remaining sink, and
   Settings and the shell keep their processes.
-- **Fade and subwoofer (report-only):** last, as the separate phase `surround` in
+- **Fade and subwoofer:** last, as the separate phase `surround` in
   the same session, `pw-cli` adds a null sink with the channels FL, FR,
   FC, LFE, RL and RR, all at one level, while the stereo sink is the configured
   default. As a negative control, the panel shows Balance but neither Fade nor
@@ -75,16 +75,15 @@ removes one. The journey checks:
 The artifact directory `stock-sound` keeps the PipeWire readings, accessibility
 trees and a screenshot per case. For each alert case it also keeps the setting
 with the theme files, and the bell count with the themes asked for. A pass writes
-`V-STOCK-SOUND-MIXER`, `V-STOCK-SOUND-BALANCE`, `V-STOCK-SOUND-ALERT-VOLUME` and
-`V-STOCK-SOUND-ALERT` to `assertions.txt`.
+`V-STOCK-SOUND-MIXER`, `V-STOCK-SOUND-BALANCE`, `V-STOCK-SOUND-ALERT-VOLUME`,
+`V-STOCK-SOUND-ALERT` and, after the surround phase, `V-STOCK-SOUND-SURROUND` to
+`assertions.txt`.
 
-The surround phase has not passed in CI yet, and why is not known (#2365), so it is
-report-only: its failure does not fail the stage. `V-STOCK-SOUND-SURROUND` is added
-to `assertions.txt` only when it passes. Otherwise its reason is in the job's
-`V-STOCK-SOUND-SURROUND (report-only)` warning annotation, and the whole log is in
-the job log and in `journey-surround.log`, beside its `surround-*` artifacts. The
-other journeys, the retirement of the processes and the artifact finalization still
-fail the stage.
+Every phase blocks: a failed one prints its `journey-*.log` and fails the stage,
+whose error annotation is the log's last line. When a surround step fails, the log
+also says, before that line, which Output Device Settings shows, the name, value,
+visibility and focus of each of its sliders, and the six channel volumes with both
+defaults. A reading that fails itself is named there and does not replace the error.
 
 A bell is one `gdk_display_beep` from a GTK client without a window, which reaches
 the compositor as xdg-system-bell. The desktop's `canberra-gtk-play` is a wrapper
