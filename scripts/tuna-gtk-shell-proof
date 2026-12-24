@@ -247,7 +247,8 @@
 #   G-SEARCH-ACTIVATE  clicking it calls ActivateResult, closes overview
 #   G-FOLDER-ZOOM  the folder dialog zooms out of its icon and back in
 #                  over 200 ms while the icon fades; with animations off
-#                  it jumps, and Reduced Motion keeps only the fades
+#                  it jumps, and Reduced Motion keeps only the fades;
+#                  Escape closes the dialog and the overview stays
 #   G-LAUNCH-ZOOM  launching from the grid zooms the icon and label out
 #                  over 250 ms
 #   G-GRID-ACTIVATE-RUNNING a running app's grid tile raises its window
