@@ -19,6 +19,8 @@
 #                      results are labelled *-quick and are not results
 #   --yes              do not wait for Enter before starting
 #   --allow-ac         run on AC power (results are then not power results)
+#   --previous DIR     the ~/bench of the previous release: the report flags a
+#                      rise in idle watts or a shallower package C-state
 #   --powertop         also run powertop over the idle phases (off by default:
 #                      powertop may load kernel modules, and Utah may not
 #                      ship it; wakeups are counted from /proc either way)
@@ -41,7 +43,7 @@ REPORT="$HERE/bench_report.py"
 [ -f "$WORKLOAD" ] || WORKLOAD="$HERE/lib/bench_workload.py"
 [ -f "$REPORT" ] || REPORT="$HERE/lib/bench_report.py"
 
-USER_NAME="" RUNS=3 BRIGHTNESS_PCT=40 CHECK=0 QUICK=0 YES=0 ALLOW_AC=0 POWERTOP=0
+USER_NAME="" RUNS=3 BRIGHTNESS_PCT=40 CHECK=0 QUICK=0 YES=0 ALLOW_AC=0 POWERTOP=0 PREVIOUS=""
 while [ $# -gt 0 ]; do
 	case "$1" in
 	--user) USER_NAME=$2; shift 2 ;;
@@ -51,8 +53,9 @@ while [ $# -gt 0 ]; do
 	--quick) QUICK=1; shift ;;
 	--yes) YES=1; shift ;;
 	--allow-ac) ALLOW_AC=1; shift ;;
+	--previous) PREVIOUS=$2; shift 2 ;;
 	--powertop) POWERTOP=1; shift ;;
-	-h | --help) sed -n '2,35p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+	-h | --help) sed -n '2,37p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
 	*) echo "unknown option: $1" >&2; exit 2 ;;
 	esac
 done
@@ -64,6 +67,7 @@ WARNINGS=0 FAILS=0
 
 [ "$(id -u)" -eq 0 ] || { echo "run as root: sudo $0 $*" >&2; exit 1; }
 [ -f "$WORKLOAD" ] || { echo "missing $WORKLOAD" >&2; exit 1; }
+[ -z "$PREVIOUS" ] || [ -d "$PREVIOUS" ] || { echo "--previous: no directory $PREVIOUS" >&2; exit 2; }
 command -v python3 >/dev/null || { echo "python3 is required" >&2; exit 1; }
 
 # ---------------------------------------------------------------- session --
@@ -189,6 +193,7 @@ ARGS=()
 LABEL=$DESKTOP
 if [ "$QUICK" = 1 ]; then
 	ARGS+=(--idle-seconds 20 --overview-cycles 3 --windows 2 --appgrid-cycles 1 --type-seconds 5
+		--spinner-seconds 10
 		--settle-seconds 5 --settle-quiet-max 0)
 	LABEL="$DESKTOP-quick"
 fi
@@ -212,5 +217,15 @@ for run in $(seq 1 "$RUNS"); do
 	[ "$run" -lt "$RUNS" ] && { say "cooling down 60 s"; sleep 60; }
 done
 
-python3 "$REPORT" "$USER_HOME/bench" > "$USER_HOME/bench/report.md" 2>&1 || true
+rc=0
+python3 "$REPORT" "$USER_HOME/bench" ${PREVIOUS:+--previous "$PREVIOUS"} > "$USER_HOME/bench/report.md" 2>&1 || rc=$?
+if [ -n "$PREVIOUS" ]; then
+	case $rc in
+	0) say "no regression against $PREVIOUS" ;;
+	3) warn "REGRESSION against $PREVIOUS:"; grep '^- REGRESSION' "$USER_HOME/bench/report.md" ;;
+	*) warn "nothing was compared against $PREVIOUS" ;;
+	esac
+	# A figure that was not compared is not a pass: say which.
+	grep -E '^- (not compared|left out)' "$USER_HOME/bench/report.md" || true
+fi
 say "done; report: $USER_HOME/bench/report.md"
