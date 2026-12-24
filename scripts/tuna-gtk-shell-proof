@@ -3516,11 +3516,10 @@ background_blur_clone_gate() {
     kill "$CLONE_PID" 2>/dev/null || true
     # The contrast (brightest less darkest pixel) along a row of each half
     # of the preview, away from its edges and the region's.
-    # shellcheck disable=SC2086
-    clone_contrast="$("$PY" - "$ARTIFACTS/background-blur-clone.png" $clone_rect <<'CLONE'
+    clone_contrast="$("$PY" - "$ARTIFACTS/background-blur-clone.png" "$clone_rect" <<'CLONE'
 import subprocess, sys
 png = sys.argv[1]
-x, y, w, h = map(int, sys.argv[2:6])
+x, y, w, h = map(int, sys.argv[2].split())
 def contrast(left, width):
     raw = subprocess.run(
         ["ffmpeg", "-loglevel", "error", "-i", png, "-vf", f"crop={width}:1:{left}:{y + h * 2 // 5}",
