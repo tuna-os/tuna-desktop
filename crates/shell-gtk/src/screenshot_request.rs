@@ -39,15 +39,35 @@ impl Requests {
     }
 }
 
+/// Requests taken by a capture. Dropped unanswered (the capture failed on
+/// its way), they are told there is no picture: an app never waits on one
+/// that will not come.
 #[must_use = "a waiting request must be answered"]
 pub struct Waiting(Vec<Done>);
 
 impl Waiting {
-    pub fn finish(self, file: Option<PathBuf>) {
-        for done in self.0 {
+    pub fn finish(mut self, file: Option<PathBuf>) {
+        self.answer(file);
+    }
+
+    fn answer(&mut self, file: Option<PathBuf>) {
+        for done in self.0.drain(..) {
             done(file.clone());
         }
     }
+}
+
+impl Drop for Waiting {
+    fn drop(&mut self) {
+        self.answer(None);
+    }
+}
+
+/// The file `org.gnome.Shell.Screenshot` says it saved, from its
+/// `(success, filename_used)` reply.
+pub fn saved_file(reply: &glib::Variant) -> Option<PathBuf> {
+    let (success, file) = reply.get::<(bool, String)>()?;
+    (success && !file.is_empty()).then(|| PathBuf::from(file))
 }
 
 /// GNOME's `(success, uri)` reply for the saved `file`.
@@ -58,14 +78,17 @@ fn reply(file: Option<&Path>) -> (bool, String) {
     }
 }
 
+const SCHEMA: &str = "org.tuna.shell.screenshot";
+const ENABLED_KEY: &str = "interactive-portal";
+
 /// `org.tuna.shell.screenshot interactive-portal`: on, as GNOME 51, unless
-/// switched off. Read per request.
-fn enabled() -> bool {
-    crate::settings("org.tuna.shell.screenshot").is_none_or(|settings| {
+/// switched off. Also on without the schema or the key.
+fn enabled(settings: Option<&gio::Settings>) -> bool {
+    settings.is_none_or(|settings| {
         let known = settings
             .settings_schema()
-            .is_some_and(|schema| schema.has_key("interactive-portal"));
-        !known || settings.boolean("interactive-portal")
+            .is_some_and(|schema| schema.has_key(ENABLED_KEY));
+        !known || settings.boolean(ENABLED_KEY)
     })
 }
 
@@ -77,7 +100,11 @@ pub fn serve(ui: &Rc<ScreenshotUi>) {
         gio::Cancellable::NONE,
         move |conn| match conn {
             Ok(conn) => {
-                if let Err(e) = register(&conn, Rc::new(move |done| ui.open_for_request(done))) {
+                if let Err(e) = register(
+                    &conn,
+                    Rc::new(|| enabled(crate::settings(SCHEMA).as_ref())),
+                    Rc::new(move |done| ui.open_for_request(done)),
+                ) {
                     eprintln!("tuna-shell-gtk: {INTERFACE} object: {e}");
                 }
             }
@@ -86,9 +113,11 @@ pub fn serve(ui: &Rc<ScreenshotUi>) {
     );
 }
 
-/// Serve [`INTERFACE`] on `conn`, opening the UI through `open`.
+/// Serve [`INTERFACE`] on `conn`, opening the UI through `open` while
+/// `enabled`, which is asked for every request.
 fn register(
     conn: &gio::DBusConnection,
+    enabled: Rc<dyn Fn() -> bool>,
     open: Rc<dyn Fn(Done)>,
 ) -> Result<gio::RegistrationId, glib::Error> {
     let node = gio::DBusNodeInfo::for_xml(&format!(
@@ -105,7 +134,8 @@ fn register(
     conn.register_object(PATH, &info)
         .method_call(move |conn, sender, _, _, _, _, invocation| {
             // Only the compositor asks: it has admitted the app's broker.
-            let (sender, open) = (sender.map(str::to_owned), open.clone());
+            let sender = sender.map(str::to_owned);
+            let (enabled, open) = (enabled.clone(), open.clone());
             conn.call(
                 Some("org.freedesktop.DBus"),
                 "/org/freedesktop/DBus",
@@ -164,6 +194,68 @@ mod tests {
         );
     }
 
+    /// A capture that fails on its way drops its requests: they are told
+    /// so, once, rather than left waiting.
+    #[test]
+    fn a_dropped_capture_answers_without_a_picture() {
+        let answers = Rc::new(RefCell::new(Vec::new()));
+        let requests = Requests::default();
+        let told = answers.clone();
+        requests.add(Box::new(move |file| told.borrow_mut().push(file)));
+        let waiting = requests.take();
+        let done: Done = Box::new(move |file| waiting.finish(file));
+        assert!(answers.borrow().is_empty());
+        drop(done);
+        assert_eq!(*answers.borrow(), [None]);
+    }
+
+    #[test]
+    fn only_a_saved_picture_is_a_file() {
+        let file = |success: bool, name: &str| saved_file(&(success, name).to_variant());
+        assert_eq!(file(true, "/p/a.png"), Some(PathBuf::from("/p/a.png")));
+        assert_eq!(file(false, "/p/a.png"), None);
+        assert_eq!(file(true, ""), None);
+        assert_eq!(file(false, ""), None);
+    }
+
+    /// The shipped key: on by default, as GNOME 51, and what [`enabled`]
+    /// follows.
+    #[test]
+    fn the_shipped_switch_is_on_until_switched_off() {
+        let xml = include_str!("../../../share/glib-2.0/schemas/org.tuna.shell.gschema.xml");
+        let key = xml
+            .split(&format!("<schema id=\"{SCHEMA}\""))
+            .nth(1)
+            .and_then(|rest| rest.split("</schema>").next())
+            .and_then(|schema| {
+                schema
+                    .split(&format!("<key name=\"{ENABLED_KEY}\" type=\"b\">"))
+                    .nth(1)
+            })
+            .expect("the interactive-portal key");
+        assert!(key.trim_start().starts_with("<default>true</default>"));
+
+        assert!(enabled(None), "no schema: as GNOME");
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("org.tuna.shell.gschema.xml"), xml).unwrap();
+        let compiled = std::process::Command::new("glib-compile-schemas")
+            .arg(dir.path())
+            .status();
+        if !compiled.is_ok_and(|status| status.success()) {
+            eprintln!("skipped: no glib-compile-schemas");
+            return;
+        }
+        let source = gio::SettingsSchemaSource::from_directory(dir.path(), None, false).unwrap();
+        let settings = gio::Settings::new_full(
+            &source.lookup(SCHEMA, false).unwrap(),
+            Some(&gio::memory_settings_backend_new()),
+            None,
+        );
+        assert!(enabled(Some(&settings)));
+        settings.set_boolean(ENABLED_KEY, false).unwrap();
+        assert!(!enabled(Some(&settings)));
+    }
+
     #[test]
     fn replies_follow_gnome() {
         assert_eq!(reply(None), (false, String::new()));
@@ -180,7 +272,8 @@ mod tests {
     }
 
     /// The object on a private bus: anyone but the compositor (the owner of
-    /// `org.gnome.Shell.Screenshot`) is refused and opens nothing.
+    /// `org.gnome.Shell.Screenshot`) is refused and opens nothing. So is
+    /// the compositor while the switch is off, which is read per request.
     #[test]
     fn only_the_compositor_opens_the_ui() {
         use std::io::BufRead;
@@ -232,8 +325,11 @@ mod tests {
                     .unwrap();
                 let opened = Rc::new(std::cell::Cell::new(0));
                 let count = opened.clone();
+                let switch = Rc::new(std::cell::Cell::new(true));
+                let on = switch.clone();
                 register(
                     &shell,
+                    Rc::new(move || on.get()),
                     Rc::new(move |done| {
                         count.set(count.get() + 1);
                         done(Some(PathBuf::from("/p/a b.png")));
@@ -260,6 +356,13 @@ mod tests {
                     Some((true, "file:///p/a%20b.png".to_owned()))
                 );
                 assert_eq!(opened.get(), 1);
+                switch.set(false);
+                let off = call(&compositor).unwrap_err();
+                assert!(off.to_string().contains("NotSupported"), "{off}");
+                assert_eq!(opened.get(), 1, "a request opened the UI while off");
+                switch.set(true);
+                call(&compositor).unwrap();
+                assert_eq!(opened.get(), 2);
             })
             .unwrap();
     }

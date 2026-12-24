@@ -32,7 +32,7 @@ use gtk4::{gdk, gio, glib};
 use gtk4_layer_shell::{Edge, KeyboardMode, Layer, LayerShell};
 
 use crate::screencast::Recorder;
-use crate::screenshot_request::Requests;
+use crate::screenshot_request::{Done, Requests};
 use crate::screenshot_screens::{
     layout, neighbour, parse_outputs, recording_area, selected_on_open, ShotOutput,
 };
@@ -182,6 +182,10 @@ pub fn initially_selected(windows: &[ShotWindow]) -> Option<usize> {
 /// (`crate::gradia`).
 pub type Notify = Rc<dyn Fn(&str, &str, Option<&std::path::Path>)>;
 
+/// Takes the focused window's picture and tells the saved file, or `None`.
+/// Dropping the callback says `None` too.
+pub type ShootWindow = Rc<dyn Fn(Done)>;
+
 /// GNOME's `UIMode`: what the UI was opened for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum UiMode {
@@ -194,6 +198,17 @@ enum UiMode {
 impl UiMode {
     fn offers_cast(self, supported: bool) -> bool {
         supported && self != Self::ScreenshotOnly
+    }
+
+    /// The mode of an opening in `self` that is then `asked` for again: an
+    /// app's request makes it screenshot-only, anything else changes
+    /// nothing.
+    fn asked_again(self, asked: Self) -> Self {
+        if asked == Self::ScreenshotOnly {
+            asked
+        } else {
+            self
+        }
     }
 }
 
@@ -337,15 +352,16 @@ pub struct ScreenshotUi {
     mode: Cell<Mode>,
     grab: Cell<Option<(Grab, Rect, f64, f64)>>,
     /// Takes the focused window's screenshot (Window mode, when the
-    /// compositor cannot picture every window).
-    shoot_window: Rc<dyn Fn()>,
+    /// compositor cannot picture every window) and tells the saved file.
+    shoot_window: ShootWindow,
     notify: Notify,
     recorder: Rc<Recorder>,
     move_pointer: Rc<dyn Fn((f64, f64))>,
     /// Who waits for this opening's screenshot (the portal).
     requests: Requests,
-    /// The screen is being frozen; the UI is not shown yet.
-    opening: Cell<bool>,
+    /// The screen is being frozen, to show the UI in this mode; it is not
+    /// shown yet.
+    opening: Cell<Option<UiMode>>,
     /// Bumped by every close, so a freeze still under way is dropped.
     epoch: Cell<u64>,
 }
@@ -367,7 +383,7 @@ fn icon_label_button(icon: &str, label: &str) -> gtk::ToggleButton {
 impl ScreenshotUi {
     pub fn new(
         app: &gtk::Application,
-        shoot_window: Rc<dyn Fn()>,
+        shoot_window: ShootWindow,
         notify: Notify,
         recorder: Rc<Recorder>,
         move_pointer: Rc<dyn Fn((f64, f64))>,
@@ -483,7 +499,7 @@ impl ScreenshotUi {
             recorder,
             move_pointer,
             requests: Requests::default(),
-            opening: Cell::new(false),
+            opening: Cell::new(None),
             epoch: Cell::new(0),
         });
 
@@ -840,7 +856,7 @@ impl ScreenshotUi {
     /// `done` gets the saved file, or `None` when the UI closes without
     /// one. A UI already open answers this request too, as GNOME's
     /// `screenshot-taken` and `closed` signals reach every invocation.
-    pub fn open_for_request(self: &Rc<Self>, done: crate::screenshot_request::Done) {
+    pub fn open_for_request(self: &Rc<Self>, done: Done) {
         self.requests.add(done);
         self.open_in(UiMode::ScreenshotOnly);
     }
@@ -849,7 +865,8 @@ impl ScreenshotUi {
     /// (`_sessionUpdated`): the screen frozen before a lock is not there
     /// to capture after it.
     pub fn sync_lock(&self, locked: Option<bool>) {
-        if locked == Some(true) && (self.opening.get() || self.window.borrow().is_some()) {
+        if locked == Some(true) && (self.opening.get().is_some() || self.window.borrow().is_some())
+        {
             self.close();
         }
     }
@@ -872,7 +889,8 @@ impl ScreenshotUi {
     }
 
     fn open_in(self: &Rc<Self>, mode: UiMode) {
-        if self.opening.get() {
+        if let Some(opening) = self.opening.get() {
+            self.opening.set(Some(opening.asked_again(mode)));
             return;
         }
         if self
@@ -888,7 +906,7 @@ impl ScreenshotUi {
             }
             return;
         }
-        self.opening.set(true);
+        self.opening.set(Some(mode));
         self.epoch.set(self.epoch.get() + 1);
         let epoch = self.epoch.get();
         let dir = glib::user_runtime_dir();
@@ -976,9 +994,7 @@ impl ScreenshotUi {
                                 return;
                             }
                             ui.set_windows(windows);
-                            ui.sync_cast_button(mode);
-                            ui.show(mode == UiMode::Screencast);
-                            ui.opening.set(false);
+                            ui.show_opening();
                         },
                     );
                 },
@@ -986,10 +1002,20 @@ impl ScreenshotUi {
         });
     }
 
+    /// The screen is frozen: show the UI in the mode it was last asked for.
+    fn show_opening(self: &Rc<Self>) {
+        let Some(mode) = self.opening.get() else {
+            return;
+        };
+        self.sync_cast_button(mode);
+        self.show(mode == UiMode::Screencast);
+        self.opening.set(None);
+    }
+
     /// Opening `epoch` failed before anything was shown.
     fn abandon(&self, epoch: u64) {
         if self.epoch.get() == epoch {
-            self.opening.set(false);
+            self.opening.set(None);
             self.requests.take().finish(None);
         }
     }
@@ -1284,7 +1310,7 @@ impl ScreenshotUi {
         for old in self.windows.borrow_mut().drain(..) {
             self.fixed.remove(&old.button);
         }
-        self.opening.set(false);
+        self.opening.set(None);
         self.epoch.set(self.epoch.get() + 1);
         // GNOME's `closed`: whoever still waits gets no picture.
         self.requests.take().finish(None);
@@ -1460,10 +1486,7 @@ impl ScreenshotUi {
                     }
                     // No selector (the compositor could not picture the
                     // windows): the focused window, as before.
-                    None => {
-                        waiting.finish(None);
-                        (self.shoot_window)();
-                    }
+                    None => (self.shoot_window)(Box::new(move |file| waiting.finish(file))),
                 }
             }
             Mode::Screen => {
@@ -1729,7 +1752,7 @@ mod tests {
         let notify: Notify = Rc::new(|_, _, _| {});
         let ui = ScreenshotUi::new(
             &app,
-            Rc::new(|| {}),
+            Rc::new(|_| {}),
             notify.clone(),
             Recorder::new(Rc::new(|_, _| {})),
             Rc::new(|_| {}),
@@ -1792,6 +1815,102 @@ mod tests {
         assert!(UiMode::Screencast.offers_cast(true));
         assert!(!UiMode::ScreenshotOnly.offers_cast(true));
         assert!(!UiMode::Screenshot.offers_cast(false));
+    }
+
+    #[test]
+    fn an_apps_request_makes_an_opening_screenshot_only_for_good() {
+        use UiMode::{Screencast, Screenshot, ScreenshotOnly};
+        for opening in [Screenshot, Screencast, ScreenshotOnly] {
+            assert_eq!(opening.asked_again(ScreenshotOnly), ScreenshotOnly);
+            // Print and the recording shortcut change nothing.
+            assert_eq!(opening.asked_again(Screenshot), opening);
+            assert_eq!(opening.asked_again(Screencast), opening);
+        }
+    }
+
+    /// An app's request against the real UI, whenever it arrives: no
+    /// recording is offered, and it learns of the file the capture saved.
+    #[test]
+    fn actual_gtk_ui_keeps_an_apps_request() {
+        if std::env::var_os("TUNA_REQUIRE_SCREENSHOT_REQUEST").is_none() {
+            eprintln!("skipping actual_gtk_ui_keeps_an_apps_request: needs TUNA_REQUIRE_SCREENSHOT_REQUEST=1");
+            return;
+        }
+        gtk::init().expect("GTK display");
+        let app = gtk::Application::builder()
+            .application_id("org.tuna.ScreenshotRequestTest")
+            .flags(gio::ApplicationFlags::NON_UNIQUE)
+            .build();
+        app.register(gio::Cancellable::NONE).unwrap();
+        // What the focused-window fallback saves: nothing, or this.
+        let saves = Rc::new(RefCell::new(None));
+        let file = saves.clone();
+        let ui = ScreenshotUi::new(
+            &app,
+            Rc::new(move |done: Done| {
+                if let Some(file) = file.borrow().clone() {
+                    done(Some(file));
+                }
+            }),
+            Rc::new(|_, _, _| {}),
+            Recorder::new(Rc::new(|_, _| {})),
+            Rc::new(|_| {}),
+        );
+        let answers = Rc::new(RefCell::new(Vec::new()));
+        let ask = || {
+            let answers = answers.clone();
+            ui.open_for_request(Box::new(move |file| answers.borrow_mut().push(file)));
+        };
+
+        // While Print or the recording shortcut is freezing the screen.
+        for opening in [UiMode::Screenshot, UiMode::Screencast] {
+            ui.opening.set(Some(opening));
+            ask();
+            // Pressed again, the shortcut does not bring recording back.
+            ui.open_in(UiMode::Screencast);
+            assert_eq!(ui.opening.get(), Some(UiMode::ScreenshotOnly));
+            ui.show_opening();
+            assert!(ui.window.borrow().is_some() && ui.opening.get().is_none());
+            assert!(!ui.cast.is_active(), "{opening:?}: opened recording");
+            assert!(!ui.cast.is_sensitive(), "{opening:?}: offers recording");
+            assert!(answers.borrow().is_empty());
+            ui.close();
+            assert_eq!(answers.take(), [None]);
+        }
+
+        // While the UI is open in recording mode.
+        ui.opening.set(Some(UiMode::Screencast));
+        ui.show_opening();
+        assert!(ui.cast.is_active(), "the shortcut alone still records");
+        ask();
+        assert!(!ui.cast.is_active() && !ui.cast.is_sensitive());
+
+        // Window mode without window pictures: the focused window's file.
+        let saved = std::path::PathBuf::from("/p/window.png");
+        *saves.borrow_mut() = Some(saved.clone());
+        ui.set_mode(Mode::Window);
+        ui.capture();
+        assert_eq!(answers.take(), [Some(saved)]);
+        assert!(ui.window.borrow().is_none());
+
+        // The same when that picture fails: an answer, not a hang.
+        *saves.borrow_mut() = None;
+        ui.opening.set(Some(UiMode::Screenshot));
+        ask();
+        ui.show_opening();
+        ui.capture();
+        assert_eq!(answers.take(), [None]);
+
+        // A lock while the screen is being frozen; only a lock.
+        ui.opening.set(Some(UiMode::Screenshot));
+        ask();
+        ui.sync_lock(None);
+        ui.sync_lock(Some(false));
+        assert!(answers.borrow().is_empty());
+        ui.sync_lock(Some(true));
+        assert_eq!(answers.take(), [None]);
+        assert_eq!(ui.opening.get(), None);
+        println!("SCREENSHOT-REQUEST pass an app's request that arrives while the screenshot UI is opening or recording takes recording away; the focused-window fallback answers it with the saved file, or without one when it fails; a lock while opening answers it with none");
     }
 
     #[test]

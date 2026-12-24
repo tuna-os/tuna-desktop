@@ -300,6 +300,7 @@ gtk-shell	assertions.txt	G-SCREENSAVER
 gtk-shell	assertions.txt	G-SCREENSHOT-BUTTON
 gtk-shell	assertions.txt	G-SCREENSHOT-CTRL-C
 gtk-shell	assertions.txt	G-SCREENSHOT-DENY
+gtk-shell	assertions.txt	G-SCREENSHOT-INTERACTIVE-OFF
 gtk-shell	assertions.txt	G-SCREENSHOT-KEYS
 gtk-shell	assertions.txt	G-SCREENSHOT-KEYS-BINDINGS
 gtk-shell	assertions.txt	G-SCREENSHOT-KEYS-SCREEN
@@ -812,6 +813,7 @@ gtk-shell	scale/assertions.txt	S-WINDOW
 gtk-shell	scale/assertions.txt	S-X11-INPUT
 gtk-shell	scale/assertions.txt	S-X11-SCALE
 gtk-shell	scale/assertions.txt	S-X11-WINDOW
+gtk-shell	screenshot-request/assertions.txt	SCREENSHOT-REQUEST
 gtk-shell	search-keynav/assertions.txt	G-SEARCH-KEYNAV
 gtk-shell	search-keynav/assertions.txt	G-SHELL-CAIRO
 gtk-shell	search-keynav/assertions.txt	G-SHELL-STABLE
@@ -1217,6 +1219,7 @@ tuna-deb-installed-proof	controls/assertions.txt	G-SCREENSAVER
 tuna-deb-installed-proof	controls/assertions.txt	G-SCREENSHOT-BUTTON
 tuna-deb-installed-proof	controls/assertions.txt	G-SCREENSHOT-CTRL-C
 tuna-deb-installed-proof	controls/assertions.txt	G-SCREENSHOT-DENY
+tuna-deb-installed-proof	controls/assertions.txt	G-SCREENSHOT-INTERACTIVE-OFF
 tuna-deb-installed-proof	controls/assertions.txt	G-SCREENSHOT-KEYS
 tuna-deb-installed-proof	controls/assertions.txt	G-SCREENSHOT-KEYS-BINDINGS
 tuna-deb-installed-proof	controls/assertions.txt	G-SCREENSHOT-KEYS-SCREEN
