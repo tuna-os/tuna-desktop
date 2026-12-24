@@ -78,6 +78,11 @@ JSON (`protocol::write_frame`). Types live in `tuna_extension::link`:
   the extension back. So a restarted shell repeats no notice, but posts
   one for a failure that happened while no shell was connected. A failure
   after a manual restart is a new one.
+  `SearchResults` carries an extension's answer to an overview search,
+  under the shell's own serial for that search. It is transient, like a
+  notification, but is worth nothing late: it is in no snapshot, and the
+  broker drops it when the first snapshot has not been sent yet or the
+  shell has fallen behind.
 - Shell to broker: `Press`, `MenuItem` and notification-action responses.
   The broker routes them through the same session checks, so the shell can
   only report rows or notification actions the extension sent.
@@ -109,6 +114,20 @@ JSON (`protocol::write_frame`). Types live in `tuna_extension::link`:
   held back after a shell crash is not in the broker's set; restarting it
   adds it to `SetExtensions`, which starts it. With no link the request is
   logged and dropped.
+  `Search` says what an extension is now searched for, with a serial that
+  rises with every change of the text; an empty query ends its search. The
+  shell sends it only to a running extension that holds
+  `add-search-provider` and whose manifest prefix the text starts with, so
+  nothing else typed crosses the link. The extension's session in the
+  broker checks the grant and the prefix again, with the same matcher
+  (`broker::search_terms`), and sends on only the words after the prefix.
+  `ActivateResult` names a chosen row and the search it answered; the
+  broker drops it unless that is the extension's newest search and the
+  extension sent the row. A new shell link ends every search. The shell
+  draws an answer only if it asked that extension in its newest search. It
+  removes the rows at once when the extension stops or may no longer be
+  asked, and when the link drops: the grace period keeps no search rows. It
+  asks again only when the text changes.
 - Extension processes and their sockets stay owned by the broker; they
   see no change.
 
@@ -180,7 +199,9 @@ notifications. Extensions the crash guard holds back are left out of
 (`scripts/lib/tuna-extension-broker-proof.sh`) kills a real shell and
 checks that the broker and extension PIDs stay, the contribution returns
 and a press still reaches the extension, that both shells list its sandbox
-status, then restarts that extension.
+status, then restarts that extension. Last it searches: text without the
+sample's prefix never reaches it, its row is listed, and choosing the row
+reports back.
 
 Evidence for the broker itself:
 `crates/extension/tests/broker.rs` (the real binary keeps the broker and
@@ -196,7 +217,9 @@ one extension on request and reports one whose budget is spent
 `a_spent_budget_is_reported_with_its_reason_until_a_manual_restart`
 there; the latter also checks when a notice is asked for). It reports each
 extension's sandbox status
-(`the_sandbox_status_is_reported_at_launch_and_after_a_reconnect`). It follows
+(`the_sandbox_status_is_reported_at_launch_and_after_a_reconnect`). It passes
+searches on and their answers back
+(`a_search_crosses_the_link_and_its_row_reports_back`). It follows
 extensions being enabled, disabled and updated at run time (the
 `SetExtensions` tests there) and refuses a reconnect socket outside a
 private directory (`the_reconnect_socket_needs_a_private_directory`).
@@ -224,6 +247,5 @@ What remains, each as follow-up work:
 
 - development extensions (`tuna-extensions dev`), which the shell logs as
   not supported in broker mode
-- search requests and answers over the link
 - restarting an extension when its executable is replaced
 - turning the switch on by default, a separate decision

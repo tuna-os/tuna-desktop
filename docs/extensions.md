@@ -430,9 +430,10 @@ works for one extension, also for one held back after a shell crash, and an
 extension whose restart budget is spent is listed as failed with the
 reason. The "was turned off" notice appears once for each such failure,
 also for one that happened while the shell was away, and the Extensions
-window shows the sandbox status. This is a prototype: search,
-`tuna-extensions dev` and picking up a replaced executable do not work in
-this mode yet.
+window shows the sandbox status. Overview search works too, but its rows
+go at once when the broker is lost and return only when the search text
+changes. This is a prototype: `tuna-extensions dev` and picking up a
+replaced executable do not work in this mode yet.
 
 ### Process environment
 
@@ -695,8 +696,8 @@ while let Some(event) = ext.next_event()? {
 What this reveals is in the
 [security model](security-model.md#extension-search). Code:
 `crates/extension/src/broker.rs` (`Session::search`),
-`crates/shell-gtk/src/extension_search.rs`. The standalone broker's link
-([ADR 0014](adr/0014-extension-broker-process.md)) carries no searches yet.
+`crates/shell-gtk/src/extension_search.rs`. Searches work the same with the
+standalone broker ([ADR 0014](adr/0014-extension-broker-process.md)).
 
 ### Superseding tray items
 
@@ -901,8 +902,9 @@ Each page lists only keys the port reads.
   proof `G-SYSTEM-STATUS` (a fixture marker appears in a nested session and
   the sample extension receives `restart-pending` with `since`).
 - Search: the broker tests (which text is sent, the grant, stale answers,
-  bounds), the headless host test (rows drawn, chosen and removed) and
-  proof `G-EXTENSION-SEARCH`.
+  bounds), the headless host test (rows drawn, chosen and removed, with
+  and without the standalone broker) and proofs `G-EXTENSION-SEARCH` and
+  `G-EXTENSION-BROKER-SHELL`.
 - `cargo test -p tuna-shell-gtk extensions:: tray::`: the lifecycle
   (enable, disable, crash loop, notice, manual restart, stale
   connections) and tray superseding on hide, restore, crash and revoke.
