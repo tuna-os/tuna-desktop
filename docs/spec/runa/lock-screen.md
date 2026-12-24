@@ -27,19 +27,20 @@ about its type.
 
 | | Checked by |
 |---|---|
-| 1. If the shell crashes, stalls or can't draw, the session stays locked and shows nothing of it | `runa/locks` kills it, and checks that the next one stays. A shell that hangs ends itself after about 30 seconds, except when the whole process is stopped. Losing the GPU is not tried |
+| 1. If the shell crashes, stalls or can't draw, the session stays locked and shows nothing of it | `runa/locks` kills it, and checks that the next one stays. It also stops it before the idle lock and over the question. A shell that hangs ends itself after about 30 seconds, except when the whole process is stopped. Losing the GPU is not tried |
 | 2. Only the process the compositor started can lock or unlock | The compositor; unchanged, and not tried with Runa |
 | 3. The password is never logged, never in `Session`, never in the accessibility tree | `runa/locks`, `tests.rs` |
-| 4. Every monitor is covered, also one that is plugged in while locked | Only the choice of surfaces, in `lock.rs`'s tests; two monitors were not tried. Past eight, one stays blank |
+| 4. Every monitor is covered, also one that is plugged in while locked | `runa/lock-monitors`, under sway, and `lock.rs`'s tests. Not tried with Tuna's own compositor, which has one monitor when it is a window. Past eight, one stays blank |
 | 5. It works with a screen reader, the on-screen keyboard and other keyboard layouts | Names and roles are there. Orca and layouts were not tried, and Runa has no on-screen keyboard |
 
 `runa/locks` runs a session with a password of its own (libpam-wrapper) and tries a wrong
-password, none, shortcuts, a crash and the right one.
+password, none, shortcuts, a shell that is stopped or killed, and the right one, with an app behind
+the lock that would see what is typed.
 
 Rune wipes the field's text when it goes, and the compositor wipes what it read from the socket.
 The shell's type for it is wiped too. `Auth::answer` makes the one `String` that `tuna-auth-prompt`
-and the socket's client take: it is wiped once it is sent, but not when it is dropped unsent, for
-example because the question was cancelled meanwhile.
+and the socket's client take: it is wiped once it is sent, and also when the question is cancelled
+while it waits.
 
 ## After a crash
 

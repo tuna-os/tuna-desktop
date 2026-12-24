@@ -165,9 +165,9 @@ impl network::Dialog for NetworkView {
     fn show(&self, title: &str, message: &str, fields: &[Field]) {
         let known = |f: &Field| match f.password {
             true => f.value.clone(),
-            false => String::new(),
+            false => Zeroizing::default(),
         };
-        *self.known.borrow_mut() = fields.iter().map(|f| Zeroizing::new(known(f))).collect();
+        *self.known.borrow_mut() = fields.iter().map(known).collect();
         let field = |f: &Field| PromptField {
             label: f.label.clone(),
             fixed: f.key.is_none(),
@@ -176,7 +176,7 @@ impl network::Dialog for NetworkView {
                     known: f.valid(&f.value),
                 },
                 false => FieldKind::Plain {
-                    text: f.value.clone(),
+                    text: f.value.to_string(),
                 },
             },
             needs: Needs::Network {
@@ -278,11 +278,11 @@ impl consent::View for PermissionView {
 
 /// What goes to NetworkManager's agent, which takes `String`s: what was typed, and for a field left
 /// empty what was known before.
-fn network_values(values: Vec<Typed>, known: &[Zeroizing<String>]) -> Vec<String> {
+fn network_values(values: Vec<Typed>, known: &[Zeroizing<String>]) -> Vec<Zeroizing<String>> {
     let known = known.iter().map(Some).chain(std::iter::repeat(None));
     let value = |(value, known): (Typed, Option<&Zeroizing<String>>)| match known {
-        Some(known) if value.is_empty() => known.to_string(),
-        _ => value.into_string(),
+        Some(known) if value.is_empty() => known.clone(),
+        _ => value.into_string().into(),
     };
     values.into_iter().zip(known).map(value).collect()
 }
@@ -597,7 +597,7 @@ pub(crate) mod tests {
         Field {
             key: Some("psk".into()),
             label: "Password".into(),
-            value: STORED.into(),
+            value: Zeroizing::new(STORED.into()),
             password: true,
             validator: Some(network::WifiSecret::Psk),
         }
@@ -641,6 +641,7 @@ pub(crate) mod tests {
     fn a_network_gets_what_was_typed_or_else_what_was_known() {
         let known = [STORED, STORED, ""].map(|k| Zeroizing::new(k.to_owned()));
         let values = network_values(secrets(&["typed", "", ""]), &known);
+        let values: Vec<_> = values.iter().map(|v| v.as_str()).collect();
         assert_eq!(values, ["typed", STORED, ""]);
     }
 
@@ -654,12 +655,12 @@ pub(crate) mod tests {
         };
         let name = Field {
             key: None,
-            value: "ada".into(),
+            value: Zeroizing::new("ada".into()),
             password: false,
             ..pin.clone()
         };
         let new = Field {
-            value: String::new(),
+            value: Zeroizing::default(),
             ..wifi()
         };
         let fields = [wifi(), new, pin, name];

@@ -241,7 +241,7 @@ impl Ui {
             .entries
             .borrow()
             .iter()
-            .map(|(_, e)| e.text().to_string())
+            .map(|(_, e)| e.text().to_string().into())
             .collect();
         if let Some(agent) = self.agent.upgrade() {
             agent.submit(values);

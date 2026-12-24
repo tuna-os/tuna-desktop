@@ -55,7 +55,7 @@ These copies remain, each made at one place and as late as possible:
 
 | Copy | Where |
 |---|---|
-| Network: a `String` that nothing wipes, from there to NetworkManager and `secret-tool`. The stored passwords too | `network_values` in `prompts.rs`, `network_agent.rs`, `network_secrets.rs` |
+| Network: `String`s that are wiped, typed and stored ones, up to `secret-tool` and the D-Bus message. What GLib copies into those isn't | `network_values` in `prompts.rs`, `network_agent.rs`, `network_secrets.rs` |
 | Keyring: a `String` that is wiped, for the code that encrypts it | `answer_keyring` in `prompts.rs` |
 | polkit: only lent to the agent, which writes it to polkit's helper | `reply` in `prompts.rs`, `polkit.rs` |
 | Rune's own while it draws a field. It wipes the field's text, but doesn't promise that for text it has shaped while it is revealed | Rune |
@@ -73,8 +73,8 @@ These copies remain, each made at one place and as late as possible:
 | 7. `disable-show-password` hides the button that shows what is typed, here and on the lock screen | `tests.rs` |
 
 `runa/prompts` types a different random password into each dialog, and the stand-ins confirm what they
-received, and that they got no cancelled one. It searches the tree as `tuna-agent snapshot` prints
-it: names, descriptions and the text of plain fields, not what a password field gives as its text.
+received, and that they got no cancelled one. It searches the whole tree, with what a password field
+gives as its text (`runa/words`).
 
 `runa/prompts` has stand-ins for polkit, NetworkManager, GeoClue and a keyring ask, on buses of
 their own. The real ones were not tried, and neither were Orca, VPN
@@ -82,7 +82,6 @@ plugins, smart cards, and picking a new network with a password in quick setting
 
 Still open ([#2643](https://github.com/tuna-os/tuna-desktop/issues/2643)):
 
-- The network agent's plain `String`s, for typed and for stored passwords
 - No pull request runs `cargo test` in `runa/`
   ([#2566](https://github.com/tuna-os/tuna-desktop/issues/2566)): only the session scripts run
 

@@ -588,7 +588,7 @@ impl PromptField {
             Needs::Network { pin, validator } => Field {
                 key: (!self.fixed).then(|| if *pin { "pin" } else { "" }.into()),
                 label: String::new(),
-                value: String::new(),
+                value: Default::default(),
                 password: true,
                 validator: validator.clone(),
             }

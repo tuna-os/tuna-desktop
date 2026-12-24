@@ -12,6 +12,7 @@ use std::collections::BTreeMap;
 use std::rc::{Rc, Weak};
 
 use gio::prelude::*;
+use zeroize::Zeroizing;
 
 const NM: &str = "org.freedesktop.NetworkManager";
 const AGENT_MANAGER_PATH: &str = "/org/freedesktop/NetworkManager/AgentManager";
@@ -142,7 +143,7 @@ struct Pending {
     connection_path: String,
     setting: String,
     fields: Vec<Field>,
-    values: BTreeMap<String, String>,
+    values: BTreeMap<String, Zeroizing<String>>,
 }
 
 /// The dialog, which gives back what is typed through
@@ -281,13 +282,13 @@ impl NetworkAgent {
     }
     /// Connect was pressed with these values, one for each field. Refused
     /// unless all are valid.
-    pub fn submit(self: &Rc<Self>, values: Vec<String>) {
+    pub fn submit(self: &Rc<Self>, values: Vec<Zeroizing<String>>) {
         {
             let mut pending = self.pending.borrow_mut();
             let Some(pending) = pending.as_mut() else {
                 return;
             };
-            let valid = |(f, v): (&Field, &String)| f.valid(v);
+            let valid = |(f, v): (&Field, &Zeroizing<String>)| f.valid(v);
             if values.len() != pending.fields.len()
                 || !pending.fields.iter().zip(&values).all(valid)
             {
@@ -366,10 +367,16 @@ impl NetworkAgent {
             }
             let inner = glib::VariantDict::new(None);
             if p.setting == "vpn" {
-                inner.insert_value("secrets", &p.values.to_variant());
+                let entry = |(k, v): (&String, &Zeroizing<String>)| {
+                    glib::Variant::from_dict_entry(&k.to_variant(), &v.as_str().to_variant())
+                };
+                let kind = glib::VariantTy::new("{ss}").expect("valid type");
+                let secrets = p.values.iter().map(entry);
+                let secrets = glib::Variant::array_from_iter_with_type(kind, secrets);
+                inner.insert_value("secrets", &secrets);
             } else {
                 for (key, value) in p.values {
-                    inner.insert_value(&key, &value.to_variant());
+                    inner.insert_value(&key, &value.as_str().to_variant());
                 }
             }
             let entry = glib::Variant::from_dict_entry(&p.setting.to_variant(), &inner.end());
@@ -414,10 +421,8 @@ fn keyring_method(connection: glib::Variant, delete: bool, invocation: gio::DBus
                 continue;
             }
             let values = if setting == "vpn" {
-                glib::VariantDict::new(Some(&entry.child_value(1)))
-                    .lookup_value("secrets", None)
-                    .and_then(|v| v.get::<BTreeMap<String, String>>())
-                    .unwrap_or_default()
+                let setting = glib::VariantDict::new(Some(&entry.child_value(1)));
+                network_secrets::values(setting.lookup_value("secrets", None))
             } else {
                 entry
                     .child_value(1)
@@ -425,7 +430,7 @@ fn keyring_method(connection: glib::Variant, delete: bool, invocation: gio::DBus
                     .filter_map(|e| {
                         Some((
                             e.child_value(0).str()?.to_owned(),
-                            e.child_value(1).as_variant()?.get::<String>()?,
+                            e.child_value(1).as_variant()?.get::<String>()?.into(),
                         ))
                     })
                     .collect()
