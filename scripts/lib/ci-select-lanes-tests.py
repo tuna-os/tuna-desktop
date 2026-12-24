@@ -470,6 +470,7 @@ class Selection(unittest.TestCase):
         self.assertEqual(pr("scripts/lib/vm_retention.py"), ["arch-package", "marlin-vm"])
         self.assertEqual(pr("scripts/lib/vm_datetime_persist.py"), ["arch-package", "marlin-vm"])
         self.assertEqual(pr("scripts/lib/vm_focus_persist.py"), ["arch-package", "marlin-vm"])
+        self.assertEqual(pr("scripts/lib/vm_background_persist.py"), ["arch-package", "marlin-vm"])
         self.assertEqual(pr("scripts/lib/vm_custom_shortcuts.py"), ["arch-package", "marlin-vm"])
         self.assertEqual(pr("packaging/marlin/vm-lane/tuna-vm-retention-tick.c"),
                          ["arch-package", "marlin-image", "marlin-vm"])
