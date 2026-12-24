@@ -17,12 +17,18 @@ scrolling until one was used. The shell keeps that layout in
 `last-selected-layout-mode` (#2016).
 
 `scrolling-tour-offer` and `mosaic-tour-offer` remember whether that
-layout's tour was offered, and the answer (#2015). Only the Scrolling
-tour's steps exist so far (`crates/shell-gtk/src/layout_tour.rs`), and the
-compositor reports to the shell each action they wait for
-(`crates/compositor/src/layout_events.rs`, the named feature
-`layout_event`). The shell ignores the reports: nothing offers or shows a
-tour yet.
+layout's tour was offered, and the answer (#2015). Nothing offers a tour
+automatically yet, so both stay `not-offered`.
+
+*Take the Scrolling Tour* in the same menu starts the Scrolling tour, and
+turns Scrolling on if it is off. A small card at the screen's edge
+(`crates/shell-gtk/src/layout_tour_window.rs`) asks for one action at a
+time, with the keys and swipes set now, and goes on when the compositor
+reports the action done (`crates/compositor/src/layout_events.rs`, the
+named feature `layout_event`). The tour uses the windows the user has open.
+*Skip* and locking the session close the card and go back to the layout
+before the tour; leaving Scrolling, for example with Super+Shift+T, closes
+it and keeps the layout chosen. Mosaic has no tour yet.
 
 Super+Shift+T switches to scrolling, and from it back to the layout before
 it, which can be Mosaic. The compositor keeps that layout in

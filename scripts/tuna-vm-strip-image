@@ -9,7 +9,7 @@ import sys
 sys.dont_write_bytecode = True
 root = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(root / 'scripts/lib'))
-from vm_strip_image import admission, canonical_image_id, inspection_program
+from vm_strip_image import admission, canonical_image_id, inspection_program, published_admission
 
 
 def main():
@@ -27,6 +27,9 @@ def main():
     parser.add_argument('--out')
     parser.add_argument('--fixture', choices=('lifecycle', 'autotz', 'core-apps', 'colour',
                                               'explicit-sync'), default='lifecycle')
+    parser.add_argument('--published', action='store_true',
+                        help='receipt for the published fixture image (autotz): names the shipped package, no archive')
+    parser.add_argument('--shipped-package', help="the published image's own `pacman -Q tuna-desktop` line")
     args = parser.parse_args()
     if args.canonical_image_id is not None:
         if args.fixture != 'lifecycle' or args.inspection_program or any(getattr(args, name) is not None for name in
@@ -38,11 +41,35 @@ def main():
     if args.inspection_program:
         print(inspection_program(args.fixture), end='')
         return
-    if any(getattr(args, name) is None for name in ('package', 'observed', 'commit', 'image_id', 'base_image', 'out')):
+    if args.published:
+        if args.fixture != 'autotz' or any(getattr(args, name) is not None for name in
+                                           ('package', 'product_origin', 'base_evidence')):
+            parser.error('a published receipt is for the autotz fixture and takes no package archive or product origin')
+        if any(getattr(args, name) is None for name in ('shipped_package', 'observed', 'commit', 'capture_commit',
+                                                        'image_id', 'base_image', 'out')):
+            parser.error('complete published package/image/source inputs required')
+    elif args.shipped_package is not None:
+        parser.error('--shipped-package belongs to --published')
+    elif any(getattr(args, name) is None for name in ('package', 'observed', 'commit', 'image_id', 'base_image', 'out')):
         parser.error('complete original package/image/source inputs required')
     head = subprocess.check_output(['git', 'rev-parse', 'HEAD'], cwd=root, timeout=5, text=True).strip()
     if head != (args.capture_commit or args.commit):
         raise ValueError('executing checkout differs from exact capture commit')
+    with open(args.observed, 'rb') as stream:
+        raw = stream.read(16385)
+    if len(raw) > 16384:
+        raise ValueError('image inspection receipt bound exceeded')
+    if args.published:
+        receipt = published_admission(json.loads(raw), root, args.commit, args.capture_commit, args.image_id,
+                                      args.base_image, args.shipped_package)
+    else:
+        receipt = source_built(args, json.loads(raw))
+    with open(args.out, 'x') as output:
+        json.dump(receipt, output, indent=2)
+        output.write('\n')
+
+
+def source_built(args, observed):
     origin = None
     if args.product_origin:
         from maintained_media import json_blob
@@ -54,16 +81,9 @@ def main():
     payload = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(payload)
     package = payload.inspect_package(args.package)
-    with open(args.observed, 'rb') as stream:
-        raw = stream.read(16385)
-    if len(raw) > 16384:
-        raise ValueError('image inspection receipt bound exceeded')
-    receipt = admission(package, json.loads(raw), root, args.commit, args.image_id, args.base_image,
-                        fixture=args.fixture, capture_commit=args.capture_commit, product_origin=origin,
-                        base_evidence=args.base_evidence)
-    with open(args.out, 'x') as output:
-        json.dump(receipt, output, indent=2)
-        output.write('\n')
+    return admission(package, observed, root, args.commit, args.image_id, args.base_image,
+                     fixture=args.fixture, capture_commit=args.capture_commit, product_origin=origin,
+                     base_evidence=args.base_evidence)
 
 
 if __name__ == '__main__':

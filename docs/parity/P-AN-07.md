@@ -12,6 +12,7 @@
 - proof:G-PANEL-TRANSITION
 - proof:G-OV-APPGRID
 - proof:G-DASH-MOTION
+- proof:G-DASH-PIN-DND
 - proof:G-DASH-DRAG-FADE
 - proof:G-SWIPE-PROGRESS
 - proof:G-SWIPE-GNOME51
@@ -56,7 +57,8 @@ Deviations under the shared motion policy and interruption rule: Reduced Motion 
 a label shown again while fading out fades in from its drawn opacity where `showLabel` restarts from 0;
 an app re-added while animating out zooms back in where GNOME's `_redisplay` lets it finish leaving;
 a redisplay during the overview's own open/close animation still animates (GNOME checks `animationInProgress`).
-Not implemented: `_adjustIconSize` (the dash keeps 64 px icons, so no icon-size animation), and drag-and-drop placeholders.
+Not implemented: `_adjustIconSize` (the overview dash does not adapt its default 64 px icons to available space; Dash to Dock can choose a size, but changes are not animated).
+Dash drag-and-drop placeholders are implemented in `overview.rs`: the row inserts one at the computed slot, animates it in and out with `DashItem`, and removes it when the drag leaves or ends. G-DASH-PIN-DND exercises real app pinning, favorite reordering, and unpinning and checks the placeholder slot. It does not compare the placeholder's intermediate frames with GNOME 51; that visual qualification remains open.
 The window-drag dash fade follows `dash.js` `_onWindowDragBegin`/`_onWindowDragEnd`: wire 0.67 `OverviewWindowDrag` (the compositor's press-past-threshold drag state) dims the dash to opacity 128 and back over 125 ms ease-out-quad (a fade, so Reduced Motion keeps it; animations off lands at once), verified by G-DASH-DRAG-FADE on the frozen proof clock with pixel and trace checks across full motion, Reduced Motion and animations off.
 The open and close of the overview are measured on GNOME 51.2 at fixed delays: transition durations and easing, and the workspace card's rectangle, corner clip radius and `box-shadow` (`tests/gnome-reference/overview-motion-reference.json`, taken with `scripts/tuna-gnome-reference --overview-motion`, [#1748](https://github.com/tuna-os/tuna-desktop/issues/1748));
 `opening_and_closing_match_the_gnome_51_capture` holds Tuna to that capture at every sampled delay, both ways: duration, easing and the measured card, which is the neighbouring workspace's, within 2.25 px (the settled card is itself 1.4 px off).

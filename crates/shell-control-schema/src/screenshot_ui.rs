@@ -1,6 +1,6 @@
 //! `org.tuna.Shell.ScreenshotUi`: how the compositor, which serves
 //! `org.gnome.Shell.Screenshot`, asks the GTK shell to show its screenshot
-//! UI for `InteractiveScreenshot`.
+//! UI for `InteractiveScreenshot`, or its colour picker for `PickColor`.
 //!
 //! In GNOME Shell 51 the service and the UI are one process
 //! (`js/ui/screenshot.js` `InteractiveScreenshotAsync`). Here the compositor
@@ -18,3 +18,7 @@ pub const INTERFACE: &str = "org.tuna.Shell.ScreenshotUi";
 /// `() -> (success: b, uri: s)`, GNOME's `InteractiveScreenshot` reply:
 /// answered when the user captures or closes the UI, however long it takes.
 pub const INTERACTIVE_SCREENSHOT: &str = "InteractiveScreenshot";
+/// `() -> (success: b, r: d, g: d, b: d)`: the colour the user picked, each
+/// channel 0 to 1, for `PickColor`. `success` is false when they cancelled,
+/// or something else (a lock, the screenshot UI) kept them from picking.
+pub const PICK_COLOR: &str = "PickColor";

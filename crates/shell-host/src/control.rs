@@ -4946,6 +4946,35 @@ mod feature_tests {
         assert_eq!(client.peer_supports::<Level>(), Some(true));
     }
 
+    /// Blur my Shell's static blur (#1946): without the feature nothing is
+    /// sent, and that counts as sent; until the list comes it is asked
+    /// again.
+    #[test]
+    fn a_compositor_without_static_blur_is_sent_nothing() {
+        use tuna_shell_control::features::static_blur::StaticBlur;
+        let still = StaticBlur {
+            panel: true,
+            dash_to_dock: true,
+        };
+        let (mut client, mut peer) = greeted(CURRENT_VERSION.minor);
+        waiting(&mut peer);
+        assert!(matches!(
+            client.send_feature(&still),
+            Err(ControlError::WouldBlock)
+        ));
+        write(&mut peer, &listing(&["test_other"]));
+        client.poll().unwrap();
+        assert_eq!(client.send_feature(&still).unwrap(), None);
+        assert_eq!(waiting(&mut peer), []);
+
+        let (mut client, mut peer) = greeted(CURRENT_VERSION.minor);
+        waiting(&mut peer);
+        write(&mut peer, &listing(&["static_blur"]));
+        client.poll().unwrap();
+        assert!(client.send_feature(&still).unwrap().is_some());
+        assert_eq!(waiting(&mut peer).len(), 1);
+    }
+
     #[test]
     fn a_payload_reaches_the_caller_and_an_unknown_name_keeps_the_connection() {
         let (mut client, mut peer) = greeted(CURRENT_VERSION.minor);

@@ -678,7 +678,9 @@ G-EXTENSION-BROKER-SHELL (the broker and the sample extension keep their
 PIDs, the restarted shell shows and drives the extension again and, like
 the first one, lists its sandbox status, Restart and then a replaced
 executable each restart only the extension, and the Search sample is sent nothing without its prefix, lists
-its row in the overview with it and hears the row chosen).
+its row in the overview with it and hears the row chosen; last,
+`tuna-extensions dev` runs its extension under the shell, not the broker,
+through a rebuild and until the command ends).
 `scripts/tuna-gtk-shell-proof --airplane-kbd-only --artifacts DIR` proves
 GNOME 51's Airplane Mode and Keyboard tiles (P-PN-05) against emulated
 daemons: `scripts/lib/tuna-gsd-rfkill-kbd-stub.py` stands in for gsd-rfkill
