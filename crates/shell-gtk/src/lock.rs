@@ -1849,12 +1849,17 @@ impl LockUi {
         let card = gtk::Box::new(gtk::Orientation::Vertical, 0);
         card.add_css_class("unlock-power-shade");
         card.set_visible(false);
-        let card_box = gtk::Box::new(gtk::Orientation::Vertical, 12);
+        let card_box = gtk::Box::new(gtk::Orientation::Vertical, 0);
         card_box.add_css_class("unlock-power-card");
         card_box.set_halign(gtk::Align::Center);
         card_box.set_valign(gtk::Align::Center);
         card_box.set_vexpand(true);
         card.append(&card_box);
+        // The card's inset is this box's margin, not the card's padding,
+        // which GTK leaves out of the buttons' AT-SPI extents.
+        let card_content = gtk::Box::new(gtk::Orientation::Vertical, 12);
+        card_content.add_css_class("unlock-power-content");
+        card_box.append(&card_content);
         let card_title = gtk::Label::new(None);
         card_title.add_css_class("message-dialog-title");
         card_title.set_wrap(true);
@@ -1868,9 +1873,9 @@ impl LockUi {
         card_confirm.add_css_class("destructive-action");
         card_buttons.append(&card_cancel);
         card_buttons.append(&card_confirm);
-        card_box.append(&card_title);
-        card_box.append(&card_body);
-        card_box.append(&card_buttons);
+        card_content.append(&card_title);
+        card_content.append(&card_body);
+        card_content.append(&card_buttons);
         {
             let weak = Rc::downgrade(self);
             card_cancel.connect_clicked(move |_| {
@@ -3698,6 +3703,24 @@ mod auth_transport_ui_tests {
             .emit_by_name::<()>("released", &[&1i32, &5.0f64, &5.0f64]);
     }
 
+    /// Where AT-SPI puts `widget` in its window, and where it is drawn.
+    /// GTK adds up each ancestor's position within its parent's content,
+    /// which loses every ancestor's CSS padding and border
+    /// (docs/upstream-reports/gtk-atspi-extents-ignore-padding.md).
+    fn announced_and_drawn(widget: &gtk::Widget) -> ((f32, f32), (f32, f32)) {
+        let at = |of: &gtk::Widget, within: &gtk::Widget| {
+            let bounds = of.compute_bounds(within).expect("a laid out widget");
+            (bounds.x(), bounds.y())
+        };
+        let (mut child, mut announced) = (widget.clone(), (0.0, 0.0));
+        while let Some(parent) = child.parent() {
+            let (x, y) = at(&child, &parent);
+            announced = (announced.0 + x, announced.1 + y);
+            child = parent;
+        }
+        (announced, at(widget, &child))
+    }
+
     fn wheel_down(window: &gtk::Window) {
         controller::<gtk::EventControllerScroll>(window)
             .emit_by_name::<bool>("scroll", &[&0.0f64, &1.0f64]);
@@ -3721,6 +3744,13 @@ mod auth_transport_ui_tests {
         }
         assert!(std::env::var_os("WAYLAND_DISPLAY").is_none());
         gtk::init().expect("actual GTK display required");
+        let css = gtk::CssProvider::new();
+        css.load_from_string(include_str!("style.css"));
+        gtk::style_context_add_provider_for_display(
+            &gtk::gdk::Display::default().unwrap(),
+            &css,
+            gtk::STYLE_PROVIDER_PRIORITY_APPLICATION,
+        );
         crate::motion::set(tuna_shell_control::MotionPolicy::from_gnome(
             false, false, 1.0,
         ));
@@ -3751,6 +3781,17 @@ mod auth_transport_ui_tests {
         let (card, cancel, confirm, curtain) = parts();
         assert!(card.is_visible() && cancel.is_focus());
         assert!(!power.open_state().1, "no overlay behind the lock");
+        // A pointer driven by AT-SPI extents hits the card's buttons.
+        assert!(pump_until(Duration::from_secs(3), || cancel.width() > 0));
+        for button in [&cancel, &confirm] {
+            let (announced, drawn) = announced_and_drawn(button.upcast_ref());
+            assert_eq!(
+                announced,
+                drawn,
+                "{:?} is announced off itself",
+                button.label()
+            );
+        }
         assert!(press(&window, Key::a));
         click(&window);
         wheel_down(&window);

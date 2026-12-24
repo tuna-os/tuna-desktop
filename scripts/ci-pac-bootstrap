@@ -108,14 +108,19 @@ as_runner() {
         "$@"
 }
 
-# rustup and its proxies, once, on the cache volume; ci.yml's
-# dtolnay/rust-toolchain step then installs or updates the toolchain.
+# rustup and its proxies, once, on the cache volume, then the release the
+# checkout's rust-toolchain.toml pins. Installing it here, under the lock,
+# keeps concurrent jobs from installing into the shared RUSTUP_HOME at once.
 (
     flock 9
     if [ ! -x "$CARGO_HOME/bin/rustup" ]; then
         as_runner sh -c 'curl -fsSL https://sh.rustup.rs | sh -s -- -y --profile minimal \
             --default-toolchain none --no-modify-path'
     fi
+    as_runner rustup toolchain install --no-self-update
+    # "<name> (<why it is active>)": the default is the name alone.
+    toolchain=$(as_runner rustup show active-toolchain)
+    as_runner rustup default "${toolchain%% *}"
 ) 9>"$cache/locks/rustup-init.lock"
 
 # sccache, the pinned musl release, once.
