@@ -25,6 +25,23 @@ mod consent;
 mod core;
 mod dialogs;
 mod guard;
+mod ibus;
+#[rustfmt::skip]
+#[path = "../../crates/shell-gtk/src/ibus_daemon.rs"]
+#[allow(dead_code, clippy::collapsible_if)]
+mod ibus_daemon;
+#[rustfmt::skip]
+#[path = "../../crates/shell-gtk/src/ibus_lookup.rs"]
+#[allow(dead_code, clippy::collapsible_if)]
+mod ibus_lookup;
+mod input;
+mod input_menu;
+#[rustfmt::skip]
+#[path = "../../crates/shell-gtk/src/input_source_policy.rs"]
+#[allow(dead_code, clippy::collapsible_if)]
+mod input_source_policy;
+mod input_views;
+mod keyboard;
 #[rustfmt::skip]
 #[path = "../../crates/shell-gtk/src/keybindings.rs"]
 #[allow(dead_code)]
@@ -142,6 +159,8 @@ mod surfaces;
 #[path = "../../crates/shell-gtk/src/test_settings.rs"]
 #[allow(dead_code)]
 mod test_settings;
+#[cfg(test)]
+mod input_tests;
 #[cfg(test)]
 mod tests;
 

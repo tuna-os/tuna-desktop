@@ -5,7 +5,7 @@ on-screen display. "Missing" is against `tuna-shell-gtk`.
 
 | Surface | Done | Missing |
 |---|---|---|
-| Top bar | Activities with workspace dots, clock in GNOME's formats, system button | Input source, tray, extensions, privacy and battery indicators, fading over maximised windows |
+| Top bar | Activities with workspace dots, clock in GNOME's formats, input source with its menu, system button | An IBus engine's own settings in the input source menu, tray, extensions, privacy and battery indicators, fading over maximised windows |
 | Quick settings | Sound with its outputs, microphone, brightness, networks, Bluetooth, power mode, Dark Style, Night Light, Do Not Disturb, Caffeine, screenshot, Tuna Settings, lock, power menu | Mobile networks, privacy switches, printers, window layouts, the sound when the volume changes; brightness of one screen only |
 | Calendar | Month, change month, notifications with actions, Clear, Add World Clocks | Events, world clocks, weather, media controls, first day of the week from the locale |
 | Banners | Text, icon, actions, close; critical ones stay | Stacks per app, images, markup, replies |
@@ -19,9 +19,16 @@ on-screen display. "Missing" is against `tuna-shell-gtk`.
 | Dialogs | Log out, restart and power off, Run a Command, a window that doesn't answer, keep display changes | Tab completion in Run a Command; only the newest window that doesn't answer |
 | Shortcuts | GNOME's for windows, workspaces, volume, brightness and screenshots | Those of other programs |
 | Screenshots | The whole screen, by key or button | Choosing a part, recording |
-| On-screen keyboard, input methods, shortcuts overlay | | Everything |
+| Input source switcher | Super+Space and Shift+Super+Space, with each source's short name | |
+| Input methods | IBus engines as sources, candidates with paging, at the text cursor | Engine settings |
+| On-screen keyboard | GNOME's layouts, shift and its lock, more characters, emoji, input sources, the edge swipe | On the lock screen, the arrow of its popups, word suggestions |
+| Shortcuts overlay | | Everything |
 | Lock screen | Clock, password, messages, one per monitor | [Security review](lock-screen.md), power menu, login options, notifications |
 | Passwords and permission | polkit, networks, keyrings, location, shortcuts | [Security review](prompts.md), the user's picture |
+
+While IBus runs, characters that the current layout has no key for (accented letters under a key,
+emoji) don't arrive from the on-screen keyboard of either shell: IBus hands them back to the
+compositor, which can only press keys. They do arrive with `TUNA_IBUS=0`.
 
 The bar, menus and dialogs follow when a monitor is unplugged. Banners, menus, dialogs, the
 on-screen display and the lock screen move as GNOME's do when they come; menus go without.

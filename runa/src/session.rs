@@ -8,6 +8,7 @@ use tuna_auth_prompt::{Ask as Pick, DEFAULT_QUESTION};
 use tuna_shell_control::{PreviewInfo, Secret, WindowAction};
 
 use crate::consent::Choice;
+use crate::input::{InputState, Request};
 use crate::network_secrets::Field;
 use crate::services::Ask;
 
@@ -267,6 +268,8 @@ pub struct Session {
     pub stuck: Option<Stuck>,
     pub run: Option<RunCommand>,
     pub window_menu: Option<WindowMenu>,
+    /// Input sources, input methods and the on-screen keyboard.
+    pub input: InputState,
     /// Counts up each time a key asks for a menu.
     pub open_menu: (u32, Option<OpenMenu>),
 }
@@ -582,6 +585,8 @@ pub enum Cmd {
     CloseWindowMenu(Option<(u64, WindowAction)>),
     /// Takes a picture of the screen, or of one window.
     Screenshot(Option<u64>),
+    /// Something about how text gets typed.
+    Input(Request),
 }
 
 /// Where surfaces send commands.

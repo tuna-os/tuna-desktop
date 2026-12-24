@@ -8,6 +8,7 @@ use rune::*;
 
 use crate::clock;
 use crate::core::{GNOME_SETTINGS, TUNA_SETTINGS};
+use crate::input_menu;
 use crate::services::Ask;
 use crate::session::{
     Cmd, Cmds, Level, Notice, OpenMenu, PowerAction, Quick, QuickMenu, QuickRow, Session,
@@ -16,6 +17,7 @@ use crate::session::{
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Menu {
     Date,
+    Input,
     System,
 }
 
@@ -31,6 +33,7 @@ pub struct Panel {
     size: (f32, f32),
     /// Where the clock and the system button are, `[x, y, w, h]`.
     clock_at: [f32; 4],
+    input_at: [f32; 4],
     system_at: [f32; 4],
 }
 
@@ -45,6 +48,7 @@ impl Panel {
             unfolded: None,
             size: (0.0, 0.0),
             clock_at: [0.0; 4],
+            input_at: [0.0; 4],
             system_at: [0.0; 4],
         }
     }
@@ -62,7 +66,8 @@ impl Panel {
         }
         let close = session.overview && !self.session.overview;
         self.session = session.clone();
-        if close || self.session.locked {
+        let gone = self.is_open(Menu::Input) && self.session.input.current().is_none();
+        if close || gone || self.session.locked {
             self.close();
         }
         if let Some((_, id)) = self.open {
@@ -130,6 +135,12 @@ impl Panel {
         type View = fn(&MenuState, &mut Cx<MenuState>) -> El;
         let (label, at, size, view): (_, _, _, View) = match menu {
             Menu::Date => ("Date and Time", self.clock_at, DATE_SIZE, date_menu),
+            Menu::Input => (
+                "Keyboard",
+                self.input_at,
+                input_menu::size(&self.session),
+                input_menu::view,
+            ),
             Menu::System => (
                 "Quick Settings",
                 self.system_at,
@@ -231,6 +242,17 @@ pub fn view(p: &Panel, cx: &mut Cx<Panel>) -> El {
         _ => clock,
     };
 
+    let input = s.input.current().map(|short| {
+        let open = p.is_open(Menu::Input);
+        shell::panel_button("input", "Keyboard", 9.0, open)
+            .mr(7.0)
+            .expanded(open)
+            .a11y_value(short.to_owned())
+            .on_layout(|p: &mut Panel, at| p.input_at = at)
+            .on_press(|p: &mut Panel, tx: &mut Tx| p.toggle(Menu::Input, tx))
+            .child(shell::panel_text(short))
+    });
+
     let open = p.is_open(Menu::System);
     let mut system = shell::panel_button("system", "System", 9.0, open)
         .expanded(open)
@@ -261,7 +283,12 @@ pub fn view(p: &Panel, cx: &mut Cx<Panel>) -> El {
         });
     bar.child(shell::panel_side().child(activities))
         .child(clock)
-        .child(shell::panel_side().justify_end().child(system))
+        .child(
+            shell::panel_side()
+                .justify_end()
+                .children(input)
+                .child(system),
+        )
 }
 
 /// What a menu draws from.
@@ -280,7 +307,7 @@ pub struct MenuState {
 
 impl MenuState {
     /// The menu, which moves in once its surface is there.
-    fn unfolding(&self, menu: El) -> El {
+    pub fn unfolding(&self, menu: El) -> El {
         let surface = col().w_full().h_full();
         match self.shown {
             true => surface.child(shell::unfolding(menu).enter_in_instant()),
@@ -308,7 +335,7 @@ impl MenuState {
     }
 
     /// Makes `e` ask for something and close the menu, as picking a row does.
-    fn does(&self, e: El, cmd: Cmd) -> El {
+    pub fn does(&self, e: El, cmd: Cmd) -> El {
         let closes = self.sender.is_some();
         e.on_press(move |m: &mut MenuState, tx: &mut Tx| {
             m.cmds.send(cmd.clone());

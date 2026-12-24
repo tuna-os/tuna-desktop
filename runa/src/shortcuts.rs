@@ -34,6 +34,11 @@ pub enum Does {
     RotateMonitor,
     PowerOffMonitors,
     ScreenshotWindow,
+    /// To the next input source, or the one before, with these modifiers held.
+    InputSource {
+        backward: bool,
+        mods: u32,
+    },
     /// GNOME takes the key and does nothing with it.
     Nothing,
 }
@@ -47,6 +52,7 @@ pub struct Change {
 /// `None` for what this shell can't do, whose keys go to the focused app.
 fn does(action: Action) -> Option<Does> {
     use WindowAction as W;
+    let source = |backward| Does::InputSource { backward, mods: 0 };
     let volume = |up, precise| Does::Volume(Some(Change { up, precise }));
     Some(match action {
         Action::ToggleOverview => Does::Send(Cmd::ToggleOverview),
@@ -87,6 +93,8 @@ fn does(action: Action) -> Option<Does> {
         Action::MoveToWorkspace(target) => Does::MoveToWorkspace(target),
         Action::RotateMonitor => Does::RotateMonitor,
         Action::PowerOffMonitors => Does::PowerOffMonitors,
+        Action::NextInputSource => source(false),
+        Action::PreviousInputSource => source(true),
         Action::Swallow => Does::Nothing,
         _ => return None,
     })
@@ -119,13 +127,16 @@ impl Shortcuts {
         let mut keys = Self::default();
         let mut grabs = Vec::new();
         for binding in all {
-            let Some(does) = does(binding.action) else {
+            let Some(mut does) = does(binding.action) else {
                 continue;
             };
             let Some((keysym, mods)) = parse_accelerator(&binding.accelerator) else {
                 eprintln!("runa-tuna: not a key: {}", binding.accelerator);
                 continue;
             };
+            if let Does::InputSource { mods: held, .. } = &mut does {
+                *held = mods;
+            }
             keys.0.push(does);
             grabs.push(AcceleratorGrab {
                 accelerator: Accelerator {
