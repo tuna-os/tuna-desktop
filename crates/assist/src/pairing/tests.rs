@@ -27,7 +27,7 @@ fn key(seed: u8) -> VerifyingKey {
 }
 
 fn invitation(now: Instant) -> Invitation {
-    Invitation::with_code(key(1), CODE.parse().unwrap(), now)
+    Invitation::with_code(key(1), CODE.parse().unwrap(), now).unwrap()
 }
 
 fn entropy(nonce: u8, scalar: u8) -> Entropy {

@@ -156,13 +156,17 @@ impl Invitation {
 
     /// An invitation with a known code.
     #[cfg(test)]
-    pub(crate) fn with_code(host: VerifyingKey, code: InvitationCode, now: Instant) -> Self {
-        let mut invitation = Self::new(host, now).unwrap();
+    pub(crate) fn with_code(
+        host: VerifyingKey,
+        code: InvitationCode,
+        now: Instant,
+    ) -> Result<Self, RandomSourceError> {
+        let mut invitation = Self::new(host, now)?;
         invitation.inner = Inner::Waiting {
             code,
             nonces: Vec::new(),
         };
-        invitation
+        Ok(invitation)
     }
 
     /// Names this invitation to helpers. It is public and random, and is not
