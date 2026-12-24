@@ -10,6 +10,9 @@
 #                             then Restart, over the shell's D-Bus service,
 #                             replaces the extension's process but not the
 #                             broker (#2552);
+#                             then the extension's executable, a private
+#                             copy, is replaced in one step: only the
+#                             extension is restarted, on the new file;
 #                             then the Search sample, as in
 #                             G-EXTENSION-SEARCH: text without its prefix
 #                             never reaches it, its row is listed, and
@@ -62,6 +65,10 @@ ebs_expect_sandbox() {
 extension_broker_shell_gate() {
     EBS_BIN="${TUNA_PROOF_BIN_DIR:-$ROOT/target/debug}/tuna-extension-hello"
     [ -x "$EBS_BIN" ] || ebs_fail "no sample extension at $EBS_BIN"
+    # A copy to replace below, under the name ebs_child looks for.
+    EBS_COPY="$OWNED_RUNTIME/extension-broker-proof/tuna-extension-hello"
+    mkdir -p "${EBS_COPY%/*}"
+    install -m 755 "$EBS_BIN" "$EBS_COPY" || ebs_fail "could not copy the sample extension"
     EBS_ID=org.tuna.extensions.BrokerIdle
     EBS_DUMP="$ARTIFACTS/a11y-extension-broker.json"
     EBS_MANIFEST="$XDG_DATA_HOME/tuna/extensions/$EBS_ID.toml"
@@ -70,7 +77,7 @@ extension_broker_shell_gate() {
 id = "$EBS_ID"
 name = "Broker idle"
 description = "Proof sample"
-exec = "$EBS_BIN"
+exec = "$EBS_COPY"
 api = 1
 capabilities = ["add-indicator", "add-quick-settings-toggle", "send-notification"]
 EXT
@@ -131,6 +138,25 @@ EXT
         ebs_fail "the shell does not report the restarted extension running (state $(ext_guard_state "$EBS_ID"))"
     [ "$(ebs_child "$COMPOSITOR_PID" tuna-extension-broker || true)" = "$ebs_broker" ] ||
         ebs_fail "Restart replaced the broker (pid $ebs_broker)"
+
+    # Pressed first, so that only a new process shows "Hello" again.
+    ebs_press "Hello" || ebs_fail "could not press the indicator before the replacement"
+    ebs_wait "Hello ×1" || ebs_fail "the press before the replacement never reached the extension"
+    install -m 755 "$EBS_BIN" "$EBS_COPY.new" || ebs_fail "could not copy the replacement"
+    mv -f "$EBS_COPY.new" "$EBS_COPY"
+    end=$(($(date +%s) + 20))
+    while :; do
+        ebs_replaced="$(ebs_child "$ebs_broker" tuna-extension-hello || true)"
+        [ -n "$ebs_replaced" ] && [ "$ebs_replaced" != "$ebs_restarted" ] && break
+        [ "$(date +%s)" -le "$end" ] ||
+            ebs_fail "the extension (pid $ebs_restarted) was not restarted when its executable was replaced"
+        sleep 0.2
+    done
+    ebs_wait "Hello" || ebs_fail "the indicator did not return after the executable was replaced"
+    ext_guard_wait "$EBS_ID" running ||
+        ebs_fail "the shell does not report the replaced extension running (state $(ext_guard_state "$EBS_ID"))"
+    [ "$(ebs_child "$COMPOSITOR_PID" tuna-extension-broker || true)" = "$ebs_broker" ] ||
+        ebs_fail "replacing the executable replaced the broker (pid $ebs_broker)"
     tuna_gsettings_set org.tuna.shell.extensions enabled-extensions "[]"
     rm -f "$EBS_MANIFEST"
 
@@ -143,5 +169,5 @@ EXT
     xs_expect_chosen
     tuna_gsettings_set org.tuna.shell.extensions enabled-extensions "[]"
     rm -f "$XS_MANIFEST"
-    pass G-EXTENSION-BROKER-SHELL "with TUNA_EXTENSION_BROKER=1 a killed shell left the broker (pid $ebs_broker) and the extension (pid $ebs_extension) running; the restarted shell (pid $ebs_shell to $ebs_new_shell) shows the contribution as it was, lists its sandbox status as before (not sandboxed), and a press reaches the same process; Restart then replaced only the extension (pid $ebs_extension to $ebs_restarted); a search extension is sent nothing without its prefix, lists its row in the overview with it, and hears the row chosen"
+    pass G-EXTENSION-BROKER-SHELL "with TUNA_EXTENSION_BROKER=1 a killed shell left the broker (pid $ebs_broker) and the extension (pid $ebs_extension) running; the restarted shell (pid $ebs_shell to $ebs_new_shell) shows the contribution as it was, lists its sandbox status as before (not sandboxed), and a press reaches the same process; Restart then replaced only the extension (pid $ebs_extension to $ebs_restarted), as did replacing its executable (to pid $ebs_replaced); a search extension is sent nothing without its prefix, lists its row in the overview with it, and hears the row chosen"
 }

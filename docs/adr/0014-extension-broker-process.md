@@ -199,7 +199,8 @@ notifications. Extensions the crash guard holds back are left out of
 (`scripts/lib/tuna-extension-broker-proof.sh`) kills a real shell and
 checks that the broker and extension PIDs stay, the contribution returns
 and a press still reaches the extension, that both shells list its sandbox
-status, then restarts that extension. Last it searches: text without the
+status, then restarts that extension and replaces its executable, which
+restarts it again. Last it searches: text without the
 sample's prefix never reaches it, its row is listed, and choosing the row
 reports back.
 
@@ -219,10 +220,23 @@ there; the latter also checks when a notice is asked for). It reports each
 extension's sandbox status
 (`the_sandbox_status_is_reported_at_launch_and_after_a_reconnect`). It passes
 searches on and their answers back
-(`a_search_crosses_the_link_and_its_row_reports_back`). It follows
-extensions being enabled, disabled and updated at run time (the
-`SetExtensions` tests there) and refuses a reconnect socket outside a
-private directory (`the_reconnect_socket_needs_a_private_directory`).
+(`a_search_crosses_the_link_and_its_row_reports_back`).
+
+A running extension is restarted when its executable is replaced. The shell
+watches the files and asks (`CheckExecutable`); the broker compares the file
+with the image it launched (`crates/extension/src/image.rs`) and restarts
+the extension only if they differ, at no cost to its restart budget. The
+shell also asks about every extension it lists on each new connection, so
+a replacement made while no shell was connected is found
+(`a_replaced_executable_relaunches_only_its_extension`,
+`a_replaced_executable_leaves_the_restart_budget_as_it_is` and, for the
+shell, `remote_checks_only_brokered_executables_and_only_on_connecting`).
+The broker itself watches no file and has no timer for this.
+
+The binary also follows extensions being enabled, disabled and updated at
+run time (the `SetExtensions` tests there) and refuses a reconnect socket
+outside a private directory
+(`the_reconnect_socket_needs_a_private_directory`).
 
 After each launch the binary also asks the systemd user manager, through
 `busctl`, to put the extension in the same resource-limited scope the
@@ -247,5 +261,4 @@ What remains, each as follow-up work:
 
 - development extensions (`tuna-extensions dev`), which the shell logs as
   not supported in broker mode
-- restarting an extension when its executable is replaced
 - turning the switch on by default, a separate decision
