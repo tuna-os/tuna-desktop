@@ -1,0 +1,96 @@
+#!/usr/bin/env bash
+# What the settings and other programs decide about locking and ending the session, in a headless
+# session with a password of its own (libpam-wrapper).
+#
+# Usage: runa/policy GTK_BIN_DIR RUNA_BINARY
+#
+# A stand-in takes Super+L as GNOME's settings daemon does. Takes two minutes, most of it waiting.
+set -euo pipefail
+[ $# = 2 ] || { sed -n '5p' "$0" | cut -c3-; exit 2; }
+root=$(cd "$(dirname "$0")/.." && pwd)
+first() { local f; for f; do [ -e "$f" ] && { echo "$f"; return; }; done; }
+wrapper=$(first /usr/lib/*/libpam_wrapper.so /usr/lib64/libpam_wrapper.so) || true
+matrix=$(first /usr/lib/*/pam_wrapper/pam_matrix.so /usr/lib64/pam_wrapper/pam_matrix.so) || true
+[ -n "$wrapper" ] && [ -n "$matrix" ] || { echo "runa/policy needs libpam-wrapper" >&2; exit 2; }
+work=$(mktemp -d)
+mkdir "$work/bin" "$work/services"
+ln -s "$(realpath "$1")/tuna-compositor" "$work/bin/tuna-compositor"
+ln -s "$(realpath "$2")" "$work/bin/tuna-shell-gtk"
+random() { od -An -N8 -tx1 /dev/urandom | tr -d ' \n'; }
+right=$(random)
+echo "$(id -un):$right:tuna-lock" >"$work/passdb"
+printf 'auth required %s passdb=%s\naccount required %s passdb=%s\n' \
+    "$matrix" "$work/passdb" "$matrix" "$work/passdb" >"$work/services/tuna-lock"
+name=runa-policy-$$
+for python in python3 python3.12 python3.13 python3.14 /usr/bin/python3; do
+    "$python" -c 'import gi' 2>/dev/null && break
+done
+agent() { local cmd=$1; shift; "$python" "$root/scripts/tuna-agent" "$cmd" --name "$name" "$@"; }
+daemon=
+end() {
+    [ -z "$daemon" ] || kill "$daemon" 2>/dev/null || true
+    agent stop >/dev/null 2>&1 || true
+    # Programs that were killed leave the wrapper's folders behind, and it has room for few.
+    grep -rlF "$work/passdb" /tmp/pam.? 2>/dev/null | cut -d/ -f1-3 | sort -u | xargs -r rm -r || true
+    rm -r "$work"
+}
+trap end EXIT
+
+fail() { echo "FAIL: $1" >&2; agent snapshot >&2; exit 1; }
+# check WHAT COMMAND...: the command has to succeed within ten seconds.
+check() {
+    local what=$1 i; shift
+    for i in $(seq 50); do "$@" >/dev/null 2>&1 && { echo "ok: $what"; return; }; sleep 0.2; done
+    fail "$what"
+}
+shows() { agent snapshot | grep -qF -- "$1"; }
+locked() { agent status | grep -qF '"locked": true'; }
+unlocked() { agent status | grep -qF '"locked": false'; }
+# still_locked WHAT: for two seconds.
+still_locked() {
+    local i
+    for i in $(seq 10); do locked || fail "$1"; sleep 0.2; done
+    echo "ok: $1"
+}
+# The compositor's child that is the shell.
+shell() { pgrep -f "^$work/bin/tuna-shell-gtk" | head -1; }
+hides() { ! shows "$1"; }
+set_key() { agent run gsettings set "$@"; }
+call() { agent run gdbus call --session --dest "$1" --object-path "$2" --method "${@:3}" 2>&1; }
+saver() { call org.gnome.ScreenSaver /org/gnome/ScreenSaver "org.gnome.ScreenSaver.$1" "${@:2}"; }
+unlock() {
+    check "the lock screen is there" shows 'Click or press a key'
+    sleep 1
+    agent type "$right" >/dev/null; sleep 1; agent key Return >/dev/null
+    check "the password unlocks" unlocked
+}
+stays_unlocked() {
+    local i
+    for i in $(seq "$2"); do unlocked || fail "$1"; sleep 0.5; done
+    echo "ok: $1"
+}
+
+export TUNA_AGENT_HOME=${TUNA_AGENT_HOME:-$work/agent}
+# Without the settings the compositor would lock after five minutes, and here after eight seconds.
+TUNA_IDLE_TIMEOUT_MS=8000 LD_PRELOAD=$wrapper PAM_WRAPPER=1 \
+    PAM_WRAPPER_SERVICE_DIR=$work/services agent start --bin-dir "$work/bin" >/dev/null 2>&1
+
+# The idle lock: GNOME's fade of ten seconds comes on top of the time.
+session=org.gnome.desktop.session saving=org.gnome.desktop.screensaver
+set_key $session idle-delay 0
+if locked; then unlock; fi
+stays_unlocked "it never locks when it is to stay on" 30
+set_key $saving lock-enabled false
+set_key $session idle-delay 1
+agent key Escape >/dev/null
+stays_unlocked "nor when it isn't to lock" 30
+agent key Escape >/dev/null
+set_key $saving lock-enabled true
+stays_unlocked "it waits for the time that is set" 12
+check "and then locks" locked
+set_key $session idle-delay 0
+unlock
+
+agent logs --problems | grep -q "no crashes" || { agent logs --problems >&2; fail "a clean log"; }
+grep -qaF "$right" "$TUNA_AGENT_HOME/$name/session.log" && fail "no password in the log"
+echo "ok: nothing crashed, and no password in the log"

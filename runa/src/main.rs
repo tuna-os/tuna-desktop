@@ -30,6 +30,7 @@ mod shared {
     pub mod i18n;
     pub mod ibus_daemon;
     pub mod ibus_lookup;
+    pub mod idle_lock;
     pub mod input_source_policy;
     pub mod introspect_forward;
     pub mod kbd_backlight;
@@ -101,13 +102,13 @@ use shared::test_settings;
 use shared::{
     app_favorites, app_integration, audio_devices, audio_selection_service, audio_state, battery,
     brightness, brightness_service, bus_names, caffeine, compass_windows, consent, events, folders,
-    i18n, ibus_daemon, ibus_lookup, input_source_policy, introspect_forward, kbd_backlight,
-    keybindings, keyring_exchange, keyring_prompter, layout_mode, location, logic,
+    i18n, ibus_daemon, ibus_lookup, idle_lock, input_source_policy, introspect_forward,
+    kbd_backlight, keybindings, keyring_exchange, keyring_prompter, layout_mode, location, logic,
     monitor_switch_rules, mpris, network_agent, network_secrets, polkit, printers, privacy,
-    providers, remote_access_rules, rfkill, run_completion, screenshot_rules, screenshot_screens,
-    screenshot_selection, shell_callers, shell_dbus, shortcut_consent, shortcuts_overlay,
-    sound_feedback, store, strip_focus_mode, strip_position, switcheroo, tray_switch, updates,
-    weather, wwan,
+    providers, remote_access_rules, rfkill, run_completion, screenshot_rules,
+    screenshot_screens, screenshot_selection, shell_callers, shell_dbus, shortcut_consent,
+    shortcuts_overlay, sound_feedback, store, strip_focus_mode, strip_position, switcheroo,
+    tray_switch, updates, weather, wwan,
 };
 mod a11y;
 mod app_menu;

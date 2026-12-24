@@ -150,6 +150,10 @@ jobs:
         if: '!cancelled()'
         env: *programs
         run: runa/methods bin bin/runa-tuna
+      - name: When it locks, and what an administrator allows
+        if: '!cancelled()'
+        env: *programs
+        run: runa/policy bin bin/runa-tuna
 
   gpu:
     needs: build

@@ -58,6 +58,7 @@ runa/speech target/debug runa/target/debug/runa-tuna      # what Orca says; need
 runa/programs target/debug runa/target/debug/runa-tuna    # org.gnome.Shell, and keys of other programs
 runa/locks target/debug runa/target/debug/runa-tuna       # tries to get past the lock screen
 runa/prompts target/debug runa/target/debug/runa-tuna     # passwords and permission
+runa/policy target/debug runa/target/debug/runa-tuna      # when it locks, and what an administrator allows
 runa/methods target/debug runa/target/debug/runa-tuna     # passwords beside an input method
 runa/settings target/debug runa/target/debug/runa-tuna    # with Tuna Settings
 runa/fallback target/debug runa/target/debug/runa-tuna    # a computer without Vulkan

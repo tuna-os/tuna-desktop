@@ -29,6 +29,7 @@ use crate::dates::Dates;
 use crate::device_dialog::Devices;
 use crate::displays::{self, Sources};
 use crate::extras::Extras;
+use crate::idle_lock;
 use crate::indicators::{self, Place, Status};
 use crate::input::Input;
 use crate::launcher::{self, Launcher, Undo};
@@ -337,6 +338,18 @@ fn run(
         }
     });
     watch_input_settings(&core);
+    {
+        let core = core.clone();
+        idle_lock::follow(move |ms| {
+            // A setting the shell writes signals while the core is taken.
+            let core = core.clone();
+            glib::idle_add_local_once(move || {
+                if let Some(control) = core.borrow_mut().control.as_mut() {
+                    let _ = control.set_idle_timeout(ms);
+                }
+            });
+        });
+    }
     crate::background::watch();
     start_programs(&core);
     watch_control(&core);

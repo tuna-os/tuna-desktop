@@ -120,15 +120,8 @@ export TUNA_AGENT_HOME=${TUNA_AGENT_HOME:-$work/agent}
 if [ "$3" = polkit ] || [ "$3" = interrupted ]; then
     export LD_PRELOAD=$wrapper PAM_WRAPPER=1 PAM_WRAPPER_SERVICE_DIR=$work/services
 fi
-# Super+L does nothing while a question is open, but the session still locks when it is idle.
-[ "$3" != interrupted ] || export TUNA_IDLE_TIMEOUT_MS=20000
 agent start --bin-dir "$work/bin" >/dev/null 2>&1
 unset LD_PRELOAD PAM_WRAPPER PAM_WRAPPER_SERVICE_DIR
-if [ "$3" = interrupted ]; then
-    # A slow start may have used up the time already.
-    agent key shift >/dev/null
-    if locked true; then unlock; fi
-fi
 check "the bar has its buttons" shows 'button "Activities"'
 
 # begin NAME: polkit asks for an administrator's right.
@@ -213,6 +206,9 @@ interrupted() {
 # The session locks over a question that is being answered.
 local tried=0
 check "polkit has an agent" heard polkit-agent .
+# Super+L does nothing while a question is open, but the session still locks when it is idle: here
+# after twenty seconds, with GNOME's fade.
+agent run gsettings set org.gnome.desktop.session idle-delay 10
 begin interrupted
 # If it locks before the question is up, unlock and look again. The key restarts the idle time.
 until asks && agent key shift >/dev/null && locked false; do

@@ -7,8 +7,8 @@ Rune is allowed in nested and headless sessions only, as an experiment.
 
 ## Who does what
 
-The compositor owns the lock, as it does with the GTK shell. It locks after five idle minutes, on
-request and before suspend, it checks the password with PAM, and only it decides that the session
+The compositor owns the lock, as it does with the GTK shell. It locks when idle, on request, on the
+lock key and before suspend, it checks the password with PAM, and only it decides that the session
 is unlocked. Runa draws the screen and passes on what is typed:
 
 | Where | What |
@@ -41,6 +41,14 @@ Rune wipes the field's text when it goes, and the compositor wipes what it read 
 The shell's type for it is wiped too. `Auth::answer` makes the one `String` that `tuna-auth-prompt`
 and the socket's client take: it is wiped once it is sent, and also when the question is cancelled
 while it waits.
+
+## When it locks
+
+GNOME's settings decide, and Runa passes them on as the GTK shell does, with the same code:
+
+- `idle-delay`, `lock-enabled` and `lock-delay` as the idle time (`idle_lock.rs`)
+
+`runa/policy` checks these. The compositor locks on the lock key itself, whichever program has it.
 
 ## After a crash
 

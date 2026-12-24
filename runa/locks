@@ -154,14 +154,18 @@ no_password_in_log
 # A shell that doesn't answer, in a session that locks by itself. First one that has stopped
 # before it hears of the lock.
 agent stop >/dev/null
-TUNA_IDLE_TIMEOUT_MS=8000 start
+start
 touch "$work/typed"
 agent run "$python" "$work/app.py" "$work/typed" >"$work/app.log" 2>&1 &
 check "an app is in front" red
 agent type "before" >/dev/null
 check "it gets what is typed" typed before
+# The lock comes ten seconds later, after GNOME's fade.
+agent run gsettings set org.gnome.desktop.session idle-delay 1
 old=$(shell); kill -STOP "$old"
+for i in $(seq 10); do locked && break; sleep 1; done
 check "the session locks while the shell is stopped" locked
+agent run gsettings set org.gnome.desktop.session idle-delay 0
 check "the app can't be seen then" not_red
 agent type "$early" >/dev/null; agent key Return >/dev/null
 still_locked "and the session stays locked"
