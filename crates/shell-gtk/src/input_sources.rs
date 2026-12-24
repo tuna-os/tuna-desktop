@@ -1,44 +1,8 @@
-//! GNOME 51's keyboard input-source policy (#346, ledger P-IN-06), as
-//! gnome-shell 51.0 `js/ui/status/keyboard.js` `InputSourceManager` and
-//! `InputSourcePopup` run it:
-//!
-//! - **MRU order.** Sources are kept most-recently-used first. Activating
-//!   one moves it to the front; an interactive switch also saves the
-//!   order to `org.gnome.desktop.input-sources mru-sources`, which seeds
-//!   the order at the next start (`_updateMruSources`). When `sources`
-//!   changes, the remembered order is kept for the sources that remain,
-//!   new ones follow in settings order, and the front one is activated.
-//! - **The switcher.** `switch-input-source` (Super+Space) opens the
-//!   popup over the MRU list with the second entry selected
-//!   (`switch-input-source-backward` the last); each further press steps,
-//!   Left/Right step, releasing the binding's modifier picks, Escape
-//!   cancels. A quick tap therefore flips between the two most recent
-//!   sources. Fewer than two sources do nothing. While another shell
-//!   popup holds the keyboard (or on the lock screen) it steps to the next
-//!   source by position without a popup (`_modifiersSwitcher`).
-//! - **Per window.** With `per-window` set, every window (and the
-//!   overview, as one more window) remembers the source last active in
-//!   it; focusing it activates that source again, and a window seen for
-//!   the first time — or since `sources` changed — starts on the first
-//!   source (`_setPerWindowInputSource`, `_getNewInputSource`). Turning
-//!   the key off forgets every window's source.
-//!
-//! The compositor holds the sources as the layouts of one XKB keymap, in
-//! settings order. Every activation sends the source's index
-//! (`SetInputSource`), even one this module already holds as current, so
-//! a restarted shell puts the compositor on the source it shows. An XKB
-//! group toggle (`grp:caps_toggle`) changes the layout without the shell:
-//! the compositor reports it (`InputSourceChanged`) and that source
-//! becomes current here as if the user had picked it, with nothing sent
-//! back.
-//!
-//! Not carried over: IBus input sources take no part (the compositor's
-//! keymap holds the XKB sources only, and the shell does not drive IBus
-//! engines), and `mru-sources` is saved even without IBus running, where
-//! gnome-shell waits for IBus first.
+//! The panel's input-source button, the switcher popup and what connects
+//! them to the settings, the compositor and IBus. The rules they follow are
+//! in [`crate::input_source_policy`].
 
 use std::cell::{Cell, RefCell};
-use std::collections::HashMap;
 use std::rc::Rc;
 use std::time::Duration;
 
@@ -47,282 +11,10 @@ use gtk4::gio;
 use gtk4::glib;
 use gtk4::prelude::*;
 use gtk4_layer_shell::{KeyboardMode, Layer, LayerShell};
-use tuna_osk::xkb::{unique_short_names, XkbNames};
+use tuna_osk::xkb::XkbNames;
 
-/// GNOME's input-sources schema.
-pub const SCHEMA: &str = "org.gnome.desktop.input-sources";
-/// `SwitcherPopup`'s `POPUP_DELAY_TIMEOUT`.
-pub const POPUP_DELAY: Duration = Duration::from_millis(150);
-/// `SwitcherPopup`'s `NO_MODS_TIMEOUT` for bindings without a modifier.
-pub const NO_MODS_TIMEOUT: Duration = Duration::from_millis(1500);
-
-/// One input source, as `sources` lists it: `('xkb', 'de+nodeadkeys')`.
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
-pub struct Source {
-    pub kind: String,
-    pub id: String,
-}
-
-impl Source {
-    pub fn xkb(id: &str) -> Self {
-        Self {
-            kind: "xkb".into(),
-            id: id.into(),
-        }
-    }
-}
-
-/// What remembers a source with `per-window`: a window, or the overview.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum Holder {
-    Window(u64),
-    Overview,
-}
-
-/// One source row of the panel's input-source menu, as GNOME 51's
-/// `InputSourceIndicator` shows it: the xkeyboard-config display name,
-/// its short name and whether it is the current source.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct PanelEntry {
-    pub name: String,
-    pub short: String,
-    pub current: bool,
-}
-
-/// What the panel indicator shows: one row per source.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct PanelModel {
-    pub entries: Vec<PanelEntry>,
-}
-
-impl PanelModel {
-    /// `_currentSourceChanged`: the indicator hides with fewer than two
-    /// sources, unless the remaining one is an IBus source with
-    /// properties. The shell does not drive IBus sources yet, so every
-    /// source it lists is an XKB one.
-    pub fn visible(&self) -> bool {
-        self.entries.len() > 1
-    }
-
-    /// The short name in the panel, empty with no source.
-    pub fn current_short(&self) -> Option<&str> {
-        self.entries
-            .iter()
-            .find(|entry| entry.current)
-            .map(|entry| entry.short.as_str())
-    }
-}
-
-/// The panel indicator's rows for `sources` (settings order, as
-/// `_updateInputSources` sorts them): xkeyboard-config names, GNOME's
-/// subscripted short names when two sources share one.
-pub fn panel_model(sources: &[Source], names: &XkbNames, current: Option<usize>) -> PanelModel {
-    let shorts: Vec<String> = sources
-        .iter()
-        .map(|source| names.lookup(&source.id).1)
-        .collect();
-    let shorts = unique_short_names(&shorts);
-    PanelModel {
-        entries: sources
-            .iter()
-            .enumerate()
-            .map(|(index, source)| PanelEntry {
-                name: names.lookup(&source.id).0,
-                short: shorts[index].clone(),
-                current: current == Some(index),
-            })
-            .collect(),
-    }
-}
-
-/// The sources the compositor's keymap holds: the XKB ones, in order;
-/// none at all means `us` (`KeyboardManager.DEFAULT_LAYOUT`), matching
-/// `logic::xkb_from_sources`.
-pub fn usable_sources(list: &[(String, String)]) -> Vec<Source> {
-    let sources: Vec<Source> = list
-        .iter()
-        .filter(|(kind, _)| kind == "xkb")
-        .map(|(kind, id)| Source {
-            kind: kind.clone(),
-            id: id.clone(),
-        })
-        .collect();
-    if sources.is_empty() {
-        vec![Source::xkb("us")]
-    } else {
-        sources
-    }
-}
-
-/// An activation the manager asks for: the source's position in the
-/// list, and whether the user chose it (then `mru-sources` is saved).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Activation {
-    pub index: usize,
-    pub interactive: bool,
-}
-
-/// `InputSourceManager`'s state, without GTK.
-#[derive(Debug, Default)]
-pub struct Manager {
-    sources: Vec<Source>,
-    /// Bumped whenever `sources` changes (GNOME compares the window's
-    /// `_inputSources` object with the manager's).
-    generation: u64,
-    mru: Vec<Source>,
-    current: Option<usize>,
-    per_window: bool,
-    held: HashMap<Holder, (u64, Source)>,
-    holder: Option<Holder>,
-}
-
-impl Manager {
-    pub fn sources(&self) -> &[Source] {
-        &self.sources
-    }
-
-    pub fn mru(&self) -> &[Source] {
-        &self.mru
-    }
-
-    fn index_of(&self, source: &Source) -> Option<usize> {
-        self.sources.iter().position(|s| s == source)
-    }
-
-    /// `_inputSourcesChanged` + `_updateMruSources`: take the new list,
-    /// keep the MRU order for what remains (seeded from `saved` when no
-    /// order is known yet), and activate the front source.
-    pub fn set_sources(&mut self, sources: Vec<Source>, saved: &[Source]) -> Activation {
-        self.sources = sources;
-        self.generation += 1;
-        self.current = None;
-        if self.mru.is_empty() {
-            self.mru = saved
-                .iter()
-                .filter(|s| self.sources.contains(s))
-                .cloned()
-                .collect();
-        }
-        let mut rest = self.sources.clone();
-        let mut ordered = Vec::new();
-        if self.mru.len() > 1 {
-            for source in &self.mru {
-                if let Some(i) = rest.iter().position(|s| s == source) {
-                    ordered.push(rest.remove(i));
-                }
-            }
-        }
-        ordered.extend(rest);
-        self.mru = ordered;
-        let front = self.mru[0].clone();
-        self.activate(self.index_of(&front).unwrap_or(0), false)
-    }
-
-    /// `activateInputSource` → `_currentInputSourceChanged`: the source
-    /// becomes current and moves to the MRU front; with `per-window` the
-    /// current window remembers it (`_changePerWindowSource`).
-    pub fn activate(&mut self, index: usize, interactive: bool) -> Activation {
-        let index = index.min(self.sources.len().saturating_sub(1));
-        self.current = Some(index);
-        if let Some(source) = self.sources.get(index).cloned() {
-            self.mru.retain(|s| *s != source);
-            self.mru.insert(0, source.clone());
-            if self.per_window {
-                if let Some(holder) = self.holder {
-                    self.held.insert(holder, (self.generation, source));
-                }
-            }
-        }
-        Activation { index, interactive }
-    }
-
-    /// The compositor already made source `index` active (an XKB group
-    /// toggle): it becomes current like one the user picked, with nothing
-    /// to send. False, changing nothing, for an index out of range.
-    pub fn adopt(&mut self, index: usize) -> bool {
-        let known = index < self.sources.len();
-        if known {
-            self.activate(index, true);
-        }
-        known
-    }
-
-    /// `_modifiersSwitcher`: the next source by position, wrapping.
-    pub fn next_by_position(&mut self) -> Option<Activation> {
-        if self.sources.is_empty() {
-            return None;
-        }
-        let next = self.current.map_or(0, |c| (c + 1) % self.sources.len());
-        Some(self.activate(next, true))
-    }
-
-    /// `_sourcesPerWindowChanged`: off forgets every window's source.
-    pub fn set_per_window(&mut self, on: bool) {
-        if self.per_window && !on {
-            self.held.clear();
-        }
-        self.per_window = on;
-    }
-
-    /// `notify::focus-window` / overview showing and hiding →
-    /// `_setPerWindowInputSource`. `None` (no window took the focus, or
-    /// a shell popup holds the keyboard) keeps the current window.
-    pub fn focus(&mut self, holder: Option<Holder>) -> Option<Activation> {
-        let holder = holder?;
-        if self.holder == Some(holder) {
-            return None;
-        }
-        self.holder = Some(holder);
-        if !self.per_window || self.sources.is_empty() {
-            return None;
-        }
-        let remembered = self
-            .held
-            .get(&holder)
-            .filter(|(generation, _)| *generation == self.generation)
-            .map(|(_, source)| source.clone());
-        let source = match remembered {
-            Some(source) => source,
-            // `_getNewInputSource`: the same source in the new list, else
-            // the first one.
-            None => self
-                .held
-                .get(&holder)
-                .and_then(|(_, old)| self.index_of(old).map(|_| old.clone()))
-                .unwrap_or_else(|| self.sources[0].clone()),
-        };
-        let index = self.index_of(&source).unwrap_or(0);
-        Some(self.activate(index, false))
-    }
-}
-
-/// `SwitcherPopup.show` → `_initialSelection`: the second entry, the
-/// last going backward, the only one when alone.
-pub fn initial_selection(len: usize, backward: bool) -> usize {
-    if backward {
-        len.saturating_sub(1)
-    } else if len == 1 {
-        0
-    } else {
-        1
-    }
-}
-
-/// `_onModifierChange` and `show`'s race check: the binding's modifier
-/// `mask` is no longer held in `mods`, so the popup picks. A binding
-/// without a modifier never releases (`NO_MODS_TIMEOUT` finishes it).
-pub fn released(mask: u32, mods: u32) -> bool {
-    mask != 0 && mods & mask == 0
-}
-
-/// `primaryModifier`: the highest bit of a binding's modifier mask.
-pub fn primary_modifier(mask: u32) -> u32 {
-    if mask == 0 {
-        0
-    } else {
-        1 << (31 - mask.leading_zeros())
-    }
-}
+use crate::ibus_property_menu::PropertyMenu;
+pub use crate::input_source_policy::*;
 
 /// The panel's keyboard indicator (keyboard.js `InputSourceIndicator`):
 /// the current source's short name in a panel button and a menu listing
@@ -496,25 +188,15 @@ pub struct InputSources {
     names: XkbNames,
     /// Sends one `SetInputSource` to the compositor.
     set: Rc<dyn Fn(u32)>,
+    /// The shell's connection to IBus, and the engines last asked of it.
+    ibus: std::cell::OnceCell<Rc<PropertyMenu>>,
+    asked: RefCell<Vec<String>>,
     /// The control connection the current source was last sent on.
     connection: Cell<Option<u64>>,
     popup: Popup,
     /// Told whenever the current source changes (the on-screen keyboard's
     /// `current-source-changed`).
     changed: RefCell<Vec<Rc<dyn Fn()>>>,
-}
-
-fn schema() -> Option<gio::Settings> {
-    gio::SettingsSchemaSource::default()?.lookup(SCHEMA, true)?;
-    Some(gio::Settings::new(SCHEMA))
-}
-
-fn source_list(settings: &gio::Settings, key: &str) -> Vec<(String, String)> {
-    settings
-        .settings_schema()
-        .filter(|s| s.has_key(key))
-        .and_then(|_| settings.value(key).get::<Vec<(String, String)>>())
-        .unwrap_or_default()
 }
 
 impl InputSources {
@@ -544,6 +226,8 @@ impl InputSources {
             settings: schema(),
             names: XkbNames::system(),
             set,
+            ibus: std::cell::OnceCell::new(),
+            asked: RefCell::new(Vec::new()),
             connection: Cell::new(None),
             popup: Popup {
                 window,
@@ -622,6 +306,23 @@ impl InputSources {
         ui
     }
 
+    /// Take IBus's engines from, and set its global engine over, the
+    /// connection `ibus` holds.
+    pub fn connect_ibus(self: &Rc<Self>, ibus: &Rc<PropertyMenu>) {
+        let weak = Rc::downgrade(self);
+        ibus.set_engines_changed(Rc::new(move |engines| {
+            let Some(ui) = weak.upgrade() else { return };
+            let ready = engines.is_some();
+            ui.manager.borrow_mut().set_engines(engines);
+            // A daemon that came back has its own engine set, also when
+            // that changes no source.
+            if !ui.follow_sources() && ready {
+                ui.drive_engine();
+            }
+        }));
+        let _ = self.ibus.set(ibus.clone());
+    }
+
     /// The input-sources settings changed (or were sent first), and the
     /// compositor has their keymap: follow `per-window`, and on a new
     /// `sources` list re-run GNOME's MRU update.
@@ -629,24 +330,52 @@ impl InputSources {
         let Some(settings) = self.settings.as_ref() else {
             return;
         };
-        let list = source_list(settings, "sources");
-        let sources = usable_sources(&list);
         let per_window = settings
             .settings_schema()
             .is_some_and(|s| s.has_key("per-window"))
             && settings.boolean("per-window");
         self.manager.borrow_mut().set_per_window(per_window);
-        if self.manager.borrow().sources() == sources.as_slice() {
-            self.sync_panel();
-            return;
+        let changed = self.follow_sources();
+        let ids = ibus_ids(&source_list(settings, "sources"));
+        if !changed && ids.is_empty() {
+            // The last IBus source went without having been usable.
+            self.drive_engine();
         }
+        if *self.asked.borrow() != ids {
+            self.asked.replace(ids.clone());
+            if let Some(ibus) = self.ibus.get() {
+                ibus.find_engines(ids);
+            }
+        }
+    }
+
+    /// Bring the manager up to `sources` and IBus's answers; whether the
+    /// usable sources changed (the front one is then activated).
+    fn follow_sources(&self) -> bool {
+        let Some(settings) = self.settings.as_ref() else {
+            return false;
+        };
+        let list = source_list(settings, "sources");
         let saved: Vec<Source> = source_list(settings, "mru-sources")
             .into_iter()
             .map(|(kind, id)| Source { kind, id })
             .collect();
-        let activation = self.manager.borrow_mut().set_sources(sources, &saved);
+        let activation = self.manager.borrow_mut().update(&list, &saved);
+        let Some(activation) = activation else {
+            self.sync_panel();
+            return false;
+        };
         self.popup_close(None);
         self.apply(activation);
+        true
+    }
+
+    fn drive_engine(&self) {
+        let Some(ibus) = self.ibus.get() else { return };
+        let engine = self.manager.borrow_mut().engine_request();
+        if let Some(engine) = engine {
+            ibus.set_engine(&engine);
+        }
     }
 
     /// The focused window or the overview, after every control update.
@@ -668,7 +397,8 @@ impl InputSources {
             return;
         }
         if mode & (tuna_shell_control::MODE_POPUP | tuna_shell_control::MODE_LOCK_SCREEN) != 0 {
-            let activation = self.manager.borrow_mut().next_by_position();
+            let xkb_only = mode & tuna_shell_control::MODE_LOCK_SCREEN != 0;
+            let activation = self.manager.borrow_mut().next_by_position(xkb_only);
             if let Some(activation) = activation {
                 self.apply(activation);
             }
@@ -686,6 +416,7 @@ impl InputSources {
         let adopted =
             usize::try_from(index).is_ok_and(|index| self.manager.borrow_mut().adopt(index));
         if adopted {
+            self.drive_engine();
             self.save_mru();
             self.current_changed();
         }
@@ -704,14 +435,15 @@ impl InputSources {
     }
 
     fn send_current(&self) {
-        let current = self.manager.borrow().current;
-        if let Some(index) = current.and_then(|index| u32::try_from(index).ok()) {
+        let layout = self.manager.borrow().current_layout();
+        if let Some(index) = layout.and_then(|index| u32::try_from(index).ok()) {
             (self.set)(index);
         }
     }
 
     fn apply(&self, activation: Activation) {
         self.send_current();
+        self.drive_engine();
         if activation.interactive {
             self.save_mru();
         }
@@ -749,7 +481,12 @@ impl InputSources {
     /// follow the sources, its dot and short name the current one.
     fn sync_panel(&self) {
         let manager = self.manager.borrow();
-        let model = panel_model(manager.sources(), &self.names, manager.current);
+        let model = panel_model(
+            manager.sources(),
+            &self.names,
+            manager.engines(),
+            manager.current(),
+        );
         drop(manager);
         self.panel.sync(model);
     }
@@ -757,11 +494,7 @@ impl InputSources {
     /// The current source's XKB id (`currentSource.xkbId`), the group the
     /// on-screen keyboard draws; `us` before any source is known.
     pub fn current_id(&self) -> String {
-        let manager = self.manager.borrow();
-        manager
-            .current
-            .and_then(|index| manager.sources().get(index))
-            .map_or_else(|| "us".to_owned(), |source| source.id.clone())
+        self.manager.borrow().current_xkb_id()
     }
 
     /// Call `f` after every change of the current source.
@@ -771,6 +504,9 @@ impl InputSources {
 
     /// `_updateMruSettings`.
     fn save_mru(&self) {
+        if !self.manager.borrow().complete() {
+            return;
+        }
         let Some(settings) = self.settings.as_ref() else {
             return;
         };
@@ -793,31 +529,30 @@ impl InputSources {
     }
 
     fn popup_show(&self, backward: bool, mask: u32) {
-        let mru: Vec<Source> = self.manager.borrow().mru().to_vec();
-        let sources: Vec<Source> = self.manager.borrow().sources().to_vec();
+        let manager = self.manager.borrow();
+        let entries = panel_model(manager.sources(), &self.names, manager.engines(), None).entries;
         while let Some(child) = self.popup.row.first_child() {
             self.popup.row.remove(&child);
         }
-        let shorts: Vec<String> = sources.iter().map(|s| self.names.lookup(&s.id).1).collect();
-        let shorts = unique_short_names(&shorts);
         let mut items = Vec::new();
-        for source in &mru {
-            let Some(index) = sources.iter().position(|s| s == source) else {
+        for source in manager.mru() {
+            let Some(index) = manager.index_of(source) else {
                 continue;
             };
-            let (display, _) = self.names.lookup(&source.id);
+            let PanelEntry { name, short, .. } = &entries[index];
             let item = gtk::Box::new(gtk::Orientation::Vertical, 6);
             item.add_css_class("item-box");
-            let symbol = gtk::Label::new(Some(&shorts[index]));
+            let symbol = gtk::Label::new(Some(short));
             symbol.add_css_class("input-source-switcher-symbol");
             symbol.set_size_request(96, 96);
-            let text = gtk::Label::new(Some(&display));
+            let text = gtk::Label::new(Some(name));
             item.append(&symbol);
             item.append(&text);
-            item.update_property(&[gtk::accessible::Property::Label(&display)]);
+            item.update_property(&[gtk::accessible::Property::Label(name)]);
             self.popup.row.append(&item);
             items.push((index, item));
         }
+        drop(manager);
         if items.is_empty() {
             return;
         }
@@ -990,9 +725,9 @@ impl tuna_osk::view::Languages for InputSources {
         let names = manager
             .sources()
             .iter()
-            .map(|source| self.names.lookup(&source.id).0)
+            .map(|source| source_names(source, &self.names, manager.engines()).0)
             .collect();
-        (names, manager.current)
+        (names, manager.current())
     }
 
     /// `activateInputSource(is, true)`: the user picked source `index`.
@@ -1019,121 +754,6 @@ impl tuna_osk::view::Languages for InputSources {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    fn xkb(ids: &[&str]) -> Vec<Source> {
-        ids.iter().map(|id| Source::xkb(id)).collect()
-    }
-
-    #[test]
-    fn usable_sources_are_the_keymaps_xkb_layouts() {
-        let list = vec![
-            ("ibus".to_owned(), "anthy".to_owned()),
-            ("xkb".to_owned(), "de+nodeadkeys".to_owned()),
-        ];
-        assert_eq!(usable_sources(&list), xkb(&["de+nodeadkeys"]));
-        assert_eq!(usable_sources(&[]), xkb(&["us"]));
-    }
-
-    #[test]
-    fn mru_seeds_from_settings_then_follows_activations_like_gnome() {
-        let mut m = Manager::default();
-        // First start: mru-sources orders the list; the front activates.
-        let a = m.set_sources(xkb(&["us", "de", "fr"]), &xkb(&["fr", "us"]));
-        assert_eq!(m.mru(), xkb(&["fr", "us", "de"]).as_slice());
-        assert_eq!(
-            a,
-            Activation {
-                index: 2,
-                interactive: false
-            }
-        );
-        // An interactive pick moves to the front.
-        assert_eq!(
-            m.activate(1, true),
-            Activation {
-                index: 1,
-                interactive: true
-            }
-        );
-        assert_eq!(m.mru(), xkb(&["de", "fr", "us"]).as_slice());
-        // A sources change keeps the known order; new ones follow.
-        let a = m.set_sources(xkb(&["us", "fr", "it"]), &[]);
-        assert_eq!(m.mru(), xkb(&["fr", "us", "it"]).as_slice());
-        assert_eq!(m.sources()[a.index], Source::xkb("fr"));
-        // Unknown saved entries are dropped; one known entry keeps
-        // settings order (GNOME reorders only for two or more).
-        let mut fresh = Manager::default();
-        fresh.set_sources(xkb(&["us", "de"]), &xkb(&["xx", "de"]));
-        assert_eq!(fresh.mru(), xkb(&["us", "de"]).as_slice());
-    }
-
-    #[test]
-    fn the_switcher_selects_the_second_most_recent_and_wraps() {
-        assert_eq!(initial_selection(3, false), 1);
-        assert_eq!(initial_selection(3, true), 2);
-        assert_eq!(initial_selection(1, false), 0);
-        // Popup mode steps by position, wrapping.
-        let mut m = Manager::default();
-        m.set_sources(xkb(&["us", "de", "fr"]), &[]);
-        assert_eq!(m.next_by_position().map(|a| a.index), Some(1));
-        assert_eq!(m.next_by_position().map(|a| a.index), Some(2));
-        assert_eq!(m.next_by_position().map(|a| a.index), Some(0));
-        assert_eq!(primary_modifier(0), 0);
-        assert_eq!(primary_modifier(0b1001), 0b1000);
-    }
-
-    #[test]
-    fn the_release_check_picks_once_the_bindings_modifier_is_up() {
-        const SUPER: u32 = 1 << 26;
-        const NUM_LOCK: u32 = 1 << 4;
-        let mask = primary_modifier(SUPER);
-        // A quick tap whose popup takes the keyboard after Super is up
-        // (run 40842699440): the grab's check picks at once.
-        assert!(released(mask, 0));
-        // Held: the grab still sees Super; its release then picks, and a
-        // lock modifier does not count as holding it.
-        assert!(!released(mask, SUPER));
-        assert!(!released(mask, SUPER | NUM_LOCK));
-        assert!(released(mask, NUM_LOCK));
-        // A binding without a modifier waits for NO_MODS_TIMEOUT.
-        assert!(!released(primary_modifier(0), 0));
-    }
-
-    #[test]
-    fn per_window_restores_each_windows_source_and_starts_new_ones_first() {
-        let mut m = Manager::default();
-        m.set_sources(xkb(&["us", "de"]), &[]);
-        // Off: focus changes nothing.
-        assert_eq!(m.focus(Some(Holder::Window(1))), None);
-        m.set_per_window(true);
-        // Window A: first seen → first source; the user picks German.
-        assert_eq!(m.focus(Some(Holder::Window(2))).map(|a| a.index), Some(0));
-        m.activate(1, true);
-        // Window B: first seen → first source again.
-        assert_eq!(m.focus(Some(Holder::Window(3))).map(|a| a.index), Some(0));
-        // A popup holding the keyboard (no window) keeps B current.
-        assert_eq!(m.focus(None), None);
-        // Back to A: German returns; to B: US.
-        assert_eq!(m.focus(Some(Holder::Window(2))).map(|a| a.index), Some(1));
-        assert_eq!(m.focus(Some(Holder::Window(3))).map(|a| a.index), Some(0));
-        // The overview is one more window.
-        assert_eq!(m.focus(Some(Holder::Overview)).map(|a| a.index), Some(0));
-        m.activate(1, true);
-        assert_eq!(m.focus(Some(Holder::Window(3))).map(|a| a.index), Some(0));
-        assert_eq!(m.focus(Some(Holder::Overview)).map(|a| a.index), Some(1));
-        // A sources change maps remembered sources into the new list.
-        m.set_sources(xkb(&["de", "fr"]), &[]);
-        assert_eq!(
-            m.focus(Some(Holder::Window(2)))
-                .map(|a| m.sources()[a.index].clone()),
-            Some(Source::xkb("de"))
-        );
-        // Off forgets every window.
-        m.set_per_window(false);
-        m.set_per_window(true);
-        assert_eq!(m.focus(Some(Holder::Window(3))).map(|a| a.index), Some(0));
-        assert_eq!(m.focus(Some(Holder::Window(2))).map(|a| a.index), Some(0));
-    }
 
     /// The GTK side of the panel indicator under a real display:
     /// one source hides it, two show it with the current short name,
@@ -1238,77 +858,5 @@ mod tests {
             ui.sync_connection(generation);
         }
         assert_eq!(sent.take(), [0]);
-    }
-
-    #[test]
-    fn the_panel_lists_sources_and_hides_with_only_one() {
-        let mut names = XkbNames::default();
-        names.add_rules(
-            r#"<?xml version="1.0" encoding="UTF-8"?>
-            <!DOCTYPE xkbConfigRegistry SYSTEM "xkb.dtd">
-            <xkbConfigRegistry><layoutList>
-              <layout><configItem><name>us</name>
-                <shortDescription>en</shortDescription>
-                <description>English (US)</description></configItem></layout>
-              <layout><configItem><name>de</name>
-                <shortDescription>de</shortDescription>
-                <description>German</description></configItem>
-                <variantList><variant><configItem><name>nodeadkeys</name>
-                  <shortDescription>de</shortDescription>
-                  <description>German (no dead keys)</description>
-                </configItem></variant></variantList>
-              </layout>
-            </layoutList></xkbConfigRegistry>"#,
-        );
-        let sources = xkb(&["us", "de", "de+nodeadkeys"]);
-        let model = panel_model(&sources, &names, Some(1));
-        assert!(model.visible());
-        assert_eq!(model.entries[0].name, "English (US)");
-        assert_eq!(model.entries[0].short, "en");
-        assert!(!model.entries[0].current);
-        assert_eq!(model.entries[1].name, "German");
-        assert!(model.entries[1].current);
-        // GNOME's `unique_short_names`: the two German sources share
-        // "de" and are subscripted per source, so each stays distinct.
-        assert_eq!(model.entries[1].short, "de\u{2081}");
-        assert_eq!(model.entries[2].short, "de\u{2082}");
-        assert_eq!(model.entries[2].name, "German (no dead keys)");
-        assert_eq!(model.current_short(), Some("de\u{2081}"));
-        let one = panel_model(&xkb(&["us"]), &names, Some(0));
-        assert!(!one.visible());
-        assert_eq!(one.current_short(), Some("en"));
-        let none = panel_model(&[], &names, None);
-        assert!(!none.visible());
-        assert_eq!(none.current_short(), None);
-    }
-
-    #[test]
-    fn a_group_toggle_is_adopted_like_a_pick() {
-        let mut m = Manager::default();
-        m.set_sources(xkb(&["us", "de", "fr"]), &[]);
-        m.set_per_window(true);
-        m.focus(Some(Holder::Window(1)));
-        assert!(m.adopt(1));
-        assert_eq!(m.current, Some(1));
-        assert_eq!(m.mru(), xkb(&["de", "us", "fr"]).as_slice());
-        // Out of range: ignored.
-        assert!(!m.adopt(3));
-        assert_eq!(m.current, Some(1));
-        assert_eq!(m.mru(), xkb(&["de", "us", "fr"]).as_slice());
-        // The window it happened in remembers it.
-        assert_eq!(m.focus(Some(Holder::Window(2))).map(|a| a.index), Some(0));
-        assert_eq!(m.focus(Some(Holder::Window(1))).map(|a| a.index), Some(1));
-    }
-
-    /// A restarted shell knows nothing of the layout the compositor is on:
-    /// its first activation names its own source by index.
-    #[test]
-    fn a_fresh_record_activates_its_own_source_by_index() {
-        for saved in [&["us", "de"][..], &["de", "us"], &["fr", "us"]] {
-            let mut m = Manager::default();
-            let first = m.set_sources(xkb(&["us", "de", "fr"]), &xkb(saved));
-            assert_eq!(m.sources()[first.index], Source::xkb(saved[0]));
-            assert_eq!(m.current, Some(first.index));
-        }
     }
 }

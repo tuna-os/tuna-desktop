@@ -9,6 +9,7 @@ use rune::edit::Key;
 use rune::*;
 
 use crate::core::{GNOME_SETTINGS, TUNA_SETTINGS};
+use crate::input_menu;
 use crate::services::Ask;
 use crate::session::{
     Cmd, Cmds, Level, Notice, OpenMenu, PowerAction, Quick, QuickMenu, QuickRow, Session,
@@ -18,6 +19,7 @@ use crate::{a11y, clock};
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Menu {
     Date,
+    Input,
     System,
     Access,
 }
@@ -34,6 +36,7 @@ pub struct Panel {
     size: (f32, f32),
     /// Where the clock and the system button are, `[x, y, w, h]`.
     clock_at: [f32; 4],
+    input_at: [f32; 4],
     system_at: [f32; 4],
     access_at: [f32; 4],
     /// The keyboard was asked for with a key, and is given back with Escape.
@@ -51,6 +54,7 @@ impl Panel {
             unfolded: None,
             size: (0.0, 0.0),
             clock_at: [0.0; 4],
+            input_at: [0.0; 4],
             system_at: [0.0; 4],
             access_at: [0.0; 4],
             held: false,
@@ -78,7 +82,8 @@ impl Panel {
         }
         let close = session.overview && !self.session.overview;
         self.session = session.clone();
-        if close || self.session.locked {
+        let gone = self.is_open(Menu::Input) && self.session.input.current().is_none();
+        if close || gone || self.session.locked {
             self.close();
         }
         if !self.session.access_shown && self.is_open(Menu::Access) {
@@ -126,6 +131,7 @@ impl Panel {
                 system_size(&self.session, self.unfolded.as_deref()),
             ),
             Menu::Access => (self.access_at, a11y::menu_size(&self.session)),
+            Menu::Input => (self.input_at, input_menu::size(&self.session)),
         }
     }
 
@@ -173,6 +179,7 @@ impl Panel {
             Menu::Date => ("Date and Time", date_menu),
             Menu::System => ("Quick Settings", system_menu),
             Menu::Access => ("Accessibility", a11y::menu),
+            Menu::Input => ("Keyboard", input_menu::view),
         };
         self.unfolded = None;
         let keyboard = keyboard || self.held;
@@ -280,6 +287,18 @@ pub fn view(p: &Panel, cx: &mut Cx<Panel>) -> El {
         _ => clock,
     };
 
+    let input = s.input.current().map(|short| {
+        let open = p.is_open(Menu::Input);
+        shell::panel_button("input", "Keyboard", 9.0, open)
+            .role("menu")
+            .mr(7.0)
+            .expanded(open)
+            .a11y_value(short.to_owned())
+            .on_layout(|p: &mut Panel, at| p.input_at = at)
+            .on_press(|p: &mut Panel, tx: &mut Tx| p.toggle(Menu::Input, false, tx))
+            .child(shell::panel_text(short))
+    });
+
     let open = p.is_open(Menu::System);
     let mut system = shell::panel_button("system", "System", 9.0, open)
         .role("menu")
@@ -326,6 +345,7 @@ pub fn view(p: &Panel, cx: &mut Cx<Panel>) -> El {
             shell::panel_side()
                 .justify_end()
                 .children(access)
+                .children(input)
                 .child(system),
         )
 }

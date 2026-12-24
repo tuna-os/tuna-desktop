@@ -18,6 +18,7 @@ use crate::a11y;
 use crate::core;
 use crate::dialogs::{self, Run};
 use crate::guard;
+use crate::input_views;
 use crate::keyboard_shortcuts::{self, KeyboardShortcuts};
 use crate::labels::Labels;
 use crate::lock::Locker;
@@ -30,7 +31,7 @@ use crate::session::{Cmd, Cmds, Redraw, Session, Stuck};
 /// Space GNOME leaves under the app grid, for the dash.
 const GRID_BOTTOM: f32 = 127.0;
 
-fn layer<T: 'static>(
+pub fn layer<T: 'static>(
     name: &'static str,
     size: (f32, f32),
     edge: ScreenEdge,
@@ -46,7 +47,7 @@ fn layer<T: 'static>(
 }
 
 /// Takes the pointer where something is drawn, and passes on the rest.
-fn regions() -> OverlayOptions {
+pub fn regions() -> OverlayOptions {
     OverlayOptions {
         input: OverlayInput::Regions,
         ..Default::default()
@@ -54,14 +55,14 @@ fn regions() -> OverlayOptions {
 }
 
 /// Shows and hides a surface once per change.
-struct Shown<T: 'static> {
-    handle: OverlayHandle<T>,
+pub struct Shown<T: 'static> {
+    pub handle: OverlayHandle<T>,
     on: Cell<bool>,
 }
 
 /// A surface whose content comes and goes with a motion.
-struct Moving<T: 'static> {
-    handle: OverlayHandle<T>,
+pub struct Moving<T: 'static> {
+    pub handle: OverlayHandle<T>,
     /// How long going away takes.
     time: Duration,
     on: Cell<bool>,
@@ -70,7 +71,7 @@ struct Moving<T: 'static> {
 }
 
 /// What a [`Moving`] surface draws from.
-trait Content: 'static {
+pub trait Content: 'static {
     fn shown(&mut self) -> &mut bool;
 }
 
@@ -99,7 +100,7 @@ impl Content for PromptUi {
 }
 
 impl<T: Content> Moving<T> {
-    fn new(handle: OverlayHandle<T>, seconds: f32) -> Self {
+    pub fn new(handle: OverlayHandle<T>, seconds: f32) -> Self {
         Self {
             handle,
             time: Duration::from_secs_f32(seconds),
@@ -109,7 +110,7 @@ impl<T: Content> Moving<T> {
     }
 
     /// True when it has just been shown. On the thread of the main loop only.
-    fn set(&self, on: bool) -> bool {
+    pub fn set(&self, on: bool) -> bool {
         if self.on.replace(on) == on {
             if on {
                 self.handle.show();
@@ -150,7 +151,7 @@ impl<T: Content> Moving<T> {
     }
 
     /// Takes it off the screen at once.
-    fn drop_now(&self) {
+    pub fn drop_now(&self) {
         self.stay();
         self.on.set(false);
         self.handle.update(|content, _| *content.shown() = false);
@@ -159,7 +160,7 @@ impl<T: Content> Moving<T> {
 }
 
 impl<T: 'static> Shown<T> {
-    fn new(handle: OverlayHandle<T>) -> Self {
+    pub fn new(handle: OverlayHandle<T>) -> Self {
         Self {
             handle,
             on: Cell::new(false),
@@ -167,7 +168,7 @@ impl<T: 'static> Shown<T> {
     }
 
     /// True when it has just been shown.
-    fn set(&self, on: bool) -> bool {
+    pub fn set(&self, on: bool) -> bool {
         if self.on.replace(on) == on {
             // Its monitor may have been unplugged; this does nothing otherwise.
             if on {
@@ -427,6 +428,7 @@ pub fn run() {
     a11y::name(&stuck.handle, "Not Responding");
     a11y::name(&run.handle, "Run a Command");
     a11y::name(&prompt.handle, "Authentication");
+    let input = input_views::Surfaces::new(&mut app, &cmds);
 
     // Runs on the session thread, after every change.
     let asked = RefCell::new(None);
@@ -480,6 +482,7 @@ pub fn run() {
 
         locker.set(&s);
         labels.set(&s);
+        input.set(&s);
         let next = s.clone();
         dash.handle.update(move |v: &mut Dash, _| v.session = next);
         dash.handle.resize(overview::dash_size(&s));

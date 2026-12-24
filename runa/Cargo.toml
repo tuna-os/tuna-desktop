@@ -25,6 +25,8 @@ tuna-settings = { git = "https://github.com/hanthor/rune-adwaita", rev = "5050f8
 tuna-auth-prompt = { path = "../crates/auth-prompt" }
 tuna-backlight = { path = "../crates/backlight" }
 tuna-background = { path = "../crates/background" }
+tuna-ibus = { path = "../crates/ibus" }
+tuna-osk = { path = "../crates/osk", default-features = false }
 tuna-shell-host = { path = "../crates/shell-host" }
 tuna-shell-control = { path = "../crates/shell-control-schema", features = ["gio"] }
 aes = "0.9"

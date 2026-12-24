@@ -53,6 +53,9 @@ Share of visibly different pixels, at 1280×800 and scale 1, drawn with Mesa's s
 | log-out | – | 2.7 | 3.6 |
 | lock | – | 0.3 | 0.9 |
 | lock-question | – | 0.2 | 1.2 |
+| input-source | – | 1.8 | 3.0 |
+| input-switcher | – | 3.1 | 3.8 |
+| on-screen-keyboard | – | 0.8 | 1.5 |
 | polkit | – | 3.1 | 5.0 |
 | polkit-wrong | – | 3.7 | 5.0 |
 | keyring | – | 3.9 | 5.0 |

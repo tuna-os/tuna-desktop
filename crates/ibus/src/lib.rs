@@ -7,6 +7,7 @@
 use gio::glib;
 use gio::prelude::*;
 
+pub mod engines;
 pub mod ibus_properties;
 
 /// The string inside a serialized IBusText (`v` holding `(sa{sv}sv)`).

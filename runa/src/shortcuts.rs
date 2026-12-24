@@ -8,6 +8,7 @@ use tuna_shell_host::control::{ControlClient, ControlError};
 use crate::core::has;
 use crate::keybindings::{self, Action, Binding, Target};
 use crate::session::{Cmd, OpenMenu};
+use crate::shell_dbus::parse_accelerator;
 
 /// What a key does.
 #[derive(Clone, Debug, PartialEq)]
@@ -44,6 +45,11 @@ pub enum Does {
     RotateMonitor,
     PowerOffMonitors,
     ScreenshotWindow,
+    /// To the next input source, or the one before, with these modifiers held.
+    InputSource {
+        backward: bool,
+        mods: u32,
+    },
     /// GNOME takes the key and does nothing with it.
     Nothing,
 }
@@ -57,6 +63,7 @@ pub struct Change {
 /// `None` for what this shell can't do, whose keys go to the focused app.
 fn does(action: Action) -> Option<Does> {
     use WindowAction as W;
+    let source = |backward| Does::InputSource { backward, mods: 0 };
     let volume = |up, precise| Does::Volume(Some(Change { up, precise }));
     Some(match action {
         Action::ToggleOverview => Does::Send(Cmd::ToggleOverview),
@@ -105,6 +112,8 @@ fn does(action: Action) -> Option<Does> {
         Action::MoveToWorkspace(target) => Does::MoveToWorkspace(target),
         Action::RotateMonitor => Does::RotateMonitor,
         Action::PowerOffMonitors => Does::PowerOffMonitors,
+        Action::NextInputSource => source(false),
+        Action::PreviousInputSource => source(true),
         Action::Swallow => Does::Nothing,
         _ => return None,
     })
@@ -126,7 +135,13 @@ pub fn keys(daemon: bool, own: &[Binding]) -> (Vec<(String, u32, u32)>, Vec<Does
     keybindings::add_scroll_bindings(&mut all, scrolling);
     keybindings::resolve_layout_actions(&mut all, scrolling);
     all.into_iter()
-        .filter_map(|b| Some(((b.accelerator, b.modes, b.flags), does(b.action)?)))
+        .filter_map(|b| {
+            let mut does = does(b.action)?;
+            if let Does::InputSource { mods, .. } = &mut does {
+                *mods = parse_accelerator(&b.accelerator)?.1;
+            }
+            Some(((b.accelerator, b.modes, b.flags), does))
+        })
         .unzip()
 }
 

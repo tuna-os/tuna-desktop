@@ -22,6 +22,7 @@ use tuna_shell_host::notifications::{Notification, NotificationCenter, Urgency};
 use crate::auth::{Auth, Timers};
 use crate::clock::{self, ClockSettings};
 use crate::commands;
+use crate::input::Input;
 use crate::logic::{self, ClockFormat};
 use crate::power::{self, EndSession, Wanted};
 use crate::programs::{self, Asked, Programs};
@@ -63,7 +64,7 @@ pub fn spawn(
         .expect("the session thread starts");
 }
 
-fn would_block(e: &ControlError) -> bool {
+pub fn would_block(e: &ControlError) -> bool {
     matches!(e, ControlError::Io(e) if e.kind() == std::io::ErrorKind::WouldBlock)
 }
 
@@ -137,6 +138,7 @@ struct Core {
     prompts: Option<Rc<Prompts>>,
     /// The icon that says that something knows where the user is.
     located: Option<String>,
+    input: Option<Rc<Input>>,
 }
 
 type Shared = Rc<RefCell<Core>>;
@@ -199,6 +201,7 @@ fn run(commands: async_channel::Receiver<Cmd>, sink: Sink) {
         hint_timer: None,
         prompts: None,
         located: None,
+        input: None,
     }));
     let services = {
         let core = core.clone();
@@ -212,6 +215,14 @@ fn run(commands: async_channel::Receiver<Cmd>, sink: Sink) {
     core.borrow_mut().services = Some(services);
 
     start_prompts(&core);
+    let input = {
+        let core = core.clone();
+        Input::start(move || {
+            let core = core.clone();
+            glib::idle_add_local_once(move || refresh(&core));
+        })
+    };
+    core.borrow_mut().input = Some(input);
 
     watch_settings(&core);
     crate::a11y::watch({
@@ -453,6 +464,9 @@ fn refresh(core: &Shared) {
     }
     c.session.on_banner &= c.session.banner.is_some();
     crate::a11y::read(&mut c.session);
+    if let Some(input) = c.input.clone() {
+        c.session.input = input.follow(&c.session, c.control.as_mut());
+    }
     if let Some(control) = c.control.as_mut() {
         crate::a11y::publish_reader(control);
     }
@@ -577,6 +591,9 @@ fn watch_input_settings(core: &Shared) {
             if let Some(control) = core.borrow_mut().control.as_mut() {
                 let _ = control.set_input_settings(gsettings::input_settings(&all, false));
             }
+            // The compositor knows the layouts now, by their places.
+            let input = core.borrow().input.clone();
+            input.iter().for_each(|i| i.sync());
         }
     };
     send();
@@ -733,7 +750,12 @@ fn handle(core: &Shared, message: Handled) {
                 .iter()
                 .for_each(|p| p.accelerator_deactivated(action, time, mode));
         }
-        _ => {}
+        message => {
+            let input = core.borrow().input.clone();
+            if let Some(input) = input {
+                input.handle(message);
+            }
+        }
     }
 }
 
@@ -771,6 +793,10 @@ fn execute(core: &Shared, cmd: Cmd) {
         (Cmd::Permit(id, choice), Some(p)) => return p.permit(id, choice),
         (cmd, _) => cmd,
     };
+    if let Cmd::Input(request) = cmd {
+        let input = core.borrow().input.clone();
+        return input.into_iter().for_each(|i| i.ask(request.clone()));
+    }
     let c = &mut *core.borrow_mut();
     let open = c.session.overview;
     let result = match (cmd, c.control.as_mut()) {
@@ -1360,10 +1386,13 @@ fn set_keys(core: &Shared) {
     // Nothing is taken from the daemon before it is known not to run.
     let (keys, does) = shortcuts::keys(daemon.unwrap_or(true), &own);
     let pressed = core.clone();
-    let run = Rc::new(move |i: usize, _| {
-        if let Some(does) = does.get(i) {
-            press(&pressed, does.clone());
+    let run = Rc::new(move |i: usize, mode| match does.get(i) {
+        Some(Does::InputSource { backward, mods }) => {
+            let input = pressed.borrow().input.clone();
+            input.iter().for_each(|i| i.switch(*backward, *mods, mode));
         }
+        Some(does) => press(&pressed, does.clone()),
+        None => {}
     });
     programs
         .iter()

@@ -145,8 +145,11 @@ mod grid_pager;
 mod group_animation;
 mod hotplug_sniffer;
 mod i18n;
+mod ibus_daemon;
+mod ibus_lookup;
 mod ibus_panel;
 mod ibus_property_menu;
+mod input_source_policy;
 mod input_sources;
 mod introspect_forward;
 mod kbd_a11y;
@@ -3905,6 +3908,8 @@ fn build(app: &adw::Application) {
                 .is_none_or(|c| !c.input_method_actions_allowed())
         })
     });
+    // IBus input sources: their engines' names, and the global engine.
+    input_sources.connect_ibus(&ibus_properties);
     let input = ibus_properties.button.clone();
     // Escape inside a tray popover: the popover's grab delivers the key
     // to the popover, never to our window controller — each tray menu

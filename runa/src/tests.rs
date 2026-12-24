@@ -46,7 +46,7 @@ fn notice() -> Notice {
     }
 }
 
-fn session() -> Session {
+pub fn session() -> Session {
     let window = |id, title: &str| Window {
         id,
         title: title.into(),
@@ -76,13 +76,13 @@ fn session() -> Session {
     }
 }
 
-struct Surface<T: 'static> {
-    runtime: Runtime<T>,
+pub struct Surface<T: 'static> {
+    pub runtime: Runtime<T>,
     sent: Sent,
 }
 
 impl<T: 'static> Surface<T> {
-    fn new(
+    pub fn new(
         make: impl FnOnce(Arc<Session>, Cmds) -> T,
         view: fn(&T, &mut Cx<T>) -> El,
         size: (f32, f32),
@@ -98,7 +98,7 @@ impl<T: 'static> Surface<T> {
         surface
     }
 
-    fn settle(&mut self) {
+    pub fn settle(&mut self) {
         self.runtime.frame(0.0);
         for _ in 0..60 {
             if !self.runtime.frame(1.0 / 60.0) {
@@ -107,7 +107,7 @@ impl<T: 'static> Surface<T> {
         }
     }
 
-    fn click(&mut self, key: &str) -> Vec<Cmd> {
+    pub fn click(&mut self, key: &str) -> Vec<Cmd> {
         assert!(self.runtime.find(key).is_some(), "there is no {key:?}");
         self.runtime.click(key);
         self.settle();
@@ -123,17 +123,17 @@ impl<T: 'static> Surface<T> {
         self.commands()
     }
 
-    fn commands(&self) -> Vec<Cmd> {
+    pub fn commands(&self) -> Vec<Cmd> {
         std::iter::from_fn(|| self.sent.try_recv().ok()).collect()
     }
 
     /// Everything a screen reader could be told.
-    fn read(&self) -> String {
+    pub fn read(&self) -> String {
         self.runtime.accessibility_json().to_string()
     }
 }
 
-fn menu(view: fn(&MenuState, &mut Cx<MenuState>) -> El, s: Session) -> Surface<MenuState> {
+pub fn menu(view: fn(&MenuState, &mut Cx<MenuState>) -> El, s: Session) -> Surface<MenuState> {
     let make = |session, cmds| MenuState {
         session,
         cmds,
