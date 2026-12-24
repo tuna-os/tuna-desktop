@@ -63,6 +63,7 @@ The lanes that boot an image or drive real DRM connectors through vkms.
 Captures compared with GNOME 51, the animation clock they use, and frame cost.
 
 - <a id="pixel-parity-capture-not-in-ci"></a>[Pixel parity capture (not in CI)](testing/parity-and-performance.md#pixel-parity-capture-not-in-ci)
+- <a id="runa-against-the-gtk-shell"></a>[Runa against the GTK shell](testing/parity-and-performance.md#runa-against-the-gtk-shell)
 - <a id="rounded-background-blur-parity"></a>[Rounded background blur parity](testing/parity-and-performance.md#rounded-background-blur-parity)
   - <a id="background-effect-lifetime"></a>[Background-effect lifetime](testing/parity-and-performance.md#background-effect-lifetime)
 - <a id="animation-clock-and-motion-policy"></a>[Animation clock and motion policy](testing/parity-and-performance.md#animation-clock-and-motion-policy)
