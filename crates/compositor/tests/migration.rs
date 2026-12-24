@@ -676,11 +676,20 @@ fn scaled_output_keeps_a_rehomed_window_below_the_panel() {
     assert_eq!(f.manager.geometry(f.id_a).unwrap(), alpha);
 }
 
-/// Run 51628235206, `01292-guest-desktop-state.json`: an 800x720 window
-/// at (240, 56) on a 1280x800 output scaled to 1024x640 was centred at
-/// (112, -28), its header bar above the output.
-#[test]
-fn scaled_output_keeps_the_title_bar_of_a_window_too_tall_for_it() {
+/// Scale "left" to `width`x`height` logical as the runtime does, "right"
+/// following it.
+fn scale_left(f: &mut Fixture, width: i32, height: i32) {
+    let before = f.comp.state.output_slices();
+    f.comp.state.add_output("left", None, width, height);
+    f.comp.state.set_output_location("right", (width, 0));
+    f.manager
+        .relocate_for_monitors_changed(&f.comp.state, &before);
+    f.manager.reconcile(&mut f.comp.state);
+}
+
+/// Alpha as System Monitor floated in run 51628235206: 800x720 at
+/// (240, 56) on the 1280x800 "left", beta out of the way on "right".
+fn tall_window() -> Fixture {
     let mut f = two_windows_dual();
     assert!(f.manager.resize_window(f.id_a, 800, 720));
     let geo = f.manager.geometry(f.id_a).unwrap();
@@ -688,14 +697,49 @@ fn scaled_output_keeps_the_title_bar_of_a_window_too_tall_for_it() {
         .manager
         .move_window(f.id_a, 240 - geo.loc.x, 56 - geo.loc.y));
     assert!(f.manager.move_window(f.id_b, 1280, 0));
-    let before = f.comp.state.output_slices();
-    f.comp.state.add_output("left", None, 1024, 640);
-    f.comp.state.set_output_location("right", (1024, 0));
-    f.manager
-        .relocate_for_monitors_changed(&f.comp.state, &before);
+    f
+}
+
+/// Run 51628235206, `01292-guest-desktop-state.json`: an 800x720 window
+/// at (240, 56) on a 1280x800 output scaled to 1024x640 was centred at
+/// (112, -28), its header bar above the output.
+#[test]
+fn scaled_output_keeps_the_title_bar_of_a_window_too_tall_for_it() {
+    let mut f = tall_window();
+    scale_left(&mut f, 1024, 640);
     let alpha = f.manager.geometry(f.id_a).unwrap();
     assert_eq!((alpha.loc.x, alpha.loc.y), (112, 32));
     assert_eq!((alpha.size.w, alpha.size.h), (800, 720));
+}
+
+/// The window the first scale change clamped is taller than its workarea,
+/// so never wholly visible again; the next change still keeps its header.
+#[test]
+fn a_second_scale_change_keeps_the_title_bar_on_screen() {
+    let mut f = tall_window();
+    scale_left(&mut f, 1024, 640);
+    scale_left(&mut f, 853, 533);
+    let alpha = f.manager.geometry(f.id_a).unwrap();
+    assert_eq!(alpha.loc.y, 32);
+    assert!(
+        alpha.loc.x >= 0 && alpha.loc.x + alpha.size.w <= 853,
+        "still horizontally inside, got {alpha:?}"
+    );
+    assert_eq!((alpha.size.w, alpha.size.h), (800, 720));
+}
+
+/// The restore rectangle of a maximized window follows the same rule
+/// across two changes.
+#[test]
+fn two_scale_changes_keep_a_maximized_windows_restored_title_bar_on_screen() {
+    let mut f = tall_window();
+    assert!(f.manager.set_maximized(&mut f.comp.state, f.id_a, true));
+    scale_left(&mut f, 1024, 640);
+    scale_left(&mut f, 853, 533);
+    assert!(f.manager.set_maximized(&mut f.comp.state, f.id_a, false));
+    let alpha = f.manager.geometry(f.id_a).unwrap();
+    assert_eq!((alpha.size.w, alpha.size.h), (800, 720));
+    assert_eq!(alpha.loc.y, 32);
 }
 
 /// A window larger than the output it lands on keeps its centre's

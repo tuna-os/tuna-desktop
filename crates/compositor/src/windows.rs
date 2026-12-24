@@ -1736,7 +1736,8 @@ impl WindowManager {
     }
 
     /// Output scale/mode changes alter logical workareas independently of client
-    /// requests. Preserve fitting windows that were fully visible, once per change.
+    /// requests. Preserve fitting windows that were fully visible, and title
+    /// bars that were visible, once per change.
     /// Output changes the runtime reports to
     /// [`relocate_for_monitors_changed`](Self::relocate_for_monitors_changed)
     /// are handled there, which takes over this baseline: this pass catches
