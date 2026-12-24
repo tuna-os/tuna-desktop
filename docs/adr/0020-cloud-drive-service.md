@@ -1,8 +1,8 @@
 # ADR 0020: One cloud drive service, with a replaceable engine
 
 - Status: Accepted for the contract, mock, record store, new local files,
-  WebDAV engine, schedule, Nextcloud account and account change slices, as
-  directed on
+  WebDAV engine, schedule, Nextcloud account, account change and service process
+  slices, as directed on
   [#1977](https://github.com/tuna-os/tuna-desktop/issues/1977). The mechanism is
   revisable, and the D-Bus contract is unstable until a service ships.
 - Date: 2026-12-23. First numbered 0017, which the Google Drive ADR keeps.
@@ -219,7 +219,7 @@ external program. It has been tested only against the small server in
 
 **Accounts.** `accounts::follow` gives a running service a drive for each
 Nextcloud account in GOA and follows their changes. `accounts::open` reads them
-once, with the same checks. Only the tests call them so far. They come before a
+once, with the same checks; only the tests call it. They come before a
 file watch, which only shortens a delay: without accounts the service has no drive
 at all.
 
@@ -295,6 +295,36 @@ at all.
     wait with it. The caller must set a method timeout on the connection.
   - Tested only against a stand-in for GOA and the WebDAV test server, **not
     against a real GOA or a real Nextcloud**.
+
+**The service process.** `tuna-clouddrive` (`crates/clouddrive/src/main.rs`) runs
+all of this for one person on the session bus. Its user unit is
+`share/systemd/user/tuna-clouddrive.service`.
+
+- *Nothing starts it.* The unit has no `[Install]` section, there is no D-Bus
+  activation file, and no package has the binary or the unit. Someone who has
+  installed both by hand runs `systemctl --user start tuna-clouddrive.service`.
+- *Folders.* The drives are in `$HOME`, which must be an absolute path. The state
+  folder is `tuna-clouddrive` in `$XDG_STATE_HOME`, or in `~/.local/state` if that is
+  not an absolute path. It and its missing parents are made with mode 0700. The
+  service does not start if the state folder is a symlink, is not a folder or
+  belongs to another user, and it takes away the permissions that others have.
+- *Order.* First the bus name, without any folder. It is neither taken from another
+  process nor given up to one, so a second process fails before it reads an account
+  or makes a folder, and two never share a drive. Then the state folder, the
+  automatic pause, the timer and the accounts.
+- *Failures.* Without a system bus there are only no automatic pauses. Any other
+  failure at the start ends the process with an error.
+- *Output.* Only fixed texts on stderr, without a path, an account, an address or
+  the text of an error. No logger is installed.
+- *Password.* A call to GOA may take 5 minutes, so that the user can unlock the
+  keyring. The unit allows no core dump, as the process has app passwords in memory.
+- *End.* The process ends successfully when the session bus goes away. `SIGTERM`
+  has its default action. Both can stop a transfer part way, which the sync core
+  survives like a crash: it may leave a `.tuna-clouddrive-*.tmp` file in the drive,
+  which is not deleted automatically.
+- Tested as a child process on a private bus with the stand-in for GOA and the
+  WebDAV test server. It has **not been run against a real GOA, a real Nextcloud or a
+  real systemd user session**.
 
 **File actions (#1979).** `GetWebUrl` is the base for Open in browser and Copy
 link.
@@ -561,18 +591,19 @@ later slice:
    so it cannot hold up local results. No remote request is made for an account
    whose Files switch is off in GOA.
 
-**So far.** `crates/clouddrive` is a library with the contract, the `Engine`
+**So far.** `crates/clouddrive` has the contract, the `Engine`
 trait, the sync core with its store and its scan for new local files, the timer
 that syncs the drives, the automatic pause, the WebDAV engine, and the drives for
-Nextcloud accounts, which follow GOA while the service runs, tested against an
+Nextcloud accounts, which follow GOA while the service runs, and the service binary
+with its user unit, tested against an
 in-memory remote, a WebDAV test server and a stand-in for GOA.
 The Files menu plugin has Open in Browser and Copy Link.
-Nothing is installed or started. A placeholder is a record and an explicit
+No package has any of it, and nothing starts the service. A placeholder is a record and an explicit
 open call, not a file on disk.
 
 **Next slices**, in order:
 
-1. A service binary with its user unit, not enabled by default.
+1. Packaging the service binary and its user unit, still not enabled.
 2. Asking about unsynced changes when an account is disabled, and about held local
    files.
 3. A file watch that wakes the timer, so that a local change syncs soon.
@@ -666,11 +697,15 @@ For the service itself:
   `G-CLOUDDRIVE-FILES-MENU`, `G-CLOUDDRIVE-WEBDAV`,
   `G-CLOUDDRIVE-WEBDAV-VERSIONS`, `G-CLOUDDRIVE-RESTORE`,
   `G-CLOUDDRIVE-WEBDAV-RESTORE`, `G-CLOUDDRIVE-STATUS`,
-  `G-CLOUDDRIVE-SCHEDULE`, `G-CLOUDDRIVE-AUTO-PAUSE`, `G-CLOUDDRIVE-ACCOUNT` and
-  `G-CLOUDDRIVE-ACCOUNT-LIVE` for ledger row
+  `G-CLOUDDRIVE-SCHEDULE`, `G-CLOUDDRIVE-AUTO-PAUSE`, `G-CLOUDDRIVE-ACCOUNT`,
+  `G-CLOUDDRIVE-ACCOUNT-LIVE` and `G-CLOUDDRIVE-SERVICE` for ledger row
   [P-EX-CLOUDDRIVE](../parity/P-EX-CLOUDDRIVE.md). The Files menu test runs the
   plugin's own functions with PyGObject; only the launcher and the clipboard are
   stand-ins.
+- `crates/clouddrive/src/process.rs`: which folders the process uses, and the checks of
+  its state folder.
+- `crates/clouddrive/tests/process.rs`: the arguments, failed starts, and that the unit
+  fits the service and nothing starts it.
 - `scripts/tuna-gtk-shell-proof --cloud-drives-only`: the Quick Settings tile
   and the notifications against a stub service, as `G-QS-CLOUD-DRIVES`,
   `G-QS-CLOUD-DRIVES-REASON`, `G-QS-CLOUD-DRIVES-ABSENT` and

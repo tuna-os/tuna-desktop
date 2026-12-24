@@ -6,13 +6,17 @@
 //! G-CLOUDDRIVE-RESTORE, G-CLOUDDRIVE-WEBDAV-RESTORE,
 //! G-CLOUDDRIVE-WEB-ONLY, G-CLOUDDRIVE-FILES-MENU, G-CLOUDDRIVE-STATUS,
 //! G-CLOUDDRIVE-SCHEDULE, G-CLOUDDRIVE-AUTO-PAUSE, G-CLOUDDRIVE-ACCOUNT,
-//! G-CLOUDDRIVE-ACCOUNT-LIVE). The Files menu test needs `/usr/bin/python3`
+//! G-CLOUDDRIVE-ACCOUNT-LIVE), and the built `tuna-clouddrive` as a child
+//! process (G-CLOUDDRIVE-SERVICE). The Files menu test needs `/usr/bin/python3`
 //! with PyGObject, and fails without.
 
 mod support;
 
 use std::cell::RefCell;
-use std::process::Command;
+use std::io::Read;
+use std::os::unix::fs::PermissionsExt;
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, ExitStatus, Stdio};
 use std::sync::{mpsc, Arc};
 use std::time::{Duration, Instant};
 
@@ -1237,4 +1241,214 @@ fn an_account_switched_off_and_on_is_followed_without_a_restart_over_the_bus() {
     assert_eq!(std::fs::read_dir(&home).unwrap().count(), 1);
     assert_eq!(std::fs::read_dir(&root).unwrap().count(), 1);
     assert_eq!(server.paths(), ["a.txt"]);
+}
+
+/// The home folder and `XDG_STATE_HOME` of a service process. Only the home
+/// folder exists before the first start.
+struct Person {
+    home: PathBuf,
+    state_home: PathBuf,
+    _dir: tempfile::TempDir,
+}
+
+impl Person {
+    fn new() -> Self {
+        let dir = tempfile::tempdir().unwrap();
+        let folder = dir.path().canonicalize().unwrap();
+        let (home, state_home) = (folder.join("home"), folder.join("state-home"));
+        std::fs::create_dir(&home).unwrap();
+        Self {
+            home,
+            state_home,
+            _dir: dir,
+        }
+    }
+
+    fn state(&self) -> PathBuf {
+        self.state_home.join("tuna-clouddrive")
+    }
+}
+
+/// The built service as a child process, which never outlives its test.
+struct Process(Child);
+
+impl Process {
+    /// `system` is the address of its system bus.
+    fn start(person: &Person, bus: &Bus, system: &str) -> Self {
+        let child = Command::new(env!("CARGO_BIN_EXE_tuna-clouddrive"))
+            .env("HOME", &person.home)
+            .env("XDG_STATE_HOME", &person.state_home)
+            .env("DBUS_SESSION_BUS_ADDRESS", &bus.address)
+            .env("DBUS_SYSTEM_BUS_ADDRESS", system)
+            .stdin(Stdio::null())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        Self(child)
+    }
+
+    /// Waits for it to end by itself. Returns also what it wrote to stderr.
+    fn end(mut self) -> (ExitStatus, String) {
+        let mut status = None;
+        wait_until("the end of the process", || {
+            status = self.0.try_wait().unwrap();
+            status.is_some()
+        });
+        let mut errors = String::new();
+        let mut stderr = self.0.stderr.take().unwrap();
+        stderr.read_to_string(&mut errors).unwrap();
+        (status.unwrap(), errors)
+    }
+}
+
+impl Drop for Process {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+/// An address at which there is no bus.
+const NO_BUS: &str = "unix:path=/nonexistent/tuna-clouddrive-test";
+
+/// Empty also while there is no service.
+fn listed(client: &Connection) -> Vec<Listed> {
+    call(client, "ListFolders", &()).unwrap_or_default()
+}
+
+fn wait_for_folder(client: &Connection, root: &Path) {
+    let expected = [("Nextcloud".to_owned(), root.to_str().unwrap().to_owned())];
+    wait_until("the folder", || listed(client) == expected);
+}
+
+fn entries(folder: &Path) -> usize {
+    std::fs::read_dir(folder).unwrap().count()
+}
+
+#[test]
+fn the_service_process_syncs_an_account_and_goes_on_after_a_restart_over_the_bus() {
+    let bus = Bus::start();
+    let server = DavServer::with(&[("cloud.txt", "from the cloud")]);
+    let _goa = Goa::start(&bus.address, &[Account::nextcloud("account_1", &server)]);
+    let client = zbus::block_on(connect(&bus.address).build()).unwrap();
+    let person = Person::new();
+    let root = person.home.join("Nextcloud");
+    let state_is = |name: &str, state: &str| {
+        let path = root.join(name);
+        wait_until(&format!("{name} is {state}"), || {
+            // Not found before the first sync has listed the server.
+            call::<_, String>(&client, "GetState", &(path.to_str().unwrap(),)).as_deref()
+                == Ok(state)
+        });
+    };
+
+    let first = Process::start(&person, &bus, &bus.address);
+    wait_for_folder(&client, &root);
+    state_is("cloud.txt", "online-only");
+    let cloud = root.join("cloud.txt");
+    assert!(!cloud.exists());
+    call::<_, ()>(&client, "Pin", &(cloud.to_str().unwrap(),)).unwrap();
+    assert_eq!(std::fs::read_to_string(&cloud).unwrap(), "from the cloud");
+    // It holds the names of accounts and files.
+    for folder in [person.state_home.clone(), person.state()] {
+        let mode = folder.metadata().unwrap().permissions().mode();
+        assert_eq!(mode & 0o7777, 0o700, "{folder:?}");
+    }
+
+    // The next timed sync is minutes away, so only a start can upload this.
+    drop(first);
+    wait_until("no service", || {
+        call::<_, Vec<Listed>>(&client, "ListFolders", &()).is_err()
+    });
+    std::fs::write(root.join("local.txt"), "from this device").unwrap();
+    assert_eq!(server.read("local.txt"), None);
+
+    let _second = Process::start(&person, &bus, &bus.address);
+    wait_for_folder(&client, &root);
+    wait_until("the upload", || {
+        server.read("local.txt").as_deref() == Some("from this device")
+    });
+    state_is("local.txt", "synced");
+    state_is("cloud.txt", "synced");
+    // No second folder and no conflict copy.
+    assert_eq!(entries(&person.home), 1);
+    assert_eq!(entries(&root), 2);
+    assert_eq!(server.paths(), ["cloud.txt", "local.txt"]);
+}
+
+#[test]
+fn a_second_service_process_fails_before_it_reads_an_account_or_makes_a_folder() {
+    let bus = Bus::start();
+    let server = DavServer::with(&[]);
+    let goa = Goa::start(&bus.address, &[Account::nextcloud("account_1", &server)]);
+    let client = zbus::block_on(connect(&bus.address).build()).unwrap();
+    let (person, other) = (Person::new(), Person::new());
+    let _first = Process::start(&person, &bus, NO_BUS);
+    let root = person.home.join("Nextcloud");
+    wait_for_folder(&client, &root);
+    let asked = goa.asked();
+
+    let (status, errors) = Process::start(&other, &bus, NO_BUS).end();
+    assert_eq!(status.code(), Some(1), "{errors}");
+    assert_eq!(
+        errors,
+        "tuna-clouddrive: cannot serve org.tuna.CloudDrive on the session bus\n"
+    );
+    assert_eq!(entries(&other.home), 0);
+    assert!(!other.state_home.exists());
+    assert_eq!(goa.asked(), asked);
+    // The first one still serves.
+    wait_for_folder(&client, &root);
+}
+
+#[test]
+fn the_service_process_ends_successfully_with_the_session_bus() {
+    let bus = Bus::start();
+    let server = DavServer::with(&[]);
+    let goa = Goa::start(&bus.address, &[Account::nextcloud("account_1", &server)]);
+    let client = zbus::block_on(connect(&bus.address).build()).unwrap();
+    let person = Person::new();
+    // Its own system bus, which stays.
+    let system = Bus::start();
+    let process = Process::start(&person, &bus, &system.address);
+    wait_for_folder(&client, &person.home.join("Nextcloud"));
+
+    drop(bus);
+    let (status, errors) = process.end();
+    assert!(status.success(), "{status}: {errors}");
+    assert_eq!(errors, "");
+    drop(goa);
+}
+
+#[test]
+fn the_service_process_pauses_by_itself_if_there_is_a_system_bus() {
+    let bus = Bus::start();
+    let system = Bus::start();
+    let server = DavServer::with(&[("cloud.txt", "from the cloud")]);
+    let _goa = Goa::start(&bus.address, &[Account::nextcloud("account_1", &server)]);
+    let _network = NetworkManager::start(&system.address, system::YES);
+    let client = zbus::block_on(connect(&bus.address).build()).unwrap();
+    let person = Person::new();
+    let root = person.home.join("Nextcloud");
+    let reason = || call::<_, String>(&client, "GetPauseReason", &()).unwrap();
+
+    let metered = Process::start(&person, &bus, &system.address);
+    wait_for_folder(&client, &root);
+    assert_eq!(reason(), "metered");
+    give_it_time();
+    assert_eq!(
+        server.requests(),
+        Vec::<String>::new(),
+        "not even the first sync"
+    );
+    drop(metered);
+    wait_until("no service", || {
+        call::<_, Vec<Listed>>(&client, "ListFolders", &()).is_err()
+    });
+
+    // Without a system bus it goes on, and syncs.
+    let _process = Process::start(&person, &bus, NO_BUS);
+    wait_for_folder(&client, &root);
+    assert_eq!(reason(), "");
+    wait_until("the first sync", || !server.requests().is_empty());
 }
