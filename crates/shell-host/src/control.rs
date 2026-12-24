@@ -4975,6 +4975,31 @@ mod feature_tests {
         assert_eq!(waiting(&mut peer).len(), 1);
     }
 
+    /// Blur my Shell's refraction sampling (#1946): a compositor without
+    /// the feature is sent nothing beyond the 0.91 styles.
+    #[test]
+    fn a_compositor_without_refraction_sampling_is_sent_nothing() {
+        use tuna_shell_control::features::refraction_sampling::RefractionSampling;
+        let sampling = RefractionSampling::default();
+        let (mut client, mut peer) = greeted(CURRENT_VERSION.minor);
+        waiting(&mut peer);
+        assert!(matches!(
+            client.send_feature(&sampling),
+            Err(ControlError::WouldBlock)
+        ));
+        write(&mut peer, &listing(&["static_blur"]));
+        client.poll().unwrap();
+        assert_eq!(client.send_feature(&sampling).unwrap(), None);
+        assert_eq!(waiting(&mut peer), []);
+
+        let (mut client, mut peer) = greeted(CURRENT_VERSION.minor);
+        waiting(&mut peer);
+        write(&mut peer, &listing(&["refraction_sampling"]));
+        client.poll().unwrap();
+        assert!(client.send_feature(&sampling).unwrap().is_some());
+        assert_eq!(waiting(&mut peer).len(), 1);
+    }
+
     /// Blur my Shell's lockscreen effects (#1946): without the feature
     /// nothing is sent, and that counts as sent; until the list comes it is
     /// asked again.

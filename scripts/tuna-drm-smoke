@@ -16,6 +16,10 @@
 #              starts is among its input devices within 10 s, with no input
 #              event sent (libinput's startup queue is drained at once)
 #   D-IDLE     an unchanged scene stops redundant scanout submissions
+#   D-SMALL-DAMAGE with no client an idle window adds no frames; a window
+#              damaging 16x16 px ten times a second (a spinner) costs at most
+#              one frame per commit, so the shell draws nothing in response.
+#              The compositor's CPU time per frame is kept, with no threshold
 #   D-FRAMES   a real active Wayland client receives 240 page-flip presentations
 #   D-GPU-RESET a proof-injected GPU reset rebuilds the renderer while the
 #              compositor and its native client continue presenting frames
@@ -229,7 +233,7 @@ while [ $# -gt 0 ]; do
     case "$1" in
         --artifacts) ARTIFACTS="$2"; shift 2 ;;
         --seconds) SECONDS_UP="$2"; shift 2 ;;
-        --help|-h) sed -n '2,203p' "$0"; exit 0 ;;
+        --help|-h) sed -n '2,207p' "$0"; exit 0 ;;
         *) echo "tuna-drm-smoke: unknown argument $1" >&2; exit 1 ;;
     esac
 done
@@ -407,7 +411,7 @@ cargo build --quiet --manifest-path "$ROOT/Cargo.toml" -p tuna-compositor -p tun
 # `--example` alone would build only the example, so it is a second build.
 cargo build --quiet --manifest-path "$ROOT/Cargo.toml" -p tuna-compositor \
     --example tuna-color-pixel-client --example tuna-scanout-client \
-    --example tuna-pointer-lock-client
+    --example tuna-pointer-lock-client --example tuna-small-damage-client
 "$ROOT/scripts/tuna-frame-pacer-build" "$ARTIFACTS/frame-pacer"
 # D-LEASE's client, built like the frame pacer from the system protocol XML.
 LEASE_PROBE="$ARTIFACTS/lease-probe/tuna-drm-lease-probe"
@@ -597,6 +601,25 @@ if [ "$initial_frames" -lt 1 ] || [ "$((initial_frames - reveal_frames))" -gt 10
     fail D-IDLE "unchanged shell should submit initial frames then sleep, got $initial_frames ($reveal_frames for the startup reveal)"
 fi
 pass D-IDLE "$initial_frames initial frames ($reveal_frames for the startup reveal) over $SECONDS_UP additional idle seconds; no continuous repaint"
+# D-SMALL-DAMAGE: one small animating client, a terminal spinner's shape,
+# costs at most one frame per commit, so nothing else (the shell included)
+# draws in response. drm_small_damage.py keeps both windows inside one
+# minute, where the panel clock does not redraw.
+SMALL_DAMAGE="$ROOT/scripts/lib/drm_small_damage.py"
+python3 "$SMALL_DAMAGE" idle --state "$CSTATE" >"$ARTIFACTS/small-damage-idle.txt" 2>&1 ||
+    fail D-SMALL-DAMAGE "$(cat "$ARTIFACTS/small-damage-idle.txt")"
+SMALL_DAMAGE_LOG="$ARTIFACTS/small-damage-client.log"
+env -u DISPLAY -u WAYLAND_SOCKET XDG_RUNTIME_DIR="$RUNTIME" WAYLAND_DISPLAY=tuna-drm-smoke \
+    "$ROOT/target/debug/examples/tuna-small-damage-client" >"$SMALL_DAMAGE_LOG" 2>&1 &
+CLIENT_PID=$!
+python3 "$SMALL_DAMAGE" busy --state "$CSTATE" --client-pid "$CLIENT_PID" \
+    --client-log "$SMALL_DAMAGE_LOG" --compositor-pid "$COMP_PID" \
+    --cost "$ARTIFACTS/small-damage-cost.json" >"$ARTIFACTS/small-damage-busy.txt" 2>&1 ||
+    fail D-SMALL-DAMAGE "$(cat "$ARTIFACTS/small-damage-busy.txt"; tail -n 3 "$SMALL_DAMAGE_LOG")"
+kill "$CLIENT_PID"
+wait "$CLIENT_PID" 2>/dev/null || true
+CLIENT_PID=""
+pass D-SMALL-DAMAGE "$(cat "$ARTIFACTS/small-damage-idle.txt"); $(cat "$ARTIFACTS/small-damage-busy.txt")"
 # Resume real native presentation at the default scale as well as 200% below.
 timeout 20s env -u WAYLAND_SOCKET XDG_RUNTIME_DIR="$RUNTIME" WAYLAND_DISPLAY=tuna-drm-smoke \
     "$ARTIFACTS/frame-pacer/tuna-frame-pacer" >"$ARTIFACTS/presentation.json" \
