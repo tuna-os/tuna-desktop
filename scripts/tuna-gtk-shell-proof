@@ -1046,7 +1046,10 @@
 #                    a practice window opens a third, and Skip and
 #                    Super+Shift+T close them and
 #                    go back to the user's window; the shortcuts overlay's
-#                    button starts it too, by keyboard (#2015)
+#                    button starts it too, by keyboard; from there the
+#                    default keys alone take all 12 steps to the end, which
+#                    closes every practice window and leaves the user's
+#                    windows where they were (#2015)
 #   G-SCROLL-TOUR-OFFER the first switch to Scrolling offers the tour on a
 #                    card that leaves focus alone and says which windows it
 #                    would use; Skip is remembered and
