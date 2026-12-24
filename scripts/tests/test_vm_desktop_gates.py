@@ -1,7 +1,7 @@
 """Harness logic of the installed desktop gates (V-CURSOR, V-APP-POPOVER,
 V-WINDOW-BUTTONS, V-MINIMIZE-ANIMATION, V-MOTION-POLICY, V-TRAY, V-A11Y-CLIENT,
-V-NIGHT-LIGHT, V-BACKGROUND-COLORS, V-BACKGROUND-PLACEMENT, V-BACKGROUND-SLIDESHOW,
-V-CLOSE-DIALOG, V-XWAYLAND, V-MULTI-OUTPUT).
+V-A11Y-RESTART, V-NIGHT-LIGHT, V-BACKGROUND-COLORS, V-BACKGROUND-PLACEMENT,
+V-BACKGROUND-SLIDESHOW, V-CLOSE-DIALOG, V-XWAYLAND, V-MULTI-OUTPUT).
 
 Synthetic compositor snapshots and fake guest transports only: no guest, GTK
 or framebuffer qualification; the marlin-vm lane proves the gates.
@@ -1089,6 +1089,201 @@ class A11yClient(unittest.TestCase):
         self.assertIn("V-A11Y-CLIENT", gates.GATES)
         source = (ROOT / "packaging" / "marlin" / "vm-lane" / "tuna-vm-desktop-gates").read_text()
         self.assertIn('action == "gates-a11y-client"', source)
+
+
+class A11yRestartSession:
+    """A session whose shell, menu and settings follow the gate's own input.
+    `broken` names the one thing that goes wrong."""
+    BYSTANDER = {"app_id": "org.tuna.VmGates.nk.bystander", "alive": True}
+    OLD, NEW = {"pid": 900, "start_ticks": 5000}, {"pid": 4200, "start_ticks": 90000}
+
+    def __init__(self, broken=None):
+        self.broken = broken
+        self.settings = {"always-show": "false", "visual-bell": "false"}
+        self.shell, self.used = dict(self.OLD), 0
+        self.menu, self.focus, self.dialog, self.typed = False, 0, False, ""
+        self.windows = [{"id": 10, "app_id": self.BYSTANDER["app_id"]}]
+        self.pressed, self.clicks = [], []
+
+    @property
+    def restarted(self):
+        return self.shell == self.NEW
+
+    # QMP
+    def keys(self, *names):
+        self.pressed.append(names)
+        if names == ("alt", "f2"):
+            self.dialog, self.typed = True, ""
+        elif names == ("esc",):
+            self.menu = self.dialog = False
+        elif names == ("tab",) and self.menu:
+            self.focus += 1
+        elif names == ("spc",) and self.menu and self.focus == 2:
+            self.settings["visual-bell"] = "false" if self.settings["visual-bell"] == "true" else "true"
+        elif self.dialog and names == ("ret",):
+            self.dialog = False
+            if self.typed == "r" and self.broken != "no restart":
+                self.restart()
+        elif self.dialog:
+            self.typed += names[0]
+
+    def restart(self):
+        self.shell = dict(self.NEW)
+        self.used += self.broken == "crash"
+        if self.broken == "bell lost":
+            self.settings["visual-bell"] = "false"
+        if self.broken == "window lost":
+            self.windows = []
+
+    def click(self, x, y):
+        self.clicks.append((x, y))
+        self.menu, self.focus = self.indicator(), 0
+
+    # What the shell shows.
+    def indicator(self):
+        if self.restarted and self.broken == "indicator lost":
+            return False
+        return "true" in self.settings.values()
+
+    def nodes(self):
+        found = [{"role": "toggle button", "name": "Activities", "extents": [0, 0, 60, 32]}]
+        if self.indicator():
+            found += [{"role": "button", "name": "Accessibility", "extents": [1000, 0, 48, 32]},
+                      {"role": "toggle button", "name": "Accessibility", "extents": [1003, 3, 42, 26]}]
+        if self.menu:
+            checked = self.settings["visual-bell"] == "true"
+            if self.restarted and self.broken == "row unchecked":
+                checked = False
+            found.append({"role": "check box", "name": "Visual Alerts", "extents": [0, 90, 160, 24],
+                          "checked": checked, "focused": self.focus == 2})
+        return [{"checked": False, "focused": False, "toplevel": "Top Bar", **node} for node in found]
+
+    def scene(self):
+        layers = [BAR, *([{"namespace": "tuna-run-dialog", "rect": [0, 0, 1280, 800]}] if self.dialog else [])]
+        return scene(windows=list(self.windows), layers=layers)
+
+    # The guest probe.
+    def menu_setting(self, action, name=None, value=None):
+        if action == "set":
+            self.settings[name] = value
+        return dict(self.settings)
+
+    def client(self, _key, version):
+        follows = self.broken != "gtk3 deaf"
+        return {"gtk": int(float(version)), "steps": [
+            {"set": "false", "client": not follows, "compositor": False},
+            {"set": "true", "client": True, "compositor": True}]}
+
+    def agent(self):
+        return FakeAgent({
+            "gates-state": lambda *_: {"fixtures": {"bystander": self.BYSTANDER}, "scene": self.scene()},
+            "gates-shell": lambda *_: {"shells": [dict(self.shell)], "supervised": self.shell["pid"],
+                                       "restarts_used": self.used},
+            "gates-a11y": lambda *_: {"nodes": self.nodes(), "scene": self.scene()},
+            "gates-a11y-menu": self.menu_setting,
+            "gates-a11y-client": self.client})
+
+
+class A11yRestart(unittest.TestCase):
+    def drive(self, broken=None):
+        session, records = A11yRestartSession(broken), {}
+        clock = [0.0]
+        fake_time = mock.Mock(time=lambda: clock[0], monotonic=lambda: clock[0],
+                              sleep=lambda seconds: clock.__setitem__(0, clock[0] + seconds))
+        with tempfile.TemporaryDirectory() as out, mock.patch.object(gates, "time", fake_time):
+            g = gates.Gates(session, session.agent(), out,
+                            lambda name, ok, detail: records.__setitem__(name, (ok, detail)), read_ppm=None)
+            g.frame = lambda label: None
+            g.gate("V-A11Y-RESTART", g.a11y_restart)
+        return session, records["V-A11Y-RESTART"], g.shell_restarts
+
+    def test_the_menu_outlives_one_restart_by_real_keys_and_everything_is_put_back(self):
+        session, (ok, detail), restarts = self.drive()
+        self.assertTrue(ok, detail)
+        self.assertEqual(restarts, [{"old": session.OLD, "new": session.NEW}])
+        self.assertEqual(session.settings, {"always-show": "false", "visual-bell": "false"})
+        self.assertEqual(session.pressed.count(("alt", "f2")), 1)
+        self.assertEqual(session.clicks, [(1024, 16)] * 2)
+        self.assertFalse(session.menu or session.dialog)
+
+    def test_each_broken_session_fails_and_is_still_put_back(self):
+        for broken, message in {"no restart": "did not restart", "crash": "crash budget",
+                                "bell lost": "visual-bell", "indicator lost": "indicator",
+                                "row unchecked": "unchecked", "window lost": "windows",
+                                "gtk3 deaf": "external client"}.items():
+            with self.subTest(broken=broken):
+                session, (ok, detail), restarts = self.drive(broken)
+                self.assertFalse(ok)
+                self.assertIn(message, detail)
+                self.assertEqual(session.settings, {"always-show": "false", "visual-bell": "false"})
+                self.assertFalse(session.menu or session.dialog)
+                # A restart that happened is reported even when the gate fails.
+                self.assertEqual(len(restarts), 0 if broken == "no restart" else 1)
+
+    def test_the_client_must_be_the_toolkit_the_gate_asked_for(self):
+        steps = A11yClient().flips()
+        self.assertEqual(gates.a11y_client_problems({**steps, "gtk": 3}, gtk=3), [])
+        self.assertTrue(gates.a11y_client_problems({**steps, "gtk": 4}, gtk=3))
+        self.assertTrue(gates.a11y_client_problems(steps, gtk=3))
+
+    def test_the_gate_follows_the_client_gate_and_the_guest_probe_serves_it(self):
+        index = gates.GATES.index("V-A11Y-RESTART")
+        self.assertEqual(gates.GATES[index - 1], "V-A11Y-CLIENT")
+        source = (ROOT / "packaging" / "marlin" / "vm-lane" / "tuna-vm-desktop-gates").read_text()
+        for action in ("gates-shell", "gates-a11y-menu"):
+            self.assertIn(f'action == "{action}"', source)
+        lane = (ROOT / "scripts" / "tuna-vm-lane").read_text()
+        self.assertIn("before = baseline_after_restarts(before, restarts)", lane)
+
+    def test_the_lifecycle_baseline_takes_only_the_reported_restart(self):
+        def row(pid, ticks, executable):
+            return {"pid": pid, "uid": 1000, "executable": executable, "start_ticks": ticks}
+        shell, disks = row(900, 5000, "tuna-shell-gtk"), row(1200, 6000, "gnome-disks")
+        before = {"session": {"Id": "2"}, "processes": [shell, disks]}
+        restart = {"old": A11yRestartSession.OLD, "new": A11yRestartSession.NEW}
+        self.assertEqual(gates.baseline_after_restarts(before, []), before)
+        after = gates.baseline_after_restarts(before, [restart])
+        self.assertEqual(after, {"session": {"Id": "2"}, "processes": [disks, row(4200, 90000, "tuna-shell-gtk")]})
+        self.assertEqual(before["processes"], [shell, disks])
+        # A shell that had already been replaced behind the lane's back.
+        for old in ({"pid": 901, "start_ticks": 5000}, {"pid": 900, "start_ticks": 5001},
+                    {"pid": 1200, "start_ticks": 6000}):
+            with self.subTest(old=old), self.assertRaises(RuntimeError):
+                gates.baseline_after_restarts(before, [{**restart, "old": old}])
+
+    def test_the_guest_reads_and_writes_only_the_two_menu_keys(self):
+        guest = load_guest()
+        values = {"always-show-universal-access-status": "false", "visual-bell": "false"}
+        writes = []
+
+        def call_user(_gsettings, operation, _schema, key, value=None):
+            if operation == "set":
+                writes.append((key, value))
+                values[key] = value
+            return values[key]
+        with mock.patch.object(guest, "call_user", call_user):
+            self.assertEqual(guest.a11y_menu("get"), {"always-show": "false", "visual-bell": "false"})
+            self.assertEqual(guest.a11y_menu("set", "always-show", "true"),
+                             {"always-show": "true", "visual-bell": "false"})
+            for args in (("set",), ("set", "always-show"), ("set", "high-contrast", "true"),
+                         ("set", "visual-bell", "1"), ("get", "visual-bell"), ("reset",)):
+                with self.subTest(args), self.assertRaises(ValueError):
+                    guest.a11y_menu(*args)
+        self.assertEqual(writes, [("always-show-universal-access-status", "true")])
+
+    def test_the_guest_identifies_the_shell_while_none_or_one_runs(self):
+        guest = load_guest()
+        with tempfile.TemporaryDirectory() as out:
+            state = Path(out, "state.json")
+            state.write_text(json.dumps({"shell": {"pid": os.getpid(), "restarts_used": 0}}))
+            with mock.patch.object(guest, "SCENE", state):
+                with mock.patch.object(guest, "owned_processes", return_value=[os.getpid()]):
+                    value = guest.shell_identity()
+                self.assertEqual([s["pid"] for s in value["shells"]], [os.getpid()])
+                self.assertGreater(value["shells"][0]["start_ticks"], 0)
+                self.assertEqual((value["supervised"], value["restarts_used"]), (os.getpid(), 0))
+                with mock.patch.object(guest, "owned_processes", return_value=[]):
+                    self.assertEqual(guest.shell_identity()["shells"], [])
 
 
 HUNG_APP = "org.tuna.VmGates.nab.hung"

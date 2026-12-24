@@ -233,6 +233,10 @@
 #                      a restart: switched off in
 #                      org.gnome.desktop.search-providers, the result
 #                      leaves; switched on again, it returns
+#   G-SEARCH-PROVIDER-SETTINGS  `enabled` opts a DefaultDisabled provider
+#                      in, `sort-order` puts it first and
+#                      `disable-external` removes both results, each live
+#                      and undone by a reset
 #   G-SEARCH-VIEW      while search shows results the workspace view hides
 #   G-SEARCH-ACTIVATE  clicking it calls ActivateResult, closes overview
 #   G-FOLDER-ZOOM  the folder dialog zooms out of its icon and back in
@@ -1388,7 +1392,7 @@ weather_fixture '{"state": "none"}'
 export TUNA_WEATHER_FIXTURE
 # A GNOME Shell search provider owned by the probe app (#57).
 SEARCH_MARKER="$ARTIFACTS/search-marker"
-rm -f "$SEARCH_MARKER"
+rm -f "$SEARCH_MARKER" "$SEARCH_MARKER-two"
 mkdir -p "$XDG_DATA_HOME/gnome-shell/search-providers"
 cat >"$XDG_DATA_HOME/gnome-shell/search-providers/tuna-probe-search.ini" <<INI
 [Shell Search Provider]
@@ -1396,6 +1400,16 @@ DesktopId=tuna-probe.desktop
 BusName=org.tuna.ProbeSearch
 ObjectPath=/org/tuna/ProbeSearch
 Version=2
+INI
+# A second one, off until `enabled` lists it (G-SEARCH-PROVIDER-SETTINGS);
+# its app is the X11 probe below, so the grid gains no tile.
+cat >"$XDG_DATA_HOME/gnome-shell/search-providers/tuna-probe-search-two.ini" <<INI
+[Shell Search Provider]
+DesktopId=tuna-x-probe.desktop
+BusName=org.tuna.ProbeSearchTwo
+ObjectPath=/org/tuna/ProbeSearchTwo
+Version=2
+DefaultDisabled=true
 INI
 # X11 probe app for G-X11-APP: records the DISPLAY it was launched with.
 # Written before the shell starts, which reads desktop entries once.
@@ -1415,6 +1429,7 @@ Exec=$ARTIFACTS/bin/tuna-x-probe
 Type=Application
 XDESK
 PROVIDER_PID=""
+PROVIDER_TWO_PID=""
 TRAY_PID=""
 OWNED_XVFB=""
 COMPOSITOR_PID=""
@@ -1496,6 +1511,7 @@ cleanup() {
     if [ -n "$WWANLOC_STUB_PID" ]; then kill "$WWANLOC_STUB_PID" 2>/dev/null || true; fi
     if [ -n "$MALCONTENT_STUB_PID" ]; then kill "$MALCONTENT_STUB_PID" 2>/dev/null || true; fi
     if [ -n "$PROVIDER_PID" ]; then kill "$PROVIDER_PID" 2>/dev/null || true; fi
+    if [ -n "$PROVIDER_TWO_PID" ]; then kill "$PROVIDER_TWO_PID" 2>/dev/null || true; fi
     if [ -n "$TRAY_PID" ]; then kill "$TRAY_PID" 2>/dev/null || true; fi
     # shellcheck disable=SC2086
     if [ -n "$PW_PIDS" ]; then kill $PW_PIDS 2>/dev/null || true; fi
@@ -2518,7 +2534,12 @@ for _ in $(seq 1 20); do grep -q ready "$ARTIFACTS/stubs.log" 2>/dev/null && bre
 if [ "$SEARCH_KEYNAV_ONLY" = 1 ]; then search_keynav_setup; fi
 "$PY" "$ROOT/scripts/lib/tuna-search-provider-stub.py" "$SEARCH_MARKER" >"$ARTIFACTS/provider.log" 2>&1 &
 PROVIDER_PID=$!
-for _ in $(seq 1 20); do grep -q ready "$ARTIFACTS/provider.log" 2>/dev/null && break; sleep 0.5; done
+"$PY" "$ROOT/scripts/lib/tuna-search-provider-stub.py" "$SEARCH_MARKER-two" \
+    org.tuna.ProbeSearchTwo /org/tuna/ProbeSearchTwo "Second Report.odt" >"$ARTIFACTS/provider-two.log" 2>&1 &
+PROVIDER_TWO_PID=$!
+for provider_log in provider provider-two; do
+    for _ in $(seq 1 20); do grep -q ready "$ARTIFACTS/$provider_log.log" 2>/dev/null && break; sleep 0.5; done
+done
 # gnome-shell's calendar server, with today's events seeded.
 cat >"$ARTIFACTS/events.json" <<'EVENTS'
 [{"summary": "Design review", "day": 0, "start": "10:00", "end": "10:30"},
