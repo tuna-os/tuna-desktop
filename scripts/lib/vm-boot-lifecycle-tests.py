@@ -953,13 +953,14 @@ class FixtureLoginSession(unittest.TestCase):
                                self.fixture("tuna-vm-app-integration"), re.M))
         self.assertLessEqual({"/usr/libexec/tuna-vm-picker", "/usr/libexec/tuna-vm-sandbox-client",
                               "/usr/libexec/tuna-ibus-test-engine", "/usr/share/tuna-vm/flatpak-repo"}, named)
-        # V-PROTOCOL-CLIENTS' probe comes from the integration leg's own overlay;
-        # on an image without it that gate fails, it is never skipped.
-        probe = "/usr/libexec/tuna-vm-protocol-probe"
-        self.assertRegex(self.fixture("Containerfile.protocol-clients"),
-                         r"(?m)^COPY (?:--\S+ )*\S+ " + re.escape(probe) + "$")
-        self.assertIn(probe, named)
-        named.remove(probe)
+        # The Wayland clients of V-PROTOCOL-CLIENTS, V-VIEWPORTER and
+        # V-SHORTCUT-INHIBIT come from the integration leg's own overlay; on an
+        # image without it those gates fail, they are never skipped.
+        for client in ("/usr/libexec/tuna-vm-protocol-probe", "/usr/libexec/tuna-vm-shortcut-inhibit-client"):
+            self.assertRegex(self.fixture("Containerfile.protocol-clients"),
+                             r"(?m)^COPY --chmod=0755 \S+ " + re.escape(client) + "$")
+            self.assertIn(client, named)
+            named.remove(client)
         named |= {"/usr/libexec/tuna-vm-app-integration", "/usr/share/tuna-vm-sandbox"}
         sources = set(re.findall(r"/build/tuna-vm-[a-z-]+\.c", self.fixture("tuna-vm-flatpak-build")))
         self.assertEqual(len(sources), 3)

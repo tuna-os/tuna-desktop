@@ -534,6 +534,28 @@ state during and after the stall is kept as `cursor-stall-kernel-during.txt`
 and `cursor-stall-kernel-after.txt`. vkms is not a physical device under
 memory pressure; that check is still open (ADR 0015 slice (d)).
 
+`D-CURSOR-CONSTRAINED` (P-IN-03, #1931) runs last in that session and proves
+that the input thread leaves the plane alone when it must. It repeats the
+3000 ms stall and the 40,30 px of motion three times, and reads the kernel's
+plane before each stall ends:
+
+- Pointer lock: a fullscreen client
+  (`crates/compositor/examples/tuna-pointer-lock-client.rs`) holds a
+  `zwp_locked_pointer_v1` with the theme's `default` cursor on the plane. The
+  plane must stay at its exact position, also after the main loop has taken
+  the queued motion.
+- Control: SIGUSR1 makes the client destroy the lock. The same motion must now
+  move the plane by exactly that much, or the first part could not fail.
+- Lock screen: `org.gnome.ScreenSaver.Lock` must take the pointer off the
+  plane (`fallback` `locked` in `cursor_planes`, no framebuffer in the
+  kernel). The plane must have no framebuffer during and after the stall, and
+  the session must still be locked.
+
+Each stall counts only log lines newer than its request
+(`scripts/lib/drm_main_loop_stall.sh`, unit-tested in
+`scripts/tests/test_drm_dual.py`). The kernel's states are kept as
+`cursor-constrained-kernel-*.txt`.
+
 `D-DIRECT-SCANOUT` (P-SY-09, #1045) runs in the same session, which also sets
 `TUNA_DIRECT_SCANOUT=1`. A fullscreen client
 (`crates/compositor/examples/tuna-scanout-client.rs`) hides the pointer and

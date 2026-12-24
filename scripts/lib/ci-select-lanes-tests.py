@@ -174,6 +174,14 @@ class Selection(unittest.TestCase):
             self.assertEqual(pr("tests/gnome-reference/swipe-motion-reference.json", run=run),
                              ["desktop-proofs", "gtk-shell"])
 
+    def test_the_measured_transient_reference_runs_what_reads_it(self):
+        # The distiller's lane, and G-TRANSIENT-CLOSE-CLOCK's mid-close frame.
+        # The unit tests that embed it run in check, on every pull request.
+        self.assertIn("check", m.WORKFLOW_ALWAYS_ON_JOBS)
+        for run in (0, 4):
+            self.assertEqual(pr("tests/gnome-reference/transient-motion-reference.json", run=run),
+                             ["desktop-proofs", "gtk-shell"])
+
     def test_the_measured_desktop_motion_reference_runs_what_reads_it(self):
         # The distiller's lane, and G-SCREENSHOT-FLASH-CLOCK's opacities.
         for run in (0, 4):
@@ -435,6 +443,7 @@ class Selection(unittest.TestCase):
         self.assertEqual(pr("scripts/lib/vm_removable_media.py"), ["arch-package", "marlin-vm"])
         self.assertEqual(pr("scripts/lib/vm_lock_fprint.py"), ["arch-package", "marlin-vm"])
         self.assertEqual(pr("scripts/lib/vm_lock_smartcard.py"), ["arch-package", "marlin-vm"])
+        self.assertEqual(pr("scripts/lib/vm_lock_keyring.py"), ["arch-package", "marlin-vm"])
         # The fprintd mock serves the nested lock proof and V-LOCK-FPRINT,
         # whichever lanes the rotation would pick.
         for run in range(len(m.ROTATION)):
@@ -1135,11 +1144,19 @@ class Selection(unittest.TestCase):
             self.assertIn("hotplug", lanes, run)
 
     def test_the_main_loop_stall_always_runs_drm_smoke(self):
-        # #1931: only D-CURSOR-STALL stalls the main loop.
+        # #1931: only D-CURSOR-STALL and D-CURSOR-CONSTRAINED stall the
+        # main loop.
         for run in range(len(m.ROTATION)):
             lanes = pr("crates/compositor/src/drm/main_loop_stall.rs", run=run)
             self.assertIn("drm-smoke", lanes, run)
             self.assertIn("hotplug", lanes, run)
+            self.assertIn("drm-smoke", pr("scripts/lib/drm_main_loop_stall.sh", run=run), run)
+
+    def test_the_pointer_lock_client_always_runs_drm_smoke(self):
+        # #1931: only D-CURSOR-CONSTRAINED runs it.
+        for run in range(len(m.ROTATION)):
+            lanes = pr("crates/compositor/examples/tuna-pointer-lock-client.rs", run=run)
+            self.assertIn("drm-smoke", lanes, run)
 
     def test_the_libinput_boundary_always_runs_drm_smoke(self):
         # #1931: only drm-smoke's uinput devices reach the DRM backend's
@@ -2031,16 +2048,22 @@ sys.exit(subprocess.run(["jq", "-r", query], input=json.dumps(page), text=True).
                     self.assertIn("marlin-vm", selected)
                     self.assertIn("arch-package", selected)
 
-    def test_the_protocol_probe_selects_its_installed_session_lane(self):
-        # V-PROTOCOL-CLIENTS runs protocol-probe in the marlin-vm integration
-        # leg and D-TOPLEVEL-DRAG-MONITOR in hotplug; its nested gates keep
-        # every lane a compositor example selects.
-        probe = "crates/compositor/examples/protocol-probe.rs"
+    def test_the_protocol_clients_select_their_installed_session_lane(self):
+        # V-PROTOCOL-CLIENTS and V-VIEWPORTER run protocol-probe, and
+        # V-SHORTCUT-INHIBIT shortcut-inhibit-client, in the marlin-vm
+        # integration leg, and D-TOPLEVEL-DRAG-MONITOR runs protocol-probe in
+        # hotplug; their nested gates keep every lane a compositor example
+        # selects.
+        lanes = {"protocol-probe": {"gtk-shell", "arch-package", "marlin-vm", "hotplug"},
+                 "shortcut-inhibit-client": {"gtk-shell", "arch-package", "marlin-vm"}}
         for run in range(len(m.ROTATION)):
+            for name, expected in lanes.items():
+                with self.subTest(run=run, client=name):
+                    selected = pr(f"crates/compositor/examples/{name}.rs", run=run, size=0)
+                    self.assertLessEqual(set(pr("crates/compositor/examples/unlisted.rs", run=run, size=0)),
+                                         set(selected))
+                    self.assertLessEqual(expected, set(selected))
             with self.subTest(run=run):
-                selected = pr(probe, run=run, size=0)
-                self.assertLessEqual(set(pr("crates/compositor/examples/unlisted.rs", run=run, size=0)), set(selected))
-                self.assertLessEqual({"gtk-shell", "arch-package", "marlin-vm", "hotplug"}, set(selected))
                 self.assertIn("marlin-vm", pr("packaging/marlin/vm-lane/Containerfile.protocol-clients",
                                               run=run, size=0))
 

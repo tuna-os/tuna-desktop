@@ -18,9 +18,12 @@
 //!   alone.
 //! - A window still maximized moves to the output whose work area has the
 //!   pointer in its top [`SHAKE_THRESHOLD`] pixels, maximized there, and
-//!   the drag goes on as if it had been attached at that point. Mutter also
-//!   maximizes one it has shaken loose again that way when edge tiling is
-//!   off (`shaken_loose`); that is missing.
+//!   the drag goes on as if it had been attached at that point. So does one
+//!   shaken loose from maximized while edge tiling was off (`shaken_loose`),
+//!   maximized again there; neither the output it is on nor the one the
+//!   drag last maximized it on takes it, and it holds still in the top band of
+//!   any output. Mutter also does this for one shaken loose from a tile;
+//!   that is missing.
 //! - The dragged window takes no part in the hit test (its actor is made
 //!   non-reactive), so the drag finds the targets beneath it.
 //! - The window drag raises and focuses the window as it begins
@@ -61,6 +64,12 @@ pub(super) struct ToplevelWindowDrag {
     /// Whether it follows the pointer yet, or was held by its layout since
     /// the drag began.
     loose: bool,
+    /// Mutter's `shaken_loose`: freed from maximized with edge tiling off,
+    /// so the top of another output maximizes it again.
+    shaken_loose: bool,
+    /// The output the window was last maximized on by the drag (Mutter's
+    /// `target_monitor_number`), which does not take a shaken one again.
+    maximized_on: Option<Rectangle<i32, Logical>>,
     /// The floating rectangle and the layout it had when the drag began.
     start: Rectangle<i32, Logical>,
     layout: WindowLayout,
@@ -135,8 +144,18 @@ impl WindowManager {
             anchor,
             ..
         } = *drag;
+        let was_maximized = self.window_layout(id) == Some(WindowLayout::Maximized);
         if !self.shake_loose(id, anchor) {
             self.move_held_to_pointer_output(state, id);
+            return;
+        }
+        if was_maximized {
+            // Freed by this motion, which only restores it.
+            let shaken = !self.workspace_policy.edge_tiling;
+            if let Some(drag) = self.toplevel_drag.as_mut() {
+                drag.shaken_loose |= shaken;
+            }
+        } else if self.move_held_to_pointer_output(state, id) {
             return;
         }
         let pointer = self.pointer_hotspot((0, 0).into());
@@ -169,18 +188,22 @@ impl WindowManager {
         travel >= SHAKE_THRESHOLD && self.restore_window(id)
     }
 
-    /// Take the dragged window `id`, if maximized, to the output whose work
-    /// area has the pointer near its top (the end of `update_move`): it
-    /// fills that work area, restores to its origin, and the travel and the
-    /// attach point count from here on.
-    fn move_held_to_pointer_output(&mut self, state: &State, id: u64) {
-        let Some(window) = self
-            .windows
-            .get(&id)
-            .filter(|window| window.layout == WindowLayout::Maximized)
-        else {
-            return;
+    /// Take the dragged window `id`, if maximized or shaken loose, to the
+    /// output whose work area has the pointer near its top (the end of
+    /// `update_move`): it fills that work area, restores to its origin, and
+    /// the travel and the attach point count from here on. Returns whether
+    /// the window stays where it is rather than follow the pointer.
+    fn move_held_to_pointer_output(&mut self, state: &State, id: u64) -> bool {
+        let (shaken, maximized_on) = self
+            .toplevel_drag
+            .map_or((false, None), |drag| (drag.shaken_loose, drag.maximized_on));
+        let Some(window) = self.windows.get(&id).filter(|window| {
+            window.layout == WindowLayout::Maximized
+                || (shaken && window.layout == WindowLayout::Floating)
+        }) else {
+            return false;
         };
+        let loose = window.layout == WindowLayout::Floating;
         let old = window.geometry;
         let restore = floating_rect(window);
         let pointer = self.pointer_hotspot((0, 0).into());
@@ -192,16 +215,20 @@ impl WindowManager {
                 .contains(pointer)
                 .then_some((name, output, work))
         }) else {
-            return;
+            return false;
         };
-        if Self::output_of(old, &outputs).is_some_and(|(_, current)| current == output) {
-            return;
+        if Self::output_of(old, &outputs).is_some_and(|(_, current)| current == output)
+            || (loose && maximized_on == Some(*output))
+        {
+            return true;
         }
         let restore = Rectangle::new(work.loc, restore.size);
         self.settle(id);
         if let Some(window) = self.windows.get_mut(&id) {
             window.preferred_output = Some(name.clone());
             window.restore = Some(restore);
+            window.restore_unplaced = false;
+            window.set_layout(WindowLayout::Maximized);
             // Not through `apply_layout`, which goes by the output most of
             // the restore rectangle is on: one wider than this output may
             // reach further into the next.
@@ -213,10 +240,17 @@ impl WindowManager {
             drag.frame = Some(work.size);
             // Escape maximizes it here from now on.
             drag.start = restore;
+            drag.maximized_on = Some(*output);
+            if loose {
+                // Held again, as one maximized all along.
+                drag.loose = false;
+                drag.shaken_loose = false;
+            }
         }
         self.configure(id, self.model.focused() == Some(id));
         self.note_size_change(id, old);
         eprintln!("tuna-compositor: window {id} Maximized on {name}");
+        true
     }
 
     /// Stop the window drag whose toplevel drag ended, or whose window
@@ -333,6 +367,8 @@ impl WindowManager {
             )
                 .into(),
             loose: !held,
+            shaken_loose: false,
+            maximized_on: None,
             start,
             layout,
             pointer_start: self.pointer_pos,
