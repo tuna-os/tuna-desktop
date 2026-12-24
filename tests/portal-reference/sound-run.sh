@@ -21,8 +21,6 @@ if [ "$(id -u)" -eq 0 ]; then
 fi
 if [ -z "${TUNA_SOUND_BUS:-}" ]; then TUNA_SOUND_BUS=1 exec dbus-run-session -- "$0"; fi
 [ "$(id -u)" -eq 1000 ]
-# shellcheck source=tests/portal-reference/journey-report.sh
-. /repo/tests/portal-reference/journey-report.sh
 export DISPLAY=:99 XDG_RUNTIME_DIR=/out/runtime XDG_CONFIG_HOME=/out/config XDG_DATA_HOME=/out/data XDG_STATE_HOME=/out/state
 export XDG_SESSION_TYPE=wayland XDG_CURRENT_DESKTOP=GNOME GSETTINGS_BACKEND=keyfile LIBGL_ALWAYS_SOFTWARE=1 GTK_A11Y=atspi LC_ALL=C.UTF-8
 mkdir -p "$XDG_RUNTIME_DIR" "$XDG_CONFIG_HOME" "$XDG_DATA_HOME" "$XDG_STATE_HOME"
@@ -153,9 +151,7 @@ printf '%s\n' 'V-STOCK-SOUND-MIXER pass the unmodified GNOME 51 Settings Sound p
     'V-STOCK-SOUND-ALERT-VOLUME pass real arrow keys on the System Sounds slider of the unmodified GNOME 51 Settings Volume Levels page set the level of the next compositor bell and the next shell notification sound, no device and no playing application stream changes, an untouched page changes nothing, and the level survives a restart of the desktop and audio daemons' \
     'V-STOCK-SOUND-ALERT pass an alert chosen with real keys on the unmodified GNOME 51 Settings Alert Sound page makes Settings write its __custom sound theme for that alert, one bell from a Wayland client then makes the compositor ask its player (the real one, behind a logging wrapper) for that theme exactly once, reopening the page and leaving it alone changes neither the setting nor a theme file, no device, stream or default changes, and the choice survives a restart of the desktop, whose first bell asks for the same theme and whose Settings shows the alert selected' > /out/assertions.txt
 
-# Fade and Subwoofer, in the same session. Report-only until a CI run passes
-# (#2365): a failure is a warning annotation and writes no assertion. To make the
-# case blocking again, run it like the journeys above, whose failure exits 1.
-report_only_journey /out/journey-surround.log /out/assertions.txt \
-    'V-STOCK-SOUND-SURROUND pass with a six-channel null output chosen in the unmodified GNOME 51 Settings Sound panel, real arrow keys on its Fade slider lower only the front channels and the centre restores them, and on its Subwoofer slider lower only the LFE channel, the shell slider stays at the loudest channel after the fade, no other device or default changes, a stereo null output shows Balance but neither of those sliders, and an untouched panel changes nothing; null devices only, no hardware' \
-    python3 /repo/scripts/lib/tuna-stock-sound-proof.py surround
+# Fade and Subwoofer, in the same session (#2365). It blocks like the journeys
+# above; its log says what Settings and PipeWire showed when a step failed.
+python3 /repo/scripts/lib/tuna-stock-sound-proof.py surround > /out/journey-surround.log 2>&1 || { cat /out/journey-surround.log >&2; exit 1; }
+printf '%s\n' 'V-STOCK-SOUND-SURROUND pass with a six-channel null output chosen in the unmodified GNOME 51 Settings Sound panel, real arrow keys on its Fade slider lower only the front channels and the centre restores them, and on its Subwoofer slider lower only the LFE channel, the shell slider stays at the loudest channel after the fade, no other device or default changes, a stereo null output shows Balance but neither of those sliders, and an untouched panel changes nothing; null devices only, no hardware' >> /out/assertions.txt

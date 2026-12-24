@@ -5,6 +5,7 @@ import ast
 import importlib.util
 import os
 from pathlib import Path
+import re
 import tempfile
 import subprocess
 import sys
@@ -592,55 +593,36 @@ exit 37
                 self.assertEqual(result.stderr.count('::error'), 1)
 
 
-class ReportOnlyJourneyTests(unittest.TestCase):
-    """The report-only step of sound-run.sh, with a fake journey command."""
-    PORTAL = Path(__file__).resolve().parents[2] / 'tests/portal-reference'
-    PASS = 'V-FAKE pass 100% of the journey'
+class SoundStageTests(unittest.TestCase):
+    """The journeys of sound-run.sh, which only CI can run."""
+    SCRIPT = Path(__file__).resolve().parents[2] / 'tests/portal-reference/sound-run.sh'
 
-    def run_journey(self, body):
-        temp = tempfile.TemporaryDirectory()
-        self.addCleanup(temp.cleanup)
-        log, assertions = Path(temp.name) / 'journey.log', Path(temp.name) / 'assertions.txt'
-        assertions.write_text('V-OTHER pass\n')
-        result = subprocess.run(
-            ['bash', '-euo', 'pipefail', '-c',
-             '. "$1"; shift; report_only_journey "$@"; echo "the stage goes on"', 'bash',
-             self.PORTAL / 'journey-report.sh', log, assertions, self.PASS, 'sh', '-c', body],
-            capture_output=True, text=True, timeout=30)
-        return result, assertions.read_text()
+    def test_every_journey_blocks_and_surround_is_asserted_only_after_its_own(self):
+        lines = self.SCRIPT.read_text().splitlines()
+        at = {}
+        for phase in ('initial', 'restarted', 'surround'):
+            log = f'/out/journey-{phase}.log'
+            at[phase] = lines.index(f'python3 /repo/scripts/lib/tuna-stock-sound-proof.py {phase} > {log} 2>&1'
+                                    f' || {{ cat {log} >&2; exit 1; }}')
+        self.assertEqual(sum('tuna-stock-sound-proof.py' in line for line in lines), 3)
+        asserted = {}
+        for index, line in enumerate(lines):
+            for name in re.findall(r"'V-STOCK-SOUND-([A-Z-]+) pass ", line):
+                self.assertNotIn(name, asserted)
+                asserted[name] = index
+        self.assertEqual(asserted.keys(), {'MIXER', 'BALANCE', 'ALERT-VOLUME', 'ALERT', 'SURROUND'})
+        surround = asserted.pop('SURROUND')
+        for index in asserted.values():
+            self.assertTrue(at['restarted'] < index < at['surround'])
+        self.assertGreater(surround, at['surround'])
+        self.assertTrue(lines[surround].endswith("' >> /out/assertions.txt"))
 
-    def test_a_failing_journey_warns_and_writes_no_assertion(self):
-        for body, log, reason in (
-                ("echo first; echo 'Error: 5% off' >&2; echo; exit 3", 'first\nError: 5% off\n\n', 'Error: 5%25 off'),
-                ('exit 3', '', 'failed with status 3')):
-            with self.subTest(reason=reason):
-                result, assertions = self.run_journey(body)
-                self.assertEqual((result.returncode, result.stderr), (0, log))
-                self.assertEqual(result.stdout,
-                                 f'::warning title=V-FAKE (report-only)::{reason}\nthe stage goes on\n')
-                self.assertEqual(assertions, 'V-OTHER pass\n')
-
-    def test_a_passing_journey_adds_its_one_assertion_and_no_warning(self):
-        result, assertions = self.run_journey('echo noise')
-        self.assertEqual((result.returncode, result.stdout, result.stderr), (0, 'the stage goes on\n', ''))
-        self.assertEqual(assertions, f'V-OTHER pass\n{self.PASS}\n')
-
-    def test_only_the_surround_journey_of_the_sound_stage_is_report_only(self):
-        script = (self.PORTAL / 'sound-run.sh').read_text()
-        blocking, report_only = script.split('\nreport_only_journey ')
-        for phase in ('initial', 'restarted'):
-            self.assertIn(f'tuna-stock-sound-proof.py {phase} > /out/journey-{phase}.log 2>&1 || {{', blocking)
-        self.assertTrue(blocking.index('proof.py restarted') < blocking.index('> /out/assertions.txt'))
-        for name in ('MIXER', 'BALANCE', 'ALERT-VOLUME', 'ALERT'):
-            self.assertIn(f"'V-STOCK-SOUND-{name} pass ", blocking)
-        self.assertNotIn('V-STOCK-SOUND-SURROUND pass', blocking)
-        self.assertIn("'V-STOCK-SOUND-SURROUND pass ", report_only)
-        self.assertIn('tuna-stock-sound-proof.py surround', report_only)
+    def test_no_other_phase_runs_the_surround_case(self):
         proof = ast.parse(Path(__file__).with_name('tuna-stock-sound-proof.py').read_text())
         callers = [node.name for node in proof.body if isinstance(node, ast.FunctionDef)
-                   and any(isinstance(call, ast.Call) and getattr(call.func, 'id', '') == 'surround'
+                   and any(isinstance(call, ast.Call) and getattr(call.func, 'id', '') in ('surround', 'surround_case')
                            for call in ast.walk(node))]
-        self.assertEqual(callers, [])
+        self.assertEqual(callers, ['surround'])
 
 
 if __name__ == '__main__':
