@@ -140,8 +140,9 @@ changed:
 
 Unit tests in `crates/shell-gtk/src/close_dialog.rs` hold the layout to the
 reference, and `G-CLOSE-DIALOG` compares the running dialog's sizes with it.
-What still differs, the hide without GNOME's 150 ms fade and scale-out and the
-way the dialog follows a moving window, is followed up in
+The dialog fades and scales out over GNOME's 150 ms since
+[#2555](https://github.com/tuna-os/tuna-desktop/issues/2555). What still
+differs, the way the dialog follows a moving window, is followed up in
 [#2498](https://github.com/tuna-os/tuna-desktop/issues/2498).
 
 ### Keyring dialog (P-SY-19)

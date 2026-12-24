@@ -424,7 +424,7 @@
 #                  dialog; held with SIGSTOP it gets GNOME's "not responding"
 #                  dialog, its card and buttons the sizes measured on GNOME
 #                  51. Wait (a click, or Escape with no click first)
-#                  hides it and leaves the app running, it comes back while
+#                  fades it out and leaves the app running, it comes back while
 #                  the app stays hung, and Force Quit (a click, or Enter with
 #                  no click first) kills the app. A window over the hung one
 #                  covers the dialog and gets the clicks there
@@ -3249,11 +3249,17 @@ close_dialog_hang() {
     close_dialog_shown "close dialog for the hung Wayland window" ||
         fail G-CLOSE-DIALOG "no close dialog for a Wayland window that stopped answering xdg_wm_base.ping"
 }
-# close_dialog_waited HOW: Wait, answered by HOW, hid the dialog and left
-# the app stopped (T) and mapped; the dialog then comes back.
+# close_dialog_waited HOW: Wait, answered by HOW, faded the dialog out over
+# 150 ms (#2555) and left the app stopped (T) and mapped; the dialog then
+# comes back. close_fades counts the fades seen so far.
+close_fades=0
 close_dialog_waited() {
     close_dialog_hidden "$1 hid the dialog" 4 ||
         fail G-CLOSE-DIALOG "$1 left the close dialog up"
+    close_faded="$(grep -c 'transient close-dialog settled after [0-9]* ms of 150 ms' "$LOG" || true)"
+    [ "${close_faded:-0}" -gt "$close_fades" ] ||
+        fail G-CLOSE-DIALOG "the dialog did not fade out over 150 ms after $1"
+    close_fades="$close_faded"
     if ! grep -q '^State:[[:space:]]*T' "/proc/$HUNG_PID/status" ||
         ! jq -e "any(.windows[]; .id == $ping_id)" "$CSTATE" >/dev/null; then
         fail G-CLOSE-DIALOG "$1 did not leave the hung app running"
@@ -3345,7 +3351,7 @@ close_dialog_gate() {
     sleep 1
     xdotool key Return
     close_dialog_killed Enter
-    pass G-CLOSE-DIALOG "a Wayland window answered its pings for 8 s with no dialog; held with SIGSTOP it got the Force Quit/Wait dialog; Escape with no click, then a click on Wait, hid it and left the app running, and it came back; a window over the hung one covered it and got the click there; a click on Force Quit killed the app, and Enter with no click killed a second one; its card and buttons are the size of GNOME 51's"
+    pass G-CLOSE-DIALOG "a Wayland window answered its pings for 8 s with no dialog; held with SIGSTOP it got the Force Quit/Wait dialog; Escape with no click, then a click on Wait, faded it out over 150 ms and left the app running, and it came back; a window over the hung one covered it and got the click there; a click on Force Quit killed the app, and Enter with no click killed a second one; its card and buttons are the size of GNOME 51's"
 }
 
 # The globals a client finds (P-SY-06, #89): wayland-info against this
