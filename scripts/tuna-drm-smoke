@@ -111,6 +111,10 @@
 #              is offered no wp_tearing_control_manager_v1 and none of its
 #              frames is flipped async; tearing itself needs a physical
 #              GPU (#2660)
+#   D-CURSOR-COST the same sampler moves an emulated mouse of its own and
+#              reports CPU and GPU time per second and per motion event, with
+#              the pointer on the cursor plane (TUNA_HW_CURSOR=1) and drawn
+#              into the frame (without it)
 #   D-TABLET   an emulated (uinput, ADR 0008) Wacom Cintiq 22HD pen and pad
 #              (P-IN-05): libwacom identity and pen/pad pairing, a GTK 4
 #              GtkGestureStylus client's position, pressure, tilt and tool
@@ -1724,6 +1728,23 @@ sudo cat "$PLANE_STATE" | tee "$ARTIFACTS/cursor-stall-kernel-after.txt" >/dev/n
     fail D-CURSOR-STALL "after the stall the kernel's plane is at $plane_x,$plane_y, not 40,30 px from $stall_x,$stall_y"
 pass D-CURSOR-STALL "during a 3000 ms main-loop stall the kernel's cursor plane followed 40,30 px of injected motion from $stall_x,$stall_y to $plane_x,$plane_y, and the pointer and the plane were exactly there after it"
 
+# What pointer motion costs the compositor (D-CURSOR-COST, #1045), for the
+# tool of the GPU measurement: here on the plane, and composited after the
+# D-SCANOUT-COST sessions below. No threshold, and no comparison.
+# cursor_cost MODE: sample $COMP_PID under the sampler's own emulated mouse
+# into cursor-cost-MODE.json, with the pointer in MODE throughout.
+cursor_cost() {
+    cost_json="$ARTIFACTS/cursor-cost-$1.json"
+    python3 "$ROOT/scripts/lib/drm_frame_cost.py" --pid "$COMP_PID" --seconds 5 \
+        --state "$CSTATE" --motion --label "$1" >"$cost_json" 2>"$ARTIFACTS/cursor-cost-$1.stderr" ||
+        fail D-CURSOR-COST "no complete $1 sample: $(cat "$ARTIFACTS/cursor-cost-$1.stderr"; jq -c . "$cost_json")"
+    jq -e --arg mode "$1" '.status == "complete" and .pointer.mode == $mode
+        and .pointer.flag == ($mode == "plane") and .motion_events > 0
+        and .received_events >= .motion_events and .cpu.ms > 0' "$cost_json" >/dev/null ||
+        fail D-CURSOR-COST "not a $1 sample with injected motion and CPU time: $(jq -c . "$cost_json")"
+}
+cursor_cost plane
+
 # Direct scanout (#1045 step 2), off by default, in the same session: its
 # mouse gives the client a pointer to hide, as a composited pointer rules
 # direct scanout out. The kernel is the witness again. The client pads its
@@ -2024,6 +2045,31 @@ cost_figures() {
         "$ARTIFACTS/scanout-cost-$1.json"
 }
 pass D-SCANOUT-COST "$(cost_figures direct), $(cost_figures composited), GPU time $(jq -r .gpu.status "$ARTIFACTS/scanout-cost-direct.json"); these are software-rendering figures from vkms, NOT a GPU measurement, and no saving is claimed"
+# D-CURSOR-COST's composited half: the cursor-plane session's settings without
+# TUNA_HW_CURSOR, and so without the input thread.
+CURSOR_COST_LOG="$ARTIFACTS/compositor-cursor-cost.log"
+CSTATE="$ARTIFACTS/compositor-state-cursor-cost.json"
+LOG="$CURSOR_COST_LOG"
+env -u DISPLAY -u WAYLAND_DISPLAY -u TUNA_HW_CURSOR -u TUNA_DIRECT_SCANOUT \
+    XDG_RUNTIME_DIR="$RUNTIME" XDG_STATE_HOME="$ARTIFACTS/state-cursor-cost" XDG_DATA_HOME="$ARTIFACTS/data" \
+    LIBSEAT_BACKEND=seatd TUNA_DRM_DEVICE="$CARD" TUNA_COMPOSITOR_STATE="$CSTATE" TUNA_SCALE=1 \
+    "$ROOT/target/debug/tuna-compositor" --backend drm --socket tuna-drm-cursor-cost \
+    --shell-bin "$ROOT/target/debug/tuna-shell-gtk" >"$CURSOR_COST_LOG" 2>&1 &
+COMP_PID=$!
+state '.display_config.monitors[0].scale == 1 and (.layers | any(.namespace == "tuna-panel"))
+    and (.transitions.startup.active | not)' 30 ||
+    fail D-CURSOR-COST "the composited session never settled at scale 1"
+cursor_cost composited
+kill -TERM "$COMP_PID"
+wait "$COMP_PID" || true
+COMP_PID=""
+if grep -q panicked "$CURSOR_COST_LOG"; then fail D-NOPANIC "panic in the cursor-cost session"; fi
+# cursor_figures MODE: that sample's CPU cost, for the pass message.
+cursor_figures() {
+    jq -r '"\(.cpu.ms_per_motion_event) ms of compositor CPU per motion event over \(.motion_events) events \(.label)"' \
+        "$ARTIFACTS/cursor-cost-$1.json"
+}
+pass D-CURSOR-COST "$(cursor_figures plane), $(cursor_figures composited), GPU time $(jq -r .gpu.status "$ARTIFACTS/cursor-cost-composited.json"); software-rendering figures from vkms, NOT a GPU measurement, not compared"
 
 # The cursor plane at output scale 2 (#1931, ADR 0015 slice (d)(i)): pointer
 # motion is logical, the plane's position is in the CRTC's physical pixels.

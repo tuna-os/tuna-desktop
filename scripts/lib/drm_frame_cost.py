@@ -1,8 +1,10 @@
 #!/usr/bin/env python3
-"""What a compositor spends per client frame (D-SCANOUT-COST, #1045).
+"""What a compositor spends per client frame (D-SCANOUT-COST, #1045) or
+while the pointer moves (D-CURSOR-COST).
 
-Usage: drm_frame_cost.py --pid PID --seconds N --state FILE --client-log FILE
-                         --label NAME
+Usage: drm_frame_cost.py --pid PID --seconds N --state FILE --label NAME
+                         (--client-log FILE | --motion)
+       drm_frame_cost.py --summary OUTPUT-DIR --card /dev/dri/cardN
 
 PID is tuna-compositor's, FILE its TUNA_COMPOSITOR_STATE and the output of
 tuna-scanout-client. Prints one JSON object:
@@ -23,6 +25,23 @@ The client reports every 30 frames only, so both samples are taken right
 after a report: the interval is up to 30 frames longer than N seconds and the
 frame count is exact but for boundary_ms. Exits 1 on an incomplete result,
 and without one if the compositor or the client stopped.
+
+With --motion there is no client: the sampler adds an emulated mouse
+(tuna-uinput-pointers.py, the only part run with sudo), puts the pointer
+over the desktop and moves it back and forth for N seconds. It prints:
+  motion_events  injected between the two samples
+  received_events  what the compositor counted of them
+  pointer        where it was after every batch of motion: on a cursor
+                 "plane", "composited" into the frame, "hidden", or "mixed";
+                 flag says whether the session reports cursor_planes at all
+                 (TUNA_HW_CURSOR=1), fallback why the plane was left
+  drawn_frames   frames the compositor drew in the interval
+  cpu, gpu       as above, per second and per injected motion event
+  status         "incomplete" if the GPU reading is, the pointer was mixed or
+                 hidden, or motion was lost (then no cost is derived)
+
+--summary writes summary.txt over the results in OUTPUT-DIR, which
+scripts/tuna-drm-cost made.
 """
 
 import argparse
@@ -30,12 +49,27 @@ import json
 import os
 from pathlib import Path
 import re
+import select
+import subprocess
 import sys
 import time
 
 # How often the client's log is read, and how long a report may take.
 POLL_S = 0.004
 REPORT_TIMEOUT_S = 10
+
+MOUSE_NAME = "Tuna D-POINTER Mouse"
+# Each batch of motion: (dx, dy) device units, events, ms apart (125 Hz). The
+# second takes the pointer back, under any acceleration.
+MOTION = ((3, 2, 60, 8), (-3, -2, 60, 8))
+# Into the bottom-right corner, then inwards over the bare desktop, clear of
+# the hot corner and the panel.
+PLACE = ((5000, 5000, 1, 0), (-20, -20, 20, 10))
+# How long the mouse may take to arrive, the state file to catch up and the
+# pointer to come to rest.
+ARRIVE_TIMEOUT_S = 15
+CATCH_UP_TIMEOUT_S = 5
+SETTLE_S = 1
 
 
 class SampleError(Exception):
@@ -202,6 +236,223 @@ def report(label, before, after, client_frames, tick_hz):
     }
 
 
+class Mouse:
+    """tuna-uinput-pointers.py's mouse, over its one-line-per-command pipe.
+
+    The helper exits, and its device goes, when the pipe closes: also should
+    this process die.
+    """
+
+    def __init__(self, argv=None, timeout=30):
+        if argv is None:
+            # -B: root leaves no bytecode cache in the checkout.
+            argv = ["python3", "-B", str(Path(__file__).with_name("tuna-uinput-pointers.py"))]
+            if os.geteuid():
+                argv = ["sudo", "-n", *argv]
+        self.timeout = timeout
+        self.process = subprocess.Popen(argv, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+
+    def command(self, line):
+        try:
+            self.process.stdin.write(line + "\n")
+            self.process.stdin.flush()
+        except OSError as error:
+            raise SampleError("the pointer helper exited") from error
+        if not select.select([self.process.stdout], [], [], self.timeout)[0]:
+            raise SampleError(f"the pointer helper did not answer {line!r}")
+        reply = self.process.stdout.readline().strip()
+        if reply != "ok":
+            raise SampleError(f"the pointer helper: {reply or 'exited'}")
+
+    def add(self):
+        self.command("add mouse")
+
+    def move(self, dx, dy, count, interval_ms):
+        self.command(f"move mouse {dx} {dy} {count} {interval_ms}")
+
+    def close(self):
+        try:
+            self.process.stdin.close()
+        except OSError:
+            pass
+        try:
+            self.process.wait(timeout=10)
+        except subprocess.TimeoutExpired:
+            self.process.terminate()  # sudo passes it on.
+            self.process.wait(timeout=10)
+        self.process.stdout.close()
+
+
+def read_document(state):
+    try:
+        document = json.loads(state.read_text())
+        if not isinstance(document, dict):
+            raise ValueError("not an object")
+        return document
+    except (OSError, ValueError) as error:
+        raise SampleError(f"cannot read the compositor state {state}: {error!r}") from error
+
+
+def mice(document):
+    return sum(device.get("name") == MOUSE_NAME for device in document.get("input_devices") or [])
+
+
+def await_state(state, ready, seconds, clock, sleep):
+    """The state file's document once ready(it), or the last one."""
+    deadline = clock() + seconds
+    while True:
+        document = read_document(state)
+        if ready(document) or clock() >= deadline:
+            return document
+        sleep(0.05)
+
+
+def received(document):
+    count = document.get("native_relative_motion_count")
+    if count is None:
+        raise SampleError("no motion count: the session is locked or is not the DRM backend")
+    return count
+
+
+def pointer_of(document):
+    """(mode, whether cursor planes are reported, why they were left)."""
+    planes = document.get("cursor_planes")
+    if any(plane.get("in_use") for plane in planes or []):
+        mode = "plane"
+    else:
+        mode = "composited" if document.get("pointer_drawn") else "hidden"
+    return mode, planes is not None, {plane["fallback"] for plane in planes or [] if plane.get("fallback")}
+
+
+def motion_report(label, before, after, documents, injected, tick_hz):
+    if before["start"] != after["start"]:
+        raise SampleError("the pid belongs to another process now")
+    if after["cpu"] < before["cpu"]:
+        raise SampleError("the CPU time went backwards")
+    seen = [pointer_of(document) for document in documents]
+    modes = {mode for mode, _, _ in seen}
+    mode = modes.pop() if len(modes) == 1 else "mixed"
+    got = received(documents[-1]) - received(documents[0])
+    usable = mode in ("plane", "composited") and got >= injected
+    interval = after["at"] - before["at"]
+
+    def rates(milliseconds):
+        return {"ms_per_second": round(milliseconds / interval, 4) if usable else None,
+                "ms_per_motion_event": round(milliseconds / injected, 5) if usable else None}
+
+    cpu_ms = (after["cpu"] - before["cpu"]) * 1000 / tick_hz
+    status, reasons, spent = gpu_cost(before, after)
+    gpu = {"status": status, "reasons": reasons, "engines": None, "busy_ms": None,
+           "ms_per_second": None, "ms_per_motion_event": None}
+    if status == "available":
+        busy_ms = sum(spent.values()) / 1e6
+        gpu.update(busy_ms=round(busy_ms, 3), **rates(busy_ms), engines=[
+            {"driver": driver, "device": device, "engine": engine, "busy_ms": round(value / 1e6, 3),
+             **rates(value / 1e6)}
+            for (driver, device, engine), value in sorted(spent.items())])
+    frames = [document.get("rendered_frames") for document in (documents[0], documents[-1])]
+    return {
+        "label": label,
+        "status": "complete" if usable and status != "incomplete" else "incomplete",
+        "interval_s": round(interval, 4),
+        "motion_events": injected,
+        "received_events": got,
+        "pointer": {"mode": mode, "flag": any(flag for _, flag, _ in seen),
+                    "fallback": sorted(set().union(*(why for _, _, why in seen)))},
+        "drawn_frames": None if None in frames else frames[1] - frames[0],
+        "cpu": {"ms": round(cpu_ms, 3), "tick_ms": 1000 / tick_hz, **rates(cpu_ms)},
+        "gpu": gpu,
+    }
+
+
+def measure_motion(pid, seconds, state, label, mouse, proc=Path("/proc"), clock=time.monotonic,
+                   sleep=time.sleep, tick_hz=None):
+    present = mice(read_document(state))
+    mouse.add()
+    if mice(await_state(state, lambda doc: mice(doc) > present, ARRIVE_TIMEOUT_S, clock, sleep)) <= present:
+        raise SampleError(f"the emulated mouse did not reach the compositor in {ARRIVE_TIMEOUT_S} s")
+    for move in PLACE:
+        mouse.move(*move)
+    sleep(SETTLE_S)
+    documents = [read_document(state)]
+    start = received(documents[0])
+    before = take_sample(pid, state, proc, clock)
+    injected = 0
+    while clock() < before["at"] + seconds:
+        for move in MOTION:
+            mouse.move(*move)
+            injected += move[2]
+            documents.append(read_document(state))
+            received(documents[-1])
+    documents.append(await_state(
+        state, lambda doc: received(doc) - start >= injected, CATCH_UP_TIMEOUT_S, clock, sleep))
+    after = take_sample(pid, state, proc, clock)
+    return motion_report(label, before, after, documents, injected, tick_hz or os.sysconf("SC_CLK_TCK"))
+
+
+# summary.txt's lines: what each case is called, its JSON and its state file.
+CASES = (("scanout direct", "scanout-cost-direct", "state-direct"),
+         ("scanout composited", "scanout-cost-composited", "state-composited"),
+         ("cursor plane", "cursor-cost-plane", "state-plane"),
+         ("cursor composited", "cursor-cost-composited", "state-cursor-composited"))
+
+
+def load(path):
+    try:
+        return json.loads(path.read_text())
+    except (OSError, ValueError):
+        return None
+
+
+def figures(result):
+    """One case's line of summary.txt, without its name."""
+    cursor = "pointer" in result
+    what = result["pointer" if cursor else "scanout"]
+    mode = what["mode"] + (f" ({', '.join(what['fallback'])})" if what["fallback"] else "")
+
+    def cost(half):
+        if cursor:
+            return f"{half['ms_per_second']} ms/s, {half['ms_per_motion_event']} ms/event"
+        return f"{half['ms_per_client_frame']} ms per client frame"
+
+    cpu = f"CPU {cost(result['cpu'])}"
+    gpu = result["gpu"]
+    gpu = f"GPU {cost(gpu)}" if gpu["status"] == "available" else f"GPU {gpu['status']}"
+    frames = f"; {result['drawn_frames']} frames drawn" if cursor else ""
+    return f"{result['status']}, {mode}; {cpu}; {gpu}{frames}"
+
+
+def run_lspci(slot):
+    try:
+        return subprocess.run(["lspci", "-s", slot], capture_output=True, text=True, timeout=10).stdout.strip()
+    except (OSError, subprocess.TimeoutExpired):
+        return ""
+
+
+def summary(out, card, sysfs=Path("/sys"), kernel=None, lspci=run_lspci):
+    """summary.txt: the machine, then each case's figures."""
+    name = Path(os.path.realpath(card)).name
+    try:
+        uevent = dict(line.split("=", 1) for line in
+                      (sysfs / "class/drm" / name / "device/uevent").read_text().splitlines() if "=" in line)
+    except OSError:
+        uevent = {}
+    model = (uevent.get("PCI_SLOT_NAME") and lspci(uevent["PCI_SLOT_NAME"])) or uevent.get("PCI_ID", "unknown")
+    monitors = []
+    for _, _, state in CASES:
+        config = (load(out / f"{state}.json") or {}).get("display_config") or {}
+        monitors = [f"{row.get('connector')} {row.get('crtc_mode') or row.get('mode')}"
+                    for row in config.get("monitors") or []]
+        if monitors:
+            break
+    lines = [f"card: {card}", f"GPU: {model} (driver {uevent.get('DRIVER', 'unknown')})",
+             f"kernel: {kernel or os.uname().release}", f"monitor: {', '.join(monitors) or 'unknown'}", ""]
+    for title, result, _ in CASES:
+        document = load(out / f"{result}.json")
+        lines.append(f"{title}: {figures(document) if document else 'no result, see the logs'}")
+    return "\n".join(lines) + "\n"
+
+
 def last_frames(log):
     """The client's latest complete `FRAMES <n>` line, or None."""
     try:
@@ -242,16 +493,36 @@ def measure(pid, seconds, state, log, label, proc=Path("/proc"), clock=time.mono
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("--pid", type=int, required=True)
-    parser.add_argument("--seconds", type=float, required=True)
-    parser.add_argument("--state", type=Path, required=True)
-    parser.add_argument("--client-log", type=Path, required=True)
-    parser.add_argument("--label", required=True)
+    parser.add_argument("--pid", type=int)
+    parser.add_argument("--seconds", type=float)
+    parser.add_argument("--state", type=Path)
+    parser.add_argument("--label")
+    what = parser.add_mutually_exclusive_group(required=True)
+    what.add_argument("--client-log", type=Path)
+    what.add_argument("--motion", action="store_true")
+    what.add_argument("--summary", type=Path, metavar="OUTPUT-DIR")
+    parser.add_argument("--card")
     options = parser.parse_args()
+    if options.summary:
+        if not options.card:
+            parser.error("--summary takes --card")
+        text = summary(options.summary, options.card)
+        (options.summary / "summary.txt").write_text(text)
+        print(text, end="")
+        return
+    if None in (options.pid, options.seconds, options.state, options.label):
+        parser.error("a sample takes --pid, --seconds, --state and --label")
     if not 0 < options.seconds <= 3600:
         parser.error("--seconds takes more than 0 and at most 3600")
     try:
-        result = measure(options.pid, options.seconds, options.state, options.client_log, options.label)
+        if options.motion:
+            mouse = Mouse()
+            try:
+                result = measure_motion(options.pid, options.seconds, options.state, options.label, mouse)
+            finally:
+                mouse.close()
+        else:
+            result = measure(options.pid, options.seconds, options.state, options.client_log, options.label)
     except SampleError as error:
         raise SystemExit(f"drm_frame_cost: {error}")
     print(json.dumps(result, indent=2))
