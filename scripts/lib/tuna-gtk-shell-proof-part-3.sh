@@ -5001,17 +5001,139 @@ cast_differing() {
         { d = $1 - a[m++]; if (d > 40 || d < -40) differ++ }
         END { if (!n || n != m) print "unreadable"; else print differ + 0 }'
 }
-# cast_region VIDEO W H X Y OUT: that part of VIDEO's last frame, raw gray.
+# cast_region PICTURE W H X Y OUT: that part of a video's last frame, or of a
+# still picture, raw gray.
 cast_region() {
     ffmpeg -nostdin -loglevel error -i "$1" -vf "crop=$2:$3:$4:$5,format=gray" -f rawvideo - |
         tail -c $(($2 * $3)) >"$6"
+}
+# pointer_toggle GATE on|off TREE: turn Show Pointer so in the open screenshot
+# UI, whose accessible tree TREE holds.
+pointer_toggle() {
+    [ "$2" = on ] && cast_checked=true || cast_checked=false
+    cast_toggle="any(.[]; .name == \"Show Pointer\" and .showing and .checked == $cast_checked)"
+    if ! jq -e "$cast_toggle" "$3" >/dev/null; then
+        "$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-shell-gtk "$3" 20 \
+            --press "Show Pointer" || fail "$1" "could not press Show Pointer ($2)"
+        jq -e "$cast_toggle" "$3" >/dev/null ||
+            fail "$1" "Show Pointer did not turn $2"
+    fi
+}
+# pointer_window_open GATE: a still window of one color over the centred
+# quarter ($cast_x,$cast_y, $cast_w x $cast_h), and $cast_px,$cast_py in it.
+pointer_window_open() {
+    cast_focus="$(jq -r .focused "$CSTATE")"
+    cast_home_x="$(jq -r '.pointer_position[0] | floor' "$CSTATE")"
+    cast_home_y="$(jq -r '.pointer_position[1] | floor' "$CSTATE")"
+    TUNA_TEST_SOLID_BACKGROUND=1 WAYLAND_DISPLAY="$SOCKET_NAME" "$PY" "$ROOT/scripts/lib/tuna-test-window.py" Pointer "#2a9d3a" \
+        >"$ARTIFACTS/window-Pointer.log" 2>&1 &
+    COVER_PID=$!
+    cstate '.focused_app_id == "tuna-test-pointer"' "the still window focused" ||
+        fail "$1" "the still window never took focus"
+    xdotool key super+Up
+    cast_x=$((WIDTH * 3 / 8))
+    cast_y=$((HEIGHT * 3 / 8))
+    cast_w=$((WIDTH / 4))
+    cast_h=$((HEIGHT / 4))
+    # Its header bar (under 60px) stays above the captured area.
+    cstate "any(.windows[]; .app_id == \"tuna-test-pointer\" and (.rect | .[0] <= $cast_x and .[1] + 60 <= $cast_y
+        and .[0] + .[2] >= $((cast_x + cast_w)) and .[1] + .[3] >= $((cast_y + cast_h))))" "the still window over the area" ||
+        fail "$1" "the still window does not cover the captured area"
+    # Up and left of the window's centred label.
+    cast_px=$((cast_x + 60))
+    cast_py=$((cast_y + 50))
+}
+# pointer_place GATE STATE: a real motion ending at $cast_px,$cast_py.
+pointer_place() {
+    xdotool mousemove --window "$WID" $((cast_px + 3)) "$cast_py"
+    sleep 0.2
+    xdotool mousemove --window "$WID" "$cast_px" "$cast_py"
+    cstate ".pointer_position == [$cast_px, $cast_py]" "the pointer inside the captured area" 5 ||
+        fail "$1" "the pointer is not inside the captured area ($2)"
+}
+# pointer_window_close GATE: the window gone, focus and pointer put back.
+pointer_window_close() {
+    kill "$COVER_PID" 2>/dev/null || true
+    wait "$COVER_PID" 2>/dev/null || true
+    COVER_PID=""
+    cstate ".focused == $cast_focus" "the focus back where it was" ||
+        fail "$1" "closing the still window did not give the focus back"
+    xdotool mousemove --window "$WID" "$cast_home_x" "$cast_home_y"
+}
+# pointer_compare GATE PICTURES EXTENSION: the size and the pointer's pixels of
+# PICTURES-on.EXTENSION and PICTURES-off.EXTENSION. Sets $cast_on_off,
+# $cast_off_plain and $cast_away: the pixels that differ at the pointer, off
+# the plain color there with the toggle off, and in the right half.
+pointer_compare() {
+    for cast_state in on off; do
+        cast_raw="$2-$cast_state"
+        cast_dims="$(ffprobe -v error -select_streams v:0 -show_entries stream=width,height -of csv=p=0 "$cast_raw.$3")"
+        [ "$cast_dims" = "$cast_w,$cast_h" ] ||
+            fail "$1" "the picture with Show Pointer $cast_state is $cast_dims, not $cast_w,$cast_h"
+        # 48x48 around the pointer; the plain color beside it; and the
+        # right half, with half of the label in it.
+        cast_region "$cast_raw.$3" 48 48 48 38 "$cast_raw-at.gray"
+        cast_region "$cast_raw.$3" 48 48 48 140 "$cast_raw-plain.gray"
+        cast_region "$cast_raw.$3" $((cast_w / 2)) "$cast_h" $((cast_w / 2)) 0 "$cast_raw-away.gray"
+    done
+    cast_on_off="$(cast_differing "$2-on-at.gray" "$2-off-at.gray")"
+    cast_off_plain="$(cast_differing "$2-off-at.gray" "$2-off-plain.gray")"
+    cast_away="$(cast_differing "$2-on-away.gray" "$2-off-away.gray")"
+    [ "$cast_on_off" -ge 40 ] 2>/dev/null ||
+        fail "$1" "Show Pointer on and off look the same at the pointer ($cast_on_off pixels differ)"
+    [ "$cast_off_plain" -le 4 ] 2>/dev/null ||
+        fail "$1" "with Show Pointer off something is drawn at the pointer ($cast_off_plain pixels off the plain color)"
+}
+# pointer_shot on|off: a Selection screenshot with Show Pointer so set, into
+# $ARTIFACTS/screenshot-pointer-$1.png. The UI shows the screen as it was when
+# it opened, so the pointer is put at $cast_px,$cast_py before that.
+pointer_shot() {
+    shot_tree="$ARTIFACTS/a11y-shot-pointer-$1"
+    shot_area="any(.[]; .showing and .name == \"Selected area at x $cast_x, y $cast_y, width $cast_w, height $cast_h\")"
+    pointer_place G-SCREENSHOT-POINTER "$1"
+    xdotool key Print
+    a11y_until "$shot_tree-open.json" 'any(.[]; .name == "Capture" and .showing)' 20 ||
+        fail G-SCREENSHOT-POINTER "Print did not open the screenshot UI ($1)"
+    # Selection, and its first area whatever an earlier gate left.
+    xdotool key --clearmodifiers s r
+    a11y_until "$shot_tree-toggle.json" "$shot_area" 20 ||
+        fail G-SCREENSHOT-POINTER "the selection is not the centred quarter ($1)"
+    pointer_toggle G-SCREENSHOT-POINTER "$1" "$shot_tree-toggle.json"
+    scrot "$ARTIFACTS/screenshot-pointer-$1-ui.png" >/dev/null
+    sleep 1.1 # GNOME filenames have one-second resolution.
+    : >"$ARTIFACTS/screenshot-pointer-$1.started"
+    "$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-shell-gtk "$shot_tree-capture.json" 20 \
+        --press "Capture" || fail G-SCREENSHOT-POINTER "could not press Capture ($1)"
+    cstate 'all(.layers[]; .namespace != "tuna-screenshot-ui")' "the screenshot UI closed" ||
+        fail G-SCREENSHOT-POINTER "Capture left the screenshot UI open ($1)"
+    shot_file=""
+    end=$(($(date +%s) + 15))
+    until [ -n "$shot_file" ] || [ "$(date +%s)" -gt "$end" ]; do
+        sleep 0.3
+        shot_file="$(find "$XDG_PICTURES_DIR/Screenshots" -name 'Screenshot From *.png' \
+            -newer "$ARTIFACTS/screenshot-pointer-$1.started" 2>/dev/null | head -1)"
+    done
+    [ -n "$shot_file" ] || fail G-SCREENSHOT-POINTER "Capture saved nothing ($1)"
+    sleep 0.3 # The file may have been found while it was being written.
+    cp "$shot_file" "$ARTIFACTS/screenshot-pointer-$1.png"
+}
+# G-SCREENSHOT-POINTER (#590): Show Pointer decides whether a still screenshot
+# has the pointer that was there when the UI opened. The toggle is left off,
+# as the UI starts.
+screenshot_pointer_gate() {
+    pointer_window_open G-SCREENSHOT-POINTER
+    pointer_shot on
+    pointer_shot off
+    pointer_compare G-SCREENSHOT-POINTER "$ARTIFACTS/screenshot-pointer" png
+    [ "$cast_away" -le 4 ] 2>/dev/null ||
+        fail G-SCREENSHOT-POINTER "the two screenshots differ away from the pointer ($cast_away pixels)"
+    pointer_window_close G-SCREENSHOT-POINTER
+    pass G-SCREENSHOT-POINTER "a Selection screenshot has the pointer with Show Pointer on ($cast_on_off pixels at it) and not with it off ($cast_off_plain); the rest of the picture is the same ($cast_away)"
 }
 # pointer_cast on|off: record the selection with Show Pointer so set and the
 # pointer at $cast_px,$cast_py, into $ARTIFACTS/screencast-pointer-$1.webm.
 pointer_cast() {
     cast_tree="$ARTIFACTS/a11y-cast-pointer-$1"
-    [ "$1" = on ] && cast_checked=true || cast_checked=false
-    cast_toggle="any(.[]; .name == \"Show Pointer\" and .showing and .checked == $cast_checked)"
     xdotool key Print
     a11y_until "$cast_tree-open.json" 'any(.[]; .name == "Capture" and .showing)' 20 ||
         fail G-SCREENCAST-POINTER "Print did not open the screenshot UI ($1)"
@@ -5019,12 +5141,7 @@ pointer_cast() {
         --press "Record Screen" || fail G-SCREENCAST-POINTER "could not switch to screencast ($1)"
     "$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-shell-gtk "$cast_tree-toggle.json" 20 \
         --press "Selection" || fail G-SCREENCAST-POINTER "could not choose Selection ($1)"
-    if ! jq -e "$cast_toggle" "$cast_tree-toggle.json" >/dev/null; then
-        "$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-shell-gtk "$cast_tree-toggle.json" 20 \
-            --press "Show Pointer" || fail G-SCREENCAST-POINTER "could not press Show Pointer ($1)"
-        jq -e "$cast_toggle" "$cast_tree-toggle.json" >/dev/null ||
-            fail G-SCREENCAST-POINTER "Show Pointer did not turn $1"
-    fi
+    pointer_toggle G-SCREENCAST-POINTER "$1" "$cast_tree-toggle.json"
     : >"$ARTIFACTS/screencast-pointer-$1.started"
     "$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-shell-gtk "$cast_tree-capture.json" 20 \
         --press "Capture" || fail G-SCREENCAST-POINTER "could not press Capture ($1)"
@@ -5036,12 +5153,8 @@ pointer_cast() {
             -newer "$ARTIFACTS/screencast-pointer-$1.started" 2>/dev/null | head -1)"
     done
     [ -n "$cast_video" ] || fail G-SCREENCAST-POINTER "no recording started ($1)"
-    # The UI is gone: a real motion ending at the same place both times.
-    xdotool mousemove --window "$WID" $((cast_px + 3)) "$cast_py"
-    sleep 0.2
-    xdotool mousemove --window "$WID" "$cast_px" "$cast_py"
-    cstate ".pointer_position == [$cast_px, $cast_py]" "the pointer inside the recorded area" 5 ||
-        fail G-SCREENCAST-POINTER "the pointer is not inside the recorded area ($1)"
+    # The UI is gone: the pointer ends at the same place both times.
+    pointer_place G-SCREENCAST-POINTER "$1"
     sleep 3
     a11y_until "$cast_tree-recording.json" 'any(.[]; .name == "Stop Screencast" and .showing)' 20 ||
         fail G-SCREENCAST-POINTER "no recording indicator in the panel ($1)"
@@ -5056,58 +5169,18 @@ pointer_cast() {
 # centred quarter), over a still window of one color, recorded with Show
 # Pointer on and then off, which is how the UI starts and is left.
 screencast_pointer_gate() {
-    cast_focus="$(jq -r .focused "$CSTATE")"
-    cast_home_x="$(jq -r '.pointer_position[0] | floor' "$CSTATE")"
-    cast_home_y="$(jq -r '.pointer_position[1] | floor' "$CSTATE")"
-    TUNA_TEST_SOLID_BACKGROUND=1 WAYLAND_DISPLAY="$SOCKET_NAME" "$PY" "$ROOT/scripts/lib/tuna-test-window.py" Pointer "#2a9d3a" \
-        >"$ARTIFACTS/window-Pointer.log" 2>&1 &
-    COVER_PID=$!
-    cstate '.focused_app_id == "tuna-test-pointer"' "the still window focused" ||
-        fail G-SCREENCAST-POINTER "the still window never took focus"
-    xdotool key super+Up
-    cast_x=$((WIDTH * 3 / 8))
-    cast_y=$((HEIGHT * 3 / 8))
-    cast_w=$((WIDTH / 4))
-    cast_h=$((HEIGHT / 4))
-    # Its header bar (under 60px) stays above the recorded area.
-    cstate "any(.windows[]; .app_id == \"tuna-test-pointer\" and (.rect | .[0] <= $cast_x and .[1] + 60 <= $cast_y
-        and .[0] + .[2] >= $((cast_x + cast_w)) and .[1] + .[3] >= $((cast_y + cast_h))))" "the still window over the area" ||
-        fail G-SCREENCAST-POINTER "the still window does not cover the recorded area"
-    # Up and left of the window's centred label.
-    cast_px=$((cast_x + 60))
-    cast_py=$((cast_y + 50))
+    pointer_window_open G-SCREENCAST-POINTER
     pointer_cast on
     pointer_cast off
-    for cast_state in on off; do
-        cast_dims="$(ffprobe -v error -select_streams v:0 -show_entries stream=width,height -of csv=p=0 \
-            "$ARTIFACTS/screencast-pointer-$cast_state.webm")"
-        [ "$cast_dims" = "$cast_w,$cast_h" ] ||
-            fail G-SCREENCAST-POINTER "the recording with Show Pointer $cast_state is $cast_dims, not $cast_w,$cast_h"
-        # 48x48 around the pointer; the plain color beside it; and the
-        # right half, with half of the label in it.
-        cast_raw="$ARTIFACTS/screencast-pointer-$cast_state"
-        cast_region "$cast_raw.webm" 48 48 48 38 "$cast_raw-at.gray"
-        cast_region "$cast_raw.webm" 48 48 48 140 "$cast_raw-plain.gray"
-        cast_region "$cast_raw.webm" $((cast_w / 2)) "$cast_h" $((cast_w / 2)) 0 "$cast_raw-away.gray"
-    done
-    cast_raw="$ARTIFACTS/screencast-pointer"
-    cast_on_off="$(cast_differing "$cast_raw-on-at.gray" "$cast_raw-off-at.gray")"
-    cast_off_plain="$(cast_differing "$cast_raw-off-at.gray" "$cast_raw-off-plain.gray")"
-    cast_away="$(cast_differing "$cast_raw-on-away.gray" "$cast_raw-off-away.gray")"
-    [ "$cast_on_off" -ge 40 ] 2>/dev/null ||
-        fail G-SCREENCAST-POINTER "Show Pointer on and off record the same at the pointer ($cast_on_off pixels differ)"
-    [ "$cast_off_plain" -le 4 ] 2>/dev/null ||
-        fail G-SCREENCAST-POINTER "with Show Pointer off something is drawn at the pointer ($cast_off_plain pixels off the plain color)"
+    pointer_compare G-SCREENCAST-POINTER "$ARTIFACTS/screencast-pointer" webm
     [ "$cast_away" -le $((cast_w * cast_h / 200)) ] 2>/dev/null ||
         fail G-SCREENCAST-POINTER "the two recordings differ away from the pointer ($cast_away pixels)"
-    kill "$COVER_PID" 2>/dev/null || true
-    wait "$COVER_PID" 2>/dev/null || true
-    COVER_PID=""
-    cstate ".focused == $cast_focus" "the focus back where it was" ||
-        fail G-SCREENCAST-POINTER "closing the still window did not give the focus back"
-    xdotool mousemove --window "$WID" "$cast_home_x" "$cast_home_y"
+    pointer_window_close G-SCREENCAST-POINTER
     pass G-SCREENCAST-POINTER "Show Pointer on records the pointer ($cast_on_off pixels at it) and off leaves it out ($cast_off_plain); the rest of the picture is the same ($cast_away)"
 }
+
+# Still screenshots need no PipeWire.
+screenshot_pointer_gate
 
 # Screen sharing (#61): the portal's calls, a frame over PipeWire.
 if [ -n "$PW_PIDS" ] && command -v gst-launch-1.0 >/dev/null 2>&1; then

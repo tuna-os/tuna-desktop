@@ -171,7 +171,7 @@ start. They have no effect on an installed session.
 | `TUNA_REQUIRE_AUTH_OWNER_RUNTIME` | Fails the auth-owner runtime test when there is no `DISPLAY`. | `crates/compositor/tests/auth_owner_runtime.rs:342-347` |
 | `TUNA_REQUIRE_NATIVE_PRIVACY` | Runs the PipeWire privacy test instead of skipping it. | `crates/shell-gtk/src/privacy.rs:1737-1742` |
 | `TUNA_REQUIRE_REMOTE_ACCESS_INDICATOR` | Runs the top bar's Stop Screen Sharing button and recording icon test instead of skipping it. | `crates/shell-gtk/src/remote_access.rs:300-307` |
-| `TUNA_REQUIRE_SCREENSHOT_REQUEST` | Runs the test of an app's interactive screenshot request on the real screenshot UI instead of skipping it. | `crates/shell-gtk/src/screenshot_ui.rs:1835-1838` |
+| `TUNA_REQUIRE_SCREENSHOT_REQUEST` | Runs the test of an app's interactive screenshot request on the real screenshot UI instead of skipping it. | `crates/shell-gtk/src/screenshot_ui.rs:1872-1875` |
 | `TUNA_REQUIRE_CLOSE_DIALOG_GTK` | Runs the "not responding" dialog's scale-in and fade-out test instead of skipping it. It needs a private X display. | `crates/shell-gtk/src/close_dialog.rs` |
 | `TUNA_REQUIRE_KEYRING_DIALOG_GTK` | Runs the keyring dialog's entry test instead of skipping it. It needs a private X display. | `crates/shell-gtk/src/keyring_dialog.rs` |
 | `TUNA_REQUIRE_BACKGROUND_MENU` | Runs the background menu's rows test instead of skipping it. It needs a private X display. | `crates/shell-gtk/src/background_menu.rs` |
@@ -183,7 +183,7 @@ start. They have no effect on an installed session.
 | `TUNA_MEDIA_FIXTURE_ROOT`, `TUNA_MEDIA_BARRIER_HELPER` | Fixture directory and helper script for `scripts/tuna-media-completion-proof`. | `crates/shell-gtk/src/media_keys.rs:537`, `crates/shell-gtk/src/media_keys.rs:662` |
 | `TUNA_NATIVE_NODE`, `TUNA_NATIVE_SERIAL`, `TUNA_NATIVE_COOKIE`, `TUNA_NATIVE_MUTED`, `TUNA_NATIVE_EXPECTED` | Inputs to the PipeWire privacy test's child process. | `crates/shell-gtk/src/privacy.rs:1725-1730` |
 | `TUNA_A11Y_TEST_SCHEMA_DIR`, `TUNA_A11Y_RECEIPT` | Schema fixture and receipt file for `scripts/tuna-gtk-accessibility-proof`. | `crates/shell-gtk/src/accessibility.rs:381`, `crates/shell-gtk/src/accessibility.rs:439` |
-| `TUNA_SCREENSHOT_LIFECYCLE_RECEIPT` | Receipt file the screenshot UI test writes when it passes. | `crates/shell-gtk/src/screenshot_ui.rs:1803-1809` |
+| `TUNA_SCREENSHOT_LIFECYCLE_RECEIPT` | Receipt file the screenshot UI test writes when it passes. | `crates/shell-gtk/src/screenshot_ui.rs:1840-1846` |
 | `TUNA_XIM_PROBE_OWNER_FIXTURE`, `TUNA_XIM_PROBE_PID_FILE` | IBus XIM ownership test fixture. | `crates/compositor/src/ime.rs:391-402` |
 | `GSETTINGS_BACKEND` | Two shell tests check for `memory`; extension processes inherit the session's backend (`keyfile` in the proofs). | `crates/shell-gtk/src/accessibility.rs:286`, `crates/shell-gtk/src/lockdown.rs:499`, `crates/extension/src/supervisor.rs:60` |
 | `DBUS_SESSION_BUS_ADDRESS`, `WAYLAND_DISPLAY`, `WAYLAND_SOCKET` | The admitted GTK tests check that they run on a private session bus and X display, with no Wayland connection. | `crates/shell-gtk/src/notify.rs:1892-1895`, `crates/shell-gtk/src/osd.rs:400-405` |

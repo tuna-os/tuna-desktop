@@ -730,6 +730,8 @@
 #   G-SCREENSHOT-UI-WINDOW Window shows GNOME's window selector, the
 #                  focused window chosen; picking another and Capture
 #                  saves that window alone at its own size
+#   G-SCREENSHOT-POINTER a Selection screenshot taken with Show Pointer on
+#                  has the pointer in it, and with it off does not (#590)
 #   G-SCREENCAST-UI the video switch records the selection: the red
 #                  indicator shows in the panel, its stop button ends it,
 #                  and a VP8 WebM of the selection's size lands in
