@@ -279,6 +279,9 @@ CODE_OWNED = [
     ("crates/shell-gtk/src/shortcut_consent.rs", ["portal-security"]),
     ("scripts/lib/tuna-stock-custom-shortcuts-proof.py", ["portal-security"]),
     ("crates/compositor/src/mutter/*", ["hotplug"]),
+    # R-EIS-TOUCH, R-EIS-REFRESH: the EIS sender a genuine portal client
+    # drives.
+    ("crates/compositor/src/mutter/remote_eis.rs", ["remote-security"]),
     ("crates/compositor/src/runtime/display.rs", ["hotplug"]),
     ("crates/shell-gtk/src/lock.rs", ["hotplug"]),
     # Touchpad gestures (P-IN-02) through real libinput: only
