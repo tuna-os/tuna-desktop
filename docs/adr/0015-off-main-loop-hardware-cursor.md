@@ -194,6 +194,10 @@ As built in the first part of (b2):
   #1045's later steps may reopen it. Its step 2 did not: direct scanout
   queues a client's framebuffer on the same `GbmBufferedSurface`
   (`crates/compositor/src/drm/direct_scanout.rs`). Overlay planes still might.
+  They wait for the direct-scanout measurement on a physical GPU
+  ([how to take it](../testing/nested-proofs.md#measuring-direct-scanout-on-a-physical-gpu)),
+  because rewriting the render path needs evidence that plane offload pays.
+  This order is revisable.
 - **Keep compositing and make stalls rarer.** Resource protection helps, but
   any blocking wait on the main loop still freezes the pointer.
 

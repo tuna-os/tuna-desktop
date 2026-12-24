@@ -1101,6 +1101,9 @@ class Selection(unittest.TestCase):
             for path in ("scripts/lib/drm_primary_plane.py",
                          "crates/compositor/examples/tuna-scanout-client.rs"):
                 self.assertIn("drm-smoke", pr(path, run=run), (path, run))
+            # D-SCANOUT-COST's sampler and its unit tests run nowhere else.
+            for path in ("scripts/lib/drm_frame_cost.py", "scripts/tests/test_drm_frame_cost.py"):
+                self.assertEqual(pr(path, run=run), ["drm-smoke", "arch-package", "marlin-vm"], (path, run))
 
     def test_vrr_always_runs_drm_smoke(self):
         # #2659: D-VRR is the only session with it.
