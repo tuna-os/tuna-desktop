@@ -548,7 +548,12 @@ What the greeter itself reads, on the system bus unless noted:
   as GNOME's BoxPointer (`boxpointer.js`): it fades in, rises 6 px away from
   its arrow and grows from 96% over 150 ms, following `enable-animations`
   and `reduced-motion` live (`tuna_osk::boxpointer`, shared with the
-  shell's menus). Menus close at once, where GNOME animates the close.
+  shell's menus). The menus also close as GNOME's (`BoxPointer.close`): GTK
+  closes them at once, for focus and the accessible tree, and the
+  compositor draws the last frame fading out, moving 6 px back toward the
+  button and shrinking to 96% over 150 ms, under the same settings
+  (`crates/compositor/src/menu_close.rs`). The on-screen keyboard's popups
+  still close at once, where GNOME animates the close.
 - **Banner and logo** follow `org.gnome.login-screen` live: the banner
   shows `banner-message-text`, or with `banner-message-source` `file` the
   contents of `banner-message-path` (re-read when it changes); the logo is
