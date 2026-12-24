@@ -183,17 +183,19 @@ class Run(unittest.TestCase):
                 mock.patch.object(app.Lane, 'run_background_outputs', lambda lane: ['spanned: repeated']), \
                 mock.patch.object(app.Lane, 'run_picker_outputs', lambda lane: ['x11: dialog off its output']), \
                 mock.patch('vm_removable_media.run', lambda lane: ['ask: never mounted']), \
+                mock.patch('vm_mount_handler.run', lambda lane: ['busy: no dialog']), \
                 mock.patch.object(app.Lane, 'run_ime', lambda lane: ['compose: no preedit']), \
                 mock.patch.object(app.Lane, 'run_protocol_clients', lambda lane: ['xdg-dialog: FAIL no dim']):
             app.run(guest, lambda: guest, out, lambda gate, ok, desc: recorded.append((gate, ok, desc)), 'unused')
         self.assertEqual([gate for gate, _, _ in recorded], list(app.GATES))
-        self.assertEqual(recorded[-10], ('V-PICKER-FLATPAK', False, 'OpenFile accept: no grant'))
-        self.assertEqual(recorded[-9], ('V-PICKER-TEARDOWN', False, 'x11 caller-exit: unmeasured'))
-        self.assertEqual(recorded[-7], ('V-SWITCH-MONITOR', False, 'Mirror never applied'))
-        self.assertEqual(recorded[-6][0:2], ('V-SCALE-MIXED', True))
-        self.assertEqual(recorded[-5], ('V-BACKGROUND-OUTPUTS', False, 'spanned: repeated'))
-        self.assertEqual(recorded[-4], ('V-PICKER-OUTPUTS', False, 'x11: dialog off its output'))
-        self.assertEqual(recorded[-3], ('V-REMOVABLE-MEDIA', False, 'ask: never mounted'))
+        self.assertEqual(recorded[-11], ('V-PICKER-FLATPAK', False, 'OpenFile accept: no grant'))
+        self.assertEqual(recorded[-10], ('V-PICKER-TEARDOWN', False, 'x11 caller-exit: unmeasured'))
+        self.assertEqual(recorded[-8], ('V-SWITCH-MONITOR', False, 'Mirror never applied'))
+        self.assertEqual(recorded[-7][0:2], ('V-SCALE-MIXED', True))
+        self.assertEqual(recorded[-6], ('V-BACKGROUND-OUTPUTS', False, 'spanned: repeated'))
+        self.assertEqual(recorded[-5], ('V-PICKER-OUTPUTS', False, 'x11: dialog off its output'))
+        self.assertEqual(recorded[-4], ('V-REMOVABLE-MEDIA', False, 'ask: never mounted'))
+        self.assertEqual(recorded[-3], ('V-MOUNT-HANDLER', False, 'busy: no dialog'))
         self.assertEqual(recorded[-2], ('V-IME', False, 'compose: no preedit'))
         self.assertEqual(recorded[-1], ('V-PROTOCOL-CLIENTS', False, 'xdg-dialog: FAIL no dim'))
 

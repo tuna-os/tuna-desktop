@@ -921,6 +921,7 @@ OWNED = [
     ("scripts/lib/explicit_sync_vm.py", ["marlin-vm"]),
     ("scripts/lib/vm_app_integration.py", ["marlin-vm"]),
     ("scripts/lib/vm_removable_media.py", ["marlin-vm"]),
+    ("scripts/lib/vm_mount_handler.py", ["marlin-vm"]),
     ("scripts/lib/vm_desktop_gates.py", ["marlin-vm"]),
     ("scripts/lib/vm_wm_gates.py", ["marlin-vm"]),
     ("scripts/lib/vm_shell_gates.py", ["marlin-vm"]),

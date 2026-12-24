@@ -1,7 +1,7 @@
 """Host side of the marlin-vm app-integration boot (V-PICKER, V-INTROSPECT,
 V-XWAYLAND, V-X11-RESIZE/DIALOG/CLIPBOARD/CAPTURE, V-MULTI-OUTPUT, V-GLOBAL-SHORTCUTS, V-SWITCH-MONITOR,
 V-SCALE-MIXED, V-BACKGROUND-OUTPUTS, V-PICKER-OUTPUTS, V-PICKER-FLATPAK, V-PICKER-TEARDOWN,
-V-REMOVABLE-MEDIA, V-IME, V-PROTOCOL-CLIENTS).
+V-REMOVABLE-MEDIA, V-MOUNT-HANDLER, V-IME, V-PROTOCOL-CLIENTS).
 
 Drives real QEMU input and display changes against the guest fixtures in
 packaging/marlin/vm-lane (tuna-vm-picker, tuna-vm-introspect-watch,
@@ -3179,7 +3179,7 @@ X11_APP_GATES = {
 GATES = ("V-XWAYLAND", *X11_APP_GATES, "V-PICKER", "V-PICKER-LOCKED", "V-INTROSPECT-SCREEN", "V-MULTI-OUTPUT",
          "V-INTROSPECT-SANDBOX", "V-INTROSPECT-TRANSIENT", "V-INTROSPECT-PICK", "V-SERVICE-BOUNDARY",
          "V-PICKER-FLATPAK", "V-PICKER-TEARDOWN", "V-GLOBAL-SHORTCUTS", "V-SWITCH-MONITOR", "V-SCALE-MIXED", "V-BACKGROUND-OUTPUTS",
-         "V-PICKER-OUTPUTS", "V-REMOVABLE-MEDIA", "V-IME", "V-PROTOCOL-CLIENTS")
+         "V-PICKER-OUTPUTS", "V-REMOVABLE-MEDIA", "V-MOUNT-HANDLER", "V-IME", "V-PROTOCOL-CLIENTS")
 
 
 DBUS_ERROR = "org.freedesktop.DBus.Error."
@@ -3420,6 +3420,9 @@ def run(qmp, connect, out, record, display_bus):
         from vm_removable_media import PASSED as media_passed, run as run_removable_media
         media = run_removable_media(lane)
         record("V-REMOVABLE-MEDIA", not media, "; ".join(media)[:900] if media else media_passed)
+        from vm_mount_handler import PASSED as mounts_passed, run as run_mount_handler
+        mounts = run_mount_handler(lane)
+        record("V-MOUNT-HANDLER", not mounts, "; ".join(mounts)[:900] if mounts else mounts_passed)
         # After every other input gate: it changes the session's global IBus
         # engine for its duration.
         ime = lane.run_ime()

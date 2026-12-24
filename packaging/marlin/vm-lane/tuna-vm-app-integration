@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""CI-only root probes for V-PICKER, V-INTROSPECT (-PICK included), V-XWAYLAND, V-X11-*, V-GLOBAL-SHORTCUTS, V-SWITCH-MONITOR, V-PICKER-FLATPAK, V-PICKER-TEARDOWN, V-REMOVABLE-MEDIA, V-IME and V-PROTOCOL-CLIENTS (reached through tuna-vm-lifecycle).
+"""CI-only root probes for V-PICKER, V-INTROSPECT (-PICK included), V-XWAYLAND, V-X11-*, V-GLOBAL-SHORTCUTS, V-SWITCH-MONITOR, V-PICKER-FLATPAK, V-PICKER-TEARDOWN, V-REMOVABLE-MEDIA, V-MOUNT-HANDLER, V-IME and V-PROTOCOL-CLIENTS (reached through tuna-vm-lifecycle).
 
 Every action prints one JSON object. Clients run as the fixture session's
 own user with the session's real Wayland/X11 displays and session bus; this
@@ -16,6 +16,7 @@ import pwd
 import re
 import secrets
 import select
+import shutil
 import signal
 import subprocess
 import sys
@@ -60,6 +61,9 @@ MEDIA_SERIAL = re.compile(r"TUNAMEDIA[0-9]{1,2}")
 MEDIA_FILE = "tuna-removable-media.txt"
 MEDIA_KEYS = ("automount", "autorun-never")
 FILES_APP = "org.gnome.Nautilus"
+# V-MOUNT-HANDLER: the app that keeps the stick's file open, by the name the
+# shell must list it under (scripts/lib/vm_mount_handler.py).
+HOLDER_APP, HOLDER_NAME = "org.tuna.VmStickHolder", "Tuna VM stick holder"
 # V-PROTOCOL-CLIENTS: crates/compositor/examples/protocol-probe.rs, installed
 # by Containerfile.protocol-clients, and the only subcommands it may run.
 PROTOCOL_PROBE = "/usr/libexec/tuna-vm-protocol-probe"
@@ -1590,7 +1594,161 @@ def media_files_close():
     return {"closed": found}
 
 
+# ---- V-MOUNT-HANDLER -------------------------------------------------------
+
+def stick_root(serial):
+    mounts = media_state(serial)["mounts"]
+    if len(mounts) != 1:
+        raise RuntimeError(f"the stick has {len(mounts)} mounts, not one")
+    return mounts[0]
+
+
+def busy_command(binary):
+    """The program this gvfs lists a busy mount's processes with, from the
+    command line its udisks2 volume monitor holds (gvfs 1.62 meson option
+    busy_processes_command: lsof or fuser)."""
+    found = set(re.findall(rb'(lsof|fuser) -[a-z]+ "%s"', binary))
+    return found.pop().decode() if len(found) == 1 else None
+
+
+def media_busy_tool():
+    """That program, and where the running volume monitor finds it."""
+    monitors = ime_pids(lambda proc: pathlib.Path(os.readlink(proc / "exe")).name == "gvfs-udisks2-volume-monitor")
+    if len(monitors) != 1:
+        raise RuntimeError(f"{len(monitors)} gvfs udisks2 volume monitors, not one")
+    proc = pathlib.Path(f"/proc/{monitors[0]}")
+    tool = busy_command((proc / "exe").read_bytes())
+    path = dict(entry.split(b"=", 1) for entry in (proc / "environ").read_bytes().split(b"\0")
+                if b"=" in entry).get(b"PATH", os.defpath.encode()).decode()
+    return {"tool": tool, "path": shutil.which(tool, path=path) if tool else None}
+
+
+def holder_entry():
+    return pathlib.Path(OWNER.pw_dir, ".local/share/applications", f"{HOLDER_APP}.desktop")
+
+
+def holder_unit(key):
+    return f"app-tuna-{HOLDER_APP}@{key}.service"
+
+
+def holder_pids(key):
+    return ime_pids(lambda proc: holder_unit(key) in (proc / "cgroup").read_text())
+
+
+def holder_start(serial, key):
+    """An installed app, in the systemd user unit named after it, whose
+    standard input is the stick's file."""
+    held = f"{stick_root(serial)}/{MEDIA_FILE}"
+    text = f"[Desktop Entry]\nType=Application\nName={HOLDER_NAME}\nExec=sleep 600\nNoDisplay=true\n"
+    as_user("sh", "-c", 'mkdir -p "$(dirname "$1")" && printf %s "$2" > "$1"', "sh", str(holder_entry()), text)
+    as_user("systemd-run", "--user", "--quiet", "--collect", f"--unit={holder_unit(key)}",
+            f"--property=StandardInput=file:{held}", "sleep", "600")
+
+    def holding():
+        return [pid for pid in holder_pids(key) if os.readlink(f"/proc/{pid}/fd/0") == held]
+    return {"app": HOLDER_APP, "name": HOLDER_NAME, "file": held,
+            "pids": wait_for(holding, 10, "the holder never had the stick's file open")}
+
+
+def holder_stop(key):
+    """End the holder, if it runs, and uninstall its entry."""
+    found = holder_pids(key)
+    if found:
+        as_user("systemctl", "--user", "stop", holder_unit(key), check=False)
+        wait_for(lambda: not holder_pids(key), 10, "the holder did not exit")
+    holder_entry().unlink(missing_ok=True)
+    return {"stopped": found}
+
+
+def caller_path(key):
+    return RUNTIME / f"tuna-vm-mount-caller-{key}.json"
+
+
+def caller_pids(key):
+    own = [__file__.encode(), b"--mount-caller", key.encode()]
+    return ime_pids(lambda proc: (proc / "cmdline").read_bytes().split(b"\0")[1:4] == own)
+
+
+def caller_worker(key, root):
+    """A GTK 4 app unmounting `root` as Files does: gvfs's own GMount with a
+    Gtk.MountOperation. Who shows the prompts is GTK's choice. It publishes the
+    outcome and how many windows of its own it has, and stays until stopped."""
+    path = caller_path(nonce(key))
+    import gi
+    gi.require_version("Gtk", "4.0")
+    from gi.repository import Gio, GLib, Gtk
+
+    signal.alarm(300)
+    state = {"pid": os.getpid(), "windows": 0, "result": None}
+
+    def publish(**values):
+        state.update(values)
+        temporary = path.with_suffix(".tmp")
+        fd = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o600)
+        with os.fdopen(fd, "w") as stream:
+            json.dump(state, stream)
+        temporary.replace(path)
+
+    def failed(error, handled=False):
+        publish(result={"unmounted": False, "error": error, "handled": handled})
+
+    def finished(mount, result):
+        try:
+            mount.unmount_with_operation_finish(result)
+        except GLib.Error as error:
+            # FAILED_HANDLED: the user has answered, so show no error for it.
+            failed(f"{error.domain} {error.code}: {error.message}",
+                   error.matches(Gio.io_error_quark(), Gio.IOErrorEnum.FAILED_HANDLED))
+        else:
+            publish(result={"unmounted": True, "error": None, "handled": False})
+
+    def windows():
+        count = Gtk.Window.get_toplevels().get_n_items()
+        if count != state["windows"]:
+            publish(windows=count)
+        return GLib.SOURCE_CONTINUE
+
+    publish()
+    if not Gtk.init_check():
+        return failed("GTK has no display")
+    mounts = [mount for mount in Gio.VolumeMonitor.get().get_mounts() if mount.get_root().get_path() == root]
+    if len(mounts) != 1:
+        return failed(f"gvfs has {len(mounts)} mounts at {root}, not one")
+    operation = Gtk.MountOperation()
+    mounts[0].unmount_with_operation(Gio.MountUnmountFlags.NONE, operation, None, finished)
+    GLib.timeout_add(100, windows)
+    GLib.MainLoop().run()
+
+
+def caller_state(key):
+    return {**owned_json(caller_path(key)), "alive": bool(caller_pids(key))}
+
+
+def caller_start(serial, key):
+    spawn_user(sys.executable, __file__, "--mount-caller", key, stick_root(serial), extra=("GDK_BACKEND=wayland",))
+    wait_for(caller_path(key).exists, 30, "the unmounting app never started")
+    return caller_state(key)
+
+
+def caller_stop(key):
+    found = caller_pids(key)
+    for pid in found:
+        os.kill(pid, signal.SIGTERM)
+    wait_for(lambda: not caller_pids(key), 10, "the unmounting app did not exit")
+    caller_path(key).unlink(missing_ok=True)
+    return {"stopped": found}
+
+
 def media(action, *args):
+    if action == "busy-tool" and not args:
+        return media_busy_tool()
+    if action in ("holder-stop", "caller-state", "caller-stop") and len(args) == 1:
+        return {"holder-stop": holder_stop, "caller-state": caller_state,
+                "caller-stop": caller_stop}[action](nonce(args[0]))
+    if action in ("holder-start", "caller-start") and len(args) == 2:
+        if not MEDIA_SERIAL.fullmatch(args[0]):
+            raise ValueError("invalid stick serial")
+        return (holder_start if action == "holder-start" else caller_start)(args[0], nonce(args[1]))
     if action == "files-close" and not args:
         return media_files_close()
     if action == "settings" and len(args) == 1:
@@ -1637,6 +1795,9 @@ def main():
     if len(sys.argv) == 3 and sys.argv[1] in ("user-media-settings", "user-media-state"):
         helper = user_media_settings if sys.argv[1].endswith("-settings") else user_media_state
         print(json.dumps(helper(sys.argv[2])))
+        return
+    if len(sys.argv) == 4 and sys.argv[1] == "--mount-caller":
+        caller_worker(sys.argv[2], sys.argv[3])
         return
     if len(sys.argv) == 3 and sys.argv[1] == "--ime-app":
         ime_app_worker(sys.argv[2])
