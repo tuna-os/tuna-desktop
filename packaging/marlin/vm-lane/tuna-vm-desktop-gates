@@ -3023,7 +3023,8 @@ def network_saved(key):
 
 def wired_reading(bus):
     """NetworkManager's one wired device (NM_DEVICE_TYPE_ETHERNET, 1), its
-    state and the connection active on it."""
+    state, the reason of its last change (NMDeviceStateReason; only evidence)
+    and the connection active on it."""
     devices = [(path, nm_props(bus, path=path, iface=NM_DEVICE_IFACE)) for path in nm_props(bus)["Devices"]]
     wired = [(path, props) for path, props in devices if props["DeviceType"] == 1]
     if len(wired) != 1:
@@ -3036,7 +3037,7 @@ def wired_reading(bus):
         except Exception:  # it went away since the device was read: the lane reads again
             pass
     return {"device": path, "interface": props["Interface"], "driver": props["Driver"], "state": props["State"],
-            "connection": connection}
+            "reason": props.get("StateReason", (None, None))[1], "connection": connection}
 
 
 def wired_up(bus, uuid=None):
