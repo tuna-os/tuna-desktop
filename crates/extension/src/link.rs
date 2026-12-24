@@ -27,7 +27,7 @@ use serde::{Deserialize, Serialize};
 use crate::broker::{Contribution, Session};
 use crate::capability::Capability;
 use crate::limits::MAX_FRAME;
-use crate::protocol::{write_frame_within, Event, FrameReader, NotifyAction};
+use crate::protocol::{write_frame_within, Event, FrameReader, NotifyAction, SearchResult};
 use crate::sandbox::Status;
 use crate::supervisor::{Decision, RestartBudget};
 
@@ -86,6 +86,13 @@ pub enum ToShell {
         icon: String,
         id: String,
         actions: Vec<NotifyAction>,
+    },
+    /// The extension's first answer to [`FromShell::Search`] `serial`.
+    /// Transient: it is in no snapshot, and dropped rather than sent late.
+    SearchResults {
+        extension: String,
+        serial: u64,
+        results: Vec<SearchResult>,
     },
     /// The extension is not running (starting or restarting). Its
     /// contributions are gone.
@@ -152,6 +159,20 @@ pub enum FromShell {
         id: String,
         action: String,
     },
+    /// The overview's search text is now `query`, which addresses this
+    /// extension ([`crate::broker::search_terms`]); `""` ends its search.
+    /// The shell chooses `serial`, higher with every change of the text.
+    Search {
+        extension: String,
+        serial: u64,
+        query: String,
+    },
+    /// The user chose row `result` of the answer to search `serial`.
+    ActivateResult {
+        extension: String,
+        serial: u64,
+        result: String,
+    },
 }
 
 /// Why an extension whose restart budget is spent is off.
@@ -172,11 +193,21 @@ impl Failure {
     }
 }
 
+/// A session the broker owns, for as long as its process runs.
+#[derive(Debug)]
+struct Running {
+    session: Session,
+    /// The containment its process was launched with.
+    sandbox: Status,
+    /// The shell's serial of the search the extension was last sent, if
+    /// that is not over. The session counts its own.
+    search: Option<u64>,
+}
+
 /// The broker's side: the sessions it owns.
 #[derive(Debug, Default)]
 pub struct Hub {
-    /// Each session with the containment its process was launched with.
-    sessions: BTreeMap<String, (Session, Status)>,
+    sessions: BTreeMap<String, Running>,
     /// Extensions whose process is gone, with the failure once the restart
     /// budget is spent. They have no session.
     down: BTreeMap<String, Option<Failure>>,
@@ -192,23 +223,28 @@ impl Hub {
     pub fn insert(&mut self, session: Session, sandbox: Status) {
         let id = session.id().to_owned();
         self.down.remove(&id);
-        self.sessions.insert(id, (session, sandbox));
+        let running = Running {
+            session,
+            sandbox,
+            search: None,
+        };
+        self.sessions.insert(id, running);
     }
 
     pub fn session_mut(&mut self, id: &str) -> Option<&mut Session> {
-        self.sessions.get_mut(id).map(|(session, _)| session)
+        self.sessions.get_mut(id).map(|r| &mut r.session)
     }
 
     fn session(&self, id: &str) -> Option<&Session> {
-        self.sessions.get(id).map(|(session, _)| session)
+        self.sessions.get(id).map(|r| &r.session)
     }
 
     /// The delta for an extension that was just welcomed.
     pub fn available(&self, id: &str) -> Option<ToShell> {
-        let (_, sandbox) = self.sessions.get(id)?;
+        let running = self.sessions.get(id)?;
         Some(ToShell::Available {
             extension: id.to_owned(),
-            sandbox: Some(*sandbox),
+            sandbox: Some(running.sandbox),
         })
     }
 
@@ -257,7 +293,8 @@ impl Hub {
     /// The full state, as the frames to send a newly connected shell.
     pub fn snapshot(&self) -> Vec<ToShell> {
         let mut frames = vec![ToShell::SnapshotBegin];
-        for (id, (session, sandbox)) in &self.sessions {
+        for (id, running) in &self.sessions {
+            let session = &running.session;
             let extension = id.clone();
             if !session.welcomed() {
                 frames.push(ToShell::Unavailable { extension });
@@ -265,7 +302,7 @@ impl Hub {
             }
             frames.push(ToShell::Available {
                 extension,
-                sandbox: Some(*sandbox),
+                sandbox: Some(running.sandbox),
             });
             frames.extend(session.contributions().iter().map(|(key, contribution)| {
                 ToShell::Upsert {
@@ -295,16 +332,46 @@ impl Hub {
         })
     }
 
+    /// The shell's search `serial` for extension `id` is now `query`: the
+    /// event to write to it, if [`Session::search`] sends it anything.
+    /// Either way its previous search is over.
+    pub fn search(&mut self, id: &str, serial: u64, query: &str) -> Option<Event> {
+        let running = self.sessions.get_mut(id)?;
+        let event = running.session.search(query);
+        running.search = event.is_some().then_some(serial);
+        event
+    }
+
+    /// End every search: the shell that asked is gone.
+    pub fn end_searches(&mut self) {
+        for running in self.sessions.values_mut() {
+            running.session.search("");
+            running.search = None;
+        }
+    }
+
+    /// The frame for an answer that `id`'s session accepted, under the
+    /// shell's serial.
+    pub fn search_results(&self, id: &str, results: Vec<SearchResult>) -> Option<ToShell> {
+        Some(ToShell::SearchResults {
+            extension: id.to_owned(),
+            serial: self.sessions.get(id)?.search?,
+            results,
+        })
+    }
+
     /// The event to write to an extension for a shell request, only
     /// when the session would have produced it for a shell that owned
     /// the socket itself: unknown or down extensions, keys and rows the
-    /// extension did not draw yield `None`.
+    /// extension did not draw yield `None`, as does a result chosen in any
+    /// but its newest search. Searches go through [`Self::search`].
     pub fn route(&self, request: &FromShell) -> Option<(String, Event)> {
         let (id, event) = match request {
             FromShell::Reconnect
             | FromShell::SetRevoked { .. }
             | FromShell::SetExtensions { .. }
-            | FromShell::Restart { .. } => return None,
+            | FromShell::Restart { .. }
+            | FromShell::Search { .. } => return None,
             FromShell::Press {
                 extension,
                 key,
@@ -327,6 +394,17 @@ impl Hub {
                 extension,
                 self.session(extension)?.notification_action(id, action)?,
             ),
+            FromShell::ActivateResult {
+                extension,
+                serial,
+                result,
+            } => {
+                let running = self.sessions.get(extension)?;
+                if running.search != Some(*serial) {
+                    return None;
+                }
+                (extension, running.session.activate_result(result)?)
+            }
         };
         Some((id.clone(), event))
     }
@@ -420,8 +498,8 @@ impl ShellView {
             ToShell::Removed { extension, key } => {
                 self.entry(extension).contributions.remove(&key);
             }
-            // Notifications are transient link events, not contribution state.
-            ToShell::Notification { .. } => {}
+            // Transient link events, not contribution state.
+            ToShell::Notification { .. } | ToShell::SearchResults { .. } => {}
             ToShell::Unavailable { extension } => {
                 *self.entry(extension) = ExtensionState::default();
             }
@@ -564,12 +642,13 @@ mod tests {
         v
     }
 
-    /// A welcomed session for `id` in `hub`.
+    /// A welcomed session for `id` in `hub`, with the search prefix "hi ".
     fn welcome(hub: &mut Hub, id: &str, now: Instant) {
         let manifest = Manifest::parse(
             &format!(
                 "id = \"{id}\"\nname = \"Test\"\nexec = \"/bin/true\"\napi = 1\n\
-                 capabilities = [\"add-panel-menu\"]\n"
+                 capabilities = [\"add-panel-menu\", \"add-search-provider\"]\n\
+                 search-prefix = \"hi \"\n"
             ),
             Path::new(&format!("/x/{id}.toml")),
             true,
@@ -856,6 +935,150 @@ mod tests {
                 reason: "crashed".into(),
                 announce: false,
             }
+        );
+    }
+
+    /// `id` answers its search `serial` with one row, `row`: what the shell
+    /// is sent for it.
+    fn answer(hub: &mut Hub, id: &str, serial: u64, row: &str) -> Option<ToShell> {
+        let request = frame(&Request::SearchResults {
+            serial,
+            results: vec![result(row)],
+        });
+        let session = hub.session_mut(id).unwrap();
+        match session.handle_frame(&request, Instant::now()).unwrap() {
+            Outcome::SearchResults(results) => hub.search_results(id, results),
+            Outcome::Nothing => None,
+            other => panic!("{other:?}"),
+        }
+    }
+
+    fn result(id: &str) -> SearchResult {
+        SearchResult {
+            id: id.into(),
+            label: "Row".into(),
+            subtitle: String::new(),
+            icon: String::new(),
+        }
+    }
+
+    fn choose(hub: &Hub, id: &str, serial: u64, result: &str) -> Option<(String, Event)> {
+        hub.route(&FromShell::ActivateResult {
+            extension: id.into(),
+            serial,
+            result: result.into(),
+        })
+    }
+
+    #[test]
+    fn a_search_answer_carries_the_shells_serial() {
+        let id = "org.example.Test";
+        let mut hub = Hub::new();
+        assert_eq!(hub.search(id, 6, "hi lap"), None, "not running");
+        welcome(&mut hub, id, Instant::now());
+        assert_eq!(hub.search(id, 7, "lap"), None, "not addressed");
+        let asked = |serial, term: &str| {
+            Some(Event::Search {
+                serial,
+                terms: vec![term.into()],
+            })
+        };
+        // The extension sees its session's count, not the shell's.
+        assert_eq!(hub.search(id, 70, "hi lap"), asked(1, "lap"));
+        assert_eq!(hub.search(id, 71, "hi top"), asked(2, "top"));
+        assert_eq!(answer(&mut hub, id, 1, "stale"), None);
+        assert_eq!(choose(&hub, id, 71, "stale"), None);
+        let results = ToShell::SearchResults {
+            extension: id.into(),
+            serial: 71,
+            results: vec![result("a")],
+        };
+        assert_eq!(answer(&mut hub, id, 2, "a"), Some(results));
+        assert_eq!(answer(&mut hub, id, 2, "b"), None, "one answer each");
+
+        let chosen = Event::ActivateResult { id: "a".into() };
+        assert_eq!(choose(&hub, id, 71, "a"), Some((id.to_owned(), chosen)));
+        assert_eq!(choose(&hub, id, 70, "a"), None, "an old serial");
+        assert_eq!(choose(&hub, id, 71, "b"), None, "never sent");
+    }
+
+    #[test]
+    fn a_search_ends_with_its_text_its_session_and_its_shell() {
+        type End = fn(&mut Hub, &str);
+        let cleared: End = |hub, id| assert_eq!(hub.search(id, 2, ""), None);
+        let shell_gone: End = |hub, _| hub.end_searches();
+        let relaunched: End = |hub, id| {
+            hub.mark_down(id);
+            welcome(hub, id, Instant::now());
+        };
+        let down: End = |hub, id| {
+            hub.mark_down(id);
+        };
+        let failed: End = |hub, id| {
+            hub.mark_failed(id, "crashed".into());
+        };
+        let forgotten: End = |hub, id| {
+            hub.forget(id);
+        };
+        let id = "org.example.Test";
+        for (name, end) in [
+            ("cleared", cleared),
+            ("shell gone", shell_gone),
+            ("relaunched", relaunched),
+            ("down", down),
+            ("failed", failed),
+            ("forgotten", forgotten),
+        ] {
+            for answered in [false, true] {
+                let mut hub = Hub::new();
+                welcome(&mut hub, id, Instant::now());
+                hub.search(id, 1, "hi lap").unwrap();
+                if answered {
+                    assert!(answer(&mut hub, id, 1, "a").is_some());
+                }
+                end(&mut hub, id);
+                if hub.session_mut(id).is_some() {
+                    assert_eq!(answer(&mut hub, id, 1, "a"), None, "{name}");
+                }
+                assert_eq!(hub.search_results(id, vec![result("a")]), None, "{name}");
+                assert_eq!(choose(&hub, id, 1, "a"), None, "{name}");
+            }
+        }
+    }
+
+    #[test]
+    fn search_messages_round_trip() {
+        let search = FromShell::Search {
+            extension: "a".into(),
+            serial: 3,
+            query: "hi lap".into(),
+        };
+        assert_eq!(
+            serde_json::to_value(&search).unwrap(),
+            serde_json::json!({
+                "type": "search", "extension": "a", "serial": 3, "query": "hi lap",
+            })
+        );
+        assert!(Hub::new().route(&search).is_none());
+        let chosen = FromShell::ActivateResult {
+            extension: "a".into(),
+            serial: 3,
+            result: "r".into(),
+        };
+        for message in [search, chosen] {
+            assert_eq!(
+                serde_json::from_slice::<FromShell>(&frame(&message)).unwrap(),
+                message
+            );
+        }
+        let results = ToShell::SearchResults {
+            extension: "a".into(),
+            serial: 3,
+            results: vec![result("r")],
+        };
+        assert_eq!(
+            serde_json::from_slice::<ToShell>(&frame(&results)).unwrap(),
+            results
         );
     }
 

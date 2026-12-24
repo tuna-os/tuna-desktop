@@ -492,6 +492,12 @@ attached through `xdg_toplevel_drag_v1` at offset (30, 15); as xdotool
 moves the pointer the window's origin is the pointer less that offset,
 and releasing over nothing sends `dnd_drop_performed` then `cancelled`
 and leaves the window where it fell.
+G-TOPLEVEL-DRAG-SHAKE: the probe's window, shown and maximized, is attached
+to a drag from a real press in it (`toplevel-drag --maximized`); 40 px down
+and 250 px across the state file still reports it `Maximized` with the same
+rectangle, past 48 px down it is `Floating` at its old size with the pointer
+at the same proportion of its frame, and it follows the pointer and stays
+where it is dropped.
 G-VIEWPORTER: the green right half of a red and green buffer fills a window
 of the viewport's size, and `viewport_exists`, `bad_value` and
 `out_of_buffer` are raised. G-FRAME-PACING: five updates committed at once
@@ -666,8 +672,9 @@ runs a session with `TUNA_EXTENSION_BROKER=1`
 (`scripts/lib/tuna-extension-broker-proof.sh`) and kills its shell:
 G-EXTENSION-BROKER-SHELL (the broker and the sample extension keep their
 PIDs, the restarted shell shows and drives the extension again and, like
-the first one, lists its sandbox status, and Restart then replaces only
-the extension).
+the first one, lists its sandbox status, Restart then replaces only the
+extension, and the Search sample is sent nothing without its prefix, lists
+its row in the overview with it and hears the row chosen).
 `scripts/tuna-gtk-shell-proof --airplane-kbd-only --artifacts DIR` proves
 GNOME 51's Airplane Mode and Keyboard tiles (P-PN-05) against emulated
 daemons: `scripts/lib/tuna-gsd-rfkill-kbd-stub.py` stands in for gsd-rfkill

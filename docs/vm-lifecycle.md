@@ -313,8 +313,8 @@ Flatpak sandboxes, answer within the shell's 5 s, and open the result (#1756).
 [51395463699](https://github.com/tuna-os/tuna-desktop/actions/runs/51395463699),
 failed: the three apps installed, but the search started none of their
 providers, because the journey lacked the opt-in that Flatpak's
-`DefaultDisabled` requires (below). With the opt-in, all six assertions below
-passed on `main` in
+`DefaultDisabled` requires (below). With the opt-in, the first six assertions
+below (all but `V-SUITE-SEARCH-COMPASS`) passed on `main` in
 [run 51452332841](https://github.com/tuna-os/tuna-desktop/actions/runs/51452332841)
 (commit `e1e96e451c69bb9e2890ff948d533e5e98735055`, 2026-12-23); that run's
 overall failure came from other jobs. Its artifact records:
@@ -336,6 +336,8 @@ Limits of that pass:
   installed the three apps (`serial.log`), so the journey's install steps found
   them present and did not exercise a download. The session then logged out and
   in, so the pass does not cover a first login.
+- `V-SUITE-SEARCH-COMPASS` (#2654) was added after it and has not run on a guest
+  yet.
 - Lifafa and Mandelbrot are not covered: they wait for their FlatPark entries
   (tuna-os/gtk-office-suite#2836).
 
@@ -348,8 +350,10 @@ built fresh as the integration leg's is.
 
 In the booted guest, `packaging/marlin/vm-lane/tuna-vm-suite-search` adds
 FlatPark's signed remote and Flathub (for the GNOME runtime) from their own
-`.flatpakrepo` files and installs the three apps' `stable` branch, with 15
-minutes for all downloads and one retry each. The session then logs out and in,
+`.flatpakrepo` files and installs the three apps' `stable` branch, then
+Compass's, with 15 minutes for all downloads and one retry each. Compass comes
+last and only its own assertion reports a failed install of it. The session then
+logs out and in,
 so it meets Flatpak's exports as a preinstalled image's session would.
 
 Flatpak writes `DefaultDisabled=true` into every search provider `.ini` it
@@ -375,12 +379,15 @@ not reached is a failure.
 | `V-SUITE-SEARCH-LETTERS`, `-TABLES`, `-DECKS` | A new document in Documents is opened once in the app, which is quit until its bus name is free. Its unique title, typed in the overview, shows the document in the app's own section (Files may list it too), and a click opens that app with that document and closes the overview |
 | `V-SUITE-SEARCH-ACTIVATION` | Each provider's bus name had no owner before a search, and then belonged to the app's own Flatpak instance (`/.flatpak-info` of the owner's PID, which is the instance's D-Bus proxy), where a process newer than the search runs with `--gapplication-service` |
 | `V-SUITE-SEARCH-IDLE` | Providers that only a search started exit by themselves within 90 s, and a second search starts them again and shows the results. One that stays is reported and left running |
+| `V-SUITE-SEARCH-COMPASS` | [`J-SEARCH-COMPOSE-COMPASS`](design/search-result-composition.md#assertions-for-1756). Compass comes from the `flatpark` remote, exports its provider and service files, and is off by default. While it is not in `enabled`, searches for `settings`, `emoji` and `shortcut` show no Compass section. Once added, one of the same searches shows exactly one, with 1 to 3 rows, owned by Compass's own sandbox. No row holds the run's unique title or is labelled as generated. That title is on an open window and in the clipboard (copied from the search entry and proved by a paste), and a search for it shows no Compass section. Every search: `suite-search/compass.json` |
 
 Nothing starts a provider ahead of its search and the shell's timeout is
 unchanged, so a cold start slower than 5 s fails the app's assertion and says
 how long the provider took. File an app's failure against
 `tuna-os/gtk-office-suite`, a missing exported file against
-`flatpark/flatpark`. Lifafa and Mandelbrot are not on FlatPark and have no
+`flatpark/flatpark`, and Compass's answers against `tuna-os/compass`. Its
+assertion covers the current clipboard, not the shell's clipboard history, which
+is off by default. Lifafa and Mandelbrot are not on FlatPark and have no
 assertion here.
 
 ## Non-gating GNOME Settings panel probe
@@ -1509,7 +1516,7 @@ feature tour:
 | V-OVERVIEW-FOCUS | Super then Escape returns keyboard focus to the window that had it, at its rectangle and on top, for the main fixture and then for the maximized one after a click focused it; a key typed afterwards reaches that client (shell-gates/overview-focus-*.json) |
 | V-OVERVIEW-PICKER | Super+Shift+Page Down puts the main window on the next workspace and Super+Page Up comes back; the overview previews every shown window of the workspace scaled down; the strip is three 43x26 thumbnails 49 px apart at y 102 ending in an empty workspace, the active card 849x509 at y 152, with a vivid accent pixel 2 px left of the active thumbnail in the screendump; a thumbnail click switches with the overview open; the window's preview dragged onto the first workspace's thumbnail moves the window there (shell-gates/overview-*.json, overview-*.png) |
 | V-APP-GRID | Thirty `.desktop` entries and one launch fixture in the session user's `~/.local/share/applications`: a QMP click on Show Apps (the dash layer's origin plus the toggle's AT-SPI extents) opens the grid (`overview_state` 2, the `tuna-shell-appgrid` layer); it shows Page 1 and Page 2 and Next Page but no Previous Page; a click on Next Page turns it; a click on the launch fixture's tile, on whatever page it is on screen, launches it (a focused, mapped GTK window) and closes the overview. The entries are removed at cleanup (shell-gates/app-grid.json, app-grid.png) |
-| J-SEARCH-COMPOSE-SOURCES / -CAPS / -DEDUP / -SLOW / -ACTIVATE / -CANCEL / -FAIL | After the shell gates, `scripts/lib/vm_search_gates.py`: the [search composition rules](design/search-result-composition.md) with QMP typing and clicks in the overview. The guest probe installs fixture apps and `gnome-shell/search-providers` files in the session user's data directory, serves the providers from one process on a bus name each, puts one in `sort-order` and the image's own providers in `disabled`; both keys are reset and the files removed at cleanup. The gates start once the shell has searched every provider. SOURCES: the app row, then the sections in selection order though the providers answer in reverse. CAPS: 6 of 8 matching apps, 3 rows of 4 or 5 results. DEDUP: an app that is also a provider keeps its tile and section, and a second `.ini` for its desktop id is never searched. SLOW: with one provider answering after 10 s, the app and two others show within 5 s, the late answer gets no section and the same overview searches again. ACTIVATE: Return on the default, a click on a row and a click on a section's app icon reach the owning provider's `ActivateResult` or `LaunchSearch` with the query's terms. CANCEL: a newer query replaces the results, and the older one's answer, logged after the newer was asked, never shows. FAIL: a provider whose bus name left the bus blocks no other; its `ServiceUnknown` error is saved apart from a provider that answered with nothing. Not covered here: Flatpak sandbox activation and the FlatPark suite apps, which have [their own report-only leg](#report-only-flatpark-suite-search), and Compass (#1756) (search-gates/*.json, composed.png) |
+| J-SEARCH-COMPOSE-SOURCES / -CAPS / -DEDUP / -SLOW / -ACTIVATE / -CANCEL / -FAIL | After the shell gates, `scripts/lib/vm_search_gates.py`: the [search composition rules](design/search-result-composition.md) with QMP typing and clicks in the overview. The guest probe installs fixture apps and `gnome-shell/search-providers` files in the session user's data directory, serves the providers from one process on a bus name each, puts one in `sort-order` and the image's own providers in `disabled`; both keys are reset and the files removed at cleanup. The gates start once the shell has searched every provider. SOURCES: the app row, then the sections in selection order though the providers answer in reverse. CAPS: 6 of 8 matching apps, 3 rows of 4 or 5 results. DEDUP: an app that is also a provider keeps its tile and section, and a second `.ini` for its desktop id is never searched. SLOW: with one provider answering after 10 s, the app and two others show within 5 s, the late answer gets no section and the same overview searches again. ACTIVATE: Return on the default, a click on a row and a click on a section's app icon reach the owning provider's `ActivateResult` or `LaunchSearch` with the query's terms. CANCEL: a newer query replaces the results, and the older one's answer, logged after the newer was asked, never shows. FAIL: a provider whose bus name left the bus blocks no other; its `ServiceUnknown` error is saved apart from a provider that answered with nothing. Not covered here: Flatpak sandbox activation and the FlatPark suite apps, which have [their own report-only leg](#report-only-flatpark-suite-search), as has Compass (`J-SEARCH-COMPOSE-COMPASS`) (search-gates/*.json, composed.png) |
 | V-VT | VT away/back, DRM pause/activate events, unchanged process identities and app rectangles, matching body plus a fresh visible count update from the real GTK client |
 | V-VT-KEYS | Three keyboard round trips by QMP keys (#1417): Ctrl+Alt+F<away> goes through the compositor's own binding (libseat `change_vt`, the `drm: switching to VT` log line), and Ctrl+Alt+F<session> on the other VT, which the kernel console handles, comes back. Each round must make the session inactive in logind while away and active again after the return. After the three rounds, a plain F<away> key must not switch the VT, the process identities must not change, the body difference must stay below 20%, and the GTK client must get a fresh key and repaint (lifecycle/vt-keys.json) |
 | V-SLEEP-DELAY-INHIBITOR | On the unlocked desktop the compositor's snapshot records its logind sleep delay inhibitor held, and logind's inhibitor list (`systemd-inhibit --list`) shows a `delay` inhibitor on `sleep` from "Tuna Desktop" for the session user's compositor PID, as GNOME 51's screen shield holds one while unlocked (lifecycle/sleep-delay-before.json) |

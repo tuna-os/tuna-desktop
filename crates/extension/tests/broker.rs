@@ -1188,6 +1188,126 @@ fn the_sandbox_status_is_reported_at_launch_and_after_a_reconnect() {
     assert_eq!(reported(&mut shell_end, &mut link_reader()), expected);
 }
 
+/// The label of the Search sample's cell after `view`'s last frame.
+fn search_cell(view: &ShellView) -> String {
+    let shown = view.shown();
+    let label = shown
+        .iter()
+        .find_map(|(id, _, shown)| match shown.contribution {
+            Contribution::Indicator { label, .. } if *id == SEARCH_ID => Some(label.clone()),
+            _ => None,
+        });
+    label.unwrap_or_default()
+}
+
+const SEARCH_ID: &str = "org.tuna.extensions.Search";
+
+/// Searches cross the link as the in-process shell sends them: behind the
+/// prefix, with the grant, and only the newest one's rows report back.
+#[test]
+fn a_search_crosses_the_link_and_its_row_reports_back() {
+    let dir = tempdir().unwrap();
+    let manifest = manifest_with_exec(dir.path(), SEARCH_ID, HELLO);
+    let socket_path = dir.path().join("broker.sock");
+    let (_broker, mut shell) = empty_broker(&socket_path);
+    let mut reader = link_reader();
+    let mut view = ShellView::new();
+    let search = |shell: &mut UnixStream, serial: u64, query: &str| {
+        write(
+            shell,
+            &serde_json::json!({
+                "type": "search", "extension": SEARCH_ID, "serial": serial, "query": query,
+            }),
+        );
+    };
+    let activate = |shell: &mut UnixStream, serial: u64, result: &str| {
+        write(
+            shell,
+            &serde_json::json!({
+                "type": "activate_result", "extension": SEARCH_ID, "serial": serial,
+                "result": result,
+            }),
+        );
+    };
+    // The sample redraws its cell after each event, in order, so its text
+    // shows everything that reached it.
+    let cell =
+        |wanted: &'static str| move |_: &ToShell, view: &ShellView| search_cell(view) == wanted;
+    let answer = |message: &ToShell| {
+        let message = serde_json::to_value(message).unwrap();
+        (message["type"] == "search_results").then_some(message)
+    };
+
+    revoke_nothing(&mut shell);
+    set_extensions(&mut shell, &[&manifest]);
+    let idle = cell("searches=0 last= chosen=");
+    read_until(&mut shell, &mut reader, &mut view, idle);
+
+    // The first two are not addressed to it: the next is its first search,
+    // and the first answer on the link is to that, with the shell's serial.
+    search(&mut shell, 40, "wor hi wor");
+    search(&mut shell, 41, "hi ");
+    search(&mut shell, 42, "hi Wor");
+    read_until(&mut shell, &mut reader, &mut view, |message, _| {
+        let Some(answer) = answer(message) else {
+            return false;
+        };
+        assert_eq!(answer["extension"], SEARCH_ID);
+        assert_eq!(answer["serial"], 42);
+        assert_eq!(answer["results"][0]["id"], "greet:1");
+        assert_eq!(answer["results"][0]["label"], "Greet wor");
+        true
+    });
+    let asked = cell("searches=1 last=wor chosen=");
+    read_until(&mut shell, &mut reader, &mut view, asked);
+
+    // A choice from an older search, or of a row it never sent, is not
+    // passed on: a search after them finds nothing chosen.
+    activate(&mut shell, 41, "greet:1");
+    activate(&mut shell, 42, "greet:9");
+    search(&mut shell, 43, "hi bye");
+    let unchosen = cell("searches=2 last=bye chosen=");
+    read_until(&mut shell, &mut reader, &mut view, |message, view| {
+        assert!(!search_cell(view).ends_with("chosen=greet"));
+        unchosen(message, view)
+    });
+
+    // A new shell does not inherit the search, even with its serial.
+    drop(shell);
+    let mut shell = UnixStream::connect(&socket_path).unwrap();
+    let mut reader = link_reader();
+    let mut view = connect_shell(&mut shell, &mut reader);
+    activate(&mut shell, 43, "greet:2");
+    search(&mut shell, 1, "hi again");
+    let unchosen = cell("searches=3 last=again chosen=");
+    read_until(&mut shell, &mut reader, &mut view, |message, view| {
+        assert!(!search_cell(view).ends_with("chosen=greet"));
+        unchosen(message, view)
+    });
+    activate(&mut shell, 1, "greet:3");
+    let chosen = cell("searches=3 last=again chosen=greet");
+    read_until(&mut shell, &mut reader, &mut view, chosen);
+
+    // Without the grant nothing is sent and nothing answered.
+    revoke(&mut shell, SEARCH_ID, &[Capability::AddSearchProvider]);
+    read_until(
+        &mut shell,
+        &mut reader,
+        &mut view,
+        |message, _| matches!(message, ToShell::Unavailable { extension } if extension == SEARCH_ID),
+    );
+    read_until(&mut shell, &mut reader, &mut view, |message, view| {
+        assert_eq!(answer(message), None);
+        search_cell(view) == "searches=0 last= chosen="
+    });
+    search(&mut shell, 44, "hi wor");
+    shell
+        .set_read_timeout(Some(Duration::from_millis(500)))
+        .unwrap();
+    let passed_on = reader.read_frame(&mut shell).unwrap();
+    assert_eq!(passed_on, None, "a revoked search was passed on");
+}
+
 #[test]
 fn an_unreadable_manifest_leaves_its_extension_running() {
     let dir = tempdir().unwrap();

@@ -1493,7 +1493,8 @@ impl NotificationCenter {
     /// Invoke one action key. Single-use per notification: a second
     /// invocation of the same key fails with
     /// [`NotificationError::ActionReplayed`], like an activation-token
-    /// replay. Invoking dismisses the banner (history keeps the entry).
+    /// replay. Invoking dismisses the banner; history keeps the entry for
+    /// the dispatch, after which the shell [`remove`](Self::remove)s it.
     ///
     /// A resident notification's actions are not spent and its banner
     /// stays, as messageTray.js returns before destroying it.
@@ -2110,6 +2111,14 @@ mod tests {
         );
         assert_eq!(
             c.invoke_action(id + 99, "open"),
+            Err(NotificationError::UnknownNotification)
+        );
+        // The shell removes what was acted on once it is dispatched: no
+        // key of it works again.
+        c.remove(id);
+        assert!(c.history().is_empty());
+        assert_eq!(
+            c.invoke_action(id, "default"),
             Err(NotificationError::UnknownNotification)
         );
     }
