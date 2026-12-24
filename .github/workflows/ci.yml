@@ -582,6 +582,7 @@ jobs:
       - run: python3 scripts/tests/test_vm_usb_protection.py
       - run: python3 scripts/tests/test_vm_retention.py
       - run: python3 scripts/tests/test_vm_app_integration.py
+      - run: python3 scripts/tests/test_vm_removable_media.py
       - run: python3 scripts/tests/test_gnome_reference_guest.py
       - run: python3 scripts/tests/test_colour_registry_retry.py
       - run: python3 scripts/tests/test_native_switcher_reference.py
@@ -4645,8 +4646,10 @@ jobs:
       # callers, Introspect ScreenSize and the top bar across virtio-gpu
       # hotplug/rotation/unplug with a window on the unplugged output, Flatpak
       # sandbox identity through xdg-desktop-portal-gnome, a Flatpak caller's
-      # file chooser and its document grants (V-PICKER-FLATPAK), and
-      # V-SWITCH-MONITOR: the Super+P popup mirroring and joining the two heads.
+      # file chooser and its document grants (V-PICKER-FLATPAK),
+      # V-SWITCH-MONITOR: the Super+P popup mirroring and joining the two heads,
+      # and V-REMOVABLE-MEDIA: hotplugged USB sticks through automount and autorun
+      # (their images need the runner's own mkfs.ext4).
       - name: App-integration boot (file chooser, Introspect display size and sandbox identity)
         if: ${{ !cancelled() && matrix.profile == 'integration' }}
         # Pickers (4 cases for each GTK and Flatpak caller), the small local
