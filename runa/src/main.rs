@@ -137,6 +137,7 @@ mod device_dialog;
 mod dialogs;
 mod direction;
 mod displays;
+mod dock;
 mod drag;
 mod extras;
 mod grid;
@@ -211,6 +212,8 @@ mod notify {
 }
 mod overview;
 mod panel;
+mod parts;
+mod picking;
 mod pictures;
 mod popups;
 mod power;
@@ -227,11 +230,13 @@ mod sharing;
 mod sheet;
 mod shortcuts;
 mod surfaces;
+mod switcher;
 #[cfg(test)]
 mod tests;
 mod tokens;
 mod tray;
 mod tray_view;
+mod turning;
 mod words;
 /// The one function `compass_windows` needs from the GTK shell's `workspace_names.rs`.
 mod workspace_names {

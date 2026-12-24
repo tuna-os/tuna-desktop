@@ -16,9 +16,9 @@ use crate::app_favorites::{AppFavorites, desktop_id};
 use crate::app_menu::{self, Anchor, Command, Facts, Menu};
 use crate::folders::{self, FolderWatch};
 use crate::live_apps::LiveApps;
-use crate::logic::{self, DropEdge};
+use crate::logic;
 use crate::results::{Finder, Section};
-use crate::session::{Same, Session, match_app};
+use crate::session::{App, Same, Session, match_app};
 use crate::switcheroo::Switcheroo;
 
 /// A folder of the app grid with the apps in it.
@@ -58,6 +58,7 @@ impl Item {
 pub struct View {
     pub pages: Same<Vec<Vec<Item>>>,
     pub columns: usize,
+    pub rows: usize,
     /// The folder that is open.
     pub folder: Option<String>,
     pub menu: Option<Menu>,
@@ -96,8 +97,8 @@ pub enum Do {
     /// Pins an app here among the pinned ones, or moves it there.
     Pin(String, Option<usize>),
     Unpin(String),
-    /// Puts what has the first id beside what has the second one.
-    Move(String, String, Side),
+    /// Puts everything into this order, page by page.
+    Arrange(Vec<Vec<String>>),
     /// Puts an app into a folder, or makes one of it and another app.
     Into(String, Item),
     /// Takes an app out of a folder: the folder and the app.
@@ -283,6 +284,26 @@ impl Launcher {
         app_of(&self.classes, name, ids)
     }
 
+    /// Which app the windows of this name belong to, as GNOME's `WindowTracker` has it. Those of
+    /// an app that nothing says anything of are each on their own.
+    pub fn resolver(&self, apps: &[App]) -> impl Fn(&str) -> Option<String> + 'static {
+        let classes = self.classes.clone();
+        let ids: Vec<String> = apps.iter().map(|a| a.id.clone()).collect();
+        let known = RefCell::new(HashMap::new());
+        move |name| {
+            let find = || {
+                let ids: Vec<&str> = ids.iter().map(String::as_str).collect();
+                let id = name.trim_end_matches(".desktop");
+                let hidden = || apps::desktop_file_exists(id).then(|| id.to_owned());
+                app_of(&classes, name, &ids)
+                    .map(str::to_owned)
+                    .or_else(hidden)
+            };
+            let mut known = known.borrow_mut();
+            known.entry(name.to_owned()).or_insert_with(find).clone()
+        }
+    }
+
     /// The pinned apps that are installed, by their ids without the extension.
     pub fn pinned(&self) -> Vec<String> {
         let ids = self.favorites.ids();
@@ -300,13 +321,17 @@ impl Launcher {
         view.results = self.finder.found();
         // What was over the overview goes with it.
         if !session.overview {
-            (view.folder, view.menu) = (None, None);
+            view.folder = None;
+            // A dock has menus without it.
+            if session.dock.is_none() {
+                view.menu = None;
+            }
         }
         if !self.stale.replace(false) && self.shape == shape {
             return;
         }
         self.shape = shape;
-        view.columns = shape.0;
+        (view.columns, view.rows) = shape;
         self.folders.take_dirty();
         let apps = self.apps.get();
         // The session leaves out what isn't to be offered.
@@ -370,19 +395,7 @@ impl Launcher {
                 }
             }
             Do::Unpin(app) => self.favorites.remove(&desktop_id(&app)),
-            Do::Move(what, beside, side) => {
-                let ids = ids(view);
-                let edge = match side {
-                    Side::Before => DropEdge::Start,
-                    Side::After => DropEdge::End,
-                };
-                let (columns, rows) = self.shape;
-                let moved =
-                    logic::grid_move_in_pages(&ids, &what, &beside, edge, columns, columns * rows);
-                if let Some(moved) = moved {
-                    self.save(&logic::grid_save_pages(&moved));
-                }
-            }
+            Do::Arrange(pages) => self.save(&logic::grid_save_pages(&pages)),
             Do::Into(app, Item::Folder(folder)) => folders::add_app(&folder.id, &desktop_id(&app)),
             Do::Into(app, Item::App(other)) => self.make_folder(&app, &other, &ids(view)),
             Do::Out(folder, app) => folders::remove_app(&folder, &desktop_id(&app)),

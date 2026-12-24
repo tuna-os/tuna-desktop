@@ -10,8 +10,11 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use gio::prelude::*;
-use tuna_shell_control::gsettings::settings;
-use tuna_shell_control::{CloseDialogResponse, CommandStatus, WindowAction};
+use tuna_shell_control::gsettings::{self, settings};
+use tuna_shell_control::{
+    CloseDialogResponse, CommandStatus, MAX_WINDOW_ICON_GEOMETRIES, WindowAction,
+    WindowIconGeometry,
+};
 use tuna_shell_host::apps::{self, AppEntry};
 use tuna_shell_host::control::{
     CloseDialogRequest, ControlClient, ControlError, Handled, WindowMenuRequest,
@@ -28,15 +31,18 @@ use crate::commands;
 use crate::dates::Dates;
 use crate::device_dialog::Devices;
 use crate::displays::{self, Sources};
+use crate::dock::{self, Dock, Overlap, Plan};
 use crate::extras::Extras;
 use crate::indicators::{self, Place, Status};
 use crate::input::Input;
+use crate::keynav;
 use crate::launcher::{self, Launcher, Undo};
 use crate::light::Light;
 use crate::logic::{self, ClockFormat};
 use crate::messages;
 use crate::monitors::Monitors;
 use crate::mpris::Mpris;
+use crate::parts::{Part, Parts};
 use crate::pictures::Pictures;
 use crate::power::{self, EndSession, Wanted};
 use crate::programs::{self, Asked, Programs};
@@ -51,6 +57,7 @@ use crate::sharing::Sharing;
 use crate::shell_dbus::{AcceleratorRequest, Service};
 use crate::shortcuts::{self, Does};
 use crate::shortcuts_overlay;
+use crate::switcher::{Follow, Switcher};
 use crate::tray::Tray;
 use crate::{bus_names, keybindings, tray_switch};
 
@@ -158,6 +165,7 @@ struct Core {
     freezing: bool,
     light: Option<Rc<Light>>,
     monitors: Option<Rc<Monitors>>,
+    parts: Option<Rc<Parts>>,
     devices: Option<Rc<Devices>>,
     sharing: Sharing,
     /// While other programs may put icons in the top bar.
@@ -183,6 +191,16 @@ struct Core {
     /// The icon that says that something knows where the user is.
     located: Option<String>,
     input: Option<Rc<Input>>,
+    dock: Dock,
+    dock_timer: Option<glib::SourceId>,
+    /// While the dock shows the trash.
+    trash: Option<gio::FileMonitor>,
+    /// Where the compositor was told that the icons of the windows are, and in which connection.
+    icons: (u64, Vec<WindowIconGeometry>),
+    switching: Follow,
+    /// For when the windows of the chosen app show, and for their motion.
+    switch_timer: Option<glib::SourceId>,
+    switch_moves: bool,
 }
 
 type Shared = Rc<RefCell<Core>>;
@@ -278,6 +296,7 @@ fn run(
         freezing: false,
         light: None,
         monitors: None,
+        parts: None,
         devices: None,
         sharing: Sharing::default(),
         tray: None,
@@ -295,6 +314,13 @@ fn run(
         prompts: None,
         located: None,
         input: None,
+        dock: Dock::default(),
+        dock_timer: None,
+        trash: None,
+        icons: Default::default(),
+        switching: Follow::default(),
+        switch_timer: None,
+        switch_moves: false,
     }));
     let services = {
         let core = core.clone();
@@ -330,6 +356,9 @@ fn run(
     }
 
     watch_settings(&core);
+    let shell = core.borrow().shell.clone();
+    core.borrow_mut().dock = Dock::new(shell, dock_changed(&core));
+    read_dock(&core);
     crate::a11y::watch({
         let core = core.clone();
         move || {
@@ -340,6 +369,14 @@ fn run(
     watch_input_settings(&core);
     crate::magnifier_sync::start_sync();
     crate::magnifier_sync::start_zoom_requests();
+    crate::switcher::watch({
+        let core = core.clone();
+        move |policy| {
+            if let Some(control) = core.borrow_mut().control.as_mut() {
+                control.set_switcher_workspace_policy(policy);
+            }
+        }
+    });
     crate::background::watch();
     start_programs(&core);
     watch_control(&core);
@@ -572,6 +609,7 @@ fn refresh(core: &Shared) {
         }
     }
     let c = &mut *core.borrow_mut();
+    follow_dock(core, c);
     let settings = c.clock.as_ref().map(clock_settings).unwrap_or_default();
     c.session.twelve_hour = settings.twelve_hour;
     let now = jiff::ZonedDateTime::now().datetime();
@@ -621,6 +659,10 @@ fn refresh(core: &Shared) {
         c.session.shot.open = None;
     }
     c.session.monitors = c.monitors.as_ref().and_then(|m| m.choice());
+    if c.session.locked {
+        c.parts.iter().for_each(|p| p.end());
+    }
+    c.session.parts = c.parts.as_ref().and_then(|p| p.choice());
     c.session.devices = c.devices.as_ref().and_then(|d| d.asked());
     c.session.shared = c.sharing.shown();
     let in_bar = boolean(&c.interface, "show-battery-percentage") == Some(true);
@@ -641,6 +683,8 @@ fn refresh(core: &Shared) {
     if let Some(control) = c.control.as_mut() {
         crate::a11y::publish_reader(control);
     }
+    follow_switcher(core, c);
+    tell_icons(c);
     show_dialogs(c);
     let redraw = match &mut c.drawn {
         Some(drawn) => c.session.redraw(drawn),
@@ -650,6 +694,113 @@ fn refresh(core: &Shared) {
     if redraw != Redraw::Nothing {
         (c.sink)(Arc::new(c.session.clone()), redraw);
     }
+}
+
+/// Has the dock come or go.
+fn follow_dock(core: &Shared, c: &mut Core) {
+    if let Some(timer) = c.dock_timer.take() {
+        timer.remove();
+    }
+    let outputs = c.control.as_ref().map_or(&[][..], |c| c.outputs());
+    let primary = outputs.iter().find(|o| o.primary).or(outputs.first());
+    let primary = primary.map(|o| o.name.clone());
+    let held = c.session.launcher.menu.is_some();
+    let overview = c.session.overview;
+    let wait = c
+        .dock
+        .follow(Instant::now(), primary.as_deref(), overview, held);
+    if let Some(wait) = wait {
+        rearm(core, &mut c.dock_timer, wait, |c| c.dock_timer = None);
+    }
+    c.session.dock = c.dock.view();
+    if let Some(control) = c.control.as_mut()
+        && let Some(pressure) = c.dock.pressure(control.connection_generation())
+    {
+        let _ = control.set_dock_pressure(pressure);
+    }
+}
+
+/// Says where windows go that are minimized.
+fn tell_icons(c: &mut Core) {
+    let Some(control) = c.control.as_mut() else {
+        return;
+    };
+    if !c.session.overview && c.session.dock.is_none() {
+        return;
+    }
+    let icons = crate::dash::icons(&c.session).into_iter();
+    let icons = icons.take(MAX_WINDOW_ICON_GEOMETRIES).map(|(window, at)| {
+        let [x, y, width, height] = at.map(|v| v.round() as i32);
+        WindowIconGeometry {
+            window,
+            x,
+            y,
+            width,
+            height,
+        }
+    });
+    let icons = (control.connection_generation(), icons.collect());
+    if icons != c.icons {
+        let _ = control.set_window_icon_geometries(icons.1.clone());
+        c.icons = icons;
+    }
+}
+
+/// A setting of the dock has changed, or one of its places.
+fn read_dock(core: &Shared) {
+    {
+        let c = &mut *core.borrow_mut();
+        c.dock.read();
+        let prefs = c.dock.prefs();
+        c.dock
+            .set_places(prefs.map_or_else(Vec::new, |p| dock::places(p, app_icon)));
+        if prefs.is_some() && c.trash.is_none() {
+            c.trash = dock::watch_places(dock_changed(core));
+        }
+    }
+    refresh(core);
+}
+
+fn dock_changed(core: &Shared) -> impl Fn() + Clone + 'static {
+    let core = Rc::downgrade(core);
+    move || {
+        if let Some(core) = core.upgrade() {
+            glib::idle_add_local_once(move || read_dock(&core));
+        }
+    }
+}
+
+/// Has the compositor draw the windows of the switcher, now and as they move.
+fn follow_switcher(core: &Shared, c: &mut Core) {
+    if let Some(timer) = c.switch_timer.take() {
+        timer.remove();
+    }
+    let now = Instant::now();
+    if let Some(wait) = c.switching.follow(&mut c.session, now) {
+        rearm(core, &mut c.switch_timer, wait, |c| c.switch_timer = None);
+    }
+    let Some(control) = c.control.as_mut() else {
+        return;
+    };
+    c.switching.send(control, now);
+    if c.switch_moves || !c.switching.moves(now) {
+        return;
+    }
+    c.switch_moves = true;
+    // Only the compositor draws again for these.
+    let core = core.clone();
+    glib::timeout_add_local(Duration::from_millis(8), move || {
+        let c = &mut *core.borrow_mut();
+        let now = Instant::now();
+        c.switch_moves = c.switching.moves(now);
+        if let Some(control) = c.control.as_mut() {
+            c.switching.send(control, now);
+        }
+        match c.switch_moves {
+            true => glib::ControlFlow::Continue,
+            false => glib::ControlFlow::Break,
+        }
+    });
 }
 
 fn read_control(control: &ControlClient, launcher: &Launcher, session: &mut Session) {
@@ -676,9 +827,7 @@ fn read_control(control: &ControlClient, launcher: &Launcher, session: &mut Sess
     let (previews, hovered) = control.overview_previews();
     session.previews = previews.to_vec();
     session.hovered = hovered;
-    session.switcher = model
-        .is_switcher_open()
-        .then(|| (model.switcher_items(), model.switcher_selection()));
+    session.switcher = Switcher::of(control);
     let outputs = control.outputs();
     if let Some(o) = outputs.iter().find(|o| o.primary).or(outputs.first()) {
         session.screen = (o.width as f32, o.height as f32);
@@ -920,12 +1069,17 @@ fn start_extras(core: &Shared) {
         }
     };
     let monitors = Monitors::new(choose, changed.clone());
+    let parts = {
+        let core = core.clone();
+        Parts::new(move |part| go_to(&core, part), changed.clone())
+    };
     let extras = Extras::start(changed, notify);
     let c = &mut *core.borrow_mut();
     c.extras = Some(extras);
     c.light = Some(light);
     c.devices = Some(devices);
     c.monitors = Some(monitors);
+    c.parts = Some(parts);
 }
 
 /// Has a tray for as long as the user wants one. Its name on the bus goes with it, so that no
@@ -1119,7 +1273,32 @@ fn handle(core: &Shared, message: Handled) {
                 apps::set_launch_environment(control.environment().to_vec());
             }
         }
-        Handled::Overview { open: false } => set_app_grid(&mut core.borrow_mut(), false),
+        Handled::Overview { open: false } => {
+            let c = &mut *core.borrow_mut();
+            c.session.launcher.menu = None;
+            set_app_grid(c, false);
+        }
+        Handled::DockOverlap {
+            output,
+            any,
+            focused_app,
+            maximized,
+            fullscreen,
+        } => {
+            let overlap = Overlap {
+                any,
+                focused_app,
+                maximized,
+                fullscreen,
+            };
+            core.borrow_mut().dock.overlaps(output, overlap);
+        }
+        Handled::DockPressure { output } => {
+            let c = &mut *core.borrow_mut();
+            let outputs = c.control.as_ref().map_or(&[][..], |c| c.outputs());
+            let primary = outputs.iter().find(|o| o.primary).or(outputs.first());
+            c.dock.pushed(&output, primary.map(|o| o.name.as_str()));
+        }
         Handled::ShowOsd { icon, label, .. } => {
             let osd = Osd {
                 icon,
@@ -1191,6 +1370,45 @@ fn handle(core: &Shared, message: Handled) {
     }
 }
 
+/// Gives the keyboard to a part of the shell, once the popup has let go of it.
+fn go_to(core: &Shared, part: Part) {
+    let c = &mut *core.borrow_mut();
+    let s = &mut c.session;
+    if part == Part::TopBar {
+        s.focus_bar = s.focus_bar.wrapping_add(1);
+        return;
+    }
+    s.leave_bar = s.leave_bar.wrapping_add(1);
+    let place = match part {
+        Part::Windows | Part::TopBar => {
+            // The focused window keeps the keyboard, and with none the last one gets it.
+            if let Some(control) = &mut c.control {
+                let model = control.model();
+                let none = !model.windows().iter().any(|w| w.active);
+                let last = model.mru_order().first().copied();
+                if let Some(id) = last.filter(|_| none) {
+                    let _ = control.activate_window(id);
+                }
+            }
+            return;
+        }
+        Part::Search => {
+            s.search_focus += 1;
+            return;
+        }
+        Part::Dash => keynav::Place::Dash,
+        Part::Apps => keynav::Place::Grid,
+        Part::Previews => keynav::Place::Previews,
+    };
+    if place != keynav::Place::Dash {
+        s.search_clears += 1;
+    }
+    s.go_to = (s.go_to.0.wrapping_add(1), Some(place));
+    if place != keynav::Place::Dash {
+        set_app_grid(c, place == keynav::Place::Grid);
+    }
+}
+
 /// (Re)starts a one-shot timer that changes the core and shows the result.
 fn rearm(core: &Shared, timer: &mut Option<glib::SourceId>, after: Duration, f: fn(&mut Core)) {
     if let Some(timer) = timer.take() {
@@ -1237,6 +1455,10 @@ fn execute(core: &Shared, cmd: Cmd) {
         let monitors = core.borrow().monitors.clone();
         return monitors.into_iter().for_each(|m| m.ask(request.clone()));
     }
+    if let Cmd::Parts(request) = cmd {
+        let parts = core.borrow().parts.clone();
+        return parts.into_iter().for_each(|p| p.ask(request.clone()));
+    }
     if let Cmd::Device(device, settings) = cmd {
         let devices = core.borrow().devices.clone();
         devices.into_iter().for_each(|d| d.answer(device));
@@ -1253,6 +1475,9 @@ fn execute(core: &Shared, cmd: Cmd) {
         return input.into_iter().for_each(|i| i.ask(request.clone()));
     }
     let c = &mut *core.borrow_mut();
+    if let Cmd::Dock(what) = cmd {
+        return use_dock(c, what);
+    }
     let open = c.session.overview;
     let result = match (cmd, c.control.as_mut()) {
         (Cmd::ToggleOverview, Some(control)) => control.toggle_overview().map(drop),
@@ -1769,7 +1994,6 @@ fn try_press(core: &Shared, does: Does) -> Result<(), ControlError> {
             let count = c.session.open_menu.0.wrapping_add(1);
             c.session.open_menu = (count, Some(menu));
         }
-        Does::Bar => c.session.focus_bar = c.session.focus_bar.wrapping_add(1),
         Does::Banner if c.session.banner.is_some() => {
             c.session.on_banner = true;
             // It stays for as long as the user is on it.
@@ -1804,6 +2028,12 @@ fn try_press(core: &Shared, does: Does) -> Result<(), ControlError> {
             {
                 show_level(core, c, "Brightness", level);
             }
+        }
+        Does::Parts { backward, mods } => {
+            let overview = c.session.overview;
+            c.parts
+                .iter()
+                .for_each(|p| p.press(overview, backward, mods));
         }
         Does::SwitchMonitor { mods } => c.monitors.iter().for_each(|m| m.press(mods)),
         Does::NewWindow => {
@@ -2236,6 +2466,110 @@ fn report(written: Result<(), glib::BoolError>) {
     }
 }
 
+/// The windows of an app, the last used one first.
+fn windows_of(c: &Core, id: &str) -> Vec<u64> {
+    let own = c.session.windows.iter();
+    let own = own.filter(|w| w.app.as_deref() == Some(id)).map(|w| w.id);
+    let mut own: Vec<_> = own.collect();
+    let used = c.control.as_ref().map(|c| c.model().mru_order());
+    let used = used.unwrap_or_default();
+    own.sort_by_key(|w| used.iter().position(|u| u == w).unwrap_or(usize::MAX));
+    own
+}
+
+/// Does what was asked for on the dock.
+fn use_dock(c: &mut Core, what: dock::Do) {
+    let Some(prefs) = c.dock.prefs() else {
+        return;
+    };
+    let focused = c.session.windows.iter().find(|w| w.focused).map(|w| w.id);
+    let focused = c.dock.focused(focused);
+    match what {
+        dock::Do::Over(over) => c.dock.point(over),
+        dock::Do::AtEdge(on) => c.dock.point_at_edge(on),
+        dock::Do::Open(uri) => {
+            let none = gio::AppLaunchContext::NONE;
+            if let Err(e) = gio::AppInfo::launch_default_for_uri(&uri, none) {
+                eprintln!("runa-tuna: {uri} did not open: {e}");
+            }
+            leave_overview(c);
+        }
+        dock::Do::Click {
+            app,
+            middle,
+            shift,
+            plain,
+        } => {
+            let action = match (middle, shift) {
+                (false, false) => prefs.click,
+                (false, true) => prefs.shift_click,
+                (true, false) => prefs.middle_click,
+                (true, true) => prefs.shift_middle_click,
+            };
+            let windows = windows_of(c, &app);
+            let plan = dock::plan(action, &windows, focused, plain);
+            if !matches!(plan, Plan::Minimize(_)) {
+                c.dock.minimized(&windows, false);
+            }
+            match plan {
+                Plan::Default => open_app(c, &app, true),
+                Plan::Launch => open_app(c, &app, false),
+                Plan::Activate(window) => {
+                    if let Some(control) = c.control.as_mut() {
+                        let _ = control.activate_window(window);
+                    }
+                    leave_overview(c);
+                }
+                Plan::Minimize(all) => {
+                    c.dock.minimized(&all, true);
+                    for window in all {
+                        if let Some(control) = c.control.as_mut() {
+                            let _ = control.window_action(window, WindowAction::Minimize);
+                        }
+                    }
+                }
+                Plan::Close(all) => {
+                    for window in all {
+                        if let Some(control) = c.control.as_mut() {
+                            let _ = control.close_window(window);
+                        }
+                    }
+                }
+                Plan::Overview => {
+                    if !c.session.overview
+                        && let Some(control) = c.control.as_mut()
+                    {
+                        let _ = control.toggle_overview();
+                    }
+                }
+            }
+        }
+        dock::Do::Scroll {
+            app: Some(app),
+            down,
+        } => {
+            let windows = windows_of(c, &app);
+            if let Some(window) = dock::cycle(&windows, focused, !down)
+                && let Some(control) = c.control.as_mut()
+            {
+                c.dock.minimized(&windows, false);
+                let _ = control.activate_window(window);
+            }
+        }
+        dock::Do::Scroll { app: None, down } => {
+            let all = &c.session.workspaces;
+            let at = all.iter().position(|w| *w == c.session.active_workspace);
+            let to = at.and_then(|at| match down {
+                true => all.get(at + 1),
+                false => all.get(at.checked_sub(1)?),
+            });
+            if let (Some(to), Some(control)) = (to, c.control.as_mut()) {
+                let _ = control.focus_workspace(*to);
+            }
+        }
+    }
+}
+
 /// Focuses the app's most recent window, or starts it. Closes the overview.
 fn open_app(c: &mut Core, id: &str, focus: bool) {
     let running: Vec<u64> = c
@@ -2347,6 +2681,9 @@ fn watch_apps(core: &Shared) {
             c.launcher.set_apps(entries.clone(), classes);
             c.entries = entries;
             c.session.apps = Same::new(shown);
+            if let Some(control) = c.control.as_mut() {
+                control.set_app_resolver(c.launcher.resolver(&c.session.apps));
+            }
             c.session.no_icon = Same::new(no_icon);
             let core = core.clone();
             glib::idle_add_local_once(move || refresh(&core));

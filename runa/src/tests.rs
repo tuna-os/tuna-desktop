@@ -1,6 +1,7 @@
 //! Drives each surface without a window: what it shows, says to assistive technology and sends.
 
 use std::sync::Arc;
+use std::time::Instant;
 
 use rune::edit::{Key, KeyEvent};
 use rune::{Cx, El, Env, Runtime};
@@ -20,6 +21,8 @@ use crate::session::{
     PromptField, Quick, QuickMenu, QuickRow, Redraw, RunCommand, Same, Session, Toggles, Window,
     WindowMenu, WindowRow,
 };
+
+use crate::switcher::{self, Follow, Switcher};
 
 mod launcher;
 /// Notifications, media players and the calendar.
@@ -82,6 +85,7 @@ pub fn session() -> Session {
         launcher: View {
             pages: Same::new(vec![vec![Item::App("editor".into())]]),
             columns: 8,
+            rows: 3,
             pins: true,
             ..Default::default()
         },
@@ -374,18 +378,56 @@ fn the_grid_opens_apps() {
     assert_eq!(grid.click("app-editor"), [Cmd::OpenApp("editor".into())]);
 }
 
-#[test]
-fn the_switcher_names_the_chosen_window() {
-    let switcher = Some((vec![1, 2], Some(2)));
-    let switcher = popup(
-        popups::switcher,
-        Session {
-            switcher,
-            ..session()
+/// Alt+Tab with this on, after the windows of the chosen app have come.
+fn switching(all: bool) -> Session {
+    let mut s = session();
+    s.switcher = Some(Switcher {
+        items: if all {
+            vec![(1, 1), (2, 1)]
+        } else {
+            vec![(1, 2)]
         },
+        chosen: Some(1),
+        all,
+        windows: if all { Vec::new() } else { vec![1, 2] },
+        window: (!all).then_some(1),
+        ..Default::default()
+    });
+    Follow::default().follow(&mut s, Instant::now());
+    s
+}
+
+#[test]
+fn the_switcher_lists_apps_and_their_windows() {
+    let list = popup(switcher::view, switching(false));
+    let read = list.read();
+    assert!(
+        read.contains("\"Text Editor\"") && read.contains("list-item"),
+        "{read}"
     );
-    assert!(switcher.runtime.find("switch-1").is_some());
-    assert!(switcher.read().contains("Two"));
+    let windows = popup(switcher::windows, switching(false));
+    assert!(windows.runtime.find("window-2").is_some());
+    let read = windows.read();
+    assert!(
+        read.contains("\"One\"") && read.contains("\"Two\""),
+        "{read}"
+    );
+    // Icons are only over pictures.
+    let icons = popup(switcher::icons, switching(false));
+    assert!(icons.runtime.find("icons").is_none());
+}
+
+#[test]
+fn the_switcher_lists_windows() {
+    let list = popup(switcher::view, switching(true));
+    assert!(list.runtime.find("switch-1").is_some());
+    let read = list.read();
+    assert!(
+        read.contains("\"One\"") && read.contains("\"Two\""),
+        "{read}"
+    );
+    let icons = popup(switcher::icons, switching(true));
+    assert!(icons.runtime.find("icons").is_some());
 }
 
 #[test]

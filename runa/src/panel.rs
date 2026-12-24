@@ -102,6 +102,9 @@ impl Panel {
             self.held = true;
             tx.focus_when_shown("activities", true);
         }
+        if session.leave_bar != self.session.leave_bar {
+            self.leave(tx);
+        }
         let close = session.overview && !self.session.overview;
         self.session = session.clone();
         let gone = self.is_open(Menu::Input) && self.session.input.current().is_none();

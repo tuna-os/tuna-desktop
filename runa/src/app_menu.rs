@@ -35,13 +35,22 @@ pub struct Menu {
     pub at: Anchor,
 }
 
+/// On which side of its icon a menu is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Side {
+    Above,
+    Below,
+    /// At the right, or at the left without room there.
+    Beside,
+    Left,
+}
+
 /// Where a menu belongs.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Anchor {
     /// The icon on the screen: x, y, width and height.
     pub icon: [f32; 4],
-    /// Above the icon rather than beside it.
-    pub above: bool,
+    pub side: Side,
     /// It was asked for with a key: the first row gets the keyboard.
     pub keyboard: bool,
 }

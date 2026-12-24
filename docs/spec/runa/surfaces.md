@@ -10,14 +10,14 @@ shortcuts. "Missing" is against `tuna-shell-gtk`.
 | Calendar | Month in the user's language and week order, pick a day, its events, world clocks, weather; notifications grouped per app, with pictures, markup and links, Clear; media players with cover art | Week numbers |
 | Banners | Text with markup and links, picture, actions, inline reply, expand, close, sound, per-app settings; critical ones stay, and one waits for a user who is away; Super+N opens it and goes to it | |
 | Search | Installed apps, ranked as the GTK shell does; search providers in GNOME's order and with its settings, which include the calculator and Settings | Results of extensions |
-| Dash | Pinned and running apps, running dots, Show Apps, menus, names, dragging to pin, move and unpin | The dock; Uninstall and store pages in menus |
-| App grid | Pages by wheel, keys, arrows and dots; folders; menus; dragging to move, to make and fill folders, and to the dash | Items moving aside during a drag (a line shows the place), pages following fingers, dropping on another monitor |
-| Window previews | Icon, title, close button, keyboard navigation | Fading in |
-| Alt+Tab | Windows with icon and title | Previews, several windows of an app as one |
+| Dash | Pinned and running apps, running dots, Show Apps, menus, names, dragging to pin, move and unpin; as a [dock](#dock) | Uninstall and store pages in menus |
+| App grid | Pages by wheel, keys, arrows and dots, and that follow fingers on a touchpad; folders; menus; dragging to move, with the others moving aside, to make and fill folders, and to the dash | Swiping pages on a touch screen, dropping on another monitor |
+| Window previews | Icon, title and close button, which fade in; keyboard navigation | |
+| Alt+Tab | Apps with a list of their windows, the windows of one app, or single windows; previews; arrow keys | Choosing with the pointer, as in the GTK shell |
 | Workspace popup, on-screen display | Both; levels over 100 %, labels; numbers on the monitors for Settings | The display on one given monitor |
 | Window menu | All of its rows | |
 | Dialogs | Log out, restart and power off, Run a Command with Tab completion, where `r` or `restart` starts the shell again, each window that doesn't answer, keep display changes, which audio device was plugged in | |
-| Shortcuts | GNOME's for windows, workspaces, the overview, volume, brightness (of all monitors or the one with the pointer), switching monitors (Super+P) and screenshots; the magnifier and its zoom; those of other programs; the list of all of them (Super+?) | A choice of parts with Ctrl+Alt+Tab, the coding agent |
+| Shortcuts | GNOME's for windows, workspaces, the overview, volume, brightness (of all monitors or the one with the pointer), switching monitors (Super+P) and screenshots; the magnifier and its zoom; those of other programs; the list of all of them (Super+?); the choice of parts with Ctrl+Alt+Tab | The coding agent |
 | Screenshots | An area, a monitor or a window, with GNOME's keys; the whole screen or the focused window at once; only to the clipboard where saving is forbidden | [Recording](#screenshots), Open in Gradia; the pointer in a picture, as in the GTK shell |
 | Input source switcher | Super+Space and Shift+Super+Space, with each source's short name | |
 | Input methods | IBus engines as sources, candidates with paging, at the text cursor | Engine settings |
@@ -55,6 +55,16 @@ end of a recording when the screen locks.
 
 The microphone and camera switches of Settings are not Runa's yet either: the GTK shell enforces
 them through PipeWire (`privacy.rs`).
+
+## Dock
+
+`org.tuna.shell.dock`, the settings of Dash to Dock that the GTK shell reads, make the dash a dock
+at any edge (`runa/src/dock.rs`). It is fixed with its space reserved, or hides
+from windows as the compositor reports them and comes back when the pointer pushes against its edge.
+
+- Not done: a dock on every monitor or on a chosen one (`multi-monitor`,
+  `preferred-monitor-by-connector`).
+- The click actions that show an app's windows in the GTK shell's popup open the overview.
 
 ## Accessibility
 
