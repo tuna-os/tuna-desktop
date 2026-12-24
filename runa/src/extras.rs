@@ -20,6 +20,7 @@ use crate::rfkill::{self, RfkillState};
 use crate::services::{Ask, Props, set, watch};
 use crate::session::{Cmd, Quick, QuickMenu, QuickRow, QuickSlide, Slides};
 use crate::updates::{self, Source, Summary};
+use crate::words::{tr, trs};
 use crate::{store, strip_focus_mode, strip_position};
 
 /// How often printers are asked for while quick settings are open.
@@ -466,7 +467,11 @@ impl Extras {
     pub fn status(&self) -> Vec<Status> {
         let mut icons = Vec::new();
         if self.airplane.get().indicator_visible() {
-            icons.push(Status::new(Place::Airplane, rfkill::ICON, rfkill::TITLE));
+            icons.push(Status::new(
+                Place::Airplane,
+                rfkill::ICON,
+                tr(rfkill::TITLE),
+            ));
         }
         if let Some(c) = &self.caffeine {
             let on = c.core.borrow().is_on();
@@ -523,7 +528,7 @@ fn extra(e: Extra) -> Cmd {
 fn airplane(state: RfkillState) -> Option<Quick> {
     state.toggle_visible().then(|| Quick {
         key: "airplane",
-        title: rfkill::TITLE,
+        title: trs(rfkill::TITLE),
         subtitle: None,
         icon: rfkill::ICON.into(),
         on: state.toggle_checked(),
@@ -538,7 +543,7 @@ fn keyboard(state: KeyboardState, lit: i32) -> Option<Quick> {
     let current = kbd_backlight::level_for_brightness(brightness, levels);
     let row = |level: kbd_backlight::Level| QuickRow {
         icon: level.icon().into(),
-        label: level.label().into(),
+        label: tr(level.label()),
         checked: current == Some(level),
         cmd: Some(extra(Extra::Keyboard(kbd_backlight::brightness_for_level(
             level, levels,
@@ -552,18 +557,18 @@ fn keyboard(state: KeyboardState, lit: i32) -> Option<Quick> {
     let click = kbd_backlight::click_brightness(state.checked(), lit);
     Some(Quick {
         key: "keyboard-backlight",
-        title: kbd_backlight::TITLE,
+        title: trs(kbd_backlight::TITLE),
         subtitle: None,
         icon: kbd_backlight::ICON.into(),
         on: state.checked(),
         cmd: extra(Extra::Keyboard(click)),
         menu: Some(QuickMenu {
             icon: kbd_backlight::ICON.into(),
-            title: kbd_backlight::TITLE.into(),
+            title: tr(kbd_backlight::TITLE),
             rows: offered.map(row).collect(),
             slides: slides
                 .then(|| QuickSlide {
-                    label: kbd_backlight::SLIDER_NAME.into(),
+                    label: tr(kbd_backlight::SLIDER_NAME),
                     percent: f64::from(brightness),
                     what: Slides::Keyboard,
                 })
@@ -666,7 +671,7 @@ fn printers_quick(known: Option<&Result<Snapshot, CupsError>>) -> Quick {
             title: "Printers".into(),
             rows: rows.collect(),
             empty: match known {
-                None => "Loading…",
+                None => trs("Loading…"),
                 Some(Ok(_)) => "No Printers",
                 Some(Err(e)) => e.title(),
             },

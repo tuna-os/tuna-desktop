@@ -13,6 +13,7 @@ use crate::keynav::{self, Step};
 use crate::launcher::{Do, Folder, Item, View};
 use crate::session::{Cmd, Cmds, Session};
 use crate::turning::{Turn, Turning};
+use crate::words::tr_or;
 
 pub struct Sheet {
     pub session: Arc<Session>,
@@ -233,12 +234,16 @@ fn folder_view(s: &Sheet, folder: &Folder) -> El {
                 .color(shell::overview_text())
                 .max_w(500.0)
                 .role("heading");
-            (name, "Rename Folder", "document-edit-symbolic")
+            (
+                name,
+                tr_or("Edit folder name", "Rename Folder"),
+                "document-edit-symbolic",
+            )
         }
         Some(edit) => {
             let field = text_input(edit, shell::folder_name())
                 .key("name")
-                .label("Folder Name")
+                .label(tr_or("Folder name", "Folder Name"))
                 .single_line()
                 .grow(1.0)
                 .color(shell::overview_text())
@@ -254,12 +259,12 @@ fn folder_view(s: &Sheet, folder: &Folder) -> El {
                 });
             (
                 shell::folder_entry().child(field),
-                "Save Name",
+                "Save Name".to_owned(),
                 "object-select-symbolic",
             )
         }
     };
-    let button = shell::folder_button("rename", label, icon)
+    let button = shell::folder_button("rename", &label, icon)
         .on_press(|s: &mut Sheet, tx: &mut Tx| s.rename(tx));
     let head = row()
         .size(card_width, HEAD)

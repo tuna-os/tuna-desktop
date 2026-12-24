@@ -13,6 +13,7 @@ use gio::prelude::*;
 use glib::Variant;
 
 use crate::session::{BusyApp, PowerAction};
+use crate::words::ntr;
 
 const NAME: &str = "org.gnome.SessionManager";
 const PATH: &str = "/org/gnome/SessionManager";
@@ -239,15 +240,23 @@ async fn busy_app(bus: &gio::DBusConnection, path: &str) -> Option<BusyApp> {
 /// What the dialog says with `left` of `total` seconds to go.
 pub fn countdown(action: PowerAction, total: u32, left: u32) -> String {
     let left = rounded(total, left);
-    let unit = if left == 1 { "second" } else { "seconds" };
+    let left = left.into();
     match action {
-        PowerAction::Restart => {
-            format!("The system will restart automatically in {left} {unit}")
-        }
-        PowerAction::PowerOff => {
-            format!("The system will power off automatically in {left} {unit}")
-        }
-        _ => format!("You will be logged out automatically in {left} {unit}"),
+        PowerAction::Restart => ntr(
+            "The system will restart automatically in %d second",
+            "The system will restart automatically in %d seconds",
+            left,
+        ),
+        PowerAction::PowerOff => ntr(
+            "The system will power off automatically in %d second",
+            "The system will power off automatically in %d seconds",
+            left,
+        ),
+        _ => ntr(
+            "You will be logged out automatically in %d second",
+            "You will be logged out automatically in %d seconds",
+            left,
+        ),
     }
 }
 

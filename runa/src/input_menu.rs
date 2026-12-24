@@ -8,6 +8,7 @@ use crate::keyboard::{plain_row, source_row};
 use crate::panel::MenuState;
 use crate::services::Ask;
 use crate::session::{Cmd, Session};
+use crate::words::tr;
 
 const WIDTH: f32 = 280.0;
 const PADDING: f32 = 6.0;
@@ -26,12 +27,12 @@ pub fn view(m: &MenuState, cx: &mut Cx<MenuState>) -> El {
         let row = source_row(&key, &source.name, Some(&source.short), source.current);
         m.does(row, Cmd::Input(Request::Choose(i)))
     });
-    let layout = plain_row("show-layout", "Show Keyboard Layout");
-    let settings = plain_row("keyboard-settings", "Keyboard Settings");
+    let layout = plain_row("show-layout", &tr("Show Keyboard Layout"));
+    let settings = plain_row("keyboard-settings", &tr("Keyboard Settings"));
     let content = col()
         .w_full()
         .role("menu")
-        .label("Keyboard")
+        .label(tr("Keyboard"))
         .children(rows)
         .child(shell::window_menu_line())
         .child(m.does(layout, Cmd::Input(Request::ShowLayout)))

@@ -73,6 +73,7 @@ fn menu(
         day: None,
         open_groups: Default::default(),
         unfolded: None,
+        editing: false,
         tray: None,
         shown: true,
         keyboard: true,

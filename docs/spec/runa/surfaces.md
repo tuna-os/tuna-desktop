@@ -6,8 +6,8 @@ shortcuts. "Missing" is against `tuna-shell-gtk`.
 | Surface | Done | Missing |
 |---|---|---|
 | Top bar | Activities with workspace dots, clock in GNOME's formats, input source with its menu, accessibility and system buttons, other programs' [tray icons](#tray-icons) with their menus, what uses the microphone, the camera, the screen or the location, Stop Screen Sharing, the battery with its percentage, and the smaller indicators | An IBus engine's own settings in the input source menu, extensions, the Thunderbolt indicator, a submenu of the tray with the Right and Left keys |
-| Quick settings | Sound with its inputs and outputs and the sound when the volume changes, microphone, brightness, keyboard backlight, networks, mobile networks, Bluetooth, airplane mode, power mode, printers, window layouts, updates, Dark Style, Night Light, Do Not Disturb, Caffeine, screenshot, Tuna Settings, lock, power menu | The user's own order of the tiles |
-| Calendar | Month in the user's language and week order, pick a day, its events, world clocks, weather; notifications grouped per app, with pictures, markup and links, Clear; media players with cover art | Week numbers |
+| Quick settings | Sound with its inputs and outputs and the sound when the volume changes, microphone, brightness, keyboard backlight, networks, mobile networks, Bluetooth, airplane mode, power mode, printers, window layouts, updates, Dark Style, Night Light, Do Not Disturb, Caffeine, screenshot, Tuna Settings, lock, power menu; the user's own order and hidden toggles, with [their editor](#quick-settings) | Auto Rotate |
+| Calendar | Month in the user's language and week order, with week numbers for who wants them (`show-weekdate`), pick a day, its events, world clocks, weather; notifications grouped per app, with pictures, markup and links, Clear; media players with cover art | |
 | Banners | Text with markup and links, picture, actions, inline reply, expand, close, sound, per-app settings; critical ones stay, and one waits for a user who is away; Super+N opens it and goes to it | |
 | Search | Installed apps, ranked as the GTK shell does; search providers in GNOME's order and with its settings, which include the calculator and Settings | Results of extensions |
 | Dash | Pinned and running apps, running dots, Show Apps, menus, names, dragging to pin, move and unpin; as a [dock](#dock) | Uninstall and store pages in menus |
@@ -81,12 +81,32 @@ from windows as the compositor reports them and comes back when the pointer push
 - Text follows `text-scaling-factor`, and what holds it grows. Without `enable-animations` nothing
   moves. All of it is `adw::shell::Look`, and follows the settings at once.
 
-Also missing across all surfaces: blur, and translations but for what follows.
+Also missing across all surfaces: blur, and a mirrored layout for languages written from the right.
+
+## Languages
 
 Runa takes the language, first weekday and date formats of the user's locale (`runa/src/dates.rs`),
-and its words from GNOME Shell's translations, as the GTK shell does: a text goes through `tr`, `ntr`
-or `ptr` of `runa/src/words.rs`. The clock, calendar, notifications and banners do. The other
-surfaces are still in English.
+and its words from GNOME Shell's translations: a text goes through `tr`, `ntr`, `ptr` or one of their
+sisters in `runa/src/words.rs`. This goes for what screen readers say too, and is more than the GTK
+shell translates.
+
+- `runa/data/gnome-shell-msgids.tsv` lists the texts GNOME Shell 51 has. The tests of `words.rs` fail
+  for a text that is looked up but isn't in it, and for one of GNOME's that is left in English.
+- Where the English of the two shells differs, `tr_or` shows the GTK shell's to who reads English and
+  looks GNOME's up for everybody else.
+- What GNOME has no text for stays in English, such as Printers, Updates, Caffeine, window layouts
+  and the editor of quick settings.
+- The lock screen and the questions for passwords are in English until their
+  [security review](prompts.md).
+
+## Quick settings
+
+`org.tuna.shell.quick-settings` has the user's own toggles, with the rules of the GTK shell
+(`crates/shell-gtk/src/quick_layout.rs`, `docs/settings-map.md`). With `editable`, `layout` is their
+order, `hidden` is what isn't shown, and an Edit button puts the editor (`runa/src/tiles.rs`) in the
+place of the toggles. It shows a change before the settings have it. The order and the
+hidden toggles stay stored, but don't count, while `editable` is off. Ids that Runa doesn't know, of
+extensions and Auto Rotate, keep their place.
 
 ## Settings the compositor carries out
 

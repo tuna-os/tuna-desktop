@@ -6,6 +6,7 @@ use std::time::Instant;
 use rune::edit::{Key, KeyEvent};
 use rune::{Cx, El, Env, Runtime};
 
+use crate::dates::Dates;
 use crate::dialogs::{self, Run};
 use crate::keynav::Keys;
 use crate::launcher::{Do, Item, View};
@@ -203,6 +204,7 @@ pub fn menu(view: fn(&MenuState, &mut Cx<MenuState>) -> El, s: Session) -> Surfa
         day: None,
         open_groups: Default::default(),
         unfolded: None,
+        editing: false,
         tray: None,
         shown: true,
         keyboard: false,
@@ -332,6 +334,29 @@ fn the_calendar_turns_pages_and_comes_back() {
     assert_eq!(menu.runtime.state.month, 1);
     menu.click("today");
     assert_eq!(menu.runtime.state.month, 0);
+}
+
+#[test]
+fn weeks_get_numbers_when_the_user_wants_them() {
+    let plain = menu(panel::date_menu, session());
+    assert!(plain.runtime.find("week-0").is_none());
+    let today = jiff::ZonedDateTime::now().date();
+    let plain = panel::date_size(&session(), Some(today));
+    let mut dates = Dates::default();
+    dates.numbered = true;
+    let numbered = Session {
+        dates: Same::new(dates),
+        ..session()
+    };
+    let wider = panel::date_size(&numbered, Some(today));
+    assert_eq!(wider.0 - plain.0, adw::shell::week_number_width());
+    let mut menu = menu(panel::date_menu, numbered);
+    assert!(menu.runtime.find("week-0").is_some());
+    assert!(menu.runtime.find("week-5").is_some());
+    assert!(menu.runtime.find("week-6").is_none());
+    // The days are still theirs.
+    menu.click("next-month");
+    assert_eq!(menu.runtime.state.month, 1);
 }
 
 #[test]

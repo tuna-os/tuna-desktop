@@ -58,3 +58,7 @@ dock	59-dock	360,700,560,100	=	1.0
 dock-extended	61-dock-extended	1190,32,90,768	=	0.9
 dock-floating	62-dock-floating	0,0,1280,800	=	0.6
 # 60-dock-left isn't scored: the GTK shell cuts off the end of a dock at the left edge.
+# The numbers themselves aren't scored: the GTK shell writes them as plain text, and Runa as GNOME does.
+days-beside-week-numbers	50-week-numbers	735,165,268,240	744,165,268,240	1.9
+own-quick-settings	51-own-quick-settings	860,32,420,140	=	4.0
+quick-settings-editor	52-quick-settings-editor	870,104,400,400	=	8.7

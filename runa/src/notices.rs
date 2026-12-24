@@ -15,7 +15,7 @@ use crate::dates::ago;
 use crate::lock_notifications::MediaAction;
 use crate::panel::MenuState;
 use crate::session::{Cmd, Same, Session};
-use crate::words::{ntr, tr};
+use crate::words::tr;
 
 /// An icon another program asked for, once it is loaded.
 #[derive(Clone, Default, PartialEq)]
@@ -299,7 +299,7 @@ fn group(m: &MenuState, g: &Group) -> El {
     let key = g.key.clone();
     let collapse = shell::message_button(
         &format!("collapse-{}", newest.id),
-        &tr("Collapse"),
+        "Collapse",
         "group-collapse-symbolic",
     )
     .on_press(move |m: &mut MenuState| _ = m.open_groups.remove(&key));
@@ -328,7 +328,10 @@ fn stack(g: &Group, name: &str, number: Option<El>) -> El {
     message.body = body(newest, BODY_LINES, false);
     let top = shell::message(message).radius(shell::MESSAGE_RADIUS);
     let count = ids.len() as u64;
-    let said = ntr("%d notification", "%d notifications", count);
+    let said = match count {
+        1 => "1 notification".to_owned(),
+        n => format!("{n} notifications"),
+    };
     let key = g.key.clone();
     shell::message_stack(top, g.notices.len())
         .key(format!("stack-{}", newest.id))
@@ -400,11 +403,9 @@ fn player(m: &MenuState, p: &Player) -> El {
     let button = |name: &str, label: &str, icon: &str, enabled, action| {
         let id = p.id.clone();
         let key = format!("{name}-{id}");
-        shell::message_control(&key, &tr(label), icon, enabled).on_press(
-            move |m: &mut MenuState| {
-                m.send(Cmd::Media(id.clone(), action));
-            },
-        )
+        shell::message_control(&key, label, icon, enabled).on_press(move |m: &mut MenuState| {
+            m.send(Cmd::Media(id.clone(), action));
+        })
     };
     let (label, icon) = match p.playing {
         true => ("Pause", "media-playback-pause-symbolic"),

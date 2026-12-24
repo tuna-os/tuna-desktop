@@ -10,7 +10,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use gio::prelude::*;
-use tuna_shell_control::gsettings::{self, settings};
+use tuna_shell_control::gsettings::settings;
 use tuna_shell_control::{
     CloseDialogResponse, CommandStatus, MAX_WINDOW_ICON_GEOMETRIES, WindowAction,
     WindowIconGeometry,
@@ -58,7 +58,9 @@ use crate::shell_dbus::{AcceleratorRequest, Service};
 use crate::shortcuts::{self, Does};
 use crate::shortcuts_overlay;
 use crate::switcher::{Follow, Switcher};
+use crate::tiles::{self, Tiles};
 use crate::tray::Tray;
+use crate::words::{ntr, ptr, ptrs, tr, tr_or, trs};
 use crate::{bus_names, keybindings, tray_switch};
 
 /// `osdWindow.HIDE_TIMEOUT` of GNOME Shell 51, and the workspace popup's `DISPLAY_TIMEOUT`.
@@ -137,6 +139,8 @@ struct Core {
     color: Option<gio::Settings>,
     notifications: Option<gio::Settings>,
     shell: Option<gio::Settings>,
+    /// The user's own order of quick settings.
+    tiles: Option<gio::Settings>,
     launcher: Launcher,
     undo: Undo,
     osd_timer: Option<glib::SourceId>,
@@ -276,6 +280,7 @@ fn run(
         color: settings("org.gnome.settings-daemon.plugins.color"),
         notifications: settings("org.gnome.desktop.notifications"),
         shell: settings("org.gnome.shell"),
+        tiles: settings(tiles::SCHEMA),
         launcher,
         undo: undo.clone(),
         osd_timer: None,
@@ -627,6 +632,7 @@ fn refresh(core: &Shared) {
         night_light: boolean(&c.color, "night-light-enabled"),
         do_not_disturb: boolean(&c.notifications, "show-banners").map(|show| !show),
     };
+    c.session.tiles = Tiles::read(c.tiles.as_ref());
     if let Some(services) = &c.services {
         let extras = c.extras.as_ref();
         c.session.quick = services.quick(extras.map(|e| e.printers()));
@@ -634,8 +640,8 @@ fn refresh(core: &Shared) {
         let located = c.located.iter();
         let located = located.map(|icon| Status::private(Place::Location, icon, "Location in use"));
         let night = c.session.toggles.night_light == Some(true);
-        let night =
-            night.then(|| Status::new(Place::NightLight, "night-light-symbolic", "Night Light"));
+        let night = night
+            .then(|| Status::new(Place::NightLight, "night-light-symbolic", tr("Night Light")));
         let recording = c.sharing.recording().then(|| {
             let label = "Screen is being recorded";
             Status::private(Place::Recording, "media-record-symbolic", label)
@@ -838,10 +844,10 @@ fn read_control(control: &ControlClient, launcher: &Launcher, session: &mut Sess
 fn tell_undoable(center: &Mutex<NotificationCenter>, text: &str) -> u64 {
     let undo = NotificationAction {
         id: launcher::UNDO.into(),
-        label: "Undo".into(),
+        label: tr("Undo"),
     };
     let mut center = center.lock().unwrap_or_else(|e| e.into_inner());
-    let id = center.notify("System", text, "", vec![undo], Urgency::Normal, None);
+    let id = center.notify(&tr("System"), text, "", vec![undo], Urgency::Normal, None);
     center.set_source(id, "emblem-system-symbolic", "");
     id
 }
@@ -1017,10 +1023,20 @@ fn keep_banner(core: &Shared, c: &mut Core, then: Option<Duration>) {
     }
 }
 
+/// Changes the user's toggles as they are stored now.
+fn edit_tiles(c: &Core, edit: impl Fn(&mut Tiles)) {
+    let mut tiles = Tiles::read(c.tiles.as_ref());
+    edit(&mut tiles);
+    c.tiles.iter().for_each(|s| report(tiles.write(s)));
+}
+
 fn read_dates(calendar: Option<&gio::Settings>) -> Dates {
     const KEY: &str = "week-start-day";
     let start = calendar.filter(|s| has(s, KEY)).map(|s| s.string(KEY));
-    Dates::of_locale(&start.unwrap_or_default())
+    let numbered = calendar
+        .filter(|s| has(s, "show-weekdate"))
+        .is_some_and(|s| s.boolean("show-weekdate"));
+    Dates::of_locale(&start.unwrap_or_default(), numbered)
 }
 
 fn clock_settings(s: &gio::Settings) -> ClockSettings {
@@ -1143,7 +1159,7 @@ fn tick_clock(core: &Shared) {
 fn watch_settings(core: &Shared) {
     let all = {
         let c = core.borrow();
-        [&c.interface, &c.color, &c.notifications, &c.shell].map(Clone::clone)
+        [&c.interface, &c.color, &c.notifications, &c.shell, &c.tiles].map(Clone::clone)
     };
     for s in all.into_iter().flatten() {
         let core = core.clone();
@@ -1545,6 +1561,14 @@ fn execute(core: &Shared, cmd: Cmd) {
                 .for_each(|s| report(s.set_boolean("show-banners", !on)));
             Ok(())
         }
+        (Cmd::HideTile(id, hide), _) => {
+            edit_tiles(c, |t| t.hide(id, hide));
+            Ok(())
+        }
+        (Cmd::MoveTile(id, way), _) => {
+            edit_tiles(c, |t| t.shift(id, way));
+            Ok(())
+        }
         (Cmd::QuickOpened, _) => {
             c.services.iter().for_each(|s| s.read_backlight());
             c.extras.iter().for_each(|e| e.shown(true));
@@ -1778,35 +1802,36 @@ fn show_dialogs(c: &mut Core) {
     let ending = c.ending.as_ref().map(|(wanted, left)| {
         let action = wanted.action;
         let (title, button) = match action {
-            PowerAction::Restart => ("Restart", "Restart"),
-            PowerAction::PowerOff => ("Power Off", "Power Off"),
-            _ => ("Log Out", "Log Out"),
+            PowerAction::Restart => (ptr("title", "Restart"), ptrs("button", "Restart")),
+            PowerAction::PowerOff => (ptr("title", "Power Off"), ptrs("button", "Power Off")),
+            _ => (ptr("title", "Log Out"), ptrs("button", "Log Out")),
         };
         Dialog {
-            title: title.into(),
+            title,
             body: power::countdown(action, wanted.seconds, *left),
             busy: wanted.busy.clone(),
             buttons: vec![
-                ("Cancel", Cmd::EndSession(None)),
+                (trs("Cancel"), Cmd::EndSession(None)),
                 (button, Cmd::EndSession(Some(action))),
             ],
             default: 0,
             cancel: Cmd::EndSession(None),
         }
     });
-    let displays = c.displays.map(|left| {
-        let unit = if left == 1 { "second" } else { "seconds" };
-        Dialog {
-            title: "Keep these display settings?".into(),
-            body: format!("Settings changes will revert in {left} {unit}"),
-            busy: Vec::new(),
-            buttons: vec![
-                ("Revert Settings", Cmd::KeepDisplays(false)),
-                ("Keep Changes", Cmd::KeepDisplays(true)),
-            ],
-            default: 1,
-            cancel: Cmd::KeepDisplays(false),
-        }
+    let displays = c.displays.map(|left| Dialog {
+        title: tr("Keep these display settings?"),
+        body: ntr(
+            "Settings changes will revert in %d second",
+            "Settings changes will revert in %d seconds",
+            left.into(),
+        ),
+        busy: Vec::new(),
+        buttons: vec![
+            (trs("Revert Settings"), Cmd::KeepDisplays(false)),
+            (trs("Keep Changes"), Cmd::KeepDisplays(true)),
+        ],
+        default: 1,
+        cancel: Cmd::KeepDisplays(false),
     });
     // The screen may be unusable until the displays are back, and the session is about to end.
     c.session.dialog = displays.or(ending);
@@ -1821,18 +1846,22 @@ fn show_dialogs(c: &mut Core) {
         let name = r.app_id.as_deref().map(|id| {
             let ids: Vec<&str> = c.session.apps.iter().map(|a| a.id.as_str()).collect();
             let app = c.launcher.app_of(id, &ids).and_then(|id| c.session.app(id));
-            app.map_or(id, |a| &a.name)
+            app.map_or(id, |a| &a.name).to_owned()
         });
         let (x, y, w, h) = (r.x, r.y, r.width, r.height);
         let dialog = Dialog {
-            title: format!("“{}” Is Not Responding", name.unwrap_or("Unknown")),
-            body: "You may choose to wait a short while for it to continue or force the app to \
-                   quit entirely"
-                .into(),
+            title: tr("“%s” Is Not Responding").replacen(
+                "%s",
+                &name.unwrap_or_else(|| ptr("program", "Unknown")),
+                1,
+            ),
+            body: tr(
+                "You may choose to wait a short while for it to continue or force the app to quit entirely",
+            ),
             busy: Vec::new(),
             buttons: vec![
-                ("Force Quit", Cmd::ForceQuit(r.window, true)),
-                ("Wait", Cmd::ForceQuit(r.window, false)),
+                (trs("Force Quit"), Cmd::ForceQuit(r.window, true)),
+                (trs("Wait"), Cmd::ForceQuit(r.window, false)),
             ],
             default: 0,
             cancel: Cmd::ForceQuit(r.window, false),
@@ -1888,21 +1917,31 @@ fn window_menu(r: &WindowMenuRequest) -> WindowMenu {
         cmd,
     };
     let does = |label, action| row(label, Cmd::CloseWindowMenu(Some((r.window, action))));
-    let size = if r.maximized { "Restore" } else { "Maximize" };
+    let size = if r.maximized {
+        trs("Restore")
+    } else {
+        trs("Maximize")
+    };
     let mut rows = vec![
-        row("Take Screenshot", Cmd::Screenshot(Some(r.window))),
-        does("Hide", WindowAction::Minimize),
+        row(
+            ptrs("window-menu", "Take Screenshot"),
+            Cmd::Screenshot(Some(r.window)),
+        ),
+        does(trs("Hide"), WindowAction::Minimize),
         does(size, WindowAction::ToggleMaximize),
-        does("Move", WindowAction::Move),
-        does("Resize", WindowAction::Resize),
+        does(trs("Move"), WindowAction::Move),
+        does(trs("Resize"), WindowAction::Resize),
         WindowRow {
             enabled: !r.maximized,
             checked: r.above,
-            ..does("Always on Top", WindowAction::ToggleAbove)
+            ..does(trs("Always on Top"), WindowAction::ToggleAbove)
         },
         WindowRow {
             checked: r.sticky,
-            ..does("Always on Visible Workspace", WindowAction::ToggleSticky)
+            ..does(
+                trs("Always on Visible Workspace"),
+                WindowAction::ToggleSticky,
+            )
         },
     ];
     if let Some(floated) = r.mosaic_floated {
@@ -1915,13 +1954,13 @@ fn window_menu(r: &WindowMenuRequest) -> WindowMenu {
     // A window on every workspace has nowhere to go.
     if r.workspace_left && !r.sticky {
         let left = WindowAction::MoveToWorkspaceLeft;
-        rows.push(does("Move to Workspace Left", left));
+        rows.push(does(trs("Move to Workspace Left"), left));
     }
     if r.workspace_right && !r.sticky {
         let right = WindowAction::MoveToWorkspaceRight;
-        rows.push(does("Move to Workspace Right", right));
+        rows.push(does(trs("Move to Workspace Right"), right));
     }
-    let close = row("Close", Cmd::CloseWindow(r.window));
+    let close = row(trs("Close"), Cmd::CloseWindow(r.window));
     let mut rows: Vec<_> = rows.into_iter().map(Some).collect();
     rows.extend([None, Some(close)]);
     WindowMenu {
@@ -2002,7 +2041,7 @@ fn try_press(core: &Shared, does: Does) -> Result<(), ControlError> {
         Does::Volume(change, quiet) => {
             let services = c.services.as_ref();
             if let Some(level) = services.and_then(|s| s.volume_key(change, quiet)) {
-                show_level(core, c, "Volume", level);
+                show_level(core, c, &tr("Volume"), level);
             }
         }
         Does::Brightness(step, here) => {
@@ -2015,7 +2054,7 @@ fn try_press(core: &Shared, does: Does) -> Result<(), ControlError> {
                 let core = core.clone();
                 move |percent| {
                     let level = brightness_level(percent);
-                    show_level(&core, &mut core.borrow_mut(), "Brightness", level);
+                    show_level(&core, &mut core.borrow_mut(), &tr("Brightness"), level);
                     refresh(&core);
                 }
             };
@@ -2026,7 +2065,7 @@ fn try_press(core: &Shared, does: Does) -> Result<(), ControlError> {
                 && !here
                 && let Some(level) = c.services.as_ref().and_then(|s| s.brightness_key(step))
             {
-                show_level(core, c, "Brightness", level);
+                show_level(core, c, &tr("Brightness"), level);
             }
         }
         Does::Parts { backward, mods } => {
@@ -2437,7 +2476,12 @@ fn taken(core: &Shared, taken: Option<Taken>) {
             None => file.as_ref().and_then(|f| f.file_name()),
         };
         let body = name.map_or_else(
-            || "You can paste the image from the clipboard.".to_owned(),
+            || {
+                tr_or(
+                    "You can paste the image from the clipboard",
+                    "You can paste the image from the clipboard.",
+                )
+            },
             |name| name.to_string_lossy().into_owned(),
         );
         if let Some(image) = image {
@@ -2446,10 +2490,10 @@ fn taken(core: &Shared, taken: Option<Taken>) {
             *copy = (copy.0.wrapping_add(1), Some(Same::new(image)));
         }
         let mut center = c.center.lock().unwrap_or_else(|e| e.into_inner());
-        let title = "Screenshot captured";
+        let title = tr_or("Screenshot Captured", "Screenshot captured");
         let id = center.notify(
-            "Screenshot",
-            title,
+            &tr_or("Screen Capture", "Screenshot"),
+            &title,
             &body,
             Vec::new(),
             Urgency::Normal,

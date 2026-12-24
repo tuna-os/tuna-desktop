@@ -30,6 +30,8 @@ use crate::secret::{Typed, never};
 use crate::services::Ask;
 use crate::shortcuts_overlay::Entry;
 use crate::switcher::Switcher;
+use crate::quick_layout::QsMove;
+use crate::tiles::Tiles;
 use crate::tray::{TrayAsk, TrayItem};
 
 /// An installed application.
@@ -315,6 +317,8 @@ pub struct Session {
     pub quick: Vec<Quick>,
     /// The toggles that come after those of the desktop.
     pub more: Vec<Quick>,
+    /// The user's order of all of them, and those they hid.
+    pub tiles: Tiles,
     /// The icons of the top bar's system button, but for the power.
     pub status: Vec<Status>,
     /// Another program sees the screen, and can be stopped.
@@ -718,6 +722,10 @@ pub enum Cmd {
     /// Quick settings have been opened.
     QuickOpened,
     QuickClosed,
+    /// Hides this toggle of quick settings, or shows it again.
+    HideTile(&'static str, bool),
+    /// Moves it within its group.
+    MoveTile(&'static str, QsMove),
     /// The slider of the volume (true) or the microphone was let go.
     Slid(bool),
     /// Ends all sharing of the screen.

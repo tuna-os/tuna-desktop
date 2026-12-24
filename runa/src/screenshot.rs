@@ -16,6 +16,7 @@ use crate::screenshot_rules::{Grab, HANDLE, drag, hit, initially_selected};
 use crate::screenshot_screens::{layout, neighbour, selected_on_open};
 use crate::screenshot_selection::{Direction, Rect, SelectionKeys, initial_selection};
 use crate::session::{Cmd, Cmds, Same, Session};
+use crate::words::{tr, tr_or, trs};
 
 const PANEL: (f32, f32) = (329.0, 168.0);
 /// Under the panel.
@@ -42,19 +43,19 @@ impl Mode {
             (
                 Self::Area,
                 "area",
-                "Selection",
+                trs("Selection"),
                 "screenshot-ui-area-symbolic",
             ),
             (
                 Self::Screen,
                 "screen",
-                "Screen",
+                trs("Screen"),
                 "screenshot-ui-display-symbolic",
             ),
             (
                 Self::Window,
                 "window",
-                "Window",
+                trs("Window"),
                 "screenshot-ui-window-symbolic",
             ),
         ]
@@ -531,7 +532,7 @@ fn panel(t: &Tool) -> El {
         .child(
             small(
                 "record",
-                "Record Screen",
+                &tr("Record Screen"),
                 "camera-web-symbolic",
                 false,
                 faint,
@@ -539,13 +540,13 @@ fn panel(t: &Tool) -> El {
             .disabled(true)
             .preserve_focus_on_press(true),
         );
-    let capture = button("capture", "Capture")
+    let capture = button("capture", &tr("Capture"))
         .size(48.0, 48.0)
         .radius(24.0)
         .border(4.0, Color::WHITE)
         .child(el().size(32.0, 32.0).radius(16.0).fill(Color::WHITE))
         .on_press(|t: &mut Tool| t.capture());
-    let pointer = button("show-pointer", "Show Pointer")
+    let pointer = button("show-pointer", &tr("Show Pointer"))
         .a11y_selected(t.pointer)
         .size(40.0, 40.0)
         .radius(20.0)
@@ -573,7 +574,7 @@ fn panel(t: &Tool) -> El {
     col()
         .key("screenshot-panel")
         .role("toolbar")
-        .label("Screenshot")
+        .label(tr_or("Screen Capture", "Screenshot"))
         .hit()
         .size(PANEL.0, PANEL.1)
         .px(18.0)
@@ -593,7 +594,7 @@ fn window(t: &Tool, open: &Frozen, i: usize, accent: Color) -> El {
     let on = t.window == Some(i);
     let (w, h) = (px(shot.slot.w).max(1.0), px(shot.slot.h).max(1.0));
     let title = match shot.title.as_str() {
-        "" => "Window",
+        "" => &tr("Window"),
         title => title,
     };
     let border = if on { accent } else { accent.alpha(0.0) };
@@ -663,7 +664,7 @@ pub fn view(t: &Tool, cx: &mut Cx<Tool>) -> El {
         ((size.0 - PANEL.0) / 2.0).floor(),
         size.1 - PANEL_BOTTOM - PANEL.1,
     );
-    let close = button("close-screenshot", "Close")
+    let close = button("close-screenshot", &tr("Close"))
         .absolute(at.0 + PANEL.0 - 30.0, at.1 - 18.0)
         .size(CLOSE, CLOSE)
         .radius(CLOSE / 2.0)
@@ -682,7 +683,7 @@ pub fn view(t: &Tool, cx: &mut Cx<Tool>) -> El {
         .on_press(|t: &mut Tool| t.ask(Shot::Close));
     el().key("screenshot")
         .role("dialog")
-        .label("Screenshot")
+        .label(tr_or("Screen Capture", "Screenshot"))
         .size(size.0, size.1)
         .focusable(true)
         .on_key_preview(|t: &mut Tool, key, _| t.key(key))
