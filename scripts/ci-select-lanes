@@ -307,6 +307,10 @@ CODE_OWNED = [
     ("crates/compositor/src/background_effect.rs", ["blur-parity"]),
     # Scene::with_blur integrates the effect into compositor rendering.
     ("crates/compositor/src/runtime.rs", ["blur-parity"]),
+    # Blur my Shell's static blur (G-SHELL-BLUR-STATIC): the wallpaper's
+    # blurred copies, and the shell's keys on the wire.
+    ("crates/compositor/src/wallpaper.rs", ["blur-parity"]),
+    ("crates/shell-control-schema/src/features/static_blur.rs", ["blur-parity"]),
     # A real browser's tab drag runs only there (G-TOPLEVEL-DRAG-BROWSER);
     # gtk-shell's G-TOPLEVEL-DRAG drives a probe client. The jump to
     # another output needs two: hotplug's D-TOPLEVEL-DRAG-MONITOR.

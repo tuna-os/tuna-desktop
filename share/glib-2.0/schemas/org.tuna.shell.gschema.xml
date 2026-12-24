@@ -1380,6 +1380,15 @@
       <default>'pipeline_default'</default>
       <summary>The pipeline in the dark style</summary>
     </key>
+    <key name="static-blur" type="b">
+      <default>true</default>
+      <summary>Blur only the wallpaper behind the top bar</summary>
+      <description>
+        Show the wallpaper blurred once instead of blurring what is on
+        screen in every frame: windows do not show through. When false,
+        and wherever the still picture cannot be drawn, the blur is live.
+      </description>
+    </key>
   </schema>
   <schema id="org.tuna.shell.blur-my-shell.dash-to-dock" path="/org/gnome/shell/extensions/blur-my-shell/dash-to-dock/">
     <key name="blur" type="b">
@@ -1404,7 +1413,12 @@
     </key>
     <key name="static-blur" type="b">
       <default>true</default>
-      <summary>Blur only the wallpaper (not read: Tuna's blur is live)</summary>
+      <summary>Blur only the wallpaper behind the dash and dock</summary>
+      <description>
+        Show the wallpaper blurred once instead of blurring what is on
+        screen in every frame: windows do not show through. When false,
+        and wherever the still picture cannot be drawn, the blur is live.
+      </description>
     </key>
     <key name="style-dash-to-dock" type="i">
       <default>3</default>

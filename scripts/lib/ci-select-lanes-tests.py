@@ -472,6 +472,10 @@ class Selection(unittest.TestCase):
         for path in ("crates/shell-gtk/src/services.rs", "scripts/lib/tuna-service-stubs.py"):
             self.assertIn("blur-parity", pr(path, run=0), path)
             self.assertIn("gtk-shell", pr(path, run=0), path)
+        # G-SHELL-BLUR-STATIC: the wallpaper's copies and the keys' feature.
+        for path in ("crates/compositor/src/wallpaper.rs",
+                     "crates/shell-control-schema/src/features/static_blur.rs"):
+            self.assertIn("blur-parity", pr(path, run=0), path)
         self.assertNotIn("blur-parity", pr("crates/compositor/src/occlusion.rs", run=0))
         # The real-GTK session restore gate (#1631): its harness and pinned
         # GTK build alone, and the window session code beside the code lanes.
