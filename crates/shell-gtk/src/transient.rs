@@ -54,6 +54,12 @@ pub fn ease_out_quad(t: f64) -> f64 {
     1.0 - (1.0 - t) * (1.0 - t)
 }
 
+/// Clutter's EASE_OUT_CUBIC.
+pub fn ease_out_cubic(t: f64) -> f64 {
+    let p = t.clamp(0.0, 1.0) - 1.0;
+    p * p * p + 1.0
+}
+
 /// Clutter's EASE_OUT_BACK: overshoots by about 10% before settling.
 pub fn ease_out_back(t: f64) -> f64 {
     const S: f64 = 1.70158;
@@ -180,10 +186,11 @@ pub fn message(t: f64, adding: bool) -> Frame {
 
 /// A quick-settings submenu at `t` of [`SUBMENU_MS`]. Opening grows the
 /// height over the first half, then fades the content in; closing
-/// fades it out, then shrinks.
+/// fades it out, then shrinks. Each step is ease-out cubic, as GNOME
+/// Shell 51 was captured (popup-motion-reference.json).
 pub fn submenu(t: f64, opening: bool) -> Frame {
-    let first = ease_out_quad(t * 2.0);
-    let second = ease_out_quad(t * 2.0 - 1.0);
+    let first = ease_out_cubic(t * 2.0);
+    let second = ease_out_cubic(t * 2.0 - 1.0);
     let (extent, opacity) = if opening {
         (first, second)
     } else {
@@ -366,6 +373,13 @@ impl Player {
     }
 }
 
+/// The share `extent` of a child's `natural` height that a bin takes up,
+/// rounded up to a whole pixel as GNOME draws an easing height (the
+/// tolerance keeps float noise from adding one).
+fn layout_share(natural: i32, extent: f64) -> i32 {
+    (f64::from(natural) * extent - 1e-6).ceil() as i32
+}
+
 mod imp {
     use super::*;
 
@@ -430,7 +444,7 @@ mod imp {
             let (min, natural, _, _) = child.measure(orientation, for_size);
             if orientation == gtk::Orientation::Vertical {
                 let extent = self.extent.get();
-                let share = |v: i32| (f64::from(v) * extent).round() as i32;
+                let share = |v: i32| layout_share(v, extent);
                 (share(min), share(natural), -1, -1)
             } else {
                 (min, natural, -1, -1)
@@ -860,6 +874,25 @@ impl MenuPopover {
     }
 }
 
+/// On a submenu's `outer` while it closes: it is still shown, but no
+/// longer open.
+const SUBMENU_CLOSING: &str = "closing";
+
+/// Whether the [`Submenu`] shown in `outer` is open, and not on its way
+/// closed.
+pub fn submenu_is_open(outer: &gtk::Box) -> bool {
+    outer.is_visible() && !outer.has_css_class(SUBMENU_CLOSING)
+}
+
+/// Call `changed` whenever [`submenu_is_open`] may have changed for
+/// `outer`: as it opens, as it starts to close and once it is hidden.
+pub fn connect_submenu_open(outer: &gtk::Box, changed: impl Fn(&gtk::Box) + 'static) {
+    let changed = Rc::new(changed);
+    let on_visible = changed.clone();
+    outer.connect_visible_notify(move |outer| on_visible(outer));
+    outer.connect_css_classes_notify(move |outer| changed(outer));
+}
+
 /// A quick-settings submenu that grows open and shrinks closed. `outer`
 /// is the menu's visibility (what the rest of the panel follows);
 /// `bin` wraps its content.
@@ -867,7 +900,6 @@ pub struct Submenu {
     outer: gtk::Box,
     bin: MotionBin,
     player: Player,
-    closing: Cell<bool>,
 }
 
 impl Submenu {
@@ -876,14 +908,13 @@ impl Submenu {
             outer: outer.clone(),
             bin: bin.clone(),
             player: Player::new("submenu"),
-            closing: Cell::new(false),
         });
         let weak = Rc::downgrade(&menu);
         outer.connect_visible_notify(move |outer| {
             let Some(menu) = weak.upgrade() else {
                 return;
             };
-            menu.closing.set(false);
+            outer.remove_css_class(SUBMENU_CLOSING);
             if outer.is_visible() {
                 menu.play_open();
             } else {
@@ -903,14 +934,14 @@ impl Submenu {
 
     /// Open, and not on its way closed.
     pub fn is_open(&self) -> bool {
-        self.outer.is_visible() && !self.closing.get()
+        submenu_is_open(&self.outer)
     }
 
     pub fn set_open(&self, open: bool) {
         if open {
             if self.outer.is_visible() {
                 // Reopened while closing: settle open.
-                self.closing.set(false);
+                self.outer.remove_css_class(SUBMENU_CLOSING);
                 self.player.stop();
                 self.bin.set_frame(Frame::REST);
             } else {
@@ -921,7 +952,7 @@ impl Submenu {
         if !self.is_open() {
             return;
         }
-        self.closing.set(true);
+        self.outer.add_css_class(SUBMENU_CLOSING);
         let outer = self.outer.downgrade();
         self.bin.animate(
             &self.player,
@@ -1295,15 +1326,15 @@ mod tests {
     #[test]
     fn submenus_grow_then_fade_and_fade_then_shrink() {
         assert_eq!(submenu(0.0, true).extent, 0.0);
-        assert_eq!(submenu(0.25, true).extent, 0.75);
+        assert_eq!(submenu(0.25, true).extent, 0.875);
         assert_eq!(submenu(0.25, true).opacity, 0.0);
         assert_eq!(submenu(0.5, true).extent, 1.0);
-        assert_eq!(submenu(0.75, true).opacity, 0.75);
+        assert_eq!(submenu(0.75, true).opacity, 0.875);
         assert_eq!(submenu(1.0, true), Frame::REST);
         assert_eq!(submenu(0.0, false), Frame::REST);
-        assert_eq!(submenu(0.25, false).opacity, 0.25);
+        assert_eq!(submenu(0.25, false).opacity, 0.125);
         assert_eq!(submenu(0.25, false).extent, 1.0);
-        assert_eq!(submenu(0.75, false).extent, 0.25);
+        assert_eq!(submenu(0.75, false).extent, 0.125);
         assert_eq!(submenu(1.0, false).extent, 0.0);
     }
 
@@ -1549,10 +1580,22 @@ mod tests {
 
     impl Gnome {
         fn family(name: &'static str) -> Self {
-            let mut reference: serde_json::Value = serde_json::from_str(include_str!(
-                "../../../tests/gnome-reference/transient-motion-reference.json"
-            ))
-            .unwrap();
+            Self::read(
+                include_str!("../../../tests/gnome-reference/transient-motion-reference.json"),
+                name,
+            )
+        }
+
+        /// A family of the popup capture (quick-settings submenu, Alt+Tab).
+        fn popup(name: &'static str) -> Self {
+            Self::read(
+                include_str!("../../../tests/gnome-reference/popup-motion-reference.json"),
+                name,
+            )
+        }
+
+        fn read(reference: &str, name: &'static str) -> Self {
+            let mut reference: serde_json::Value = serde_json::from_str(reference).unwrap();
             Self {
                 name,
                 family: reference["families"][name].take(),
@@ -1576,7 +1619,11 @@ mod tests {
         }
 
         /// What GNOME drew of `actor`, by sample time.
-        fn samples(&self, actor: &str, times: [f64; 5]) -> Vec<(f64, &serde_json::Value)> {
+        fn samples<const N: usize>(
+            &self,
+            actor: &str,
+            times: [f64; N],
+        ) -> Vec<(f64, &serde_json::Value)> {
             let samples = self.family["samples"].as_array().unwrap();
             let found: Vec<_> = samples
                 .iter()
@@ -1722,6 +1769,129 @@ mod tests {
                 top(drawn) - rest,
                 0.5,
             );
+        }
+    }
+
+    const SUBMENU_TIMES: [f64; 9] = [0.0, 50.0, 100.0, 150.0, 200.0, 250.0, 300.0, 350.0, 400.0];
+
+    /// GNOME's two steps, height and content opacity, one after the other
+    /// (the menu's dim beside them is
+    /// `the_quick_settings_menu_dims_as_in_the_gnome_51_capture`).
+    #[test]
+    fn a_quick_settings_submenu_moves_as_in_the_gnome_51_capture() {
+        for (name, opening) in [("quick-submenu-open", true), ("quick-submenu-close", false)] {
+            let gnome = Gnome::popup(name);
+            let step = |actor: &str| {
+                let found: Vec<_> = gnome.family["transitions"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .filter(|t| t["actor"] == actor)
+                    .collect();
+                assert_eq!(found.len(), 1, "{name} {actor}");
+                assert_eq!(found[0]["mode"], "EASE_OUT_CUBIC", "{name} {actor}");
+                assert_eq!(found[0]["duration_ms"], SUBMENU_MS / 2.0, "{name} {actor}");
+                assert_eq!(found[0]["delay_ms"], 0, "{name} {actor}");
+                found[0]["start_ms"].as_f64().unwrap()
+            };
+            // Open: height then opacity. Close: opacity then height.
+            let (height_at, opacity_at) = if opening {
+                (0.0, SUBMENU_MS / 2.0)
+            } else {
+                (SUBMENU_MS / 2.0, 0.0)
+            };
+            assert_eq!(step("submenu"), height_at, "{name}");
+            assert_eq!(step("content"), opacity_at, "{name}");
+
+            let heights = gnome.samples("submenu", SUBMENU_TIMES);
+            let contents = gnome.samples("content", SUBMENU_TIMES);
+            let full = pair(&heights[if opening { 8 } else { 0 }].1["size"])[1] as i32;
+            for ((ms, submenu_drawn), (_, content)) in heights.into_iter().zip(contents) {
+                let frame = submenu(progress(ms, SUBMENU_MS, true), opening);
+                let height = f64::from(layout_share(full, frame.extent));
+                gnome.assert_near(ms, "height", height, pair(&submenu_drawn["size"])[1], 0.0);
+                gnome.assert_opacity(ms, frame.opacity, content);
+            }
+        }
+    }
+
+    /// The value at `x` of CSS's `cubic-bezier(x1, y1, x2, y2)`.
+    fn css_bezier([x1, y1, x2, y2]: [f64; 4], x: f64) -> f64 {
+        let at = |a: f64, b: f64, t: f64| {
+            let u = 1.0 - t;
+            3.0 * u * u * t * a + 3.0 * u * t * t * b + t * t * t
+        };
+        let (mut low, mut high) = (0.0, 1.0);
+        for _ in 0..60 {
+            let mid = (low + high) / 2.0;
+            if at(x1, x2, mid) < x {
+                low = mid;
+            } else {
+                high = mid;
+            }
+        }
+        at(y1, y2, low)
+    }
+
+    /// Duration and curve of `property`'s transition in style.css's `rule`.
+    fn css_transition(rule: &str, property: &str) -> (f64, [f64; 4]) {
+        let css = include_str!("style.css");
+        let body = css.split_once(&format!("\n{rule} {{")).unwrap().1;
+        let body = body.split_once('}').unwrap().0;
+        let value = body.split_once("transition:").unwrap().1;
+        let value = value.split_once(&format!("{property} ")).unwrap().1;
+        let (ms, rest) = value.split_once("ms cubic-bezier(").unwrap();
+        let points: Vec<f64> = rest
+            .split_once(')')
+            .unwrap()
+            .0
+            .split(',')
+            .map(|n| n.trim().parse().unwrap())
+            .collect();
+        (ms.trim().parse().unwrap(), points.try_into().unwrap())
+    }
+
+    /// GNOME eases its `dim` effect's brightness from 127 (none) to 76;
+    /// Tuna's CSS dims the toggles with `filter: brightness(60%)` and the
+    /// panel's own colours, over the same time and curve.
+    #[test]
+    fn the_quick_settings_menu_dims_as_in_the_gnome_51_capture() {
+        let css = include_str!("style.css");
+        let dimmed = css
+            .split_once("\n.tuna-qs.qs-dimmed .qs-dimmable {")
+            .unwrap()
+            .1;
+        let dimmed = dimmed.split_once('}').unwrap().0;
+        assert!(dimmed.contains("filter: brightness(60%);"), "{dimmed}");
+        let transitions = [
+            css_transition(".tuna-qs .qs-dimmable", "filter"),
+            css_transition("popover.tuna-qs > contents", "background-color"),
+            css_transition("popover.tuna-qs > contents", "border-color"),
+        ];
+        for (name, opening) in [("quick-submenu-open", true), ("quick-submenu-close", false)] {
+            let gnome = Gnome::popup(name);
+            let eased: Vec<_> = gnome.family["transitions"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter(|t| t["actor"] == "menu")
+                .collect();
+            assert_eq!(eased.len(), 1, "{name}");
+            assert_eq!(eased[0]["mode"], "EASE_OUT_QUAD", "{name}");
+            assert_eq!(eased[0]["start_ms"], 0, "{name}");
+            assert_eq!(eased[0]["delay_ms"], 0, "{name}");
+            for (duration, curve) in transitions {
+                assert_eq!(eased[0]["duration_ms"], duration, "{name}");
+                for (ms, menu) in gnome.samples("menu", SUBMENU_TIMES) {
+                    let t = css_bezier(curve, ms / duration);
+                    let share = if opening { t } else { 1.0 - t };
+                    // Clutter's colour channels are whole numbers, cut short:
+                    // the dimmed end (127 at 60%) and every step to it.
+                    let dimmed = (127.0_f64 * 0.6).floor();
+                    let brightness = (127.0 - (127.0 - dimmed) * share + 1e-6).floor();
+                    gnome.assert_near(ms, "dim", brightness, menu["dim"].as_f64().unwrap(), 0.0);
+                }
+            }
         }
     }
 

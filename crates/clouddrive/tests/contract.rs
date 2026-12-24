@@ -7,7 +7,7 @@
 //! G-CLOUDDRIVE-WEB-ONLY, G-CLOUDDRIVE-FILES-MENU, G-CLOUDDRIVE-STATUS,
 //! G-CLOUDDRIVE-FILES-VERSIONS,
 //! G-CLOUDDRIVE-SCHEDULE, G-CLOUDDRIVE-AUTO-PAUSE, G-CLOUDDRIVE-ACCOUNT,
-//! G-CLOUDDRIVE-ACCOUNT-LIVE), and the built `tuna-clouddrive` as a child
+//! G-CLOUDDRIVE-ACCOUNT-LIVE, G-CLOUDDRIVE-HELD), and the built `tuna-clouddrive` as a child
 //! process (G-CLOUDDRIVE-SERVICE). The Files menu test needs `/usr/bin/python3`
 //! with PyGObject, and fails without.
 
@@ -54,9 +54,18 @@ impl Session {
 
 impl<E: Engine + 'static> Session<E> {
     fn over(remote: Arc<E>) -> Self {
+        Self::holding(remote, &[])
+    }
+
+    /// As `over`, with files in the folder before the drive opens it for the
+    /// first time, so that it holds them.
+    fn holding(remote: Arc<E>, local: &[(&str, &str)]) -> Self {
         let bus = Bus::start();
         let dir = tempfile::tempdir().unwrap();
         std::fs::create_dir(dir.path().join("root")).unwrap();
+        for (name, content) in local {
+            std::fs::write(dir.path().join("root").join(name), content).unwrap();
+        }
         let client = zbus::block_on(connect(&bus.address).build()).unwrap();
         let mut session = Self {
             root: String::new(),
@@ -589,6 +598,94 @@ fn an_engine_error_text_never_reaches_the_bus() {
     );
     assert!(!error.contains("s3cret"), "{error}");
     assert_eq!(session.state("a.txt"), "error");
+}
+
+impl Session {
+    fn held(&self) -> Vec<String> {
+        self.call("ListHeld", &(self.root.as_str(),)).unwrap()
+    }
+
+    fn accept(&self, paths: &[String]) -> Result<(), String> {
+        self.call("AcceptLocalFiles", &(self.root.as_str(), paths))
+    }
+}
+
+const COPY: &str = "a (conflicted copy).txt";
+
+#[test]
+fn held_files_are_listed_and_upload_once_accepted_over_the_bus() {
+    let remote = MockRemote::with(&[("a.txt", "theirs"), ("same.txt", "same")]);
+    let local = [("new.txt", "new"), ("a.txt", "mine"), ("same.txt", "same")];
+    let session = Session::holding(remote, &local);
+    // No later sync but the one that accepting asks for.
+    let _syncing = session.start_syncing(ONCE);
+    let held = [session.path("a.txt"), session.path("new.txt")];
+    wait_until("the held files", || session.held() == held);
+    assert_eq!(session.remote.paths(), ["a.txt", "same.txt"]);
+
+    session.accept(&held).unwrap();
+    assert!(session.held().is_empty());
+    session.wait_for_upload("new.txt", "new");
+    let copy = session.path(COPY);
+    wait_until("the conflict copy", || Path::new(&copy).exists());
+    let read = |name| std::fs::read_to_string(session.path(name)).unwrap();
+    assert_eq!(read("a.txt"), "theirs");
+    assert_eq!(read(COPY), "mine");
+    // The next sync uploads the copy.
+    session.set_paused(true);
+    session.set_paused(false);
+    session.wait_for_upload(COPY, "mine");
+    assert_eq!(session.remote.read("a.txt").unwrap(), "theirs");
+}
+
+#[test]
+fn a_refused_acceptance_of_held_files_uploads_nothing_over_the_bus() {
+    let remote = MockRemote::with(&[]);
+    let session = Session::holding(remote, &[("a.txt", "one"), ("b.txt", "two")]);
+    let held = [session.path("a.txt"), session.path("b.txt")];
+    let refused = |result: Result<(), String>, name: &str| {
+        let error = result.unwrap_err();
+        let expected = format!("org.tuna.CloudDrive.Error.{name}:");
+        assert!(error.starts_with(&expected), "{error}");
+    };
+
+    for root in [session.path("missing"), "/nowhere".to_owned()] {
+        let listed = session.call::<_, Vec<String>>("ListHeld", &(&root,));
+        refused(listed.map(drop), "InvalidPath");
+        refused(
+            session.call("AcceptLocalFiles", &(&root, &held[..])),
+            "InvalidPath",
+        );
+    }
+
+    // Not synced yet, so which files are held is not known.
+    assert!(session.held().is_empty());
+    refused(session.accept(&[]), "HeldChanged");
+    refused(session.accept(&held), "HeldChanged");
+
+    let _syncing = session.start_syncing(ONCE);
+    wait_until("the held files", || session.held() == held);
+    let extra = [held[0].clone(), held[1].clone(), session.path("c.txt")];
+    let relative = ["a.txt".to_owned(), "b.txt".to_owned()];
+    for paths in [&[][..], &held[..1], &extra, &relative] {
+        refused(session.accept(paths), "HeldChanged");
+    }
+    assert_eq!(session.held(), held);
+    // Also not by the sync that a resume starts.
+    session.set_paused(true);
+    session.set_paused(false);
+    give_it_time();
+    assert!(session.remote.paths().is_empty());
+
+    // Accepted while paused, nothing is transferred until resumed. The order
+    // of the list does not matter.
+    session.set_paused(true);
+    session.accept(&[held[1].clone(), held[0].clone()]).unwrap();
+    give_it_time();
+    assert!(session.remote.paths().is_empty());
+    session.set_paused(false);
+    session.wait_for_upload("a.txt", "one");
+    session.wait_for_upload("b.txt", "two");
 }
 
 /// The StatusChanged signals not read yet. The service sends them before it

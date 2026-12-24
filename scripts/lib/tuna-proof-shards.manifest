@@ -850,6 +850,7 @@ gtk-shell	scale/assertions.txt	S-WINDOW
 gtk-shell	scale/assertions.txt	S-X11-INPUT
 gtk-shell	scale/assertions.txt	S-X11-SCALE
 gtk-shell	scale/assertions.txt	S-X11-WINDOW
+gtk-shell	screencast-cursor/assertions.txt	G-SCREENCAST-CURSOR-METADATA
 gtk-shell	screenshot-request/assertions.txt	SCREENSHOT-REQUEST
 gtk-shell	search-keynav/assertions.txt	G-SEARCH-KEYNAV
 gtk-shell	search-keynav/assertions.txt	G-SHELL-CAIRO
