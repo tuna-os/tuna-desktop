@@ -100,10 +100,14 @@ gh workflow run runa.yml --ref main
 gh workflow run runa.yml --ref main -f prove_limits=true
 ```
 
-The second sets every limit to 0 in the runner's checkout and must end red,
-which shows that an exceeded limit fails the run. `-f ref=<branch or commit>`
-tests something else than the branch's head. Pushes to the branch that touch
-Runa or the crates it shares start it too, once the branch has merged `main`.
+The second sets every limit to 0 in the runner's checkout. Its step "Compare
+with the GTK shell" must fail with lines ending in `0.0% allowed`, which shows
+that an exceeded limit fails the run; a run that is red for another reason
+shows nothing. An earlier step fails, and the comparison does not run, when a
+setting it needs, such as `org.gnome.shell favorite-apps`, is not installed.
+`-f ref=<branch or commit>` tests something else than the branch's head. Pushes
+to the branch that touch Runa or the crates it shares start it too, once the
+branch has merged `main`.
 
 ## Rounded background blur parity
 

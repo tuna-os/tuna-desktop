@@ -4,7 +4,7 @@ name: Runa
 # branch out: GitHub starts by hand only workflows that are on main.
 #
 #   gh workflow run runa.yml --ref main
-#   gh workflow run runa.yml --ref main -f prove_limits=true   # must end red
+#   gh workflow run runa.yml --ref main -f prove_limits=true   # the comparison must fail
 #
 # The push trigger works once that branch has merged main, and with it this file.
 on:
@@ -71,14 +71,15 @@ jobs:
           key: runa-rune-${{ steps.cache-platform.outputs.distro }}-${{ hashFiles('runa/Cargo.toml', 'runa/Cargo.lock', 'runa/rust-toolchain.toml') }}
           restore-keys: runa-rune-${{ steps.cache-platform.outputs.distro }}-
       # The last three lines are what runa/parity runs: its sessions, the apps in the dash and the
-      # search, and Mesa's software Vulkan, which draws Runa.
+      # search with the settings' schemas (org.gnome.shell is in gnome-shell-common), and Mesa's
+      # software Vulkan, which draws Runa.
       - name: Install build and parity dependencies
         run: |
           scripts/ci-apt-get update
           scripts/ci-apt-get install -y --no-install-recommends \
             libseat-dev libinput-dev libudev-dev libgbm-dev libdrm-dev libxkbcommon-dev libxkbcommon-x11-dev pkg-config libglib2.0-dev libgtk-4-dev libfontconfig1-dev libpipewire-0.3-dev libadwaita-1-dev libgweather-4-dev libpam0g-dev meson ninja-build libwayland-dev wayland-protocols \
             xvfb xdotool scrot xwayland dbus dbus-daemon dbus-x11 libglib2.0-bin at-spi2-core python3-gi gir1.2-gtk-4.0 gir1.2-adw-1 gir1.2-atspi-2.0 python3-pil \
-            nautilus gnome-text-editor gnome-calculator adwaita-icon-theme fonts-adwaita-sans librsvg2-common gsettings-desktop-schemas gnome-settings-daemon-common \
+            nautilus gnome-text-editor gnome-calculator adwaita-icon-theme fonts-adwaita-sans librsvg2-common gsettings-desktop-schemas gnome-settings-daemon-common gnome-shell-common \
             mesa-vulkan-drivers libegl1 libgl1-mesa-dri libgbm1
       - uses: $/.github/actions/ci-tool
         id: layer-shell
@@ -124,6 +125,26 @@ jobs:
             runa/target
             ~/.cargo/git
           key: ${{ steps.rune-cache.outputs.cache-primary-key }}
+      # Every key runa/parity and its session set. They ignore a failed `gsettings set`, and each shell
+      # then falls back to a dash of its own, which would only show as a pixel difference.
+      - name: Check the settings the comparison needs
+        id: settings
+        if: ${{ !cancelled() && steps.layer-shell.outcome == 'success' }}
+        run: |
+          missing=0
+          while read -r schema key; do
+            gsettings range "$schema" "$key" >/dev/null || { echo "::error::$schema $key is not installed, so the shells cannot be compared"; missing=1; }
+          done <<'EOF'
+          org.gnome.shell favorite-apps
+          org.gnome.shell welcome-dialog-last-shown-version
+          org.gnome.desktop.interface icon-theme
+          org.gnome.desktop.interface font-name
+          org.gnome.desktop.interface clock-show-weekday
+          org.gnome.desktop.interface color-scheme
+          org.gnome.desktop.search-providers disable-external
+          org.gnome.system.location enabled
+          EOF
+          exit "$missing"
       # Only in this runner's checkout. Real differences between the shells then exceed the limits.
       - name: Set every parity limit to 0
         id: limits
@@ -134,7 +155,7 @@ jobs:
           git diff --stat -- runa/parity.tsv
       - name: Compare with the GTK shell
         id: parity
-        if: ${{ !cancelled() && steps.desktop.outcome == 'success' && steps.build.outcome == 'success' && steps.limits.outcome != 'failure' }}
+        if: ${{ !cancelled() && steps.desktop.outcome == 'success' && steps.build.outcome == 'success' && steps.settings.outcome == 'success' && steps.limits.outcome != 'failure' }}
         timeout-minutes: 15
         run: /usr/bin/python3 runa/parity target/debug runa/target/debug/runa-tuna --out target/runa-parity --check
       - uses: actions/upload-artifact@v7.0.2
