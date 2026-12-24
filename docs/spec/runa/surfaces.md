@@ -29,9 +29,6 @@ While IBus runs, characters that the current layout has no key for (accented let
 emoji) don't arrive from the on-screen keyboard of either shell: IBus hands them back to the
 compositor, which can only press keys. They do arrive with `TUNA_IBUS=0`.
 
-Escape closes the whole overview rather than an open folder or app menu: the compositor takes the
-key first unless a search or an `xdg_popup` is open, and Runa draws both on a layer surface.
-
 The bar, menus and dialogs follow when a monitor is unplugged. Banners, menus, dialogs, the
 on-screen display and the lock screen move as GNOME's do when they come; menus go without.
 

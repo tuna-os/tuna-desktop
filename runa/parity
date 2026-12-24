@@ -168,6 +168,15 @@ class Capture:
     def overview(self, open_):
         self.until(f"overview open is {open_}", lambda s: s["overview_open"] is open_)
 
+    def escape_inside(self, what):
+        """Closes `what` in the overview, which has to stay."""
+        self.key("Escape")
+        time.sleep(0.6)
+        if not self.session.state()["overview_open"]:
+            self.failures.append(f"{self.name}: Escape in {what} closed the overview")
+            self.key("super")
+            self.overview(True)
+
     def shot(self, state, settle=1.2):
         time.sleep(settle)
         self.run("scrot", "-o", str(self.out / f"{state}.png"))
@@ -442,8 +451,7 @@ time.sleep(60)
         x, y, _, h = self.layer("tuna-shell-dash")
         self.run("xdotool", "mousemove", str(x + 48), str(y + h // 2), "click", "3")
         self.shot("34-dash-menu")
-        self.key("Escape")
-        time.sleep(0.4)
+        self.escape_inside("a menu of the dash")
         self.key("Escape")
         self.overview(False)
 
@@ -482,9 +490,7 @@ time.sleep(60)
         # After the last of the apps by name: the first one in the third row.
         self.click((202, 560))
         self.shot("37-folder")
-        # Beside it.
-        self.click((40, 700))
-        time.sleep(0.6)
+        self.escape_inside("a folder")
         self.key("Escape")
         time.sleep(0.6)
         self.key("Escape")
