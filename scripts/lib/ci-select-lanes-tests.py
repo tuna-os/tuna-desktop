@@ -360,6 +360,12 @@ class Selection(unittest.TestCase):
             for run in (0, 4, 19):
                 with self.subTest(path=path, run=run):
                     self.assertEqual(pr(path, run=run), ["drm-smoke", "arch-package", "marlin-vm"])
+        # Monitors configured for DRM lease: its D-LEASE-CONFIGURED.
+        for path in ("crates/compositor/src/monitors.rs", "crates/compositor/src/drm/lease.rs",
+                     "scripts/lib/tuna-drm-lease-probe.c"):
+            for run in (0, 4, 19):
+                with self.subTest(path=path, run=run):
+                    self.assertIn("drm-smoke", pr(path, run=run))
         self.assertEqual(pr("docs/walkthrough.tsv"), ["gtk-shell"])
         # The extension broker's gates (G-EXTENSION-BROKER,
         # G-EXTENSION-BROKER-SHELL) need no other lane.
@@ -1195,10 +1201,13 @@ class Selection(unittest.TestCase):
         self.assertEqual(set(m.rotation(3, 2)) - set(lanes), set())
 
     def test_interactive_portal_screenshots_run_portal_security(self):
-        # V-PORTAL-INTERACTIVE (#590) runs only in portal-security.
+        # V-PORTAL-INTERACTIVE and V-PORTAL-PICK-COLOR (#590) run only in
+        # portal-security.
         for path in ("crates/shell-gtk/src/screenshot_request.rs",
+                     "crates/shell-gtk/src/color_picker.rs",
                      "crates/compositor/src/screenshot.rs",
                      "scripts/lib/tuna-portal-interactive-ui.py",
+                     "scripts/lib/tuna-portal-pick-color.py",
                      "scripts/lib/tuna_portal_area.py"):
             for run in range(len(m.ROTATION)):
                 with self.subTest(path=path, run=run):
