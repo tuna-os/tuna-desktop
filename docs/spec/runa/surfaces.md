@@ -87,6 +87,9 @@ Runa only passes these on, and `runa/effects` checks in a session that they arri
 | The screen magnifier, with scrolling to zoom | The GTK shell's `magnifier_sync.rs`, through a file in `$XDG_RUNTIME_DIR` |
 | `org.tuna.shell.color-filter`, `org.tuna.shell.pointer shake-to-find`, `org.gnome.mutter overlay-key` and `auto-maximize` | With the keyboard's and pointers' settings (`runa/src/input_settings.rs`) |
 
+The pointer is busy from when the dash, the app grid or search starts an app until its window is
+there.
+
 ## Services for other programs
 
 Who may call `org.gnome.Shell` is the GTK shell's own list, in the same file

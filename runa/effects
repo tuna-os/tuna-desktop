@@ -135,3 +135,34 @@ check "which has the bar" shows 'button "Activities"'
 check "isn't taken for a crash" has 's["shell"]["restarts_used"] == 0'
 check "and leaves the windows alone" wide free "< 1280"
 check "the command is in the history" is_set org.gnome.shell command-history "['r']"
+
+apps_dir=${state%/state.json}/home/.local/share/applications
+mkdir -p "$apps_dir"
+cat >"$apps_dir/org.tunaos.RunaProbe.desktop" <<END
+[Desktop Entry]
+Type=Application
+Name=Runa Probe
+Exec=$python $root/runa/data/probe.py $bins/marker 4
+END
+marked() { grep -qx "$1" "$bins/marker"; }
+probe="any(w['app_id'] == 'org.tunaos.RunaProbe' for w in s['windows'])"
+focused='s["focused_app_id"] == "org.tunaos.RunaProbe"'
+found() {
+    shows 'Runa Probe' && return
+    ! has "$open" || agent key Escape
+    agent key super
+    agent type "runa probe"
+    sleep 1
+    shows 'Runa Probe'
+}
+check "a new app is found" found
+agent key Return >/dev/null
+check "while it starts, the pointer is busy" has 's["startup"]["busy"]'
+has "not $probe" || fail "the app was there already"
+check "its window comes" has "$probe"
+check "and the pointer is no longer busy" has 'not s["startup"]["busy"]'
+
+# The restart above is the only end of the shell that it logs.
+problems=$(agent logs --problems | grep -v 'no crashes\|ShellExited { code: Some(75) }' || true)
+[ -z "$problems" ] || fail "a clean log: $problems"
+echo "ok: nothing crashed"

@@ -2255,8 +2255,13 @@ fn open_app(c: &mut Core, id: &str, focus: bool) {
             let _ = control.activate_window(window);
         }
     } else if let Some(entry) = c.entries.iter().find(|e| e.app_id == id) {
-        if let Err(e) = apps::launch(entry) {
-            eprintln!("runa-tuna: {id} did not start: {e}");
+        match apps::launch(entry) {
+            // The pointer says that it is coming, until its window is there.
+            Ok(_) => {
+                let control = c.control.as_mut();
+                _ = control.map(|control| control.begin_startup_sequence(id));
+            }
+            Err(e) => eprintln!("runa-tuna: {id} did not start: {e}"),
         }
     } else {
         eprintln!("runa-tuna: {id} is not installed");
