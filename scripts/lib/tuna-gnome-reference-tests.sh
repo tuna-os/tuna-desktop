@@ -502,6 +502,9 @@ python3 "$ROOT/scripts/tuna-desktop-motion-reference" --capture "$TMP/fake-deskt
 grep -Fq -- '# --swipe-motion runs swipe-motion.js' "$TMP/help"
 grep -Fq -- '# --desktop-motion runs desktop-motion.js' "$TMP/help"
 [ "$(tail -n 1 "$TMP/help")" = '# PODMAN overrides the podman command (e.g. PODMAN="sudo -n podman").' ]
+TUNA_PARITY_PRIVATE_BUS=1 "$ROOT/scripts/tuna-parity-capture" --help >"$TMP/capture-help"
+grep -Fq -- '# --keyring-prompt-only writes just 25-keyring-unlock' "$TMP/capture-help"
+[ "$(tail -n 1 "$TMP/capture-help")" = '# Compare with scripts/lib/tuna-parity-compare.py.' ]
 
 # --overview-transitions likewise.
 mkdir -p "$TMP/overview-transitions"
@@ -1114,6 +1117,51 @@ keyring_pair
 echo '[]' >"$TMP/keyring-pair/gnome/25c-keyring-new.json"
 if keyring_compare >/dev/null; then echo 'expected a record without the keyring dialog to fail' >&2; exit 1; fi
 grep -Fq '25c-keyring-new.json holds no complete keyring dialog' "$TMP/keyring-pair/stderr"
+
+# Its client starts gnome-keyring-daemon without capabilities as root, and as
+# it is otherwise.
+mkdir -p "$TMP/keyring-client/bin"
+for tool in id setpriv gnome-keyring-daemon gdbus secret-tool; do
+    cat >"$TMP/keyring-client/bin/$tool" <<'STUB'
+#!/bin/sh
+case "${0##*/}" in
+    id) echo "$FAKE_UID" ;;
+    gdbus) echo '(true,)' ;;
+    secret-tool) [ "$1" != lookup ] || echo stored-secret-1 ;;
+    setpriv) echo "setpriv $1 $2" >>"$CLIENT_CALLS"; shift 2; exec "$@" ;;
+    *) echo "daemon $1 $(cat)" >>"$CLIENT_CALLS" ;;
+esac
+STUB
+    chmod +x "$TMP/keyring-client/bin/$tool"
+done
+keyring_client_calls() {
+    rm -f "$TMP/keyring-client/calls"
+    PATH="$TMP/keyring-client/bin:$PATH" FAKE_UID="$1" CLIENT_CALLS="$TMP/keyring-client/calls" \
+        XDG_RUNTIME_DIR="$TMP/keyring-client" \
+        "$ROOT/scripts/lib/tuna-keyring-prompt-client.sh" unlock "$TMP/keyring-client"
+    cat "$TMP/keyring-client/calls"
+}
+[ "$(keyring_client_calls 0)" = 'setpriv --bounding-set=-all --inh-caps=-all
+daemon --unlock login-pass-1' ]
+[ "$(keyring_client_calls 1000)" = 'daemon --unlock login-pass-1' ]
+
+# G-KEYRING-PROMPTER's size check takes either AT-SPI name of a button's role,
+# and refuses another size.
+# Usage: keyring_sizes ROLE CANCEL_WIDTH
+keyring_sizes() {
+    jq -n --arg role "$1" --argjson width "$2" '
+        def node($role; $name; $bounds): {role: $role, name: $name, showing: true, bounds: $bounds};
+        [node("label"; "Choose password for new keyring"; [434, 251, 411, 25]),
+         node("password text"; "Password"; [484, 350, 311, 43]),
+         node("password text"; "Confirm Password"; [484, 401, 311, 43]),
+         node("label"; "Cancel"; [500, 530, 50, 18]),
+         node($role; "Cancel"; [434, 517, $width, 43])]' >"$TMP/keyring-sizes.json"
+    # shellcheck source=scripts/lib/tuna-keyring-prompter-proof.sh
+    (. "$ROOT/scripts/lib/tuna-keyring-prompter-proof.sh" && keyring_has_gnome_sizes "$TMP/keyring-sizes.json")
+}
+keyring_sizes button 200
+keyring_sizes 'push button' 200
+if keyring_sizes 'push button' 180; then echo 'expected a narrow button to fail' >&2; exit 1; fi
 
 # An Orca recording publishes what was said, and fails when it is incomplete.
 # Usage: run_orca MODE GITHUB_ACTIONS (the log is $TMP/MODE/spoken.fixture)

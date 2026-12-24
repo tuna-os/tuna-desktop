@@ -147,6 +147,13 @@ class Selection(unittest.TestCase):
             self.assertEqual(pr("tests/gnome-reference/keyring-prompt-reference.json", run=run),
                              ["gtk-shell"])
 
+    def test_the_keyring_gates_run_the_size_checks_own_test(self):
+        # tuna-gnome-reference-tests.sh runs its size check in desktop-proofs.
+        for run in (0, 4):
+            lanes = pr("scripts/lib/tuna-keyring-prompter-proof.sh", run=run)
+            self.assertIn("desktop-proofs", lanes)
+            self.assertIn("gtk-shell", lanes)
+
     def test_the_measured_swipe_reference_runs_what_reads_it(self):
         # The distiller's lane, and G-SWIPE-GNOME51's replay of the capture.
         for run in (0, 4):

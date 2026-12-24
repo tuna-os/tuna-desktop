@@ -26,10 +26,9 @@ export XDG_DATA_HOME
 mkdir -p "$XDG_DATA_HOME"
 # As root (GNOME's reference container) the daemon tries to drop its
 # capabilities itself, and aborts where setgroups is denied: start it without any.
-unprivileged=""
-[ "$(id -u)" != 0 ] || unprivileged="setpriv --bounding-set=-all --inh-caps=-all"
-# shellcheck disable=SC2086 # a command and its arguments
-printf 'login-pass-1' | $unprivileged gnome-keyring-daemon --unlock --components=secrets \
+set --
+[ "$(id -u)" != 0 ] || set -- setpriv --bounding-set=-all --inh-caps=-all
+printf 'login-pass-1' | "$@" gnome-keyring-daemon --unlock --components=secrets \
     --control-directory="$XDG_RUNTIME_DIR/keyring"
 owned=false
 for _ in $(seq 1 100); do
