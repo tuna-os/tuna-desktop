@@ -58,8 +58,10 @@ def read_gpu(path):
     """({(driver, device, client id): {engine: ns}}, problems).
 
     https://docs.kernel.org/gpu/drm-usage-stats.html. Identity and
-    deduplication are those of drm_clients and unique_drm_clients in
-    tuna-perf-guest.py, which keep the memory counters.
+    deduplication are those of drm_clients and unique_drm_clients in the
+    performance lane's guest sampler, which keep the memory counters. (Its
+    file name here would tie drm-smoke to that lane's tools: see
+    test_no_lane_scripts_are_not_run_by_a_lane.)
     """
     clients, problems = {}, []
     try:
