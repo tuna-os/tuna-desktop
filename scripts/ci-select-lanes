@@ -479,6 +479,8 @@ OWNED = [
     ("tests/gnome-reference/swipe-motion.js", ["desktop-proofs"]),
     # What it measured: G-SWIPE-GNOME51 replays it (P-IN-02).
     ("tests/gnome-reference/swipe-motion-reference.json", ["desktop-proofs", "gtk-shell"]),
+    # The app grid and search capture (P-AN-07); no shell proof reads it yet.
+    ("tests/gnome-reference/overview-transitions-reference.json", ["desktop-proofs"]),
     # It also checks the frames Tuna drew of those swipes.
     ("scripts/lib/tuna-swipe-frames.py", ["gtk-shell", "journey"]),
     ("scripts/tuna-desktop-motion-reference", ["desktop-proofs"]),
@@ -519,6 +521,10 @@ OWNED = [
     ("tests/gnome-reference/ibus-client.py", ["desktop-proofs"]),
     # What it measured: G-IME-CANDIDATES lays the popup's rows out like it.
     ("tests/gnome-reference/ibus-candidates-reference.json", ["desktop-proofs", "gtk-shell"]),
+    ("tests/gnome-reference/settings-scenes.js", ["desktop-proofs"]),
+    ("tests/gnome-reference/settings-fixtures.py", ["desktop-proofs"]),
+    ("scripts/tuna-settings-scenes-reference", ["desktop-proofs"]),
+    ("scripts/lib/tuna-settings-scenes-reference-tests.py", ["desktop-proofs"]),
     ("tests/gnome-reference/close-dialog.js", ["desktop-proofs"]),
     # What it measured: G-CLOSE-DIALOG compares the dialog's sizes with it.
     ("tests/gnome-reference/close-dialog-reference.json", ["desktop-proofs", "gtk-shell"]),
@@ -955,6 +961,7 @@ OWNED = [
     ("scripts/tuna-vm-lane", ["marlin-vm"]),
     ("scripts/lib/vm_unlock_wake.py", ["marlin-vm"]),
     ("scripts/lib/vm_notify_lock.py", ["marlin-vm"]),
+    ("scripts/lib/vm_notify_app.py", ["marlin-vm"]),
     ("scripts/lib/vm_usb_protection.py", ["marlin-vm"]),
     ("scripts/lib/vm_lock_fprint.py", ["marlin-vm"]),
     ("scripts/lib/vm_lock_smartcard.py", ["marlin-vm"]),

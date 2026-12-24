@@ -583,6 +583,7 @@ jobs:
       - run: python3 scripts/tests/test_geoclue_agent_policy.py
       - run: python3 scripts/tests/test_vm_unlock_wake.py
       - run: python3 scripts/tests/test_vm_notify_lock.py
+      - run: python3 scripts/tests/test_vm_notify_app.py
       - run: python3 scripts/tests/test_vm_usb_protection.py
       - run: python3 scripts/tests/test_vm_lock_fprint.py
       - run: python3 scripts/tests/test_vm_lock_smartcard.py
@@ -1552,6 +1553,8 @@ jobs:
           node --input-type=module --check < tests/gnome-reference/pointer-a11y.js
           node --input-type=module --check < tests/gnome-reference/ibus-candidates.js
           python3 -m py_compile tests/gnome-reference/ibus-client.py
+          node --input-type=module --check < tests/gnome-reference/settings-scenes.js
+          python3 -m py_compile tests/gnome-reference/settings-fixtures.py
       - run: rustup toolchain install --no-self-update
       - name: Identify native cache platform
         id: cache-platform
@@ -1972,6 +1975,22 @@ jobs:
             printf '%s\n' 'G-CLOUDDRIVE-SERVICE pass The built service process gives an account in a stand-in for Online Accounts a folder synced with a WebDAV test server, goes on with it after a restart, pauses on a metered connection, ends with the session bus, and refuses to run twice' >> "$RUNNER_TEMP/clouddrive/assertions.txt"
           else
             cat "$RUNNER_TEMP/clouddrive/test.log"
+            exit 1
+          fi
+      # The service's search for the shell's overview (#1978), on the same
+      # stand-ins. Appends to the assertions of the step above.
+      - name: Verify the cloud drive search
+        if: ${{ !cancelled() && steps.desktop-deps.outcome == 'success' }}
+        env:
+          CARGO_TARGET_DIR: ${{ github.workspace }}/target/ci-grid/fixed
+        run: |
+          mkdir -p "$RUNNER_TEMP/clouddrive"
+          if cargo test --locked -p tuna-clouddrive --test search > "$RUNNER_TEMP/clouddrive/search.log" 2>&1 \
+            && grep -q '^test result: ok. 18 passed' "$RUNNER_TEMP/clouddrive/search.log"; then
+            cat "$RUNNER_TEMP/clouddrive/search.log"
+            printf '%s\n' 'G-CLOUDDRIVE-SEARCH pass The service answers the shell search interface with files from a WebDAV test server shaped like Nextcloud, labelled with the drive and within the deadline, and sends nothing for a drive whose account has Files switched off' >> "$RUNNER_TEMP/clouddrive/assertions.txt"
+          else
+            cat "$RUNNER_TEMP/clouddrive/search.log"
             exit 1
           fi
       - uses: actions/upload-artifact@v7.0.2
@@ -4909,6 +4928,8 @@ jobs:
         include:
           - report: sound-profile
             gate: V-SOUND-PROFILE
+          - report: settings-users
+            gate: V-SETTINGS-USERS
           - report: settings-network
             gate: V-SETTINGS-NETWORK
           - report: sound-profile-restart
