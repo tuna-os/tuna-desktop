@@ -10,17 +10,18 @@ Rune is allowed in nested and headless sessions only, as an experiment.
 
 ## Who does what
 
-Runa checks no password and stores none. The GTK shell's own services do the asking, and both
-shells run the same files for it, from `crates/shell-gtk/src`. On this branch they were separated
-from the GTK windows, which are now in files of their own:
+Runa checks no password and stores none. Its services do the asking. The three that ask for
+passwords are in `runa/src/agents`: they are the GTK shell's of December 2026, separated from the GTK
+windows. The GTK shell has gone on with its own, so **a fix in one has to be made in the other**.
+The rest are the GTK shell's own files, in `crates/shell-gtk/src`, which both shells run:
 
-| Service | Asks for | Who checks the answer | GTK's window |
+| Service | Asks for | Who checks the answer | Both shells |
 |---|---|---|---|
-| `polkit.rs` | An administrator's right | polkit's helper, with PAM | `polkit_dialog.rs` |
-| `network_agent.rs`, `network_secrets.rs` | Network passwords | NetworkManager; `secret-tool` stores them | `network_dialog.rs` |
-| `keyring_prompter.rs`, `keyring_exchange.rs` | A keyring's password, a new one, yes or no | The keyring; the answer goes to it encrypted | `keyring_dialog.rs` |
-| `location.rs` | The location | The user; the portal's permission store remembers | `consent_window.rs` |
-| `shortcut_consent.rs` | The shell's shortcuts | The user; the compositor grants | `consent_window.rs` |
+| `agents/polkit.rs` | An administrator's right | polkit's helper, with PAM | No |
+| `agents/network_agent.rs`, `network_secrets.rs` | Network passwords | NetworkManager; `secret-tool` stores them | Only `network_secrets.rs` |
+| `agents/keyring_prompter.rs`, `keyring_exchange.rs` | A keyring's password, a new one, yes or no | The keyring; the answer goes to it encrypted | Only `keyring_exchange.rs` |
+| `location.rs` | The location | The user; the portal's permission store remembers | Yes |
+| `shortcut_consent.rs` | The shell's shortcuts | The user; the compositor grants | Yes |
 
 Runa's part:
 
@@ -31,9 +32,8 @@ Runa's part:
 | `runa/src/secret.rs` | `Typed`, the type of every typed answer, and the field it comes from |
 | `runa/src/dialogs.rs` | Permission uses the dialog that logging out uses |
 
-`main` has since changed `polkit.rs`: while the session is locked, a parent's approval of more
-screen time shows on the lock screen, and other requests wait. This branch still has the version
-before that, so the split has to be done again on the new one before any of this goes further.
+The GTK shell's `polkit.rs` does more: while the session is locked, a parent's approval of more
+screen time shows on the lock screen, and other requests wait. Runa's doesn't yet.
 
 ## How an answer travels
 
@@ -59,7 +59,7 @@ These copies remain. Nothing wipes GLib's variants, key files, entries or D-Bus 
 |---|---|
 | Network: the connection NetworkManager sends, the stored passwords in it, and the VPN helper's prompt, as GLib reads them | `network_secrets.rs`, `network_agent.rs` |
 | Network: the reply to NetworkManager, as a GLib variant and a D-Bus message. `secret-tool`'s pipes | `reply_settings` in `network_agent.rs`, `tool` in `network_secrets.rs` |
-| Network: the text of the GTK shell's own entries | `network_dialog.rs` |
+| Network: the text of the GTK shell's own entries | `crates/shell-gtk/src/network_agent.rs` |
 | Keyring: a `String` that is wiped, for the code that encrypts it | `answer_keyring` in `prompts.rs` |
 | polkit: only lent to the agent, which writes it to polkit's helper | `reply` in `prompts.rs`, `polkit.rs` |
 | Rune's own while it draws a field. It wipes the field's text, but doesn't promise that for text it has shaped while it is revealed | Rune |

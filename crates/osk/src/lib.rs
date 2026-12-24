@@ -9,10 +9,13 @@
 //! (the lock screen's and the login screen's), which edits only that
 //! prompt. [`session::SessionKeyboard`] is the session keyboard, which
 //! types into other clients through the compositor: the shell's, and the
-//! greeter's in GNOME Initial Setup's session. Without the `gtk` feature
-//! there is only what draws nothing: [`layout`], [`model`], [`rules`] and
-//! [`xkb`].
+//! greeter's in GNOME Initial Setup's session. [`boxpointer`] is the open
+//! motion of the keyboard's popups, which the greeter's menus share. Without
+//! the `gtk` feature there is only what draws nothing: [`layout`], [`model`],
+//! [`rules`] and [`xkb`].
 
+#[cfg(feature = "gtk")]
+pub mod boxpointer;
 pub mod layout;
 pub mod model;
 #[cfg(feature = "gtk")]

@@ -36,6 +36,10 @@ As a session at the login screen, next to Tuna Desktop's own: install `runa-tuna
 Vulkan driver, or when Runa fails three times before it has drawn its top bar, the GTK shell starts
 in its place (`src/guard.rs`).
 
+An image whose only session is Runa installs [`data/tuna.desktop`](data/tuna.desktop) instead, in the
+place of the GTK shell's file of that name: the session keeps its id, so accounts, GDM's
+`FallbackSession` and automatic logins that name `tuna` go on working.
+
 Without a display, use [`tuna-agent`](../docs/agent-testing.md). It takes a folder with the two
 programs, where Runa goes by the GTK shell's name:
 

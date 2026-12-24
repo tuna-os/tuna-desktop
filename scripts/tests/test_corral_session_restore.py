@@ -8,6 +8,7 @@ import io
 import json
 import os
 from pathlib import Path
+import re
 import socket
 import struct
 import subprocess
@@ -100,8 +101,11 @@ class LogicTests(unittest.TestCase):
             "sessions": {
                 "sid-1": {
                     "toplevels": {
+                        # As the compositor writes them: a maximized window keeps
+                        # the floating rectangle it returns to.
                         "main": {"state": 1, "floating-rect": [120, 140, 560, 400]},
-                        "aux": {"state": 2, "floating-rect": [0, 32, 1280, 768]},
+                        "aux": {"state": 2, "floating-rect": [480, 316, 420, 300],
+                                "tiled-rect": [0, 32, 1280, 768]},
                     }
                 }
             }
@@ -109,6 +113,7 @@ class LogicTests(unittest.TestCase):
         self.assertEqual(sr.verify_store_session(store, "sid-1", [120, 140, 560, 400], [0, 32, 1280, 768]), [])
         self.assertTrue(sr.verify_store_session(store, "missing", [120, 140, 560, 400]))
         self.assertTrue(sr.verify_store_session(store, "sid-1", [10, 10, 420, 300]))
+        self.assertTrue(sr.verify_store_session(store, "sid-1", [120, 140, 560, 400], [480, 316, 420, 300]))
 
         good_report = {
             "events": [
@@ -136,28 +141,110 @@ class LogicTests(unittest.TestCase):
         self.assertEqual(sr.verify_negative_control(plain_report, plain_wins, [120, 140, 560, 400]), [])
         self.assertTrue(sr.verify_negative_control({"events": ["session created"]}, plain_wins, [120, 140, 560, 400]))
 
-    def test_shutdown_ordering_parser(self):
-        raw = (
-            "@@journal-shutdown\n"
-            "1700000100.100000 arch systemd[900]: Stopping tuna-sr-session-2.scope...\n"
-            "1700000100.250000 arch systemd[900]: Deactivated successfully: tuna-sr-session-2.scope\n"
-            "1700000100.800000 arch tuna-compositor[910]: tuna-compositor: ending the session\n"
-        )
-        parsed = sr.parse_shutdown_ordering(
-            raw,
-            before_store_stat={"mtime_ns": 1700000050_000000000},
-            after_store_stat={"mtime_ns": 1700000100_900000000},
-            scope_unit="tuna-sr-session-2",
-        )
-        self.assertEqual(parsed["order"], "scope_before_compositor")
-        self.assertTrue(parsed["store_updated"])
+    LOGOUT = (
+        "1700000010.100000 arch tuna-session[700]: tuna-compositor: session manager: ending the session\n"
+        "1700000010.200000 arch tuna-session[700]: tuna-compositor: window sessions saved at exit: 2 open windows\n"
+        "1700000010.300000 arch systemd[600]: Stopped tuna-session-2-700.scope - Tuna Desktop session.\n"
+    )
+    REBOOT = "1700000100.000000 arch tuna-session[910]: tuna-compositor: session manager: logind Reboot sent\n"
+    SCOPE = "1700000100.250000 arch systemd[900]: tuna-sr-session-2.scope: Deactivated successfully.\n"
 
-        raw_comp_first = (
-            "1700000100.200000 arch tuna-compositor[910]: tuna-compositor: ending the session\n"
-            "1700000100.900000 arch systemd[900]: Deactivated successfully: tuna-sr-session-2.scope\n"
-        )
-        parsed2 = sr.parse_shutdown_ordering(raw_comp_first, scope_unit="tuna-sr-session-2")
-        self.assertEqual(parsed2["order"], "compositor_before_scope")
+    def order(self, *lines):
+        return sr.parse_shutdown_ordering("@@journal-shutdown\n" + "".join(lines), scope_unit="tuna-sr-session-2")
+
+    def test_shutdown_ordering_from_the_compositors_own_lines(self):
+        saved = "1700000100.200000 arch tuna-session[910]: tuna-compositor: window sessions saved at exit: {} open windows\n"
+        # The apps lose their display when the compositor exits, so their
+        # scopes can go before the compositor's own does: that is not a loss.
+        compositor_first = self.order(self.LOGOUT, self.REBOOT, saved.format(2), self.SCOPE)
+        self.assertEqual(compositor_first["order"], "compositor_before_scope")
+        self.assertEqual(compositor_first["recorded_at_exit"], 2)
+        self.assertEqual(compositor_first["left_unrecorded"], 0)
+
+        left = ("1700000100.100000 arch tuna-session[910]: tuna-compositor: a client left its window session: "
+                "2 open windows not recorded\n")
+        apps_first = self.order(self.LOGOUT, self.REBOOT, left, saved.format(0), self.SCOPE)
+        self.assertEqual(apps_first["order"], "scope_before_compositor")
+        self.assertEqual(apps_first["left_unrecorded"], 2)
+        # An app killed long before the reboot says nothing about it.
+        earlier = left.replace("1700000100.1", "1700000050.1")
+        self.assertEqual(self.order(earlier, self.REBOOT, saved.format(2))["order"], "compositor_before_scope")
+
+    def test_shutdown_ordering_ignores_the_earlier_logout_of_the_same_boot(self):
+        # The compositor never reported its exit: the logout's lines must not
+        # stand in for it.
+        self.assertEqual(self.order(self.LOGOUT, self.REBOOT, self.SCOPE)["order"], "unknown")
+        self.assertEqual(self.order(self.LOGOUT, self.SCOPE)["order"], "unknown")
+
+    def test_shutdown_ordering_of_an_image_without_the_exit_lines(self):
+        stopped = "1700000100.{} arch systemd[900]: Stopped tuna-session-3-910.scope - Tuna Desktop session.\n"
+        self.assertEqual(self.order(self.REBOOT, stopped.format("100000"), self.SCOPE)["order"],
+                         "compositor_before_scope")
+        # Only a lower bound: the apps may have gone because the compositor did.
+        self.assertEqual(self.order(self.REBOOT, self.SCOPE, stopped.format("900000"))["order"], "unknown")
+
+    MAIN, AUX = [450, 276, 540, 390], [480, 316, 420, 300]
+
+    @staticmethod
+    def stored(main, aux, mtime_ns=1700000050_000000000):
+        """A store as the journey reads it, holding both windows floating."""
+        return {"exists": True, "mtime_ns": mtime_ns, "doc": {"sessions": {"sid-1": {"toplevels": {
+            "main": {"state": 1, "floating-rect": main}, "aux": {"state": 1, "floating-rect": aux}}}}}}
+
+    def store_order(self, *lines, before=None, after=None):
+        """The verdict when the pre-reboot layout is known; by default the store shows it recorded at the exit."""
+        return sr.parse_shutdown_ordering(
+            "".join(lines or (self.LOGOUT, self.REBOOT, self.SCOPE)),
+            before_store_stat=before or self.stored([590, 346, 540, 390], self.AUX),
+            after_store_stat=after or self.stored(self.MAIN, self.AUX, 1700000100_900000000),
+            scope_unit="tuna-sr-session-2", session_id="sid-1", main_rect=self.MAIN, aux_rect=self.AUX)
+
+    def test_the_store_settles_an_order_the_journal_does_not_show(self):
+        order = self.store_order()
+        self.assertEqual((order["order"], order["basis"]), ("compositor_before_scope", "store"))
+        self.assertIsNone(order["recorded_at_exit"])
+        # Without the pre-reboot layout there is nothing to compare the stores with.
+        order = self.order(self.LOGOUT, self.REBOOT, self.SCOPE)
+        self.assertEqual((order["order"], order["basis"]), ("unknown", None))
+
+    def test_a_store_that_does_not_show_the_exit_recording_leaves_the_order_unknown(self):
+        no_main = self.stored(self.MAIN, self.AUX)
+        del no_main["doc"]["sessions"]["sid-1"]["toplevels"]["main"]
+        other_session = {"exists": True, "mtime_ns": 1, "doc": {"sessions": {}}}
+        cases = {
+            "before already matches": {"before": self.stored(self.MAIN, self.AUX)},
+            "before has main in place, only aux differs": {"before": self.stored(self.MAIN, [0, 32, 1280, 768])},
+            "before missing": {"before": {"exists": False}},
+            "before without the session": {"before": other_session},
+            "before without main": {"before": no_main},
+            "before without main's rectangle": {"before": self.stored(None, self.AUX)},
+            "after has another main": {"after": self.stored([590, 346, 540, 390], self.AUX)},
+            "after has another aux": {"after": self.stored(self.MAIN, [0, 32, 1280, 768])},
+            "after missing": {"after": {"exists": False}},
+        }
+        for name, stores in cases.items():
+            with self.subTest(name):
+                order = self.store_order(**stores)
+                self.assertEqual((order["order"], order["basis"]), ("unknown", None))
+
+    def test_journal_evidence_beats_the_store(self):
+        line = "1700000100.{} arch tuna-session[910]: tuna-compositor: {}\n"
+        left = line.format("100000", "a client left its window session: 2 open windows not recorded")
+        saved = line.format("200000", "window sessions saved at exit: {} open windows")
+        order = self.store_order(self.REBOOT, left, self.SCOPE)
+        self.assertEqual((order["order"], order["basis"]), ("scope_before_compositor", "journal"))
+        # The compositor's line decides also when the store shows nothing.
+        order = self.store_order(self.REBOOT, saved.format(2), before={"exists": False})
+        self.assertEqual((order["order"], order["basis"]), ("compositor_before_scope", "journal"))
+        # It says it recorded no window at its exit: the store cannot say it did.
+        order = self.store_order(self.REBOOT, saved.format(0))
+        self.assertEqual((order["order"], order["basis"]), ("unknown", None))
+        # Without the reboot request no line can be placed before or after it.
+        order = self.store_order(left, self.SCOPE)
+        self.assertEqual((order["order"], order["basis"]), ("unknown", None))
+
+    def test_resize_edge_is_the_protocols_bottom_right(self):
+        self.assertEqual(client.XDG_TOPLEVEL_RESIZE_BOTTOM_RIGHT, 10)
 
 
 class MockWaylandServer:
@@ -356,8 +443,23 @@ class WireClientTests(unittest.TestCase):
         self.assertFalse(any(iface == "xdg_session_manager_v1" for iface, _ in srv.requests))
 
 
+# Named keys of Playwright's keyboard layout. It has no "Up" or "Down".
+PLAYWRIGHT_KEYS = {"Alt", "ArrowDown", "ArrowUp", "Enter", "Escape", "Meta", "Tab"}
+DEPENDANTS = ("sr-logout-power-menu", "sr-login-after-logout", "sr-move-before-reboot",
+              "sr-reboot-power-menu", "sr-login-after-reboot", "sr-compositor-crash", "sr-login-after-crash")
+
+
 class JourneyFlowTests(unittest.TestCase):
-    def test_session_restore_journey_passes_all_ten_steps_under_mocks(self):
+    REBOOT_JOURNAL = LogicTests.LOGOUT + LogicTests.REBOOT + (
+        "1700000100.200000 arch tuna-session[910]: tuna-compositor: window sessions saved at exit: 2 open windows\n"
+    ) + LogicTests.SCOPE
+
+    def run_journey(self, *, broken_key=None, lost_report=None, run=None):
+        """Walk the journey against a mocked guest and console.
+
+        `broken_key` is a chord the console refuses, `lost_report` a client
+        report the guest never returns. Returns the receipt, what was printed,
+        the guest's commands and what `run(journey, guest, console)` returned."""
         journey = load_journey()
         initial = [
             {"id": 1, "app_id": sr.APP_ID, "rect": [100, 100, 420, 300]},
@@ -371,9 +473,10 @@ class JourneyFlowTests(unittest.TestCase):
             {"id": 1, "app_id": sr.APP_ID, "rect": [260, 180, 540, 390]},
             {"id": 2, "app_id": sr.APP_ID, "rect": [0, 32, 1280, 768]},
         ]
+        unmaximized = [arranged[0], {"id": 2, "app_id": sr.APP_ID, "rect": [150, 150, 420, 300]}]
         reboot_arranged = [
             {"id": 1, "app_id": sr.APP_ID, "rect": [120, 110, 540, 390]},
-            {"id": 2, "app_id": sr.APP_ID, "rect": [0, 32, 1280, 768]},
+            {"id": 2, "app_id": sr.APP_ID, "rect": [150, 150, 420, 300]},
         ]
         plain = [
             {"id": 3, "app_id": sr.APP_ID, "rect": [60, 60, 420, 300]},
@@ -381,6 +484,7 @@ class JourneyFlowTests(unittest.TestCase):
         ]
         phase = {"stage": "initial", "logged_in": False, "boot_id": "boot-1", "centre": 0}
         store_state = {"exists": False}
+        kills = []
 
         guest = Mock()
         guest.identity = Mock(target="tuna-q-variant-test")
@@ -396,18 +500,21 @@ class JourneyFlowTests(unittest.TestCase):
         ]
 
         def sh(cmd, user=False, timeout=120):
+            if lost_report and lost_report in cmd and "cat " in cmd:
+                return 1, "", "No such file or directory"
             if "id -u" in cmd:
                 return 0, "1000", ""
             if "pgrep -u tuna-test -x tuna-shell-gtk" in cmd:
                 return (0, "200", "") if phase["logged_in"] else (1, "", "")
+            if "pgrep -u tuna-test -x tuna-compositor" in cmd:
+                return (0, "300", "") if phase["logged_in"] else (1, "", "")
             if "systemctl is-active user@" in cmd:
                 return 3, "inactive", ""
             if "qt6-pkg" in cmd:
                 return 0, "@@qt6-pkg\n@@qt6-apps\n", ""
             if "journal-shutdown" in cmd:
                 return 0, (
-                    "1700000100.10 systemd[900]: Deactivated successfully: tuna-sr-session-2.scope\n"
-                    "1700000100.50 tuna-compositor[910]: tuna-compositor: ending the session\n"
+                    self.REBOOT_JOURNAL
                 ), ""
             if "cat " in cmd and "tuna-session-restore-state.json" in cmd:
                 table = {
@@ -416,9 +523,11 @@ class JourneyFlowTests(unittest.TestCase):
                     "resized": resized,
                     "arranged": arranged,
                     "after_logout": arranged,
+                    "unmaximized": unmaximized,
                     "reboot_arranged": reboot_arranged,
                     "after_reboot": reboot_arranged,
                     "plain": reboot_arranged + plain,
+                    "after_crash": reboot_arranged,
                 }
                 return 0, json.dumps({"windows": table[phase["stage"]]}), ""
             if "window-sessions.json" in cmd:
@@ -430,7 +539,7 @@ class JourneyFlowTests(unittest.TestCase):
                 return 0, json.dumps({"session_id": "sid-1", "sizes": [[540, 390], [1280, 768]],
                                        "events": ["session restored", "restored main", "configure main 540x390",
                                                   "restored aux", "configure aux 1280x768"]}), ""
-            if "session-3.json" in cmd and "cat " in cmd:
+            if ("session-3.json" in cmd or "session-4.json" in cmd) and "cat " in cmd:
                 return 0, json.dumps({"session_id": "sid-1", "sizes": [[540, 390], [1280, 768]],
                                        "events": ["session restored", "restored main", "configure main 540x390",
                                                   "restored aux", "configure aux 1280x768"]}), ""
@@ -456,6 +565,11 @@ class JourneyFlowTests(unittest.TestCase):
                 phase["stage"] = "after_reboot"
             elif "tuna-sr-plain" in cmd:
                 phase["stage"] = "plain"
+            elif "tuna-sr-session-4" in cmd:
+                phase["stage"] = "after_crash"
+            elif cmd.startswith("kill "):
+                kills.append(cmd)
+                phase["logged_in"] = False
             return ""
 
         guest.sh.side_effect = sh
@@ -471,10 +585,15 @@ class JourneyFlowTests(unittest.TestCase):
         console.centre.side_effect = centre
 
         def key(chord, wait=1500):
+            for name in chord.split("+"):
+                if chord == broken_key or (len(name) > 1 and name not in PLAYWRIGHT_KEYS):
+                    raise RuntimeError(f'Keyboard.press: Unknown key: "{name}"')
             if chord == "Enter" and not phase["logged_in"]:
                 phase["logged_in"] = True
-            elif chord == "Meta+Up":
+            elif chord == "Meta+ArrowUp":
                 phase["stage"] = "arranged"
+            elif chord == "Meta+ArrowDown":
+                phase["stage"] = "unmaximized"
         console.key.side_effect = key
 
         def click(name):
@@ -484,7 +603,7 @@ class JourneyFlowTests(unittest.TestCase):
                     "exists": True, "mtime_ns": 1700000050_000000000, "size": 120,
                     "doc": {"sessions": {"sid-1": {"toplevels": {
                         "main": {"state": 1, "floating-rect": arranged[0]["rect"]},
-                        "aux": {"state": 2, "floating-rect": arranged[1]["rect"]},
+                        "aux": {"state": 2, "floating-rect": resized[1]["rect"], "tiled-rect": arranged[1]["rect"]},
                     }}}},
                 })
             elif name == "dialog-restart":
@@ -494,7 +613,7 @@ class JourneyFlowTests(unittest.TestCase):
                     "exists": True, "mtime_ns": 1700000100_900000000, "size": 120,
                     "doc": {"sessions": {"sid-1": {"toplevels": {
                         "main": {"state": 1, "floating-rect": reboot_arranged[0]["rect"]},
-                        "aux": {"state": 2, "floating-rect": reboot_arranged[1]["rect"]},
+                        "aux": {"state": 1, "floating-rect": reboot_arranged[1]["rect"]},
                     }}}},
                 })
         console.click.side_effect = click
@@ -505,6 +624,8 @@ class JourneyFlowTests(unittest.TestCase):
             elif phase["stage"] == "moved":
                 phase["stage"] = "resized"
             elif phase["stage"] == "after_logout":
+                self.fail("the maximized window still covers main")
+            elif phase["stage"] == "unmaximized":
                 phase["stage"] = "reboot_arranged"
         console.drag.side_effect = drag
 
@@ -515,15 +636,136 @@ class JourneyFlowTests(unittest.TestCase):
             "steps": [],
         }
         args = SimpleNamespace(qualification_only=False)
+        printed = io.StringIO()
         with tempfile.TemporaryDirectory() as tmp, patch.object(
             journey, "run", return_value=SimpleNamespace(returncode=0, stdout='{"ready": true}', stderr="")
-        ), patch.object(journey, "wait_for", side_effect=lambda fn, *a, **kw: fn() or "ok"):
-            runner = journey.SessionRestoreJourney(args, guest, console, receipt, Path(tmp))
-            runner.run()
+        ), patch.object(journey, "wait_for", side_effect=lambda fn, *a, **kw: fn() or "ok"), \
+                contextlib.redirect_stdout(printed):
+            if run:
+                outcome = run(journey, guest, console)
+            else:
+                outcome = journey.SessionRestoreJourney(args, guest, console, receipt, Path(tmp)).run()
+        return SimpleNamespace(receipt=receipt, printed=printed.getvalue(), kills=kills, outcome=outcome,
+                               steps={step["id"]: step for step in receipt["steps"]},
+                               commands=[call.args[0] for call in guest.out.call_args_list + guest.sh.call_args_list],
+                               clicks=[call.args[0] for call in console.click.call_args_list])
 
-        self.assertEqual([s["result"] for s in receipt["steps"]], ["pass"] * 10)
-        self.assertEqual(receipt["session_restore"]["shutdown_ordering"]["order"], "scope_before_compositor")
+    def test_session_restore_journey_passes_all_twelve_steps_under_mocks(self):
+        walk = self.run_journey()
+        receipt, kills = walk.receipt, walk.kills
+        self.assertEqual([s["result"] for s in receipt["steps"]], ["pass"] * 12)
+        crash = receipt["session_restore"]["compositor_crash"]
+        self.assertEqual((crash["killed"], crash["signal"]), ("300", "KILL"))
+        self.assertEqual(kills, ["kill -KILL 300"])
+        self.assertEqual(receipt["session_restore"]["shutdown_ordering"]["order"], "compositor_before_scope")
         self.assertEqual(receipt["session_restore"]["package_version"], "tuna-desktop 1.0.0-1")
+
+    def test_reboot_of_an_image_without_the_exit_lines_is_ordered_by_the_store(self):
+        with patch.object(JourneyFlowTests, "REBOOT_JOURNAL", LogicTests.LOGOUT + LogicTests.REBOOT + LogicTests.SCOPE):
+            walk = self.run_journey()
+        self.assertEqual(walk.steps["sr-reboot-power-menu"]["result"], "pass")
+        restore = walk.receipt["session_restore"]
+        self.assertEqual((restore["shutdown_ordering"]["order"], restore["shutdown_ordering"]["basis"]),
+                         ("compositor_before_scope", "store"))
+        # Both stores the verdict rests on are in the receipt.
+        mains = [restore[key]["doc"]["sessions"]["sid-1"]["toplevels"]["main"]["floating-rect"]
+                 for key in ("store_before_reboot", "store_after_reboot")]
+        self.assertEqual(mains, [[260, 180, 540, 390], [120, 110, 540, 390]])
+
+    def test_every_chord_the_journeys_press_names_a_playwright_key(self):
+        source = (SCRIPTS / "tuna-corral-journey").read_text()
+        chords = re.findall(r"""\.(?:key|down|up)\(['"]([^'"]+)['"]""", source)
+        self.assertIn("Meta+s", chords)
+        unknown = {chord for chord in chords for name in chord.split("+")
+                   if len(name) > 1 and name not in PLAYWRIGHT_KEYS}
+        self.assertEqual(unknown, set())
+
+    def test_failed_move_leaves_its_dependants_not_exercised_and_prints_why(self):
+        walk = self.run_journey(broken_key="Meta+ArrowUp")
+        self.assertEqual(walk.steps["sr-move-windows"]["result"], "fail")
+        for sid in DEPENDANTS:
+            with self.subTest(step=sid):
+                self.assertEqual(walk.steps[sid]["result"], "not-exercised")
+                self.assertIn("sr-move-windows", walk.steps[sid]["reason"])
+                self.assertEqual(walk.steps[sid]["checks"], [])
+        # Nothing logged out, rebooted or killed the session the control needs.
+        self.assertEqual((set(walk.clicks) - {"gdm-user"}, walk.kills), (set(), []))
+        self.assertNotIn("KeyError", walk.printed)
+        lines = walk.printed.splitlines()
+        at = next(i for i, line in enumerate(lines) if line.startswith("fail  sr-move-windows"))
+        self.assertIn("step ran", lines[at + 1])
+        self.assertIn("Unknown key", lines[at + 1])
+
+    def test_negative_control_runs_without_the_reboot_state_but_does_not_pass(self):
+        walk = self.run_journey(broken_key="Meta+ArrowUp")
+        control = walk.steps["sr-negative-control"]
+        self.assertTrue(any("tuna-sr-plain" in command for command in walk.commands))
+        self.assertTrue(control["checks"] and all(check["ok"] for check in control["checks"]), control["checks"])
+        self.assertEqual(control["result"], "not-exercised")
+        self.assertIn("was not compared", control["reason"])
+        self.assertEqual({window["id"] for window in control["checks"][0]["observed"]["windows"]}, {3, 4})
+
+    def test_negative_control_passes_when_only_the_login_after_reboot_failed(self):
+        walk = self.run_journey(lost_report="session-3.json")
+        self.assertEqual(walk.steps["sr-login-after-reboot"]["result"], "fail")
+        self.assertEqual(walk.steps["sr-negative-control"]["result"], "pass")
+
+    def test_negative_control_that_misbehaves_fails_without_the_rectangle_too(self):
+        with patch.object(sr, "verify_negative_control", return_value=["misplaced"]):
+            walk = self.run_journey(broken_key="Meta+ArrowUp")
+        self.assertEqual(walk.steps["sr-negative-control"]["result"], "fail")
+
+    def test_state_environment_is_armed_again_before_any_check_of_the_reboot(self):
+        with patch.object(sr, "parse_shutdown_ordering", side_effect=RuntimeError("no journal")):
+            walk = self.run_journey()
+        self.assertEqual(walk.steps["sr-reboot-power-menu"]["result"], "fail")
+        self.assertEqual(sum("90-tuna-session-restore.conf" in command for command in walk.commands), 2)
+        self.assertEqual(walk.steps["sr-login-after-reboot"]["result"], "pass")
+
+    def test_run_with_a_failed_move_exits_nonzero(self):
+        def provision(_args, _guest, receipt, _identity):
+            receipt["guest"] = {"packages": ["tuna-desktop 1.0.0-1"]}
+
+        def run(journey, guest, console):
+            identity = Mock(state={})
+            identity.cleanup.return_value = {"deleted": True}
+            playwright = SimpleNamespace(sync_playwright=lambda: contextlib.nullcontext())
+            with tempfile.TemporaryDirectory() as tmp, \
+                    patch.dict(sys.modules, {"playwright.sync_api": playwright}), \
+                    patch.object(journey.Identity, "prepare", return_value=identity), \
+                    patch.object(journey, "Guest", return_value=guest), \
+                    patch.object(journey, "provision", side_effect=provision), \
+                    patch.object(journey, "start_console", return_value=(Mock(), {"url": "http://127.0.0.1"})), \
+                    patch.object(journey, "Console", return_value=console), \
+                    patch.object(sys, "argv", ["tuna-corral-journey", "--node", "karnataka", "--image", IMAGE,
+                                               "--session-restore", "--out", str(Path(tmp) / "out")]):
+                return journey.main()
+        walk = self.run_journey(broken_key="Meta+ArrowUp", run=run)
+        self.assertEqual(walk.outcome, 1)
+        self.assertIn("failed: sr-move-windows\n", walk.printed)
+
+
+class FailureLineTests(unittest.TestCase):
+    def test_line_is_single_and_length_limited(self):
+        journey = load_journey()
+        line = journey.failure_line({"name": "client\nreport", "ok": False, "observed": {"events": ["x\ny"] * 500}})
+        self.assertNotIn("\n", line)
+        self.assertLess(len(line), 400)
+        self.assertTrue(line.strip().startswith("client report: "), line)
+
+    def test_line_never_shows_the_password_or_key_material(self):
+        journey = load_journey()
+        pem = "-----BEGIN OPENSSH PRIVATE KEY-----\nb3BlbnNzaC1rZXktdjEAAAAA\n-----END OPENSSH PRIVATE KEY-----\n"
+        for observed in (f"typed {journey.PASSWORD} at GDM", {"password": journey.PASSWORD}, {"stderr": pem},
+                         {"stdout": f"x\nssh-rsa\nAAAAC3NzaC1lZDI1NTE5AAAAIFP9LbUT\n{journey.PASSWORD}\n"},
+                         pem + "x" * 900, pem[:60], "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIFP9LbUTKnHEzWFKy2deNwqm"):
+            with self.subTest(observed=observed):
+                line = journey.failure_line({"name": "check", "ok": False, "observed": observed})
+                self.assertNotRegex(line, rf"(?<![\w-]){journey.PASSWORD}(?![\w-])")
+                self.assertNotIn("b3BlbnNz", line)
+                self.assertNotIn("AAAAC3Nz", line)
+        self.assertIn("tuna-compositor", journey.failure_line(
+            {"name": "check", "ok": False, "observed": ["tuna-compositor"]}))
 
 
 if __name__ == "__main__":

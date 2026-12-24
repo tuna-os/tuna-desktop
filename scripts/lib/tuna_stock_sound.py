@@ -76,8 +76,40 @@ def channels(graph, name):
     volumes = node_volumes(node, name)
     positions = volume_props(node, name).get('channelMap') or []
     if len(positions) != len(volumes) or len(set(positions)) != len(positions):
-        raise ValueError(f'{name} maps {len(volumes)} volumes to the channels {positions}')
+        raise ValueError(f'{name} maps the {len(volumes)} volumes {volumes} to the channels {positions}')
     return dict(zip(positions, volumes))
+
+
+def level_command(identifier, count, percent):
+    """The command that puts all `count` channels of a node at one level.
+
+    `wpctl set-volume` only sets the volumes a node already has, and
+    WirePlumber gives a new node without a format two, whatever its channels.
+    """
+    props = {'channelVolumes': [round((percent / 100) ** 3, 6)] * count}
+    return ['pw-cli', 'set-param', str(identifier), 'Props', json.dumps(props)]
+
+
+def off_level(levels, percent, tolerance):
+    """Why a `channels` reading is not at one level, or None when it is."""
+    if levels is None:
+        return 'the node is gone'
+    level = (percent / 100) ** 3
+    if all(abs(volume - level) <= tolerance for volume in levels.values()):
+        return None
+    return f'the channels are at {levels}, not all at {level:.6f}'
+
+
+def pw_cli_error(status, stderr):
+    """What a `pw-cli` command failed with, on one line, or None.
+
+    It exits 0 also when the command fails, and says so in an `Error:` line;
+    its other lines are warnings, such as a missing RTKit.
+    """
+    errors = [line.strip() for line in stderr.splitlines() if line.startswith('Error:')]
+    if status == 0 and not errors:
+        return None
+    return f'exit status {status}: ' + ('; '.join(errors) or ' '.join(stderr.split()) or 'no message')
 
 
 def changed_channels(before, after, tolerance=1e-4):
@@ -163,6 +195,28 @@ def row_control(records, label, role):
     if len(found) > 1:
         raise ValueError(f'{len(found)} showing {role} controls are in rows labelled {label}')
     return found.pop() if found else None
+
+
+def sliders(records):
+    """Every slider of an accessible tree, hidden ones too."""
+    return [{key: record[key] for key in ('name', 'value', 'showing', 'focused')}
+            for record in records if record['role'] == 'slider']
+
+
+def failure_report(parts):
+    """One line per labelled reading, for the log of a journey that failed.
+
+    A reading that fails itself is named in its line: the report must not
+    replace the error it explains.
+    """
+    lines = []
+    for label, read in parts.items():
+        try:
+            value = repr(read())
+        except Exception as error:  # whatever is broken is what is reported
+            value = f'not readable: {error!r}'
+        lines.append(f'at the failure, {label}: {value}')
+    return lines
 
 
 def options(records, names):

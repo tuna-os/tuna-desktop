@@ -4,7 +4,7 @@
 
 **Status:** partial
 
-**Owner:** Remaining: V-BACKGROUND-COLORS and V-ACCENT-COLOR (the marlin-vm leg, installed-image pixels) are written but not yet confirmed green in CI, so they are not cited ([#365](https://github.com/tuna-os/tuna-desktop/issues/365)).
+**Owner:** Remaining under [#365](https://github.com/tuna-os/tuna-desktop/issues/365): no paired GNOME 51 capture for V-BACKGROUND-COLORS, V-ACCENT-COLOR, V-LOCK-BACKGROUND-COLORS, V-LOCK-POWER-MENU, V-ICON-THEME, V-SEARCH-DISABLE-EXTERNAL, V-SEARCH-ENABLED or `sort-order` (J-SEARCH-COMPOSE-SOURCES). Tracked elsewhere: the 11 `observable proof pending` keys in [#1049](https://github.com/tuna-os/tuna-desktop/issues/1049) (4 keyboard beeps, moved to the post-v1 hardware matrix), [#361](https://github.com/tuna-os/tuna-desktop/issues/361) (4 autorun keys) and [#356](https://github.com/tuna-os/tuna-desktop/issues/356) (3 privacy keys), and the 2 unimplemented keys in [#356](https://github.com/tuna-os/tuna-desktop/issues/356) and [#347](https://github.com/tuna-os/tuna-desktop/issues/347).
 
 **Tests:**
 
@@ -15,23 +15,46 @@
 - proof:LOCK-POWER-CARD
 - proof:G-LOCK-POWER-MENU
 - proof:G-LOCK-POWER-UNLOCK
+- proof:V-LOCK-POWER-MENU
 - proof:G-WALLPAPER-COLORS
 - proof:G-WALLPAPER-COLORS-RESTART
+- proof:V-BACKGROUND-COLORS
+- proof:G-LOCK-BACKGROUND-COLORS
+- proof:G-LOCK-BACKGROUND-COLORS-RESTART
+- proof:V-LOCK-BACKGROUND-COLORS
 - proof:G-ACCENT-COLOR
 - proof:G-ACCENT-COLOR-RESTART
+- proof:V-ACCENT-COLOR
 - proof:G-ICON-THEME
 - proof:G-ICON-THEME-RESTART
+- proof:V-ICON-THEME
+- proof:G-SEARCH-PROVIDER-SETTINGS
+- proof:V-SEARCH-DISABLE-EXTERNAL
+- proof:V-SEARCH-ENABLED
+- journey:J-SEARCH-COMPOSE-SOURCES
 
 **Evidence:**
 
-Every one of the 428 desktop keys names its GNOME 51 enforcing owner in the [inventory](../settings-desktop-inventory.md): 316 implemented (each citing a gate or cargo test that exists), 25 toolkit, 37 app-owned, 48 deprecated, 2 unimplemented (each linking an issue: `remember-app-usage` #356, `focus-new-windows` #347);
+Every one of the 428 desktop keys names its GNOME 51 enforcing owner in the [inventory](../settings-desktop-inventory.md): 320 implemented (each citing a gate or cargo test that exists), 21 toolkit, 37 app-owned, 48 deprecated, 2 unimplemented (each linking an issue: `remember-app-usage` #356, `focus-new-windows` #347);
 `scripts/tuna-settings-inventory-check` and `scripts/lib/settings-inventory-check-tests.py` enforce categories, citations, id existence and that keys gnome-control-center 51.0 writes carry an observable gate or an open issue.
-Stale `Ignored` and `observable proof pending` rows corrected (locate-pointer, switch-panels, bells, per-app notifications, tablets, background gradients, document/monospace/font-rendering, WM keybindings, `user-switch-enabled`, unlock-dialog `disable-user-switching`, `screen-reader-enabled`, pointer `natural-scroll`/`disable-while-typing`/`left-handed`, `search-providers disabled`, `visual-bell`/`visual-bell-type`).
+Stale `Ignored` and `observable proof pending` rows corrected (locate-pointer, switch-panels, bells, per-app notifications, tablets, background gradients, document/monospace/font-rendering, WM keybindings, `user-switch-enabled`, unlock-dialog `disable-user-switching`, `screen-reader-enabled`, pointer `natural-scroll`/`disable-while-typing`/`left-handed`, `search-providers disabled`, `visual-bell`/`visual-bell-type`), and `Via GTK` rows that the compositor or shell also reads live (`cursor-theme`, `cursor-size`, `event-sounds`, `theme-name`).
 The lock-screen power rows that follow `restart-enabled` have nested gates (`proof:G-LOCK-POWER-MENU`, `proof:G-LOCK-POWER-UNLOCK`);
-matched-image capture is still pending.
+V-LOCK-POWER-MENU (`scripts/lib/vm_lockdown_gates.py`) checks on the installed Marlin image that `Power` is absent at the default and follows the key live, that a click opens `Restart…` and `Power Off…` and Escape closes them, and that the countdown `Restart…` shows on the lock surface goes away on Cancel, the session locked throughout.
+It confirms no restart or power-off from the lock screen.
 The desktop background's `primary-color`, `secondary-color` and `color-shading-type` have nested gates too (`proof:G-WALLPAPER-COLORS`, `proof:G-WALLPAPER-COLORS-RESTART`);
-their matched-image capture is unmeasured: V-BACKGROUND-COLORS (`scripts/lib/vm_desktop_gates.py`) is written to check the installed Marlin image's framebuffer pixels.
-So do `accent-color`, on the compositor's tile preview (`proof:G-ACCENT-COLOR`; `proof:G-ACCENT-COLOR-RESTART` proves republication only), and `icon-theme`, on an overview search result (`proof:G-ICON-THEME`, `proof:G-ICON-THEME-RESTART`);
-matched-image capture for both is unmeasured: V-ACCENT-COLOR (`scripts/lib/vm_shell_gates.py`) is written to check `accent-color` on the installed image's tile preview only, and `icon-theme` has no installed-image gate.
-Neither written gate restarts the shell or compares with a paired GNOME 51 capture.
-Key-count coverage is not behaviour coverage: 18 GNOME-Settings-exposed implemented keys still have only consumer tests (listed as `observable proof pending`), and 2 keys are unimplemented ([#365](https://github.com/tuna-os/tuna-desktop/issues/365))
+V-BACKGROUND-COLORS (`scripts/lib/vm_desktop_gates.py`) proves all three on the installed Marlin image's framebuffer, live, on one output at scale 1.
+Nested gates also cover `accent-color`, on the compositor's tile preview (`proof:G-ACCENT-COLOR`; `proof:G-ACCENT-COLOR-RESTART` proves republication only), and `icon-theme`, on an overview search result (`proof:G-ICON-THEME`, `proof:G-ICON-THEME-RESTART`);
+V-ACCENT-COLOR (`scripts/lib/vm_shell_gates.py`) proves `accent-color` on the installed image's framebuffer, live from blue to red and back, on the tile preview only: the accent's other consumers have no pixel proof.
+V-ICON-THEME (`scripts/lib/vm_search_gates.py`) checks `icon-theme` on the installed image's framebuffer, live: inside one app's tile of an open overview search, a fixture theme's solid magenta icon appears and goes again when the key is restored.
+It covers that one icon, without a shell restart or a paired GNOME 51 capture.
+V-BACKGROUND-COLORS and V-ACCENT-COLOR both passed in the `marlin-vm` job of [CI run 51467868304](https://github.com/tuna-os/tuna-desktop/actions/runs/51467868304) (2026-12-24), commit `b63c0b1cf01b95dc6f4eeb0b89cbd00570587386`: test image `sha256:a492825df91f2f1e7ee9a4517004dea4045cd0d8253e95583f980320b11f2969`, built on `ghcr.io/tuna-os/marlin:gnome@sha256:361011e6de4e6536159a88e085c100ac3e0bd7f5d0d46e95d846b33f8cf79758` with `tuna-desktop-1.0.0beta.3-1-x86_64.pkg.tar.zst`.
+Neither gate restarts the shell or compares with a paired GNOME 51 capture.
+The lock screen's own `picture-options`, `primary-color`, `secondary-color` and `color-shading-type` are shown on dimmed lock-screen pixels, apart from the desktop's colours (`proof:G-LOCK-BACKGROUND-COLORS`; of the placements only `none` and `zoom`), and `proof:G-LOCK-BACKGROUND-COLORS-RESTART` proves that a restarted shell publishes them again, not new lock pixels;
+V-LOCK-BACKGROUND-COLORS (`scripts/lib/vm_lockdown_gates.py`) checks `picture-options` `none` and the three colour keys on the installed image's locked framebuffer, live, at the setting times 0.65 and over a magenta desktop.
+Both lock-screen gates run on one output at scale 1, without a shell restart or a paired GNOME 51 capture.
+The search-provider keys `disable-external`, `enabled` and `sort-order` change the running overview's results live (`proof:G-SEARCH-PROVIDER-SETTINGS`, nested, with two fixture providers).
+On the installed image, `journey:J-SEARCH-COMPOSE-SOURCES` (`scripts/lib/vm_search_gates.py`, passed in the same run) shows the provider named in `sort-order` above the unlisted ones, though it answers last;
+V-SEARCH-DISABLE-EXTERNAL (`scripts/lib/vm_search_gates.py`) checks there that `disable-external`, set live, leaves a fresh search the app's tile with no provider row and no provider asked, and that the row returns when the key is restored;
+V-SEARCH-ENABLED (`scripts/lib/vm_search_gates.py`) checks there that a `DefaultDisabled` provider is not asked until `enabled`, set live, names it, that it is then asked and shows its rows, and that it is off again when the key is restored, while another provider answers the same query throughout;
+their paired GNOME 51 capture is unmeasured.
+Key-count coverage is not behaviour coverage: 11 GNOME-Settings-exposed implemented keys still have only consumer tests (listed as `observable proof pending`), and 2 keys are unimplemented ([#356](https://github.com/tuna-os/tuna-desktop/issues/356) and [#347](https://github.com/tuna-os/tuna-desktop/issues/347))

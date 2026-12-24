@@ -39,8 +39,13 @@ check "quick settings are listed when open" shows 'frame "Quick Settings"'
 agent click "Dark Style" >/dev/null
 check "a switch can be pressed" scheme prefer-dark
 check "it says that it is on" shows 'toggle button "Dark Style"'
-# Past Take Screenshot, Lock Screen, Power Off Menu, Printers and its menu.
-for _ in 1 2 3 4 5 6; do agent key Tab >/dev/null; done; agent key space >/dev/null
+# Which toggles come before it depends on what the computer has.
+focused() { agent snapshot | grep -qE "$1.*\[focused\]"; }
+for _ in $(seq 15); do
+    agent key Tab >/dev/null
+    if focused 'toggle button "Dark Style"'; then break; fi
+done
+agent key space >/dev/null
 check "Tab and Space press it too" scheme default
 agent key Escape >/dev/null
 check "Escape closes the menu" hides 'frame "Quick Settings"'

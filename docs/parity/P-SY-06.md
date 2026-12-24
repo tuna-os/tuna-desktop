@@ -4,7 +4,7 @@
 
 **Status:** partial
 
-**Owner:** 13 GNOME 51 globals missing, each with its reason in `docs/protocols.md`: gtk_shell1 by choice; not in Smithay 0.7 (session management, color management and representation, wl_fixes, xdg-foreign v1; #1047, #364); background blur now offered (P-SY-09); tablet (Smithay manager v1 only, tablet input not routed; #344); hardware only (DRM lease; #1049, #1015). syncobj offered only with a timeline-syncobj renderer device, as Mutter (P-SY-09); Xwayland keyboard grab now offered to Xwayland only, as Mutter, so `wayland-info` never sees it (P-SY-09). 2 at older versions because Smithay 0.7 implements no newer (xdg_wm_base 6/7, wl_seat 9/10; #1047); text-input is at Mutter's 2 (P-SY-09). Shortcut inhibition uses the GTK shell's consent dialog and GNOME PermissionStore (G-SHORTCUT-CONSENT); Xwayland grabs follow Mutter's `xwayland-grab-access-rules` instead (P-SY-09). Native reference uses the derived Marlin GNOME 51 baseline, four-vCPU/6-GiB/1280×800 KVM; Bochs still advertises dmabuf v3, so GPU-capable native-backend feedback remains unqualified (#364). Row owner #588
+**Owner:** Global gaps: gtk_shell1 (missing), not planned. xdg_wm_base 7, wl_seat 10 and text-input 2 are at Mutter's versions (P-SY-09). dmabuf feedback has scanout tranches only with direct scanout, off by default (`docs/protocols.md`, P-SY-09). Offered only where Mutter offers them: syncobj with a timeline-syncobj renderer device, DRM lease on the native backend, the Xwayland keyboard grab to Xwayland alone (P-SY-09). Shortcut inhibition uses the GTK shell's consent dialog and GNOME PermissionStore (G-SHORTCUT-CONSENT); Xwayland grabs follow Mutter's `xwayland-grab-access-rules` instead (P-SY-09). Native reference uses the derived Marlin GNOME 51 baseline, four-vCPU/6-GiB/1280×800 KVM; Bochs still advertises dmabuf v3, so GPU-capable native-backend feedback remains unqualified (#364). Row owner #588
 
 **Tests:**
 
@@ -32,8 +32,26 @@
 - cargo:windows_keep_their_toplevel_tag
 - proof:G-GL-WINDOW
 - proof:G-WAYLAND-INFO
+- cargo:a_second_viewport_is_the_viewporters_viewport_exists_error
 - proof:G-SHORTCUT-CONSENT
+- proof:G-CURSOR-SHAPE
+- proof:G-XDG-FOREIGN-V1
+- proof:G-VIEWPORTER
+- proof:G-FRAME-PACING
+- proof:G-IDLE-INHIBITOR
+- proof:G-XDG-DIALOG
+- proof:G-XDG-ACTIVATION
+- proof:S-FRACTIONAL
+- proof:V-SYNCOBJ
+- proof:V-WAYLAND-INFO
+- proof:V-PROTOCOL-CLIENTS
+- proof:V-SHORTCUT-INHIBIT
+- proof:V-VIEWPORTER
 - proof:V-PICKER
+- proof:V-PICKER-LOCKED
+- proof:V-PICKER-OUTPUTS
+- proof:V-PICKER-FLATPAK
+- proof:V-PICKER-TEARDOWN
 - proof:G-SUBSURFACE-STACKING
 - cargo:a_window_draws_its_subsurfaces_on_either_side_of_it
 - cargo:a_popup_draws_its_subsurfaces_on_either_side_of_it_above_its_window
@@ -47,9 +65,18 @@ G-WAYLAND-INFO runs `wayland-info` on the nested session and compares it with a 
 The headless capture's 40 globals plus 3 source-derived floors remain in `tests/protocols/gnome51-globals.tsv`.
 Native Marlin GNOME 51 capture [37196669447](https://github.com/tuna-os/tuna-desktop/actions/runs/37196669447) records the same 40 versions plus DRM lease v1;
 `tests/protocols/marlin-gnome51-globals.tsv` represents all 41 captured globals plus two remaining source-only floors, with raw candidate/reference captures and digest/image/package/observer manifest retained.
+V-WAYLAND-INFO compares the source-built installed Marlin image's native login session, in a VM, with the Marlin GNOME 51 list, DRM lease required; it lists globals and proves no client's use of them.
+V-PROTOCOL-CLIENTS runs a real client in that image's login session, in a VM with a virtual GPU, for xdg-foreign, presentation-time and fifo, idle-inhibit, xdg-dialog and xdg-activation.
+In the same session V-SHORTCUT-INHIBIT answers the shortcut-inhibit question with real keys (Allow, Deny, each remembered by the real PermissionStore, Super+Escape), and V-VIEWPORTER reads a cropped viewport's pixels from the virtual GPU's scanout; neither has a recorded CI run yet.
 G-WAYLAND-INFO compares both lists;
-27 of the 43 are offered at GNOME's version.
+each global is offered at GNOME's version where Mutter offers it, except the gaps above (`scripts/tests/test_protocol_gaps.py` holds this row, `docs/protocols.md` and those lists to one gap set).
+Each listed protocol answers a real client; `docs/protocols.md` ("Real clients") names the gate for each and its scope.
+The G- and S- gates run nested on a software renderer; V-SYNCOBJ's client imports real dmabufs on a virtio GPU;
+direct scanout and physical GPUs are not measured.
 Added for parity with Mutter (#89): wl_compositor v6;
 presentation-time v2 with feedback from the frame path (kernel vblank time and sequence on hardware), fifo and commit-timing released per refresh cycle, commit-timing tv_nsec validated as Mutter does (`crates/compositor/src/frame_timing.rs`);
-xdg-dialog (modal dialogs attached to their parent), xdg-foreign v2 (portal dialogs parented to the app; a provider that exits or restarts while its focused picker is open hands focus back to the caller, as Mutter's `focus_ancestor_or_top_window` does, never to a dead caller and never away from an app the user moved to, #432/#404), keyboard-shortcuts-inhibit with Super+Escape restoring, pointer-warp, xdg-system-bell (GNOME's bell sound), xdg-toplevel-tag Portal file choosers from real Wayland and X11 GTK callers are parented, centred and modal on a Marlin VM (V-PICKER).
+xdg-dialog (modal dialogs attached to their parent), xdg-foreign v2 (portal dialogs parented to the app; a provider that exits or restarts while its focused picker is open hands focus back to the caller, as Mutter's `focus_ancestor_or_top_window` does, never to a dead caller and never away from an app the user moved to, #432/#404), keyboard-shortcuts-inhibit with Super+Escape restoring, pointer-warp, xdg-system-bell (GNOME's bell sound), xdg-toplevel-tag Portal file choosers from real Wayland and X11 GTK callers are parented, centred and modal on a Marlin VM (V-PICKER), also on a second output at 125% beside a 100% one (V-PICKER-OUTPUTS), and across a session lock that passes no input to the caller, shows none of it and saves no screenshot (V-PICKER-LOCKED).
+V-PICKER-FLATPAK opens the same chooser from an installed Flatpak without filesystem permission, and checks that accepting grants that app alone the one chosen document and cancelling grants nothing.
+On the source-built Marlin image only, V-PICKER-TEARDOWN kills Nautilus and then the caller under an open chooser, and checks that focus and input go to a live window and that the next request gets a new Nautilus process (#776).
+The four picker gates before it have run only on the source-built Marlin image. The published nightly also runs them, report-only, from the first release that contains that wiring (`docs/marlin-tuna-nightly.md`); the `v1.0.0-beta.4` harness cannot run them and no published run has happened yet (#404).
 wl_subsurface stacking as Mutter draws it: a subsurface placed above its parent shows over it and one placed below shows under it, in windows, popups, layer surfaces, overview previews, window screenshots and drag icons (G-SUBSURFACE-STACKING drives a real client's opaque parent and subsurfaces through the desktop, the overview and Alt+Print; `crates/compositor/src/runtime_surface_order_tests.rs`).

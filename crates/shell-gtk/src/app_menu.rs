@@ -207,8 +207,44 @@ fn collapse_separators(all: Vec<Row>) -> Vec<Row> {
 pub struct Subject {
     /// Its desktop entry; `None` for a window-backed app.
     pub entry: Option<AppEntry>,
-    /// The window a window-backed app is.
-    pub window: Option<u64>,
+    /// The window-backed app it is instead.
+    pub window: Option<WindowApp>,
+}
+
+/// An app no desktop file describes. GNOME makes each such window an app
+/// of its own; the dash keeps one item for those that name the same app.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum WindowApp {
+    /// Every window with this app id.
+    Named(String),
+    /// A window without an app id.
+    Window(u64),
+}
+
+impl WindowApp {
+    pub fn of(window: u64, app_id: Option<&str>) -> Self {
+        match app_id.filter(|id| !id.is_empty()) {
+            Some(app_id) => Self::Named(app_id.to_owned()),
+            None => Self::Window(window),
+        }
+    }
+
+    /// Its windows among the `running` ones.
+    pub fn windows(&self, running: &[(u64, Option<String>)]) -> Vec<u64> {
+        running
+            .iter()
+            .filter(|(id, app_id)| Self::of(*id, app_id.as_deref()) == *self)
+            .map(|(id, _)| *id)
+            .collect()
+    }
+
+    /// Its dash item's key.
+    pub fn key(&self) -> String {
+        match self {
+            Self::Named(app_id) => format!("windows:{app_id}"),
+            Self::Window(id) => format!("window:{id}"),
+        }
+    }
 }
 
 /// The icons' menus: builds each from the facts when it opens and runs
@@ -301,8 +337,8 @@ impl AppMenus {
     }
 
     fn facts(&self, subject: &Subject) -> Facts {
-        let mut windows: Vec<u64> = match (&subject.entry, subject.window) {
-            (_, Some(window)) => vec![window],
+        let mut windows: Vec<u64> = match (&subject.entry, &subject.window) {
+            (_, Some(window)) => window.windows(&self.actions.running()),
             (Some(entry), None) => {
                 let app_id = entry.app_id.trim_end_matches(".desktop");
                 self.actions
@@ -358,7 +394,7 @@ impl AppMenus {
             favorite: subject
                 .entry
                 .as_ref()
-                .filter(|_| self.favorites.writable())
+                .filter(|entry| self.favorites.can_hold(&desktop_id(&entry.app_id)))
                 .map(|entry| self.favorites.is_favorite(&desktop_id(&entry.app_id))),
             dual_gpu: self.switcheroo.has_dual_gpu(),
             prefers_non_default_gpu: menu.prefers_non_default_gpu,

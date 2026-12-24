@@ -19,7 +19,7 @@ use gtk4_layer_shell::{Edge, KeyboardMode, Layer, LayerShell};
 use tuna_shell_host::apps::AppEntry;
 
 use crate::app_favorites::AppFavorites;
-use crate::app_menu::{AppMenus, Subject};
+use crate::app_menu::{AppMenus, Subject, WindowApp};
 use crate::live_apps::LiveApps;
 use crate::switcheroo::Switcheroo;
 
@@ -89,6 +89,8 @@ struct MirrorItem {
     icon: Option<String>,
     entry: Option<AppEntry>,
     windows: Vec<u64>,
+    /// The window-backed app it is without an entry.
+    window: Option<WindowApp>,
     uri: Option<String>,
 }
 
@@ -339,6 +341,8 @@ struct DashWant {
     icon: Option<String>,
     entry: Option<AppEntry>,
     windows: Vec<u64>,
+    /// The window-backed app it is without an entry.
+    window: Option<WindowApp>,
     /// A place (Dash to Dock's trash or a mount) the item opens.
     uri: Option<String>,
 }
@@ -724,11 +728,11 @@ fn dash_drag_source(button: &gtk::Button, image: &gtk::Image, app_id: String, dn
 }
 
 /// The windows a dash item stands for, most recently used first: its
-/// app's, or the one window of a window-backed item.
+/// app's, or those of a window-backed app.
 fn item_windows(
     actions: &dyn OverviewActions,
     entry: Option<&Rc<RefCell<AppEntry>>>,
-    window: Option<u64>,
+    window: Option<&WindowApp>,
 ) -> Vec<u64> {
     let mut windows: Vec<u64> = match entry {
         Some(entry) => {
@@ -744,7 +748,7 @@ fn item_windows(
                 .map(|(id, _)| id)
                 .collect()
         }
-        None => window.into_iter().collect(),
+        None => window.map_or_else(Vec::new, |app| app.windows(&actions.running())),
     };
     let mru = actions.mru();
     windows.sort_by_key(|id| mru.iter().position(|m| m == id).unwrap_or(usize::MAX));
@@ -760,7 +764,7 @@ fn dock_actions(
     actions: &Rc<dyn OverviewActions>,
     previews: &Rc<crate::dock_previews::DockPreviews>,
     entry: Option<Rc<RefCell<AppEntry>>>,
-    window: Option<u64>,
+    window: Option<WindowApp>,
 ) {
     use crate::dock::Plan;
     let click = gtk::GestureClick::new();
@@ -768,7 +772,7 @@ fn dock_actions(
     click.set_propagation_phase(gtk::PropagationPhase::Capture);
     {
         let (dock, actions, entry) = (dock.clone(), actions.clone(), entry.clone());
-        let previews = previews.clone();
+        let (previews, window) = (previews.clone(), window.clone());
         let tile = button.downgrade();
         click.connect_released(move |gesture, _, x, y| {
             let prefs = dock.prefs();
@@ -788,7 +792,7 @@ fn dock_actions(
                 (gtk::gdk::BUTTON_MIDDLE, true) => prefs.shift_middle_click_action,
                 _ => return,
             };
-            let windows = item_windows(actions.as_ref(), entry.as_ref(), window);
+            let windows = item_windows(actions.as_ref(), entry.as_ref(), window.as_ref());
             let how = crate::dock::Click {
                 plain: gesture.current_button() == gtk::gdk::BUTTON_PRIMARY
                     && !state.intersects(
@@ -826,16 +830,19 @@ fn dock_actions(
                 Plan::Close(ids) => ids.into_iter().for_each(|id| actions.close_window(id)),
                 Plan::Overview => actions.open_overview(),
                 Plan::Previews => {
-                    let key = match (&entry, window) {
+                    let key = match (&entry, &window) {
                         (Some(entry), _) => format!("app:{}", entry.borrow().app_id),
-                        (None, window) => format!("window:{}", window.unwrap_or_default()),
+                        (None, window) => window.as_ref().map(WindowApp::key).unwrap_or_default(),
                     };
                     let (actions, entry) = (actions.clone(), entry.clone());
+                    let window = window.clone();
                     previews.toggle(
                         &dock,
                         &tile,
                         key,
-                        Rc::new(move || item_windows(actions.as_ref(), entry.as_ref(), window)),
+                        Rc::new(move || {
+                            item_windows(actions.as_ref(), entry.as_ref(), window.as_ref())
+                        }),
                     );
                 }
             }
@@ -852,7 +859,7 @@ fn dock_actions(
         if !prefs.enabled || prefs.scroll_action != crate::dock::ScrollAction::CycleWindows {
             return glib::Propagation::Proceed;
         }
-        let windows = item_windows(actions.as_ref(), entry.as_ref(), window);
+        let windows = item_windows(actions.as_ref(), entry.as_ref(), window.as_ref());
         let focused = dock.focused(actions.focused_window());
         match crate::dock::plan_scroll(prefs.scroll_action, &windows, focused, dy) {
             crate::dock::ScrollPlan::Activate(id) => {
@@ -1269,6 +1276,7 @@ impl OverviewUi {
         let selection = Rc::new(crate::search_nav::Selection::new(
             vec![results.clone().upcast(), provider_box.clone().upcast()],
             search.clone().upcast(),
+            entry.clone(),
         ));
         let ui = Rc::new(RefCell::new(Self {
             search,
@@ -1956,6 +1964,7 @@ impl OverviewUi {
                 || self.actions.public_navigation_unlocked(),
             );
         }
+        self.selection.search(query);
         self.search_providers(query);
         self.selection.refresh();
         if grid_action == GridSearchAction::Restore {
@@ -2178,9 +2187,9 @@ impl OverviewUi {
         }
         let favorites = shown.len();
         // Running windows no installed app claims become window-backed
-        // apps, as GNOME's WindowTracker makes them: one per window,
-        // with the window icon.
-        let mut orphans: Vec<(u64, String)> = Vec::new();
+        // apps with the window icon: one per app id, where GNOME's
+        // WindowTracker makes one per window.
+        let mut orphans: Vec<WindowApp> = Vec::new();
         let others = if dock.enabled && !dock.show_running {
             &[][..]
         } else {
@@ -2189,7 +2198,7 @@ impl OverviewUi {
         for (window, app) in others {
             match app
                 .as_deref()
-                .and_then(|app| providers::provider_app(&apps, app))
+                .and_then(|app| providers::window_entry(&apps, app))
             {
                 Some(entry) => {
                     if !shown.iter().any(|e| e.app_id == entry.app_id) {
@@ -2197,8 +2206,10 @@ impl OverviewUi {
                     }
                 }
                 None => {
-                    let key = app.clone().unwrap_or_else(|| format!("window:{window}"));
-                    orphans.push((*window, key));
+                    let orphan = WindowApp::of(*window, app.as_deref());
+                    if !orphans.contains(&orphan) {
+                        orphans.push(orphan);
+                    }
                 }
             }
         }
@@ -2210,18 +2221,24 @@ impl OverviewUi {
                 icon: entry.icon.clone(),
                 windows: windows_of(&entry),
                 entry: Some(entry),
+                window: None,
                 uri: None,
             })
-            .chain(orphans.into_iter().map(|(window, name)| {
+            .chain(orphans.into_iter().map(|orphan| {
+                let windows = orphan.windows(&running);
                 DashWant {
-                    key: format!("window:{window}"),
-                    icon: me
-                        .actions
-                        .window_icon(window)
+                    key: orphan.key(),
+                    icon: windows
+                        .iter()
+                        .find_map(|window| me.actions.window_icon(*window))
                         .or_else(|| Some("application-x-executable".to_owned())),
-                    name,
+                    name: match &orphan {
+                        WindowApp::Named(app_id) => app_id.clone(),
+                        WindowApp::Window(_) => orphan.key(),
+                    },
                     entry: None,
-                    windows: vec![window],
+                    windows,
+                    window: Some(orphan),
                     uri: None,
                 }
             }))
@@ -2239,6 +2256,7 @@ impl OverviewUi {
                     icon: place.icon,
                     entry: None,
                     windows: Vec::new(),
+                    window: None,
                     uri: Some(place.uri),
                 }),
             )
@@ -2252,6 +2270,7 @@ impl OverviewUi {
                 icon: want.icon.clone(),
                 entry: want.entry.clone(),
                 windows: want.windows.clone(),
+                window: want.window.clone(),
                 uri: want.uri.clone(),
             })
             .collect();
@@ -2480,7 +2499,7 @@ impl OverviewUi {
             };
         }
         let entry = want.entry.clone().map(|entry| Rc::new(RefCell::new(entry)));
-        match (&entry, want.windows.first()) {
+        match (&entry, &want.window) {
             // DashIcon inherits AppIcon.activate (dash.js:22).
             (Some(entry), _) => {
                 let entry = entry.clone();
@@ -2491,11 +2510,15 @@ impl OverviewUi {
                     || {},
                 );
             }
-            // A window-backed app is always running: activate raises it.
-            (None, Some(&window)) => {
-                let actions = me.actions.clone();
+            // A window-backed app is always running: activate raises its
+            // most recent window.
+            (None, Some(window)) => {
+                let (actions, window) = (me.actions.clone(), window.clone());
                 button.connect_clicked(move |_| {
-                    actions.activate_window(window);
+                    let windows = item_windows(actions.as_ref(), None, Some(&window));
+                    if let Some(id) = windows.first() {
+                        actions.activate_window(*id);
+                    }
                     actions.close_overview();
                 });
             }
@@ -2505,16 +2528,12 @@ impl OverviewUi {
         // `popupMenuSide: BOTTOM`: the menu opens above the dash), and a
         // desktop app can be dragged to reorder or unpin it. A
         // window-backed app is neither pinned nor dragged.
-        let window = if entry.is_none() {
-            want.windows.first().copied()
-        } else {
-            None
-        };
-        let subject = entry.clone();
+        let window = want.window.clone();
+        let (subject, subject_window) = (entry.clone(), window.clone());
         me.menus
             .attach(&button, gtk::PositionType::Top, move || Subject {
                 entry: subject.as_ref().map(|entry| entry.borrow().clone()),
-                window,
+                window: subject_window.clone(),
             });
         if let Some(entry) = &entry {
             dash_drag_source(&button, &image, entry.borrow().app_id.clone(), &me.dash_dnd);
@@ -2826,23 +2845,20 @@ impl OverviewUi {
                     });
                 } else {
                     let entry = item.entry.clone().map(|e| Rc::new(RefCell::new(e)));
-                    let window = if entry.is_none() {
-                        item.windows.first().copied()
-                    } else {
-                        None
-                    };
+                    let window = item.window.clone();
                     dock_actions(
                         &button,
                         &mirror.dock,
                         &self.actions,
                         &self.dock_previews,
                         entry.clone(),
-                        window,
+                        window.clone(),
                     );
                     // GNOME's activation for whatever the actions leave.
                     let actions = self.actions.clone();
                     button.connect_clicked(move |_| {
-                        let windows = item_windows(actions.as_ref(), entry.as_ref(), window);
+                        let windows =
+                            item_windows(actions.as_ref(), entry.as_ref(), window.as_ref());
                         if let Some(id) = windows.first() {
                             actions.activate_window(*id);
                             actions.close_overview();
@@ -3673,6 +3689,7 @@ impl OverviewUi {
             me.folder_dialog.close_now();
             me.menus.close();
             me.reset_keynav();
+            me.selection.search("");
             // The overview's `hiding`: no label waits or stays.
             let show_apps = me
                 .show_apps
@@ -5439,7 +5456,7 @@ mod drag_edge_tests {
 
 #[cfg(test)]
 mod app_activation_tests {
-    use super::{activate_app, Activation, AppEntry, OverviewActions};
+    use super::{activate_app, item_windows, Activation, AppEntry, OverviewActions, WindowApp};
     use std::cell::RefCell;
 
     #[derive(Default)]
@@ -5492,6 +5509,7 @@ mod app_activation_tests {
             categories: Vec::new(),
             new_window: Default::default(),
             terminal: false,
+            startup_wm_class: None,
         }
     }
     /// Activate with a spawn that records what it was asked for and a
@@ -5650,6 +5668,32 @@ mod app_activation_tests {
         ];
         activate(&actions, &entry(DISKS), false).unwrap();
         assert_eq!(actions.take(), ["activate:1", "close"]);
+    }
+
+    #[test]
+    fn windows_without_an_app_share_an_item_by_app_id() {
+        let actions = Actions::default();
+        *actions.windows.borrow_mut() = vec![
+            (1, Some("tool".into())),
+            (2, None),
+            (3, Some("tool".into())),
+            (4, Some(String::new())),
+            (5, Some("other".into())),
+        ];
+        let items = |window, app_id| {
+            let app = WindowApp::of(window, app_id);
+            (app.key(), item_windows(&actions, None, Some(&app)))
+        };
+        let tool = ("windows:tool".to_owned(), vec![1, 3]);
+        assert_eq!(items(1, Some("tool")), tool);
+        assert_eq!(items(3, Some("tool")), tool);
+        // Nothing says that windows without an app id belong together.
+        assert_eq!(items(2, None), ("window:2".to_owned(), vec![2]));
+        assert_eq!(items(4, Some("")), ("window:4".to_owned(), vec![4]));
+        // The item follows its windows as they come and go.
+        let tool = WindowApp::of(1, Some("tool"));
+        actions.windows.borrow_mut().remove(0);
+        assert_eq!(item_windows(&actions, None, Some(&tool)), [3]);
     }
 
     #[test]

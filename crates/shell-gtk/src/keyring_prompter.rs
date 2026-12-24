@@ -53,10 +53,14 @@
 use std::cell::{OnceCell, RefCell};
 use std::collections::{BTreeSet, HashMap, VecDeque};
 use std::rc::Rc;
+use std::sync::{Arc, Mutex};
 
-use gio::prelude::*;
+use gtk4 as gtk;
+use gtk4::prelude::*;
+use gtk4::{gio, glib};
 use zeroize::Zeroizing;
 
+use crate::keyring_dialog::{Event as KeyringEvent, KeyringDialog};
 use crate::keyring_exchange::Exchange;
 
 pub const BUS_NAME: &str = "org.gnome.keyring.SystemPrompter";
@@ -242,46 +246,6 @@ pub fn password_strength(password: &str) -> i32 {
         + f64::from(misc.min(3)) * 1.5
         + f64::from(upper.min(3));
     strength.clamp(1.0, 10.0) as i32
-}
-
-/// What the user did.
-pub enum Event {
-    /// Continue on a password prompt, with the choice check box.
-    Password {
-        secret: Zeroizing<String>,
-        choice: bool,
-    },
-    /// Continue on a confirm prompt.
-    Confirm { choice: bool },
-    /// Cancel or Escape.
-    Cancel,
-    /// The dialog refused the input and says why (passwords differ).
-    Warning(String),
-}
-
-pub const MISMATCH: &str = "Passwords do not match";
-pub const BLANK: &str = "Password cannot be blank";
-
-/// `shell_keyring_prompt_complete`'s checks on a new password: the two
-/// entries match; with `GNOME_KEYRING_PARANOID` set it is not blank.
-/// GNOME's own test there refuses every new password in paranoid mode,
-/// whether or not it is blank; the check is applied as the message says.
-pub fn check_new_password(
-    password: &str,
-    confirm: &str,
-    paranoid: bool,
-) -> Result<(), &'static str> {
-    if password != confirm {
-        return Err(MISMATCH);
-    }
-    if paranoid && password.is_empty() {
-        return Err(BLANK);
-    }
-    Ok(())
-}
-
-pub fn paranoid() -> bool {
-    std::env::var_os("GNOME_KEYRING_PARANOID").is_some_and(|v| !v.is_empty())
 }
 
 /// What the dialog shows for one prompt.
@@ -675,15 +639,19 @@ fn parse_properties(dict: &glib::Variant) -> Vec<(String, PropValue)> {
         .collect()
 }
 
-/// The `a{sv}` of `PromptReady`.
+/// The `a{sv}` of `PromptReady`. Each value is in a variant of its own
+/// inside the dictionary's, as gcr's `prompt_build_properties` sends it;
+/// libgcr's clients lose one that is not (gnome-keyring then takes every new
+/// password for a blank one). `PerformPrompt`'s are not doubled.
 fn properties_variant(changed: &[(&'static str, PropValue)]) -> glib::Variant {
     let dict = glib::VariantDict::new(None);
     for (name, value) in changed {
-        match value {
-            PropValue::Str(v) => dict.insert_value(name, &v.to_variant()),
-            PropValue::Bool(v) => dict.insert_value(name, &v.to_variant()),
-            PropValue::Int(v) => dict.insert_value(name, &v.to_variant()),
-        }
+        let value = match value {
+            PropValue::Str(v) => v.to_variant(),
+            PropValue::Bool(v) => v.to_variant(),
+            PropValue::Int(v) => v.to_variant(),
+        };
+        dict.insert_value(name, &glib::Variant::from_variant(&value));
     }
     dict.end()
 }
@@ -695,9 +663,19 @@ pub trait Surface {
     fn close(&self);
 }
 
+impl Surface for KeyringDialog {
+    fn show(&self, view: &View) {
+        KeyringDialog::show(self, view);
+    }
+
+    fn close(&self) {
+        KeyringDialog::close(self);
+    }
+}
+
 /// Makes the surface when the first prompt needs it, given where to send
 /// what the user does.
-pub type MakeSurface = Box<dyn Fn(Rc<dyn Fn(Event)>) -> Rc<dyn Surface>>;
+type MakeSurface = Box<dyn Fn(Rc<dyn Fn(KeyringEvent)>) -> Rc<dyn Surface>>;
 
 /// The shell's keyring prompter.
 pub struct Prompter {
@@ -715,8 +693,11 @@ pub struct Prompter {
 /// Own `org.gnome.keyring.SystemPrompter` on the session bus and serve it
 /// with the shell's dialog. Does nothing when the name already has an
 /// owner.
-pub fn start(make_surface: MakeSurface) -> Rc<Prompter> {
-    let me = Prompter::new(make_surface);
+pub fn start(app: &gtk::Application) -> Rc<Prompter> {
+    let app = app.clone();
+    let me = Prompter::new(Box::new(move |on_event| {
+        KeyringDialog::new(&app, on_event) as Rc<dyn Surface>
+    }));
     let owner = me.clone();
     gio::bus_get(
         gio::BusType::Session,
@@ -748,7 +729,18 @@ impl Prompter {
     /// prompter can take over; the clients are then told they are done.
     pub fn own(self: &Rc<Self>, conn: &gio::DBusConnection) {
         let (acquired, lost) = (self.clone(), self.clone());
-        let _owner = gio::bus_own_name_on_connection(
+        // GLib calls the lost handler with a NULL connection once the bus
+        // closes (session end), which `bus_own_name_on_connection` unwraps:
+        // the shell panicked at logout. This handler is connected before
+        // GLib's own, so the name is given up before that call.
+        let owner = Arc::new(Mutex::new(None));
+        let closing = owner.clone();
+        conn.connect_closed(move |_, _, _| {
+            if let Some(id) = closing.lock().ok().and_then(|mut id| id.take()) {
+                gio::bus_unown_name(id);
+            }
+        });
+        let id = gio::bus_own_name_on_connection(
             conn,
             BUS_NAME,
             gio::BusNameOwnerFlags::ALLOW_REPLACEMENT | gio::BusNameOwnerFlags::DO_NOT_QUEUE,
@@ -762,6 +754,9 @@ impl Prompter {
                 lost.stop();
             },
         );
+        if let Ok(mut owner) = owner.lock() {
+            *owner = Some(id);
+        };
     }
 
     fn serve(self: &Rc<Self>, conn: &gio::DBusConnection) {
@@ -872,22 +867,24 @@ impl Prompter {
         }
     }
 
-    fn on_event(self: &Rc<Self>, event: Event) {
+    fn on_event(self: &Rc<Self>, event: KeyringEvent) {
         let Some(callback) = self.current.borrow().clone() else {
             return;
         };
         let effects = {
             let mut core = self.core.borrow_mut();
             match event {
-                Event::Warning(text) => {
+                KeyringEvent::Warning(text) => {
                     core.warn(&callback, &text);
                     return;
                 }
-                Event::Password { secret, choice } => {
+                KeyringEvent::Password { secret, choice } => {
                     core.answer(&callback, Answer::Password { secret, choice })
                 }
-                Event::Confirm { choice } => core.answer(&callback, Answer::Confirm { choice }),
-                Event::Cancel => core.answer(&callback, Answer::Cancel),
+                KeyringEvent::Confirm { choice } => {
+                    core.answer(&callback, Answer::Confirm { choice })
+                }
+                KeyringEvent::Cancel => core.answer(&callback, Answer::Cancel),
             }
         };
         self.apply(effects);
@@ -1123,20 +1120,6 @@ mod tests {
 
     /// `shell_keyring_prompt_cancel` with no prompt open closes the dialog:
     /// a client that took its answer and went quiet cannot hold the screen.
-    #[test]
-    fn a_new_password_must_be_typed_twice_the_same() {
-        assert_eq!(check_new_password("a", "a", false), Ok(()));
-        assert_eq!(check_new_password("a", "b", false), Err(MISMATCH));
-        assert_eq!(check_new_password("", "", false), Ok(()));
-    }
-
-    #[test]
-    fn paranoid_mode_refuses_a_blank_password() {
-        assert_eq!(check_new_password("", "", true), Err(BLANK));
-        assert_eq!(check_new_password("x", "x", true), Ok(()));
-        assert_eq!(check_new_password("x", "", true), Err(MISMATCH));
-    }
-
     #[test]
     fn cancel_after_the_answer_closes_a_silent_clients_dialog() {
         let mut core = enabled();
@@ -1480,6 +1463,24 @@ mod tests {
     }
 
     #[test]
+    fn replies_put_each_property_in_two_variants_as_gcr_does() {
+        // `update_properties_from_iter` (gcr-system-prompt.c) drops a value
+        // that is not a variant inside the dictionary's own variant.
+        for (name, value, expected) in [
+            ("password-strength", PropValue::Int(8), 8.to_variant()),
+            ("choice-chosen", PropValue::Bool(true), true.to_variant()),
+            ("message", PropValue::Str("Hi".into()), "Hi".to_variant()),
+        ] {
+            let dict = properties_variant(&[(name, value)]);
+            assert_eq!(dict.type_().as_str(), "a{sv}");
+            let entry = dict.child_value(0);
+            assert_eq!(entry.child_value(0).str(), Some(name));
+            let boxed = entry.child_value(1).as_variant().unwrap();
+            assert_eq!(boxed.as_variant(), Some(expected), "{name}");
+        }
+    }
+
+    #[test]
     fn password_strength_follows_shell_keyring_prompt() {
         // (length - 2) + digits + 1.5 * other + uppercase, each count capped
         // (length at 5, the others at 3), clamped to 1..=10.
@@ -1598,7 +1599,7 @@ mod bus_tests {
         glib::variant::ObjectPath::try_from(path.to_owned()).unwrap()
     }
 
-    type Handler = Rc<dyn Fn(Event)>;
+    type Handler = Rc<dyn Fn(KeyringEvent)>;
 
     /// What the stand-in dialog saw.
     #[derive(Default)]
@@ -1621,7 +1622,7 @@ mod bus_tests {
     }
 
     impl Seen {
-        fn user(&self, event: Event) {
+        fn user(&self, event: KeyringEvent) {
             let handler = self.on_event.borrow().clone().expect("a prompt was shown");
             handler(event);
         }
@@ -1734,7 +1735,14 @@ mod bus_tests {
                 .receive(&exchange)
                 .expect("the prompter's exchange is valid")
                 .map(|s| String::from_utf8(s.to_vec()).unwrap());
-            (reply, glib::VariantDict::new(Some(&props)), secret)
+            // libgcr unwraps each value once more than `a{sv}` needs.
+            let unwrapped = glib::VariantDict::new(None);
+            for entry in props.iter() {
+                let boxed = entry.child_value(1).as_variant().unwrap();
+                let value = boxed.as_variant().expect("a value in two variants");
+                unwrapped.insert_value(entry.child_value(0).str().unwrap(), &value);
+            }
+            (reply, unwrapped, secret)
         }
 
         fn perform(&self, kind: &str, props: &[(&str, glib::Variant)]) -> Result<(), glib::Error> {
@@ -1771,8 +1779,8 @@ mod bus_tests {
         ctx.with_thread_default(test).expect("owns its context");
     }
 
-    fn password(secret: &str) -> Event {
-        Event::Password {
+    fn password(secret: &str) -> KeyringEvent {
+        KeyringEvent::Password {
             secret: Zeroizing::new(secret.to_owned()),
             choice: false,
         }
@@ -1809,7 +1817,7 @@ mod bus_tests {
             assert_eq!(shown.props.choice_label, "Automatically unlock");
             assert!(shown.props.password_new);
 
-            seen.user(Event::Password {
+            seen.user(KeyringEvent::Password {
                 secret: Zeroizing::new("correct horse \u{e9}".to_owned()),
                 choice: true,
             });
@@ -1822,7 +1830,7 @@ mod bus_tests {
             // The client asks again, the user cancels, the client stops.
             client.perform("password", &[]).unwrap();
             pump_until("the retry", || seen.shown.borrow().len() == 2);
-            seen.user(Event::Cancel);
+            seen.user(KeyringEvent::Cancel);
             let (reply, _, secret) = client.next_ready();
             assert_eq!((reply.as_str(), secret), ("no", None));
             client.stop();
@@ -1846,7 +1854,7 @@ mod bus_tests {
             pump_until("the dialog", || !seen.shown.borrow().is_empty());
             assert_eq!(seen.shown.borrow()[0].kind, Kind::Confirm);
             assert_eq!(seen.shown.borrow()[0].props.continue_label, "Delete");
-            seen.user(Event::Confirm { choice: false });
+            seen.user(KeyringEvent::Confirm { choice: false });
             let (reply, _, secret) = client.next_ready();
             assert_eq!((reply.as_str(), secret), ("yes", None));
         });
@@ -2019,6 +2027,20 @@ mod bus_tests {
             pump_until("the replacement", || taken.get());
             pump_until("PromptDone", || client.done.get());
             assert!(prompter.registration.borrow().is_none());
+        });
+    }
+
+    /// Session end: the bus goes away under the name. GLib's lost handler
+    /// aborted the shell there (the Marlin VM lane's V-NOPANIC).
+    #[test]
+    fn a_closed_bus_does_not_abort_the_prompter() {
+        in_context(|| {
+            let bus = TestBus::spawn();
+            let seen = Rc::new(Seen::default());
+            let (_prompter, server) = prompter(&bus, &seen);
+            drop(bus);
+            pump_until("the connection to close", || server.is_closed());
+            pump_for(300);
         });
     }
 }

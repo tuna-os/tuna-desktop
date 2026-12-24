@@ -47,9 +47,11 @@ fn ms(since: Duration) -> f64 {
 
 /// GNOME's lowering of the lock screen (`Overview.ANIMATION_TIME`).
 pub const CURTAIN_LOWER_MS: f64 = 250.0;
-/// GNOME's `CURTAIN_SLIDE_TIME`: a full lift takes 300 ms, a partial one
-/// proportionally less (the slide keeps one velocity).
-pub const CURTAIN_LIFT_MS: f64 = 300.0;
+/// GNOME's lift after authentication (`screenShield.js`
+/// `_continueDeactivate`, `Overview.ANIMATION_TIME`), from wherever the
+/// curtain is. It replaces the `CURTAIN_SLIDE_TIME` ease that
+/// `_hideLockScreen` starts just before.
+pub const CURTAIN_LIFT_MS: f64 = 250.0;
 /// How long a lock waits for the shell's lock surface before lowering
 /// the bare background instead.
 pub const CURTAIN_WAIT_MS: f64 = 500.0;
@@ -95,8 +97,7 @@ impl CurtainFrame {
 /// GNOME's lock curtain. `raised` is 1 when it is off the top of the
 /// screen and 0 when it covers it. Locking waits for the lock surface
 /// (at most [`CURTAIN_WAIT_MS`]) and lowers it over 250 ms; unlocking
-/// lifts it at the curtain's one velocity, so a curtain caught part way
-/// down lifts in proportionally less than 300 ms; locking again during a
+/// lifts it over 250 ms, also from part way down; locking again during a
 /// lift settles it back down over 250 ms from where it is.
 #[derive(Debug, Clone)]
 pub struct Curtain {
@@ -142,9 +143,10 @@ impl Curtain {
             }
         } else if !locked && self.locked {
             self.waiting = None;
-            let remaining = 1.0 - self.raised;
-            self.leg = Some(self.leg_to(1.0, CURTAIN_LIFT_MS * remaining, now, policy));
-            began = remaining > 0.0;
+            // Never lowered: nothing to lift.
+            began = self.raised < 1.0;
+            let duration = if began { CURTAIN_LIFT_MS } else { 0.0 };
+            self.leg = Some(self.leg_to(1.0, duration, now, policy));
         }
         self.locked = locked;
         if let Some(since) = self.waiting {
@@ -1109,32 +1111,43 @@ mod tests {
     }
 
     #[test]
-    fn unlocking_lifts_at_one_velocity_and_relocking_settles_back() {
+    fn unlocking_lifts_over_250_ms_and_relocking_settles_back() {
         let t = Duration::ZERO;
         let mut curtain = Curtain::default();
         curtain.observe(true, true, t, policy(MotionLevel::Full));
         curtain.observe(true, true, at(t, 250), policy(MotionLevel::Full));
-        // A full lift: 300 ms.
+        // A full lift: 250 ms.
         assert!(curtain.observe(false, true, at(t, 1000), policy(MotionLevel::Full)));
-        assert!((curtain.frame(at(t, 1150)).unwrap().lift - 0.75).abs() < 1e-9);
-        curtain.observe(false, false, at(t, 1300), policy(MotionLevel::Full));
+        assert!((curtain.frame(at(t, 1125)).unwrap().lift - 0.75).abs() < 1e-9);
+        curtain.observe(false, false, at(t, 1250), policy(MotionLevel::Full));
         assert!(
-            curtain.frame(at(t, 1300)).is_none(),
+            curtain.frame(at(t, 1250)).is_none(),
             "lifted off: nothing drawn"
         );
-        // Unlocked part way down (raised 0.5): the lift takes 150 ms.
+        // Unlocked part way down: the lift still takes 250 ms.
         let mut curtain = Curtain::default();
         curtain.observe(true, true, t, policy(MotionLevel::Full));
         let raised = curtain.frame(at(t, 73)).unwrap().lift;
         curtain.observe(false, true, at(t, 73), policy(MotionLevel::Full));
         let leg = curtain.leg.unwrap();
-        assert!((leg.duration - CURTAIN_LIFT_MS * (1.0 - raised)).abs() < 1e-9);
+        assert_eq!(leg.duration, CURTAIN_LIFT_MS);
+        assert!((leg.from - raised).abs() < 1e-9);
         // Locked again mid-lift: back down over 250 ms from where it is.
         let here = curtain.frame(at(t, 100)).unwrap().lift;
         assert!(curtain.observe(true, true, at(t, 100), policy(MotionLevel::Full)));
         assert!((curtain.frame(at(t, 100)).unwrap().lift - here).abs() < 1e-9);
         curtain.observe(true, true, at(t, 350), policy(MotionLevel::Full));
         assert_eq!(curtain.frame(at(t, 350)).unwrap().lift, 0.0);
+    }
+
+    #[test]
+    fn unlocking_before_the_curtain_lowers_starts_no_lift() {
+        let t = Duration::ZERO;
+        let mut curtain = Curtain::default();
+        curtain.observe(true, false, t, policy(MotionLevel::Full));
+        assert!(!curtain.observe(false, false, at(t, 10), policy(MotionLevel::Full)));
+        assert!(!curtain.moving(at(t, 10)));
+        assert!(curtain.frame(at(t, 10)).is_none());
     }
 
     #[test]
@@ -1275,6 +1288,64 @@ mod tests {
         }
     }
 
+    /// GNOME 51's own hot-corner ripples, sampled by
+    /// `tests/gnome-reference/desktop-motion.js`, against the rings
+    /// `overlay` draws on the effects' own timeline.
+    #[test]
+    fn hot_corner_ripples_match_the_gnome_51_capture() {
+        let reference: serde_json::Value = serde_json::from_str(include_str!(
+            "../../../tests/gnome-reference/desktop-motion-reference.json"
+        ))
+        .unwrap();
+        let family = &reference["families"]["ripples"];
+        let transitions = family["transitions"].as_array().unwrap();
+        let samples = family["samples"].as_array().unwrap();
+        assert_eq!(transitions.len(), 3 * RIPPLES.len());
+        assert_eq!(samples.len(), 11);
+        for (ring, (delay, duration, _, _, final_scale)) in RIPPLES.into_iter().enumerate() {
+            let actor = format!("ring{}", ring + 1);
+            let own: Vec<_> = transitions.iter().filter(|t| t["actor"] == actor).collect();
+            assert_eq!(own.len(), 3, "{actor}: opacity, scale-x and scale-y");
+            for transition in own {
+                assert_eq!(transition["delay_ms"].as_f64(), Some(delay), "{actor}");
+                assert_eq!(
+                    transition["duration_ms"].as_f64(),
+                    Some(duration),
+                    "{actor}"
+                );
+            }
+
+            let start = Duration::from_secs(5);
+            let mut fx = Transitions::new(start);
+            fx.advance(start, false, false, true);
+            fx.ripple((0, 0).into(), false);
+            for sample in samples {
+                let t = sample["t_ms"].as_u64().unwrap();
+                fx.advance(at(start, t), false, false, true);
+                // A finished ring is not drawn; GNOME leaves its actor at
+                // the final scale, invisible.
+                let (scale, opacity) = fx
+                    .ripples
+                    .and_then(|(_, _, since)| ripple_ring(ring, fx.elapsed(since)))
+                    .unwrap_or((final_scale, 0.0));
+                let gnome = sample[&actor]["opacity"].as_f64().unwrap() / 255.0;
+                // GNOME truncates opacity to 8 bits.
+                assert!(
+                    (opacity - gnome).abs() < 1.0 / 255.0 + 1e-4,
+                    "{actor} opacity at {t} ms: {opacity}, GNOME {gnome}"
+                );
+                for axis in 0..2 {
+                    let gnome = sample[&actor]["scale"][axis].as_f64().unwrap();
+                    // The reference keeps five decimals.
+                    assert!(
+                        (scale - gnome).abs() <= 1e-5,
+                        "{actor} scale at {t} ms: {scale}, GNOME {gnome}"
+                    );
+                }
+            }
+        }
+    }
+
     #[test]
     fn ripples_start_at_the_pressed_monitors_corner() {
         let outputs = [
@@ -1286,6 +1357,120 @@ mod tests {
         assert_eq!(corner(1290.0, 0.0, false), Some(((1280, 0).into(), false)));
         assert_eq!(corner(3199.0, 0.0, true), Some(((3200, 0).into(), true)));
         assert_eq!(hot_corner(&[], Point::from((0.0, 0.0)), false), None);
+    }
+
+    /// The GNOME 51 lock curtain and screen transition recorded by
+    /// `tests/gnome-reference/shield-motion.js`.
+    fn shield_reference(family: &str) -> serde_json::Value {
+        let reference: serde_json::Value = serde_json::from_str(include_str!(
+            "../../../tests/gnome-reference/shield-motion-reference.json"
+        ))
+        .unwrap();
+        reference["families"][family].clone()
+    }
+
+    /// The family's one transition: its (duration, delay), ease-out quad.
+    fn shield_timing(family: &serde_json::Value, property: &str) -> (f64, f64) {
+        let transitions = family["transitions"].as_array().unwrap();
+        assert_eq!(transitions.len(), 1);
+        let transition = &transitions[0];
+        assert_eq!(transition["property"], property);
+        assert_eq!(transition["mode"], "EASE_OUT_QUAD");
+        (
+            transition["duration_ms"].as_f64().unwrap(),
+            transition["delay_ms"].as_f64().unwrap(),
+        )
+    }
+
+    /// The curtain `fx` draws at every time GNOME was sampled, counted
+    /// from `start`, against GNOME's translation and opacity.
+    fn assert_curtain_drawn_as(
+        fx: &mut Transitions,
+        family: &serde_json::Value,
+        start: Duration,
+        locked: bool,
+    ) {
+        for sample in family["samples"].as_array().unwrap() {
+            let t = sample["t_ms"].as_u64().unwrap();
+            fx.advance(at(start, t), locked, true, true);
+            let curtain = &sample["curtain"];
+            let height = curtain["size"][1].as_f64().unwrap();
+            // A lifted curtain is not drawn; GNOME leaves its actor a
+            // whole screen up.
+            let drawn = fx.curtain().unwrap_or(CurtainFrame {
+                lift: 1.0,
+                alpha: 1.0,
+            });
+            let gnome = curtain["translation"][1].as_f64().unwrap();
+            // The reference keeps five decimals.
+            assert!(
+                (-drawn.lift * height - gnome).abs() <= 1e-4,
+                "translation at {t} ms: {}, GNOME {gnome}",
+                -drawn.lift * height
+            );
+            assert!((f64::from(drawn.lift_px(height as i32)) + gnome).abs() <= 0.5);
+            let gnome = curtain["opacity"].as_f64().unwrap() / 255.0;
+            assert!(
+                (f64::from(drawn.alpha) - gnome).abs() < 1.0 / 255.0 + 1e-4,
+                "opacity at {t} ms: {}, GNOME {gnome}",
+                drawn.alpha
+            );
+        }
+    }
+
+    #[test]
+    fn the_curtain_lowers_as_in_the_gnome_51_capture() {
+        let family = shield_reference("curtain-lower");
+        assert_eq!(
+            shield_timing(&family, "translation-y"),
+            (CURTAIN_LOWER_MS, 0.0)
+        );
+        let start = Duration::from_secs(5);
+        let mut fx = Transitions::new(start);
+        fx.advance(start, false, false, true);
+        fx.advance(start, true, true, true);
+        assert_curtain_drawn_as(&mut fx, &family, start, true);
+    }
+
+    #[test]
+    fn the_curtain_lifts_as_in_the_gnome_51_capture() {
+        let family = shield_reference("curtain-lift");
+        assert_eq!(
+            shield_timing(&family, "translation-y"),
+            (CURTAIN_LIFT_MS, 0.0)
+        );
+        let mut fx = Transitions::new(Duration::ZERO);
+        fx.advance(Duration::ZERO, true, true, true);
+        let start = Duration::from_secs(5);
+        fx.advance(start, true, true, true);
+        fx.advance(start, false, true, true);
+        assert_curtain_drawn_as(&mut fx, &family, start, false);
+    }
+
+    #[test]
+    fn a_monitor_change_fades_as_in_the_gnome_51_capture() {
+        let family = shield_reference("screen-transition");
+        assert_eq!(
+            shield_timing(&family, "opacity"),
+            (SCREEN_FADE_MS, SCREEN_DELAY_MS)
+        );
+        let start = Duration::from_secs(5);
+        let mut fx = Transitions::new(start);
+        fx.advance(start, false, false, true);
+        fx.screen_changed(vec![(None, 1, 1, vec![0; 4])]);
+        for sample in family["samples"].as_array().unwrap() {
+            let t = sample["t_ms"].as_u64().unwrap();
+            fx.advance(at(start, t), false, false, true);
+            // A finished fade is not drawn.
+            let alpha = fx.stats[SCREEN].value.unwrap_or(0.0);
+            let gnome = sample["screen"]["opacity"].as_f64().unwrap() / 255.0;
+            // GNOME truncates opacity to 8 bits.
+            assert!(
+                (alpha - gnome).abs() < 1.0 / 255.0 + 1e-4,
+                "opacity at {t} ms: {alpha}, GNOME {gnome}"
+            );
+        }
+        assert!(fx.screen.is_none(), "the old picture is dropped");
     }
 
     #[test]

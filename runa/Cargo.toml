@@ -29,6 +29,7 @@ tuna-ibus = { path = "../crates/ibus" }
 tuna-magnifier = { path = "../crates/magnifier", features = ["gio"] }
 tuna-output = { path = "../crates/output" }
 tuna-osk = { path = "../crates/osk", default-features = false }
+tuna-ipp = { path = "../crates/ipp" }
 tuna-shell-host = { path = "../crates/shell-host" }
 tuna-shell-control = { path = "../crates/shell-control-schema", features = ["gio"] }
 aes = "0.9"

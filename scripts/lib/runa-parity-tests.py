@@ -70,7 +70,7 @@ class Reports(unittest.TestCase):
 
     def test_missed_waits_and_exceptions_are_in_the_file(self):
         class Capture:
-            def __init__(self, name, *_):
+            def __init__(self, name, *_, welcome=False):
                 self.name, self.failures = name, [f"{name}: locked"]
 
             def __enter__(self):
@@ -84,10 +84,75 @@ class Reports(unittest.TestCase):
                     raise RuntimeError("no display")
 
         with mock.patch.object(parity, "Capture", Capture), \
-                mock.patch.object(parity, "python_with_gtk", lambda: "python3"):
+                mock.patch.object(parity, "python_with_gtk", lambda: "python3"), \
+                self.welcome_pass(0):
             status, _, saved = self.run_parity(("dash", "same", 0.0), options=())
         self.assertTrue(status)
         self.assertEqual(sorted(saved.splitlines()), ["gtk: locked", "runa: locked", "runa: no display"])
+
+    def welcome_pass(self, status, *lines):
+        """Stands in for the second process, which takes the pictures of the welcome."""
+        real = parity.subprocess.run
+
+        def run(argv, **options):
+            if "--welcome" not in argv:
+                return real(argv, **options)
+            if lines:
+                (self.out / "failures.txt").write_text("".join(f"{line}\n" for line in lines))
+            return mock.Mock(returncode=status)
+
+        return mock.patch.object(parity.subprocess, "run", run)
+
+    def test_what_failed_in_the_welcome_pass_is_in_the_file(self):
+        class Capture:
+            failures = []
+
+            def __init__(self, *_, **__):
+                pass
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *_):
+                pass
+
+            def states(self):
+                pass
+
+        (self.out / "failures.txt").write_text("from an earlier run\n")
+        with mock.patch.object(parity, "Capture", Capture), \
+                mock.patch.object(parity, "python_with_gtk", lambda: "python3"):
+            with self.welcome_pass(1, "runa: no display"):
+                status, _, saved = self.run_parity(("dash", "same", 0.0), options=())
+            self.assertTrue(status)
+            self.assertEqual(saved.splitlines(),
+                             ["runa: no display", "there are no pictures of the welcome"])
+            (self.out / "failures.txt").write_text("from an earlier run\n")
+            with self.welcome_pass(1):
+                status, _, saved = self.run_parity(("dash", "same", 0.0), options=())
+            self.assertEqual(saved, "there are no pictures of the welcome\n")
+
+    def test_the_welcome_pass_writes_its_failures_for_the_first(self):
+        class Capture:
+            def __init__(self, name, *_, **__):
+                self.name, self.failures = name, []
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *_):
+                pass
+
+            def shot(self, *_):
+                self.failures.append(f"{self.name}: not there")
+                raise RuntimeError("gone")
+
+        with mock.patch.object(parity, "Capture", Capture), \
+                mock.patch.object(parity, "python_with_gtk", lambda: "python3"):
+            status, _, saved = self.run_parity(options=("--welcome",))
+        self.assertTrue(status)
+        self.assertEqual(sorted(saved.splitlines()),
+                         ["gtk: gone", "gtk: not there", "runa: gone", "runa: not there"])
 
     def test_without_a_needed_setting_it_does_not_start(self):
         def start(*_):

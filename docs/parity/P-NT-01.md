@@ -12,6 +12,8 @@
 - proof:G-NOTIFY-BANNER
 - proof:G-NOTIFY-SEND
 - proof:G-NOTIFY-MARKUP
+- proof:G-NOTIFY-LINK-A11Y
+- proof:NOTIFY-LINK-A11Y
 - proof:G-NOTIFY-IMAGE
 - cargo:notification_image::tests::image_data_is_stored_as_png
 - cargo:notification_image::tests::bad_image_data_is_refused

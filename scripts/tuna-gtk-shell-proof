@@ -5,7 +5,8 @@
 #   scripts/tuna-gtk-shell-proof [--display :N] [--artifacts DIR]
 #   --screenshot-keys-only runs panel readiness and actual keyboard captures only.
 #   --a11y-focus-only runs panel readiness, G-FOCUS-RING, G-FOCUS-RING-TIMEOUT,
-#   G-A11Y-MENU-CLOSE-STABLE, G-A11Y-MENU-RESTART and G-SHELL-STABLE only.
+#   G-A11Y-MENU-CLOSE-STABLE, G-A11Y-HIGH-CONTRAST, G-A11Y-MENU-RESTART and
+#   G-SHELL-STABLE only.
 #   --folder-dnd-only runs panel readiness and the unchanged G-FOLDER-DND gate.
 #   --notify-lock-only runs panel readiness and the lock-screen notification
 #   and notification sound gates only (needs pam_wrapper).
@@ -18,8 +19,10 @@
 #   only.
 #   --protocols-only runs panel readiness, G-WAYLAND-INFO and the Mutter 51
 #   protocol gates driven by a real client (G-XDG-WM-BASE-7,
-#   G-XDG-FOREIGN-V1, G-WL-FIXES, G-BACKGROUND-BLUR, G-SYNCOBJ,
-#   G-XWAYLAND-GRAB, G-OSK-INPUT-PANEL, G-TOPLEVEL-DRAG; #364, #588) only.
+#   G-XDG-FOREIGN-V1, G-WL-FIXES, G-WL-SEAT-10, G-BACKGROUND-BLUR, G-SYNCOBJ,
+#   G-XWAYLAND-GRAB, G-OSK-INPUT-PANEL, G-TOPLEVEL-DRAG,
+#   G-TOPLEVEL-DRAG-SHAKE, G-VIEWPORTER, G-FRAME-PACING, G-IDLE-INHIBITOR,
+#   G-XDG-DIALOG, G-XDG-ACTIVATION; #364, #588) only.
 #   --subsurface-only runs panel readiness and G-SUBSURFACE-STACKING (a
 #   window's subsurfaces stack where the client placed them) only.
 #   --grid-hover-only runs panel readiness, G-GRID-HOVER, G-GRID-REORDER,
@@ -69,9 +72,10 @@
 #   G-SHELL-STABLE only.
 #   --gtk-notifications-only runs panel readiness, the org.gtk.Notifications
 #   gates (G-GTK-NOTIFY-OWNER, G-GTK-NOTIFY-INVALID, G-GTK-NOTIFY-GAPP,
-#   G-GTK-NOTIFY-PORTAL, G-GTK-NOTIFY-INVOKED, G-GTK-NOTIFY-NO-OWNER-OPEN:
-#   GNOME 51's GtkNotificationDaemon, through GLib and the installed
-#   Notification portal from a sandboxed app, #1531, #1855) and
+#   G-GTK-NOTIFY-PORTAL, G-GTK-NOTIFY-INVOKED, G-GTK-NOTIFY-REPLY,
+#   G-GTK-NOTIFY-NO-OWNER-OPEN: GNOME 51's GtkNotificationDaemon, through
+#   GLib and the installed Notification portal from a sandboxed app, and
+#   Tuna's typed reply, #1531, #1855, #1981) and
 #   G-SHELL-STABLE only.
 #   --window-attention-only runs panel readiness, G-WINDOW-ATTENTION (a GTK
 #   window presenting itself without focus demands attention and gets
@@ -79,7 +83,14 @@
 #   it, #1185) and G-SHELL-STABLE only.
 #   --keyring-prompter-only runs panel readiness, G-KEYRING-PROMPTER and
 #   G-KEYRING-ISOLATION (a gcr client's password prompts in the shell's
-#   system-modal dialog, #1188) and G-SHELL-STABLE only.
+#   system-modal dialog, #1188), G-KEYRING-CAPS-LOCK (its Caps Lock
+#   warning, #2736), G-KEYRING-GNOME-KEYRING,
+#   G-KEYRING-SSH-AGENT and G-KEYRING-PINENTRY (the real gnome-keyring,
+#   gcr-ssh-agent and pinentry-gnome3 through it, #2572) and G-SHELL-STABLE
+#   only.
+#   --background-menu-only runs panel readiness, G-BACKGROUND-MENU (a right
+#   click or held press on the wallpaper opens GNOME's background menu,
+#   whose rows open Settings, #1184) and G-SHELL-STABLE only.
 #   --dnd-overview-only runs panel readiness, G-DND-OVERVIEW (real GTK drags
 #   open the overview from the hot corner and the Activities button, activate
 #   a window preview after 750 ms, and return to the starting workspace on
@@ -141,6 +152,12 @@
 #   Mode and keyboard backlight tiles, clicked with real input against an
 #   emulated gsd-rfkill and gsd-power over UPower's KbdBacklight, P-PN-05,
 #   #1038; scripts/lib/tuna-airplane-kbd-proof.sh) and G-SHELL-STABLE only.
+#   --cloud-drives-only runs panel readiness, G-QS-CLOUD-DRIVES,
+#   G-QS-CLOUD-DRIVES-REASON, G-QS-CLOUD-DRIVES-ABSENT and
+#   G-CLOUD-DRIVES-NOTIFY (Tuna's Cloud Drives tile and notifications,
+#   clicked with real input against an emulated cloud drive service,
+#   P-EX-CLOUDDRIVE, #1978;
+#   scripts/lib/tuna-cloud-drives-proof.sh) and G-SHELL-STABLE only.
 #   Run at most one --*-only slice at a time.
 #   --shard N runs the full proof's gates in part N of 4 alone (CI runs the
 #   four parts as parallel jobs; scripts/lib/tuna-proof-shards.py checks
@@ -223,11 +240,16 @@
 #                      a restart: switched off in
 #                      org.gnome.desktop.search-providers, the result
 #                      leaves; switched on again, it returns
+#   G-SEARCH-PROVIDER-SETTINGS  `enabled` opts a DefaultDisabled provider
+#                      in, `sort-order` puts it first and
+#                      `disable-external` removes both results, each live
+#                      and undone by a reset
 #   G-SEARCH-VIEW      while search shows results the workspace view hides
 #   G-SEARCH-ACTIVATE  clicking it calls ActivateResult, closes overview
 #   G-FOLDER-ZOOM  the folder dialog zooms out of its icon and back in
 #                  over 200 ms while the icon fades; with animations off
-#                  it jumps, and Reduced Motion keeps only the fades
+#                  it jumps, and Reduced Motion keeps only the fades;
+#                  Escape closes the dialog and the overview stays
 #   G-LAUNCH-ZOOM  launching from the grid zooms the icon and label out
 #                  over 250 ms
 #   G-GRID-ACTIVATE-RUNNING a running app's grid tile raises its window
@@ -255,6 +277,8 @@
 #   G-NOTIFY-CLEAR   Clear empties the list
 #   G-NOTIFY-SEND    GetServerInformation answers; real notify-send shows a banner
 #   G-NOTIFY-MARKUP  a body-markup body is drawn sanitized (#1982)
+#   G-NOTIFY-LINK-A11Y the shell outlives an assistive tool connecting
+#                    after a notification with a link is gone (#2385)
 #   G-NOTIFY-BLOCKED the banner hides while the date menu is open
 #   G-NOTIFY-IMAGE   image-data and image-path pictures are drawn (#1982)
 #   G-NOTIFY-REPLY   a reply typed into a banner reaches the sender (#1981)
@@ -284,6 +308,12 @@
 #                    disabled back to the list, with no banner
 #   G-NOTIFY-EXPANDED banners open collapsed unless critical or
 #                    force-expanded; the pointer expands and holds them
+#   G-NOTIFY-HOVER-FOCUS the pointer on a banner gives it the keyboard,
+#                    and the session's shortcuts still work
+#   G-NOTIFY-LIST-EXPANDED a date-menu card's expand button shows the
+#                    whole body and the actions, which reach the sender
+#   G-NOTIFY-LIST-ACTIVATE a click on a date-menu card runs its default
+#                    action and takes it away, as an action on a banner does
 #   G-NOTIFY-CALENDAR-MEDIA an MPRIS player lists in the date menu above
 #                    the notifications, its controls reach it, by its
 #                    app's enable, gone when it leaves the bus (#1037)
@@ -342,6 +372,18 @@
 #               the saved brightness (emulated gsd-power and UPower)
 #   G-QS-AIRPLANE-KBD-ABSENT (--airplane-kbd-only) both tiles hide when
 #               their daemons leave the bus
+#   G-QS-CLOUD-DRIVES (--cloud-drives-only) the Cloud Drives tile tells the
+#               service's state, real clicks pause and resume syncing, and
+#               its menu opens a drive's folder (emulated service)
+#   G-QS-CLOUD-DRIVES-REASON (--cloud-drives-only) the tile says that
+#               syncing is paused on a metered connection or in power
+#               saver, and a real click overrides it (emulated service)
+#   G-QS-CLOUD-DRIVES-ABSENT (--cloud-drives-only) no tile without the
+#               service, without a folder, or after the service leaves
+#   G-CLOUD-DRIVES-NOTIFY (--cloud-drives-only) a conflict's banner shows
+#               both versions in the file manager, several share one
+#               notification, and an error is told once until it is over
+#               (emulated service and file manager)
 #   G-GL-WINDOW      a GTK window on the GL renderer maps and paints
 #                    (linux-dmabuf, #89)
 #   G-WAYLAND-INFO   wayland-info lists every global GNOME 51's Mutter
@@ -390,8 +432,11 @@
 #   G-CLOSE-DIALOG a Wayland window that answers its pings gets no close
 #                  dialog; held with SIGSTOP it gets GNOME's "not responding"
 #                  dialog, its card and buttons the sizes measured on GNOME
-#                  51. Wait hides it and leaves the app running, it comes
-#                  back while the app stays hung, and Force Quit kills the app
+#                  51. Wait (a click, or Escape with no click first)
+#                  fades it out and leaves the app running, it comes back while
+#                  the app stays hung, and Force Quit (a click, or Enter with
+#                  no click first) kills the app. A window over the hung one
+#                  covers the dialog and gets the clicks there
 #   G-SUBSURFACE-STACKING a subsurface placed above its window shows over
 #                  it and one placed below shows under it, on the desktop,
 #                  in the overview's preview and in the window's screenshot
@@ -415,6 +460,9 @@
 #                  becomes IBus's global engine and composes, an XKB source
 #                  types Latin again, the held popup shows its name and
 #                  mru-sources keeps it (#346)
+#   G-INPUT-SOURCE-IBUS-PASSWORD a password field drops the IBus sources: its
+#                  keys arrive as typed through xkb:us::eng and mru-sources
+#                  stays; the normal field has the IBus source back (#346)
 #   G-INPUT-SOURCE-MRU Super+Space flips between the two most recent
 #                  sources (also when Super is up before the popup holds
 #                  the keyboard), the held popup steps through the MRU
@@ -485,7 +533,9 @@
 #                  session then stays locked until the password is typed
 #                  (lock assertions need pam_wrapper). Active time is
 #                  recorded with timerd only while limits are on, also with
-#                  the screen-time history off, and never in a loop (#1637)
+#                  the screen-time history off, and never in a loop. While
+#                  they are on, Alt+F2 r does not restart the shell but ends
+#                  in "Command not found" (#1637)
 #   G-WELLBEING-BEDTIME controlled-clock bedtime schedule: entering,
 #                  10 min warning, reaching (Time for bed + grayscale),
 #                  leaving at 03:00 rollover, and earliest-wins with a
@@ -516,6 +566,8 @@
 #                  the right way up (#61)
 #   G-SCREENSHOT-BUTTON the quick-settings button saves one under
 #                  Pictures/Screenshots and lists "Screenshot captured"
+#   G-SCREENSHOT-INTERACTIVE-OFF interactive-portal off refuses the
+#                  portal's interactive screenshot without showing the UI (#590)
 #   G-SCREENCAST   a client doing what xdg-desktop-portal-gnome does lists
 #                  the monitor (Mutter DisplayConfig), records it (Mutter
 #                  ScreenCast) and pulls a frame over PipeWire (#61)
@@ -614,6 +666,14 @@
 #                  (not on Power Off…); releasing it swaps back; Boot
 #                  Options has the shell set logind's 60 s boot loader
 #                  menu before the manager's Reboot(true)
+#   G-LOCK-BACKGROUND-COLORS the screen saver's picture-options none,
+#                  primary-color, secondary-color and color-shading-type
+#                  paint dimmed solid, horizontal and vertical lock
+#                  backgrounds live, not the desktop's colours, and stay
+#                  hidden under an opaque picture (#365)
+#   G-LOCK-BACKGROUND-COLORS-RESTART the restarted shell publishes the same
+#                  lock background settings again; no new lock pixels
+#                  (source builds only, in G-QS-EDIT-RESTART's restart)
 #   G-LOCK-POWER-MENU restart-enabled shows Power on the lock screen live;
 #                  Restart… and Power Off… ask through a modal card on the
 #                  lock surface, which Return, Cancel and Escape dismiss, a
@@ -682,14 +742,26 @@
 #   G-SCREENSHOT-UI-WINDOW Window shows GNOME's window selector, the
 #                  focused window chosen; picking another and Capture
 #                  saves that window alone at its own size
+#   G-SCREENSHOT-POINTER a Selection screenshot taken with Show Pointer on
+#                  has the pointer in it, and with it off does not (#590)
 #   G-SCREENCAST-UI the video switch records the selection: the red
 #                  indicator shows in the panel, its stop button ends it,
 #                  and a VP8 WebM of the selection's size lands in
 #                  Videos/Screencasts
+#   G-SCREENCAST-POINTER the same selection recorded with Show Pointer on
+#                  has the pointer in it, and with it off does not (#590)
 #   G-SCREENCAST-DBUS org.gnome.Shell.Screencast records the screen
 #                  between Screencast and StopScreencast
 #   G-POLKIT       the shell is the polkit agent: GNOME's dialog, a wrong
 #                  password refused, the right one authorizing
+#   G-MOUNT-HANDLER an app's mount prompts over org.gtk.MountOperationHandler:
+#                  the busy apps by name, an update in the same dialog that
+#                  answers the call before it unhandled, a choice, a wrong
+#                  passphrase asked again, Escape and Close (#361)
+#   G-POLKIT-LOCKED while locked, only the screen-time extension's request
+#                  shows its dialog, on the lock screen, and answering it
+#                  unlocks nothing; other requests wait for the unlock
+#                  (#1637)
 #   G-WINDOW-MENU  GNOME's window menu: Always on Top, Hide, and the
 #                  overview brings the hidden window back
 #   G-WM-KEYS      Alt+Space, Alt+F10, Super+End/Home (wm keybindings)
@@ -704,9 +776,17 @@
 #                  runs every saved shortcut
 #   G-WM-KEYS-PARITY show-desktop and toggle-fullscreen by real keys
 #   G-WM-REBIND    GNOME's maximize key rebinds through its settings:
-#                  the old chord stops, the new one maximizes
+#                  the old chord stops, the new one maximizes; disabled
+#                  no chord does, and reset Super+Up does again
+#   G-WM-KEYS-NUMBERED switch-to-workspace-2, move-to-workspace-2,
+#                  toggle-above and toggle-on-all-workspaces, unbound in
+#                  GNOME, by real keys once bound, and not after a reset
+#   G-WM-KEYS-NUMBERED-ALL switch-/move-to-workspace-3 to -12 the same
+#                  way on 12 fixed workspaces; with 4 the 12th's do nothing
 #   G-FOCUS-SLOPPY GNOME's focus-mode sloppy: entering a window focuses
 #                  it without raising; the desktop keeps focus
+#   G-FOCUS-STICKY a window activated by Alt+Tab keeps focus until the
+#                  pointer on another has travelled 50 px (sloppy)
 #   G-FOCUS-AUTORAISE auto-raise lifts the entered window after its delay
 #   G-FOCUS-MOUSE  focus-mode mouse: the desktop drops focus
 #   G-FOCUS-RAISE-ON-CLICK raise-on-click false focuses without raising
@@ -737,7 +817,9 @@
 #   G-SWIPE-GNOME51 three-finger swipes captured on GNOME 51, replayed event
 #                  for event: held progress within 0.001, the same release
 #                  target, its duration within 1 ms and the same settled
-#                  state (swipe-motion-reference.json, P-IN-02)
+#                  state (swipe-motion-reference.json, P-IN-02); Tuna's
+#                  held and settled frames are saved, none blank and each
+#                  held one unlike its settled one, not compared with GNOME's
 #   G-WS-EDGE-STRETCH edge feedback stretches a swipe past the first
 #                  workspace and springs back; with the key off it holds
 #                  at the edge
@@ -820,6 +902,10 @@
 #                  settings, the calendar and a banner opening and closing;
 #                  the shell process survives and no accessible object path
 #                  is NULL (#1077, GNOME/gtk#8444)
+#   G-A11Y-HIGH-CONTRAST the high-contrast key, switched live, outlines quick
+#                  settings' buttons on a darker menu and raises the Run a
+#                  Command dialog's text contrast, read from X frames; off
+#                  again, both look as before (P-A11Y-05, #351)
 #   G-A11Y-MENU-RESTART a menu row toggled with real keys persists across
 #                  one deliberate shell restart and the restarted menu
 #                  follows the settings live
@@ -878,6 +964,9 @@
 #   G-SYSTEM-STATUS a fixture restart marker appears and the SystemStatus
 #               sample, subscribed to `restart-pending`, receives it with
 #               `since`; a revoked grant ends it (docs/extensions.md)
+#   G-EXT-BUDSLINK the BudsLink port against a stand-in BlueZ and BudsLink
+#               app: its menu shows the connected earbuds, through the
+#               port's D-Bus filter
 #   G-EXTENSION-SEARCH the Search sample is sent only what is typed after
 #               its manifest's prefix, its row reports back when chosen,
 #               and goes when the extension is disabled
@@ -903,7 +992,9 @@
 #               restarting only the affected extension without resetting
 #               its crash budget. The toggle menu's switch row reports and
 #               its progress row follows in place. Its indicator reacts to a press and
-#               supersedes a tray item only while it runs. The dev CLI
+#               supersedes a tray item only while it runs. A panel icon
+#               and a panel menu follow their extension's accent, warning and
+#               error tones, and a Quick Settings toggle its accent. The dev CLI
 #               streams stderr across rebuilds and removes its extension
 #               on exit (docs/extensions.md).
 #   G-PANEL-EXT-PLACEMENT Custom Command Menu at Bluefin's left,
@@ -928,17 +1019,43 @@
 #                    the 'ring' indicator live (#2027)
 #   G-SCROLL-FOCUS-RING-GRADIENT focus-ring-active-gradient colours the ring
 #                    from its top to its bottom live (#2027)
+#   G-SCROLL-BORDER  border-width and border-active-color put a border
+#                    around the strip's windows live, in room of its own
+#                    (#2027)
 #   G-SCROLL-ROUNDED strip columns keep libadwaita's rounded corners
 #   G-SCROLL-DIALOG  GTK dialogs float over their parent in the strip
 #   G-SCROLL-SETTING org.tuna.shell.wm layout-mode moves the session live;
 #                    Super+Shift+T and the Window Layout tile write it
+#   G-SCROLL-SCRIPTING org.tuna.Shell.Strip on the session bus is refused
+#                    until org.tuna.shell.strip scripting is on, then
+#                    focuses, moves and resizes columns and reads the
+#                    layout, answering false when nothing changed (#2014)
+#   G-SCROLL-SCRIPTING-LOCKED it answers Locked on the lock screen
 #   G-QS-WINDOW-LAYOUT the Window Layout tile's menu picks Mosaic and
 #                    opens its settings page (#2017), and pressing
 #                    the tile switches between Windowed and the last
 #                    other layout (#2016)
+#   G-SCROLL-TOUR    the same menu starts the Scrolling tour, whose card goes
+#                    on with what the user does; Skip and Super+Shift+T
+#                    close it (#2015)
+#   G-SCROLL-TOUR-OFFER the first switch to Scrolling offers the tour on a
+#                    card that leaves focus alone; Skip is remembered and
+#                    the next switch offers nothing (#2015)
 #   G-SCROLL-WS-NAME the panel shows the active workspace's GNOME
 #                    workspace-names entry after Activities, in scroll
 #                    mode only, and follows a workspace switch (#2006)
+#   G-SCROLL-WS-COLOR workspace-colors draws a mark in the active
+#                    workspace's colour just left of its name, live
+#                    (#2006)
+#   G-SCROLL-WS-TOP-BAR workspaces-without-top-bar hides the top bar on
+#                    the listed workspace only, live, and Super+Ctrl+B
+#                    brings it back there (#2006)
+#   G-SCROLL-WS-BACKGROUND workspace-backgrounds publishes and decodes the
+#                    active named workspace's picture, live, and
+#                    GNOME's returns on another workspace (#2006)
+#   G-SCROLL-WS-DIRECTORY workspace-directories starts the Run dialog's
+#                    command in the active named workspace's directory,
+#                    and not on another workspace or after a reset (#2006)
 #   G-SCROLL-WS-KEEP keep-named-workspaces keeps every workspace up to the
 #                    last workspace-names entry, plus an empty one, live
 #                    in scroll mode (#2006)
@@ -948,12 +1065,19 @@
 #   G-SCROLL-WS-VERTICAL Ctrl+Alt+Down and Up switch workspace in scroll
 #                    mode only, with the switcher popup a column, and a
 #                    layout switch re-arranges an open overview (#2004)
+#   G-SCROLL-OVERVIEW-SWIPE in scroll mode's open overview a three-finger
+#                    up or down swipe moves the workspace column with the
+#                    fingers; four fingers down close the overview (#2004)
 #   G-SCROLL-POSITION the top bar's position bar names the focused column
 #                    and the visible range of the strip, and draws it, at
 #                    both ends of the strip (PaperWM, #2010)
 #   G-SCROLL-PANEL-WHEEL a wheel over the top bar focuses a column to the
 #                    right (down) or left (up) in scroll mode, and the view
 #                    follows (PaperWM, #2010)
+#   G-SCROLL-MINIMAP while Super is held after a step along the strip, a
+#                    minimap shows its columns with the selected one
+#                    highlighted; Super's release and Escape hide it
+#                    (PaperWM, #2010)
 #   G-SCROLL-SWIPE   scroll mode's three-finger swipe follows niri: the
 #                    strip view tracks the fingers, snaps and focuses;
 #                    vertical switches workspaces; four fingers still
@@ -973,6 +1097,9 @@
 #                    (#2002)
 #   G-SCROLL-WINDOWED-FULLSCREEN Super+Ctrl+Shift+F tells the focused
 #                    column's client it is fullscreen, in place (#2029)
+#   G-SCROLL-FLOAT   Super+Ctrl+V and the window menu move a window between
+#                    the strip and the floating layer above it, as does a
+#                    right click during a Super+drag (#1668)
 #   G-SCROLL-SIZES   niri's other width and height binds (#1666): Super+-/=
 #                    and Super+Shift+-/= by a tenth, Super+Ctrl+F expands a
 #                    column, Super+Ctrl+C centers the whole columns,
@@ -1060,6 +1187,7 @@ SEARCH_KEYNAV_ONLY=0
 WINDOW_LEAK_ONLY=0
 WINDOW_ATTENTION_ONLY=0
 KEYRING_PROMPTER_ONLY=0
+BACKGROUND_MENU_ONLY=0
 CLIPBOARD_ONLY=0
 GTK_NOTIFICATIONS_ONLY=0
 DND_OVERVIEW_ONLY=0
@@ -1072,6 +1200,7 @@ DOCK_ONLY=0
 BLUR_APPS_ONLY=0
 COLOR_FILTER_ONLY=0
 AIRPLANE_KBD_ONLY=0
+CLOUD_DRIVES_ONLY=0
 EXTENSIONS_ONLY=0
 EXTENSION_BROKER_ONLY=0
 SOUND_ALERTS_ONLY=0
@@ -1131,6 +1260,7 @@ while [ $# -gt 0 ]; do
         --window-leak-only) WINDOW_LEAK_ONLY=1; only_mode "$1" no-media-source no-examples; shift ;;
         --window-attention-only) WINDOW_ATTENTION_ONLY=1; only_mode "$1" no-media-source no-examples; shift ;;
         --keyring-prompter-only) KEYRING_PROMPTER_ONLY=1; only_mode "$1" no-media-source no-examples; shift ;;
+        --background-menu-only) BACKGROUND_MENU_ONLY=1; only_mode "$1" no-media-source no-examples; shift ;;
         --clipboard-only) CLIPBOARD_ONLY=1; only_mode "$1" no-media-source no-examples; shift ;;
         --gtk-notifications-only) GTK_NOTIFICATIONS_ONLY=1; only_mode "$1" no-media-source no-examples; shift ;;
         --lock-menu-only) LOCK_MENU_ONLY=1; only_mode "$1" no-media-source no-examples; shift ;;
@@ -1141,6 +1271,7 @@ while [ $# -gt 0 ]; do
         --shake-only) SHAKE_ONLY=1; only_mode "$1" source-build no-media-source no-examples no-camera-policy; shift ;;
         --color-filter-only) COLOR_FILTER_ONLY=1; only_mode "$1" source-build no-media-source no-examples no-camera-policy; shift ;;
         --airplane-kbd-only) AIRPLANE_KBD_ONLY=1; only_mode "$1" no-media-source no-examples no-camera-policy; shift ;;
+        --cloud-drives-only) CLOUD_DRIVES_ONLY=1; only_mode "$1" no-media-source no-examples no-camera-policy; shift ;;
         --dock-only) DOCK_ONLY=1; only_mode "$1" source-build no-media-source no-examples no-camera-policy; shift ;;
         --extensions-only) EXTENSIONS_ONLY=1; only_mode "$1" source-build no-media-source no-examples no-camera-policy; shift ;;
         --extension-broker-only) EXTENSION_BROKER_ONLY=1; only_mode "$1" source-build no-media-source no-examples no-camera-policy; shift ;;
@@ -1338,7 +1469,7 @@ weather_fixture '{"state": "none"}'
 export TUNA_WEATHER_FIXTURE
 # A GNOME Shell search provider owned by the probe app (#57).
 SEARCH_MARKER="$ARTIFACTS/search-marker"
-rm -f "$SEARCH_MARKER"
+rm -f "$SEARCH_MARKER" "$SEARCH_MARKER-two"
 mkdir -p "$XDG_DATA_HOME/gnome-shell/search-providers"
 cat >"$XDG_DATA_HOME/gnome-shell/search-providers/tuna-probe-search.ini" <<INI
 [Shell Search Provider]
@@ -1346,6 +1477,16 @@ DesktopId=tuna-probe.desktop
 BusName=org.tuna.ProbeSearch
 ObjectPath=/org/tuna/ProbeSearch
 Version=2
+INI
+# A second one, off until `enabled` lists it (G-SEARCH-PROVIDER-SETTINGS);
+# its app is the X11 probe below, so the grid gains no tile.
+cat >"$XDG_DATA_HOME/gnome-shell/search-providers/tuna-probe-search-two.ini" <<INI
+[Shell Search Provider]
+DesktopId=tuna-x-probe.desktop
+BusName=org.tuna.ProbeSearchTwo
+ObjectPath=/org/tuna/ProbeSearchTwo
+Version=2
+DefaultDisabled=true
 INI
 # X11 probe app for G-X11-APP: records the DISPLAY it was launched with.
 # Written before the shell starts, which reads desktop entries once.
@@ -1365,6 +1506,7 @@ Exec=$ARTIFACTS/bin/tuna-x-probe
 Type=Application
 XDESK
 PROVIDER_PID=""
+PROVIDER_TWO_PID=""
 TRAY_PID=""
 OWNED_XVFB=""
 COMPOSITOR_PID=""
@@ -1379,8 +1521,10 @@ SCREENSAVER_PID=""
 ICON_PID=""
 HINTS_PID=""
 HUNG_PID=""
+COVER_PID=""
 PERMISSIONS_PID=""
 DATEMENU_STUB_PID=""
+CD_STUB_PID=""
 INHIBITOR_PID=""
 SCROLL_PROBE_PID=""
 SIZES_PIDS=""
@@ -1399,14 +1543,18 @@ PW_PULSE_PID=""
 SOUND_ALERTS_WL_PID=""
 SOUND_ALERTS_X11_PID=""
 GSD_XSETTINGS_PID=""
+MOUNT_PIDS=""
 cleanup() {
+    for mount_pid in $MOUNT_PIDS; do kill "$mount_pid" 2>/dev/null || true; done
     if [ -n "$ICON_PID" ]; then kill "$ICON_PID" 2>/dev/null || true; fi
     if [ -n "$HINTS_PID" ]; then kill "$HINTS_PID" 2>/dev/null || true; fi
     # Held with SIGSTOP, which leaves TERM pending.
     if [ -n "$HUNG_PID" ]; then kill -KILL "$HUNG_PID" 2>/dev/null || true; fi
+    if [ -n "$COVER_PID" ]; then kill "$COVER_PID" 2>/dev/null || true; fi
     if [ -n "$INHIBITOR_PID" ]; then kill "$INHIBITOR_PID" 2>/dev/null || true; fi
     if [ -n "$PERMISSIONS_PID" ]; then kill "$PERMISSIONS_PID" 2>/dev/null || true; fi
     if [ -n "$DATEMENU_STUB_PID" ]; then kill "$DATEMENU_STUB_PID" 2>/dev/null || true; fi
+    if [ -n "$CD_STUB_PID" ]; then kill "$CD_STUB_PID" 2>/dev/null || true; fi
     if [ -n "${AM_PIDS:-}" ]; then
         for am_pid in $AM_PIDS; do kill "$am_pid" 2>/dev/null || true; done
     fi
@@ -1444,6 +1592,7 @@ cleanup() {
     if [ -n "$WWANLOC_STUB_PID" ]; then kill "$WWANLOC_STUB_PID" 2>/dev/null || true; fi
     if [ -n "$MALCONTENT_STUB_PID" ]; then kill "$MALCONTENT_STUB_PID" 2>/dev/null || true; fi
     if [ -n "$PROVIDER_PID" ]; then kill "$PROVIDER_PID" 2>/dev/null || true; fi
+    if [ -n "$PROVIDER_TWO_PID" ]; then kill "$PROVIDER_TWO_PID" 2>/dev/null || true; fi
     if [ -n "$TRAY_PID" ]; then kill "$TRAY_PID" 2>/dev/null || true; fi
     # shellcheck disable=SC2086
     if [ -n "$PW_PIDS" ]; then kill $PW_PIDS 2>/dev/null || true; fi
@@ -1577,11 +1726,23 @@ fail() {
     annotation_error "$1" "$2" || true
     exit 1
 }
+# Fail gate $1 with message $2, keeping what was on screen: a screenshot,
+# the accessibility tree and the compositor's state (#2385). The compositor
+# restarts a shell that aborts, so the tree and the end of the log can be the
+# next shell's: the errors and exits so far are kept and printed too.
+notify_fail() {
+    scrot -o "$ARTIFACTS/$1-fail.png" >/dev/null || true
+    cp "$CSTATE" "$ARTIFACTS/$1-fail-state.json" || true
+    "$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-shell-gtk "$ARTIFACTS/$1-fail-a11y.json" 20 || true
+    grep -E -- '-(CRITICAL|ERROR) |panicked at|shell supervision:' "$LOG" >"$ARTIFACTS/$1-fail-shell.log" || true
+    tail -20 "$ARTIFACTS/$1-fail-shell.log" >&2 || true
+    fail "$1" "$2"
+}
 
 extension_broker_gate() {
     cargo test --locked --manifest-path "$ROOT/Cargo.toml" -p tuna-extension --lib --bin tuna-extension-broker --test broker -- --test-threads=1 ||
         fail G-EXTENSION-BROKER "the standalone broker's lifecycle, supervision, notification-link or resource-scope tests failed"
-    pass G-EXTENSION-BROKER "the standalone broker follows whole-set extension changes without disturbing the others, refuses a non-private socket directory, withholds revoked capabilities, restarts pre-Hello extensions, routes notifications and their actions, asks for a resource-limited scope on every launch, and is itself restarted after a crash until a finite budget is spent and the shell's view shows the extensions unavailable"
+    pass G-EXTENSION-BROKER "the standalone broker follows whole-set extension changes without disturbing the others, refuses a non-private socket directory, withholds revoked capabilities, restarts pre-Hello extensions, restarts one extension on request, reports a spent restart budget with its reason and asks for one notice per failure, reports the sandbox status, routes notifications and their actions, passes searches on behind the prefix and the grant and only the newest one's rows back, asks for a resource-limited scope on every launch, and is itself restarted after a crash until a finite budget is spent and the shell's view shows the extensions unavailable"
 }
 
 showing() {
@@ -1602,13 +1763,16 @@ focused() {
     jq -e --arg n "$2" 'any(.[]; .name == $n and .focused)' "$1" >/dev/null
 }
 
+# Wait up to ${3:-20} s for the state to match $1; $2 says what for. A caller
+# may tolerate the timeout and go on, so the state printed here can be long
+# out of date by the time a later gate fails: hence the time (#2385).
 cstate() {
     end=$(($(date +%s) + ${3:-20}))
     while [ "$(date +%s)" -le "$end" ]; do
         [ -s "$CSTATE" ] && jq -e "$1" "$CSTATE" >/dev/null 2>&1 && return 0
         sleep 0.3
     done
-    echo "tuna-gtk-shell-proof: compositor state was:" >&2
+    echo "tuna-gtk-shell-proof: $(date +%T) waiting for ${2:-$1}; compositor state was:" >&2
     cat "$CSTATE" >&2 2>/dev/null || true
     return 1
 }
@@ -1800,6 +1964,7 @@ pass G-GRID-ON-DEMAND "no grid tiles on the window picker or after close; a held
 . "$ROOT/scripts/lib/tuna-window-leak-proof.sh"
 . "$ROOT/scripts/lib/tuna-window-attention-proof.sh"
 . "$ROOT/scripts/lib/tuna-keyring-prompter-proof.sh"
+. "$ROOT/scripts/lib/tuna-background-menu-proof.sh"
 . "$ROOT/scripts/lib/tuna-clipboard-history-proof.sh"
 . "$ROOT/scripts/lib/tuna-clipboard-proof.sh"
 . "$ROOT/scripts/lib/tuna-gtk-notifications-proof.sh"
@@ -1811,11 +1976,14 @@ pass G-GRID-ON-DEMAND "no grid tiles on the window picker or after close; a held
 . "$ROOT/scripts/lib/tuna-shake-proof.sh"
 . "$ROOT/scripts/lib/tuna-extension-broker-proof.sh"
 . "$ROOT/scripts/lib/tuna-airplane-kbd-proof.sh"
+. "$ROOT/scripts/lib/tuna-cloud-drives-proof.sh"
 . "$ROOT/scripts/lib/tuna-sound-alerts-proof.sh"
 . "$ROOT/scripts/lib/tuna-dnd-overview-proof.sh"
 . "$ROOT/scripts/lib/tuna-inhibit-portal-proof.sh"
 . "$ROOT/scripts/lib/tuna-preview-close-proof.sh"
 . "$ROOT/scripts/lib/tuna-night-light-proof.sh"
+# Set up before the shell starts, which reads the default handlers.
+if [ "$CLOUD_DRIVES_ONLY" = 1 ]; then cloud_drives_handler; fi
 
 # A pointer drag from ($1, $2) to ($3, $4) in 20 steps: G-FOLDER-DND's
 # grid drags and part 3's G-SCROLL-LAYOUTS edge snap.
@@ -2202,13 +2370,16 @@ fi
 tuna_gsettings_set org.gnome.desktop.a11y.interface reduced-motion 'no-preference'
 # Tuna Desktop's own keys (scroll mode, #1497) for the compositor and shell
 # under test, whether or not the host has the package's schema installed.
-if ! gsettings range org.tuna.shell.wm layout-mode >/dev/null 2>&1; then
+if ! gsettings range org.tuna.shell.wm scrolling-tour-offer >/dev/null 2>&1; then
     mkdir -p "$ARTIFACTS/schemas"
     cp "$ROOT/share/glib-2.0/schemas/org.tuna.shell.gschema.xml" "$ARTIFACTS/schemas/"
     glib-compile-schemas --strict "$ARTIFACTS/schemas"
     GSETTINGS_SCHEMA_DIR="$ARTIFACTS/schemas"
     export GSETTINGS_SCHEMA_DIR
 fi
+# Many gates turn Scrolling on: the once-only offer of its tour (#2015)
+# counts as answered, and G-SCROLL-TOUR-OFFER asks for it itself.
+tuna_gsettings_set org.tuna.shell.wm scrolling-tour-offer skip
 if ! gsettings range org.gnome.desktop.calendar week-start-day >/dev/null 2>&1; then
     mkdir -p "$ARTIFACTS/schemas"
     cp "$ROOT/tests/settings/gnome51-calendar.gschema.xml" "$ARTIFACTS/schemas/"
@@ -2270,6 +2441,8 @@ DESKTOP
     XDG_DATA_DIRS="$tour_share:${XDG_DATA_DIRS:-/usr/local/share:/usr/share}"
     export XDG_DATA_DIRS
     tuna_gsettings_reset org.gnome.shell welcome-dialog-last-shown-version
+    # A login opens the overview, and the dialog over it (#2530).
+    export TUNA_PROOF_STARTUP_OVERVIEW=1
 else
     tuna_gsettings_set org.gnome.shell welcome-dialog-last-shown-version "'99999'"
 fi
@@ -2446,7 +2619,12 @@ for _ in $(seq 1 20); do grep -q ready "$ARTIFACTS/stubs.log" 2>/dev/null && bre
 if [ "$SEARCH_KEYNAV_ONLY" = 1 ]; then search_keynav_setup; fi
 "$PY" "$ROOT/scripts/lib/tuna-search-provider-stub.py" "$SEARCH_MARKER" >"$ARTIFACTS/provider.log" 2>&1 &
 PROVIDER_PID=$!
-for _ in $(seq 1 20); do grep -q ready "$ARTIFACTS/provider.log" 2>/dev/null && break; sleep 0.5; done
+"$PY" "$ROOT/scripts/lib/tuna-search-provider-stub.py" "$SEARCH_MARKER-two" \
+    org.tuna.ProbeSearchTwo /org/tuna/ProbeSearchTwo "Second Report.odt" >"$ARTIFACTS/provider-two.log" 2>&1 &
+PROVIDER_TWO_PID=$!
+for provider_log in provider provider-two; do
+    for _ in $(seq 1 20); do grep -q ready "$ARTIFACTS/$provider_log.log" 2>/dev/null && break; sleep 0.5; done
+done
 # gnome-shell's calendar server, with today's events seeded.
 cat >"$ARTIFACTS/events.json" <<'EVENTS'
 [{"summary": "Design review", "day": 0, "start": "10:00", "end": "10:30"},
@@ -3019,15 +3197,18 @@ x11_ping_gate() {
 # the window. Wait (meta_window_ensure_close_dialog_timeout) hides the
 # dialog, which comes back check-alive-timeout later while the app is
 # still hung; Force Quit (meta_window_kill) sends its process SIGKILL.
+# The dialog is part of its window (#2498): it has the keyboard while the
+# window has focus, so Escape is Wait and Enter Force Quit with no click,
+# and a window over the hung one covers it and gets the clicks there.
 close_dialog_shown() {
     cstate 'any(.layers[]; .namespace == "tuna-close-dialog")' "$1" 20
 }
 close_dialog_hidden() {
     cstate 'all(.layers[]; .namespace != "tuna-close-dialog")' "$1" "${2:-20}"
 }
-# close_dialog_click BUTTON STEP: click BUTTON of the shown dialog, whose
-# tree is kept as a11y-close-dialog-STEP.json.
-close_dialog_click() {
+# close_dialog_button BUTTON STEP: close_xy is BUTTON of the shown dialog,
+# whose tree is kept as a11y-close-dialog-STEP.json.
+close_dialog_button() {
     # Let the new layer surface take its allocation.
     sleep 1
     "$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-shell-gtk "$ARTIFACTS/a11y-close-dialog-$2.json" 20 || return 1
@@ -3048,10 +3229,13 @@ close_dialog_click() {
         | box("Not Responding") as $frame
         | "\($ox + ($frame[2] - $card[2]) / 2 + $pad + $button[0] - $left + $button[2] / 2 | floor) \($oy + ($frame[3] + $card[3]) / 2 - $pad - $button[3] / 2 | floor)"
         ' "$ARTIFACTS/a11y-close-dialog-$2.json")" || return 1
+}
+close_dialog_click() {
+    close_dialog_button "$1" "$2" || return 1
     xdotool mousemove --window "$WID" "${close_xy% *}" "${close_xy#* }" click 1
 }
 # close_dialog_sizes TREE: compare the dialog's sizes in TREE with GNOME 51's
-# measured ones. Sizes only, as GTK's origins vary (close_dialog_click). The
+# measured ones. Sizes only, as GTK's origins vary (close_dialog_button). The
 # card's height is compared without its two labels, whose line height is the
 # font's. Prints measured against expected; fails on a mismatch.
 close_dialog_sizes() {
@@ -3082,7 +3266,8 @@ close_dialog_sizes() {
           (if all(.[]; .[4]) then empty else halt_error(1) end)
         ' "$1" 2>/dev/null
 }
-close_dialog_gate() {
+# Open the Wayland probe; ping_id is its window.
+close_dialog_probe() {
     ping_before="$(jq -c '[.windows[] | .id]' "$CSTATE")"
     WAYLAND_DISPLAY="$SOCKET_NAME" "$PY" "$ROOT/scripts/lib/tuna-test-window.py" Hung "#1a5fb4" \
         >"$ARTIFACTS/window-Hung.log" 2>&1 &
@@ -3092,6 +3277,91 @@ close_dialog_gate() {
     ping_id="$(jq -r .focused "$CSTATE")"
     jq -e ".windows[] | select(.id == $ping_id) | .x11_window_id == null" "$CSTATE" >/dev/null ||
         fail G-CLOSE-DIALOG "the probe is an X11 window, not a Wayland one"
+}
+# Hang the probe and wait for its dialog.
+close_dialog_hang() {
+    kill -STOP "$HUNG_PID"
+    ping_move 5
+    sleep 1
+    ping_move 9
+    close_dialog_shown "close dialog for the hung Wayland window" ||
+        fail G-CLOSE-DIALOG "no close dialog for a Wayland window that stopped answering xdg_wm_base.ping"
+}
+# close_dialog_waited HOW: Wait, answered by HOW, faded the dialog out over
+# 150 ms (#2555) and left the app stopped (T) and mapped; the dialog then
+# comes back. close_fades counts the fades seen so far.
+close_fades=0
+close_dialog_waited() {
+    close_dialog_hidden "$1 hid the dialog" 4 ||
+        fail G-CLOSE-DIALOG "$1 left the close dialog up"
+    close_faded="$(grep -c 'transient close-dialog settled after [0-9]* ms of 150 ms' "$LOG" || true)"
+    [ "${close_faded:-0}" -gt "$close_fades" ] ||
+        fail G-CLOSE-DIALOG "the dialog did not fade out over 150 ms after $1"
+    close_fades="$close_faded"
+    if ! grep -q '^State:[[:space:]]*T' "/proc/$HUNG_PID/status" ||
+        ! jq -e "any(.windows[]; .id == $ping_id)" "$CSTATE" >/dev/null; then
+        fail G-CLOSE-DIALOG "$1 did not leave the hung app running"
+    fi
+    close_dialog_shown "the dialog came back after $1" ||
+        fail G-CLOSE-DIALOG "the dialog did not come back for an app still hung after $1"
+}
+# close_dialog_killed HOW: Force Quit, answered by HOW, killed the app.
+close_dialog_killed() {
+    cstate "all(.windows[]; .id != $ping_id)" "$1 closed the hung window" ||
+        fail G-CLOSE-DIALOG "the hung window stayed after $1"
+    close_dialog_hidden "the dialog went with its window" ||
+        fail G-CLOSE-DIALOG "the close dialog stayed after $1"
+    # A stopped process would never be reaped: require its end first.
+    if grep -q '^State:[[:space:]]*[^ZX[:space:]]' "/proc/$HUNG_PID/status" 2>/dev/null; then
+        fail G-CLOSE-DIALOG "$1 left the hung app's process running"
+    fi
+    hung_status=0
+    wait "$HUNG_PID" || hung_status=$?
+    HUNG_PID=""
+    [ "$hung_status" = 137 ] ||
+        fail G-CLOSE-DIALOG "the hung app ended with status $hung_status after $1, not Force Quit's SIGKILL"
+}
+# A window over the hung one covers the shown dialog and gets the click on
+# its Wait button.
+close_dialog_covered() {
+    close_dialog_button Wait covered ||
+        fail G-CLOSE-DIALOG "the dialog to be covered does not offer Force Quit and Wait"
+    # Solid: without it a list along the bottom covers the sampled pixel.
+    TUNA_TEST_SOLID_BACKGROUND=1 WAYLAND_DISPLAY="$SOCKET_NAME" "$PY" "$ROOT/scripts/lib/tuna-test-window.py" Cover "#2a9d3a" \
+        >"$ARTIFACTS/window-Cover.log" 2>&1 &
+    COVER_PID=$!
+    cstate '.focused_app_id == "tuna-test-cover"' "covering window focused" ||
+        fail G-CLOSE-DIALOG "the covering window never took focus"
+    cover_id="$(jq -r .focused "$CSTATE")"
+    xdotool key super+Up
+    # It holds the hung window's rectangle, below its own header bar.
+    cstate "(.windows[] | select(.id == $ping_id) | .rect) as \$h | (.windows[] | select(.id == $cover_id) | .rect) as \$c
+        | \$c[0] <= \$h[0] and \$c[1] <= \$h[1] and \$c[0] + \$c[2] >= \$h[0] + \$h[2] and \$c[1] + \$c[3] >= \$h[1] + \$h[3]" "hung window covered" ||
+        fail G-CLOSE-DIALOG "the maximized window does not cover the hung one"
+    sleep 1
+    close_dialog_shown "the covered dialog is still up" ||
+        fail G-CLOSE-DIALOG "the dialog went when its window was covered"
+    scrot -o "$ARTIFACTS/close-dialog-covered.png" >/dev/null
+    # Left of the dialog's card, in its shade: the cover's plain body.
+    cover_xy="$(jq -r ".windows[] | select(.id == $ping_id) | .rect | \"\(.[0] + 12) \(.[1] + .[3] * 3 / 4 | floor)\"" "$CSTATE")"
+    cover_rgb="$(px "$ARTIFACTS/close-dialog-covered.png" "${cover_xy% *}" "${cover_xy#* }")"
+    printf '%s\n' "$cover_rgb" | awk '
+        function off(a, b) { return a > b ? a - b : b - a }
+        { ok = NF == 3 && off($1, 42) <= 8 && off($2, 157) <= 8 && off($3, 58) <= 8 }
+        END { exit !ok }' ||
+        fail G-CLOSE-DIALOG "the close dialog shows over the window above its own (pixel $cover_rgb at $cover_xy)"
+    xdotool mousemove --window "$WID" "${close_xy% *}" "${close_xy#* }" click 1
+    sleep 1
+    jq -e "any(.layers[]; .namespace == \"tuna-close-dialog\") and .focused == $cover_id" "$CSTATE" >/dev/null ||
+        fail G-CLOSE-DIALOG "a click on the window above reached the close dialog beneath it"
+    kill "$COVER_PID" 2>/dev/null || true
+    wait "$COVER_PID" 2>/dev/null || true
+    COVER_PID=""
+    cstate ".focused == $ping_id" "the hung window has focus again" ||
+        fail G-CLOSE-DIALOG "the hung window did not get focus back"
+}
+close_dialog_gate() {
+    close_dialog_probe
     # Responsive: motion over it for longer than the timeout.
     for step in 0 1 2 3 4 5 6 7; do
         ping_move "$((step * 3))"
@@ -3099,42 +3369,27 @@ close_dialog_gate() {
     done
     close_dialog_hidden "no dialog for a responsive window" 0 ||
         fail G-CLOSE-DIALOG "a close dialog showed for a Wayland window that answers its pings"
-    kill -STOP "$HUNG_PID"
-    ping_move 5
+    close_dialog_hang
+    # The focused window's dialog has the keyboard: nothing clicked it.
     sleep 1
-    ping_move 9
-    close_dialog_shown "close dialog for the hung Wayland window" ||
-        fail G-CLOSE-DIALOG "no close dialog for a Wayland window that stopped answering xdg_wm_base.ping"
+    xdotool key Escape
+    close_dialog_waited Escape
     close_dialog_click Wait wait ||
         fail G-CLOSE-DIALOG "the dialog does not offer Force Quit and Wait for the hung app"
     close_sizes="$(close_dialog_sizes "$ARTIFACTS/a11y-close-dialog-wait.json")" ||
         fail G-CLOSE-DIALOG "the dialog is not the size of GNOME 51's: ${close_sizes:-its tree could not be read}"
     echo "close dialog sizes: $close_sizes"
-    close_dialog_hidden "Wait hid the dialog" 4 ||
-        fail G-CLOSE-DIALOG "Wait left the close dialog up"
-    # Still stopped (T), not killed, and still mapped.
-    if ! grep -q '^State:[[:space:]]*T' "/proc/$HUNG_PID/status" ||
-        ! jq -e "any(.windows[]; .id == $ping_id)" "$CSTATE" >/dev/null; then
-        fail G-CLOSE-DIALOG "Wait did not leave the hung app running"
-    fi
-    close_dialog_shown "the dialog came back after Wait" ||
-        fail G-CLOSE-DIALOG "the dialog did not come back for an app still hung after Wait"
+    close_dialog_waited "a click on Wait"
+    close_dialog_covered
     close_dialog_click "Force Quit" force-quit ||
         fail G-CLOSE-DIALOG "the dialog shown again does not offer Force Quit and Wait"
-    cstate "all(.windows[]; .id != $ping_id)" "Force Quit closed the hung window" ||
-        fail G-CLOSE-DIALOG "the hung window stayed after Force Quit"
-    close_dialog_hidden "the dialog went with its window" ||
-        fail G-CLOSE-DIALOG "the close dialog stayed after Force Quit"
-    # A stopped process would never be reaped: require its end first.
-    if grep -q '^State:[[:space:]]*[^ZX[:space:]]' "/proc/$HUNG_PID/status" 2>/dev/null; then
-        fail G-CLOSE-DIALOG "Force Quit left the hung app's process running"
-    fi
-    hung_status=0
-    wait "$HUNG_PID" || hung_status=$?
-    HUNG_PID=""
-    [ "$hung_status" = 137 ] ||
-        fail G-CLOSE-DIALOG "the hung app ended with status $hung_status, not Force Quit's SIGKILL"
-    pass G-CLOSE-DIALOG "a Wayland window answered its pings for 8 s with no dialog; held with SIGSTOP it got the Force Quit/Wait dialog, Wait hid it and left the app running, it came back, and Force Quit killed the app; its card and buttons are the size of GNOME 51's"
+    close_dialog_killed "a click on Force Quit"
+    close_dialog_probe
+    close_dialog_hang
+    sleep 1
+    xdotool key Return
+    close_dialog_killed Enter
+    pass G-CLOSE-DIALOG "a Wayland window answered its pings for 8 s with no dialog; held with SIGSTOP it got the Force Quit/Wait dialog; Escape with no click, then a click on Wait, faded it out over 150 ms and left the app running, and it came back; a window over the hung one covered it and got the click there; a click on Force Quit killed the app, and Enter with no click killed a second one; its card and buttons are the size of GNOME 51's"
 }
 
 # The globals a client finds (P-SY-06, #89): wayland-info against this
@@ -3400,6 +3655,98 @@ EOF
         fail G-TOPLEVEL-DRAG "the dropped window did not stay where it fell (670, 435)"
     wait "$DRAG_PID" || fail G-TOPLEVEL-DRAG "$(grep -m1 '^FAIL' "$drag_log")"
     pass G-TOPLEVEL-DRAG "a toplevel attached to a real pointer drag (unmapped at attach) shows at the pointer less its offset and follows it; release over nothing sends dnd_drop_performed then cancelled and leaves it where it fell"
+    toplevel_drag_shake_gate
+}
+# The same with a shown, maximized window attached where it was pressed:
+# Mutter 51's update_move (meta-window-drag.c) keeps it maximized until the
+# pointer has gone 48 px (six drag thresholds) vertically, then floats it at
+# its old size with the pointer at the same proportion of its frame.
+shake_fail() {
+    xdotool mouseup 1
+    fail G-TOPLEVEL-DRAG-SHAKE "$1"
+}
+toplevel_drag_shake_gate() {
+    shake_log="$ARTIFACTS/protocol-toplevel-drag-shake.log"
+    shake_window='.windows[] | select(.app_id == "tuna-probe-drag-shake")'
+    WAYLAND_DISPLAY="$SOCKET_NAME" "$COMPANIONS/protocol-probe" toplevel-drag --maximized --state "$CSTATE" \
+        >"$shake_log" 2>&1 &
+    SHAKE_PID=$!
+    probe_line "$shake_log" ready "$SHAKE_PID" G-TOPLEVEL-DRAG-SHAKE
+    cstate ".focused == ([$shake_window | .id][0])" "maximized window focused" ||
+        fail G-TOPLEVEL-DRAG-SHAKE "the maximized window never took focus"
+    shake_rect="$(jq -c "$shake_window | .rect" "$CSTATE")"
+    read -r shake_x shake_y shake_w shake_h <<EOF
+$(echo "$shake_rect" | jq -r 'map(tostring) | join(" ")')
+EOF
+    press_x=$((shake_x + 400))
+    press_y=$((shake_y + 200))
+    xdotool mousemove --window "$WID" "$press_x" "$press_y"
+    sleep 0.3
+    xdotool mousedown 1
+    probe_line "$shake_log" dragging "$SHAKE_PID" G-TOPLEVEL-DRAG-SHAKE
+    # 40 px down and 250 px across: short of the threshold.
+    xdotool mousemove --window "$WID" $((press_x + 250)) $((press_y + 40))
+    cstate ".pointer_position == [$((press_x + 250)), $((press_y + 40))] and ($shake_window | .layout == \"Maximized\" and .rect == $shake_rect)" "still maximized" ||
+        shake_fail "40 px down and 250 px across, the window is not maximized at $shake_rect as before"
+    # Past it, then on to where it is dropped, away from every edge.
+    for shake_to in "$((press_x + 100)),$((press_y + 60))" 700,450; do
+        drag_x=${shake_to%,*}
+        drag_y=${shake_to#*,}
+        xdotool mousemove --window "$WID" "$drag_x" "$drag_y"
+        shake_want="[$drag_x - (400 * 480 / $shake_w | round), $drag_y - (200 * 320 / $shake_h | round), 480, 320]"
+        cstate ".pointer_position == [$drag_x, $drag_y] and ($shake_window | .layout == \"Floating\" and .rect == $shake_want)" "floating under the pointer" ||
+            shake_fail "past the threshold the window does not float at 480x320 with the pointer ($drag_x, $drag_y) at its proportion of the frame"
+    done
+    xdotool mouseup 1
+    probe_line "$shake_log" dropped "$SHAKE_PID" G-TOPLEVEL-DRAG-SHAKE
+    cstate "$shake_window | .layout == \"Floating\" and .rect == $shake_want" "window where it fell" ||
+        fail G-TOPLEVEL-DRAG-SHAKE "the dropped window did not stay where it fell"
+    wait "$SHAKE_PID" || fail G-TOPLEVEL-DRAG-SHAKE "$(grep -m1 '^FAIL' "$shake_log")"
+    pass G-TOPLEVEL-DRAG-SHAKE "a maximized window attached to a real pointer drag keeps its layout and rectangle 40 px down and 250 px across; past 48 px down it floats at its old size with the pointer at the same proportion of its frame, follows it and stays where it is dropped"
+}
+# wp_viewporter (P-SY-06): the window shows the green right half of its red
+# and green buffer, at the viewport's size, not the buffer's.
+viewporter_gate() {
+    viewport_log="$ARTIFACTS/protocol-viewporter.log"
+    WAYLAND_DISPLAY="$SOCKET_NAME" "$COMPANIONS/protocol-probe" viewporter --state "$CSTATE" \
+        >"$viewport_log" 2>&1 &
+    VIEWPORT_PID=$!
+    probe_line "$viewport_log" ready "$VIEWPORT_PID" G-VIEWPORTER
+    # The map animation settles, with the pointer off the window.
+    xdotool mousemove --window "$WID" $((WIDTH - 2)) $((HEIGHT - 2))
+    sleep 1
+    scrot "$ARTIFACTS/viewporter.png" >/dev/null
+    read -r view_x view_y view_w view_h <<EOF
+$(jq -r '.windows[] | select(.app_id == "tuna-probe-viewport") | .rect | map(tostring) | join(" ")' "$CSTATE")
+EOF
+    kill "$VIEWPORT_PID" 2>/dev/null || true
+    # Near the left and right edges and in the middle.
+    for view_at in 12 $((view_w / 2)) $((view_w - 12)); do
+        view_rgb="$(px "$ARTIFACTS/viewporter.png" $((view_x + view_at)) $((view_y + view_h / 2)))"
+        [ "$view_rgb" = "51 209 122" ] ||
+            fail G-VIEWPORTER "the pixel $view_at px into the ${view_w}x$view_h window is $view_rgb, not the source's green 51 209 122"
+    done
+    cstate '(.windows | any(.app_id == "tuna-probe-viewport")) | not' "viewport probe gone" ||
+        fail G-VIEWPORTER "the probe's window outlived it"
+    pass G-VIEWPORTER "a 160x200 source of a 320x200 buffer fills a 480x300 window with that half alone; a second viewport, a zero destination and a source past the buffer raise viewport_exists, bad_value and out_of_buffer"
+}
+# wl_seat 10 (P-SY-09): Mutter 51 repeats a held key itself for version 10
+# keyboards, on the seat's delay and interval, and tells them rate 0. A real
+# key held for two seconds repeats until its release and not after it.
+wl_seat_gate() {
+    seat_log="$ARTIFACTS/protocol-wl-seat-10.log"
+    WAYLAND_DISPLAY="$SOCKET_NAME" "$COMPANIONS/protocol-probe" wl-seat-10 --state "$CSTATE" \
+        >"$seat_log" 2>&1 &
+    SEAT_PID=$!
+    probe_line "$seat_log" ready "$SEAT_PID" G-WL-SEAT-10
+    xdotool keydown a
+    sleep 2
+    xdotool keyup a
+    wait "$SEAT_PID" || {
+        seat_why="$(grep -m1 '^FAIL' "$seat_log" || true)"
+        fail G-WL-SEAT-10 "${seat_why:-protocol-probe wl-seat-10 exited without a verdict}"
+    }
+    pass G-WL-SEAT-10 "a real held key repeats for a version 10 wl_keyboard until its release and not after it; a version 9 one hears the press and release alone ($(sed -n 's/^ok wl_seat 10: //p' "$seat_log"))"
 }
 protocol_gaps_gates() {
     protocol_probe G-XDG-WM-BASE-7 xdg-wm-base-7
@@ -3408,11 +3755,23 @@ protocol_gaps_gates() {
     pass G-XDG-FOREIGN-V1 "a GTK 3 zxdg_exporter_v1 handle imported through zxdg_importer_v2 parents the dialog; revoking the export destroys the import and unparents; v2 export imports through v1; an unknown v1 handle is destroyed"
     protocol_probe G-WL-FIXES wl-fixes
     pass G-WL-FIXES "wl_fixes 1 destroys a registry and the client's connection carries on"
+    wl_seat_gate
     background_blur_gate
     syncobj_gate
     xwayland_grab_gate
     osk_input_panel_gate
     toplevel_drag_gate
+    viewporter_gate
+    protocol_probe G-FRAME-PACING frame-pacing
+    pass G-FRAME-PACING "five updates committed at once behind wp_fifo_v1 barriers are each presented in turn, timed by wp_presentation on CLOCK_MONOTONIC; without barriers the last supersedes the others, whose feedback is discarded"
+    # No input reaches the session while the probe watches it go idle.
+    protocol_probe G-IDLE-INHIBITOR idle-inhibit
+    pass G-IDLE-INHIBITOR "a shown window's zwp_idle_inhibitor_v1 keeps the session from going idle while input-only idleness passes; it lapses while the window is minimized and ends when destroyed"
+    protocol_probe G-XDG-DIALOG xdg-dialog
+    pass G-XDG-DIALOG "a modal xdg_dialog_v1 dims its parent and keeps the focus the parent asks for until unset_modal; a second one for a toplevel raises already_used"
+    # Last: a refused activation leaves GNOME's 'is ready' notification.
+    protocol_probe G-XDG-ACTIVATION activation
+    pass G-XDG-ACTIVATION "the focused client's xdg-activation token with an input serial focuses another client's window, once; a token without a serial or from an unfocused client demands attention and takes no focus"
 }
 
 # G-SUBSURFACE-STACKING: a window's subsurfaces stack where the client
@@ -3911,6 +4270,8 @@ if [ "$KEYRING_PROMPTER_ONLY" = 1 ]; then
     # Let the startup cover settle before the first prompt.
     sleep 3
     keyring_prompter_proof
+    keyring_caps_lock_proof
+    keyring_real_clients_proof
     grep -q panicked "$LOG" && fail G-NOPANIC "panic in nested log"
     shell_stable_gate
     exit 0
@@ -3927,6 +4288,16 @@ if [ "$REMOTE_ACCESS_ONLY" = 1 ]; then
 fi
 if [ "$WELCOME_ONLY" = 1 ]; then
     welcome_proof
+    exit 0
+fi
+if [ "$BACKGROUND_MENU_ONLY" = 1 ]; then
+    cstate '.active_workspace != null and .locked == false' "background menu desktop ready" ||
+        fail G-BACKGROUND-MENU "desktop never became ready"
+    # Let the startup cover settle before the first click.
+    sleep 3
+    background_menu_proof
+    grep -q panicked "$LOG" && fail G-NOPANIC "panic in nested log"
+    shell_stable_gate
     exit 0
 fi
 if [ "$LOCK_MENU_ONLY" = 1 ]; then
@@ -3986,6 +4357,7 @@ if [ "$A11Y_FOCUS_ONLY" = 1 ]; then
     sleep 3
     a11y_focus_ring_proof
     if [ "$INSTALLED_PACKAGE" = 0 ]; then a11y_transient_stable_proof; fi
+    if [ "$INSTALLED_PACKAGE" = 0 ]; then a11y_high_contrast_proof; fi
     if [ "$INSTALLED_PACKAGE" = 0 ]; then a11y_menu_restart_proof; fi
     grep -q panicked "$LOG" && fail G-NOPANIC "panic in nested log"
     shell_stable_gate
@@ -4043,6 +4415,15 @@ if [ "$AIRPLANE_KBD_ONLY" = 1 ]; then
         fail G-QS-AIRPLANE "desktop never became ready"
     sleep 3
     airplane_kbd_gates
+    grep -q panicked "$LOG" && fail G-NOPANIC "panic in nested log"
+    shell_stable_gate
+    exit 0
+fi
+if [ "$CLOUD_DRIVES_ONLY" = 1 ]; then
+    cstate '.active_workspace != null and .locked == false' "cloud drives desktop ready" ||
+        fail G-QS-CLOUD-DRIVES "desktop never became ready"
+    sleep 3
+    cloud_drives_gates
     grep -q panicked "$LOG" && fail G-NOPANIC "panic in nested log"
     shell_stable_gate
     exit 0
@@ -4384,6 +4765,61 @@ EXT
         ext_retry ext_shows hidden "Extension witness" || ext_fail "the witness did not stop when disabled"
     rm -f "$EXT_OTHER_MANIFEST"
     rm -f "$EXT_NEEDS_MANIFEST"
+
+    # Tones (#1969, #2576): the Tone sample's panel icon and panel menu turn
+    # accent, warning, error, then plain again, one press of the icon each.
+    # The description names the tone and the icon's own pixels show that
+    # libadwaita's class colours it. Its Quick Settings toggle is checked in
+    # accent: off, as the icon; on, by its description only, since it then
+    # keeps its own colour over the accent fill.
+    EXT_TONE_ID=org.tuna.extensions.Tone
+    EXT_TONE_MANIFEST="$EXT_DIR/$EXT_TONE_ID.toml"
+    cat >"$EXT_TONE_MANIFEST.new" <<EXT
+id = "$EXT_TONE_ID"
+name = "Tone"
+exec = "$EXT_BIN"
+api = 1
+capabilities = ["add-indicator", "add-panel-menu", "add-quick-settings-toggle"]
+EXT
+    mv -f "$EXT_TONE_MANIFEST.new" "$EXT_TONE_MANIFEST"
+    # ext_tone normal|accent|warning|error: the icon and the menu's button
+    # are described, and coloured, so.
+    ext_tone() {
+        ext_dump && scrot -o "$ARTIFACTS/ext-tone-$1.png" >/dev/null || return 1
+        for ext_toned in "Tone" "Tone menu"; do
+            "$PY" "$ROOT/scripts/lib/tuna-icon-tone.py" "$ARTIFACTS/a11y-ext.json" \
+                "$ARTIFACTS/ext-tone-$1.png" "$ext_toned" "$1" || return 1
+        done >"$ARTIFACTS/ext-tone-$1.txt" 2>&1
+    }
+    # ext_tone_toggle off|on: the toggle is in that state and in accent.
+    ext_tone_toggle() {
+        ext_dump && scrot -o "$ARTIFACTS/ext-tone-toggle-$1.png" >/dev/null &&
+            snapshot_state "$CSTATE" "$ARTIFACTS/ext-tone-toggle-$1.json" &&
+            "$PY" "$ROOT/scripts/lib/tuna-icon-tone.py" "$ARTIFACTS/a11y-ext.json" \
+                "$ARTIFACTS/ext-tone-toggle-$1.png" "Tone toggle" accent \
+                "$1" "$ARTIFACTS/ext-tone-toggle-$1.json" \
+                >"$ARTIFACTS/ext-tone-toggle-$1.txt" 2>&1
+    }
+    tuna_gsettings_set org.tuna.shell.extensions enabled-extensions "['$EXT_TONE_ID']"
+    ext_retry ext_tone normal || ext_fail "the Tone sample's plain icon and menu never showed"
+    ext_dump --press "Tone" || ext_fail "could not press the Tone sample's icon"
+    ext_retry ext_tone accent || ext_fail "the icon and the menu did not turn to the accent tone"
+    xdotool mousemove --window "$WID" $((WIDTH - 50)) 16 click 1
+    ext_retry ext_qs_toggle_visible "Tone toggle" || ext_fail "the Tone sample's toggle never showed"
+    ext_retry ext_tone_toggle off || ext_fail "the unchecked toggle is not in the accent tone"
+    ext_dump --press "Tone toggle" || ext_fail "could not press the toned toggle"
+    ext_retry ext_tone_toggle on || ext_fail "the checked toggle is not described as accent"
+    xdotool key Escape
+    ext_retry ext_qs_toggle_absent "Tone toggle" || ext_fail "Escape did not close Quick Settings over the toned toggle"
+    ext_dump --press "Tone" || ext_fail "could not press the accent icon"
+    ext_retry ext_tone warning || ext_fail "the icon and the menu did not go from the accent to the warning tone"
+    ext_dump --press "Tone" || ext_fail "could not press the warning icon"
+    ext_retry ext_tone error || ext_fail "the icon and the menu did not go from the warning to the error tone"
+    ext_dump --press "Tone" || ext_fail "could not press the error icon"
+    ext_retry ext_tone normal || ext_fail "the icon or the menu kept a tone after going back to normal"
+    tuna_gsettings_set org.tuna.shell.extensions enabled-extensions "[]"
+    ext_retry ext_shows hidden "Tone" || ext_fail "the Tone sample did not stop when disabled"
+    rm -f "$EXT_TONE_MANIFEST"
     kill "$EXT_TRAY_PID" 2>/dev/null || true
     EXT_TRAY_PID=
 
@@ -4436,7 +4872,7 @@ EXT
             ext_fail "dev changed extension settings"
         EXT_DEV_EVIDENCE="; dev printed the API version, capabilities and features, streamed raw stderr across a rebuild and removed its extension on exit"
     fi
-    pass G-EXTENSIONS "live install, edit and removal includes adding and removing its Quick Settings toggle; its menu's switch row toggled and reported and its progress row followed in place; one affected process rebuilt without changing its crash budget; indicator input, tray superseding, a crash loop turned off with a banner offering Restart and Details; Restart from the banner and disable worked$EXT_DEV_EVIDENCE"
+    pass G-EXTENSIONS "live install, edit and removal includes adding and removing its Quick Settings toggle; its menu's switch row toggled and reported and its progress row followed in place; one affected process rebuilt without changing its crash budget; indicator input, tray superseding, a crash loop turned off with a banner offering Restart and Details; Restart from the banner and disable worked; a panel icon and a panel menu followed their extension through the accent, warning and error tones and back, in colour and in their accessible descriptions; an unchecked Quick Settings toggle showed the accent tone in both, a checked one in its description$EXT_DEV_EVIDENCE"
 }
 
 # Shell crash recovery (#1900, docs/extensions.md "Shell crash recovery and
@@ -4584,6 +5020,8 @@ valent_gate() {
     jq -e 'any(.[]; .showing and (.name == "Pixel 8"))' "$VALENT_DUMP" >/dev/null ||
         valent_fail "the tile's subtitle does not name the connected device"
     manifest_sandboxed "$VALENT_MANIFEST" || valent_fail "the Valent manifest does not declare its sandbox needs"
+    manifest_talks_to "$VALENT_MANIFEST" org.tunaos.valent ||
+        valent_fail "the Valent manifest does not declare Valent's bus name"
     scrot "$ARTIFACTS/03d-valent-tile.png" >/dev/null
     extension_shot org.tuna.extensions.Valent tile right
     "$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-shell-gtk "$VALENT_DUMP" 20 --press "Valent Menu" >/dev/null 2>&1 ||
@@ -5195,14 +5633,42 @@ EXT
 # Extensions in overview search (docs/extensions.md, "Answering searches"):
 # the Search sample (tuna-extension-hello under that id) declares the
 # prefix "hi " and says in its top-bar cell how many searches it was sent,
-# the last one's terms and the row chosen.
-extension_search_gate() {
-    XS_BIN="${TUNA_PROOF_BIN_DIR:-$ROOT/target/debug}/tuna-extension-hello"
-    if [ "$GRID_CANCEL_ONLY" = 1 ] || { [ ! -x "$XS_BIN" ] && [ "$INSTALLED_PACKAGE" = 1 ]; }; then
-        echo "tuna-gtk-shell-proof: G-EXTENSION-SEARCH skipped: no sample extension in this slice"
-        return 0
-    fi
-    [ -x "$XS_BIN" ] || fail G-EXTENSION-SEARCH "no sample extension at $XS_BIN"
+# the last one's terms and the row chosen. The xs_* helpers also serve
+# G-EXTENSION-BROKER-SHELL (scripts/lib/tuna-extension-broker-proof.sh);
+# xs_enable says for which gate they fail.
+xs_fail() {
+    scrot "$ARTIFACTS/$XS_SHOT-fail.png" >/dev/null 2>&1 || true
+    xdotool key Escape key Escape
+    tuna_gsettings_set org.tuna.shell.extensions enabled-extensions "[]" || true
+    rm -f "$XS_MANIFEST"
+    fail "$XS_GATE" "$1"
+}
+xs_dump() { "$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-shell-gtk "$XS_DUMP" 20 "$@" >/dev/null 2>&1; }
+# xs_wait FILTER: a showing node's name matches the jq regex.
+xs_wait() {
+    for _ in $(seq 1 40); do
+        xs_dump && jq -e --arg re "$1" 'any(.[]; .showing and (.name | test($re)))' "$XS_DUMP" >/dev/null && return 0
+        sleep 0.5
+    done
+    return 1
+}
+xs_open() {
+    xdotool key Super_L
+    cstate '.overview_open' "extension search overview" || xs_fail "the overview did not open"
+    sleep 1
+}
+# The first Escape clears the search, the next closes the overview.
+xs_close() {
+    xdotool key Escape
+    cstate '.overview_open | not' "extension search closed" 3 && return 0
+    xdotool key Escape
+    cstate '.overview_open | not' "extension search closed" || xs_fail "the overview did not close"
+}
+# xs_enable GATE SHOT: turn the sample, at XS_BIN, on for GATE, whose
+# screenshots are named SHOT.
+xs_enable() {
+    XS_GATE="$1"
+    XS_SHOT="$2"
     XS_ID=org.tuna.extensions.Search
     XS_DUMP="$ARTIFACTS/a11y-extension-search.json"
     XS_MANIFEST="$XDG_DATA_HOME/tuna/extensions/$XS_ID.toml"
@@ -5216,37 +5682,11 @@ api = 1
 capabilities = ["add-indicator", "add-search-provider"]
 search-prefix = "hi "
 EXT
-    xs_fail() {
-        scrot "$ARTIFACTS/03k-extension-search-fail.png" >/dev/null 2>&1 || true
-        xdotool key Escape key Escape
-        tuna_gsettings_set org.tuna.shell.extensions enabled-extensions "[]" || true
-        rm -f "$XS_MANIFEST"
-        fail G-EXTENSION-SEARCH "$1"
-    }
-    xs_dump() { "$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-shell-gtk "$XS_DUMP" 20 "$@" >/dev/null 2>&1; }
-    # xs_wait FILTER: a showing node's name matches the jq regex.
-    xs_wait() {
-        for _ in $(seq 1 40); do
-            xs_dump && jq -e --arg re "$1" 'any(.[]; .showing and (.name | test($re)))' "$XS_DUMP" >/dev/null && return 0
-            sleep 0.5
-        done
-        return 1
-    }
-    xs_open() {
-        xdotool key Super_L
-        cstate '.overview_open' "extension search overview" || xs_fail "the overview did not open"
-        sleep 1
-    }
-    # The first Escape clears the search, the next closes the overview.
-    xs_close() {
-        xdotool key Escape
-        cstate '.overview_open | not' "extension search closed" 3 && return 0
-        xdotool key Escape
-        cstate '.overview_open | not' "extension search closed" || xs_fail "the overview did not close"
-    }
     tuna_gsettings_set org.tuna.shell.extensions enabled-extensions "['$XS_ID']"
     xs_wait '^searches=0 last= chosen=$' || xs_fail "the sample never showed its cell"
-    # Text without the prefix reaches nothing: not the words, not a count.
+}
+# Text without the prefix reaches nothing: not the words, not a count.
+xs_expect_unaddressed() {
     xs_open
     xdotool type --delay 40 "wor hi wor"
     sleep 2
@@ -5254,16 +5694,29 @@ EXT
     hidden "$XS_DUMP" "Greet wor" || xs_fail "a search without the prefix was answered"
     xs_close
     xs_wait '^searches=0 last= chosen=$' || xs_fail "a search without the prefix reached the extension"
-    # With it, only the words after it.
+}
+# With it, only the words after it; the row reports back when chosen.
+xs_expect_chosen() {
     xs_open
     xdotool type --delay 40 "hi wor"
     xs_wait '^Greet wor$' || xs_fail "the extension's result is not listed"
     xs_wait '^Search sample$' || xs_fail "the result does not name its extension"
-    scrot "$ARTIFACTS/03k-extension-search.png" >/dev/null
+    scrot "$ARTIFACTS/$XS_SHOT.png" >/dev/null
     xs_dump --press "Greet wor" || xs_fail "could not press the result"
     cstate '.overview_open | not' "extension search activated" || xs_fail "the overview stayed open after the result was chosen"
     xs_wait '^searches=[1-9][0-9]* last=wor chosen=greet$' ||
         xs_fail "the chosen result, or only the words after the prefix, did not reach the extension"
+}
+extension_search_gate() {
+    XS_BIN="${TUNA_PROOF_BIN_DIR:-$ROOT/target/debug}/tuna-extension-hello"
+    if [ "$GRID_CANCEL_ONLY" = 1 ] || { [ ! -x "$XS_BIN" ] && [ "$INSTALLED_PACKAGE" = 1 ]; }; then
+        echo "tuna-gtk-shell-proof: G-EXTENSION-SEARCH skipped: no sample extension in this slice"
+        return 0
+    fi
+    [ -x "$XS_BIN" ] || fail G-EXTENSION-SEARCH "no sample extension at $XS_BIN"
+    xs_enable G-EXTENSION-SEARCH 03k-extension-search
+    xs_expect_unaddressed
+    xs_expect_chosen
     # Disabled while its row shows: the row goes, and does not come back.
     xs_open
     xdotool type --delay 40 "hi bye"
@@ -5438,6 +5891,28 @@ wallpaper_colors_restore() {
     tuna_gsettings_set org.gnome.desktop.background picture-options "$colors_before_options"
     sleep 1
 }
+# The same keys of the lock screen's background, for G-LOCK-BACKGROUND-COLORS
+# (part 4) and G-LOCK-BACKGROUND-COLORS-RESTART.
+lock_colors_save() {
+    lock_before_uri=$(gsettings get org.gnome.desktop.screensaver picture-uri)
+    lock_before_options=$(gsettings get org.gnome.desktop.screensaver picture-options)
+    lock_before_primary=$(gsettings get org.gnome.desktop.screensaver primary-color)
+    lock_before_secondary=$(gsettings get org.gnome.desktop.screensaver secondary-color)
+    lock_before_shading=$(gsettings get org.gnome.desktop.screensaver color-shading-type)
+}
+lock_colors_restore() {
+    tuna_gsettings_set org.gnome.desktop.screensaver primary-color "$lock_before_primary"
+    tuna_gsettings_set org.gnome.desktop.screensaver secondary-color "$lock_before_secondary"
+    tuna_gsettings_set org.gnome.desktop.screensaver color-shading-type "$lock_before_shading"
+    tuna_gsettings_set org.gnome.desktop.screensaver picture-uri "$lock_before_uri"
+    tuna_gsettings_set org.gnome.desktop.screensaver picture-options "$lock_before_options"
+}
+# The published file $1 holds wallpaper_colors_restart_prepare's lock
+# settings in its metadata, the fifth line.
+lock_colors_published() {
+    sed -n 5p "$1" 2>/dev/null | jq -e '.lock == {placement: "scaled", shading: "vertical",
+        primary: [255, 255, 0], secondary: [0, 255, 255]}' >/dev/null 2>&1
+}
 # Wait until the upper-left, bottom-left and bottom-right desktop pixels,
 # clear of the panel and the centred dash, are each within 40 of the given
 # "r g b". The tolerance covers a sample's distance from its gradient stop
@@ -5512,6 +5987,12 @@ wallpaper_colors_restart_prepare() {
     tuna_gsettings_set org.gnome.desktop.background secondary-color '#0000ff'
     tuna_gsettings_set org.gnome.desktop.background color-shading-type horizontal
     tuna_gsettings_set org.gnome.desktop.background picture-options none
+    # Lock settings unlike the desktop's and unlike the defaults.
+    lock_colors_save
+    tuna_gsettings_set org.gnome.desktop.screensaver primary-color '#ffff00'
+    tuna_gsettings_set org.gnome.desktop.screensaver secondary-color '#00ffff'
+    tuna_gsettings_set org.gnome.desktop.screensaver color-shading-type vertical
+    tuna_gsettings_set org.gnome.desktop.screensaver picture-options scaled
     icon_theme_before=$(gsettings get org.gnome.desktop.interface icon-theme)
     tuna_gsettings_set org.gnome.desktop.interface accent-color red
     tuna_gsettings_set org.gnome.desktop.interface icon-theme TunaProofIcons
@@ -5525,6 +6006,8 @@ wallpaper_colors_restart_prepare() {
     done
     cp "$XDG_RUNTIME_DIR/tuna-wallpaper" "$ARTIFACTS/wallpaper-drop-before-restart.txt" ||
         fail G-WALLPAPER-COLORS-RESTART "the shell published no background before the restart"
+    lock_colors_published "$ARTIFACTS/wallpaper-drop-before-restart.txt" ||
+        fail G-LOCK-BACKGROUND-COLORS-RESTART "the shell did not publish the new lock background before the restart: $(cat "$ARTIFACTS/wallpaper-drop-before-restart.txt")"
     rm "$XDG_RUNTIME_DIR/tuna-wallpaper"
 }
 wallpaper_colors_restart_check() {
@@ -5546,6 +6029,11 @@ wallpaper_colors_restart_check() {
         fail G-ACCENT-COLOR-RESTART "the restarted shell did not publish the red accent again: $(accent_published)"
     tuna_gsettings_set org.gnome.desktop.interface accent-color blue
     pass G-ACCENT-COLOR-RESTART "the restarted shell publishes the saved accent-color to the compositor again"
+    # Likewise the lock settings: the session is not locked here.
+    lock_colors_published "$XDG_RUNTIME_DIR/tuna-wallpaper" ||
+        fail G-LOCK-BACKGROUND-COLORS-RESTART "the restarted shell did not publish the lock background again: $(cat "$XDG_RUNTIME_DIR/tuna-wallpaper" 2>&1)"
+    lock_colors_restore
+    pass G-LOCK-BACKGROUND-COLORS-RESTART "the restarted shell publishes the saved lock-screen picture-options, colours and shading to the compositor again (republication only, not new lock pixels)"
 }
 # The accent the shell last published to the compositor, as #rrggbb.
 accent_published() { sed -n 3p "$XDG_RUNTIME_DIR/tuna-wallpaper" 2>/dev/null; }

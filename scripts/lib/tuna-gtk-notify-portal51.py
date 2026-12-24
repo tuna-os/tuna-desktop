@@ -11,6 +11,10 @@ Usage:
       each one to RECORD as JSON {"app_id", "id", "action", "parameter",
       "platform_data"}. The first RECORD line is {"added": true} or
       {"error": NAME}. Runs until killed.
+  tuna-gtk-notify-portal51.py add-reply APP_ID ID TITLE RECORD
+      As `add`, with priority "urgent" (the banner opens expanded and
+      stays) and the button {label "Reply", action "reply",
+      target <"thread-7">, purpose "im.reply-with-text"}.
   tuna-gtk-notify-portal51.py add-app APP_ID ID TITLE RECORD
       AddNotification(APP_ID, ID, {title, body, priority "high",
       default-action "app.open" <uint32 42>, buttons: [{label "Open",
@@ -108,11 +112,20 @@ button = {
     "action": GLib.Variant("s", "snooze"),
     "target": GLib.Variant("u", 5),
 }
+if mode == "add-reply":
+    button = {
+        "label": GLib.Variant("s", "Reply"),
+        "action": GLib.Variant("s", "reply"),
+        "target": GLib.Variant("s", "thread-7"),
+        "purpose": GLib.Variant("s", "im.reply-with-text"),
+    }
 notification = {
     "title": GLib.Variant("s", title),
     "body": GLib.Variant("s", "Forwarded as xdg-desktop-portal-gnome 51 does"),
     "buttons": GLib.Variant("aa{sv}", [button]),
 }
+if mode == "add-reply":
+    notification["priority"] = GLib.Variant("s", "urgent")
 if not add_notification(app_id, notification_id, notification, out):
     sys.exit(0)
 GLib.MainLoop().run()

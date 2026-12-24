@@ -19,14 +19,15 @@ not provide Marlin or physical hardware qualification.
 5. From a clean checkout of the tag, build the package:
    `scripts/tuna-release` — writes `dist/tuna-desktop_X.Y.Z_amd64.deb`.
    Use `--allow-dirty` only for throwaway dev builds, never for a release.
-6. Run `scripts/check-release-package` on the artifact. Require all seven
+6. Run `scripts/check-release-package` on the artifact. Require all eight
    binaries, complete version agreement and the generated ELF dependency
    closure plus explicit runtime floors. Install it on the selected target
    with apt, retaining package/hash/distro dependency receipts and the
    installed GTK control proof; an extracted/debug binary is insufficient.
    Verify the artifact with `scripts/check-deb-clean-install`: require a
    root-owned archive with the GTK shell, then install on a pristine
-   `ubuntu:26.04` container without recommendations. Separately confirm the
+   `ubuntu:26.04` container without recommendations, where the packaged D-Bus
+   activation file must start `tuna-identityd`. Separately confirm the
    login screen lists Tuna Desktop on a real install and every binary's
    `--version` matches the tag.
 7. Capture the demo media from the same tag:

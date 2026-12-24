@@ -144,7 +144,9 @@ so a test does not assume backfilling.
   result row of the first **visible** provider section in provider
   order (the provider's app-icon button is skipped);
 - while the entry has the keys, that result has the `:selected` style
-  and the accessible SELECTED state, and Enter activates it;
+  and the accessible SELECTED state, and Enter activates it; a screen
+  reader hears its name once per query, about half a second after the
+  results settle;
 - once focus moves into the results, Enter activates the focused result
   instead.
 
@@ -303,15 +305,33 @@ with deterministic providers is the recommended way to keep the same
 rules covered on every pull request.
 
 The marlin-vm lifecycle boot asserts all of them but
-`J-SEARCH-COMPOSE-COMPASS` (`scripts/lib/vm_search_gates.py`,
+`J-SEARCH-COMPOSE-COMPASS`, which has the report-only leg below
+(`scripts/lib/vm_search_gates.py`,
 [vm-lifecycle](../vm-lifecycle.md)) with deterministic fixture providers.
 There a failed activation is a bus name without an owner, and the gate
 reads its D-Bus error itself, because the shell does not log it yet
 (#1760). The FlatPark builds of Letters, Tables and Decks, whose sandbox
-activation no fixture stands in for, have a report-only leg that has not run
-yet ([vm-lifecycle](../vm-lifecycle.md#report-only-flatpark-suite-search)).
-Still open in #1756: its first run, Lifafa and Mandelbrot once FlatPark
-lists them, and Compass.
+activation no fixture stands in for, have a report-only leg
+([vm-lifecycle](../vm-lifecycle.md#report-only-flatpark-suite-search)). In its
+first run ([51395463699](https://github.com/tuna-os/tuna-desktop/actions/runs/51395463699))
+no provider was started, because the journey lacked the opt-in that Flatpak's
+`DefaultDisabled` requires: a Flatpak-installed provider stays off in the
+overview until it is switched on in Settings > Search, or an image ships a
+default for `enabled`. The journey now opts the apps in,
+and all three providers passed on `main` in
+[run 51452332841](https://github.com/tuna-os/tuna-desktop/actions/runs/51452332841)
+(2026-12-23). Lifafa and Mandelbrot wait for their FlatPark entries
+(tuna-os/gtk-office-suite#2836).
+
+The same report-only leg asserts `J-SEARCH-COMPOSE-COMPASS` as
+`V-SUITE-SEARCH-COMPASS` (`scripts/lib/vm_suite_search.py`, #2654) with
+FlatPark's Compass. Installed but not enabled, it shows no section. Once it is in
+`enabled`, a search it answers shows exactly one Compass section of at most 3
+rows. None of them holds the title of an open window, which is also the
+clipboard's text, or is labelled as generated, and a search for that title gets no
+Compass section at all. It does not assert the section's place among the others,
+which `J-SEARCH-COMPOSE-SOURCES` proves for any provider. It has not run on a
+guest yet.
 
 | Assertion | What it must prove on the installed image |
 |---|---|

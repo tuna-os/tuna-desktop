@@ -38,14 +38,15 @@ use std::io::{Read, Write};
 use std::os::unix::net::{UnixListener, UnixStream};
 
 use tuna_shell_control::{
-    decode_frame, encode_frame, framing, ActivationToken, CommandKind, CommandStatus, DecodeError,
-    ErrorKind, Message, OutputInfo, ProtocolVersion, StateOp, SwitcherAction, WorkspaceInfo,
-    CURRENT_VERSION,
+    decode_frame, encode_frame, features, framing, ActivationToken, CommandKind, CommandStatus,
+    DecodeError, ErrorKind, Feature, FeatureBody, Message, OutputInfo, PeerFeatures,
+    ProtocolVersion, ResizePopup, StateOp, SwitcherAction, WorkspaceInfo, CURRENT_VERSION,
+    FEATURES_MINOR,
 };
+use zeroize::Zeroize;
 
 use crate::lockdown::{LockdownPolicy, RestrictedAction};
 use crate::osk::InputPanel;
-use crate::pam_helper::wipe;
 use crate::state::{StateChange, StateModel, TokenPolicy, TokenStore, WindowEntry};
 
 /// How soon the hub wants another [`ControlHub::poll`] while a handshake
@@ -124,7 +125,7 @@ impl ControlConn {
                 let message = decode_frame(&self.rbuf[..total]).map_err(ControlError::Decode);
                 let len = self.rbuf.len();
                 self.rbuf.copy_within(total.., 0);
-                wipe(&mut self.rbuf[len - total..]);
+                self.rbuf[len - total..].zeroize();
                 self.rbuf.truncate(len - total);
                 return message;
             }
@@ -141,7 +142,7 @@ impl ControlConn {
                 }
                 Ok(n) => {
                     self.buffer(&chunk[..n]);
-                    wipe(&mut chunk[..n]);
+                    chunk[..n].zeroize();
                 }
                 Err(e) => return Err(ControlError::from(e)),
             }
@@ -155,7 +156,7 @@ impl ControlConn {
         if len > self.rbuf.capacity() {
             let mut grown = Vec::with_capacity(len.next_power_of_two());
             grown.extend_from_slice(&self.rbuf);
-            wipe(&mut self.rbuf);
+            self.rbuf.as_mut_slice().zeroize();
             self.rbuf = grown;
         }
         self.rbuf.extend_from_slice(bytes);
@@ -266,6 +267,9 @@ pub enum Handled {
         /// Revision of the snapshot that was sent.
         revision: u64,
     },
+    /// The shell listed the named features it understands. Nothing was
+    /// sent; feature state held for it can go now.
+    Features,
 }
 
 /// Outcome of [`Session::emit_deltas`]: how the shell was caught up.
@@ -297,6 +301,13 @@ pub enum Emitted {
 pub type TokenValidator<'a> = Box<dyn Fn(&ActivationToken, Option<&str>) -> bool + 'a>;
 /// Per-window activation-token minter for snapshots and deltas.
 pub type TokenMinter = std::rc::Rc<dyn Fn(Option<&str>) -> String>;
+
+/// Acts on one feature command's payload; the flag is whether the session is
+/// locked.
+type FeatureHandler = std::rc::Rc<dyn Fn(&FeatureBody, bool) -> CommandStatus>;
+/// The handlers by feature name, shared by the hub and its sessions.
+type FeatureHandlers =
+    std::rc::Rc<std::cell::RefCell<std::collections::BTreeMap<&'static str, FeatureHandler>>>;
 
 /// Current supervised process generation, never supplied by the shell wire.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -346,6 +357,11 @@ pub struct Session<'a> {
     /// window content, unlocking restores it.
     locked_sent: bool,
     peer_minor: u16,
+    /// The named features the shell listed on this connection; none until
+    /// its `Features` arrives. A resync `Hello` keeps them.
+    peer_features: PeerFeatures,
+    /// The hub's handlers for the feature commands of the shell.
+    feature_handlers: FeatureHandlers,
     /// Window ids the shell asked to close this round (`CloseWindow`
     /// commands the mirror applied). Drained by [`ControlHub::poll`]
     /// so the runtime can send the polite client close.
@@ -358,6 +374,11 @@ pub struct Session<'a> {
     accelerators: Option<Vec<tuna_shell_control::AcceleratorGrab>>,
     /// Window-menu actions the shell asked for, until drained.
     window_actions: Vec<(u64, tuna_shell_control::WindowAction)>,
+    /// Strip actions the shell asked for, until drained.
+    strip_actions: Vec<tuna_shell_control::StripAction>,
+    /// The hub's strip, which decides whether an action has a column to act
+    /// on.
+    strip: std::rc::Rc<Option<tuna_shell_control::StripLayout>>,
     shortcut_consent: Vec<(u64, bool)>,
     /// Display-change dialog answers (`true` keeps), drained by the hub.
     display_change: Vec<bool>,
@@ -527,11 +548,15 @@ impl<'a> Session<'a> {
             locked,
             locked_sent,
             peer_minor: 0,
+            peer_features: PeerFeatures::default(),
+            feature_handlers: FeatureHandlers::default(),
             closed: Vec::new(),
             idle_timeout: None,
             parental_lock: None,
             accelerators: None,
             window_actions: Vec::new(),
+            strip_actions: Vec::new(),
+            strip: std::rc::Rc::default(),
             shortcut_consent: Vec::new(),
             display_change: Vec::new(),
             switch_monitor: Vec::new(),
@@ -622,6 +647,12 @@ impl<'a> Session<'a> {
         session.conn.write_frame(&Message::Hello {
             version: CURRENT_VERSION,
         })?;
+        // Once per connection, and even when empty; not again on a resync.
+        if session.peer_minor >= FEATURES_MINOR {
+            session.conn.write_frame(&Message::Features {
+                names: features::ours(),
+            })?;
+        }
         session.send_snapshot(model)?;
         Ok(session)
     }
@@ -675,6 +706,32 @@ impl<'a> Session<'a> {
         self.conn.write_frame(&Message::NativeOutputInventory {
             outputs: outputs.to_vec(),
         })
+    }
+
+    /// Whether the shell listed the named feature `F` on this connection.
+    pub fn peer_supports<F: Feature>(&self) -> bool {
+        self.peer_features.supports::<F>()
+    }
+
+    /// Send a named feature's payload. `Ok(false)`, with nothing sent, when
+    /// the shell did not list `F` (or not yet: see
+    /// [`ControlHub::set_feature_state`] for state it must not miss).
+    pub fn send_feature<F: Feature>(&mut self, value: &F) -> Result<bool, ControlError> {
+        if !self.peer_supports::<F>() {
+            return Ok(false);
+        }
+        self.send_feature_body(F::NAME, &features::encode(value)?)
+    }
+
+    fn send_feature_body(&mut self, name: &str, body: &FeatureBody) -> Result<bool, ControlError> {
+        if !self.peer_features.contains(name) {
+            return Ok(false);
+        }
+        self.conn.write_frame(&Message::Feature {
+            name: name.to_owned(),
+            body: body.clone(),
+        })?;
+        Ok(true)
     }
 
     /// The latest `SetIdleTimeout` the shell sent, once (#63).
@@ -736,7 +793,8 @@ impl<'a> Session<'a> {
     /// older than 0.45 the tablet OSD messages, nor older than 0.48
     /// `WorkspaceProgress`, nor older than 0.49 `OverviewSwipe`, nor older
     /// than 0.50 the close-dialog messages, nor older than 0.61
-    /// `OskGesture`, and receive nothing.
+    /// `OskGesture`, nor older than 0.105 `BackgroundMenu`, and receive
+    /// nothing.
     pub fn send_window_menu(&mut self, menu: &Message) -> Result<(), ControlError> {
         if matches!(menu, Message::ConfirmDisplayChange { .. }) && self.peer_minor < 42 {
             return Ok(());
@@ -752,6 +810,9 @@ impl<'a> Session<'a> {
             Message::ShowCloseDialog { .. } | Message::HideCloseDialog { .. }
         ) && self.peer_minor < 50
         {
+            return Ok(());
+        }
+        if matches!(menu, Message::BackgroundMenu { .. }) && self.peer_minor < 105 {
             return Ok(());
         }
         let tablet = matches!(
@@ -908,6 +969,37 @@ impl<'a> Session<'a> {
         self.conn.write_frame(&Message::StripView { view })
     }
 
+    /// Send which windows come from a Flatpak or Snap. Peers older than
+    /// 0.102 cannot decode it and receive nothing.
+    pub fn send_window_sandboxes(
+        &mut self,
+        windows: &std::collections::BTreeMap<u64, String>,
+    ) -> Result<(), ControlError> {
+        if self.peer_minor < 102 {
+            return Ok(());
+        }
+        self.conn.write_frame(&Message::WindowSandboxes {
+            windows: windows
+                .iter()
+                .take(tuna_shell_control::MAX_SANDBOXED_WINDOWS)
+                .map(|(id, app_id)| (*id, app_id.clone()))
+                .collect(),
+        })
+    }
+
+    /// Send the strip's minimap. Peers older than 0.106 cannot decode it and
+    /// receive nothing.
+    pub fn send_strip_minimap(
+        &mut self,
+        map: Option<&tuna_shell_control::StripMinimap>,
+    ) -> Result<(), ControlError> {
+        if self.peer_minor < 106 {
+            return Ok(());
+        }
+        self.conn
+            .write_frame(&Message::StripMinimap { map: map.cloned() })
+    }
+
     /// Send a window's attention flags (gnome-shell's "is ready"
     /// notification). Peers older than 0.64 cannot decode it and receive
     /// nothing.
@@ -956,6 +1048,20 @@ impl<'a> Session<'a> {
         })
     }
 
+    /// Send the scroll-mode strip's columns. Peers older than 0.99 cannot
+    /// decode it and receive nothing.
+    pub fn send_strip_layout(
+        &mut self,
+        layout: &Option<tuna_shell_control::StripLayout>,
+    ) -> Result<(), ControlError> {
+        if self.peer_minor < 99 {
+            return Ok(());
+        }
+        self.conn.write_frame(&Message::StripLayout {
+            layout: layout.clone(),
+        })
+    }
+
     /// Send whether the lock screen is shown (the curtain has landed on
     /// a locked session). Peers older than 0.51 cannot decode it and
     /// receive nothing.
@@ -1001,6 +1107,17 @@ impl<'a> Session<'a> {
         }
         self.conn
             .write_frame(&Message::InputSourceChanged { index })
+    }
+
+    /// Send what the resize popup shows (#1946). Peers older than 0.104
+    /// cannot decode it and receive nothing.
+    pub fn send_resize_popup(&mut self, popup: &Option<ResizePopup>) -> Result<(), ControlError> {
+        if self.peer_minor < 104 {
+            return Ok(());
+        }
+        self.conn.write_frame(&Message::ResizePopup {
+            popup: popup.clone(),
+        })
     }
 
     /// Send where the overview's window previews sit.
@@ -1135,7 +1252,9 @@ impl<'a> Session<'a> {
     ///   send (`Snapshot`, `Changes`, `CommandResult`, `Error`) get a typed
     ///   `UnknownCommand` error.
     /// - `Hello` → reconnect on a live connection: resend our `Hello` plus
-    ///   a fresh snapshot.
+    ///   a fresh snapshot. The features stay as listed, and ours are not
+    ///   sent again.
+    /// - `Features` → keep the shell's names for this connection.
     /// - Decode failures → typed `Error` for the offending frame; oversize
     ///   and stale-version failures additionally close the session (an
     ///   `Err` is returned after the `Error` is sent).
@@ -1182,6 +1301,33 @@ impl<'a> Session<'a> {
                 })?;
                 let revision = self.send_snapshot(model)?;
                 Ok(Handled::HelloResync { revision })
+            }
+            Message::Features { names } if self.peer_minor >= FEATURES_MINOR => {
+                self.peer_features = PeerFeatures::new(names);
+                Ok(Handled::Features)
+            }
+            Message::Command {
+                id,
+                kind: CommandKind::Feature { name, body },
+            } => {
+                // Cloned out, so a handler may use the hub's registry.
+                let handler = (self.peer_minor >= FEATURES_MINOR)
+                    .then(|| self.feature_handlers.borrow().get(&*name).cloned())
+                    .flatten();
+                let Some(handler) = handler else {
+                    self.conn.write_frame(&Message::Error {
+                        kind: ErrorKind::UnknownCommand,
+                        message: format!("unknown feature command {name}"),
+                    })?;
+                    return Ok(Handled::ErrorSent {
+                        kind: ErrorKind::UnknownCommand,
+                    });
+                };
+                let status = handler(&body, self.locked.get());
+                let applied = matches!(status, CommandStatus::Applied);
+                self.conn
+                    .write_frame(&Message::CommandResult { id, status })?;
+                Ok(Handled::CommandResult { id, applied })
             }
             Message::Command {
                 id,
@@ -1319,6 +1465,41 @@ impl<'a> Session<'a> {
                     }
                 } else {
                     self.strip_column_steps = self.strip_column_steps.saturating_add(step.signum());
+                    CommandStatus::Applied
+                };
+                let applied = status == CommandStatus::Applied;
+                self.conn
+                    .write_frame(&Message::CommandResult { id, status })?;
+                Ok(Handled::CommandResult { id, applied })
+            }
+            Message::Command {
+                id,
+                kind: CommandKind::StripAction { action },
+            } => {
+                // Appended in 0.99: an older peer cannot have sent it.
+                if self.peer_minor < 99 {
+                    self.conn.write_frame(&Message::Error {
+                        kind: ErrorKind::UnknownCommand,
+                        message: "strip actions require negotiated minor 99".into(),
+                    })?;
+                    return Ok(Handled::ErrorSent {
+                        kind: ErrorKind::UnknownCommand,
+                    });
+                }
+                // The window manager carries it out (drained by the hub).
+                let focused = (*self.strip)
+                    .as_ref()
+                    .and_then(|strip| strip.focused_column);
+                let status = if self.locked.get() {
+                    CommandStatus::Denied {
+                        reason: "locked".into(),
+                    }
+                } else if focused.is_none() {
+                    CommandStatus::Denied {
+                        reason: "no focused strip column".into(),
+                    }
+                } else {
+                    self.strip_actions.push(action);
                     CommandStatus::Applied
                 };
                 let applied = status == CommandStatus::Applied;
@@ -1604,13 +1785,23 @@ impl<'a> Session<'a> {
                     tuna_shell_control::AuthService::Password
                     | tuna_shell_control::AuthService::Smartcard => &mut self.unlock_pending,
                     tuna_shell_control::AuthService::Fingerprint => &mut self.fingerprint_pending,
-                    tuna_shell_control::AuthService::WebLogin => &mut self.web_login_pending,
+                    tuna_shell_control::AuthService::WebLogin
+                    | tuna_shell_control::AuthService::Passkey
+                    | tuna_shell_control::AuthService::SssdSmartcard => &mut self.web_login_pending,
                 };
                 let since = match service {
                     tuna_shell_control::AuthService::WebLogin => 92,
                     _ => 44,
                 };
-                if pending.is_some() || self.peer_minor < since {
+                // Web login's conversation offers the passkey and SSSD's smart
+                // card: GDM has one for all, so they never begin their own.
+                if matches!(
+                    service,
+                    tuna_shell_control::AuthService::Passkey
+                        | tuna_shell_control::AuthService::SssdSmartcard
+                ) || pending.is_some()
+                    || self.peer_minor < since
+                {
                     self.conn.write_frame(&Message::CommandResult {
                         id,
                         status: CommandStatus::Denied {
@@ -2144,7 +2335,10 @@ impl<'a> Session<'a> {
             | Message::ClipboardHistory { .. }
             | Message::ClipboardRevealed { .. }
             | Message::ClipboardConsent { .. }
+            | Message::StripLayout { .. }
             | Message::StripView { .. }
+            | Message::WindowSandboxes { .. }
+            | Message::StripMinimap { .. }
             | Message::PointerTimeout { .. }
             | Message::ShortcutConsent { .. }
             | Message::ConfirmDisplayChange { .. }
@@ -2163,6 +2357,10 @@ impl<'a> Session<'a> {
             | Message::OskGesture { .. }
             | Message::MonitorSwitch { .. }
             | Message::InputSourceChanged { .. }
+            | Message::ResizePopup { .. }
+            | Message::BackgroundMenu { .. }
+            | Message::Features { .. }
+            | Message::Feature { .. }
             | Message::Error { .. } => {
                 let _ = self.conn.write_frame(&Message::Error {
                     kind: ErrorKind::UnknownCommand,
@@ -2227,8 +2425,12 @@ fn message_kind(msg: &Message) -> &'static str {
         Message::ClipboardHistory { .. } => "ClipboardHistory",
         Message::ClipboardRevealed { .. } => "ClipboardRevealed",
         Message::ClipboardConsent { .. } => "ClipboardConsent",
+        Message::StripLayout { .. } => "StripLayout",
         Message::StripView { .. } => "StripView",
+        Message::WindowSandboxes { .. } => "WindowSandboxes",
+        Message::StripMinimap { .. } => "StripMinimap",
         Message::InputSourceChanged { .. } => "InputSourceChanged",
+        Message::BackgroundMenu { .. } => "BackgroundMenu",
         Message::ShowOsd { .. } => "ShowOsd",
         Message::ShowPadOsd(_) => "ShowPadOsd",
         Message::PadOsdLabels { .. } => "PadOsdLabels",
@@ -2242,6 +2444,9 @@ fn message_kind(msg: &Message) -> &'static str {
         Message::RemoteAccess { .. } => "RemoteAccess",
         Message::OskGesture { .. } => "OskGesture",
         Message::MonitorSwitch { .. } => "MonitorSwitch",
+        Message::ResizePopup { .. } => "ResizePopup",
+        Message::Features { .. } => "Features",
+        Message::Feature { .. } => "Feature",
     }
 }
 
@@ -2431,6 +2636,7 @@ fn apply_command(
         | CommandKind::SetAccelerators { .. }
         | CommandKind::SetAcceleratorGrabs { .. }
         | CommandKind::WindowAction { .. }
+        | CommandKind::StripAction { .. }
         | CommandKind::ShortcutConsent { .. }
         | CommandKind::CompleteDisplayChange { .. }
         | CommandKind::SwitchMonitor { .. }
@@ -2474,6 +2680,13 @@ fn apply_command(
         | CommandKind::OskInput { .. }
         | CommandKind::SetDwellClickType { .. }
         | CommandKind::SetInputSettings(_) => (CommandStatus::Applied, None),
+        // `Session::handle_next` runs its handler and never gets here.
+        CommandKind::Feature { .. } => (
+            CommandStatus::Denied {
+                reason: "feature commands need a handler".to_owned(),
+            },
+            None,
+        ),
         CommandKind::Lock => {
             // Manual lock from the shell (session-lock set path):
             // engage the compositor-owned flag; idempotent, always
@@ -2569,6 +2782,8 @@ pub struct PollOutcome {
     pub accelerators: Option<Vec<tuna_shell_control::AcceleratorGrab>>,
     /// Window-menu actions to carry out.
     pub window_actions: Vec<(u64, tuna_shell_control::WindowAction)>,
+    /// Scroll-mode strip actions to carry out, in order.
+    pub strip_actions: Vec<tuna_shell_control::StripAction>,
     /// Trusted shell decisions for pending inhibitors.
     pub shortcut_consent: Vec<(u64, bool)>,
     /// Display-change dialog answers (`true` = Keep Changes), in order.
@@ -2811,6 +3026,17 @@ pub struct ControlHub {
     /// runtime, and the value every live session holds.
     strip_view: Option<tuna_shell_control::StripView>,
     strip_view_sent: Option<tuna_shell_control::StripView>,
+    /// The sandboxed windows' app ids (0.102), as last set by the runtime,
+    /// and the list every live session holds.
+    sandboxes: std::collections::BTreeMap<u64, String>,
+    sandboxes_sent: std::collections::BTreeMap<u64, String>,
+    /// What the resize popup shows, as last set by the runtime, and the
+    /// value every live session holds (#1946).
+    resize_popup: Option<ResizePopup>,
+    resize_popup_sent: Option<ResizePopup>,
+    /// The strip in small during a strip navigation (0.106), likewise.
+    strip_minimap: Option<tuna_shell_control::StripMinimap>,
+    strip_minimap_sent: Option<tuna_shell_control::StripMinimap>,
     /// A window preview is being dragged in the overview (0.67).
     window_drag: bool,
     window_drag_sent: bool,
@@ -2823,6 +3049,10 @@ pub struct ControlHub {
     /// the runtime, and what every live session holds.
     docks: std::collections::BTreeMap<String, DockOverlap>,
     docks_sent: std::collections::BTreeMap<String, DockOverlap>,
+    /// The scroll-mode strip as last set by the runtime, and what every
+    /// live session holds.
+    strip: std::rc::Rc<Option<tuna_shell_control::StripLayout>>,
+    strip_sent: std::rc::Rc<Option<tuna_shell_control::StripLayout>>,
     /// Whether the lock screen is shown, as last set by the runtime, and
     /// the value every live session holds.
     lock_shown: bool,
@@ -2863,6 +3093,12 @@ pub struct ControlHub {
     /// every session holds.
     previews: (Vec<tuna_shell_control::PreviewInfo>, Option<u64>),
     previews_sent: (Vec<tuna_shell_control::PreviewInfo>, Option<u64>),
+    /// The latest payload of each named feature that is state, and what
+    /// every live session that lists the feature holds.
+    feature_states: std::collections::BTreeMap<&'static str, FeatureBody>,
+    feature_states_sent: std::collections::BTreeMap<&'static str, FeatureBody>,
+    /// What acts on each feature command, shared with the sessions.
+    feature_handlers: FeatureHandlers,
     /// Peer admission rule (#30); the runtime narrows it to the
     /// supervised shell's pid every tick.
     gate: PeerGate,
@@ -2953,6 +3189,15 @@ impl ControlHub {
             panel_near_sent: Some(false),
             strip_view: None,
             strip_view_sent: None,
+            sandboxes: Default::default(),
+            sandboxes_sent: Default::default(),
+            feature_states: Default::default(),
+            feature_states_sent: Default::default(),
+            feature_handlers: Default::default(),
+            resize_popup: None,
+            resize_popup_sent: None,
+            strip_minimap: None,
+            strip_minimap_sent: None,
             window_drag: false,
             window_drag_sent: false,
             attention: Default::default(),
@@ -2960,6 +3205,9 @@ impl ControlHub {
             // No window over a dock is what a shell assumes.
             docks: Default::default(),
             docks_sent: Default::default(),
+            // No strip is what a shell assumes.
+            strip: Default::default(),
+            strip_sent: Default::default(),
             lock_shown: false,
             lock_shown_sent: Some(false),
             clipboard: (None, Vec::new()),
@@ -3148,6 +3396,9 @@ impl ControlHub {
             || self.touch_mode_sent != Some(self.touch_mode)
             || self.panel_near_sent != Some(self.panel_near)
             || self.strip_view_sent != self.strip_view
+            || self.sandboxes_sent != *self.visible_sandboxes()
+            || self.resize_popup_sent != self.resize_popup
+            || self.strip_minimap_sent != self.strip_minimap
             || self.window_drag_sent != self.window_drag
             || self.attention != self.attention_sent
             || self.docks != self.docks_sent
@@ -3158,6 +3409,7 @@ impl ControlHub {
             || self.monitor_switch_sent != Some(self.monitor_switch)
             || !self.accelerator_queue.is_empty()
             || !self.menu_queue.is_empty()
+            || self.feature_states != self.feature_states_sent
             || self.sessions.iter().any(|s| s.owes_deltas(model));
         (owed || self.pending_count() > 0).then_some(RETRY)
     }
@@ -3256,6 +3508,39 @@ impl ControlHub {
         self.strip_view = view;
     }
 
+    /// Refresh which windows come from a Flatpak or Snap; the next
+    /// [`poll`](Self::poll) broadcasts a change.
+    pub fn set_window_sandboxes(&mut self, windows: std::collections::BTreeMap<u64, String>) {
+        self.sandboxes = windows;
+    }
+
+    /// The sandboxed windows a shell may see: like the snapshot's windows,
+    /// none while locked.
+    fn visible_sandboxes(&self) -> std::borrow::Cow<'_, std::collections::BTreeMap<u64, String>> {
+        if self.locked.get() {
+            Default::default()
+        } else {
+            std::borrow::Cow::Borrowed(&self.sandboxes)
+        }
+    }
+
+    /// What the resize popup shows, for the state snapshot.
+    pub fn resize_popup(&self) -> Option<&ResizePopup> {
+        self.resize_popup.as_ref()
+    }
+
+    /// Refresh what the resize popup shows (#1946); the next
+    /// [`poll`](Self::poll) broadcasts a change.
+    pub fn set_resize_popup(&mut self, popup: Option<ResizePopup>) {
+        self.resize_popup = popup;
+    }
+
+    /// Refresh the strip's minimap; the next [`poll`](Self::poll)
+    /// broadcasts a change.
+    pub fn set_strip_minimap(&mut self, map: Option<tuna_shell_control::StripMinimap>) {
+        self.strip_minimap = map;
+    }
+
     /// Refresh whether an overview window drag is running; the next
     /// [`poll`](Self::poll) broadcasts a change.
     pub fn set_overview_window_drag(&mut self, dragging: bool) {
@@ -3273,6 +3558,24 @@ impl ControlHub {
     /// from an output as nothing over it.
     pub fn set_dock_overlap(&mut self, docks: std::collections::BTreeMap<String, DockOverlap>) {
         self.docks = docks;
+    }
+
+    /// Refresh the scroll-mode strip (`None`: there is none); the next
+    /// [`poll`](Self::poll) broadcasts a change.
+    pub fn set_strip_layout(&mut self, layout: Option<tuna_shell_control::StripLayout>) {
+        if *self.strip != layout {
+            self.strip = std::rc::Rc::new(layout);
+        }
+    }
+
+    /// The strip a shell may see: like the snapshot's windows, none while
+    /// locked.
+    fn visible_strip(&self) -> std::rc::Rc<Option<tuna_shell_control::StripLayout>> {
+        if self.locked.get() {
+            std::rc::Rc::default()
+        } else {
+            self.strip.clone()
+        }
     }
 
     /// Refresh the flagged windows' attention flags; the next
@@ -3390,6 +3693,23 @@ impl ControlHub {
         }
     }
 
+    /// Whether the shell of `origin` knows the passkey (0.98).
+    pub fn takes_passkey(&self, origin: crate::auth_owner::Origin) -> bool {
+        self.speaks(origin, 98)
+    }
+
+    /// Whether the shell of `origin` knows SSSD's smart card (0.103).
+    pub fn takes_sssd_smartcard(&self, origin: crate::auth_owner::Origin) -> bool {
+        self.speaks(origin, 103)
+    }
+
+    /// Whether the shell of `origin` speaks at least 0.`minor`.
+    fn speaks(&self, origin: crate::auth_owner::Origin, minor: u16) -> bool {
+        self.sessions
+            .iter()
+            .any(|s| s.connection_id == origin.connection && s.peer_minor >= minor)
+    }
+
     /// Relay one conversation step to the connection that owns `origin`,
     /// only while that request is still owed to a live admitted shell.
     /// A write failure drops that connection, which ends its conversation.
@@ -3410,8 +3730,14 @@ impl ControlHub {
             return false;
         };
         // An older shell cannot decode the choice list or web login: its
-        // conversation is cancelled like one whose shell went away.
+        // conversation is cancelled like one whose shell went away. (The
+        // runtime asks `takes_passkey` and `takes_sssd_smartcard` before it
+        // sends one of those.)
         let since = match (service, &event) {
+            (tuna_shell_control::AuthService::SssdSmartcard, _)
+            | (_, tuna_shell_control::AuthEvent::SssdSmartcard { .. }) => 103,
+            (tuna_shell_control::AuthService::Passkey, _)
+            | (_, tuna_shell_control::AuthEvent::Passkey { .. }) => 98,
             (tuna_shell_control::AuthService::WebLogin, _)
             | (_, tuna_shell_control::AuthEvent::WebLogin { .. }) => 92,
             (_, tuna_shell_control::AuthEvent::ChoiceQuery { .. }) => 88,
@@ -3515,6 +3841,43 @@ impl ControlHub {
         for session in &mut self.sessions {
             let _ = session.send_input_source_changed(index);
         }
+    }
+
+    /// Hold a named feature's payload as state: each shell that lists `F`
+    /// gets it when it changes, and a newcomer as soon as its feature list
+    /// arrives, which is after its first snapshot. An older shell gets
+    /// nothing. The hub does not look into it: while the session is locked,
+    /// the caller sets a value without window content.
+    pub fn set_feature_state<F: Feature>(&mut self, value: &F) -> Result<(), DecodeError> {
+        self.feature_states
+            .insert(F::NAME, features::encode(value)?);
+        Ok(())
+    }
+
+    /// Send a named feature's payload once, to each shell that lists `F`
+    /// now: an event, which a newcomer does not get.
+    pub fn send_feature<F: Feature>(&mut self, value: &F) -> Result<(), DecodeError> {
+        let body = features::encode(value)?;
+        for session in &mut self.sessions {
+            let _ = session.send_feature_body(F::NAME, &body);
+        }
+        Ok(())
+    }
+
+    /// Act on the shell's commands of the named feature `F` with `handler`,
+    /// which gets the validated payload and whether the session is locked.
+    /// Without a handler the shell is answered `UnknownCommand`; a payload
+    /// that does not validate is denied before it reaches `handler`.
+    pub fn on_feature<F: Feature>(&mut self, handler: impl Fn(F, bool) -> CommandStatus + 'static) {
+        let handler = move |body: &FeatureBody, locked| match features::decode::<F>(body) {
+            Ok(value) => handler(value, locked),
+            Err(_) => CommandStatus::Denied {
+                reason: format!("invalid {} payload", F::NAME),
+            },
+        };
+        self.feature_handlers
+            .borrow_mut()
+            .insert(F::NAME, std::rc::Rc::new(handler));
     }
 
     pub fn queue_message(&mut self, message: Message) {
@@ -3625,7 +3988,17 @@ impl ControlHub {
                 let deltas_ok = session.emit_deltas(model).is_ok();
                 session.pad_targets = self.pad_targets.clone();
                 session.remote_access = self.remote_access.clone();
+                session.strip = self.strip.clone();
                 let cmd_ok = match session.handle_next(model) {
+                    Ok(Handled::Features) => {
+                        received = true;
+                        // The state a newcomer is owed, now that its list
+                        // is here (best-effort, as in `advance_pending`).
+                        for (name, body) in &self.feature_states {
+                            let _ = session.send_feature_body(name, body);
+                        }
+                        true
+                    }
                     Ok(_) => {
                         received = true;
                         true
@@ -3655,6 +4028,7 @@ impl ControlHub {
                         outcome.accelerators = Some(list);
                     }
                     outcome.window_actions.extend(session.take_window_actions());
+                    outcome.strip_actions.append(&mut session.strip_actions);
                     outcome
                         .shortcut_consent
                         .extend(std::mem::take(&mut session.shortcut_consent));
@@ -3972,6 +4346,43 @@ impl ControlHub {
                 self.strip_view_sent = self.strip_view;
             }
         }
+        if self.sandboxes_sent != *self.visible_sandboxes() {
+            let sandboxes = self.visible_sandboxes().into_owned();
+            let mut all_sent = true;
+            for session in &mut self.sessions {
+                if session.send_window_sandboxes(&sandboxes).is_err() {
+                    all_sent = false;
+                }
+            }
+            if all_sent {
+                self.sandboxes_sent = sandboxes;
+            }
+        }
+        if self.resize_popup_sent != self.resize_popup {
+            let mut all_sent = true;
+            for session in &mut self.sessions {
+                if session.send_resize_popup(&self.resize_popup).is_err() {
+                    all_sent = false;
+                }
+            }
+            if all_sent {
+                self.resize_popup_sent = self.resize_popup.clone();
+            }
+        }
+        if self.strip_minimap_sent != self.strip_minimap {
+            let mut all_sent = true;
+            for session in &mut self.sessions {
+                if session
+                    .send_strip_minimap(self.strip_minimap.as_ref())
+                    .is_err()
+                {
+                    all_sent = false;
+                }
+            }
+            if all_sent {
+                self.strip_minimap_sent = self.strip_minimap.clone();
+            }
+        }
         if self.window_drag_sent != self.window_drag {
             let mut all_sent = true;
             for session in &mut self.sessions {
@@ -4007,6 +4418,18 @@ impl ControlHub {
             }
             if all_sent {
                 self.docks_sent = self.docks.clone();
+            }
+        }
+        let strip = self.visible_strip();
+        if strip != self.strip_sent {
+            let mut all_sent = true;
+            for session in &mut self.sessions {
+                if session.send_strip_layout(&strip).is_err() {
+                    all_sent = false;
+                }
+            }
+            if all_sent {
+                self.strip_sent = strip;
             }
         }
         if self.attention != self.attention_sent {
@@ -4133,6 +4556,20 @@ impl ControlHub {
                 };
             }
         }
+        if self.feature_states != self.feature_states_sent {
+            let mut all_sent = true;
+            for (name, body) in &self.feature_states {
+                if self.feature_states_sent.get(name) == Some(body) {
+                    continue;
+                }
+                for session in &mut self.sessions {
+                    all_sent &= session.send_feature_body(name, body).is_ok();
+                }
+            }
+            if all_sent {
+                self.feature_states_sent = self.feature_states.clone();
+            }
+        }
         for menu in std::mem::take(&mut self.menu_queue) {
             for session in &mut self.sessions {
                 let _ = session.send_window_menu(&menu);
@@ -4177,6 +4614,7 @@ impl ControlHub {
             {
                 // Newcomers join the hub's live lockdown policy (#357).
                 session.set_lockdown_policy(self.lockdown);
+                session.feature_handlers = self.feature_handlers.clone();
                 // Newcomers join mid-state: tell them the intent and the
                 // inventory now (best-effort; the poll broadcast covers
                 // the rest). An empty inventory means unknown — never
@@ -4214,6 +4652,16 @@ impl ControlHub {
                 if self.strip_view.is_some() {
                     let _ = session.send_strip_view(self.strip_view);
                 }
+                let sandboxes = self.visible_sandboxes();
+                if !sandboxes.is_empty() {
+                    let _ = session.send_window_sandboxes(&sandboxes);
+                }
+                if self.resize_popup.is_some() {
+                    let _ = session.send_resize_popup(&self.resize_popup);
+                }
+                if self.strip_minimap.is_some() {
+                    let _ = session.send_strip_minimap(self.strip_minimap.as_ref());
+                }
                 if self.window_drag {
                     let _ = session.send_overview_window_drag(true);
                 }
@@ -4224,6 +4672,10 @@ impl ControlHub {
                     if *overlap != DockOverlap::default() {
                         let _ = session.send_dock_overlap(output, *overlap);
                     }
+                }
+                let strip = self.visible_strip();
+                if strip.is_some() {
+                    let _ = session.send_strip_layout(&strip);
                 }
                 if self.lock_shown {
                     let _ = session.send_lock_screen_shown(true);
@@ -4687,6 +5139,129 @@ mod auth_origin_tests {
                 ));
                 assert!(hub.origin_pending_live(password), "the password goes on");
             }
+        }
+    }
+    /// The passkey is new in 0.98: a 0.97 shell is sent nothing of it and
+    /// still gets web login, and no shell begins it by itself.
+    #[test]
+    fn passkey_requires_minor98_and_is_never_begun() {
+        use tuna_shell_control::{AuthEvent, AuthService};
+        let web = || AuthEvent::WebLogin {
+            sequence: 1,
+            button: None,
+            message: "Log in online".into(),
+            url: "https://idp.example/device".into(),
+            code: None,
+        };
+        let passkey = || AuthEvent::Passkey {
+            sequence: 1,
+            key_connected: true,
+            init_instruction: String::new(),
+            pin_prompt: "PIN".into(),
+            pin_attempts: 0,
+            touch_instruction: "Touch it".into(),
+        };
+        for minor in [97, 98] {
+            let (_dir, mut hub, mut model) = setup();
+            let mut client = connect_as(&mut hub, &mut model, ProtocolVersion::new(0, minor));
+            let begin = |client: &mut ControlConn, id, service| {
+                client
+                    .write_frame(&Message::Command {
+                        id,
+                        kind: CommandKind::BeginVerification { service },
+                    })
+                    .unwrap();
+            };
+            begin(&mut client, 1, AuthService::Passkey);
+            assert!(hub.poll(&mut model).auth_begin.is_empty(), "0.{minor}");
+            assert!(matches!(
+                drain(&mut client).as_slice(),
+                [(1, CommandStatus::Denied { .. })]
+            ));
+            begin(&mut client, 2, AuthService::WebLogin);
+            let begun = hub.poll(&mut model).auth_begin;
+            let [(origin, AuthService::WebLogin)] = begun[..] else {
+                panic!("0.{minor} begins web login: {begun:?}");
+            };
+            assert_eq!(hub.takes_passkey(origin), minor == 98);
+            let sent = hub.send_auth_event(origin, AuthService::Passkey, passkey());
+            assert_eq!(sent, minor == 98);
+            assert!(hub.send_auth_event(origin, AuthService::WebLogin, web()));
+            let mut expected = vec![(AuthService::WebLogin, web())];
+            if minor == 98 {
+                expected.insert(0, (AuthService::Passkey, passkey()));
+            }
+            for (service, event) in expected {
+                assert_eq!(
+                    client.read_frame().unwrap(),
+                    Message::AuthEvent {
+                        request: 2,
+                        service,
+                        event,
+                    }
+                );
+            }
+        }
+    }
+    /// SSSD's smart card is new in 0.103: a 0.102 shell is sent nothing of it
+    /// and still gets the passkey, and no shell begins it by itself.
+    #[test]
+    fn sssd_smartcard_requires_minor103_and_is_never_begun() {
+        use tuna_shell_control::{AuthEvent, AuthService, SmartcardCertificate};
+        let card = || AuthEvent::SssdSmartcard {
+            certificates: vec![SmartcardCertificate {
+                sequence: 2,
+                title: "Ada".into(),
+                subtitle: None,
+                pin_prompt: "PIN".into(),
+                uses_keypad: false,
+            }],
+        };
+        for minor in [102, 103] {
+            let (_dir, mut hub, mut model) = setup();
+            let mut client = connect_as(&mut hub, &mut model, ProtocolVersion::new(0, minor));
+            let begin = |client: &mut ControlConn, id, service| {
+                client
+                    .write_frame(&Message::Command {
+                        id,
+                        kind: CommandKind::BeginVerification { service },
+                    })
+                    .unwrap();
+            };
+            begin(&mut client, 1, AuthService::SssdSmartcard);
+            assert!(hub.poll(&mut model).auth_begin.is_empty(), "0.{minor}");
+            assert!(matches!(
+                drain(&mut client).as_slice(),
+                [(1, CommandStatus::Denied { .. })]
+            ));
+            begin(&mut client, 2, AuthService::WebLogin);
+            let begun = hub.poll(&mut model).auth_begin;
+            let [(origin, AuthService::WebLogin)] = begun[..] else {
+                panic!("0.{minor} begins web login: {begun:?}");
+            };
+            let known = minor == 103;
+            assert_eq!(hub.takes_sssd_smartcard(origin), known);
+            assert!(hub.takes_passkey(origin));
+            // Neither its event nor its service, whatever the other is.
+            for (service, event) in [
+                (AuthService::SssdSmartcard, card()),
+                (AuthService::WebLogin, card()),
+                (AuthService::SssdSmartcard, AuthEvent::Unavailable),
+            ] {
+                assert_eq!(hub.send_auth_event(origin, service, event.clone()), known);
+                if known {
+                    assert_eq!(
+                        client.read_frame().unwrap(),
+                        Message::AuthEvent {
+                            request: 2,
+                            service,
+                            event,
+                        }
+                    );
+                }
+            }
+            assert!(matches!(client.read_frame(), Err(ControlError::WouldBlock)));
+            assert!(hub.origin_pending_live(origin), "the conversation goes on");
         }
     }
     #[test]

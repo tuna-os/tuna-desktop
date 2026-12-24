@@ -13,6 +13,7 @@ libfuzzer-sys = "=0.4.13"
 arbitrary = { version = "=1.5.0", features = ["derive"] }
 serde_json = "1"
 tuna-extension = { path = "../crates/extension" }
+tuna-ipp = { path = "../crates/ipp" }
 tuna-shell-control = { path = "../crates/shell-control-schema" }
 
 [dev-dependencies]
@@ -40,6 +41,13 @@ bench = false
 [[bin]]
 name = "extension_sequence"
 path = "fuzz_targets/extension_sequence.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "ipp_response"
+path = "fuzz_targets/ipp_response.rs"
 test = false
 doc = false
 bench = false

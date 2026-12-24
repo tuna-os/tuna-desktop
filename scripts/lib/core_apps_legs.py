@@ -11,13 +11,16 @@ receipts and never trusts a leg's own claim about another leg.
 Usage:
   core_apps_legs.py join --receipts DIR --out DIR --commit SHA --image-id ID
       --package-sha256 HEX --run-id N [--job NAME=RESULT ...]
+  core_apps_legs.py evidence --lane DIR --out DIR
 """
 import argparse
 from collections import Counter
 import hashlib
 import json
+import os
 from pathlib import Path
 import re
+import stat
 import sys
 
 # Leg -> the host domain modules it runs (core_apps_<domain>.py, in this
@@ -52,6 +55,12 @@ SOURCE_FIELDS = ('commit', 'capture_commit', 'built_tree', 'required_source_inpu
                  'image_id', 'base_image', 'package_sha256')
 APP_FIELDS = ('package', 'version', 'desktop_sha256')
 MAX_RECEIPT = 1048576
+# Per leg, `timeline.json` included: five legs stay under 4000 files and 480 MiB.
+EVIDENCE_MAX_FILES = 800
+EVIDENCE_MAX_BYTES = 96 * 1024 * 1024
+# What Desktop.retain and the frame captures write: NNNNN-<label>.<suffix>.
+NUMBERED_FILE = re.compile(r'([0-9]{5,})-(.+)\.([A-Za-z0-9]+)')
+FAILURE_FILE = re.compile(r'-data-required-operation-incomplete\.json$|-failed-.*\.json$')
 
 
 def one_line(value, limit):
@@ -327,6 +336,173 @@ def read_receipts(directory):
     return rows
 
 
+def _open_regular(path):
+    """Open one regular file, never through a symlink nor blocking on a FIFO."""
+    handle = os.fdopen(os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), 'rb')
+    if not stat.S_ISREG(os.fstat(handle.fileno()).st_mode):
+        handle.close()
+        raise ValueError('not a regular file')
+    return handle
+
+
+def _load_object(path):
+    with _open_regular(path) as handle:
+        value = json.loads(handle.read())
+    if not isinstance(value, dict):
+        raise ValueError('not a JSON object')
+    return value
+
+
+def _json_bytes(value):
+    return (json.dumps(value, indent=1) + '\n').encode()
+
+
+def _reduced_matrix(path):
+    """The failed leg's matrix with each completed application's results cut to its id."""
+    matrix = _load_object(path)
+    matrix['completed_actual_app_results'] = [
+        row['app']['app_id'] for row in matrix['completed_actual_app_results']]
+    return _json_bytes(matrix)
+
+
+def _evidence_sources(lane, problems):
+    """The lane's two summary files and its numbered observations, in driver order."""
+    summaries, numbered = [], []
+    if lane.is_symlink() or not lane.is_dir():
+        problems.append('lane directory missing')
+        return summaries, numbered
+
+    def regular(path, name):
+        info = path.lstat()
+        if stat.S_ISREG(info.st_mode):
+            return info
+        problems.append('refused, not a regular file: ' + name)
+        return None
+
+    for name in ('assertions.txt', RECEIPT_NAME):
+        path = lane / name
+        info = regular(path, name) if os.path.lexists(path) else None
+        if info is not None:
+            summaries.append({'name': name, 'bytes': info.st_size})
+    core = lane / 'core-apps'
+    if core.is_symlink() or not core.is_dir():
+        problems.append('no core-apps directory in the lane directory')
+    else:
+        for path in core.iterdir():
+            match = NUMBERED_FILE.fullmatch(path.name)
+            info = regular(path, 'core-apps/' + path.name) if match else None
+            if info is not None:
+                numbered.append({'name': 'core-apps/' + path.name, 'file': path.name,
+                                 'sequence': int(match[1]), 'label': match[2],
+                                 'bytes': info.st_size, 'mtime_ns': info.st_mtime_ns})
+    if not numbered:
+        problems.append('no numbered evidence in core-apps/')
+    # A frame shares its number with the JSON retained after it.
+    numbered.sort(key=lambda row: (row['sequence'], row['mtime_ns'], row['file']))
+    return summaries, numbered
+
+
+def evidence(lane, out, *, max_files=EVIDENCE_MAX_FILES, max_bytes=EVIDENCE_MAX_BYTES):
+    """Copy a bounded part of a finished lane directory and a timeline of all of it.
+
+    Diagnostic only: it states no verdict and `join` never reads it. Whatever
+    the lane left behind, `timeline.json` is written and names what was
+    refused, unreadable or left out. The caps count every file written,
+    `timeline.json` included.
+    """
+    lane, out = Path(lane), Path(out)
+    if out.is_symlink() or (out.exists() and (not out.is_dir() or any(out.iterdir()))):
+        raise ValueError('the evidence output must be a new or empty directory')
+    problems = []
+    summaries, numbered = _evidence_sources(lane, problems)
+    problems.sort()
+
+    previous, labels = None, {}
+    for row in numbered:
+        row['gap'] = None if previous is None else round((row['mtime_ns'] - previous) / 1e9, 3)
+        previous = row['mtime_ns']
+        total = labels.setdefault(row['label'], {'label': row['label'], 'count': 0, 'seconds': 0, 'bytes': 0})
+        total['count'] += 1
+        total['seconds'] = round(total['seconds'] + (row['gap'] or 0), 3)
+        total['bytes'] += row['bytes']
+
+    matrices = [row for row in numbered if row['file'].endswith('incomplete-core-apps-matrix.json')]
+    anchor = matrices[-1] if matrices else numbered[-1] if numbered else None
+    contents, unusable = {}, set()
+    for row in matrices:
+        try:
+            contents[row['name']] = _reduced_matrix(lane / row['name'])
+        except (OSError, ValueError, KeyError, TypeError, RecursionError) as error:
+            unusable.add(row['name'])
+            problems.append('malformed JSON: ' + row['name'] + ', not copied: '
+                            + one_line(type(error).__name__ + ': ' + str(error), 200))
+    if any(row['name'] == RECEIPT_NAME for row in summaries):
+        try:
+            _load_object(lane / RECEIPT_NAME)
+        except (OSError, ValueError, RecursionError) as error:
+            problems.append('malformed JSON: ' + RECEIPT_NAME + ', copied as it is: '
+                            + one_line(type(error).__name__ + ': ' + str(error), 200))
+
+    failures = [row for row in numbered if FAILURE_FILE.search(row['file'])]
+    observed = [row for row in numbered if row['file'].endswith(('.json', '.png'))]
+    split = numbered.index(anchor) + 1 if anchor else 0
+    before = {row['name'] for row in numbered[:split]}
+    # What explains the failure first; a dict keeps each file's best place.
+    order = {row['name']: row for row in (
+        *summaries, *reversed(matrices), *reversed(failures),
+        *(row for row in reversed(observed) if row['name'] in before),
+        *(row for row in observed if row['name'] not in before))}
+
+    def timeline(copied):
+        left = [row for row in (*summaries, *numbered) if row['name'] not in copied]
+        failed = {row['name'] for row in failures}
+        return {
+            'schema': 1, 'kind': 'tuna-core-apps-evidence-timeline',
+            'scope': 'diagnostic copy of one native Core leg; states no verdict, and the leg\'s '
+                     'full artifact stays the complete record',
+            'gap_meaning': 'seconds_since_previous_file comes from file modification times and covers '
+                           'everything since the previous retained file, not only the named operation; '
+                           'labels sum those gaps',
+            'caps': {'files': max_files, 'bytes': max_bytes},
+            'problems': problems,
+            'anchor': anchor and {'file': anchor['file'],
+                                  'kind': 'incomplete-matrix' if matrices else 'last-numbered-file'},
+            'omitted': {'files': len(left), 'bytes': sum(row['bytes'] for row in left),
+                        'failed_files': [row['file'] for row in left if row['name'] in failed]},
+            'labels': sorted(labels.values(), key=lambda row: (-row['seconds'], row['label'])),
+            'files': [{'sequence': row['sequence'], 'label': row['label'], 'file': row['file'],
+                       'bytes': row['bytes'], 'mtime': row['mtime_ns'] / 1e9,
+                       'seconds_since_previous_file': row['gap'], 'copied': row['name'] in copied}
+                      for row in numbered]}
+
+    out.mkdir(parents=True, exist_ok=True)
+    # With nothing copied every omission is listed, so no later timeline is longer.
+    room = max_bytes - len(_json_bytes(timeline(())))
+    copied = set()
+    for name, row in order.items():
+        if len(copied) + 1 >= max_files:
+            break
+        if name in unusable or (name not in contents and row['bytes'] > room):
+            continue
+        try:
+            content = contents.get(name)
+            if content is None:
+                with _open_regular(lane / name) as handle:
+                    content = handle.read(row['bytes'])
+        except (OSError, ValueError):
+            continue  # stays listed as omitted
+        if len(content) > room:
+            continue
+        target = out / name
+        target.parent.mkdir(exist_ok=True)
+        target.write_bytes(content)
+        copied.add(name)
+        room -= len(content)
+    result = timeline(copied)
+    (out / 'timeline.json').write_bytes(_json_bytes(result))
+    return result
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     commands = parser.add_subparsers(dest='command', required=True)
@@ -339,7 +515,17 @@ def main(argv=None):
     joiner.add_argument('--run-id', required=True, help='CI run every receipt must belong to')
     joiner.add_argument('--job', action='append', default=[], metavar='NAME=RESULT',
                         help='CI result of a producing job; anything but success fails the join')
+    collector = commands.add_parser('evidence', help='copy a bounded diagnostic part of one finished leg')
+    collector.add_argument('--lane', required=True, help='the lane\'s --out directory')
+    collector.add_argument('--out', required=True, help='new or empty directory for timeline.json and the copies')
     args = parser.parse_args(argv)
+    if args.command == 'evidence':
+        result = evidence(args.lane, args.out)
+        print('core-apps evidence: %d numbered files, %d files (%d bytes) left out'
+              % (len(result['files']), result['omitted']['files'], result['omitted']['bytes']))
+        for problem in result['problems']:
+            print('core-apps evidence: ' + problem)
+        return 0
     jobs = dict(value.split('=', 1) if '=' in value else (value, '') for value in args.job)
     verdict = join(read_receipts(args.receipts), commit=args.commit, image_id=args.image_id,
                    package_sha256=args.package_sha256, run_id=args.run_id, jobs=jobs)

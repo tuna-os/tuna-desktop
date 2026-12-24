@@ -8,7 +8,7 @@ shortcuts. "Missing" is against `tuna-shell-gtk`.
 | Top bar | Activities with workspace dots, clock in GNOME's formats, input source with its menu, accessibility and system buttons, other programs' [tray icons](#tray-icons) with their menus, what uses the microphone, the camera, the screen or the location, Stop Screen Sharing, the battery with its percentage, and the smaller indicators | An IBus engine's own settings in the input source menu, extensions, the Thunderbolt indicator, a submenu of the tray with the Right and Left keys |
 | Quick settings | Sound with its inputs and outputs and the sound when the volume changes, microphone, brightness, keyboard backlight, networks, mobile networks, Bluetooth, airplane mode, power mode, printers, window layouts, updates, Dark Style, Night Light, Do Not Disturb, Caffeine, screenshot, Tuna Settings, lock, power menu; the user's own order and hidden toggles, with [their editor](#quick-settings) | Auto Rotate |
 | Calendar | Month in the user's language and week order, with week numbers for who wants them (`show-weekdate`), pick a day, its events, world clocks, weather; notifications grouped per app, with pictures, markup and links, Clear; media players with cover art | |
-| Banners | Text with markup and links, picture, actions, inline reply, expand, close, sound, per-app settings; critical ones stay, and one waits for a user who is away; Super+N opens it and goes to it | |
+| Banners | Text with markup and links, picture, actions, inline reply, expand, close, sound, per-app settings; critical ones stay, and one waits for a user who is away; Super+N opens it and goes to it; [the shell's own](#what-the-shell-tells) for windows, drives and login pages | |
 | Search | Installed apps, ranked as the GTK shell does; search providers in GNOME's order and with its settings, which include the calculator and Settings | Results of extensions |
 | Dash | Pinned and running apps, running dots, Show Apps, menus, names, dragging to pin, move and unpin; as a [dock](#dock) | Uninstall and store pages in menus |
 | App grid | Pages by wheel, keys, arrows and dots, and that follow fingers on a touchpad; folders; menus; dragging to move, with the others moving aside, to make and fill folders, and to the dash | Swiping pages on a touch screen, dropping on another monitor |
@@ -16,7 +16,7 @@ shortcuts. "Missing" is against `tuna-shell-gtk`.
 | Alt+Tab | Apps with a list of their windows, the windows of one app, or single windows; previews; arrow keys | Choosing with the pointer, as in the GTK shell |
 | Workspace popup, on-screen display | Both; levels over 100 %, labels; numbers on the monitors for Settings | The display on one given monitor |
 | Window menu | All of its rows | |
-| Dialogs | Log out, restart and power off, Run a Command with Tab completion, where `r` or `restart` starts the shell again, each window that doesn't answer, keep display changes, which audio device was plugged in | |
+| Dialogs | Log out, restart and power off, Run a Command with Tab completion, where `r` or `restart` starts the shell again, each window that doesn't answer, keep display changes, which audio device was plugged in, the welcome with GNOME's tour | |
 | Shortcuts | GNOME's for windows, workspaces, the overview, volume, brightness (of all monitors or the one with the pointer), switching monitors (Super+P) and screenshots; the magnifier and its zoom; those of other programs; the list of all of them (Super+?); the choice of parts with Ctrl+Alt+Tab | The coding agent |
 | Screenshots | An area, a monitor or a window, with GNOME's keys; the whole screen or the focused window at once; only to the clipboard where saving is forbidden | [Recording](#screenshots), Open in Gradia; the pointer in a picture, as in the GTK shell |
 | Input source switcher | Super+Space and Shift+Super+Space, with each source's short name | |
@@ -76,10 +76,13 @@ from windows as the compositor reports them and comes back when the pointer push
   Escape leaves it.
 - Arrow keys walk the top bar, quick settings and the days of the calendar. A menu opened with a key
   gives the keyboard to its first control.
+- A day of the calendar says its week when weeks have numbers, and a toggle that is moved in the quick
+  settings editor says its new place. The GTK shell says neither.
 - High contrast has the colours of GNOME Shell's own high contrast style, which the GTK shell
   doesn't have. The compositor still draws the overview's background in the usual colour.
-- Text follows `text-scaling-factor`, and what holds it grows. Without `enable-animations` nothing
-  moves. All of it is `adw::shell::Look`, and follows the settings at once.
+- Text follows `text-scaling-factor` and the family and size of `font-name`, and what holds it
+  grows. Without `enable-animations` nothing moves. All of it is `adw::shell::Look`, and follows the settings at once. The weight and slant of
+  `font-name` aren't followed, which the GTK shell does.
 
 Also missing across all surfaces: blur, and a mirrored layout for languages written from the right.
 
@@ -128,6 +131,20 @@ of it for the hot corner and workspaces. The top bar, its menus, banners, the on
 window menu, dialogs and the list of shortcuts are mirrored, with the icons that point somewhere. A
 surface asks for it with `direction::read`. Not mirrored yet: the app grid, whose pages and drags
 count from the left, the dash, search, the window switcher, and what asks for passwords.
+
+## What the shell tells
+
+The GTK shell's own files say when (`runa/src/notify.rs` stands in for its `notify.rs`), and
+`runa/notices` checks all of it in a session with stand-ins for the services.
+
+- A window that asks for attention is ready; a click goes to it.
+- A network with a login page. A click opens GNOME's portal helper, where that is installed.
+- A drive that was mounted, with the apps for what is on it. Missing: the dialogs that ask for the
+  password of an encrypted drive, which stays locked, and that ask anything else about a mount.
+- The welcome, once for a user who isn't root and where GNOME's tour is installed.
+
+What is louder than 100 % is turned down when the shell starts and when the user doesn't allow it
+any more, and stays muted if it was.
 
 ## Services for other programs
 

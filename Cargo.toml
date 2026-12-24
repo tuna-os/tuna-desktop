@@ -16,6 +16,7 @@ members = [
     "crates/gdm",
     "crates/greeter",
     "crates/identityd",
+    "crates/ipp",
     "crates/ibus",
     "crates/dictation",
     "crates/osk",
@@ -45,7 +46,7 @@ wayland-server = "=0.31.14"
 wayland-client = "=0.31.15"
 postcard = "=1.2.0"
 serde_json = "1"
-rustix = { version = "=1.1.6", features = ["fs", "event", "process", "net", "rand"] }
+rustix = { version = "=1.1.6", features = ["fs", "event", "process", "net", "rand", "time", "param"] }
 freedesktop-desktop-entry = "=0.8.4"
 signal-hook = "0.4"
 rand = "0.10"

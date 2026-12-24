@@ -549,7 +549,13 @@ def run_native(qmp, agent_factory, out, metadata, *, nonce=None, night_light=Non
         "/usr/libexec/tuna-native-session/" + name: directory / "core-apps" / name
         for name in ("autotz.py", "geoclue_fixture.py")})
     members["/usr/libexec/tuna-vm-lifecycle"] = directory / "tuna-vm-lifecycle"
-    members["/usr/libexec/tuna-geoclue-agent-policy"] = root / "packaging/marlin/tuna-geoclue-agent-policy"
+    policy = "/usr/libexec/tuna-geoclue-agent-policy"
+    published = metadata.get("acquisition") == "published"
+    # A published image's policy helper is its package's own, so the receipt's
+    # hash of it is the expected one; this checkout can be a later harness.
+    shipped = {policy: metadata["member_sha256"][policy]} if published else {}
+    if not published:
+        members[policy] = root / "packaging/marlin/tuna-geoclue-agent-policy"
     desktop = NativeDesktop(qmp, agent_factory, out, metadata, action="autotz",
                             source_members=members, nonce=nonce)
     prepared = False
@@ -560,7 +566,7 @@ def run_native(qmp, agent_factory, out, metadata, *, nonce=None, night_light=Non
         prepared = True
         desktop.inventory = desktop.guest("desktop", "prepare")
         desktop.fixture = desktop.inventory["fixture"]
-        if desktop.inventory["observer_sha256"] != desktop._observer_members:
+        if desktop.inventory["observer_sha256"] != {**desktop._observer_members, **shipped}:
             raise RuntimeError("actual standalone observer differs from admitted source/image")
         for role in ("compositor", "shell"):
             process = desktop.inventory["identity"][role]
@@ -586,7 +592,8 @@ def run_native(qmp, agent_factory, out, metadata, *, nonce=None, night_light=Non
                          and result.get("qualified") is True,
             "failure_type": type(failure).__name__ if failure else None,
             "source": metadata, "installed_signed_release_qualified": False,
-            "scope": "independent-current-build-native-clock-not-whole359-or-Core397"})
+            "scope": f"independent-{'published-image' if published else 'current-build'}"
+                     "-native-clock-not-whole359-or-Core397"})
     if failure is not None:
         raise RuntimeError("standalone native automatic timezone failed; original evidence retained") from failure
     if cleanup_errors:

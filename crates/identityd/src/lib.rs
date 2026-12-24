@@ -7,7 +7,8 @@
 //! the binding with the identity device's Matrix key (`device`), backs the
 //! key up in the account's secret storage and restores it on another
 //! machine (`backup`), publishes the binding as the MSC4133 profile field
-//! on opt-in, verifies Matrix cross-signing (`cross_signing`), and answers
+//! on opt-in, binds the Matrix account the person chose when there are
+//! several (`choice`), verifies Matrix cross-signing (`cross_signing`), and answers
 //! `org.tunaos.Identity1` on the session bus (`service`'s docs describe
 //! the API).
 //!
@@ -16,11 +17,13 @@
 //! nothing here starts the tokio runtime that crate's dependencies link.
 //! The few client-server calls go through ureq on blocking threads.
 //!
-//! Follow-ups on #1547: interactive SAS verification, choosing among
-//! several Matrix accounts, and the `.deb` packaging route.
+//! It has no interactive SAS verification: the person verifies a peer (SAS
+//! or QR) in any Matrix client, and the daemon only reads the cross-signing
+//! signatures that leaves on the homeserver (`cross_signing`).
 
 mod backup;
 pub mod binding;
+mod choice;
 mod cross_signing;
 mod device;
 mod goa;

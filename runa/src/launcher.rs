@@ -9,7 +9,7 @@ use std::rc::Rc;
 
 use gio::prelude::*;
 use tuna_shell_control::gsettings::settings;
-use tuna_shell_host::apps::{self, AppEntry};
+use tuna_shell_host::apps::{self, AppEntry, AppProvider};
 use tuna_shell_host::control::ControlClient;
 
 use crate::app_favorites::{AppFavorites, desktop_id};
@@ -18,7 +18,7 @@ use crate::folders::{self, FolderWatch};
 use crate::live_apps::LiveApps;
 use crate::logic;
 use crate::results::{Finder, Section};
-use crate::session::{App, Same, Session, match_app};
+use crate::session::{Same, Session, match_app};
 use crate::switcheroo::Switcheroo;
 
 /// A folder of the app grid with the apps in it.
@@ -138,6 +138,26 @@ fn app_of<'a>(
     class
         .filter(|id| ids.contains(id))
         .or_else(|| match_app(name, ids))
+}
+
+/// Which app a window belongs to, as GNOME's `WindowTracker` has it: by its name, and only one of
+/// its sandbox's when it comes from one.
+pub fn resolver(
+    apps: AppProvider,
+) -> impl Fn(Option<&str>, Option<&str>) -> Option<String> + 'static {
+    let on_disk = RefCell::new(HashMap::new());
+    move |name, sandbox| {
+        if let Some(app) = apps.window_app(name, sandbox) {
+            return Some(app.app_id.clone());
+        }
+        // An app that can't be started has windows of its own all the same.
+        let id = sandbox.or(name)?.trim_end_matches(".desktop");
+        let mut on_disk = on_disk.borrow_mut();
+        let found = on_disk
+            .entry(id.to_owned())
+            .or_insert_with(|| apps::desktop_file_exists(id));
+        found.then(|| id.to_owned())
+    }
 }
 
 /// Every app's `StartupWMClass`. When two have the same, the one of that name gets it.
@@ -282,26 +302,6 @@ impl Launcher {
     /// See [`app_of`].
     pub fn app_of<'a>(&'a self, name: &str, ids: &[&'a str]) -> Option<&'a str> {
         app_of(&self.classes, name, ids)
-    }
-
-    /// Which app the windows of this name belong to, as GNOME's `WindowTracker` has it. Those of
-    /// an app that nothing says anything of are each on their own.
-    pub fn resolver(&self, apps: &[App]) -> impl Fn(&str) -> Option<String> + 'static {
-        let classes = self.classes.clone();
-        let ids: Vec<String> = apps.iter().map(|a| a.id.clone()).collect();
-        let known = RefCell::new(HashMap::new());
-        move |name| {
-            let find = || {
-                let ids: Vec<&str> = ids.iter().map(String::as_str).collect();
-                let id = name.trim_end_matches(".desktop");
-                let hidden = || apps::desktop_file_exists(id).then(|| id.to_owned());
-                app_of(&classes, name, &ids)
-                    .map(str::to_owned)
-                    .or_else(hidden)
-            };
-            let mut known = known.borrow_mut();
-            known.entry(name.to_owned()).or_insert_with(find).clone()
-        }
     }
 
     /// The pinned apps that are installed, by their ids without the extension.
@@ -590,7 +590,7 @@ impl Undo {
 }
 
 #[cfg(test)]
-mod tests {
+pub mod tests {
     use super::*;
 
     pub fn entry(id: &str, name: &str) -> AppEntry {
@@ -604,6 +604,7 @@ mod tests {
             categories: Vec::new(),
             new_window: Default::default(),
             terminal: false,
+            startup_wm_class: None,
         }
     }
 

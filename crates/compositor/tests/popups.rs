@@ -904,6 +904,60 @@ fn popup_slides_back_onto_the_output() {
     assert_eq!(w, 400, "slide keeps the size");
 }
 
+/// Whether the 400x200 menu of a 40x20 button at `y` of the 1280x800
+/// output (as GTK asks: below it, flipped above when it does not fit)
+/// stands above the button.
+fn menu_stands_above_its_button(y: i32) -> bool {
+    use wayland_protocols::xdg::shell::client::xdg_positioner::ConstraintAdjustment;
+    let mut f = fixture();
+    f.comp.state.set_output_size(1280, 800);
+    sync(&mut f);
+    let qh = f.queue.handle();
+    let base = f.client.xdg_base.clone().unwrap();
+    let positioner = base.create_positioner(&qh, ());
+    let button_y = y - f.window_origin.y;
+    positioner.set_size(400, 200);
+    positioner.set_anchor_rect(200, button_y, 40, 20);
+    positioner.set_anchor(Anchor::Bottom);
+    positioner.set_gravity(Gravity::Bottom);
+    positioner.set_constraint_adjustment(ConstraintAdjustment::FlipY);
+    let surface = f
+        .client
+        .compositor
+        .as_ref()
+        .unwrap()
+        .create_surface(&qh, ());
+    let xdg = base.get_xdg_surface(&surface, &qh, surface.clone());
+    let _popup = xdg.get_popup(Some(&f.toplevel_xdg), &positioner, &qh, ());
+    surface.commit();
+    pump(&mut f, |c| c.popup_configure.is_some());
+    // The placement counts once the client has acked and committed it.
+    surface.commit();
+    sync(&mut f);
+    let (_, popup_y, _, _) = f.client.popup_configure.unwrap();
+    let parent = f.comp.state.toplevels()[0].wl_surface().clone();
+    let (popup, _) = smithay::desktop::PopupManager::popups_for_surface(&parent)
+        .next()
+        .expect("the menu is tracked");
+    let above = tuna_compositor::popup::stands_above_anchor(&popup);
+    // The premise: the compositor flipped it exactly when it had to.
+    assert_eq!(
+        popup_y < button_y,
+        y + 20 + 200 > 800,
+        "placed at {popup_y}"
+    );
+    above
+}
+
+#[test]
+fn a_menu_flipped_above_its_button_stands_above_it() {
+    // In the lower half of the screen too, a menu with room below its
+    // button stands below it.
+    assert!(!menu_stands_above_its_button(100));
+    assert!(!menu_stands_above_its_button(560));
+    assert!(menu_stands_above_its_button(760));
+}
+
 /// Map a Top-layer surface with Exclusive keyboard interactivity (the
 /// panel holding Ctrl+Alt+Tab focus), pumped until configured.
 fn map_exclusive_layer(f: &mut Fixture) -> (WlSurface, ZwlrLayerSurfaceV1) {
@@ -912,6 +966,25 @@ fn map_exclusive_layer(f: &mut Fixture) -> (WlSurface, ZwlrLayerSurfaceV1) {
 
 /// Map the panel's layer surface with `keyboard` interactivity.
 fn map_layer(f: &mut Fixture, keyboard: ClientKeyboard) -> (WlSurface, ZwlrLayerSurfaceV1) {
+    map_named_layer(f, ClientLayer::Top, "tuna-test-panel", keyboard)
+}
+
+/// Map the shell's notification banner, without the keyboard.
+fn map_banner(f: &mut Fixture) -> (WlSurface, ZwlrLayerSurfaceV1) {
+    map_named_layer(
+        f,
+        ClientLayer::Overlay,
+        tuna_shell_control::GTK_BANNERS_NAMESPACE,
+        ClientKeyboard::None,
+    )
+}
+
+fn map_named_layer(
+    f: &mut Fixture,
+    layer: ClientLayer,
+    namespace: &str,
+    keyboard: ClientKeyboard,
+) -> (WlSurface, ZwlrLayerSurfaceV1) {
     let qh = f.queue.handle();
     let wl = f
         .client
@@ -922,8 +995,8 @@ fn map_layer(f: &mut Fixture, keyboard: ClientKeyboard) -> (WlSurface, ZwlrLayer
     let role = f.client.layer_shell.as_ref().unwrap().get_layer_surface(
         &wl,
         None,
-        ClientLayer::Top,
-        "tuna-test-panel".into(),
+        layer,
+        namespace.into(),
         &qh,
         (),
     );
@@ -1131,6 +1204,100 @@ fn the_panels_leave_waits_while_another_shell_surface_has_the_keyboard() {
     assert_eq!(
         f.client.keyboard_focus[2..],
         [(false, window), (true, panel), (false, panel)]
+    );
+}
+
+#[test]
+fn a_banner_letting_go_of_the_keyboard_leaves_it_to_the_open_panel_menu() {
+    // Super+V while the pointer rests on a notification banner: the date
+    // menu opens and the banner, now hidden, gives the keyboard up. Were
+    // it handed to the window, the menu would close.
+    let mut f = shell_fixture();
+    let (surface, banner) = map_banner(&mut f);
+    set_keyboard(&mut f, &surface, &banner, ClientKeyboard::Exclusive);
+    let (_panel, panel) = map_layer(&mut f, ClientKeyboard::OnDemand);
+    let (menu, popup) = open_popup_on(&mut f, Some(&panel), true);
+    let menu = menu.id().protocol_id();
+    assert_eq!(f.client.keyboard_focus.last(), Some(&(true, menu)));
+    f.client.keyboard_focus.clear();
+    set_keyboard(&mut f, &surface, &banner, ClientKeyboard::None);
+    assert!(f.comp.state.popup_grab_active());
+    assert_eq!(f.client.keyboard_focus, [], "the menu keeps the keyboard");
+    // Its closing hands the keyboard to the window.
+    popup.destroy();
+    for _ in 0..3 {
+        sync(&mut f);
+    }
+    let window = f.toplevel_surface.id().protocol_id();
+    assert_eq!(f.client.keyboard_focus, [(false, menu), (true, window)]);
+}
+
+fn set_keyboard(
+    f: &mut Fixture,
+    surface: &WlSurface,
+    layer: &ZwlrLayerSurfaceV1,
+    keyboard: ClientKeyboard,
+) {
+    layer.set_keyboard_interactivity(keyboard);
+    surface.commit();
+    for _ in 0..3 {
+        sync(f);
+    }
+}
+
+#[test]
+fn a_hovered_banner_leaves_the_keyboard_to_an_open_menu() {
+    // The pointer comes onto a notification banner while a menu is open:
+    // the panel's quick settings, held on demand or (Ctrl+Alt+Tab)
+    // exclusively, or an application's own. GNOME's menus are modal, so
+    // arrows and Escape stay theirs; the banner's turn is after them.
+    for panel in [
+        Some(ClientKeyboard::OnDemand),
+        Some(ClientKeyboard::Exclusive),
+        None,
+    ] {
+        let mut f = shell_fixture();
+        let (surface, banner) = map_banner(&mut f);
+        let root = panel.map(|keyboard| map_layer(&mut f, keyboard));
+        let (menu, popup) = open_popup_on(&mut f, root.as_ref().map(|(_, role)| role), true);
+        let menu = menu.id().protocol_id();
+        assert_eq!(f.client.keyboard_focus.last(), Some(&(true, menu)));
+        f.client.keyboard_focus.clear();
+        set_keyboard(&mut f, &surface, &banner, ClientKeyboard::Exclusive);
+        assert!(f.comp.state.popup_grab_active());
+        assert_eq!(f.client.keyboard_focus, [], "{panel:?}: the menu keeps it");
+        popup.destroy();
+        for _ in 0..3 {
+            sync(&mut f);
+        }
+        let banner = surface.id().protocol_id();
+        assert_eq!(
+            f.client.keyboard_focus,
+            [(false, menu), (true, banner)],
+            "{panel:?}"
+        );
+    }
+}
+
+#[test]
+fn a_menu_opened_over_a_hovered_banner_keeps_the_keyboard_from_the_panel() {
+    // The banner gives way to the menu, and the panel under that menu asks
+    // for the keyboard exclusively: the menu, not the bar, is what has it.
+    let mut f = shell_fixture();
+    let (surface, banner) = map_banner(&mut f);
+    let (_panel, panel) = map_layer(&mut f, ClientKeyboard::Exclusive);
+    set_keyboard(&mut f, &surface, &banner, ClientKeyboard::Exclusive);
+    assert_eq!(
+        f.client.keyboard_focus.last(),
+        Some(&(true, surface.id().protocol_id()))
+    );
+    let (menu, _popup) = open_popup_on(&mut f, Some(&panel), true);
+    for _ in 0..3 {
+        sync(&mut f);
+    }
+    assert_eq!(
+        f.client.keyboard_focus.last(),
+        Some(&(true, menu.id().protocol_id()))
     );
 }
 

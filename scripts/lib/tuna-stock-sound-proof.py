@@ -1,7 +1,7 @@
 #!/usr/bin/python3
 """Drive stock GNOME 51 Settings' Sound panel against a private PipeWire.
 
-Usage: tuna-stock-sound-proof.py initial|restarted (run by
+Usage: tuna-stock-sound-proof.py initial|restarted|surround (run by
 tests/portal-reference/sound-run.sh; see stock-sound.md beside it).
 
 Every change under test is a real key event to a Settings widget found by
@@ -44,7 +44,8 @@ LABELS = {FIRST_SINK: 'Tuna First Speakers', SECOND_SINK: 'Tuna Second Speakers'
 FIRST_APP, SECOND_APP = 'tuna-sound-first-app', 'tuna-sound-second-app'
 APPS = {FIRST_APP: 'Tuna First Player', SECOND_APP: 'Tuna Second Player'}
 EVERY = (*NODES, *APPS)
-# The six-channel output, which only the last case of the second session adds.
+# The six-channel output, which only the surround phase adds, at the end of the
+# second session.
 SURROUND_SINK, SURROUND_LABEL = 'tuna-sound-surround-sink', 'Tuna Surround Speakers'
 FRONT, REAR, LFE = ('FL', 'FR', 'FC'), ('RL', 'RR'), 'LFE'
 SURROUND_LEVEL = 60
@@ -327,12 +328,14 @@ class Settings:
             wait_for(lambda: self.selected('Output Device') and self.selected('Input Device'),
                      f'{self.case}: the Sound panel shows no devices', 30)
         except BaseException:
+            self.explain()
             self.stop()
             raise
         return self
 
     def __exit__(self, kind, error, trace):
         if kind is not None:
+            self.explain()
             screenshot(f'{self.case}-failure')
         self.stop()
         if kind is None:
@@ -345,6 +348,20 @@ class Settings:
             self.process.wait(timeout=10)
         finally:
             self.log.close()
+
+    def explain(self):
+        """Print what the panel shows when a surround step fails (#2365)."""
+        if PHASE != 'surround':
+            return
+
+        @functools.lru_cache
+        def records():
+            # Without guard(): a changed process is no reason to say nothing.
+            return tree(self.process.pid, f'{self.case}-failure')[1]
+        for line in sound.failure_report({
+                'Output Device': lambda: labels_under(records(), only(records(), 'combo box', 'Output Device')),
+                'sliders': lambda: sound.sliders(records())}):
+            print(f'{self.case}: {line}', flush=True)
 
     def guard(self):
         if self.process.poll() is not None or bus_identity(NAME, EXE) != self.identity:
@@ -884,7 +901,6 @@ def restarted():
         screenshot('vanished')
         shell_follows('vanished', FIRST_SINK)
         settings.guard()
-    surround()
 
 
 def surround_reading():
@@ -901,24 +917,35 @@ def add_surround_sink():
     wait_for(lambda: sound.default_node(graph(), sound.CONFIGURED_SINK) == FIRST_SINK,
              'surround-baseline: the stereo sink is not the configured default')
     # The arguments of create_node in sound-run.sh, with six channels.
+    positions = (*FRONT, LFE, *REAR)
     subprocess.run(['pw-cli', 'create-node', 'adapter',
                     f'{{ factory.name=support.null-audio-sink node.name={SURROUND_SINK}'
                     f' node.description="{SURROUND_LABEL}" media.class=Audio/Sink object.linger=true'
-                    ' audio.position=[FL FR FC LFE RL RR] }'], check=True, timeout=10)
+                    f' audio.position=[{" ".join(positions)}] }}'], check=True, timeout=10)
     node = wait_for(lambda: sound.named_node(graph(), SURROUND_SINK), 'surround-baseline: the sink never appeared')
     LABELS[SURROUND_SINK] = SURROUND_LABEL
+    rejected = None
 
     def held():
+        nonlocal rejected
         # As baseline_level in sound-run.sh: WirePlumber may undo an early write.
-        subprocess.run(['wpctl', 'set-volume', str(node['id']), str(SURROUND_LEVEL / 100)], timeout=10)
+        write = subprocess.run(sound.level_command(node['id'], len(positions), SURROUND_LEVEL),
+                               capture_output=True, text=True, timeout=10)
+        error = sound.pw_cli_error(write.returncode, write.stderr)
+        if error:
+            raise RuntimeError(f'surround-baseline: the volume write failed: {error}')
         time.sleep(.5)
         try:
             now = surround_reading()
-        except ValueError as error:  # the node has no volumes yet
-            print(f'surround-baseline: {error}', flush=True)
-            return None
-        return now if all(abs(volume - (SURROUND_LEVEL / 100) ** 3) <= ROUNDING
-                          for volume in now['volumes'][SURROUND_SINK]) else None
+            problem = sound.off_level(now['channels'], SURROUND_LEVEL, ROUNDING)
+        except ValueError as unreadable:  # no volumes yet, or not one per channel
+            problem = str(unreadable)
+        if problem is None:
+            return now
+        if problem != rejected:
+            print(f'surround-baseline: rejected: {problem}', flush=True)
+            rejected = problem
+        return None
     baseline = wait_for(held, 'surround-baseline: the sink kept no baseline')
     save('surround-baseline-pipewire', baseline)
     if baseline['channels'].keys() != {*FRONT, *REAR, LFE}:
@@ -929,6 +956,16 @@ def add_surround_sink():
 
 
 def surround():
+    """The surround case, whose failure also logs the six channels."""
+    try:
+        surround_case()
+    except Exception:
+        for line in sound.failure_report({'PipeWire': surround_reading}):
+            print(f'surround: {line}', flush=True)
+        raise
+
+
+def surround_case():
     """Fade and Subwoofer show for a six-channel output only, and each moves
     only its own channels."""
     baseline = add_surround_sink()
@@ -996,7 +1033,7 @@ def surround():
 
 
 PHASE = sys.argv[1]
-PHASES = {'initial': initial, 'restarted': restarted}
+PHASES = {'initial': initial, 'restarted': restarted, 'surround': surround}
 if PHASE not in PHASES:
     raise SystemExit(f'unknown phase {PHASE}')
 wait_for(lambda: bus_call('NameHasOwner', '(s)', ('org.gnome.Shell',)), 'the GTK shell did not start', 30)

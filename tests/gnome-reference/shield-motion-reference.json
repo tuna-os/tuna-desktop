@@ -1,0 +1,439 @@
+{
+ "gnome": {
+  "gnome_shell": "51.2",
+  "monitor": "1280x800",
+  "image": [
+   "image",
+   "d954b0dcdc9af7816c71987f0cb54fa4c3ce29bc25a187e233f042c90d4654c1",
+   "gnome-shell-51.2-1.fc45.x86_64",
+   "mutter-51.2-1.fc45.x86_64",
+   "gtk4-4.24.2-2.fc45.x86_64",
+   "mesa-dri-drivers-26.3.3-1.fc45.x86_64",
+   "orca-51.2-1.fc45.noarch",
+   "speech-dispatcher-0.12.1-9.fc45.x86_64",
+   "at-spi2-core-2.62.2-1.fc45.x86_64",
+   "ibus-1.5.35-2.fc45.x86_64",
+   "gnome-keyring-51.1-1.fc45.x86_64"
+  ],
+  "shield_motion_js_sha256": "c20c106a861673592c6a2566acf14064de59ddb67b90a75a78dc5b8dd2e55b63",
+  "source": "https://gitlab.gnome.org/GNOME/gnome-shell/-/tree/51.0/js/ui"
+ },
+ "families": {
+  "screen-transition": {
+   "trigger": "org.gnome.Shell.ScreenTransition",
+   "transitions": [
+    {
+     "actor": "screen",
+     "property": "opacity",
+     "duration_ms": 500,
+     "delay_ms": 250,
+     "mode": "EASE_OUT_QUAD"
+    }
+   ],
+   "samples": [
+    {
+     "t_ms": 0,
+     "screen": {
+      "opacity": 255,
+      "translation": [
+       0,
+       0
+      ],
+      "position": [
+       0,
+       0
+      ],
+      "size": [
+       1280,
+       800
+      ],
+      "scale": [
+       1,
+       1
+      ]
+     }
+    },
+    {
+     "t_ms": 250,
+     "screen": {
+      "opacity": 255,
+      "translation": [
+       0,
+       0
+      ],
+      "position": [
+       0,
+       0
+      ],
+      "size": [
+       1280,
+       800
+      ],
+      "scale": [
+       1,
+       1
+      ]
+     }
+    },
+    {
+     "t_ms": 375,
+     "screen": {
+      "opacity": 143,
+      "translation": [
+       0,
+       0
+      ],
+      "position": [
+       0,
+       0
+      ],
+      "size": [
+       1280,
+       800
+      ],
+      "scale": [
+       1,
+       1
+      ]
+     }
+    },
+    {
+     "t_ms": 500,
+     "screen": {
+      "opacity": 63,
+      "translation": [
+       0,
+       0
+      ],
+      "position": [
+       0,
+       0
+      ],
+      "size": [
+       1280,
+       800
+      ],
+      "scale": [
+       1,
+       1
+      ]
+     }
+    },
+    {
+     "t_ms": 625,
+     "screen": {
+      "opacity": 15,
+      "translation": [
+       0,
+       0
+      ],
+      "position": [
+       0,
+       0
+      ],
+      "size": [
+       1280,
+       800
+      ],
+      "scale": [
+       1,
+       1
+      ]
+     }
+    },
+    {
+     "t_ms": 750,
+     "screen": {
+      "opacity": 0,
+      "translation": [
+       0,
+       0
+      ],
+      "position": [
+       0,
+       0
+      ],
+      "size": [
+       1280,
+       800
+      ],
+      "scale": [
+       1,
+       1
+      ]
+     }
+    }
+   ]
+  },
+  "curtain-lower": {
+   "trigger": "ScreenShield.lock(true)",
+   "transitions": [
+    {
+     "actor": "curtain",
+     "property": "translation-y",
+     "duration_ms": 250,
+     "delay_ms": 0,
+     "mode": "EASE_OUT_QUAD"
+    }
+   ],
+   "samples": [
+    {
+     "t_ms": 0,
+     "curtain": {
+      "opacity": 255,
+      "translation": [
+       0,
+       -800
+      ],
+      "position": [
+       0,
+       -800
+      ],
+      "size": [
+       1280,
+       800
+      ],
+      "scale": [
+       1,
+       1
+      ]
+     }
+    },
+    {
+     "t_ms": 62,
+     "curtain": {
+      "opacity": 255,
+      "translation": [
+       0,
+       -452.4032
+      ],
+      "position": [
+       0,
+       -452.4032
+      ],
+      "size": [
+       1280,
+       800
+      ],
+      "scale": [
+       1,
+       1
+      ]
+     }
+    },
+    {
+     "t_ms": 125,
+     "curtain": {
+      "opacity": 255,
+      "translation": [
+       0,
+       -200
+      ],
+      "position": [
+       0,
+       -200
+      ],
+      "size": [
+       1280,
+       800
+      ],
+      "scale": [
+       1,
+       1
+      ]
+     }
+    },
+    {
+     "t_ms": 187,
+     "curtain": {
+      "opacity": 255,
+      "translation": [
+       0,
+       -50.8032
+      ],
+      "position": [
+       0,
+       -50.8032
+      ],
+      "size": [
+       1280,
+       800
+      ],
+      "scale": [
+       1,
+       1
+      ]
+     }
+    },
+    {
+     "t_ms": 250,
+     "curtain": {
+      "opacity": 255,
+      "translation": [
+       0,
+       0
+      ],
+      "position": [
+       0,
+       0
+      ],
+      "size": [
+       1280,
+       800
+      ],
+      "scale": [
+       1,
+       1
+      ]
+     }
+    }
+   ]
+  },
+  "curtain-lift": {
+   "trigger": "ScreenShield.deactivate(true)",
+   "transitions": [
+    {
+     "actor": "curtain",
+     "property": "translation-y",
+     "duration_ms": 250,
+     "delay_ms": 0,
+     "mode": "EASE_OUT_QUAD"
+    }
+   ],
+   "samples": [
+    {
+     "t_ms": 0,
+     "curtain": {
+      "opacity": 255,
+      "translation": [
+       0,
+       0
+      ],
+      "position": [
+       0,
+       0
+      ],
+      "size": [
+       1280,
+       800
+      ],
+      "scale": [
+       1,
+       1
+      ]
+     }
+    },
+    {
+     "t_ms": 62,
+     "curtain": {
+      "opacity": 255,
+      "translation": [
+       0,
+       -347.5968
+      ],
+      "position": [
+       0,
+       -347.5968
+      ],
+      "size": [
+       1280,
+       800
+      ],
+      "scale": [
+       1,
+       1
+      ]
+     }
+    },
+    {
+     "t_ms": 125,
+     "curtain": {
+      "opacity": 255,
+      "translation": [
+       0,
+       -600
+      ],
+      "position": [
+       0,
+       -600
+      ],
+      "size": [
+       1280,
+       800
+      ],
+      "scale": [
+       1,
+       1
+      ]
+     }
+    },
+    {
+     "t_ms": 187,
+     "curtain": {
+      "opacity": 255,
+      "translation": [
+       0,
+       -749.19678
+      ],
+      "position": [
+       0,
+       -749.19678
+      ],
+      "size": [
+       1280,
+       800
+      ],
+      "scale": [
+       1,
+       1
+      ]
+     }
+    },
+    {
+     "t_ms": 250,
+     "curtain": {
+      "opacity": 255,
+      "translation": [
+       0,
+       -800
+      ],
+      "position": [
+       0,
+       -800
+      ],
+      "size": [
+       1280,
+       800
+      ],
+      "scale": [
+       1,
+       1
+      ]
+     }
+    },
+    {
+     "t_ms": 300,
+     "curtain": {
+      "opacity": 255,
+      "translation": [
+       0,
+       -800
+      ],
+      "position": [
+       0,
+       -800
+      ],
+      "size": [
+       1280,
+       800
+      ],
+      "scale": [
+       1,
+       1
+      ]
+     }
+    }
+   ]
+  }
+ }
+}

@@ -33,6 +33,17 @@ pub struct RemoteItem {
     pub kind: ItemKind,
 }
 
+/// An earlier version of a file.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Version {
+    /// The remote's name for it. Opaque and untrusted: the drive checks it.
+    pub id: String,
+    /// When its content was saved, in seconds since the Unix epoch.
+    pub modified: i64,
+    /// In bytes.
+    pub size: u64,
+}
+
 #[derive(Debug)]
 pub enum EngineError {
     /// The service cannot be reached; trying again later may work.
@@ -73,9 +84,9 @@ impl std::error::Error for EngineError {}
 /// [`EngineError::NotFound`].
 ///
 /// For an [`ItemKind::WebOnly`] item [`revision`](Self::revision),
-/// [`fetch`](Self::fetch) and [`upload`](Self::upload) return
-/// [`EngineError::WebOnly`], and [`web_url`](Self::web_url) works as for a
-/// file.
+/// [`fetch`](Self::fetch), [`upload`](Self::upload) and
+/// [`versions`](Self::versions) return [`EngineError::WebOnly`], and
+/// [`web_url`](Self::web_url) works as for a file.
 pub trait Engine: Send + Sync {
     fn list(&self, folder: &str) -> Result<Vec<RemoteItem>, EngineError>;
 
@@ -86,7 +97,9 @@ pub trait Engine: Send + Sync {
     /// web-only item is refused before any byte is written.
     fn fetch(&self, path: &str, into: &mut dyn Write) -> Result<Revision, EngineError>;
 
-    /// Stores a file and returns its new revision. `replaces` is the
+    /// Stores a file and returns its new revision. `size` is the exact number
+    /// of bytes to send: success means that all of them were read from
+    /// `content` and stored, and no more. `replaces` is the
     /// revision being replaced, or `None` for a file that must not exist
     /// yet; otherwise nothing changes and the result is
     /// [`EngineError::RevisionMismatch`].
@@ -94,6 +107,7 @@ pub trait Engine: Send + Sync {
         &self,
         path: &str,
         content: &mut dyn Read,
+        size: u64,
         replaces: Option<&Revision>,
     ) -> Result<Revision, EngineError>;
 
@@ -102,6 +116,12 @@ pub trait Engine: Send + Sync {
     /// Asking must never create a sharing link or change permissions, and the
     /// address must not contain a credential.
     fn web_url(&self, path: &str) -> Result<Option<String>, EngineError>;
+
+    /// The earlier versions of a file, in any order and without the current one,
+    /// or `None` if the service offers no version history for it. An empty list
+    /// means that it has a history but no earlier version. Read-only: asking
+    /// must never create, restore or delete a version.
+    fn versions(&self, path: &str) -> Result<Option<Vec<Version>>, EngineError>;
 
     /// Deletes a file still at `replaces`. The sync core does not call this
     /// yet: a missing local file is a placeholder, not a deletion (ADR 0020).

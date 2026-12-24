@@ -399,15 +399,16 @@ fn title(s: &Session, window: u64) -> &str {
     s.window(window).map_or("", |w| &w.title)
 }
 
-/// What is chosen, to say.
-pub fn words(s: &Session) -> Option<&str> {
+/// What is chosen, and what to say of it. Two windows can have the same title.
+pub fn words(s: &Session) -> Option<(u64, bool, String)> {
     let switcher = s.switcher.as_ref()?;
     let window = switcher.selected()?;
-    let words = match switcher.all || switcher.window.is_some() {
+    let one = switcher.all || switcher.window.is_some();
+    let words = match one {
         true => title(s, window),
         false => app_name(s, window),
     };
-    (!words.is_empty()).then_some(words)
+    (!words.is_empty()).then(|| (window, one, words.to_owned()))
 }
 
 /// A card with room for its shadow, that comes and goes in this way.
@@ -551,6 +552,21 @@ mod tests {
     }
 
     #[test]
+    fn another_window_of_the_same_title_is_something_new_to_say() {
+        let mut s = session(1);
+        s.windows.iter_mut().for_each(|w| w.title = "Inbox".into());
+        let mut said = |window| {
+            s.switcher.as_mut().unwrap().window = window;
+            words(&s).unwrap()
+        };
+        assert_eq!(said(Some(0)).2, "Inbox");
+        assert_eq!(said(Some(1)).2, "Inbox");
+        assert_ne!(said(Some(0)), said(Some(1)));
+        // Its app's name is said again on the way back.
+        assert_ne!(said(None), said(Some(0)));
+    }
+
+    #[test]
     fn the_windows_of_an_app_come_after_half_a_second() {
         let start = Instant::now();
         let mut f = Follow::default();
@@ -593,7 +609,7 @@ mod tests {
         assert!(!f.moves(now), "nothing moves for who wants that");
         assert_eq!(f.frames(now)[1].opacity, 255);
         assert_eq!(s.switcher.as_ref().unwrap().selected(), Some(2));
-        assert_eq!(words(&s), Some("Window 2"));
+        assert_eq!(words(&s).unwrap().2, "Window 2");
         s.locked = true;
         f.follow(&mut s, now);
         assert!(f.frames(now).is_empty());
@@ -646,7 +662,7 @@ mod tests {
         switcher.all = true;
         switcher.items = vec![(1, 1), (2, 1), (3, 1)];
         switcher.windows.clear();
-        assert_eq!(words(&s), Some("Window 1"));
+        assert_eq!(words(&s).unwrap().2, "Window 1");
         let mut f = Follow::default();
         let now = Instant::now();
         assert_eq!(f.follow(&mut s, now), None);

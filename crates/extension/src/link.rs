@@ -27,7 +27,8 @@ use serde::{Deserialize, Serialize};
 use crate::broker::{Contribution, Session};
 use crate::capability::Capability;
 use crate::limits::MAX_FRAME;
-use crate::protocol::{write_frame_within, Event, FrameReader, NotifyAction};
+use crate::protocol::{write_frame_within, Event, FrameReader, NotifyAction, SearchResult};
+use crate::sandbox::Status;
 use crate::supervisor::{Decision, RestartBudget};
 
 /// Largest broker-to-shell frame. A contribution arrives in a request of
@@ -53,7 +54,7 @@ pub fn link_reader() -> FrameReader {
 /// extension may draw and no extension takes room from another:
 /// [`ToShell::SnapshotBegin`], then for every extension an
 /// [`ToShell::Available`] followed by its [`ToShell::Upsert`]s or an
-/// [`ToShell::Unavailable`], then [`ToShell::SnapshotEnd`].
+/// [`ToShell::Unavailable`] or [`ToShell::Failed`], then [`ToShell::SnapshotEnd`].
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum ToShell {
@@ -62,9 +63,12 @@ pub enum ToShell {
     /// The state since [`ToShell::SnapshotBegin`] is complete; it
     /// replaces whatever the shell remembered.
     SnapshotEnd,
-    /// The extension completed its hello.
+    /// The extension completed its hello. `sandbox` is the containment it
+    /// was launched with; a frame without it does not say.
     Available {
         extension: String,
+        #[serde(default)]
+        sandbox: Option<Status>,
     },
     Upsert {
         extension: String,
@@ -83,10 +87,28 @@ pub enum ToShell {
         id: String,
         actions: Vec<NotifyAction>,
     },
-    /// The extension is not running (starting, restarting or off for the
-    /// session). Its contributions are gone.
+    /// The extension's first answer to [`FromShell::Search`] `serial`.
+    /// Transient: it is in no snapshot, and dropped rather than sent late.
+    SearchResults {
+        extension: String,
+        serial: u64,
+        results: Vec<SearchResult>,
+    },
+    /// The extension is not running (starting or restarting). Its
+    /// contributions are gone.
     Unavailable {
         extension: String,
+    },
+    /// The extension's restart budget is spent: it is off for the session
+    /// or until [`FromShell::Restart`]. `reason` is the last fault as the
+    /// user reads it ([`crate::broker::Fault`]'s display). `announce` asks
+    /// the shell to tell the user: no frame about this failure was queued
+    /// to a shell before.
+    Failed {
+        extension: String,
+        reason: String,
+        #[serde(default)]
+        announce: bool,
     },
     /// The extension is no longer enabled: the shell drops all it knows
     /// of it, as if a snapshot had left it out.
@@ -118,6 +140,16 @@ pub enum FromShell {
     /// every connection and again whenever the set or a manifest changes.
     /// Unchanged extensions keep running.
     SetExtensions { manifests: Vec<PathBuf> },
+    /// The user asked to restart this one extension: end its process, if
+    /// any, and launch it at once with a fresh restart budget.
+    Restart { extension: String },
+    /// The extension's executable may have been replaced. The broker
+    /// compares it with the one it launched and relaunches a running
+    /// extension if it differs, which costs no restart budget; asking
+    /// without need does nothing. The shell sends it for every extension
+    /// it lists after [`FromShell::SetExtensions`] on every connection, and
+    /// for one whose file it saw change.
+    CheckExecutable { extension: String },
     Press {
         extension: String,
         key: String,
@@ -134,14 +166,58 @@ pub enum FromShell {
         id: String,
         action: String,
     },
+    /// The overview's search text is now `query`, which addresses this
+    /// extension ([`crate::broker::search_terms`]); `""` ends its search.
+    /// The shell chooses `serial`, higher with every change of the text.
+    Search {
+        extension: String,
+        serial: u64,
+        query: String,
+    },
+    /// The user chose row `result` of the answer to search `serial`.
+    ActivateResult {
+        extension: String,
+        serial: u64,
+        result: String,
+    },
+}
+
+/// Why an extension whose restart budget is spent is off.
+#[derive(Debug)]
+struct Failure {
+    reason: String,
+    /// A frame about it was queued to a shell ([`Hub::queued`]).
+    announced: bool,
+}
+
+impl Failure {
+    fn frame(&self, id: &str) -> ToShell {
+        ToShell::Failed {
+            extension: id.to_owned(),
+            reason: self.reason.clone(),
+            announce: !self.announced,
+        }
+    }
+}
+
+/// A session the broker owns, for as long as its process runs.
+#[derive(Debug)]
+struct Running {
+    session: Session,
+    /// The containment its process was launched with.
+    sandbox: Status,
+    /// The shell's serial of the search the extension was last sent, if
+    /// that is not over. The session counts its own.
+    search: Option<u64>,
 }
 
 /// The broker's side: the sessions it owns.
 #[derive(Debug, Default)]
 pub struct Hub {
-    sessions: BTreeMap<String, Session>,
-    /// Extensions whose process is gone. They have no session.
-    down: BTreeSet<String>,
+    sessions: BTreeMap<String, Running>,
+    /// Extensions whose process is gone, with the failure once the restart
+    /// budget is spent. They have no session.
+    down: BTreeMap<String, Option<Failure>>,
 }
 
 impl Hub {
@@ -149,24 +225,65 @@ impl Hub {
         Self::default()
     }
 
-    /// Track `session` (a restarted extension replaces its old one).
-    pub fn insert(&mut self, session: Session) {
+    /// Track `session`, whose process was launched with `sandbox` (a
+    /// restarted extension replaces its old one).
+    pub fn insert(&mut self, session: Session, sandbox: Status) {
         let id = session.id().to_owned();
         self.down.remove(&id);
-        self.sessions.insert(id, session);
+        let running = Running {
+            session,
+            sandbox,
+            search: None,
+        };
+        self.sessions.insert(id, running);
     }
 
     pub fn session_mut(&mut self, id: &str) -> Option<&mut Session> {
-        self.sessions.get_mut(id)
+        self.sessions.get_mut(id).map(|r| &mut r.session)
+    }
+
+    fn session(&self, id: &str) -> Option<&Session> {
+        self.sessions.get(id).map(|r| &r.session)
+    }
+
+    /// The delta for an extension that was just welcomed.
+    pub fn available(&self, id: &str) -> Option<ToShell> {
+        let running = self.sessions.get(id)?;
+        Some(ToShell::Available {
+            extension: id.to_owned(),
+            sandbox: Some(running.sandbox),
+        })
     }
 
     /// The extension's process is gone, and with it its session and
     /// contributions; the shell is told.
     pub fn mark_down(&mut self, id: &str) -> ToShell {
         self.sessions.remove(id);
-        self.down.insert(id.to_owned());
+        self.down.insert(id.to_owned(), None);
         ToShell::Unavailable {
             extension: id.to_owned(),
+        }
+    }
+
+    /// The extension is gone and stays off: its restart budget is spent.
+    pub fn mark_failed(&mut self, id: &str, reason: String) -> ToShell {
+        self.sessions.remove(id);
+        let failure = Failure {
+            reason,
+            announced: false,
+        };
+        let frame = failure.frame(id);
+        self.down.insert(id.to_owned(), Some(failure));
+        frame
+    }
+
+    /// `message` is queued to a shell. A failure it carries is announced,
+    /// so later frames about it ask for no notice.
+    pub fn queued(&mut self, message: &ToShell) {
+        if let ToShell::Failed { extension, .. } = message {
+            if let Some(Some(failure)) = self.down.get_mut(extension) {
+                failure.announced = true;
+            }
         }
     }
 
@@ -183,13 +300,17 @@ impl Hub {
     /// The full state, as the frames to send a newly connected shell.
     pub fn snapshot(&self) -> Vec<ToShell> {
         let mut frames = vec![ToShell::SnapshotBegin];
-        for (id, session) in &self.sessions {
+        for (id, running) in &self.sessions {
+            let session = &running.session;
             let extension = id.clone();
             if !session.welcomed() {
                 frames.push(ToShell::Unavailable { extension });
                 continue;
             }
-            frames.push(ToShell::Available { extension });
+            frames.push(ToShell::Available {
+                extension,
+                sandbox: Some(running.sandbox),
+            });
             frames.extend(session.contributions().iter().map(|(key, contribution)| {
                 ToShell::Upsert {
                     extension: id.clone(),
@@ -198,8 +319,11 @@ impl Hub {
                 }
             }));
         }
-        frames.extend(self.down.iter().map(|id| ToShell::Unavailable {
-            extension: id.clone(),
+        frames.extend(self.down.iter().map(|(id, failed)| match failed {
+            Some(failure) => failure.frame(id),
+            None => ToShell::Unavailable {
+                extension: id.clone(),
+            },
         }));
         frames.push(ToShell::SnapshotEnd);
         frames
@@ -207,7 +331,7 @@ impl Hub {
 
     /// The delta for `key` after its session changed, if it exists.
     pub fn upsert(&self, id: &str, key: &str) -> Option<ToShell> {
-        let contribution = self.sessions.get(id)?.contribution(key)?.clone();
+        let contribution = self.session(id)?.contribution(key)?.clone();
         Some(ToShell::Upsert {
             extension: id.to_owned(),
             key: key.to_owned(),
@@ -215,23 +339,52 @@ impl Hub {
         })
     }
 
+    /// The shell's search `serial` for extension `id` is now `query`: the
+    /// event to write to it, if [`Session::search`] sends it anything.
+    /// Either way its previous search is over.
+    pub fn search(&mut self, id: &str, serial: u64, query: &str) -> Option<Event> {
+        let running = self.sessions.get_mut(id)?;
+        let event = running.session.search(query);
+        running.search = event.is_some().then_some(serial);
+        event
+    }
+
+    /// End every search: the shell that asked is gone.
+    pub fn end_searches(&mut self) {
+        for running in self.sessions.values_mut() {
+            running.session.search("");
+            running.search = None;
+        }
+    }
+
+    /// The frame for an answer that `id`'s session accepted, under the
+    /// shell's serial.
+    pub fn search_results(&self, id: &str, results: Vec<SearchResult>) -> Option<ToShell> {
+        Some(ToShell::SearchResults {
+            extension: id.to_owned(),
+            serial: self.sessions.get(id)?.search?,
+            results,
+        })
+    }
+
     /// The event to write to an extension for a shell request, only
     /// when the session would have produced it for a shell that owned
     /// the socket itself: unknown or down extensions, keys and rows the
-    /// extension did not draw yield `None`.
+    /// extension did not draw yield `None`, as does a result chosen in any
+    /// but its newest search. Searches go through [`Self::search`].
     pub fn route(&self, request: &FromShell) -> Option<(String, Event)> {
         let (id, event) = match request {
             FromShell::Reconnect
             | FromShell::SetRevoked { .. }
-            | FromShell::SetExtensions { .. } => return None,
+            | FromShell::SetExtensions { .. }
+            | FromShell::Restart { .. }
+            | FromShell::CheckExecutable { .. }
+            | FromShell::Search { .. } => return None,
             FromShell::Press {
                 extension,
                 key,
                 active,
-            } => (
-                extension,
-                self.sessions.get(extension)?.press(key, *active)?,
-            ),
+            } => (extension, self.session(extension)?.press(key, *active)?),
             FromShell::MenuItem {
                 extension,
                 key,
@@ -239,7 +392,7 @@ impl Hub {
                 value,
             } => (
                 extension,
-                self.sessions.get(extension)?.menu_item(key, item, *value)?,
+                self.session(extension)?.menu_item(key, item, *value)?,
             ),
             FromShell::NotificationAction {
                 extension,
@@ -247,10 +400,19 @@ impl Hub {
                 action,
             } => (
                 extension,
-                self.sessions
-                    .get(extension)?
-                    .notification_action(id, action)?,
+                self.session(extension)?.notification_action(id, action)?,
             ),
+            FromShell::ActivateResult {
+                extension,
+                serial,
+                result,
+            } => {
+                let running = self.sessions.get(extension)?;
+                if running.search != Some(*serial) {
+                    return None;
+                }
+                (extension, running.session.activate_result(result)?)
+            }
         };
         Some((id.clone(), event))
     }
@@ -279,6 +441,10 @@ pub struct Shown<'a> {
 #[derive(Debug, Default)]
 struct ExtensionState {
     available: bool,
+    /// The containment it runs with, if the broker said.
+    sandbox: Option<Status>,
+    /// Why it is off for the session, if it is.
+    failed: Option<String>,
     contributions: BTreeMap<String, Contribution>,
 }
 
@@ -322,7 +488,12 @@ impl ShellView {
                     self.state = LinkState::Connected;
                 }
             }
-            ToShell::Available { extension } => self.entry(extension).available = true,
+            ToShell::Available { extension, sandbox } => {
+                let e = self.entry(extension);
+                e.available = true;
+                e.sandbox = sandbox;
+                e.failed = None;
+            }
             ToShell::Upsert {
                 extension,
                 key,
@@ -335,10 +506,19 @@ impl ShellView {
             ToShell::Removed { extension, key } => {
                 self.entry(extension).contributions.remove(&key);
             }
-            // Notifications are transient link events, not contribution state.
-            ToShell::Notification { .. } => {}
+            // Transient link events, not contribution state.
+            ToShell::Notification { .. } | ToShell::SearchResults { .. } => {}
             ToShell::Unavailable { extension } => {
                 *self.entry(extension) = ExtensionState::default();
+            }
+            // `announce` is an event for the shell, not state to keep.
+            ToShell::Failed {
+                extension, reason, ..
+            } => {
+                *self.entry(extension) = ExtensionState {
+                    failed: Some(reason),
+                    ..ExtensionState::default()
+                };
             }
             ToShell::Forgotten { extension } => {
                 self.incoming
@@ -360,6 +540,21 @@ impl ShellView {
     /// Whether the extension is running, as far as the shell knows.
     pub fn available(&self, id: &str) -> bool {
         self.state == LinkState::Connected && self.extensions.get(id).is_some_and(|e| e.available)
+    }
+
+    /// The containment the extension runs with, if it runs and the broker
+    /// said.
+    pub fn sandbox(&self, id: &str) -> Option<Status> {
+        if !self.available(id) {
+            return None;
+        }
+        self.extensions.get(id)?.sandbox
+    }
+
+    /// Why the extension is off for the session, if its restart budget is
+    /// spent as far as the shell knows.
+    pub fn failed(&self, id: &str) -> Option<&str> {
+        self.extensions.get(id)?.failed.as_deref()
     }
 
     /// Whether the extension is enabled, running or not, as far as the
@@ -416,6 +611,12 @@ mod tests {
     use std::path::Path;
     use std::time::Duration;
 
+    const CONFINED: Status = Status {
+        filesystem: true,
+        network: true,
+        dbus: crate::sandbox::Dbus::Filtered,
+    };
+
     fn frame(value: &impl serde::Serialize) -> Vec<u8> {
         let mut wire = Vec::new();
         write_frame(&mut wire, value).unwrap();
@@ -431,6 +632,7 @@ mod tests {
                 label: "one".into(),
                 tooltip: String::new(),
                 area: crate::protocol::IndicatorArea::default(),
+                tone: Default::default(),
             },
         }
     }
@@ -448,18 +650,22 @@ mod tests {
         v
     }
 
-    /// A welcomed session for `id` in `hub`.
+    /// A welcomed session for `id` in `hub`, with the search prefix "hi ".
     fn welcome(hub: &mut Hub, id: &str, now: Instant) {
         let manifest = Manifest::parse(
             &format!(
                 "id = \"{id}\"\nname = \"Test\"\nexec = \"/bin/true\"\napi = 1\n\
-                 capabilities = [\"add-panel-menu\"]\n"
+                 capabilities = [\"add-panel-menu\", \"add-search-provider\"]\n\
+                 search-prefix = \"hi \"\n"
             ),
             Path::new(&format!("/x/{id}.toml")),
             true,
         )
         .unwrap();
-        hub.insert(Session::new(&manifest, &BTreeSet::<Capability>::new(), now));
+        hub.insert(
+            Session::new(&manifest, &BTreeSet::<Capability>::new(), now),
+            CONFINED,
+        );
         let hello = frame(&Request::Hello {
             api: crate::API_VERSION,
             id: id.into(),
@@ -583,6 +789,23 @@ mod tests {
     }
 
     #[test]
+    fn check_executable_round_trips_and_is_not_routed() {
+        let id = "org.example.Test";
+        let message = FromShell::CheckExecutable {
+            extension: id.into(),
+        };
+        let json = serde_json::json!({"type": "check_executable", "extension": id});
+        assert_eq!(serde_json::to_value(&message).unwrap(), json);
+        assert_eq!(
+            serde_json::from_slice::<FromShell>(&frame(&message)).unwrap(),
+            message
+        );
+        let mut hub = Hub::new();
+        welcome(&mut hub, id, Instant::now());
+        assert!(hub.route(&message).is_none());
+    }
+
+    #[test]
     fn a_forgotten_extension_is_in_no_snapshot() {
         let (running, down) = ("org.example.Running", "org.example.Down");
         let mut hub = Hub::new();
@@ -640,6 +863,247 @@ mod tests {
                 },
                 ToShell::SnapshotEnd,
             ]
+        );
+    }
+
+    #[test]
+    fn a_failed_extension_keeps_its_reason_until_it_starts_again() {
+        let id = "org.example.Test";
+        let mut hub = Hub::new();
+        welcome(&mut hub, id, Instant::now());
+        let mut live = ShellView::new();
+        hub.snapshot().into_iter().for_each(|f| live.apply(f));
+        assert_eq!(live.failed(id), None);
+
+        // The delta and a later snapshot agree.
+        live.apply(hub.mark_failed(id, "stopped responding".into()));
+        let mut later = ShellView::new();
+        hub.snapshot().into_iter().for_each(|f| later.apply(f));
+        for view in [&live, &later] {
+            assert_eq!(view.failed(id), Some("stopped responding"));
+            assert!(view.knows(id) && !view.available(id));
+        }
+
+        live.apply(hub.mark_down(id));
+        assert_eq!(live.failed(id), None);
+        assert!(!hub
+            .snapshot()
+            .iter()
+            .any(|f| matches!(f, ToShell::Failed { .. })));
+    }
+
+    #[test]
+    fn a_failure_is_announced_until_a_frame_about_it_is_queued() {
+        let id = "org.example.Test";
+        let announces = |hub: &Hub| {
+            hub.snapshot().iter().find_map(|f| match f {
+                ToShell::Failed { announce, .. } => Some(*announce),
+                _ => None,
+            })
+        };
+        let mut hub = Hub::new();
+        for _ in 0..2 {
+            let delta = hub.mark_failed(id, "stopped responding".into());
+            assert!(matches!(delta, ToShell::Failed { announce: true, .. }));
+            // Neither the dropped delta nor an unsent snapshot counts.
+            assert_eq!(announces(&hub), Some(true));
+            assert_eq!(announces(&hub), Some(true));
+            hub.queued(&delta);
+            assert_eq!(announces(&hub), Some(false));
+            // Restarted, a second failure is a new one.
+            hub.mark_down(id);
+            assert_eq!(announces(&hub), None);
+        }
+    }
+
+    #[test]
+    fn the_sandbox_status_lasts_as_long_as_the_process() {
+        let id = "org.example.Test";
+        let mut hub = Hub::new();
+        welcome(&mut hub, id, Instant::now());
+        let mut v = ShellView::new();
+        hub.snapshot().into_iter().for_each(|f| v.apply(f));
+        assert_eq!(v.sandbox(id), Some(CONFINED));
+        let delta = hub.available(id).unwrap();
+        for down in [
+            hub.mark_down(id),
+            hub.mark_failed(id, "crashed".into()),
+            hub.forget(id),
+        ] {
+            v.apply(delta.clone());
+            assert_eq!(v.sandbox(id), Some(CONFINED));
+            v.apply(down);
+            assert_eq!(v.sandbox(id), None);
+        }
+        assert_eq!(hub.available(id), None);
+
+        // Nothing runs, as far as the shell knows, without the link.
+        v.apply(delta);
+        v.lost(Instant::now());
+        assert_eq!(v.sandbox(id), None);
+    }
+
+    #[test]
+    fn frames_without_the_sandbox_or_announce_fields_still_parse() {
+        let parse = |json| serde_json::from_value::<ToShell>(json).unwrap();
+        assert_eq!(
+            parse(serde_json::json!({"type": "available", "extension": "a"})),
+            ToShell::Available {
+                extension: "a".into(),
+                sandbox: None,
+            }
+        );
+        assert_eq!(
+            parse(serde_json::json!({"type": "failed", "extension": "a", "reason": "crashed"})),
+            ToShell::Failed {
+                extension: "a".into(),
+                reason: "crashed".into(),
+                announce: false,
+            }
+        );
+    }
+
+    /// `id` answers its search `serial` with one row, `row`: what the shell
+    /// is sent for it.
+    fn answer(hub: &mut Hub, id: &str, serial: u64, row: &str) -> Option<ToShell> {
+        let request = frame(&Request::SearchResults {
+            serial,
+            results: vec![result(row)],
+        });
+        let session = hub.session_mut(id).unwrap();
+        match session.handle_frame(&request, Instant::now()).unwrap() {
+            Outcome::SearchResults(results) => hub.search_results(id, results),
+            Outcome::Nothing => None,
+            other => panic!("{other:?}"),
+        }
+    }
+
+    fn result(id: &str) -> SearchResult {
+        SearchResult {
+            id: id.into(),
+            label: "Row".into(),
+            subtitle: String::new(),
+            icon: String::new(),
+        }
+    }
+
+    fn choose(hub: &Hub, id: &str, serial: u64, result: &str) -> Option<(String, Event)> {
+        hub.route(&FromShell::ActivateResult {
+            extension: id.into(),
+            serial,
+            result: result.into(),
+        })
+    }
+
+    #[test]
+    fn a_search_answer_carries_the_shells_serial() {
+        let id = "org.example.Test";
+        let mut hub = Hub::new();
+        assert_eq!(hub.search(id, 6, "hi lap"), None, "not running");
+        welcome(&mut hub, id, Instant::now());
+        assert_eq!(hub.search(id, 7, "lap"), None, "not addressed");
+        let asked = |serial, term: &str| {
+            Some(Event::Search {
+                serial,
+                terms: vec![term.into()],
+            })
+        };
+        // The extension sees its session's count, not the shell's.
+        assert_eq!(hub.search(id, 70, "hi lap"), asked(1, "lap"));
+        assert_eq!(hub.search(id, 71, "hi top"), asked(2, "top"));
+        assert_eq!(answer(&mut hub, id, 1, "stale"), None);
+        assert_eq!(choose(&hub, id, 71, "stale"), None);
+        let results = ToShell::SearchResults {
+            extension: id.into(),
+            serial: 71,
+            results: vec![result("a")],
+        };
+        assert_eq!(answer(&mut hub, id, 2, "a"), Some(results));
+        assert_eq!(answer(&mut hub, id, 2, "b"), None, "one answer each");
+
+        let chosen = Event::ActivateResult { id: "a".into() };
+        assert_eq!(choose(&hub, id, 71, "a"), Some((id.to_owned(), chosen)));
+        assert_eq!(choose(&hub, id, 70, "a"), None, "an old serial");
+        assert_eq!(choose(&hub, id, 71, "b"), None, "never sent");
+    }
+
+    #[test]
+    fn a_search_ends_with_its_text_its_session_and_its_shell() {
+        type End = fn(&mut Hub, &str);
+        let cleared: End = |hub, id| assert_eq!(hub.search(id, 2, ""), None);
+        let shell_gone: End = |hub, _| hub.end_searches();
+        let relaunched: End = |hub, id| {
+            hub.mark_down(id);
+            welcome(hub, id, Instant::now());
+        };
+        let down: End = |hub, id| {
+            hub.mark_down(id);
+        };
+        let failed: End = |hub, id| {
+            hub.mark_failed(id, "crashed".into());
+        };
+        let forgotten: End = |hub, id| {
+            hub.forget(id);
+        };
+        let id = "org.example.Test";
+        for (name, end) in [
+            ("cleared", cleared),
+            ("shell gone", shell_gone),
+            ("relaunched", relaunched),
+            ("down", down),
+            ("failed", failed),
+            ("forgotten", forgotten),
+        ] {
+            for answered in [false, true] {
+                let mut hub = Hub::new();
+                welcome(&mut hub, id, Instant::now());
+                hub.search(id, 1, "hi lap").unwrap();
+                if answered {
+                    assert!(answer(&mut hub, id, 1, "a").is_some());
+                }
+                end(&mut hub, id);
+                if hub.session_mut(id).is_some() {
+                    assert_eq!(answer(&mut hub, id, 1, "a"), None, "{name}");
+                }
+                assert_eq!(hub.search_results(id, vec![result("a")]), None, "{name}");
+                assert_eq!(choose(&hub, id, 1, "a"), None, "{name}");
+            }
+        }
+    }
+
+    #[test]
+    fn search_messages_round_trip() {
+        let search = FromShell::Search {
+            extension: "a".into(),
+            serial: 3,
+            query: "hi lap".into(),
+        };
+        assert_eq!(
+            serde_json::to_value(&search).unwrap(),
+            serde_json::json!({
+                "type": "search", "extension": "a", "serial": 3, "query": "hi lap",
+            })
+        );
+        assert!(Hub::new().route(&search).is_none());
+        let chosen = FromShell::ActivateResult {
+            extension: "a".into(),
+            serial: 3,
+            result: "r".into(),
+        };
+        for message in [search, chosen] {
+            assert_eq!(
+                serde_json::from_slice::<FromShell>(&frame(&message)).unwrap(),
+                message
+            );
+        }
+        let results = ToShell::SearchResults {
+            extension: "a".into(),
+            serial: 3,
+            results: vec![result("r")],
+        };
+        assert_eq!(
+            serde_json::from_slice::<ToShell>(&frame(&results)).unwrap(),
+            results
         );
     }
 

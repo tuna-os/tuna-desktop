@@ -208,6 +208,12 @@ impl AppFavorites {
             .is_some_and(|settings| settings.is_writable(KEY))
     }
 
+    /// Whether `desktop_id` can be pinned or unpinned: the dash pins only
+    /// apps that the overview lists.
+    pub fn can_hold(&self, desktop_id: &str) -> bool {
+        self.writable() && self.name(desktop_id).is_some()
+    }
+
     /// Call `f` whenever the favorites change.
     pub fn connect_changed(&self, f: impl Fn() + 'static) {
         self.listeners.borrow_mut().push(Rc::new(f));

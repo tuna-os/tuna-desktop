@@ -137,6 +137,7 @@ fn toggle(on: bool) -> Request {
             MenuItem::header("Example"),
             MenuItem::action("refresh", "Refresh"),
         ],
+        tone: Default::default(), // or `.with_tone(IconTone::Warning)`
     }
 }
 

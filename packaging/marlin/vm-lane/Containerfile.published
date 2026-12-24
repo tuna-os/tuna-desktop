@@ -2,29 +2,64 @@
 ARG BASE_IMAGE
 # The hot-corner constraint client, built as in the current-build lane's
 # Containerfile, and the soak's native frame workload
-# (scripts/tuna-frame-pacer-build); the build toolchain stays out of the
-# booted fixture. Both stages install from the image's own package databases
+# (scripts/tuna-frame-pacer-build), and the app-integration boot's Flatpak
+# clients with their local repository (tuna-vm-flatpak-build); the build
+# toolchain stays out of the booted fixture. Both stages install from the image's own package databases
 # (tuna-vm-published-pacman), so the client builds against the shipped libraries.
 FROM ${BASE_IMAGE} AS constraint-builder
 COPY packaging/marlin/vm-lane/tuna-vm-published-pacman /build/tuna-vm-published-pacman
 COPY packaging/marlin/vm-lane/tuna-vm-constraints.c /build/tuna-vm-constraints.c
 COPY packaging/marlin/vm-lane/tuna-vm-constraints-build /build/tuna-vm-constraints-build
 COPY scripts/lib/tuna-service-identity-probe.c /build/tuna-service-identity-probe.c
+COPY packaging/marlin/vm-lane/tuna-vm-retention-tick.c /build/tuna-vm-retention-tick.c
+COPY packaging/marlin/vm-lane/tuna-vm-sandbox-client.c /build/tuna-vm-sandbox-client.c
+COPY packaging/marlin/vm-lane/tuna-vm-shortcuts-client.c /build/tuna-vm-shortcuts-client.c
+COPY packaging/marlin/vm-lane/tuna-vm-documents-client.c /build/tuna-vm-documents-client.c
+COPY packaging/marlin/vm-lane/tuna-vm-xcb-client.c /build/tuna-vm-xcb-client.c
+COPY packaging/marlin/vm-lane/tuna-vm-flatpak-build /build/tuna-vm-flatpak-build
 COPY scripts/tuna-frame-pacer-build /build/soak/tuna-frame-pacer-build
 COPY scripts/lib/tuna-frame-pacer.c /build/soak/lib/tuna-frame-pacer.c
-RUN bash /build/tuna-vm-published-pacman gcc pkgconf wayland wayland-protocols \
+RUN bash /build/tuna-vm-published-pacman gcc pkgconf wayland wayland-protocols glib2 libxcb xorgproto flatpak ostree \
     && TUNA_CI_ONLY=1 /build/tuna-vm-constraints-build \
+    && TUNA_CI_ONLY=1 /build/tuna-vm-flatpak-build \
     && bash /build/soak/tuna-frame-pacer-build /build/soak/out
 
 FROM ${BASE_IMAGE}
 COPY --from=constraint-builder /usr/libexec/tuna-vm-constraints /usr/libexec/tuna-vm-constraints
 COPY --from=constraint-builder /usr/libexec/tuna-vm-identity-probe.so /usr/libexec/tuna-vm-identity-probe.so
+# A preload that shortens gsd's trash purge timer; only V-RETENTION
+# (scripts/lib/vm_retention.py) loads it, through a runtime drop-in on
+# gsd-housekeeping's unit that it removes again.
+COPY --from=constraint-builder /usr/libexec/tuna-vm-retention-tick.so /usr/libexec/tuna-vm-retention-tick.so
 COPY --from=constraint-builder /usr/share/tuna-vm-constraints /usr/share/tuna-vm-constraints
 # The bounded nightly soak (docs/soak.md): observer, its presentation
 # validator and the native workload, which it runs from beside itself.
 COPY --from=constraint-builder /build/soak/out/tuna-frame-pacer /usr/libexec/tuna-soak/tuna-frame-pacer
 COPY scripts/tuna-vm-soak /usr/libexec/tuna-soak/tuna-vm-soak
 COPY scripts/lib/endurance_presentation.py /usr/libexec/tuna-soak/lib/endurance_presentation.py
+
+# The --app-integration boot's fixtures (#404), as in the current-build
+# Containerfile: file-chooser callers, the Introspect subscriber, the root
+# probe, the service-boundary client, the sandbox and shortcuts clients with
+# their local Flatpak repository (installed in the booted guest, not here),
+# and V-IME's engine. Nautilus, the portals, Flatpak, Xwayland and IBus are
+# the image's own: a gate that lacks one must fail here.
+COPY --from=constraint-builder /usr/libexec/tuna-vm-sandbox-client /usr/libexec/tuna-vm-sandbox-client
+COPY --from=constraint-builder /usr/libexec/tuna-vm-shortcuts-client /usr/libexec/tuna-vm-shortcuts-client
+COPY --from=constraint-builder /usr/libexec/tuna-vm-xcb-client /usr/libexec/tuna-vm-xcb-client
+COPY --from=constraint-builder /usr/share/tuna-vm-sandbox /usr/share/tuna-vm-sandbox
+COPY --from=constraint-builder /usr/share/tuna-vm/flatpak-repo /usr/share/tuna-vm/flatpak-repo
+COPY packaging/marlin/vm-lane/tuna-vm-picker /usr/libexec/tuna-vm-picker
+COPY packaging/marlin/vm-lane/tuna-vm-introspect-watch /usr/libexec/tuna-vm-introspect-watch
+COPY packaging/marlin/vm-lane/tuna-vm-app-integration /usr/libexec/tuna-vm-app-integration
+COPY packaging/marlin/vm-lane/tuna-vm-service-boundary /usr/libexec/tuna-vm-service-boundary
+COPY scripts/lib/tuna-ibus-test-engine.py /usr/libexec/tuna-ibus-test-engine
+
+# The published --profile autotz boot's observers (#359), as in the
+# current-build Containerfile. GeoClue, its agent policy and helper, and
+# gsd-datetime are the image's own: a missing one must fail V-AUTOTZ.
+COPY packaging/marlin/vm-lane/tuna-native-session/native_session.py packaging/marlin/vm-lane/tuna-native-session/autotz_guest.py /usr/libexec/tuna-native-session/
+COPY packaging/marlin/vm-lane/core-apps/autotz.py packaging/marlin/vm-lane/core-apps/geoclue_fixture.py /usr/libexec/tuna-native-session/
 
 # The lifecycle's guest helpers, as in the current-build Containerfile: the
 # strict published lifecycle (#994) runs the brightness contract and the Orca
@@ -38,6 +73,8 @@ COPY packaging/marlin/vm-lane/tuna-vm-desktop-gates /usr/libexec/tuna-vm-desktop
 COPY packaging/marlin/vm-lane/tuna-vm-wm-gates /usr/libexec/tuna-vm-wm-gates
 COPY packaging/marlin/vm-lane/tuna-vm-input-aids /usr/libexec/tuna-vm-input-aids
 COPY scripts/lib/tuna-tray-item-stub.py /usr/libexec/tuna-tray-item-stub
+# V-TOUCHPAD-SWIPE's emulated clickpad (drm-smoke's too); it needs python-evdev.
+COPY scripts/lib/tuna-uinput-touchpad.py /usr/libexec/tuna-uinput-touchpad.py
 COPY packaging/marlin/vm-lane/tuna-vm-orca-token /usr/lib/systemd/user-environment-generators/90-tuna-vm-orca-token
 COPY packaging/marlin/vm-lane/tuna-vm-gdm.tmpfiles /usr/lib/tmpfiles.d/tuna-vm-lane.conf
 COPY packaging/marlin/vm-lane/journald.conf /usr/lib/systemd/journald.conf.d/90-tuna-vm-lane.conf
@@ -54,6 +91,7 @@ COPY packaging/marlin/vm-lane/tuna-vm-health.service /usr/lib/systemd/system/tun
 # Shell greeter theme overlay of earlier images. Build-time checks pin
 # GDM as the display manager with no automatic or timed login; which sessions
 # GDM offers is a qualification check (V-GREETER-LIST) on the booted image.
+# python-cairo is for the app-integration clients' cairo draw functions.
 # Fixture packages resolve against the image's own package databases
 # (tuna-vm-published-pacman, bind-mounted so it stays out of the fixture);
 # the closing assertion proves no shipped package changed version.
@@ -79,12 +117,13 @@ RUN --mount=type=bind,source=packaging/marlin/vm-lane/tuna-vm-published-pacman,t
          "$@" > /usr/share/tuna-vm/shipped-payload.sha256 \
     && test "$(readlink -f /etc/systemd/system/display-manager.service)" = /usr/lib/systemd/system/gdm.service \
     && ! grep -Eiq '^[[:space:]]*(AutomaticLoginEnable|TimedLoginEnable)[[:space:]]*=[[:space:]]*(true|yes|y|1)[[:space:]]*$' /etc/gdm/custom.conf \
-    && bash /run/tuna-vm-published-pacman qemu-guest-agent python python-gobject grim wtype wayland-utils gnome-disk-utility gnome-system-monitor libnotify \
+    && bash /run/tuna-vm-published-pacman qemu-guest-agent python python-gobject python-evdev python-cairo grim wtype wayland-utils gnome-disk-utility gnome-system-monitor libnotify \
     && useradd -M -d /home/tuna-test -s /bin/bash -U tuna-test \
     && echo 'tuna-test:tuna' | chpasswd \
     && chmod 0755 /usr/libexec/tuna-vm-lifecycle /usr/libexec/tuna-vm-input /usr/libexec/tuna-vm-shell-focus \
          /usr/libexec/tuna-vm-desktop-gates /usr/libexec/tuna-vm-wm-gates \
          /usr/libexec/tuna-vm-input-aids \
+         /usr/libexec/tuna-vm-picker /usr/libexec/tuna-vm-introspect-watch /usr/libexec/tuna-vm-app-integration /usr/libexec/tuna-vm-service-boundary \
          /usr/lib/systemd/user-environment-generators/90-tuna-vm-orca-token \
          /usr/libexec/tuna-soak/tuna-vm-soak /usr/libexec/tuna-soak/tuna-frame-pacer \
     && printf 'TUNA_COMPOSITOR_STATE=/run/user/%s/tuna-vm-state.json\nTUNA_LOCK_TRACE=1\nTUNA_POINTER_TRACE=1\n' \
@@ -96,5 +135,11 @@ RUN --mount=type=bind,source=packaging/marlin/vm-lane/tuna-vm-published-pacman,t
     && sha256sum --check /usr/share/tuna-vm/shipped-payload.sha256 \
     && pacman -Q > /usr/share/tuna-vm/fixture-packages.txt \
     && python3 -c 'from pathlib import Path; p=Path("/usr/share/tuna-vm"); before=set((p/"shipped-packages.txt").read_text().splitlines()); after=set((p/"fixture-packages.txt").read_text().splitlines()); assert before <= after, "fixture installation changed shipped package versions"'
+
+# V-AUTOTZ's reverse-geocode stub certificate and its one-host CA. It installs
+# no package, and the shipped payload is checked once more after it.
+RUN --mount=type=bind,source=packaging/marlin/vm-lane/tuna-vm-geocode-stub-build,target=/run/tuna-vm-geocode-stub-build \
+    bash /run/tuna-vm-geocode-stub-build \
+    && sha256sum --check /usr/share/tuna-vm/shipped-payload.sha256
 
 LABEL org.opencontainers.image.title="marlin-tuna-published-vm-fixtures"

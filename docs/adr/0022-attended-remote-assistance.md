@@ -9,7 +9,8 @@
   [design](../design/remote-assist.md),
   [ADR 0004](0004-no-split-preserve-seams.md) (one repository),
   [ADR 0011](0011-lock-auth-and-capture-grant-lifecycle.md) (capture grants),
-  [capture security](../capture-security.md)
+  [ADR 0023](0023-remote-assistance-pairing-handshake.md) (pairing handshake,
+  accepted), [capture security](../capture-security.md)
 
 ## Context
 
@@ -56,6 +57,11 @@ fixes the rules for the first slice.
 - The 10 minutes limit the wait for a helper. A claim made in time stays bound
   until the host cancels it.
 - Debug output and errors never contain the code.
+
+*Since this record:* the pairing handshake of
+[ADR 0023](0023-remote-assistance-pairing-handshake.md) replaced the comparison
+of codes. A run counts as a wrong code when it begins, unless it claims the
+invitation, and only a run that has authenticated the helper's key can claim.
 
 **What a claim is not.**
 
