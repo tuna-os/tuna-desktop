@@ -8,9 +8,11 @@
 //! In scroll mode (`layout-mode`) the panel shows the active workspace's
 //! name after Activities, as PaperWM does. GNOME's panel shows none, so the
 //! label is hidden in every other layout. `org.tuna.shell.strip
-//! workspace-colors` puts a swatch of the name's colour before it.
+//! workspace-colors` puts a swatch of the name's colour before it, and its
+//! `workspace-backgrounds` gives the active workspace a desktop picture of
+//! its own, which `background_settings` publishes instead of GNOME's.
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
 use std::rc::Rc;
 
@@ -18,6 +20,7 @@ use gio::prelude::*;
 use gtk::prelude::*;
 use gtk4 as gtk;
 
+use crate::background_settings::local_picture_uri;
 use crate::layout_mode;
 
 const SCHEMA: &str = "org.gnome.desktop.wm.preferences";
@@ -28,6 +31,8 @@ pub const LABEL_CLASS: &str = "workspace-name";
 const MAX_WIDTH_CHARS: i32 = 20;
 /// In `org.tuna.shell.strip`: workspace name to `#rrggbb`.
 const COLORS_KEY: &str = "workspace-colors";
+/// In `org.tuna.shell.strip`: workspace name to a picture's `file://` URI.
+const BACKGROUNDS_KEY: &str = "workspace-backgrounds";
 /// The swatch's CSS class, which tells extension placement the same.
 pub const SWATCH_CLASS: &str = "workspace-swatch";
 const SWATCH_SIZE: i32 = 10;
@@ -58,14 +63,25 @@ fn parse_color(color: &str) -> Option<Rgb> {
         .then(|| crate::logic::hex_rgb(color))
 }
 
-/// The valid colour `colors` gives the workspace `name`. Names compare
-/// without surrounding spaces and are case-sensitive, as in
-/// `open-on-workspace`.
-fn color_of(colors: &BTreeMap<String, String>, name: &str) -> Option<Rgb> {
-    colors
-        .iter()
+/// The value `map` lists for the workspace `name`. Names compare without
+/// surrounding spaces and are case-sensitive, as in `open-on-workspace`.
+fn listed<'a>(map: &'a BTreeMap<String, String>, name: &str) -> Option<&'a str> {
+    map.iter()
         .find(|(listed, _)| listed.trim() == name.trim())
-        .and_then(|(_, color)| parse_color(color))
+        .map(|(_, value)| value.as_str())
+}
+
+/// The valid colour `colors` gives the workspace `name`.
+fn color_of(colors: &BTreeMap<String, String>, name: &str) -> Option<Rgb> {
+    listed(colors, name).and_then(parse_color)
+}
+
+/// The canonical URI of the local picture `backgrounds` gives the workspace
+/// `name`.
+fn background_of(backgrounds: &BTreeMap<String, String>, name: &str) -> Option<String> {
+    listed(backgrounds, name)
+        .map(local_picture_uri)
+        .filter(|uri| !uri.is_empty())
 }
 
 /// The names setting; `None` when the schema or key is not installed.
@@ -77,44 +93,64 @@ pub fn settings() -> Option<gio::Settings> {
     })
 }
 
+/// The `a{ss}` setting `key`; empty without it.
+fn string_map(settings: Option<&gio::Settings>, key: &str) -> BTreeMap<String, String> {
+    settings
+        .and_then(|settings| settings.value(key).get())
+        .unwrap_or_default()
+}
+
 type Show = Box<dyn Fn(Option<&str>, Option<Rgb>)>;
 
-/// The names, their colours and the active position, shown again whenever
-/// any of them or the layout changes.
+/// The names, their colours and backgrounds and the active position, shown
+/// again whenever any of them or the layout changes.
 pub struct WorkspaceNames {
     names: Option<gio::Settings>,
     layout: Option<gio::Settings>,
     /// `org.tuna.shell.strip`, only when it has `workspace-colors`.
     colors: Option<gio::Settings>,
+    /// `org.tuna.shell.strip`, only when it has `workspace-backgrounds`.
+    backgrounds: Option<gio::Settings>,
     active: Cell<Option<usize>>,
     show: Show,
+    /// The active workspace's own picture, in scroll mode.
+    background: RefCell<Option<String>>,
+    background_changed: RefCell<Option<Rc<dyn Fn()>>>,
 }
 
 impl WorkspaceNames {
-    /// Follow `names`, `layout` and the colours in `strip`, handing `show`
-    /// the panel's text (`None`: hidden) and its colour (`None`: no swatch)
-    /// now and after each change. An older `strip` schema has no colours.
+    /// Follow `names`, `layout` and the colours and backgrounds in `strip`,
+    /// handing `show` the panel's text (`None`: hidden) and its colour
+    /// (`None`: no swatch) now and after each change. An older `strip`
+    /// schema may lack either key.
     pub fn new(
         names: Option<gio::Settings>,
         layout: Option<gio::Settings>,
         strip: Option<gio::Settings>,
         show: impl Fn(Option<&str>, Option<Rgb>) + 'static,
     ) -> Rc<Self> {
+        let strip_with = |key: &str| {
+            strip.clone().filter(|settings| {
+                settings
+                    .settings_schema()
+                    .is_some_and(|schema| schema.has_key(key))
+            })
+        };
         let this = Rc::new(Self {
             names,
             layout,
-            colors: strip.filter(|settings| {
-                settings
-                    .settings_schema()
-                    .is_some_and(|schema| schema.has_key(COLORS_KEY))
-            }),
+            colors: strip_with(COLORS_KEY),
+            backgrounds: strip_with(BACKGROUNDS_KEY),
             active: Cell::new(None),
             show: Box::new(show),
+            background: RefCell::new(None),
+            background_changed: RefCell::new(None),
         });
         for (settings, key) in [
             (&this.names, KEY),
             (&this.layout, layout_mode::KEY),
             (&this.colors, COLORS_KEY),
+            (&this.backgrounds, BACKGROUNDS_KEY),
         ] {
             if let Some(settings) = settings {
                 let weak = Rc::downgrade(&this);
@@ -134,17 +170,32 @@ impl WorkspaceNames {
     fn refresh(&self) {
         let names = self.names();
         let scrolling = self.layout.as_ref().is_some_and(layout_mode::scrolling);
-        let colors = self.colors();
+        let colors = string_map(self.colors.as_ref(), COLORS_KEY);
+        let backgrounds = string_map(self.backgrounds.as_ref(), BACKGROUNDS_KEY);
         let text = panel_text(scrolling, &names, self.active.get());
         (self.show)(text, text.and_then(|name| color_of(&colors, name)));
+        let background = text.and_then(|name| background_of(&backgrounds, name));
+        if self.background.replace(background.clone()) != background {
+            // Out of the cell first: `changed` may read this again.
+            let changed = self.background_changed.borrow().clone();
+            if let Some(changed) = changed {
+                changed();
+            }
+        }
     }
 
-    /// The colours by name; empty without the setting.
-    fn colors(&self) -> BTreeMap<String, String> {
-        self.colors
-            .as_ref()
-            .and_then(|settings| settings.value(COLORS_KEY).get())
-            .unwrap_or_default()
+    /// The canonical `file://` URI of the active workspace's own picture;
+    /// `None` shows GNOME's.
+    pub fn background(&self) -> Option<String> {
+        self.background.borrow().clone()
+    }
+
+    /// Run `changed` whenever [`background`](Self::background) changes, and
+    /// not when a switch leaves it the same. [`set_active`](Self::set_active)
+    /// can call it while the shell state is borrowed, so it must not borrow
+    /// that.
+    pub fn connect_background_changed(&self, changed: impl Fn() + 'static) {
+        *self.background_changed.borrow_mut() = Some(Rc::new(changed));
     }
 
     /// The names by position; empty without the setting.
@@ -238,7 +289,6 @@ impl Swatch {
 mod tests {
     use super::*;
     use crate::test_settings::{dispatch_until, SettingsFixture};
-    use std::cell::RefCell;
 
     const NAMES_XML: &str = r#"<schemalist>
   <schema id="org.gnome.desktop.wm.preferences" path="/org/gnome/desktop/wm/preferences/">
@@ -476,5 +526,107 @@ mod tests {
         let panel = panel(&format!("{before}{after}"));
         assert!(panel.ui.colors.is_none());
         assert_eq!(*panel.shown.borrow(), (Some("Mail".to_owned()), None));
+    }
+
+    #[test]
+    fn workspace_background_goes_by_trimmed_name_and_takes_local_files_only() {
+        let backgrounds = map(&[
+            (" Mail ", "file:///pics/a b.png"),
+            ("Code", "file:///pics/100%25.png"),
+            ("", "file:///pics/unnamed.png"),
+        ]);
+        let of = |name| background_of(&backgrounds, name);
+        assert_eq!(of("Mail").as_deref(), Some("file:///pics/a%20b.png"));
+        assert_eq!(of("\tCode ").as_deref(), Some("file:///pics/100%25.png"));
+        assert_eq!(of("mail"), None, "another case");
+        assert_eq!(of("Music"), None, "not listed");
+        for invalid in [
+            "",
+            "/pics/a.png",
+            "~/a.png",
+            "file:a.png",
+            "https://example.com/a.png",
+            "resource:///org/gnome/a.png",
+        ] {
+            let listed = map(&[("Mail", invalid)]);
+            assert_eq!(background_of(&listed, "Mail"), None, "{invalid:?}");
+        }
+    }
+
+    #[test]
+    fn workspace_background_follows_its_key_the_names_the_layout_and_the_switch() {
+        const MAIL: &str = "file:///pics/mail.png";
+        const CODE: &str = "file:///pics/code.png";
+        let _guard = crate::test_dispatch_guard();
+        let context = glib::MainContext::default();
+        let panel = panel(SHELL_XML);
+        // What each change reported, read back as the publisher does.
+        let reported = Rc::new(RefCell::new(Vec::new()));
+        {
+            let (ui, reported) = (Rc::downgrade(&panel.ui), reported.clone());
+            panel.ui.connect_background_changed(move || {
+                let background = ui.upgrade().unwrap().background();
+                reported.borrow_mut().push(background);
+            });
+        }
+        // Exactly one report, of `want`, since the last call.
+        let reports = |want: Option<&str>| {
+            dispatch_until(&context, || !reported.borrow().is_empty());
+            assert_eq!(reported.take(), [want.map(str::to_owned)]);
+            assert_eq!(panel.ui.background().as_deref(), want);
+        };
+        let set = |backgrounds: &[(&str, &str)]| {
+            panel
+                .strip
+                .set_value(BACKGROUNDS_KEY, &map(backgrounds).to_variant())
+                .unwrap();
+        };
+        assert_eq!(panel.ui.background(), None, "empty by default");
+        set(&[("Mail", MAIL), ("Code", CODE), ("Chat", CODE), ("", CODE)]);
+        reports(Some(MAIL));
+        panel.ui.set_active(Some(1));
+        reports(None);
+        panel.names.set_strv(KEY, ["Mail", "Code", "Chat"]).unwrap();
+        reports(Some(CODE));
+        // The same picture, or none, on both sides of a switch: no report.
+        panel.ui.set_active(Some(2));
+        assert_eq!(panel.ui.background().as_deref(), Some(CODE));
+        assert!(reported.borrow().is_empty());
+        panel
+            .layout
+            .set_string(layout_mode::KEY, "windowed")
+            .unwrap();
+        reports(None);
+        panel.ui.set_active(Some(0));
+        assert!(reported.borrow().is_empty());
+        panel
+            .layout
+            .set_string(layout_mode::KEY, "scrolling")
+            .unwrap();
+        reports(Some(MAIL));
+        set(&[("Mail", "https://example.com/mail.png")]);
+        reports(None);
+        set(&[("Mail", CODE)]);
+        reports(Some(CODE));
+        panel.strip.reset(BACKGROUNDS_KEY);
+        reports(None);
+    }
+
+    #[test]
+    fn workspace_color_shows_without_a_background_key_in_the_schema() {
+        let _guard = crate::test_dispatch_guard();
+        let context = glib::MainContext::default();
+        let (before, rest) = SHELL_XML
+            .split_once("<key name=\"workspace-backgrounds\"")
+            .unwrap();
+        let (_, after) = rest.split_once("</key>").unwrap();
+        let panel = panel(&format!("{before}{after}"));
+        assert!(panel.ui.backgrounds.is_none());
+        let colors = map(&[("Mail", "#0000ff")]).to_variant();
+        panel.strip.set_value(COLORS_KEY, &colors).unwrap();
+        dispatch_until(&context, || {
+            *panel.shown.borrow() == (Some("Mail".to_owned()), Some(BLUE))
+        });
+        assert_eq!(panel.ui.background(), None);
     }
 }

@@ -172,7 +172,7 @@ start. They have no effect on an installed session.
 | `TUNA_REQUIRE_NATIVE_PRIVACY` | Runs the PipeWire privacy test instead of skipping it. | `crates/shell-gtk/src/privacy.rs:1737-1742` |
 | `TUNA_REQUIRE_REMOTE_ACCESS_INDICATOR` | Runs the top bar's Stop Screen Sharing button and recording icon test instead of skipping it. | `crates/shell-gtk/src/remote_access.rs:300-307` |
 | `TUNA_REQUIRE_SCREENSHOT_REQUEST` | Runs the test of an app's interactive screenshot request on the real screenshot UI instead of skipping it. | `crates/shell-gtk/src/screenshot_ui.rs:1835-1838` |
-| `TUNA_REQUIRE_CLOSE_DIALOG_GTK` | Runs the "not responding" dialog's scale-in test instead of skipping it. It needs a private X display. | `crates/shell-gtk/src/close_dialog.rs` |
+| `TUNA_REQUIRE_CLOSE_DIALOG_GTK` | Runs the "not responding" dialog's scale-in and fade-out test instead of skipping it. It needs a private X display. | `crates/shell-gtk/src/close_dialog.rs` |
 | `TUNA_REQUIRE_KEYRING_DIALOG_GTK` | Runs the keyring dialog's entry test instead of skipping it. It needs a private X display. | `crates/shell-gtk/src/keyring_dialog.rs` |
 | `TUNA_REQUIRE_BACKGROUND_MENU` | Runs the background menu's rows test instead of skipping it. It needs a private X display. | `crates/shell-gtk/src/background_menu.rs` |
 | `TUNA_REQUIRE_SHORTCUTS_LAYOUT` | Runs the keyboard shortcuts card's layout test instead of skipping it. It needs a private X screen of at least 1920x1080. | `crates/shell-gtk/src/shortcuts_overlay.rs` |
