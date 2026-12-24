@@ -243,7 +243,7 @@ impl Ease {
         let Some(since) = self.since else {
             return self.to;
         };
-        let part = now.saturating_duration_since(since).as_secs_f32() / shell::FADE;
+        let part = now.saturating_duration_since(since).as_secs_f32() / shell::time(shell::FADE);
         let left = 1.0 - part.min(1.0);
         self.to + (self.from - self.to) * left * left
     }
@@ -258,7 +258,10 @@ impl Ease {
 
     fn moves(&mut self, now: Instant) -> bool {
         let over = |since: Instant| now.saturating_duration_since(since).as_secs_f32();
-        if self.since.is_some_and(|since| over(since) >= shell::FADE) {
+        if self
+            .since
+            .is_some_and(|since| over(since) >= shell::time(shell::FADE))
+        {
             self.since = None;
         }
         self.since.is_some()

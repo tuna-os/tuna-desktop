@@ -456,7 +456,7 @@ pub fn view(k: &Osk, cx: &mut Cx<Osk>) -> El {
             )
         }
         None => {
-            let curve = Curve::tween(SLIDE, Easing::cubic(0.5, 1.0, 0.89, 1.0));
+            let curve = shell::tween(SLIDE, shell::EASE_OUT_QUAD);
             card.transition(Transition::move_edge(Edge::Bottom))
                 .transition_motion(curve, curve)
         }

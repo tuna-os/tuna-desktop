@@ -36,7 +36,7 @@ use crate::prompt::{self, PromptUi};
 use crate::session::{Cmd, Cmds, Redraw, Session, Stuck};
 use crate::sheet::{self, Sheet};
 use crate::switcher;
-use crate::{device_dialog, monitors, screenshot};
+use crate::{device_dialog, monitors, motion, screenshot, zoom};
 
 /// Over how many windows that don't answer it can say so at once.
 const WARNINGS: usize = 8;
@@ -73,7 +73,7 @@ pub struct Shown<T: 'static> {
 /// A surface whose content comes and goes with a motion.
 pub struct Moving<T: 'static> {
     pub handle: OverlayHandle<T>,
-    /// How long going away takes.
+    /// How long going away takes, however much slower motions are.
     time: Cell<Duration>,
     on: Cell<bool>,
     /// Hides the surface once its content is gone.
@@ -137,7 +137,7 @@ impl<T: Content> Moving<T> {
     pub fn new(handle: OverlayHandle<T>, seconds: f32) -> Self {
         Self {
             handle,
-            time: Cell::new(Duration::from_secs_f32(seconds)),
+            time: Cell::new(Duration::from_secs_f32(shell::time(seconds))),
             on: Cell::new(false),
             leaving: Arc::default(),
         }
@@ -794,7 +794,8 @@ pub fn run() {
             });
         match dock {
             Some(dock) if fades => {
-                dash.time.set(dock.prefs.animation);
+                dash.time
+                    .set(dock.prefs.animation.mul_f32(shell::time(1.0)));
                 dash.set(dock.shown);
             }
             _ => dash.put(open),

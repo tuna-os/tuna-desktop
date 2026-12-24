@@ -188,6 +188,7 @@ mod lock_notifications {
 mod messages;
 mod mobile;
 mod monitors;
+mod motion;
 mod notices;
 /// The two functions `mpris` needs from the GTK shell's `notify.rs`.
 mod notify {
@@ -266,6 +267,7 @@ fn test_dispatch_guard() -> impl Drop {
 fn main() {
     words::start();
     guard::start();
+    motion::start();
     adw::icon::add(include!(concat!(env!("OUT_DIR"), "/icons.rs")));
     surfaces::run();
 }

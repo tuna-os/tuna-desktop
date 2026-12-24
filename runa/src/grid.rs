@@ -395,10 +395,10 @@ pub fn grid(g: &Grid, cx: &mut Cx<Grid>) -> El {
             // It moves from where it was on this page.
             let from = was.iter().position(|w| w == item).unwrap_or(i);
             let (left, top) = place(from);
-            let mut motion = Anim::from(Curve::tween(MOVE_TIME, shell::EASE_OUT_QUAD));
+            let mut motion = Anim::from(shell::tween(MOVE_TIME, shell::EASE_OUT_QUAD));
             if from != i {
                 motion = motion.delay(later);
-                later += MOVE_LATER;
+                later += shell::time(MOVE_LATER);
             }
             cell(g, item, held)
                 .absolute(left, top)
