@@ -195,6 +195,12 @@ pub enum ToLoop {
     RemoteStop {
         session_id: u64,
     },
+    /// A grant's EIS client has a touch device (mutter's virtual
+    /// touchscreen): the seat advertises touch while the grant lasts.
+    RemoteTouchscreen {
+        session_id: u64,
+        grant: Arc<AtomicBool>,
+    },
     RemoteKeymap {
         reply: std::sync::mpsc::Sender<String>,
     },
