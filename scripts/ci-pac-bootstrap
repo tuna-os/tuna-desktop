@@ -117,9 +117,10 @@ as_runner() {
         as_runner sh -c 'curl -fsSL https://sh.rustup.rs | sh -s -- -y --profile minimal \
             --default-toolchain none --no-modify-path'
     fi
-    # shellcheck disable=SC2016 # expanded by the runner's shell
-    as_runner sh -c 'rustup toolchain install --no-self-update &&
-        rustup default "$(rustup show active-toolchain | cut -d" " -f1)"'
+    as_runner rustup toolchain install --no-self-update
+    # "<name> (<why it is active>)": the default is the name alone.
+    toolchain=$(as_runner rustup show active-toolchain)
+    as_runner rustup default "${toolchain%% *}"
 ) 9>"$cache/locks/rustup-init.lock"
 
 # sccache, the pinned musl release, once.
