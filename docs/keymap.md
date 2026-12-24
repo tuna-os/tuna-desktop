@@ -111,6 +111,7 @@ equivalents):
 | `focus-workspace-previous` | Go to the workspace used before this one; pressed twice, back again |
 | `move-column-to-workspace-previous` | Move the focused column, with every window in it, to that workspace and follow it |
 | `move-column-to-workspace-1` to `-9` | Move the focused column to that workspace and follow it; past the last workspace, to the last |
+| `move-column-to-new-workspace-below` / `-above` | Move the focused column to a new workspace right after / before this one and follow it; nothing when no other window is on this workspace, or with a fixed number of workspaces |
 
 Super+digit (the dash's apps) and Super+Above_Tab (`switch-group`) stay
 GNOME's. For example, to send a column to the second workspace with

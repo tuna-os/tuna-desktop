@@ -1172,12 +1172,12 @@ class DomainImeRegistration(unittest.TestCase):
 
 class StartSearchQuery(unittest.TestCase):
     """start() types the desktop id: names collide (Evince vs Papers)."""
-    def test_types_app_id_not_the_display_name(self):
+    def started(self, overview_open):
         from unittest import mock
         desktop = core_apps.Desktop.__new__(core_apps.Desktop)
         desktop.inventory = {'apps': {'org.gnome.Papers': {}}}
-        before = {'layers': [{'namespace': 'tuna-panel',
-                              'rect': [0, 0, 1280, 32], 'blur_region': None}],
+        before = {'overview_open': overview_open,
+                  'layers': [{'namespace': 'tuna-panel', 'rect': [0, 0, 1280, 32], 'blur_region': None}],
                   'windows': [{'id': 2, 'app_id': 'org.gnome.Nautilus'}]}
         after = {'overview_open': False, 'focused': 33, 'windows': [
             {'id': 2, 'app_id': 'org.gnome.Nautilus'}, {'id': 33, 'app_id': 'org.gnome.Papers'}]}
@@ -1192,8 +1192,20 @@ class StartSearchQuery(unittest.TestCase):
         desktop.observe = mock.Mock()
         desktop._actors = {}
         actor = desktop.start('org.gnome.Papers', 'Document Viewer')
+        return desktop, actor, [call.args for call in desktop.keys.call_args_list]
+
+    def test_types_app_id_not_the_display_name(self):
+        desktop, actor, keys = self.started(overview_open=False)
         desktop.type_ascii.assert_called_once_with('org.gnome.Papers')
         self.assertEqual(actor['search_name'], 'Document Viewer')
+        self.assertEqual(keys, [('meta_l',), ('ret',)])
+
+    def test_an_open_overview_is_not_closed_with_meta(self):
+        # Run 51452332841: the login overview was still open, Meta closed it
+        # and every leg timed out in its first desktop search.
+        desktop, _, keys = self.started(overview_open=True)
+        desktop.type_ascii.assert_called_once_with('org.gnome.Papers')
+        self.assertEqual(keys, [('ret',)])
 
 
 class WelcomeDismissal(unittest.TestCase):

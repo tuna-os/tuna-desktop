@@ -40,9 +40,12 @@ A banner or a date menu card opens on one line of title and one of body, line
 breaks drawn as spaces. Expanded, by the arrow in its header, it shows up to
 six lines of body and the action buttons. The pointer coming onto a banner
 expands it and gives it the keyboard until the pointer leaves; the session's
-shortcuts keep working meanwhile. An action pressed on a date menu card emits
-`ActionInvoked` (or activates the `org.gtk.Notifications` app) and removes the
-card. Notices the shell files itself have no buttons in the date menu: their
+shortcuts keep working meanwhile, and an open menu keeps the keyboard until it
+closes. An action pressed on a date menu card emits `ActionInvoked` (or
+activates the `org.gtk.Notifications` app) and removes the card. A `Notify`
+with the `resident` hint stays instead, on its banner and in the date menu,
+and its actions can be used again, for a sender that updates it in place.
+Notices the shell files itself have no buttons in the date menu: their
 actions end with the banner.
 
 ## Images

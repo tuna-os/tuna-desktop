@@ -251,6 +251,10 @@ pub struct Notification {
     gtk: Option<GtkOrigin>,
     /// The conversation its `Notify` hints name.
     thread: Option<Thread>,
+    /// Sent with the `resident` hint (GNOME's `Notification.resident`): its
+    /// actions can be used again and leave it where it is, for the sender
+    /// to update in place.
+    resident: bool,
 }
 
 impl Notification {
@@ -332,6 +336,11 @@ impl Notification {
     /// shell's own callbacks.
     pub fn shell_owned(&self) -> bool {
         self.shell_owned
+    }
+
+    /// Whether an action leaves the notification in place.
+    pub fn resident(&self) -> bool {
+        self.resident
     }
 
     /// Action keys still available (never the consumed ones).
@@ -574,6 +583,10 @@ fn decode_notification(item: &serde_json::Value) -> Option<Notification> {
         image: text("image"),
         gtk: item.get("gtk").and_then(decode_gtk),
         thread: item.get("thread").and_then(decode_thread),
+        resident: item
+            .get("resident")
+            .and_then(serde_json::Value::as_bool)
+            .unwrap_or(false),
     })
 }
 
@@ -709,6 +722,8 @@ pub struct Incoming {
     pub gtk: Option<GtkOrigin>,
     /// The conversation the `category` and `x-tuna-thread` hints name.
     pub thread: Option<Thread>,
+    /// The `resident` hint: its actions do not close it.
+    pub resident: bool,
 }
 
 /// The policy store behind a center (none: everything generic with the
@@ -882,6 +897,7 @@ impl NotificationCenter {
                 "expanded": n.expanded,
                 "consumed": n.consumed.iter().collect::<Vec<_>>(),
                 "privacy_scope": if n.system_scope { "system" } else { "user" },
+                "resident": n.resident,
                 "hidden": hidden,
                 "image": n.image,
                 "gtk": n.gtk.as_ref().map(encode_gtk),
@@ -1038,6 +1054,7 @@ impl NotificationCenter {
             image: String::new(),
             gtk: None,
             thread: None,
+            resident: false,
         });
         if let Some(entry) = self
             .history
@@ -1117,6 +1134,7 @@ impl NotificationCenter {
                 entry.system_scope = false;
                 entry.gtk = None;
                 entry.thread = None;
+                entry.resident = false;
                 self.replacements += 1;
                 return (replaces, vec![old_image]);
             }
@@ -1158,6 +1176,7 @@ impl NotificationCenter {
             image: String::new(),
             gtk: None,
             thread: None,
+            resident: false,
         };
         if hidden {
             self.hidden.push_back(entry);
@@ -1344,6 +1363,7 @@ impl NotificationCenter {
             entry.image = n.image;
             entry.gtk = n.gtk;
             entry.thread = n.thread;
+            entry.resident = n.resident;
         }
         self.remove_unused_icons(dropped);
         if delivery.is_some_and(|d| d.banner) {
@@ -1474,12 +1494,18 @@ impl NotificationCenter {
     /// invocation of the same key fails with
     /// [`NotificationError::ActionReplayed`], like an activation-token
     /// replay. Invoking dismisses the banner (history keeps the entry).
+    ///
+    /// A resident notification's actions are not spent and its banner
+    /// stays, as messageTray.js returns before destroying it.
     pub fn invoke_action(&mut self, id: u64, action: &str) -> Result<(), NotificationError> {
         let Some(entry) = self.history.iter_mut().find(|n| n.id == id) else {
             return Err(NotificationError::UnknownNotification);
         };
         if !entry.actions.iter().any(|a| a.id == action) {
             return Err(NotificationError::UnknownAction);
+        }
+        if entry.resident {
+            return Ok(());
         }
         if !entry.consumed.insert(action.to_owned()) {
             return Err(NotificationError::ActionReplayed);
@@ -2820,6 +2846,44 @@ mod tests {
             n.expect("kept").shell_owned()
         };
         assert_eq!((owned(own), owned(sent)), (true, false));
+    }
+
+    /// messageTray.js returns before `destroy()` for a resident
+    /// notification: its actions work again and again, also after a
+    /// restart, until the sender updates it to be an ordinary one.
+    #[test]
+    fn a_resident_notifications_actions_are_not_spent() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("queue.json");
+        let mut c = center();
+        let player = |resident, replaces_id| Incoming {
+            app: "Player".to_owned(),
+            title: "Song".to_owned(),
+            actions: vec![action("next")],
+            resident,
+            replaces_id,
+            ..Incoming::default()
+        };
+        let id = c.deliver(player(true, None));
+        for _ in 0..2 {
+            assert_eq!(c.invoke_action(id, "next"), Ok(()));
+            assert_eq!(c.banners().len(), 1, "its banner stays");
+        }
+        assert_eq!(
+            c.invoke_action(id, "nope"),
+            Err(NotificationError::UnknownAction)
+        );
+        c.save(&path).expect("saved");
+        let mut c = NotificationCenter::load(&path);
+        assert!(c.history()[0].resident());
+        assert_eq!(c.history()[0].pending_actions(), ["next"]);
+        assert_eq!(c.deliver(player(false, Some(id))), id);
+        assert_eq!(c.invoke_action(id, "next"), Ok(()));
+        assert!(c.banners().is_empty());
+        assert_eq!(
+            c.invoke_action(id, "next"),
+            Err(NotificationError::ActionReplayed)
+        );
     }
 
     #[test]

@@ -345,6 +345,17 @@ pub fn provider_app<'a>(
         .or_else(|| apps.entry(desktop_id))
 }
 
+/// The app behind a window's app id as
+/// [`ShellModel::window_app`](tuna_shell_host::model::ShellModel::window_app)
+/// gives it, apps the overview leaves out included.
+pub fn window_entry<'a>(
+    apps: &'a tuna_shell_host::apps::AppProvider,
+    app_id: &str,
+) -> Option<&'a tuna_shell_host::apps::AppEntry> {
+    apps.installed(app_id.trim_end_matches(".desktop"))
+        .or_else(|| apps.installed(app_id))
+}
+
 /// Split a query into terms as GNOME does (whitespace, lowercase).
 pub fn terms(query: &str) -> Vec<String> {
     query.split_whitespace().map(|t| t.to_lowercase()).collect()
@@ -439,6 +450,7 @@ mod tests {
             categories: Vec::new(),
             new_window: Default::default(),
             terminal: false,
+            startup_wm_class: None,
         };
         let apps = tuna_shell_host::apps::AppProvider::new(vec![entry]);
         // GNOME's favorite-apps and DesktopId keys carry ".desktop".

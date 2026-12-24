@@ -483,9 +483,9 @@ struct Shown {
     history: Vec<u64>,
     /// The store's in-place replacements: an id kept, its text changed.
     replacements: u64,
-    /// Actions not yet used: a card's button goes once its action is spent
-    /// from the banner.
-    pending: usize,
+    /// Each notification's actions not yet used: a card's button goes once
+    /// its action is spent from the banner.
+    pending: Vec<(u64, usize)>,
     expanded: Vec<GroupKey>,
     dnd: bool,
 }
@@ -691,8 +691,8 @@ fn hides_reply(n: &Notification, action: &str, locked: bool) -> bool {
 }
 
 /// The action buttons a date-menu card shows expanded: those still to be
-/// used, but for the default (the card itself) and a typed reply, which
-/// only the banner takes. None for the shell's own notices, whose actions
+/// used, but for the default (a press on the banner itself) and a typed
+/// reply, which only the banner takes. None for the shell's own notices, whose actions
 /// are spent with their banner ([`ActionDispatch`]).
 fn list_buttons(n: &Notification) -> Vec<&NotificationAction> {
     if n.shell_owned() {
@@ -1263,6 +1263,18 @@ impl NotifyUi {
                     me.sync_history();
                 }
             });
+            // The last message can still be zooming out as the calendar
+            // closes: unmapped, it never finishes. Not from inside the
+            // unmap, since the placeholder hides the list.
+            let weak = Rc::downgrade(&ui);
+            ui.list.connect_unmap(move |_| {
+                let weak = weak.clone();
+                glib::idle_add_local_once(move || {
+                    if let Some(me) = weak.upgrade() {
+                        me.sync_notification_placeholder();
+                    }
+                });
+            });
         }
         ui.update();
         ui
@@ -1510,7 +1522,9 @@ impl NotifyUi {
     /// The pointer on the shown banner gives it the keyboard (messageTray.js
     /// `_ensureBannerFocused`), until the pointer has left it. Focus already
     /// inside the banner stays where it is, and a dialog of the shell's that
-    /// holds the keyboard keeps it, as GNOME's modal grab does.
+    /// holds the keyboard keeps it, as GNOME's modal grab does. So does an
+    /// open menu, of the shell or an app: the compositor sees to that
+    /// (`exclusive_keyboard_layer`).
     fn focus_hovered(&self) {
         let Some(banner) = self.banner_box.first_child() else {
             return;
@@ -2014,6 +2028,16 @@ impl NotifyUi {
         }
     }
 
+    /// The expanded groups, in order. One that falls back to a single card
+    /// (or goes) forgets it was expanded.
+    fn live_expanded(&self, groups: &[(GroupKey, Vec<u64>)]) -> Vec<GroupKey> {
+        let mut expanded = self.expanded.borrow_mut();
+        expanded.retain(|k| groups.iter().any(|(g, ids)| g == k && ids.len() > 1));
+        let mut keys: Vec<GroupKey> = expanded.iter().cloned().collect();
+        keys.sort();
+        keys
+    }
+
     /// Redraw the calendar's list and its placeholder on change.
     fn refresh_list(self: &Rc<Self>) {
         let Ok(center) = self.center.lock() else {
@@ -2024,24 +2048,18 @@ impl NotifyUi {
         // still exist, but their local callbacks must no longer own state.
         self.local_actions.borrow_mut().retain_history(&center);
         let groups = history_groups(&center);
-        // A group that falls back to one card (or goes) forgets it was
-        // expanded.
-        self.expanded
-            .borrow_mut()
-            .retain(|k| groups.iter().any(|(g, ids)| g == k && ids.len() > 1));
+        let expanded = self.live_expanded(&groups);
         self.cards_expanded
             .borrow_mut()
             .retain(|id| center.history().iter().any(|n| n.id == *id));
-        let mut expanded: Vec<GroupKey> = self.expanded.borrow().iter().cloned().collect();
-        expanded.sort();
         let now = Shown {
             history: center.history().iter().rev().map(|n| n.id).collect(),
             replacements: center.replacements(),
             pending: center
                 .history()
                 .iter()
-                .map(|n| n.pending_actions().len())
-                .sum(),
+                .map(|n| (n.id, n.pending_actions().len()))
+                .collect(),
             expanded,
             dnd: center.dnd(),
         };
@@ -2487,7 +2505,8 @@ impl NotifyUi {
 
     /// One card of the list, alone or in its expanded group: collapsed
     /// until its expand button is pressed. A pressed action takes the
-    /// notification away, as GNOME's `Action.activate` destroys it.
+    /// notification away unless it is resident, as messageTray.js
+    /// `addAction` does.
     fn list_card(self: &Rc<Self>, key: &GroupKey, n: &Notification) -> Card {
         let card = card(n);
         self.open_links(card.body.as_ref(), Rc::default());
@@ -2497,7 +2516,7 @@ impl NotifyUi {
             for action in buttons {
                 let button = gtk::Button::with_label(&action.label);
                 let (me, close) = (Rc::downgrade(self), card.close.downgrade());
-                let (id, key) = (n.id, action.id.clone());
+                let (id, key, resident) = (n.id, action.id.clone(), n.resident());
                 button.connect_clicked(move |_| {
                     let Some(me) = me.upgrade() else {
                         return;
@@ -2505,7 +2524,7 @@ impl NotifyUi {
                     let invoked = me.bus.borrow().invoke_action(id as u32, &key);
                     if let Ok(invoked) = invoked {
                         me.gtk_followup(&invoked);
-                        if let Some(close) = close.upgrade() {
+                        if let Some(close) = close.upgrade().filter(|_| !resident) {
                             close.emit_clicked();
                         }
                     }
@@ -2549,22 +2568,46 @@ impl NotifyUi {
         }
     }
 
-    /// Zoom a list item out over [`MESSAGE_MS`] (`_removeMessage`), then
-    /// remove `ids`. Like `add_item`, animate only an item on screen: an
-    /// unmapped item gets no frames, so its zoom would never finish.
+    /// Remove `ids`, zooming their list item out over [`MESSAGE_MS`]
+    /// (`_removeMessage`). They leave the store at once, as GNOME destroys
+    /// the notification and only its message lingers: a list rebuilt or
+    /// closed meanwhile takes the item, and its animation, with it. Like
+    /// `add_item`, animate only an item on screen.
     fn remove_item(self: &Rc<Self>, item: &crate::transient::MotionBin, ids: Vec<u64>) {
         if !item.is_mapped() {
             self.remove(&ids);
             return;
         }
         item.set_can_target(false);
+        self.forget(&ids);
+        // Keep the refresh from rebuilding the list under the item, unless
+        // something else changed too.
+        if let (Ok(center), Some(shown)) = (self.center.lock(), self.shown.borrow_mut().as_mut()) {
+            shown.history.retain(|id| !ids.contains(id));
+            shown.pending.retain(|(id, _)| !ids.contains(id));
+            shown.expanded = self.live_expanded(&history_groups(&center));
+        }
+        self.history_stale.set(true);
+        self.refresh();
+        if item.parent().is_none() {
+            return;
+        }
         let me = self.clone();
         item.animate(
             &crate::transient::Player::new("message"),
             crate::transient::MESSAGE_MS,
             |_, t| crate::transient::message(t, false),
-            move || me.remove(&ids),
+            move || {
+                me.sync_notification_placeholder();
+                me.sync_history();
+            },
         );
+    }
+
+    /// The placeholder for the notifications the list shows.
+    fn sync_notification_placeholder(&self) {
+        let notifications = self.shown.borrow().as_ref().map_or(0, |s| s.history.len());
+        self.sync_placeholder(notifications);
     }
 
     /// Zoom a new item in while the list is on screen
@@ -2656,9 +2699,8 @@ impl NotifyUi {
             self.remove_media_item(item);
         }
         self.arrange(&self.media_items());
-        let notifications = self.shown.borrow().as_ref().map_or(0, |s| s.history.len());
         // The first player shows the list: its message zooms in on it.
-        self.sync_placeholder(notifications);
+        self.sync_notification_placeholder();
         for item in &added {
             self.zoom_in(item);
         }
@@ -2841,6 +2883,12 @@ impl NotifyUi {
 
     /// Close notifications from the list (and any banner they hold).
     fn remove(self: &Rc<Self>, ids: &[u64]) {
+        self.forget(ids);
+        self.refresh();
+    }
+
+    /// Take notifications out of the store, telling their senders.
+    fn forget(&self, ids: &[u64]) {
         for &id in ids {
             let _ = self
                 .bus
@@ -2851,7 +2899,6 @@ impl NotifyUi {
                 center.remove(id);
             }
         }
-        self.refresh();
     }
 
     fn set_expanded(self: &Rc<Self>, key: &GroupKey, on: bool) {
@@ -4443,12 +4490,39 @@ mod gtk_action_lifecycle_tests {
         None
     }
 
+    /// The card under `root` with that title.
+    fn card_titled(root: &gtk::Widget, title: &str) -> Option<gtk::Widget> {
+        let mut child = root.first_child();
+        while let Some(widget) = child {
+            if let Some(found) = card_titled(&widget, title) {
+                return Some(found);
+            }
+            child = widget.next_sibling();
+        }
+        (root.has_css_class("message") && labels(root).iter().any(|l| l == title))
+            .then(|| root.clone())
+    }
+
     /// Run the main loop for `ms`.
     fn run_for(ms: u64) {
         let end = Instant::now() + Duration::from_millis(ms);
         while Instant::now() < end {
             glib::MainContext::default().iteration(false);
         }
+    }
+
+    /// Run the main loop until `done`: an animation takes as long as the
+    /// machine's load makes it.
+    fn wait_for(what: &str, done: impl Fn() -> bool) {
+        let end = Instant::now() + Duration::from_secs(10);
+        // Wakes the loop, so the deadline holds with nothing to dispatch.
+        let tick =
+            glib::timeout_add_local(Duration::from_millis(5), || glib::ControlFlow::Continue);
+        while !done() {
+            assert!(Instant::now() < end, "timed out: {what}");
+            glib::MainContext::default().iteration(true);
+        }
+        tick.remove();
     }
 
     fn sent(title: &str, body: &str, urgency: Urgency) -> tuna_shell_host::notifications::Incoming {
@@ -4503,9 +4577,8 @@ mod gtk_action_lifecycle_tests {
             Some(close.clone().upcast())
         );
         motion.emit_by_name::<()>("leave", &[]);
-        run_for(BANNER_HIDE_TIMEOUT.as_millis() as u64 + 100);
+        wait_for("the keyboard goes back", || !ui.hover_focus.get());
         assert_eq!(ui.showing.get(), Some(id), "a critical banner stays");
-        assert!(!ui.hover_focus.get(), "the keyboard went back");
         close.emit_clicked();
         settle(ui);
         ui.clear.emit_clicked();
@@ -4531,20 +4604,20 @@ mod gtk_action_lifecycle_tests {
             .unwrap()
             .deliver(sent("First", &long, Urgency::Normal));
         ui.refresh();
-        run_for(300);
         let list = ui.list.clone().upcast::<gtk::Widget>();
+        wait_for("the card is laid out", || {
+            ui.list.is_mapped() && body_label(&list).height() > 0
+        });
         let line = body_label(&list).height();
         let expand = button(&list, "expand");
-        assert!(expand.opacity() > 0.0, "there is more to see");
+        wait_for("there is more to see", || expand.opacity() > 0.0);
         assert!(!button(&list, "Open").is_mapped(), "no actions collapsed");
         expand.emit_clicked();
-        run_for(300);
-        let six = body_label(&list).height();
-        assert!(
-            six > line * 5 && six < line * 7,
-            "expanded, the body has six lines ({six} px, one is {line} px)"
-        );
-        assert!(button(&list, "Open").is_mapped(), "actions expanded");
+        wait_for("expanded, the body has six lines", || {
+            let six = body_label(&list).height();
+            six > line * 5 && six < line * 7
+        });
+        wait_for("actions expanded", || button(&list, "Open").is_mapped());
         // Another app's arrival rebuilds the list; the card stays expanded.
         let other = center
             .lock()
@@ -4556,20 +4629,22 @@ mod gtk_action_lifecycle_tests {
                 ..Default::default()
             });
         ui.refresh();
-        run_for(300);
-        assert!(button(&list, "Open").is_mapped(), "still expanded");
+        wait_for("still expanded", || button(&list, "Open").is_mapped());
         let short = with_class(&list, "message-expand-button").expect("the newest card's");
-        assert_eq!(short.opacity(), 0.0, "a short card has nothing to expand");
+        wait_for("a short card has nothing to expand", || {
+            short.opacity() == 0.0
+        });
         ui.remove(&[other]);
-        run_for(300);
+        wait_for("the card alone, still expanded", || {
+            body_label(&list).height() > line && button(&list, "Open").is_mapped()
+        });
         button(&list, "expand").emit_clicked();
-        run_for(300);
-        assert_eq!(body_label(&list).height(), line, "collapsed again");
-        assert!(!button(&list, "Open").is_mapped());
-        assert!(
-            button(&list, "expand").opacity() > 0.0,
-            "and can expand again"
-        );
+        wait_for("collapsed again", || {
+            body_label(&list).height() == line && !button(&list, "Open").is_mapped()
+        });
+        wait_for("and can expand again", || {
+            button(&list, "expand").opacity() > 0.0
+        });
         // A second one from the app: the collapsed group's top card expands
         // the group and itself, and the group grows with its cards.
         let second = center
@@ -4577,10 +4652,9 @@ mod gtk_action_lifecycle_tests {
             .unwrap()
             .deliver(sent("Second", &long, Urgency::Normal));
         ui.refresh();
-        run_for(300);
         let group = with_class(&list, "collapsed").expect("a collapsed group");
+        wait_for("the group is on screen", || group.is_mapped());
         button(&group, "expand").emit_clicked();
-        run_for(400);
         assert_eq!(ui.expanded.borrow().len(), 1, "the group expanded");
         assert_eq!(*ui.cards_expanded.borrow(), HashSet::from([second]));
         let widget = ui
@@ -4591,27 +4665,122 @@ mod gtk_action_lifecycle_tests {
             .expect("the group")
             .widget
             .clone();
+        // Animated open, it follows its content's height again.
+        wait_for("the group is open", || {
+            widget.max_content_height() == -1
+                && widget.height() > line * 6
+                && widget.height() == widget.measure(gtk::Orientation::Vertical, widget.width()).1
+        });
         let one = widget.height();
         let expander = ui.card_expanders.borrow()[&first].1.clone();
         expander(true, true);
-        run_for(400);
-        assert!(
-            widget.height() >= one + line * 4,
-            "the group grows with its second card ({one} to {})",
-            widget.height()
-        );
+        wait_for("the group grows with its second card", || {
+            widget.height() >= one + line * 4
+        });
         // Collapsing the group collapses its cards.
         assert!(ui.collapse_expanded());
         assert!(ui.cards_expanded.borrow().is_empty());
-        run_for(300);
         ui.remove(&[second]);
-        run_for(300);
-        // A pressed action reaches the sender once and the card goes.
+        let laid_out = || {
+            wait_for("a card is laid out", || {
+                ui.list.is_mapped() && body_label(&list).height() > 0
+            })
+        };
+        let left = || -> Vec<u64> {
+            let center = center.lock().unwrap();
+            center.history().iter().map(|n| n.id).collect()
+        };
+        let emptied = || wait_for("the placeholder", || ui.empty.is_mapped());
+        // A pressed action reaches the sender once and the card goes, with
+        // the list redrawn under it (another sender's Notify) or not.
+        laid_out();
+        assert_eq!(left(), [first]);
         let open = button(&list, "Open");
         open.emit_clicked();
-        run_for(300);
-        assert!(center.lock().unwrap().history().is_empty());
+        assert!(left().is_empty(), "gone as the message starts to leave");
+        assert!(
+            card_titled(&list, "First").is_some_and(|card| card.is_mapped()),
+            "the message is still zooming out"
+        );
         open.emit_clicked();
+        emptied();
+        // One card of an expanded group zooms out inside it before the
+        // other is redrawn as a single card.
+        let pair: Vec<u64> = ["One", "Two"]
+            .map(|title| {
+                let mut center = center.lock().unwrap();
+                center.deliver(sent(title, "Body", Urgency::Normal))
+            })
+            .to_vec();
+        ui.refresh();
+        let key = ui.group_widgets.borrow().keys().next().unwrap().clone();
+        ui.set_expanded(&key, true);
+        let group = ui.group_widgets.borrow()[&key].widget.clone();
+        wait_for("the older card is on screen", || {
+            card_titled(&list, "One").is_some_and(|card| card.is_mapped())
+        });
+        let card = card_titled(&list, "One").expect("the older card");
+        button(&card, "Open").emit_clicked();
+        assert_eq!(left(), pair[1..]);
+        assert!(group.parent().is_some(), "the group stays while it goes");
+        wait_for("a single card is left", || {
+            ui.group_widgets.borrow().is_empty()
+                && card_titled(&list, "Two").is_some_and(|card| card.is_mapped())
+        });
+        ui.remove(&pair);
+        emptied();
+        // A refresh right after the press, with news or without.
+        for news in [false, true] {
+            center
+                .lock()
+                .unwrap()
+                .deliver(sent("Pressed", "Body", Urgency::Normal));
+            ui.refresh();
+            laid_out();
+            button(&list, "Open").emit_clicked();
+            let after = news.then(|| {
+                let mut center = center.lock().unwrap();
+                center.deliver(sent("News", "Body", Urgency::Normal))
+            });
+            ui.refresh();
+            assert_eq!(left(), Vec::from_iter(after));
+            run_for(300);
+            assert_eq!(left(), Vec::from_iter(after), "and stays gone");
+            let text = labels(&list);
+            assert!(!text.iter().any(|l| l == "Pressed"), "{text:?}");
+            assert_eq!(text.iter().any(|l| l == "News"), news, "{text:?}");
+            ui.remove(&Vec::from_iter(after));
+            emptied();
+        }
+        // So too when the calendar closes while the last card is leaving.
+        center
+            .lock()
+            .unwrap()
+            .deliver(sent("Closing", "Body", Urgency::Normal));
+        ui.refresh();
+        laid_out();
+        button(&list, "close").emit_clicked();
+        window.set_visible(false);
+        assert!(left().is_empty());
+        window.present();
+        emptied();
+        // A resident notification's card stays, its action usable again.
+        let resident = center
+            .lock()
+            .unwrap()
+            .deliver(tuna_shell_host::notifications::Incoming {
+                resident: true,
+                ..sent("Resident", "Body", Urgency::Normal)
+            });
+        ui.refresh();
+        laid_out();
+        for _ in 0..2 {
+            button(&list, "Open").emit_clicked();
+            run_for(300);
+            assert_eq!(left(), [resident]);
+        }
+        ui.remove(&[resident]);
+        emptied();
         // The shell's own notices are spent with their banner, so their
         // cards draw no buttons to press after it.
         ui.post_with_actions(
@@ -4623,9 +4792,10 @@ mod gtk_action_lifecycle_tests {
             Urgency::Normal,
             None,
         );
-        run_for(300);
+        wait_for("the shell's own card", || {
+            labels(&list).iter().any(|l| l == "Own")
+        });
         let text = labels(&list);
-        assert!(text.iter().any(|l| l == "Own"), "{text:?}");
         assert!(!text.iter().any(|l| l == "Undo"), "{text:?}");
         ui.clear.emit_clicked();
         window.close();

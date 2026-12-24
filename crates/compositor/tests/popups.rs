@@ -912,6 +912,25 @@ fn map_exclusive_layer(f: &mut Fixture) -> (WlSurface, ZwlrLayerSurfaceV1) {
 
 /// Map the panel's layer surface with `keyboard` interactivity.
 fn map_layer(f: &mut Fixture, keyboard: ClientKeyboard) -> (WlSurface, ZwlrLayerSurfaceV1) {
+    map_named_layer(f, ClientLayer::Top, "tuna-test-panel", keyboard)
+}
+
+/// Map the shell's notification banner, without the keyboard.
+fn map_banner(f: &mut Fixture) -> (WlSurface, ZwlrLayerSurfaceV1) {
+    map_named_layer(
+        f,
+        ClientLayer::Overlay,
+        tuna_shell_control::GTK_BANNERS_NAMESPACE,
+        ClientKeyboard::None,
+    )
+}
+
+fn map_named_layer(
+    f: &mut Fixture,
+    layer: ClientLayer,
+    namespace: &str,
+    keyboard: ClientKeyboard,
+) -> (WlSurface, ZwlrLayerSurfaceV1) {
     let qh = f.queue.handle();
     let wl = f
         .client
@@ -922,8 +941,8 @@ fn map_layer(f: &mut Fixture, keyboard: ClientKeyboard) -> (WlSurface, ZwlrLayer
     let role = f.client.layer_shell.as_ref().unwrap().get_layer_surface(
         &wl,
         None,
-        ClientLayer::Top,
-        "tuna-test-panel".into(),
+        layer,
+        namespace.into(),
         &qh,
         (),
     );
@@ -1140,17 +1159,14 @@ fn a_banner_letting_go_of_the_keyboard_leaves_it_to_the_open_panel_menu() {
     // menu opens and the banner, now hidden, gives the keyboard up. Were
     // it handed to the window, the menu would close.
     let mut f = shell_fixture();
-    let (surface, banner) = map_layer(&mut f, ClientKeyboard::Exclusive);
+    let (surface, banner) = map_banner(&mut f);
+    set_keyboard(&mut f, &surface, &banner, ClientKeyboard::Exclusive);
     let (_panel, panel) = map_layer(&mut f, ClientKeyboard::OnDemand);
     let (menu, popup) = open_popup_on(&mut f, Some(&panel), true);
     let menu = menu.id().protocol_id();
     assert_eq!(f.client.keyboard_focus.last(), Some(&(true, menu)));
     f.client.keyboard_focus.clear();
-    banner.set_keyboard_interactivity(ClientKeyboard::None);
-    surface.commit();
-    for _ in 0..3 {
-        sync(&mut f);
-    }
+    set_keyboard(&mut f, &surface, &banner, ClientKeyboard::None);
     assert!(f.comp.state.popup_grab_active());
     assert_eq!(f.client.keyboard_focus, [], "the menu keeps the keyboard");
     // Its closing hands the keyboard to the window.
@@ -1160,6 +1176,75 @@ fn a_banner_letting_go_of_the_keyboard_leaves_it_to_the_open_panel_menu() {
     }
     let window = f.toplevel_surface.id().protocol_id();
     assert_eq!(f.client.keyboard_focus, [(false, menu), (true, window)]);
+}
+
+fn set_keyboard(
+    f: &mut Fixture,
+    surface: &WlSurface,
+    layer: &ZwlrLayerSurfaceV1,
+    keyboard: ClientKeyboard,
+) {
+    layer.set_keyboard_interactivity(keyboard);
+    surface.commit();
+    for _ in 0..3 {
+        sync(f);
+    }
+}
+
+#[test]
+fn a_hovered_banner_leaves_the_keyboard_to_an_open_menu() {
+    // The pointer comes onto a notification banner while a menu is open:
+    // the panel's quick settings, held on demand or (Ctrl+Alt+Tab)
+    // exclusively, or an application's own. GNOME's menus are modal, so
+    // arrows and Escape stay theirs; the banner's turn is after them.
+    for panel in [
+        Some(ClientKeyboard::OnDemand),
+        Some(ClientKeyboard::Exclusive),
+        None,
+    ] {
+        let mut f = shell_fixture();
+        let (surface, banner) = map_banner(&mut f);
+        let root = panel.map(|keyboard| map_layer(&mut f, keyboard));
+        let (menu, popup) = open_popup_on(&mut f, root.as_ref().map(|(_, role)| role), true);
+        let menu = menu.id().protocol_id();
+        assert_eq!(f.client.keyboard_focus.last(), Some(&(true, menu)));
+        f.client.keyboard_focus.clear();
+        set_keyboard(&mut f, &surface, &banner, ClientKeyboard::Exclusive);
+        assert!(f.comp.state.popup_grab_active());
+        assert_eq!(f.client.keyboard_focus, [], "{panel:?}: the menu keeps it");
+        popup.destroy();
+        for _ in 0..3 {
+            sync(&mut f);
+        }
+        let banner = surface.id().protocol_id();
+        assert_eq!(
+            f.client.keyboard_focus,
+            [(false, menu), (true, banner)],
+            "{panel:?}"
+        );
+    }
+}
+
+#[test]
+fn a_menu_opened_over_a_hovered_banner_keeps_the_keyboard_from_the_panel() {
+    // The banner gives way to the menu, and the panel under that menu asks
+    // for the keyboard exclusively: the menu, not the bar, is what has it.
+    let mut f = shell_fixture();
+    let (surface, banner) = map_banner(&mut f);
+    let (_panel, panel) = map_layer(&mut f, ClientKeyboard::Exclusive);
+    set_keyboard(&mut f, &surface, &banner, ClientKeyboard::Exclusive);
+    assert_eq!(
+        f.client.keyboard_focus.last(),
+        Some(&(true, surface.id().protocol_id()))
+    );
+    let (menu, _popup) = open_popup_on(&mut f, Some(&panel), true);
+    for _ in 0..3 {
+        sync(&mut f);
+    }
+    assert_eq!(
+        f.client.keyboard_focus.last(),
+        Some(&(true, menu.id().protocol_id()))
+    );
 }
 
 #[test]
