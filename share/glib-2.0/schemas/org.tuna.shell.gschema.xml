@@ -507,6 +507,17 @@
         Applies only to the scrolling layout.
       </description>
     </key>
+    <key name="workspaces-without-top-bar" type="as">
+      <default>[]</default>
+      <summary>Named workspaces without the top bar in the scrolling layout</summary>
+      <description>
+        Workspace names from org.gnome.desktop.wm.preferences
+        workspace-names, for example ['Mail']. The top bar is hidden while
+        a workspace with one of these names is active, and no window moves.
+        The toggle-top-bar shortcut shows it there again for the session.
+        Applies only to the scrolling layout.
+      </description>
+    </key>
     <key name="default-column-width" type="d">
       <range min="0.0" max="1.0"/>
       <default>0.5</default>
@@ -525,7 +536,9 @@
         rule names the windows it is for with "app-id", "title" or both,
         and sets at least one of: "default-column-width" for their new
         columns, written as in the key of that name; "open-maximized" and
-        "open-fullscreen", true or false. A name is matched exactly, or
+        "open-fullscreen", true or false; "open-on-workspace", the name of
+        the workspace they open on, which wins over the key of that name.
+        An app id or title is matched exactly, or
         as a regular expression when put between slashes. Each setting
         comes from the last matching rule that sets it; a rule that is
         not valid is skipped. Windows already open stay as they are when
@@ -699,6 +712,16 @@
         Held for longer than that step takes at this speed, they go on
         sliding it until they are released or the strip ends. 0 leaves the
         step alone, as do Reduced Motion and disabled animations.
+      </description>
+    </key>
+    <key name="scripting" type="b">
+      <default>false</default>
+      <summary>Let scripts drive the scrolling layout</summary>
+      <description>
+        Answer org.tuna.Shell.Strip on the session bus: your own programs
+        can focus, move and resize columns, and read the columns' widths
+        and window numbers. Off, and while the session is locked, every
+        call is refused. Flatpak and Snap apps are always refused.
       </description>
     </key>
   </schema>
@@ -1070,6 +1093,14 @@
     <key name="move-column-to-workspace-9" type="as">
       <default>[]</default>
       <summary>Move the column to workspace 9</summary>
+    </key>
+    <key name="move-column-to-new-workspace-below" type="as">
+      <default>[]</default>
+      <summary>Move the column to a new workspace below</summary>
+    </key>
+    <key name="move-column-to-new-workspace-above" type="as">
+      <default>[]</default>
+      <summary>Move the column to a new workspace above</summary>
     </key>
   </schema>
   <!-- The keys org.tuna.shell.wm layout-mode replaced, at their old
@@ -1793,6 +1824,16 @@
         offers Open in Gradia and Extract Text, as the Gradia integration
         extension does. Off by default: GNOME Shell 51's notification has
         no such actions.
+      </description>
+    </key>
+    <key name="interactive-portal" type="b">
+      <default>true</default>
+      <summary>Let apps ask for an interactive screenshot</summary>
+      <description>
+        An app that asks the Screenshot portal for an interactive
+        screenshot opens the screenshot UI, and gets the picture only if
+        the user captures one, as in GNOME Shell 51. Off: such requests
+        fail without showing anything.
       </description>
     </key>
   </schema>

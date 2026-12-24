@@ -4927,36 +4927,60 @@ fn strip_protocol_actions_focus_move_and_resize_columns() {
     let lone = |ids: [u64; 3]| ids.map(|id| (vec![id], 616)).to_vec();
     assert_eq!(reported_strip(&f), (lone([a, b, c]), Some(0)));
 
-    // Focus moves at once, without Super's release, and stops at the ends.
-    for (action, column, focused) in [
-        (FocusColumnRight, 1, b),
-        (FocusColumnRight, 2, c),
-        (FocusColumnRight, 2, c),
-        (FocusColumnLeft, 1, b),
-        (FocusColumnLeft, 0, a),
-        (FocusColumnLeft, 0, a),
+    // Focus moves at once, without Super's release, and stops at the ends,
+    // where the action answers that nothing changed.
+    for (action, changed, column, focused) in [
+        (FocusColumnRight, true, 1, b),
+        (FocusColumnRight, true, 2, c),
+        (FocusColumnRight, false, 2, c),
+        (FocusColumnLeft, true, 1, b),
+        (FocusColumnLeft, true, 0, a),
+        (FocusColumnLeft, false, 0, a),
     ] {
-        assert!(f.manager.strip_action(&mut f.comp.state, action));
+        assert_eq!(
+            f.manager.strip_action(&mut f.comp.state, action),
+            changed,
+            "{action:?} to column {column}"
+        );
         assert_eq!(reported_strip(&f), (lone([a, b, c]), Some(column)));
         assert_eq!(f.manager.model().focused(), Some(focused));
     }
 
     // The focused column moves and keeps the focus.
-    for (action, order, column) in [
-        (MoveColumnRight, [b, a, c], 1),
-        (MoveColumnRight, [b, c, a], 2),
-        (MoveColumnRight, [b, c, a], 2),
-        (MoveColumnLeft, [b, a, c], 1),
+    for (action, changed, order, column) in [
+        (MoveColumnLeft, false, [a, b, c], 0),
+        (MoveColumnRight, true, [b, a, c], 1),
+        (MoveColumnRight, true, [b, c, a], 2),
+        (MoveColumnRight, false, [b, c, a], 2),
+        (MoveColumnLeft, true, [b, a, c], 1),
     ] {
-        assert!(f.manager.strip_action(&mut f.comp.state, action));
+        assert_eq!(
+            f.manager.strip_action(&mut f.comp.state, action),
+            changed,
+            "{action:?} to column {column}"
+        );
         assert_eq!(reported_strip(&f), (lone(order), Some(column)));
         assert_eq!(f.manager.model().focused(), Some(a));
     }
 
     // Widths clamp to 120px and to the work area less a gap on each side.
-    for (asked, width) in [(700, 700), (1, 120), (u32::MAX, 1248), (640, 640)] {
+    // Asking for the width a column has, or for more than it can take twice,
+    // changes nothing.
+    for (asked, changed, width) in [
+        (616, false, 616),
+        (700, true, 700),
+        (700, false, 700),
+        (1, true, 120),
+        (u32::MAX, true, 1248),
+        (2000, false, 1248),
+        (640, true, 640),
+    ] {
         let action = SetColumnWidth { width: asked };
-        assert!(f.manager.strip_action(&mut f.comp.state, action));
+        assert_eq!(
+            f.manager.strip_action(&mut f.comp.state, action),
+            changed,
+            "{action:?}"
+        );
         let columns = vec![(vec![b], 616), (vec![a], width), (vec![c], 616)];
         assert_eq!(reported_strip(&f), (columns, Some(1)));
         assert_eq!(f.manager.geometry(a).unwrap().size.w, width as i32);
@@ -11179,6 +11203,109 @@ fn super_ctrl_b_toggles_the_top_bar_and_moves_nothing() {
     assert!(!f.manager.top_bar_hidden());
 }
 
+/// Scroll mode with alpha, beta and gamma on workspace 0 of 0 to 5, named
+/// `names` by position, and the top bar off on the workspaces `listed`
+/// (`workspaces-without-top-bar`, #2006).
+fn without_top_bar(names: &[&str], listed: &[&str]) -> ThreeFixture {
+    let mut f = three_windows();
+    f.manager.set_motion_allowed(false);
+    assert!(f.manager.set_scroll(&mut f.comp.state, true));
+    assert!(f.manager.set_kept_workspaces(5));
+    tick_compaction(&mut f.manager);
+    assert_eq!(f.manager.model().workspaces(), &[0, 1, 2, 3, 4, 5]);
+    f.manager.focus(&mut f.comp.state, Some(f.id_c));
+    let names = names.iter().map(|name| name.to_string()).collect();
+    f.manager
+        .set_open_on_workspace(std::collections::HashMap::new(), names);
+    list_without_top_bar(&mut f, listed);
+    f
+}
+
+fn list_without_top_bar(f: &mut ThreeFixture, listed: &[&str]) {
+    let listed: Vec<String> = listed.iter().map(|name| name.to_string()).collect();
+    f.manager.set_workspaces_without_top_bar(&listed);
+}
+
+/// Whether the top bar is hidden on `workspace`, which becomes active.
+fn top_bar_hidden_on(f: &mut ThreeFixture, workspace: u32) -> bool {
+    if f.manager.model().active_workspace() != workspace {
+        assert!(f.manager.switch_workspace(&mut f.comp.state, workspace));
+        // The switch drops the empty workspaces; the tick keeps the named.
+        tick_compaction(&mut f.manager);
+    }
+    f.manager.top_bar_hidden()
+}
+
+const TOP_BAR_CHORD: [u32; 3] = [SUPER_LEFT_KEYCODE, CTRL_LEFT_KEYCODE, B_KEYCODE];
+
+/// Every workspace with a listed name goes without the top bar, no other
+/// does, and no window moves for it.
+#[test]
+fn a_listed_workspace_has_no_top_bar_and_no_window_moves() {
+    let mut f = without_top_bar(&["Mail", "Code", " Mail ", "mail", " "], &[]);
+    let before = (rects3(&f), f.manager.strip_offset());
+    for workspace in 0..=5 {
+        assert!(!top_bar_hidden_on(&mut f, workspace), "empty by default");
+    }
+    assert!(!top_bar_hidden_on(&mut f, 0));
+
+    list_without_top_bar(&mut f, &["  Mail", "", " "]);
+    assert!(f.manager.top_bar_hidden(), "live, without a switch");
+    assert_eq!((rects3(&f), f.manager.strip_offset()), before);
+    // Code, another Mail, another case, a blank name, no name.
+    let hidden = [1, 2, 3, 4, 5].map(|workspace| top_bar_hidden_on(&mut f, workspace));
+    assert_eq!(hidden, [false, true, false, false, false]);
+    assert!(top_bar_hidden_on(&mut f, 0));
+    assert_eq!((rects3(&f), f.manager.strip_offset()), before);
+
+    // Only scroll mode hides the bar.
+    f.manager.set_scroll(&mut f.comp.state, false);
+    assert!(!f.manager.top_bar_hidden());
+    f.manager.set_scroll(&mut f.comp.state, true);
+    assert!(f.manager.top_bar_hidden());
+}
+
+/// Super+Ctrl+B on a listed workspace acts on its name alone, and on any
+/// other workspace as if there were no list.
+#[test]
+fn super_ctrl_b_on_a_listed_workspace_changes_that_name_only() {
+    let mut f = without_top_bar(&["Mail", "Code", "Chat"], &["Mail", "Chat"]);
+    let before = (rects3(&f), f.manager.strip_offset());
+    chord3(&mut f, &TOP_BAR_CHORD);
+    assert!(!f.manager.top_bar_hidden(), "brought back");
+    assert_eq!((rects3(&f), f.manager.strip_offset()), before);
+    assert!(!top_bar_hidden_on(&mut f, 1), "the session's choice stays");
+    assert!(top_bar_hidden_on(&mut f, 2), "the other name stays hidden");
+    assert!(!top_bar_hidden_on(&mut f, 0), "remembered");
+
+    // Unlisted: the session-wide choice, which no listed name follows.
+    assert!(!top_bar_hidden_on(&mut f, 1));
+    chord3(&mut f, &TOP_BAR_CHORD);
+    assert!(f.manager.top_bar_hidden());
+    assert!(top_bar_hidden_on(&mut f, 3), "every unlisted workspace");
+    assert!(!top_bar_hidden_on(&mut f, 0));
+    chord3(&mut f, &TOP_BAR_CHORD);
+    assert!(f.manager.top_bar_hidden(), "a second press hides it again");
+    assert!(top_bar_hidden_on(&mut f, 1));
+    chord3(&mut f, &TOP_BAR_CHORD);
+    assert!(!f.manager.top_bar_hidden());
+}
+
+/// A name that leaves the list and returns starts hidden again; one that
+/// stays keeps what the chord chose.
+#[test]
+fn a_name_that_leaves_the_list_forgets_the_top_bar_chord() {
+    let mut f = without_top_bar(&["Mail", "Code"], &["Mail"]);
+    chord3(&mut f, &TOP_BAR_CHORD);
+    assert!(!f.manager.top_bar_hidden());
+    list_without_top_bar(&mut f, &["Code", " Mail "]);
+    assert!(!f.manager.top_bar_hidden(), "still listed");
+    list_without_top_bar(&mut f, &["Code"]);
+    assert!(!f.manager.top_bar_hidden(), "unlisted");
+    list_without_top_bar(&mut f, &["Mail"]);
+    assert!(f.manager.top_bar_hidden(), "the override is gone");
+}
+
 /// The bar never stays hidden where the chord cannot bring it back:
 /// floating mode shows it and sends Super+Ctrl+B to the client.
 #[test]
@@ -15733,24 +15860,43 @@ mod client_resize {
         f: &mut Fixture,
         name: impl FnOnce(&XdgToplevel),
     ) -> (Connection, EventQueue<Client>, Client) {
+        let mut window = map_uncommitted(f, |_| {});
+        first_commit(f, &mut window, name);
+        window
+    }
+
+    /// A toplevel the compositor maps before its first commit, knowing only
+    /// what `name` sends.
+    fn map_uncommitted(
+        f: &mut Fixture,
+        name: impl FnOnce(&XdgToplevel),
+    ) -> (Connection, EventQueue<Client>, Client) {
         let (conn, mut queue, mut client) = connect(&mut f.comp);
         let qh = queue.handle();
         let surface = client.compositor.as_ref().unwrap().create_surface(&qh, ());
         let base = client.xdg_base.as_ref().unwrap();
         let xdg_surface = base.get_xdg_surface(&surface, &qh, ());
         let toplevel = xdg_surface.get_toplevel(&qh, ());
-        client.xdg_surface = Some(xdg_surface);
-        sync_client(&mut f.comp, &conn, &mut queue, &mut client);
-        f.manager.reconcile(&mut f.comp.state);
-
         name(&toplevel);
-        surface.commit();
+        client.xdg_surface = Some(xdg_surface);
         client.surface = Some(surface);
         client.toplevel = Some(toplevel);
         sync_client(&mut f.comp, &conn, &mut queue, &mut client);
         f.manager.reconcile(&mut f.comp.state);
-        sync_client(&mut f.comp, &conn, &mut queue, &mut client);
         (conn, queue, client)
+    }
+
+    /// The client of `window` sends what `name` says, and commits.
+    fn first_commit(
+        f: &mut Fixture,
+        (conn, queue, client): &mut (Connection, EventQueue<Client>, Client),
+        name: impl FnOnce(&XdgToplevel),
+    ) {
+        name(client.toplevel.as_ref().unwrap());
+        client.surface.as_ref().unwrap().commit();
+        sync_client(&mut f.comp, conn, queue, client);
+        f.manager.reconcile(&mut f.comp.state);
+        sync_client(&mut f.comp, conn, queue, client);
     }
 
     #[test]
@@ -15900,6 +16046,287 @@ mod client_resize {
         assert_eq!(f.manager.model().focused(), focused);
         assert!(f.manager.set_fullscreen(&mut f.comp.state, film, false));
         assert_eq!(size(&f, film).0, 1248);
+    }
+
+    /// Scroll mode with alpha focused on 'Home', then 'Mail' and 'Code';
+    /// the `open-on-workspace` key sends `app.code` to 'Code'.
+    fn named_workspaces() -> Fixture {
+        let mut f = super::opening_on_mail();
+        f.manager.set_open_on_workspace(
+            [("app.code".to_owned(), "Code".to_owned())].into(),
+            ["Home", "Mail", "Code"].map(String::from).to_vec(),
+        );
+        f
+    }
+
+    const INBOX_ON_MAIL: &str = "[{'title': <'/Inbox/'>, 'open-on-workspace': <'Mail'>}]";
+
+    #[test]
+    fn strip_window_rule_opens_matching_windows_on_a_named_workspace() {
+        for position in [OpenWindowPosition::Right, OpenWindowPosition::Below] {
+            let mut f = named_workspaces();
+            f.manager.set_open_window_position(position);
+            set_rules(
+                &mut f,
+                "[{'title': <'/Inbox/'>, 'open-on-workspace': <' Mail'>},
+                  {'app-id': <'app.chat'>, 'open-on-workspace': <'Mail'>}]",
+            );
+            let before = super::active_strip(&f);
+            let _inbox = open_app(&mut f, "Inbox (3)", "app.any");
+            let _chat = open_late(&mut f, |toplevel| {
+                toplevel.set_title("chat".to_owned());
+                toplevel.set_app_id("app.chat".to_owned());
+            });
+            let _last = open_late(&mut f, |toplevel| {
+                toplevel.set_title("Inbox (4)".to_owned());
+            });
+            assert_eq!(super::active_strip(&f), before, "{position:?}");
+            let ids = ["Inbox (3)", "chat", "Inbox (4)"].map(|title| id_of(&f, title));
+            assert_eq!(ids.map(|id| workspace_of(&f, id)), [1; 3], "{position:?}");
+
+            let _other = open_app(&mut f, "gamma", "app.any");
+            let other = id_of(&f, "gamma");
+            assert_eq!(workspace_of(&f, other), 0, "no rule matches");
+            assert_eq!(f.manager.model().focused(), Some(other));
+
+            // There, a column of its own each, in the order they opened.
+            assert!(f.manager.switch_workspace(&mut f.comp.state, 1));
+            let columns = ids.map(|id| f.manager.geometry(id).unwrap());
+            assert!(
+                columns.windows(2).all(|pair| {
+                    pair[0].loc.x < pair[1].loc.x
+                        && pair[0].loc.y == pair[1].loc.y
+                        && pair[0].size == pair[1].size
+                }),
+                "{position:?}: {columns:?}"
+            );
+        }
+    }
+
+    /// The title at the first commit decides, although the app id came, and
+    /// `open-on-workspace` was asked, before it.
+    #[test]
+    fn strip_window_rule_opens_on_a_workspace_by_a_late_title_once() {
+        let mut f = named_workspaces();
+        set_rules(
+            &mut f,
+            "[{'title': <'/Inbox/'>, 'open-on-workspace': <'Mail'>},
+              {'title': <'untitled'>, 'open-on-workspace': <'Code'>},
+              {'title': <'Later'>, 'open-on-workspace': <'Code'>}]",
+        );
+        let before = super::active_strip(&f);
+        let mut inbox = map_uncommitted(&mut f, |toplevel| {
+            toplevel.set_app_id("app.any".to_owned());
+        });
+        let id = id_of(&f, "untitled");
+        assert_eq!(workspace_of(&f, id), 0, "not before the first commit");
+        first_commit(&mut f, &mut inbox, |toplevel| {
+            toplevel.set_title("Inbox".to_owned());
+        });
+        assert_eq!(workspace_of(&f, id), 1);
+        assert_eq!(super::active_strip(&f), before);
+
+        // Also as the last window there closes.
+        let next = map_uncommitted(&mut f, |_| {});
+        let id = id_of(&f, "untitled");
+        drop(inbox);
+        let mut inbox = next;
+        first_commit(&mut f, &mut inbox, |toplevel| {
+            toplevel.set_title("Inbox".to_owned());
+        });
+        assert_eq!(
+            f.manager.model().windows().count(),
+            3,
+            "the first one is gone"
+        );
+        assert_eq!(workspace_of(&f, id), 1);
+
+        // Neither a rename nor new rules move an open window.
+        first_commit(&mut f, &mut inbox, |toplevel| {
+            toplevel.set_title("Later".to_owned());
+            toplevel.set_app_id("app.code".to_owned());
+        });
+        assert_eq!(workspace_of(&f, id), 1);
+        let mut plain = open_late(&mut f, |toplevel| toplevel.set_title("plain".to_owned()));
+        let id = id_of(&f, "plain");
+        first_commit(&mut f, &mut plain, |toplevel| {
+            toplevel.set_title("Inbox".to_owned());
+        });
+        assert_eq!(workspace_of(&f, id), 0);
+        set_rules(&mut f, INBOX_ON_MAIL);
+        f.manager.reconcile(&mut f.comp.state);
+        assert_eq!(workspace_of(&f, id), 0);
+    }
+
+    /// The rule decides over the key, whether the key was asked before the
+    /// title came or not, and even if the rule's workspace does not exist.
+    #[test]
+    fn strip_window_rule_workspace_wins_over_open_on_workspace() {
+        let name = |toplevel: &XdgToplevel| {
+            toplevel.set_title("Inbox".to_owned());
+            toplevel.set_app_id("app.code".to_owned());
+        };
+        for position in [OpenWindowPosition::Right, OpenWindowPosition::Below] {
+            for (named, expected) in [("Mail", 1), ("Code", 2), ("Home", 0), ("Far", 0)] {
+                for key_first in [false, true] {
+                    let case = format!("{position:?} {named} key first {key_first}");
+                    let mut f = named_workspaces();
+                    f.manager.set_open_window_position(position);
+                    let before = super::active_strip(&f);
+                    // How a window that nothing sends away opens.
+                    let mut usual = named_workspaces();
+                    usual.manager.set_open_window_position(position);
+                    let _usual = open_late(&mut usual, |toplevel| {
+                        toplevel.set_title("Inbox".to_owned());
+                    });
+                    set_rules(
+                        &mut f,
+                        &format!("[{{'title': <'Inbox'>, 'open-on-workspace': <'{named}'>}}]"),
+                    );
+                    let mut window = map_uncommitted(&mut f, |toplevel| {
+                        if key_first {
+                            toplevel.set_app_id("app.code".to_owned());
+                        }
+                    });
+                    let id = id_of(&f, "untitled");
+                    assert_eq!(workspace_of(&f, id), if key_first { 2 } else { 0 });
+                    first_commit(&mut f, &mut window, name);
+                    assert_eq!(workspace_of(&f, id), expected, "{case}");
+                    if expected == 0 {
+                        assert_eq!(f.manager.model().focused(), Some(id), "{case}");
+                        let opened = id_of(&usual, "Inbox");
+                        assert_eq!(
+                            [f.id_a, f.id_b, id].map(|id| f.manager.geometry(id)),
+                            [usual.id_a, usual.id_b, opened].map(|id| usual.manager.geometry(id)),
+                            "{case}: opens as usual"
+                        );
+                    } else {
+                        assert_eq!(super::active_strip(&f), before, "{case}");
+                    }
+                    // The key does not move it later either.
+                    first_commit(&mut f, &mut window, name);
+                    assert_eq!(workspace_of(&f, id), expected, "{case}");
+                }
+            }
+        }
+        // Without such a rule the key decides.
+        let mut f = named_workspaces();
+        set_rules(&mut f, INBOX_ON_MAIL);
+        let _code = open_app(&mut f, "main.rs", "app.code");
+        assert_eq!(workspace_of(&f, id_of(&f, "main.rs")), 2);
+    }
+
+    #[test]
+    fn strip_window_rule_workspace_leaves_a_window_the_user_moved() {
+        for app in ["app.any", "app.code"] {
+            for to in [0, 2, 3] {
+                let mut f = named_workspaces();
+                set_rules(&mut f, INBOX_ON_MAIL);
+                let mut window =
+                    map_uncommitted(&mut f, |toplevel| toplevel.set_app_id(app.to_owned()));
+                let id = id_of(&f, "untitled");
+                assert!(f.manager.move_to_workspace(&mut f.comp.state, id, to));
+                first_commit(&mut f, &mut window, |toplevel| {
+                    toplevel.set_title("Inbox".to_owned());
+                });
+                assert_eq!(workspace_of(&f, id), to, "{app}");
+            }
+        }
+    }
+
+    /// The other settings apply on the workspace the rule names, also to a
+    /// window that shared the focused column until its title came.
+    #[test]
+    fn strip_window_rule_workspace_combines_with_the_other_settings() {
+        for position in [OpenWindowPosition::Right, OpenWindowPosition::Below] {
+            for late in [false, true] {
+                let case = format!("{position:?} late {late}");
+                let mut f = named_workspaces();
+                f.manager.set_open_window_position(position);
+                set_rules(
+                    &mut f,
+                    "[{'title': <'/Inbox/'>, 'open-on-workspace': <'Mail'>,
+                       'default-column-width': <0.75>},
+                      {'title': <'Inbox big'>, 'open-maximized': <true>},
+                      {'title': <'Inbox film'>, 'open-fullscreen': <true>}]",
+                );
+                let before = super::active_strip(&f);
+                // Kept open: 'Mail' is forgotten while it is empty.
+                let mut open = Vec::new();
+                for (title, opened, under) in [
+                    ("Inbox", (932, 736), None),
+                    ("Inbox big", (1248, 736), None),
+                    ("Inbox film", (1280, 800), Some((932, 736))),
+                ] {
+                    let (conn, queue, client) = if late {
+                        open_late(&mut f, |toplevel| toplevel.set_title(title.to_owned()))
+                    } else {
+                        let (conn, queue, client, _) = open_app(&mut f, title, "app.any");
+                        (conn, queue, client)
+                    };
+                    let id = id_of(&f, title);
+                    assert_eq!(workspace_of(&f, id), 1, "{case} {title}");
+                    assert_eq!(size(&f, id), opened, "{case} {title}");
+                    assert_eq!(client.configure_sizes.last(), Some(&opened), "{case}");
+                    assert_eq!(super::active_strip(&f), before, "{case} {title}");
+                    if let Some(under) = under {
+                        assert!(told(&client).1, "{case}");
+                        assert!(f.manager.set_fullscreen(&mut f.comp.state, id, false));
+                        assert_eq!(size(&f, id), under, "{case}");
+                    }
+                    open.push((conn, queue, client));
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn strip_window_rule_workspace_leaves_a_dialog_with_its_parent() {
+        let mut f = named_workspaces();
+        set_rules(&mut f, INBOX_ON_MAIL);
+        let (conn, mut queue, mut client, _) = open_app(&mut f, "parent", "app.any");
+        let qh = queue.handle();
+        let surface = client.compositor.as_ref().unwrap().create_surface(&qh, ());
+        let base = client.xdg_base.as_ref().unwrap();
+        let xdg_surface = base.get_xdg_surface(&surface, &qh, ());
+        let dialog = xdg_surface.get_toplevel(&qh, ());
+        dialog.set_title("Inbox".to_owned());
+        dialog.set_parent(client.toplevel.as_ref());
+        surface.commit();
+        sync_client(&mut f.comp, &conn, &mut queue, &mut client);
+        f.manager.reconcile(&mut f.comp.state);
+        let id = id_of(&f, "Inbox");
+        assert_eq!(workspace_of(&f, id), 0);
+        assert_eq!(f.manager.model().focused(), Some(id));
+    }
+
+    /// As with the key, the activation of an app's launch does not take
+    /// focus, even if it comes with the first commit.
+    #[test]
+    fn strip_window_rule_workspace_ignores_the_launch_activation() {
+        for late in [false, true] {
+            let mut f = named_workspaces();
+            set_rules(&mut f, INBOX_ON_MAIL);
+            let before = super::active_strip(&f);
+            let mut window = map_uncommitted(&mut f, |toplevel| {
+                if !late {
+                    toplevel.set_title("Inbox".to_owned());
+                }
+            });
+            let (conn, queue, client) = &mut window;
+            client
+                .toplevel
+                .as_ref()
+                .unwrap()
+                .set_title("Inbox".to_owned());
+            client.surface.as_ref().unwrap().commit();
+            sync_client(&mut f.comp, conn, queue, client);
+            super::activate_last(&mut f, std::time::Instant::now());
+            let id = id_of(&f, "Inbox");
+            assert_eq!(workspace_of(&f, id), 1, "late {late}");
+            assert_eq!(super::active_strip(&f), before, "late {late}");
+            assert!(f.manager.demands_attention(id), "late {late}");
+        }
     }
 
     #[test]
@@ -21710,6 +22137,8 @@ fn further_strip_actions_have_no_chord_by_default() {
         "move-column-to-workspace-7",
         "move-column-to-workspace-8",
         "move-column-to-workspace-9",
+        "move-column-to-new-workspace-below",
+        "move-column-to-new-workspace-above",
     ] {
         bind_strip_keys(&mut f, &[(key, &["<Super>j"])]);
         assert!(
@@ -22031,6 +22460,243 @@ fn strip_column_moves_whole_to_the_previous_and_a_numbered_workspace() {
     for key in [STRIP_J_KEYCODE, STRIP_K_KEYCODE, Y_KEYCODE, U_KEYCODE] {
         assert!(!f.client_a.keys.contains(&(key, true)), "consumed");
     }
+}
+
+/// `move-column-to-new-workspace-below` on Super+K and `-above` on Super+Y,
+/// with `focus-workspace-previous` on Super+J.
+fn bind_new_workspace_keys(f: &mut ThreeFixture) {
+    bind_strip_keys(
+        f,
+        &[
+            ("move-column-to-new-workspace-below", &["<Super>k"]),
+            ("move-column-to-new-workspace-above", &["<Super>y"]),
+            ("focus-workspace-previous", &["<Super>j"]),
+        ],
+    );
+}
+
+const NEW_BELOW_KEYCODE: u32 = STRIP_K_KEYCODE;
+const NEW_ABOVE_KEYCODE: u32 = 21;
+
+/// The last action of #2003: a shared column goes whole, sizes and dialog
+/// included, to a workspace inserted next to the active one. Focus follows,
+/// and the workspace it left is the previous one.
+#[test]
+fn strip_column_moves_whole_to_a_new_workspace_below_and_above() {
+    for (key, column_on, c_on) in [(NEW_BELOW_KEYCODE, 1, 0), (NEW_ABOVE_KEYCODE, 0, 1)] {
+        let mut f = shared_strip_key_fixture();
+        bind_new_workspace_keys(&mut f);
+        let a = f.id_a;
+        super_tap(&mut f, R_KEYCODE);
+        chord3(&mut f, &SHORTER_CHORD);
+        let (dialog, _surface, _xdg, _top) = map_strip_dialog(&mut f, "column dialog");
+        assert!(f.manager.focus(&mut f.comp.state, Some(a)));
+        let shape = rects3(&f);
+        assert_ne!(shape[0].size.h, shape[1].size.h, "A has its own height");
+        assert_ne!(shape[0].size.w, shape[2].size.w, "and its column a width");
+        clear_three(&mut f);
+
+        super_tap(&mut f, key);
+        for _ in 0..2 {
+            assert_eq!(workspaces3(&f), ([column_on, column_on, c_on], column_on));
+            let dialog_on = f.manager.model().window(dialog).unwrap().workspace;
+            assert_eq!(dialog_on, column_on);
+            assert_eq!(f.manager.model().focused(), Some(a));
+            assert_eq!(rects3(&f)[..2], shape[..2], "the column keeps its shape");
+            assert_centered_on(&f.manager, dialog, a);
+            // Nor does the next tick undo it.
+            tick_compaction(&mut f.manager);
+            f.manager.reconcile(&mut f.comp.state);
+        }
+        assert_eq!(f.manager.model().workspaces(), &[0, 1, 2]);
+
+        super_tap(&mut f, STRIP_J_KEYCODE);
+        assert_eq!(f.manager.model().active_workspace(), c_on);
+        assert_eq!(f.manager.model().focused(), Some(f.id_c));
+        super_tap(&mut f, STRIP_J_KEYCODE);
+        assert_eq!(workspaces3(&f), ([column_on, column_on, c_on], column_on));
+
+        sync_three(&mut f);
+        for client in [&f.client_a, &f.client_b, &f.client_c] {
+            assert!(!client.keys.contains(&(key, true)), "consumed");
+        }
+    }
+}
+
+/// The view slides to the new workspace in both directions, though the one
+/// above takes the index the view was on.
+#[test]
+fn the_view_slides_to_a_new_workspace_below_and_above() {
+    for key in [NEW_BELOW_KEYCODE, NEW_ABOVE_KEYCODE] {
+        let mut f = two_strips();
+        bind_new_workspace_keys(&mut f);
+        let slide = |f: &mut ThreeFixture, at: u64| {
+            f.manager.observe_workspace_slide(
+                1280,
+                tuna_shell_control::motion::MotionPolicy::default(),
+                false,
+                std::time::Duration::from_millis(at),
+            );
+            f.manager.workspace_slide().running()
+        };
+        assert!(!slide(&mut f, 0));
+        super_tap(&mut f, key);
+        assert!(slide(&mut f, 16));
+    }
+}
+
+/// A workspace inserted between two shifts the later one, with its shown
+/// desktop and an empty workspace's grace.
+#[test]
+fn a_new_workspace_for_a_column_shifts_the_later_ones() {
+    for (key, on) in [
+        (NEW_BELOW_KEYCODE, ([1, 0, 2], 1)),
+        (NEW_ABOVE_KEYCODE, ([0, 1, 2], 0)),
+    ] {
+        let mut f = two_strips();
+        bind_new_workspace_keys(&mut f);
+        let a = f.id_a;
+        assert!(f.manager.switch_workspace(&mut f.comp.state, 1));
+        assert!(f.manager.toggle_show_desktop(&mut f.comp.state));
+        assert!(f.manager.switch_workspace(&mut f.comp.state, 0));
+        assert!(f.manager.focus(&mut f.comp.state, Some(a)));
+        super_tap(&mut f, key);
+        assert_eq!(workspaces3(&f), on);
+        assert_eq!(
+            [0, 1, 2].map(|workspace| f.manager.showing_desktop(workspace)),
+            [false, false, true]
+        );
+        tick_compaction(&mut f.manager);
+        assert_eq!(workspaces3(&f), on);
+    }
+
+    // The empty workspace just left stays between A's and C's.
+    let mut f = two_strips();
+    bind_new_workspace_keys(&mut f);
+    let (a, c) = (f.id_a, f.id_c);
+    assert!(f.manager.move_to_workspace(&mut f.comp.state, c, 2));
+    assert!(f.manager.switch_workspace(&mut f.comp.state, 1));
+    assert!(f.manager.switch_workspace(&mut f.comp.state, 0));
+    assert!(f.manager.focus(&mut f.comp.state, Some(a)));
+    super_tap(&mut f, NEW_BELOW_KEYCODE);
+    assert_eq!(workspaces3(&f), ([1, 0, 3], 1));
+    tick_compaction(&mut f.manager);
+    assert_eq!(workspaces3(&f), ([1, 0, 3], 1));
+}
+
+/// Each workspace's strip offset follows it through the insertion.
+#[test]
+fn a_new_workspace_for_a_column_keeps_the_other_views() {
+    for (key, column_on, origin) in [(NEW_BELOW_KEYCODE, 2, 1), (NEW_ABOVE_KEYCODE, 1, 2)] {
+        let mut f = three_windows();
+        let mut later = Vec::new();
+        for title in ["delta", "epsilon", "zeta"] {
+            let (conn, mut queue, mut client) = connect(&mut f.comp);
+            map_toplevel(&mut f.comp, &conn, &mut queue, &mut client, title);
+            f.manager.reconcile(&mut f.comp.state);
+            sync_client(&mut f.comp, &conn, &mut queue, &mut client);
+            let id = f
+                .manager
+                .model()
+                .windows()
+                .find(|window| window.title == title)
+                .unwrap()
+                .id;
+            later.push((id, conn, queue, client));
+        }
+        f.manager.set_motion_allowed(false);
+        f.manager.set_strip_preferences(
+            &mut f.comp.state,
+            24,
+            vec![1.0],
+            CenterFocusedColumn::Never,
+        );
+        assert!(f.manager.set_scroll(&mut f.comp.state, true));
+        // Delta on 0, A, B and C on 1, epsilon and zeta on 2.
+        for (id, on) in [
+            (f.id_a, 1),
+            (f.id_b, 1),
+            (f.id_c, 1),
+            (later[1].0, 2),
+            (later[2].0, 2),
+        ] {
+            assert!(f.manager.move_to_workspace(&mut f.comp.state, id, on));
+        }
+        tick_compaction(&mut f.manager);
+        assert!(f.manager.switch_workspace(&mut f.comp.state, 2));
+        super_tap(&mut f, R_KEYCODE);
+        let to = 200.0 - f.manager.strip_offset();
+        assert!(f.manager.scroll_strip_view(&mut f.comp.state, to));
+        assert!(f.manager.switch_workspace(&mut f.comp.state, 1));
+        // B is wide, so that the strip still overflows without A.
+        let (a, b) = (f.id_a, f.id_b);
+        assert!(f.manager.focus(&mut f.comp.state, Some(b)));
+        super_tap(&mut f, R_KEYCODE);
+        assert!(f.manager.focus(&mut f.comp.state, Some(a)));
+        let to = 40.0 - f.manager.strip_offset();
+        assert!(f.manager.scroll_strip_view(&mut f.comp.state, to));
+
+        bind_new_workspace_keys(&mut f);
+        super_tap(&mut f, key);
+        assert_eq!(workspaces3(&f), ([column_on, origin, origin], column_on));
+        assert_eq!(f.manager.strip_offset(), 0.0, "alone on its workspace");
+        for (workspace, offset) in [(3, 200.0), (origin, 40.0)] {
+            assert!(f.manager.switch_workspace(&mut f.comp.state, workspace));
+            assert_eq!(f.manager.strip_offset(), offset, "workspace {workspace}");
+        }
+    }
+}
+
+/// Nothing changes, and the key is still consumed, when the column has its
+/// workspace to itself, nothing in the strip has focus, or the workspace
+/// count is fixed.
+#[test]
+fn a_new_workspace_needs_a_column_with_company_and_a_dynamic_count() {
+    let unchanged = |f: &mut ThreeFixture, why: &str| {
+        clear_three(f);
+        let (revision, before) = (f.manager.model().revision(), rects3(f));
+        for key in [NEW_BELOW_KEYCODE, NEW_ABOVE_KEYCODE] {
+            super_tap(f, key);
+            assert_eq!(f.manager.model().revision(), revision, "{why}");
+            assert_eq!(rects3(f), before, "{why}");
+        }
+        sync_three(f);
+        for client in [&f.client_a, &f.client_b, &f.client_c] {
+            for key in [NEW_BELOW_KEYCODE, NEW_ABOVE_KEYCODE] {
+                assert!(!client.keys.contains(&(key, true)), "{why}: consumed");
+            }
+        }
+    };
+
+    // A and B share the only column, A with a dialog.
+    let mut f = shared_strip_key_fixture();
+    bind_new_workspace_keys(&mut f);
+    let (a, c) = (f.id_a, f.id_c);
+    let (_dialog, _surface, _xdg, _top) = map_strip_dialog(&mut f, "column dialog");
+    assert!(f.manager.focus(&mut f.comp.state, Some(a)));
+    assert!(f.manager.move_to_workspace(&mut f.comp.state, c, 1));
+    unchanged(&mut f, "a lone column");
+    // A window on all workspaces is no company.
+    assert!(f.manager.move_to_workspace(&mut f.comp.state, c, 0));
+    assert!(f.manager.window_action(
+        &mut f.comp.state,
+        c,
+        tuna_shell_control::WindowAction::ToggleSticky
+    ));
+    assert!(f.manager.focus(&mut f.comp.state, Some(a)));
+    unchanged(&mut f, "a lone column and a sticky window");
+
+    let mut f = shared_strip_key_fixture();
+    bind_new_workspace_keys(&mut f);
+    f.manager.model_mut().set_fixed_workspace_count(Some(4));
+    unchanged(&mut f, "a fixed count");
+
+    let mut f = three_columns_on_b();
+    bind_new_workspace_keys(&mut f);
+    chord3(&mut f, &FLOAT_CHORD);
+    unchanged(&mut f, "a floating window");
+    assert!(f.manager.focus(&mut f.comp.state, None));
+    unchanged(&mut f, "no focus");
 }
 
 #[test]

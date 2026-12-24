@@ -71,6 +71,7 @@ const KEY_STRUT_TOP: &str = "strut-top";
 const KEY_STRUT_BOTTOM: &str = "strut-bottom";
 const KEY_PRESET_COLUMN_WIDTHS: &str = "preset-column-widths";
 const KEY_INSERT_HINT: &str = "insert-hint";
+const KEY_SCRIPTING: &str = "scripting";
 const KEY_MOVE_LEAVES_LAYOUT: &str = "move-leaves-layout";
 const KEY_EDGE_PREVIEW_ENABLE: &str = "edge-preview-enable";
 const KEY_EDGE_PREVIEW_SCALE: &str = "edge-preview-scale";
@@ -79,6 +80,7 @@ const KEY_EDGE_PREVIEW_TIMEOUT_ENABLE: &str = "edge-preview-timeout-enable";
 const KEY_EDGE_PREVIEW_TIMEOUT: &str = "edge-preview-timeout";
 const KEY_KEEP_NAMED_WORKSPACES: &str = "keep-named-workspaces";
 const KEY_OPEN_ON_WORKSPACE: &str = "open-on-workspace";
+const KEY_WORKSPACES_WITHOUT_TOP_BAR: &str = "workspaces-without-top-bar";
 const KEY_SELECTION_BORDER_SIZE: &str = "selection-border-size";
 const KEY_SELECTION_BORDER_RADIUS: &str = "selection-border-radius";
 const KEY_FOCUS_RING_WIDTH: &str = "focus-ring-width";
@@ -182,6 +184,15 @@ impl RawWmPreferences {
             .iter()
             .rposition(|name| keep && !name.trim().is_empty())
             .map_or(0, |last| (last + 1).min(MAX_KEPT_WORKSPACES) as u32)
+    }
+
+    /// Whether `scripting` lets scripts use `org.tuna.Shell.Strip` (#2014);
+    /// off when the schema or the key is missing.
+    pub(crate) fn strip_scripting(&self) -> bool {
+        self.strip
+            .as_ref()
+            .and_then(|strip| strip.scripting)
+            .unwrap_or(false)
     }
 }
 
@@ -301,6 +312,9 @@ pub(crate) struct RawStripSettings {
     /// `open-on-workspace`, app id to workspace name; `None` when the
     /// schema lacks it.
     pub(crate) open_on_workspace: Option<HashMap<String, String>>,
+    /// `workspaces-without-top-bar`, workspace names; `None` when the
+    /// schema lacks it.
+    pub(crate) workspaces_without_top_bar: Option<Vec<String>>,
     /// `default-column-width`; `None` when the schema lacks it.
     pub(crate) default_column_width: Option<f64>,
     /// `window-rules`, unparsed; `None` when the schema lacks it.
@@ -311,6 +325,8 @@ pub(crate) struct RawStripSettings {
     pub(crate) animations: Option<AnimationKeys>,
     /// `drift-speed`; `None` when the schema lacks it.
     pub(crate) drift_speed: Option<i32>,
+    /// `scripting`; `None` when the schema lacks it.
+    pub(crate) scripting: Option<bool>,
 }
 
 #[derive(Clone, Copy)]
@@ -804,6 +820,8 @@ struct GioReader {
     strip_keep_named: bool,
     /// Whether `strip` has `open-on-workspace` (strings by string).
     strip_open_on: bool,
+    /// Whether `strip` has `workspaces-without-top-bar` (strings).
+    strip_without_top_bar: bool,
     /// Whether `strip` has `default-column-width` (a double).
     strip_default_width: bool,
     /// Whether `strip` has `window-rules` (an array of dictionaries).
@@ -814,6 +832,8 @@ struct GioReader {
     strip_animations: bool,
     /// Whether `strip` has `drift-speed` (an integer).
     strip_drift_speed: bool,
+    /// Whether `strip` has `scripting` (a boolean).
+    strip_scripting: bool,
     /// `org.gnome.desktop.a11y.interface`, when it has `high-contrast`.
     a11y: Option<gio::Settings>,
     /// `org.tuna.shell.mosaic`, when installed with `overflow`.
@@ -1066,6 +1086,8 @@ impl GioReader {
         self.strip_presets = self.strip.is_some()
             && strip
                 .is_some_and(|schema| schema_matches(schema, &[(KEY_PRESET_COLUMN_WIDTHS, "ad")]));
+        self.strip_scripting = self.strip.is_some()
+            && strip.is_some_and(|schema| schema_matches(schema, &[(KEY_SCRIPTING, "b")]));
         self.strip_insert_hint = self.strip.is_some()
             && strip.is_some_and(|schema| schema_matches(schema, &[(KEY_INSERT_HINT, "b")]));
         self.strip_move_leaves_layout = self.strip.is_some()
@@ -1089,6 +1111,10 @@ impl GioReader {
         self.strip_open_on = self.strip.is_some()
             && strip
                 .is_some_and(|schema| schema_matches(schema, &[(KEY_OPEN_ON_WORKSPACE, "a{ss}")]));
+        self.strip_without_top_bar = self.strip.is_some()
+            && strip.is_some_and(|schema| {
+                schema_matches(schema, &[(KEY_WORKSPACES_WITHOUT_TOP_BAR, "as")])
+            });
         self.strip_default_width = self.strip.is_some()
             && strip
                 .is_some_and(|schema| schema_matches(schema, &[(KEY_DEFAULT_COLUMN_WIDTH, "d")]));
@@ -1179,11 +1205,13 @@ impl GioReader {
             strip_edge_previews: false,
             strip_keep_named: false,
             strip_open_on: false,
+            strip_without_top_bar: false,
             strip_default_width: false,
             window_rules: false,
             strip_hover_max_scroll: false,
             strip_animations: false,
             strip_drift_speed: false,
+            strip_scripting: false,
             a11y: None,
             mosaic: None,
             launcher: None,
@@ -1469,6 +1497,11 @@ impl NativeReader for GioReader {
                 } else {
                     None
                 },
+                scripting: if self.strip_scripting {
+                    Some(strip.value(KEY_SCRIPTING).get::<bool>().ok_or_else(error)?)
+                } else {
+                    None
+                },
                 insert_hint: if self.strip_insert_hint {
                     Some(
                         strip
@@ -1523,6 +1556,16 @@ impl NativeReader for GioReader {
                         strip
                             .value(KEY_OPEN_ON_WORKSPACE)
                             .get::<HashMap<String, String>>()
+                            .ok_or_else(error)?,
+                    )
+                } else {
+                    None
+                },
+                workspaces_without_top_bar: if self.strip_without_top_bar {
+                    Some(
+                        strip
+                            .value(KEY_WORKSPACES_WITHOUT_TOP_BAR)
+                            .get::<Vec<String>>()
                             .ok_or_else(error)?,
                     )
                 } else {
@@ -2150,6 +2193,7 @@ mod tests {
             (KEY_EDGE_PREVIEW_TIMEOUT, "250"),
             (KEY_KEEP_NAMED_WORKSPACES, "true"),
             (KEY_OPEN_ON_WORKSPACE, "{'org.gnome.Geary': 'Mail'}"),
+            (KEY_WORKSPACES_WITHOUT_TOP_BAR, "['Mail']"),
             (KEY_DEFAULT_COLUMN_WIDTH, "0.25"),
             (
                 KEY_WINDOW_RULES,
@@ -2170,6 +2214,7 @@ mod tests {
             (KEY_WINDOW_OPEN_ANIMATION, "'off'"),
             (KEY_WINDOW_CLOSE_ANIMATION, "'spring'"),
             (KEY_DRIFT_SPEED, "5"),
+            (KEY_SCRIPTING, "true"),
         ];
         // Keys only the GTK shell reads; its `workspace_names` tests cover them.
         const SHELL_ONLY: &[&str] = &["workspace-colors"];
@@ -2229,6 +2274,7 @@ mod tests {
             last.open_on_workspace,
             Some(HashMap::from([("org.gnome.Geary".into(), "Mail".into())]))
         );
+        assert_eq!(last.workspaces_without_top_bar, Some(vec!["Mail".into()]));
         // The selection's size and radius each read their own key.
         assert_eq!(
             last.selection_style
@@ -2427,6 +2473,83 @@ mod tests {
                 .unwrap();
             assert_eq!(strip.drift_speed, speed);
             assert_eq!(strip.animations, Some(AnimationKeys::default()));
+            retire(&reader);
+        }
+    }
+
+    /// The switch of the strip's D-Bus interface (#2014) ships off, is
+    /// followed live both ways, and is off in a schema from before it.
+    #[test]
+    fn strip_scripting_is_off_by_default_and_followed_live() {
+        let shipped = include_str!("../../../share/glib-2.0/schemas/org.tuna.shell.gschema.xml");
+        let (before, rest) = shipped.split_once("<key name=\"scripting\"").unwrap();
+        let (_, after) = rest.split_once("</key>").unwrap();
+        for (schema, has_key) in [
+            (shipped.to_owned(), true),
+            (format!("{before}{after}"), false),
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            std::fs::write(dir.path().join("ship.gschema.xml"), schema).unwrap();
+            compile(
+                dir.path(),
+                &format!("<schemalist>{ENUM_XML}{WM_XML}</schemalist>"),
+            );
+            let (wake, mut loop_) = wake_loop();
+            let poll_at = Instant::now();
+            let reader = gio_reader(&wake, dir.path().to_path_buf(), false, false);
+            let mut read = completed(&reader, &mut loop_, poll_at);
+            assert!(!read.strip_scripting());
+            assert_eq!(
+                read.strip.as_ref().unwrap().scripting,
+                has_key.then_some(false)
+            );
+            for on in [true, false].into_iter().filter(|_| has_key) {
+                let source = glib::idle_source_new(None, glib::Priority::DEFAULT, move || {
+                    LOCAL.with(|local| {
+                        let local = local.borrow();
+                        let native = local.as_ref().unwrap().native.as_ref().unwrap();
+                        native.set_strip_key(KEY_SCRIPTING, if on { "true" } else { "false" });
+                    });
+                    glib::ControlFlow::Break
+                });
+                source.attach(Some(&reader.shared.context));
+                read = completed(&reader, &mut loop_, poll_at);
+                assert_eq!(read.strip_scripting(), on);
+            }
+            // Without the schema nothing turns it on.
+            read.strip = None;
+            assert!(!read.strip_scripting());
+            retire(&reader);
+        }
+    }
+
+    /// An installed schema from before `workspaces-without-top-bar` keeps
+    /// every other key.
+    #[test]
+    fn a_schema_without_workspaces_without_top_bar_keeps_the_strip_keys() {
+        let shipped = include_str!("../../../share/glib-2.0/schemas/org.tuna.shell.gschema.xml");
+        let (before, rest) = shipped
+            .split_once("<key name=\"workspaces-without-top-bar\"")
+            .unwrap();
+        let (_, after) = rest.split_once("</key>").unwrap();
+        for (schema, names) in [
+            (shipped.to_owned(), Some(Vec::new())),
+            (format!("{before}{after}"), None),
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            std::fs::write(dir.path().join("ship.gschema.xml"), schema).unwrap();
+            compile(
+                dir.path(),
+                &format!("<schemalist>{ENUM_XML}{WM_XML}</schemalist>"),
+            );
+            let (wake, mut loop_) = wake_loop();
+            let reader = gio_reader(&wake, dir.path().to_path_buf(), false, false);
+            let strip = completed(&reader, &mut loop_, Instant::now())
+                .strip
+                .unwrap();
+            assert_eq!(strip.workspaces_without_top_bar, names);
+            assert_eq!(strip.open_on_workspace, Some(HashMap::new()));
+            assert_eq!(strip.drift_speed, Some(2));
             retire(&reader);
         }
     }

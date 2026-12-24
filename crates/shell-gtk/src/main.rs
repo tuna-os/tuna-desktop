@@ -204,6 +204,7 @@ mod rfkill;
 mod run_dialog;
 mod screencast;
 mod screensaver;
+mod screenshot_request;
 mod screenshot_screens;
 mod screenshot_selection;
 mod screenshot_ui;
@@ -2130,7 +2131,7 @@ fn quick_settings_popover(
         let (popover, notify) = (popover.clone(), notify.clone());
         screenshot.connect_clicked(move |_| {
             popover.popdown();
-            take_screenshot(false, notify.clone());
+            take_screenshot(false, notify.clone(), Box::new(|_| {}));
         });
     }
     {
@@ -3123,7 +3124,10 @@ fn open_settings_panel(panel: &str) {
 /// `screenshot.js` `_storeScreenshot` does — captured into a private
 /// runtime file that is read back and removed at once, never into
 /// Pictures.
-fn take_screenshot(window: bool, notify: Rc<notify::NotifyUi>) {
+///
+/// `done` is told the saved file. It is told of none, or dropped, when
+/// there is none.
+fn take_screenshot(window: bool, notify: Rc<notify::NotifyUi>, done: screenshot_request::Done) {
     glib::timeout_add_local_once(Duration::from_millis(400), move || {
         let to_disk = lockdown::read().entry_visibility().save_to_disk;
         let scratch = (!to_disk).then(|| glib::user_runtime_dir().join("tuna-screenshot-clip.png"));
@@ -3158,10 +3162,6 @@ fn take_screenshot(window: bool, notify: Rc<notify::NotifyUi>) {
                     None::<&gio::Cancellable>,
                     move |reply| match reply {
                         Ok(reply) => {
-                            let path = reply
-                                .try_child_value(1)
-                                .and_then(|v| v.get::<String>())
-                                .unwrap_or_default();
                             if let Some(scratch) = scratch {
                                 let texture = gtk::gdk::Texture::from_filename(&scratch).ok();
                                 let _ = std::fs::remove_file(&scratch);
@@ -3183,18 +3183,22 @@ fn take_screenshot(window: bool, notify: Rc<notify::NotifyUi>) {
                                 );
                                 return;
                             }
-                            let file = std::path::Path::new(&path);
+                            let Some(file) = screenshot_request::saved_file(&reply) else {
+                                eprintln!("tuna-shell-gtk: screenshot failed");
+                                return;
+                            };
                             let name = file
                                 .file_name()
                                 .map(|n| n.to_string_lossy().into_owned())
-                                .unwrap_or_else(|| path.clone());
+                                .unwrap_or_default();
                             // Gradia's hand-off when it is installed.
                             gradia::post_saved(
                                 &notify,
                                 "Screenshot captured",
                                 &name,
-                                (!path.is_empty()).then_some(file),
+                                Some(&file),
                             );
+                            done(Some(file));
                         }
                         Err(e) => eprintln!("tuna-shell-gtk: screenshot failed: {e}"),
                     },
@@ -4665,7 +4669,7 @@ fn build(app: &adw::Application) {
         let pointer_shell = shell.clone();
         screenshot_ui::ScreenshotUi::new(
             app.upcast_ref(),
-            Rc::new(move || take_screenshot(true, notify_shot.clone())),
+            Rc::new(move |done| take_screenshot(true, notify_shot.clone(), done)),
             Rc::new(
                 move |summary: &str, body: &str, file: Option<&std::path::Path>| {
                     gradia::post_saved(&notify_post, summary, body, file);
@@ -4679,6 +4683,8 @@ fn build(app: &adw::Application) {
             }),
         )
     };
+    // Apps' interactive screenshots, asked for through the portal.
+    screenshot_request::serve(&screenshot_ui);
 
     // GNOME Shell is the session's polkit agent.
     let polkit_agent = polkit::start(app.upcast_ref());
@@ -4976,8 +4982,10 @@ fn build(app: &adw::Application) {
                     }
                     Action::ShowScreenshotUi => screenshot_ui.open(),
                     Action::ShowScreenRecordingUi => screenshot_ui.open_recording(),
-                    Action::Screenshot => take_screenshot(false, notify.clone()),
-                    Action::ScreenshotWindow => take_screenshot(true, notify.clone()),
+                    Action::Screenshot => take_screenshot(false, notify.clone(), Box::new(|_| {})),
+                    Action::ScreenshotWindow => {
+                        take_screenshot(true, notify.clone(), Box::new(|_| {}))
+                    }
                     Action::NextInputSource | Action::PreviousInputSource => {
                         let accelerator = fired_accelerator.borrow().clone();
                         input_sources.binding(
@@ -5567,7 +5575,7 @@ fn build(app: &adw::Application) {
                     window_menu::Item::Screenshot => {
                         // The menu's window is the focused one.
                         let _ = control.activate_window(window);
-                        take_screenshot(true, notify.clone());
+                        take_screenshot(true, notify.clone(), Box::new(|_| {}));
                     }
                     window_menu::Item::Action(action) => {
                         let _ = control.window_action(window, action);
@@ -6017,6 +6025,8 @@ fn build(app: &adw::Application) {
                 }
                 // Thunderbolt devices enrol only in an unlocked session.
                 thunderbolt.sync_lock(authoritative_lock);
+                // A lock closes the screenshot UI and drops its frozen screen.
+                screenshot_ui.sync_lock(authoritative_lock);
                 // The keyring's prompts work only in an unlocked session
                 // (keyring.js `enable`/`disable` by session mode).
                 keyring_prompter.sync_lock(authoritative_lock);

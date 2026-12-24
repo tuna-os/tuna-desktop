@@ -2804,7 +2804,32 @@ cstate ".focused == $moved_column and ${COLUMN_ORDER}[0] == $moved_column" "retu
     fail G-SCROLL-WORKSPACES "the returned window's column did not move to the first place"
 restore_columns "$order_before" ||
     fail G-SCROLL-WORKSPACES "the columns did not return to $order_before after the swaps (now $(column_order))"
-pass G-SCROLL-WORKSPACES "workspace switching and overview thumbnails preserve scroll mode; Super+Ctrl+Page_Down and Page_Up move the focused column between workspaces, Super+Shift+Page_Up and Page_Down swap the workspace with its neighbour, windows and all, Super+Shift+Alt+Right moves one window, and once bound focus-workspace-previous toggles between two workspaces and a numbered move-column-to-workspace takes the focused column there"
+# move-column-to-new-workspace-below (#2003), without a chord by default: the
+# focused column gets a new workspace to itself, and later ones shift by one.
+# It needs another column here, since a lone one stays. Back up, the empty
+# workspace goes away again.
+new_workspace_key="move-column-to-new-workspace-below"
+cstate "($COLUMN_ORDER | length) >= 2 and .focused == $moved_column and $WINDOW_WORKSPACES == $workspaces_before" "two columns before the new workspace" ||
+    fail G-SCROLL-WORKSPACES "no second column before $new_workspace_key: $(column_order)"
+tuna_gsettings_set org.tuna.shell.strip.keybindings "$new_workspace_key" "['<Super>y']"
+cstate ".strip_keybindings_changed == {\"$new_workspace_key\": [\"<Super>y\"]}" "bound $new_workspace_key" 10 ||
+    fail G-SCROLL-WORKSPACES "the compositor did not follow $new_workspace_key"
+workspaces_inserted="$(jq -cn --argjson w "$workspaces_before" --arg id "$moved_column" --argjson from "$scroll_workspace" '$w | map_values(if . > $from then . + 1 else . end) | .[$id] = $from + 1')"
+xdotool key super+y
+cstate ".focused == $moved_column and .active_workspace == $next_workspace and $COLUMN_ORDER == [$moved_column] and $WINDOW_WORKSPACES == $workspaces_inserted" "column alone on a new workspace" ||
+    fail G-SCROLL-WORKSPACES "$new_workspace_key did not give the focused column a new workspace: $workspaces_before then $(jq -c "$WINDOW_WORKSPACES" "$CSTATE")"
+tuna_gsettings_reset org.tuna.shell.strip.keybindings "$new_workspace_key"
+cstate '.strip_keybindings_changed == {}' "$new_workspace_key reset" 10 ||
+    fail G-SCROLL-WORKSPACES "the compositor did not follow the reset of $new_workspace_key"
+xdotool key super+ctrl+Page_Up
+cstate ".focused == $moved_column and .active_workspace == $scroll_workspace and $WINDOW_WORKSPACES == $workspaces_before" "column back from the new workspace" ||
+    fail G-SCROLL-WORKSPACES "the column did not return from the new workspace: $workspaces_before then $(jq -c "$WINDOW_WORKSPACES" "$CSTATE")"
+xdotool key super+ctrl+Home
+cstate ".focused == $moved_column and ${COLUMN_ORDER}[0] == $moved_column" "column first after the new workspace" ||
+    fail G-SCROLL-WORKSPACES "the column back from the new workspace did not move to the first place"
+restore_columns "$order_before" ||
+    fail G-SCROLL-WORKSPACES "the columns did not return to $order_before after the new workspace (now $(column_order))"
+pass G-SCROLL-WORKSPACES "workspace switching and overview thumbnails preserve scroll mode; Super+Ctrl+Page_Down and Page_Up move the focused column between workspaces, Super+Shift+Page_Up and Page_Down swap the workspace with its neighbour, windows and all, Super+Shift+Alt+Right moves one window, and once bound focus-workspace-previous toggles between two workspaces, a numbered move-column-to-workspace takes the focused column there and move-column-to-new-workspace-below gives it a new one"
 pass G-SCROLL-OVERVIEW "overview previews coexist with the strip, and its workspaces stack in a column"
 xdotool keydown Alt_L key Tab
 cstate '.session_mode == "scroll" and any(.layers[]; .namespace == "tuna-shell-switcher")' "scroll switcher" || fail G-SCROLL-SWITCHER "switcher changed mode"
@@ -2920,6 +2945,97 @@ cstate '.session_mode == "gnome"' "floating after the toggle" ||
     fail G-SCROLL-SETTING "Super+Shift+T did not leave scroll mode after the toggle"
 layout_key windowed || fail G-SCROLL-SETTING "Super+Shift+T did not save the floating mode after the toggle"
 pass G-SCROLL-SETTING "org.tuna.shell.wm layout-mode moves the session live; Super+Shift+T and the Quick Settings Window Layout tile write it"
+sleep 1
+
+# Scripts on the session bus (#2014): org.tuna.Shell.Strip is refused until
+# `scripting` is on, then drives this session's strip. Only the probe moves
+# or is resized, and focus only visits it and the window it opened beside, so
+# closing it leaves the columns, the focus and the stacking as they were.
+strip_call() {
+    strip_method=$1
+    shift
+    gdbus call --session --dest org.tuna.Shell.Strip --object-path /org/tuna/Shell/Strip \
+        --method "org.tuna.Shell.Strip1.$strip_method" "$@" 2>&1
+}
+# The compositor reads the key on its own tick: poll until GetLayout's answer
+# contains $1.
+strip_answers() {
+    end=$(($(date +%s) + 10))
+    until strip_answer="$(strip_call GetLayout)"; case $strip_answer in *"$1"*) true ;; *) false ;; esac; do
+        [ "$(date +%s)" -lt "$end" ] || return 1
+        sleep 0.2
+    done
+}
+strip_do() {
+    strip_want=$1
+    shift
+    strip_answer="$(strip_call "$@")" || true
+    [ "$strip_answer" = "($strip_want,)" ] ||
+        fail G-SCROLL-SCRIPTING "$* answered $strip_answer, not $strip_want"
+}
+# GetLayout satisfies the jq filter $1, where $probe and $parent are windows.
+strip_layout_is() {
+    strip_answer="$(strip_call GetLayout)" || true
+    printf '%s\n' "$strip_answer" | sed -n "s/^('\(.*\)',)$/\1/p" |
+        jq -e --argjson probe "$strip_probe" --argjson parent "$strip_parent" "$1" >/dev/null ||
+        fail G-SCROLL-SCRIPTING "$2: GetLayout answered $strip_answer"
+}
+strip_answers "org.tuna.Shell.Strip.Error.Disabled" ||
+    fail G-SCROLL-SCRIPTING "GetLayout with the key off answered $strip_answer, not Disabled"
+tuna_gsettings_set org.tuna.shell.strip scripting true
+strip_answers "('null',)" ||
+    fail G-SCROLL-SCRIPTING "GetLayout with the key on, outside scroll mode, answered $strip_answer, not null"
+strip_do false FocusColumnLeft
+tuna_gsettings_set org.tuna.shell.wm layout-mode scrolling
+cstate '.session_mode == "scroll"' "scroll mode for scripts" ||
+    fail G-SCROLL-SCRIPTING "layout-mode scrolling did not enter scroll mode"
+strip_parent="$(jq -r .focused "$CSTATE")"
+strip_count="$(jq '.windows | length' "$CSTATE")"
+WAYLAND_DISPLAY="$SOCKET_NAME" "$PY" "$ROOT/scripts/lib/tuna-test-window.py" Scripted '#00a040' >"$ARTIFACTS/strip-script.log" 2>&1 &
+SCROLL_PROBE_PID=$!
+cstate "(.windows | length) == $((strip_count + 1)) and .focused_app_id == \"tuna-test-scripted\"" "strip script window" ||
+    fail G-SCROLL-SCRIPTING "the probe window did not open focused"
+strip_probe="$(jq -r .focused "$CSTATE")"
+sleep 1
+strip_layout_is '(.columns | length) >= 2 and .columns[.focused_column].windows == [$probe] and
+    (.columns[.focused_column - 1].windows | index($parent)) != null' "the probe is not the focused column right of its parent"
+strip_do true FocusColumnLeft
+strip_layout_is '.columns[.focused_column].windows | index($parent) != null' "FocusColumnLeft did not focus the parent"
+cstate ".focused == $strip_parent" "script focused the parent" ||
+    fail G-SCROLL-SCRIPTING "the session's focus did not follow FocusColumnLeft"
+strip_do true FocusColumnRight
+strip_layout_is '.columns[.focused_column].windows == [$probe]' "FocusColumnRight did not focus the probe"
+strip_do true MoveColumnLeft
+strip_layout_is '.columns[.focused_column].windows == [$probe] and
+    (.columns[.focused_column + 1].windows | index($parent)) != null' "MoveColumnLeft did not move the probe"
+# As a script does: right until nothing changes.
+strip_moves=0
+while strip_answer="$(strip_call MoveColumnRight)" && [ "$strip_answer" = "(true,)" ]; do
+    strip_moves=$((strip_moves + 1))
+    [ "$strip_moves" -le "$strip_count" ] ||
+        fail G-SCROLL-SCRIPTING "MoveColumnRight still answers true after $strip_moves moves in a strip of $((strip_count + 1)) windows"
+done
+{ [ "$strip_answer" = "(false,)" ] && [ "$strip_moves" -ge 1 ]; } ||
+    fail G-SCROLL-SCRIPTING "MoveColumnRight answered $strip_answer after $strip_moves moves"
+strip_do false FocusColumnRight
+strip_layout_is '.focused_column == (.columns | length) - 1 and .columns[-1].windows == [$probe]' "the probe is not the last column, focused"
+strip_width="$(strip_call GetLayout | sed -n "s/^('\(.*\)',)$/\1/p" | jq '.columns[-1].width - 40')"
+strip_do true SetColumnWidth "$strip_width"
+strip_do false SetColumnWidth "$strip_width"
+strip_layout_is ".columns[-1].width == $strip_width" "SetColumnWidth did not make the probe $strip_width wide"
+cstate ".focused == $strip_probe and .focused_rect[2] == $strip_width" "probe resized" ||
+    fail G-SCROLL-SCRIPTING "the window did not follow SetColumnWidth $strip_width: $(jq -c .focused_rect "$CSTATE")"
+kill "$SCROLL_PROBE_PID" 2>/dev/null || true
+SCROLL_PROBE_PID=""
+cstate "(.windows | length) == $strip_count and .focused == $strip_parent" "strip script window closed" ||
+    fail G-SCROLL-SCRIPTING "closing the probe did not give its parent the focus back"
+tuna_gsettings_set org.tuna.shell.wm layout-mode windowed
+cstate '.session_mode == "gnome"' "floating after the scripts" ||
+    fail G-SCROLL-SCRIPTING "layout-mode windowed did not leave scroll mode"
+tuna_gsettings_reset org.tuna.shell.strip scripting
+strip_answers "org.tuna.Shell.Strip.Error.Disabled" ||
+    fail G-SCROLL-SCRIPTING "GetLayout with the key off again answered $strip_answer, not Disabled"
+pass G-SCROLL-SCRIPTING "with org.tuna.shell.strip scripting on, D-Bus calls focus, move and resize the live session's columns and answer false at the strip's end and for an unchanged width; with it off they are refused"
 sleep 1
 
 # The Window Layout tile (#2016): its menu picks Mosaic, which closes the
@@ -3057,6 +3173,39 @@ tuna_gsettings_set org.tuna.shell.wm layout-mode windowed
 cstate ".session_mode == \"gnome\" and .active_workspace == $ws_name_home" "floating after the workspace colour" ||
     fail G-SCROLL-WS-COLOR "layout-mode windowed did not leave scroll mode on the first workspace"
 pass G-SCROLL-WS-COLOR "workspace-colors draws the active workspace's colour just left of its name, live, and a reset removes it"
+sleep 1
+
+# Named workspaces without the top bar (#2006): workspaces-without-top-bar
+# hides the bar on the listed workspace only, live, and Super+Ctrl+B brings
+# it back there.
+ws_bar_up='(.layers | any(.namespace == "tuna-panel"))'
+tuna_gsettings_set org.gnome.desktop.wm.preferences workspace-names "$ws_name_list"
+tuna_gsettings_set org.tuna.shell.wm layout-mode scrolling
+cstate ".session_mode == \"scroll\" and .active_workspace == $ws_name_home and $ws_bar_up" "scroll with the top bar up" ||
+    fail G-SCROLL-WS-TOP-BAR "the top bar is not up on the first workspace in scroll mode"
+tuna_gsettings_set org.tuna.shell.strip workspaces-without-top-bar "['Gate Mail']"
+cstate "$ws_bar_up | not" "no top bar on the listed workspace" ||
+    fail G-SCROLL-WS-TOP-BAR "workspaces-without-top-bar did not hide the top bar on its workspace"
+scrot -o "$ARTIFACTS/24o-scroll-workspace-top-bar.png" >/dev/null
+xdotool key ctrl+alt+Right
+cstate ".active_workspace != $ws_name_home and $ws_bar_up" "top bar on the unlisted workspace" ||
+    fail G-SCROLL-WS-TOP-BAR "the top bar does not show on a workspace that is not listed"
+xdotool key ctrl+alt+Left
+cstate ".active_workspace == $ws_name_home and ($ws_bar_up | not)" "no top bar back on the listed workspace" ||
+    fail G-SCROLL-WS-TOP-BAR "the top bar did not hide again on the listed workspace"
+xdotool key super+ctrl+b
+cstate ".active_workspace == $ws_name_home and $ws_bar_up" "Super+Ctrl+B shows the listed workspace's top bar" ||
+    fail G-SCROLL-WS-TOP-BAR "Super+Ctrl+B did not bring the top bar back on the listed workspace"
+tuna_gsettings_reset org.tuna.shell.strip workspaces-without-top-bar
+# Time for the reset to arrive: the bar is up before and after it.
+sleep 1
+cstate "$ws_bar_up" "top bar up after the reset" ||
+    fail G-SCROLL-WS-TOP-BAR "the top bar is hidden after workspaces-without-top-bar was reset"
+tuna_gsettings_reset org.gnome.desktop.wm.preferences workspace-names
+tuna_gsettings_set org.tuna.shell.wm layout-mode windowed
+cstate ".session_mode == \"gnome\" and .active_workspace == $ws_name_home" "floating after the workspace top bar" ||
+    fail G-SCROLL-WS-TOP-BAR "layout-mode windowed did not leave scroll mode on the first workspace"
+pass G-SCROLL-WS-TOP-BAR "workspaces-without-top-bar hides the top bar on the listed workspace only, live, and Super+Ctrl+B brings it back there"
 sleep 1
 
 # Named workspaces that always exist (#2006): keep-named-workspaces keeps
@@ -4398,6 +4547,36 @@ grep -q '^error org.freedesktop.DBus.Error.AccessDenied ' "$ARTIFACTS/portal-pro
 [ "$(find "$windows_dir" -type f 2>/dev/null | wc -l)" = "$windows_before" ] ||
     fail G-SCREENSHOT-WINDOWS-DENY "a refused ScreenshotWindows wrote window pictures"
 pass G-SCREENSHOT-WINDOWS-DENY "the installed portal's identity takes a Screenshot but is refused ScreenshotWindows ($(cut -d' ' -f3- "$ARTIFACTS/portal-probe-windows.txt"))"
+
+# G-SCREENSHOT-INTERACTIVE-OFF (#590): with org.tuna.shell.screenshot
+# interactive-portal off, the portal's InteractiveScreenshot is answered
+# (false, '') at once; a UI waiting for the user would outlast the probe's
+# ten seconds. The control, the key back on, shows the UI to the same
+# caller and answers when Escape closes it.
+tuna_gsettings_set org.tuna.shell.screenshot interactive-portal false
+portal_probe interactive-off org.gnome.Shell.Screenshot.InteractiveScreenshot "()"
+grep -qF "accepted (false, '')" "$ARTIFACTS/portal-probe-interactive-off.txt" ||
+    fail G-SCREENSHOT-INTERACTIVE-OFF "switched off, the request was not refused at once: $(cat "$ARTIFACTS/portal-probe-interactive-off.txt")"
+jq -e 'all(.layers[]; .namespace != "tuna-screenshot-ui")' "$CSTATE" >/dev/null ||
+    fail G-SCREENSHOT-INTERACTIVE-OFF "switched off, the request opened the screenshot UI"
+tuna_gsettings_set org.tuna.shell.screenshot interactive-portal true
+rm -f "$ARTIFACTS/interactive-on-shown"
+(
+    cstate 'any(.layers[]; .namespace == "tuna-screenshot-ui")' "the screenshot UI for the portal" 8 || exit 0
+    : >"$ARTIFACTS/interactive-on-shown"
+    sleep 0.5
+    xdotool key Escape
+) &
+interactive_escape=$!
+portal_probe interactive-on org.gnome.Shell.Screenshot.InteractiveScreenshot "()"
+wait "$interactive_escape" || true
+[ -f "$ARTIFACTS/interactive-on-shown" ] ||
+    fail G-SCREENSHOT-INTERACTIVE-OFF "switched on, the same request showed no screenshot UI: $(cat "$ARTIFACTS/portal-probe-interactive-on.txt")"
+grep -qF "accepted (false, '')" "$ARTIFACTS/portal-probe-interactive-on.txt" ||
+    fail G-SCREENSHOT-INTERACTIVE-OFF "Escape did not answer the request: $(cat "$ARTIFACTS/portal-probe-interactive-on.txt")"
+cstate 'all(.layers[]; .namespace != "tuna-screenshot-ui")' "the screenshot UI closed" 5 ||
+    fail G-SCREENSHOT-INTERACTIVE-OFF "Escape left the screenshot UI open"
+pass G-SCREENSHOT-INTERACTIVE-OFF "interactive-portal off refuses the portal's interactive screenshot without showing the UI; back on, the same request shows it and Escape answers without a picture"
 
 open_qs
 "$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-shell-gtk "$ARTIFACTS/a11y-shot.json" 20 \

@@ -4,8 +4,10 @@ vm_settings_probe.py, #1206): it records every panel it can, says which it
 could not, and gates nothing. No GNOME Settings qualification: only the
 marlin-vm-autotz leg opens the real panels.
 """
+import contextlib
 import importlib.machinery
 import importlib.util
+import io
 import itertools
 import json
 import os
@@ -35,6 +37,27 @@ def load(name, path):
 
 
 guest = load("tuna_vm_settings_probe", GUEST)
+NO_NAMES = {bus: {"owners": {}, "activatable": []} for bus in ("session", "system")}
+
+
+@contextlib.contextmanager
+def step_log(actions=False):
+    """What a CI step would print. The unit tests run in GitHub Actions too,
+    where an uncaptured notice would annotate their own job."""
+    said = io.StringIO()
+    with mock.patch.dict(os.environ, {"GITHUB_ACTIONS": "true" if actions else "false"}), \
+            contextlib.redirect_stdout(said):
+        yield said
+
+
+def node(role, name="", depth=0, states=("showing",), actions=(), id=""):
+    return {"depth": depth, "role": role, "name": name, "description": "", "id": id, "states": sorted(states),
+            "actions": list(actions)}
+
+
+def reading(*nodes, names=NO_NAMES, **kwargs):
+    return {"nodes": list(nodes), "settled": True, "truncated": False, "gsettings": ["org.secret key 'value'"],
+            "names": names, **kwargs}
 
 
 class Session:
@@ -67,14 +90,19 @@ class Session:
             self.open = panel
             return {"pid": 7}
         assert self.open == panel
-        return {"nodes": [{"role": "frame", "name": panel}], "settled": True, "gsettings": ["a b c"],
-                "names": {"session": {}, "system": {}}}
+        return self.reading(panel)
+
+    def reading(self, panel):
+        return reading(node("frame", panel))
 
 
 class Journey(unittest.TestCase):
-    def probe(self, session, **kwargs):
-        with tempfile.TemporaryDirectory() as out:
+    def probe(self, session, actions=False, **kwargs):
+        with tempfile.TemporaryDirectory() as out, step_log(actions) as said:
             summary = probe.run(session, session.connect, out, **kwargs)
+            self.texts = {path.name: path.read_text() for path in Path(out).glob("*.txt")}
+            self.log = said.getvalue().splitlines()
+            self.notices = [line for line in self.log if line.startswith("::")]
             files = {path.name: json.loads(path.read_text()) for path in Path(out).glob("*.json")}
         self.assertEqual(session.agents, 0)
         self.assertEqual(files.pop("summary.json"), summary)
@@ -107,6 +135,125 @@ class Journey(unittest.TestCase):
         summary, files = self.probe(session, seconds=0)
         self.assertEqual((session.calls, files), ([], {}))
         self.assertTrue(all(row["error"] == "not reached in time" for row in summary.values()))
+
+    def test_each_digest_is_saved_logged_and_noticed_once(self):
+        self.probe(Session(), actions=True)
+        self.assertEqual(set(self.texts), {f"{panel}.txt" for panel in probe.PANELS})
+        self.assertIn('0 frame "users" [showing]\n', self.texts["users.txt"])
+        self.assertIn('settings-probe users: 0 frame "users" [showing]', self.log)
+        self.assertEqual([line.split("::")[1] for line in self.notices],
+                         [f"notice title=settings-probe {panel}" for panel in probe.PANELS])
+        self.assertIn('%0A0 frame "users" [showing]', self.notices[4])
+
+    def test_outside_github_actions_there_is_no_notice(self):
+        self.probe(Session())
+        self.assertEqual(self.notices, [])
+        self.assertEqual(len(self.texts), len(probe.PANELS))
+
+    def test_an_unrecorded_panel_has_a_notice_with_its_error(self):
+        self.probe(Session("sharing"), actions=True)
+        self.assertEqual(len(self.notices), len(probe.PANELS))
+        self.assertEqual(self.notices[3], "::notice title=settings-probe sharing::"
+                                          "not recorded: ProbeError: RuntimeError: Settings exited")
+        self.assertNotIn("sharing.txt", self.texts)
+
+    def test_a_digest_that_fails_loses_neither_its_json_nor_the_other_panels(self):
+        session = Session()
+        session.reading = lambda panel: reading(node("frame", panel), names=None if panel == "sharing" else NO_NAMES)
+        summary, files = self.probe(session, actions=True)
+        self.assertTrue(all(row["recorded"] for row in summary.values()))
+        self.assertIn("TypeError", summary["sharing"]["digest_error"])
+        self.assertEqual(len(files), len(probe.PANELS))
+        self.assertEqual(set(self.texts), {f"{panel}.txt" for panel in probe.PANELS if panel != "sharing"})
+        self.assertEqual(len(self.notices), len(probe.PANELS))
+        self.assertIn("::recorded, but its digest failed: TypeError", self.notices[3])
+
+
+class Digest(unittest.TestCase):
+    def test_it_lists_the_showing_nodes_a_gate_could_use(self):
+        lines = probe.digest(reading(
+            node("application", "org.gnome.Settings", states=()),
+            node("frame", "Users", 1),
+            node("panel", depth=2),
+            node("panel", depth=3, id="users_page"),
+            node("switch", depth=4, states=("showing", "sensitive", "checked", "focusable", "visible"),
+                 actions=("toggle",)),
+            node("button", depth=4),
+            node("panel", depth=4, actions=("menu.popup",)),
+            node("switch", "Hidden", 4, states=("sensitive",)),
+            node("label", "Twice", 4), node("label", "Twice", 4), node("label", "Twice", 5), truncated=True))
+        self.assertEqual(lines[0], "settled=true truncated=true nodes=11 listed=7")
+        self.assertEqual(lines[2:], [
+            '1 frame "Users" [showing]',
+            '3 panel "" id="users_page" [showing]',
+            '4 switch "" actions=toggle [showing sensitive focusable checked]',
+            '4 button "" [showing]',
+            '4 panel "" actions=menu.popup [showing]',
+            '4 label "Twice" [showing]',
+            '5 label "Twice" [showing]'])
+        self.assertNotIn("secret", "\n".join(lines))
+
+    def test_the_panel_comes_before_the_settings_sidebar(self):
+        sidebar = ("Network", "Bluetooth", "Displays", "Sound", "Power", "Online Accounts", "Sharing")
+        nodes = [node("frame", "Settings"), node("panel", depth=1), node("list", depth=2),
+                 *(node("list item", name, 3) for name in sidebar), node("switch", "Wired", 2)]
+        lines = probe.digest(reading(*nodes))
+        self.assertEqual(lines[2:5], ['0 frame "Settings" [showing]', '2 switch "Wired" [showing]',
+                                      "Settings sidebar:"])
+        self.assertEqual(lines[5], '3 list item "Network" [showing]')
+        # Rows that hang from the window itself cannot be told apart.
+        flat = probe.digest(reading(node("frame", "Settings"), *(node("list item", name, 1) for name in sidebar),
+                                    node("switch", "Wired", 1)))
+        self.assertNotIn("Settings sidebar:", flat)
+        self.assertEqual(flat[-1], '1 switch "Wired" [showing]')
+
+    def test_a_service_is_owned_activatable_or_absent_and_no_other_name_is_told(self):
+        names = {"session": {"owners": {"org.gnome.SettingsDaemon.Rfkill": {"pid": 4, "comm": "gsd-rfkill"},
+                                        "org.example.Private": None},
+                             "activatable": ["org.gnome.OnlineAccounts"]},
+                 "system": {"owners": {"org.freedesktop.NetworkManager": None},
+                            "activatable": ["org.freedesktop.NetworkManager"]}}
+        line = probe.digest(reading(node("frame", "Network"), names=names))[1]
+        self.assertEqual(line, "services: NetworkManager=owned BlueZ=absent OnlineAccounts=activatable "
+                               "AccountsService=absent locale1=absent PackageKit=absent CUPS=absent "
+                               "cups-pk-helper=absent gsd-sharing=absent gsd-rfkill=owned")
+
+    def test_guest_text_cannot_start_a_workflow_command(self):
+        hostile = "Wi-Fi\n::error::owned\r\n##[error]100%\x1b[31m\x85::warning::\u2028\ud800"
+        session = Session()
+        session.reading = lambda panel: reading(node("switch", hostile, id=hostile, actions=(hostile,)),
+                                                node(hostile, "x"))
+        with tempfile.TemporaryDirectory() as out, step_log(actions=True) as said:
+            probe.run(session, session.connect, out)
+        log = said.getvalue()
+        for line in re.split(r"[\r\n\x85\u2028]", log.rstrip("\n")):
+            self.assertRegex(line, r"^(settings-probe [a-z-]+: |::notice title=settings-probe [a-z-]+::)")
+        self.assertNotIn("##[", log)
+        self.assertNotRegex(log, "[\x00-\x09\x0b-\x1f\x7f-\x9f\u2028\ud800]")
+        self.assertIn("100%25", log)
+
+    def test_a_raw_error_is_escaped_as_the_runner_reads_it(self):
+        self.assertEqual(probe.notice("a,b:c%", ["50%\r\n::error::x"], "a.txt"),
+                         "::notice title=settings-probe a%2Cb%3Ac%25::50%25%0D%0A::error::x")
+
+    def test_a_long_digest_is_cut_on_a_line_within_the_limit(self):
+        lines = [f'{i} label "50% é" [showing]' for i in range(500)]
+        command = probe.notice("users", lines, "users.txt")
+        self.assertLess(len(command.encode()), 3500)
+        *kept, marker = command.split("::", 2)[2].split("%0A")
+        self.assertEqual(kept, [line.replace("%", "%25") for line in lines[:len(kept)]])
+        self.assertEqual(marker, f"... {500 - len(kept)} more lines in users.txt")
+        self.assertGreater(len(command.encode()), 3400)
+        self.assertNotIn("more lines", probe.notice("users", lines[:20], "users.txt"))
+
+    def test_one_endless_name_or_error_does_not_empty_the_notice(self):
+        line = probe.digest(reading(node("label", "%" * 9000)))[2]
+        self.assertIn("…", line)
+        self.assertIn("%25", probe.notice("users", [line], "users.txt"))
+        with step_log(actions=True) as said:
+            probe.report_unrecorded("users", "\U0001f4a5" * 9000)
+        self.assertIn("not recorded: \U0001f4a5", said.getvalue().splitlines()[-1])
+        self.assertLess(len(said.getvalue().splitlines()[-1].encode()), 3500)
 
 
 class Node:
@@ -219,7 +366,7 @@ class Wiring(unittest.TestCase):
         body = re.search(r"(?s)def settings_probe_lane\(.*?\n(?=\n\ndef )", LANE.read_text()).group(0)
         self.assertNotIn("assertions", body)
         vm = mock.Mock()
-        with tempfile.TemporaryDirectory() as out, \
+        with tempfile.TemporaryDirectory() as out, step_log(), \
                 mock.patch.object(lane, "boot", return_value=(vm, "qmp", os.path.join(out, "serial"), True, "qga")), \
                 mock.patch.object(lane.baseline, "Qmp"), \
                 mock.patch.object(lane, "gdm_login", side_effect=RuntimeError("no greeter")):
@@ -232,6 +379,31 @@ class Wiring(unittest.TestCase):
         self.assertEqual((manifest["gating"], manifest["error"], manifest["commit"]),
                          (False, "RuntimeError: no greeter", "abc"))
         vm.terminate.assert_called_once()
+
+    def test_the_lanes_own_failure_line_cannot_start_a_workflow_command(self):
+        lane = load("tuna_vm_lane_settings", LANE)
+        with tempfile.TemporaryDirectory() as out, step_log(), \
+                mock.patch.object(lane, "boot", return_value=(mock.Mock(), "qmp", "serial", True, "qga")), \
+                mock.patch.object(lane.baseline, "Qmp"), \
+                mock.patch.object(lane, "gdm_login", side_effect=RuntimeError("gone\n::error::x\r##[error]y")):
+            args = types.SimpleNamespace(out=out, disk="disk.raw", timeout=5, require_kvm=True, meta=[])
+            with self.assertRaises(SystemExit) as stopped:
+                lane.settings_probe_lane(args)
+        self.assertEqual(str(stopped.exception), "tuna-vm-lane: settings probe incomplete: "
+                                                 "RuntimeError: gone ::error::x ## [error]y")
+
+    def test_the_lane_notices_every_panel_of_a_boot_that_failed(self):
+        lane = load("tuna_vm_lane_settings", LANE)
+        with tempfile.TemporaryDirectory() as out, step_log(actions=True) as said, \
+                mock.patch.object(lane, "boot", return_value=(mock.Mock(), "qmp", "serial", True, "qga")), \
+                mock.patch.object(lane.baseline, "Qmp"), \
+                mock.patch.object(lane, "gdm_login", side_effect=RuntimeError("no greeter")):
+            args = types.SimpleNamespace(out=out, disk="disk.raw", timeout=5, require_kvm=True, meta=[])
+            with self.assertRaises(SystemExit):
+                lane.settings_probe_lane(args)
+        self.assertEqual([line for line in said.getvalue().splitlines() if line.startswith("::")],
+                         [f"::notice title=settings-probe {panel}::not recorded: RuntimeError: no greeter"
+                          for panel in probe.PANELS])
 
 
 if __name__ == "__main__":

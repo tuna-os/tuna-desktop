@@ -54,13 +54,22 @@ sleep 1
 # gnome-shell-test-tool does, so llvmpipe shows hardware-session motion.
 export GREF_SCRIPT="${GREF_SCRIPT:-capture.js}"
 GREF_FLAGS=""
-case "$GREF_SCRIPT" in motion.js | overview-motion.js | workspace-motion.js | workspace-swipe.js | swipe-motion.js | pointer-a11y.js) GREF_FLAGS="--force-animations" ;; esac
+case "$GREF_SCRIPT" in motion.js | overview-motion.js | workspace-motion.js | workspace-swipe.js | swipe-motion.js | overview-transitions.js | pointer-a11y.js) GREF_FLAGS="--force-animations" ;; esac
 export GREF_FLAGS
+export GREF_TIMEOUT=240
 # orca.js records what Orca says in GNOME 51: speech-dispatcher, which Orca
 # autospawns, gets one generic module whose "synthesis" appends the
 # utterance to /out/spoken.log (the configuration of
 # scripts/tuna-orca-speech-proof: UTF-8 throughout, no audio device).
+# Its search for "probe" finds that proof's two apps, and its longer walk
+# gets more time.
 if [ "$GREF_SCRIPT" = orca.js ]; then
+    GREF_TIMEOUT=600
+    mkdir -p /root/.local/share/applications
+    for app in "tuna-speech-probe:Speech Probe" "tuna-grid-probe:Grid Probe"; do
+        printf '[Desktop Entry]\nType=Application\nName=%s\nExec=true\nIcon=utilities-terminal\n' \
+            "${app#*:}" >"/root/.local/share/applications/${app%%:*}.desktop"
+    done
     SPOKEN=/out/spoken.log
     : >"$SPOKEN"
     SD_CONF=/root/.config/speech-dispatcher
@@ -85,14 +94,14 @@ fi
 status=0
 # shellcheck disable=SC2016 # expands in the inner shell
 dbus-run-session -- sh -c '
-  case "$GREF_SCRIPT" in motion.js | overview-motion.js | workspace-motion.js | workspace-swipe.js | swipe-motion.js | pointer-a11y.js) ;; *) gsettings set org.gnome.desktop.interface enable-animations false ;; esac
+  case "$GREF_SCRIPT" in motion.js | overview-motion.js | workspace-motion.js | workspace-swipe.js | swipe-motion.js | overview-transitions.js | pointer-a11y.js) ;; *) gsettings set org.gnome.desktop.interface enable-animations false ;; esac
   gsettings set org.gnome.desktop.interface toolkit-accessibility true
   /usr/libexec/at-spi-bus-launcher --launch-immediately >/tmp/atspi.log 2>&1 &
   gsettings set org.gnome.shell welcome-dialog-last-shown-version "999"
   # Search shows apps only: the host and the image have different
   # search providers installed.
   gsettings set org.gnome.desktop.search-providers disable-external true
-  timeout 240 gnome-shell --headless --wayland --virtual-monitor "${GREF_SIZE:-1280x800}" $GREF_FLAGS \
+  timeout "$GREF_TIMEOUT" gnome-shell --headless --wayland --virtual-monitor "${GREF_SIZE:-1280x800}" $GREF_FLAGS \
       --automation-script "/gref/$GREF_SCRIPT"
 ' || status=$?
 echo "gnome-shell session exit status: $status (124 means timeout)"

@@ -181,12 +181,16 @@ CODE_OWNED = [
     # G-SCROLL-EDGE-PREVIEW, G-SCROLL-EDGE-DWELL (#2011).
     ("crates/compositor/src/windows/edge_preview.rs", ["desktop-proofs"]),
     ("crates/compositor/src/wm_preferences.rs", ["desktop-proofs"]),
+    # G-SCROLL-STRIP-DBUS (#2014): the strip's session-bus interface, on a
+    # private bus; in a live session G-SCROLL-SCRIPTING, in gtk-shell.
+    ("crates/compositor/src/strip_dbus.rs", ["desktop-proofs", "gtk-shell"]),
     # G-SCROLL-ANIMATIONS (#2025): scroll mode's animation settings.
     ("crates/compositor/src/animation.rs", ["desktop-proofs"]),
     ("crates/compositor/src/animation_settings.rs", ["desktop-proofs"]),
     ("crates/compositor/src/spring.rs", ["desktop-proofs"]),
-    # G-SCROLL-WINDOW-RULES, G-SCROLL-WINDOW-RULES-OPEN (#2007): per-app
-    # column widths, and opening maximized or fullscreen.
+    # G-SCROLL-WINDOW-RULES, G-SCROLL-WINDOW-RULES-OPEN,
+    # G-SCROLL-WINDOW-RULES-WORKSPACE (#2007): per-app column widths, and
+    # opening maximized, fullscreen or on a named workspace.
     ("crates/compositor/src/window_rules.rs", ["desktop-proofs"]),
     # G-SCROLL-WINDOW-ANIMATIONS (#2025): its window open and close keys.
     ("crates/compositor/src/window_lifecycle.rs", ["desktop-proofs"]),
@@ -290,6 +294,10 @@ CODE_OWNED = [
     ("crates/compositor/src/background_effect.rs", ["blur-parity"]),
     # Scene::with_blur integrates the effect into compositor rendering.
     ("crates/compositor/src/runtime.rs", ["blur-parity"]),
+    # A real browser's tab drag runs only there (G-TOPLEVEL-DRAG-BROWSER);
+    # gtk-shell's G-TOPLEVEL-DRAG drives a probe client.
+    ("crates/compositor/src/toplevel_drag.rs", ["blur-parity"]),
+    ("crates/compositor/src/windows/toplevel_drag.rs", ["blur-parity"]),
     # Tuna's opt-in shell blur is proven there too (run-shell.sh).
     ("crates/shell-gtk/src/blur.rs", ["blur-parity"]),
     ("crates/shell-gtk/src/blur_my_shell.rs", ["blur-parity"]),
@@ -396,9 +404,10 @@ OWNED = [
     ("scripts/tuna-extension-memory-proof", ["drm-smoke"]),
     ("crates/extension/tests/broker.rs", ["gtk-shell"]),
     # GNOME 51 reference capture diagnostics, its workspace-motion,
-    # workspace-swipe, swipe-motion, pointer-a11y and close-dialog scripts and
-    # the workspace-motion, swipe-motion and pointer-a11y distillers are tested
-    # without the container in desktop-proofs.
+    # workspace-swipe, swipe-motion, overview-transitions, pointer-a11y and
+    # close-dialog scripts and the workspace-motion, swipe-motion,
+    # overview-transitions and pointer-a11y distillers are tested without the
+    # container in desktop-proofs.
     ("scripts/tuna-gnome-reference", ["desktop-proofs"]),
     ("scripts/lib/tuna-gnome-reference-tests.sh", ["desktop-proofs"]),
     ("scripts/tuna-workspace-motion-reference", ["desktop-proofs"]),
@@ -410,6 +419,9 @@ OWNED = [
     ("tests/gnome-reference/swipe-motion.js", ["desktop-proofs"]),
     # What it measured: G-SWIPE-GNOME51 replays it (P-IN-02).
     ("tests/gnome-reference/swipe-motion-reference.json", ["desktop-proofs", "gtk-shell"]),
+    ("scripts/tuna-overview-transitions-reference", ["desktop-proofs"]),
+    ("scripts/lib/tuna-overview-transitions-reference-tests.py", ["desktop-proofs"]),
+    ("tests/gnome-reference/overview-transitions.js", ["desktop-proofs"]),
     ("scripts/tuna-pointer-a11y-reference", ["desktop-proofs"]),
     ("scripts/lib/tuna-pointer-a11y-reference-tests.py", ["desktop-proofs"]),
     ("tests/gnome-reference/pointer-a11y.js", ["desktop-proofs"]),
@@ -446,6 +458,8 @@ OWNED = [
     # Sourced by it: the clipboard history gates (#1556) and their client.
     ("scripts/lib/tuna-clipboard-history-proof.sh", ["gtk-shell", "journey"]),
     ("scripts/lib/tuna-clipboard-client.py", ["gtk-shell"]),
+    # G-MOUNT-HANDLER's caller (#361).
+    ("scripts/lib/tuna-mount-handler-client.py", ["gtk-shell", "journey"]),
     ("scripts/lib/tuna-clipboard-dbus-client.py", ["gtk-shell"]),
     # Sourced by it: G-CLIPBOARD-PERSIST (#1207), real GTK apps whose
     # copied text and image outlive them.
@@ -669,9 +683,12 @@ OWNED = [
     # The attended-help invitation library (#1825): its contract test records
     # G-ASSIST-* there, and nothing installs it.
     ("crates/assist/*", ["desktop-proofs"]),
-    # The identity service (#1547): the packages build and install it, and
-    # desktop-proofs runs the built daemon (G-IDENTITY-*).
-    ("crates/identityd/*", ["arch-package", "desktop-proofs"]),
+    # The identity service (#1547): the packages build and install it,
+    # desktop-proofs runs the built daemon (G-IDENTITY-*), and journey starts
+    # it from the .deb's own activation file (G-IDENTITY-DEB).
+    ("crates/identityd/*", ["journey", "arch-package", "desktop-proofs"]),
+    ("share/systemd/user/tuna-identityd.service", ["journey", "arch-package"]),
+    ("share/dbus-1/services/org.tunaos.Identity1.service", ["journey", "arch-package"]),
     # The Accounts portal (#1548): arch-package starts it from its packaged
     # activation file, and desktop-proofs calls it as a sandboxed app
     # (G-ACCOUNTS-*) and as an installed Flatpak (G-ACCOUNTS-FLATPAK-*, #2457).
@@ -709,7 +726,11 @@ OWNED = [
     ("crates/compositor/src/drm/color.rs", ["drm-smoke", "gtk-shell", "marlin-vm", "hotplug"]),
     ("crates/compositor/src/screencast.rs",
      ["drm-smoke", "gtk-shell", "marlin-vm", "hotplug", "portal-security"]),
-    ("crates/compositor/src/screenshot.rs", ["drm-smoke", "gtk-shell", "marlin-vm"]),
+    # V-PORTAL-INTERACTIVE: an app's interactive screenshot through the
+    # installed portal, which only portal-security runs (#590).
+    ("crates/compositor/src/screenshot.rs",
+     ["drm-smoke", "gtk-shell", "marlin-vm", "portal-security"]),
+    ("crates/shell-gtk/src/screenshot_request.rs", [*CORE, "portal-security"]),
     ("crates/compositor/examples/tuna-color-*", ["drm-smoke", "gtk-shell", "marlin-vm"]),
     ("crates/compositor/tests/color_management.rs", ["drm-smoke", "gtk-shell", "marlin-vm"]),
     # The two-output leg the drm-smoke job runs after tuna-drm-smoke.
@@ -725,7 +746,7 @@ OWNED = [
     ("scripts/lib/drm_touchpad_fling.py", ["drm-smoke"]),
     # The screenshot UI's per-monitor screen selectors: the two-output leg's
     # D-SCREENSHOT-KEYS-MULTI proves them, the GTK shell proof its keys.
-    ("crates/shell-gtk/src/screenshot_ui.rs", [*CORE, "drm-smoke"]),
+    ("crates/shell-gtk/src/screenshot_ui.rs", [*CORE, "drm-smoke", "portal-security"]),
     ("crates/shell-gtk/src/screenshot_screens.rs", [*CORE, "drm-smoke"]),
     ("scripts/lib/colord-startup.sh", ["drm-smoke"]),
     # D-TOUCH, D-ORIENT and G-AUTOROTATE's emulated touchscreen, GTK touch
@@ -759,6 +780,8 @@ OWNED = [
     ("scripts/lib/tuna_gtk3_portal_evidence.py", ["portal-security"]),
     ("scripts/lib/tuna_picker_gtk3.py", ["portal-security"]),
     ("scripts/lib/tuna-portal-filechooser-*", ["portal-security"]),
+    ("scripts/lib/tuna-portal-interactive-ui.py", ["portal-security"]),
+    ("scripts/lib/tuna_portal_area.py", ["portal-security"]),
     ("tests/portal-reference/*", ["portal-security"]),
     ("scripts/tuna-remote-security", ["remote-security"]),
     ("tests/remote-desktop-reference/*", ["remote-security"]),
@@ -788,6 +811,9 @@ OWNED = [
     ("scripts/lib/background_effect_oracle.py", ["blur-parity"]),
     ("scripts/lib/background-effect-oracle-tests.py", ["blur-parity"]),
     ("scripts/lib/tuna-background-effect-client.c", ["blur-parity"]),
+    # The real-Chromium xdg_toplevel_drag journey (G-TOPLEVEL-DRAG-BROWSER,
+    # #364): that lane's image holds the browser.
+    ("scripts/tuna-toplevel-drag-proof", ["blur-parity"]),
     # The real-GTK session restore gate (G-SESSION-RESTORE-GTK*, #1631):
     # its harness and the pinned GTK 4.23.2 build.
     ("scripts/tuna-session-restore-gtk-proof", ["session-restore-gtk"]),
@@ -893,9 +919,6 @@ NO_LANE = [
     ".github/workflows/session-restore-journey.yml",
     "scripts/tuna-variant-qualification",
     "scripts/tuna-hero-media",
-    # The real-Chromium xdg_toplevel_drag stage (#1742): run by hand against an
-    # already isolated nested session; check runs its unit tests.
-    "scripts/tuna-toplevel-drag-proof",
     "scripts/tuna-coverage-report",
     "scripts/tuna-stress",
     "scripts/lib/vm_release*",
@@ -912,6 +935,7 @@ NO_LANE = [
     "tests/gnome-reference/workspace-motion.js",
     "tests/gnome-reference/workspace-swipe.js",
     "tests/gnome-reference/swipe-motion.js",
+    "tests/gnome-reference/overview-transitions.js",
     ".github/workflows/gnome-motion-reference.yml",
 ]
 

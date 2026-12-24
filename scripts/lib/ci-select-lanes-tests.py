@@ -105,6 +105,9 @@ class Selection(unittest.TestCase):
                      "tests/gnome-reference/workspace-motion.js",
                      "tests/gnome-reference/swipe-motion.js",
                      "tests/gnome-reference/workspace-swipe.js",
+                     "scripts/tuna-overview-transitions-reference",
+                     "scripts/lib/tuna-overview-transitions-reference-tests.py",
+                     "tests/gnome-reference/overview-transitions.js",
                      "scripts/tuna-pointer-a11y-reference",
                      "scripts/lib/tuna-pointer-a11y-reference-tests.py",
                      "tests/gnome-reference/pointer-a11y.js",
@@ -279,6 +282,7 @@ class Selection(unittest.TestCase):
         self.assertEqual(pr("scripts/tuna-scroll-proof"), ["desktop-proofs"])
         for path in ("crates/compositor/src/windows.rs",
                      "crates/compositor/src/wm_preferences.rs",
+                     "crates/compositor/src/strip_dbus.rs",
                      "crates/compositor/src/animation.rs",
                      "crates/compositor/src/animation_settings.rs",
                      "crates/compositor/src/spring.rs",
@@ -293,6 +297,8 @@ class Selection(unittest.TestCase):
             self.assertIn("desktop-proofs", pr(path), path)
         # Its nested proof (G-MOSAIC-FLOAT and the other gates) runs there.
         self.assertIn("gtk-shell", pr("crates/compositor/src/windows/mosaic.rs"))
+        # So does the strip's D-Bus interface's (G-SCROLL-SCRIPTING).
+        self.assertIn("gtk-shell", pr("crates/compositor/src/strip_dbus.rs"))
         # The vkms gates (D-*) live in the DRM smoke; its qualification
         # closure adds the native colour consumer (NEEDS: marlin-vm, which
         # needs arch-package).
@@ -405,11 +411,15 @@ class Selection(unittest.TestCase):
         # The rounded-blur parity harness and the blur code it alone covers.
         for path in ("scripts/tuna-blur-parity", "scripts/lib/tuna-blur-parity.py",
                      "tests/blur-reference/blur.js", "scripts/lib/background_effect_oracle.py",
-                     "scripts/tuna-background-effect-proof",
+                     "scripts/tuna-background-effect-proof", "scripts/tuna-toplevel-drag-proof",
                      "scripts/lib/tuna-background-effect-client.c"):
             self.assertEqual(pr(path), ["blur-parity", "arch-package"], path)
         self.assertIn("blur-parity", pr("crates/compositor/src/background_blur.rs"))
         self.assertIn("blur-parity", pr("crates/compositor/src/runtime.rs"))
+        # G-TOPLEVEL-DRAG-BROWSER, beside gtk-shell's G-TOPLEVEL-DRAG.
+        for path in ("crates/compositor/src/toplevel_drag.rs", "crates/compositor/src/windows/toplevel_drag.rs"):
+            self.assertIn("blur-parity", pr(path), path)
+            self.assertIn("gtk-shell", pr(path), path)
         self.assertIn("blur-parity", pr("crates/shell-gtk/src/blur_my_shell.rs"))
         self.assertNotIn("blur-parity", pr("crates/compositor/src/occlusion.rs", run=0))
         # The real-GTK session restore gate (#1631): its harness and pinned
@@ -727,8 +737,10 @@ class Selection(unittest.TestCase):
             # Hotplug-proven colour sources also run hotplug (CODE_OWNED).
             hotplug = ["hotplug"] if path in ("crates/compositor/src/drm/color.rs",
                                               "crates/compositor/src/screencast.rs") else []
-            # and a cast the GNOME 52 portal gate.
-            portal = ["portal-security"] if path == "crates/compositor/src/screencast.rs" else []
+            # and a cast the GNOME 52 portal gate, a screenshot the
+            # interactive one.
+            portal = ["portal-security"] if path in ("crates/compositor/src/screencast.rs",
+                                                     "crates/compositor/src/screenshot.rs") else []
             self.assertEqual(pr(path, size=0),
                              ["drm-smoke", *hotplug, "gtk-shell", *portal, "arch-package", "marlin-vm"], path)
         for path in ("scripts/tuna-color-gnome-reference-ci",
@@ -839,7 +851,15 @@ class Selection(unittest.TestCase):
                 with self.subTest(path=path, run=run):
                     self.assertIn('desktop-proofs', pr(path, run=run))
                     self.assertIn('arch-package', pr(path, run=run))
+                    # journey builds the .deb that ships it (G-IDENTITY-DEB).
+                    self.assertIn('journey', pr(path, run=run))
                     self.assertNotIn('gtk-shell', pr(path, run=run))
+        # Its unit and activation file: only the packages install them.
+        for path in ("share/systemd/user/tuna-identityd.service",
+                     "share/dbus-1/services/org.tunaos.Identity1.service"):
+            for run in range(len(m.ROTATION)):
+                with self.subTest(path=path, run=run):
+                    self.assertEqual(pr(path, run=run), ['journey', 'arch-package'])
 
     def test_accounts_portal_runs_the_lane_that_activates_it(self):
         # #1548: arch-package installs the package and starts the portal
@@ -1040,17 +1060,28 @@ class Selection(unittest.TestCase):
         # the per-monitor screen selectors; the GTK shell proof their keys.
         # drm-smoke's qualification closure adds the native colour consumer
         # (NEEDS: marlin-vm, which needs arch-package).
-        for path in ("crates/shell-gtk/src/screenshot_ui.rs",
-                     "crates/shell-gtk/src/screenshot_screens.rs"):
+        # The UI an app's portal request opens also runs V-PORTAL-INTERACTIVE.
+        for path, portal in (("crates/shell-gtk/src/screenshot_ui.rs", ["portal-security"]),
+                             ("crates/shell-gtk/src/screenshot_screens.rs", [])):
             for run in range(len(m.ROTATION)):
                 with self.subTest(path=path, run=run):
                     self.assertEqual(pr(path, run=run),
-                                     ["drm-smoke", "desktop-proofs", "gtk-shell",
+                                     ["drm-smoke", "desktop-proofs", "gtk-shell", *portal,
                                       "arch-package", "marlin-vm"])
         # Control: the area selection's keys still rotate lanes.
         lanes = pr("crates/shell-gtk/src/screenshot_selection.rs", run=3)
         self.assertIn("gtk-shell", lanes)
         self.assertEqual(set(m.rotation(3, 2)) - set(lanes), set())
+
+    def test_interactive_portal_screenshots_run_portal_security(self):
+        # V-PORTAL-INTERACTIVE (#590) runs only in portal-security.
+        for path in ("crates/shell-gtk/src/screenshot_request.rs",
+                     "crates/compositor/src/screenshot.rs",
+                     "scripts/lib/tuna-portal-interactive-ui.py",
+                     "scripts/lib/tuna_portal_area.py"):
+            for run in range(len(m.ROTATION)):
+                with self.subTest(path=path, run=run):
+                    self.assertIn("portal-security", pr(path, run=run))
 
     def test_pointer_aids_run_the_two_output_leg(self):
         # D-A11Y-DWELL-OUTPUT (scripts/tuna-drm-dual, drm-smoke) proves the
@@ -1371,6 +1402,41 @@ class WorkflowSync(unittest.TestCase):
         for path in run:
             with self.subTest(test=path):
                 self.assertEqual(pr(path, size=0), ['journey'])
+
+    def test_the_packaged_identity_service_reaches_the_ledger(self):
+        # #1547: G-IDENTITY-DEB is written only after the clean install
+        # passed and printed the line check-deb-clean-install ends its
+        # activation probe with.
+        steps = self.jobs['journey-package']['steps']
+        clean = next(i for i, step in enumerate(steps)
+                     if 'scripts/check-deb-clean-install package-artifacts' in step.get('run', ''))
+        script = steps[clean]['run']
+        line = 'identity service: packaged D-Bus activation OK (WhoAmI answers NoAccount)'
+        self.assertIn(f'echo "{line}"', (ROOT / 'scripts/check-deb-clean-install').read_text())
+        for output, status, passes in ((line, 0, True), (line, 1, False), ('no such line', 0, False)):
+            with self.subTest(output=output, status=status), tempfile.TemporaryDirectory() as temp:
+                checker = Path(temp) / 'scripts/check-deb-clean-install'
+                checker.parent.mkdir()
+                checker.write_text(f'#!/bin/sh\necho "{output}"\nexit {status}\n')
+                checker.chmod(0o755)
+                # GitHub's default shell for a run step.
+                result = subprocess.run(['bash', '-e', '-c', script], cwd=temp, capture_output=True,
+                                        env=dict(os.environ, RUNNER_TEMP=temp), timeout=30)
+                self.assertEqual(result.returncode == 0, passes)
+                assertions = Path(temp) / 'identity-deb/assertions.txt'
+                self.assertEqual(assertions.exists(), passes)
+                if passes:
+                    self.assertRegex(assertions.read_text(), r'\AG-IDENTITY-DEB pass \S.*\n\Z')
+        uploads = [step['with'] for step in steps[clean + 1:]
+                   if step.get('uses', '').startswith('actions/upload-artifact@')]
+        self.assertIn(('identity-deb', '${{ runner.temp }}/identity-deb/'),
+                      [(upload['name'], upload['path']) for upload in uploads])
+        ledger = self.jobs['parity-ledger']['steps']
+        self.assertIn({'name': 'identity-deb', 'path': 'ledger-in/identity-deb'},
+                      [step.get('with', {}) for step in ledger])
+        self.assertIn('--assertions ledger-in/identity-deb/assertions.txt',
+                      ' '.join(step.get('run', '') for step in ledger))
+        self.assertIn('proof:G-IDENTITY-DEB', (ROOT / 'docs/parity/P-EX-IDENTITY.md').read_text())
 
     def test_journey_proves_the_installed_greeter(self):
         # The login screen from the installed .deb's own binaries, after
@@ -1739,6 +1805,50 @@ class WorkflowSync(unittest.TestCase):
         self.assertIn("${{ matrix.artifact }}", uploads)
         self.assertEqual(self.jobs["marlin-vm"]["strategy"]["matrix"],
                          "${{ fromJSON(needs.select-lanes.outputs.vm_matrix) }}")
+
+    @unittest.skipUnless(shutil.which("jq"), "needs jq")
+    def test_only_a_run_whose_jobs_really_ran_makes_the_next_push_light(self):
+        selector = next(step for step in self.jobs["select-lanes"]["steps"] if step.get("id") == "lanes")["run"]
+        snippet = selector[selector.index("PUSH_BATTERY=full"):]
+        snippet = snippet[:snippet.index('if [ "$DRAFT" = true ]')]
+        job = lambda conclusion, count: [{"conclusion": conclusion}] * count
+        light = job("success", 7) + job("skipped", 38)
+        full = job("success", 24) + job("failure", 9) + job("skipped", 19)
+        running = job("success", 7) + job(None, 27) + job("skipped", 19)
+
+        def battery(runs, broken=False):
+            """The battery a push picks after `runs`, newest first."""
+            with tempfile.TemporaryDirectory() as tmp:
+                tmp = Path(tmp)
+                ids = [{"id": 100 + n} for n in range(len(runs))]
+                # `gh api URL --jq FILTER`, serving one page as GitHub does.
+                (tmp / "gh").write_text(f"""#!/usr/bin/env python3
+import json, re, subprocess, sys
+if {broken}: sys.exit(1)
+url, query = sys.argv[2], sys.argv[4]
+size = int(re.search(r"per_page=(\\d+)", url)[1])
+runs, jobs = json.load(open({str(tmp / "data")!r}))
+found = re.search(r"/runs/(\\d+)/jobs", url)
+items = jobs[int(found[1]) - 100] if found else runs
+page = {{"total_count": len(items), "jobs" if found else "workflow_runs": items[:size]}}
+sys.exit(subprocess.run(["jq", "-r", query], input=json.dumps(page), text=True).returncode)
+""")
+                (tmp / "gh").chmod(0o755)
+                (tmp / "data").write_text(json.dumps([ids, runs]))
+                done = subprocess.run(
+                    ["bash", "-euo", "pipefail", "-c", snippet + '\necho "$PUSH_BATTERY"'],
+                    env={**os.environ, "PATH": f"{tmp}:{os.environ['PATH']}", "GITHUB_EVENT_NAME": "push",
+                         "GITHUB_RUN_ID": "1", "REPO": "o/r", "GITHUB_STEP_SUMMARY": str(tmp / "summary")},
+                    capture_output=True, text=True, check=True)
+                return done.stdout.strip()
+
+        self.assertEqual(battery([]), "full")
+        self.assertEqual(battery([light] * 3), "full")
+        self.assertEqual(battery([[], light, full]), "light")
+        self.assertEqual(battery([running]), "light")
+        # A busy three hours: the full run is far down the list.
+        self.assertEqual(battery([light] * 40 + [full]), "light")
+        self.assertEqual(battery([full], broken=True), "full")
 
     def test_core_consumer_jobs_follow_one_selection_inside_the_marlin_vm_lane(self):
         consumer = ("core-apps-image", "core-apps-leg", "native-core-apps")

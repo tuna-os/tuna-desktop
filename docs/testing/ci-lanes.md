@@ -38,9 +38,11 @@ To measure only the installed-VM sound gates (V-SOUND-FEEDBACK,
 V-SOUND-PROFILE, V-SOUND-BALANCE and V-SOUND-PROFILE-RESTART), dispatch
 `gh workflow run ci.yml --ref main -f sound_gates_only=true`. That runs the
 `marlin-vm` lifecycle leg alone, plus `check` and the packages it needs
-(`scripts/ci-select-lanes --sound-gates-only`), and the four
-`sound-*-report` jobs. In this dispatch only, a report whose gate did not pass
-fails, and its log ends with the evidence and the verdict line. It is a
+(`scripts/ci-select-lanes --sound-gates-only`), and the two report jobs of the
+report-only gates, `sound-profile-report` and `sound-profile-restart-report`.
+V-SOUND-FEEDBACK and V-SOUND-BALANCE are blocking gates: their results show in
+the `marlin-vm` job itself. In this dispatch only, a report whose gate did not
+pass fails, and its log ends with the evidence and the verdict line. It is a
 measurement too: its gate reports as `sound-gates-gate`, never `ci-gate`, and
 does not wait for the reports, `parity-ledger` is skipped, and a run that
 fails holds back a beta of its commit in the same way. The two inputs cannot
@@ -501,8 +503,19 @@ client's `WAYLAND_DEBUG` trace that `get_xdg_toplevel_drag` and `attach`
 were actually sent, a tab torn out of the strip follows the pointer, a
 release sends `dnd_drop_performed`, a drop over the original window's strip
 reattaches it, Escape sends `cancelled`, and the owner's exit releases the
-grab. It is not a CI lane (no Chromium in the lane images); its parsing and
-geometry checks run in the `check` job (`scripts/tests/test_toplevel_drag_proof.py`).
+grab. After each move it waits until the state file reports the pointer
+there, so no check reads a snapshot from before the move. CI runs it as
+G-TOPLEVEL-DRAG-BROWSER in the `blur-parity` lane, whose Fedora 45 image holds
+Fedora's Chromium: `tests/blur-reference/run-toplevel-drag.sh` starts the
+packaged compositor on an Xvfb and session bus of its own and runs the proof
+with `--browser-no-sandbox` (the container runs as root; `manifest.json`
+records it as `no_sandbox`). `scripts/tuna-blur-parity` runs it whether or not
+the background-effect capture passed, for eight minutes at most, and records
+one pass or fail line; a missing request, an incomplete manifest or a timeout
+fails the lane. The manifest, browser log, state snapshots and screenshots are
+in the artifact's `toplevel-drag/`. The proof's parsing, geometry and option
+checks run in the `check` job (`scripts/tests/test_toplevel_drag_proof.py`). It
+qualifies nested Chromium, not Firefox or native hardware.
 
 G-OSK-INPUT-PANEL, in the same slice: with `screen-keyboard-enabled` on, a
 `zwp_text_input_manager_v3` version 2 field (`protocol-probe text-input-v2`)

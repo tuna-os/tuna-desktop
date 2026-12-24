@@ -540,6 +540,8 @@
 #                  the right way up (#61)
 #   G-SCREENSHOT-BUTTON the quick-settings button saves one under
 #                  Pictures/Screenshots and lists "Screenshot captured"
+#   G-SCREENSHOT-INTERACTIVE-OFF interactive-portal off refuses the
+#                  portal's interactive screenshot without showing the UI (#590)
 #   G-SCREENCAST   a client doing what xdg-desktop-portal-gnome does lists
 #                  the monitor (Mutter DisplayConfig), records it (Mutter
 #                  ScreenCast) and pulls a frame over PipeWire (#61)
@@ -722,6 +724,10 @@
 #                  between Screencast and StopScreencast
 #   G-POLKIT       the shell is the polkit agent: GNOME's dialog, a wrong
 #                  password refused, the right one authorizing
+#   G-MOUNT-HANDLER an app's mount prompts over org.gtk.MountOperationHandler:
+#                  the busy apps by name, an update in the same dialog that
+#                  answers the call before it unhandled, a choice, a wrong
+#                  passphrase asked again, Escape and Close (#361)
 #   G-POLKIT-LOCKED while locked, only the screen-time extension's request
 #                  shows its dialog, on the lock screen, and answering it
 #                  unlocks nothing; other requests wait for the unlock
@@ -976,6 +982,11 @@
 #   G-SCROLL-DIALOG  GTK dialogs float over their parent in the strip
 #   G-SCROLL-SETTING org.tuna.shell.wm layout-mode moves the session live;
 #                    Super+Shift+T and the Window Layout tile write it
+#   G-SCROLL-SCRIPTING org.tuna.Shell.Strip on the session bus is refused
+#                    until org.tuna.shell.strip scripting is on, then
+#                    focuses, moves and resizes columns and reads the
+#                    layout, answering false when nothing changed (#2014)
+#   G-SCROLL-SCRIPTING-LOCKED it answers Locked on the lock screen
 #   G-QS-WINDOW-LAYOUT the Window Layout tile's menu picks Mosaic and
 #                    opens its settings page (#2017), and pressing
 #                    the tile switches between Windowed and the last
@@ -986,6 +997,9 @@
 #   G-SCROLL-WS-COLOR workspace-colors draws a mark in the active
 #                    workspace's colour just left of its name, live
 #                    (#2006)
+#   G-SCROLL-WS-TOP-BAR workspaces-without-top-bar hides the top bar on
+#                    the listed workspace only, live, and Super+Ctrl+B
+#                    brings it back there (#2006)
 #   G-SCROLL-WS-KEEP keep-named-workspaces keeps every workspace up to the
 #                    last workspace-names entry, plus an empty one, live
 #                    in scroll mode (#2006)
@@ -1465,7 +1479,9 @@ PW_PULSE_PID=""
 SOUND_ALERTS_WL_PID=""
 SOUND_ALERTS_X11_PID=""
 GSD_XSETTINGS_PID=""
+MOUNT_PIDS=""
 cleanup() {
+    for mount_pid in $MOUNT_PIDS; do kill "$mount_pid" 2>/dev/null || true; done
     if [ -n "$ICON_PID" ]; then kill "$ICON_PID" 2>/dev/null || true; fi
     if [ -n "$HINTS_PID" ]; then kill "$HINTS_PID" 2>/dev/null || true; fi
     # Held with SIGSTOP, which leaves TERM pending.

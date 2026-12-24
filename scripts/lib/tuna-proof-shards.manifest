@@ -192,6 +192,7 @@ gtk-shell	assertions.txt	G-MEDIA-LOCK
 gtk-shell	assertions.txt	G-MEDIA-VOLUME
 gtk-shell	assertions.txt	G-MONITOR-BRIGHTNESS-KEYS
 gtk-shell	assertions.txt	G-MONITOR-TRANSITION
+gtk-shell	assertions.txt	G-MOUNT-HANDLER
 gtk-shell	assertions.txt	G-NIGHT-LIGHT-PIXELS
 gtk-shell	assertions.txt	G-NM-AGENT
 gtk-shell	assertions.txt	G-NM-ENTERPRISE
@@ -300,6 +301,7 @@ gtk-shell	assertions.txt	G-SCREENSAVER
 gtk-shell	assertions.txt	G-SCREENSHOT-BUTTON
 gtk-shell	assertions.txt	G-SCREENSHOT-CTRL-C
 gtk-shell	assertions.txt	G-SCREENSHOT-DENY
+gtk-shell	assertions.txt	G-SCREENSHOT-INTERACTIVE-OFF
 gtk-shell	assertions.txt	G-SCREENSHOT-KEYS
 gtk-shell	assertions.txt	G-SCREENSHOT-KEYS-BINDINGS
 gtk-shell	assertions.txt	G-SCREENSHOT-KEYS-SCREEN
@@ -321,6 +323,8 @@ gtk-shell	assertions.txt	G-SCROLL-OVERVIEW-SWIPE
 gtk-shell	assertions.txt	G-SCROLL-PANEL-WHEEL
 gtk-shell	assertions.txt	G-SCROLL-POSITION
 gtk-shell	assertions.txt	G-SCROLL-ROUNDED
+gtk-shell	assertions.txt	G-SCROLL-SCRIPTING
+gtk-shell	assertions.txt	G-SCROLL-SCRIPTING-LOCKED
 gtk-shell	assertions.txt	G-SCROLL-SELECTION
 gtk-shell	assertions.txt	G-SCROLL-SELECTION-STYLE
 gtk-shell	assertions.txt	G-SCROLL-SETTING
@@ -339,6 +343,7 @@ gtk-shell	assertions.txt	G-SCROLL-WS-COLOR
 gtk-shell	assertions.txt	G-SCROLL-WS-KEEP
 gtk-shell	assertions.txt	G-SCROLL-WS-NAME
 gtk-shell	assertions.txt	G-SCROLL-WS-OPEN
+gtk-shell	assertions.txt	G-SCROLL-WS-TOP-BAR
 gtk-shell	assertions.txt	G-SCROLL-WS-VERTICAL
 gtk-shell	assertions.txt	G-SCROLL-X11
 gtk-shell	assertions.txt	G-SEARCH-ACTIVATE
@@ -637,6 +642,7 @@ gtk-shell	lock-auth/assertions.txt	G-LOCK-AUTH-PASSKEY
 gtk-shell	lock-auth/assertions.txt	G-LOCK-AUTH-SMARTCARD
 gtk-shell	lock-auth/assertions.txt	G-LOCK-AUTH-SMARTCARD-HINT
 gtk-shell	lock-auth/assertions.txt	G-LOCK-AUTH-SMARTCARD-REMOVED
+gtk-shell	lock-auth/assertions.txt	G-LOCK-AUTH-SSSD-SMARTCARD
 gtk-shell	lock-auth/assertions.txt	G-LOCK-AUTH-WEB-LOGIN
 gtk-shell	lock-auth/assertions.txt	G-LOCK-AUTH-WRONG-CODE
 gtk-shell	lock-auth/assertions.txt	G-LOCK-OTHER-USER
@@ -709,6 +715,7 @@ gtk-shell	motion-pairing/assertions.txt	MP-INSTANT
 gtk-shell	motion-pairing/assertions.txt	MP-MINIMIZE
 gtk-shell	motion-pairing/assertions.txt	MP-OPEN-CLOSE
 gtk-shell	motion-pairing/assertions.txt	MP-SIZE-CHANGE
+gtk-shell	mount-processes/assertions.txt	MOUNT-PROCESSES
 gtk-shell	notify-link/assertions.txt	NOTIFY-LINK-A11Y
 gtk-shell	notify-stack/assertions.txt	NOTIFY-STACK
 gtk-shell	osd-fade/assertions.txt	OSD-FADE-OUT
@@ -812,6 +819,7 @@ gtk-shell	scale/assertions.txt	S-WINDOW
 gtk-shell	scale/assertions.txt	S-X11-INPUT
 gtk-shell	scale/assertions.txt	S-X11-SCALE
 gtk-shell	scale/assertions.txt	S-X11-WINDOW
+gtk-shell	screenshot-request/assertions.txt	SCREENSHOT-REQUEST
 gtk-shell	search-keynav/assertions.txt	G-SEARCH-KEYNAV
 gtk-shell	search-keynav/assertions.txt	G-SHELL-CAIRO
 gtk-shell	search-keynav/assertions.txt	G-SHELL-STABLE
@@ -1110,6 +1118,7 @@ tuna-deb-installed-proof	controls/assertions.txt	G-MEDIA-LOCK
 tuna-deb-installed-proof	controls/assertions.txt	G-MEDIA-VOLUME
 tuna-deb-installed-proof	controls/assertions.txt	G-MONITOR-BRIGHTNESS-KEYS
 tuna-deb-installed-proof	controls/assertions.txt	G-MONITOR-TRANSITION
+tuna-deb-installed-proof	controls/assertions.txt	G-MOUNT-HANDLER
 tuna-deb-installed-proof	controls/assertions.txt	G-NIGHT-LIGHT-PIXELS
 tuna-deb-installed-proof	controls/assertions.txt	G-NM-AGENT
 tuna-deb-installed-proof	controls/assertions.txt	G-NM-ENTERPRISE
@@ -1217,6 +1226,7 @@ tuna-deb-installed-proof	controls/assertions.txt	G-SCREENSAVER
 tuna-deb-installed-proof	controls/assertions.txt	G-SCREENSHOT-BUTTON
 tuna-deb-installed-proof	controls/assertions.txt	G-SCREENSHOT-CTRL-C
 tuna-deb-installed-proof	controls/assertions.txt	G-SCREENSHOT-DENY
+tuna-deb-installed-proof	controls/assertions.txt	G-SCREENSHOT-INTERACTIVE-OFF
 tuna-deb-installed-proof	controls/assertions.txt	G-SCREENSHOT-KEYS
 tuna-deb-installed-proof	controls/assertions.txt	G-SCREENSHOT-KEYS-BINDINGS
 tuna-deb-installed-proof	controls/assertions.txt	G-SCREENSHOT-KEYS-SCREEN
@@ -1238,6 +1248,8 @@ tuna-deb-installed-proof	controls/assertions.txt	G-SCROLL-OVERVIEW-SWIPE
 tuna-deb-installed-proof	controls/assertions.txt	G-SCROLL-PANEL-WHEEL
 tuna-deb-installed-proof	controls/assertions.txt	G-SCROLL-POSITION
 tuna-deb-installed-proof	controls/assertions.txt	G-SCROLL-ROUNDED
+tuna-deb-installed-proof	controls/assertions.txt	G-SCROLL-SCRIPTING
+tuna-deb-installed-proof	controls/assertions.txt	G-SCROLL-SCRIPTING-LOCKED
 tuna-deb-installed-proof	controls/assertions.txt	G-SCROLL-SELECTION
 tuna-deb-installed-proof	controls/assertions.txt	G-SCROLL-SELECTION-STYLE
 tuna-deb-installed-proof	controls/assertions.txt	G-SCROLL-SETTING
@@ -1256,6 +1268,7 @@ tuna-deb-installed-proof	controls/assertions.txt	G-SCROLL-WS-COLOR
 tuna-deb-installed-proof	controls/assertions.txt	G-SCROLL-WS-KEEP
 tuna-deb-installed-proof	controls/assertions.txt	G-SCROLL-WS-NAME
 tuna-deb-installed-proof	controls/assertions.txt	G-SCROLL-WS-OPEN
+tuna-deb-installed-proof	controls/assertions.txt	G-SCROLL-WS-TOP-BAR
 tuna-deb-installed-proof	controls/assertions.txt	G-SCROLL-WS-VERTICAL
 tuna-deb-installed-proof	controls/assertions.txt	G-SCROLL-X11
 tuna-deb-installed-proof	controls/assertions.txt	G-SEARCH-ACTIVATE
