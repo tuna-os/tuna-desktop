@@ -30,8 +30,8 @@ While IBus runs, characters that the current layout has no key for (accented let
 emoji) don't arrive from the on-screen keyboard of either shell: IBus hands them back to the
 compositor, which can only press keys. They do arrive with `TUNA_IBUS=0`.
 
-The bar, menus and dialogs follow when a monitor is unplugged. Banners, menus, dialogs, the
-on-screen display and the lock screen move as GNOME's do when they come; menus go without.
+The bar, menus and dialogs follow when a monitor is unplugged. How things move is
+[below](#motion).
 
 The bar doesn't change over a maximised window: neither GNOME 51's nor the GTK shell's does.
 
@@ -107,6 +107,27 @@ opens the store (`store-app-id`), and Uninstall…, which asks what is to become
 
 `runa/defaults` checks this, the clipboard, cloud drives, blur and the dock in a session, with
 stand-ins for `flatpak` and the service of cloud drives.
+
+## Motion
+
+Surfaces move with the GTK shell's durations and curves, which are in `adw::shell` of rune-adwaita.
+Each goes through `tween` or `time` there, which take in `GNOME_SHELL_SLOWDOWN_FACTOR` as the
+compositor does; the lock screen's own motion doesn't. `runa/motion` looks at them part of the way
+in a slowed down session, and checks that nothing is drawn once they are over.
+
+- Runa says where each window's icon is in the dash or dock. The compositor sends a minimized
+  window to a corner of the screen all the same, as GNOME does ([why](../../parity/P-AN-03.md)).
+- The dots of Activities and the app grid follow fingers on a touchpad, and take the compositor's
+  time to settle when those let go.
+- What is started from the dash, the grid, a folder or the search grows and fades on a surface of
+  its own, `tuna-shell-launch-zoom`.
+- The compositor draws how a menu of the top bar closes (`menu_close.rs`), whoever closes it.
+- Quick settings get a surface that is high enough before a part of them opens, and lose the rest
+  after it closed; only what they draw changes in between.
+
+Not as in the GTK shell: an app that leaves the dash is gone at once and the others don't slide, the
+dots between two workspaces that aren't next to each other don't swell in passing, a new window from
+an app's menu doesn't zoom, and submenus of the tray open without motion.
 
 ## Accessibility
 
