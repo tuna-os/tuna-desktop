@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""CI-only root probes for V-PICKER, V-INTROSPECT, V-XWAYLAND, V-X11-*, V-GLOBAL-SHORTCUTS, V-SWITCH-MONITOR, V-PICKER-FLATPAK and V-IME (reached through tuna-vm-lifecycle).
+"""CI-only root probes for V-PICKER, V-INTROSPECT (-PICK included), V-XWAYLAND, V-X11-*, V-GLOBAL-SHORTCUTS, V-SWITCH-MONITOR, V-PICKER-FLATPAK and V-IME (reached through tuna-vm-lifecycle).
 
 Every action prints one JSON object. Clients run as the fixture session's
 own user with the session's real Wayland/X11 displays and session bus; this
@@ -813,6 +813,121 @@ def introspect_refusals():
                        for method in ("GetRunningApplications", "GetWindows")}}
 
 
+# ---- V-INTROSPECT-PICK -----------------------------------------------------
+def screencast_path(key):
+    return RUNTIME / f"tuna-vm-screencast-{key}.json"
+
+
+def screencast_worker(key):
+    """Session user: an app asking org.freedesktop.portal.ScreenCast for one
+    window. It publishes Start's answer, keeps the session open until SIGTERM,
+    then closes it, with the dialog if that is still unanswered."""
+    from gi.repository import Gio, GLib
+    signal.alarm(300)
+    path = screencast_path(nonce(key))
+    state = {"pid": os.getpid(), "stage": None, "session": None, "response": None, "streams": None, "error": None}
+    stopping, responses = [], {}
+    signal.signal(signal.SIGTERM, lambda *_: stopping.append(True))
+
+    def publish(**changes):
+        state.update(changes)
+        temporary = path.with_suffix(".tmp")
+        fd = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o600)
+        with os.fdopen(fd, "w") as stream:
+            json.dump(state, stream)
+        temporary.replace(path)
+
+    publish()
+    bus = Gio.bus_get_sync(Gio.BusType.SESSION, None)
+
+    def on_response(_bus, _sender, request, _interface, _signal, parameters, _data):
+        responses[request] = parameters.unpack()
+
+    def call(interface, method, arguments=None, target="/org/freedesktop/portal/desktop"):
+        return bus.call_sync("org.freedesktop.portal.Desktop", target, f"org.freedesktop.portal.{interface}", method,
+                             arguments, None, Gio.DBusCallFlags.NONE, 30000, None).unpack()
+
+    def until(done, timeout):
+        deadline = time.monotonic() + timeout
+        while not done() and not stopping and time.monotonic() < deadline:
+            GLib.MainContext.default().iteration(False)
+            time.sleep(0.02)
+
+    def ask(method, signature, *arguments, timeout=30, **options):
+        """One portal request's (response, results), None when told to stop."""
+        publish(stage=method)
+        options["handle_token"] = GLib.Variant("s", f"tuna{key}{method.lower()}")
+        handle, = call("ScreenCast", method, GLib.Variant(signature, (*arguments, options)))
+        until(lambda: handle in responses, timeout)
+        if handle not in responses:
+            try:
+                call("Request", "Close", target=handle)
+            except GLib.Error:
+                pass  # answered in the meantime
+            if not stopping:
+                raise RuntimeError(f"{method} was not answered in {timeout} s")
+            return None
+        return responses.pop(handle)
+
+    def granted(answer):
+        if answer is not None and answer[0] != 0:
+            raise RuntimeError(f"{state['stage']} answered {answer[0]}")
+        return answer
+
+    bus.signal_subscribe("org.freedesktop.portal.Desktop", "org.freedesktop.portal.Request", "Response", None, None,
+                         Gio.DBusSignalFlags.NONE, on_response, None)
+    try:
+        created = granted(ask("CreateSession", "(a{sv})", session_handle_token=GLib.Variant("s", f"tuna{key}")))
+        if created is None:
+            return
+        session = created[1]["session_handle"]
+        publish(session=session)
+        # types 2: windows only, so the dialog shows the window list alone.
+        if granted(ask("SelectSources", "(oa{sv})", session, types=GLib.Variant("u", 2),
+                       multiple=GLib.Variant("b", False), cursor_mode=GLib.Variant("u", 1))) is None:
+            return
+        answer = ask("Start", "(osa{sv})", session, "", timeout=240)
+        if answer is not None:
+            publish(response=answer[0], streams=answer[1].get("streams", []))
+            until(lambda: False, 300)
+    except (GLib.Error, RuntimeError, KeyError) as error:
+        publish(error=f"{type(error).__name__}: {error}"[:400])
+        until(lambda: False, 300)
+    finally:
+        if state["session"]:
+            try:
+                call("Session", "Close", target=state["session"])
+            except GLib.Error:
+                pass  # the portal closes a refused session itself
+
+
+def screencast(action, *args):
+    if action == "tree":
+        # The share dialog is the portal backend's own window.
+        backend = json.loads(as_user(sys.executable, __file__, "user-shortcut-owners").stdout)["backend"]
+        if backend is None:
+            raise RuntimeError("the GNOME portal backend is not running")
+        return json.loads(as_user(sys.executable, DESKTOP_GATES, "--a11y-dump-all", str(backend), timeout=40).stdout)
+    key = nonce(args[0])
+    path = screencast_path(key)
+    if action == "start":
+        if path.exists():
+            raise RuntimeError("screencast caller already exists")
+        spawn_user(sys.executable, __file__, "--screencast-app", key)
+        return wait_for(lambda: path.exists() and owned_json(path), 20, "the screencast caller did not start")
+    client = owned_json(path)
+    if action == "state":
+        client_pid(client["pid"], "tuna-vm-app-integration")
+        return client
+    if action == "stop":
+        if pathlib.Path(f"/proc/{client['pid']}").exists():
+            os.kill(client_pid(client["pid"], "tuna-vm-app-integration"), signal.SIGTERM)
+        wait_for(lambda: not pathlib.Path(f"/proc/{client['pid']}").exists(), 15, "the screencast caller did not exit")
+        path.unlink()
+        return {"stopped": client["pid"]}
+    raise ValueError("unknown screencast action")
+
+
 def service_boundary(*mode):
     """V-SERVICE-BOUNDARY: the session user's ordinary app (not the compositor,
     not a portal) tries typed bootstrap, capture, remote input, the connection
@@ -1288,6 +1403,9 @@ def main():
     if len(sys.argv) == 3 and sys.argv[1] == "--ime-app":
         ime_app_worker(sys.argv[2])
         return
+    if len(sys.argv) == 3 and sys.argv[1] == "--screencast-app":
+        screencast_worker(sys.argv[2])
+        return
     if len(sys.argv) == 2 and sys.argv[1] == "user-shortcut-owners":
         print(json.dumps(user_shortcut_owners()))
         return
@@ -1329,6 +1447,8 @@ def main():
         result = scale_client(action.removeprefix("app-scale-"), sys.argv[2], sys.argv[3])
     elif action.startswith("app-x11-app-"):
         result = x11_app(action.removeprefix("app-x11-app-"), sys.argv[2], sys.argv[3])
+    elif action.startswith("app-screencast-"):
+        result = screencast(action.removeprefix("app-screencast-"), *sys.argv[2:3])
     elif action.startswith("app-screenshots-"):
         result = screenshots(action.removeprefix("app-screenshots-"), *sys.argv[2:3])
     elif action == "app-rotate":

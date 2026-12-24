@@ -1523,6 +1523,8 @@ jobs:
           node --input-type=module --check < tests/gnome-reference/overview-transitions.js
           node --input-type=module --check < tests/gnome-reference/close-dialog.js
           node --input-type=module --check < tests/gnome-reference/pointer-a11y.js
+          node --input-type=module --check < tests/gnome-reference/ibus-candidates.js
+          python3 -m py_compile tests/gnome-reference/ibus-client.py
       - uses: dtolnay/rust-toolchain@v1
         with:
           toolchain: stable

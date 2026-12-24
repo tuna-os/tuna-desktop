@@ -63,6 +63,13 @@ release target and settled state, and the release duration within 1 ms.
 and also compares the workspace strip's offset, within 1 px. Both compare
 positions and timing from synthetic events, not pixels or a physical touchpad.
 
+`scripts/tuna-gnome-reference --ibus-candidates` records GNOME 51's own IBus
+candidate popup under a GTK 4 entry, and `scripts/tuna-ibus-candidates-reference`
+validates and distils it
+([details](../gnome-parity.md#ibus-candidate-popup-p-in-01)). The dispatched
+`gnome-reference-capture` workflow runs both with mode `ibus-candidates`. It has
+not run yet, so there is no recorded reference and nothing is compared with it.
+
 `scripts/tuna-gnome-reference --overview-transitions` samples two more pairs of
 GNOME 51 overview transitions on a host with podman
 (`tests/gnome-reference/overview-transitions.js`): the window picker to app grid
