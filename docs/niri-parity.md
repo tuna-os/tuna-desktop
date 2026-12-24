@@ -486,7 +486,7 @@ drag.
 
 ## Control protocol
 
-The [shell control protocol](../crates/shell-control-schema/README.md) (0.99)
+The [shell control protocol](../crates/shell-control-schema/README.md) (since 0.99)
 has niri's `focus-column-left`, `focus-column-right`, `move-column-left`,
 `move-column-right` and `set-column-width` (logical pixels only) as
 `CommandKind::StripAction`, and reports the active workspace's columns in

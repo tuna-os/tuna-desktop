@@ -1408,6 +1408,8 @@ pub struct Runtime {
     overview_motion: crate::overview::OverviewMotion,
     overview_progress_at: Duration,
     tile_animation: Option<(u64, crate::animation::EaseRect, Duration)>,
+    /// What the user did in scroll mode since the last tick (#2015).
+    layout_events: crate::layout_events::LayoutEvents,
     /// Last strip-view spring step, for the per-frame time delta.
     strip_view_at: Duration,
     /// Time base for the animations above: real, or manual for proofs.
@@ -2377,6 +2379,7 @@ impl Runtime {
             overview_motion: Default::default(),
             overview_progress_at: Duration::ZERO,
             tile_animation: None,
+            layout_events: Default::default(),
             strip_view_at: Duration::ZERO,
             animation_clock: crate::animation_clock::AnimationClock::real(),
             scale: clamp_scale(session.scale),
@@ -7406,6 +7409,22 @@ impl Runtime {
         self.control.set_strip_view(view);
     }
 
+    /// What the user did in scroll mode since the last tick
+    /// (`LayoutEvent`), for its tour (#2015). What changes behind the lock
+    /// screen is not reported, then or later.
+    fn publish_layout_events(&mut self) {
+        if self.is_locked() {
+            self.layout_events.reset();
+            return;
+        }
+        let events = self.layout_events.observe(self.manager.layout_snapshot());
+        for event in events {
+            if let Err(error) = self.control.send_feature(&event) {
+                eprintln!("tuna-compositor: layout event not sent: {error}");
+            }
+        }
+    }
+
     /// The size of an X11 window being resized, for gnome-shell's resize
     /// popup (`ResizePopup`); never while locked.
     fn publish_resize_popup(&mut self) {
@@ -8740,6 +8759,7 @@ impl Runtime {
         crate::grid_trace::stage(&self.state, "publish_overview_previews");
         self.publish_strip_view();
         self.publish_strip_minimap();
+        self.publish_layout_events();
         self.publish_panel_proximity();
         crate::grid_trace::stage(&self.state, "publish_panel_proximity");
         self.publish_resize_popup();
