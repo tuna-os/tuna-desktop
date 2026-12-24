@@ -75,8 +75,10 @@ broken search and a different choice of apps, not only looks.
 
 What is left:
 
-- **Letters.** Rune and Pango place and smooth them differently, by up to half a pixel. This is
-  most of the difference in the bar, messages and labels.
+- **Letters.** GNOME Shell, and the GTK shell from GTK 4.16 on, give every letter whole pixels. Rune
+  places letters between pixels, so a line of its text is up to 2 % shorter. This is most of the
+  difference in the bar, messages, dialogs and labels, and more of it on Ubuntu 26.04, where CI runs,
+  than with an older GTK. It takes a setting in Rune to end it.
 - **Labels** in the app grid are cut off a letter or two later.
 - **XTerm's icon** is made of text, which Rune leaves out of icons.
 - **Menus of apps:** the GTK shell marks the rows of a menu opened with the pointer.

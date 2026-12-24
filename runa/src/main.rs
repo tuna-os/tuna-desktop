@@ -107,7 +107,15 @@ mod shared {
 use shared::test_settings;
 use shared::{
     app_favorites, app_integration, audio_devices, audio_selection_service, audio_state, battery,
-    blur_my_shell, blur_state, brightness, brightness_service, bus_names, caffeine, captive_portal, client_grants, clipboard_rules, compass_windows, consent, events, folders, gradia, hotplug_sniffer, i18n, ibus_lookup, introspect_forward, kbd_backlight, keybindings, keyring_exchange, layout_mode, location, logic, magnifier_sync, monitor_switch_rules, mpris, network_secrets, printers, privacy, providers, quick_layout, remote_access_rules, removable_media, rfkill, run_completion, screenshot_rules, screenshot_screens, screenshot_selection, shell_callers, shell_dbus, shortcut_consent, shortcuts_overlay, sound_feedback, store, strip_focus_mode, strip_position, switcheroo, tray_switch, uninstall, updates, weather, welcome_rules, window_attention, wwan,
+    blur_my_shell, blur_state, brightness, brightness_service, bus_names, caffeine, captive_portal,
+    client_grants, clipboard_rules, compass_windows, consent, events, folders, gradia,
+    hotplug_sniffer, i18n, ibus_lookup, introspect_forward, kbd_backlight, keybindings,
+    keyring_exchange, layout_mode, location, logic, magnifier_sync, monitor_switch_rules, mpris,
+    network_secrets, printers, privacy, providers, quick_layout, remote_access_rules,
+    removable_media, rfkill, run_completion, screenshot_rules, screenshot_screens,
+    screenshot_selection, shell_callers, shell_dbus, shortcut_consent, shortcuts_overlay,
+    sound_feedback, store, strip_focus_mode, strip_position, switcheroo, tray_switch, uninstall,
+    updates, weather, welcome_rules, window_attention, wwan,
 };
 mod a11y;
 #[cfg(test)]
@@ -117,16 +125,6 @@ mod attention;
 mod auth;
 mod background;
 mod banner;
-/// The agents that ask for passwords. They began as the GTK shell's, which has gone on with its own.
-#[path = "agents/keyring_prompter.rs"]
-#[allow(dead_code, clippy::collapsible_if)]
-mod keyring_prompter;
-#[path = "agents/network_agent.rs"]
-#[allow(dead_code, clippy::collapsible_if)]
-mod network_agent;
-#[path = "agents/polkit.rs"]
-#[allow(dead_code, clippy::collapsible_if)]
-mod polkit;
 mod blur;
 mod capture;
 mod clipboard;
@@ -146,6 +144,16 @@ mod drag;
 mod extras;
 mod font;
 mod grid;
+/// The agents that ask for passwords. They began as the GTK shell's, which has gone on with its own.
+#[path = "agents/keyring_prompter.rs"]
+#[allow(dead_code, clippy::collapsible_if)]
+mod keyring_prompter;
+#[path = "agents/network_agent.rs"]
+#[allow(dead_code, clippy::collapsible_if)]
+mod network_agent;
+#[path = "agents/polkit.rs"]
+#[allow(dead_code, clippy::collapsible_if)]
+mod polkit;
 /// The one function `brightness_service` needs from the GTK shell's `fd_watch.rs`.
 mod fd_watch {
     pub use glib_unix::unix_fd_add_local as add_local;
