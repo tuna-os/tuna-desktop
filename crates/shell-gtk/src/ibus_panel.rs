@@ -760,6 +760,7 @@ impl CandidatePopup {
                         | "FocusIn"
                         | "FocusOut"
                         | "DestroyContext"
+                        | "ContentType"
                 ) {
                     let Some(ui) = weak.upgrade() else {
                         invocation.return_dbus_error(

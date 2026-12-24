@@ -3,10 +3,22 @@ name = "tuna-assist"
 version = "0.1.0"
 edition = "2021"
 license.workspace = true
-description = "One-time invitations for attended remote help: a library with no transport, media or consent (ADR 0022, #1825)"
+description = "One-time invitations and their pairing handshake for attended remote help: a library with no transport, media or consent (ADR 0022, #1825)"
 
 [dependencies]
-# Only for VerifyingKey, the key tuna-identityd names a person by.
+# Not used directly: this keeps pakery-crypto, which allows 5.0.0, off the
+# version with RUSTSEC-2026-0620 (wrong results with AVX-512 on points an
+# attacker chose).
+curve25519-dalek = { version = "5.1.0", default-features = false }
+hmac = { version = "0.13", features = ["zeroize"] }
+# Only for VerifyingKey and Signature, the keys tuna-identityd names people by.
 p2panda-core = { version = "0.8.3", default-features = false }
+# CPace. Unaudited, and accepted for LAN use only (ADR 0023). These exact
+# versions are the ones the security review read: a change needs a new review.
+pakery-core = "=0.6.2"
+pakery-cpace = "=0.6.2"
+pakery-crypto = { version = "=0.6.2", default-features = false, features = ["std", "ristretto255", "cpace"] }
 rand.workspace = true
+sha2 = { version = "0.11", features = ["zeroize"] }
 subtle = "2.6"
+zeroize = "1"

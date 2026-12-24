@@ -4005,6 +4005,7 @@ impl WindowManager {
         self.reconcile_overview_focus(state);
         self.reconcile_exclusive_layer(state);
         self.reconcile_close_dialog_focus(state);
+        self.reconcile_gone_layer(state);
         // Transient parents and maps change who minimize hides.
         self.sync_x11_iconic();
         // The shell's ext-foreign-toplevel-list follows the model as it
@@ -4109,6 +4110,20 @@ impl WindowManager {
             }
         }
         self.exclusive_held = wanted;
+    }
+
+    /// An on-demand layer surface gets the keyboard from a press on it
+    /// ([`Self::press_focus`]), not by being mapped. Once it is gone the
+    /// keyboard goes back to whoever should have it.
+    fn reconcile_gone_layer(&mut self, state: &mut State) {
+        let gone = self
+            .keyboard
+            .as_ref()
+            .and_then(|keyboard| keyboard.current_focus())
+            .is_some_and(|surface| state.dead_layer_surfaces.contains(&surface.id()));
+        if gone && !self.session_locked && !state.popup_grab_active() {
+            self.restore_keyboard_owner(state);
+        }
     }
 
     fn restore_pre_overview_focus(&mut self, state: &mut State) {

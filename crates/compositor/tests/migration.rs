@@ -1151,6 +1151,7 @@ fn laptop_and_projector() -> tuna_compositor::display_config::DisplayState {
         color_mode: ColorMode::Default,
         supported_color_modes: vec![ColorMode::Default],
         privacy_screen: None,
+        for_lease: false,
     };
     let logical = |connector: &str, x, primary| LogicalState {
         x,

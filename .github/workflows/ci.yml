@@ -1537,6 +1537,7 @@ jobs:
           node --input-type=module --check < tests/gnome-reference/swipe-motion.js
           node --input-type=module --check < tests/gnome-reference/desktop-motion.js
           node --input-type=module --check < tests/gnome-reference/transient-motion.js
+          node --input-type=module --check < tests/gnome-reference/shield-motion.js
           node --input-type=module --check < tests/gnome-reference/overview-transitions.js
           node --input-type=module --check < tests/gnome-reference/close-dialog.js
           node --input-type=module --check < tests/gnome-reference/pointer-a11y.js
@@ -1893,13 +1894,14 @@ jobs:
             a_web_only_item_opens_in_the_browser_and_is_never_downloaded_over_the_bus \
             the_files_menu_opens_and_copies_the_web_address_over_the_bus \
             a_webdav_drive_syncs_over_the_bus \
+            the_versions_of_a_webdav_file_are_listed_over_the_bus \
             the_overall_status_and_pause_are_served_over_the_bus \
             a_scheduled_sync_runs_without_a_call_over_the_bus \
             syncing_pauses_by_itself_on_a_metered_connection_and_in_power_saver_mode_over_the_bus \
             a_nextcloud_account_gets_a_synced_folder_over_the_bus \
             an_account_switched_off_and_on_is_followed_without_a_restart_over_the_bus \
             an_engine_error_text_never_reaches_the_bus > "$RUNNER_TEMP/clouddrive/test.log" 2>&1 \
-            && grep -q '^test result: ok. 16 passed' "$RUNNER_TEMP/clouddrive/test.log"; then
+            && grep -q '^test result: ok. 17 passed' "$RUNNER_TEMP/clouddrive/test.log"; then
             cat "$RUNNER_TEMP/clouddrive/test.log"
             printf '%s\n' 'G-CLOUDDRIVE-PLACEHOLDER pass A listed cloud item is online-only over D-Bus and has no local content' > "$RUNNER_TEMP/clouddrive/assertions.txt"
             printf '%s\n' 'G-CLOUDDRIVE-PIN pass Pin keeps content readable offline; free up space drops it, but never unsynced changes' >> "$RUNNER_TEMP/clouddrive/assertions.txt"
@@ -1911,6 +1913,7 @@ jobs:
             printf '%s\n' 'G-CLOUDDRIVE-WEB-ONLY pass An item without bytes is web-only, has a web address, and Pin refuses it without creating a file' >> "$RUNNER_TEMP/clouddrive/assertions.txt"
             printf '%s\n' 'G-CLOUDDRIVE-FILES-MENU pass The Files plugin offers Open in Browser and Copy Link only below a cloud folder, and both get the web address without a download' >> "$RUNNER_TEMP/clouddrive/assertions.txt"
             printf '%s\n' 'G-CLOUDDRIVE-WEBDAV pass Pin downloads from and uploads to a WebDAV test server, and the item is synced over D-Bus' >> "$RUNNER_TEMP/clouddrive/assertions.txt"
+            printf '%s\n' 'G-CLOUDDRIVE-WEBDAV-VERSIONS pass ListVersions returns the earlier versions of a file on a WebDAV test server shaped like Nextcloud, newest first and without the current one, and sends only PROPFIND' >> "$RUNNER_TEMP/clouddrive/assertions.txt"
             printf '%s\n' 'G-CLOUDDRIVE-STATUS pass GetStatus and SetPaused answer during a transfer, and StatusChanged tells each change once' >> "$RUNNER_TEMP/clouddrive/assertions.txt"
             printf '%s\n' 'G-CLOUDDRIVE-SCHEDULE pass The service uploads a new file by itself and signals it as synced, syncs nothing while paused, and syncs when resumed' >> "$RUNNER_TEMP/clouddrive/assertions.txt"
             printf '%s\n' 'G-CLOUDDRIVE-AUTO-PAUSE pass The service pauses by itself on a metered connection and in power-saver mode, gives the reason, can be overridden until the reason ends, and syncs again without a call' >> "$RUNNER_TEMP/clouddrive/assertions.txt"
@@ -1926,9 +1929,9 @@ jobs:
           name: clouddrive
           path: ${{ runner.temp }}/clouddrive/
           retention-days: ${{ contains(fromJSON('["pull_request", "merge_group"]'), github.event_name) && 7 || 14 }}
-      # The attended-help invitation contract (#1825, ADR 0022): a library with
-      # no transport, media or consent.
-      - name: Verify the attended-help invitation contract
+      # The attended-help invitation and pairing handshake contract (#1825,
+      # ADR 0022, ADR 0023): a library with no transport, media or consent.
+      - name: Verify the attended-help pairing contract
         if: ${{ !cancelled() && steps.desktop-deps.outcome == 'success' }}
         env:
           CARGO_TARGET_DIR: ${{ github.workspace }}/target/ci-grid/fixed
@@ -1937,12 +1940,18 @@ jobs:
           if cargo test --locked -p tuna-assist --test contract -- --exact \
             a_valid_claim_binds_exactly_one_helper \
             an_expired_or_cancelled_invitation_refuses_a_claim \
-            repeated_wrong_codes_end_the_invitation > "$RUNNER_TEMP/assist/test.log" 2>&1 \
-            && grep -q '^test result: ok. 3 passed' "$RUNNER_TEMP/assist/test.log"; then
+            repeated_wrong_codes_end_the_invitation \
+            a_full_pairing_proves_both_identity_keys \
+            an_altered_or_reflected_message_never_pairs \
+            the_cpace_draft_ristretto255_vectors_hold > "$RUNNER_TEMP/assist/test.log" 2>&1 \
+            && grep -q '^test result: ok. 6 passed' "$RUNNER_TEMP/assist/test.log"; then
             cat "$RUNNER_TEMP/assist/test.log"
             printf '%s\n' 'G-ASSIST-CLAIM pass The right code binds an invitation to exactly one helper key and is consumed' > "$RUNNER_TEMP/assist/assertions.txt"
             printf '%s\n' 'G-ASSIST-EXPIRY pass An expired or cancelled invitation refuses the right code' >> "$RUNNER_TEMP/assist/assertions.txt"
             printf '%s\n' 'G-ASSIST-GUESS-LIMIT pass Five wrong codes end an invitation, and the right code is then refused' >> "$RUNNER_TEMP/assist/assertions.txt"
+            printf '%s\n' 'G-ASSIST-PAIR pass Both sides finish the handshake and each holds the identity key the other proved' >> "$RUNNER_TEMP/assist/assertions.txt"
+            printf '%s\n' 'G-ASSIST-TAMPER pass An altered or reflected message never authenticates a peer or claims the invitation' >> "$RUNNER_TEMP/assist/assertions.txt"
+            printf '%s\n' 'G-ASSIST-CPACE pass The CPace crate matches the ristretto255 vectors of draft 21 and refuses its invalid points' >> "$RUNNER_TEMP/assist/assertions.txt"
           else
             cat "$RUNNER_TEMP/assist/test.log"
             exit 1
@@ -2469,6 +2478,14 @@ jobs:
         run: |
           cargo test --locked -p tuna-shell-gtk --test shell_fonts --no-run
           env -u WAYLAND_DISPLAY -u WAYLAND_SOCKET dbus-run-session -- xvfb-run -a env GDK_BACKEND=x11 TUNA_REQUIRE_DISPLAY=1 cargo test --locked -p tuna-shell-gtk --test shell_fonts -- --test-threads=1 --nocapture
+      # High Contrast (P-A11Y-05, #351): its stylesheet parses, and turning
+      # the key on and off changes and restores the pixels of real GTK
+      # widgets without moving them. G-A11Y-HIGH-CONTRAST reads the shell's.
+      - name: Prove the shell's High Contrast stylesheet
+        if: matrix.shard == 1
+        run: |
+          cargo test --locked -p tuna-shell-gtk --test high_contrast --no-run
+          env -u WAYLAND_DISPLAY -u WAYLAND_SOCKET dbus-run-session -- xvfb-run -a env GDK_BACKEND=x11 TUNA_REQUIRE_DISPLAY=1 cargo test --locked -p tuna-shell-gtk --test high_contrast -- --test-threads=1 --nocapture
       # Multi-step, fingerprint and smart-card lock authentication (#366,
       # P-LK-02): the nested session with a pam_wrapper password + OTP stack,
       # a mock fprintd on a private system bus and an emulated pam_sss and

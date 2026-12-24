@@ -43,9 +43,10 @@ built from source, so new assertions still get a VM gate before release.
 The workflow interface (`--published`, `--tour`, `--soak` and the receipt
 helpers `strict_published_repeat` and `qualification_receipt`) must stay
 compatible with every release tag that a published image can ship.
-`--published --app-integration` is newer than some of those tags, so the
-workflow asks the checked-out harness for it first
-([below](#app-integration-boot-report-only)).
+`--published --app-integration` and `--published --profile autotz` are newer
+than some of those tags, so the workflow asks the checked-out harness for each
+first (below: [app integration](#app-integration-boot-report-only),
+[automatic time zone](#automatic-time-zone-boot-report-only)).
 The fixture requires every shipped package version to remain present
 unchanged. It therefore installs its packages against the package databases
 the image shipped with (`tuna-vm-published-pacman`), never a fresh
@@ -63,7 +64,8 @@ Since tunaOS#3438 (2026-10-20) the published flavor logs in through stock
 GDM: it ships no greetd, gtkgreet or `/etc/greetd` files. The fixture
 provisions the public `tuna-test` account and adds QEMU guest agent probes,
 a count-only GTK input client, the app-integration boot's client fixtures
-and their local Flatpak repository, the lifecycle's brightness, Date & Time and
+and their local Flatpak repository, the automatic time zone boot's observers
+and reverse-geocode stub certificate, the lifecycle's brightness, Date & Time and
 Orca focus/speech probes (the same helpers as the current-build fixture),
 Disks and System Monitor for the existing application tour, plus serial
 capture. Its AccountsService record only lists the account in GDM's user
@@ -128,6 +130,7 @@ Tuna evidence; archival inventory is not current feature qualification.
 | Session and portals | `V-CALENDAR`, `V-PORTAL`, `V-PORTAL-GNOME`, `V-PORTAL-SCREENSHOT`, `V-PORTAL-SCREENCAST` |
 | Lock and sleep | `V-LOCK`, `V-AUTH-FAIL-CLOSED`, `V-SLEEP-DELAY-INHIBITOR`, `V-SUSPEND-UNLOCKED`, `V-SUSPEND-MENU`, `V-SUSPEND-LOCKED-FRAME`, `V-SLEEP-AUTH-FAIL-CLOSED`, `V-SLEEP-FRESH-AUTH`, `V-LIFECYCLE` |
 | App integration (report-only) | `V-PICKER*` and the other [app-integration gates](testing/vm-proofs.md) on their own pristine boot, from the first release whose harness has it |
+| Automatic time zone (report-only) | `V-AUTOTZ` and `V-NIGHT-LIGHT-GEOCLUE` on their own pristine boot, from the first release whose harness has it |
 | Bounded soak | `V-SOAK` and the startup checks on a separate pristine boot ([soak](soak.md)) |
 
 The VM profile is the existing q35/OVMF KVM guest: four CPUs, 6 GiB RAM,
@@ -159,6 +162,45 @@ summary and their own `app_integration` section in `qualification.json`
 (`status`, `checks` and the boot's policy fields). They are never part of
 `checks` or the strict five-boot repeat. The boot's files are the
 `published-marlin-tuna-app-integration-<run id>` artifact.
+
+### Automatic time zone boot (report-only)
+
+The next pristine boot of the same disk runs
+`scripts/tuna-vm-lane --profile autotz --published --require-kvm` from the
+release harness, capped at 20 minutes: `V-AUTOTZ` and `V-NIGHT-LIGHT-GEOCLUE`
+([what they check](vm-lifecycle.md#required-independent-native-automatic-timezone),
+#359).
+
+- **Location.** A static GeoClue source and a stubbed reverse geocoder, as on
+  the source-built image: not GPS and not the live geocoding provider. The
+  fixture layer adds only the four observer files and the stub's certificate,
+  whose CA is limited to `nominatim.gnome.org`. GeoClue, its agent policy,
+  `tuna-geoclue-agent-policy` and `gsd-datetime` are the image's own; a
+  missing one fails the boot.
+- **Image receipt.** Before the disk step removes the images, the workflow
+  hashes the installed Tuna Desktop binaries and observers inside the fixture
+  image and writes a receipt with `"acquisition": "published"`. It names the
+  shipped package and version, because the nightly does not have the package
+  archive, and never contains a `package_sha256`. Observers that differ from
+  the release harness are refused. If no receipt can be made, the boot fails.
+- **Administrator.** GNOME lets only an administrator's session change the
+  zone. The published `tuna-test` account is not in `wheel`, and
+  `G-DATETIME-POLKIT` in the five strict boots needs that. So on this boot
+  alone the lane adds the account to `wheel` at the greeter, as root through
+  the guest agent, and checks that the logged-in compositor and shell hold the
+  group. QEMU runs with `-snapshot`, so the change is lost with the boot.
+  `published-administrator.json` records the groups before and after and that
+  the lane made the change. If any of this fails, `V-AUTOTZ` fails.
+
+It is wired from the first release that contains this change. The harness of
+`v1.0.0-beta.4` and earlier cannot run it, and the job summary then says
+`not run: harness <tag> has no published automatic time zone boot`, which is
+not a pass. **No published run of this boot has happened yet**, so it is
+report-only like the app-integration boot: its own table in the job summary,
+its own `automatic_timezone` section in `qualification.json`, never part of
+`checks` or the strict repeat. A boot without a verdict for both gates is
+reported as a failure. The boot's files are the
+`published-marlin-tuna-autotz-<run id>` artifact.
 
 ### Bounded soak
 
@@ -211,7 +253,7 @@ including both actual panel clock-change gates on the final lifecycle boot,
 must pass. The first four boots prove startup; only the fifth runs the
 tour/lifecycle. No final-only gate is claimed on an earlier boot. Old
 all-pass compatibility receipts lacking these fields are not strict evidence.
-The separate app-integration and soak receipts record their own actual boot
+The separate app-integration, automatic time zone and soak receipts record their own actual boot
 policy.
 
 `qualification.json` and the job summary list every check with its result

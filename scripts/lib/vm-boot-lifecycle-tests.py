@@ -908,7 +908,7 @@ class FixtureLoginSession(unittest.TestCase):
         helpers = set(re.findall(r'"(/usr/libexec/[^"]+)"', self.fixture("tuna-vm-lifecycle")))
         # The GDM trace serves only the current build's --fresh-accounts boot;
         # the bounded soak runs only on the published image; the native-session
-        # modules (#1003) serve only the current build's `autotz` profile; the
+        # modules (#1003) serve both images' `autotz` profile (#359); the
         # app-integration helper serves both images' --app-integration boot
         # (#404), so neither fixture may skip it; the colour consumer serves only the `colour` profile, whose
         # Containerfile.colour layer installs it from the native colour overlay.
@@ -927,7 +927,6 @@ class FixtureLoginSession(unittest.TestCase):
         core = {"/usr/libexec/tuna-core-apps"}
         unused = {"Containerfile": {"/usr/libexec/tuna-soak/tuna-vm-soak", colour, explicit_sync} | core,
                   "Containerfile.published": {"/usr/libexec/tuna-vm-gdm-trace",
-                                              "/usr/libexec/tuna-native-session",
                                               "/usr/libexec/tuna-fprintd-mock",
                                               colour, explicit_sync} | core}
         # Orca's token-gated test presenter (orca-speech-trigger) reads the
@@ -989,6 +988,55 @@ class FixtureLoginSession(unittest.TestCase):
                 # Its GTK windows paint in cairo draw functions.
                 self.assertIn("set_draw_func", self.fixture("tuna-vm-app-integration"))
                 self.assertIn("python-cairo", final.split("qemu-guest-agent", 1)[1].split("&&", 1)[0].split())
+
+    def test_both_fixtures_install_everything_the_autotz_boot_names(self):
+        # #359: V-AUTOTZ runs on the published image from CI fixtures alone.
+        from vm_strip_image import GEOCLUE_POLICY, fixture_members
+        observers = {path: source for path, source in fixture_members("autotz").items() if path != GEOCLUE_POLICY}
+        self.assertEqual({Path(path).name for path in observers},
+                         {"native_session.py", "autotz_guest.py", "autotz.py", "geoclue_fixture.py"})
+        for name in ("Containerfile", "Containerfile.published"):
+            with self.subTest(fixture=name):
+                final = re.split(r"(?m)^FROM \$\{BASE_IMAGE\}$", self.fixture(name))[1]
+                installed = {}
+                for line in re.findall(r"(?m)^COPY (?:--\S+ )*(.+)$", final):
+                    *sources, target = line.split()
+                    for source in sources:
+                        installed[target + Path(source).name if target.endswith("/") else target] = source
+                self.assertLessEqual(observers.items(), installed.items())
+                self.assertEqual(final.count("bash /run/tuna-vm-geocode-stub-build"), 1)
+                self.assertIn("source=packaging/marlin/vm-lane/tuna-vm-geocode-stub-build,", final)
+        # GeoClue, its policy and gsd are the image's own: a missing one fails
+        # the gate, and the fixture account stays the non-admin control.
+        published = "\n".join(line for line in self.fixture("Containerfile.published").splitlines()
+                              if not line.lstrip().startswith("#"))
+        for absent in ("geoclue-agent-policy", "/etc/geoclue", "gnome-settings-daemon", "wheel"):
+            self.assertNotIn(absent, published)
+        self.assertNotRegex(published, r"tuna-vm-published-pacman [^&]*geoclue")
+
+    @unittest.skipUnless(shutil.which("openssl"), "needs the openssl command")
+    def test_the_geocode_stub_authority_is_limited_to_its_one_host(self):
+        stub = self.fixture("tuna-vm-geocode-stub-build")
+        self.assertIn("nameConstraints=critical,permitted;DNS:nominatim.gnome.org", stub)
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            tools = root / "bin"
+            tools.mkdir()
+            for tool, body in (("update-ca-trust", "exit 0"),
+                               ("trust", "echo '    label: Tuna VM geocode stub CA'")):
+                (tools / tool).write_text("#!/bin/sh\n" + body + "\n")
+                (tools / tool).chmod(0o755)
+            script = stub.replace("/usr/share/", f"{root}/usr/share/").replace("/etc/ca-", f"{root}/etc/ca-")
+            work = root / "tmp"
+            work.mkdir()
+            subprocess.run(["bash", "-c", script], check=True, capture_output=True, text=True,
+                           env={**os.environ, "PATH": f"{tools}:{os.environ['PATH']}", "TMPDIR": str(work)})
+            installed = root / "usr/share/tuna-vm/geocode-stub"
+            anchor = root / "etc/ca-certificates/trust-source/anchors/tuna-vm-geocode-stub-ca.crt"
+            self.assertEqual((installed / "key.pem").stat().st_mode & 0o777, 0o600)
+            subprocess.run(["openssl", "verify", "-CAfile", str(anchor), str(installed / "cert.pem")],
+                           check=True, capture_output=True)
+            self.assertEqual(list(work.iterdir()), [], "the CA key outlived the build")
 
     def test_current_build_runs_tunaos_tuna_flavor_gdm_steps_in_manifest_order(self):
         containerfile = self.fixture("Containerfile")
@@ -2224,6 +2272,74 @@ class VmSoak(unittest.TestCase):
         self.assertIn("observer unit exit-code (status 1): observer journal", detail)
         self.assertIn("critical process exited or restarted", detail)
         self.assertIn("**FAILED**", (soak / "summary.md").read_text())
+
+
+class PublishedAutotzAdministrator(unittest.TestCase):
+    """The guest half of the published autotz boot's wheel step (#359)."""
+
+    def guest(self, groups, *, running="", status=0, adds=("wheel",)):
+        tree = ast.parse(LIFECYCLE_SOURCE.read_text())
+        nodes = [node for node in tree.body if isinstance(node, ast.FunctionDef)
+                 and node.name in ("administrator_grant", "administrator_session")]
+        self.assertEqual(len(nodes), 2)
+        changes, state = [], list(groups)
+
+        def call(*argv, check=True, **_kwargs):
+            if argv[0] == "pgrep":
+                return running
+            self.assertEqual(argv, ("id", "-nG", "tuna-test"))
+            return " ".join(state)
+
+        def run(argv, **_kwargs):
+            changes.append(argv)
+            if status == 0:
+                state.extend(adds)
+            return SimpleNamespace(returncode=status, stderr="")
+        scope = {"call": call, "OWNER": SimpleNamespace(pw_name="tuna-test", pw_uid=1000),
+                 "subprocess": SimpleNamespace(run=run), "pathlib": SimpleNamespace(Path=self.path),
+                 "grp": SimpleNamespace(getgrnam=lambda name: SimpleNamespace(gr_gid=998)),
+                 "COMPOSITOR": "tuna-compositor", "SHELL_GTK": "tuna-shell-gtk", "inventory": self.inventory}
+        exec(compile(ast.Module(body=nodes, type_ignores=[]), str(LIFECYCLE_SOURCE), "exec"), scope)
+        return scope, changes
+
+    rows = [{"pid": 10, "executable": "tuna-compositor"}, {"pid": 11, "executable": "tuna-shell-gtk"},
+            {"pid": 12, "executable": "nautilus"}]
+    status = {10: "1000 998", 11: "998 1000", 12: "1000"}
+
+    def inventory(self):
+        return {"processes": self.rows}
+
+    def path(self, name):
+        pid = int(name.split("/")[2])
+        return SimpleNamespace(read_text=lambda: f"Name:\tx\nGroups:\t{self.status[pid]} \n")
+
+    def test_only_a_logged_out_account_outside_wheel_is_changed(self):
+        scope, changes = self.guest(["tuna-test"])
+        granted = scope["administrator_grant"]()
+        self.assertEqual((granted["granted"], granted["problem"]), (True, None))
+        self.assertEqual((granted["before"], granted["after"]), (["tuna-test"], ["tuna-test", "wheel"]))
+        self.assertEqual(changes, [["usermod", "-aG", "wheel", "tuna-test"]])
+        for groups, options in ((["tuna-test", "wheel"], {}), (["tuna-test"], {"running": "31"})):
+            with self.subTest(groups=groups, options=options):
+                scope, changes = self.guest(groups, **options)
+                refused = scope["administrator_grant"]()
+                self.assertIs(refused["granted"], False)
+                self.assertTrue(refused["problem"])
+                self.assertEqual(changes, [])
+
+    def test_a_change_that_did_not_take_exactly_is_a_problem(self):
+        for options in ({"status": 6}, {"adds": ()}, {"adds": ("wheel", "root")}):
+            with self.subTest(options=options):
+                scope, _ = self.guest(["tuna-test"], **options)
+                self.assertIs(scope["administrator_grant"]()["granted"], False)
+
+    def test_membership_is_read_from_the_running_compositor_and_shell(self):
+        scope, _ = self.guest(["tuna-test", "wheel"])
+        self.assertIs(scope["administrator_session"]()["member"], True)
+        self.status = {**self.status, 11: "1000"}
+        self.assertIs(scope["administrator_session"]()["member"], False)
+        self.rows = self.rows[:1]
+        self.assertIs(scope["administrator_session"]()["member"], False)
 
 
 class LockFaillock(unittest.TestCase):

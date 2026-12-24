@@ -154,6 +154,9 @@ impl Activations {
 /// Told IBus's answer about every engine asked for ([`Engines`]), or `None`
 /// once IBus went away.
 type EnginesChanged = Rc<dyn Fn(Option<Engines>)>;
+/// Told the focused field's IBus input purpose, or `None` once this shell no
+/// longer hears of it.
+type ContentTypeChanged = Rc<dyn Fn(Option<u32>)>;
 
 pub struct PropertyMenu {
     pub button: gtk::MenuButton,
@@ -178,6 +181,7 @@ pub struct PropertyMenu {
     was_locked: Cell<bool>,
     unavailable: RefCell<Option<Rc<dyn Fn()>>>,
     engines_changed: RefCell<Option<EnginesChanged>>,
+    content_type_changed: RefCell<Option<ContentTypeChanged>>,
     /// The engines the input sources name.
     engine_ids: RefCell<Vec<String>>,
     engines_query: Cell<u64>,
@@ -219,6 +223,7 @@ impl PropertyMenu {
             was_locked: Cell::new(false),
             unavailable: RefCell::default(),
             engines_changed: RefCell::default(),
+            content_type_changed: RefCell::default(),
             engine_ids: RefCell::default(),
             engines_query: Cell::new(0),
             engines_known: Cell::new(false),
@@ -230,6 +235,15 @@ impl PropertyMenu {
     }
     pub fn set_engines_changed(&self, callback: EnginesChanged) {
         self.engines_changed.replace(Some(callback));
+    }
+    pub fn set_content_type_changed(&self, callback: ContentTypeChanged) {
+        self.content_type_changed.replace(Some(callback));
+    }
+    fn tell_content_type(&self, purpose: Option<u32>) {
+        let callback = self.content_type_changed.borrow().clone();
+        if let Some(callback) = callback {
+            callback(purpose);
+        }
     }
     fn tell_engines(&self, engines: Option<Engines>) {
         let known = engines.is_some();
@@ -416,6 +430,7 @@ impl PropertyMenu {
         self.popover.popdown();
         self.render();
         self.tell_engines(None);
+        self.tell_content_type(None);
     }
     pub fn connect(self: &Rc<Self>, conn: &gio::DBusConnection) {
         self.reset();
@@ -465,6 +480,7 @@ impl PropertyMenu {
                         menu.release_offered.set(false);
                         menu.query_engine(signal.connection, generation);
                     } else {
+                        menu.tell_content_type(None);
                         menu.hide_candidates();
                         menu.popover.popdown();
                         // A previous owned panel can reclaim a freshly empty
@@ -508,6 +524,7 @@ impl PropertyMenu {
         self.retire_query();
         self.render();
         self.tell_engines(None);
+        self.tell_content_type(None);
         true
     }
     fn resolve_owner(
@@ -707,6 +724,7 @@ impl PropertyMenu {
         if !acquired {
             self.model.borrow_mut().reset();
             self.retire_query();
+            self.tell_content_type(None);
         } else {
             self.query_engine(conn, self.generation.get());
         }
@@ -726,6 +744,12 @@ impl PropertyMenu {
             || self.owner.borrow().is_none()
         {
             return Err("org.freedesktop.DBus.Error.AccessDenied");
+        }
+        if method == "ContentType" {
+            // Never logged: it says when a password is being typed.
+            let purpose = content_purpose(self.peer.borrow().as_ref(), sender, params)?;
+            self.tell_content_type(Some(purpose));
+            return Ok(());
         }
         let mut model = self.model.borrow_mut();
         match method {
@@ -1180,6 +1204,21 @@ fn trusted_sender(peer: Option<&Peer>, sender: Option<&str>) -> bool {
     sender == Some(DIRECT_SENDER) && peer.is_some_and(Peer::live)
 }
 
+/// The input purpose of a `ContentType(purpose, hints)` call from IBus.
+fn content_purpose(
+    peer: Option<&Peer>,
+    sender: Option<&str>,
+    params: &glib::Variant,
+) -> Result<u32, &'static str> {
+    if !trusted_sender(peer, sender) {
+        return Err("org.freedesktop.DBus.Error.AccessDenied");
+    }
+    params
+        .get::<(u32, u32)>()
+        .map(|(purpose, _hints)| purpose)
+        .ok_or("org.freedesktop.DBus.Error.InvalidArgs")
+}
+
 /// GTK's AT-SPI bridge gives GtkCheckButton no Action (only GtkButton,
 /// GtkSwitch, GtkExpander and entries get one), so assistive technology could
 /// read a check box but not operate it. A widget-local action group is
@@ -1318,6 +1357,39 @@ mod tests {
         };
         assert!(!peer.live());
         assert!(!trusted_sender(Some(&peer), Some(DIRECT_SENDER)));
+    }
+    #[test]
+    fn a_content_type_from_an_untrusted_sender_is_refused() {
+        let pid = std::process::id() as i32;
+        let mut peer = Peer {
+            expected: File::open(format!("/proc/{pid}/exe")).unwrap(),
+            pid,
+            start: process_start(pid).unwrap(),
+        };
+        let password = (8u32, 0u32).to_variant();
+        let denied = Err("org.freedesktop.DBus.Error.AccessDenied");
+        assert_eq!(
+            content_purpose(Some(&peer), Some(DIRECT_SENDER), &password),
+            Ok(8)
+        );
+        for sender in [Some(":1.99"), Some(IBUS), None] {
+            assert_eq!(content_purpose(Some(&peer), sender, &password), denied);
+        }
+        assert_eq!(
+            content_purpose(None, Some(DIRECT_SENDER), &password),
+            denied
+        );
+        for wrong in [(8u32,).to_variant(), ("8", 0u32).to_variant()] {
+            assert_eq!(
+                content_purpose(Some(&peer), Some(DIRECT_SENDER), &wrong),
+                Err("org.freedesktop.DBus.Error.InvalidArgs")
+            );
+        }
+        peer.start += 1;
+        assert_eq!(
+            content_purpose(Some(&peer), Some(DIRECT_SENDER), &password),
+            denied
+        );
     }
     #[test]
     fn a_newer_engine_supersedes_an_older_reply_and_failure_falls_back() {
@@ -1479,6 +1551,24 @@ mod tests {
             *set.borrow(),
             ["installed", "broken", crate::input_sources::XKB_ENGINE]
         );
+        // The panel's ContentType reaches the input sources from the bus
+        // daemon only, and before IBus is known or once it is gone not at all.
+        let purposes = Rc::new(RefCell::new(Vec::new()));
+        let heard = purposes.clone();
+        menu.set_content_type_changed(Rc::new(move |purpose| heard.borrow_mut().push(purpose)));
+        let password = (8u32, 0u32).to_variant();
+        for sender in [Some(":1.99"), None] {
+            assert!(menu
+                .method(&conn, sender, "ContentType", &password)
+                .is_err());
+        }
+        assert!(purposes.borrow().is_empty());
+        let trusted = Some(DIRECT_SENDER);
+        assert_eq!(
+            menu.method(&conn, trusted, "ContentType", &password),
+            Ok(())
+        );
+        assert_eq!(purposes.take(), [Some(8)]);
         // A new owner: gone, then asked again without being told to.
         let signal = gio::DBusMessage::new_signal(
             "/org/freedesktop/DBus",
@@ -1495,6 +1585,10 @@ mod tests {
         assert!(news.borrow()[0].is_none() && news.borrow()[1].is_some());
         menu.reset();
         assert!(news.borrow()[2].is_none());
+        assert_eq!(purposes.take(), [None, None], "a new owner, then no IBus");
+        assert!(menu
+            .method(&conn, trusted, "ContentType", &password)
+            .is_err());
         menu.set_engine("late");
         assert_eq!(set.borrow().len(), 3);
     }
