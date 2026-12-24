@@ -94,6 +94,90 @@ pub struct Refraction {
     /// The magnification of the backdrop about the shape's centre; 1
     /// changes nothing. It needs no lens.
     pub zoom: f32,
+    /// How the glass is lit, with or without a lens.
+    pub lighting: Lighting,
+    /// Pixels per logical pixel, for the lighting's widths
+    /// ([`EffectParams::scaled`]).
+    pub scale: f32,
+}
+
+/// The widths of the lighting's bands, logical pixels from the edge inward.
+/// Light is only ever added within [`MAX_GLARE_WIDTH`] of the edge, clear
+/// of the shell's text.
+const GLARE_WIDTH: f32 = 1.0; // times `fresnel_width`, at most 6
+pub(crate) const MAX_GLARE_WIDTH: f32 = 6.0;
+const SPECULAR_WIDTH: f32 = 3.0;
+const GLOW_WIDTH: f32 = 4.0;
+const EDGE_SHADOW_WIDTH: f32 = 1.5;
+/// The inner shadow only darkens, so it may reach further.
+const SHADOW_WIDTH: f32 = 8.0;
+/// How far inward the glow takes its colour from.
+const GLOW_SOURCE: f32 = 8.0;
+
+/// Blur my Shell's refraction lighting, as Tuna draws it on [`Glass`].
+/// Every strength is 0 to 1.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Lighting {
+    pub gloss: f32,
+    /// Where the light comes from, radians clockwise from the top.
+    pub angle: f32,
+    /// The glare ring's thickness multiplier, 0.5 to 6.
+    pub width: f32,
+    pub two_sided: bool,
+    pub specular: f32,
+    pub edge_shadow: f32,
+    pub edge_glow: f32,
+    pub shadow: f32,
+}
+
+impl Default for Lighting {
+    /// Unlit.
+    fn default() -> Self {
+        Self {
+            gloss: 0.0,
+            angle: 0.0,
+            width: 1.5,
+            two_sided: true,
+            specular: 0.0,
+            edge_shadow: 0.0,
+            edge_glow: 0.0,
+            shadow: 0.0,
+        }
+    }
+}
+
+impl Lighting {
+    fn draws(&self) -> bool {
+        [
+            self.gloss,
+            self.specular,
+            self.edge_shadow,
+            self.edge_glow,
+            self.shadow,
+        ]
+        .iter()
+        .any(|strength| *strength > 0.0)
+    }
+
+    pub(crate) fn hash_into(&self, hasher: &mut impl Hasher) {
+        [
+            self.gloss,
+            self.angle,
+            self.width,
+            self.specular,
+            self.edge_shadow,
+            self.edge_glow,
+            self.shadow,
+        ]
+        .map(f32::to_bits)
+        .hash(hasher);
+        self.two_sided.hash(hasher);
+    }
+
+    /// The direction of the light, y down as the frame's.
+    fn direction(&self) -> [f32; 2] {
+        [self.angle.sin(), -self.angle.cos()]
+    }
 }
 
 impl Default for Refraction {
@@ -106,6 +190,8 @@ impl Default for Refraction {
             falloff: 2.0,
             fringing: 0.0,
             zoom: 1.0,
+            lighting: Lighting::default(),
+            scale: 1.0,
         }
     }
 }
@@ -120,6 +206,30 @@ impl Refraction {
     /// which takes the shape of the whole region.
     fn moves(&self) -> bool {
         self.bends() || self.zoom != 1.0
+    }
+
+    /// Whether anything is drawn by the shape of the whole region.
+    fn shaped(&self) -> bool {
+        self.moves() || self.lighting.draws()
+    }
+
+    /// Take the lighting of the `refraction_lighting` feature.
+    pub(crate) fn set_lighting(
+        &mut self,
+        lighting: tuna_shell_control::features::refraction_lighting::GlassLighting,
+    ) {
+        let unit = |milli: u32| milli.min(1000) as f32 / 1000.0;
+        self.lighting = Lighting {
+            gloss: unit(lighting.gloss_milli),
+            angle: (lighting.fresnel_angle_millideg.clamp(-180_000, 180_000) as f32 / 1000.0)
+                .to_radians(),
+            width: lighting.fresnel_width_milli.clamp(500, 6000) as f32 / 1000.0,
+            two_sided: lighting.fresnel_two_sided,
+            specular: unit(lighting.specular_strength_milli),
+            edge_shadow: unit(lighting.edge_shadow_milli),
+            edge_glow: unit(lighting.edge_glow_milli),
+            shadow: unit(lighting.shadow_milli),
+        };
     }
 
     /// Take the sampling of the `refraction_sampling` feature.
@@ -183,7 +293,7 @@ impl EffectParams {
         self.saturation == neutral.saturation
             && self.noise == neutral.noise
             && self.color[3] <= 0.0
-            && !self.refraction.moves()
+            && !self.refraction.shaped()
             && self.refraction.tint[3] <= 0.0
     }
 
@@ -191,6 +301,7 @@ impl EffectParams {
     /// logical pixel.
     pub(crate) fn scaled(mut self, scale: f32) -> Self {
         self.refraction.edge_size *= scale;
+        self.refraction.scale *= scale;
         self
     }
 }
@@ -427,6 +538,70 @@ pub(crate) fn lens(
         -normal[0] * p[0].signum() * bend,
         -normal[1] * p[1].signum() * bend,
     ]
+}
+
+/// What the lighting does to the colour of a pixel: multiplied by `keep`,
+/// then `white` and `glow` times the content's colour further in added.
+#[cfg(test)]
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct Lit {
+    pub keep: f32,
+    pub white: f32,
+    pub glow: f32,
+}
+
+/// The lighting of a pixel at `p` from the centre of a shape of half size
+/// `half` with `corner` rounding, `scale` pixels per logical pixel; mirrors
+/// `light` in [`COMPOSITE`].
+#[cfg(test)]
+pub(crate) fn light(
+    p: [f32; 2],
+    half: [f32; 2],
+    corner: f32,
+    scale: f32,
+    lighting: &Lighting,
+) -> Lit {
+    let q = [p[0].abs() - half[0] + corner, p[1].abs() - half[1] + corner];
+    let outside = [q[0].max(0.0), q[1].max(0.0)];
+    let reach = outside[0].hypot(outside[1]);
+    let depth = corner - q[0].max(q[1]).min(0.0) - reach;
+    let normal = if q[0] > 0.0 && q[1] > 0.0 {
+        [outside[0] / reach, outside[1] / reach]
+    } else if q[0] > q[1] {
+        [1.0, 0.0]
+    } else {
+        [0.0, 1.0]
+    };
+    let normal = [normal[0] * p[0].signum(), normal[1] * p[1].signum()];
+    let band = |width: f32| {
+        let width = (width * scale).min(half[0].min(half[1]));
+        let near = 1.0 - (depth / width).clamp(0.0, 1.0);
+        near * near
+    };
+    let towards = lighting.direction();
+    let facing = normal[0] * towards[0] + normal[1] * towards[1];
+    let lit = if lighting.two_sided {
+        facing.abs()
+    } else {
+        facing.max(0.0)
+    };
+    let back = if lighting.two_sided {
+        0.5 * (-facing).max(0.0).powi(8)
+    } else {
+        0.0
+    };
+    let glare = band((GLARE_WIDTH * lighting.width).min(MAX_GLARE_WIDTH));
+    let white = 0.4 * lighting.gloss * glare * lit * lit
+        + lighting.specular * band(SPECULAR_WIDTH) * (facing.max(0.0).powi(8) + back);
+    let side = 1.0 - facing.abs().min(1.0);
+    let line = 0.5 * lighting.edge_shadow * band(EDGE_SHADOW_WIDTH) * side;
+    let lower = 0.5 + 0.5 * normal[1].max(0.0);
+    let shade = 0.35 * lighting.shadow * band(SHADOW_WIDTH) * lower;
+    Lit {
+        keep: (1.0 - line) * (1.0 - shade),
+        white,
+        glow: 0.35 * lighting.edge_glow * band(GLOW_WIDTH),
+    }
 }
 
 /// `calculate_blur_sample_padding`: how far past the region the blur reads.
@@ -674,6 +849,13 @@ struct Programs {
     glass_fringing: ffi::types::GLint,
     glass_zoom: ffi::types::GLint,
     glass_tint: ffi::types::GLint,
+    light_scale: ffi::types::GLint,
+    light_towards: ffi::types::GLint,
+    light_down: ffi::types::GLint,
+    light_gloss: ffi::types::GLint,
+    light_width: ffi::types::GLint,
+    light_two_sided: ffi::types::GLint,
+    light_edges: ffi::types::GLint,
 }
 
 struct CacheData(Arc<Mutex<Cache>>);
@@ -765,6 +947,13 @@ uniform float glass_falloff;
 uniform float glass_fringing;
 uniform float glass_zoom;
 uniform vec4 glass_tint;
+uniform float light_scale;
+uniform vec2 light_towards;
+uniform vec2 light_down;
+uniform float light_gloss;
+uniform float light_width;
+uniform float light_two_sided;
+uniform vec4 light_edges;
 varying vec2 v_uv;
 float overlay_channel(float b, float s) {
     return b < 0.5 ? 2.0 * b * s : 1.0 - 2.0 * (1.0 - b) * (1.0 - s);
@@ -795,24 +984,66 @@ float blend_channel(int mode, float b, float s) {
 float random_noise(vec2 position) {
     return fract(52.9829189 * fract(dot(position, vec2(0.06711056, 0.00583715))));
 }
-// How far inward, in pixels of the sampled area, the lens moves the lookup
-// of the pixel at v_uv: nothing further in than glass_band from the edge of
-// the rounded glass.
-vec2 lens() {
-    vec2 p = v_uv * noise_size - glass_center;
+// How far inside the rounded glass the pixel at p (from its centre) is,
+// and the direction out of the nearest edge.
+float inside(vec2 p, out vec2 out_normal) {
     vec2 q = abs(p) - glass_half + glass_corner;
     vec2 outside = max(q, 0.0);
     float reach = length(outside);
     float depth = glass_corner - min(max(q.x, q.y), 0.0) - reach;
-    if (depth >= glass_band) {
-        return vec2(0.0);
-    }
     vec2 normal = q.x > q.y ? vec2(1.0, 0.0) : vec2(0.0, 1.0);
     if (q.x > 0.0 && q.y > 0.0) {
         normal = outside / reach;
     }
+    out_normal = normal * sign(p);
+    return depth;
+}
+// How far inward, in pixels of the sampled area, the lens moves the lookup
+// of the pixel at v_uv: nothing further in than glass_band from the edge of
+// the rounded glass.
+vec2 lens() {
+    vec2 normal;
+    float depth = inside(v_uv * noise_size - glass_center, normal);
+    if (depth >= glass_band) {
+        return vec2(0.0);
+    }
     float slope = 1.0 - clamp(depth / glass_band, 0.0, 1.0);
-    return normal * sign(p) * glass_strength * glass_band * pow(slope, glass_falloff);
+    return normal * glass_strength * glass_band * pow(slope, glass_falloff);
+}
+// The strength, 1 at the edge to 0 `width` logical px inward, of one of
+// the lighting's bands.
+float rim(float depth, float width) {
+    float pixels = min(width * light_scale, min(glass_half.x, glass_half.y));
+    float near = 1.0 - clamp(depth / pixels, 0.0, 1.0);
+    return near * near;
+}
+// The lighting of the glass: a dark line and an inner shadow, then white
+// glare and the glow of the content further in. Mirrors `light`.
+vec3 light(vec3 color) {
+    vec2 normal;
+    float depth = inside(v_uv * noise_size - glass_center, normal);
+    if (depth >= %SHADOW_WIDTH% * light_scale) {
+        return color;
+    }
+    float facing = dot(normal, light_towards);
+    float lit = mix(max(facing, 0.0), abs(facing), light_two_sided);
+    float back = 0.5 * light_two_sided * pow(max(-facing, 0.0), 8.0);
+    float white = 0.4 * light_gloss * rim(depth, light_width) * lit * lit
+        + light_edges.x * rim(depth, %SPECULAR_WIDTH%) * (pow(max(facing, 0.0), 8.0) + back);
+    float side = 1.0 - min(abs(facing), 1.0);
+    float line = 0.5 * light_edges.y * rim(depth, %EDGE_SHADOW_WIDTH%) * side;
+    float lower = 0.5 + 0.5 * max(dot(normal, light_down), 0.0);
+    float shade = 0.35 * light_edges.w * rim(depth, %SHADOW_WIDTH%) * lower;
+    color *= (1.0 - line) * (1.0 - shade);
+    float glow = 0.35 * light_edges.z * rim(depth, %GLOW_WIDTH%);
+    if (glow > 0.0) {
+        vec2 from = v_uv - normal * %GLOW_SOURCE% * light_scale / noise_size;
+        vec4 content = texture2D(tex, clamp(from, 0.0, 1.0));
+        if (content.a > 0.0) {
+            color += glow * brightness * content.rgb / content.a;
+        }
+    }
+    return color + vec3(white);
 }
 void main() {
     // The backdrop magnified about the glass's centre, then bent.
@@ -859,6 +1090,9 @@ void main() {
                 blend_channel(blend_mode, base.b, src.b));
             color = base + (blended - base) * tint.a;
         }
+        if (light_scale > 0.0) {
+            color = light(color);
+        }
         // SDR retains Mutter's clamp. The FP16 scene carries extended
         // sRGB (including negative channels) until the final HDR pass.
         if (!extended_range) {
@@ -869,6 +1103,21 @@ void main() {
     gl_FragColor = color_out;
 }
 "#;
+
+/// [`COMPOSITE`] with the lighting's widths filled in.
+fn composite_source() -> String {
+    [
+        ("%SPECULAR_WIDTH%", SPECULAR_WIDTH),
+        ("%EDGE_SHADOW_WIDTH%", EDGE_SHADOW_WIDTH),
+        ("%SHADOW_WIDTH%", SHADOW_WIDTH),
+        ("%GLOW_WIDTH%", GLOW_WIDTH),
+        ("%GLOW_SOURCE%", GLOW_SOURCE),
+    ]
+    .iter()
+    .fold(COMPOSITE.to_owned(), |source, (name, width)| {
+        source.replace(name, &format!("{width:?}"))
+    })
+}
 
 unsafe fn shader(gl: &ffi::Gles2, kind: ffi::types::GLenum, source: &[&str]) -> Option<u32> {
     let shader = gl.CreateShader(kind);
@@ -930,7 +1179,7 @@ unsafe fn program(gl: &ffi::Gles2, fragment: &str) -> Option<Program> {
 
 unsafe fn programs(gl: &ffi::Gles2) -> Option<Programs> {
     let blur = program(gl, BLUR)?;
-    let Some(composite) = program(gl, COMPOSITE) else {
+    let Some(composite) = program(gl, &composite_source()) else {
         gl.DeleteProgram(blur.id);
         return None;
     };
@@ -957,6 +1206,13 @@ unsafe fn programs(gl: &ffi::Gles2) -> Option<Programs> {
         glass_fringing: uniform(&composite, c"glass_fringing"),
         glass_zoom: uniform(&composite, c"glass_zoom"),
         glass_tint: uniform(&composite, c"glass_tint"),
+        light_scale: uniform(&composite, c"light_scale"),
+        light_towards: uniform(&composite, c"light_towards"),
+        light_down: uniform(&composite, c"light_down"),
+        light_gloss: uniform(&composite, c"light_gloss"),
+        light_width: uniform(&composite, c"light_width"),
+        light_two_sided: uniform(&composite, c"light_two_sided"),
+        light_edges: uniform(&composite, c"light_edges"),
         blur,
         composite,
     })
@@ -1136,8 +1392,9 @@ pub(crate) fn draw_behind(
         return Ok(());
     }
     // The lens and the zoom look up other pixels than those they draw, so
-    // they need all of the region in the copy.
-    let glass = glass(&blur.rects).filter(|_| effects.refraction.moves());
+    // they need all of the region in the copy; so does the lighting, whose
+    // glow reads the content further in.
+    let glass = glass(&blur.rects).filter(|_| effects.refraction.shaped());
     let sampled = if glass.is_some() {
         &blur.rects
     } else {
@@ -1304,6 +1561,40 @@ pub(crate) fn draw_behind(
         gl.Uniform1f(
             programs.glass_zoom,
             glass.map_or(1.0, |_| effects.refraction.zoom),
+        );
+        let lighting = effects.refraction.lighting;
+        let lit = glass.filter(|_| lighting.draws());
+        gl.Uniform1f(
+            programs.light_scale,
+            lit.map_or(0.0, |_| effects.refraction.scale),
+        );
+        // Frame directions in window pixels, rotated and flipped targets
+        // included.
+        let in_window = |[x, y]: [f32; 2]| {
+            let wx = (projection[0] * x + projection[3] * y) * viewport[2] as f32;
+            let wy = (projection[1] * x + projection[4] * y) * viewport[3] as f32;
+            let length = wx.hypot(wy).max(f32::MIN_POSITIVE);
+            (wx / length, wy / length)
+        };
+        let towards = in_window(lighting.direction());
+        gl.Uniform2f(programs.light_towards, towards.0, towards.1);
+        let down = in_window([0.0, 1.0]);
+        gl.Uniform2f(programs.light_down, down.0, down.1);
+        gl.Uniform1f(programs.light_gloss, lighting.gloss);
+        gl.Uniform1f(
+            programs.light_width,
+            (GLARE_WIDTH * lighting.width).min(MAX_GLARE_WIDTH),
+        );
+        gl.Uniform1f(
+            programs.light_two_sided,
+            f32::from(u8::from(lighting.two_sided)),
+        );
+        gl.Uniform4f(
+            programs.light_edges,
+            lighting.specular,
+            lighting.edge_shadow,
+            lighting.edge_glow,
+            lighting.shadow,
         );
         if let Some(glass) = glass {
             // In window pixels, as the quads' texture coordinates are.
@@ -1750,6 +2041,92 @@ mod tests {
     }
 
     #[test]
+    fn the_lighting_stays_in_a_band_along_the_edge() {
+        let (half, corner) = ([100.0, 60.0], 15.0);
+        let lighting = Lighting {
+            gloss: 1.0,
+            width: 6.0,
+            specular: 0.1,
+            edge_shadow: 0.7,
+            edge_glow: 0.5,
+            shadow: 0.3,
+            ..Lighting::default()
+        };
+        let at = |x: f32, y: f32| light([x, y], half, corner, 1.0, &lighting);
+        let unlit = Lit {
+            keep: 1.0,
+            white: 0.0,
+            glow: 0.0,
+        };
+        // Light is added within 6 px of the edge alone, and nothing changes
+        // past the inner shadow's 8.
+        for x in -100..=100 {
+            for y in -60..=60 {
+                let (x, y) = (x as f32, y as f32);
+                let got = at(x, y);
+                // How far inside the rounded shape.
+                let depth = match (x.abs() - 85.0, y.abs() - 45.0) {
+                    (dx, dy) if dx > 0.0 && dy > 0.0 => 15.0 - dx.hypot(dy),
+                    _ => (100.0 - x.abs()).min(60.0 - y.abs()),
+                };
+                if depth >= MAX_GLARE_WIDTH {
+                    assert_eq!((got.white, got.glow), (0.0, 0.0), "{x},{y}");
+                }
+                if depth >= SHADOW_WIDTH {
+                    assert_eq!(got, unlit, "{x},{y}");
+                }
+            }
+        }
+        // From the top: both the top and the bottom edge glare, the top
+        // more; the sides carry the dark line, the bottom the shadow.
+        let (top, bottom, side) = (at(0.0, -60.0), at(0.0, 60.0), at(100.0, 0.0));
+        assert!(top.white > bottom.white && bottom.white > 0.0);
+        assert_eq!(side.white, 0.0);
+        assert!(side.keep < top.keep && bottom.keep < top.keep);
+        // One-sided: the edge facing the light alone.
+        let one = Lighting {
+            two_sided: false,
+            angle: std::f32::consts::FRAC_PI_2,
+            ..lighting
+        };
+        let white = |x: f32| light([x, 0.0], half, corner, 1.0, &one).white;
+        assert!(white(100.0) > 0.4, "positive angles are clockwise");
+        assert_eq!(white(-100.0), 0.0);
+        // Widths are logical pixels.
+        assert_eq!(light([0.0, -54.0], half, corner, 1.0, &lighting).white, 0.0);
+        assert!(light([0.0, -54.0], half, corner, 2.0, &lighting).white > 0.0);
+    }
+
+    #[test]
+    fn lighting_needs_no_lens_and_unlit_glass_is_neutral() {
+        use tuna_shell_control::features::refraction_lighting::GlassLighting;
+        let lit = |lighting| {
+            let mut effects = EffectParams::default();
+            effects.refraction.set_lighting(lighting);
+            effects
+        };
+        assert!(lit(GlassLighting::NEUTRAL).is_neutral());
+        let effects = lit(GlassLighting {
+            edge_glow_milli: 500,
+            ..GlassLighting::NEUTRAL
+        });
+        assert!(!effects.is_neutral());
+        assert!(effects.refraction.shaped() && !effects.refraction.bends());
+        assert_eq!(effects.scaled(1.5).refraction.scale, 1.5);
+        // Over-range values are clamped even if validation was skipped.
+        let got = lit(GlassLighting {
+            gloss_milli: u32::MAX,
+            fresnel_angle_millideg: i32::MAX,
+            fresnel_width_milli: u32::MAX,
+            ..GlassLighting::NEUTRAL
+        })
+        .refraction
+        .lighting;
+        assert_eq!((got.gloss, got.width), (1.0, 6.0));
+        assert_eq!(got.angle, std::f32::consts::PI);
+    }
+
+    #[test]
     fn downscaling_follows_clutter_blur() {
         // sigma 12 > 6: halve while both sides stay over 256.
         assert_eq!(downscale_factor(1000.0, 800.0, 24.0), 2.0);
@@ -2102,6 +2479,7 @@ mod tests {
                 falloff,
                 fringing,
                 zoom,
+                ..Refraction::default()
             },
             ..EffectParams::default()
         };
@@ -2168,6 +2546,87 @@ mod tests {
                         );
                     }
                 }
+            }
+        }
+        // Release the GL context before the surfaceless display drops.
+        drop(renderer);
+    }
+
+    /// The lighting on the GPU, over sharp stripes and without a lens: it
+    /// changes the rim as [`light`] says, on rotated and flipped targets
+    /// too, and leaves the centre bit-identical; with every strength 0 the
+    /// frame is the one drawn without it.
+    #[cfg(feature = "drm")]
+    #[test]
+    fn refraction_lighting_lights_the_rim_and_leaves_the_centre() {
+        use smithay::utils::Transform;
+        let Some(mut renderer) = headless_renderer() else {
+            eprintln!("background blur GL test skipped: no surfaceless EGL");
+            return;
+        };
+        let region = rect(40, 30, 80, 60);
+        let centre = rect(48, 38, 64, 44);
+        let effects = |lighting| EffectParams {
+            noise: 0.0,
+            refraction: Refraction {
+                lighting,
+                ..Refraction::default()
+            },
+            ..EffectParams::default()
+        };
+        let lit = Lighting {
+            gloss: 1.0,
+            specular: 0.5,
+            edge_shadow: 1.0,
+            edge_glow: 1.0,
+            shadow: 1.0,
+            width: 6.0,
+            ..Lighting::default()
+        };
+        let dark = Lighting {
+            angle: 1.0,
+            width: 6.0,
+            two_sided: false,
+            ..Lighting::default()
+        };
+        for (size, transform) in [
+            ((160, 120), Transform::Normal),
+            ((120, 160), Transform::_90),
+            ((160, 120), Transform::Flipped180),
+        ] {
+            let mut frame = |effects: EffectParams| {
+                draw_effects(
+                    &mut renderer,
+                    size,
+                    transform,
+                    &[region],
+                    None,
+                    0.0,
+                    1.0,
+                    effects,
+                    None,
+                )
+            };
+            let plain = frame(effects(Lighting::default()));
+            assert_eq!(frame(effects(dark)), plain, "{transform:?}: unlit");
+            let drawn = frame(effects(lit));
+            // Where a frame rectangle lands in the buffer.
+            let mut lands = |area: PhysicalRect| {
+                let draw =
+                    |renderer: &mut _, mark| draw(renderer, size, transform, &[], 0.0, 1.0, mark);
+                let sharp = draw(&mut renderer, None);
+                let marked = draw(&mut renderer, Some(area));
+                changed(&sharp, &marked)
+            };
+            let (region, centre) = (lands(region), lands(centre));
+            let differs = changed(&plain, &drawn);
+            assert!(differs.len() > 400, "{transform:?}: {}", differs.len());
+            for i in differs {
+                assert!(region.contains(&i), "{transform:?}: pixel {i} outside");
+                assert!(
+                    !centre.contains(&i),
+                    "{transform:?}: pixel {i} in the centre"
+                );
             }
         }
         // Release the GL context before the surfaceless display drops.
