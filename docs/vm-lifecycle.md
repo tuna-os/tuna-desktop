@@ -139,9 +139,14 @@ and any it opened without completing. When the cause is a wait that expired on
 an accessibility tree, the row also lists the roles and names last on screen,
 dialogs first, in at most 600 characters, without any node's text or any
 password field. Any fixture restoration that failed follows. The lane repeats
-every failed row, bounded to one line, at the end of the job log. In GitHub
-Actions the lane also prints each of those rows as an error annotation titled
-with the assertion id, so the cause shows on the run page without the log. The
+every failed row, bounded to one line, at the end of the job log: first the
+gates it never reached, then the rows that ran and failed. In GitHub Actions the
+lane also prints each row that ran and failed as an error annotation titled with
+the assertion id, `V-LIFECYCLE` first, so the cause shows on the run page without
+the log. One last annotation, `Assertions not reached`, lists the ids of the gates
+it never reached and the reasons they give. When repeated boots fail, the line
+before `repeated boot gate failed` names the boots that returned nonzero and each
+failing boot's root causes. The
 seconds in the final `FAILED` line are when the session came up, not when the
 leg stopped.
 
