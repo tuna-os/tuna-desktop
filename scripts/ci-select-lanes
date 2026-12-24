@@ -920,6 +920,8 @@ OWNED = [
     ("tests/a11y/*.txt", [*CORE, "marlin-vm"]),
     # The nested tray proof's stub, also V-TRAY's fixture in the VM images.
     ("scripts/lib/tuna-tray-item-stub.py", ["gtk-shell", "journey", "marlin-vm"]),
+    # The nested focus-policy proof's targeting, also V-FOCUS-MODES' and V-FOCUS-CLICK's.
+    ("scripts/lib/tuna-focus-points.py", ["gtk-shell", "journey", "marlin-vm"]),
     # The nested G-IME proof's IBus engine, also V-IME's in the VM image.
     ("scripts/lib/tuna-ibus-test-engine.py", ["gtk-shell", "journey", "marlin-vm"]),
     # Both marlin images ship it as /usr/libexec/tuna-datetime-proof; the
