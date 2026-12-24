@@ -1043,7 +1043,8 @@
 #   G-SCROLL-TOUR    the same menu starts the Scrolling tour on two practice
 #                    windows on an empty workspace; its card goes on with what
 #                    the user does, and Skip and Super+Shift+T close both and
-#                    go back to the user's window (#2015)
+#                    go back to the user's window; the shortcuts overlay's
+#                    button starts it too, by keyboard (#2015)
 #   G-SCROLL-TOUR-OFFER the first switch to Scrolling offers the tour on a
 #                    card that leaves focus alone; Skip is remembered and
 #                    the next switch offers nothing (#2015)

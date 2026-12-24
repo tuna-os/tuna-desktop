@@ -4,7 +4,7 @@
 
 **Status:** partial
 
-**Owner:** The user takes the tour from the offer made when they first turn Scrolling on, or starts it from the Window Layout menu. It practises on two windows of its own on an empty workspace, or on the open windows when no workspace is empty. The shortcuts overlay entry, Mosaic's steps and offer, and a proof that drives the tour to its end are tracked in #2015.
+**Owner:** The user takes the tour from the offer made when they first turn Scrolling on, or starts it from the Window Layout menu or the keyboard shortcuts overlay. It practises on two windows of its own on an empty workspace, or on the open windows when no workspace is empty. Mosaic's steps and offer, and a proof that drives the tour to its end are tracked in #2015.
 
 **Tests:**
 
@@ -12,6 +12,8 @@
 - proof:G-SCROLL-TOUR-EVENTS
 - proof:G-SCROLL-TOUR-OFFER
 - cargo:turning_scrolling_on_offers_the_tour_once
+- cargo:searching_for_the_tour_finds_its_control
+- cargo:a_search_that_finds_only_the_tour_points_to_its_control
 - cargo:both_answers_to_the_offer_are_remembered
 - cargo:a_suppressed_offer_is_kept_for_later
 - cargo:only_a_user_session_without_the_welcome_dialog_may_offer
@@ -64,5 +66,6 @@
 Compositor tests with real Wayland clients prove it in the desktop-proofs lane.
 The shell has the steps (`crates/shell-gtk/src/layout_tour.rs`) and shows them on a card (`crates/shell-gtk/src/layout_tour_window.rs`) that the Window Layout menu opens.
 G-SCROLL-TOUR in the gtk-shell lane starts it, finds its practice windows on another workspace, takes its first two steps, and leaves it with Skip and with Super+Shift+T, after which the practice windows are gone and the user's workspace and focus are back.
+It then starts the tour from the shortcuts overlay by keyboard, sees the overlay close and the card and practice windows appear, and leaves with Skip.
 The same card offers the tour once, on the first switch to Scrolling; G-SCROLL-TOUR-OFFER turns Scrolling on, finds both buttons, presses Skip and sees no second offer.
-The offer's buttons cannot be reached by keyboard alone, since the card takes the keyboard only when pressed; the menu item is the keyboard route to the tour.
+The offer's buttons cannot be reached by keyboard alone, since the card takes the keyboard only when pressed; the menu item and the shortcuts overlay are the keyboard routes to the tour.

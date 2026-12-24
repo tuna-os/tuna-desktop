@@ -184,6 +184,12 @@ impl LayoutTourWindow {
         }
     }
 
+    /// Whether the tour can run: not with an older schema without the layout
+    /// setting.
+    pub fn available(&self) -> bool {
+        self.guide.is_some()
+    }
+
     /// Start the tour, or start the one on screen over.
     pub fn start(self: &Rc<Self>) {
         self.with_guide(Guide::start);

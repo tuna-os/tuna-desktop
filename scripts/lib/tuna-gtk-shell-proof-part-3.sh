@@ -3743,7 +3743,8 @@ sleep 1
 # The Scrolling tour (#2015), started from the same menu. Its card names the
 # current step, which goes on when the compositor reports it done, and never
 # takes the keyboard. It practises on two windows of its own on an empty
-# workspace, and leaves the user's window where it is.
+# workspace, and leaves the user's window where it is. The shortcuts
+# overlay's footer button starts it too.
 tour_start() {
     xdotool mousemove --window "$WID" $((WIDTH - 50)) 16 click 1
     sleep 2
@@ -3751,6 +3752,10 @@ tour_start() {
         "$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-shell-gtk "$ARTIFACTS/a11y-scroll-tour.json" 20 --press "$tour_item" ||
             fail G-SCROLL-TOUR "could not press $tour_item"
     done
+    tour_started "the menu item"
+}
+# The tour that $1 started is up.
+tour_started() {
     # Two new windows on the active workspace, which is not the user's; one
     # of them has the focus, not the card.
     cstate ".session_mode == \"scroll\" and .active_workspace != $tour_ws and
@@ -3759,7 +3764,7 @@ tour_start() {
             (\$new | length) == 2 and all(\$new[]; .workspace == \$there) and
             (.focused as \$focused | any(\$new[]; .id == \$focused))) and
         any(.windows[]; .id == $tour_window and .workspace == $tour_ws)" "tour started" ||
-        fail G-SCROLL-TOUR "the menu item did not turn Scrolling on, show one card and open two practice windows on an empty workspace, leaving window $tour_window on its own"
+        fail G-SCROLL-TOUR "$1 did not turn Scrolling on, show one card and open two practice windows on an empty workspace, leaving window $tour_window on its own"
     a11y_until "$ARTIFACTS/a11y-scroll-tour-windows.json" \
         'any(.[]; .showing and .name == "Practice Window 1") and any(.[]; .showing and .name == "Practice Window 2") and
             any(.[]; .showing and .name == "This tour opens two practice windows on an empty workspace.")' ||
@@ -3813,8 +3818,27 @@ tour_start
 tour_step 1 "Open a window"
 xdotool key super+shift+t
 tour_gone "Super+Shift+T" "$tour_count"
+# From the shortcuts overlay, by keyboard alone: Shift+Tab goes from the
+# search entry round to the footer's button.
+xdotool key super+question
+a11y_until "$ARTIFACTS/a11y-scroll-tour-shortcuts.json" \
+    'any(.[]; .showing and .name == "Keyboard Shortcuts") and any(.[]; .showing and .name == "Take the Scrolling Tour")' ||
+    fail G-SCROLL-TOUR "the shortcuts overlay does not show Take the Scrolling Tour"
+xdotool key shift+Tab
+a11y_until "$ARTIFACTS/a11y-scroll-tour-shortcuts-focus.json" \
+    'any(.[]; .name == "Take the Scrolling Tour" and .focused)' ||
+    fail G-SCROLL-TOUR "Shift+Tab did not focus the overlay's Take the Scrolling Tour"
+scrot -o "$ARTIFACTS/24o-scroll-tour-shortcuts.png" >/dev/null
+xdotool key Return
+cstate 'all(.layers[]; .namespace != "tuna-shortcuts")' "shortcuts overlay closed for the tour" ||
+    fail G-SCROLL-TOUR "Take the Scrolling Tour did not close the shortcuts overlay"
+tour_started "the shortcuts overlay"
+tour_step 1 "Open a window"
+"$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-shell-gtk "$ARTIFACTS/a11y-scroll-tour.json" 20 --press "Skip the Scrolling Tour" ||
+    fail G-SCROLL-TOUR "could not press Skip"
+tour_gone "Skip after the overlay" "$tour_count"
 tuna_gsettings_reset org.tuna.shell.wm last-selected-layout-mode
-pass G-SCROLL-TOUR "Take the Scrolling Tour turns Scrolling on and opens two practice windows on an empty workspace, with one card; opening a window and Super+Left move it on; Skip and Super+Shift+T close the practice windows, go back to Windowed and to the user's workspace and window"
+pass G-SCROLL-TOUR "Take the Scrolling Tour turns Scrolling on and opens two practice windows on an empty workspace, with one card; opening a window and Super+Left move it on; Skip and Super+Shift+T close the practice windows, go back to Windowed and to the user's workspace and window; the shortcuts overlay's button, reached by keyboard, closes the overlay and starts it too"
 sleep 1
 
 # The offer of the tour (#2015), made once, on the first switch to Scrolling.

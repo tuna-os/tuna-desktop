@@ -27,7 +27,7 @@ already on at login, while the session is locked or while the welcome dialog
 is up; the offer then waits for a later switch. Locking or leaving Scrolling
 closes the card without an answer. The card takes the keyboard only when
 pressed, so its buttons cannot be reached by keyboard alone; the menu item
-below is the keyboard way to the tour.
+and the shortcuts overlay below are the keyboard ways to the tour.
 
 *Take the Scrolling Tour* in the same menu starts the Scrolling tour, and
 turns Scrolling on if it is off. A small card at the screen's edge
@@ -35,6 +35,10 @@ turns Scrolling on if it is off. A small card at the screen's edge
 time, with the keys and swipes set now, and goes on when the compositor
 reports the action done (`crates/compositor/src/layout_events.rs`, the
 named feature `layout_event`).
+
+The keyboard shortcuts overlay (Super+?) starts it too, with *Take the
+Scrolling Tour* at its foot: click it, or press Shift+Tab from the search and
+then Enter. The overlay closes first. The button stays up through any search.
 
 The tour practises on windows of its own, *Practice Window 1* and *Practice
 Window 2*, which it opens on an empty workspace. Opening them and switching
