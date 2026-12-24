@@ -42,6 +42,10 @@ case "$1" in
                     printf 'GREF keyring prompt error: 25-keyring-unlock.png is empty\n'
                     exit 1
                 fi
+                if [ "$TUNA_GREF_TEST_MODE" = settings-scenes ]; then
+                    printf 'script %s\nGREF settings scenes done\n' "$(printf '%s\n' "$@" | grep '^GREF_SCRIPT=')"
+                    exit 0
+                fi
                 if [ "$TUNA_GREF_TEST_MODE" = workspace-swipe ]; then
                     printf 'script %s\nGREF workspace swipe done\n' "$(printf '%s\n' "$@" | grep '^GREF_SCRIPT=')"
                     exit 0
@@ -1160,6 +1164,14 @@ if compare_pair other-app '[320,206,640,420]' true || grep '^::' "$TMP/pair/stdo
     exit 1
 fi
 
+# --settings-scenes runs its own script and needs its own marker (P-ST-11, #365).
+node --input-type=module --check <"$ROOT/tests/gnome-reference/settings-scenes.js"
+mkdir -p "$TMP/settings-scenes"
+TUNA_GREF_TEST_MODE=settings-scenes TUNA_GREF_TEST_DIR="$TMP/settings-scenes" \
+    PATH="$TMP:$PATH" PODMAN="$TMP/podman" "$ROOT/scripts/tuna-gnome-reference" \
+        --settings-scenes --out "$TMP/out-settings-scenes" >/dev/null 2>&1
+grep -Fxq 'script GREF_SCRIPT=settings-scenes.js' "$TMP/out-settings-scenes/gnome-shell.log"
+
 # --keyring-prompt runs its own script and needs its own marker (P-SY-19, #2673).
 node --input-type=module --check <"$ROOT/tests/gnome-reference/keyring-prompt.js"
 mkdir -p "$TMP/keyring-prompt"
@@ -1721,5 +1733,6 @@ python3 "$ROOT/scripts/lib/tuna-shield-motion-reference-tests.py"
 python3 "$ROOT/scripts/lib/tuna-overview-transitions-reference-tests.py"
 python3 "$ROOT/scripts/lib/tuna-pointer-a11y-reference-tests.py"
 python3 "$ROOT/scripts/lib/tuna-ibus-candidates-reference-tests.py"
+python3 "$ROOT/scripts/lib/tuna-settings-scenes-reference-tests.py"
 
 echo 'tuna-gnome-reference tests: passed'

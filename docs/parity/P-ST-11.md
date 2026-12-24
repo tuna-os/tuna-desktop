@@ -35,7 +35,7 @@
 
 **Evidence:**
 
-Every one of the 428 desktop keys names its GNOME 51 enforcing owner in the [inventory](../settings-desktop-inventory.md): 320 implemented (each citing a gate or cargo test that exists), 21 toolkit, 37 app-owned, 48 deprecated, 2 unimplemented (each linking an issue: `remember-app-usage` #356, `focus-new-windows` #347);
+Every one of the 428 desktop keys names its GNOME 51 enforcing owner in the [inventory](../settings-desktop-inventory.md): 322 implemented (each citing a gate or cargo test that exists), 19 toolkit, 37 app-owned, 48 deprecated, 2 unimplemented (each linking an issue: `remember-app-usage` #356, `focus-new-windows` #347);
 `scripts/tuna-settings-inventory-check` and `scripts/lib/settings-inventory-check-tests.py` enforce categories, citations, id existence and that keys gnome-control-center 51.0 writes carry an observable gate or an open issue.
 Stale `Ignored` and `observable proof pending` rows corrected (locate-pointer, switch-panels, bells, per-app notifications, tablets, background gradients, document/monospace/font-rendering, WM keybindings, `user-switch-enabled`, unlock-dialog `disable-user-switching`, `screen-reader-enabled`, pointer `natural-scroll`/`disable-while-typing`/`left-handed`, `search-providers disabled`, `visual-bell`/`visual-bell-type`), and `Via GTK` rows that the compositor or shell also reads live (`cursor-theme`, `cursor-size`, `event-sounds`, `theme-name`).
 The lock-screen power rows that follow `restart-enabled` have nested gates (`proof:G-LOCK-POWER-MENU`, `proof:G-LOCK-POWER-UNLOCK`);
@@ -57,4 +57,7 @@ On the installed image, `journey:J-SEARCH-COMPOSE-SOURCES` (`scripts/lib/vm_sear
 V-SEARCH-DISABLE-EXTERNAL (`scripts/lib/vm_search_gates.py`) checks there that `disable-external`, set live, leaves a fresh search the app's tile with no provider row and no provider asked, and that the row returns when the key is restored;
 V-SEARCH-ENABLED (`scripts/lib/vm_search_gates.py`) checks there that a `DefaultDisabled` provider is not asked until `enabled`, set live, names it, that it is then asked and shows its rows, and that it is off again when the key is restored, while another provider answers the same query throughout;
 their paired GNOME 51 capture is unmeasured.
+The GNOME 51 side of the eight missing pairs has a capture: the `settings-scenes` mode of `.github/workflows/gnome-reference-capture.yml` (`scripts/tuna-gnome-reference --settings-scenes`), judged by `scripts/tuna-settings-scenes-reference` against what each gate expects of Tuna Desktop.
+It has not run on GNOME yet, so it is not evidence and all eight pairs stay unmeasured.
+Its accent scene opens GNOME's tile preview directly, not by a held drag.
 Key-count coverage is not behaviour coverage: 11 GNOME-Settings-exposed implemented keys still have only consumer tests (listed as `observable proof pending`), and 2 keys are unimplemented ([#356](https://github.com/tuna-os/tuna-desktop/issues/356) and [#347](https://github.com/tuna-os/tuna-desktop/issues/347))
