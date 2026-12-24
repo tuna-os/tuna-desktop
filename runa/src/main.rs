@@ -216,6 +216,7 @@ mod power;
 mod programs;
 mod prompt;
 mod prompts;
+mod restart;
 mod results;
 mod screenshot;
 mod secret;

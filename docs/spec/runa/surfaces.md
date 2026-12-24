@@ -16,7 +16,7 @@ shortcuts. "Missing" is against `tuna-shell-gtk`.
 | Alt+Tab | Windows with icon and title | Previews, several windows of an app as one |
 | Workspace popup, on-screen display | Both; levels over 100 %, labels; numbers on the monitors for Settings | The display on one given monitor |
 | Window menu | All of its rows | |
-| Dialogs | Log out, restart and power off, Run a Command with Tab completion, each window that doesn't answer, keep display changes, which audio device was plugged in | |
+| Dialogs | Log out, restart and power off, Run a Command with Tab completion, where `r` or `restart` starts the shell again, each window that doesn't answer, keep display changes, which audio device was plugged in | |
 | Shortcuts | GNOME's for windows, workspaces, the overview, volume, brightness (of all monitors or the one with the pointer), switching monitors (Super+P) and screenshots; the magnifier and its zoom; those of other programs; the list of all of them (Super+?) | A choice of parts with Ctrl+Alt+Tab, the coding agent |
 | Screenshots | An area, a monitor or a window, with GNOME's keys; the whole screen or the focused window at once; only to the clipboard where saving is forbidden | [Recording](#screenshots), Open in Gradia; the pointer in a picture, as in the GTK shell |
 | Input source switcher | Super+Space and Shift+Super+Space, with each source's short name | |

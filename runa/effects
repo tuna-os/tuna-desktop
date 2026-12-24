@@ -121,3 +121,17 @@ set_key org.gnome.mutter auto-maximize false
 check "unless the user doesn't want that" has 'not s["multitasking"]["auto_maximize"]'
 big Free
 check "then it keeps its size" wide free "< 1280"
+
+shell() { "$python" -c 'import json,sys; print(json.load(open(sys.argv[1]))["shell"]["pid"])' "$state"; }
+# The compositor takes a shell that ends sooner than this for one that crashed.
+while [ "$(ps -o etimes= -p "$(shell)")" -lt 11 ]; do sleep 1; done
+before=$(shell)
+agent key alt+F2 >/dev/null
+check "Alt+F2 asks for a command" shows 'text box "Run a Command"'
+agent type r >/dev/null
+agent key Return >/dev/null
+check "\"r\" starts another shell" has "s['shell']['pid'] not in (None, $before)"
+check "which has the bar" shows 'button "Activities"'
+check "isn't taken for a crash" has 's["shell"]["restarts_used"] == 0'
+check "and leaves the windows alone" wide free "< 1280"
+check "the command is in the history" is_set org.gnome.shell command-history "['r']"

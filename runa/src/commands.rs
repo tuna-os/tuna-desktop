@@ -36,6 +36,9 @@ pub fn run(line: &str, terminal: bool) -> Result<(), String> {
         let lines = remembered(history(), line);
         let _ = s.set_strv(HISTORY_KEY, lines.as_slice());
     }
+    if crate::restart::wanted(line) {
+        crate::restart::now();
+    }
     let command = match terminal {
         true => in_terminal(line)?,
         false => line.to_owned(),
