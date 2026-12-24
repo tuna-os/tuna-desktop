@@ -794,7 +794,7 @@ pub fn settings_app(s: &Session) -> Option<&'static str> {
 /// The menu a button opens.
 fn menu_of(s: &Session, key: &str) -> Option<QuickMenu> {
     match key {
-        POWER_MENU => (!s.power.is_empty()).then(|| power_menu(&s.power)),
+        POWER_MENU => has_power_menu(s).then(|| power_menu(s)),
         SOUND_MENU => s.outputs.clone(),
         INPUT_MENU => s.inputs.clone(),
         key => {
@@ -804,8 +804,12 @@ fn menu_of(s: &Session, key: &str) -> Option<QuickMenu> {
     }
 }
 
-/// GNOME's: suspending, then everything that ends the session, then logging out.
-fn power_menu(offered: &[PowerAction]) -> QuickMenu {
+fn has_power_menu(s: &Session) -> bool {
+    !s.power.is_empty() || s.switch_user
+}
+
+/// GNOME's: suspending, then everything that ends the session, then logging out and other users.
+fn power_menu(s: &Session) -> QuickMenu {
     let row = |action: &PowerAction| QuickRow {
         label: match action {
             PowerAction::Suspend => tr("Suspend"),
@@ -817,10 +821,17 @@ fn power_menu(offered: &[PowerAction]) -> QuickMenu {
         cmd: Some(Cmd::Power(*action)),
         ..QuickRow::default()
     };
+    let switch = s.switch_user.then(|| QuickRow {
+        label: tr("Switch User…"),
+        // The line is above logging out, where there is that.
+        apart: !s.power.contains(&PowerAction::LogOut),
+        cmd: Some(Cmd::SwitchUser),
+        ..QuickRow::default()
+    });
     QuickMenu {
         icon: "system-shutdown-symbolic".into(),
         title: ptr("title", "Power Off"),
-        rows: offered.iter().map(row).collect(),
+        rows: s.power.iter().map(row).chain(switch).collect(),
         ..QuickMenu::default()
     }
 }
@@ -998,7 +1009,7 @@ fn first_row(m: &MenuState) -> El {
     if !s.never_locks {
         first = first.child(lock);
     }
-    if !s.power.is_empty() {
+    if has_power_menu(s) {
         let power = shell::round_button(
             POWER_MENU,
             &tr("Power Off Menu"),

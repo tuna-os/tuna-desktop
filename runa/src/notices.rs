@@ -18,7 +18,7 @@ use crate::session::{Cmd, Same, Session};
 use crate::words::tr;
 
 /// An icon another program asked for, once it is loaded.
-#[derive(Clone, Default, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub enum Icon {
     #[default]
     Missing,

@@ -162,6 +162,10 @@ jobs:
         if: '!cancelled()'
         env: *programs
         run: runa/policy bin bin/runa-tuna
+      - name: Switching users, and what a restart asks
+        if: '!cancelled()'
+        env: *programs
+        run: runa/leaving bin bin/runa-tuna
 
   gpu:
     needs: build
