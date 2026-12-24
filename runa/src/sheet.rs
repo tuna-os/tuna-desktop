@@ -10,7 +10,7 @@ use crate::app_menu::{Menu, Row};
 use crate::drag::{self, Dragging, Links, Target};
 use crate::grid;
 use crate::keynav::{self, Step};
-use crate::launcher::{Do, Folder, Item};
+use crate::launcher::{Do, Folder, Item, View};
 use crate::session::{Cmd, Cmds, Session};
 
 pub struct Sheet {
@@ -55,7 +55,13 @@ impl Sheet {
 
     /// Takes a new state. What the keyboard is to go to, when something was opened.
     pub fn set(&mut self, session: Arc<Session>) -> Option<String> {
-        let (old, new) = (&self.session.launcher, &session.launcher);
+        // While it is away it holds what it showed last.
+        let nothing = View::default();
+        let old = match self.shown {
+            true => &self.session.launcher,
+            false => &nothing,
+        };
+        let new = &session.launcher;
         let opened = new.folder.is_some() && old.folder != new.folder;
         let menu = new.menu.as_ref().filter(|_| old.menu.is_none());
         let back = old.menu.is_some() && new.menu.is_none() && new.folder.is_some();
@@ -76,6 +82,14 @@ impl Sheet {
         let pages = self.folder().map_or(0, |f| f.apps.len().div_ceil(PAGE));
         self.page = self.page.min(pages.saturating_sub(1));
         focus
+    }
+
+    /// What assistive technology calls the surface: a menu goes by its app.
+    pub fn title(&self) -> String {
+        let view = &self.session.launcher;
+        let app = view.menu.as_ref().filter(|_| view.folder.is_none());
+        let app = app.and_then(|m| self.session.app(&m.app));
+        app.map_or_else(|| "App Folder".into(), |a| a.name.clone())
     }
 
     fn folder(&self) -> Option<&Folder> {

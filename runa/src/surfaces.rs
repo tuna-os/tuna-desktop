@@ -725,6 +725,7 @@ pub fn run() {
                 if let Some(key) = v.set(next) {
                     tx.focus_when_shown(key, true);
                 }
+                tx.set_title(v.title());
             });
         }
         sheet.handle.resize(s.screen);
