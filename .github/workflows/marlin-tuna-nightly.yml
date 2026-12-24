@@ -40,8 +40,9 @@ jobs:
           sudo apt-get -o Acquire::Retries=3 update -qq
           # python3-pil + fonts-dejavu-core: the lane renders its tour cards from source (as marlin-vm does).
           # qemu-system-modules-opengl (QEMU's D-Bus display), dbus-daemon and libglib2.0-bin
-          # (gdbus): the app-integration boot's virtio-gpu output hotplug (as marlin-vm does).
-          sudo apt-get install -y --no-install-recommends qemu-system-x86 qemu-system-modules-opengl qemu-utils ovmf ffmpeg podman skopeo python3-pil fonts-dejavu-core dbus-daemon libglib2.0-bin
+          # (gdbus): the app-integration boot's virtio-gpu output hotplug; dosfstools and mtools:
+          # the FAT images of its V-REMOVABLE-MEDIA sticks (both as marlin-vm does).
+          sudo apt-get install -y --no-install-recommends qemu-system-x86 qemu-system-modules-opengl qemu-utils ovmf ffmpeg podman skopeo python3-pil fonts-dejavu-core dbus-daemon libglib2.0-bin dosfstools mtools
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
           sudo udevadm control --reload-rules
           sudo udevadm trigger --name-match=kvm

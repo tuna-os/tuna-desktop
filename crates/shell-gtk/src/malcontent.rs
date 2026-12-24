@@ -733,6 +733,12 @@ impl MalcontentFeed {
         }
     }
 
+    /// Whether a parent has set session limits, by the last policy read.
+    /// Losing AccountsService or timerd does not change the answer.
+    pub fn session_limits_enabled(&self) -> bool {
+        self.state.borrow().enabled()
+    }
+
     /// Ask a parent for more time, unless they are being asked already.
     pub fn request_extension(self: &Rc<Self>) {
         let Some(bus) = self.bus.borrow().clone() else {
@@ -1041,6 +1047,26 @@ mod tests {
         let request = feed.begin_limits();
         feed.finish_limits(request, LimitsReply::Failed);
         assert!(feed.enabled());
+    }
+
+    /// What the run dialog's internal commands follow: off before the first
+    /// read, and neither a failed read nor a lost timerd turns limits off.
+    #[test]
+    fn malcontent_session_limits_stay_on_until_a_read_finds_them_off() {
+        let mut feed = FeedState::default();
+        let request = feed.begin_limits();
+        feed.finish_limits(request, LimitsReply::Failed);
+        assert!(!feed.enabled(), "no policy has been read");
+        let request = feed.begin_limits();
+        feed.finish_limits(request, LimitsReply::Enabled(true));
+        answer(&mut feed, EstimateReply::Absent);
+        assert!(feed.enabled(), "timerd is gone");
+        let request = feed.begin_limits();
+        feed.finish_limits(request, LimitsReply::Failed);
+        assert!(feed.enabled(), "a later read failed");
+        let request = feed.begin_limits();
+        feed.finish_limits(request, LimitsReply::Enabled(false));
+        assert!(!feed.enabled(), "a parent turned them off");
     }
 
     /// A daily limit, a schedule or an extension changes without `LimitType`
