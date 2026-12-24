@@ -43,6 +43,7 @@
 - proof:G-XDG-ACTIVATION
 - proof:S-FRACTIONAL
 - proof:V-SYNCOBJ
+- proof:V-WAYLAND-INFO
 - proof:V-PICKER
 - proof:V-PICKER-LOCKED
 - proof:V-PICKER-OUTPUTS
@@ -60,6 +61,7 @@ G-WAYLAND-INFO runs `wayland-info` on the nested session and compares it with a 
 The headless capture's 40 globals plus 3 source-derived floors remain in `tests/protocols/gnome51-globals.tsv`.
 Native Marlin GNOME 51 capture [37196669447](https://github.com/tuna-os/tuna-desktop/actions/runs/37196669447) records the same 40 versions plus DRM lease v1;
 `tests/protocols/marlin-gnome51-globals.tsv` represents all 41 captured globals plus two remaining source-only floors, with raw candidate/reference captures and digest/image/package/observer manifest retained.
+V-WAYLAND-INFO compares the source-built installed Marlin image's native login session, in a VM, with the Marlin GNOME 51 list, DRM lease required; it lists globals and proves no client's use of them.
 G-WAYLAND-INFO compares both lists;
 each global is offered at GNOME's version where Mutter offers it, except the gaps above (`scripts/tests/test_protocol_gaps.py` holds this row, `docs/protocols.md` and those lists to one gap set).
 Each listed protocol answers a real client; `docs/protocols.md` ("Real clients") names the gate for each and its scope.

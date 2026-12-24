@@ -1,7 +1,7 @@
 """Harness logic of the installed shell gates (scripts/lib/vm_shell_gates.py):
 V-OVERVIEW-PICKER, V-APP-GRID, V-OVERVIEW-FOCUS, V-NOTIFY, V-NOTIFY-DND,
 V-CAPTIVE-PORTAL, V-SOUND-FEEDBACK, V-SOUND-PROFILE, V-SOUND-BALANCE, V-TILING-KEYS,
-V-WORKSPACE-KEYS, V-WINDOW-MOVE-RESIZE, V-ACCENT-COLOR and V-A11Y-TREE.
+V-WORKSPACE-KEYS, V-TOUCHPAD-SWIPE, V-WINDOW-MOVE-RESIZE, V-ACCENT-COLOR and V-A11Y-TREE.
 
 The observations are checked on data shaped like the first real marlin-vm
 run's (run 43788586136: GNOME_SHELL_SLOWDOWN_FACTOR 0.8, GTK's nested double
@@ -230,6 +230,115 @@ class Workspaces(unittest.TestCase):
         self.assertEqual(shell.popup_problems({"samples": [{"rect": [540, 340, 200, 120]}], "gone": True}), [])
         self.assertTrue(shell.popup_problems({"samples": [], "gone": False}))
         self.assertTrue(shell.popup_problems({"samples": [{"rect": [540, 340, 200, 120]}], "gone": False}))
+
+
+def touchpad_sample(progress=0.0, workspace=0, swipe=None, release=None, slide=None):
+    return {"swipe": {"active": bool(swipe), "fingers": 3 if swipe else None, "orientation": swipe},
+            "progress": progress, "open": progress == 1, "workspace": workspace, "release": release,
+            "sliding": False, "slide": slide}
+
+
+def touchpad_records(home=0):
+    """What gates-touchpad reports of each step in a session that behaves,
+    with the progress and releases D-TOUCHPAD-SWIPE measured."""
+    def release(start, target, velocity=0.0):
+        return {"from": start, "target": target, "velocity": velocity, "duration_ms": 200.0,
+                "curve": "ease-out-cubic"}
+
+    def slide(source, target):
+        return {"from": source, "to": target, "motion": "slide", "gesture": True, "frames": 12}
+
+    def record(step, before, held, after):
+        return {"step": step, "device": {"name": "Synaptics TM3053-004", "kind": "touchpad", "natural_scroll": True},
+                "before": before, "held": held, "after": after, "end": after, "device_gone": True}
+    opened, closed, back = release(0.77, 1), release(0.18, 0), release(0.29, 0)
+    there, home_again = slide(home, home + 1), slide(home + 1, home)
+    at = touchpad_sample
+    return {
+        "overview-open": record("overview-open", at(0.0, home), [at(0.42, home, "vertical"), at(0.77, home, "vertical")],
+                                at(1.0, home, release=opened)),
+        "overview-close": record("overview-close", at(1.0, home, release=opened),
+                                 [at(0.18, home, "vertical", opened)], at(0.0, home, release=closed)),
+        "overview-cancel": record("overview-cancel", at(0.0, home, release=closed),
+                                  [at(0.29, home, "vertical", closed)], at(0.0, home, release=back)),
+        "workspace-next": record("workspace-next", at(0.0, home, release=back),
+                                 [at(0.0, home, "horizontal", back)], at(0.0, home + 1, release=back, slide=there)),
+        "workspace-previous": record("workspace-previous", at(0.0, home + 1, release=back, slide=there),
+                                     [at(0.0, home + 1, "horizontal", back, there)],
+                                     at(0.0, home, release=back, slide=home_again)),
+    }
+
+
+class Touchpad(unittest.TestCase):
+    def test_a_session_that_behaves_has_no_problems(self):
+        for home in (0, 2):
+            self.assertEqual(shell.touchpad_problems(touchpad_records(home), home), [])
+
+    def test_each_broken_observation_is_named(self):
+        def unfollowed(r):
+            for sample in r["overview-open"]["held"]:
+                sample["progress"] = 0.0
+
+        def stuck(r):
+            r["overview-open"]["held"][1]["progress"] = 0.42
+
+        def opened_early(r):
+            r["overview-open"]["held"][0]["open"] = True
+
+        def two_fingers(r):
+            r["overview-open"]["held"][0]["swipe"]["fingers"] = 2
+
+        def never_opened(r):
+            r["overview-open"]["after"] |= {"progress": 0.0, "open": False}
+
+        def never_closed(r):
+            r["overview-close"]["after"] |= {"progress": 1.0, "open": True}
+
+        def slow_opened(r):
+            r["overview-cancel"]["after"] |= {"progress": 1.0, "open": True}
+            r["overview-cancel"]["after"]["release"] = r["overview-cancel"]["after"]["release"] | {"target": 1}
+
+        def slow_was_fast(r):
+            r["overview-cancel"]["after"]["release"] = r["overview-cancel"]["after"]["release"] | {"velocity": 0.7}
+
+        def no_release(r):
+            r["overview-cancel"]["after"]["release"] = r["overview-cancel"]["before"]["release"]
+
+        def no_switch(r):
+            r["workspace-next"]["after"] |= {"workspace": 0, "slide": None}
+
+        def not_a_gesture(r):
+            r["workspace-previous"]["after"]["slide"]["gesture"] = False
+
+        def left_behind(r):
+            r["workspace-previous"]["device_gone"] = False
+
+        def still_active(r):
+            r["workspace-previous"]["end"]["swipe"]["active"] = True
+
+        def reversed_scroll(r):
+            r["overview-open"]["device"]["natural_scroll"] = False
+
+        def nothing_held(r):
+            r["overview-open"]["held"] = []
+
+        def missing(r):
+            del r["workspace-previous"]
+        for change, message in (
+                (unfollowed, "did not follow the held fingers"), (stuck, "stopped following"),
+                (opened_early, "open before the release"), (two_fingers, "three-finger vertical swipe"),
+                (never_opened, "overview-open: the release left the overview"),
+                (never_closed, "overview-close: the release left the overview"),
+                (slow_opened, "overview-cancel: the release left the overview"),
+                (slow_was_fast, "velocity 0.7"), (no_release, "no release"),
+                (no_switch, "workspace-next: workspace 0 is active, not 1"), (not_a_gesture, "not a gesture slide 1 -> 0"),
+                (left_behind, "still lists the emulated clickpad"), (still_active, "a swipe is still active"),
+                (reversed_scroll, "natural scrolling"), (nothing_held, "three-finger vertical swipe"),
+                (missing, "workspace-previous: not run")):
+            with self.subTest(change.__name__):
+                records = json.loads(json.dumps(touchpad_records()))
+                change(records)
+                self.assertIn(message, "; ".join(shell.touchpad_problems(records, 0)))
 
 
 class Windows(unittest.TestCase):
@@ -791,6 +900,37 @@ class World:
         if self.focused is not None:
             self.focus(self.focused)
 
+    def touchpad(self, step):
+        """tuna-vm-desktop-gates' gates-touchpad on this session: the clickpad
+        comes and goes within the call."""
+        if "no-uinput" in self.quirks:
+            return {"gates_error": "RuntimeError: the guest kernel has no uinput module"}
+        record = touchpad_records(0)[step]
+        release = record["after"]["release"]
+        slide = record["after"]["slide"]
+
+        def now(**changes):
+            return touchpad_sample(1.0 if self.overview else 0.0, self.active) | changes
+        record["before"] = now(release=record["before"]["release"], slide=record["before"]["slide"])
+        for sample in record["held"]:
+            sample["workspace"] = self.active
+            if "swipe-not-followed" in self.quirks:
+                sample["progress"] = record["before"]["progress"]
+        if step == "overview-open":
+            self.overview, self.prev_focus = True, self.focused
+        elif step == "overview-close":
+            self.close_overview(restore=True)
+        elif step == "overview-cancel" and "slow-swipe-opens" in self.quirks:
+            self.overview, self.prev_focus = True, self.focused
+        elif step == "workspace-next" and "swipe-no-switch" not in self.quirks:
+            self.switch(self.active + 1)
+        elif step == "workspace-previous" and self.active and "swipe-stays-away" not in self.quirks:
+            self.switch(self.active - 1)
+        self.layer_seen.clear()
+        record["after"] = record["end"] = now(release=release, slide=slide)
+        record["device_gone"] = "touchpad-left-behind" not in self.quirks
+        return record
+
     def key_to_client(self, name):
         role = self.role_of(self.focused)
         if role:
@@ -1338,6 +1478,9 @@ class FakeAgent:
         if action == "gates-balance":
             assert args[1] and timeout >= 60
             return w.balance(args[0])
+        if action == "gates-touchpad":
+            assert timeout >= 60
+            return w.touchpad(*args)
         if action == "gates-stop":
             return {"confirmed": True}
         raise AssertionError(f"unexpected guest action {action}")
@@ -1424,6 +1567,12 @@ class EndToEnd(unittest.TestCase):
             "arrows-leak": ("V-TILING-KEYS", "arrow press"),
             "slide-unscaled": ("V-WORKSPACE-KEYS", "not 200"),
             "no-popup": ("V-WORKSPACE-KEYS", "popup never appeared"),
+            "swipe-not-followed": ("V-TOUCHPAD-SWIPE", "did not follow the held fingers"),
+            "slow-swipe-opens": ("V-TOUCHPAD-SWIPE", "overview-cancel: the release left the overview"),
+            "swipe-no-switch": ("V-TOUCHPAD-SWIPE", "workspace-next: workspace 0 is active, not 1"),
+            "swipe-stays-away": ("V-TOUCHPAD-SWIPE", "workspace-previous: workspace 1 is active, not 0"),
+            "touchpad-left-behind": ("V-TOUCHPAD-SWIPE", "still lists the emulated clickpad"),
+            "no-uinput": ("V-TOUCHPAD-SWIPE", "the guest kernel has no uinput module"),
             "escape-drops-focus": ("V-OVERVIEW-FOCUS", "did not return focus"),
             "no-strip": ("V-OVERVIEW-PICKER", "thumbnails"),
             "no-ring": ("V-OVERVIEW-PICKER", "accent ring"),
@@ -1757,6 +1906,135 @@ class Guest(unittest.TestCase):
         for bad in (("set", "2.0"), ("set", "1.5"), ("get", "1.0"), ("bogus",)):
             with self.subTest(bad), self.assertRaises(ValueError):
                 scope["scale"](*bad)
+
+
+def guest_constant(name):
+    source = (ROOT / "packaging" / "marlin" / "vm-lane" / "tuna-vm-desktop-gates").read_text()
+    return ast.literal_eval(next(node.value for node in ast.parse(source).body if isinstance(node, ast.Assign)
+                                 and getattr(node.targets[0], "id", None) == name))
+
+
+class FakeClickpad:
+    """The emulator's Touchpad and a compositor that follows it at once."""
+    NAME = "Synaptics TM3053-004"
+    OVERVIEW_MM, WORKSPACE_MM = 30.0, 40.0
+
+    def __init__(self, breaks=None):
+        self.breaks, self.plugged, self.closed, self.calls = breaks, False, 0, []
+        self.travel, self.axis, self.down_now = 0.0, None, False
+        self.base, self.workspace, self.release, self.history = 0.0, 0, None, []
+
+    def Touchpad(self):  # noqa: N802 - the emulator module's class
+        self.plugged = True
+        return self
+
+    def down(self, count):
+        self.calls.append(("down", count))
+        self.down_now, self.travel, self.axis = True, 0.0, None
+
+    def hold(self, ms):
+        self.calls.append(("hold", ms))
+
+    def move(self, dx, dy, ms):
+        self.calls.append(("move", dx, dy, ms))
+        if self.breaks == "move":
+            raise ValueError("fingers ran off the pad")
+        self.axis = "horizontal" if dx else "vertical"
+        self.travel += dx or dy
+
+    def progress(self):
+        moved = -self.travel / self.OVERVIEW_MM if self.axis == "vertical" else 0.0
+        return max(0.0, min(1.0, self.base + moved))
+
+    def up(self):
+        self.calls.append(("up",))
+        if self.axis == "vertical":
+            start = self.progress()
+            self.base = float(round(start))
+            self.release = {"from": start, "target": self.base, "velocity": 0.0}
+        elif abs(self.travel) > self.WORKSPACE_MM / 2:
+            target = self.workspace + (1 if self.travel < 0 else -1)
+            self.history.append({"from": self.workspace, "to": target, "gesture": True})
+            self.workspace = target
+        self.down_now, self.travel, self.axis = False, 0.0, None
+
+    def close(self):
+        self.closed += 1
+        self.plugged = self.breaks == "stays"
+
+    def read_text(self):
+        devices = [{"name": "QEMU HID Tablet", "kind": "pointer"}]
+        if self.plugged and self.breaks != "unlisted":
+            devices.append({"name": self.NAME, "kind": "touchpad", "natural_scroll": True})
+        progress = self.progress()
+        return json.dumps({
+            "input_devices": devices, "overview_progress": progress,
+            "overview_open": self.base == 1 and not self.down_now, "active_workspace": self.workspace,
+            "touchpad_swipe": {"active": self.axis is not None, "fingers": 3 if self.axis else None,
+                               "orientation": self.axis},
+            "overview_motion": {"release": self.release, "open": {"samples": [0.0] * 1000}},
+            "workspace_slide": {"in_flight": None, "history": self.history}})
+
+
+class TouchpadGuest(unittest.TestCase):
+    def probe(self, pad):
+        clock = Clock()
+        scope = guest_scope("touchpad", "touchpad_state", "touchpad_sample", "touchpad_until", SCENE=pad, time=clock,
+                            TOUCHPAD_STEPS=guest_constant("TOUCHPAD_STEPS"), touchpad_emulator=lambda: pad)
+        return scope["touchpad"]
+
+    def test_the_steps_drive_the_emulator_into_records_the_host_accepts(self):
+        pad = FakeClickpad()
+        probe = self.probe(pad)
+        records = {step: probe(step) for step in shell.TOUCHPAD_STEPS}
+        self.assertEqual(shell.touchpad_problems(records, 0), [])
+        self.assertEqual(tuple(guest_constant("TOUCHPAD_STEPS")), shell.TOUCHPAD_STEPS)
+        self.assertEqual(pad.closed, len(shell.TOUCHPAD_STEPS), "each call removes its own clickpad")
+        self.assertEqual({call[1] for call in pad.calls if call[0] == "down"}, {3})
+        self.assertLess(len(json.dumps(records)), 8192, "the record is bounded")
+
+    def test_only_the_fixed_steps_run(self):
+        pad = FakeClickpad()
+        for bad in ("down 3", "swipe", "", "../overview-open"):
+            with self.subTest(bad), self.assertRaises(ValueError):
+                self.probe(pad)(bad)
+        self.assertFalse(pad.plugged)
+
+    def test_the_clickpad_is_removed_whatever_fails(self):
+        for breaks, error in (("move", ValueError), ("unlisted", RuntimeError)):
+            with self.subTest(breaks):
+                pad = FakeClickpad(breaks)
+                with self.assertRaises(error):
+                    self.probe(pad)("overview-open")
+                self.assertEqual((pad.closed, pad.plugged), (1, False))
+
+    def test_a_clickpad_the_compositor_keeps_is_reported(self):
+        self.assertIs(self.probe(FakeClickpad("stays"))("overview-open")["device_gone"], False)
+
+    def test_a_kernel_without_uinput_fails_with_its_name(self):
+        ran = []
+
+        def modprobe(argv, **_):
+            ran.append(argv)
+            return subprocess.CompletedProcess(argv, 1, "", "modprobe: FATAL: Module uinput not found.")
+        with tempfile.TemporaryDirectory() as scratch:
+            scope = guest_scope("touchpad_emulator", UINPUT=Path(scratch, "uinput"), importlib=importlib,
+                                TOUCHPAD_EMULATOR="/nonexistent",
+                                subprocess=mock.Mock(run=modprobe))
+            with self.assertRaisesRegex(RuntimeError, "the guest kernel has no uinput module.*uinput not found"):
+                scope["touchpad_emulator"]()
+        self.assertEqual(ran, [["modprobe", "uinput"]])
+
+    def test_both_images_install_the_emulator_and_evdev_in_the_fixture_layer_only(self):
+        lane = ROOT / "packaging" / "marlin" / "vm-lane"
+        target = guest_constant("TOUCHPAD_EMULATOR")
+        for name, install in (("Containerfile", "pacman -Syu --needed --noconfirm qemu-guest-agent"),
+                              ("Containerfile.published", "/run/tuna-vm-published-pacman qemu-guest-agent")):
+            with self.subTest(name):
+                text = (lane / name).read_text()
+                self.assertIn(f"COPY scripts/lib/tuna-uinput-touchpad.py {target}\n", text)
+                self.assertIn("python-evdev", text.split(install, 1)[1].split("&&", 1)[0].split())
+        self.assertNotIn("evdev", (ROOT / "packaging" / "marlin" / "Containerfile").read_text())
 
 
 class SoundGuest(unittest.TestCase):

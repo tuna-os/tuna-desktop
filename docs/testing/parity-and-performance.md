@@ -63,6 +63,22 @@ release target and settled state, and the release duration within 1 ms.
 and also compares the workspace strip's offset, within 1 px. Both compare
 positions and timing from synthetic events, not pixels or a physical touchpad.
 
+`scripts/tuna-gnome-reference --desktop-motion` records three GNOME 51 desktop
+transitions (`tests/gnome-reference/desktop-motion.js`): the screenshot flash
+over the screen and over one area, the wallpaper crossfade after a
+`picture-uri` change, and the hot-corner ripples. GNOME's own code starts each
+one: a call of its screenshot service (as the portal, by owning its bus name:
+GNOME's unsafe mode would put an icon and a notification in the frames), the
+setting, and the hot corner's pressure trigger (no pointer moves). The script
+pauses every transition and seeks it to fixed times, each ripple ring after its
+own delay, and records opacity, scale, position and the flash's colour with a
+frame per time. `scripts/tuna-desktop-motion-reference` distils
+`desktop-motion.json` and rejects a failed, incomplete or implausible capture,
+but not one that differs from Tuna Desktop. The `gnome-motion-reference`
+workflow runs both and publishes the result as above, with one notice per
+transition if it is too long. No reference is committed yet
+([#1455](https://github.com/tuna-os/tuna-desktop/issues/1455)).
+
 `scripts/tuna-gnome-reference --ibus-candidates` records GNOME 51's own IBus
 candidate popup under a GTK 4 entry, and `scripts/tuna-ibus-candidates-reference`
 validates and distils it

@@ -115,6 +115,18 @@ case "$1" in
                     done
                     exit 1
                 fi
+                if [ "$TUNA_GREF_TEST_MODE" = desktop-motion ]; then
+                    printf 'script %s\nGREF desktop motion done\n' "$(printf '%s\n' "$@" | grep '^GREF_SCRIPT=')"
+                    exit 0
+                fi
+                if [ "$TUNA_GREF_TEST_MODE" = desktop-motion-error ]; then
+                    for arg in "$@"; do
+                        case "$arg" in
+                            *:/out:Z) printf '{"stage":"ripples","error":"fake corner boom"}\n' >"${arg%:/out:Z}/desktop-motion.json" ;;
+                        esac
+                    done
+                    exit 1
+                fi
                 if [ "$TUNA_GREF_TEST_MODE" = overview-transitions ]; then
                     printf 'script %s\nGREF overview transitions done\n' "$(printf '%s\n' "$@" | grep '^GREF_SCRIPT=')"
                     exit 0
@@ -466,9 +478,29 @@ grep -Fq "capture incomplete (no 'GREF swipe motion done')" "$TMP/workspace-swip
 check_failure_log swipe-motion-error 'swipe-motion.json: stage=overview-flick error=fake tracker boom' --swipe-motion
 check_annotation swipe-motion-error 'swipe-motion.js stage=overview-flick: fake tracker boom'
 [ "$(grep -c 'swipe-motion\.js' "$ROOT/tests/gnome-reference/run.sh")" = 2 ]
+
+# --desktop-motion likewise.
+mkdir -p "$TMP/desktop-motion"
+TUNA_GREF_TEST_MODE=desktop-motion TUNA_GREF_TEST_DIR="$TMP/desktop-motion" \
+    PODMAN="$TMP/podman" "$ROOT/scripts/tuna-gnome-reference" \
+        --desktop-motion --out "$TMP/out-desktop-motion" >"$TMP/desktop-motion.stdout" 2>"$TMP/desktop-motion.stderr"
+grep -Fxq 'script GREF_SCRIPT=desktop-motion.js' "$TMP/out-desktop-motion/gnome-shell.log"
+check_failure_log swipe-motion 'GREF swipe motion done' --desktop-motion
+grep -Fq "capture incomplete (no 'GREF desktop motion done')" "$TMP/swipe-motion.stderr"
+check_failure_log desktop-motion-error 'desktop-motion.json: stage=ripples error=fake corner boom' --desktop-motion
+check_annotation desktop-motion-error 'desktop-motion.js stage=ripples: fake corner boom'
+[ "$(grep -c 'desktop-motion\.js' "$ROOT/tests/gnome-reference/run.sh")" = 2 ]
+# desktop-motion.js itself against a fake GNOME, and what it records through
+# the distiller: the two agree on the families, times and fields.
+node "$ROOT/scripts/lib/tuna-desktop-motion-tests.mjs" "$TMP/fake-desktop-motion"
+printf 'image synthetic\n' >"$TMP/fake-desktop-motion/image.txt"
+python3 "$ROOT/scripts/tuna-desktop-motion-reference" --capture "$TMP/fake-desktop-motion" \
+    --out "$TMP/fake-desktop-motion-reference.json" >/dev/null
+
 # --help prints the whole header and none of the code below it.
 "$ROOT/scripts/tuna-gnome-reference" --help >"$TMP/help"
 grep -Fq -- '# --swipe-motion runs swipe-motion.js' "$TMP/help"
+grep -Fq -- '# --desktop-motion runs desktop-motion.js' "$TMP/help"
 [ "$(tail -n 1 "$TMP/help")" = '# PODMAN overrides the podman command (e.g. PODMAN="sudo -n podman").' ]
 
 # --overview-transitions likewise.
@@ -1527,6 +1559,7 @@ hung_line="$(capture_line 'tuna-test-window.py" Hung ')"
 
 python3 "$ROOT/scripts/lib/tuna-workspace-motion-reference-tests.py"
 python3 "$ROOT/scripts/lib/tuna-swipe-motion-reference-tests.py"
+python3 "$ROOT/scripts/lib/tuna-desktop-motion-reference-tests.py"
 python3 "$ROOT/scripts/lib/tuna-overview-transitions-reference-tests.py"
 python3 "$ROOT/scripts/lib/tuna-pointer-a11y-reference-tests.py"
 python3 "$ROOT/scripts/lib/tuna-ibus-candidates-reference-tests.py"

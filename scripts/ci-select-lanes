@@ -410,10 +410,11 @@ OWNED = [
     ("scripts/tuna-extension-memory-proof", ["drm-smoke"]),
     ("crates/extension/tests/broker.rs", ["gtk-shell"]),
     # GNOME 51 reference capture diagnostics, its workspace-motion,
-    # workspace-swipe, swipe-motion, overview-transitions, pointer-a11y,
-    # ibus-candidates, close-dialog and keyring-prompt scripts and the workspace-motion,
-    # swipe-motion, overview-transitions, pointer-a11y and ibus-candidates
-    # distillers are tested without the container in desktop-proofs.
+    # workspace-swipe, swipe-motion, desktop-motion, overview-transitions,
+    # pointer-a11y, ibus-candidates, close-dialog and keyring-prompt scripts
+    # and the workspace-motion, swipe-motion, desktop-motion,
+    # overview-transitions, pointer-a11y and ibus-candidates distillers are
+    # tested without the container in desktop-proofs.
     ("scripts/tuna-gnome-reference", ["desktop-proofs"]),
     ("scripts/lib/tuna-gnome-reference-tests.sh", ["desktop-proofs"]),
     ("scripts/tuna-workspace-motion-reference", ["desktop-proofs"]),
@@ -425,6 +426,10 @@ OWNED = [
     ("tests/gnome-reference/swipe-motion.js", ["desktop-proofs"]),
     # What it measured: G-SWIPE-GNOME51 replays it (P-IN-02).
     ("tests/gnome-reference/swipe-motion-reference.json", ["desktop-proofs", "gtk-shell"]),
+    ("scripts/tuna-desktop-motion-reference", ["desktop-proofs"]),
+    ("scripts/lib/tuna-desktop-motion-reference-tests.py", ["desktop-proofs"]),
+    ("scripts/lib/tuna-desktop-motion-tests.mjs", ["desktop-proofs"]),
+    ("tests/gnome-reference/desktop-motion.js", ["desktop-proofs"]),
     ("scripts/tuna-overview-transitions-reference", ["desktop-proofs"]),
     ("scripts/lib/tuna-overview-transitions-reference-tests.py", ["desktop-proofs"]),
     ("tests/gnome-reference/overview-transitions.js", ["desktop-proofs"]),
@@ -623,7 +628,10 @@ OWNED = [
     ("scripts/tests/test_remote_security_failure_report.py", ["remote-security"]),
     ("scripts/tuna-gtk-accessibility-proof", ["gtk-shell"]),
     ("scripts/tuna-a11y-golden", ["gtk-shell"]),
-    ("scripts/tuna-wayland-info-compare", ["gtk-shell"]),
+    # G-WAYLAND-INFO in the nested session, V-WAYLAND-INFO in the installed
+    # one; the native list is an input of both.
+    ("scripts/tuna-wayland-info-compare", ["gtk-shell", "marlin-vm"]),
+    ("tests/protocols/marlin-gnome51-globals.tsv", [*CORE, "marlin-vm"]),
     ("scripts/lib/tuna-a11y-proof-guard.py", ["gtk-shell"]),
     # Sourced by every GTK proof run, journey's installed run included.
     ("scripts/lib/tuna-panel-dash-proof.sh", ["gtk-shell", "journey"]),
@@ -779,7 +787,9 @@ OWNED = [
     # H-TABLET-CYCLE's on three outputs (#1262).
     ("scripts/lib/tuna-uinput-tablet.py", ["drm-smoke", "hotplug"]),
     ("tests/settings/gnome51-peripherals-tablet.gschema.xml", ["drm-smoke", "hotplug"]),
-    # The uinput keyboard and touchpad emulators tuna-drm-smoke drives.
+    # D-TOUCHPAD-SWIPE's emulated clickpad, also V-TOUCHPAD-SWIPE's in the VM images.
+    ("scripts/lib/tuna-uinput-touchpad.py", ["drm-smoke", "marlin-vm"]),
+    # The uinput keyboard and pointer emulators tuna-drm-smoke drives.
     ("scripts/lib/tuna-uinput-*.py", ["drm-smoke"]),
     # D-TOUCHPAD-SWIPE's GTK client (P-IN-02): what a toolkit hears of
     # touchpad scrolls, swipes, pinches and holds.
@@ -951,6 +961,7 @@ NO_LANE = [
     "tests/gnome-reference/workspace-motion.js",
     "tests/gnome-reference/workspace-swipe.js",
     "tests/gnome-reference/swipe-motion.js",
+    "tests/gnome-reference/desktop-motion.js",
     "tests/gnome-reference/overview-transitions.js",
     ".github/workflows/gnome-motion-reference.yml",
 ]

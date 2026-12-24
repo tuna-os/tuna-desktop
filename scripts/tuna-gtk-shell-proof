@@ -1465,6 +1465,7 @@ HUNG_PID=""
 COVER_PID=""
 PERMISSIONS_PID=""
 DATEMENU_STUB_PID=""
+CD_STUB_PID=""
 INHIBITOR_PID=""
 SCROLL_PROBE_PID=""
 SIZES_PIDS=""
@@ -1494,6 +1495,7 @@ cleanup() {
     if [ -n "$INHIBITOR_PID" ]; then kill "$INHIBITOR_PID" 2>/dev/null || true; fi
     if [ -n "$PERMISSIONS_PID" ]; then kill "$PERMISSIONS_PID" 2>/dev/null || true; fi
     if [ -n "$DATEMENU_STUB_PID" ]; then kill "$DATEMENU_STUB_PID" 2>/dev/null || true; fi
+    if [ -n "$CD_STUB_PID" ]; then kill "$CD_STUB_PID" 2>/dev/null || true; fi
     if [ -n "${AM_PIDS:-}" ]; then
         for am_pid in $AM_PIDS; do kill "$am_pid" 2>/dev/null || true; done
     fi

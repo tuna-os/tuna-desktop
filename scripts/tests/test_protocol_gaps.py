@@ -9,6 +9,9 @@ import importlib.machinery
 import importlib.util
 from pathlib import Path
 import re
+import subprocess
+import sys
+import tempfile
 import unittest
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -58,6 +61,47 @@ class OneGapSet(unittest.TestCase):
         want = {interface: tuna if tuna == "missing" else f"{tuna}/{gnome}"
                 for interface, (gnome, tuna) in floors(REFERENCES[0]).items()}
         self.assertEqual(found, want)
+
+
+class RequiredConditionalGlobal(unittest.TestCase):
+    """--require: a session that meets a cond: row's condition must offer it."""
+
+    LEASE = "wp_drm_lease_device_v1"
+    CAPTURE = ROOT / "tests/protocols/marlin-gnome-wayland-info.txt"
+
+    def compare(self, *options, lease="1"):
+        text = self.CAPTURE.read_text(encoding="utf-8")
+        line = rf"(?m)^(interface: '{self.LEASE}',\s+version:\s+)\d+(.*\n)"
+        self.assertRegex(text, line)
+        text = re.sub(line, rf"\g<1>{lease}\g<2>" if lease else "", text)
+        with tempfile.NamedTemporaryFile("w", suffix=".txt") as capture:
+            capture.write(text)
+            capture.flush()
+            return subprocess.run(
+                [sys.executable, ROOT / "scripts/tuna-wayland-info-compare", capture.name, "--reference",
+                 ROOT / "tests/protocols/marlin-gnome51-globals.tsv", *options], capture_output=True, text=True)
+
+    def test_absence_is_accepted_by_default(self):
+        result = self.compare(lease=None)
+        self.assertEqual(result.returncode, 0, result.stdout)
+        self.assertIn("ok (not offered here; cond native-kms)", result.stdout)
+
+    def test_absence_of_a_required_one_fails(self):
+        result = self.compare("--require", self.LEASE, lease=None)
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertIn(f"FAIL {self.LEASE}: missing (GNOME 51 has v1; required here)", result.stdout)
+
+    def test_a_required_one_that_is_offered_passes(self):
+        # syncobj, not named, may still be absent.
+        result = self.compare("--require", self.LEASE)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(self.compare("--require", self.LEASE, lease="0").returncode, 1)
+
+    def test_only_a_conditional_row_can_be_required(self):
+        for name in ("wp_drm_lease_device_v9", "gtk_shell1"):
+            result = self.compare("--require", name)
+            self.assertEqual(result.returncode, 2, result.stdout)
+            self.assertIn(name, result.stderr)
 
 
 if __name__ == "__main__":
