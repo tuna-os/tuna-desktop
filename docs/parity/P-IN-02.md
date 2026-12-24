@@ -4,7 +4,7 @@
 
 **Status:** pass
 
-**Owner:** passes for v1 on emulated clickpad input through real libinput (drm-smoke on vkms and the installed Marlin image); a physical touchpad is not measured, and the GNOME 51 gate compares held progress, release target and duration, not pixels (a one-off comparison of its saved frames found differences in held overview chrome, the workspace gap and the search entry, and is not a pixel gate); both are tracked in [#2825](https://github.com/tuna-os/tuna-desktop/issues/2825)
+**Owner:** passes for v1 on emulated clickpad input through real libinput (drm-smoke on vkms and the installed Marlin image); a physical touchpad is not measured, and the GNOME 51 gate compares held progress, release target and duration, not pixels (a one-off comparison of its saved frames found differences in held overview chrome, the workspace gap (since drawn) and the search entry, and is not a pixel gate); both are tracked in [#2825](https://github.com/tuna-os/tuna-desktop/issues/2825)
 
 **Tests:**
 
@@ -27,6 +27,7 @@
 - proof:G-SWIPE-VELOCITY
 - proof:G-SWIPE-GNOME51
 - cargo:a_swipe_matches_the_gnome_51_capture
+- cargo:the_gap_between_workspaces_follows_the_strip
 - cargo:a_swipe_follows_the_fingers_then_finishes_on_its_velocity
 - cargo:a_flick_completes_faster_than_a_drag
 - cargo:velocity_is_the_last_150_ms_of_travel
@@ -75,7 +76,9 @@ Settled, both are back on the desktop.
 `overview-flick`, settled: both are in the window picker; the dash is at y 688-787 on both (x 385-893 GNOME, 390-889 Tuna, with different icons).
 The search entry is x 455-824 on both, but y 44-80 on GNOME and 46-85 on Tuna (2 px lower, 3 px taller).
 The card is 849x509 at (215, 152) on GNOME and 922x553 at (179, 108) on Tuna; GNOME's three workspaces have a thumbnail strip (x 567-710, y 99-130) and Tuna's two have none, so card size and position, thumbnails and neighbour cannot be compared here.
-`workspace-return`, held at 0.2 and 0.4: the strip is 276 px and 552 px over on both; GNOME draws a 100 px dark gap between the workspaces (x 1004-1103, then 728-827), Tuna's frames show unbroken wallpaper there and no gap.
+`workspace-return`, held at 0.2 and 0.4: the strip is 276 px and 552 px over on both; GNOME draws a 100 px dark gap between the workspaces (x 1004-1103, then 728-827), Tuna's frames of that run showed unbroken wallpaper there and no gap.
+The gap follows from GNOME's source, not from the two scenes ([#2916](https://github.com/tuna-os/tuna-desktop/issues/2916)): each workspace carries its own wallpaper (`WorkspaceBackground`, workspaceAnimation.js at 51.0), the workspaces are `WORKSPACE_SPACING` (100) apart, and `.workspace-animation` fills between them with `$system_bg_color` (#222226 lightened 5%, `_misc.scss`, `_colors.scss`).
+Tuna now does the same while the strip slides, leaving the one wallpaper in place in a crossfade: `a_swipe_matches_the_gnome_51_capture` puts the gap within 1 px of GNOME's at both held points, and G-SWIPE-GNOME51 fails when a held workspace frame lacks the gap's colour at the captured offset.
 Settled, both are on the first workspace at offset 0.
 `workspace-flick`, settled: both are on the second workspace at offset 0; its contents differ (GNOME has a window there, Tuna's is empty).
 Not compared: whole frames, colors, window placement inside the cards, and the dash's width and icons.

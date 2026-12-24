@@ -5942,9 +5942,15 @@ impl Runtime {
             .filter(|(id, _)| !excluded.contains(id));
         let drag_icon = !self.manager.drag_icon_excluded(&self.state, excluded);
         let accent = self.wallpaper.accent();
-        let decor_global = cards
+        let mut decor_global = cards
             .map(|layout| overview_decor(layout, accent))
             .unwrap_or_default();
+        let slides = if overview.is_none() {
+            self.manager.slide_pages()
+        } else {
+            Vec::new()
+        };
+        decor_global.push(slide_gap_decor(&slides));
         let background = if overview.is_some() {
             OVERVIEW_BACKGROUND
         } else {
@@ -6083,6 +6089,7 @@ impl Runtime {
             background_geometry(size, view, desktop),
             view,
             overview.is_none(),
+            &paper_offsets(&slides, view),
             cards,
             None,
             None,
@@ -10109,7 +10116,7 @@ impl Runtime {
             .flatten();
         let tile = self.animated_tile_preview(tile);
         let accent = self.wallpaper.accent();
-        let decor_global = cards
+        let mut decor_global = cards
             .map(|layout| overview_decor(layout, accent))
             .unwrap_or_default();
         let background = if overview.is_some() {
@@ -10118,6 +10125,12 @@ impl Runtime {
             background
         };
         let show_paper = show_content && !overlay_visible && overview.is_none();
+        let slides = if show_paper {
+            self.manager.slide_pages()
+        } else {
+            Vec::new()
+        };
+        decor_global.push(slide_gap_decor(&slides));
         #[cfg(feature = "drm")]
         let overview_requested = self.control.overview_open();
         #[cfg(feature = "drm")]
@@ -10320,6 +10333,7 @@ impl Runtime {
                         background_geometry(size, view, desktop),
                         view,
                         show_paper,
+                        &paper_offsets(&slides, view),
                         cards,
                         lock_curtain,
                         lock_blur,
@@ -10852,6 +10866,7 @@ impl Runtime {
                         background_geometry(logical, view, desktop),
                         view,
                         show_paper,
+                        &paper_offsets(&slides, view),
                         cards,
                         lock_curtain,
                         lock_blur,
@@ -11660,6 +11675,48 @@ enum SwipeTarget {
 
 /// Overview backdrop (GNOME 51's `#overviewGroup`, #222226).
 const OVERVIEW_BACKGROUND: Color32F = Color32F::new(34.0 / 255.0, 34.0 / 255.0, 38.0 / 255.0, 1.0);
+
+/// Between workspaces during a switch: GNOME 51's `.workspace-animation`,
+/// `$system_bg_color` (#222226 lightened 5%).
+const WORKSPACE_GAP: Color32F = Color32F::new(46.0 / 255.0, 46.0 / 255.0, 51.0 / 255.0, 1.0);
+
+/// The dark fill where no workspace covers a sliding output, in global
+/// logical space, over the wallpaper and under the windows.
+fn slide_gap_decor(
+    slides: &[(Rectangle<i32, Logical>, Vec<i32>)],
+) -> (Color32F, Vec<Rectangle<i32, Logical>>) {
+    let rects = slides
+        .iter()
+        .flat_map(|(output, pages)| {
+            crate::workspace_slide::gaps(output.size.w, pages)
+                .into_iter()
+                .map(|(x, width)| {
+                    Rectangle::new(
+                        (output.loc.x + x, output.loc.y).into(),
+                        (width, output.size.h).into(),
+                    )
+                })
+        })
+        .collect();
+    (WORKSPACE_GAP, rects)
+}
+
+/// Where one output's wallpaper copies start, in its physical pixels: one
+/// per workspace in view during a switch, else the one in place.
+fn paper_offsets(slides: &[(Rectangle<i32, Logical>, Vec<i32>)], view: View) -> Vec<f64> {
+    slides
+        .iter()
+        .find(|(output, _)| (output.loc.x, output.loc.y) == view.offset)
+        .map_or_else(
+            || vec![0.0],
+            |(_, pages)| {
+                pages
+                    .iter()
+                    .map(|x| (f64::from(*x) * view.scale).round())
+                    .collect()
+            },
+        )
+}
 
 /// The overview's solid fills (the workspace thumbnails strip) in
 /// global logical space.
@@ -14087,6 +14144,7 @@ fn backdrop(
     geometry: tuna_wallpaper::background::Geometry,
     view: View,
     show_paper: bool,
+    paper_at: &[f64],
     cards: Option<&crate::overview::OverviewLayout>,
     curtain: Option<crate::transitions::CurtainFrame>,
     lock_blur: Option<(f32, f32)>,
@@ -14112,7 +14170,7 @@ fn backdrop(
             .collect();
     }
     if show_paper {
-        return wallpaper.element(renderer, size.w, size.h, geometry);
+        return wallpaper.element(renderer, size.w, size.h, geometry, paper_at);
     }
     // Under the cards (front to back: last), Blur my Shell's overview
     // backdrop, fading in with the overview over its flat grey.

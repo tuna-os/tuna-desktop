@@ -796,6 +796,12 @@ OWNED = [
     # journey's clean install checks (G-CLOUDDRIVE-DEB) and arch-package builds.
     ("crates/clouddrive/*", ["journey", "arch-package", "desktop-proofs"]),
     ("share/systemd/user/tuna-clouddrive.service", ["journey", "arch-package", "desktop-proofs"]),
+    # Its search provider and desktop file (#1978): packaged the same way, and
+    # desktop-proofs checks them against the shell and the service
+    # (G-CLOUDDRIVE-SEARCH).
+    ("share/gnome-shell/search-providers/org.tuna.CloudDrive.search-provider.ini",
+     ["journey", "arch-package", "desktop-proofs"]),
+    ("share/applications/org.tuna.CloudDrive.desktop", ["journey", "arch-package", "desktop-proofs"]),
     # The attended-help invitation library (#1825): its contract test records
     # G-ASSIST-* there, and nothing installs it.
     ("crates/assist/*", ["desktop-proofs"]),
@@ -974,6 +980,7 @@ OWNED = [
     ("scripts/lib/vm_lock_smartcard.py", ["marlin-vm"]),
     ("scripts/lib/vm_lock_keyring.py", ["marlin-vm"]),
     ("scripts/lib/vm_lock_user_switch.py", ["marlin-vm"]),
+    ("scripts/lib/vm_lock_second_user.py", ["marlin-vm"]),
     # The nested lock proof's fprintd (gtk-shell), also V-LOCK-FPRINT's in
     # the VM image.
     ("scripts/lib/tuna-fprintd-mock.py", [*CORE, "marlin-vm"]),

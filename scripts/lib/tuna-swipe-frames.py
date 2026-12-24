@@ -5,7 +5,9 @@ Usage: tuna-swipe-frames.py REFERENCE.json ARTIFACTS
 
 Every held point and settled state of the GNOME 51 capture needs a frame that
 is not blank, and a held frame must differ from its case's settled frame below
-the top bar. Nothing here compares Tuna's pixels with GNOME's.
+the top bar. A held workspace swipe must also show GNOME's dark gap between the
+two workspaces, where the captured strip offset puts it. Nothing else here
+compares Tuna's pixels with GNOME's.
 """
 import json
 import sys
@@ -18,6 +20,12 @@ SIZE = (1280, 800)
 PANEL = 32
 # The share of pixels below the bar that a held swipe moves at the least.
 MOVED = 0.01
+# GNOME 51's workspaceAnimation.js WORKSPACE_SPACING, and the colour behind it.
+SPACING = 100
+GAP = (46, 46, 51)
+# The share of the gap that has that colour at the least (a shell surface may
+# cover a little of it).
+FILLED = 0.9
 
 
 def load(path):
@@ -40,6 +48,15 @@ def moved(first, second):
     return difference.histogram()[255] / (first.width * first.height)
 
 
+def filled(body, left):
+    """The share of the gap's columns, below the bar, in the gap's colour."""
+    strip = body.crop((left, 0, left + SPACING, body.height))
+    difference = ImageChops.difference(strip, Image.new("RGB", strip.size, GAP))
+    red, green, blue = difference.split()
+    worst = ImageChops.lighter(ImageChops.lighter(red, green), blue)
+    return sum(worst.histogram()[:4]) / (strip.width * strip.height)
+
+
 def problems(reference, directory):
     found = []
     for case in reference["cases"]:
@@ -47,13 +64,19 @@ def problems(reference, directory):
         settled, problem = load(directory / f"{stem}-settled.png")
         if problem:
             found.append(problem)
-        for index in range(len(case["held"])):
+        for index, hold in enumerate(case["held"]):
             name = f"{stem}-held-{index}.png"
             held, problem = load(directory / name)
             if problem:
                 found.append(problem)
             elif settled and moved(held, settled) < MOVED:
                 found.append(f"{name}: the same as the settled desktop, so the held swipe was not drawn")
+            if not problem and "container_x" in hold:
+                left = SIZE[0] + hold["container_x"]
+                share = filled(held, left)
+                if share < FILLED:
+                    found.append(f"{name}: no gap between the workspaces at x {left} to {left + SPACING - 1} "
+                                 f"({share:.0%} of it is the gap's colour)")
     return found
 
 

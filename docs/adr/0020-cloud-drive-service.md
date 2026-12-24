@@ -594,8 +594,8 @@ watch because a watch cannot see remote changes, so a timer is needed anyway.
   - A file that an app saves in parts may be uploaded half-written, and again by
     a later sync.
 
-**Shell integration (#1978).** The Quick Settings tile uses this. Item 4 is a
-later slice:
+**Shell integration (#1978).** The Quick Settings tile uses this. Recent, in
+item 4, is a later slice:
 
 1. Done: a "Cloud Drives" tile in Quick Settings, with Pause/Resume and Open
    folder (`crates/shell-gtk/src/cloud_drives.rs`). It is hidden while no service
@@ -618,8 +618,13 @@ later slice:
    the pause. A pause by the user, or for a reason the shell does not know, is
    only "Paused". Limit: the tile is proved in the nested shell only against a
    stub service.
-4. Search: done in the service for Nextcloud, not installed. **Next are Recent and
-   installing the provider** (its `.ini` and desktop file).
+4. Search: done in the service for Nextcloud, and the provider is installed (its
+   `.ini` and `org.tuna.CloudDrive.desktop`). **Next is Recent.**
+   - GNOME Shell, and so this shell, ignores a provider whose app entry should not
+     show (`NoDisplay`). So "Cloud Drives" is a visible app, in the Tuna session
+     only, and opens the Online Accounts settings. There is no D-Bus activation
+     file and nothing starts the service. While it does not run, the shell's call
+     fails at once: no results, no row and no delay to other results.
    - The service serves `org.gnome.Shell.SearchProvider2` on its own name, at
      `/org/tuna/CloudDrive/SearchProvider`. The shell already queries providers
      asynchronously with a 5 second deadline (`crates/shell-gtk/src/providers.rs`),
@@ -642,9 +647,9 @@ later slice:
    - A result's description is the drive's name. Activating it opens the file's web
      address through the desktop portal (`OpenURI`), if it has one, and downloads
      nothing. `LaunchSearch` does nothing.
-   - Limits: not tested against a real Nextcloud or portal. No provider `.ini` or
-     desktop file is installed, so users see nothing: the packages ship the
-     service, but no provider file, and nothing starts it.
+   - Limits: results appear only when a person has started the service by hand
+     (`systemctl --user start tuna-clouddrive.service`). Not tested against a real
+     Nextcloud or portal.
 
 **So far.** `crates/clouddrive` has the contract, the `Engine`
 trait, the sync core with its store and its scan for new local files, the timer
