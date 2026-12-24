@@ -65,13 +65,13 @@ Every scene was conclusive; the verdicts below are those of the run's `settings-
 | V-BACKGROUND-COLORS | same | |
 | V-ACCENT-COLOR | same | |
 | V-LOCK-BACKGROUND-COLORS | differs | In all five states the lock screen showed `(166, 0, 166)`, the magenta desktop dimmed, and none of the `org.gnome.desktop.screensaver` colours or shadings |
-| V-LOCK-POWER-MENU | differs | The lock screen showed the Power button at the default and after reset, its rows `Power Off` and `Suspend`; with `restart-enabled` true they were `Power Off`, `Suspend`, `Restart…` and `Power Off…` |
+| V-LOCK-POWER-MENU | differs | The lock screen showed the Power button at the default and after reset, its only row `Suspend` (under the menu's `Power Off` header); with `restart-enabled` true the rows were `Suspend`, `Restart…` and `Power Off…` |
 | V-ICON-THEME | same | |
 | V-SEARCH-DISABLE-EXTERNAL | same | |
 | V-SEARCH-ENABLED | same | |
 | `sort-order` | same | |
 
 The likely cause of the V-LOCK-POWER-MENU difference, from GNOME Shell 51.2's source rather than from the capture, is that it offers Suspend on the lock screen whatever `restart-enabled` says (`js/misc/systemActions.js`).
-Its accent scene opens GNOME's tile preview directly, not by a held drag.
-Its V-LOCK-POWER-MENU verdict covers the Power button and its rows only, not the gate's Escape, confirmation and Cancel steps.
+The capture's accent scene opens GNOME's tile preview directly, not by a held drag.
+The capture's V-LOCK-POWER-MENU verdict covers the Power button and its rows only, not the gate's Escape, confirmation and Cancel steps.
 Key-count coverage is not behaviour coverage: 11 GNOME-Settings-exposed implemented keys still have only consumer tests (listed as `observable proof pending`), and 2 keys are unimplemented ([#356](https://github.com/tuna-os/tuna-desktop/issues/356) and [#347](https://github.com/tuna-os/tuna-desktop/issues/347))
