@@ -3727,6 +3727,199 @@ fn toplevel_drag_moves_no_tiled_or_fullscreen_window_to_another_output() {
     assert_eq!(case.manager.geometry(case.id), Some(first_output()));
 }
 
+impl ManagedDrag {
+    fn set_edge_tiling(&mut self, edge_tiling: bool) {
+        self.manager.apply_workspace_policy(
+            &mut self.comp.state,
+            tuna_shell_control::WorkspacePolicy {
+                edge_tiling,
+                ..Default::default()
+            },
+        );
+        self.pump();
+    }
+
+    /// Move the pointer to `x`, `y` on the desktop.
+    fn point(&mut self, x: i32, y: i32) {
+        self.travel(x - self.press.0, y - self.press.1);
+    }
+
+    /// Floating at its old size, at (`x`, `y`).
+    fn assert_floating_at(&self, x: i32, y: i32, when: &str) {
+        assert_eq!(
+            self.manager.window_layout(self.id),
+            Some(WindowLayout::Floating),
+            "{when}"
+        );
+        assert_eq!(
+            self.manager.geometry(self.id),
+            Some(Rectangle::new((x, y).into(), self.floating.size)),
+            "{when}"
+        );
+    }
+}
+
+/// [`held_beside_second`] with edge tiling off, then shaken loose.
+fn shaken_beside_second() -> ManagedDrag {
+    let mut case = held_beside_second();
+    case.set_edge_tiling(false);
+    case.travel(0, 60);
+    case.assert_freed(0, 60);
+    case
+}
+
+/// With edge tiling off, Mutter's update_move maximizes a window it has
+/// shaken loose again on the output whose work area has the pointer in its
+/// top 48 px; it is then held as one maximized all along.
+#[test]
+fn toplevel_drag_remaximizes_a_shaken_window_on_another_output() {
+    let mut case = shaken_beside_second();
+    case.cross(second_output(), 1700);
+    assert_eq!(case.manager.preferred_output(case.id), Some("other-0"));
+    case.travel(20, 47);
+    case.assert_held("47 px from where it was maximized again");
+    case.travel(20, 48);
+    case.assert_freed(20, 48);
+    // And back to the first one.
+    case.cross(first_output(), 600);
+    assert_eq!(case.manager.preferred_output(case.id), Some("tuna-0"));
+    case.release();
+    case.assert_held("dropped");
+    assert_eq!(
+        case.d.peer.client.drag.source,
+        ["dnd_drop_performed", "cancelled"]
+    );
+    case.assert_restores();
+}
+
+/// Escape afterwards leaves it maximized on the output it was taken to,
+/// also when it came loose again there.
+#[test]
+fn toplevel_drag_escape_after_remaximizing_keeps_that_output() {
+    for freed in [false, true] {
+        let mut case = shaken_beside_second();
+        case.cross(second_output(), 1700);
+        if freed {
+            case.travel(30, 120);
+            case.assert_freed(30, 120);
+        }
+        case.escape();
+        case.assert_held("after Escape");
+        case.assert_restores();
+    }
+}
+
+/// The band is 48 px: below it the shaken window only follows.
+#[test]
+fn toplevel_drag_remaximizes_a_shaken_window_only_in_the_top_48_px() {
+    let work = work_area_of(second_output());
+    for (below, taken) in [(47, true), (48, false)] {
+        let mut case = shaken_beside_second();
+        case.point(1700, work.loc.y + below);
+        if taken {
+            case.managed = work;
+            case.assert_held("in the band");
+        } else {
+            assert_eq!(
+                case.manager.window_layout(case.id),
+                Some(WindowLayout::Floating)
+            );
+        }
+    }
+}
+
+/// Mutter takes it to no output it is already on, nor to the one it was
+/// last maximized on again; in either band it holds still.
+#[test]
+fn toplevel_drag_holds_a_shaken_window_in_the_band_of_its_own_output() {
+    let top = work_area_of(second_output()).loc.y;
+    // Carried to the second output below the band first.
+    let mut case = shaken_beside_second();
+    case.point(1700, 300);
+    let carried = case.manager.geometry(case.id).unwrap();
+    case.point(1750, top + 10);
+    case.assert_floating_at(carried.loc.x, carried.loc.y, "already on that output");
+
+    // Maximized there, freed, carried back below the band, and up again.
+    let mut case = shaken_beside_second();
+    case.cross(second_output(), 1700);
+    case.point(600, 400);
+    let carried = case.manager.geometry(case.id).unwrap();
+    case.point(1700, top + 10);
+    case.assert_floating_at(carried.loc.x, carried.loc.y, "last maximized there");
+
+    // Taken there still maximized, which counts too.
+    let mut case = held_beside_second();
+    case.set_edge_tiling(false);
+    case.cross(second_output(), 1700);
+    case.travel(0, 60);
+    case.assert_freed(0, 60);
+    case.point(600, 400);
+    let carried = case.manager.geometry(case.id).unwrap();
+    case.point(1700, top + 10);
+    case.assert_floating_at(carried.loc.x, carried.loc.y, "moved there maximized");
+}
+
+/// Edge tiling on, a window floating from the start, and one shaken loose
+/// from a tile are not maximized on the other output.
+#[test]
+fn toplevel_drag_remaximizes_no_other_window() {
+    let top = work_area_of(second_output()).loc.y;
+    let floats = |manager: &WindowManager, id: u64| {
+        assert_eq!(manager.window_layout(id), Some(WindowLayout::Floating));
+    };
+
+    let mut case = held_beside_second();
+    case.travel(0, 60);
+    case.point(1700, top + 10);
+    floats(&case.manager, case.id);
+
+    // Edge tiling goes by the moment it was shaken loose.
+    let mut case = held_beside_second();
+    case.travel(0, 60);
+    case.set_edge_tiling(false);
+    case.point(1700, top + 10);
+    floats(&case.manager, case.id);
+
+    let mut case = ManagedDrag::start_beside(
+        WindowLayout::Tiled(TileSide::Left),
+        (300, 20),
+        &[second_output()],
+    );
+    case.set_edge_tiling(false);
+    case.travel(0, 60);
+    case.point(1700, top + 10);
+    floats(&case.manager, case.id);
+
+    let (mut comp, mut manager) = compositor();
+    comp.state
+        .add_output("other-0", None, second_output().size.w, 600);
+    comp.state.set_output_location("other-0", (1280, 0));
+    manager.apply_workspace_policy(
+        &mut comp.state,
+        tuna_shell_control::WorkspacePolicy {
+            edge_tiling: false,
+            ..Default::default()
+        },
+    );
+    let mut d = dragger(&mut comp, &mut manager);
+    let (tabs, role, id) = shown_window(&mut comp, &mut manager, &mut d, "tabs");
+    let start = manager.geometry(id).unwrap();
+    let (_source, drag) = start_drag(
+        &mut comp,
+        &mut manager,
+        &mut d,
+        &tabs,
+        f64::from(start.loc.x + 100),
+        f64::from(start.loc.y + 20),
+    );
+    drag.attach(&role, 100, 20);
+    pump(&mut comp, &mut manager, &mut [&mut d.peer]);
+    motion(&mut manager, &mut comp, 1700.0, f64::from(top + 10));
+    floats(&manager, id);
+    assert_eq!(loc_of(&manager, id), (1600, top - 10));
+}
+
 /// Mutter's two errors: a source takes one toplevel drag, and a toplevel
 /// drag one live toplevel.
 #[test]
