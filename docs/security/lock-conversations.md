@@ -52,8 +52,9 @@ helper on `tuna-lock` and `tuna-lock-fingerprint`, unchanged. With
 service and backend. Tests: `crates/compositor/tests/gdm_reauth.rs` against a
 GDM 51 fixture (relay and completion, selection, cancellation and its reset,
 the shared channel, and a real `pam_faillock` stack); VM gate
-`V-LOCK-FAILLOCK` against GDM itself, and `V-LOCK-FPRINT` against GDM's
-`gdm-fingerprint` service with an emulated fprintd.
+`V-LOCK-FAILLOCK` against GDM itself, and `V-LOCK-FPRINT` against the
+`gdm-fingerprint` service of the GDM installed in the VM, with an emulated
+fprintd.
 
 ### Choice lists
 
@@ -475,9 +476,12 @@ idle or sleep lock), origin loss or unlock cancels the conversation.
   unlocking, and a real `pam_unix` then `pam_deny` stack refuses the
   correct password that answered its question.
 - `scripts/tuna-vm-lane` V-LOCK-FPRINT (marlin-vm, KVM, CI only, source-built
-  image; `scripts/lib/vm_lock_fprint.py`): GDM's session worker, the image's
-  `gdm-fingerprint` stack and the real `pam_fprintd.so` from the test layer's
-  `fprintd` package, against an emulated fprintd and reader (ADR 0008). The
+  image; `scripts/lib/vm_lock_fprint.py`): GDM's session worker, the
+  `gdm-fingerprint` stack of the GDM package installed in the VM and the real
+  `pam_fprintd.so` from the test layer's `fprintd` package, against an emulated
+  fprintd and reader (ADR 0008). In marlin-vm that GDM is the pinned native
+  candidate (51.1.1), not the GDM the image shipped; the evidence records the
+  service file's owner and sha256. The
   worker, not the compositor or the private helper, holds the reader; a finger
   that does not match stays locked and is asked again, a finger that matches
   unlocks with no password typed, and without enrolled prints nothing claims

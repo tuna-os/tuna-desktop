@@ -121,7 +121,8 @@ Without GDM the private helper runs the `tuna-lock` services unchanged.
 The compositor enforces `org.gnome.login-screen enable-fingerprint-authentication` and admits three failed fingerprint conversations per lock (#1162 F5).
 Nested-only and emulated (ADR 0008): controlled PAM modules (multi-prompt; pam_fprintd-like with an expirable account) in the actual runtime, and the GTK proof `scripts/tuna-lock-auth-proof` with pam_wrapper (pam_matrix + one-time code; a pam_fprintd stand-in) and a mock fprintd;
 no reader hardware.
-V-LOCK-FPRINT runs fingerprint unlock on the installed source-built image: GDM and its session worker, the image's `gdm-fingerprint` PAM stack and `pam_fprintd.so` (from the CI test layer's `fprintd` package) are real, and fprintd and the reader are emulated (ADR 0008);
+V-LOCK-FPRINT runs fingerprint unlock on the VM image built from source: GDM and its session worker, the `gdm-fingerprint` PAM stack of the GDM package installed in the VM and `pam_fprintd.so` (from the CI test layer's `fprintd` package) are real, and fprintd and the reader are emulated (ADR 0008);
+in marlin-vm that GDM is the pinned native candidate (51.1.1), not the GDM the image shipped, and the evidence records the service file's owner and sha256;
 a finger that does not match stays locked, one that matches unlocks without a password, and without enrolled prints nothing claims the reader and the password unlocks.
 The published image's stack is not proven.
 The smart card is GNOME's selectable mechanism: Login Options on the lock screen offers it when `org.gnome.login-screen enable-smartcard-authentication` is on, and choosing it runs `tuna-lock-smartcard` (`share/pam.d/tuna-lock-smartcard`: pam_sss with require_cert_auth plus login's account stack), or GDM's `gdm-smartcard` in a session GDM started;

@@ -337,6 +337,39 @@ class SystemBusFprintdMock(MockBus):
                 self.assertEqual(self.send(line), {"error": "org.freedesktop.DBus.Error.InvalidArgs"})
         self.assertEqual(self.control("State")["state"]["claimed"], False)
 
+    def spawn_second(self, control):
+        return subprocess.run(
+            [sys.executable, str(MOCK), "--system-bus", "--control", str(control), "--log", str(self.tmp / "second.jsonl")],
+            env={**os.environ, "DBUS_SYSTEM_BUS_ADDRESS": self.address}, capture_output=True, text=True, timeout=10)
+
+    def test_the_bus_name_is_owned_only_once_the_socket_listens(self):
+        self.mock.terminate()
+        self.mock.wait(timeout=5)
+        self.control_path.unlink()
+        watcher, owners = self.client(), []
+        watcher.signal_subscribe("org.freedesktop.DBus", "org.freedesktop.DBus", "NameOwnerChanged",
+                                 "/org/freedesktop/DBus", "net.reactivated.Fprint", Gio.DBusSignalFlags.NONE,
+                                 lambda *event: owners.append(event[5].unpack()[2]))
+        # A socket that cannot be bound: the name must never have been owned.
+        taken = self.tmp / "taken"
+        taken.write_text("")
+        self.assertNotEqual(self.spawn_second(taken).returncode, 0)
+        self.mock = self.start_mock()
+
+        def owned():
+            while GLib.MainContext.default().iteration(False):
+                pass
+            return any(owners)
+        self.assertTrue(wait_until(owned))
+        self.assertEqual(len([owner for owner in owners if owner]), 1, owners)
+
+    def test_a_second_owner_is_refused_and_leaves_no_socket(self):
+        second = self.spawn_second(self.tmp / "second")
+        self.assertEqual(second.returncode, 1, second.stderr)
+        self.assertIn("already owned", second.stderr)
+        self.assertFalse((self.tmp / "second").exists())
+        self.assertFalse(self.control("State")["state"]["claimed"])
+
     def test_the_system_bus_is_an_explicit_opt_in(self):
         for options in ([], ["--system-bus"], ["--address", self.address, "--control", str(self.tmp / "other")],
                         ["--system-bus", "--address", self.address, "--control", str(self.tmp / "other")]):

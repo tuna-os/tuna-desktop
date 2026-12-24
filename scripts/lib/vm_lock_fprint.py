@@ -1,12 +1,15 @@
 """V-LOCK-FPRINT on the marlin-vm lifecycle boot (#366, P-LK-02).
 
 Fingerprint unlock through the installed stack: the lock screen opens GDM's
-reauthentication channel, GDM's root session worker runs the image's own
-`gdm-fingerprint` PAM service, and the real pam_fprintd.so claims a reader on
-the guest's system bus. Only fprintd and the reader behind it are emulated
-(ADR 0008 item 5): scripts/lib/tuna-fprintd-mock.py owns
-net.reactivated.Fprint while fprintd.service is stopped and runtime-masked,
-and a root-only socket drives its finger.
+reauthentication channel, GDM's root session worker runs the `gdm-fingerprint`
+PAM service of the GDM package installed in the VM, and the real
+pam_fprintd.so claims a reader on the guest's system bus. In marlin-vm that GDM
+is the pinned native candidate (51.1.1), not the one the image shipped, so the
+evidence records the service file's owner and sha256. Only fprintd and the
+reader behind it are emulated (ADR 0008 item 5):
+scripts/lib/tuna-fprintd-mock.py owns net.reactivated.Fprint while
+fprintd.service is stopped and runtime-masked, and a root-only socket drives
+its finger.
 
 - locked by Super+L, the curtain lifted by Escape alone: the reader is claimed
   and verifying, and the claimant is GDM's session worker with pam_fprintd.so
@@ -19,11 +22,12 @@ and a root-only socket drives its finger.
 - the control, with no enrolled prints: the compositor asks for the prints,
   nothing claims the reader, and the password still unlocks.
 
-fprintd's own D-Bus policy and the image's PAM files are left alone. The mock
+fprintd's own D-Bus policy and the installed PAM files are left alone. The mock
 is stopped and fprintd.service unmasked on every path.
 """
 import json
 import os
+import re
 import time
 
 GATE = "V-LOCK-FPRINT"
@@ -77,6 +81,10 @@ def judge(report):
     if not (report["start"]["pam_service"] and report["start"]["package"]
             and type(report["start"]["shipped"]) is bool):
         return [f"the installed fingerprint stack was not recorded: {report['start']}"]
+    for key, shape in (("pam_service_sha256", "[0-9a-f]{64}"), ("pam_service_owner", r"\S+ \S+")):
+        value = report["start"][key]
+        if type(value) is not str or not re.fullmatch(shape, value):
+            return [f"the installed PAM service file was not recorded: {key} {value!r}"]
     steps = {step: [value for value in report["samples"] if value["step"] == step] for step in STEPS}
     missing = [step for step in STEPS if not steps[step]]
     found = [f"never observed: {', '.join(missing)}"] if missing else []
@@ -250,7 +258,8 @@ def run(qmp, agent, evidence, record, serial_mark, answer_password, password_unl
     else:
         start = report["start"]
         record(GATE, True,
-               f"GDM's session worker ran {start['pam_service']} with the real pam_fprintd.so ({start['package']}, "
+               f"GDM's session worker ran {start['pam_service']} of {start['pam_service_owner']} with the real "
+               f"pam_fprintd.so ({start['package']}, "
                f"{'also' if start['shipped'] else 'not'} in the shipped image) against an emulated fprintd and "
                "reader: a finger that does not match stays locked and is asked again, a finger that matches unlocks "
                "with no password typed and releases the reader; without enrolled prints nothing claims it and the "

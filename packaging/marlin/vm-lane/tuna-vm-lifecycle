@@ -845,8 +845,9 @@ USBGUARD_POLKIT_RULE = """polkit.addRule(function(action, subject) {
 """
 # V-LOCK-FPRINT (#366): fprintd is installed in this test layer; fprint-start
 # and fprint-stop bracket the one use of its mock, which stands in for the
-# daemon and its reader on this guest's system bus. GDM, the PAM service and
-# pam_fprintd are the installed ones.
+# daemon and its reader on this guest's system bus. The PAM service is the one
+# from the GDM package installed in the VM (in marlin-vm the pinned candidate,
+# not the GDM the image shipped); fprint-start records its owner and sha256.
 FPRINT_SERVICE = "gdm-fingerprint"
 FPRINT_MODULE = pathlib.Path("/usr/lib/security/pam_fprintd.so")
 FPRINT_BUS = "net.reactivated.Fprint"
@@ -1484,10 +1485,16 @@ def fprint_start():
         raise RuntimeError(f"{FPRINT_MODULE} is not installed")
     if FPRINT_DIR.exists():
         raise RuntimeError("fprintd mock already started")
+    try:
+        owner = call("pacman", "-Qqo", str(service))
+    except subprocess.CalledProcessError as error:
+        raise RuntimeError(f"no installed package owns {service}: {error.stderr}") from error
     shipped = pathlib.Path("/usr/share/tuna-vm/shipped-packages.txt").read_text().splitlines()
     result = {"package": call("pacman", "-Q", "fprintd"),
               "shipped": any(line.split(" ")[0] == "fprintd" for line in shipped),
               "pam_service": str(service), "pam_modules": pam_stack_modules(FPRINT_SERVICE),
+              "pam_service_sha256": hashlib.sha256(service.read_bytes()).hexdigest(),
+              "pam_service_owner": call("pacman", "-Q", owner),
               "active_before": call("systemctl", "is-active", FPRINTD_UNIT, check=False) == "active"}
     FPRINT_DIR.mkdir(mode=0o700)
     # Masked, so that D-Bus activation cannot race the mock for the name.

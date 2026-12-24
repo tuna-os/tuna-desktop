@@ -175,7 +175,6 @@ RUN mkdir -p /usr/share/tuna-vm \
          /usr/bin/tuna-ibus-bridge /usr/bin/tuna-greeter \
          /usr/share/wayland-sessions/*.desktop /etc/pam.d/tuna-lock /etc/pam.d/tuna-lock-fingerprint \
          /usr/lib/pam.d/gdm-password /usr/lib/pam.d/gdm-launch-environment \
-         $(test ! -f /usr/lib/pam.d/gdm-fingerprint || echo /usr/lib/pam.d/gdm-fingerprint) \
          /etc/gdm/custom.conf /usr/lib/systemd/system/gdm.service \
          /usr/lib/systemd/user/tuna-greeter.service \
          /usr/lib/systemd/user/gnome-session@gnome-login.target.d/gnome-login.session.conf \

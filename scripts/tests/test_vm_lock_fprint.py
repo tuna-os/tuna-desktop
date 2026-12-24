@@ -2,6 +2,7 @@
 guest operations around the fprintd mock; no VM."""
 import ast
 import copy
+import hashlib
 import json
 import os
 import pathlib
@@ -26,6 +27,7 @@ LANE = ROOT / "scripts/tuna-vm-lane"
 FAST = {"LOCK_TIMEOUT": 0.05, "CLAIM_TIMEOUT": 0.05, "HOLD": 0.03, "MIN_HOLD": 0.02, "RESTART_TIMEOUT": 0.1,
         "UNLOCK_TIMEOUT": 0.05, "RECOVER_TIMEOUT": 0.1, "WAKE_INTERVAL": 0.01, "POLL": 0.002}
 WORKER = {"pid": 4100, "uid": 0, "comm": "gdm-session-wor", "exe": "/usr/lib/gdm-session-worker", "pam_fprintd": True}
+OWNER = "gdm 51.1.1-1.1"
 
 
 class Session:
@@ -99,7 +101,8 @@ class Session:
             if self.fault == "start-fails":
                 return {"fixture_error": "RuntimeError: /usr/lib/security/pam_fprintd.so is not installed"}
             self.running = True
-            return {"package": "fprintd 1.94.5-1", "shipped": False, "pam_service": "/usr/lib/pam.d/gdm-fingerprint"}
+            return {"package": "fprintd 1.94.5-1", "shipped": False, "pam_service": "/usr/lib/pam.d/gdm-fingerprint",
+                    "pam_service_sha256": "a5" * 32, "pam_service_owner": OWNER}
         if action == "fprint-stop":
             self.running = self.claimed = self.verifying = False
             if self.fault == "stop-times-out":
@@ -159,7 +162,7 @@ class Drive(unittest.TestCase):
         ok, detail, written, error = self.drive(session)
         self.assertTrue(ok, detail)
         self.assertIsNone(error)
-        self.assertIn("/usr/lib/pam.d/gdm-fingerprint", detail)
+        self.assertIn(f"/usr/lib/pam.d/gdm-fingerprint of {OWNER}", detail)
         self.assertIn("emulated fprintd", detail)
         self.assertIn("not in the shipped image", detail)
         # Both locks by Super+L, both curtains by Escape alone; one password,
@@ -290,6 +293,16 @@ class Problems(unittest.TestCase):
                 del value[key]
             self.assertIn("malformed", "; ".join(gate.problems(report)), key)
 
+    def test_an_unrecorded_pam_service_file_never_passes(self):
+        for key, values in (("pam_service_sha256", (None, "", "a5" * 31, "a5" * 32 + "\n", "A5" * 32, "zz" * 32, 5, [])),
+                            ("pam_service_owner", (None, "", " ", "gdm", OWNER + "\n", 5, []))):
+            for value in values:
+                with self.subTest(key=key, value=value):
+                    report = self.report | {"start": self.report["start"] | {key: value}}
+                    self.assertIn("PAM service file was not recorded", "; ".join(gate.problems(report)))
+            start = {name: value for name, value in self.report["start"].items() if name != key}
+            self.assertIn(key, "; ".join(gate.problems(self.report | {"start": start})))
+
     def test_an_unrestored_guest_fails(self):
         self.report["stop"] = {"restored": False, "errors": ["still masked"]}
         self.assertIn("still masked", "; ".join(gate.problems(self.report)))
@@ -318,8 +331,9 @@ class Lane(unittest.TestCase):
         self.assertIn("fprintd", install)
         self.assertLess(layer.index("> /usr/share/tuna-vm/shipped-packages.txt"), layer.index("pacman -Syu"))
         self.assertIn("COPY --chmod=0755 scripts/lib/tuna-fprintd-mock.py /usr/libexec/tuna-fprintd-mock\n", layer)
-        self.assertLess(layer.index("$(test ! -f /usr/lib/pam.d/gdm-fingerprint"),
-                        layer.index("> /usr/share/tuna-vm/shipped-payload.sha256"))
+        receipt = re.search(r"&& sha256sum (.*?)> /usr/share/tuna-vm/shipped-payload\.sha256", layer, re.S).group(1)
+        self.assertIn("/usr/lib/pam.d/gdm-password", receipt)
+        self.assertNotIn("gdm-fingerprint", receipt, "the gdm51 overlay replaces it with its candidate's copy")
         for other in ("packaging/marlin/Containerfile", "packaging/marlin/vm-lane/Containerfile.published"):
             text = (ROOT / other).read_text()
             for absent in ("fprintd-mock", " fprintd "):
@@ -341,12 +355,13 @@ class Guest(unittest.TestCase):
         self.module.write_text("")
         (root / "state.json").write_text('{"locked": true}')
         self.calls, self.active, self.requests, self.owner = [], False, [], None
-        self.service, self.fault = Path("/usr/lib/pam.d/gdm-fingerprint"), None
+        self.service, self.fault = root / "gdm-fingerprint", None
+        self.service.write_text("auth required pam_fprintd.so\n")
         body = [node for node in ast.parse(GUEST.read_text()).body
                 if isinstance(node, ast.FunctionDef) and node.name in self.NAMES]
         self.assertEqual(len(body), len(self.NAMES))
         self.scope = {
-            "pathlib": SimpleNamespace(Path=self.path), "os": os, "json": json, "time": __import__("time"),
+            "pathlib": SimpleNamespace(Path=self.path), "os": os, "json": json, "hashlib": hashlib, "time": __import__("time"),
             "subprocess": subprocess, "shutil": shutil, "socket": socket, "call": self.call,
             "OWNER": SimpleNamespace(pw_name="tuna-test"), "STATE": root / "state.json",
             "FPRINT_SERVICE": "gdm-fingerprint", "FPRINT_MODULE": self.module, "FPRINT_DIR": self.dir,
@@ -383,7 +398,12 @@ class Guest(unittest.TestCase):
             Path(args[args.index("--log") + 1]).write_text(
                 '{"kind": "property", "member": "scan-type"}\n'
                 '{"kind": "call", "member": "Claim", "args": ["tuna-test"], "mono": 1.0}\n')
-        return "fprintd 1.94.5-1" if args[0] == "pacman" else ""
+        if args[:2] == ("pacman", "-Qqo"):
+            if self.fault == "unowned":
+                raise subprocess.CalledProcessError(1, args, stderr=f"error: No package owns {args[2]}")
+            self.assertEqual(args[2:], (str(self.service),))
+            return "gdm"
+        return {("pacman", "-Q", "gdm"): OWNER, ("pacman", "-Q", "fprintd"): "fprintd 1.94.5-1"}.get(args, "")
 
     def serve(self, path):
         listener = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
@@ -409,7 +429,11 @@ class Guest(unittest.TestCase):
     def test_the_mock_replaces_a_masked_fprintd_and_is_undone(self):
         started = self.scope["fprint_start"]()
         self.assertEqual((started["shipped"], started["pam_service"], started["claimant"], started["locked"]),
-                         (False, "/usr/lib/pam.d/gdm-fingerprint", None, True), "libfprint is not fprintd")
+                         (False, str(self.service), None, True), "libfprint is not fprintd")
+        self.assertEqual((started["pam_service_sha256"], started["pam_service_owner"]),
+                         (hashlib.sha256(b"auth required pam_fprintd.so\n").hexdigest(), OWNER))
+        self.assertLess(self.calls.index(("pacman", "-Q", "gdm")),
+                        self.calls.index(("systemctl", "mask", "--runtime", "fprintd.service")))
         self.assertEqual([row["member"] for row in started["log"]], ["Claim"])
         self.assertEqual(self.dir.stat().st_mode & 0o777, 0o700)
         order = [args[1] for args in self.calls if args[0] == "systemctl"]
@@ -439,6 +463,13 @@ class Guest(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, "gdm-fingerprint PAM service is not installed"):
             self.scope["fprint_start"]()
         self.assertEqual(self.calls, [])
+
+    def test_an_unowned_service_file_is_refused_before_anything_changes(self):
+        self.fault = "unowned"
+        with self.assertRaisesRegex(RuntimeError, f"no installed package owns {re.escape(str(self.service))}"):
+            self.scope["fprint_start"]()
+        self.assertFalse(self.dir.exists() or self.mask.is_symlink())
+        self.assertEqual({args[0] for args in self.calls} - {"pacman"}, set())
 
     def test_a_half_started_mock_is_undone(self):
         self.fault = "mock-fails"

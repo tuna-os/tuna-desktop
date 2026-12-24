@@ -43,7 +43,8 @@ only the mock's own user (root) can open. Each connection sends one JSON
 line and reads one back:
       {"member": "Press", "args": ["verify-match", true]}
       -> {"state": {...}} or {"error": "<D-Bus error name>"}
-with the Test interface's members and arguments.
+with the Test interface's members and arguments. SOCKET listens before
+the bus name is owned.
 
 Every method call, emitted signal and automatic release is appended to
 FILE.jsonl as one JSON object (kind, interface, member, sender, args,
@@ -419,15 +420,18 @@ def main():
     conn.signal_subscribe("org.freedesktop.DBus", "org.freedesktop.DBus",
                           "NameOwnerChanged", "/org/freedesktop/DBus", None,
                           Gio.DBusSignalFlags.NONE, mock.name_owner_changed)
+    # Owning the name means the finger can be driven: the socket listens first.
+    listener = control_listener(args.control) if args.control else None
     reply = conn.call_sync("org.freedesktop.DBus", "/org/freedesktop/DBus",
                            "org.freedesktop.DBus", "RequestName",
                            GLib.Variant("(su)", (BUS_NAME, 4)),  # DO_NOT_QUEUE
                            GLib.VariantType("(u)"), Gio.DBusCallFlags.NONE, 5000, None)
     if reply.unpack()[0] != 1:  # PRIMARY_OWNER
+        if listener:
+            os.unlink(args.control)
         print("tuna-fprintd-mock: net.reactivated.Fprint is already owned", file=sys.stderr)
         return 1
-    if args.control:
-        listener = control_listener(args.control)
+    if listener:
         GLib.io_add_watch(listener, GLib.PRIORITY_DEFAULT, GLib.IOCondition.IN, mock.control)
     mock.record(kind="ready", member="RequestName", sender=conn.get_unique_name(),
                 args=[os.getpid()])
