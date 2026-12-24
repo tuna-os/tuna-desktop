@@ -41,6 +41,11 @@ Share of visibly different pixels, at 1280×800 and scale 1, drawn with Mesa's s
 | overview-windows | 2.8 | 0.2 | 0.8 |
 | overview-hover | – | 0.2 | 0.8 |
 | workspace-popup | 0.4 | 0.4 | 1.0 |
+| osd-volume | 0.0 | 0.0 | 0.5 |
+| osd-label | 3.9 | 3.9 | 5.6 |
+| osd-overdrive | 0.0 | 0.0 | 0.5 |
+| osd-label-level | 18.2 | 3.2 | 4.7 |
+| monitor-label | 0.0 | 0.0 | 0.5 |
 | banner | 7.7 | 4.3 | 7.0 |
 | message-in-menu | 8.9 | 5.7 | 8.7 |
 | window-menu | – | 0.5 | 1.8 |

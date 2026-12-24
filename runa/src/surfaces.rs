@@ -17,6 +17,8 @@ use tuna_shell_control::{
 use crate::core;
 use crate::dialogs::{self, Run};
 use crate::guard;
+use crate::keyboard_shortcuts::{self, KeyboardShortcuts};
+use crate::labels::Labels;
 use crate::lock::Locker;
 use crate::overview::{self, Dash, Grid, Search};
 use crate::panel::{self, Panel};
@@ -78,6 +80,12 @@ impl Content for Popup {
 }
 
 impl Content for Run {
+    fn shown(&mut self) -> &mut bool {
+        &mut self.shown
+    }
+}
+
+impl Content for KeyboardShortcuts {
     fn shown(&mut self) -> &mut bool {
         &mut self.shown
     }
@@ -220,6 +228,7 @@ pub fn run() {
     bar.after_presented(|_, _, _| guard::drawn());
 
     let locker = Locker::new(&mut app, &cmds);
+    let labels = Labels::new(&mut app);
     let keys = || OverlayOptions {
         keys: KeyPolicy::Exclusive,
         ..regions()
@@ -386,6 +395,14 @@ pub fn run() {
         shell::FADE,
     );
 
+    let mut list = over(keyboard_shortcuts::NAMESPACE, keyboard_shortcuts::view)
+        .on_key(keyboard_shortcuts::key);
+    // Rune has a method for this on windows only.
+    list.runtime.on_mods = Some(KeyboardShortcuts::hold);
+    let shortcuts = Moving::new(
+        app.overlay(list, KeyboardShortcuts::new(cmds.clone())),
+        shell::FADE,
+    );
     let prompt = Moving::new(
         app.overlay(
             over(POLKIT_NAMESPACE, prompt::view).on_key(prompt::key),
@@ -396,6 +413,7 @@ pub fn run() {
 
     // Runs on the session thread, after every change.
     let asked = RefCell::new(None);
+    let focused = Cell::new(0);
     let show = move |s: Arc<Session>, redraw: Redraw| {
         // The compositor draws the lock screen; nothing of ours may cover it.
         let open = s.overview && !s.locked;
@@ -415,7 +433,8 @@ pub fn run() {
 
         let next = s.clone();
         search.handle.update(move |v: &mut Search, _| v.set(next));
-        if search.set(open) {
+        let wanted = focused.replace(s.search_focus) != s.search_focus;
+        if search.set(open) || (open && wanted) {
             search.handle.request_keys();
             search.handle.update(Search::focus);
         }
@@ -432,6 +451,7 @@ pub fn run() {
         grid.set(open && s.app_grid && !s.searching);
 
         locker.set(&s);
+        labels.set(&s);
         let next = s.clone();
         dash.handle.update(move |v: &mut Dash, _| v.session = next);
         dash.handle.resize(overview::dash_size(&s));
@@ -517,6 +537,7 @@ pub fn run() {
         }
         if s.locked {
             run.drop_now();
+            shortcuts.drop_now();
             prompt.drop_now();
         }
         prompt.handle.resize(s.screen);
@@ -538,6 +559,15 @@ pub fn run() {
         if run.set(on && s.run.is_some()) {
             run.handle.request_keys();
             run.handle.update(Run::open);
+        }
+        let next = s.clone();
+        shortcuts
+            .handle
+            .update(move |k: &mut KeyboardShortcuts, _| k.set(next));
+        shortcuts.handle.resize(s.screen);
+        if shortcuts.set(on && s.shortcuts.is_some()) {
+            shortcuts.handle.request_keys();
+            shortcuts.handle.update(KeyboardShortcuts::open);
         }
         if s.switcher.is_some() {
             let [x, y, width, height] = popups::switcher_rect(&s);

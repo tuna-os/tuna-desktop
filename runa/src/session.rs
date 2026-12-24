@@ -1,6 +1,7 @@
 //! What the surfaces draw: a plain copy of the session's state, and the
 //! commands they send back. No Rune, GLib or socket in here.
 
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use rune::Pixels;
@@ -10,6 +11,7 @@ use tuna_shell_control::{PreviewInfo, Secret, WindowAction};
 use crate::consent::Choice;
 use crate::network_secrets::Field;
 use crate::services::Ask;
+use crate::shortcuts_overlay::Entry;
 
 /// An installed application.
 #[derive(Clone)]
@@ -50,10 +52,13 @@ pub struct Notice {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Osd {
     pub icon: String,
-    /// Read out and not drawn when there is a level.
+    /// Drawn, above the level when there is one.
     pub label: String,
-    /// From 0 to 1, as a bar.
+    /// What it says to those who can't see it.
+    pub spoken: String,
+    /// A bar, which is full at `limit`. Over 1 is louder than sound should be.
     pub level: Option<f32>,
+    pub limit: f32,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -269,6 +274,13 @@ pub struct Session {
     pub window_menu: Option<WindowMenu>,
     /// Counts up each time a key asks for a menu.
     pub open_menu: (u32, Option<OpenMenu>),
+    /// Counts up each time the search entry has to be empty again, and to have the keyboard.
+    pub search_clears: u32,
+    pub search_focus: u32,
+    /// What Settings shows in a corner of each monitor, by connector.
+    pub labels: BTreeMap<String, String>,
+    /// The list of keyboard shortcuts, while it is open.
+    pub shortcuts: Option<Same<Vec<Entry>>>,
 }
 
 /// One item of the dash.
@@ -550,6 +562,7 @@ pub enum Cmd {
     Displays,
     ToggleOverview,
     CloseOverview,
+    CloseShortcuts,
     /// Shows the app grid (opening the overview) or goes back to the windows.
     AppGrid(bool),
     /// The search entry has text in it.

@@ -19,6 +19,9 @@ use crate::session::{
     WindowMenu, WindowRow,
 };
 
+/// What other programs show, and the list of shortcuts.
+mod programs;
+
 type Sent = async_channel::Receiver<Cmd>;
 
 fn app(id: &str, name: &str) -> App {

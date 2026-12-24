@@ -24,13 +24,17 @@ use crate::clock::{self, ClockSettings};
 use crate::commands;
 use crate::logic::{self, ClockFormat};
 use crate::power::{self, EndSession, Wanted};
+use crate::programs::{self, Asked, Programs};
 use crate::prompts::Prompts;
 use crate::services::Services;
 use crate::session::{
     App, Battery, Cmd, Dialog, Level, LockView, Notice, Osd, PowerAction, Redraw, RunCommand, Same,
     Session, Stuck, Toggles, Window, WindowMenu, WindowRow, match_app,
 };
-use crate::shortcuts::{self, Does, Shortcuts};
+use crate::shell_dbus::{AcceleratorRequest, Service};
+use crate::shortcuts::{self, Does};
+use crate::shortcuts_overlay;
+use crate::{bus_names, keybindings};
 
 /// `MessageTray.NOTIFICATION_TIMEOUT` and `osdWindow.HIDE_TIMEOUT` of GNOME
 /// Shell 51, and the workspace popup's `DISPLAY_TIMEOUT`.
@@ -122,7 +126,12 @@ struct Core {
     display_timer: Option<glib::SourceId>,
     /// Windows that don't answer, the last one on top.
     stuck: Vec<CloseDialogRequest>,
-    keys: Shortcuts,
+    /// The name and the keys of the shell, for other programs and for its own.
+    programs: Option<Rc<Service>>,
+    /// Whether GNOME's settings daemon has the keys for sound and brightness, once that is known.
+    daemon: Option<bool>,
+    /// What the list of all keys is read from.
+    listed: Rc<shortcuts_overlay::Watched>,
     auth: Auth,
     hint_timer: Option<glib::SourceId>,
     prompts: Option<Rc<Prompts>>,
@@ -183,7 +192,9 @@ fn run(commands: async_channel::Receiver<Cmd>, sink: Sink) {
         displays: None,
         display_timer: None,
         stuck: Vec::new(),
-        keys: Shortcuts::default(),
+        programs: None,
+        daemon: None,
+        listed: Rc::new(shortcuts_overlay::Watched::new()),
         auth: Auth::default(),
         hint_timer: None,
         prompts: None,
@@ -205,6 +216,7 @@ fn run(commands: async_channel::Receiver<Cmd>, sink: Sink) {
     watch_settings(&core);
     watch_input_settings(&core);
     crate::background::watch();
+    start_programs(&core);
     watch_control(&core);
     watch_apps(&core);
     watch_battery(&core);
@@ -582,6 +594,8 @@ fn watch_control(core: &Shared) {
                 .control
                 .as_ref()
                 .map(|c| c.connection_generation());
+            let programs = source.borrow().programs.clone();
+            programs.iter().for_each(|p| p.control_changed(now));
             if now != Some(generation) {
                 authenticate(&source, Auth::reconnected);
                 watch_control(&source);
@@ -638,6 +652,8 @@ fn handle(core: &Shared, message: Handled) {
         Handled::CommandResult { id, status } => {
             let applied = status == CommandStatus::Applied;
             authenticate(core, |auth, control| auth.result(control, id, applied));
+            let programs = core.borrow().programs.clone();
+            programs.iter().for_each(|p| p.command_result(id, applied));
         }
         Handled::Environment { .. } => {
             if let Some(control) = &core.borrow().control {
@@ -646,16 +662,14 @@ fn handle(core: &Shared, message: Handled) {
         }
         Handled::Overview { open: false } => set_app_grid(&mut core.borrow_mut(), false),
         Handled::ShowOsd { icon, label, .. } => {
-            let c = &mut *core.borrow_mut();
-            c.session.osd = Some(Osd {
+            let osd = Osd {
                 icon,
+                spoken: label.clone(),
                 label,
                 level: None,
-            });
-            rearm(core, &mut c.osd_timer, OSD_TIMEOUT, |c| {
-                c.osd_timer = None;
-                c.session.osd = None;
-            });
+                limit: 1.0,
+            };
+            show_osd(core, &mut core.borrow_mut(), osd);
         }
         Handled::WorkspacePopup { index, count } => {
             show_workspace(core, &mut core.borrow_mut(), index, count);
@@ -685,11 +699,18 @@ fn handle(core: &Shared, message: Handled) {
         Handled::WindowMenu(request) => {
             core.borrow_mut().session.window_menu = Some(window_menu(&request));
         }
-        Handled::Accelerator { action, .. } => {
-            let does = core.borrow().keys.get(action).cloned();
-            if let Some(does) = does {
-                press(core, does);
-            }
+        Handled::Accelerator { action, time, mode } => {
+            // One of the shell's own comes back as a call of `press`.
+            let programs = core.borrow().programs.clone();
+            programs
+                .iter()
+                .for_each(|p| p.accelerator_activated(action, time, mode));
+        }
+        Handled::AcceleratorDeactivated { action, time, mode } => {
+            let programs = core.borrow().programs.clone();
+            programs
+                .iter()
+                .for_each(|p| p.accelerator_deactivated(action, time, mode));
         }
         _ => {}
     }
@@ -784,6 +805,10 @@ fn execute(core: &Shared, cmd: Cmd) {
         }
         (Cmd::Ask(ask), _) => {
             c.services.iter().for_each(|s| s.ask(ask.clone()));
+            Ok(())
+        }
+        (Cmd::CloseShortcuts, _) => {
+            c.session.shortcuts = None;
             Ok(())
         }
         (Cmd::Lock, Some(control)) => control.lock().map(drop),
@@ -1052,7 +1077,21 @@ fn try_press(core: &Shared, does: Does) -> Result<(), ControlError> {
         let focused = c.session.windows.iter().find(|w| w.focused).map(|w| w.id);
         match &does {
             Does::Send(cmd) => Some(cmd.clone()),
-            Does::AppGrid => Some(Cmd::AppGrid(!(c.session.overview && c.session.app_grid))),
+            Does::AppGrid => {
+                let s = &c.session;
+                let shown = s.overview && s.app_grid && !s.searching;
+                Some(match shown {
+                    true => Cmd::CloseOverview,
+                    false => Cmd::AppGrid(true),
+                })
+            }
+            Does::Shift(up) => match (c.session.overview, c.session.app_grid, up) {
+                (false, _, true) => Some(Cmd::ToggleOverview),
+                (true, true, false) => Some(Cmd::AppGrid(false)),
+                (true, false, true) => Some(Cmd::AppGrid(true)),
+                (true, false, false) => Some(Cmd::CloseOverview),
+                _ => return Ok(()),
+            },
             Does::CloseWindow => focused.map(Cmd::CloseWindow),
             Does::ScreenshotWindow => focused.map(|id| Cmd::Screenshot(Some(id))),
             Does::App(n, new) => {
@@ -1067,6 +1106,9 @@ fn try_press(core: &Shared, does: Does) -> Result<(), ControlError> {
         }
     };
     if let Some(cmd) = cmd {
+        if cmd == Cmd::AppGrid(true) {
+            core.borrow_mut().session.search_clears += 1;
+        }
         execute(core, cmd);
         return Ok(());
     }
@@ -1091,6 +1133,29 @@ fn try_press(core: &Shared, does: Does) -> Result<(), ControlError> {
             if let Some(level) = c.services.as_ref().and_then(|s| s.brightness_key(by)) {
                 show_level(core, c, "Brightness", level);
             }
+        }
+        Does::BrightnessCycle => {
+            if let Some(level) = c.services.as_ref().and_then(|s| s.brightness_cycle()) {
+                show_level(core, c, "Brightness", level);
+            }
+        }
+        Does::NewWindow => {
+            let focused = c.session.windows.iter().find(|w| w.focused);
+            let entry = focused
+                .and_then(|w| w.app.as_ref())
+                .and_then(|id| c.entries.iter().find(|e| e.app_id == *id))
+                .filter(|e| e.can_open_new_window());
+            if let Some(entry) = entry
+                && let Err(e) = apps::open_new_window(entry)
+            {
+                eprintln!("runa-tuna: no new window of {}: {e}", entry.app_id);
+            }
+        }
+        Does::ShowAll => {
+            c.session.shortcuts = match c.session.shortcuts {
+                Some(_) => None,
+                None => Some(all_shortcuts(&c.listed)),
+            };
         }
         Does::MuteMicrophone => {
             c.services.iter().for_each(|s| s.toggle_microphone());
@@ -1141,42 +1206,164 @@ fn show_workspace(core: &Shared, c: &mut Core, index: u32, count: u32) {
 
 /// Shows a slider's new value over everything for a moment.
 fn show_level(core: &Shared, c: &mut Core, label: &str, level: Level) {
-    c.session.osd = Some(Osd {
+    let osd = Osd {
         icon: level.icon,
-        label: label.into(),
-        level: Some((level.percent / level.limit) as f32),
-    });
+        label: String::new(),
+        spoken: label.into(),
+        level: Some((level.percent / 100.0) as f32),
+        limit: (level.limit / 100.0) as f32,
+    };
+    show_osd(core, c, osd);
+}
+
+fn all_shortcuts(from: &shortcuts_overlay::Watched) -> Same<Vec<shortcuts_overlay::Entry>> {
+    Same::new(shortcuts_overlay::entries(&from.read()))
+}
+
+fn show_osd(core: &Shared, c: &mut Core, osd: Osd) {
+    c.session.osd = Some(osd);
     rearm(core, &mut c.osd_timer, OSD_TIMEOUT, |c| {
         c.osd_timer = None;
         c.session.osd = None;
     });
 }
 
-/// Asks the compositor for the shell's keys, again whenever they change.
-fn watch_shortcuts(core: &Shared) {
-    let send = {
+/// Has other programs reach the shell, and the shell its keys.
+fn start_programs(core: &Shared) {
+    // The calls come in the middle of other work, and in order.
+    let ask = {
         let core = core.clone();
-        move || {
-            let c = &mut *core.borrow_mut();
-            let Some(control) = c.control.as_mut() else {
-                return;
-            };
-            match Shortcuts::grab(control) {
-                Ok(keys) => c.keys = keys,
-                Err(e) => eprintln!("runa-tuna: no keyboard shortcuts: {e}"),
-            }
+        move |asked| {
+            let core = core.clone();
+            glib::idle_add_local_once(move || {
+                answer(&core, asked);
+                drain(&core);
+                refresh(&core);
+            });
         }
     };
-    send();
-    for s in shortcuts::schemas() {
-        let send = send.clone();
-        s.connect_changed(None, move |_, _| {
-            let send = send.clone();
-            glib::idle_add_local_once(send);
-        });
-        // For its signal, as long as the shell runs.
-        std::mem::forget(s);
+    let overview = {
+        let core = core.clone();
+        move || {
+            let c = core.borrow();
+            c.control
+                .as_ref()
+                .is_some_and(|c| c.model().is_overview_open())
+        }
+    };
+    let grab = {
+        let core = core.clone();
+        move |grabs| {
+            let request = {
+                let c = &mut *core.borrow_mut();
+                let control = c.control.as_mut()?;
+                let id = control.set_accelerator_grabs(grabs).ok()?;
+                let generation = control.connection_generation();
+                AcceleratorRequest { generation, id }
+            };
+            // The answer may be in the client's buffer, which the socket's watch would not see.
+            let core = core.clone();
+            glib::idle_add_local_once(move || {
+                drain(&core);
+                refresh(&core);
+            });
+            Some(request)
+        }
+    };
+    let programs = programs::start(Programs {
+        ask: Box::new(ask),
+        overview: Box::new(overview),
+        grab: Box::new(grab),
+    });
+    core.borrow_mut().programs = Some(programs);
+}
+
+/// Does what another program asked for.
+fn answer(core: &Shared, asked: Asked) {
+    let (locked, open) = {
+        let c = core.borrow();
+        let control = c.control.as_ref();
+        (control.is_some_and(|c| c.locked()), c.session.overview)
+    };
+    match asked {
+        Asked::Osd(osd) => show_osd(core, &mut core.borrow_mut(), osd),
+        Asked::Labels(labels) => core.borrow_mut().session.labels = labels,
+        // They would be open once the session is unlocked.
+        Asked::FocusSearch | Asked::ShowApplications if locked => {}
+        Asked::FocusSearch if open => {
+            let c = &mut *core.borrow_mut();
+            set_app_grid(c, false);
+            c.session.search_focus += 1;
+        }
+        Asked::FocusSearch => execute(core, Cmd::ToggleOverview),
+        Asked::ShowApplications => {
+            core.borrow_mut().session.search_clears += 1;
+            execute(core, Cmd::AppGrid(true));
+        }
     }
+}
+
+/// Asks the compositor for the shell's keys.
+fn set_keys(core: &Shared) {
+    let (programs, own, daemon) = {
+        let c = &mut *core.borrow_mut();
+        if let Some(control) = c.control.as_mut()
+            && let Err(e) = shortcuts::set_switcher_keys(control)
+        {
+            eprintln!("runa-tuna: no keys for the window switcher: {e}");
+        }
+        if c.session.shortcuts.is_some() {
+            c.session.shortcuts = Some(all_shortcuts(&c.listed));
+        }
+        let own = shortcuts_overlay::own_bindings(c.listed.own.as_ref());
+        (c.programs.clone(), own, c.daemon)
+    };
+    // Nothing is taken from the daemon before it is known not to run.
+    let (keys, does) = shortcuts::keys(daemon.unwrap_or(true), &own);
+    let pressed = core.clone();
+    let run = Rc::new(move |i: usize, _| {
+        if let Some(does) = does.get(i) {
+            press(&pressed, does.clone());
+        }
+    });
+    programs
+        .iter()
+        .for_each(|p| p.set_internal(&keys, run.clone()));
+}
+
+/// Asks for the keys now, and again whenever they change.
+fn watch_shortcuts(core: &Shared) {
+    set_keys(core);
+    let listed = core.borrow().listed.clone();
+    let layout = shortcuts::layout();
+    for s in listed.all().chain(&layout) {
+        let core = core.clone();
+        s.connect_changed(None, move |_, _| {
+            let core = core.clone();
+            glib::idle_add_local_once(move || {
+                set_keys(&core);
+                refresh(&core);
+            });
+        });
+    }
+    // For its signal, as long as the shell runs.
+    std::mem::forget(layout);
+}
+
+/// Follows who has the keys for sound and brightness, so that each is answered once.
+fn watch_daemon(core: &Shared, running: bool) {
+    if core.borrow_mut().daemon.replace(running) == Some(running) {
+        return;
+    }
+    eprintln!(
+        "runa-tuna: the keys for sound and brightness are {}",
+        if running {
+            "the settings daemon's"
+        } else {
+            "the shell's"
+        }
+    );
+    set_keys(core);
 }
 
 /// Takes the shell's place on the session bus, for the session manager and for the services
@@ -1186,6 +1373,7 @@ fn join_session_bus(core: &Shared) {
     glib::spawn_future_local(async move {
         let Ok(bus) = gio::bus_get_future(gio::BusType::Session).await else {
             eprintln!("runa-tuna: no session bus; the power menu stays empty");
+            watch_daemon(&core, false);
             return;
         };
         if let Some(name) = bus.unique_name()
@@ -1201,13 +1389,12 @@ fn join_session_bus(core: &Shared) {
             Ok(served) => core.borrow_mut().end_session = Some(served),
             Err(e) => eprintln!("runa-tuna: the end-session dialog: {e}"),
         }
-        gio::bus_own_name_on_connection(
-            &bus,
-            "org.gnome.Shell",
-            gio::BusNameOwnerFlags::NONE,
-            |_, _| {},
-            |_, name| eprintln!("runa-tuna: another shell has {name}"),
-        );
+        {
+            let core = core.clone();
+            bus_names::watch_name(&bus, keybindings::MEDIA_KEYS_DAEMON, move |running| {
+                watch_daemon(&core, running);
+            });
+        }
         let offered = power::offered(&bus).await;
         core.borrow_mut().session.power = offered;
         core.borrow_mut().session_bus = Some(bus);
