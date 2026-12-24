@@ -166,6 +166,12 @@ class WorkflowSync(unittest.TestCase):
                 on = triggers(yaml.safe_load(path.read_text())) or {}
                 self.assertEqual(set(on["pull_request"]), {"paths"})
                 continue
+            if path.name == "runa-gpu.yml":
+                # Checks the Runa experiment on its own branch, only for pull
+                # requests that touch its paths (#2564).
+                on = triggers(yaml.safe_load(path.read_text())) or {}
+                self.assertEqual(set(on["pull_request"]), {"paths"})
+                continue
             with self.subTest(workflow=path.name):
                 on = triggers(yaml.safe_load(path.read_text())) or {}
                 if isinstance(on, (str, list)):
