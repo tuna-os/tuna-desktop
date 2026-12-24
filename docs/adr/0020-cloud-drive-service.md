@@ -1,7 +1,7 @@
 # ADR 0020: One cloud drive service, with a replaceable engine
 
 - Status: Accepted for the contract, mock, record store, new local files,
-  WebDAV engine and schedule slices, as directed on
+  WebDAV engine, schedule and Nextcloud account slices, as directed on
   [#1977](https://github.com/tuna-os/tuna-desktop/issues/1977). The mechanism is
   revisable, and the D-Bus contract is unstable until a service ships.
 - Date: 2026-12-23. First numbered 0017, which the Google Drive ADR keeps.
@@ -38,7 +38,8 @@ talks to a storage service sits behind a Rust trait and can be replaced.
   conflict copy is signalled and uploaded by the next sync, unless it is held
   (below).
 - Disabling an account must never discard unsynced local changes without
-  asking. The slice that adds accounts must implement this.
+  asking. So far nothing is discarded at all: the files stay where they are
+  (Accounts, below).
 - Remote names are untrusted. Absolute paths, `..`, empty components and NUL
   are rejected, and no symlink below the root is followed.
 
@@ -52,6 +53,7 @@ interface `org.tuna.CloudDrive1`. Paths are absolute local paths in UTF-8.
 | `Pin` | `s → ()` | Sync the file now and keep it on this device |
 | `FreeUpSpace` | `s → ()` | Drop the pin and the local content |
 | `GetWebUrl` | `s → s` | The `https` address of the file's page on the service |
+| `ListVersions` | `s → a(sxt)` | The file's earlier versions, newest first: opaque id, modified in Unix seconds, size in bytes |
 | `GetStatus` | `() → su` | The state over all drives, and how many files are syncing or waiting for a sync |
 | `SetPaused` | `b → ()` | Pause or resume syncing on all drives |
 | `ItemStateChanged` (signal) | `ss` | Path, new state |
@@ -59,8 +61,9 @@ interface `org.tuna.CloudDrive1`. Paths are absolute local paths in UTF-8.
 | `StatusChanged` (signal) | `su` | What `GetStatus` now returns |
 
 Errors are `org.tuna.CloudDrive.Error.` followed by `InvalidPath`, `NotFound`,
-`UnsyncedChanges`, `NoWebUrl`, `WebOnly`, `Offline` or `Failed`. `Pin`, `FreeUpSpace` and
-`GetWebUrl` take files, not folders. A file changed on one side and waiting for a sync is `syncing`.
+`UnsyncedChanges`, `NoWebUrl`, `NoVersions`, `WebOnly`, `Offline` or `Failed`. `Pin`,
+`FreeUpSpace`, `GetWebUrl` and `ListVersions` take files, not folders. A file
+changed on one side and waiting for a sync is `syncing`.
 
 **Data safety in the sync core.**
 
@@ -126,7 +129,7 @@ store or a rejected one, holds new local files.
   they differ, it remembers the local digest and the remote revision, in memory
   only, and downloads the file again only after one of them has changed.
 - `Drive::accept_local_files` lifts the hold, once that is saved. The service
-  must ask the user first; how is left to the slice that adds accounts.
+  must ask the user first; nothing asks yet.
 - A drive that starts with an empty folder holds nothing. If the core cannot
   tell whether the folder is empty, the drive does not open.
 
@@ -208,6 +211,54 @@ external program. It has been tested only against the small server in
   server that ignores the conditional headers is not safe, and the engine cannot
   tell. An empty folder made for an upload that then fails stays.
 
+**Accounts.** `accounts::open` opens a drive for each Nextcloud account in GOA, for
+`service::serve`. Only the tests call it so far. It comes before a file watch,
+which only shortens a delay: without accounts the service has no drive at all.
+
+- *Which accounts.* Those of the provider type `owncloud` with the Files
+  interface and `FilesDisabled` false. Others are not drives and are not
+  reported. Without GOA there are no drives, which is not an error.
+- *Skipped accounts.* These are returned with GOA's object path and a fixed
+  reason, and do not stop the others: an ID that is not 1 to 128 ASCII letters,
+  digits, `_` or `-`, or that an earlier account has; `AttentionNeeded`;
+  `AcceptSslErrors`, as certificate checks are never turned off; an address or
+  user name that cannot be used; a missing folder; no password; and a local
+  failure. If GOA does not say whether one of the two switches is on, it counts
+  as on.
+- *Address.* `davs` becomes `https` and `dav` becomes `http`, and the user is
+  taken out. Any other scheme and an address with a password are refused. The
+  engine's own rule still holds: `http` only for a loopback IP address.
+- *Password.* Asked for last, only when all other checks of the account have
+  passed, and before a folder is made. Never stored or logged. The password, the
+  address, the user name and GOA's error texts are in no error, reason or debug
+  output.
+- *Folder.* A new account gets a new folder in the home folder: `Nextcloud`, or
+  `Nextcloud 2` and so on if that name is taken. An existing folder is never
+  adopted, not even an empty one: `~/Nextcloud` is often the folder of the
+  official client, and two sync programs must not share it. The folder's name is
+  also the drive's name.
+- *State.* `folders.json` in the state folder says which folder is whose, by
+  account ID. It has a format version (now 1), mode 0600 and is replaced in one
+  rename. If it is damaged or of an unknown version, no drive is opened and the
+  file is left as it is. Each account has a store of its own there,
+  `drive-<id>.json`, whose identity is the account ID, the address and the user
+  name.
+- *Missing folder.* If a remembered folder is gone, or is not a real folder, the
+  account is skipped and the folder is not made again: it may be on a disk that is
+  not mounted. No other account gets its name.
+- *Disabled or removed.* The account is not opened. Its folder, store and
+  remembered name stay, so no local change is lost, and it goes on where it was
+  when it is enabled again.
+- Limits:
+  - Accounts are read once, at the start. A change needs a restart of the service.
+  - An account that is added again gets a new ID from GOA, and so a new folder.
+  - If the address or user name of an account changes, its store no longer counts
+    as its own, and its local files are held. Nothing asks about them yet.
+  - GOA may wait for the user to unlock the keyring, and the other accounts wait
+    with it. The caller must set a method timeout on the connection.
+  - Tested only against a stand-in for GOA and the WebDAV test server, **not
+    against a real GOA or a real Nextcloud**.
+
 **File actions (#1979).** `GetWebUrl` is the base for Open in browser and Copy
 link.
 
@@ -264,11 +315,29 @@ nautilus-python plugin, adds Open in Browser and Copy Link to Files. Both use
   once each time the service appears. The plugin has not been tested inside a
   running Nautilus.
 
+**Version history (#1979).** `ListVersions` lists the earlier versions of a file.
+
+- It is read-only: asking never creates, restores or deletes a version. It
+  downloads nothing, changes no state and does not wait for a transfer.
+- The current version is not in the list. The newest is first, and versions of
+  the same time are in the order of their ids.
+- An empty list means that the file has a history but no earlier version. A file
+  for which the service offers no history is `NoVersions`. A folder is
+  `NotFound`, and a web-only item `WebOnly`.
+- An id is opaque and untrusted. If any is empty, longer than 1024 bytes, has a
+  control character or occurs twice, the whole call is `Failed`, and the id is
+  not in the error or logged.
+- The WebDAV engine has no history yet, so each of its files is `NoVersions`.
+  Nextcloud keeps versions in a separate DAV collection, which the engine does
+  not ask. So far the list works only against the mock remote.
+
 Later slices of #1979:
 
 1. Opening a web-only item in the browser by default. This needs placeholders on
    disk: so far the core only refuses to download it.
-2. Version history: list revisions, then restore one.
+2. Version history: Nextcloud's versions in the WebDAV engine, then restoring a
+   version, which must go through the sync core so that unsynced local changes
+   are never lost, then an entry in the Files menu.
 3. Share: people, link scope, and view or edit access. This changes who can
    see a file, so it needs its own design and security review.
 4. Send to a cloud folder from the share portal.
@@ -332,8 +401,8 @@ watch because a watch cannot see remote changes, so a timer is needed anyway.
   - A file that an app saves in parts may be uploaded half-written, and again by
     a later sync.
 
-**Shell integration (#1978).** The Quick Settings tile uses this; items 2 to 4
-are later slices, in order:
+**Shell integration (#1978).** The Quick Settings tile uses this; items 3
+and 4 are later slices, in order:
 
 1. Done: a "Cloud Drives" tile in Quick Settings, with Pause/Resume and Open
    folder (`crates/shell-gtk/src/cloud_drives.rs`). It is hidden while no service
@@ -342,8 +411,13 @@ are later slices, in order:
    folders changed: the tile reads them when the service appears, when its menu
    opens and, while it knows of none, at each `StatusChanged`. Proved in the
    nested shell against a stub service.
-2. Notifications for conflicts, with Show conflict, and for errors. Sign in
-   again waits for the GOA slice.
+2. Done, except Sign in again, which waits for the next account slice:
+   notifications for conflicts, with Show Conflict, and for errors. Conflicts share one
+   notification that counts the files until the user closes or uses it. The shell
+   reads the folders again first and ignores a conflict that is not below one of
+   them. An error is told once, until everything is up to date or the service
+   leaves. Limits: a conflict signalled while the shell is not running is not
+   shown, and an error names no file or drive. Proved like the tile.
 3. Automatic pause on metered connections and in power-saver mode, with an
    override, and the reason shown in the row.
 4. Remote search and Recent, once a real engine and GOA accounts exist. Search
@@ -354,20 +428,22 @@ are later slices, in order:
 
 **So far.** `crates/clouddrive` is a library with the contract, the `Engine`
 trait, the sync core with its store and its scan for new local files, the timer
-that syncs the drives, and the WebDAV engine, tested against an in-memory remote and a WebDAV test server.
+that syncs the drives, the WebDAV engine, and the drives for Nextcloud accounts,
+tested against an in-memory remote, a WebDAV test server and a stand-in for GOA.
 The Files menu plugin has Open in Browser and Copy Link.
 Nothing is installed or started. A placeholder is a record and an explicit
 open call, not a file on disk.
 
 **Next slices**, in order:
 
-1. A file watch that wakes the timer, so that a local change syncs soon.
-2. GOA accounts, starting with Nextcloud: what happens to unsynced changes when
-   one is disabled, and asking about held local files.
-3. Placeholders on disk, and the document portal.
-4. Installing the Files menu plugin with the service, emblems and conflict
+1. Accounts that change while the service runs, including asking about unsynced
+   changes when one is disabled, and about held local files.
+2. A service binary with its user unit, not enabled by default.
+3. A file watch that wakes the timer, so that a local change syncs soon.
+4. Placeholders on disk, and the document portal.
+5. Installing the Files menu plugin with the service, emblems and conflict
    notifications.
-5. OneDrive and Google Drive. rclone is still the candidate, and its open
+6. OneDrive and Google Drive. rclone is still the candidate, and its open
    questions below come first.
 
 ## Alternatives
@@ -439,7 +515,7 @@ For the service itself:
 - `crates/clouddrive/tests/sync.rs`: states, pinning, free up space,
   conflicts, races, hostile names, symlinks, new local files, what the scan
   leaves out or reports, clashes of a file with a folder, web addresses,
-  web-only items, the overall status and pausing.
+  earlier versions, web-only items, the overall status and pausing.
 - `crates/clouddrive/src/tree.rs`: the scan's limits on depth, unreadable
   folders and other file systems.
 - `crates/clouddrive/tests/store.rs`: restarts, rejected and out-of-date
@@ -448,17 +524,22 @@ For the service itself:
 - `crates/clouddrive/tests/contract.rs`: the interface on a private bus.
   CI records it as `G-CLOUDDRIVE-PLACEHOLDER`, `G-CLOUDDRIVE-PIN`,
   `G-CLOUDDRIVE-CONFLICT`, `G-CLOUDDRIVE-RESTART`, `G-CLOUDDRIVE-NEWFILE`,
-  `G-CLOUDDRIVE-WEB-URL`, `G-CLOUDDRIVE-WEB-ONLY`, `G-CLOUDDRIVE-FILES-MENU`,
-  `G-CLOUDDRIVE-WEBDAV`, `G-CLOUDDRIVE-STATUS` and `G-CLOUDDRIVE-SCHEDULE` for
-  ledger row
+  `G-CLOUDDRIVE-WEB-URL`, `G-CLOUDDRIVE-VERSIONS`, `G-CLOUDDRIVE-WEB-ONLY`,
+  `G-CLOUDDRIVE-FILES-MENU`, `G-CLOUDDRIVE-WEBDAV`, `G-CLOUDDRIVE-STATUS`,
+  `G-CLOUDDRIVE-SCHEDULE` and `G-CLOUDDRIVE-ACCOUNT` for ledger row
   [P-EX-CLOUDDRIVE](../parity/P-EX-CLOUDDRIVE.md). The Files menu test runs the
   plugin's own functions with PyGObject; only the launcher and the clipboard are
   stand-ins.
 - `scripts/tuna-gtk-shell-proof --cloud-drives-only`: the Quick Settings tile
-  against a stub service, as `G-QS-CLOUD-DRIVES` and `G-QS-CLOUD-DRIVES-ABSENT`.
+  and the notifications against a stub service, as `G-QS-CLOUD-DRIVES`,
+  `G-QS-CLOUD-DRIVES-ABSENT` and `G-CLOUD-DRIVES-NOTIFY`.
 - `scripts/tests/test_nautilus_clouddrive.py`: when the menu items show, that
   building the menu calls nothing, refused addresses, and each failure message.
+- `crates/clouddrive/tests/accounts.rs`: which accounts are used, their folders
+  across restarts, refusals and failures, and that nothing private is told,
+  against the stand-in for GOA in
+  `crates/clouddrive/tests/support/goa.rs`.
 - `crates/clouddrive/tests/webdav.rs`: the WebDAV engine under a drive, against
   the test server.
-- Open: a real Nextcloud, OneDrive and Google Drive, accounts, the menu in a
-  running Files, conflict notifications and the Flatpak portal journey.
+- Open: a real GOA and Nextcloud, OneDrive and Google Drive, the menu in a
+  running Files and the Flatpak portal journey.

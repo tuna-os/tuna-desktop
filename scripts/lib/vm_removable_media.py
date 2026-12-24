@@ -2,16 +2,22 @@
 
 The shell carries GNOME Shell 51's automount and autorun components
 (crates/shell-gtk/src/removable_media.rs). QEMU hotplugs a real USB storage
-device, an ext4 stick with one text file, four times:
+device, a FAT stick with one text file, four times:
 
 - ask: `automount` on, `autorun-never` off. The shell mounts the stick and
   posts its "connected" notification; a real click on Open with Files opens a
   Files window on the mount;
 - autorun-never: it still mounts, with no notification and no Files window;
-- automount-off (the negative control): udisks and gvfs have the stick, and
-  nothing mounts it;
+- automount-off (the negative control): udisks and gvfs have the stick, gvfs
+  would automount it, and nothing mounts it;
 - locked: plugged into a locked session it stays unmounted; the unlock mounts
   it, again with no notification and no Files window.
+
+The sticks are FAT, as ordinary USB sticks are. The udev rule e2fsprogs ships
+(64-ext4.rules) marks every ext2/3/4 filesystem as not to be automounted; gvfs
+then reports should_automount false and the shell, as GNOME, leaves it alone. So
+both unmounted holds require should_automount true first: without it they would
+pass on a stick that nothing would ever mount.
 
 Mounts are read from udisks, gvfs and the kernel's mount table, and the file
 through the session user, never from the shell's log. The gate mounts nothing
@@ -45,9 +51,9 @@ HOLD, READS = 8, 3
 # A changed key's way to the shell's GSettings.
 SETTLE = 1
 POLL = 0.4
-PASSED = ("QEMU hotplugs an ext4 USB stick: the shell mounts it under /run/media/tuna-test, its file is readable and a "
+PASSED = ("QEMU hotplugs a FAT USB stick: the shell mounts it under /run/media/tuna-test, its file is readable and a "
           "real click on the connected notification's Open with Files opens a Files window there; under autorun-never "
-          "it mounts with no notification or window; with automount off udisks and gvfs have it and it stays "
+          "it mounts with no notification or window; with automount off gvfs has it as automountable and it stays "
           "unmounted; plugged in while locked it stays unmounted until the unlock mounts it, without a notification "
           "(app-integration/removable-media-*.json, removable-media-notification.png)")
 
@@ -56,25 +62,26 @@ class MediaError(RuntimeError):
     pass
 
 
+def host_tool(name, package, *arguments, **environment):
+    """Run a host tool; a missing or failing one fails the gate."""
+    path = shutil.which(name, path=os.environ.get("PATH", os.defpath) + ":/usr/sbin:/sbin")
+    if path is None:
+        raise MediaError(f"{name} ({package}) is not installed on the host, so there is no stick to plug in")
+    result = subprocess.run([path, *arguments], capture_output=True, text=True, timeout=60,
+                            env={**os.environ, **environment})
+    if result.returncode:
+        raise MediaError(f"{name} failed: {result.stderr.strip()[-300:]}")
+
+
 def stick_image(scratch, label, content):
-    """A raw ext4 image holding FILE, made without root or a loop device."""
-    mkfs = shutil.which("mkfs.ext4", path=os.environ.get("PATH", os.defpath) + ":/usr/sbin:/sbin")
-    if mkfs is None:
-        raise MediaError("mkfs.ext4 (e2fsprogs) is not installed on the host, so there is no stick to plug in")
-    tree, image = os.path.join(scratch, label), os.path.join(scratch, f"{label}.raw")
-    os.mkdir(tree)
-    path = os.path.join(tree, FILE)
-    with open(path, "w") as stream:
+    """A raw FAT image holding FILE, made without root or a loop device."""
+    source, image = os.path.join(scratch, f"{label}.txt"), os.path.join(scratch, f"{label}.raw")
+    with open(source, "x") as stream:
         stream.write(content)
-    # mkfs copies the modes; the session user is not the owner.
-    os.chmod(tree, 0o755)
-    os.chmod(path, 0o644)
     with open(image, "xb") as stream:
         stream.truncate(IMAGE_BYTES)
-    result = subprocess.run([mkfs, "-q", "-F", "-L", label, "-d", tree, image],
-                            capture_output=True, text=True, timeout=60)
-    if result.returncode:
-        raise MediaError(f"mkfs.ext4 failed: {result.stderr.strip()[-300:]}")
+    host_tool("mkfs.vfat", "dosfstools", "-n", label, image)
+    host_tool("mcopy", "mtools", "-i", image, source, f"::{FILE}", MTOOLS_SKIP_CHECK="1")
     return image
 
 
@@ -90,9 +97,15 @@ def usb_bus(qtree):
     raise MediaError("no USB tablet, so no USB bus, in QEMU's device tree")
 
 
-def appeared(state, stick):
+def present(state, stick):
     """udisks has the stick's filesystem and gvfs its volume."""
     return bool(state["block"] and state["block"]["label"] == stick["label"] and state["volume"])
+
+
+def appeared(state, stick):
+    """The stick is present and gvfs says to automount it, so that a stick left
+    unmounted was left by the shell's choice."""
+    return present(state, stick) and state["volume"]["should_automount"] is True
 
 
 def mounted_anywhere(state):
@@ -100,9 +113,12 @@ def mounted_anywhere(state):
 
 
 def mounted(state, stick):
-    """udisks, gvfs and the kernel agree on the mount and its file reads."""
+    """udisks, gvfs and the kernel agree on the mount and its file reads. Not
+    should_automount: gvfs recomputes it when the volume changes and grants it
+    only within 5 s of the plug (gvfsudisks2volume.c, update_volume), so the
+    mount after an unlock can clear it."""
     root = stick["root"]
-    return (appeared(state, stick) and state["block"]["mounts"] == [root] and state["mounts"] == [root]
+    return (present(state, stick) and state["block"]["mounts"] == [root] and state["mounts"] == [root]
             and state["volume"]["mount"] == root and state["content"] == stick["content"])
 
 
@@ -194,7 +210,7 @@ class Media:
                 if appeared(state, stick):
                     deadline = time.monotonic() + HOLD
                 elif time.monotonic() - case["begun"] > DEVICE_TIMEOUT + LOCK_TIMEOUT:
-                    raise MediaError(f"the stick never appeared in the guest (udisks {state['block']}, "
+                    raise MediaError(f"the stick never appeared in the guest as automountable (udisks {state['block']}, "
                                      f"gvfs {state['volume']})")
             time.sleep(POLL)
 

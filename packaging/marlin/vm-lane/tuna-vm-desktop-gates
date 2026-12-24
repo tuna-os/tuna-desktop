@@ -30,6 +30,8 @@ session-user GTK fixtures it launches from this same file:
                              an external client of that GTK outside the shell:
                              prints the toolkit's gtk-enable-animations now and
                              on every change, one JSON line each
+  --gtk-focus-property       the image's GTK 4 version, and whether Gtk.Settings
+                             has gtk-keyboard-focus-visible-timeout
   --notify-monitor NONCE     the session bus's NotificationClosed and
                              ActionInvoked signals, one JSON line each
   --portal-server NONCE      local HTTP server for V-CAPTIVE-PORTAL: redirects
@@ -130,6 +132,7 @@ ACTION = re.compile(r"[a-z]{1,16}=[A-Za-z0-9 ]{1,24}")
 NM_BUS = "org.freedesktop.NetworkManager"
 NM_PATH = "/org/freedesktop/NetworkManager"
 NM_ACTIVE_IFACE = "org.freedesktop.NetworkManager.Connection.Active"
+NM_DEVICE_IFACE = "org.freedesktop.NetworkManager.Device"
 NM_CONF_DIR = pathlib.Path("/run/NetworkManager/conf.d")
 NM_CONF_FILE = NM_CONF_DIR / "zz-tuna-vm-captive-portal.conf"
 PORTAL_HELPER_NAME = "org.gnome.Shell.PortalHelper"
@@ -160,6 +163,9 @@ APPEARANCE = {
     "accent-color": ("org.gnome.desktop.interface",
                      ("blue", "teal", "green", "yellow", "orange", "red", "pink", "purple", "slate")),
 }
+# V-A11Y-FOCUS: the original keyboard-focus-visible-timeout, and its new values.
+FOCUS_SAVED = pathlib.Path("/run/tuna-vm-a11y-focus-timeout")
+FOCUS_TIMEOUTS = ("-1", "2", "5", "0")
 # V-SOUND-FEEDBACK: what the evidence names, and one bounded capture, 8 s of
 # the sink's monitor in signed 16-bit mono.
 SOUND_PACKAGES = ("libcanberra", "gtk3", "tuna-desktop")
@@ -650,6 +656,16 @@ def a11y_client(version):
     loop = GLib.MainLoop()
     GLib.timeout_add_seconds(60, loop.quit)  # never outlives a lost probe
     loop.run()
+
+
+def gtk_focus_property():
+    import gi
+    gi.require_version("Gtk", "4.0")
+    from gi.repository import GObject, Gtk
+    version = (Gtk.get_major_version(), Gtk.get_minor_version(), Gtk.get_micro_version())
+    return {"gtk": ".".join(map(str, version)),
+            "property": any(p.name == "gtk-keyboard-focus-visible-timeout"
+                            for p in GObject.list_properties(Gtk.Settings))}
 
 
 def notify_monitor(key):
@@ -1251,6 +1267,28 @@ def a11y_menu(action, name=None, value=None):
     elif action != "get" or name is not None:
         raise ValueError("unknown accessibility menu action")
     return {name: call_user("gsettings", "get", *key) for name, key in keys.items()}
+
+
+def a11y_focus(action, value=None):
+    """V-A11Y-FOCUS's one key. `get` keeps the original, `set` takes only the
+    gate's own values, and `restore` puts the original back."""
+    key = ("org.gnome.desktop.a11y.interface", "keyboard-focus-visible-timeout")
+
+    def read():
+        return {"timeout": int(call_user("gsettings", "get", *key))}
+    if action == "get" and value is None:
+        current = read()
+        if not FOCUS_SAVED.exists():
+            FOCUS_SAVED.write_text(str(current["timeout"]))
+        return {**current, **json.loads(call_user(sys.executable, SELF, "--gtk-focus-property"))}
+    if action == "set" and value in FOCUS_TIMEOUTS and FOCUS_SAVED.exists():
+        call_user("gsettings", "set", *key, value)
+        return read()
+    if action == "restore" and value is None:
+        call_user("gsettings", "set", *key, str(int(FOCUS_SAVED.read_text())))
+        FOCUS_SAVED.unlink()
+        return read()
+    raise ValueError("invalid focus timeout request")
 
 
 def shell_identity():
@@ -2095,6 +2133,12 @@ def nm_check_connectivity(bus):
                              GLib.VariantType("(u)"), Gio.DBusCallFlags.NONE, 15000, None).unpack()[0])
 
 
+def nm_activate(bus, connection, device):
+    from gi.repository import Gio, GLib
+    bus.call_sync(NM_BUS, NM_PATH, NM_BUS, "ActivateConnection", GLib.Variant("(ooo)", (connection, device, "/")),
+                  None, Gio.DBusCallFlags.NONE, 10000, None)
+
+
 def nm_main_connection(bus):
     props = nm_props(bus)
     path = props.get("PrimaryConnection") or "/"
@@ -2685,6 +2729,15 @@ def settings_log(key):
     return pathlib.Path(f"/run/tuna-vm-settings-{key}.log")
 
 
+def start_settings(key, panel):
+    if owned_processes("gnome-control-center"):
+        raise RuntimeError("Settings is already running")
+    # Settings refuses to start unless the desktop is GNOME.
+    spawn_user("XDG_CURRENT_DESKTOP=Tuna:GNOME", "gnome-control-center", panel, log=str(settings_log(key)))
+    wait_for(lambda: owned_processes("gnome-control-center"), 20, "Settings did not start")
+    return {"pid": settings_pid()}
+
+
 def tail_lines(text, count=15, width=200):
     return [line[:width] for line in text.splitlines()[-count:]]
 
@@ -2749,12 +2802,7 @@ def profile(action, key, *args):
             return now if now["card"] and now["default_device"] == now["card"]["id"] else None
         return wait_for(selected, 10, "the USB sound card never became the default output")
     if action == "settings":
-        if owned_processes("gnome-control-center"):
-            raise RuntimeError("Settings is already running")
-        # Settings refuses to start unless the desktop is GNOME.
-        spawn_user("XDG_CURRENT_DESKTOP=Tuna:GNOME", "gnome-control-center", "sound", log=str(settings_log(key)))
-        wait_for(lambda: owned_processes("gnome-control-center"), 20, "Settings did not start")
-        return {"pid": settings_pid()}
+        return start_settings(key, "sound")
     if action == "tree":
         return json.loads(call_user(sys.executable, SELF, "--a11y-dump-all", str(settings_pid()), timeout=40))
     if action != "release":
@@ -2824,6 +2872,69 @@ def balance(action, key):
         volume = json.loads(saved.read_text())
         set_sink_volume(volume["level"], volume["muted"])  # one level for every channel: balanced again
         restored = wait_for(lambda: at_level(volume["level"]), 10, "the sink's saved level was not restored")
+        saved.unlink()
+    return {"released": True, "restored": restored}
+
+
+# ---- V-SETTINGS-NETWORK ----------------------------------------------------
+
+def network_saved(key):
+    return pathlib.Path(f"/run/tuna-vm-network-{key}.json")
+
+
+def wired_reading(bus):
+    """NetworkManager's one wired device (NM_DEVICE_TYPE_ETHERNET, 1), its
+    state and the connection active on it."""
+    devices = [(path, nm_props(bus, path=path, iface=NM_DEVICE_IFACE)) for path in nm_props(bus)["Devices"]]
+    wired = [(path, props) for path, props in devices if props["DeviceType"] == 1]
+    if len(wired) != 1:
+        raise RuntimeError(f"{len(wired)} wired devices, not one")
+    (path, props), connection = wired[0], None
+    if props["ActiveConnection"] != "/":
+        try:
+            active = nm_props(bus, path=props["ActiveConnection"], iface=NM_ACTIVE_IFACE)
+            connection = {"uuid": active["Uuid"], "id": active["Id"], "path": active["Connection"]}
+        except Exception:  # it went away since the device was read: the lane reads again
+            pass
+    return {"device": path, "interface": props["Interface"], "driver": props["Driver"], "state": props["State"],
+            "connection": connection}
+
+
+def wired_up(bus, uuid=None):
+    """A reading once the device is activated (100), on `uuid` if given, or None."""
+    now = wired_reading(bus)
+    up = now["state"] == 100 and now["connection"] and uuid in (None, now["connection"]["uuid"])
+    return now if up else None
+
+
+def network(action, key):
+    """V-SETTINGS-NETWORK: what NetworkManager says of the wired device, stock
+    Settings on its Network panel, and the connection that was active brought
+    back. No action takes the device down: only Settings may. The waits of
+    each action add up to less than the lane's 60 s."""
+    bus, saved = nm_system_bus(), network_saved(key)
+    if action == "read":
+        return wired_reading(bus)
+    if action == "start":
+        if saved.exists():
+            raise RuntimeError("a network case already exists")
+        now = wait_for(lambda: wired_up(bus), 15, "NetworkManager's wired device is not activated")
+        saved.write_text(json.dumps(now))
+        return now
+    if action == "settings":
+        return start_settings(key, "network")
+    if action != "release":
+        raise ValueError("unknown network action")
+    if not saved.exists():
+        return {"released": True, "restored": None}
+    try:
+        terminate(owned_processes("gnome-control-center"), "Settings")
+    finally:
+        start = json.loads(saved.read_text())
+        uuid = start["connection"]["uuid"]
+        if not wired_up(bus, uuid):
+            nm_activate(bus, start["connection"]["path"], start["device"])
+        restored = wait_for(lambda: wired_up(bus, uuid), 25, "the saved wired connection did not come back up")
         saved.unlink()
     return {"released": True, "restored": restored}
 
@@ -2973,6 +3084,9 @@ def main():
         nonce(sys.argv[2])  # names this process, as every fixture's does
         a11y_client(sys.argv[3])
         return
+    if sys.argv[1:] == ["--gtk-focus-property"]:
+        print(json.dumps(gtk_focus_property()))
+        return
     if len(sys.argv) == 3 and sys.argv[1] == "--notify-monitor":
         notify_monitor(nonce(sys.argv[2]))
         return
@@ -3020,6 +3134,8 @@ def main():
         result = a11y_client_gate(nonce(args[0]), *args[1:])
     elif action == "gates-a11y-menu":
         result = a11y_menu(*args)
+    elif action == "gates-a11y-focus":
+        result = a11y_focus(*args)
     elif action == "gates-shell":
         result = shell_identity()
     elif action == "gates-watch-layer":
@@ -3040,6 +3156,8 @@ def main():
         result = profile(args[0], nonce(args[1]), *args[2:])
     elif action == "gates-balance":
         result = balance(args[0], nonce(args[1]))
+    elif action == "gates-network":
+        result = network(args[0], nonce(args[1]))
     elif action == "gates-touchpad":
         result = touchpad(*args)
     elif action == "gates-password-entry":

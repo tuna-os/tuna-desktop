@@ -16,7 +16,7 @@ use zbus::object_server::SignalEmitter;
 use zbus::Connection;
 
 use crate::drive::{Drive, DriveError, Event, ItemState, Overall, Sink};
-use crate::engine::EngineError;
+use crate::engine::{EngineError, Version};
 use crate::schedule::{Alarm, Schedule, Woken};
 
 pub const NAME: &str = "org.tuna.CloudDrive";
@@ -39,6 +39,14 @@ impl Folder {
         }
     }
 
+    pub fn name(&self) -> &str {
+        &self.name
+    }
+
+    pub fn drive(&self) -> &Drive {
+        &self.drive
+    }
+
     /// `path` relative to the root, if it is below it. The drive checks the
     /// rest.
     fn relative<'p>(&self, path: &'p str) -> Option<&'p str> {
@@ -55,6 +63,7 @@ pub enum Error {
     NotFound(String),
     UnsyncedChanges(String),
     NoWebUrl(String),
+    NoVersions(String),
     WebOnly(String),
     Offline(String),
     Failed(String),
@@ -68,6 +77,7 @@ impl From<DriveError> for Error {
             DriveError::NotFound => Self::NotFound(text),
             DriveError::Unsynced => Self::UnsyncedChanges(text),
             DriveError::NoWebUrl => Self::NoWebUrl(text),
+            DriveError::NoVersions => Self::NoVersions(text),
             DriveError::WebOnly => Self::WebOnly(text),
             DriveError::Engine(EngineError::Offline) => Self::Offline(text),
             DriveError::Held | DriveError::Engine(_) | DriveError::Local(_) => Self::Failed(text),
@@ -235,6 +245,21 @@ impl CloudDrive {
     ) -> Result<String, Error> {
         self.on_drive(path, emitter, |drive, path, _| drive.web_url(path))
             .await
+    }
+
+    /// The earlier versions of the file, the newest first, without the current
+    /// one: (opaque id, modified in Unix seconds, size in bytes). Downloads and
+    /// changes nothing.
+    async fn list_versions(
+        &self,
+        path: String,
+        #[zbus(signal_emitter)] emitter: SignalEmitter<'_>,
+    ) -> Result<Vec<(String, i64, u64)>, Error> {
+        let versions = self
+            .on_drive(path, emitter, |drive, path, _| drive.versions(path))
+            .await?;
+        let wire = |version: Version| (version.id, version.modified, version.size);
+        Ok(versions.into_iter().map(wire).collect())
     }
 
     /// Always keep on this device. Returns once the file is synced.

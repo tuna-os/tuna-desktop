@@ -4,13 +4,15 @@
 // Each test binary uses its own part of this module.
 #![allow(dead_code)]
 
+pub mod bus;
+pub mod goa;
 pub mod webdav;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::{Read, Write};
 use std::sync::{Mutex, MutexGuard};
 
-use tuna_clouddrive::engine::{Engine, EngineError, ItemKind, RemoteItem, Revision};
+use tuna_clouddrive::engine::{Engine, EngineError, ItemKind, RemoteItem, Revision, Version};
 
 type Hook = Box<dyn FnOnce() + Send>;
 
@@ -18,6 +20,7 @@ type Hook = Box<dyn FnOnce() + Send>;
 struct Remote {
     files: BTreeMap<String, (Vec<u8>, u64)>,
     web_urls: BTreeMap<String, String>,
+    versions: BTreeMap<String, Vec<Version>>,
     /// Those of `files` that have no bytes to transfer.
     web_only: BTreeSet<String>,
     /// Listed at the top level exactly as given, whatever they contain.
@@ -101,6 +104,19 @@ impl MockRemote {
     /// The address the remote gives for a file's page, whatever it contains.
     pub fn set_web_url(&self, path: &str, url: &str) {
         self.lock().web_urls.insert(path.to_owned(), url.to_owned());
+    }
+
+    /// The earlier versions the remote gives for a file, in this order and
+    /// whatever they contain: (id, modified, size). Without a call the file has
+    /// no version history.
+    pub fn set_versions(&self, path: &str, versions: &[(&str, i64, u64)]) {
+        let version = |&(id, modified, size): &(&str, i64, u64)| Version {
+            id: id.to_owned(),
+            modified,
+            size,
+        };
+        let versions = versions.iter().map(version).collect();
+        self.lock().versions.insert(path.to_owned(), versions);
     }
 
     pub fn set_offline(&self, offline: bool) {
@@ -251,6 +267,14 @@ impl Engine for MockRemote {
             return Err(EngineError::NotFound);
         }
         Ok(remote.web_urls.get(path).cloned())
+    }
+
+    fn versions(&self, path: &str) -> Result<Option<Vec<Version>>, EngineError> {
+        let remote = self.up_with_bytes(path)?;
+        if !remote.files.contains_key(path) {
+            return Err(EngineError::NotFound);
+        }
+        Ok(remote.versions.get(path).cloned())
     }
 
     fn delete(&self, path: &str, replaces: &Revision) -> Result<(), EngineError> {

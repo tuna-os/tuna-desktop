@@ -4,6 +4,7 @@ import importlib.machinery
 import importlib.util
 import json
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -31,6 +32,7 @@ class Guest:
         self.user = {"automount": None, "autorun-never": None, **(user or {})}
         self.original = dict(self.user)
         self.nodes, self.device, self.serial, self.stick = {}, None, None, None
+        self.plugged = 0.0
         self.banner = self.expanded = None
         self.windows, self.plugs, self.actions, self.saved, self.inputs = [], [], [], {}, []
 
@@ -59,6 +61,7 @@ class Guest:
             assert arguments["serial"] not in [plug[0] for plug in self.plugs], "each plug has its own serial"
             self.device, self.serial = arguments["id"], arguments["serial"]
             self.stick = {**self.nodes[arguments["drive"]], "mounted": False}
+            self.plugged = self.now
             self.plugs.append((self.serial, self.setting("automount"), self.setting("autorun-never"), self.locked))
             if self.fault == "never-appears":
                 self.stick = None
@@ -78,7 +81,7 @@ class Guest:
             raise AssertionError(command)
 
     def mount(self, notify):
-        if self.fault == "never-mounts":
+        if self.fault in ("never-mounts", "not-automountable"):
             return
         self.stick["mounted"] = True
         if notify and self.fault != "no-notification":
@@ -138,10 +141,14 @@ class Guest:
             root = f"/run/media/tuna-test/{stick['label']}" if stick and stick["mounted"] else None
             wrong = self.fault == "unreadable"
             mounts = [root] if root else []
-            return {"block": stick and {"device": "/dev/sda", "label": stick["label"], "mounts": mounts},
+            # gvfs recomputes this when the volume changes and grants it only
+            # within 5 s of the plug, so a late mount clears it.
+            automountable = self.fault != "not-automountable" and not (root and self.now - self.plugged >= 5)
+            return {"block": stick and {"device": "/dev/sda", "label": stick["label"], "mounts": mounts,
+                                         "hint_auto": self.fault != "not-automountable"},
                     "mounts": mounts,
                     "content": stick["content"] if root and not wrong else None,
-                    "volume": stick and {"name": stick["label"], "should_automount": True, "mount": root},
+                    "volume": stick and {"name": stick["label"], "should_automount": automountable, "mount": root},
                     "files": {"windows": [*range(len(self.windows))], "locations": list(self.windows)},
                     "locked": self.locked}
         if action == "app-media-unmount":
@@ -164,7 +171,7 @@ class Guest:
 
 
 def fake_image(_scratch, label, content):
-    """An `image` the scripted QEMU can read: mkfs.ext4 need not be here."""
+    """An `image` the scripted QEMU can read: the FAT tools need not be here."""
     path = Path(_scratch, f"{label}.raw")
     path.write_text(json.dumps({"label": label, "content": content}))
     return str(path)
@@ -218,6 +225,15 @@ class Drive(unittest.TestCase):
     def test_a_stick_the_guest_never_sees_fails_the_negative_control(self):
         self.fails("never-appears", "never appeared", "automount-off")
 
+    def test_a_stick_nothing_would_automount_fails_the_negative_control_too(self):
+        """ext4 sticks did this: e2fsprogs' udev rule has udisks and gvfs say
+        not to automount them, and the shell obeys."""
+        failures, _ = self.fails("not-automountable", "never mounted", "ask")
+        for case in ("automount-off", "locked"):
+            failure, = [failure for failure in failures if failure.startswith(case)]
+            for text in ("never appeared", "automountable", "'hint_auto': False", "'should_automount': False"):
+                self.assertIn(text, failure)
+
     def test_an_unreadable_file_fails(self):
         self.fails("unreadable", "never mounted", "ask")
 
@@ -265,44 +281,64 @@ class Drive(unittest.TestCase):
         self.assertEqual(len(guest.plugs), 1)
         self.fails("settings-not-restored", "not restored", "cleanup")
 
-    def test_a_missing_mkfs_fails_by_name(self):
+    def test_a_missing_tool_fails_every_case_by_name(self):
         def missing(*_):
-            raise RuntimeError("mkfs.ext4 (e2fsprogs) is not installed on the host")
+            raise RuntimeError("mkfs.vfat (dosfstools) is not installed on the host")
         failures, guest = self.drive(image=missing)
         self.assertEqual(guest.plugs, [])
         self.assertEqual(len(failures), 4)
-        self.assertTrue(all("mkfs.ext4" in failure for failure in failures))
+        self.assertTrue(all("mkfs.vfat" in failure for failure in failures))
 
 
 class Image(unittest.TestCase):
-    def test_the_image_is_built_by_mkfs_from_one_readable_file(self):
-        seen = {}
+    TOOLS = {"mkfs.vfat": "dosfstools", "mcopy": "mtools"}
+
+    def build(self, missing=None, failing=None):
+        """stick_image with stand-in tools: the image and what each was given."""
+        calls = []
+
+        def which(name, path):
+            self.assertTrue(path.endswith(":/usr/sbin:/sbin"), path)
+            return None if name == missing else f"/tools/{name}"
 
         def run(argv, **options):
-            tree = Path(argv[argv.index("-d") + 1])
-            seen.update(argv=argv, mode=tree.stat().st_mode & 0o777, size=os.path.getsize(argv[-1]),
-                        files={path.name: (path.read_text(), path.stat().st_mode & 0o777) for path in tree.iterdir()})
-            return subprocess.CompletedProcess(argv, 0, "", "")
-        with tempfile.TemporaryDirectory() as scratch, \
-                mock.patch.object(gate.shutil, "which", return_value="/usr/sbin/mkfs.ext4"), \
+            name = Path(argv[0]).name
+            image = argv[argv.index("-i") + 1] if name == "mcopy" else argv[-1]
+            calls.append(SimpleNamespace(name=name, argv=argv, image=image, size=os.path.getsize(image),
+                                         env=options.get("env"),
+                                         text=Path(argv[-2]).read_text() if name == "mcopy" else None))
+            failed = name == failing
+            return subprocess.CompletedProcess(argv, int(failed), "", f"{name}: no space\n" if failed else "")
+        with tempfile.TemporaryDirectory() as scratch, mock.patch.object(gate.shutil, "which", which), \
                 mock.patch.object(gate.subprocess, "run", run):
-            image = gate.stick_image(scratch, "STICK9", "hello\n")
-        self.assertEqual(seen["argv"][0], "/usr/sbin/mkfs.ext4")
-        self.assertEqual(seen["argv"][seen["argv"].index("-L") + 1], "STICK9")
-        self.assertEqual(seen["argv"][-1], image)
-        self.assertEqual((seen["mode"], seen["files"]), (0o755, {gate.FILE: ("hello\n", 0o644)}))
-        self.assertEqual(seen["size"], gate.IMAGE_BYTES)
+            return gate.stick_image(scratch, "STICK9", "hello\n"), calls
 
-    def test_a_missing_or_failing_mkfs_is_an_error_not_a_skip(self):
-        with tempfile.TemporaryDirectory() as scratch:
-            with mock.patch.object(gate.shutil, "which", return_value=None), \
-                    self.assertRaisesRegex(RuntimeError, r"mkfs\.ext4.*not installed"):
-                gate.stick_image(scratch, "STICK1", "x")
-            failed = subprocess.CompletedProcess([], 1, "", "no space")
-            with mock.patch.object(gate.shutil, "which", return_value="/m"), \
-                    mock.patch.object(gate.subprocess, "run", return_value=failed), \
-                    self.assertRaisesRegex(RuntimeError, "no space"):
-                gate.stick_image(scratch, "STICK2", "x")
+    def test_the_image_is_formatted_then_given_the_file(self):
+        image, calls = self.build()
+        mkfs, mcopy = calls
+        self.assertEqual(mkfs.argv, ["/tools/mkfs.vfat", "-n", "STICK9", image])
+        self.assertEqual(mcopy.argv[:3] + mcopy.argv[4:], ["/tools/mcopy", "-i", image, f"::{gate.FILE}"])
+        self.assertEqual(mcopy.text, "hello\n")
+        self.assertEqual(mcopy.env["MTOOLS_SKIP_CHECK"], "1")
+        self.assertEqual((mkfs.size, mcopy.size), (32 << 20, 32 << 20))
+
+    def test_a_missing_tool_is_an_error_naming_it_and_its_package(self):
+        for tool, package in self.TOOLS.items():
+            with self.subTest(tool), self.assertRaisesRegex(gate.MediaError,
+                                                            rf"{re.escape(tool)} \({package}\) is not installed"):
+                self.build(missing=tool)
+
+    def test_a_failing_tool_is_an_error_with_its_stderr(self):
+        for tool in self.TOOLS:
+            with self.subTest(tool), self.assertRaisesRegex(gate.MediaError,
+                                                            rf"{re.escape(tool)} failed: .*no space"):
+                self.build(failing=tool)
+
+    def test_the_lane_installs_the_tools(self):
+        workflow = (ROOT / ".github/workflows/ci.yml").read_text()
+        job = workflow[workflow.index("\n  marlin-vm:\n"):]
+        install = next(line for line in job.splitlines() if "install -y" in line and "qemu-system-x86" in line)
+        self.assertLessEqual({"ovmf", *self.TOOLS.values()}, set(install.split()))
 
 
 def probe():

@@ -644,6 +644,7 @@ jobs:
       - run: python3 scripts/lib/tuna-aur-recipe-tests.py
       - run: python3 scripts/lib/tuna-copr-srpm-tests.py
       - run: python3 scripts/lib/tuna-orca-speech-tests.py
+      - run: python3 scripts/tests/test_identity_live_proof.py
       - run: python3 scripts/lib/marlin-kernel-tests.py
       - run: python3 scripts/lib/gnome-drained-tests.py
       - run: python3 scripts/lib/mutter-profiler-integrity-tests.py
@@ -774,9 +775,11 @@ jobs:
         run: |
           cargo fmt --manifest-path third-party/reis/Cargo.toml --all -- --check
           cargo test --manifest-path third-party/reis/Cargo.toml --lib roost_transport_bounds
-      - run: rustfmt --edition 2021 --check third-party/smithay/src/xwayland/xserver.rs third-party/smithay/src/backend/drm/surface/gbm.rs third-party/smithay/src/wayland/selection/data_device/dnd_grab.rs third-party/smithay/src/wayland/selection/data_device/mod.rs third-party/smithay/src/backend/renderer/gles/mod.rs third-party/smithay/src/backend/renderer/gles/texture.rs third-party/smithay/src/backend/allocator/gbm.rs
+      - run: rustfmt --edition 2021 --check third-party/smithay/src/xwayland/xserver.rs third-party/smithay/src/backend/drm/surface/atomic.rs third-party/smithay/src/backend/drm/surface/gbm.rs third-party/smithay/src/wayland/selection/data_device/dnd_grab.rs third-party/smithay/src/wayland/selection/data_device/mod.rs third-party/smithay/src/backend/renderer/gles/mod.rs third-party/smithay/src/backend/renderer/gles/texture.rs third-party/smithay/src/backend/allocator/gbm.rs
       - run: cargo test --locked --manifest-path third-party/smithay/Cargo.toml --no-default-features --features xwayland,wayland_frontend prepared_socket
       - run: cargo test --locked --manifest-path third-party/smithay/Cargo.toml --no-default-features --features xwayland,wayland_frontend --lib cancellation_tests
+      # Opens no device: use_vrr's tests carry the requested value (#2659).
+      - run: cargo test --locked --manifest-path third-party/smithay/Cargo.toml --no-default-features --features backend_drm --lib stage_vrr
       # GL tests on surfaceless Mesa (llvmpipe); libegl1/libgl1-mesa-dri above.
       - run: cargo test --locked --manifest-path third-party/smithay/Cargo.toml --no-default-features --features renderer_gl --lib per_frame_read_fence
       - run: cargo test --locked --manifest-path third-party/smithay/Cargo.toml --no-default-features --features renderer_gl --lib unscaled_nearest
@@ -1667,6 +1670,17 @@ jobs:
             cat "$RUNNER_TEMP/identity/test.log"
             exit 1
           fi
+      # #1547's exit scenario with two accounts and three machines on a real
+      # Synapse, pinned by hash and started on loopback for this step. The
+      # script appends G-IDENTITY-LIVE-* only when both live tests ran.
+      - name: Verify the identity binding on a real homeserver
+        if: ${{ !cancelled() && steps.accounts-deps.outcome == 'success' }}
+        timeout-minutes: 15
+        env:
+          CARGO_TARGET_DIR: ${{ github.workspace }}/target/ci-grid/fixed
+        run: |
+          /usr/bin/python3 scripts/tuna-identity-live-proof --artifacts "$RUNNER_TEMP/identity" \
+            --assertions "$RUNNER_TEMP/identity/assertions.txt"
       - uses: actions/upload-artifact@v7.0.2
         if: always()
         with:
@@ -1749,8 +1763,18 @@ jobs:
               client_resize::strip_window_rule_workspace_leaves_a_window_the_user_moved \
               client_resize::strip_window_rule_workspace_combines_with_the_other_settings \
               client_resize::strip_window_rule_workspace_leaves_a_dialog_with_its_parent \
-              client_resize::strip_window_rule_workspace_ignores_the_launch_activation > "$RUNNER_TEMP/scroll-layout-settings/window-rules.log" 2>&1 \
-            && grep -q '^test result: ok. 16 passed' "$RUNNER_TEMP/scroll-layout-settings/window-rules.log" \
+              client_resize::strip_window_rule_workspace_ignores_the_launch_activation \
+              client_resize::strip_window_rule_opens_floating_at_the_size_the_client_chooses \
+              client_resize::strip_window_rule_opens_floating_by_a_late_title_once \
+              client_resize::strip_window_rule_opens_floating_beside_other_opening_windows \
+              client_resize::strip_window_rule_floating_keeps_what_others_chose_meanwhile \
+              client_resize::strip_window_rule_floating_ends_with_the_name_it_matched \
+              client_resize::strip_window_rule_opens_floating_on_a_named_workspace \
+              client_resize::strip_window_rule_floating_combines_with_fullscreen \
+              client_resize::strip_window_rule_floating_wins_over_open_maximized \
+              client_resize::strip_window_rule_floating_leaves_dialogs_and_other_modes_alone \
+              client_resize::strip_window_rule_floating_leaves_a_window_the_user_toggled > "$RUNNER_TEMP/scroll-layout-settings/window-rules.log" 2>&1 \
+            && grep -q '^test result: ok. 26 passed' "$RUNNER_TEMP/scroll-layout-settings/window-rules.log" \
             && cargo test --locked -p tuna-compositor --lib strip_dbus::tests:: > "$RUNNER_TEMP/scroll-layout-settings/strip-dbus.log" 2>&1 \
             && grep -Eq '^test result: ok\. [1-9][0-9]* passed' "$RUNNER_TEMP/scroll-layout-settings/strip-dbus.log" \
             && cargo test --locked -p tuna-compositor --lib wm_preferences::tests::strip_scripting_is_off_by_default_and_followed_live -- --exact > "$RUNNER_TEMP/scroll-layout-settings/strip-scripting.log" 2>&1 \
@@ -1774,6 +1798,7 @@ jobs:
             printf '%s\n' 'G-SCROLL-WINDOW-RULES pass A window rule matched on app id or title sets the width of new columns, and other windows keep the default' >> "$RUNNER_TEMP/scroll-layout-settings/assertions.txt"
             printf '%s\n' 'G-SCROLL-WINDOW-RULES-OPEN pass A window rule opens matching windows maximized or fullscreen, and leaving either gives the column its own width' >> "$RUNNER_TEMP/scroll-layout-settings/assertions.txt"
             printf '%s\n' 'G-SCROLL-WINDOW-RULES-WORKSPACE pass A window rule matched on app id or title opens windows on a named workspace without switching to it or taking focus' >> "$RUNNER_TEMP/scroll-layout-settings/assertions.txt"
+            printf '%s\n' 'G-SCROLL-WINDOW-RULES-FLOATING pass A window rule matched on app id or title opens windows in the floating layer above the strip' >> "$RUNNER_TEMP/scroll-layout-settings/assertions.txt"
             printf '%s\n' 'G-SCROLL-FOCUS-MODE pass Super+Shift+C cycles how the strip positions the focused column' >> "$RUNNER_TEMP/scroll-layout-settings/assertions.txt"
             printf '%s\n' 'G-SCROLL-FOCUS-EDGE pass The edge focus mode aligns the focused column to the nearer edge' >> "$RUNNER_TEMP/scroll-layout-settings/assertions.txt"
           else
@@ -1849,13 +1874,15 @@ jobs:
             a_pin_survives_a_service_restart_over_the_bus \
             a_new_local_file_is_uploaded_and_synced_over_the_bus \
             a_web_address_is_returned_without_a_download_over_the_bus \
+            the_versions_of_a_file_are_listed_without_a_download_over_the_bus \
             a_web_only_item_opens_in_the_browser_and_is_never_downloaded_over_the_bus \
             the_files_menu_opens_and_copies_the_web_address_over_the_bus \
             a_webdav_drive_syncs_over_the_bus \
             the_overall_status_and_pause_are_served_over_the_bus \
             a_scheduled_sync_runs_without_a_call_over_the_bus \
+            a_nextcloud_account_gets_a_synced_folder_over_the_bus \
             an_engine_error_text_never_reaches_the_bus > "$RUNNER_TEMP/clouddrive/test.log" 2>&1 \
-            && grep -q '^test result: ok. 12 passed' "$RUNNER_TEMP/clouddrive/test.log"; then
+            && grep -q '^test result: ok. 14 passed' "$RUNNER_TEMP/clouddrive/test.log"; then
             cat "$RUNNER_TEMP/clouddrive/test.log"
             printf '%s\n' 'G-CLOUDDRIVE-PLACEHOLDER pass A listed cloud item is online-only over D-Bus and has no local content' > "$RUNNER_TEMP/clouddrive/assertions.txt"
             printf '%s\n' 'G-CLOUDDRIVE-PIN pass Pin keeps content readable offline; free up space drops it, but never unsynced changes' >> "$RUNNER_TEMP/clouddrive/assertions.txt"
@@ -1863,11 +1890,13 @@ jobs:
             printf '%s\n' 'G-CLOUDDRIVE-RESTART pass A pin survives a service restart and follows a remote update without a conflict copy' >> "$RUNNER_TEMP/clouddrive/assertions.txt"
             printf '%s\n' 'G-CLOUDDRIVE-NEWFILE pass A new file saved in the drive folder is uploaded by a sync and is synced over D-Bus' >> "$RUNNER_TEMP/clouddrive/assertions.txt"
             printf '%s\n' 'G-CLOUDDRIVE-WEB-URL pass GetWebUrl returns the web address of an online-only item without downloading it, and names each refusal' >> "$RUNNER_TEMP/clouddrive/assertions.txt"
+            printf '%s\n' 'G-CLOUDDRIVE-VERSIONS pass ListVersions returns the earlier versions of an online-only item, newest first, without downloading it, and names each refusal' >> "$RUNNER_TEMP/clouddrive/assertions.txt"
             printf '%s\n' 'G-CLOUDDRIVE-WEB-ONLY pass An item without bytes is web-only, has a web address, and Pin refuses it without creating a file' >> "$RUNNER_TEMP/clouddrive/assertions.txt"
             printf '%s\n' 'G-CLOUDDRIVE-FILES-MENU pass The Files plugin offers Open in Browser and Copy Link only below a cloud folder, and both get the web address without a download' >> "$RUNNER_TEMP/clouddrive/assertions.txt"
             printf '%s\n' 'G-CLOUDDRIVE-WEBDAV pass Pin downloads from and uploads to a WebDAV test server, and the item is synced over D-Bus' >> "$RUNNER_TEMP/clouddrive/assertions.txt"
             printf '%s\n' 'G-CLOUDDRIVE-STATUS pass GetStatus and SetPaused answer during a transfer, and StatusChanged tells each change once' >> "$RUNNER_TEMP/clouddrive/assertions.txt"
             printf '%s\n' 'G-CLOUDDRIVE-SCHEDULE pass The service uploads a new file by itself and signals it as synced, syncs nothing while paused, and syncs when resumed' >> "$RUNNER_TEMP/clouddrive/assertions.txt"
+            printf '%s\n' 'G-CLOUDDRIVE-ACCOUNT pass A Nextcloud account in a stand-in for Online Accounts gets a synced folder, which keeps an unsynced edit while Files is switched off and uploads it afterwards' >> "$RUNNER_TEMP/clouddrive/assertions.txt"
           else
             cat "$RUNNER_TEMP/clouddrive/test.log"
             exit 1
@@ -2585,6 +2614,14 @@ jobs:
         env:
           TUNA_PROOF_BIN_DIR: ${{ github.workspace }}/target/debug
         run: scripts/tuna-gtk-shell-proof --keyring-prompter-only --artifacts gtk-shell-artifacts/keyring-prompter
+      # GNOME 51's background menu (#1184): a right click or a held press on
+      # the wallpaper opens it, and its rows open Settings.
+      - name: Background menu
+        if: ${{ matrix.shard == 4 && !cancelled() && steps.proof-binaries.outcome == 'success' }}
+        timeout-minutes: 8
+        env:
+          TUNA_PROOF_BIN_DIR: ${{ github.workspace }}/target/debug
+        run: scripts/tuna-gtk-shell-proof --background-menu-only --artifacts gtk-shell-artifacts/background-menu
       # Clipboard history (#1556): off by default as GNOME 51 has none; on,
       # GTK copies are listed, searched and picked, and a concealed copy
       # is never shown. Then G-CLIPBOARD-PERSIST (#1207): real GTK apps
@@ -3089,7 +3126,7 @@ jobs:
           PY
       # Each proof's marker line is its assertions.txt ("<ID> pass <desc>"):
       # the parity ledger reads lock-idle-frames' (#1122).
-      - name: Prove real GTK OSD fade-out, panel menu close/switch (#501), lock curtain (#502), a settled lock screen's idle frame clock (#1122), the lock screen's end-session card (#365) and polkit dialog (#1637), the busy-volume prompt (#361), remote access indicator (#1162 F2), quick-settings dimming (#1615), the end-session dialog's other users (#1210), the close dialog's scale-in (#2498) and the shortcuts card's fit (#2245)
+      - name: Prove real GTK OSD fade-out, panel menu close/switch (#501), lock curtain (#502), a settled lock screen's idle frame clock (#1122), the lock screen's end-session card (#365) and polkit dialog (#1637), the busy-volume prompt (#361), remote access indicator (#1162 F2), quick-settings dimming (#1615), the end-session dialog's other users (#1210), the close dialog's scale-in (#2498), the keyring dialog's entries (#2673), the background menu's rows (#1184) and the shortcuts card's fit (#2245)
         run: |
           /usr/bin/python3 - <<'PY'
           import hashlib, json, os, pathlib, signal, subprocess
@@ -3104,7 +3141,9 @@ jobs:
               ('osd-fade', 'TUNA_REQUIRE_OSD_FADE=1', 'osd::gtk_fade_tests::actual_gtk_show_during_fade_out_lets_the_fade_complete', 'OSD-FADE-OUT pass ', 'actual GTK widgets, frame clock and GLib timers under private X11; Wayland layer-shell and the compositor-drawn close are proven by G-TRANSIENT-CLOSE-CLOCK'),
               ('menu-motion', 'TUNA_REQUIRE_MENU_MOTION=1', 'transient::gtk_menu_tests::actual_gtk_menus_close_at_once_and_switch_fade_only', 'MENU-MOTION pass ', 'actual GTK widgets, frame clock and GLib timers under private X11; Wayland layer-shell and the compositor-drawn close are proven by G-TRANSIENT-CLOSE-CLOCK'),
               ('close-dialog-scale-in', 'TUNA_REQUIRE_CLOSE_DIALOG_GTK=1', 'close_dialog::tests::actual_gtk_card_scales_in_unless_animations_are_off', 'CLOSE-DIALOG-SCALE-IN pass ', 'actual GTK card, style sheet and frame clock under private X11 (#2498); the dialog of the running shell is proven by G-CLOSE-DIALOG'),
+              ('keyring-dialog-entries', 'TUNA_REQUIRE_KEYRING_DIALOG_GTK=1', 'keyring_dialog::tests::actual_gtk_entries_show_what_gnomes_do', 'KEYRING-DIALOG-ENTRIES pass ', 'actual GTK keyring dialog and style sheet under private X11 (#2673); the dialog of the running shell is proven by G-KEYRING-PROMPTER'),
               ('popup-submenu', 'TUNA_REQUIRE_MENU_MOTION=1', 'transient::gtk_menu_tests::actual_gtk_popup_submenus_ease_open_and_closed', 'POPUP-SUBMENU pass ', 'actual GTK widgets, frame clock and GLib timers under private X11 (PopupSubMenu height and arrow, #501); the NetworkManager and IBus menus holding them are not driven by a proof'),
+              ('background-menu-rows', 'TUNA_REQUIRE_BACKGROUND_MENU=1', 'background_menu::tests::actual_gtk_background_menu_lists_gnomes_rows_and_opens_their_panels', 'BACKGROUND-MENU pass ', 'actual GTK popup rows and buttons under private X11 (#1184); the compositor gestures, the layer surface and the real click are proven by G-BACKGROUND-MENU'),
               ('lock-curtain', 'TUNA_REQUIRE_LOCK_CURTAIN=1', 'lock_curtain::gtk_curtain_tests::actual_gtk_curtain_pages_follow_progress_and_policy', 'LOCK-CURTAIN pass ', 'actual GTK widget allocation, focus and frame clock under private X11; the session-lock surface, real input and frozen-clock frames are proven by G-LOCK-CURTAIN-CLOCK, G-LOCK-CURTAIN-POLICY and G-LOCK-CURTAIN-DRAG'),
               ('grid-zoom', 'TUNA_REQUIRE_GRID_ZOOM=1', 'grid_animation::gtk_zoom_tests::actual_gtk_zoom_applies_all_properties_including_terminal_frame', 'GRID-ZOOM pass ', 'actual GTK Zoom setters apply translation, scale and opacity together, including a delayed terminal frame and drag scale/fade restoration; native folder drag is G-FOLDER-DND'),
               ('grid-page-dots', 'TUNA_REQUIRE_GRID_ZOOM=1', 'overview::gtk_page_dot_tests::actual_gtk_page_dot_samples_observe_stored_look', 'GRID-PAGE-DOTS pass ', 'actual GTK page indicator samples read stored Zoom scale/opacity after simultaneous updates, including hover and pressed looks; callback coverage is G-GRID-PAGE-ANIM'),
@@ -3647,6 +3686,26 @@ jobs:
         with:
           name: native-colour-overlay
           path: native-colour-overlay.tar
+          if-no-files-found: error
+          retention-days: ${{ contains(fromJSON('["pull_request", "merge_group"]'), github.event_name) && 7 || 14 }}
+      # V-PROTOCOL-CLIENTS' client, a CI fixture for the marlin-vm integration
+      # leg: its own artifact, never in the package or tuna-arch. Built with
+      # makepkg's profile, version and compiler flags, so the dependencies it
+      # compiled are reused.
+      - name: Build the installed-session protocol client
+        if: contains(fromJSON(needs.select-lanes.outputs.lanes), 'marlin-vm')
+        run: |
+          su builder -c "cd '$GITHUB_WORKSPACE' && . /etc/makepkg.conf \
+            && for conf in /etc/makepkg.conf.d/*.conf; do if [ -r \"\$conf\" ]; then . \"\$conf\"; fi; done \
+            && export CFLAGS CXXFLAGS LDFLAGS RUSTFLAGS \
+            && export TUNA_VERSION=\"v\$(sed -n 's/^_semver=//p' packaging/arch/PKGBUILD)\" \
+            && CARGO_HOME='$CARGO_HOME' CARGO_TARGET_DIR='$CARGO_TARGET_DIR' RUSTUP_TOOLCHAIN=stable \
+               cargo build --locked --release -p tuna-compositor --example protocol-probe"
+      - uses: actions/upload-artifact@v7.0.2
+        if: contains(fromJSON(needs.select-lanes.outputs.lanes), 'marlin-vm')
+        with:
+          name: native-protocol-probe
+          path: target/ci-arch/release/examples/protocol-probe
           if-no-files-found: error
           retention-days: ${{ contains(fromJSON('["pull_request", "merge_group"]'), github.event_name) && 7 || 14 }}
       - name: Fetch locked workspace inputs for offline protocol metadata
@@ -4236,6 +4295,11 @@ jobs:
           name: native-protocol-xml
           path: protocol-xml
       - uses: actions/download-artifact@v8.0.2
+        if: matrix.profile == 'integration'
+        with:
+          name: native-protocol-probe
+          path: native-protocol-probe
+      - uses: actions/download-artifact@v8.0.2
         with:
           name: gdm51-native-package
           path: gdm51-artifacts
@@ -4254,8 +4318,9 @@ jobs:
           sudo mkdir -p /mnt/vm && sudo chown "$(id -u):$(id -g)" /mnt/vm
           df -h / /mnt
       # qemu-system-modules-opengl holds QEMU's D-Bus display (ui-dbus.so),
-      # which the app-integration boot uses for virtio-gpu output hotplug.
-      - run: scripts/ci-apt-get update -qq && scripts/ci-apt-get install -y --no-install-recommends qemu-system-x86 qemu-system-modules-opengl qemu-utils ovmf ffmpeg python3-pil fonts-dejavu-core zstd dbus-daemon libglib2.0-bin
+      # which the app-integration boot uses for virtio-gpu output hotplug;
+      # dosfstools and mtools make its V-REMOVABLE-MEDIA sticks.
+      - run: scripts/ci-apt-get update -qq && scripts/ci-apt-get install -y --no-install-recommends qemu-system-x86 qemu-system-modules-opengl qemu-utils ovmf ffmpeg python3-pil fonts-dejavu-core zstd dbus-daemon libglib2.0-bin dosfstools mtools
       - name: Install the owned virgl DEV launcher
         if: matrix.profile == 'colour'
         # libegl-mesa0 is only the Mesa vendor ICD; QEMU's gtk,gl=on display
@@ -4327,8 +4392,8 @@ jobs:
       # never a retained product: their admission binds the extra installed
       # observers, so they are always built fresh from this run's package and
       # checkout. The integration leg boots the ordinary lifecycle fixture
-      # image, also built fresh: product selection and retention stay with
-      # the lifecycle leg.
+      # image plus V-PROTOCOL-CLIENTS' client, also built fresh: product
+      # selection and retention stay with the lifecycle leg.
       - name: Use this run's package for the fresh integration, automatic-timezone, suite-search, colour or explicit-sync image
         id: fresh-product
         if: matrix.profile == 'integration' || matrix.profile == 'autotz' || matrix.profile == 'suite-search' || matrix.profile == 'colour' || matrix.profile == 'explicit-sync'
@@ -4403,6 +4468,11 @@ jobs:
               sudo podman build -f packaging/marlin/vm-lane/Containerfile.explicit-sync \
               -t localhost/marlin-tuna-vm-explicit-sync:ci .
             sudo podman tag localhost/marlin-tuna-vm-explicit-sync:ci localhost/marlin-tuna-vm:ci
+          fi
+          if [[ "$MATRIX_PROFILE" == integration ]]; then
+            sudo podman build -f packaging/marlin/vm-lane/Containerfile.protocol-clients \
+              -t localhost/marlin-tuna-vm-protocol-clients:ci .
+            sudo podman tag localhost/marlin-tuna-vm-protocol-clients:ci localhost/marlin-tuna-vm:ci
           fi
           # Final overlay follows the colour layer and every Syu.
           # FROM receives an immutable prior image ID, never a mutable tag.
@@ -4649,7 +4719,8 @@ jobs:
       # file chooser and its document grants (V-PICKER-FLATPAK),
       # V-SWITCH-MONITOR: the Super+P popup mirroring and joining the two heads,
       # and V-REMOVABLE-MEDIA: hotplugged USB sticks through automount and autorun
-      # (their images need the runner's own mkfs.ext4).
+      # (their FAT images need the runner's own mkfs.vfat and mcopy);
+      # V-PROTOCOL-CLIENTS runs protocol-probe as a client of that session.
       - name: App-integration boot (file chooser, Introspect display size and sandbox identity)
         if: ${{ !cancelled() && matrix.profile == 'integration' }}
         # Pickers (4 cases for each GTK and Flatpak caller), the small local
@@ -4744,6 +4815,8 @@ jobs:
         include:
           - report: sound-profile
             gate: V-SOUND-PROFILE
+          - report: settings-network
+            gate: V-SETTINGS-NETWORK
           - report: sound-profile-restart
             gate: V-SOUND-PROFILE-RESTART
     steps:
@@ -5327,6 +5400,7 @@ jobs:
             --assertions ledger-in/gtk-shell/app-menu/assertions.txt \
             --assertions ledger-in/gtk-shell/window-attention/assertions.txt \
             --assertions ledger-in/gtk-shell/keyring-prompter/assertions.txt \
+            --assertions ledger-in/gtk-shell/background-menu/assertions.txt \
             --assertions ledger-in/gtk-shell/clipboard/assertions.txt \
             --assertions ledger-in/gtk-shell/gtk-notifications/assertions.txt \
             --assertions ledger-in/gtk-shell/inhibit-portal/assertions.txt \
@@ -5340,6 +5414,7 @@ jobs:
             --assertions ledger-in/gtk-shell/mount-processes/assertions.txt \
             --assertions ledger-in/gtk-shell/lock-power-card/assertions.txt \
             --assertions ledger-in/gtk-shell/close-dialog-scale-in/assertions.txt \
+            --assertions ledger-in/gtk-shell/keyring-dialog-entries/assertions.txt \
             --assertions ledger-in/gtk-shell/qs-dim/assertions.txt \
             --assertions ledger-in/gtk-shell/notify-stack/assertions.txt \
             --assertions ledger-in/gtk-shell/notify-link/assertions.txt \

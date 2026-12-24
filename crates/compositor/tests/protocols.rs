@@ -703,10 +703,38 @@ struct Feedback {
     done: bool,
 }
 
+impl Feedback {
+    /// The formats and modifiers `indices` name in the format table, whose
+    /// entries are 16 bytes: format, padding, modifier.
+    fn formats(&self, indices: &[u16]) -> Vec<(u32, u64)> {
+        let (fd, size) = self.table.as_ref().expect("format table");
+        let mut table = vec![0u8; *size as usize];
+        let file = std::fs::File::from(fd.try_clone().unwrap());
+        std::os::unix::fs::FileExt::read_exact_at(&file, &mut table, 0).unwrap();
+        indices
+            .iter()
+            .map(|&i| {
+                let entry = &table[usize::from(i) * 16..usize::from(i) * 16 + 16];
+                (
+                    u32::from_ne_bytes(entry[0..4].try_into().unwrap()),
+                    u64::from_ne_bytes(entry[8..16].try_into().unwrap()),
+                )
+            })
+            .collect()
+    }
+}
+
+/// A tranche's flags, and the formats and modifiers it lists.
+type Tranche = (u32, Vec<(u32, u64)>);
+
 #[derive(Default)]
 struct DmabufClient {
     globals: BTreeMap<String, (u32, u32)>,
     feedback: Feedback,
+    /// The tranches of the feedback arriving now.
+    arriving: Vec<Tranche>,
+    /// The tranches of each complete feedback, in arrival order.
+    received: Vec<Vec<Tranche>>,
     /// Buffer import replies and sync callbacks, in arrival order.
     replies: Vec<&'static str>,
 }
@@ -746,13 +774,17 @@ impl Dispatch<ZwpLinuxDmabufFeedbackV1, ()> for DmabufClient {
             Event::MainDevice { device } => feedback.main_device = Some(device),
             Event::FormatTable { fd, size } => feedback.table = Some((fd, size)),
             Event::TrancheTargetDevice { device } => feedback.target_device = Some(device),
-            Event::TrancheFormats { indices } => feedback.indices.extend(
-                indices
+            Event::TrancheFormats { indices } => {
+                let indices: Vec<u16> = indices
                     .as_chunks::<2>()
                     .0
                     .iter()
-                    .map(|i| u16::from_ne_bytes(*i)),
-            ),
+                    .map(|i| u16::from_ne_bytes(*i))
+                    .collect();
+                let flags = feedback.tranche_flags.expect("flags before formats");
+                state.arriving.push((flags, feedback.formats(&indices)));
+                feedback.indices.extend(indices);
+            }
             Event::TrancheFlags { flags } => {
                 feedback.tranche_flags = Some(match flags {
                     wayland_client::WEnum::Value(flags) => flags.bits(),
@@ -760,13 +792,18 @@ impl Dispatch<ZwpLinuxDmabufFeedbackV1, ()> for DmabufClient {
                 })
             }
             Event::TrancheDone => feedback.tranches += 1,
-            Event::Done => feedback.done = true,
+            Event::Done => {
+                state.received.push(std::mem::take(&mut state.arriving));
+                feedback.done = true;
+            }
             _ => {}
         }
     }
 }
 
 wayland_client::delegate_noop!(DmabufClient: ignore ZwpLinuxDmabufV1);
+wayland_client::delegate_noop!(DmabufClient: WlCompositor);
+wayland_client::delegate_noop!(DmabufClient: ignore WlSurface);
 wayland_client::delegate_noop!(DmabufClient: ignore wayland_client::protocol::wl_buffer::WlBuffer);
 
 impl Dispatch<ZwpLinuxBufferParamsV1, ()> for DmabufClient {
@@ -961,23 +998,7 @@ fn dmabuf_feedback_names_the_renderer_device_like_mutter() {
     assert_eq!(feedback.tranches, 1);
     assert_eq!(feedback.tranche_flags, Some(0), "no scanout tranche");
 
-    // The format table: 16-byte (format, padding, modifier) entries the
-    // tranche indexes.
-    let (fd, size) = feedback.table.as_ref().expect("format table");
-    let mut table = vec![0u8; *size as usize];
-    let mut file = std::fs::File::from(fd.try_clone().unwrap());
-    std::io::Read::read_exact(&mut file, &mut table).unwrap();
-    let mut offered: Vec<(u32, u64)> = feedback
-        .indices
-        .iter()
-        .map(|&i| {
-            let entry = &table[usize::from(i) * 16..usize::from(i) * 16 + 16];
-            (
-                u32::from_ne_bytes(entry[0..4].try_into().unwrap()),
-                u64::from_ne_bytes(entry[8..16].try_into().unwrap()),
-            )
-        })
-        .collect();
+    let mut offered = feedback.formats(&feedback.indices);
     offered.sort();
     let mut expected: Vec<(u32, u64)> = formats
         .iter()
@@ -985,6 +1006,193 @@ fn dmabuf_feedback_names_the_renderer_device_like_mutter() {
         .collect();
     expected.sort();
     assert_eq!(offered, expected);
+}
+
+/// A client of a compositor whose renderer reads `formats`, with one surface.
+struct SurfacePeer {
+    comp: TestCompositor,
+    queue: EventQueue<DmabufClient>,
+    client: DmabufClient,
+    dmabuf: ZwpLinuxDmabufV1,
+    surface: WlSurface,
+    /// The compositor's side of `surface`.
+    server: smithay::reexports::wayland_server::protocol::wl_surface::WlSurface,
+}
+
+impl SurfacePeer {
+    fn new(
+        formats: &[smithay::backend::allocator::Format],
+        device: Option<u64>,
+        version: u32,
+    ) -> Self {
+        let mut comp = TestCompositor::new();
+        comp.state.enable_dmabuf(formats.to_vec(), device);
+        let (server, stream) = UnixStream::pair().unwrap();
+        let peer = comp.add_client(server);
+        let conn = Connection::from_socket(stream).unwrap();
+        let mut queue = conn.new_event_queue();
+        let qh = queue.handle();
+        let registry = conn.display().get_registry(&qh, ());
+        let mut client = DmabufClient::default();
+        pump_dmabuf(&mut comp, &mut queue, &mut client);
+        let (name, offered) = client.globals["zwp_linux_dmabuf_v1"];
+        assert_eq!(offered, version);
+        let dmabuf = registry.bind(name, version, &qh, ());
+        let compositor: WlCompositor = registry.bind(client.globals["wl_compositor"].0, 4, &qh, ());
+        let surface = compositor.create_surface(&qh, ());
+        pump_dmabuf(&mut comp, &mut queue, &mut client);
+        let id = wayland_client::Proxy::id(&surface).protocol_id();
+        let server = peer
+            .object_from_protocol_id(&comp.display.handle(), id)
+            .unwrap();
+        Self {
+            comp,
+            queue,
+            client,
+            dmabuf,
+            surface,
+            server,
+        }
+    }
+
+    fn ask(&mut self) -> ZwpLinuxDmabufFeedbackV1 {
+        let feedback = self
+            .dmabuf
+            .get_surface_feedback(&self.surface, &self.queue.handle(), ());
+        self.pump();
+        feedback
+    }
+
+    fn pump(&mut self) {
+        pump_dmabuf(&mut self.comp, &mut self.queue, &mut self.client);
+    }
+
+    /// Give the surface a scanout tranche of `formats`, or none.
+    fn hint(&mut self, formats: Option<&[smithay::backend::allocator::Format]>) {
+        let hinted: Vec<_> = formats
+            .map(|formats| (self.server.clone(), formats))
+            .into_iter()
+            .collect();
+        self.comp.state.set_scanout_feedback(&hinted);
+        self.pump();
+    }
+}
+
+fn pump_dmabuf(
+    comp: &mut TestCompositor,
+    queue: &mut EventQueue<DmabufClient>,
+    client: &mut DmabufClient,
+) {
+    for _ in 0..10 {
+        queue.flush().unwrap();
+        comp.pump();
+        if let Some(guard) = queue.prepare_read() {
+            let _ = guard.read();
+        }
+        queue.dispatch_pending(client).unwrap();
+    }
+}
+
+const SCANOUT: u32 = zwp_linux_dmabuf_feedback_v1::TrancheFlags::Scanout.bits();
+
+/// What the renderer of the scanout feedback tests reads, and the part of it
+/// their output's plane reads too.
+fn scanout_formats() -> (
+    [smithay::backend::allocator::Format; 2],
+    [smithay::backend::allocator::Format; 1],
+) {
+    let linear = smithay::backend::allocator::Format {
+        code: Fourcc::Xrgb8888,
+        modifier: Modifier::Linear,
+    };
+    let tiled = smithay::backend::allocator::Format {
+        modifier: Modifier::I915_y_tiled_ccs,
+        ..linear
+    };
+    ([tiled, linear], [linear])
+}
+
+fn format_pairs(formats: &[smithay::backend::allocator::Format]) -> Vec<(u32, u64)> {
+    formats
+        .iter()
+        .map(|f| (f.code as u32, u64::from(f.modifier)))
+        .collect()
+}
+
+/// Mutter's `meta_wayland_dma_buf_surface_feedback`: a scanout candidate's
+/// feedback has the plane's formats, flagged, ahead of the renderer's (#1045).
+#[test]
+fn a_scanout_candidates_feedback_gains_a_scanout_tranche_and_loses_it_again() {
+    let (renderer, plane) = scanout_formats();
+    let mut peer = SurfacePeer::new(&renderer, Some(RENDER_NODE), 5);
+    assert!(peer.comp.state.offers_dmabuf_feedback());
+    let _surface_feedback = peer.ask();
+    let default = vec![(0, format_pairs(&renderer))];
+    assert_eq!(peer.client.received, std::slice::from_ref(&default));
+
+    let tranches = vec![
+        (SCANOUT, format_pairs(&plane)),
+        (0, format_pairs(&renderer)),
+    ];
+    peer.hint(Some(&plane));
+    assert_eq!(peer.client.received, [default.clone(), tranches.clone()]);
+    let device = RENDER_NODE.to_ne_bytes().to_vec();
+    assert_eq!(peer.client.feedback.main_device.as_ref(), Some(&device));
+    assert_eq!(peer.client.feedback.target_device.as_ref(), Some(&device));
+    // Every frame repeats the hint; the client hears it once.
+    peer.hint(Some(&plane));
+    assert_eq!(peer.client.received.len(), 2);
+
+    // The default feedback stays as it was.
+    let _default_feedback = peer.dmabuf.get_default_feedback(&peer.queue.handle(), ());
+    peer.pump();
+    assert_eq!(
+        peer.client.received,
+        [default.clone(), tranches, default.clone()]
+    );
+
+    peer.hint(None);
+    assert_eq!(peer.client.received.len(), 4);
+    assert_eq!(peer.client.received[3], default);
+    // An output whose plane shares nothing with the renderer gives none.
+    peer.hint(Some(&[]));
+    assert_eq!(peer.client.received.len(), 4);
+}
+
+#[test]
+fn a_surface_asking_while_a_scanout_candidate_gets_the_tranche_at_once() {
+    let (renderer, plane) = scanout_formats();
+    let mut peer = SurfacePeer::new(&renderer, Some(RENDER_NODE), 5);
+    peer.hint(Some(&plane));
+    assert!(peer.client.received.is_empty(), "it has not asked yet");
+    let feedback = peer.ask();
+    let tranches = vec![
+        (SCANOUT, format_pairs(&plane)),
+        (0, format_pairs(&renderer)),
+    ];
+    assert_eq!(peer.client.received, [tranches]);
+    feedback.destroy();
+    peer.hint(None);
+    let _again = peer.ask();
+    assert_eq!(peer.client.received.len(), 2);
+    assert_eq!(peer.client.received[1], [(0, format_pairs(&renderer))]);
+
+    // A candidate that went away is forgotten.
+    peer.hint(Some(&plane));
+    peer.surface.destroy();
+    peer.pump();
+    peer.hint(None);
+}
+
+#[test]
+fn a_version_3_dmabuf_global_sends_no_scanout_feedback() {
+    let (renderer, plane) = scanout_formats();
+    let mut peer = SurfacePeer::new(&renderer, None, 3);
+    assert!(!peer.comp.state.offers_dmabuf_feedback());
+    peer.hint(Some(&plane));
+    peer.hint(None);
+    assert!(peer.client.received.is_empty());
+    assert!(!peer.client.feedback.done);
 }
 
 #[test]

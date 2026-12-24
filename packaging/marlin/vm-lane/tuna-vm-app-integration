@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""CI-only root probes for V-PICKER, V-INTROSPECT (-PICK included), V-XWAYLAND, V-X11-*, V-GLOBAL-SHORTCUTS, V-SWITCH-MONITOR, V-PICKER-FLATPAK, V-REMOVABLE-MEDIA and V-IME (reached through tuna-vm-lifecycle).
+"""CI-only root probes for V-PICKER, V-INTROSPECT (-PICK included), V-XWAYLAND, V-X11-*, V-GLOBAL-SHORTCUTS, V-SWITCH-MONITOR, V-PICKER-FLATPAK, V-REMOVABLE-MEDIA, V-IME and V-PROTOCOL-CLIENTS (reached through tuna-vm-lifecycle).
 
 Every action prints one JSON object. Clients run as the fixture session's
 own user with the session's real Wayland/X11 displays and session bus; this
@@ -56,6 +56,11 @@ MEDIA_SERIAL = re.compile(r"TUNAMEDIA[0-9]{1,2}")
 MEDIA_FILE = "tuna-removable-media.txt"
 MEDIA_KEYS = ("automount", "autorun-never")
 FILES_APP = "org.gnome.Nautilus"
+# V-PROTOCOL-CLIENTS: crates/compositor/examples/protocol-probe.rs, installed
+# by Containerfile.protocol-clients, and the only subcommands it may run.
+PROTOCOL_PROBE = "/usr/libexec/tuna-vm-protocol-probe"
+PROTOCOL_PROBES = ("xdg-foreign-v1", "frame-pacing", "idle-inhibit", "xdg-dialog", "activation")
+PROTOCOL_TIMEOUT, PROTOCOL_KILL_AFTER, PROTOCOL_OUTPUT = 60, 5, 4000
 NONCE = re.compile(r"[0-9a-f]{16}")
 
 
@@ -1552,6 +1557,31 @@ def media(action, *args):
     raise ValueError("unknown removable media action")
 
 
+# ---- V-PROTOCOL-CLIENTS ----------------------------------------------------
+def protocol_client(name):
+    """Run one protocol-probe check as the session user, a client of the login
+    compositor; its exit code (124 or 137: killed at the limit) and output."""
+    if name not in PROTOCOL_PROBES:
+        raise ValueError("unknown protocol probe")
+    if not os.access(PROTOCOL_PROBE, os.X_OK):
+        raise RuntimeError(f"{PROTOCOL_PROBE} is not installed")
+    if "WAYLAND_DISPLAY" not in user_env():
+        raise RuntimeError("the session publishes no WAYLAND_DISPLAY")
+    state = () if name == "frame-pacing" else ("--state", str(SCENE))
+    try:
+        done = as_user("timeout", f"--kill-after={PROTOCOL_KILL_AFTER}", str(PROTOCOL_TIMEOUT),
+                       PROTOCOL_PROBE, name, *state, check=False,
+                       timeout=PROTOCOL_TIMEOUT + PROTOCOL_KILL_AFTER + 10)
+    finally:
+        for pid in ime_pids(lambda proc: os.readlink(proc / "exe") == PROTOCOL_PROBE):
+            try:
+                os.kill(pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass  # it ended by itself
+    return {"probe": name, "exit": done.returncode, "stdout": done.stdout[:PROTOCOL_OUTPUT],
+            "stderr": done.stderr[:PROTOCOL_OUTPUT]}
+
+
 def main():
     if len(sys.argv) in (2, 3) and sys.argv[1] == "user-ime-engine":
         print(json.dumps(user_ime_engine(*sys.argv[2:])))
@@ -1633,6 +1663,8 @@ def main():
         result = ime(action.removeprefix("app-ime-"), sys.argv[2])
     elif action.startswith("app-media-"):
         result = media(action.removeprefix("app-media-"), *sys.argv[2:])
+    elif action == "app-protocol-client":
+        result = protocol_client(sys.argv[2])
     elif action == "app-service-boundary":
         result = service_boundary()
     elif action == "app-service-boundary-locked":

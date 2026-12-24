@@ -972,9 +972,123 @@ fkey_tap Super_L ffc6 || fail G-WM-REBIND "Super+F9 tap failed"
 cstate ".focused_rect[2] == $WIDTH" "rebound" || fail G-WM-REBIND "Super+F9 did not maximize"
 xdotool key super+Down
 cstate ".focused_rect[2] != $WIDTH" "restored" || fail G-WM-REBIND "Super+Down did not restore"
+# Disabled (GNOME Settings' Backspace writes the empty list): no chord
+# maximizes, neither GNOME's default nor the one just unbound.
+rebind_mark="$(log_mark)"
+tuna_gsettings_set org.gnome.desktop.wm.keybindings maximize "[]"
+log_wait "$rebind_mark" 'tuna-shell-gtk: keybindings: .* maximize on \[\]' 10 ||
+    fail G-WM-REBIND "the shell did not drop maximize's grab when it was disabled"
+sleep 0.5
+xdotool key super+Up
+sleep 1.5
+cstate ".focused_rect[2] != $WIDTH" "Super+Up disabled" 3 ||
+    fail G-WM-REBIND "Super+Up still maximized with maximize disabled"
+fkey_tap Super_L ffc6 || fail G-WM-REBIND "Super+F9 tap failed"
+sleep 1.5
+cstate ".focused_rect[2] != $WIDTH" "Super+F9 disabled" 3 ||
+    fail G-WM-REBIND "Super+F9 still maximized with maximize disabled"
+# Reset: GNOME's default works again.
+rebind_mark="$(log_mark)"
 tuna_gsettings_reset org.gnome.desktop.wm.keybindings maximize
+log_wait "$rebind_mark" 'tuna-shell-gtk: keybindings: .* maximize on \["<Super>Up"\]' 10 ||
+    fail G-WM-REBIND "the shell did not grab Super+Up again after maximize was reset"
+sleep 0.5
+xdotool key super+Up
+cstate ".focused_rect[2] == $WIDTH" "maximized after reset" ||
+    fail G-WM-REBIND "Super+Up did not maximize after maximize was reset"
+xdotool key super+Down
+cstate ".focused_rect[2] != $WIDTH" "restored after reset" ||
+    fail G-WM-REBIND "Super+Down did not restore after maximize was reset"
 sleep 1
-pass G-WM-REBIND "GNOME's maximize key rebinds: the old chord stops and the new one maximizes"
+pass G-WM-REBIND "GNOME's maximize key rebinds (the old chord stops, the new one maximizes), disabled no chord maximizes, and reset Super+Up does again"
+
+# G-WM-KEYS-NUMBERED: keys GNOME ships unbound, on chords nothing grabs:
+# Super+F3 switch-to-workspace-2, Super+F4 move-to-workspace-2, Super+F5
+# toggle-above, Super+F6 toggle-on-all-workspaces.
+numbered_tap() { fkey_tap Super_L "$1" || fail G-WM-KEYS-NUMBERED "the $2 tap failed"; }
+# What the four keys change; the gate ends with it as it began.
+numbered_state() {
+    jq -c '[.active_workspace, .workspaces, .focused, .above, .stacking,
+        [.windows[] | [.id, .workspace, .on_all_workspaces, .rect]]]' "$CSTATE"
+}
+# Workspace 2 is there to go to: dynamic workspaces keep an empty one last.
+numbered_second() {
+    cstate ".active_workspace == $numbered_home and .workspaces[0] == $numbered_home and (.workspaces | length) >= 2" "workspace 2 exists" ||
+        fail G-WM-KEYS-NUMBERED "not on the first of at least two workspaces $1"
+    numbered_two="$(jq -r '.workspaces[1]' "$CSTATE")"
+}
+numbered_home="$(jq -r '.active_workspace' "$CSTATE")"
+numbered_window="$(jq -r '.focused' "$CSTATE")"
+numbered_second "before the test"
+# Another window keeps the first workspace occupied while this one is away.
+cstate "any(.windows[]; .id != $numbered_window and .workspace == $numbered_home) and any(.windows[]; .id == $numbered_window and .on_all_workspaces == false) and (any(.above[]; . == $numbered_window) | not)" "ordinary focused window" ||
+    fail G-WM-KEYS-NUMBERED "the focused window is alone, above or on all workspaces before the test"
+numbered_before="$(numbered_state)"
+for numbered_key in ffc0 ffc1 ffc2 ffc3; do numbered_tap "$numbered_key" "unbound chord $numbered_key"; done
+sleep 1.5
+[ "$(numbered_state)" = "$numbered_before" ] ||
+    fail G-WM-KEYS-NUMBERED "Super+F3..F6 acted before they were bound: $numbered_before became $(numbered_state)"
+# Four more grabs: the shell has all of the keys, not just the first.
+numbered_grabs="$(grep -o 'tuna-shell-gtk: keybindings: [0-9]* grabs' "$LOG" | tail -1 | tr -dc '0-9')"
+numbered_mark="$(log_mark)"
+tuna_gsettings_set org.gnome.desktop.wm.keybindings switch-to-workspace-2 "['<Super>F3']"
+tuna_gsettings_set org.gnome.desktop.wm.keybindings move-to-workspace-2 "['<Super>F4']"
+tuna_gsettings_set org.gnome.desktop.wm.keybindings toggle-above "['<Super>F5']"
+tuna_gsettings_set org.gnome.desktop.wm.keybindings toggle-on-all-workspaces "['<Super>F6']"
+log_wait "$numbered_mark" "tuna-shell-gtk: keybindings: $((numbered_grabs + 4)) grabs" 10 ||
+    fail G-WM-KEYS-NUMBERED "the shell did not grab the four keys once they were bound"
+sleep 1
+numbered_tap ffc0 "switch-to-workspace-2"
+cstate ".active_workspace == $numbered_two and .workspaces[1] == $numbered_two and any(.windows[]; .id == $numbered_window and .workspace == $numbered_home)" "workspace 2" ||
+    fail G-WM-KEYS-NUMBERED "Super+F3 (switch-to-workspace-2) did not switch to workspace 2 alone"
+xdotool key super+Home
+cstate ".active_workspace == $numbered_home and .focused == $numbered_window" "back from workspace 2" ||
+    fail G-WM-KEYS-NUMBERED "Super+Home did not return from workspace 2"
+numbered_second "before move-to-workspace-2"
+numbered_tap ffc1 "move-to-workspace-2"
+cstate ".active_workspace == $numbered_two and .workspaces[1] == $numbered_two and .focused == $numbered_window and [.windows[] | select(.workspace == $numbered_two) | .id] == [$numbered_window]" "window on workspace 2" ||
+    fail G-WM-KEYS-NUMBERED "Super+F4 (move-to-workspace-2) did not move the focused window to workspace 2 and follow it"
+xdotool key super+shift+Home
+cstate ".active_workspace == $numbered_home and .focused == $numbered_window and any(.windows[]; .id == $numbered_window and .workspace == $numbered_home)" "window back" ||
+    fail G-WM-KEYS-NUMBERED "Super+Shift+Home did not bring the window back"
+numbered_tap ffc2 "toggle-above"
+cstate "any(.above[]; . == $numbered_window)" "above" ||
+    fail G-WM-KEYS-NUMBERED "Super+F5 (toggle-above) did not keep the window above"
+numbered_tap ffc2 "toggle-above"
+cstate "any(.above[]; . == $numbered_window) | not" "no longer above" ||
+    fail G-WM-KEYS-NUMBERED "Super+F5 again left the window above"
+numbered_second "before toggle-on-all-workspaces"
+numbered_tap ffc3 "toggle-on-all-workspaces"
+cstate "any(.windows[]; .id == $numbered_window and .on_all_workspaces)" "on all workspaces" ||
+    fail G-WM-KEYS-NUMBERED "Super+F6 (toggle-on-all-workspaces) did not put the window on all workspaces"
+numbered_tap ffc0 "switch-to-workspace-2"
+cstate ".active_workspace == $numbered_two and [.windows[] | select(.workspace == $numbered_two) | .id] == [$numbered_window]" "window on both workspaces" ||
+    fail G-WM-KEYS-NUMBERED "the window on all workspaces, and it alone, is not on workspace 2"
+xdotool key super+Home
+cstate ".active_workspace == $numbered_home and .focused == $numbered_window" "back with the window" ||
+    fail G-WM-KEYS-NUMBERED "Super+Home did not return with the window on all workspaces"
+numbered_tap ffc3 "toggle-on-all-workspaces"
+cstate "any(.windows[]; .id == $numbered_window and .on_all_workspaces == false)" "on one workspace" ||
+    fail G-WM-KEYS-NUMBERED "Super+F6 again left the window on all workspaces"
+numbered_second "after toggle-on-all-workspaces"
+numbered_tap ffc0 "switch-to-workspace-2"
+cstate ".active_workspace == $numbered_two and any(.windows[]; .id == $numbered_window and .workspace == $numbered_home) and (any(.windows[]; .workspace == $numbered_two) | not)" "window left behind" ||
+    fail G-WM-KEYS-NUMBERED "the window still follows to workspace 2 after the second Super+F6"
+xdotool key super+Home
+cstate ".active_workspace == $numbered_home and .focused == $numbered_window" "home" ||
+    fail G-WM-KEYS-NUMBERED "Super+Home did not return at the end"
+numbered_mark="$(log_mark)"
+for numbered_key in switch-to-workspace-2 move-to-workspace-2 toggle-above toggle-on-all-workspaces; do
+    tuna_gsettings_reset org.gnome.desktop.wm.keybindings "$numbered_key"
+done
+log_wait "$numbered_mark" "tuna-shell-gtk: keybindings: $numbered_grabs grabs" 10 ||
+    fail G-WM-KEYS-NUMBERED "the shell did not drop the four keys once they were reset"
+sleep 1
+for numbered_key in ffc0 ffc1 ffc2 ffc3; do numbered_tap "$numbered_key" "reset chord $numbered_key"; done
+sleep 1.5
+[ "$(numbered_state)" = "$numbered_before" ] ||
+    fail G-WM-KEYS-NUMBERED "after the reset Super+F3..F6 still act, or the windows are not as they were: $numbered_before became $(numbered_state)"
+pass G-WM-KEYS-NUMBERED "bound by the user, switch-to-workspace-2, move-to-workspace-2, toggle-above and toggle-on-all-workspaces act on real keys and undo on a second press; unbound and reset, their chords do nothing"
 
 # GNOME's size-change transition (#496, windowManager.js
 # _sizeChangeWindow): the window stays on its old frame until the client
@@ -2289,6 +2403,78 @@ for _ in 1 2 3 4 5; do xdotool key super+Right; sleep 0.2; done
 full_column_from_end ||
     fail G-SCROLL-PANEL-WHEEL "focus did not return to column $full_column"
 pass G-SCROLL-PANEL-WHEEL "a wheel over the top bar focuses a column to the right (down, $swipe_first to $panel_wheel_right) and one to the left (up), and the view follows"
+# PaperWM's minimap (#2010): while Super is held in a strip navigation a pill
+# under the top bar shows the strip's columns. A failure lets Super go first.
+minimap_fail() {
+    snapshot_state "$CSTATE" "$ARTIFACTS/scroll-minimap-fail.json" || true
+    scrot -o "$ARTIFACTS/24l-scroll-minimap-fail.png" >/dev/null || true
+    xdotool keyup super || true
+    fail G-SCROLL-MINIMAP "$1"
+}
+# From the first column, one step right with Super still down.
+minimap_open() {
+    for _ in 1 2 3 4 5; do xdotool key super+Left; sleep 0.2; done
+    cstate ".focused == $swipe_first and .strip_offset == 0 and .strip_minimap == null and (.layers | any(.namespace == \"tuna-strip-minimap\") | not)" "strip at its start without a minimap" ||
+        minimap_fail "the strip is not at its start, or a minimap shows, before Super is held"
+    xdotool keydown super key Right
+    cstate ".strip_minimap != null and .strip_minimap.view.focused == 1 and (.strip_minimap.columns | length) == .strip_minimap.view.columns and .focused == $swipe_first" "minimap with the second column selected" ||
+        minimap_fail "the compositor reports no minimap with the second column selected while Super is held: $(jq -c '[.focused, .strip_minimap]' "$CSTATE")"
+}
+minimap_gone='.strip_minimap == null and (.overview_open | not) and (.layers | any(.namespace == "tuna-strip-minimap") | not)'
+# Whether screenshot $1 shows the pill of snapshot $2: its background in the
+# padding, and the selected column brighter than it and unlike the first one.
+minimap_drawn() {
+    read -r minimap_pad_x minimap_first_x minimap_selected_x minimap_y <<EOF
+$(jq -r '.strip_minimap as $map | (.layers[] | select(.namespace == "tuna-strip-minimap") | .rect) as $rect |
+    def middle: $rect[0] + 13 + (.start + .end) / 2 * ($rect[2] - 26) / 1000 | floor;
+    "\($rect[0] + 7) \($map.columns[0] | middle) \($map.columns[1] | middle) \($rect[1] + $rect[3] / 2 | floor)"' "$2")
+EOF
+    # The columns are read near their top, over the icons in their middle.
+    minimap_top="$(jq '[.layers[] | select(.namespace == "tuna-strip-minimap")][0].rect[1] + 13 + 6 + 3' "$2")"
+    minimap_pad="$(px "$1" "$minimap_pad_x" "$minimap_y")"
+    minimap_first="$(px "$1" "$minimap_first_x" "$minimap_top")"
+    minimap_selected="$(px "$1" "$minimap_selected_x" "$minimap_top")"
+    echo "$minimap_pad $minimap_first $minimap_selected" | awk '
+        function abs(v) { return v < 0 ? -v : v }
+        function apart(a, b) { return abs($a - $b) + abs($(a + 1) - $(b + 1)) + abs($(a + 2) - $(b + 2)) }
+        { exit !(NF == 9 && abs($1 - 46) <= 6 && abs($2 - 46) <= 6 && abs($3 - 51) <= 6 &&
+                 apart(1, 4) >= 40 && apart(4, 7) >= 60) }'
+}
+minimap_open
+a11y_until "$ARTIFACTS/a11y-scroll-minimap.json" \
+    'any(.[]; .showing and (.name | startswith("Strip minimap: Column 2 of ")) and .bounds[2] > 0 and .bounds[3] > 0)' ||
+    minimap_fail "the accessibility tree has no strip minimap on the second column"
+cstate '.layers | any(.namespace == "tuna-strip-minimap" and .rect[2] > 26 and .rect[3] > 26)' "minimap layer" ||
+    minimap_fail "the minimap has no layer on screen"
+minimap_seen=
+for _ in 1 2 3 4 5 6 7 8 9 10; do
+    snapshot_state "$CSTATE" "$ARTIFACTS/scroll-minimap.json"
+    scrot -o "$ARTIFACTS/24l-scroll-minimap.png" >/dev/null
+    if minimap_drawn "$ARTIFACTS/24l-scroll-minimap.png" "$ARTIFACTS/scroll-minimap.json"; then
+        minimap_seen=1
+        break
+    fi
+    sleep 0.3
+done
+[ -n "$minimap_seen" ] ||
+    minimap_fail "the minimap is not drawn (padding $minimap_pad, first column $minimap_first, selected column $minimap_selected)"
+minimap_windows="$(jq -c '.strip_minimap.columns[1].windows' "$ARTIFACTS/scroll-minimap.json")"
+xdotool keyup super
+cstate "$minimap_gone and (.focused as \$focused | $minimap_windows | index(\$focused) != null)" "minimap gone and the selected column focused" ||
+    minimap_fail "Super's release did not hide the minimap and focus the selected column ($minimap_windows)"
+minimap_open
+cstate '.layers | any(.namespace == "tuna-strip-minimap")' "minimap layer before Escape" ||
+    minimap_fail "the minimap has no layer on screen the second time"
+xdotool key Escape
+cstate "$minimap_gone and .focused == $swipe_first and .strip_offset == 0" "minimap gone after Escape" ||
+    minimap_fail "Escape did not hide the minimap and keep the first column"
+xdotool keyup super
+cstate "$minimap_gone and .focused == $swipe_first" "first column focused after Escape" ||
+    minimap_fail "focus is not on the first column after Escape and Super's release"
+for _ in 1 2 3 4 5; do xdotool key super+Right; sleep 0.2; done
+full_column_from_end ||
+    minimap_fail "focus did not return to column $full_column"
+pass G-SCROLL-MINIMAP "while Super is held after a step along the strip, a minimap under the top bar shows the columns with the selected one highlighted; Super's release hides it and focuses that column, Escape hides it and keeps the first"
 strip_swipe begin 0 0 41000
 strip_swipe update 0 -240 41010
 strip_swipe end 0 0 41600
@@ -4722,6 +4908,123 @@ dims="$(ffprobe -v error -select_streams v:0 -show_entries stream=width,height -
 pass G-SCREENSHOT-UI-WINDOW "Window shows GNOME's window selector ($focused_title chosen); choosing $target and Capture saves it alone ($dims)"
 sleep 1
 
+# cast_differing A B: how many of two raw gray pictures' pixels differ by more
+# than VP8's loss, or "unreadable" unless both have the same, non-zero size.
+cast_differing() {
+    { od -An -v -tu1 -w1 "$1"; echo next; od -An -v -tu1 -w1 "$2"; } | awk '
+        $1 == "next" { second = 1; next }
+        !second { a[n++] = $1; next }
+        { d = $1 - a[m++]; if (d > 40 || d < -40) differ++ }
+        END { if (!n || n != m) print "unreadable"; else print differ + 0 }'
+}
+# cast_region VIDEO W H X Y OUT: that part of VIDEO's last frame, raw gray.
+cast_region() {
+    ffmpeg -nostdin -loglevel error -i "$1" -vf "crop=$2:$3:$4:$5,format=gray" -f rawvideo - |
+        tail -c $(($2 * $3)) >"$6"
+}
+# pointer_cast on|off: record the selection with Show Pointer so set and the
+# pointer at $cast_px,$cast_py, into $ARTIFACTS/screencast-pointer-$1.webm.
+pointer_cast() {
+    cast_tree="$ARTIFACTS/a11y-cast-pointer-$1"
+    [ "$1" = on ] && cast_checked=true || cast_checked=false
+    cast_toggle="any(.[]; .name == \"Show Pointer\" and .showing and .checked == $cast_checked)"
+    xdotool key Print
+    a11y_until "$cast_tree-open.json" 'any(.[]; .name == "Capture" and .showing)' 20 ||
+        fail G-SCREENCAST-POINTER "Print did not open the screenshot UI ($1)"
+    "$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-shell-gtk "$cast_tree-switch.json" 20 \
+        --press "Record Screen" || fail G-SCREENCAST-POINTER "could not switch to screencast ($1)"
+    "$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-shell-gtk "$cast_tree-toggle.json" 20 \
+        --press "Selection" || fail G-SCREENCAST-POINTER "could not choose Selection ($1)"
+    if ! jq -e "$cast_toggle" "$cast_tree-toggle.json" >/dev/null; then
+        "$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-shell-gtk "$cast_tree-toggle.json" 20 \
+            --press "Show Pointer" || fail G-SCREENCAST-POINTER "could not press Show Pointer ($1)"
+        jq -e "$cast_toggle" "$cast_tree-toggle.json" >/dev/null ||
+            fail G-SCREENCAST-POINTER "Show Pointer did not turn $1"
+    fi
+    : >"$ARTIFACTS/screencast-pointer-$1.started"
+    "$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-shell-gtk "$cast_tree-capture.json" 20 \
+        --press "Capture" || fail G-SCREENCAST-POINTER "could not press Capture ($1)"
+    cast_video=""
+    end=$(($(date +%s) + 20))
+    until [ -n "$cast_video" ] || [ "$(date +%s)" -gt "$end" ]; do
+        sleep 0.3
+        cast_video="$(find "$XDG_VIDEOS_DIR/Screencasts" -name 'Screencast From *.webm' \
+            -newer "$ARTIFACTS/screencast-pointer-$1.started" 2>/dev/null | head -1)"
+    done
+    [ -n "$cast_video" ] || fail G-SCREENCAST-POINTER "no recording started ($1)"
+    # The UI is gone: a real motion ending at the same place both times.
+    xdotool mousemove --window "$WID" $((cast_px + 3)) "$cast_py"
+    sleep 0.2
+    xdotool mousemove --window "$WID" "$cast_px" "$cast_py"
+    cstate ".pointer_position == [$cast_px, $cast_py]" "the pointer inside the recorded area" 5 ||
+        fail G-SCREENCAST-POINTER "the pointer is not inside the recorded area ($1)"
+    sleep 3
+    a11y_until "$cast_tree-recording.json" 'any(.[]; .name == "Stop Screencast" and .showing)' 20 ||
+        fail G-SCREENCAST-POINTER "no recording indicator in the panel ($1)"
+    "$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-shell-gtk "$cast_tree-stop.json" 20 \
+        --press "Stop Screencast" || fail G-SCREENCAST-POINTER "could not press Stop Screencast ($1)"
+    # The indicator goes once the file is finished.
+    a11y_until "$cast_tree-stopped.json" 'all(.[]; (.name == "Stop Screencast" and .showing) | not)' 20 ||
+        fail G-SCREENCAST-POINTER "the indicator stayed after Stop ($1)"
+    mv "$cast_video" "$ARTIFACTS/screencast-pointer-$1.webm"
+}
+# G-SCREENCAST-POINTER (#590): GNOME's draw-cursor. The same selection (the
+# centred quarter), over a still window of one color, recorded with Show
+# Pointer on and then off, which is how the UI starts and is left.
+screencast_pointer_gate() {
+    cast_focus="$(jq -r .focused "$CSTATE")"
+    cast_home_x="$(jq -r '.pointer_position[0] | floor' "$CSTATE")"
+    cast_home_y="$(jq -r '.pointer_position[1] | floor' "$CSTATE")"
+    TUNA_TEST_SOLID_BACKGROUND=1 WAYLAND_DISPLAY="$SOCKET_NAME" "$PY" "$ROOT/scripts/lib/tuna-test-window.py" Pointer "#2a9d3a" \
+        >"$ARTIFACTS/window-Pointer.log" 2>&1 &
+    COVER_PID=$!
+    cstate '.focused_app_id == "tuna-test-pointer"' "the still window focused" ||
+        fail G-SCREENCAST-POINTER "the still window never took focus"
+    xdotool key super+Up
+    cast_x=$((WIDTH * 3 / 8))
+    cast_y=$((HEIGHT * 3 / 8))
+    cast_w=$((WIDTH / 4))
+    cast_h=$((HEIGHT / 4))
+    # Its header bar (under 60px) stays above the recorded area.
+    cstate "any(.windows[]; .app_id == \"tuna-test-pointer\" and (.rect | .[0] <= $cast_x and .[1] + 60 <= $cast_y
+        and .[0] + .[2] >= $((cast_x + cast_w)) and .[1] + .[3] >= $((cast_y + cast_h))))" "the still window over the area" ||
+        fail G-SCREENCAST-POINTER "the still window does not cover the recorded area"
+    # Up and left of the window's centred label.
+    cast_px=$((cast_x + 60))
+    cast_py=$((cast_y + 50))
+    pointer_cast on
+    pointer_cast off
+    for cast_state in on off; do
+        cast_dims="$(ffprobe -v error -select_streams v:0 -show_entries stream=width,height -of csv=p=0 \
+            "$ARTIFACTS/screencast-pointer-$cast_state.webm")"
+        [ "$cast_dims" = "$cast_w,$cast_h" ] ||
+            fail G-SCREENCAST-POINTER "the recording with Show Pointer $cast_state is $cast_dims, not $cast_w,$cast_h"
+        # 48x48 around the pointer; the plain color beside it; and the
+        # right half, with half of the label in it.
+        cast_raw="$ARTIFACTS/screencast-pointer-$cast_state"
+        cast_region "$cast_raw.webm" 48 48 48 38 "$cast_raw-at.gray"
+        cast_region "$cast_raw.webm" 48 48 48 140 "$cast_raw-plain.gray"
+        cast_region "$cast_raw.webm" $((cast_w / 2)) "$cast_h" $((cast_w / 2)) 0 "$cast_raw-away.gray"
+    done
+    cast_raw="$ARTIFACTS/screencast-pointer"
+    cast_on_off="$(cast_differing "$cast_raw-on-at.gray" "$cast_raw-off-at.gray")"
+    cast_off_plain="$(cast_differing "$cast_raw-off-at.gray" "$cast_raw-off-plain.gray")"
+    cast_away="$(cast_differing "$cast_raw-on-away.gray" "$cast_raw-off-away.gray")"
+    [ "$cast_on_off" -ge 40 ] 2>/dev/null ||
+        fail G-SCREENCAST-POINTER "Show Pointer on and off record the same at the pointer ($cast_on_off pixels differ)"
+    [ "$cast_off_plain" -le 4 ] 2>/dev/null ||
+        fail G-SCREENCAST-POINTER "with Show Pointer off something is drawn at the pointer ($cast_off_plain pixels off the plain color)"
+    [ "$cast_away" -le $((cast_w * cast_h / 200)) ] 2>/dev/null ||
+        fail G-SCREENCAST-POINTER "the two recordings differ away from the pointer ($cast_away pixels)"
+    kill "$COVER_PID" 2>/dev/null || true
+    wait "$COVER_PID" 2>/dev/null || true
+    COVER_PID=""
+    cstate ".focused == $cast_focus" "the focus back where it was" ||
+        fail G-SCREENCAST-POINTER "closing the still window did not give the focus back"
+    xdotool mousemove --window "$WID" "$cast_home_x" "$cast_home_y"
+    pass G-SCREENCAST-POINTER "Show Pointer on records the pointer ($cast_on_off pixels at it) and off leaves it out ($cast_off_plain); the rest of the picture is the same ($cast_away)"
+}
+
 # Screen sharing (#61): the portal's calls, a frame over PipeWire.
 if [ -n "$PW_PIDS" ] && command -v gst-launch-1.0 >/dev/null 2>&1; then
     "$PY" "$ROOT/scripts/lib/tuna-capture-security-client.py" >"$ARTIFACTS/capture-denial.log" 2>&1 ||
@@ -4799,6 +5102,7 @@ if [ -n "$PW_PIDS" ] && command -v gst-launch-1.0 >/dev/null 2>&1; then
     frames="${info##*,}"
     [ "${frames:-0}" -ge 2 ] 2>/dev/null || fail G-SCREENCAST-UI "the recording has ${frames:-no} frames"
     pass G-SCREENCAST-UI "the video switch records the selection ($info) to $(basename "$video") with GNOME's indicator"
+    screencast_pointer_gate
 
     # External D-Bus callers cannot borrow the shell's capture identity.
     reply="$(gdbus call --session --dest org.gnome.Shell.Screencast \

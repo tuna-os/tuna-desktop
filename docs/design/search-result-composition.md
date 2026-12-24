@@ -144,7 +144,9 @@ so a test does not assume backfilling.
   result row of the first **visible** provider section in provider
   order (the provider's app-icon button is skipped);
 - while the entry has the keys, that result has the `:selected` style
-  and the accessible SELECTED state, and Enter activates it;
+  and the accessible SELECTED state, and Enter activates it; a screen
+  reader hears its name once per query, about half a second after the
+  results settle;
 - once focus moves into the results, Enter activates the focused result
   instead.
 

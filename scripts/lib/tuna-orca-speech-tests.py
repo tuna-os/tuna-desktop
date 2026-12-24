@@ -84,6 +84,33 @@ class ProofCommands(unittest.TestCase):
         self.assertEqual(self.run_helper("count", "lock-type", "●"), (0, "2\n"))
 
 
+class OneOf(unittest.TestCase):
+    """`one-of` names the one result announced while the search was typed."""
+
+    def one_of(self, *lines, mark="search-type"):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "spoken.log"
+            path.write_text("\n".join(["=== search", "Grid Probe", "=== search-type", *lines, ""]), encoding="utf-8")
+            out, err = io.StringIO(), io.StringIO()
+            with redirect_stdout(out), redirect_stderr(err):
+                status = m.main(["tuna-orca-speech.py", "one-of", str(path), mark, "0",
+                                 "Speech Probe", "Grid Probe"])
+        return status, out.getvalue(), err.getvalue()
+
+    def test_either_name_passes_and_is_printed_also_when_repeated(self):
+        self.assertEqual(self.one_of("p", "Grid Probe", "r"), (0, "Grid Probe\n", ""))
+        self.assertEqual(self.one_of("e", "Speech Probe", "Speech Probe"), (0, "Speech Probe\n", ""))
+
+    def test_no_name_two_names_or_part_of_a_line_fail_with_what_was_said(self):
+        for lines in (["p", "e"], ["Grid Probe", "Speech Probe"], ["Grid Probe button"]):
+            with self.subTest(lines):
+                status, out, err = self.one_of(*lines)
+                self.assertEqual((status, out), (1, ""))
+                for line in lines:
+                    self.assertIn(f"\n  {line}\n", err)
+        self.assertEqual(self.one_of("Grid Probe", mark="never-marked")[0], 1)
+
+
 class WeekLater(unittest.TestCase):
     """`week-later` reads the calendar's two-digit day numbers a step apart."""
 
@@ -223,7 +250,7 @@ class Failures(unittest.TestCase):
             python = Path(tmp) / "python"
             python.write_text(
                 '#!/bin/sh\nlib="$1"; command="$2"; shift 2\n'
-                'if [ "$command" = expect ]; then log="$1"; mark="$2"; shift 3; set -- "$log" "$mark" 0 "$@"; fi\n'
+                'case "$command" in expect|one-of) log="$1"; mark="$2"; shift 3; set -- "$log" "$mark" 0 "$@" ;; esac\n'
                 f'exec "{sys.executable}" "$lib" "$command" "$@"\n', encoding="utf-8")
             python.chmod(0o755)
             setup = (
@@ -302,6 +329,41 @@ class Failures(unittest.TestCase):
                 self.assertEqual(found[0].split("%0A")[1:], [
                     line for name, lines in spoken.items()
                     for line in (f"=== {name}", *(lines or ["(silent)"]))])
+
+    def search(self, **heard):
+        """The search gate when Orca says `heard` instead at those steps."""
+        entry = ["Search", "entry", "Type to search."]
+        spoken = {
+            "search": entry, "search-type": [*"probe", "Grid Probe"],
+            "search-next": ["Speech Probe", "button."], "search-default": ["Grid Probe", "button."],
+            "search-clear": entry, "search-close": ["Beta button"],
+            **{k.replace("_", "-"): v for k, v in heard.items()}}
+        cases = "".join(f"{name}) printf '%s\\n' {' '.join(map(repr, lines))} ;;\n"
+                        for name, lines in spoken.items())
+        start = self.PROOF.index("# ---- G-ORCA-SPEECH-SEARCH")
+        block = self.PROOF[start:self.PROOF.index("# ---- ", start + 1)]
+        step = f'step() {{ {{ echo "=== $1"; case "$1" in {cases}esac; }} >>"$SPOKEN"; }}\n'
+        return self.shell(f"{self.function('said')}{step}type_echo() {{ step \"$2\"; }}\n{block}")
+
+    def test_the_search_gate_needs_the_default_announced_while_typing(self):
+        status, err, assertions = self.search()
+        self.assertEqual(status, 0, err)
+        self.assertTrue(assertions.startswith("G-ORCA-SPEECH-SEARCH pass "), assertions)
+        self.assertIn("then the default result 'Grid Probe'", assertions)
+        # Discovery order decides which app is the default.
+        self.assertEqual(self.search(
+            search_type=[*"probe", "Speech Probe"], search_next=["Grid Probe", "button."],
+            search_default=["Speech Probe", "button."])[0], 0)
+        for typed, reason in (
+                ([*"probe"], "typing did not announce one default result: after 'search-type'"),
+                ([*"probe", "Grid Probe", "Speech Probe"], "typing did not announce one default result"),
+                ([*"probe", "Speech Probe"], "typing announced [Speech Probe], but the default result is [Grid Probe]")):
+            with self.subTest(typed):
+                status, _, assertions = self.search(search_type=typed)
+                self.assertEqual(status, 1)
+                self.assertEqual(len(assertions.splitlines()), 1)
+                self.assertTrue(assertions.startswith("G-ORCA-SPEECH-SEARCH fail "), assertions)
+                self.assertIn(reason, assertions)
 
     def function(self, name):
         """The proof's shell function `name`."""

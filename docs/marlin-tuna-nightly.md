@@ -43,6 +43,9 @@ built from source, so new assertions still get a VM gate before release.
 The workflow interface (`--published`, `--tour`, `--soak` and the receipt
 helpers `strict_published_repeat` and `qualification_receipt`) must stay
 compatible with every release tag that a published image can ship.
+`--published --app-integration` is newer than some of those tags, so the
+workflow asks the checked-out harness for it first
+([below](#app-integration-boot-report-only)).
 The fixture requires every shipped package version to remain present
 unchanged. It therefore installs its packages against the package databases
 the image shipped with (`tuna-vm-published-pacman`), never a fresh
@@ -59,7 +62,8 @@ login.
 Since tunaOS#3438 (2026-10-20) the published flavor logs in through stock
 GDM: it ships no greetd, gtkgreet or `/etc/greetd` files. The fixture
 provisions the public `tuna-test` account and adds QEMU guest agent probes,
-a count-only GTK input client, the lifecycle's brightness, Date & Time and
+a count-only GTK input client, the app-integration boot's client fixtures
+and their local Flatpak repository, the lifecycle's brightness, Date & Time and
 Orca focus/speech probes (the same helpers as the current-build fixture),
 Disks and System Monitor for the existing application tour, plus serial
 capture. Its AccountsService record only lists the account in GDM's user
@@ -123,18 +127,46 @@ Tuna evidence; archival inventory is not current feature qualification.
 | Greeter | `V-GREETER-LIST`, `V-GDM-FALLBACK`, `V-GDM-LOGIN`, `V-DISPLAY-MANAGER` |
 | Session and portals | `V-CALENDAR`, `V-PORTAL`, `V-PORTAL-GNOME`, `V-PORTAL-SCREENSHOT`, `V-PORTAL-SCREENCAST` |
 | Lock and sleep | `V-LOCK`, `V-AUTH-FAIL-CLOSED`, `V-SLEEP-DELAY-INHIBITOR`, `V-SUSPEND-UNLOCKED`, `V-SUSPEND-MENU`, `V-SUSPEND-LOCKED-FRAME`, `V-SLEEP-AUTH-FAIL-CLOSED`, `V-SLEEP-FRESH-AUTH`, `V-LIFECYCLE` |
-| Bounded soak | `V-SOAK` and the startup checks on a sixth pristine boot ([soak](soak.md)) |
+| App integration (report-only) | `V-PICKER*` and the other [app-integration gates](testing/vm-proofs.md) on their own pristine boot, from the first release whose harness has it |
+| Bounded soak | `V-SOAK` and the startup checks on a separate pristine boot ([soak](soak.md)) |
 
 The VM profile is the existing q35/OVMF KVM guest: four CPUs, 6 GiB RAM,
 virtio VGA at 1280×800 and the existing 20 GiB raw disk. The daily workflow
 requires KVM rather than silently falling back to emulation. It also runs
 on pull requests that change the workflow, fixture or harness.
 
-After the qualification boots, a sixth pristine boot runs the bounded
+### App-integration boot (report-only)
+
+After the five qualification boots, one more pristine boot of the same disk
+runs `scripts/tuna-vm-lane --published --app-integration` from the release
+harness, capped at 30 minutes: the file-picker parenting, lock, second-output
+and Flatpak document-grant gates (`V-PICKER`, `V-PICKER-LOCKED`,
+`V-PICKER-OUTPUTS`, `V-PICKER-FLATPAK`, #404) and the rest of that boot's
+[gates](testing/vm-proofs.md). The fixture layer adds only the CI clients;
+Nautilus, the portals, Flatpak, Xwayland and IBus must be the image's own.
+`V-PROTOCOL-CLIENTS` always fails here: its client is built from the tested
+commit for the `marlin-vm` job only, and a missing client is never a pass.
+
+It runs from the first release that contains this wiring. The harness of
+`v1.0.0-beta.4` and earlier cannot run it: the workflow finds that its
+`Containerfile.published` does not install `tuna-vm-app-integration`, skips
+the boot and writes `not run: harness <tag> has no published app-integration
+boot` to the job summary, which is not a pass. **No published run of this
+boot has happened yet**, so the step is report-only: a failure does not fail
+the job. Its verdicts, failures included, have their own table in the job
+summary and their own `app_integration` section in `qualification.json`
+(`status`, `checks` and the boot's policy fields). They are never part of
+`checks` or the strict five-boot repeat. The boot's files are the
+`published-marlin-tuna-app-integration-<run id>` artifact.
+
+### Bounded soak
+
+After that, a separate pristine boot runs the bounded
 [VM soak](soak.md): 3000 s of memory sampling and native frame pacing
 (900 s on pull requests), published as the
 `published-marlin-tuna-soak-<run id>` artifact with a summary of memory and
-frame pacing over time. The job allows 150 minutes for both.
+frame pacing over time. The job allows 180 minutes for all of these
+boots.
 
 The artifact records the digest under test, fixture image identity, shipped
 package version and hashes, harness commit (the workflow commit),
@@ -178,7 +210,8 @@ including both actual panel clock-change gates on the final lifecycle boot,
 must pass. The first four boots prove startup; only the fifth runs the
 tour/lifecycle. No final-only gate is claimed on an earlier boot. Old
 all-pass compatibility receipts lacking these fields are not strict evidence.
-The separate sixth soak receipt records its own actual boot policy.
+The separate app-integration and soak receipts record their own actual boot
+policy.
 
 `qualification.json` and the job summary list every check with its result
 for that digest. A failure also writes `failure.json` with the run URL,
@@ -186,7 +219,8 @@ digest and a bounded journal excerpt containing only lifecycle/health
 markers; it is retained with the other evidence instead of sending
 messages or filing issues.
 
-These checks do not qualify physical hardware or output hotplug, and the
+These checks do not qualify physical hardware or physical output hotplug (the
+app-integration boot hotplugs a virtual head), and the
 bounded soak is not the [24-hour soak](soak.md#endurance-soak-reports).
 
 Source references: [TunaOS GDM switch for Tuna flavors](https://github.com/tuna-os/tunaOS/blob/main/experiences/tuna/README.md),
