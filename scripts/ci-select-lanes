@@ -473,6 +473,8 @@ OWNED = [
     ("scripts/lib/tuna-transient-motion-reference-tests.py", ["desktop-proofs"]),
     ("scripts/lib/tuna-transient-motion-tests.mjs", ["desktop-proofs"]),
     ("tests/gnome-reference/transient-motion.js", ["desktop-proofs"]),
+    # What it measured: G-TRANSIENT-CLOSE-CLOCK compares the menu close with it.
+    ("tests/gnome-reference/transient-motion-reference.json", ["desktop-proofs", "gtk-shell"]),
     ("scripts/tuna-shield-motion-reference", ["desktop-proofs"]),
     ("scripts/lib/tuna-shield-motion-reference-tests.py", ["desktop-proofs"]),
     ("scripts/lib/tuna-shield-motion-tests.mjs", ["desktop-proofs"]),
