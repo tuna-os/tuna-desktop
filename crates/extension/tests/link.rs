@@ -51,7 +51,10 @@ fn extension_outlives_the_shell_and_contributions_reappear() {
         .unwrap();
     let pid = launched.child.id();
     let mut hub = Hub::new();
-    hub.insert(Session::new(&m, &BTreeSet::new(), Instant::now()));
+    hub.insert(
+        Session::new(&m, &BTreeSet::new(), Instant::now()),
+        launched.sandbox,
+    );
     let mut frames = FrameReader::new();
 
     // The broker pumps the extension until it has drawn its toggle.
