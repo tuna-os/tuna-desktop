@@ -469,6 +469,7 @@ class Selection(unittest.TestCase):
         self.assertEqual(pr("scripts/lib/vm_lock_smartcard.py"), ["arch-package", "marlin-vm"])
         self.assertEqual(pr("scripts/lib/vm_lock_keyring.py"), ["arch-package", "marlin-vm"])
         self.assertEqual(pr("scripts/lib/vm_lock_user_switch.py"), ["arch-package", "marlin-vm"])
+        self.assertEqual(pr("scripts/lib/vm_lock_second_user.py"), ["arch-package", "marlin-vm"])
         # The fprintd mock serves the nested lock proof and V-LOCK-FPRINT,
         # whichever lanes the rotation would pick.
         for run in range(len(m.ROTATION)):
@@ -476,6 +477,7 @@ class Selection(unittest.TestCase):
                              ["desktop-proofs", "gtk-shell", "arch-package", "marlin-vm"])
         self.assertEqual(pr("scripts/lib/vm_retention.py"), ["arch-package", "marlin-vm"])
         self.assertEqual(pr("scripts/lib/vm_datetime_persist.py"), ["arch-package", "marlin-vm"])
+        self.assertEqual(pr("scripts/lib/vm_multitasking.py"), ["arch-package", "marlin-vm"])
         self.assertEqual(pr("scripts/lib/vm_focus_persist.py"), ["arch-package", "marlin-vm"])
         self.assertEqual(pr("scripts/lib/vm_background_persist.py"), ["arch-package", "marlin-vm"])
         self.assertEqual(pr("scripts/lib/vm_custom_shortcuts.py"), ["arch-package", "marlin-vm"])
@@ -980,7 +982,9 @@ class Selection(unittest.TestCase):
         for path in ("crates/clouddrive/src/drive.rs",
                      "crates/clouddrive/src/main.rs",
                      "crates/clouddrive/tests/contract.rs",
-                     "share/systemd/user/tuna-clouddrive.service"):
+                     "share/systemd/user/tuna-clouddrive.service",
+                     "share/gnome-shell/search-providers/org.tuna.CloudDrive.search-provider.ini",
+                     "share/applications/org.tuna.CloudDrive.desktop"):
             for run in range(len(m.ROTATION)):
                 with self.subTest(path=path, run=run):
                     lanes = pr(path, run=run)
@@ -1004,8 +1008,11 @@ class Selection(unittest.TestCase):
     def test_assist_runs_the_lane_that_proves_its_contract(self):
         # #1825: G-ASSIST-* run in desktop-proofs; nothing installs the
         # library, so no other lane sees it.
+        # G-ASSIST-LAN-* (ADR 0023 step 3a) run there too.
         for path in ("crates/assist/src/invitation.rs",
-                     "crates/assist/tests/contract.rs"):
+                     "crates/assist/tests/contract.rs",
+                     "crates/assisted/src/host.rs",
+                     "crates/assisted/tests/contract.rs"):
             for run in range(len(m.ROTATION)):
                 with self.subTest(path=path, run=run):
                     self.assertIn('desktop-proofs', pr(path, run=run))

@@ -4,6 +4,7 @@ exclude = ["third-party/reis", "third-party/smithay"]
 members = [
     "crates/agent",
     "crates/assist",
+    "crates/assisted",
     "crates/auth-prompt",
     "crates/background",
     "crates/backlight",

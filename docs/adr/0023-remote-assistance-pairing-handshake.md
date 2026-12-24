@@ -13,8 +13,9 @@
   [design](../design/remote-assist.md)
 
 Delivery step 1, the handshake library in `crates/assist`, and step 2, the signing method in
-`tuna-identityd`, are built. Step 3, the LAN service, is not: nothing is networked or visible to a
-user, and with no `tuna-assisted` installed the signing method refuses every caller. The
+`tuna-identityd`, are built. Step 3, the LAN service, ships in parts, and only 3a, the transport
+library in `crates/assisted`, is built: nothing is installed or visible to a user, and with no
+`tuna-assisted` binary the signing method refuses every caller. The
 review was done by Claude at the maintainer's request; it is [not an independent audit by a
 person](#security-review). Facts about crates and specifications were read on 2026-12-23 from
 crates.io, the published crate source, the RFC Editor, the IETF datatracker and the Arch, Fedora and
@@ -315,13 +316,29 @@ configuration.
    installs `tuna-assisted`. Its code needs a security review before it merges.
    Tests: the exact signed bytes, bad lengths and
    roles, a refused caller, and no overlap with binding signatures.
-3. **The `tuna-assisted` service** with LAN discovery. Its code needs a security review before it
-   merges. Tests: message 1 as early data is not read, a new helper endpoint key in each run, relay
-   URLs and addresses outside the local subnets dropped, the cap on hosts, and the warning for one
-   identifier with two endpoint keys. A CI proof runs two instances on an isolated
-   network: they pair and a wrong code does not. A packet capture shows no relay, unicast DNS or
-   gateway traffic, only requirement 6's fields in the host's mDNS records, no record once the
-   invitation stops waiting, and only queries from the helper.
+3. **The `tuna-assisted` service** with LAN discovery, in three parts. Each needs its own security
+   review before it merges.
+   - **3a. The transport**, a library in `crates/assisted` (built; not installed). Tests: a pairing
+     and a wrong code over loopback, message 1 as early data is not read, the limits, a new helper
+     endpoint key in each run, relay URLs and addresses outside the local subnets dropped, the cap
+     on hosts, and the warning for one identifier with two endpoint keys.
+   - **3b. mDNS discovery and the service**, with `org.tunaos.Assist1` and signing through
+     `tuna-identityd`.
+   - **3c. Installation and the proof on an isolated network**: two instances pair and a wrong code
+     does not. A packet capture shows no relay, unicast DNS or gateway traffic, only requirement 6's
+     fields in the host's mDNS records, no record once the invitation stops waiting, and only
+     queries from the helper.
+
+### Limits of step 3a
+
+- **NAT traversal stays on.** iroh 1.7.0 ignores a request for fewer than 8 traversal addresses, so
+  it cannot be switched off. A peer on a connection, before it has proved the code, can give the
+  other side addresses to probe, and requirement 13's filter does not see them. This comes from
+  reading the source; no test covers it. Step 3c's capture must check it with such a peer, and the
+  review of 3a must say whether it is acceptable.
+- **Early data.** A server connection taken after its handshake does not say which streams began
+  as early data. The host relies on never taking a connection before then: the data of a replayed
+  handshake is never read.
 
 ## Consequences
 

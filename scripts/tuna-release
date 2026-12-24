@@ -98,6 +98,12 @@ install -Dm0644 share/applications/org.tuna.Extensions.desktop \
     "$STAGE/usr/share/applications/org.tuna.Extensions.desktop"
 install -Dm0644 share/gnome-shell/search-providers/org.tuna.Extensions.search-provider.ini \
     "$STAGE/usr/share/gnome-shell/search-providers/org.tuna.Extensions.search-provider.ini"
+# Cloud drive files in overview search (#1978). No activation file: nothing
+# starts the service.
+install -Dm0644 share/applications/org.tuna.CloudDrive.desktop \
+    "$STAGE/usr/share/applications/org.tuna.CloudDrive.desktop"
+install -Dm0644 share/gnome-shell/search-providers/org.tuna.CloudDrive.search-provider.ini \
+    "$STAGE/usr/share/gnome-shell/search-providers/org.tuna.CloudDrive.search-provider.ini"
 install -Dm0644 share/dbus-1/services/org.tuna.Extensions.service \
     "$STAGE/usr/share/dbus-1/services/org.tuna.Extensions.service"
 # Extension ports (docs/extension-ports.md): one binary and manifest per

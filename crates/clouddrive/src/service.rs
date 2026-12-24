@@ -76,6 +76,7 @@ pub enum Error {
     NoVersions(String),
     WebOnly(String),
     Offline(String),
+    HeldChanged(String),
     Failed(String),
 }
 
@@ -89,6 +90,7 @@ impl From<DriveError> for Error {
             DriveError::NoWebUrl => Self::NoWebUrl(text),
             DriveError::NoVersions => Self::NoVersions(text),
             DriveError::WebOnly => Self::WebOnly(text),
+            DriveError::HeldChanged => Self::HeldChanged(text),
             DriveError::Engine(EngineError::Offline) => Self::Offline(text),
             DriveError::Held | DriveError::Engine(_) | DriveError::Local(_) => Self::Failed(text),
         }
@@ -284,6 +286,23 @@ impl Shared {
         })
     }
 
+    /// The folder with exactly this root.
+    fn folder(&self, root: &str) -> Option<Arc<Served>> {
+        let state = lock(&self.state);
+        let mut folders = state.entries.iter().map(|entry| &entry.served);
+        folders.find(|served| served.folder.root == root).cloned()
+    }
+
+    /// Wakes the worker of a drive, if it has one, as the end of a pause does.
+    fn sync_soon(&self, served: &Arc<Served>) {
+        let state = lock(&self.state);
+        let mut entries = state.entries.iter();
+        let entry = entries.find(|entry| Arc::ptr_eq(&entry.served, served));
+        if let Some(alarm) = entry.and_then(|entry| entry.alarm.as_ref()) {
+            alarm.resume();
+        }
+    }
+
     /// Runs `work` on a drive. Signals its events, unless the folder was
     /// removed, and the overall status after each of them and at the end: a
     /// file that is gone or a service that is offline changes it without an
@@ -457,6 +476,34 @@ impl CloudDrive {
         folders
             .map(|folder| (folder.name.clone(), folder.root.clone()))
             .collect()
+    }
+
+    /// The files of the folder `root` that are held because they may belong to
+    /// another account, sorted, as its last completed sync found them. Empty
+    /// before one.
+    async fn list_held(&self, root: String) -> Result<Vec<String>, Error> {
+        let served = self.0.folder(&root).ok_or(DriveError::InvalidPath)?;
+        let held = served.folder.drive.held_files().unwrap_or_default();
+        Ok(held.iter().map(|path| format!("{root}/{path}")).collect())
+    }
+
+    /// The held files belong to the account of the folder `root`: syncs them.
+    /// `paths` must be those `ListHeld` returns, so that nobody accepts a list
+    /// they were not shown.
+    async fn accept_local_files(&self, root: String, paths: Vec<String>) -> Result<(), Error> {
+        let shared = self.0.clone();
+        let result = blocking::unblock(move || {
+            let served = shared.folder(&root).ok_or(DriveError::InvalidPath)?;
+            let relative: Option<Vec<String>> = paths
+                .iter()
+                .map(|path| served.folder.relative(path).map(str::to_owned))
+                .collect();
+            let relative = relative.ok_or(DriveError::HeldChanged)?;
+            served.folder.drive.accept_held_files(&relative)?;
+            shared.sync_soon(&served);
+            Ok::<_, DriveError>(())
+        });
+        Ok(result.await?)
     }
 
     /// `online-only`, `syncing`, `synced`, `web-only` or `error`.
