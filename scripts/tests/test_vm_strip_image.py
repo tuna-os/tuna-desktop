@@ -13,7 +13,8 @@ import unittest
 from unittest import mock
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'lib'))
-from vm_strip_image import admission, canonical_image_id, fixture_members, inspection_program
+from vm_strip_image import (GEOCLUE_POLICY, admission, canonical_image_id, fixture_members, inspected_members,
+                            inspection_program, published_admission, validate_published)
 from maintained_media import INVENTORY
 
 
@@ -313,6 +314,89 @@ class Tests(unittest.TestCase):
             (root / 'scripts/lib/tuna-explicit-sync-client.c').write_bytes(b'modified')
             with self.assertRaisesRegex(ValueError, 'protocol build inputs'):
                 admission(package, observed, *args, fixture='explicit-sync')
+
+    def published(self):
+        """A published receipt over this checkout's real fixture files."""
+        root = Path(__file__).resolve().parents[2]
+        members = {}
+        for name in inspected_members('autotz'):
+            source = fixture_members('autotz').get(name, 'packaging/marlin/vm-lane/' + Path(name).name)
+            members[name] = ('a' * 64 if name.startswith('/usr/bin/') or name == GEOCLUE_POLICY
+                             else hashlib.sha256((root / source).read_bytes()).hexdigest())
+        observed = {'schema': 1, 'image_id': 'sha256:' + 'c' * 64, 'member_sha256': members}
+        arguments = {'root': root, 'commit': 'b' * 40, 'harness_commit': 'd' * 40,
+                     'image_id': observed['image_id'],
+                     'base_image': 'ghcr.io/tuna-os/marlin@sha256:' + 'e' * 64,
+                     'package': 'tuna-desktop 1.0.0beta.5-1'}
+        return observed, arguments
+
+    def test_published_admission_names_the_package_and_never_a_package_digest(self):
+        observed, arguments = self.published()
+        receipt = published_admission(observed, **arguments)
+        self.assertEqual(receipt['acquisition'], 'published')
+        self.assertEqual(receipt['package'], {'name': 'tuna-desktop', 'version': '1.0.0beta.5-1'})
+        self.assertNotIn('package_sha256', receipt)
+        self.assertEqual(receipt['member_sha256'], observed['member_sha256'])
+        self.assertIs(receipt['installed_signed_release_qualified'], False)
+        self.assertNotIn('current-build', receipt['scope'])
+        validate_published(receipt)
+
+    def test_published_admission_refuses_incomplete_or_altered_images(self):
+        observed, arguments = self.published()
+        for name in observed['member_sha256']:
+            missing = copy.deepcopy(observed)
+            del missing['member_sha256'][name]
+            with self.subTest(missing=name), self.assertRaises(ValueError):
+                published_admission(missing, **arguments)
+            if name.startswith('/usr/bin/') or name == GEOCLUE_POLICY:
+                continue  # the image's own bytes: recorded, not compared
+            altered = copy.deepcopy(observed)
+            altered['member_sha256'][name] = 'f' * 64
+            with self.subTest(altered=name), self.assertRaises(ValueError):
+                published_admission(altered, **arguments)
+        for key, value in (('image_id', 'sha256:' + 'f' * 64), ('image_id', 'c' * 64), ('commit', 'main'),
+                           ('harness_commit', ''), ('base_image', 'ghcr.io/tuna-os/marlin:tuna'),
+                           ('package', 'tuna-desktop'), ('package', 'roost 1.0-1')):
+            with self.subTest(key=key, value=value), self.assertRaises(ValueError):
+                published_admission(observed, **{**arguments, key: value})
+
+    def test_malformed_published_receipts_are_refused(self):
+        observed, arguments = self.published()
+        receipt = published_admission(observed, **arguments)
+        for change in ({'package_sha256': 'b' * 64}, {'acquisition': 'source-built'}, {'schema': 2},
+                       {'installed_signed_release_qualified': True}, {'package': 'tuna-desktop 1.0-1'},
+                       {'package': {'name': 'tuna-desktop'}}, {'member_sha256': {}},
+                       {'member_sha256': {**receipt['member_sha256'], '/usr/bin/tuna-compositor': None}},
+                       {'base_image': None}, {'commit': None}, {'scope': 'current-build'}):
+            with self.subTest(change=change), self.assertRaises(ValueError):
+                validate_published({**receipt, **change})
+        for key in receipt:
+            with self.subTest(missing=key), self.assertRaises(ValueError):
+                validate_published({name: value for name, value in receipt.items() if name != key})
+        for value in (None, [], 'published'):
+            with self.assertRaises(ValueError):
+                validate_published(value)
+
+    def test_the_published_receipt_command_binds_the_executing_harness(self):
+        root = Path(__file__).resolve().parents[2]
+        head = subprocess.check_output(['git', 'rev-parse', 'HEAD'], cwd=root, text=True).strip()
+        observed, arguments = self.published()
+        with tempfile.TemporaryDirectory() as scratch:
+            source, out = Path(scratch, 'observed.json'), Path(scratch, 'receipt.json')
+            source.write_text(json.dumps(observed))
+            command = [sys.executable, str(root / 'scripts/tuna-vm-strip-image'), '--fixture', 'autotz', '--published',
+                       '--observed', str(source), '--commit', arguments['commit'],
+                       '--image-id', arguments['image_id'], '--base-image', arguments['base_image'],
+                       '--shipped-package', arguments['package'], '--out', str(out)]
+            for refused in (['--capture-commit', 'd' * 40], ['--capture-commit', head, '--package', 'x.pkg.tar.zst'],
+                            ['--capture-commit', head, '--fixture', 'colour']):
+                with self.subTest(refused=refused):
+                    self.assertNotEqual(subprocess.run(command + refused, capture_output=True).returncode, 0)
+                    self.assertFalse(out.exists())
+            subprocess.run(command + ['--capture-commit', head], check=True, capture_output=True)
+            receipt = json.loads(out.read_text())
+            validate_published(receipt)
+            self.assertEqual(receipt['harness_commit'], head)
 
     def test_unknown_privileged_fixture_is_rejected(self):
         with self.assertRaises(ValueError):

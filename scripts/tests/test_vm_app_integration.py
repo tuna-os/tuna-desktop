@@ -1,5 +1,6 @@
 """V-SWITCH-MONITOR gate logic on a simulated guest; no VM or QEMU."""
 import copy
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -2561,8 +2562,8 @@ class Pick(unittest.TestCase):
 
 
 class PublishedNightly(unittest.TestCase):
-    """marlin-tuna-nightly.yml's report-only app-integration boot (#404), run
-    from the workflow's own step scripts on a scratch runner; no VM."""
+    """marlin-tuna-nightly.yml's report-only app-integration (#404) and
+    automatic time zone (#359) boots, run from the workflow's own step scripts on a scratch runner; no VM."""
     ROOT = Path(__file__).resolve().parents[2]
     TAG = 'v1.0.0-beta.9'
 
@@ -2592,15 +2593,16 @@ class PublishedNightly(unittest.TestCase):
                        timeout=60, env={**os.environ, **{k: str(v) for k, v in paths.items()}, **env})
         return {name: path.read_text() for name, path in paths.items()}
 
-    def supported(self, containerfile):
+    def supported(self, containerfile, boot='app-integration'):
         lane = self.work / 'release-harness/packaging/marlin/vm-lane'
         lane.mkdir(parents=True, exist_ok=True)
         (lane / 'Containerfile.published').write_text(containerfile)
-        return self.shell(self.step('id: app-integration-support\n'))['GITHUB_OUTPUT']
+        return self.shell(self.step(f'id: {boot}-support\n'))['GITHUB_OUTPUT']
 
-    def publish(self, supported, outcome, assertions=None):
+    def publish(self, supported, outcome, assertions=None, boot='app-integration'):
+        boots = {'app-integration': ('false', 'skipped'), 'autotz': ('false', 'skipped'), boot: (supported, outcome)}
         if assertions is not None:
-            out = self.work / 'published-vm-app-integration'
+            out = self.work / f'published-vm-{boot}'
             out.mkdir(exist_ok=True)
             (out / 'assertions.txt').write_text(assertions)
             (out / 'manifest.json').write_text(json.dumps({
@@ -2610,7 +2612,10 @@ class PublishedNightly(unittest.TestCase):
         lifecycle.mkdir(exist_ok=True)
         (lifecycle / 'assertions.txt').write_text('V-LIFECYCLE pass boot 5 of 5\n')
         summary = self.shell(self.step('name: Publish per-check results'), RUN_ID='7', RUN_URL='https://example.invalid/7',
-                             APP_INTEGRATION_SUPPORTED=supported, APP_INTEGRATION_OUTCOME=outcome)['GITHUB_STEP_SUMMARY']
+                             APP_INTEGRATION_SUPPORTED=boots['app-integration'][0],
+                             APP_INTEGRATION_OUTCOME=boots['app-integration'][1],
+                             AUTOTZ_SUPPORTED=boots['autotz'][0],
+                             AUTOTZ_OUTCOME=boots['autotz'][1])['GITHUB_STEP_SUMMARY']
         return json.loads((lifecycle / 'qualification.json').read_text()), summary
 
     def test_the_boot_runs_the_release_harness_on_the_installed_disk(self):
@@ -2675,6 +2680,98 @@ class PublishedNightly(unittest.TestCase):
         results, summary = self.publish('true', 'failure')
         self.assertTrue(results['app_integration']['status'].startswith('fail: '))
         self.assertIn('**FAIL**', summary.split('## App-integration boot (report-only)')[1])
+
+    AUTOTZ_TITLE = '## Automatic time zone boot (report-only)'
+    AUTOTZ_PASS = 'V-GDM-LOGIN pass typed\nV-AUTOTZ pass zone | followed\nV-NIGHT-LIGHT-GEOCLUE pass fix\n'
+
+    def test_the_autotz_boot_runs_the_release_harness_with_an_image_receipt(self):
+        boot = self.step('id: autotz\n')
+        self.assertIn('release-harness/scripts/tuna-vm-lane --profile autotz --disk /mnt/vm/disk.raw '
+                      '--out published-vm-autotz', boot)
+        for flag in ('--published', '--require-kvm', '--strip-image /mnt/vm/published-autotz-receipt.json'):
+            self.assertRegex(boot, rf'{flag}(?=\s)')
+        self.assertNotRegex(boot, r'--(tour|boots|soak|app-integration)')
+        self.assertIn("if: ${{ !cancelled() && steps.disk.outcome == 'success' && "
+                      "steps.autotz-support.outputs.supported == 'true' }}", boot)
+        self.assertIn('continue-on-error: true', boot)
+        self.assertIn('timeout-minutes: 20\n', boot)
+        metas = lambda step: re.findall(r'--meta "([^"]+)"', step)
+        self.assertEqual(metas(boot), metas(self.step('--boots 5'))
+                         + ['shipped_source_commit=$(cat /mnt/vm/source-commit)'])
+        # The receipt is read from the fixture image, before the disk step
+        # removes every image, and cannot fail the strict qualification.
+        receipt = self.step('id: autotz-support\n')
+        self.assertIn('continue-on-error: true', receipt)
+        order = [self.steps.index(self.step(marker)) for marker in
+                 ('podman build -f release-harness', 'id: autotz-support\n', 'podman rmi -a -f',
+                  'id: app-integration\n', 'id: autotz\n', 'id: soak\n')]
+        self.assertEqual(order, sorted(order))
+        upload = self.step('name: published-marlin-tuna-autotz-')
+        self.assertIn('path: published-vm-autotz/', upload)
+        self.assertIn("steps.autotz.outcome != 'skipped'", upload)
+        self.assertIn('retention-days: 30', upload)
+
+    def test_the_published_receipt_is_made_only_for_a_harness_with_the_boot(self):
+        root = self.ROOT
+        fixture = (root / 'packaging/marlin/vm-lane/Containerfile.published').read_text()
+        old = re.sub(r'(?m)^COPY .*tuna-native-session/\n', '', fixture)
+        self.assertNotEqual(old, fixture)
+        self.assertEqual(self.supported(old, 'autotz'), 'supported=false\n')
+        self.assertFalse((self.vm / 'published-autotz-receipt.json').exists())
+        # The real helper over a stand-in for podman, which prints what the
+        # inspection program would read from the image.
+        from vm_strip_image import GEOCLUE_POLICY, fixture_members, inspected_members, validate_published
+        head = subprocess.check_output(['git', 'rev-parse', 'HEAD'], cwd=root, text=True).strip()
+        members = {}
+        for name in inspected_members('autotz'):
+            source = root / fixture_members('autotz').get(name, 'packaging/marlin/vm-lane/' + Path(name).name)
+            members[name] = ('a' * 64 if name.startswith('/usr/bin/') or name == GEOCLUE_POLICY
+                             else hashlib.sha256(source.read_bytes()).hexdigest())
+        tools = self.work / 'bin'
+        tools.mkdir()
+        (self.work / 'observed.json').write_text(json.dumps(
+            {'schema': 1, 'image_id': 'sha256:' + 'c' * 64, 'member_sha256': members}))
+        (tools / 'sudo').write_text(f'#!/bin/sh\n[ "$2" = run ] || exit 0\ncat > /dev/null\ncat {self.work}/observed.json\n')
+        (tools / 'sudo').chmod(0o755)
+        for name, value in (('fixture-image-id', 'c' * 64), ('source-commit', 'b' * 40), ('harness-commit', head),
+                            ('published-digest', 'sha256:' + 'e' * 64), ('shipped-package', 'tuna-desktop 1.0.0beta.9-1')):
+            (self.vm / name).write_text(value + '\n')
+        with mock.patch.dict(os.environ, PATH=f"{tools}:{os.environ['PATH']}", GITHUB_RUN_ID='7', GITHUB_RUN_ATTEMPT='1'):
+            self.assertEqual(self.supported(fixture, 'autotz'), 'supported=true\n')
+        receipt = json.loads((self.vm / 'published-autotz-receipt.json').read_text())
+        validate_published(receipt)
+        self.assertEqual((receipt['commit'], receipt['harness_commit'], receipt['image_id']),
+                         ('b' * 40, head, 'sha256:' + 'c' * 64))
+
+    def test_an_old_harness_has_no_automatic_time_zone_verdict(self):
+        results, summary = self.publish('false', 'skipped', boot='autotz')
+        line = f'not run: harness {self.TAG} has no published automatic time zone boot'
+        self.assertIn(line, summary.split(self.AUTOTZ_TITLE)[1])
+        self.assertEqual((results['automatic_timezone']['status'], results['automatic_timezone']['checks']), (line, {}))
+        results, _ = self.publish('', 'skipped', boot='autotz')
+        self.assertTrue(results['automatic_timezone']['status'].startswith('not run: no installed disk'))
+
+    def test_automatic_time_zone_verdicts_stay_out_of_the_strict_checks(self):
+        results, summary = self.publish('true', 'success', self.AUTOTZ_PASS, boot='autotz')
+        section = results['automatic_timezone']
+        self.assertEqual((section['status'], section['report_only'], section['acquisition']), ('pass', True, 'published'))
+        self.assertEqual(section['artifact'], 'published-marlin-tuna-autotz-7')
+        self.assertEqual(set(results['checks']), {'V-LIFECYCLE', 'V-STRICT-PUBLISHED-REPEAT'})
+        strict, table = summary.split(self.AUTOTZ_TITLE)
+        self.assertNotIn('V-AUTOTZ', strict)
+        self.assertIn('| V-AUTOTZ | pass | zone \\| followed |', table)
+        failed = self.AUTOTZ_PASS.replace('V-AUTOTZ pass', 'V-AUTOTZ fail')
+        results, summary = self.publish('true', 'failure', failed, boot='autotz')
+        self.assertEqual(results['automatic_timezone']['status'], 'fail')
+        self.assertIn('| V-AUTOTZ | **FAIL** |', summary.split(self.AUTOTZ_TITLE)[1])
+
+    def test_a_boot_without_an_automatic_time_zone_verdict_is_a_failure(self):
+        for outcome, assertions in (('failure', None), ('cancelled', None), ('success', 'V-GDM-LOGIN pass typed\n'),
+                                    ('success', 'V-AUTOTZ pass zone\n')):
+            with self.subTest(outcome=outcome, assertions=assertions):
+                results, summary = self.publish('true', outcome, assertions, boot='autotz')
+                self.assertTrue(results['automatic_timezone']['status'].startswith('fail: '))
+                self.assertIn('**FAIL**', summary.split(self.AUTOTZ_TITLE)[1])
 
 
 if __name__ == '__main__':
