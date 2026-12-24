@@ -1,0 +1,475 @@
+"""V-LOCK-FPRINT's judgement, its drive against a scripted session, and the
+guest operations around the fprintd mock; no VM."""
+import ast
+import copy
+import json
+import os
+import pathlib
+import re
+import shutil
+import socket
+import subprocess
+import sys
+import tempfile
+import threading
+import unittest
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import patch
+sys.dont_write_bytecode = True
+ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / "scripts/lib"))
+import vm_lock_fprint as gate
+
+GUEST = ROOT / "packaging/marlin/vm-lane/tuna-vm-lifecycle"
+LANE = ROOT / "scripts/tuna-vm-lane"
+FAST = {"LOCK_TIMEOUT": 0.05, "CLAIM_TIMEOUT": 0.05, "HOLD": 0.03, "MIN_HOLD": 0.02, "RESTART_TIMEOUT": 0.1,
+        "UNLOCK_TIMEOUT": 0.05, "RECOVER_TIMEOUT": 0.1, "WAKE_INTERVAL": 0.01, "POLL": 0.002}
+WORKER = {"pid": 4100, "uid": 0, "comm": "gdm-session-wor", "exe": "/usr/lib/gdm-session-worker", "pam_fprintd": True}
+
+
+class Session:
+    """A locked session, GDM's worker with pam_fprintd and the fprintd mock,
+    plus the faults the gate must catch."""
+
+    def __init__(self, fault=None):
+        self.fault = fault
+        self.locked = self.curtain = self.claimed = self.verifying = self.running = False
+        self.enrolled, self.counts, self.actions = True, {}, []
+        self.passwords, self.keyed, self.serial = [], [], 0
+        self.power_save_mode = 3 if fault == "dark" else 0
+
+    # The machine's keyboard.
+    def keys(self, *keys):
+        self.keyed.append(keys)
+        if keys == ("meta_l", "l") and self.fault != "never-locks":
+            self.locked, self.curtain = True, True
+        elif keys == ("esc",) and self.locked and self.curtain:
+            self.curtain = False
+            self.begin()
+        elif keys == ("ctrl",):
+            self.power_save_mode = 0
+
+    def count(self, member):
+        self.counts[member] = self.counts.get(member, 0) + 1
+
+    def begin(self):
+        if self.fault != "never-asks":
+            self.count("ListEnrolledFingers")
+        if self.fault == "never-claims" or not (self.enrolled or self.fault == "claims-without-prints"):
+            return
+        self.count("Claim")
+        self.count("VerifyStart")
+        self.claimed = self.verifying = True
+
+    def unlock(self):
+        self.locked = False
+        if self.fault != "keeps-claim":
+            self.claimed = self.verifying = False
+
+    def serial_mark(self):
+        self.serial += 100
+        return self.serial
+
+    def answer_password(self, mark):
+        self.passwords.append(("question", mark))
+        if self.curtain or self.fault == "no-question":
+            return None
+        if self.fault != "password-refused":
+            self.unlock()
+        return 7
+
+    def password_unlock(self):
+        self.passwords.append(("clock", None))
+        self.unlock()
+
+    def claimant(self):
+        if not self.claimed:
+            return None
+        return {"compositor-claims": WORKER | {"uid": 1000, "exe": "/usr/bin/tuna-compositor", "pam_fprintd": False},
+                "helper-claims": WORKER | {"uid": 1000, "exe": "/usr/bin/tuna-compositor"},
+                "module-not-mapped": WORKER | {"pam_fprintd": False},
+                "claimant-gone": None}.get(self.fault, WORKER)
+
+    def run(self, action, *arguments, timeout=30):
+        self.actions.append(action)
+        if action == "inventory":
+            return {"state": {"locked": self.locked, "power_save_mode": self.power_save_mode}}
+        if action == "fprint-start":
+            if self.fault == "start-fails":
+                return {"fixture_error": "RuntimeError: /usr/lib/security/pam_fprintd.so is not installed"}
+            self.running = True
+            return {"package": "fprintd 1.94.5-1", "shipped": False, "pam_service": "/usr/lib/pam.d/gdm-fingerprint"}
+        if action == "fprint-stop":
+            self.running = self.claimed = self.verifying = False
+            if self.fault == "stop-times-out":
+                raise TimeoutError("guest agent")
+            restored = self.fault != "not-restored"
+            return {"restored": restored, "errors": [] if restored else ["fprintd.service is still masked"]}
+        if not self.running:
+            return {"fixture_error": "FileNotFoundError: control"}
+        if action == "fprint-press":
+            if not self.verifying:
+                return {"fixture_error": "RuntimeError: NotVerifying"}
+            if arguments == ("verify-match",):
+                if self.fault != "match-stays-locked":
+                    self.unlock()
+            elif self.fault == "no-match-unlocks":
+                self.unlock()
+            elif self.fault == "gives-up":
+                self.verifying = False
+            else:
+                self.count("VerifyStart")
+        elif action == "fprint-enrolled":
+            self.enrolled = arguments == ("true",)
+        else:
+            assert action == "fprint-state", action
+        return {"state": {"claimed": self.claimed, "action": "verify" if self.verifying else None,
+                          "verify_done": False, "counts": dict(self.counts),
+                          "enrolled": ["right-index-finger"] if self.enrolled else []},
+                "claimant": self.claimant(), "locked": self.locked,
+                "log": [{"kind": "call", "member": "Claim"}]}
+
+
+class Drive(unittest.TestCase):
+    def drive(self, session):
+        records, error = [], None
+        with tempfile.TemporaryDirectory() as evidence, patch.multiple(gate, **FAST):
+            try:
+                gate.run(session, session, evidence, lambda *args: records.append(args), session.serial_mark,
+                         session.answer_password, session.password_unlock)
+            except RuntimeError as caught:
+                error = caught
+            written = json.loads(Path(evidence, "lock-fprint.json").read_text())
+        self.assertEqual([row[0] for row in records], ["V-LOCK-FPRINT"])
+        self.assertEqual(session.actions.count("fprint-stop"), 1, "the mock never outlives the gate")
+        self.assertFalse(session.running)
+        return records[0][1], records[0][2], written, error
+
+    def fails(self, fault, text):
+        session = Session(fault)
+        ok, detail, written, error = self.drive(session)
+        self.assertFalse(ok)
+        self.assertIn(text, detail)
+        self.assertFalse(session.locked, "the tour goes on unlocked")
+        return session, written, error
+
+    def test_the_finger_unlocks_and_the_password_does_without_prints(self):
+        session = Session()
+        ok, detail, written, error = self.drive(session)
+        self.assertTrue(ok, detail)
+        self.assertIsNone(error)
+        self.assertIn("/usr/lib/pam.d/gdm-fingerprint", detail)
+        self.assertIn("emulated fprintd", detail)
+        self.assertIn("not in the shipped image", detail)
+        # Both locks by Super+L, both curtains by Escape alone; one password,
+        # for the question of the second lock's own conversation.
+        self.assertEqual(session.keyed, [("meta_l", "l"), ("esc",)] * 2)
+        self.assertEqual(session.passwords, [("question", 200)])
+        self.assertEqual(session.counts["Claim"], 1)
+        self.assertEqual({value["step"] for value in written["samples"]} - set(gate.STEPS),
+                         {"lock", "no-prints-lock", "no-prints-asked"})
+        self.assertEqual(written["log"], [{"kind": "call", "member": "Claim"}])
+        self.assertEqual(gate.problems(written | {"samples": []})[0][:14], "never observed")
+
+    def test_a_wrong_claimant_fails(self):
+        for fault in ("compositor-claims", "helper-claims", "module-not-mapped", "claimant-gone"):
+            with self.subTest(fault):
+                _, _, error = self.fails(fault, "not claimed by GDM's root session worker")
+                self.assertIsNone(error)
+
+    def test_a_finger_that_does_not_match_must_not_unlock(self):
+        self.fails("no-match-unlocks", "did not stay locked")
+
+    def test_a_pam_fprintd_that_gives_up_after_one_finger_fails(self):
+        self.fails("gives-up", "did not begin another verification")
+
+    def test_a_match_that_leaves_the_session_locked_fails_and_is_unlocked_by_password(self):
+        session, _, error = self.fails("match-stays-locked", "did not unlock the session")
+        self.assertIsNone(error)
+        self.assertEqual(session.passwords, [("question", 100)])
+
+    def test_a_reader_that_stays_claimed_after_the_unlock_fails(self):
+        self.fails("keeps-claim", "still claimed")
+
+    def test_a_reader_claimed_without_prints_fails(self):
+        self.fails("claims-without-prints", "claimed without enrolled prints")
+
+    def test_a_lock_that_never_offers_the_finger_fails(self):
+        self.fails("never-claims", "no fingerprint verification began")
+
+    def test_a_control_that_never_asked_for_prints_proves_nothing(self):
+        self.fails("never-asks", "never asked for the enrolled prints")
+
+    def test_a_session_that_never_locks_fails(self):
+        session, _, _ = self.fails("never-locks", "did not lock")
+        self.assertEqual(session.passwords, [])
+
+    def test_a_password_that_does_not_unlock_fails_and_is_retried_from_the_clock(self):
+        for fault in ("password-refused", "no-question"):
+            with self.subTest(fault):
+                session, _, error = self.fails(fault, "the password did not unlock")
+                self.assertIsNone(error)
+                self.assertEqual(session.passwords[-1], ("clock", None))
+
+    def test_a_failed_start_is_recorded_and_still_cleaned_up(self):
+        session, written, error = self.fails("start-fails", "pam_fprintd.so is not installed")
+        self.assertIsNone(error)
+        self.assertEqual(session.keyed, [])
+        self.assertIsNone(written["start"])
+
+    def test_an_unrestored_guest_fails_and_stops_the_tour(self):
+        for fault, text in (("not-restored", "still masked"), ("stop-times-out", "TimeoutError")):
+            with self.subTest(fault):
+                _, _, error = self.fails(fault, "the guest was not restored")
+                self.assertIn(text, str(error))
+
+    def test_a_dark_session_is_lit_for_the_rest_of_the_tour(self):
+        session = Session("dark")
+        ok, detail, _, error = self.drive(session)
+        self.assertTrue(ok, detail)
+        self.assertIsNone(error)
+        self.assertEqual((session.keyed[-1], session.power_save_mode), (("ctrl",), 0))
+
+
+class Problems(unittest.TestCase):
+    def setUp(self):
+        session = Session()
+        with tempfile.TemporaryDirectory() as evidence, patch.multiple(gate, **FAST):
+            gate.run(session, session, evidence, lambda *args: None, session.serial_mark, session.answer_password,
+                     session.password_unlock)
+            self.report = json.loads(Path(evidence, "lock-fprint.json").read_text())
+        minimum = patch.object(gate, "MIN_HOLD", FAST["MIN_HOLD"])
+        minimum.start()
+        self.addCleanup(minimum.stop)
+
+    def broken(self, step, index=-1, **changes):
+        report = copy.deepcopy(self.report)
+        [value for value in report["samples"] if value["step"] == step][index].update(changes)
+        return "; ".join(gate.problems(report))
+
+    def test_the_good_record_holds(self):
+        self.assertEqual(gate.problems(self.report), [])
+
+    def test_each_broken_observation_fails(self):
+        for step, changes, text in (
+                ("before", {"enrolled": False}, "did not begin"),
+                ("claimed", {"claimant": WORKER | {"exe": "/usr/bin/tuna-compositor"}}, "not claimed by GDM"),
+                ("claimed", {"claimant": WORKER | {"pam_fprintd": False}}, "not claimed by GDM"),
+                ("claimed", {"claimant": WORKER | {"uid": 1000}}, "not claimed by GDM"),
+                ("claimed", {"locked": False}, "waiting for a finger on the locked session"),
+                ("no-match", {"claimant": WORKER | {"pid": 4200}}, "the same pam_fprintd"),
+                ("match", {"locked": True}, "did not unlock"),
+                ("match", {"claimed": True}, "still claimed"),
+                ("no-prints", {"claims": 2}, "without enrolled prints"),
+                ("password", {"claims": 2}, "without enrolled prints"),
+                ("password", {"locked": True}, "the password did not unlock")):
+            with self.subTest(step=step, changes=changes):
+                self.assertIn(text, self.broken(step, **changes))
+
+    def test_one_unlocked_sample_in_the_hold_fails(self):
+        self.assertIn("did not stay locked", self.broken("no-match", index=0, locked=False))
+
+    def test_a_password_typed_before_the_control_fails(self):
+        self.report["inputs"].insert(2, {"step": "claimed", "sent": "password"})
+        self.assertIn("a password was typed outside", "; ".join(gate.problems(self.report)))
+
+    def test_missing_and_malformed_observations_never_pass(self):
+        for step in gate.STEPS:
+            report = copy.deepcopy(self.report)
+            report["samples"] = [value for value in report["samples"] if value["step"] != step]
+            self.assertIn("never observed: " + step, "; ".join(gate.problems(report)))
+        for key in ("start", "samples", "inputs", "stop"):
+            for value in (None, {}, "x"):
+                with self.subTest(key=key, value=value):
+                    self.assertTrue(gate.problems(self.report | {key: value}))
+            self.assertTrue(gate.problems({name: self.report[name] for name in self.report if name != key}))
+        for key in ("locked", "claimed", "claims", "claimant", "elapsed"):
+            report = copy.deepcopy(self.report)
+            for value in report["samples"]:
+                del value[key]
+            self.assertIn("malformed", "; ".join(gate.problems(report)), key)
+
+    def test_an_unrestored_guest_fails(self):
+        self.report["stop"] = {"restored": False, "errors": ["still masked"]}
+        self.assertIn("still masked", "; ".join(gate.problems(self.report)))
+
+
+class Lane(unittest.TestCase):
+    def test_the_gate_follows_faillock_on_the_source_built_image_only(self):
+        body = next(node for node in ast.parse(LANE.read_text()).body
+                    if isinstance(node, ast.FunctionDef) and node.name == "run_lifecycle").body
+        recorded = next(i for i, node in enumerate(body) if isinstance(node, ast.Expr)
+                        and "record('V-LOCK-FAILLOCK'" in ast.unparse(node))
+        self.assertIn("lock-screen faillock not enforced", ast.unparse(body[recorded + 1]))
+        for published in (True, False):
+            ran = []
+            scope = dict.fromkeys(("qmp", "agent", "evidence", "record", "password_unlock"))
+            scope |= {"published": published, "serial_path": "serial", "complete_serial": lambda _path: "12345",
+                      "lock_password": lambda text, mark: ((text, mark), False)}
+            with self.subTest(published=published), \
+                    patch("vm_lock_fprint.run", lambda *args: ran.append((args[4](), args[5](9)))):
+                exec(compile(ast.Module(body=[body[recorded + 2]], type_ignores=[]), str(LANE), "exec"), scope)
+                self.assertEqual(ran, [] if published else [(5, ("tuna", 9))])
+
+    def test_the_test_layer_alone_installs_fprintd_and_the_mock(self):
+        layer = (GUEST.parent / "Containerfile").read_text()
+        install = re.search(r"pacman -Syu --needed --noconfirm (.*) \\", layer).group(1).split()
+        self.assertIn("fprintd", install)
+        self.assertLess(layer.index("> /usr/share/tuna-vm/shipped-packages.txt"), layer.index("pacman -Syu"))
+        self.assertIn("COPY --chmod=0755 scripts/lib/tuna-fprintd-mock.py /usr/libexec/tuna-fprintd-mock\n", layer)
+        self.assertLess(layer.index("$(test ! -f /usr/lib/pam.d/gdm-fingerprint"),
+                        layer.index("> /usr/share/tuna-vm/shipped-payload.sha256"))
+        for other in ("packaging/marlin/Containerfile", "packaging/marlin/vm-lane/Containerfile.published"):
+            text = (ROOT / other).read_text()
+            for absent in ("fprintd-mock", " fprintd "):
+                self.assertFalse(absent in text, f"{absent!r} in {other}")
+
+
+class Guest(unittest.TestCase):
+    """The guest operations on real files, with systemd, the bus and the mock
+    scripted."""
+
+    NAMES = ("fprint_control", "fprint_claimant", "fprint_log", "fprint_state", "fprint_start", "fprint_press",
+             "fprint_enrolled", "fprint_stop", "await_fixture")
+
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.root = root = Path(temporary.name)
+        self.module, self.dir, self.mask = root / "pam_fprintd.so", root / "mock", root / "fprintd.service"
+        self.module.write_text("")
+        (root / "state.json").write_text('{"locked": true}')
+        self.calls, self.active, self.requests, self.owner = [], False, [], None
+        self.service, self.fault = Path("/usr/lib/pam.d/gdm-fingerprint"), None
+        body = [node for node in ast.parse(GUEST.read_text()).body
+                if isinstance(node, ast.FunctionDef) and node.name in self.NAMES]
+        self.assertEqual(len(body), len(self.NAMES))
+        self.scope = {
+            "pathlib": SimpleNamespace(Path=self.path), "os": os, "json": json, "time": __import__("time"),
+            "subprocess": subprocess, "shutil": shutil, "socket": socket, "call": self.call,
+            "OWNER": SimpleNamespace(pw_name="tuna-test"), "STATE": root / "state.json",
+            "FPRINT_SERVICE": "gdm-fingerprint", "FPRINT_MODULE": self.module, "FPRINT_DIR": self.dir,
+            "FPRINT_BUS": "net.reactivated.Fprint", "FPRINTD_UNIT": "fprintd.service", "FPRINTD_MASK": self.mask,
+            "FPRINT_MOCK": "/usr/libexec/tuna-fprintd-mock", "FPRINT_MOCK_UNIT": "mock.service",
+            "FPRINT_LOG_ENTRIES": 200, "pam_service_file": lambda _name: self.service,
+            "pam_stack_modules": lambda _name: [("auth", "pam_fprintd.so")],
+            "system_bus_pid": lambda name: self.owner if name == "net.reactivated.Fprint" else 77}
+        exec(compile(ast.Module(body=body, type_ignores=[]), str(GUEST), "exec"), self.scope)
+
+    def path(self, *parts):
+        if parts == ("/usr/share/tuna-vm/shipped-packages.txt",):
+            (self.root / "shipped").write_text("gdm 51.1-1\nlibfprint 1.94-1\n")
+            return self.root / "shipped"
+        return pathlib.Path(*parts)
+
+    def call(self, *args, check=True):
+        self.calls.append(args)
+        if args[:2] == ("systemctl", "is-active"):
+            return "active" if self.active and args[2] == "mock.service" else "inactive"
+        if args[:2] == ("systemctl", "mask"):
+            self.mask.symlink_to("/dev/null")
+        if args[:2] == ("systemctl", "unmask") and self.fault != "stays-masked":
+            self.mask.unlink()
+        if args == ("systemctl", "stop", "mock.service"):
+            self.active, self.owner = False, None
+        if args[0] == "systemctl" and args[1] == "show":
+            return "4242"
+        if args[0] == "systemd-run":
+            if self.fault == "mock-fails":
+                raise subprocess.CalledProcessError(1, args, stderr="no")
+            self.active, self.owner = True, 4242
+            self.serve(Path(args[args.index("--control") + 1]))
+            Path(args[args.index("--log") + 1]).write_text(
+                '{"kind": "property", "member": "scan-type"}\n'
+                '{"kind": "call", "member": "Claim", "args": ["tuna-test"], "mono": 1.0}\n')
+        return "fprintd 1.94.5-1" if args[0] == "pacman" else ""
+
+    def serve(self, path):
+        listener = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        listener.bind(str(path))
+        listener.listen()
+
+        def answer():
+            while True:
+                try:
+                    connection, _ = listener.accept()
+                except OSError:
+                    return
+                with connection, connection.makefile("rw") as stream:
+                    request = json.loads(stream.readline())
+                    self.requests.append((request["member"], request["args"]))
+                    refused = request["args"][:1] == ["verify-match"]
+                    stream.write(json.dumps({"error": "NotVerifying"} if refused else
+                                            {"state": {"claimed": False, "claim_owner": None}}) + "\n")
+        threading.Thread(target=answer, daemon=True).start()
+        self.addCleanup(listener.close)
+        self.addCleanup(listener.shutdown, socket.SHUT_RDWR)
+
+    def test_the_mock_replaces_a_masked_fprintd_and_is_undone(self):
+        started = self.scope["fprint_start"]()
+        self.assertEqual((started["shipped"], started["pam_service"], started["claimant"], started["locked"]),
+                         (False, "/usr/lib/pam.d/gdm-fingerprint", None, True), "libfprint is not fprintd")
+        self.assertEqual([row["member"] for row in started["log"]], ["Claim"])
+        self.assertEqual(self.dir.stat().st_mode & 0o777, 0o700)
+        order = [args[1] for args in self.calls if args[0] == "systemctl"]
+        self.assertLess(order.index("mask"), order.index("stop"), "nothing can activate fprintd once it stopped")
+        self.assertIn("--system-bus", next(args for args in self.calls if args[0] == "systemd-run"))
+        self.scope["fprint_press"]("verify-no-match")
+        self.scope["fprint_enrolled"]("false")
+        self.assertEqual(self.requests[-2:], [("Press", ["verify-no-match", True]), ("SetEnrolled", [False])])
+        with self.assertRaisesRegex(RuntimeError, "refused Press: NotVerifying"):
+            self.scope["fprint_press"]("verify-match")
+        with self.assertRaisesRegex(RuntimeError, "already started"):
+            self.scope["fprint_start"]()
+        for _ in range(2):
+            self.assertEqual(self.scope["fprint_stop"](), {"restored": True, "errors": []})
+            self.assertFalse(self.dir.exists() or self.mask.is_symlink() or self.active)
+
+    def test_only_known_fingers_and_enrolments_are_sent(self):
+        for action, value in (("fprint_press", "verify-disconnected"), ("fprint_enrolled", "yes")):
+            with self.assertRaises(ValueError):
+                self.scope[action](value)
+
+    def test_a_missing_module_or_service_is_refused_before_anything_changes(self):
+        self.module.unlink()
+        with self.assertRaisesRegex(RuntimeError, "pam_fprintd.so is not installed"):
+            self.scope["fprint_start"]()
+        self.service = None
+        with self.assertRaisesRegex(RuntimeError, "gdm-fingerprint PAM service is not installed"):
+            self.scope["fprint_start"]()
+        self.assertEqual(self.calls, [])
+
+    def test_a_half_started_mock_is_undone(self):
+        self.fault = "mock-fails"
+        with self.assertRaises(subprocess.CalledProcessError):
+            self.scope["fprint_start"]()
+        self.assertTrue(self.mask.is_symlink())
+        self.assertTrue(self.scope["fprint_stop"]()["restored"])
+        self.assertFalse(self.dir.exists() or self.mask.is_symlink())
+
+    def test_an_fprintd_left_masked_is_reported(self):
+        self.scope["fprint_start"]()
+        self.fault = "stays-masked"
+        stopped = self.scope["fprint_stop"]()
+        self.assertFalse(stopped["restored"])
+        self.assertIn("still masked", stopped["errors"][0])
+        self.assertFalse(self.active or self.dir.exists())
+
+    def test_the_claimant_is_named_by_its_own_process(self):
+        process = self.root / "77"
+        process.mkdir()
+        (process / "status").write_text("Name:\tgdm-session-wor\nUid:\t1000\t0\t0\t0\n")
+        (process / "comm").write_text("gdm-session-wor\n")
+        (process / "exe").symlink_to("/usr/lib/gdm-session-worker")
+        maps = "7f00-7f01 r-xp 00000000 00:1 9    {}\n7ffc-7ffd rw-p 00000000 00:00 0    [stack]\n"
+        for module, mapped in (("/usr/lib/security/pam_fprintd.so", True), ("/usr/lib/security/pam_unix.so", False)):
+            (process / "maps").write_text(maps.format(module))
+            self.assertEqual(self.scope["fprint_claimant"](":1.9", self.root),
+                             WORKER | {"pid": 77, "pam_fprintd": mapped})
+        shutil.rmtree(process)
+        self.assertIsNone(self.scope["fprint_claimant"](":1.9", self.root), "gone between the two reads")
+
+
+if __name__ == "__main__":
+    unittest.main()

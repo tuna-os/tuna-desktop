@@ -3,6 +3,8 @@
 
 Usage: tuna-fprintd-mock.py --address BUS --log FILE.jsonl
                             [--user NAME] [--no-enrolled] [--scan-type press|swipe]
+       tuna-fprintd-mock.py --system-bus --control SOCKET --log FILE.jsonl
+                            [--user NAME] [--no-enrolled] [--scan-type press|swipe]
 
 Owns net.reactivated.Fprint on the private bus at BUS (never the host's
 system bus) and serves fprintd's D-Bus API with fprintd's shapes and
@@ -32,6 +34,17 @@ device object, net.reactivated.Fprint.Test:
                                (error ...Test.Error.NotVerifying otherwise)
       SetEnrolled(b), SetScanType(s), SetPresent(b), State() -> s (JSON)
 
+--system-bus is for the disposable CI VM only (V-LOCK-FPRINT,
+packaging/marlin/vm-lane/tuna-vm-lifecycle): it owns the name on that
+guest's own system bus, where the real pam_fprintd looks for it. Any
+local user may be on that bus, so net.reactivated.Fprint.Test is not
+served there. The finger is driven through SOCKET instead, a Unix socket
+only the mock's own user (root) can open. Each connection sends one JSON
+line and reads one back:
+      {"member": "Press", "args": ["verify-match", true]}
+      -> {"state": {...}} or {"error": "<D-Bus error name>"}
+with the Test interface's members and arguments.
+
 Every method call, emitted signal and automatic release is appended to
 FILE.jsonl as one JSON object (kind, interface, member, sender, args,
 outcome, wall and monotonic time), so the proof can assert the
@@ -44,6 +57,7 @@ import getpass
 import json
 import os
 import signal
+import socket
 import sys
 import time
 
@@ -61,6 +75,11 @@ TEST_IFACE = "net.reactivated.Fprint.Test"
 ERROR = "net.reactivated.Fprint.Error."
 TEST_ERROR = "net.reactivated.Fprint.Test.Error."
 SCAN_TYPES = ("press", "swipe")
+# --control: the Test members, one request's bytes and seconds.
+CONTROL_ARGUMENTS = {"Press": [str, bool], "SetEnrolled": [bool], "SetScanType": [str],
+                     "SetPresent": [bool], "State": []}
+CONTROL_LIMIT = 4096
+CONTROL_TIMEOUT = 2
 
 INTROSPECTION = f"""
 <node>
@@ -312,6 +331,37 @@ class MockFprintd:
             return GLib.Variant("(s)", (json.dumps(self.state(), sort_keys=True),))
         raise Refused("org.freedesktop.DBus.Error.UnknownMethod", member)
 
+    def control(self, listener, _condition):
+        """Answer one --control connection: a Test member, then the state."""
+        connection, _ = listener.accept()
+        with connection:
+            connection.settimeout(CONTROL_TIMEOUT)
+            try:
+                with connection.makefile("rwb") as stream:
+                    stream.write(json.dumps(self.control_reply(stream.readline(CONTROL_LIMIT))).encode() + b"\n")
+            except OSError:
+                pass  # The caller went away; nothing is owed to it.
+        return GLib.SOURCE_CONTINUE
+
+    def control_reply(self, line):
+        member, args = None, []
+        try:
+            request = json.loads(line)
+            member, args = request["member"], request["args"]
+            signature = CONTROL_ARGUMENTS[member]
+            if [type(value) for value in args] != signature:
+                raise ValueError(member)
+        except (ValueError, KeyError, TypeError):
+            return {"error": "org.freedesktop.DBus.Error.InvalidArgs"}
+        outcome = "ok"
+        try:
+            self.test(None, DEVICE_PATH, member, args)
+        except Refused as refused:
+            outcome = refused.name
+        if member != "State":
+            self.record(kind="control", member=member, args=args, outcome=outcome)
+        return {"state": self.state()} if outcome == "ok" else {"error": outcome}
+
     def name_owner_changed(self, conn, sender, path, iface, member, params):
         name, old, new = params.unpack()
         if self.claim is None or name != self.claim["sender"] or new:
@@ -324,25 +374,46 @@ class MockFprintd:
         self.claim = None
 
 
+def control_listener(path):
+    """A listening socket that only this process' own user can open."""
+    listener = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    umask = os.umask(0o177)
+    try:
+        listener.bind(path)
+    finally:
+        os.umask(umask)
+    listener.listen()
+    return listener
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    parser.add_argument("--address", required=True,
-                        help="private bus address (never the host system bus)")
+    bus = parser.add_mutually_exclusive_group(required=True)
+    bus.add_argument("--address", help="private bus address (never the host system bus)")
+    bus.add_argument("--system-bus", action="store_true",
+                     help="this machine's own system bus: the disposable CI VM only")
+    parser.add_argument("--control", metavar="SOCKET",
+                        help="with --system-bus: drive the finger here, not over D-Bus")
     parser.add_argument("--log", required=True, help="JSON-lines call log")
     parser.add_argument("--user", default=getpass.getuser())
     parser.add_argument("--no-enrolled", action="store_true")
     parser.add_argument("--scan-type", default="press", choices=SCAN_TYPES)
     args = parser.parse_args()
+    if args.system_bus != (args.control is not None):
+        parser.error("--system-bus and --control go together")
 
+    address = Gio.dbus_address_get_for_bus_sync(Gio.BusType.SYSTEM, None) if args.system_bus else args.address
     conn = Gio.DBusConnection.new_for_address_sync(
-        args.address,
+        address,
         Gio.DBusConnectionFlags.AUTHENTICATION_CLIENT
         | Gio.DBusConnectionFlags.MESSAGE_BUS_CONNECTION,
         None, None)
     mock = MockFprintd(conn, args.log, args.user, not args.no_enrolled, args.scan_type)
     node = Gio.DBusNodeInfo.new_for_xml(INTROSPECTION)
-    for path, iface in ((MANAGER_PATH, MANAGER_IFACE), (DEVICE_PATH, DEVICE_IFACE),
-                        (DEVICE_PATH, TEST_IFACE)):
+    objects = [(MANAGER_PATH, MANAGER_IFACE), (DEVICE_PATH, DEVICE_IFACE)]
+    if not args.system_bus:
+        objects.append((DEVICE_PATH, TEST_IFACE))
+    for path, iface in objects:
         conn.register_object(path, node.lookup_interface(iface),
                              mock.method_call, mock.get_property, None)
     conn.signal_subscribe("org.freedesktop.DBus", "org.freedesktop.DBus",
@@ -355,6 +426,9 @@ def main():
     if reply.unpack()[0] != 1:  # PRIMARY_OWNER
         print("tuna-fprintd-mock: net.reactivated.Fprint is already owned", file=sys.stderr)
         return 1
+    if args.control:
+        listener = control_listener(args.control)
+        GLib.io_add_watch(listener, GLib.PRIORITY_DEFAULT, GLib.IOCondition.IN, mock.control)
     mock.record(kind="ready", member="RequestName", sender=conn.get_unique_name(),
                 args=[os.getpid()])
 

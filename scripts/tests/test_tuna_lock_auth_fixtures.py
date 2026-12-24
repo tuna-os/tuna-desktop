@@ -18,6 +18,7 @@ import os
 import pathlib
 import secrets
 import shutil
+import socket
 import subprocess
 import sys
 import tempfile
@@ -277,6 +278,73 @@ class FprintdMock(MockBus):
             capture_output=True, text=True, timeout=10)
         self.assertEqual(second.returncode, 1)
         self.assertIn("already owned", second.stderr)
+
+
+class SystemBusFprintdMock(MockBus):
+    """--system-bus, the disposable CI VM's mode (V-LOCK-FPRINT), on a
+    private bus named as the system bus."""
+
+    def start_mock(self, *extra):
+        self.control_path = self.tmp / "control"
+        mock = subprocess.Popen(
+            [sys.executable, str(MOCK), "--system-bus", "--control", str(self.control_path),
+             "--log", str(self.log), "--user", "tuna-proof-user", *extra],
+            env={**os.environ, "DBUS_SYSTEM_BUS_ADDRESS": self.address}, stdout=subprocess.PIPE, text=True)
+        line = mock.stdout.readline()
+        self.assertTrue(line.startswith("tuna-fprintd-mock: ready :"), line)
+        return mock
+
+    def control(self, member, *args):
+        return self.send(json.dumps({"member": member, "args": args}).encode())
+
+    def send(self, line):
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as client:
+            client.settimeout(5)
+            client.connect(str(self.control_path))
+            client.sendall(line + b"\n")
+            return json.loads(client.makefile().readline())
+
+    def test_the_finger_is_driven_through_the_control_socket_alone(self):
+        self.assertEqual(self.control_path.stat().st_mode & 0o777, 0o600)
+        conn = self.client()
+        for member, args in (("Press", GLib.Variant("(sb)", ("verify-match", True))),
+                             ("SetEnrolled", GLib.Variant("(b)", (True,))), ("State", None)):
+            self.assertIn(self.refused(conn, member, args, iface="net.reactivated.Fprint.Test"),
+                          ("org.freedesktop.DBus.Error.UnknownMethod", "org.freedesktop.DBus.Error.UnknownInterface"))
+        self.assertEqual(self.control("Press", "verify-match", True),
+                         {"error": "net.reactivated.Fprint.Test.Error.NotVerifying"})
+        self.call(conn, "Claim", GLib.Variant("(s)", ("",)))
+        self.call(conn, "VerifyStart", GLib.Variant("(s)", ("any",)))
+        state = self.control("State")["state"]
+        self.assertEqual((state["claim_owner"], state["action"], state["verify_done"]),
+                         (conn.get_unique_name(), "verify", False))
+        self.assertIs(self.control("Press", "verify-no-match", True)["state"]["verify_done"], True)
+        self.call(conn, "VerifyStop")
+        self.call(conn, "Release")
+        self.assertEqual(self.control("SetEnrolled", False)["state"]["enrolled"], [])
+        self.assertEqual(self.refused(conn, "ListEnrolledFingers", GLib.Variant("(s)", ("",))),
+                         "net.reactivated.Fprint.Error.NoEnrolledPrints")
+        self.assertIn(["verify-no-match", True],
+                      [e["args"] for e in self.entries() if e["kind"] == "signal" and e["member"] == "VerifyStatus"])
+        self.assertEqual([(e["member"], e["outcome"]) for e in self.entries() if e["kind"] == "control"],
+                         [("Press", "net.reactivated.Fprint.Test.Error.NotVerifying"), ("Press", "ok"),
+                          ("SetEnrolled", "ok")])
+
+    def test_a_malformed_control_request_is_refused_and_the_next_one_answered(self):
+        for line in (b"", b"not json", b"[]", b'{"member": "Quit", "args": []}',
+                     b'{"member": "Press", "args": ["verify-match"]}', b'{"member": "SetEnrolled", "args": [1]}'):
+            with self.subTest(line=line):
+                self.assertEqual(self.send(line), {"error": "org.freedesktop.DBus.Error.InvalidArgs"})
+        self.assertEqual(self.control("State")["state"]["claimed"], False)
+
+    def test_the_system_bus_is_an_explicit_opt_in(self):
+        for options in ([], ["--system-bus"], ["--address", self.address, "--control", str(self.tmp / "other")],
+                        ["--system-bus", "--address", self.address, "--control", str(self.tmp / "other")]):
+            with self.subTest(options=options):
+                refused = subprocess.run([sys.executable, str(MOCK), "--log", str(self.tmp / "no.jsonl"), *options],
+                                         env={**os.environ, "DBUS_SYSTEM_BUS_ADDRESS": self.address},
+                                         capture_output=True, text=True, timeout=10)
+                self.assertEqual(refused.returncode, 2, refused.stderr)
 
 
 PAM_HARNESS = r"""
