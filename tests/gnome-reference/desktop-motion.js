@@ -213,16 +213,43 @@ async function sample(name, family, {delays, trigger, find}) {
 }
 
 // ---- Families --------------------------------------------------------------
-// Owns PORTAL_NAME, which no portal in this session does; returns its release.
+// Who has PORTAL_NAME, as far as the bus and /proc tell; never throws.
+async function portalOwner() {
+    const ask = async (method, name) => {
+        const reply = await Gio.DBus.session.call('org.freedesktop.DBus', '/org/freedesktop/DBus',
+            'org.freedesktop.DBus', method, new GLib.Variant('(s)', [name]),
+            null, Gio.DBusCallFlags.NONE, 5000, null);
+        return reply.deepUnpack()[0];
+    };
+    const found = [];
+    try {
+        const owner = await ask('GetNameOwner', PORTAL_NAME);
+        found.push(`owned by ${owner}`);
+        const pid = await ask('GetConnectionUnixProcessID', owner);
+        found.push(`pid ${pid}`);
+        const [, cmdline] = GLib.file_get_contents(`/proc/${pid}/cmdline`);
+        found.push(new TextDecoder().decode(cmdline).replaceAll('\0', ' ').trim());
+    } catch (error) {
+        printerr(`GREF desktop motion: looking up the owner of ${PORTAL_NAME}: ${error.message}`);
+    }
+    return found.join(', ');
+}
+
+// Owns PORTAL_NAME; returns its release. The image has GNOME's real portal
+// backend, which xdg-desktop-portal activates as the session starts: run.sh
+// removes its service file, and an owner that allows replacement gives way.
 async function ownPortalName() {
     let state = null;
-    const id = Gio.DBus.session.own_name(PORTAL_NAME, Gio.BusNameOwnerFlags.DO_NOT_QUEUE,
+    const id = Gio.DBus.session.own_name(PORTAL_NAME,
+        Gio.BusNameOwnerFlags.DO_NOT_QUEUE | Gio.BusNameOwnerFlags.REPLACE,
         () => (state = 'acquired'), () => (state = 'lost'));
     const release = () => Gio.DBus.session.unown_name(id);
     try {
         await waitFor(`the bus name ${PORTAL_NAME}`, () => state);
-        if (state === 'lost')
-            throw new Error(`could not own ${PORTAL_NAME}`);
+        if (state === 'lost') {
+            const owner = await portalOwner();
+            throw new Error(`could not own ${PORTAL_NAME}${owner && `: ${owner}`}`);
+        }
         await Scripting.sleep(500); // the service's own watch sees the new owner
     } catch (error) {
         release();

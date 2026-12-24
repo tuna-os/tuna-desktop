@@ -91,6 +91,13 @@ DefaultVoice "tuna"
 CONF
     printf 'pcm.!default { type null }\nctl.!default { type null }\n' >/root/.asoundrc
 fi
+# The desktop transitions call GNOME's screenshot service as the portal, by
+# owning the portal backend's bus name. xdg-desktop-portal, which ibus
+# activates, would start the real backend on that name first. Only this
+# throwaway container loses the file.
+if [ "$GREF_SCRIPT" = desktop-motion.js ]; then
+    rm -f /usr/share/dbus-1/services/org.freedesktop.impl.portal.desktop.gnome.service
+fi
 status=0
 # shellcheck disable=SC2016 # expands in the inner shell
 dbus-run-session -- sh -c '

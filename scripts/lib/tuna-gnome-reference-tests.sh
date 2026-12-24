@@ -489,7 +489,8 @@ check_failure_log swipe-motion 'GREF swipe motion done' --desktop-motion
 grep -Fq "capture incomplete (no 'GREF desktop motion done')" "$TMP/swipe-motion.stderr"
 check_failure_log desktop-motion-error 'desktop-motion.json: stage=ripples error=fake corner boom' --desktop-motion
 check_annotation desktop-motion-error 'desktop-motion.js stage=ripples: fake corner boom'
-[ "$(grep -c 'desktop-motion\.js' "$ROOT/tests/gnome-reference/run.sh")" = 2 ]
+# Two lists of motion scripts, and the step that removes the portal backend.
+[ "$(grep -c 'desktop-motion\.js' "$ROOT/tests/gnome-reference/run.sh")" = 3 ]
 # desktop-motion.js itself against a fake GNOME, and what it records through
 # the distiller: the two agree on the families, times and fields.
 node "$ROOT/scripts/lib/tuna-desktop-motion-tests.mjs" "$TMP/fake-desktop-motion"
@@ -1241,7 +1242,9 @@ grep -Fq 'recording is incomplete' "$TMP/orca-missing.stderr"
 grep -Fxq '  | fake group-switcher' "$TMP/orca-missing.stdout"
 grep -Fxq '  | fake group-switcher' "$TMP/orca-missing.summary"
 
-# run.sh gives orca.js alone the search's two apps and the longer time limit.
+# run.sh gives orca.js alone the search's two apps and the longer time limit,
+# and takes GNOME's portal backend from desktop-motion.js alone, before the
+# session's bus starts.
 # Runs its per-script part and its gnome-shell command with the container's
 # paths moved under $TMP and the commands stubbed.
 run_sh="$ROOT/tests/gnome-reference/run.sh"
@@ -1249,17 +1252,25 @@ mkdir -p "$TMP/run-sh-bin"
 for command in gsettings gnome-shell; do
     printf '#!/bin/sh\n' >"$TMP/run-sh-bin/$command"
 done
-printf '#!/bin/sh\nshift\nexec "$@"\n' >"$TMP/run-sh-bin/dbus-run-session"
+cat >"$TMP/run-sh-bin/dbus-run-session" <<'SH'
+#!/bin/sh
+ls "$RUN_SH_ROOT/services" >"$RUN_SH_ROOT/services-at-start"
+shift
+exec "$@"
+SH
 cat >"$TMP/run-sh-bin/timeout" <<'SH'
 #!/bin/sh
 echo "$1" >"$RUN_SH_ROOT/timeout"
 SH
 chmod +x "$TMP/run-sh-bin"/*
-for script in capture.js motion.js close-dialog.js pointer-a11y.js orca.js; do
+portal_service=org.freedesktop.impl.portal.desktop.gnome.service
+for script in capture.js motion.js close-dialog.js pointer-a11y.js orca.js desktop-motion.js; do
     fake="$TMP/run-sh-$script"
-    mkdir -p "$fake/root" "$fake/out" "$fake/tmp"
+    mkdir -p "$fake/root" "$fake/out" "$fake/tmp" "$fake/services"
+    touch "$fake/services/$portal_service" "$fake/services/other.service"
     { echo 'set -eu'; sed -n '/^export GREF_SCRIPT=/,$p' "$run_sh"; } |
         sed -E "s#/(root|out|tmp)/#@FAKE@/\\1/#g; s#@FAKE@#$fake#g
+            s#/usr/share/dbus-1/services/#$fake/services/#g
             s#/usr/libexec/at-spi-bus-launcher#true#" >"$fake/run.sh"
     RUN_SH_ROOT="$fake" GREF_SCRIPT="$script" PATH="$TMP/run-sh-bin:$PATH" sh "$fake/run.sh" >"$fake/log"
     apps="$(find "$fake/root" -name '*.desktop' -exec grep -h '^Name=' {} + | sort | tr '\n' ' ')"
@@ -1269,6 +1280,14 @@ for script in capture.js motion.js close-dialog.js pointer-a11y.js orca.js; do
     esac
     if [ "$(cat "$fake/timeout") $apps" != "$want" ]; then
         echo "run.sh $script: got [$(cat "$fake/timeout") $apps], want [$want]" >&2
+        exit 1
+    fi
+    case "$script" in
+        desktop-motion.js) want='other.service ' ;;
+        *) want="$portal_service other.service " ;;
+    esac
+    if [ "$(tr '\n' ' ' <"$fake/services-at-start")" != "$want" ]; then
+        echo "run.sh $script: D-Bus services [$(tr '\n' ' ' <"$fake/services-at-start")], want [$want]" >&2
         exit 1
     fi
 done

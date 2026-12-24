@@ -86,7 +86,7 @@ run by itself, so labelling never cancels a run in progress.
 | Runner (when opted in) | Lanes |
 | --- | --- |
 | `tuna-ci-24.04` | check, desktop-proofs, grid-cancel-comparison, gtk-shell, gtk-shell-smoke, and the short coordination jobs native-reference-context, parity-ledger and docs-shots |
-| `tuna-ci-24.04`, whatever `CI_RUNNERS` | gate, select-lanes, ci-gate and pr-gate (`&runner-light`; forks and `CI_LIGHT_RUNNERS=hosted` take `ubuntu-24.04`) |
+| `tuna-ci-24.04`, whatever `CI_RUNNERS` | gate, select-lanes, ci-gate, pr-gate and ratchet (`&runner-light`; forks and `CI_LIGHT_RUNNERS=hosted` take `ubuntu-24.04`) |
 | `tuna-ci-26.04` | journey, orca-speech and package-proofs (the portal-security, remote-security, niri-parity, blur-parity and session-restore-gtk lanes) |
 | GitHub-hosted, always | arch-package, nix-package, fedora-package, aur-package, drm-smoke, hotplug (`ubuntu-26.04`), marlin-vm (pull requests: the primary lifecycle leg, which also runs the V-ORCA-* gates on Arch's Orca 51, the integration leg with the fresh-account and app-integration boots, and the automatic-timezone, native colour and explicit-sync legs; push, schedule and dispatch add both paired reference members), marlin-image (push, schedule and dispatch only), gdm51-native-package, colour-native (`ubuntu-24.04`; its HDR guest wants `/dev/kvm`, which the runner pods do not expose) |
 
@@ -374,8 +374,9 @@ download `arch-package`'s artifact, and `drm-smoke`, `hotplug`,
 ## The required ci-gate
 
 Ruleset 28229332 requires `ci-gate`. On a pull request or merge group, the
-check named `ci-gate` is the job `pr-gate`. It needs only `select-lanes` and
-`check`, and both must succeed. It runs on `&runner-light`.
+check named `ci-gate` is the job `pr-gate`. It needs only `select-lanes`,
+`check` and `ratchet`, and all must succeed (a pull request that does not
+select Ratchet skips it). It runs on `&runner-light`, and so does Ratchet.
 The job `ci-gate`, which aggregates every lane, reports as `proof-lanes` on
 those events. On push, schedule and dispatch it reports as `ci-gate`,
 where `scripts/tuna-beta-plan` and `scripts/lib/vm_release.py` read it, and
