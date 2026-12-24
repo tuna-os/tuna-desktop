@@ -231,7 +231,9 @@ keyring_prompter_proof() {
 
 # keyring_caps_layout DUMP: the distance from the last entry down to the
 # Cancel button, and with the Caps Lock warning showing its place between
-# them: "GAP" or "GAP TOP BOTTOM", all from the entry's top.
+# them: "GAP" or "GAP TOP BOTTOM SHIFT", all from the entry's reported top.
+# SHIFT is how far right of the centred warning's middle the centred
+# entry's reported middle is.
 keyring_caps_layout() {
     jq -r '
         def shown($name): first(.[] | select(.showing and .bounds and .name == $name)).bounds;
@@ -240,8 +242,22 @@ keyring_caps_layout() {
             and (.role == "push button" or .role == "button"))).bounds as $cancel
         | [$cancel[1] - $entry[1],
             ((first(.[] | select(.showing and .bounds and .name == "Caps lock is on")).bounds // empty)
-                | .[1] - $entry[1], .[1] + .[3] - $entry[1])]
+                | .[1] - $entry[1], .[1] + .[3] - $entry[1],
+                  ($entry[0] + $entry[2] / 2 - .[0] - .[2] / 2 | round))]
         | join(" ")' "$1"
+}
+
+# keyring_caps_between OFF ON: with the lock on, the warning starts 8px under
+# the 43px entry (keyring_dialog.rs FIELD_SPACING) and ends above the button,
+# which moved down. GTK 4.14 reports a widget's origin at its content box, so
+# the padded entry (style.css: 12px 9px) then reads 12px low and 9px right;
+# newer GTK reads it where it is (SHIFT 0).
+keyring_caps_between() {
+    echo "$1 $2" | awk 'NF == 5 {
+        inset = ($5 >= 8 && $5 <= 10) ? 12 : ($5 >= -1 && $5 <= 1) ? 0 : -100
+        off = $3 + inset - (43 + 8)
+        if ($2 > $1 && off >= -1 && off <= 1 && $4 > $3 && $4 < $2) ok = 1
+    } END { exit !ok }'
 }
 
 # GNOME 51's Caps Lock warning in the dialog (#2736). Uses
@@ -268,7 +284,7 @@ keyring_caps_lock_proof() {
     scrot "$ARTIFACTS/keyring-caps-lock.png" >/dev/null
     kc_layout="$(keyring_caps_layout "$ARTIFACTS/a11y-keyring-caps-on.json")"
     # Under the 43 px entry, over the button, which moves down to make room.
-    echo "$kc_off $kc_layout" | awk 'NF == 4 && $2 > $1 && $3 >= 43 && $4 > $3 && $4 < $2 { ok = 1 } END { exit !ok }' ||
+    keyring_caps_between "$kc_off" "$kc_layout" ||
         fail "$kc_gate" "the warning is not between the entries and the buttons (off: $kc_off; on: $kc_layout)"
     xdotool key Caps_Lock
     a11y_until "$ARTIFACTS/a11y-keyring-caps-off-again.json" "$kc_on | not" 10 ||

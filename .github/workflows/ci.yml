@@ -718,6 +718,9 @@ jobs:
       - run: python3 scripts/lib/focus-points-tests.py
       - run: python3 scripts/tests/test_magnifier_probe_readiness.py
       - run: python3 scripts/tests/test_capture_proof_startup.py
+      # The proof steps of the gtk-shell shards, without a session (#2840);
+      # the system interpreter, for PIL.
+      - run: /usr/bin/python3 scripts/tests/test_gtk_shell_shard_gates.py
       - run: python3 scripts/tests/test_osk_watcher_readiness.py
       - run: python3 scripts/lib/tuna-pipewire-dump-tests.py
       - run: python3 scripts/lib/tuna-fade-match-tests.py
