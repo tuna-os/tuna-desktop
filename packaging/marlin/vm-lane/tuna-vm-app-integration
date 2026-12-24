@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""CI-only root probes for V-PICKER, V-INTROSPECT (-PICK and -X11 included), V-XWAYLAND, V-X11-*, V-GLOBAL-SHORTCUTS, V-SWITCH-MONITOR, V-PICKER-FLATPAK, V-PICKER-TEARDOWN, V-CAPTURE-LOCK, V-REMOTE-LOCK, V-REMOVABLE-MEDIA, V-MOUNT-HANDLER, V-IME, V-SHORTCUT-INHIBIT, V-VIEWPORTER and V-PROTOCOL-CLIENTS (reached through tuna-vm-lifecycle).
+"""CI-only root probes for V-PICKER, V-INTROSPECT (-PICK and -X11 included), V-XWAYLAND, V-X11-*, V-GLOBAL-SHORTCUTS, V-SWITCH-MONITOR, V-PICKER-FLATPAK, V-PICKER-TEARDOWN, V-CAPTURE-LOCK, V-REMOTE-LOCK, V-REMOVABLE-MEDIA, V-MOUNT-HANDLER, V-ENCRYPTED-MEDIA, V-IME, V-SHORTCUT-INHIBIT, V-VIEWPORTER and V-PROTOCOL-CLIENTS (reached through tuna-vm-lifecycle).
 
 Every action prints one JSON object. Clients run as the fixture session's
 own user with the session's real Wayland/X11 displays and session bus; this
@@ -1745,20 +1745,29 @@ def ime(action, key):
 
 # ---- V-REMOVABLE-MEDIA -----------------------------------------------------
 
+def media_drives(objects, serial):
+    return {path: value["org.freedesktop.UDisks2.Drive"] for path, value in objects.items()
+            if value.get("org.freedesktop.UDisks2.Drive", {}).get("Serial") == serial}
+
+
 def media_block(objects, serial):
-    """The one filesystem on the drive with this serial, as udisks has it."""
+    """The one filesystem on the drive with this serial, as udisks has it. An
+    unlocked volume's cleartext device has no drive: its backing device's."""
     udisks = "org.freedesktop.UDisks2."
 
     def text(value):
         return bytes(value).rstrip(b"\0").decode()
-    drives = {path: value[udisks + "Drive"] for path, value in objects.items()
-              if value.get(udisks + "Drive", {}).get("Serial") == serial}
+    drives = media_drives(objects, serial)
     found = []
     for value in objects.values():
         block, filesystem = value.get(udisks + "Block"), value.get(udisks + "Filesystem")
-        if block is None or filesystem is None or block["Drive"] not in drives:
+        if block is None or filesystem is None:
             continue
-        drive = drives[block["Drive"]]
+        backing = objects.get(block.get("CryptoBackingDevice", "/"), {}).get(udisks + "Block")
+        drive_path = (backing or block)["Drive"]
+        if drive_path not in drives:
+            continue
+        drive = drives[drive_path]
         found.append({"device": text(block["Device"]), "label": block["IdLabel"],
                       "mounts": [text(point) for point in filesystem["MountPoints"]],
                       "hint_auto": block["HintAuto"], "hint_system": block["HintSystem"],
@@ -1766,6 +1775,22 @@ def media_block(objects, serial):
     if len(found) > 1:
         raise RuntimeError(f"{len(found)} filesystems on the stick {serial}")
     return found[0] if found else None
+
+
+def media_crypto(objects, serial):
+    """The stick's LUKS volume and whether udisks has it unlocked, or None."""
+    udisks = "org.freedesktop.UDisks2."
+    drives = media_drives(objects, serial)
+    blocks = {path: value[udisks + "Block"] for path, value in objects.items() if udisks + "Block" in value}
+    found = [(path, block) for path, block in blocks.items()
+             if block["Drive"] in drives and block.get("IdType") == "crypto_LUKS"]
+    if len(found) > 1:
+        raise RuntimeError(f"{len(found)} LUKS volumes on the stick {serial}")
+    if not found:
+        return None
+    path, block = found[0]
+    return {"device": bytes(block["Device"]).rstrip(b"\0").decode(),
+            "unlocked": any(other.get("CryptoBackingDevice") == path for other in blocks.values())}
 
 
 def mount_points(table, major, minor):
@@ -1828,7 +1853,7 @@ def media_state(serial):
     objects = Gio.bus_get_sync(Gio.BusType.SYSTEM, None).call_sync(
         "org.freedesktop.UDisks2", "/org/freedesktop/UDisks2", "org.freedesktop.DBus.ObjectManager",
         "GetManagedObjects", None, None, Gio.DBusCallFlags.NONE, 10000, None).unpack()[0]
-    block = media_block(objects, serial)
+    block, crypto = media_block(objects, serial), media_crypto(objects, serial)
     mounts, content = [], None
     if block:
         try:
@@ -1842,10 +1867,12 @@ def media_state(serial):
         # As the session user: root could read what they cannot.
         read = as_user("head", "-c", "256", f"{mounts[0]}/{MEDIA_FILE}", check=False)
         content = read.stdout if read.returncode == 0 else None
-    user = user_json("user-media-state", block["device"] if block else "")
+    # gvfs's volume is on the cleartext device while there is one.
+    presented = block or crypto
+    user = user_json("user-media-state", presented["device"] if presented else "")
     current = scene()
     windows = [window["id"] for window in current["windows"] if window.get("app_id") == FILES_APP]
-    return {"block": block, "mounts": mounts, "content": content, "volume": user["volume"],
+    return {"block": block, "crypto": crypto, "mounts": mounts, "content": content, "volume": user["volume"],
             "files": {"windows": windows, "locations": user["locations"]}, "locked": current["locked"]}
 
 
@@ -1866,6 +1893,25 @@ def media_unmount(serial):
     except RuntimeError as error:
         raise RuntimeError(f"udisksctl unmount: {result.stderr.strip()[-300:]}") from error
     return {"unmounted": block["device"]}
+
+
+def media_lock(serial):
+    """The session user's own lock of the stick's unlocked volume."""
+    crypto = media_state(serial)["crypto"]
+    if crypto is None:
+        raise RuntimeError("the stick has no LUKS volume in the guest")
+
+    def done():
+        nonlocal result
+        result = as_user("udisksctl", "lock", "--no-user-interaction", "--block-device", crypto["device"],
+                         check=False)
+        return result.returncode == 0
+    result = None
+    try:
+        wait_for(done, 15, "still unlocked")
+    except RuntimeError as error:
+        raise RuntimeError(f"udisksctl lock: {result.stderr.strip()[-300:]}") from error
+    return {"locked": crypto["device"]}
 
 
 def media_files_close():
@@ -2040,10 +2086,10 @@ def media(action, *args):
         if not set(values) <= set(MEDIA_KEYS) or any(type(v) not in (bool, type(None)) for v in values.values()):
             raise ValueError("invalid media-handling settings")
         return user_json("user-media-settings", args[0])
-    if action in ("state", "unmount") and len(args) == 1:
+    if action in ("state", "unmount", "lock") and len(args) == 1:
         if not MEDIA_SERIAL.fullmatch(args[0]):
             raise ValueError("invalid stick serial")
-        return media_state(args[0]) if action == "state" else media_unmount(args[0])
+        return {"state": media_state, "unmount": media_unmount, "lock": media_lock}[action](args[0])
     raise ValueError("unknown removable media action")
 
 

@@ -593,6 +593,7 @@ jobs:
       - run: python3 scripts/tests/test_vm_app_integration.py
       - run: python3 scripts/tests/test_vm_removable_media.py
       - run: python3 scripts/tests/test_vm_mount_handler.py
+      - run: python3 scripts/tests/test_vm_encrypted_media.py
       - run: python3 scripts/tests/test_gnome_reference_guest.py
       - run: python3 scripts/tests/test_colour_registry_retry.py
       - run: python3 scripts/tests/test_native_switcher_reference.py
@@ -1568,6 +1569,8 @@ jobs:
           node --input-type=module --check < tests/gnome-reference/pointer-a11y.js
           node --input-type=module --check < tests/gnome-reference/ibus-candidates.js
           python3 -m py_compile tests/gnome-reference/ibus-client.py
+          node --input-type=module --check < tests/gnome-reference/settings-scenes.js
+          python3 -m py_compile tests/gnome-reference/settings-fixtures.py
       - run: rustup toolchain install --no-self-update
       - name: Identify native cache platform
         id: cache-platform
@@ -1988,6 +1991,22 @@ jobs:
             printf '%s\n' 'G-CLOUDDRIVE-SERVICE pass The built service process gives an account in a stand-in for Online Accounts a folder synced with a WebDAV test server, goes on with it after a restart, pauses on a metered connection, ends with the session bus, and refuses to run twice' >> "$RUNNER_TEMP/clouddrive/assertions.txt"
           else
             cat "$RUNNER_TEMP/clouddrive/test.log"
+            exit 1
+          fi
+      # The service's search for the shell's overview (#1978), on the same
+      # stand-ins. Appends to the assertions of the step above.
+      - name: Verify the cloud drive search
+        if: ${{ !cancelled() && steps.desktop-deps.outcome == 'success' }}
+        env:
+          CARGO_TARGET_DIR: ${{ github.workspace }}/target/ci-grid/fixed
+        run: |
+          mkdir -p "$RUNNER_TEMP/clouddrive"
+          if cargo test --locked -p tuna-clouddrive --test search > "$RUNNER_TEMP/clouddrive/search.log" 2>&1 \
+            && grep -q '^test result: ok. 18 passed' "$RUNNER_TEMP/clouddrive/search.log"; then
+            cat "$RUNNER_TEMP/clouddrive/search.log"
+            printf '%s\n' 'G-CLOUDDRIVE-SEARCH pass The service answers the shell search interface with files from a WebDAV test server shaped like Nextcloud, labelled with the drive and within the deadline, and sends nothing for a drive whose account has Files switched off' >> "$RUNNER_TEMP/clouddrive/assertions.txt"
+          else
+            cat "$RUNNER_TEMP/clouddrive/search.log"
             exit 1
           fi
       - uses: actions/upload-artifact@v7.0.2
@@ -4426,8 +4445,9 @@ jobs:
           df -h / /mnt
       # qemu-system-modules-opengl holds QEMU's D-Bus display (ui-dbus.so),
       # which the app-integration boot uses for virtio-gpu output hotplug;
-      # dosfstools and mtools make its V-REMOVABLE-MEDIA and V-MOUNT-HANDLER sticks.
-      - run: scripts/ci-apt-get update -qq && scripts/ci-apt-get install -y --no-install-recommends qemu-system-x86 qemu-system-modules-opengl qemu-utils ovmf ffmpeg python3-pil fonts-dejavu-core zstd dbus-daemon libglib2.0-bin dosfstools mtools
+      # dosfstools and mtools make its V-REMOVABLE-MEDIA and V-MOUNT-HANDLER sticks,
+      # and with cryptsetup-bin its V-ENCRYPTED-MEDIA ones.
+      - run: scripts/ci-apt-get update -qq && scripts/ci-apt-get install -y --no-install-recommends qemu-system-x86 qemu-system-modules-opengl qemu-utils ovmf ffmpeg python3-pil fonts-dejavu-core zstd dbus-daemon libglib2.0-bin dosfstools mtools cryptsetup-bin
       - name: Install the owned virgl DEV launcher
         if: matrix.profile == 'colour'
         # libegl-mesa0 is only the Mesa vendor ICD; QEMU's gtk,gl=on display
@@ -4828,6 +4848,8 @@ jobs:
       # V-REMOVABLE-MEDIA: hotplugged USB sticks through automount and autorun
       # and V-MOUNT-HANDLER: a GTK app unmounting a busy one through gvfs and the
       # shell's dialog (their FAT images need the runner's own mkfs.vfat and mcopy);
+      # V-ENCRYPTED-MEDIA: LUKS2 sticks unlocked through the shell's passphrase
+      # dialog (the runner's cryptsetup encrypts their images, without root);
       # V-SHORTCUT-INHIBIT answers the shortcut-inhibit question with real
       # keys, V-VIEWPORTER reads a viewport's pixels from the scanout and
       # V-PROTOCOL-CLIENTS runs protocol-probe as a client of that session.
