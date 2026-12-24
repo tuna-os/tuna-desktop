@@ -305,7 +305,8 @@ with deterministic providers is the recommended way to keep the same
 rules covered on every pull request.
 
 The marlin-vm lifecycle boot asserts all of them but
-`J-SEARCH-COMPOSE-COMPASS` (`scripts/lib/vm_search_gates.py`,
+`J-SEARCH-COMPOSE-COMPASS`, which has the report-only leg below
+(`scripts/lib/vm_search_gates.py`,
 [vm-lifecycle](../vm-lifecycle.md)) with deterministic fixture providers.
 There a failed activation is a bus name without an owner, and the gate
 reads its D-Bus error itself, because the shell does not log it yet
@@ -320,8 +321,17 @@ default for `enabled`. The journey now opts the apps in,
 and all three providers passed on `main` in
 [run 51452332841](https://github.com/tuna-os/tuna-desktop/actions/runs/51452332841)
 (2026-12-23). Lifafa and Mandelbrot wait for their FlatPark entries
-(tuna-os/gtk-office-suite#2836), and Compass (`J-SEARCH-COMPOSE-COMPASS`) is
-still uncovered.
+(tuna-os/gtk-office-suite#2836).
+
+The same report-only leg asserts `J-SEARCH-COMPOSE-COMPASS` as
+`V-SUITE-SEARCH-COMPASS` (`scripts/lib/vm_suite_search.py`, #2654) with
+FlatPark's Compass. Installed but not enabled, it shows no section. Once it is in
+`enabled`, a search it answers shows exactly one Compass section of at most 3
+rows. None of them holds the title of an open window, which is also the
+clipboard's text, or is labelled as generated, and a search for that title gets no
+Compass section at all. It does not assert the section's place among the others,
+which `J-SEARCH-COMPOSE-SOURCES` proves for any provider. It has not run on a
+guest yet.
 
 | Assertion | What it must prove on the installed image |
 |---|---|
