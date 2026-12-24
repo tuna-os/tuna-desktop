@@ -36,7 +36,10 @@ use tuna_compositor::windows::{
     TAB_KEYCODE, T_KEYCODE, W_KEYCODE,
 };
 use tuna_compositor::TestCompositor;
-use tuna_shell_control::{features::layout_event::LayoutEvent, SwitcherAction, WELCOME_NAMESPACE};
+use tuna_shell_control::{
+    features::{layout_event::LayoutEvent, mosaic_event::MosaicEvent},
+    SwitcherAction, WELCOME_NAMESPACE,
+};
 use wayland_client::{
     protocol::{
         wl_buffer::WlBuffer,
@@ -25528,4 +25531,223 @@ fn scroll_floating_window_is_in_the_overview_and_the_window_list() {
     assert!(!listed.skip_taskbar);
     assert!(f.manager.focus(&mut f.comp.state, Some(id_b)));
     assert_eq!(f.manager.model().focused(), Some(id_b));
+}
+
+/// What [`MosaicEvents`](tuna_compositor::mosaic_events::MosaicEvents)
+/// reports from the real window manager (#2015), with alpha and beta side by
+/// side in Mosaic. The runtime looks once a tick, after workspaces were
+/// compacted.
+struct MosaicObserved {
+    f: Fixture,
+    events: tuna_compositor::mosaic_events::MosaicEvents,
+    locked: bool,
+}
+
+impl MosaicObserved {
+    fn new() -> Self {
+        let mut f = layout_windows();
+        f.manager.set_motion_allowed(false);
+        assert!(f.manager.resize_window(f.id_a, 500, 400));
+        assert!(f.manager.resize_window(f.id_b, 300, 200));
+        let mut events = tuna_compositor::mosaic_events::MosaicEvents::default();
+        assert_eq!(events.observe(false, f.manager.mosaic_snapshot()), []);
+        f.manager.set_mosaic(true);
+        let locked = false;
+        let mut observed = Self { f, events, locked };
+        assert_eq!(observed.tick(), [], "entering is the baseline");
+        observed
+    }
+
+    fn tick(&mut self) -> Vec<MosaicEvent> {
+        self.f.manager.reconcile(&mut self.f.comp.state);
+        tick_compaction(&mut self.f.manager);
+        self.events
+            .observe(self.locked, self.f.manager.mosaic_snapshot())
+    }
+
+    /// Open a window of alpha's client that is `width` by 200, fixed.
+    fn open(&mut self, width: i32) -> ExtraWindow {
+        let f = &mut self.f;
+        let before: Vec<u64> = f.manager.model().windows().map(|w| w.id).collect();
+        let qh = f.queue_a.handle();
+        let compositor = f.client_a.compositor.as_ref().unwrap();
+        let surface = compositor.create_surface(&qh, ());
+        let base = f.client_a.xdg_base.as_ref().unwrap();
+        let xdg = base.get_xdg_surface(&surface, &qh, ());
+        let top = xdg.get_toplevel(&qh, ());
+        top.set_app_id("delta".into());
+        top.set_min_size(width, 200);
+        top.set_max_size(width, 200);
+        surface.commit();
+        sync_client(&mut f.comp, &f.conn_a, &mut f.queue_a, &mut f.client_a);
+        f.manager.reconcile(&mut f.comp.state);
+        let mut opened = f.manager.model().windows().map(|w| w.id);
+        let id = opened.find(|id| !before.contains(id)).unwrap();
+        drop(opened);
+        assert!(f.manager.resize_window(id, width, 200));
+        ExtraWindow {
+            id,
+            surface,
+            xdg,
+            top,
+        }
+    }
+}
+
+#[test]
+fn mosaic_events_report_opening_and_closing_a_window() {
+    let mut o = MosaicObserved::new();
+    let delta = o.open(200);
+    assert_eq!(o.tick(), [MosaicEvent::WindowOpened]);
+    assert_eq!(o.tick(), []);
+    mosaic_close(&mut o.f, delta);
+    assert_eq!(o.tick(), [MosaicEvent::WindowClosed]);
+    assert_eq!(o.tick(), []);
+}
+
+#[test]
+fn mosaic_events_report_a_window_that_does_not_fit_as_it_opens() {
+    let mut o = MosaicObserved::new();
+    let delta = o.open(1300);
+    assert_eq!(
+        o.tick(),
+        [MosaicEvent::WindowOpened, MosaicEvent::WindowOverflowed]
+    );
+    assert_eq!(o.f.manager.mosaic_summary()["overflow"][0], delta.id);
+    assert_eq!(o.tick(), []);
+    // Bringing it forward, and away again, is no news.
+    for id in [o.f.id_a, delta.id, o.f.id_b] {
+        assert!(o.f.manager.focus(&mut o.f.comp.state, Some(id)));
+        assert_eq!(o.tick(), []);
+    }
+    // Nor is Mosaic arranging another workspace and coming back.
+    assert!(o.f.manager.switch_workspace(&mut o.f.comp.state, 1));
+    assert_eq!(o.tick(), []);
+    assert!(o.f.manager.switch_workspace(&mut o.f.comp.state, 0));
+    assert_eq!(o.tick(), []);
+    // A stashed window closing is a window closing.
+    assert!(o.f.manager.focus(&mut o.f.comp.state, Some(o.f.id_a)));
+    assert_eq!(o.tick(), []);
+    mosaic_close(&mut o.f, delta);
+    assert_eq!(o.tick(), [MosaicEvent::WindowClosed]);
+}
+
+#[test]
+fn mosaic_events_report_a_window_that_grows_out_of_room() {
+    let mut o = MosaicObserved::new();
+    fix_beta_size(&mut o.f, (1300, 200));
+    assert_eq!(o.tick(), [MosaicEvent::WindowOverflowed]);
+    assert_eq!(o.tick(), []);
+}
+
+#[test]
+fn mosaic_events_report_a_window_moved_to_a_workspace_of_its_own() {
+    let mut o = MosaicObserved::new();
+    o.f.manager
+        .set_mosaic_overflow(MosaicOverflow::NewWorkspace);
+    assert_eq!(o.tick(), []);
+    let delta = o.open(1300);
+    let mut events = o.tick();
+    mosaic_move_when_due(&mut o.f);
+    events.extend(o.tick());
+    events.extend(o.tick());
+    assert_ne!(workspace_of(&o.f, delta.id), 0);
+    assert_eq!(
+        events,
+        [MosaicEvent::WindowOpened, MosaicEvent::WindowOverflowed]
+    );
+}
+
+#[test]
+fn mosaic_events_report_a_drag_once_it_is_dropped() {
+    let mut o = MosaicObserved::new();
+    let (a, b) = (o.f.id_a, o.f.id_b);
+    // Onto beta's slot, which swaps the order: a drop and nothing else.
+    let to = mosaic_centre(&o.f, b);
+    mosaic_hold(&mut o.f, a, to);
+    assert_eq!(o.tick(), [], "still held");
+    mosaic_let_go(&mut o.f);
+    assert_eq!(o.tick(), [MosaicEvent::WindowDropped]);
+    assert_eq!(o.tick(), []);
+}
+
+#[test]
+fn mosaic_events_report_a_touch_drag_but_not_a_cancelled_one() {
+    let mut o = MosaicObserved::new();
+    o.f.manager.set_touch_capability(&mut o.f.comp.state, true);
+    for (cancelled, due) in [(true, &[][..]), (false, &[MosaicEvent::WindowDropped])] {
+        let from = o.f.manager.geometry(o.f.id_a).unwrap().loc + Point::from((20, 20));
+        let to = mosaic_centre(&o.f, o.f.id_b);
+        press(&mut o.f.manager, &mut o.f.comp, SUPER_LEFT_KEYCODE);
+        o.f.manager
+            .touch_down(&mut o.f.comp.state, 0, from.to_f64(), 10);
+        assert!(o.f.manager.grab_active());
+        o.f.manager.touch_motion(&mut o.f.comp.state, 0, to, 11);
+        assert_eq!(o.tick(), []);
+        if cancelled {
+            o.f.manager.cancel_touch(&mut o.f.comp.state);
+        } else {
+            o.f.manager.touch_up(&mut o.f.comp.state, 0, 12);
+        }
+        release(&mut o.f.manager, &mut o.f.comp, SUPER_LEFT_KEYCODE);
+        assert_eq!(o.tick(), due, "cancelled: {cancelled}");
+    }
+}
+
+#[test]
+fn mosaic_events_leave_out_dialogs_minimizing_and_keyboard_moves() {
+    let mut o = MosaicObserved::new();
+    let (a, b) = (o.f.id_a, o.f.id_b);
+    let (_dialog, _keep_alive) = open_beta_dialog(&mut o.f);
+    assert_eq!(o.tick(), []);
+    assert!(o.f.manager.minimize(&mut o.f.comp.state, a));
+    assert_eq!(o.tick(), []);
+    assert!(o.f.manager.focus(&mut o.f.comp.state, Some(a)));
+    assert_eq!(o.tick(), []);
+    assert!(o.f.manager.window_action(
+        &mut o.f.comp.state,
+        b,
+        tuna_shell_control::WindowAction::Move
+    ));
+    assert!(o.f.manager.grab_active());
+    o.f.manager
+        .pointer_button(&mut o.f.comp.state, BTN_LEFT, true, 11);
+    o.f.manager
+        .pointer_button(&mut o.f.comp.state, BTN_LEFT, false, 12);
+    assert!(!o.f.manager.grab_active());
+    assert_eq!(o.tick(), []);
+}
+
+#[test]
+fn mosaic_events_report_leaving_mosaic_once_and_nothing_in_scroll_mode() {
+    let mut o = MosaicObserved::new();
+    assert!(o.f.manager.set_scroll(&mut o.f.comp.state, true));
+    assert_eq!(o.tick(), [MosaicEvent::LayoutLeft]);
+    let delta = o.open(200);
+    assert_eq!(o.tick(), []);
+    mosaic_close(&mut o.f, delta);
+    assert_eq!(o.tick(), []);
+    assert!(o.f.manager.set_scroll(&mut o.f.comp.state, false));
+    assert_eq!(o.tick(), [], "entering again is a new baseline");
+    o.f.manager.set_mosaic(false);
+    assert_eq!(o.tick(), [MosaicEvent::LayoutLeft]);
+    assert_eq!(o.tick(), []);
+}
+
+#[test]
+fn mosaic_events_leave_out_what_happens_while_locked() {
+    let mut o = MosaicObserved::new();
+    o.locked = true;
+    let delta = o.open(1300);
+    assert_eq!(o.tick(), []);
+    o.locked = false;
+    assert_eq!(o.tick(), [], "nothing is replayed");
+    mosaic_close(&mut o.f, delta);
+    assert_eq!(o.tick(), [MosaicEvent::WindowClosed]);
+    // Nor is Mosaic having ended there.
+    o.locked = true;
+    o.f.manager.set_mosaic(false);
+    assert_eq!(o.tick(), []);
+    o.locked = false;
+    assert_eq!(o.tick(), []);
 }
