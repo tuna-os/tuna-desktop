@@ -118,6 +118,7 @@ class Selection(unittest.TestCase):
                      "scripts/lib/tuna-popup-motion-reference-tests.py",
                      "scripts/lib/tuna-popup-motion-tests.mjs",
                      "tests/gnome-reference/popup-motion.js",
+                     "tests/gnome-reference/popup-motion-reference.json",
                      "scripts/tuna-shield-motion-reference",
                      "scripts/lib/tuna-shield-motion-reference-tests.py",
                      "scripts/lib/tuna-shield-motion-tests.mjs",
