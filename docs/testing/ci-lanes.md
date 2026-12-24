@@ -38,8 +38,10 @@ To measure only the installed-VM sound gates (V-SOUND-FEEDBACK,
 V-SOUND-PROFILE, V-SOUND-BALANCE and V-SOUND-PROFILE-RESTART), dispatch
 `gh workflow run ci.yml --ref main -f sound_gates_only=true`. That runs the
 `marlin-vm` lifecycle leg alone, plus `check` and the packages it needs
-(`scripts/ci-select-lanes --sound-gates-only`), and the two report jobs of the
-report-only gates, `sound-profile-report` and `sound-profile-restart-report`.
+(`scripts/ci-select-lanes --sound-gates-only`), and the report jobs of the
+report-only gates, `sound-profile-report`, `settings-network-report` and
+`sound-profile-restart-report`. So the same dispatch also measures
+V-SETTINGS-NETWORK, which switches the wired connection in GNOME Settings.
 V-SOUND-FEEDBACK and V-SOUND-BALANCE are blocking gates: their results show in
 the `marlin-vm` job itself. In this dispatch only, a report whose gate did not
 pass fails, and its log ends with the evidence and the verdict line. It is a

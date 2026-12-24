@@ -21,6 +21,10 @@ system bus):
   with timerd's InvalidRecord error and logged
   ("<epoch> RecordUsage rejected <why>"). End times in the future are not
   checked: the proof drives the shell with a controlled clock.
+  Child.RequestExtension returns a fresh object path as the request's
+  cookie and appends "<epoch> RequestExtension <record type> <duration>";
+  another record type or an identifier is refused with InvalidRecord.
+  Unlike timerd, the stub asks polkit nothing: the proof is the parent.
 
 org.tuna.Proof.Malcontent (always owned, so the proof can call it while
 the timer name is gone):
@@ -31,6 +35,9 @@ the timer name is gone):
   does while timerd has exited idle: only AccountsService announces it,
   with LimitType unchanged.
 - FailEstimates makes GetEstimatedTimes return an error, or work again.
+- AnswerExtension answers the last RequestExtension with
+  ExtensionResponse: granted, with the estimate's end moved to the given
+  time and announced, or refused for 0.
 - TimerPresent releases or reclaims the timer name.
 
 Writes "ready" when all three names are owned.
@@ -58,13 +65,26 @@ XML = """
     <method name="RecordUsage">
       <arg type="a(ttss)" direction="in"/>
     </method>
+    <method name="RequestExtension">
+      <arg type="s" direction="in"/>
+      <arg type="s" direction="in"/>
+      <arg type="t" direction="in"/>
+      <arg type="a{sv}" direction="in"/>
+      <arg type="o" direction="out"/>
+    </method>
     <signal name="EstimatedTimesChanged"/>
+    <signal name="ExtensionResponse">
+      <arg type="b"/>
+      <arg type="o"/>
+      <arg type="a{sv}"/>
+    </signal>
   </interface>
   <interface name="org.tuna.Proof.Malcontent">
     <method name="SetLimitType"><arg type="u" direction="in"/></method>
     <method name="SetSessionEnd"><arg type="t" direction="in"/></method>
     <method name="EditPolicy"><arg type="t" direction="in"/></method>
     <method name="FailEstimates"><arg type="b" direction="in"/></method>
+    <method name="AnswerExtension"><arg type="t" direction="in"/></method>
     <method name="TimerPresent"><arg type="b" direction="in"/></method>
   </interface>
 </node>
@@ -81,7 +101,8 @@ PROOF = "org.tuna.Proof.Malcontent"
 PROOF_PATH = "/org/tuna/Proof/Malcontent"
 PROOF_IFACE = "org.tuna.Proof.Malcontent"
 
-state = {"LimitType": 0, "DailyLimit": 3600, "session_end": 0, "failing": False}
+state = {"LimitType": 0, "DailyLimit": 3600, "session_end": 0, "failing": False,
+         "extensions": 0}
 
 conn = Gio.DBusConnection.new_for_address_sync(
     os.environ["DBUS_SYSTEM_BUS_ADDRESS"],
@@ -119,6 +140,10 @@ def estimates_changed(c):
     c.emit_signal(None, TIMER_PATH, CHILD_IFACE, "EstimatedTimesChanged", None)
 
 
+def extension_cookie():
+    return f"{TIMER_PATH}/ExtensionRequest{state['extensions']}"
+
+
 def limits_changed(c, prop):
     c.emit_signal(None, USER, "org.freedesktop.DBus.Properties", "PropertiesChanged",
                   GLib.Variant("(sa{sv}as)", (
@@ -145,6 +170,28 @@ def method_call(c, sender, path, iface, method, params, invocation):
             log(f"RecordUsage {record_type} {start} {end}")
         invocation.return_value(None)
         estimates_changed(c)
+        return
+    if method == "RequestExtension":
+        record_type, identifier, duration, _extra_data = args
+        if record_type != "login-session" or identifier:
+            invocation.return_dbus_error(
+                f"{CHILD_IFACE}.Error.InvalidRecord",
+                f"record type {record_type!r}, identifier {identifier!r}")
+            return
+        log(f"RequestExtension {record_type} {duration}")
+        state["extensions"] += 1
+        invocation.return_value(GLib.Variant("(o)", (extension_cookie(),)))
+        return
+    if method == "AnswerExtension":
+        if not state["extensions"]:
+            invocation.return_dbus_error(f"{PROOF_IFACE}.Error.NoRequest", "nothing was requested")
+            return
+        c.emit_signal(None, TIMER_PATH, CHILD_IFACE, "ExtensionResponse",
+                      GLib.Variant("(boa{sv})", (args[0] != 0, extension_cookie(), {})))
+        if args[0]:
+            state["session_end"] = args[0]
+            estimates_changed(c)
+        invocation.return_value(None)
         return
     if method == "SetLimitType":
         state["LimitType"] = args[0]
