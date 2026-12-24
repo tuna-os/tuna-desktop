@@ -1071,6 +1071,14 @@
       <default>[]</default>
       <summary>Move the column to workspace 9</summary>
     </key>
+    <key name="move-column-to-new-workspace-below" type="as">
+      <default>[]</default>
+      <summary>Move the column to a new workspace below</summary>
+    </key>
+    <key name="move-column-to-new-workspace-above" type="as">
+      <default>[]</default>
+      <summary>Move the column to a new workspace above</summary>
+    </key>
   </schema>
   <!-- The keys org.tuna.shell.wm layout-mode replaced, at their old
        paths. The compositor migrates a value set here when it starts, then

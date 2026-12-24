@@ -72,6 +72,11 @@
 #              (TUNA_PROOF_STALL_FILE) the same kernel plane stays put
 #              under injected motion, so the cursor still freezes and the
 #              measurement sees it; after the stall no motion is lost
+#   D-DIRECT-SCANOUT with TUNA_DIRECT_SCANOUT=1 the kernel's primary plane
+#              (debugfs) reads a fullscreen client's own dmabuf, told from
+#              the compositor's buffers by its pitch, for 60 frames and
+#              more; out of fullscreen the compositor's buffer is back
+#              (#1045)
 #   D-TABLET   an emulated (uinput, ADR 0008) Wacom Cintiq 22HD pen and pad
 #              (P-IN-05): libwacom identity and pen/pad pairing, a GTK 4
 #              GtkGestureStylus client's position, pressure, tilt and tool
@@ -184,7 +189,7 @@ while [ $# -gt 0 ]; do
     case "$1" in
         --artifacts) ARTIFACTS="$2"; shift 2 ;;
         --seconds) SECONDS_UP="$2"; shift 2 ;;
-        --help|-h) sed -n '2,154p' "$0"; exit 0 ;;
+        --help|-h) sed -n '2,159p' "$0"; exit 0 ;;
         *) echo "tuna-drm-smoke: unknown argument $1" >&2; exit 1 ;;
     esac
 done
@@ -361,7 +366,7 @@ echo "tuna-drm-smoke: building"
 cargo build --quiet --manifest-path "$ROOT/Cargo.toml" -p tuna-compositor -p tuna-shell-gtk -p tuna-x11-frames
 # `--example` alone would build only the example, so it is a second build.
 cargo build --quiet --manifest-path "$ROOT/Cargo.toml" -p tuna-compositor \
-    --example tuna-color-pixel-client
+    --example tuna-color-pixel-client --example tuna-scanout-client
 "$ROOT/scripts/tuna-frame-pacer-build" "$ARTIFACTS/frame-pacer"
 # D-LEASE's client, built like the frame pacer from the system protocol XML.
 LEASE_PROBE="$ARTIFACTS/lease-probe/tuna-drm-lease-probe"
@@ -1551,7 +1556,7 @@ LOG="$PLANE_LOG"
 env -u DISPLAY -u WAYLAND_DISPLAY \
     XDG_RUNTIME_DIR="$RUNTIME" XDG_STATE_HOME="$ARTIFACTS/state-plane" XDG_DATA_HOME="$ARTIFACTS/data" \
     LIBSEAT_BACKEND=seatd TUNA_DRM_DEVICE="$CARD" TUNA_COMPOSITOR_STATE="$CSTATE" \
-    TUNA_HW_CURSOR=1 TUNA_SCALE=1 TUNA_PROOF_STALL_FILE="$STALL_FILE" \
+    TUNA_HW_CURSOR=1 TUNA_DIRECT_SCANOUT=1 TUNA_SCALE=1 TUNA_PROOF_STALL_FILE="$STALL_FILE" \
     "$ROOT/target/debug/tuna-compositor" --backend drm --socket tuna-drm-plane \
     --shell-bin "$ROOT/target/debug/tuna-shell-gtk" >"$PLANE_LOG" 2>&1 &
 COMP_PID=$!
@@ -1679,6 +1684,55 @@ sudo cat "$PLANE_STATE" | tee "$ARTIFACTS/cursor-stall-kernel-after.txt" >/dev/n
 [ $((stall_x - plane_x)) = 40 ] && [ $((stall_y - plane_y)) = 30 ] ||
     fail D-CURSOR-STALL-CONTROL "40,30 px of motion during the stall moved the kernel's plane from $stall_x,$stall_y to $plane_x,$plane_y"
 pass D-CURSOR-STALL-CONTROL "control only, the cursor still freezes while the main loop stalls: the kernel's plane stayed at $stall_x,$stall_y through 40,30 px of motion injected during a 3000 ms stall, and reached $plane_x,$plane_y after it with no motion lost"
+
+# Direct scanout (#1045 step 2), off by default, in the same session: its
+# mouse gives the client a pointer to hide, as a composited pointer rules
+# direct scanout out. The kernel is the witness again. The client pads its
+# rows, so the pitch of the framebuffer on the primary plane says whose
+# buffer it is.
+# primary_pitch: the pitch of the lit primary plane's framebuffer.
+primary_pitch() {
+    sudo cat "$PLANE_STATE" | tee "$ARTIFACTS/direct-scanout-kernel.txt" >/dev/null &&
+        sudo python3 "$ROOT/scripts/lib/drm_primary_plane.py" "$CARD" "$ARTIFACTS/direct-scanout-kernel.txt" |
+        jq '[.[] | select(.crtc != null and .fb != 0)][0].pitch'
+}
+# wait_pitch PITCH: within 5 s the primary plane reads a buffer of PITCH.
+wait_pitch() {
+    end=$(($(date +%s) + 5))
+    until [ "$(primary_pitch)" = "$1" ]; do
+        [ "$(date +%s)" -le "$end" ] ||
+            fail D-DIRECT-SCANOUT "the primary plane's framebuffer has pitch $(primary_pitch), not $1: $(jq -c .direct_scanout "$CSTATE")"
+        sleep 0.1
+    done
+}
+state '.direct_scanout | length == 1 and (.[0].in_use | not) and .[0].frames == 0' 5 ||
+    fail D-DIRECT-SCANOUT "the desktop is not composited: $(jq -c .direct_scanout "$CSTATE")"
+composited_pitch="$(primary_pitch)"
+SCANOUT_LOG="$ARTIFACTS/direct-scanout-client.log"
+env -u DISPLAY XDG_RUNTIME_DIR="$RUNTIME" WAYLAND_DISPLAY=tuna-drm-plane \
+    "$ROOT/target/debug/examples/tuna-scanout-client" "$CARD" >"$SCANOUT_LOG" 2>&1 7>&- &
+CLIENT_PID=$!
+state '.direct_scanout[0].in_use and .direct_scanout[0].frames >= 60' 20 ||
+    fail D-DIRECT-SCANOUT "the fullscreen client is composited: $(jq -c .direct_scanout "$CSTATE"); client: $(tail -n 3 "$SCANOUT_LOG")"
+client_pitch="$(sed -n 's/^PITCH //p' "$SCANOUT_LOG")"
+[ -n "$client_pitch" ] && [ "$client_pitch" != "$composited_pitch" ] ||
+    fail D-DIRECT-SCANOUT "the client's pitch '$client_pitch' does not tell its buffers from the compositor's $composited_pitch"
+wait_pitch "$client_pitch"
+cp "$ARTIFACTS/direct-scanout-kernel.txt" "$ARTIFACTS/direct-scanout-kernel-client.txt"
+# The client draws only into released buffers, so it got them back.
+grep -q '^FRAMES 60$' "$SCANOUT_LOG" ||
+    fail D-DIRECT-SCANOUT "the client drew fewer than 60 frames: $(tail -n 3 "$SCANOUT_LOG")"
+direct_frames="$(jq '.direct_scanout[0].frames' "$CSTATE")"
+kill -USR1 "$CLIENT_PID"
+state '.direct_scanout[0] | (.in_use | not) and .fallback == "NotFullscreen"' 10 ||
+    fail D-DIRECT-SCANOUT "the window left fullscreen but is still scanned out: $(jq -c .direct_scanout "$CSTATE")"
+wait_pitch "$composited_pitch"
+kill -0 "$CLIENT_PID" 2>/dev/null ||
+    fail D-DIRECT-SCANOUT "the client died: $(tail -n 3 "$SCANOUT_LOG")"
+kill "$CLIENT_PID"
+wait "$CLIENT_PID" 2>/dev/null || true
+CLIENT_PID=""
+pass D-DIRECT-SCANOUT "the kernel's primary plane read a fullscreen client's own buffers (pitch $client_pitch) for $direct_frames frames, and the compositor's (pitch $composited_pitch) before and after"
 exec 7>&-
 wait "$POINTER_EMU_PID" 2>/dev/null || true
 POINTER_EMU_PID=""

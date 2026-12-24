@@ -504,6 +504,8 @@ jobs:
       # shellchecks each scripts/lib/*.sh without a bash shebang as sh (#2293).
       - run: python3 scripts/tests/test_sh_syntax.py
       - run: python3 scripts/tests/test_proof_shard_helpers.py
+      # G-SEARCH-PROVIDER-SETTINGS's second stub identity and order check (#365).
+      - run: python3 scripts/tests/test_search_provider_settings.py
       # The screensaver fixture adds only GNOME 51's `restart-enabled`
       # (G-LOCK-POWER-MENU, #365).
       - run: python3 scripts/tests/test_screensaver_schema.py
@@ -4599,11 +4601,13 @@ jobs:
       # capture, Nautilus file chooser parenting from real X11 and Wayland GTK
       # callers, Introspect ScreenSize and the top bar across virtio-gpu
       # hotplug/rotation/unplug with a window on the unplugged output, Flatpak
-      # sandbox identity through xdg-desktop-portal-gnome, and
+      # sandbox identity through xdg-desktop-portal-gnome, a Flatpak caller's
+      # file chooser and its document grants (V-PICKER-FLATPAK), and
       # V-SWITCH-MONITOR: the Super+P popup mirroring and joining the two heads.
       - name: App-integration boot (file chooser, Introspect display size and sandbox identity)
         if: ${{ !cancelled() && matrix.profile == 'integration' }}
-        # Picker (2 roles x 4 cases), Flatpak install (400 s cap) and the
+        # Pickers (4 cases for each GTK and Flatpak caller), the small local
+        # Flatpak installs (400 s cap each) and the
         # hotplug/rotate/unplug waits fit well inside this bound.
         timeout-minutes: 30
         env:

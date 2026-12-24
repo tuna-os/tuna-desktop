@@ -282,10 +282,15 @@ USBGuard installed, a keyboard plugged in while locked works at once and any
 other device stays blocked until it is plugged in again after the unlock.
 `V-USB-PROTECTION` requires both on the locked session.
 
-Still to do: the `always` level and a published-image rerun
-once `marlin:tuna` ships beta.4 or later. Unclassified virtual camera providers remain a
-recorded coverage gap; physical camera and privacy-screen hardware go to
-#1049.
+`V-USB-PROTECTION` runs on the source-built image only: the published image
+deliberately does not ship USBGuard, and its test layer must not add it.
+
+Still to do: the published-image run of the
+[retention and restart gates](#retention-and-restart-persistence). A gate for
+the `always` level is an optional extension beyond the one-time lock-time
+qualification the owner asked for, and does not block #356. Unclassified
+virtual camera providers remain a recorded coverage gap; physical camera and
+privacy-screen hardware go to #1049.
 
 ## Retention and restart persistence
 
@@ -303,7 +308,7 @@ owns the retention keys. From the
   systemd-tmpfiles. This is GNOME's behaviour, not a gap here, so no gate
   expects temporary files to be deleted.
 
-Two marlin-vm lifecycle gates cover this on the source-built image
+Two VM lifecycle gates cover this on the source-built and the published image
 (`scripts/lib/vm_retention.py`, [vm-lifecycle.md](vm-lifecycle.md)):
 
 - `V-RETENTION` proves the purge age, with a control where the purge runs and
@@ -322,6 +327,13 @@ Two marlin-vm lifecycle gates cover this on the source-built image
 Both gates passed on the source-built image in the `marlin-vm` leg of
 [ci.yml run 51377597370](https://github.com/tuna-os/tuna-desktop/actions/runs/51377597370)
 at `ecc26ec44`.
+
+They have not yet run on the published image. The nightly tests an image with
+the harness of the release it ships
+([marlin-tuna-nightly.md](marlin-tuna-nightly.md#harness-version)), and the
+`v1.0.0-beta.4` harness has neither gate. They run from the first
+release after beta.4 that contains the published fixture's timer shim, once
+`marlin:tuna` ships that release.
 
 ## Installed image (2026-10-30)
 

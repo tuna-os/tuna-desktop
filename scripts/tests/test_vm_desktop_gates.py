@@ -1,6 +1,7 @@
 """Harness logic of the installed desktop gates (V-CURSOR, V-APP-POPOVER,
 V-WINDOW-BUTTONS, V-MINIMIZE-ANIMATION, V-MOTION-POLICY, V-TRAY, V-A11Y-CLIENT,
-V-NIGHT-LIGHT, V-BACKGROUND-COLORS, V-CLOSE-DIALOG, V-XWAYLAND, V-MULTI-OUTPUT).
+V-A11Y-RESTART, V-NIGHT-LIGHT, V-BACKGROUND-COLORS, V-BACKGROUND-PLACEMENT,
+V-BACKGROUND-SLIDESHOW, V-CLOSE-DIALOG, V-XWAYLAND, V-MULTI-OUTPUT).
 
 Synthetic compositor snapshots and fake guest transports only: no guest, GTK
 or framebuffer qualification; the marlin-vm lane proves the gates.
@@ -24,8 +25,10 @@ import threading
 import time
 import types
 import unittest
+import zlib
 from unittest import mock
 from pathlib import Path
+from xml.etree import ElementTree
 
 sys.dont_write_bytecode = True
 ROOT = Path(__file__).resolve().parents[2]
@@ -621,6 +624,7 @@ class GuestNightLightSettings(unittest.TestCase):
 
 PICTURE = {"upper-left": (90, 120, 60), "bottom-left": (30, 40, 50), "bottom-right": (200, 180, 20)}
 RED, BLUE, YELLOW = (255, 0, 0), (0, 0, 255), (255, 255, 0)
+MAGENTA = (255, 0, 255)
 
 
 class BackgroundPixels(unittest.TestCase):
@@ -825,6 +829,229 @@ class GuestAppearance(unittest.TestCase):
         self.assertIn('elif action == "gates-appearance":', source)
 
 
+class PictureDesktop(BackgroundDesktop):
+    """The guest for V-BACKGROUND-PLACEMENT and V-BACKGROUND-SLIDESHOW: it
+    places the fixture's pictures and plays its slideshow on a fake clock."""
+    START = 1000
+
+    def __init__(self, now, quirk=None):
+        super().__init__(quirk)
+        self.now, self.files = now, None
+
+    def clock(self):
+        return self.START + self.now[0]
+
+    def run(self, action, *args, timeout=30):
+        if action != "gates-wallpaper":
+            return super().run(action, *args, timeout=timeout)
+        operation, _key = args
+        if operation == "start":
+            self.files = {name: f"file:///run/fixture/{name}" for name in ("day.png", "night.svg", "cut.xml")}
+            return {"uris": self.files}
+        if operation == "slideshow":
+            self.start = int(self.clock())
+            return {"uri": "file:///run/fixture/slideshow.xml", "start": self.start}
+        if operation == "clock":
+            return {"now": self.clock()}
+        assert operation == "stop", operation
+        self.files = None
+        return {"removed": True}
+
+    def share(self):
+        """How much of night.svg the slideshow shows (GnomeBG's timeline)."""
+        phase = (self.clock() - self.start) % 70
+        if self.quirk == "frozen":
+            return 0
+        if self.quirk == "late":
+            phase = (phase - 12) % 70
+        if self.quirk == "no-blend":
+            return 0 if phase < 25 or phase >= 60 else 1
+        if self.quirk == "stops":
+            phase = min(phase, 40)
+        return 0 if phase < 15 else (phase - 15) / 20 if phase < 35 else 1 if phase < 50 else 1 - (phase - 50) / 20
+
+    def read_ppm(self, _path):
+        uri, placement = self.settings["picture-uri"], self.settings["picture-options"]
+        width, height = gates.WIDTH, gates.HEIGHT
+        name = uri.rsplit("/", 1)[1]
+        if not uri.startswith("file:///run/fixture/"):
+            return width, height, bytes((90, 120, 60)) * (width * height)
+        if self.quirk == "always-zoom":
+            placement = "zoom"
+        blank = name == "cut.xml" and self.quirk != "cut-keeps" or name == "night.svg" and self.quirk == "no-svg"
+        data = bytearray(bytes(MAGENTA) * (width * height))
+        for x, y in gates.PICTURE_POINTS.values():
+            spot = None if blank else self.placed(placement, x, y)
+            if spot is None:
+                continue
+            day, night = (gates.picture_color(which, *spot) for which in ("day.png", "night.svg"))
+            share = self.share() if name == "slideshow.xml" else float(name == "night.svg")
+            offset = (y * width + x) * 3
+            data[offset:offset + 3] = bytes(round(a + (b - a) * share) for a, b in zip(day, night))
+        return width, height, bytes(data)
+
+    @staticmethod
+    def placed(placement, x, y):
+        """The 320 px picture's column and row at a point of 1280x800, as
+        Mutter's meta-background.c get_texture_area places it."""
+        left, top, wide, high = {"centered": (480, 240, 320, 320), "wallpaper": (480, 240, 320, 320),
+                                 "scaled": (240, 0, 800, 800), "zoom": (0, -240, 1280, 1280),
+                                 "stretched": (0, 0, 1280, 800), "spanned": (0, 0, 1280, 800)}[placement]
+        column, row = (x - left) * 320 / wide, (y - top) * 320 / high
+        if placement == "wallpaper":
+            return column % 320, row % 320
+        return (column, row) if 0 <= column < 320 and 0 <= row < 320 else None
+
+
+class BackgroundPictureGates(unittest.TestCase):
+    def run_gate(self, name, quirk=None):
+        now, records = [0.0], {}
+        desktop = PictureDesktop(now, quirk)
+
+        def sleep(seconds):
+            now[0] += seconds
+
+        def monotonic():
+            now[0] += 0.2
+            return now[0]
+        body, saved = {"V-BACKGROUND-PLACEMENT": ("background_placement", "background-placement.json"),
+                       "V-BACKGROUND-SLIDESHOW": ("background_slideshow", "background-slideshow.json")}[name]
+        with tempfile.TemporaryDirectory() as out, mock.patch("time.sleep", sleep), \
+                mock.patch("time.monotonic", monotonic):
+            live = gates.Gates(desktop, desktop, out, lambda gate, ok, detail: records.__setitem__(gate, (ok, detail)),
+                               desktop.read_ppm)
+            live.gate(name, getattr(live, body))
+            self.assertTrue(Path(out, "desktop-gates", saved).exists())
+        # Pass or fail, the guest is as it was.
+        self.assertEqual(desktop.settings, desktop.ORIGINAL)
+        self.assertEqual(desktop.workspace, 0)
+        self.assertIsNone(desktop.files)
+        return desktop, *records[name]
+
+    def test_every_placement_is_told_from_the_others_by_its_pixels(self):
+        seen = {}
+        for placement, parts in gates.PLACEMENT_PARTS.items():
+            for (point, (x, y)), part in zip(gates.PICTURE_POINTS.items(), parts, strict=True):
+                spot = PictureDesktop.placed(placement, x, y)
+                want = gates.part_color("day.png", part)
+                self.assertEqual(MAGENTA if spot is None else gates.picture_color("day.png", *spot), want,
+                                 (placement, point))
+            seen.setdefault(parts, []).append(placement)
+        # On one output spanned covers the same rectangle as stretched.
+        self.assertEqual(sorted(seen.values()), [["centered"], ["scaled"], ["stretched", "spanned"], ["wallpaper"],
+                                                 ["zoom"]])
+
+    def test_the_placement_gate_passes_and_sets_every_placement(self):
+        desktop, ok, detail = self.run_gate("V-BACKGROUND-PLACEMENT")
+        self.assertTrue(ok, detail)
+        used = {value for key, value in desktop.sets if key == "picture-options"}
+        self.assertEqual(used, {"wallpaper", "centered", "scaled", "stretched", "zoom", "spanned"})
+
+    def test_the_placement_gate_fails_on_each_fault(self):
+        for quirk, message in (("always-zoom", "centered"), ("no-svg", "night.svg")):
+            with self.subTest(quirk):
+                _, ok, detail = self.run_gate("V-BACKGROUND-PLACEMENT", quirk)
+                self.assertFalse(ok)
+                self.assertIn(message, detail)
+
+    def test_the_slideshow_gate_passes_over_a_whole_cycle(self):
+        desktop, ok, detail = self.run_gate("V-BACKGROUND-SLIDESHOW")
+        self.assertTrue(ok, detail)
+        self.assertGreater(desktop.now[0], 70)
+
+    def test_the_slideshow_gate_fails_on_each_fault(self):
+        for quirk, message in (("frozen", "clock"), ("late", "clock"), ("no-blend", "clock"), ("stops", "clock"),
+                               ("cut-keeps", "malformed")):
+            with self.subTest(quirk):
+                _, ok, detail = self.run_gate("V-BACKGROUND-SLIDESHOW", quirk)
+                self.assertFalse(ok)
+                self.assertIn(message, detail)
+
+    def test_the_gates_run_after_the_colours(self):
+        at = gates.GATES.index("V-BACKGROUND-COLORS")
+        self.assertEqual(gates.GATES[at + 1:at + 3], ("V-BACKGROUND-PLACEMENT", "V-BACKGROUND-SLIDESHOW"))
+        source = Path(gates.__file__).read_text()
+        for name, body in (("V-BACKGROUND-PLACEMENT", "background_placement"),
+                           ("V-BACKGROUND-SLIDESHOW", "background_slideshow")):
+            self.assertIn(f'gates.gate("{name}", gates.{body})', source)
+
+
+class GuestWallpaper(unittest.TestCase):
+    KEY = "ab" * 16
+
+    def setUp(self):
+        self.guest = load_guest()
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.guest.RUNTIME = Path(directory.name)
+
+    def test_the_files_hold_the_pictures_the_lane_expects(self):
+        uris = self.guest.wallpaper("start", self.KEY)["uris"]
+        self.assertEqual(set(uris), {"day.png", "night.svg", "cut.xml"})
+        path = {name: Path(uri.removeprefix("file://")) for name, uri in uris.items()}
+        size = gates.PICTURE_SIZE
+        data = path["day.png"].read_bytes()
+        self.assertEqual(struct.unpack(">II", data[16:24]), (size, size))
+        length = struct.unpack(">I", data[33:37])[0]
+        self.assertEqual(data[37:41], b"IDAT")
+        rows = zlib.decompress(data[41:41 + length])
+        for y in range(size):
+            self.assertEqual(rows[y * (size * 3 + 1)], 0)
+            for x in range(0, size, 5):
+                at = y * (size * 3 + 1) + 1 + x * 3
+                self.assertEqual(tuple(rows[at:at + 3]), gates.picture_color("day.png", x, y))
+        svg = ElementTree.fromstring(path["night.svg"].read_text())
+        self.assertEqual((svg.get("width"), svg.get("height")), (str(size), str(size)))
+        for x in range(2, size, 5):
+            for y in range(2, size, 5):
+                top = [r for r in svg if int(r.get("x")) <= x < int(r.get("x")) + int(r.get("width"))
+                       and int(r.get("y")) <= y < int(r.get("y")) + int(r.get("height"))][-1].get("fill")
+                self.assertEqual(tuple(bytes.fromhex(top[1:])), gates.picture_color("night.svg", x, y))
+        with self.assertRaises(ElementTree.ParseError):
+            ElementTree.fromstring(path["cut.xml"].read_text())
+        self.assertEqual(self.guest.wallpaper("stop", self.KEY), {"removed": True})
+        self.assertEqual(self.guest.wallpaper("stop", self.KEY), {"removed": False})
+        self.assertEqual(list(self.guest.RUNTIME.iterdir()), [])
+
+    def test_the_slideshow_starts_now_with_the_lanes_durations(self):
+        self.guest.wallpaper("start", self.KEY)
+        before = int(time.time())
+        show = self.guest.wallpaper("slideshow", self.KEY)
+        self.assertTrue(before <= show["start"] <= self.guest.wallpaper("clock", self.KEY)["now"])
+        root = ElementTree.parse(show["uri"].removeprefix("file://")).getroot()
+        fields = [int(root.find(f"starttime/{name}").text)
+                  for name in ("year", "month", "day", "hour", "minute", "second")]
+        self.assertEqual(time.mktime((*fields, 0, 0, -1)), show["start"])
+        slides = [(e.tag, float(e.find("duration").text)) for e in root if e.tag != "starttime"]
+        self.assertEqual(slides, [("static", gates.STATIC_SECONDS), ("transition", gates.BLEND_SECONDS)] * 2)
+        self.assertEqual([e.get("type") for e in root.iter("transition")], ["overlay", "overlay"])
+        for picture in [e.text for e in root.iter() if e.tag in ("file", "from", "to")]:
+            self.assertTrue(Path(picture).is_file(), picture)
+
+    def test_only_the_fixtures_own_files_can_be_set(self):
+        self.guest.APPEARANCE_SAVED = self.guest.RUNTIME / "appearance.json"
+        writes = []
+
+        def call_user(*command, timeout=15):
+            writes.append(command)
+            return "'x'"
+        self.guest.call_user = call_user
+        uri = self.guest.wallpaper("start", self.KEY)["uris"]["day.png"]
+        self.guest.appearance("set", "picture-uri", uri)
+        self.guest.appearance("set", "picture-uri-dark", uri)
+        self.assertEqual(sum(command[1] == "set" for command in writes), 2)
+        writes.clear()
+        for bad in (uri + "x", uri + "\n", uri.replace("day.png", "../day.png"), "file:///etc/passwd"):
+            with self.subTest(bad), self.assertRaises(ValueError):
+                self.guest.appearance("set", "picture-uri", bad)
+        self.assertEqual(writes, [])
+
+    def test_the_probe_serves_the_action_and_its_stop_removes_the_files(self):
+        source = (ROOT / "packaging" / "marlin" / "vm-lane" / "tuna-vm-desktop-gates").read_text()
+        self.assertIn('elif action == "gates-wallpaper":', source)
+        self.assertIn('wallpaper("stop", key)', source)
+
+
 class Tray(unittest.TestCase):
     def test_item_point_is_the_top_bar_origin_plus_window_extents(self):
         item = {"name": gates.TRAY_TITLE, "showing": True, "toplevel": "Top Bar", "extents": [1000, 2, 28, 28]}
@@ -862,6 +1089,201 @@ class A11yClient(unittest.TestCase):
         self.assertIn("V-A11Y-CLIENT", gates.GATES)
         source = (ROOT / "packaging" / "marlin" / "vm-lane" / "tuna-vm-desktop-gates").read_text()
         self.assertIn('action == "gates-a11y-client"', source)
+
+
+class A11yRestartSession:
+    """A session whose shell, menu and settings follow the gate's own input.
+    `broken` names the one thing that goes wrong."""
+    BYSTANDER = {"app_id": "org.tuna.VmGates.nk.bystander", "alive": True}
+    OLD, NEW = {"pid": 900, "start_ticks": 5000}, {"pid": 4200, "start_ticks": 90000}
+
+    def __init__(self, broken=None):
+        self.broken = broken
+        self.settings = {"always-show": "false", "visual-bell": "false"}
+        self.shell, self.used = dict(self.OLD), 0
+        self.menu, self.focus, self.dialog, self.typed = False, 0, False, ""
+        self.windows = [{"id": 10, "app_id": self.BYSTANDER["app_id"]}]
+        self.pressed, self.clicks = [], []
+
+    @property
+    def restarted(self):
+        return self.shell == self.NEW
+
+    # QMP
+    def keys(self, *names):
+        self.pressed.append(names)
+        if names == ("alt", "f2"):
+            self.dialog, self.typed = True, ""
+        elif names == ("esc",):
+            self.menu = self.dialog = False
+        elif names == ("tab",) and self.menu:
+            self.focus += 1
+        elif names == ("spc",) and self.menu and self.focus == 2:
+            self.settings["visual-bell"] = "false" if self.settings["visual-bell"] == "true" else "true"
+        elif self.dialog and names == ("ret",):
+            self.dialog = False
+            if self.typed == "r" and self.broken != "no restart":
+                self.restart()
+        elif self.dialog:
+            self.typed += names[0]
+
+    def restart(self):
+        self.shell = dict(self.NEW)
+        self.used += self.broken == "crash"
+        if self.broken == "bell lost":
+            self.settings["visual-bell"] = "false"
+        if self.broken == "window lost":
+            self.windows = []
+
+    def click(self, x, y):
+        self.clicks.append((x, y))
+        self.menu, self.focus = self.indicator(), 0
+
+    # What the shell shows.
+    def indicator(self):
+        if self.restarted and self.broken == "indicator lost":
+            return False
+        return "true" in self.settings.values()
+
+    def nodes(self):
+        found = [{"role": "toggle button", "name": "Activities", "extents": [0, 0, 60, 32]}]
+        if self.indicator():
+            found += [{"role": "button", "name": "Accessibility", "extents": [1000, 0, 48, 32]},
+                      {"role": "toggle button", "name": "Accessibility", "extents": [1003, 3, 42, 26]}]
+        if self.menu:
+            checked = self.settings["visual-bell"] == "true"
+            if self.restarted and self.broken == "row unchecked":
+                checked = False
+            found.append({"role": "check box", "name": "Visual Alerts", "extents": [0, 90, 160, 24],
+                          "checked": checked, "focused": self.focus == 2})
+        return [{"checked": False, "focused": False, "toplevel": "Top Bar", **node} for node in found]
+
+    def scene(self):
+        layers = [BAR, *([{"namespace": "tuna-run-dialog", "rect": [0, 0, 1280, 800]}] if self.dialog else [])]
+        return scene(windows=list(self.windows), layers=layers)
+
+    # The guest probe.
+    def menu_setting(self, action, name=None, value=None):
+        if action == "set":
+            self.settings[name] = value
+        return dict(self.settings)
+
+    def client(self, _key, version):
+        follows = self.broken != "gtk3 deaf"
+        return {"gtk": int(float(version)), "steps": [
+            {"set": "false", "client": not follows, "compositor": False},
+            {"set": "true", "client": True, "compositor": True}]}
+
+    def agent(self):
+        return FakeAgent({
+            "gates-state": lambda *_: {"fixtures": {"bystander": self.BYSTANDER}, "scene": self.scene()},
+            "gates-shell": lambda *_: {"shells": [dict(self.shell)], "supervised": self.shell["pid"],
+                                       "restarts_used": self.used},
+            "gates-a11y": lambda *_: {"nodes": self.nodes(), "scene": self.scene()},
+            "gates-a11y-menu": self.menu_setting,
+            "gates-a11y-client": self.client})
+
+
+class A11yRestart(unittest.TestCase):
+    def drive(self, broken=None):
+        session, records = A11yRestartSession(broken), {}
+        clock = [0.0]
+        fake_time = mock.Mock(time=lambda: clock[0], monotonic=lambda: clock[0],
+                              sleep=lambda seconds: clock.__setitem__(0, clock[0] + seconds))
+        with tempfile.TemporaryDirectory() as out, mock.patch.object(gates, "time", fake_time):
+            g = gates.Gates(session, session.agent(), out,
+                            lambda name, ok, detail: records.__setitem__(name, (ok, detail)), read_ppm=None)
+            g.frame = lambda label: None
+            g.gate("V-A11Y-RESTART", g.a11y_restart)
+        return session, records["V-A11Y-RESTART"], g.shell_restarts
+
+    def test_the_menu_outlives_one_restart_by_real_keys_and_everything_is_put_back(self):
+        session, (ok, detail), restarts = self.drive()
+        self.assertTrue(ok, detail)
+        self.assertEqual(restarts, [{"old": session.OLD, "new": session.NEW}])
+        self.assertEqual(session.settings, {"always-show": "false", "visual-bell": "false"})
+        self.assertEqual(session.pressed.count(("alt", "f2")), 1)
+        self.assertEqual(session.clicks, [(1024, 16)] * 2)
+        self.assertFalse(session.menu or session.dialog)
+
+    def test_each_broken_session_fails_and_is_still_put_back(self):
+        for broken, message in {"no restart": "did not restart", "crash": "crash budget",
+                                "bell lost": "visual-bell", "indicator lost": "indicator",
+                                "row unchecked": "unchecked", "window lost": "windows",
+                                "gtk3 deaf": "external client"}.items():
+            with self.subTest(broken=broken):
+                session, (ok, detail), restarts = self.drive(broken)
+                self.assertFalse(ok)
+                self.assertIn(message, detail)
+                self.assertEqual(session.settings, {"always-show": "false", "visual-bell": "false"})
+                self.assertFalse(session.menu or session.dialog)
+                # A restart that happened is reported even when the gate fails.
+                self.assertEqual(len(restarts), 0 if broken == "no restart" else 1)
+
+    def test_the_client_must_be_the_toolkit_the_gate_asked_for(self):
+        steps = A11yClient().flips()
+        self.assertEqual(gates.a11y_client_problems({**steps, "gtk": 3}, gtk=3), [])
+        self.assertTrue(gates.a11y_client_problems({**steps, "gtk": 4}, gtk=3))
+        self.assertTrue(gates.a11y_client_problems(steps, gtk=3))
+
+    def test_the_gate_follows_the_client_gate_and_the_guest_probe_serves_it(self):
+        index = gates.GATES.index("V-A11Y-RESTART")
+        self.assertEqual(gates.GATES[index - 1], "V-A11Y-CLIENT")
+        source = (ROOT / "packaging" / "marlin" / "vm-lane" / "tuna-vm-desktop-gates").read_text()
+        for action in ("gates-shell", "gates-a11y-menu"):
+            self.assertIn(f'action == "{action}"', source)
+        lane = (ROOT / "scripts" / "tuna-vm-lane").read_text()
+        self.assertIn("before = baseline_after_restarts(before, restarts)", lane)
+
+    def test_the_lifecycle_baseline_takes_only_the_reported_restart(self):
+        def row(pid, ticks, executable):
+            return {"pid": pid, "uid": 1000, "executable": executable, "start_ticks": ticks}
+        shell, disks = row(900, 5000, "tuna-shell-gtk"), row(1200, 6000, "gnome-disks")
+        before = {"session": {"Id": "2"}, "processes": [shell, disks]}
+        restart = {"old": A11yRestartSession.OLD, "new": A11yRestartSession.NEW}
+        self.assertEqual(gates.baseline_after_restarts(before, []), before)
+        after = gates.baseline_after_restarts(before, [restart])
+        self.assertEqual(after, {"session": {"Id": "2"}, "processes": [disks, row(4200, 90000, "tuna-shell-gtk")]})
+        self.assertEqual(before["processes"], [shell, disks])
+        # A shell that had already been replaced behind the lane's back.
+        for old in ({"pid": 901, "start_ticks": 5000}, {"pid": 900, "start_ticks": 5001},
+                    {"pid": 1200, "start_ticks": 6000}):
+            with self.subTest(old=old), self.assertRaises(RuntimeError):
+                gates.baseline_after_restarts(before, [{**restart, "old": old}])
+
+    def test_the_guest_reads_and_writes_only_the_two_menu_keys(self):
+        guest = load_guest()
+        values = {"always-show-universal-access-status": "false", "visual-bell": "false"}
+        writes = []
+
+        def call_user(_gsettings, operation, _schema, key, value=None):
+            if operation == "set":
+                writes.append((key, value))
+                values[key] = value
+            return values[key]
+        with mock.patch.object(guest, "call_user", call_user):
+            self.assertEqual(guest.a11y_menu("get"), {"always-show": "false", "visual-bell": "false"})
+            self.assertEqual(guest.a11y_menu("set", "always-show", "true"),
+                             {"always-show": "true", "visual-bell": "false"})
+            for args in (("set",), ("set", "always-show"), ("set", "high-contrast", "true"),
+                         ("set", "visual-bell", "1"), ("get", "visual-bell"), ("reset",)):
+                with self.subTest(args), self.assertRaises(ValueError):
+                    guest.a11y_menu(*args)
+        self.assertEqual(writes, [("always-show-universal-access-status", "true")])
+
+    def test_the_guest_identifies_the_shell_while_none_or_one_runs(self):
+        guest = load_guest()
+        with tempfile.TemporaryDirectory() as out:
+            state = Path(out, "state.json")
+            state.write_text(json.dumps({"shell": {"pid": os.getpid(), "restarts_used": 0}}))
+            with mock.patch.object(guest, "SCENE", state):
+                with mock.patch.object(guest, "owned_processes", return_value=[os.getpid()]):
+                    value = guest.shell_identity()
+                self.assertEqual([s["pid"] for s in value["shells"]], [os.getpid()])
+                self.assertGreater(value["shells"][0]["start_ticks"], 0)
+                self.assertEqual((value["supervised"], value["restarts_used"]), (os.getpid(), 0))
+                with mock.patch.object(guest, "owned_processes", return_value=[]):
+                    self.assertEqual(guest.shell_identity()["shells"], [])
 
 
 HUNG_APP = "org.tuna.VmGates.nab.hung"
@@ -1048,7 +1470,7 @@ class MultiOutput(unittest.TestCase):
                                           "V-PICKER", "V-PICKER-LOCKED",
                                           "V-INTROSPECT-SCREEN", "V-MULTI-OUTPUT",
                                           "V-INTROSPECT-SANDBOX", "V-INTROSPECT-TRANSIENT",
-                                          "V-SERVICE-BOUNDARY",
+                                          "V-SERVICE-BOUNDARY", "V-PICKER-FLATPAK",
                                           "V-GLOBAL-SHORTCUTS",
                                           "V-SWITCH-MONITOR", "V-SCALE-MIXED",
                                           "V-PICKER-OUTPUTS", "V-IME"})

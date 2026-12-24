@@ -40,11 +40,13 @@ it acts only through a running USBGuard daemon.
 For users who install it, V-USB-PROTECTION runs usbguard sideloaded in the marlin-vm lane: a USB disk hotplugged on the locked session stays unauthorized in the kernel at level `lockscreen`, with admitted controls (setting off while locked; plugged in again after the unlock).
 Tuna's session manager serves `SessionIsLocked` from logind's `LockedHint` as gnome-session 51 does (`crates/compositor/src/session_manager.rs`), which the plugin needs to admit a keyboard, mouse or hub plugged in while locked;
 V-USB-PROTECTION requires a hotplugged USB keyboard to be admitted on the locked session while a disk stays refused.
+That gate stays on the source-built image only, because the published image deliberately does not ship USBGuard.
 Retention is gnome-settings-daemon's housekeeping plugin, in the same lane: V-RETENTION shows trash older than `old-files-age` purged only while `remove-old-trash-files` is on (the plugin's hourly purge timer shortened to 4 s by a test-layer preload) and its `EmptyTrash` D-Bus call, the one behind Settings' button, emptying the trash;
 V-PRIVACY-PERSIST shows the camera, microphone and trash keys, and the Lockdown backend's answers, kept over a real restart.
 Both gates passed on the source-built image in the marlin-vm leg of [ci.yml run 51377597370](https://github.com/tuna-os/tuna-desktop/actions/runs/51377597370) at `ecc26ec44`.
 `remove-old-temp-files` deletes nothing under systemd, by gsd's own design.
-The published-image rerun (beta.4 or later) is not yet run.
+Both gates also run on the published image, starting with the first release that contains that harness change: the nightly uses the shipped release's harness, and beta.4's has neither gate.
+No published-image run of them has happened yet.
 `privacy-screen` is consumed by the compositor's DRM backend as mutter 51 does: KMS `privacy-screen sw-state` is switched on unlocked connectors, hw-state changes (the hotkey) write the setting back, and `GetCurrentState` reports `privacy-screen-state` `(bb)` (`crates/compositor/src/privacy_screen.rs`);
 unit-tested against a fake connector, hardware privacy screens unmeasured.
 Corral on the published image `marlin@sha256:ae6363c1…` (2026-10-30, [evidence](../marlin/2026-10-30-privacy-devices/README.md)): it ships `tuna-desktop 1.0.0beta.1`, which predates this enforcement;

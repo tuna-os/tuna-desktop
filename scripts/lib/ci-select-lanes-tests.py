@@ -956,6 +956,16 @@ class Selection(unittest.TestCase):
             self.assertEqual(pr("scripts/lib/drm_cursor_plane.py", run=run),
                              ["drm-smoke", "arch-package", "marlin-vm"], run)
 
+    def test_direct_scanout_always_runs_drm_smoke(self):
+        # #1045: D-DIRECT-SCANOUT is the only proof against a kernel.
+        for run in range(len(m.ROTATION)):
+            lanes = pr("crates/compositor/src/drm/direct_scanout.rs", run=run)
+            self.assertIn("drm-smoke", lanes, run)
+            self.assertIn("hotplug", lanes, run)
+            for path in ("scripts/lib/drm_primary_plane.py",
+                         "crates/compositor/examples/tuna-scanout-client.rs"):
+                self.assertIn("drm-smoke", pr(path, run=run), (path, run))
+
     def test_the_input_thread_always_runs_drm_smoke(self):
         # #1931: D-INPUT-THREAD is its only proof on real libinput.
         for run in range(len(m.ROTATION)):
