@@ -160,7 +160,8 @@ struct ManagedWindow {
     /// not configure is the client resizing itself.
     client_size: Option<Size<i32, Logical>>,
     /// The floating rectangle stashed in `restore` was never placed at a
-    /// size of the client's own: the window became a scroll-mode column
+    /// size of the client's own: the window became a scroll-mode column, or
+    /// maximized or fullscreen in the floating layer above the strip,
     /// before its first commit. Back in floating it picks its own size
     /// and is placed then (#1676). Other early layouts (a window born
     /// maximized) keep the stashed rectangle as before.
@@ -176,9 +177,9 @@ struct ManagedWindow {
     /// while the window stays a [`WindowLayout::Strip`] column. Only ever
     /// set on such a column: [`Self::set_layout`] ends it with the layout.
     windowed_fullscreen: bool,
-    /// The user moved the window from the strip to scroll mode's floating
-    /// layer (#1668). Kept in GNOME mode, for the next scroll mode; the
-    /// layout is then any of GNOME's.
+    /// The user or a window rule moved the window from the strip to scroll
+    /// mode's floating layer (#1668). Kept in GNOME mode, for the next
+    /// scroll mode; the layout is then any of GNOME's.
     strip_floating: bool,
     /// Always on Top: stacked above every window without it.
     above: bool,
@@ -233,6 +234,22 @@ struct Opening {
     asked_workspace: bool,
     /// The workspace it was on before `open-on-workspace` sent it away.
     home: Option<u32>,
+    /// The user moved it between the strip and the floating layer, which no
+    /// rule undoes.
+    asked_float: bool,
+    /// The strip it opened into, which its rule may take it out of again.
+    beside: Option<StripBefore>,
+}
+
+/// What a window that opens as a column changes for the others.
+#[derive(Debug, Clone, Copy)]
+struct StripBefore {
+    /// The active workspace and its view offset.
+    view: (u32, f64),
+    /// The column it joined, and whether that had the full width.
+    joined: Option<(u64, bool)>,
+    /// The window that was alone there, and its height.
+    alone: Option<(u64, TileHeight)>,
 }
 
 /// How long after a window was sent to its named workspace the activations
@@ -2250,8 +2267,8 @@ impl WindowManager {
     }
 
     /// Whether scroll mode shows `id` as a column of the strip: any
-    /// window but a launcher, a dialog on its parent and one the user
-    /// floated.
+    /// window but a launcher, a dialog on its parent and one the user or a
+    /// window rule floated.
     fn takes_column(&self, id: u64) -> bool {
         self.mode == SessionMode::Scroll
             && self.windows.get(&id).is_some_and(|w| !w.strip_floating)
@@ -2259,7 +2276,7 @@ impl WindowManager {
             && !self.scroll_attached(id)
     }
 
-    /// Whether the user floated `id` above the strip (#1668); `None` for a
+    /// Whether `id` was floated above the strip (#1668); `None` for a
     /// window that has no choice: outside scroll mode, a dialog on its
     /// parent, a launcher.
     pub fn strip_floated(&self, id: u64) -> Option<bool> {
@@ -2269,8 +2286,7 @@ impl WindowManager {
     }
 
     /// Whether scroll mode's own rules hold for moving, resizing and
-    /// placing `id`, instead of GNOME's: any window the user has not
-    /// floated.
+    /// placing `id`, instead of GNOME's: any window that was not floated.
     fn strip_rules(&self, id: u64) -> bool {
         self.mode == SessionMode::Scroll && self.strip_floated(id) != Some(true)
     }
@@ -2320,11 +2336,12 @@ impl WindowManager {
         let Some(workspace) = self.model.window(id).map(|entry| entry.workspace) else {
             return false;
         };
-        let home = self.last_strip_window(workspace).filter(|_| floated);
-        if let Some(window) = self.windows.get_mut(&id) {
-            window.strip_floating = !floated;
+        if let Some(opening) = self.opening.get_mut(&id) {
+            opening.asked_float = true;
         }
+        let home = self.last_strip_window(workspace).filter(|_| floated);
         if floated {
+            self.set_strip_floating(id, false);
             let mut columns = self.strip_columns_on(workspace);
             if let (Some((own, _)), Some(home)) = (Self::strip_locate(&columns, id), home) {
                 let column = columns.remove(own);
@@ -2334,12 +2351,7 @@ impl WindowManager {
             }
             self.apply_layout(state, id, WindowLayout::Strip);
         } else {
-            self.taken.retain(|other| *other != id);
-            self.column_animations.remove(&id);
-            // A column of its own again, should it come back.
-            self.detach_strip_column(id);
-            self.restore_window(id);
-            self.raise_family(id);
+            self.float_over_strip(id);
         }
         self.pointer_scene_dirty.set(true);
         self.follow_focus(state);
@@ -2350,6 +2362,24 @@ impl WindowManager {
             if floated { "strip" } else { "floating layer" }
         );
         true
+    }
+
+    fn set_strip_floating(&mut self, id: u64, floating: bool) {
+        if let Some(window) = self.windows.get_mut(&id) {
+            window.strip_floating = floating;
+        }
+    }
+
+    /// Take column window `id` to the floating layer, at its floating
+    /// rectangle. The caller lays the strip out again.
+    fn float_over_strip(&mut self, id: u64) {
+        self.set_strip_floating(id, true);
+        self.taken.retain(|other| *other != id);
+        self.column_animations.remove(&id);
+        // A column of its own again, should it come back.
+        self.detach_strip_column(id);
+        self.restore_window(id);
+        self.raise_family(id);
     }
 
     /// niri's `switch-focus-between-floating-and-tiling`: focus the window
@@ -3660,9 +3690,11 @@ impl WindowManager {
         // After session restores, which win. Before windows close below,
         // which forgets their workspaces until the next compaction, and
         // before any client request: a launch activation must find the
-        // window sent away.
+        // window sent away, and a maximize or fullscreen request the layer
+        // it is in.
         for id in self.committed_openings() {
             self.settle_rule_workspace(state, id);
+            self.settle_rule_floating(state, id);
         }
         self.follow_capture_marks();
         for (surface, id) in &self.surface_index {
@@ -3971,6 +4003,7 @@ impl WindowManager {
             },
         );
         self.place_transient(surface, id);
+        self.float_by_rule(id);
         // A window its session restores (xdg-session-management): the
         // client hears `restored` before the configure carrying it.
         if let Some(restore) = state.window_sessions.take_restore(surface.wl_surface()) {
@@ -3986,7 +4019,7 @@ impl WindowManager {
     /// Stacking index a new strip window is inserted at under the
     /// open-window-position setting; `None` appends. `after_focused` is the
     /// stacking index of the focused column's anchor.
-    fn open_slot(&self, after_focused: Option<usize>) -> Option<usize> {
+    fn open_slot(&self, id: u64, after_focused: Option<usize>) -> Option<usize> {
         let workspace = self.model.active_workspace();
         let columns = self.strip_columns_on(workspace);
         let first_of = |column: Option<&(u64, Vec<u64>)>| {
@@ -3995,7 +4028,7 @@ impl WindowManager {
                 .and_then(|id| self.stacking.iter().position(|other| *other == id))
         };
         let focused_column = || {
-            let focused = self.strip_home(self.model.focused()?)?;
+            let focused = self.opens_beside(id)?;
             let (column, _) = Self::strip_locate(&columns, focused)?;
             first_of(columns.get(column))
         };
@@ -4010,6 +4043,15 @@ impl WindowManager {
         }
     }
 
+    /// The strip window `id` opens beside: the focused one, or the one
+    /// focused before `id` if that has the focus already.
+    fn opens_beside(&self, id: u64) -> Option<u64> {
+        match self.model.focused()? {
+            focused if focused == id => self.last_strip_window(self.model.active_workspace()),
+            focused => self.strip_home(focused),
+        }
+    }
+
     fn finish_map(&mut self, state: &mut State, id: u64) {
         let launcher = self.is_launcher(id);
         // A window sent to its named workspace is a new column at the end
@@ -4021,11 +4063,14 @@ impl WindowManager {
         }
         // Forced strip membership: windows mapped mid-scroll join the
         // strip as columns, except dialogs, which float centered on
-        // their parent above the strip (niri), and verified launchers.
+        // their parent above the strip (niri), verified launchers and
+        // those a window rule floats.
         if self.scroll_attached(id) {
             self.scroll_dialogs.insert(id);
-        } else if self.mode == SessionMode::Scroll && !launcher {
+        } else if self.takes_column(id) {
             self.apply_layout(state, id, WindowLayout::Strip);
+        } else if self.strip_floated(id) == Some(true) {
+            self.raise_over_strip(id);
         }
         self.focus_opened(state, id);
     }
@@ -4034,43 +4079,62 @@ impl WindowManager {
     /// the strip: the one `open-window-position` says, or the last if it was
     /// `sent` to another workspace.
     fn stack_opened(&mut self, id: u64, sent: bool) {
-        let launcher = self.is_launcher(id);
         // niri opens a new column right of the focused one; floating
         // windows (and launchers) go on top.
-        let after_focused = (!launcher && self.mode == SessionMode::Scroll)
-            .then(|| self.model.focused())
-            .flatten()
-            .and_then(|focused| self.strip_home(focused))
-            .and_then(|focused| self.stacking.iter().position(|other| *other == focused));
+        let columnar = self.mode == SessionMode::Scroll
+            && !self.is_launcher(id)
+            && self.windows.get(&id).is_some_and(|w| !w.strip_floating);
+        let beside = columnar.then(|| self.opens_beside(id)).flatten();
+        let after_focused =
+            beside.and_then(|beside| self.stacking.iter().position(|other| *other == beside));
         if !self.stacking.contains(&id) {
             // Below/above join the focused window's column.
-            if !launcher
-                && !sent
-                && self.mode == SessionMode::Scroll
-                && matches!(
-                    self.open_position,
-                    OpenWindowPosition::Below | OpenWindowPosition::Above
-                )
-            {
-                let column = self
-                    .model
-                    .focused()
-                    .and_then(|focused| self.strip_home(focused))
-                    .and_then(|focused| self.windows.get(&focused))
-                    .map(|window| window.strip_column);
+            let column = beside
+                .filter(|_| {
+                    !sent
+                        && matches!(
+                            self.open_position,
+                            OpenWindowPosition::Below | OpenWindowPosition::Above
+                        )
+                })
+                .and_then(|beside| self.windows.get(&beside))
+                .map(|window| window.strip_column);
+            if columnar && !sent {
+                let before = self.strip_before(column);
+                if let Some(opening) = self.opening.get_mut(&id) {
+                    opening.beside = Some(before);
+                }
                 if let (Some(column), Some(window)) = (column, self.windows.get_mut(&id)) {
                     window.strip_column = column;
                 }
             }
-            let slot = if launcher || sent || self.mode != SessionMode::Scroll {
-                None
+            let slot = if columnar && !sent {
+                self.open_slot(id, after_focused)
             } else {
-                self.open_slot(after_focused)
+                None
             };
             match slot {
                 Some(index) => self.stacking.insert(index, id),
                 None => self.stacking.push(id),
             }
+        }
+    }
+
+    /// The active workspace's strip before a window opens in it, into
+    /// `joined` if it is to share a column.
+    fn strip_before(&self, joined: Option<u64>) -> StripBefore {
+        let mut members = self
+            .windows
+            .iter()
+            .filter(|(_, window)| Some(window.strip_column) == joined);
+        let first = members.next().map(|(id, w)| (*id, w.strip_height));
+        StripBefore {
+            view: (self.model.active_workspace(), self.strip_offset()),
+            joined: joined.map(|column| {
+                let width = self.strip_widths.get(&column);
+                (column, width.is_some_and(|width| width.full))
+            }),
+            alone: first.filter(|_| members.next().is_none()),
         }
     }
 
@@ -4873,6 +4937,7 @@ impl WindowManager {
         {
             self.place_above(parent, id);
         }
+        self.float_by_rule(id);
         self.note_preferred_output(state, id);
         // maybe_automaximize at the size the client asked for.
         if let Some(size) = wanted {
@@ -10191,8 +10256,9 @@ impl WindowManager {
             })
     }
 
-    /// Whether a window rule may open `id` maximized or fullscreen: scroll
-    /// mode's columns only, not launchers or dialogs above the strip.
+    /// Whether a window rule may open `id` maximized, fullscreen or
+    /// floating: in scroll mode only, and not launchers or dialogs above the
+    /// strip.
     fn follows_open_rules(&self, id: u64) -> bool {
         self.mode == SessionMode::Scroll && !self.is_launcher(id) && !self.scroll_attached(id)
     }
@@ -10226,13 +10292,95 @@ impl WindowManager {
         self.settle_column_width(state, id);
         self.opening.remove(&id);
         let fullscreen = self.follows_open_rules(id)
-            && self.window_layout(id) != Some(WindowLayout::StripFullscreen)
+            && !self.is_fullscreen(id)
             && self.model.window(id).is_some_and(|entry| {
                 self.window_rules
                     .open_fullscreen(entry.app_id.as_deref(), &entry.title)
             });
         if fullscreen {
             self.set_fullscreen(state, id, true);
+        }
+    }
+
+    /// Whether `id`'s window rule opens it in the floating layer.
+    fn rule_floats(&self, id: u64) -> bool {
+        self.follows_open_rules(id)
+            && self.model.window(id).is_some_and(|entry| {
+                self.window_rules
+                    .open_floating(entry.app_id.as_deref(), &entry.title)
+            })
+    }
+
+    /// Float a window being mapped, if its rule says so by the name it has
+    /// so far: it never becomes a column then.
+    fn float_by_rule(&mut self, id: u64) {
+        if self.rule_floats(id) {
+            self.set_strip_floating(id, true);
+        }
+    }
+
+    /// Put a mapped window that has made its first commit in the layer its
+    /// window rule says, unless the user chose one. What was asked for it so
+    /// far, full width or fullscreen, holds there too.
+    fn settle_rule_floating(&mut self, state: &mut State, id: u64) {
+        let (Some(opening), Some(window)) = (self.opening.get(&id).copied(), self.windows.get(&id))
+        else {
+            return;
+        };
+        let (floating, layout) = (window.strip_floating, window.layout);
+        if opening.asked_float || self.rule_floats(id) == floating {
+            return;
+        }
+        let fullscreen = self.is_fullscreen(id);
+        let maximized = !fullscreen && (opening.asked_full || layout == WindowLayout::Maximized);
+        if floating {
+            self.set_strip_floating(id, false);
+            // A dialog by now, or no longer in scroll mode.
+            if !self.takes_column(id) {
+                return;
+            }
+            let elsewhere = self
+                .model
+                .window(id)
+                .is_some_and(|entry| entry.workspace != self.model.active_workspace());
+            self.stacking.retain(|other| *other != id);
+            self.stack_opened(id, elsewhere);
+            self.apply_layout(state, id, WindowLayout::Strip);
+        } else {
+            self.float_over_strip(id);
+            // Its rule sets the width, should it become a column again.
+            if let Some(column) = self.windows.get(&id).map(|window| window.strip_column) {
+                self.strip_widths.remove(&column);
+            }
+            if let Some(before) = opening.beside {
+                self.restore_strip_before(before);
+            }
+        }
+        if fullscreen {
+            self.set_fullscreen(state, id, true);
+        } else if maximized {
+            self.set_maximized(state, id, true);
+        }
+        self.follow_focus(state);
+        self.relayout_strip(state);
+        // First shown like this, not springing to it.
+        self.snap_strip_columns();
+    }
+
+    /// Undo what a window that opened as a column changed for the others.
+    fn restore_strip_before(&mut self, before: StripBefore) {
+        if let Some((column, full)) = before.joined {
+            if let Some(width) = self.strip_widths.get_mut(&column) {
+                width.full = full;
+            }
+        }
+        if let Some((id, height)) = before.alone {
+            self.set_strip_height(id, height);
+        }
+        // Direct manipulation owns the view.
+        if self.grab.and_then(Self::strip_grab_owner).is_none() {
+            let (workspace, offset) = before.view;
+            self.strip_offsets.insert(workspace, offset);
         }
     }
 
@@ -10905,6 +11053,13 @@ impl WindowManager {
         self.departed_workspace = self.departed_workspace.and_then(remap);
         for opening in self.opening.values_mut() {
             opening.home = opening.home.and_then(remap);
+            opening.beside = opening.beside.and_then(|before| {
+                let (workspace, offset) = before.view;
+                Some(StripBefore {
+                    view: (remap(workspace)?, offset),
+                    ..before
+                })
+            });
         }
     }
 
@@ -11242,7 +11397,7 @@ impl WindowManager {
     }
 
     /// Apply `org.tuna.shell.strip window-rules`. Windows already open keep
-    /// their widths and workspaces.
+    /// their widths, workspaces and layers.
     pub fn set_window_rules(&mut self, rules: WindowRules) {
         self.window_rules = rules;
     }
@@ -13378,14 +13533,15 @@ impl WindowManager {
         }
         // A floating window still waiting on its first commit has no
         // rectangle of its own yet: remember that with the stash when it
-        // becomes a strip column. Only scroll mode: a window born
+        // becomes a strip column, or leaves the floating layer above the
+        // strip (a window rule's fullscreen). Only scroll mode: a window born
         // maximized and unmaximized keeps the stashed rectangle (the
         // blur proof's maximized stripes window relies on it).
         let unplaced_floating = self
             .windows
             .get(&id)
             .is_some_and(|w| w.unplaced && w.layout == WindowLayout::Floating)
-            && layout == WindowLayout::Strip;
+            && (layout == WindowLayout::Strip || self.strip_floated(id) == Some(true));
         if layout == WindowLayout::Strip {
             self.open_strip_column(state, id);
             if let Some(workspace) = self.model.window(id).map(|entry| entry.workspace) {

@@ -1746,8 +1746,16 @@ jobs:
               client_resize::strip_window_rule_workspace_leaves_a_window_the_user_moved \
               client_resize::strip_window_rule_workspace_combines_with_the_other_settings \
               client_resize::strip_window_rule_workspace_leaves_a_dialog_with_its_parent \
-              client_resize::strip_window_rule_workspace_ignores_the_launch_activation > "$RUNNER_TEMP/scroll-layout-settings/window-rules.log" 2>&1 \
-            && grep -q '^test result: ok. 16 passed' "$RUNNER_TEMP/scroll-layout-settings/window-rules.log" \
+              client_resize::strip_window_rule_workspace_ignores_the_launch_activation \
+              client_resize::strip_window_rule_opens_floating_at_the_size_the_client_chooses \
+              client_resize::strip_window_rule_opens_floating_by_a_late_title_once \
+              client_resize::strip_window_rule_floating_ends_with_the_name_it_matched \
+              client_resize::strip_window_rule_opens_floating_on_a_named_workspace \
+              client_resize::strip_window_rule_floating_combines_with_fullscreen \
+              client_resize::strip_window_rule_floating_wins_over_open_maximized \
+              client_resize::strip_window_rule_floating_leaves_dialogs_and_other_modes_alone \
+              client_resize::strip_window_rule_floating_leaves_a_window_the_user_toggled > "$RUNNER_TEMP/scroll-layout-settings/window-rules.log" 2>&1 \
+            && grep -q '^test result: ok. 24 passed' "$RUNNER_TEMP/scroll-layout-settings/window-rules.log" \
             && cargo test --locked -p tuna-compositor --lib strip_dbus::tests:: > "$RUNNER_TEMP/scroll-layout-settings/strip-dbus.log" 2>&1 \
             && grep -Eq '^test result: ok\. [1-9][0-9]* passed' "$RUNNER_TEMP/scroll-layout-settings/strip-dbus.log" \
             && cargo test --locked -p tuna-compositor --lib wm_preferences::tests::strip_scripting_is_off_by_default_and_followed_live -- --exact > "$RUNNER_TEMP/scroll-layout-settings/strip-scripting.log" 2>&1 \
@@ -1771,6 +1779,7 @@ jobs:
             printf '%s\n' 'G-SCROLL-WINDOW-RULES pass A window rule matched on app id or title sets the width of new columns, and other windows keep the default' >> "$RUNNER_TEMP/scroll-layout-settings/assertions.txt"
             printf '%s\n' 'G-SCROLL-WINDOW-RULES-OPEN pass A window rule opens matching windows maximized or fullscreen, and leaving either gives the column its own width' >> "$RUNNER_TEMP/scroll-layout-settings/assertions.txt"
             printf '%s\n' 'G-SCROLL-WINDOW-RULES-WORKSPACE pass A window rule matched on app id or title opens windows on a named workspace without switching to it or taking focus' >> "$RUNNER_TEMP/scroll-layout-settings/assertions.txt"
+            printf '%s\n' 'G-SCROLL-WINDOW-RULES-FLOATING pass A window rule matched on app id or title opens windows in the floating layer above the strip' >> "$RUNNER_TEMP/scroll-layout-settings/assertions.txt"
             printf '%s\n' 'G-SCROLL-FOCUS-MODE pass Super+Shift+C cycles how the strip positions the focused column' >> "$RUNNER_TEMP/scroll-layout-settings/assertions.txt"
             printf '%s\n' 'G-SCROLL-FOCUS-EDGE pass The edge focus mode aligns the focused column to the nearer edge' >> "$RUNNER_TEMP/scroll-layout-settings/assertions.txt"
           else

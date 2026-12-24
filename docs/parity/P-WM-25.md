@@ -4,13 +4,14 @@
 
 **Status:** partial
 
-**Owner:** Rules that open a window floating (#1668), or on a given output (#1669), are tracked in #2007.
+**Owner:** Only rules that open a window on a given output (#1669) remain in #2007.
 
 **Tests:**
 
 - proof:G-SCROLL-WINDOW-RULES
 - proof:G-SCROLL-WINDOW-RULES-OPEN
 - proof:G-SCROLL-WINDOW-RULES-WORKSPACE
+- proof:G-SCROLL-WINDOW-RULES-FLOATING
 - cargo:strip_window_rule_sets_the_width_of_matching_windows_only
 - cargo:strip_window_rule_zero_lets_only_the_matching_window_choose
 - cargo:strip_window_rule_matches_an_app_id_sent_before_the_first_commit
@@ -27,18 +28,27 @@
 - cargo:strip_window_rule_workspace_combines_with_the_other_settings
 - cargo:strip_window_rule_workspace_leaves_a_dialog_with_its_parent
 - cargo:strip_window_rule_workspace_ignores_the_launch_activation
+- cargo:strip_window_rule_opens_floating_at_the_size_the_client_chooses
+- cargo:strip_window_rule_opens_floating_by_a_late_title_once
+- cargo:strip_window_rule_floating_ends_with_the_name_it_matched
+- cargo:strip_window_rule_opens_floating_on_a_named_workspace
+- cargo:strip_window_rule_floating_combines_with_fullscreen
+- cargo:strip_window_rule_floating_wins_over_open_maximized
+- cargo:strip_window_rule_floating_leaves_dialogs_and_other_modes_alone
+- cargo:strip_window_rule_floating_leaves_a_window_the_user_toggled
 - cargo:a_restored_workspace_wins_over_a_window_rule
 - cargo:window_rules_match_the_exact_app_id_or_a_regex_between_slashes
 - cargo:window_rules_need_every_matcher_and_the_last_match_wins
 - cargo:window_rules_resolve_each_setting_from_the_last_rule_that_sets_it
 - cargo:window_rules_name_a_workspace_independently_of_the_other_settings
+- cargo:window_rules_open_floating_by_the_last_match_independently
 - cargo:window_rules_skip_and_report_each_invalid_rule
 - cargo:window_rules_documented_command_survives_the_shell
 - cargo:each_strip_key_changed_alone_is_read_live
 
 **Evidence:**
 
-`org.tuna.shell.strip window-rules` matches a window's app id, title or both, exactly or by regular expression, and sets the width its new column opens with, whether it opens maximized (a full-width column) or fullscreen, and the named workspace it opens on, in the background.
+`org.tuna.shell.strip window-rules` matches a window's app id, title or both, exactly or by regular expression, and sets the width its new column opens with, whether it opens maximized (a full-width column) or fullscreen, whether it opens in the floating layer above the strip at the size its client chooses, and the named workspace it opens on, in the background.
 Each setting comes from the last matching rule that sets it.
 Read live;
 windows already open stay as they are.
