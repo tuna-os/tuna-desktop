@@ -8,6 +8,7 @@ import os
 import pathlib
 import pwd
 import signal
+import socket
 import struct
 import subprocess
 import sys
@@ -842,6 +843,21 @@ USBGUARD_POLKIT_RULE = """polkit.addRule(function(action, subject) {
         return polkit.Result.YES;
 });
 """
+# V-LOCK-FPRINT (#366): fprintd is installed in this test layer; fprint-start
+# and fprint-stop bracket the one use of its mock, which stands in for the
+# daemon and its reader on this guest's system bus. The PAM service is the one
+# from the GDM package installed in the VM (in marlin-vm the pinned candidate,
+# not the GDM the image shipped); fprint-start records its owner and sha256.
+FPRINT_SERVICE = "gdm-fingerprint"
+FPRINT_MODULE = pathlib.Path("/usr/lib/security/pam_fprintd.so")
+FPRINT_BUS = "net.reactivated.Fprint"
+FPRINTD_UNIT = "fprintd.service"
+FPRINTD_MASK = pathlib.Path("/run/systemd/system", FPRINTD_UNIT)
+FPRINT_MOCK = "/usr/libexec/tuna-fprintd-mock"
+FPRINT_MOCK_UNIT = "tuna-vm-fprintd-mock.service"
+# Root's alone: the mock's control socket and call log.
+FPRINT_DIR = pathlib.Path("/run/tuna-vm-fprintd")
+FPRINT_LOG_ENTRIES = 200
 PRIVACY_SCHEMA = "org.gnome.desktop.privacy"
 # V-RETENTION (#356): retention-start and retention-stop bracket the only use
 # of the timer shim (tuna-vm-retention-tick.c), which a runtime drop-in loads
@@ -1413,6 +1429,126 @@ def usbguard_stop():
     return {"restored": not errors, "errors": errors, "devices": usb_devices()}
 
 
+def fprint_control(member, *arguments):
+    """One request to the mock's root-only control socket; its new state."""
+    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as client:
+        client.settimeout(5)
+        client.connect(str(FPRINT_DIR / "control"))
+        client.sendall(json.dumps({"member": member, "args": arguments}).encode() + b"\n")
+        with client.makefile() as stream:
+            reply = json.loads(stream.readline())
+    if "error" in reply:
+        raise RuntimeError(f"the fprintd mock refused {member}: {reply['error']}")
+    return reply["state"]
+
+
+def fprint_claimant(sender, proc=pathlib.Path("/proc")):
+    """The process behind a claiming bus name; None when it is gone."""
+    pid = system_bus_pid(sender)
+    if pid is None:
+        return None
+    process = proc / str(pid)
+    try:
+        # The effective uid: /proc/<pid>'s owner is root for any process that
+        # is not dumpable, Tuna's private PAM helper among them.
+        uid = next(int(line.split()[2]) for line in (process / "status").read_text().splitlines()
+                   if line.startswith("Uid:"))
+        return {"pid": pid, "uid": uid, "comm": (process / "comm").read_text().strip(),
+                "exe": os.readlink(process / "exe"),
+                "pam_fprintd": any(line.endswith("/" + FPRINT_MODULE.name)
+                                   for line in (process / "maps").read_text().splitlines())}
+    except (FileNotFoundError, ProcessLookupError):
+        return None
+
+
+def fprint_log():
+    """The mock's calls, finger results and automatic releases, bounded.
+    fprintd's API carries user and finger names, never a credential."""
+    rows = [json.loads(line) for line in (FPRINT_DIR / "calls.jsonl").read_text().splitlines()]
+    return [{key: row.get(key) for key in ("mono", "kind", "member", "sender", "args", "outcome")}
+            for row in rows if row["kind"] != "property"][-FPRINT_LOG_ENTRIES:]
+
+
+def fprint_state():
+    """The emulated reader, who holds it, and the compositor's lock."""
+    state = fprint_control("State")
+    return {"state": state, "claimant": fprint_claimant(state["claim_owner"]) if state["claimed"] else None,
+            "locked": json.loads(STATE.read_text())["locked"], "log": fprint_log()}
+
+
+def fprint_start():
+    """Put the mock, with one enrolled finger, in fprintd's place."""
+    service = pam_service_file(FPRINT_SERVICE)
+    if service is None:
+        raise RuntimeError(f"GDM's {FPRINT_SERVICE} PAM service is not installed")
+    if not FPRINT_MODULE.is_file():
+        raise RuntimeError(f"{FPRINT_MODULE} is not installed")
+    if FPRINT_DIR.exists():
+        raise RuntimeError("fprintd mock already started")
+    try:
+        owner = call("pacman", "-Qqo", str(service))
+    except subprocess.CalledProcessError as error:
+        raise RuntimeError(f"no installed package owns {service}: {error.stderr}") from error
+    shipped = pathlib.Path("/usr/share/tuna-vm/shipped-packages.txt").read_text().splitlines()
+    result = {"package": call("pacman", "-Q", "fprintd"),
+              "shipped": any(line.split(" ")[0] == "fprintd" for line in shipped),
+              "pam_service": str(service), "pam_modules": pam_stack_modules(FPRINT_SERVICE),
+              "pam_service_sha256": hashlib.sha256(service.read_bytes()).hexdigest(),
+              "pam_service_owner": call("pacman", "-Q", owner),
+              "active_before": call("systemctl", "is-active", FPRINTD_UNIT, check=False) == "active"}
+    FPRINT_DIR.mkdir(mode=0o700)
+    # Masked, so that D-Bus activation cannot race the mock for the name.
+    call("systemctl", "mask", "--runtime", FPRINTD_UNIT)
+    call("systemctl", "stop", FPRINTD_UNIT)
+    await_fixture(lambda: system_bus_pid(FPRINT_BUS) is None, 15, "fprintd kept its bus name")
+    call("systemd-run", "--quiet", "--collect", f"--unit={FPRINT_MOCK_UNIT}", "--service-type=exec",
+         FPRINT_MOCK, "--system-bus", "--control", str(FPRINT_DIR / "control"),
+         "--log", str(FPRINT_DIR / "calls.jsonl"), "--user", OWNER.pw_name)
+
+    def ready():
+        pid = system_bus_pid(FPRINT_BUS)
+        return pid is not None and str(pid) == call("systemctl", "show", "--property=MainPID", "--value",
+                                                    FPRINT_MOCK_UNIT)
+    await_fixture(ready, 15, f"the fprintd mock never owned {FPRINT_BUS}")
+    return result | fprint_state()
+
+
+def fprint_press(result):
+    if result not in ("verify-match", "verify-no-match"):
+        raise ValueError("a finger must match or not match")
+    return {"state": fprint_control("Press", result, True)}
+
+
+def fprint_enrolled(value):
+    if value not in ("true", "false"):
+        raise ValueError("enrolled must be true or false")
+    return {"state": fprint_control("SetEnrolled", value == "true")}
+
+
+def fprint_stop():
+    """Undo fprint-start, whatever point it reached; safe to repeat."""
+    errors = []
+
+    def attempt(step, *args, **kwargs):
+        try:
+            return step(*args, **kwargs)
+        except (OSError, RuntimeError, ValueError, subprocess.SubprocessError) as error:
+            errors.append(f"{type(error).__name__}: {error}")
+    # Not loaded once it stopped, which systemctl calls an error.
+    attempt(call, "systemctl", "stop", FPRINT_MOCK_UNIT, check=False)
+    if attempt(call, "systemctl", "is-active", FPRINT_MOCK_UNIT, check=False) == "active":
+        errors.append("the fprintd mock is still active")
+    if FPRINTD_MASK.is_symlink():
+        # Nothing else can own the name until the mask goes.
+        attempt(await_fixture, lambda: system_bus_pid(FPRINT_BUS) is None, 10, f"{FPRINT_BUS} was not released")
+        attempt(call, "systemctl", "unmask", "--runtime", FPRINTD_UNIT)
+        if FPRINTD_MASK.is_symlink():
+            errors.append(f"{FPRINTD_UNIT} is still masked")
+    if FPRINT_DIR.exists():
+        attempt(shutil.rmtree, FPRINT_DIR)
+    return {"restored": not errors, "errors": errors}
+
+
 def privacy_get(key):
     return call("gsettings", "get", PRIVACY_SCHEMA, key, user=True)
 
@@ -1739,7 +1875,7 @@ def await_fixture(predicate, timeout, what):
 
 
 def fixture_action(action, *arguments):
-    """One V-USB-PROTECTION, V-RETENTION, V-PRIVACY-PERSIST or
+    """One V-USB-PROTECTION, V-LOCK-FPRINT, V-RETENTION, V-PRIVACY-PERSIST or
     V-DATETIME-PERSIST operation. A failed command reports itself and its
     stderr, which the guest agent's exit status alone would lose; none of
     these commands sees a credential."""
@@ -1754,6 +1890,8 @@ def fixture_action(action, *arguments):
 FIXTURE_ACTIONS = {"usbguard-start": usbguard_start, "usbguard-observe": usbguard_observe,
                    "usbguard-protection": usbguard_protection, "usbguard-stop": usbguard_stop,
                    "usbguard-restart-plugin": usbguard_restart_plugin, "usbguard-diagnose": usbguard_diagnose,
+                   "fprint-start": fprint_start, "fprint-state": fprint_state, "fprint-press": fprint_press,
+                   "fprint-enrolled": fprint_enrolled, "fprint-stop": fprint_stop,
                    "retention-start": retention_start, "retention-plugin": retention_plugin,
                    "retention-observe": retention_observe, "retention-empty": retention_empty,
                    "retention-stop": retention_stop,

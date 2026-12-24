@@ -48,6 +48,11 @@
 #   - usbguard, installed but never enabled: the image does not ship it, and
 #     only V-USB-PROTECTION (scripts/lib/vm_usb_protection.py) starts it, then
 #     stops it, to prove gsd's usb-protection plugin for users who install it;
+#   - fprintd, for its pam_fprintd.so (GDM's gdm-fingerprint service names it;
+#     shipped-packages.txt records whether the image already had it), and
+#     tuna-fprintd-mock, which stands in for the daemon and a reader; only
+#     V-LOCK-FPRINT (scripts/lib/vm_lock_fprint.py) starts the mock, then
+#     stops it;
 #   - tuna-vm-retention-tick.so, a preload that shortens gsd's trash purge
 #     timer; only V-RETENTION (scripts/lib/vm_retention.py) loads it, through
 #     a runtime drop-in on gsd-housekeeping's unit that it removes again;
@@ -115,6 +120,8 @@ COPY scripts/lib/tuna-tray-item-stub.py /usr/libexec/tuna-tray-item-stub
 COPY scripts/lib/tuna-uinput-touchpad.py /usr/libexec/tuna-uinput-touchpad.py
 # V-IME's engine (the nested G-IME proof's); IBus itself is the image's own.
 COPY scripts/lib/tuna-ibus-test-engine.py /usr/libexec/tuna-ibus-test-engine
+# V-LOCK-FPRINT's emulated fprintd and reader (the nested lock proof's too).
+COPY --chmod=0755 scripts/lib/tuna-fprintd-mock.py /usr/libexec/tuna-fprintd-mock
 COPY packaging/marlin/vm-lane/tuna-vm-orca-token /usr/lib/systemd/user-environment-generators/90-tuna-vm-orca-token
 COPY packaging/marlin/vm-lane/tuna-vm-gdm.tmpfiles /usr/lib/tmpfiles.d/tuna-vm-lane.conf
 COPY packaging/marlin/vm-lane/journald.conf /usr/lib/systemd/journald.conf.d/90-tuna-vm-lane.conf
@@ -151,7 +158,7 @@ COPY --chown=0:0 --chmod=0755 packaging/marlin/vm-lane/tuna-vm-admin-policy /tmp
 RUN mkdir -p /usr/share/tuna-vm \
     && pacman -Q tuna-desktop > /usr/share/tuna-vm/shipped-package.txt \
     && pacman -Q > /usr/share/tuna-vm/shipped-packages.txt \
-    && pacman -Syu --needed --noconfirm qemu-guest-agent python python-gobject python-evdev python-cairo grim wtype wayland-utils gdb libnotify usbguard \
+    && pacman -Syu --needed --noconfirm qemu-guest-agent python python-gobject python-evdev python-cairo grim wtype wayland-utils gdb libnotify usbguard fprintd \
     && /usr/libexec/tuna-image-kernels vm \
     && test "$(pacman -Q tuna-desktop)" = "$(cat /usr/share/tuna-vm/shipped-package.txt)" \
     && test "$(vercmp "$(pacman -Q orca | cut -d' ' -f2)" 51)" -ge 0 \

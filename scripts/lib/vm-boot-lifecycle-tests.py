@@ -914,7 +914,8 @@ class FixtureLoginSession(unittest.TestCase):
         # Containerfile.colour layer installs it from the native colour overlay.
         # The Core app modules serve only the native-core-apps row, whose
         # separate layer (Containerfile.core-apps, #1004) installs them over
-        # the ordinary fixture. V-RETENTION's timer shim (#356) serves both
+        # the ordinary fixture. The fprintd mock serves only V-LOCK-FPRINT,
+        # which the published lifecycle skips. V-RETENTION's timer shim (#356) serves both
         # lifecycles, so neither fixture may skip it.
         colour = "/usr/libexec/tuna-vm-colour"
         explicit_sync = "/usr/libexec/tuna-vm-explicit-sync"
@@ -927,6 +928,7 @@ class FixtureLoginSession(unittest.TestCase):
         unused = {"Containerfile": {"/usr/libexec/tuna-soak/tuna-vm-soak", colour, explicit_sync} | core,
                   "Containerfile.published": {"/usr/libexec/tuna-vm-gdm-trace",
                                               "/usr/libexec/tuna-native-session",
+                                              "/usr/libexec/tuna-fprintd-mock",
                                               colour, explicit_sync} | core}
         # Orca's token-gated test presenter (orca-speech-trigger) reads the
         # runtime token this user environment generator writes.
@@ -952,6 +954,13 @@ class FixtureLoginSession(unittest.TestCase):
                                self.fixture("tuna-vm-app-integration"), re.M))
         self.assertLessEqual({"/usr/libexec/tuna-vm-picker", "/usr/libexec/tuna-vm-sandbox-client",
                               "/usr/libexec/tuna-ibus-test-engine", "/usr/share/tuna-vm/flatpak-repo"}, named)
+        # V-PROTOCOL-CLIENTS' probe comes from the integration leg's own overlay;
+        # on an image without it that gate fails, it is never skipped.
+        probe = "/usr/libexec/tuna-vm-protocol-probe"
+        self.assertRegex(self.fixture("Containerfile.protocol-clients"),
+                         r"(?m)^COPY (?:--\S+ )*\S+ " + re.escape(probe) + "$")
+        self.assertIn(probe, named)
+        named.remove(probe)
         named |= {"/usr/libexec/tuna-vm-app-integration", "/usr/share/tuna-vm-sandbox"}
         sources = set(re.findall(r"/build/tuna-vm-[a-z-]+\.c", self.fixture("tuna-vm-flatpak-build")))
         self.assertEqual(len(sources), 3)
