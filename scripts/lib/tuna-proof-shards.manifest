@@ -212,6 +212,7 @@ gtk-shell	assertions.txt	G-NOTIFY-HOVER-FOCUS
 gtk-shell	assertions.txt	G-NOTIFY-IMAGE
 gtk-shell	assertions.txt	G-NOTIFY-LINK-A11Y
 gtk-shell	assertions.txt	G-NOTIFY-LIST
+gtk-shell	assertions.txt	G-NOTIFY-LIST-ACTIVATE
 gtk-shell	assertions.txt	G-NOTIFY-LIST-EXPANDED
 gtk-shell	assertions.txt	G-NOTIFY-LOCK
 gtk-shell	assertions.txt	G-NOTIFY-LOCK-LIVE
@@ -504,6 +505,7 @@ gtk-shell	clipboard/assertions.txt	G-CLIPBOARD-SENSITIVE
 gtk-shell	clipboard/assertions.txt	G-SHELL-CAIRO
 gtk-shell	clipboard/assertions.txt	G-SHELL-STABLE
 gtk-shell	close-dialog-scale-in/assertions.txt	CLOSE-DIALOG-SCALE-IN
+gtk-shell	close-dialog-scale-out/assertions.txt	CLOSE-DIALOG-SCALE-OUT
 gtk-shell	cloud-drives/assertions.txt	G-CLOUD-DRIVES-NOTIFY
 gtk-shell	cloud-drives/assertions.txt	G-QS-CLOUD-DRIVES
 gtk-shell	cloud-drives/assertions.txt	G-QS-CLOUD-DRIVES-ABSENT
@@ -778,6 +780,7 @@ gtk-shell	protocols/assertions.txt	G-OSK-INPUT-PANEL
 gtk-shell	protocols/assertions.txt	G-SHELL-CAIRO
 gtk-shell	protocols/assertions.txt	G-SYNCOBJ
 gtk-shell	protocols/assertions.txt	G-TOPLEVEL-DRAG
+gtk-shell	protocols/assertions.txt	G-TOPLEVEL-DRAG-SHAKE
 gtk-shell	protocols/assertions.txt	G-VIEWPORTER
 gtk-shell	protocols/assertions.txt	G-WAYLAND-INFO
 gtk-shell	protocols/assertions.txt	G-WL-FIXES
@@ -1153,6 +1156,7 @@ tuna-deb-installed-proof	controls/assertions.txt	G-NOTIFY-HOVER-FOCUS
 tuna-deb-installed-proof	controls/assertions.txt	G-NOTIFY-IMAGE
 tuna-deb-installed-proof	controls/assertions.txt	G-NOTIFY-LINK-A11Y
 tuna-deb-installed-proof	controls/assertions.txt	G-NOTIFY-LIST
+tuna-deb-installed-proof	controls/assertions.txt	G-NOTIFY-LIST-ACTIVATE
 tuna-deb-installed-proof	controls/assertions.txt	G-NOTIFY-LIST-EXPANDED
 tuna-deb-installed-proof	controls/assertions.txt	G-NOTIFY-LOCK
 tuna-deb-installed-proof	controls/assertions.txt	G-NOTIFY-LOCK-LIVE

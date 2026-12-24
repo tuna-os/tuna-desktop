@@ -24,7 +24,9 @@
 //! window activation (`meta_window_activate_full`), a button press on a
 //! window (`meta_window_handle_ungrabbed_event`), pointer motion over one
 //! (`meta_window_check_alive_on_event` from `events.c`) and a close
-//! request (`meta_window_delete`); see `windows/alive.rs`.
+//! request (`meta_window_delete`); see `windows/alive.rs`. X11 windows
+//! that list `_NET_WM_PING` are pinged with it (`meta_window_x11_ping`),
+//! and the others never, as in mutter.
 //!
 //! Divergences, stated plainly:
 //! - Smithay keeps one outstanding ping per `xdg_wm_base` client, not per
@@ -33,10 +35,6 @@
 //!   pong from the client marks all its windows alive: a late pong to the
 //!   ping that timed out dismisses the dialog at once, where mutter waits
 //!   for the pong to the shown dialog's next 5 s re-ping.
-//! - X11 windows are never pinged: Smithay 0.7's X11 window manager does
-//!   not deliver `_NET_WM_PING` replies, so mutter's
-//!   `meta_window_x11_ping` cannot be reproduced and no X11 window is
-//!   ever reported.
 //! - Mutter also marks a window not alive (without the dialog) after 400
 //!   motion events during one ping (`MAX_QUEUED_EVENTS`); nothing here
 //!   reads `is-alive` apart from the dialog, so that count is not kept.

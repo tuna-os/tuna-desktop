@@ -19,9 +19,9 @@
 #   --protocols-only runs panel readiness, G-WAYLAND-INFO and the Mutter 51
 #   protocol gates driven by a real client (G-XDG-WM-BASE-7,
 #   G-XDG-FOREIGN-V1, G-WL-FIXES, G-WL-SEAT-10, G-BACKGROUND-BLUR, G-SYNCOBJ,
-#   G-XWAYLAND-GRAB, G-OSK-INPUT-PANEL, G-TOPLEVEL-DRAG, G-VIEWPORTER,
-#   G-FRAME-PACING, G-IDLE-INHIBITOR, G-XDG-DIALOG, G-XDG-ACTIVATION;
-#   #364, #588) only.
+#   G-XWAYLAND-GRAB, G-OSK-INPUT-PANEL, G-TOPLEVEL-DRAG,
+#   G-TOPLEVEL-DRAG-SHAKE, G-VIEWPORTER, G-FRAME-PACING, G-IDLE-INHIBITOR,
+#   G-XDG-DIALOG, G-XDG-ACTIVATION; #364, #588) only.
 #   --subsurface-only runs panel readiness and G-SUBSURFACE-STACKING (a
 #   window's subsurfaces stack where the client placed them) only.
 #   --grid-hover-only runs panel readiness, G-GRID-HOVER, G-GRID-REORDER,
@@ -308,6 +308,8 @@
 #                    and the session's shortcuts still work
 #   G-NOTIFY-LIST-EXPANDED a date-menu card's expand button shows the
 #                    whole body and the actions, which reach the sender
+#   G-NOTIFY-LIST-ACTIVATE a click on a date-menu card runs its default
+#                    action and takes it away, as an action on a banner does
 #   G-NOTIFY-CALENDAR-MEDIA an MPRIS player lists in the date menu above
 #                    the notifications, its controls reach it, by its
 #                    app's enable, gone when it leaves the bus (#1037)
@@ -3617,6 +3619,54 @@ EOF
         fail G-TOPLEVEL-DRAG "the dropped window did not stay where it fell (670, 435)"
     wait "$DRAG_PID" || fail G-TOPLEVEL-DRAG "$(grep -m1 '^FAIL' "$drag_log")"
     pass G-TOPLEVEL-DRAG "a toplevel attached to a real pointer drag (unmapped at attach) shows at the pointer less its offset and follows it; release over nothing sends dnd_drop_performed then cancelled and leaves it where it fell"
+    toplevel_drag_shake_gate
+}
+# The same with a shown, maximized window attached where it was pressed:
+# Mutter 51's update_move (meta-window-drag.c) keeps it maximized until the
+# pointer has gone 48 px (six drag thresholds) vertically, then floats it at
+# its old size with the pointer at the same proportion of its frame.
+shake_fail() {
+    xdotool mouseup 1
+    fail G-TOPLEVEL-DRAG-SHAKE "$1"
+}
+toplevel_drag_shake_gate() {
+    shake_log="$ARTIFACTS/protocol-toplevel-drag-shake.log"
+    shake_window='.windows[] | select(.app_id == "tuna-probe-drag-shake")'
+    WAYLAND_DISPLAY="$SOCKET_NAME" "$COMPANIONS/protocol-probe" toplevel-drag --maximized --state "$CSTATE" \
+        >"$shake_log" 2>&1 &
+    SHAKE_PID=$!
+    probe_line "$shake_log" ready "$SHAKE_PID" G-TOPLEVEL-DRAG-SHAKE
+    cstate ".focused == ([$shake_window | .id][0])" "maximized window focused" ||
+        fail G-TOPLEVEL-DRAG-SHAKE "the maximized window never took focus"
+    shake_rect="$(jq -c "$shake_window | .rect" "$CSTATE")"
+    read -r shake_x shake_y shake_w shake_h <<EOF
+$(echo "$shake_rect" | jq -r 'map(tostring) | join(" ")')
+EOF
+    press_x=$((shake_x + 400))
+    press_y=$((shake_y + 200))
+    xdotool mousemove --window "$WID" "$press_x" "$press_y"
+    sleep 0.3
+    xdotool mousedown 1
+    probe_line "$shake_log" dragging "$SHAKE_PID" G-TOPLEVEL-DRAG-SHAKE
+    # 40 px down and 250 px across: short of the threshold.
+    xdotool mousemove --window "$WID" $((press_x + 250)) $((press_y + 40))
+    cstate ".pointer_position == [$((press_x + 250)), $((press_y + 40))] and ($shake_window | .layout == \"Maximized\" and .rect == $shake_rect)" "still maximized" ||
+        shake_fail "40 px down and 250 px across, the window is not maximized at $shake_rect as before"
+    # Past it, then on to where it is dropped, away from every edge.
+    for shake_to in "$((press_x + 100)),$((press_y + 60))" 700,450; do
+        drag_x=${shake_to%,*}
+        drag_y=${shake_to#*,}
+        xdotool mousemove --window "$WID" "$drag_x" "$drag_y"
+        shake_want="[$drag_x - (400 * 480 / $shake_w | round), $drag_y - (200 * 320 / $shake_h | round), 480, 320]"
+        cstate ".pointer_position == [$drag_x, $drag_y] and ($shake_window | .layout == \"Floating\" and .rect == $shake_want)" "floating under the pointer" ||
+            shake_fail "past the threshold the window does not float at 480x320 with the pointer ($drag_x, $drag_y) at its proportion of the frame"
+    done
+    xdotool mouseup 1
+    probe_line "$shake_log" dropped "$SHAKE_PID" G-TOPLEVEL-DRAG-SHAKE
+    cstate "$shake_window | .layout == \"Floating\" and .rect == $shake_want" "window where it fell" ||
+        fail G-TOPLEVEL-DRAG-SHAKE "the dropped window did not stay where it fell"
+    wait "$SHAKE_PID" || fail G-TOPLEVEL-DRAG-SHAKE "$(grep -m1 '^FAIL' "$shake_log")"
+    pass G-TOPLEVEL-DRAG-SHAKE "a maximized window attached to a real pointer drag keeps its layout and rectangle 40 px down and 250 px across; past 48 px down it floats at its old size with the pointer at the same proportion of its frame, follows it and stays where it is dropped"
 }
 # wp_viewporter (P-SY-06): the window shows the green right half of its red
 # and green buffer, at the viewport's size, not the buffer's.

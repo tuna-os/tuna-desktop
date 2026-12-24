@@ -128,6 +128,53 @@ class ChannelTests(unittest.TestCase):
             sound.changed_channels(self.LEVEL, {'FL': .216, 'FR': .216}, 1e-3)
 
 
+def written(graph, command):
+    """The graph after a volume write, as PipeWire 1.6.12 and WirePlumber
+    0.5.19 apply it: `wpctl` sets as many volumes as the node has, and
+    `pw-cli` replaces them with those it is given."""
+    after = copy.deepcopy(graph)
+    props = after[0]['info']['params']['Props'][0]
+    if command[:2] == ['wpctl', 'set-volume']:
+        props['channelVolumes'] = [float(command[3]) ** 3] * len(props['channelVolumes'])
+    elif command[:2] == ['pw-cli', 'set-param'] and command[3] == 'Props':
+        props.update(json.loads(command[4]))
+    else:
+        raise AssertionError(f'not a volume write: {command}')
+    return after
+
+
+class SurroundBaselineTests(unittest.TestCase):
+    # A new six-channel node without a format yet: WirePlumber's default for
+    # it is two volumes, beside a map of six channels.
+    NEW = surround([1.0, 1.0])
+
+    def test_the_write_reaches_all_six_channels_of_a_new_node(self):
+        command = sound.level_command(40, 6, 60)
+        self.assertEqual(command[2], '40')
+        levels = sound.channels(written(self.NEW, command), 'surround')
+        self.assertEqual(list(levels), list(SURROUND))
+        self.assertIsNone(sound.off_level(levels, 60, 1e-3))
+
+    def test_two_volumes_for_six_channels_are_refused_and_shown(self):
+        with self.assertRaisesRegex(ValueError, r"2 volumes \[0\.216, 0\.216\] to the channels \['FL', .*'RR'\]"):
+            sound.channels(surround([.216, .216]), 'surround')
+
+    def test_a_channel_off_the_level_is_shown(self):
+        levels = dict.fromkeys(SURROUND, .216)
+        self.assertIsNone(sound.off_level(levels, 60, 1e-3))
+        self.assertRegex(sound.off_level({**levels, 'LFE': 1.0}, 60, 1e-3), "'LFE': 1.0.*not all at 0.216000")
+        self.assertEqual(sound.off_level(None, 60, 1e-3), 'the node is gone')
+
+    def test_a_failed_pw_cli_is_noticed_although_it_exits_0(self):
+        warning = 'W 07:56:30.559524  mod.rt rtkit_get_bus: Realtime scheduling disabled\n'
+        self.assertIsNone(sound.pw_cli_error(0, ''))
+        self.assertIsNone(sound.pw_cli_error(0, warning))
+        self.assertEqual(sound.pw_cli_error(0, warning + 'Error: "set-param: unknown global \'9\'"\n'),
+                         'exit status 0: Error: "set-param: unknown global \'9\'"')
+        self.assertEqual(sound.pw_cli_error(255, "Can't connect\n"), "exit status 255: Can't connect")
+        self.assertEqual(sound.pw_cli_error(1, ''), 'exit status 1: no message')
+
+
 def alert(identifier, event, volumes=None, state='suspended', role='Notification'):
     return {'id': identifier, 'type': 'PipeWire:Interface:Node',
             'info': {'state': state, 'props': {'node.name': 'player', 'media.role': role, 'event.id': event},
