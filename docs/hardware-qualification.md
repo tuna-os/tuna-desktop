@@ -80,8 +80,10 @@ this runbook is posted on #1049 and a dated table is added under
 For a machine with a touchpad, in the installed Tuna Desktop session with
 default settings. CI proves these gestures through libinput on an emulated
 clickpad only (`D-TOUCHPAD-SWIPE`, `D-TOUCHPAD-PINCH-HOLD` and, on the
-installed image, `V-TOUCHPAD-SWIPE`); a physical one is what ledger row
-[P-IN-02](parity/P-IN-02.md) lacks.
+installed image, `V-TOUCHPAD-SWIPE`). Ledger row
+[P-IN-02](parity/P-IN-02.md) passes on that emulated clickpad; a run on a
+physical touchpad is a follow-up tracked on
+[#1049](https://github.com/tuna-os/tuna-desktop/issues/1049).
 
 | Do | Pass when |
 |---|---|

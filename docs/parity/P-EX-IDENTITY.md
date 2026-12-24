@@ -4,7 +4,7 @@
 
 **Status:** partial
 
-**Owner:** Remains: the exit run on two VMs with two real Online Accounts sign-ins, with SAS done in an ordinary Matrix client. Owner: services; tracked in [#1547](https://github.com/tuna-os/tuna-desktop/issues/1547)
+**Owner:** Remains: the exit run on two VMs with two real Online Accounts sign-ins, with SAS done in an ordinary Matrix client ([procedure](../identity-vm-journey.md); no run recorded yet). Owner: services; tracked in [#1547](https://github.com/tuna-os/tuna-desktop/issues/1547)
 
 **Tests:**
 

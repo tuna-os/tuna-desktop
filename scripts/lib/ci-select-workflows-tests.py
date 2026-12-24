@@ -77,6 +77,10 @@ class Selection(unittest.TestCase):
                      ".github/workflows/session-restore-journey.yml"):
             with self.subTest(path=path):
                 self.assertIn("corral-tools", m.select([path]))
+        # The identity journey (#1547) runs test_corral_identity_journey.py.
+        for path in ("scripts/tuna-corral-identity-journey", "scripts/lib/identity_guest.py"):
+            with self.subTest(path=path):
+                self.assertIn("corral-tools", m.select([path]))
         self.assertIn("actions-security", m.select([".github/workflows/fuzz.yml"]))
         self.assertIn("fuzz", m.select([".github/workflows/fuzz.yml"]))
         self.assertIn("fuzz", m.select(["crates/ipp/src/lib.rs"]))

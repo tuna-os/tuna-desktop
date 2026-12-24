@@ -309,6 +309,7 @@ gtk-shell	assertions.txt	G-SCREENSHOT-INTERACTIVE-OFF
 gtk-shell	assertions.txt	G-SCREENSHOT-KEYS
 gtk-shell	assertions.txt	G-SCREENSHOT-KEYS-BINDINGS
 gtk-shell	assertions.txt	G-SCREENSHOT-KEYS-SCREEN
+gtk-shell	assertions.txt	G-SCREENSHOT-POINTER
 gtk-shell	assertions.txt	G-SCREENSHOT-UI
 gtk-shell	assertions.txt	G-SCREENSHOT-UI-WINDOW
 gtk-shell	assertions.txt	G-SCREENSHOT-WINDOWS-DENY
@@ -631,6 +632,7 @@ gtk-shell	initial-setup/assertions.txt	G-INITIAL-SETUP-NO-LAUNCH
 gtk-shell	initial-setup/assertions.txt	G-INITIAL-SETUP-OSK
 gtk-shell	initial-setup/assertions.txt	G-INITIAL-SETUP-PANEL
 gtk-shell	keyring-dialog-entries/assertions.txt	KEYRING-DIALOG-ENTRIES
+gtk-shell	keyring-prompter/assertions.txt	G-KEYRING-CAPS-LOCK
 gtk-shell	keyring-prompter/assertions.txt	G-KEYRING-GNOME-KEYRING
 gtk-shell	keyring-prompter/assertions.txt	G-KEYRING-ISOLATION
 gtk-shell	keyring-prompter/assertions.txt	G-KEYRING-PINENTRY
@@ -1252,6 +1254,7 @@ tuna-deb-installed-proof	controls/assertions.txt	G-SCREENSHOT-INTERACTIVE-OFF
 tuna-deb-installed-proof	controls/assertions.txt	G-SCREENSHOT-KEYS
 tuna-deb-installed-proof	controls/assertions.txt	G-SCREENSHOT-KEYS-BINDINGS
 tuna-deb-installed-proof	controls/assertions.txt	G-SCREENSHOT-KEYS-SCREEN
+tuna-deb-installed-proof	controls/assertions.txt	G-SCREENSHOT-POINTER
 tuna-deb-installed-proof	controls/assertions.txt	G-SCREENSHOT-UI
 tuna-deb-installed-proof	controls/assertions.txt	G-SCREENSHOT-UI-WINDOW
 tuna-deb-installed-proof	controls/assertions.txt	G-SCREENSHOT-WINDOWS-DENY
