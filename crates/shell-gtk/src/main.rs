@@ -163,6 +163,7 @@ mod location;
 mod lock;
 mod lock_curtain;
 mod lock_notifications;
+mod lock_shield;
 mod lock_wiggle;
 mod lockdown;
 mod logic;
@@ -4549,6 +4550,7 @@ fn build(app: &adw::Application) {
         let lock_shell = shell.clone();
         let effect_shell = shell.clone();
         let parental_shell = shell.clone();
+        let shield_ui = Rc::downgrade(&lock_ui);
         let action_notices = notify.clone();
         let register_notices = notify.clone();
         let drop_notices = notify.clone();
@@ -4565,7 +4567,7 @@ fn build(app: &adw::Application) {
         let break_queue: Rc<RefCell<Vec<wellbeing::BreakActionKind>>> =
             Rc::new(RefCell::new(Vec::new()));
         let break_push = break_queue.clone();
-        wellbeing::start(
+        let request_extension = wellbeing::start(
             app.upcast_ref(),
             wellbeing::ShellHooks {
                 post_notice: Rc::new(
@@ -4639,6 +4641,13 @@ fn build(app: &adw::Application) {
                         }
                     }
                 }),
+                // Not from `parental_lock`: the lock screen sends commands of
+                // its own through the shell that hook borrows.
+                parental_shield: Rc::new(move |reached: bool| {
+                    if let Some(lock_ui) = shield_ui.upgrade() {
+                        lock_ui.set_parental_limit(reached);
+                    }
+                }),
                 show_countdown,
                 hide_countdown,
                 lock: Rc::new(move || {
@@ -4651,6 +4660,7 @@ fn build(app: &adw::Application) {
             },
             break_queue,
         );
+        lock_ui.set_extension_request(request_extension);
     }
     let gnome_shell = shell_dbus::start(
         Rc::new(GnomeShellDbus {

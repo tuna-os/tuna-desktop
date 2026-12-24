@@ -1704,6 +1704,39 @@ window.tuna-lock .web-login-url-label:focus,
 window.tuna-lock .web-login-code-label:focus {
   outline: 2px solid rgba(250, 250, 251, 0.4);
 }
+/* .parental-controls-shield in the input well's place: 0.75em between the
+   title, the description and the button. The shield holds the focus until
+   Tab goes to the button, without a ring of its own (GNOME draws none). */
+window.tuna-lock .parental-controls-shield {
+  outline: none;
+}
+window.tuna-lock .parental-controls-shield-title {
+  font-size: 1.182em;
+  font-weight: 700;
+  margin-top: 9px;
+}
+window.tuna-lock .parental-controls-shield-description {
+  margin-top: 11px;
+}
+window.tuna-lock button.parental-controls-shield-button {
+  font-size: 1.182em;
+  font-weight: 700;
+  margin-top: 24px;
+  padding: 16px 44px;
+  border-radius: 999px;
+  background-color: rgba(250, 250, 251, 0.1);
+  color: #fafafb;
+  box-shadow: none;
+  filter: none;
+}
+window.tuna-lock button.parental-controls-shield-button:hover {
+  background-color: rgba(250, 250, 251, 0.15);
+}
+window.tuna-lock button.parental-controls-shield-button:focus {
+  background-color: rgba(250, 250, 251, 0.2);
+  box-shadow: inset 0 0 0 2px rgba(250, 250, 251, 0.2);
+  outline: none;
+}
 window.tuna-lock .button-box-spacer {
   min-width: 40px;
 }
