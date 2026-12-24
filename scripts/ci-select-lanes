@@ -973,6 +973,7 @@ OWNED = [
     ("scripts/lib/tuna-fprintd-mock.py", [*CORE, "marlin-vm"]),
     ("scripts/lib/vm_retention.py", ["marlin-vm"]),
     ("scripts/lib/vm_datetime_persist.py", ["marlin-vm"]),
+    ("scripts/lib/vm_multitasking.py", ["marlin-vm"]),
     ("scripts/lib/vm_focus_persist.py", ["marlin-vm"]),
     ("scripts/lib/vm_background_persist.py", ["marlin-vm"]),
     ("scripts/lib/vm_custom_shortcuts.py", ["marlin-vm"]),

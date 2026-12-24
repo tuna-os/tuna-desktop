@@ -687,6 +687,41 @@ fn collapse(
     )
 }
 
+/// GNOME's `BACKGROUND_MARGIN` (shell-workspace-background.c): what the
+/// window picker's card leaves free above and below in its workspace box.
+const BACKGROUND_MARGIN: f64 = 12.0;
+
+/// Shape the cards of a `scene` blended straight between the window picker
+/// and the app grid, `p` of the way (from either end), as GNOME draws them.
+/// GNOME blends the workspace boxes, not the cards: a card is its box less
+/// the margin times `(1 - fit mode) * picker mode`, `(1 - p)^2` from the
+/// picker (workspacesView.js `vfunc_allocate`, `_updateWorkspacesState`),
+/// so it runs `2 * margin * p * (1 - p)` taller than the straight blend,
+/// wider in proportion, about the same center.
+fn bulge_app_grid(scene: &mut OverviewLayout, p: f64) {
+    let p = p.clamp(0.0, 1.0);
+    let grow = 2.0 * BACKGROUND_MARGIN * p * (1.0 - p);
+    for card in &mut scene.cards {
+        let old = card.rect;
+        if old.size.h <= 0 {
+            continue;
+        }
+        let k = if card.active { 1.0 } else { INACTIVE_SCALE };
+        let size = old.size.to_f64();
+        let (dw, dh) = (grow * k * size.w / size.h, grow * k);
+        card.rect = Rectangle::new(
+            (old.loc.to_f64().x - dw / 2.0, old.loc.to_f64().y - dh / 2.0).into(),
+            (size.w + dw, size.h + dh).into(),
+        )
+        .to_i32_round();
+        for preview in &mut scene.previews {
+            if preview.clip == Some(old) {
+                preview.clip = Some(card.rect);
+            }
+        }
+    }
+}
+
 /// The scene `p` of the way from `from` to `to` (both settled overview
 /// scenes): cards and thumbnails matched by workspace, previews by
 /// window and by whether they sit in the strip. What only `to` has
@@ -1103,7 +1138,11 @@ impl OverviewMotion {
             None => layout(workspace, app_grid),
             Some(p) if p <= 0.0 => layout(workspace, false),
             Some(p) if p >= 1.0 => layout(workspace, true),
-            Some(p) => blend(&layout(workspace, false), &layout(workspace, true), p),
+            Some(p) => {
+                let mut scene = blend(&layout(workspace, false), &layout(workspace, true), p);
+                bulge_app_grid(&mut scene, p);
+                scene
+            }
         };
         let Some((strip, at)) = self
             .workspace_scroll()
@@ -1573,8 +1612,11 @@ impl OverviewMotion {
                 p.alpha *= tween.value() as f32;
             }
         }
-        if let Some((from, tween, _)) = &self.morph {
+        if let Some((from, tween, cause)) = &self.morph {
             scene = blend(from, &scene, tween.value());
+            if *cause == MorphCause::AppGrid {
+                bulge_app_grid(&mut scene, tween.value());
+            }
         }
         scene
     }
@@ -1591,14 +1633,24 @@ impl OverviewMotion {
         windows: &[OverviewWindow],
     ) -> OverviewLayout {
         let mut scene = self.settled_scene(base, drag, pointer);
-        // Search fades the workspaces out (`_onSearchChanged`).
+        // Search fades the workspaces out (`_onSearchChanged`). GNOME 51
+        // paints them with that fade twice over (the capture's
+        // `paint_opacity`); the thumbnails strip fades once.
         let shown = 1.0 - self.search.value() as f32;
         if shown < 1.0 {
-            for c in scene.cards.iter_mut().chain(scene.thumbnails.iter_mut()) {
-                c.alpha *= shown;
+            let strip: Vec<bool> = scene
+                .previews
+                .iter()
+                .map(|p| in_thumbnail(&scene, p))
+                .collect();
+            for (p, strip) in scene.previews.iter_mut().zip(strip) {
+                p.alpha *= if strip { shown } else { shown * shown };
             }
-            for p in &mut scene.previews {
-                p.alpha *= shown;
+            for c in &mut scene.cards {
+                c.alpha *= shown * shown;
+            }
+            for c in &mut scene.thumbnails {
+                c.alpha *= shown;
             }
         }
         let progress = self.progress.value();
@@ -3302,6 +3354,147 @@ mod tests {
         }
     }
 
+    /// GNOME 51's `direction` of
+    /// `tests/gnome-reference/overview-transitions.js`.
+    fn transitions_capture(direction: &str) -> serde_json::Value {
+        let reference: serde_json::Value = serde_json::from_str(include_str!(
+            "../../../tests/gnome-reference/overview-transitions-reference.json"
+        ))
+        .unwrap();
+        assert_eq!(reference["gnome"]["monitor"], "1280x800");
+        reference["directions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|d| d["name"] == direction)
+            .unwrap()
+            .clone()
+    }
+
+    /// The window picker and app grid swap, both ways. Compared at every
+    /// sampled time: the duration, delay, easing, controls state and the
+    /// active workspace card. Not compared, as the compositor does not
+    /// draw it: the app display's slide from the output's bottom edge,
+    /// which is the GTK shell's (docs/parity/P-AN-07.md records it open).
+    /// GNOME's thumbnails box fades while invisible, so nothing is drawn.
+    #[test]
+    fn the_app_grid_swap_matches_the_gnome_51_capture() {
+        let picker = layout(output(), 32, &[0], 0, &[]);
+        let grid = app_grid_layout(output(), 32, &[0], 0, &[]);
+        for (name, showing) in [("app-grid-show", true), ("app-grid-hide", false)] {
+            let gnome = transitions_capture(name);
+            let number = |v: &serde_json::Value| v.as_f64().unwrap();
+            let mut motion = OverviewMotion::default();
+            opened(&mut motion);
+            motion.step_scene(0.0, &picker, cues(false, false), None, AWAY);
+            let (to, swap) = if showing {
+                (&grid, cues(true, false))
+            } else {
+                motion.step_scene(0.0, &grid, cues(true, false), None, AWAY);
+                motion.step_scene(250.0, &grid, cues(true, false), None, AWAY);
+                (&picker, cues(false, false))
+            };
+            motion.step_scene(0.0, to, swap, None, AWAY);
+            let ours = motion.diagnostics()["morph"].clone();
+            let transition = &gnome["transitions"][0];
+            assert_eq!(number(&transition["delay_ms"]), 0.0);
+            assert_eq!(ours["duration_ms"], number(&transition["duration_ms"]));
+            assert_eq!(
+                ours["curve"].as_str().unwrap(),
+                transition["mode"]
+                    .as_str()
+                    .unwrap()
+                    .to_lowercase()
+                    .replace('_', "-")
+            );
+            let mut at = 0.0;
+            for (i, t) in gnome["t_ms"].as_array().unwrap().iter().enumerate() {
+                let t = number(t);
+                motion.step_scene(t - at, to, swap, None, AWAY);
+                at = t;
+                let eased = ease_out_sine(t / SIDE_CONTROLS_MS);
+                let state = if showing { 1.0 + eased } else { 2.0 - eased };
+                // GNOME's samples are rounded to 4 decimals.
+                assert!((state - number(&gnome["state"][i])).abs() <= 1e-3);
+                let scene = motion.scene(to, None, AWAY, output(), 32, &[]);
+                let card = scene.cards.iter().find(|c| c.active).unwrap();
+                assert_eq!(f64::from(card.alpha) * 255.0, 255.0);
+                assert!(scene.thumbnails.is_empty());
+                assert_eq!(gnome["thumbnails"]["visible"][i], false);
+                let drawn = [
+                    card.rect.loc.x,
+                    card.rect.loc.y,
+                    card.rect.size.w,
+                    card.rect.size.h,
+                ];
+                let rect = gnome["card"]["rect"][i].as_array().unwrap();
+                for (ours, gnome) in drawn.into_iter().zip(rect) {
+                    // Whole pixels here (each of two roundings can cost
+                    // one), scaled actor transforms in GNOME.
+                    assert!(
+                        (f64::from(ours) - number(gnome)).abs() <= 2.0,
+                        "{name} {t} ms: {drawn:?}, GNOME {rect:?}"
+                    );
+                }
+            }
+        }
+    }
+
+    /// Search fading the workspaces out and back. Compared at every
+    /// sampled time: the duration, delay, easing, the card's rectangle and
+    /// its paint opacity (the workspaces fade under two fading parents).
+    /// Not compared, as the GTK shell draws them: the search results' and
+    /// app grid's own fades (docs/parity/P-AN-07.md records them open).
+    #[test]
+    fn search_fades_match_the_gnome_51_capture() {
+        let base = layout(output(), 32, &[0], 0, &[]);
+        for (name, searching) in [("search-show", true), ("search-clear", false)] {
+            let gnome = transitions_capture(name);
+            let number = |v: &serde_json::Value| v.as_f64().unwrap();
+            for transition in gnome["transitions"].as_array().unwrap() {
+                assert_eq!(number(&transition["duration_ms"]), SIDE_CONTROLS_MS);
+                assert_eq!(number(&transition["delay_ms"]), 0.0);
+                assert_eq!(transition["mode"], "EASE_OUT_QUAD");
+            }
+            let mut motion = OverviewMotion::default();
+            opened(&mut motion);
+            motion.step_scene(0.0, &base, cues(false, !searching), None, AWAY);
+            motion.step_scene(250.0, &base, cues(false, !searching), None, AWAY);
+            motion.step_scene(0.0, &base, cues(false, searching), None, AWAY);
+            let mut at = 0.0;
+            for (i, t) in gnome["t_ms"].as_array().unwrap().iter().enumerate() {
+                let t = number(t);
+                motion.step_scene(t - at, &base, cues(false, searching), None, AWAY);
+                at = t;
+                let scene = motion.scene(&base, None, AWAY, output(), 32, &[]);
+                let card = scene.cards.iter().find(|c| c.active).unwrap();
+                // GNOME truncates each of the two parents' opacity, and
+                // their product, to a byte.
+                let parent = (f64::from(card.alpha).sqrt() * 255.0).floor();
+                let painted = (parent * parent / 255.0).floor();
+                assert!(
+                    (painted - number(&gnome["card"]["paint_opacity"][i])).abs() <= 1.0,
+                    "{name} {t} ms: {painted}, GNOME {}",
+                    gnome["card"]["paint_opacity"]
+                );
+                let drawn = [
+                    card.rect.loc.x,
+                    card.rect.loc.y,
+                    card.rect.size.w,
+                    card.rect.size.h,
+                ];
+                let rect = gnome["card"]["rect"][i].as_array().unwrap();
+                for (ours, gnome) in drawn.into_iter().zip(rect) {
+                    // The settled picker card, in whole pixels.
+                    assert!(
+                        (f64::from(ours) - number(gnome)).abs() <= 1.0,
+                        "{name} {t} ms: {drawn:?}, GNOME {rect:?}"
+                    );
+                }
+            }
+        }
+    }
+
     #[test]
     fn neighbouring_cards_carry_their_windows_through_the_transition() {
         // Every neighbour comes from its own workspace pitch, whichever
@@ -4298,7 +4491,9 @@ mod tests {
         motion.swipe_begin(0, false);
         motion.swipe_update(10, 75.0, 300.0);
         let held = resting(&motion, false);
-        assert_eq!(held, blend(&picker, &grid, 0.25));
+        let mut expect = blend(&picker, &grid, 0.25);
+        bulge_app_grid(&mut expect, 0.25);
+        assert_eq!(held, expect);
         motion.step_scene(16.0, &held, cues(false, false), None, AWAY);
         // The release sets the app grid at once; the swipe draws the way
         // there, so no 250 ms picker/grid morph runs on top.
@@ -4495,8 +4690,9 @@ mod tests {
         motion.step_scene(125.0, &grid, cues(true, false), None, AWAY);
         let mid = motion.scene(&grid, None, AWAY, output(), 32, &windows);
         let p = ease_out_sine(0.5);
-        let expect = lerp_rect(picker.cards[0].rect, grid.cards[0].rect, p);
-        assert_eq!(mid.cards[0].rect, expect);
+        let mut expect = blend(&picker, &grid, p);
+        bulge_app_grid(&mut expect, p);
+        assert_eq!(mid.cards[0].rect, expect.cards[0].rect);
         let from = picker.previews.iter().find(|p| p.active).unwrap();
         let to = grid.previews.iter().find(|p| p.id == 1).unwrap();
         let shown = mid.previews.iter().find(|p| p.id == 1).unwrap();
@@ -4672,8 +4868,8 @@ mod tests {
         motion.step_scene(0.0, &base, cues(false, false), None, AWAY);
         motion.step_scene(125.0, &base, cues(false, true), None, AWAY);
         let mid = motion.scene(&base, None, AWAY, output(), 32, &windows);
-        assert!((mid.cards[0].alpha - 0.25).abs() < 1e-6);
-        assert!((mid.previews[0].alpha - 0.25).abs() < 1e-6);
+        assert!((mid.cards[0].alpha - 0.0625).abs() < 1e-6);
+        assert!((mid.previews[0].alpha - 0.0625).abs() < 1e-6);
         assert!(!motion.search_covers());
         motion.step_scene(125.0, &base, cues(false, true), None, AWAY);
         assert!(motion.search_covers());
