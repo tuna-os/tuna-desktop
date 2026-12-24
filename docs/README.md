@@ -332,7 +332,7 @@ format. Architecture decisions are recorded there, not in other documents.
   portal. Accepted for the invitation slice.
 - [0023](adr/0023-remote-assistance-pairing-handshake.md) — pairing handshake
   for remote help: a password-authenticated key exchange over the code, then
-  identity signatures. Proposed; needs a security review before any code.
+  identity signatures. Accepted after a security review; not implemented.
 - [0024](adr/0024-runa-polkit-keyring-consent.md) — polkit, keyring, network
   password and consent dialogs in Runa, the proof of concept on Rune: shared
   service code, refusal where a dialog is missing, and where passwords may go.
