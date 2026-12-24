@@ -26,9 +26,9 @@ GNOME: 136 visible nodes; 9 named controls. Tuna Desktop: 15 named nodes in the 
 | push button: Files | frame: Search |
 | push button: Text Editor | entry: Search |
 | push button: Calculator | frame: Dash |
-| push button: tuna-test-beta | push button: tuna-test-alpha |
-| push button: tuna-test-gamma | push button: tuna-test-beta |
-| push button: tuna-test-alpha | push button: tuna-test-gamma |
+| push button: tuna-test-beta | push button: Tuna Desktop Test alpha |
+| push button: tuna-test-gamma | push button: Tuna Desktop Test beta |
+| push button: tuna-test-alpha | push button: Tuna Desktop Test gamma |
 | toggle button: Show Apps | toggle button: Show Apps |
 | toggle button: Activities | frame: Window Previews |
 | menu: System | push button: Close |

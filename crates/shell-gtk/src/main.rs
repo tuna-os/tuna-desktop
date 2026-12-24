@@ -121,6 +121,7 @@ mod cli;
 mod clipboard;
 mod clipboard_consent;
 mod close_dialog;
+mod cloud_drives;
 mod compass_windows;
 mod ctrl_alt_tab;
 mod dash_motion;
@@ -700,7 +701,7 @@ impl overview::OverviewActions for ShellActions {
                 c.model()
                     .windows()
                     .iter()
-                    .map(|w| (w.id, w.app_id.clone()))
+                    .map(|w| (w.id, c.model().window_app(w.id)))
                     .collect()
             })
             .unwrap_or_default()
@@ -1285,7 +1286,7 @@ fn activate_app(shell: &RefCell<Shell>, entry: &tuna_shell_host::apps::AppEntry)
             .windows()
             .iter()
             .rev()
-            .find(|w| w.app_id.as_deref() == Some(app_id))
+            .find(|w| control.model().window_app(w.id).as_deref() == Some(app_id))
             .map(|w| w.id)
     });
     match (window, shell.control.as_mut()) {
@@ -2617,6 +2618,29 @@ fn quick_settings_popover(
         icons.caffeine,
         caffeine_menu_ui.section.clone(),
     );
+    // Cloud Drives follows the cloud drive service, and stays hidden
+    // without one (cloud_drives.rs).
+    let cloud_menu_ui = QsMenu::new(cloud_drives::ICON, cloud_drives::TITLE);
+    let cloud_tile = qs_menu_tile(
+        cloud_drives::ICON,
+        cloud_drives::TITLE,
+        None,
+        &cloud_menu_ui,
+    );
+    let cloud_drives = {
+        let popover = popover.clone();
+        cloud_drives::CloudDrives::new(cloud_tile.clone(), &cloud_menu_ui.section, move || {
+            popover.popdown()
+        })
+    };
+    {
+        let cloud_drives = cloud_drives.clone();
+        cloud_menu_ui.revealer.connect_visible_notify(move |r| {
+            if r.is_visible() {
+                cloud_drives.read_folders();
+            }
+        });
+    }
     // Location services: the GeoClue2 agent behind the panel's in-use
     // indicator. GNOME puts the master switch in Settings, not quick
     // settings, so there is no tile: Settings (and the proof) writes
@@ -2714,6 +2738,13 @@ fn quick_settings_popover(
         caffeine::TITLE,
         &caffeine_tile,
         Some(&caffeine_menu_ui),
+    );
+    grid.add(
+        "cloud-drives",
+        "Connectivity",
+        cloud_drives::TITLE,
+        &cloud_tile,
+        Some(&cloud_menu_ui),
     );
     // The update indicator's tile: present only while updates wait, and
     // pressing it opens the store (updates.rs).
@@ -2958,6 +2989,7 @@ fn quick_settings_popover(
     }));
     keyboard.attach();
     airplane.attach();
+    cloud_drives.attach();
     // The toggle and its settings live for the session.
     std::mem::forget(caffeine);
     std::mem::forget(updates);
@@ -4376,21 +4408,17 @@ fn build(app: &adw::Application) {
         }
     }
     // GNOME's WindowTracker: a window belongs to the desktop entry its
-    // app id names (as the switcher finds its icon), shown in the grid
-    // or not; a window no desktop file claims is an app of its own.
+    // app id or its sandbox names, shown in the grid or not; a window no
+    // desktop file claims is an app of its own.
     if let Some(control) = shell.borrow_mut().control.as_mut() {
         let apps = apps.clone();
         let on_disk: RefCell<std::collections::HashMap<String, bool>> = RefCell::default();
-        control.set_app_resolver(move |app_id| {
-            let id = app_id.trim_end_matches(".desktop");
-            if let Some(entry) = {
-                let apps = apps.get();
-                apps.entry(id)
-                    .or_else(|| apps.entry(app_id))
-                    .map(|e| e.app_id.clone())
-            } {
-                return Some(entry);
+        control.set_app_resolver(move |app_id, sandbox| {
+            if let Some(entry) = apps.get().window_app(app_id, sandbox) {
+                return Some(entry.app_id.clone());
             }
+            // A desktop file that cannot be launched still names its app.
+            let id = sandbox.or(app_id)?.trim_end_matches(".desktop");
             let found = *on_disk
                 .borrow_mut()
                 .entry(id.to_owned())
@@ -4888,7 +4916,10 @@ fn build(app: &adw::Application) {
                                 .windows()
                                 .iter()
                                 .rev()
-                                .find(|w| w.app_id.as_deref() == Some(entry.app_id.as_str()))
+                                .find(|w| {
+                                    c.model().window_app(w.id).as_deref()
+                                        == Some(entry.app_id.as_str())
+                                })
                                 .map(|w| w.id)
                         });
                         let mut shell = shell.borrow_mut();
@@ -4915,7 +4946,7 @@ fn build(app: &adw::Application) {
                         let app_id = shell.borrow().control.as_ref().and_then(|control| {
                             let model = control.model();
                             let focused = model.windows().iter().find(|w| w.active)?;
-                            focused.app_id.clone()
+                            model.window_app(focused.id)
                         });
                         let entry =
                             keybindings::new_window_app(&apps.get(), app_id.as_deref()).cloned();
@@ -5924,7 +5955,7 @@ fn build(app: &adw::Application) {
                             .map(|w| window_attention::WindowView {
                                 id: w.id,
                                 title: w.title.clone(),
-                                app_id: w.app_id.clone(),
+                                app_id: c.model().window_app(w.id),
                                 focused: w.active,
                             })
                             .collect()
@@ -5949,7 +5980,7 @@ fn build(app: &adw::Application) {
                     // the window-backed app (generic policy).
                     let apps = chrome_apps.get();
                     window_attention.sync(&attention_windows, &|app_id| {
-                        let entry = app_id.and_then(|id| providers::provider_app(&apps, id));
+                        let entry = app_id.and_then(|id| providers::window_entry(&apps, id));
                         window_attention::Source {
                             name: close_dialog::app_name(
                                 entry.map(|entry| entry.name.as_str()),
@@ -6036,8 +6067,15 @@ fn build(app: &adw::Application) {
                     close_dialogs.hide_all();
                 } else {
                     let apps = chrome_apps.get();
-                    close_dialogs.apply(close_dialog_updates, |app_id| {
-                        let entry = app_id.and_then(|id| providers::provider_app(&apps, id));
+                    close_dialogs.apply(close_dialog_updates, |request| {
+                        let app_id = shell_rc
+                            .borrow()
+                            .control
+                            .as_ref()
+                            .and_then(|c| c.model().window_app(request.window))
+                            .or_else(|| request.app_id.clone());
+                        let app_id = app_id.as_deref();
+                        let entry = app_id.and_then(|id| providers::window_entry(&apps, id));
                         close_dialog::app_name(entry.map(|entry| entry.name.as_str()), app_id)
                     });
                 }
@@ -6281,16 +6319,14 @@ fn build(app: &adw::Application) {
                     let apps = chrome_apps.get();
                     let lookup = |id: u64| {
                         let window = model.windows().iter().find(|w| w.id == id)?;
-                        let icon = window
-                            .app_id
+                        let app_id = model.window_app(id);
+                        let entry = app_id
                             .as_deref()
-                            .and_then(|app| providers::provider_app(&apps, app))
+                            .and_then(|app| providers::window_entry(&apps, app));
+                        let icon = entry
                             .and_then(|entry| entry.icon.clone())
                             .or_else(|| {
-                                window
-                                    .app_id
-                                    .as_deref()
-                                    .and_then(|app| providers::provider_app(&apps, app))
+                                entry
                                     .is_none()
                                     .then(|| {
                                         window.icon.clone().filter(|icon| usable_window_icon(icon))

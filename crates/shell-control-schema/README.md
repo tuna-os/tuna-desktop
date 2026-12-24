@@ -270,8 +270,14 @@ before decoding.
 - Hide from Screen Sharing (0.100): appends `WorkspacePolicy::capture_exclusion`,
   `WindowAction::ToggleCaptureExclusion` and `Message::WindowMenu`'s
   `capture_excluded`, `None` while the setting is off (peers >=100, #1725).
-- Layout event (0.101): `Message::LayoutEvent { event }` (compositor to shell,
-  peers >=101) says what the user just did in scroll mode, such as
+- Scroll-mode floating layer (0.101): appends `WindowAction::ToggleStripFloat`
+  and `Message::WindowMenu`'s `strip_floated` (peers >=101, #1668).
+- Sandboxed windows (0.102): `Message::WindowSandboxes { windows }` (peers
+  >=102) names the Flatpak or Snap app id of every window from one, whole on
+  every change, and none while locked. The shell matches windows to desktop
+  files with it. At most `MAX_SANDBOXED_WINDOWS`.
+- Layout event (0.103): `Message::LayoutEvent { event }` (compositor to shell,
+  peers >=103) says what the user just did in scroll mode, such as
   `ColumnMoved` or `ViewMoved`, once per action, for the layout's tour. It
   names no window, and what happens while locked is not reported (#2015).
 - Messages: `Message`, `StateOp`, `CommandKind`, `CommandStatus`,

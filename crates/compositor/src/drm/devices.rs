@@ -1,18 +1,18 @@
 //! The seat's libinput devices as the DRM backend's main loop knows them
-//! (#1931, ADR 0015 slice (b1)).
+//! (#1931, ADR 0015 slice (b)).
 //!
 //! libinput's devices and tablet tools must not cross threads. The
-//! [`DeviceTable`] is what holds them, beside the input source, and an input
-//! thread will take it over. The main loop knows a device by its
-//! [`DeviceId`] and the [`DeviceInfo`] (and, for tablets and pads,
-//! [`TabletInfo`]) read when it arrived, and a tool by the [`ToolConfig`]
-//! read when it came into proximity. It changes them by a [`DeviceCommand`]
-//! that the table carries out. All of those are owned, `Send` data.
+//! [`DeviceTable`] is what holds them, beside the input source. The main loop
+//! knows a device by its [`DeviceId`] and the [`DeviceInfo`] (and, for tablets
+//! and pads, [`TabletInfo`]) read when it arrived, and a tool by the
+//! [`ToolConfig`] read when it came into proximity. It changes them by a
+//! [`DeviceCommand`] that the table carries out. All of those are owned,
+//! `Send` data.
 //!
-//! For now everything runs on the main loop and shares the table through a
-//! [`SharedDeviceTable`]. Only the state file's live readback
-//! (`DrmBackend::input_device_states` and the tablets' calibration) still
-//! reads the table directly.
+//! With `TUNA_HW_CURSOR=1` the source and the table are on the input thread
+//! (`drm/input_thread.rs`). Otherwise both are on the main loop, which then
+//! shares the table through a [`SharedDeviceTable`]. The state file's live
+//! readback comes from the table as well, sent over by the input thread.
 
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -265,9 +265,10 @@ struct Known<D> {
     group: Option<GroupId>,
 }
 
-/// The table as the input source and the backend share it. The source calls
-/// the backend for every event and the backend answers with commands, so
-/// nothing may hold a borrow while an event callback runs.
+/// The table as the input source and whatever carries out the commands share
+/// it on one thread. On the main loop the source calls the backend for every
+/// event and the backend answers with commands, so nothing may hold a borrow
+/// while an event callback runs.
 pub type SharedDeviceTable = Rc<RefCell<DeviceTable<Device>>>;
 
 impl<D, T> Default for DeviceTable<D, T> {
@@ -288,6 +289,11 @@ impl<D, T> DeviceTable<D, T> {
             .iter()
             .find(|known| known.id == id)
             .map(|known| &known.device)
+    }
+
+    /// Every device present.
+    pub(super) fn iter(&self) -> impl Iterator<Item = (DeviceId, &D)> {
+        self.known.iter().map(|known| (known.id, &known.device))
     }
 
     /// Drop a device that left, with the tool in its proximity.

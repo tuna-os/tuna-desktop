@@ -17,6 +17,10 @@ pub struct Width {
     pub full: bool,
     /// Its window has yet to choose the width it opens with.
     pub awaits_client: bool,
+    /// How often the user gave the column a width of its own. Shrinking
+    /// from full width to the width kept underneath looks the same as
+    /// toggling full width off, but for this.
+    pub own_sets: u64,
 }
 
 /// A strip column and its windows, top to bottom.
@@ -183,9 +187,14 @@ pub fn between(before: &Snapshot, after: Option<&Snapshot>) -> Vec<LayoutEvent> 
         };
         if old.awaits_client && !new.awaits_client && new.fixed.is_some() {
             // Its window chose it.
-        } else if new.fixed.is_some() && new.fixed != old.fixed && !new.full {
+        } else if new.fixed.is_some()
+            && !new.full
+            && (new.fixed != old.fixed || (old.full && new.own_sets != old.own_sets))
+        {
             adjusted = true;
-        } else if (new.preset, new.full) != (old.preset, old.full) {
+        } else if (new.preset, new.full) != (old.preset, old.full)
+            || (old.fixed.is_some() && new.fixed.is_none())
+        {
             cycled = true;
         }
     }
@@ -438,6 +447,14 @@ mod tests {
             full: true,
             ..width
         };
+        let dragged = Width {
+            fixed: Some(300),
+            ..preset
+        };
+        let set_again = |width: Width| Width {
+            own_sets: width.own_sets + 1,
+            ..width
+        };
         for (from, to, event) in [
             (Width::default(), preset, E::ColumnWidthCycled),
             (own(300), preset, E::ColumnWidthCycled),
@@ -449,11 +466,22 @@ mod tests {
             (preset, own(300), E::ColumnWidthAdjusted),
             (own(300), own(400), E::ColumnWidthAdjusted),
             (full(preset), own(300), E::ColumnWidthAdjusted),
+            // An edge drag keeps the preset, which the next cycle can pick
+            // again.
+            (dragged, preset, E::ColumnWidthCycled),
+            // Shrunk from full width to the width underneath.
+            (full(own(300)), set_again(own(300)), E::ColumnWidthAdjusted),
         ] {
             // The view keeps the focused column in sight.
             let after = with(widened(&opened, to), |s| s.offset = 9.0);
             check(&widened(&opened, from), &after, &[event]);
         }
+        // Set to the width it already had: nothing changed.
+        check(
+            &widened(&opened, own(300)),
+            &widened(&opened, set_again(own(300))),
+            &[],
+        );
     }
 
     #[test]

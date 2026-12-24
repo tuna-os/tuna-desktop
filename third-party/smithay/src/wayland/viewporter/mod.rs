@@ -123,7 +123,7 @@ where
     fn request(
         _state: &mut D,
         _client: &wayland_server::Client,
-        _resource: &wp_viewporter::WpViewporter,
+        resource: &wp_viewporter::WpViewporter,
         request: <wp_viewporter::WpViewporter as wayland_server::Resource>::Request,
         _data: &(),
         _dhandle: &DisplayHandle,
@@ -140,7 +140,9 @@ where
                 });
 
                 if already_has_viewport {
-                    surface.post_error(
+                    // The error belongs to wp_viewporter: on wl_surface the
+                    // same code is invalid_scale.
+                    resource.post_error(
                         wp_viewporter::Error::ViewportExists as u32,
                         "the surface already has a viewport object associated".to_string(),
                     );

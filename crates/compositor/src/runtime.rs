@@ -3891,6 +3891,13 @@ impl Runtime {
                 .model()
                 .focused()
                 .is_some_and(|id| self.manager.is_windowed_fullscreen(id)),
+            // Super+Ctrl+V: whether the focused window is in scroll mode's
+            // floating layer.
+            "focused_strip_floating": self
+                .manager
+                .model()
+                .focused()
+                .is_some_and(|id| self.manager.floats_over_strip(id)),
             "tab_hidden": self.manager.tab_hidden_ids(),
             "tab_indicators": self
                 .manager
@@ -4466,6 +4473,9 @@ impl Runtime {
             doc["touchscreens"] = drm.touchscreens_introspect();
             if let Some(planes) = drm.cursor_planes(self.is_locked()) {
                 doc["cursor_planes"] = serde_json::json!(planes);
+            }
+            if let Some(outputs) = drm.direct_scanout() {
+                doc["direct_scanout"] = serde_json::json!(outputs);
             }
         }
         let doc = crate::grid_trace::operation(&self.state, "state_serialize", || doc.to_string());
@@ -7389,7 +7399,7 @@ impl Runtime {
         self.control.set_window_attention(self.manager.attention());
     }
 
-    fn publish_cast_outputs(&self) {
+    fn publish_cast_outputs(&mut self) {
         self.introspect
             .publish_screen_size(self.state.desktop_size());
         let snapshot: Vec<crate::mutter::OutputSnapshot> = self
@@ -7423,7 +7433,7 @@ impl Runtime {
         // Windows for Introspect (signals only on change).
         let model = self.manager.model();
         let active = model.active_workspace();
-        let windows = model
+        let windows: Vec<crate::mutter::WindowSnapshot> = model
             .windows()
             .filter_map(|entry| {
                 let geometry = self.manager.geometry(entry.id)?;
@@ -7455,6 +7465,13 @@ impl Runtime {
                 })
             })
             .collect();
+        // The same apps for the shell (`WindowSandboxes`).
+        self.control.set_window_sandboxes(
+            windows
+                .iter()
+                .filter_map(|window| Some((window.id, window.sandboxed_app_id.clone()?)))
+                .collect(),
+        );
         self.introspect.publish(windows);
     }
 
@@ -8222,6 +8239,7 @@ impl Runtime {
                     mosaic_floated: self.manager.mosaic_floated(window),
                     mosaic_can_toggle: self.manager.mosaic_can_toggle(window),
                     capture_excluded: self.manager.capture_exclusion_of(window),
+                    strip_floated: self.manager.strip_floated(window),
                 });
         }
         if !self.control.overview_open() {
@@ -10145,6 +10163,7 @@ impl Runtime {
                     reset_monitor,
                     reset_injection,
                     pending_gpu_reset,
+                    gbm,
                     ..
                 } = &mut **drm;
                 let renderer = renderer
@@ -10406,6 +10425,8 @@ impl Runtime {
                         crate::cursor::tracked(&cursor, view.scale, Rectangle::from_size(logical));
                     // Windows and layers damage only what shows (#503).
                     let cover = Cover::new(&elements.elements, view.scale);
+                    // Which of `passes` holds the windows and layers.
+                    const SCENE_PASS: usize = 2;
                     // Bottom to top, each pass at the scale it draws with.
                     let passes = [
                         Tracked::pass(&paper, 1.0),
@@ -10506,6 +10527,95 @@ impl Runtime {
                         }
                         continue;
                     }
+                    // What the clients this frame shows get at its page flip.
+                    let take_flip = |output: &smithay::output::Output| {
+                        let feedback = crate::frame_timing::take_feedback(&mine, output);
+                        let mut callback_roots: Vec<_> = mine
+                            .iter()
+                            .filter(|root| !throttled.contains(root))
+                            .cloned()
+                            .collect();
+                        if index == 0 {
+                            for root in &timing_roots {
+                                if !throttled.contains(root)
+                                    && !drawn_anywhere.contains(root)
+                                    && !callback_roots.contains(root)
+                                {
+                                    callback_roots.push(root.clone());
+                                }
+                            }
+                        }
+                        let callbacks = crate::frame_timing::take_frame_callbacks(&callback_roots);
+                        crate::frame_timing::QueuedFlip {
+                            feedback,
+                            callbacks,
+                        }
+                    };
+                    // One opaque client buffer is all there is to show (#1045):
+                    // the plane reads it itself.
+                    let client_frame = out.client_frame(
+                        gbm,
+                        renderer,
+                        zoom_plan.is_some(),
+                        output_tint.is_some(),
+                        crate::drm::direct_scanout::SceneView {
+                            signature: &signature,
+                            pass: SCENE_PASS,
+                            elements: &elements.elements,
+                            scale: view.scale,
+                            colors: &colors,
+                        },
+                    );
+                    if let Some(client) = client_frame {
+                        // No GLES frame frees the textures of buffers the
+                        // clients destroyed meanwhile.
+                        if let Err(e) = renderer.cleanup_texture_cache() {
+                            eprintln!("tuna-compositor: drm: texture cache: {e}");
+                        }
+                        let cost = FrameCost::scanned_out(client.index, &elements.owners, size);
+                        let format = client.format;
+                        let flip = take_flip(&out.output);
+                        if let Err(e) = out.surface_mut().queue_framebuffer(
+                            client.fb,
+                            Box::new(client.buffer),
+                            flip,
+                        ) {
+                            // Composite from here on.
+                            if let Some(direct) = &mut out.direct_scanout {
+                                direct.refuse(format, &e.to_string());
+                            }
+                            out.last_frame = None;
+                            out.damage_tracker = None;
+                            owed = true;
+                            continue;
+                        }
+                        if let Some(direct) = &mut out.direct_scanout {
+                            direct.queued(true);
+                        }
+                        out.trace_wake_submission();
+                        out.pending = true;
+                        out.scanout_lock.queued(locked);
+                        out.last_frame = Some(signature);
+                        let content_roots = mine.len() - usize::from(presented_cursor.is_some());
+                        self.frame_costs.insert(
+                            out.name.clone(),
+                            cost.with_roots(locked, false, content_roots),
+                        );
+                        if index == 0 {
+                            self.performance_trace.queued(
+                                Duration::from(self.state.presentation_now()),
+                                crate::performance_trace::CardReadiness {
+                                    expected: (!overview_requested && overview.is_none())
+                                        .then_some(0),
+                                    rendered: 0,
+                                    cached: self.wallpaper.card_counts().0,
+                                    pending: self.wallpaper.card_counts().1,
+                                },
+                            );
+                        }
+                        queued = true;
+                        continue;
+                    }
                     // Account for changes since this particular swapchain buffer
                     // was submitted, including intervening frames.
                     let (mut dmabuf, age) = match out.surface_mut().next_buffer() {
@@ -10529,7 +10639,10 @@ impl Runtime {
                     let reset = out
                         .last_frame
                         .as_ref()
-                        .is_none_or(|old| !signature.same_global_drawing(old));
+                        .is_none_or(|old| !signature.same_global_drawing(old))
+                        // A client's buffer is on screen: no swapchain
+                        // buffer's age counts from it.
+                        || out.direct_scanout.as_ref().is_some_and(|d| d.active());
                     if reset {
                         out.damage_tracker = None;
                     }
@@ -10685,27 +10798,7 @@ impl Runtime {
                     } else {
                         sync
                     };
-                    let feedback = crate::frame_timing::take_feedback(&mine, &out.output);
-                    let mut callback_roots: Vec<_> = mine
-                        .iter()
-                        .filter(|root| !throttled.contains(root))
-                        .cloned()
-                        .collect();
-                    if index == 0 {
-                        for root in &timing_roots {
-                            if !throttled.contains(root)
-                                && !drawn_anywhere.contains(root)
-                                && !callback_roots.contains(root)
-                            {
-                                callback_roots.push(root.clone());
-                            }
-                        }
-                    }
-                    let callbacks = crate::frame_timing::take_frame_callbacks(&callback_roots);
-                    let queued_flip = crate::frame_timing::QueuedFlip {
-                        feedback,
-                        callbacks,
-                    };
+                    let queued_flip = take_flip(&out.output);
                     if let Err(e) = out.surface_mut().queue_buffer(
                         Some(sync),
                         Some(crate::native_repaint::scanout_damage_rotated(
@@ -10731,6 +10824,9 @@ impl Runtime {
                         // commit: back to the previous one (#340).
                         out.revert_failed_mode();
                         continue;
+                    }
+                    if let Some(direct) = &mut out.direct_scanout {
+                        direct.queued(false);
                     }
                     out.mode_committed();
                     out.trace_wake_submission();
@@ -13048,6 +13144,7 @@ fn scene_elements(
             let placement = manager.surface_placement(id, &surface, geometry);
             let committed_width = window.geometry().size.w;
             let scale = if manager.session_mode() == crate::windows::SessionMode::Scroll
+                && !manager.floats_over_strip(id)
                 && committed_width > 0
             {
                 (f64::from(geometry.size.w) / f64::from(committed_width), 1.0)

@@ -15,6 +15,10 @@ import uuid
 READINESS_BUDGETS = (10, 30, 180)
 
 
+class LegBudgetExhausted(TimeoutError):
+    """The whole consumer's time is spent: no readiness wait may retry past it."""
+
+
 class NativeDesktop:
     def __init__(self, qmp, agent_factory, out, metadata, *, action, source_members, nonce=None):
         if action not in ('core-apps', 'autotz'):
@@ -116,6 +120,11 @@ class NativeDesktop:
             while time.monotonic() < deadline:
                 try:
                     observed = read()
+                except LegBudgetExhausted as error:
+                    # The spent leg is the verdict, whatever this wait had left.
+                    if getattr(error, 'last_observation', None) is None:
+                        error.last_observation = observed
+                    raise
                 except TimeoutError as error:
                     # A read the readiness deadline cut short is that deadline's
                     # verdict, once its guest child is retired. Timeouts with

@@ -890,13 +890,31 @@ impl<'a> Session<'a> {
         self.conn.write_frame(&Message::StripView { view })
     }
 
-    /// Send what the user just did in scroll mode. Peers older than 0.101
+    /// Send which windows come from a Flatpak or Snap. Peers older than
+    /// 0.102 cannot decode it and receive nothing.
+    pub fn send_window_sandboxes(
+        &mut self,
+        windows: &std::collections::BTreeMap<u64, String>,
+    ) -> Result<(), ControlError> {
+        if self.peer_minor < 102 {
+            return Ok(());
+        }
+        self.conn.write_frame(&Message::WindowSandboxes {
+            windows: windows
+                .iter()
+                .take(tuna_shell_control::MAX_SANDBOXED_WINDOWS)
+                .map(|(id, app_id)| (*id, app_id.clone()))
+                .collect(),
+        })
+    }
+
+    /// Send what the user just did in scroll mode. Peers older than 0.103
     /// cannot decode it and receive nothing.
     pub fn send_layout_event(
         &mut self,
         event: tuna_shell_control::LayoutEvent,
     ) -> Result<(), ControlError> {
-        if self.peer_minor < 101 {
+        if self.peer_minor < 103 {
             return Ok(());
         }
         self.conn.write_frame(&Message::LayoutEvent { event })
@@ -2195,6 +2213,7 @@ impl<'a> Session<'a> {
             | Message::ClipboardConsent { .. }
             | Message::StripLayout { .. }
             | Message::StripView { .. }
+            | Message::WindowSandboxes { .. }
             | Message::LayoutEvent { .. }
             | Message::PointerTimeout { .. }
             | Message::ShortcutConsent { .. }
@@ -2280,6 +2299,7 @@ fn message_kind(msg: &Message) -> &'static str {
         Message::ClipboardConsent { .. } => "ClipboardConsent",
         Message::StripLayout { .. } => "StripLayout",
         Message::StripView { .. } => "StripView",
+        Message::WindowSandboxes { .. } => "WindowSandboxes",
         Message::LayoutEvent { .. } => "LayoutEvent",
         Message::InputSourceChanged { .. } => "InputSourceChanged",
         Message::ShowOsd { .. } => "ShowOsd",
@@ -2835,7 +2855,7 @@ pub struct ControlHub {
     switcher_queue: Vec<SwitcherAction>,
     /// Outputs whose hidden dock a push revealed, not yet sent.
     dock_pressure_queue: Vec<String>,
-    /// What the user did in scroll mode (0.101) since the last poll.
+    /// What the user did in scroll mode (0.103) since the last poll.
     layout_event_queue: Vec<tuna_shell_control::LayoutEvent>,
     /// The connection whose switcher thumbnails are drawn. The shell
     /// clears them when its popup's fade ends; a shell that goes away
@@ -2869,6 +2889,10 @@ pub struct ControlHub {
     /// runtime, and the value every live session holds.
     strip_view: Option<tuna_shell_control::StripView>,
     strip_view_sent: Option<tuna_shell_control::StripView>,
+    /// The sandboxed windows' app ids (0.102), as last set by the runtime,
+    /// and the list every live session holds.
+    sandboxes: std::collections::BTreeMap<u64, String>,
+    sandboxes_sent: std::collections::BTreeMap<u64, String>,
     /// A window preview is being dragged in the overview (0.67).
     window_drag: bool,
     window_drag_sent: bool,
@@ -3016,6 +3040,8 @@ impl ControlHub {
             panel_near_sent: Some(false),
             strip_view: None,
             strip_view_sent: None,
+            sandboxes: Default::default(),
+            sandboxes_sent: Default::default(),
             window_drag: false,
             window_drag_sent: false,
             attention: Default::default(),
@@ -3215,6 +3241,7 @@ impl ControlHub {
             || self.touch_mode_sent != Some(self.touch_mode)
             || self.panel_near_sent != Some(self.panel_near)
             || self.strip_view_sent != self.strip_view
+            || self.sandboxes_sent != *self.visible_sandboxes()
             || self.window_drag_sent != self.window_drag
             || self.attention != self.attention_sent
             || self.docks != self.docks_sent
@@ -3321,6 +3348,22 @@ impl ControlHub {
     /// [`poll`](Self::poll) broadcasts a change.
     pub fn set_strip_view(&mut self, view: Option<tuna_shell_control::StripView>) {
         self.strip_view = view;
+    }
+
+    /// Refresh which windows come from a Flatpak or Snap; the next
+    /// [`poll`](Self::poll) broadcasts a change.
+    pub fn set_window_sandboxes(&mut self, windows: std::collections::BTreeMap<u64, String>) {
+        self.sandboxes = windows;
+    }
+
+    /// The sandboxed windows a shell may see: like the snapshot's windows,
+    /// none while locked.
+    fn visible_sandboxes(&self) -> std::borrow::Cow<'_, std::collections::BTreeMap<u64, String>> {
+        if self.locked.get() {
+            Default::default()
+        } else {
+            std::borrow::Cow::Borrowed(&self.sandboxes)
+        }
     }
 
     /// The user did `events` in scroll mode, in this order: the next
@@ -4078,6 +4121,18 @@ impl ControlHub {
                 self.strip_view_sent = self.strip_view;
             }
         }
+        if self.sandboxes_sent != *self.visible_sandboxes() {
+            let sandboxes = self.visible_sandboxes().into_owned();
+            let mut all_sent = true;
+            for session in &mut self.sessions {
+                if session.send_window_sandboxes(&sandboxes).is_err() {
+                    all_sent = false;
+                }
+            }
+            if all_sent {
+                self.sandboxes_sent = sandboxes;
+            }
+        }
         if self.window_drag_sent != self.window_drag {
             let mut all_sent = true;
             for session in &mut self.sessions {
@@ -4336,6 +4391,10 @@ impl ControlHub {
                 }
                 if self.strip_view.is_some() {
                     let _ = session.send_strip_view(self.strip_view);
+                }
+                let sandboxes = self.visible_sandboxes();
+                if !sandboxes.is_empty() {
+                    let _ = session.send_window_sandboxes(&sandboxes);
                 }
                 if self.window_drag {
                     let _ = session.send_overview_window_drag(true);

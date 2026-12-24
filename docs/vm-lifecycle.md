@@ -145,6 +145,16 @@ with the assertion id, so the cause shows on the run page without the log. The
 seconds in the final `FAILED` line are when the session came up, not when the
 leg stopped.
 
+The job limit kills a leg without a receipt, so `Desktop.run` has its own
+budget of 40 minutes (`LEG_BUDGET_SECONDS`), counted from its start. Once it is
+spent, the next guest action or readiness poll fails with
+`LegBudgetExhausted`, which names the step it refused and the last operation
+before it. The leg then fails through the same row and
+`incomplete-core-apps-matrix.json`, never as a pass. Guest operations that only
+restore the leg's own changes still run, and the budget ends before the final
+cleanup. The job log also gets one line, with the seconds since `Desktop.run`
+began, when each of the leg's applications first starts and when it completes.
+
 `native-core-apps` runs whenever the consumer was selected, whatever happened
 to the image job and the legs (`core_apps_legs.py join`). It passes only when
 
@@ -294,9 +304,14 @@ vets it. Missing evidence is a failure, never a pass.
 
 ## Report-only FlatPark suite search
 
-**Not yet run.** `marlin-vm-suite-search` (`--profile suite-search
---require-kvm --boots 1`) is written and unit-tested; no installed image has
-run it, so nothing below is evidence yet. It asks what the
+**No passing run yet.** `marlin-vm-suite-search` (`--profile suite-search
+--require-kvm --boots 1`) first ran on an installed image in
+[run 51395463699](https://github.com/tuna-os/tuna-desktop/actions/runs/51395463699).
+The three apps installed, but the search started none of their providers: the
+journey lacked the opt-in that Flatpak's `DefaultDisabled` requires (below).
+That cause was inferred from the code and Flatpak's source, and the journey with
+the opt-in has not run on an installed image. A passing run is still owed, so
+nothing below is parity evidence yet. The leg asks what the
 `J-SEARCH-COMPOSE-*` fixtures cannot: whether the FlatPark builds of Letters,
 Tables and Decks are started by an overview search inside their own Flatpak
 sandboxes, answer within the shell's 5 s, and open the result (#1756).
@@ -313,6 +328,21 @@ FlatPark's signed remote and Flathub (for the GNOME runtime) from their own
 `.flatpakrepo` files and installs the three apps' `stable` branch, with 15
 minutes for all downloads and one retry each. The session then logs out and in,
 so it meets Flatpak's exports as a preinstalled image's session would.
+
+Flatpak writes `DefaultDisabled=true` into every search provider `.ini` it
+exports, and the shell, like GNOME's, leaves such a provider off until its
+desktop id is in `org.gnome.desktop.search-providers` `enabled`. **For a user,
+a Flatpak-installed provider therefore stays off in the overview until it is
+switched on in Settings > Search, or the image ships a default for `enabled`.**
+The journey first searches once with the providers as installed and saves which
+started (`suite-search/before-opt-in.json`: an observation, not a gate, and not
+activation evidence). It then adds the installed apps to the session user's
+`enabled` list, as Settings does, and saves the search settings before and after
+(`suite-search/enabled.json`). The shell reloads its providers live, so there is
+no second login. When a search starts no provider, the failure itself says
+whether the shell's `XDG_DATA_DIRS` has Flatpak's exports, whether the `.ini` has
+`DefaultDisabled`, and whether the app is in `enabled`.
+
 `scripts/lib/vm_suite_search.py` records each assertion on its own; one that is
 not reached is a failure.
 
@@ -1341,9 +1371,12 @@ After the switcher, both members also run the keyboard input aids' sequence
 runs `vm_input_aids.py compare`, which writes `input-aids-pair.json`. Its
 verdict is FAIL when a member is missing or incomplete, when GNOME 51 did not do
 what the installed gates require, or when a client was sent different input on
-the two. The comparison is report-only (`--report-only`) until a run records a
-match: read the verdict from the `P-A11Y-04 input aids pair` annotation and the
-JSON, not from the job's colour.
+the two. One difference is accepted, as `PASS (explained: …)`: Mutter 51 restarts
+Mouse Keys' acceleration at every key autorepeat and Tuna Desktop does not
+([keyboard-input-aids.md](testing/keyboard-input-aids.md)). The comparison is
+report-only (`--report-only`) until a run records a match: read the verdict from
+the `P-A11Y-04 input aids pair` annotation and the JSON, not from the job's
+colour.
 Mouse Keys distances are recorded, not compared. Toggle Keys' bell is not
 visible on GNOME, so the pair compares only that Caps Lock still works.
 
@@ -1408,6 +1441,8 @@ feature tour:
 | V-TRAY | The nested proof's StatusNotifierItem stub (`scripts/lib/tuna-tray-item-stub.py`) as the session user: the item shows in the top bar's AT-SPI tree with its tooltip; a QMP click at the bar's origin plus its window-relative extents opens its menu (row showing, pixels drawn); Escape closes it; it leaves the bar when the item exits (desktop-gates/tray.json, tray-*.png) |
 | V-A11Y-CLIENT | After V-TRAY, as the session user: an external GTK client (`tuna-vm-desktop-gates --a11y-client`, a separate process reading `Gtk.Settings`) reports `gtk-enable-animations`; `gsettings set org.gnome.desktop.interface enable-animations` false then true must reach that client and the compositor snapshot's `animations_enabled` in step after each change; the original value is restored (desktop-gates/a11y-client.json). Covers one external GTK4 client only; Qt and GTK3 clients, the installed shell-restart persistence and the paired GNOME capture stay open under #351 |
 | V-BACKGROUND-COLORS | After V-NIGHT-LIGHT (P-ST-11, #365), on the first empty workspace (Super+Page Down), as windows cover the first one: QMP framebuffer pixels at three desktop points (upper left, bottom left, bottom right), clear of windows, layers and the pointer, while `gsettings` as the session user changes `org.gnome.desktop.background`. Over the image's own opaque picture a new `primary-color` changes nothing. With `picture-options` `none`, solid shading paints `primary-color` red, a new `secondary-color` changes nothing and a live change to yellow repaints; `horizontal` then `vertical` shading runs red to blue on its own axis. Colours are within 40 per channel (the nested G-WALLPAPER-COLORS tolerance), unchanged ones within 6. Every original value is put back whatever fails, and the first picture's pixels must return (desktop-gates/background-colors.json, background-*.png). No shell restart and no paired GNOME 51 capture |
+| V-BACKGROUND-PLACEMENT | After V-BACKGROUND-COLORS (P-ST-08, #360), on the first empty workspace: the guest probe writes a 320×320 PNG (a white border round four coloured quadrants) and an SVG of the same shape in other colours, and `gsettings` as the session user selects them for both `picture-uri` keys over a magenta `primary-color`. QMP framebuffer pixels at five desktop points clear of windows, layers and the pointer must show the part of the picture GNOME places there, or magenta where it does not reach, for the PNG at `centered`, `scaled`, `stretched`, `wallpaper`, `zoom` and `spanned` and the SVG at `centered` and `zoom`. The five points tell every placement from the others but `spanned` from `stretched`, which are the same on one output. Every original value is put back whatever fails, the first picture's pixels must return and the files are removed (desktop-gates/background-placement.json, background-*.png). One output at scale 1 only; no paired GNOME 51 capture |
+| V-BACKGROUND-SLIDESHOW | After V-BACKGROUND-PLACEMENT (P-ST-08, #360), on the same workspace and points: a GNOME XML slideshow of that PNG for 15 s, a 20 s overlay transition to the SVG, the SVG for 15 s and a 20 s transition back, its `starttime` the guest's current second. For one whole cycle every frame must be the slideshow at the guest's own clock, at most 5 s behind (resample, decode and the 1 s crossfade), and the frames must show in order day, a 30-70 % blend, night, a blend back and day again; a frozen, late or stepping slideshow fails. Then the same XML without its closing tag paints `primary-color`. Settings, first picture and files as above (desktop-gates/background-slideshow.json, with every sample and its guest times, background-slideshow-*.png). No suspend, clock step or shell restart and no paired GNOME 51 capture |
 | V-CLOSE-DIALOG | GNOME 51's "not responding" dialog (P-WM-11, #1035), last of the desktop gates: a small native Wayland GTK window (`tuna-vm-desktop-gates --window hung`) takes focus and answers its pings under about 8 s of QMP pointer motion with no `tuna-close-dialog` layer. Held with SIGSTOP and hovered again, it gets the dialog within 20 s; the shell's AT-SPI tree shows its "Is Not Responding" title with Force Quit and Wait. A QMP click on Wait hides the dialog and leaves the process stopped (`T`) and its window mapped; the dialog comes back, and a click on Force Quit removes the window and the dialog and ends the process. The fixture is retired, pass or fail (desktop-gates/close-dialog.json, close-dialog-wait.png, close-dialog-force-quit.png) |
 | V-WINDOW-MENU | After the desktop gates, on the HID tablet, a fresh main `tuna-vm-desktop-gates` GTK fixture, its original rectangle read once it is focused and drawn (the compositor lists a toplevel from creation at a provisional 800×600 with no buffer and places it at the client's size on its first buffered commit, so only that rectangle was ever on screen; run 46216730804 compared against the provisional one): a QMP right click on its header bar's empty left end opens GNOME 51's window menu, read by its fixed labels (Take Screenshot, Hide, Maximize, Move, Resize, Always on Top, Always on Visible Workspace, Close, in that order, none greyed out) inside the menu's own `Window Menu` toplevel of the shell's AT-SPI tree only, as GNOME's window menu is its own BoxPointer actor (`windowMenu.js`), so another toplevel's Close, such as a notification banner's, neither stands in for the menu's nor counts as a second one; clicks on its rows at the `tuna-window-menu` overlay's origin plus their window-relative extents: Always on Top puts the window in the snapshot's `above` and, chosen again, takes it out; Maximize fills the work area, after which the menu offers Restore and greys out Always on Top, and Restore returns the original rectangle; Hide minimizes it and a click on its overview preview brings it back; Close removes the window and ends the app (wm-gates/window-menu*.json) |
 | V-X11-INPUT-FOCUS | A plain Xlib window (`tuna-vm-wm-gates --x11-window`, ctypes libX11, ICCCM input hint set, as xev in the nested proof) on the session's reserved display: once the compositor focuses it, the X server's input focus (`XGetInputFocus`) is that window, not PointerRoot; with the pointer moved off it a QMP key reaches it (wm-gates/x11-focus.json) |

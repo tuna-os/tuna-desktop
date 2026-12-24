@@ -2,6 +2,7 @@
 
 Pure host logic only. Nothing here boots a VM or qualifies an application.
 """
+import contextlib
 import copy
 import importlib.machinery
 import importlib.util
@@ -17,13 +18,14 @@ import unittest
 from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / 'scripts' / 'lib'))
 sys.path.insert(0, str(ROOT / 'packaging/marlin/vm-lane/tuna-native-session'))
 import core_apps
 import core_apps_legs as legs
+import vm_native_desktop
 import vm_shell_gates
 
 _spec = importlib.util.spec_from_file_location(
@@ -368,6 +370,165 @@ class LegRun(unittest.TestCase):
                 core_apps.Desktop(None, None, '/nonexistent', metadata(), None, leg=leg)
         with self.assertRaises(TypeError):
             core_apps.Desktop(None, None, '/nonexistent', metadata(), None)
+
+
+class LegBudget(unittest.TestCase):
+    """A leg killed at the job limit leaves no receipt; it stops itself first."""
+
+    APP = 'org.gnome.Nautilus'
+
+    def run_leg(self, journey, leg='data'):
+        """Run a leg whose guest actions each take a second of a fake clock."""
+        desktop = LegRun().desktop(leg, lambda domain: ())
+        del desktop.guest
+        self.now, self.actions, self.evidence = 100.0, [], {}
+        desktop.nonce, desktop._action, desktop._deadline = 'n' * 32, 'core-apps', None
+        desktop.retain = self.evidence.__setitem__
+        installed = inventory()
+        members = desktop._observer_members
+        installed |= {'fixture': '/f', 'observer_sha256': members, 'identity': {
+            'compositor': {'exe': '/usr/bin/tuna-compositor', 'exe_sha256': '1' * 64},
+            'shell': {'exe': '/usr/bin/tuna-shell-gtk', 'exe_sha256': '4' * 64}},
+            'installation': {'source_commit': COMMIT, 'observer_sha256': members,
+                             'after': {row['package']: row['version'] for row in installed['apps'].values()}}}
+
+        def execute(current, action, arguments, label, request):
+            self.now += 1
+            self.actions.append(label)
+            return installed if label == 'guest-desktop-prepare' else {'ready': False, 'nodes': []}
+
+        def sleep(seconds):
+            self.now += seconds
+        clock = SimpleNamespace(monotonic=lambda: self.now, sleep=sleep)
+        failure, printed = None, io.StringIO()
+        with patch.object(core_apps, 'time', clock), patch.object(vm_native_desktop, 'time', clock), \
+                patch.object(vm_native_desktop.NativeDesktop, '_execute', execute), \
+                patch.object(core_apps.importlib, 'import_module', return_value=SimpleNamespace(run=journey)), \
+                contextlib.redirect_stdout(printed):
+            try:
+                desktop.run()
+            except RuntimeError as error:
+                failure = str(error)
+        self.printed = printed.getvalue()
+        return failure
+
+    def spend(self, seconds=core_apps.LEG_BUDGET_SECONDS):
+        self.now += seconds
+
+    def complete(self, desktop):
+        desktop._results += [{'app': {'app_id': app}} for app in desktop.assigned]
+
+    def test_budget_not_reached_changes_nothing(self):
+        def journey(desktop):
+            self.spend(core_apps.LEG_BUDGET_SECONDS - 10)
+            desktop.await_state('late', lambda: desktop.guest('data', 'eds'), lambda row: True)
+            self.complete(desktop)
+        self.assertIsNone(self.run_leg(journey))
+        self.assertIn('core-apps-component-results', self.evidence)
+
+    def test_exhausted_inside_a_wait_reports_and_still_cleans_up(self):
+        def journey(desktop):
+            desktop._actors[self.APP] = {'id': self.APP}
+            self.spend(core_apps.LEG_BUDGET_SECONDS - 12)
+            try:
+                desktop.await_state('eds-event', lambda: desktop.guest('data', 'eds'), lambda row: False, timeout=30)
+            finally:
+                desktop.guest('data', 'service-restore', kind='calendar')
+                desktop.guest('data', 'dav-stop')
+        message = self.run_leg(journey)
+        self.assertRegex(message, 'incomplete: LegBudgetExhausted: native Core leg budget of 2400 s exhausted '
+                                  'after 240[01] s, before readiness eds-event; last operation: guest-data-eds')
+        self.assertIn('0 of 5 applications completed, opened but not completed: ' + self.APP, message)
+        self.assertEqual(self.actions[-6:], ['guest-data-service-restore', 'guest-data-dav-stop',
+                         'guest-desktop-retire-frontends', 'guest-basic-cleanup', 'guest-web-stop-endpoint',
+                         'guest-desktop-finish'])
+        matrix = self.evidence['incomplete-core-apps-matrix']
+        self.assertEqual((matrix['failure_type'], matrix['opened_apps']), ('LegBudgetExhausted', [self.APP]))
+        self.assertEqual(self.evidence['core-apps-owned-fixture-retirement']['cleanup_errors'], [])
+
+    def test_wait_never_swallows_the_exhausted_budget_and_keeps_what_it_saw(self):
+        caught = []
+
+        def journey(desktop):
+            reads = []
+
+            def read():
+                reads.append(1)
+                if len(reads) == 2:
+                    # Past both this wait's own deadline and the leg's.
+                    self.spend()
+                    return desktop.guest('data', 'eds')
+                return {'nodes': [{'role': 'frame', 'name': 'Contacts', 'showing': True}]}
+            try:
+                desktop.await_state('contacts', read, lambda row: False)
+            except TimeoutError as error:
+                caught.append(error)
+                raise
+        message = self.run_leg(journey)
+        self.assertIsInstance(caught[0], core_apps.LegBudgetExhausted)
+        self.assertIn('before guest-data-eds; last operation: readiness contacts', message)
+        self.assertIn('last on screen: frame "Contacts"', message)
+
+    def test_a_domain_that_rewords_or_catches_the_refusal_cannot_hide_it(self):
+        def reworded(desktop):
+            self.spend()
+            try:
+                desktop.guest('data', 'eds')
+            except TimeoutError:
+                raise RuntimeError('entry did not take focus')
+
+        def caught(desktop):
+            self.spend()
+            for _ in range(2):
+                with contextlib.suppress(TimeoutError):
+                    desktop.guest('data', 'eds')
+            self.complete(desktop)
+        for journey in (reworded, caught):
+            with self.subTest(journey.__name__):
+                message = self.run_leg(journey)
+                self.assertIn('leg budget of 2400 s exhausted', message)
+                self.assertIn('before guest-data-eds; last operation: guest-desktop-prepare', message)
+                self.assertNotIn('guest-data-eds', self.actions)
+                self.assertNotIn('core-apps-component-results', self.evidence)
+
+    def test_an_earlier_failure_keeps_its_own_cause(self):
+        def journey(desktop):
+            try:
+                raise RuntimeError('chooser listed nothing')
+            except RuntimeError:
+                self.spend()
+                with contextlib.suppress(TimeoutError):
+                    desktop.guest('desktop', 'tree')
+                raise
+        self.assertIn('RuntimeError: chooser listed nothing', self.run_leg(journey))
+
+    def test_only_restoring_requests_are_exempt(self):
+        def request(operation, **arguments):
+            return {'domain': 'desktop', 'operation': operation, 'arguments': arguments}
+        for exempt in (request('display-scale', scale=1.0), request('audio-service', mode='restore'),
+                       request('ime-engine', select=False), request('retire-frontends', actors=[])):
+            self.assertTrue(core_apps._restores(exempt), exempt)
+        for ordinary in (request('display-scale', scale=1.25), request('audio-service', mode='stop'),
+                         request('ime-engine', select=True), request('tree'), {'action': 'lock'}):
+            self.assertFalse(core_apps._restores(ordinary), ordinary)
+
+    def test_job_log_gets_one_line_per_start_and_completion(self):
+        def journey(desktop):
+            desktop._dismiss_welcome = Mock(side_effect=InterruptedError)
+            for app in (self.APP, self.APP, 'org.gnome.Loupe'):
+                # A restart, and an application another leg owns, print nothing.
+                with contextlib.suppress(InterruptedError):
+                    desktop.start(app, 'label')
+            self.spend(59)
+            desktop._cuts, desktop._ime = {self.APP: {}}, {}
+            actor = dict.fromkeys(('exe', 'exe_sha256', 'package', 'version', 'desktop_sha256',
+                                   'code_entrypoints')) | {'id': self.APP}
+            desktop._actors[self.APP] = actor
+            desktop.close = lambda current: None
+            desktop.result(actor, 'operation', {}, ime_applicability='x')
+        self.run_leg(journey)
+        self.assertEqual(self.printed, f'native Core: {self.APP} started at 1 s\n'
+                                       f'native Core: {self.APP} completed at 60 s\n')
 
 
 class Receipt(unittest.TestCase):
