@@ -189,8 +189,9 @@ CODE_OWNED = [
     ("crates/compositor/src/animation_settings.rs", ["desktop-proofs"]),
     ("crates/compositor/src/spring.rs", ["desktop-proofs"]),
     # G-SCROLL-WINDOW-RULES, G-SCROLL-WINDOW-RULES-OPEN,
-    # G-SCROLL-WINDOW-RULES-WORKSPACE (#2007): per-app column widths, and
-    # opening maximized, fullscreen or on a named workspace.
+    # G-SCROLL-WINDOW-RULES-WORKSPACE, G-SCROLL-WINDOW-RULES-FLOATING
+    # (#2007): per-app column widths, and opening maximized, fullscreen, on a
+    # named workspace or in the floating layer.
     ("crates/compositor/src/window_rules.rs", ["desktop-proofs"]),
     # G-SCROLL-WINDOW-ANIMATIONS (#2025): its window open and close keys.
     ("crates/compositor/src/window_lifecycle.rs", ["desktop-proofs"]),
@@ -723,6 +724,9 @@ OWNED = [
     # desktop-proofs runs the built daemon (G-IDENTITY-*), and journey starts
     # it from the .deb's own activation file (G-IDENTITY-DEB).
     ("crates/identityd/*", ["journey", "arch-package", "desktop-proofs"]),
+    # Its run against a real Synapse, and the pinned server (G-IDENTITY-LIVE-*).
+    ("scripts/tuna-identity-live-proof", ["desktop-proofs"]),
+    ("scripts/lib/synapse-requirements.txt", ["desktop-proofs"]),
     ("share/systemd/user/tuna-identityd.service", ["journey", "arch-package"]),
     ("share/dbus-1/services/org.tunaos.Identity1.service", ["journey", "arch-package"]),
     # The Accounts portal (#1548): arch-package starts it from its packaged
