@@ -4063,6 +4063,10 @@ impl Runtime {
                     "application_window_id": self.manager.application_window(w.id),
                     "icon": model.window(w.id).and_then(|w| w.icon.clone()),
                     "workspace": w.workspace,
+                    // Shown on every workspace; `workspace` is then the
+                    // active one.
+                    "on_all_workspaces": model.window(w.id)
+                        .is_some_and(|w| w.on_all_workspaces),
                     "rect": [w.geometry.loc.x, w.geometry.loc.y, w.geometry.size.w, w.geometry.size.h],
                     // The committed buffer, client shadows included (GNOME's buffer rect).
                     "buffer_rect": self.manager.surface_of(w.id).and_then(|s| {
