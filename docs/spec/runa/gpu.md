@@ -6,19 +6,35 @@ with a real driver ([#2564](https://github.com/tuna-os/tuna-desktop/issues/2564)
 ## Result
 
 2026-12-24, on a Radeon 8060S (integrated, RADV, Mesa 25.2.8), 1920×1080, release builds,
-[one run](https://github.com/tuna-os/tuna-desktop/actions/runs/51488307586). Seconds of CPU / GPU for
+[one run](https://github.com/tuna-os/tuna-desktop/actions/runs/51500518627). Seconds of CPU / GPU for
 the shell, and for the compositor under it, over ten openings and closings of the overview:
 
 | Shell | Scale | Ready | Memory | Shell, overview | Compositor, overview |
 |---|---|---|---|---|---|
-| GTK | 1 | 0.96 s | 187 MiB | 0.22 / 0.027 | 0.75 / 0.059 |
-| Runa | 1 | 1.61 s | 108 MiB | 0.55 / 0.060 | 1.13 / 0.069 |
-| GTK | 2 | 0.96 s | 187 MiB | 0.26 / 0.033 | 0.90 / 0.052 |
-| Runa | 2 | 1.36 s | 118 MiB | 0.60 / 0.058 | 1.24 / 0.070 |
+| GTK | 1 | 1.21 s | 186 MiB | 0.25 / 0.026 | 0.80 / 0.062 |
+| Runa | 1 | 1.66 s | 118 MiB | 0.47 / 0.052 | 1.04 / 0.060 |
+| GTK | 2 | 2.59 s | 186 MiB | 0.25 / 0.033 | 0.83 / 0.049 |
+| Runa | 2 | 1.52 s | 109 MiB | 0.51 / 0.051 | 1.22 / 0.065 |
 
-Idle, neither shell uses any CPU or GPU. Runa takes less memory, starts later and works about twice
-as much for the overview. Memory is the process's own share (PSS); what the driver keeps on the GPU
-may not be in it.
+Idle, neither shell uses any CPU or GPU. Runa takes less memory and works about twice as much for
+the overview. Memory is the process's own share (PSS); what the driver keeps on the GPU may not be
+in it.
+
+The machine also does other work, so single numbers move. The time to start moves most: between
+1.0 and 5.0 s for GTK and 1.4 and 2.5 s for Runa over three runs, so it says little here.
+
+### Before and after
+
+CPU time of the shell for the same ten overviews, before the changes below and after them:
+
+| Run | GTK, scale 1 | Runa, scale 1 | GTK, scale 2 | Runa, scale 2 |
+|---|---|---|---|---|
+| [Before](https://github.com/tuna-os/tuna-desktop/actions/runs/51488307586) | 0.22 s | 0.55 s | 0.26 s | 0.60 s |
+| [After, busy machine](https://github.com/tuna-os/tuna-desktop/actions/runs/51496239720) | 0.27 s | 0.57 s | 0.30 s | 0.51 s |
+| [After](https://github.com/tuna-os/tuna-desktop/actions/runs/51500518627) | 0.25 s | 0.47 s | 0.25 s | 0.51 s |
+
+GTK did not change between these runs, so its column shows the noise. Between the first and the
+last, Runa takes 15% less; it went from 2.3 to 2.5 times GTK's CPU time to about 2 times.
 
 ### What made it slower
 
@@ -32,8 +48,6 @@ Found with software rendering, five openings and closings of the overview:
   previews.
 - **Later starts are quick, the first isn't.** Mesa compiles Rune's shaders once and keeps them:
   2.1 s to the first top bar without its cache, 0.9 s with it, against 0.7 s for GTK.
-
-The table above is from before the first two.
 
 ## Running it
 
