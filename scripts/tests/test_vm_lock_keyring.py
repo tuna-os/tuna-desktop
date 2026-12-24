@@ -4,6 +4,7 @@ import ast
 import copy
 import hashlib
 import json
+import os
 import pathlib
 import re
 import shlex
@@ -324,7 +325,7 @@ class Guest(unittest.TestCase):
             "os": SimpleNamespace(readlink=lambda path: str(Path(path).readlink())),
             "time": SimpleNamespace(time=lambda: 1700.25), "call": self.call,
             "subprocess": SimpleNamespace(run=self.client, SubprocessError=subprocess.SubprocessError),
-            "OWNER": SimpleNamespace(pw_name="tuna-test", pw_uid=1000), "RUNTIME": "/run/user/1000",
+            "OWNER": SimpleNamespace(pw_name="tuna-test", pw_uid=os.getuid()), "RUNTIME": "/run/user/1000",
             "STATE": root / "state.json", "KEYRING_STATE": self.state, "PAM_MODULE_DIR": root,
             "LOGIN_SERVICE": "gdm-password", "bus_owner": lambda _name: self.owner,
             "user_unit": lambda _unit: {"ActiveState": "active"}, "owner_login_session": lambda: {"Id": "2"},
@@ -377,7 +378,7 @@ class Guest(unittest.TestCase):
         self.assertEqual([(row["type"], row["arguments"]) for row in start["pam_lines"]],
                          [("auth", ["only_if=x"]), ("auth", []), ("session", ["auto_start"])])
         self.assertEqual(start["login_records"], [unlocked(1200)])
-        self.assertEqual(start["state"]["daemon"], DAEMON | {"start_ticks": 22})
+        self.assertEqual(start["state"]["daemon"], DAEMON | {"uid": os.getuid(), "start_ticks": 22})
         self.assertEqual(start["pam_service_sha256"], hashlib.sha256(self.PAM.encode()).hexdigest())
         self.assertIn("_PID=1200", next(args for args in self.calls if args[0] == "journalctl"))
         self.assertEqual((self.client_calls, (self.root / "gdm-password").read_text()), ([], self.PAM))
