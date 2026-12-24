@@ -12,8 +12,9 @@
   [ADR 0010](0010-same-uid-trusted-identity.md) (same-user trust limits),
   [design](../design/remote-assist.md)
 
-Delivery step 1, the handshake library in `crates/assist`, is built. Steps 2 and 3, the signing
-method and the LAN service, are not: nothing is networked, installed or visible to a user. The
+Delivery step 1, the handshake library in `crates/assist`, and step 2, the signing method in
+`tuna-identityd`, are built. Step 3, the LAN service, is not: nothing is networked or visible to a
+user, and with no `tuna-assisted` installed the signing method refuses every caller. The
 review was done by Claude at the maintainer's request; it is [not an independent audit by a
 person](#security-review). Facts about crates and specifications were read on 2026-12-23 from
 crates.io, the published crate source, the RFC Editor, the IETF datatracker and the Arch, Fedora and
@@ -233,7 +234,8 @@ fn fail(&mut self, attempt: Attempt, now: Instant);
 
 ### `org.tunaos.Identity1` signs nothing
 
-[The interface](../../crates/identityd/src/service.rs) has no signing method. Two ways to add one:
+This was the gap before step 2. [The interface](../../crates/identityd/src/service.rs) had no
+signing method. There were two ways to add one:
 
 | | Sign each transcript (chosen) | Vouch for a session key |
 |---|---|---|
@@ -255,9 +257,11 @@ identity key.
 
 Only `tuna-assisted` may call it. The service checks the D-Bus sender as the compositor checks the
 portal backend (ADR 0010): it owns `org.tunaos.Assist1`, and its executable, read through the
-bus's `ProcessFD` where there is one, is the installed, root-owned `tuna-assisted`. That stops
+bus's `ProcessFD` where there is one, is the installed, root-owned `tuna-assisted`: the same
+path and the same file (device and inode), so that another file mounted there in a namespace of
+the caller's own is refused. That stops
 sandboxed apps and processes that only claim the name. It does not stop a native process of the
-same user, which can start the real binary with `LD_PRELOAD`.
+same user, which can start the real binary with `LD_PRELOAD` or with its libraries replaced.
 
 A person has a p2panda key only with a Matrix account in Online Accounts: otherwise `WhoAmI` fails
 with `NoAccount`. Slice 1b therefore needs an account on both sides and says so locally. Help
@@ -306,7 +310,8 @@ configuration.
    expiry during the handshake, a weak identity key, a confirmation tag sent back to its sender, and
    the CPace draft's ristretto255 vectors (B.3), the refused points of B.3.11 included. It has no
    network code.
-2. **The signing method** in `tuna-identityd`. Its code needs a security review before it merges.
+2. **The signing method** in `tuna-identityd`. Built; it refuses every caller until step 3
+   installs `tuna-assisted`. Its code needs a security review before it merges.
    Tests: the exact signed bytes, bad lengths and
    roles, a refused caller, and no overlap with binding signatures.
 3. **The `tuna-assisted` service** with LAN discovery. Its code needs a security review before it

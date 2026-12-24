@@ -35,7 +35,9 @@ fn main() -> ExitCode {
     }
     let result = zbus::block_on(async {
         let connection = zbus::Connection::session().await?;
-        tuna_identityd::run(connection).await
+        // Fixed: nothing at run time widens who may ask for a signature.
+        let callers = tuna_identityd::CallerPolicy::installed();
+        tuna_identityd::run(connection, callers).await
     });
     match result {
         Ok(()) => ExitCode::SUCCESS,

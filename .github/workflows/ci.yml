@@ -615,6 +615,7 @@ jobs:
       - run: python3 scripts/tests/test_vm_strip_image.py
       - run: python3 scripts/tests/test_vm_strip_stationary_edge.py
       - run: python3 scripts/tests/test_vm_desktop_gates.py
+      - run: python3 scripts/tests/test_vm_background_persist.py
       - run: python3 scripts/tests/test_vm_wm_gates.py
       - run: python3 scripts/tests/test_vm_custom_shortcuts.py
       - run: python3 scripts/tests/test_vm_shell_gates.py
@@ -1697,6 +1698,39 @@ jobs:
             printf '%s\n' 'G-IDENTITY-ACCOUNT pass With two Matrix accounts, SetAccount binds the chosen one to the same p2panda key, a restart keeps it, and an unknown ID is refused' >> "$RUNNER_TEMP/identity/assertions.txt"
           else
             cat "$RUNNER_TEMP/identity/test.log"
+            exit 1
+          fi
+      # The one signature the identity service gives another process
+      # (P-EX-ASSIST, ADR 0023 step 2): a pairing transcript for the installed
+      # tuna-assisted, which nothing installs yet.
+      - name: Verify the pairing signature and who may ask for it
+        if: ${{ !cancelled() && steps.accounts-deps.outcome == 'success' }}
+        timeout-minutes: 15
+        env:
+          CARGO_TARGET_DIR: ${{ github.workspace }}/target/ci-grid/fixed
+        run: |
+          mkdir -p "$RUNNER_TEMP/identity"
+          if cargo test --locked -p tuna-identityd --lib -- --exact \
+            assist::tests::the_assist_signed_bytes_match_the_pairing_library \
+            assist::tests::a_pairing_signature_is_no_binding_or_operation_signature \
+            assist::tests::bad_pairing_fields_are_refused \
+            assist::tests::only_the_unwritable_executable_of_the_required_owner_is_admitted \
+            assist::tests::another_file_named_by_the_admitted_path_is_refused \
+            assist::tests::the_shipped_policy_is_the_root_owned_installed_assist_service \
+            service::tests::no_pairing_is_signed_while_the_key_awaits_a_restore_or_cannot_be_read \
+            > "$RUNNER_TEMP/identity/assist-unit.log" 2>&1 \
+            && grep -q '^test result: ok. 7 passed' "$RUNNER_TEMP/identity/assist-unit.log" \
+            && cargo test --locked -p tuna-identityd --test contract -- --exact \
+            the_identity_service_signs_a_pairing_for_the_admitted_assist_service \
+            the_built_daemon_refuses_to_sign_a_pairing_for_another_executable \
+            no_pairing_is_signed_without_a_bound_identity \
+            > "$RUNNER_TEMP/identity/assist.log" 2>&1 \
+            && grep -q '^test result: ok. 3 passed' "$RUNNER_TEMP/identity/assist.log"; then
+            cat "$RUNNER_TEMP/identity/assist-unit.log" "$RUNNER_TEMP/identity/assist.log"
+            printf '%s\n' 'G-IDENTITY-ASSIST-SIGN pass With a test policy admitting the caller, SignAssistPairing signs the fixed pairing bytes of either role with the p2panda key, which are no binding or operation message' >> "$RUNNER_TEMP/identity/assertions.txt"
+            printf '%s\n' 'G-IDENTITY-ASSIST-REFUSED pass The built daemon refuses a caller that does not own org.tunaos.Assist1 or owns it from another executable; bad fields, our own key as peer, another file under the admitted path, a writable or wrong-owner executable and an unbound identity are refused' >> "$RUNNER_TEMP/identity/assertions.txt"
+          else
+            cat "$RUNNER_TEMP"/identity/assist*.log
             exit 1
           fi
       # #1547's exit scenario with two accounts and three machines on a real
