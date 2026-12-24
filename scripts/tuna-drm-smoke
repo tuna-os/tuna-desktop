@@ -512,7 +512,7 @@ env -u DISPLAY -u WAYLAND_DISPLAY \
     XDG_RUNTIME_DIR="$RUNTIME" \
     XDG_STATE_HOME="$ARTIFACTS/state" XDG_DATA_HOME="$ARTIFACTS/data" \
     LIBSEAT_BACKEND=seatd \
-    TUNA_DRM_DEVICE="$CARD" TUNA_COMPOSITOR_STATE="$CSTATE" \
+    TUNA_DRM_DEVICE="$CARD" TUNA_COMPOSITOR_STATE="$CSTATE" TUNA_REDRAW_STATS=1 \
     "$ROOT/target/debug/tuna-compositor" --backend drm --socket tuna-drm-smoke \
     --shell-bin "$ROOT/target/debug/tuna-shell-gtk" >"$LOG" 2>&1 7>&- &
 COMP_PID=$!
@@ -603,8 +603,9 @@ fi
 pass D-IDLE "$initial_frames initial frames ($reveal_frames for the startup reveal) over $SECONDS_UP additional idle seconds; no continuous repaint"
 # D-SMALL-DAMAGE: one small animating client, a terminal spinner's shape,
 # costs at most one frame per commit, so nothing else (the shell included)
-# draws in response. drm_small_damage.py keeps both windows inside one
-# minute, where the panel clock does not redraw.
+# draws in response, and by the TUNA_REDRAW_STATS line no other surface, shell
+# layers included, commits. drm_small_damage.py keeps each measurement inside
+# one minute, where the panel clock does not redraw.
 SMALL_DAMAGE="$ROOT/scripts/lib/drm_small_damage.py"
 python3 "$SMALL_DAMAGE" idle --state "$CSTATE" >"$ARTIFACTS/small-damage-idle.txt" 2>&1 ||
     fail D-SMALL-DAMAGE "$(cat "$ARTIFACTS/small-damage-idle.txt")"
@@ -614,7 +615,8 @@ env -u DISPLAY -u WAYLAND_SOCKET XDG_RUNTIME_DIR="$RUNTIME" WAYLAND_DISPLAY=tuna
 CLIENT_PID=$!
 python3 "$SMALL_DAMAGE" busy --state "$CSTATE" --client-pid "$CLIENT_PID" \
     --client-log "$SMALL_DAMAGE_LOG" --compositor-pid "$COMP_PID" \
-    --cost "$ARTIFACTS/small-damage-cost.json" >"$ARTIFACTS/small-damage-busy.txt" 2>&1 ||
+    --cost "$ARTIFACTS/small-damage-cost.json" --compositor-log "$LOG" \
+    >"$ARTIFACTS/small-damage-busy.txt" 2>&1 ||
     fail D-SMALL-DAMAGE "$(cat "$ARTIFACTS/small-damage-busy.txt"; tail -n 3 "$SMALL_DAMAGE_LOG")"
 kill "$CLIENT_PID"
 wait "$CLIENT_PID" 2>/dev/null || true

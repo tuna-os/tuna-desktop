@@ -23,7 +23,8 @@ D-COLOR-ICC and D-COLOR-FEEDBACK instead of D-COLOR-CAPTURE.
 --mode cursor (winit on Xvfb only) records monitor and area casts with
 cursor-mode metadata, moves the real X pointer over a one-colour window and
 reads SPA_META_Cursor with the native consumer, with an embedded-mode
-control; it records G-SCREENCAST-CURSOR-METADATA.
+control, then does both for casts of a floating window; it records
+G-SCREENCAST-CURSOR-METADATA and G-SCREENCAST-CURSOR-WINDOW.
 The raw cast buffers and actual negotiated SPA colour fields are retained;
 generated cast previews are only viewing aids, not producer PNG metadata evidence.
 An explicit --host-wayland-socket /absolute/socket instead nests only the
@@ -39,7 +40,10 @@ requires the real TUNA_HDR_PROBE endpoint helper. It selects supported HDR throu
 checks real connector metadata/ten-bit scanout, compares active primary GEM
 pixels, and consumes actual negotiated ten-bit PipeWire frames. No forced
 HDR capability or 8-bit HDR proxy is accepted. --expect-unsupported-hdr checks that
-an unsupported device rejects the same HDR request. --source-receipt accepts
+an unsupported device rejects the same HDR request. --expect-sdr-scanout, on the
+HDR-capable device with TUNA_SDR_SCANOUT=1, checks that the kernel scans out an
+eight-bit framebuffer with no HDR metadata and that the same request is
+rejected. --source-receipt accepts
 builder-observed revision/worktree_status/files SHA256 evidence for payloads
 without .git, validating every listed file against this payload tree.
 The native HDR phase also uses the owned emulator's real connected sysfs
@@ -78,6 +82,7 @@ parser.add_argument('--client-arg', action='append', default=[])
 parser.add_argument('--backend', choices=('winit', 'drm'), default='winit')
 parser.add_argument('--hdr', action='store_true')
 parser.add_argument('--expect-unsupported-hdr', action='store_true')
+parser.add_argument('--expect-sdr-scanout', action='store_true')
 parser.add_argument('--cast-consumer', type=Path)
 parser.add_argument('--source-receipt', type=Path)
 parser.add_argument('--host-wayland-socket', type=Path,
@@ -87,6 +92,8 @@ compositor, color_client = args.compositor.resolve(), args.color_client.resolve(
 consumer = Path(__file__).resolve().parent / 'lib' / 'tuna-color-capture-shell.py'
 assert not (args.hdr and args.expect_unsupported_hdr), 'choose HDR or unsupported-SDR qualification'
 assert not (args.hdr or args.expect_unsupported_hdr) or args.backend == 'drm', 'HDR requires a real native backend'
+assert not args.expect_sdr_scanout or (args.backend == 'drm' and not (args.hdr or args.expect_unsupported_hdr)), \
+    'SDR scanout is its own native qualification'
 assert not args.hdr or args.mode == 'all', 'HDR qualification requires highlight, SDR-white and unmanaged controls'
 assert args.mode != 'icc' or not args.expect_unsupported_hdr, 'the ICC case is an ordinary SDR qualification'
 cast_consumer = (args.cast_consumer or compositor.parent / 'examples' / 'tuna-color-cast-client').resolve()
@@ -147,6 +154,11 @@ env['TUNA_COLOR_CAST_CONSUMER'] = str(cast_consumer)
 if args.hdr:
     assert env.get('TUNA_HDR_PROBE'), 'native HDR requires the actual endpoint snapshot helper'
     assert env.get('TUNA_HDR_CONNECTED_CONTROL'), 'native HDR requires the owned emulator hotplug control'
+if args.expect_sdr_scanout:
+    assert env.get('TUNA_SDR_SCANOUT') == '1', 'run the SDR scanout proof with TUNA_SDR_SCANOUT=1'
+    assert env.get('TUNA_HDR_PROBE'), 'SDR scanout needs the kernel readback helper'
+# The connector must refuse HDR: it cannot do it, or the session gave it up.
+rejects_hdr = args.expect_unsupported_hdr or args.expect_sdr_scanout
 for directory in ('home', 'config', 'data', 'state', 'cache'):
     (art / directory).mkdir(mode=0o700)
 children, identities, logs = [], [], []
@@ -352,6 +364,18 @@ def kernel_mode(connector, mode, unsupported=False):
             return output
         return None
     return wait(active, 'actual native colour mode ' + str(mode))
+
+
+def eight_bit_scanout():
+    """The kernel's own view: an eight-bit primary framebuffer, no HDR signalled."""
+    path = art / 'sdr-scanout.json'
+    subprocess.run([env['TUNA_HDR_PROBE'], 'scanout', env['TUNA_DRM_DEVICE'], str(path)],
+                   env=env, capture_output=True, text=True, timeout=5, check=True)
+    value = read_json(path)
+    # XR24 and AR24.
+    assert value['fourcc'] in (0x34325258, 0x34325241), value
+    assert value['hdr_metadata_blob'] == 0 and value['default_colorspace'], value
+    return value
 
 
 def _hdr_srgb_to_bt2020_matrix():
@@ -600,7 +624,8 @@ def run_cases(prefix, hdr_active, night_light_kelvin=None, modes=None):
 
 
 def cursor_cases():
-    """cursor-mode metadata (#590), against a fullscreen one-colour window."""
+    """cursor-mode metadata (#590): monitor and area casts against a
+    fullscreen one-colour window, then casts of a floating window."""
     assert args.backend == 'winit' and host_socket is None, 'the pointer is moved on Xvfb'
     window = run(['xdotool', 'search', '--pid', str(core.pid), '--name', 'Smithay'])
 
@@ -608,29 +633,36 @@ def cursor_cases():
         run(['xdotool', 'mousemove', '--window', window, str(x), str(y)])
 
     client = spawn([str(color_client), '--hide-cursor-corner', '--sdr'], 'client-cursor')
+    occluders = []
     try:
         wait(lambda: 'PRESENTED-CLOCK ' in (art / 'client-cursor.log').read_text(),
              'presented cursor window')
 
         def watch(name, target, cursor_mode, at, steps, area=(320, 200, 640, 400)):
-            """Each step: (pointer move or None, expected line)."""
+            """Each step: (pointer move, action or None, expected line)."""
             move(*at)
-            source = area if target == 'area' else (0, 0, 1280, 800)
+            source = (window_rect if target == 'window'
+                      else area if target == 'area' else (0, 0, 1280, 800))
             payload = {'id': name, 'action': 'cursor', 'target': target, 'area': area,
                        'cursor_mode': cursor_mode, 'at': [at[0] - source[0], at[1] - source[1]]}
             (art / 'capture-request.tmp').write_text(json.dumps(payload))
             (art / 'capture-request.tmp').replace(art / 'capture-request.json')
             log = art / (name + '.jsonl')
-            seen = []
+            seen, after = [], 0
             for pointer, matches in steps:
-                if pointer:
+                if callable(pointer):
+                    pointer()
+                elif pointer:
                     move(*pointer)
 
                 def matched():
                     lines = [json.loads(line) for line in log.read_text().splitlines()]
-                    return next((line for line in lines[len(seen):] if matches(line)), None)
+                    return next(((index, line) for index, line in enumerate(lines)
+                                 if index >= after and matches(line)), None)
 
-                seen.append(wait(matched, f'{name} step {len(seen)}: see {log.name}'))
+                index, line = wait(matched, f'{name} step {len(seen)}: see {log.name}')
+                after = index + 1
+                seen.append(line)
             (art / (name + '.done')).touch()
 
             def response():
@@ -685,7 +717,55 @@ def cursor_cases():
                             [(None, shown(400, 300, True)), ((100, 700), blank)])
         assert seen[0]['cursor']['bitmap']['opaque'] > 0, seen[0]
         assert all(line['differing'] == 0 for line in lines), lines
+
+        # A floating window with a client-side shadow margin: its stream has
+        # the pointer only while the pointer is over its window geometry.
+        terminate(client)
+        move(1200, 750)
+        client = spawn([str(color_client), '--windowed', '--sdr'], 'client-cursor-window')
+        wait(lambda: 'PRESENTED-CLOCK ' in (art / 'client-cursor-window.log').read_text(),
+             'presented floating cursor window')
+
+        def floating():
+            rects = [w['rect'] for w in read_json(art / 'compositor-state.json')['windows']
+                     if w['app_id'] == 'tuna-color-pixel']
+            return rects[0] if len(rects) == 1 and rects[0][2:] == [400, 300] else None
+
+        window_rect = wait(floating, 'floating window geometry')
+        x, y = window_rect[:2]
+        assert x + 460 < 1280 and y + 310 < 800, window_rect
+        report['window_rect'] = window_rect
+        def occlude():
+            name = f'client-cursor-occluder-{len(occluders)}'
+            occluders.append(spawn([str(color_client), '--unmanaged'], name))
+
+        inside, outside, shadow = (x + 100, y + 100), (x + 460, y + 100), (x + 100, y + 310)
+        seen, lines = watch('cursor-window', 'window', 2, inside, [
+            (None, shown(100, 100, True)),
+            ((x + 250, y + 180), shown(250, 180, False)),
+            (outside, hidden),
+            ((x + 150, y + 220), shown(150, 220, False)),
+            (shadow, hidden),
+            (inside, shown(100, 100, False)),
+            (occlude, hidden),
+        ])
+        assert seen[0]['cursor']['bitmap']['opaque'] > 0, seen[0]
+        assert all(line['differing'] == 0 for line in lines), lines
+        terminate(occluders[-1])
+
+        def drawn(line):
+            return line['cursor'] is None and line['differing'] > 0
+
+        def clean(line):
+            return line['cursor'] is None and line['differing'] == 0
+
+        wait(lambda: len(read_json(art / 'compositor-state.json')['windows']) == 1,
+             'occluding window gone')
+        watch('cursor-window-embedded', 'window', 1, inside,
+              [(None, drawn), (outside, clean), (inside, drawn), (occlude, clean)])
     finally:
+        for process in occluders:
+            terminate(process)
         terminate(client)
 
 
@@ -835,7 +915,7 @@ try:
         finally:
             os.close(read_fd)
     start_core('initial')
-    if args.hdr or args.expect_unsupported_hdr:
+    if args.hdr or rejects_hdr:
         action = 'enable-hdr' if args.hdr else 'reject-hdr'
         report['native_mode'] = request_capture({
             'id': 'native-mode', 'action': action, 'persistent': args.hdr})
@@ -844,6 +924,8 @@ try:
             report['native_kernel_state'] = kernel_mode(connector, 1)
         else:
             report['unsupported_kernel_state'] = kernel_mode(connector, 0, unsupported=True)
+        if args.expect_sdr_scanout:
+            report['sdr_scanout'] = eight_bit_scanout()
     report['untrusted'] = {
         'screenshot': assert_untrusted_denied(
             'org.gnome.Shell.Screenshot', '/org/gnome/Shell/Screenshot',
@@ -857,6 +939,9 @@ try:
         cursor_cases()
     else:
         report['initial_cases'] = run_cases('', args.hdr)
+    if args.expect_sdr_scanout:
+        # Still eight-bit after the frames the captures drew.
+        report['sdr_scanout_after_capture'] = eight_bit_scanout()
     if args.hdr:
         report['hdr_highlights_exceed_sdr_reference_white'] = True
         night_light_state = set_night_light_temperature(connector, 2700)
@@ -951,7 +1036,16 @@ if report['passed'] and args.mode == 'cursor':
     (art / 'assertions.txt').write_text(
         'G-SCREENCAST-CURSOR-METADATA pass real PipeWire consumer reads SPA_META_Cursor from monitor '
         'and area casts: position follows the moved pointer, the bitmap comes once, id 0 outside the '
-        'area, id 1 with a transparent bitmap when the client hides it, and the pointer is in no frame pixels (embedded-mode control draws it)\n')
+        'area, id 1 with a transparent bitmap when the client hides it, and the pointer is in no frame pixels (embedded-mode control draws it)\n'
+        'G-SCREENCAST-CURSOR-WINDOW pass a real PipeWire consumer records a floating window: metadata mode '
+        'reports the pointer in window-geometry pixels with no pointer in the frames, embedded mode draws it, '
+        'and it is id 0 and undrawn outside the window, in its shadow margin and under another window\n')
+    print(json.dumps(report))
+elif report['passed'] and args.expect_sdr_scanout:
+    (art / 'assertions.txt').write_text(
+        'D-SDR-SCANOUT pass TUNA_SDR_SCANOUT=1 on the emulated HDR-capable connector: the kernel scans out '
+        'eight bits with no HDR metadata, DisplayConfig offers no color mode 1 and rejects a request for it, '
+        'real SDR capture pixels\n')
     print(json.dumps(report))
 elif report['passed'] and args.mode == 'icc':
     (art / 'assertions.txt').write_text(

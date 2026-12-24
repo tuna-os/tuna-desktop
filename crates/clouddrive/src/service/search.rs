@@ -12,7 +12,7 @@ use zbus::object_server::SignalEmitter;
 use zbus::{Connection, Variant};
 
 use super::{lock, Shared};
-use crate::engine::{Engine, SearchHit};
+use crate::engine::Engine;
 use crate::tree::RelPath;
 
 pub(super) const PATH: &str = "/org/tuna/CloudDrive/SearchProvider";
@@ -36,7 +36,7 @@ pub(super) struct Turn {
 
 impl Turn {
     /// `None` if a later search came, or none was over by `deadline`.
-    fn run<R>(&self, deadline: Instant, work: impl FnOnce() -> R) -> Option<R> {
+    pub(super) fn run<R>(&self, deadline: Instant, work: impl FnOnce() -> R) -> Option<R> {
         let mut state = lock(&self.state);
         state.1 += 1;
         let number = state.1;
@@ -93,7 +93,10 @@ fn search(shared: &Arc<Shared>, terms: &[String]) -> Vec<String> {
                 let search = || wanted().then(|| engine.search(&query, PER_DRIVE, &wanted));
                 let hits = turn.run(deadline, search).flatten();
                 let hits = hits.and_then(Result::ok).unwrap_or_default();
-                let ids = hits.into_iter().filter(is_safe).take(PER_DRIVE);
+                let ids = hits
+                    .into_iter()
+                    .filter(|hit| is_safe(&hit.path))
+                    .take(PER_DRIVE);
                 let ids = ids.map(|hit| format!("{root}/{}", hit.path)).collect();
                 // Fails if the answer came too late.
                 let _ = sender.send((number, ids));
@@ -113,7 +116,7 @@ fn search(shared: &Arc<Shared>, terms: &[String]) -> Vec<String> {
 
 /// Whether the drive with this turn is still served: not once its account has
 /// Files switched off.
-fn is_served(shared: &Weak<Shared>, turn: &Arc<Turn>) -> bool {
+pub(super) fn is_served(shared: &Weak<Shared>, turn: &Arc<Turn>) -> bool {
     shared.upgrade().is_some_and(|shared| {
         let state = lock(&shared.state);
         let mut entries = state.entries.iter();
@@ -121,9 +124,9 @@ fn is_served(shared: &Weak<Shared>, turn: &Arc<Turn>) -> bool {
     })
 }
 
-/// The path is untrusted.
-fn is_safe(hit: &SearchHit) -> bool {
-    !hit.path.contains(char::is_control) && RelPath::new(&hit.path).is_some()
+/// Whether a path, which is untrusted, names something below a drive.
+pub(super) fn is_safe(path: &str) -> bool {
+    !path.contains(char::is_control) && RelPath::new(path).is_some()
 }
 
 pub(super) struct SearchProvider(pub(super) Arc<Shared>);

@@ -788,6 +788,7 @@ gtk-shell	preview-close/assertions.txt	G-OV-CLOSE-X11
 gtk-shell	preview-close/assertions.txt	G-SHELL-CAIRO
 gtk-shell	preview-close/assertions.txt	G-SHELL-STABLE
 gtk-shell	protocols/assertions.txt	G-BACKGROUND-BLUR
+gtk-shell	protocols/assertions.txt	G-BACKGROUND-BLUR-CLONE
 gtk-shell	protocols/assertions.txt	G-FRAME-PACING
 gtk-shell	protocols/assertions.txt	G-IDLE-INHIBITOR
 gtk-shell	protocols/assertions.txt	G-OSK-INPUT-PANEL
@@ -851,6 +852,7 @@ gtk-shell	scale/assertions.txt	S-X11-INPUT
 gtk-shell	scale/assertions.txt	S-X11-SCALE
 gtk-shell	scale/assertions.txt	S-X11-WINDOW
 gtk-shell	screencast-cursor/assertions.txt	G-SCREENCAST-CURSOR-METADATA
+gtk-shell	screencast-cursor/assertions.txt	G-SCREENCAST-CURSOR-WINDOW
 gtk-shell	screenshot-request/assertions.txt	SCREENSHOT-REQUEST
 gtk-shell	search-keynav/assertions.txt	G-SEARCH-KEYNAV
 gtk-shell	search-keynav/assertions.txt	G-SHELL-CAIRO
