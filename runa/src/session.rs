@@ -329,6 +329,8 @@ pub struct Session {
     pub power: Vec<PowerAction>,
     /// The dialog over everything.
     pub dialog: Option<Dialog>,
+    /// Asks about a keyboard aid that the keyboard switched.
+    pub aid: Option<Dialog>,
     /// The question over everything.
     pub prompt: Option<Prompt>,
     /// What is typed in secret may be shown when the user wants to see it.
@@ -716,6 +718,8 @@ pub enum Cmd {
     Tray(TrayAsk),
     /// Flips a switch of the accessibility menu.
     FlipAccess(usize),
+    /// Answers the dialog about a keyboard aid: whether that is on.
+    SwitchAid(bool),
     /// Resting the pointer makes this click next.
     ClickType(DwellClick),
     /// Takes the keyboard off the banner.

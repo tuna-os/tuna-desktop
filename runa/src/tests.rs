@@ -476,7 +476,7 @@ fn log_out() -> Dialog {
     }
 }
 
-fn over_the_screen(view: fn(&Popup, &mut Cx<Popup>) -> El, s: Session) -> Surface<Popup> {
+pub fn over_the_screen(view: fn(&Popup, &mut Cx<Popup>) -> El, s: Session) -> Surface<Popup> {
     let make = |session, cmds| Popup {
         session,
         cmds,

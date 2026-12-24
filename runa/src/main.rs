@@ -156,6 +156,7 @@ mod input_settings;
 mod input_tests;
 mod input_views;
 mod keyboard;
+mod keyboard_aids;
 mod keyboard_shortcuts;
 mod keynav;
 mod keysyms;

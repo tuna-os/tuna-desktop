@@ -185,6 +185,8 @@ struct Core {
     input: Option<Rc<Input>>,
     /// What resting the pointer does next.
     next_click: DwellClick,
+    /// The keyboard aid the user is asked about.
+    aid: Option<crate::keyboard_aids::Switched>,
 }
 
 type Shared = Rc<RefCell<Core>>;
@@ -298,6 +300,7 @@ fn run(
         located: None,
         input: None,
         next_click: DwellClick::Primary,
+        aid: None,
     }));
     let services = {
         let core = core.clone();
@@ -1188,6 +1191,11 @@ fn handle(core: &Shared, message: Handled) {
                 .iter()
                 .for_each(|p| p.accelerator_deactivated(action, time, mode));
         }
+        Handled::KeyboardAidToggled { aid, enabled } => {
+            let switched = (aid, enabled);
+            crate::keyboard_aids::save(switched, enabled);
+            core.borrow_mut().aid = Some(switched);
+        }
         Handled::DwellClickType(click) => core.borrow_mut().next_click = click,
         Handled::PointerTimeout {
             duration_ms,
@@ -1303,6 +1311,12 @@ fn execute(core: &Shared, cmd: Cmd) {
         }
         (Cmd::FlipAccess(index), _) => {
             crate::a11y::flip(index);
+            Ok(())
+        }
+        (Cmd::SwitchAid(on), _) => {
+            if let Some(aid) = c.aid.take() {
+                crate::keyboard_aids::save(aid, on);
+            }
             Ok(())
         }
         (Cmd::ClickType(click), Some(control)) => {
@@ -1613,6 +1627,9 @@ fn show_dialogs(c: &mut Core) {
     if free && c.session.prompt.is_none() {
         c.session.dialog = prompts.and_then(|p| p.permission());
     }
+    // On the lock screen it is only saved.
+    c.aid = c.aid.take().filter(|_| !c.session.locked);
+    c.session.aid = c.aid.map(crate::keyboard_aids::dialog);
     let stuck = c.stuck.iter().map(|r| {
         let name = r.app_id.as_deref().map(|id| {
             let ids: Vec<&str> = c.session.apps.iter().map(|a| a.id.as_str()).collect();

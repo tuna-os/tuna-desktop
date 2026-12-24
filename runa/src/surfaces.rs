@@ -8,9 +8,9 @@ use adw::shell::{self, panel_height};
 use rune::*;
 use tuna_shell_control::{
     APP_GRID_NAMESPACE, CLOSE_DIALOG_NAMESPACE, DASH_NAMESPACE, END_SESSION_NAMESPACE,
-    FOLDER_DIALOG_NAMESPACE, GTK_BANNERS_NAMESPACE, GTK_PANEL_NAMESPACE, OSD_NAMESPACE,
-    OVERVIEW_NAMESPACE, POLKIT_NAMESPACE, PREVIEW_CHROME_NAMESPACE, SCREENSHOT_NAMESPACE,
-    SWITCHER_NAMESPACE, WINDOW_MENU_NAMESPACE, WORKSPACE_POPUP_NAMESPACE,
+    FOLDER_DIALOG_NAMESPACE, GTK_BANNERS_NAMESPACE, GTK_PANEL_NAMESPACE, KBD_A11Y_NAMESPACE,
+    OSD_NAMESPACE, OVERVIEW_NAMESPACE, POLKIT_NAMESPACE, PREVIEW_CHROME_NAMESPACE,
+    SCREENSHOT_NAMESPACE, SWITCHER_NAMESPACE, WINDOW_MENU_NAMESPACE, WORKSPACE_POPUP_NAMESPACE,
 };
 
 use crate::a11y;
@@ -23,6 +23,7 @@ use crate::grid::{self, Grid};
 use crate::guard;
 use crate::input_views;
 use crate::input_views::Chooser;
+use crate::keyboard_aids;
 use crate::keyboard_shortcuts::{self, KeyboardShortcuts};
 use crate::keynav::{At, Keys, Place};
 use crate::labels::Labels;
@@ -452,6 +453,10 @@ pub fn run() {
         app.overlay(over(END_SESSION_NAMESPACE, dialogs::dialog), popup()),
         shell::FADE,
     );
+    let aid = Moving::new(
+        app.overlay(over(KBD_A11Y_NAMESPACE, keyboard_aids::view), popup()),
+        shell::FADE,
+    );
     let window_menu = Moving::new(
         app.overlay(
             over(WINDOW_MENU_NAMESPACE, dialogs::window_menu).on_key(dialogs::menu_key),
@@ -573,6 +578,7 @@ pub fn run() {
     a11y::name(&workspace.handle, "Workspace");
     a11y::name(&dialog.handle, "Dialog");
     a11y::name(&window_menu.handle, "Window Menu");
+    a11y::name(&aid.handle, "Keyboard Accessibility");
     for (_, warning) in &stuck {
         a11y::name(&warning.handle, "Not Responding");
     }
@@ -649,6 +655,7 @@ pub fn run() {
 
     // Runs on the session thread, after every change.
     let asked = RefCell::new(None);
+    let asked_aid = RefCell::new(None);
     let looked = Cell::new(shell::Look::default());
     let said = RefCell::new(None);
     let on_banner = Cell::new(false);
@@ -794,6 +801,7 @@ pub fn run() {
         for (surface, on) in [
             (&dialog, on && s.dialog.is_some()),
             (&window_menu, on && s.window_menu.is_some()),
+            (&aid, on && s.aid.is_some()),
             (&devices, on && s.devices.is_some()),
         ] {
             if on {
@@ -818,6 +826,16 @@ pub fn run() {
             dialog.handle.request_keys();
             dialog
                 .handle
+                .update(move |_: &mut Popup, tx| tx.focus_when_shown(button, true));
+        }
+        aid.handle.resize(s.screen);
+        let asks = s.aid.as_ref().map(|d| d.cancel.clone());
+        let other = asked_aid.replace(asks.clone()) != asks;
+        aid.set(on && s.aid.is_some());
+        if let Some(shown) = s.aid.as_ref().filter(|_| on && other) {
+            let button = dialogs::default_button(shown);
+            aid.handle.request_keys();
+            aid.handle
                 .update(move |_: &mut Popup, tx| tx.focus_when_shown(button, true));
         }
         if window_menu.set(on && s.window_menu.is_some()) {

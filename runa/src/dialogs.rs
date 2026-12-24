@@ -100,8 +100,13 @@ pub fn over(size: (f32, f32), shade: El, card: El) -> El {
 }
 
 pub fn dialog(p: &Popup, cx: &mut Cx<Popup>) -> El {
+    asking(p, p.session.dialog.as_ref(), cx)
+}
+
+/// This dialog over all of the screen.
+pub fn asking(p: &Popup, dialog: Option<&Dialog>, cx: &mut Cx<Popup>) -> El {
     shell::focus_ring(cx);
-    let Some(dialog) = p.session.dialog.as_ref().filter(|_| p.shown) else {
+    let Some(dialog) = dialog.filter(|_| p.shown) else {
         return el();
     };
     let (w, h) = p.session.screen;
