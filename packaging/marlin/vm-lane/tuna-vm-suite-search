@@ -44,14 +44,21 @@ REMOTES = {"flatpark": "https://dl.flatpark.org/flatpark.flatpakrepo",
            "flathub": "https://dl.flathub.org/repo/flathub.flatpakrepo"}
 BRANCH = "stable"
 APPS = {"letters": ".md", "tables": ".csv", "decks": ".pptx"}
+# The launcher (J-SEARCH-COMPOSE-COMPASS): no documents, and its search provider
+# has a bus name apart from the app's.
+COMPASS = "compass"
 SEARCH_SCHEMA = "org.gnome.desktop.search-providers"
 TITLE = re.compile(r"[a-z]{8,32}")
 
 
 def app_id(app):
-    if app not in APPS:
+    if app not in APPS and app != COMPASS:
         raise ValueError("unknown suite app")
     return f"org.tunaos.{app}"
+
+
+def bus_name(app):
+    return app_id(app) + (".SearchProvider" if app == COMPASS else "")
 
 
 def owner():
@@ -122,14 +129,14 @@ def default_disabled(path):
 
 def inventory():
     apps = {}
-    for app in APPS:
+    for app in (*APPS, COMPASS):
         ident, facts = app_id(app), {}
         for name in ("ref", "commit", "origin"):
             done = attempt("flatpak", "info", "--system", f"--show-{name}", f"{ident}//{BRANCH}", timeout=30)
             facts[name] = done["output"].strip() if done["status"] == 0 else None
         ini = EXPORTS / "gnome-shell" / "search-providers" / f"{ident}.search-provider.ini"
         facts["ini"], facts["default_disabled"] = exported(ini), default_disabled(ini)
-        facts["service"] = exported(EXPORTS / "dbus-1" / "services" / f"{ident}.service")
+        facts["service"] = exported(EXPORTS / "dbus-1" / "services" / f"{bus_name(app)}.service")
         apps[app] = facts
     config = FLATPAK / "repo" / "config"
     disk = os.statvfs("/var")
@@ -178,7 +185,7 @@ def enable(apps):
 
 
 def user_names():
-    """As the session user: each suite name's owner and PID on the session bus,
+    """As the session user: each provider name's owner and PID on the session bus,
     and whether the bus can activate it. None of the calls starts anything."""
     import gi
     gi.require_version("Gio", "2.0")
@@ -189,10 +196,10 @@ def user_names():
         return bus.call_sync("org.freedesktop.DBus", "/org/freedesktop/DBus", "org.freedesktop.DBus", method, args,
                              None, Gio.DBusCallFlags.NONE, 5000, None).unpack()[0]
     activatable, names = ask("ListActivatableNames"), {}
-    for app in APPS:
-        row = {"activatable": app_id(app) in activatable, "owner": None, "pid": None}
+    for app in (*APPS, COMPASS):
+        row = {"activatable": bus_name(app) in activatable, "owner": None, "pid": None}
         try:
-            unique = ask("GetNameOwner", GLib.Variant("(s)", (app_id(app),)))
+            unique = ask("GetNameOwner", GLib.Variant("(s)", (bus_name(app),)))
             row.update(owner=unique, pid=ask("GetConnectionUnixProcessID", GLib.Variant("(s)", (unique,))))
         except GLib.Error as error:
             if "NameHasNoOwner" not in error.message:
