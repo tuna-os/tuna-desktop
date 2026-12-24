@@ -5,6 +5,8 @@
  * snapshot reads the compositor's active ten-bit primary GEM framebuffer and
  * HDR connector blob without taking master; run as root, save raw bytes + JSON.
  * Raw scanout memory is not a substitute for kernel writeback in selftest.
+ * scanout reports the fourcc of the active primary framebuffer, of any depth,
+ * and whether HDR metadata or a colorspace is set, without taking master.
  * connection reports real GETCONNECTOR status/modes/EDID during live hotplug;
  * it does not take master or manufacture a connection result.
  */
@@ -368,6 +370,23 @@ static void snapshot(const char *json, const char *raw)
 	drmModeFreeFB2(fb);
 }
 
+static void scanout(const char *path)
+{
+	uint32_t id = value(plane, DRM_MODE_OBJECT_PLANE, "FB_ID");
+	drmModeFB2 *fb = drmModeGetFB2(fd, id);
+	require(fb != NULL, "active primary framebuffer");
+	uint64_t default_colorspace = 0;
+	require(property(connector, DRM_MODE_OBJECT_CONNECTOR, "Colorspace", NULL, "Default", &default_colorspace) != 0, "Default colorspace enum");
+	FILE *file = fopen(path, "w");
+	require(file != NULL, "open JSON evidence");
+	fprintf(file, "{\n  \"emulated\": true, \"driver\": \"tuna_hdr_vkms\", \"operation\": \"scanout\",\n"
+		"  \"fourcc\": %u, \"hdr_metadata_blob\": %" PRIu64 ", \"default_colorspace\": %s\n}\n",
+		fb->pixel_format, value(connector, DRM_MODE_OBJECT_CONNECTOR, "HDR_OUTPUT_METADATA"),
+		value(connector, DRM_MODE_OBJECT_CONNECTOR, "Colorspace") == default_colorspace ? "true" : "false");
+	require(fclose(file) == 0, "close JSON evidence");
+	drmModeFreeFB2(fb);
+}
+
 static void connection_report(const char *path)
 {
 	drmModeConnector *conn = drmModeGetConnector(fd, connector);
@@ -395,13 +414,15 @@ static void connection_report(const char *path)
 
 int main(int argc, char **argv)
 {
-	require(argc == 4 || argc == 5, "usage: identity|connection CARD JSON | selftest|snapshot CARD JSON RAW");
+	require(argc == 4 || argc == 5, "usage: identity|connection|scanout CARD JSON | selftest|snapshot CARD JSON RAW");
 	fd = open(argv[2], O_RDWR | O_CLOEXEC);
 	if (fd < 0)
 		fail("open isolated DRM card");
 	discover(strcmp(argv[1], "connection") != 0);
 	if (!strcmp(argv[1], "connection") && argc == 4)
 		connection_report(argv[3]);
+	else if (!strcmp(argv[1], "scanout") && argc == 4)
+		scanout(argv[3]);
 	else if (!strcmp(argv[1], "identity") && argc == 4)
 		report(argv[3], false, NULL, "identity", 0);
 	else if (!strcmp(argv[1], "selftest") && argc == 5)

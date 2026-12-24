@@ -1424,7 +1424,7 @@ jobs:
         id: hdr-guest
         run: |
           mkdir -p "$RUNNER_TEMP/colour-apt-cache"
-          python3 scripts/ci-hdr-vkms-guest --work-dir "$RUNNER_TEMP/colour-hdr-vm" --artifacts "$(pwd)/colour-native-artifacts/hdr" --payload-tar "$RUNNER_TEMP/colour-payload.tar" --accel kvm --apt-cache "$RUNNER_TEMP/colour-apt-cache" --prepare-command "$COLOUR_GUEST_PREPARE" --guest-command 'python3 scripts/tuna-color-capture-proof --backend drm --hdr --cast-consumer target/debug/examples/tuna-color-cast-client --compositor target/debug/tuna-compositor --color-client target/debug/examples/tuna-color-pixel-client --source-receipt source.json --artifacts "$ARTIFACTS/colour-hdr"' --negative-command 'python3 scripts/tuna-color-capture-proof --backend drm --expect-unsupported-hdr --compositor target/debug/tuna-compositor --color-client target/debug/examples/tuna-color-pixel-client --source-receipt source.json --artifacts "$ARTIFACTS/colour-unsupported"'
+          python3 scripts/ci-hdr-vkms-guest --work-dir "$RUNNER_TEMP/colour-hdr-vm" --artifacts "$(pwd)/colour-native-artifacts/hdr" --payload-tar "$RUNNER_TEMP/colour-payload.tar" --accel kvm --apt-cache "$RUNNER_TEMP/colour-apt-cache" --prepare-command "$COLOUR_GUEST_PREPARE" --guest-command 'python3 scripts/tuna-color-capture-proof --backend drm --hdr --cast-consumer target/debug/examples/tuna-color-cast-client --compositor target/debug/tuna-compositor --color-client target/debug/examples/tuna-color-pixel-client --source-receipt source.json --artifacts "$ARTIFACTS/colour-hdr" && TUNA_SDR_SCANOUT=1 python3 scripts/tuna-color-capture-proof --backend drm --expect-sdr-scanout --cast-consumer target/debug/examples/tuna-color-cast-client --compositor target/debug/tuna-compositor --color-client target/debug/examples/tuna-color-pixel-client --source-receipt source.json --artifacts "$ARTIFACTS/colour-sdr-scanout"' --negative-command 'python3 scripts/tuna-color-capture-proof --backend drm --expect-unsupported-hdr --compositor target/debug/tuna-compositor --color-client target/debug/examples/tuna-color-pixel-client --source-receipt source.json --artifacts "$ARTIFACTS/colour-unsupported"'
       # Save whatever this run newly fetched, even when a later guest phase
       # failed: files are written only complete and size/by-hash checked,
       # so a slow-snapshot miss still makes the next run's progress stick.
@@ -1452,7 +1452,7 @@ jobs:
           import pathlib, tarfile
           root = pathlib.Path("colour-native-artifacts/hdr")
           with tarfile.open(root / "guest-artifacts.tar.gz") as archive:
-              for name, target in [("artifacts/colour-hdr/assertions.txt", "capture-assertions.txt"), ("artifacts/colour-unsupported/assertions.txt", "unsupported-assertions.txt")]:
+              for name, target in [("artifacts/colour-hdr/assertions.txt", "capture-assertions.txt"), ("artifacts/colour-unsupported/assertions.txt", "unsupported-assertions.txt"), ("artifacts/colour-sdr-scanout/assertions.txt", "sdr-scanout-assertions.txt")]:
                   member = archive.getmember(name)
                   assert member.isfile() and member.size <= 1048576, name
                   (root / target).write_bytes(archive.extractfile(member).read())
@@ -5666,6 +5666,7 @@ jobs:
             --assertions ledger-in/colour-native/hdr/assertions.txt \
             --assertions ledger-in/colour-native/hdr/capture-assertions.txt \
             --assertions ledger-in/colour-native/hdr/unsupported-assertions.txt \
+            --assertions ledger-in/colour-native/hdr/sdr-scanout-assertions.txt \
             --assertions ledger-in/colour-native/gnome/assertions.txt \
             --assertions ledger-in/native-colour/colour/native-colour-capture/assertions.txt \
             --assertions ledger-in/marlin-vm-integration/app-integration/assertions.txt \

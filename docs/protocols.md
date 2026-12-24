@@ -351,7 +351,7 @@ notified Shell service, without assuming an account or service-instance name.
 Qualification receipts must name the emulation and exact executable/source/image
 identities. `D-COLOR-HDR`, `D-COLOR-HDR-KMS`, `D-COLOR-HDR-CAPTURE`,
 `D-COLOR-HDR-NIGHT-LIGHT`, `D-COLOR-HDR-RESTART`,
-`D-COLOR-HDR-HOTPLUG`, `D-COLOR-HDR-REJECT`, `D-COLOR-YUV`, `D-COLOR-YUV-CAPTURE`, `D-COLOR-CAPTURE` and
+`D-COLOR-HDR-HOTPLUG`, `D-COLOR-HDR-REJECT`, `D-SDR-SCANOUT`, `D-COLOR-YUV`, `D-COLOR-YUV-CAPTURE`, `D-COLOR-CAPTURE` and
 `D-COLOR-GNOME` are executable pixel/consumer gates, not passes merely because
 the scripts exist. The active-primary snapshot reports the actual XR30 or AR30
 framebuffer and RGB channel bits, independently of the XR30 kernel writeback
