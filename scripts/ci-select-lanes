@@ -352,6 +352,10 @@ CODE_OWNED = [
     # search it speaks for.
     ("crates/shell-gtk/src/search_nav.rs", ["orca-speech"]),
     ("crates/shell-gtk/src/overview.rs", ["orca-speech"]),
+    # The dialogs G-ORCA-SPEECH-DIALOG and -DIALOG-SECRET read.
+    ("crates/shell-gtk/src/run_dialog.rs", ["orca-speech"]),
+    ("crates/shell-gtk/src/power.rs", ["orca-speech"]),
+    ("crates/shell-gtk/src/keyring_dialog.rs", ["orca-speech"]),
     # And the time on the top bar's clock (G-ORCA-SPEECH-CLOCK).
     ("crates/shell-gtk/src/panel_clock.rs", ["orca-speech"]),
     # A closed panel menu leaves no shell frame active on AT-SPI:
@@ -506,7 +510,7 @@ OWNED = [
     # keyring_dialog.rs's tests (check) and G-KEYRING-PROMPTER.
     ("tests/gnome-reference/keyring-prompt.js", ["desktop-proofs"]),
     ("tests/gnome-reference/keyring-prompt-reference.json", ["gtk-shell"]),
-    ("scripts/lib/tuna-keyring-prompt-client.sh", ["desktop-proofs"]),
+    ("scripts/lib/tuna-keyring-prompt-client.sh", ["desktop-proofs", "orca-speech"]),
     ("scripts/lib/tuna-keyring-prompt-compare", ["desktop-proofs"]),
     # Tuna Desktop's side of the pair: no lane runs the capture itself; the
     # same tests run its close-dialog helpers.
@@ -760,10 +764,11 @@ OWNED = [
     # in both packages and the images; journey checks the installed layout.
     ("share/systemd/user/tuna-greeter.service", ["journey", *CORE, *PACKAGE_CONSUMERS]),
     ("share/greeter/*", ["journey", *CORE, *PACKAGE_CONSUMERS]),
-    # The cloud drive library (#1977): its contract test records
-    # G-CLOUDDRIVE-* there, the Files plugin's included, and nothing installs
-    # it.
+    # The cloud drive service (#1977): its contract test records
+    # G-CLOUDDRIVE-* there, the Files plugin's and the built binary's
+    # included. No package has the binary or its user unit yet.
     ("crates/clouddrive/*", ["desktop-proofs"]),
+    ("share/systemd/user/tuna-clouddrive.service", ["desktop-proofs"]),
     # The attended-help invitation library (#1825): its contract test records
     # G-ASSIST-* there, and nothing installs it.
     ("crates/assist/*", ["desktop-proofs"]),
@@ -928,6 +933,7 @@ OWNED = [
     ("packaging/marlin/*", ["marlin-image", "marlin-vm"]),
     ("scripts/tuna-vm-lane", ["marlin-vm"]),
     ("scripts/lib/vm_unlock_wake.py", ["marlin-vm"]),
+    ("scripts/lib/vm_notify_lock.py", ["marlin-vm"]),
     ("scripts/lib/vm_usb_protection.py", ["marlin-vm"]),
     ("scripts/lib/vm_lock_fprint.py", ["marlin-vm"]),
     ("scripts/lib/vm_lock_smartcard.py", ["marlin-vm"]),

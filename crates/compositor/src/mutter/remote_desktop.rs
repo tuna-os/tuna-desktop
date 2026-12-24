@@ -68,6 +68,16 @@ pub enum Input {
 /// Largest slot a caller may name (the runtime packs it under a
 /// per-session prefix so it cannot collide with a physical contact).
 pub(crate) const MAX_TOUCH_SLOT: u32 = 0xffff;
+/// EIS contacts take the slots above the ones `NotifyTouch*` may name, so
+/// one session's two paths never share a contact (mutter gives each its own
+/// virtual touchscreen).
+pub(crate) const EIS_TOUCH_SLOTS: u32 = MAX_TOUCH_SLOT + 1;
+
+/// mutter's `MetaRemoteDesktopDeviceTypes`.
+pub(crate) const DEVICE_KEYBOARD: u32 = 1;
+pub(crate) const DEVICE_POINTER: u32 = 2;
+pub(crate) const DEVICE_TOUCHSCREEN: u32 = 4;
+const DEVICE_TYPES: u32 = DEVICE_KEYBOARD | DEVICE_POINTER | DEVICE_TOUCHSCREEN;
 
 fn valid_slot(slot: u32) -> fdo::Result<u32> {
     if slot > MAX_TOUCH_SLOT {
@@ -212,10 +222,11 @@ fn device_types(value: Option<&OwnedVariant>) -> fdo::Result<u32> {
         .map(u32::try_from)
         .transpose()
         .map_err(|_| fdo::Error::InvalidArgs("device-types must be unsigned".into()))?
-        .unwrap_or(3);
-    if types == 0 || types & !3 != 0 {
+        // mutter 51 `handle_connect_to_eis`: every device type by default.
+        .unwrap_or(DEVICE_TYPES);
+    if types == 0 || types & !DEVICE_TYPES != 0 {
         return Err(fdo::Error::InvalidArgs(
-            "only keyboard and pointer are supported".into(),
+            "only keyboard, pointer and touchscreen are supported".into(),
         ));
     }
     Ok(types)
@@ -308,7 +319,7 @@ impl RemoteDesktop {
     }
     #[zbus(property)]
     fn supported_device_types(&self) -> u32 {
-        3
+        DEVICE_TYPES
     }
     #[zbus(property)]
     fn version(&self) -> i32 {
@@ -686,14 +697,15 @@ mod tests {
     }
     #[test]
     fn selected_capabilities_reject_malformed_or_unadvertised_types() {
-        assert_eq!(device_types(None).unwrap(), 3);
-        for allowed in [1u32, 2, 3] {
+        // mutter 51 `handle_connect_to_eis`: every device type by default.
+        assert_eq!(device_types(None).unwrap(), 7);
+        for allowed in 1u32..=7 {
             assert_eq!(
                 device_types(Some(&OwnedVariant::from(allowed))).unwrap(),
                 allowed
             );
         }
-        for denied in [0u32, 4, u32::MAX] {
+        for denied in [0u32, 8, 9, u32::MAX] {
             assert!(device_types(Some(&OwnedVariant::from(denied))).is_err());
         }
         assert!(device_types(Some(&OwnedVariant::from(true))).is_err());

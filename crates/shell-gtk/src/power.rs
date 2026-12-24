@@ -1048,6 +1048,13 @@ impl PowerUi {
         body.set_justify(gtk::Justification::Center);
         content.append(&title);
         content.append(&body);
+        // GNOME's ModalDialog is a dialog to assistive technology: named by
+        // the title, described by the countdown.
+        card.set_accessible_role(gtk::AccessibleRole::Dialog);
+        card.update_relation(&[
+            gtk::accessible::Relation::LabelledBy(&[title.upcast_ref()]),
+            gtk::accessible::Relation::DescribedBy(&[body.upcast_ref()]),
+        ]);
         // MessageDialogContent's check box and battery warning.
         let updates_check = gtk::CheckButton::with_label(INSTALL_UPDATES);
         updates_check.set_halign(gtk::Align::Center);
@@ -2660,6 +2667,24 @@ mod tests {
             .build();
         app.register(gio::Cancellable::NONE).unwrap();
         let ui = PowerUi::new(&app, Rc::new(|| {}));
+        // A screen reader names the dialog by its title, as it does GNOME
+        // Shell's ModalDialog (G-ORCA-SPEECH-DIALOG).
+        let card = ui
+            .title
+            .parent()
+            .and_then(|content| content.parent())
+            .expect("the title sits in the card");
+        assert_eq!(card.accessible_role(), gtk::AccessibleRole::Dialog);
+        for relation in [
+            gtk::AccessibleRelation::LabelledBy,
+            gtk::AccessibleRelation::DescribedBy,
+        ] {
+            assert!(
+                gtk::test_accessible_has_relation(&card, relation),
+                "{relation:?}"
+            );
+        }
+        println!("END-SESSION-DIALOG-NAME pass the card is a dialog named by its title");
         // The host's system bus, where there is one, has arrived by now.
         quiet_period();
         *ui.system.borrow_mut() = Some(connect(&bus.1));

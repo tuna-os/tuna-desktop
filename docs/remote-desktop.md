@@ -30,7 +30,11 @@ deprecated PipeWireStreamAdded go to the session's owner only, as mutter's
 mutter. Every Start, Stop and Record call checks the owner, lock and
 revocation.
 
-Advertised devices are keyboard and pointer (bitmask 3). Legacy evdev keycodes,
+Advertised devices are keyboard, pointer and touchscreen
+(`SupportedDeviceTypes` 7). As in mutter 51's `handle_connect_to_eis`
+(`meta-remote-desktop-session.c`), ConnectToEIS offers the `device-types` it is
+given, and all three when the option is absent (as gnome-remote-desktop calls
+it). Legacy evdev keycodes,
 keysyms, relative/stream-relative absolute motion, buttons and scroll are
 supported. NotifyKeyboardKeysym follows mutter's `notify_keyval`: the first key
 of the effective layout typing the keysym, with Shift or AltGr pressed before
@@ -38,7 +42,7 @@ and released after it for its level; a keysym the layout lacks types nothing.
 ConnectToEIS supplies one Unix descriptor per session and, as in mutter, may be
 called before Start (gnome-remote-desktop does); input sent before Start is
 dropped. Its EIS sender
-seat exposes only requested keyboard/pointer capabilities, a sealed current XKB
+seat exposes only requested keyboard/pointer/touch capabilities, a sealed current XKB
 keymap and logical output regions. The per-grant queue is limited to 256 events;
 legacy calls over that bound are rejected. EIS overflow or disconnect permanently
 revokes that grant. Runtime delivery
@@ -50,7 +54,22 @@ checks revocation on its 20 ms dispatch loop. Runtime input also checks lock and
 revocation before delivery. These intervals are scheduling bounds, not real-time
 guarantees. Capture nodes share the revocation flag and stop with their grant.
 
-The legacy `NotifyTouchDown`/`Motion`/`Up` calls deliver `wl_touch` contacts at stream coordinates, in a slot namespace of their own per session (so they never collide with a physical contact). Held contacts are lifted on Stop, revocation and lock. EIS touch is not implemented, and `SupportedDeviceTypes` and `ConnectToEIS` still offer keyboard and pointer only. Touch is untested against a real consumer.
+Touch reaches clients as `wl_touch`, from the legacy
+`NotifyTouchDown`/`Motion`/`Up` calls at stream coordinates and from EIS
+TouchDown/Motion/Up at the pointer's region coordinates (same regions and
+mapping ids). Each session has its own contact slots, the two paths apart, so
+contacts never collide with each other or with a physical touchscreen. The seat
+advertises touch while a grant has a touch device (mutter's virtual
+touchscreen: from the EIS bind, or the first NotifyTouchDown), and stops when
+the last such grant ends and no physical touchscreen is present; a first
+NotifyTouchDown can therefore arrive before a client has bound `wl_touch`. A
+contact that begins outside every output, or before Start, is dropped. As in
+mutter 51 (`meta-eis-client.c`), a cancelled EIS contact is lifted like a touch
+up. Held contacts are lifted on Stop, revocation, lock, EIS disconnect, device
+release and seat rebind (a lock first sends clients `wl_touch.cancel`). EIS
+touch is proven only in the remote-security lane's container (R-EIS-TOUCH: the
+genuine GNOME 51 portal, libei and a GTK client), not on a booted Marlin image
+or with gnome-remote-desktop.
 EIS output regions and keymap are snapshots at connection time;
 clients need a new consent session after output/keymap changes. Rebinding is
 limited to 32 device generations per connection to bound unacknowledged object
@@ -167,7 +186,7 @@ GDM's headless sessions), cursor metadata (`cursor-mode` metadata is treated as 
 (1) draws the pointer into monitor and area frames, but hidden and metadata
 frames carry no pointer, so grd sends no pointer updates and the RDP client
 keeps its local pointer, so pointer shapes are not mirrored), `disable-animations`,
-touch, smartcard and Kerberos redirection, and physical hardware. The
+touch from grd, smartcard and Kerberos redirection, and physical hardware. The
 published Marlin image does not ship gnome-remote-desktop, so Settings shows
 no Remote Desktop row there.
 

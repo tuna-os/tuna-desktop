@@ -1,0 +1,24 @@
+# The cloud drive service (#1977, ADR 0020): keeps a folder in the home folder
+# in sync for each Nextcloud account in Online Accounts, and serves
+# org.tuna.CloudDrive1. Nothing starts it: it has no [Install] section and no
+# D-Bus activation file, and no package ships it yet. A person who wants to try
+# it runs `systemctl --user start tuna-clouddrive.service`. It talks to the
+# accounts' servers, so it keeps network access. The drives are in the home
+# folder, so add no option that needs a mount namespace, such as ProtectHome=,
+# ProtectSystem= or PrivateTmp=.
+[Unit]
+Description=Tuna cloud drive service
+PartOf=graphical-session.target
+After=graphical-session.target
+
+[Service]
+Type=dbus
+BusName=org.tuna.CloudDrive
+ExecStart=/usr/bin/tuna-clouddrive
+Restart=on-failure
+Slice=session.slice
+# No core dump may carry an account's app password.
+LimitCORE=0
+NoNewPrivileges=yes
+LockPersonality=yes
+RestrictRealtime=yes
