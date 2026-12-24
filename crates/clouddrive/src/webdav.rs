@@ -259,6 +259,33 @@ fn href_path(href: &str, host: &str) -> Option<Vec<Vec<u8>>> {
     same.then(|| components(path))
 }
 
+/// The address, if [`WebDav::new`] takes it and the user name.
+pub(crate) fn checked_address(collection_url: &str, user: &str) -> Result<Url, InvalidAccount> {
+    let url = Url::parse(collection_url)
+        .map_err(|_| InvalidAccount("the server address is not valid"))?;
+    let loopback = match url.host() {
+        Some(Host::Ipv4(address)) => address.is_loopback(),
+        Some(Host::Ipv6(address)) => address.is_loopback(),
+        _ => false,
+    };
+    match url.scheme() {
+        "https" => {}
+        "http" if loopback => {}
+        _ => return Err(InvalidAccount("the server address is not https")),
+    }
+    if !url.username().is_empty() || url.password().is_some() {
+        return Err(InvalidAccount("the server address contains a user name"));
+    }
+    if url.query().is_some() || url.fragment().is_some() {
+        return Err(InvalidAccount("the server address has a query or fragment"));
+    }
+    // It ends the user name in the header.
+    if user.contains(':') {
+        return Err(InvalidAccount("the user name contains a colon"));
+    }
+    Ok(url)
+}
+
 impl WebDav {
     /// A collection at an `https` address, such as
     /// `https://cloud.example/remote.php/dav/files/user`. Plain `http` is
@@ -278,28 +305,7 @@ impl WebDav {
         app_password: &str,
         (stall, transfer): (Duration, Duration),
     ) -> Result<Self, InvalidAccount> {
-        let url = Url::parse(collection_url)
-            .map_err(|_| InvalidAccount("the server address is not valid"))?;
-        let loopback = match url.host() {
-            Some(Host::Ipv4(address)) => address.is_loopback(),
-            Some(Host::Ipv6(address)) => address.is_loopback(),
-            _ => false,
-        };
-        let plain = match url.scheme() {
-            "https" => false,
-            "http" if loopback => true,
-            _ => return Err(InvalidAccount("the server address is not https")),
-        };
-        if !url.username().is_empty() || url.password().is_some() {
-            return Err(InvalidAccount("the server address contains a user name"));
-        }
-        if url.query().is_some() || url.fragment().is_some() {
-            return Err(InvalidAccount("the server address has a query or fragment"));
-        }
-        // It ends the user name in the header.
-        if user.contains(':') {
-            return Err(InvalidAccount("the user name contains a colon"));
-        }
+        let url = checked_address(collection_url, user)?;
         let credentials = BASE64_STANDARD.encode(format!("{user}:{app_password}"));
         let mut authorization = HeaderValue::try_from(format!("Basic {credentials}"))
             .map_err(|_| InvalidAccount("the credentials cannot be sent"))?;
@@ -330,7 +336,7 @@ impl WebDav {
             .timeout_recv_body(Some(transfer))
             .tls_config(tls)
             .user_agent(concat!("tuna-clouddrive/", env!("CARGO_PKG_VERSION")));
-        if plain {
+        if url.scheme() == "http" {
             // A proxy from the environment would see the credential. With https
             // it sees only the server's name.
             config = config.proxy(None);

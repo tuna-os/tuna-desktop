@@ -166,7 +166,7 @@ impl Store {
 }
 
 /// The file's content; `None` if there is no file.
-fn read(path: &Path) -> io::Result<Option<Vec<u8>>> {
+pub fn read(path: &Path) -> io::Result<Option<Vec<u8>>> {
     let opened = OpenOptions::new()
         .read(true)
         // NONBLOCK: a pipe must not hang the open.
@@ -187,7 +187,7 @@ fn read(path: &Path) -> io::Result<Option<Vec<u8>>> {
 
 /// Puts a new private file at `name`, so that a crash leaves the old one or
 /// the new one, whole.
-fn replace(folder: &Path, name: &OsStr, bytes: &[u8]) -> io::Result<()> {
+pub fn replace(folder: &Path, name: &OsStr, bytes: &[u8]) -> io::Result<()> {
     let (temporary, mut file) = loop {
         let path = folder.join(unused_name());
         let created = OpenOptions::new()
