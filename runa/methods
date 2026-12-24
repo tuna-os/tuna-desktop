@@ -157,7 +157,12 @@ keys nixy
 not_composed "in an app's password field"
 check "the app gets what was typed" grep -qx nixy "$work/typed"
 agent run gsettings set org.gnome.desktop.a11y.applications screen-keyboard-enabled true
-agent click 100,100 >/dev/null
+# From GTK 4.22 on, an app asks for the keyboard when its field is clicked. The field is the lower part
+# of the window.
+agent click "$(agent status | "$python" -c '
+import json, sys
+x, y, w, h = next(w["rect"] for w in json.load(sys.stdin)["windows"] if w["focused"])
+print(f"{x + w // 2},{y + h - 14}")')" >/dev/null
 check "the on-screen keyboard shows" shows 'button "n"'
 for key in n i; do agent click "button:$key" >/dev/null; done
 check "it types there too" grep -qx nixyni "$work/typed"

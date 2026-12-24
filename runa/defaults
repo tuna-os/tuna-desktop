@@ -80,6 +80,7 @@ check "it hides from a window" last "dock " hidden
 agent key super+Down >/dev/null
 agent key super+h >/dev/null
 check "and comes back" last "dock " shown
+set_ org.tuna.shell.dock dock-fixed true
 agent click button:Calculator >/dev/null
 agent run gnome-calculator >/dev/null 2>&1 &
 two() { [ "$(agent status | grep -c '"app_id": "org.gnome.Calculator"')" = 2 ]; }
