@@ -72,6 +72,7 @@ import time
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "scripts/lib"))
+from drm_hw_cursor import cursor_plane_lines  # noqa: E402
 from tuna_process_metrics import largest_rises, metrics, save_smaps, tree_rollup  # noqa: E402
 from tuna_tablet_cycle import check_cycle, landing  # noqa: E402
 
@@ -205,9 +206,11 @@ def sudo_sh(script):
 
 class Vkms:
     """The configfs vkms instance: PIPES planes, CRTCs, encoders and
-    connectors, connector 0 connected."""
+    connectors, connector 0 connected. With `cursor_planes`, each pipe has
+    a cursor plane too."""
 
-    def __init__(self):
+    def __init__(self, cursor_planes=False):
+        self.cursor_planes = cursor_planes
         self.path = CONFIGFS / INSTANCE
         self.card = None
         self.names = []
@@ -227,6 +230,8 @@ class Vkms:
                 f'ln -s "$C/encoders/encoder{i}" "$C/connectors/connector{i}/possible_encoders"',
                 f'echo {1 if i == 0 else 2} > "$C/connectors/connector{i}/status"',
             ]
+            if self.cursor_planes:
+                lines += cursor_plane_lines(i)
         lines.append('echo 1 > "$C/enabled"')
         sudo_sh("\n".join(lines))
         deadline = time.monotonic() + 10
