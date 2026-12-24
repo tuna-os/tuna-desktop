@@ -118,6 +118,7 @@ class Selection(unittest.TestCase):
                      "scripts/lib/tuna-popup-motion-reference-tests.py",
                      "scripts/lib/tuna-popup-motion-tests.mjs",
                      "tests/gnome-reference/popup-motion.js",
+                     "tests/gnome-reference/popup-motion-reference.json",
                      "scripts/tuna-shield-motion-reference",
                      "scripts/lib/tuna-shield-motion-reference-tests.py",
                      "scripts/lib/tuna-shield-motion-tests.mjs",
@@ -457,6 +458,7 @@ class Selection(unittest.TestCase):
         self.assertEqual(pr("scripts/lib/vm_notify_lock.py"), ["arch-package", "marlin-vm"])
         self.assertEqual(pr("scripts/lib/vm_usb_protection.py"), ["arch-package", "marlin-vm"])
         self.assertEqual(pr("scripts/lib/vm_removable_media.py"), ["arch-package", "marlin-vm"])
+        self.assertEqual(pr("scripts/lib/vm_mount_handler.py"), ["arch-package", "marlin-vm"])
         self.assertEqual(pr("scripts/lib/vm_lock_fprint.py"), ["arch-package", "marlin-vm"])
         self.assertEqual(pr("scripts/lib/vm_lock_smartcard.py"), ["arch-package", "marlin-vm"])
         self.assertEqual(pr("scripts/lib/vm_lock_keyring.py"), ["arch-package", "marlin-vm"])
@@ -469,6 +471,7 @@ class Selection(unittest.TestCase):
         self.assertEqual(pr("scripts/lib/vm_retention.py"), ["arch-package", "marlin-vm"])
         self.assertEqual(pr("scripts/lib/vm_datetime_persist.py"), ["arch-package", "marlin-vm"])
         self.assertEqual(pr("scripts/lib/vm_focus_persist.py"), ["arch-package", "marlin-vm"])
+        self.assertEqual(pr("scripts/lib/vm_background_persist.py"), ["arch-package", "marlin-vm"])
         self.assertEqual(pr("scripts/lib/vm_custom_shortcuts.py"), ["arch-package", "marlin-vm"])
         self.assertEqual(pr("packaging/marlin/vm-lane/tuna-vm-retention-tick.c"),
                          ["arch-package", "marlin-image", "marlin-vm"])
@@ -629,6 +632,12 @@ class Selection(unittest.TestCase):
                 with self.subTest(path=path, run=run):
                     lanes = pr(path, run=run)
                     self.assertTrue({"portal-security", "gtk-shell", "arch-package"} <= set(lanes))
+        # R-EIS-REFRESH (#590): only remote-security drives a genuine
+        # portal's libei connection through a keymap change.
+        for run in range(len(m.ROTATION)):
+            with self.subTest(run=run):
+                lanes = pr("crates/compositor/src/mutter/remote_eis.rs", run=run)
+                self.assertTrue({"remote-security", "hotplug", "arch-package"} <= set(lanes))
         # V-STOCK-SOUND-* (#1733, #2365, #2441): only portal-security drives
         # stock Settings' Sound panel; the sources keep the lanes they had.
         for path in ("crates/shell-gtk/src/audio_state.rs", "crates/shell-gtk/src/sound_feedback.rs",

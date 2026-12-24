@@ -178,6 +178,12 @@ grep -q '^libei client disconnected ' /out/eis-revoke.log
 /usr/libexec/xdg-desktop-portal-gnome --replace >/out/backend-restarted-eis.log 2>&1 & pids="$pids $!"
 /usr/libexec/xdg-desktop-portal --replace >/out/frontend-restarted-eis.log 2>&1 & pids="$pids $!"
 sleep 2
+# R-EIS-REFRESH: a live libei connection is handed a new keyboard when the
+# layout changes, without a new consent session.
+python3 /repo/scripts/lib/tuna-portal-remote-client.py /out/refresh.png refresh >/out/refresh.log 2>&1 & client=$!; pids="$pids $client"
+python3 /repo/scripts/lib/tuna-portal-consent.py /out/a11y-refresh.json grant remote
+wait "$client"
+grep -q '^libei key sent on the new keyboard$' /out/refresh.log
 # Keep a genuine external portal stream active across the lock transition.
 python3 /repo/scripts/lib/tuna-portal-remote-client.py /out/lock-grant.png revoke >/out/lock-grant.log 2>&1 & client=$!; pids="$pids $client"
 python3 /repo/scripts/lib/tuna-portal-consent.py /out/a11y-lock-grant.json grant remote
@@ -208,6 +214,7 @@ jq -e 'all(.[]; .type != "PipeWire:Interface:Node" or (.info.props["node.name"] 
 printf '%s\n' \
     'R-REMOTE-PORTAL pass GNOME51 genuine RemoteDesktop portal: Cancel, keyboard/pointer grant, linked PipeWire frame, foreign input denial, legacy GTK delivery, libei GTK delivery/FD revocation, Close/client/backend disconnect, active lock revocation and locked denial' \
     'R-EIS-TOUCH pass genuine GNOME51 portal touchscreen grant: libei touch down, motion and up reach the real GTK client; the lock takes back a held contact, disconnects the sender and nothing sent afterwards arrives; a keyboard and pointer grant gets no touch device' \
+    'R-EIS-REFRESH pass genuine GNOME51 portal grant: a layout change during a live libei connection replaces its keyboard with the new keymap, releases the held Shift and the new keyboard types in the real GTK client' \
     "R-EIS-REVOKE pass a delivered libei client held its EIS connection while granted and was $(grep -h '^libei client disconnected ' /out/eis-revoke.log | cut -d' ' -f3-) by the compositor" \
     "R-GRD-ENABLE pass genuine gnome-remote-desktop 51 Desktop Sharing daemon with RDP on in its own settings: a FreeRDP client is refused while the user's rdp enable is off, streams once it is on, and is dropped ${grd_dropped_ms} ms after it is switched off; in the genuine grd binary, Handover is refused with every sharing switch on, Headless follows only rdp.headless and User also vnc" \
     'R-REMOTE-INDICATOR pass an admitted grd remote control session shows the Stop Screen Sharing panel button, absent before and after it' \

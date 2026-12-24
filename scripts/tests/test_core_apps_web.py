@@ -3,7 +3,10 @@ may share one name and role, which must resolve to the actionable leaf;
 genuinely distinct duplicates must still fail. Helper-validator controls only.
 """
 import contextlib
+import gzip
+import hashlib
 import io
+import sqlite3
 import sys
 import tempfile
 import unittest
@@ -885,6 +888,89 @@ class AlarmConfigFailure(unittest.TestCase):
                 assert predicate(shown) and not predicate({'nodes': shown['nodes'][:-1]})
                 return shown
         self.assertIs(alarm_config_content(Desktop(), self.ACTOR, 'core-alarm-x', 7, 5), shown)
+
+
+class MapTilesFailureRecord(unittest.TestCase):
+    """Run 51554044680, 00814-failed-guest-web-map-tiles.json: the cached tile
+    differed from the fetched one (web.py:627), and the record kept only the
+    source line, not the tile, the cache entry or the HTTP response."""
+
+    KEY = 'https___tileserver_gnome_org_data_v3__z___x___y__pbf'
+
+    @staticmethod
+    def tile(layer):
+        def block(field, payload):
+            return bytes([field << 3 | 2, len(payload)]) + payload
+        feature = bytes([3 << 3, 3]) + block(4, b'\x09\x02\x02')
+        return block(3, block(1, layer) + block(2, feature) + bytes([15 << 3, 2]))
+
+    def failure(self, served, headers=None, rows=1):
+        sys.path.insert(0, str(ROOT / 'packaging/marlin/vm-lane/core-apps'))
+        import guest
+        import web
+        with tempfile.TemporaryDirectory() as scratch:
+            home = Path(scratch)
+            start = home / 'content-start.json'
+            start.write_text('{"unix_ns": 0}')
+            cache = home / '.cache/shumate'
+            tiles = []
+            for index in range(rows):
+                tile = cache / self.KEY / '14' / str(8298 + index) / '5635.png'
+                tile.parent.mkdir(parents=True)
+                tile.write_bytes(self.tile(b'water'))
+                tiles.append(tile)
+            with sqlite3.connect(cache / 'cache.db') as connection:
+                connection.execute('CREATE TABLE tiles (filename TEXT PRIMARY KEY, etag TEXT, '
+                                   'popularity INT DEFAULT 1, size INT DEFAULT 0)')
+                connection.executemany('INSERT INTO tiles (filename, etag) VALUES (?, ?)',
+                                       [(str(tile), 'W/"cached"') for tile in tiles])
+
+            class Context:
+                def path(self, name):
+                    return start
+            context = Context()
+            context.home = home
+
+            class Response(io.BytesIO):
+                status = 200
+                url = 'https://tileserver.gnome.org/data/v3/14/8298/5635.pbf'
+            response = Response(served)
+            response.headers = headers or {}
+            with mock.patch('urllib.request.urlopen', return_value=response):
+                # Not assertRaises: it drops the traceback the receipt's sites come from.
+                try:
+                    web._map_tiles(context)
+                except RuntimeError as error:
+                    return guest.error_receipt(error, ['web', 'map-tiles'])
+            self.fail('map-tiles admitted a tile that differs from the served one')
+
+    def test_mismatch_names_the_tile_cache_entry_and_response(self):
+        cached, served = self.tile(b'water'), self.tile(b'building')
+        receipt = self.failure(gzip.compress(served), {
+            'Content-Encoding': 'gzip', 'ETag': 'W/"served"', 'Age': '172629'})
+        record = receipt['map_tiles']
+        self.assertEqual(record['failed'], 'native Maps cache differs from actual GNOME tile provider payload')
+        self.assertEqual(record['listed'], 1)
+        [row] = record['rows']
+        self.assertEqual(row['file'], self.KEY + '/14/8298/5635.png')
+        self.assertEqual(row['etag'], 'W/"cached"')
+        self.assertGreater(row['mtime_ns'], 0)
+        self.assertEqual(record['cached'], {'bytes': len(cached), 'sha256': hashlib.sha256(cached).hexdigest()})
+        self.assertEqual(record['network'], {
+            'status': 200, 'encoding': 'gzip', 'etag': 'W/"served"', 'age': '172629',
+            'bytes': len(served), 'sha256': hashlib.sha256(served).hexdigest()})
+
+    def test_the_host_admits_the_largest_record(self):
+        import json
+
+        from vm_guest_agent import valid_core_apps_error
+        long = '"' * 4000
+        receipt = self.failure(b'other', {'ETag': long, 'Age': long}, rows=16)
+        self.assertEqual(len(receipt['map_tiles']['rows']), 1)
+        self.assertTrue(valid_core_apps_error(receipt))
+        self.assertLessEqual(len(json.dumps({'core_apps_error': receipt})), 4096)
+        receipt['map_tiles']['unknown'] = 1
+        self.assertFalse(valid_core_apps_error(receipt))
 
 
 if __name__ == '__main__':

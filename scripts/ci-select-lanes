@@ -279,6 +279,9 @@ CODE_OWNED = [
     ("crates/shell-gtk/src/shortcut_consent.rs", ["portal-security"]),
     ("scripts/lib/tuna-stock-custom-shortcuts-proof.py", ["portal-security"]),
     ("crates/compositor/src/mutter/*", ["hotplug"]),
+    # R-EIS-TOUCH, R-EIS-REFRESH: the EIS sender a genuine portal client
+    # drives.
+    ("crates/compositor/src/mutter/remote_eis.rs", ["remote-security"]),
     ("crates/compositor/src/runtime/display.rs", ["hotplug"]),
     ("crates/shell-gtk/src/lock.rs", ["hotplug"]),
     # Touchpad gestures (P-IN-02) through real libinput: only
@@ -492,6 +495,8 @@ OWNED = [
     ("scripts/lib/tuna-popup-motion-reference-tests.py", ["desktop-proofs"]),
     ("scripts/lib/tuna-popup-motion-tests.mjs", ["desktop-proofs"]),
     ("tests/gnome-reference/popup-motion.js", ["desktop-proofs"]),
+    # What GNOME 51 drew of those popup surfaces; no Tuna test reads it yet (#501).
+    ("tests/gnome-reference/popup-motion-reference.json", ["desktop-proofs"]),
     ("scripts/tuna-shield-motion-reference", ["desktop-proofs"]),
     ("scripts/lib/tuna-shield-motion-reference-tests.py", ["desktop-proofs"]),
     ("scripts/lib/tuna-shield-motion-tests.mjs", ["desktop-proofs"]),
@@ -959,6 +964,7 @@ OWNED = [
     ("scripts/lib/vm_retention.py", ["marlin-vm"]),
     ("scripts/lib/vm_datetime_persist.py", ["marlin-vm"]),
     ("scripts/lib/vm_focus_persist.py", ["marlin-vm"]),
+    ("scripts/lib/vm_background_persist.py", ["marlin-vm"]),
     ("scripts/lib/vm_custom_shortcuts.py", ["marlin-vm"]),
     ("scripts/lib/vm_guest_agent.py", ["marlin-vm"]),
     # The fresh-accounts journey (tuna-vm-lane --fresh-accounts).
@@ -975,6 +981,7 @@ OWNED = [
     ("scripts/lib/explicit_sync_vm.py", ["marlin-vm"]),
     ("scripts/lib/vm_app_integration.py", ["marlin-vm"]),
     ("scripts/lib/vm_removable_media.py", ["marlin-vm"]),
+    ("scripts/lib/vm_mount_handler.py", ["marlin-vm"]),
     ("scripts/lib/vm_desktop_gates.py", ["marlin-vm"]),
     ("scripts/lib/vm_wm_gates.py", ["marlin-vm"]),
     ("scripts/lib/vm_shell_gates.py", ["marlin-vm"]),

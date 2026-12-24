@@ -471,7 +471,6 @@ pub struct Card {
 /// `w` x `h`, its corners rounded to `radius`, over a soft shadow.
 /// `full` is the output's wallpaper as ARGB8888 (`full_w` x `full_h`);
 /// `None` fills the card with `color` (RGB), GNOME's primary-color.
-#[allow(clippy::too_many_arguments)]
 pub fn card(
     full: Option<(&[u8], u32, u32)>,
     crop: (u32, u32, u32, u32),
