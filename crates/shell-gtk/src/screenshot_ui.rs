@@ -11,7 +11,8 @@
 //! one starts selected, the selection ringed in the accent color with a
 //! check, and Capture saves that window alone at full size. The video
 //! switch records the selection or the screen instead
-//! (`screencast.rs`), with GNOME's recording indicator in the panel.
+//! (`screencast.rs`), with GNOME's recording indicator in the panel and
+//! the pointer in the recording if the pointer toggle is on.
 //!
 //! Screen shows GNOME's per-monitor screen selectors
 //! (`_rebuildMonitorBins`, `screenshot_screens.rs`): every output frozen
@@ -19,7 +20,7 @@
 //! white; the primary starts selected, the arrows move between monitors
 //! and Capture saves the selected output alone, in its own pixels.
 //!
-//! Not yet: the pointer in screenshots and recordings, and one window
+//! Not yet: the pointer in still screenshots, and one window
 //! selector per monitor (the primary one shows them all); the area
 //! selection stays on the primary monitor.
 
@@ -1449,11 +1450,13 @@ impl ScreenshotUi {
             let primary = rect_of(self.primary.get()).unwrap_or(full);
             let selected = rect_of(self.selected_screen.get()).unwrap_or(primary);
             let area = recording_area(selection, primary, selected);
+            let draw_cursor = self.pointer.is_active();
             // Close first, so the UI is not recorded.
             self.close();
             let recorder = self.recorder.clone();
             glib::timeout_add_local_once(std::time::Duration::from_millis(150), move || {
-                recorder.start(Some(area), crate::screencast::TEMPLATE, None, |result| {
+                let template = crate::screencast::TEMPLATE;
+                recorder.start(Some(area), draw_cursor, template, None, |result| {
                     if let Err(e) = result {
                         eprintln!("tuna-shell-gtk: screencast did not start: {e}");
                     }
