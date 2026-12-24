@@ -11,6 +11,7 @@
 - proof:D-OUTPUT
 - proof:D-IDLE
 - proof:D-IDLE-WAKEUPS
+- proof:D-SMALL-DAMAGE
 - proof:D-FRAMES
 - cargo:recycled_buffer_repaints_damage_from_intervening_frames
 - cargo:timing_only_frame_and_removed_elements_keep_correct_damage
@@ -50,7 +51,7 @@
 
 **Evidence:**
 
-DRM/KMS on vkms in CI (`scripts/tuna-drm-smoke`), with retained idle before/after frame-counter snapshots (at most one new submission in three seconds), bounded initial submissions over the longer idle window, an idle wakeup budget for the session with the GTK shell (after a 90 s settle, `tuna-compositor` and `tuna-shell-gtk`, every thread, each under 1 wakeup/s over 60 s; D-IDLE-WAKEUPS, `scripts/tuna-idle-wakeups-proof`, #1542), 240 real changing-client presentations at both default and 200% scale carrying ordered vsync/hardware-completion feedback, and a 16-second endurance run without a panic;
+DRM/KMS on vkms in CI (`scripts/tuna-drm-smoke`), with retained idle before/after frame-counter snapshots (at most one new submission in three seconds), bounded initial submissions over the longer idle window, an idle wakeup budget for the session with the GTK shell (after a 90 s settle, `tuna-compositor` and `tuna-shell-gtk`, every thread, each under 1 wakeup/s over 60 s; D-IDLE-WAKEUPS, `scripts/tuna-idle-wakeups-proof`, #1542), a window damaging 16x16 px ten times a second that costs at most one new submission per commit, with its CPU time per frame kept and not budgeted (D-SMALL-DAMAGE), 240 real changing-client presentations at both default and 200% scale carrying ordered vsync/hardware-completion feedback, and a 16-second endurance run without a panic;
 on software GL (llvmpipe, as on vkms) the scanout buffers stay mapped between frames so Mesa's kms_swrast does not map and fault them in again every frame (D-SCANOUT-MAPPED, #503);
 the `marlin-vm` lifecycle leg builds the Marlin image from source, gives it tunaOS's tuna-flavor GDM login path (greeter theme overlay, `FallbackSession=tuna`, every other session hidden; `packaging/marlin/vm-lane/tunaos/`), installs it with bootc and boots it five times in QEMU/KVM, where the lane types the fixture password into stock GDM's user list and GDM starts the Tuna Desktop DRM/KMS session as a non-root `gdm-password` logind session with the GTK shell and black panel (V-GREETER-LIST, V-GDM-FALLBACK, V-GDM-LOGIN on all five boots of CI run 40977772289, PR #858; `scripts/tuna-vm-lane`, `docs/vm-lifecycle.md`);
 in that run the session also survives a VT switch, real S3 suspend/resume and a supervised shell replacement, and the product's Log Out returns to the GDM greeter;

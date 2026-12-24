@@ -1226,6 +1226,7 @@ jobs:
       - run: python3 scripts/tests/test_drm_dual.py
       - run: python3 scripts/tests/test_drm_hw_cursor.py
       - run: python3 scripts/tests/test_drm_frame_cost.py
+      - run: python3 scripts/tests/test_drm_small_damage.py
       - run: python3 scripts/tests/test_drm_input_startup.py
       - run: scripts/ci-install-vkms
       # Installer/helper qualification above deliberately uses the merge ref.
