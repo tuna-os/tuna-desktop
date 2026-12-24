@@ -624,6 +624,12 @@ old behaviour produces:
   disable, each kept with Enter on the shell's "Keep these display
   settings?" dialog, land in `tuna/monitors.xml`, and the next session
   starts mirrored, then with B off, in the kernel;
+- `D-LEASE-CONFIGURED` (P-SY-09, #364): `ApplyMonitorsConfig` with B in
+  `monitors-for-lease` turns B off, keeps it listed with `is-for-lease` and
+  offers it alone over `wp_drm_lease_device_v1`; off without the property it
+  is not offered. A client leases it and gives it back while A scans out;
+  kept on the dialog, `<forlease>` makes the next session offer it; extending
+  to B while a client scans out on the lease ends it and relights B;
 - `D-WORKSPACES-PRIMARY` (P-WM-08): with `workspaces-only-on-primary`,
   Super+Page_Down hides A's window (throttled frame callbacks) while B's
   stays on the active workspace and keeps drawing; with the key false
