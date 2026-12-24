@@ -41,7 +41,8 @@ jobs:
     if: >-
       (github.event.action != 'labeled' && github.event.action != 'unlabeled') ||
       github.event.label.name == 'ratchet-raise'
-    runs-on: ubuntu-26.04
+    # Same routing as ci.yml's &runner-light: the required ci-gate waits on it.
+    runs-on: ${{ vars.CI_LIGHT_RUNNERS != 'hosted' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && 'tuna-ci-24.04' || 'ubuntu-24.04' }}
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v7.0.1

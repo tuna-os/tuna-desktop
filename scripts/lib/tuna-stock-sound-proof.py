@@ -917,24 +917,35 @@ def add_surround_sink():
     wait_for(lambda: sound.default_node(graph(), sound.CONFIGURED_SINK) == FIRST_SINK,
              'surround-baseline: the stereo sink is not the configured default')
     # The arguments of create_node in sound-run.sh, with six channels.
+    positions = (*FRONT, LFE, *REAR)
     subprocess.run(['pw-cli', 'create-node', 'adapter',
                     f'{{ factory.name=support.null-audio-sink node.name={SURROUND_SINK}'
                     f' node.description="{SURROUND_LABEL}" media.class=Audio/Sink object.linger=true'
-                    ' audio.position=[FL FR FC LFE RL RR] }'], check=True, timeout=10)
+                    f' audio.position=[{" ".join(positions)}] }}'], check=True, timeout=10)
     node = wait_for(lambda: sound.named_node(graph(), SURROUND_SINK), 'surround-baseline: the sink never appeared')
     LABELS[SURROUND_SINK] = SURROUND_LABEL
+    rejected = None
 
     def held():
+        nonlocal rejected
         # As baseline_level in sound-run.sh: WirePlumber may undo an early write.
-        subprocess.run(['wpctl', 'set-volume', str(node['id']), str(SURROUND_LEVEL / 100)], timeout=10)
+        write = subprocess.run(sound.level_command(node['id'], len(positions), SURROUND_LEVEL),
+                               capture_output=True, text=True, timeout=10)
+        error = sound.pw_cli_error(write.returncode, write.stderr)
+        if error:
+            raise RuntimeError(f'surround-baseline: the volume write failed: {error}')
         time.sleep(.5)
         try:
             now = surround_reading()
-        except ValueError as error:  # the node has no volumes yet
-            print(f'surround-baseline: {error}', flush=True)
-            return None
-        return now if all(abs(volume - (SURROUND_LEVEL / 100) ** 3) <= ROUNDING
-                          for volume in now['volumes'][SURROUND_SINK]) else None
+            problem = sound.off_level(now['channels'], SURROUND_LEVEL, ROUNDING)
+        except ValueError as unreadable:  # no volumes yet, or not one per channel
+            problem = str(unreadable)
+        if problem is None:
+            return now
+        if problem != rejected:
+            print(f'surround-baseline: rejected: {problem}', flush=True)
+            rejected = problem
+        return None
     baseline = wait_for(held, 'surround-baseline: the sink kept no baseline')
     save('surround-baseline-pipewire', baseline)
     if baseline['channels'].keys() != {*FRONT, *REAR, LFE}:

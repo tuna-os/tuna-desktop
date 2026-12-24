@@ -175,8 +175,16 @@ cloud_drives_notify_gate() {
     if [ "$(grep -c " call ShowItems " "$CD_LOG")" != 1 ] || ! grep -Fq "$cd_shown" "$CD_LOG"; then
         fail G-CLOUD-DRIVES-NOTIFY "not one '$cd_shown' but '$(grep " call ShowItems " "$CD_LOG")'"
     fi
-    cd_open_list cloud-list-shown
-    cd_clear_list cloud-list-cleared
+    # Acted on from its banner, it left the date menu too. An empty list
+    # has no Clear button.
+    xdotool mousemove --window "$WID" $((WIDTH / 2)) 16 click 1
+    ak_until cloud-list-shown "any(.[]; (.name == \"Clear\" or .name == \"No Notifications\") and .showing) and (any(.[]; .showing and .name == \"$cd_one\") | not)" ||
+        fail G-CLOUD-DRIVES-NOTIFY "the notification acted on stayed in the date menu"
+    if jq -e 'any(.[]; .name == "No Notifications" and .showing)' "$ARTIFACTS/a11y-ak-cloud-list-shown.json" >/dev/null; then
+        cd_close_list cloud-list-cleared
+    else
+        cd_clear_list cloud-list-cleared
+    fi
 
     # That one was acted on, so these two count from one.
     cd_conflict "$cd_root/b.txt" "$cd_root/b conflict.txt"

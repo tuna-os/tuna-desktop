@@ -13,7 +13,7 @@ import unicodedata
 import time
 
 import core_apps_legs
-from vm_native_desktop import LegBudgetExhausted, NativeDesktop
+from vm_native_desktop import LegBudgetExhausted, NativeDesktop, PointerTargetGone
 
 # A leg job is killed at 60 minutes, without a receipt, after about 12 minutes
 # to a logged-in session. Run 51399409689's data leg ended that way and named
@@ -724,7 +724,7 @@ class Desktop(NativeDesktop):
         tree = self.tree(actor)
         found = [node for node in tree['nodes'] if node['path'] == list(path)]
         if len(found) != 1 or not found[0]['showing'] or not found[0]['sensitive']:
-            raise RuntimeError('actual pointer target no longer showing/sensitive')
+            raise PointerTargetGone('actual pointer target no longer showing/sensitive')
         return self._point(actor, tree, found[0], x_fraction, y_fraction, button)
 
     def _move_to(self, actor, tree, node, fx, fy):

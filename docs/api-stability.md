@@ -96,45 +96,67 @@ from its last entry.
 
 - The compositor refuses a `Hello` with a different major, sending a typed
   `IncompatibleVersion` error. Otherwise it records the peer's minor
-  (`crates/compositor/src/control.rs:518-532`).
+  (`Session::handshake_with` in `crates/compositor/src/control.rs`).
 - The shell accepts a compositor whose major matches and whose minor is
   not newer than its own (`ProtocolVersion::is_compatible_with`,
   `crates/shell-control-schema/src/lib.rs`;
-  `crates/shell-host/src/control.rs:494-511`).
+  `crates/shell-host/src/control.rs`).
 - Decoding rejects a foreign major before any other `Hello` handling
   (`decode_frame` in `lib.rs`).
+- Each side then lists the named features it understands in
+  `Message::Features`, once per connection, to a peer of minor 107 or later.
 
 **Postcard is positional.** Enum variants are encoded by index and struct
 fields in order. Appending a variant or field therefore changes the bytes,
 and peers that differ in a struct's fields must ship together. The packages
-always ship the compositor and shells from one commit. The rules for a wire
-change are:
+always ship the compositor and shells from one commit, but after an update in
+a running session an old one may meet a new one. The rules for a wire change
+are:
 
-1. Claim one minor per wire change: append the next number to `MINORS`,
-   under a comment saying what it adds. Do not write the current number
-   anywhere else: not in a test name, a test's expected version or the crate
-   README. `ProtocolVersion::CURRENT` and the version tests follow the list, a
-   gap or a repeated number does not compile, and a test fails if the README
-   lists minors again.
-2. Append new `Message`, `CommandKind`, `StateOp` variants and new fields
-   after the existing ones. Never reorder, remove or retype existing ones
-   within a major.
-3. When a message is new in minor N, the compositor sends it only to peers
-   advertising minor N or later. Examples: `NativeOutputInventory` (0.37)
-   and `AuthEvent` (0.44), in `crates/shell-control-schema/src/minors.rs`.
-   Reject commands a peer's minor cannot have sent.
-4. Bound every new collection and string at decode time (`MAX_*`
-   constants, `DecodeError::CollectionTooLong`). Frames over
+1. **Add a named feature.** A new message, command or field is one new file,
+   `crates/shell-control-schema/src/features/<name>.rs`. The file name is the
+   wire name: lowercase ASCII letters, digits and `_`, after a letter. The file
+   has the payload type and its `Feature` impl; the
+   [README there](../crates/shell-control-schema/src/features/README.md) has a
+   template. The build finds the file: edit no list, no enum, no minor and no
+   README. A new field on an existing message is its own feature payload, sent
+   beside that message.
+2. **Send it only to a peer that lists it.** Each side lists its features once
+   per connection. The typed senders check the list and send nothing to a peer
+   without the feature:
+   - compositor to shell: `ControlHub::set_feature_state` for state, which a
+     newcomer also gets once its list arrives, and `ControlHub::send_feature`
+     for an event. The shell gets `Handled::Feature`.
+   - shell to compositor: `ControlClient::send_feature`. The compositor acts
+     on it in the handler given to `ControlHub::on_feature`.
+
+   Decide what happens without the feature, and test it with a peer that does
+   not list it.
+3. **Never change a shipped payload.** Do not add, remove, reorder or retype
+   its fields. A new shape gets a new name. Never reorder, remove or retype
+   the existing `Message`, `CommandKind` and `StateOp` variants or their fields
+   within a major either; their minor checks stay as they are.
+4. Bound every new collection and string: in `Feature::is_valid` for a
+   feature, which runs when encoding and when decoding. Frames over
    `MAX_FRAME_BYTES` (1 MiB) are rejected before decoding.
 5. Bump `major` only for a deliberate incompatible reset. The current
    major is 0.
-6. **Concurrent pull requests.** Minor numbers are assigned at merge time.
-   Develop against "main's minor + 1" and keep the schema additions easy to
-   renumber. Before merge, rebase onto `origin/main`, move your `MINORS` entry
-   after main's last one with the next number, append your variants after
-   whatever main has, and update the minor-gated sends to the final number.
-   Named features, which need no number, are to replace this step
-   ([#2662](https://github.com/tuna-os/tuna-desktop/issues/2662)).
+6. **A minor is only for changing the envelope itself**: `Hello`, `Features`
+   or the variants that carry features. Append the next number to `MINORS`,
+   under a comment saying what it adds, and send the change only to peers of
+   that minor or later. Do not write the current number anywhere else: a gap or
+   a repeated number does not compile, and a test fails if the crate README
+   lists minors. A shell refuses a compositor with a newer minor, so a minor
+   costs more than a feature.
+
+**Concurrent pull requests.** Two pull requests that each add a feature merge
+in either order, with no text conflict and nothing to renumber
+(`crates/shell-control-schema/tests/feature_merge_tests.rs`). This covers the
+schema crate only. Two pull requests that edit the same lines of a handler in
+the compositor or the shell can still conflict.
+
+[ADR 0026](adr/0026-shell-control-named-features.md) has the reasons and the
+result for each mix of old and new peers.
 
 ### D-Bus interfaces
 
