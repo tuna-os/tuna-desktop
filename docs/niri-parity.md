@@ -115,6 +115,7 @@ give them one ([#2002](https://github.com/tuna-os/tuna-desktop/issues/2002)):
 | `focus-workspace-previous` | Focus the workspace used before this one, so twice returns; nothing once that workspace is gone ([#2003](https://github.com/tuna-os/tuna-desktop/issues/2003)) | niri, same name |
 | `move-column-to-workspace-previous` | Move the focused column, all its windows with it, to that workspace and follow it | PaperWM's move to the previous workspace, which takes one window |
 | `move-column-to-workspace-1` to `move-column-to-workspace-9` | Move the focused column to that workspace and follow it; past the last workspace, to the last | niri `move-column-to-workspace 1` to `9` |
+| `move-column-to-new-workspace-below`, `move-column-to-new-workspace-above` | Move the focused column, all its windows and their dialogs with it, to a new workspace inserted right after or before this one, and follow it. Does nothing when the column is alone on its workspace (windows on all workspaces do not count), when the number of workspaces is fixed, or on a floating window | niri's `move-column-to-workspace-down` makes one only past the last workspace |
 
 niri has the numbers on Mod+digit and PaperWM the previous workspace on
 Super+Above_Tab. Here both chords stay GNOME's: Super+digit opens the dash's

@@ -1153,6 +1153,19 @@ struct ResizePress {
     double_click: Option<bool>,
 }
 
+/// The strip column with the focus, read before it goes to another
+/// workspace: a dialog is attached only while its parent is on the same
+/// workspace.
+struct FocusedColumn {
+    /// The window with the focus: one of `members` or a dialog.
+    focused: u64,
+    column: u64,
+    /// The column's windows, top to bottom.
+    members: Vec<u64>,
+    /// `members` and their dialogs.
+    family: Vec<u64>,
+}
+
 pub struct WindowManager {
     /// Active interactive move/resize, if any (#58).
     grab: Option<PointerGrab>,
@@ -8041,13 +8054,35 @@ impl WindowManager {
     }
 
     /// Whether a press at `pos` lands on the wallpaper itself: nothing of
-    /// a client's or the shell's is there, and the overview is closed.
+    /// a client's, the shell's or the strip's is there, the overview is
+    /// closed and nothing else has the input.
     fn on_bare_wallpaper(&self, state: &State, pos: Point<f64, Logical>) -> bool {
         !self.overview_open
             && !self.lock_input_active
+            && !self.input_owned(state)
             && self.popup_at(state, pos).is_none()
             && self.chrome_at(state, pos).is_none()
             && self.window_at(pos).is_none()
+            && self.tab_at(state, pos).is_none()
+            && !self.edge_preview_takes_press(state, pos)
+    }
+
+    /// Whether an interaction under way has the input wherever the pointer
+    /// is: a window move or resize, a finger holding a strip window, a
+    /// client's drag, the window switcher, or a button held from a client's
+    /// surface or from a press the compositor took. A button held on the
+    /// wallpaper itself holds no surface and does not count.
+    fn input_owned(&self, state: &State) -> bool {
+        self.grab.is_some()
+            || self.strip_touch.is_some()
+            || self.switcher.is_open()
+            || self.swallowed_button.is_some()
+            || state.client_dnd_active()
+            || self
+                .pointer
+                .as_ref()
+                .and_then(crate::pointer_grab::HeldGrab::surface)
+                .is_some()
     }
 
     /// A primary press (or touch begin) at `pos` takes focus: a layer
@@ -9718,18 +9753,15 @@ impl WindowManager {
     /// The shell's `BackgroundMenu` messages for the right clicks and long
     /// presses on the bare wallpaper recognized by `now`: where each
     /// opens, local to the output it is on. Nothing opens over the lock
-    /// screen.
+    /// screen or the overview, or during another interaction
+    /// ([`Self::input_owned`]), even one begun since the press.
     pub fn take_background_menus(
         &mut self,
         state: &State,
         now: std::time::Instant,
         locked: bool,
     ) -> Vec<tuna_shell_control::Message> {
-        if self.overview_open {
-            // Opened from the keyboard while the press was held.
-            self.background.cancel();
-        }
-        if locked || self.lock_input_active {
+        if locked || self.lock_input_active || self.overview_open || self.input_owned(state) {
             self.background.cancel();
             self.background.take();
             return Vec::new();
@@ -12645,26 +12677,10 @@ impl WindowManager {
         if self.strip_floated(focused) == Some(true) {
             return self.move_and_follow(state, focused, target);
         }
-        let mut columns = self.strip_columns_on(current);
-        let Some((index, _)) = Self::strip_locate(&columns, self.strip_anchor(focused)) else {
+        let Some(column) = self.focused_column() else {
             return false;
         };
-        let (column, mut moved) = columns.remove(index);
-        // Read the dialogs before the first window moves: one is attached
-        // only while its parent is on the same workspace.
-        let family: Vec<u64> = self
-            .windows
-            .keys()
-            .copied()
-            .filter(|id| {
-                moved.contains(&self.strip_anchor(*id))
-                    && self
-                        .model
-                        .window(*id)
-                        .is_some_and(|entry| entry.workspace == current)
-            })
-            .collect();
-        for id in family {
+        for id in column.family.iter().copied() {
             // Refused only for a workspace past a fixed count, so for the
             // first window or for none.
             if !self.model.update(
@@ -12678,6 +12694,84 @@ impl WindowManager {
             }
             self.set_open_rule(id, OpenRule::Done);
         }
+        self.arrive_with_column(state, column, target)
+    }
+
+    /// Move the focused column, its windows and their dialogs together, to
+    /// a new workspace right above/below (negative/positive `side`) the
+    /// active one and follow it. False, with nothing changed, without a
+    /// column, with a fixed workspace count, or when no other window
+    /// belongs to the workspace: the new one would only replace it.
+    fn move_column_to_new_workspace(&mut self, state: &mut State, side: i32) -> bool {
+        if self.model.fixed_workspace_count().is_some() {
+            return false;
+        }
+        let Some(column) = self.focused_column() else {
+            return false;
+        };
+        let current = self.model.active_workspace();
+        if !self.model.windows().any(|entry| {
+            entry.workspace == current
+                && !column.family.contains(&entry.id)
+                && !self.on_all_workspaces(entry.id)
+        }) {
+            return false;
+        }
+        let Some(at) = current.checked_add(u32::from(side > 0)) else {
+            return false;
+        };
+        self.cancel_strip_pointer(state);
+        if !self.insert_workspace_holding(&column.family, at) {
+            return false;
+        }
+        // Above, the insert shifted the active workspace: that is no switch,
+        // and the one to the column, on its old index, is.
+        let left = self.model.active_workspace();
+        if left != current {
+            self.workspace_slide.renumbered(left);
+            self.last_active_workspace = Some(left);
+        }
+        self.arrive_with_column(state, column, at)
+    }
+
+    /// The active workspace's column with the focus, in a window of it or
+    /// in a dialog of one.
+    fn focused_column(&self) -> Option<FocusedColumn> {
+        let focused = self.model.focused()?;
+        let current = self.model.active_workspace();
+        let mut columns = self.strip_columns_on(current);
+        let (index, _) = Self::strip_locate(&columns, self.strip_anchor(focused))?;
+        let (column, members) = columns.swap_remove(index);
+        let family = self
+            .windows
+            .keys()
+            .copied()
+            .filter(|id| {
+                members.contains(&self.strip_anchor(*id))
+                    && self
+                        .model
+                        .window(*id)
+                        .is_some_and(|entry| entry.workspace == current)
+            })
+            .collect();
+        Some(FocusedColumn {
+            focused,
+            column,
+            members,
+            family,
+        })
+    }
+
+    /// Follow `moved`, whose windows are on the workspace `target` already:
+    /// switch there, place the column right of the one focused last, and
+    /// focus the window that had the focus.
+    fn arrive_with_column(&mut self, state: &mut State, moved: FocusedColumn, target: u32) -> bool {
+        let FocusedColumn {
+            focused,
+            column,
+            members: mut moved,
+            ..
+        } = moved;
         if !self.activate_workspace(target) {
             return false;
         }
@@ -13442,22 +13536,35 @@ impl WindowManager {
     /// Insert a workspace before `at` holding window `id`, leaving focus
     /// to the caller.
     fn insert_workspace_with(&mut self, id: u64, at: u32) -> bool {
-        if !self.windows.contains_key(&id) {
+        if !self.windows.contains_key(&id) || !self.insert_workspace_holding(&[id], at) {
             return false;
         }
-        let Some(indices): Option<Vec<_>> = self
+        self.detach_strip_column(id);
+        true
+    }
+
+    /// Insert a workspace before `at` holding the windows `ids`, which keep
+    /// their strip columns, and renumber the state of the later ones.
+    fn insert_workspace_holding(&mut self, ids: &[u64], at: u32) -> bool {
+        let shifted = |workspace: u32| match workspace >= at {
+            true => workspace.saturating_add(1),
+            false => workspace,
+        };
+        // The model refuses a list that cannot shift.
+        let indices: Vec<_> = self
             .model
             .workspaces()
             .iter()
-            .map(|&workspace| match workspace >= at {
-                true => workspace.checked_add(1).map(|next| (workspace, next)),
-                false => Some((workspace, workspace)),
-            })
-            .collect()
-        else {
-            return false;
-        };
-        if !self.model.insert_workspace_and_move(id, at) {
+            .map(|&workspace| (workspace, shifted(workspace)))
+            .collect();
+        // An empty workspace kept only by a lease may not be listed.
+        let leases: Vec<_> = self
+            .workspace_tracker
+            .protected_workspaces(std::time::Instant::now())
+            .into_iter()
+            .map(|workspace| (workspace, shifted(workspace)))
+            .collect();
+        if !self.model.insert_workspace_and_move_all(ids, at) {
             return false;
         }
         let indices: Vec<_> = indices
@@ -13468,8 +13575,14 @@ impl WindowManager {
         self.remap_departed_workspace(&indices);
         self.remap_mosaic(&indices);
         self.remap_mosaic_homes(&indices);
-        self.set_open_rule(id, OpenRule::Done);
-        self.detach_strip_column(id);
+        self.workspace_tracker.remap(&leases);
+        self.showing_desktop = std::mem::take(&mut self.showing_desktop)
+            .into_iter()
+            .map(|(workspace, hidden)| (shifted(workspace), hidden))
+            .collect();
+        for id in ids {
+            self.set_open_rule(*id, OpenRule::Done);
+        }
         true
     }
 
@@ -15748,6 +15861,9 @@ impl WindowManager {
                 if let Some(target) = listed.get(index).or(listed.last()).copied() {
                     self.move_column_to_workspace(state, target);
                 }
+            }
+            A::MoveColumnToNewWorkspace(side) => {
+                self.move_column_to_new_workspace(state, side);
             }
             // The popup shows with nowhere to go too, as below.
             A::FocusPreviousWorkspace => {

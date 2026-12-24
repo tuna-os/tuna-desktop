@@ -21710,6 +21710,8 @@ fn further_strip_actions_have_no_chord_by_default() {
         "move-column-to-workspace-7",
         "move-column-to-workspace-8",
         "move-column-to-workspace-9",
+        "move-column-to-new-workspace-below",
+        "move-column-to-new-workspace-above",
     ] {
         bind_strip_keys(&mut f, &[(key, &["<Super>j"])]);
         assert!(
@@ -22033,6 +22035,243 @@ fn strip_column_moves_whole_to_the_previous_and_a_numbered_workspace() {
     }
 }
 
+/// `move-column-to-new-workspace-below` on Super+K and `-above` on Super+Y,
+/// with `focus-workspace-previous` on Super+J.
+fn bind_new_workspace_keys(f: &mut ThreeFixture) {
+    bind_strip_keys(
+        f,
+        &[
+            ("move-column-to-new-workspace-below", &["<Super>k"]),
+            ("move-column-to-new-workspace-above", &["<Super>y"]),
+            ("focus-workspace-previous", &["<Super>j"]),
+        ],
+    );
+}
+
+const NEW_BELOW_KEYCODE: u32 = STRIP_K_KEYCODE;
+const NEW_ABOVE_KEYCODE: u32 = 21;
+
+/// The last action of #2003: a shared column goes whole, sizes and dialog
+/// included, to a workspace inserted next to the active one. Focus follows,
+/// and the workspace it left is the previous one.
+#[test]
+fn strip_column_moves_whole_to_a_new_workspace_below_and_above() {
+    for (key, column_on, c_on) in [(NEW_BELOW_KEYCODE, 1, 0), (NEW_ABOVE_KEYCODE, 0, 1)] {
+        let mut f = shared_strip_key_fixture();
+        bind_new_workspace_keys(&mut f);
+        let a = f.id_a;
+        super_tap(&mut f, R_KEYCODE);
+        chord3(&mut f, &SHORTER_CHORD);
+        let (dialog, _surface, _xdg, _top) = map_strip_dialog(&mut f, "column dialog");
+        assert!(f.manager.focus(&mut f.comp.state, Some(a)));
+        let shape = rects3(&f);
+        assert_ne!(shape[0].size.h, shape[1].size.h, "A has its own height");
+        assert_ne!(shape[0].size.w, shape[2].size.w, "and its column a width");
+        clear_three(&mut f);
+
+        super_tap(&mut f, key);
+        for _ in 0..2 {
+            assert_eq!(workspaces3(&f), ([column_on, column_on, c_on], column_on));
+            let dialog_on = f.manager.model().window(dialog).unwrap().workspace;
+            assert_eq!(dialog_on, column_on);
+            assert_eq!(f.manager.model().focused(), Some(a));
+            assert_eq!(rects3(&f)[..2], shape[..2], "the column keeps its shape");
+            assert_centered_on(&f.manager, dialog, a);
+            // Nor does the next tick undo it.
+            tick_compaction(&mut f.manager);
+            f.manager.reconcile(&mut f.comp.state);
+        }
+        assert_eq!(f.manager.model().workspaces(), &[0, 1, 2]);
+
+        super_tap(&mut f, STRIP_J_KEYCODE);
+        assert_eq!(f.manager.model().active_workspace(), c_on);
+        assert_eq!(f.manager.model().focused(), Some(f.id_c));
+        super_tap(&mut f, STRIP_J_KEYCODE);
+        assert_eq!(workspaces3(&f), ([column_on, column_on, c_on], column_on));
+
+        sync_three(&mut f);
+        for client in [&f.client_a, &f.client_b, &f.client_c] {
+            assert!(!client.keys.contains(&(key, true)), "consumed");
+        }
+    }
+}
+
+/// The view slides to the new workspace in both directions, though the one
+/// above takes the index the view was on.
+#[test]
+fn the_view_slides_to_a_new_workspace_below_and_above() {
+    for key in [NEW_BELOW_KEYCODE, NEW_ABOVE_KEYCODE] {
+        let mut f = two_strips();
+        bind_new_workspace_keys(&mut f);
+        let slide = |f: &mut ThreeFixture, at: u64| {
+            f.manager.observe_workspace_slide(
+                1280,
+                tuna_shell_control::motion::MotionPolicy::default(),
+                false,
+                std::time::Duration::from_millis(at),
+            );
+            f.manager.workspace_slide().running()
+        };
+        assert!(!slide(&mut f, 0));
+        super_tap(&mut f, key);
+        assert!(slide(&mut f, 16));
+    }
+}
+
+/// A workspace inserted between two shifts the later one, with its shown
+/// desktop and an empty workspace's grace.
+#[test]
+fn a_new_workspace_for_a_column_shifts_the_later_ones() {
+    for (key, on) in [
+        (NEW_BELOW_KEYCODE, ([1, 0, 2], 1)),
+        (NEW_ABOVE_KEYCODE, ([0, 1, 2], 0)),
+    ] {
+        let mut f = two_strips();
+        bind_new_workspace_keys(&mut f);
+        let a = f.id_a;
+        assert!(f.manager.switch_workspace(&mut f.comp.state, 1));
+        assert!(f.manager.toggle_show_desktop(&mut f.comp.state));
+        assert!(f.manager.switch_workspace(&mut f.comp.state, 0));
+        assert!(f.manager.focus(&mut f.comp.state, Some(a)));
+        super_tap(&mut f, key);
+        assert_eq!(workspaces3(&f), on);
+        assert_eq!(
+            [0, 1, 2].map(|workspace| f.manager.showing_desktop(workspace)),
+            [false, false, true]
+        );
+        tick_compaction(&mut f.manager);
+        assert_eq!(workspaces3(&f), on);
+    }
+
+    // The empty workspace just left stays between A's and C's.
+    let mut f = two_strips();
+    bind_new_workspace_keys(&mut f);
+    let (a, c) = (f.id_a, f.id_c);
+    assert!(f.manager.move_to_workspace(&mut f.comp.state, c, 2));
+    assert!(f.manager.switch_workspace(&mut f.comp.state, 1));
+    assert!(f.manager.switch_workspace(&mut f.comp.state, 0));
+    assert!(f.manager.focus(&mut f.comp.state, Some(a)));
+    super_tap(&mut f, NEW_BELOW_KEYCODE);
+    assert_eq!(workspaces3(&f), ([1, 0, 3], 1));
+    tick_compaction(&mut f.manager);
+    assert_eq!(workspaces3(&f), ([1, 0, 3], 1));
+}
+
+/// Each workspace's strip offset follows it through the insertion.
+#[test]
+fn a_new_workspace_for_a_column_keeps_the_other_views() {
+    for (key, column_on, origin) in [(NEW_BELOW_KEYCODE, 2, 1), (NEW_ABOVE_KEYCODE, 1, 2)] {
+        let mut f = three_windows();
+        let mut later = Vec::new();
+        for title in ["delta", "epsilon", "zeta"] {
+            let (conn, mut queue, mut client) = connect(&mut f.comp);
+            map_toplevel(&mut f.comp, &conn, &mut queue, &mut client, title);
+            f.manager.reconcile(&mut f.comp.state);
+            sync_client(&mut f.comp, &conn, &mut queue, &mut client);
+            let id = f
+                .manager
+                .model()
+                .windows()
+                .find(|window| window.title == title)
+                .unwrap()
+                .id;
+            later.push((id, conn, queue, client));
+        }
+        f.manager.set_motion_allowed(false);
+        f.manager.set_strip_preferences(
+            &mut f.comp.state,
+            24,
+            vec![1.0],
+            CenterFocusedColumn::Never,
+        );
+        assert!(f.manager.set_scroll(&mut f.comp.state, true));
+        // Delta on 0, A, B and C on 1, epsilon and zeta on 2.
+        for (id, on) in [
+            (f.id_a, 1),
+            (f.id_b, 1),
+            (f.id_c, 1),
+            (later[1].0, 2),
+            (later[2].0, 2),
+        ] {
+            assert!(f.manager.move_to_workspace(&mut f.comp.state, id, on));
+        }
+        tick_compaction(&mut f.manager);
+        assert!(f.manager.switch_workspace(&mut f.comp.state, 2));
+        super_tap(&mut f, R_KEYCODE);
+        let to = 200.0 - f.manager.strip_offset();
+        assert!(f.manager.scroll_strip_view(&mut f.comp.state, to));
+        assert!(f.manager.switch_workspace(&mut f.comp.state, 1));
+        // B is wide, so that the strip still overflows without A.
+        let (a, b) = (f.id_a, f.id_b);
+        assert!(f.manager.focus(&mut f.comp.state, Some(b)));
+        super_tap(&mut f, R_KEYCODE);
+        assert!(f.manager.focus(&mut f.comp.state, Some(a)));
+        let to = 40.0 - f.manager.strip_offset();
+        assert!(f.manager.scroll_strip_view(&mut f.comp.state, to));
+
+        bind_new_workspace_keys(&mut f);
+        super_tap(&mut f, key);
+        assert_eq!(workspaces3(&f), ([column_on, origin, origin], column_on));
+        assert_eq!(f.manager.strip_offset(), 0.0, "alone on its workspace");
+        for (workspace, offset) in [(3, 200.0), (origin, 40.0)] {
+            assert!(f.manager.switch_workspace(&mut f.comp.state, workspace));
+            assert_eq!(f.manager.strip_offset(), offset, "workspace {workspace}");
+        }
+    }
+}
+
+/// Nothing changes, and the key is still consumed, when the column has its
+/// workspace to itself, nothing in the strip has focus, or the workspace
+/// count is fixed.
+#[test]
+fn a_new_workspace_needs_a_column_with_company_and_a_dynamic_count() {
+    let unchanged = |f: &mut ThreeFixture, why: &str| {
+        clear_three(f);
+        let (revision, before) = (f.manager.model().revision(), rects3(f));
+        for key in [NEW_BELOW_KEYCODE, NEW_ABOVE_KEYCODE] {
+            super_tap(f, key);
+            assert_eq!(f.manager.model().revision(), revision, "{why}");
+            assert_eq!(rects3(f), before, "{why}");
+        }
+        sync_three(f);
+        for client in [&f.client_a, &f.client_b, &f.client_c] {
+            for key in [NEW_BELOW_KEYCODE, NEW_ABOVE_KEYCODE] {
+                assert!(!client.keys.contains(&(key, true)), "{why}: consumed");
+            }
+        }
+    };
+
+    // A and B share the only column, A with a dialog.
+    let mut f = shared_strip_key_fixture();
+    bind_new_workspace_keys(&mut f);
+    let (a, c) = (f.id_a, f.id_c);
+    let (_dialog, _surface, _xdg, _top) = map_strip_dialog(&mut f, "column dialog");
+    assert!(f.manager.focus(&mut f.comp.state, Some(a)));
+    assert!(f.manager.move_to_workspace(&mut f.comp.state, c, 1));
+    unchanged(&mut f, "a lone column");
+    // A window on all workspaces is no company.
+    assert!(f.manager.move_to_workspace(&mut f.comp.state, c, 0));
+    assert!(f.manager.window_action(
+        &mut f.comp.state,
+        c,
+        tuna_shell_control::WindowAction::ToggleSticky
+    ));
+    assert!(f.manager.focus(&mut f.comp.state, Some(a)));
+    unchanged(&mut f, "a lone column and a sticky window");
+
+    let mut f = shared_strip_key_fixture();
+    bind_new_workspace_keys(&mut f);
+    f.manager.model_mut().set_fixed_workspace_count(Some(4));
+    unchanged(&mut f, "a fixed count");
+
+    let mut f = three_columns_on_b();
+    bind_new_workspace_keys(&mut f);
+    chord3(&mut f, &FLOAT_CHORD);
+    unchanged(&mut f, "a floating window");
+    assert!(f.manager.focus(&mut f.comp.state, None));
+    unchanged(&mut f, "no focus");
+}
+
 #[test]
 fn strip_swap_window_trades_places_with_the_neighbouring_column() {
     let mut f = strip_key_fixture();
@@ -22119,7 +22358,7 @@ mod background_menu {
     use super::*;
     use std::time::Instant;
     use tuna_compositor::background_menu::{CANCEL_THRESHOLD, LONG_PRESS};
-    use tuna_shell_control::Message;
+    use tuna_shell_control::{Message, WindowAction};
 
     const BTN_RIGHT: u32 = 0x111;
 
@@ -22332,6 +22571,174 @@ mod background_menu {
         );
         f.manager.touch_up(&mut f.comp.state, 0, 1060);
         assert!(f.manager.background_menu_deadline().is_none());
+    }
+
+    /// A right press, then a held primary press, at `at`: the menus opened.
+    fn menus_of_presses(
+        comp: &mut TestCompositor,
+        manager: &mut WindowManager,
+        at: Point<f64, Logical>,
+    ) -> usize {
+        manager.pointer_motion(&mut comp.state, at, 10);
+        manager.pointer_button(&mut comp.state, BTN_RIGHT, true, 11);
+        let now = Instant::now();
+        let mut opened = manager.take_background_menus(&comp.state, now, false).len();
+        manager.pointer_button(&mut comp.state, BTN_LEFT, true, 12);
+        let due = Instant::now() + LONG_PRESS;
+        opened += manager.take_background_menus(&comp.state, due, false).len();
+        opened
+    }
+
+    #[test]
+    fn a_window_move_or_resize_keeps_its_presses_and_touches() {
+        for action in [WindowAction::Move, WindowAction::Resize] {
+            let grabbed = || {
+                let mut f = two_windows();
+                output(&mut f);
+                f.manager.set_touch_capability(&mut f.comp.state, true);
+                f.manager.pointer_motion(&mut f.comp.state, desktop(), 1);
+                let id = f.id_a;
+                assert!(f.manager.window_action(&mut f.comp.state, id, action));
+                assert!(f.manager.grab_active());
+                f
+            };
+            let mut f = grabbed();
+            f.manager
+                .pointer_button(&mut f.comp.state, BTN_RIGHT, true, 2);
+            assert!(
+                menus(&mut f, Instant::now(), false).is_empty(),
+                "{action:?}"
+            );
+
+            let mut f = grabbed();
+            f.manager
+                .pointer_button(&mut f.comp.state, BTN_LEFT, true, 2);
+            assert!(f.manager.background_menu_deadline().is_none(), "{action:?}");
+            assert!(menus(&mut f, Instant::now() + LONG_PRESS, false).is_empty());
+
+            let mut f = grabbed();
+            f.manager.touch_down(&mut f.comp.state, 0, desktop(), 2);
+            assert!(f.manager.background_menu_deadline().is_none(), "{action:?}");
+            assert!(menus(&mut f, Instant::now() + LONG_PRESS, false).is_empty());
+        }
+    }
+
+    #[test]
+    fn a_move_or_resize_begun_during_the_press_cancels_the_long_press() {
+        for action in [WindowAction::Move, WindowAction::Resize] {
+            for touch in [false, true] {
+                let mut f = two_windows();
+                output(&mut f);
+                f.manager.set_touch_capability(&mut f.comp.state, true);
+                if touch {
+                    f.manager.touch_down(&mut f.comp.state, 0, desktop(), 1);
+                } else {
+                    click(&mut f, BTN_LEFT, desktop());
+                }
+                assert!(f.manager.background_menu_deadline().is_some());
+                let id = f.id_a;
+                assert!(f.manager.window_action(&mut f.comp.state, id, action));
+                let opened = menus(&mut f, Instant::now() + LONG_PRESS, false);
+                assert!(opened.is_empty(), "{action:?}, touch {touch}: {opened:?}");
+                assert!(f.manager.background_menu_deadline().is_none());
+            }
+        }
+    }
+
+    #[test]
+    fn a_button_held_from_a_window_keeps_the_pointer() {
+        let mut f = two_windows();
+        output(&mut f);
+        f.manager.set_touch_capability(&mut f.comp.state, true);
+        click(&mut f, BTN_LEFT, alpha_only());
+        click(&mut f, BTN_RIGHT, desktop());
+        assert!(menus(&mut f, Instant::now(), false).is_empty());
+        f.manager.touch_down(&mut f.comp.state, 0, desktop(), 3);
+        assert!(f.manager.background_menu_deadline().is_none(), "finger");
+        f.manager.touch_up(&mut f.comp.state, 0, 4);
+        // Both buttons up: the wallpaper hears the next press.
+        for button in [BTN_LEFT, BTN_RIGHT] {
+            f.manager
+                .pointer_button(&mut f.comp.state, button, false, 5);
+        }
+        click(&mut f, BTN_RIGHT, desktop());
+        assert_eq!(menus(&mut f, Instant::now(), false).len(), 1);
+    }
+
+    /// Super+right on a window is the window menu's press: the client never
+    /// hears it, so no seat grab shows that the button is held.
+    #[test]
+    fn a_button_the_compositor_took_on_a_window_keeps_the_pointer() {
+        let mut f = two_windows();
+        output(&mut f);
+        press(&mut f.manager, &mut f.comp, SUPER_LEFT_KEYCODE);
+        click(&mut f, BTN_RIGHT, alpha_only());
+        assert_eq!(f.manager.take_menu_requests().len(), 1);
+        click(&mut f, BTN_LEFT, desktop());
+        assert!(f.manager.background_menu_deadline().is_none());
+    }
+
+    #[test]
+    fn a_right_press_while_the_primary_is_held_on_the_wallpaper_opens_one_menu() {
+        let mut f = two_windows();
+        output(&mut f);
+        click(&mut f, BTN_LEFT, desktop());
+        click(&mut f, BTN_RIGHT, desktop());
+        assert_eq!(menus(&mut f, Instant::now(), false).len(), 1);
+        assert!(menus(&mut f, Instant::now() + LONG_PRESS, false).is_empty());
+    }
+
+    /// GNOME's Alt+Tab popup is modal: the wallpaper hears no press.
+    #[test]
+    fn an_open_window_switcher_opens_no_menu() {
+        const LEFT_ALT_KEYCODE: u32 = 56;
+        let mut f = two_windows();
+        output(&mut f);
+        click(&mut f, BTN_LEFT, desktop());
+        press(&mut f.manager, &mut f.comp, LEFT_ALT_KEYCODE);
+        press(&mut f.manager, &mut f.comp, TAB_KEYCODE);
+        assert!(menus(&mut f, Instant::now() + LONG_PRESS, false).is_empty());
+        assert!(f.manager.background_menu_deadline().is_none());
+        assert_eq!(menus_of_presses(&mut f.comp, &mut f.manager, desktop()), 0);
+    }
+
+    /// Scroll mode's own surfaces lie over the wallpaper, and a finger that
+    /// holds a column owns the strip before its move begins.
+    #[test]
+    fn the_strips_tabs_previews_and_held_column_are_not_the_wallpaper() {
+        let bare = Point::from((400.0, 798.0));
+        let mut f = edge_preview_strip();
+        assert_eq!(menus_of_presses(&mut f.comp, &mut f.manager, bare), 2);
+
+        let mut f = three_tabs();
+        let tab = f.manager.tab_indicators()[0].rect;
+        let at = Point::from((
+            f64::from(tab.loc.x) + f64::from(tab.size.w) / 2.0,
+            f64::from(tab.loc.y) + f64::from(tab.size.h) / 2.0,
+        ));
+        assert_eq!(menus_of_presses(&mut f.comp, &mut f.manager, at), 0, "tab");
+
+        let mut f = edge_preview_strip();
+        // The preview's part below the windows and their resize borders.
+        assert!(edge_preview_at(&mut f, (1279.0, 798.0)).is_some());
+        let at = Point::from((1220.0, 798.0));
+        assert_eq!(
+            menus_of_presses(&mut f.comp, &mut f.manager, at),
+            0,
+            "edge preview"
+        );
+
+        let mut f = edge_preview_strip();
+        f.manager.set_touch_capability(&mut f.comp.state, true);
+        press(&mut f.manager, &mut f.comp, SUPER_LEFT_KEYCODE);
+        f.manager
+            .touch_down(&mut f.comp.state, 0, (200.0, 400.0).into(), 1);
+        assert!(!f.manager.grab_active(), "it has not travelled yet");
+        assert_eq!(
+            menus_of_presses(&mut f.comp, &mut f.manager, bare),
+            0,
+            "held column"
+        );
     }
 
     #[test]
