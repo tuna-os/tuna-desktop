@@ -4,7 +4,9 @@
 //!
 //! The tile shows while the service owns its bus name, lists at least one
 //! folder and has told its status. It is checked while syncing is not
-//! paused, and a click sends the opposite with `SetPaused`. The menu does
+//! paused, and a click sends the opposite with `SetPaused`. While paused,
+//! the subtitle tells whether the service did so by itself, for a metered
+//! connection or power saver; a click then overrides that. The menu does
 //! the same and opens each drive's folder. The shell never starts the
 //! service, so a session without one has no tile.
 //!
@@ -63,6 +65,9 @@ struct Status {
 struct Service {
     folders: Vec<Folder>,
     status: Option<Status>,
+    /// `GetPauseReason` and `PauseReasonChanged`; empty until told. It only
+    /// counts while the state is paused.
+    pause_reason: String,
 }
 
 /// What the tile shows.
@@ -91,13 +96,19 @@ impl Status {
         self.state == PAUSED
     }
 
-    /// The tile's subtitle; none for a state this shell does not know.
-    fn subtitle(&self) -> Option<String> {
+    /// The tile's subtitle; none for a state this shell does not know. Of
+    /// the reasons for a pause, it names the automatic ones it knows, in
+    /// words short enough for the tile: unchecked, it already says paused.
+    fn subtitle(&self, pause_reason: &str) -> Option<String> {
         let text = match (self.state.as_str(), self.files) {
             (UP_TO_DATE, _) => "Up to date",
             ("syncing", 1) => "Syncing 1 file",
             ("syncing", files) => return Some(format!("Syncing {files} files")),
-            (PAUSED, _) => "Paused",
+            (PAUSED, _) => match pause_reason {
+                "metered" => "Metered",
+                "power-saver" => "Power saver",
+                _ => "Paused",
+            },
             ("offline", _) => "Offline",
             (ERROR, _) => "Sync error",
             _ => return None,
@@ -112,7 +123,7 @@ impl Service {
             Some(status) if !self.folders.is_empty() => View {
                 visible: true,
                 checked: !status.paused(),
-                subtitle: status.subtitle(),
+                subtitle: status.subtitle(&self.pause_reason),
             },
             _ => View::default(),
         }
@@ -278,9 +289,11 @@ pub struct CloudDrives {
     service: RefCell<Service>,
     conn: RefCell<Option<gio::DBusConnection>>,
     /// Bumped on every read of the folders, and on every read or signal of
-    /// the status, so an earlier reply cannot replace a later word.
+    /// the status and of the pause reason, so an earlier reply cannot
+    /// replace a later word.
     folders_generation: Cell<u64>,
     status_generation: Cell<u64>,
+    reason_generation: Cell<u64>,
     /// A read of the folders is under way.
     reading_folders: Cell<bool>,
     notify: Rc<NotifyUi>,
@@ -315,6 +328,7 @@ impl CloudDrives {
             conn: RefCell::default(),
             folders_generation: Cell::new(0),
             status_generation: Cell::new(0),
+            reason_generation: Cell::new(0),
             reading_folders: Cell::new(false),
             notify,
             signalled: RefCell::default(),
@@ -381,6 +395,23 @@ impl CloudDrives {
         let sub = conn.subscribe_to_signal(
             Some(BUS_NAME),
             Some(IFACE),
+            Some("PauseReasonChanged"),
+            Some(OBJECT_PATH),
+            None,
+            gio::DBusSignalFlags::NONE,
+            move |signal| {
+                let Some((reason,)) = signal.parameters.get::<(String,)>() else {
+                    return;
+                };
+                bump(&this.reason_generation);
+                this.set_pause_reason(reason);
+            },
+        );
+        std::mem::forget(sub);
+        let this = self.clone();
+        let sub = conn.subscribe_to_signal(
+            Some(BUS_NAME),
+            Some(IFACE),
             Some("ConflictCreated"),
             Some(OBJECT_PATH),
             None,
@@ -402,6 +433,7 @@ impl CloudDrives {
             // Another owner, or none: nothing the last one said holds.
             bump(&this.folders_generation);
             bump(&this.status_generation);
+            bump(&this.reason_generation);
             this.reading_folders.set(false);
             this.signalled.borrow_mut().clear();
             this.service.replace(Service::default());
@@ -410,6 +442,7 @@ impl CloudDrives {
             if owned {
                 this.read_folders();
                 this.read_status();
+                this.read_pause_reason();
             }
         });
     }
@@ -545,6 +578,26 @@ impl CloudDrives {
         self.show();
     }
 
+    /// Read why syncing is paused. Without an answer, as from a service
+    /// that does not tell, the last known reason stays.
+    fn read_pause_reason(self: &Rc<Self>) {
+        let generation = bump(&self.reason_generation);
+        let this = self.clone();
+        self.call("GetPauseReason", None, "(s)", move |reply| {
+            if this.reason_generation.get() != generation {
+                return;
+            }
+            if let Some((reason,)) = reply.and_then(|v| v.get::<(String,)>()) {
+                this.set_pause_reason(reason);
+            }
+        });
+    }
+
+    fn set_pause_reason(&self, reason: String) {
+        self.service.borrow_mut().pause_reason = reason;
+        self.show();
+    }
+
     fn show(&self) {
         let (view, pause_label) = {
             let service = self.service.borrow();
@@ -587,7 +640,10 @@ impl CloudDrives {
             "SetPaused",
             Some(&(paused,).to_variant()),
             "()",
-            move |_| this.read_status(),
+            move |_| {
+                this.read_status();
+                this.read_pause_reason();
+            },
         );
     }
 }
@@ -644,6 +700,14 @@ mod tests {
                 state: state.into(),
                 files,
             }),
+            pause_reason: String::new(),
+        }
+    }
+
+    fn with_reason(state: &str, reason: &str) -> Service {
+        Service {
+            pause_reason: reason.into(),
+            ..service(state, 3)
         }
     }
 
@@ -694,6 +758,60 @@ mod tests {
         }
         assert_eq!(service("paused", 1).click_sends(), Some(false));
         assert_eq!(service("paused", 1).pause_label(), "Resume Syncing");
+    }
+
+    #[test]
+    fn cloud_drives_paused_tile_tells_the_reason() {
+        for (reason, subtitle) in [
+            ("metered", "Metered"),
+            ("power-saver", "Power saver"),
+            ("user", "Paused"),
+            // Not told, as by an older service.
+            ("", "Paused"),
+            ("solar-flare", "Paused"),
+        ] {
+            let expected = View {
+                visible: true,
+                checked: false,
+                subtitle: Some(subtitle.into()),
+            };
+            assert_eq!(with_reason("paused", reason).view(), expected, "{reason}");
+        }
+    }
+
+    /// The split tile gives its subtitle about 86px and ellipsizes the
+    /// rest, which the nested proof's accessible names cannot show.
+    /// "Syncing 3 files" fits, so a pause subtitle is no longer than that.
+    #[test]
+    fn cloud_drives_pause_subtitles_fit_the_tile() {
+        let fits = "Syncing 3 files".len();
+        for reason in ["metered", "power-saver", "user", "", "solar-flare"] {
+            let subtitle = with_reason("paused", reason).view().subtitle.unwrap();
+            assert!(subtitle.len() <= fits, "{reason}: {subtitle:?} is cut off");
+        }
+    }
+
+    #[test]
+    fn cloud_drives_reason_is_ignored_unless_paused() {
+        for state in ["up-to-date", "syncing", "offline", "error", "unknown"] {
+            for reason in ["metered", "power-saver", "user", "solar-flare"] {
+                assert_eq!(
+                    with_reason(state, reason).view(),
+                    service(state, 3).view(),
+                    "{state} {reason}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn cloud_drives_click_overrides_an_automatic_pause() {
+        for reason in ["metered", "power-saver"] {
+            let paused = with_reason("paused", reason);
+            assert!(!paused.view().checked, "{reason}");
+            assert_eq!(paused.click_sends(), Some(false), "{reason}");
+            assert_eq!(paused.pause_label(), "Resume Syncing", "{reason}");
+        }
     }
 
     #[test]
