@@ -2571,6 +2571,7 @@ fn workspace_switch_reaches_the_shell_and_never_snaps_back_on_the_wire() {
     let mut session = Session::handshake(conn, manager.model()).unwrap();
     let mut frames = peer.drain();
     assert!(matches!(frames.pop(), Some(Message::Snapshot { .. })));
+    assert!(matches!(frames.pop(), Some(Message::Features { .. })));
     assert!(matches!(frames.pop(), Some(Message::Hello { .. })));
     assert!(frames.is_empty());
 

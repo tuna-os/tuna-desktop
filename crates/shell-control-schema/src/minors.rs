@@ -1,8 +1,9 @@
 //! Every minor of the shell control protocol and what it added.
 //!
 //! This is the only list: [`ProtocolVersion::CURRENT`] is its last entry, and
-//! no test name, test table or README repeats the number. To claim a minor,
-//! append one entry; the rules are in `docs/api-stability.md`.
+//! no test name, test table or README repeats the number. A new message,
+//! command or field claims no minor: it is a named feature (`src/features/`).
+//! The rules are in `docs/api-stability.md`.
 //!
 //! [`ProtocolVersion::CURRENT`]: crate::ProtocolVersion::CURRENT
 
@@ -779,6 +780,13 @@ pub const MINORS: &[u16] = &[
     // resize ends. Decoding bounds the rectangle as `ShowCloseDialog`'s and
     // refuses a negative count (#1946).
     104,
+    // `0.105` appends the envelope of the named features (#2662, ADR 0026):
+    // `Message::Features { names }`, sent once per connection by each side
+    // to a peer >=105, and `Message::Feature` and `CommandKind::Feature`
+    // `{ name, body }`, sent only to a peer that listed the name. A new
+    // message, command or field is now a file in `src/features/` and claims
+    // no minor: append one here only to change the envelope itself.
+    105,
 ];
 
 /// The newest minor. Does not compile unless [`MINORS`] ascends without a

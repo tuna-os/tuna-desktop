@@ -1549,7 +1549,11 @@ fn shell_read(shell: &mut UnixStream) -> Message {
     let len = u32::from_le_bytes([frame[0], frame[1], frame[2], frame[3]]) as usize;
     frame.resize(4 + len, 0);
     shell.read_exact(&mut frame[4..]).unwrap();
-    decode_frame(&frame).unwrap()
+    match decode_frame(&frame).unwrap() {
+        // Every greeted peer gets it; tests/control_features.rs covers it.
+        Message::Features { .. } => shell_read(shell),
+        message => message,
+    }
 }
 
 /// Nothing more waits for the shell.

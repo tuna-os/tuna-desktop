@@ -13,7 +13,8 @@
 //! compositor as the shell's does (`OskInput`, #1503). Of what the
 //! compositor sends only `AcceleratorActivated` and the on-screen
 //! keyboard's frames ([`OskEvent`]) are used; every other frame is read
-//! and dropped so the socket never backs up.
+//! and dropped so the socket never backs up. The greeter lists no named
+//! features, so the compositor sends it none.
 
 use std::cell::{Cell, RefCell};
 use std::ffi::OsString;
@@ -501,6 +502,9 @@ mod tests {
         let sink = heard.clone();
         control.connect_accelerator(move |action| sink.borrow_mut().push(action));
         for frame in [
+            Message::Features {
+                names: vec!["later".into()],
+            },
             Message::Overview { open: false },
             Message::AcceleratorActivated {
                 action: 1,
@@ -535,6 +539,9 @@ mod tests {
                 focus: Some(password),
                 show: true,
                 touch_auto: false,
+            },
+            Message::Features {
+                names: vec!["later".into()],
             },
             Message::Overview { open: false },
             Message::OskAutoShift { shift: Some(true) },

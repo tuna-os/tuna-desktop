@@ -40,9 +40,9 @@ use std::os::unix::net::UnixStream;
 use std::time::{Duration, Instant};
 
 use tuna_shell_control::{
-    framing, ActivationToken, CommandKind, CommandStatus, ErrorKind, Message, OutputInfo, PadOsd,
-    PadOsdEvent, PadOsdLabels, PadOsdTarget, SwitcherAction, WindowInfo, WorkspaceInfo,
-    CURRENT_VERSION,
+    features, framing, ActivationToken, CommandKind, CommandStatus, ErrorKind, Feature, Message,
+    OutputInfo, PadOsd, PadOsdEvent, PadOsdLabels, PadOsdTarget, PeerFeatures, SwitcherAction,
+    WindowInfo, WorkspaceInfo, CURRENT_VERSION, FEATURES_MINOR,
 };
 
 /// Transport and protocol failures, shared with the compositor endpoint.
@@ -177,6 +177,16 @@ pub enum Handled {
     /// What the resize popup shows (0.104): the size of the X11 window being
     /// resized, `None` once the resize ends.
     ResizePopup(Option<tuna_shell_control::ResizePopup>),
+    /// The compositor listed the named features it understands.
+    Features,
+    /// A named feature's payload: [`features::decode`] it when `name` is one
+    /// the caller has a use for, and ignore it otherwise.
+    ///
+    /// [`features::decode`]: tuna_shell_control::features::decode
+    Feature {
+        name: String,
+        body: tuna_shell_control::FeatureBody,
+    },
     /// The keyboard switched Sticky or Slow Keys: save and confirm.
     KeyboardAidToggled {
         aid: tuna_shell_control::KeyboardAid,
@@ -393,6 +403,11 @@ pub struct ControlClient {
     /// The minor the compositor's compatible `Hello` offered on this
     /// connection; `None` until it arrives.
     peer_minor: Option<u16>,
+    /// The named features the compositor listed on this connection; `None`
+    /// until its list arrives. A resync `Hello` keeps them.
+    peer_features: Option<PeerFeatures>,
+    /// Our own list went out on this connection.
+    features_sent: bool,
     auth_needs_snapshot: bool,
     input_method_admission: InputMethodAdmission,
     wellbeing_applied: Option<(bool, bool)>,
@@ -453,6 +468,8 @@ impl ControlClient {
             overview_previews: (Vec::new(), None),
             connection_generation: 0,
             peer_minor: None,
+            peer_features: None,
+            features_sent: false,
             auth_needs_snapshot: true,
             input_method_admission: InputMethodAdmission::AwaitHello,
             wellbeing_applied: None,
@@ -590,7 +607,7 @@ impl ControlClient {
         match self.read_frame()? {
             Message::Hello { version } => {
                 if version.is_compatible_with(&CURRENT_VERSION) {
-                    self.peer_minor = Some(version.minor);
+                    self.greeted(version.minor);
                     self.input_method_admission = InputMethodAdmission::AwaitSnapshot;
                     Ok(())
                 } else {
@@ -612,6 +629,57 @@ impl ControlClient {
                 message_label(&other)
             ))),
         }
+    }
+
+    /// Keep the minor of the compositor's compatible `Hello` and, the first
+    /// time on this connection, list our named features to one that knows
+    /// them (even when there are none).
+    fn greeted(&mut self, minor: u16) {
+        self.peer_minor = Some(minor);
+        if self.features_sent || minor < FEATURES_MINOR {
+            return;
+        }
+        self.features_sent = true;
+        let frame = tuna_shell_control::encode_frame(&Message::Features {
+            names: features::ours(),
+        });
+        // Not `write_message`: its redial would greet a new peer from inside
+        // the old one's `Hello`. After a failure part of the frame may be
+        // out, so end the connection: the reader still gets what has
+        // arrived, then the end of the stream, and redials.
+        if self.stream.write_all(&frame).is_err() {
+            let _ = self.stream.shutdown(std::net::Shutdown::Both);
+        }
+    }
+
+    /// Whether the compositor listed the named feature `F`; `None` until
+    /// this connection says so.
+    pub fn peer_supports<F: Feature>(&self) -> Option<bool> {
+        match &self.peer_features {
+            Some(features) => Some(features.supports::<F>()),
+            // An older compositor never sends a list.
+            None => (self.peer_minor? < FEATURES_MINOR).then_some(false),
+        }
+    }
+
+    /// Send a named feature's payload as a command. Returns the request id,
+    /// or `None`, with nothing sent, for a compositor without `F`.
+    /// `WouldBlock` until it says which it is: send again after
+    /// [`Handled::Features`].
+    pub fn send_feature<F: Feature>(&mut self, value: &F) -> Result<Option<u64>, ControlError> {
+        if !self.peer_supports::<F>().ok_or(ControlError::WouldBlock)? {
+            return Ok(None);
+        }
+        let body = features::encode(value)?;
+        let id = self.alloc_request_id();
+        self.write_message(&Message::Command {
+            id,
+            kind: CommandKind::Feature {
+                name: F::NAME.to_owned(),
+                body,
+            },
+        })?;
+        Ok(Some(id))
     }
 
     /// Handshake: send `Hello`, expect a compatible `Hello` reply.
@@ -1570,7 +1638,7 @@ impl ControlClient {
         match msg {
             Message::Hello { version } => {
                 if version.is_compatible_with(&CURRENT_VERSION) {
-                    self.peer_minor = Some(version.minor);
+                    self.greeted(version.minor);
                     self.input_method_admission = InputMethodAdmission::AwaitSnapshot;
                     Ok(Handled::Hello)
                 } else {
@@ -1790,6 +1858,11 @@ impl ControlClient {
                 current,
             }),
             Message::ResizePopup { popup } => Ok(Handled::ResizePopup(popup)),
+            Message::Features { names } => {
+                self.peer_features = Some(PeerFeatures::new(names));
+                Ok(Handled::Features)
+            }
+            Message::Feature { name, body } => Ok(Handled::Feature { name, body }),
             Message::KeyboardAidToggled { aid, enabled } => {
                 Ok(Handled::KeyboardAidToggled { aid, enabled })
             }
@@ -1977,7 +2050,8 @@ impl ControlClient {
                             | CommandKind::SetRefractedBlurPartStyle { .. }
                             | CommandKind::SetBlurEffects { .. }
                             | CommandKind::SetBlurPartStyle { .. }
-                            | CommandKind::FocusStripColumn { .. },
+                            | CommandKind::FocusStripColumn { .. }
+                            | CommandKind::Feature { .. },
                         ..
                     }
                 ) {
@@ -2010,6 +2084,8 @@ impl ControlClient {
         self.stream = stream;
         self.connection_generation = self.connection_generation.wrapping_add(1);
         self.peer_minor = None;
+        self.peer_features = None;
+        self.features_sent = false;
         self.closed = false;
         self.auth_needs_snapshot = true;
         self.input_source_pending = None;
@@ -2194,6 +2270,8 @@ fn message_label(msg: &Message) -> &'static str {
         Message::RemoteAccess { .. } => "RemoteAccess",
         Message::MonitorSwitch { .. } => "MonitorSwitch",
         Message::ResizePopup { .. } => "ResizePopup",
+        Message::Features { .. } => "Features",
+        Message::Feature { .. } => "Feature",
     }
 }
 
@@ -2298,6 +2376,14 @@ mod tests {
 
     /// Blocking one-frame read for the in-test fake server.
     fn server_read(peer: &mut UnixStream) -> Message {
+        match server_read_any(peer) {
+            // Every shell that was greeted sends it; `feature_tests` covers it.
+            Message::Features { .. } => server_read(peer),
+            message => message,
+        }
+    }
+
+    fn server_read_any(peer: &mut UnixStream) -> Message {
         let mut prefix = [0u8; framing::PREFIX_LEN];
         peer.read_exact(&mut prefix).expect("server prefix");
         let len = framing::body_len(&prefix)
@@ -2355,6 +2441,12 @@ mod tests {
             },
         );
         client.await_hello().expect("hello reply");
+        // Read, as a compositor does: a peer that hangs up with it unread
+        // resets the connection instead of ending it.
+        assert!(matches!(
+            server_read_any(&mut peer),
+            Message::Features { .. }
+        ));
         (client, peer)
     }
 
@@ -4624,5 +4716,202 @@ mod tests {
         let (client, _peer) = pair();
         assert_eq!(client.as_fd().as_raw_fd(), client.as_raw_fd());
         assert!(client.as_raw_fd() >= 0);
+    }
+}
+
+/// The shell's side of the named features (#2662, ADR 0026).
+#[cfg(test)]
+mod feature_tests {
+    use super::*;
+    use serde::{Deserialize, Serialize};
+    use std::os::unix::net::UnixListener;
+    use tuna_shell_control::{decode_frame, encode_frame, ProtocolVersion};
+
+    #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+    struct Level(u8);
+
+    impl Feature for Level {
+        const NAME: &'static str = "test_level";
+
+        fn is_valid(&self) -> bool {
+            self.0 <= 100
+        }
+    }
+
+    fn write(peer: &mut UnixStream, message: &Message) {
+        peer.write_all(&encode_frame(message)).unwrap();
+    }
+
+    fn hello(minor: u16) -> Message {
+        Message::Hello {
+            version: ProtocolVersion::new(CURRENT_VERSION.major, minor),
+        }
+    }
+
+    fn listing(names: &[&str]) -> Message {
+        Message::Features {
+            names: names.iter().map(|&name| name.to_owned()).collect(),
+        }
+    }
+
+    fn ours() -> Message {
+        Message::Features {
+            names: features::ours(),
+        }
+    }
+
+    /// Every whole frame waiting for the compositor's end.
+    fn waiting(peer: &mut UnixStream) -> Vec<Message> {
+        let mut bytes = Vec::new();
+        peer.set_nonblocking(true).unwrap();
+        let mut chunk = [0u8; 4096];
+        while let Ok(n @ 1..) = peer.read(&mut chunk) {
+            bytes.extend_from_slice(&chunk[..n]);
+        }
+        peer.set_nonblocking(false).unwrap();
+        let mut frames = Vec::new();
+        while let Some(total) = framing::complete_frame_len(&bytes).unwrap() {
+            frames.push(decode_frame(&bytes[..total]).unwrap());
+            bytes.drain(..total);
+        }
+        assert!(bytes.is_empty(), "a partial frame");
+        frames
+    }
+
+    /// A client greeted by a compositor of `minor` through `await_hello`.
+    fn greeted(minor: u16) -> (ControlClient, UnixStream) {
+        let (ours, mut peer) = UnixStream::pair().unwrap();
+        let mut client = ControlClient::new(ours).unwrap();
+        client.send_hello().unwrap();
+        assert_eq!(waiting(&mut peer), [hello(CURRENT_VERSION.minor)]);
+        write(&mut peer, &hello(minor));
+        client.await_hello().unwrap();
+        (client, peer)
+    }
+
+    #[test]
+    fn the_list_goes_out_once_after_the_compositors_hello() {
+        let (mut client, mut peer) = greeted(CURRENT_VERSION.minor);
+        assert_eq!(waiting(&mut peer), [ours()]);
+        client.request_snapshot().unwrap();
+        write(&mut peer, &hello(CURRENT_VERSION.minor));
+        assert_eq!(client.poll().unwrap(), Handled::Hello);
+        assert_eq!(waiting(&mut peer), [hello(CURRENT_VERSION.minor)]);
+    }
+
+    #[test]
+    fn a_compositor_of_the_previous_minor_is_sent_no_feature() {
+        let (mut client, mut peer) = greeted(FEATURES_MINOR - 1);
+        assert_eq!(client.peer_supports::<Level>(), Some(false));
+        assert_eq!(client.send_feature(&Level(1)).unwrap(), None);
+        assert_eq!(waiting(&mut peer), []);
+        write(
+            &mut peer,
+            &Message::Snapshot {
+                revision: 1,
+                windows: Vec::new(),
+                workspaces: Vec::new(),
+                locked: false,
+            },
+        );
+        assert_eq!(client.poll().unwrap(), Handled::Snapshot { revision: 1 });
+        assert!(client.input_method_actions_allowed());
+    }
+
+    #[test]
+    fn a_command_goes_only_to_a_compositor_that_lists_the_feature() {
+        let (mut client, mut peer) = greeted(CURRENT_VERSION.minor);
+        waiting(&mut peer);
+        // Its list is still to come: not yet known, and nothing is lost.
+        assert_eq!(client.peer_supports::<Level>(), None);
+        assert!(matches!(
+            client.send_feature(&Level(1)),
+            Err(ControlError::WouldBlock)
+        ));
+        write(&mut peer, &listing(&["test_other"]));
+        assert_eq!(client.poll().unwrap(), Handled::Features);
+        assert_eq!(client.send_feature(&Level(1)).unwrap(), None);
+        assert_eq!(waiting(&mut peer), []);
+
+        let (mut client, mut peer) = greeted(CURRENT_VERSION.minor);
+        waiting(&mut peer);
+        write(&mut peer, &listing(&[Level::NAME]));
+        client.poll().unwrap();
+        assert!(client.send_feature(&Level(101)).is_err());
+        let id = client.send_feature(&Level(5)).unwrap().unwrap();
+        let sent = Message::Command {
+            id,
+            kind: CommandKind::Feature {
+                name: Level::NAME.into(),
+                body: features::encode(&Level(5)).unwrap(),
+            },
+        };
+        assert_eq!(waiting(&mut peer), [sent]);
+        // A resync `Hello` keeps the names.
+        write(&mut peer, &hello(CURRENT_VERSION.minor));
+        client.poll().unwrap();
+        assert_eq!(client.peer_supports::<Level>(), Some(true));
+    }
+
+    #[test]
+    fn a_payload_reaches_the_caller_and_an_unknown_name_keeps_the_connection() {
+        let (mut client, mut peer) = greeted(CURRENT_VERSION.minor);
+        let body = features::encode(&Level(5)).unwrap();
+        for name in ["never_heard_of", Level::NAME] {
+            write(
+                &mut peer,
+                &Message::Feature {
+                    name: name.into(),
+                    body: body.clone(),
+                },
+            );
+            let Handled::Feature { name: got, body } = client.poll().unwrap() else {
+                panic!("expected the feature frame");
+            };
+            assert_eq!(got, name);
+            assert_eq!(features::decode::<Level>(&body), Ok(Level(5)));
+        }
+        write(&mut peer, &Message::Overview { open: true });
+        assert_eq!(client.poll().unwrap(), Handled::Overview { open: true });
+        assert!(!client.is_closed());
+    }
+
+    #[test]
+    fn the_names_do_not_survive_a_reconnect() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("control");
+        let listener = UnixListener::bind(&path).unwrap();
+        let mut client = ControlClient::connect(&path).unwrap();
+        let (mut peer, _) = listener.accept().unwrap();
+        // The poll path learns the minor here, not `await_hello`.
+        write(&mut peer, &hello(CURRENT_VERSION.minor));
+        write(&mut peer, &listing(&[Level::NAME]));
+        client.poll().unwrap();
+        client.poll().unwrap();
+        assert_eq!(waiting(&mut peer), [ours()]);
+        assert_eq!(client.peer_supports::<Level>(), Some(true));
+
+        drop(peer);
+        // Chosen for the old peer: not replayed to the new one.
+        assert!(matches!(
+            client.send_feature(&Level(5)),
+            Err(ControlError::WouldBlock)
+        ));
+        let (mut peer, _) = listener.accept().unwrap();
+        assert_eq!(client.peer_supports::<Level>(), None);
+        assert_eq!(waiting(&mut peer), [hello(CURRENT_VERSION.minor)]);
+        // The new compositor is older: no list, no command.
+        write(&mut peer, &hello(FEATURES_MINOR - 1));
+        client.poll().unwrap();
+        assert_eq!(client.send_feature(&Level(5)).unwrap(), None);
+        assert_eq!(waiting(&mut peer), []);
+
+        // And back to a current one: our list goes out again.
+        drop(peer);
+        assert!(client.poll().is_err());
+        let (mut peer, _) = listener.accept().unwrap();
+        write(&mut peer, &hello(CURRENT_VERSION.minor));
+        client.poll().unwrap();
+        assert_eq!(waiting(&mut peer), [hello(CURRENT_VERSION.minor), ours()]);
     }
 }
