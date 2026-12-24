@@ -282,53 +282,62 @@ mod tests {
 
     type Chosen = Rc<RefCell<Vec<MonitorSwitchConfig>>>;
 
-    fn monitors() -> (Rc<Monitors>, Chosen) {
-        let chosen = Chosen::default();
-        let list = chosen.clone();
-        let m = Monitors::new(move |c| list.borrow_mut().push(c), || {});
-        (m, chosen)
+    /// With a main context of its own: timers left in the default one would run on the thread of
+    /// another test.
+    fn with(test: impl FnOnce(Rc<Monitors>, Chosen)) {
+        let context = glib::MainContext::new();
+        let run = || {
+            let chosen = Chosen::default();
+            let list = chosen.clone();
+            let m = Monitors::new(move |c| list.borrow_mut().push(c), || {});
+            test(m, chosen);
+        };
+        context.with_thread_default(run).unwrap();
     }
 
     #[test]
     fn one_monitor_has_nothing_to_switch() {
-        let (m, chosen) = monitors();
-        m.press(MOD_LOGO);
-        assert!(m.choice().is_none());
-        m.follow(true, true, Some(MonitorSwitchConfig::AllMirror));
-        m.press(MOD_LOGO);
-        // The one after what is in force.
-        assert_eq!(m.choice().unwrap().chosen, 1);
-        m.follow(false, true, None);
-        assert!(m.choice().is_none());
-        assert!(chosen.borrow().is_empty());
+        with(|m, chosen| {
+            m.press(MOD_LOGO);
+            assert!(m.choice().is_none());
+            m.follow(true, true, Some(MonitorSwitchConfig::AllMirror));
+            m.press(MOD_LOGO);
+            // The one after what is in force.
+            assert_eq!(m.choice().unwrap().chosen, 1);
+            m.follow(false, true, None);
+            assert!(m.choice().is_none());
+            assert!(chosen.borrow().is_empty());
+        });
     }
 
     #[test]
     fn letting_go_of_the_modifier_chooses() {
-        let (m, chosen) = monitors();
-        m.follow(true, false, Some(MonitorSwitchConfig::AllMirror));
-        m.press(MOD_LOGO);
-        m.press(MOD_LOGO);
-        assert_eq!(m.choice().unwrap().chosen, 0);
-        m.ask(Request::Focused(MOD_LOGO));
-        m.ask(Request::Held(MOD_LOGO));
-        assert!(chosen.borrow().is_empty());
-        m.ask(Request::Held(0));
-        assert_eq!(*chosen.borrow(), [MonitorSwitchConfig::AllMirror]);
-        assert!(m.choice().is_none());
+        with(|m, chosen| {
+            m.follow(true, false, Some(MonitorSwitchConfig::AllMirror));
+            m.press(MOD_LOGO);
+            m.press(MOD_LOGO);
+            assert_eq!(m.choice().unwrap().chosen, 0);
+            m.ask(Request::Focused(MOD_LOGO));
+            m.ask(Request::Held(MOD_LOGO));
+            assert!(chosen.borrow().is_empty());
+            m.ask(Request::Held(0));
+            assert_eq!(*chosen.borrow(), [MonitorSwitchConfig::AllMirror]);
+            assert!(m.choice().is_none());
+        });
     }
 
     #[test]
     fn escape_changes_nothing_and_a_click_chooses() {
-        let (m, chosen) = monitors();
-        m.follow(true, true, None);
-        m.press(MOD_LOGO);
-        m.ask(Request::Cancel);
-        assert!(m.choice().is_none() && chosen.borrow().is_empty());
-        m.press(MOD_LOGO);
-        m.ask(Request::Choose(9));
-        assert!(m.choice().is_some());
-        m.ask(Request::Choose(2));
-        assert_eq!(*chosen.borrow(), [MonitorSwitchConfig::External]);
+        with(|m, chosen| {
+            m.follow(true, true, None);
+            m.press(MOD_LOGO);
+            m.ask(Request::Cancel);
+            assert!(m.choice().is_none() && chosen.borrow().is_empty());
+            m.press(MOD_LOGO);
+            m.ask(Request::Choose(9));
+            assert!(m.choice().is_some());
+            m.ask(Request::Choose(2));
+            assert_eq!(*chosen.borrow(), [MonitorSwitchConfig::External]);
+        });
     }
 }
