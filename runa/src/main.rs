@@ -148,6 +148,7 @@ mod ibus;
 mod indicators;
 mod input;
 mod input_menu;
+mod input_settings;
 #[cfg(test)]
 mod input_tests;
 mod input_views;

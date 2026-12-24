@@ -10,7 +10,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use gio::prelude::*;
-use tuna_shell_control::gsettings::{self, settings};
+use tuna_shell_control::gsettings::settings;
 use tuna_shell_control::{CloseDialogResponse, CommandStatus, WindowAction};
 use tuna_shell_host::apps::{self, AppEntry};
 use tuna_shell_host::control::{
@@ -1003,12 +1003,12 @@ fn watch_settings(core: &Shared) {
 /// Keyboard layout, pointers and touchpad follow GNOME's settings, which the
 /// compositor hears about from its shell.
 fn watch_input_settings(core: &Shared) {
-    let all = Rc::new(gsettings::input_schemas());
+    let all = Rc::new(crate::input_settings::Watched::new());
     let send = {
         let (core, all) = (core.clone(), all.clone());
         move || {
             if let Some(control) = core.borrow_mut().control.as_mut() {
-                let _ = control.set_input_settings(gsettings::input_settings(&all, false));
+                let _ = control.set_input_settings(all.read());
             }
             // The compositor knows the layouts now, by their places.
             let input = core.borrow().input.clone();
@@ -1016,7 +1016,7 @@ fn watch_input_settings(core: &Shared) {
         }
     };
     send();
-    for s in all.iter().flatten() {
+    for s in all.all() {
         let send = send.clone();
         s.connect_changed(None, move |_, _| {
             let send = send.clone();

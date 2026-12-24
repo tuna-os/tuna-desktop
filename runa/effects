@@ -71,3 +71,53 @@ check "Alt+Super+= makes it stronger" has 's["magnifier"]["mag_factor"] == 3'
 agent key super+alt+8 >/dev/null
 check "Alt+Super+8 turns it off" has 'not s["magnifier"]["active"]'
 check "and the setting too" is_set $universal screen-magnifier-enabled false
+
+set_key org.tuna.shell.color-filter filter protanopia-correction
+check "a filter that is off changes no colours" has 's["color_filter"]["filter"] == "none"'
+set_key org.tuna.shell.color-filter enabled true
+check "one that is on does" has 's["color_filter"]["matrix"]'
+set_key org.tuna.shell.color-filter enabled false
+check "until it is turned off" has 's["color_filter"]["matrix"] is None'
+
+set_key org.tuna.shell.pointer shake-to-find true
+check "a shaken pointer is looked for" has 's["cursor"]["shake"]["enabled"]'
+agent hover 640,400 >/dev/null
+display=$(agent run printenv DISPLAY)
+for _ in 1 2 3 4 5 6; do
+    DISPLAY=$display xdotool mousemove 440 400 sleep 0.03 mousemove 640 400 sleep 0.03 \
+        mousemove 840 400 sleep 0.03 mousemove 640 400 sleep 0.03
+done
+check "and grows" has 's["cursor"]["shake"]["shakes"] > 0'
+set_key org.tuna.shell.pointer shake-to-find false
+check "until that is turned off" has 'not s["cursor"]["shake"]["enabled"]'
+
+open='s["overview_open"]'
+# The right Super key itself: xdotool finds the name on another key.
+right() { DISPLAY=$display xdotool key 134; }
+set_key org.gnome.mutter overlay-key Super_R
+check "the overview has the key the user chose" has 's["multitasking"]["overlay_key"] == "Super_R"'
+agent key Super_L >/dev/null
+never "the usual one does nothing" "$open"
+right
+check "the chosen one opens it" has "$open"
+right
+check "and closes it" has "not $open"
+set_key org.gnome.mutter overlay-key "''"
+check "it can have none" has 's["multitasking"]["overlay_keycodes"] == []'
+agent key Super_L >/dev/null
+never "then no key opens it" "$open"
+agent run gsettings reset org.gnome.mutter overlay-key >/dev/null
+check "and the usual one again" has '125 in s["multitasking"]["overlay_keycodes"]'
+
+big() {
+    agent run env TUNA_TEST_SIZE=1200x720 "$python" "$root/scripts/lib/tuna-test-window.py" "$1" \
+        >/dev/null 2>&1 &
+    apps+=($!)
+}
+wide() { has "any(w['app_id'] == 'tuna-test-$1' and w['rect'][2] $2 for w in s['windows'])"; }
+big Full
+check "a window that nearly fills the screen opens maximized" wide full "== 1280"
+set_key org.gnome.mutter auto-maximize false
+check "unless the user doesn't want that" has 'not s["multitasking"]["auto_maximize"]'
+big Free
+check "then it keeps its size" wide free "< 1280"
