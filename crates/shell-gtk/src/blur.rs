@@ -484,6 +484,9 @@ struct OverviewPalette {
     typing: Tint,
     /// The dash's hover and checked overlays: colour and alphas.
     highlight: ([u8; 3], [f64; 2]),
+    /// The focus and urgent launcher rings, where style.css's would not
+    /// show.
+    rings: Option<([u8; 3], [u8; 3])>,
 }
 
 /// White, the text of the dark overview styles.
@@ -504,6 +507,7 @@ impl OverviewStyle {
                 hover: tint([0xe6, 0xe6, 0xea], 0.8),
                 typing: tint([0xff, 0xff, 0xff], 0.85),
                 highlight: (DARK_TEXT, [0.08, 0.14]),
+                rings: Some(([0x1a, 0x5f, 0xb4], [0xa0, 0x40, 0x00])),
             },
             Self::Dark | Self::Transparent => {
                 let [fill, hover, typing] = if self == Self::Dark {
@@ -528,6 +532,7 @@ impl OverviewStyle {
                     hover,
                     typing,
                     highlight: (LIGHT_TEXT, [0.06, 0.1]),
+                    rings: None,
                 }
             }
         }
@@ -560,10 +565,18 @@ pub fn overview_style(
     })
 }
 
+/// Whether the component styles reach the dash: not one Tuna's `dash` key
+/// or Blur my Shell's `dash-to-dock blur` leaves unblurred, nor one made
+/// transparent (`style-dash-to-dock` 0), whose tint the parts' rules draw
+/// for its white dots.
+fn styles_dash(prefs: Prefs, transparent: bool) -> bool {
+    prefs.dash && !transparent
+}
+
 /// The rules of a component `style`, over the overview's backdrop at
 /// `brightness`. They need no `backdrop-filter`: the compositor has
 /// blurred what is behind.
-fn overview_css(style: OverviewStyle, brightness: f64) -> String {
+fn overview_css(style: OverviewStyle, brightness: f64, dash: bool) -> String {
     let palette = style.palette(brightness);
     let solid = |rgb| Tint { rgb, alpha: 1.0 }.css();
     let (highlight, [hover, checked]) = palette.highlight;
@@ -575,16 +588,35 @@ fn overview_css(style: OverviewStyle, brightness: f64) -> String {
         .css()
     };
     let search = ".tuna-overview-search entry.search";
-    let tile = ".overview-dash .dash-tile";
     let folder = ".tuna-overview-grid .grid-tile.app-folder";
-    format!(
+    let fill = palette.fill.css();
+    let over = palette.hover.css();
+    let text = solid(palette.text);
+    let mut css = format!(
         "{search} {{ background-color: {fill}; color: {text}; }}
 {search}:hover {{ background-color: {over}; color: {text}; }}
 {search}:not(.idle) {{ background-color: {typing}; color: {text}; }}
 {search} image,
 {search}:not(.idle) image,
 {search} text > placeholder {{ color: {text}; opacity: 1; }}
-.overview-dash,
+{folder} {{ background-color: {fill}; color: {text}; }}
+{folder}:hover,
+{folder}:focus-visible,
+{folder}.menu-open {{ background-color: {over}; }}
+",
+        typing = palette.typing.css(),
+    );
+    let tile = ".overview-dash .dash-tile";
+    if dash {
+        let part = |alpha| {
+            Tint {
+                rgb: palette.text,
+                alpha,
+            }
+            .css()
+        };
+        css.push_str(&format!(
+            ".overview-dash,
 .overview-dash.tuna-blur {{ background-color: {fill}; }}
 {tile} .overview-icon {{ background-color: transparent; color: {text}; }}
 {tile}:hover .overview-icon,
@@ -593,23 +625,28 @@ fn overview_css(style: OverviewStyle, brightness: f64) -> String {
 .overview-dash .app-grid-running-dot,
 .overview-dash .dock-indicator > box {{ background-color: {text}; }}
 .overview-dash .dash-separator {{ background-color: {separator}; }}
-{folder} {{ background-color: {fill}; color: {text}; }}
-{folder}:hover,
-{folder}:focus-visible,
-{folder}.menu-open {{ background-color: {over}; }}
+.overview-dash .dash-placeholder {{ background-color: {placeholder}; }}
 ",
-        fill = palette.fill.css(),
-        over = palette.hover.css(),
-        typing = palette.typing.css(),
-        text = solid(palette.text),
-        lit_hover = lit(hover),
-        lit_checked = lit(checked),
-        separator = Tint {
-            rgb: palette.text,
-            alpha: 0.2
+            lit_hover = lit(hover),
+            lit_checked = lit(checked),
+            separator = part(0.2),
+            placeholder = part(0.2),
+        ));
+    }
+    if let Some((focus, urgent)) = palette.rings {
+        let (focus, urgent) = (solid(focus), solid(urgent));
+        css.push_str(&format!(
+            "{search}:not(.idle) {{ box-shadow: inset 0 0 0 2px {focus}; }}
+{folder}:focus-visible {{ box-shadow: inset 0 0 0 2px {focus}; }}
+"
+        ));
+        if dash {
+            css.push_str(&format!(
+                "{tile} .launcher-entry.launcher-urgent {{ box-shadow: 0 0 0 2px {urgent}; }}\n"
+            ));
         }
-        .css(),
-    )
+    }
+    css
 }
 
 /// The parts' rules, then the overview components', which win over them.
@@ -1401,7 +1438,11 @@ impl ShellBlur {
             eprintln!("tuna-shell-gtk: overview component style: {components:?}");
         }
         let brightness = overview.map_or(1.0, |(_, milli)| f64::from(milli.min(1000)) / 1000.0);
-        let components = components.map(|style| overview_css(style, brightness));
+        let dash = styles_dash(
+            prefs,
+            crate::blur_my_shell::dash_transparent(self.bms.dash.as_ref()),
+        );
+        let components = components.map(|style| overview_css(style, brightness, dash));
         if let Some(rules) = sheet(parts, components, self.style.get().is_some()) {
             let provider = self.style.get_or_init(|| {
                 let provider = gtk::CssProvider::new();
@@ -2563,7 +2604,7 @@ mod tests {
 
     #[test]
     fn the_overview_component_rules_cover_the_search_dash_and_folders() {
-        let css = overview_css(OverviewStyle::Light, 1.0);
+        let css = overview_css(OverviewStyle::Light, 1.0, true);
         for selector in [
             ".tuna-overview-search entry.search {",
             ".tuna-overview-search entry.search:hover {",
@@ -2574,13 +2615,62 @@ mod tests {
             ".overview-dash .dash-tile:checked .overview-icon {",
             ".overview-dash .app-grid-running-dot",
             ".overview-dash .dash-separator {",
+            ".overview-dash .dash-placeholder {",
             ".tuna-overview-grid .grid-tile.app-folder {",
         ] {
             assert!(css.contains(selector), "{selector}");
         }
         assert!(css.contains("color: rgba(34, 34, 38, 1)"), "{css}");
         assert!(!css.contains("backdrop-filter"), "{css}");
-        assert!(overview_css(OverviewStyle::Dark, 1.0).contains("color: rgba(255, 255, 255, 1)"));
+        assert!(
+            overview_css(OverviewStyle::Dark, 1.0, true).contains("color: rgba(255, 255, 255, 1)")
+        );
+    }
+
+    /// A dash the user made transparent (`style-dash-to-dock` 0) or does
+    /// not blur keeps its own look: its white dots are kept readable by
+    /// the parts' tint, which a component fill would replace.
+    #[test]
+    fn the_overview_style_leaves_a_transparent_or_unblurred_dash_alone() {
+        assert!(styles_dash(ON, false));
+        assert!(!styles_dash(ON, true), "transparent dock");
+        assert!(!styles_dash(Prefs { dash: false, ..ON }, false), "no blur");
+        for style in [
+            OverviewStyle::Light,
+            OverviewStyle::Dark,
+            OverviewStyle::Transparent,
+        ] {
+            let css = overview_css(style, 1.0, false);
+            assert!(!css.contains("overview-dash"), "{style:?}: {css}");
+            assert!(!css.contains("dash-tile"), "{style:?}: {css}");
+            assert!(css.contains(".tuna-overview-search entry.search {"));
+            assert!(css.contains(".tuna-overview-grid .grid-tile.app-folder {"));
+        }
+    }
+
+    /// style.css's pale focus and urgent rings do not show on the light
+    /// fills, so the light style draws its own, at 3:1 over them.
+    #[test]
+    fn the_light_overview_style_keeps_its_rings_visible() {
+        let palette = OverviewStyle::Light.palette(1.0);
+        let (focus, urgent) = palette.rings.expect("light rings");
+        for ring in [focus, urgent] {
+            for fill in [palette.fill, palette.hover, palette.typing] {
+                let under = tinted(fill, [0.0; 3]);
+                let ratio = contrast(ring.map(|c| f64::from(c) / 255.0), under);
+                assert!(ratio >= 3.0, "{ring:?} on {fill:?}: {ratio}");
+            }
+        }
+        let css = overview_css(OverviewStyle::Light, 1.0, true);
+        for selector in [
+            ".tuna-overview-search entry.search:not(.idle) { box-shadow:",
+            ".tuna-overview-grid .grid-tile.app-folder:focus-visible { box-shadow:",
+            ".overview-dash .dash-tile .launcher-entry.launcher-urgent { box-shadow:",
+        ] {
+            assert!(css.contains(selector), "{selector}: {css}");
+        }
+        let dark = overview_css(OverviewStyle::Dark, 1.0, true);
+        assert!(!dark.contains("box-shadow"), "{dark}");
     }
 
     /// The component rules follow the parts' rules, so that they win over
