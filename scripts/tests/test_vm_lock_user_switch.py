@@ -417,7 +417,10 @@ class Lane(unittest.TestCase):
     def test_the_gate_follows_the_keyring_on_the_source_built_image_only(self):
         body = next(node for node in ast.parse(LANE.read_text()).body
                     if isinstance(node, ast.FunctionDef) and node.name == "run_lifecycle").body
-        keyring = next(i for i, node in enumerate(body) if "vm_lock_keyring" in ast.unparse(node))
+        switch = next(i for i, node in enumerate(body) if "vm_lock_user_switch" in ast.unparse(node))
+        self.assertIn("prove_lock_keyring(", ast.unparse(body[switch - 1]))
+        # The guard, or the unguarded import and its call.
+        statements = body[switch:switch + (2 if isinstance(body[switch], ast.ImportFrom) else 1)]
         for published in (True, False):
             ran, rows = [], []
             scope = dict.fromkeys(("qmp", "agent", "evidence", "record"))
@@ -428,7 +431,7 @@ class Lane(unittest.TestCase):
                 args[4]()
                 ran.append(args[5])
             with self.subTest(published=published), patch("vm_lock_user_switch.run", run):
-                exec(compile(ast.Module(body=[body[keyring + 1]], type_ignores=[]), str(LANE), "exec"), scope)
+                exec(compile(ast.Module(body=statements, type_ignores=[]), str(LANE), "exec"), scope)
                 self.assertEqual((ran, rows), ([], []) if published else (["clock"], ["Switch User…"]))
 
 
