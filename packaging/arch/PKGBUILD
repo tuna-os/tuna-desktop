@@ -173,6 +173,10 @@ package() {
         "$pkgdir/usr/share/applications/org.tuna.Extensions.desktop"
     install -Dm0644 "$root/share/gnome-shell/search-providers/org.tuna.Extensions.search-provider.ini" \
         "$pkgdir/usr/share/gnome-shell/search-providers/org.tuna.Extensions.search-provider.ini"
+    install -Dm0644 "$root/share/applications/org.tuna.CloudDrive.desktop" \
+        "$pkgdir/usr/share/applications/org.tuna.CloudDrive.desktop"
+    install -Dm0644 "$root/share/gnome-shell/search-providers/org.tuna.CloudDrive.search-provider.ini" \
+        "$pkgdir/usr/share/gnome-shell/search-providers/org.tuna.CloudDrive.search-provider.ini"
     install -Dm0644 "$root/share/dbus-1/services/org.tuna.Extensions.service" \
         "$pkgdir/usr/share/dbus-1/services/org.tuna.Extensions.service"
     # Extension ports (docs/extension-ports.md): one binary and manifest
