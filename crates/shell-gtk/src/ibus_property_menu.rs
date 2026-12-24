@@ -5,82 +5,21 @@ use gtk::prelude::*;
 use gtk::{gio, glib};
 use gtk4 as gtk;
 use std::cell::{Cell, RefCell};
-use std::fs::File;
-use std::os::unix::fs::MetadataExt;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
-use tuna_ibus::engines::{parse_engine, parse_engines, EngineDesc};
+use tuna_ibus::engines::{parse_engine, parse_engines};
 use tuna_ibus::ibus_properties::{self as wire, Kind, Properties, Property, Token};
 use unicode_segmentation::UnicodeSegmentation;
 
+use crate::ibus_daemon::{
+    answers, trusted_sender, Activations, Peer, Settled, ACTIVATION_TIMEOUT, DIRECT_SENDER,
+};
 use crate::input_sources::Engines;
 
 const PANEL: &str = "org.freedesktop.IBus.Panel";
 const PANEL_PATH: &str = "/org/freedesktop/IBus/Panel";
 const IBUS: &str = "org.freedesktop.IBus";
 const IBUS_PATH: &str = "/org/freedesktop/IBus";
-const DIRECT_SENDER: &str = "org.freedesktop.DBus";
-/// ibusManager.js `_MAX_INPUT_SOURCE_ACTIVATION_TIME`, ms.
-const ACTIVATION_TIMEOUT: i32 = 4000;
-
-/// Held expected executable, matched to SO_PEERCRED on the actual bus socket.
-/// PATH is user environment: this is provenance, not a same-user sandbox.
-struct Peer {
-    expected: File,
-    pid: i32,
-    start: u64,
-}
-fn process_start(pid: i32) -> Option<u64> {
-    let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
-    stat.rsplit_once(')')?
-        .1
-        .split_whitespace()
-        .nth(19)?
-        .parse()
-        .ok()
-}
-fn same_file(a: &File, b: &File) -> bool {
-    let (Ok(a), Ok(b)) = (a.metadata(), b.metadata()) else {
-        return false;
-    };
-    a.dev() == b.dev() && a.ino() == b.ino()
-}
-fn expected_daemon() -> Option<File> {
-    // GLib resolves the first executable on PATH with its normal permission
-    // checks. Resolve symlinks, then hold the exact file; no basename fallback.
-    File::open(std::fs::canonicalize(glib::find_program_in_path("ibus-daemon")?).ok()?).ok()
-}
-impl Peer {
-    fn bind(conn: &gio::DBusConnection) -> Option<Self> {
-        let socket = conn
-            .stream()
-            .downcast::<gio::SocketConnection>()
-            .ok()?
-            .socket();
-        let credentials = socket.credentials().ok()?;
-        // GCredentials of this process carry geteuid() (gcredentials.c).
-        if credentials.unix_user().ok()? != gio::Credentials::new().unix_user().ok()? {
-            return None;
-        }
-        let pid = credentials.unix_pid().ok()?;
-        if pid <= 0 {
-            return None;
-        }
-        let expected = expected_daemon()?;
-        let start = process_start(pid)?;
-        let peer = Self {
-            expected,
-            pid,
-            start,
-        };
-        peer.live().then_some(peer)
-    }
-    fn live(&self) -> bool {
-        process_start(self.pid) == Some(self.start)
-            && File::open(format!("/proc/{}/exe", self.pid))
-                .is_ok_and(|actual| same_file(&self.expected, &actual))
-    }
-}
 
 #[derive(Clone)]
 struct Refresh {
@@ -108,47 +47,6 @@ fn admit_refresh_reply(current: bool, refresh: &Refresh, fail: impl FnOnce()) ->
         return false;
     }
     true
-}
-
-/// The latest `SetGlobalEngine`: a newer one supersedes it.
-#[derive(Default)]
-struct Activations {
-    wanted: Option<String>,
-    sent: u64,
-    settled: bool,
-}
-/// What to do about the reply to one `SetGlobalEngine`.
-#[derive(Debug, PartialEq, Eq)]
-enum Settled {
-    Done,
-    /// The engine did not start: use the pass-through one (`_setEngine`).
-    FallBack,
-    /// An older engine took effect after the wanted one: ask again.
-    Again(String),
-}
-impl Activations {
-    fn begin(&mut self, engine: &str) -> u64 {
-        self.wanted = Some(engine.to_owned());
-        self.sent += 1;
-        self.settled = false;
-        self.sent
-    }
-    fn reply(&mut self, id: u64, ok: bool) -> Settled {
-        if id != self.sent {
-            // IBus cancels the older call when both are for one input
-            // context; the focus can move between them.
-            return match &self.wanted {
-                Some(wanted) if ok && self.settled => Settled::Again(wanted.clone()),
-                _ => Settled::Done,
-            };
-        }
-        self.settled = true;
-        if ok || self.wanted.as_deref() == Some(crate::input_sources::XKB_ENGINE) {
-            Settled::Done
-        } else {
-            Settled::FallBack
-        }
-    }
 }
 
 /// Told IBus's answer about every engine asked for ([`Engines`]), or `None`
@@ -1156,17 +1054,6 @@ fn panel_owner_changed(model: &mut Properties, ours: bool) {
 fn engine_name(value: &glib::Variant) -> Option<String> {
     parse_engine(value).map(|engine| engine.name)
 }
-/// The description of each of `ids` among the engines `found`.
-fn answers(ids: &[String], found: Vec<EngineDesc>) -> Engines {
-    let mut answers: Engines = ids.iter().map(|id| (id.clone(), None)).collect();
-    for engine in found {
-        if let Some(answer) = answers.get_mut(&engine.name) {
-            *answer = Some(engine);
-        }
-    }
-    answers
-}
-
 fn same_owner(
     current_epoch: u64,
     captured_epoch: u64,
@@ -1174,10 +1061,6 @@ fn same_owner(
     expected: &str,
 ) -> bool {
     current_epoch == captured_epoch && current == Some(expected)
-}
-
-fn trusted_sender(peer: Option<&Peer>, sender: Option<&str>) -> bool {
-    sender == Some(DIRECT_SENDER) && peer.is_some_and(Peer::live)
 }
 
 /// GTK's AT-SPI bridge gives GtkCheckButton no Action (only GtkButton,
@@ -1202,12 +1085,6 @@ pub(crate) fn expose_toggle_action(button: &gtk::CheckButton) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    #[test]
-    fn own_credentials_carry_the_effective_uid_peer_bind_compares() {
-        // SAFETY: geteuid(2) has no preconditions.
-        let euid = unsafe { libc::geteuid() };
-        assert_eq!(gio::Credentials::new().unix_user().ok(), Some(euid));
-    }
 
     #[test]
     fn own_panel_signal_after_ibus_resent_graph_keeps_it_and_loss_clears_it() {
@@ -1285,55 +1162,6 @@ mod tests {
         assert!(refresh.timeout_ms().is_some_and(|ms| ms > 0 && ms <= 2000));
         refresh.deadline = Instant::now() - Duration::from_millis(1);
         assert_eq!(refresh.timeout_ms(), None);
-    }
-    #[test]
-    fn held_executable_and_process_start_are_required_not_basename() {
-        let pid = std::process::id() as i32;
-        let expected = File::open(format!("/proc/{pid}/exe")).unwrap();
-        let mut peer = Peer {
-            expected,
-            pid,
-            start: process_start(pid).unwrap(),
-        };
-        assert!(peer.live());
-        assert!(trusted_sender(Some(&peer), Some(DIRECT_SENDER)));
-        assert!(!trusted_sender(Some(&peer), Some(":1.99")));
-        assert!(!trusted_sender(Some(&peer), Some(IBUS)));
-        assert!(!trusted_sender(Some(&peer), None));
-        assert!(!trusted_sender(None, Some(DIRECT_SENDER)));
-        peer.start += 1;
-        assert!(!peer.live());
-        peer.start -= 1;
-        peer.expected = tempfile::tempfile().unwrap();
-        assert!(!peer.live());
-        assert!(!trusted_sender(Some(&peer), Some(DIRECT_SENDER)));
-    }
-    #[test]
-    fn dead_peer_and_missing_process_never_admit_callbacks() {
-        let expected = File::open("/proc/self/exe").unwrap();
-        let peer = Peer {
-            expected,
-            pid: -1,
-            start: 1,
-        };
-        assert!(!peer.live());
-        assert!(!trusted_sender(Some(&peer), Some(DIRECT_SENDER)));
-    }
-    #[test]
-    fn a_newer_engine_supersedes_an_older_reply_and_failure_falls_back() {
-        let xkb = crate::input_sources::XKB_ENGINE;
-        let mut a = Activations::default();
-        let (first, second) = (a.begin("x"), a.begin("y"));
-        // The older call was cancelled, or finished before the newer one.
-        assert_eq!(a.reply(first, false), Settled::Done);
-        assert_eq!(a.reply(second, true), Settled::Done);
-        // The older one took effect last.
-        assert_eq!(a.reply(first, true), Settled::Again("y".into()));
-        let third = a.begin("x");
-        assert_eq!(a.reply(third, false), Settled::FallBack);
-        // Nothing to fall back to: no endless retry.
-        let fallback = a.begin(xkb);
-        assert_eq!(a.reply(fallback, false), Settled::Done);
     }
 
     fn engine_desc(name: &str) -> glib::Variant {
