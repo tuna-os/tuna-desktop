@@ -40,6 +40,7 @@ session-user GTK fixtures it launches from this same file:
   --portal-session OP [ARG]  session-bus helper for V-CAPTIVE-PORTAL
   --sound-client NONCE       a GTK3 client for V-SOUND-FEEDBACK: on SIGUSR1 it
                              shows a message dialog, and plays nothing itself
+  --search-user-keys         which of gates-search's SEARCH_KEYS the user has set
   --search-provider NONCE    the search providers of the J-SEARCH-COMPOSE-*
                              gates (scripts/lib/vm_search_gates.py), one bus
                              name each: fixed results after fixed delays, every
@@ -125,6 +126,7 @@ DCONF_DB_DIR = pathlib.Path("/etc/dconf/db/tuna-vm-lockdown.d")
 DCONF_DB_FILE = pathlib.Path("/etc/dconf/db/tuna-vm-lockdown")
 # Fixed names of the app-grid fixtures and what notify-send may be handed.
 APPS_DIR = pathlib.Path(OWNER.pw_dir) / ".local" / "share" / "applications"
+ICONS_DIR = pathlib.Path(OWNER.pw_dir) / ".local" / "share" / "icons"
 SEARCH_DIR = pathlib.Path(OWNER.pw_dir) / ".local" / "share" / "gnome-shell" / "search-providers"
 SEARCH_SYSTEM_DATA = tuple(map(pathlib.Path, ("/usr/share", "/usr/local/share", "/var/lib/flatpak/exports/share")))
 PAGE_APPS = 30
@@ -189,7 +191,14 @@ SEARCH_IFACE = "org.gnome.Shell.SearchProvider2"
 SEARCH_SCHEMA = "org.gnome.desktop.search-providers"
 SEARCH_ROLES = ("burst", "dead", "empty", "stuck", "tail", "zlate")
 SEARCH_APPS = {"burst": "Vmdedup Burst", **{r: f"Vmsource {r.title()}" for r in SEARCH_ROLES if r != "burst"},
-               **{f"tile{n}": f"Vmcompose Tile {n}" for n in range(1, 9)}, "slowtile": "Vmstuck Tile"}
+               **{f"tile{n}": f"Vmcompose Tile {n}" for n in range(1, 9)}, "slowtile": "Vmstuck Tile",
+               "icontile": "Vmicon Tile"}
+# V-SEARCH-DISABLE-EXTERNAL and V-ICON-THEME: each key's schema. `start` keeps
+# the user's values here, until `stop` has put them back.
+SEARCH_KEYS = {"disable-external": SEARCH_SCHEMA, "icon-theme": "org.gnome.desktop.interface"}
+SEARCH_SAVED = pathlib.Path("/run/tuna-vm-search.json")
+# The icon the fixture theme draws in solid magenta, and `icontile`'s own.
+SEARCH_ICON = "applications-system"
 # query: {role: (results, seconds before the answer)}; any other answer is
 # empty and immediate, so the queries typed on the way to one find nothing.
 SEARCH_PLAN = {
@@ -683,6 +692,11 @@ def screensaver_user_keys():
     from gi.repository import Gio
     settings = Gio.Settings.new(SCREENSAVER_SCHEMA)
     return [name for name in SCREENSAVER if settings.get_user_value(name) is not None]
+
+
+def search_user_keys():
+    from gi.repository import Gio
+    return [name for name, schema in SEARCH_KEYS.items() if Gio.Settings.new(schema).get_user_value(name) is not None]
 
 
 def notify_monitor(key):
@@ -1519,8 +1533,56 @@ def search_files(key):
             f"ObjectPath=/org/tuna/VmSearch/{role}\nVersion=2\n")
     for name, title in SEARCH_APPS.items():
         files[APPS_DIR / f"{prefix}-{name}.desktop"] = (
-            f"[Desktop Entry]\nType=Application\nName={title}\nExec=true\nTerminal=false\n")
+            f"[Desktop Entry]\nType=Application\nName={title}\nExec=true\nTerminal=false\n"
+            + (f"Icon={SEARCH_ICON}\n" if name == "icontile" else ""))
+    # The nested proof's TunaProofIcons (scripts/tuna-gtk-shell-proof).
+    theme = ICONS_DIR / search_theme(key)
+    files[theme / "index.theme"] = (
+        f"[Icon Theme]\nName={theme.name}\nComment=Tuna Desktop VM fixture\nInherits=Adwaita,hicolor\n"
+        "Directories=scalable/apps\n\n[scalable/apps]\nContext=Applications\nType=Scalable\nSize=96\n"
+        "MinSize=8\nMaxSize=512\n")
+    files[theme / "scalable" / "apps" / f"{SEARCH_ICON}.svg"] = (
+        '<svg xmlns="http://www.w3.org/2000/svg" width="96" height="96">'
+        '<rect width="96" height="96" fill="#ff00ff"/></svg>\n')
     return files
+
+
+def search_theme(key):
+    return f"tuna-vm-gates-{key}-icons"
+
+
+def search_save():
+    """Keep each key's value and whether the user set it, and whether the
+    fixture makes ICONS_DIR. What an unfinished run kept is still the original."""
+    if SEARCH_SAVED.exists():
+        return
+    user = json.loads(call_user(sys.executable, SELF, "--search-user-keys"))
+    SEARCH_SAVED.write_text(json.dumps({
+        "keys": {name: {"value": call_user("gsettings", "get", schema, name), "user": name in user}
+                 for name, schema in SEARCH_KEYS.items()},
+        "made_icons_dir": not ICONS_DIR.exists()}))
+
+
+def search_setting(action, key, name=None, value=None):
+    """Set one of SEARCH_KEYS to the gates' only value for it, or put back
+    what the user had: their value, or a reset for a key they never set."""
+    if name not in SEARCH_KEYS or not SEARCH_SAVED.exists():
+        raise ValueError("invalid search setting request")
+    schema = SEARCH_KEYS[name]
+    if action == "set" and value == {"disable-external": "true", "icon-theme": search_theme(key)}[name]:
+        call_user("gsettings", "set", schema, name, value if name == "disable-external" else repr(value))
+        return {name: call_user("gsettings", "get", schema, name)}
+    if action != "restore" or value is not None:
+        raise ValueError(f"invalid {name} request")
+    saved = json.loads(SEARCH_SAVED.read_text())["keys"][name]
+    if saved["user"]:
+        call_user("gsettings", "set", schema, name, saved["value"])
+    else:
+        call_user("gsettings", "reset", schema, name)
+    now = call_user("gsettings", "get", schema, name)
+    if now != saved["value"]:
+        raise RuntimeError(f"{name} is {now} after its restore, not {saved['value']}")
+    return {name: now}
 
 
 def other_search_providers():
@@ -1534,17 +1596,21 @@ def other_search_providers():
     return sorted(ident for ident in found if re.fullmatch(r"[A-Za-z0-9._-]+", ident))
 
 
-def search(action, key):
-    """The J-SEARCH-COMPOSE-* fixture: provider files, apps and GNOME's own
-    provider keys, as the session user holds them."""
+def search(action, key, *args):
+    """The fixture of scripts/lib/vm_search_gates.py: provider files, apps, an
+    icon theme and GNOME's own keys, as the session user holds them."""
     log = search_log(key)
+    if action in ("set", "restore"):
+        return search_setting(action, key, *args)
+    if args:
+        raise ValueError("unexpected search arguments")
     if action == "start":
-        ensure_user_dir(SEARCH_DIR)
-        ensure_user_dir(APPS_DIR)
+        search_save()
         spawn_user(sys.executable, SELF, "--search-provider", key)
         wait_for(lambda: any('"ready"' in line for line in private_lines(log)), 30,
                  "the search providers never took their bus names")
         for path, text in search_files(key).items():
+            ensure_user_dir(path.parent)
             fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o644)
             with os.fdopen(fd, "w") as stream:
                 stream.write(text)
@@ -1552,7 +1618,7 @@ def search(action, key):
         others = other_search_providers()
         call_user("gsettings", "set", SEARCH_SCHEMA, "disabled", str(others) if others else "@as []")
         call_user("gsettings", "set", SEARCH_SCHEMA, "sort-order", f"['tuna-vm-gates-{key}-search-zlate.desktop']")
-        return {"disabled": others}
+        return {"disabled": others, "icon_theme": search_theme(key)}
     if action == "read":
         return {"events": [json.loads(line) for line in private_lines(log)], "now": time.monotonic()}
     if action == "drop":
@@ -1570,16 +1636,31 @@ def search(action, key):
             return {"bus_name": search_bus_name("dead", key), "error": error.stderr.strip()[:300]}
         raise RuntimeError("the dead provider still answers")
     if action == "stop":
+        # First, and whatever is left of the files: the user's own two keys.
+        errors, saved = [], json.loads(SEARCH_SAVED.read_text()) if SEARCH_SAVED.exists() else None
+        for name in SEARCH_KEYS if saved else ():
+            try:
+                search_setting("restore", key, name)
+            except (subprocess.SubprocessError, RuntimeError) as error:
+                errors.append(f"{name}: {error}")
         present = [path for path in search_files(key) if path.exists()]
-        if not present and not log.exists():
+        theme = ICONS_DIR / search_theme(key)
+        if saved is None and not present and not log.exists() and not theme.exists():
             return {"stopped": [], "removed": 0}
         stopped = terminate([pid for pid in user_pids(key) if b"--search-provider"
                              in pathlib.Path(f"/proc/{pid}/cmdline").read_bytes().split(b"\0")], "search providers")
         for path in present:
             path.unlink()
+        if theme.exists():
+            shutil.rmtree(theme)
+        if saved and saved["made_icons_dir"] and ICONS_DIR.exists() and not any(ICONS_DIR.iterdir()):
+            ICONS_DIR.rmdir()
         for name in ("disabled", "sort-order"):
             call_user("gsettings", "reset", SEARCH_SCHEMA, name)
         log.unlink(missing_ok=True)
+        if errors:
+            raise RuntimeError(f"settings not restored: {'; '.join(errors)}")
+        SEARCH_SAVED.unlink(missing_ok=True)
         return {"stopped": stopped, "removed": len(present)}
     raise ValueError("unknown search action")
 
@@ -3140,7 +3221,7 @@ def touchpad(step):
 def stop(key):
     """Retire every fixture of this nonce, the tray stub, the notification
     monitor and waiters, the captive-portal stub, the sound client and recorder,
-    the search providers with their files and settings, the background pictures,
+    the search providers with their files, icon theme and settings, the background pictures,
     and the app-grid entries; confirm absence."""
     stopped = []
     for role, value in fixtures(key).items():
@@ -3194,6 +3275,9 @@ def main():
         return
     if sys.argv[1:] == ["--screensaver-user-keys"]:
         print(json.dumps(screensaver_user_keys()))
+        return
+    if sys.argv[1:] == ["--search-user-keys"]:
+        print(json.dumps(search_user_keys()))
         return
     if len(sys.argv) == 3 and sys.argv[1] == "--notify-monitor":
         notify_monitor(nonce(sys.argv[2]))
@@ -3259,7 +3343,7 @@ def main():
     elif action == "gates-portal":
         result = portal(args[0], nonce(args[1]))
     elif action == "gates-search":
-        result = search(args[0], nonce(args[1]))
+        result = search(args[0], nonce(args[1]), *args[2:])
     elif action == "gates-sound":
         result = sound(args[0], nonce(args[1]), *args[2:])
     elif action == "gates-profile":
