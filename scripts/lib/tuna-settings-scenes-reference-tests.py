@@ -9,6 +9,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+import xml.etree.ElementTree as ET
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -249,6 +250,13 @@ console.log(JSON.stringify(litPixels(image)));
 
 
 class Fixtures(unittest.TestCase):
+    def test_session_manager_answers_that_restart_and_power_off_are_available(self):
+        # GNOME Shell 51 reads ActionAvailability (u) from both; 3 is available.
+        methods = {method.get("name"): [(arg.get("direction"), arg.get("type")) for arg in method]
+                   for method in ET.fromstring(FIXTURES["SESSION_XML"]).iter("method")}
+        self.assertEqual(methods, {"CanShutdown": [("out", "u")], "CanReboot": [("out", "u")]})
+        self.assertEqual(FIXTURES["SESSION_REPLY"], ("(u)", (3,)))
+
     def test_install_writes_providers_apps_and_the_theme(self):
         with tempfile.TemporaryDirectory() as tmp:
             data = Path(tmp)
