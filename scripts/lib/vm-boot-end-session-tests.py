@@ -25,6 +25,7 @@ loader.exec_module(lane)
 import vm_background_persist  # noqa: E402
 import vm_custom_shortcuts  # noqa: E402
 import vm_focus_persist  # noqa: E402
+import vm_notify_persist  # noqa: E402
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tests"))
 from test_vm_custom_shortcuts import Guest as FakeSettings  # noqa: E402
 
@@ -1603,6 +1604,9 @@ class ConfirmedPowerGates(unittest.TestCase):
                 def after(self, agent):
                     self.steps.append(("after", guest.boot, dict(guest.focus_keys)))
 
+                def recover(self, agent):
+                    self.steps.append(("recover", guest.boot, dict(guest.focus_keys)))
+
                 def finish(self):
                     self.record(gate, True, "stand-in")
                     guest.shortcut_steps[gate] = self.steps
@@ -1632,6 +1636,7 @@ class ConfirmedPowerGates(unittest.TestCase):
                     patch.object(lane.guest_agent, "GuestAgent", connect), \
                     patch.object(vm_background_persist, "BackgroundPersist", BackgroundPersistStub), \
                     patch.object(vm_custom_shortcuts, "time", guest), \
+                    patch.object(vm_notify_persist, "NotifyPersist", stand_in("V-NOTIFY-PERSIST")), \
                     patch.dict(vm_custom_shortcuts.__dict__, settings_gates), \
                     patch.object(lane, "await_login", lambda agent, _deadline: (agent.logged_in, None)):
                 lane.run_confirmed_power_gates(guest, "unused.sock", out, serial, guest, record, published=published)
@@ -1640,7 +1645,7 @@ class ConfirmedPowerGates(unittest.TestCase):
         guest.focus_report = focus
         self.assertEqual(set(recorded), {*lane.CONFIRMED_POWER_GATES, "V-PRIVACY-PERSIST", "V-DATETIME-PERSIST",
                                          "V-WORKSPACES-PERSIST", "V-FOCUS-PERSIST", "V-BACKGROUND-PERSIST",
-                                         "V-CUSTOM-SHORTCUTS", "V-NUMLOCK-PERSIST"})
+                                         "V-CUSTOM-SHORTCUTS", "V-NUMLOCK-PERSIST", "V-NOTIFY-PERSIST"})
         return guest, recorded, evidence
 
     def test_both_gates_pass_from_the_session_lockdown_left_logged_in(self):
@@ -1768,6 +1773,17 @@ class ConfirmedPowerGates(unittest.TestCase):
                 if removed:
                     self.assertEqual(vm_custom_shortcuts.mine({"shortcuts": guest.settings_app.shortcuts}), [])
                     self.assertFalse(guest.settings_app.installed)
+
+    def test_notification_keys_span_the_restart_with_the_users_own_focus_policy(self):
+        """#348: notifications are sent in the next session once the focus
+        gate put the user's policy back; with no next session, the fixtures
+        are removed in the one left."""
+        guest, _, _ = self.drive()
+        self.assertEqual(guest.shortcut_steps["V-NOTIFY-PERSIST"],
+                         [("before", 2, FOCUS_ORIGINAL), ("after", 3, FOCUS_ORIGINAL)])
+        guest, _, _ = self.drive("logind-refused")
+        self.assertEqual([step[:2] for step in guest.shortcut_steps["V-NOTIFY-PERSIST"]],
+                         [("before", 2), ("recover", 2)])
 
     def test_each_focus_persistence_fault_fails_that_gate_alone(self):
         """The user's values come back, whatever failed and whichever
