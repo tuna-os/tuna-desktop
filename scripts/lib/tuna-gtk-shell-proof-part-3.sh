@@ -2043,7 +2043,43 @@ cstate ".focused == $scroll_probe and (.focused_strip_floating | not) and .focus
 strip_whole "tiled column whole" || fail G-SCROLL-FLOAT "the tiled column is not whole on screen"
 [ "$(jq -r --argjson id "$scroll_probe" '.strip_offset as $v | .windows[] | select(.id == $id) | (.rect[0] + $v | round)' "$CSTATE")" -eq "$probe_x" ] ||
     fail G-SCROLL-FLOAT "the tiled window is not right of the column focused last"
-pass G-SCROLL-FLOAT "Super+Ctrl+V floats the focused column over the strip, scrolling the strip leaves it in place, Super+Ctrl+Shift+V moves focus between them, and the window menu's Tile puts it back in the strip"
+# niri's right click during a move: drag the probe with Super held from its
+# middle to $1,$2, toggling on the way where it drops.
+float_drag() {
+    float_from="$(jq -r '.focused_rect | "\(.[0] + (.[2] / 2 | floor)) \(.[1] + (.[3] / 2 | floor))"' "$CSTATE")"
+    xdotool mousemove --window "$WID" "${float_from% *}" "${float_from#* }" keydown Super_L mousedown 1
+    sleep 0.3
+    xdotool mousemove --window "$WID" $((${float_from% *} - 20)) $((${float_from#* } + 20))
+    sleep 0.3
+    xdotool click 3
+    sleep 0.3
+    xdotool mousemove --window "$WID" "$1" "$2"
+    sleep 0.5
+    xdotool mouseup 1 keyup Super_L
+}
+float_drag $((WIDTH / 2)) $((HEIGHT / 2))
+cstate ".focused == $scroll_probe and .focused_strip_floating" "right click in a drag floats the probe" ||
+    fail G-SCROLL-FLOAT "a right click during a Super+drag did not float the column: $(jq -c '{focused, focused_strip_floating, focused_rect}' "$CSTATE")"
+sleep 1
+scrot "$ARTIFACTS/24k-scroll-float-drag.png" >/dev/null
+# Back at the parent column's edge that is in view, half its height down, so
+# that it lands as a column of its own.
+float_edge="$(jq -r --argjson id "$scroll_parent" '.windows[] | select(.id == $id) | .rect | if .[0] >= 48 then .[0] - 8 else .[0] + .[2] + 8 end' "$CSTATE")"
+float_drag "$float_edge" $((HEIGHT / 2))
+cstate ".focused == $scroll_probe and (.focused_strip_floating | not) and .focused_rect[2:] == ($windowed_rect | .[2:])" "right click in a drag tiles the probe" ||
+    fail G-SCROLL-FLOAT "a right click during a Super+drag did not put the window back in the strip: $(jq -c '{focused, focused_strip_floating, focused_rect}' "$CSTATE")"
+# Right of its parent again, wherever it landed, for the checks below.
+xdotool key super+ctrl+v
+cstate ".focused == $scroll_probe and .focused_strip_floating" "probe floats before it goes back" ||
+    fail G-SCROLL-FLOAT "Super+Ctrl+V did not float the dropped column"
+sleep 1
+xdotool key super+ctrl+v
+cstate ".focused == $scroll_probe and (.focused_strip_floating | not) and .focused_rect[2:] == ($windowed_rect | .[2:])" "probe back in the strip" ||
+    fail G-SCROLL-FLOAT "Super+Ctrl+V did not put the window back in the strip"
+strip_whole "probe column whole after the drags" || fail G-SCROLL-FLOAT "the column is not whole on screen after the drags"
+[ "$(jq -r --argjson id "$scroll_probe" '.strip_offset as $v | .windows[] | select(.id == $id) | (.rect[0] + $v | round)' "$CSTATE")" -eq "$probe_x" ] ||
+    fail G-SCROLL-FLOAT "the window is not right of its parent column after the drags"
+pass G-SCROLL-FLOAT "Super+Ctrl+V floats the focused column over the strip, scrolling the strip leaves it in place, Super+Ctrl+Shift+V moves focus between them, the window menu's Tile puts it back in the strip, and a right click during a Super+drag switches it between the two"
 scroll_preset_w="$(jq -r '.focused_rect[2]' "$CSTATE")"
 scroll_request 3 maximize
 strip_whole "maximize kept a column" || fail G-SCROLL-LAYOUTS "maximize escaped the strip"

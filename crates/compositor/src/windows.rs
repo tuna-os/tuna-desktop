@@ -169,6 +169,9 @@ struct ManagedWindow {
     /// sent when the window left a managed layout unplaced: until then
     /// its buffer still has the managed layout's size.
     awaits_own_size: bool,
+    /// Where the user dropped the window in the floating layer before it
+    /// had a size there: it is placed at the drop, not automatically.
+    float_drop: Option<FloatDrop>,
     /// Hidden (GNOME's minimize): off the screen and out of focus, still
     /// in the overview and Alt+Tab; activating it brings it back.
     minimized: bool,
@@ -279,6 +282,16 @@ pub enum Snap {
     Maximize,
     /// An edge or corner: tile that half or quarter.
     Tile(TileSide),
+}
+
+impl Snap {
+    /// The part of the work area `work` a window snapped here fills.
+    fn area(self, work: Rectangle<i32, Logical>) -> Rectangle<i32, Logical> {
+        match self {
+            Self::Maximize => work,
+            Self::Tile(side) => half_of(work, side),
+        }
+    }
 }
 
 /// Where a window dropped with the pointer at `pos` snaps on an output
@@ -901,6 +914,12 @@ enum PointerGrab {
         pointer_start: Point<f64, Logical>,
         geometry_start: Rectangle<i32, Logical>,
         slot: StripSlot,
+        /// Whether the drop leaves the window in the floating layer,
+        /// which a right click toggles (#1668). Nothing changes layer
+        /// before the drop.
+        to_floating: bool,
+        /// The layout the window had before the move.
+        layout_start: WindowLayout,
     },
     StripResize {
         owner: StripPointer,
@@ -915,9 +934,14 @@ enum PointerGrab {
     /// Move: the window follows the pointer from where the drag began.
     /// `keyboard` marks mutter's keyboard move (Alt+F7, the window
     /// menu's Move): the arrow keys move it too. `origin` is where the
-    /// window was when the move began, for Escape.
+    /// window was when the move began, for Escape. `button` holds a
+    /// pointer move; `layout_start` and `floating_start` are the window's
+    /// layout and floating rectangle before it.
     Move {
         id: u64,
+        button: Option<u32>,
+        layout_start: WindowLayout,
+        floating_start: Rectangle<i32, Logical>,
         pointer_start: Point<f64, Logical>,
         loc_start: Point<i32, Logical>,
         origin: Point<i32, Logical>,
@@ -952,6 +976,36 @@ enum StripSlot {
     Leaving,
     /// Given up: the strip is laid out without the window.
     Left,
+}
+
+/// A strip move let go over the floating layer: the window as it was held,
+/// and the pointer.
+#[derive(Debug, Clone, Copy)]
+struct FloatDrop {
+    held: Rectangle<i32, Logical>,
+    point: Point<f64, Logical>,
+}
+
+impl FloatDrop {
+    /// The window's rectangle at its floating `size`: the pointer keeps
+    /// its place across the width, and its distance from the top as far as
+    /// the window reaches.
+    fn at(self, size: Size<i32, Logical>) -> Rectangle<i32, Logical> {
+        if size == self.held.size {
+            return self.held;
+        }
+        let from = self.point - self.held.loc.to_f64();
+        let across = from.x / f64::from(self.held.size.w.max(1));
+        let down = from.y.min(f64::from((size.h - 1).max(0)));
+        Rectangle::new(
+            (
+                (self.point.x - across * f64::from(size.w)).round() as i32,
+                (self.point.y - down).round() as i32,
+            )
+                .into(),
+            size,
+        )
+    }
 }
 
 /// Travel before a finger with the window-action modifier held on a strip
@@ -1215,6 +1269,10 @@ pub struct WindowManager {
     /// Button whose press dismissed a popup grab: its release is
     /// swallowed too, so the window beneath never sees half a click.
     swallowed_button: Option<u32>,
+    /// The right button is down after toggling where a held move drops
+    /// ([`WindowManager::toggle_move_target`]): its release is swallowed.
+    /// Apart from `swallowed_button`, which may hold the move's own button.
+    move_toggle_held: bool,
     model: StateModel,
     windows: HashMap<u64, ManagedWindow>,
     surface_index: HashMap<WlSurface, u64>,
@@ -1811,6 +1869,7 @@ impl WindowManager {
             workspace_popups: Vec::new(),
             edge_bump: None,
             swallowed_button: None,
+            move_toggle_held: false,
             focus_awaits_surface: None,
             x11_input_focus: None,
             grab: None,
@@ -2321,10 +2380,10 @@ impl WindowManager {
             return false;
         };
         let home = self.last_strip_window(workspace).filter(|_| floated);
-        if let Some(window) = self.windows.get_mut(&id) {
-            window.strip_floating = !floated;
-        }
         if floated {
+            if let Some(window) = self.windows.get_mut(&id) {
+                window.strip_floating = false;
+            }
             let mut columns = self.strip_columns_on(workspace);
             if let (Some((own, _)), Some(home)) = (Self::strip_locate(&columns, id), home) {
                 let column = columns.remove(own);
@@ -2334,22 +2393,140 @@ impl WindowManager {
             }
             self.apply_layout(state, id, WindowLayout::Strip);
         } else {
-            self.taken.retain(|other| *other != id);
-            self.column_animations.remove(&id);
-            // A column of its own again, should it come back.
-            self.detach_strip_column(id);
-            self.restore_window(id);
-            self.raise_family(id);
+            self.lift_from_strip(id);
         }
+        self.finish_layer_change(state, id);
+        true
+    }
+
+    /// Take column window `id` into the floating layer, at its floating
+    /// rectangle.
+    fn lift_from_strip(&mut self, id: u64) {
+        if let Some(window) = self.windows.get_mut(&id) {
+            window.strip_floating = true;
+        }
+        self.taken.retain(|other| *other != id);
+        self.column_animations.remove(&id);
+        // A column of its own again, should it come back.
+        self.detach_strip_column(id);
+        self.restore_window(id);
+        self.raise_family(id);
+    }
+
+    /// Settle the strip after window `id` changed between it and the
+    /// floating layer.
+    fn finish_layer_change(&mut self, state: &mut State, id: u64) {
         self.pointer_scene_dirty.set(true);
         self.follow_focus(state);
         self.relayout_strip(state);
         // Greppable end-to-end signal for the CI proof.
         eprintln!(
             "tuna-compositor: window {id} now in the {}",
-            if floated { "strip" } else { "floating layer" }
+            if self.strip_floated(id) == Some(true) {
+                "floating layer"
+            } else {
+                "strip"
+            }
         );
+    }
+
+    /// niri's right click during an interactive move: toggle whether the
+    /// window held with the left button drops into the strip or into the
+    /// floating layer (#1668). The move goes on either way. False when no
+    /// such move of a window with that choice ([`Self::strip_floated`])
+    /// holds the pointer.
+    fn toggle_move_target(&mut self, state: &mut State) -> bool {
+        const LEFT: u32 = crate::focus_policy::BUTTON_LEFT;
+        if self.touch_grab.is_some() {
+            return false;
+        }
+        match self.grab {
+            Some(PointerGrab::StripMove { owner, .. })
+                if owner.button == LEFT
+                    && self.strip_floated(owner.id).is_some()
+                    && self.strip_pointer_valid(state, owner) =>
+            {
+                if let Some(PointerGrab::StripMove { to_floating, .. }) = self.grab.as_mut() {
+                    *to_floating = !*to_floating;
+                }
+            }
+            Some(PointerGrab::Move {
+                id,
+                button: Some(LEFT),
+                layout_start,
+                floating_start,
+                pointer_start,
+                loc_start,
+                keyboard: false,
+                ..
+            }) if self.strip_floated(id) == Some(true) => {
+                let Some((workspace, size)) = self
+                    .model
+                    .window(id)
+                    .map(|entry| entry.workspace)
+                    .zip(self.windows.get(&id).map(|window| window.geometry.size))
+                else {
+                    return false;
+                };
+                let owner = StripPointer {
+                    id,
+                    button: LEFT,
+                    workspace,
+                    work: Self::work_area(state),
+                    offset: self.strip_offset(),
+                };
+                if !self.strip_pointer_valid(state, owner) {
+                    // Nowhere to drop it in this strip: the click does
+                    // nothing, but stays the move's.
+                    return true;
+                }
+                // From here on the window keeps its place from before the
+                // move and is only drawn at the pointer, like a column.
+                self.grab = None;
+                self.move_edges = None;
+                self.move_snapping = false;
+                if let Some(window) = self.windows.get_mut(&id) {
+                    window.geometry.loc = floating_start.loc;
+                }
+                self.center_scroll_dialogs(state);
+                self.grab = Some(PointerGrab::StripMove {
+                    owner,
+                    pointer_start,
+                    geometry_start: Rectangle::new(loc_start, size),
+                    slot: StripSlot::Left,
+                    to_floating: false,
+                    layout_start,
+                });
+            }
+            _ => return false,
+        }
+        self.relayout_strip(state);
+        self.observe_strip_edge();
+        self.pointer_scene_dirty.set(true);
         true
+    }
+
+    /// Drop a strip move's window in the floating layer, where GNOME's
+    /// edge tiling applies.
+    fn commit_float_move(&mut self, state: &mut State, id: u64, drop: FloatDrop) {
+        if self.strip_floated(id) == Some(false) {
+            self.lift_from_strip(id);
+        }
+        if let Some(window) = self.windows.get_mut(&id) {
+            window.geometry = drop.at(window.geometry.size);
+            window.float_drop = window.unplaced.then_some(drop);
+        }
+        self.note_preferred_output(state, id);
+        match self.move_snap_target(state, drop.point) {
+            Some(Snap::Maximize) => {
+                self.set_maximized(state, id, true);
+            }
+            Some(Snap::Tile(side)) => {
+                self.set_tiled(state, id, side);
+            }
+            None => {}
+        }
+        self.finish_layer_change(state, id);
     }
 
     /// niri's `switch-focus-between-floating-and-tiling`: focus the window
@@ -3951,6 +4128,7 @@ impl WindowManager {
                 client_size: None,
                 restore_unplaced: false,
                 awaits_own_size: false,
+                float_drop: None,
                 minimized: false,
                 windowed_fullscreen: false,
                 strip_floating: false,
@@ -4405,6 +4583,7 @@ impl WindowManager {
         if let Some(window) = self.windows.get_mut(&id) {
             window.unplaced = false;
             window.awaits_own_size = false;
+            window.float_drop = None;
         }
     }
 
@@ -4510,8 +4689,15 @@ impl WindowManager {
                         None => self.placement_on(state, Some(size), target, centered),
                     }
                 };
+                // Dropped by the user before it had this size.
+                let dropped = self
+                    .windows
+                    .get_mut(&id)
+                    .and_then(|window| window.float_drop.take())
+                    .map(|drop| drop.at(size));
+                let geometry = dropped.unwrap_or(geometry);
                 let work = Self::placement_work_area(state, target);
-                let maximize = self.auto_maximizes(id, size, work);
+                let maximize = dropped.is_none() && self.auto_maximizes(id, size, work);
                 if let Some(window) = self.windows.get_mut(&id) {
                     window.geometry = geometry;
                     window.unplaced = false;
@@ -4847,6 +5033,7 @@ impl WindowManager {
                 client_size: None,
                 restore_unplaced: false,
                 awaits_own_size: false,
+                float_drop: None,
                 minimized: false,
                 windowed_fullscreen: false,
                 strip_floating: false,
@@ -6176,9 +6363,20 @@ impl WindowManager {
                 .model
                 .window(owner.id)
                 .is_some_and(|w| w.workspace == owner.workspace)
-            && self.windows.get(&owner.id).is_some_and(|w| {
-                w.layout == WindowLayout::Strip && !w.minimized && w.surface.alive()
-            })
+            && self.strip_owner_present(owner.id)
+    }
+
+    /// Whether `id` can still be held by a strip move or resize: a column,
+    /// or a floating window that a move may drop into the strip.
+    fn strip_owner_present(&self, id: u64) -> bool {
+        self.windows.get(&id).is_some_and(|w| {
+            let held = if w.strip_floating {
+                WindowLayout::Floating
+            } else {
+                WindowLayout::Strip
+            };
+            w.layout == held && !w.minimized && w.surface.alive()
+        })
     }
 
     fn presentation_order(&self) -> Vec<u64> {
@@ -6359,7 +6557,8 @@ impl WindowManager {
     /// one, whose width it then takes along; or as a window of an
     /// existing column, which keeps that column's width. Its floating
     /// dialogs follow it. A window that `left` the layout and comes back
-    /// to its own place gets its height and the view back too.
+    /// to its own place gets its height and the view back too. A floating
+    /// window joins the strip there.
     fn commit_strip_move(
         &mut self,
         state: &mut State,
@@ -6368,6 +6567,10 @@ impl WindowManager {
         left: bool,
     ) {
         let (mut columns, insert) = self.strip_insert_target(owner.id, at, left);
+        let floated = self.strip_floated(owner.id) == Some(true);
+        if let Some(window) = self.windows.get_mut(&owner.id) {
+            window.strip_floating = false;
+        }
         let before = self.strip_columns_on(owner.workspace);
         match insert {
             StripInsert::Tile { column, tile } => {
@@ -6392,10 +6595,14 @@ impl WindowManager {
                 }
             }
         }
-        if left && columns == before {
+        if left && !floated && columns == before {
             self.set_strip_offset(owner.offset);
         }
-        if self.write_strip_columns(owner.workspace, columns) {
+        let written = self.write_strip_columns(owner.workspace, columns);
+        if floated {
+            self.apply_layout(state, owner.id, WindowLayout::Strip);
+            self.finish_layer_change(state, owner.id);
+        } else if written {
             self.follow_focus(state);
             self.relayout_strip(state);
         }
@@ -6442,6 +6649,17 @@ impl WindowManager {
             }
             for (id, height) in std::mem::take(&mut self.strip_resize_heights) {
                 self.set_strip_height(id, height);
+            }
+        }
+        if let PointerGrab::StripMove { layout_start, .. } = grab {
+            self.grab_raise = None;
+            // The drag took a maximized or tiled floating window out of
+            // its layout.
+            if self.floats_over_strip(owner.id)
+                && layout_start != WindowLayout::Floating
+                && self.window_layout(owner.id) == Some(WindowLayout::Floating)
+            {
+                self.apply_layout(state, owner.id, layout_start);
             }
         }
         self.set_strip_offset(owner.offset);
@@ -6564,6 +6782,8 @@ impl WindowManager {
                     } else {
                         StripSlot::Reserved
                     },
+                    to_floating: false,
+                    layout_start: WindowLayout::Strip,
                 });
             }
             return;
@@ -6571,8 +6791,10 @@ impl WindowManager {
         let Some(window) = self.windows.get(&id) else {
             return;
         };
-        let managed = window.layout != WindowLayout::Floating;
+        let layout_start = window.layout;
+        let managed = layout_start != WindowLayout::Floating;
         let before = window.geometry;
+        let floating_start = floating_rect(window);
         if managed {
             self.restore_layout(id);
             if let Some(window) = self.windows.get_mut(&id) {
@@ -6594,6 +6816,9 @@ impl WindowManager {
         if let Some(window) = self.windows.get(&id) {
             self.grab = Some(PointerGrab::Move {
                 id,
+                button,
+                layout_start,
+                floating_start,
                 pointer_start: pointer,
                 loc_start: window.geometry.loc,
                 origin: window.geometry.loc,
@@ -7203,8 +7428,20 @@ impl WindowManager {
                 self.cancel_strip_pointer(state);
                 return;
             }
-            if let PointerGrab::StripMove { slot, .. } = grab {
-                self.commit_strip_move(state, owner, point, slot == StripSlot::Left);
+            if let PointerGrab::StripMove {
+                pointer_start,
+                geometry_start,
+                slot,
+                to_floating,
+                ..
+            } = grab
+            {
+                if to_floating {
+                    let drop = self.float_drop(owner.id, pointer_start, geometry_start, point);
+                    self.commit_float_move(state, owner.id, drop);
+                } else {
+                    self.commit_strip_move(state, owner, point, slot == StripSlot::Left);
+                }
             } else {
                 // Direct resize no longer owns the viewport. Re-enter the
                 // usual minimal focus-follow and configure path on release.
@@ -7245,6 +7482,29 @@ impl WindowManager {
         }
     }
 
+    /// How a strip move of `id` holds its window with the pointer at `point`.
+    fn float_drop(
+        &self,
+        id: u64,
+        pointer_start: Point<f64, Logical>,
+        geometry_start: Rectangle<i32, Logical>,
+        point: Point<f64, Logical>,
+    ) -> FloatDrop {
+        let size = self
+            .windows
+            .get(&id)
+            .map_or(geometry_start.size, |window| window.geometry.size);
+        let delta = (point - pointer_start).to_i32_round::<i32>();
+        let loc = Point::from((
+            geometry_start.loc.x.saturating_add(delta.x),
+            geometry_start.loc.y.saturating_add(delta.y),
+        ));
+        FloatDrop {
+            held: Rectangle::new(loc, size),
+            point,
+        }
+    }
+
     /// The screen edge or corner a move let go at `point` snaps to.
     /// `edge-tiling` governs these only, not Mosaic.
     fn move_snap_target(&self, state: &State, point: Point<f64, Logical>) -> Option<Snap> {
@@ -7266,8 +7526,30 @@ impl WindowManager {
     /// hint instead ([`strip_insert_hint`](Self::strip_insert_hint)),
     /// unless `org.tuna.shell.strip insert-hint` is off.
     pub fn tile_preview(&self, state: &State) -> Option<(u64, Rectangle<i32, Logical>)> {
-        if let Some(PointerGrab::StripMove { owner, .. }) = self.grab {
-            if !self.insert_hint || !self.strip_pointer_valid(state, owner) {
+        if let Some(PointerGrab::StripMove {
+            owner,
+            pointer_start,
+            geometry_start,
+            to_floating,
+            ..
+        }) = self.grab
+        {
+            if !self.strip_pointer_valid(state, owner) {
+                return None;
+            }
+            if to_floating {
+                let point = self.grab_point();
+                let snap = self.move_snap_target(state, point)?;
+                let size = floating_rect(self.windows.get(&owner.id)?).size;
+                let dropped = self
+                    .float_drop(owner.id, pointer_start, geometry_start, point)
+                    .at(size);
+                let outputs = state.output_slices();
+                let output = Self::output_of(dropped, &outputs).map(|(_, rect)| *rect);
+                let work = Self::placement_work_area(state, output);
+                return Some((owner.id, snap.area(work)));
+            }
+            if !self.insert_hint {
                 return None;
             }
             return self
@@ -7303,11 +7585,7 @@ impl WindowManager {
         let work = self
             .window_work_area(state, id)
             .unwrap_or_else(|| Self::work_area(state));
-        let rect = match snap {
-            Snap::Maximize => work,
-            Snap::Tile(side) => half_of(work, side),
-        };
-        Some((id, rect))
+        Some((id, snap.area(work)))
     }
 
     /// Every visible popup placed in the global space, bottom to top:
@@ -8045,6 +8323,18 @@ impl WindowManager {
                 self.overview_open,
                 self.grab,
             );
+        }
+        // A right click while a move is held toggles where it drops; the
+        // click is the compositor's, whichever button is let go first.
+        if button == crate::focus_policy::BUTTON_RIGHT {
+            if pressed {
+                self.move_toggle_held = self.toggle_move_target(state);
+                if self.move_toggle_held {
+                    return;
+                }
+            } else if std::mem::take(&mut self.move_toggle_held) {
+                return;
+            }
         }
         // Release ends a move/resize grab. It is still delivered (unless
         // its press was swallowed): the client's press opened smithay's
@@ -10576,15 +10866,16 @@ impl WindowManager {
     }
 
     /// The window a strip move has taken out of the layout
-    /// (`move-leaves-layout`). It is still a member of its column, which
+    /// (`move-leaves-layout`, or aimed at the floating layer). It is still a member of its column, which
     /// a cancelled move needs back.
     fn strip_left_window(&self) -> Option<u64> {
         match self.grab? {
             PointerGrab::StripMove {
                 owner,
-                slot: StripSlot::Left,
+                slot,
+                to_floating,
                 ..
-            } => Some(owner.id),
+            } if to_floating || slot == StripSlot::Left => Some(owner.id),
             _ => None,
         }
     }
@@ -11507,13 +11798,14 @@ impl WindowManager {
         {
             return None;
         }
-        if let Some(PointerGrab::StripMove { owner, .. }) = self.grab {
-            if self.model.active_workspace() != owner.workspace
-                || !self.windows.get(&owner.id).is_some_and(|window| {
-                    window.layout == WindowLayout::Strip
-                        && !window.minimized
-                        && window.surface.alive()
-                })
+        if let Some(PointerGrab::StripMove {
+            owner, to_floating, ..
+        }) = self.grab
+        {
+            // Over the floating layer the edges tile instead.
+            if to_floating
+                || self.model.active_workspace() != owner.workspace
+                || !self.strip_owner_present(owner.id)
                 || !self
                     .model
                     .window(owner.id)
