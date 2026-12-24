@@ -23,6 +23,168 @@ lane = importlib.util.module_from_spec(spec)
 loader.exec_module(lane)
 
 
+class PublishedAutomaticTimezone(unittest.TestCase):
+    """#359: --profile autotz on the published image. Host routing only; no
+    published run is claimed here."""
+    BASE = ["tuna-vm-lane", "--profile", "autotz", "--disk", "original.raw", "--require-kvm"]
+
+    def setUp(self):
+        scratch = tempfile.TemporaryDirectory()
+        self.addCleanup(scratch.cleanup)
+        self.out = Path(scratch.name)
+
+    def published(self, **changes):
+        from vm_strip_image import PUBLISHED_SCOPE, inspected_members
+        receipt = {"schema": 1, "acquisition": "published", "commit": "a" * 40, "harness_commit": "b" * 40,
+                   "image_id": "sha256:" + "c" * 64, "base_image": "ghcr.io/tuna-os/marlin@sha256:" + "d" * 64,
+                   "package": {"name": "tuna-desktop", "version": "1.0.0beta.5-1"},
+                   "member_sha256": {name: "e" * 64 for name in inspected_members("autotz")},
+                   "installed_signed_release_qualified": False, "scope": PUBLISHED_SCOPE}
+        receipt.update(changes)
+        # The nightly records Podman's bare image ID; the receipt's is canonical.
+        return receipt, {"shipped_source_commit": "a" * 40, "release_harness_commit": "b" * 40,
+                         "fixture_image_id": "c" * 64, "published_image": "ghcr.io/tuna-os/marlin@sha256:" + "d" * 64,
+                         "shipped_tuna_package": "tuna-desktop 1.0.0beta.5-1"}
+
+    def source_built(self):
+        receipt = {"commit": "a" * 40, "capture_commit": "a" * 40, "image_id": "sha256:" + "b" * 64,
+                   "base_image": "base@sha256:" + "c" * 64}
+        return receipt, {"commit": "a" * 40, "test_image_id": "sha256:" + "b" * 64,
+                         "base_image": "base@sha256:" + "c" * 64}
+
+    def main(self, receipt, metas, *flags, login=None):
+        """(exit status or None, login call, manifest or None, boots)"""
+        path = self.out / "receipt.json"
+        path.write_text(json.dumps(receipt))
+        argv = self.BASE + ["--out", str(self.out / "lane"), "--strip-image", str(path), *flags]
+        argv += [part for key, value in metas.items() for part in ("--meta", f"{key}={value}")]
+        with patch.object(sys, "argv", argv), \
+                patch.object(lane, "boot", return_value=(unittest.mock.Mock(), "qmp", "serial", True, "qga")) as boot, \
+                patch.object(lane.baseline, "Qmp"), \
+                patch.object(lane, "gdm_login", side_effect=login, return_value=False) as gdm_login, \
+                patch.object(lane, "observe_updaters", return_value={"error": "no guest"}), \
+                patch.object(lane, "read_text", return_value=""), \
+                patch.object(lane.subprocess, "run", return_value=SimpleNamespace(stdout="QEMU test\n")), \
+                patch("sys.stderr", io.StringIO()), self.assertRaises(SystemExit) as stopped:
+            lane.main()
+        manifest = self.out / "lane/manifest.json"
+        return (stopped.exception.code, gdm_login.call_args,
+                json.loads(manifest.read_text()) if manifest.exists() else None, boot.call_count)
+
+    def test_published_autotz_boots_once_and_keeps_every_other_refusal(self):
+        receipt, metas = self.published()
+        for flags in (["--tour"], ["--boots", "2"], ["--soak", "900", "--soak-revision", "a" * 40],
+                      ["--fresh-accounts"], ["--strip-edge"], ["--app-integration"]):
+            with self.subTest(flags=flags):
+                code, _, _, boots = self.main(receipt, metas, "--published", *flags)
+                self.assertEqual((code, boots), (2, 0))
+        for argv in ([arg for arg in self.BASE if arg != "--require-kvm"] + ["--published", "--strip-image", "x"],
+                     self.BASE + ["--published"]):
+            with self.subTest(argv=argv), patch.object(sys, "argv", argv), patch.object(lane, "boot") as boot, \
+                    patch("sys.stderr", io.StringIO()), self.assertRaises(SystemExit) as stopped:
+                lane.main()
+            self.assertEqual(stopped.exception.code, 2)
+            boot.assert_not_called()
+        code, login, manifest, boots = self.main(receipt, metas, "--published")
+        self.assertNotEqual(code, 2)
+        self.assertEqual(boots, 1)
+        self.assertEqual((login.kwargs["tuna_greeter"], login.kwargs["session_slice"]), (False, False))
+        self.assertEqual(manifest["acquisition"], "published")
+        for gate in ("V-AUTOTZ", "V-NIGHT-LIGHT-GEOCLUE"):
+            self.assertIs(manifest["assertions"][gate]["pass"], False)
+
+    def test_the_receipt_must_match_the_acquisition_and_the_image(self):
+        receipt, metas = self.published()
+        cases = [(receipt, metas, []), (*self.source_built(), ["--published"]),
+                 ([], metas, ["--published"]),
+                 ({**receipt, "package_sha256": "f" * 64}, metas, ["--published"]),
+                 ({**receipt, "member_sha256": {}}, metas, ["--published"])]
+        cases += [(receipt, {**metas, key: "f" * 64}, ["--published"]) for key in metas]
+        cases += [(receipt, {k: v for k, v in metas.items() if k != key}, ["--published"]) for key in metas]
+        for value, given, flags in cases:
+            with self.subTest(receipt=value, metas=given, flags=flags):
+                code, _, _, boots = self.main(value, given, *flags)
+                self.assertEqual((code, boots), (2, 0))
+
+    def test_only_the_published_autotz_boot_changes_the_account(self):
+        agent = unittest.mock.Mock()
+        agent.run.return_value = {"account": "tuna-test", "granted": True, "before": ["tuna-test"],
+                                  "after": ["tuna-test", "wheel"], "problem": None}
+
+        def login(*_args, at_greeter=None, **_kwargs):
+            if at_greeter is not None:
+                at_greeter(agent)
+            return False
+
+        _, call, _, _ = self.main(*self.source_built(), login=login)
+        self.assertNotIn("at_greeter", call.kwargs)
+        agent.run.assert_not_called()
+        evidence = self.out / "lane/published-administrator.json"
+        self.assertFalse(evidence.exists())
+        self.main(*self.published(), "--published", login=login)
+        agent.run.assert_called_once_with("autotz-administrator-grant")
+        recorded = json.loads(evidence.read_text())
+        self.assertIn("tuna-vm-lane", recorded["changed_by"])
+        self.assertEqual(recorded["grant"]["after"], ["tuna-test", "wheel"])
+
+    def test_the_account_changes_at_the_greeter_before_any_login_key(self):
+        events = []
+        qmp = unittest.mock.Mock()
+        qmp.keys.side_effect = lambda *keys: events.append("keys")
+        agent = unittest.mock.Mock()
+        with patch.object(lane.guest_agent, "GuestAgent", return_value=agent), \
+                patch.object(lane, "greeter_ready", return_value=True), \
+                patch.object(lane, "read_ppm"), patch.object(lane, "greeter_colors", return_value=9), \
+                patch.object(lane, "difference", return_value=0), \
+                patch.object(lane, "greeter_list_ok", return_value=(True, "")), \
+                patch.object(lane, "fallback_session_ok", return_value=(True, "")), \
+                patch.object(lane, "await_login", return_value=(True, {})), \
+                patch.object(lane.time, "sleep"), patch.object(lane.json, "dump"):
+            self.assertTrue(lane.gdm_login(qmp, "qga", str(self.out), lambda *_: None,
+                                           at_greeter=lambda given: events.append(given)))
+        self.assertIs(events[0], agent)
+        self.assertEqual(set(events[1:]), {"keys"})
+
+    def consume(self, administrator, session=None, consumer=None):
+        results = {}
+        agent = unittest.mock.Mock()
+        agent.run.side_effect = [session] if session is not None else AssertionError("no guest call expected")
+
+        def native(*_args, night_light, **_kwargs):
+            night_light.update(qualified=True, detail="fix followed")
+            return {"qualified": True}
+        with patch.object(lane.guest_agent, "GuestAgent", return_value=agent), \
+                patch("core_apps_autotz.run_native", side_effect=consumer or native) as run_native, \
+                patch("sys.stderr", io.StringIO()):
+            lane.run_autotz(None, "qga", str(self.out), {}, True,
+                            lambda name, ok, detail: results.__setitem__(name, (ok, detail)), administrator)
+        return results, run_native.call_count
+
+    def test_an_unproved_administrator_fails_the_gate_without_running_it(self):
+        granted = {"grant": {"granted": True, "problem": None}, "error": None}
+        member = {"member": True, "wheel_gid": 998, "processes": [{"executable": "tuna-shell-gtk"}]}
+        for administrator, session in (({"grant": None, "error": "RuntimeError: refused"}, None),
+                                       ({}, None),
+                                       (dict(granted), {**member, "member": False})):
+            with self.subTest(administrator=administrator):
+                results, ran = self.consume(administrator, session)
+                self.assertEqual(ran, 0)
+                self.assertIs(results["V-AUTOTZ"][0], False)
+                self.assertIs(results["V-NIGHT-LIGHT-GEOCLUE"][0], False)
+        administrator = dict(granted)
+        results, ran = self.consume(administrator, member)
+        self.assertEqual((ran, results["V-AUTOTZ"][0], results["V-NIGHT-LIGHT-GEOCLUE"][0]), (1, True, True))
+        self.assertIn("wheel", results["V-AUTOTZ"][1])
+        self.assertEqual(json.loads((self.out / "published-administrator.json").read_text())["session"], member)
+
+    def test_the_source_built_consumer_asks_for_no_role(self):
+        results, ran = self.consume(None)
+        self.assertEqual(ran, 1)
+        self.assertEqual(results["V-AUTOTZ"],
+                         (True, "required independent native automatic-timezone consumer completed"))
+        self.assertFalse((self.out / "published-administrator.json").exists())
+
+
 class CoreNativeRouting(unittest.TestCase):
     """Host routing regressions only, never original-app native qualification."""
 

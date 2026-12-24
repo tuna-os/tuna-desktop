@@ -55,6 +55,12 @@ COPY packaging/marlin/vm-lane/tuna-vm-app-integration /usr/libexec/tuna-vm-app-i
 COPY packaging/marlin/vm-lane/tuna-vm-service-boundary /usr/libexec/tuna-vm-service-boundary
 COPY scripts/lib/tuna-ibus-test-engine.py /usr/libexec/tuna-ibus-test-engine
 
+# The published --profile autotz boot's observers (#359), as in the
+# current-build Containerfile. GeoClue, its agent policy and helper, and
+# gsd-datetime are the image's own: a missing one must fail V-AUTOTZ.
+COPY packaging/marlin/vm-lane/tuna-native-session/native_session.py packaging/marlin/vm-lane/tuna-native-session/autotz_guest.py /usr/libexec/tuna-native-session/
+COPY packaging/marlin/vm-lane/core-apps/autotz.py packaging/marlin/vm-lane/core-apps/geoclue_fixture.py /usr/libexec/tuna-native-session/
+
 # The lifecycle's guest helpers, as in the current-build Containerfile: the
 # strict published lifecycle (#994) runs the brightness contract and the Orca
 # speech/navigation proofs on this image too.
@@ -129,5 +135,11 @@ RUN --mount=type=bind,source=packaging/marlin/vm-lane/tuna-vm-published-pacman,t
     && sha256sum --check /usr/share/tuna-vm/shipped-payload.sha256 \
     && pacman -Q > /usr/share/tuna-vm/fixture-packages.txt \
     && python3 -c 'from pathlib import Path; p=Path("/usr/share/tuna-vm"); before=set((p/"shipped-packages.txt").read_text().splitlines()); after=set((p/"fixture-packages.txt").read_text().splitlines()); assert before <= after, "fixture installation changed shipped package versions"'
+
+# V-AUTOTZ's reverse-geocode stub certificate and its one-host CA. It installs
+# no package, and the shipped payload is checked once more after it.
+RUN --mount=type=bind,source=packaging/marlin/vm-lane/tuna-vm-geocode-stub-build,target=/run/tuna-vm-geocode-stub-build \
+    bash /run/tuna-vm-geocode-stub-build \
+    && sha256sum --check /usr/share/tuna-vm/shipped-payload.sha256
 
 LABEL org.opencontainers.image.title="marlin-tuna-published-vm-fixtures"

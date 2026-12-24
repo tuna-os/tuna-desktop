@@ -83,7 +83,7 @@ clickpad only (`D-TOUCHPAD-SWIPE`, `D-TOUCHPAD-PINCH-HOLD` and, on the
 installed image, `V-TOUCHPAD-SWIPE`). Ledger row
 [P-IN-02](parity/P-IN-02.md) passes on that emulated clickpad; a run on a
 physical touchpad is a follow-up tracked on
-[#1049](https://github.com/tuna-os/tuna-desktop/issues/1049).
+[#2825](https://github.com/tuna-os/tuna-desktop/issues/2825).
 
 | Do | Pass when |
 |---|---|
@@ -95,8 +95,9 @@ physical touchpad is a follow-up tracked on
 | Two-finger scroll in a long page, lift, then rest two fingers while it coasts | The scroll stops |
 
 Post each result, failures included, on
-[#1049](https://github.com/tuna-os/tuna-desktop/issues/1049) with the
-touchpad's name from `libinput list-devices` and the image version.
+[#2825](https://github.com/tuna-os/tuna-desktop/issues/2825) with the
+touchpad's name from `libinput list-devices`, the kernel (`uname -r`), the
+libinput version (`libinput --version`) and the image digest.
 `scripts/tuna-hw-qualify` has no step for this, and `report` does not need it.
 
 ## Real-time clock (optional)

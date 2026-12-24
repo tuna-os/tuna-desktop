@@ -988,10 +988,11 @@ class ImeFieldFocusSettle(unittest.TestCase):
         return images[0], tuple(position), sent, order
 
     def test_pointer_resting_on_a_web_field_is_moved_off_before_the_capture(self):
-        # #2626: #1288's click leaves the I-beam in the middle of Epiphany's
-        # entry. Where its lower serif shares the composition underline's
-        # row, the underline no longer dominates that row and the whole
-        # entry, pointer included, goes to tesseract.
+        # #2626: in run 51432755043, 00099-original-preedit-field.png shows the
+        # I-beam left by #1288's click inside Epiphany's entry, its lower serif
+        # on the row of 你好's underline. That row no longer read as an
+        # underline, so 00099-original-preedit-ink.png, the image given to
+        # tesseract, holds a strip of the focus ring instead of 你好.
         clear, unmoved, events, _ = self.web_ime_with_drawn_pointer((600, 600))
         self.assertEqual((unmoved, events), ((600, 600), []))
         image, moved, events, order = self.web_ime_with_drawn_pointer((395, 257))

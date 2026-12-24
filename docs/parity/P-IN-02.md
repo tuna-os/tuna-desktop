@@ -4,7 +4,7 @@
 
 **Status:** pass
 
-**Owner:** passes for v1 on emulated clickpad input through real libinput (drm-smoke on vkms and the installed Marlin image); a physical touchpad is not measured, and its validation moves to [#1049](https://github.com/tuna-os/tuna-desktop/issues/1049); the GNOME 51 pairing compares held progress, release target and duration, not pixels
+**Owner:** passes for v1 on emulated clickpad input through real libinput (drm-smoke on vkms and the installed Marlin image); a physical touchpad is not measured, and the GNOME 51 pairing compares held progress, release target and duration, not pixels; both are tracked in [#2825](https://github.com/tuna-os/tuna-desktop/issues/2825)
 
 **Tests:**
 

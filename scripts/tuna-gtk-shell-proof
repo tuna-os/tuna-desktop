@@ -455,6 +455,9 @@
 #                  becomes IBus's global engine and composes, an XKB source
 #                  types Latin again, the held popup shows its name and
 #                  mru-sources keeps it (#346)
+#   G-INPUT-SOURCE-IBUS-PASSWORD a password field drops the IBus sources: its
+#                  keys arrive as typed through xkb:us::eng and mru-sources
+#                  stays; the normal field has the IBus source back (#346)
 #   G-INPUT-SOURCE-MRU Super+Space flips between the two most recent
 #                  sources (also when Super is up before the popup holds
 #                  the keyboard), the held popup steps through the MRU
@@ -773,8 +776,12 @@
 #   G-WM-KEYS-NUMBERED switch-to-workspace-2, move-to-workspace-2,
 #                  toggle-above and toggle-on-all-workspaces, unbound in
 #                  GNOME, by real keys once bound, and not after a reset
+#   G-WM-KEYS-NUMBERED-ALL switch-/move-to-workspace-3 to -12 the same
+#                  way on 12 fixed workspaces; with 4 the 12th's do nothing
 #   G-FOCUS-SLOPPY GNOME's focus-mode sloppy: entering a window focuses
 #                  it without raising; the desktop keeps focus
+#   G-FOCUS-STICKY a window activated by Alt+Tab keeps focus until the
+#                  pointer on another has travelled 50 px (sloppy)
 #   G-FOCUS-AUTORAISE auto-raise lifts the entered window after its delay
 #   G-FOCUS-MOUSE  focus-mode mouse: the desktop drops focus
 #   G-FOCUS-RAISE-ON-CLICK raise-on-click false focuses without raising

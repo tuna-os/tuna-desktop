@@ -47,10 +47,16 @@
 //! saved, and the order is read from it again afterwards
 //! (`_ibusReadyCallback`), so a saved IBus source survives a login.
 //!
-//! Not carried over: gnome-shell drops the IBus sources while a password
-//! field has the focus (`_ibusSetContentType`); and it names an XKB
-//! source's own IBus engine (`xkb:de::ger`), where the compositor's keymap
-//! already holds the layout.
+//! **Password fields** drop the IBus sources (`_ibusSetContentType`): while
+//! IBus reports the focused field's purpose as PASSWORD only the XKB
+//! sources are listed, the most recent one is current, `mru-sources` is not
+//! saved and no window's remembered source changes. The next field, or none,
+//! brings the sources, their order and the window's source back; a source
+//! the user picked meanwhile leads that order. With IBus sources only
+//! nothing changes. IBus going away ends this too.
+//!
+//! Not carried over: gnome-shell names an XKB source's own IBus engine
+//! (`xkb:de::ger`), where the compositor's keymap already holds the layout.
 
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
@@ -71,6 +77,8 @@ use crate::ibus_property_menu::PropertyMenu;
 pub const SCHEMA: &str = "org.gnome.desktop.input-sources";
 /// The IBus engine that passes keys through (`FALLBACK_ENGINE_ID`).
 pub const XKB_ENGINE: &str = "xkb:us::eng";
+/// `IBus.InputPurpose.PASSWORD`.
+pub const PASSWORD_PURPOSE: u32 = 8;
 /// `SwitcherPopup`'s `POPUP_DELAY_TIMEOUT`.
 pub const POPUP_DELAY: Duration = Duration::from_millis(150);
 /// `SwitcherPopup`'s `NO_MODS_TIMEOUT` for bindings without a modifier.
@@ -232,6 +240,37 @@ pub fn usable_sources(list: &[(String, String)], engines: &Engines) -> Vec<Sourc
     }
 }
 
+/// `sources` without the IBus ones; `us` when that leaves none.
+fn without_ibus(sources: &[Source]) -> Vec<Source> {
+    let xkb: Vec<Source> = sources.iter().filter(|s| !s.is_ibus()).cloned().collect();
+    if xkb.is_empty() {
+        vec![Source::xkb("us")]
+    } else {
+        xkb
+    }
+}
+
+/// `_updateMruSources`: `sources` in the order `mru` had them, new ones
+/// following in settings order. `saved` seeds an empty `mru`.
+fn mru_order(mru: &[Source], sources: &[Source], saved: &[Source]) -> Vec<Source> {
+    let mru: Vec<&Source> = if mru.is_empty() {
+        saved.iter().filter(|s| sources.contains(s)).collect()
+    } else {
+        mru.iter().collect()
+    };
+    let mut rest = sources.to_vec();
+    let mut ordered = Vec::new();
+    if mru.len() > 1 {
+        for source in mru {
+            if let Some(i) = rest.iter().position(|s| s == source) {
+                ordered.push(rest.remove(i));
+            }
+        }
+    }
+    ordered.extend(rest);
+    ordered
+}
+
 /// The IBus engines `sources` names.
 fn ibus_ids(list: &[(String, String)]) -> Vec<String> {
     list.iter()
@@ -267,6 +306,11 @@ pub struct Manager {
     reseed: bool,
     /// IBus's global engine follows the current source.
     driving: bool,
+    /// A password field has the focus (`_disableIBus`).
+    password: bool,
+    /// The MRU order of all sources while the IBus ones are left out for
+    /// it (`_mruSourcesBackup`).
+    backup: Option<Vec<Source>>,
 }
 
 impl Manager {
@@ -276,18 +320,62 @@ impl Manager {
         self.ibus = ibus_ids(list);
         self.engines.retain(|id, _| self.ibus.contains(id));
         let complete = self.complete();
-        let sources = usable_sources(list, &self.engines);
-        if sources == self.sources {
+        let all = usable_sources(list, &self.engines);
+        let sources = if self.password {
+            without_ibus(&all)
+        } else {
+            all.clone()
+        };
+        let (dropped, drops) = (self.backup.is_some(), sources != all);
+        // An empty order is one to read again, also for the same sources.
+        if sources == self.sources && dropped == drops && !self.mru.is_empty() {
+            if let Some(backup) = &mut self.backup {
+                // What is left out may have changed.
+                if self.reseed && complete {
+                    backup.clear();
+                }
+                *backup = mru_order(backup, &all, saved);
+            }
             self.reseed &= !complete;
             return None;
         }
-        if self.reseed && complete {
-            self.mru.clear();
+        let holder = self.holder.filter(|_| self.per_window);
+        if drops && !dropped {
+            // The window's source to return to.
+            if let (Some(holder), Some(source)) = (holder, self.current_source().cloned()) {
+                self.held.entry(holder).or_insert((self.generation, source));
+            }
         }
-        if self.mru.is_empty() {
+        // Read before the front source is activated in the window.
+        let remembered = holder
+            .filter(|_| dropped && !drops)
+            .map(|holder| self.held.get(&holder).map(|(_, source)| source.clone()));
+        let mut order = self
+            .backup
+            .take()
+            .unwrap_or_else(|| std::mem::take(&mut self.mru));
+        if self.reseed && complete {
+            order.clear();
+        }
+        if order.is_empty() {
             self.reseed = !complete;
         }
-        Some(self.set_sources(sources, saved))
+        if drops {
+            let order = mru_order(&order, &all, saved);
+            self.mru = order.iter().filter(|s| !s.is_ibus()).cloned().collect();
+            self.backup = Some(order);
+            return Some(self.set_sources(sources, &[]));
+        }
+        self.mru = order;
+        let front = self.set_sources(sources, saved);
+        // Another window may have taken the focus since: its own source, or
+        // the first one in a window not seen before.
+        let index = match remembered {
+            Some(Some(source)) => self.index_of(&source),
+            Some(None) => Some(0),
+            None => None,
+        };
+        Some(index.map_or(front, |index| self.activate(index, false)))
     }
 
     /// IBus answered for every listed engine: `_updateMruSettings` saves
@@ -304,11 +392,31 @@ impl Manager {
             Some(engines) => self.engines.extend(engines),
             None => {
                 self.engines.clear();
-                if self.sources.iter().any(Source::is_ibus) {
+                // Nobody would tell when the password field is left.
+                self.password = false;
+                if self.backup.take().is_some() || self.sources.iter().any(Source::is_ibus) {
                     self.mru.clear();
                 }
             }
         }
+    }
+
+    /// `_ibusSetContentType`: the focused field's IBus input purpose.
+    /// Whether that starts or ends the password state;
+    /// [`Manager::update`] then follows.
+    pub fn content_type(&mut self, purpose: u32) -> bool {
+        let password = purpose == PASSWORD_PURPOSE;
+        if password == self.password || (password && self.sources.iter().all(Source::is_ibus)) {
+            return false;
+        }
+        self.password = password;
+        true
+    }
+
+    /// `_updateMruSettings`: the order may be saved, being that of all the
+    /// sources, none left out for a password field.
+    pub fn may_save(&self) -> bool {
+        self.complete() && self.backup.is_none()
     }
 
     /// The engine IBus must use for the current source (`setEngine`): none
@@ -368,24 +476,7 @@ impl Manager {
         self.sources = sources;
         self.generation += 1;
         self.current = None;
-        if self.mru.is_empty() {
-            self.mru = saved
-                .iter()
-                .filter(|s| self.sources.contains(s))
-                .cloned()
-                .collect();
-        }
-        let mut rest = self.sources.clone();
-        let mut ordered = Vec::new();
-        if self.mru.len() > 1 {
-            for source in &self.mru {
-                if let Some(i) = rest.iter().position(|s| s == source) {
-                    ordered.push(rest.remove(i));
-                }
-            }
-        }
-        ordered.extend(rest);
-        self.mru = ordered;
+        self.mru = mru_order(&self.mru, &self.sources, saved);
         let front = self.mru[0].clone();
         self.activate(self.index_of(&front).unwrap_or(0), false)
     }
@@ -399,7 +490,12 @@ impl Manager {
         if let Some(source) = self.sources.get(index).cloned() {
             self.mru.retain(|s| *s != source);
             self.mru.insert(0, source.clone());
-            if self.per_window {
+            if let Some(backup) = self.backup.as_mut().filter(|_| interactive) {
+                backup.retain(|s| *s != source);
+                backup.insert(0, source.clone());
+            }
+            // The stand-in for a dropped source is not the window's own.
+            if self.per_window && (interactive || self.backup.is_none()) {
                 if let Some(holder) = self.holder {
                     self.held.insert(holder, (self.generation, source));
                 }
@@ -822,7 +918,25 @@ impl InputSources {
                 ui.drive_engine();
             }
         }));
+        let weak = Rc::downgrade(self);
+        ibus.set_content_type_changed(Rc::new(move |purpose| {
+            if let Some(ui) = weak.upgrade() {
+                ui.content_type(purpose);
+            }
+        }));
         let _ = self.ibus.set(ibus.clone());
+    }
+
+    /// The focused field's input purpose, or `None` once IBus tells no more.
+    fn content_type(&self, purpose: Option<u32>) {
+        // The switcher takes the focus from the field: no news about it.
+        if purpose.is_some() && self.popup.open.get() {
+            return;
+        }
+        let changed = self.manager.borrow_mut().content_type(purpose.unwrap_or(0));
+        if changed {
+            self.follow_sources();
+        }
     }
 
     /// The input-sources settings changed (or were sent first), and the
@@ -1006,7 +1120,7 @@ impl InputSources {
 
     /// `_updateMruSettings`.
     fn save_mru(&self) {
-        if !self.manager.borrow().complete() {
+        if !self.manager.borrow().may_save() {
             return;
         }
         let Some(settings) = self.settings.as_ref() else {
@@ -1456,6 +1570,183 @@ mod tests {
         assert_eq!(model.entries[1].name, "Engine x");
         assert_eq!(model.current_short(), Some("zh\u{2081}"));
         assert_eq!(model.entries[2].short, "zh\u{2082}");
+    }
+
+    /// A manager with `sources`, IBus knowing `x` (us) and `y` (de), and
+    /// `order` as the saved MRU order.
+    fn with_ibus(sources: &[Source], order: &[Source]) -> Manager {
+        let mut m = Manager::default();
+        m.set_engines(Some(engines(&[("x", "us"), ("y", "de")])));
+        m.update(&setting(sources), order);
+        m
+    }
+
+    /// The focused field's content type, as `InputSources::content_type`
+    /// applies it: the source activated, if the usable sources changed.
+    fn purpose(m: &mut Manager, purpose: u32, sources: &[Source]) -> Option<Source> {
+        if !m.content_type(purpose) {
+            return None;
+        }
+        m.update(&setting(sources), &[])
+            .map(|a| m.sources()[a.index].clone())
+    }
+
+    #[test]
+    fn a_password_field_drops_the_ibus_sources_and_restores_their_order() {
+        let all = [Source::xkb("us"), ibus("x"), Source::xkb("de"), ibus("y")];
+        let order = [ibus("x"), Source::xkb("de"), ibus("y"), Source::xkb("us")];
+        let mut m = with_ibus(&all, &order);
+        assert_eq!(m.engine_request().as_deref(), Some("x"));
+        assert_eq!(
+            purpose(&mut m, PASSWORD_PURPOSE, &all),
+            Some(Source::xkb("de"))
+        );
+        // The panel and the switcher list `sources` and `mru`.
+        assert_eq!(m.sources(), xkb(&["us", "de"]).as_slice());
+        assert_eq!(m.mru(), xkb(&["de", "us"]).as_slice());
+        assert_eq!(m.engine_request().as_deref(), Some(XKB_ENGINE));
+        assert_eq!(m.current_layout(), Some(1));
+        assert!(!m.may_save(), "the order without IBus is temporary");
+        assert_eq!(purpose(&mut m, 0, &all), Some(ibus("x")));
+        assert_eq!(m.sources(), all);
+        assert_eq!(m.mru(), order);
+        assert_eq!(m.engine_request().as_deref(), Some("x"));
+        assert!(m.may_save());
+        // A PIN is no password, to GNOME either.
+        assert_eq!(purpose(&mut m, 9, &all), None);
+        assert_eq!(m.sources(), all);
+    }
+
+    #[test]
+    fn a_source_picked_in_a_password_field_stays_the_most_recent() {
+        let all = [Source::xkb("us"), Source::xkb("de"), ibus("x")];
+        let order = [ibus("x"), Source::xkb("us"), Source::xkb("de")];
+        let mut m = with_ibus(&all, &order);
+        purpose(&mut m, PASSWORD_PURPOSE, &all);
+        m.activate(1, true);
+        assert_eq!(purpose(&mut m, 0, &all), Some(Source::xkb("de")));
+        assert_eq!(m.mru(), [all[1].clone(), all[2].clone(), all[0].clone()]);
+    }
+
+    #[test]
+    fn a_password_field_changes_nothing_without_both_kinds_of_source() {
+        // Only IBus sources: there is no keyboard layout to type with.
+        let only = [ibus("x"), ibus("y")];
+        let mut m = with_ibus(&only, &[]);
+        assert_eq!(purpose(&mut m, PASSWORD_PURPOSE, &only), None);
+        assert_eq!(m.sources(), only);
+        assert_eq!(m.engine_request().as_deref(), Some("x"));
+        assert!(m.may_save());
+        // Only XKB sources: nothing to leave out, and picks are saved.
+        let only = xkb(&["us", "de"]);
+        let mut m = with_ibus(&only, &[]);
+        assert_eq!(purpose(&mut m, PASSWORD_PURPOSE, &only), None);
+        m.activate(1, true);
+        assert!(m.may_save());
+        assert_eq!(m.engine_request(), None);
+        assert_eq!(purpose(&mut m, 0, &only), None);
+        assert_eq!(m.mru(), xkb(&["de", "us"]).as_slice());
+    }
+
+    #[test]
+    fn a_repeated_content_type_does_nothing() {
+        let all = [ibus("x"), Source::xkb("us")];
+        let mut m = with_ibus(&all, &[]);
+        assert!(!m.content_type(0));
+        assert!(m.content_type(PASSWORD_PURPOSE));
+        assert!(m.update(&setting(&all), &[]).is_some());
+        assert!(!m.content_type(PASSWORD_PURPOSE));
+        assert_eq!(m.update(&setting(&all), &[]), None);
+        assert!(m.content_type(0));
+        assert!(m.update(&setting(&all), &[]).is_some());
+        assert!(!m.content_type(0));
+        assert!(!m.content_type(5));
+        assert_eq!(m.update(&setting(&all), &[]), None);
+    }
+
+    #[test]
+    fn ibus_going_away_ends_the_password_state() {
+        let all = [Source::xkb("us"), Source::xkb("de"), ibus("x")];
+        let list = setting(&all);
+        let order = [ibus("x"), Source::xkb("de"), Source::xkb("us")];
+        let mut m = with_ibus(&all, &order);
+        purpose(&mut m, PASSWORD_PURPOSE, &all);
+        m.set_engines(None);
+        assert_eq!(m.update(&list, &order).map(|a| a.index), Some(1));
+        assert_eq!(m.mru(), xkb(&["de", "us"]).as_slice());
+        assert!(!m.may_save());
+        // Back: its sources too, in the saved order.
+        m.set_engines(Some(engines(&[("x", "us")])));
+        assert_eq!(m.update(&list, &order).map(|a| a.index), Some(2));
+        assert_eq!(m.mru(), order);
+        // The field still focused says so again.
+        assert_eq!(
+            purpose(&mut m, PASSWORD_PURPOSE, &all),
+            Some(Source::xkb("de"))
+        );
+    }
+
+    #[test]
+    fn a_sources_change_in_a_password_field_applies_on_restore() {
+        let all = [Source::xkb("us"), ibus("x"), Source::xkb("de")];
+        let order = [ibus("x"), Source::xkb("de"), Source::xkb("us")];
+        let mut m = with_ibus(&all, &order);
+        purpose(&mut m, PASSWORD_PURPOSE, &all);
+        // One IBus source more, and IBus's answer: nothing to see yet.
+        let more = [&all[..], &[ibus("y")]].concat();
+        assert_eq!(m.update(&setting(&more), &[]), None);
+        m.set_engines(Some(engines(&[("y", "de")])));
+        assert_eq!(m.update(&setting(&more), &[]), None);
+        assert_eq!(m.sources(), xkb(&["us", "de"]).as_slice());
+        // One XKB source less.
+        let fewer = [Source::xkb("us"), ibus("x"), ibus("y")];
+        assert!(m.update(&setting(&fewer), &[]).is_some());
+        assert_eq!(m.sources(), xkb(&["us"]).as_slice());
+        assert_eq!(purpose(&mut m, 0, &fewer), Some(ibus("x")));
+        assert_eq!(m.sources(), fewer);
+        assert_eq!(m.mru(), [ibus("x"), Source::xkb("us"), ibus("y")]);
+        // The current IBus source removed: the next one in the order.
+        purpose(&mut m, PASSWORD_PURPOSE, &fewer);
+        let rest = [Source::xkb("us"), ibus("y")];
+        assert_eq!(m.update(&setting(&rest), &[]), None);
+        assert_eq!(purpose(&mut m, 0, &rest), Some(Source::xkb("us")));
+        // Every XKB source removed: `us` until the field is left.
+        purpose(&mut m, PASSWORD_PURPOSE, &rest);
+        m.update(&setting(&rest[1..]), &[]);
+        assert_eq!(m.sources(), xkb(&["us"]).as_slice());
+        assert_eq!(m.engine_request().as_deref(), Some(XKB_ENGINE));
+        assert_eq!(purpose(&mut m, 0, &rest[1..]), Some(ibus("y")));
+    }
+
+    #[test]
+    fn a_password_field_leaves_each_windows_source_alone() {
+        let all = [Source::xkb("us"), Source::xkb("de"), ibus("x")];
+        let (a, b) = (Some(Holder::Window(1)), Some(Holder::Window(2)));
+        let mut m = with_ibus(&all, &[]);
+        m.set_per_window(true);
+        m.focus(b);
+        m.activate(1, true);
+        m.focus(a);
+        m.activate(2, true);
+        // In the same window.
+        purpose(&mut m, PASSWORD_PURPOSE, &all);
+        assert_eq!(purpose(&mut m, 0, &all), Some(ibus("x")));
+        // Another window takes the focus before the content type follows:
+        // it gets its own source, not the first one's.
+        purpose(&mut m, PASSWORD_PURPOSE, &all);
+        assert_eq!(m.focus(b).map(|a| a.index), Some(1));
+        assert_eq!(purpose(&mut m, 0, &all), Some(Source::xkb("de")));
+        assert_eq!(m.focus(a).map(|a| a.index), Some(2));
+        // A window first seen in the password state starts on the first.
+        purpose(&mut m, PASSWORD_PURPOSE, &all);
+        m.focus(Some(Holder::Window(3)));
+        assert_eq!(purpose(&mut m, 0, &all), Some(Source::xkb("us")));
+        assert_eq!(m.focus(a).map(|a| a.index), Some(2));
+        // Turned on with the window already focused.
+        m.set_per_window(false);
+        m.set_per_window(true);
+        purpose(&mut m, PASSWORD_PURPOSE, &all);
+        assert_eq!(purpose(&mut m, 0, &all), Some(ibus("x")));
     }
 
     #[test]

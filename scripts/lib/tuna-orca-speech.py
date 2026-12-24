@@ -18,6 +18,16 @@ Usage:
       Wait up to TIMEOUT seconds until Orca spoke a line that is exactly
       one of NAME after "=== MARK", and print that name. Exits 1, printing
       the section, when none comes or when two different ones were spoken.
+  tuna-orca-speech.py clock LOG MARK TIMEOUT SINCE FORMAT WEEKDAY DATE
+      Wait up to TIMEOUT seconds, and never past the minute that holds
+      SINCE (the key press, in seconds since the epoch), until Orca spoke,
+      after "=== MARK", a line that is the top bar clock's text for that
+      minute, and print it. When the minute turns, Orca speaks the new text
+      by itself, which proves nothing about the key press. The rest are the
+      values gsettings prints for clock-format, clock-show-weekday and
+      clock-show-date; clock-show-seconds must be off. Any white space
+      equals any other, and one final full stop, Orca's pause, is ignored.
+      Otherwise prints the section and exits 1.
   tuna-orca-speech.py week-later LOG MARK LATER YYYY-MM-DD
       Exit 1 unless Orca spoke one two-digit day number after "=== MARK",
       one of the last seven days of the month before YYYY-MM-DD's (where
@@ -124,6 +134,36 @@ def one_of(log, mark, timeout, names):
         time.sleep(0.2)
 
 
+def clock_text(when, clock_format, weekday, day):
+    """logic::clock_text (crates/shell-gtk/src/logic.rs) without seconds, its spaces plain."""
+    twelve = clock_format.strip("'") == "12h"
+    parts = (["%a"] if weekday == "true" else []) + (["%b %-d"] if day == "true" else [])
+    parts.append("%-I:%M %p" if twelve else "%H:%M")
+    return time.strftime(" ".join(parts), time.localtime(when))
+
+
+def clock(log, mark, timeout, since, settings):
+    deadline = time.monotonic() + float(timeout)
+    minute_end = (int(since) // 60 + 1) * 60
+    text = clock_text(int(since), *settings)
+    while True:
+        spoken = section(read(log), mark) or []
+        # Asked after the read: until then no line can be the announcement
+        # of a new minute, which Orca makes while the clock has the keyboard.
+        over = time.time() >= minute_end
+        for line in [] if over else spoken:
+            if " ".join(line.split()).removesuffix(".") == text:
+                print(line)
+                return 0
+        if over or time.monotonic() >= deadline:
+            print(f"after '{mark}' Orca was not heard saying the clock's text '{text}' in the minute "
+                  f"of the key press{' (that minute is over)' if over else ''}; it said:", file=sys.stderr)
+            for line in spoken:
+                print(f"  {line}", file=sys.stderr)
+            return 1
+        time.sleep(0.2)
+
+
 def week_later(log, mark, later, today):
     text = read(log)
     # logic::month_grid shows one to seven days of the month before first.
@@ -218,6 +258,8 @@ def main(argv):
         return 0
     if len(argv) >= 6 and argv[1] == "one-of":
         return one_of(argv[2], argv[3], argv[4], argv[5:])
+    if len(argv) == 9 and argv[1] == "clock":
+        return clock(argv[2], argv[3], argv[4], argv[5], argv[6:])
     if len(argv) == 6 and argv[1] == "week-later":
         return week_later(argv[2], argv[3], argv[4], argv[5])
     if len(argv) >= 4 and argv[1] == "report":

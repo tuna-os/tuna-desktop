@@ -953,6 +953,12 @@ window previews, app grid tiles, quick settings, Alt+Tab and notification gates
 [P-A11Y-06](../parity/P-A11Y-06.md)). The lock screen is not in the recording.
 The recording is a reference and qualifies nothing by itself.
 
+`G-ORCA-SPEECH-CLOCK` needs the top bar clock's text spoken when Right reaches
+"Date and Time", in the format the session's `clock-*` settings give (the proof
+turns `clock-show-seconds` off). Orca also speaks the new text when the minute
+turns while the clock has the keyboard, so the proof presses Right 2 to 25
+seconds into a minute and accepts only that minute's text, heard before it ends.
+
 `G-ORCA-SPEECH-SEARCH` also needs the default search result announced while the
 query is typed, before any key moves into the results, and requires it to be the
 result Shift+Tab then returns to. Which app that is follows discovery order.

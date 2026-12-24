@@ -1144,6 +1144,11 @@ pub struct Runtime {
     dock_rects: std::collections::BTreeMap<String, Rectangle<i32, Logical>>,
     /// Which windows the shell asked to blur behind as a whole.
     blur_policy: crate::background_effect::WindowBlurPolicy,
+    /// The `static_blur` feature the shell sent, until the next tick
+    /// applies it.
+    static_blur_asked:
+        std::rc::Rc<std::cell::Cell<Option<tuna_shell_control::features::static_blur::StaticBlur>>>,
+    blur_sources: BlurSources,
     /// Blur my Shell's overview blur (`SetOverviewBlur`): the wallpaper
     /// blurred behind the overview, or `None` for GNOME's flat backdrop.
     overview_blur: Option<OverviewBlur>,
@@ -1897,8 +1902,14 @@ impl Runtime {
         state.protocols.bell.set_wayland_display(&socket_name);
         let control_path = control_socket_path(&socket_name)
             .ok_or_else(|| RuntimeError::Socket("XDG_RUNTIME_DIR is unset".to_owned()))?;
-        let control = ControlHub::bind(control_path.clone(), tokens, crate::SEAT_NAME)
+        let mut control = ControlHub::bind(control_path.clone(), tokens, crate::SEAT_NAME)
             .map_err(|e| RuntimeError::Socket(e.to_string()))?;
+        let static_blur_asked = std::rc::Rc::new(std::cell::Cell::new(None));
+        let asked = static_blur_asked.clone();
+        control.on_feature(move |still, _locked| {
+            asked.set(Some(still));
+            tuna_shell_control::CommandStatus::Applied
+        });
         event_loop
             .handle()
             .insert_source(
@@ -2254,6 +2265,8 @@ impl Runtime {
             layer_reserved: (0, 0, 0, 0),
             dock_rects: Default::default(),
             blur_policy: Default::default(),
+            static_blur_asked,
+            blur_sources: BlurSources::default(),
             overview_blur: None,
             lock_blur: None,
             dock_pressure_threshold: 0,
@@ -4197,6 +4210,10 @@ impl Runtime {
                             .map(|rects| rects.iter()
                                 .map(|r| [r.loc.x, r.loc.y, r.size.w, r.size.h])
                                 .collect::<Vec<_>>()),
+                        // Whether the last frame drew that blur "static"
+                        // (the wallpaper, blurred once) or "live".
+                        "blur_source": crate::background_effect::blur_region(surface)
+                            .and_then(|_| self.blur_sources.of(surface)),
                         // Its mapped xdg popups (the date menu, menus,
                         // popovers), bottom to top, in the global space,
                         // each with its own committed blur region.
@@ -6013,6 +6030,17 @@ impl Runtime {
             None,
             None,
             overview_blur,
+        );
+        elements.use_stills(
+            &mut self.wallpaper,
+            renderer,
+            &self.state.protocols.background_effects,
+            StillOutput {
+                name: &output_name,
+                size,
+                scale: view.scale,
+                paper: overview.is_none(),
+            },
         );
         let full = Rectangle::from_size(size);
         self.zoom_targets.set_hdr(&output_name, hdr_requested);
@@ -8243,6 +8271,12 @@ impl Runtime {
                 .background_effects
                 .set_part_style(style);
         }
+        if let Some(still) = self.static_blur_asked.take() {
+            eprintln!("tuna-compositor: static blur: {still:?}");
+            self.state.protocols.background_effects.set_static(still);
+            // Repaint an idle desktop.
+            self.active_at = Instant::now();
+        }
         if let Some(blur) = outcome.overview_blur {
             self.overview_blur =
                 blur.map(|(sigma, brightness)| OverviewBlur::from_wire(sigma, brightness));
@@ -8793,6 +8827,11 @@ impl Runtime {
             let strip_was_animating = self.manager.strip_animating();
             let mosaic_was_animating = self.manager.mosaic_animating();
             self.render()?;
+            // The state file says how this frame drew each blur, and the
+            // loop may idle now.
+            if std::mem::take(&mut self.blur_sources.changed) {
+                self.publish_state();
+            }
             // Rendering stepped Mosaic's springs: the state file says where
             // this frame drew its windows. Once they landed, the pointer
             // resting on one hears where it is now, before the loop goes idle.
@@ -10040,6 +10079,17 @@ impl Runtime {
                         lock_blur,
                         overview_blur,
                     );
+                    elements.use_stills(
+                        &mut self.wallpaper,
+                        renderer,
+                        &self.state.protocols.background_effects,
+                        StillOutput {
+                            name: "tuna-0",
+                            size,
+                            scale: view.scale,
+                            paper: show_paper,
+                        },
+                    );
                     elements.effects = self.transitions.overlay(
                         renderer,
                         &mut self.wallpaper,
@@ -10089,10 +10139,10 @@ impl Runtime {
                     let passes = [
                         Tracked::pass(&paper, 1.0),
                         Tracked::pass(&previews, view.scale),
-                        // A blur reads what lies under the windows in
+                        // A live blur reads what lies under the windows in
                         // front of it, so with one in the frame nothing is
-                        // culled (#503's cover only when no surface blurs).
-                        if elements.blur_markers.is_empty() {
+                        // culled (#503's cover only when none does).
+                        if !elements.blurs_live() {
                             Tracked::covered_pass(&elements.elements, view.scale, &cover)
                         } else {
                             Tracked::pass(&elements.elements, view.scale)
@@ -10290,6 +10340,8 @@ impl Runtime {
                             "nested_finish_begin",
                             format_args!(""),
                         );
+                        self.blur_sources
+                            .drew("tuna-0", elements.blur_sources(Rectangle::from_size(size)));
                         let finished = frame.finish();
                         crate::grid_trace::event(
                             &self.state,
@@ -10366,6 +10418,8 @@ impl Runtime {
                 let renderer = renderer
                     .as_mut()
                     .expect("DRM renderer is unavailable during GPU recovery");
+                let lit = |name: &str| outputs.iter().any(|o| o.enabled && o.name == name);
+                self.wallpaper.keep_still_outputs(lit);
                 // What each output's frame draws, for presentation
                 // feedback at its page flip (#89): a surface belongs to
                 // the output under its center, else the primary.
@@ -10557,6 +10611,17 @@ impl Runtime {
                         lock_blur,
                         overview_blur,
                     );
+                    elements.use_stills(
+                        &mut self.wallpaper,
+                        renderer,
+                        &self.state.protocols.background_effects,
+                        StillOutput {
+                            name: &out.name,
+                            size: logical,
+                            scale: view.scale,
+                            paper: show_paper,
+                        },
+                    );
                     elements.effects = self.transitions.overlay(
                         renderer,
                         &mut self.wallpaper,
@@ -10629,10 +10694,10 @@ impl Runtime {
                     let passes = [
                         Tracked::pass(&paper, 1.0),
                         Tracked::pass(&previews, view.scale),
-                        // A blur reads what lies under the windows in
+                        // A live blur reads what lies under the windows in
                         // front of it, so with one in the frame nothing is
-                        // culled (#503's cover only when no surface blurs).
-                        if elements.blur_markers.is_empty() {
+                        // culled (#503's cover only when none does).
+                        if !elements.blurs_live() {
                             Tracked::covered_pass(&elements.elements, view.scale, &cover)
                         } else {
                             Tracked::pass(&elements.elements, view.scale)
@@ -11011,6 +11076,10 @@ impl Runtime {
                             }
                         };
                         cost = FrameCost::new(&drew, &elements.owners, &damage, size);
+                        self.blur_sources.drew(
+                            &out.name,
+                            elements.blur_sources(Rectangle::from_size(logical)),
+                        );
                         frame.finish().map_err(runtime_gles_error)?
                     };
                     let sync = if hdr {
@@ -11734,6 +11803,49 @@ struct Scene {
     /// Their sample areas, for damage tracking only (never drawn): a
     /// region that changes or moves repaints old and new areas.
     blur_markers: Vec<smithay::backend::renderer::element::solid::SolidColorRenderElement>,
+    /// The wallpaper copies drawn for the static ones, by element.
+    stills: Vec<(
+        usize,
+        smithay::backend::renderer::element::memory::MemoryRenderBufferRenderElement<GlesRenderer>,
+    )>,
+}
+
+/// The output [`Scene::use_stills`] draws on.
+struct StillOutput<'a> {
+    name: &'a str,
+    size: smithay::utils::Size<i32, smithay::utils::Physical>,
+    scale: f64,
+    /// The desktop's wallpaper shows on it.
+    paper: bool,
+}
+
+/// The blurs each output's last frame drew ([`Scene::blur_sources`]), for
+/// the state file.
+#[derive(Default)]
+struct BlurSources {
+    outputs:
+        std::collections::BTreeMap<String, Vec<(smithay::backend::renderer::element::Id, bool)>>,
+    /// Changed since the state file was last written after a frame.
+    changed: bool,
+}
+
+impl BlurSources {
+    fn drew(&mut self, output: &str, blurs: Vec<(smithay::backend::renderer::element::Id, bool)>) {
+        if self.outputs.get(output) != Some(&blurs) {
+            self.outputs.insert(output.to_owned(), blurs);
+            self.changed = true;
+        }
+    }
+
+    /// How `surface`'s blur was last drawn, `None` when it had none.
+    fn of(
+        &self,
+        surface: &smithay::reexports::wayland_server::protocol::wl_surface::WlSurface,
+    ) -> Option<&'static str> {
+        let id = smithay::backend::renderer::element::Id::from_wayland_resource(surface);
+        let (_, still) = self.outputs.values().flatten().find(|(of, _)| *of == id)?;
+        Some(if *still { "static" } else { "live" })
+    }
 }
 
 /// A size-change snapshot, drawn at scale 1.
@@ -11762,6 +11874,7 @@ impl Scene {
             owners: vec![None; above],
             blur: Vec::new(),
             blur_markers: Vec::new(),
+            stills: Vec::new(),
         }
     }
 
@@ -11769,7 +11882,7 @@ impl Scene {
     /// ext-background-effect blur region (none: no work at all), in
     /// frame pixels at the pass `scale`, clipped to the surface.
     fn with_blur(mut self, state: &State, scale: f64) -> Self {
-        use smithay::backend::renderer::element::{solid::SolidColorRenderElement, Element};
+        use smithay::backend::renderer::element::Element;
         let blurred = state.protocols.background_effects.blurred();
         if blurred.is_empty() {
             return self;
@@ -11801,6 +11914,10 @@ impl Scene {
                 ),
             };
             let frame_scale = sx.max(sy);
+            let look = surface
+                .style
+                .filter(|_| surface.still)
+                .and_then(|style| style.still_look(scale));
             let behind = crate::background_blur::Behind {
                 index: under,
                 rects,
@@ -11808,20 +11925,82 @@ impl Scene {
                 alpha: element.alpha(),
                 brightness,
                 effects: effects.scaled(frame_scale as f32),
+                look,
+                still: None,
+                marker: surface.marker.clone(),
+                commit: surface.commit,
             };
-            let Some(sample) = behind.sample() else {
+            let Some(mark) = behind.mark() else {
                 continue;
             };
-            self.blur_markers.push(SolidColorRenderElement::new(
-                surface.marker.clone(),
-                sample,
-                surface.commit,
-                Color32F::TRANSPARENT,
-                Kind::Unspecified,
-            ));
+            self.blur_markers.push(mark);
             self.blur.push(behind);
         }
         self
+    }
+
+    /// Blur my Shell's static blur: give each surface that asks for it the
+    /// wallpaper's blurred copy, once `backdrop` has put the picture on
+    /// this output. A surface whose copy is not there stays blurred live,
+    /// as all are where the desktop's wallpaper does not show (`!paper`):
+    /// the overview has a backdrop of its own.
+    fn use_stills(
+        &mut self,
+        wallpaper: &mut Wallpaper,
+        renderer: &mut GlesRenderer,
+        effects: &crate::background_effect::BackgroundEffects,
+        output: StillOutput<'_>,
+    ) {
+        let StillOutput {
+            name,
+            size,
+            scale,
+            paper,
+        } = output;
+        if !paper {
+            return;
+        }
+        wallpaper.keep_stills(name, (size.w, size.h), &effects.still_looks(scale));
+        let whole = Rectangle::from_size(size);
+        for (blur, marker) in self.blur.iter_mut().zip(&mut self.blur_markers) {
+            // The other outputs' layers are in the scene too.
+            if !blur.rects.iter().any(|rect| rect.overlaps(whole)) {
+                continue;
+            }
+            let still = blur.look.and_then(|look| {
+                wallpaper.still_element(renderer, (size.w, size.h), look, blur.alpha)
+            });
+            let Some((element, serial)) = still else {
+                continue;
+            };
+            blur.still = Some(serial);
+            if let Some(mark) = blur.mark() {
+                *marker = mark;
+            }
+            self.stills.push((blur.index, element));
+        }
+    }
+
+    /// Whether a blur reads what is beneath its surface.
+    fn blurs_live(&self) -> bool {
+        self.blur.iter().any(|blur| blur.still.is_none())
+    }
+
+    /// The surfaces drawn with a blur on `output`, by element, and whether
+    /// it is static.
+    fn blur_sources(
+        &self,
+        output: Rectangle<i32, smithay::utils::Physical>,
+    ) -> Vec<(smithay::backend::renderer::element::Id, bool)> {
+        use smithay::backend::renderer::element::Element;
+        self.blur
+            .iter()
+            .filter(|blur| blur.rects.iter().any(|rect| rect.overlaps(output)))
+            .map(|blur| {
+                let id = self.elements[blur.index].id().clone();
+                (id, blur.still.is_some())
+            })
+            .collect()
     }
 
     /// The frame's damage with every blur sample area it touches.
@@ -11830,7 +12009,7 @@ impl Scene {
         damage: Vec<Rectangle<i32, smithay::utils::Physical>>,
         output: Rectangle<i32, smithay::utils::Physical>,
     ) -> Vec<Rectangle<i32, smithay::utils::Physical>> {
-        if self.blur.is_empty() {
+        if !self.blurs_live() {
             return damage;
         }
         crate::native_repaint::coalesce(crate::background_blur::expand_damage(
@@ -13609,6 +13788,7 @@ fn scene_elements(
         owners: crate::layer::front_to_back(owners),
         blur: Vec::new(),
         blur_markers: Vec::new(),
+        stills: Vec::new(),
     }
     .with_blur(state, view.scale)
 }
@@ -14154,7 +14334,8 @@ fn plan_slots(
 }
 
 /// Draw the slots bottom to top; a surface with a background blur gets
-/// it painted under itself first, over what is already drawn.
+/// it painted under itself first, over what is already drawn, and with a
+/// static one the wallpaper's blurred copy.
 #[allow(clippy::too_many_arguments)]
 fn draw_slots(
     frame: &mut smithay::backend::renderer::gles::GlesFrame<'_, '_>,
@@ -14176,7 +14357,28 @@ fn draw_slots(
                     .iter()
                     .flat_map(|rect| visible.iter().filter_map(|v| v.intersection(*rect)))
                     .collect();
-                crate::background_blur::draw_behind(frame, blur, &under, output)?;
+                let still = scene
+                    .stills
+                    .iter()
+                    .find(|(of, _)| *of == index && blur.still.is_some());
+                if let Some((_, still)) = still {
+                    // The wallpaper again, tinted as the backdrop is.
+                    if let Some(tint) = tint {
+                        frame
+                            .override_default_tex_program(tint.program.clone(), tint.uniforms(1.0));
+                    }
+                    let drawn = draw_planned::<GlesRenderer, _>(
+                        frame,
+                        1.0,
+                        std::slice::from_ref(still),
+                        std::slice::from_ref(&under),
+                        false,
+                    );
+                    frame.clear_tex_program_override();
+                    drawn?;
+                } else {
+                    crate::background_blur::draw_behind(frame, blur, &under, output)?;
+                }
             }
         }
         let visible = std::slice::from_ref(visible);
