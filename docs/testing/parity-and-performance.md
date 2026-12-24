@@ -9,7 +9,7 @@ Part of [running tests locally](../testing.md).
 `scripts/tuna-gnome-reference` captures GNOME 51 in, for comparison with
 `scripts/lib/tuna-parity-compare.py`. CI does not run it on a pull request;
 the dispatched `gnome-reference-capture` workflow runs its
-`--close-dialog-only` pair. The workflow and the states are in
+`--close-dialog-only` and `--keyring-prompt-only` pairs. The workflow and the states are in
 [pixel parity with GNOME 51](../gnome-parity.md).
 
 `scripts/tuna-gnome-reference --orca` records a real GNOME 51 Orca session on
