@@ -495,7 +495,9 @@ impl View {
     fn popup(&self, anchor: &gtk::Widget, child: &gtk::Widget, class: &str) {
         self.close_popover();
         let popover = new_popover();
-        // `NoGrabPopup`: no grab, so the text field keeps the keyboard.
+        // `NoGrabPopup`: no grab, so the text field keeps the keyboard. The
+        // compositor therefore takes every popup on the session keyboard's
+        // layer for one of these (`BoxPointerLayer::Keyboard`): no tooltips.
         popover.set_autohide(false);
         popover.set_can_focus(false);
         popover.set_focusable(false);

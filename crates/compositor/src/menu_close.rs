@@ -1,19 +1,19 @@
 //! GNOME 51's panel menu close (`boxpointer.js` `BoxPointer.close`, tag
-//! 51.0) for the GTK shell's panel popovers and the login screen's menus
-//! (`tuna-greeter`, in greeter mode).
+//! 51.0) for the GTK shell's panel popovers, its on-screen keyboard's
+//! popups and the login screen's menus (`tuna-greeter`, in greeter mode).
 //!
 //! GTK hides a popover at once: its `closed` signal, visibility, focus and
 //! accessible state all change in the same main-loop turn, and an outside
 //! click unmaps the xdg_popup before GTK even hears of it. So the shell
 //! closes its menus logically at once and the compositor draws the close:
-//! while a grabbed popup of such a layer is shown its last frame is
-//! retained (imported elements, no copy), and when the popup goes that
+//! while a menu of such a layer ([`BoxPointerLayer::is_menu`]) is shown its
+//! last frame is retained (imported elements, no copy), and when the popup goes that
 //! frame is copied once into a texture and eased out over
 //! `POPUP_ANIMATION_TIME` with EASE_OUT_QUAD: opacity 1→0 and, unless the
 //! close is fade-only, a rise of `-arrow-rise` (6 px) and a shrink to 96%
 //! about the menu's top centre. A menu standing above its button (the
-//! login screen's bottom row) has its arrow at the bottom: it drops 6 px
-//! and shrinks about its bottom centre. The ghost is never an input target.
+//! login screen's bottom row, a popup above its key) has its arrow at the
+//! bottom: it drops 6 px and shrinks about its bottom centre. The ghost is never an input target.
 //!
 //! `PopupMenu.close` animates FULL by default; `PopupMenuManager` closes
 //! the old menu fade-only when another menu takes over, which here is a
@@ -23,6 +23,11 @@
 //! the duration. A menu that opens again drops its ghost, as GNOME's
 //! `open` replaces the close transition.
 //!
+//! The keyboard's extended-key and language popups (`keyboard.js`
+//! `NoGrabPopup`) take no grab, and every close of theirs is FULL. Those of
+//! the login screen's keyboard share its layer with tooltips, so nothing
+//! tells them apart and they close at once.
+//!
 //! A panel button hidden under its open menu closes it without animation
 //! (`PanelMenu.Button.vfunc_hide`, `js/ui/panelMenu.js:149-154`:
 //! `menu.close({animate: false})`, so `_getPopupAnimationFromParams`
@@ -30,7 +35,8 @@
 //! so (`CloseMenuUnanimated`) before GTK drops the popup; the two arrive
 //! on different sockets, so the panel popup that goes within
 //! [`UNANIMATED_PAIRING`] of the request gets no ghost, whichever came
-//! first.
+//! first. A popup of another layer never answers the request.
+use crate::layer::BoxPointerLayer;
 use crate::size_change::{RectF, Snapshot};
 use smithay::backend::renderer::element::surface::WaylandSurfaceRenderElement;
 use smithay::backend::renderer::gles::{GlesRenderer, GlesTexture};
@@ -132,14 +138,30 @@ pub fn transformed(rect: RectF, pivot: (f64, f64), f: Frame) -> RectF {
     )
 }
 
+/// Whether an open popup replaces the close of an earlier one of the same
+/// `layer`: it is the same surface, or the same menu made anew
+/// ([`BoxPointerLayer::reopens_by_anchor`]).
+fn replaces_close(layer: BoxPointerLayer, same_surface: bool, same_anchor: bool) -> bool {
+    same_surface || (same_anchor && layer.reopens_by_anchor())
+}
+
 /// Whether the close of a menu is fade-only: another menu of the same bar
 /// holds the grab (`PopupMenuManager` switching, `close({fadeOnly})`).
 pub fn fade_only(sibling_grabbed: bool) -> bool {
     sibling_grabbed
 }
 
+/// An open popup: its surface, its layer and the rectangle it hangs off.
+struct Open {
+    surface: WlSurface,
+    parent: WlSurface,
+    anchor: Option<Rectangle<i32, Logical>>,
+}
+
 struct Retained {
     parent: WlSurface,
+    layer: BoxPointerLayer,
+    anchor: Option<Rectangle<i32, Logical>>,
     rect: Rectangle<i32, Logical>,
     side: Side,
     pivot: (f64, f64),
@@ -150,6 +172,8 @@ struct Retained {
 pub struct Ghost {
     surface: WlSurface,
     parent: WlSurface,
+    layer: BoxPointerLayer,
+    anchor: Option<Rectangle<i32, Logical>>,
     rect: RectF,
     side: Side,
     pivot: (f64, f64),
@@ -262,7 +286,8 @@ impl MenuClose {
     /// next one to go close unanimated.
     pub fn close_unanimated(&mut self, at: Instant) {
         let before = self.ghosts.len();
-        self.ghosts.retain(|g| !pairs_with_unanimated(at, g.went));
+        self.ghosts
+            .retain(|g| !(g.layer.closes_unanimated() && pairs_with_unanimated(at, g.went)));
         if self.ghosts.len() < before {
             self.record("unanimated", false);
             self.unanimated = None;
@@ -271,8 +296,18 @@ impl MenuClose {
         }
     }
 
-    /// Retain this frame's panel menus (the login screen's when running as
-    /// the `greeter`) and start a ghost for each one that went away since
+    /// Whether the popup of `layer` that went at `went` answers the waiting
+    /// `CloseMenuUnanimated`, which is then spent.
+    fn take_unanimated(&mut self, layer: BoxPointerLayer, went: Instant) -> bool {
+        layer.closes_unanimated()
+            && self
+                .unanimated
+                .take_if(|at| pairs_with_unanimated(*at, went))
+                .is_some()
+    }
+
+    /// Retain this frame's menus of the panel and the on-screen keyboard
+    /// (the login screen's when running as the `greeter`) and start a ghost for each one that went away since
     /// the last frame.
     pub fn step(
         &mut self,
@@ -303,12 +338,12 @@ impl MenuClose {
             self.unanimated = None;
         }
         let mut previous = std::mem::take(&mut self.retained);
-        let mut present = HashSet::new();
+        let mut present: Vec<Open> = Vec::new();
         let mut grabbed_parents = HashSet::new();
         for (parent, (x, y), _) in crate::layer::layer_layout(state) {
-            if !state.has_boxpointer_menus(&parent, greeter) {
+            let Some(layer) = state.boxpointer_layer(&parent, greeter) else {
                 continue;
-            }
+            };
             for (popup, offset) in smithay::desktop::PopupManager::popups_for_surface(&parent) {
                 let smithay::desktop::PopupKind::Xdg(xdg) = &popup else {
                     continue;
@@ -319,14 +354,18 @@ impl MenuClose {
                     continue;
                 }
                 let surface = popup.wl_surface().clone();
-                present.insert(surface.clone());
+                let anchor = crate::popup::anchor_rect(&popup);
+                present.push(Open {
+                    surface: surface.clone(),
+                    parent: parent.clone(),
+                    anchor,
+                });
                 let grabbed = state.popup_grabbed(&surface);
                 if grabbed {
                     grabbed_parents.insert(parent.clone());
                 }
-                // A menu is a grabbed popup (tooltips never grab); it stays
-                // one after an outside click releases the grab.
-                if !grabbed && !previous.contains_key(&surface) {
+                // A menu stays one after an outside click releases its grab.
+                if !layer.is_menu(grabbed) && !previous.contains_key(&surface) {
                     continue;
                 }
                 let buffer =
@@ -368,6 +407,8 @@ impl MenuClose {
                             surface,
                             Retained {
                                 parent: parent.clone(),
+                                layer,
+                                anchor,
                                 rect,
                                 side,
                                 pivot,
@@ -387,17 +428,21 @@ impl MenuClose {
             }
         }
         // Opening again replaces the close (BoxPointer.open eases from 0).
-        self.ghosts.retain(|g| !present.contains(&g.surface));
+        let reopened = |surface: &WlSurface, parent: &WlSurface, layer, anchor: Option<_>| {
+            present.iter().any(|open| {
+                let same_anchor =
+                    &open.parent == parent && anchor.is_some() && open.anchor == anchor;
+                replaces_close(layer, &open.surface == surface, same_anchor)
+            })
+        };
+        self.ghosts
+            .retain(|g| !reopened(&g.surface, &g.parent, g.layer, g.anchor));
         for (surface, old) in previous {
-            if present.contains(&surface) {
+            if reopened(&surface, &old.parent, old.layer, old.anchor) {
                 continue;
             }
             let fade_only = fade_only(grabbed_parents.contains(&old.parent));
-            if self
-                .unanimated
-                .take_if(|at| pairs_with_unanimated(*at, went))
-                .is_some()
-            {
+            if self.take_unanimated(old.layer, went) {
                 self.record("unanimated", fade_only);
                 continue;
             }
@@ -413,6 +458,8 @@ impl MenuClose {
             self.ghosts.push(Ghost {
                 surface,
                 parent: old.parent,
+                layer: old.layer,
+                anchor: old.anchor,
                 rect: old.rect.to_f64(),
                 side: old.side,
                 pivot: old.pivot,
@@ -571,5 +618,30 @@ mod tests {
         assert_eq!(close.unanimated, Some(at));
         assert_eq!(close.to_json()["unanimated_pending"], true);
         assert!(!close.running());
+    }
+
+    #[test]
+    fn only_a_panel_menu_answers_an_unanimated_request() {
+        // The request is a hidden panel button's: a keyboard popup going
+        // meanwhile animates and leaves it for the panel menu.
+        let at = Instant::now();
+        let mut close = MenuClose::default();
+        close.close_unanimated(at);
+        assert!(!close.take_unanimated(BoxPointerLayer::Keyboard, at));
+        assert!(!close.take_unanimated(BoxPointerLayer::LoginScreen, at));
+        assert_eq!(close.unanimated, Some(at));
+        assert!(close.take_unanimated(BoxPointerLayer::Panel, at));
+        assert_eq!(close.unanimated, None);
+    }
+
+    #[test]
+    fn a_keyboard_popup_opened_again_on_its_key_replaces_the_close() {
+        // The keyboard makes a new popup each time it opens one.
+        assert!(replaces_close(BoxPointerLayer::Keyboard, false, true));
+        assert!(!replaces_close(BoxPointerLayer::Keyboard, false, false));
+        for layer in [BoxPointerLayer::Panel, BoxPointerLayer::LoginScreen] {
+            assert!(replaces_close(layer, true, true), "{layer:?}");
+            assert!(!replaces_close(layer, false, true), "{layer:?}");
+        }
     }
 }
