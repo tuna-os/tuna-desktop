@@ -2,10 +2,10 @@
 
 Shared by its two marlin-vm gates:
 
-  V-WORKSPACES-SETTINGS  the page itself, worked by real keys beside a second
-                         virtual output (vm_app_integration.py runs it, on the
+  V-WORKSPACES-SETTINGS  the page's workspace controls, worked by real keys
+                         beside a second virtual output (vm_app_integration.py runs it, on the
                          boot that has one); this module reads the page
-  V-WORKSPACES-PERSIST   the same keys keep their values over V-RESTART's real
+  V-WORKSPACES-PERSIST   the three workspace keys keep their values over V-RESTART's real
                          reboot, and the next session's compositor applies them
 
 What a session applies is read from the compositor's own snapshot, never from
