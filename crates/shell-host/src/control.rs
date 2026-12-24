@@ -4890,6 +4890,27 @@ mod feature_tests {
         assert!(client.input_method_actions_allowed());
     }
 
+    /// The compositor accepts an older shell, so the refusal is the shell's
+    /// (ADR 0026, mixed peers).
+    #[test]
+    fn a_compositor_of_a_newer_minor_is_refused_and_sent_no_list() {
+        let (ours, mut peer) = UnixStream::pair().unwrap();
+        let mut client = ControlClient::new(ours).unwrap();
+        client.send_hello().unwrap();
+        assert_eq!(waiting(&mut peer), [hello(CURRENT_VERSION.minor)]);
+        write(&mut peer, &hello(CURRENT_VERSION.minor + 1));
+        assert!(matches!(
+            client.await_hello(),
+            Err(ControlError::Remote {
+                kind: ErrorKind::IncompatibleVersion,
+                ..
+            })
+        ));
+        assert_eq!(client.peer_supports::<Level>(), None);
+        assert_eq!(waiting(&mut peer), []);
+        assert!(!client.input_method_actions_allowed());
+    }
+
     #[test]
     fn a_command_goes_only_to_a_compositor_that_lists_the_feature() {
         let (mut client, mut peer) = greeted(CURRENT_VERSION.minor);

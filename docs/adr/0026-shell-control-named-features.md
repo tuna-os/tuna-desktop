@@ -70,10 +70,17 @@ two branches that pick the same name conflict on the file, which is right.
 
 | Shell | Compositor | Result |
 |---|---|---|
-| before 107 | 107 or later | Negotiates. The shell is sent none of the three variants. |
+| before 107 | 107 or later | No control connection. The compositor accepts the `Hello` and sends none of the three variants, but the shell refuses the newer minor. |
+| 107 or later | a newer minor than the shell's | No control connection. The compositor accepts the `Hello`; the shell refuses the newer minor. |
 | 107 or later | before 107 | Negotiates. The shell sends no list, and `send_feature` returns `None`. |
-| any | newer minor than the shell's | The shell refuses the compositor, as before (`is_compatible_with`). |
 | 107 or later | same minor, other features | Negotiates. Each side sends only what the other listed. |
+
+The first two rows are one rule, unchanged by this decision: a shell refuses
+any compositor whose minor is newer than its own
+(`ProtocolVersion::is_compatible_with`). The compositor compares only the major,
+so the refusal is the shell's. `ControlClient::await_hello` returns
+`IncompatibleVersion`, and `tuna-shell-gtk` logs it and runs without a control
+connection.
 
 A shell ignores a feature it has no use for. The compositor answers a feature
 command it has no handler for with the typed `UnknownCommand` error. Both keep
@@ -81,7 +88,8 @@ the connection.
 
 The last row is the gain. While the minor stands still, builds that differ only
 in features negotiate in both directions, where a new minor made an old shell
-refuse a new compositor.
+refuse a new compositor. Minor 107 itself still costs that once, for a shell
+from before it.
 
 ## Alternatives
 
@@ -113,4 +121,5 @@ refuse a new compositor.
   the validation and `Debug`.
 - `crates/compositor/tests/control_features.rs` and `feature_tests` in
   `crates/shell-host/src/control.rs` cover older peers, unlisted features,
-  unknown names and reconnects on each side.
+  unknown names and reconnects on each side. `feature_tests` also covers the
+  shell's refusal of a compositor with a newer minor.

@@ -148,8 +148,10 @@ fn the_list_follows_hello_once_and_even_when_empty() {
     ));
 }
 
+/// The compositor's half only: a real shell of an older minor then refuses
+/// this compositor's newer one (`feature_tests` in `tuna-shell-host`).
 #[test]
-fn a_shell_of_the_previous_minor_completes_the_handshake_without_features() {
+fn the_compositor_accepts_a_peer_of_the_previous_minor_and_sends_it_no_features() {
     let mut rig = Rig::new();
     rig.hub.set_feature_state(&Level(1)).unwrap();
     let (mut old, frames) = rig.connect(FEATURES_MINOR - 1);
