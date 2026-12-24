@@ -1,4 +1,4 @@
-"""V-LOCK-USER-SWITCH on the lifecycle boot of both VM images (#366, P-LK-02).
+"""V-LOCK-USER-SWITCH on the marlin-vm lifecycle boot (#366, P-LK-02).
 
 Switch User… and back, with the installed GDM, its PAM stack and Tuna's login
 screen, nothing emulated:

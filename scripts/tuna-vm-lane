@@ -2271,10 +2271,13 @@ def run_lifecycle(qmp, agent, out, serial_path, record, strip_image=None, reconn
                        lock_password, password_unlock)
 
     # Switch User… and back through GDM's login window, to the same session
-    # (#366), on both images. The second account exists for this gate alone.
-    from vm_lock_user_switch import run as prove_lock_user_switch
-    prove_lock_user_switch(qmp, agent, evidence, record,
-                           lambda: open_power_menu_row(qmp, agent, "Switch User…"), password_unlock)
+    # (#366). The second account exists for this gate alone. Source-built only:
+    # the gate judges Tuna's login screen, which the published flavor does not
+    # show until tunaOS enables it (docs/greeter.md).
+    if not published:
+        from vm_lock_user_switch import run as prove_lock_user_switch
+        prove_lock_user_switch(qmp, agent, evidence, record,
+                               lambda: open_power_menu_row(qmp, agent, "Switch User…"), password_unlock)
 
     # Real distribution Orca owns a credential-verified bus name under the ordinary
     # session user. Settings writes trigger Tuna Desktop's consumer, not test start/stop.
