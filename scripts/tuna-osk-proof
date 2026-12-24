@@ -130,6 +130,7 @@ osk_motion_restore() {
     gsettings reset org.gnome.desktop.interface enable-animations || true
 }
 cleanup() {
+    osk_status=$?
     osk_motion_restore
     if [ -n "$X11_PID" ]; then kill "$X11_PID" 2>/dev/null || true; fi
     if [ -n "$WATCH_PID" ]; then kill "$WATCH_PID" 2>/dev/null || true; fi
@@ -145,14 +146,19 @@ cleanup() {
         wait "$OWNED_XVFB" 2>/dev/null || true
     fi
     rm -rf "$RUN_PRIV"
+    # Last, so it ends the log: the failed check, or the last one passed
+    # before a command ended the proof (set -e).
+    if [ "$osk_status" -ne 0 ]; then
+        echo "tuna-osk-proof: exit $osk_status after: $(tail -n 1 "$ASSERTIONS")" >&2
+    fi
 }
 trap cleanup EXIT INT TERM
 pass() { echo "$1 pass $2" >>"$ASSERTIONS"; echo "tuna-osk-proof: $1 pass: $2"; }
 fail() {
     echo "$1 fail $2" >>"$ASSERTIONS"
-    echo "tuna-osk-proof: $1 FAIL: $2" >&2
     snapshot_state "$CSTATE" "$ARTIFACTS/fail-state.json" 2>/dev/null || true
     tail -20 "$LOG" >&2 || true
+    echo "tuna-osk-proof: $1 FAIL: $2" >&2
     exit 1
 }
 cstate() {
