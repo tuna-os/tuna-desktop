@@ -15733,24 +15733,43 @@ mod client_resize {
         f: &mut Fixture,
         name: impl FnOnce(&XdgToplevel),
     ) -> (Connection, EventQueue<Client>, Client) {
+        let mut window = map_uncommitted(f, |_| {});
+        first_commit(f, &mut window, name);
+        window
+    }
+
+    /// A toplevel the compositor maps before its first commit, knowing only
+    /// what `name` sends.
+    fn map_uncommitted(
+        f: &mut Fixture,
+        name: impl FnOnce(&XdgToplevel),
+    ) -> (Connection, EventQueue<Client>, Client) {
         let (conn, mut queue, mut client) = connect(&mut f.comp);
         let qh = queue.handle();
         let surface = client.compositor.as_ref().unwrap().create_surface(&qh, ());
         let base = client.xdg_base.as_ref().unwrap();
         let xdg_surface = base.get_xdg_surface(&surface, &qh, ());
         let toplevel = xdg_surface.get_toplevel(&qh, ());
-        client.xdg_surface = Some(xdg_surface);
-        sync_client(&mut f.comp, &conn, &mut queue, &mut client);
-        f.manager.reconcile(&mut f.comp.state);
-
         name(&toplevel);
-        surface.commit();
+        client.xdg_surface = Some(xdg_surface);
         client.surface = Some(surface);
         client.toplevel = Some(toplevel);
         sync_client(&mut f.comp, &conn, &mut queue, &mut client);
         f.manager.reconcile(&mut f.comp.state);
-        sync_client(&mut f.comp, &conn, &mut queue, &mut client);
         (conn, queue, client)
+    }
+
+    /// The client of `window` sends what `name` says, and commits.
+    fn first_commit(
+        f: &mut Fixture,
+        (conn, queue, client): &mut (Connection, EventQueue<Client>, Client),
+        name: impl FnOnce(&XdgToplevel),
+    ) {
+        name(client.toplevel.as_ref().unwrap());
+        client.surface.as_ref().unwrap().commit();
+        sync_client(&mut f.comp, conn, queue, client);
+        f.manager.reconcile(&mut f.comp.state);
+        sync_client(&mut f.comp, conn, queue, client);
     }
 
     #[test]
@@ -15900,6 +15919,287 @@ mod client_resize {
         assert_eq!(f.manager.model().focused(), focused);
         assert!(f.manager.set_fullscreen(&mut f.comp.state, film, false));
         assert_eq!(size(&f, film).0, 1248);
+    }
+
+    /// Scroll mode with alpha focused on 'Home', then 'Mail' and 'Code';
+    /// the `open-on-workspace` key sends `app.code` to 'Code'.
+    fn named_workspaces() -> Fixture {
+        let mut f = super::opening_on_mail();
+        f.manager.set_open_on_workspace(
+            [("app.code".to_owned(), "Code".to_owned())].into(),
+            ["Home", "Mail", "Code"].map(String::from).to_vec(),
+        );
+        f
+    }
+
+    const INBOX_ON_MAIL: &str = "[{'title': <'/Inbox/'>, 'open-on-workspace': <'Mail'>}]";
+
+    #[test]
+    fn strip_window_rule_opens_matching_windows_on_a_named_workspace() {
+        for position in [OpenWindowPosition::Right, OpenWindowPosition::Below] {
+            let mut f = named_workspaces();
+            f.manager.set_open_window_position(position);
+            set_rules(
+                &mut f,
+                "[{'title': <'/Inbox/'>, 'open-on-workspace': <' Mail'>},
+                  {'app-id': <'app.chat'>, 'open-on-workspace': <'Mail'>}]",
+            );
+            let before = super::active_strip(&f);
+            let _inbox = open_app(&mut f, "Inbox (3)", "app.any");
+            let _chat = open_late(&mut f, |toplevel| {
+                toplevel.set_title("chat".to_owned());
+                toplevel.set_app_id("app.chat".to_owned());
+            });
+            let _last = open_late(&mut f, |toplevel| {
+                toplevel.set_title("Inbox (4)".to_owned());
+            });
+            assert_eq!(super::active_strip(&f), before, "{position:?}");
+            let ids = ["Inbox (3)", "chat", "Inbox (4)"].map(|title| id_of(&f, title));
+            assert_eq!(ids.map(|id| workspace_of(&f, id)), [1; 3], "{position:?}");
+
+            let _other = open_app(&mut f, "gamma", "app.any");
+            let other = id_of(&f, "gamma");
+            assert_eq!(workspace_of(&f, other), 0, "no rule matches");
+            assert_eq!(f.manager.model().focused(), Some(other));
+
+            // There, a column of its own each, in the order they opened.
+            assert!(f.manager.switch_workspace(&mut f.comp.state, 1));
+            let columns = ids.map(|id| f.manager.geometry(id).unwrap());
+            assert!(
+                columns.windows(2).all(|pair| {
+                    pair[0].loc.x < pair[1].loc.x
+                        && pair[0].loc.y == pair[1].loc.y
+                        && pair[0].size == pair[1].size
+                }),
+                "{position:?}: {columns:?}"
+            );
+        }
+    }
+
+    /// The title at the first commit decides, although the app id came, and
+    /// `open-on-workspace` was asked, before it.
+    #[test]
+    fn strip_window_rule_opens_on_a_workspace_by_a_late_title_once() {
+        let mut f = named_workspaces();
+        set_rules(
+            &mut f,
+            "[{'title': <'/Inbox/'>, 'open-on-workspace': <'Mail'>},
+              {'title': <'untitled'>, 'open-on-workspace': <'Code'>},
+              {'title': <'Later'>, 'open-on-workspace': <'Code'>}]",
+        );
+        let before = super::active_strip(&f);
+        let mut inbox = map_uncommitted(&mut f, |toplevel| {
+            toplevel.set_app_id("app.any".to_owned());
+        });
+        let id = id_of(&f, "untitled");
+        assert_eq!(workspace_of(&f, id), 0, "not before the first commit");
+        first_commit(&mut f, &mut inbox, |toplevel| {
+            toplevel.set_title("Inbox".to_owned());
+        });
+        assert_eq!(workspace_of(&f, id), 1);
+        assert_eq!(super::active_strip(&f), before);
+
+        // Also as the last window there closes.
+        let next = map_uncommitted(&mut f, |_| {});
+        let id = id_of(&f, "untitled");
+        drop(inbox);
+        let mut inbox = next;
+        first_commit(&mut f, &mut inbox, |toplevel| {
+            toplevel.set_title("Inbox".to_owned());
+        });
+        assert_eq!(
+            f.manager.model().windows().count(),
+            3,
+            "the first one is gone"
+        );
+        assert_eq!(workspace_of(&f, id), 1);
+
+        // Neither a rename nor new rules move an open window.
+        first_commit(&mut f, &mut inbox, |toplevel| {
+            toplevel.set_title("Later".to_owned());
+            toplevel.set_app_id("app.code".to_owned());
+        });
+        assert_eq!(workspace_of(&f, id), 1);
+        let mut plain = open_late(&mut f, |toplevel| toplevel.set_title("plain".to_owned()));
+        let id = id_of(&f, "plain");
+        first_commit(&mut f, &mut plain, |toplevel| {
+            toplevel.set_title("Inbox".to_owned());
+        });
+        assert_eq!(workspace_of(&f, id), 0);
+        set_rules(&mut f, INBOX_ON_MAIL);
+        f.manager.reconcile(&mut f.comp.state);
+        assert_eq!(workspace_of(&f, id), 0);
+    }
+
+    /// The rule decides over the key, whether the key was asked before the
+    /// title came or not, and even if the rule's workspace does not exist.
+    #[test]
+    fn strip_window_rule_workspace_wins_over_open_on_workspace() {
+        let name = |toplevel: &XdgToplevel| {
+            toplevel.set_title("Inbox".to_owned());
+            toplevel.set_app_id("app.code".to_owned());
+        };
+        for position in [OpenWindowPosition::Right, OpenWindowPosition::Below] {
+            for (named, expected) in [("Mail", 1), ("Code", 2), ("Home", 0), ("Far", 0)] {
+                for key_first in [false, true] {
+                    let case = format!("{position:?} {named} key first {key_first}");
+                    let mut f = named_workspaces();
+                    f.manager.set_open_window_position(position);
+                    let before = super::active_strip(&f);
+                    // How a window that nothing sends away opens.
+                    let mut usual = named_workspaces();
+                    usual.manager.set_open_window_position(position);
+                    let _usual = open_late(&mut usual, |toplevel| {
+                        toplevel.set_title("Inbox".to_owned());
+                    });
+                    set_rules(
+                        &mut f,
+                        &format!("[{{'title': <'Inbox'>, 'open-on-workspace': <'{named}'>}}]"),
+                    );
+                    let mut window = map_uncommitted(&mut f, |toplevel| {
+                        if key_first {
+                            toplevel.set_app_id("app.code".to_owned());
+                        }
+                    });
+                    let id = id_of(&f, "untitled");
+                    assert_eq!(workspace_of(&f, id), if key_first { 2 } else { 0 });
+                    first_commit(&mut f, &mut window, name);
+                    assert_eq!(workspace_of(&f, id), expected, "{case}");
+                    if expected == 0 {
+                        assert_eq!(f.manager.model().focused(), Some(id), "{case}");
+                        let opened = id_of(&usual, "Inbox");
+                        assert_eq!(
+                            [f.id_a, f.id_b, id].map(|id| f.manager.geometry(id)),
+                            [usual.id_a, usual.id_b, opened].map(|id| usual.manager.geometry(id)),
+                            "{case}: opens as usual"
+                        );
+                    } else {
+                        assert_eq!(super::active_strip(&f), before, "{case}");
+                    }
+                    // The key does not move it later either.
+                    first_commit(&mut f, &mut window, name);
+                    assert_eq!(workspace_of(&f, id), expected, "{case}");
+                }
+            }
+        }
+        // Without such a rule the key decides.
+        let mut f = named_workspaces();
+        set_rules(&mut f, INBOX_ON_MAIL);
+        let _code = open_app(&mut f, "main.rs", "app.code");
+        assert_eq!(workspace_of(&f, id_of(&f, "main.rs")), 2);
+    }
+
+    #[test]
+    fn strip_window_rule_workspace_leaves_a_window_the_user_moved() {
+        for app in ["app.any", "app.code"] {
+            for to in [0, 2, 3] {
+                let mut f = named_workspaces();
+                set_rules(&mut f, INBOX_ON_MAIL);
+                let mut window =
+                    map_uncommitted(&mut f, |toplevel| toplevel.set_app_id(app.to_owned()));
+                let id = id_of(&f, "untitled");
+                assert!(f.manager.move_to_workspace(&mut f.comp.state, id, to));
+                first_commit(&mut f, &mut window, |toplevel| {
+                    toplevel.set_title("Inbox".to_owned());
+                });
+                assert_eq!(workspace_of(&f, id), to, "{app}");
+            }
+        }
+    }
+
+    /// The other settings apply on the workspace the rule names, also to a
+    /// window that shared the focused column until its title came.
+    #[test]
+    fn strip_window_rule_workspace_combines_with_the_other_settings() {
+        for position in [OpenWindowPosition::Right, OpenWindowPosition::Below] {
+            for late in [false, true] {
+                let case = format!("{position:?} late {late}");
+                let mut f = named_workspaces();
+                f.manager.set_open_window_position(position);
+                set_rules(
+                    &mut f,
+                    "[{'title': <'/Inbox/'>, 'open-on-workspace': <'Mail'>,
+                       'default-column-width': <0.75>},
+                      {'title': <'Inbox big'>, 'open-maximized': <true>},
+                      {'title': <'Inbox film'>, 'open-fullscreen': <true>}]",
+                );
+                let before = super::active_strip(&f);
+                // Kept open: 'Mail' is forgotten while it is empty.
+                let mut open = Vec::new();
+                for (title, opened, under) in [
+                    ("Inbox", (932, 736), None),
+                    ("Inbox big", (1248, 736), None),
+                    ("Inbox film", (1280, 800), Some((932, 736))),
+                ] {
+                    let (conn, queue, client) = if late {
+                        open_late(&mut f, |toplevel| toplevel.set_title(title.to_owned()))
+                    } else {
+                        let (conn, queue, client, _) = open_app(&mut f, title, "app.any");
+                        (conn, queue, client)
+                    };
+                    let id = id_of(&f, title);
+                    assert_eq!(workspace_of(&f, id), 1, "{case} {title}");
+                    assert_eq!(size(&f, id), opened, "{case} {title}");
+                    assert_eq!(client.configure_sizes.last(), Some(&opened), "{case}");
+                    assert_eq!(super::active_strip(&f), before, "{case} {title}");
+                    if let Some(under) = under {
+                        assert!(told(&client).1, "{case}");
+                        assert!(f.manager.set_fullscreen(&mut f.comp.state, id, false));
+                        assert_eq!(size(&f, id), under, "{case}");
+                    }
+                    open.push((conn, queue, client));
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn strip_window_rule_workspace_leaves_a_dialog_with_its_parent() {
+        let mut f = named_workspaces();
+        set_rules(&mut f, INBOX_ON_MAIL);
+        let (conn, mut queue, mut client, _) = open_app(&mut f, "parent", "app.any");
+        let qh = queue.handle();
+        let surface = client.compositor.as_ref().unwrap().create_surface(&qh, ());
+        let base = client.xdg_base.as_ref().unwrap();
+        let xdg_surface = base.get_xdg_surface(&surface, &qh, ());
+        let dialog = xdg_surface.get_toplevel(&qh, ());
+        dialog.set_title("Inbox".to_owned());
+        dialog.set_parent(client.toplevel.as_ref());
+        surface.commit();
+        sync_client(&mut f.comp, &conn, &mut queue, &mut client);
+        f.manager.reconcile(&mut f.comp.state);
+        let id = id_of(&f, "Inbox");
+        assert_eq!(workspace_of(&f, id), 0);
+        assert_eq!(f.manager.model().focused(), Some(id));
+    }
+
+    /// As with the key, the activation of an app's launch does not take
+    /// focus, even if it comes with the first commit.
+    #[test]
+    fn strip_window_rule_workspace_ignores_the_launch_activation() {
+        for late in [false, true] {
+            let mut f = named_workspaces();
+            set_rules(&mut f, INBOX_ON_MAIL);
+            let before = super::active_strip(&f);
+            let mut window = map_uncommitted(&mut f, |toplevel| {
+                if !late {
+                    toplevel.set_title("Inbox".to_owned());
+                }
+            });
+            let (conn, queue, client) = &mut window;
+            client
+                .toplevel
+                .as_ref()
+                .unwrap()
+                .set_title("Inbox".to_owned());
+            client.surface.as_ref().unwrap().commit();
+            sync_client(&mut f.comp, conn, queue, client);
+            super::activate_last(&mut f, std::time::Instant::now());
+            let id = id_of(&f, "Inbox");
+            assert_eq!(workspace_of(&f, id), 1, "late {late}");
+            assert_eq!(super::active_strip(&f), before, "late {late}");
+            assert!(f.manager.demands_attention(id), "late {late}");
+        }
     }
 
     #[test]

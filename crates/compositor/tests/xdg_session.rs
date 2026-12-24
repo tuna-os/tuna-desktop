@@ -10,6 +10,7 @@ use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 
 use serde_json::Value;
+use tuna_compositor::window_rules::WindowRules;
 use tuna_compositor::windows::{TileSide, WindowLayout, WindowManager};
 use tuna_compositor::TestCompositor;
 use wayland_client::{
@@ -641,6 +642,16 @@ fn restoring_a_toplevel_already_mapped_but_not_committed_still_applies() {
 /// without the app id by then.
 #[test]
 fn a_restored_workspace_wins_over_open_on_workspace() {
+    restored_workspace_wins(false);
+}
+
+/// It wins over a window rule's workspace (#2007) as well.
+#[test]
+fn a_restored_workspace_wins_over_a_window_rule() {
+    restored_workspace_wins(true);
+}
+
+fn restored_workspace_wins(rule: bool) {
     for (mapped_first, late_app_id) in [(false, false), (false, true), (true, false), (true, true)]
     {
         let dir = tempfile::tempdir().unwrap();
@@ -657,10 +668,18 @@ fn a_restored_workspace_wins_over_open_on_workspace() {
                 .manager
                 .move_to_workspace(&mut run.comp.state, other, workspace));
         }
-        run.manager.set_open_on_workspace(
-            [("app.main".to_owned(), "Code".to_owned())].into(),
-            ["", "", "Code"].map(String::from).to_vec(),
-        );
+        let mut key = std::collections::HashMap::new();
+        if rule {
+            let text = "[{'title': <'/./'>, 'open-on-workspace': <'Code'>}]";
+            let rules = gio::glib::Variant::parse(None, text).unwrap();
+            let (rules, skipped) = WindowRules::from_raw(&rules.get::<Vec<_>>().unwrap());
+            assert!(skipped.is_empty(), "{skipped:?}");
+            run.manager.set_window_rules(rules);
+        } else {
+            key.insert("app.main".to_owned(), "Code".to_owned());
+        }
+        run.manager
+            .set_open_on_workspace(key, ["", "", "Code"].map(String::from).to_vec());
         let session = peer.get_session(xdg_session_manager_v1::Reason::Recover, Some(&id));
         let (surface, toplevel) = peer.toplevel("main");
         if !late_app_id {
@@ -668,7 +687,8 @@ fn a_restored_workspace_wins_over_open_on_workspace() {
         }
         if mapped_first {
             run.pump(&mut [&mut peer]);
-            let mapped_on = if late_app_id { 0 } else { 2 };
+            // A rule waits for the first commit.
+            let mapped_on = if late_app_id || rule { 0 } else { 2 };
             assert_eq!(run.workspace(run.id("main")), mapped_on);
         }
         let handle = session.restore_toplevel(&toplevel, "main".into(), &peer.qh(), "main".into());
