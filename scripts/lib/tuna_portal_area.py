@@ -1,4 +1,5 @@
-"""Compare an app's selected-area screenshot with the screen it was cut from.
+"""Compare an app's selected-area screenshot, or the color it picked, with the
+screen it was taken from.
 
 Images are (width, height, rgb bytes, 3 per pixel, no padding)."""
 
@@ -15,6 +16,20 @@ def crop(image, x, y, width, height):
     rows = (data[3 * (row * full_width + x):3 * (row * full_width + x + width)]
             for row in range(y, y + height))
     return width, height, b"".join(rows)
+
+
+def pixel(image, x, y):
+    """The (red, green, blue) bytes of `image` at (`x`, `y`)."""
+    return tuple(crop(image, x, y, 1, 1)[2])
+
+
+def check_color(color, wanted, tolerance=1):
+    """Require the portal's `color` (three doubles, 0 to 1) to be the pixel
+    `wanted` (three bytes), each channel within `tolerance` of 255."""
+    if len(color) != 3 or not all(0 <= channel <= 1 for channel in color):
+        raise ValueError(f"{color} is not a color")
+    if any(abs(channel * 255 - byte) > tolerance + 1e-6 for channel, byte in zip(color, wanted)):
+        raise ValueError(f"picked {color}, but the screen has {wanted}")
 
 
 def difference(a, b):
