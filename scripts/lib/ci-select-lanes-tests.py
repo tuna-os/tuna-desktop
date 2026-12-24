@@ -122,6 +122,9 @@ class Selection(unittest.TestCase):
                      "tests/gnome-reference/ibus-client.py",
                      "tests/gnome-reference/close-dialog.js",
                      "scripts/lib/tuna-close-dialog-compare",
+                     "tests/gnome-reference/keyring-prompt.js",
+                     "scripts/lib/tuna-keyring-prompt-client.sh",
+                     "scripts/lib/tuna-keyring-prompt-compare",
                      "scripts/tuna-parity-capture",
                      "scripts/lib/tuna-parity-close-dialog.sh"):
             for run in (0, 4):
@@ -137,6 +140,19 @@ class Selection(unittest.TestCase):
         for run in (0, 4):
             self.assertEqual(pr("tests/gnome-reference/close-dialog-reference.json", run=run),
                              ["desktop-proofs", "gtk-shell"])
+
+    def test_the_measured_keyring_reference_runs_what_reads_it(self):
+        # G-KEYRING-PROMPTER's measured sizes.
+        for run in (0, 4):
+            self.assertEqual(pr("tests/gnome-reference/keyring-prompt-reference.json", run=run),
+                             ["gtk-shell"])
+
+    def test_the_keyring_gates_run_the_size_checks_own_test(self):
+        # tuna-gnome-reference-tests.sh runs its size check in desktop-proofs.
+        for run in (0, 4):
+            lanes = pr("scripts/lib/tuna-keyring-prompter-proof.sh", run=run)
+            self.assertIn("desktop-proofs", lanes)
+            self.assertIn("gtk-shell", lanes)
 
     def test_the_measured_swipe_reference_runs_what_reads_it(self):
         # The distiller's lane, and G-SWIPE-GNOME51's replay of the capture.
@@ -391,6 +407,7 @@ class Selection(unittest.TestCase):
         self.assertEqual(pr("scripts/lib/vm_unlock_wake.py"), ["arch-package", "marlin-vm"])
         self.assertEqual(pr("scripts/lib/vm_usb_protection.py"), ["arch-package", "marlin-vm"])
         self.assertEqual(pr("scripts/lib/vm_retention.py"), ["arch-package", "marlin-vm"])
+        self.assertEqual(pr("scripts/lib/vm_datetime_persist.py"), ["arch-package", "marlin-vm"])
         self.assertEqual(pr("packaging/marlin/vm-lane/tuna-vm-retention-tick.c"),
                          ["arch-package", "marlin-image", "marlin-vm"])
         # The nested GTK gates (G-*) live in the GTK shell proof; journey
@@ -725,6 +742,14 @@ class Selection(unittest.TestCase):
         for run in range(len(m.ROTATION)):
             with self.subTest(run=run):
                 self.assertIn("orca-speech", pr("crates/compositor/src/popup_focus.rs", run=run, size=0))
+
+    def test_the_search_announcement_always_runs_the_speech_proof(self):
+        # G-ORCA-SPEECH-SEARCH is the only end-to-end proof that the default
+        # result is spoken: search_nav.rs decides it, overview.rs feeds it.
+        for path in ("crates/shell-gtk/src/search_nav.rs", "crates/shell-gtk/src/overview.rs"):
+            for run in range(len(m.ROTATION)):
+                with self.subTest(path=path, run=run):
+                    self.assertIn("orca-speech", pr(path, run=run, size=0))
 
     def test_gdm_reauthentication_always_runs_the_vm_lifecycle(self):
         # V-LOCK-FAILLOCK is the only gate that runs it against GDM itself;

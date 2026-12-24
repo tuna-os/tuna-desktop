@@ -62,6 +62,13 @@ checking the same user-visible claim on the real Marlin session:
   V-SOUND-PROFILE-RESTART P-SN-01 (report-only) after the guest has rebooted
                                  and logged in again, the same card comes back
                                  with the profile chosen in Settings
+  V-SETTINGS-NETWORK  P-ST-10    (report-only) real keys on the Wired switch
+                                 of stock Settings' Network panel take the
+                                 VM's virtio-net device down and up again:
+                                 NetworkManager reports it disconnected, then
+                                 activated on the connection it had, and the
+                                 shell's Wired tile goes off and on with it.
+                                 The last gate here, as it cuts the network
   V-TILING-KEYS       P-WM-02    Super+Up maximizes, Super+Left and Super+Right
                                  tile halves of the work area, repeats and
                                  Super+Down restore, and the client never sees
@@ -126,7 +133,7 @@ GATES = ("V-OVERVIEW-PICKER", "V-APP-GRID", "V-OVERVIEW-FOCUS", "V-NOTIFY", "V-N
 # Report-only gates run and report in the job log and in
 # shell-gates/<name>-result.json, but never call record(), so they cannot fail
 # the lane. A gate moves into GATES only after a marlin-vm run shows it passing.
-REPORT_ONLY_GATES = ("V-SOUND-PROFILE", "V-SOUND-PROFILE-RESTART")
+REPORT_ONLY_GATES = ("V-SOUND-PROFILE", "V-SETTINGS-NETWORK", "V-SOUND-PROFILE-RESTART")
 # Their verdicts, gate -> (passed, detail), for the lane's last lines.
 VERDICTS = {}
 # QEMU's USB sound card with its 5.1 and 7.1 alternate settings, present only
@@ -146,6 +153,10 @@ VOLUME_SLIDER = "Volume"
 # the share may then change by no more than the tolerance (the codec's volume
 # steps are coarse), while ten key steps must lower the level by at least MOVED.
 UNBALANCED_SHARE, SHARE_TOLERANCE, SHELL_STEPS, MOVED = 0.8, 0.02, 10, 0.05
+# V-SETTINGS-NETWORK: the name Settings' group and the shell's tile share, the
+# NMDeviceState values the gate waits for, and the kernel driver of the lane's
+# one network card (tuna-vm-lane's -nic user,model=virtio-net-pci).
+WIRED, NM_DISCONNECTED, NM_ACTIVATED, NETWORK_DRIVER = "Wired", 30, 100, "virtio_net"
 # Signed 16-bit PCM levels of the sink's monitor. The lane's sink is digital
 # (QEMU's `none` audio backend), so silence is zeros but for rounding; a theme
 # sound at full sink volume peaks in the thousands. A capture between the two
@@ -885,6 +896,48 @@ def balance_problems(before, after):
 
 # ---- the gates on a live guest ---------------------------------------------
 
+def wired_switch(nodes):
+    """The switch in the Network panel's Wired group, or None. Found by its
+    group, as its own name is the row's title, which tells the device's state."""
+    found, group = [], None
+    for node in nodes:
+        if group is not None and node["depth"] <= group:
+            group = None
+        if group is None and (node["role"], node["name"]) == ("grouping", WIRED):
+            group = node["depth"]
+        elif group is not None and node["role"] == "switch":
+            found.append(node)
+    if len(found) > 1:
+        raise GateError(f"{len(found)} switches in Settings' Wired group, not one")
+    return found[0] if found else None
+
+
+def wired_tile(nodes):
+    """Whether quick settings' Wired tile is on, or None when it is not showing.
+    GTK may expose it twice; either one checked is on."""
+    tiles = find_nodes(nodes, WIRED, "Top Bar", ("toggle button",))
+    return any(tile["checked"] for tile in tiles) if tiles else None
+
+
+def network_problems(start, now, up):
+    """NetworkManager has the lane's wired device activated on the connection
+    it had at the start (`up`), or disconnected."""
+    problems = []
+    if now["driver"] != NETWORK_DRIVER:
+        problems.append(f"the wired device's driver is {now['driver']}, not the lane's virtio-net card")
+    if now["device"] != start["device"]:
+        problems.append(f"the wired device was {start['device']} and is now {now['device']}")
+    want, word = (NM_ACTIVATED, "activated") if up else (NM_DISCONNECTED, "disconnected")
+    if now["state"] != want:
+        problems.append(f"NetworkManager reports {now['interface']} in state {now['state']}, not {word} ({want})")
+    active, saved = now["connection"], start["connection"]
+    if up and (active or {}).get("uuid") != saved["uuid"]:
+        problems.append(f"the active connection is {active and active['id']!r}, not the saved {saved['id']!r}")
+    if not up and active:
+        problems.append(f"the device still names the connection {active['id']!r}")
+    return problems
+
+
 class ShellGates(Gates):
     def __init__(self, qmp, agent, out, record, read_ppm):
         super().__init__(qmp, agent, out, record, read_ppm, name="shell-gates")
@@ -1485,6 +1538,9 @@ class ShellGates(Gates):
 
     def open_sound_settings(self):
         self.guest("gates-profile", "settings", self.key, timeout=60)
+        self.settings_focused()
+
+    def settings_focused(self):
         self.wait(lambda v: any(w["id"] == v["scene"]["focused"] and w.get("app_id") == SETTINGS_APP_ID
                                 for w in v["scene"]["windows"]), 30, "Settings never took the focus")
 
@@ -1612,6 +1668,94 @@ class ShellGates(Gates):
                 f"{after['sink']['defaults'][0]}'s Route {after['route']['index']} from "
                 f"{before['route']['volumes']} to {after['route']['volumes']}: the ratio held within "
                 f"{SHARE_TOLERANCE} and the sink node agrees (shell-gates/sound-balance.json)")
+
+    # ---- V-SETTINGS-NETWORK -----------------------------------------------
+    def network(self, action):
+        return self.guest("gates-network", action, self.key, timeout=60)
+
+    def network_when(self, start, up, timeout):
+        """The first reading with the device up (or down), or a failure naming what differs."""
+        deadline = time.monotonic() + timeout
+        while True:
+            now = self.network("read")
+            problems = network_problems(start, now, up)
+            if not problems:
+                return now
+            if time.monotonic() > deadline:
+                raise GateError("; ".join(problems))
+            time.sleep(0.5)
+
+    def shell_wired(self, want, frame=None):
+        """Quick settings, opened by keys, shows the Wired tile on (or off)."""
+        self.qmp.keys("meta_l", "s")
+        try:
+            self.see(lambda n: wired_tile(n) is not None, "quick settings showed no Wired tile")
+            self.see(lambda n: wired_tile(n) is want,
+                     f"the shell's Wired tile did not turn {'on' if want else 'off'} with the device")
+            if frame:
+                self.frame(frame)
+        finally:
+            self.close_quick_settings(WIRED)
+
+    def press_wired_switch(self, reads):
+        """Press Settings' Wired switch by keys alone, once it `reads` on or off."""
+        self.settings_focused()
+        deadline = time.monotonic() + 20
+        while True:
+            switch = wired_switch(self.settings_tree())
+            if switch is not None and switch["checked"] is reads:
+                break
+            if time.monotonic() > deadline:
+                raise GateError("Settings' Network panel has no switch in its Wired group" if switch is None else
+                                f"Settings' Wired switch never read {'on' if reads else 'off'}")
+            time.sleep(0.5)
+        for _ in range(60):
+            switch = wired_switch(self.settings_tree())
+            if switch is not None and switch["focused"]:
+                break
+            self.qmp.keys("tab")
+            time.sleep(0.2)
+        else:
+            raise GateError("Tab never focused Settings' Wired switch")
+        self.qmp.keys("spc")
+
+    def settings_network(self):
+        evidence = {}
+        try:
+            return self.network_followed(evidence)
+        except Exception as error:
+            evidence["failure"] = f"{type(error).__name__}: {error}"  # even if the cleanup fails too
+            raise
+        finally:
+            try:
+                self.close_quick_settings(WIRED)
+            finally:
+                try:
+                    evidence["released"] = self.network("release")
+                    restored = evidence["released"]["restored"]
+                    problems = network_problems(evidence["start"], restored, True) if restored else []
+                    if problems:
+                        raise GateError("the saved connection was not restored: " + "; ".join(problems))
+                finally:
+                    self.save("settings-network.json", evidence)
+
+    def network_followed(self, evidence):
+        self.idle_desktop()
+        start = evidence["start"] = self.network("start")
+        problems = network_problems(start, start, True)
+        if problems:
+            raise GateError("; ".join(problems))
+        self.shell_wired(True)
+        self.network("settings")
+        self.press_wired_switch(True)
+        evidence["off"] = self.network_when(start, False, 20)
+        self.shell_wired(False, "settings-network-off")
+        self.press_wired_switch(False)
+        evidence["on"] = self.network_when(start, True, 45)  # DHCP included
+        self.shell_wired(True, "settings-network-on")
+        return (f"the Wired switch of stock Settings' Network panel, pressed by keys, took {start['interface']} down "
+                f"and up again on {start['connection']['id']!r} in NetworkManager, and the shell's Wired tile went "
+                "off and on with it (shell-gates/settings-network.json)")
 
     # ---- V-TILING-KEYS ----------------------------------------------------
     def tiling(self):
@@ -2208,6 +2352,8 @@ def run(qmp, agent, out, record, read_ppm):
         # report-only gate's USB card being unplugged again.
         gates.gate("V-SOUND-BALANCE", gates.sound_balance)
         gates.report_only("V-SOUND-PROFILE", "sound-profile-result.json", gates.sound_profile)
+        # Last: it takes the guest's network down, which no gate above may see.
+        gates.report_only("V-SETTINGS-NETWORK", "settings-network-result.json", gates.settings_network)
     except (GateError, RuntimeError, ValueError, KeyError, TypeError, OSError) as error:
         setup_error = f"{type(error).__name__}: {error}"
     finally:

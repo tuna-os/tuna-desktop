@@ -8,6 +8,7 @@ import io
 import json
 import os
 from pathlib import Path
+import re
 import socket
 import struct
 import subprocess
@@ -382,12 +383,23 @@ class WireClientTests(unittest.TestCase):
         self.assertFalse(any(iface == "xdg_session_manager_v1" for iface, _ in srv.requests))
 
 
+# Named keys of Playwright's keyboard layout. It has no "Up" or "Down".
+PLAYWRIGHT_KEYS = {"Alt", "ArrowDown", "ArrowUp", "Enter", "Escape", "Meta", "Tab"}
+DEPENDANTS = ("sr-logout-power-menu", "sr-login-after-logout", "sr-move-before-reboot",
+              "sr-reboot-power-menu", "sr-login-after-reboot", "sr-compositor-crash", "sr-login-after-crash")
+
+
 class JourneyFlowTests(unittest.TestCase):
     REBOOT_JOURNAL = LogicTests.LOGOUT + LogicTests.REBOOT + (
         "1700000100.200000 arch tuna-session[910]: tuna-compositor: window sessions saved at exit: 2 open windows\n"
     ) + LogicTests.SCOPE
 
-    def test_session_restore_journey_passes_all_twelve_steps_under_mocks(self):
+    def run_journey(self, *, broken_key=None, lost_report=None, run=None):
+        """Walk the journey against a mocked guest and console.
+
+        `broken_key` is a chord the console refuses, `lost_report` a client
+        report the guest never returns. Returns the receipt, what was printed,
+        the guest's commands and what `run(journey, guest, console)` returned."""
         journey = load_journey()
         initial = [
             {"id": 1, "app_id": sr.APP_ID, "rect": [100, 100, 420, 300]},
@@ -428,6 +440,8 @@ class JourneyFlowTests(unittest.TestCase):
         ]
 
         def sh(cmd, user=False, timeout=120):
+            if lost_report and lost_report in cmd and "cat " in cmd:
+                return 1, "", "No such file or directory"
             if "id -u" in cmd:
                 return 0, "1000", ""
             if "pgrep -u tuna-test -x tuna-shell-gtk" in cmd:
@@ -511,11 +525,14 @@ class JourneyFlowTests(unittest.TestCase):
         console.centre.side_effect = centre
 
         def key(chord, wait=1500):
+            for name in chord.split("+"):
+                if chord == broken_key or (len(name) > 1 and name not in PLAYWRIGHT_KEYS):
+                    raise RuntimeError(f'Keyboard.press: Unknown key: "{name}"')
             if chord == "Enter" and not phase["logged_in"]:
                 phase["logged_in"] = True
-            elif chord == "Meta+Up":
+            elif chord == "Meta+ArrowUp":
                 phase["stage"] = "arranged"
-            elif chord == "Meta+Down":
+            elif chord == "Meta+ArrowDown":
                 phase["stage"] = "unmaximized"
         console.key.side_effect = key
 
@@ -559,18 +576,124 @@ class JourneyFlowTests(unittest.TestCase):
             "steps": [],
         }
         args = SimpleNamespace(qualification_only=False)
+        printed = io.StringIO()
         with tempfile.TemporaryDirectory() as tmp, patch.object(
             journey, "run", return_value=SimpleNamespace(returncode=0, stdout='{"ready": true}', stderr="")
-        ), patch.object(journey, "wait_for", side_effect=lambda fn, *a, **kw: fn() or "ok"):
-            runner = journey.SessionRestoreJourney(args, guest, console, receipt, Path(tmp))
-            runner.run()
+        ), patch.object(journey, "wait_for", side_effect=lambda fn, *a, **kw: fn() or "ok"), \
+                contextlib.redirect_stdout(printed):
+            if run:
+                outcome = run(journey, guest, console)
+            else:
+                outcome = journey.SessionRestoreJourney(args, guest, console, receipt, Path(tmp)).run()
+        return SimpleNamespace(receipt=receipt, printed=printed.getvalue(), kills=kills, outcome=outcome,
+                               steps={step["id"]: step for step in receipt["steps"]},
+                               commands=[call.args[0] for call in guest.out.call_args_list + guest.sh.call_args_list],
+                               clicks=[call.args[0] for call in console.click.call_args_list])
 
+    def test_session_restore_journey_passes_all_twelve_steps_under_mocks(self):
+        walk = self.run_journey()
+        receipt, kills = walk.receipt, walk.kills
         self.assertEqual([s["result"] for s in receipt["steps"]], ["pass"] * 12)
         crash = receipt["session_restore"]["compositor_crash"]
         self.assertEqual((crash["killed"], crash["signal"]), ("300", "KILL"))
         self.assertEqual(kills, ["kill -KILL 300"])
         self.assertEqual(receipt["session_restore"]["shutdown_ordering"]["order"], "compositor_before_scope")
         self.assertEqual(receipt["session_restore"]["package_version"], "tuna-desktop 1.0.0-1")
+
+    def test_every_chord_the_journeys_press_names_a_playwright_key(self):
+        source = (SCRIPTS / "tuna-corral-journey").read_text()
+        chords = re.findall(r"""\.(?:key|down|up)\(['"]([^'"]+)['"]""", source)
+        self.assertIn("Meta+s", chords)
+        unknown = {chord for chord in chords for name in chord.split("+")
+                   if len(name) > 1 and name not in PLAYWRIGHT_KEYS}
+        self.assertEqual(unknown, set())
+
+    def test_failed_move_leaves_its_dependants_not_exercised_and_prints_why(self):
+        walk = self.run_journey(broken_key="Meta+ArrowUp")
+        self.assertEqual(walk.steps["sr-move-windows"]["result"], "fail")
+        for sid in DEPENDANTS:
+            with self.subTest(step=sid):
+                self.assertEqual(walk.steps[sid]["result"], "not-exercised")
+                self.assertIn("sr-move-windows", walk.steps[sid]["reason"])
+                self.assertEqual(walk.steps[sid]["checks"], [])
+        # Nothing logged out, rebooted or killed the session the control needs.
+        self.assertEqual((set(walk.clicks) - {"gdm-user"}, walk.kills), (set(), []))
+        self.assertNotIn("KeyError", walk.printed)
+        lines = walk.printed.splitlines()
+        at = next(i for i, line in enumerate(lines) if line.startswith("fail  sr-move-windows"))
+        self.assertIn("step ran", lines[at + 1])
+        self.assertIn("Unknown key", lines[at + 1])
+
+    def test_negative_control_runs_without_the_reboot_state_but_does_not_pass(self):
+        walk = self.run_journey(broken_key="Meta+ArrowUp")
+        control = walk.steps["sr-negative-control"]
+        self.assertTrue(any("tuna-sr-plain" in command for command in walk.commands))
+        self.assertTrue(control["checks"] and all(check["ok"] for check in control["checks"]), control["checks"])
+        self.assertEqual(control["result"], "not-exercised")
+        self.assertIn("was not compared", control["reason"])
+        self.assertEqual({window["id"] for window in control["checks"][0]["observed"]["windows"]}, {3, 4})
+
+    def test_negative_control_passes_when_only_the_login_after_reboot_failed(self):
+        walk = self.run_journey(lost_report="session-3.json")
+        self.assertEqual(walk.steps["sr-login-after-reboot"]["result"], "fail")
+        self.assertEqual(walk.steps["sr-negative-control"]["result"], "pass")
+
+    def test_negative_control_that_misbehaves_fails_without_the_rectangle_too(self):
+        with patch.object(sr, "verify_negative_control", return_value=["misplaced"]):
+            walk = self.run_journey(broken_key="Meta+ArrowUp")
+        self.assertEqual(walk.steps["sr-negative-control"]["result"], "fail")
+
+    def test_state_environment_is_armed_again_before_any_check_of_the_reboot(self):
+        with patch.object(sr, "parse_shutdown_ordering", side_effect=RuntimeError("no journal")):
+            walk = self.run_journey()
+        self.assertEqual(walk.steps["sr-reboot-power-menu"]["result"], "fail")
+        self.assertEqual(sum("90-tuna-session-restore.conf" in command for command in walk.commands), 2)
+        self.assertEqual(walk.steps["sr-login-after-reboot"]["result"], "pass")
+
+    def test_run_with_a_failed_move_exits_nonzero(self):
+        def provision(_args, _guest, receipt, _identity):
+            receipt["guest"] = {"packages": ["tuna-desktop 1.0.0-1"]}
+
+        def run(journey, guest, console):
+            identity = Mock(state={})
+            identity.cleanup.return_value = {"deleted": True}
+            playwright = SimpleNamespace(sync_playwright=lambda: contextlib.nullcontext())
+            with tempfile.TemporaryDirectory() as tmp, \
+                    patch.dict(sys.modules, {"playwright.sync_api": playwright}), \
+                    patch.object(journey.Identity, "prepare", return_value=identity), \
+                    patch.object(journey, "Guest", return_value=guest), \
+                    patch.object(journey, "provision", side_effect=provision), \
+                    patch.object(journey, "start_console", return_value=(Mock(), {"url": "http://127.0.0.1"})), \
+                    patch.object(journey, "Console", return_value=console), \
+                    patch.object(sys, "argv", ["tuna-corral-journey", "--node", "karnataka", "--image", IMAGE,
+                                               "--session-restore", "--out", str(Path(tmp) / "out")]):
+                return journey.main()
+        walk = self.run_journey(broken_key="Meta+ArrowUp", run=run)
+        self.assertEqual(walk.outcome, 1)
+        self.assertIn("failed: sr-move-windows\n", walk.printed)
+
+
+class FailureLineTests(unittest.TestCase):
+    def test_line_is_single_and_length_limited(self):
+        journey = load_journey()
+        line = journey.failure_line({"name": "client\nreport", "ok": False, "observed": {"events": ["x\ny"] * 500}})
+        self.assertNotIn("\n", line)
+        self.assertLess(len(line), 400)
+        self.assertTrue(line.strip().startswith("client report: "), line)
+
+    def test_line_never_shows_the_password_or_key_material(self):
+        journey = load_journey()
+        pem = "-----BEGIN OPENSSH PRIVATE KEY-----\nb3BlbnNzaC1rZXktdjEAAAAA\n-----END OPENSSH PRIVATE KEY-----\n"
+        for observed in (f"typed {journey.PASSWORD} at GDM", {"password": journey.PASSWORD}, {"stderr": pem},
+                         {"stdout": f"x\nssh-rsa\nAAAAC3NzaC1lZDI1NTE5AAAAIFP9LbUT\n{journey.PASSWORD}\n"},
+                         pem + "x" * 900, pem[:60], "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIFP9LbUTKnHEzWFKy2deNwqm"):
+            with self.subTest(observed=observed):
+                line = journey.failure_line({"name": "check", "ok": False, "observed": observed})
+                self.assertNotRegex(line, rf"(?<![\w-]){journey.PASSWORD}(?![\w-])")
+                self.assertNotIn("b3BlbnNz", line)
+                self.assertNotIn("AAAAC3Nz", line)
+        self.assertIn("tuna-compositor", journey.failure_line(
+            {"name": "check", "ok": False, "observed": ["tuna-compositor"]}))
 
 
 if __name__ == "__main__":
