@@ -281,7 +281,7 @@ since #840, as Mutter 51 does, and on purpose differs in a few places:
   false. It does not implement `RegisterRestore`, so GTK's call gets
   `UnknownMethod`, which GTK treats as "no session manager".
 - Proofs: `scripts/tuna-session-restore-proof` (gtk-shell lane:
-  G-SESSION-RESTORE, -STATE, -OPTIN) and `crates/compositor/tests/xdg_session.rs`.
+  G-SESSION-RESTORE, -STATE, -OPTIN, -ORDER, -CRASH) and `crates/compositor/tests/xdg_session.rs`.
   The client in those proofs is Tuna's own Rust example
   (`crates/compositor/examples/tuna-session-restore-client.rs`), not GTK.
 - Not proven: a real GTK client, the installed session's logout and

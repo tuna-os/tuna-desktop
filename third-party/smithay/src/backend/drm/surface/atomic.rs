@@ -887,6 +887,24 @@ impl AtomicDrmSurface {
         planes: impl IntoIterator<Item = PlaneState<'a>>,
         event: bool,
     ) -> Result<(), Error> {
+        self.page_flip_with_flags(planes, event, AtomicCommitFlags::empty())
+    }
+
+    /// [`AtomicDrmSurface::page_flip`] without waiting for a vblank.
+    pub fn page_flip_async<'a>(
+        &self,
+        planes: impl IntoIterator<Item = PlaneState<'a>>,
+        event: bool,
+    ) -> Result<(), Error> {
+        self.page_flip_with_flags(planes, event, AtomicCommitFlags::PAGE_FLIP_ASYNC)
+    }
+
+    fn page_flip_with_flags<'a>(
+        &self,
+        planes: impl IntoIterator<Item = PlaneState<'a>>,
+        event: bool,
+        flags: AtomicCommitFlags,
+    ) -> Result<(), Error> {
         if !self.active.load(Ordering::SeqCst) {
             return Err(Error::DeviceInactive);
         }
@@ -913,11 +931,12 @@ impl AtomicDrmSurface {
         let res = self
             .fd
             .atomic_commit(
-                if event {
-                    AtomicCommitFlags::PAGE_FLIP_EVENT | AtomicCommitFlags::NONBLOCK
-                } else {
-                    AtomicCommitFlags::NONBLOCK
-                },
+                flags
+                    | if event {
+                        AtomicCommitFlags::PAGE_FLIP_EVENT | AtomicCommitFlags::NONBLOCK
+                    } else {
+                        AtomicCommitFlags::NONBLOCK
+                    },
                 req.build()?,
             )
             .map_err(|source| {

@@ -1258,6 +1258,28 @@ fn native_drag_case(
             icon_present && !destroy_icon,
             "a live drag icon is drawn at the pointer"
         );
+        if touch.is_none() {
+            // A right press on the wallpaper is the drag's, not the
+            // background menu's (#1184).
+            let far = f64::from(rect.loc.x + rect.size.w + 100);
+            for input in [
+                ManagerInput::Motion {
+                    pos: (far, f64::from(rect.loc.y + 40)).into(),
+                    time: 12,
+                },
+                ManagerInput::Button {
+                    button: 0x111,
+                    pressed: true,
+                    time: 12,
+                },
+            ] {
+                manager.on_input(&mut comp.state, input);
+            }
+            assert!(comp.client_dnd_active());
+            let menus =
+                manager.take_background_menus(&comp.state, std::time::Instant::now(), false);
+            assert!(menus.is_empty(), "{menus:?}");
+        }
         assert!(comp.cancel_client_dnd(13));
         assert!(!comp.client_dnd_active());
         // The lock cancels a drag this way (`engage_lock`): no icon is

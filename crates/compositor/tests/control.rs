@@ -1449,6 +1449,41 @@ fn hub_adds_up_strip_column_steps_and_gates_zero_lock_and_minor() {
     ));
 }
 
+/// The background menu (#1184) reaches live shells of minor 105 and is
+/// never sent to an older peer, which could not decode it.
+#[test]
+fn background_menu_reaches_current_peers_and_is_gated_at_minor105() {
+    let menu = Message::BackgroundMenu {
+        connector: Some("DP-1".into()),
+        x: 40,
+        y: 60,
+    };
+    let dir = private_tempdir();
+    let path = dir.path().join("control.sock");
+    let mut hub =
+        ControlHub::bind(path.clone(), std::rc::Rc::new(TokenStore::new()), SEAT_NAME).unwrap();
+    let mut model = StateModel::new();
+    let mut client = hub_client(&path);
+    hub_handshake(&mut hub, &mut model, &mut client);
+    hub.queue_message(menu.clone());
+    hub.poll(&mut model);
+    assert_eq!(client_read(&mut client), menu);
+
+    let (conn, mut old) = pair();
+    client_write(
+        &mut old,
+        &Message::Hello {
+            version: ProtocolVersion::new(CURRENT_VERSION.major, 104),
+        },
+    );
+    let mut session = Session::handshake(conn, &StateModel::new()).unwrap();
+    assert!(matches!(client_read(&mut old), Message::Hello { .. }));
+    assert!(matches!(client_read(&mut old), Message::Snapshot { .. }));
+    session.send_window_menu(&menu).unwrap();
+    session.send_overview(true).unwrap();
+    assert_eq!(client_read(&mut old), Message::Overview { open: true });
+}
+
 /// Force Quit and Wait reach the window manager for a known window only.
 #[test]
 fn close_dialog_answers_reach_the_hub_outcome_for_known_windows() {
@@ -2113,9 +2148,9 @@ fn strip_view_is_sent_on_change_and_to_newcomers_from_minor_94() {
 }
 
 /// The strip's minimap (#2010): sent on change, to a shell joining while
-/// Super is held, and never to a peer older than 0.105.
+/// Super is held, and never to a peer older than 0.106.
 #[test]
-fn strip_minimap_is_sent_on_change_and_to_newcomers_from_minor_105() {
+fn strip_minimap_is_sent_on_change_and_to_newcomers_from_minor_106() {
     let column = |start, end, window| tuna_shell_control::StripMinimapColumn {
         start,
         end,
@@ -2132,7 +2167,7 @@ fn strip_minimap_is_sent_on_change_and_to_newcomers_from_minor_105() {
             columns: vec![column(13, 494, 7), column(506, 988, 9)],
         })
     };
-    for minor in [104, 105] {
+    for minor in [105, 106] {
         let dir = private_tempdir();
         let path = dir.path().join("control.sock");
         let mut hub =
@@ -2170,7 +2205,7 @@ fn strip_minimap_is_sent_on_change_and_to_newcomers_from_minor_105() {
                 _ => {}
             }
         }
-        let expected = if minor >= 105 {
+        let expected = if minor >= 106 {
             vec![map(0), map(1), None]
         } else {
             vec![]

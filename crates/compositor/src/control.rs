@@ -718,7 +718,8 @@ impl<'a> Session<'a> {
     /// older than 0.45 the tablet OSD messages, nor older than 0.48
     /// `WorkspaceProgress`, nor older than 0.49 `OverviewSwipe`, nor older
     /// than 0.50 the close-dialog messages, nor older than 0.61
-    /// `OskGesture`, and receive nothing.
+    /// `OskGesture`, nor older than 0.105 `BackgroundMenu`, and receive
+    /// nothing.
     pub fn send_window_menu(&mut self, menu: &Message) -> Result<(), ControlError> {
         if matches!(menu, Message::ConfirmDisplayChange { .. }) && self.peer_minor < 42 {
             return Ok(());
@@ -734,6 +735,9 @@ impl<'a> Session<'a> {
             Message::ShowCloseDialog { .. } | Message::HideCloseDialog { .. }
         ) && self.peer_minor < 50
         {
+            return Ok(());
+        }
+        if matches!(menu, Message::BackgroundMenu { .. }) && self.peer_minor < 105 {
             return Ok(());
         }
         let tablet = matches!(
@@ -908,13 +912,13 @@ impl<'a> Session<'a> {
         })
     }
 
-    /// Send the strip's minimap. Peers older than 0.105 cannot decode it and
+    /// Send the strip's minimap. Peers older than 0.106 cannot decode it and
     /// receive nothing.
     pub fn send_strip_minimap(
         &mut self,
         map: Option<&tuna_shell_control::StripMinimap>,
     ) -> Result<(), ControlError> {
-        if self.peer_minor < 105 {
+        if self.peer_minor < 106 {
             return Ok(());
         }
         self.conn
@@ -2250,6 +2254,7 @@ impl<'a> Session<'a> {
             | Message::MonitorSwitch { .. }
             | Message::InputSourceChanged { .. }
             | Message::ResizePopup { .. }
+            | Message::BackgroundMenu { .. }
             | Message::Error { .. } => {
                 let _ = self.conn.write_frame(&Message::Error {
                     kind: ErrorKind::UnknownCommand,
@@ -2319,6 +2324,7 @@ fn message_kind(msg: &Message) -> &'static str {
         Message::WindowSandboxes { .. } => "WindowSandboxes",
         Message::StripMinimap { .. } => "StripMinimap",
         Message::InputSourceChanged { .. } => "InputSourceChanged",
+        Message::BackgroundMenu { .. } => "BackgroundMenu",
         Message::ShowOsd { .. } => "ShowOsd",
         Message::ShowPadOsd(_) => "ShowPadOsd",
         Message::PadOsdLabels { .. } => "PadOsdLabels",
@@ -2913,7 +2919,7 @@ pub struct ControlHub {
     /// value every live session holds (#1946).
     resize_popup: Option<ResizePopup>,
     resize_popup_sent: Option<ResizePopup>,
-    /// The strip in small during a strip navigation (0.105), likewise.
+    /// The strip in small during a strip navigation (0.106), likewise.
     strip_minimap: Option<tuna_shell_control::StripMinimap>,
     strip_minimap_sent: Option<tuna_shell_control::StripMinimap>,
     /// A window preview is being dragged in the overview (0.67).

@@ -2,8 +2,9 @@
 //! test, over the WebDAV engine and a test server (G-CLOUDDRIVE-WEBDAV,
 //! G-CLOUDDRIVE-PLACEHOLDER, G-CLOUDDRIVE-PIN, G-CLOUDDRIVE-CONFLICT,
 //! G-CLOUDDRIVE-RESTART, G-CLOUDDRIVE-NEWFILE, G-CLOUDDRIVE-WEB-URL,
-//! G-CLOUDDRIVE-WEB-ONLY, G-CLOUDDRIVE-FILES-MENU, G-CLOUDDRIVE-STATUS,
-//! G-CLOUDDRIVE-SCHEDULE). The Files menu test needs `/usr/bin/python3` with PyGObject, and fails without.
+//! G-CLOUDDRIVE-VERSIONS, G-CLOUDDRIVE-WEB-ONLY, G-CLOUDDRIVE-FILES-MENU,
+//! G-CLOUDDRIVE-STATUS, G-CLOUDDRIVE-SCHEDULE). The Files menu test needs
+//! `/usr/bin/python3` with PyGObject, and fails without.
 
 mod support;
 
@@ -356,6 +357,37 @@ fn a_web_address_is_returned_without_a_download_over_the_bus() {
     refused("/etc/passwd".to_owned(), "InvalidPath");
     session.remote.set_offline(true);
     refused(session.path("docs/a.txt"), "Offline");
+}
+
+#[test]
+fn the_versions_of_a_file_are_listed_without_a_download_over_the_bus() {
+    let session = Session::start(&[("docs/a.txt", "one"), ("b.txt", "two"), ("c.gdoc", "x")]);
+    let (old, new) = (
+        ("v1", 1_700_000_000, 3),
+        ("v2", 1_800_000_000, 5_000_000_000),
+    );
+    session.remote.set_versions("docs/a.txt", &[old, new]);
+    session.remote.set_web_only("c.gdoc");
+    type Versions = Vec<(String, i64, u64)>;
+    let versions = |path: String| session.call::<_, Versions>("ListVersions", &(path,));
+    let expected = [new, old].map(|(id, modified, size)| (id.to_owned(), modified, size));
+    assert_eq!(versions(session.path("docs/a.txt")).unwrap(), expected);
+
+    let refused = |path: String, name: &str| {
+        let error = versions(path).unwrap_err();
+        let expected = format!("org.tuna.CloudDrive.Error.{name}: ");
+        assert!(error.starts_with(&expected), "{error}");
+    };
+    refused(session.path("b.txt"), "NoVersions");
+    refused(session.path("missing"), "NotFound");
+    refused("/etc/passwd".to_owned(), "InvalidPath");
+    refused(session.path("c.gdoc"), "WebOnly");
+    session.remote.set_offline(true);
+    refused(session.path("docs/a.txt"), "Offline");
+
+    assert_eq!(session.state("docs/a.txt"), "online-only");
+    assert_eq!(session.remote.fetches(), 0);
+    assert_eq!(std::fs::read_dir(&session.root).unwrap().count(), 0);
 }
 
 #[test]

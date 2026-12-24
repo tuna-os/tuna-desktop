@@ -2211,12 +2211,24 @@ pub enum Message {
     /// signal). Sent whenever it changes and to a newcomer while it shows,
     /// only to peers advertising minor >= 104.
     ResizePopup { popup: Option<ResizePopup> },
-    /// Since 0.105: the active workspace's strip while a strip navigation is
+    /// Since 0.105: a right click, or a primary press or touch held 500 ms
+    /// within 36 px, on the bare wallpaper (no window, layer surface or
+    /// popup there): open gnome-shell 51's background menu
+    /// (`backgroundMenu.js`: "Change Background…", "Display Settings",
+    /// "Settings") at that point. `x`/`y` are logical pixels local to the
+    /// output `connector` (`None`: the primary output). Sent only to peers
+    /// advertising minor >= 105, never while locked.
+    BackgroundMenu {
+        connector: Option<String>,
+        x: i32,
+        y: i32,
+    },
+    /// Since 0.106: the active workspace's strip while a strip navigation is
     /// under way with Super held (#2010, PaperWM's minimap), `None`
     /// otherwise: also for fewer than two columns, in the overview, while
     /// the session is locked and for a strip over the bounds of
     /// [`StripMinimap`]. Sent on change and in each handshake while set,
-    /// only to peers advertising minor >= 105.
+    /// only to peers advertising minor >= 106.
     StripMinimap { map: Option<StripMinimap> },
 }
 
@@ -3875,6 +3887,11 @@ fn validate_titles(msg: &Message) -> Result<(), DecodeError> {
             check_window_rect(*x, *y, *width, *height)?;
         }
         Message::HideCloseDialog { .. } | Message::LockScreenShown { .. } => {}
+        Message::BackgroundMenu { connector, .. } => {
+            if let Some(connector) = connector {
+                check_title(connector)?;
+            }
+        }
         Message::RemoteAccess { handles } => {
             if handles.len() > MAX_REMOTE_ACCESS_HANDLES {
                 return Err(DecodeError::CollectionTooLong {
@@ -7522,6 +7539,51 @@ mod window_sandboxes_wire_tests {
 }
 
 #[cfg(test)]
+mod background_menu_wire_tests {
+    use super::*;
+
+    #[test]
+    fn background_menu_follows_resize_popup_and_roundtrips() {
+        let tag = |bytes: &[u8]| bytes[0];
+        let mut buffer = [0_u8; 256];
+        let previous = Message::ResizePopup { popup: None };
+        let previous = tag(postcard::to_slice(&previous, &mut buffer).unwrap());
+        let menu = Message::BackgroundMenu {
+            connector: Some("DP-1".into()),
+            x: 640,
+            y: 360,
+        };
+        assert_eq!(
+            tag(postcard::to_slice(&menu, &mut buffer).unwrap()),
+            previous + 1
+        );
+        for message in [
+            menu,
+            Message::BackgroundMenu {
+                connector: None,
+                x: 0,
+                y: 0,
+            },
+        ] {
+            assert_eq!(decode_frame(&encode_frame(&message)).unwrap(), message);
+        }
+    }
+
+    #[test]
+    fn background_menu_connector_is_bounded() {
+        let long = Message::BackgroundMenu {
+            connector: Some("a".repeat(MAX_TITLE_LEN + 1)),
+            x: 0,
+            y: 0,
+        };
+        assert!(matches!(
+            decode_frame(&encode_frame(&long)),
+            Err(DecodeError::TitleTooLong { .. })
+        ));
+    }
+}
+
+#[cfg(test)]
 mod strip_minimap_wire_tests {
     use super::*;
 
@@ -7547,8 +7609,12 @@ mod strip_minimap_wire_tests {
     }
 
     #[test]
-    fn strip_minimap_follows_resize_popup_and_round_trips() {
-        let previous = encode_frame(&Message::ResizePopup { popup: None })[4];
+    fn strip_minimap_follows_background_menu_and_round_trips() {
+        let previous = encode_frame(&Message::BackgroundMenu {
+            connector: None,
+            x: 0,
+            y: 0,
+        })[4];
         for (map, body) in [
             (
                 Some(map()),

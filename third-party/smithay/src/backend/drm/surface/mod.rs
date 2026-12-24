@@ -465,6 +465,27 @@ impl DrmSurface {
         }
     }
 
+    /// Page-flip like [`DrmSurface::page_flip`], but without waiting for a vblank: the display may
+    /// show parts of both frames (tearing).
+    ///
+    /// The device has to report the `ATOMIC_ASYNC_PAGE_FLIP` capability (`ASYNC_PAGE_FLIP` for legacy
+    /// surfaces). The kernel refuses flips that change more than the primary plane's framebuffer, and
+    /// drivers may refuse others; nothing changed then, and [`DrmSurface::page_flip`] can be used.
+    #[profiling::function]
+    pub fn page_flip_async<'a>(
+        &self,
+        planes: impl IntoIterator<Item = PlaneState<'a>>,
+        event: bool,
+    ) -> Result<(), Error> {
+        match &*self.internal {
+            DrmSurfaceInternal::Atomic(surf) => surf.page_flip_async(planes, event),
+            DrmSurfaceInternal::Legacy(surf) => {
+                let fb = ensure_legacy_planes(self, planes)?;
+                surf.page_flip_async(fb, event)
+            }
+        }
+    }
+
     /// Returns a set of available planes for this surface
     pub fn planes(&self) -> &Planes {
         &self.planes

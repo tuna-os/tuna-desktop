@@ -86,6 +86,9 @@
 #   G-KEYRING-SSH-AGENT and G-KEYRING-PINENTRY (the real gnome-keyring,
 #   gcr-ssh-agent and pinentry-gnome3 through it, #2572) and G-SHELL-STABLE
 #   only.
+#   --background-menu-only runs panel readiness, G-BACKGROUND-MENU (a right
+#   click or held press on the wallpaper opens GNOME's background menu,
+#   whose rows open Settings, #1184) and G-SHELL-STABLE only.
 #   --dnd-overview-only runs panel readiness, G-DND-OVERVIEW (real GTK drags
 #   open the overview from the hot corner and the Activities button, activate
 #   a window preview after 750 ms, and return to the starting workspace on
@@ -147,9 +150,10 @@
 #   Mode and keyboard backlight tiles, clicked with real input against an
 #   emulated gsd-rfkill and gsd-power over UPower's KbdBacklight, P-PN-05,
 #   #1038; scripts/lib/tuna-airplane-kbd-proof.sh) and G-SHELL-STABLE only.
-#   --cloud-drives-only runs panel readiness, G-QS-CLOUD-DRIVES and
-#   G-QS-CLOUD-DRIVES-ABSENT (Tuna's Cloud Drives tile, clicked with real
-#   input against an emulated cloud drive service, P-EX-CLOUDDRIVE, #1978;
+#   --cloud-drives-only runs panel readiness, G-QS-CLOUD-DRIVES,
+#   G-QS-CLOUD-DRIVES-ABSENT and G-CLOUD-DRIVES-NOTIFY (Tuna's Cloud Drives
+#   tile and notifications, clicked with real input against an emulated
+#   cloud drive service, P-EX-CLOUDDRIVE, #1978;
 #   scripts/lib/tuna-cloud-drives-proof.sh) and G-SHELL-STABLE only.
 #   Run at most one --*-only slice at a time.
 #   --shard N runs the full proof's gates in part N of 4 alone (CI runs the
@@ -367,6 +371,10 @@
 #               its menu opens a drive's folder (emulated service)
 #   G-QS-CLOUD-DRIVES-ABSENT (--cloud-drives-only) no tile without the
 #               service, without a folder, or after the service leaves
+#   G-CLOUD-DRIVES-NOTIFY (--cloud-drives-only) a conflict's banner shows
+#               both versions in the file manager, several share one
+#               notification, and an error is told once until it is over
+#               (emulated service and file manager)
 #   G-GL-WINDOW      a GTK window on the GL renderer maps and paints
 #                    (linux-dmabuf, #89)
 #   G-WAYLAND-INFO   wayland-info lists every global GNOME 51's Mutter
@@ -1135,6 +1143,7 @@ SEARCH_KEYNAV_ONLY=0
 WINDOW_LEAK_ONLY=0
 WINDOW_ATTENTION_ONLY=0
 KEYRING_PROMPTER_ONLY=0
+BACKGROUND_MENU_ONLY=0
 CLIPBOARD_ONLY=0
 GTK_NOTIFICATIONS_ONLY=0
 DND_OVERVIEW_ONLY=0
@@ -1207,6 +1216,7 @@ while [ $# -gt 0 ]; do
         --window-leak-only) WINDOW_LEAK_ONLY=1; only_mode "$1" no-media-source no-examples; shift ;;
         --window-attention-only) WINDOW_ATTENTION_ONLY=1; only_mode "$1" no-media-source no-examples; shift ;;
         --keyring-prompter-only) KEYRING_PROMPTER_ONLY=1; only_mode "$1" no-media-source no-examples; shift ;;
+        --background-menu-only) BACKGROUND_MENU_ONLY=1; only_mode "$1" no-media-source no-examples; shift ;;
         --clipboard-only) CLIPBOARD_ONLY=1; only_mode "$1" no-media-source no-examples; shift ;;
         --gtk-notifications-only) GTK_NOTIFICATIONS_ONLY=1; only_mode "$1" no-media-source no-examples; shift ;;
         --lock-menu-only) LOCK_MENU_ONLY=1; only_mode "$1" no-media-source no-examples; shift ;;
@@ -1910,6 +1920,7 @@ pass G-GRID-ON-DEMAND "no grid tiles on the window picker or after close; a held
 . "$ROOT/scripts/lib/tuna-window-leak-proof.sh"
 . "$ROOT/scripts/lib/tuna-window-attention-proof.sh"
 . "$ROOT/scripts/lib/tuna-keyring-prompter-proof.sh"
+. "$ROOT/scripts/lib/tuna-background-menu-proof.sh"
 . "$ROOT/scripts/lib/tuna-clipboard-history-proof.sh"
 . "$ROOT/scripts/lib/tuna-clipboard-proof.sh"
 . "$ROOT/scripts/lib/tuna-gtk-notifications-proof.sh"
@@ -4175,6 +4186,16 @@ if [ "$REMOTE_ACCESS_ONLY" = 1 ]; then
 fi
 if [ "$WELCOME_ONLY" = 1 ]; then
     welcome_proof
+    exit 0
+fi
+if [ "$BACKGROUND_MENU_ONLY" = 1 ]; then
+    cstate '.active_workspace != null and .locked == false' "background menu desktop ready" ||
+        fail G-BACKGROUND-MENU "desktop never became ready"
+    # Let the startup cover settle before the first click.
+    sleep 3
+    background_menu_proof
+    grep -q panicked "$LOG" && fail G-NOPANIC "panic in nested log"
+    shell_stable_gate
     exit 0
 fi
 if [ "$LOCK_MENU_ONLY" = 1 ]; then
