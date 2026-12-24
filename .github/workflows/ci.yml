@@ -643,6 +643,7 @@ jobs:
       - run: python3 scripts/lib/tuna-aur-recipe-tests.py
       - run: python3 scripts/lib/tuna-copr-srpm-tests.py
       - run: python3 scripts/lib/tuna-orca-speech-tests.py
+      - run: python3 scripts/tests/test_identity_live_proof.py
       - run: python3 scripts/lib/marlin-kernel-tests.py
       - run: python3 scripts/lib/gnome-drained-tests.py
       - run: python3 scripts/lib/mutter-profiler-integrity-tests.py
@@ -1666,6 +1667,17 @@ jobs:
             cat "$RUNNER_TEMP/identity/test.log"
             exit 1
           fi
+      # #1547's exit scenario with two accounts and three machines on a real
+      # Synapse, pinned by hash and started on loopback for this step. The
+      # script appends G-IDENTITY-LIVE-* only when both live tests ran.
+      - name: Verify the identity binding on a real homeserver
+        if: ${{ !cancelled() && steps.accounts-deps.outcome == 'success' }}
+        timeout-minutes: 15
+        env:
+          CARGO_TARGET_DIR: ${{ github.workspace }}/target/ci-grid/fixed
+        run: |
+          /usr/bin/python3 scripts/tuna-identity-live-proof --artifacts "$RUNNER_TEMP/identity" \
+            --assertions "$RUNNER_TEMP/identity/assertions.txt"
       - uses: actions/upload-artifact@v7.0.2
         if: always()
         with:
