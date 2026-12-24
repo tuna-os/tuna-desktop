@@ -4,7 +4,6 @@ use std::sync::Arc;
 
 use rune::edit::{Key, KeyEvent};
 use rune::{Cx, El, Env, Runtime};
-use tuna_shell_control::Secret;
 
 use crate::dialogs::{self, Run};
 use crate::lock::{self, LockScreen};
@@ -14,7 +13,7 @@ use crate::popups::{self, Popup};
 use crate::prompt::{self, PromptUi};
 use crate::services::Ask;
 use crate::session::{
-    App, BusyApp, Cmd, Cmds, Dialog, Level, LockView, Needs, Notice, PowerAction, Prompt,
+    Answer, App, BusyApp, Cmd, Cmds, Dialog, Level, LockView, Needs, Notice, PowerAction, Prompt,
     PromptField, Quick, QuickMenu, QuickRow, Redraw, RunCommand, Same, Session, Toggles, Window,
     WindowMenu, WindowRow,
 };
@@ -73,9 +72,29 @@ fn session() -> Session {
     }
 }
 
-struct Surface<T: 'static> {
-    runtime: Runtime<T>,
+/// An [`Answer`], taken apart to compare it.
+#[derive(Debug, PartialEq)]
+pub(crate) enum Typed {
+    Unlock(String),
+    Prompt(u64, Vec<String>, bool),
+}
+
+impl From<Answer> for Typed {
+    fn from(answer: Answer) -> Self {
+        match answer {
+            Answer::Unlock(typed) => Self::Unlock(typed.into_string()),
+            Answer::Prompt { id, values, check } => {
+                let values = values.into_iter().map(|v| v.into_string()).collect();
+                Self::Prompt(id, values, check)
+            }
+        }
+    }
+}
+
+pub(crate) struct Surface<T: 'static> {
+    pub(crate) runtime: Runtime<T>,
     sent: Sent,
+    pub(crate) answers: async_channel::Receiver<Answer>,
 }
 
 impl<T: 'static> Surface<T> {
@@ -86,10 +105,12 @@ impl<T: 'static> Surface<T> {
         session: Session,
     ) -> Self {
         let (send, sent) = async_channel::unbounded();
-        let state = make(Arc::new(session), Cmds(send));
+        let (answer, answers) = async_channel::unbounded();
+        let state = make(Arc::new(session), Cmds(send, answer));
         let mut surface = Self {
             runtime: Runtime::new(state, view, size, Env::new(true, 1.0)),
             sent,
+            answers,
         };
         surface.settle();
         surface
@@ -104,14 +125,14 @@ impl<T: 'static> Surface<T> {
         }
     }
 
-    fn click(&mut self, key: &str) -> Vec<Cmd> {
+    pub(crate) fn click(&mut self, key: &str) -> Vec<Cmd> {
         assert!(self.runtime.find(key).is_some(), "there is no {key:?}");
         self.runtime.click(key);
         self.settle();
         self.commands()
     }
 
-    fn press(&mut self, key: Key) -> Vec<Cmd> {
+    pub(crate) fn press(&mut self, key: Key) -> Vec<Cmd> {
         self.runtime.key(KeyEvent {
             key,
             mods: Default::default(),
@@ -120,8 +141,25 @@ impl<T: 'static> Surface<T> {
         self.commands()
     }
 
-    fn commands(&self) -> Vec<Cmd> {
+    pub(crate) fn commands(&self) -> Vec<Cmd> {
         std::iter::from_fn(|| self.sent.try_recv().ok()).collect()
+    }
+
+    fn answers(&self) -> Vec<Typed> {
+        let answers = std::iter::from_fn(|| self.answers.try_recv().ok());
+        answers.map(Typed::from).collect()
+    }
+
+    /// What a click answers, without a command.
+    fn click_to_answer(&mut self, key: &str) -> Vec<Typed> {
+        assert_eq!(self.click(key), []);
+        self.answers()
+    }
+
+    /// What a key answers, without a command.
+    fn press_to_answer(&mut self, key: Key) -> Vec<Typed> {
+        assert_eq!(self.press(key), []);
+        self.answers()
     }
 
     /// Everything a screen reader could be told.
@@ -522,7 +560,7 @@ fn the_window_menu_leaves_out_what_a_window_cannot_do() {
     assert_eq!(menu.press(Key::Escape), [Cmd::CloseWindowMenu(None)]);
 }
 
-fn locked(lock: LockView) -> Session {
+pub(crate) fn locked(lock: LockView) -> Session {
     Session {
         locked: true,
         lock: LockView {
@@ -542,7 +580,7 @@ fn asked() -> LockView {
     }
 }
 
-fn lock_screen(view: LockView) -> Surface<LockScreen> {
+pub(crate) fn lock_screen(view: LockView) -> Surface<LockScreen> {
     let make = |session, cmds| {
         let mut screen = LockScreen::new(cmds);
         screen.set(session);
@@ -553,7 +591,7 @@ fn lock_screen(view: LockView) -> Surface<LockScreen> {
 
 impl Surface<LockScreen> {
     /// Types where nothing has the keys.
-    fn early(&mut self, text: &str) {
+    pub(crate) fn early(&mut self, text: &str) {
         for c in text.chars() {
             let key = KeyEvent {
                 key: Key::Text(c.to_string()),
@@ -570,15 +608,15 @@ impl Surface<LockScreen> {
         self.settle();
     }
 
-    fn follow(&mut self, view: LockView) -> bool {
+    pub(crate) fn follow(&mut self, view: LockView) -> bool {
         let focus = self.runtime.state.set(Arc::new(locked(view)));
         self.redraw();
         focus
     }
 }
 
-fn answer(text: &str) -> Vec<Cmd> {
-    vec![Cmd::Answer(Secret(text.into()))]
+fn answer(text: &str) -> Vec<Typed> {
+    vec![Typed::Unlock(text.into())]
 }
 
 #[test]
@@ -595,7 +633,7 @@ fn the_lock_screen_asks_after_a_key_or_a_click() {
     assert!(s.follow(asked()), "the field gets the keys");
     s.early("ss");
     s.commands();
-    assert_eq!(s.click("submit"), answer("pass"));
+    assert_eq!(s.click_to_answer("submit"), answer("pass"));
 }
 
 #[test]
@@ -607,10 +645,10 @@ fn what_is_typed_on_the_lock_screen_stays_there() {
     assert!(read.contains("Password") && read.contains("Ada"), "{read}");
     assert!(!read.contains("hunter2"), "{read}");
     let sent = format!("{:?}", (s.commands(), s.click("submit")));
-    assert!(
-        sent.contains("Answer") && !sent.contains("hunter2"),
-        "{sent}"
-    );
+    assert!(!sent.contains("hunter2"), "{sent}");
+    let sent = s.answers.try_recv().unwrap();
+    assert_eq!(format!("{sent:?}"), "Unlock(Typed(<redacted>))");
+    assert_eq!(Typed::from(sent), Typed::Unlock("hunter2".into()));
 
     // The machine says when it has to go; closing the question does it too.
     let wrong = LockView {
@@ -618,7 +656,7 @@ fn what_is_typed_on_the_lock_screen_stays_there() {
         ..asked()
     };
     assert!(s.follow(wrong.clone()));
-    assert_eq!(s.click("submit"), answer(""));
+    assert_eq!(s.click_to_answer("submit"), answer(""));
     s.early("again");
     s.follow(LockView {
         clears: 1,
@@ -626,7 +664,38 @@ fn what_is_typed_on_the_lock_screen_stays_there() {
     });
     s.follow(wrong);
     s.commands();
-    assert_eq!(s.click("submit"), answer(""));
+    assert_eq!(s.click_to_answer("submit"), answer(""));
+}
+
+#[test]
+fn an_answer_leaves_nothing_in_the_field() {
+    let mut s = lock_screen(asked());
+    s.early("hunter2");
+    s.commands();
+    assert_eq!(s.click_to_answer("submit"), answer("hunter2"));
+    assert_eq!(s.click_to_answer("submit"), answer(""));
+}
+
+#[test]
+fn what_was_typed_masked_never_shows_in_the_next_question() {
+    let mut s = lock_screen(LockView::default());
+    s.early("hunter2");
+    let name = LockView {
+        question: "Token name".into(),
+        secret: false,
+        ..asked()
+    };
+    // The machine clears the field too; this must not depend on it.
+    s.follow(name.clone());
+    assert!(!s.read().contains("hunter2"));
+    s.commands();
+    assert_eq!(s.click_to_answer("submit"), answer(""));
+    s.early("visible");
+    assert!(s.read().contains("visible"));
+    // Nor the other way round.
+    s.follow(asked());
+    s.commands();
+    assert_eq!(s.click_to_answer("submit"), answer(""));
 }
 
 #[test]
@@ -640,10 +709,10 @@ fn a_closed_question_takes_no_answer() {
         mods: Default::default(),
     };
     assert!(!s.runtime.state.key(&key, true));
-    assert_eq!(s.click("submit"), []);
+    assert_eq!(s.click_to_answer("submit"), []);
 }
 
-fn asks(prompt: Prompt) -> Session {
+pub(crate) fn asks(prompt: Prompt) -> Session {
     Session {
         prompt: Some(prompt),
         reveal: true,
@@ -659,7 +728,6 @@ fn authentication(id: u64) -> Prompt {
         user: Some(("Ada".into(), false)),
         fields: vec![PromptField {
             label: "Password".into(),
-            secret: true,
             needs: Needs::Something,
             ..Default::default()
         }],
@@ -670,7 +738,7 @@ fn authentication(id: u64) -> Prompt {
     }
 }
 
-fn prompt_dialog(s: Session) -> Surface<PromptUi> {
+pub(crate) fn prompt_dialog(s: Session) -> Surface<PromptUi> {
     let make = |session, cmds| {
         let mut ui = PromptUi::new(cmds);
         ui.set(session);
@@ -683,29 +751,29 @@ fn prompt_dialog(s: Session) -> Surface<PromptUi> {
 }
 
 impl Surface<PromptUi> {
-    fn focus(&mut self) {
+    pub(crate) fn focus(&mut self) {
         self.runtime
             .update(|p, tx| tx.focus_when_shown(p.first(), true));
         self.settle();
     }
 
-    fn follow(&mut self, s: Session) -> bool {
+    pub(crate) fn follow(&mut self, s: Session) -> bool {
         let focus = self.runtime.state.set(Arc::new(s));
         self.runtime.update(|_, _| ());
         self.settle();
         focus
     }
 
-    fn write(&mut self, text: &str) {
+    pub(crate) fn write(&mut self, text: &str) {
         for c in text.chars() {
             self.press(Key::Text(c.to_string()));
         }
     }
 }
 
-fn reply(id: u64, values: &[&str], check: bool) -> Vec<Cmd> {
-    let values = values.iter().map(|v| Secret((*v).into())).collect();
-    vec![Cmd::Reply(id, values, check)]
+fn reply(id: u64, values: &[&str], check: bool) -> Vec<Typed> {
+    let values = values.iter().map(|v| (*v).into()).collect();
+    vec![Typed::Prompt(id, values, check)]
 }
 
 #[test]
@@ -715,12 +783,18 @@ fn a_password_goes_out_once_with_its_question_and_nowhere_else() {
     for part in ["Authentication Required", "Change the time", "Ada"] {
         assert!(read.contains(part), "{part} is missing from {read}");
     }
-    assert_eq!(ui.press(Key::Enter), [], "nothing is typed yet");
+    assert_eq!(ui.press_to_answer(Key::Enter), [], "nothing is typed yet");
     ui.write("hunter2");
     assert!(!ui.read().contains("hunter2"));
-    let sent = ui.press(Key::Enter);
-    assert!(!format!("{sent:?}").contains("hunter2"));
-    assert_eq!(sent, reply(3, &["hunter2"], false));
+    assert_eq!(ui.press(Key::Enter), []);
+    let sent = ui.answers.try_recv().unwrap();
+    let print = format!("{sent:?}");
+    assert!(
+        print.contains("Prompt") && !print.contains("hunter2"),
+        "{print}"
+    );
+    assert_eq!([Typed::from(sent)], *reply(3, &["hunter2"], false));
+    assert_eq!(ui.answers(), [], "only once");
 
     // Being checked, it takes nothing more; then it asks again, empty.
     let busy = Prompt {
@@ -729,7 +803,7 @@ fn a_password_goes_out_once_with_its_question_and_nowhere_else() {
         ..authentication(3)
     };
     assert!(!ui.follow(asks(busy)));
-    assert_eq!(ui.press(Key::Enter), []);
+    assert_eq!(ui.press_to_answer(Key::Enter), []);
     let again = Prompt {
         clears: 1,
         error: Some("Sorry, that didn’t work.".into()),
@@ -738,7 +812,7 @@ fn a_password_goes_out_once_with_its_question_and_nowhere_else() {
     assert!(ui.follow(asks(again)));
     ui.focus();
     assert!(ui.read().contains("Sorry"));
-    assert_eq!(ui.press(Key::Enter), []);
+    assert_eq!(ui.press_to_answer(Key::Enter), []);
     assert_eq!(ui.press(Key::Escape), [Cmd::Refuse(3)]);
 }
 
@@ -750,9 +824,9 @@ fn another_question_starts_empty() {
     assert!(!ui.follow(asks(authentication(3))));
     assert!(ui.follow(asks(authentication(4))));
     ui.focus();
-    assert_eq!(ui.press(Key::Enter), []);
+    assert_eq!(ui.press_to_answer(Key::Enter), []);
     ui.write("x");
-    assert_eq!(ui.press(Key::Enter), reply(4, &["x"], false));
+    assert_eq!(ui.press_to_answer(Key::Enter), reply(4, &["x"], false));
 }
 
 #[test]
@@ -761,7 +835,7 @@ fn a_lock_forgets_what_was_typed() {
     ui.write("hunter2");
     ui.runtime.update(|p, _| p.wipe());
     ui.focus();
-    assert_eq!(ui.press(Key::Enter), []);
+    assert_eq!(ui.press_to_answer(Key::Enter), []);
 }
 
 #[test]
@@ -784,7 +858,6 @@ fn a_password_shows_only_while_that_is_allowed() {
 fn a_new_password_has_two_fields_and_a_check_box() {
     let field = |label: &str| PromptField {
         label: label.into(),
-        secret: true,
         ..Default::default()
     };
     let mut ui = prompt_dialog(asks(Prompt {
@@ -795,13 +868,21 @@ fn a_new_password_has_two_fields_and_a_check_box() {
     }));
     ui.write("one");
     assert_eq!(
-        ui.press(Key::Enter),
+        ui.press_to_answer(Key::Enter),
         [],
         "Enter goes on to the second field"
     );
     ui.write("two");
     ui.click("check");
-    assert_eq!(ui.click("ok"), reply(9, &["one", "two"], true));
+    assert_eq!(ui.click_to_answer("ok"), reply(9, &["one", "two"], true));
+    // Both fields are empty now, and two empty ones would match.
+    assert_eq!(ui.click_to_answer("ok"), []);
+    let mismatch = Prompt {
+        wiggles: 1,
+        ..ui.runtime.state.asked().clone()
+    };
+    ui.follow(asks(mismatch));
+    assert_eq!(ui.click_to_answer("ok"), reply(9, &["", ""], true));
 }
 
 #[test]
@@ -811,7 +892,7 @@ fn a_question_without_a_field_is_answered_by_its_buttons() {
         fields: vec![],
         ..authentication(9)
     }));
-    assert_eq!(ui.press(Key::Enter), reply(9, &[], false));
+    assert_eq!(ui.press_to_answer(Key::Enter), reply(9, &[], false));
     assert_eq!(ui.click("cancel"), [Cmd::Refuse(9)]);
 }
 

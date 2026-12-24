@@ -10,11 +10,11 @@ use adw::shell;
 use rune::edit::{Key, KeyEvent};
 use rune::*;
 use tuna_auth_prompt::Ask;
-use tuna_shell_control::Secret;
 
 use crate::guard::{self, Thread};
 use crate::logic;
-use crate::session::{Cmd, Cmds, LockView, Session};
+use crate::secret::Entry;
+use crate::session::{Answer, Cmd, Cmds, LockView, Session};
 
 /// As many monitors as can have a lock screen. Any more stay dark, and locked.
 const MONITORS: usize = 8;
@@ -27,8 +27,9 @@ const AWAY: f32 = 200.0;
 pub struct LockScreen {
     session: Arc<Session>,
     cmds: Cmds,
-    /// What is being typed: masked, wiped when it goes, and in no log or accessibility tree.
-    answer: TextEdit,
+    /// What is being typed: masked unless the question says otherwise, wiped when it goes, and in
+    /// no log or accessibility tree.
+    answer: Entry,
 }
 
 impl LockScreen {
@@ -36,7 +37,7 @@ impl LockScreen {
         Self {
             session: Arc::default(),
             cmds,
-            answer: secret(),
+            answer: Entry::default(),
         }
     }
 
@@ -46,9 +47,17 @@ impl LockScreen {
         let opened = new.prompt && !old.prompt;
         // What was typed to open the question is the start of the answer.
         if (old.prompt && !new.prompt) || (new.clears != old.clears && !opened) {
-            self.answer = secret();
+            self.answer = Entry::default();
         }
-        self.answer.set_secure(new.secret);
+        // Masked until a question says that it needn't be. Nothing goes from one kind of field to
+        // the other.
+        let secret = new.secret || !new.prompt;
+        if self.answer.is_secret() != secret {
+            self.answer = match secret {
+                true => Entry::default(),
+                false => Entry::plain(""),
+            };
+        }
         let focus = new.prompt && new.open && (opened || !old.open || new.clears != old.clears);
         self.session = session;
         if !self.session.reveal {
@@ -63,8 +72,7 @@ impl LockScreen {
 
     fn submit(&mut self) {
         if self.view().open {
-            self.cmds
-                .send(Cmd::Answer(Secret(self.answer.text.clone())));
+            self.cmds.answer(Answer::Unlock(self.answer.answer()));
         }
     }
 
@@ -73,7 +81,7 @@ impl LockScreen {
         let v = self.view();
         if !v.prompt {
             let typed = typed(key);
-            typed.iter().for_each(|t| self.answer.insert_user(t));
+            typed.iter().for_each(|t| self.answer.insert(t));
             self.open(typed.is_some());
             return true;
         }
@@ -85,7 +93,7 @@ impl LockScreen {
         let early = nowhere && v.open && v.ask.is_none();
         match typed(key).filter(|_| early) {
             Some(text) => {
-                self.answer.insert_user(text);
+                self.answer.insert(text);
                 self.cmds.send(Cmd::PromptTyped(true));
                 true
             }
@@ -96,10 +104,6 @@ impl LockScreen {
     fn open(&mut self, typing: bool) {
         self.cmds.send(Cmd::ShowPrompt(typing));
     }
-}
-
-fn secret() -> TextEdit {
-    TextEdit::default().secure()
 }
 
 fn typed(key: &KeyEvent) -> Option<&str> {
@@ -205,25 +209,25 @@ fn question(l: &LockScreen) -> El {
 /// Where a password or another answer is typed.
 fn entry(l: &LockScreen) -> El {
     let v = l.view();
-    let hidden = v.secret && !l.answer.is_revealed();
-    let font = match hidden && !l.answer.text.is_empty() {
+    let hidden = l.answer.is_hidden();
+    let font = match hidden && !l.answer.is_empty() {
         true => shell::dots(),
         false => shell::body(),
     };
-    let field = text_input(&l.answer, font)
+    let field = l
+        .answer
+        .input(font, |l: &mut LockScreen| Some(&mut l.answer))
         .key("answer")
         .label(&*v.question)
         .placeholder(&*v.question, shell::tint(0.7))
-        .single_line()
         .caret_style(CaretStyle {
             width: 1.0,
             ..Default::default()
         })
         .color(shell::tint(1.0))
         .disabled(!v.open)
-        .on_edit(|l: &mut LockScreen| &mut l.answer)
         .on_input_change(|l: &mut LockScreen, _| {
-            let some = !l.answer.text.is_empty();
+            let some = !l.answer.is_empty();
             l.cmds.send(Cmd::PromptTyped(some));
         })
         // The field would only let go of the keys.
@@ -235,7 +239,6 @@ fn entry(l: &LockScreen) -> El {
             close
         })
         .on_submit(|l: &mut LockScreen, _| l.submit());
-    let field = if v.secret { field.secure() } else { field };
     let submit = shell::quick_flat("submit", "Submit", "go-next-symbolic", 6.0)
         .on_press(|l: &mut LockScreen| l.submit());
     let (icon, label) = match hidden {
@@ -243,10 +246,10 @@ fn entry(l: &LockScreen) -> El {
         false => ("view-conceal-symbolic", "Hide Text"),
     };
     let eye = shell::quick_flat("eye", label, icon, 0.0).on_press(|l: &mut LockScreen| {
-        let on = !l.answer.is_revealed();
+        let on = l.answer.is_hidden();
         l.answer.set_revealed(on && l.session.reveal);
     });
-    let eye = (v.secret && l.session.reveal).then(|| eye.ml(8.0).mr(10.0));
+    let eye = (l.answer.is_secret() && l.session.reveal).then(|| eye.ml(8.0).mr(10.0));
     shell::glass_entry(field, eye.into_iter().chain([submit]))
         .grow(1.0)
         .mx(10.0)

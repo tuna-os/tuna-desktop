@@ -2,7 +2,8 @@
 
 Built as part of the proof of concept. **Nobody has reviewed it for security; it needs that before
 it is used on `main` or in a session that matters**
-([#2567](https://github.com/tuna-os/tuna-desktop/issues/2567)).
+([#2567](https://github.com/tuna-os/tuna-desktop/issues/2567)). Until then, typing passwords into
+Rune is allowed in nested and headless sessions only, as an experiment.
 
 ## Who does what
 
@@ -15,8 +16,12 @@ is unlocked. Runa draws the screen and passes on what is typed:
 | `runa/src/lock.rs` | The clock, the question, and one `ext-session-lock-v1` surface for each monitor, through Rune's client |
 | `runa/src/auth.rs` | The questions, answers and messages, on the session thread: the crate `tuna-auth-prompt`, which the GTK shell and the login screen use too |
 
-An answer goes from the field to the session thread in `Cmd::Answer` and from there to the
-compositor's socket. It is never in `Session`, and it prints as redacted.
+The field is Rune's `SecretInput`, except for a question whose answer may be seen. It starts empty
+when that changes, so that nothing typed masked is shown. An answer is moved out of the field, which
+is empty then, and goes to the session thread as an `Answer`, over a channel of its own and after
+the commands that wait. From there it goes to the compositor's socket, if a question is still open.
+It is never in `Session` or `Cmd`, and it prints as redacted. [prompts.md](prompts.md) says more
+about its type.
 
 ## What must hold
 
@@ -31,8 +36,10 @@ compositor's socket. It is never in `Session`, and it prints as redacted.
 `runa/locks` runs a session with a password of its own (libpam-wrapper) and tries a wrong
 password, none, shortcuts, a crash and the right one.
 
-Rune wipes the field's text when it goes, the shell's copies are wiped once they are sent, and the
-compositor wipes what it read from the socket.
+Rune wipes the field's text when it goes, and the compositor wipes what it read from the socket.
+The shell's type for it is wiped too. `Auth::answer` makes the one `String` that `tuna-auth-prompt`
+and the socket's client take: it is wiped once it is sent, but not when it is dropped unsent, for
+example because the question was cancelled meanwhile.
 
 ## After a crash
 

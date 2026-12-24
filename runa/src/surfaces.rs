@@ -185,7 +185,8 @@ fn display(connector: Option<&str>, all: Vec<Display>) -> DisplayTarget {
 
 pub fn run() {
     let (send, commands) = async_channel::unbounded();
-    let cmds = Cmds(send);
+    let (answer, answers) = async_channel::unbounded();
+    let cmds = Cmds(send, answer);
     let mut spec = AppSpec::new("Runa Tuna", (320.0, 200.0), || (), |(), _| el());
     spec.families = adw::FONTS;
     let mut app = App::new(spec).windowless();
@@ -551,7 +552,7 @@ pub fn run() {
             switcher.handle.set_placement(Some(at));
         }
     };
-    core::spawn(commands, show);
+    core::spawn(commands, answers, show);
     app.on_displays(move |_, _| cmds.send(Cmd::Displays)).run();
 }
 

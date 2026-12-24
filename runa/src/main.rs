@@ -100,6 +100,7 @@ mod providers {
 }
 mod prompt;
 mod prompts;
+mod secret;
 mod services;
 mod session;
 /// The one function `keybindings` needs from the GTK shell's `shell_dbus.rs`, which uses GDK.
