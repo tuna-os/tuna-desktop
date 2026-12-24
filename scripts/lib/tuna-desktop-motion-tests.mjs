@@ -14,9 +14,13 @@ const OUT = process.argv[2];
 const source = readFileSync(new URL('../../tests/gnome-reference/desktop-motion.js', import.meta.url), 'utf8')
     .replace(/^import .*;$/gm, '').replace(/^export /gm, '');
 
-// broken: 'corner' (GNOME made none), 'flash' (the service refuses), 'name'
-// (another process owns the portal's bus name).
-function load({broken = null} = {}) {
+const PORTAL = 'org.freedesktop.impl.portal.desktop.gnome';
+
+// broken: 'corner' (GNOME made none), 'flash' (the service refuses).
+// owner: the process that has the portal's bus name first, as {replaceable,
+// lookup}; lookup is what the bus and /proc tell about it: 'full', 'no-pid',
+// 'no-cmdline' or 'none'.
+function load({broken = null, owner = null} = {}) {
     const files = new Map(), lines = [], seeks = [];
     const settings = {};
     let time = 0;
@@ -108,10 +112,13 @@ function load({broken = null} = {}) {
     // The service's caller check: unsafe mode, or an allowed bus name.
     const owned = new Set();
     const session = {
-        own_name(name, _flags, acquired, lost) {
+        own_name(name, flags, acquired, lost) {
+            assert(flags & 4, 'would wait in the queue of a taken name');
             waiting.push({at: time + 50, run: () => {
-                if (broken === 'name')
+                // The bus replaces an owner only if both sides asked for it.
+                if (owner && !(owner.replaceable && flags & 2))
                     return lost();
+                owner = null;
                 owned.add(name);
                 acquired();
             }});
@@ -119,8 +126,19 @@ function load({broken = null} = {}) {
         },
         unown_name: name => void owned.delete(name),
     };
-    session.call = (_name, _path, _iface, method, {values}) => new Promise((resolve, reject) => {
-        if (!unsafe && !owned.has('org.freedesktop.impl.portal.desktop.gnome'))
+    const askBus = (method, [name]) => {
+        const known = {
+            GetNameOwner: owner && owner.lookup !== 'none' && name === PORTAL && ':1.32',
+            GetConnectionUnixProcessID: owner?.lookup !== 'no-pid' && name === ':1.32' && 351,
+        }[method];
+        if (!known)
+            throw new Error(`fake bus: ${method} failed`);
+        return {deepUnpack: () => [known]};
+    };
+    session.call = (destination, _path, _iface, method, {values}) => new Promise((resolve, reject) => {
+        if (destination === 'org.freedesktop.DBus')
+            return resolve(askBus(method, values));
+        if (!unsafe && !owned.has(PORTAL))
             return reject(new Error(`${method} is not allowed`));
         assert.equal(values.at(-2), true, 'flash is on');
         if (broken === 'flash')
@@ -140,7 +158,7 @@ function load({broken = null} = {}) {
         Gio: {
             _promisify() {},
             DBus: {session},
-            BusNameOwnerFlags: {DO_NOT_QUEUE: 4},
+            BusNameOwnerFlags: {REPLACE: 2, DO_NOT_QUEUE: 4},
             DBusCallFlags: {NONE: 0},
             FileCreateFlags: {NONE: 0},
             File: {new_for_path: path => ({replace: () => ({write: () => files.set(path, 'fake frame'), close() {}})})},
@@ -158,6 +176,11 @@ function load({broken = null} = {}) {
             get_tmp_dir: () => '/tmp',
             Variant: class { constructor(type, values) { Object.assign(this, {type, values}); } },
             file_set_contents: (path, text) => files.set(path, text),
+            file_get_contents: path => {
+                if (path !== '/proc/351/cmdline' || owner?.lookup !== 'full')
+                    throw new Error(`fake: cannot read ${path}`);
+                return [true, new TextEncoder().encode('/usr/libexec/fake-portal\0--verbose\0')];
+            },
         },
         Shell: {Screenshot: class {
             async screenshot(_cursor, stream) {
@@ -237,12 +260,29 @@ const tests = {
         assert.equal(fake.owned.size, 0, 'the bus name is given back');
     },
     async 'a taken portal name is recorded and the others still run'() {
-        const fake = load({broken: 'name'});
-        await assert.rejects(fake.run(), /could not own org\.freedesktop\.impl\.portal\.desktop\.gnome/);
+        const fake = load({owner: {lookup: 'full'}});
+        const error = `could not own ${PORTAL}: owned by :1.32, pid 351, /usr/libexec/fake-portal --verbose`;
+        await assert.rejects(fake.run(), {message: error});
         const saved = fake.saved();
-        assert.equal(saved.stage, 'flash-screen');
-        assert.match(saved.families['flash-area'].error, /could not own/);
+        assert.deepEqual([saved.stage, saved.error], ['flash-screen', error]);
+        assert.equal(saved.families['flash-area'].error, error);
+        assert.equal(saved.families.wallpaper.samples.length, 5);
         assert.equal(saved.families.ripples.samples.length, 11);
+    },
+    async 'a failing owner lookup keeps the original error and what was found'() {
+        for (const [lookup, found] of [
+            ['none', ''], ['no-pid', ': owned by :1.32'], ['no-cmdline', ': owned by :1.32, pid 351'],
+        ])
+            await assert.rejects(load({owner: {lookup}}).run(), {message: `could not own ${PORTAL}${found}`});
+    },
+    async 'an owner that allows replacement gives the portal name up'() {
+        const fake = load({owner: {replaceable: true, lookup: 'full'}});
+        await fake.run();
+        const {families, error} = fake.saved();
+        assert.equal(error, undefined);
+        assert.equal(families['flash-screen'].samples.length, 5);
+        assert.equal(families['flash-area'].samples.length, 5);
+        assert.equal(fake.owned.size, 0, 'the bus name is given back');
     },
 };
 let failed = 0;
