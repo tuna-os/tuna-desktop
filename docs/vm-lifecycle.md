@@ -141,7 +141,11 @@ dialogs first, in at most 600 characters, without any node's text or any
 password field. Any fixture restoration that failed follows. The lane repeats
 every failed row, bounded to one line, at the end of the job log. In GitHub
 Actions the lane also prints each of those rows as an error annotation titled
-with the assertion id, so the cause shows on the run page without the log. The
+with the assertion id, so the cause shows on the run page without the log.
+`V-LIFECYCLE`, whose detail names what stopped the lifecycle, is the first
+annotation, then the gates that ran and failed, then the gates failed only
+because their stage was never reached. The job log has the never-reached gates
+first and `V-LIFECYCLE` last, since a log is read from its end. The
 seconds in the final `FAILED` line are when the session came up, not when the
 leg stopped.
 
