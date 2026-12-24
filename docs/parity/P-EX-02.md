@@ -48,6 +48,11 @@
 - cargo:a_static_blur_draws_the_wallpaper_smooth_inside_its_region_alone
 - cargo:a_static_blur_copy_never_blocks_and_a_failed_one_is_not_retried
 - proof:G-SHELL-BLUR-POWER-SAVER
+- proof:G-SHELL-BLUR-OVERVIEW-STYLE
+- cargo:the_overview_component_style_follows_blur_my_shells_keys
+- cargo:every_overview_component_style_keeps_wcag_aa
+- cargo:the_overview_component_rules_cover_the_search_dash_and_folders
+- cargo:the_overview_rules_come_after_the_parts_rules
 - cargo:the_power_saver_switch_matches_the_extension
 - cargo:power_saver_turns_every_blur_off_and_back_on
 - cargo:a_power_profile_change_asks_for_a_sync
@@ -132,6 +137,7 @@ A pipeline's refraction is drawn as Tuna's own simplified lens along the blurred
 The resize popup is gnome-shell's (`crates/shell-gtk/src/resize_popup.rs`): the size of an X11 window with resize increments, in them, while it is resized (`ResizePopup`, control 0.104; G-SHELL-BLUR-RESIZE).
 In the Power Saver profile nothing is blurred, application windows and the overview included, and the lock screen keeps GNOME's look, unless Blur my Shell's root `power-saver` key (on by default) is false; the blur comes back live (`ShellBlur::set_power_saver`, from the shell's power-profiles-daemon client; G-SHELL-BLUR-POWER-SAVER checks the bar).
 The bar and the dock show the wallpaper blurred once and cached while Blur my Shell's `static-blur` key for each (on by default) is true, and blur live otherwise and wherever a copy cannot show their look (the `static_blur` control feature, `Wallpaper::still_element`; G-SHELL-BLUR-STATIC checks the bar, the dock by unit tests only).
+In the open overview, over its blurred backdrop, Blur my Shell's `override-overview-component-style` (on) and `style-components` (0 light, 1 dark, 2 transparent, 3 or any other value by `color-scheme`) restyle the search entry, the dash and the app grid's folders in Tuna's own light, dark and transparent looks, each with text at 4.5:1; high contrast, the override off or a closed overview keep GNOME's (G-SHELL-BLUR-OVERVIEW-STYLE checks the search entry, light, dark and override off).
 Wave is not drawn, by decision: its default animation repaints continuously (`docs/dock-and-blur.md`, Effects), and the rest of its pipeline is drawn without it.
-Not yet: refraction's other glass parameters (falloff, style, rim, fringing, gloss, fresnel, specular, shadows, glow and zoom) and overview style-components;
+Not yet: refraction's other glass parameters (falloff, style, rim, fringing, gloss, fresnel, specular, shadows, glow and zoom);
 the Extensions app (`tuna-extensions`, #1573) turns the blur on and edits its parts, sigma, brightness and app lists under Built-in Features, writing the same keys
