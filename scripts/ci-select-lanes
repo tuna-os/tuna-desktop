@@ -717,6 +717,7 @@ OWNED = [
     ("scripts/tests/test_tablet_cycle.py", ["hotplug"]),
     ("scripts/tests/test_native_product.py", ["marlin-vm"]),
     ("scripts/tests/test_remote_security_failure_report.py", ["remote-security"]),
+    ("scripts/tests/test_remote_input_window.py", ["remote-security"]),
     ("scripts/tuna-gtk-accessibility-proof", ["gtk-shell"]),
     ("scripts/tuna-a11y-golden", ["gtk-shell"]),
     # G-WAYLAND-INFO in the nested session, V-WAYLAND-INFO in the installed
