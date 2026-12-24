@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
-"""scripts/tuna-transient-motion-reference on synthetic captures.
+"""scripts/tuna-transient-motion-reference on synthetic captures, and the committed reference.
 
 The captures are made up here to exercise the distiller. They are NOT GNOME output
 and must never be used as a reference.
 """
+import hashlib
 import json
 import os
 import subprocess
@@ -13,6 +14,7 @@ import unittest
 from pathlib import Path
 
 SCRIPT = Path(__file__).resolve().parents[1] / "tuna-transient-motion-reference"
+GNOME = Path(__file__).resolve().parents[2] / "tests/gnome-reference"
 IMAGE = "image sha256:synthetic\ngnome-shell-synthetic\n"
 REFERENCE, RAW = "TRANSIENT-MOTION-REFERENCE ", "TRANSIENT-MOTION-RAW "
 TITLE = "GNOME 51 transient surfaces"
@@ -224,6 +226,16 @@ class TransientMotionReference(unittest.TestCase):
         self.assert_rejected(synthetic_capture(), "frame transient-modal-close-0100.png is missing",
                              missing="transient-modal-close-0100.png")
         self.assert_rejected(synthetic_capture(), "image.txt has no image identity", image="\n")
+
+    def test_the_committed_reference_is_a_whole_capture_by_the_current_script(self):
+        reference = json.loads((GNOME / "transient-motion-reference.json").read_text())
+        self.assertEqual(list(reference["families"]), FAMILIES)
+        self.assertEqual({name: len(family["samples"]) for name, family in reference["families"].items()},
+                         dict.fromkeys(FAMILIES, 5))
+        self.assertRegex(reference["gnome"]["gnome_shell"], r"^51\.")
+        # A changed capture script needs a new capture.
+        self.assertEqual(reference["gnome"]["transient_motion_js_sha256"],
+                         hashlib.sha256((GNOME / "transient-motion.js").read_bytes()).hexdigest())
 
 
 if __name__ == "__main__":

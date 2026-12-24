@@ -17,8 +17,17 @@ scrolling until one was used. The shell keeps that layout in
 `last-selected-layout-mode` (#2016).
 
 `scrolling-tour-offer` and `mosaic-tour-offer` remember whether that
-layout's tour was offered, and the answer (#2015). Nothing offers a tour
-automatically yet, so both stay `not-offered`.
+layout's tour was offered, and the answer (#2015). Mosaic has no tour yet,
+so its key stays `not-offered`.
+
+The first time Scrolling is turned on while the session runs, from the menu,
+the tile, Super+Shift+T or Settings, a small card offers its tour: *Take the
+tour* or *Skip*. The offer is made once. Nothing is offered when Scrolling is
+already on at login, while the session is locked or while the welcome dialog
+is up; the offer then waits for a later switch. Locking or leaving Scrolling
+closes the card without an answer. The card takes the keyboard only when
+pressed, so its buttons cannot be reached by keyboard alone; the menu item
+below is the keyboard way to the tour.
 
 *Take the Scrolling Tour* in the same menu starts the Scrolling tour, and
 turns Scrolling on if it is off. A small card at the screen's edge
@@ -27,7 +36,7 @@ time, with the keys and swipes set now, and goes on when the compositor
 reports the action done (`crates/compositor/src/layout_events.rs`, the
 named feature `layout_event`). The tour uses the windows the user has open.
 *Skip* and locking the session close the card and go back to the layout
-before the tour; leaving Scrolling, for example with Super+Shift+T, closes
+before the tour (Scrolling stays on when you had turned it on yourself); leaving Scrolling, for example with Super+Shift+T, closes
 it and keeps the layout chosen. Mosaic has no tour yet.
 
 Super+Shift+T switches to scrolling, and from it back to the layout before
