@@ -149,9 +149,14 @@ submenu does not depend on the session's devices, and holds Alt+Tab on a virtual
 keyboard over two windows of GNOME's perf helper. A submenu moves in two steps,
 so the sampler lets the first finish and freezes the second on the same
 timeline. `scripts/tuna-popup-motion-reference` distils `popup-motion.json`
-under the same rules, and the `gnome-motion-reference` workflow runs both. No
-reference is committed yet, and no test compares Tuna Desktop with it
-([#501](https://github.com/tuna-os/tuna-desktop/issues/501)).
+under the same rules, and the `gnome-motion-reference` workflow runs both. The
+recorded reference is `tests/gnome-reference/popup-motion-reference.json`:
+GNOME Shell 51.2 in image `526d2a699eb5` (`gnome-shell-51.2-1.fc45`,
+`mutter-51.2-1.fc45`), from run 51628801683. Tests in `transient.rs` compare
+the submenu's two steps (ease-out cubic, 200 ms each) and the menu's dim with
+what Tuna draws, and tests in `switcher.rs` compare the two Alt+Tab fades. They
+pair values and timing, not pixels
+([P-AN-09](../parity/P-AN-09.md)).
 
 `scripts/tuna-gnome-reference --ibus-candidates` records GNOME 51's own IBus
 candidate popup under a GTK 4 entry, and `scripts/tuna-ibus-candidates-reference`

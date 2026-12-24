@@ -1737,10 +1737,9 @@ impl QsGrid {
         tile.outer.connect_visible_notify(move |_| this.relayout());
         if let Some(menu) = menu {
             let this = self.clone();
-            menu.connect_visible_notify(move |_| {
-                this.relayout();
-                this.sync_dimmed();
-            });
+            let grid = this.clone();
+            menu.connect_visible_notify(move |_| grid.relayout());
+            transient::connect_submenu_open(&menu, move |_| this.sync_dimmed());
         }
         self.sync_settings();
     }
@@ -1773,20 +1772,19 @@ impl QsGrid {
         self.sync_dimmed();
     }
 
-    /// Whether one of the grid's menus is open.
-    fn menu_open(&self) -> bool {
-        self.items
-            .borrow()
-            .iter()
-            .any(|item| item.menu.as_ref().is_some_and(|menu| menu.is_visible()))
-    }
-
     /// Dim the panel while one of the grid's menus is open.
     fn sync_dimmed(&self) {
         let Some(panel) = self.panel.upgrade() else {
             return;
         };
-        if self.menu_open() {
+        // A closing menu no longer holds the dim: GNOME undims as it
+        // starts to close.
+        let dims = self
+            .items
+            .borrow()
+            .iter()
+            .any(|item| item.menu.as_ref().is_some_and(transient::submenu_is_open));
+        if dims {
             panel.add_css_class(QS_DIMMED);
         } else {
             panel.remove_css_class(QS_DIMMED);
@@ -2289,8 +2287,8 @@ fn quick_settings_popover(
     }
     {
         let popover = popover.clone();
-        power_menu.connect_visible_notify(move |menu| {
-            if menu.is_visible() {
+        transient::connect_submenu_open(&power_menu, move |menu| {
+            if transient::submenu_is_open(menu) {
                 popover.add_css_class(QS_DIMMED);
             } else {
                 popover.remove_css_class(QS_DIMMED);
@@ -2827,8 +2825,8 @@ fn quick_settings_popover(
     // and dims the panel and resets on close the same way.
     {
         let popover = popover.clone();
-        sound_menu_ui.revealer.connect_visible_notify(move |menu| {
-            if menu.is_visible() {
+        transient::connect_submenu_open(&sound_menu_ui.revealer, move |menu| {
+            if transient::submenu_is_open(menu) {
                 popover.add_css_class(QS_DIMMED);
             } else {
                 popover.remove_css_class(QS_DIMMED);
@@ -2841,8 +2839,8 @@ fn quick_settings_popover(
     }
     {
         let popover = popover.clone();
-        input_menu_ui.revealer.connect_visible_notify(move |menu| {
-            if menu.is_visible() {
+        transient::connect_submenu_open(&input_menu_ui.revealer, move |menu| {
+            if transient::submenu_is_open(menu) {
                 popover.add_css_class(QS_DIMMED);
             } else {
                 popover.remove_css_class(QS_DIMMED);
@@ -7231,6 +7229,21 @@ mod qs_grid_tests {
                 "a closed menu leaves the panel dimmed"
             );
         }
+        // GNOME starts undimming as the menu starts to close, not once it
+        // has closed (popup-motion-reference.json, quick-submenu-close).
+        wifi_menu.revealer.set_visible(true);
+        wifi_menu.motion.set_open(false);
+        assert!(wifi_menu.revealer.is_visible(), "the menu closed at once");
+        assert!(
+            !panel.has_css_class(QS_DIMMED),
+            "a closing menu still holds the panel dimmed"
+        );
+        wifi_menu.motion.set_open(true);
+        assert!(
+            panel.has_css_class(QS_DIMMED),
+            "a menu reopened while closing leaves the panel bright"
+        );
+        wifi_menu.revealer.set_visible(false);
         // Closing the panel closes its open menu and undims it.
         printers_menu.revealer.set_visible(true);
         panel.emit_by_name::<()>("closed", &[]);
