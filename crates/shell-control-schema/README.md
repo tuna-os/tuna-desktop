@@ -276,6 +276,16 @@ before decoding.
   >=102) names the Flatpak or Snap app id of every window from one, whole on
   every change, and none while locked. The shell matches windows to desktop
   files with it. At most `MAX_SANDBOXED_WINDOWS`.
+- Lock-screen SSSD smart card (0.103): `AuthService::SssdSmartcard` and
+  `AuthEvent::SssdSmartcard { certificates }` (both appended, peers >=103)
+  offer SSSD's smart card on the conversation `WebLogin` begins;
+  `BeginVerification` of `SssdSmartcard` is refused. Each
+  `SmartcardCertificate { sequence, title, subtitle, pin_prompt, uses_keypad }`
+  has a sequence of its own, and `AnswerQuery` of `SssdSmartcard` names one:
+  with the PIN, or empty only when it `uses_keypad`. No certificate means no
+  card. One answer uses up every offer of the request. `sssd_smartcard_valid`
+  bounds the list (`MAX_AUTH_CHOICES`) and its texts. SSSD's token, module,
+  key id, label and mechanism id stay in the compositor (#366).
 - Messages: `Message`, `StateOp`, `CommandKind`, `CommandStatus`,
   `ErrorKind`.
 - State types: `WindowInfo`, `WorkspaceInfo`, `OutputInfo`, `PreviewInfo`,
