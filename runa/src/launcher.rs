@@ -577,7 +577,7 @@ impl Undo {
 }
 
 #[cfg(test)]
-mod tests {
+pub mod tests {
     use super::*;
 
     pub fn entry(id: &str, name: &str) -> AppEntry {

@@ -65,6 +65,7 @@ mod shared {
     pub mod tray_switch;
     pub mod updates;
     pub mod weather;
+    pub mod window_attention;
     pub mod wwan;
     /// For the shared files' own tests.
     #[cfg(test)]
@@ -107,10 +108,11 @@ use shared::{
     providers, remote_access_rules, rfkill, run_completion, screenshot_rules, screenshot_screens,
     screenshot_selection, shell_callers, shell_dbus, shortcut_consent, shortcuts_overlay,
     sound_feedback, store, strip_focus_mode, strip_position, switcheroo, tray_switch, updates,
-    weather, wwan,
+    weather, window_attention, wwan,
 };
 mod a11y;
 mod app_menu;
+mod attention;
 mod auth;
 mod background;
 mod banner;
@@ -185,27 +187,7 @@ mod messages;
 mod mobile;
 mod monitors;
 mod notices;
-/// The two functions `mpris` needs from the GTK shell's `notify.rs`.
-mod notify {
-    use gio::prelude::*;
-    use tuna_shell_host::apps::{self, AppEntry};
-
-    pub fn desktop_app(id: &str) -> Option<AppEntry> {
-        let files = apps::default_app_dirs();
-        let mut files = files.iter().map(|dir| dir.join(format!("{id}.desktop")));
-        apps::entry_from_file(&files.find(|path| path.is_file())?)
-    }
-
-    pub fn source_icon(icon: &str) -> Option<gio::Icon> {
-        match icon {
-            "" => None,
-            path if path.starts_with('/') => {
-                Some(gio::FileIcon::new(&gio::File::for_path(path)).upcast())
-            }
-            name => Some(gio::ThemedIcon::new(name).upcast()),
-        }
-    }
-}
+mod notify;
 mod overview;
 mod panel;
 mod pictures;
