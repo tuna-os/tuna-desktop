@@ -55,8 +55,9 @@ the thread's boundary runs.
   motion twice ([as built](#as-built-in-the-second-part-of-b2)).
 - The composited cursor is the fallback for whatever the plane cannot show:
   client cursor surfaces, animated or enlarged cursors, the magnifier, HDR,
-  a tint in the shader, the lock screen, a scale other than 1, rotation,
-  mirroring, an image that needs scaling or does not fit, and any output
+  a tint in the shader, the lock screen, rotation,
+  mirroring, an image that needs scaling or does not fit (at any output
+  scale, [slice (d)(i)](#as-built-output-scales)), and any output
   whose driver refused a plane call. Changing between the two may double the
   pointer for a frame, never for longer, and never leaves it missing. A plane
   the driver refuses to hide is moved off the CRTC, and hiding it is retried
@@ -102,11 +103,9 @@ the thread's boundary runs.
 - (d) On by default, once the steps before it are done:
   - Done: on vkms the input thread honours pointer locks and the lock screen
     during a main-loop stall (`D-CURSOR-CONSTRAINED`).
+  - Done: (i) the plane shows the pointer at output scales other than 1
+    ([as built](#as-built-output-scales), `D-CURSOR-SCALED`).
   - Open:
-    - (i) Decide on plane support at output scales other than 1, and
-      preferably add it. A scaled laptop panel still gets the composited
-      cursor, which still freezes in a stall. This comes before (iii): on a
-      scaled panel the physical check would only exercise the fallback.
     - (ii) No regression in the performance and pointer lanes with the flag
       on.
     - (iii) The cursor stays responsive on a physical device under memory
@@ -192,6 +191,25 @@ As built in the first part of (b2):
   else falls back to the composited cursor for good. The thread goes on
   reading input.
 
+### As built: output scales
+
+Added on 2026-12-24, for slice (d)(i).
+
+- The plane gets the image the composited sprite would load for the output's
+  scale, and only when the sprite would draw it at its own pixel size. The
+  compositor does not resample on the CPU, so anything else stays composited
+  as `image-scaled`. That is the usual case for an Xcursor theme at a
+  fractional scale, which downscales a larger image; a scalable theme is
+  rasterized at the drawn size.
+- The pointer, the output rects and the queued motion stay logical. Each plane
+  carries its output's scale, and both threads convert to the CRTC's physical
+  pixels in the same place. The hotspot is in image pixels.
+- A scale that is not a positive number keeps the composited cursor
+  (`output-scale`). The hardware cursor size limit still applies, so a large
+  cursor at a high scale stays composited as `too-large`. A scaled panel
+  whose theme or size needs resampling still gets the cursor that freezes in
+  a stall.
+
 ## Alternatives
 
 - **Atomic cursor commits from a second thread.** The modern interface, but
@@ -242,6 +260,13 @@ As built in the first part of (b2):
   side does nothing, a main loop that is behind does not pull it back, edges,
   constraints, barriers, disarmed planes, both kinds of refused move, and the
   edge clamp.
+- Unit tests for scales 2, 1.5 and 1.25 in
+  `crates/compositor/src/drm/cursor_plane.rs` (an output away from the
+  origin, the input thread's move, both edges, a change of scale) and in
+  `crates/compositor/src/cursor.rs` (which images need resampling).
+- `D-CURSOR-SCALED` in `scripts/tuna-drm-smoke`: at scale 2 the kernel's
+  plane moves by twice the injected logical motion, also during a main-loop
+  stall.
 - Unit tests in `crates/compositor/src/drm/input_event.rs` and `touch.rs`:
   records give the same manager inputs as the libinput events did. The
   drm-smoke input gates run the conversion on real libinput events.
@@ -270,5 +295,5 @@ As built in the first part of (b2):
 - `D-INPUT-THREAD` in `scripts/tuna-drm-smoke`: with the flag a `tuna-input`
   thread exists, and a live mouse key, an unplug and a replug reach libinput
   and its readback through it. Without the flag there is no such thread.
-- Open: (d) (i) to (iv), including the check on a physical device under memory
+- Open: (d) (ii) to (iv), including the check on a physical device under memory
   pressure.

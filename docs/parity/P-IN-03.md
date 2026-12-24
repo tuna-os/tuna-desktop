@@ -58,6 +58,9 @@
 - cargo:the_cursor_plane_takes_the_sprite_out_of_the_frame_but_not_the_ripples
 - proof:D-CURSOR-STALL
 - proof:D-CURSOR-CONSTRAINED
+- proof:D-CURSOR-SCALED
+- cargo:cursor_plane_is_placed_in_physical_pixels_at_every_output_scale
+- cargo:cursor_plane_is_placed_anew_when_the_output_scale_changes
 - cargo:cursor_plane_follows_the_input_thread_while_the_main_loop_does_nothing
 - cargo:cursor_plane_is_not_pulled_back_by_a_main_loop_that_is_behind
 - cargo:cursor_plane_clamps_queued_motion_at_an_edge_as_the_main_loop_does
@@ -102,7 +105,8 @@ the same gates also passed on the installed .deb (tuna-deb-installed-proof, Ubun
 the nested proof also checks a 48 px legacy image and a 30 px SVG raster both drawn as 30 physical px at 125% (G-CURSOR-SCALE) and the ripples' drawn ring radius at 100% and 125% on the frozen clock (G-LOCATE-RIPPLE-PIXELS);
 on the installed Marlin image (V-CURSOR, marlin-vm lifecycle) the HID tablet over a GTK entry draws its `text` shape and another client's `default`, `cursor-size` 48 redraws it live, and a lone QMP Ctrl tap ripples once at the pointer, all read from compositor state;
 tuna-scale-proof's S-CURSOR-GNOME51 captures default, text, pointer, wait (first frame), the four resize shapes, crosshair and not-allowed over a solid window at 100% and 200% and matches GNOME 51's own sprites (tests/gnome-reference/cursor, from tests/gnome-reference/cursor.js in GNOME Shell 51.1) within 2 levels per channel (measured 0 at 100%, at most 1 at 200%), where the earlier resvg raster differed by up to 117 levels on 110-208 of 1024 pixels;
-with `TUNA_HW_CURSOR=1` (off by default, [ADR 0015](../adr/0015-off-main-loop-hardware-cursor.md)) a still theme cursor on an upright SDR output at scale 1 is shown on the KMS cursor plane (`crates/compositor/src/drm/cursor_plane.rs`), and D-CURSOR-PLANE reads the plane's framebuffer and position back from the vkms kernel state as an injected mouse moves it;
+with `TUNA_HW_CURSOR=1` (off by default, [ADR 0015](../adr/0015-off-main-loop-hardware-cursor.md)) a still theme cursor on an upright SDR output whose image needs no resampling is shown on the KMS cursor plane (`crates/compositor/src/drm/cursor_plane.rs`), and D-CURSOR-PLANE reads the plane's framebuffer and position back from the vkms kernel state as an injected mouse moves it;
 D-CURSOR-STALL holds the main loop for 3 s on vkms and requires the kernel's plane to follow injected motion by exactly the same pixels meanwhile, and the pointer and the plane to be at that position afterwards;
 D-CURSOR-CONSTRAINED repeats that stall and motion where the input thread may not move the plane: under a client's pointer lock the kernel's plane stays at its exact position, without the lock the same motion moves it, and on the lock screen the plane has no framebuffer and gets none;
+D-CURSOR-SCALED repeats the move and the stall at scale 2 and requires the kernel's plane to move by twice the injected logical motion;
 with the same flag libinput runs on a `tuna-input` thread (`crates/compositor/src/drm/input_thread.rs`), and D-INPUT-THREAD checks on vkms that a live mouse key, an unplug and a replug of an emulated mouse go through it; that thread also moves the plane (`crates/compositor/src/drm/cursor_thread.rs`)

@@ -1,7 +1,7 @@
 # Self-hosted GitHub Actions runner for tuna-desktop CI on karnataka.
 #
 # Mirrors what our jobs assume from GitHub's ubuntu-24.04/ubuntu-26.04
-# images: passwordless sudo, git, jq, python3, rustup with stable, podman,
+# images: passwordless sudo, git, jq, python3, rustup with the pinned Rust, podman,
 # shellcheck, xvfb and the usual build tools. Common CI apt dependencies are
 # baked in; jobs still install their declared dependencies for hosted parity
 # and updates. Build with .github/runners/build-image.
@@ -116,8 +116,13 @@ USER runner
 # rustup uses its default ~/.rustup, which they leave unset.
 ENV PATH=/home/runner/.cargo/bin:/home/runner/.local/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin \
     CARGO_HOME=/home/runner/.cargo
+# The release rust-toolchain.toml pins (build-image puts it in the context),
+# baked in so jobs install nothing; also the default outside a checkout.
+COPY rust-toolchain.toml /opt/tuna-ci/toolchain/rust-toolchain.toml
 RUN curl -fsSL https://sh.rustup.rs | sh -s -- -y --profile minimal \
-      --default-toolchain stable --component rustfmt,clippy --no-modify-path \
+      --default-toolchain none --no-modify-path \
+ && cd /opt/tuna-ci/toolchain && rustup toolchain install --no-self-update \
+ && rustup default "$(rustup show active-toolchain | cut -d' ' -f1)" \
  && rustc --version && cargo --version
 
 ENTRYPOINT []

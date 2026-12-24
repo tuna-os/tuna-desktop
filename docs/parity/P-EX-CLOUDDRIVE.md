@@ -17,6 +17,7 @@
 - proof:G-CLOUDDRIVE-VERSIONS
 - proof:G-CLOUDDRIVE-WEB-ONLY
 - proof:G-CLOUDDRIVE-FILES-MENU
+- proof:G-CLOUDDRIVE-FILES-VERSIONS
 - proof:G-CLOUDDRIVE-WEBDAV
 - proof:G-CLOUDDRIVE-WEBDAV-VERSIONS
 - proof:G-CLOUDDRIVE-RESTORE
@@ -27,6 +28,7 @@
 - proof:G-CLOUDDRIVE-ACCOUNT
 - proof:G-CLOUDDRIVE-ACCOUNT-LIVE
 - proof:G-CLOUDDRIVE-SERVICE
+- proof:G-CLOUDDRIVE-SEARCH
 - proof:G-CLOUDDRIVE-DEB
 - proof:G-QS-CLOUD-DRIVES
 - proof:G-QS-CLOUD-DRIVES-REASON
@@ -123,6 +125,7 @@
 - cargo:the_versions_of_a_webdav_file_are_listed_over_the_bus
 - cargo:the_versions_of_a_file_are_listed_without_a_download_over_the_bus
 - cargo:the_files_menu_opens_and_copies_the_web_address_over_the_bus
+- cargo:the_files_menu_lists_and_restores_versions_over_the_bus
 - cargo:a_web_only_item_is_never_downloaded
 - cargo:an_item_that_becomes_web_only_after_the_listing_leaves_no_file
 - cargo:a_pinned_item_that_becomes_web_only_during_a_sync_is_not_a_failure
@@ -254,6 +257,24 @@
 - cargo:cloud_drives_show_both_versions_by_escaped_uri
 - cargo:cloud_drives_error_is_told_once_until_up_to_date
 - cargo:cloud_drives_error_needs_the_tile_and_ends_with_the_service
+- cargo:a_cloud_search_returns_matching_files_labelled_with_the_drive
+- cargo:the_drives_take_turns_and_each_is_capped
+- cargo:xml_and_wildcard_characters_in_a_cloud_search_stay_literal
+- cargo:a_cloud_result_outside_the_drive_is_dropped
+- cargo:a_stuck_server_neither_delays_a_cloud_search_nor_hides_other_drives
+- cargo:the_webdav_engine_finds_only_files_below_the_drive_and_no_more_than_asked
+- cargo:the_webdav_engine_sends_no_search_without_a_word_it_can_send
+- cargo:a_webdav_server_without_search_is_told_apart
+- cargo:the_webdav_engine_gives_up_a_search_on_a_stuck_server
+- cargo:the_service_checks_and_caps_what_an_engine_finds
+- cargo:typing_does_not_pile_up_searches_on_a_stuck_drive
+- cargo:the_last_query_typed_does_not_wait_for_a_slow_older_one
+- cargo:a_waiting_search_is_not_sent_once_files_is_switched_off
+- cargo:files_switched_off_while_the_user_id_is_asked_for_stops_the_search
+- cargo:a_short_cloud_search_sends_no_request
+- cargo:a_server_that_is_not_nextcloud_is_not_searched
+- cargo:an_account_with_files_off_is_not_searched
+- cargo:activating_a_cloud_result_opens_its_web_page_and_downloads_nothing
 
 **Evidence:**
 
@@ -265,8 +286,9 @@ The service can also pause by itself on a metered connection and in power-saver 
 The service opens a drive, in a new folder of its own, for each Nextcloud account in GNOME Online Accounts (GOA) that has Files switched on. A running service follows accounts that are added, switched off or on, changed or removed, without a restart, and leaves the files of an account that is switched off or removed in place. This is tested only against a stand-in for GOA and the WebDAV test server.
 The contract can give a file's web address, and a Files menu plugin (`share/nautilus-python/extensions/tuna-clouddrive.py`) uses it for Open in Browser and Copy Link on cloud items ([#1979](https://github.com/tuna-os/tuna-desktop/issues/1979)). The plugin's functions are tested against the service; it is not installed yet and has not been tested inside a running Nautilus.
 The contract can list a file's earlier versions, and the WebDAV engine reads them from Nextcloud's versions collection. This works for the address that GOA gives every Nextcloud account, `remote.php/webdav`, where the engine asks the server for the user id, and for `remote.php/dav/files/<user id>`. It is tested only against the stand-in for GOA and the WebDAV test server.
-The contract can also restore an earlier version (`RestoreVersion`), which refuses a file with unsynced local changes, and the WebDAV engine does it with Nextcloud's `restore/target` move. Restore is tested only against stand-ins (the mock remote, the WebDAV test server and the stand-in for GOA), **not against a real Nextcloud**, and Files has no entry for versions yet.
+The contract can also restore an earlier version (`RestoreVersion`), which refuses a file with unsynced local changes, and the WebDAV engine does it with Nextcloud's `restore/target` move. Restore is tested only against stand-ins (the mock remote, the WebDAV test server and the stand-in for GOA), **not against a real Nextcloud**. The Files plugin's Version History lists a file's versions and, after a confirmation, restores one. Its functions are tested against the service; the dialog has not been tested inside a running Nautilus, and the plugin is not installed by any package.
 Items without bytes, such as native Google Docs, are web-only: the core never downloads them as an empty file. Opening them in the browser by default still needs placeholders on disk.
+The service also serves the shell's search interface (`org.gnome.Shell.SearchProvider2`, [#1978](https://github.com/tuna-os/tuna-desktop/issues/1978)): a search by name, for all the words typed, on the Nextcloud drives that are open, whose results open in the browser. A request that has not been sent when a drive is removed is not sent. It is tested only against the WebDAV test server and stand-ins for GOA and the desktop portal, **not against a real Nextcloud**. No provider `.ini` or desktop file is installed, so users see nothing of it. There is no cloud content in Recent.
 The contract also gives the overall status and can pause syncing. The shell's Cloud Drives tile (`crates/shell-gtk/src/cloud_drives.rs`, [#1978](https://github.com/tuna-os/tuna-desktop/issues/1978)) shows it, pauses and resumes, and opens a drive's folder. The shell also shows a notification for conflicts, whose Show Conflict selects both versions in the file manager, and one when syncing fails. All of it is proved in the nested shell against a stand-in for the service (`scripts/tuna-gtk-shell-proof --cloud-drives-only`), and users see none of it yet, because nothing starts the service yet.
 Nothing is user-visible yet: the packages ship the service, but nothing starts it, and there is no question about unsynced changes when an account is switched off, no OneDrive or Google Drive engine, FUSE placeholders, emblems, Sign in again or Flatpak portal journey.
 Contract, data-safety rules and open questions: [ADR 0020](../adr/0020-cloud-drive-service.md).

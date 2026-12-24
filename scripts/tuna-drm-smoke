@@ -78,6 +78,11 @@
 #              the same motion moves it (the control); and on the lock
 #              screen, whose cursor is composited, the plane has no
 #              framebuffer and gets none (#1931, ADR 0015)
+#   D-CURSOR-SCALED in a session of its own with TUNA_HW_CURSOR=1 at scale 2
+#              the kernel's cursor plane has a framebuffer, and injected
+#              logical motion moves it by twice as many physical pixels, both
+#              with the main loop running and while it is held (#1931,
+#              ADR 0015)
 #   D-DIRECT-SCANOUT with TUNA_DIRECT_SCANOUT=1 the kernel's primary plane
 #              (debugfs) reads a fullscreen client's own dmabuf, told from
 #              the compositor's buffers by its pitch, for 60 frames and
@@ -2065,6 +2070,64 @@ cursor_figures() {
         "$ARTIFACTS/cursor-cost-$1.json"
 }
 pass D-CURSOR-COST "$(cursor_figures plane), $(cursor_figures composited), GPU time $(jq -r .gpu.status "$ARTIFACTS/cursor-cost-composited.json"); software-rendering figures from vkms, NOT a GPU measurement, not compared"
+
+# The cursor plane at output scale 2 (#1931, ADR 0015 slice (d)(i)): pointer
+# motion is logical, the plane's position is in the CRTC's physical pixels.
+SCALED_LOG="$ARTIFACTS/compositor-cursor-scaled.log"
+STALL_LOG="$SCALED_LOG"
+rm -f "$STALL_FILE" "$STALL_FILE.new"
+CSTATE="$ARTIFACTS/compositor-state-cursor-scaled.json"
+LOG="$SCALED_LOG"
+env -u DISPLAY -u WAYLAND_DISPLAY -u TUNA_DIRECT_SCANOUT \
+    XDG_RUNTIME_DIR="$RUNTIME" XDG_STATE_HOME="$ARTIFACTS/state-cursor-scaled" XDG_DATA_HOME="$ARTIFACTS/data" \
+    LIBSEAT_BACKEND=seatd TUNA_DRM_DEVICE="$CARD" TUNA_COMPOSITOR_STATE="$CSTATE" \
+    TUNA_HW_CURSOR=1 TUNA_SCALE=2 TUNA_PROOF_STALL_FILE="$STALL_FILE" \
+    "$ROOT/target/debug/tuna-compositor" --backend drm --socket tuna-drm-scaled \
+    --shell-bin "$ROOT/target/debug/tuna-shell-gtk" >"$SCALED_LOG" 2>&1 &
+COMP_PID=$!
+state '.display_config.monitors[0].scale == 2 and (.layers | any(.namespace == "tuna-panel"))
+    and (.transitions.startup.active | not)' 30 ||
+    fail D-CURSOR-SCALED "the session never settled at scale 2"
+SCALED_W="$(jq '.outputs[0].rect[2]' "$CSTATE")"
+SCALED_H="$(jq '.outputs[0].rect[3]' "$CSTATE")"
+[ "$SCALED_W" = $((MODE_W / 2)) ] && [ "$SCALED_H" = $((MODE_H / 2)) ] ||
+    fail D-CURSOR-SCALED "the output is ${SCALED_W}x$SCALED_H logical, not half of ${MODE_W}x$MODE_H"
+POINTER_EMU_OUT="$ARTIFACTS/cursor-scaled-emulator.log"
+start_pointer_emulator "$ARTIFACTS/cursor-scaled-emulator.fifo"
+pemu add mouse
+state 'any(.input_devices[]?; .name == "Tuna D-POINTER Mouse" and .accel_profile == "flat")' 15 ||
+    fail D-CURSOR-SCALED "the emulated mouse did not arrive with flat acceleration: $(jq -c '.input_devices' "$CSTATE")"
+plane_gate=D-CURSOR-SCALED
+pemu move mouse 5000 5000 1 0
+state '.pointer_position[0] > 0' 5 || fail D-CURSOR-SCALED "the emulated mouse moved nothing"
+pemu move mouse -100 -80 1 0
+plane_at $((SCALED_W - 101)) $((SCALED_H - 81))
+first_x=$plane_x first_y=$plane_y
+sudo cat "$PLANE_STATE" | tee "$ARTIFACTS/cursor-scaled-kernel-first.txt" >/dev/null
+# 140,100 logical px.
+pemu move mouse -7 -5 20 50
+plane_at $((SCALED_W - 241)) $((SCALED_H - 181))
+sudo cat "$PLANE_STATE" | tee "$ARTIFACTS/cursor-scaled-kernel-moved.txt" >/dev/null
+[ $((first_x - plane_x)) = 280 ] && [ $((first_y - plane_y)) = 200 ] ||
+    fail D-CURSOR-SCALED "140,100 logical px of motion moved the kernel's plane from $first_x,$first_y to $plane_x,$plane_y, not by 280,200"
+# 40,30 logical px while the main loop is held: the input thread's move.
+stall_x=$plane_x stall_y=$plane_y
+stalled_motion "$ARTIFACTS/cursor-scaled-kernel-stall-during.txt"
+kernel_plane_at $((stall_x - 80)) $((stall_y - 60)) ||
+    fail D-CURSOR-SCALED "40,30 logical px of motion while the main loop stalled did not move the kernel's plane from $stall_x,$stall_y to $((stall_x - 80)),$((stall_y - 60)): $kernel_planes"
+stall_wait_end 10 || fail D-CURSOR-SCALED "the main loop never came back from the stall"
+plane_at $((SCALED_W - 281)) $((SCALED_H - 211))
+sudo cat "$PLANE_STATE" | tee "$ARTIFACTS/cursor-scaled-kernel-stall-after.txt" >/dev/null
+[ $((stall_x - plane_x)) = 80 ] && [ $((stall_y - plane_y)) = 60 ] ||
+    fail D-CURSOR-SCALED "after the stall the kernel's plane is at $plane_x,$plane_y, not 80,60 px from $stall_x,$stall_y"
+exec 7>&-
+wait "$POINTER_EMU_PID" 2>/dev/null || true
+POINTER_EMU_PID=""
+kill -TERM "$COMP_PID"
+wait "$COMP_PID" || true
+COMP_PID=""
+if grep -q panicked "$SCALED_LOG"; then fail D-NOPANIC "panic in the scaled cursor-plane session"; fi
+pass D-CURSOR-SCALED "at scale 2 the kernel's cursor plane has a framebuffer and followed 140,100 logical px of injected motion by 280,200 physical pixels, and 40,30 more during a 3000 ms main-loop stall by 80,60"
 if [ -n "$POINTER_SCHEMA_DIR_BEFORE" ]; then
     GSETTINGS_SCHEMA_DIR="$POINTER_SCHEMA_DIR_BEFORE"
 else
