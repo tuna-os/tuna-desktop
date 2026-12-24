@@ -4819,6 +4819,7 @@ swipe_gnome_shot() {
     done
     rm -f "$swipe_shot.previous"
 }
+swipe_chrome_up='([.layers[].namespace] | contains(["tuna-shell-overview", "tuna-shell-dash"]))'
 # swipe_gnome_case NAME BASE: replay the case with its times offset by BASE.
 swipe_gnome_case() {
     swipe_case=$1
@@ -4841,6 +4842,8 @@ EOF
         if [ "$swipe_axis" = vertical ]; then
             cstate "(.overview_state - $swipe_held | fabs < 0.001) and .overview_motion.drive.held and (.overview_open | not)" "$1 held at $swipe_t ms" ||
                 fail G-SWIPE-GNOME51 "$1: the overview was not held at $swipe_held at $swipe_t ms, where GNOME 51 drew it"
+            cstate "$swipe_chrome_up" "$1 search entry and dash at $swipe_t ms" ||
+                fail G-SWIPE-GNOME51 "$1: held at $swipe_held without the search entry and dash GNOME 51 draws: $(jq -c '[.layers[].namespace]' "$CSTATE")"
         else
             held_at "$swipe_held" "$1 held at $swipe_t ms" ||
                 fail G-SWIPE-GNOME51 "$1: the strip was not held $swipe_held over at $swipe_t ms, where GNOME 51 drew it"
@@ -4859,6 +4862,10 @@ EOF
     else
         cstate ".workspace_slide.history != $swipe_history and (.workspace_slide.history[-1] | .gesture and .to == $gesture_home + $swipe_end and (.duration_ms - $swipe_ms | fabs <= 1))" "$1 release" 5 ||
             fail G-SWIPE-GNOME51 "$1: the release was not GNOME 51's ($swipe_end in $swipe_ms ms): $(slide_last)"
+    fi
+    if [ "$swipe_axis" = vertical ] && [ "$swipe_visible" = false ]; then
+        cstate "($swipe_chrome_up) | not" "$1 search entry and dash gone" 5 ||
+            fail G-SWIPE-GNOME51 "$1: the search entry or dash stayed on the desktop"
     fi
     swipe_gnome_shot "$1-settled"
     snapshot_state "$CSTATE" "$ARTIFACTS/swipe-gnome51-$1.json"
@@ -4880,7 +4887,7 @@ swipe_at end 0 150500
 slide_settled "$gesture_home" "captured swipes home" || fail G-SWIPE-GNOME51 "could not return to the first workspace"
 "$PY" "$ROOT/scripts/lib/tuna-swipe-frames.py" "$swipe_gnome" "$ARTIFACTS" ||
     fail G-SWIPE-GNOME51 "Tuna's frames of the captured swipes are missing, blank or unmoved"
-pass G-SWIPE-GNOME51 "GNOME 51's four captured swipes hold within 0.001 of its progress and release to its target within 1 ms of its duration, each held and settled frame saved"
+pass G-SWIPE-GNOME51 "GNOME 51's four captured swipes hold within 0.001 of its progress and release to its target within 1 ms of its duration, the search entry and dash mapped while held, each held and settled frame saved"
 
 # The Activities dots follow a held three-finger swipe and settle on its
 # release (#596): GNOME binds the primary monitor's swipe progress to the
