@@ -1344,6 +1344,17 @@
         Empty by default: Tuna's own look.
       </description>
     </key>
+    <key name="power-saver" type="b">
+      <default>true</default>
+      <summary>Whether to disable blur effects in Power Saver mode</summary>
+      <description>
+        While the power profile is Power Saver, nothing is blurred: the
+        shell, the windows of applications and the overview, and the lock
+        screen keeps GNOME's own look. The blur comes back live with
+        another profile, or when this is false. On by default, as in Blur
+        my Shell.
+      </description>
+    </key>
   </schema>
   <!-- Blur my Shell's per-part keys, at the extension's dconf paths with
        its key names, types and defaults, read with org.tuna.shell.blur's

@@ -8,6 +8,7 @@ import subprocess
 import sys
 import tempfile
 import textwrap
+import threading
 import unittest
 from unittest import mock
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'lib'))
@@ -175,6 +176,7 @@ class Run(unittest.TestCase):
                 mock.patch.object(app.Lane, 'run_transient', lambda lane: []), \
                 mock.patch.object(app.Lane, 'run_service_boundary', lambda lane: (['unmeasured'], {})), \
                 mock.patch.object(app.Lane, 'run_picker_flatpak', lambda lane: ['OpenFile accept: no grant']), \
+                mock.patch.object(app.Lane, 'run_picker_teardown', lambda lane: ['x11 caller-exit: unmeasured']), \
                 mock.patch.object(app.Lane, 'run_shortcuts', lambda lane: []), \
                 mock.patch.object(app.Lane, 'run_switch_monitor', lambda lane: ['Mirror never applied']), \
                 mock.patch.object(app.Lane, 'run_scale_mixed', lambda lane: []), \
@@ -185,7 +187,8 @@ class Run(unittest.TestCase):
                 mock.patch.object(app.Lane, 'run_protocol_clients', lambda lane: ['xdg-dialog: FAIL no dim']):
             app.run(guest, lambda: guest, out, lambda gate, ok, desc: recorded.append((gate, ok, desc)), 'unused')
         self.assertEqual([gate for gate, _, _ in recorded], list(app.GATES))
-        self.assertEqual(recorded[-9], ('V-PICKER-FLATPAK', False, 'OpenFile accept: no grant'))
+        self.assertEqual(recorded[-10], ('V-PICKER-FLATPAK', False, 'OpenFile accept: no grant'))
+        self.assertEqual(recorded[-9], ('V-PICKER-TEARDOWN', False, 'x11 caller-exit: unmeasured'))
         self.assertEqual(recorded[-7], ('V-SWITCH-MONITOR', False, 'Mirror never applied'))
         self.assertEqual(recorded[-6][0:2], ('V-SCALE-MIXED', True))
         self.assertEqual(recorded[-5], ('V-BACKGROUND-OUTPUTS', False, 'spanned: repeated'))
@@ -1160,6 +1163,243 @@ class WorkspacesSettings(unittest.TestCase):
             with self.subTest(broken):
                 failures, _ = self.drive(broken)
                 self.assertIn(message, '; '.join(failures))
+
+
+class TeardownGuest(PickerGuest):
+    """PickerGuest whose Nautilus is a process of its own: started on demand,
+    and, like its callers, killable while a dialog is open."""
+    NAUTILUS = {'uid': 1000, 'exe': '/usr/bin/nautilus', 'exe_uid': 0, 'exe_mode': 0o755, 'sha256': 'aa',
+                'package': 'nautilus 51.0-1'}
+
+    def __init__(self, broken=None):
+        super().__init__(broken)
+        self.provider, self.spawned, self.compositor, self.kills = None, 0, 700, []
+
+    def of(self, role):
+        return next((c for (r, _), c in self.callers.items() if r == role), None)
+
+    def open(self, caller):
+        if self.broken == 'never restarts' and self.spawned:
+            caller['armed'] = None
+            return
+        if self.provider is None:
+            if not (self.broken == 'same process' and self.spawned):
+                self.spawned += 1
+            self.provider = dict(self.NAUTILUS, pid=900 + self.spawned, start_ticks=5000 + self.spawned)
+            if self.spawned > 1 and self.broken == 'other binary':
+                self.provider['sha256'] = 'bb'
+            if self.broken == 'foreign provider':
+                self.provider['exe'] = '/home/tuna-test/nautilus'
+        super().open(caller)
+
+    def press(self):
+        super().press()
+        if self.broken == 'bystander input' and self.kills and self.of('bystander'):
+            self.of('bystander')['client']['clicks'] += 1
+
+    def keys(self, *names, hold_ms=80):
+        super().keys(*names)
+        if self.broken == 'lost key' and self.kills:
+            for caller in self.callers.values():
+                caller['client']['keys'] = 0
+
+    def close_dialog(self):
+        dialog, self.dialog = self.dialog, None
+        return dialog
+
+    def kill_provider(self):
+        self.provider = None
+        if self.broken == 'dialog survives':
+            return
+        dialog = self.close_dialog()
+        client = dialog['parent']['client']
+        answer = {'response': 0 if self.broken == 'answers 0' else 2,
+                  'uris': ['file:///home/tuna-test/x'] if self.broken == 'answers a URI' else []}
+        client['responses'].extend([answer] * {'no response': 0, 'two responses': 2}.get(self.broken, 1))
+        if not self.of('bystander'):
+            return  # the lane's own cleanup, after the fixtures were stopped
+        self.focused = {'focus elsewhere': self.of('bystander')['window']['id'], 'no focus': None,
+                        'dead focus': dialog['id']}.get(self.broken, dialog['parent']['window']['id'])
+
+    def drop_caller(self, role, key):
+        """The caller's window goes, and the portal closes its dialog."""
+        gone = self.callers.pop((role, key))
+        ident = gone['window']['id']
+        # Only a live provider closes it.
+        if self.dialog and self.dialog['parent'] is gone and self.provider and self.broken != 'orphan dialog':
+            ident = self.close_dialog()['id']
+        if self.focused not in (None, *(c['window']['id'] for c in self.callers.values())):
+            left = [c['window']['id'] for c in self.callers.values()]
+            self.focused = ident if self.broken == 'dead focus after caller' else left[-1] if left else None
+
+    def scene(self):
+        windows = [dict(c['window']) for c in self.callers.values()]
+        if self.dialog:
+            windows.append({'id': self.dialog['id'], 'rect': self.dialog['rect'],
+                            'parent_window_id': self.dialog['parent']['window']['id']})
+        return copy.deepcopy({'windows': windows, 'focused': self.focused, 'locked': False})
+
+    def run(self, action, *args, timeout=60):
+        if action == 'app-scene':
+            return self.scene()
+        if action == 'app-picker-provider':
+            return copy.deepcopy({'provider': self.provider, 'compositor': {'pid': self.compositor, 'start_ticks': 1}})
+        if action == 'app-picker-provider-kill':
+            assert args == (str(self.provider['pid']), str(self.provider['start_ticks'])), args
+            self.kills.append('provider')
+            self.kill_provider()
+            return {'killed': int(args[0])}
+        if action == 'app-picker-kill':
+            role, key = args
+            self.kills.append(role)
+            if self.broken == 'compositor restarts':
+                self.compositor += 1
+            if self.broken != 'caller window stays':
+                self.drop_caller(role, key)
+            return {'killed': 1}
+        if action == 'app-picker-start' and self.broken == 'no second caller' and args[0] in self.kills:
+            return {'app_error': 'RuntimeError: did not map'}
+        if action == 'app-picker-stop':
+            if (args[0], args[1]) not in self.callers:
+                return {'app_error': 'FileNotFoundError: no state file'}
+            self.drop_caller(*args)
+            return {'stopped': 1}
+        return super().run(action, *args, timeout=timeout)
+
+
+class PickerTeardown(unittest.TestCase):
+    """V-PICKER-TEARDOWN: Nautilus or its caller killed under an open dialog."""
+    ROOT = Path(__file__).resolve().parents[2]
+
+    def play(self, broken=None):
+        guest = TeardownGuest(broken)
+        with tempfile.TemporaryDirectory() as out, mock.patch.object(app, 'time', Clock()):
+            lane = app.Lane(guest, lambda: guest, out, None, 'unix:path=/unused')
+            failures = lane.run_picker_teardown()
+            lane.close()
+            evidence = json.loads((Path(out) / 'app-integration/picker-teardown.json').read_text())
+        return failures, evidence, guest
+
+    def test_provider_and_caller_exits_leave_a_working_desktop(self):
+        failures, evidence, guest = self.play()
+        self.assertEqual(failures, [])
+        self.assertEqual([(r['role'], r['case'], r['result']) for r in evidence['cases']],
+                         [(role, case, 'passed') for role in ('x11', 'wayland') for case in app.TEARDOWN_CASES])
+        self.assertEqual(guest.kills, ['provider', 'x11', 'provider', 'wayland'])
+        self.assertEqual((guest.callers, guest.dialog), ({}, None))
+        for role in ('x11', 'wayland'):
+            before, after = evidence[role]['provider_before'], evidence[role]['provider_after']
+            self.assertNotEqual(before['pid'], after['pid'])
+            self.assertEqual(evidence[role]['provider-exit']['responses'], [{'response': 2, 'uris': []}])
+
+    def test_each_broken_contract_fails_its_case(self):
+        for broken, case, message in (
+                ('dialog survives', 'provider-exit', 'dialog is still open'),
+                ('no response', 'provider-exit', '0 Responses'),
+                ('two responses', 'provider-exit', '2 Responses'),
+                ('answers 0', 'provider-exit', 'answered 0'),
+                ('answers a URI', 'provider-exit', 'file:///home/tuna-test/x'),
+                ('focus elsewhere', 'provider-exit', 'not the caller'),
+                ('no focus', 'provider-exit', 'not the caller'),
+                ('dead focus', 'provider-exit', 'no longer exists'),
+                ('bystander input', 'provider-exit', 'bystander received input'),
+                ('lost key', 'provider-exit', 'did not reach the caller'),
+                ('foreign provider', 'provider-exit', 'not the installed'),
+                ('same process', 'provider-restart', 'same provider process'),
+                ('other binary', 'provider-restart', 'sha256'),
+                ('never restarts', 'provider-restart', 'focused child'),
+                ('caller window stays', 'caller-exit', 'still mapped'),
+                ('orphan dialog', 'caller-exit', 'still mapped'),
+                ('dead focus after caller', 'caller-exit', 'no longer exists'),
+                ('compositor restarts', 'caller-exit', 'compositor'),
+                ('no second caller', 'new-caller', 'did not map')):
+            with self.subTest(broken):
+                failures, evidence, _ = self.play(broken)
+                self.assertIn(message, '; '.join(failures))
+                rows = {r['case']: r for r in evidence['cases'] if r['role'] == 'x11'}
+                self.assertEqual(rows[case]['result'], 'failed', rows)
+                self.assertIn(message, rows[case]['reason'])
+
+    def test_a_case_never_reached_is_unmeasured_and_fails_the_gate(self):
+        failures, evidence, guest = self.play('same process')
+        rows = {r['case']: r for r in evidence['cases'] if r['role'] == 'wayland'}
+        self.assertEqual([rows[c]['result'] for c in app.TEARDOWN_CASES],
+                         ['passed', 'failed', 'unmeasured', 'unmeasured'])
+        self.assertIn('provider-restart failed', rows['new-caller']['reason'])
+        self.assertIn('wayland new-caller: unmeasured', '; '.join(failures))
+        # The failed case's dialog, caller and bystander are gone again.
+        self.assertEqual((guest.callers, guest.dialog), ({}, None))
+
+    def test_the_verdict_needs_every_case_to_pass(self):
+        rows = [{'role': r, 'case': c, 'result': 'passed'} for r in ('x11', 'wayland') for c in app.TEARDOWN_CASES]
+        self.assertEqual(app.teardown_problems(rows), [])
+        self.assertIn('wayland new-caller: unmeasured', app.teardown_problems(rows[:-1])[0])
+        self.assertEqual(app.teardown_problems([dict(rows[0], result='failed', reason='why'), *rows[1:]]),
+                         ['x11 provider-exit: failed (why)'])
+
+    def test_a_dialog_nothing_closes_is_reported_as_left_behind(self):
+        failures, _, _ = self.play('dialog survives')
+        self.assertIn('left behind', '; '.join(failures))
+
+    # The guest's side, on real processes.
+    def victim(self, *argv):
+        process = subprocess.Popen(['sleep', '60', *argv])
+        self.addCleanup(process.wait)
+        self.addCleanup(process.kill)
+        return process
+
+    def test_the_guest_kills_only_the_recorded_provider(self):
+        probe = ProtocolClients.guest_probe(self)
+        victim = self.victim()
+        row = {'pid': victim.pid, 'start_ticks': 7}
+        probe['picker_provider'] = lambda: {'provider': row}
+        for pid, ticks in ((victim.pid, 8), (victim.pid + 1, 7)):
+            with self.assertRaisesRegex(RuntimeError, 'changed'):
+                probe['picker_provider_kill'](str(pid), str(ticks))
+        with self.assertRaises(ValueError):
+            probe['picker_provider_kill']('-1', '7')
+        self.assertIsNone(victim.poll())
+        self.assertEqual(probe['picker_provider_kill'](str(victim.pid), '7'), {'killed': victim.pid})
+        self.assertEqual(victim.wait(), -9)
+        probe['picker_provider'] = lambda: {'provider': None}
+        with self.assertRaisesRegex(RuntimeError, 'changed'):
+            probe['picker_provider_kill'](str(victim.pid), '7')
+
+    def test_the_guest_reads_the_provider_from_its_bus_name(self):
+        probe = ProtocolClients.guest_probe(self)
+        self.assertEqual(probe['PICKER_SERVICES'], {'provider': 'org.gnome.Nautilus'})
+        probe['as_user'] = lambda *command: mock.Mock(stdout=json.dumps({'provider': 41}))
+        probe['ime_pids'] = lambda match: [42]
+        probe['process_identity'] = lambda pid: {'pid': pid, 'uid': probe['OWNER'].pw_uid}
+        report = probe['picker_provider']()
+        self.assertEqual((report['provider']['pid'], report['compositor']['pid']), (41, 42))
+        probe['process_identity'] = lambda pid: {'pid': pid, 'uid': 0}
+        with self.assertRaisesRegex(RuntimeError, 'session user'):
+            probe['picker_provider']()
+
+    def test_the_guest_kills_a_caller_by_its_own_state_file(self):
+        probe = ProtocolClients.guest_probe(self)
+        key, victim = 'ab' * 8, self.victim()
+        with tempfile.TemporaryDirectory() as runtime:
+            path = Path(runtime, f'tuna-vm-picker-x11-{key}.json')
+            path.write_text('{}')
+            path.with_suffix('.cmd').write_text('{}')
+            probe['RUNTIME'] = Path(runtime)
+            probe['owned_json'] = lambda _: {'pid': victim.pid}
+            checked = []
+            probe['client_pid'] = lambda pid, name: checked.append((pid, name)) or pid
+            with self.assertRaisesRegex(ValueError, 'bystander'):
+                Path(runtime, f'tuna-vm-picker-bystander-{key}.json').write_text('{}')
+                probe['picker']('kill', 'bystander', key)
+            self.assertIsNone(victim.poll())
+            # As its runuser parent does in the guest, reap it once it is killed.
+            reaper = threading.Thread(target=victim.wait)
+            reaper.start()
+            self.assertEqual(probe['picker']('kill', 'x11', key), {'killed': victim.pid})
+            reaper.join()
+            self.assertEqual(victim.returncode, -9)
+            self.assertIn((victim.pid, 'tuna-vm-picker'), checked)
+            self.assertFalse(path.exists() or path.with_suffix('.cmd').exists())
 
 
 class ImeGuest:

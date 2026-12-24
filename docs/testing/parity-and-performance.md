@@ -72,10 +72,11 @@ positions and timing from synthetic events, not pixels or a physical touchpad.
 transitions (`tests/gnome-reference/desktop-motion.js`): the screenshot flash
 over the screen and over one area, the wallpaper crossfade after a
 `picture-uri` change, and the hot-corner ripples. GNOME's own code starts each
-one: a call of its screenshot service (as the portal, by owning its bus name:
-GNOME's unsafe mode would put an icon and a notification in the frames), the
-setting, and the hot corner's pressure trigger (no pointer moves). The script
-pauses every transition and seeks it to fixed times, each ripple ring after its
+one: a call of its screenshot service (as the portal, by owning its bus name,
+for which `run.sh` keeps the real portal backend from starting in the capture
+container: GNOME's unsafe mode would put an icon and a notification in the
+frames), the setting, and the hot corner's pressure trigger (no pointer moves).
+The script pauses every transition and seeks it to fixed times, each ripple ring after its
 own delay, and records opacity, scale, position and the flash's colour with a
 frame per time. `scripts/tuna-desktop-motion-reference` distils
 `desktop-motion.json` and rejects a failed, incomplete or implausible capture,
@@ -245,6 +246,13 @@ lock-pipeline and lock-off):
   blur-resize-popups false` removes the region and leaves the popup showing,
   flat and opaque. Its judge is unit-tested by
   `scripts/lib/tuna-shell-blur-tests.py`.
+- G-SHELL-BLUR-POWER-SAVER: with the blur on, a stand-in power-profiles-daemon
+  (`scripts/lib/tuna-service-stubs.py`, on a private system bus) switches
+  to `power-saver`: no layer keeps a blur region and the bar is opaque
+  black. `blur-my-shell power-saver false` brings the bar's whole region
+  back in that profile, the stripes behind it smooth (mean step under 16);
+  with the key reset the region goes, and the `balanced` profile brings it
+  back. Its judge is unit-tested by `scripts/lib/tuna-shell-blur-tests.py`.
 - G-SHELL-BLUR-OSK: with `screen-keyboard-enabled` on, a tap into a GTK
   entry (`GTK_DEBUG=touch-ui`: GTK 4.24 does not ask for the keyboard on a
   mouse click) opens `tuna-osk`, whose layer commits a blur region; the stripes
