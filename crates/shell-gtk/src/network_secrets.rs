@@ -7,12 +7,33 @@ use std::path::Path;
 
 use crate::network_agent::WifiSecret;
 use gio::prelude::*;
+use zeroize::Zeroizing;
 
-#[derive(Clone, Debug)]
+/// A stored or typed secret: wiped when dropped and redacted when printed.
+/// It is deliberately not `Clone`, `PartialEq`, `Display` or `Deref`, so each
+/// copy has to go through [`Secret::expose`]. Copies made by GLib (entries,
+/// variants, key files, D-Bus messages) are outside its reach.
+#[derive(Default)]
+pub struct Secret(Zeroizing<String>);
+impl Secret {
+    pub fn new(value: String) -> Self {
+        Self(Zeroizing::new(value))
+    }
+    pub fn expose(&self) -> &str {
+        &self.0
+    }
+}
+impl std::fmt::Debug for Secret {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Secret(<redacted>)")
+    }
+}
+
+#[derive(Debug)]
 pub struct Field {
     pub key: Option<String>,
     pub label: String,
-    pub value: String,
+    pub value: Secret,
     pub password: bool,
     pub validator: Option<WifiSecret>,
 }
@@ -44,6 +65,15 @@ pub fn number(dict: Option<&glib::VariantDict>, key: &str) -> u32 {
         .and_then(|v| v.get::<u32>())
         .unwrap_or_default()
 }
+/// The string dictionary `key` of a VPN setting, its values wrapped at once.
+pub fn secret_map(dict: &glib::VariantDict, key: &str) -> BTreeMap<String, Secret> {
+    dict.lookup_value(key, None)
+        .and_then(|v| v.get::<BTreeMap<String, String>>())
+        .unwrap_or_default()
+        .into_iter()
+        .map(|(key, value)| (key, Secret::new(value)))
+        .collect()
+}
 fn field(
     dict: Option<&glib::VariantDict>,
     key: &str,
@@ -54,7 +84,7 @@ fn field(
     Field {
         key: editable.then(|| key.to_owned()),
         label: label.to_owned(),
-        value: text(dict, key),
+        value: Secret::new(text(dict, key)),
         password,
         validator: None,
     }
@@ -72,7 +102,7 @@ pub fn fields(connection: &glib::Variant, setting: &str, hints: &[String]) -> Op
             Some(vec![Field {
                 key: Some(secret.key()),
                 label: secret.label().to_owned(),
-                value: text(dict, &secret.key()),
+                value: Secret::new(text(dict, &secret.key())),
                 password: true,
                 validator: Some(secret),
             }])
@@ -150,11 +180,21 @@ pub fn fields(connection: &glib::Variant, setting: &str, hints: &[String]) -> Op
 }
 
 const HELPER_OUTPUT_LIMIT: usize = 1024 * 1024;
+/// Append without letting `Vec` reallocate, which would free an unwiped copy.
+fn append_wiped(buffer: &mut Zeroizing<Vec<u8>>, bytes: &[u8]) {
+    let needed = buffer.len() + bytes.len();
+    if needed > buffer.capacity() {
+        let mut grown = Zeroizing::new(Vec::with_capacity(needed.max(buffer.capacity() * 2)));
+        grown.extend_from_slice(buffer);
+        *buffer = grown;
+    }
+    buffer.extend_from_slice(bytes);
+}
 async fn read_bounded(
     process: gio::Subprocess,
     stream: gio::InputStream,
-) -> Result<String, String> {
-    let mut output = Vec::new();
+) -> Result<Secret, String> {
+    let mut output = Zeroizing::new(Vec::new());
     loop {
         let bytes = match stream
             .read_bytes_future(4096, glib::Priority::DEFAULT)
@@ -173,13 +213,19 @@ async fn read_bounded(
             process.force_exit();
             return Err("secret helper output is too large".into());
         }
-        output.extend_from_slice(bytes.as_ref());
+        append_wiped(&mut output, bytes.as_ref());
     }
-    String::from_utf8(output).map_err(|_| "secret helper output is not UTF-8".into())
+    String::from_utf8(std::mem::take(&mut *output))
+        .map(Secret::new)
+        .map_err(|error| {
+            // The error owns the bytes; wipe them too.
+            drop(Zeroizing::new(error.into_bytes()));
+            "secret helper output is not UTF-8".into()
+        })
 }
 
 /// Secret values travel through stdin/stdout, never process arguments or logs.
-async fn tool(args: &[String], input: Option<String>, missing_ok: bool) -> Result<String, String> {
+async fn tool(args: &[String], input: Option<Secret>, missing_ok: bool) -> Result<Secret, String> {
     let argv: Vec<&OsStr> = args.iter().map(OsStr::new).collect();
     let launcher = gio::SubprocessLauncher::new(
         gio::SubprocessFlags::STDIN_PIPE
@@ -214,7 +260,7 @@ async fn tool(args: &[String], input: Option<String>, missing_ok: bool) -> Resul
     ));
     let stdin = process.stdin_pipe().unwrap();
     let write = async {
-        let bytes = input.unwrap_or_default().into_bytes();
+        let Secret(bytes) = input.unwrap_or_default();
         if bytes.len() > HELPER_OUTPUT_LIMIT {
             return Err("secret helper input is too large".to_owned());
         }
@@ -245,8 +291,10 @@ async fn tool(args: &[String], input: Option<String>, missing_ok: bool) -> Resul
     let (out, err) = result?;
     waited.map_err(|_| "secret helper failed".to_owned())?;
     // secret-tool clear exits1 with no stderr when no item matches.
-    let absent =
-        missing_ok && process.has_exited() && process.exit_status() == 1 && err.trim().is_empty();
+    let absent = missing_ok
+        && process.has_exited()
+        && process.exit_status() == 1
+        && err.expose().trim().is_empty();
     if !process.is_successful() && !absent {
         return Err("secret helper failed".to_owned());
     }
@@ -264,7 +312,7 @@ fn attributes(uuid: &str, setting: &str, key: Option<&str>) -> Vec<String> {
     }
     args
 }
-pub async fn lookup(uuid: &str, setting: &str, key: &str) -> Option<String> {
+pub async fn lookup(uuid: &str, setting: &str, key: &str) -> Option<Secret> {
     if uuid.is_empty() {
         return None;
     }
@@ -273,15 +321,18 @@ pub async fn lookup(uuid: &str, setting: &str, key: &str) -> Option<String> {
     tool(&args, None, false)
         .await
         .ok()
-        .map(|s| s.strip_suffix('\n').unwrap_or(&s).to_owned())
-        .filter(|s| !s.is_empty())
+        .map(|s| {
+            let value = s.expose();
+            Secret::new(value.strip_suffix('\n').unwrap_or(value).to_owned())
+        })
+        .filter(|s| !s.expose().is_empty())
 }
 pub async fn store(
     uuid: &str,
     id: &str,
     setting: &str,
     key: &str,
-    value: &str,
+    value: &Secret,
 ) -> Result<(), String> {
     if uuid.is_empty() {
         return Err("connection has no UUID".into());
@@ -292,7 +343,8 @@ pub async fn store(
         format!("--label=Network secret for {id}/{setting}/{key}"),
     ];
     args.extend(attributes(uuid, setting, Some(key)));
-    tool(&args, Some(value.to_owned()), false).await.map(|_| ())
+    let input = Secret::new(value.expose().to_owned());
+    tool(&args, Some(input), false).await.map(|_| ())
 }
 pub async fn delete(uuid: &str, setting: &str) -> Result<(), String> {
     if uuid.is_empty() {
@@ -322,7 +374,7 @@ pub struct VpnPrompt {
     pub title: String,
     pub message: String,
     pub fields: Vec<Field>,
-    pub values: BTreeMap<String, String>,
+    pub values: BTreeMap<String, Secret>,
 }
 fn plugin(service: &str) -> Option<(String, bool)> {
     let mut dirs = vec![
@@ -396,10 +448,11 @@ pub fn parse_vpn(output: &str) -> Result<VpnPrompt, String> {
         if group.as_str() == "VPN Plugin UI" {
             continue;
         }
-        let value = key
-            .string(group, "Value")
-            .map_err(|_| "missing VPN field value")?
-            .to_string();
+        let value = Secret::new(
+            key.string(group, "Value")
+                .map_err(|_| "missing VPN field value")?
+                .to_string(),
+        );
         if key
             .boolean(group, "ShouldAsk")
             .map_err(|_| "missing VPN field policy")?
@@ -416,11 +469,29 @@ pub fn parse_vpn(output: &str) -> Result<VpnPrompt, String> {
                     .map_err(|_| "missing VPN secret policy")?,
                 validator: None,
             });
-        } else if !value.is_empty() {
+        } else if !value.expose().is_empty() {
             prompt.values.insert(group.to_string(), value);
         }
     }
     Ok(prompt)
+}
+/// What the VPN helper reads on stdin.
+fn vpn_input(dict: &glib::VariantDict) -> Result<Secret, String> {
+    let sections =
+        [("data", "DATA"), ("secrets", "SECRET")].map(|(name, p)| (p, secret_map(dict, name)));
+    let mut parts = vec![];
+    for (prefix, items) in &sections {
+        for (key, value) in items {
+            let value = value.expose();
+            if key.contains(['\n', '\r']) || value.contains(['\n', '\r']) {
+                return Err("VPN helper cannot encode multiline values".into());
+            }
+            parts.extend([prefix, "_KEY=", key, "\n", prefix, "_VAL=", value, "\n\n"]);
+        }
+    }
+    parts.push("DONE\n\n");
+    // One exact allocation, so that growing leaves no unwiped copy behind.
+    Ok(Secret::new(parts.concat()))
 }
 pub async fn vpn(
     connection: &glib::Variant,
@@ -453,22 +524,9 @@ pub async fn vpn(
             args.extend(["-t".into(), hint.clone()]);
         }
     }
-    let mut input = String::new();
-    for (section, prefix) in [("data", "DATA"), ("secrets", "SECRET")] {
-        let items = dict
-            .lookup_value(section, None)
-            .and_then(|v| v.get::<BTreeMap<String, String>>())
-            .unwrap_or_default();
-        for (key, value) in items {
-            if key.contains(['\n', '\r']) || value.contains(['\n', '\r']) {
-                return Err("VPN helper cannot encode multiline values".into());
-            }
-            input.push_str(&format!("{prefix}_KEY={key}\n{prefix}_VAL={value}\n\n"));
-        }
-    }
-    input.push_str("DONE\n\n");
+    let input = vpn_input(&dict)?;
     let output = tool(&args, Some(input), false).await?;
-    if output.is_empty() {
+    if output.expose().is_empty() {
         return Ok(VpnPrompt {
             title: String::new(),
             message: String::new(),
@@ -476,7 +534,7 @@ pub async fn vpn(
             values: BTreeMap::new(),
         });
     }
-    parse_vpn(&output)
+    parse_vpn(output.expose())
 }
 
 #[cfg(test)]
@@ -505,7 +563,8 @@ mod tests {
                             false
                         )
                         .await
-                        .unwrap(),
+                        .unwrap()
+                        .expose(),
                         "valid"
                     );
                 });
@@ -527,7 +586,7 @@ mod tests {
         .to_variant();
         let standard = fields(&connection, "802-1x", &[]).unwrap();
         assert_eq!(standard[0].key, None);
-        assert_eq!(standard[0].value, "alice");
+        assert_eq!(standard[0].value.expose(), "alice");
         assert_eq!(standard[1].key.as_deref(), Some("password"));
         let hinted = fields(
             &connection,
@@ -542,7 +601,7 @@ mod tests {
         let pin = Field {
             key: Some("pin".into()),
             label: "PIN".into(),
-            value: String::new(),
+            value: Secret::default(),
             password: true,
             validator: None,
         };
@@ -558,9 +617,77 @@ mod tests {
         assert_eq!(prompt.fields[0].key.as_deref(), Some("password"));
         assert!(prompt.fields[0].password);
         assert_eq!(
-            prompt.values.get("username").map(String::as_str),
+            prompt.values.get("username").map(Secret::expose),
             Some("alice")
         );
         assert!(parse_vpn("[VPN Plugin UI]\nVersion=1\n").is_err());
+    }
+
+    #[test]
+    fn debug_output_never_contains_a_secret() {
+        let prompt = parse_vpn("[VPN Plugin UI]\nVersion=2\nTitle=VPN\nDescription=Connect\n[password]\nValue=hunter2-stored\nShouldAsk=true\nLabel=Password\nIsSecret=true\n").unwrap();
+        let printed = format!("{:?}", prompt.fields[0]);
+        assert!(printed.contains("Password"));
+        assert!(!printed.contains("hunter2-stored"));
+        let secret = Secret::new("hunter2-stored".into());
+        assert_eq!(format!("{secret:?}"), "Secret(<redacted>)");
+    }
+
+    #[test]
+    fn a_field_value_is_taken_once() {
+        let mut prompt = parse_vpn("[VPN Plugin UI]\nVersion=2\nTitle=VPN\nDescription=Connect\n[password]\nValue=stored\nShouldAsk=true\nLabel=Password\nIsSecret=true\n[gateway]\nValue=office\nShouldAsk=false\n").unwrap();
+        assert_eq!(prompt.values["gateway"].expose(), "office");
+        let field = &mut prompt.fields[0];
+        assert_eq!(std::mem::take(&mut field.value).expose(), "stored");
+        assert_eq!(field.value.expose(), "");
+        assert_eq!(std::mem::take(&mut field.value).expose(), "");
+    }
+
+    #[test]
+    fn vpn_helper_input_lists_data_then_secrets() {
+        let map = |key: &str, value: &str| {
+            BTreeMap::from([(key.to_owned(), value.to_owned())]).to_variant()
+        };
+        let dict = glib::VariantDict::new(None);
+        dict.insert_value("data", &map("gateway", "office"));
+        dict.insert_value("secrets", &map("password", "stored"));
+        assert_eq!(
+            vpn_input(&dict).unwrap().expose(),
+            "DATA_KEY=gateway\nDATA_VAL=office\n\nSECRET_KEY=password\nSECRET_VAL=stored\n\nDONE\n\n"
+        );
+        dict.insert_value("secrets", &map("password", "two\nlines"));
+        assert!(vpn_input(&dict).is_err());
+    }
+
+    #[test]
+    fn helper_input_travels_through_stdin_unchanged() {
+        let _dispatch = crate::test_dispatch_guard();
+        let context = glib::MainContext::default();
+        context
+            .with_thread_default(|| {
+                context.block_on(async {
+                    // Longer than one read, so the output buffer grows too.
+                    let value = "p\u{e4}ss ".repeat(2000);
+                    let echoed = tool(&["cat".into()], Some(Secret::new(value.clone())), false)
+                        .await
+                        .unwrap();
+                    assert_eq!(echoed.expose(), value);
+                    let binary = ["sh".into(), "-c".into(), "printf '\\377'".into()];
+                    assert_eq!(
+                        tool(&binary, None, false).await.unwrap_err(),
+                        "secret helper output is not UTF-8"
+                    );
+                });
+            })
+            .unwrap();
+    }
+
+    #[test]
+    fn helper_output_survives_buffer_growth() {
+        let mut buffer = Zeroizing::new(Vec::new());
+        for chunk in ["ab", "cdefg", "h"] {
+            append_wiped(&mut buffer, chunk.as_bytes());
+        }
+        assert_eq!(buffer.as_slice(), b"abcdefgh");
     }
 }
