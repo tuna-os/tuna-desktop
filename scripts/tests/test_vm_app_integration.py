@@ -170,26 +170,28 @@ class Run(unittest.TestCase):
         recorded = []
         guest = Guest()
         with tempfile.TemporaryDirectory() as out, \
-                mock.patch.object(app.Lane, 'app', lambda lane, action, *args, **kwargs: {}), \
-                mock.patch.object(app.Lane, 'run_picker', lambda lane, role: []), \
-                mock.patch.object(app.Lane, 'run_picker_locked', lambda lane, role, method: []), \
-                mock.patch.object(app.Lane, 'run_screen_size', lambda lane, multi: []), \
-                mock.patch.object(app.Lane, 'run_sandbox', lambda lane: []), \
-                mock.patch.object(app.Lane, 'run_transient', lambda lane: []), \
-                mock.patch.object(app.Lane, 'run_introspect_x11', lambda lane: ['no X11 window']), \
-                mock.patch.object(app.Lane, 'run_service_boundary', lambda lane: (['unmeasured'], {})), \
-                mock.patch.object(app.Lane, 'run_picker_flatpak', lambda lane: ['OpenFile accept: no grant']), \
-                mock.patch.object(app.Lane, 'run_picker_teardown', lambda lane: ['x11 caller-exit: unmeasured']), \
-                mock.patch.object(app.Lane, 'run_capture_lock', lambda lane: ['lock-revokes: failed']), \
-                mock.patch.object(app.Lane, 'run_shortcuts', lambda lane: []), \
-                mock.patch.object(app.Lane, 'run_switch_monitor', lambda lane: ['Mirror never applied']), \
-                mock.patch.object(app.Lane, 'run_scale_mixed', lambda lane: []), \
-                mock.patch.object(app.Lane, 'run_background_outputs', lambda lane: ['spanned: repeated']), \
-                mock.patch.object(app.Lane, 'run_background_stock', lambda lane: ['light: magenta']), \
-                mock.patch.object(app.Lane, 'run_picker_outputs', lambda lane: ['x11: dialog off its output']), \
-                mock.patch('vm_removable_media.run', lambda lane: ['ask: never mounted']), \
-                mock.patch.object(app.Lane, 'run_ime', lambda lane: ['compose: no preedit']), \
-                mock.patch.object(app.Lane, 'run_protocol_clients', lambda lane: ['xdg-dialog: FAIL no dim']):
+                mock.patch.multiple(
+                    app.Lane,
+                    app=lambda lane, action, *args, **kwargs: {},
+                    run_picker=lambda lane, role: [],
+                    run_picker_locked=lambda lane, role, method: [],
+                    run_screen_size=lambda lane, multi: [],
+                    run_sandbox=lambda lane: [],
+                    run_transient=lambda lane: [],
+                    run_introspect_x11=lambda lane: ['no X11 window'],
+                    run_service_boundary=lambda lane: (['unmeasured'], {}),
+                    run_picker_flatpak=lambda lane: ['OpenFile accept: no grant'],
+                    run_picker_teardown=lambda lane: ['x11 caller-exit: unmeasured'],
+                    run_capture_lock=lambda lane: ['lock-revokes: failed'],
+                    run_shortcuts=lambda lane: [],
+                    run_switch_monitor=lambda lane: ['Mirror never applied'],
+                    run_scale_mixed=lambda lane: [],
+                    run_background_outputs=lambda lane: ['spanned: repeated'],
+                    run_background_stock=lambda lane: ['light: magenta'],
+                    run_picker_outputs=lambda lane: ['x11: dialog off its output'],
+                    run_ime=lambda lane: ['compose: no preedit'],
+                    run_protocol_clients=lambda lane: ['xdg-dialog: FAIL no dim']), \
+                mock.patch('vm_removable_media.run', lambda lane: ['ask: never mounted']):
             app.run(guest, lambda: guest, out, lambda gate, ok, desc: recorded.append((gate, ok, desc)), 'unused')
         self.assertEqual([gate for gate, _, _ in recorded], list(app.GATES))
         self.assertIn(('V-INTROSPECT-X11', False, 'no X11 window'), recorded)
