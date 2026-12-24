@@ -139,7 +139,9 @@ impl Monitors {
 
     fn after(&self, wait: Duration, f: impl FnOnce(&Self) + 'static) {
         let own = self.own.clone();
-        glib::timeout_add_local_once(wait, move || {
+        // `timeout_add_local` would use the default context, also in a test that has its own.
+        glib::MainContext::ref_thread_default().spawn_local(async move {
+            glib::timeout_future(wait).await;
             if let Some(m) = own.upgrade() {
                 f(&m);
             }
