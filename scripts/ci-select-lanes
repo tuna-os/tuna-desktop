@@ -463,6 +463,8 @@ OWNED = [
     ("tests/gnome-reference/swipe-motion.js", ["desktop-proofs"]),
     # What it measured: G-SWIPE-GNOME51 replays it (P-IN-02).
     ("tests/gnome-reference/swipe-motion-reference.json", ["desktop-proofs", "gtk-shell"]),
+    # It also checks the frames Tuna drew of those swipes.
+    ("scripts/lib/tuna-swipe-frames.py", ["gtk-shell", "journey"]),
     ("scripts/tuna-desktop-motion-reference", ["desktop-proofs"]),
     ("scripts/lib/tuna-desktop-motion-reference-tests.py", ["desktop-proofs"]),
     ("scripts/lib/tuna-desktop-motion-tests.mjs", ["desktop-proofs"]),

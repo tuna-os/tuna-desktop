@@ -4552,11 +4552,26 @@ pass G-SWIPE-VELOCITY "a fast flick lands in ${flick_ms}ms, a slow drag in ${dra
 
 # The swipes GNOME 51's own trackers were handed (swipe-motion.js), event
 # for event: the overview and the strip are held where GNOME drew them,
-# and the release goes to the same place in the same time (P-IN-02). The
-# strip's pixels are not compared: this output is not the capture's width.
+# and the release goes to the same place in the same time (P-IN-02). Each
+# held point and settled state is saved as a frame beside the names GNOME's
+# capture gives its own; no pixels are compared with GNOME's.
 swipe_gnome="$ROOT/tests/gnome-reference/swipe-motion-reference.json"
 swipe_gnome_get() {
     jq -r --arg name "$swipe_case" ".cases[] | select(.name == \$name) | $1" "$swipe_gnome"
+}
+# swipe_gnome_shot NAME: the state is already asserted; keep the frame once
+# two captures in a row match, so the shell has drawn it.
+swipe_gnome_shot() {
+    swipe_shot="$ARTIFACTS/swipe-gnome51-$1.png"
+    sleep 0.3
+    scrot -o "$swipe_shot" >/dev/null || fail G-SWIPE-GNOME51 "could not capture $1"
+    for _ in 1 2 3 4 5 6 7 8 9 10; do
+        mv "$swipe_shot" "$swipe_shot.previous"
+        sleep 0.3
+        scrot -o "$swipe_shot" >/dev/null || fail G-SWIPE-GNOME51 "could not capture $1"
+        cmp -s "$swipe_shot" "$swipe_shot.previous" && break
+    done
+    rm -f "$swipe_shot.previous"
 }
 # swipe_gnome_case NAME BASE: replay the case with its times offset by BASE.
 swipe_gnome_case() {
@@ -4584,6 +4599,7 @@ EOF
             held_at "$swipe_held" "$1 held at $swipe_t ms" ||
                 fail G-SWIPE-GNOME51 "$1: the strip was not held $swipe_held over at $swipe_t ms, where GNOME 51 drew it"
         fi
+        swipe_gnome_shot "$1-held-$swipe_holds"
         swipe_from=$swipe_held
         swipe_holds=$((swipe_holds + 1))
     done
@@ -4598,6 +4614,7 @@ EOF
         cstate ".workspace_slide.history != $swipe_history and (.workspace_slide.history[-1] | .gesture and .to == $gesture_home + $swipe_end and (.duration_ms - $swipe_ms | fabs <= 1))" "$1 release" 5 ||
             fail G-SWIPE-GNOME51 "$1: the release was not GNOME 51's ($swipe_end in $swipe_ms ms): $(slide_last)"
     fi
+    swipe_gnome_shot "$1-settled"
     snapshot_state "$CSTATE" "$ARTIFACTS/swipe-gnome51-$1.json"
 }
 swipe_names="$(jq -r '[.cases[].name] | join(" ")' "$swipe_gnome")"
@@ -4615,7 +4632,9 @@ swipe_at begin 0 150000
 swipe_at update 240 150010
 swipe_at end 0 150500
 slide_settled "$gesture_home" "captured swipes home" || fail G-SWIPE-GNOME51 "could not return to the first workspace"
-pass G-SWIPE-GNOME51 "GNOME 51's four captured swipes hold within 0.001 of its progress and release to its target within 1 ms of its duration"
+"$PY" "$ROOT/scripts/lib/tuna-swipe-frames.py" "$swipe_gnome" "$ARTIFACTS" ||
+    fail G-SWIPE-GNOME51 "Tuna's frames of the captured swipes are missing, blank or unmoved"
+pass G-SWIPE-GNOME51 "GNOME 51's four captured swipes hold within 0.001 of its progress and release to its target within 1 ms of its duration, each held and settled frame saved"
 
 # The Activities dots follow a held three-finger swipe and settle on its
 # release (#596): GNOME binds the primary monitor's swipe progress to the

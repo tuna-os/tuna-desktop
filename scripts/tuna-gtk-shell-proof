@@ -817,7 +817,9 @@
 #   G-SWIPE-GNOME51 three-finger swipes captured on GNOME 51, replayed event
 #                  for event: held progress within 0.001, the same release
 #                  target, its duration within 1 ms and the same settled
-#                  state (swipe-motion-reference.json, P-IN-02)
+#                  state (swipe-motion-reference.json, P-IN-02); Tuna's
+#                  held and settled frames are saved, none blank and each
+#                  held one unlike its settled one, not compared with GNOME's
 #   G-WS-EDGE-STRETCH edge feedback stretches a swipe past the first
 #                  workspace and springs back; with the key off it holds
 #                  at the edge
