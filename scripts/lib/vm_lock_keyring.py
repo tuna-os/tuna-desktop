@@ -1,4 +1,4 @@
-"""V-LOCK-KEYRING on the marlin-vm lifecycle boot (#366, P-LK-02).
+"""V-LOCK-KEYRING on the lifecycle boot of both VM images (#366, P-LK-02).
 
 What the login password does to the login keyring, at login and at the lock
 screen, with the installed GDM, pam_gnome_keyring.so and gnome-keyring-daemon

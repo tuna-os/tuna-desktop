@@ -2269,14 +2269,16 @@ def run_lifecycle(qmp, agent, out, serial_path, record, strip_image=None, reconn
                              lambda mark: lock_password("tuna", mark=mark)[0], password_unlock)
 
     # What the login password does to the login keyring at login and at the
-    # lock screen, with the real GDM, PAM module and gnome-keyring (#366).
-    if not published:
-        from vm_lock_keyring import run as prove_lock_keyring
-        prove_lock_keyring(qmp, agent, evidence, record, lambda: len(complete_serial(serial_path)),
-                           lock_password, password_unlock)
+    # lock screen, with the real GDM, PAM module and gnome-keyring (#366), on
+    # both images.
+    from vm_lock_keyring import run as prove_lock_keyring
+    prove_lock_keyring(qmp, agent, evidence, record, lambda: len(complete_serial(serial_path)),
+                       lock_password, password_unlock)
 
     # Switch User… and back through GDM's login window, to the same session
-    # (#366). The second account exists for this gate alone.
+    # (#366). The second account exists for this gate alone. Source-built only:
+    # the gate judges Tuna's login screen, which the published flavor does not
+    # show until tunaOS enables it (docs/greeter.md).
     if not published:
         from vm_lock_user_switch import run as prove_lock_user_switch
         prove_lock_user_switch(qmp, agent, evidence, record,
