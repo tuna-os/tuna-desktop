@@ -1,0 +1,293 @@
+//! The Scrolling tour's card (#2015): a small layer surface at the screen's
+//! start edge, with either the offer of the tour ("Take the tour" or "Skip")
+//! or the current step, how to do it, and a Skip button. The user tries each
+//! step on their own windows, so it covers little of the screen, reserves none
+//! of it, and takes the keyboard only when pressed. `layout_tour` decides what
+//! it shows and when it goes; it exists only during an offer or a tour.
+
+use std::cell::RefCell;
+use std::rc::Rc;
+
+use gtk4 as gtk;
+use gtk4::prelude::*;
+use gtk4_layer_shell::{Edge, KeyboardMode, Layer, LayerShell};
+
+use crate::layout_mode;
+use crate::layout_tour::{may_offer, Event, Guide, Swipes};
+use crate::shortcuts_overlay::{entries, Watched};
+
+/// The card's heading, and the surface's accessible name.
+const TITLE: &str = "Scrolling Tour";
+/// Until the tour brings its own windows to practise on.
+const OWN_WINDOWS: &str = "This tour uses your own open windows.";
+/// What the offer asks.
+const OFFER: &str = "Would you like a short tour of Scrolling?";
+/// The accessible name of the offer's "Take the tour" button.
+const TAKE_NAME: &str = "Start the Scrolling Tour";
+/// The Skip buttons' accessible name.
+const SKIP_NAME: &str = "Skip the Scrolling Tour";
+const WIDTH: i32 = 300;
+/// Between the card and the screen's edge.
+const MARGIN: i32 = 12;
+
+/// What is on screen during a tour.
+struct Card {
+    window: gtk::Window,
+    body: gtk::Box,
+    /// `None` on the offer, which does not change.
+    steps: Option<Steps>,
+}
+
+/// The parts of a tour's card that follow the tour and the settings.
+struct Steps {
+    step: gtk::Label,
+    prompt: gtk::Label,
+    /// What the prompts name: the shortcuts overlay's keys, and the strip's
+    /// swipes.
+    shortcuts: Watched,
+    strip: Option<gio::Settings>,
+}
+
+impl Card {
+    /// Show the card at the size of what it holds: a layer surface keeps its
+    /// last size unless asked for another.
+    fn present(&self) {
+        let (width, _, _, _) = self.body.measure(gtk::Orientation::Horizontal, -1);
+        let (_, height, _, _) = self.body.measure(gtk::Orientation::Vertical, width);
+        self.window.set_default_size(width, height);
+        self.window.present();
+    }
+}
+
+/// A line of the card.
+fn label(text: &str, class: &str) -> gtk::Label {
+    let label = gtk::Label::new(Some(text));
+    label.add_css_class(class);
+    label.set_wrap(true);
+    label.set_xalign(0.0);
+    // Wrap in the card's width, whatever the text.
+    label.set_max_width_chars(1);
+    label.set_hexpand(true);
+    label
+}
+
+pub struct LayoutTourWindow {
+    app: gtk::Application,
+    /// `None` when an older schema without the layout setting is installed.
+    guide: Option<Guide>,
+    card: RefCell<Option<Card>>,
+}
+
+impl LayoutTourWindow {
+    pub fn new(app: &gtk::Application) -> Rc<Self> {
+        let settings = layout_mode::settings();
+        let ui = Rc::new(Self {
+            app: app.clone(),
+            guide: settings.clone().map(Guide::new),
+            card: RefCell::default(),
+        });
+        if let Some(settings) = settings {
+            let weak = Rc::downgrade(&ui);
+            let session_class = std::env::var("XDG_SESSION_CLASS").ok();
+            settings.connect_changed(Some(layout_mode::KEY), move |_, _| {
+                if let Some(ui) = weak.upgrade() {
+                    let welcome_up = crate::welcome::is_up(&ui.app);
+                    let may_offer = may_offer(welcome_up, session_class.as_deref());
+                    ui.with_guide(|guide| guide.layout_changed(may_offer));
+                }
+            });
+            // GSettings reports changes to a key read since it was connected.
+            layout_mode::current(&settings);
+        }
+        ui
+    }
+
+    /// Start the tour, or start the one on screen over.
+    pub fn start(self: &Rc<Self>) {
+        self.with_guide(Guide::start);
+    }
+
+    /// Take what the compositor reports, in order.
+    pub fn handle(self: &Rc<Self>, events: Vec<Event>) {
+        for event in events {
+            self.with_guide(|guide| {
+                guide.handle(event);
+            });
+        }
+    }
+
+    pub fn set_locked(self: &Rc<Self>, locked: bool) {
+        self.with_guide(|guide| guide.set_locked(locked));
+    }
+
+    /// Change the tour or its offer, then show what it is at.
+    fn with_guide(self: &Rc<Self>, change: impl FnOnce(&Guide)) {
+        let Some(guide) = self.guide.as_ref() else {
+            return;
+        };
+        let before = (guide.offering(), guide.step());
+        change(guide);
+        let (offering, step) = (guide.offering(), guide.step());
+        // The offer and a tour have a card each: the one there goes when the
+        // other, or nothing, is due.
+        let stale = self.card.borrow().as_ref().is_some_and(|card| {
+            (card.steps.is_none() && !offering) || (card.steps.is_some() && step.is_none())
+        });
+        if stale {
+            if let Some(card) = self.card.take() {
+                card.window.destroy();
+            }
+        }
+        if self.card.borrow().is_none() {
+            if offering {
+                let card = self.build_offer();
+                card.present();
+                self.card.replace(Some(card));
+                self.announce_offer();
+            } else if step.is_some() {
+                let card = self.build_tour();
+                self.card.replace(Some(card));
+                self.refresh();
+            }
+        } else if (offering, step) != before {
+            self.refresh();
+        }
+    }
+
+    fn announce_offer(&self) {
+        if let Some(card) = self.card.borrow().as_ref() {
+            let text = format!("{TITLE}. {OFFER} {OWN_WINDOWS}");
+            crate::accessibility::announce(&card.window, &text);
+        }
+    }
+
+    /// Show the current step with the keys and swipes set now, and say it
+    /// when it reads differently.
+    fn refresh(&self) {
+        let card = self.card.borrow();
+        let (Some(card), Some(guide)) = (card.as_ref(), self.guide.as_ref()) else {
+            return;
+        };
+        let Some(steps) = card.steps.as_ref() else {
+            return;
+        };
+        let shortcuts = entries(&steps.shortcuts.read());
+        let swipes = Swipes::read(steps.strip.as_ref());
+        let (Some((step, total)), Some(prompt)) = (guide.step(), guide.prompt(&shortcuts, swipes))
+        else {
+            return;
+        };
+        let step = format!("Step {step} of {total}");
+        if steps.step.text() == step && steps.prompt.text() == prompt {
+            return;
+        }
+        steps.step.set_label(&step);
+        steps.prompt.set_label(&prompt);
+        card.present();
+        crate::accessibility::announce(&card.window, &format!("{step}. {prompt}"));
+    }
+
+    /// The layer surface both cards are, with their heading.
+    fn build(&self) -> (gtk::Window, gtk::Box) {
+        let window = gtk::Window::new();
+        window.set_application(Some(&self.app));
+        window.set_title(Some(TITLE));
+        window.update_property(&[gtk::accessible::Property::Label(TITLE)]);
+        window.add_css_class("tuna-layout-tour");
+        window.init_layer_shell();
+        // Over the overview too, which some steps are done in. Scroll mode's
+        // workspace thumbnails are at its end edge and the dash is at the
+        // bottom, so the card is at the start edge.
+        window.set_layer(Layer::Overlay);
+        window.set_namespace(Some(tuna_shell_control::LAYOUT_TOUR_NAMESPACE));
+        let edge = if gtk::Widget::default_direction() == gtk::TextDirection::Rtl {
+            Edge::Right
+        } else {
+            Edge::Left
+        };
+        window.set_anchor(edge, true);
+        window.set_margin(edge, MARGIN);
+        window.set_exclusive_zone(0);
+        // The compositor gives an on-demand surface the keyboard on a press
+        // only, never as it maps.
+        window.set_keyboard_mode(KeyboardMode::OnDemand);
+
+        let body = gtk::Box::new(gtk::Orientation::Vertical, 9);
+        body.add_css_class("layout-tour");
+        body.set_size_request(WIDTH, -1);
+        body.append(&label(TITLE, "layout-tour-title"));
+        window.set_child(Some(&body));
+        (window, body)
+    }
+
+    /// A button that does `act` with the guide.
+    fn button(
+        self: &Rc<Self>,
+        text: &str,
+        name: &str,
+        act: impl Fn(&Guide) + 'static,
+    ) -> gtk::Button {
+        // As a child: a button's own label would be its accessible name.
+        let button = gtk::Button::builder()
+            .child(&gtk::Label::new(Some(text)))
+            .build();
+        button.update_property(&[gtk::accessible::Property::Label(name)]);
+        let weak = Rc::downgrade(self);
+        button.connect_clicked(move |_| {
+            if let Some(ui) = weak.upgrade() {
+                ui.with_guide(&act);
+            }
+        });
+        button
+    }
+
+    fn build_offer(self: &Rc<Self>) -> Card {
+        let (window, body) = self.build();
+        body.append(&label(OFFER, "layout-tour-prompt"));
+        body.append(&label(OWN_WINDOWS, "layout-tour-note"));
+        let buttons = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+        buttons.set_halign(gtk::Align::End);
+        buttons.append(&self.button("Skip", SKIP_NAME, Guide::decline));
+        buttons.append(&self.button("Take the tour", TAKE_NAME, Guide::start));
+        body.append(&buttons);
+        Card {
+            window,
+            body,
+            steps: None,
+        }
+    }
+
+    fn build_tour(self: &Rc<Self>) -> Card {
+        let (window, body) = self.build();
+        let step = label("", "layout-tour-note");
+        let prompt = label("", "layout-tour-prompt");
+        for child in [&step, &prompt, &label(OWN_WINDOWS, "layout-tour-note")] {
+            body.append(child);
+        }
+        let skip = self.button("Skip", SKIP_NAME, Guide::skip);
+        skip.set_halign(gtk::Align::End);
+        body.append(&skip);
+
+        // Dropped with the card, and their handlers with them.
+        let shortcuts = Watched::new();
+        let strip = crate::settings(crate::STRIP_SCHEMA);
+        for settings in shortcuts.all().chain(&strip) {
+            let weak = Rc::downgrade(self);
+            settings.connect_changed(None, move |_, _| {
+                if let Some(ui) = weak.upgrade() {
+                    ui.refresh();
+                }
+            });
+        }
+        Card {
+            window,
+            body,
+            steps: Some(Steps {
+                step,
+                prompt,
+                shortcuts,
+                strip,
+            }),
+        }
+    }
+}

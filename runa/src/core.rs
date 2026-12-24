@@ -1764,12 +1764,26 @@ fn execute(core: &Shared, cmd: Cmd) {
             focused
         }
         (Cmd::Invoke(id, action), _) => {
+            if c.session.locked {
+                return;
+            }
             c.undo.run(id, &action);
             c.messages_changed = true;
+            let resident = {
+                let center = c.center.lock().unwrap_or_else(|e| e.into_inner());
+                center.history().iter().any(|n| n.id == id && n.resident())
+            };
             let invoked = c.bus.invoke_action(id as u32, &action);
-            let _ = c.bus.dismiss_banner(id as u32, DISMISSED);
             if invoked.is_ok() {
                 c.own.chosen(id, &action);
+                // Whoever acts on a notification is done with it, unless its sender wants it kept.
+                if !resident {
+                    let _ = c.bus.dismiss_banner(id as u32, DISMISSED);
+                    c.center
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .remove(id);
+                }
             }
             match invoked {
                 Ok(Invoked::Freedesktop) => {}
@@ -1785,7 +1799,9 @@ fn execute(core: &Shared, cmd: Cmd) {
         (Cmd::ReplyTo(id, text), _) => {
             c.messages_changed = true;
             if !c.session.locked
-                && let Err(e) = c.bus.reply(id as u32, &text.0)
+                && let Err(e) =
+                    c.bus
+                        .reply(id as u32, tuna_shell_host::intake::INLINE_REPLY, &text.0)
             {
                 eprintln!("runa-tuna: notification {id}: {e:?}");
             }
@@ -2758,7 +2774,8 @@ fn watch_apps(core: &Shared) {
         let found = found.clone();
         // Reading and rasterizing a few hundred icons takes a while.
         std::thread::spawn(move || {
-            let entries = apps::discover_system();
+            let provider = apps::AppProvider::system();
+            let entries = provider.apps().to_vec();
             let mut shown: Vec<App> = entries
                 .iter()
                 .map(|e| App {
@@ -2775,7 +2792,7 @@ fn watch_apps(core: &Shared) {
             shown.sort_by_key(|a| a.name.to_lowercase());
             let classes = launcher::read_classes(&entries, &apps::default_app_dirs());
             let no_icon = app_icon("application-x-executable");
-            let _ = found.send_blocking((entries, classes, shown, no_icon));
+            let _ = found.send_blocking((provider, entries, classes, shown, no_icon));
         });
     };
     load();
@@ -2805,13 +2822,13 @@ fn watch_apps(core: &Shared) {
     let core = core.clone();
     glib::spawn_future_local(async move {
         let _keep = monitors;
-        while let Ok((entries, classes, shown, no_icon)) = list.recv().await {
+        while let Ok((provider, entries, classes, shown, no_icon)) = list.recv().await {
             let c = &mut *core.borrow_mut();
             c.launcher.set_apps(entries.clone(), classes);
             c.entries = entries;
             c.session.apps = Same::new(shown);
             if let Some(control) = c.control.as_mut() {
-                control.set_app_resolver(c.launcher.resolver(&c.session.apps));
+                control.set_app_resolver(launcher::resolver(provider));
             }
             c.session.no_icon = Same::new(no_icon);
             let core = core.clone();

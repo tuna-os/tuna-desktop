@@ -993,6 +993,440 @@ fn a_changed_manifest_relaunches_only_that_extension() {
     press_cell(&mut shell_end, &mut reader, &mut view, other, 1);
 }
 
+/// Ask the broker to restart `id`, as Restart in the Extensions window does.
+fn restart(stream: &mut UnixStream, id: &str) {
+    write(
+        stream,
+        &serde_json::json!({"type": "restart", "extension": id}),
+    );
+}
+
+#[test]
+fn a_manual_restart_replaces_only_that_extension() {
+    let dir = tempdir().unwrap();
+    let other = "org.tuna.extensions.Other";
+    let restarted_dir = subdirectory(dir.path(), "restarted");
+    let other_dir = subdirectory(dir.path(), "other");
+    let restarted = manifest(&restarted_dir);
+    let untouched = manifest_for(&other_dir, other, HELLO);
+    let (_broker, mut shell_end) = empty_broker(&dir.path().join("broker.sock"));
+    let mut reader = link_reader();
+    let mut view = ShellView::new();
+    revoke_nothing(&mut shell_end);
+    set_extensions(&mut shell_end, &[&restarted, &untouched]);
+    read_until(&mut shell_end, &mut reader, &mut view, |_, view| {
+        [ID, other]
+            .iter()
+            .all(|id| keys(view, id) == ["cell", "toggle"])
+    });
+    let mut pid = wait_for_pid(&restarted_dir.join("extension.pid"));
+    let other_pid = wait_for_pid(&other_dir.join("extension.pid"));
+
+    // More restarts than the budget would allow, and an unknown id.
+    for round in 0..=MAX_RESTARTS {
+        restart(&mut shell_end, "org.tuna.extensions.Unknown");
+        restart(&mut shell_end, ID);
+        read_until(
+            &mut shell_end,
+            &mut reader,
+            &mut view,
+            |message, _| matches!(message, ToShell::Unavailable { extension } if extension == ID),
+        );
+        press_after_launch(&mut shell_end, &mut reader, &mut view);
+        let relaunched = wait_for_pid(&restarted_dir.join("extension.pid"));
+        assert_ne!(relaunched, pid, "round {round}: not restarted");
+        wait_for_end(pid);
+        pid = relaunched;
+        assert_eq!(wait_for_pid(&other_dir.join("extension.pid")), other_pid);
+    }
+    // The count shows the process that answers is still the first one.
+    press_cell(&mut shell_end, &mut reader, &mut view, other, 1);
+}
+
+/// Ask whether `id`'s executable was replaced, as the shell does.
+fn check_executable(stream: &mut UnixStream, id: &str) {
+    write(
+        stream,
+        &serde_json::json!({"type": "check_executable", "extension": id}),
+    );
+}
+
+/// Put a new copy of the sample at `path` in one step, as an update does.
+/// `install` writes it, so no process another test forks meanwhile holds
+/// it open for writing (ETXTBSY).
+fn install_hello(path: &std::path::Path) {
+    let staging = path.with_extension("new");
+    let status = Command::new("install")
+        .args(["-m", "755", HELLO])
+        .arg(&staging)
+        .status()
+        .unwrap();
+    assert!(status.success());
+    std::fs::rename(&staging, path).unwrap();
+}
+
+/// The process that runs the file now at `path`: one whose file was
+/// replaced since does not count.
+fn wait_for_process_of(path: &std::path::Path) -> u32 {
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        let pid = std::fs::read_dir("/proc")
+            .unwrap()
+            .filter_map(Result::ok)
+            .filter_map(|entry| entry.file_name().to_str()?.parse::<u32>().ok())
+            .find(|pid| {
+                std::fs::read_link(format!("/proc/{pid}/exe")).is_ok_and(|exe| exe == path)
+            });
+        if let Some(pid) = pid {
+            return pid;
+        }
+        assert!(Instant::now() < deadline, "nothing runs {}", path.display());
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+#[test]
+fn a_replaced_executable_relaunches_only_its_extension() {
+    let dir = tempdir().unwrap();
+    // As `/proc` names the executables.
+    let root = dir.path().canonicalize().unwrap();
+    let other = "org.tuna.extensions.Other";
+    let (exec, other_exec) = (root.join("replaced"), root.join("other"));
+    install_hello(&exec);
+    install_hello(&other_exec);
+    let manifest = manifest_with_exec(&root, ID, exec.to_str().unwrap());
+    let untouched = manifest_with_exec(&root, other, other_exec.to_str().unwrap());
+    let socket_path = root.join("broker.sock");
+    let (_broker, mut shell) = empty_broker(&socket_path);
+    let mut reader = link_reader();
+    let mut view = ShellView::new();
+    revoke_nothing(&mut shell);
+    set_extensions(&mut shell, &[&manifest, &untouched]);
+    press_after_launch(&mut shell, &mut reader, &mut view);
+    let first = wait_for_process_of(&exec);
+    let other_pid = wait_for_process_of(&other_exec);
+
+    // Nothing was replaced. The count shows that the same process answers.
+    for id in [ID, other, "org.tuna.extensions.Unknown"] {
+        check_executable(&mut shell, id);
+    }
+    press_cell(&mut shell, &mut reader, &mut view, ID, 2);
+
+    install_hello(&exec);
+    check_executable(&mut shell, other);
+    check_executable(&mut shell, ID);
+    let down = |message: &ToShell, _: &ShellView| matches!(message, ToShell::Unavailable { extension } if extension == ID);
+    read_until(&mut shell, &mut reader, &mut view, down);
+    press_after_launch(&mut shell, &mut reader, &mut view);
+    let second = wait_for_process_of(&exec);
+    assert_ne!(second, first);
+    wait_for_end(first);
+    // Asked again without a new file, it keeps running.
+    check_executable(&mut shell, ID);
+    press_cell(&mut shell, &mut reader, &mut view, ID, 2);
+    assert_eq!(wait_for_process_of(&exec), second);
+
+    // A file that is missing or not executable yet is no new image.
+    std::fs::remove_file(&exec).unwrap();
+    check_executable(&mut shell, ID);
+    press_cell(&mut shell, &mut reader, &mut view, ID, 3);
+    std::fs::write(&exec, "half an update").unwrap();
+    check_executable(&mut shell, ID);
+    press_cell(&mut shell, &mut reader, &mut view, ID, 4);
+
+    // Replaced while no shell is connected, it is found by the next one.
+    drop(shell);
+    install_hello(&exec);
+    let mut shell = UnixStream::connect(&socket_path).unwrap();
+    let mut reader = link_reader();
+    revoke_nothing(&mut shell);
+    set_extensions(&mut shell, &[&manifest, &untouched]);
+    check_executable(&mut shell, ID);
+    check_executable(&mut shell, other);
+    // The first snapshot may be from before the relaunch or after it; only
+    // a new process counts from 0.
+    let mut view = ShellView::new();
+    read_until(&mut shell, &mut reader, &mut view, |_, view| {
+        view.shown().iter().any(|(id, _, shown)| {
+            *id == ID
+                && matches!(shown.contribution,
+                    Contribution::Indicator { label, .. } if label == "Hello")
+        })
+    });
+    press_cell(&mut shell, &mut reader, &mut view, ID, 1);
+    assert_ne!(wait_for_process_of(&exec), second);
+    wait_for_end(second);
+
+    // Through all of it the other extension's first process answers.
+    press_cell(&mut shell, &mut reader, &mut view, other, 1);
+    assert_eq!(wait_for_process_of(&other_exec), other_pid);
+}
+
+#[test]
+fn a_spent_budget_is_reported_with_its_reason_until_a_manual_restart() {
+    const REASON: &str = "sent a malformed message";
+    let dir = tempdir().unwrap();
+    let pid_file = dir.path().join("extension.pid");
+    let wrapper = dir.path().join("malformed");
+    // One frame of one byte that is no JSON, on the broker's socket.
+    std::fs::write(
+        &wrapper,
+        format!(
+            "#!/bin/sh\necho $$ >> '{}'\nprintf '\\000\\000\\000\\001x' >&0\nexec sleep 60\n",
+            pid_file.display()
+        ),
+    )
+    .unwrap();
+    std::fs::set_permissions(&wrapper, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let manifest = manifest_with_exec(dir.path(), ID, wrapper.to_str().unwrap());
+    let socket_path = dir.path().join("broker.sock");
+    let (_broker, mut shell_end) = empty_broker(&socket_path);
+    let mut reader = link_reader();
+    revoke_nothing(&mut shell_end);
+    set_extensions(&mut shell_end, &[&manifest]);
+
+    // Longer than any backoff leaves the link quiet.
+    let reported = |stream: &mut UnixStream, reader: &mut FrameReader| loop {
+        stream
+            .set_read_timeout(Some(Duration::from_secs(15)))
+            .unwrap();
+        let frame = reader.read_frame(stream).unwrap();
+        let frame = frame.expect("the failure was never reported");
+        let frame: serde_json::Value = serde_json::from_slice(&frame).unwrap();
+        if frame["type"] == "failed" {
+            assert_eq!(frame["extension"], ID);
+            assert_eq!(frame["reason"], REASON);
+            break frame["announce"].as_bool().expect("announce");
+        }
+    };
+    assert!(
+        reported(&mut shell_end, &mut reader),
+        "a new failure asks for a notice"
+    );
+    let launches = 1 + MAX_RESTARTS;
+    let count = || std::fs::read_to_string(&pid_file).unwrap().lines().count();
+    assert_eq!(count(), launches, "reported before the budget was spent");
+
+    // A new shell learns it from the snapshot, and listing the extension
+    // again does not start it.
+    drop(shell_end);
+    let mut shell_end = UnixStream::connect(&socket_path).unwrap();
+    let mut reader = link_reader();
+    set_extensions(&mut shell_end, &[&manifest]);
+    assert!(
+        !reported(&mut shell_end, &mut reader),
+        "the first shell was already asked"
+    );
+    std::thread::sleep(Duration::from_millis(500));
+    assert_eq!(count(), launches);
+
+    // Restart gives it a whole new budget, and spending it is news.
+    restart(&mut shell_end, ID);
+    assert!(reported(&mut shell_end, &mut reader));
+    assert_eq!(count(), 2 * launches);
+
+    // Spent again while no shell is connected, the next one is asked.
+    restart(&mut shell_end, ID);
+    let mut view = ShellView::new();
+    read_until(
+        &mut shell_end,
+        &mut reader,
+        &mut view,
+        |message, _| matches!(message, ToShell::Unavailable { extension } if extension == ID),
+    );
+    drop(shell_end);
+    wait_for_pid_count(&pid_file, 3 * launches, Duration::from_secs(20));
+    std::thread::sleep(Duration::from_millis(500));
+    for announce in [true, false] {
+        let mut shell_end = UnixStream::connect(&socket_path).unwrap();
+        assert_eq!(reported(&mut shell_end, &mut link_reader()), announce);
+    }
+}
+
+#[test]
+fn the_sandbox_status_is_reported_at_launch_and_after_a_reconnect() {
+    let dir = tempdir().unwrap();
+    let plain = "org.tuna.extensions.Plain";
+    // Run directly: a sandboxed wrapper could not write its pid file.
+    let sandboxed_manifest = manifest_with_exec(dir.path(), ID, HELLO);
+    let mut text = std::fs::read_to_string(&sandboxed_manifest).unwrap();
+    text.push_str("[sandbox]\n");
+    std::fs::write(&sandboxed_manifest, text).unwrap();
+    let plain_manifest = manifest_with_exec(dir.path(), plain, HELLO);
+
+    let socket_path = dir.path().join("broker.sock");
+    let (broker_end, mut shell_end) = UnixStream::pair().unwrap();
+    let child = Command::new(BROKER)
+        .env("TUNA_EXTENSION_BROKER_SOCKET", &socket_path)
+        // Where the sandbox makes the extension's private directories.
+        .env("XDG_RUNTIME_DIR", subdirectory(dir.path(), "runtime"))
+        .env("XDG_CACHE_HOME", subdirectory(dir.path(), "cache"))
+        .stdin(Stdio::from(OwnedFd::from(broker_end)))
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let _broker = Broker(child);
+
+    let abi = tuna_extension::sandbox::landlock_abi();
+    let expected = BTreeMap::from([
+        (
+            ID.to_owned(),
+            serde_json::json!({
+                "filesystem": abi >= 1, "network": abi >= 4, "dbus": "undeclared",
+            }),
+        ),
+        (
+            plain.to_owned(),
+            serde_json::json!({
+                "filesystem": false, "network": false, "dbus": "undeclared",
+            }),
+        ),
+    ]);
+    let reported = |stream: &mut UnixStream, reader: &mut FrameReader| {
+        let mut statuses = BTreeMap::new();
+        while statuses.len() < expected.len() {
+            let frame: serde_json::Value = read(stream, reader);
+            if frame["type"] == "available" {
+                let id = frame["extension"].as_str().unwrap().to_owned();
+                statuses.insert(id, frame["sandbox"].clone());
+            }
+        }
+        statuses
+    };
+
+    // The first snapshot is empty, so these are the deltas.
+    let mut reader = link_reader();
+    revoke_nothing(&mut shell_end);
+    while read::<ToShell>(&mut shell_end, &mut reader) != ToShell::SnapshotEnd {}
+    set_extensions(&mut shell_end, &[&sandboxed_manifest, &plain_manifest]);
+    assert_eq!(reported(&mut shell_end, &mut reader), expected);
+
+    drop(shell_end);
+    let mut shell_end = UnixStream::connect(&socket_path).unwrap();
+    assert_eq!(reported(&mut shell_end, &mut link_reader()), expected);
+}
+
+/// The label of the Search sample's cell after `view`'s last frame.
+fn search_cell(view: &ShellView) -> String {
+    let shown = view.shown();
+    let label = shown
+        .iter()
+        .find_map(|(id, _, shown)| match shown.contribution {
+            Contribution::Indicator { label, .. } if *id == SEARCH_ID => Some(label.clone()),
+            _ => None,
+        });
+    label.unwrap_or_default()
+}
+
+const SEARCH_ID: &str = "org.tuna.extensions.Search";
+
+/// Searches cross the link as the in-process shell sends them: behind the
+/// prefix, with the grant, and only the newest one's rows report back.
+#[test]
+fn a_search_crosses_the_link_and_its_row_reports_back() {
+    let dir = tempdir().unwrap();
+    let manifest = manifest_with_exec(dir.path(), SEARCH_ID, HELLO);
+    let socket_path = dir.path().join("broker.sock");
+    let (_broker, mut shell) = empty_broker(&socket_path);
+    let mut reader = link_reader();
+    let mut view = ShellView::new();
+    let search = |shell: &mut UnixStream, serial: u64, query: &str| {
+        write(
+            shell,
+            &serde_json::json!({
+                "type": "search", "extension": SEARCH_ID, "serial": serial, "query": query,
+            }),
+        );
+    };
+    let activate = |shell: &mut UnixStream, serial: u64, result: &str| {
+        write(
+            shell,
+            &serde_json::json!({
+                "type": "activate_result", "extension": SEARCH_ID, "serial": serial,
+                "result": result,
+            }),
+        );
+    };
+    // The sample redraws its cell after each event, in order, so its text
+    // shows everything that reached it.
+    let cell =
+        |wanted: &'static str| move |_: &ToShell, view: &ShellView| search_cell(view) == wanted;
+    let answer = |message: &ToShell| {
+        let message = serde_json::to_value(message).unwrap();
+        (message["type"] == "search_results").then_some(message)
+    };
+
+    revoke_nothing(&mut shell);
+    set_extensions(&mut shell, &[&manifest]);
+    let idle = cell("searches=0 last= chosen=");
+    read_until(&mut shell, &mut reader, &mut view, idle);
+
+    // The first two are not addressed to it: the next is its first search,
+    // and the first answer on the link is to that, with the shell's serial.
+    search(&mut shell, 40, "wor hi wor");
+    search(&mut shell, 41, "hi ");
+    search(&mut shell, 42, "hi Wor");
+    read_until(&mut shell, &mut reader, &mut view, |message, _| {
+        let Some(answer) = answer(message) else {
+            return false;
+        };
+        assert_eq!(answer["extension"], SEARCH_ID);
+        assert_eq!(answer["serial"], 42);
+        assert_eq!(answer["results"][0]["id"], "greet:1");
+        assert_eq!(answer["results"][0]["label"], "Greet wor");
+        true
+    });
+    let asked = cell("searches=1 last=wor chosen=");
+    read_until(&mut shell, &mut reader, &mut view, asked);
+
+    // A choice from an older search, or of a row it never sent, is not
+    // passed on: a search after them finds nothing chosen.
+    activate(&mut shell, 41, "greet:1");
+    activate(&mut shell, 42, "greet:9");
+    search(&mut shell, 43, "hi bye");
+    let unchosen = cell("searches=2 last=bye chosen=");
+    read_until(&mut shell, &mut reader, &mut view, |message, view| {
+        assert!(!search_cell(view).ends_with("chosen=greet"));
+        unchosen(message, view)
+    });
+
+    // A new shell does not inherit the search, even with its serial.
+    drop(shell);
+    let mut shell = UnixStream::connect(&socket_path).unwrap();
+    let mut reader = link_reader();
+    let mut view = connect_shell(&mut shell, &mut reader);
+    activate(&mut shell, 43, "greet:2");
+    search(&mut shell, 1, "hi again");
+    let unchosen = cell("searches=3 last=again chosen=");
+    read_until(&mut shell, &mut reader, &mut view, |message, view| {
+        assert!(!search_cell(view).ends_with("chosen=greet"));
+        unchosen(message, view)
+    });
+    activate(&mut shell, 1, "greet:3");
+    let chosen = cell("searches=3 last=again chosen=greet");
+    read_until(&mut shell, &mut reader, &mut view, chosen);
+
+    // Without the grant nothing is sent and nothing answered.
+    revoke(&mut shell, SEARCH_ID, &[Capability::AddSearchProvider]);
+    read_until(
+        &mut shell,
+        &mut reader,
+        &mut view,
+        |message, _| matches!(message, ToShell::Unavailable { extension } if extension == SEARCH_ID),
+    );
+    read_until(&mut shell, &mut reader, &mut view, |message, view| {
+        assert_eq!(answer(message), None);
+        search_cell(view) == "searches=0 last= chosen="
+    });
+    search(&mut shell, 44, "hi wor");
+    shell
+        .set_read_timeout(Some(Duration::from_millis(500)))
+        .unwrap();
+    let passed_on = reader.read_frame(&mut shell).unwrap();
+    assert_eq!(passed_on, None, "a revoked search was passed on");
+}
+
 #[test]
 fn an_unreadable_manifest_leaves_its_extension_running() {
     let dir = tempdir().unwrap();

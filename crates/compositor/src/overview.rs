@@ -865,6 +865,9 @@ struct Swipe {
 struct Scroll {
     workspaces: Vec<u32>,
     position: Tween,
+    /// Touchpad units of travel for one workspace, for the held movement
+    /// and the release alike.
+    distance: f64,
     /// The fingers hold it: the closest workspace when they went down
     /// and their recent `(time, delta)` events.
     held: Option<(f64, crate::workspace_slide::SwipeHistory)>,
@@ -1314,8 +1317,9 @@ impl OverviewMotion {
     /// (`_switchWorkspaceBegin`, workspacesView.js:960-982): every one
     /// of `workspaces` is a snap point, and the strip starts where it is
     /// drawn (a release still easing is caught mid-flight) or at
-    /// `active`.
-    pub fn scroll_begin(&mut self, time: u32, workspaces: Vec<u32>, active: u32) {
+    /// `active`. `distance` is the travel for one workspace, in touchpad
+    /// units, until the fingers lift.
+    pub fn scroll_begin(&mut self, time: u32, workspaces: Vec<u32>, active: u32, distance: f64) {
         let at = match &self.scroll {
             Some(scroll) if scroll.workspaces == workspaces => scroll.position.value(),
             _ => workspaces.iter().position(|w| *w == active).unwrap_or(0) as f64,
@@ -1325,6 +1329,7 @@ impl OverviewMotion {
         self.scroll = Some(Scroll {
             workspaces,
             position: Tween::settled(at),
+            distance,
             held: Some((at.round(), history)),
         });
     }
@@ -1344,8 +1349,7 @@ impl OverviewMotion {
         };
         history.append(time, delta);
         let last = scroll.workspaces.len().saturating_sub(1) as f64;
-        let at = (scroll.position.value() + delta / crate::workspace_slide::TOUCHPAD_BASE_WIDTH)
-            .clamp(0.0, last);
+        let at = (scroll.position.value() + delta / scroll.distance).clamp(0.0, last);
         scroll.position = Tween::settled(at);
     }
 
@@ -1369,7 +1373,7 @@ impl OverviewMotion {
             slots,
             velocity,
             cancelled,
-            crate::workspace_slide::TOUCHPAD_BASE_WIDTH,
+            scroll.distance,
         );
         let duration = motion.adjust_ms(duration);
         scroll.position = if duration > 0.0 {
@@ -1709,9 +1713,12 @@ fn lerp_exact(
 /// `p` (0 the desktop, 1 the overview) the active workspace card grows
 /// out of the work area (`output` below `work_top`) and each window on
 /// it glides from where it sits on the desktop into its preview.
-/// Neighbouring cards and the thumbnails slide and fade in with
-/// progress, from the output's edge they rest nearest to along their
-/// [`WorkspaceAxis`]; hover growth waits for completion.
+/// A neighbouring card shrinks with it, opaque, from the same place
+/// beside the work area as it takes beside the card: one workspace pitch
+/// along the [`WorkspaceAxis`] and at [`INACTIVE_SCALE`]
+/// (workspacesView.js `vfunc_allocate`, `_updateWorkspacesState`). The
+/// thumbnails slide and fade in from the output's edge they rest nearest
+/// to; hover growth waits for completion.
 ///
 /// The card shows the desktop below the bar, so it starts as that part
 /// of the output and its picture lines up with the desktop's at both
@@ -1735,23 +1742,50 @@ pub fn transition(
         (output.loc.x, output.loc.y + top).into(),
         (output.size.w, output.size.h - top).into(),
     );
-    let slide = |card: &WorkspaceCard, thumbnail: bool| {
-        let mut start = card.rect;
-        let column = layout.axis == WorkspaceAxis::Column;
-        if thumbnail && !column {
-            start.loc.y = output.loc.y - card.rect.size.h;
-        } else if thumbnail || !column {
-            start.loc.x = if card.rect.loc.x < output.loc.x + output.size.w / 2 {
-                output.loc.x - card.rect.size.w
-            } else {
-                output.loc.x + output.size.w
-            };
-        } else if card.rect.loc.y < output.loc.y + output.size.h / 2 {
-            start.loc.y = output.loc.y - card.rect.size.h;
+    let column = layout.axis == WorkspaceAxis::Column;
+    let slide = |thumbnail: &WorkspaceCard| {
+        let mut start = thumbnail.rect;
+        if !column {
+            start.loc.y = output.loc.y - start.size.h;
+        } else if start.loc.x < output.loc.x + output.size.w / 2 {
+            start.loc.x = output.loc.x - start.size.w;
         } else {
-            start.loc.y = output.loc.y + output.size.h;
+            start.loc.x = output.loc.x + output.size.w;
         }
-        lerp_rect(start, card.rect, p)
+        lerp_rect(start, thumbnail.rect, p)
+    };
+    // Twice a card's center along the axis: whole, for exact comparisons.
+    let along = |r: Rectangle<i32, Logical>| {
+        if column {
+            2 * r.loc.y + r.size.h
+        } else {
+            2 * r.loc.x + r.size.w
+        }
+    };
+    let current = along(
+        layout
+            .cards
+            .iter()
+            .find(|c| c.active)
+            .map_or(work_area, |c| c.rect),
+    );
+    let neighbor = |card: &WorkspaceCard| {
+        let at = along(card.rect);
+        let between = layout
+            .cards
+            .iter()
+            .map(|c| along(c.rect))
+            .filter(|c| (*c > current && *c < at) || (*c < current && *c > at))
+            .count();
+        let slots = (between as i32 + 1) * (at - current).signum();
+        let mut start = work_area;
+        if column {
+            start.loc.y += slots * (work_area.size.h + WORKSPACE_SPACING);
+        } else {
+            start.loc.x += slots * (work_area.size.w + WORKSPACE_SPACING);
+        }
+        let start = scale_exact_about_center(start.to_f64(), INACTIVE_SCALE);
+        lerp_exact(start, card.rect.to_f64(), p).to_i32_round()
     };
     let mut out = OverviewLayout {
         allow_workspace_insertion: layout.allow_workspace_insertion,
@@ -1764,12 +1798,7 @@ pub fn transition(
                 rect: if c.active {
                     lerp_rect(work_area, c.rect, p)
                 } else {
-                    slide(c, false)
-                },
-                alpha: if c.active {
-                    c.alpha
-                } else {
-                    c.alpha * p as f32
+                    neighbor(c)
                 },
                 ..*c
             })
@@ -1779,7 +1808,7 @@ pub fn transition(
             .iter()
             .filter(|_| p > 0.0)
             .map(|c| WorkspaceCard {
-                rect: slide(c, true),
+                rect: slide(c),
                 alpha: c.alpha * p as f32,
                 ..*c
             })
@@ -1792,28 +1821,55 @@ pub fn transition(
                 continue;
             }
             // Thumbnail clones and neighbouring workspace clones travel with
-            // their own card, retaining their scale and stacking order.
+            // their own card, in place on it and in their stacking order.
             let center = preview.rect.loc
                 + Point::<i32, Logical>::from((preview.rect.size.w / 2, preview.rect.size.h / 2));
-            let thumbnail = layout.thumbnails.iter().find(|c| c.rect.contains(center));
-            let owner = thumbnail.or_else(|| {
-                layout
-                    .cards
-                    .iter()
-                    .filter(|c| !c.active)
-                    .find(|c| c.rect.contains(center))
-            });
-            let shift = owner.map_or((0, 0).into(), |c| {
-                let translated = slide(c, thumbnail.is_some());
-                translated.loc - c.rect.loc
-            });
+            // The miniature it is clipped to: a scroll-mode column can lie
+            // past its card. Else the one under it.
+            let on = |c: &&WorkspaceCard| preview.clip == Some(c.rect);
+            let under = |c: &&WorkspaceCard| c.rect.contains(center);
+            let strip = || layout.thumbnails.iter();
+            let beside = || layout.cards.iter().filter(|c| !c.active);
+            let (owner, thumbnail) = if let Some(c) = strip().find(on) {
+                (Some(c), true)
+            } else if let Some(c) = beside().find(on) {
+                (Some(c), false)
+            } else if let Some(c) = strip().find(under) {
+                (Some(c), true)
+            } else {
+                (beside().find(under), false)
+            };
+            let Some(owner) = owner else {
+                out.previews.push(Preview {
+                    alpha: preview.alpha * p as f32,
+                    ..*preview
+                });
+                continue;
+            };
+            let (to, alpha) = if thumbnail {
+                (slide(owner), preview.alpha * p as f32)
+            } else {
+                (neighbor(owner), preview.alpha)
+            };
+            let k = f64::from(to.size.w) / f64::from(owner.rect.size.w.max(1));
+            let carry = |r: Rectangle<f64, Logical>| {
+                Rectangle::new(
+                    to.loc.to_f64() + (r.loc - owner.rect.loc.to_f64()).upscale(k),
+                    r.size.upscale(k),
+                )
+            };
             out.previews.push(Preview {
-                rect: Rectangle::new(preview.rect.loc + shift, preview.rect.size),
-                exact: Rectangle::new(preview.exact.loc + shift.to_f64(), preview.exact.size),
-                clip: preview
-                    .clip
-                    .map(|clip| Rectangle::new(clip.loc + shift, clip.size)),
-                alpha: preview.alpha * p as f32,
+                rect: carry(preview.rect.to_f64()).to_i32_round(),
+                exact: carry(preview.exact),
+                scale: preview.scale * k,
+                clip: preview.clip.map(|clip| {
+                    if clip == owner.rect {
+                        to
+                    } else {
+                        carry(clip.to_f64()).to_i32_round()
+                    }
+                }),
+                alpha,
                 ..*preview
             });
             continue;
@@ -2838,6 +2894,7 @@ pub fn hit(layout: &OverviewLayout, pos: Point<f64, Logical>) -> OverviewHit {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::workspace_slide::TOUCHPAD_BASE_WIDTH;
 
     #[test]
     fn fixed_workspace_layout_has_exact_slots_and_no_insertion_placeholder() {
@@ -3183,6 +3240,128 @@ mod tests {
         assert_eq!(ease_out_quad(2.0), 1.0);
     }
 
+    /// GNOME 51's overview opening and closing
+    /// (`tests/gnome-reference/overview-motion.js`): the card it measured
+    /// is the empty next workspace's, 0.94 of the active one a workspace
+    /// pitch along, which shrinks with it from the whole work area.
+    #[test]
+    fn opening_and_closing_match_the_gnome_51_capture() {
+        let reference: serde_json::Value = serde_json::from_str(include_str!(
+            "../../../tests/gnome-reference/overview-motion-reference.json"
+        ))
+        .unwrap();
+        assert_eq!(reference["gnome"]["monitor"], "1280x800");
+        let number = |v: &serde_json::Value| v.as_f64().unwrap();
+        let open = layout(output(), 32, &[0], 0, &[]);
+        for (name, opening) in [("open", true), ("close", false)] {
+            let direction = &reference["directions"][name];
+            let mut motion = OverviewMotion::default();
+            if !opening {
+                opened(&mut motion);
+            }
+            motion.step_progress(0.0, opening, FULL);
+            let ours = motion.diagnostics();
+            let gnome = &direction["transitions"][0];
+            assert_eq!(ours[name]["duration_ms"], number(&gnome["duration_ms"]));
+            assert_eq!(
+                ours[name]["curve"].as_str().unwrap(),
+                gnome["mode"]
+                    .as_str()
+                    .unwrap()
+                    .to_lowercase()
+                    .replace('_', "-")
+            );
+            let samples = direction["samples"].as_array().unwrap();
+            assert_eq!(samples.len(), 7);
+            let mut at = 0.0;
+            for sample in samples {
+                let t = number(&sample["t_ms"]);
+                motion.step_progress(t - at, opening, FULL);
+                at = t;
+                // Closed, the card is off the output and not drawn.
+                let progress = motion.progress().max(1e-9);
+                let frame = transition(&open, progress, output(), 32, &[]);
+                let card = frame.cards.iter().find(|c| !c.active).unwrap();
+                assert_eq!(card.alpha, 1.0, "{name} {t} ms: GNOME does not fade it");
+                let drawn = [
+                    card.rect.loc.x,
+                    card.rect.loc.y,
+                    card.rect.size.w,
+                    card.rect.size.h,
+                ];
+                for (ours, gnome) in drawn.into_iter().zip(sample["rect"].as_array().unwrap()) {
+                    // Whole pixels here, scaled actor transforms in GNOME; the
+                    // settled card is already up to 1.4 px from GNOME's.
+                    assert!(
+                        (f64::from(ours) - number(gnome)).abs() <= 2.25,
+                        "{name} {t} ms: {drawn:?}, GNOME {}",
+                        sample["rect"]
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn neighbouring_cards_carry_their_windows_through_the_transition() {
+        // Every neighbour comes from its own workspace pitch, whichever
+        // side or axis it is on, with its windows in place on it.
+        let windows = [
+            win(1, 0, 320, 182, 640, 420),
+            win(2, 2, 320, 182, 640, 420),
+            // A strip column past the right screen edge.
+            win(3, 2, 1400, 182, 640, 420),
+        ];
+        for mode in [
+            crate::windows::SessionMode::Gnome,
+            crate::windows::SessionMode::Scroll,
+        ] {
+            let open = layout_directed(
+                output(),
+                32,
+                &[0, 1, 2],
+                1,
+                &windows,
+                true,
+                Arrangement::of(mode, false),
+            );
+            let start = transition(&open, 1e-9, output(), 32, &windows);
+            let active = start.cards.iter().find(|c| c.active).unwrap().rect;
+            for (window, workspace, side, at) in
+                [(1, 0, -1, 320.0), (2, 2, 1, 320.0), (3, 2, 1, 1400.0)]
+            {
+                let card = start
+                    .cards
+                    .iter()
+                    .find(|c| c.workspace == workspace)
+                    .unwrap();
+                assert_eq!((card.rect.size.w, card.rect.size.h), (1203, 722));
+                let (from, to) = (center(active), center(card.rect));
+                let expected = match open.axis {
+                    WorkspaceAxis::Row => (side * (1280 + WORKSPACE_SPACING), 0),
+                    WorkspaceAxis::Column => (0, side * (768 + WORKSPACE_SPACING)),
+                };
+                assert!(
+                    (to.x - from.x - f64::from(expected.0)).abs() <= 1.0
+                        && (to.y - from.y - f64::from(expected.1)).abs() <= 1.0,
+                    "{mode:?} {side}: {from:?} to {to:?}"
+                );
+                let preview = start
+                    .previews
+                    .iter()
+                    .find(|p| p.id == window && p.clip == Some(card.rect))
+                    .unwrap();
+                assert_eq!(preview.alpha, 1.0);
+                assert!((preview.scale - INACTIVE_SCALE).abs() < 0.002);
+                let x = f64::from(card.rect.loc.x) + at * INACTIVE_SCALE;
+                let y = f64::from(card.rect.loc.y) + 150.0 * INACTIVE_SCALE;
+                assert!((preview.exact.loc.x - x).abs() < 1.5, "{preview:?}");
+                assert!((preview.exact.loc.y - y).abs() < 1.0, "{preview:?}");
+                assert!((preview.exact.size.w - 640.0 * INACTIVE_SCALE).abs() < 1.5);
+            }
+        }
+    }
+
     #[test]
     fn transition_frames_keep_each_cards_settled_size() {
         let windows = [win(1, 0, 320, 182, 640, 420), win(2, 1, 320, 182, 640, 420)];
@@ -3226,14 +3405,15 @@ mod tests {
         assert!(half.thumbnails[0].rect.loc.y < open.thumbnails[0].rect.loc.y);
         let neighbor = half.cards.iter().find(|c| !c.active).unwrap();
         let destination = open.cards.iter().find(|c| !c.active).unwrap();
-        assert_eq!(neighbor.alpha, 0.5);
+        // GNOME never fades a neighbouring workspace, only the strip.
+        assert_eq!(neighbor.alpha, 1.0);
         assert!(neighbor.rect.loc.x > destination.rect.loc.x);
         let neighbor_preview = half
             .previews
             .iter()
             .find(|p| p.id == 2 && p.rect.loc.x > 1000)
             .unwrap();
-        assert_eq!(neighbor_preview.alpha, 0.5);
+        assert_eq!(neighbor_preview.alpha, 1.0);
         let fill = thumbnail_decor(&half, BLUE)[0].0;
         assert!(fill[0] > 34.0 / 255.0 && fill[0] < 70.0 / 255.0);
         assert_eq!(transition(&open, 1.0, output(), 32, &windows), open);
@@ -3469,7 +3649,10 @@ mod tests {
         let rect =
             |cards: &[WorkspaceCard], w| cards.iter().find(|c| c.workspace == w).unwrap().rect;
         for w in [0, 2] {
-            assert_eq!(rect(&opening.cards, w).loc.x, rect(&l.cards, w).loc.x);
+            // Centered on the column while it shrinks into place.
+            let (now, settled) = (rect(&opening.cards, w), rect(&l.cards, w));
+            assert!((center(now).x - center(settled).x).abs() <= 1.0);
+            assert!(now.size.w > settled.size.w);
         }
         assert!(rect(&opening.cards, 0).loc.y < rect(&l.cards, 0).loc.y);
         assert!(rect(&opening.cards, 2).loc.y > rect(&l.cards, 2).loc.y);
@@ -4141,7 +4324,7 @@ mod tests {
         let mut motion = OverviewMotion::default();
         opened(&mut motion);
         motion.step_scene(0.0, &at(0), cues(false, false), None, AWAY);
-        motion.scroll_begin(0, strip.clone(), 0);
+        motion.scroll_begin(0, strip.clone(), 0, TOUCHPAD_BASE_WIDTH);
         // The strip follows the fingers, 400 units a workspace.
         motion.scroll_update(10, 200.0);
         assert_eq!(motion.workspace_scroll(), Some((&strip[..], 0.5)));
@@ -4158,7 +4341,7 @@ mod tests {
         // 180 units over 60 ms: 3 units/ms projects from 0.45 past 1.5,
         // so the release crosses two workspaces in one ease
         // (1.55 / (3 / 400) * 3 = 620 ms, under 400 * log2(3)).
-        motion.scroll_begin(1000, strip.clone(), 0);
+        motion.scroll_begin(1000, strip.clone(), 0, TOUCHPAD_BASE_WIDTH);
         for i in 1..=6 {
             motion.scroll_update(1000 + 10 * i, 30.0);
         }
@@ -4181,7 +4364,7 @@ mod tests {
         motion.step_scene(0.0, &resting(&motion), cues(false, false), None, AWAY);
         assert!(motion.diagnostics()["morph"].is_null());
         // Fingers back down mid-ease catch the strip where it is drawn.
-        motion.scroll_begin(2000, strip.clone(), 2);
+        motion.scroll_begin(2000, strip.clone(), 2, TOUCHPAD_BASE_WIDTH);
         assert!((motion.workspace_scroll().unwrap().1 - mid).abs() < 1e-9);
         motion.scroll_update(2010, 0.0);
         assert_eq!(motion.scroll_end(2400, false, FULL), Some(2));
@@ -4190,10 +4373,58 @@ mod tests {
         assert_eq!(motion.workspace_scroll(), None);
         assert!(motion.diagnostics()["morph"].is_null());
         // Animations off: the release lands at once.
-        motion.scroll_begin(3000, strip.clone(), 2);
+        motion.scroll_begin(3000, strip.clone(), 2, TOUCHPAD_BASE_WIDTH);
         motion.scroll_update(3010, -400.0);
         assert_eq!(motion.scroll_end(3500, false, OFF), Some(1));
         assert_eq!(motion.workspace_scroll().unwrap().1, 1.0);
+    }
+
+    #[test]
+    fn a_vertical_overview_swipe_takes_300_units_a_workspace() {
+        use crate::touchpad_swipe::TOUCHPAD_BASE_HEIGHT;
+        let windows = [win(1, 0, 320, 182, 640, 420), win(2, 1, 320, 182, 640, 420)];
+        let strip = vec![0, 1, 2, 3];
+        let at = |workspace| {
+            layout_directed(
+                output(),
+                32,
+                &strip,
+                workspace,
+                &windows,
+                false,
+                Arrangement::of(SessionMode::Scroll, false),
+            )
+        };
+        // 150 units hold the column half way, where sideways needs 200.
+        for (distance, travel) in [(TOUCHPAD_BASE_HEIGHT, 150.0), (TOUCHPAD_BASE_WIDTH, 200.0)] {
+            let mut motion = OverviewMotion::default();
+            opened(&mut motion);
+            motion.step_scene(0.0, &at(0), cues(false, false), None, AWAY);
+            motion.scroll_begin(0, strip.clone(), 0, distance);
+            motion.scroll_update(10, travel);
+            assert_eq!(motion.workspace_scroll(), Some((&strip[..], 0.5)));
+            let held = motion.resting(0, false, |w, _| at(w));
+            assert_eq!(held, blend(&at(0), &at(1), 0.5));
+            let rect = |l: &OverviewLayout| {
+                let card = l.cards.iter().find(|c| c.workspace == 0);
+                card.unwrap().rect
+            };
+            assert!(rect(&held).loc.y < rect(&at(0)).loc.y);
+        }
+        // The sideways test's flick (180 units over 60 ms) starts from 0.6
+        // here, not 0.45, and its release keeps the fingers' speed at the
+        // same 300 units: 1.4 / (3 / 300) * 3 = 420 ms.
+        let mut motion = OverviewMotion::default();
+        opened(&mut motion);
+        motion.scroll_begin(1000, strip.clone(), 0, TOUCHPAD_BASE_HEIGHT);
+        for i in 1..=6 {
+            motion.scroll_update(1000 + 10 * i, 30.0);
+        }
+        assert!((motion.workspace_scroll().unwrap().1 - 0.6).abs() < 1e-9);
+        assert_eq!(motion.scroll_end(1060, false, FULL), Some(2));
+        let release = &motion.diagnostics()["scroll_release"];
+        let duration = release["duration_ms"].as_f64().unwrap();
+        assert!((duration - 420.0).abs() < 1e-6, "{duration}");
     }
 
     #[test]
@@ -4214,7 +4445,7 @@ mod tests {
             let mut motion = OverviewMotion::default();
             opened(&mut motion);
             motion.step_scene(0.0, &at(0), cues(false, false), None, AWAY);
-            motion.scroll_begin(0, strip.clone(), 0);
+            motion.scroll_begin(0, strip.clone(), 0, TOUCHPAD_BASE_WIDTH);
             motion.scroll_update(10, travel);
             motion.resting(0, false, |w, _| at(w))
         };
@@ -4495,19 +4726,18 @@ mod tests {
         let windows = [win(1, 0, 320, 182, 640, 420), win(2, 1, 320, 182, 640, 420)];
         let open = layout(output(), 32, &[0, 1], 0, &windows);
         let mid = transition(&open, 0.4, output(), 32, &windows);
-        for card in mid
-            .cards
-            .iter()
-            .filter(|c| !c.active)
-            .chain(&mid.thumbnails)
-        {
+        // Only the thumbnails strip fades; neighbouring cards slide in opaque.
+        assert_eq!(mid.thumbnails.len(), 3);
+        for card in &mid.thumbnails {
             assert!(card.alpha < 1.0, "{card:?}");
         }
-        assert!(mid
+        let strip: Vec<_> = mid
             .previews
             .iter()
-            .filter(|p| !p.active)
-            .all(|p| p.alpha < 1.0));
+            .filter(|p| in_thumbnail(&mid, p))
+            .collect();
+        assert_eq!(strip.len(), 2);
+        assert!(strip.iter().all(|p| p.alpha < 1.0));
         let mut motion = OverviewMotion::default();
         opened(&mut motion);
         motion.step_scene(0.0, &open, cues(false, false), None, AWAY);

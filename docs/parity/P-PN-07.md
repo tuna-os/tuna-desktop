@@ -12,6 +12,7 @@
 - proof:G-WELCOME-ONCE
 - proof:G-WELCOME-TOUR
 - proof:G-WELCOME-NO-TOUR
+- cargo:the_welcome_dialog_holds_the_keyboard_over_the_startup_overview
 - cargo:versions_compare_like_gnome_shell
 - cargo:dialog_is_due_until_the_shell_has_shown_it
 - cargo:os_name_follows_os_info
@@ -20,3 +21,4 @@
 
 Implemented in #1196 (`crates/shell-gtk/src/welcome.rs`, `scripts/lib/tuna-welcome-proof.sh`, `--welcome-only`) following gnome-shell 51 `js/ui/welcomeDialog.js:18-69` and `main.js:362,379-385`.
 The nested proof restarts the shell under the supervisor for each case against a stub gnome-tour.
+The fresh session starts in the overview, as a login does: the dialog holds the keyboard over it and Escape is its Skip (#2530).

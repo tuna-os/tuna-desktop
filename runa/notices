@@ -119,6 +119,28 @@ agent click 640,85 >/dev/null
 check "a click goes to it" in_front org.tuna.Ready
 check "and takes the notification away" hides "“Long Task” is ready"
 
+notify() {
+    agent run gdbus call --session --dest org.freedesktop.Notifications \
+        --object-path /org/freedesktop/Notifications \
+        --method org.freedesktop.Notifications.Notify \
+        Chat 0 "" "$1" "Are you there?" "['yes', 'Say yes to $1']" "$2" 0 >/dev/null
+}
+hints="'urgency': <byte 2>"
+notify Ada "{$hints}"
+check "a message has its button" shows 'button "Say yes to Ada"'
+agent click 'Say yes to Ada' >/dev/null
+check "which takes the message away" hides 'Say yes to Ada'
+notify Radio "{$hints, 'resident': <true>}"
+check "one that stays has it too" shows 'button "Say yes to Radio"'
+agent click 'Say yes to Radio' >/dev/null
+sleep 1
+check "and stays" shows 'button "Say yes to Radio"'
+agent click "Date and Time" >/dev/null
+check "the list opens" shows 'button "Next month"'
+check "with the one that stays" shows Radio
+check "and without the other" hides Ada
+agent key Escape >/dev/null
+
 sound() { agent run gsettings set org.gnome.desktop.sound allow-volume-above-100-percent "$1"; }
 volume() { agent run wpctl get-volume @DEFAULT_AUDIO_SINK@ | grep -q "$1"; }
 if command -v pipewire >/dev/null && command -v wireplumber >/dev/null; then

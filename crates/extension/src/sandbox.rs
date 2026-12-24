@@ -25,6 +25,8 @@ use std::os::fd::AsRawFd;
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 
+use serde::{Deserialize, Serialize};
+
 use crate::manifest::Manifest;
 
 const SYS_CREATE_RULESET: libc::c_long = 444;
@@ -53,7 +55,8 @@ const SYSTEM_READ: &[&str] = &[
 const DEV_WRITE: &[&str] = &["/dev/null"];
 
 /// What became of the manifest's `dbus-talk`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum Dbus {
     /// Not declared: the buses are not filtered.
     #[default]
@@ -65,7 +68,7 @@ pub enum Dbus {
 }
 
 /// What containment an extension launched with.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct Status {
     /// Filesystem rules are in force.
     pub filesystem: bool,
@@ -479,7 +482,10 @@ mod tests {
         };
 
         let power = load("org.tuna.extensions.PowerStatus");
-        assert!(power.sandbox.as_ref().is_some_and(|s| s.is_empty()));
+        let needs = power.sandbox.as_ref().unwrap();
+        assert!(needs.fs_read.is_empty());
+        assert!(needs.fs_write.is_empty());
+        assert!(needs.net_connect.is_empty());
         assert!(plan(&power, &lookup).ports.is_empty());
 
         let syncthing = load("org.tuna.extensions.Syncthing");
@@ -491,7 +497,7 @@ mod tests {
         // The API key is never read (#1657), so its directory stays shut.
         assert!(!grants(&p, &home.join(".config/syncthing"), false));
 
-        // Their settings, and D-Bus, which Landlock does not filter.
+        // Their settings; the rest goes over D-Bus.
         for id in ["org.tuna.extensions.Valent", "org.tuna.extensions.BudsLink"] {
             let m = load(id);
             assert!(m.sandbox.is_some(), "{id} declares [sandbox]");
@@ -502,6 +508,28 @@ mod tests {
             for write in [false, true] {
                 assert!(!grants(&p, &home, write), "{id}");
             }
+        }
+
+        // The bus names each may talk to. Syncthing runs `systemctl
+        // --user`, whose socket `dbus-talk` would close.
+        for (id, names) in [
+            ("PowerStatus", Some(&["org.gnome.SessionManager"][..])),
+            (
+                "Valent",
+                Some(&["org.tunaos.valent", "ca.andyholmes.Valent"][..]),
+            ),
+            (
+                "BudsLink",
+                Some(&["org.bluez", "io.github.maniacx.BudsLink"][..]),
+            ),
+            ("Syncthing", None),
+        ] {
+            let needs = load(&format!("org.tuna.extensions.{id}")).sandbox.unwrap();
+            let declared = needs
+                .dbus_talk
+                .as_ref()
+                .map(|talk| talk.iter().map(String::as_str).collect::<Vec<_>>());
+            assert_eq!(declared.as_deref(), names, "{id}");
         }
         let _ = std::fs::remove_dir_all(&base);
     }

@@ -14,16 +14,23 @@
 //!   inventory uses. Each output renders when its previous page flip
 //!   completed (vblank), so frames are paced by the display. Connectors
 //!   for lease (non-desktop ones, [`lease`]) stay off the desktop.
-//! - **Input**: libinput on the session's seat. Relative pointer motion
+//! - **Input**: libinput on the session's seat, on the main loop or, with
+//!   `TUNA_HW_CURSOR=1`, on a thread ([`input_thread`]). Relative pointer motion
 //!   is accumulated here and clamped to the output union, so the window
 //!   manager keeps receiving absolute positions like the nested backend.
 //!
 //! The compositor draws the pointer itself on top of each frame
 //! (`crate::cursor::draw`, called from `runtime.rs`): cursor themes,
 //! requested shapes and client cursor surfaces. With `TUNA_HW_CURSOR=1` a
-//! KMS cursor plane shows it instead where it can ([`cursor_plane`]), still
-//! moved from the main loop; [`cursor_thread::SharedPointer`] mirrors the
-//! position for the cursor thread (#1931, ADR 0015) that will move it.
+//! KMS cursor plane shows it instead where it can ([`cursor_plane`]), and
+//! the input thread moves it, so it follows the hand while the main loop
+//! stalls ([`cursor_thread::SharedPointer`], #1931, ADR 0015).
+//!
+//! With `TUNA_DIRECT_SCANOUT=1` an output that shows nothing but one opaque
+//! fullscreen client buffer scans that buffer out instead of compositing it
+//! ([`direct_scanout`], #1045). With `TUNA_VRR=1` an output that shows
+//! nothing but one fullscreen window uses variable refresh rate ([`vrr`],
+//! #2659).
 
 use smithay::backend::allocator::gbm::{GbmAllocator, GbmBufferFlags, GbmDevice};
 use smithay::backend::allocator::Fourcc;
@@ -42,18 +49,22 @@ use smithay::reexports::drm::control::{
 };
 use smithay::reexports::input::Libinput;
 use smithay::reexports::rustix::fs::OFlags;
+use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
 use smithay::utils::{DeviceFd, Logical, Physical, Point, Rectangle, Size};
 use std::time::Duration;
 
 use self::input_event::{over_stage, relative_motion_inputs, DeviceId, InputRecord, SourceEvent};
 use crate::windows::ManagerInput;
 
+pub mod async_flip;
 pub mod color;
 pub mod cursor_plane;
 pub mod cursor_thread;
 pub mod devices;
+pub mod direct_scanout;
 pub mod input_drain;
 pub mod input_event;
+pub mod input_thread;
 pub mod lease;
 pub mod libinput;
 pub mod libwacom;
@@ -61,6 +72,7 @@ pub mod main_loop_stall;
 pub mod privacy;
 pub mod tablet;
 pub mod touch;
+pub mod vrr;
 
 /// Scanout surface type: GBM buffers on the DRM device, each queued
 /// frame carrying the presentation feedback and frame callbacks of what
@@ -79,8 +91,12 @@ pub struct PageFlip {
     pub time: Option<std::time::Duration>,
     /// Kernel vblank sequence.
     pub sequence: u64,
-    /// The output's refresh interval.
+    /// The output's refresh interval, the shortest one if it `varies`.
     pub refresh: std::time::Duration,
+    /// The frame was committed with variable refresh rate (#2659).
+    pub varies: bool,
+    /// The surface trees it shows, if it `varies`.
+    pub shows: Vec<WlSurface>,
 }
 
 /// One connector with a CRTC.
@@ -115,6 +131,8 @@ pub struct DrmOutput {
     pub transform: u32,
     /// Lit; GNOME Settings switched it off when false (#340).
     pub enabled: bool,
+    /// Switched off and offered for DRM lease ([`lease`]).
+    for_lease: bool,
     /// The connector leading the mirrored logical monitor this output
     /// clones (same region, scale and mode size); not a wl_output.
     pub mirror_of: Option<String>,
@@ -134,9 +152,7 @@ pub struct DrmOutput {
     /// When the frame now in flight (or last flipped) started rendering.
     pub render_started: Option<std::time::Instant>,
     /// When its last page flip completed.
-    flipped_at: Option<std::time::Instant>,
-    /// Kernel vblank timestamp of its last completed page flip.
-    kernel_flipped_at: Option<std::time::Duration>,
+    last_flip: crate::frame_timing::LastFlip,
     /// Its flips complete without waiting for a vblank.
     flips_at_once: bool,
     pacing_logged: bool,
@@ -163,6 +179,13 @@ pub struct DrmOutput {
     pub tint_fallback: bool,
     /// The CRTC's cursor plane, with `TUNA_HW_CURSOR=1` (#1931).
     pub(crate) cursor_plane: Option<cursor_plane::CursorPlane>,
+    /// Scans out fullscreen client buffers, with `TUNA_DIRECT_SCANOUT=1`
+    /// (#1045).
+    pub(crate) direct_scanout: Option<direct_scanout::DirectScanout>,
+    /// Variable refresh rate, with `TUNA_VRR=1` (#2659).
+    pub(crate) vrr: Option<vrr::Vrr>,
+    /// The surface trees of the last frame queued with it on.
+    vrr_shows: Vec<WlSurface>,
 }
 
 /// Mutter's mode spec of a kernel mode: resolution, refresh rate as
@@ -284,9 +307,99 @@ impl DrmOutput {
 
     fn reset_pacing(&mut self) {
         self.render_started = None;
-        self.flipped_at = None;
-        self.kernel_flipped_at = None;
+        self.last_flip = Default::default();
         self.paced_until = None;
+    }
+
+    /// The client buffer that can stand in for this frame of `scene`
+    /// ([`direct_scanout`]), tested on the plane.
+    pub(crate) fn client_frame(
+        &mut self,
+        gbm: &GbmDevice<DrmDeviceFd>,
+        renderer: &mut GlesRenderer,
+        magnifier: bool,
+        tinted: bool,
+        scene: direct_scanout::SceneView<'_>,
+    ) -> Option<direct_scanout::ClientFrame> {
+        let surface = self.surface.as_ref()?;
+        let conditions = direct_scanout::Conditions {
+            crtc_lit: self.last_frame.is_some() && !surface.surface().commit_pending(),
+            magnifier,
+            hdr: self.color_mode == crate::display_config::ColorMode::Bt2100,
+            tinted,
+        };
+        self.direct_scanout
+            .as_mut()?
+            .frame(surface, gbm, renderer, conditions, scene)
+    }
+
+    /// Decide variable refresh rate ([`vrr`]) for the frame about to be
+    /// queued, whose pass `scene` shows only `window`.
+    pub(crate) fn vrr_frame(
+        &mut self,
+        magnifier: bool,
+        signature: &crate::native_repaint::FrameSignature,
+        scene: usize,
+        window: Option<u64>,
+    ) {
+        let (Some(vrr), Some(surface)) = (&mut self.vrr, &self.surface) else {
+            return;
+        };
+        let conditions = vrr::Conditions {
+            crtc_lit: self.last_frame.is_some() && !surface.surface().commit_pending(),
+            magnifier,
+        };
+        vrr.frame(surface, vrr::plan(conditions, signature, scene, window));
+    }
+
+    /// A frame that shows the surface trees `roots` was queued.
+    pub(crate) fn vrr_queued(&mut self, roots: &[WlSurface]) {
+        if let Some(vrr) = &mut self.vrr {
+            vrr.queued();
+            self.vrr_shows.clear();
+            if vrr.varies() {
+                self.vrr_shows.extend_from_slice(roots);
+            }
+        }
+    }
+
+    /// What the output shows with variable refresh rate, nothing without.
+    fn varying_roots(&self) -> &[WlSurface] {
+        if self.refresh_varies() {
+            &self.vrr_shows
+        } else {
+            &[]
+        }
+    }
+
+    /// The frame's commit failed.
+    pub(crate) fn vrr_commit_failed(&mut self, error: &str) {
+        if let (Some(vrr), Some(surface)) = (&mut self.vrr, &self.surface) {
+            vrr.commit_failed(surface, error);
+        }
+    }
+
+    /// Turn variable refresh rate off outside a frame.
+    fn reset_vrr(&mut self, off: vrr::Off) {
+        if let Some(vrr) = &mut self.vrr {
+            vrr.reset(self.surface.as_ref(), off);
+        }
+    }
+
+    /// Whether the last queued frame was committed with variable refresh rate.
+    pub(crate) fn refresh_varies(&self) -> bool {
+        self.vrr.as_ref().is_some_and(|vrr| vrr.varies())
+    }
+
+    /// Show `pointer` on the CRTC's cursor plane, if the environment asks.
+    fn attach_cursor_plane(
+        &mut self,
+        drm: &DrmDevice,
+        gbm: &GbmDevice<DrmDeviceFd>,
+        pointer: &cursor_thread::SharedPointer,
+    ) {
+        self.cursor_plane =
+            cursor_plane::CursorPlane::from_env(&self.name, drm, gbm, self.crtc, pointer);
     }
 
     /// Take the pointer off the cursor plane: the CRTC goes off, changes
@@ -294,6 +407,15 @@ impl DrmOutput {
     fn reset_cursor_plane(&mut self) {
         if let Some(plane) = &mut self.cursor_plane {
             plane.reset();
+        }
+    }
+
+    /// Nothing this output drew is known to be on screen any more: another
+    /// VT owns it, scanout was reset or the CRTC turned off.
+    fn reset_scanout(&mut self) {
+        self.scanout_lock.reset();
+        if let Some(direct) = &mut self.direct_scanout {
+            direct.stopped();
         }
     }
 
@@ -306,6 +428,7 @@ impl DrmOutput {
         // Before the CRTC: the kernel refuses to disable one whose cursor
         // plane still has a framebuffer.
         self.reset_cursor_plane();
+        self.reset_vrr(vrr::Off::OutputOff);
         for flip in self.surface_mut().discard_pending_frames() {
             flip.discarded();
         }
@@ -320,9 +443,24 @@ impl DrmOutput {
         self.awaiting_configuration_commit = false;
         self.pending = false;
         self.reset_pacing();
-        self.scanout_lock.reset();
+        self.reset_scanout();
         self.last_frame = None;
         self.damage_tracker = None;
+    }
+
+    /// The monitor was for lease and is lit again: a lessee may have
+    /// changed connector and CRTC state, as another VT's owner may.
+    fn reclaim_from_lease(&mut self) {
+        if !std::mem::take(&mut self.for_lease) {
+            return;
+        }
+        if let Err(error) = self.surface().surface().reset_state() {
+            eprintln!(
+                "tuna-compositor: drm: {}: reading scanout state after leasing failed: {error}",
+                self.name
+            );
+        }
+        self.white_point.invalidate();
     }
 
     /// A frame in a new mode reached the hardware: the mode stays.
@@ -342,6 +480,8 @@ impl DrmOutput {
             return false;
         }
         self.mode_reverted = true;
+        self.reset_cursor_plane();
+        self.reset_vrr(vrr::Off::ModeChange);
         let old = old_mode.unwrap_or_else(|| self.surface().pending_mode());
         if let Some(mode) = old_color {
             if let Err(error) = self.stage_color_mode(mode) {
@@ -603,7 +743,14 @@ fn discover_output(
         eprintln!("tuna-compositor: drm: {name} colour reset: {error}");
         white_point.invalidate();
     }
-    let cursor_plane = cursor_plane::CursorPlane::from_env(&name, drm, gbm, crtc);
+    let direct_scanout = direct_scanout::DirectScanout::from_env(&name, || {
+        use smithay::backend::renderer::ImportDma;
+        direct_scanout::tranche_formats(
+            renderer.dmabuf_formats(),
+            &surface.surface().plane_info().formats,
+        )
+    });
+    let vrr = vrr::Vrr::from_env(&name, &surface, handle);
     let privacy = privacy::discover(drm, handle);
     let (mm_w, mm_h) = info.size().unwrap_or((0, 0));
     let output = Output::new(
@@ -648,6 +795,7 @@ fn discover_output(
         scale: 1.0,
         transform: 0,
         enabled: true,
+        for_lease: false,
         mirror_of: None,
         rollback_mode: None,
         rollback_color_mode: None,
@@ -655,8 +803,7 @@ fn discover_output(
         mode_reverted: false,
         pending: false,
         render_started: None,
-        flipped_at: None,
-        kernel_flipped_at: None,
+        last_flip: Default::default(),
         flips_at_once: false,
         pacing_logged: false,
         paced_until: None,
@@ -672,7 +819,10 @@ fn discover_output(
         white_point,
         privacy,
         tint_fallback: false,
-        cursor_plane,
+        cursor_plane: None,
+        direct_scanout,
+        vrr,
+        vrr_shows: Vec::new(),
     }))
 }
 
@@ -685,18 +835,17 @@ pub struct DrmBackend {
     /// GLES renderer on the device's EGL display.
     pub(crate) renderer: Option<GlesRenderer>,
     egl_display: EGLDisplay,
-    gbm: GbmDevice<DrmDeviceFd>,
+    pub(crate) gbm: GbmDevice<DrmDeviceFd>,
     pub(crate) reset_monitor: crate::gpu_reset::ResetMonitor,
     pub(crate) reset_injection: crate::gpu_reset::ProofResetInjection,
     pub(crate) pending_gpu_reset: Option<crate::gpu_reset::ResetStatus>,
     keep_scanout_mapped: bool,
     /// Lit outputs, primary first.
     pub outputs: Vec<DrmOutput>,
-    /// libinput context, suspended while the session is paused.
-    pub libinput: Libinput,
-    /// Drains libinput's queue on the next dispatch: what `resume` queued
-    /// (the devices present again) does not make its fd readable.
-    input_drain: calloop::ping::Ping,
+    /// libinput on the main loop or its own thread, suspended while the
+    /// session is paused. Carries out what `devices` and `tablets` ask of
+    /// their devices.
+    input: input_thread::InputControl,
     /// Whether the session currently owns the VT.
     pub active: bool,
     sleep_reset_pending: bool,
@@ -707,7 +856,8 @@ pub struct DrmBackend {
     wake_scanout_blocked: bool,
     wake_event_traces: u8,
     pointer: Point<f64, Logical>,
-    /// Position mirror for the cursor thread (#1931).
+    /// The pointer as the cursor planes show it, which the input thread
+    /// moves too (#1931).
     shared_pointer: cursor_thread::SharedPointer,
     corner_pressure: crate::corner_pressure::CornerPressure,
     /// Dash to Dock's pressure barriers, and the outputs whose hidden
@@ -721,8 +871,6 @@ pub struct DrmBackend {
     /// The input devices present, for GNOME's touchpad and mouse settings
     /// (#60) and the keyboards' lock LEDs.
     devices: devices::SeatDevices,
-    /// Carries out what `devices` asks of them. Shared with `input`.
-    device_table: devices::SharedDeviceTable,
     /// Mutter's seat touch-mode and the last pointing device, for the
     /// on-screen keyboard's auto-show (#349).
     touch_mode: crate::osk::TouchMode,
@@ -770,9 +918,9 @@ pub struct DrmSources {
     pub session: LibSeatSessionNotifier,
     /// VBlank and device errors.
     pub drm: DrmDeviceNotifier,
-    /// Input events; drains what libinput queued for the devices already
-    /// present on the loop's first dispatch.
-    pub input: input_drain::Draining<input_drain::LibinputSource>,
+    /// Input events, from libinput on the main loop or on its own thread.
+    /// Those of the devices already present come first.
+    pub input: input_thread::InputSource<LibSeatSession>,
     /// DRM device `change` uevents (privacy screen hw-state, #356);
     /// `None` when udev cannot be monitored.
     pub udev: Option<smithay::backend::udev::UdevBackend>,
@@ -1035,7 +1183,7 @@ impl DrmBackend {
                     output.recovery_hdr = false;
                     output.pending = false;
                     output.reset_pacing();
-                    output.scanout_lock.reset();
+                    output.reset_scanout();
                     output.last_frame = None;
                     output.damage_tracker = None;
                 }
@@ -1067,6 +1215,7 @@ impl DrmBackend {
             // Before the CRTC, as in `switch_off`: the reset must not find
             // the cursor plane still holding a framebuffer.
             output.reset_cursor_plane();
+            output.reset_vrr(vrr::Off::OutputOff);
             if let Some(mut surface) = output.surface.take() {
                 if output.recovery_mode.is_none() {
                     output.recovery_mode = Some(surface.pending_mode());
@@ -1082,7 +1231,7 @@ impl DrmBackend {
             output.recovery_hdr |= output.hdr_buffer.take().is_some();
             output.pending = false;
             output.reset_pacing();
-            output.scanout_lock.reset();
+            output.reset_scanout();
             output.last_frame = None;
             output.damage_tracker = None;
         }
@@ -1110,28 +1259,43 @@ impl DrmBackend {
             .collect()
     }
 
-    /// The CRTCs and primary planes the desktop outputs own, which the
-    /// lease device never leases.
-    pub fn desktop_resources(&self) -> (Vec<crtc::Handle>, Vec<control::plane::Handle>) {
-        (
-            self.outputs.iter().map(|o| o.crtc).collect(),
-            self.outputs.iter().map(|o| o.surface().plane()).collect(),
-        )
+    /// What the outputs keep from leases and offer for lease.
+    pub fn lease_desktop(&self) -> lease::Desktop {
+        self.lease_desktop_after(&[])
+    }
+
+    /// [`lease_desktop`](Self::lease_desktop) once `layouts` apply.
+    pub fn lease_desktop_after(
+        &self,
+        layouts: &[crate::display_config::OutputLayout],
+    ) -> lease::Desktop {
+        lease::Desktop::new(self.outputs.iter().map(|out| {
+            let (lit, for_lease) = layouts
+                .iter()
+                .find(|layout| layout.connector == out.name)
+                .map_or((out.enabled, out.for_lease), |layout| {
+                    (layout.enabled.is_some(), layout.for_lease)
+                });
+            lease::OutputResources {
+                connector: out.connector,
+                crtc: out.crtc,
+                plane: out.surface().plane(),
+                lit,
+                for_lease,
+            }
+        }))
     }
 
     /// The `wp_drm_lease_device_v1` global for this device (Mutter's
-    /// native backend only); it never leases the desktop's CRTCs and
-    /// primary planes.
+    /// native backend only).
     pub fn lease_device(
         &self,
         dh: &smithay::reexports::wayland_server::DisplayHandle,
     ) -> Result<lease::LeaseDevice, String> {
-        let (crtcs, planes) = self.desktop_resources();
         lease::LeaseDevice::new(
             dh,
             &self.drm,
-            crtcs,
-            planes,
+            self.lease_desktop(),
             lease::debug_lease_connectors(),
         )
     }
@@ -1184,6 +1348,7 @@ impl DrmBackend {
             .map_err(|e| err("drm resources")(e.to_string()))?;
         let mut used: Vec<crtc::Handle> = Vec::new();
         let mut outputs = Vec::new();
+        let shared_pointer = cursor_thread::SharedPointer::new((0.0, 0.0).into(), Vec::new());
         let lease_names = lease::debug_lease_connectors();
         let mut for_lease = 0usize;
         for handle in resources.connectors() {
@@ -1214,7 +1379,8 @@ impl DrmBackend {
                 &used,
                 keep_scanout_mapped,
             ) {
-                Ok(Some(output)) => {
+                Ok(Some(mut output)) => {
+                    output.attach_cursor_plane(&drm, &gbm, &shared_pointer);
                     used.push(output.crtc);
                     outputs.push(output);
                 }
@@ -1241,18 +1407,35 @@ impl DrmBackend {
         let layouts =
             crate::display_config::startup_layouts(stored.as_ref(), &connectors, fallback_scale);
 
-        let mut libinput = Libinput::new_with_udev(LibinputSessionInterface::from(session.clone()));
-        libinput
-            .udev_assign_seat(&seat)
-            .map_err(|()| DrmInitError(format!("libinput: cannot assign seat {seat}")))?;
-        // The devices already present are queued now, without making the
-        // fd readable: the draining source hands them over on the loop's
-        // first dispatch instead of at the first later input (Mutter's
-        // seat processes its events right after assigning it).
-        let input = input_drain::LibinputSource::new(libinput.clone());
-        let device_table = input.devices();
-        let (input, input_drain) = input_drain::Draining::new(input)
-            .map_err(|e| DrmInitError(format!("libinput: drain ping: {e}")))?;
+        let (input_control, input) =
+            if cursor_plane::enabled(std::env::var_os(cursor_plane::ENV).as_deref()) {
+                let (control, source) =
+                    input_thread::start(seat.clone(), session.clone(), shared_pointer.clone())
+                        .map_err(DrmInitError)?;
+                (
+                    input_thread::InputControl::Thread(control),
+                    input_thread::InputSource::Thread(source),
+                )
+            } else {
+                let mut libinput =
+                    Libinput::new_with_udev(LibinputSessionInterface::from(session.clone()));
+                libinput
+                    .udev_assign_seat(&seat)
+                    .map_err(|()| DrmInitError(format!("libinput: cannot assign seat {seat}")))?;
+                // The devices already present are queued now, without making
+                // the fd readable: the draining source hands them over on
+                // the loop's first dispatch instead of at the first later
+                // input (Mutter's seat processes its events right after
+                // assigning it). The input thread's loop does the same.
+                let source = input_drain::LibinputSource::new(libinput.clone());
+                let devices = source.devices();
+                let (source, drain) = input_drain::Draining::new(source)
+                    .map_err(|e| DrmInitError(format!("libinput: drain ping: {e}")))?;
+                (
+                    input_thread::InputControl::on_loop(libinput, devices, drain),
+                    input_thread::InputSource::OnLoop(source),
+                )
+            };
         let mut backend = Self {
             session,
             drm,
@@ -1264,8 +1447,7 @@ impl DrmBackend {
             pending_gpu_reset: None,
             keep_scanout_mapped,
             outputs,
-            libinput,
-            input_drain,
+            input: input_control,
             active: true,
             sleep_reset_pending: false,
             powered_off: false,
@@ -1273,10 +1455,9 @@ impl DrmBackend {
             wake_scanout_blocked: false,
             wake_event_traces: 0,
             pointer: (0.0, 0.0).into(),
-            shared_pointer: cursor_thread::SharedPointer::new((0.0, 0.0).into(), Vec::new()),
+            shared_pointer,
             vt_chord: VtChord::default(),
             devices: Default::default(),
-            device_table,
             touch_mode: Default::default(),
             input_settings: Default::default(),
             tablets: Default::default(),
@@ -1351,7 +1532,11 @@ impl DrmBackend {
     pub fn log_outputs(&self) {
         for out in &self.outputs {
             if !out.enabled {
-                eprintln!("tuna-compositor: drm: connector {} switched off", out.name);
+                eprintln!(
+                    "tuna-compositor: drm: connector {} switched off{}",
+                    out.name,
+                    if out.for_lease { ", for lease" } else { "" }
+                );
                 continue;
             }
             eprintln!(
@@ -1386,7 +1571,10 @@ impl DrmBackend {
     /// renderer admission as startup. Replaced sinks cannot retain a cached
     /// HDR capability. Connectors now for lease leave the desktop; new ones
     /// are lit on a CRTC neither the desktop nor a lease (`leased_crtcs`)
-    /// holds. Runtime owns the stored/current/previous layout policy.
+    /// holds. A monitor whose own CRTC is leased is left alone while it is
+    /// connected: replacing it would switch the lessee's CRTC off, and the
+    /// lease's end is another device change. Runtime owns the
+    /// stored/current/previous layout policy.
     pub fn rescan_connectors(&mut self, leased_crtcs: &[crtc::Handle]) -> ConnectorChanges {
         let mut changes = ConnectorChanges::default();
         if !self.active || !self.drm.is_active() {
@@ -1412,6 +1600,9 @@ impl DrmBackend {
                             &self.lease_names,
                         )
                 });
+            if connected && !out.enabled && leased_crtcs.contains(&out.crtc) {
+                return true;
+            }
             let edid = connected
                 .then(|| color::connector_edid(&self.drm, out.connector))
                 .flatten();
@@ -1483,6 +1674,7 @@ impl DrmBackend {
                     {
                         output.output = protocol.clone();
                     }
+                    output.attach_cursor_plane(drm, gbm, &self.shared_pointer);
                     used.push(output.crtc);
                     changes.added.push(output.name.clone());
                     self.outputs.push(output);
@@ -1575,7 +1767,12 @@ impl DrmBackend {
             let out = &mut self.outputs[*index];
             let old = out.surface().pending_mode();
             let old_color = out.color_mode;
-            tested.push((*index, old, old_color));
+            // Before the tests, which then see what the next frame commits.
+            // The frame after it decides again, also if a test refuses.
+            out.reset_vrr(vrr::Off::ModeChange);
+            let was_for_lease = out.for_lease;
+            out.reclaim_from_lease();
+            tested.push((*index, old, old_color, was_for_lease));
             let result = out
                 .stage_color_mode(enabled.color_mode)
                 .and_then(|()| {
@@ -1589,8 +1786,9 @@ impl DrmBackend {
                         .map_err(|error| error.to_string())
                 });
             if let Err(error) = result {
-                for (index, old, old_color) in tested.into_iter().rev() {
+                for (index, old, old_color, was_for_lease) in tested.into_iter().rev() {
                     let output = &mut self.outputs[index];
+                    output.for_lease = was_for_lease;
                     if let Err(rollback_error) = output.stage_color_mode(old_color).and_then(|()| {
                         output
                             .surface_mut()
@@ -1613,21 +1811,22 @@ impl DrmBackend {
             self.outputs[index].hdr_buffer = Some(buffer);
         }
         // Commit phase.
-        for (index, target) in plan {
+        for ((index, target), requested) in plan.into_iter().zip(layouts) {
             let out = &mut self.outputs[index];
             let Some((layout, mode)) = target else {
                 out.switch_off();
+                out.for_lease = requested.for_lease;
                 continue;
             };
-            let replaced = tested.iter().find(|(i, _, _)| *i == index);
-            out.rollback_mode = replaced.map(|(_, mode, _)| *mode);
-            out.rollback_color_mode = replaced.map(|(_, _, color)| *color);
+            let replaced = tested.iter().find(|(i, ..)| *i == index);
+            out.rollback_mode = replaced.map(|(_, mode, ..)| *mode);
+            out.rollback_color_mode = replaced.map(|(_, _, color, _)| *color);
             out.awaiting_configuration_commit = true;
             out.reset_cursor_plane();
             if !out.enabled {
                 out.surface_mut().reset_buffers();
                 out.pending = false;
-                out.scanout_lock.reset();
+                out.reset_scanout();
             }
             out.reset_pacing();
             out.color_mode = layout.color_mode;
@@ -1681,6 +1880,14 @@ impl DrmBackend {
     /// change: the runtime republishes the display state when it moves.
     pub fn layout_generation(&self) -> u64 {
         self.layout_generation
+    }
+
+    /// The layout the next [`take_mode_reverted`](Self::take_mode_reverted)
+    /// restores, if any.
+    pub fn layout_to_restore(&self) -> Option<&[crate::display_config::OutputLayout]> {
+        self.rollback_layout
+            .as_deref()
+            .filter(|_| self.outputs.iter().any(|out| out.mode_reverted))
     }
 
     /// Whether a refused commit restored an output's previous mode
@@ -1864,6 +2071,7 @@ impl DrmBackend {
                     color_mode: out.color_mode,
                     supported_color_modes: out.supported_color_modes().to_vec(),
                     privacy_screen: out.privacy.state(),
+                    for_lease: out.for_lease,
                 }
             })
             .collect();
@@ -2086,22 +2294,22 @@ impl DrmBackend {
                 self.active = false;
                 // Ctrl and Alt go up on the other VT, out of our sight.
                 self.vt_chord.session_paused();
-                self.libinput.suspend();
+                self.input.suspend();
+                // While the device may still take it.
+                for out in &mut self.outputs {
+                    out.reset_vrr(vrr::Off::VtSwitch);
+                }
                 self.drm.pause();
                 // Another VT owns the screen now.
                 for out in &mut self.outputs {
                     out.reset_cursor_plane();
-                    out.scanout_lock.reset();
+                    out.reset_scanout();
                 }
             }
             SessionEvent::ActivateSession => {
                 eprintln!("tuna-compositor: drm: session activated");
-                if self.libinput.resume().is_err() {
-                    eprintln!("tuna-compositor: drm: libinput resume failed");
-                }
-                // resume re-adds every device without making the fd
-                // readable; take them on the next dispatch.
-                self.input_drain.ping();
+                // This re-adds every device.
+                self.input.resume();
                 // Display power saving (#355) keeps every CRTC off across
                 // a VT switch: the next owner may have lit them.
                 if let Err(e) = self.drm.activate(self.outputs_disabled) {
@@ -2125,24 +2333,33 @@ impl DrmBackend {
                     out.surface_mut().reset_buffers();
                     out.pending = false;
                     out.reset_pacing();
-                    out.scanout_lock.reset();
+                    out.reset_scanout();
                     out.last_frame = None;
                     out.damage_tracker = None;
                     // Another VT owner may have changed the ramp
                     // (meta_onscreen_native_invalidate).
                     out.white_point.invalidate();
+                    if let Some(vrr) = &mut out.vrr {
+                        vrr.resumed(if out.enabled && !self.powered_off {
+                            vrr::Off::CrtcUnlit
+                        } else {
+                            vrr::Off::OutputOff
+                        });
+                    }
                 }
                 self.active = true;
                 self.privacy_resume();
                 if self.sleep_reset_pending {
-                    self.resume_from_sleep();
+                    // No lease outlives the session's pause.
+                    self.resume_from_sleep(&[]);
                 }
             }
         }
     }
 
     /// Recover scanout after real system sleep, independently of VT events.
-    pub fn resume_from_sleep(&mut self) {
+    /// The CRTCs in `leased` are their lessees'.
+    pub fn resume_from_sleep(&mut self, leased: &[crtc::Handle]) {
         self.wake_scanout_blocked = true;
         if !self.active {
             // Never program KMS off-seat; retain the wake until activation.
@@ -2153,7 +2370,7 @@ impl DrmBackend {
         eprintln!("tuna-compositor: drm: system wake scanout reset");
         let trace = std::env::var_os("TUNA_LOCK_TRACE").is_some();
         self.wake_event_traces = if trace { 2 } else { 0 };
-        if let Err(error) = self.retire_scanout(trace) {
+        if let Err(error) = self.retire_scanout(trace, leased) {
             eprintln!("tuna-compositor: drm: wake {error}");
             // An unsuccessful reset cannot retire old kernel completions.
             // Stay masked without submitting a frame whose feedback could
@@ -2177,8 +2394,9 @@ impl DrmBackend {
 
     /// Drop pending and queued flips, turn every CRTC off and drain the
     /// completions the disable commit retired. The next frame commits the
-    /// retained modes and surfaces again.
-    fn retire_scanout(&mut self, trace: bool) -> Result<(), String> {
+    /// retained modes and surfaces again. The CRTCs in `leased` stay as
+    /// their lessees set them.
+    fn retire_scanout(&mut self, trace: bool, leased: &[crtc::Handle]) -> Result<(), String> {
         // Pending and queued flips can be lost across S3. Drop both without
         // submitting an old queued scene or claiming presentation. Ordinary
         // frame_submitted() would submit queued_fb as a side effect.
@@ -2189,15 +2407,20 @@ impl DrmBackend {
             out.surface_mut().reset_buffers();
             out.pending = false;
             out.reset_pacing();
-            out.scanout_lock.reset();
+            out.reset_scanout();
             out.last_frame = None;
             out.damage_tracker = None;
             out.wake_trace = trace;
             out.reset_cursor_plane();
+            out.reset_vrr(vrr::Off::OutputOff);
         }
         // Reset actual connector/plane state too: an active VT does not imply
         // that the kernel restored its framebuffer.
-        let count = self.reset_kms()?;
+        let count = if leased.is_empty() {
+            self.reset_kms()?
+        } else {
+            self.clear_outputs()?
+        };
         if trace {
             eprintln!("tuna-compositor: drm: wake obsolete events drained={count}");
         }
@@ -2217,15 +2440,38 @@ impl DrmBackend {
         )
     }
 
+    /// [`reset_kms`](Self::reset_kms) for the lit outputs alone, while
+    /// leases hold other CRTCs of the device.
+    fn clear_outputs(&mut self) -> Result<usize, String> {
+        let outputs = &self.outputs;
+        reset_and_drain(
+            &mut self.drm,
+            |_| {
+                outputs
+                    .iter()
+                    .filter(|out| out.enabled)
+                    .try_for_each(|out| {
+                        out.surface()
+                            .surface()
+                            .clear()
+                            .map_err(|error| format!("{}: {error}", out.name))
+                    })
+            },
+            |drm| drm.receive_events().map(|events| events.count()),
+        )
+    }
+
     /// DisplayConfig `PowerSaveMode` left on (#355): no frame is submitted
     /// until [`power_on`](Self::power_on). With `disable_outputs` every
     /// CRTC turns off, as Mutter's `meta_kms_device_disable`; off-seat the
-    /// next activation does it.
-    pub fn power_off(&mut self, disable_outputs: bool) {
+    /// next activation does it. The CRTCs in `leased` stay on: they show
+    /// their lessees' content.
+    pub fn power_off(&mut self, disable_outputs: bool, leased: &[crtc::Handle]) {
         self.powered_off = true;
         if self.active {
             for out in &mut self.outputs {
                 out.reset_cursor_plane();
+                out.reset_vrr(vrr::Off::OutputOff);
             }
         }
         if !disable_outputs || self.outputs_disabled {
@@ -2235,7 +2481,7 @@ impl DrmBackend {
         if !self.active {
             return;
         }
-        if let Err(error) = self.retire_scanout(false) {
+        if let Err(error) = self.retire_scanout(false, leased) {
             eprintln!("tuna-compositor: drm: power save {error}");
             // Same recovery as an unsuccessful wake reset: never attach new
             // feedback to a flip the disable may not have retired.
@@ -2311,6 +2557,7 @@ impl DrmBackend {
                     }
                 };
                 out.pending = false;
+                let varies = out.refresh_varies();
                 if let Some(plane) = &mut out.cursor_plane {
                     plane.scanned_out();
                 }
@@ -2326,21 +2573,13 @@ impl DrmBackend {
                 };
                 let refresh = crate::frame_timing::refresh_of(&out.output);
                 let flipped = std::time::Instant::now();
-                let prev_instant = out.flipped_at.replace(flipped);
-                let prev_kernel = match time {
-                    Some(t) => out.kernel_flipped_at.replace(t),
-                    None => {
-                        out.kernel_flipped_at = None;
-                        None
-                    }
-                };
-                let interval = match (prev_kernel, time) {
-                    (Some(prev), Some(curr)) => curr.checked_sub(prev),
-                    _ => prev_instant.and_then(|prev| flipped.checked_duration_since(prev)),
-                };
+                let tearing = flip.as_ref().is_some_and(|flip| flip.tearing);
+                let interval = out.last_flip.completed(flipped, time, tearing);
                 (out.flips_at_once, out.paced_until) =
                     crate::frame_timing::pace_early_flip_interval(
-                        interval,
+                        // With variable refresh rate the interval says
+                        // nothing about waiting for a vblank.
+                        interval.filter(|_| !varies),
                         flipped,
                         out.render_started,
                         refresh,
@@ -2360,6 +2599,8 @@ impl DrmBackend {
                     time,
                     sequence,
                     refresh,
+                    varies,
+                    shows: out.varying_roots().to_vec(),
                 })
             }
             DrmEvent::Error(e) => {
@@ -2386,11 +2627,13 @@ impl DrmBackend {
                     self.closed_lids.retain(|lid| *lid != info.sysname);
                 }
                 let commands = self.devices.added(id, info.clone(), &self.input_settings);
-                self.device_table.borrow_mut().execute(commands);
+                self.input.execute(commands);
                 let monitors = self.mapped_monitors();
                 self.tablets.set_monitors(monitors);
-                if let Some(device) = &tablet {
-                    self.tablets.device_added(id, device);
+                self.run_tablet_commands();
+                if let Some(tablet) = tablet {
+                    self.tablets.device_added(id, &info, tablet);
+                    self.run_tablet_commands();
                 }
                 self.sync_touch_monitors();
                 self.touchscreens.device_added(id, &info);
@@ -2402,13 +2645,13 @@ impl DrmBackend {
                 let commands = self.devices.removed(id, &self.input_settings);
                 self.tablets.device_removed(id);
                 self.touchscreens.device_removed(id);
-                self.device_table.borrow_mut().execute(commands);
+                self.input.execute(commands);
                 self.recount_touch_devices();
                 Vec::new()
             }
             // Drawing tablets (P-IN-05): queued for the window manager.
-            SourceEvent::TabletTool { record, handle } => {
-                self.tablet_tool(record, handle);
+            SourceEvent::TabletTool(record) => {
+                self.tablet_tool(record);
                 Vec::new()
             }
             SourceEvent::TabletPad(record) => {
@@ -2424,6 +2667,15 @@ impl DrmBackend {
         record: InputRecord,
         layout: &[(Rectangle<i32, Logical>, bool)],
     ) -> Vec<ManagerInput> {
+        // The input thread recorded each of these before it sent it.
+        if self.input.on_thread()
+            && matches!(
+                record,
+                InputRecord::RelativeMotion { .. } | InputRecord::AbsoluteMotion { .. }
+            )
+        {
+            self.shared_pointer.take_motion();
+        }
         match record {
             InputRecord::RelativeMotion {
                 delta,
@@ -2475,8 +2727,24 @@ impl DrmBackend {
                 match self.vt_chord.key(keycode, pressed) {
                     VtKey::Switch(vt) => {
                         eprintln!("tuna-compositor: drm: switching to VT {vt}");
-                        if let Err(e) = self.session.change_vt(vt) {
-                            eprintln!("tuna-compositor: drm: change_vt({vt}): {e}");
+                        // The next owner may not know the property. Pausing
+                        // can be too late: the session may have lost the
+                        // device by then.
+                        for out in &mut self.outputs {
+                            out.reset_vrr(vrr::Off::VtSwitch);
+                        }
+                        match self.session.change_vt(vt) {
+                            // The pause is another event: frames until then
+                            // must not turn it on again.
+                            Ok(()) => {
+                                let now = std::time::Instant::now();
+                                for vrr in self.outputs.iter_mut().filter_map(|o| o.vrr.as_mut()) {
+                                    vrr.vt_switch_requested(now);
+                                }
+                            }
+                            Err(e) => {
+                                eprintln!("tuna-compositor: drm: change_vt({vt}): {e}");
+                            }
                         }
                         return Vec::new();
                     }
@@ -2565,7 +2833,7 @@ impl DrmBackend {
         }
         self.input_settings = settings.clone();
         let commands = self.devices.configure(settings);
-        self.device_table.borrow_mut().execute(commands);
+        self.input.execute(commands);
     }
 
     /// The seat's touch-mode state (#349).
@@ -2598,9 +2866,7 @@ impl DrmBackend {
                 None
             }
             SourceEvent::Input(record) => record.device().map(|device| device.touch),
-            SourceEvent::TabletTool { record, .. } => {
-                record.used_device().map(|device| device.touch)
-            }
+            SourceEvent::TabletTool(record) => record.used_device().map(|device| device.touch),
             _ => None,
         };
         if let Some(touchscreen) = touchscreen {
@@ -2619,17 +2885,16 @@ impl DrmBackend {
     /// changed.
     pub fn sync_keyboard_leds(&mut self, state: Option<smithay::input::keyboard::LedState>) {
         let commands = self.devices.sync_leds(state);
-        self.device_table.borrow_mut().execute(commands);
+        self.input.execute(commands);
     }
 
     /// Live libinput state for every tracked device (#343), see
-    /// [`libinput::device_state`]. It reads the devices directly; slice (b2)
-    /// of ADR 0015 must turn this into a request to the input thread.
+    /// [`libinput::device_state`]. With libinput on its own thread, what that
+    /// last sent: a device it has not yet reported is left out.
     pub fn input_device_states(&self) -> Vec<serde_json::Value> {
-        let table = self.device_table.borrow();
         self.devices
             .ids()
-            .filter_map(|id| table.get(id).map(libinput::device_state))
+            .filter_map(|id| self.input.device_state(id))
             .collect()
     }
 
@@ -2660,14 +2925,18 @@ impl DrmBackend {
             .collect()
     }
 
-    fn tablet_tool(
-        &mut self,
-        record: input_event::ToolRecord,
-        handle: Option<smithay::reexports::input::event::tablet_tool::TabletTool>,
-    ) {
+    fn tablet_tool(&mut self, record: input_event::ToolRecord) {
         let monitors = self.mapped_monitors();
         self.tablets.set_monitors(monitors);
-        self.tablets.tool_event(record, handle);
+        self.run_tablet_commands();
+        self.tablets.tool_event(record);
+        self.run_tablet_commands();
+    }
+
+    /// Apply the settings the tablets just resolved.
+    fn run_tablet_commands(&mut self) {
+        let commands = self.tablets.take_commands();
+        self.input.execute(commands);
     }
 
     /// Tablet events the last libinput dispatch produced, in order.
@@ -2699,7 +2968,9 @@ impl DrmBackend {
             .set_outputs(std::mem::take(&mut snapshot.touchscreens));
         let monitors = self.mapped_monitors();
         self.tablets.set_monitors(monitors);
+        self.run_tablet_commands();
         self.tablets.set_settings(snapshot);
+        self.run_tablet_commands();
     }
 
     /// Touchscreens for the compositor state file.
@@ -2707,9 +2978,11 @@ impl DrmBackend {
         self.touchscreens.introspect()
     }
 
-    /// Tablets and pads for the compositor state file.
-    pub fn tablets_introspect(&self) -> serde_json::Value {
-        self.tablets.introspect()
+    /// Tablets and pads for the compositor state file, with the calibration
+    /// libinput reports, as [`Self::input_device_states`] has it.
+    pub fn tablets_introspect(&self, locked: bool) -> serde_json::Value {
+        self.tablets
+            .introspect(|id| self.input.calibration(id), locked)
     }
 
     /// Move the drawn cursor to where the window manager put the pointer.
@@ -2722,13 +2995,11 @@ impl DrmBackend {
         if !self.active {
             return;
         }
-        // On the plane a move needs no repaint (#1931). The plane is only in
-        // use at scale 1, where logical and physical pixels are the same.
+        // On the plane a move needs no repaint (#1931).
         for out in &mut self.outputs {
             let rect = Rectangle::new(out.loc.into(), out.logical_size().into()).to_f64();
             if let Some(plane) = &mut out.cursor_plane {
-                let local = pos - rect.loc;
-                plane.track(rect.contains(pos).then(|| local.to_physical(1.0)));
+                plane.track(rect.contains(pos).then_some(pos));
             }
         }
     }
@@ -2745,13 +3016,57 @@ impl DrmBackend {
         (!planes.is_empty()).then_some(planes)
     }
 
-    /// Handle the cursor thread reads the pointer position through (#1931).
-    pub fn shared_pointer(&self) -> cursor_thread::SharedPointer {
-        self.shared_pointer.clone()
+    /// Whether the device can flip without waiting for a vblank through the
+    /// KMS API in use (#2660).
+    pub fn async_page_flips(&self) -> bool {
+        use smithay::reexports::drm::{Device, DriverCapability};
+        let capability = if self.drm.is_atomic() {
+            DriverCapability::AtomicASyncPageFlip
+        } else {
+            DriverCapability::ASyncPageFlip
+        };
+        matches!(self.drm.get_driver_capability(capability), Ok(1))
+    }
+
+    /// Each output's direct scanout for the state file, `None` without
+    /// `TUNA_DIRECT_SCANOUT=1`. `feedback`: clients can hear of its tranche.
+    pub fn direct_scanout(&self, feedback: bool) -> Option<Vec<serde_json::Value>> {
+        let outputs: Vec<_> = self
+            .outputs
+            .iter()
+            .filter_map(|out| out.direct_scanout.as_ref())
+            .map(|direct| direct.snapshot(feedback))
+            .collect();
+        (!outputs.is_empty()).then_some(outputs)
+    }
+
+    /// Each output's variable refresh rate for the state file, `None`
+    /// without `TUNA_VRR=1`.
+    pub fn vrr(&self) -> Option<Vec<serde_json::Value>> {
+        let outputs: Vec<_> = self
+            .outputs
+            .iter()
+            .filter_map(|out| out.vrr.as_ref())
+            .map(|vrr| vrr.snapshot())
+            .collect();
+        (!outputs.is_empty()).then_some(outputs)
+    }
+
+    /// The outputs whose refresh interval varies now (#2659).
+    pub fn varying(&self) -> crate::frame_timing::Varying {
+        crate::frame_timing::Varying {
+            primary: self.outputs.first().is_some_and(|o| o.refresh_varies()),
+            shown: self
+                .outputs
+                .iter()
+                .flat_map(|out| out.varying_roots())
+                .cloned()
+                .collect(),
+        }
     }
 
     /// A pointer lock/confine, session lock or input capture began or
-    /// ended: the cursor thread declines motion while this is set.
+    /// ended: the input thread moves no cursor while this is set.
     pub fn set_pointer_constrained(&self, constrained: bool) {
         self.shared_pointer.set_constrained(constrained);
     }

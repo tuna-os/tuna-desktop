@@ -15,6 +15,9 @@ judge pixels.
 The pointer coordinates assume the 1280x800 output of the desktop VM lane
 profile (KubeVirt bochs-drm) and the Tuna Desktop 1.0.0 beta layout; the run
 stops when the console reports another size. See docs/corral-journey.md.
+
+`--backend qemu` runs the --session-restore journey in a VM on this host
+instead (scripts/lib/corral_qemu.py); it needs KVM, not a cluster.
 """
 import argparse
 import base64
@@ -38,6 +41,7 @@ from PIL import Image, ImageChops
 sys.path.insert(0, str(Path(__file__).resolve().parent / 'lib'))
 from corral_identity import Identity, save_identity
 import corral_session_restore as session_restore
+import session_restore_evidence
 import corral_upgrade as upgrade
 
 USER, PASSWORD = 'tuna-test', 'tuna'  # public fixture account, as in packaging/marlin/vm-lane
@@ -80,10 +84,29 @@ QUALIFICATION_CORE = {
 GREETER_SID = ('for s in $(loginctl list-sessions --no-legend | awk \'$4=="seat0"{print $1}\'); do '
                '[ "$(loginctl show-session "$s" -p Class --value)" != greeter ] || echo "$s"; done')
 GREETER = f'{GREETER_SID} | grep -q .'
+READY = ('--boot-complete', '--unit', 'gdm.service', '--exec', GREETER, '--paint')
 
 
 class NotExercised(Exception):
     """The VM offers nothing this step could exercise; the reason is recorded."""
+
+
+OBSERVED_LIMIT = 300
+SECRETS = re.compile(
+    r'-----BEGIN [^-]*KEY-----.*?(?:-----END [^-]*KEY-----|\Z)'  # a private key, also a cut-off one
+    r'|\bAAAA[A-Za-z0-9+/=]{16,}'                                # an OpenSSH key blob
+    rf'|(?<![\w./-]){re.escape(PASSWORD)}(?![\w./-])', re.DOTALL)
+
+
+def failure_line(check):
+    """One line for the job log: a failed check and what it observed.
+
+    The guest password and key material are masked; the manifest keeps the rest."""
+    observed = check['observed']
+    text = observed if isinstance(observed, str) else json.dumps(observed, default=str, ensure_ascii=False)
+    text = SECRETS.sub('[masked]', text.replace('\\n', ' '))  # JSON's \n would hide a word's start
+    name, text = ' '.join(check['name'].split()), ' '.join(text.split())
+    return f'      {name}: {text if len(text) <= OBSERVED_LIMIT else text[:OBSERVED_LIMIT] + "..."}'
 
 
 def now():
@@ -192,6 +215,8 @@ def fresh_account_session(sections):
 class Guest:
     """Root shell in the VM over `corral ssh` (virtctl ssh on KubeVirt)."""
 
+    transport = 'corral ssh'
+
     def __init__(self, identity):
         self.identity = identity
 
@@ -199,15 +224,18 @@ class Guest:
     def vm(self):
         return self.identity.target
 
+    def command(self, script):
+        return ['corral', 'ssh', self.vm, '-u', 'root', '-c', script]
+
     def sh(self, script, user=False, timeout=120):
         if user:
             script = (f'runuser -u {USER} -- env XDG_RUNTIME_DIR=/run/user/$(id -u {USER}) '
                       f'DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/$(id -u {USER})/bus '
                       f'sh -c {shlex.quote(script)}')
         try:
-            r = run(['corral', 'ssh', self.vm, '-u', 'root', '-c', script], timeout=timeout, check=False)
+            r = run(self.command(script), timeout=timeout, check=False)
         except subprocess.TimeoutExpired:
-            return 124, '', f'corral ssh timed out after {timeout}s'
+            return 124, '', f'{self.transport} timed out after {timeout}s'
         return r.returncode, r.stdout.strip(), r.stderr.strip()
 
     def out(self, script, user=False):
@@ -277,6 +305,15 @@ class Guest:
             elif name is not None:
                 sections[name].append(line)
         return sections
+
+
+class QemuGuest(Guest):
+    """Root shell over ssh to the loopback port Corral forwards to the VM."""
+
+    transport = 'ssh'
+
+    def command(self, script):
+        return self.identity.ssh_argv(script)
 
 
 class Console:
@@ -437,6 +474,48 @@ def wait_for(predicate, timeout, what, interval=5):
     raise RuntimeError(f'timed out waiting for {what}')
 
 
+def await_ready(argv, receipt):
+    result = run(argv, timeout=1000, check=False)
+    receipt['ready_command'] = {'argv': argv, 'exit': result.returncode,
+                                 'stdout': result.stdout, 'stderr': result.stderr}
+    ready = json.loads(result.stdout) if result.stdout.strip() else None
+    receipt['ready'] = ready
+    if not (ready or {}).get('ready'):
+        raise RuntimeError(f'corral wait: VM not ready: {json.dumps(ready)[-800:]}')
+
+
+def capture_not_ready(vm, receipt, out):
+    """Best effort: keep what the VM shows when it never became ready. Never raises."""
+    capture = receipt['not_ready_capture'] = {}
+    try:
+        frame = Path(out) / 'not-ready.png'
+        capture['argv'] = vm.argv('screenshot', vm.target, '-o', str(frame))
+        result = run(capture['argv'], timeout=90, check=False)
+        capture.update(exit=result.returncode, stdout=result.stdout, stderr=result.stderr)
+        if result.returncode == 0:
+            capture.update(frame=frame.name, sha256=hashlib.sha256(frame.read_bytes()).hexdigest())
+    except Exception as error:
+        capture['error'] = f'{type(error).__name__}: {error}'
+
+
+def provision_qemu(args, guest, receipt, vm):
+    """Install the image on this host, then boot it to a painted GDM greeter."""
+    receipt['corral'] = vm.prepare()
+    receipt['provision'] = {}
+    vm.install(USER, PASSWORD, args.disk, receipt['provision'])
+    receipt['vm'].update(vm.create(args.cpu, args.mem, args.disk))
+    try:
+        await_ready(vm.wait_argv(*READY, '--timeout', '15m'), receipt)
+    except Exception:
+        capture_not_ready(vm, receipt, args.out)
+        raise
+    vm.acquire(boundary='after-ready')
+    receipt['vm']['pointer'] = vm.pointer()
+    record_guest(args, guest, receipt)
+    receipt['account'] = {'user': USER, 'password': 'public fixture password (packaging/marlin/vm-lane)',
+                          'provisioned': 'created in the installed system before the first boot; image unchanged'}
+
+
 def provision(args, guest, receipt, identity):
     if not args.reuse:
         # The account is created in the installed system at build time; the
@@ -468,8 +547,7 @@ def provision(args, guest, receipt, identity):
                                'complete output retained in provision receipt')
     info = identity.acquire(boundary='before-start')
     receipt['vm'].update(identity.state['identities'][args.vm])
-    wait = ['wait', identity.target, '--boot-complete', '--unit', 'gdm.service', '--exec', GREETER, '--paint',
-            '--timeout', '15m']
+    wait = ['wait', identity.target, *READY, '--timeout', '15m']
     if info.get('status') == 'Running':
         # `corral restart` returns before the guest reboots; wait for a boot
         # other than this one.
@@ -477,14 +555,7 @@ def provision(args, guest, receipt, identity):
         run(['corral', 'restart', identity.target], timeout=300)
     else:
         run(['corral', 'start', identity.target], timeout=300)
-    argv = ['corral', '--json', *wait]
-    result = run(argv, timeout=1000, check=False)
-    receipt['ready_command'] = {'argv': argv, 'exit': result.returncode,
-                                 'stdout': result.stdout, 'stderr': result.stderr}
-    ready = json.loads(result.stdout) if result.stdout.strip() else None
-    receipt['ready'] = ready
-    if not (ready or {}).get('ready'):
-        raise RuntimeError(f'corral wait: VM not ready: {json.dumps(ready)[-800:]}')
+    await_ready(['corral', '--json', *wait], receipt)
     info = corral_json(['info', identity.target])
     if not identity.matches(info, args.vm) or (args.node and info.get('node') != args.node):
         raise RuntimeError(f'post-wait VM identity/placement mismatch: {json.dumps(info)}')
@@ -493,6 +564,13 @@ def provision(args, guest, receipt, identity):
     receipt['vm']['qemu'] = qemu_version(identity, args.vm)
     if not any(i.get('type') == 'tablet' for i in info.get('inputs') or []):
         raise RuntimeError(f"no absolute pointer on the VM (inputs: {info.get('inputs')})")
+    record_guest(args, guest, receipt)
+    receipt['account'] = {'user': USER, 'password': 'public fixture password (packaging/marlin/vm-lane)',
+                          'provisioned': 'corral bootc create --user --password-stdin; image unchanged'}
+
+
+def record_guest(args, guest, receipt):
+    """Check the booted digest and record what the installed system ships."""
     booted = json.loads(guest.out('bootc status --format json'))['status']['booted']['image']
     receipt['image']['booted'] = booted['image']['image']
     receipt['image']['booted_manifest_digest'] = booted.get('imageDigest')
@@ -520,8 +598,6 @@ def provision(args, guest, receipt, identity):
         'boot_id': guest.out('cat /proc/sys/kernel/random/boot_id'),
         'account': guest.out(f'getent passwd {USER}'),
     }
-    receipt['account'] = {'user': USER, 'password': 'public fixture password (packaging/marlin/vm-lane)',
-                          'provisioned': 'corral bootc create --user --password-stdin; image unchanged'}
 
 
 class Journey:
@@ -558,7 +634,7 @@ class Journey:
             record['journal'] = self.guest.journal(cursor)
         except RuntimeError as e:
             record['journal'] = [f'unavailable: {e}']
-        if not exercised:
+        if not exercised and all(c['ok'] for c in checks):
             record['result'] = 'not-exercised'
         else:
             record['result'] = 'pass' if checks and all(c['ok'] for c in checks) else 'fail'
@@ -566,6 +642,10 @@ class Journey:
             record['diagnostics'] = self.guest.diagnostics(cursor)
         record['finished'] = now()
         print(f"{record['result']:4}  {sid}: {title}", flush=True)
+        for failed in (c for c in checks if not c['ok']):
+            print(failure_line(failed), flush=True)
+        if not exercised:
+            print(f"      not exercised: {record['reason']}", flush=True)
         (self.out / 'manifest.json').write_text(json.dumps(self.receipt, indent=2) + '\n')
 
     def crosscheck(self, frame):
@@ -1062,8 +1142,9 @@ class MultiBootJourney(Journey):
     def wait_reboot_to_gdm(self, check, boundary, old_boot_id, record_list):
         g = self.guest
         g.identity.acquire(boundary=boundary)
-        argv = ['corral', '--json', 'wait', g.identity.target, '--boot-complete', '--unit', 'gdm.service',
-                '--exec', GREETER, '--paint', '--boot-id', old_boot_id, '--timeout', '20m']
+        wait = [*READY, '--boot-id', old_boot_id, '--timeout', '20m']
+        argv = (g.identity.wait_argv(*wait) if isinstance(g, QemuGuest) else
+                ['corral', '--json', 'wait', g.identity.target, *wait])
         result = run(argv, timeout=1300, check=False)
         ready = json.loads(result.stdout) if result.stdout.strip() else None
         record_list.append({'boundary': boundary, 'argv': argv, 'exit': result.returncode, 'ready': ready,
@@ -1413,7 +1494,21 @@ class UpgradeJourney(MultiBootJourney):
 
 
 class SessionRestoreJourney(MultiBootJourney):
-    """`--session-restore`: installed logout, reboot and shutdown-ordering proof (#1632)."""
+    """`--session-restore`: installed logout, reboot, shutdown-ordering and compositor-crash proof (#1632, #338)."""
+
+    # What each step leaves for the ones after it, in journey order.
+    PRODUCERS = {
+        'armed': 'sr-booted',
+        'logged_in': 'sr-login-initial',
+        'initial_windows': 'sr-start-clients',
+        'arranged': 'sr-move-windows',
+        'logged_out': 'sr-logout-power-menu',
+        'after_logout_windows': 'sr-login-after-logout',
+        'reboot_arranged': 'sr-move-before-reboot',
+        'rebooted': 'sr-reboot-power-menu',
+        'logged_in_again': 'sr-login-after-reboot',
+        'crashed': 'sr-compositor-crash',
+    }
 
     def __init__(self, *args):
         super().__init__(*args)
@@ -1503,6 +1598,14 @@ class SessionRestoreJourney(MultiBootJourney):
         g, c = self.guest, self.console
         state = {}
 
+        def need(key):
+            """Everything up to `key` was produced; else name the first step that did not."""
+            for name, producer in self.PRODUCERS.items():
+                if name not in state:
+                    raise NotExercised(f'{producer} failed before it produced {name!r}, which this step needs')
+                if name == key:
+                    return
+
         def booted(check):
             check('console size', c.size() == [WIDTH, HEIGHT], c.size())
             self.uid_val = self.uid()
@@ -1515,14 +1618,17 @@ class SessionRestoreJourney(MultiBootJourney):
             _, qt_raw, _ = g.sh(session_restore.qt6_probe_script())
             self.sr['qt6'] = session_restore.parse_qt6_probe(qt_raw)
             check('image package version recorded', bool(self.sr['package_version']), self.sr['package_version'])
+            state['armed'] = True
         self.step('sr-booted', 'Installed Marlin image booted at GDM; environment armed', booted)
 
         def login_initial(check):
             self.login(check)
             c.key('Escape', wait=2500)
+            state['logged_in'] = True
         self.step('sr-login-initial', 'Log in through the real GDM greeter', login_initial)
 
         def start_clients(check):
+            need('logged_in')
             payload_dir = f'{self.home}/.cache/tuna-session-restore-payload'
             g.out(session_restore.stage_client_script(payload_dir), user=True)
             self.payload_script = f'{payload_dir}/corral_session_restore_client.py'
@@ -1551,6 +1657,7 @@ class SessionRestoreJourney(MultiBootJourney):
         self.step('sr-start-clients', 'Start test-payload restore client (and Qt 6 app if present)', start_clients)
 
         def move_windows(check):
+            need('initial_windows')
             main_w, aux_w = state['initial_windows']
             grip = session_restore.grip_point(main_w['rect'], [aux_w['rect']])
             dx, dy = self.safe_drag_target(main_w['rect'], 160, 80)
@@ -1578,7 +1685,7 @@ class SessionRestoreJourney(MultiBootJourney):
             aux_now = session_restore.matching_windows(self.read_compositor_state())[1]
             aux_grip = session_restore.grip_point(aux_now['rect'], [resized['rect']])
             c.click_at(*aux_grip, wait=1000)
-            c.key('Meta+Up', wait=2000)
+            c.key('Meta+ArrowUp', wait=2000)
             arranged = wait_for(
                 lambda: (
                     lambda ws: ws if len(ws) >= 2 and ws[1]['rect'] != aux_now['rect'] else None
@@ -1610,6 +1717,7 @@ class SessionRestoreJourney(MultiBootJourney):
         self.step('sr-move-windows', 'Move/resize main and maximize aux with real noVNC input', move_windows)
 
         def logout_power_menu(check):
+            need('arranged')
             c.key('Meta+s', wait=2000)
             c.click('qs-power')
             c.wait(2000)
@@ -1617,6 +1725,7 @@ class SessionRestoreJourney(MultiBootJourney):
             c.wait(2500)
             c.click('dialog-log-out')
             self.wait_logout_complete(check)
+            state['logged_out'] = True
             store = self.read_store()
             self.sr['store_after_logout'] = store
             check('window-sessions.json written after logout', store.get('exists'), store)
@@ -1628,6 +1737,7 @@ class SessionRestoreJourney(MultiBootJourney):
         self.step('sr-logout-power-menu', 'Log out from the power menu and verify stored layout', logout_power_menu)
 
         def login_after_logout(check):
+            need('logged_out')
             self.login(check)
             c.key('Escape', wait=2500)
             report_path = f'{self.home}/.cache/tuna-session-restore-payload/session-2.json'
@@ -1659,9 +1769,24 @@ class SessionRestoreJourney(MultiBootJourney):
         self.step('sr-login-after-logout', 'Log back in and assert layout restored after logout', login_after_logout)
 
         def move_before_reboot(check):
+            need('after_logout_windows')
             main_w, aux_w = state['after_logout_windows']
+            # The restored aux is maximized above main: put it back to its floating
+            # rectangle first, or the drag below lands on it instead.
+            others = [w['rect'] for w in (self.read_compositor_state() or {}).get('windows', [])
+                      if w['id'] not in (main_w['id'], aux_w['id'])]
+            c.click_at(*session_restore.grip_point(aux_w['rect'], others), wait=1000)
+            c.key('Meta+ArrowDown', wait=2000)
+            main_w, aux_w = wait_for(
+                lambda: (
+                    lambda ws: ws if len(ws) >= 2 and ws[1]['rect'] != aux_w['rect'] else None
+                )(session_restore.matching_windows(self.read_compositor_state())),
+                20,
+                'aux window unmaximized',
+                interval=1,
+            )[:2]
             # Focus and move main to a fresh position so reboot must capture the latest layout.
-            grip = session_restore.grip_point(main_w['rect'], [])
+            grip = session_restore.grip_point(main_w['rect'], [aux_w['rect'], *others])
             c.click_at(*grip, wait=1000)
             dx, dy = self.safe_drag_target(main_w['rect'], -140, -70)
             c.drag(grip, (grip[0] + dx, grip[1] + dy))
@@ -1673,15 +1798,16 @@ class SessionRestoreJourney(MultiBootJourney):
                 'main moved before reboot',
                 interval=1,
             )
-            state['before_reboot_store'] = self.read_store()
+            self.sr['store_before_reboot'] = state['before_reboot_store'] = self.read_store()
             state['reboot_arranged'] = {'main': moved[0], 'aux': moved[1]}
             self.sr['reboot_arranged'] = state['reboot_arranged']
             check('main moved to new rect before reboot',
                   moved[0]['rect'] != state['arranged']['main']['rect'],
                   {'before': state['arranged']['main']['rect'], 'after': moved[0]['rect']})
-        self.step('sr-move-before-reboot', 'Move main to a fresh position before reboot', move_before_reboot)
+        self.step('sr-move-before-reboot', 'Unmaximize aux and move main to a fresh position before reboot', move_before_reboot)
 
         def reboot_power_menu(check):
+            need('reboot_arranged')
             old_boot_id = g.out('cat /proc/sys/kernel/random/boot_id')
             c.key('Meta+s', wait=2000)
             c.click('qs-power')
@@ -1690,6 +1816,11 @@ class SessionRestoreJourney(MultiBootJourney):
             c.wait(2500)
             c.click('dialog-restart')
             self.wait_reboot_to_gdm(check, 'reboot-session-restore', old_boot_id, self.sr.setdefault('reboots', []))
+            # /run is empty after a boot. Arm it before the checks below: without it no
+            # later step can read where the compositor put the windows.
+            code, _, err = g.sh(session_restore.environment_conf_script(self.uid_val))
+            check('compositor state env re-armed after reboot', code == 0, err or self.state_path())
+            state['rebooted'] = True
             _, raw_order, _ = g.sh(session_restore.shutdown_ordering_script(self.uid_val, 'tuna-sr-session-2'))
             after_store = self.read_store()
             ordering = session_restore.parse_shutdown_ordering(
@@ -1697,24 +1828,26 @@ class SessionRestoreJourney(MultiBootJourney):
                 before_store_stat=state['before_reboot_store'],
                 after_store_stat=after_store,
                 scope_unit='tuna-sr-session-2',
+                session_id=state['session_id'],
+                main_rect=state['reboot_arranged']['main']['rect'],
+                aux_rect=state['reboot_arranged']['aux']['rect'],
             )
             self.sr['shutdown_ordering'] = ordering
             self.sr['store_after_reboot'] = after_store
-            check('shutdown ordering measured', ordering['order'] != 'unknown' or bool(ordering['matched_lines']),
-                  ordering)
+            check('shutdown ordering measured', ordering['order'] != 'unknown', ordering)
             problems = session_restore.verify_store_session(
                 after_store.get('doc'), state['session_id'], state['reboot_arranged']['main']['rect'],
                 state['reboot_arranged']['aux']['rect'],
             )
             check('stored session matches latest pre-reboot layout', not problems,
                   {'problems': problems, 'ordering': ordering})
-            code, _, err = g.sh(session_restore.environment_conf_script(self.uid_val))
-            check('compositor state env re-armed after reboot', code == 0, err or self.state_path())
         self.step('sr-reboot-power-menu', 'Reboot from the power menu and measure shutdown ordering', reboot_power_menu)
 
         def login_after_reboot(check):
+            need('rebooted')
             self.login(check)
             c.key('Escape', wait=2500)
+            state['logged_in_again'] = True
             report_path = f'{self.home}/.cache/tuna-session-restore-payload/session-3.json'
             report3, windows3 = self.launch_and_wait_client(
                 'tuna-sr-session-3', report_path, session_id=state['session_id']
@@ -1740,22 +1873,66 @@ class SessionRestoreJourney(MultiBootJourney):
                     interval=1,
                 )
                 self.sr['qt6']['after_reboot'] = qt_win[0]
-            state['after_reboot_windows'] = windows3
         self.step('sr-login-after-reboot', 'Log back in and assert layout restored after reboot', login_after_reboot)
 
         def negative_control(check):
-            existing_ids = [w['id'] for w in state['after_reboot_windows']]
+            # Independent of the restore steps: a logged-in session and the client are enough.
+            if not self.payload_script:
+                raise NotExercised('sr-start-clients did not stage the payload client')
+            if g.seat_session() is None:
+                raise NotExercised('nobody is logged in: an earlier login, logout or reboot step failed')
+            existing_ids = [w['id'] for w in session_restore.matching_windows(self.read_compositor_state())]
+            restored = (state.get('reboot_arranged') or {}).get('main', {}).get('rect')
+            self.sr['negative_control'] = {'existing_ids': existing_ids, 'compared_with_restored_main': restored}
             report_path = f'{self.home}/.cache/tuna-session-restore-payload/session-plain.json'
             plain_report, plain_windows = self.launch_and_wait_client(
                 'tuna-sr-plain', report_path, no_session=True, exclude_ids=existing_ids
             )
-            problems = session_restore.verify_negative_control(
-                plain_report, plain_windows, state['reboot_arranged']['main']['rect']
-            )
+            problems = session_restore.verify_negative_control(plain_report, plain_windows, restored)
             check('client without a session is placed as usual', not problems,
                   {'problems': problems, 'report': plain_report, 'windows': plain_windows})
+            if restored is None:
+                raise NotExercised('the client ran, but its placement was not compared with the restored main '
+                                   'rectangle: no earlier step produced one')
         self.step('sr-negative-control', 'Negative control: same client without a session is placed as usual',
                   negative_control)
+
+        def compositor_crash(check):
+            need('logged_in_again')
+            before = self.read_store()
+            compositor = self.pid('tuna-compositor')
+            check('compositor running before the kill', bool(compositor), compositor)
+            g.out(f'kill -KILL {int(compositor)}')
+            self.wait_logout_complete(check)
+            state['crashed'] = True
+            after = self.read_store()
+            self.sr['compositor_crash'] = {'killed': compositor, 'signal': 'KILL',
+                                           'store_before': before, 'store_after': after}
+            # Nothing was saved on the way out: the layout is the one last recorded.
+            problems = session_restore.verify_store_session(
+                after.get('doc'), state['session_id'], state['reboot_arranged']['main']['rect'],
+                state['reboot_arranged']['aux']['rect'],
+            )
+            check('stored session survived the kill', not problems, problems)
+        self.step('sr-compositor-crash', 'SIGKILL the compositor: the session ends at GDM, the stored layout survives',
+                  compositor_crash)
+
+        def login_after_crash(check):
+            need('crashed')
+            self.login(check)
+            c.key('Escape', wait=2500)
+            report_path = f'{self.home}/.cache/tuna-session-restore-payload/session-4.json'
+            report4, windows4 = self.launch_and_wait_client(
+                'tuna-sr-session-4', report_path, session_id=state['session_id']
+            )
+            problems = session_restore.verify_restored_report(report4, state['reboot_arranged']['main']['rect'][2:])
+            check('client received restored before first configure after the crash', not problems,
+                  {'problems': problems, 'report': report4})
+            for name, window in zip(('main', 'aux'), windows4):
+                expected = state['reboot_arranged'][name]['rect']
+                check(f'{name} window restored to the last recorded rect', window['rect'] == expected,
+                      {'expected': expected, 'actual': window['rect']})
+        self.step('sr-login-after-crash', 'Log back in and assert layout restored after the crash', login_after_crash)
 
 
 def main():
@@ -1764,7 +1941,12 @@ def main():
     p.add_argument('--vm', default='tuna-q-variant-' + datetime.date.today().strftime('%Y%m%d'))
     p.add_argument('--out', required=True, help='new evidence directory')
     p.add_argument('--namespace', default='corral-vms')
-    p.add_argument('--node', required=True, help='KubeVirt node to schedule on and retain in the identity receipt')
+    p.add_argument('--backend', choices=('kubevirt', 'qemu'), default='kubevirt',
+                   help='qemu: a VM on this host with KVM, for --session-restore only')
+    p.add_argument('--node', help='KubeVirt node to schedule on and retain in the identity receipt '
+                                  '(required for kubevirt, refused for qemu)')
+    p.add_argument('--corral-source', type=Path,
+                   help='qemu only: checkout of the Corral release scripts/lib/corral_qemu.py pins')
     p.add_argument('--cpu', type=int, default=4)
     p.add_argument('--mem', default='6G')
     p.add_argument('--disk', default='40Gi')
@@ -1790,6 +1972,13 @@ def main():
         problem = session_restore.validate_args(args)
         if problem:
             p.error(problem)
+    # Imported here: the frozen variant harness carries no QEMU backend.
+    if args.backend == 'qemu' or not args.node or args.corral_source:
+        import corral_qemu
+        problem = corral_qemu.validate_args(args)
+        if problem:
+            p.error(problem)
+    qemu = args.backend == 'qemu'
     if args.upgrade_to:
         problem = upgrade.validate_refs(args.image, args.upgrade_to)
         if problem:
@@ -1805,9 +1994,9 @@ def main():
                'scope': ('session-restore' if args.session_restore else
                          'upgrade-recovery' if args.upgrade_to else
                          'qualification-core' if args.qualification_only else 'daily-driver'),
-               'corral': run(['corral', 'version']).stdout.strip(),
+               'corral': None if qemu else run(['corral', 'version']).stdout.strip(),
                'image': {'ref': args.image},
-               'vm': {'name': args.vm, 'namespace': args.namespace, 'backend': 'kubevirt',
+               'vm': {'name': args.vm, 'namespace': 'local' if qemu else args.namespace, 'backend': args.backend,
                       'requested': {'cpu': args.cpu, 'mem': args.mem, 'disk': args.disk, 'node': args.node}},
                'console': 'corral console page (noVNC), Playwright Chromium, 1:1; frames are the canvas pixels',
                'steps': []}
@@ -1819,6 +2008,8 @@ def main():
         receipt['session_restore'] = {
             'logic': 'scripts/lib/corral_session_restore.py',
             'logic_sha256': hashlib.sha256(Path(session_restore.__file__).read_bytes()).hexdigest(),
+            'evidence': 'scripts/lib/session_restore_evidence.py',
+            'evidence_sha256': hashlib.sha256(Path(session_restore_evidence.__file__).read_bytes()).hexdigest(),
             'client': 'scripts/lib/corral_session_restore_client.py',
             'client_sha256': hashlib.sha256(session_restore.CLIENT_PATH.read_bytes()).hexdigest(),
         }
@@ -1831,17 +2022,24 @@ def main():
         return {'argv': argv, 'exit': result.returncode, 'stdout': result.stdout, 'stderr': result.stderr}
 
     try:
-        identity = Identity.prepare(command, args.vm, args.namespace, args.node, args.image,
-                                    lambda state: save_identity(identity_path, state), reuse=args.reuse)
+        def persist(state):
+            save_identity(identity_path, state)
+        if qemu:
+            identity = corral_qemu.QemuVM(command, args.vm, args.image, out, args.corral_source, persist)
+        else:
+            identity = Identity.prepare(command, args.vm, args.namespace, args.node, args.image,
+                                        persist, reuse=args.reuse)
         receipt['identity'] = identity.state
-        guest = Guest(identity)
-        provision(args, guest, receipt, identity)
+        guest = (QemuGuest if qemu else Guest)(identity)
+        (provision_qemu if qemu else provision)(args, guest, receipt, identity)
         identity.acquire(boundary='before-console-journey')
-        console_proc, endpoint = start_console(identity)
+        console_proc, endpoint = identity.start_console() if qemu else start_console(identity)
         receipt['console_endpoint'] = endpoint
         with sync_playwright() as pw:
             console = Console(pw, endpoint['url'])
             console.open()
+            if qemu and console.size() != [WIDTH, HEIGHT]:
+                raise RuntimeError(f'console is {console.size()}, not {[WIDTH, HEIGHT]}')
             journey_cls = (SessionRestoreJourney if args.session_restore else
                            UpgradeJourney if args.upgrade_to else Journey)
             journey_cls(args, guest, console, receipt, out).run()
@@ -1855,7 +2053,8 @@ def main():
                 raise RuntimeError('no scoped identity receipt; failure screenshot refused')
             identity.acquire(boundary='before-failure-capture')
             frame = out / 'failure-console.png'
-            argv = ['corral', 'screenshot', identity.target, '-o', str(frame)]
+            screenshot = ['screenshot', identity.target, '-o', str(frame)]
+            argv = identity.argv(*screenshot) if qemu else ['corral', *screenshot]
             capture = run(argv, timeout=90, check=False)
             receipt['failure_capture'] = {'argv': argv, 'exit': capture.returncode,
                                           'stdout': capture.stdout, 'stderr': capture.stderr}

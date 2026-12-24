@@ -55,6 +55,43 @@
 - cargo:web_logins_are_appended_round_trip_and_never_debug_their_texts
 - cargo:web_logins_out_of_bounds_are_refused_on_decode
 - cargo:web_login_requires_minor92
+- proof:G-LOCK-AUTH-PASSKEY
+- cargo:a_passkey_unlocks_only_with_the_right_pin
+- cargo:a_cancelled_empty_stale_or_keyless_passkey_stays_locked
+- cargo:a_passkey_and_a_web_login_share_one_request_and_one_answer
+- cargo:a_passkey_takes_only_a_pin_for_its_own_offer
+- cargo:passkey_requires_minor98_and_is_never_begun
+- cargo:a_passkey_is_found_beside_web_login_and_never_debugs_its_challenge
+- cargo:requests_without_a_usable_passkey_offer_none
+- cargo:passkeys_are_appended_and_round_trip
+- cargo:passkeys_out_of_bounds_are_refused_on_decode
+- cargo:a_passkey_pin_and_the_typed_password_never_mix
+- cargo:without_its_key_the_passkey_asks_for_it_and_back_starts_over
+- cargo:a_passkey_warns_of_its_last_three_attempts
+- cargo:a_failed_passkey_says_so_and_asks_again
+- cargo:a_passkey_and_a_web_login_are_both_choices_until_one_is_answered
+- cargo:actual_gtk_passkey_asks_for_the_key_the_pin_and_the_touch
+- proof:G-LOCK-AUTH-SSSD-SMARTCARD
+- cargo:an_sssd_smart_card_unlocks_only_with_the_right_pin
+- cargo:a_cancelled_empty_stale_or_wrong_certificate_answer_stays_locked
+- cargo:a_smart_card_shares_one_request_and_one_answer_with_the_others
+- cargo:the_smart_card_setting_drops_only_the_smart_card
+- cargo:an_answer_is_only_for_the_mechanism_and_certificate_it_names
+- cargo:sssd_smartcard_requires_minor103_and_is_never_begun
+- cargo:a_smart_card_is_found_beside_the_others_and_never_debugs_its_certificates
+- cargo:the_smart_card_reply_names_its_certificate_and_a_keypad_only_when_it_has_one
+- cargo:requests_without_a_usable_smart_card_offer_none
+- cargo:sssd_smartcards_are_appended_round_trip_and_never_debug_their_texts
+- cargo:sssd_smartcards_out_of_bounds_are_refused_on_decode
+- cargo:a_smart_card_pin_and_the_typed_password_never_mix
+- cargo:a_certificate_is_chosen_from_the_list_and_back_returns_to_it
+- cargo:a_failed_smart_card_says_so_and_asks_again
+- cargo:a_keypad_answers_once_and_does_not_loop
+- cargo:a_keypad_certificate_of_several_is_answered_when_chosen
+- cargo:a_card_change_restarts_only_the_chosen_sssd_smart_card
+- cargo:an_offer_never_takes_the_prompt_from_gdms_smart_card
+- cargo:a_smart_card_is_a_choice_until_one_mechanism_is_answered
+- cargo:actual_gtk_sssd_smart_card_lists_its_certificates_and_asks_the_pin
 - cargo:a_certificate_is_chosen_from_gdms_list_before_the_pin
 - cargo:an_open_choice_list_stays_locked_without_an_offered_key
 - cargo:an_empty_choice_list_fails_the_conversation
@@ -73,6 +110,9 @@
 - cargo:gdm_signals_map_onto_relay_messages_for_their_own_service
 - cargo:gdm_is_used_when_reachable_and_required_when_it_started_the_session
 - proof:V-LOCK-FAILLOCK
+- proof:V-LOCK-FPRINT
+- proof:V-LOCK-SMARTCARD-MISSING
+- proof:V-LOCK-KEYRING
 
 **Evidence:**
 
@@ -82,14 +122,26 @@ V-LOCK-FAILLOCK proves it on the installed image (pam_faillock deny=3: three wro
 Without GDM the private helper runs the `tuna-lock` services unchanged.
 The compositor enforces `org.gnome.login-screen enable-fingerprint-authentication` and admits three failed fingerprint conversations per lock (#1162 F5).
 Nested-only and emulated (ADR 0008): controlled PAM modules (multi-prompt; pam_fprintd-like with an expirable account) in the actual runtime, and the GTK proof `scripts/tuna-lock-auth-proof` with pam_wrapper (pam_matrix + one-time code; a pam_fprintd stand-in) and a mock fprintd;
-no reader hardware, no installed pam_fprintd or published-image stack.
+no reader hardware.
+V-LOCK-FPRINT runs fingerprint unlock on the VM image built from source: GDM and its session worker, the `gdm-fingerprint` PAM stack of the GDM package installed in the VM and `pam_fprintd.so` (from the CI test layer's `fprintd` package) are real, and fprintd and the reader are emulated (ADR 0008);
+in marlin-vm that GDM is the pinned native candidate (51.1.1), not the GDM the image shipped, and the evidence records the service file's owner and sha256;
+a finger that does not match stays locked, one that matches unlocks without a password, and without enrolled prints nothing claims the reader and the password unlocks.
+The published image's stack is not proven.
 The smart card is GNOME's selectable mechanism: Login Options on the lock screen offers it when `org.gnome.login-screen enable-smartcard-authentication` is on, and choosing it runs `tuna-lock-smartcard` (`share/pam.d/tuna-lock-smartcard`: pam_sss with require_cert_auth plus login's account stack), or GDM's `gdm-smartcard` in a session GDM started;
 nothing typed for the password reaches the PIN question, pulling the card cancels its conversation, and an unavailable card goes back to the password.
 Once the card is chosen the lock screen's clock says GNOME's "Insert smartcard" instead of its default hint, also after going back to the clock, until the next prompt begins with the password (emulated card, ADR 0008).
-Its proofs are emulated (ADR 0008): a pam_sss stand-in under pam_wrapper whose card is a file, and a gsd-smartcard mock;
+Its unlock proofs are emulated (ADR 0008): a pam_sss stand-in under pam_wrapper whose card is a file, and a gsd-smartcard mock;
 no real sssd, card, reader or PIN pad, and not the installed stack.
+On the VM image built from source the smart card cannot unlock: the installed `gdm-smartcard` is GDM's Arch PAM file, which runs `pam_pkcs11.so` and not `pam_sss.so`, and no Arch package installs that module; V-LOCK-SMARTCARD-MISSING records this and proves only that the lock fails closed on it (Smartcard chosen by keyboard runs in GDM's worker and ends unavailable without a question, the session stays locked and the password unlocks), with nothing emulated.
+Smart-card unlock with a real `pam_sss.so` and sssd, SSSD's switchable mechanisms with a real sssd, a physical card and reader, and the published image are not proven.
+V-LOCK-KEYRING runs the login keyring on the VM image built from source with the real GDM, `pam_gnome_keyring.so` and `gnome-keyring-daemon`, nothing emulated: GDM's password login leaves it unlocked, and once locked over D-Bus it stays locked with the session, a wrong lock-screen password opens neither, and the right one opens both without a prompt;
+the keyring on the published image, and after an unlock without the password, is not proven.
 In a session GDM started, a list a PAM module offers through GDM's ChoiceList extension (which certificate of a smart card) shows on the lock prompt in the entry's place and the chosen key goes back with `SelectChoice` before the PIN is asked (shell protocol 0.88);
 proven emulated (ADR 0008) with the greeter proof's GDM mock and a card of two certificates, not with a real GDM, sssd or card, and the private helper has no such list.
 In a session GDM started, with `org.gnome.login-screen enable-switchable-authentication` on, SSSD's web login (`eidp` on GDM's `gdm-switchable-auth`) runs beside the password (shell protocol 0.92): Login Options lists it once it is offered, its dialog shows the message, QR code, URL and code, and only GDM's completion after Done unlocks.
 That is proven emulated (ADR 0008) with the same GDM mock, not with a real GDM, sssd or identity provider.
-SSSD's passkey, smart card and password mechanisms have no code on the lock screen ([#366](https://github.com/tuna-os/tuna-desktop/issues/366))
+SSSD's passkey is offered by the same `gdm-switchable-auth` conversation (shell protocol 0.98): Login Options lists it beside the pending password; without the key the prompt shows SSSD's instruction to insert it, and Back returns to the password with a fresh request (no udev watch); with the key it asks the PIN, warns of the last three attempts, sends the PIN back once with SSSD's kerberos value and challenge echoed, shows the touch instruction, and only GDM's completion unlocks.
+That is proven emulated (ADR 0008) with the same GDM mock and an emulated key, not with a real GDM, sssd or FIDO2 key.
+SSSD's smart card is offered by the same conversation (shell protocol 0.103), while `org.gnome.login-screen enable-smartcard-authentication` is on: Login Options lists one Smartcard, SSSD's in place of `gdm-smartcard`, unless that one is in use; choosing it asks the only certificate's PIN, lists several under "Select Identity" or says "Insert Smartcard"; the PIN goes back once for the chosen certificate, a reader with its own keypad is answered empty at once and never again by itself, and only GDM's completion unlocks.
+That is proven emulated (ADR 0008) with the same GDM mock and two emulated certificates (the keypad in unit tests alone), not with a real GDM, sssd, card, reader or keypad, nor on an installed image.
+SSSD's password mechanism is not relayed on the lock screen, whose password runs on `gdm-password` ([#366](https://github.com/tuna-os/tuna-desktop/issues/366))

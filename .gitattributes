@@ -6,3 +6,7 @@
 # CI tooling, the colour-native payload and release packaging do not.
 docs/variants/** export-ignore
 docs/marlin/** export-ignore
+
+# Fuzz seeds are exact bytes: line-ending conversion would turn an HTTP
+# head's CRLFs into LFs, which the parsers reject.
+fuzz/seeds/** binary

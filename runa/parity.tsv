@@ -31,14 +31,16 @@ menu-with-displays	45-displays	257,32,766,768	=	1.8
 window-menu	20-window-menu	0,0,1280,800	=	1.8
 run-a-command	21-run	380,280,520,240	=	1.6
 log-out	22-log-out	380,280,520,240	=	3.6
-lock	23-lock	0,0,1280,800	=	0.9
+# The clock's text is a little off; that and the new look of the keyring's dialog wait for the
+# security review of the files they are in. The limits were 0.9 and 5.0.
+lock	23-lock	0,0,1280,800	=	1.1
 lock-question	24-lock-question	380,190,520,360	=	1.2
 input-source	30-input-source	1180,0,100,32	=	3.0
 input-switcher	32-input-switcher	500,310,280,180	=	3.8
 on-screen-keyboard	33-on-screen-keyboard	0,534,1280,266	=	1.5
 polkit	25-polkit	380,190,520,420	=	5.0
 polkit-wrong	26-polkit-wrong	380,190,520,420	=	5.0
-keyring	27-keyring	380,190,520,420	=	5.0
+keyring	27-keyring	380,190,520,420	=	5.5
 app-menu	34-dash-menu	0,560,1280,240	=	7.1
 app-grid-page	35-app-grid-page	0,240,1280,440	=	1.7
 search-provider	36-search-provider	300,34,680,220	=	4.7

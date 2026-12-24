@@ -4,11 +4,43 @@
 // Each test binary uses its own part of this module.
 #![allow(dead_code)]
 
+pub mod bus;
+pub mod goa;
+pub mod system;
+pub mod webdav;
+
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::{Read, Write};
 use std::sync::{Mutex, MutexGuard};
+use std::time::{Duration, Instant};
 
-use tuna_clouddrive::engine::{Engine, EngineError, ItemKind, RemoteItem, Revision};
+use tuna_clouddrive::engine::{Engine, EngineError, ItemKind, RemoteItem, Revision, Version};
+use tuna_clouddrive::schedule::Schedule;
+
+/// Many syncs a second.
+pub const FAST: Schedule = Schedule {
+    shortest: Duration::from_millis(10),
+    longest: Duration::from_millis(50),
+};
+
+/// The first sync, and then none that a test could see.
+pub const ONCE: Schedule = Schedule {
+    shortest: Duration::from_secs(3600),
+    longest: Duration::from_secs(3600),
+};
+
+pub fn wait_until(what: &str, mut done: impl FnMut() -> bool) {
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while !done() {
+        assert!(Instant::now() < deadline, "not in time: {what}");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+/// Time for a sync that must not come. Being too short cannot fail a test.
+pub fn give_it_time() {
+    std::thread::sleep(Duration::from_millis(200));
+}
 
 type Hook = Box<dyn FnOnce() + Send>;
 
@@ -16,15 +48,21 @@ type Hook = Box<dyn FnOnce() + Send>;
 struct Remote {
     files: BTreeMap<String, (Vec<u8>, u64)>,
     web_urls: BTreeMap<String, String>,
+    versions: BTreeMap<String, Vec<Version>>,
     /// Those of `files` that have no bytes to transfer.
     web_only: BTreeSet<String>,
     /// Listed at the top level exactly as given, whatever they contain.
     raw_names: Vec<String>,
     clock: u64,
+    /// Listings of the top folder that were asked for.
+    listings: usize,
+    /// Fetches that returned content.
+    fetches: usize,
     offline: bool,
     failure: Option<String>,
     during_fetch: Option<Hook>,
     during_revision: Option<Hook>,
+    during_upload: Option<Hook>,
     before_upload: Option<Hook>,
 }
 
@@ -81,9 +119,32 @@ impl MockRemote {
         self.lock().files.keys().cloned().collect()
     }
 
+    /// How often a sync or refresh began so far, also one that then failed.
+    pub fn listings(&self) -> usize {
+        self.lock().listings
+    }
+
+    /// How many files were downloaded so far.
+    pub fn fetches(&self) -> usize {
+        self.lock().fetches
+    }
+
     /// The address the remote gives for a file's page, whatever it contains.
     pub fn set_web_url(&self, path: &str, url: &str) {
         self.lock().web_urls.insert(path.to_owned(), url.to_owned());
+    }
+
+    /// The earlier versions the remote gives for a file, in this order and
+    /// whatever they contain: (id, modified, size). Without a call the file has
+    /// no version history.
+    pub fn set_versions(&self, path: &str, versions: &[(&str, i64, u64)]) {
+        let version = |&(id, modified, size): &(&str, i64, u64)| Version {
+            id: id.to_owned(),
+            modified,
+            size,
+        };
+        let versions = versions.iter().map(version).collect();
+        self.lock().versions.insert(path.to_owned(), versions);
     }
 
     pub fn set_offline(&self, offline: bool) {
@@ -107,6 +168,11 @@ impl MockRemote {
     /// Runs once while the next revision query is in progress.
     pub fn during_next_revision(&self, hook: impl FnOnce() + Send + 'static) {
         self.lock().during_revision = Some(Box::new(hook));
+    }
+
+    /// Runs once as the next upload starts, before any of its content is read.
+    pub fn during_next_upload(&self, hook: impl FnOnce() + Send + 'static) {
+        self.lock().during_upload = Some(Box::new(hook));
     }
 
     /// Runs once as the next upload arrives, before its revision check.
@@ -141,6 +207,7 @@ fn revision(number: u64) -> Revision {
 
 impl Engine for MockRemote {
     fn list(&self, folder: &str) -> Result<Vec<RemoteItem>, EngineError> {
+        self.lock().listings += usize::from(folder.is_empty());
         let remote = self.up()?;
         let prefix = match folder {
             "" => String::new(),
@@ -186,7 +253,7 @@ impl Engine for MockRemote {
         if let Some(hook) = hook {
             hook();
         }
-        drop(self.up_with_bytes(path)?);
+        self.up_with_bytes(path)?.fetches += 1;
         into.write_all(&content).map_err(EngineError::Local)?;
         Ok(revision(number))
     }
@@ -195,12 +262,18 @@ impl Engine for MockRemote {
         &self,
         path: &str,
         content: &mut dyn Read,
+        size: u64,
         replaces: Option<&Revision>,
     ) -> Result<Revision, EngineError> {
+        let hook = self.lock().during_upload.take();
+        if let Some(hook) = hook {
+            hook();
+        }
         let mut bytes = Vec::new();
         content
             .read_to_end(&mut bytes)
             .map_err(EngineError::Local)?;
+        assert_eq!(bytes.len() as u64, size, "{path}");
         let hook = self.up()?.before_upload.take();
         if let Some(hook) = hook {
             hook();
@@ -222,6 +295,14 @@ impl Engine for MockRemote {
             return Err(EngineError::NotFound);
         }
         Ok(remote.web_urls.get(path).cloned())
+    }
+
+    fn versions(&self, path: &str) -> Result<Option<Vec<Version>>, EngineError> {
+        let remote = self.up_with_bytes(path)?;
+        if !remote.files.contains_key(path) {
+            return Err(EngineError::NotFound);
+        }
+        Ok(remote.versions.get(path).cloned())
     }
 
     fn delete(&self, path: &str, replaces: &Revision) -> Result<(), EngineError> {

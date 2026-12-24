@@ -104,6 +104,7 @@ use smithay::{
         wayland_protocols::{
             wp::{
                 content_type::v1::server::wp_content_type_v1,
+                linux_dmabuf::zv1::server::zwp_linux_dmabuf_feedback_v1::TrancheFlags,
                 pointer_warp::v1::server::wp_pointer_warp_v1::{self, WpPointerWarpV1},
             },
             xdg::shell::server::xdg_toplevel::XdgToplevel,
@@ -123,7 +124,10 @@ use smithay::{
         compositor::with_states,
         content_type::{ContentTypeState, ContentTypeSurfaceCachedState},
         cursor_shape::CursorShapeManagerState,
-        dmabuf::{DmabufGlobal, DmabufHandler, DmabufState, ImportNotifier},
+        dmabuf::{
+            DmabufFeedback, DmabufFeedbackBuilder, DmabufGlobal, DmabufHandler, DmabufState,
+            ImportNotifier, SurfaceDmabufFeedbackState,
+        },
         foreign_toplevel_list::{
             ForeignToplevelHandle, ForeignToplevelListHandler, ForeignToplevelListState,
         },
@@ -163,6 +167,20 @@ use crate::{State, WindowRequest};
 /// seconds between the launching click and the new window's request).
 pub const ACTIVATION_TOKEN_TTL: Duration = Duration::from_secs(10);
 
+/// The dmabuf global's default feedback and what it was built from.
+struct DefaultFeedback {
+    main_device: libc::dev_t,
+    formats: Vec<Format>,
+    feedback: DmabufFeedback,
+}
+
+/// A surface told which buffers its output's primary plane can read.
+struct ScanoutFeedback {
+    surface: WlSurface,
+    formats: Vec<Format>,
+    feedback: DmabufFeedback,
+}
+
 /// Answers whether the renderer can import a dmabuf.
 pub type DmabufImportCheck = Box<dyn Fn(&Dmabuf) -> bool>;
 
@@ -174,6 +192,12 @@ pub(crate) struct Protocols {
     pub(crate) xwayland_grabs: crate::xwayland_grab::XwaylandGrabs,
     pub(crate) dmabuf_state: DmabufState,
     pub(crate) dmabuf_global: Option<DmabufGlobal>,
+    /// What a surface without a scanout tranche hears; `None` while the
+    /// global is absent or stays at version 3.
+    default_feedback: Option<DefaultFeedback>,
+    /// The surfaces whose feedback has a scanout tranche
+    /// ([`State::set_scanout_feedback`]).
+    scanout_feedback: Vec<ScanoutFeedback>,
     /// Whether the renderer can import a client's buffer
     /// ([`State::set_dmabuf_import_check`]).
     pub(crate) dmabuf_import_check: Option<DmabufImportCheck>,
@@ -181,6 +205,9 @@ pub(crate) struct Protocols {
     /// checks ([`crate::explicit_sync`]).
     #[cfg(feature = "drm")]
     pub(crate) syncobj: Option<smithay::wayland::drm_syncobj::DrmSyncobjState>,
+    /// wp_tearing_control_manager_v1, opt-in and only with a device that
+    /// flips async ([`crate::tearing_control`]).
+    pub(crate) tearing_control: Option<GlobalId>,
     /// Acquire points held commits wait on, until the event loop watches them.
     #[cfg(feature = "drm")]
     pub(crate) acquire_waits: Vec<(
@@ -274,9 +301,12 @@ impl Protocols {
             dmabuf_state: DmabufState::new(),
             osk_ime: crate::osk_ime::OskIme::new(dh),
             dmabuf_global: None,
+            default_feedback: None,
+            scanout_feedback: Vec::new(),
             dmabuf_import_check: None,
             #[cfg(feature = "drm")]
             syncobj: None,
+            tearing_control: None,
             #[cfg(feature = "drm")]
             acquire_waits: Vec::new(),
             activation_state: XdgActivationState::new::<State>(dh),
@@ -463,9 +493,9 @@ impl State {
     ///
     /// With the renderer's `main_device` the global is version 5, as
     /// Mutter's: its default feedback names that device and one tranche
-    /// of the same formats, and surface feedback is the default (Tuna
-    /// Desktop composites every surface, so it offers no scanout
-    /// tranche). Without one it stays version 3, as Mutter does.
+    /// of the same formats. Surface feedback is the default too, except
+    /// for direct scanout's candidates ([`Self::set_scanout_feedback`]).
+    /// Without a device it stays version 3, as Mutter does.
     pub fn enable_dmabuf(&mut self, formats: Vec<Format>, main_device: Option<libc::dev_t>) {
         if formats.is_empty() || self.protocols.dmabuf_global.is_some() {
             if formats.is_empty() {
@@ -474,14 +504,19 @@ impl State {
             return;
         }
         let feedback = main_device.and_then(|device| {
-            smithay::wayland::dmabuf::DmabufFeedbackBuilder::new(device, formats.iter().copied())
+            let feedback = DmabufFeedbackBuilder::new(device, formats.iter().copied())
                 .build()
                 .map_err(|e| eprintln!("tuna-compositor: dmabuf feedback: {e}"))
-                .ok()
+                .ok()?;
+            Some(DefaultFeedback {
+                main_device: device,
+                formats: formats.clone(),
+                feedback,
+            })
         });
         let dh = self.dh.clone();
-        let global = match feedback {
-            Some(feedback) => {
+        let global = match &feedback {
+            Some(DefaultFeedback { feedback, .. }) => {
                 eprintln!(
                     "tuna-compositor: linux-dmabuf v5 with {} formats on device {:#x}",
                     formats.len(),
@@ -489,7 +524,7 @@ impl State {
                 );
                 self.protocols
                     .dmabuf_state
-                    .create_global_with_default_feedback::<State>(&dh, &feedback)
+                    .create_global_with_default_feedback::<State>(&dh, feedback)
             }
             None => {
                 eprintln!(
@@ -502,6 +537,74 @@ impl State {
             }
         };
         self.protocols.dmabuf_global = Some(global);
+        self.protocols.default_feedback = feedback;
+    }
+
+    /// Whether clients can ask for dmabuf feedback (version 4 or later).
+    pub fn offers_dmabuf_feedback(&self) -> bool {
+        self.protocols.default_feedback.is_some()
+    }
+
+    /// Give each of `surfaces` dmabuf feedback with a scanout tranche of its
+    /// formats ahead of the renderer's, as Mutter's
+    /// `meta_wayland_dma_buf_surface_feedback` does for a scanout candidate,
+    /// and every other surface the default feedback again. An unchanged list
+    /// sends nothing; no formats give no tranche. A surface listed twice
+    /// keeps its first formats.
+    pub fn set_scanout_feedback(&mut self, surfaces: &[(WlSurface, &[Format])]) {
+        let Some(default) = &self.protocols.default_feedback else {
+            return;
+        };
+        let send = |surface: &WlSurface, feedback: &DmabufFeedback| {
+            smithay::wayland::compositor::with_states(surface, |states| {
+                if let Some(state) = SurfaceDmabufFeedbackState::from_states(states) {
+                    state.set_feedback(feedback);
+                }
+            });
+        };
+        let mut before = std::mem::take(&mut self.protocols.scanout_feedback);
+        let mut given: Vec<ScanoutFeedback> = Vec::new();
+        for (surface, formats) in surfaces {
+            if formats.is_empty()
+                || !surface.is_alive()
+                || given.iter().any(|given| given.surface == *surface)
+            {
+                continue;
+            }
+            let known = before.iter().position(|old| old.surface == *surface);
+            if let Some(old) = known.map(|index| before.swap_remove(index)) {
+                if old.formats == *formats {
+                    given.push(old);
+                    continue;
+                }
+            }
+            let built =
+                DmabufFeedbackBuilder::new(default.main_device, default.formats.iter().copied())
+                    .add_preference_tranche(
+                        default.main_device,
+                        Some(TrancheFlags::Scanout),
+                        formats.iter().copied(),
+                    )
+                    .build();
+            match built {
+                Ok(feedback) => {
+                    send(surface, &feedback);
+                    given.push(ScanoutFeedback {
+                        surface: surface.clone(),
+                        formats: formats.to_vec(),
+                        feedback,
+                    });
+                }
+                Err(e) => {
+                    eprintln!("tuna-compositor: dmabuf scanout feedback: {e}");
+                    send(surface, &default.feedback);
+                }
+            }
+        }
+        for old in before.iter().filter(|old| old.surface.is_alive()) {
+            send(&old.surface, &default.feedback);
+        }
+        self.protocols.scanout_feedback = given;
     }
 
     /// Scale for fractional-scale clients (the output scale, #59).
@@ -786,6 +889,19 @@ impl DmabufHandler for State {
         } else {
             notifier.failed();
         }
+    }
+
+    /// A scanout candidate that asks only now gets its tranche at once.
+    fn new_surface_feedback(
+        &mut self,
+        surface: &WlSurface,
+        _global: &DmabufGlobal,
+    ) -> Option<DmabufFeedback> {
+        self.protocols
+            .scanout_feedback
+            .iter()
+            .find(|given| given.surface == *surface)
+            .map(|given| given.feedback.clone())
     }
 }
 delegate_dmabuf!(State);

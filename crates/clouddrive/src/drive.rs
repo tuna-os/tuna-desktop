@@ -15,12 +15,14 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use url::Url;
 
-use crate::engine::{Engine, EngineError, ItemKind, Revision};
+use crate::engine::{Engine, EngineError, ItemKind, Revision, Version};
 use crate::store::{Base, Entries, Entry, Store};
-use crate::tree::{Digest, Hashing, RelPath, Removal, Tree, MAX_DEPTH};
+use crate::tree::{Digest, Exactly, Hashing, RelPath, Removal, Tree, MAX_DEPTH};
 
 /// How often one sync starts over because the remote changed under it.
 const ATTEMPTS: usize = 4;
+/// The longest id of a version, in bytes.
+const MAX_VERSION_ID: usize = 1024;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ItemState {
@@ -90,6 +92,8 @@ pub enum DriveError {
     Held,
     /// The storage service has no web page for the file.
     NoWebUrl,
+    /// The storage service offers no version history for the file.
+    NoVersions,
     /// The item has no bytes and opens only in the browser.
     WebOnly,
     Local(io::Error),
@@ -104,6 +108,7 @@ impl fmt::Display for DriveError {
             Self::Unsynced => f.write_str("the file has changes that are not synced"),
             Self::Held => f.write_str("the local file may belong to another account"),
             Self::NoWebUrl => f.write_str("the file has no web address"),
+            Self::NoVersions => f.write_str("the file has no version history"),
             Self::WebOnly => EngineError::WebOnly.fmt(f),
             Self::Local(error) => write!(f, "local file: {error}"),
             Self::Engine(error) => error.fmt(f),
@@ -167,6 +172,9 @@ struct Record {
     /// neither this nor a base, a local file is of unknown origin.
     copy: bool,
     activity: Activity,
+    /// The local content and the remote revision of a held file that were last
+    /// compared and differ.
+    differs: Option<(Digest, Revision)>,
     /// The state last reported.
     reported: Option<ItemState>,
 }
@@ -262,6 +270,17 @@ fn safe_web_url(url: &str) -> Option<String> {
         && url.username().is_empty()
         && url.password().is_none();
     safe.then(|| url.into())
+}
+
+/// Whether each id is usable and names only one version.
+fn are_safe_ids(versions: &[Version]) -> bool {
+    let mut seen = BTreeSet::new();
+    versions.iter().all(|Version { id, .. }| {
+        !id.is_empty()
+            && id.len() <= MAX_VERSION_ID
+            && !id.contains(char::is_control)
+            && seen.insert(id)
+    })
 }
 
 impl Drive {
@@ -398,7 +417,8 @@ impl Drive {
     /// running stops after its current file. What a person asks for still
     /// works: [`pin`](Self::pin), [`open`](Self::open) and
     /// [`free_up_space`](Self::free_up_space). Returns at once, is forgotten
-    /// when the drive is dropped, and starts no sync when it ends.
+    /// when the drive is dropped, and starts no sync itself when it ends: the
+    /// service does, if it [syncs by itself](crate::service::start_syncing).
     pub fn set_paused(&self, paused: bool) {
         self.paused.store(paused, Ordering::Relaxed);
     }
@@ -425,6 +445,22 @@ impl Drive {
         // The address may be a secret, so the error does not repeat it.
         safe_web_url(&url)
             .ok_or_else(|| EngineError::Other("the web address is not safe to open".into()).into())
+    }
+
+    /// The earlier versions of a file, the newest first, without the current
+    /// one. Transfers and records nothing, and does not wait for a running
+    /// operation.
+    pub fn versions(&self, path: &str) -> Result<Vec<Version>, DriveError> {
+        let path = parse(path)?;
+        let mut versions = self
+            .contact(self.engine.versions(path.as_str()))?
+            .ok_or(DriveError::NoVersions)?;
+        if !are_safe_ids(&versions) {
+            // The error does not repeat the untrusted id.
+            return Err(EngineError::Other("a version has an unusable id".into()).into());
+        }
+        versions.sort_by(|a, b| b.modified.cmp(&a.modified).then_with(|| a.id.cmp(&b.id)));
+        Ok(versions)
     }
 
     /// Reads the remote's listing, without transferring content. Returns
@@ -809,9 +845,7 @@ impl Drive {
                 record.copy = false;
                 Ok(())
             }
-            (Some(local), remote) if self.holds(path) => {
-                self.match_held(path, local, remote.is_some())
-            }
+            (Some(local), remote) if self.holds(path) => self.match_held(path, local, remote),
             (Some(digest), None) if clean => {
                 if self.remove(path, &digest, sink)? {
                     lock(&self.records).remove(path);
@@ -837,9 +871,22 @@ impl Drive {
     }
 
     /// Records a held file as synced if the remote has the same content.
-    /// Otherwise it is left as it is: a conflict copy would be uploaded.
-    fn match_held(&self, path: &RelPath, local: Digest, on_remote: bool) -> Result<(), DriveError> {
-        if !on_remote {
+    /// Otherwise it is left as it is: a conflict copy would be uploaded. Two
+    /// versions found to differ are not downloaded and compared again.
+    fn match_held(
+        &self,
+        path: &RelPath,
+        local: Digest,
+        remote: Option<Revision>,
+    ) -> Result<(), DriveError> {
+        let Some(remote) = remote else {
+            return Err(DriveError::Held);
+        };
+        let now = Some((local, remote));
+        if lock(&self.records)
+            .get(path)
+            .is_some_and(|record| record.differs == now)
+        {
             return Err(DriveError::Held);
         }
         let mut content = Hashing::new(io::sink());
@@ -850,6 +897,9 @@ impl Drive {
             Err(error) => return Err(error.into()),
         };
         if content.digest() != local {
+            if let Some(record) = lock(&self.records).get_mut(path) {
+                record.differs = Some((local, revision));
+            }
             return Err(DriveError::Held);
         }
         // As for an upload: the base must not outlive the content.
@@ -943,11 +993,13 @@ impl Drive {
         self.transferring(path, sink);
         let file = self.tree.read(path)?.ok_or(DriveError::NotFound)?;
         // The digest is of the bytes sent: a save during the upload differs
-        // from it and so is still an unsynced change.
-        let mut content = Hashing::new(&file);
+        // from it and so is still an unsynced change. The size is settled now,
+        // so a file that grows is sent as it was and one that shrinks fails.
+        let size = file.metadata()?.len();
+        let mut content = Hashing::new(Exactly::new(&file, size));
         let uploaded = self
             .engine
-            .upload(path.as_str(), &mut content, replaces.as_ref());
+            .upload(path.as_str(), &mut content, size, replaces.as_ref());
         let revision = self.contact(uploaded)?;
         let digest = content.digest();
         // As for a download: the app that saved the file may not have synced.

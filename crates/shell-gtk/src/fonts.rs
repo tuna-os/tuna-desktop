@@ -359,6 +359,12 @@ pub const GNOME51: &[Surface] = &[
         size: Size::Em(1.0),
     },
     Surface {
+        name: "resize popup",
+        path: &["window.tuna-resize-popup", "label.resize-popup"],
+        gnome: ".resize-popup",
+        size: Size::Em(1.0),
+    },
+    Surface {
         name: "lock clock time",
         path: &["window.tuna-lock", "label.unlock-dialog-clock-time"],
         gnome: ".unlock-dialog-clock .unlock-dialog-clock-time",
@@ -432,6 +438,15 @@ pub const GNOME51: &[Surface] = &[
         name: "polkit info",
         path: &["window.tuna-polkit", "label.prompt-dialog-info-label"],
         gnome: ".prompt-dialog .prompt-dialog-info-label",
+        size: Size::Em(0.818),
+    },
+    Surface {
+        name: "keyring caps lock warning",
+        path: &[
+            "window.tuna-keyring-prompt",
+            "label.caps-lock-warning-label",
+        ],
+        gnome: ".caps-lock-warning-label",
         size: Size::Em(0.818),
     },
     Surface {

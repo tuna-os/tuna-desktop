@@ -11,6 +11,8 @@
 - proof:G-SESSION-RESTORE
 - proof:G-SESSION-RESTORE-STATE
 - proof:G-SESSION-RESTORE-OPTIN
+- proof:G-SESSION-RESTORE-ORDER
+- proof:G-SESSION-RESTORE-CRASH
 - proof:G-SESSION-RESTORE-GTK
 - proof:G-SESSION-RESTORE-GTK-EXIT
 - proof:G-SESSION-RESTORE-GTK-PRISTINE
@@ -59,4 +61,16 @@ G-SESSION-RESTORE-GTK* (`scripts/tuna-session-restore-gtk-proof`, session-restor
 that app's moved, resized, workspace-2 window and its maximized window come back after SIGTERM and a new compositor through GTK's own session id, a window closed with Ctrl+W comes back when the app is launched again (moved and resized, then maximized), `GTK_OVERRIDE_RESTORE_REASON=pristine` places it as usual, and the same source built against Fedora's GTK 4.24 never asks for a session and is placed as usual, the GNOME 51 baseline.
 A window closed just before its client exits (GTK's quit) is recorded, as Mutter records it on unmanage.
 The unwired gnome-session relaunch facade (`session_restore.rs`, #654) was removed.
-Not yet proven: logout and reboot of the installed Marlin session (tuna-session stopping the compositor), multi-output restore on hardware, and a stock GTK 4.26 app once GTK ships the API again ([#338](https://github.com/tuna-os/tuna-desktop/issues/338))
+The compositor logs how many session windows it recorded at exit, and how many a client left open and unrecorded, so a shutdown's journal shows which went first (G-SESSION-RESTORE-ORDER; `scripts/tuna-corral-journey --session-restore` reads it at reboot, and on an image without those lines compares the stores before and after it, #1632).
+After a crash the layout last saved comes back, not the one on screen: G-SESSION-RESTORE-CRASH closes a moved window, waits for the running compositor to save it, unmaximizes the other, SIGKILLs the compositor and checks the next one restores the closed window where it was closed and the other still maximized, from a store holding no window title or app id.
+[Run 51559500913](https://github.com/tuna-os/tuna-desktop/actions/runs/51559500913) of the `session-restore-journey` workflow on main (2026-12-24) is green: all 12 steps of the installed journey passed.
+It booted `ghcr.io/tuna-os/marlin@sha256:7078d6735ebaddc5ffc0e448016d42c5cea2d85a905b4384de340c94207285d2` (booted manifest `sha256:5aeaafd51a0db2ce01267fa2a76b265280299eaffb7ef10b73a4aea825a9002f`) with `tuna-desktop 1.0.0beta.3-1` in a QEMU VM.
+Passed: `sr-booted`, `sr-login-initial`, `sr-start-clients`, `sr-move-windows`, `sr-logout-power-menu`, `sr-login-after-logout`, `sr-move-before-reboot`, `sr-reboot-power-menu`, `sr-login-after-reboot`, `sr-negative-control`, `sr-compositor-crash`, `sr-login-after-crash`.
+Logout, reboot and a SIGKILLed compositor each brought the test client's layout back, and the same client without a session (the negative control) was placed as usual; no Qt 6 app was in the image, so none was exercised.
+The shutdown order at reboot was `compositor_before_scope`, basis `store`: it was inferred from the stores before and after the reboot, and the journal did not show it.
+The store read before the reboot still held the main window's old rectangle, and the one read after it held the layout on screen at the reboot, so the compositor recorded the open windows at its exit, before the client left.
+No recording on disconnect was needed, so the semantics of a normal quit are unchanged.
+That build predates the compositor's exit lines (commit 9b85cd06a), so the manifest has no count of windows recorded at exit (`recorded_at_exit` is null), and its `left_unrecorded` of 0 means only that no such line was found; a Marlin image with a later build can show the order in the journal.
+A second run on main the same day, [run 51561302989](https://github.com/tuna-os/tuna-desktop/actions/runs/51561302989), on the same image and package, also passed all 12 steps with the same order and basis.
+History: [run 51517969749](https://github.com/tuna-os/tuna-desktop/actions/runs/51517969749) (2026-12-24), on the same image, failed only `sr-reboot-power-menu`, on `shutdown ordering measured` (order `unknown`), because the journal of that build cannot show the order and the journey did not yet compare the stores.
+Not yet proven: multi-output restore on hardware, and a stock GTK 4.26 app once GTK ships the API again ([#338](https://github.com/tuna-os/tuna-desktop/issues/338))

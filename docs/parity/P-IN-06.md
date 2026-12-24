@@ -15,6 +15,7 @@
 - proof:G-INPUT-PER-WINDOW
 - proof:G-INPUT-SOURCE-SYNC
 - proof:G-INPUT-SOURCE-IBUS
+- proof:G-INPUT-SOURCE-IBUS-PASSWORD
 - proof:G-INPUT-PANEL
 - proof:G-NUMLOCK
 - cargo:mru_seeds_from_settings_then_follows_activations_like_gnome
@@ -40,6 +41,15 @@
 - cargo:an_engine_ibus_does_not_know_is_left_out
 - cargo:xkb_only_sources_leave_the_ibus_engine_alone
 - cargo:per_window_restores_an_ibus_source
+- cargo:a_password_field_drops_the_ibus_sources_and_restores_their_order
+- cargo:a_source_picked_in_a_password_field_stays_the_most_recent
+- cargo:a_password_field_changes_nothing_without_both_kinds_of_source
+- cargo:a_repeated_content_type_does_nothing
+- cargo:ibus_going_away_ends_the_password_state
+- cargo:a_sources_change_in_a_password_field_applies_on_restore
+- cargo:a_password_field_leaves_each_windows_source_alone
+- cargo:a_content_type_from_an_untrusted_sender_is_refused
+- cargo:a_left_fields_context_ends_its_content_type_before_the_focus
 - cargo:an_ibus_source_shows_its_engines_names
 - cargo:a_newer_engine_supersedes_an_older_reply_and_failure_falls_back
 - cargo:names_come_from_xkeyboard_config_rules
@@ -54,6 +64,8 @@
 - proof:G-GSD-CUSTOM-CONFLICT
 - proof:G-GSD-CUSTOM-LOCK
 - proof:G-GSD-CUSTOM-RESTART
+- proof:V-STOCK-CUSTOM-SHORTCUTS
+- cargo:settings_alone_inhibits_without_a_prompt
 
 **Evidence:**
 
@@ -72,5 +84,8 @@ The panel's keyboard indicator follows GNOME's `InputSourceIndicator` (`crates/s
 its menu lists the sources by xkeyboard-config name (GNOME's subscripted short names when two share one), with Show Keyboard Layout and Keyboard Settings (G-INPUT-PANEL).
 IBus sources take part in all of this once IBus describes their engines (`GetEnginesByNames`, then `ActiveEngines` for engines a running program registered); unknown engines, and all of them while IBus is away, are left out, and `mru-sources` is not saved until IBus has answered.
 Choosing one makes it IBus's global engine and uses the XKB source with the engine's layout, else the first; choosing an XKB source sets `xkb:us::eng`; the lock screen's position switch skips IBus sources, and an XKB-only session leaves IBus's engine alone (G-INPUT-SOURCE-IBUS).
-Open: GNOME drops the IBus sources while a password field has the focus (keyboard.js `_ibusSetContentType`); here the engine itself must pass a password's keys through.
-The custom-shortcut gates make GNOME Settings' writes, not clicks in its window, and run nested with the host distribution's gsd-media-keys: the journey through the Settings window on the shipped session, across a login, is not yet exercised ([#346](https://github.com/tuna-os/tuna-desktop/issues/346))
+The G-GSD-CUSTOM gates make GNOME Settings' writes; V-STOCK-CUSTOM-SHORTCUTS drives the window of the unmodified GNOME 51 Settings with real keys, in a nested packaged session with Fedora 45's gsd-media-keys: Add, Edit, a conflict that takes the chord from its holder, a restart of the whole desktop, and Remove.
+As in GNOME Shell, Settings inhibits the shell's shortcuts without a prompt while it reads a chord (`crates/shell-gtk/src/shortcut_consent.rs`).
+As GNOME does (keyboard.js `_ibusSetContentType`), the shell drops the IBus sources while a password field has the focus: the most recent XKB source is current, IBus's engine is `xkb:us::eng`, the panel and the switcher list the XKB sources only and `mru-sources` is not saved;
+the next field, or none, brings the sources, their order and the window's own source back, and with IBus sources only nothing changes (G-INPUT-SOURCE-IBUS-PASSWORD).
+Open: the custom-shortcut journey through the Settings window on the installed image, across a real login, is not yet exercised ([#346](https://github.com/tuna-os/tuna-desktop/issues/346))

@@ -43,7 +43,7 @@ receives a full snapshot before deltas. Frames are the existing length-prefixed
 JSON (`protocol::write_frame`). Types live in `tuna_extension::link`:
 
 - Broker to shell: a snapshot first on every connection, then
-  `Available`, `Upsert`, `Removed`, `Unavailable` and `Forgotten` deltas,
+  `Available`, `Upsert`, `Removed`, `Unavailable`, `Failed` and `Forgotten` deltas,
   and notifications with their action buttons. The snapshot is a run of
   frames: `SnapshotBegin`, each extension's availability and one `Upsert`
   per contribution, `SnapshotEnd`. At its end it replaces the shell's
@@ -62,8 +62,27 @@ JSON (`protocol::write_frame`). Types live in `tuna_extension::link`:
   contributions, and `Unavailable` removes them from the shell at once, as
   [extensions](../extensions.md#limits-and-crash-containment) requires.
   Only a lost shell link leaves contributions drawn insensitive.
+  `Available` carries the sandbox status the extension was launched with,
+  which the Extensions window shows until the extension goes down.
   `Forgotten` follows when the extension is no longer enabled, and the
   shell then drops the extension itself.
+  When the extension's restart budget is spent, `Failed` follows with the
+  last fault as the user reads it, and takes the place of `Unavailable` in
+  later snapshots. The shell shows the extension as failed with that
+  reason and keeps listing it in `SetExtensions`, so the broker keeps it
+  off across shell restarts too.
+  `Failed` also says whether to announce the failure. The broker asks
+  until a frame about that failure is queued to a shell; a delta it drops
+  does not count, so the next snapshot asks instead. The shell then posts
+  the same "was turned off" notice as without the broker, unless it holds
+  the extension back. So a restarted shell repeats no notice, but posts
+  one for a failure that happened while no shell was connected. A failure
+  after a manual restart is a new one.
+  `SearchResults` carries an extension's answer to an overview search,
+  under the shell's own serial for that search. It is transient, like a
+  notification, but is worth nothing late: it is in no snapshot, and the
+  broker drops it when the first snapshot has not been sent yet or the
+  shell has fallen behind.
 - Shell to broker: `Press`, `MenuItem` and notification-action responses.
   The broker routes them through the same session checks, so the shell can
   only report rows or notification actions the extension sent.
@@ -89,8 +108,37 @@ JSON (`protocol::write_frame`). Types live in `tuna_extension::link`:
   the file does not stop it. The broker remembers the set across shell
   links. Manifests on its command line are the initial set, which may be
   empty.
+  `Restart` names one extension the user asked to restart. The broker ends
+  its process, if any, and launches it at once with a fresh budget,
+  whether it was running, waiting to restart or turned off. An extension
+  held back after a shell crash is not in the broker's set; restarting it
+  adds it to `SetExtensions`, which starts it. With no link the request is
+  logged and dropped.
+  `Search` says what an extension is now searched for, with a serial that
+  rises with every change of the text; an empty query ends its search. The
+  shell sends it only to a running extension that holds
+  `add-search-provider` and whose manifest prefix the text starts with, so
+  nothing else typed crosses the link. The extension's session in the
+  broker checks the grant and the prefix again, with the same matcher
+  (`broker::search_terms`), and sends on only the words after the prefix.
+  `ActivateResult` names a chosen row and the search it answered; the
+  broker drops it unless that is the extension's newest search and the
+  extension sent the row. A new shell link ends every search. The shell
+  draws an answer only if it asked that extension in its newest search. It
+  removes the rows at once when the extension stops or may no longer be
+  asked, and when the link drops: the grace period keeps no search rows. It
+  asks again only when the text changes.
 - Extension processes and their sockets stay owned by the broker; they
   see no change.
+
+**Development extensions stay with the shell.** The shell itself runs an
+extension under development (`tuna-extensions dev`), with its in-process
+broker, also when the standalone broker runs every installed one. Such a
+session belongs to a terminal command whose socket the shell holds: it is
+the extension's stderr, carries the shell's reports, and ends the session
+when it closes. Nothing needs it to outlive the shell, so it ends with the
+shell, as it does without the broker. The broker never hears of it: it is
+in no `SetExtensions`, and no file descriptor crosses the link.
 
 **Grace period.** When the link drops, the shell keeps drawing the
 last-known contributions, insensitive, until the next snapshot
@@ -125,7 +173,9 @@ before it counts a failed connection as another loss.
   budget; extension PIDs are stable across shell restarts.
 - The shell loses direct access to the extension's `Session`; anything it
   reads from one today (granted capabilities, tray supersession, notices)
-  must be added to the link before the in-shell broker is removed.
+  must be added to the link before the switch becomes the default.
+- The in-shell broker is not removed, even if the switch becomes the
+  default: the shell still runs development extensions with it.
 - A same-UID process that can reach the reconnect socket can press rows;
   the private directory keeps other users out.
 
@@ -151,7 +201,7 @@ killed: it is given the compositor's pid in
 exits at once if it is already gone.
 
 A shell given the socket (`crates/shell-gtk/src/extensions/remote.rs`)
-launches no extension itself. It reads and writes the link on threads,
+launches no installed extension itself. It reads and writes the link on threads,
 waits up to 3 s for the socket before it counts a loss, and draws the
 broker's contributions with the same code as its own: panel indicators and
 menus, Quick Settings toggles and indicators, decorations and
@@ -159,7 +209,14 @@ notifications. Extensions the crash guard holds back are left out of
 `SetExtensions`, and never drawn even if a snapshot still has them. `G-EXTENSION-BROKER-SHELL`
 (`scripts/lib/tuna-extension-broker-proof.sh`) kills a real shell and
 checks that the broker and extension PIDs stay, the contribution returns
-and a press still reaches the extension.
+and a press still reaches the extension, that both shells list its sandbox
+status, then restarts that extension and replaces its executable, which
+restarts it again. It then searches: text without the
+sample's prefix never reaches it, its row is listed, and choosing the row
+reports back. Then it runs `tuna-extensions dev`: the extension is the
+shell's child, its stderr and the shell's welcome reach the command, a
+rebuild replaces it, and it goes when the command ends, with the broker
+untouched.
 
 Evidence for the broker itself:
 `crates/extension/tests/broker.rs` (the real binary keeps the broker and
@@ -169,10 +226,31 @@ the toggle contribution, and routes a press back to that process),
 (grace, finite budget).
 
 The binary withholds revoked capabilities, as the in-shell broker does
-(the `SetRevoked` tests in `crates/extension/tests/broker.rs`). It follows
-extensions being enabled, disabled and updated at run time (the
-`SetExtensions` tests there) and refuses a reconnect socket outside a
-private directory (`the_reconnect_socket_needs_a_private_directory`).
+(the `SetRevoked` tests in `crates/extension/tests/broker.rs`). It restarts
+one extension on request and reports one whose budget is spent
+(`a_manual_restart_replaces_only_that_extension` and
+`a_spent_budget_is_reported_with_its_reason_until_a_manual_restart`
+there; the latter also checks when a notice is asked for). It reports each
+extension's sandbox status
+(`the_sandbox_status_is_reported_at_launch_and_after_a_reconnect`). It passes
+searches on and their answers back
+(`a_search_crosses_the_link_and_its_row_reports_back`).
+
+A running extension is restarted when its executable is replaced. The shell
+watches the files and asks (`CheckExecutable`); the broker compares the file
+with the image it launched (`crates/extension/src/image.rs`) and restarts
+the extension only if they differ, at no cost to its restart budget. The
+shell also asks about every extension it lists on each new connection, so
+a replacement made while no shell was connected is found
+(`a_replaced_executable_relaunches_only_its_extension`,
+`a_replaced_executable_leaves_the_restart_budget_as_it_is` and, for the
+shell, `remote_checks_only_brokered_executables_and_only_on_connecting`).
+The broker itself watches no file and has no timer for this.
+
+The binary also follows extensions being enabled, disabled and updated at
+run time (the `SetExtensions` tests there) and refuses a reconnect socket
+outside a private directory
+(`the_reconnect_socket_needs_a_private_directory`).
 
 After each launch the binary also asks the systemd user manager, through
 `busctl`, to put the extension in the same resource-limited scope the
@@ -193,15 +271,9 @@ The reconnect socket sits on a filesystem path because a new shell process
 needs a way to reach a broker that outlived the old one. The broker
 enforces the 0700 directory rule; the compositor chooses the path.
 
-What remains, each as follow-up work. In broker mode the shell logs that
-the first two are not supported, and otherwise ignores them:
+Development extensions run in the shell beside the broker
+(`a_development_extension_is_not_the_brokers` in
+`crates/shell-gtk/src/extensions/registry.rs` and the broker-mode scenarios
+of the headless host test in `mod.rs`).
 
-- manual restart of one extension (Restart in the Extensions window or a
-  notice), so an extension held back after a shell crash stays off until
-  the next login
-- development extensions (`tuna-extensions dev`)
-- broker-reported fault reasons, sandbox status and the "was turned off"
-  notice: an extension whose own restart budget is spent shows as
-  restarting or starting
-- restarting an extension when its executable is replaced
-- turning the switch on by default, a separate decision
+What remains is turning the switch on by default, a separate decision.

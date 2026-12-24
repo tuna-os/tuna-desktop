@@ -55,12 +55,14 @@ WORKFLOWS = {
         "scripts/tuna-stress", "scripts/tuna-hotplug-stress", "scripts/tuna-wayland-adversary-build",
         "scripts/lib/tuna-wayland-adversary.c", "scripts/lib/tuna-service-stubs.py",
         "scripts/lib/tuna_process_metrics.py", "scripts/lib/tuna_display_state_watch.py",
+        "scripts/lib/tuna_tablet_cycle.py", "scripts/lib/tuna-uinput-tablet.py",
         ".github/workflows/stress.yml",
     ],
     "fuzz": [
         "fuzz/**",
         "crates/shell-control-schema/**",
         "crates/extension/**",
+        "crates/ipp/**",
         "crates/shell-gtk/src/extensions/registry.rs",
         ".github/workflows/fuzz.yml",
     ],
@@ -73,7 +75,11 @@ WORKFLOWS = {
         "scripts/tuna-corral-visual-capture", "scripts/tuna-corral-journey", "scripts/tuna-corral-guest-cpu",
         "scripts/tuna-vm-perf", "scripts/tuna-corral-perf-pairs", "scripts/tuna-corral-benchmark-import",
         "scripts/tuna-corral-accounts-journey", "scripts/lib/goa_matrix_guest.py",
-        "scripts/lib/corral_*.py", "scripts/tests/test_corral_*.py", ".github/workflows/corral-visual-tools.yml",
+        "scripts/tuna-corral-identity-journey", "scripts/lib/identity_guest.py",
+        "scripts/lib/corral_*.py", "scripts/lib/session_restore_evidence.py", "scripts/tests/test_corral_*.py", ".github/workflows/corral-visual-tools.yml",
+        # The journey's QEMU backend (#1632), its workflow, and the diagnosis whose helpers it uses.
+        "scripts/lib/corral_qemu_disk.go", "scripts/lib/vm_firstboot_diagnosis.py", "scripts/lib/vm_release.py",
+        ".github/workflows/session-restore-journey.yml",
     ],
 }
 

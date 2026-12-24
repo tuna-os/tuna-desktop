@@ -5,21 +5,82 @@ use gtk::prelude::*;
 use gtk::{gio, glib};
 use gtk4 as gtk;
 use std::cell::{Cell, RefCell};
+use std::fs::File;
+use std::os::unix::fs::MetadataExt;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
-use tuna_ibus::engines::{parse_engine, parse_engines};
+use tuna_ibus::engines::{parse_engine, parse_engines, EngineDesc};
 use tuna_ibus::ibus_properties::{self as wire, Kind, Properties, Property, Token};
 use unicode_segmentation::UnicodeSegmentation;
 
-use crate::ibus_daemon::{
-    answers, trusted_sender, Activations, Peer, Settled, ACTIVATION_TIMEOUT, DIRECT_SENDER,
-};
 use crate::input_sources::Engines;
 
 const PANEL: &str = "org.freedesktop.IBus.Panel";
 const PANEL_PATH: &str = "/org/freedesktop/IBus/Panel";
 const IBUS: &str = "org.freedesktop.IBus";
 const IBUS_PATH: &str = "/org/freedesktop/IBus";
+const DIRECT_SENDER: &str = "org.freedesktop.DBus";
+/// ibusManager.js `_MAX_INPUT_SOURCE_ACTIVATION_TIME`, ms.
+const ACTIVATION_TIMEOUT: i32 = 4000;
+
+/// Held expected executable, matched to SO_PEERCRED on the actual bus socket.
+/// PATH is user environment: this is provenance, not a same-user sandbox.
+struct Peer {
+    expected: File,
+    pid: i32,
+    start: u64,
+}
+fn process_start(pid: i32) -> Option<u64> {
+    let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+    stat.rsplit_once(')')?
+        .1
+        .split_whitespace()
+        .nth(19)?
+        .parse()
+        .ok()
+}
+fn same_file(a: &File, b: &File) -> bool {
+    let (Ok(a), Ok(b)) = (a.metadata(), b.metadata()) else {
+        return false;
+    };
+    a.dev() == b.dev() && a.ino() == b.ino()
+}
+fn expected_daemon() -> Option<File> {
+    // GLib resolves the first executable on PATH with its normal permission
+    // checks. Resolve symlinks, then hold the exact file; no basename fallback.
+    File::open(std::fs::canonicalize(glib::find_program_in_path("ibus-daemon")?).ok()?).ok()
+}
+impl Peer {
+    fn bind(conn: &gio::DBusConnection) -> Option<Self> {
+        let socket = conn
+            .stream()
+            .downcast::<gio::SocketConnection>()
+            .ok()?
+            .socket();
+        let credentials = socket.credentials().ok()?;
+        // GCredentials of this process carry geteuid() (gcredentials.c).
+        if credentials.unix_user().ok()? != gio::Credentials::new().unix_user().ok()? {
+            return None;
+        }
+        let pid = credentials.unix_pid().ok()?;
+        if pid <= 0 {
+            return None;
+        }
+        let expected = expected_daemon()?;
+        let start = process_start(pid)?;
+        let peer = Self {
+            expected,
+            pid,
+            start,
+        };
+        peer.live().then_some(peer)
+    }
+    fn live(&self) -> bool {
+        process_start(self.pid) == Some(self.start)
+            && File::open(format!("/proc/{}/exe", self.pid))
+                .is_ok_and(|actual| same_file(&self.expected, &actual))
+    }
+}
 
 #[derive(Clone)]
 struct Refresh {
@@ -49,9 +110,53 @@ fn admit_refresh_reply(current: bool, refresh: &Refresh, fail: impl FnOnce()) ->
     true
 }
 
+/// The latest `SetGlobalEngine`: a newer one supersedes it.
+#[derive(Default)]
+struct Activations {
+    wanted: Option<String>,
+    sent: u64,
+    settled: bool,
+}
+/// What to do about the reply to one `SetGlobalEngine`.
+#[derive(Debug, PartialEq, Eq)]
+enum Settled {
+    Done,
+    /// The engine did not start: use the pass-through one (`_setEngine`).
+    FallBack,
+    /// An older engine took effect after the wanted one: ask again.
+    Again(String),
+}
+impl Activations {
+    fn begin(&mut self, engine: &str) -> u64 {
+        self.wanted = Some(engine.to_owned());
+        self.sent += 1;
+        self.settled = false;
+        self.sent
+    }
+    fn reply(&mut self, id: u64, ok: bool) -> Settled {
+        if id != self.sent {
+            // IBus cancels the older call when both are for one input
+            // context; the focus can move between them.
+            return match &self.wanted {
+                Some(wanted) if ok && self.settled => Settled::Again(wanted.clone()),
+                _ => Settled::Done,
+            };
+        }
+        self.settled = true;
+        if ok || self.wanted.as_deref() == Some(crate::input_sources::XKB_ENGINE) {
+            Settled::Done
+        } else {
+            Settled::FallBack
+        }
+    }
+}
+
 /// Told IBus's answer about every engine asked for ([`Engines`]), or `None`
 /// once IBus went away.
 type EnginesChanged = Rc<dyn Fn(Option<Engines>)>;
+/// Told the focused field's IBus input purpose, or `None` once this shell no
+/// longer hears of it.
+type ContentTypeChanged = Rc<dyn Fn(Option<u32>)>;
 
 pub struct PropertyMenu {
     pub button: gtk::MenuButton,
@@ -76,6 +181,7 @@ pub struct PropertyMenu {
     was_locked: Cell<bool>,
     unavailable: RefCell<Option<Rc<dyn Fn()>>>,
     engines_changed: RefCell<Option<EnginesChanged>>,
+    content_type_changed: RefCell<Option<ContentTypeChanged>>,
     /// The engines the input sources name.
     engine_ids: RefCell<Vec<String>>,
     engines_query: Cell<u64>,
@@ -117,6 +223,7 @@ impl PropertyMenu {
             was_locked: Cell::new(false),
             unavailable: RefCell::default(),
             engines_changed: RefCell::default(),
+            content_type_changed: RefCell::default(),
             engine_ids: RefCell::default(),
             engines_query: Cell::new(0),
             engines_known: Cell::new(false),
@@ -128,6 +235,15 @@ impl PropertyMenu {
     }
     pub fn set_engines_changed(&self, callback: EnginesChanged) {
         self.engines_changed.replace(Some(callback));
+    }
+    pub fn set_content_type_changed(&self, callback: ContentTypeChanged) {
+        self.content_type_changed.replace(Some(callback));
+    }
+    fn tell_content_type(&self, purpose: Option<u32>) {
+        let callback = self.content_type_changed.borrow().clone();
+        if let Some(callback) = callback {
+            callback(purpose);
+        }
     }
     fn tell_engines(&self, engines: Option<Engines>) {
         let known = engines.is_some();
@@ -314,6 +430,7 @@ impl PropertyMenu {
         self.popover.popdown();
         self.render();
         self.tell_engines(None);
+        self.tell_content_type(None);
     }
     pub fn connect(self: &Rc<Self>, conn: &gio::DBusConnection) {
         self.reset();
@@ -363,6 +480,7 @@ impl PropertyMenu {
                         menu.release_offered.set(false);
                         menu.query_engine(signal.connection, generation);
                     } else {
+                        menu.tell_content_type(None);
                         menu.hide_candidates();
                         menu.popover.popdown();
                         // A previous owned panel can reclaim a freshly empty
@@ -406,6 +524,7 @@ impl PropertyMenu {
         self.retire_query();
         self.render();
         self.tell_engines(None);
+        self.tell_content_type(None);
         true
     }
     fn resolve_owner(
@@ -605,6 +724,7 @@ impl PropertyMenu {
         if !acquired {
             self.model.borrow_mut().reset();
             self.retire_query();
+            self.tell_content_type(None);
         } else {
             self.query_engine(conn, self.generation.get());
         }
@@ -624,6 +744,12 @@ impl PropertyMenu {
             || self.owner.borrow().is_none()
         {
             return Err("org.freedesktop.DBus.Error.AccessDenied");
+        }
+        if method == "ContentType" {
+            // Never logged: it says when a password is being typed.
+            let purpose = content_purpose(self.peer.borrow().as_ref(), sender, params)?;
+            self.tell_content_type(Some(purpose));
+            return Ok(());
         }
         let mut model = self.model.borrow_mut();
         match method {
@@ -1054,6 +1180,17 @@ fn panel_owner_changed(model: &mut Properties, ours: bool) {
 fn engine_name(value: &glib::Variant) -> Option<String> {
     parse_engine(value).map(|engine| engine.name)
 }
+/// The description of each of `ids` among the engines `found`.
+fn answers(ids: &[String], found: Vec<EngineDesc>) -> Engines {
+    let mut answers: Engines = ids.iter().map(|id| (id.clone(), None)).collect();
+    for engine in found {
+        if let Some(answer) = answers.get_mut(&engine.name) {
+            *answer = Some(engine);
+        }
+    }
+    answers
+}
+
 fn same_owner(
     current_epoch: u64,
     captured_epoch: u64,
@@ -1061,6 +1198,25 @@ fn same_owner(
     expected: &str,
 ) -> bool {
     current_epoch == captured_epoch && current == Some(expected)
+}
+
+fn trusted_sender(peer: Option<&Peer>, sender: Option<&str>) -> bool {
+    sender == Some(DIRECT_SENDER) && peer.is_some_and(Peer::live)
+}
+
+/// The input purpose of a `ContentType(purpose, hints)` call from IBus.
+fn content_purpose(
+    peer: Option<&Peer>,
+    sender: Option<&str>,
+    params: &glib::Variant,
+) -> Result<u32, &'static str> {
+    if !trusted_sender(peer, sender) {
+        return Err("org.freedesktop.DBus.Error.AccessDenied");
+    }
+    params
+        .get::<(u32, u32)>()
+        .map(|(purpose, _hints)| purpose)
+        .ok_or("org.freedesktop.DBus.Error.InvalidArgs")
 }
 
 /// GTK's AT-SPI bridge gives GtkCheckButton no Action (only GtkButton,
@@ -1085,6 +1241,12 @@ pub(crate) fn expose_toggle_action(button: &gtk::CheckButton) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn own_credentials_carry_the_effective_uid_peer_bind_compares() {
+        // SAFETY: geteuid(2) has no preconditions.
+        let euid = unsafe { libc::geteuid() };
+        assert_eq!(gio::Credentials::new().unix_user().ok(), Some(euid));
+    }
 
     #[test]
     fn own_panel_signal_after_ibus_resent_graph_keeps_it_and_loss_clears_it() {
@@ -1162,6 +1324,88 @@ mod tests {
         assert!(refresh.timeout_ms().is_some_and(|ms| ms > 0 && ms <= 2000));
         refresh.deadline = Instant::now() - Duration::from_millis(1);
         assert_eq!(refresh.timeout_ms(), None);
+    }
+    #[test]
+    fn held_executable_and_process_start_are_required_not_basename() {
+        let pid = std::process::id() as i32;
+        let expected = File::open(format!("/proc/{pid}/exe")).unwrap();
+        let mut peer = Peer {
+            expected,
+            pid,
+            start: process_start(pid).unwrap(),
+        };
+        assert!(peer.live());
+        assert!(trusted_sender(Some(&peer), Some(DIRECT_SENDER)));
+        assert!(!trusted_sender(Some(&peer), Some(":1.99")));
+        assert!(!trusted_sender(Some(&peer), Some(IBUS)));
+        assert!(!trusted_sender(Some(&peer), None));
+        assert!(!trusted_sender(None, Some(DIRECT_SENDER)));
+        peer.start += 1;
+        assert!(!peer.live());
+        peer.start -= 1;
+        peer.expected = tempfile::tempfile().unwrap();
+        assert!(!peer.live());
+        assert!(!trusted_sender(Some(&peer), Some(DIRECT_SENDER)));
+    }
+    #[test]
+    fn dead_peer_and_missing_process_never_admit_callbacks() {
+        let expected = File::open("/proc/self/exe").unwrap();
+        let peer = Peer {
+            expected,
+            pid: -1,
+            start: 1,
+        };
+        assert!(!peer.live());
+        assert!(!trusted_sender(Some(&peer), Some(DIRECT_SENDER)));
+    }
+    #[test]
+    fn a_content_type_from_an_untrusted_sender_is_refused() {
+        let pid = std::process::id() as i32;
+        let mut peer = Peer {
+            expected: File::open(format!("/proc/{pid}/exe")).unwrap(),
+            pid,
+            start: process_start(pid).unwrap(),
+        };
+        let password = (8u32, 0u32).to_variant();
+        let denied = Err("org.freedesktop.DBus.Error.AccessDenied");
+        assert_eq!(
+            content_purpose(Some(&peer), Some(DIRECT_SENDER), &password),
+            Ok(8)
+        );
+        for sender in [Some(":1.99"), Some(IBUS), None] {
+            assert_eq!(content_purpose(Some(&peer), sender, &password), denied);
+        }
+        assert_eq!(
+            content_purpose(None, Some(DIRECT_SENDER), &password),
+            denied
+        );
+        for wrong in [(8u32,).to_variant(), ("8", 0u32).to_variant()] {
+            assert_eq!(
+                content_purpose(Some(&peer), Some(DIRECT_SENDER), &wrong),
+                Err("org.freedesktop.DBus.Error.InvalidArgs")
+            );
+        }
+        peer.start += 1;
+        assert_eq!(
+            content_purpose(Some(&peer), Some(DIRECT_SENDER), &password),
+            denied
+        );
+    }
+    #[test]
+    fn a_newer_engine_supersedes_an_older_reply_and_failure_falls_back() {
+        let xkb = crate::input_sources::XKB_ENGINE;
+        let mut a = Activations::default();
+        let (first, second) = (a.begin("x"), a.begin("y"));
+        // The older call was cancelled, or finished before the newer one.
+        assert_eq!(a.reply(first, false), Settled::Done);
+        assert_eq!(a.reply(second, true), Settled::Done);
+        // The older one took effect last.
+        assert_eq!(a.reply(first, true), Settled::Again("y".into()));
+        let third = a.begin("x");
+        assert_eq!(a.reply(third, false), Settled::FallBack);
+        // Nothing to fall back to: no endless retry.
+        let fallback = a.begin(xkb);
+        assert_eq!(a.reply(fallback, false), Settled::Done);
     }
 
     fn engine_desc(name: &str) -> glib::Variant {
@@ -1307,6 +1551,24 @@ mod tests {
             *set.borrow(),
             ["installed", "broken", crate::input_sources::XKB_ENGINE]
         );
+        // The panel's ContentType reaches the input sources from the bus
+        // daemon only, and before IBus is known or once it is gone not at all.
+        let purposes = Rc::new(RefCell::new(Vec::new()));
+        let heard = purposes.clone();
+        menu.set_content_type_changed(Rc::new(move |purpose| heard.borrow_mut().push(purpose)));
+        let password = (8u32, 0u32).to_variant();
+        for sender in [Some(":1.99"), None] {
+            assert!(menu
+                .method(&conn, sender, "ContentType", &password)
+                .is_err());
+        }
+        assert!(purposes.borrow().is_empty());
+        let trusted = Some(DIRECT_SENDER);
+        assert_eq!(
+            menu.method(&conn, trusted, "ContentType", &password),
+            Ok(())
+        );
+        assert_eq!(purposes.take(), [Some(8)]);
         // A new owner: gone, then asked again without being told to.
         let signal = gio::DBusMessage::new_signal(
             "/org/freedesktop/DBus",
@@ -1323,6 +1585,10 @@ mod tests {
         assert!(news.borrow()[0].is_none() && news.borrow()[1].is_some());
         menu.reset();
         assert!(news.borrow()[2].is_none());
+        assert_eq!(purposes.take(), [None, None], "a new owner, then no IBus");
+        assert!(menu
+            .method(&conn, trusted, "ContentType", &password)
+            .is_err());
         menu.set_engine("late");
         assert_eq!(set.borrow().len(), 3);
     }

@@ -63,19 +63,21 @@ bridge yet.
 | Super+I / Super+O | Strip mode: take the next column's top window into the focused column / send its bottom window out to a new column on the right (niri `consume-window-into-column` / `expel-window-from-column`); Super+Shift+O sends the focused window out |
 | Super+F / Super+C | Strip mode: give the focused column the full work-area width and back / center it (niri `maximize-column` / `center-column`) |
 | Super+Shift+C | Strip mode: switch how the focused column is positioned: scroll only as needed, centered, at the nearest edge, centered when too wide (PaperWM's focus-mode switch). Saved in `org.tuna.shell.strip center-focused-column`; a top-panel icon shows the mode |
-| Super+Ctrl+B | Strip mode: hide the top bar on every monitor, or show it again (PaperWM). Its strip of the work area stays, so no window moves; the bar still shows in the overview, while one of its menus is open and while it has the keyboard. The choice lasts for the session |
+| Super+Ctrl+B | Strip mode: hide the top bar on every monitor, or show it again (PaperWM). Its strip of the work area stays, so no window moves; the bar still shows in the overview, while one of its menus is open and while it has the keyboard. The choice lasts for the session. On a workspace in `workspaces-without-top-bar` it is for that workspace name only |
 | Super+Ctrl+F / Super+Ctrl+C | Strip mode: widen the focused column by what the other whole columns in view leave free / center those columns as a group (niri `expand-column-to-available-width` / `center-visible-columns`) |
 | Super+Ctrl+Shift+R / Super+Ctrl+R | Strip mode: step the window through the height presets / give it its automatic height back (full height when alone in its column) (niri `switch-preset-window-height` / `reset-window-height`) |
 | Super+Ctrl+Left / Right / Up / Down | Mosaic only (`org.tuna.shell.wm layout-mode` = `mosaic`, not the default): focus the neighbouring window that way (plus Shift: swap the focused window with it). GNOME 51 binds none of these; one the user binds in the shell wins, and with Mosaic off the keys reach the app ([experimental-modes.md](experimental-modes.md)) |
 | Super+Ctrl+Shift+F | Strip mode: windowed fullscreen, or back. The app is told it is fullscreen while its window stays the same column, for sharing a presentation or video (niri `toggle-windowed-fullscreen`) |
+| Super+Ctrl+V | Strip mode: float the focused window above the strip, or put it back right of the column focused last (niri `toggle-window-floating`); Float and Tile in the window menu do the same. Super+V stays GNOME's message tray and Super+Shift+V the clipboard history |
+| Super+Ctrl+Shift+V | Strip mode: move focus between the floating windows and the strip (niri `switch-focus-between-floating-and-tiling`) |
 | Super+wheel | Strip mode, mouse wheel only: right/left (or Shift+down/up) focuses the next/previous column, down/up the next/previous workspace (niri's default wheel binds); with Ctrl added, each moves the focused column there instead; plain scrolling always reaches the window under the pointer |
 | Super+Ctrl+Home / Super+Ctrl+End | Strip mode: move the focused column to the first / last place (niri `move-column-to-first` / `move-column-to-last`) |
 | Super+Ctrl+PgDn / Super+Ctrl+PgUp | Strip mode: move the focused column, with every window in it, to the next / previous workspace and follow it (niri `move-column-to-workspace-down` / `-up`) |
 | Super+Shift+PgDn / Super+Shift+PgUp | Strip mode: swap the active workspace with the next / previous one and stay on it (niri `move-workspace-down` / `-up`). Nothing happens at the first workspace, or at the last one with windows when workspaces are dynamic. Workspace names stay with their position. Super+Shift+Alt+Right / Left moves only the focused window |
 | Super+Return | Strip mode: open another window of the focused app (PaperWM `new-window`); nothing for an app with a single main window or no desktop file. Outside strip mode the keys reach the app |
-| Three-finger swipe | Strip mode, outside the overview: sideways moves the strip with momentum, snapping to a column edge and focusing the furthest whole column; up/down switches workspace. Four fingers, and every swipe outside strip mode, keep GNOME's gestures (`org.tuna.shell.strip touchpad-swipe`). `strip-swipe-fingers` moves the strip with four fingers instead, or never, and `workspace-swipe-fingers` switches workspace with four, or never |
+| Three-finger swipe | Strip mode, outside the overview: sideways moves the strip with momentum, snapping to a column edge and focusing the furthest whole column; up/down switches workspace. In the overview's window picker up/down moves the workspace column too, and sideways still switches workspace. Four fingers, and every swipe outside strip mode, keep GNOME's gestures (`org.tuna.shell.strip touchpad-swipe`). `strip-swipe-fingers` moves the strip with four fingers instead, or never, and `workspace-swipe-fingers` switches workspace with four, or never |
 | One-finger drag along the top bar (touchscreen) | Strip mode, outside the overview: sideways scrolls the strip under the finger, settling on a column as the three-finger swipe does (PaperWM). A tap or a vertical drag still reaches the bar |
-| Super+left-drag | Move a window; in strip mode drop it at the nearest column gap, or into a column at the nearest window edge. The modifier follows `mouse-button-modifier` |
+| Super+left-drag | Move a window; in strip mode drop it at the nearest column gap, or into a column at the nearest window edge; a right click during the drag switches between dropping it in the strip and in the floating layer. The modifier follows `mouse-button-modifier` |
 | Super+middle-drag | Resize from the edges of the window third under the pointer; its middle third is a plain click. Strip mode: the column width, or the window's height (from the bottom only for the topmost or only window of a column); a double click toggles the column's full width (side) or resets the height (top or bottom). Right instead of middle with `resize-with-right-button` |
 | Super+right-click | GNOME's window menu, in both modes. Middle instead of right with `resize-with-right-button` |
 
@@ -106,6 +108,21 @@ equivalents):
 | `focus-column-left-or-last` / `focus-column-right-or-first` | Select the column left / right, going round at the strip's ends |
 | `focus-window-up-or-bottom` / `focus-window-down-or-top` | Select the window above / below, going round inside the column |
 | `focus-column-second`, `-third`, `-fourth`, `-fifth`, `-sixth`, `-seventh`, `-eighth`, `-ninth`, `-tenth`, `-eleventh` | Select that column of the workspace; nothing when there is none |
+| `focus-workspace-previous` | Go to the workspace used before this one; pressed twice, back again |
+| `move-column-to-workspace-previous` | Move the focused column, with every window in it, to that workspace and follow it |
+| `move-column-to-workspace-1` to `-9` | Move the focused column to that workspace and follow it; past the last workspace, to the last |
+| `move-column-to-new-workspace-below` / `-above` | Move the focused column to a new workspace right after / before this one and follow it; nothing when no other window is on this workspace, or with a fixed number of workspaces |
+
+Super+digit (the dash's apps) and Super+Above_Tab (`switch-group`) stay
+GNOME's. For example, to send a column to the second workspace with
+Super+Alt+2:
+
+```sh
+gsettings set org.tuna.shell.strip.keybindings move-column-to-workspace-2 "['<Super><Alt>2']"
+```
+
+To go to a workspace by number, bind GNOME's `switch-to-workspace-1` to
+`-12` in `org.gnome.desktop.wm.keybindings`.
 
 A letter means the key that types it on the active layout, so Super+R is
 the key labelled R on Dvorak too. On a layout without Latin letters, such
@@ -189,7 +206,7 @@ focused control.
 | App grid | Icon click, page arrows/dots | Super+A (or Ctrl+Alt+Tab to the Apps group), Tab/Down from the search entry, arrows/Tab across pages, PgUp/PgDn turn pages, Home/End go to the first/last page with the focus kept on the icon, Enter launches, Escape leaves | arrows/Tab (St focus), PgUp/PgDn/Home/End (appDisplay.js AppDisplay bindings, `goToPage`) | G-ORCA-SPEECH-GRID, G-APP-GRID-HOME-END, G-CTRL-ALT-TAB | Done |
 | App grid, dash, search results | Icon right-click / long press (context menu) | Menu / Shift+F10 on a focused icon: Down from the search entry (or Down past the grid's last row for the dash) focuses one; Up/Down walk the rows, Enter, Escape closes the menu alone and returns to the icon | Shift+F10 / Menu (appDisplay.js AppIcon `popup-menu`, appMenu.js) | G-APP-MENU | Done; Ctrl+Alt+Tab reaches the dash from the window picker (G-CTRL-ALT-TAB) |
 | App grid | Folder click, rename, remove; drag to reorder, into/out of folders | Enter on the folder icon opens the dialog (Rename focused); Escape unwinds without saving; reorder: none | folder: Enter on the icon; reorder: none (dnd only) | Verified in source | Folder: done; reorder: parity |
-| Background | Right-click / long press background menu | — | none (backgroundMenu.js gestures only) | — | Parity (Tuna has no background menu) |
+| Background | Right-click / long press background menu | — | none (backgroundMenu.js gestures only) | G-BACKGROUND-MENU | Pointer and touch done (P-PN-08); no keyboard route in GNOME either: parity |
 | Window menu | Rows (Alt+Space or Super+right-click) | Alt+Space, Up/Down, Enter, Escape | windowMenu.js PopupMenu; St focus Up/Down | G-WM-KEYS, G-WINDOW-MENU-KEYS | Done |
 | Alt+Tab | Click an item | Alt+Tab / arrows / Q / W, F4; release commits | switcherPopup.js, altTab.js `_keyPressHandler` | G-WINDOW-SWITCHER, G-SWITCHER-GROUP | Done |
 | Ctrl+Alt+Tab | Group popup (Windows, Top Bar, Dash, Search, Apps) | Hold Ctrl+Alt and press Tab: the popup lists the groups in GNOME's order, Tab/Shift+Tab and Left/Right step, releasing Alt moves the keyboard into the group, Escape closes. Each group is a list item that has the group's name and is marked selected when selected; Orca speaks the selected group | ctrlAltTab.js `CtrlAltTabPopup`, switcherPopup.js | G-PANEL-FOCUS, G-CTRL-ALT-TAB, G-ORCA-SPEECH-CTRL-ALT-TAB | Done; GNOME also lists X11 dock and desktop windows, which Tuna does not know as such |

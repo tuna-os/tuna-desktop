@@ -31,16 +31,35 @@ jobs:
       contents: write
       pull-requests: write
     steps:
+      # The refresh refuses a commit that is no longer the newest main. With
+      # merges minutes apart that is the usual case, so skip it here instead
+      # of installing tools and failing. The script still checks again.
+      - name: Check that this is still the newest main
+        id: main
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SOURCE_HEAD: ${{ github.event.workflow_run.head_sha }}
+        run: |
+          newest=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq .object.sha)
+          if [ "$newest" = "$SOURCE_HEAD" ]; then
+            echo "newest=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "newest=false" >> "$GITHUB_OUTPUT"
+            echo "::notice::Skipped: main has moved on to $newest, so no media was refreshed from $SOURCE_HEAD"
+          fi
       - uses: actions/checkout@v7.0.1
+        if: steps.main.outputs.newest == 'true'
         with:
           ref: ${{ github.event.workflow_run.head_sha }}
           persist-credentials: false
           fetch-depth: 0
       - name: Install real media inspection tools
+        if: steps.main.outputs.newest == 'true'
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends ffmpeg python3-pil
       - name: Validate exact successful main artifacts and request ordinary media intake
+        if: steps.main.outputs.newest == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
           SOURCE_RUN_ID: ${{ github.event.workflow_run.id }}
@@ -52,7 +71,7 @@ jobs:
             --source-sha "$SOURCE_HEAD" --output "$RUNNER_TEMP/maintained-refresh" \
             --create-pr
       - uses: actions/upload-artifact@v7.0.2
-        if: always()
+        if: always() && steps.main.outputs.newest == 'true'
         with:
           name: maintained-media-intake-${{ github.event.workflow_run.id }}-${{ github.event.workflow_run.run_attempt }}
           path: |

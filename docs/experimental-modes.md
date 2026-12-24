@@ -17,9 +17,27 @@ scrolling until one was used. The shell keeps that layout in
 `last-selected-layout-mode` (#2016).
 
 `scrolling-tour-offer` and `mosaic-tour-offer` remember whether that
-layout's tour was offered, and the answer (#2015). Only the Scrolling
-tour's steps exist so far (`crates/shell-gtk/src/layout_tour.rs`): nothing
-offers or shows a tour yet.
+layout's tour was offered, and the answer (#2015). Mosaic has no tour yet,
+so its key stays `not-offered`.
+
+The first time Scrolling is turned on while the session runs, from the menu,
+the tile, Super+Shift+T or Settings, a small card offers its tour: *Take the
+tour* or *Skip*. The offer is made once. Nothing is offered when Scrolling is
+already on at login, while the session is locked or while the welcome dialog
+is up; the offer then waits for a later switch. Locking or leaving Scrolling
+closes the card without an answer. The card takes the keyboard only when
+pressed, so its buttons cannot be reached by keyboard alone; the menu item
+below is the keyboard way to the tour.
+
+*Take the Scrolling Tour* in the same menu starts the Scrolling tour, and
+turns Scrolling on if it is off. A small card at the screen's edge
+(`crates/shell-gtk/src/layout_tour_window.rs`) asks for one action at a
+time, with the keys and swipes set now, and goes on when the compositor
+reports the action done (`crates/compositor/src/layout_events.rs`, the
+named feature `layout_event`). The tour uses the windows the user has open.
+*Skip* and locking the session close the card and go back to the layout
+before the tour (Scrolling stays on when you had turned it on yourself); leaving Scrolling, for example with Super+Shift+T, closes
+it and keeps the layout chosen. Mosaic has no tour yet.
 
 Super+Shift+T switches to scrolling, and from it back to the layout before
 it, which can be Mosaic. The compositor keeps that layout in
@@ -491,7 +509,7 @@ for every output, by name.
   on, under Reduced Motion, and with `enable-animations` off, and records
   `G-MOSAIC-ANIMATE` and `G-MOSAIC-MOTION-OFF`. It freezes animation time
   for each close (`TUNA_ANIMATION_CLOCK`, see the
-  [animation clock](testing.md#animation-clock-and-motion-policy)), so a slow
+  [animation clock](testing/parity-and-performance.md#animation-clock-and-motion-policy)), so a slow
   machine cannot miss the spring.
 
 ### Limits of the first slice

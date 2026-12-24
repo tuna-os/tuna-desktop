@@ -12,9 +12,6 @@ use crate::welcome_rules::{
     logo, os_name, os_release, shown, title, tour_entry, wanted, DESCRIPTION, IMAGE_SIZE,
 };
 
-/// Layer-shell namespace of the dialog's surface.
-pub const NAMESPACE: &str = "tuna-welcome";
-
 /// `main.js` `_handleShowWelcomeScreen`: on a due session, record the
 /// shell's version and open the dialog when the tour is installed.
 /// `hide_overview` is the Take Tour button's `Main.overview.hide()`.
@@ -40,6 +37,16 @@ pub fn handle_startup(
     shown(settings, shell_version);
 }
 
+/// The dialog's widget name, by which [`is_up`] finds it.
+const WINDOW_NAME: &str = "tuna-welcome-dialog";
+
+/// Whether the dialog is on screen.
+pub fn is_up(app: &gtk::Application) -> bool {
+    app.windows()
+        .iter()
+        .any(|window| window.widget_name() == WINDOW_NAME)
+}
+
 /// The dialog: GNOME's ModalDialog with the OS logo, a title and
 /// description, and Skip (Escape) and Take Tour buttons.
 struct WelcomeDialog;
@@ -49,10 +56,11 @@ impl WelcomeDialog {
         let window = gtk::Window::new();
         window.set_application(Some(app));
         window.set_title(Some("Welcome"));
+        window.set_widget_name(WINDOW_NAME);
         window.add_css_class("tuna-end-session");
         window.init_layer_shell();
         window.set_layer(Layer::Overlay);
-        window.set_namespace(Some(NAMESPACE));
+        window.set_namespace(Some(tuna_shell_control::WELCOME_NAMESPACE));
         for edge in [Edge::Top, Edge::Bottom, Edge::Left, Edge::Right] {
             window.set_anchor(edge, true);
         }

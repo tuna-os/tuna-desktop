@@ -28,6 +28,7 @@ fn frozen() -> Frozen {
         scale: 1.0,
         primary,
         path: String::new(),
+        pointer_path: None,
     };
     let window = |id, title: &str, focused, x| ShotWindow {
         id,

@@ -40,9 +40,9 @@ use std::os::unix::net::UnixStream;
 use std::time::{Duration, Instant};
 
 use tuna_shell_control::{
-    framing, ActivationToken, CommandKind, CommandStatus, ErrorKind, Message, OutputInfo, PadOsd,
-    PadOsdEvent, PadOsdLabels, PadOsdTarget, SwitcherAction, WindowInfo, WorkspaceInfo,
-    CURRENT_VERSION,
+    features, framing, ActivationToken, CommandKind, CommandStatus, ErrorKind, Feature, Message,
+    OutputInfo, PadOsd, PadOsdEvent, PadOsdLabels, PadOsdTarget, PeerFeatures, SwitcherAction,
+    WindowInfo, WorkspaceInfo, CURRENT_VERSION, FEATURES_MINOR,
 };
 
 /// Transport and protocol failures, shared with the compositor endpoint.
@@ -98,6 +98,8 @@ pub enum Handled {
     WindowMenu(WindowMenuRequest),
     /// Connector under the compositor pointer changed.
     PointerOutput,
+    /// The scroll-mode strip's columns changed (`None`: no strip).
+    StripLayout(Option<tuna_shell_control::StripLayout>),
     /// Show or dismiss the shortcut consent dialog.
     ShortcutConsent(Option<(u64, String)>),
     /// Show or dismiss the clipboard-history access consent dialog (#1651).
@@ -157,6 +159,9 @@ pub enum Handled {
     /// Hide this window's close dialog (it answered, went away or left
     /// the screen, or the session locked).
     HideCloseDialog(u64),
+    /// A right click or long press on the bare wallpaper: show GNOME's
+    /// background menu there (0.105).
+    BackgroundMenu(BackgroundMenuRequest),
     /// Whether the lock screen is shown: the curtain has landed on the
     /// locked session (0.51). Read it back through
     /// [`ControlClient::lock_screen_shown`].
@@ -171,6 +176,19 @@ pub enum Handled {
         can_switch: bool,
         has_builtin: bool,
         current: Option<tuna_shell_control::MonitorSwitchConfig>,
+    },
+    /// What the resize popup shows (0.104): the size of the X11 window being
+    /// resized, `None` once the resize ends.
+    ResizePopup(Option<tuna_shell_control::ResizePopup>),
+    /// The compositor listed the named features it understands.
+    Features,
+    /// A named feature's payload: [`features::decode`] it when `name` is one
+    /// the caller has a use for, and ignore it otherwise.
+    ///
+    /// [`features::decode`]: tuna_shell_control::features::decode
+    Feature {
+        name: String,
+        body: tuna_shell_control::FeatureBody,
     },
     /// The keyboard switched Sticky or Slow Keys: save and confirm.
     KeyboardAidToggled {
@@ -203,6 +221,12 @@ pub enum Handled {
     /// Where scroll mode's view is in the strip (0.93), for the top bar's
     /// position bar; `None` while there is no strip to show.
     StripView(Option<tuna_shell_control::StripView>),
+    /// Which windows come from a Flatpak or Snap changed (0.102); read back
+    /// through [`ShellModel::window_app`].
+    WindowSandboxes,
+    /// The strip in small while Super is held in a strip navigation (0.106);
+    /// `None` hides the minimap.
+    StripMinimap(Option<tuna_shell_control::StripMinimap>),
     /// An overview window drag started or ended (0.67): the dash fades.
     OverviewWindowDrag(bool),
     /// A window's attention flags changed (0.64): mutter's
@@ -385,6 +409,11 @@ pub struct ControlClient {
     /// The minor the compositor's compatible `Hello` offered on this
     /// connection; `None` until it arrives.
     peer_minor: Option<u16>,
+    /// The named features the compositor listed on this connection; `None`
+    /// until its list arrives. A resync `Hello` keeps them.
+    peer_features: Option<PeerFeatures>,
+    /// Our own list went out on this connection.
+    features_sent: bool,
     auth_needs_snapshot: bool,
     input_method_admission: InputMethodAdmission,
     wellbeing_applied: Option<(bool, bool)>,
@@ -445,6 +474,8 @@ impl ControlClient {
             overview_previews: (Vec::new(), None),
             connection_generation: 0,
             peer_minor: None,
+            peer_features: None,
+            features_sent: false,
             auth_needs_snapshot: true,
             input_method_admission: InputMethodAdmission::AwaitHello,
             wellbeing_applied: None,
@@ -462,9 +493,12 @@ impl ControlClient {
         &self.model
     }
 
-    /// Which desktop entry a window's app id belongs to (see
+    /// Which desktop entry a window belongs to (see
     /// [`ShellModel::set_app_resolver`]).
-    pub fn set_app_resolver(&mut self, resolve: impl Fn(&str) -> Option<String> + 'static) {
+    pub fn set_app_resolver(
+        &mut self,
+        resolve: impl Fn(Option<&str>, Option<&str>) -> Option<String> + 'static,
+    ) {
         self.model.set_app_resolver(resolve);
     }
 
@@ -579,7 +613,7 @@ impl ControlClient {
         match self.read_frame()? {
             Message::Hello { version } => {
                 if version.is_compatible_with(&CURRENT_VERSION) {
-                    self.peer_minor = Some(version.minor);
+                    self.greeted(version.minor);
                     self.input_method_admission = InputMethodAdmission::AwaitSnapshot;
                     Ok(())
                 } else {
@@ -601,6 +635,57 @@ impl ControlClient {
                 message_label(&other)
             ))),
         }
+    }
+
+    /// Keep the minor of the compositor's compatible `Hello` and, the first
+    /// time on this connection, list our named features to one that knows
+    /// them (even when there are none).
+    fn greeted(&mut self, minor: u16) {
+        self.peer_minor = Some(minor);
+        if self.features_sent || minor < FEATURES_MINOR {
+            return;
+        }
+        self.features_sent = true;
+        let frame = tuna_shell_control::encode_frame(&Message::Features {
+            names: features::ours(),
+        });
+        // Not `write_message`: its redial would greet a new peer from inside
+        // the old one's `Hello`. After a failure part of the frame may be
+        // out, so end the connection: the reader still gets what has
+        // arrived, then the end of the stream, and redials.
+        if self.stream.write_all(&frame).is_err() {
+            let _ = self.stream.shutdown(std::net::Shutdown::Both);
+        }
+    }
+
+    /// Whether the compositor listed the named feature `F`; `None` until
+    /// this connection says so.
+    pub fn peer_supports<F: Feature>(&self) -> Option<bool> {
+        match &self.peer_features {
+            Some(features) => Some(features.supports::<F>()),
+            // An older compositor never sends a list.
+            None => (self.peer_minor? < FEATURES_MINOR).then_some(false),
+        }
+    }
+
+    /// Send a named feature's payload as a command. Returns the request id,
+    /// or `None`, with nothing sent, for a compositor without `F`.
+    /// `WouldBlock` until it says which it is: send again after
+    /// [`Handled::Features`].
+    pub fn send_feature<F: Feature>(&mut self, value: &F) -> Result<Option<u64>, ControlError> {
+        if !self.peer_supports::<F>().ok_or(ControlError::WouldBlock)? {
+            return Ok(None);
+        }
+        let body = features::encode(value)?;
+        let id = self.alloc_request_id();
+        self.write_message(&Message::Command {
+            id,
+            kind: CommandKind::Feature {
+                name: F::NAME.to_owned(),
+                body,
+            },
+        })?;
+        Ok(Some(id))
     }
 
     /// Handshake: send `Hello`, expect a compatible `Hello` reply.
@@ -1559,7 +1644,7 @@ impl ControlClient {
         match msg {
             Message::Hello { version } => {
                 if version.is_compatible_with(&CURRENT_VERSION) {
-                    self.peer_minor = Some(version.minor);
+                    self.greeted(version.minor);
                     self.input_method_admission = InputMethodAdmission::AwaitSnapshot;
                     Ok(Handled::Hello)
                 } else {
@@ -1688,6 +1773,8 @@ impl ControlClient {
                 workspace_right,
                 mosaic_floated,
                 mosaic_can_toggle,
+                capture_excluded,
+                strip_floated,
             } => Ok(Handled::WindowMenu(WindowMenuRequest {
                 window,
                 x,
@@ -1699,11 +1786,14 @@ impl ControlClient {
                 workspace_right,
                 mosaic_floated,
                 mosaic_can_toggle,
+                capture_excluded,
+                strip_floated,
             })),
             Message::PointerOutput { name } => {
                 self.pointer_output = name;
                 Ok(Handled::PointerOutput)
             }
+            Message::StripLayout { layout } => Ok(Handled::StripLayout(layout)),
             Message::ShortcutConsent { request } => Ok(Handled::ShortcutConsent(request)),
             Message::ClipboardConsent { request } => Ok(Handled::ClipboardConsent(request)),
             Message::InputSourceChanged { index } => Ok(if self.input_source_pending.is_some() {
@@ -1759,6 +1849,13 @@ impl ControlClient {
                 height,
             })),
             Message::HideCloseDialog { window } => Ok(Handled::HideCloseDialog(window)),
+            Message::BackgroundMenu { connector, x, y } => {
+                Ok(Handled::BackgroundMenu(BackgroundMenuRequest {
+                    connector,
+                    x,
+                    y,
+                }))
+            }
             Message::LockScreenShown { shown } => {
                 self.lock_shown = shown;
                 Ok(Handled::LockScreenShown(shown))
@@ -1773,6 +1870,12 @@ impl ControlClient {
                 has_builtin,
                 current,
             }),
+            Message::ResizePopup { popup } => Ok(Handled::ResizePopup(popup)),
+            Message::Features { names } => {
+                self.peer_features = Some(PeerFeatures::new(names));
+                Ok(Handled::Features)
+            }
+            Message::Feature { name, body } => Ok(Handled::Feature { name, body }),
             Message::KeyboardAidToggled { aid, enabled } => {
                 Ok(Handled::KeyboardAidToggled { aid, enabled })
             }
@@ -1790,6 +1893,11 @@ impl ControlClient {
             Message::OskAutoShift { shift } => Ok(Handled::OskAutoShift(shift)),
             Message::WindowNearPanel { near } => Ok(Handled::WindowNearPanel(near)),
             Message::StripView { view } => Ok(Handled::StripView(view)),
+            Message::WindowSandboxes { windows } => {
+                self.model.set_sandboxes(windows.into_iter().collect());
+                Ok(Handled::WindowSandboxes)
+            }
+            Message::StripMinimap { map } => Ok(Handled::StripMinimap(map)),
             Message::OverviewWindowDrag { dragging } => Ok(Handled::OverviewWindowDrag(dragging)),
             Message::DockPressure { output } => Ok(Handled::DockPressure { output }),
             Message::ClipboardHistory { current, items } => {
@@ -1956,7 +2064,8 @@ impl ControlClient {
                             | CommandKind::SetRefractedBlurPartStyle { .. }
                             | CommandKind::SetBlurEffects { .. }
                             | CommandKind::SetBlurPartStyle { .. }
-                            | CommandKind::FocusStripColumn { .. },
+                            | CommandKind::FocusStripColumn { .. }
+                            | CommandKind::Feature { .. },
                         ..
                     }
                 ) {
@@ -1989,6 +2098,8 @@ impl ControlClient {
         self.stream = stream;
         self.connection_generation = self.connection_generation.wrapping_add(1);
         self.peer_minor = None;
+        self.peer_features = None;
+        self.features_sent = false;
         self.closed = false;
         self.auth_needs_snapshot = true;
         self.input_source_pending = None;
@@ -2094,6 +2205,11 @@ pub struct WindowMenuRequest {
     pub mosaic_floated: Option<bool>,
     /// Whether it can be floated or tiled again as it is now.
     pub mosaic_can_toggle: bool,
+    /// Whether it is left out of screen casts and screenshots; `None`
+    /// while the setting is off (#1725).
+    pub capture_excluded: Option<bool>,
+    /// Floated above scroll mode's strip; `None` when it has no choice.
+    pub strip_floated: Option<bool>,
 }
 
 /// Where to show gnome-shell's close dialog: over the frame of a window
@@ -2109,6 +2225,16 @@ pub struct CloseDialogRequest {
     pub y: i32,
     pub width: i32,
     pub height: i32,
+}
+
+/// Where to show gnome-shell's background menu: the pointer's place on the
+/// bare wallpaper, in logical pixels local to the output `connector`
+/// (`None`: the primary output).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BackgroundMenuRequest {
+    pub connector: Option<String>,
+    pub x: i32,
+    pub y: i32,
 }
 
 /// Short label for unexpected-message diagnostics.
@@ -2133,6 +2259,7 @@ fn message_label(msg: &Message) -> &'static str {
         Message::WorkspaceProgress { .. } => "WorkspaceProgress",
         Message::ScreenReader { .. } => "ScreenReader",
         Message::PointerOutput { .. } => "PointerOutput",
+        Message::StripLayout { .. } => "StripLayout",
         Message::ShortcutConsent { .. } => "ShortcutConsent",
         Message::ConfirmDisplayChange { .. } => "ConfirmDisplayChange",
         Message::AuthEvent { .. } => "AuthEvent",
@@ -2150,6 +2277,8 @@ fn message_label(msg: &Message) -> &'static str {
         Message::ClipboardRevealed { .. } => "ClipboardRevealed",
         Message::ClipboardConsent { .. } => "ClipboardConsent",
         Message::StripView { .. } => "StripView",
+        Message::WindowSandboxes { .. } => "WindowSandboxes",
+        Message::StripMinimap { .. } => "StripMinimap",
         Message::InputSourceChanged { .. } => "InputSourceChanged",
         Message::PointerTimeout { .. } => "PointerTimeout",
         Message::ShowOsd { .. } => "ShowOsd",
@@ -2162,9 +2291,13 @@ fn message_label(msg: &Message) -> &'static str {
         Message::OverviewSwipe { .. } => "OverviewSwipe",
         Message::ShowCloseDialog { .. } => "ShowCloseDialog",
         Message::HideCloseDialog { .. } => "HideCloseDialog",
+        Message::BackgroundMenu { .. } => "BackgroundMenu",
         Message::LockScreenShown { .. } => "LockScreenShown",
         Message::RemoteAccess { .. } => "RemoteAccess",
         Message::MonitorSwitch { .. } => "MonitorSwitch",
+        Message::ResizePopup { .. } => "ResizePopup",
+        Message::Features { .. } => "Features",
+        Message::Feature { .. } => "Feature",
     }
 }
 
@@ -2269,6 +2402,14 @@ mod tests {
 
     /// Blocking one-frame read for the in-test fake server.
     fn server_read(peer: &mut UnixStream) -> Message {
+        match server_read_any(peer) {
+            // Every shell that was greeted sends it; `feature_tests` covers it.
+            Message::Features { .. } => server_read(peer),
+            message => message,
+        }
+    }
+
+    fn server_read_any(peer: &mut UnixStream) -> Message {
         let mut prefix = [0u8; framing::PREFIX_LEN];
         peer.read_exact(&mut prefix).expect("server prefix");
         let len = framing::body_len(&prefix)
@@ -2326,6 +2467,12 @@ mod tests {
             },
         );
         client.await_hello().expect("hello reply");
+        // Read, as a compositor does: a peer that hangs up with it unread
+        // resets the connection instead of ending it.
+        assert!(matches!(
+            server_read_any(&mut peer),
+            Message::Features { .. }
+        ));
         (client, peer)
     }
 
@@ -2811,6 +2958,49 @@ mod tests {
     }
 
     #[test]
+    fn window_sandboxes_reach_the_model_without_moving_the_revision() {
+        let (mut client, mut peer) = handshook();
+        server_write(&mut peer, &snapshot_rev7());
+        client.poll().expect("snapshot");
+        let id = client.model().windows()[0].id;
+        client.set_app_resolver(|_, sandbox| sandbox.map(str::to_owned));
+        for (windows, app) in [
+            (vec![(id, "com.rioterm.Rio".to_owned())], "com.rioterm.Rio"),
+            (Vec::new(), "org.example.App"),
+        ] {
+            server_write(&mut peer, &Message::WindowSandboxes { windows });
+            assert_eq!(client.poll().expect("list"), Handled::WindowSandboxes);
+            assert_eq!(client.model().window_app(id).as_deref(), Some(app));
+        }
+        assert_eq!(client.revision(), Some(7), "UI messages keep the revision");
+    }
+
+    #[test]
+    fn strip_minimap_reaches_the_shell_without_moving_the_revision() {
+        let (mut client, mut peer) = handshook();
+        server_write(&mut peer, &snapshot_rev7());
+        client.poll().expect("snapshot");
+        let shown = tuna_shell_control::StripMinimap {
+            view: tuna_shell_control::StripView {
+                columns: 1,
+                focused: Some(0),
+                start: 0,
+                end: 1000,
+            },
+            columns: vec![tuna_shell_control::StripMinimapColumn {
+                start: 13,
+                end: 494,
+                windows: vec![7, 9],
+            }],
+        };
+        for map in [Some(shown), None] {
+            server_write(&mut peer, &Message::StripMinimap { map: map.clone() });
+            assert_eq!(client.poll().expect("map"), Handled::StripMinimap(map));
+        }
+        assert_eq!(client.revision(), Some(7), "UI messages keep the revision");
+    }
+
+    #[test]
     fn window_attention_reaches_the_shell_without_moving_the_revision() {
         let (mut client, mut peer) = handshook();
         server_write(&mut peer, &snapshot_rev7());
@@ -2972,6 +3162,27 @@ mod tests {
                 id,
                 kind: CommandKind::WakeUpScreen,
             }
+        );
+    }
+
+    #[test]
+    fn background_menu_messages_decode() {
+        let (mut client, mut peer) = handshook();
+        server_write(
+            &mut peer,
+            &Message::BackgroundMenu {
+                connector: Some("DP-1".into()),
+                x: 300,
+                y: 200,
+            },
+        );
+        assert_eq!(
+            client.poll().expect("menu"),
+            Handled::BackgroundMenu(BackgroundMenuRequest {
+                connector: Some("DP-1".into()),
+                x: 300,
+                y: 200,
+            })
         );
     }
 
@@ -4577,5 +4788,252 @@ mod tests {
         let (client, _peer) = pair();
         assert_eq!(client.as_fd().as_raw_fd(), client.as_raw_fd());
         assert!(client.as_raw_fd() >= 0);
+    }
+}
+
+/// The shell's side of the named features (#2662, ADR 0026).
+#[cfg(test)]
+mod feature_tests {
+    use super::*;
+    use serde::{Deserialize, Serialize};
+    use std::os::unix::net::UnixListener;
+    use tuna_shell_control::{decode_frame, encode_frame, ProtocolVersion};
+
+    #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+    struct Level(u8);
+
+    impl Feature for Level {
+        const NAME: &'static str = "test_level";
+
+        fn is_valid(&self) -> bool {
+            self.0 <= 100
+        }
+    }
+
+    fn write(peer: &mut UnixStream, message: &Message) {
+        peer.write_all(&encode_frame(message)).unwrap();
+    }
+
+    fn hello(minor: u16) -> Message {
+        Message::Hello {
+            version: ProtocolVersion::new(CURRENT_VERSION.major, minor),
+        }
+    }
+
+    fn listing(names: &[&str]) -> Message {
+        Message::Features {
+            names: names.iter().map(|&name| name.to_owned()).collect(),
+        }
+    }
+
+    fn ours() -> Message {
+        Message::Features {
+            names: features::ours(),
+        }
+    }
+
+    /// Every whole frame waiting for the compositor's end.
+    fn waiting(peer: &mut UnixStream) -> Vec<Message> {
+        let mut bytes = Vec::new();
+        peer.set_nonblocking(true).unwrap();
+        let mut chunk = [0u8; 4096];
+        while let Ok(n @ 1..) = peer.read(&mut chunk) {
+            bytes.extend_from_slice(&chunk[..n]);
+        }
+        peer.set_nonblocking(false).unwrap();
+        let mut frames = Vec::new();
+        while let Some(total) = framing::complete_frame_len(&bytes).unwrap() {
+            frames.push(decode_frame(&bytes[..total]).unwrap());
+            bytes.drain(..total);
+        }
+        assert!(bytes.is_empty(), "a partial frame");
+        frames
+    }
+
+    /// A client greeted by a compositor of `minor` through `await_hello`.
+    fn greeted(minor: u16) -> (ControlClient, UnixStream) {
+        let (ours, mut peer) = UnixStream::pair().unwrap();
+        let mut client = ControlClient::new(ours).unwrap();
+        client.send_hello().unwrap();
+        assert_eq!(waiting(&mut peer), [hello(CURRENT_VERSION.minor)]);
+        write(&mut peer, &hello(minor));
+        client.await_hello().unwrap();
+        (client, peer)
+    }
+
+    #[test]
+    fn the_list_goes_out_once_after_the_compositors_hello() {
+        let (mut client, mut peer) = greeted(CURRENT_VERSION.minor);
+        assert_eq!(waiting(&mut peer), [ours()]);
+        client.request_snapshot().unwrap();
+        write(&mut peer, &hello(CURRENT_VERSION.minor));
+        assert_eq!(client.poll().unwrap(), Handled::Hello);
+        assert_eq!(waiting(&mut peer), [hello(CURRENT_VERSION.minor)]);
+    }
+
+    #[test]
+    fn a_compositor_of_the_previous_minor_is_sent_no_feature() {
+        let (mut client, mut peer) = greeted(FEATURES_MINOR - 1);
+        assert_eq!(client.peer_supports::<Level>(), Some(false));
+        assert_eq!(client.send_feature(&Level(1)).unwrap(), None);
+        assert_eq!(waiting(&mut peer), []);
+        write(
+            &mut peer,
+            &Message::Snapshot {
+                revision: 1,
+                windows: Vec::new(),
+                workspaces: Vec::new(),
+                locked: false,
+            },
+        );
+        assert_eq!(client.poll().unwrap(), Handled::Snapshot { revision: 1 });
+        assert!(client.input_method_actions_allowed());
+    }
+
+    /// The compositor accepts an older shell, so the refusal is the shell's
+    /// (ADR 0026, mixed peers).
+    #[test]
+    fn a_compositor_of_a_newer_minor_is_refused_and_sent_no_list() {
+        let (ours, mut peer) = UnixStream::pair().unwrap();
+        let mut client = ControlClient::new(ours).unwrap();
+        client.send_hello().unwrap();
+        assert_eq!(waiting(&mut peer), [hello(CURRENT_VERSION.minor)]);
+        write(&mut peer, &hello(CURRENT_VERSION.minor + 1));
+        assert!(matches!(
+            client.await_hello(),
+            Err(ControlError::Remote {
+                kind: ErrorKind::IncompatibleVersion,
+                ..
+            })
+        ));
+        assert_eq!(client.peer_supports::<Level>(), None);
+        assert_eq!(waiting(&mut peer), []);
+        assert!(!client.input_method_actions_allowed());
+    }
+
+    #[test]
+    fn a_command_goes_only_to_a_compositor_that_lists_the_feature() {
+        let (mut client, mut peer) = greeted(CURRENT_VERSION.minor);
+        waiting(&mut peer);
+        // Its list is still to come: not yet known, and nothing is lost.
+        assert_eq!(client.peer_supports::<Level>(), None);
+        assert!(matches!(
+            client.send_feature(&Level(1)),
+            Err(ControlError::WouldBlock)
+        ));
+        write(&mut peer, &listing(&["test_other"]));
+        assert_eq!(client.poll().unwrap(), Handled::Features);
+        assert_eq!(client.send_feature(&Level(1)).unwrap(), None);
+        assert_eq!(waiting(&mut peer), []);
+
+        let (mut client, mut peer) = greeted(CURRENT_VERSION.minor);
+        waiting(&mut peer);
+        write(&mut peer, &listing(&[Level::NAME]));
+        client.poll().unwrap();
+        assert!(client.send_feature(&Level(101)).is_err());
+        let id = client.send_feature(&Level(5)).unwrap().unwrap();
+        let sent = Message::Command {
+            id,
+            kind: CommandKind::Feature {
+                name: Level::NAME.into(),
+                body: features::encode(&Level(5)).unwrap(),
+            },
+        };
+        assert_eq!(waiting(&mut peer), [sent]);
+        // A resync `Hello` keeps the names.
+        write(&mut peer, &hello(CURRENT_VERSION.minor));
+        client.poll().unwrap();
+        assert_eq!(client.peer_supports::<Level>(), Some(true));
+    }
+
+    /// Blur my Shell's static blur (#1946): without the feature nothing is
+    /// sent, and that counts as sent; until the list comes it is asked
+    /// again.
+    #[test]
+    fn a_compositor_without_static_blur_is_sent_nothing() {
+        use tuna_shell_control::features::static_blur::StaticBlur;
+        let still = StaticBlur {
+            panel: true,
+            dash_to_dock: true,
+        };
+        let (mut client, mut peer) = greeted(CURRENT_VERSION.minor);
+        waiting(&mut peer);
+        assert!(matches!(
+            client.send_feature(&still),
+            Err(ControlError::WouldBlock)
+        ));
+        write(&mut peer, &listing(&["test_other"]));
+        client.poll().unwrap();
+        assert_eq!(client.send_feature(&still).unwrap(), None);
+        assert_eq!(waiting(&mut peer), []);
+
+        let (mut client, mut peer) = greeted(CURRENT_VERSION.minor);
+        waiting(&mut peer);
+        write(&mut peer, &listing(&["static_blur"]));
+        client.poll().unwrap();
+        assert!(client.send_feature(&still).unwrap().is_some());
+        assert_eq!(waiting(&mut peer).len(), 1);
+    }
+
+    #[test]
+    fn a_payload_reaches_the_caller_and_an_unknown_name_keeps_the_connection() {
+        let (mut client, mut peer) = greeted(CURRENT_VERSION.minor);
+        let body = features::encode(&Level(5)).unwrap();
+        for name in ["never_heard_of", Level::NAME] {
+            write(
+                &mut peer,
+                &Message::Feature {
+                    name: name.into(),
+                    body: body.clone(),
+                },
+            );
+            let Handled::Feature { name: got, body } = client.poll().unwrap() else {
+                panic!("expected the feature frame");
+            };
+            assert_eq!(got, name);
+            assert_eq!(features::decode::<Level>(&body), Ok(Level(5)));
+        }
+        write(&mut peer, &Message::Overview { open: true });
+        assert_eq!(client.poll().unwrap(), Handled::Overview { open: true });
+        assert!(!client.is_closed());
+    }
+
+    #[test]
+    fn the_names_do_not_survive_a_reconnect() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("control");
+        let listener = UnixListener::bind(&path).unwrap();
+        let mut client = ControlClient::connect(&path).unwrap();
+        let (mut peer, _) = listener.accept().unwrap();
+        // The poll path learns the minor here, not `await_hello`.
+        write(&mut peer, &hello(CURRENT_VERSION.minor));
+        write(&mut peer, &listing(&[Level::NAME]));
+        client.poll().unwrap();
+        client.poll().unwrap();
+        assert_eq!(waiting(&mut peer), [ours()]);
+        assert_eq!(client.peer_supports::<Level>(), Some(true));
+
+        drop(peer);
+        // Chosen for the old peer: not replayed to the new one.
+        assert!(matches!(
+            client.send_feature(&Level(5)),
+            Err(ControlError::WouldBlock)
+        ));
+        let (mut peer, _) = listener.accept().unwrap();
+        assert_eq!(client.peer_supports::<Level>(), None);
+        assert_eq!(waiting(&mut peer), [hello(CURRENT_VERSION.minor)]);
+        // The new compositor is older: no list, no command.
+        write(&mut peer, &hello(FEATURES_MINOR - 1));
+        client.poll().unwrap();
+        assert_eq!(client.send_feature(&Level(5)).unwrap(), None);
+        assert_eq!(waiting(&mut peer), []);
+
+        // And back to a current one: our list goes out again.
+        drop(peer);
+        assert!(client.poll().is_err());
+        let (mut peer, _) = listener.accept().unwrap();
+        write(&mut peer, &hello(CURRENT_VERSION.minor));
+        client.poll().unwrap();
+        assert_eq!(waiting(&mut peer), [hello(CURRENT_VERSION.minor), ours()]);
     }
 }

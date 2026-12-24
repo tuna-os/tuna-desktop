@@ -4,7 +4,7 @@
 
 **Status:** partial
 
-**Owner:** Nested proofs only: installed-image, GNOME Settings panel writes, a paired GNOME 51 VM capture and audible hardware output are unmeasured; G-NOTIFY-WAKE runs without gnome-settings-daemon, so only the signal, not gsd's display power-on, is observed. After a wake Tuna's idle fade starts again once `idle-delay` passes; GNOME keeps its lightbox off until the next idle and leaves re-blanking to gnome-settings-daemon. The lock screen's media rows do not animate in. The lock screen shows bodies as plain text, a `body-markup` body without its tags ([limits](../notifications.md)). History cards in the date menu stay fully drawn with no expand button, and hovering a banner does not take keyboard focus as GNOME's `_ensureBannerFocused` does; owner #348
+**Owner:** On the installed image only lock-screen privacy and wake on arrival are gated (V-NOTIFY-LOCK, in marlin-vm's emulated GPU); per-app banners, sounds and `force-expanded` have nested proofs only. GNOME Settings panel writes, a paired GNOME 51 VM capture and audible hardware output are unmeasured. After a wake Tuna's idle fade starts again once `idle-delay` passes; GNOME keeps its lightbox off until the next idle and leaves re-blanking to gnome-settings-daemon. The lock screen's media rows do not animate in. The lock screen shows bodies as plain text, a `body-markup` body without its tags ([limits](../notifications.md)). Date-menu cards of the shell's own notices draw no action buttons, since those actions end with the banner, and cards draw no typed-reply button; a card's expand button takes keyboard focus, which GNOME's does not. A hovered banner gives the keyboard back when the pointer leaves it, where GNOME's critical banner keeps it until focus moves. Activating a `Notify` notification with no default action and no installed app takes only that one away, where GNOME takes the sender's other non-resident ones too: the shell does not track the sending process GNOME tells such senders apart by. A notification listed while the date menu is open, and not used there, still shows its banner once the menu closes, where GNOME counts it as seen; owner #348
 
 **Tests:**
 
@@ -42,10 +42,22 @@
 - cargo:notifications::tests::force_expanded_is_read_as_the_banner_shows
 - cargo:notify::timer_tests::a_banner_the_pointer_left_goes_at_once
 - proof:G-NOTIFY-EXPANDED
+- cargo:notify::group_tests::list_cards_offer_the_actions_still_to_be_used
+- cargo:notify::gtk_action_lifecycle_tests::actual_gtk_captured_actions_obey_resident_lifecycle
+- cargo:notifications::tests::a_restart_remembers_which_notices_are_the_shells
+- cargo:a_focused_banner_keeps_normal_accelerators
+- cargo:a_hovered_banner_leaves_the_keyboard_to_an_open_menu
+- cargo:a_menu_opened_over_a_hovered_banner_keeps_the_keyboard_from_the_panel
+- cargo:notifications::tests::a_resident_notifications_actions_are_not_spent
+- proof:G-NOTIFY-HOVER-FOCUS
+- proof:G-NOTIFY-LIST-EXPANDED
+- cargo:notifications::tests::actions_replay_guard_like_tokens
+- proof:G-NOTIFY-LIST-ACTIVATE
 - cargo:lock_notifications::tests::a_new_or_recounted_source_wakes_the_screen_like_gnome
 - cargo:wake_up_screen_applies_only_while_locked_and_never_unlocks
 - cargo:wake_up_screen_follows_the_0_54_stop_remote_access
 - proof:G-NOTIFY-WAKE
+- proof:V-NOTIFY-LOCK
 
 **Evidence:**
 
@@ -58,8 +70,14 @@ A redacted entry never carries a title or body, so neither reaches pixels or the
 Above the sources, newest first, each MPRIS player on the session bus that can play shows as GNOME's `MediaMessage` (`crates/shell-gtk/src/mpris.rs`, mpris.js): its app's name and icon (else its `Identity`), cover or `audio-x-generic-symbolic`, track title and artists validated as `_updateState` does, and previous/play-pause/next controls that drive it while locked, sensitive by `CanGoPrevious`/`CanGoNext`;
 it shows by its app's `enable` and combined `show-in-lock-screen`, live, and registers the app in `application-children` (`policy.store()`; G-NOTIFY-LOCK-MEDIA).
 A source box that newly shows on the lock screen, or whose count changes, wakes the blanked screen unless `show-banners` is off (unlockDialog.js `_wakeUpScreenForSource`): the shell sends the compositor `WakeUpScreen` (wire 0.55), which lifts the idle fade without counting as user activity or unlocking, as screenShield.js `_wakeUpScreen` turns its lightbox off, and emits `org.gnome.ScreenSaver.WakeUpScreen` for gnome-settings-daemon's power plugin (G-NOTIFY-WAKE).
+On the installed Marlin image V-NOTIFY-LOCK (`scripts/lib/vm_notify_lock.py`) checks both in the GDM/DRM session: with the locked output blanked by gsd-power, an arrival with no input has to power it on again while the session stays locked; the redacted app may show only its name and count, its text and the hidden and disabled apps must be nowhere in the shell's accessible tree, showing or not, and a redacted text change must leave the source list's framebuffer pixels identical, with `details-in-lock-screen` turned on and off again as the control.
 Each banner plays its `sound-name` (else `sound-file`) through the shell's libcanberra event-sound player as it shows, by the live `enable-sound-alerts` and `event-sounds` (messageTray.js `playSound`; G-NOTIFY-SOUND);
 the bus advertises `sound`.
 Banners are GNOME's collapsible `Message`: one title line and one body line with no action buttons until expanded (the body up to six lines, the actions below) by the header's expand button, the pointer coming onto the shown banner (which then holds it until the pointer leaves) or Super+N;
 critical banners and an app's `force-expanded`, read as each banner shows, open expanded (messageTray.js `_updateShowingNotification`; G-NOTIFY-EXPANDED).
+The pointer on a shown banner also gives it the keyboard (`_ensureBannerFocused`) without a modal grab, so the session's shortcuts still work (G-NOTIFY-HOVER-FOCUS); an open menu keeps the keyboard until it closes.
+Date-menu cards are the same collapsible `Message`: one body line until the header's expand button shows up to six and the actions; in a collapsed group it expands the group and that card, and collapsing the group collapses its cards; a pressed action reaches the sender and takes the card away, unless the sender set the `resident` hint, which keeps the notification and its actions (messageList.js; G-NOTIFY-LIST-EXPANDED).
+A click on a banner or a card, or Enter or Space with the keyboard focus on it, activates the notification: its default action runs, or without one the installed app its policy resolved opens (never for the shell's own notices), and it leaves the banner and the date menu unless it is resident, as after an action button (messageTray.js `activate`, `addAction`; G-NOTIFY-LIST-ACTIVATE).
+Opening the app this way also takes away the other notifications it sent with `Notify`, except resident ones (notificationDaemon.js `source.open()`), and a notification used in the date menu never shows its waiting banner as the menu closes.
+A click on a body link opens only the link, a collapsed group's click expands it, and nothing activates while locked.
 Global show-banners and Do Not Disturb stay live (P-NT-02) ([#348](https://github.com/tuna-os/tuna-desktop/issues/348))

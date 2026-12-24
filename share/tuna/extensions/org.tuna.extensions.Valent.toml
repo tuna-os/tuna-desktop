@@ -21,13 +21,14 @@ title = "Show Device Indicators"
 subtitle = "A top bar button for each connected device"
 
 # The OS sandbox (docs/extensions.md, "Sandbox"): dconf for the settings
-# above (its reader opens the runtime file read-write). Everything else
-# goes over D-Bus, a Unix socket Landlock does not filter; icons and
-# desktop files are only checked for existence, which it does not filter
-# either.
+# above (its reader opens the runtime file read-write), and Valent on
+# D-Bus, Tuna's build or upstream's. The dconf service is left out: the
+# settings are only read, and it could write every setting. Icons and
+# desktop files are only checked for existence, which is not filtered.
 [sandbox]
 fs-read = ["~/.config/dconf"]
 fs-write = ["$XDG_RUNTIME_DIR/dconf"]
+dbus-talk = ["org.tunaos.valent", "ca.andyholmes.Valent"]
 
 # Listing pictures, taken by CI (scripts/tuna-extension-screenshots).
 [[screenshot]]

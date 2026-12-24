@@ -4,7 +4,7 @@
 
 **Status:** pass (nested)
 
-**Owner:** GNOME 51 plays no sound for these; Tuna plays the portal's `("file", path)` sound like a freedesktop `sound-file` and nothing for `default` or `silent`. `bytes` icons are written to `$XDG_RUNTIME_DIR/tuna-shell/notification-icons`; the portal's `file-descriptor` icons never reach the shell (xdg-desktop-portal-gnome drops the descriptors), as in GNOME. History cards in the date menu do not activate (P-NT-03). Nested proofs only: the CI host's xdg-desktop-portal 1.18 routes portal notifications through xdg-desktop-portal-gtk, which forwards `app.`-only ones to org.gtk.Notifications (G-GTK-NOTIFY-PORTAL); xdg-desktop-portal-gnome 51's own forwarding is driven by a client calling org.gtk.Notifications as its notification.c does (G-GTK-NOTIFY-INVOKED); owner #1531
+**Owner:** GNOME 51 plays no sound for these; Tuna plays the portal's `("file", path)` sound like a freedesktop `sound-file` and nothing for `default` or `silent`. `bytes` icons are written to `$XDG_RUNTIME_DIR/tuna-shell/notification-icons`; the portal's `file-descriptor` icons never reach the shell (xdg-desktop-portal-gnome drops the descriptors), as in GNOME. A card in the date menu activates as its banner does (P-NT-03). Nested proofs only: the CI host's xdg-desktop-portal 1.18 routes portal notifications through xdg-desktop-portal-gtk, which forwards `app.`-only ones to org.gtk.Notifications (G-GTK-NOTIFY-PORTAL); xdg-desktop-portal-gnome 51's own forwarding is driven by a client calling org.gtk.Notifications as its notification.c does (G-GTK-NOTIFY-INVOKED); owner #1531
 
 **Tests:**
 

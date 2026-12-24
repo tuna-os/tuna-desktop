@@ -1,7 +1,8 @@
+use std::any::Any;
 use std::os::unix::io::AsFd;
 use std::sync::Arc;
 
-use drm::control::{connector, crtc, plane, Mode};
+use drm::control::{connector, crtc, framebuffer, plane, Mode};
 use drm::{Device, DriverCapability};
 use indexmap::IndexSet;
 
@@ -20,9 +21,42 @@ use tracing::{debug, info_span, instrument, trace, warn};
 
 use super::{PlaneConfig, PlaneDamageClips, PlaneState, VrrSupport};
 
+/// What the primary plane scans out: a buffer of the swapchain or a framebuffer of the caller's.
+#[derive(Debug)]
+enum ScanoutFb {
+    Swapchain(Slot<GbmBuffer>),
+    External {
+        fb: GbmFramebuffer,
+        // Dropped with the framebuffer, once the plane no longer reads it.
+        _keep_alive: Box<dyn Any + Send>,
+    },
+}
+
+impl ScanoutFb {
+    fn handle(&self) -> framebuffer::Handle {
+        match self {
+            ScanoutFb::Swapchain(slot) => *slot.userdata().get::<GbmFramebuffer>().unwrap().as_ref(),
+            ScanoutFb::External { fb, .. } => *fb.as_ref(),
+        }
+    }
+}
+
+/// A frame that [`GbmBufferedSurface::flip_framebuffer_async`] did not submit, handed back whole.
+#[derive(Debug)]
+pub struct RefusedFlip<U, E: std::error::Error + Send + Sync + 'static> {
+    /// The framebuffer that was to be shown.
+    pub fb: GbmFramebuffer,
+    /// What keeps the framebuffer's content valid.
+    pub keep_alive: Box<dyn Any + Send>,
+    /// The user data of the frame.
+    pub user_data: U,
+    /// Why it was refused; `None` if another frame or a modeset is pending.
+    pub error: Option<Error<E>>,
+}
+
 #[derive(Debug)]
 struct QueuedFb<U> {
-    slot: Slot<GbmBuffer>,
+    fb: ScanoutFb,
     sync: Option<SyncPoint>,
     damage: Option<Vec<Rectangle<i32, Physical>>>,
     user_data: U,
@@ -31,8 +65,8 @@ struct QueuedFb<U> {
 /// Simplified abstraction of a swapchain for gbm-buffers displayed on a [`DrmSurface`].
 #[derive(Debug)]
 pub struct GbmBufferedSurface<A: Allocator<Buffer = GbmBuffer> + 'static, U> {
-    current_fb: Slot<GbmBuffer>,
-    pending_fb: Option<(Slot<GbmBuffer>, U)>,
+    current_fb: ScanoutFb,
+    pending_fb: Option<(ScanoutFb, U)>,
     queued_fb: Option<QueuedFb<U>>,
     next_fb: Option<Slot<GbmBuffer>>,
     swapchain: Swapchain<A>,
@@ -87,7 +121,7 @@ where
                         && plane_has_property(&*drm, drm.plane(), "IN_FENCE_FD")?;
 
                     return Ok(GbmBufferedSurface {
-                        current_fb,
+                        current_fb: ScanoutFb::Swapchain(current_fb),
                         pending_fb: None,
                         queued_fb: None,
                         next_fb: None,
@@ -281,7 +315,22 @@ where
     pub fn test_next_buffer(&mut self) -> Result<(), Error<A::Error>> {
         self.next_buffer()?;
         let slot = self.next_fb.as_ref().unwrap();
-        let fb = slot.userdata().get::<GbmFramebuffer>().unwrap();
+        let fb = *slot.userdata().get::<GbmFramebuffer>().unwrap().as_ref();
+        self.test_fb(fb, true)
+    }
+
+    /// Test whether the primary plane can scan out `fb` over the whole current mode, without a
+    /// modeset, in place of a swapchain buffer (see [`GbmBufferedSurface::queue_framebuffer`]).
+    ///
+    /// *Note*: The legacy drm api has no such test; this always fails for legacy surfaces.
+    pub fn test_framebuffer(&self, fb: &GbmFramebuffer) -> Result<(), Error<A::Error>> {
+        if self.drm.is_legacy() {
+            return Err(Error::NoSupportedPlaneFormat);
+        }
+        self.test_fb(*fb.as_ref(), false)
+    }
+
+    fn test_fb(&self, fb: framebuffer::Handle, allow_modeset: bool) -> Result<(), Error<A::Error>> {
         let (w, h) = self.pending_mode().size();
         self.drm
             .test_state(
@@ -293,11 +342,11 @@ where
                         transform: Transform::Normal,
                         alpha: 1.0,
                         damage_clips: None,
-                        fb: *fb.as_ref(),
+                        fb,
                         fence: None,
                     }),
                 }],
-                true,
+                allow_modeset,
             )
             .map_err(Error::DrmError)
     }
@@ -328,7 +377,7 @@ where
         self.swapchain.submitted(&next_fb);
 
         self.queued_fb = Some(QueuedFb {
-            slot: next_fb,
+            fb: ScanoutFb::Swapchain(next_fb),
             sync,
             damage,
             user_data,
@@ -337,6 +386,96 @@ where
             self.submit()?;
         }
         Ok(())
+    }
+
+    /// Queues a framebuffer that is not part of the swapchain, e.g. of a client buffer, to be
+    /// scanned out over the whole mode instead of a rendered buffer.
+    ///
+    /// `fb` should have passed [`GbmBufferedSurface::test_framebuffer`]. `fb` and `keep_alive` are
+    /// dropped once another buffer replaced it on the plane, so `keep_alive` can hold whatever
+    /// keeps the buffer's content valid. Buffer ages do not account for this frame: repaint the
+    /// next swapchain buffer whole.
+    ///
+    /// Like [`GbmBufferedSurface::queue_buffer`] this needs to be followed up with
+    /// [`GbmBufferedSurface::frame_submitted`].
+    #[profiling::function]
+    pub fn queue_framebuffer(
+        &mut self,
+        fb: GbmFramebuffer,
+        keep_alive: Box<dyn Any + Send>,
+        user_data: U,
+    ) -> Result<(), Error<A::Error>> {
+        if !self.drm.is_active() {
+            return Err(Error::<A::Error>::DrmError(DrmError::DeviceInactive));
+        }
+
+        self.queued_fb = Some(QueuedFb {
+            fb: ScanoutFb::External {
+                fb,
+                _keep_alive: keep_alive,
+            },
+            sync: None,
+            damage: None,
+            user_data,
+        });
+        if self.pending_fb.is_none() {
+            self.submit()?;
+        }
+        Ok(())
+    }
+
+    /// Flips to a framebuffer like [`GbmBufferedSurface::queue_framebuffer`], but without waiting for
+    /// a vblank (see [`DrmSurface::page_flip_async`]).
+    ///
+    /// The flip is submitted now or not at all: if a frame or a modeset is pending, or the flip is
+    /// refused, everything is handed back, to be passed to [`GbmBufferedSurface::queue_framebuffer`].
+    ///
+    /// Like [`GbmBufferedSurface::queue_buffer`] a submitted flip needs to be followed up with
+    /// [`GbmBufferedSurface::frame_submitted`].
+    #[profiling::function]
+    pub fn flip_framebuffer_async(
+        &mut self,
+        fb: GbmFramebuffer,
+        keep_alive: Box<dyn Any + Send>,
+        user_data: U,
+    ) -> Result<(), Box<RefusedFlip<U, A::Error>>> {
+        let flip = if self.pending_fb.is_some() || self.queued_fb.is_some() || self.drm.commit_pending() {
+            Err(None)
+        } else {
+            let (w, h) = self.drm.pending_mode().size();
+            let size = (i32::from(w), i32::from(h));
+            let plane_state = PlaneState {
+                handle: self.plane(),
+                config: Some(PlaneConfig {
+                    src: Rectangle::from_size(size.into()).to_f64(),
+                    dst: Rectangle::from_size(size.into()),
+                    transform: Transform::Normal,
+                    alpha: 1.0,
+                    damage_clips: None,
+                    fb: *fb.as_ref(),
+                    fence: None,
+                }),
+            };
+            self.drm
+                .page_flip_async([plane_state], true)
+                .map_err(|err| Some(Error::DrmError(err)))
+        };
+        match flip {
+            Ok(()) => {
+                let fb = ScanoutFb::External {
+                    fb,
+                    _keep_alive: keep_alive,
+                };
+                self.pending_fb = Some((fb, user_data));
+                Ok(())
+            }
+            Err(error) => Err(Box::new(RefusedFlip {
+                fb,
+                keep_alive,
+                user_data,
+                error,
+            })),
+        }
     }
 
     /// Discard buffers abandoned by a device reset, without submitting any
@@ -350,7 +489,7 @@ where
     pub fn discard_pending_frames(&mut self) -> Vec<U> {
         let mut discarded = Vec::with_capacity(2);
         self.next_fb = None;
-        if let Some((_slot, user_data)) = self.pending_fb.take() {
+        if let Some((_fb, user_data)) = self.pending_fb.take() {
             discarded.push(user_data);
         }
         if let Some(queued) = self.queued_fb.take() {
@@ -384,12 +523,11 @@ where
     fn submit(&mut self) -> Result<(), Error<A::Error>> {
         // yes it does not look like it, but both of these lines should be safe in all cases.
         let QueuedFb {
-            slot,
+            fb,
             sync,
             damage,
             user_data,
         } = self.queued_fb.take().unwrap();
-        let handle = slot.userdata().get::<GbmFramebuffer>().unwrap();
         let mode = self.drm.pending_mode();
         let src = Rectangle::from_size((mode.size().0 as i32, mode.size().1 as i32).into()).to_f64();
         let dst = Rectangle::from_size((mode.size().0 as i32, mode.size().1 as i32).into());
@@ -429,7 +567,7 @@ where
                 transform: Transform::Normal,
                 alpha: 1.0,
                 damage_clips: damage_clips.as_ref().map(|d| d.blob()),
-                fb: *handle.as_ref(),
+                fb: fb.handle(),
                 fence: fence.as_ref().map(|fence| fence.as_fd()),
             }),
         };
@@ -440,7 +578,7 @@ where
             self.drm.page_flip([plane_state], true)
         };
         if flip.is_ok() {
-            self.pending_fb = Some((slot, user_data));
+            self.pending_fb = Some((fb, user_data));
         }
         flip.map_err(Error::DrmError)
     }

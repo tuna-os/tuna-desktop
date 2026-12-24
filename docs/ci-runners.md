@@ -86,7 +86,7 @@ run by itself, so labelling never cancels a run in progress.
 | Runner (when opted in) | Lanes |
 | --- | --- |
 | `tuna-ci-24.04` | check, desktop-proofs, grid-cancel-comparison, gtk-shell, gtk-shell-smoke, and the short coordination jobs native-reference-context, parity-ledger and docs-shots |
-| `tuna-ci-24.04`, whatever `CI_RUNNERS` | gate, select-lanes, ci-gate and pr-gate (`&runner-light`; forks and `CI_LIGHT_RUNNERS=hosted` take `ubuntu-24.04`) |
+| `tuna-ci-24.04`, whatever `CI_RUNNERS` | gate, select-lanes, ci-gate, pr-gate and ratchet (`&runner-light`; forks and `CI_LIGHT_RUNNERS=hosted` take `ubuntu-24.04`) |
 | `tuna-ci-26.04` | journey, orca-speech and package-proofs (the portal-security, remote-security, niri-parity, blur-parity and session-restore-gtk lanes) |
 | GitHub-hosted, always | arch-package, nix-package, fedora-package, aur-package, drm-smoke, hotplug (`ubuntu-26.04`), marlin-vm (pull requests: the primary lifecycle leg, which also runs the V-ORCA-* gates on Arch's Orca 51, the integration leg with the fresh-account and app-integration boots, and the automatic-timezone, native colour and explicit-sync legs; push, schedule and dispatch add both paired reference members), marlin-image (push, schedule and dispatch only), gdm51-native-package, colour-native (`ubuntu-24.04`; its HDR guest wants `/dev/kvm`, which the runner pods do not expose) |
 
@@ -374,18 +374,21 @@ download `arch-package`'s artifact, and `drm-smoke`, `hotplug`,
 ## The required ci-gate
 
 Ruleset 28229332 requires `ci-gate`. On a pull request or merge group, the
-check named `ci-gate` is the job `pr-gate`. It needs only `select-lanes` and
-`check`, and both must succeed. It runs on `&runner-light`.
+check named `ci-gate` is the job `pr-gate`. It needs only `select-lanes`,
+`check` and `ratchet`, and all must succeed (a pull request that does not
+select Ratchet skips it). It runs on `&runner-light`, and so does Ratchet.
 The job `ci-gate`, which aggregates every lane, reports as `proof-lanes` on
 those events. On push, schedule and dispatch it reports as `ci-gate`,
 where `scripts/tuna-beta-plan` and `scripts/lib/vm_release.py` read it, and
-`pr-gate` is skipped. The exception is a dispatch with `core_apps_only`, a
-measurement of the native Core consumer alone: it reports as
-`core-apps-gate` and has no `ci-gate`, so it never passes for a full run
+`pr-gate` is skipped. The exceptions are the two narrow measurements: a
+dispatch with `core_apps_only` (the native Core consumer alone) reports as
+`core-apps-gate`, and one with `sound_gates_only` (the installed-VM sound
+gates alone) as `sound-gates-gate`. Neither has a `ci-gate`, so neither
+passes for a full run
 ([testing.md](testing.md#which-lanes-a-pull-request-runs)). Each job's
 `name:` expression picks its name for the event. `FastRequiredGate` in
 `scripts/lib/ci-select-lanes-tests.py` checks that every other run reports
-exactly one `ci-gate`, and that a `core_apps_only` run reports none. A new
+exactly one `ci-gate`, and that a `core_apps_only` or `sound_gates_only` run reports none. A new
 name also goes in `GATES` in `scripts/tuna-ci-rerun`
 (`scripts/tests/test_ci_rerun.py` checks it).
 
@@ -424,7 +427,7 @@ lane (a shared CI input) or edits its job.
 ## Queue supersession and closed pull requests
 
 `ci` is the only workflow a pull request triggers; it calls the other
-PR-time workflows as jobs (see [testing.md](testing.md#workflows-ci-calls-on-a-pull-request)).
+PR-time workflows as jobs (see [testing/ci-lanes.md](testing/ci-lanes.md#workflows-ci-calls-on-a-pull-request)).
 Each workflow has native workflow/ref (or PR-number) `concurrency`: a new
 push supersedes the older run for that PR without requiring an Actions write
 token in PR jobs. Keep those groups separate between workflows; a called
@@ -542,7 +545,7 @@ GH_TOKEN=$(gh auth token) GITHUB_REPOSITORY=tuna-os/tuna-desktop \
 To see what past reruns recovered, run the workflow with its `report` input
 (or the script with `--report`) set to a range of UTC dates, such as
 `2026-12-13..2026-12-20`. That run only reads and reruns nothing; see
-[Why ci-gate looked flaky](testing.md#why-ci-gate-looked-flaky).
+[Why ci-gate looked flaky](testing/ci-lanes.md#why-ci-gate-looked-flaky).
 
 ## Measuring evidence uploads
 

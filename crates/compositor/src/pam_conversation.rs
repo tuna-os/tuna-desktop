@@ -52,6 +52,13 @@ pub struct Challenge {
     /// GDM's web login: the one message is its text and the answer empty.
     /// Never from the private helper.
     pub web_login: Option<WebLogin>,
+    /// GDM's passkey, beside `web_login` or alone (its PIN's question is then
+    /// the message).
+    pub passkey: Option<Passkey>,
+    /// SSSD's smart card, beside the other two or alone: its certificates,
+    /// none without a card. Any of the three is answered with
+    /// [`ResponseHandle::submit_offered`], once for all of them.
+    pub smartcard: Option<Vec<Certificate>>,
     pub response: ResponseHandle,
 }
 /// A web login the user may complete on another device. The URL and the code
@@ -64,11 +71,59 @@ pub struct WebLogin {
     /// SSSD's `timeout`: from then on the offer cannot be answered.
     pub expires: Option<Instant>,
 }
+/// A passkey as the shell shows it: SSSD's challenge, kerberos value and
+/// mechanism id stay with the backend.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Passkey {
+    pub key_connected: bool,
+    pub init_instruction: String,
+    pub pin_prompt: String,
+    pub pin_attempts: u32,
+    pub touch_instruction: String,
+}
+/// A smart card's certificate as the shell shows it: its token, module, key
+/// id and label for SSSD stay with the backend.
+#[derive(Clone, PartialEq, Eq)]
+pub struct Certificate {
+    pub title: String,
+    pub subtitle: Option<String>,
+    pub pin_prompt: String,
+    pub uses_keypad: bool,
+}
+/// Never whose certificate it is.
+impl std::fmt::Debug for Certificate {
+    fn fmt(&self, out: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        out.debug_struct("Certificate")
+            .field("uses_keypad", &self.uses_keypad)
+            .finish_non_exhaustive()
+    }
+}
+/// Which of the mechanisms offered together the user answered, and with what.
+/// It is said outright: an empty PIN never reads as a web login's Done, nor
+/// Done as a PIN.
+#[derive(Debug)]
+pub enum Offered {
+    WebLogin,
+    Passkey(AnswerText),
+    /// The certificate by its place in the offer; the PIN is empty when, and
+    /// only when, its reader's keypad takes it.
+    Smartcard {
+        certificate: usize,
+        pin: AnswerText,
+    },
+}
+/// What came back for a published batch.
+enum Answered {
+    Messages(Vec<Answer>),
+    Offer(Offered),
+}
 /// What a published batch asks beyond its messages.
 #[derive(Default)]
 struct Extra {
     choices: Option<Vec<(String, String)>>,
     web_login: Option<WebLogin>,
+    passkey: Option<Passkey>,
+    smartcard: Option<Vec<Certificate>>,
 }
 impl std::fmt::Debug for Challenge {
     fn fmt(&self, out: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -80,7 +135,7 @@ impl std::fmt::Debug for Challenge {
     }
 }
 enum Input {
-    Answers(Binding, u32, Vec<Answer>, Instant),
+    Answers(Binding, u32, Answered, Instant),
     Activity(Binding, u32, Instant),
 }
 pub struct ResponseHandle {
@@ -126,8 +181,27 @@ impl ResponseHandle {
         sequence: u32,
         answers: Vec<Answer>,
     ) -> io::Result<()> {
+        self.submit_answered(binding, sequence, Answered::Messages(answers))
+    }
+    /// [`Self::submit`] for a batch of offers: which one was answered is said,
+    /// never inferred. A batch of messages refuses it, and an offer refuses
+    /// plain answers.
+    pub fn submit_offered(
+        mut self,
+        binding: Binding,
+        sequence: u32,
+        offered: Offered,
+    ) -> io::Result<()> {
+        self.submit_answered(binding, sequence, Answered::Offer(offered))
+    }
+    fn submit_answered(
+        &mut self,
+        binding: Binding,
+        sequence: u32,
+        answered: Answered,
+    ) -> io::Result<()> {
         self.send(
-            Input::Answers(binding, sequence, answers, Instant::now()),
+            Input::Answers(binding, sequence, answered, Instant::now()),
             binding,
             sequence,
         )?;
@@ -303,7 +377,10 @@ impl Relay {
     /// Publish one batch to the runtime and wait for its fresh answers, on the
     /// creator thread that owns the backend (the private helper's or GDM's).
     pub(crate) fn ask(&mut self, sequence: u32, messages: Vec<Message>) -> io::Result<Vec<Answer>> {
-        self.publish(sequence, messages, Extra::default())
+        match self.publish(sequence, messages, Extra::default())? {
+            Answered::Messages(answers) => Ok(answers),
+            Answered::Offer(_) => Err(io::ErrorKind::InvalidInput.into()),
+        }
     }
     /// [`Self::ask`] for GDM's choice list. An answer that is none of the
     /// offered keys is an error, as an invalid batch is.
@@ -318,15 +395,14 @@ impl Relay {
             style: Style::Visible,
             text: prompt,
         };
-        let answer = self
-            .publish(
-                sequence,
-                vec![message],
-                Extra {
-                    choices: Some(choices.clone()),
-                    ..Extra::default()
-                },
-            )?
+        let extra = Extra {
+            choices: Some(choices.clone()),
+            ..Extra::default()
+        };
+        let Answered::Messages(mut answers) = self.publish(sequence, vec![message], extra)? else {
+            return Err(io::ErrorKind::InvalidInput.into());
+        };
+        let answer = answers
             .pop()
             .and_then(|answer| answer.text)
             .ok_or(io::ErrorKind::InvalidInput)?;
@@ -335,46 +411,71 @@ impl Relay {
         }
         Ok(answer)
     }
-    /// [`Self::ask`] for GDM's web login: returns once the user is done. An
-    /// answer with text in it, or one after the offer expired, is an error.
-    pub(crate) fn ask_web_login(
+    /// [`Self::ask`] for the mechanisms GDM offers together, web login (with
+    /// its message), the passkey and the smart card: returns once the user is
+    /// done with one. An answer to one that was not offered, to a web login
+    /// that expired, to a passkey without its key or its PIN, to a certificate
+    /// that is not there, or an empty PIN where the reader has no keypad (or
+    /// one typed where it has) is an error.
+    pub(crate) fn ask_offer(
         &mut self,
         sequence: u32,
-        text: String,
-        offer: WebLogin,
-    ) -> io::Result<()> {
-        let expires = offer.expires;
+        web_login: Option<(String, WebLogin)>,
+        passkey: Option<Passkey>,
+        smartcard: Option<Vec<Certificate>>,
+    ) -> io::Result<Offered> {
+        let expires = web_login.as_ref().map(|(_, offer)| offer.expires);
+        let key_connected = passkey.as_ref().is_some_and(|offer| offer.key_connected);
+        let keypads: Vec<bool> = smartcard
+            .iter()
+            .flatten()
+            .map(|certificate| certificate.uses_keypad)
+            .collect();
+        let (text, web_login) = web_login.unzip();
         let message = Message {
             index: 0,
-            style: Style::Visible,
-            text,
+            style: if web_login.is_some() {
+                Style::Visible
+            } else {
+                Style::Secret
+            },
+            text: text
+                .or_else(|| passkey.as_ref().map(|offer| offer.pin_prompt.clone()))
+                .unwrap_or_default(),
         };
-        let answer = self
-            .publish(
-                sequence,
-                vec![message],
-                Extra {
-                    web_login: Some(offer),
-                    ..Extra::default()
-                },
-            )?
-            .pop()
-            .and_then(|answer| answer.text)
-            .ok_or(io::ErrorKind::InvalidInput)?;
-        if !answer.as_str().is_empty() {
+        let extra = Extra {
+            web_login,
+            passkey,
+            smartcard,
+            ..Extra::default()
+        };
+        let Answered::Offer(offered) = self.publish(sequence, vec![message], extra)? else {
             return Err(io::ErrorKind::InvalidInput.into());
+        };
+        let valid = match &offered {
+            Offered::WebLogin => match expires {
+                Some(Some(expires)) if Instant::now() >= expires => {
+                    return Err(io::ErrorKind::TimedOut.into());
+                }
+                expires => expires.is_some(),
+            },
+            Offered::Passkey(pin) => key_connected && !pin.as_str().is_empty(),
+            Offered::Smartcard { certificate, pin } => {
+                keypads.get(*certificate) == Some(&pin.as_str().is_empty())
+            }
+        };
+        if valid {
+            Ok(offered)
+        } else {
+            Err(io::ErrorKind::InvalidInput.into())
         }
-        if expires.is_some_and(|expires| Instant::now() >= expires) {
-            return Err(io::ErrorKind::TimedOut.into());
-        }
-        Ok(())
     }
     fn publish(
         &mut self,
         sequence: u32,
         messages: Vec<Message>,
         extra: Extra,
-    ) -> io::Result<Vec<Answer>> {
+    ) -> io::Result<Answered> {
         let styles: Vec<_> = messages.iter().map(|message| message.style).collect();
         let (read, write) = UnixStream::pair()?;
         read.set_nonblocking(true)?;
@@ -389,6 +490,8 @@ impl Relay {
                 messages,
                 choices: extra.choices,
                 web_login: extra.web_login,
+                passkey: extra.passkey,
+                smartcard: extra.smartcard,
                 response: ResponseHandle {
                     binding: self.binding,
                     sequence,
@@ -419,7 +522,7 @@ impl Relay {
         styles: &[Style],
         activity_pending: &AtomicBool,
         answers_taken: &AtomicBool,
-    ) -> io::Result<Vec<Answer>> {
+    ) -> io::Result<Answered> {
         use std::io::Read;
         let mut wake = read;
         loop {
@@ -448,7 +551,13 @@ impl Relay {
                     answers_taken.store(true, Ordering::SeqCst);
                     if binding != self.binding
                         || incoming != sequence
-                        || !crate::pam_helper::valid_answers(styles, &answers)
+                        || !match &answers {
+                            Answered::Messages(answers) => {
+                                crate::pam_helper::valid_answers(styles, answers)
+                            }
+                            // Whoever asked refuses the kind it did not ask for.
+                            Answered::Offer(_) => true,
+                        }
                         || !self.timely()
                     {
                         return Err(io::ErrorKind::InvalidInput.into());
@@ -615,7 +724,7 @@ mod tests {
         drop(read);
         handle
             .send(
-                Input::Answers(binding(), 1, answers(), Instant::now()),
+                Input::Answers(binding(), 1, Answered::Messages(answers()), Instant::now()),
                 binding(),
                 1,
             )
@@ -628,7 +737,7 @@ mod tests {
         drop(read);
         let error = handle
             .send(
-                Input::Answers(binding(), 1, answers(), Instant::now()),
+                Input::Answers(binding(), 1, Answered::Messages(answers()), Instant::now()),
                 binding(),
                 1,
             )
@@ -687,6 +796,9 @@ mod tests {
                 &taken,
             )
             .unwrap();
+        let Answered::Messages(result) = result else {
+            panic!("plain answers stay plain answers");
+        };
         let encoded = serde_json::to_string(&result).unwrap();
         assert!(encoded.contains("fresh-password") && encoded.contains("fresh-pin"));
         assert!(!relay.cancel.is_canceled());
@@ -777,7 +889,12 @@ mod tests {
         *relay.timing.last_input.lock().unwrap() = input_at - Duration::from_secs(10);
         assert!(handle
             .sender
-            .try_send(Input::Answers(binding(), 1, answers(), input_at))
+            .try_send(Input::Answers(
+                binding(),
+                1,
+                Answered::Messages(answers()),
+                input_at
+            ))
             .is_ok());
         handle.submitted = true;
         relay

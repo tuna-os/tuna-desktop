@@ -20,6 +20,10 @@ then asserts from outside the guest:
   V-WAYLAND-0  the login session's compositor listens on wayland-0 and hands
              its shell WAYLAND_DISPLAY=wayland-0, as GNOME's does (source-built
              image only: published packages before it used tuna-nested-<pid>)
+  V-WAYLAND-INFO  wayland-info in that session lists every global GNOME 51's
+             native Marlin session does, at its version or newer, DRM lease
+             included (tests/protocols/marlin-gnome51-globals.tsv; source-built
+             image, lifecycle profile only)
   V-NO-UPDATER  the test layer's masked updaters never started, only vetted
              timers armed or fired, and the serial journal shows no updater
              or update notification (no gate depends on the time of day)
@@ -44,9 +48,17 @@ socket, polls it over the guest agent, retrieves its files into soak/
 (digest-checked) and asserts V-SOAK from scripts/lib/soak_report.py, which
 writes soak/summary.md and soak/summary.json (docs/soak.md).
 
+With --app-integration (either image, its own single boot), the guest gets a
+second, hotpluggable head and the file-picker, Introspect, sandbox, output,
+IME and protocol-client gates of scripts/lib/vm_app_integration.py run instead of the tour.
+
+With --profile autotz --published (the nightly, #359) that consumer runs on
+the published image from a published image receipt (scripts/tuna-vm-strip-image
+--published), and the lane makes tuna-test an administrator at the greeter.
+
 Usage:
   scripts/tuna-vm-lane --disk DISK.raw [--out DIR] [--timeout S] [--tour]
-                        [--published] [--meta KEY=VALUE ...]
+                        [--published] [--app-integration] [--meta KEY=VALUE ...]
                         [--soak S --soak-revision COMMIT [--soak-warmup S] [--soak-interval S]]
 
 Needs qemu-system-x86_64 and OVMF; KVM strongly recommended. Reuses the
@@ -1056,15 +1068,33 @@ def excerpt(serial, n=60):
             "\n--- last raw serial lines ---\n" + "\n".join(lines[-40:]))
 
 
+class NotReached(str):
+    """The detail of a gate failed by default because its stage never ran."""
+
+
+# The same, by its wording: a boot's manifest keeps no mark, and the gate modules
+# set none. A gate that ran can say "Tab never reached ..." of its own target:
+# that one is a cause.
+UNREACHED_RE = re.compile(r"the (?:lifecycle|tour) never reached |not reached(?::|$)")
+
+
 def failed_reasons(results):
-    """(assertion id, bounded one-line reason) of each failed assertion."""
-    return [(test_id, core_apps_legs.one_line(detail, 2000))
-            for test_id, (ok, detail) in sorted(results.items()) if not ok]
+    """(assertion id, bounded one-line reason) of each failed assertion, in two
+    lists: those that ran and failed, V-LIFECYCLE first, and those never reached."""
+    causes, unreached = [], []
+    for test_id, (ok, detail) in sorted(results.items(), key=lambda item: (item[0] != "V-LIFECYCLE", item[0])):
+        if not ok:
+            reason = core_apps_legs.one_line(detail, 2000)
+            never_ran = isinstance(detail, NotReached) or UNREACHED_RE.match(reason)
+            (unreached if never_ran else causes).append((test_id, reason))
+    return causes, unreached
 
 
 def failure_report(results):
-    """One bounded line per failed assertion; assertions.txt keeps the full text."""
-    return [f"tuna-vm-lane: {test_id} FAIL: {reason}" for test_id, reason in failed_reasons(results)]
+    """One bounded line per failed assertion, the root causes last, where the
+    log's tail is read; assertions.txt keeps the full text."""
+    causes, unreached = failed_reasons(results)
+    return [f"tuna-vm-lane: {test_id} FAIL: {reason}" for test_id, reason in unreached + causes]
 
 
 def annotation(level, title, message):
@@ -1076,8 +1106,18 @@ def annotation(level, title, message):
 
 
 def failure_annotations(results):
-    """The same lines as GitHub error annotations, readable without the job log."""
-    return [annotation("error", test_id, reason) for test_id, reason in failed_reasons(results)]
+    """GitHub error annotations, readable without the job log: one per root
+    cause, then one for every gate never reached (GitHub shows only the first few)."""
+    causes, unreached = failed_reasons(results)
+    lines = [annotation("error", test_id, reason) for test_id, reason in causes]
+    if unreached:
+        # A "not reached: <error>" reason can be the only word of a failed setup.
+        reasons = sorted({core_apps_legs.one_line(reason, 400) for _, reason in unreached},
+                         key=lambda reason: (not reason.startswith("not reached:"), reason))
+        ids = core_apps_legs.one_line(", ".join(test_id for test_id, _ in unreached), 2000)
+        lines.append(annotation("error", "Assertions not reached", core_apps_legs.one_line(
+            f"{len(unreached)} not reached: {ids}. Reasons: {'; '.join(reasons)}", 4000)))
+    return lines
 
 
 def report_failures(results):
@@ -1273,6 +1313,38 @@ def record_wayland_0(owner, record):
     record("V-WAYLAND-0", ok,
            f"compositor listens on {displays.get('compositor')}, shell WAYLAND_DISPLAY "
            f"{displays.get('shell')}; GNOME's login session is wayland-0")
+
+
+def record_wayland_info(agent, out, record):
+    """V-WAYLAND-INFO: the installed login session offers what GNOME 51's
+    native Marlin session does. DRM lease is required: the native backend
+    advertises it even with nothing to lease. syncobj is not: this VM's GPU
+    has no timeline syncobj. A probe error fails this gate alone."""
+    root = os.path.dirname(HERE)
+    capture = os.path.join(out, "wayland-info.txt")
+    try:
+        probe = agent.run("wayland-info")
+        with open(capture, "w", encoding="utf-8") as stream:
+            stream.write(probe["text"])
+        if probe["exit"] != 0 or probe["truncated"] is not False:
+            raise RuntimeError(f"incomplete capture: wayland-info exit {probe['exit']}, "
+                               f"{len(probe['text'])} characters, truncated={probe['truncated']}")
+        compared = subprocess.run(
+            [sys.executable, os.path.join(HERE, "tuna-wayland-info-compare"), capture,
+             "--reference", os.path.join(root, "tests", "protocols", "marlin-gnome51-globals.tsv"),
+             "--require", "wp_drm_lease_device_v1",
+             "--report", os.path.join(out, "wayland-info-marlin-compare.txt")],
+            capture_output=True, text=True, timeout=30, check=False)
+        socket_name = probe["socket"]
+    except (OSError, RuntimeError, ValueError, KeyError, TypeError, subprocess.SubprocessError) as error:
+        record("V-WAYLAND-INFO", False, f"wayland-info probe failed: {type(error).__name__}: {error}")
+        return
+    if compared.returncode == 0:
+        detail = "every GNOME 51 native Marlin global at its version or newer, DRM lease included"
+    else:
+        failures = [line[len("FAIL "):] for line in compared.stdout.splitlines() if line.startswith("FAIL ")]
+        detail = "; ".join(failures or compared.stderr.splitlines()[-1:]) or f"comparer exit {compared.returncode}"
+    record("V-WAYLAND-INFO", compared.returncode == 0, f"installed session on {socket_name}: {detail}")
 
 
 def record_datetime_gates(result, published, record):
@@ -2053,11 +2125,20 @@ def run_lifecycle(qmp, agent, out, serial_path, record, strip_image=None, reconn
         qmp.keys("ret")
     prove_unlock_wake(qmp, agent, evidence, record, password_unlock)
 
+    # Lock-screen notification privacy, and the arrival that lights the
+    # output gsd-power blanked (#348, P-NT-03).
+    from vm_notify_lock import run as prove_notify_lock
+    prove_notify_lock(qmp, agent, evidence, record, password_unlock, frame)
+
     # USB protection at lock time with USBGuard sideloaded (#356). Only the
     # source-built layer installs it; the published image must stay as shipped.
     if not published:
         from vm_usb_protection import run as prove_usb_protection
         prove_usb_protection(qmp, agent, evidence, record, password_unlock, usb_bus_from_qtree)
+    # Purge ages and Empty Trash (#356) on both images, with the timer shim
+    # both test layers install.
+    from vm_retention import run as prove_retention
+    prove_retention(agent, evidence, record)
 
     # The lock screen verifies through GDM's reauthentication channel in this
     # GDM session, as GNOME 51's does, so the login service's pam_faillock
@@ -2165,6 +2246,29 @@ def run_lifecycle(qmp, agent, out, serial_path, record, strip_image=None, reconn
     record("V-LOCK-FAILLOCK", ok, detail + " (lifecycle/lock-faillock.json)")
     if not ok:
         raise RuntimeError(f"lock-screen faillock not enforced: {detail}")
+
+    # Fingerprint unlock through GDM's worker, its gdm-fingerprint stack and
+    # the real pam_fprintd, with fprintd and the reader emulated (#366). Only
+    # the source-built layer installs fprintd and its mock.
+    if not published:
+        from vm_lock_fprint import run as prove_lock_fprint
+        prove_lock_fprint(qmp, agent, evidence, record, lambda: len(complete_serial(serial_path)),
+                          lambda mark: lock_password("tuna", mark=mark)[0], password_unlock)
+
+    # GDM's gdm-smartcard service as installed names a PAM module that no
+    # package provides, so the smart card must fail closed (#366).
+    if not published:
+        from vm_lock_smartcard import run as prove_lock_smartcard
+        prove_lock_smartcard(qmp, agent, evidence, record, lambda: len(complete_serial(serial_path)),
+                             lambda mark: session_records(complete_serial(serial_path)[mark:]),
+                             lambda mark: lock_password("tuna", mark=mark)[0], password_unlock)
+
+    # What the login password does to the login keyring at login and at the
+    # lock screen, with the real GDM, PAM module and gnome-keyring (#366).
+    if not published:
+        from vm_lock_keyring import run as prove_lock_keyring
+        prove_lock_keyring(qmp, agent, evidence, record, lambda: len(complete_serial(serial_path)),
+                           lock_password, password_unlock)
 
     # Real distribution Orca owns a credential-verified bus name under the ordinary
     # session user. Settings writes trigger Tuna Desktop's consumer, not test start/stop.
@@ -2430,6 +2534,10 @@ def run_lifecycle(qmp, agent, out, serial_path, record, strip_image=None, reconn
                     public_capture("orca-overview-search", "search", open_search)
                     qmp.type_text("disks")
                     public_focus("Search", controlled=True)
+                    # The shell announces the default result half a second
+                    # after the typing (#352). Let that pass before the
+                    # capture, which is for the speech the focus causes.
+                    time.sleep(2)
                     def focus_result():
                         # GNOME 51's search (search.js navigateFocus, #1516):
                         # Tab moves on from the default result, which Enter
@@ -3072,8 +3180,12 @@ def run_lifecycle(qmp, agent, out, serial_path, record, strip_image=None, reconn
     # Installed desktop gates (P-IN-03, P-WM-06, P-WM-05, P-AN-03, P-TR-01):
     # real GTK clients and a StatusNotifierItem as the session user. Each
     # gate records its own result; only unconfirmed fixture cleanup raises.
-    from vm_desktop_gates import run as run_desktop_gates
-    on_tablet("desktop-gates", lambda: run_desktop_gates(qmp, agent, out, record, read_ppm))
+    from vm_desktop_gates import baseline_after_restarts, run as run_desktop_gates
+    restarts = []
+    on_tablet("desktop-gates", lambda: restarts.extend(run_desktop_gates(qmp, agent, out, record, read_ppm)))
+    # V-A11Y-RESTART restarts the shell on purpose; any other restart still
+    # fails the comparison with this baseline before the VT switch.
+    before = baseline_after_restarts(before, restarts)
 
     # Installed window-manager gates (P-WM-05's window menu, P-SY-04's X11
     # focus, iconic state and server restart): a GTK client and a plain Xlib
@@ -4163,14 +4275,15 @@ def await_reference_login(agent, deadline, *, profile):
 
 
 def gdm_login(qmp, agent_path, out, record, *, reference_profile=None, tuna_greeter=False,
-              session_slice=False):
+              session_slice=False, at_greeter=None):
     """Drive the original GDM user list and password prompt.
 
     Paired DEV fixtures alone save a session choice; normal Tuna fixtures
     still prove the shipped fallback without preselection. With tuna_greeter
     the login screen must be Tuna's (V-GREETER-TUNA, #1164); the reference
     fixtures keep GNOME Shell's. With session_slice (the current build) the
-    session must run in session.slice (V-SESSION-SLICE).
+    session must run in session.slice (V-SESSION-SLICE). at_greeter runs once
+    with the guest agent, after the greeter settled and before any login key.
     """
     if reference_profile not in (None, "tuna", "gnome"):
         raise ValueError("unknown native login profile")
@@ -4243,6 +4356,8 @@ def gdm_login(qmp, agent_path, out, record, *, reference_profile=None, tuna_gree
             if tuna_greeter:
                 ok, detail = greeter_tuna_ok(greeter)
                 record("V-GREETER-TUNA", ok, detail)
+        if at_greeter is not None:
+            at_greeter(agent)
         # Both login screens give the user list key focus on its first item,
         # and activating that item begins password verification: gnome-shell
         # 51.0 js/gdm/loginDialog.js _showUserList(), and tuna-greeter's
@@ -4289,6 +4404,66 @@ def gdm_login(qmp, agent_path, out, record, *, reference_profile=None, tuna_gree
     finally:
         agent.close()
 
+
+
+def write_published_administrator(out, administrator):
+    with open(os.path.join(out, "published-administrator.json"), "w") as stream:
+        json.dump({"changed_by": "scripts/tuna-vm-lane, on this published autotz boot's throwaway snapshot; "
+                                 "not the image or its fixture", **administrator}, stream, indent=2)
+
+
+def grant_published_administrator(agent, out, administrator):
+    """At the greeter, put tuna-test in wheel for the published autotz boot
+    (#359). GNOME's timezone rule needs an administrator, and the published
+    fixture keeps the account outside wheel for G-DATETIME-POLKIT. boot() runs
+    QEMU with -snapshot, so the change ends with the boot. A failure is
+    recorded here and fails V-AUTOTZ; the login itself goes on."""
+    administrator.update(grant=None, session=None, error=None)
+    try:
+        administrator["grant"] = agent.run("autotz-administrator-grant")
+        if administrator["grant"].get("granted") is not True:
+            administrator["error"] = f"not granted: {administrator['grant'].get('problem')}"
+    except (OSError, RuntimeError, ValueError) as error:
+        administrator["error"] = f"{type(error).__name__}: {error}"
+    write_published_administrator(out, administrator)
+
+
+def verify_published_administrator(agent_path, out, administrator):
+    """The logged-in session holds the role the lane gave the account."""
+    if administrator.get("error") or not administrator.get("grant"):
+        raise RuntimeError("the lane could not make tuna-test an administrator: "
+                           + (administrator.get("error") or "the greeter step never ran"))
+    agent = guest_agent.GuestAgent(agent_path)
+    try:
+        administrator["session"] = agent.run("autotz-administrator-session")
+    finally:
+        agent.close()
+    write_published_administrator(out, administrator)
+    if administrator["session"].get("member") is not True:
+        raise RuntimeError("the logged-in session does not hold wheel")
+
+
+def run_autotz(qmp, agent_path, out, strip_image, manager_ready, record, administrator=None):
+    """V-AUTOTZ and V-NIGHT-LIGHT-GEOCLUE; administrator is the published
+    boot's record of its greeter step, None for a source-built image."""
+    night_light = {}
+    try:
+        if not manager_ready:
+            raise RuntimeError("original installed native session owner admission failed")
+        if administrator is not None:
+            verify_published_administrator(agent_path, out, administrator)
+        from core_apps_autotz import run_native
+        factory = lambda *, deadline: guest_agent.GuestAgent(agent_path, deadline=deadline)
+        consumer = run_native(qmp, factory, out, strip_image, night_light=night_light)
+        record("V-AUTOTZ", isinstance(consumer, dict) and consumer.get("qualified") is True,
+               "required independent native automatic-timezone consumer completed"
+               + ("" if administrator is None else " on the published image; the lane added tuna-test to wheel "
+                  "at the greeter (published-administrator.json)"))
+    except Exception as error:
+        record("V-AUTOTZ", False,
+               f"native automatic-timezone consumer failed: {type(error).__name__}: {error}")
+    record("V-NIGHT-LIGHT-GEOCLUE", night_light.get("qualified") is True,
+           night_light.get("detail") or "the Night Light GeoClue stage never ran")
 
 
 def await_new_greeter(qmp, agent_path, scratch_ppm, old_boot_id, *, published=False, timeout=180):
@@ -4453,10 +4628,39 @@ def run_confirmed_power_gates(qmp, agent_path, out, serial_path, vm, record, *, 
     V-LOCKDOWN leaves its session logged in, started under a locked
     disable-log-out that hides these very rows. The guest is first rebooted
     through its agent, so both gates start from a fresh greeter whatever ran
-    before; V-RESTART counts only the boot after that one."""
+    before; V-RESTART counts only the boot after that one.
+
+    V-PRIVACY-PERSIST (#356) sets privacy keys in the session that Restart…
+    ends and reads them back in the next one; V-DATETIME-PERSIST (#359) does
+    the same with a time zone, and V-FOCUS-PERSIST (#347) with the focus
+    policy, set last."""
+    from vm_datetime_persist import DatetimePersist
+    from vm_focus_persist import FocusPersist
+    from vm_retention import PrivacyPersist
+    persists = [kind(os.path.join(out, "lifecycle"), record)
+                for kind in (PrivacyPersist, DatetimePersist, FocusPersist)]
     scratch_ppm = os.path.join(out, "confirmed-power-greeter.ppm")
     result, agent = {}, None
     gate = "V-RESTART"
+
+    def reconnect():
+        """Whether the agent's connection was unusable, and so replaced."""
+        nonlocal agent
+        if not getattr(agent, "poisoned", False):
+            return False
+        agent.close()
+        agent = guest_agent.GuestAgent(agent_path)
+        return True
+
+    def persistence(step):
+        for persist in persists:
+            getattr(persist, step)(agent)
+            # A probe that timed out leaves its connection unusable; the next
+            # probe and the power gates go on with a fresh one, on which the
+            # focus policy first puts the user's values back.
+            if reconnect() and isinstance(persist, FocusPersist):
+                persist.recover(agent)
+                reconnect()
     try:
         agent = guest_agent.GuestAgent(agent_path)
         result["lane_boot"] = agent.run("greeter")["boot_id"]
@@ -4468,6 +4672,7 @@ def run_confirmed_power_gates(qmp, agent_path, out, serial_path, vm, record, *, 
         # Report-only and never raises: the first new session since V-SOUND-PROFILE's reboot.
         from vm_shell_gates import run_sound_profile_restart
         run_sound_profile_restart(qmp, agent, out)
+        persistence("before")
         confirm_end_session(qmp, agent, serial_path, "restart", "Restart", "Reboot")
         agent.close()
         agent, result["after_restart"] = await_new_greeter(qmp, agent_path, scratch_ppm, result["before_restart"],
@@ -4476,6 +4681,7 @@ def run_confirmed_power_gates(qmp, agent_path, out, serial_path, vm, record, *, 
                            f"guest ({result['before_restart']} -> {result['after_restart']}) to a painted GDM greeter")
         gate = "V-POWER-OFF"
         log_in_again(qmp, agent, out, serial_path, "power-off")
+        persistence("after")
         confirm_end_session(qmp, agent, serial_path, "power-off", "Power Off", "PowerOff")
         agent.close()
         result["qemu_exit"] = vm.wait(timeout=90)
@@ -4487,6 +4693,8 @@ def run_confirmed_power_gates(qmp, agent_path, out, serial_path, vm, record, *, 
         if gate == "V-RESTART":
             record("V-POWER-OFF", False, "not run: V-RESTART failed")
     finally:
+        for persist in persists:
+            persist.finish()
         if agent is not None:
             agent.close()
         with open(os.path.join(out, "lifecycle", "confirmed-power.json"), "w") as stream:
@@ -5559,6 +5767,11 @@ def native_reference_lane(args):
         from vm_input_aids import collect_reference
         aids = collect_reference(qmp, agent, out, profile=profile, provenance=provenance)
         log(f"input aids member {'complete' if aids['complete'] else 'INCOMPLETE'}: {aids['error'] or 'input-aids/member.json'}")
+        # P-A11Y-05's, on the same terms.
+        from vm_a11y_prefs import collect_reference as collect_a11y_prefs
+        prefs = collect_a11y_prefs(qmp, agent, out, read_ppm=read_ppm, profile=profile, provenance=provenance)
+        log(f"accessibility preferences member {'complete' if prefs['complete'] else 'INCOMPLETE'}: "
+            f"{prefs['error'] or 'a11y-prefs/member.json'}")
         qmp.cmd("quit")
     except (OSError, RuntimeError, ValueError, KeyError, subprocess.SubprocessError) as error:
         record("V-NATIVE-REFERENCE", False, str(error))
@@ -5640,6 +5853,73 @@ def fresh_accounts_lane(args):
     log(f"OK: record-free fresh-account journey passed; artifacts in {out}")
 
 
+def settings_probe_lane(args):
+    """#1206: one boot that records GNOME Settings' service-backed panels
+    (scripts/lib/vm_settings_probe.py). It states no gate result; a panel or a
+    boot it could not record makes it exit nonzero, which its CI step reports
+    without failing the job."""
+    import vm_settings_probe
+    out = os.path.abspath(args.out)
+    scratch = os.path.join(out, ".scratch")
+    os.makedirs(scratch, exist_ok=True)
+    manifest = {"lane": "marlin-vm-settings-probe", "gating": False, "disk": os.path.basename(args.disk),
+                "captured_utc": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), "error": None, "panels": {}}
+    for kv in args.meta:
+        key, _, value = kv.partition("=")
+        manifest[key] = value
+    probing = False
+    vm, qmp_path, serial_path, manifest["kvm"], agent_path = boot(
+        os.path.abspath(args.disk), out, scratch, args.timeout, args.require_kvm, guest_agent=True)
+    try:
+        qmp = baseline.Qmp(qmp_path)
+        gdm_login(qmp, agent_path, out, lambda step, ok, desc: log(f"settings probe: {step}: {desc}"),
+                  tuna_greeter=True)
+        deadline = time.monotonic() + 180
+        while not SHELL_RE.search(read_text(serial_path)):
+            if time.monotonic() >= deadline or vm.poll() is not None:
+                raise RuntimeError("the shell never came up after the login")
+            time.sleep(2)
+        time.sleep(30)  # as the ordinary lane lets the shell settle
+        qmp.keys("esc")  # the login overview
+        time.sleep(3)
+        probing = True  # from here the probe reports each panel itself
+        manifest["panels"] = vm_settings_probe.run(qmp, lambda: guest_agent.GuestAgent(agent_path), out)
+    except (OSError, RuntimeError, ValueError, KeyError) as error:
+        manifest["error"] = f"{type(error).__name__}: {error}"
+        for panel in () if probing else vm_settings_probe.PANELS:
+            vm_settings_probe.report_unrecorded(panel, manifest["error"])
+    finally:
+        vm.terminate()
+        try:
+            vm.wait(timeout=30)
+        except subprocess.TimeoutExpired:
+            vm.kill()
+        with open(os.path.join(out, "manifest.json"), "w") as stream:
+            json.dump(manifest, stream, indent=2)
+        shutil.rmtree(scratch, ignore_errors=True)
+    missing = [f"{panel} ({row['error']})" for panel, row in manifest["panels"].items() if not row["recorded"]]
+    if manifest["error"] or missing:
+        sys.exit(vm_settings_probe.log_line(
+            f"tuna-vm-lane: settings probe incomplete: {manifest['error'] or '; '.join(missing)}"))
+    log(f"settings probe: every panel recorded in {out}")
+
+
+def repeat_failure_line(manifests, boot_results, coverage):
+    """One bounded line: the boots that returned nonzero, and each failing boot's root causes."""
+    nonzero = [f"{row['boot']} (exit {row['returncode']})" for row in boot_results if row["returncode"]]
+    parts = [f"boots that returned nonzero: {', '.join(nonzero) or 'none'}"]
+    for row, manifest in zip(boot_results, manifests, strict=True):
+        causes, unreached = failed_reasons({name: (assertion["pass"], assertion.get("detail", ""))
+                                            for name, assertion in manifest["assertions"].items()})
+        reasons = [f"{name}: {core_apps_legs.one_line(reason, 300)}" for name, reason in causes or unreached]
+        reasons += [f"{name}: missing from its manifest" for name, case in coverage.items()
+                    if row["boot"] in case["missing_boots"]]
+        if reasons or row["returncode"]:
+            text = core_apps_legs.one_line("; ".join(reasons) or "no failed assertion", 700)
+            parts.append(f"boot {row['boot']}: {text}")
+    return "tuna-vm-lane: " + core_apps_legs.one_line("; ".join(parts), 4000)
+
+
 def repeat_boots(args):
     """Keep per-boot evidence and aggregate gates for the parity ledger."""
     out = os.path.abspath(args.out)
@@ -5710,7 +5990,25 @@ def repeat_boots(args):
                           f"missing baseline indices {case['missing_boots']}")
             stream.write(f"{name} {'pass' if passed else 'fail'} {detail}\n")
     if not all(combined.values()):
+        print(repeat_failure_line(manifests, boot_results, coverage), file=sys.stderr)
         sys.exit("tuna-vm-lane: repeated boot gate failed")
+
+
+def admit_published_receipt(ap, receipt, metadata):
+    """The published receipt is well formed and names the image, package and
+    commits the nightly recorded for this disk."""
+    from vm_strip_image import canonical_image_id, validate_published
+    try:
+        validate_published(receipt)
+        image_id = canonical_image_id(metadata.get("fixture_image_id"))
+    except ValueError as error:
+        ap.error(f"published image receipt refused: {error}")
+    package = f"{receipt['package']['name']} {receipt['package']['version']}"
+    if (image_id != receipt["image_id"] or metadata.get("published_image") != receipt["base_image"]
+            or metadata.get("shipped_tuna_package") != package
+            or metadata.get("shipped_source_commit") != receipt["commit"]
+            or metadata.get("release_harness_commit") != receipt["harness_commit"]):
+        ap.error("published image receipt differs from the image, package or commits under test")
 
 
 def main():
@@ -5750,10 +6048,15 @@ def main():
     ap.add_argument("--soak-revision", metavar="COMMIT",
                     help="the shipped payload's exact 40-digit source commit (deployment record)")
     ap.add_argument("--app-integration", action="store_true",
-                    help="two-head boot running V-PICKER, V-INTROSPECT and V-SWITCH-MONITOR instead of the tour")
+                    help="two-head boot running V-PICKER, V-INTROSPECT and V-SWITCH-MONITOR instead of the tour, on the "
+                         "source-built or (--published) the published image; its own single boot, without --tour, "
+                         "--strip-image or --soak")
     ap.add_argument("--fresh-accounts", action="store_true",
                     help="tunaOS#4092: run only the record-free standard/admin account GDM journey "
                          "(first login, logout, login, reboot, login), not the tuna-test lane")
+    ap.add_argument("--settings-probe", action="store_true",
+                    help="#1206: only record GNOME Settings' service-backed panels (AT-SPI tree, GSettings, "
+                         "bus name owners); no gate")
     ap.add_argument("--fresh-gdm-trace", action="store_true",
                     help="observe only the first tunastd login: bounded AccountsService call/reply headers "
                          "and pre-existing allowlisted worker markers; never enable GDM debug")
@@ -5770,7 +6073,7 @@ def main():
         ap.error("--core-leg belongs to the native Core profile")
     if a.profile == "autotz":
         if (not a.require_kvm or not a.strip_image or a.tour or a.boots != 1
-                or a.soak or a.fresh_accounts or a.published or a.strip_edge):
+                or a.soak or a.fresh_accounts or a.strip_edge or a.app_integration):
             ap.error("native autotz requires KVM, exact installed image admission and one pristine boot")
     if a.profile == "suite-search":
         if (not a.require_kvm or not a.strip_image or a.tour or a.boots != 1 or a.soak
@@ -5803,6 +6106,12 @@ def main():
             ap.error("--fresh-accounts is its own single current-build boot")
         fresh_accounts_lane(a)
         return
+    if a.settings_probe:
+        if (a.tour or a.boots != 1 or a.soak or a.strip_image or a.published or a.app_integration
+                or a.profile != "lifecycle"):
+            ap.error("--settings-probe is its own single current-build boot")
+        settings_probe_lane(a)
+        return
     if a.soak:
         if a.tour or a.boots != 1:
             ap.error("--soak is its own single pristine boot, without --tour")
@@ -5810,8 +6119,8 @@ def main():
             ap.error("--soak must exceed a nonnegative warmup, at most 86400, with a positive interval")
         if not re.fullmatch("[0-9a-f]{40}", a.soak_revision or ""):
             ap.error("--soak needs --soak-revision, the exact 40-digit source commit")
-    if a.app_integration and (a.tour or a.boots > 1 or a.strip_image or a.soak or a.published):
-        ap.error("--app-integration is its own single current-build boot")
+    if a.app_integration and (a.tour or a.boots > 1 or a.strip_image or a.soak):
+        ap.error("--app-integration is its own single pristine boot, without --tour, --strip-image or --soak")
     strip_image = None
     if a.strip_edge and not a.strip_image:
         ap.error("--strip-edge requires exact installed image admission")
@@ -5825,11 +6134,16 @@ def main():
             ap.error("strip image receipt bound exceeded")
         strip_image = json.loads(raw)
         metadata = dict(value.split("=", 1) for value in a.meta)
-        if any(strip_image.get(field) != metadata.get(meta) for field, meta in
+        published_autotz = a.published and a.profile == "autotz"
+        if not isinstance(strip_image, dict) or (strip_image.get("acquisition") == "published") != published_autotz:
+            ap.error("image receipt and lane differ on whether this is the published automatic-timezone boot")
+        if published_autotz:
+            admit_published_receipt(ap, strip_image, metadata)
+        elif any(strip_image.get(field) != metadata.get(meta) for field, meta in
                (("commit", "commit"), ("image_id", "test_image_id"), ("base_image", "base_image"))):
             ap.error("strip receipt differs from actual VM image/source metadata")
-        if (strip_image.get("product_origin") is not None or
-                strip_image.get("commit") != strip_image.get("capture_commit")):
+        if not published_autotz and (strip_image.get("product_origin") is not None or
+                                     strip_image.get("commit") != strip_image.get("capture_commit")):
             if strip_image.get("capture_commit") != metadata.get("capture_commit"):
                 ap.error("strip receipt differs from actual current capture metadata")
             from vm_strip_image import validate_product_origin
@@ -5869,6 +6183,10 @@ def main():
         guest_agent=True, native_relative_mouse=True, display_bus=display_bus, core_nonce=core_nonce,
         profile=a.profile)
     start = time.time()
+    # Only the published autotz boot changes the account; see the function.
+    administrator = {} if a.profile == "autotz" and a.published else None
+    at_greeter = ({} if administrator is None else
+                  {"at_greeter": lambda agent: grant_published_administrator(agent, out, administrator)})
     drm = shell = None
     elapsed = 0.0
     tour_info = None
@@ -5880,7 +6198,7 @@ def main():
         qmp = (X11ScanoutQmp if a.profile == "colour" else baseline.Qmp)(qmp_path)
         try:
             login_ok = gdm_login(qmp, agent_path, out, record, tuna_greeter=not a.published,
-                                 session_slice=not a.published)
+                                 session_slice=not a.published, **at_greeter)
         except (OSError, RuntimeError, ValueError) as error:
             record("V-GDM-LOGIN", False, str(error))
             login_ok = False
@@ -5914,10 +6232,13 @@ def main():
             time.sleep(30)
             # tuna-session opens on the overview, where the panel is
             # transparent as in GNOME; keep that frame, then Escape to the
-            # desktop, where the panel is the solid black strip.
+            # desktop, where the panel is the solid black strip. On a fresh
+            # profile the first Escape closes only the welcome dialog over
+            # the overview (#2595), so a second one closes the overview.
             qmp.frame(os.path.join(out, "V-OVERVIEW.png"))
-            qmp.keys("esc")
-            time.sleep(3)
+            for _ in range(2):
+                qmp.keys("esc")
+                time.sleep(2)
             for attempt in range(8):
                 ppm = os.path.join(scratch, f"session-{attempt}.ppm")
                 qmp.cmd("screendump", filename=ppm, format="ppm")
@@ -5962,6 +6283,8 @@ def main():
                     json.dump(owner, stream, indent=2)
                 if not a.published:
                     record_wayland_0(owner, record)
+                if not a.published and a.profile == "lifecycle":
+                    record_wayland_info(agent, out, record)
             except (OSError, RuntimeError, ValueError, subprocess.SubprocessError) as error:
                 log(f"guest session ownership probe failed: {error}")
             finally:
@@ -6000,20 +6323,7 @@ def main():
                     run_explicit_sync(qmp, factory, out, strip_image, owner, vm)
                 record_explicit_sync(record, manager_ready, prove_explicit_sync)
             if a.profile == "autotz":
-                night_light = {}
-                try:
-                    if not manager_ready:
-                        raise RuntimeError("original installed native session owner admission failed")
-                    from core_apps_autotz import run_native
-                    factory = lambda *, deadline: guest_agent.GuestAgent(agent_path, deadline=deadline)
-                    consumer = run_native(qmp, factory, out, strip_image, night_light=night_light)
-                    record("V-AUTOTZ", isinstance(consumer, dict) and consumer.get("qualified") is True,
-                           "required independent native automatic-timezone consumer completed")
-                except Exception as error:
-                    record("V-AUTOTZ", False,
-                           f"native automatic-timezone consumer failed: {type(error).__name__}: {error}")
-                record("V-NIGHT-LIGHT-GEOCLUE", night_light.get("qualified") is True,
-                       night_light.get("detail") or "the Night Light GeoClue stage never ran")
+                run_autotz(qmp, agent_path, out, strip_image, manager_ready, record, administrator)
             if a.profile == "suite-search" and manager_ready:
                 run_suite_search(qmp, agent_path, out, serial_path, record)
             if a.soak and manager_ready:
@@ -6103,7 +6413,7 @@ def main():
 
     if a.app_integration:
         for gate in app_integration.GATES:
-            results.setdefault(gate, (False, "session never came up; app-integration not run"))
+            results.setdefault(gate, (False, NotReached("session never came up; app-integration not run")))
     text = read_text(serial_path)
     drm = drm or DRM_RE.search(text)
     shell = shell or SHELL_RE.search(text)
@@ -6117,13 +6427,15 @@ def main():
     record("V-SHELL", bool(shell) and EXHAUSTED not in text,
            "tuna-shell-gtk started under supervision" if shell
            else "no tuna-shell-gtk: keybindings line")
-    results.setdefault("V-PANEL", (False, "session never came up, no screendump checked"))
+    results.setdefault("V-PANEL", (False, NotReached("session never came up, no screendump checked")))
     if not a.published:
-        results.setdefault("V-WAYLAND-0", (False, "the session's socket was never read"))
+        results.setdefault("V-WAYLAND-0", (False, NotReached("the session's socket was never read")))
+    if not a.published and a.profile == "lifecycle":
+        results.setdefault("V-WAYLAND-INFO", (False, NotReached("the session's globals were never read")))
     if a.profile == "colour":
-        results.setdefault("V-COLOUR", (False, "native session never admitted; required colour consumer did not run"))
+        results.setdefault("V-COLOUR", (False, NotReached("native session never admitted; required colour consumer did not run")))
     if a.profile == "explicit-sync":
-        results.setdefault("V-SYNCOBJ", (False, "native session never admitted; required explicit-sync consumer did not run"))
+        results.setdefault("V-SYNCOBJ", (False, NotReached("native session never admitted; required explicit-sync consumer did not run")))
     if a.tour:
         from vm_desktop_gates import GATES as DESKTOP_GATES
         from vm_wm_gates import CLEANUP_GATE, GATES as WM_GATES
@@ -6134,37 +6446,47 @@ def main():
 
         from vm_shell_gates import GATES as SHELL_GATES, PANEL_LAYOUT_GATE, STATUS_CLICK_GATE
         for gate in DESKTOP_GATES:
-            results.setdefault(gate, (False, "the lifecycle never reached the installed desktop gates"))
+            results.setdefault(gate, (False, NotReached("the lifecycle never reached the installed desktop gates")))
         for gate in WM_GATES:
-            results.setdefault(gate, (False, "the lifecycle never reached the installed window-manager gates"))
-        results.setdefault(CLEANUP_GATE, (False, "the lifecycle never reached its Log Out"))
+            results.setdefault(gate, (False, NotReached("the lifecycle never reached the installed window-manager gates")))
+        results.setdefault(CLEANUP_GATE, (False, NotReached("the lifecycle never reached its Log Out")))
         for gate in SHELL_GATES:
-            results.setdefault(gate, (False, "the lifecycle never reached the installed shell gates"))
+            results.setdefault(gate, (False, NotReached("the lifecycle never reached the installed shell gates")))
         for gate in SEARCH_GATES:
-            results.setdefault(gate, (False, "the lifecycle never reached the installed search gates"))
+            results.setdefault(gate, (False, NotReached("the lifecycle never reached the installed search gates")))
         for gate in LOCKDOWN_GATES:
-            results.setdefault(gate, (False, "the lifecycle never reached the installed lockdown gates"))
+            results.setdefault(gate, (False, NotReached("the lifecycle never reached the installed lockdown gates")))
         for gate in INPUT_AID_GATES:
-            results.setdefault(gate, (False, "the lifecycle never reached the installed keyboard input aids"))
+            results.setdefault(gate, (False, NotReached("the lifecycle never reached the installed keyboard input aids")))
 
         for gate in ("V-QUERY-END-SESSION", "V-END-SESSION-ACCOUNTS", "V-END-SESSION-USERS",
                      *CONFIRMED_POWER_GATES):
-            results.setdefault(gate, (False, "the lifecycle never reached the end-session gates"))
+            results.setdefault(gate, (False, NotReached("the lifecycle never reached the end-session gates")))
 
-        results.setdefault(PANEL_LAYOUT_GATE, (False, "the tour never reached the installed panel layout gate"))
-        results.setdefault(STATUS_CLICK_GATE, (False, "the tour never reached the status area click gate"))
+        from vm_notify_lock import GATE as NOTIFY_LOCK_GATE
+        results.setdefault(NOTIFY_LOCK_GATE, (False, NotReached("the lifecycle never reached the lock-screen notifications")))
+        from vm_datetime_persist import GATE as DATETIME_PERSIST_GATE
+        from vm_focus_persist import GATE as FOCUS_PERSIST_GATE
+        from vm_retention import GATE as RETENTION_GATE, PERSIST_GATE
+        for gate in (RETENTION_GATE, PERSIST_GATE):
+            results.setdefault(gate, (False, NotReached("the lifecycle never reached the privacy retention gates")))
+        results.setdefault(DATETIME_PERSIST_GATE, (False, NotReached("the lifecycle never reached the time zone restart gate")))
+        results.setdefault(FOCUS_PERSIST_GATE, (False, NotReached("the lifecycle never reached the focus policy restart gate")))
+
+        results.setdefault(PANEL_LAYOUT_GATE, (False, NotReached("the tour never reached the installed panel layout gate")))
+        results.setdefault(STATUS_CLICK_GATE, (False, NotReached("the tour never reached the status area click gate")))
     if a.profile == "autotz":
-        results.setdefault("V-AUTOTZ", (False, "native session never admitted; required consumer did not run"))
-        results.setdefault("V-NIGHT-LIGHT-GEOCLUE", (False, "native session never admitted; required consumer did not run"))
+        results.setdefault("V-AUTOTZ", (False, NotReached("native session never admitted; required consumer did not run")))
+        results.setdefault("V-NIGHT-LIGHT-GEOCLUE", (False, NotReached("native session never admitted; required consumer did not run")))
     if a.profile == "suite-search":
         from vm_suite_search import GATES as SUITE_SEARCH_GATES
         for gate in SUITE_SEARCH_GATES:
-            results.setdefault(gate, (False, "not reached: the native session never admitted the suite search"))
+            results.setdefault(gate, (False, NotReached("not reached: the native session never admitted the suite search")))
     if a.soak:
-        results.setdefault("V-SOAK", (False, "the session never became ready, so the soak did not run"))
+        results.setdefault("V-SOAK", (False, NotReached("the session never became ready, so the soak did not run")))
     if a.profile == "core-apps":
         results.setdefault(core_apps_legs.LEG_ASSERTION,
-                           (False, f"native Core leg {a.core_leg}: original native session never admitted its consumer"))
+                           (False, NotReached(f"native Core leg {a.core_leg}: original native session never admitted its consumer")))
     # GDM starting its greeter on the login VT takes DRM master from the
     # running session; say so instead of leaving a bare pixel failure.
     paused = "tuna-compositor: drm: session paused" in text

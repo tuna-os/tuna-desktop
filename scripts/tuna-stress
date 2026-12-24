@@ -970,8 +970,8 @@ class Stress:
         self.wait_for(lambda: results_a.count(1) >= 4, "mount per-sender cap refused extras", 15)
         self.call(conn_a, "org.gtk.MountOperationHandler", "/org/gtk/MountOperationHandler",
                   "org.gtk.MountOperationHandler", "Close")
-        self.wait_for(lambda: len(results_a) == 12 and all(r == 1 for r in results_a),
-                      "Close aborted remaining mount prompts", 15)
+        self.wait_for(lambda: sorted(results_a) == [1] * 4 + [2] * 8,
+                      "Close answered the remaining mount prompts unhandled", 15)
         conn_a.close_sync(None)
         self.wait_state(lambda s: not any(l["namespace"] == "tuna-mount-operation" for l in s["layers"]),
                         "mount prompt layers closed after Close", 15)
@@ -997,7 +997,7 @@ class Stress:
             raise Failure(f"fresh mount prompt unexpectedly failed: {results_c}")
         self.call(conn_c, "org.gtk.MountOperationHandler", "/org/gtk/MountOperationHandler",
                   "org.gtk.MountOperationHandler", "Close")
-        self.wait_for(lambda: results_c == [1], "fresh mount prompt aborted on Close", 15)
+        self.wait_for(lambda: results_c == [2], "fresh mount prompt unhandled on Close", 15)
         conn_c.close_sync(None)
         self.wait_state(lambda s: not any(l["namespace"] == "tuna-mount-operation" for l in s["layers"]),
                         "fresh mount prompt layer closed", 15)

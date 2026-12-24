@@ -1,0 +1,100 @@
+//! `tuna-clouddrive`: owns `org.tuna.CloudDrive` on the session bus and keeps
+//! the drives of the person's Nextcloud accounts in sync (ADR 0020). No package
+//! has it yet, and nothing starts it (tuna-clouddrive.service).
+//!
+//! What it writes to stderr are fixed texts: a path, an account or the text of
+//! an error may be private. It installs no logger for the same reason.
+
+use std::process::ExitCode;
+use std::time::Duration;
+
+use tuna_clouddrive::process::{prepare_state, Folders};
+use tuna_clouddrive::schedule::Schedule;
+use tuna_clouddrive::{accounts, service};
+use zbus::connection::Builder;
+use zbus::Connection;
+
+const NAME: &str = "tuna-clouddrive";
+
+/// Online Accounts answers only after the user has unlocked the keyring.
+const UNLOCK_TIMEOUT: Duration = Duration::from_secs(5 * 60);
+
+/// Release version stamped at build time: `TUNA_VERSION` (a `vX.Y.Z` tag),
+/// else the crate version.
+fn release_version() -> &'static str {
+    match option_env!("TUNA_VERSION") {
+        Some(v) if !v.is_empty() => v.strip_prefix('v').unwrap_or(v),
+        _ => env!("CARGO_PKG_VERSION"),
+    }
+}
+
+/// Fails if another process has the name.
+async fn session() -> zbus::Result<Connection> {
+    // By default a second process would take the name from the first, which
+    // would go on syncing the same folders.
+    let builder = Builder::session()
+        .method_timeout(UNLOCK_TIMEOUT)
+        .allow_name_replacements(false)
+        .replace_existing_names(false);
+    service::serve(builder, Vec::new()).build().await
+}
+
+/// `None` without a system bus: then nothing pauses the service by itself.
+async fn follow_conditions(connection: &Connection) -> Option<service::Following> {
+    let system = Connection::system().await.ok()?;
+    service::follow_conditions(connection, &system).await.ok()
+}
+
+/// Returns when the session bus goes away, which is the normal end of a
+/// session. An error is the text to show.
+async fn serve() -> Result<(), &'static str> {
+    let folders = Folders::from_environment(|name| std::env::var_os(name))
+        .ok_or("HOME is not an absolute path")?;
+    // First of all: two processes must never share a drive or its records, and
+    // only one gets the name.
+    let connection = session()
+        .await
+        .map_err(|_| "cannot serve org.tuna.CloudDrive on the session bus")?;
+    prepare_state(&folders.state).map_err(|_| "cannot use the state folder")?;
+    // Before the first sync, which must not run on a metered connection.
+    let _conditions = follow_conditions(&connection).await;
+    let _syncing = service::start_syncing(&connection, Schedule::default())
+        .await
+        .map_err(|_| "cannot start syncing")?;
+    let (home, state) = (&folders.home, &folders.state);
+    let _accounts = accounts::follow(&connection, home, state, accounts::SETTLE)
+        .await
+        .map_err(|_| "cannot follow the accounts")?;
+    connection.closed().await;
+    Ok(())
+}
+
+fn main() -> ExitCode {
+    // `args` would panic, and repeat an argument that is not UTF-8.
+    let argument = std::env::args_os().nth(1);
+    match argument.as_ref().map(|argument| argument.to_str()) {
+        None => {}
+        Some(Some("--version")) => {
+            println!("{NAME} {}", release_version());
+            return ExitCode::SUCCESS;
+        }
+        Some(Some("--help" | "-h")) => {
+            println!(
+                "Usage: {NAME} [--version]\n\nServes {} on the session bus.",
+                service::NAME
+            );
+            return ExitCode::SUCCESS;
+        }
+        Some(_) => {
+            eprintln!("{NAME}: unknown argument");
+            return ExitCode::from(2);
+        }
+    }
+    match futures_lite::future::block_on(serve()) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(text) => {
+            eprintln!("{NAME}: {text}");
+            ExitCode::FAILURE
+        }
+    }
+}

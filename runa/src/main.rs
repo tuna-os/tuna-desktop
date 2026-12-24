@@ -30,23 +30,18 @@ mod shared {
     pub mod folders;
     pub mod hotplug_sniffer;
     pub mod i18n;
-    pub mod ibus_daemon;
     pub mod ibus_lookup;
-    pub mod input_source_policy;
     pub mod introspect_forward;
     pub mod kbd_backlight;
     pub mod keybindings;
     pub mod keyring_exchange;
-    pub mod keyring_prompter;
     pub mod layout_mode;
     pub mod location;
     pub mod logic;
     pub mod magnifier_sync;
     pub mod monitor_switch_rules;
     pub mod mpris;
-    pub mod network_agent;
     pub mod network_secrets;
-    pub mod polkit;
     pub mod printers;
     pub mod providers;
     pub mod quick_layout;
@@ -108,14 +103,13 @@ use shared::test_settings;
 use shared::{
     app_favorites, app_integration, audio_devices, audio_selection_service, audio_state, battery,
     brightness, brightness_service, bus_names, caffeine, captive_portal, compass_windows, consent,
-    events, folders, hotplug_sniffer, i18n, ibus_daemon, ibus_lookup, input_source_policy,
-    introspect_forward, kbd_backlight, keybindings, keyring_exchange, keyring_prompter,
-    layout_mode, location, logic, magnifier_sync, monitor_switch_rules, mpris, network_agent,
-    network_secrets, polkit, printers, privacy, providers, quick_layout, remote_access_rules,
-    removable_media, rfkill, run_completion, screenshot_rules, screenshot_screens,
-    screenshot_selection, shell_callers, shell_dbus, shortcut_consent, shortcuts_overlay,
-    sound_feedback, store, strip_focus_mode, strip_position, switcheroo, tray_switch, updates,
-    weather, welcome_rules, window_attention, wwan,
+    events, folders, hotplug_sniffer, i18n, ibus_lookup, introspect_forward, kbd_backlight,
+    keybindings, keyring_exchange, layout_mode, location, logic, magnifier_sync,
+    monitor_switch_rules, mpris, network_secrets, printers, privacy, providers, quick_layout,
+    remote_access_rules, removable_media, rfkill, run_completion, screenshot_rules,
+    screenshot_screens, screenshot_selection, shell_callers, shell_dbus, shortcut_consent,
+    shortcuts_overlay, sound_feedback, store, strip_focus_mode, strip_position, switcheroo,
+    tray_switch, updates, weather, welcome_rules, window_attention, wwan,
 };
 mod a11y;
 mod app_menu;
@@ -123,6 +117,16 @@ mod attention;
 mod auth;
 mod background;
 mod banner;
+/// The agents that ask for passwords. They began as the GTK shell's, which has gone on with its own.
+#[path = "agents/keyring_prompter.rs"]
+#[allow(dead_code, clippy::collapsible_if)]
+mod keyring_prompter;
+#[path = "agents/network_agent.rs"]
+#[allow(dead_code, clippy::collapsible_if)]
+mod network_agent;
+#[path = "agents/polkit.rs"]
+#[allow(dead_code, clippy::collapsible_if)]
+mod polkit;
 /// The GTK shell's clipboard history, which Runa doesn't have: it has no shortcuts.
 mod clipboard {
     pub fn settings() -> Option<gio::Settings> {
@@ -156,6 +160,8 @@ mod fd_watch {
 }
 mod guard;
 mod ibus;
+#[allow(dead_code, clippy::collapsible_if)]
+mod ibus_daemon;
 /// What counts as a picture for `hotplug_sniffer`: gdk-pixbuf says it in the GTK shell.
 mod image_types {
     pub fn image_types() -> std::collections::HashSet<String> {
@@ -169,6 +175,8 @@ mod indicators;
 mod input;
 mod input_menu;
 mod input_settings;
+#[allow(dead_code, clippy::collapsible_if)]
+mod input_source_policy;
 #[cfg(test)]
 mod input_tests;
 mod input_views;

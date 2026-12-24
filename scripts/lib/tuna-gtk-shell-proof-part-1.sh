@@ -446,6 +446,7 @@ fi
 valent_gate
 command_menu_gate
 tailscale_gate
+budslink_gate
 power_status_gate
 decoration_gate
 system_status_gate
@@ -1929,31 +1930,100 @@ pass G-SEARCH-ACTIVATE "clicking a provider result activates it and closes the o
 # The providers are loaded again when their settings change
 # (remoteSearch.js `_reloadRemoteProviders`), as for a store such as
 # Bazaar switched on in Settings or installed after login.
+
+# Search for "report" and dump the results: GATE DUMP [FILTER [SHOT]]. With
+# a jq FILTER, dump again until it holds, for at most 10 s; the caller's own
+# check then reads the last dump. SHOT names a screenshot.
 provider_reload_search() {
     xdotool key Super_L
-    cstate '.overview_open' "overview" || fail G-SEARCH-PROVIDER-RELOAD "overview did not reopen"
+    cstate '.overview_open' "overview" || fail "$1" "overview did not reopen"
     sleep 1
     xdotool type --delay 40 "report"
+    cstate '.overview_search' "search view" || fail "$1" "the overview did not search"
     sleep 1.5
-    "$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-shell-gtk "$ARTIFACTS/$1.json" 20 ||
-        fail G-SEARCH-PROVIDER-RELOAD "accessibility dump failed"
+    if [ -n "${3:-}" ]; then
+        a11y_until "$ARTIFACTS/$2.json" "$3" 10 || true
+    else
+        "$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-shell-gtk "$ARTIFACTS/$2.json" 20 ||
+            fail "$1" "accessibility dump failed"
+    fi
+    if [ -n "${4:-}" ]; then scrot "$ARTIFACTS/$4" >/dev/null; fi
     xdotool key Escape
     if ! cstate '.overview_open | not' "closed" 3; then
         xdotool key Escape
-        cstate '.overview_open | not' "closed" || fail G-SEARCH-PROVIDER-RELOAD "overview would not close"
+        cstate '.overview_open | not' "closed" || fail "$1" "overview would not close"
     fi
 }
 tuna_gsettings_set org.gnome.desktop.search-providers disabled "['tuna-probe.desktop']"
 sleep 1
-provider_reload_search a11y-provider-off
+provider_reload_search G-SEARCH-PROVIDER-RELOAD a11y-provider-off
 hidden "$ARTIFACTS/a11y-provider-off.json" "Quarterly Report.odt" ||
     fail G-SEARCH-PROVIDER-RELOAD "the provider still answered after it was switched off"
 tuna_gsettings_reset org.gnome.desktop.search-providers disabled
 sleep 1
-provider_reload_search a11y-provider-on
+provider_reload_search G-SEARCH-PROVIDER-RELOAD a11y-provider-on
 showing "$ARTIFACTS/a11y-provider-on.json" "Quarterly Report.odt" ||
     fail G-SEARCH-PROVIDER-RELOAD "the provider did not come back when switched on"
 pass G-SEARCH-PROVIDER-RELOAD "search providers follow org.gnome.desktop.search-providers without a restart"
+
+# The other three keys GNOME Settings writes, live (remoteSearch.js
+# `loadRemoteSearchProviders`). The second provider is DefaultDisabled, and
+# by default providers are listed by desktop id: tuna-probe, tuna-x-probe.
+
+# Whether result $2 is drawn wholly above result $3 in the dump $1.
+provider_result_above() {
+    jq -e --arg above "$2" --arg below "$3" '
+        def row($n): [.[] | select(.showing and .name == $n and (.role == "button" or .role == "push button"))
+            | .bounds | select(. != null and .[3] > 0)][0];
+        row($above) as $a | row($below) as $b |
+        $a != null and $b != null and $a[1] + $a[3] <= $b[1]' "$1" >/dev/null
+}
+PROVIDER_ONE="Quarterly Report.odt"
+PROVIDER_TWO="Second Report.odt"
+provider_one_shows='any(.[]; .showing and .name == "Quarterly Report.odt")'
+provider_both_show="$provider_one_shows"' and any(.[]; .showing and .name == "Second Report.odt")'
+provider_settings_default() {
+    provider_reload_search G-SEARCH-PROVIDER-SETTINGS "$1" "$provider_one_shows"
+    showing "$ARTIFACTS/$1.json" "$PROVIDER_ONE" ||
+        fail G-SEARCH-PROVIDER-SETTINGS "$2: the first provider's result is not listed"
+    hidden "$ARTIFACTS/$1.json" "$PROVIDER_TWO" ||
+        fail G-SEARCH-PROVIDER-SETTINGS "$2: a DefaultDisabled provider answered"
+}
+# DUMP ABOVE BELOW WHEN [SHOT]: both results, in that order.
+provider_settings_order() {
+    provider_reload_search G-SEARCH-PROVIDER-SETTINGS "$1" "$provider_both_show" "${5:-}"
+    for provider_result in "$PROVIDER_ONE" "$PROVIDER_TWO"; do
+        showing "$ARTIFACTS/$1.json" "$provider_result" ||
+            fail G-SEARCH-PROVIDER-SETTINGS "$4: $provider_result is not listed"
+    done
+    provider_result_above "$ARTIFACTS/$1.json" "$2" "$3" ||
+        fail G-SEARCH-PROVIDER-SETTINGS "$4: $2 is not above $3"
+}
+grep -q ready "$ARTIFACTS/provider-two.log" ||
+    fail G-SEARCH-PROVIDER-SETTINGS "the second provider did not start"
+provider_settings_default a11y-provider-defaults "with default settings"
+tuna_gsettings_set org.gnome.desktop.search-providers enabled "['tuna-x-probe.desktop']"
+sleep 1
+provider_settings_order a11y-provider-enabled "$PROVIDER_ONE" "$PROVIDER_TWO" "with enabled set"
+tuna_gsettings_set org.gnome.desktop.search-providers sort-order "['tuna-x-probe.desktop']"
+sleep 1
+provider_settings_order a11y-provider-sorted "$PROVIDER_TWO" "$PROVIDER_ONE" "with sort-order set" 10c-search-provider-order.png
+tuna_gsettings_set org.gnome.desktop.search-providers disable-external true
+sleep 1
+provider_reload_search G-SEARCH-PROVIDER-SETTINGS a11y-provider-external-off
+for provider_result in "$PROVIDER_ONE" "$PROVIDER_TWO"; do
+    hidden "$ARTIFACTS/a11y-provider-external-off.json" "$provider_result" ||
+        fail G-SEARCH-PROVIDER-SETTINGS "with disable-external set: $provider_result is still listed"
+done
+tuna_gsettings_reset org.gnome.desktop.search-providers disable-external
+sleep 1
+provider_settings_order a11y-provider-external-on "$PROVIDER_TWO" "$PROVIDER_ONE" "with disable-external reset"
+for provider_key in enabled sort-order disable-external; do
+    tuna_gsettings_reset org.gnome.desktop.search-providers "$provider_key"
+done
+sleep 1
+provider_settings_default a11y-provider-reset "after resetting every key"
+pass G-SEARCH-PROVIDER-SETTINGS "enabled, sort-order and disable-external change the overview's provider results without a restart"
 
 xdotool key Super_L
 cstate '.overview_open' "overview" || fail G-OV-APPGRID "overview did not reopen"
@@ -2032,8 +2102,8 @@ showing "$ARTIFACTS/a11y-folder-open.json" "Tuna Probe" ||
     fail G-APP-FOLDERS "the open folder does not show its app"
 pass G-APP-FOLDERS "GNOME's app folders group the grid and open to their apps"
 
-# A click on the shade beside the dialog closes it (Escape may reach
-# the overview first when the dialog has not taken keyboard focus yet).
+# Escape closes the dialog alone, and so does a click on the shade beside
+# it.
 folder_shade_click() {
     xdotool mousemove --window "$WID" 40 $((HEIGHT / 2)) click 1
 }
@@ -2047,9 +2117,11 @@ log_has "$folder_mark" "grid-anim folder-icon start ms=100" ||
 folder_ms="$(settle_ms "$folder_mark" folder-zoom-in)"
 [ "${folder_ms:-0}" -ge 190 ] || fail G-FOLDER-ZOOM "the zoom settled after ${folder_ms:-?} ms, not 200"
 folder_mark="$(log_mark)"
-folder_shade_click
+xdotool key Escape
 log_wait "$folder_mark" "grid-anim folder-zoom-out settle" ||
-    fail G-FOLDER-ZOOM "closing did not zoom back into the folder icon"
+    fail G-FOLDER-ZOOM "Escape did not zoom the dialog back into the folder icon"
+cstate '.overview_open and .overview_app_grid' "app grid under the closed folder" 3 ||
+    fail G-FOLDER-ZOOM "Escape in the folder closed the overview"
 log_has "$folder_mark" "grid-anim folder-zoom-out start ms=200 motion=full" ||
     fail G-FOLDER-ZOOM "closing did not take 200 ms"
 log_has "$folder_mark" "grid-anim folder-icon start ms=200" ||
@@ -2084,7 +2156,7 @@ log_wait "$folder_mark" "grid-anim folder-zoom-in start ms=200 motion=fade-only"
     fail G-FOLDER-ZOOM "Reduced Motion dropped the dialog's fade"
 log_wait "$folder_mark" "grid-anim folder-zoom-in settle" ||
     fail G-FOLDER-ZOOM "the Reduced Motion fade never settled"
-pass G-FOLDER-ZOOM "the folder dialog zooms from and back to its icon over 200 ms; off it jumps, Reduced Motion only fades"
+pass G-FOLDER-ZOOM "the folder dialog zooms from and back to its icon over 200 ms; Escape closes it and not the overview; off it jumps, Reduced Motion only fades"
 
 # GNOME's launch animation (zoomOutActor): the launched icon grows to
 # three times its size and fades over 250 ms while the overview closes;
@@ -2206,7 +2278,8 @@ pass G-GRID-ACTIVATE-RUNNING "a running app's grid tile raises its window withou
 # label fades in above it over 150 ms after DASH_ITEM_HOVER_TIMEOUT
 # 300 ms and out over 100 ms. The shell reads this proof's animation
 # clock, so its traced frames (TUNA_DASH_TRACE) are sampled at exact
-# delays. Test windows are window-backed dash items.
+# delays. Delta has a desktop entry and shows as that app; Epsilon has
+# none and shows as its windows.
 motion_policy Full
 xdotool key Super_L
 cstate '.overview_open and .overview_progress == 1' "overview for the dash" ||
@@ -2230,7 +2303,8 @@ dash_window() {
     cstate "(.windows | length) == $((dash_windows + 1))" "$1 mapped" ||
         fail G-DASH-MOTION "$1 never mapped"
     dash_app="tuna-test-$(echo "$1" | tr '[:upper:]' '[:lower:]')"
-    dash_key="window:$(jq -r --arg a "$dash_app" '[.windows[] | select(.app_id == $a) | .id] | max' "$CSTATE")"
+    dash_key="windows:$dash_app"
+    [ ! -f "$XDG_DATA_HOME/applications/$dash_app.desktop" ] || dash_key="app:$dash_app"
     cstate '.overview_open' "overview kept" || fail G-DASH-MOTION "mapping $1 closed the overview"
 }
 dash_close() {
@@ -2242,6 +2316,7 @@ dash_mark="$(log_mark)"
 dash_window Delta '#c061cb'
 delta_pid=$dash_pid
 delta_key=$dash_key
+delta_name="Tuna Desktop Test delta"
 log_wait "$dash_mark" "dash item $delta_key show start from=0.0000,0.0000 ms=200 motion=full clock=manual" ||
     fail G-DASH-MOTION "a new running app did not start GNOME's 200 ms zoom in on the frozen clock"
 dash_after 100
@@ -2257,7 +2332,7 @@ log_wait "$dash_mark" "dash item $delta_key settle scale=1.0000 opacity=1.0000" 
 cstate '.layers | any(.namespace == "tuna-shell-dash")' "dash layer" || fail G-DASH-MOTION "dash layer missing"
 dash_ox="$(jq '.layers[] | select(.namespace == "tuna-shell-dash") | .rect[0]' "$CSTATE")"
 dash_oy="$(jq '.layers[] | select(.namespace == "tuna-shell-dash") | .rect[1]' "$CSTATE")"
-dash_point="$(frame_point "$ARTIFACTS/a11y-dash-motion.json" Dash tuna-test-delta "$dash_ox" "$dash_oy")" ||
+dash_point="$(frame_point "$ARTIFACTS/a11y-dash-motion.json" Dash "$delta_name" "$dash_ox" "$dash_oy")" ||
     fail G-DASH-MOTION "the new dash item has no bounds"
 dash_mark="$(log_mark)"
 # shellcheck disable=SC2086
@@ -2278,10 +2353,10 @@ log_wait "$dash_mark" "dash label $delta_key settle opacity=1.0000" ||
     fail G-DASH-MOTION "accessibility dump failed"
 # The label shows as a plain label (GNOME's chrome St.Label); the item's
 # button stays the one control carrying the name.
-jq -e 'any(.[]; .showing and .role == "label" and .name == "tuna-test-delta")' \
+jq -e --arg name "$delta_name" 'any(.[]; .showing and .role == "label" and .name == $name)' \
     "$ARTIFACTS/a11y-dash-label.json" >/dev/null ||
     fail G-DASH-MOTION "the hovered item's label did not show"
-[ "$(jq '[.[] | select(.showing and .role != "label" and .name == "tuna-test-delta")] | length' "$ARTIFACTS/a11y-dash-label.json")" = 1 ] ||
+[ "$(jq --arg name "$delta_name" '[.[] | select(.showing and .role != "label" and .name == $name)] | length' "$ARTIFACTS/a11y-dash-label.json")" = 1 ] ||
     fail G-DASH-MOTION "the label added a second control named like the item"
 dash_mark="$(log_mark)"
 xdotool mousemove --window "$WID" $((WIDTH / 2)) $((HEIGHT / 3))
@@ -2326,7 +2401,7 @@ log_wait "$dash_mark" "dash item $delta_key settle scale=0.0000 opacity=0.0000" 
     fail G-DASH-MOTION "the closed app's item did not leave in 200 ms"
 "$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-shell-gtk "$ARTIFACTS/a11y-dash-removed.json" 20 ||
     fail G-DASH-MOTION "accessibility dump failed"
-showing "$ARTIFACTS/a11y-dash-removed.json" tuna-test-delta &&
+showing "$ARTIFACTS/a11y-dash-removed.json" "$delta_name" &&
     fail G-DASH-MOTION "the removed item stayed in the dash"
 # Reduced Motion: the item keeps its size and only fades.
 motion_policy FadesOnly
@@ -2470,7 +2545,7 @@ pass G-DASH-DRAG-FADE "a window preview drag dims the dash to 128/255 and restor
 xdotool key Escape
 if ! cstate '.overview_open | not' "closed" 3; then
     xdotool key Super_L
-    cstate '.overview_open | not' "closed" || fail G-NOTIFY-BANNER "overview would not close"
+    cstate '.overview_open | not' "closed" || notify_fail G-NOTIFY-BANNER "overview would not close"
 fi
 sleep 1
 notify_hinted() {
@@ -2481,13 +2556,13 @@ notify_hinted() {
 }
 # Two quiet seconds first: the banner arrives while the user is away.
 sleep 2
-notify "Proof Banner" "Sent over D-Bus" || fail G-NOTIFY-BANNER "Notify call failed"
+notify "Proof Banner" "Sent over D-Bus" || notify_fail G-NOTIFY-BANNER "Notify call failed"
 sleep 1
 scrot "$ARTIFACTS/12-banner.png" >/dev/null
 "$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-shell-gtk "$ARTIFACTS/a11y-banner.json" 20 ||
-    fail G-NOTIFY-BANNER "accessibility dump failed"
+    notify_fail G-NOTIFY-BANNER "accessibility dump failed"
 showing "$ARTIFACTS/a11y-banner.json" "Proof Banner" ||
-    fail G-NOTIFY-BANNER "no banner showing for the notification"
+    notify_fail G-NOTIFY-BANNER "no banner showing for the notification"
 pass G-NOTIFY-BANNER "a D-Bus notification shows a banner"
 
 # GNOME's message tray: a banner that arrives while the user is away
@@ -2495,36 +2570,36 @@ pass G-NOTIFY-BANNER "a D-Bus notification shows a banner"
 # their next input.
 sleep 6
 "$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-shell-gtk "$ARTIFACTS/a11y-away.json" 20 ||
-    fail G-NOTIFY-EXPIRE "accessibility dump failed"
+    notify_fail G-NOTIFY-EXPIRE "accessibility dump failed"
 showing "$ARTIFACTS/a11y-away.json" "Proof Banner" ||
-    fail G-NOTIFY-EXPIRE "the banner left while the user was away"
+    notify_fail G-NOTIFY-EXPIRE "the banner left while the user was away"
 xdotool mousemove --window "$WID" $((WIDTH / 3)) $((HEIGHT / 2))
 sleep 3.5
 "$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-shell-gtk "$ARTIFACTS/a11y-expired.json" 20 ||
-    fail G-NOTIFY-EXPIRE "accessibility dump failed"
+    notify_fail G-NOTIFY-EXPIRE "accessibility dump failed"
 if showing "$ARTIFACTS/a11y-expired.json" "Proof Banner"; then
-    fail G-NOTIFY-EXPIRE "banner still showing 2 s after the user came back"
+    notify_fail G-NOTIFY-EXPIRE "banner still showing 2 s after the user came back"
 fi
 pass G-NOTIFY-EXPIRE "the banner waits for an away user and goes 2 s after their input"
 
 open_calendar
 scrot "$ARTIFACTS/13-notification-list.png" >/dev/null
 "$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-shell-gtk "$ARTIFACTS/a11y-list.json" 20 ||
-    fail G-NOTIFY-LIST "accessibility dump failed"
+    notify_fail G-NOTIFY-LIST "accessibility dump failed"
 showing "$ARTIFACTS/a11y-list.json" "Proof Banner" ||
-    fail G-NOTIFY-LIST "the calendar does not list the notification"
+    notify_fail G-NOTIFY-LIST "the calendar does not list the notification"
 if showing "$ARTIFACTS/a11y-list.json" "No Notifications"; then
-    fail G-NOTIFY-LIST "the empty state shows next to a notification"
+    notify_fail G-NOTIFY-LIST "the empty state shows next to a notification"
 fi
 pass G-NOTIFY-LIST "the calendar lists the notification"
 
 "$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-shell-gtk "$ARTIFACTS/a11y-cleared.json" 20 --press "Clear" ||
-    fail G-NOTIFY-CLEAR "could not press Clear"
+    notify_fail G-NOTIFY-CLEAR "could not press Clear"
 sleep 1
 "$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-shell-gtk "$ARTIFACTS/a11y-cleared.json" 20 ||
-    fail G-NOTIFY-CLEAR "accessibility dump failed"
+    notify_fail G-NOTIFY-CLEAR "accessibility dump failed"
 showing "$ARTIFACTS/a11y-cleared.json" "No Notifications" ||
-    fail G-NOTIFY-CLEAR "Clear did not empty the list"
+    notify_fail G-NOTIFY-CLEAR "Clear did not empty the list"
 pass G-NOTIFY-CLEAR "Clear empties the list"
 
 xdotool key Escape
@@ -2534,21 +2609,21 @@ sleep 1
 server_info="$(gdbus call --session --dest org.freedesktop.Notifications \
     --object-path /org/freedesktop/Notifications \
     --method org.freedesktop.Notifications.GetServerInformation 2>&1)" ||
-    fail G-NOTIFY-SEND "GetServerInformation failed: $server_info"
+    notify_fail G-NOTIFY-SEND "GetServerInformation failed: $server_info"
 echo "GetServerInformation: $server_info" >>"$ARTIFACTS/notify.log"
 case "$server_info" in
     *"'1.2')") ;;
-    *) fail G-NOTIFY-SEND "GetServerInformation answered $server_info, not spec 1.2" ;;
+    *) notify_fail G-NOTIFY-SEND "GetServerInformation answered $server_info, not spec 1.2" ;;
 esac
 notify-send -a "Tuna Desktop Proof" "Proof notify-send" \
     'Sent <b>with</b> <a href="https://example.org">libnotify</a> &amp; <blink><img src="x"/>' >>"$ARTIFACTS/notify.log" 2>&1 ||
-    fail G-NOTIFY-SEND "notify-send failed: $(tail -1 "$ARTIFACTS/notify.log")"
+    notify_fail G-NOTIFY-SEND "notify-send failed: $(tail -1 "$ARTIFACTS/notify.log")"
 sleep 1
 scrot "$ARTIFACTS/13b-notify-send.png" >/dev/null
 "$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-shell-gtk "$ARTIFACTS/a11y-notify-send.json" 20 ||
-    fail G-NOTIFY-SEND "accessibility dump failed"
+    notify_fail G-NOTIFY-SEND "accessibility dump failed"
 showing "$ARTIFACTS/a11y-notify-send.json" "Proof notify-send" ||
-    fail G-NOTIFY-SEND "no banner for the notify-send notification"
+    notify_fail G-NOTIFY-SEND "no banner for the notify-send notification"
 pass G-NOTIFY-SEND "notify-send (libnotify) gets server information and shows its banner"
 
 # Its body is freedesktop body-markup (#1982): the subset is drawn as
@@ -2556,13 +2631,13 @@ pass G-NOTIFY-SEND "notify-send (libnotify) gets server information and shows it
 capabilities="$(gdbus call --session --dest org.freedesktop.Notifications \
     --object-path /org/freedesktop/Notifications \
     --method org.freedesktop.Notifications.GetCapabilities 2>&1)" ||
-    fail G-NOTIFY-MARKUP "GetCapabilities failed: $capabilities"
+    notify_fail G-NOTIFY-MARKUP "GetCapabilities failed: $capabilities"
 case "$capabilities" in
     *"'body-markup'"*) ;;
-    *) fail G-NOTIFY-MARKUP "GetCapabilities answered $capabilities, without body-markup" ;;
+    *) notify_fail G-NOTIFY-MARKUP "GetCapabilities answered $capabilities, without body-markup" ;;
 esac
 showing "$ARTIFACTS/a11y-notify-send.json" "Sent with libnotify & <blink>" ||
-    fail G-NOTIFY-MARKUP "the banner does not show the sanitized body"
+    notify_fail G-NOTIFY-MARKUP "the banner does not show the sanitized body"
 pass G-NOTIFY-MARKUP "body-markup is advertised; a banner draws its subset, strips <img> and shows an unknown tag as text"
 
 # GNOME 51 panel.js sets messageTray.bannerBlocked while the date menu
@@ -2576,16 +2651,40 @@ banner_alone="$(title_count "$ARTIFACTS/a11y-notify-send.json")"
 open_calendar
 scrot "$ARTIFACTS/13c-banner-blocked.png" >/dev/null
 "$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-shell-gtk "$ARTIFACTS/a11y-banner-blocked.json" 20 ||
-    fail G-NOTIFY-BLOCKED "accessibility dump failed"
+    notify_fail G-NOTIFY-BLOCKED "accessibility dump failed"
 with_menu="$(title_count "$ARTIFACTS/a11y-banner-blocked.json")"
-[ "$with_menu" -ge 1 ] || fail G-NOTIFY-BLOCKED "the date menu does not list the notification"
+[ "$with_menu" -ge 1 ] || notify_fail G-NOTIFY-BLOCKED "the date menu does not list the notification"
 [ "$with_menu" = "$banner_alone" ] ||
-    fail G-NOTIFY-BLOCKED "the banner stays drawn over the open date menu ($with_menu showing, $banner_alone from the banner alone)"
+    notify_fail G-NOTIFY-BLOCKED "the banner stays drawn over the open date menu ($with_menu showing, $banner_alone from the banner alone)"
 pass G-NOTIFY-BLOCKED "the banner hides while the date menu is open; the notification shows only in its list"
 "$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-shell-gtk "$ARTIFACTS/a11y-blocked-cleared.json" 20 --press "Clear" ||
-    fail G-NOTIFY-BLOCKED "could not press Clear"
+    notify_fail G-NOTIFY-BLOCKED "could not press Clear"
 sleep 1
 
+xdotool key Escape
+sleep 1
+
+# The notification above had a link, and assistive tools read its cards.
+# Once another banner replaces them, the next tool to connect must find the
+# same shell: GTK aborted it on the link's stale label (#2385). Full CI runs on
+# main failed first at G-NOTIFY-DND's press and then, once G-NOTIFY-IMAGE ran
+# before it, at that gate's "Clear", because the next tool to connect aborts
+# the shell.
+link_shell="$(a11y_shell_pid)" || notify_fail G-NOTIFY-LINK-A11Y "expected exactly one owned shell"
+notify "Proof After Link" "Replaces the banner with a link" || notify_fail G-NOTIFY-LINK-A11Y "Notify call failed"
+sleep 1
+open_calendar
+for _ in 1 2; do
+    "$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-shell-gtk "$ARTIFACTS/a11y-after-link.json" 20 ||
+        notify_fail G-NOTIFY-LINK-A11Y "accessibility dump failed"
+done
+[ "$(a11y_shell_pid || true)" = "$link_shell" ] ||
+    notify_fail G-NOTIFY-LINK-A11Y "the shell exited when an assistive tool connected after a notification with a link"
+showing "$ARTIFACTS/a11y-after-link.json" "Proof After Link" ||
+    notify_fail G-NOTIFY-LINK-A11Y "the date menu does not list the next notification"
+"$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-shell-gtk "$ARTIFACTS/a11y-after-link-cleared.json" 20 --press "Clear" ||
+    notify_fail G-NOTIFY-LINK-A11Y "could not press Clear"
+pass G-NOTIFY-LINK-A11Y "assistive tools connect to the same shell after a notification with a link is gone"
 xdotool key Escape
 sleep 1
 
@@ -2611,12 +2710,12 @@ PYEOF
 # The card draws 48x48 (2304 px); $1 is the screenshot, $2 the colour,
 # $3 where it must show.
 image_drawn() {
-    drawn="$(color_count "$1" "$2")" || fail G-NOTIFY-IMAGE "could not count the pixels of $1"
-    [ "$drawn" -ge 2000 ] || fail G-NOTIFY-IMAGE "$3 draws $drawn px of the picture, not its 48x48"
+    drawn="$(color_count "$1" "$2")" || notify_fail G-NOTIFY-IMAGE "could not count the pixels of $1"
+    [ "$drawn" -ge 2000 ] || notify_fail G-NOTIFY-IMAGE "$3 draws $drawn px of the picture, not its 48x48"
 }
 clear_image_list() {
     "$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-shell-gtk "$ARTIFACTS/a11y-image-cleared.json" 20 --press "Clear" ||
-        fail G-NOTIFY-IMAGE "could not press Clear"
+        notify_fail G-NOTIFY-IMAGE "could not press Clear"
     sleep 1
     xdotool key Escape
     sleep 1
@@ -2626,8 +2725,8 @@ path_color=0,255,120
 scrot "$ARTIFACTS/13d-image-before.png" >/dev/null
 for color in "$data_color" "$path_color"; do
     before="$(color_count "$ARTIFACTS/13d-image-before.png" "$color")" ||
-        fail G-NOTIFY-IMAGE "could not count the pixels before the banner"
-    [ "$before" -lt 50 ] || fail G-NOTIFY-IMAGE "$before px of $color show before any picture was sent"
+        notify_fail G-NOTIFY-IMAGE "could not count the pixels before the banner"
+    [ "$before" -lt 50 ] || notify_fail G-NOTIFY-IMAGE "$before px of $color show before any picture was sent"
 done
 image_data="$("$PY" -c 'import sys
 side = 48
@@ -2635,7 +2734,7 @@ pixel = ", ".join(f"byte {part}" for part in sys.argv[1].split(","))
 data = ", ".join([pixel] * (side * side))
 print(f"{{\"image-data\": <({side}, {side}, {side * 3}, false, 8, 3, [{data}])>}}")' "$data_color")"
 notify_image "Proof Image Data" "$image_data" ||
-    fail G-NOTIFY-IMAGE "Notify with image-data failed: $(tail -c 300 "$ARTIFACTS/notify.log")"
+    notify_fail G-NOTIFY-IMAGE "Notify with image-data failed: $(tail -c 300 "$ARTIFACTS/notify.log")"
 sleep 1
 scrot "$ARTIFACTS/13e-image-data-banner.png" >/dev/null
 image_drawn "$ARTIFACTS/13e-image-data-banner.png" "$data_color" "the image-data banner"
@@ -2648,9 +2747,9 @@ from PIL import Image
 path = os.path.abspath(sys.argv[1])
 Image.new("RGB", (96, 96), tuple(int(part) for part in sys.argv[2].split(","))).save(path)
 print(path)' "$ARTIFACTS/notify-image-path.png" "$path_color")" ||
-    fail G-NOTIFY-IMAGE "could not write the image-path picture"
+    notify_fail G-NOTIFY-IMAGE "could not write the image-path picture"
 notify_image "Proof Image Path" "{'image-path': <'$image_file'>}" ||
-    fail G-NOTIFY-IMAGE "Notify with image-path failed: $(tail -c 300 "$ARTIFACTS/notify.log")"
+    notify_fail G-NOTIFY-IMAGE "Notify with image-path failed: $(tail -c 300 "$ARTIFACTS/notify.log")"
 sleep 1
 scrot "$ARTIFACTS/13g-image-path-banner.png" >/dev/null
 image_drawn "$ARTIFACTS/13g-image-path-banner.png" "$path_color" "the image-path banner"
@@ -2662,7 +2761,7 @@ pass G-NOTIFY-IMAGE "an image-data picture shows in the banner and the date menu
 # opens a field; what is typed there reaches the sender on Enter.
 case "$capabilities" in
     *"'inline-reply'"*) ;;
-    *) fail G-NOTIFY-REPLY "GetCapabilities answered $capabilities, without inline-reply" ;;
+    *) notify_fail G-NOTIFY-REPLY "GetCapabilities answered $capabilities, without inline-reply" ;;
 esac
 REPLY_SIGNALS="$ARTIFACTS/notify-reply-signals.txt"
 gdbus monitor --session --dest org.freedesktop.Notifications \
@@ -2671,7 +2770,7 @@ reply_monitor=$!
 sleep 0.5
 reply_fail() {
     kill "$reply_monitor" 2>/dev/null || true
-    fail G-NOTIFY-REPLY "$1"
+    notify_fail G-NOTIFY-REPLY "$1"
 }
 # Critical: it opens expanded, its buttons showing, and never times out.
 reply_id="$(gdbus call --session --dest org.freedesktop.Notifications \
@@ -2699,13 +2798,13 @@ grep -qF "org.freedesktop.Notifications.NotificationReplied (uint32 $reply_id, '
 kill "$reply_monitor" 2>/dev/null || true
 sleep 1
 "$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-shell-gtk "$ARTIFACTS/a11y-reply-sent.json" 20 ||
-    fail G-NOTIFY-REPLY "accessibility dump failed"
+    notify_fail G-NOTIFY-REPLY "accessibility dump failed"
 if showing "$ARTIFACTS/a11y-reply-sent.json" "Proof Reply"; then
-    fail G-NOTIFY-REPLY "the banner stays after its reply was sent"
+    notify_fail G-NOTIFY-REPLY "the banner stays after its reply was sent"
 fi
 open_calendar
 "$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-shell-gtk "$ARTIFACTS/a11y-reply-cleared.json" 20 --press "Clear" ||
-    fail G-NOTIFY-REPLY "could not press Clear"
+    notify_fail G-NOTIFY-REPLY "could not press Clear"
 sleep 1
 xdotool key Escape
 sleep 1
@@ -2716,51 +2815,51 @@ pass G-NOTIFY-REPLY "a reply typed into a banner reaches the sender as Notificat
 xdotool mousemove --window "$WID" $((WIDTH - 50)) 16 click 1
 sleep 2
 "$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-shell-gtk "$ARTIFACTS/a11y-dnd.json" 20 --press "Do Not Disturb" ||
-    fail G-NOTIFY-DND "could not press Do Not Disturb"
+    notify_fail G-NOTIFY-DND "could not press Do Not Disturb"
 xdotool key Escape
 sleep 1
-notify "Quiet Note" "Held back by Do Not Disturb" || fail G-NOTIFY-DND "Notify call failed"
+notify "Quiet Note" "Held back by Do Not Disturb" || notify_fail G-NOTIFY-DND "Notify call failed"
 sleep 1
 "$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-shell-gtk "$ARTIFACTS/a11y-dnd-banner.json" 20 ||
-    fail G-NOTIFY-DND "accessibility dump failed"
+    notify_fail G-NOTIFY-DND "accessibility dump failed"
 if showing "$ARTIFACTS/a11y-dnd-banner.json" "Quiet Note"; then
-    fail G-NOTIFY-DND "a banner showed with Do Not Disturb on"
+    notify_fail G-NOTIFY-DND "a banner showed with Do Not Disturb on"
 fi
 open_calendar
 "$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-shell-gtk "$ARTIFACTS/a11y-dnd-list.json" 20 ||
-    fail G-NOTIFY-DND "accessibility dump failed"
+    notify_fail G-NOTIFY-DND "accessibility dump failed"
 showing "$ARTIFACTS/a11y-dnd-list.json" "Quiet Note" ||
-    fail G-NOTIFY-DND "the held-back notification is missing from the list"
+    notify_fail G-NOTIFY-DND "the held-back notification is missing from the list"
 pass G-NOTIFY-DND "Do Not Disturb holds banners back but keeps the list"
 scrot "$ARTIFACTS/14-dnd-list.png" >/dev/null
 
 # GNOME 51 groups an app's notifications: collapsed, the newest card
 # shows in full with the older ones peeking out under it; pressing the
 # group expands it under a header with a Collapse button.
-notify "Quiet Two" "A second note from the same app" || fail G-NOTIFY-GROUP "Notify call failed"
+notify "Quiet Two" "A second note from the same app" || notify_fail G-NOTIFY-GROUP "Notify call failed"
 sleep 1.5
 "$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-shell-gtk "$ARTIFACTS/a11y-group.json" 20 ||
-    fail G-NOTIFY-GROUP "accessibility dump failed"
+    notify_fail G-NOTIFY-GROUP "accessibility dump failed"
 scrot "$ARTIFACTS/14b-notification-group.png" >/dev/null
 jq -e 'any(.[]; .name == "Tuna Desktop Proof" and (.role == "push button" or .role == "button") and .showing)' \
     "$ARTIFACTS/a11y-group.json" >/dev/null ||
-    fail G-NOTIFY-GROUP "no collapsed group named for the app"
+    notify_fail G-NOTIFY-GROUP "no collapsed group named for the app"
 showing "$ARTIFACTS/a11y-group.json" "Quiet Two" ||
-    fail G-NOTIFY-GROUP "the collapsed group does not show its newest card"
+    notify_fail G-NOTIFY-GROUP "the collapsed group does not show its newest card"
 if showing "$ARTIFACTS/a11y-group.json" "Quiet Note"; then
-    fail G-NOTIFY-GROUP "the older card shows in full in a collapsed group"
+    notify_fail G-NOTIFY-GROUP "the older card shows in full in a collapsed group"
 fi
 "$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-shell-gtk "$ARTIFACTS/a11y-group-open.json" 20 \
-    --press "Tuna Desktop Proof" || fail G-NOTIFY-GROUP "could not press the group"
+    --press "Tuna Desktop Proof" || notify_fail G-NOTIFY-GROUP "could not press the group"
 scrot "$ARTIFACTS/14c-notification-group-expanded.png" >/dev/null
 for name in "Quiet Two" "Quiet Note" "Collapse"; do
     showing "$ARTIFACTS/a11y-group-open.json" "$name" ||
-        fail G-NOTIFY-GROUP "the expanded group does not show \"$name\""
+        notify_fail G-NOTIFY-GROUP "the expanded group does not show \"$name\""
 done
 "$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-shell-gtk "$ARTIFACTS/a11y-group-cleared.json" 20 \
-    --press "Clear" || fail G-NOTIFY-GROUP "could not press Clear"
+    --press "Clear" || notify_fail G-NOTIFY-GROUP "could not press Clear"
 showing "$ARTIFACTS/a11y-group-cleared.json" "No Notifications" ||
-    fail G-NOTIFY-GROUP "Clear did not empty the grouped list"
+    notify_fail G-NOTIFY-GROUP "Clear did not empty the grouped list"
 pass G-NOTIFY-GROUP "an app's notifications group, collapsed, and expand on press"
 
 # Conversations (#1982), a Tuna addition: two notifications sharing a
@@ -2786,54 +2885,54 @@ group_holds() {
                     | if .depth <= $node.depth then break $end else . end]
                 | any(.[]; .showing and .name == $name)))' "$1" >/dev/null
 }
-notify_thread "Thread One" "room-7" || fail G-NOTIFY-THREAD "Notify call failed"
-notify_thread "Other Thread" "room-8" || fail G-NOTIFY-THREAD "Notify call failed"
-notify_thread "Thread Two" "room-7" || fail G-NOTIFY-THREAD "Notify call failed"
-notify "No Thread" "A note outside any conversation" || fail G-NOTIFY-THREAD "Notify call failed"
+notify_thread "Thread One" "room-7" || notify_fail G-NOTIFY-THREAD "Notify call failed"
+notify_thread "Other Thread" "room-8" || notify_fail G-NOTIFY-THREAD "Notify call failed"
+notify_thread "Thread Two" "room-7" || notify_fail G-NOTIFY-THREAD "Notify call failed"
+notify "No Thread" "A note outside any conversation" || notify_fail G-NOTIFY-THREAD "Notify call failed"
 sleep 1.5
 "$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-shell-gtk "$ARTIFACTS/a11y-thread.json" 20 ||
-    fail G-NOTIFY-THREAD "accessibility dump failed"
+    notify_fail G-NOTIFY-THREAD "accessibility dump failed"
 scrot "$ARTIFACTS/14d-notification-thread.png" >/dev/null
 THREAD_GROUP="Tuna Desktop Proof: Thread Two"
 button_showing "$ARTIFACTS/a11y-thread.json" "$THREAD_GROUP" ||
-    fail G-NOTIFY-THREAD "no collapsed group named for the conversation"
+    notify_fail G-NOTIFY-THREAD "no collapsed group named for the conversation"
 group_holds "$ARTIFACTS/a11y-thread.json" "$THREAD_GROUP" "2" ||
-    fail G-NOTIFY-THREAD "the collapsed conversation does not show its count"
+    notify_fail G-NOTIFY-THREAD "the collapsed conversation does not show its count"
 button_showing "$ARTIFACTS/a11y-thread.json" "Tuna Desktop Proof" ||
-    fail G-NOTIFY-THREAD "the app's other notifications have no group of their own"
+    notify_fail G-NOTIFY-THREAD "the app's other notifications have no group of their own"
 group_holds "$ARTIFACTS/a11y-thread.json" "Tuna Desktop Proof" "No Thread" ||
-    fail G-NOTIFY-THREAD "the app's group does not show its newest card"
+    notify_fail G-NOTIFY-THREAD "the app's group does not show its newest card"
 for name in "Thread One" "Other Thread"; do
     if showing "$ARTIFACTS/a11y-thread.json" "$name"; then
-        fail G-NOTIFY-THREAD "\"$name\" shows in full in a collapsed group"
+        notify_fail G-NOTIFY-THREAD "\"$name\" shows in full in a collapsed group"
     fi
 done
 "$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-shell-gtk "$ARTIFACTS/a11y-thread-open.json" 20 \
-    --press "$THREAD_GROUP" || fail G-NOTIFY-THREAD "could not press the conversation"
+    --press "$THREAD_GROUP" || notify_fail G-NOTIFY-THREAD "could not press the conversation"
 scrot "$ARTIFACTS/14e-notification-thread-expanded.png" >/dev/null
 for name in "Thread Two" "Thread One" "2" "Collapse"; do
     group_holds "$ARTIFACTS/a11y-thread-open.json" "$THREAD_GROUP" "$name" ||
-        fail G-NOTIFY-THREAD "the expanded conversation does not show \"$name\""
+        notify_fail G-NOTIFY-THREAD "the expanded conversation does not show \"$name\""
 done
 button_showing "$ARTIFACTS/a11y-thread-open.json" "Tuna Desktop Proof" ||
-    fail G-NOTIFY-THREAD "the app's group did not stay collapsed"
+    notify_fail G-NOTIFY-THREAD "the app's group did not stay collapsed"
 if showing "$ARTIFACTS/a11y-thread-open.json" "Other Thread"; then
-    fail G-NOTIFY-THREAD "expanding the conversation expanded the app's group"
+    notify_fail G-NOTIFY-THREAD "expanding the conversation expanded the app's group"
 fi
 "$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-shell-gtk "$ARTIFACTS/a11y-thread-cleared.json" 20 \
-    --press "Clear" || fail G-NOTIFY-THREAD "could not press Clear"
+    --press "Clear" || notify_fail G-NOTIFY-THREAD "could not press Clear"
 showing "$ARTIFACTS/a11y-thread-cleared.json" "No Notifications" ||
-    fail G-NOTIFY-THREAD "Clear did not empty the list"
+    notify_fail G-NOTIFY-THREAD "Clear did not empty the list"
 pass G-NOTIFY-THREAD "a conversation groups apart from its app's others, with its count, and expands on press"
 xdotool key Escape
 # The next click belongs to the panel, after the calendar's popup grab
 # has actually closed and returned pointer focus.
 for _ in $(seq 1 20); do
-    "$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-shell-gtk "$ARTIFACTS/a11y-group-closed.json" 20 || fail G-NOTIFY-GROUP "post-Escape calendar dump failed"
+    "$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-shell-gtk "$ARTIFACTS/a11y-group-closed.json" 20 || notify_fail G-NOTIFY-GROUP "post-Escape calendar dump failed"
     showing "$ARTIFACTS/a11y-group-closed.json" "No Notifications" || break
     sleep 0.1
 done
-if showing "$ARTIFACTS/a11y-group-closed.json" "No Notifications"; then fail G-NOTIFY-GROUP "Escape did not close the calendar before opening quick settings"; fi
+if showing "$ARTIFACTS/a11y-group-closed.json" "No Notifications"; then notify_fail G-NOTIFY-GROUP "Escape did not close the calendar before opening quick settings"; fi
 
 # Per-app notification policy (#348): the first notification registers
 # the app in application-children so GNOME Settings lists it; disabling
@@ -2849,57 +2948,57 @@ tuna_gsettings_set org.gnome.desktop.notifications show-banners true
 sleep 1
 mkdir -p "$POLICY_DESKTOP_DIR"
 printf '[Desktop Entry]\nName=Tuna Proof Notes\nExec=true\nType=Application\n' >"$POLICY_DESKTOP_FILE"
-notify_hinted "Policy First" "Filed while the app is enabled" || fail G-NOTIFY-POLICY "Notify call failed"
+notify_hinted "Policy First" "Filed while the app is enabled" || notify_fail G-NOTIFY-POLICY "Notify call failed"
 sleep 1
 "$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-shell-gtk "$ARTIFACTS/a11y-policy-first.json" 20 ||
-    fail G-NOTIFY-POLICY "accessibility dump failed"
+    notify_fail G-NOTIFY-POLICY "accessibility dump failed"
 showing "$ARTIFACTS/a11y-policy-first.json" "Policy First" ||
-    fail G-NOTIFY-POLICY "no banner for a notification from an enabled app"
+    notify_fail G-NOTIFY-POLICY "no banner for a notification from an enabled app"
 gsettings get org.gnome.desktop.notifications application-children | grep -q "$POLICY_APP" ||
-    fail G-NOTIFY-POLICY "the first notification did not register the app in application-children"
+    notify_fail G-NOTIFY-POLICY "the first notification did not register the app in application-children"
 tuna_gsettings_set "org.gnome.desktop.notifications.application:/org/gnome/desktop/notifications/application/$POLICY_APP/" enable false
 sleep 1
-notify_hinted "Policy Held" "Hidden while the app is disabled" || fail G-NOTIFY-POLICY "Notify call failed"
+notify_hinted "Policy Held" "Hidden while the app is disabled" || notify_fail G-NOTIFY-POLICY "Notify call failed"
 sleep 1
 "$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-shell-gtk "$ARTIFACTS/a11y-policy-held.json" 20 ||
-    fail G-NOTIFY-POLICY "accessibility dump failed"
+    notify_fail G-NOTIFY-POLICY "accessibility dump failed"
 if showing "$ARTIFACTS/a11y-policy-held.json" "Policy Held"; then
-    fail G-NOTIFY-POLICY "a disabled app's notification showed a banner"
+    notify_fail G-NOTIFY-POLICY "a disabled app's notification showed a banner"
 fi
 open_calendar
 "$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-shell-gtk "$ARTIFACTS/a11y-policy-list.json" 20 ||
-    fail G-NOTIFY-POLICY "accessibility dump failed"
+    notify_fail G-NOTIFY-POLICY "accessibility dump failed"
 # GNOME takes the disabled app's whole source out of the tray
 # (`_onSourceEnableChanged`): what it filed while enabled hides too.
 for policy_title in "Policy First" "Policy Held"; do
     if showing "$ARTIFACTS/a11y-policy-list.json" "$policy_title"; then
-        fail G-NOTIFY-POLICY "the disabled app's \"$policy_title\" is in the list"
+        notify_fail G-NOTIFY-POLICY "the disabled app's \"$policy_title\" is in the list"
     fi
 done
 # Enabled again, its source comes back with both notifications.
 tuna_gsettings_set "org.gnome.desktop.notifications.application:/org/gnome/desktop/notifications/application/$POLICY_APP/" enable true
 sleep 1.5
 "$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-shell-gtk "$ARTIFACTS/a11y-policy-restored.json" 20 ||
-    fail G-NOTIFY-POLICY "accessibility dump failed"
+    notify_fail G-NOTIFY-POLICY "accessibility dump failed"
 # The two come back as one collapsed group showing the newest; pressing
 # the group (named for the app) shows both.
 showing "$ARTIFACTS/a11y-policy-restored.json" "Policy Held" ||
-    fail G-NOTIFY-POLICY "re-enabling the app did not bring \"Policy Held\" back to the list"
+    notify_fail G-NOTIFY-POLICY "re-enabling the app did not bring \"Policy Held\" back to the list"
 "$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-shell-gtk "$ARTIFACTS/a11y-policy-restored-open.json" 20 \
-    --press "Tuna Proof Notes" || fail G-NOTIFY-POLICY "could not press the restored group"
+    --press "Tuna Proof Notes" || notify_fail G-NOTIFY-POLICY "could not press the restored group"
 sleep 1
 "$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-shell-gtk "$ARTIFACTS/a11y-policy-restored-open.json" 20 ||
-    fail G-NOTIFY-POLICY "accessibility dump failed"
+    notify_fail G-NOTIFY-POLICY "accessibility dump failed"
 for policy_title in "Policy First" "Policy Held"; do
     showing "$ARTIFACTS/a11y-policy-restored-open.json" "$policy_title" ||
-        fail G-NOTIFY-POLICY "re-enabling the app did not bring \"$policy_title\" back to the list"
+        notify_fail G-NOTIFY-POLICY "re-enabling the app did not bring \"$policy_title\" back to the list"
 done
 pass G-NOTIFY-POLICY "first notify registers the app; disabling it hides its banners and list entries, re-enabling brings them back"
 # Leave the list empty and the settings as found for the next gates.
 "$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-shell-gtk "$ARTIFACTS/a11y-policy-cleared.json" 20 \
-    --press "Clear" || fail G-NOTIFY-POLICY "could not press Clear"
+    --press "Clear" || notify_fail G-NOTIFY-POLICY "could not press Clear"
 showing "$ARTIFACTS/a11y-policy-cleared.json" "No Notifications" ||
-    fail G-NOTIFY-POLICY "Clear did not empty the policy list"
+    notify_fail G-NOTIFY-POLICY "Clear did not empty the policy list"
 xdotool key Escape
 sleep 1
 tuna_gsettings_set org.gnome.desktop.notifications application-children "$POLICY_CHILDREN_BEFORE"
@@ -6051,6 +6150,16 @@ anim_clock 75
 # Ease-out quad: three quarters of the way at half time.
 cstate "$(menu_ghost '.elapsed_ms == 75 and ((.frame.alpha - 0.25) | fabs) < 1e-9 and ((.frame.dy + 4.5) | fabs) < 1e-9 and ((.frame.scale - 0.97) | fabs) < 1e-9')" "menu close at 75 ms" ||
     fail G-TRANSIENT-CLOSE-CLOCK "the menu was not a quarter opaque, 4.5px up and 97% 75 ms in"
+# And where gnome-shell 51.2 drew its date menu then (transient-motion.js):
+# opacity of 255, the rise from its place at rest, and the scale.
+menu_close_gnome="$ROOT/tests/gnome-reference/transient-motion-reference.json"
+menu_close_expected="$(jq -er '.families["panel-menu-close"].samples
+    | .[0].menu.position[1] as $rest | .[] | select(.t_ms == 75) | .menu
+    | "((.frame.alpha - \(.opacity / 255)) | fabs) < 0.005 and ((.frame.dy - (\(.position[1] - $rest))) | fabs) < 0.5 and ((.frame.scale - \(.scale[1])) | fabs) < 0.001"' \
+    "$menu_close_gnome")" ||
+    fail G-TRANSIENT-CLOSE-CLOCK "the GNOME 51 capture has no menu close sample at 75 ms"
+cstate "$(menu_ghost ".elapsed_ms == 75 and $menu_close_expected")" "menu close at GNOME's 75 ms frame" ||
+    fail G-TRANSIENT-CLOSE-CLOCK "the menu was not where GNOME 51 drew it 75 ms in: $menu_close_expected"
 snapshot_state "$CSTATE" "$ARTIFACTS/menu-close-75ms.json"
 anim_clock 150
 cstate '(.menu_close.closing | length) == 0 and .menu_close.history[-1].outcome == "started"' "menu close at 150 ms" ||
@@ -6111,4 +6220,4 @@ cstate '.menu_close.retained == 0 and (.menu_close.closing | length) == 0 and .m
     fail G-TRANSIENT-CLOSE-CLOCK "hiding the Accessibility button under its menu drew BoxPointer's close (GNOME closes it unanimated)"
 tuna_gsettings_reset org.gnome.desktop.a11y always-show-universal-access-status
 real_clock
-pass G-TRANSIENT-CLOSE-CLOCK "panel menus close logically at once (accessible tree, one outside click) while the compositor draws BoxPointer's 150 ms out-quad fade, 6px rise and 96% shrink, sampled at 0/75/150 ms; reopening replaces the close; a button hidden under its menu closes it unanimated"
+pass G-TRANSIENT-CLOSE-CLOCK "panel menus close logically at once (accessible tree, one outside click) while the compositor draws BoxPointer's 150 ms out-quad fade, 6px rise and 96% shrink, sampled at 0/75/150 ms and matching the gnome-shell 51.2 capture at 75 ms; reopening replaces the close; a button hidden under its menu closes it unanimated"

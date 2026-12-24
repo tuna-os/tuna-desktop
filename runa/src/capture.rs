@@ -151,7 +151,13 @@ pub async fn freeze(bus: gio::DBusConnection) -> Option<Frozen> {
     let read = move || Frozen {
         screens: outputs
             .into_iter()
-            .filter_map(|o| Picture::take(Path::new(&o.path)).map(|p| (o, p)))
+            .filter_map(|o| {
+                // The same picture with the pointer in it, which nothing here shows yet.
+                if let Some(path) = &o.pointer_path {
+                    let _ = std::fs::remove_file(path);
+                }
+                Picture::take(Path::new(&o.path)).map(|p| (o, p))
+            })
             .collect(),
         windows: windows
             .into_iter()
