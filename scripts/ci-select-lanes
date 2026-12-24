@@ -980,6 +980,7 @@ OWNED = [
     ("scripts/lib/vm_unlock_wake.py", ["marlin-vm"]),
     ("scripts/lib/vm_notify_lock.py", ["marlin-vm"]),
     ("scripts/lib/vm_notify_app.py", ["marlin-vm"]),
+    ("scripts/lib/vm_notify_persist.py", ["marlin-vm"]),
     ("scripts/lib/vm_usb_protection.py", ["marlin-vm"]),
     ("scripts/lib/vm_lock_fprint.py", ["marlin-vm"]),
     ("scripts/lib/vm_lock_smartcard.py", ["marlin-vm"]),
@@ -1094,6 +1095,8 @@ NO_LANE = [
     "site/*",
     "scripts/bench-vs-gnome",
     "scripts/himachal-bench.sh",
+    # A read-only probe run by hand on hardware; the check job tests it.
+    "scripts/tuna-package-sleep",
     "scripts/lib/bench_*.py",
     # The GNOME 51 container runner and the overview motion sampler it
     # runs: by hand on a host with podman and KVM (P-AN-07, #1748).

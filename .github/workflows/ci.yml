@@ -504,6 +504,8 @@ jobs:
       # desktop-proofs job drives a live one.
       - run: python3 scripts/tests/test_tuna_agent.py
       - run: python3 scripts/tests/test_tuna_redraws.py
+      # tuna-package-sleep's parsing, deltas and comparison, on fixture files.
+      - run: python3 scripts/tests/test_package_sleep.py
       # `dash -n` on every `sh` script and every file one sources: one that only
       # bash can parse stops a lane midway (dash is /bin/sh here). It also
       # shellchecks each scripts/lib/*.sh without a bash shebang as sh (#2293).
@@ -585,6 +587,7 @@ jobs:
       - run: python3 scripts/tests/test_vm_unlock_wake.py
       - run: python3 scripts/tests/test_vm_notify_lock.py
       - run: python3 scripts/tests/test_vm_notify_app.py
+      - run: python3 scripts/tests/test_vm_notify_persist.py
       - run: python3 scripts/tests/test_vm_usb_protection.py
       - run: python3 scripts/tests/test_vm_lock_fprint.py
       - run: python3 scripts/tests/test_vm_lock_smartcard.py
