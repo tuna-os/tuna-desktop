@@ -11,7 +11,7 @@ use crate::dialogs::{self, Run};
 use crate::keynav::Keys;
 use crate::launcher::{Do, Item, View};
 use crate::lock::{self, LockScreen};
-use crate::notices::{Notice, Styled};
+use crate::notices::{Icon, Notice, Styled};
 use crate::overview::{self, Dash, Previews, Search};
 use crate::panel::{self, MenuState, Panel};
 use crate::popups::{self, Popup};
@@ -19,7 +19,7 @@ use crate::prompt::{self, PromptUi};
 use crate::removal;
 use crate::services::Ask;
 use crate::session::{
-    Answer, App, BusyApp, Cmd, Cmds, Dialog, Level, LockView, Needs, PowerAction, Prompt,
+    Answer, App, BusyApp, Cmd, Cmds, Dialog, Ending, Level, LockView, Needs, PowerAction, Prompt,
     PromptField, Quick, QuickMenu, QuickRow, Redraw, RunCommand, Same, Session, Toggles, Window,
     WindowMenu, WindowRow,
 };
@@ -533,6 +533,37 @@ fn the_power_menu_offers_what_the_session_can_do() {
 }
 
 #[test]
+fn another_user_is_last_in_the_power_menu() {
+    let with = |power: &[PowerAction], switch_user| {
+        let session = Session {
+            power: power.to_vec(),
+            switch_user,
+            ..with_services()
+        };
+        let mut menu = menu(panel::system_menu, session);
+        menu.runtime.state.unfolded = Some(panel::POWER_MENU.into());
+        menu.runtime.update(|_, _| ());
+        menu.settle();
+        menu
+    };
+    use PowerAction::*;
+    assert!(
+        !with(&[Suspend, LogOut], false)
+            .read()
+            .contains("Switch User…")
+    );
+    let read = with(&[Suspend, LogOut], true).read();
+    let at = |text| {
+        read.find(text)
+            .unwrap_or_else(|| panic!("no {text} in {read}"))
+    };
+    assert!(at("Log Out…") < at("Switch User…"));
+    // Nothing else may be left of the menu.
+    assert!(with(&[], true).read().contains("Power Off Menu"));
+    assert!(!with(&[], false).read().contains("Power Off Menu"));
+}
+
+#[test]
 fn the_lock_button_goes_when_it_isnt_allowed() {
     let read = |never_locks| {
         let session = Session {
@@ -587,6 +618,42 @@ fn dialogs_say_what_they_ask_and_answer_once() {
 
     let mut dialog = over_the_screen(dialogs::dialog, shown());
     assert_eq!(dialog.press(Key::Escape), [Cmd::EndSession(None)]);
+}
+
+#[test]
+fn a_restart_says_who_is_signed_in_and_offers_updates() {
+    let with = |install, low_battery| {
+        let people = [("alice", Icon::Missing), ("Bob (console)", Icon::Missing)];
+        let ending = Ending {
+            install,
+            low_battery,
+            people: people.map(|(name, icon)| (name.into(), icon)).into(),
+        };
+        let session = Session {
+            dialog: Some(log_out()),
+            ending: Some(ending),
+            ..session()
+        };
+        over_the_screen(dialogs::dialog, session)
+    };
+    let mut dialog = with(Some(true), true);
+    let read = dialog.read();
+    for part in [
+        "Other users are logged in",
+        "alice",
+        "Bob (console)",
+        "Install pending software updates",
+        "Low battery power",
+    ] {
+        assert!(read.contains(part), "{part} is missing from {read}");
+    }
+    let off = dialog.click("install-updates");
+    assert_eq!(off, [Cmd::InstallUpdates(false)]);
+    let read = with(None, false).read();
+    assert!(
+        !read.contains("Install") && !read.contains("battery"),
+        "{read}"
+    );
 }
 
 #[test]

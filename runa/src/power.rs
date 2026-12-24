@@ -5,7 +5,7 @@
 //! counts inhibitors, asks for confirmation through
 //! `org.gnome.SessionManager.EndSessionDialog` and then acts.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::time::Duration;
 
@@ -14,60 +14,41 @@ use glib::Variant;
 
 use tuna_shell_control::gsettings;
 
+use crate::end_session::{
+    Account, Content, END_SESSION_DIALOG_IFACE as DIALOG, END_SESSION_DIALOG_PATH as DIALOG_PATH,
+    END_SESSION_DIALOG_XML as DIALOG_XML, FollowedAccount, OtherSession, PostUpdate, UpdateState,
+    action_allowed, confirmed_signal, display_seconds, follow_account, menu_actions,
+    offline_update_state, open_args, open_type, other_sessions, post_update, session_format,
+    tell_updates,
+};
 use crate::session::{BusyApp, PowerAction};
-use crate::words::ntr;
+use crate::words::{fill, ntr, ptr, ptrs};
 
 const NAME: &str = "org.gnome.SessionManager";
 const PATH: &str = "/org/gnome/SessionManager";
 const INHIBITOR: &str = "org.gnome.SessionManager.Inhibitor";
-const DIALOG: &str = "org.gnome.SessionManager.EndSessionDialog";
-const DIALOG_PATH: &str = "/org/gnome/SessionManager/EndSessionDialog";
-const DIALOG_XML: &str = r#"<node>
-  <interface name="org.gnome.SessionManager.EndSessionDialog">
-    <method name="Open">
-      <arg type="u" direction="in"/>
-      <arg type="u" direction="in"/>
-      <arg type="u" direction="in"/>
-      <arg type="ao" direction="in"/>
-    </method>
-    <method name="Close"/>
-    <signal name="ConfirmedLogout"/>
-    <signal name="ConfirmedReboot"/>
-    <signal name="ConfirmedShutdown"/>
-    <signal name="Canceled"/>
-    <signal name="Closed"/>
-  </interface>
-</node>"#;
+
+/// Whether this is a session of its own, rather than a window on another desktop.
+pub fn hardware() -> bool {
+    std::env::var("TUNA_SESSION_KIND").is_ok_and(|kind| kind == "hardware")
+}
 
 /// What this session can do, if [`allowed`]. In a window on another desktop, the session
 /// manager may be that desktop's: only one that is this shell's own
 /// compositor is asked for anything.
 pub async fn offered(bus: &gio::DBusConnection) -> Vec<PowerAction> {
-    let hardware = std::env::var("TUNA_SESSION_KIND").is_ok_and(|kind| kind == "hardware");
-    let all: &[PowerAction] = match hardware {
-        true => &[
-            PowerAction::Suspend,
-            PowerAction::Restart,
-            PowerAction::PowerOff,
-            PowerAction::LogOut,
-        ],
-        false if manager_is_our_compositor(bus).await => &[PowerAction::LogOut],
-        false => &[],
-    };
-    all.to_vec()
-}
-
-/// Whether there is `action` when an administrator keeps (`kept`) the session from being ended. As
-/// in GNOME, that is logging out, restarting and powering off.
-pub fn offers(action: PowerAction, kept: bool) -> bool {
-    action == PowerAction::Suspend || !kept
+    match hardware() {
+        true => menu_actions(false).to_vec(),
+        false if manager_is_our_compositor(bus).await => menu_actions(true).to_vec(),
+        false => Vec::new(),
+    }
 }
 
 /// Whether the administrator allows `action` now.
 fn allowed(action: PowerAction) -> bool {
     let kept = gsettings::settings("org.gnome.desktop.lockdown")
         .is_some_and(|s| s.boolean("disable-log-out"));
-    offers(action, kept)
+    action_allowed(action, !kept)
 }
 
 async fn manager_is_our_compositor(bus: &gio::DBusConnection) -> bool {
@@ -124,15 +105,167 @@ pub async fn ask(bus: &gio::DBusConnection, action: PowerAction) {
 
 /// The dialog the session manager wants.
 pub struct Wanted {
-    pub action: PowerAction,
+    pub content: Content,
     pub seconds: u32,
     pub busy: Vec<BusyApp>,
+    /// The check box to install updates, where there is one.
+    pub install: bool,
+    /// Whom it is about.
+    pub people: Option<Rc<People>>,
+}
+
+impl Wanted {
+    /// Whether the check box is there and checked.
+    pub fn checked(&self) -> bool {
+        self.content.checkbox_visible() && self.install
+    }
+
+    /// The title, the text and the button that goes on, with `left` seconds to go.
+    pub fn says(&self, left: u32) -> (String, String, &'static str) {
+        let action = self.content.action;
+        let body = countdown(action, self.seconds, left);
+        let left = display_seconds(self.seconds, left).into();
+        let name = self.people.as_ref().and_then(|p| p.own.borrow().clone());
+        match (action, name) {
+            (PowerAction::Restart, _) if self.content.update_restart => (
+                ptr("title", "Restart & Install Updates"),
+                ntr(
+                    "The system will automatically restart and install updates in %d second",
+                    "The system will automatically restart and install updates in %d seconds",
+                    left,
+                ),
+                ptrs("button", "Restart & Install"),
+            ),
+            (PowerAction::Restart, _) => (
+                match self.checked() {
+                    true => ptr("title", "Install Updates & Restart"),
+                    false => ptr("title", "Restart"),
+                },
+                body,
+                ptrs("button", "Restart"),
+            ),
+            (PowerAction::PowerOff, _) => (
+                match self.checked() {
+                    true => ptr("title", "Install Updates & Power Off"),
+                    false => ptr("title", "Power Off"),
+                },
+                body,
+                ptrs("button", "Power Off"),
+            ),
+            (_, Some(name)) => {
+                let body = ntr(
+                    "%s will be logged out automatically in %d second",
+                    "%s will be logged out automatically in %d seconds",
+                    left,
+                );
+                (
+                    ptr("title", "Log Out %s").replacen("%s", &name, 1),
+                    body.replacen("%s", &name, 1),
+                    ptrs("button", "Log Out"),
+                )
+            }
+            (_, None) => (ptr("title", "Log Out"), body, ptrs("button", "Log Out")),
+        }
+    }
+}
+
+/// Gets the picture of whoever has changed.
+type Changed = dyn Fn(Option<&str>);
+
+/// The people a dialog names, as AccountsService knows them for as long as this lives: the user who
+/// logs out, or those who are signed in too when the computer goes off.
+pub struct People {
+    own: RefCell<Option<String>>,
+    others: RefCell<Vec<(OtherSession, Option<Account>)>>,
+    followed: RefCell<Vec<Rc<FollowedAccount>>>,
+    changed: Box<Changed>,
+}
+
+impl People {
+    /// AccountsService keeps the name of a picture's file when the picture changes.
+    pub fn find(content: Content, changed: impl Fn(Option<&str>) + 'static) -> Rc<Self> {
+        let people = Rc::new(Self {
+            own: RefCell::default(),
+            others: RefCell::default(),
+            followed: RefCell::default(),
+            changed: Box::new(changed),
+        });
+        let weak = Rc::downgrade(&people);
+        glib::spawn_future_local(async move {
+            let Ok(system) = gio::bus_get_future(gio::BusType::System).await else {
+                return;
+            };
+            let others = match content.shows_other_sessions() {
+                true => other_sessions(&system).await,
+                false => Vec::new(),
+            };
+            let Some(people) = weak.upgrade() else { return };
+            if !content.shows_other_sessions() {
+                let user = glib::user_name();
+                people.follow(&system, &user.to_string_lossy(), |people, account| {
+                    *people.own.borrow_mut() = account.map(|a| a.real_name);
+                });
+                return;
+            }
+            let names: Vec<_> = others.iter().map(|o| o.user_name.clone()).collect();
+            *people.others.borrow_mut() = others.into_iter().map(|o| (o, None)).collect();
+            for (i, name) in names.iter().enumerate() {
+                people.follow(&system, name, move |people, account| {
+                    people.others.borrow_mut()[i].1 = account;
+                });
+            }
+            (people.changed)(None);
+        });
+        people
+    }
+
+    fn follow(
+        self: &Rc<Self>,
+        system: &gio::DBusConnection,
+        user: &str,
+        set: impl Fn(&Self, Option<Account>) + 'static,
+    ) {
+        let weak = Rc::downgrade(self);
+        let followed = follow_account(system, user, move |account| {
+            if let Some(people) = weak.upgrade() {
+                let picture = account.as_ref().and_then(|a| a.icon.clone());
+                set(&people, account);
+                (people.changed)(picture.as_deref());
+            }
+        });
+        self.followed.borrow_mut().push(followed);
+    }
+
+    /// The others, each with the file of a picture.
+    pub fn others(&self) -> Vec<(String, Option<String>)> {
+        let others = self.others.borrow();
+        let others = others.iter().map(|(session, account)| {
+            let picture = account.as_ref().and_then(|a| a.icon.clone());
+            (label(session, account.as_ref()), picture)
+        });
+        others.collect()
+    }
+}
+
+/// What a session of somebody else is called.
+fn label(session: &OtherSession, account: Option<&Account>) -> String {
+    match session_format(session.remote, &session.kind) {
+        Some(format) => fill(
+            format,
+            &[account.map_or(&*session.user_name, |a| &*a.real_name)],
+        ),
+        None => session.user_name.clone(),
+    }
 }
 
 /// The dialog's object on the session bus.
 pub struct EndSession {
     bus: gio::DBusConnection,
     timer: RefCell<Option<glib::SourceId>>,
+    /// Counts what the session manager asks, so that nothing late answers something newer.
+    asked: Cell<u64>,
+    /// The session manager waits for an answer.
+    open: Cell<bool>,
 }
 
 impl EndSession {
@@ -145,23 +278,47 @@ impl EndSession {
             .lookup_interface(DIALOG)
             .expect("it is in the XML");
         let show = Rc::new(show);
+        let served = Rc::new(Self {
+            bus: bus.clone(),
+            timer: RefCell::default(),
+            asked: Cell::default(),
+            open: Cell::default(),
+        });
+        let own = served.clone();
         bus.register_object(DIALOG_PATH, &info)
-            .method_call(move |bus, _, _, _, method, args, call| {
+            .method_call(move |_, _, _, _, method, args, call| {
                 if method == "Close" {
+                    own.next();
                     show(None);
+                    if own.open.replace(false) {
+                        own.emit("Closed");
+                    }
                     return call.return_value(None);
                 }
-                let Some((action, seconds, paths)) = open_args(&args) else {
+                let asked = open_args(&args);
+                let asked = asked.and_then(|(kind, s, busy)| Some((open_type(kind)?, s, busy)));
+                let Some(((action, update_restart), seconds, paths)) = asked else {
                     return call.return_dbus_error(
                         "org.gnome.Shell.ModalDialog.Error.UnknownType",
                         "Unknown dialog type requested",
                     );
                 };
-                let show = show.clone();
+                // It takes the place of what is open, which gets no answer.
+                let turn = own.next();
+                own.open.set(false);
+                show(None);
+                let (own, show) = (own.clone(), show.clone());
                 glib::spawn_future_local(async move {
+                    let updates = offline_update_state(&own.bus).await;
                     let mut busy = Vec::new();
                     for path in paths {
-                        busy.extend(busy_app(&bus, &path).await);
+                        busy.extend(busy_app(&own.bus, &path).await);
+                    }
+                    if own.asked.get() != turn {
+                        return call.return_dbus_error(
+                            "org.freedesktop.DBus.Error.Cancelled",
+                            "The end-session dialog request was superseded",
+                        );
                     }
                     // It may have changed meanwhile.
                     if !allowed(action) {
@@ -170,19 +327,27 @@ impl EndSession {
                             "Ending the session is disabled by the administrator",
                         );
                     }
-                    show(Some(Wanted {
-                        action,
-                        seconds,
-                        busy,
-                    }));
+                    own.open.set(true);
+                    show(Some(wanted(action, update_restart, updates, seconds, busy)));
                     call.return_value(None);
                 });
             })
             .build()?;
-        Ok(Rc::new(Self {
-            bus: bus.clone(),
-            timer: RefCell::default(),
-        }))
+        Ok(served)
+    }
+
+    fn next(&self) -> u64 {
+        self.asked.set(self.asked.get() + 1);
+        self.asked.get()
+    }
+
+    fn emit(&self, signal: &str) {
+        let sent = self
+            .bus
+            .emit_signal(None, DIALOG_PATH, DIALOG, signal, None);
+        if let Err(e) = sent {
+            eprintln!("runa-tuna: {signal}: {e}");
+        }
     }
 
     /// Runs `tick` every second until it returns false, or [`Self::answer`].
@@ -206,41 +371,57 @@ impl EndSession {
         }
     }
 
-    /// Tells the session manager: `None` is Cancel, and so is what isn't [`allowed`] any more.
-    pub fn answer(&self, confirmed: Option<PowerAction>) {
+    /// Tells the session manager. What isn't [`allowed`] any more is a Cancel. gnome-software hears
+    /// first what is to become of its updates.
+    pub fn answer(self: &Rc<Self>, wanted: &Wanted, yes: bool) {
         self.stop();
-        let said = match confirmed.filter(|a| allowed(*a)) {
-            Some(PowerAction::LogOut) => "ConfirmedLogout",
-            Some(PowerAction::Restart) => "ConfirmedReboot",
-            Some(PowerAction::PowerOff) => "ConfirmedShutdown",
-            Some(PowerAction::Suspend) | None => "Canceled",
+        let action = wanted.content.action;
+        let signal = confirmed_signal(action).filter(|_| yes && allowed(action));
+        let Some(signal) = signal else {
+            return self.said("Canceled");
         };
-        for signal in [said, "Closed"] {
-            if let Err(e) = self
-                .bus
-                .emit_signal(None, DIALOG_PATH, DIALOG, signal, None)
-            {
-                eprintln!("runa-tuna: {signal}: {e}");
-            }
+        let plan = post_update(wanted.content, wanted.checked(), signal);
+        if plan == PostUpdate::Nothing {
+            return self.said(signal);
         }
+        let (own, turn) = (self.clone(), self.asked.get());
+        glib::spawn_future_local(async move {
+            let signal = tell_updates(&own.bus, plan, signal).await;
+            if own.asked.get() == turn {
+                own.said(if allowed(action) { signal } else { "Canceled" });
+            }
+        });
+    }
+
+    fn said(&self, signal: &str) {
+        self.open.set(false);
+        self.emit(signal);
+        self.emit("Closed");
     }
 }
 
-/// `Open`'s type, seconds and inhibitors.
-fn open_args(args: &Variant) -> Option<(PowerAction, u32, Vec<String>)> {
-    if args.type_().as_str() != "(uuuao)" {
-        return None;
-    }
-    let action = match args.child_value(0).get::<u32>()? {
-        0 => PowerAction::LogOut,
-        1 => PowerAction::PowerOff,
-        // 3 also installs updates, which the session manager sees to.
-        2 | 3 => PowerAction::Restart,
-        _ => return None,
+/// What to show once gnome-software has said whether there are `updates`. Scheduled ones are
+/// installed by any restart.
+fn wanted(
+    action: PowerAction,
+    update_restart: bool,
+    updates: Option<UpdateState>,
+    seconds: u32,
+    busy: Vec<BusyApp>,
+) -> Wanted {
+    let scheduled = action == PowerAction::Restart && updates == Some(UpdateState::Scheduled);
+    let content = Content {
+        action,
+        update_restart: update_restart || scheduled,
+        updates,
     };
-    let paths = args.child_value(3);
-    let paths = paths.iter().filter_map(|p| p.str().map(str::to_owned));
-    Some((action, args.child_value(2).get()?, paths.collect()))
+    Wanted {
+        content,
+        seconds,
+        busy,
+        install: content.checkbox_visible(),
+        people: None,
+    }
 }
 
 /// The app behind an inhibitor of logging out, with its reason.
@@ -262,8 +443,7 @@ async fn busy_app(bus: &gio::DBusConnection, path: &str) -> Option<BusyApp> {
 
 /// What the dialog says with `left` of `total` seconds to go.
 pub fn countdown(action: PowerAction, total: u32, left: u32) -> String {
-    let left = rounded(total, left);
-    let left = left.into();
+    let left = display_seconds(total, left).into();
     match action {
         PowerAction::Restart => ntr(
             "The system will restart automatically in %d second",
@@ -283,36 +463,95 @@ pub fn countdown(action: PowerAction, total: u32, left: u32) -> String {
     }
 }
 
-/// GNOME counts in tens until the last ten seconds.
-fn rounded(total: u32, left: u32) -> u32 {
-    match left {
-        0..=10 => left,
-        _ => (left.div_ceil(10) * 10).min(total),
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    fn of(kind: u32, updates: Option<UpdateState>) -> Wanted {
+        let (action, update_restart) = open_type(kind).unwrap();
+        wanted(action, update_restart, updates, 60, Vec::new())
+    }
+
     #[test]
     fn counts_in_tens_then_ones() {
-        let shown = |left| rounded(60, left);
+        let says = |left| of(0, None).says(left).1;
+        let in_seconds = |n| format!("You will be logged out automatically in {n} seconds");
+        assert_eq!(says(59), in_seconds(60));
+        assert_eq!(says(11), in_seconds(20));
+        assert_eq!(says(9), in_seconds(9));
+        assert_eq!(says(1), "You will be logged out automatically in 1 second");
+    }
+
+    #[test]
+    fn the_dialog_says_what_the_gtk_shells_does() {
+        use UpdateState::{Prepared, Scheduled};
+        for kind in 0..=3 {
+            for updates in [
+                None,
+                Some(UpdateState::None),
+                Some(Prepared),
+                Some(Scheduled),
+            ] {
+                for install in [false, true] {
+                    let mut wanted = of(kind, updates);
+                    wanted.install = install;
+                    let theirs = wanted.content.text(wanted.checked(), None, 60);
+                    assert_eq!(wanted.says(60), theirs, "{kind} {updates:?} {install}");
+                }
+            }
+        }
+        // Whoever logs out is named.
+        let mut wanted = of(0, None);
+        wanted.people = Some(Rc::new(People {
+            own: RefCell::new(Some("Ada %d".into())),
+            others: RefCell::default(),
+            followed: RefCell::default(),
+            changed: Box::new(|_| ()),
+        }));
         assert_eq!(
-            [60, 59, 51, 50, 11, 10, 9, 1].map(shown),
-            [60, 60, 60, 50, 20, 10, 9, 1]
+            wanted.says(1),
+            wanted.content.text(false, Some("Ada %d"), 1)
         );
-        assert_eq!(rounded(45, 44), 45);
-        assert_eq!(
-            countdown(PowerAction::LogOut, 60, 1),
-            "You will be logged out automatically in 1 second"
-        );
+    }
+
+    #[test]
+    fn scheduled_updates_come_with_any_restart() {
+        use UpdateState::{Prepared, Scheduled};
+        assert!(of(3, None).content.update_restart);
+        assert!(of(2, Some(Scheduled)).content.update_restart);
+        assert!(!of(2, Some(Prepared)).content.update_restart);
+        assert!(!of(1, Some(Scheduled)).content.update_restart);
+        // The others offer it.
+        let checked = |kind, updates| of(kind, updates).checked();
+        assert!(checked(1, Some(Scheduled)) && checked(2, Some(Prepared)));
+        assert!(!checked(0, Some(Prepared)) && !checked(2, Some(UpdateState::None)));
+    }
+
+    #[test]
+    fn others_are_called_as_in_the_gtk_shell() {
+        let account = Account {
+            real_name: "Bob %s Builder".into(),
+            icon: None,
+        };
+        for (remote, kind) in [(false, "wayland"), (false, "tty"), (true, "tty")] {
+            let session = OtherSession {
+                user_name: "bob".into(),
+                remote,
+                kind: kind.into(),
+            };
+            for account in [None, Some(&account)] {
+                let name = account.map(|a| &*a.real_name);
+                let theirs = crate::end_session::session_label("bob", name, remote, kind);
+                assert_eq!(label(&session, account), theirs);
+            }
+        }
     }
 
     #[test]
     fn an_administrator_can_keep_the_session() {
         use PowerAction::*;
-        let left = |kept| [Suspend, Restart, PowerOff, LogOut].map(|a| offers(a, kept));
+        let left =
+            |kept: bool| [Suspend, Restart, PowerOff, LogOut].map(|a| action_allowed(a, !kept));
         assert_eq!(left(false), [true; 4]);
         assert_eq!(left(true), [true, false, false, false]);
     }
@@ -320,7 +559,10 @@ mod tests {
     #[test]
     fn open_takes_only_what_it_knows() {
         let args = |kind: u32| (kind, 0u32, 60u32, Vec::<glib::variant::ObjectPath>::new());
-        let action = |kind| open_args(&args(kind).to_variant()).map(|(a, s, _)| (a, s));
+        let action = |kind| {
+            let (kind, seconds, _) = open_args(&args(kind).to_variant())?;
+            Some((open_type(kind)?.0, seconds))
+        };
         assert_eq!(action(0), Some((PowerAction::LogOut, 60)));
         assert_eq!(action(1), Some((PowerAction::PowerOff, 60)));
         assert_eq!(action(2), Some((PowerAction::Restart, 60)));

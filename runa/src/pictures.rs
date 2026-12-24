@@ -109,6 +109,11 @@ impl Pictures {
         Icon::Missing
     }
 
+    /// Reads this file again when it is next asked for: it has another picture now.
+    pub fn forget(&self, name: &str) {
+        self.all.borrow_mut().retain(|(have, _), _| have != name);
+    }
+
     /// Forgets what nobody has asked for since the last time.
     pub fn sweep(&self) {
         let mut all = self.all.borrow_mut();

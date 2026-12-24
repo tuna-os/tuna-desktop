@@ -1,0 +1,243 @@
+#!/usr/bin/env bash
+# Switching users, and what is asked before the computer restarts or goes off, in a headless session
+# that takes itself for a real one, with stand-ins for logind, AccountsService, GDM, UPower and
+# gnome-software.
+#
+# Usage: runa/leaving GTK_BIN_DIR RUNA_BINARY
+#
+# It has a password of its own (libpam-wrapper). Takes about a minute.
+set -euo pipefail
+[ $# = 2 ] || { sed -n '6p' "$0" | cut -c3-; exit 2; }
+root=$(cd "$(dirname "$0")/.." && pwd)
+first() { local f; for f; do [ -e "$f" ] && { echo "$f"; return; }; done; }
+wrapper=$(first /usr/lib/*/libpam_wrapper.so /usr/lib64/libpam_wrapper.so) || true
+matrix=$(first /usr/lib/*/pam_wrapper/pam_matrix.so /usr/lib64/pam_wrapper/pam_matrix.so) || true
+[ -n "$wrapper" ] && [ -n "$matrix" ] || { echo "runa/leaving needs libpam-wrapper" >&2; exit 2; }
+work=$(mktemp -d)
+mkdir "$work/bin" "$work/services"
+ln -s "$(realpath "$1")/tuna-compositor" "$work/bin/tuna-compositor"
+ln -s "$(realpath "$2")" "$work/bin/tuna-shell-gtk"
+password=$(od -An -N8 -tx1 /dev/urandom | tr -d ' \n')
+echo "$(id -un):$password:tuna-lock" >"$work/passdb"
+printf 'auth required %s passdb=%s\naccount required %s passdb=%s\n' \
+    "$matrix" "$work/passdb" "$matrix" "$work/passdb" >"$work/services/tuna-lock"
+name=runa-leaving-$$
+for python in python3 python3.12 python3.13 python3.14 /usr/bin/python3; do
+    "$python" -c 'import gi' 2>/dev/null && break
+done
+agent() { local cmd=$1; shift; "$python" "$root/scripts/tuna-agent" "$cmd" --name "$name" "$@"; }
+started=()
+end() {
+    [ -z "${stopped:-}" ] || kill -CONT "$stopped" 2>/dev/null || true
+    agent stop >/dev/null 2>&1 || true
+    [ ${#started[@]} = 0 ] || kill "${started[@]}" 2>/dev/null || true
+    # Programs that were killed leave the wrapper's folders behind, and it has room for few.
+    grep -rlF "$work/passdb" /tmp/pam.? 2>/dev/null | cut -d/ -f1-3 | sort -u | xargs -r rm -r || true
+    rm -r "$work"
+}
+trap end EXIT
+
+fail() { echo "FAIL: $1" >&2; agent snapshot >&2; cat "$work"/*.log >&2; exit 1; }
+# check WHAT COMMAND...: the command has to succeed within ten seconds.
+check() {
+    local what=$1 i; shift
+    for i in $(seq 50); do "$@" >/dev/null 2>&1 && { echo "ok: $what"; return; }; sleep 0.2; done
+    fail "$what"
+}
+shows() { agent snapshot | grep -qF -- "$1"; }
+hides() { ! shows "$1"; }
+locked() { agent status | grep -qF '"locked": true'; }
+unlocked() { agent status | grep -qF '"locked": false'; }
+set_key() { agent run gsettings set "$@"; }
+system() { gdbus call --address "$DBUS_SYSTEM_BUS_ADDRESS" "$@" >/dev/null; }
+ready() { grep -q ready "$work/$1.log"; }
+# stand_in NAME COMMAND...: starts one, which says when it is ready.
+stand_in() {
+    local what=$1; shift
+    "$python" "$root/scripts/lib/$1" "${@:2}" >"$work/$what.log" 2>&1 &
+    started+=($!)
+    check "the stand-in for $what is there" ready "$what"
+}
+unlock() {
+    check "the lock screen is there" shows 'Click or press a key'
+    sleep 1
+    agent type "$password" >/dev/null; sleep 1; agent key Return >/dev/null
+    check "the password unlocks" unlocked
+}
+
+dbus-daemon --session --nofork --print-address=1 >"$work/address" &
+started+=($!)
+for _ in $(seq 25); do [ -s "$work/address" ] && break; sleep 0.2; done
+DBUS_SYSTEM_BUS_ADDRESS=$(head -1 "$work/address")
+export DBUS_SYSTEM_BUS_ADDRESS
+TUNA_STUB_SERVICES=upower stand_in battery tuna-service-stubs.py "$work"
+stand_in seat tuna-seat-mock.py --address "$DBUS_SYSTEM_BUS_ADDRESS" --log "$work/calls" --gdm
+seat=${started[-1]}
+export TUNA_AGENT_HOME=${TUNA_AGENT_HOME:-$work/agent}
+TUNA_SESSION_KIND=hardware LD_PRELOAD=$wrapper PAM_WRAPPER=1 PAM_WRAPPER_SERVICE_DIR=$work/services \
+    agent start --bin-dir "$work/bin" >/dev/null 2>&1
+
+# Switching users.
+row='Switch User…'
+users() {
+    system --dest org.freedesktop.Accounts --object-path /org/freedesktop/Accounts \
+        --method "org.freedesktop.Accounts.Test.$1" "$2"
+}
+# times MEMBER [ARGS]: how often logind or GDM was asked that.
+times() { grep -F "\"member\": \"$1\"" "$work/calls" | grep -cF -- "${2:-}" || true; }
+switches() { echo "$(times ActivateSessionOnSeat '["c5", "seat0"]') $(times CreateTransientDisplay)"; }
+switched() { [ "$(switches)" = "$1" ]; }
+said() { grep -qF "runa-tuna: switch user: $1" "$TUNA_AGENT_HOME/$name/session.log"; }
+menu() {
+    agent key Escape >/dev/null
+    agent click menu:System >/dev/null
+    agent click 'button:Power Off Menu' >/dev/null
+    check "the power menu opens" shows 'Suspend'
+}
+seat_read() { [ "$(times GetSeat)" != 0 ]; }
+check "the shell has seen the seat" seat_read
+menu
+check "one user has nobody to switch to" hides "$row"
+users SetHasMultipleUsers true
+check "with a second one there is $row" shows "$row"
+set_key org.gnome.desktop.lockdown disable-user-switching true
+check "it goes when it isn't allowed" hides "$row"
+set_key org.gnome.desktop.lockdown disable-user-switching false
+check "and comes back" shows "$row"
+set_key org.gnome.desktop.lockdown disable-log-out true
+check "without logging out" hides 'Log Out…'
+shows "$row" || fail "other users can still be switched to"
+echo "ok: other users can still be switched to"
+set_key org.gnome.desktop.lockdown disable-log-out false
+check "logging out is back" shows 'Log Out…'
+
+switched "0 0" || fail "nothing has switched yet"
+agent click "$row" >/dev/null
+check "a press brings GDM's login screen" switched "1 0"
+locked || fail "the session is locked by then"
+echo "ok: the session is locked by then"
+unlock
+
+# The compositor locks first, or nothing happens: here it can't answer.
+menu
+compositor() { pgrep -f "^$work/bin/tuna-compositor" | head -1; }
+stopped=$(compositor)
+"$python" - "$root" "$name" "$row" "$stopped" <<'END' || fail "the row can be pressed"
+import os, signal, sys
+sys.path.insert(0, sys.argv[1] + "/scripts/lib")
+from tuna_agent import Session
+from tuna_agent.a11y import A, Tree
+tree = Tree(Session.attach(sys.argv[2]))
+row = next(n for n in tree.read().walk() if n.name == sys.argv[3] and "Action" in n.interfaces)
+os.kill(int(sys.argv[4]), signal.SIGSTOP)
+tree.call(row, A + "Action", "DoAction", tree.GLib.Variant("(i)", (0,)))
+END
+check "without a lock it gives up" said "the session was not locked in time; not switching"
+switched "1 0" || fail "and does not switch"
+kill -CONT "$stopped"; stopped=
+check "the lock comes late" locked
+sleep 2
+switched "1 0" || fail "and doesn't switch any more"
+echo "ok: and doesn't switch any more"
+unlock
+
+# Without a login screen GDM is asked for one, and without locking GNOME switches all the same.
+users SetLoginSession false
+set_key org.gnome.desktop.lockdown disable-lock-screen true
+menu
+agent click "$row" >/dev/null
+check "without a login screen GDM makes one" switched "1 1"
+unlocked || fail "nothing locks where that isn't allowed"
+echo "ok: nothing locks where that isn't allowed"
+set_key org.gnome.desktop.lockdown disable-lock-screen false
+
+# What is asked before the computer restarts or goes off.
+kill "$seat"
+menu
+check "without AccountsService nobody can switch" hides "$row"
+agent key Escape >/dev/null
+touch "$work/power" "$work/software"
+echo prepared >"$work/updates"
+export TUNA_STUB_SERVICES=logind,accounts
+stand_in people tuna-service-stubs.py "$work" "$work/power"
+agent run "$python" "$root/scripts/lib/tuna-software-stub.py" "$work/software" "$work/updates" \
+    >"$work/updates.log" 2>&1 &
+started+=($!)
+check "the stand-in for updates is there" ready updates
+battery() {
+    system --dest org.freedesktop.UPower --object-path /org/freedesktop/UPower/devices/DisplayDevice \
+        --method org.freedesktop.DBus.Properties.Set org.freedesktop.UPower.Device "$1" "$2"
+}
+real_name() {
+    system --dest org.freedesktop.Accounts --object-path /org/freedesktop/Accounts/User1002 \
+        --method org.freedesktop.Accounts.User.SetRealName "$1"
+}
+asks() { menu; agent click "$1" >/dev/null; }
+did() { grep -q -- "$1" "$work/power"; }
+told() { [ "$(tr '\n' ',' <"$work/software")" = "$1" ]; }
+updates='Install pending software updates'
+warning='Low battery power: please plug in before installing updates'
+battery IsPresent '<true>'
+battery Percentage '<80.0>'
+
+asks 'Restart…'
+check "others are signed in" shows 'Other users are logged in'
+check "one of them" shows '"alice"'
+check "one at a console, by the real name" shows '"Bob Builder (console)"'
+check "one from afar" shows '"carol (remote)"'
+for other in dave gdm-greeter; do hides "$other" || fail "$other isn't signed in"; done
+echo "ok: neither the login screen nor who is leaving"
+real_name "Bob Mason"
+check "a new name shows at once" shows '"Bob Mason (console)"'
+check "updates are to be installed" shows '"Install Updates & Restart"'
+hides "$warning" || fail "the battery will do"
+echo "ok: the battery will do"
+battery Percentage '<20.0>'
+check "until it won't" shows "$warning"
+battery State '<uint32 1>'
+check "unless it charges" hides "$warning"
+battery State '<uint32 2>'
+agent click "$updates" >/dev/null
+check "without the updates it doesn't matter" hides "$warning"
+check "the title is the usual one" hides 'Install Updates & Restart'
+agent click 'button:Cancel' >/dev/null
+check "Cancel closes it" hides 'Other users are logged in'
+told "" || fail "gnome-software hears nothing of that"
+echo "ok: gnome-software hears nothing of that"
+
+asks 'Restart…'
+check "with little battery updates are offered" shows "$updates"
+hides "$warning" || fail "but not checked"
+echo "ok: but not checked"
+agent click 'button:Restart' >/dev/null
+check "a restart without them" did '^Reboot'
+check "calls them off" told "Cancel,"
+asks 'Power Off…'
+check "powering off offers them too" shows "$updates"
+agent click "$updates" >/dev/null
+check "and says so" shows '"Install Updates & Power Off"'
+agent click 'button:Power Off' >/dev/null
+check "gnome-software is to power off after them" told "Cancel,SetAction shutdown,"
+restarts() { [ "$(grep -c '^Reboot' "$work/power")" = "$1" ]; }
+check "which takes a restart" restarts 2
+! did '^PowerOff' || fail "rather than going off now"
+echo "ok: rather than going off now"
+echo scheduled >"$work/updates"
+asks 'Restart…'
+check "scheduled updates come with any restart" shows '"Restart & Install Updates"'
+hides "$updates" || fail "without a choice"
+echo "ok: without a choice"
+check "the battery matters again" shows "$warning"
+agent key Escape >/dev/null
+check "Escape closes it" hides 'Restart & Install Updates'
+
+asks 'Log Out…'
+check "whoever logs out is named" shows '"Log Out Proof Person"'
+check "in the countdown too" shows 'Proof Person will be logged out automatically'
+hides 'Other users are logged in' || fail "others don't matter then"
+echo "ok: others don't matter then"
+agent key Escape >/dev/null
+
+agent logs --problems | grep -q "no crashes" || { agent logs --problems >&2; fail "a clean log"; }
+grep -qaF "$password" "$TUNA_AGENT_HOME/$name/session.log" && fail "no password in the log"
+echo "ok: nothing crashed, and no password in the log"

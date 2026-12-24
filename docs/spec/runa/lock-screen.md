@@ -51,8 +51,8 @@ GNOME's settings decide, and Runa passes them on as the GTK shell does, with the
   screen when it says that the session is locked (`screensaver.rs`)
 - An administrator's `disable-lock-screen`: then nothing locks and the button is gone.
   `disable-log-out` does the same for logging out, restarting and powering off. Both are followed
-  while the session runs. Runa doesn't offer to switch users, so there is nothing to keep
-  `disable-user-switching` from
+  while the session runs. `disable-user-switching` takes [Switch User…](surfaces.md#leaving) out of
+  the power menu
 
 `runa/policy` checks these. The compositor locks on the lock key itself, whichever program has it.
 

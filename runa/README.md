@@ -65,6 +65,7 @@ runa/effects target/debug runa/target/debug/runa-tuna     # what settings and ke
 runa/locks target/debug runa/target/debug/runa-tuna       # tries to get past the lock screen
 runa/prompts target/debug runa/target/debug/runa-tuna     # passwords and permission
 runa/policy target/debug runa/target/debug/runa-tuna      # when it locks, and what an administrator allows
+runa/leaving target/debug runa/target/debug/runa-tuna     # switching users, and what a restart asks
 runa/methods target/debug runa/target/debug/runa-tuna     # passwords beside an input method
 runa/settings target/debug runa/target/debug/runa-tuna    # with Tuna Settings
 runa/fallback target/debug runa/target/debug/runa-tuna    # a computer without Vulkan
@@ -94,6 +95,7 @@ takes about a minute and needs `tuna-shell-gtk` built too. See
 | `src/grid.rs`, `dash.rs`, `sheet.rs`, `results.rs` | More of the overview: the app grid, what the dash does, folders and app menus, what search providers find |
 | `src/launcher.rs` | Pinned apps, folders and the order of the grid, and what menus and drags do with them |
 | `src/drag.rs`, `keynav.rs` | Dragging apps, and the keyboard between the overview's surfaces |
+| `src/power.rs`, `switch_user.rs` | Ending the session, and the way to the login screen |
 | `src/services.rs`, `shortcuts.rs`, `auth.rs`, `prompts.rs` | Sound, networks and the like; keys; the lock's questions; those of other programs |
 | `adw::shell` in rune-adwaita | How it looks: sizes, colours and parts. Fix looks there |
 

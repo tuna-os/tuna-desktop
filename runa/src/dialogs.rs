@@ -7,11 +7,12 @@ use adw::shell;
 use rune::*;
 
 use crate::direction;
+use crate::notices::Icon;
 use crate::popups::Popup;
 use crate::removal::Answer;
-use crate::session::{Cmd, Cmds, Dialog, Same, Session, Stuck, WindowMenu};
+use crate::session::{Cmd, Cmds, Dialog, Ending, Same, Session, Stuck, WindowMenu};
 use crate::uninstall::text;
-use crate::words::{later, tr};
+use crate::words::{ptr, tr};
 
 /// The width GNOME gives dialogs, without their padding.
 const WIDTH: f32 = 352.0;
@@ -75,34 +76,89 @@ fn data_choice(delete: bool) -> El {
     shell::modal_radios("App Data", [keep, gone])
 }
 
-fn card<S: Answers>(s: &Session, dialog: &Dialog, more: Option<El>, width: f32) -> El {
+/// The size of the pictures in the lists of a dialog.
+pub const PICTURE: f32 = 64.0;
+
+/// A list under its title. Each has a picture, a name and maybe something more.
+fn list(title: &str, rows: impl Iterator<Item = (El, String, Option<String>)>) -> [El; 2] {
+    let rows = rows.map(|(picture, name, more)| {
+        let more = more.map(|m| shell::line(m, shell::small(400.0)));
+        let words = col()
+            .grow(1.0)
+            .min_w(0.0)
+            .justify_center()
+            .child(shell::line(name, shell::bold()))
+            .children(more);
+        row().w_full().gap(12.0).child(picture).child(words)
+    });
+    let list = col().w_full().mt(12.0).gap(6.0).children(rows);
+    [
+        shell::modal_text(title, shell::bold()),
+        list.max_h(200.0).scroll(ScrollSpec::default()),
+    ]
+}
+
+/// What is under the text of the dialog that ends the session, and in its list of people.
+fn ending(ending: &Ending) -> (Vec<El>, Vec<El>) {
+    let install = ending.install.map(|on| {
+        let label = ptr("checkbox", "Install pending software updates");
+        let check = shell::modal_check("install-updates", &label, on)
+            .on_press(move |p: &mut Popup| p.cmds.send(Cmd::InstallUpdates(!on)));
+        row().w_full().mt(18.0).justify_center().child(check)
+    });
+    let warning = ending.low_battery.then(|| {
+        let text = tr("Low battery power: please plug in before installing updates");
+        shell::modal_note(&text, true).mt(18.0)
+    });
+    let people = ending.people.iter().map(|(name, picture)| {
+        let picture = match picture {
+            Icon::Picture(picture) => el()
+                .size(PICTURE, PICTURE)
+                .radius(PICTURE / 2.0)
+                .pixels(picture),
+            _ => shell::avatar(PICTURE),
+        };
+        (picture, name.clone(), None)
+    });
+    let people = match ending.people.is_empty() {
+        true => Vec::new(),
+        false => list(&tr("Other users are logged in"), people).into(),
+    };
+    (install.into_iter().chain(warning).collect(), people)
+}
+
+/// The card of a dialog, with more under its text and before its buttons.
+fn card<S: Answers>(
+    s: &Session,
+    dialog: &Dialog,
+    (under, more): (Vec<El>, Vec<El>),
+    width: f32,
+) -> El {
+    let text = shell::modal_text(&dialog.body, shell::body());
     let mut card = direction::read(shell::modal_card(&dialog.title, width))
         .description(dialog.body.clone())
         .child(shell::modal_title(&dialog.title))
-        .child(match more {
-            Some(_) => shell::modal_text(&dialog.body, shell::body()).mt(12.0),
-            None => shell::modal_text(&dialog.body, shell::body()),
-        });
+        .child(match s.delete_data {
+            Some(_) => text.mt(12.0),
+            None => text,
+        })
+        .children(under);
     if !dialog.busy.is_empty() {
-        let title = later("Some applications are busy or have unsaved work");
-        card = card.child(shell::modal_text(&tr(title), shell::bold()));
         let rows = dialog.busy.iter().map(|busy| {
             let app = s.app(&busy.app);
             let name = app.map_or(busy.app.clone(), |a| a.name.clone());
             let icon = match s.icon(app) {
-                Some(icon) => el().size(48.0, 48.0).pixels(icon),
-                None => symbolic("application-x-executable-symbolic", 48.0, shell::tint(1.0)),
+                Some(icon) => el().size(PICTURE, PICTURE).pixels(icon),
+                None => symbolic(
+                    "application-x-executable-symbolic",
+                    PICTURE,
+                    shell::tint(1.0),
+                ),
             };
-            let words = col()
-                .grow(1.0)
-                .min_w(0.0)
-                .justify_center()
-                .child(shell::line(name, shell::bold()))
-                .child(shell::line(busy.reason.clone(), shell::small(400.0)));
-            row().w_full().gap(12.0).child(icon).child(words)
+            (icon, name, Some(busy.reason.clone()))
         });
-        let list = col().w_full().mt(12.0).gap(6.0).children(rows);
-        card = card.child(list.max_h(200.0).scroll(ScrollSpec::default()));
+        let title = tr("Some applications are busy or have unsaved work");
+        card = card.children(list(&title, rows));
     }
     card = card.children(more);
     let buttons = dialog.buttons.iter().enumerate().map(|(i, (label, cmd))| {
@@ -142,13 +198,12 @@ pub fn dialog(p: &Popup, cx: &mut Cx<Popup>) -> El {
         return el();
     };
     let (w, h) = p.session.screen;
-    let choice = p.session.delete_data.map(data_choice);
-    let width = if choice.is_some() {
-        REMOVE_WIDTH
-    } else {
-        WIDTH
+    let (more, width) = match (p.session.delete_data, &p.session.ending) {
+        (Some(delete), _) => ((Vec::new(), vec![data_choice(delete)]), REMOVE_WIDTH),
+        (None, Some(more)) => (ending(more), WIDTH),
+        (None, None) => (Default::default(), WIDTH),
     };
-    let card = card::<Popup>(&p.session, dialog, choice, width);
+    let card = card::<Popup>(&p.session, dialog, more, width);
     over((w, h), shell::modal_shade(w, h), card)
 }
 
@@ -165,7 +220,7 @@ pub fn stuck(p: &Warning, cx: &mut Cx<Warning>) -> El {
     over(
         (w, h),
         shade,
-        card::<Warning>(&p.session, &stuck.dialog, None, STUCK_WIDTH),
+        card::<Warning>(&p.session, &stuck.dialog, Default::default(), STUCK_WIDTH),
     )
 }
 

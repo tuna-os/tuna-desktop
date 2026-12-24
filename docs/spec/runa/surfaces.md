@@ -6,7 +6,7 @@ shortcuts. "Missing" is against `tuna-shell-gtk`.
 | Surface | Done | Missing |
 |---|---|---|
 | Top bar | Activities with workspace dots, clock in GNOME's formats, input source with its menu, accessibility and system buttons, other programs' [tray icons](#tray-icons) with their menus, what uses the microphone, the camera, the screen or the location, Stop Screen Sharing, the battery with its percentage, and the smaller indicators | An IBus engine's own settings in the input source menu, extensions, the Thunderbolt indicator, a submenu of the tray with the Right and Left keys |
-| Quick settings | Sound with its inputs and outputs and the sound when the volume changes, microphone, brightness, keyboard backlight, networks, mobile networks, Bluetooth, airplane mode, power mode, printers, window layouts, updates, Dark Style, Night Light, Do Not Disturb, Caffeine, [cloud drives](#cloud-drives), screenshot, Tuna Settings, lock, power menu; the user's own order and hidden toggles, with [their editor](#quick-settings) | Auto Rotate |
+| Quick settings | Sound with its inputs and outputs and the sound when the volume changes, microphone, brightness, keyboard backlight, networks, mobile networks, Bluetooth, airplane mode, power mode, printers, window layouts, updates, Dark Style, Night Light, Do Not Disturb, Caffeine, [cloud drives](#cloud-drives), screenshot, Tuna Settings, lock, power menu with [Switch User…](#leaving); the user's own order and hidden toggles, with [their editor](#quick-settings) | Auto Rotate |
 | Calendar | Month in the user's language and week order, with week numbers for who wants them (`show-weekdate`), pick a day, its events, world clocks, weather; notifications grouped per app, with pictures, markup and links, Clear; media players with cover art | |
 | Banners | Text with markup and links, picture, actions, inline reply, expand, close, sound, per-app settings; critical ones stay, and one waits for a user who is away; Super+N opens it and goes to it; [the shell's own](#what-the-shell-tells) for windows, drives and login pages | |
 | Search | Installed apps, ranked as the GTK shell does, by some of their letters too with `org.tuna.shell.search fuzzy-app-search`; search providers in GNOME's order and with its settings, which include the calculator and Settings | Results of extensions |
@@ -16,7 +16,7 @@ shortcuts. "Missing" is against `tuna-shell-gtk`.
 | Alt+Tab | Apps with a list of their windows, the windows of one app, or single windows; previews; arrow keys | Choosing with the pointer, as in the GTK shell |
 | Workspace popup, on-screen display | Both; levels over 100 %, labels; numbers on the monitors for Settings | The display on one given monitor |
 | Window menu | All of its rows | |
-| Dialogs | Log out, restart and power off, Run a Command with Tab completion, where `r` or `restart` starts the shell again, each window that doesn't answer, keep display changes, which audio device was plugged in, the welcome with GNOME's tour | |
+| Dialogs | Log out, restart and power off with [what they tell](#leaving), Run a Command with Tab completion, where `r` or `restart` starts the shell again, each window that doesn't answer, keep display changes, which audio device was plugged in, the welcome with GNOME's tour | Boot Options, for Restart with Alt held |
 | Shortcuts | GNOME's for windows, workspaces, the overview, volume, brightness (of all monitors or the one with the pointer), switching monitors (Super+P) and screenshots; the magnifier and its zoom; those of other programs; the list of all of them (Super+?); the choice of parts with Ctrl+Alt+Tab | The coding agent |
 | Screenshots | An area, a monitor or a window, with GNOME's keys; the whole screen or the focused window at once; only to the clipboard where saving is forbidden; Open in Gradia and Extract Text on the notification, with `org.tuna.shell.screenshot gradia-integration` and Gradia installed | [Recording](#screenshots); the pointer in a picture, as in the GTK shell |
 | Clipboard | [What was copied before](#clipboard), with search, a page to change a text, and masked secrets | |
@@ -152,6 +152,24 @@ order, `hidden` is what isn't shown, and an Edit button puts the editor (`runa/s
 place of the toggles. It shows a change before the settings have it. The order and the
 hidden toggles stay stored, but don't count, while `editable` is off. Ids that Runa doesn't know, of
 extensions and Auto Rotate, keep their place.
+
+## Leaving
+
+Switch User… is last in the power menu of a session of its own, by GNOME's whole rule: there are
+several users, the seat can hold several sessions, `disable-user-switching` doesn't forbid it, and
+the session isn't locked. It follows all of these. A press locks, and the login screen comes only
+once the compositor says that the session is locked (`runa/src/switch_user.rs`). When that is refused
+or takes more than five seconds, nothing switches. The GTK shell goes on as soon as it has asked for
+the lock. With `disable-lock-screen` both switch without locking, as GNOME does. GDM's login screen is
+used again where there is one.
+
+The dialogs before a restart and before powering off list who else is signed in, with their names
+and pictures as they change, and offer to install what gnome-software has ready. They warn when the
+battery may not last for that. Logging out names the user.
+
+The rules, and what is asked of logind, AccountsService, GDM and gnome-software, are the GTK shell's
+files (`user_switch.rs` and `end_session.rs` in `crates/shell-gtk/src`). `runa/leaving` checks all of
+it with stand-ins for these services. It was never tried with a real GDM and two accounts.
 
 ## Settings the compositor carries out
 

@@ -30,6 +30,7 @@ mod shared {
     pub mod cloud_state;
     pub mod compass_windows;
     pub mod consent;
+    pub mod end_session;
     pub mod events;
     pub mod folders;
     pub mod gradia;
@@ -72,6 +73,7 @@ mod shared {
     pub mod tray_switch;
     pub mod uninstall;
     pub mod updates;
+    pub mod user_switch;
     pub mod weather;
     pub mod welcome_rules;
     pub mod window_attention;
@@ -111,14 +113,14 @@ use shared::test_settings;
 use shared::{
     app_favorites, app_integration, audio_devices, audio_selection_service, audio_state, battery,
     blur_my_shell, blur_state, brightness, brightness_service, bus_names, caffeine, captive_portal,
-    client_grants, clipboard_rules, cloud_state, compass_windows, consent, events, folders, gradia,
-    hotplug_sniffer, i18n, ibus_lookup, idle_lock, introspect_forward, kbd_backlight, keybindings,
-    keyring_exchange, layout_mode, location, logic, magnifier_sync, monitor_switch_rules, mpris,
-    network_secrets, printers, privacy, providers, quick_layout, remote_access_rules,
-    removable_media, rfkill, run_completion, screensaver, screenshot_rules, screenshot_screens,
-    screenshot_selection, shell_callers, shell_dbus, shortcut_consent, shortcuts_overlay,
-    sound_feedback, store, strip_focus_mode, strip_position, switcheroo, tray_switch, uninstall,
-    updates, weather, welcome_rules, window_attention, wwan,
+    client_grants, clipboard_rules, cloud_state, compass_windows, consent, end_session, events,
+    folders, gradia, hotplug_sniffer, i18n, ibus_lookup, idle_lock, introspect_forward,
+    kbd_backlight, keybindings, keyring_exchange, layout_mode, location, logic, magnifier_sync,
+    monitor_switch_rules, mpris, network_secrets, printers, privacy, providers, quick_layout,
+    remote_access_rules, removable_media, rfkill, run_completion, screensaver, screenshot_rules,
+    screenshot_screens, screenshot_selection, shell_callers, shell_dbus, shortcut_consent,
+    shortcuts_overlay, sound_feedback, store, strip_focus_mode, strip_position, switcheroo,
+    tray_switch, uninstall, updates, user_switch, weather, welcome_rules, window_attention, wwan,
 };
 mod a11y;
 #[cfg(test)]
@@ -192,6 +194,28 @@ mod launcher;
 mod light;
 mod live_apps;
 mod lock;
+/// What `user_switch`'s tests need from the GTK shell's `lockdown.rs`.
+#[cfg(test)]
+mod lockdown {
+    #[derive(Default)]
+    #[allow(dead_code)]
+    pub struct LockdownPolicy {
+        pub disable_user_switching: bool,
+        pub disable_log_out: bool,
+    }
+
+    pub struct EntryVisibility {
+        pub user_switch: bool,
+    }
+
+    impl LockdownPolicy {
+        pub fn entry_visibility(&self) -> EntryVisibility {
+            EntryVisibility {
+                user_switch: !self.disable_user_switching,
+            }
+        }
+    }
+}
 /// What `mpris` says of a player, for the GTK shell's `lock_notifications.rs`.
 mod lock_notifications {
     #[derive(Debug, Clone, PartialEq, Eq)]
@@ -266,6 +290,7 @@ mod sharing;
 mod sheet;
 mod shortcuts;
 mod surfaces;
+mod switch_user;
 mod switcher;
 #[cfg(test)]
 mod tests;

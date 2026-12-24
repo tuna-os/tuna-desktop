@@ -25,7 +25,7 @@ use crate::lock_notifications::MediaAction;
 use crate::monitors;
 use crate::network_agent::WifiSecret;
 use crate::network_secrets::Field;
-use crate::notices::{Notice, Player};
+use crate::notices::{Icon, Notice, Player};
 use crate::parts;
 use crate::quick_layout::QsMove;
 use crate::secret::{Typed, never};
@@ -336,10 +336,14 @@ pub struct Session {
     pub brightness: Option<Level>,
     /// What the power menu offers.
     pub power: Vec<PowerAction>,
+    /// It also offers to go to the login screen, for another user.
+    pub switch_user: bool,
     /// The administrator allows no lock screen.
     pub never_locks: bool,
     /// The dialog over everything.
     pub dialog: Option<Dialog>,
+    /// More of it, when it is the one that ends the session.
+    pub ending: Option<Ending>,
     /// The question over everything.
     pub prompt: Option<Prompt>,
     /// What is typed in secret may be shown when the user wants to see it.
@@ -532,12 +536,17 @@ pub fn match_app<'a>(app_id: &str, entries: &[&'a str]) -> Option<&'a str> {
 }
 
 /// The ways to end or pause the session.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum PowerAction {
-    Suspend,
-    Restart,
-    PowerOff,
-    LogOut,
+pub use crate::end_session::Action as PowerAction;
+
+/// What the dialog that ends the session shows besides a [`Dialog`].
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Ending {
+    /// A check box to install updates, and whether it is checked.
+    pub install: Option<bool>,
+    /// The battery may not last for them.
+    pub low_battery: bool,
+    /// Who else is signed in, with a picture.
+    pub people: Vec<(String, Icon)>,
 }
 
 /// An app that would rather not be closed now, and why.
@@ -779,8 +788,12 @@ pub enum Cmd {
     Ask(Ask),
     Lock,
     Power(PowerAction),
+    /// Locks, and shows the login screen.
+    SwitchUser,
     /// The answer to the end-session dialog. `None` is Cancel.
     EndSession(Option<PowerAction>),
+    /// The check box of that dialog.
+    InstallUpdates(bool),
     KeepDisplays(bool),
     /// Force a window that doesn't answer to quit, or wait for it.
     ForceQuit(u64, bool),

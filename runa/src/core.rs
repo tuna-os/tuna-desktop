@@ -51,7 +51,7 @@ use crate::notify::NotifyUi;
 use crate::parts::{Part, Parts};
 use crate::permits::Permits;
 use crate::pictures::Pictures;
-use crate::power::{self, EndSession, Wanted};
+use crate::power::{self, EndSession, People, Wanted};
 use crate::programs::{self, Asked, Programs};
 use crate::prompts::Prompts;
 use crate::removable_media::RemovableMedia;
@@ -59,19 +59,22 @@ use crate::run_completion::{command_completion, completion_dirs, completion_pref
 use crate::screensaver;
 use crate::services::{Ask, Services, brightness_level};
 use crate::session::{
-    Answer, App, Battery, Cmd, Dialog, Level, LockView, Osd, PowerAction, Redraw, RunCommand, Same,
-    Session, Stuck, Toggles, Window, WindowMenu, WindowRow,
+    Answer, App, Battery, Cmd, Dialog, Ending, Level, LockView, Osd, PowerAction, Redraw,
+    RunCommand, Same, Session, Stuck, Toggles, Window, WindowMenu, WindowRow,
 };
 use crate::sharing::Sharing;
 use crate::shell_dbus::{AcceleratorRequest, Service};
 use crate::shortcuts::{self, Does};
 use crate::shortcuts_overlay;
+use crate::switch_user::{self, SwitchUser};
 use crate::switcher::{Follow, Switcher};
 use crate::tiles::{self, Tiles};
 use crate::tray::Tray;
 use crate::window_attention::WindowAttention;
 use crate::words::{ntr, ptr, ptrs, tr, tr_or, trs};
-use crate::{attention, bus_names, captive_portal, gradia, keybindings, tray_switch};
+use crate::{
+    attention, bus_names, captive_portal, dialogs, end_session, gradia, keybindings, tray_switch,
+};
 
 /// `osdWindow.HIDE_TIMEOUT` of GNOME Shell 51, and the workspace popup's `DISPLAY_TIMEOUT`.
 const OSD_TIMEOUT: Duration = Duration::from_millis(1500);
@@ -193,6 +196,10 @@ struct Core {
     end_session: Option<Rc<EndSession>>,
     /// What the power menu could offer, if the administrator allows it.
     power: Vec<PowerAction>,
+    switch_user: SwitchUser,
+    switch_user_timer: Option<glib::SourceId>,
+    /// Too little battery to install updates.
+    battery_low: bool,
     lockdown: Option<gio::Settings>,
     /// `org.gnome.ScreenSaver`, which other programs lock the session with.
     screensaver: Option<Rc<screensaver::Service>>,
@@ -342,6 +349,9 @@ fn run(
         session_bus: None,
         end_session: None,
         power: Vec::new(),
+        switch_user: SwitchUser::default(),
+        switch_user_timer: None,
+        battery_low: false,
         lockdown: settings("org.gnome.desktop.lockdown"),
         screensaver: None,
         ending: None,
@@ -442,6 +452,14 @@ fn run(
         });
     }
     start_screensaver(&core);
+    let switch_user = {
+        let core = core.clone();
+        SwitchUser::start(move || {
+            let core = core.clone();
+            glib::idle_add_local_once(move || refresh(&core));
+        })
+    };
+    core.borrow_mut().switch_user = switch_user;
     crate::magnifier_sync::start_sync();
     crate::magnifier_sync::start_zoom_requests();
     crate::switcher::watch({
@@ -696,6 +714,13 @@ fn refresh(core: &Shared) {
     c.session.clock = c.session.dates.clock(&now, settings);
     c.launcher.write(&mut c.session);
     follow_lockdown(c);
+    if c.switch_user.ready(c.session.locked) {
+        c.switch_user_timer
+            .take()
+            .into_iter()
+            .for_each(|t| t.remove());
+        switch_user::go();
+    }
     let accent = c.interface.as_ref().filter(|s| has(s, "accent-color"));
     c.session.accent = crate::background::accent(
         &accent.map_or_else(Default::default, |s| s.string("accent-color")),
@@ -799,10 +824,44 @@ fn follow_lockdown(c: &mut Core) {
     c.session.never_locks = boolean(&c.lockdown, "disable-lock-screen") == Some(true);
     let kept = boolean(&c.lockdown, "disable-log-out") == Some(true);
     let power = c.power.iter().copied();
-    c.session.power = power.filter(|a| power::offers(*a, kept)).collect();
-    let denied = |(w, _): &mut (Wanted, u32)| !power::offers(w.action, kept);
-    if c.ending.take_if(denied).is_some() {
-        c.end_session.iter().for_each(|e| e.answer(None));
+    c.session.power = power
+        .filter(|a| end_session::action_allowed(*a, !kept))
+        .collect();
+    c.session.switch_user = c.switch_user.offered(may_switch_user(c), c.session.locked);
+    let denied = |(w, _): &mut (Wanted, u32)| !end_session::action_allowed(w.content.action, !kept);
+    if let Some((wanted, _)) = c.ending.take_if(denied) {
+        c.end_session.iter().for_each(|e| e.answer(&wanted, false));
+    }
+}
+
+fn may_switch_user(c: &Core) -> bool {
+    boolean(&c.lockdown, "disable-user-switching") != Some(true)
+}
+
+/// Locks, and then shows the login screen. Where nothing may lock it switches at once, as GNOME does.
+fn switch_user(core: &Shared, c: &mut Core) {
+    // The menu may be older than what is allowed now.
+    let locked = c.control.as_ref().is_some_and(ControlClient::locked);
+    if !c.switch_user.offered(may_switch_user(c), locked) {
+        eprintln!("runa-tuna: switch user is not available");
+        return;
+    }
+    if boolean(&c.lockdown, "disable-lock-screen") == Some(true) {
+        eprintln!("runa-tuna: switch user: screen lock is locked down, not locking");
+        switch_user::go();
+        return;
+    }
+    match c.control.as_mut().map(ControlClient::lock) {
+        Some(Ok(request)) => {
+            c.switch_user.wait(request);
+            let patience = switch_user::PATIENCE;
+            rearm(core, &mut c.switch_user_timer, patience, |c| {
+                c.switch_user_timer = None;
+                c.switch_user.give_up("the session was not locked in time");
+            });
+        }
+        Some(Err(e)) => eprintln!("runa-tuna: switch user: lock failed: {e}; not switching"),
+        None => eprintln!("runa-tuna: switch user: no compositor to lock; not switching"),
     }
 }
 
@@ -1471,6 +1530,7 @@ fn handle(core: &Shared, message: Handled) {
         Handled::CommandResult { id, status } => {
             let applied = status == CommandStatus::Applied;
             authenticate(core, |auth, control| auth.result(control, id, applied));
+            core.borrow_mut().switch_user.answered(id, applied);
             let programs = core.borrow().programs.clone();
             programs.iter().for_each(|p| p.command_result(id, applied));
         }
@@ -1868,9 +1928,20 @@ fn execute(core: &Shared, cmd: Cmd) {
             Ok(())
         }
         (Cmd::EndSession(answer), _) => {
-            if c.ending.take().is_some() {
-                c.end_session.iter().for_each(|e| e.answer(answer));
+            // The button may be of a dialog that is gone.
+            let fits = |(w, _): &mut (Wanted, u32)| answer.is_none_or(|a| a == w.content.action);
+            if let Some((wanted, _)) = c.ending.take_if(fits) {
+                let yes = answer.is_some();
+                c.end_session.iter().for_each(|e| e.answer(&wanted, yes));
             }
+            Ok(())
+        }
+        (Cmd::InstallUpdates(on), _) => {
+            c.ending.iter_mut().for_each(|(w, _)| w.install = on);
+            Ok(())
+        }
+        (Cmd::SwitchUser, _) => {
+            switch_user(core, c);
             Ok(())
         }
         (Cmd::KeepDisplays(keep), Some(control)) => {
@@ -2066,23 +2137,31 @@ fn execute(core: &Shared, cmd: Cmd) {
 /// Writes the dialogs there are now into the session.
 fn show_dialogs(c: &mut Core) {
     let ending = c.ending.as_ref().map(|(wanted, left)| {
-        let action = wanted.action;
-        let (title, button) = match action {
-            PowerAction::Restart => (ptr("title", "Restart"), ptrs("button", "Restart")),
-            PowerAction::PowerOff => (ptr("title", "Power Off"), ptrs("button", "Power Off")),
-            _ => (ptr("title", "Log Out"), ptrs("button", "Log Out")),
-        };
-        Dialog {
+        let (title, body, button) = wanted.says(*left);
+        let dialog = Dialog {
             title,
-            body: power::countdown(action, wanted.seconds, *left),
+            body,
             busy: wanted.busy.clone(),
             buttons: vec![
                 (trs("Cancel"), Cmd::EndSession(None)),
-                (button, Cmd::EndSession(Some(action))),
+                (button, Cmd::EndSession(Some(wanted.content.action))),
             ],
             default: 0,
             cancel: Cmd::EndSession(None),
-        }
+        };
+        let people = wanted.people.iter().flat_map(|p| p.others());
+        let picture = |file: Option<String>| {
+            c.pictures
+                .icon(&file.unwrap_or_default(), dialogs::PICTURE as u32)
+        };
+        let more = Ending {
+            install: wanted.content.checkbox_visible().then_some(wanted.install),
+            low_battery: wanted
+                .content
+                .battery_warning(c.battery_low, wanted.checked()),
+            people: people.map(|(name, file)| (name, picture(file))).collect(),
+        };
+        (dialog, more)
     });
     let displays = c.displays.map(|left| Dialog {
         title: tr("Keep these display settings?"),
@@ -2100,7 +2179,9 @@ fn show_dialogs(c: &mut Core) {
         cancel: Cmd::KeepDisplays(false),
     });
     // The screen may be unusable until the displays are back, and the session is about to end.
+    let (ending, more) = ending.filter(|_| displays.is_none()).unzip();
     c.session.dialog = displays.or(ending);
+    c.session.ending = more;
     let prompts = c.prompts.as_ref();
     c.session.reveal = prompts.is_none_or(|p| p.may_reveal());
     let free = c.session.dialog.is_none();
@@ -2643,7 +2724,16 @@ fn end_session(core: &Shared, wanted: Option<Wanted>) {
         return;
     };
     served.stop();
-    c.ending = wanted.map(|w| {
+    c.ending = wanted.map(|mut w| {
+        // As in GNOME, the user has to want updates that the battery may not last for.
+        w.install &= !c.battery_low;
+        let core = core.clone();
+        w.people = Some(People::find(w.content, move |picture| {
+            if let Some(picture) = picture {
+                core.borrow().pictures.forget(picture);
+            }
+            refresh(&core);
+        }));
         let seconds = w.seconds;
         (w, seconds)
     });
@@ -2657,14 +2747,14 @@ fn end_session(core: &Shared, wanted: Option<Wanted>) {
                         *left -= 1;
                         None
                     }
-                    _ => c.ending.take().map(|(w, _)| w.action),
+                    _ => c.ending.take().map(|(w, _)| w),
                 }
             };
             let going = done.is_none() && core.borrow().ending.is_some();
             if !going && let Some(served) = own.upgrade() {
                 served.forget();
-                if done.is_some() {
-                    served.answer(done);
+                if let Some(wanted) = done {
+                    served.answer(&wanted, true);
                 }
             }
             refresh(&core);
@@ -3060,8 +3150,16 @@ fn watch_battery(core: &Shared) {
         .await;
         let Ok(device) = device else { return };
         let read = move |device: &gio::DBusProxy| {
-            let battery = read_battery(|name| device.cached_property(name));
-            core.borrow_mut().session.battery = battery;
+            let get = |name: &str| device.cached_property(name);
+            {
+                let c = &mut *core.borrow_mut();
+                c.session.battery = read_battery(get);
+                c.battery_low = end_session::battery_low(
+                    get("IsPresent").and_then(|v| v.get()).unwrap_or(false),
+                    get("State").and_then(|v| v.get()).unwrap_or(0),
+                    get("Percentage").and_then(|v| v.get()).unwrap_or(100.0),
+                );
+            }
             refresh(&core);
         };
         read(&device);

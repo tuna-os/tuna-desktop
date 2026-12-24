@@ -132,7 +132,10 @@ mod tests {
     use super::*;
     use crate::audio_selection_service::Device;
     use crate::kbd_backlight::LEVELS;
-    use crate::{kbd_backlight, logic, monitor_switch_rules, remote_access_rules, rfkill};
+    use crate::{
+        end_session, kbd_backlight, logic, monitor_switch_rules, remote_access_rules, rfkill,
+        user_switch,
+    };
 
     /// What GNOME Shell 51 has translations of: a text, its plural and its context.
     const MSGIDS: &str = include_str!("../data/gnome-shell-msgids.tsv");
@@ -285,6 +288,12 @@ mod tests {
             kbd_backlight::SLIDER_NAME,
             rfkill::TITLE,
             remote_access_rules::STOP_SHARING,
+            user_switch::LABEL,
+            user_switch::OTHER_USER_LABEL,
+            end_session::OTHER_USERS,
+            end_session::LOW_BATTERY_WARNING,
+            "%s (remote)",
+            "%s (console)",
             "Unnamed Folder",
             "Unknown artist",
             "Unknown title",
