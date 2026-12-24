@@ -45,11 +45,16 @@
 //! - libsystemd's `sd_*` reads are logind D-Bus properties here: a
 //!   session that vanished between the list and the read (`-ENXIO`)
 //!   answers `UnknownObject`.
+//!
+//! Runa Tuna uses this file too (`runa/src/switch_user.rs`), so it must
+//! not name GTK.
 
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 use gio::prelude::*;
+
+use crate::NAME;
 
 /// The row's label (status/system.js ShutdownItem).
 pub const LABEL: &str = "Switch User…";
@@ -361,7 +366,7 @@ async fn probe_session(bus: &gio::DBusConnection, path: &str) -> SessionProbe {
         }
         Err(e) if vanished(&e) => SessionProbe::Vanished,
         Err(e) => {
-            eprintln!("tuna-shell-gtk: switch user: reading session {path} failed: {e}");
+            eprintln!("{NAME}: switch user: reading session {path} failed: {e}");
             SessionProbe::Failed
         }
     }
@@ -529,7 +534,7 @@ async fn goto_login_session_async() -> Result<String, String> {
         .await
         {
             Ok(_) => return Ok(format!("activated login session {session}")),
-            Err(e) => eprintln!("tuna-shell-gtk: switch user: Unable to activate session: {e}"),
+            Err(e) => eprintln!("{NAME}: switch user: Unable to activate session: {e}"),
         }
     }
     if !plan.create_transient_display {
@@ -559,8 +564,8 @@ async fn goto_login_session_async() -> Result<String, String> {
 pub fn goto_login_session() {
     glib::spawn_future_local(async {
         match goto_login_session_async().await {
-            Ok(done) => eprintln!("tuna-shell-gtk: switch user: {done}"),
-            Err(e) => eprintln!("tuna-shell-gtk: switch user failed: {e}; staying in this session"),
+            Ok(done) => eprintln!("{NAME}: switch user: {done}"),
+            Err(e) => eprintln!("{NAME}: switch user failed: {e}; staying in this session"),
         }
     });
 }

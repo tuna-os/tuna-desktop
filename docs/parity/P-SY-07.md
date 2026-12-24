@@ -66,7 +66,7 @@
 
 **Evidence:**
 
-quick-settings power menu (`crates/shell-gtk/src/power.rs`) that, as GNOME Shell 51's `systemActions.js`, asks `org.gnome.SessionManager` (the compositor's `crates/compositor/src/session_manager.rs`, or gnome-session where it runs) for `Suspend`, `Reboot`, `Shutdown` and `Logout(0)`;
+quick-settings power menu (`crates/shell-gtk/src/power.rs`, with its rules in `end_session.rs`) that, as GNOME Shell 51's `systemActions.js`, asks `org.gnome.SessionManager` (the compositor's `crates/compositor/src/session_manager.rs`, or gnome-session where it runs) for `Suspend`, `Reboot`, `Shutdown` and `Logout(0)`;
 the manager suspends through logind's `SuspendWithFlags(SD_LOGIND_SKIP_INHIBITORS)` and routes the rest as gnome-session 51 does (`disable-log-out` → `LockedDown`, `logout-prompt`, logout inhibitors, logout modes) into the shell's `org.gnome.SessionManager.EndSessionDialog` (Open types 0/1/2, `Close`, `Confirmed*`/`Canceled`/`Closed`): GNOME's 60 s countdown shown in its ten-second steps, the applications holding logout inhibitors listed under "Some applications are busy or have unsaved work" (services and non-logout inhibitors left out), Cancel and Escape;
 for Restart and Power Off the other users' logind sessions under "Other users are logged in" (greeter, closing and this session left out, at most five, graphical ones by user name and console/remote ones by AccountsService real name, as GNOME 51 titles them);
 Log Out's title and countdown name the user by AccountsService's real name (an empty `RealName` falls back to the user name, and without AccountsService the plain "Log Out" strings stay);
