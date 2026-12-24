@@ -516,6 +516,7 @@ started no provider: the journey lacked the opt-in that Flatpak's
 `DefaultDisabled` requires, which it now makes. It passed on `main` in
 [run 51452332841](https://github.com/tuna-os/tuna-desktop/actions/runs/51452332841)
 (2026-12-23).
+Its Compass assertion, `V-SUITE-SEARCH-COMPASS` (#2654), was added after that run.
 It runs on schedule and dispatch only, cannot fail `marlin-vm`, and is not a
 ledger input. Its logic is tested without a guest by
 `python3 scripts/tests/test_vm_suite_search.py`.

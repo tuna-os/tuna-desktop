@@ -365,6 +365,33 @@ def lifted_drop_target(sample, found, mover, beside, side, press):
     return x, y
 
 
+def second_button_keeps_drag(ready, button, hinted, before, hint_shown):
+    """Right-click twice while the left button holds lifted Alpha.
+
+    niri's right click during a move (#1668) toggles whether the drop lands in
+    the strip or the floating layer: the first takes the insert hint away, the
+    second brings the same hint back. `hinted` is the settled drag before the
+    clicks and `before` its windows. Each toggle must leave the drag with its
+    initiating button: Alpha keeps the rectangle it was lifted with (a drop
+    would move it), the strip stays closed up without it, and its client sees
+    no button and starts no other move or resize."""
+    fields = ('move_requests', 'resize_requests', 'delivered_buttons')
+    counts = hinted['fixture']['windows']['alpha']
+    def held(sample, found):
+        actual = sample['fixture']['windows']['alpha']
+        return (all(actual[field] == counts[field] for field in fields)
+                and found['alpha']['rect'] == before['alpha']['rect']
+                and strip_closed_up(sample, remaining_columns(sample, found, 'alpha')))
+    def click():
+        button(True, 'right')
+        button(False, 'right')
+    click()
+    ready('scroll', extra=lambda sample, found: (
+        sample['inventory']['state']['tile_preview'] is None and held(sample, found)))
+    click()
+    return ready('scroll', extra=lambda sample, found: hint_shown(sample, found) and held(sample, found))
+
+
 def insert_hint_x(columns, slot, *, gap=STRIP_GAP):
     """niri 26.04 `insert_hint_area` for a new column at `slot`: beside the
     first or last column, else over the gap, at least half on the output."""
@@ -1108,11 +1135,9 @@ def prove_installed_strip(qmp, agent, reconnect, out, image, read_ppm, record, *
                                  drop_slot(sample, found, 'alpha', 'beta') + 1)
             return (preview.get('window') == found['alpha']['id'] and len(bar) == 4
                     and bar[2] == INSERT_HINT and bar[0] == hint)
-        ready('scroll', extra=after_beta)
+        hinted = ready('scroll', extra=after_beta)
         # A real second button must not replace the initiating owner.
-        button(True, 'right')
-        button(False, 'right')
-        still_owned = ready('scroll', extra=lambda sample, found: (sample['inventory']['state']['tile_preview'] or {}).get('window') == found['alpha']['id'])
+        still_owned = second_button_keeps_drag(ready, button, hinted, windows(hinted, original, edge=edge), after_beta)
         button(False)
         reordered = ready('scroll', still_owned, extra=lambda sample, found: (sample['inventory']['state']['tile_preview'] is None and found['alpha']['rect'][0] > found['beta']['rect'][0]))
         capture('06-pointer-reorder', reordered)
