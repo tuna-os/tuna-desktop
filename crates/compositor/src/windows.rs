@@ -4488,8 +4488,8 @@ impl WindowManager {
                         None => self.placement_on(state, Some(size), target, centered),
                     }
                 };
-                let maximize =
-                    self.auto_maximizes(id, size, Self::placement_work_area(state, target));
+                let work = Self::placement_work_area(state, target);
+                let maximize = self.auto_maximizes(id, size, work);
                 if let Some(window) = self.windows.get_mut(&id) {
                     window.geometry = geometry;
                     window.unplaced = false;
@@ -4501,7 +4501,7 @@ impl WindowManager {
                     self.place_above(parent, id);
                 }
                 if maximize {
-                    self.auto_maximize_now(state, id);
+                    self.auto_maximize_now(state, id, size, work);
                 }
                 let focused = self.model.focused() == Some(id);
                 self.configure(id, focused);
@@ -4573,13 +4573,31 @@ impl WindowManager {
     /// `idle_auto_maximize_cb`: maximize a window before it is first
     /// shown, keeping its placed rectangle to restore to. Not animated:
     /// mutter maximizes before the first frame. The caller configures.
-    fn auto_maximize_now(&mut self, state: &State, id: u64) {
-        let area = Self::work_area(state);
+    /// It fills the work area of the output it was placed on, as an
+    /// explicit maximize does. `asked` and `work` are what
+    /// [`Self::auto_maximizes`] decided with, for the log.
+    fn auto_maximize_now(
+        &mut self,
+        state: &State,
+        id: u64,
+        asked: Size<i32, Logical>,
+        work: Rectangle<i32, Logical>,
+    ) {
+        let area = self
+            .window_work_area(state, id)
+            .unwrap_or_else(|| Self::work_area(state));
         if let Some(window) = self.windows.get_mut(&id) {
             window.restore = Some(window.geometry);
             window.set_layout(WindowLayout::Maximized);
             window.geometry = area;
-            eprintln!("tuna-compositor: window {id} auto-maximized");
+            let rect = |r: Rectangle<i32, Logical>| [r.loc.x, r.loc.y, r.size.w, r.size.h];
+            eprintln!(
+                "tuna-compositor: window {id} auto-maximized: asked {}x{}, work area {:?}, now {:?}",
+                asked.w,
+                asked.h,
+                rect(work),
+                rect(area)
+            );
         }
     }
 
@@ -4839,8 +4857,9 @@ impl WindowManager {
             let target = state
                 .new_window_output()
                 .map(|entry| Rectangle::new(entry.loc.into(), entry.size));
-            if self.auto_maximizes(id, size, Self::placement_work_area(state, target)) {
-                self.auto_maximize_now(state, id);
+            let work = Self::placement_work_area(state, target);
+            if self.auto_maximizes(id, size, work) {
+                self.auto_maximize_now(state, id, size, work);
             }
         }
         self.finish_map(state, id);
