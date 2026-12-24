@@ -418,6 +418,7 @@ pub(crate) mod xwayland_tests {
         _output: GlobalId,
         /// `:N`, for a test's own X11 clients.
         pub(crate) display_name: String,
+        pub(crate) server_pid: Option<u32>,
     }
 
     /// The window manager's sources hold the loop they are in, so dropping
@@ -481,6 +482,9 @@ pub(crate) mod xwayland_tests {
                 |_| {},
             )
             .expect("Xwayland must be installed for the real grab path");
+            let server_pid = client
+                .get_data::<smithay::xwayland::XWaylandClientData>()
+                .and_then(|data| data.process_id());
             let handle = event_loop.handle();
             let wm_handle = handle.clone();
             let started = std::rc::Rc::new(std::cell::Cell::new(None));
@@ -527,6 +531,7 @@ pub(crate) mod xwayland_tests {
                 may_grab,
                 _output: output_global,
                 display_name,
+                server_pid,
             }
         }
 
