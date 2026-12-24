@@ -8,9 +8,11 @@
 //!   the new files it finds there, and keeps its pins and synced versions
 //!   across a restart.
 //! - [`service`] serves drives as `org.tuna.CloudDrive1`, and syncs them by
-//!   itself on a [`schedule::Schedule`] once told to start.
-//! - [`accounts::open`] opens a drive for each Nextcloud account in GNOME Online
-//!   Accounts, for [`service::serve`]. Only the tests call it so far.
+//!   itself on a [`schedule::Schedule`] once told to start. It can also pause by
+//!   itself on a metered connection and in power-saver mode.
+//! - [`accounts::follow`] gives a running service a drive for each Nextcloud
+//!   account in GNOME Online Accounts, and follows their changes.
+//!   [`accounts::open`] reads them only once. Only the tests call them so far.
 //!
 //! This is a library only: nothing installs or starts it.
 
@@ -23,8 +25,10 @@ extern crate self as tuna_clouddrive;
 mod support;
 
 pub mod accounts;
+mod conditions;
 pub mod drive;
 pub mod engine;
+mod pause;
 pub mod schedule;
 pub mod service;
 mod store;

@@ -1,4 +1,4 @@
-# ADR 0026: Tuna Desktop's shell moves to Rune
+# ADR 0027: Tuna Desktop's shell moves to Rune
 
 - Status: Decided by the owner (#2569): the shell will use Rune. The order of
   work and the conditions for the switch below are proposed with this record

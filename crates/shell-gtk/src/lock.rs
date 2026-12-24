@@ -2982,10 +2982,10 @@ mod auth_transport_ui_tests {
             false, false, 1.0,
         ));
         let calls = Rc::new(Calls::default());
-        let (ui, _window) = lock_ui(&calls);
-        let (menu, entry) = {
+        let (ui, window) = lock_ui(&calls);
+        let (menu, entry, other_user) = {
             let s = &ui.screens.borrow()[0];
-            (s.auth_menu.clone(), s.entry.clone())
+            (s.auth_menu.clone(), s.entry.clone(), s.other_user.clone())
         };
         let item = |service| {
             let (_, item) = menu.items.iter().find(|(s, _)| *s == service).unwrap();
@@ -3004,6 +3004,31 @@ mod auth_transport_ui_tests {
         ui.drive(|_, _| ());
         assert!(menu.button.is_visible());
         assert!(!menu.list.is_visible());
+        // The keyboard alone gets there, which is how V-LOCK-SMARTCARD-MISSING
+        // (scripts/lib/vm_lock_smartcard.py) drives it blind: Shift+Tab from
+        // the entry, Space, Tab three times, whether or not another user may
+        // log in.
+        let go = |direction: gtk::DirectionType| {
+            window.emit_by_name::<()>("move-focus", &[&direction]);
+        };
+        let settle = || pump_until(Duration::from_millis(300), || false);
+        let card = item(AuthService::Smartcard);
+        for another in [true, false] {
+            other_user.set_visible(another);
+            entry.focus();
+            settle();
+            go(gtk::DirectionType::TabBackward);
+            assert!(menu.button.is_focus(), "Shift+Tab misses Login Options");
+            menu.button.emit_by_name::<()>("activate", &[]);
+            assert!(pump_until(Duration::from_secs(10), || card.is_mapped()));
+            settle();
+            for _ in 0..3 {
+                go(gtk::DirectionType::TabForward);
+            }
+            assert!(card.is_focus(), "Tab misses Smartcard");
+            menu.close();
+        }
+        entry.focus();
         menu.button.emit_clicked();
         assert!(menu.list.is_visible());
         assert!(item(AuthService::Password).is_active());

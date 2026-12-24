@@ -267,9 +267,11 @@ pass G-WELLBEING-BEDTIME "controlled clock covers entering, warning, reaching an
 # bus, from AccountsService and malcontent-timerd stand-ins. Reaching the
 # limit locks the screen, and until the limit is released a shield takes the
 # password entry's place there; after the release the password unlocks
-# (#1637). Its Ignore asks a parent for more time through timerd. That the
-# compositor also refuses a right password and logind's Unlock is proven by
-# its own tests: the shield takes no password, and there is no logind here.
+# (#1637). Its Ignore asks a parent for more time through timerd. While
+# limits are on, reached or not, the run dialog has no internal commands.
+# That the compositor also refuses a right password and logind's Unlock is
+# proven in auth_owner_runtime.rs, with a logind stub: the shield takes no
+# password, and there is no logind here.
 MALCONTENT_CALLS="$ARTIFACTS/malcontent-calls"
 : >"$MALCONTENT_CALLS"
 malcontent_stub() {
@@ -567,6 +569,37 @@ if grep -q "RecordUsage rejected" "$MALCONTENT_CALLS"; then
     fail G-WELLBEING-PARENTAL "the shell sent an invalid usage record"
 fi
 
+# With limits on, Alt+F2 r is an ordinary command line, as GNOME's internal
+# commands are under parental controls. (G-SHELL-RESTART-IN-PLACE has it
+# restart the shell without them.)
+parental_shell="$(a11y_shell_pid)" || fail G-WELLBEING-PARENTAL "expected exactly one owned shell"
+parental_run_mark="$(log_mark)"
+xdotool key alt+F2
+a11y_until "$ARTIFACTS/a11y-wellbeing-parental-run-open.json" \
+    'any(.[]; .name == "Run a Command" and .showing)' ||
+    fail G-WELLBEING-PARENTAL "Alt+F2 did not open the run dialog"
+xdotool type --delay 30 r
+xdotool key Return
+log_wait "$parental_run_mark" "run dialog: internal commands are disabled by parental controls" 10 ||
+    fail G-WELLBEING-PARENTAL "the run dialog did not refuse its internal command with session limits on"
+a11y_until "$ARTIFACTS/a11y-wellbeing-parental-run-refused.json" \
+    'any(.[]; .name == "Command not found" and .showing)' ||
+    fail G-WELLBEING-PARENTAL "Alt+F2 r was not run as an ordinary command line"
+[ "$(a11y_shell_pid || true)" = "$parental_shell" ] ||
+    fail G-WELLBEING-PARENTAL "Alt+F2 r replaced the shell with session limits on"
+if tail -c +"$((parental_run_mark + 1))" "$LOG" | grep -q "restarting in place"; then
+    fail G-WELLBEING-PARENTAL "Alt+F2 r restarted the shell with session limits on"
+fi
+xdotool key Escape
+a11y_until "$ARTIFACTS/a11y-wellbeing-parental-run-closed.json" \
+    'length > 0 and (any(.[]; .name == "Run a Command" and .showing) | not)' ||
+    fail G-WELLBEING-PARENTAL "Escape did not close the run dialog"
+# The proof's fallback org.gnome.shell schema has no history to reset.
+if gsettings list-keys org.gnome.shell | grep -qx command-history; then
+    tuna_gsettings_reset org.gnome.shell command-history ||
+        fail G-WELLBEING-PARENTAL "could not reset the run dialog's history"
+fi
+
 # Limits off again before the stand-ins go, so later gates see none.
 parental_off_mark="$(log_mark)"
 malcontent_stub SetLimitType 0
@@ -589,7 +622,7 @@ if [ -z "$PAM_ON" ]; then
 fi
 parental_lock_result="locks the screen there with a shield that takes no password and asks a parent for more time once at a time, and takes the password after the limit is released"
 [ -n "$PAM_ON" ] || parental_lock_result="(screen lock not asserted: no pam_wrapper)"
-pass G-WELLBEING-PARENTAL "over D-Bus the live shell records usage while limits are on, warns across 60 seconds, reaches the parental limit, $parental_lock_result, keeps the limit without timerd, and clears it on an extension, a policy edit or a retried call"
+pass G-WELLBEING-PARENTAL "over D-Bus the live shell records usage while limits are on, warns across 60 seconds, reaches the parental limit, $parental_lock_result, keeps the limit without timerd, clears it on an extension, a policy edit or a retried call, and runs Alt+F2 r as an ordinary command instead of restarting"
 
 # Break reminders with correct timing: a 10 s eyesight interval shows the
 # OSD countdown, then the due notice; an idle user takes the break (fade

@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
 """Unit tests for tuna-shell-blur.py: G-SHELL-BLUR-PART-STYLES' colours, and
 the judges of G-SHELL-BLUR-OSK, G-SHELL-BLUR-DIALOG, G-SHELL-BLUR-SCREENSHOT,
-G-SHELL-BLUR-RESIZE and G-SHELL-BLUR-LOCK on synthetic captures, one-pixel
-stripes behind a keyboard of opaque keys, behind a modal dialog's vignette and
-card, behind the screenshot UI's panel, behind the resize popup, and blurred on
-the lock screen."""
+G-SHELL-BLUR-RESIZE, G-SHELL-BLUR-POWER-SAVER and G-SHELL-BLUR-LOCK on
+synthetic captures, one-pixel stripes behind the bar, behind a keyboard of
+opaque keys, behind a modal dialog's vignette and card, behind the screenshot
+UI's panel, behind the resize popup, and blurred on the lock screen."""
 import importlib.util
 import re
 import unittest
@@ -406,6 +406,79 @@ class LockScreen(unittest.TestCase):
         self.assertFalse(self.verdict(on_meta=lock_meta(PIPELINE)))
         self.assertFalse(self.verdict(pipeline_meta=lock_meta()))
         self.assertFalse(self.verdict(off_meta=lock_meta(PIPELINE)))
+
+
+BAR = [0, 0, W, 32]
+# The bar's glyph-free columns while balanced; the profile's icon is new.
+BAR_COLUMNS = [x for x in range(2, W - 2) if not 300 <= x < 340]
+PROFILE_ICON = range(600, 616)
+
+
+def bar_frame(background, icon=False):
+    """The bar alone, its background background(stripe), with a clock in
+    its middle and, with icon, the power profile's icon."""
+    image = Image.new("L", (W, BAR[3]))
+    for x in range(W):
+        glyph = 304 <= x < 336 or (icon and x in PROFILE_ICON)
+        for y in range(BAR[3]):
+            value = 255 if glyph and 8 <= y < 24 else background(255 * (x % 2))
+            image.putpixel((x, y), round(value))
+    return image
+
+
+def bar_meta(region=True, others=(), popups=()):
+    return {"layers": [
+        {"namespace": "tuna-panel", "rect": BAR, "blur_region": [BAR] if region else None,
+         "popups": list(popups)},
+        {"namespace": "tuna-shell-dash", "rect": BAR, "blur_region": None}, *others]}
+
+
+def through_the_bar(backdrop):
+    return over("PANEL_TINT", (backdrop,) * 3)[0]
+
+
+BAR_OPAQUE = bar_frame(lambda _: 0, icon=True)
+BAR_BACK = bar_frame(lambda _: through_the_bar(127), icon=True)
+BAR_OVER = bar_frame(lambda _: through_the_bar(127))
+BAR_SHARP = bar_frame(through_the_bar, icon=True)
+
+
+class PowerSaver(unittest.TestCase):
+    def verdict(self, saver=BAR_OPAQUE, key_off=BAR_BACK, over=BAR_OVER,
+                saver_meta=None, key_off_meta=None, over_meta=None):
+        return shell_blur.judge_power_saver(
+            saver_meta or bar_meta(region=False), key_off_meta or bar_meta(),
+            over_meta or bar_meta(), saver, key_off, over, BAR_COLUMNS)[0]
+
+    def test_a_blur_gone_in_power_saver_and_back_after_it_passes(self):
+        self.assertTrue(self.verdict())
+
+    def test_a_region_kept_in_power_saver_fails(self):
+        self.assertFalse(self.verdict(saver_meta=bar_meta()))
+        dock = {"namespace": "tuna-dock", "rect": BAR, "blur_region": [BAR]}
+        self.assertFalse(self.verdict(saver_meta=bar_meta(region=False, others=[dock])))
+        popup = {"origin": [0, 0], "blur_region": [BAR]}
+        self.assertFalse(self.verdict(saver_meta=bar_meta(region=False, popups=[popup])))
+
+    def test_a_bar_left_translucent_in_power_saver_fails(self):
+        self.assertFalse(self.verdict(saver=BAR_BACK))
+        self.assertFalse(self.verdict(saver=BAR_SHARP))
+
+    def test_a_blur_that_stays_off_with_the_key_false_fails(self):
+        self.assertFalse(self.verdict(key_off_meta=bar_meta(region=False)))
+        self.assertFalse(self.verdict(key_off=BAR_OPAQUE))
+
+    def test_a_blur_that_stays_off_after_power_saver_fails(self):
+        self.assertFalse(self.verdict(over_meta=bar_meta(region=False)))
+        self.assertFalse(self.verdict(over=BAR_OPAQUE))
+
+    def test_sharp_stripes_behind_the_returned_bar_fail(self):
+        self.assertFalse(self.verdict(key_off=BAR_SHARP))
+        self.assertFalse(self.verdict(over=BAR_SHARP))
+
+    def test_a_missing_bar_fails(self):
+        self.assertFalse(self.verdict(saver_meta={"layers": []}))
+        self.assertFalse(self.verdict(over_meta={"layers": []}))
 
 
 if __name__ == "__main__":

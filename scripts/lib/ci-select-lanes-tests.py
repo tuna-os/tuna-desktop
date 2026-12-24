@@ -110,6 +110,10 @@ class Selection(unittest.TestCase):
                      "scripts/lib/tuna-desktop-motion-reference-tests.py",
                      "scripts/lib/tuna-desktop-motion-tests.mjs",
                      "tests/gnome-reference/desktop-motion.js",
+                     "scripts/tuna-transient-motion-reference",
+                     "scripts/lib/tuna-transient-motion-reference-tests.py",
+                     "scripts/lib/tuna-transient-motion-tests.mjs",
+                     "tests/gnome-reference/transient-motion.js",
                      "scripts/tuna-overview-transitions-reference",
                      "scripts/lib/tuna-overview-transitions-reference-tests.py",
                      "tests/gnome-reference/overview-transitions.js",
@@ -164,6 +168,12 @@ class Selection(unittest.TestCase):
         # The distiller's lane, and G-SWIPE-GNOME51's replay of the capture.
         for run in (0, 4):
             self.assertEqual(pr("tests/gnome-reference/swipe-motion-reference.json", run=run),
+                             ["desktop-proofs", "gtk-shell"])
+
+    def test_the_measured_desktop_motion_reference_runs_what_reads_it(self):
+        # The distiller's lane, and G-SCREENSHOT-FLASH-CLOCK's opacities.
+        for run in (0, 4):
+            self.assertEqual(pr("tests/gnome-reference/desktop-motion-reference.json", run=run),
                              ["desktop-proofs", "gtk-shell"])
 
     def test_shared_inputs_run_every_lane(self):
@@ -412,7 +422,9 @@ class Selection(unittest.TestCase):
             self.assertEqual(pr(path), ["gtk-shell"], path)
         self.assertEqual(pr("scripts/lib/vm_unlock_wake.py"), ["arch-package", "marlin-vm"])
         self.assertEqual(pr("scripts/lib/vm_usb_protection.py"), ["arch-package", "marlin-vm"])
+        self.assertEqual(pr("scripts/lib/vm_removable_media.py"), ["arch-package", "marlin-vm"])
         self.assertEqual(pr("scripts/lib/vm_lock_fprint.py"), ["arch-package", "marlin-vm"])
+        self.assertEqual(pr("scripts/lib/vm_lock_smartcard.py"), ["arch-package", "marlin-vm"])
         # The fprintd mock serves the nested lock proof and V-LOCK-FPRINT,
         # whichever lanes the rotation would pick.
         for run in range(len(m.ROTATION)):
@@ -420,6 +432,7 @@ class Selection(unittest.TestCase):
                              ["desktop-proofs", "gtk-shell", "arch-package", "marlin-vm"])
         self.assertEqual(pr("scripts/lib/vm_retention.py"), ["arch-package", "marlin-vm"])
         self.assertEqual(pr("scripts/lib/vm_datetime_persist.py"), ["arch-package", "marlin-vm"])
+        self.assertEqual(pr("scripts/lib/vm_focus_persist.py"), ["arch-package", "marlin-vm"])
         self.assertEqual(pr("packaging/marlin/vm-lane/tuna-vm-retention-tick.c"),
                          ["arch-package", "marlin-image", "marlin-vm"])
         # The nested GTK gates (G-*) live in the GTK shell proof; journey
@@ -458,9 +471,16 @@ class Selection(unittest.TestCase):
         for path in ("crates/compositor/src/toplevel_drag.rs", "crates/compositor/src/windows/toplevel_drag.rs"):
             self.assertIn("blur-parity", pr(path), path)
             self.assertIn("gtk-shell", pr(path), path)
+        # D-TOPLEVEL-DRAG-MONITOR needs two outputs, whatever the rotation.
+        for run in range(len(m.ROTATION)):
+            self.assertIn("hotplug", pr("crates/compositor/src/windows/toplevel_drag.rs", run=run), run)
         self.assertIn("blur-parity", pr("crates/shell-gtk/src/blur_my_shell.rs"))
         self.assertIn("blur-parity", pr("crates/shell-gtk/src/resize_popup.rs"))
         self.assertIn("blur-parity", pr("crates/compositor/src/windows/resize_popup.rs"))
+        # G-SHELL-BLUR-POWER-SAVER, beside gtk-shell's G-QS-POWER.
+        for path in ("crates/shell-gtk/src/services.rs", "scripts/lib/tuna-service-stubs.py"):
+            self.assertIn("blur-parity", pr(path, run=0), path)
+            self.assertIn("gtk-shell", pr(path, run=0), path)
         self.assertNotIn("blur-parity", pr("crates/compositor/src/occlusion.rs", run=0))
         # The real-GTK session restore gate (#1631): its harness and pinned
         # GTK build alone, and the window session code beside the code lanes.
@@ -493,6 +513,9 @@ class Selection(unittest.TestCase):
         self.assertEqual(pr("scripts/lib/vm_input_aids.py"), ["arch-package", "marlin-vm"])
         self.assertEqual(pr("packaging/marlin/vm-lane/tuna-vm-input-aids"),
                          ["arch-package", "marlin-image", "marlin-vm"])
+        self.assertEqual(pr("scripts/lib/vm_a11y_prefs.py"), ["arch-package", "marlin-vm"])
+        self.assertEqual(pr("packaging/marlin/vm-lane/tuna-vm-a11y-prefs"),
+                         ["arch-package", "marlin-image", "marlin-vm"])
         # G-IME's engine is also V-IME's, copied into the VM image.
         self.assertEqual(pr("scripts/lib/tuna-ibus-test-engine.py"),
                          ["journey", "gtk-shell", "arch-package", "marlin-vm"])
@@ -500,6 +523,9 @@ class Selection(unittest.TestCase):
         self.assertEqual(pr("packaging/marlin/vm-lane/tuna-vm-settings-probe"),
                          ["arch-package", "marlin-image", "marlin-vm"])
         self.assertEqual(pr("scripts/lib/tuna-tray-item-stub.py"),
+                         ["journey", "gtk-shell", "arch-package", "marlin-vm"])
+        # G-FOCUS-*'s targeting is also that of the V-FOCUS-* gates.
+        self.assertEqual(pr("scripts/lib/tuna-focus-points.py"),
                          ["journey", "gtk-shell", "arch-package", "marlin-vm"])
         # The goldens the nested gtk-shell proof checks are the installed V-A11Y-TREE's
         # baseline, so editing one runs both (and the core proofs a code change runs).
@@ -1078,8 +1104,15 @@ class Selection(unittest.TestCase):
             self.assertIn("drm-smoke", lanes, run)
             self.assertIn("hotplug", lanes, run)
 
+    def test_the_cursor_thread_always_runs_drm_smoke(self):
+        # #1931: D-CURSOR-STALL is its only proof against a kernel.
+        for run in range(len(m.ROTATION)):
+            lanes = pr("crates/compositor/src/drm/cursor_thread.rs", run=run)
+            self.assertIn("drm-smoke", lanes, run)
+            self.assertIn("hotplug", lanes, run)
+
     def test_the_main_loop_stall_always_runs_drm_smoke(self):
-        # #1931: only D-CURSOR-STALL-CONTROL stalls the main loop.
+        # #1931: only D-CURSOR-STALL stalls the main loop.
         for run in range(len(m.ROTATION)):
             lanes = pr("crates/compositor/src/drm/main_loop_stall.rs", run=run)
             self.assertIn("drm-smoke", lanes, run)
@@ -1974,13 +2007,14 @@ sys.exit(subprocess.run(["jq", "-r", query], input=json.dumps(page), text=True).
 
     def test_the_protocol_probe_selects_its_installed_session_lane(self):
         # V-PROTOCOL-CLIENTS runs protocol-probe in the marlin-vm integration
-        # leg; its nested gates keep every lane a compositor example selects.
+        # leg and D-TOPLEVEL-DRAG-MONITOR in hotplug; its nested gates keep
+        # every lane a compositor example selects.
         probe = "crates/compositor/examples/protocol-probe.rs"
         for run in range(len(m.ROTATION)):
             with self.subTest(run=run):
                 selected = pr(probe, run=run, size=0)
                 self.assertLessEqual(set(pr("crates/compositor/examples/unlisted.rs", run=run, size=0)), set(selected))
-                self.assertLessEqual({"gtk-shell", "arch-package", "marlin-vm"}, set(selected))
+                self.assertLessEqual({"gtk-shell", "arch-package", "marlin-vm", "hotplug"}, set(selected))
                 self.assertIn("marlin-vm", pr("packaging/marlin/vm-lane/Containerfile.protocol-clients",
                                               run=run, size=0))
 
@@ -2357,9 +2391,9 @@ class FastRequiredGate(unittest.TestCase):
                             ("pull_request", "proof-lanes"), ("merge_group", "proof-lanes")):
             self.assertEqual(evaluate(gate["name"], event, core_apps_only="", sound_gates_only=""), name, event)
 
-    def test_the_required_gate_waits_only_for_selection_and_check(self):
+    def test_the_required_gate_waits_only_for_selection_check_and_ratchet(self):
         gate = self.jobs["pr-gate"]
-        self.assertEqual(set(gate["needs"]), {"select-lanes", "check", "check-scripts", "check-lint"})
+        self.assertEqual(set(gate["needs"]), {"select-lanes", "check", "check-scripts", "check-lint", "ratchet"})
         self.assertNotIn("pr-gate", {need for job in self.jobs.values() for need in
                                      ([job["needs"]] if isinstance(job.get("needs"), str) else job.get("needs", []))})
         self.assertLessEqual(gate["timeout-minutes"], 5)
@@ -2390,6 +2424,23 @@ class FastRequiredGate(unittest.TestCase):
             for name in ("select-lanes", "check", "check-scripts", "check-lint"):
                 for result in ("failure", "cancelled", "skipped"):
                     self.assertFalse(passes(**{name: result}), f"{gate} passes with {name} {result}")
+
+    @unittest.skipUnless(__import__("shutil").which("jq"), "the gate expression runs under jq")
+    def test_the_required_gate_holds_a_red_ratchet(self):
+        # Two pull requests can exceed a budget together (#2744), so a merge
+        # group must run Ratchet. A pull request may leave it unselected.
+        job = self.jobs["pr-gate"]
+        expression = re.search(r"jq -e '([^']+)'", job["steps"][0]["run"]).group(1)
+        for event in ("pull_request", "merge_group"):
+            for result in ("success", "failure", "cancelled", "skipped"):
+                results = {name: {"result": "success", "outputs": {}} for name in job["needs"]}
+                results["ratchet"]["result"] = result
+                passed = subprocess.run(["jq", "-e", expression], input=json.dumps(results), text=True,
+                                        capture_output=True,
+                                        env={**os.environ, "GITHUB_EVENT_NAME": event}).returncode == 0
+                with self.subTest(event=event, result=result):
+                    self.assertEqual(passed, result == "success" or (event, result) == ("pull_request", "skipped"))
+
 
 class ScheduleGate(unittest.TestCase):
     """The nightly skips a commit whose full battery already passed (#2105)."""
@@ -2486,7 +2537,7 @@ class ScheduleGate(unittest.TestCase):
         for event in FastRequiredGate.EVENTS:
             expected = self.started(event)
             self.assertLessEqual({"journey", "gtk-shell", "marlin-vm", "arch-package", "parity-ledger"}, expected)
-            self.assertEqual("ratchet" in expected, event == "pull_request")
+            self.assertEqual("ratchet" in expected, event in ("pull_request", "merge_group"))
             for result in ("failure", "cancelled", "skipped"):
                 with self.subTest(event=event, gate=result):
                     self.assertEqual(expected - self.started(event, gate=result), set())

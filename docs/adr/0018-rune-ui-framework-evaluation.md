@@ -1,6 +1,6 @@
 # ADR 0018: Rune does not replace GTK4 and libadwaita in the shell
 
-- Status: Superseded by [ADR 0026](0026-rune-shell.md) for the shell and the
+- Status: Superseded by [ADR 0027](0027-rune-shell.md) for the shell and the
   Rune dependency: the owner decided that the shell moves to Rune (#2569). The
   toolkit-neutral applet contract below still holds
 - Date: 2026-12-23

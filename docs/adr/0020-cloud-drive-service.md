@@ -1,7 +1,8 @@
 # ADR 0020: One cloud drive service, with a replaceable engine
 
 - Status: Accepted for the contract, mock, record store, new local files,
-  WebDAV engine, schedule and Nextcloud account slices, as directed on
+  WebDAV engine, schedule, Nextcloud account and account change slices, as
+  directed on
   [#1977](https://github.com/tuna-os/tuna-desktop/issues/1977). The mechanism is
   revisable, and the D-Bus contract is unstable until a service ships.
 - Date: 2026-12-23. First numbered 0017, which the Google Drive ADR keeps.
@@ -56,9 +57,11 @@ interface `org.tuna.CloudDrive1`. Paths are absolute local paths in UTF-8.
 | `ListVersions` | `s → a(sxt)` | The file's earlier versions, newest first: opaque id, modified in Unix seconds, size in bytes |
 | `GetStatus` | `() → su` | The state over all drives, and how many files are syncing or waiting for a sync |
 | `SetPaused` | `b → ()` | Pause or resume syncing on all drives |
+| `GetPauseReason` | `() → s` | `user`, `metered` or `power-saver`, or empty if not paused |
 | `ItemStateChanged` (signal) | `ss` | Path, new state |
 | `ConflictCreated` (signal) | `ss` | Path of the file, path of the conflict copy |
 | `StatusChanged` (signal) | `su` | What `GetStatus` now returns |
+| `PauseReasonChanged` (signal) | `s` | What `GetPauseReason` now returns |
 
 Errors are `org.tuna.CloudDrive.Error.` followed by `InvalidPath`, `NotFound`,
 `UnsyncedChanges`, `NoWebUrl`, `NoVersions`, `WebOnly`, `Offline` or `Failed`. `Pin`,
@@ -211,9 +214,11 @@ external program. It has been tested only against the small server in
   server that ignores the conditional headers is not safe, and the engine cannot
   tell. An empty folder made for an upload that then fails stays.
 
-**Accounts.** `accounts::open` opens a drive for each Nextcloud account in GOA, for
-`service::serve`. Only the tests call it so far. It comes before a file watch,
-which only shortens a delay: without accounts the service has no drive at all.
+**Accounts.** `accounts::follow` gives a running service a drive for each
+Nextcloud account in GOA and follows their changes. `accounts::open` reads them
+once, with the same checks. Only the tests call them so far. They come before a
+file watch, which only shortens a delay: without accounts the service has no drive
+at all.
 
 - *Which accounts.* Those of the provider type `owncloud` with the Files
   interface and `FilesDisabled` false. Others are not drives and are not
@@ -249,13 +254,42 @@ which only shortens a delay: without accounts the service has no drive at all.
 - *Disabled or removed.* The account is not opened. Its folder, store and
   remembered name stay, so no local change is lost, and it goes on where it was
   when it is enabled again.
+- *Changes.* `follow` subscribes to GOA's signals, then lists the accounts. A signal
+  that an object, a property or the owner of GOA's name changed only leads to a new
+  listing, half a second later for all signals up to then. What it says about an
+  account is not used, and signals from any other sender are ignored.
+  - An account with the same ID, address and user name keeps its drive, and its
+    password is not asked for again.
+  - An account that is gone, switched off, needs attention or accepts any
+    certificate is closed. Its folder is no longer listed or counted in the overall
+    status, calls about its paths give `InvalidPath`, and no signal about its files
+    follows. A sync that is running ends after its current file. Nothing on disk
+    is deleted or moved.
+  - An account that can be used again gets its old folder and store. If the
+    address or user name changed, the drive is closed and opened again, and the
+    store is rejected as above, so the local files are held.
+  - Two drives never share a folder or store. If the old one is still finishing a
+    file or a call, the new one waits until it is gone. This and a password that is
+    slow to come delay no other account.
+  - If a listing fails or GOA leaves the bus, all drives stay as they are, and the
+    accounts are listed again when GOA is back. After the first listing the service
+    does not start GOA itself.
+  - A damaged `folders.json` opens nothing new, and closes nothing that GOA still
+    lists as usable.
+  - A folder added while the service is paused starts paused. The pause is kept
+    without any folder too.
 - Limits:
-  - Accounts are read once, at the start. A change needs a restart of the service.
+  - Nothing asks about unsynced changes when an account is disabled or removed. They
+    simply stay on disk.
+  - No signal tells that the folders changed. `StatusChanged` comes only if the
+    overall status is another one then.
+  - An account that could not be opened, for example without a password, is tried
+    again only at the next change in GOA, not on a timer. So is a failed listing.
   - An account that is added again gets a new ID from GOA, and so a new folder.
   - If the address or user name of an account changes, its store no longer counts
     as its own, and its local files are held. Nothing asks about them yet.
-  - GOA may wait for the user to unlock the keyring, and the other accounts wait
-    with it. The caller must set a method timeout on the connection.
+  - GOA may wait for the user to unlock the keyring. With `open` the other accounts
+    wait with it. The caller must set a method timeout on the connection.
   - Tested only against a stand-in for GOA and the WebDAV test server, **not
     against a real GOA or a real Nextcloud**.
 
@@ -363,7 +397,8 @@ Later slices of #1979:
   error until a later sync gets through without such a failure.
 - `StatusChanged` is sent only if the state or the number differs from the last
   one sent, or, for the first, from that at the start. The service checks after
-  each file event, at the end of each call about a file, and after `SetPaused`.
+  each file event, at the end of each call about a file, after `SetPaused` and
+  when an automatic pause starts or ends.
 - `SetPaused` does not wait for a transfer, and repeating a value is not an
   error. While paused, a sync contacts no engine, and says so in
   `SyncReport::paused`. A sync that is running finishes its current file and
@@ -372,14 +407,43 @@ Later slices of #1979:
 - `SetPaused(false)` after a pause starts a sync at once, if the service syncs
   by itself (below).
 - Limit: the pause is kept in memory only, so it ends with the service.
+- *Automatic pause.* `service::follow_conditions` makes the service pause by itself
+  on a metered connection and in power-saver mode. The policy is in the service,
+  so it also holds without the shell. `serve` alone follows nothing.
+  - The reasons are `user`, `metered` and `power-saver`. Syncing is paused while a
+    person paused it, or while an automatic reason applies that is not overridden.
+    `GetPauseReason` gives the first that applies, in that order. The state is
+    `paused` for each of them.
+  - An automatic pause acts like one by a person: explicit requests still work, and
+    its end starts one sync at once. A change from one reason to another starts none.
+  - `SetPaused(false)` ends a person's pause and overrides the automatic reasons that
+    apply at that moment, each until it ends. So the next metered connection pauses
+    again, and so does a reason that starts later. If nothing applies, nothing is
+    stored.
+  - `PauseReasonChanged` is sent only if the reason differs from the last one sent;
+    at the start there is none. Neither member names a network or an account.
+  - Metered is `Metered` of NetworkManager with the value yes or guessed yes. Power
+    saver is `ActiveProfile` of the power profiles service with the value
+    `power-saver`, read from `org.freedesktop.UPower.PowerProfiles`, or from
+    `net.hadess.PowerProfiles` if the first gives no value.
+  - Changes are followed by signals, which count only from the owner of the name. No
+    service is started. One that is absent, leaves, does not answer within 2 seconds
+    or answers with a wrong type pauses nothing, and nothing is logged.
+  - It returns after the first read and must be called before `start_syncing`, so that
+    no first sync runs on a metered connection. Dropping its handle ends the
+    automatic pauses.
+  - Limits: a sync that is running finishes its current file on the metered
+    connection. Tested only against stand-ins, **not against a real NetworkManager
+    or power profiles service**.
 
 **When a sync runs.** `service::start_syncing` makes a service sync its drives by
 itself, on a timer. `serve` alone starts nothing. The timer comes before a file
 watch because a watch cannot see remote changes, so a timer is needed anyway.
 
-- Each drive has a thread of its own, so a slow drive does not delay another and
-  no sync runs on a D-Bus thread. The first sync runs at once. The next is due a
-  delay after the last one ended, so syncs of a drive never overlap or queue up.
+- Each drive has a thread of its own, also one that is added later, so a slow drive
+  does not delay another and no sync runs on a D-Bus thread. The first sync runs at
+  once. The next is due a delay after the last one ended, so syncs of a drive never
+  overlap or queue up.
 - The delay is 20 times what the last sync took, at least 5 minutes and at most
   1 hour, because each sync reads and hashes every file in the folder.
 - After a sync that failed, or in which a file failed, the delay is twice the one
@@ -401,8 +465,8 @@ watch because a watch cannot see remote changes, so a timer is needed anyway.
   - A file that an app saves in parts may be uploaded half-written, and again by
     a later sync.
 
-**Shell integration (#1978).** The Quick Settings tile uses this; items 3
-and 4 are later slices, in order:
+**Shell integration (#1978).** The Quick Settings tile uses this. The
+rest of item 3, and item 4, are later slices, in order:
 
 1. Done: a "Cloud Drives" tile in Quick Settings, with Pause/Resume and Open
    folder (`crates/shell-gtk/src/cloud_drives.rs`). It is hidden while no service
@@ -418,8 +482,12 @@ and 4 are later slices, in order:
    them. An error is told once, until everything is up to date or the service
    leaves. Limits: a conflict signalled while the shell is not running is not
    shown, and an error names no file or drive. Proved like the tile.
-3. Automatic pause on metered connections and in power-saver mode, with an
-   override, and the reason shown in the row.
+3. Automatic pause on metered connections and in power-saver mode:
+   - Done in the service, with an override and the reason over D-Bus (Overall status
+     and pause, above). The tile already shows such a pause as paused, and its click
+     overrides it.
+   - Next: the tile shows the reason ("Paused on metered connection", "Paused in
+     power saver"), proved in the nested shell.
 4. Remote search and Recent, once a real engine and GOA accounts exist. Search
    is served as `org.gnome.Shell.SearchProvider2`, which the shell already
    queries asynchronously with a deadline (`crates/shell-gtk/src/providers.rs`),
@@ -428,17 +496,18 @@ and 4 are later slices, in order:
 
 **So far.** `crates/clouddrive` is a library with the contract, the `Engine`
 trait, the sync core with its store and its scan for new local files, the timer
-that syncs the drives, the WebDAV engine, and the drives for Nextcloud accounts,
-tested against an in-memory remote, a WebDAV test server and a stand-in for GOA.
+that syncs the drives, the automatic pause, the WebDAV engine, and the drives for
+Nextcloud accounts, which follow GOA while the service runs, tested against an
+in-memory remote, a WebDAV test server and a stand-in for GOA.
 The Files menu plugin has Open in Browser and Copy Link.
 Nothing is installed or started. A placeholder is a record and an explicit
 open call, not a file on disk.
 
 **Next slices**, in order:
 
-1. Accounts that change while the service runs, including asking about unsynced
-   changes when one is disabled, and about held local files.
-2. A service binary with its user unit, not enabled by default.
+1. A service binary with its user unit, not enabled by default.
+2. Asking about unsynced changes when an account is disabled, and about held local
+   files.
 3. A file watch that wakes the timer, so that a local change syncs soon.
 4. Placeholders on disk, and the document portal.
 5. Installing the Files menu plugin with the service, emblems and conflict
@@ -521,12 +590,15 @@ For the service itself:
 - `crates/clouddrive/tests/store.rs`: restarts, rejected and out-of-date
   stores, held local files and when they are downloaded, and failed saves.
 - `crates/clouddrive/src/schedule.rs`: the delays and their limits.
+- `crates/clouddrive/src/pause.rs`: the reasons of a pause, their order and when an
+  override ends.
 - `crates/clouddrive/tests/contract.rs`: the interface on a private bus.
   CI records it as `G-CLOUDDRIVE-PLACEHOLDER`, `G-CLOUDDRIVE-PIN`,
   `G-CLOUDDRIVE-CONFLICT`, `G-CLOUDDRIVE-RESTART`, `G-CLOUDDRIVE-NEWFILE`,
   `G-CLOUDDRIVE-WEB-URL`, `G-CLOUDDRIVE-VERSIONS`, `G-CLOUDDRIVE-WEB-ONLY`,
   `G-CLOUDDRIVE-FILES-MENU`, `G-CLOUDDRIVE-WEBDAV`, `G-CLOUDDRIVE-STATUS`,
-  `G-CLOUDDRIVE-SCHEDULE` and `G-CLOUDDRIVE-ACCOUNT` for ledger row
+  `G-CLOUDDRIVE-SCHEDULE`, `G-CLOUDDRIVE-AUTO-PAUSE`, `G-CLOUDDRIVE-ACCOUNT` and
+  `G-CLOUDDRIVE-ACCOUNT-LIVE` for ledger row
   [P-EX-CLOUDDRIVE](../parity/P-EX-CLOUDDRIVE.md). The Files menu test runs the
   plugin's own functions with PyGObject; only the launcher and the clipboard are
   stand-ins.
@@ -539,6 +611,9 @@ For the service itself:
   across restarts, refusals and failures, and that nothing private is told,
   against the stand-in for GOA in
   `crates/clouddrive/tests/support/goa.rs`.
+- `crates/clouddrive/tests/follow.rs`: accounts that change while the service runs,
+  also during a transfer, a pause and a password question, a restart of GOA, and
+  signals from another sender, against the same stand-in.
 - `crates/clouddrive/tests/webdav.rs`: the WebDAV engine under a drive, against
   the test server.
 - Open: a real GOA and Nextcloud, OneDrive and Google Drive, the menu in a

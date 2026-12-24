@@ -77,6 +77,10 @@ class Selection(unittest.TestCase):
                      ".github/workflows/session-restore-journey.yml"):
             with self.subTest(path=path):
                 self.assertIn("corral-tools", m.select([path]))
+        # The identity journey (#1547) runs test_corral_identity_journey.py.
+        for path in ("scripts/tuna-corral-identity-journey", "scripts/lib/identity_guest.py"):
+            with self.subTest(path=path):
+                self.assertIn("corral-tools", m.select([path]))
         self.assertIn("actions-security", m.select([".github/workflows/fuzz.yml"]))
         self.assertIn("fuzz", m.select([".github/workflows/fuzz.yml"]))
         self.assertIn("fuzz", m.select(["crates/ipp/src/lib.rs"]))
@@ -102,6 +106,11 @@ class WorkflowSync(unittest.TestCase):
 
     def test_callers_run_on_pull_requests_when_selected(self):
         for name, job in self.callers.items():
+            selected = ("github.event_name == 'pull_request' && "
+                        f"contains(fromJSON(needs.select-lanes.outputs.workflows), '{name}')")
+            if name == "ratchet":
+                # Every merge group counts too (#2744).
+                selected = f"(github.event_name == 'merge_group' || {selected})"
             with self.subTest(job=name):
                 self.assertEqual(job["needs"], "select-lanes")
                 # zizmor wants the self-repository syntax, as for ci-tool.
@@ -111,8 +120,7 @@ class WorkflowSync(unittest.TestCase):
                     # Not the implicit success(), which a failed schedule
                     # gate above select-lanes would fail (#2105).
                     "${{ !cancelled() && needs.select-lanes.result == 'success' && "
-                    "github.event_name == 'pull_request' && "
-                    f"contains(fromJSON(needs.select-lanes.outputs.workflows), '{name}') }}}}")
+                    f"{selected} }}}}")
                 self.assertIn(name, self.jobs["ci-gate"]["needs"])
 
     def test_select_lanes_outputs_the_selection(self):

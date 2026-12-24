@@ -73,7 +73,7 @@ use wayland_protocols::xdg::foreign::zv2::client::{
 };
 use wayland_protocols::xdg::shell::client::{
     xdg_surface::{self, XdgSurface},
-    xdg_toplevel::XdgToplevel,
+    xdg_toplevel::{self, XdgToplevel},
     xdg_wm_base::{self, XdgWmBase},
 };
 use wayland_protocols::xdg::system_bell::v1::client::xdg_system_bell_v1::XdgSystemBellV1;
@@ -109,6 +109,8 @@ struct Client {
     drag: DragLog,
     /// Order of presentation vs frame-callback events received.
     event_order: Vec<&'static str>,
+    /// The last xdg_toplevel configure: its size, and whether maximized.
+    configured: Option<((i32, i32), bool)>,
 }
 
 impl Dispatch<WlCallback, ()> for Client {
@@ -184,6 +186,30 @@ impl Dispatch<XdgSurface, ()> for Client {
     ) {
         if let xdg_surface::Event::Configure { serial } = event {
             surface.ack_configure(serial);
+        }
+    }
+}
+
+impl Dispatch<XdgToplevel, ()> for Client {
+    fn event(
+        state: &mut Self,
+        _: &XdgToplevel,
+        event: xdg_toplevel::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        if let xdg_toplevel::Event::Configure {
+            width,
+            height,
+            states,
+        } = event
+        {
+            let maximized = (xdg_toplevel::State::Maximized as u32).to_ne_bytes();
+            state.configured = Some((
+                (width, height),
+                states.as_chunks::<4>().0.contains(&maximized),
+            ));
         }
     }
 }
@@ -344,7 +370,6 @@ wayland_client::delegate_noop!(Client: WpViewport);
 wayland_client::delegate_noop!(Client: ignore WlCompositor);
 wayland_client::delegate_noop!(Client: ignore WlSurface);
 wayland_client::delegate_noop!(Client: ignore WlSeat);
-wayland_client::delegate_noop!(Client: ignore XdgToplevel);
 wayland_client::delegate_noop!(Client: ignore WpFifoManagerV1);
 wayland_client::delegate_noop!(Client: ignore WpFifoV1);
 wayland_client::delegate_noop!(Client: ignore WpCommitTimingManagerV1);
@@ -1558,7 +1583,11 @@ fn shell_read(shell: &mut UnixStream) -> Message {
     let len = u32::from_le_bytes([frame[0], frame[1], frame[2], frame[3]]) as usize;
     frame.resize(4 + len, 0);
     shell.read_exact(&mut frame[4..]).unwrap();
-    decode_frame(&frame).unwrap()
+    match decode_frame(&frame).unwrap() {
+        // Every greeted peer gets it; tests/control_features.rs covers it.
+        Message::Features { .. } => shell_read(shell),
+        message => message,
+    }
 }
 
 /// Nothing more waits for the shell.
@@ -3081,7 +3110,23 @@ struct ManagedDrag {
 
 impl ManagedDrag {
     fn start(layout: WindowLayout, press: (i32, i32)) -> Self {
+        Self::start_beside(layout, press, &[])
+    }
+
+    /// [`start`](Self::start) on the 1280x800 output at the origin, with
+    /// `others` placed around it.
+    fn start_beside(
+        layout: WindowLayout,
+        press: (i32, i32),
+        others: &[Rectangle<i32, Logical>],
+    ) -> Self {
         let (mut comp, mut manager) = compositor();
+        for (index, rect) in others.iter().enumerate() {
+            let name = format!("other-{index}");
+            comp.state.add_output(&name, None, rect.size.w, rect.size.h);
+            comp.state
+                .set_output_location(&name, (rect.loc.x, rect.loc.y));
+        }
         let mut d = dragger(&mut comp, &mut manager);
         let (tabs, role, id) = shown_window(&mut comp, &mut manager, &mut d, "tabs");
         let floating = manager.geometry(id).unwrap();
@@ -3216,6 +3261,24 @@ impl ManagedDrag {
             (rect.loc.x + hotspot.0, rect.loc.y + hotspot.1),
             (self.press.0 + dx, self.press.1 + dy),
             "the pointer keeps its proportion of the frame"
+        );
+    }
+
+    /// Move the pointer to `x`, 30 px below the top of `output`'s work
+    /// area, which the maximized window must fill from then on. The case
+    /// goes on as if it had been pressed there.
+    fn cross(&mut self, output: Rectangle<i32, Logical>, x: i32) {
+        let work = work_area_of(output);
+        self.d.peer.client.configured = None;
+        self.press = (x, work.loc.y + 30);
+        self.managed = work;
+        self.floating.loc = work.loc;
+        self.travel(0, 0);
+        self.assert_held("on the output the pointer entered");
+        assert_eq!(
+            self.d.peer.client.configured,
+            Some(((work.size.w, work.size.h), true)),
+            "the client is told its new maximized size"
         );
     }
 
@@ -3506,6 +3569,162 @@ fn toplevel_drag_ending_before_the_threshold_keeps_the_layout() {
         case.release();
         case.assert_restores();
     }
+}
+
+/// The output [`compositor`] makes, and a smaller one on its right.
+fn first_output() -> Rectangle<i32, Logical> {
+    Rectangle::new((0, 0).into(), (1280, 800).into())
+}
+
+fn second_output() -> Rectangle<i32, Logical> {
+    Rectangle::new((1280, 0).into(), (1024, 600).into())
+}
+
+/// What a maximized window fills on `output`: all below the top bar.
+fn work_area_of(output: Rectangle<i32, Logical>) -> Rectangle<i32, Logical> {
+    let top = tuna_compositor::windows::WORK_AREA_TOP;
+    Rectangle::new(
+        (output.loc.x, output.loc.y + top).into(),
+        (output.size.w, output.size.h - top).into(),
+    )
+}
+
+/// A window maximized on the first output and held 20 px below its top,
+/// with the second output beside it.
+fn held_beside_second() -> ManagedDrag {
+    let case = ManagedDrag::start_beside(WindowLayout::Maximized, (300, 20), &[second_output()]);
+    assert_eq!(case.managed, work_area_of(first_output()));
+    case
+}
+
+/// Mutter's update_move takes a window that is still maximized to the
+/// output whose work area has the pointer in its top 48 px, its restore
+/// rectangle at that work area's origin; back again and on to a third too.
+#[test]
+fn toplevel_drag_moves_a_maximized_window_to_the_output_the_pointer_enters() {
+    let mut case = held_beside_second();
+    case.travel(979, 10);
+    case.assert_held("on the last column of its own output");
+    case.cross(second_output(), 1280);
+    assert_eq!(case.manager.preferred_output(case.id), Some("other-0"));
+    case.travel(500, 5);
+    case.assert_held("further along the second output");
+    case.release();
+    case.assert_held("dropped on the second output");
+    case.assert_restores();
+
+    let third = Rectangle::new((-800, 0).into(), (800, 700).into());
+    let mut case = ManagedDrag::start_beside(
+        WindowLayout::Maximized,
+        (300, 20),
+        &[second_output(), third],
+    );
+    case.cross(second_output(), 1400);
+    case.cross(first_output(), 1279);
+    assert_eq!(case.manager.preferred_output(case.id), Some("tuna-0"));
+    case.cross(third, -1);
+    assert_eq!(case.manager.preferred_output(case.id), Some("other-1"));
+    case.escape();
+    case.assert_held("after Escape on the third output");
+    case.assert_restores();
+
+    // Narrower than the restored window, which reaches into the next one.
+    let narrow = Rectangle::new((1280, 0).into(), (150, 600).into());
+    let next = Rectangle::new((1430, 0).into(), (1024, 600).into());
+    let mut case = ManagedDrag::start_beside(WindowLayout::Maximized, (300, 20), &[narrow, next]);
+    case.cross(narrow, 1300);
+    case.travel(20, 47);
+    case.assert_held("on the narrow output");
+    case.travel(20, 48);
+    case.assert_freed(20, 48);
+}
+
+/// Only the top 48 px of the other work area take the window: it enters
+/// this output, which reaches 300 px higher, far below them.
+#[test]
+fn toplevel_drag_keeps_a_maximized_window_when_the_pointer_enters_an_output_lower_down() {
+    let higher = Rectangle::new((1280, -300).into(), (1024, 900).into());
+    let mut case = ManagedDrag::start_beside(WindowLayout::Maximized, (300, 20), &[higher]);
+    case.travel(1100, 47);
+    case.assert_held("320 px below the top of the other work area");
+    case.travel(1100, 48);
+    case.assert_freed(1100, 48);
+
+    // The band is 48 px: its last row takes the window, the next does not.
+    for (below, taken) in [(47, true), (48, false)] {
+        let lower = Rectangle::new((1280, 20 - below).into(), (1024, 900).into());
+        let mut case = ManagedDrag::start_beside(WindowLayout::Maximized, (300, 20), &[lower]);
+        case.travel(1100, 0);
+        if taken {
+            case.managed = work_area_of(lower);
+        }
+        case.assert_held("at the edge of the band");
+    }
+}
+
+/// The 48 px that free the window count from where it crossed, and it is
+/// freed with the pointer at its proportion of the new frame.
+#[test]
+fn toplevel_drag_counts_the_travel_from_the_crossing() {
+    for travel in [48i32, -48] {
+        let mut case = held_beside_second();
+        case.travel(500, 25);
+        case.cross(second_output(), 1900);
+        case.travel(-60, travel - travel.signum());
+        case.assert_held("47 px from the crossing");
+        case.travel(-60, travel);
+        case.assert_freed(-60, travel);
+        case.travel(-200, 200);
+        case.assert_freed(-200, 200);
+        case.release();
+        case.assert_freed(-200, 200);
+    }
+}
+
+/// Escape leaves the window on the output it was taken to, also after it
+/// came loose there.
+#[test]
+fn toplevel_drag_escape_keeps_the_output_a_maximized_window_moved_to() {
+    for freed in [false, true] {
+        let mut case = held_beside_second();
+        case.cross(second_output(), 1700);
+        if freed {
+            case.travel(30, 120);
+            case.assert_freed(30, 120);
+        }
+        case.escape();
+        case.assert_held("after Escape");
+        case.travel(-1000, 0);
+        case.assert_held("no longer attached");
+        case.release();
+        case.assert_restores();
+    }
+}
+
+/// Only a maximized window jumps: a tiled one, or one made fullscreen
+/// while held, stays where its layout put it.
+#[test]
+fn toplevel_drag_moves_no_tiled_or_fullscreen_window_to_another_output() {
+    let mut case = ManagedDrag::start_beside(
+        WindowLayout::Tiled(TileSide::Right),
+        (620, 20),
+        &[second_output()],
+    );
+    case.travel(47, 0);
+    assert!(case.press.0 + 47 >= second_output().loc.x);
+    case.assert_held("on the second output, 47 px from the press");
+    case.travel(48, 0);
+    case.assert_freed(48, 0);
+
+    let mut case = held_beside_second();
+    case.role.set_fullscreen(None);
+    case.pump();
+    case.travel(1100, 0);
+    assert_eq!(
+        case.manager.window_layout(case.id),
+        Some(WindowLayout::Fullscreen)
+    );
+    assert_eq!(case.manager.geometry(case.id), Some(first_output()));
 }
 
 /// Mutter's two errors: a source takes one toplevel drag, and a toplevel

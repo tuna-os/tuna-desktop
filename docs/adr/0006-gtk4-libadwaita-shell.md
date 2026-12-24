@@ -2,7 +2,7 @@
 
 - Status: Decided (spike landed as `tuna-shell-gtk`; migration tracked per surface);
   amended 2026-11-20: the `tuna-shell-host` fallback shell is retired;
-  amended 2026-12-24: the shell moves to Rune ([0026](0026-rune-shell.md)).
+  amended 2026-12-24: the shell moves to Rune ([0027](0027-rune-shell.md)).
   This record holds until that switch
 - Date: 2026-10-01
 - Owner: project

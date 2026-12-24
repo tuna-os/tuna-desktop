@@ -105,15 +105,23 @@ class Guest:
             raise RuntimeError(f'guest command failed ({code}): {script[:200]}: {err[-400:]}')
         return out
 
-    def goa(self, *argv):
-        """goa_matrix_guest.py in the user's session; its JSON answer."""
-        helper = shlex.quote(GUEST_HELPER.read_text())
-        script = f'python3 -c {helper} {" ".join(shlex.quote(a) for a in argv)}'
-        code, out, err = self.sh(script, user=True, timeout=180)
+    def helper(self, path, *argv, input=None):
+        """A Python guest helper in the user's session; its JSON answer.
+        Secrets go in `input` (its stdin): argv shows in the process list."""
+        source = shlex.quote(path.read_text())
+        script = f'python3 -c {source} {" ".join(shlex.quote(a) for a in argv)}'
+        code, out, err = self.sh(script, user=True, timeout=180, input=input)
         try:
             return json.loads(out.splitlines()[-1])
         except (ValueError, IndexError):
-            raise RuntimeError(f'goa helper {argv[0]} failed ({code}): {out[-300:]} {err[-600:]}')
+            raise RuntimeError(f'{path.name} {argv[0]} failed ({code}): {out[-300:]} {err[-600:]}')
+
+    def goa(self, *argv):
+        return self.helper(GUEST_HELPER, *argv)
+
+    def booted_digest(self):
+        return self.out('bootc status --format=json | python3 -c "import json,sys; '
+                        'print(json.load(sys.stdin)[\'status\'][\'booted\'][\'image\'][\'imageDigest\'])"')
 
     def corral(self, argv, timeout=120):
         """Corral with retries when it fails before it acts: its cluster
@@ -377,9 +385,7 @@ class Journey:
             check('the image carries the Matrix provider', lib not in ('', '0'), f'{lib} client_uri strings')
             self.receipt['image_os_release'] = g.out('grep -E "^(IMAGE_VERSION|VERSION|BUILD_ID|PRETTY_NAME)=" '
                                                       '/usr/lib/os-release || true').splitlines()
-            self.receipt['booted_digest'] = g.out(
-                'bootc status --format=json | python3 -c "import json,sys; '
-                'print(json.load(sys.stdin)[\'status\'][\'booted\'][\'image\'][\'imageDigest\'])"')
+            self.receipt['booted_digest'] = g.booted_digest()
 
         def session(check):
             if g.seat_session() is None:
@@ -554,8 +560,12 @@ class Journey:
             ('refresh', 'Expired token: GetAccessToken refreshes and rotates', refresh),
             ('remove', 'Removing the account in Settings revokes the device', remove),
         ]
+        if a.keep_account:
+            steps = [step for step in steps if step[0] != 'remove']
         for sid, title, action in steps:
             self.step(sid, title, action)
+        if a.keep_account:
+            self.receipt['account_kept'] = self.account is not None
         s.logout_observer()
         self.receipt['unconfirmed_input_events'] = g.unconfirmed
         self.receipt['finished'] = now()
@@ -585,6 +595,8 @@ def main():
     p.add_argument('--browser-input', **seq)
     p.add_argument('--after-browser-input', **seq)
     p.add_argument('--remove-input', **seq)
+    p.add_argument('--keep-account', action='store_true',
+                   help='leave out the remove step: the VM stays signed in, as tuna-corral-identity-journey needs')
     p.add_argument('--browser-process', default='firefox')
     p.add_argument('--manual-browser', action='store_true', help='wait for a person to finish the sign-in page')
     p.add_argument('--settle', type=float, default=4)

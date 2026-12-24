@@ -1,6 +1,9 @@
 # ADR 0023: Pairing handshake for remote assistance
 
-- Status: Proposed; needs a security review before any code
+- Status: Accepted, with the changes the
+  [security review on #1825](https://github.com/tuna-os/tuna-desktop/issues/1825#issuecomment-8017362730)
+  required. The pull requests for delivery steps 2 and 3 each need a security review of their code
+  before they merge
 - Date: 2026-12-23
 - Owner: project
 - Related: [#1825](https://github.com/tuna-os/tuna-desktop/issues/1825),
@@ -9,9 +12,10 @@
   [ADR 0010](0010-same-uid-trusted-identity.md) (same-user trust limits),
   [design](../design/remote-assist.md)
 
-Nothing here is implemented. Facts about crates and specifications were read on 2026-12-23 from
-crates.io, the published crate source, the RFC Editor, the IETF datatracker and the Arch, Fedora
-and nixpkgs package data. *(to verify)* marks what was not checked.
+Nothing here is implemented. The review was done by Claude at the maintainer's request; it is
+[not an independent audit by a person](#security-review). Facts about crates and specifications were
+read on 2026-12-23 from crates.io, the published crate source, the RFC Editor, the IETF datatracker
+and the Arch, Fedora and nixpkgs package data. *(to verify)* marks what was not checked.
 
 ## Context and threat model
 
@@ -56,23 +60,29 @@ through, and a short string also needs a commitment step to resist a man in the 
 |---|---|---|---|---|---|
 | `spake2` | 0.4.0 (2023-07-28); 0.5.0-pre.0 (2026-01-25) | MIT OR Apache-2.0 | States it was never audited | No | No: an older variant. Its M and N are not RFC 9382's edwards25519 values, and its transcript encoding differs. It links draft 10 and says it is "probably not constant-time" |
 | `pake-cpace` | 0.1.8 (2026-12-10) | ISC | Says nothing | No | No: an older variant. It links `draft-haase-cpace-01`, and its domain strings and hash inputs differ from draft 21 |
-| `pakery-cpace` with `pakery-crypto` | 0.6.2 (2026-10-26) | MIT OR Apache-2.0 | Repository states it is not independently audited | No | States draft 21 for ristretto255, though one line of its crate documentation still says draft 18. The repository's tests carry the draft's B.3 vectors; the generator, K and session key values match the draft's text, but the tests were not run here |
+| `pakery-cpace` with `pakery-crypto` | 0.6.2 (2026-10-26) | MIT OR Apache-2.0 | Repository states it is not independently audited | No | States draft 21 for ristretto255, though one line of its crate documentation still says draft 18. The repository's tests carry the draft's B.3 vectors; the generator, K and session key values match the draft's text. The security review ran the vectors through the crate's public API, and they match |
 | `opaque-ke` | 4.0.1 (2025-11-03); 5.0.0-pre.0 (2026-11-13) | Apache-2.0 OR MIT | Yes: NCC Group, June 2021, on 0.5.0, with fixes in 1.2.0. Later releases are not covered by that statement | Yes, as part of its key exchange | States it is based on RFC 9807; conformance *(to verify)* |
 
-## Decision (proposed)
+## Decision
 
 **Use CPace**, in initiator/responder mode, with ristretto255 and SHA-512, over the normalised
 code. Then confirm the key in both directions, then have each p2panda identity key sign the
 transcript. We design no new primitive.
 
-The proposed crate is `pakery-cpace`: of the balanced candidates checked, only it targets the
-current text. It is young (first released 2026-03), little used and unaudited, so the review must
-read its CPace and ristretto255 code, and we pin the exact version. If the review rejects it, the
+The crate is `pakery-cpace`: of the balanced candidates checked, only it targets the
+current text. It is young (first released 2026-03), little used and unaudited, so the review read
+its CPace and ristretto255 code, and we pin the exact version. If it has to be replaced, the
 fallback is another implementation that passes the draft's vectors, not one of the older variants.
 
+`crates/assist` also states `curve25519-dalek` 5.1.0 as its minimum. `pakery-crypto` allows 5.0.0,
+which has [RUSTSEC-2026-0620](https://rustsec.org/advisories/RUSTSEC-2026-0620.html): with AVX-512
+it can give wrong results on points an attacker chose. `Cargo.lock` already has 5.1.0; the stated
+minimum keeps it from going back.
+
 The PAKE password is the ten canonical characters, upper case, without the hyphen. The helper is
-the initiator. iroh's TLS has already proved both endpoint keys, so each side knows them before
-message 1.
+the initiator. Message 1 is sent and read only on a completed TLS handshake
+([requirement 12](#requirements)), so iroh has proved both endpoint keys by then and each side
+knows them.
 
 | # | From | Content |
 |---|---|---|
@@ -87,6 +97,23 @@ The helper confirms first, so a false helper learns whether a guess was right on
 The cost is that a false *host* can check one guess against the helper's confirmation, which is
 why requirement 9 also limits the helper's side.
 
+### Key confirmation
+
+Messages 3 and 4 each carry one HMAC-SHA-512 tag, sent whole (64 bytes). `lv_cat` is the draft's
+length-prefixed concatenation, `ISK` is the CPace output key and `role` is the sender's, the ASCII
+text `helper` or `host`:
+
+```text
+key(role) = HMAC-SHA-512(ISK, lv_cat("org.tunaos.assist.pairing.v1", role, sid))
+tag(role) = HMAC-SHA-512(key(role), lv_cat(helper share, helper AD, host share, host AD))
+```
+
+The host's associated data (AD) is its nonce. The helper's is empty, because its nonce is already in
+`sid`, but it still takes its place in the tag. Each direction has its own key and each tag covers
+both shares and both AD values, so a tag sent back to its sender, or one for an altered message,
+fails. This follows the draft's section 10.4, which derives one key for both directions and has each
+tag cover only its sender's message.
+
 ### Requirements
 
 1. **Transcript.** It binds a protocol name and version, both roles, both p2panda identity keys,
@@ -95,13 +122,16 @@ why requirement 9 also limits the helper's side.
    in role order. Its session identifier (`sid`) is **new for every run**: the invitation
    identifier, then the helper's nonce. Both sides thus add randomness, as draft 21, section 10.9,
    suggests, and the host refuses a nonce already used with this invitation. The host's nonce is
-   its associated data. The confirmation keys derive from this `sid` and CPace's output key. The
+   its associated data. The confirmation keys and tags are [as above](#key-confirmation). The
    identity signatures cover all of that, both CPace shares and both identity keys. Every
    variable-length field is length-prefixed.
 2. **Roles.** Host and helper differ in every keyed or signed message. A side refuses its own
    share, endpoint key or identity key coming back.
 3. **Authentication.** Neither side treats the peer as authenticated, shows its identity or
    records a claim until key confirmation *and* the peer's identity signature have both succeeded.
+   Identity signatures are verified strictly (`verify_strict` in `ed25519-dalek`, or equal), so
+   weak public keys are refused. `VerifyingKey::verify` in `p2panda-core` 0.8.3 does this; a test
+   with a weak key keeps it so.
 4. **Domain separation.** The signed message starts with `org.tunaos.assist.pairing.v1` and a
    newline. This can match neither `BACK_SIGNATURE_CONTEXT` (`org.tunaos.p2panda.keys.v1`) in
    `crates/identityd/src/binding.rs`, nor a p2panda 0.8.3 operation header, which is signed as a
@@ -127,7 +157,23 @@ why requirement 9 also limits the helper's side.
     not sent message 1 count towards a small fixed cap. A run that ends after the invitation
     expired is refused.
 11. **Secrets.** Comparisons are constant-time. The code, scalars and session key are erased after
-    use and are absent from errors and debug output.
+    use and are absent from errors and debug output. One limit is accepted: `pakery-cpace` does not
+   wipe the temporary buffer that holds the code while it derives the generator. The code works once
+   and expires. Our own copies must still be wiped.
+12. **The connection.** iroh 1.7.0 enables TLS 0-RTT on both sides. Such early data can be replayed
+    and arrives before the handshake finishes, so neither side may use `into_0rtt`, and message 1 is
+    sent and read only on a completed handshake. Pairing has an ALPN of its own. The helper's
+    endpoint key is new for every run, as the host's is for every invitation; otherwise any false
+    host could recognise the same helper again.
+13. **mDNS addresses are not trusted.** The mDNS crates accept packets from outside the local link,
+    and any address or relay URL in them. The helper reads the discovery events, drops relay URLs
+    and every address outside its own local subnets, caps the list of hosts, and passes the
+    remaining addresses to iroh itself. It does not register the lookup on its endpoint, because
+    iroh would then use the unfiltered addresses.
+14. **The label.** To choose between waiting invitations, both screens show a short label made from
+    the invitation identifier *and* the host's endpoint key. It is neither a secret nor proof of the
+    host: anyone on the LAN can copy an identifier. If one identifier appears with two endpoint
+    keys, the helper is warned and the software does not choose.
 
 ### Accepted trade-off
 
@@ -164,13 +210,13 @@ fn fail(&mut self, attempt: Attempt, now: Instant);
 
 [The interface](../../crates/identityd/src/service.rs) has no signing method. Two ways to add one:
 
-| | Sign each transcript (recommended) | Vouch for a session key |
+| | Sign each transcript (chosen) | Vouch for a session key |
 |---|---|---|
 | What is signed | One pairing: this peer, these endpoints, this invitation | A temporary key, which then signs pairings |
 | If it leaks | Useless elsewhere | Lets its holder act as the person until it expires |
 | Cost | One D-Bus call per pairing | Expiry by wall clock, and a chain for the peer to check |
 
-We recommend a method that takes fields, never a message to sign:
+The method takes fields, never a message to sign:
 
 ```text
 SignAssistPairing(s role, ay invitation_id, ay host_endpoint, ay helper_endpoint,
@@ -203,13 +249,14 @@ probes the gateway (UPnP, PCP, NAT-PMP). iroh can turn it off.
 **mDNS is a separate crate**: iroh 1.7.0 has none. We use `iroh-mdns-address-lookup` 0.6.1
 (2026-10-20, MIT OR Apache-2.0), as p2panda-net does. It is built on `swarm-discovery` (0.6.6,
 2026-11-11, Apache-2.0). Neither states an audit, and both handle unauthenticated LAN packets, so
-we pin both exactly and the review covers them. Their source shows that they can meet requirement
-6, but not with the defaults:
+we pin both exactly; the review read their packet handling and led to requirement 13. Their
+source shows that they can meet requirement 6, but not with the defaults:
 
 - Both sides set our `service_name` (default `irohv1`). The host's instance name is its endpoint
   key, and the invitation identifier goes, as text, in iroh's user data, published as a TXT
   attribute. The rest is the endpoint's addresses, and a relay URL if it has one; ours has none.
-- The helper sets `advertise(false)` (default on): it publishes nothing, but still sends queries.
+- The helper sets `advertise(false)` (default on): it publishes nothing, but still sends queries. It
+  subscribes to the crate's events and does not add the lookup to its endpoint (requirement 13).
 - The host removes the lookup when the invitation stops waiting, even if a connection lives on.
 
 **Runtime and toolchain.** p2panda-net and iroh both need tokio, so `tuna-assisted` stays its own
@@ -220,20 +267,27 @@ in Arch and Fedora 45, and 1.99.1 in the nixpkgs that `flake.lock` pins. All are
 step 3 checks again, because those jobs would build `tuna-assisted`.
 
 **No relay and no outside service.** The endpoint starts from iroh's `Minimal` preset, with
-`RelayMode::Disabled`, the port mapper disabled, and the mDNS crate as the only address lookup. The
-`N0` preset is forbidden, and so is `N0DisableRelay`: despite its name it still publishes to and
-resolves from Number 0's DNS service. The gate in step 3 must prove this on the network, not from
-the configuration.
+`RelayMode::Disabled` and the port mapper disabled. The host's only address lookup is the mDNS
+crate; the helper's endpoint has none. The `N0`
+preset is forbidden, and so is `N0DisableRelay`: despite its name it still publishes to and resolves
+from Number 0's DNS service. The gate in step 3 must prove this on the network, not from the
+configuration.
 
-## Delivery order after the review: one pull request per step, each with tests and a gate
+## Delivery order: one pull request per step, each with tests and a gate
 
 1. **The handshake as a transport-free state machine** in `crates/assist`, with the new attempt
    API. Not installed. Tests: wrong code, reflection, swapped identity key, changed transcript,
    replay, a reused helper nonce, a different `sid` in each run of one invitation, early abort,
-   expiry during the handshake, and the CPace draft's ristretto255 vectors.
-2. **The signing method** in `tuna-identityd`. Tests: the exact signed bytes, bad lengths and
+   expiry during the handshake, a weak identity key, a confirmation tag sent back to its sender, and
+   the CPace draft's ristretto255 vectors (B.3), the refused points of B.3.11 included. It has no
+   network code and can start now.
+2. **The signing method** in `tuna-identityd`. Its code needs a security review before it merges.
+   Tests: the exact signed bytes, bad lengths and
    roles, a refused caller, and no overlap with binding signatures.
-3. **The `tuna-assisted` service** with LAN discovery. A CI proof runs two instances on an isolated
+3. **The `tuna-assisted` service** with LAN discovery. Its code needs a security review before it
+   merges. Tests: message 1 as early data is not read, a new helper endpoint key in each run, relay
+   URLs and addresses outside the local subnets dropped, the cap on hosts, and the warning for one
+   identifier with two endpoint keys. A CI proof runs two instances on an isolated
    network: they pair and a wrong code does not. A packet capture shows no relay, unicast DNS or
    gateway traffic, only requirement 6's fields in the host's mDNS records, no record once the
    invitation stops waiting, and only queries from the helper.
@@ -242,25 +296,39 @@ the configuration.
 
 - The parity row [P-EX-ASSIST](../parity/P-EX-ASSIST.md) does not change until code lands.
   Consent, viewing, control and internet use remain later slices.
-- We take on an unaudited cryptography crate, or wait for a better one, and two mDNS crates.
+- We take on an unaudited cryptography crate and two unaudited mDNS crates, for LAN use only.
+  Internet use needs a new decision.
 
-## Questions for the security review
+## Security review
 
-1. Is CPace draft 21 the right choice before its RFC is published? *Proposed: yes. Pin the draft
-   version in the protocol name, and recheck the vectors when the RFC appears.*
-2. Are `pakery-cpace` 0.6.2 and the two mDNS crates acceptable without an audit, after a review of
-   the code we use? *Proposed: yes, for LAN-only use, with exact version pins.*
-3. Should the helper confirm first, although a false host then gets one guess per typed code?
-   *Proposed: yes, with 50 bits and no automatic retry.*
-4. Do endpoint keys in the channel identifier and a `sid` per run bind the PAKE to the QUIC
-   connection, or is a TLS exporter value also needed? *Proposed: enough, because iroh
-   authenticates both keys, the host's key is made for one invitation and no `sid` repeats.*
-5. May identity keys be sent only after key confirmation, covered by the signatures but not the
-   PAKE? *Proposed: yes. It hides them from anyone without the code.*
-6. Is counting an attempt before message 2, with at most two at once, the right rule? *Proposed:
-   yes.*
-7. How does a helper choose between several waiting invitations, when mDNS names nobody?
-   *Proposed: both screens show a short label made from the public invitation identifier, and the
-   person picks it. The label is not a secret.*
-8. Is a caller check that does not stop native processes of the same user enough for the signing
-   method? *Proposed: yes, within ADR 0010's limits.*
+The maintainer asked Claude to do this review. It is not an independent audit by a person.
+[The result](https://github.com/tuna-os/tuna-desktop/issues/1825#issuecomment-8017362730) is the
+decision on #1825. The review covered:
+
+- the CPace and ristretto255 code of `pakery-cpace`, `pakery-core` and `pakery-crypto` 0.6.2, read
+  against draft 21;
+- the draft's B.3 vectors, run through the crate's public API: both shares, the session key on both
+  sides and the session id match, the invalid and identity points of B.3.11 are refused on both
+  sides, and a different password, channel identifier or `sid` gives different keys;
+- the packet handling of `swarm-discovery` 0.6.6 and `iroh-mdns-address-lookup` 0.6.1, and the TLS
+  setup of iroh 1.7.0, but not the rest of iroh;
+- known vulnerabilities (OSV) for these crates and `curve25519-dalek`.
+
+The changes it required are in the text above. Its answers to this record's eight questions:
+
+1. *Is CPace draft 21 the right choice before its RFC is published?* Yes. `v1` in the
+   protocol name stands for draft 21. Recheck the vectors when the RFC appears.
+2. *Are `pakery-cpace` and the two mDNS crates acceptable without an audit?* Yes, for LAN use only,
+   with exact pins, requirement 13 and the `curve25519-dalek` minimum. Internet use needs a new
+   decision.
+3. *Should the helper confirm first, although a false host then gets one guess per typed code?* Yes,
+   with 50 bits and no automatic retry.
+4. *Do endpoint keys in the channel identifier and a `sid` per run bind the PAKE to the QUIC
+   connection?* Yes, given requirement 12. No TLS exporter value is needed.
+5. *May identity keys be sent only after key confirmation, covered by the signatures but not the
+   PAKE?* Yes. It hides them from anyone without the code.
+6. *Is counting an attempt before message 2, with at most two at once, the right rule?* Yes.
+7. *How does a helper choose between several waiting invitations?* By label, as requirement 14 says.
+8. *Is a caller check that does not stop native processes of the same user enough for the signing
+   method?* Yes, within ADR 0010's limits. A native process of the same user can still get a
+   signature.
