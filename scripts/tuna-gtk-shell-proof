@@ -524,7 +524,9 @@
 #                  session then stays locked until the password is typed
 #                  (lock assertions need pam_wrapper). Active time is
 #                  recorded with timerd only while limits are on, also with
-#                  the screen-time history off, and never in a loop (#1637)
+#                  the screen-time history off, and never in a loop. While
+#                  they are on, Alt+F2 r does not restart the shell but ends
+#                  in "Command not found" (#1637)
 #   G-WELLBEING-BEDTIME controlled-clock bedtime schedule: entering,
 #                  10 min warning, reaching (Time for bed + grayscale),
 #                  leaving at 03:00 rollover, and earliest-wins with a
@@ -1026,6 +1028,9 @@
 #   G-SCROLL-WS-BACKGROUND workspace-backgrounds publishes and decodes the
 #                    active named workspace's picture, live, and
 #                    GNOME's returns on another workspace (#2006)
+#   G-SCROLL-WS-DIRECTORY workspace-directories starts the Run dialog's
+#                    command in the active named workspace's directory,
+#                    and not on another workspace or after a reset (#2006)
 #   G-SCROLL-WS-KEEP keep-named-workspaces keeps every workspace up to the
 #                    last workspace-names entry, plus an empty one, live
 #                    in scroll mode (#2006)
