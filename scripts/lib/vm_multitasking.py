@@ -55,6 +55,17 @@ def page_focus(nodes):
             return None, role
 
 
+def in_silent_control(title, previous, key):
+    """Whether an unmarked focus is in the control of the row `title`: `key`,
+    pressed on the row `previous`, stepped into it. In main run 51658806339 the
+    number row's text had the keyboard and the walk did not recognise it, so
+    only the row it was entered from says where it is."""
+    index = PAGE.index(title)
+    if key == ("tab",):
+        return previous in PAGE[max(index - 1, 0):index + 1]
+    return key == ("shift", "tab") and previous in PAGE[index + 1:index + 2]
+
+
 def applied_values(scene):
     """The compositor's Multitasking state as the values gsettings takes."""
     state = scene["multitasking"]
