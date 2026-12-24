@@ -581,6 +581,7 @@ jobs:
       - run: python3 scripts/tests/test_vm_unlock_wake.py
       - run: python3 scripts/tests/test_vm_usb_protection.py
       - run: python3 scripts/tests/test_vm_lock_fprint.py
+      - run: python3 scripts/tests/test_vm_lock_smartcard.py
       - run: python3 scripts/tests/test_vm_retention.py
       - run: python3 scripts/tests/test_vm_app_integration.py
       - run: python3 scripts/tests/test_gnome_reference_guest.py

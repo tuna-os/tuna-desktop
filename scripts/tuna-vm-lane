@@ -2240,6 +2240,14 @@ def run_lifecycle(qmp, agent, out, serial_path, record, strip_image=None, reconn
         prove_lock_fprint(qmp, agent, evidence, record, lambda: len(complete_serial(serial_path)),
                           lambda mark: lock_password("tuna", mark=mark)[0], password_unlock)
 
+    # GDM's gdm-smartcard service as installed names a PAM module that no
+    # package provides, so the smart card must fail closed (#366).
+    if not published:
+        from vm_lock_smartcard import run as prove_lock_smartcard
+        prove_lock_smartcard(qmp, agent, evidence, record, lambda: len(complete_serial(serial_path)),
+                             lambda mark: session_records(complete_serial(serial_path)[mark:]),
+                             lambda mark: lock_password("tuna", mark=mark)[0], password_unlock)
+
     # Real distribution Orca owns a credential-verified bus name under the ordinary
     # session user. Settings writes trigger Tuna Desktop's consumer, not test start/stop.
     orca_observations = []
