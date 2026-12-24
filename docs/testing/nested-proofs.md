@@ -556,6 +556,15 @@ Each stall counts only log lines newer than its request
 `scripts/tests/test_drm_dual.py`). The kernel's states are kept as
 `cursor-constrained-kernel-*.txt`.
 
+`D-CURSOR-SCALED` (P-IN-03, #1931) runs its own session after
+`D-SCANOUT-COST`, with `TUNA_HW_CURSOR=1` and `TUNA_SCALE=2`. It requires the
+output to be half the mode in logical pixels and a framebuffer on the kernel's
+cursor plane. 140,100 logical px of injected motion must move that plane by
+280,200 physical pixels, and 40,30 px during a 3000 ms main-loop stall by
+80,60. vkms has one output and this gate one integer scale; fractional scales
+are covered by unit tests only. The kernel's states are kept as
+`cursor-scaled-kernel-*.txt`.
+
 `D-DIRECT-SCANOUT` (P-SY-09, #1045) runs in the same session, which also sets
 `TUNA_DIRECT_SCANOUT=1`. A fullscreen client
 (`crates/compositor/examples/tuna-scanout-client.rs`) hides the pointer and

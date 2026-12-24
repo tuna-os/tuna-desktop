@@ -39,8 +39,8 @@ group becomes. A pull_request runs
 what its changed files (`git diff --name-only HEAD^1 HEAD` on the merge
 commit, or --changed) can affect:
 
-- shared CI inputs (the Cargo workspace manifests, vendored third-party
-  crates, the nested-session launcher, the proof session helper and its
+- shared CI inputs (the Cargo workspace manifests, rust-toolchain.toml,
+  vendored third-party crates, the nested-session launcher, the proof session helper and its
   preflight, the other scripts/ci-* helpers, and a ci.yml edit outside the
   lane jobs or to a job that is not a lane) run every lane, gtk-shell-smoke
   included, so a change to the queue's battery is proven before it reaches
@@ -387,6 +387,8 @@ FULL = [
     "scripts/ci-*",
     "Cargo.toml",
     "Cargo.lock",
+    # A new Rust release rebuilds, and can re-lint, everything.
+    "rust-toolchain.toml",
     "third-party/*",
     "scripts/tuna-nested",
     # Every nested proof runs in this session helper and its preflight.
@@ -495,6 +497,8 @@ OWNED = [
     ("scripts/lib/tuna-popup-motion-reference-tests.py", ["desktop-proofs"]),
     ("scripts/lib/tuna-popup-motion-tests.mjs", ["desktop-proofs"]),
     ("tests/gnome-reference/popup-motion.js", ["desktop-proofs"]),
+    # What GNOME 51 drew of those popup surfaces; no Tuna test reads it yet (#501).
+    ("tests/gnome-reference/popup-motion-reference.json", ["desktop-proofs"]),
     ("scripts/tuna-shield-motion-reference", ["desktop-proofs"]),
     ("scripts/lib/tuna-shield-motion-reference-tests.py", ["desktop-proofs"]),
     ("scripts/lib/tuna-shield-motion-tests.mjs", ["desktop-proofs"]),
@@ -951,6 +955,7 @@ OWNED = [
     ("scripts/tuna-vm-lane", ["marlin-vm"]),
     ("scripts/lib/vm_unlock_wake.py", ["marlin-vm"]),
     ("scripts/lib/vm_notify_lock.py", ["marlin-vm"]),
+    ("scripts/lib/vm_notify_app.py", ["marlin-vm"]),
     ("scripts/lib/vm_usb_protection.py", ["marlin-vm"]),
     ("scripts/lib/vm_lock_fprint.py", ["marlin-vm"]),
     ("scripts/lib/vm_lock_smartcard.py", ["marlin-vm"]),

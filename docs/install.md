@@ -8,7 +8,8 @@
 > and not yet qualified on real GPUs. The compositor draws the cursor,
 > including client cursor images, into each frame. `TUNA_HW_CURSOR=1` tries a
 > KMS cursor plane instead where one can show the pointer; it is off by
-> default ([ADR 0015](adr/0015-off-main-loop-hardware-cursor.md)).
+> default ([ADR 0015](adr/0015-off-main-loop-hardware-cursor.md)). On a
+> scaled output it needs a cursor theme with an image of the drawn size.
 > `TUNA_DIRECT_SCANOUT=1`, also off by default, lets the display read a
 > fullscreen client's buffer directly instead of compositing it. With it,
 > `TUNA_TEARING_CONTROL=1` lets a game ask for lower latency at the cost of

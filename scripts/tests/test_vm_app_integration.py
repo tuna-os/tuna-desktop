@@ -185,6 +185,7 @@ class Run(unittest.TestCase):
                     run_picker_flatpak=lambda lane: ['OpenFile accept: no grant'],
                     run_picker_teardown=lambda lane: ['x11 caller-exit: unmeasured'],
                     run_capture_lock=lambda lane: ['lock-revokes: failed'],
+                    run_remote_lock=lambda lane: ['stays-revoked: failed'],
                     run_shortcuts=lambda lane: [],
                     run_switch_monitor=lambda lane: ['Mirror never applied'],
                     run_scale_mixed=lambda lane: [],
@@ -199,9 +200,10 @@ class Run(unittest.TestCase):
             app.run(guest, lambda: guest, out, lambda gate, ok, desc: recorded.append((gate, ok, desc)), 'unused')
         self.assertEqual([gate for gate, _, _ in recorded], list(app.GATES))
         self.assertIn(('V-INTROSPECT-X11', False, 'no X11 window'), recorded)
-        self.assertEqual(recorded[-16], ('V-PICKER-FLATPAK', False, 'OpenFile accept: no grant'))
-        self.assertEqual(recorded[-15], ('V-PICKER-TEARDOWN', False, 'x11 caller-exit: unmeasured'))
-        self.assertEqual(recorded[-14], ('V-CAPTURE-LOCK', False, 'lock-revokes: failed'))
+        self.assertEqual(recorded[-17], ('V-PICKER-FLATPAK', False, 'OpenFile accept: no grant'))
+        self.assertEqual(recorded[-16], ('V-PICKER-TEARDOWN', False, 'x11 caller-exit: unmeasured'))
+        self.assertEqual(recorded[-15], ('V-CAPTURE-LOCK', False, 'lock-revokes: failed'))
+        self.assertEqual(recorded[-14], ('V-REMOTE-LOCK', False, 'stays-revoked: failed'))
         self.assertEqual(recorded[-13][0:2], ('V-GLOBAL-SHORTCUTS', True))
         self.assertEqual(recorded[-12], ('V-SWITCH-MONITOR', False, 'Mirror never applied'))
         self.assertEqual(recorded[-11][0:2], ('V-SCALE-MIXED', True))
@@ -4029,6 +4031,285 @@ class PublishedNightly(unittest.TestCase):
                 self.assertTrue(results['automatic_timezone']['status'].startswith('fail: '))
                 self.assertIn('**FAIL**', summary.split(self.AUTOTZ_TITLE)[1])
 
+
+class RemoteGuest(CaptureGuest):
+    """CaptureGuest for a RemoteDesktop caller: GNOME's dialog has the "Allow
+    Remote Interaction" row and Share; a granted caller injects by Notify* and
+    by EIS into the focused window, until the lock ends the grant."""
+    def __init__(self, clock, fault=None):
+        super().__init__(clock, fault)
+        self.allowed, self.typed, self.focused_window = False, [], False
+
+    def nodes(self):
+        if not self.asking:
+            return []
+        return [{'role': 'button', 'name': name, 'depth': 4, 'focused': self.focus == name, 'checked': False}
+                for name in ('Cancel', 'Share')] + [
+            {'role': 'list item', 'name': app.REMOTE_SWITCH, 'depth': 8, 'focused': self.focus == 'row',
+             'checked': False},
+            {'role': 'switch', 'name': app.REMOTE_SWITCH, 'depth': 10, 'focused': False, 'checked': self.allowed}]
+
+    def keys(self, *codes):
+        code, = codes
+        if not self.asking:  # a real key to the window
+            assert not self.locked and self.focused_window, code
+            if self.fault != 'keyboard lost':
+                self.typed.append(46)
+            return
+        assert self.dialog_focused, code
+        if code == 'tab':
+            stops = ['Cancel', *(['Share'] if self.allowed else []), 'row']
+            self.focus = stops[(stops.index(self.focus) + 1) % len(stops)] if self.focus in stops else stops[0]
+        elif code == 'esc':
+            self.reply(0 if self.fault == 'cancel_grants' else 1)
+        elif code == 'spc':
+            assert self.focus == 'row', self.focus
+            self.allowed = self.fault != 'switch stuck'
+        else:
+            assert (code, self.focus) == ('ret', 'Share'), (code, self.focus)
+            self.reply(0)
+
+    def reply(self, response):
+        value = self.clients[self.asking]
+        value.update(response=response, devices=(1 if self.fault == 'keyboard only' else 3) if response == 0 else None)
+        if response == 0 and self.fault != 'no eis':
+            value['eis'] = 'resumed'
+        self.asking = None
+
+    def click(self, x, y):
+        if self.asking:
+            super().click(x, y)
+        else:
+            super().click(x, y)
+            self.focused_window = not self.locked
+
+    def inject(self, value):
+        dead = value['closed_at'] is not None or value['eis_disconnected_at'] is not None
+        # A locked session hands the window nothing, whatever a route still accepts.
+        lives = not self.locked and (not dead or (self.fault == 'input after unlock' and self.unlocked_again))
+        if lives and self.fault != 'no delivery':
+            self.typed += [30] if self.fault == 'eis not delivered' else [30, 48]
+            self.clicks += 1 if self.fault == 'eis not delivered' else 2
+        notify = dict.fromkeys(app.NOTIFY_CALLS, app.DBUS_ERROR + 'AccessDenied' if dead else None)
+        attempt = {'notify': notify, 'eis': 'dead' if dead else 'sent', 'fd': 'hangup' if dead else 'open'}
+        if self.locked or self.unlocked_again:  # one route, or part of one, left standing
+            when, _, fault = (self.fault or '').partition(': ')
+            if when == ('after' if self.unlocked_again else 'locked'):
+                if fault == 'notify accepted':
+                    attempt['notify'] = dict.fromkeys(notify)
+                elif fault == 'pointer accepted':
+                    attempt['notify'] = {call: None if 'Pointer' in call else error for call, error in notify.items()}
+                elif fault == 'portal gone':
+                    attempt['notify'] = dict.fromkeys(notify, app.DBUS_ERROR + 'ServiceUnknown')
+                elif fault == 'no notify answer':
+                    attempt['notify'] = {}
+                elif fault == 'eis sends':
+                    attempt['eis'] = 'sent'
+                elif fault == 'socket open':
+                    attempt['fd'] = 'open'
+        value['attempts'].append(attempt)
+        return attempt
+
+    def run(self, action, *args, timeout=60):
+        if action == 'app-screencast-identity':
+            rows = {name: {'uid': 1000, 'exe_uid': 0, 'exe_mode': 0o755, 'package': name, 'exe': exes[0]}
+                    for name, exes in app.REMOTE_BINARIES.items()}
+            if self.fault == 'unpackaged':
+                rows['provider']['package'] = None
+            return rows
+        if action == 'app-screencast-remote':
+            self.started += 1
+            self.consumer = args[0]
+            self.clients[args[0]] = {'response': None, 'devices': None, 'error': None, 'stage': 'Start', 'eis': None,
+                                     'closed_at': None, 'eis_disconnected_at': None, 'attempts': []}
+            self.asking, self.focus, self.allowed, self.dialog_focused = args[0], None, False, False
+            self.focused_window = False
+            if self.fault == 'silent grant' and self.started > 1:
+                self.allowed = True
+                self.reply(0)
+            return {}
+        if action == 'app-screencast-state':
+            value = self.clients[args[0]]
+            value['now'] = self.clock.monotonic()
+            return copy.deepcopy(value)
+        if action == 'app-screencast-inject':
+            return self.inject(self.clients[args[0]])
+        if action == 'app-scale-state':
+            return {'client': {'clicks': self.clicks, 'keys': list(self.typed)}}
+        if action == 'lock-session':
+            self.locked, self.locked_at = True, self.clock.monotonic()
+            for value in self.clients.values():
+                if self.fault not in ('no Closed', 'nothing revoked'):
+                    value['closed_at'] = self.clock.monotonic()
+                if self.fault not in ('no disconnect', 'nothing revoked'):
+                    value['eis_disconnected_at'] = self.clock.monotonic()
+            return {}
+        return super().run(action, *args, timeout=timeout)
+
+
+class RemoteLock(unittest.TestCase):
+    """V-REMOTE-LOCK: locking ends a RemoteDesktop grant that was already given."""
+    SOURCE = CaptureLock.SOURCE
+
+    def play(self, fault=None):
+        clock = Clock()
+        guest = RemoteGuest(clock, fault)
+        with tempfile.TemporaryDirectory() as out, mock.patch.object(app, 'time', clock):
+            lane = app.Lane(guest, lambda: guest, out, None, 'unix:path=/unused')
+            failures = lane.run_remote_lock()
+            lane.close()
+            evidence = json.loads((Path(out) / 'app-integration/remote-lock.json').read_text())
+        return failures, evidence, guest
+
+    def test_a_lock_ends_the_grant_for_good(self):
+        failures, evidence, guest = self.play()
+        self.assertEqual(failures, [])
+        self.assertEqual([(row['case'], row['result']) for row in evidence['cases']],
+                         [(case, 'passed') for case in app.REMOTE_CASES])
+        self.assertEqual(evidence['granted']['identity']['provider']['exe'], '/usr/bin/tuna-compositor')
+        self.assertIn('closed_after', evidence['lock-revokes'])
+        self.assertIn('eis_disconnected_after', evidence['lock-revokes'])
+        self.assertEqual(evidence['asks-again']['answer']['response'], 1)
+        self.assertEqual((guest.clients, guest.open, guest.asking, guest.locked), ({}, [], None, False))
+
+    def test_each_broken_contract_fails_its_case_and_leaves_nothing_behind(self):
+        for fault, case, message in (
+                ('unpackaged', 'granted', 'the provider is not the installed'),
+                ('switch stuck', 'granted', 'never switched on'),
+                ('keyboard only', 'granted', 'devices 1'),
+                ('no eis', 'granted', 'EIS devices never resumed'),
+                ('no delivery', 'granted', 'did not reach the window'),
+                ('eis not delivered', 'granted', 'did not reach the window'),
+                ('never locks', 'lock-revokes', 'never locked'),
+                ('nothing revoked', 'lock-revokes', 'no portal Closed or EIS disconnect'),
+                ('no Closed', 'lock-revokes', 'no portal Closed 15 s'),
+                ('no disconnect', 'lock-revokes', 'no EIS disconnect 15 s'),
+                ('locked: notify accepted', 'lock-revokes', 'did not refuse NotifyKeyboardKeycode press'),
+                ('locked: pointer accepted', 'lock-revokes', 'did not refuse NotifyPointerButton press'),
+                ('locked: portal gone', 'lock-revokes', 'did not refuse'),
+                ('locked: no notify answer', 'lock-revokes', 'did not refuse'),
+                ('locked: eis sends', 'lock-revokes', 'EIS client still sends'),
+                ('locked: socket open', 'lock-revokes', 'EIS socket is still open'),
+                ('after: notify accepted', 'stays-revoked', 'did not refuse'),
+                ('after: eis sends', 'stays-revoked', 'EIS client still sends'),
+                ('after: socket open', 'stays-revoked', 'EIS socket is still open'),
+                ('input after unlock', 'stays-revoked', 'reached the window'),
+                ('input lost', 'granted', 'never reached the window'),
+                ('keyboard lost', 'stays-revoked', 'real key'),
+                ('silent grant', 'asks-again', 'without a consent dialog'),
+                ('cancel_grants', 'asks-again', 'answered 0')):
+            with self.subTest(fault):
+                failures, evidence, guest = self.play(fault)
+                rows = {row['case']: row for row in evidence['cases']}
+                self.assertEqual(rows[case]['result'], 'failed', rows)
+                self.assertIn(message, rows[case]['reason'])
+                at = app.REMOTE_CASES.index(case)
+                self.assertEqual([rows[name]['result'] for name in app.REMOTE_CASES],
+                                 ['passed'] * at + ['failed'] + ['unmeasured'] * (3 - at))
+                for name in app.REMOTE_CASES[at:]:
+                    self.assertIn(f'{name}: ', '; '.join(failures))
+                self.assertIn(f'remote-lock-{case}-failure.png', guest.frames)
+                self.assertEqual((guest.clients, guest.open, guest.asking, guest.locked), ({}, [], None, False))
+
+    def guest_caller(self):
+        """Run the guest's RemoteDesktop caller against a stub portal and a
+        stand-in EIS client, with one injection before and one after the lock."""
+        calls, handlers, dead = [], {}, []
+        failure = type('Error', (Exception,), {})
+        answers = {'CreateSession': (0, {'session_handle': '/session'}), 'SelectDevices': (0, {}),
+                   'Start': (0, {'devices': 3})}
+
+        class Bus:
+            def signal_subscribe(self, _sender, _interface, signal_name, target, _arg, _flags, handler, data):
+                handlers[signal_name] = (handler, data)
+
+            def call_sync(self, _name, target, interface, method, arguments, *_rest):
+                calls.append((method, interface.rsplit('.', 1)[1], arguments))
+                if method.startswith('Notify') and dead:
+                    raise failure('Invalid session')
+                return mock.Mock(unpack=lambda: ('/request/' + method,))
+
+            def call_with_unix_fd_list_sync(self, _name, _path, interface, method, *_rest):
+                calls.append((method, interface.rsplit('.', 1)[1], None))
+                fd = os.open('/dev/null', os.O_RDONLY)
+                return mock.Mock(unpack=lambda: (0,)), mock.Mock(get=lambda _index: fd)
+
+        def emit(name, value=None):
+            handler, data = handlers[name]
+            handler(None, None, '/request/' + calls[-1][0], None, None, mock.Mock(unpack=lambda: value), data)
+
+        def iteration(_block):
+            state = json.loads(path.read_text())
+            if state['error']:
+                handlers['term']()
+            elif state['eis'] is None:
+                if calls[-1][0] in answers:
+                    emit('Response', answers[calls[-1][0]])
+            elif not state['attempts']:
+                handlers['inject']()
+            elif len(state['attempts']) == 1 and not dead:
+                dead.append(True)
+                emit('Closed')
+                lock.touch()
+            elif state['eis_disconnected_at'] and len(state['attempts']) == 1:
+                handlers['inject']()
+            elif len(state['attempts']) == 2:
+                handlers['term']()
+
+        glib = mock.Mock(Error=failure, Variant=lambda _signature, value: value)
+        glib.MainContext.default.return_value.iteration = iteration
+        gio = mock.Mock()
+        gio.bus_get_sync.return_value = Bus()
+        gio.DBusError.get_remote_error.return_value = app.DBUS_ERROR + 'AccessDenied'
+        repository = mock.Mock(Gio=gio, GLib=glib)
+        probe = CaptureLock.probe(self)
+        with tempfile.TemporaryDirectory() as runtime, \
+                mock.patch.dict(sys.modules, {'gi': mock.Mock(repository=repository), 'gi.repository': repository}), \
+                mock.patch('signal.alarm'), \
+                mock.patch('signal.signal', side_effect=lambda number, handler: handlers.update(
+                    {'inject' if number == signal.SIGUSR1 else 'term': handler})):
+            lock = Path(runtime) / 'locked'
+            client = Path(runtime) / 'eis-client'
+            client.write_text(textwrap.dedent(f"""\
+                #!{sys.executable}
+                import os, select, sys
+                print("resumed", flush=True)
+                dead = False
+                while True:
+                    if not dead and os.path.exists({str(lock)!r}):
+                        dead = True
+                        print("disconnected", flush=True)
+                    if select.select([0], [], [], 0.02)[0]:
+                        command = os.read(0, 64).decode().strip()
+                        if not command:
+                            break
+                        print({{"inject": "dead" if dead else "sent", "fd": "hangup" if dead else "open"}}[command],
+                              flush=True)
+                """))
+            client.chmod(0o755)
+            probe.update(RUNTIME=Path(runtime), REMOTE_CLIENT=str(client))
+            path = probe['screencast_path']('0' * 16)
+            probe['screencast_worker']('0' * 16, remote=True)
+            return calls, json.loads(path.read_text())
+
+    def test_the_caller_asks_for_keyboard_and_pointer_and_injects_both_ways(self):
+        calls, state = self.guest_caller()
+        self.assertIsNone(state['error'])
+        self.assertEqual([call[:2] for call in calls][:4],
+                         [('CreateSession', 'RemoteDesktop'), ('SelectDevices', 'RemoteDesktop'),
+                          ('Start', 'RemoteDesktop'), ('ConnectToEIS', 'RemoteDesktop')])
+        self.assertEqual(calls[1][2][1]['types'], 3)
+        notify = [(call[0], call[2][-2:]) for call in calls if call[0].startswith('Notify')]
+        self.assertEqual(notify[:4], [('NotifyKeyboardKeycode', (30, 1)), ('NotifyKeyboardKeycode', (30, 0)),
+                                      ('NotifyPointerButton', (0x110, 1)), ('NotifyPointerButton', (0x110, 0))])
+        self.assertEqual(calls[-1][:2], ('Close', 'Session'))
+        self.assertEqual((state['response'], state['devices']), (0, 3))
+        self.assertEqual(state['attempts'], [
+            {'notify': dict.fromkeys(app.NOTIFY_CALLS), 'eis': 'sent', 'fd': 'open'},
+            {'notify': dict.fromkeys(app.NOTIFY_CALLS, app.DBUS_ERROR + 'AccessDenied'), 'eis': 'dead',
+             'fd': 'hangup'}])
+        self.assertIsNotNone(state['closed_at'])
+        self.assertIsNotNone(state['eis_disconnected_at'])
 
 if __name__ == '__main__':
     unittest.main()
