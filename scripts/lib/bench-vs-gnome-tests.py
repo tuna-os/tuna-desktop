@@ -184,6 +184,103 @@ class LiveProc(unittest.TestCase):
         self.assertGreater(vol + invol, 0)
 
 
+def write(path, text):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(text)
+
+
+class PowerStates(unittest.TestCase):
+    """Fixture debugfs trees: what keeps the package awake (#2926)."""
+
+    CSTATES = "Package C2 : 0x1a2b\nPackage C6 : 0x100\nPackage C8 : 0x0\nPackage C10 : 0x0\n"
+
+    def test_reads_fixture_debugfs(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            write(root / "pmc_core/package_cstate_show", self.CSTATES)
+            write(root / "dri/0/i915_fbc_status", "FBC disabled: no suitable CRTC\n")
+            write(root / "dri/0/i915_edp_psr_status", "Sink support: PSR = yes\nPSR mode: PSR2 enabled\n")
+            self.assertEqual(wl.package_cstates(root), {"C2": 0x1a2b, "C6": 0x100, "C8": 0, "C10": 0})
+            self.assertEqual(wl.display_status("i915_fbc_status", root), "FBC disabled: no suitable CRTC")
+            self.assertIn("PSR mode: PSR2 enabled", wl.display_status("i915_edp_psr_status", root))
+
+    def test_absent_files_are_unreadable(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            self.assertEqual(wl.package_cstates(root), "unreadable")
+            self.assertEqual(wl.display_status("i915_fbc_status", root), "unreadable")
+            self.assertEqual(wl.cstate_delta("unreadable", "unreadable"),
+                             {"package_cstates": "unreadable", "deepest_package_cstate": "unreadable"})
+
+    def test_deepest_state_is_the_deepest_whose_counter_advanced(self):
+        a = {"C2": 10, "C6": 5, "C10": 7}
+        b = {"C2": 30, "C6": 9, "C10": 7}
+        self.assertEqual(wl.cstate_delta(a, b),
+                         {"package_cstates": {"C2": 20, "C6": 4, "C10": 0}, "deepest_package_cstate": 6})
+        self.assertIsNone(wl.cstate_delta(a, a)["deepest_package_cstate"])
+
+    def test_phase_summary_records_the_states(self):
+        class Sampler:
+            battery_w = []
+            display = {"idle1": {"i915_fbc_status": "FBC enabled", "i915_edp_psr_status": "unreadable"}}
+        a = snap(0, [])
+        b = snap(5_000_000, [])
+        a.update(energy={}, cstates={"C2": 1, "C8": 1})
+        b.update(energy={}, cstates={"C2": 2, "C8": 3})
+        states = wl.summarise("idle1", a, b, [], {}, Sampler())["power_states"]
+        self.assertEqual(states["deepest_package_cstate"], 8)
+        self.assertEqual(states["i915_fbc_status"], "FBC enabled")
+        self.assertEqual(states["i915_edp_psr_status"], "unreadable")
+        # A run without --power records none of it.
+        self.assertNotIn("power_states", wl.summarise("idle1", snap(0, []), snap(1_000_000, []), [], {}, Sampler()))
+
+    def test_spinner_is_a_phase(self):
+        self.assertIn("spinner", wl.PHASES)
+        self.assertIn("spinner", wl.PHASE_FN)
+
+
+class Regression(unittest.TestCase):
+    def tree(self, d, watts, deepest, label="tuna"):
+        phases = [{"name": p, "desktop": {}, "system": {},
+                   "power": {"intel-rapl:0:package-0": {"watts": watts}},
+                   "power_states": {"deepest_package_cstate": deepest, "i915_fbc_status": "FBC enabled",
+                                    "i915_edp_psr_status": "PSR mode: PSR2 enabled"}} for p in wl.PHASES]
+        write(Path(d) / f"{label}-1" / "summary.json",
+              json.dumps({"label": label, "complete": True, "phases": phases}))
+
+    def report(self, new, old, **old_kw):
+        with tempfile.TemporaryDirectory() as d, tempfile.TemporaryDirectory() as prev:
+            self.tree(d, *new)
+            self.tree(prev, *old, **old_kw)
+            return subprocess.run([sys.executable, str(HERE / "bench_report.py"), d, "--previous", prev],
+                                  capture_output=True, text=True)
+
+    def test_higher_idle_watts(self):
+        r = self.report((3.0, 10), (2.0, 10))
+        self.assertEqual(r.returncode, 3, r.stderr)
+        self.assertIn("REGRESSION tuna idle1: package watts 2.00 -> 3.00", r.stdout)
+        self.assertIn("REGRESSION tuna idle2: package watts", r.stdout)
+        self.assertNotIn("REGRESSION tuna typing", r.stdout)
+
+    def test_shallower_package_state(self):
+        r = self.report((2.0, 6), (2.0, 10))
+        self.assertEqual(r.returncode, 3, r.stderr)
+        self.assertIn("REGRESSION tuna idle1: deepest package state C10 -> C6", r.stdout)
+
+    def test_noise_and_improvements_pass(self):
+        for new in ((2.05, 10), (1.0, 10)):
+            r = self.report(new, (2.0, 8))
+            self.assertEqual(r.returncode, 0, r.stdout)
+            self.assertNotIn("REGRESSION", r.stdout)
+        self.assertIn("No regression", r.stdout)
+        self.assertIn("| tuna | tuna-1 | idle1 | C10 | FBC enabled | PSR mode: PSR2 enabled |", r.stdout)
+
+    def test_nothing_to_compare_is_not_a_pass(self):
+        r = self.report((2.0, 10), (2.0, 10), label="gnome")
+        self.assertEqual(r.returncode, 2)
+        self.assertNotIn("No regression", r.stdout)
+
+
 class Report(unittest.TestCase):
     def test_median_and_spread(self):
         def summary(label, pss, cpu, complete=True):

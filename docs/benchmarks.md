@@ -35,6 +35,7 @@ desktops. Phases, in order:
 | `windows` | 10 GTK windows (a header bar and a 60-row list each) opened 1.5 s apart, 5 s shown, closed 1 s apart | ≈ 33 s |
 | `appgrid` | 5 × (Super+A, wheel 4 notches down and up, Page Down ×2, Page Up ×2, Super+A) | ≈ 35 s |
 | `typing` | a maximised GTK text editor; click into it; type a fixed English text at about 12 characters a second | 60 s |
+| `spinner` | one small window whose text spinner changes ten times a second, as a terminal spinner does | 60 s |
 | `idle2` | nothing | 300 s |
 
 Every phase starts from the desktop with the overview closed: GNOME without
@@ -74,6 +75,12 @@ Per phase, in `summary.json`:
 | Presented frames (page flips) per overview transition and per phase | the kernel's `drm_vblank_event_delivered` tracepoint, read from the tracefs trace buffer: one event per completed page flip on any driver (virtio-gpu included), so GNOME and Tuna are counted the same way and a desktop that renders faster than the display rate shows it (#1542). `None` in `summary.json` where tracefs or the event is unavailable |
 | Start-up | from the logind session's creation (GDM login) to `graphical-session.target` active in the user's manager; also each desktop unit's own time |
 | Power (`--power`, hardware only) | `/sys/class/powercap/intel-rapl:*/energy_uj` (package, core, uncore, psys) and the battery's `power_now` (or `current_now × voltage_now`) and `energy_now`, every second |
+| Package C-states (`--power`): `power_states.package_cstates`, the counts each state gained in the phase, and `deepest_package_cstate`, the deepest one that gained any | `/sys/kernel/debug/pmc_core/package_cstate_show`, at the start and end of the phase |
+| Frame buffer compression and panel self refresh (`--power`): `power_states.i915_fbc_status` and `i915_edp_psr_status` | `/sys/kernel/debug/dri/*/`, 5 s into the phase and every 30 s after (reading them wakes the GPU); the latest is kept |
+
+A `power_states` value is `unreadable` where debugfs or the file is absent
+(not an Intel GPU, the `xe` driver without these files, or kernel lockdown
+under Secure Boot).
 
 The **desktop processes** are the ones that make up each desktop, matched by
 executable among the session user's processes:
@@ -158,6 +165,27 @@ nothing else on the system; and never reboots. Results go to
 `~/bench/<desktop>-<timestamp>/` (`summary.json`, `samples.csv` with a row a
 second, `processes.json`, `run.log`), and `~/bench/report.md` aggregates every
 run so far, so running it under Ohio and then under Utah gives the comparison.
+
+### Every release
+
+It is a release checklist step, run by hand on the same laptop with the same
+brightness:
+
+1. Keep the last release's results: `mv ~/bench ~/bench-<last release>`.
+2. `sudo ./himachal-bench.sh --previous ~/bench-<last release>`.
+3. Read *Against the previous release* in `~/bench/report.md`, and post it to
+   [#1518](https://github.com/tuna-os/tuna-desktop/issues/1518).
+
+A `REGRESSION` line means that, between the medians of the two releases, idle
+package or battery watts (`idle1`, `idle2`, `spinner`) rose by more than 10%
+and 0.1 W, or the deepest package C-state of `idle1` or `idle2` became
+shallower. The report then exits 3; it exits 2 when nothing could be compared.
+
+**Unattended runs: not recommended for now.** A dedicated laptop would need
+something to recharge it and cut the power again before each run, automatic
+login with nothing else running (a CI runner agent on it would itself wake the
+package), and root for a job started by a public repository. The workload is
+already hands-off once started, so this can be revisited.
 
 ## Confounders
 

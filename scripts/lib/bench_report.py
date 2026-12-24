@@ -1,13 +1,18 @@
 #!/usr/bin/env python3
 """Aggregate bench_workload.py results into Markdown tables.
 
-    bench_report.py ROOT [--json OUT.json]
+    bench_report.py ROOT [--json OUT.json] [--previous PREV_ROOT]
 
 ROOT holds one directory per run, each with summary.json (VM runs from
 scripts/bench-vs-gnome, or himachal runs from scripts/himachal-bench.sh).
 Runs are grouped by their label (the variant) and every figure is the median
 over the runs, with the spread as (min-max). Incomplete runs are listed but
 not counted.
+
+--previous names the runs of the previous release. A variant whose idle
+package or battery watts rose, or whose deepest package C-state became
+shallower, is flagged with a REGRESSION line. Exit 3 on a regression, 2 when
+nothing could be compared, 1 when ROOT has no complete run.
 """
 import argparse
 import importlib.util
@@ -16,7 +21,10 @@ import statistics
 import sys
 from pathlib import Path
 
-PHASES = ("idle1", "overview", "windows", "appgrid", "typing", "idle2")
+PHASES = ("idle1", "overview", "windows", "appgrid", "typing", "spinner", "idle2")
+IDLE = ("idle1", "idle2")
+# Watts are noisy: a rise counts above both of these.
+WATTS_TOLERANCE, WATTS_FLOOR = 0.10, 0.1
 ORDER = ("dakota", "dakota-noext", "ohio", "gnome", "tuna")
 NAMES = {"dakota": "Dakota GNOME (default extensions)", "dakota-noext": "Dakota GNOME (no extensions)",
          "ohio": "Ohio Tuna"}
@@ -105,6 +113,54 @@ def fmt(st, digits=1):
     return f"{m} ({st['min']:.{digits}f}–{st['max']:.{digits}f})"
 
 
+def compare(runs, previous):
+    """Medians of each variant against the previous release's: the lines to
+    print, the number of figures compared and the number that regressed."""
+    lines, compared, regressed = [], 0, 0
+    checks = [("package watts", p, ("power", "intel-rapl:0:package-0", "watts")) for p in IDLE + ("spinner",)]
+    checks += [("battery watts", p, ("power", "battery", "watts_mean")) for p in IDLE + ("spinner",)]
+    checks += [("deepest package state", p, ("power_states", "deepest_package_cstate")) for p in IDLE]
+    for v in order(runs):
+        for what, p, path in checks:
+            path = ("phase:" + p,) + path
+            new = [x for x in (get(s, path) for s in runs[v]) if x is not None]
+            old = [x for x in (get(s, path) for s in previous.get(v, [])) if x is not None]
+            if not new or not old:
+                lines.append(f"- not compared: {v} {p}: {what} ({'this' if not new else 'previous'} release has none)")
+                continue
+            compared += 1
+            if what == "deepest package state":
+                new, old = statistics.median_low(new), statistics.median_low(old)
+                if new < old:
+                    regressed += 1
+                    lines.append(f"- REGRESSION {v} {p}: {what} C{old} -> C{new}")
+            else:
+                new, old = statistics.median(new), statistics.median(old)
+                if new > old * (1 + WATTS_TOLERANCE) and new - old > WATTS_FLOOR:
+                    regressed += 1
+                    lines.append(f"- REGRESSION {v} {p}: {what} {old:.2f} -> {new:.2f}")
+    return lines, compared, regressed
+
+
+def power_state_rows(runs):
+    def line(text, prefix=""):
+        return next((x.strip() for x in str(text).splitlines() if x.startswith(prefix)), "n/a").replace("|", "/")
+    rows = []
+    for v in order(runs):
+        for s in runs[v]:
+            for p in s["phases"]:
+                st = p.get("power_states")
+                if st is None:
+                    continue
+                deepest = st.get("deepest_package_cstate")
+                psr = st.get("i915_edp_psr_status", "n/a")
+                rows.append([NAMES.get(v, v), s["_dir"], p["name"],
+                             f"C{deepest}" if isinstance(deepest, int) else str(deepest),
+                             line(st.get("i915_fbc_status", "n/a")),
+                             line(psr) if psr == "unreadable" else line(psr, "PSR mode")])
+    return rows
+
+
 def table(header, rows):
     out = ["| " + " | ".join(header) + " |", "|" + "|".join("---" for _ in header) + "|"]
     out += ["| " + " | ".join(r) + " |" for r in rows]
@@ -119,6 +175,7 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("root")
     ap.add_argument("--json")
+    ap.add_argument("--previous")
     args = ap.parse_args()
     runs, bad = load(args.root)
     if not runs:
@@ -219,6 +276,25 @@ def main():
             rows.append(row)
         out.append(table(["Desktop (package / battery)"] + list(PHASES), rows))
 
+    states = power_state_rows(runs)
+    if states:
+        out += ["", "## What keeps the package awake", "",
+                "Deepest package C-state whose residency counter advanced in the phase, and the i915 FBC and "
+                "eDP PSR status during it; summary.json has the counters and the full status.", ""]
+        out.append(table(["Desktop", "Run", "Phase", "Deepest", "FBC", "PSR"], states))
+
+    status = 0
+    if args.previous:
+        lines, compared, regressed = compare(runs, load(args.previous)[0])
+        out += ["", "## Against the previous release", "", *lines]
+        if regressed:
+            status = 3
+        elif not compared:
+            status = 2
+            out.append("Nothing could be compared.")
+        else:
+            out.append(f"No regression in {compared} figures.")
+
     out += ["", "## Workload checks", ""]
     rows = []
     for v in variants:
@@ -236,7 +312,7 @@ def main():
     rows = []
     for v in variants:
         for s in runs[v]:
-            starts = [str(p.get("overview_active_at_start", "n/a")) for p in s["phases"]]
+            starts = [str((phase(s, p) or {}).get("overview_active_at_start", "n/a")) for p in PHASES]
             rows.append([NAMES.get(v, v), s["_dir"], str((s.get("checks") or {}).get("overview_active_at_settle", "n/a"))]
                         + starts)
     if any("overview_active_at_start" in p for v in variants for s in runs[v] for p in s["phases"]):
@@ -247,7 +323,7 @@ def main():
     print("\n".join(out))
     if args.json:
         Path(args.json).write_text(json.dumps(agg, indent=1))
-    return 0
+    return status
 
 
 if __name__ == "__main__":
