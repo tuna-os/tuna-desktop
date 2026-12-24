@@ -2102,8 +2102,8 @@ showing "$ARTIFACTS/a11y-folder-open.json" "Tuna Probe" ||
     fail G-APP-FOLDERS "the open folder does not show its app"
 pass G-APP-FOLDERS "GNOME's app folders group the grid and open to their apps"
 
-# A click on the shade beside the dialog closes it (Escape may reach
-# the overview first when the dialog has not taken keyboard focus yet).
+# Escape closes the dialog alone, and so does a click on the shade beside
+# it.
 folder_shade_click() {
     xdotool mousemove --window "$WID" 40 $((HEIGHT / 2)) click 1
 }
@@ -2117,9 +2117,11 @@ log_has "$folder_mark" "grid-anim folder-icon start ms=100" ||
 folder_ms="$(settle_ms "$folder_mark" folder-zoom-in)"
 [ "${folder_ms:-0}" -ge 190 ] || fail G-FOLDER-ZOOM "the zoom settled after ${folder_ms:-?} ms, not 200"
 folder_mark="$(log_mark)"
-folder_shade_click
+xdotool key Escape
 log_wait "$folder_mark" "grid-anim folder-zoom-out settle" ||
-    fail G-FOLDER-ZOOM "closing did not zoom back into the folder icon"
+    fail G-FOLDER-ZOOM "Escape did not zoom the dialog back into the folder icon"
+cstate '.overview_open and .overview_app_grid' "app grid under the closed folder" 3 ||
+    fail G-FOLDER-ZOOM "Escape in the folder closed the overview"
 log_has "$folder_mark" "grid-anim folder-zoom-out start ms=200 motion=full" ||
     fail G-FOLDER-ZOOM "closing did not take 200 ms"
 log_has "$folder_mark" "grid-anim folder-icon start ms=200" ||
@@ -2154,7 +2156,7 @@ log_wait "$folder_mark" "grid-anim folder-zoom-in start ms=200 motion=fade-only"
     fail G-FOLDER-ZOOM "Reduced Motion dropped the dialog's fade"
 log_wait "$folder_mark" "grid-anim folder-zoom-in settle" ||
     fail G-FOLDER-ZOOM "the Reduced Motion fade never settled"
-pass G-FOLDER-ZOOM "the folder dialog zooms from and back to its icon over 200 ms; off it jumps, Reduced Motion only fades"
+pass G-FOLDER-ZOOM "the folder dialog zooms from and back to its icon over 200 ms; Escape closes it and not the overview; off it jumps, Reduced Motion only fades"
 
 # GNOME's launch animation (zoomOutActor): the launched icon grows to
 # three times its size and fades over 250 ms while the overview closes;
