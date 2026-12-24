@@ -208,7 +208,7 @@ pub enum Handled {
     /// Which windows come from a Flatpak or Snap changed (0.102); read back
     /// through [`ShellModel::window_app`].
     WindowSandboxes,
-    /// The strip in small while Super is held in a strip navigation (0.103);
+    /// The strip in small while Super is held in a strip navigation (0.104);
     /// `None` hides the minimap.
     StripMinimap(Option<tuna_shell_control::StripMinimap>),
     /// An overview window drag started or ended (0.67): the dash fades.

@@ -276,8 +276,18 @@ before decoding.
   >=102) names the Flatpak or Snap app id of every window from one, whole on
   every change, and none while locked. The shell matches windows to desktop
   files with it. At most `MAX_SANDBOXED_WINDOWS`.
-- Strip minimap (0.103): `Message::StripMinimap { map: Option<StripMinimap> }`
-  (compositor to shell, peers >=103) carries, while a strip navigation is under
+- Lock-screen SSSD smart card (0.103): `AuthService::SssdSmartcard` and
+  `AuthEvent::SssdSmartcard { certificates }` (both appended, peers >=103)
+  offer SSSD's smart card on the conversation `WebLogin` begins;
+  `BeginVerification` of `SssdSmartcard` is refused. Each
+  `SmartcardCertificate { sequence, title, subtitle, pin_prompt, uses_keypad }`
+  has a sequence of its own, and `AnswerQuery` of `SssdSmartcard` names one:
+  with the PIN, or empty only when it `uses_keypad`. No certificate means no
+  card. One answer uses up every offer of the request. `sssd_smartcard_valid`
+  bounds the list (`MAX_AUTH_CHOICES`) and its texts. SSSD's token, module,
+  key id, label and mechanism id stay in the compositor (#366).
+- Strip minimap (0.104): `Message::StripMinimap { map: Option<StripMinimap> }`
+  (compositor to shell, peers >=104) carries, while a strip navigation is under
   way with Super held, the `StripView` with the selected column as the focused
   one, and each column's range in `STRIP_VIEW_SCALE` parts of the strip with
   its window ids. `StripMinimap::is_valid` bounds it

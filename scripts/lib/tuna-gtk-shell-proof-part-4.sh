@@ -43,6 +43,93 @@ if grep -q 'GtkText - did not receive a focus-out event' "$ARTIFACTS/polkit-focu
 fi
 pass G-POLKIT-FOCUS "polkit rejection and acceptance leave no GtkText focus-out warning"
 
+# Another app's mount prompts (#361): one client asks over
+# org.gtk.MountOperationHandler as GtkMountOperation does, keeping its
+# connection, since prompts belong to the sender.
+MOUNT_REQUESTS="$ARTIFACTS/mount-requests"
+MOUNT_REPLIES="$ARTIFACTS/mount-replies"
+: >"$MOUNT_REQUESTS"
+"$PY" "$ROOT/scripts/lib/tuna-mount-handler-client.py" "$MOUNT_REQUESTS" "$MOUNT_REPLIES" \
+    >"$ARTIFACTS/mount-client.log" 2>&1 &
+mount_client=$!
+MOUNT_PIDS="$mount_client"
+# Two busy processes, each marked as GLib marks an app it launches.
+for mount_app in alpha beta; do
+    sh -c 'export GIO_LAUNCHED_DESKTOP_FILE="$1" GIO_LAUNCHED_DESKTOP_FILE_PID=$$; exec sleep 600' sh \
+        "$XDG_DATA_HOME/applications/tuna-test-$mount_app.desktop" &
+    MOUNT_PIDS="$MOUNT_PIDS $!"
+done
+read -r _ mount_alpha mount_beta <<EOF
+$MOUNT_PIDS
+EOF
+# TAG METHOD ARGUMENTS (JSON): the reply is logged as "TAG CODE DETAILS".
+mount_ask() { printf '%s\t%s\t%s\n' "$1" "$2" "$3" >>"$MOUNT_REQUESTS"; }
+mount_fail() {
+    scrot -o "$ARTIFACTS/24h-mount-fail.png" >/dev/null || true
+    cat "$ARTIFACTS/mount-client.log" "$MOUNT_REPLIES" >&2 || true
+    fail G-MOUNT-HANDLER "$1"
+}
+mount_replied() {
+    mount_end=$(($(date +%s) + 10))
+    until grep -qxF -- "$1" "$MOUNT_REPLIES" 2>/dev/null; do
+        [ "$(date +%s)" -lt "$mount_end" ] || return 1
+        sleep 0.2
+    done
+}
+# The tree $1.json holds a showing node named $2 and, given $3, none named $3.
+mount_shows() {
+    a11y_until "$ARTIFACTS/a11y-mount-$1.json" \
+        "any(.[]; .showing and .name == \"$2\") and (any(.[]; .showing and .name == \"${3:-no such node}\") | not)" 15
+}
+mount_layers() { cstate "([.layers[] | select(.namespace == \"tuna-mount-operation\")] | length) == $1" "$1 mount prompts" 10; }
+mount_ask busy ShowProcesses "[\"op\", \"Volume is busy\\nTwo processes\", \"\", [$mount_alpha, $mount_client], [\"Cancel\", \"Unmount Anyway\"]]"
+mount_shows busy "Tuna Desktop Test alpha" "Tuna Desktop Test beta" ||
+    mount_fail "the busy-volume prompt does not name the app holding the volume"
+showing "$ARTIFACTS/a11y-mount-busy.json" "Volume is busy" || mount_fail "the busy-volume prompt has no title"
+scrot -o "$ARTIFACTS/24h-mount-busy.png" >/dev/null
+mount_ask update ShowProcesses "[\"op\", \"Volume is still busy\", \"\", [$mount_beta], [\"Cancel\", \"Unmount Anyway\"]]"
+mount_shows update "Tuna Desktop Test beta" "Tuna Desktop Test alpha" ||
+    mount_fail "asking again did not update the listed apps"
+mount_replied "busy 2 {}" || mount_fail "the updated call was not answered unhandled"
+mount_layers 1 || mount_fail "asking again opened a second prompt"
+"$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-shell-gtk "$ARTIFACTS/a11y-mount-choice.json" 20 \
+    --press "Unmount Anyway" || mount_fail "could not press Unmount Anyway"
+mount_replied 'update 0 {"choice": 1}' || mount_fail "the choice did not reach the caller"
+mount_layers 0 || mount_fail "the answered prompt stayed up"
+mount_ask wrong AskPassword '["op", "Authentication Required\nUnlock “STICK”", "", "", "", 1]'
+mount_shows password "Unlock" || mount_fail "no passphrase prompt"
+sleep 0.5
+xdotool type --delay 30 "not-it"
+xdotool key Return
+mount_replied 'wrong 0 {"hidden_volume": false, "password": "not-it", "password_save": 0, "pim": 0, "system_volume": false}' ||
+    mount_fail "the passphrase did not reach the caller"
+mount_ask right AskPassword '["op", "Authentication Required\nUnlock “STICK”", "", "", "", 1]'
+mount_shows reask "Sorry, that didn’t work. Please try again." || mount_fail "a second ask did not say so"
+mount_layers 1 || mount_fail "the second ask opened a second prompt"
+xdotool type --delay 30 "tuna-proof"
+xdotool key Return
+mount_replied 'right 0 {"hidden_volume": false, "password": "tuna-proof", "password_save": 0, "pim": 0, "system_volume": false}' ||
+    mount_fail "the second passphrase did not reach the caller"
+mount_ask unlocked Close '[]'
+mount_layers 0 || mount_fail "Close left the passphrase prompt up"
+mount_ask escaped AskQuestion '["op", "Mount anyway?", "", ["Cancel", "Mount"]]'
+mount_shows question "Mount anyway?" || mount_fail "no question prompt"
+sleep 0.5
+xdotool key Escape
+mount_replied "escaped 1 {}" || mount_fail "Escape did not abort the question"
+mount_layers 0 || mount_fail "the escaped question stayed up"
+mount_ask closed ShowProcesses "[\"op\", \"Volume is busy\", \"\", [$mount_alpha], [\"Cancel\"]]"
+mount_layers 1 || mount_fail "no busy-volume prompt to close"
+mount_ask close Close '[]'
+mount_replied "closed 2 {}" || mount_fail "the call Close ended was not answered unhandled"
+mount_layers 0 || mount_fail "Close left the busy-volume prompt up"
+for mount_pid in $MOUNT_PIDS; do
+    kill "$mount_pid" 2>/dev/null || true
+    wait "$mount_pid" 2>/dev/null || true
+done
+MOUNT_PIDS=""
+pass G-MOUNT-HANDLER "another app's mount prompts: the busy apps by name, updated in the same dialog with the earlier call unhandled, a choice, a passphrase asked again, Escape aborting and Close unhandled"
+
 wait_log() {
     wl_from=$1
     wl_pattern=$2

@@ -21,10 +21,10 @@ and plans under `.spektacular/` are historical records, not current state
 | GNOME 52's colour-management move and Tuna's upstream gate | [gnome-52-colour-management-spike.md](gnome-52-colour-management-spike.md) |
 | What is planned and in what order | [roadmap.md](roadmap.md) and the GitHub roadmap project |
 | Installing or test-driving a build | [install.md](install.md) |
-| Running checks locally before a pull request | [testing.md](testing.md#before-opening-a-pr) (`just check`) |
-| Which CI lanes a pull request runs | [testing.md](testing.md#which-lanes-a-pull-request-runs); `scripts/ci-select-lanes` is authoritative |
-| Running a nested proof | [testing.md](testing.md#nested-proofs) (`just proof <name>`) |
-| How the parity ledger is checked against test results | [testing.md](testing.md#parity-ledger-check) and [parity-ledger.md](parity-ledger.md#how-to-update) |
+| Running checks locally before a pull request | [testing/ci-lanes.md](testing/ci-lanes.md#before-opening-a-pr) (`just check`) |
+| Which CI lanes a pull request runs | [testing/ci-lanes.md](testing/ci-lanes.md#which-lanes-a-pull-request-runs); `scripts/ci-select-lanes` is authoritative |
+| Running a nested proof | [testing/nested-proofs.md](testing/nested-proofs.md#nested-proofs) (`just proof <name>`) |
+| How the parity ledger is checked against test results | [testing/ci-lanes.md](testing/ci-lanes.md#parity-ledger-check) and [parity-ledger.md](parity-ledger.md#how-to-update) |
 | The shell-control wire version and its rules | `ProtocolVersion::CURRENT` in [`crates/shell-control-schema/src/lib.rs`](../crates/shell-control-schema/src/lib.rs); rules in [api-stability.md](api-stability.md#shell-control-protocol-tuna-shell-control) |
 | Wayland globals Tuna Desktop advertises | [protocols.md](protocols.md) |
 | Every keyboard shortcut | [keymap.md](keymap.md), [keybinding-parity.md](keybinding-parity.md) |
@@ -87,9 +87,11 @@ and plans under `.spektacular/` are historical records, not current state
 
 - [development.md](development.md) — prerequisites, project structure,
   running the nested compositor, common tasks.
-- [testing.md](testing.md) — every CI check run locally: `just` recipes,
-  lane selection, nested proofs, the Marlin VM lane, the ledger check,
-  stress and fuzzing.
+- [testing.md](testing.md) — every CI check run locally. An index of
+  [CI lanes and `just` recipes](testing/ci-lanes.md),
+  [nested proofs, stress and fuzzing](testing/nested-proofs.md),
+  [VM and hotplug proofs](testing/vm-proofs.md) and
+  [parity and frame cost](testing/parity-and-performance.md).
 - [agent-testing.md](agent-testing.md) — drive a headless session from an
   agent or a script: snapshots, clicks by name, screenshots, MCP, Playwright.
 - [test-strategy.md](test-strategy.md) — verification layers and required
@@ -316,7 +318,8 @@ format. Architecture decisions are recorded there, not in other documents.
 - [0017](adr/0017-google-drive-gvfs-backend.md) — Google Drive returns to
   Files through a Drive v3 gvfs backend. Accepted, not implemented.
 - [0018](adr/0018-rune-ui-framework-evaluation.md) — Rune does not replace
-  GTK4 and libadwaita in the shell. Proposed.
+  GTK4 and libadwaita in the shell. Accepted for `main`; the Runa experiment
+  stays on its own branch.
 - [0019](adr/0019-scroll-mode-output-model.md) — scroll mode keeps a
   strip per output on one shared workspace list. Proposed.
 - [0020](adr/0020-cloud-drive-service.md) — cloud drive D-Bus contract, with
@@ -334,6 +337,9 @@ format. Architecture decisions are recorded there, not in other documents.
   password and consent dialogs in Runa, the proof of concept on Rune: shared
   service code, refusal where a dialog is missing, and where passwords may go.
   Proposed; the first version on the Runa branch needs a security review.
+- [0025](adr/0025-runa-lock-screen.md) — the Runa proof of concept draws its
+  own lock screen; the compositor keeps the lock and PAM, and the session
+  stays locked if Rune cannot draw. Proposed; needs a security review.
 
 Design proposals, not yet decisions:
 

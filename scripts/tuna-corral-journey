@@ -466,13 +466,31 @@ def await_ready(argv, receipt):
         raise RuntimeError(f'corral wait: VM not ready: {json.dumps(ready)[-800:]}')
 
 
+def capture_not_ready(vm, receipt, out):
+    """Best effort: keep what the VM shows when it never became ready. Never raises."""
+    capture = receipt['not_ready_capture'] = {}
+    try:
+        frame = Path(out) / 'not-ready.png'
+        capture['argv'] = vm.argv('screenshot', vm.target, '-o', str(frame))
+        result = run(capture['argv'], timeout=90, check=False)
+        capture.update(exit=result.returncode, stdout=result.stdout, stderr=result.stderr)
+        if result.returncode == 0:
+            capture.update(frame=frame.name, sha256=hashlib.sha256(frame.read_bytes()).hexdigest())
+    except Exception as error:
+        capture['error'] = f'{type(error).__name__}: {error}'
+
+
 def provision_qemu(args, guest, receipt, vm):
     """Install the image on this host, then boot it to a painted GDM greeter."""
     receipt['corral'] = vm.prepare()
     receipt['provision'] = {}
     vm.install(USER, PASSWORD, args.disk, receipt['provision'])
     receipt['vm'].update(vm.create(args.cpu, args.mem, args.disk))
-    await_ready(vm.wait_argv(*READY, '--timeout', '15m'), receipt)
+    try:
+        await_ready(vm.wait_argv(*READY, '--timeout', '15m'), receipt)
+    except Exception:
+        capture_not_ready(vm, receipt, args.out)
+        raise
     vm.acquire(boundary='after-ready')
     receipt['vm']['pointer'] = vm.pointer()
     record_guest(args, guest, receipt)

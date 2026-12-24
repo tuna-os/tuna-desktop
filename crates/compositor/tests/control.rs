@@ -2058,9 +2058,9 @@ fn strip_view_is_sent_on_change_and_to_newcomers_from_minor_94() {
 }
 
 /// The strip's minimap (#2010): sent on change, to a shell joining while
-/// Super is held, and never to a peer older than 0.103.
+/// Super is held, and never to a peer older than 0.104.
 #[test]
-fn strip_minimap_is_sent_on_change_and_to_newcomers_from_minor_103() {
+fn strip_minimap_is_sent_on_change_and_to_newcomers_from_minor_104() {
     let column = |start, end, window| tuna_shell_control::StripMinimapColumn {
         start,
         end,
@@ -2077,7 +2077,7 @@ fn strip_minimap_is_sent_on_change_and_to_newcomers_from_minor_103() {
             columns: vec![column(13, 494, 7), column(506, 988, 9)],
         })
     };
-    for minor in [102, 103] {
+    for minor in [103, 104] {
         let dir = private_tempdir();
         let path = dir.path().join("control.sock");
         let mut hub =
@@ -2115,7 +2115,7 @@ fn strip_minimap_is_sent_on_change_and_to_newcomers_from_minor_103() {
                 _ => {}
             }
         }
-        let expected = if minor >= 103 {
+        let expected = if minor >= 104 {
             vec![map(0), map(1), None]
         } else {
             vec![]

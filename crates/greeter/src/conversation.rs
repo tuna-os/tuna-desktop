@@ -174,22 +174,7 @@ enum PromptStatus {
 /// `_parseCertInstruction`: the first line describes, the second is the
 /// subject; the list shows its CN (and O).
 fn certificate_choice(cert: &Certificate) -> Choice {
-    let mut lines = cert.instruction.splitn(2, '\n');
-    let description = lines.next().unwrap_or_default().to_owned();
-    let subject = lines.next().unwrap_or_default();
-    let field = |prefix: &str| {
-        subject
-            .split(',')
-            .map(str::trim)
-            .find_map(|f| f.strip_prefix(prefix))
-            .map(str::to_owned)
-    };
-    let title = field("CN=").unwrap_or_else(|| cert.label.clone());
-    let subtitle = match field("O=") {
-        Some(org) if !description.is_empty() => Some(format!("{description} — {org}")),
-        Some(org) => Some(org),
-        None => Some(description).filter(|d| !d.is_empty()),
-    };
+    let (title, subtitle) = cert.title_and_subtitle();
     Choice {
         key: cert.key_id.clone(),
         title,
@@ -723,9 +708,9 @@ impl Conversations {
             return;
         }
         let prompt = if m.certificates.is_empty() {
-            "Insert Smartcard"
+            tuna_auth_prompt::INSERT_SMARTCARD
         } else {
-            "Select Identity"
+            tuna_auth_prompt::SELECT_IDENTITY
         };
         state.prompt = PromptStatus::CertList;
         Self::ask(
@@ -799,17 +784,8 @@ impl Conversations {
                     .and_then(|i| m.certificates.get(i))
                     .cloned()
                     .unwrap_or_default();
-                let mut response = json!({
-                    "pin": answer.unwrap_or_default(),
-                    "tokenName": cert.token_name,
-                    "moduleName": cert.module_name,
-                    "keyId": cert.key_id,
-                    "label": cert.label,
-                });
-                if cert.uses_keypad {
-                    response["usesKeypad"] = json!(true);
-                }
-                response
+                let json = sssd::smartcard_reply(&m.id, answer.unwrap_or_default(), &cert);
+                return Self::send_reply(state, json);
             }
             Role::WebLogin => json!({}),
         };

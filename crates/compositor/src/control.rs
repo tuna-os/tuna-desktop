@@ -908,13 +908,13 @@ impl<'a> Session<'a> {
         })
     }
 
-    /// Send the strip's minimap. Peers older than 0.103 cannot decode it and
+    /// Send the strip's minimap. Peers older than 0.104 cannot decode it and
     /// receive nothing.
     pub fn send_strip_minimap(
         &mut self,
         map: Option<&tuna_shell_control::StripMinimap>,
     ) -> Result<(), ControlError> {
-        if self.peer_minor < 103 {
+        if self.peer_minor < 104 {
             return Ok(());
         }
         self.conn
@@ -1667,16 +1667,20 @@ impl<'a> Session<'a> {
                     | tuna_shell_control::AuthService::Smartcard => &mut self.unlock_pending,
                     tuna_shell_control::AuthService::Fingerprint => &mut self.fingerprint_pending,
                     tuna_shell_control::AuthService::WebLogin
-                    | tuna_shell_control::AuthService::Passkey => &mut self.web_login_pending,
+                    | tuna_shell_control::AuthService::Passkey
+                    | tuna_shell_control::AuthService::SssdSmartcard => &mut self.web_login_pending,
                 };
                 let since = match service {
                     tuna_shell_control::AuthService::WebLogin => 92,
                     _ => 44,
                 };
-                // Web login's conversation offers the passkey: GDM has one for
-                // both, so the passkey never begins its own.
-                if service == tuna_shell_control::AuthService::Passkey
-                    || pending.is_some()
+                // Web login's conversation offers the passkey and SSSD's smart
+                // card: GDM has one for all, so they never begin their own.
+                if matches!(
+                    service,
+                    tuna_shell_control::AuthService::Passkey
+                        | tuna_shell_control::AuthService::SssdSmartcard
+                ) || pending.is_some()
                     || self.peer_minor < since
                 {
                     self.conn.write_frame(&Message::CommandResult {
@@ -2892,7 +2896,7 @@ pub struct ControlHub {
     /// and the list every live session holds.
     sandboxes: std::collections::BTreeMap<u64, String>,
     sandboxes_sent: std::collections::BTreeMap<u64, String>,
-    /// The strip in small during a strip navigation (0.103), likewise.
+    /// The strip in small during a strip navigation (0.104), likewise.
     strip_minimap: Option<tuna_shell_control::StripMinimap>,
     strip_minimap_sent: Option<tuna_shell_control::StripMinimap>,
     /// A window preview is being dragged in the overview (0.67).
@@ -3529,9 +3533,19 @@ impl ControlHub {
 
     /// Whether the shell of `origin` knows the passkey (0.98).
     pub fn takes_passkey(&self, origin: crate::auth_owner::Origin) -> bool {
+        self.speaks(origin, 98)
+    }
+
+    /// Whether the shell of `origin` knows SSSD's smart card (0.103).
+    pub fn takes_sssd_smartcard(&self, origin: crate::auth_owner::Origin) -> bool {
+        self.speaks(origin, 103)
+    }
+
+    /// Whether the shell of `origin` speaks at least 0.`minor`.
+    fn speaks(&self, origin: crate::auth_owner::Origin, minor: u16) -> bool {
         self.sessions
             .iter()
-            .any(|s| s.connection_id == origin.connection && s.peer_minor >= 98)
+            .any(|s| s.connection_id == origin.connection && s.peer_minor >= minor)
     }
 
     /// Relay one conversation step to the connection that owns `origin`,
@@ -3555,8 +3569,11 @@ impl ControlHub {
         };
         // An older shell cannot decode the choice list or web login: its
         // conversation is cancelled like one whose shell went away. (The
-        // runtime asks `takes_passkey` before it sends a passkey.)
+        // runtime asks `takes_passkey` and `takes_sssd_smartcard` before it
+        // sends one of those.)
         let since = match (service, &event) {
+            (tuna_shell_control::AuthService::SssdSmartcard, _)
+            | (_, tuna_shell_control::AuthEvent::SssdSmartcard { .. }) => 103,
             (tuna_shell_control::AuthService::Passkey, _)
             | (_, tuna_shell_control::AuthEvent::Passkey { .. }) => 98,
             (tuna_shell_control::AuthService::WebLogin, _)
@@ -4921,6 +4938,67 @@ mod auth_origin_tests {
                     }
                 );
             }
+        }
+    }
+    /// SSSD's smart card is new in 0.103: a 0.102 shell is sent nothing of it
+    /// and still gets the passkey, and no shell begins it by itself.
+    #[test]
+    fn sssd_smartcard_requires_minor103_and_is_never_begun() {
+        use tuna_shell_control::{AuthEvent, AuthService, SmartcardCertificate};
+        let card = || AuthEvent::SssdSmartcard {
+            certificates: vec![SmartcardCertificate {
+                sequence: 2,
+                title: "Ada".into(),
+                subtitle: None,
+                pin_prompt: "PIN".into(),
+                uses_keypad: false,
+            }],
+        };
+        for minor in [102, 103] {
+            let (_dir, mut hub, mut model) = setup();
+            let mut client = connect_as(&mut hub, &mut model, ProtocolVersion::new(0, minor));
+            let begin = |client: &mut ControlConn, id, service| {
+                client
+                    .write_frame(&Message::Command {
+                        id,
+                        kind: CommandKind::BeginVerification { service },
+                    })
+                    .unwrap();
+            };
+            begin(&mut client, 1, AuthService::SssdSmartcard);
+            assert!(hub.poll(&mut model).auth_begin.is_empty(), "0.{minor}");
+            assert!(matches!(
+                drain(&mut client).as_slice(),
+                [(1, CommandStatus::Denied { .. })]
+            ));
+            begin(&mut client, 2, AuthService::WebLogin);
+            let begun = hub.poll(&mut model).auth_begin;
+            let [(origin, AuthService::WebLogin)] = begun[..] else {
+                panic!("0.{minor} begins web login: {begun:?}");
+            };
+            let known = minor == 103;
+            assert_eq!(hub.takes_sssd_smartcard(origin), known);
+            assert!(hub.takes_passkey(origin));
+            // Neither its event nor its service, whatever the other is.
+            for (service, event) in [
+                (AuthService::SssdSmartcard, card()),
+                (AuthService::WebLogin, card()),
+                (AuthService::SssdSmartcard, AuthEvent::Unavailable),
+            ] {
+                assert_eq!(hub.send_auth_event(origin, service, event.clone()), known);
+                if known {
+                    assert_eq!(
+                        client.read_frame().unwrap(),
+                        Message::AuthEvent {
+                            request: 2,
+                            service,
+                            event,
+                        }
+                    );
+                }
+            }
+            assert!(matches!(client.read_frame(), Err(ControlError::WouldBlock)));
+            assert!(hub.origin_pending_live(origin), "the conversation goes on");
         }
     }
     #[test]
