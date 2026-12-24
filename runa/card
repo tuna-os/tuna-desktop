@@ -16,8 +16,10 @@ input devices. Needs ffmpeg, seatd, python3-evdev and python3-pil.
 """
 import argparse
 import contextlib
+import grp
 import json
 import os
+import pwd
 import subprocess
 import sys
 import tempfile
@@ -145,7 +147,8 @@ def main():
     card = wait("vkms card", virtual_card)
     if SEATD.exists():
         sys.exit("card: a seatd runs here already; this is for a throwaway machine")
-    seatd = subprocess.Popen(["sudo", "seatd", "-u", str(os.getuid()), "-g", str(os.getgid())])
+    seatd = subprocess.Popen(["sudo", "seatd", "-u", pwd.getpwuid(os.getuid()).pw_name,
+                              "-g", grp.getgrgid(os.getgid()).gr_name])
     try:
         wait("seatd", SEATD.exists)
         sudo("chmod", "a+rw", card)
