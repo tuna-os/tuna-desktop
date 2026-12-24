@@ -20,6 +20,8 @@
 #   G-ORCA-SPEECH-PANEL    Ctrl+Alt+Tab focuses the top bar: Activities is
 #                         a toggle button, Date and Time a menu
 #                         (panelMenu.js's MENU role)
+#   G-ORCA-SPEECH-CLOCK    reaching Date and Time there also speaks the
+#                         clock's text, for a time since the key press
 #   G-ORCA-SPEECH-CTRL-ALT-TAB held Ctrl+Alt+Tab names each selected
 #                         group (Top Bar, Windows; in the overview Dash,
 #                         Apps), and releasing Alt reads where the keyboard
@@ -99,7 +101,7 @@ while [ $# -gt 0 ]; do
     case "$1" in
         --display) DISPLAY_ARG="$2"; shift 2 ;;
         --artifacts) ARTIFACTS="$2"; shift 2 ;;
-        --help|-h) sed -n '2,76p' "$0"; exit 0 ;;
+        --help|-h) sed -n '2,78p' "$0"; exit 0 ;;
         *) echo "tuna-orca-speech-proof: unknown argument $1" >&2; exit 1 ;;
     esac
 done
@@ -459,11 +461,21 @@ sleep 2
 # ---- G-ORCA-SPEECH-PANEL
 # GNOME: 'Top Bar button', 'Activities toggle button not pressed', then the
 # clock by its own text, 'Dec 24 00:28 menu'. Here the clock is named 'Date
-# and Time' and its text is the accessible description, which no gate checks.
+# and Time' and its text is the accessible description, which
+# G-ORCA-SPEECH-CLOCK checks on its own: no recording shows on which side of
+# the role Orca 50 speaks it.
 step panel ctrl+alt+Tab
 said G-ORCA-SPEECH-PANEL panel "Top Bar" "Activities" "toggle button not pressed."
+clock_since="$(date +%s)"
 step panel-next Right
 said G-ORCA-SPEECH-PANEL panel-next "Date and Time" "menu."
+clock_said="$("$PY" "$LIB" clock "$SPOKEN" panel-next 30 "$clock_since" \
+    "$(gsettings get org.gnome.desktop.interface clock-format)" \
+    "$(gsettings get org.gnome.desktop.interface clock-show-weekday)" \
+    "$(gsettings get org.gnome.desktop.interface clock-show-date)" \
+    "$(gsettings get org.gnome.desktop.interface clock-show-seconds)" 2>"$ARTIFACTS/said.err")" ||
+    fail G-ORCA-SPEECH-CLOCK "$(tr '\n' ' ' <"$ARTIFACTS/said.err")"
+pass G-ORCA-SPEECH-CLOCK "Right to 'Date and Time' also speaks the clock's text: '$clock_said'"
 step panel-leave Escape
 said G-ORCA-SPEECH-PANEL panel-leave "Beta button"
 pass G-ORCA-SPEECH-PANEL "Ctrl+Alt+Tab: 'Top Bar', 'Activities', 'toggle button not pressed.'; Right: 'Date and Time', 'menu.'; Escape back to 'Beta button'"

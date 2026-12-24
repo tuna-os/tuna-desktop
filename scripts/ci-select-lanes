@@ -335,6 +335,8 @@ CODE_OWNED = [
     # search it speaks for.
     ("crates/shell-gtk/src/search_nav.rs", ["orca-speech"]),
     ("crates/shell-gtk/src/overview.rs", ["orca-speech"]),
+    # And the time on the top bar's clock (G-ORCA-SPEECH-CLOCK).
+    ("crates/shell-gtk/src/panel_clock.rs", ["orca-speech"]),
     # A closed panel menu leaves no shell frame active on AT-SPI:
     # G-ORCA-SPEECH-PANEL-INACTIVE runs only in orca-speech.
     ("crates/compositor/src/popup_focus.rs", ["orca-speech"]),

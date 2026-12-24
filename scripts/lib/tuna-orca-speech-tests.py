@@ -8,9 +8,11 @@ import re
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[2]
 _loader = importlib.machinery.SourceFileLoader("orca_speech", str(ROOT / "scripts/lib/tuna-orca-speech.py"))
@@ -109,6 +111,61 @@ class OneOf(unittest.TestCase):
                 for line in lines:
                     self.assertIn(f"\n  {line}\n", err)
         self.assertEqual(self.one_of("Grid Probe", mark="never-marked")[0], 1)
+
+
+class Clock(unittest.TestCase):
+    """`clock` accepts only the top bar's text for a time since the key press."""
+
+    # Thursday, a single-digit hour, 58 seconds into the minute.
+    PRESS = time.mktime((2026, 12, 24, 9, 7, 58, 0, 0, -1))
+
+    def clock(self, *lines, after=1, settings=("'24h'", "false", "true", "false"), mark="panel-next"):
+        """The check `after` seconds past the key press: (status, stdout, stderr)."""
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "spoken.log"
+            path.write_text("\n".join(["=== panel", "Dec 24 09:07.", "=== panel-next", *lines, ""]), encoding="utf-8")
+            out, err = io.StringIO(), io.StringIO()
+            with (redirect_stdout(out), redirect_stderr(err),
+                  mock.patch.object(m.time, "time", return_value=self.PRESS + after)):
+                status = m.main(["tuna-orca-speech.py", "clock", str(path), mark, "0",
+                                 str(int(self.PRESS)), *settings])
+        return status, out.getvalue(), err.getvalue()
+
+    def test_the_text_passes_on_either_side_of_the_role_and_is_printed(self):
+        # Orca ends an utterance before a pause with a full stop.
+        for text in ("Dec 24 09:07", "Dec 24\u200209:07", "Dec 24\u200209:07."):
+            for lines in (["Date and Time", "menu.", text], ["Date and Time", text, "menu."]):
+                with self.subTest(lines):
+                    self.assertEqual(self.clock(*lines), (0, f"{text}\n", ""))
+
+    def test_the_clock_settings_decide_the_text(self):
+        for settings, text in (
+                (("'24h'", "true", "true", "false"), "Thu Dec 24\u200209:07"),
+                (("'12h'", "false", "true", "false"), "Dec 24\u2002\u20079:07 AM"),
+                (("'24h'", "true", "false", "false"), "Thu 09:07"),
+                (("'24h'", "false", "false", "true"), "09:07:59")):
+            with self.subTest(settings):
+                self.assertEqual(self.clock(text, settings=settings)[0], 0)
+                self.assertEqual(self.clock("Dec 24 09:07", settings=settings)[0], 1)
+
+    def test_a_minute_that_rolls_over_after_the_key_press_passes_either_way(self):
+        for text in ("Dec 24 09:07", "Dec 24 09:08"):
+            self.assertEqual(self.clock(text, after=4)[0], 0, text)
+        self.assertEqual(self.clock("Dec 24 09:08", after=1)[0], 1)
+
+    def test_any_other_time_or_line_fails_with_what_was_said(self):
+        for text in ("Dec 24 09:06", "Dec 24 09:09", "Dec 23 09:07", "Dec 24 21:07", "09:07", "Dec 24",
+                     "Dec 24 09:07 menu", "Dec 24 09:07.."):
+            with self.subTest(text):
+                status, out, err = self.clock("Date and Time", text, after=4)
+                self.assertEqual((status, out), (1, ""))
+                self.assertIn("'Dec 24 09:07'", err)
+                self.assertIn(f"\n  Date and Time\n  {text}\n", err)
+
+    def test_silence_fails_and_the_step_before_does_not_count(self):
+        self.assertEqual(self.clock("Date and Time", "menu.")[0], 1)
+        self.assertEqual(self.clock()[0], 1)
+        self.assertEqual(self.clock(mark="never-marked")[0], 1)
 
 
 class WeekLater(unittest.TestCase):
@@ -250,7 +307,7 @@ class Failures(unittest.TestCase):
             python = Path(tmp) / "python"
             python.write_text(
                 '#!/bin/sh\nlib="$1"; command="$2"; shift 2\n'
-                'case "$command" in expect|one-of) log="$1"; mark="$2"; shift 3; set -- "$log" "$mark" 0 "$@" ;; esac\n'
+                'case "$command" in expect|one-of|clock) log="$1"; mark="$2"; shift 3; set -- "$log" "$mark" 0 "$@" ;; esac\n'
                 f'exec "{sys.executable}" "$lib" "$command" "$@"\n', encoding="utf-8")
             python.chmod(0o755)
             setup = (
@@ -364,6 +421,35 @@ class Failures(unittest.TestCase):
                 self.assertEqual(len(assertions.splitlines()), 1)
                 self.assertTrue(assertions.startswith("G-ORCA-SPEECH-SEARCH fail "), assertions)
                 self.assertIn(reason, assertions)
+
+    def panel(self, *clock):
+        """The top bar and clock gates; Orca says `clock`, shell words, after the clock's role."""
+        spoken = {
+            "panel": "'Top Bar' 'Activities' 'toggle button not pressed.'",
+            "panel-next": " ".join(["'Date and Time' 'menu.'", *clock]),
+            "panel-leave": "'Beta button'",
+        }
+        cases = "".join(f"{name}) printf '%s\\n' {words} ;;\n" for name, words in spoken.items())
+        start = self.PROOF.index("# ---- G-ORCA-SPEECH-PANEL\n")
+        block = self.PROOF[start:self.PROOF.index("# ---- ", start + 1)]
+        step = f'step() {{ {{ echo "=== $1"; case "$1" in {cases}esac; }} >>"$SPOKEN"; }}\n'
+        # GNOME's defaults: 24 hours, the date, no weekday and no seconds.
+        settings = ('gsettings() { case "$3" in clock-format) echo "\'24h\'" ;; '
+                    'clock-show-date) echo true ;; *) echo false ;; esac; }\n')
+        return self.shell(f"{self.function('said')}{step}{settings}{block}")
+
+    def test_the_clock_gate_needs_the_time_spoken_with_the_clock(self):
+        status, err, assertions = self.panel('"$(date \'+%b %-d %H:%M.\')"')
+        self.assertEqual(status, 0, err)
+        clock, panel = assertions.splitlines()
+        self.assertRegex(clock, r"^G-ORCA-SPEECH-CLOCK pass .*'[A-Z][a-z]{2} [0-9]+ [0-9]{2}:[0-9]{2}\.'")
+        self.assertTrue(panel.startswith("G-ORCA-SPEECH-PANEL pass "), panel)
+        for clock in ((), ("'Jan 1 00:00 stale'",)):
+            with self.subTest(clock):
+                status, _, assertions = self.panel(*clock)
+                self.assertEqual(status, 1)
+                self.assertEqual(len(assertions.splitlines()), 1)
+                self.assertTrue(assertions.startswith("G-ORCA-SPEECH-CLOCK fail after 'panel-next'"), assertions)
 
     def function(self, name):
         """The proof's shell function `name`."""

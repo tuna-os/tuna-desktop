@@ -187,6 +187,7 @@ mod osk;
 mod overview;
 mod pad_osd;
 mod pad_osd_dbus;
+mod panel_clock;
 mod panel_fade;
 mod panel_focus;
 mod pointer_a11y;
@@ -4314,7 +4315,7 @@ fn build(app: &adw::Application) {
             let text = logic::clock_text(&now, format, parts);
             if *shown.borrow() != text {
                 clock_label.set_label(&text);
-                clock.update_property(&[gtk::accessible::Property::Description(&text)]);
+                panel_clock::describe(&clock, &text);
                 *shown.borrow_mut() = text;
             }
             calendar_ui.set_clock_format(format);
