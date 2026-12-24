@@ -12,6 +12,7 @@
 - proof:G-EDGE-RESISTANCE
 - cargo:large_first_maps_open_maximized_under_auto_maximize
 - cargo:auto_maximize_uses_the_work_area_of_the_output_a_window_is_placed_on
+- cargo:x11_windows_open_on_the_second_output_under_the_pointer
 - cargo:auto_maximize_and_overlay_key_are_read_from_org_gnome_mutter
 - cargo:moves_resist_screen_edges_and_shift_snaps
 - cargo:keyboard_moves_step_and_stop_at_edges

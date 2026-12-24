@@ -10578,7 +10578,8 @@ fn strip_super_drag_second_button_preserves_initiator_and_balanced_client_events
     f.manager.focus(&mut f.comp.state, Some(f.id_a));
     let id_a = f.id_a;
     let pos = start_strip_drag(&mut f, id_a);
-    let second = BTN_LEFT + 1;
+    // Not the right button: that one toggles where the move drops.
+    let second = BTN_LEFT + 2;
     f.manager
         .pointer_button(&mut f.comp.state, second, true, 12);
     sync_three(&mut f);
@@ -23216,4 +23217,345 @@ fn capture_exclusion_marks_a_window_and_its_dialogs_only_with_its_setting() {
     assert!(excluded(&f).is_empty());
     set(&mut f, true);
     assert!(excluded(&f).is_empty());
+}
+
+/// Press and release the right button with a move held.
+fn held_right_click(f: &mut ThreeFixture) {
+    for pressed in [true, false] {
+        f.manager
+            .pointer_button(&mut f.comp.state, BTN_LEFT + 1, pressed, 12);
+        assert!(f.manager.grab_active(), "a right click ends no move");
+    }
+    f.manager.step_strip_view(0.0);
+}
+
+/// Every button event the three clients got.
+fn client_buttons(f: &mut ThreeFixture) -> [Vec<(u32, bool)>; 3] {
+    sync_three(f);
+    [&f.client_a, &f.client_b, &f.client_c].map(|client| client.pointer_buttons.clone())
+}
+
+fn hint(f: &ThreeFixture) -> Option<(u64, smithay::utils::Rectangle<i32, Logical>)> {
+    f.manager.tile_preview(&f.comp.state)
+}
+
+/// A right click while a column is dragged aims it at the floating layer:
+/// the strip closes up without a hint, the window stays with the pointer,
+/// and the drop leaves it floating there at its floating size.
+#[test]
+fn strip_move_right_click_drops_a_column_in_the_floating_layer() {
+    for leaves_layout in [false, true] {
+        let mut f = three_windows();
+        f.manager.set_motion_allowed(false);
+        let floating = rects3(&f)[0].size;
+        f.manager.set_scroll(&mut f.comp.state, true);
+        f.manager.set_move_leaves_layout(leaves_layout);
+        let id_a = f.id_a;
+        let pos = start_strip_drag(&mut f, id_a);
+        let start = strip_drawn_geometry(&f.manager, id_a).unwrap();
+        strip_drag_to(&mut f, pos + Point::from((100.0, 50.0)));
+        assert!(hint(&f).is_some());
+        held_right_click(&mut f);
+        assert_eq!(hint(&f), None);
+        let [_, b, c] = rects3(&f);
+        assert_eq!((b.loc.x, c.loc.x), (16, 648), "the strip closed up");
+        for by in [(100, 50), (300, 80)] {
+            strip_drag_to(&mut f, pos + Point::<i32, Logical>::from(by).to_f64());
+            let held = strip_drawn_geometry(&f.manager, id_a).unwrap();
+            assert_eq!(held.loc, start.loc + Point::from(by));
+            assert_eq!(held.size, start.size);
+        }
+        strip_drag_drop(&mut f);
+        assert_eq!(f.manager.strip_floated(id_a), Some(true));
+        assert_eq!(f.manager.window_layout(id_a), Some(WindowLayout::Floating));
+        let dropped = f.manager.geometry(id_a).unwrap();
+        assert_eq!(dropped.size, floating);
+        // The pointer keeps its place across the window's width.
+        let across = 60 * floating.w / start.size.w;
+        assert!((dropped.loc.x - (pos.x as i32 + 300 - across)).abs() <= 1);
+        assert_eq!(dropped.loc.y, start.loc.y + 80);
+        let [_, b, c] = rects3(&f);
+        assert_eq!((b.loc.x, c.loc.x), (16, 648));
+        assert_eq!(f.manager.model().focused(), Some(id_a));
+        assert!(f.manager.take_menu_requests().is_empty());
+        assert_eq!(client_buttons(&mut f), [vec![], vec![], vec![]]);
+        f.manager.reconcile(&mut f.comp.state);
+        assert_eq!(f.manager.geometry(id_a), Some(dropped));
+    }
+}
+
+/// The other way: a floating window dragged over the strip shows the hint
+/// after a right click, and lands there.
+#[test]
+fn strip_move_right_click_drops_a_floating_window_at_the_hint() {
+    let mut f = three_columns_on_b();
+    let id_b = f.id_b;
+    chord3(&mut f, &FLOAT_CHORD);
+    let floating = f.manager.geometry(id_b).unwrap();
+    let pos = start_strip_drag(&mut f, id_b);
+    strip_drag_to(&mut f, pos + Point::from((10.0, 40.0)));
+    assert_eq!(hint(&f), None);
+    let held = strip_drawn_geometry(&f.manager, id_b).unwrap();
+    held_right_click(&mut f);
+    assert_eq!(strip_drawn_geometry(&f.manager, id_b), Some(held));
+    // The closed-up gap between A and C.
+    assert_eq!(insert_hint_at(&mut f, (640, 400)), (490, 48, 300, 736));
+    strip_drag_drop(&mut f);
+    assert_eq!(f.manager.strip_floated(id_b), Some(false));
+    let [a, b, c] = rects3(&f);
+    assert!(a.loc.x < b.loc.x && b.loc.x < c.loc.x);
+    assert_eq!(b.size, a.size);
+    assert_eq!(client_buttons(&mut f), [vec![], vec![], vec![]]);
+    // The next float takes the rectangle from before the move.
+    chord3(&mut f, &FLOAT_CHORD);
+    assert_eq!(f.manager.geometry(id_b), Some(floating));
+
+    // Into a column, at the top of A.
+    start_strip_drag(&mut f, id_b);
+    held_right_click(&mut f);
+    assert_eq!(insert_hint_at(&mut f, (324, 60)), (16, 48, 616, 150));
+    strip_drag_drop(&mut f);
+    let [a, b, _] = rects3(&f);
+    assert_eq!((a.loc.x, a.loc.y, a.size.h), (16, 424, 360));
+    assert_eq!((b.loc.x, b.loc.y, b.size.h), (16, 48, 360));
+}
+
+/// Two right clicks give the drop the move started with.
+#[test]
+fn strip_move_two_right_clicks_keep_the_original_drop() {
+    for leaves_layout in [false, true] {
+        let mut f = three_columns_on_b();
+        f.manager.set_move_leaves_layout(leaves_layout);
+        let id_a = f.id_a;
+        start_strip_drag(&mut f, id_a);
+        held_right_click(&mut f);
+        held_right_click(&mut f);
+        strip_drag_to(&mut f, (1270.0, 400.0).into());
+        assert!(hint(&f).is_some());
+        strip_drag_drop(&mut f);
+        assert_eq!(f.manager.strip_floated(id_a), Some(false));
+        let [a, b, _] = rects3(&f);
+        assert!(b.loc.x < a.loc.x);
+    }
+
+    let mut f = three_columns_on_b();
+    let id_b = f.id_b;
+    chord3(&mut f, &FLOAT_CHORD);
+    let floating = f.manager.geometry(id_b).unwrap();
+    let pos = start_strip_drag(&mut f, id_b);
+    held_right_click(&mut f);
+    held_right_click(&mut f);
+    strip_drag_to(&mut f, pos + Point::from((70.0, 90.0)));
+    assert_eq!(hint(&f), None);
+    strip_drag_drop(&mut f);
+    assert_eq!(f.manager.strip_floated(id_b), Some(true));
+    let mut moved = floating;
+    moved.loc += (70, 90).into();
+    assert_eq!(f.manager.geometry(id_b), Some(moved));
+}
+
+/// Escape puts back the layer, the columns, the view and the floating
+/// rectangle, however often the target was toggled.
+#[test]
+fn strip_move_escape_after_right_clicks_restores_everything() {
+    use wayland_protocols::xdg::shell::client::xdg_toplevel::ResizeEdge;
+    for clicks in 1..4 {
+        // The last column, whose leaving pulls the view back.
+        let mut f = three_columns_on_b();
+        let id_c = f.id_c;
+        let pos = start_strip_drag(&mut f, id_c);
+        let before = (rects3(&f), f.manager.strip_offset());
+        assert_eq!(before.1, 632.0);
+        for _ in 0..clicks {
+            held_right_click(&mut f);
+            strip_drag_to(&mut f, pos + Point::from((-200.0, 60.0)));
+        }
+        strip_drag_escape(&mut f);
+        assert_eq!((rects3(&f), f.manager.strip_offset()), before);
+        assert_eq!(f.manager.strip_floated(id_c), Some(false));
+
+        // A window with a height of its own in a shared column.
+        let mut f = leaving_strip();
+        let id_b = f.id_b;
+        join_left_column(&mut f, id_b);
+        let pos = client_resize(&mut f, id_b, (100, 100), ResizeEdge::Top);
+        strip_drag_to(&mut f, (pos.x, pos.y - 60.0).into());
+        strip_drag_drop(&mut f);
+        let pos = start_strip_drag(&mut f, id_b);
+        let before = (rects3(&f), f.manager.strip_offset());
+        for _ in 0..clicks {
+            held_right_click(&mut f);
+            strip_drag_to(&mut f, pos + Point::from((300.0, 60.0)));
+        }
+        strip_drag_escape(&mut f);
+        assert_eq!((rects3(&f), f.manager.strip_offset()), before);
+
+        // A floating window, also one the drag took out of maximized.
+        for maximized in [false, true] {
+            let mut f = three_columns_on_b();
+            let id_b = f.id_b;
+            chord3(&mut f, &FLOAT_CHORD);
+            let floating = f.manager.geometry(id_b).unwrap();
+            if maximized {
+                assert!(f.manager.set_maximized(&mut f.comp.state, id_b, true));
+            }
+            let before = (
+                rects3(&f),
+                f.manager.strip_offset(),
+                f.manager.window_layout(id_b),
+            );
+            let pos = start_strip_drag(&mut f, id_b);
+            for _ in 0..clicks {
+                strip_drag_to(&mut f, pos + Point::from((90.0, 60.0)));
+                held_right_click(&mut f);
+            }
+            strip_drag_escape(&mut f);
+            let after = (
+                rects3(&f),
+                f.manager.strip_offset(),
+                f.manager.window_layout(id_b),
+            );
+            assert_eq!(after, before);
+            assert_eq!(f.manager.strip_floated(id_b), Some(true));
+            assert!(f.manager.restore_window(id_b));
+            assert_eq!(f.manager.geometry(id_b), Some(floating));
+        }
+    }
+}
+
+/// A header-bar drag: the client hears its own left button and nothing of
+/// the right one, also when that is let go last.
+#[test]
+fn strip_move_right_click_leaves_client_buttons_balanced() {
+    let mut f = three_columns_on_b();
+    let id_a = f.id_a;
+    f.manager.focus(&mut f.comp.state, Some(id_a));
+    f.manager.step_strip_view(0.0);
+    let at = strip_drawn_geometry(&f.manager, id_a).unwrap().loc + Point::from((60, 25));
+    f.manager.pointer_motion(&mut f.comp.state, at.to_f64(), 20);
+    f.manager
+        .pointer_button(&mut f.comp.state, BTN_LEFT, true, 21);
+    sync_three(&mut f);
+    let serial = f.client_a.pointer_press_serial.unwrap();
+    let toplevel = f.client_a.toplevel.as_ref().unwrap();
+    toplevel._move(f.client_a.seat.as_ref().unwrap(), serial);
+    sync_three(&mut f);
+    f.manager.reconcile(&mut f.comp.state);
+    assert!(f.manager.grab_active());
+    held_right_click(&mut f);
+    held_right_click(&mut f);
+    let right = BTN_LEFT + 1;
+    f.manager.pointer_button(&mut f.comp.state, right, true, 22);
+    f.manager
+        .pointer_button(&mut f.comp.state, BTN_LEFT, false, 23);
+    assert!(!f.manager.grab_active());
+    assert_eq!(f.manager.strip_floated(id_a), Some(true));
+    f.manager
+        .pointer_button(&mut f.comp.state, right, false, 24);
+    let own = vec![(BTN_LEFT, true), (BTN_LEFT, false)];
+    assert_eq!(client_buttons(&mut f), [own.clone(), vec![], vec![]]);
+    assert!(f.manager.take_menu_requests().is_empty());
+
+    // With no move held a right click is the client's again.
+    let over = f.manager.geometry(id_a).unwrap().loc + Point::from((60, 60));
+    f.manager
+        .pointer_motion(&mut f.comp.state, over.to_f64(), 25);
+    for pressed in [true, false] {
+        f.manager
+            .pointer_button(&mut f.comp.state, right, pressed, 26);
+    }
+    let all = [own, vec![(right, true), (right, false)]].concat();
+    assert_eq!(client_buttons(&mut f), [all, vec![], vec![]]);
+}
+
+/// GNOME mode has no layer to toggle: the client gets the right button,
+/// whose release ends the move as before.
+#[test]
+fn gnome_move_right_click_reaches_the_client_and_ends_the_move() {
+    let mut f = three_windows();
+    let id_c = f.id_c;
+    start_strip_drag(&mut f, id_c);
+    release(&mut f.manager, &mut f.comp, SUPER_LEFT_KEYCODE);
+    let right = BTN_LEFT + 1;
+    f.manager.pointer_button(&mut f.comp.state, right, true, 12);
+    assert!(f.manager.grab_active());
+    f.manager
+        .pointer_button(&mut f.comp.state, right, false, 13);
+    assert!(!f.manager.grab_active());
+    f.manager
+        .pointer_button(&mut f.comp.state, BTN_LEFT, false, 14);
+    assert_eq!(f.manager.strip_floated(id_c), None);
+    let clicked = vec![(right, true), (right, false)];
+    assert_eq!(client_buttons(&mut f), [vec![], vec![], clicked]);
+}
+
+/// Dropped at a screen edge the window tiles there, as any floating move
+/// does, and the preview says so.
+#[test]
+fn strip_move_right_click_keeps_edge_tiling() {
+    let mut f = three_columns_on_b();
+    let id_a = f.id_a;
+    start_strip_drag(&mut f, id_a);
+    held_right_click(&mut f);
+    strip_drag_to(&mut f, (0.0, 400.0).into());
+    let (_, half) = hint(&f).expect("a tile preview");
+    strip_drag_drop(&mut f);
+    assert_eq!(
+        f.manager.window_layout(id_a),
+        Some(WindowLayout::Tiled(TileSide::Left))
+    );
+    assert_eq!(f.manager.geometry(id_a), Some(half));
+}
+
+/// A window opened in scroll mode has no floating size yet: its client
+/// picks one after the drop, which keeps the window where it was dropped.
+#[test]
+fn strip_move_right_click_drops_a_window_without_a_floating_size_in_place() {
+    let mut f = three_columns_on_b();
+    let (conn, mut queue, mut client) = connect(&mut f.comp);
+    map_toplevel(&mut f.comp, &conn, &mut queue, &mut client, "delta");
+    f.manager.reconcile(&mut f.comp.state);
+    sync_client(&mut f.comp, &conn, &mut queue, &mut client);
+    let delta = f.manager.model().focused().unwrap();
+    let mut draw = |f: &mut ThreeFixture, size| {
+        let surface = client.surface.as_ref().unwrap();
+        attach_buffer(&client, &queue.handle(), surface, size);
+        surface.commit();
+        // Once more for the client's answer to a configure.
+        for _ in 0..2 {
+            sync_client(&mut f.comp, &conn, &mut queue, &mut client);
+            f.manager.reconcile(&mut f.comp.state);
+        }
+    };
+    let column = f.manager.geometry(delta).unwrap().size;
+    draw(&mut f, (column.w, column.h));
+    let pos = start_strip_drag(&mut f, delta);
+    held_right_click(&mut f);
+    let at = pos + Point::from((-200.0, 120.0));
+    strip_drag_to(&mut f, at);
+    strip_drag_drop(&mut f);
+    f.manager.reconcile(&mut f.comp.state);
+    draw(&mut f, (300, 200));
+    let placed = f.manager.geometry(delta).unwrap();
+    assert_eq!((placed.size.w, placed.size.h), (300, 200));
+    let across = 60 * 300 / column.w;
+    assert!((placed.loc.x - (at.x as i32 - across)).abs() <= 1);
+    assert_eq!(placed.loc.y, at.y as i32 - 25);
+}
+
+/// The overview and the window list the switcher gets hold a window of the
+/// floating layer, and choosing it there focuses it.
+#[test]
+fn scroll_floating_window_is_in_the_overview_and_the_window_list() {
+    let mut f = three_columns_on_b();
+    let id_b = f.id_b;
+    chord3(&mut f, &FLOAT_CHORD);
+    f.manager.focus(&mut f.comp.state, Some(f.id_a));
+    let overview = f.manager.overview_windows();
+    let shown = overview.iter().find(|window| window.id == id_b).unwrap();
+    assert_eq!(Some(shown.geometry), f.manager.geometry(id_b));
+    let listed = f.manager.model().windows().find(|w| w.id == id_b).unwrap();
+    assert!(!listed.skip_taskbar);
+    assert!(f.manager.focus(&mut f.comp.state, Some(id_b)));
+    assert_eq!(f.manager.model().focused(), Some(id_b));
 }

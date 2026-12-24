@@ -229,6 +229,13 @@ fn is_top_bar_namespace(namespace: &str) -> bool {
     )
 }
 
+/// Whether the grabbed popups of a `namespace` layer are GNOME's BoxPointer
+/// menus: the GTK shell's top bar and, in greeter mode, the login screen.
+fn is_boxpointer_namespace(namespace: &str, greeter: bool) -> bool {
+    namespace == tuna_shell_control::GTK_PANEL_NAMESPACE
+        || (greeter && namespace == tuna_shell_control::GREETER_NAMESPACE)
+}
+
 /// Whether `surface` is a mapped top bar ([`is_top_bar_namespace`]).
 pub(crate) fn is_top_bar_surface(state: &State, surface: &WlSurface) -> bool {
     state
@@ -954,6 +961,16 @@ impl State {
         })
     }
 
+    /// Whether `surface`'s menus close as GNOME's BoxPointer
+    /// (`crate::menu_close`): the GTK shell's top bar, or the login
+    /// screen's layer when the compositor runs as the `greeter`. Like
+    /// [`Self::is_gtk_panel`], this only chooses a visual effect.
+    pub fn has_boxpointer_menus(&self, surface: &WlSurface, greeter: bool) -> bool {
+        self.panel_surfaces.iter().any(|record| {
+            &record.surface == surface && is_boxpointer_namespace(&record.namespace, greeter)
+        })
+    }
+
     /// Whether `surface` holds the GTK window switcher's app icons, drawn
     /// over the switcher's window images rather than in its layer
     /// (altTab.js `WindowIcon`). Like [`Self::is_gtk_panel`], this only
@@ -969,9 +986,9 @@ impl State {
 #[cfg(test)]
 mod tests {
     use super::{
-        front_to_back, hit_layer_rect, is_shell_peer, is_top_bar_namespace, press_takes_keyboard,
-        stack_rank, KeyboardInteractivity, Layer, OVERVIEW_KEYBOARD_PRIORITY,
-        OVERVIEW_KEYNAV_NAMESPACES,
+        front_to_back, hit_layer_rect, is_boxpointer_namespace, is_shell_peer,
+        is_top_bar_namespace, press_takes_keyboard, stack_rank, KeyboardInteractivity, Layer,
+        OVERVIEW_KEYBOARD_PRIORITY, OVERVIEW_KEYNAV_NAMESPACES,
     };
 
     #[test]
@@ -1013,6 +1030,22 @@ mod tests {
         ] {
             assert!(stack_rank(Layer::Top, bar) > stack_rank(Layer::Top, "other"));
             assert!(stack_rank(Layer::Top, bar) < stack_rank(Layer::Overlay, "other"));
+        }
+    }
+
+    #[test]
+    fn the_shells_bar_and_the_login_screen_have_boxpointer_menus() {
+        use tuna_shell_control::{GREETER_NAMESPACE, GTK_PANEL_NAMESPACE};
+        assert!(is_boxpointer_namespace(GTK_PANEL_NAMESPACE, false));
+        assert!(is_boxpointer_namespace(GREETER_NAMESPACE, true));
+        // The login screen's name means nothing in a user's session.
+        assert!(!is_boxpointer_namespace(GREETER_NAMESPACE, false));
+        for other in [
+            tuna_shell_control::OSK_NAMESPACE,
+            tuna_shell_control::INITIAL_SETUP_PANEL_NAMESPACE,
+            tuna_shell_control::DASH_NAMESPACE,
+        ] {
+            assert!(!is_boxpointer_namespace(other, true), "{other}");
         }
     }
 
