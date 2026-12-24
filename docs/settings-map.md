@@ -123,9 +123,10 @@ banner header (#b2b2b4 on #54545a) is already 3.5:1.
 | accent-color | Honored | The shell reads it live and publishes it to the compositor; libadwaita applies it inside apps. Proofs G-ACCENT-COLOR (nested) and V-ACCENT-COLOR (installed image), both on the tile preview only |
 | font-name | Honored | Live shell CSS family, base size, weight, style and stretch (with semantic emphasis preserved) and GTK client font settings; proof G-SETTINGS-FONT |
 | document-font-name, monospace-font-name | Via GTK | Live for GTK apps reading the keys via Gio.Settings (as gnome-terminal/gedit do), with a visible repaint; Tuna Desktop chrome still uses font-name. Proof G-SET-FONTS |
-| text-scaling-factor | Via GTK | Live GTK Wayland DPI translation; proof G-SETTINGS-FONT |
+| text-scaling-factor | Honored | The shell follows it live for its own text (font dpi 96 × the factor, #1481); GTK applies it inside apps. Proof G-SETTINGS-FONT |
 | icon-theme | Honored | The shell follows it live; GTK applies it inside apps. Proof G-ICON-THEME (an overview search result's icon; nested) |
-| gtk-theme, cursor-theme, cursor-size | Via GTK | Inside apps. The compositor's own cursor ignores them (#89) |
+| cursor-theme, cursor-size | Honored | The compositor draws its own cursor from them live; GTK applies them inside apps. Proofs G-CURSOR-SIZE (both keys, drawn pixels; nested) and V-CURSOR (`cursor-size` only, on the installed image, from compositor state) |
+| gtk-theme | Via GTK | Inside apps |
 | clock-format | Honored | Panel clock, live 12h/24h rendering. Proof G-SET-CLOCK |
 | clock-show-weekday, clock-show-date, clock-show-seconds | Honored | Panel clock, built as gnome-desktop's wall clock builds it. Proofs G-SETTINGS-CLOCK (seconds), G-SET-CLOCK (date) |
 | enable-hot-corners | Honored | Live. Proof G-SETTINGS-INPUT |
