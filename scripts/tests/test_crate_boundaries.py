@@ -329,7 +329,7 @@ class Wiring(unittest.TestCase):
         self.assertIn("scripts/tuna-crate-boundaries", runs)
         # cargo metadata needs the toolchain, and nothing slower may precede it.
         toolchain = next(i for i, step in enumerate(steps)
-                         if step.get("run") == "rustup toolchain install")
+                         if step.get("run") == "rustup toolchain install --no-self-update")
         checker = runs.index("scripts/tuna-crate-boundaries")
         self.assertLess(toolchain, checker)
         self.assertFalse(any(run.startswith("cargo ") for run in runs[:checker]))

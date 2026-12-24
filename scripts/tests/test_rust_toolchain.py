@@ -46,6 +46,30 @@ def unpinned(text):
     return found
 
 
+def self_updating(text):
+    """The `rustup toolchain install` commands (comments apart) that may also
+    replace rustup itself with its latest, unpinned release."""
+    text = re.sub(r"(?m)^\s*#.*\n?", "", text)
+    text = re.sub(r"[ \t]*\\\n\s*", " ", text)
+    found = []
+    for line in text.splitlines():
+        # A line may chain several commands: each needs the flag itself.
+        for command in re.split(r"&&|\|\||[;|]|\s#", line):
+            install = re.search(r"\brustup\s+(?:-\S+\s+)*toolchain\s+install\b.*", command)
+            if install and "--no-self-update" not in install[0].split():
+                found.append(install[0].strip())
+    return found
+
+
+def ci_files():
+    """The workflows, composite actions and CI helpers."""
+    files = sorted((ROOT / ".github/workflows").glob("*.yml"))
+    files += sorted((ROOT / ".github/actions").glob("*/action.yml"))
+    # The CI helpers install toolchains too (ci-pac-bootstrap).
+    files += sorted(path for path in (ROOT / "scripts").glob("ci-*") if path.is_file())
+    return files
+
+
 class Pin(unittest.TestCase):
     def test_the_channel_is_an_exact_release(self):
         with (ROOT / "rust-toolchain.toml").open("rb") as handle:
@@ -54,10 +78,7 @@ class Pin(unittest.TestCase):
         self.assertLessEqual({"rustfmt", "clippy"}, set(toolchain["components"]))
 
     def test_no_workflow_asks_for_an_unpinned_toolchain(self):
-        files = sorted((ROOT / ".github/workflows").glob("*.yml"))
-        files += sorted((ROOT / ".github/actions").glob("*/action.yml"))
-        # The CI helpers install toolchains too (ci-pac-bootstrap).
-        files += sorted(path for path in (ROOT / "scripts").glob("ci-*") if path.is_file())
+        files = ci_files()
         self.assertTrue(files)
         found = {str(path.relative_to(ROOT)): unpinned(path.read_text()) for path in files}
         self.assertEqual({name: lines for name, lines in found.items() if lines}, {})
@@ -69,6 +90,11 @@ class Pin(unittest.TestCase):
         self.assertIn("rustup toolchain install", containerfile)
         # The build context is the image directory: build-image supplies the file.
         self.assertIn("rust-toolchain.toml", (ROOT / ".github/runners/build-image").read_text())
+
+    def test_no_toolchain_install_updates_rustup(self):
+        files = ci_files() + [ROOT / ".github/runners/image/Containerfile"]
+        found = {str(path.relative_to(ROOT)): self_updating(path.read_text()) for path in files}
+        self.assertEqual({name: lines for name, lines in found.items() if lines}, {})
 
 
 class Detector(unittest.TestCase):
@@ -110,6 +136,21 @@ class Detector(unittest.TestCase):
                      "  curl https://sh.rustup.rs | sh -s -- -y --default-toolchain none",
                      '  ) 9>"$cache/locks/rustup-init.lock"'):
             self.assertEqual(unpinned(line), [], line)
+
+    def test_installs_that_may_update_rustup_are_found(self):
+        self.assertEqual(self_updating("  run: rustup toolchain install"),
+                         ["rustup toolchain install"])
+        self.assertEqual(self_updating("  rustup toolchain install --no-self-update || "
+                                       "rustup -q toolchain install"),
+                         ["rustup -q toolchain install"])
+        self.assertEqual(self_updating("  rustup toolchain install \\\n"
+                                       "    # a comment\n    --profile minimal\n"),
+                         ["rustup toolchain install --profile minimal"])
+        self.assertEqual(self_updating("  rustup toolchain install  # --no-self-update"),
+                         ["rustup toolchain install"])
+        for text in ("  # rustup toolchain install",
+                     "  rustup toolchain install \\\n    --no-self-update\n"):
+            self.assertEqual(self_updating(text), [], text)
 
 
 if __name__ == "__main__":

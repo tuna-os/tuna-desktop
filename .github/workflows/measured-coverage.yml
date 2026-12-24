@@ -24,7 +24,7 @@ jobs:
       - uses: actions/checkout@v7.0.1
         with:
           persist-credentials: false
-      - run: rustup toolchain install && rustup component add llvm-tools-preview
+      - run: rustup toolchain install --no-self-update && rustup component add llvm-tools-preview
       - name: Identify native cache platform
         id: cache-platform
         run: |

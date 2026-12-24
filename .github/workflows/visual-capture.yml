@@ -38,7 +38,7 @@ jobs:
         with:
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
           persist-credentials: false
-      - run: rustup toolchain install
+      - run: rustup toolchain install --no-self-update
       - name: Identify native cache platform
         id: cache-platform
         run: |

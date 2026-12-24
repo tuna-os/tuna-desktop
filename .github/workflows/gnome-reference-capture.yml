@@ -202,7 +202,7 @@ jobs:
       - name: Build the compositor and shell
         if: inputs.mode == 'close-dialog' || inputs.mode == 'keyring-prompt'
         run: |
-          rustup toolchain install
+          rustup toolchain install --no-self-update
           cargo build -p tuna-compositor -p tuna-shell-gtk
       - name: Capture the Tuna Desktop close dialog
         if: inputs.mode == 'close-dialog'

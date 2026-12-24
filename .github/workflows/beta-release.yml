@@ -145,7 +145,7 @@ jobs:
             git tag "$TAG" "$SHA"
           fi
           test "$(git describe --tags --exact-match --match 'v[0-9]*' HEAD)" = "$TAG"
-      - run: rustup toolchain install
+      - run: rustup toolchain install --no-self-update
       # The journey job's package list (ci.yml): the build and the package
       # checks need the same distro libraries.
       - run: sudo apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=20 -o Acquire::https::Timeout=20 update && sudo apt-get install -y --no-install-recommends libseat-dev libinput-dev libudev-dev libgbm-dev libdrm-dev libxkbcommon-dev libxkbcommon-x11-dev libegl1 libgl1-mesa-dri libgbm1 pkg-config jq dbus libglib2.0-bin python3-pil libglib2.0-dev libgtk-4-dev libfontconfig1-dev librsvg2-common libpipewire-0.3-dev libadwaita-1-dev libgweather-4-dev meson ninja-build libwayland-dev wayland-protocols libpam-wrapper libgtk4-layer-shell-dev dpkg-dev gsettings-desktop-schemas build-essential desktop-file-utils gettext locales
