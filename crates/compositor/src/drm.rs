@@ -2229,6 +2229,13 @@ impl DrmBackend {
                     // Another VT owner may have changed the ramp
                     // (meta_onscreen_native_invalidate).
                     out.white_point.invalidate();
+                    if let Some(vrr) = &mut out.vrr {
+                        vrr.resumed(if out.enabled && !self.powered_off {
+                            vrr::Off::CrtcUnlit
+                        } else {
+                            vrr::Off::OutputOff
+                        });
+                    }
                 }
                 self.active = true;
                 self.privacy_resume();
@@ -2587,8 +2594,18 @@ impl DrmBackend {
                         for out in &mut self.outputs {
                             out.reset_vrr(vrr::Off::VtSwitch);
                         }
-                        if let Err(e) = self.session.change_vt(vt) {
-                            eprintln!("tuna-compositor: drm: change_vt({vt}): {e}");
+                        match self.session.change_vt(vt) {
+                            // The pause is another event: frames until then
+                            // must not turn it on again.
+                            Ok(()) => {
+                                let now = std::time::Instant::now();
+                                for vrr in self.outputs.iter_mut().filter_map(|o| o.vrr.as_mut()) {
+                                    vrr.vt_switch_requested(now);
+                                }
+                            }
+                            Err(e) => {
+                                eprintln!("tuna-compositor: drm: change_vt({vt}): {e}");
+                            }
                         }
                         return Vec::new();
                     }

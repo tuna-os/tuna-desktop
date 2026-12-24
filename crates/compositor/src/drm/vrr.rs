@@ -6,13 +6,16 @@
 //! `VRR_ENABLED` property, which the frame's own commit sets. A kernel that
 //! refuses the change is not asked again until the scene is another one.
 //! VRR also goes off with the CRTC, on a mode change and on a VT switch
-//! ([`Vrr::reset`]); the next frame decides again.
+//! ([`Vrr::reset`]); the next frame decides again. After a VT switch was
+//! requested that is the first one once the session is back
+//! ([`Vrr::vt_switch_requested`]).
 //!
 //! A pointer drawn into the frame is something else the output shows, so it
 //! rules VRR out; a hidden one or one on the cursor plane
 //! ([`super::cursor_plane`]) does not.
 
 use std::ffi::OsStr;
+use std::time::{Duration, Instant};
 
 use smithay::backend::drm::VrrSupport;
 use smithay::backend::renderer::element::Element;
@@ -23,6 +26,10 @@ use crate::native_repaint::FrameSignature;
 
 /// Set to `1` to use variable refresh rate for fullscreen windows.
 pub const ENV: &str = "TUNA_VRR";
+
+/// How long a requested VT switch keeps VRR off without the session pausing.
+/// It pauses within milliseconds, or never: the VT may be the one shown.
+const VT_SWITCH_WAIT: Duration = Duration::from_secs(2);
 
 /// Why an output refreshes at its fixed rate.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -165,8 +172,12 @@ pub struct Vrr {
     unproven: Option<u64>,
     /// The window the kernel refused VRR for, while it is all that shows.
     refused: Option<u64>,
-    /// The last queued frame was committed with VRR on.
+    /// The last queued frame was committed with VRR on, and the property
+    /// was not written off since.
     queued: bool,
+    /// A VT switch was requested: VRR stays off until then, or until the
+    /// session is back.
+    leaving_until: Option<Instant>,
 }
 
 impl Vrr {
@@ -193,17 +204,23 @@ impl Vrr {
             unproven: None,
             refused: None,
             queued: false,
+            leaving_until: None,
         }
     }
 
     /// Turn VRR on or off for the frame about to be queued.
     pub(crate) fn frame(&mut self, surface: &impl Switch, plan: Result<u64, Off>) {
+        self.frame_at(surface, plan, Instant::now());
+    }
+
+    fn frame_at(&mut self, surface: &impl Switch, plan: Result<u64, Off>, now: Instant) {
         // An unlit CRTC says nothing of the scene: a failed commit leaves one.
         if !matches!(plan, Err(Off::CrtcUnlit)) && plan.ok() != self.refused {
             self.refused = None;
         }
         let plan = match plan {
             _ if self.support == VrrSupport::NotSupported => Err(Off::Unsupported),
+            _ if self.leaving_until.is_some_and(|until| now < until) => Err(Off::VtSwitch),
             Ok(window) if self.refused == Some(window) => Err(Off::Refused),
             plan => plan,
         };
@@ -260,23 +277,55 @@ impl Vrr {
     /// The CRTC goes off, changes mode or leaves the session.
     /// No frame follows that could carry the change, so the property is
     /// written at once.
+    ///
+    /// The session may have lost the device already, and the kernel then
+    /// refuses everything. VRR is reported off all the same: what the CRTC
+    /// does is no longer ours. The surface may still have it pending, which
+    /// the next frame clears.
     pub(crate) fn reset(&mut self, surface: Option<&impl Switch>, off: Off) {
         if self.support == VrrSupport::NotSupported {
             return;
         }
-        let written = self.enabled || self.queued;
-        self.queued = false;
-        let Some(surface) = surface else {
-            self.unproven = None;
-            self.enabled = false;
-            self.off = Some(off);
-            return;
-        };
-        self.turn_off(surface, off);
-        if written {
-            if let Err(error) = surface.write_off() {
-                eprintln!("tuna-compositor: drm: {}: VRR off: {error}", self.name);
+        let off = self.reason(off);
+        if let Some(surface) = surface {
+            let written = self.queued || surface.vrr();
+            self.turn_off(surface, off);
+            if written {
+                match surface.write_off() {
+                    Ok(()) => self.queued = false,
+                    Err(error) => {
+                        eprintln!("tuna-compositor: drm: {}: VRR off: {error}", self.name)
+                    }
+                }
             }
+        } else {
+            self.unproven = None;
+            self.queued = false;
+        }
+        self.enabled = false;
+        self.off = Some(off);
+    }
+
+    /// Why VRR is off without a frame: an output that is off stays reported
+    /// so, whatever happens to the session or its mode.
+    fn reason(&self, off: Off) -> Off {
+        match self.off {
+            Some(Off::OutputOff) => Off::OutputOff,
+            _ => off,
+        }
+    }
+
+    /// The session accepted a request to switch VT at `now`. Frames are
+    /// still drawn until it pauses, and must not turn VRR on again.
+    pub(crate) fn vt_switch_requested(&mut self, now: Instant) {
+        self.leaving_until = Some(now + VT_SWITCH_WAIT);
+    }
+
+    /// The session is back. Until a frame is drawn VRR is off for `off`.
+    pub(crate) fn resumed(&mut self, off: Off) {
+        self.leaving_until = None;
+        if self.support != VrrSupport::NotSupported {
+            self.off = Some(self.reason(off));
         }
     }
 
@@ -349,13 +398,15 @@ mod tests {
         }
     }
 
-    /// A CRTC whose atomic test refuses `refuses`.
+    /// A CRTC whose atomic test refuses `refuses`, and which takes no
+    /// property write once `lost`.
     #[derive(Default)]
     struct Crtc {
         on: Cell<bool>,
         refuses: Cell<Option<bool>>,
         asked: RefCell<Vec<bool>>,
         written_off: Cell<u32>,
+        lost: Cell<bool>,
     }
 
     impl Switch for Crtc {
@@ -364,13 +415,16 @@ mod tests {
         }
         fn set_vrr(&self, on: bool) -> Result<(), String> {
             self.asked.borrow_mut().push(on);
-            if self.refuses.get() == Some(on) {
+            if self.lost.get() || self.refuses.get() == Some(on) {
                 return Err("EINVAL".into());
             }
             self.on.set(on);
             Ok(())
         }
         fn write_off(&self) -> Result<(), String> {
+            if self.lost.get() {
+                return Err("EACCES".into());
+            }
             self.written_off.set(self.written_off.get() + 1);
             Ok(())
         }
@@ -575,5 +629,117 @@ mod tests {
             vrr.reset(None::<&Crtc>, reason);
             assert_eq!(state(&vrr), (false, Some(reason)));
         }
+    }
+
+    /// An output showing the game with VRR on.
+    fn playing(crtc: &Crtc) -> Vrr {
+        let mut vrr = Vrr::new("DP-1", VrrSupport::Supported);
+        vrr.frame(crtc, Ok(GAME));
+        vrr.queued();
+        assert_eq!(state(&vrr), (true, None));
+        vrr
+    }
+
+    #[test]
+    fn vrr_stays_off_from_a_vt_switch_request_until_the_session_is_back() {
+        let crtc = Crtc::default();
+        let mut vrr = playing(&crtc);
+        let asked = Instant::now();
+        vrr.reset(Some(&crtc), Off::VtSwitch);
+        vrr.vt_switch_requested(asked);
+        // The game goes on drawing on the lit CRTC until the pause.
+        for _ in 0..3 {
+            vrr.frame_at(&crtc, Ok(GAME), asked);
+            vrr.queued();
+            assert_eq!(state(&vrr), (false, Some(Off::VtSwitch)));
+            assert!(!crtc.vrr() && !vrr.varies());
+        }
+        vrr.reset(Some(&crtc), Off::VtSwitch);
+        assert_eq!(state(&vrr), (false, Some(Off::VtSwitch)));
+        // Back at once: the wait is over with the resume.
+        vrr.resumed(Off::CrtcUnlit);
+        assert_eq!(state(&vrr), (false, Some(Off::CrtcUnlit)));
+        vrr.frame_at(&crtc, Err(Off::CrtcUnlit), asked);
+        vrr.frame_at(&crtc, Ok(GAME), asked);
+        assert_eq!(state(&vrr), (true, None));
+    }
+
+    #[test]
+    fn vrr_returns_when_no_pause_follows_a_vt_switch_request() {
+        let crtc = Crtc::default();
+        let mut vrr = playing(&crtc);
+        let asked = Instant::now();
+        // The VT already shown: the session never pauses.
+        vrr.reset(Some(&crtc), Off::VtSwitch);
+        vrr.vt_switch_requested(asked);
+        let last = asked + VT_SWITCH_WAIT - Duration::from_millis(1);
+        vrr.frame_at(&crtc, Ok(GAME), last);
+        assert_eq!(state(&vrr), (false, Some(Off::VtSwitch)));
+        vrr.frame_at(&crtc, Ok(GAME), asked + VT_SWITCH_WAIT);
+        assert_eq!(state(&vrr), (true, None));
+        // A switch the session refused is not waited for at all.
+        vrr.queued();
+        vrr.reset(Some(&crtc), Off::VtSwitch);
+        vrr.frame_at(&crtc, Ok(GAME), asked + VT_SWITCH_WAIT);
+        assert_eq!(state(&vrr), (true, None));
+    }
+
+    #[test]
+    fn vrr_is_reported_off_when_the_device_is_lost_before_the_reset() {
+        for reason in [Off::VtSwitch, Off::ModeChange, Off::OutputOff] {
+            let crtc = Crtc::default();
+            let mut vrr = playing(&crtc);
+            crtc.lost.set(true);
+            vrr.reset(Some(&crtc), reason);
+            assert_eq!(state(&vrr), (false, Some(reason)));
+            // The surface would still commit it: the first frame drawn
+            // afterwards clears that.
+            assert!(crtc.vrr());
+            crtc.lost.set(false);
+            vrr.resumed(Off::CrtcUnlit);
+            vrr.frame(&crtc, Err(Off::CrtcUnlit));
+            vrr.queued();
+            assert_eq!(state(&vrr), (false, Some(Off::CrtcUnlit)));
+            assert!(!crtc.vrr() && !vrr.varies());
+        }
+    }
+
+    #[test]
+    fn vrr_off_refused_at_the_vt_switch_request_is_retried() {
+        let crtc = Crtc::default();
+        let mut vrr = playing(&crtc);
+        crtc.lost.set(true);
+        vrr.reset(Some(&crtc), Off::VtSwitch);
+        vrr.vt_switch_requested(Instant::now());
+        crtc.lost.set(false);
+        // A frame that was never queued carries nothing to the kernel.
+        vrr.frame(&crtc, Ok(GAME));
+        assert_eq!(state(&vrr), (false, Some(Off::VtSwitch)));
+        vrr.reset(Some(&crtc), Off::VtSwitch);
+        assert_eq!(crtc.written_off.get(), 1);
+        assert!(!crtc.vrr() && !vrr.varies());
+    }
+
+    #[test]
+    fn vrr_keeps_an_output_that_is_off_reported_so_across_a_vt_switch() {
+        let crtc = Crtc::default();
+        let mut vrr = playing(&crtc);
+        vrr.reset(Some(&crtc), Off::OutputOff);
+        vrr.reset(Some(&crtc), Off::VtSwitch);
+        assert_eq!(state(&vrr), (false, Some(Off::OutputOff)));
+        vrr.resumed(Off::CrtcUnlit);
+        assert_eq!(state(&vrr), (false, Some(Off::OutputOff)));
+        // Lit again.
+        vrr.frame(&crtc, Err(Off::CrtcUnlit));
+        assert_eq!(state(&vrr), (false, Some(Off::CrtcUnlit)));
+        // Power saving that began on the other VT.
+        vrr.reset(Some(&crtc), Off::VtSwitch);
+        vrr.resumed(Off::OutputOff);
+        assert_eq!(state(&vrr), (false, Some(Off::OutputOff)));
+
+        let mut unsupported = Vrr::new("Virtual-1", VrrSupport::NotSupported);
+        unsupported.frame(&crtc, Ok(GAME));
+        unsupported.resumed(Off::CrtcUnlit);
+        assert_eq!(state(&unsupported), (false, Some(Off::Unsupported)));
     }
 }
