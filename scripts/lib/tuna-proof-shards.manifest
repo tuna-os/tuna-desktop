@@ -736,6 +736,7 @@ gtk-shell	osk/assertions.txt	G-OSK-IBUS
 gtk-shell	osk/assertions.txt	G-OSK-IBUS-REPEAT
 gtk-shell	osk/assertions.txt	G-OSK-LOCK
 gtk-shell	osk/assertions.txt	G-OSK-NOPANIC
+gtk-shell	osk/assertions.txt	G-OSK-POPUP-CLOSE
 gtk-shell	osk/assertions.txt	G-OSK-POPUP-MOTION
 gtk-shell	osk/assertions.txt	G-OSK-SHIFT
 gtk-shell	osk/assertions.txt	G-OSK-SHOW

@@ -1195,8 +1195,9 @@ pub struct Runtime {
     /// ripples, startup, monitor change), sampled once per frame.
     transitions: crate::transitions::Transitions,
     screenshot_flashes: crate::screenshot_flash::Flashes,
-    /// Closing panel and login screen menus (`crate::menu_close`), drawn
-    /// over the layer they hang off.
+    /// Closing menus (`crate::menu_close`: the panel's, the on-screen
+    /// keyboard's popups, the login screen's), drawn over the layer they
+    /// hang off.
     menu_close: crate::menu_close::MenuClose,
     screenshot_replies: Vec<PendingScreenshotReply>,
     /// Worker threads (idle watches, Orca, wallpaper, Night Light, IME,
@@ -13477,7 +13478,7 @@ fn scene_elements(
                 None,
             );
         }
-        // Panel menus closing over the bar they hang off.
+        // Menus closing over the layer they hang off.
         for ghost in menu_close.ghosts_of(&surface) {
             snapshots.extend(
                 menu_close
