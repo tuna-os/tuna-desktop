@@ -304,17 +304,40 @@ vets it. Missing evidence is a failure, never a pass.
 
 ## Report-only FlatPark suite search
 
-**No passing run yet.** `marlin-vm-suite-search` (`--profile suite-search
---require-kvm --boots 1`) first ran on an installed image in
-[run 51395463699](https://github.com/tuna-os/tuna-desktop/actions/runs/51395463699).
-The three apps installed, but the search started none of their providers: the
-journey lacked the opt-in that Flatpak's `DefaultDisabled` requires (below).
-That cause was inferred from the code and Flatpak's source, and the journey with
-the opt-in has not run on an installed image. A passing run is still owed, so
-nothing below is parity evidence yet. The leg asks what the
-`J-SEARCH-COMPOSE-*` fixtures cannot: whether the FlatPark builds of Letters,
-Tables and Decks are started by an overview search inside their own Flatpak
-sandboxes, answer within the shell's 5 s, and open the result (#1756).
+`marlin-vm-suite-search` (`--profile suite-search --require-kvm --boots 1`)
+asks what the `J-SEARCH-COMPOSE-*` fixtures cannot: whether the FlatPark builds
+of Letters, Tables and Decks are started by an overview search inside their own
+Flatpak sandboxes, answer within the shell's 5 s, and open the result (#1756).
+
+**Passed once, report-only.** The first run,
+[51395463699](https://github.com/tuna-os/tuna-desktop/actions/runs/51395463699),
+failed: the three apps installed, but the search started none of their
+providers, because the journey lacked the opt-in that Flatpak's
+`DefaultDisabled` requires (below). With the opt-in, all six assertions below
+passed on `main` in
+[run 51452332841](https://github.com/tuna-os/tuna-desktop/actions/runs/51452332841)
+(commit `e1e96e451c69bb9e2890ff948d533e5e98735055`, 2026-12-23); that run's
+overall failure came from other jobs. Its artifact records:
+
+- FlatPark commits (`install.json`): Letters `047081ffae40`, Tables
+  `a58ba41abcb0`, Decks `788693448408`.
+- Before the opt-in (`before-opt-in.json`), the search started none of the
+  three providers.
+- Idle exit (`idle.json`): Letters was gone 17.2 s after the journey began to
+  watch it, Tables and Decks after 0.2 s. The journey watches one app at a time
+  in that order, so 0.2 s means already gone when its turn came, not a 0.2 s
+  idle timeout.
+
+Limits of that pass:
+
+- The leg is report-only and the parity ledger does not read it.
+- It ran on the source-built Marlin fixture, not a published or Ohio image. The
+  base image's own first-boot `Preinstall Flatpaks` service had already
+  installed the three apps (`serial.log`), so the journey's install steps found
+  them present and did not exercise a download. The session then logged out and
+  in, so the pass does not cover a first login.
+- Lifafa and Mandelbrot are not covered: they wait for their FlatPark entries
+  (tuna-os/gtk-office-suite#2836).
 
 `scripts/ci-select-lanes` (`VM_REPORT_ONLY`) adds the leg on schedule and
 dispatch only, never on a pull request, merge group or push, and not on a
