@@ -21,6 +21,7 @@ pub use edge_preview::EdgePreviewSettings;
 mod modifiers;
 mod mosaic;
 pub(crate) mod mosaic_order;
+mod resize_popup;
 pub use mosaic::stash_buffer;
 mod strip_keys;
 mod switcher;

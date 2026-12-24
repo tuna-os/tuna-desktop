@@ -6,7 +6,7 @@
 # shell and gsettings share one dconf, so every step changes the key live.
 # Writes, in OUT, shell-<step>.png (the Xvfb frame) and shell-<step>.json
 # (the compositor's layer surfaces with their committed blur regions, and
-# its lock state):
+# its lock state and what the resize popup shows):
 #   off           key unset (GNOME 51's default)
 #   off-overview  the overview open, key unset
 #   on            enabled while the shell runs
@@ -22,6 +22,9 @@
 #   dialog-off    the dialog still open, blur-behind-dialogs false
 #   screenshot    the screenshot UI open, its panel blurring the frozen screen
 #   screenshot-off the UI reopened with blur-screenshot false
+#   resize        an X11 window with resize increments being resized, its
+#                 size popup blurring the window under it
+#   resize-off    still being resized, blur-resize-popups false
 #   osk           the on-screen keyboard showing
 #   osk-off       the keyboard still showing, blur-keyboard false
 #   osk-disabled  the keyboard still showing, the whole blur disabled live
@@ -107,7 +110,7 @@ PANEL='.layers[] | select(.namespace == "tuna-panel")'
 capture() {
     sleep 2
     scrot -o "$OUT/shell-$1.png"
-    jq '{layers, locked, lock_blur}' "$TUNA_COMPOSITOR_STATE" >"$OUT/shell-$1.json"
+    jq '{layers, locked, lock_blur, resize_popup}' "$TUNA_COMPOSITOR_STATE" >"$OUT/shell-$1.json"
 }
 # overview STEP: open the overview (Super), capture STEP, close it.
 overview() {
@@ -256,6 +259,34 @@ xdotool windowfocus --sync "$wid"
 xdotool key --clearmodifiers Escape
 wait_for "[$SHOT] | length == 0" "screenshot-off: Escape closes the screenshot UI"
 gsettings reset org.tuna.shell.blur-my-shell.popup blur-screenshot
+# The resize popup: gnome-shell shows it only for an X11 window with resize
+# increments. Alt+F8 resizes the focused window from its bottom right corner
+# as the pointer moves, with no button held, until a click.
+RESIZE='.layers[] | select(.namespace == "tuna-resize-popup")'
+GRID='.windows[] | select(.x11_window_id != null)'
+wait_for '.x11_display != null' "resize: XWayland is there"
+DISPLAY="$(jq -r .x11_display "$TUNA_COMPOSITOR_STATE")" GDK_BACKEND=x11 \
+    python3 "$BREF/x11-grid-client.py" >"$OUT/shell-grid.log" 2>&1 &
+client=$!
+pids="$pids $client"
+wait_for "(.focused as \$f | [$GRID | select(.id == \$f)] | length == 1)" "resize: the X11 window maps with the focus"
+xdotool windowfocus --sync "$wid"
+xdotool mousemove --window "$wid" 1500 1000
+xdotool key --clearmodifiers alt+F8
+wait_for '.resize_popup.columns == 80 and .resize_popup.rows == 20' "resize: Alt+F8 starts a resize from 80 by 20"
+xdotool mousemove --window "$wid" 1600 1040
+xdotool mousemove --window "$wid" 1705 1105
+wait_for '.resize_popup.columns == 100 and .resize_popup.rows == 25' "resize: the pointer makes it 100 by 25"
+wait_for "[$RESIZE | select(.blur_region != null)] | length == 1" "resize: tuna-resize-popup commits a region"
+capture resize
+gsettings set org.tuna.shell.blur-my-shell.popup blur-resize-popups false
+wait_for "[$RESIZE | .blur_region] == [null]" "resize-off: the switch removes the region, the popup stays"
+capture resize-off
+gsettings reset org.tuna.shell.blur-my-shell.popup blur-resize-popups
+xdotool click 1
+wait_for ".resize_popup == null and ([$RESIZE] | length == 0)" "resize: a click ends the resize and hides the popup"
+kill "$client"
+wait_for ".windows | length == 0" "resize: the X11 window is gone"
 # The on-screen keyboard: as in GNOME, the setting only lets it open; a
 # tap into a focused text field asks for it. GTK 4.24 asks only for touch
 # (gtktext.c gtk_text_click_gesture_released), never for a mouse click, so
