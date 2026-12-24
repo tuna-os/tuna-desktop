@@ -832,6 +832,7 @@ fn start_screensaver(core: &Shared) {
     };
     let served = screensaver::start(Rc::new(lock), Rc::new(active));
     core.borrow_mut().screensaver = Some(served);
+}
 
 /// Has the dock come or go.
 fn follow_dock(core: &Shared, c: &mut Core) {
