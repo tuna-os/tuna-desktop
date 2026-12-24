@@ -23,7 +23,7 @@ use gio::prelude::*;
 use gtk4 as gtk;
 use gtk4::prelude::*;
 
-pub use crate::bus_names::watch_name;
+pub use crate::bus_names::{bus_watch_name, watch_name, WatchBus};
 use crate::logic;
 
 /// Bound on every D-Bus round trip (ms).
@@ -200,67 +200,6 @@ impl Remote {
     }
 }
 
-/// Where [`bus_watch_name`] watches: a bus GLib connects to, or a
-/// connection the caller made.
-pub enum WatchBus<'a> {
-    Type(gio::BusType),
-    Connection(&'a gio::DBusConnection),
-}
-
-/// A `g_bus_watch_name` watch. Dropping it keeps watching; only
-/// [`NameWatch::unwatch`] stops.
-pub struct NameWatch(u32);
-
-impl NameWatch {
-    pub fn unwatch(self) {
-        unsafe { gio::ffi::g_bus_unwatch_name(self.0) }
-    }
-}
-
-/// `g_bus_watch_name`: `appeared` when `name` gains an owner, `vanished`
-/// when it has none. GLib calls the vanished handler with a NULL
-/// connection once the bus connection closes (session end) or could not
-/// be made, which `gio::bus_watch_name` unwraps and panics on; these
-/// handlers take no connection.
-pub fn bus_watch_name(
-    bus: WatchBus,
-    name: &str,
-    flags: gio::BusNameWatcherFlags,
-    appeared: impl Fn() + 'static,
-    vanished: impl Fn() + 'static,
-) -> NameWatch {
-    use glib::translate::{IntoGlib, ToGlibPtr};
-    let appeared = glib::Closure::new_local(move |_| {
-        appeared();
-        None
-    });
-    let vanished = glib::Closure::new_local(move |_| {
-        vanished();
-        None
-    });
-    let id = unsafe {
-        match bus {
-            WatchBus::Type(bus_type) => gio::ffi::g_bus_watch_name_with_closures(
-                bus_type.into_glib(),
-                name.to_glib_none().0,
-                flags.into_glib(),
-                appeared.to_glib_none().0,
-                vanished.to_glib_none().0,
-            ),
-            WatchBus::Connection(connection) => {
-                gio::ffi::g_bus_watch_name_on_connection_with_closures(
-                    connection.to_glib_none().0,
-                    name.to_glib_none().0,
-                    flags.into_glib(),
-                    appeared.to_glib_none().0,
-                    vanished.to_glib_none().0,
-                )
-            }
-        }
-    };
-    NameWatch(id)
-}
-
 fn dict_bool(d: &glib::VariantDict, key: &str) -> Option<bool> {
     d.lookup_value(key, None).and_then(|v| v.get::<bool>())
 }
@@ -282,7 +221,7 @@ pub struct Widgets {
     pub bluetooth: Tile,
     /// The mobile-broadband tile and its modem menu.
     pub wwan: Tile,
-    pub wwan_menu: Rc<crate::wwan::WwanMenu>,
+    pub wwan_menu: Rc<crate::wwan_menu::WwanMenu>,
     /// The location agent: the GeoClue2 agent behind the panel's
     /// in-use indicator (the switch lives in Settings).
     pub location_agent: Rc<crate::location::LocationAgent>,

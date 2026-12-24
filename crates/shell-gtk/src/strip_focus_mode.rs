@@ -4,12 +4,10 @@
 //! scrolling layout (`layout-mode`) is on, and updated live from both keys.
 
 use gio::prelude::*;
-use gtk::prelude::*;
-use gtk4 as gtk;
 
 use crate::layout_mode;
 
-const KEY_FOCUS_MODE: &str = "center-focused-column";
+pub const KEY_FOCUS_MODE: &str = "center-focused-column";
 
 /// The panel icon for a mode nick (`never`, `always`, `on-overflow`, `edge`);
 /// unknown values read as the default, `never`.
@@ -49,51 +47,6 @@ pub fn indicator(
         icon(&nick),
         tooltip(&nick),
     )
-}
-
-fn refresh(image: &gtk::Image, strip: &gio::Settings, layout: &gio::Settings) {
-    let (shown, name, tip) = indicator(strip, layout);
-    image.set_icon_name(Some(name));
-    image.set_tooltip_text(Some(tip));
-    image.update_property(&[gtk::accessible::Property::Label(tip)]);
-    image.set_visible(shown);
-}
-
-/// Drive `image` from `strip` and `layout`. Without their keys (an older
-/// installed schema) the indicator stays hidden.
-pub fn wire(image: &gtk::Image, strip: Option<&gio::Settings>, layout: Option<&gio::Settings>) {
-    image.set_visible(false);
-    let (Some(strip), Some(layout)) = (strip, layout) else {
-        return;
-    };
-    if !strip
-        .settings_schema()
-        .is_some_and(|schema| schema.has_key(KEY_FOCUS_MODE))
-    {
-        return;
-    }
-    refresh(image, strip, layout);
-    {
-        let (image, layout) = (image.downgrade(), layout.clone());
-        strip.connect_changed(Some(KEY_FOCUS_MODE), move |strip, _| {
-            if let Some(image) = image.upgrade() {
-                refresh(&image, strip, &layout);
-            }
-        });
-    }
-    {
-        let (image, strip) = (image.downgrade(), strip.clone());
-        layout.connect_changed(Some(layout_mode::KEY), move |layout, _| {
-            if let Some(image) = image.upgrade() {
-                refresh(&image, &strip, layout);
-            }
-        });
-    }
-    // Greppable signal for the CI proof.
-    eprintln!(
-        "tuna-shell: center-focused-column indicator {}",
-        strip.string(KEY_FOCUS_MODE)
-    );
 }
 
 #[cfg(test)]

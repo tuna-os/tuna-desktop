@@ -1,6 +1,8 @@
 //! The top bar and the two menus that open from it.
 
+use std::collections::BTreeMap;
 use std::sync::Arc;
+use std::time::Duration;
 
 use adw::shell::{self, Day, panel_height};
 use jiff::ToSpan;
@@ -10,11 +12,14 @@ use rune::*;
 
 use crate::core::{GNOME_SETTINGS, TUNA_SETTINGS};
 use crate::input_menu;
+use crate::remote_access_rules::STOP_SHARING;
 use crate::services::Ask;
 use crate::session::{
-    Cmd, Cmds, Level, Notice, OpenMenu, PowerAction, Quick, QuickMenu, QuickRow, Session,
+    Cmd, Cmds, Level, Notice, OpenMenu, PowerAction, Quick, QuickMenu, QuickRow, QuickSlide,
+    Session, Slides,
 };
-use crate::{a11y, clock};
+use crate::tray::TrayAsk;
+use crate::{a11y, clock, extras, kbd_backlight, tray_view};
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Menu {
@@ -22,6 +27,8 @@ pub enum Menu {
     Input,
     System,
     Access,
+    /// Of this program in the tray.
+    Tray(u64),
 }
 
 pub struct Panel {
@@ -39,6 +46,10 @@ pub struct Panel {
     input_at: [f32; 4],
     system_at: [f32; 4],
     access_at: [f32; 4],
+    tray_at: BTreeMap<u64, [f32; 4]>,
+    /// The program in the tray that was pressed, until it is known not to be a double click, and
+    /// which press it was.
+    tray_wait: (u32, Option<u64>),
     /// The keyboard was asked for with a key, and is given back with Escape.
     pub held: bool,
 }
@@ -57,6 +68,8 @@ impl Panel {
             input_at: [0.0; 4],
             system_at: [0.0; 4],
             access_at: [0.0; 4],
+            tray_at: BTreeMap::new(),
+            tray_wait: (0, None),
             held: false,
         }
     }
@@ -89,6 +102,14 @@ impl Panel {
         if !self.session.access_shown && self.is_open(Menu::Access) {
             self.close();
         }
+        let tray = &self.session.tray;
+        self.tray_at
+            .retain(|id, _| tray.iter().any(|i| i.id == *id));
+        if let Some((Menu::Tray(id), _)) = self.open
+            && !self.tray_at.contains_key(&id)
+        {
+            self.close();
+        }
         if let Some((_, id)) = self.open {
             self.host
                 .update_popup_state(id, |m: &mut MenuState| m.session = session);
@@ -98,6 +119,13 @@ impl Panel {
 
     /// Opens a part of quick settings, or closes it when it is open.
     fn unfold(&mut self, key: &str) {
+        if let Some((Menu::Tray(id), popup)) = self.open {
+            let next = tray_view::pressed(self.unfolded.as_deref(), key);
+            self.unfold_tray(id, next.clone());
+            self.host
+                .update_popup_state(popup, |m: &mut MenuState| m.unfolded = next);
+            return self.fit();
+        }
         let same = self.unfolded.as_deref() == Some(key);
         self.unfolded = (!same).then(|| key.to_owned());
         if !same && let Some(cmd) = menu_of(&self.session, key).and_then(|m| m.opening) {
@@ -132,6 +160,10 @@ impl Panel {
             ),
             Menu::Access => (self.access_at, a11y::menu_size(&self.session)),
             Menu::Input => (self.input_at, input_menu::size(&self.session)),
+            Menu::Tray(id) => (
+                self.tray_at.get(&id).copied().unwrap_or_default(),
+                tray_view::size(&self.session, id, self.unfolded.as_deref()),
+            ),
         }
     }
 
@@ -158,7 +190,94 @@ impl Panel {
         let (menu, id) = self.open.take()?;
         self.host.dismiss(id, PopupDismissReason::Programmatic);
         self.release_keys();
+        self.closed(menu);
         Some(menu)
+    }
+
+    /// Says that a menu is gone to those who want to know.
+    fn closed(&mut self, menu: Menu) {
+        match menu {
+            Menu::System => self.cmds.send(Cmd::QuickClosed),
+            Menu::Tray(id) => {
+                self.unfold_tray(id, None);
+                self.cmds.send(Cmd::Tray(TrayAsk::Opened(id, 0, false)));
+            }
+            _ => {}
+        }
+    }
+
+    /// Opens a submenu of a program in the tray, and closes the others.
+    fn unfold_tray(&mut self, id: u64, next: Option<String>) {
+        let old = std::mem::replace(&mut self.unfolded, next);
+        let (old, new) = (
+            tray_view::steps(old.as_deref()),
+            tray_view::steps(self.unfolded.as_deref()),
+        );
+        let same = old.iter().zip(&new).take_while(|(a, b)| a == b).count();
+        let say = |row: i32, open| self.cmds.send(Cmd::Tray(TrayAsk::Opened(id, row, open)));
+        old[same..].iter().rev().for_each(|row| say(*row, false));
+        new[same..].iter().for_each(|row| say(*row, true));
+    }
+
+    pub fn tray_open(&self, id: u64) -> bool {
+        self.is_open(Menu::Tray(id))
+    }
+
+    pub fn tray_moved(&mut self, id: u64, at: [f32; 4]) {
+        self.tray_at.insert(id, at);
+    }
+
+    /// Opens the menu of a program in the tray, but gives a double click time first when that does
+    /// something else.
+    pub fn tray_pressed(&mut self, id: u64, tx: &mut Tx) {
+        let Some(item) = tray_view::item(&self.session, id) else {
+            return;
+        };
+        let (menu, activates) = (!item.menu.is_empty(), item.activates);
+        // The first press of a double click was this one's.
+        if !menu && activates {
+            return self.cmds.send(Cmd::Tray(TrayAsk::Activate(id)));
+        }
+        let wait = self.bar.clone();
+        let wait = wait.filter(|_| activates && !self.held && !self.tray_open(id));
+        let Some(bar) = wait else {
+            return self.tray_menu(id, tx);
+        };
+        let count = self.tray_wait.0.wrapping_add(1);
+        self.tray_wait = (count, Some(id));
+        glib::timeout_add_once(DOUBLE_CLICK, move || {
+            bar.update(move |p: &mut Panel, tx| {
+                if p.tray_wait == (count, Some(id)) {
+                    p.tray_wait.1 = None;
+                    p.tray_menu(id, tx);
+                }
+            });
+        });
+    }
+
+    pub fn tray_twice(&mut self, id: u64) {
+        let item = tray_view::item(&self.session, id);
+        if item.is_some_and(|i| i.activates && !i.menu.is_empty()) {
+            self.tray_wait.1 = None;
+            self.close();
+            self.cmds.send(Cmd::Tray(TrayAsk::Activate(id)));
+        }
+    }
+
+    pub fn tray_second(&mut self, id: u64) {
+        self.cmds.send(Cmd::Tray(TrayAsk::Second(id)));
+    }
+
+    /// Opens or closes its menu.
+    pub fn tray_menu(&mut self, id: u64, tx: &mut Tx) {
+        self.tray_wait.1 = None;
+        let item = tray_view::item(&self.session, id);
+        if item.is_some_and(|i| !i.menu.is_empty()) {
+            self.toggle(Menu::Tray(id), false, tx);
+        } else if item.is_some() {
+            // Some have rows only once they are asked.
+            self.cmds.send(Cmd::Tray(TrayAsk::Opened(id, 0, true)));
+        }
     }
 
     /// Ends what [`Self::toggle`] may have begun for a menu without a grab.
@@ -180,6 +299,7 @@ impl Panel {
             Menu::System => ("Quick Settings", system_menu),
             Menu::Access => ("Accessibility", a11y::menu),
             Menu::Input => ("Keyboard", input_menu::view),
+            Menu::Tray(_) => ("Tray Icon Menu", tray_view::view),
         };
         self.unfolded = None;
         let keyboard = keyboard || self.held;
@@ -187,6 +307,11 @@ impl Panel {
         self.size = size;
         if menu == Menu::System {
             self.cmds.send(Cmd::QuickOpened);
+        }
+        let mut tray = None;
+        if let Menu::Tray(id) = menu {
+            tray = Some(id);
+            self.cmds.send(Cmd::Tray(TrayAsk::Opened(id, 0, true)));
         }
         let spec = PopupSpec::new(self.placement(at, size))
             .label(label)
@@ -198,6 +323,7 @@ impl Panel {
             month: 0,
             picked: None,
             unfolded: None,
+            tray,
             shown: false,
             keyboard,
             sender: Some(sender),
@@ -245,7 +371,8 @@ pub fn poll(panel: &mut Panel, _: f64, tx: &mut Tx) -> bool {
         if let PopupNotification::Dismissed { id, .. } = note
             && panel.open.is_some_and(|(_, open)| open == id)
         {
-            panel.open = None;
+            let menu = panel.open.take().map(|(menu, _)| menu);
+            menu.into_iter().for_each(|menu| panel.closed(menu));
             panel.held = false;
             panel.release_keys();
             tx.blur();
@@ -305,15 +432,29 @@ pub fn view(p: &Panel, cx: &mut Cx<Panel>) -> El {
         .expanded(open)
         .on_layout(|p: &mut Panel, at| p.system_at = at)
         .on_press(|p: &mut Panel, tx: &mut Tx| p.toggle(Menu::System, false, tx));
-    if s.toggles.night_light == Some(true) {
-        system = system.child(shell::panel_icon("night-light-symbolic"));
-    }
-    system = system.children(s.status.iter().map(|icon| shell::panel_icon(icon).mr(8.0)));
-    let power = s
-        .battery
-        .as_ref()
-        .map_or("system-shutdown-symbolic", |b| &b.icon);
+    system = system.children(s.status.iter().map(|status| {
+        let icon = match status.alert {
+            true => shell::panel_alert(&status.icon),
+            false => shell::panel_icon(&status.icon),
+        };
+        icon.mr(8.0)
+    }));
+    let battery = s.battery.as_ref();
+    let power = battery.map_or("system-shutdown-symbolic", |b| &b.icon);
     system = system.child(shell::panel_icon(power));
+    if let Some(b) = battery.filter(|b| b.in_bar) {
+        system = system.child(shell::panel_text(b.title.clone()));
+    }
+    let said = s.status.iter().map(|status| status.label.as_str());
+    let said: Vec<&str> = said.chain(battery.map(|b| b.summary.as_str())).collect();
+    if !said.is_empty() {
+        system = system.description(said.join(", "));
+    }
+
+    let stop = s.shared.then(|| {
+        shell::panel_stop_sharing("stop-sharing", STOP_SHARING)
+            .on_press(|p: &mut Panel| p.cmds.send(Cmd::StopSharing))
+    });
 
     let access = s.access_shown.then(|| {
         let open = p.is_open(Menu::Access);
@@ -340,6 +481,8 @@ pub fn view(p: &Panel, cx: &mut Cx<Panel>) -> El {
         .child(
             shell::panel_side()
                 .justify_end()
+                .children(tray_view::buttons(p))
+                .children(stop)
                 .children(access)
                 .children(input)
                 .child(system),
@@ -356,6 +499,8 @@ pub struct MenuState {
     pub picked: Option<Date>,
     /// The part of quick settings that is open.
     pub unfolded: Option<String>,
+    /// The program in the tray whose menu this is.
+    pub tray: Option<u64>,
     /// Not in the first frame, so that the menu moves in.
     pub shown: bool,
     /// It was opened with a key: its first control gets the keyboard.
@@ -388,12 +533,15 @@ impl MenuState {
     }
 
     /// Makes `e` open or close a part of quick settings.
-    fn unfolds(&self, e: El, key: &str) -> El {
+    pub fn unfolds(&self, e: El, key: &str) -> El {
         let key = key.to_owned();
         match &self.sender {
             Some(sender) => e.on_press(sender.on_press_with(UNFOLD, key)),
             None => e.on_press(move |m: &mut MenuState| {
-                m.unfolded = (m.unfolded.as_ref() != Some(&key)).then(|| key.clone());
+                m.unfolded = match m.tray {
+                    Some(_) => tray_view::pressed(m.unfolded.as_deref(), &key),
+                    None => (m.unfolded.as_ref() != Some(&key)).then(|| key.clone()),
+                };
             }),
         }
     }
@@ -415,6 +563,9 @@ const UNFOLD: &str = "unfold";
 /// The buttons of quick settings that open a menu and aren't toggles.
 pub const POWER_MENU: &str = "power";
 const SOUND_MENU: &str = "sound-output";
+const INPUT_MENU: &str = "sound-input";
+/// GTK's time for the second click of a double click.
+const DOUBLE_CLICK: Duration = Duration::from_millis(400);
 
 /// Every toggle this desktop supports.
 fn toggles(s: &Session) -> Vec<Quick> {
@@ -455,6 +606,7 @@ fn toggles(s: &Session) -> Vec<Quick> {
     ];
     let mut all = s.quick.clone();
     all.extend(own.into_iter().flatten());
+    all.extend(s.more.iter().cloned());
     all
 }
 
@@ -470,7 +622,11 @@ fn menu_of(s: &Session, key: &str) -> Option<QuickMenu> {
     match key {
         POWER_MENU => (!s.power.is_empty()).then(|| power_menu(&s.power)),
         SOUND_MENU => s.outputs.clone(),
-        key => s.quick.iter().find(|q| q.key == key)?.menu.clone(),
+        INPUT_MENU => s.inputs.clone(),
+        key => {
+            let mut all = s.quick.iter().chain(&s.more);
+            all.find(|q| q.key == key)?.menu.clone()
+        }
     }
 }
 
@@ -498,11 +654,17 @@ fn power_menu(offered: &[PowerAction]) -> QuickMenu {
 
 /// Room for the words of a menu without rows.
 const EMPTY: f32 = 78.0;
+/// And for a slider in one.
+const SLIDE: f32 = shell::QUICK_SLIDER + 6.0;
 
 /// The height of a part of quick settings that is open.
 fn unfolded_height(m: &QuickMenu) -> f32 {
     let rows = m.rows.len() + usize::from(m.settings.is_some());
-    let more = if m.rows.is_empty() { EMPTY } else { 0.0 };
+    let slides = m.slides.len() as f32 * SLIDE;
+    let more = match m.rows.is_empty() && m.slides.is_empty() {
+        true => EMPTY,
+        false => slides,
+    };
     let apart = m.rows.iter().filter(|r| r.apart).count();
     shell::quick_menu_height(rows, usize::from(m.settings.is_some()) + apart, more)
 }
@@ -548,34 +710,25 @@ pub fn system_menu(m: &MenuState, cx: &mut Cx<MenuState>) -> El {
     };
     content = menu_under(content, &[POWER_MENU]);
 
-    let mut volume = Vec::new();
     if let Some(level) = &s.volume {
         let line = slider(level, "volume", "Volume", accent, Ask::Volume, |on| {
             Some(Ask::Mute(on))
         });
-        volume.push(match &s.outputs {
-            Some(_) => line.child(
-                m.unfolds(
-                    shell::quick_flat(SOUND_MENU, "Sound Output", "go-next-symbolic", 6.0)
-                        .expanded(open == Some(SOUND_MENU)),
-                    SOUND_MENU,
-                ),
-            ),
-            None => line,
-        });
-    }
-    for line in volume {
+        let line = beside(line, m, SOUND_MENU, "Sound Output", s.outputs.is_some());
         content = menu_under(content.child(dim(line)), &[SOUND_MENU]);
     }
     if let Some(level) = &s.microphone {
-        content = content.child(dim(slider(
+        let mute = |on| Some(Ask::MuteMicrophone(on));
+        let line = slider(
             level,
             "microphone",
             "Microphone",
             accent,
             Ask::Microphone,
-            |on| Some(Ask::MuteMicrophone(on)),
-        )));
+            mute,
+        );
+        let line = beside(line, m, INPUT_MENU, "Sound Input", s.inputs.is_some());
+        content = menu_under(content.child(dim(line)), &[INPUT_MENU]);
     }
     if let Some(level) = &s.brightness {
         content = content.child(dim(slider(
@@ -601,22 +754,27 @@ pub fn system_menu(m: &MenuState, cx: &mut Cx<MenuState>) -> El {
     })
 }
 
+/// Adds the button of a slider's menu, when it has one.
+fn beside(line: El, m: &MenuState, key: &'static str, label: &str, menu: bool) -> El {
+    if !menu {
+        return line;
+    }
+    let button = shell::quick_flat(key, label, "go-next-symbolic", 6.0)
+        .expanded(m.unfolded.as_deref() == Some(key));
+    line.child(m.unfolds(button, key))
+}
+
 /// The battery and what doesn't fit a toggle.
 fn first_row(m: &MenuState) -> El {
     let s = &*m.session;
     let mut first = row().w_full().h(shell::ROUND_BUTTON).gap(shell::QUICK_GAP);
     if let Some(b) = &s.battery {
-        let level = format!("{}%", b.percent);
-        first = first.child(shell::quick_pill(
-            "battery",
-            &format!("Battery {level}"),
-            &b.icon,
-            &level,
-        ));
+        let label = format!("Battery {}", b.title);
+        first = first.child(shell::quick_pill("battery", &label, &b.icon, &b.title));
         first = first.child(el().grow(1.0));
     }
     let take = shell::round_button("screenshot", "Take Screenshot", "screenshooter-symbolic");
-    first = first.child(m.first(m.does(take, Cmd::Screenshot(None))));
+    first = first.child(m.first(m.does(take, Cmd::OpenScreenshot)));
     if let Some(app) = settings_app(s) {
         let button = shell::round_button("settings", "Settings", "org.gnome.Settings-symbolic");
         first = first.child(m.opens(button, app));
@@ -673,9 +831,13 @@ fn slider(
         None => el().child(adw::icon::symbolic(&level.icon, 16.0, Color::WHITE)),
     };
     let value = (level.percent, level.limit);
-    let track = shell::quick_slider(key, label, value, accent, move |m: &mut MenuState, v| {
+    let change = move |m: &mut MenuState, v, done| {
         m.cmds.send(Cmd::Ask(set(v)));
-    });
+        if done && key != "brightness" {
+            m.cmds.send(Cmd::Slid(key == "volume"));
+        }
+    };
+    let track = shell::quick_slider(key, label, value, accent, change);
     row()
         .h(shell::QUICK_SLIDER)
         .items_center()
@@ -687,7 +849,10 @@ fn slider(
 /// The menu that is open in quick settings.
 fn unfolded(m: &MenuState, key: &str, menu: &QuickMenu, accent: Option<Color>) -> El {
     let mut rows = col();
-    if menu.rows.is_empty() {
+    for (i, slide) in menu.slides.iter().enumerate() {
+        rows = rows.child(slide_view(&format!("{key}-slide-{i}"), slide, accent));
+    }
+    if menu.rows.is_empty() && menu.slides.is_empty() {
         let words = shell::line(menu.empty, shell::bold());
         rows = rows.child(col().h(EMPTY).items_center().justify_center().child(words));
     }
@@ -722,6 +887,21 @@ fn unfolded(m: &MenuState, key: &str, menu: &QuickMenu, accent: Option<Color>) -
     // GNOME marks only the power mode's.
     let on = on && key == "power-mode";
     shell::quick_menu(&menu.title, &menu.icon, on, accent, rows)
+}
+
+fn slide_view(key: &str, slide: &QuickSlide, accent: Option<Color>) -> El {
+    let what = slide.what.clone();
+    let value = (slide.percent, 100.0);
+    let change = move |m: &mut MenuState, v: f64, _| {
+        m.cmds.send(match &what {
+            Slides::Keyboard => {
+                let percent = kbd_backlight::slider_brightness(v);
+                Cmd::Ask(Ask::Extra(extras::Extra::Keyboard(percent)))
+            }
+        });
+    };
+    let track = shell::quick_slider(key, &slide.label, value, accent, change);
+    el().h(SLIDE).px(12.0).child(track)
 }
 
 /// GNOME's, with the calendar and one section below it.

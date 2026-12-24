@@ -39,6 +39,8 @@ SYSTEM = (SIZE[0] - 30, 16)
 INPUT = (SIZE[0] - 65, 16)
 # Apps for the grid, and how many of them are in a folder.
 MANY, FOLDER = 60, 5
+# The icon of a program in the tray, in the same place without the input source.
+TRAY = INPUT
 WINDOWS = (("Alpha", "#3584e4"), ("Beta", "#2ec27e"), ("Gamma", "#e66100"))
 SETTINGS = (
     ("org.gnome.desktop.interface", "icon-theme", "Adwaita"),
@@ -249,6 +251,7 @@ class Capture:
         self.key("Escape")
         self.osds()
         self.input_sources()
+        self.tools()
         self.questions()
         self.key("super+l")
         self.until("locked", lambda s: s["locked"])
@@ -325,6 +328,37 @@ time.sleep(60)
         field.terminate()
         field.wait()
         self.until("no text field", lambda s: not self.field(s))
+        time.sleep(0.5)
+
+    def tools(self):
+        """A program in the tray, the screenshot tool, and what was plugged in."""
+        self.run("gsettings", "set", "org.tuna.shell.tray", "enabled", "true")
+        log = open(self.session.dir / "tray.log", "wb")
+        tray = subprocess.Popen(
+            [self.python, "-u", str(ROOT / "scripts/lib/tuna-tray-item-stub.py"),
+             str(self.session.dir / "tray.marker")],
+            env=self.session.env, stdout=log, stderr=log)
+        self.park()
+        self.shot("38-tray", 3)
+        self.click(TRAY)
+        self.shot("39-tray-menu")
+        self.key("Escape")
+        time.sleep(0.5)
+        tray.terminate()
+        tray.wait()
+        self.run("gsettings", "reset", "org.tuna.shell.tray", "enabled")
+        time.sleep(1)
+        self.key("Print")
+        self.shot("40-screenshot-area", 3)
+        self.key("w")
+        self.shot("41-screenshot-window")
+        self.key("s", "Escape")
+        time.sleep(0.8)
+        self.run("gdbus", "call", "--session", "--dest", "org.gnome.Shell.AudioDeviceSelection",
+                 "--object-path", "/org/gnome/Shell/AudioDeviceSelection", "--method",
+                 "org.gnome.Shell.AudioDeviceSelection.Open", "['headphones', 'headset', 'microphone']")
+        self.shot("42-audio-device", 1.5)
+        self.key("Escape")
         time.sleep(0.5)
 
     @staticmethod
