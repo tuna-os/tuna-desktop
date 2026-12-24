@@ -14,7 +14,10 @@
 //!   and `blend_mode`), noise and luminosity (`saturation_multiplicator`)
 //!   effects, sent for each part (`SetBlurPartStyle`), and its
 //!   `refraction`: a lens along the edge (`strength`, `edge_size`), a tint
-//!   (`tint`, `tint_color`) and a blur of its own (`blur_radius`), with
+//!   (`tint`, `tint_color`) and a blur of its own (`blur_radius`), how the
+//!   lens fades (`falloff`), splits colours (`rgb_fringing`) and magnifies
+//!   the backdrop (`backdrop_zoom`), those three sent as the
+//!   `refraction_sampling` feature, with
 //!   the extension's defaults. Its other parameters are ignored, and wave
 //!   is not drawn, as its animation would repaint continuously
 //!   (docs/dock-and-blur.md). A pipeline the part names that does not exist is
@@ -25,6 +28,7 @@
 //!   sigma (`migrate_dynamic_blur_pipelines`).
 
 use gio::prelude::*;
+use tuna_shell_control::features::refraction_sampling::GlassSampling;
 use tuna_shell_control::{BlurEffects, BlurRefraction};
 
 /// Blur my Shell's blur effects: the current dual Kawase blur and the
@@ -47,6 +51,9 @@ pub struct PipelineBlur {
     /// `SetBlurPartStyle` (the bar's also for `SetBlurEffects`); neutral
     /// when it has none.
     pub effects: BlurEffects,
+    /// Where the refraction looks up the backdrop, for the
+    /// `refraction_sampling` feature; neutral without one.
+    pub sampling: GlassSampling,
     /// The pipeline's other effects, which Tuna does not draw.
     pub undrawn: Vec<String>,
 }
@@ -117,6 +124,7 @@ pub fn pipeline_blur(pipelines: &glib::Variant, id: &str) -> Option<PipelineBlur
     let mut blur = None;
     let mut undrawn = Vec::new();
     let mut effects_out = BlurEffects::NEUTRAL;
+    let mut sampling = GlassSampling::NEUTRAL;
     let (mut has_color, mut has_noise, mut has_luminosity) = (false, false, false);
     // The first refraction effect's `blur_radius`.
     let mut glass_blur = None;
@@ -187,6 +195,11 @@ pub fn pipeline_blur(pipelines: &glib::Variant, id: &str) -> Option<PipelineBlur
                         .round() as u32,
                     tint_rgba_milli: [r, g, b, (f64::from(a) * tint).round() as u32],
                 };
+                sampling = GlassSampling {
+                    falloff_milli: milli(or("falloff", 1.25).max(0.25), 20.0),
+                    rgb_fringing_milli: milli(or("rgb_fringing", 0.13), 1.0),
+                    backdrop_zoom_milli: milli(or("backdrop_zoom", 1.0).max(0.1), 4.0),
+                };
                 continue;
             }
             _ => {}
@@ -208,6 +221,7 @@ pub fn pipeline_blur(pipelines: &glib::Variant, id: &str) -> Option<PipelineBlur
         radius: radius.hypot(glass_blur.unwrap_or(0.0)).min(100.0),
         brightness,
         effects: effects_out,
+        sampling,
         undrawn,
     })
 }
@@ -406,7 +420,8 @@ mod tests {
         };
         let default = (3.0, refraction(1000, 32, [714, 714, 714, 100]));
         assert_eq!(glass("@a{sv} {}"), default);
-        // Parameters Tuna does not draw change nothing.
+        // Parameters Tuna does not draw change nothing, nor do those
+        // carried beside the lens (below).
         assert_eq!(
             glass("{'falloff': <2.0>, 'rgb_fringing': <1.0>, 'gloss': <1.0>}"),
             default
@@ -437,6 +452,41 @@ mod tests {
                  'tint': <nan>, 'tint_color': <'grey'>}"
             ),
             default
+        );
+    }
+
+    #[test]
+    fn a_refractions_sampling_has_the_extensions_defaults_and_bounds() {
+        let sampling = |effect: &str, params: &str| {
+            let blur = pipeline_blur(&pipeline_of(&[(effect, params)]), "p").unwrap();
+            (
+                blur.sampling.falloff_milli,
+                blur.sampling.rgb_fringing_milli,
+                blur.sampling.backdrop_zoom_milli,
+            )
+        };
+        let glass = |params| sampling("refraction", params);
+        assert_eq!(glass("@a{sv} {}"), (1250, 130, 1000));
+        assert_eq!(
+            glass("{'falloff': <3>, 'rgb_fringing': <0.5>, 'backdrop_zoom': <1.5>}"),
+            (3000, 500, 1500)
+        );
+        assert_eq!(
+            glass("{'falloff': <99.0>, 'rgb_fringing': <7.0>, 'backdrop_zoom': <9.0>}"),
+            (20_000, 1000, 4000)
+        );
+        assert_eq!(
+            glass("{'falloff': <0.0>, 'rgb_fringing': <-1.0>, 'backdrop_zoom': <-1.0>}"),
+            (250, 0, 100)
+        );
+        assert_eq!(
+            glass("{'falloff': <'soft'>, 'rgb_fringing': <nan>, 'backdrop_zoom': <true>}"),
+            (1250, 130, 1000)
+        );
+        // Without a refraction effect there is no sampling to change.
+        assert_eq!(
+            sampling("noise", "{'falloff': <3>, 'backdrop_zoom': <2.0>}"),
+            (2000, 0, 1000)
         );
     }
 

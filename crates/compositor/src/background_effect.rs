@@ -34,6 +34,7 @@ use smithay::wayland::compositor::{
     get_region_attributes, with_states, Cacheable, RectangleKind, RegionAttributes,
 };
 
+use tuna_shell_control::features::refraction_sampling::RefractionSampling;
 use tuna_shell_control::features::static_blur::StaticBlur;
 use tuna_shell_control::{BlurPart, BlurPartStyle};
 
@@ -64,6 +65,8 @@ pub(crate) struct BackgroundEffects {
     parts: std::collections::HashMap<BlurPart, BlurStyle>,
     /// The parts whose blur is static; none until the shell says so.
     still: StaticBlur,
+    /// Where each part's lens looks up the backdrop.
+    sampling: RefractionSampling,
 }
 
 /// Blur my Shell's `sigma` and `brightness`, for the shell's surfaces and
@@ -235,6 +238,7 @@ impl BackgroundEffects {
             style: BlurStyle::default(),
             parts: std::collections::HashMap::new(),
             still: StaticBlur::default(),
+            sampling: RefractionSampling::default(),
         }
     }
 
@@ -260,7 +264,18 @@ impl BackgroundEffects {
 
     /// The style `part` draws with: its own, else the one in force.
     pub(crate) fn style_of(&self, part: BlurPart) -> BlurStyle {
-        self.parts.get(&part).copied().unwrap_or(self.style)
+        let mut style = self.parts.get(&part).copied().unwrap_or(self.style);
+        style
+            .effects
+            .refraction
+            .set_sampling(self.sampling.of(part));
+        style
+    }
+
+    /// Blur my Shell's refraction `falloff`, `rgb_fringing` and
+    /// `backdrop_zoom` (the `refraction_sampling` feature).
+    pub(crate) fn set_sampling(&mut self, sampling: RefractionSampling) {
+        self.sampling = sampling;
     }
 
     /// Blur my Shell's `static-blur` keys (the `static_blur` feature).
@@ -424,6 +439,9 @@ impl BackgroundEffects {
                     let glass = e.refraction;
                     (glass.strength.to_bits(), glass.edge_size.to_bits()).hash(&mut hasher);
                     glass.tint.map(f32::to_bits).hash(&mut hasher);
+                    [glass.falloff, glass.fringing, glass.zoom]
+                        .map(f32::to_bits)
+                        .hash(&mut hasher);
                 }
                 Some(Blurred {
                     id: Id::from_wayland_resource(&surface),
@@ -708,6 +726,36 @@ mod tests {
         effects.set_style(BlurStyle::from_wire(30, 500));
         assert_eq!(effects.style_of(BlurPart::DashToDock), dock);
         assert_eq!(effects.style_of(BlurPart::Panel).radius, 60.0);
+    }
+
+    #[test]
+    fn a_parts_refraction_takes_its_own_sampling_and_a_zoom_blurs_live() {
+        use tuna_shell_control::features::refraction_sampling::{
+            GlassSampling, RefractionSampling,
+        };
+        let dh = smithay::reexports::wayland_server::Display::<State>::new().unwrap();
+        let mut effects = BackgroundEffects::new(&dh.handle());
+        effects.set_sampling(RefractionSampling {
+            dash_to_dock: GlassSampling {
+                backdrop_zoom_milli: 2000,
+                ..GlassSampling::NEUTRAL
+            },
+            ..RefractionSampling::default()
+        });
+        assert_eq!(
+            effects
+                .style_of(BlurPart::DashToDock)
+                .effects
+                .refraction
+                .zoom,
+            2.0
+        );
+        assert_eq!(effects.style_of(BlurPart::Panel), BlurStyle::default());
+        assert!(effects.style_of(BlurPart::Panel).still_look(1.0).is_some());
+        assert!(effects
+            .style_of(BlurPart::DashToDock)
+            .still_look(1.0)
+            .is_none());
     }
 
     #[test]
