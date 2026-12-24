@@ -231,8 +231,10 @@ pub fn apply_password_peek(entry: &gtk::PasswordEntry, allowed: bool) {
 /// Bind a password entry's peek icon to the live lockdown schema: the
 /// icon follows `disable-show-password` now and on every change, for as
 /// long as the entry lives. Without the schema the icon shows, as GNOME
-/// shows it by default.
+/// shows it by default. The entry's text is then read with
+/// [`tuna_auth_prompt::secret_buffer::typed`].
 pub fn bind_password_entry(entry: &gtk::PasswordEntry) {
+    tuna_auth_prompt::secret_buffer::guard(entry);
     match settings() {
         Some(settings) => bind_password_entry_to(entry, settings),
         None => entry.set_show_peek_icon(true),

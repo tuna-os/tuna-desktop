@@ -1164,6 +1164,13 @@ pub struct Runtime {
     dock_rects: std::collections::BTreeMap<String, Rectangle<i32, Logical>>,
     /// Which windows the shell asked to blur behind as a whole.
     blur_policy: crate::background_effect::WindowBlurPolicy,
+    /// The `refraction_lighting` feature the shell sent, until the next
+    /// tick takes it.
+    refraction_lighting_asked: std::rc::Rc<
+        std::cell::Cell<
+            Option<tuna_shell_control::features::refraction_lighting::RefractionLighting>,
+        >,
+    >,
     /// The `refraction_sampling` feature the shell sent, until the next
     /// tick takes it.
     refraction_sampling_asked: std::rc::Rc<
@@ -1243,6 +1250,8 @@ pub struct Runtime {
     /// The live `disable-lock-screen` key (#357), watched on its own GIO
     /// thread: a change wakes the loop, nothing polls it.
     lockdown_settings: crate::lockdown_settings::LockdownSettings,
+    /// The keys that lock the session, watched the same way.
+    lock_shortcut: crate::lock_shortcut::LockShortcut,
     /// GNOME's remembered Num Lock (#346): restore once, save changes.
     numlock: crate::numlock::NumlockMemory,
     /// On-demand XWayland server supervisor. Idle until the first X11
@@ -1952,6 +1961,12 @@ impl Runtime {
             asked.set(Some(sampling));
             tuna_shell_control::CommandStatus::Applied
         });
+        let refraction_lighting_asked = std::rc::Rc::new(std::cell::Cell::new(None));
+        let asked = refraction_lighting_asked.clone();
+        control.on_feature(move |lighting, _locked| {
+            asked.set(Some(lighting));
+            tuna_shell_control::CommandStatus::Applied
+        });
         let lock_effects_asked = std::rc::Rc::new(std::cell::Cell::new(None));
         let asked = lock_effects_asked.clone();
         control.on_feature(move |effects, _locked| {
@@ -2315,6 +2330,7 @@ impl Runtime {
             blur_policy: Default::default(),
             static_blur_asked,
             refraction_sampling_asked,
+            refraction_lighting_asked,
             lock_effects_asked,
             blur_sources: BlurSources::default(),
             overview_blur: None,
@@ -2371,6 +2387,10 @@ impl Runtime {
                 })
             },
             lockdown_settings: crate::lockdown_settings::LockdownSettings::start(&wake),
+            lock_shortcut: match session_locks(session.greeter) {
+                true => crate::lock_shortcut::LockShortcut::start(&wake),
+                false => crate::lock_shortcut::LockShortcut::idle(),
+            },
             wake,
             xwayland: XWaylandSupervisor::new(),
             loop_handle,
@@ -3104,6 +3124,23 @@ impl Runtime {
         self.sync_drm_pointer();
     }
 
+    /// The user's lock shortcut: locks in this pass, without the shell, as
+    /// its `Lock` command would have.
+    fn lock_for_shortcut(&mut self) {
+        if self.is_locked() {
+            return;
+        }
+        if !self.control.lock_screen_allowed() {
+            eprintln!("tuna-compositor: lock shortcut refused by administrator policy");
+            return;
+        }
+        self.engage_lock();
+        // `screenShield.js` `lock(true)`, as for the shell's command.
+        if self.is_locked() {
+            self.transitions.lock_manually();
+        }
+    }
+
     /// logind's `Lock` signal (`loginctl lock-session`): `screenShield.js`
     /// connects it to `lock()`, which the disable-lock-screen lockdown
     /// refuses.
@@ -3605,6 +3642,9 @@ impl Runtime {
             for (action, time, mode) in self.manager.take_accelerators_released() {
                 self.control
                     .queue_accelerator_deactivated(action, time, mode);
+            }
+            if self.manager.take_lock_pressed() {
+                self.lock_for_shortcut();
             }
             for (index, count) in self.manager.take_workspace_popups() {
                 self.control
@@ -8610,6 +8650,15 @@ impl Runtime {
             // Repaint an idle desktop.
             self.active_at = Instant::now();
         }
+        if let Some(lighting) = self.refraction_lighting_asked.take() {
+            eprintln!("tuna-compositor: refraction lighting: {lighting:?}");
+            self.state
+                .protocols
+                .background_effects
+                .set_lighting(lighting);
+            // Repaint an idle desktop.
+            self.active_at = Instant::now();
+        }
         if let Some(still) = self.static_blur_asked.take() {
             eprintln!("tuna-compositor: static blur: {still:?}");
             self.state.protocols.background_effects.set_static(still);
@@ -8784,6 +8833,9 @@ impl Runtime {
         // maps the same key onto its idle sender too.
         if let Some(disabled) = self.lockdown_settings.poll() {
             self.control.set_lock_screen_disabled(disabled);
+        }
+        if let Some(keys) = self.lock_shortcut.poll() {
+            self.manager.set_lock_keys(keys);
         }
         // GNOME's remembered Num Lock (#346): apply the restore once it
         // lands and save every change, as mutter does.
@@ -9133,6 +9185,7 @@ impl Runtime {
             self.input_settings.motion,
         );
         crate::grid_trace::stage(&self.state, "dynamic_workspaces");
+        self.publish_a11y_pointer();
         self.sync_top_bar();
         self.publish_state();
         crate::grid_trace::stage(&self.state, "publish_state");
@@ -9895,6 +9948,23 @@ impl Runtime {
         if raw.mode == LayoutMode::Scrolling && raw.previous != previous {
             self.wm_preferences.write_previous_layout_mode(previous);
         }
+    }
+
+    /// `PointerLocator`'s view of the pointer, copied for the D-Bus thread
+    /// while a reader is admitted.
+    fn publish_a11y_pointer(&self) {
+        let Some(monitor) = self
+            .a11y_keyboard
+            .as_ref()
+            .filter(|monitor| monitor.wants_pointer())
+        else {
+            return;
+        };
+        let pos = self.manager.pointer_pos();
+        monitor.publish_pointer(
+            (pos.x, pos.y),
+            self.manager.pointer_under(&self.state, self.is_locked()),
+        );
     }
 
     /// Mutter's alive checks (#1035): pongs, ping timeouts and the close

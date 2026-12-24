@@ -17,6 +17,9 @@
 #   G-ORCA-SPEECH-LEARN    Orca's own keys pass through the compositor:
 #                         Insert+H enters learn mode, Insert+T is
 #                         described there, Escape leaves it
+#   G-ORCA-SPEECH-POINTER-DENIED with Orca running, PointerLocator's
+#                          QueryPointer from another process is refused
+#                          with AccessDenied
 #   G-ORCA-SPEECH-PANEL    Ctrl+Alt+Tab focuses the top bar: Activities is
 #                         a toggle button, Date and Time a menu
 #                         (panelMenu.js's MENU role)
@@ -450,6 +453,17 @@ cstate '.screen_reader_state == "active" and .screen_reader_pid != null and .a11
 READER_PID="$(jq -r '.screen_reader_pid' "$CSTATE")"
 FIRST_READER_PID="$READER_PID"
 sleep 3
+
+# ---- G-ORCA-SPEECH-POINTER-DENIED: PointerLocator answers only the reader.
+if gdbus call --session --timeout 10 --dest org.freedesktop.a11y.Manager \
+    --object-path /org/freedesktop/a11y/Manager \
+    --method org.freedesktop.a11y.PointerLocator.QueryPointer \
+    >"$ARTIFACTS/pointer-denied.log" 2>&1; then
+    fail G-ORCA-SPEECH-POINTER-DENIED "a process that is not the reader was answered: $(cat "$ARTIFACTS/pointer-denied.log")"
+fi
+grep -q 'org.freedesktop.DBus.Error.AccessDenied' "$ARTIFACTS/pointer-denied.log" ||
+    fail G-ORCA-SPEECH-POINTER-DENIED "not refused with AccessDenied: $(cat "$ARTIFACTS/pointer-denied.log")"
+pass G-ORCA-SPEECH-POINTER-DENIED "QueryPointer from a process that is not the reader: AccessDenied"
 
 # ---- G-ORCA-SPEECH-LEARN: Orca's Insert-modified keys reach Orca.
 step learn Insert+h

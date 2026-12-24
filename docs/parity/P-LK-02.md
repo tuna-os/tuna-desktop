@@ -8,6 +8,7 @@
 
 **Tests:**
 
+- proof:G-ENTRY-DOTS-LOCK
 - cargo:actual_main_runtime_pam_conversation_relay
 - cargo:actual_main_runtime_fingerprint_through_pam
 - cargo:actual_main_runtime_fingerprint_setting_enforced
