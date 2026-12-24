@@ -1976,15 +1976,19 @@ sys.exit(subprocess.run(["jq", "-r", query], input=json.dumps(page), text=True).
                     self.assertIn("marlin-vm", selected)
                     self.assertIn("arch-package", selected)
 
-    def test_the_protocol_probe_selects_its_installed_session_lane(self):
-        # V-PROTOCOL-CLIENTS runs protocol-probe in the marlin-vm integration
-        # leg; its nested gates keep every lane a compositor example selects.
-        probe = "crates/compositor/examples/protocol-probe.rs"
+    def test_the_protocol_clients_select_their_installed_session_lane(self):
+        # V-PROTOCOL-CLIENTS and V-VIEWPORTER run protocol-probe, and
+        # V-SHORTCUT-INHIBIT shortcut-inhibit-client, in the marlin-vm
+        # integration leg; their nested gates keep every lane a compositor
+        # example selects.
         for run in range(len(m.ROTATION)):
+            for name in ("protocol-probe", "shortcut-inhibit-client"):
+                with self.subTest(run=run, client=name):
+                    selected = pr(f"crates/compositor/examples/{name}.rs", run=run, size=0)
+                    self.assertLessEqual(set(pr("crates/compositor/examples/unlisted.rs", run=run, size=0)),
+                                         set(selected))
+                    self.assertLessEqual({"gtk-shell", "arch-package", "marlin-vm"}, set(selected))
             with self.subTest(run=run):
-                selected = pr(probe, run=run, size=0)
-                self.assertLessEqual(set(pr("crates/compositor/examples/unlisted.rs", run=run, size=0)), set(selected))
-                self.assertLessEqual({"gtk-shell", "arch-package", "marlin-vm"}, set(selected))
                 self.assertIn("marlin-vm", pr("packaging/marlin/vm-lane/Containerfile.protocol-clients",
                                               run=run, size=0))
 

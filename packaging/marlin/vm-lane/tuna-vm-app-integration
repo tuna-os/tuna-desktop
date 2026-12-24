@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""CI-only root probes for V-PICKER, V-INTROSPECT (-PICK included), V-XWAYLAND, V-X11-*, V-GLOBAL-SHORTCUTS, V-SWITCH-MONITOR, V-PICKER-FLATPAK, V-PICKER-TEARDOWN, V-IME and V-PROTOCOL-CLIENTS (reached through tuna-vm-lifecycle).
+"""CI-only root probes for V-PICKER, V-INTROSPECT (-PICK included), V-XWAYLAND, V-X11-*, V-GLOBAL-SHORTCUTS, V-SWITCH-MONITOR, V-PICKER-FLATPAK, V-PICKER-TEARDOWN, V-IME, V-SHORTCUT-INHIBIT, V-VIEWPORTER and V-PROTOCOL-CLIENTS (reached through tuna-vm-lifecycle).
 
 Every action prints one JSON object. Clients run as the fixture session's
 own user with the session's real Wayland/X11 displays and session bus; this
@@ -59,6 +59,17 @@ IME_PROCESSES = {"daemon": "/usr/bin/ibus-daemon", "bridge": "/usr/bin/tuna-ibus
 PROTOCOL_PROBE = "/usr/libexec/tuna-vm-protocol-probe"
 PROTOCOL_PROBES = ("xdg-foreign-v1", "frame-pacing", "idle-inhibit", "xdg-dialog", "activation")
 PROTOCOL_TIMEOUT, PROTOCOL_KILL_AFTER, PROTOCOL_OUTPUT = 60, 5, 4000
+# V-SHORTCUT-INHIBIT and V-VIEWPORTER: the clients that keep a window until the
+# lane stops them, by the only roles accepted. `allow` and `deny` are the same
+# client, crates/compositor/examples/shortcut-inhibit-client.rs, as two
+# proof-only apps, each with a desktop entry so that the shell can name it and
+# GNOME's PermissionStore remember the answer.
+SHORTCUT_CLIENT = "/usr/libexec/tuna-vm-shortcut-inhibit-client"
+HELD_CLIENTS = {"viewporter": PROTOCOL_PROBE, "allow": SHORTCUT_CLIENT, "deny": SHORTCUT_CLIENT}
+VIEWPORT_APP = "tuna-probe-viewport"
+CONSENT_APPS = {"allow": ("org.tuna.VmConsentAllow", "Tuna VM consent allow"),
+                "deny": ("org.tuna.VmConsentDeny", "Tuna VM consent deny")}
+HELD_TIMEOUT = 240
 NONCE = re.compile(r"[0-9a-f]{16}")
 
 
@@ -118,19 +129,31 @@ def as_user(*command, extra=(), check=True, timeout=15):
                           timeout=timeout, check=check)
 
 
-def spawn_user(*command, extra=(), stdout=subprocess.DEVNULL):
+def spawn_user(*command, extra=(), stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL):
     env = user_env()
     return subprocess.Popen(["runuser", "-u", OWNER.pw_name, "--", "env", f"XDG_RUNTIME_DIR={RUNTIME}",
                              f"DBUS_SESSION_BUS_ADDRESS=unix:path={RUNTIME}/bus", f"HOME={OWNER.pw_dir}",
                              *(f"{k}={v}" for k, v in env.items()), *extra, *command],
                             stdin=subprocess.DEVNULL, stdout=stdout,
-                            stderr=subprocess.DEVNULL, start_new_session=True).pid
+                            stderr=stderr, start_new_session=True).pid
+
+
+def desktop_entry(app):
+    return pathlib.Path(OWNER.pw_dir, ".local/share/applications", f"{app}.desktop")
+
+
+def user_desktop_entry(app, name, command):
+    """An installed app of the session user's that no menu shows."""
+    text = f"[Desktop Entry]\nType=Application\nName={name}\nExec={command}\nNoDisplay=true\n"
+    as_user("sh", "-c", 'mkdir -p "$(dirname "$1")" && printf %s "$2" > "$1"', "sh",
+            str(desktop_entry(app)), text)
 
 
 def scene():
     state = json.loads(SCENE.read_text())
     return {key: state.get(key) for key in ("focused", "windows", "locked", "stacking", "display_config",
-                                            "layers", "outputs", "pointer_position", "interactive_move_window")}
+                                            "layers", "outputs", "pointer_position", "interactive_move_window",
+                                            "overview_open")}
 
 
 def owned_json(path):
@@ -1027,10 +1050,7 @@ def shortcuts_start(role, key, letter):
         # process in the systemd user unit named after it, which is where
         # the portal reads a host caller's app ID.
         app = SHORTCUTS_APPS[role]
-        entry = pathlib.Path(OWNER.pw_dir, ".local/share/applications", f"{app}.desktop")
-        text = ("[Desktop Entry]\nType=Application\nName=Tuna VM native portal caller\n"
-                f"Exec={SHORTCUTS_CLIENT}\nNoDisplay=true\n")
-        as_user("sh", "-c", 'mkdir -p "$(dirname "$1")" && printf %s "$2" > "$1"', "sh", str(entry), text)
+        user_desktop_entry(app, "Tuna VM native portal caller", SHORTCUTS_CLIENT)
         as_user("systemd-run", "--user", "--quiet", "--collect", f"--unit=app-tuna-{app}@{key}.service",
                 f"--property=StandardOutput=append:{log}", SHORTCUTS_CLIENT, *arguments)
     else:
@@ -1474,9 +1494,134 @@ def protocol_client(name):
             "stderr": done.stderr[:PROTOCOL_OUTPUT]}
 
 
+# ---- V-SHORTCUT-INHIBIT and V-VIEWPORTER -----------------------------------
+def held_paths(role, key):
+    """The client's output, and the file whose appearance has it ask."""
+    return RUNTIME / f"tuna-vm-client-{role}-{key}.log", RUNTIME / f"tuna-vm-client-{role}-{key}.request"
+
+
+def held_pids(role, key):
+    """The client itself, not the `timeout` around it: the process that runs
+    its executable and writes this key's log."""
+    log = str(held_paths(role, key)[0])
+    return ime_pids(lambda proc: os.readlink(proc / "exe") == HELD_CLIENTS[role]
+                    and os.readlink(proc / "fd/1") == log)
+
+
+def held_start(role, key):
+    binary, (log, trigger) = HELD_CLIENTS[role], held_paths(role, key)
+    if not os.access(binary, os.X_OK):
+        raise RuntimeError(f"{binary} is not installed")
+    if "WAYLAND_DISPLAY" not in user_env():
+        raise RuntimeError("the session publishes no WAYLAND_DISPLAY")
+    private_file(log)
+    if role in CONSENT_APPS:
+        app, name = CONSENT_APPS[role]
+        user_desktop_entry(app, name, "true")
+        arguments = (app, str(trigger))
+    else:
+        app, arguments = VIEWPORT_APP, ("viewporter", "--state", str(SCENE))
+    with log.open("a") as stream:
+        spawn_user("timeout", f"--kill-after={PROTOCOL_KILL_AFTER}", str(HELD_TIMEOUT), binary, *arguments,
+                   stdout=stream, stderr=stream)
+    return {"role": role, "app_id": app}
+
+
+def held_state(role, key):
+    """The client's complete lines so far, its one window and the scene."""
+    with held_paths(role, key)[0].open(encoding="utf-8", errors="replace") as stream:
+        text = stream.read(PROTOCOL_OUTPUT)
+    current = scene()
+    app = CONSENT_APPS[role][0] if role in CONSENT_APPS else VIEWPORT_APP
+    windows = [w for w in current["windows"] or () if w.get("app_id") == app]
+    return {"alive": bool(held_pids(role, key)), "output": text[:text.rfind("\n") + 1].splitlines(),
+            "window": windows[0] if len(windows) == 1 else None, "scene": current}
+
+
+def held_request(role, key):
+    if role not in CONSENT_APPS:
+        raise ValueError(f"the {role} client asks for nothing")
+    if not held_pids(role, key):
+        raise RuntimeError(f"the {role} client is not running")
+    private_file(held_paths(role, key)[1])
+    return {"requested": role}
+
+
+def held_stop(role, key, keep=False):
+    """End the client and remove its files; unless its app's next client is to
+    `keep` them, also the app's desktop entry and remembered answer."""
+    try:
+        for pid in held_pids(role, key):
+            try:
+                os.kill(pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass  # it ended by itself
+        wait_for(lambda: not held_pids(role, key), 10, f"the {role} client did not exit")
+    finally:
+        for path in held_paths(role, key):
+            path.unlink(missing_ok=True)
+        if role in CONSENT_APPS and not keep:
+            desktop_entry(CONSENT_APPS[role][0]).unlink(missing_ok=True)
+            app = f"{CONSENT_APPS[role][0]}.desktop"
+            left = consent_permissions("user-consent-forget", app)["permissions"]
+            if app in left:
+                raise RuntimeError(f"the answer for {app} was not deleted: {left}")
+    return {"stopped": role, "kept": keep}
+
+
+def held_client(action, role, key, *args):
+    if role not in HELD_CLIENTS:
+        raise ValueError("unknown held client")
+    actions = {"start": held_start, "state": held_state, "request": held_request, "stop": held_stop}
+    if action not in actions or args not in ((), ("keep",)) or (args and action != "stop"):
+        raise ValueError("unknown held client action")
+    return actions[action](role, nonce(key), *(True for _ in args))
+
+
+def user_consent_permissions(forget=None):
+    """Session user: what the real PermissionStore remembers of the proof apps'
+    shortcut-inhibit answers; `forget` deletes that one app's first."""
+    from gi.repository import Gio, GLib
+    apps = {f"{app}.desktop" for app, _ in CONSENT_APPS.values()}
+    if forget is not None and forget not in apps:
+        raise ValueError("not a proof app")
+    store = "org.freedesktop.impl.portal.PermissionStore"
+    entry = ("gnome", "shortcuts-inhibitor")
+    bus = Gio.bus_get_sync(Gio.BusType.SESSION, None)
+
+    def ask(method, signature, *arguments):
+        return bus.call_sync(store, "/org/freedesktop/impl/portal/PermissionStore", store, method,
+                             GLib.Variant(signature, arguments), None, Gio.DBusCallFlags.NONE, 5000, None).unpack()
+
+    def read():
+        try:
+            found = ask("Lookup", "(ss)", *entry)[0]
+        except GLib.Error as error:
+            if Gio.DBusError.get_remote_error(error) != "org.freedesktop.portal.Error.NotFound":
+                raise
+            found = {}  # no app was ever asked
+        return {app: list(answer) for app, answer in found.items() if app in apps}
+    if forget is not None and forget in read():
+        ask("DeletePermission", "(sss)", *entry, forget)
+    return {"permissions": read()}
+
+
+def consent_permissions(*command):
+    value = json.loads(as_user(sys.executable, __file__, *command, timeout=30).stdout)
+    if "app_error" in value:
+        raise RuntimeError(value["app_error"])
+    return value
+
+
 def main():
     if len(sys.argv) in (2, 3) and sys.argv[1] == "user-ime-engine":
         print(json.dumps(user_ime_engine(*sys.argv[2:])))
+        return
+    if len(sys.argv) == 2 and sys.argv[1] == "user-consent-permissions":
+        print(json.dumps(user_consent_permissions()))
+        return
+    if len(sys.argv) == 3 and sys.argv[1] == "user-consent-forget":
+        print(json.dumps(user_consent_permissions(sys.argv[2])))
         return
     if len(sys.argv) == 3 and sys.argv[1] == "--ime-app":
         ime_app_worker(sys.argv[2])
@@ -1556,6 +1701,10 @@ def main():
         result = documents(action.removeprefix("app-documents-"), *sys.argv[2:])
     elif action.startswith("app-ime-"):
         result = ime(action.removeprefix("app-ime-"), sys.argv[2])
+    elif action == "app-client-permissions":
+        result = consent_permissions("user-consent-permissions")
+    elif action.startswith("app-client-"):
+        result = held_client(action.removeprefix("app-client-"), *sys.argv[2:])
     elif action == "app-protocol-client":
         result = protocol_client(sys.argv[2])
     elif action == "app-service-boundary":
