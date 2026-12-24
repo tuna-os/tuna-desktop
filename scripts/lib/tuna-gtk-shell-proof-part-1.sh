@@ -2614,6 +2614,60 @@ if ! cstate '.overview_open | not' "search-fade overview closed" 3; then
 fi
 pass G-SEARCH-FADE "search results fade in and out over 250 ms ease-out-quad on the proof clock, the app grid under them the other way; Reduced Motion keeps the fades, animations off is instant"
 
+# GNOME 51 slides the app display up from below the screen on Show Apps, and
+# back down, over 250 ms ease-out-sine beside the grid's fade
+# (overviewControls.js `_getAppDisplayBoxForState`, #499). From y=800 to
+# y=232 here, 568 px.
+motion_policy Full
+xdotool key Super_L
+cstate '.overview_open and (.overview_app_grid | not)' "picker for grid slide" ||
+    fail G-GRID-SLIDE "the overview did not open on the window picker"
+sleep 1.5
+anim_clock 0
+cstate '.animation_clock_manual' "frozen grid-slide clock" ||
+    fail G-GRID-SLIDE "the clock file did not freeze animation time"
+grid_slide_mark="$(log_mark)"
+xdotool key super+a
+grid_slide_traced() {
+    log_wait "$grid_slide_mark" "grid-anim grid-slide $1" ||
+        { real_clock; fail G-GRID-SLIDE "no trace: $1"; }
+}
+grid_slide_traced "in start from=568.0 to=0.0 ms=250 motion=full clock=manual"
+anim_clock 125
+grid_slide_traced "frame dy=166.4"
+anim_clock 250
+grid_slide_traced "settle dy=0.0"
+# The fade back runs on the frame clock, so the way down is sampled on real
+# time: the slide lands before the 400 ms fade hides the grid.
+real_clock || fail G-GRID-SLIDE "removing the clock file did not resume real time"
+grid_slide_mark="$(log_mark)"
+"$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-shell-gtk "$ARTIFACTS/a11y-grid-slide-hide.json" 20 --press "Show Apps" ||
+    fail G-GRID-SLIDE "could not press Show Apps"
+grid_slide_traced "out start from=0.0 to=568.0 ms=250 motion=full clock=real"
+grid_slide_traced "settle dy=568.0"
+for grid_slide_policy in FadesOnly:fade-only Off:off; do
+    motion_policy "${grid_slide_policy%:*}"
+    sleep 1
+    grid_slide_mark="$(log_mark)"
+    xdotool key super+a
+    grid_slide_traced "in instant dy=0.0 motion=${grid_slide_policy#*:}"
+    cstate '.overview_app_grid' "app grid without a slide" ||
+        fail G-GRID-SLIDE "Super+A did not show the app grid"
+    sleep 1
+    grid_slide_mark="$(log_mark)"
+    "$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-shell-gtk "$ARTIFACTS/a11y-grid-slide-${grid_slide_policy%:*}.json" 20 --press "Show Apps" ||
+        fail G-GRID-SLIDE "could not press Show Apps"
+    grid_slide_traced "out instant dy=0.0 motion=${grid_slide_policy#*:}"
+done
+motion_policy Full
+xdotool key Escape
+if ! cstate '.overview_open | not' "grid-slide overview closed" 3; then
+    xdotool key Escape
+    cstate '.overview_open | not' "grid-slide overview closed" ||
+        fail G-GRID-SLIDE "the overview would not close"
+fi
+pass G-GRID-SLIDE "Show Apps slides the app grid up 568 px over 250 ms ease-out-sine on the proof clock and back down; Reduced Motion and animations off draw it in place"
+
 # Notifications (#56). Close whatever the grid left open first (#97).
 xdotool key Escape
 if ! cstate '.overview_open | not' "closed" 3; then

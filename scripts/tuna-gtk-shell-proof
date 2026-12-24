@@ -248,6 +248,8 @@
 #   G-SEARCH-VIEW      while search shows results the workspace view hides
 #   G-SEARCH-FADE      search fades in and out over 250 ms, the app grid
 #                      under it the other way (frozen proof clock)
+#   G-GRID-SLIDE       Show Apps slides the app grid up from below the screen
+#                      over 250 ms and back down (frozen proof clock)
 #   G-SEARCH-ACTIVATE  clicking it calls ActivateResult, closes overview
 #   G-FOLDER-ZOOM  the folder dialog zooms out of its icon and back in
 #                  over 200 ms while the icon fades; with animations off
