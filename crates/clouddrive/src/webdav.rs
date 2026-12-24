@@ -116,6 +116,9 @@ impl fmt::Debug for WebDav {
     }
 }
 
+/// The DAV entry point, the user id, and the folders below the user's files.
+type SearchRoot<'a> = (Vec<Vec<u8>>, Vec<u8>, &'a [Vec<u8>]);
+
 /// One `response` of a listing.
 struct Resource {
     /// The components of its path on the server, decoded.
@@ -693,13 +696,8 @@ impl WebDav {
     }
 
     /// Where Nextcloud searches this collection, if it is a user's files or a
-    /// folder in them: the DAV entry point, the user id, and the folders below
-    /// the user's files.
-    #[allow(clippy::type_complexity)]
-    fn search_root(
-        &self,
-        deadline: Instant,
-    ) -> Result<Option<(Vec<Vec<u8>>, Vec<u8>, &[Vec<u8>])>, EngineError> {
+    /// folder in them.
+    fn search_root(&self, deadline: Instant) -> Result<Option<SearchRoot<'_>>, EngineError> {
         let Some(at) = self.collection.iter().position(|n| n == b"remote.php") else {
             return Ok(None);
         };
