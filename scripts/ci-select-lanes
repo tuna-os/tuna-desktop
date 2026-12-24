@@ -225,7 +225,8 @@ CODE_OWNED = [
     # What it moves the cursor plane through: D-CURSOR-STALL is the only proof
     # against a kernel.
     ("crates/compositor/src/drm/cursor_thread.rs", ["drm-smoke"]),
-    # The proof-only main-loop stall: only D-CURSOR-STALL asks for one.
+    # The proof-only main-loop stall: only D-CURSOR-STALL and
+    # D-CURSOR-CONSTRAINED ask for one.
     ("crates/compositor/src/drm/main_loop_stall.rs", ["drm-smoke"]),
     # Direct scanout (#1045): only D-DIRECT-SCANOUT and
     # D-SCANOUT-TRANCHE on vkms read it back.
@@ -234,6 +235,8 @@ CODE_OWNED = [
     ("crates/compositor/src/drm/async_flip.rs", ["drm-smoke"]),
     ("crates/compositor/src/tearing_control.rs", ["drm-smoke"]),
     ("crates/compositor/examples/tuna-scanout-client.rs", ["drm-smoke"]),
+    # D-CURSOR-CONSTRAINED's pointer lock (#1931).
+    ("crates/compositor/examples/tuna-pointer-lock-client.rs", ["drm-smoke"]),
     # Variable refresh rate (#2659): only D-VRR runs a session with it.
     ("crates/compositor/src/drm/vrr.rs", ["drm-smoke"]),
     # libinput events as owned records and device settings and keyboard LEDs
@@ -803,6 +806,7 @@ OWNED = [
     ("scripts/lib/drm_dual.py", ["drm-smoke"]),
     ("scripts/lib/drm_kms_readback.py", ["drm-smoke"]),
     ("scripts/lib/drm_cursor_plane.py", ["drm-smoke"]),
+    ("scripts/lib/drm_main_loop_stall.sh", ["drm-smoke"]),
     ("scripts/lib/drm_primary_plane.py", ["drm-smoke"]),
     ("scripts/lib/drm_async_flip.py", ["drm-smoke"]),
     ("scripts/lib/drm_input_startup.py", ["drm-smoke"]),

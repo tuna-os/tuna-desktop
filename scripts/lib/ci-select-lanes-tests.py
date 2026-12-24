@@ -1105,11 +1105,19 @@ class Selection(unittest.TestCase):
             self.assertIn("hotplug", lanes, run)
 
     def test_the_main_loop_stall_always_runs_drm_smoke(self):
-        # #1931: only D-CURSOR-STALL stalls the main loop.
+        # #1931: only D-CURSOR-STALL and D-CURSOR-CONSTRAINED stall the
+        # main loop.
         for run in range(len(m.ROTATION)):
             lanes = pr("crates/compositor/src/drm/main_loop_stall.rs", run=run)
             self.assertIn("drm-smoke", lanes, run)
             self.assertIn("hotplug", lanes, run)
+            self.assertIn("drm-smoke", pr("scripts/lib/drm_main_loop_stall.sh", run=run), run)
+
+    def test_the_pointer_lock_client_always_runs_drm_smoke(self):
+        # #1931: only D-CURSOR-CONSTRAINED runs it.
+        for run in range(len(m.ROTATION)):
+            lanes = pr("crates/compositor/examples/tuna-pointer-lock-client.rs", run=run)
+            self.assertIn("drm-smoke", lanes, run)
 
     def test_the_libinput_boundary_always_runs_drm_smoke(self):
         # #1931: only drm-smoke's uinput devices reach the DRM backend's

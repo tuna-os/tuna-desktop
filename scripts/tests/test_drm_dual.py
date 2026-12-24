@@ -3,7 +3,9 @@
 and of the KMS readbacks (scripts/lib/drm_kms_readback.py's kernel ABI,
 scripts/lib/drm_cursor_plane.py for tuna-drm-smoke's D-CURSOR-PLANE,
 scripts/lib/drm_primary_plane.py for its D-DIRECT-SCANOUT,
-scripts/lib/drm_async_flip.py for its D-TEARING-CONTROL).
+scripts/lib/drm_async_flip.py for its D-TEARING-CONTROL), and of the
+main-loop stall its D-CURSOR-STALL and D-CURSOR-CONSTRAINED ask for
+(scripts/lib/drm_main_loop_stall.sh).
 
 Each gate check runs on the passing shape and on what the old behaviour
 (or a regression of it) produces, which must fail. They do not
@@ -14,6 +16,7 @@ import errno
 from pathlib import Path
 import subprocess
 import sys
+import tempfile
 import unittest
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -819,6 +822,70 @@ class AsyncFlip(unittest.TestCase):
             raise OSError(errno.EACCES, "denied")
         with self.assertRaises(OSError):
             async_flip.capable(3, atomic, denied)
+
+
+class MainLoopStall(unittest.TestCase):
+    """The log keeps the lines of every earlier stall, so only new ones count."""
+
+    BEGIN = "tuna-compositor: proof: main loop stall begin 3000\n"
+    END = "tuna-compositor: proof: main loop stall end\n"
+
+    def sh(self, log, script):
+        """`script` with the helpers, a log holding `log` and a live compositor."""
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory)
+            (path / "log").write_text(log)
+            return subprocess.run(
+                ["sh", "-euc", f"""
+. "{ROOT}/scripts/lib/drm_main_loop_stall.sh"
+STALL_LOG="$1/log" STALL_FILE="$1/request" COMP_PID=$$
+say() {{ printf '%s' "$1" >>"$STALL_LOG"; }}
+# sh -e ignores a failing "! command".
+no() {{ if "$@"; then echo "unexpected success: $*"; exit 1; fi; }}
+{script}""", "sh", directory, self.BEGIN, self.END],
+                capture_output=True, text=True, timeout=30)
+
+    def assert_sh(self, log, script):
+        result = self.sh(log, script)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+    def test_a_stall_is_requested_begins_and_ends(self):
+        self.assert_sh("", """
+(sleep 0.3; say "$2") &
+stall_start 3000 5
+[ "$(cat "$STALL_FILE")" = 3000 ]
+[ ! -e "$STALL_FILE.new" ]
+no stall_over
+say "$3"
+stall_over
+stall_wait_end 1
+""")
+
+    def test_the_lines_of_an_earlier_stall_do_not_count(self):
+        earlier = self.BEGIN + self.END
+        self.assert_sh(earlier, "no stall_start 3000 0")
+        self.assert_sh(earlier, """
+(sleep 0.3; say "$2") &
+stall_start 3000 5
+no stall_over
+no stall_wait_end 0
+say "$3"
+stall_over
+""")
+
+    def test_a_stall_of_another_length_is_not_the_one_asked_for(self):
+        self.assert_sh("", """
+say "$2"
+no stall_start 500 0
+""")
+
+    def test_a_dead_compositor_ends_the_wait_at_once(self):
+        self.assert_sh("", """
+true &
+COMP_PID=$!
+wait "$COMP_PID"
+no stall_start 3000 60
+""")
 
 
 if __name__ == "__main__":
