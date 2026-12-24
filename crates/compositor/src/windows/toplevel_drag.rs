@@ -8,13 +8,15 @@
 //!   its offset when it is (`calc_origin_for_dragged_window`) and moves
 //!   from then on. Either way it then stays at pointer − offset, the
 //!   offset being relative to its window geometry.
-//! - A maximized or tiled window shown when it is attached stays put until
-//!   the pointer is [`SHAKE_THRESHOLD`] from where the attach offset is on
+//! - A window that is maximized or tiled, when it is attached or made so
+//!   during the drag, stays put until the pointer is [`SHAKE_THRESHOLD`] from where the attach offset is on
 //!   screen: vertically for a maximized one, on either axis for a tiled
-//!   one (`update_move`). It then takes its floating size, the pointer at
-//!   the same proportion of its frame, and follows as above. A drag that
-//!   ends before that leaves its layout alone. Mutter also moves a still
-//!   maximized window to the monitor the pointer enters; that is missing.
+//!   one (`update_move`). It then takes its floating size and follows, the
+//!   pointer at the proportion of the frame it was attached at
+//!   (`calculate_window_position`), also when its client or a shortcut
+//!   restores or re-tiles it first. A drop before that leaves its layout
+//!   alone. Mutter also moves a still maximized window to the monitor the
+//!   pointer enters; that is missing.
 //! - The dragged window takes no part in the hit test (its actor is made
 //!   non-reactive), so the drag finds the targets beneath it.
 //! - The window drag raises and focuses the window as it begins
@@ -25,9 +27,11 @@
 //!   began, in the layout it had (`process_mouse_move_resize_grab`).
 //!   Destroying the toplevel drag, its source or the toplevel just stops.
 
-use smithay::utils::{Logical, Point, Rectangle};
+use smithay::utils::{Logical, Point, Rectangle, Size};
 
-use super::{snap_target_for_outputs_with_corners, Snap, WindowLayout, WindowManager};
+use super::{
+    floating_rect, snap_target_for_outputs_with_corners, Snap, WindowLayout, WindowManager,
+};
 use crate::focus_policy::GRAB_RAISE_THRESHOLD;
 use crate::toplevel_drag::DragEnd;
 use crate::State;
@@ -42,14 +46,19 @@ const SHAKE_THRESHOLD: u32 = GRAB_RAISE_THRESHOLD as u32 * SHAKE_THRESHOLD_FACTO
 #[derive(Debug, Clone, Copy)]
 pub(super) struct ToplevelWindowDrag {
     pub(super) id: u64,
-    /// Pointer hotspot relative to the window geometry.
+    /// Pointer hotspot relative to the window geometry when attached.
     offset: Point<i32, Logical>,
-    /// While a maximized or tiled window has not been shaken loose: where
-    /// its attach offset was on screen, which the travel counts from.
-    held: Option<Point<i32, Logical>>,
-    /// The floating rectangle the window began to move with.
+    /// The frame `offset` is a proportion of, for a window attached while
+    /// maximized or tiled; otherwise `offset` holds at any size.
+    frame: Option<Size<i32, Logical>>,
+    /// Where `offset` was on screen when attached, which the travel that
+    /// shakes the window loose counts from.
+    anchor: Point<i32, Logical>,
+    /// Whether it follows the pointer yet, or was held by its layout since
+    /// the drag began.
+    loose: bool,
+    /// The floating rectangle and the layout it had when the drag began.
     start: Rectangle<i32, Logical>,
-    /// The layout the drag took the window out of; floating while held.
     layout: WindowLayout,
     /// Pointer when the drag began, and the furthest it went on either
     /// axis since (Mutter's drag threshold for raising at the end).
@@ -115,58 +124,44 @@ impl WindowManager {
             .distance
             .max((pos.x - drag.pointer_start.x).abs())
             .max((pos.y - drag.pointer_start.y).abs());
-        let id = drag.id;
-        if let Some(anchor) = drag.held {
-            if !self.shake_loose(id, anchor) {
-                return;
-            }
-        }
-        let Some(offset) = self.toplevel_drag.map(|drag| drag.offset) else {
+        let ToplevelWindowDrag {
+            id,
+            offset,
+            frame,
+            anchor,
+            ..
+        } = *drag;
+        if !self.shake_loose(id, anchor) {
             return;
-        };
-        let loc = self.pointer_hotspot(offset);
+        }
+        let pointer = self.pointer_hotspot((0, 0).into());
         if let Some(window) = self.windows.get_mut(&id) {
-            window.geometry.loc = loc;
+            let offset = match frame {
+                Some(frame) => scaled_hotspot(offset, frame, window.geometry.size),
+                None => offset,
+            };
+            window.geometry.loc = (
+                pointer.x.saturating_sub(offset.x),
+                pointer.y.saturating_sub(offset.y),
+            )
+                .into();
+        }
+        if let Some(drag) = self.toplevel_drag.as_mut() {
+            drag.loose = true;
         }
     }
 
-    /// Free the held window `id` if the pointer is far enough from
-    /// `anchor` for its layout (Mutter's `update_move`). Whether it is
-    /// loose now.
+    /// Whether the window `id` floats, restoring a maximized or tiled one
+    /// if the pointer is far enough from `anchor` (Mutter's `update_move`).
     fn shake_loose(&mut self, id: u64, anchor: Point<i32, Logical>) -> bool {
-        let Some((layout, managed)) = self.windows.get(&id).map(|w| (w.layout, w.geometry)) else {
-            return false;
-        };
         let travel = self.pointer_hotspot(anchor);
-        let travel = match layout {
-            WindowLayout::Maximized => travel.y.unsigned_abs(),
-            WindowLayout::Tiled(_) => travel.x.unsigned_abs().max(travel.y.unsigned_abs()),
-            // Its client or a shortcut restored it meanwhile.
-            WindowLayout::Floating => SHAKE_THRESHOLD,
+        let travel = match self.window_layout(id) {
+            Some(WindowLayout::Floating) => return true,
+            Some(WindowLayout::Maximized) => travel.y.unsigned_abs(),
+            Some(WindowLayout::Tiled(_)) => travel.x.unsigned_abs().max(travel.y.unsigned_abs()),
             _ => return false,
         };
-        if travel < SHAKE_THRESHOLD {
-            return false;
-        }
-        if layout != WindowLayout::Floating {
-            self.restore_window(id);
-        }
-        let Some(start) = self.windows.get(&id).map(|w| w.geometry) else {
-            return false;
-        };
-        if let Some(drag) = self.toplevel_drag.as_mut() {
-            drag.held = None;
-            drag.layout = layout;
-            drag.start = start;
-            if layout != WindowLayout::Floating {
-                drag.offset = (
-                    scaled_hotspot(drag.offset.x, managed.size.w, start.size.w),
-                    scaled_hotspot(drag.offset.y, managed.size.h, start.size.h),
-                )
-                    .into();
-            }
-        }
-        true
+        travel >= SHAKE_THRESHOLD && self.restore_window(id)
     }
 
     /// Stop the window drag whose toplevel drag ended, or whose window
@@ -182,26 +177,18 @@ impl WindowManager {
             return;
         }
         self.toplevel_drag = None;
-        // Never shaken loose, it keeps its layout however the drag ended.
+        let layout = self.window_layout(drag.id);
         let how = ended
-            .filter(|(ended, _)| drag.held.is_none() && Some(ended) == surface.as_ref())
+            .filter(|(ended, _)| Some(ended) == surface.as_ref())
             .map(|(_, how)| how);
         match how {
-            Some(DragEnd::Cancelled) => {
-                let managed = drag.layout != WindowLayout::Floating;
-                if let Some(window) = self.windows.get_mut(&drag.id) {
-                    window.geometry.loc = drag.start.loc;
-                    if managed {
-                        // The layout stashes this rectangle to restore.
-                        window.geometry.size = drag.start.size;
-                    }
-                }
-                if managed {
-                    self.apply_layout(state, drag.id, drag.layout);
-                }
-            }
+            Some(DragEnd::Cancelled) => self.return_toplevel_dragged(state, drag),
+            // Held by its layout to the end, or again, it keeps it.
             Some(DragEnd::Dropped)
-                if self.workspace_policy.edge_tiling && !self.is_launcher(drag.id) =>
+                if drag.loose
+                    && layout == Some(WindowLayout::Floating)
+                    && self.workspace_policy.edge_tiling
+                    && !self.is_launcher(drag.id) =>
             {
                 match snap_target_for_outputs_with_corners(
                     self.pointer_pos,
@@ -227,6 +214,34 @@ impl WindowManager {
         }
     }
 
+    /// Escape: the window goes back to where its drag began, in the layout
+    /// it had. One made fullscreen or a scroll column meanwhile stays so.
+    fn return_toplevel_dragged(&mut self, state: &mut State, drag: ToplevelWindowDrag) {
+        let Some(window) = self.windows.get_mut(&drag.id) else {
+            return;
+        };
+        let layout = window.layout;
+        if layout == drag.layout && !drag.loose {
+            return;
+        }
+        let floating = match layout {
+            WindowLayout::Floating => &mut window.geometry,
+            _ => window.restore.get_or_insert(drag.start),
+        };
+        floating.loc = drag.start.loc;
+        if drag.layout == WindowLayout::Floating {
+            return;
+        }
+        // The layout stashes this rectangle to restore.
+        floating.size = drag.start.size;
+        if matches!(
+            layout,
+            WindowLayout::Floating | WindowLayout::Maximized | WindowLayout::Tiled(_)
+        ) {
+            self.apply_layout(state, drag.id, drag.layout);
+        }
+    }
+
     /// Begin the window drag of `id`; `shown`, it was on screen when it
     /// was attached, so its layout holds it until it is shaken loose.
     fn start_toplevel_drag(
@@ -243,32 +258,28 @@ impl WindowManager {
         let Some((layout, geometry)) = self.windows.get(&id).map(|w| (w.layout, w.geometry)) else {
             return;
         };
-        let held = (shown && matches!(layout, WindowLayout::Maximized | WindowLayout::Tiled(_)))
-            .then(|| {
-                // The client picks the offset.
-                (
-                    geometry.loc.x.saturating_add(offset.x),
-                    geometry.loc.y.saturating_add(offset.y),
-                )
-                    .into()
-            });
+        let held = shown && matches!(layout, WindowLayout::Maximized | WindowLayout::Tiled(_));
         self.settle(id);
         self.mosaic_land_family(id);
-        if held.is_none() && layout != WindowLayout::Floating {
+        if !held && layout != WindowLayout::Floating {
             self.restore_window(id);
         }
-        let Some(start) = self.windows.get(&id).map(|w| w.geometry) else {
+        let Some(start) = self.windows.get(&id).map(floating_rect) else {
             return;
         };
         self.toplevel_drag = Some(ToplevelWindowDrag {
             id,
             offset,
-            held,
+            frame: held.then_some(geometry.size),
+            // The client picks the offset.
+            anchor: (
+                geometry.loc.x.saturating_add(offset.x),
+                geometry.loc.y.saturating_add(offset.y),
+            )
+                .into(),
+            loose: !held,
             start,
-            layout: match held {
-                Some(_) => WindowLayout::Floating,
-                None => layout,
-            },
+            layout,
             pointer_start: self.pointer_pos,
             distance: 0.0,
         });
@@ -287,9 +298,16 @@ impl WindowManager {
     }
 }
 
-/// The hotspot `offset` of a frame `from` long, at the same proportion of
-/// one `to` long; outside the frame it is at the nearer end.
-fn scaled_hotspot(offset: i32, from: i32, to: i32) -> i32 {
-    let proportion = f64::from(offset) / f64::from(from.max(1));
-    (proportion.clamp(0.0, 1.0) * f64::from(to)).round() as i32
+/// The hotspot `offset` of a frame of size `from`, at the same proportion
+/// of one of size `to`; outside the frame it is at the nearer edge.
+fn scaled_hotspot(
+    offset: Point<i32, Logical>,
+    from: Size<i32, Logical>,
+    to: Size<i32, Logical>,
+) -> Point<i32, Logical> {
+    let scale = |offset: i32, from: i32, to: i32| {
+        let proportion = f64::from(offset) / f64::from(from.max(1));
+        (proportion.clamp(0.0, 1.0) * f64::from(to)).round() as i32
+    };
+    (scale(offset.x, from.w, to.w), scale(offset.y, from.h, to.h)).into()
 }

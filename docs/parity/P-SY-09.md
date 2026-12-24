@@ -57,6 +57,10 @@
 - cargo:toplevel_drag_frees_a_tiled_window_at_48_px_on_either_axis
 - cargo:toplevel_drag_measures_the_travel_from_the_attach_offset
 - cargo:toplevel_drag_escape_keeps_or_returns_the_layout
+- cargo:toplevel_drag_keeps_the_attach_point_when_a_held_window_changes_layout
+- cargo:toplevel_drag_drop_after_a_held_window_changes_layout_keeps_the_change
+- cargo:toplevel_drag_holds_a_window_maximized_while_it_follows
+- cargo:toplevel_drag_leaves_a_window_made_fullscreen_while_held
 - cargo:toplevel_drag_drop_before_the_threshold_keeps_the_layout
 - cargo:toplevel_drag_ending_before_the_threshold_keeps_the_layout
 - proof:G-TOPLEVEL-DRAG
@@ -153,7 +157,7 @@ Super+Escape ends it.
 A real Xwayland and X11 client exercise it in the check job;
 in the nested session G-XWAYLAND-GRAB has an X11 remote-viewer's `XGrabKeyboard` take a real Super tap with the overview shut until Super+Escape, while XTerm's grab is refused and Super opens the overview.
 Toplevel drag is proven by headless real-client tests and in the nested session by G-TOPLEVEL-DRAG (a real pointer drag: a toplevel attached unmapped shows at the pointer less its offset and follows it; a release over nothing sends `dnd_drop_performed` then `cancelled` and leaves it where it fell);
-G-TOPLEVEL-DRAG-SHAKE does the same with a shown, maximized window: as Mutter's `update_move` it keeps its layout and rectangle until 48 px of vertical travel (a tiled one 48 px on either axis), then floats with the pointer at the same proportion of its frame and stays where dropped; Escape, a drop or the drag's end before that leaves the layout alone (headless tests);
+G-TOPLEVEL-DRAG-SHAKE does the same with a shown, maximized window: as Mutter's `update_move` it keeps its layout and rectangle until 48 px of vertical travel (a tiled one 48 px on either axis), then floats with the pointer at the same proportion of its frame and stays where dropped; Escape, a drop or the drag's end before that leaves the layout alone, and a window restored, re-tiled or maximized by its client or a shortcut during the drag keeps its attach point and returns to its first layout on Escape (headless tests);
 G-TOPLEVEL-DRAG-BROWSER (blur-parity lane, `scripts/tuna-toplevel-drag-proof`) is a nested Chromium proof on the packaged compositor: Fedora's Chromium, driven by pointer and keyboard input alone, detaches a tab through `get_xdg_toplevel_drag` and `attach`, the window follows the pointer and stays where dropped, the tab reattaches over the original strip, Escape cancels, and the browser exiting mid-drag releases the grab;
 Firefox tab detach and native hardware remain unproven;
 D-DIRECT-SCANOUT (drm-smoke, vkms) has the kernel's primary plane read a fullscreen client's own dmabuf with `TUNA_DIRECT_SCANOUT=1` (`crates/compositor/src/drm/direct_scanout.rs`), and the compositor's buffer once the window leaves fullscreen;

@@ -39,6 +39,14 @@ impl Folder {
         }
     }
 
+    pub fn name(&self) -> &str {
+        &self.name
+    }
+
+    pub fn drive(&self) -> &Drive {
+        &self.drive
+    }
+
     /// `path` relative to the root, if it is below it. The drive checks the
     /// rest.
     fn relative<'p>(&self, path: &'p str) -> Option<&'p str> {
