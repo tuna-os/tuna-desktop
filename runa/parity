@@ -243,6 +243,7 @@ class Capture:
         self.click(CLOCK)
         self.shot("09-calendar-with-notification")
         self.key("Escape")
+        self.osds()
         self.questions()
         self.key("super+l")
         self.until("locked", lambda s: s["locked"])
@@ -253,6 +254,37 @@ class Capture:
         self.shot("23-lock", 1.6)
         self.key("o")
         self.shot("24-lock-question", 1)
+
+    def osds(self):
+        """What the settings daemon shows; the states of scripts/tuna-parity-capture."""
+        time.sleep(0.5)
+        for state, request in (
+                ("12-osd-volume", "{'icon': <'audio-volume-medium-symbolic'>, 'level': <0.5>, 'max_level': <1.0>}"),
+                ("12b-osd-label", "{'icon': <'input-keyboard-symbolic'>, 'label': <'English (US)'>}"),
+                ("12c-osd-overdrive",
+                 "{'icon': <'audio-volume-overamplified-symbolic'>, 'level': <1.25>, 'max_level': <1.5>}"),
+                ("12d-osd-label-level", "{'icon': <'audio-volume-high-symbolic'>, 'label': <'Speakers'>, 'level': <0.8>}")):
+            self.shell("ShowOSD", request)
+            self.shot(state, 0.6)
+        time.sleep(1.8)
+        # They go with the program that asked for them.
+        output = self.session.state()["outputs"][0]["name"]
+        settings = subprocess.Popen(
+            [self.python, "-c", """import sys, time
+from gi.repository import Gio, GLib
+bus = Gio.bus_get_sync(Gio.BusType.SESSION, None)
+labels = GLib.Variant("(a{sv})", ({sys.argv[1]: GLib.Variant("i", 1)},))
+name = "org.gnome.Shell"
+bus.call_sync(name, "/org/gnome/Shell", name, "ShowMonitorLabels", labels, None, 0, 2000, None)
+time.sleep(60)
+""", output], env=self.session.env, stderr=subprocess.DEVNULL)
+        self.shot("29-monitor-label", 1.5)
+        settings.kill()
+        settings.wait()
+
+    def shell(self, method, *args):
+        self.run("gdbus", "call", "--session", "--dest", "org.gnome.Shell", "--object-path",
+                 "/org/gnome/Shell", "--method", f"org.gnome.Shell.{method}", *args)
 
     def questions(self):
         """What other programs ask."""
@@ -323,6 +355,8 @@ def main():
     args = parser.parse_args()
     out = args.out.resolve()
 
+    # Lets this call org.gnome.Shell, as scripts/tuna-parity-capture does.
+    os.environ["TUNA_SHELL_DBUS_UNRESTRICTED"] = "1"
     # The harness starts the shell under the GTK shell's name.
     bins = out / "bin"
     bins.mkdir(parents=True, exist_ok=True)

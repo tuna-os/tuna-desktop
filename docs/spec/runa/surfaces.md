@@ -1,7 +1,7 @@
 # Runa Tuna: surfaces
 
-"Done" was tried in a session, and is in the [pixel comparison](parity.md) except for the
-on-screen display. "Missing" is against `tuna-shell-gtk`.
+"Done" was tried in a session, and is in the [pixel comparison](parity.md) except for the list of
+shortcuts. "Missing" is against `tuna-shell-gtk`.
 
 | Surface | Done | Missing |
 |---|---|---|
@@ -14,12 +14,12 @@ on-screen display. "Missing" is against `tuna-shell-gtk`.
 | App grid | All other apps by name | Pages, folders, dragging, menus |
 | Window previews | Icon, title, close button | Keyboard navigation, fading in |
 | Alt+Tab | Windows with icon and title | Previews, several windows of an app as one |
-| Workspace popup, on-screen display | Both | Per-monitor display |
+| Workspace popup, on-screen display | Both; levels over 100 %, labels; numbers on the monitors for Settings | The display on one given monitor |
 | Window menu | All of its rows | |
 | Dialogs | Log out, restart and power off, Run a Command, a window that doesn't answer, keep display changes | Tab completion in Run a Command; only the newest window that doesn't answer |
-| Shortcuts | GNOME's for windows, workspaces, volume, brightness and screenshots | Those of other programs; Ctrl+Alt+Tab goes to the top bar without a choice of other parts |
+| Shortcuts | GNOME's for windows, workspaces, the overview, volume, brightness and screenshots; those of other programs; the list of all of them (Super+?) | Switching monitors (Super+P), a choice of parts with Ctrl+Alt+Tab, magnifier zoom, going to a notification, input sources, the coding agent |
 | Screenshots | The whole screen, by key or button | Choosing a part, recording |
-| On-screen keyboard, input methods, shortcuts overlay | | Everything |
+| On-screen keyboard, input methods | | Everything |
 | Lock screen | Clock, password, messages, one per monitor | [Security review](lock-screen.md), power menu, login options, notifications |
 | Passwords and permission | polkit, networks, keyrings, location, shortcuts | [Security review](prompts.md), the user's picture |
 
@@ -40,9 +40,28 @@ on-screen display and the lock screen move as GNOME's do when they come; menus g
 - Text follows `text-scaling-factor`, and what holds it grows. Without `enable-animations` nothing
   moves. All of it is `adw::shell::Look`, and follows the settings at once.
 
-Also missing across all surfaces: blur, translations, and the
-`org.gnome.Shell` D-Bus service (which programs use to show the on-screen display and to reserve
-shortcuts).
+Also missing across all surfaces: blur and translations.
+
+## Services for other programs
+
+Who may call `org.gnome.Shell` is the GTK shell's own list, in the same file
+(`crates/shell-gtk/src/shell_callers.rs`), and so is the service (`shell_dbus.rs`).
+
+| Service | Runa |
+|---|---|
+| `org.gnome.Shell`: on-screen display, search, app grid, monitor labels, reserved keys, version | As the GTK shell, without a token to raise a window with `AcceleratorActivated` |
+| `org.gnome.Shell.Introspect` | As the GTK shell: passed on to the compositor, which decides who may ask |
+| `org.freedesktop.Notifications`, `org.gtk.Notifications` | The same code as the GTK shell |
+| End-session dialog, keyring prompter, polkit, network and location agents | See [prompts](prompts.md) |
+| Screenshots, idle time, displays, keyboard monitoring | The compositor's, with either shell |
+| `org.gnome.Shell.AudioDeviceSelection` | Missing |
+| `org.gnome.Shell.Brightness` (dimming when idle) | Missing |
+| `org.gnome.Shell.Wacom.PadOsd` | Missing |
+| `org.kde.StatusNotifierWatcher` | Missing until there is a tray: apps hide in one that says it is there |
+| `com.canonical.Unity.LauncherEntry`, IBus panel, extensions, Compass's windows | Missing |
+| `org.gtk.MountOperationHandler` | Missing. It asks for passwords |
+| `org.gnome.ScreenSaver` | Missing. It locks the session |
+| `org.gnome.Shell.Screencast`, the portal for the camera and microphone switches | Missing. They are about consent to capture |
 
 ## Rules for new surfaces
 

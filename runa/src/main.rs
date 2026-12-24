@@ -17,8 +17,22 @@ mod background;
 #[path = "../../crates/shell-gtk/src/bus_names.rs"]
 #[allow(dead_code)]
 mod bus_names;
+/// The GTK shell's clipboard history, which Runa doesn't have: it has no shortcuts.
+mod clipboard {
+    pub fn settings() -> Option<gio::Settings> {
+        None
+    }
+
+    pub fn accelerators(_: Option<&gio::Settings>) -> Vec<String> {
+        Vec::new()
+    }
+}
 mod clock;
 mod commands;
+#[rustfmt::skip]
+#[path = "../../crates/shell-gtk/src/compass_windows.rs"]
+#[allow(dead_code, clippy::collapsible_if)] // An older edition; Runa doesn't offer it yet.
+mod compass_windows;
 #[rustfmt::skip]
 #[path = "../../crates/shell-gtk/src/consent.rs"]
 #[allow(dead_code)]
@@ -27,9 +41,13 @@ mod core;
 mod dialogs;
 mod guard;
 #[rustfmt::skip]
+#[path = "../../crates/shell-gtk/src/introspect_forward.rs"]
+mod introspect_forward;
+#[rustfmt::skip]
 #[path = "../../crates/shell-gtk/src/keybindings.rs"]
 #[allow(dead_code)]
 mod keybindings;
+mod keyboard_shortcuts;
 #[rustfmt::skip]
 #[path = "../../crates/shell-gtk/src/keyring_exchange.rs"]
 #[allow(dead_code)]
@@ -38,6 +56,8 @@ mod keyring_exchange;
 #[path = "../../crates/shell-gtk/src/keyring_prompter.rs"]
 #[allow(dead_code)]
 mod keyring_prompter;
+mod keysyms;
+mod labels;
 #[rustfmt::skip]
 #[path = "../../crates/shell-gtk/src/location.rs"]
 #[allow(dead_code)]
@@ -99,43 +119,28 @@ mod providers {
             .or_else(|| apps.entry(id))
     }
 }
+mod programs;
 mod prompt;
 mod prompts;
 mod services;
 mod session;
-/// The one function `keybindings` needs from the GTK shell's `shell_dbus.rs`, which uses GDK.
-mod shell_dbus {
-    use tuna_shell_control::{MOD_ALT, MOD_CTRL, MOD_LOGO, MOD_SHIFT};
-    use xkbcommon::xkb::{KEYSYM_NO_FLAGS, keysym_from_name};
-
-    /// `<Super>a` as a keysym and modifiers.
-    pub fn parse_accelerator(accelerator: &str) -> Option<(u32, u32)> {
-        let mut rest = accelerator.trim();
-        let mut mods = 0;
-        while let Some(after) = rest.strip_prefix('<') {
-            let (name, tail) = after.split_once('>')?;
-            mods |= match name.to_ascii_lowercase().as_str() {
-                "shift" => MOD_SHIFT,
-                "control" | "ctrl" | "primary" => MOD_CTRL,
-                "alt" | "mod1" | "meta" => MOD_ALT,
-                "super" | "mod4" | "hyper" => MOD_LOGO,
-                _ => return None,
-            };
-            rest = tail;
-        }
-        // Letters are grabbed in lower case.
-        let key = match rest.len() {
-            1 => keysym_from_name(&rest.to_ascii_lowercase(), KEYSYM_NO_FLAGS),
-            _ => keysym_from_name(rest, KEYSYM_NO_FLAGS),
-        };
-        (key.raw() != 0).then_some((key.raw(), mods))
-    }
-}
+/// `org.gnome.Shell`. What it asks of this shell is in `programs.rs`.
+#[rustfmt::skip]
+#[path = "../../crates/shell-gtk/src/shell_callers.rs"]
+mod shell_callers;
+#[rustfmt::skip]
+#[path = "../../crates/shell-gtk/src/shell_dbus.rs"]
+#[allow(dead_code, clippy::collapsible_if)] // An older edition.
+mod shell_dbus;
 #[rustfmt::skip]
 #[path = "../../crates/shell-gtk/src/shortcut_consent.rs"]
 #[allow(dead_code)]
 mod shortcut_consent;
 mod shortcuts;
+#[rustfmt::skip]
+#[path = "../../crates/shell-gtk/src/shortcuts_overlay.rs"]
+#[allow(dead_code, clippy::collapsible_if)] // An older edition.
+mod shortcuts_overlay;
 mod surfaces;
 /// For the shared files' own tests.
 #[cfg(test)]
@@ -147,6 +152,13 @@ mod test_settings;
 mod a11y_tests;
 #[cfg(test)]
 mod tests;
+/// The one function `compass_windows` needs from the GTK shell's `workspace_names.rs`.
+mod workspace_names {
+    pub fn name_at(names: &[String], position: usize) -> Option<&str> {
+        let name = names.get(position)?;
+        (!name.trim().is_empty()).then_some(name.as_str())
+    }
+}
 
 /// Only one test at a time may use GLib's main context.
 #[cfg(test)]

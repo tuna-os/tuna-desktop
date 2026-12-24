@@ -54,7 +54,8 @@ impl Search {
     }
 
     pub fn set(&mut self, session: Arc<Session>) {
-        if self.session.overview && !session.overview {
+        let reset = self.session.search_clears != session.search_clears;
+        if reset || (self.session.overview && !session.overview) {
             self.clear();
         }
         self.session = session;

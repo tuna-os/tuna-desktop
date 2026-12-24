@@ -128,12 +128,13 @@ pub fn banner_view(p: &Popup, cx: &mut Cx<Popup>) -> El {
 
 /// GNOME's OSDs and the workspace popup float this far above the bottom edge.
 pub const OSD_MARGIN: f32 = 59.0;
+/// With room for a label above a level.
 pub fn osd_size() -> (f32, f32) {
-    (600.0, shell::osd_height())
+    (600.0, shell::osd_height() + 5.0)
 }
 
 fn floating(pill: El) -> El {
-    let page = row().w_full().h_full().justify_center();
+    let page = row().w_full().h_full().items_end().justify_center();
     page.child(shell::fading(pill))
 }
 
@@ -142,14 +143,22 @@ pub fn osd_view(p: &Popup, cx: &mut Cx<Popup>) -> El {
     let Some(o) = p.session.osd.as_ref().filter(|_| p.shown) else {
         return el();
     };
-    let mut pill = shell::osd("osd", &o.label);
+    let mut pill = shell::osd("osd", &o.spoken);
     if !o.icon.is_empty() {
         pill = pill.child(symbolic(&o.icon, 32.0, shell::tint(1.0)));
     }
+    let mut words = col().items_center().gap(8.0).pr(6.0);
+    if !o.label.is_empty() {
+        let label = shell::line(o.label.clone(), shell::bold());
+        words = words.child(label.h(19.0).a11y_hidden());
+    }
     if let Some(level) = o.level {
-        pill = pill.child(shell::osd_level(level));
-    } else if !o.label.is_empty() {
-        pill = pill.child(shell::line(o.label.clone(), shell::bold()).a11y_hidden());
+        // A level under a label sits a little higher.
+        let below = if o.label.is_empty() { 0.0 } else { 4.0 };
+        words = words.child(shell::osd_level_of(level, o.limit).mb(below));
+    }
+    if o.level.is_some() || !o.label.is_empty() {
+        pill = pill.child(words);
     }
     floating(pill)
 }

@@ -220,6 +220,12 @@ impl Services {
         Some(Level { percent, ..level })
     }
 
+    /// The same for the one key that some keyboards have, which starts over when it is full.
+    pub fn brightness_cycle(self: &Rc<Self>) -> Option<Level> {
+        let full = self.brightness()?.percent > 99.9;
+        self.brightness_key(if full { -100.0 } else { 5.0 })
+    }
+
     pub fn toggle_microphone(self: &Rc<Self>) {
         let source = self.state.borrow().sound.source;
         if let Some((_, muted)) = source {

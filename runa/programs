@@ -1,0 +1,81 @@
+#!/usr/bin/env bash
+# Works Runa the way other programs do, over org.gnome.Shell, in a headless session.
+#
+# Usage: runa/programs GTK_BIN_DIR RUNA_BINARY
+#
+# The GTK shell's proof G-ACCEL with the same stand-in for GNOME's settings daemon, the keys for
+# the app grid and the list of shortcuts, and who may ask the shell for what. Takes half a minute.
+set -euo pipefail
+[ $# = 2 ] || { sed -n '4p' "$0" | cut -c3-; exit 2; }
+root=$(cd "$(dirname "$0")/.." && pwd)
+bins=$(mktemp -d)
+ln -s "$(realpath "$1")/tuna-compositor" "$bins/tuna-compositor"
+ln -s "$(realpath "$2")" "$bins/tuna-shell-gtk"
+name=runa-programs-$$
+for python in python3 python3.12 python3.13 python3.14 /usr/bin/python3; do
+    "$python" -c 'import gi' 2>/dev/null && break
+done
+agent() { local cmd=$1; shift; "$python" "$root/scripts/tuna-agent" "$cmd" --name "$name" "$@"; }
+daemon=
+stop() {
+    [ -z "$daemon" ] || kill "$daemon" 2>/dev/null || true
+    agent stop >/dev/null 2>&1 || true
+    rm -r "$bins"
+}
+trap stop EXIT
+unset TUNA_SHELL_DBUS_UNRESTRICTED
+
+fail() { echo "FAIL: $1" >&2; agent snapshot >&2; exit 1; }
+check() {
+    local what=$1 i; shift
+    for i in $(seq 25); do "$@" >/dev/null 2>&1 && { echo "ok: $what"; return; }; sleep 0.2; done
+    fail "$what"
+}
+shows() { agent snapshot | grep -qF -- "$1"; }
+hides() { ! shows "$1"; }
+ask() {
+    agent run gdbus call --session --dest org.gnome.Shell --object-path /org/gnome/Shell \
+        --method "$@" 2>&1 || true
+}
+refused() { ask "$@" | grep -q AccessDenied; }
+marked() { grep -q "$1" "$bins/marker"; }
+
+agent start --bin-dir "$bins" >/dev/null
+check "the bar has its buttons" shows 'button "Activities"'
+
+version() { ask org.freedesktop.DBus.Properties.Get org.gnome.Shell ShellVersion | grep -q "'51"; }
+check "anybody can read the shell's version" version
+check "a stranger can't reserve a key" refused org.gnome.Shell.GrabAccelerator "<Super>F9" 1 0
+check "or show anything" refused org.gnome.Shell.ShowOSD "{'icon': <'audio-volume-high-symbolic'>}"
+check "or open the app grid" refused org.gnome.Shell.ShowApplications
+eval_missing() { ask org.gnome.Shell.Eval 1 | grep -q UnknownMethod; }
+check "nobody can run code in the shell" eval_missing
+
+touch "$bins/marker"
+agent run "$python" "$root/scripts/lib/tuna-accel-probe.py" "$bins/marker" >/dev/null 2>&1 &
+daemon=$!
+check "the settings daemon reserves a key" marked "grabbed [1-9]"
+agent key XF86AudioPlay >/dev/null
+check "the key reaches it" marked activated
+check "and the on-screen display it asks for is there" shows '"Volume"'
+check "for a moment" hides '"Volume"'
+check "the key was one press" test "$(grep -c activated "$bins/marker")" = 1
+
+agent key super+a >/dev/null
+check "Super+A opens the app grid" shows 'button "Calculator"'
+agent key super+a >/dev/null
+check "and closes it" hides 'text box "Search"'
+
+agent key super+question >/dev/null
+check "Super+? lists the shortcuts" shows 'dialog "Keyboard Shortcuts"'
+agent key super+question >/dev/null
+check "and closes the list" hides 'dialog "Keyboard Shortcuts"'
+agent key super+question >/dev/null
+check "and opens it again" shows 'dialog "Keyboard Shortcuts"'
+agent type "run a command" >/dev/null
+check "one can be searched for" hides 'list "Popular"'
+agent key Escape >/dev/null
+check "Escape closes the list" hides 'dialog "Keyboard Shortcuts"'
+
+agent logs --problems | grep -q "no crashes" || { agent logs --problems >&2; fail "a clean log"; }
+echo "ok: nothing crashed"

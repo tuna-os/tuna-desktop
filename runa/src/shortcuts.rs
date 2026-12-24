@@ -1,21 +1,23 @@
 //! The keys the shell answers, which the compositor passes on. Which keys those are is the GTK
 //! shell's [`keybindings`]; here is what each does.
 
-use tuna_shell_control::{
-    Accelerator, AcceleratorGrab, MAX_SWITCHER_KEYS, WindowAction, dynamic_workspace_count,
-};
+use gio::prelude::*;
+use tuna_shell_control::{MAX_SWITCHER_KEYS, WindowAction, dynamic_workspace_count};
 use tuna_shell_host::control::{ControlClient, ControlError};
 
 use crate::core::has;
-use crate::keybindings::{self, Action, Target};
+use crate::keybindings::{self, Action, Binding, Target};
 use crate::session::{Cmd, OpenMenu};
-use crate::shell_dbus::parse_accelerator;
 
 /// What a key does.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Does {
     Send(Cmd),
     AppGrid,
+    /// From the windows to the overview and on to the app grid, or back.
+    Shift(bool),
+    /// The list of all the keys.
+    ShowAll,
     Run,
     Menu(OpenMenu),
     /// Gives the keyboard to the top bar.
@@ -29,9 +31,13 @@ pub enum Does {
     MoveToWorkspace(Target),
     /// Focuses an app of the dash, or opens it a new window.
     App(usize, bool),
+    /// Of the focused app.
+    NewWindow,
     /// By this much of the usual step, or of a percent when precise. `None` mutes.
     Volume(Option<Change>),
     Brightness(f64),
+    /// Goes up, and from full to nothing.
+    BrightnessCycle,
     MuteMicrophone,
     /// Turns a setting of the accessibility schema on or off.
     Accessibility(&'static str),
@@ -57,12 +63,16 @@ fn does(action: Action) -> Option<Does> {
         Action::LockScreen => Does::Send(Cmd::Lock),
         Action::RunDialog => Does::Run,
         Action::ToggleApplicationView => Does::AppGrid,
+        Action::ShiftOverviewUp => Does::Shift(true),
+        Action::ShiftOverviewDown => Does::Shift(false),
+        Action::ShowKeyboardShortcuts => Does::ShowAll,
         Action::ToggleMessageTray => Does::Menu(OpenMenu::Date),
         Action::ToggleQuickSettings => Does::Menu(OpenMenu::System),
         // GNOME lets the user pick a part of the shell first. The top bar is its first choice.
         Action::FocusPanel { .. } => Does::Bar,
         Action::FocusActiveNotification => Does::Banner,
         Action::SwitchToApplication(n) => Does::App(usize::from(n), false),
+        Action::NewWindowOfFocusedApp => Does::NewWindow,
         Action::OpenNewWindow(n) => Does::App(usize::from(n), true),
         // There is no screenshot UI yet: this takes the whole screen.
         Action::Screenshot | Action::ShowScreenshotUi => Does::Send(Cmd::Screenshot(None)),
@@ -75,6 +85,7 @@ fn does(action: Action) -> Option<Does> {
         Action::MicrophoneMute => Does::MuteMicrophone,
         Action::BrightnessUp | Action::BrightnessUpMonitor => Does::Brightness(5.0),
         Action::BrightnessDown | Action::BrightnessDownMonitor => Does::Brightness(-5.0),
+        Action::BrightnessCycle | Action::BrightnessCycleMonitor => Does::BrightnessCycle,
         Action::ToggleMagnifier => Does::Accessibility("screen-magnifier-enabled"),
         Action::ToggleScreenReader => Does::Accessibility("screen-reader-enabled"),
         Action::WindowMenu => Does::Window(W::ShowMenu),
@@ -99,70 +110,41 @@ fn does(action: Action) -> Option<Does> {
     })
 }
 
-/// The keys there are, by the number the compositor calls them, from 1.
-#[derive(Default)]
-pub struct Shortcuts(Vec<Does>);
-
-impl Shortcuts {
-    /// Asks the compositor for all of them, in place of the ones before.
-    pub fn grab(control: &mut ControlClient) -> Result<Self, ControlError> {
-        let wm = keybindings::wm_settings();
-        let switcher = keybindings::switcher_keys(wm.as_ref());
-        let switcher = switcher
-            .iter()
-            .filter_map(|(key, kind)| keybindings::parse_switcher_key(key, *kind))
-            .take(MAX_SWITCHER_KEYS);
-        control.set_switcher_keys(switcher.collect())?;
-
-        let mut all = keybindings::bindings(
-            keybindings::settings().as_ref(),
-            wm.as_ref(),
-            keybindings::mutter_settings().as_ref(),
-            keybindings::media_settings().as_ref(),
-            false,
-            &[],
-        );
-        keybindings::resolve_layout_actions(&mut all, false);
-        let mut keys = Self::default();
-        let mut grabs = Vec::new();
-        for binding in all {
-            let Some(does) = does(binding.action) else {
-                continue;
-            };
-            let Some((keysym, mods)) = parse_accelerator(&binding.accelerator) else {
-                eprintln!("runa-tuna: not a key: {}", binding.accelerator);
-                continue;
-            };
-            keys.0.push(does);
-            grabs.push(AcceleratorGrab {
-                accelerator: Accelerator {
-                    action: keys.0.len() as u32,
-                    keysym,
-                    mods,
-                    modes: binding.modes,
-                },
-                flags: binding.flags,
-            });
-        }
-        control.set_accelerator_grabs(grabs)?;
-        Ok(keys)
-    }
-
-    pub fn get(&self, action: u32) -> Option<&Does> {
-        self.0.get((action as usize).checked_sub(1)?)
-    }
+/// The keys to ask the compositor for, and what each does. Those of GNOME's settings daemon are
+/// left to it while it runs.
+pub fn keys(daemon: bool, own: &[Binding]) -> (Vec<(String, u32, u32)>, Vec<Does>) {
+    let mut all = keybindings::bindings(
+        keybindings::settings().as_ref(),
+        keybindings::wm_settings().as_ref(),
+        keybindings::mutter_settings().as_ref(),
+        keybindings::media_settings().as_ref(),
+        daemon,
+        &[],
+    );
+    all.extend_from_slice(own);
+    let scrolling = layout().is_some_and(|s| s.string(LAYOUT) == "scrolling");
+    keybindings::add_scroll_bindings(&mut all, scrolling);
+    keybindings::resolve_layout_actions(&mut all, scrolling);
+    all.into_iter()
+        .filter_map(|b| Some(((b.accelerator, b.modes, b.flags), does(b.action)?)))
+        .unzip()
 }
 
-/// The settings the keys are in, to watch.
-pub fn schemas() -> impl Iterator<Item = gio::Settings> {
-    [
-        keybindings::settings(),
-        keybindings::wm_settings(),
-        keybindings::mutter_settings(),
-        keybindings::media_settings(),
-    ]
-    .into_iter()
-    .flatten()
+const LAYOUT: &str = "layout-mode";
+
+/// The settings that say how windows are laid out, on which some keys depend.
+pub fn layout() -> Option<gio::Settings> {
+    tuna_shell_control::gsettings::settings("org.tuna.shell.wm").filter(|s| has(s, LAYOUT))
+}
+
+/// Tells the compositor which keys go through the windows, which it answers itself.
+pub fn set_switcher_keys(control: &mut ControlClient) -> Result<(), ControlError> {
+    let keys = keybindings::switcher_keys(keybindings::wm_settings().as_ref());
+    let keys = keys
+        .iter()
+        .filter_map(|(key, kind)| keybindings::parse_switcher_key(key, *kind))
+        .take(MAX_SWITCHER_KEYS);
+    control.set_switcher_keys(keys.collect()).map(drop)
 }
 
 /// Goes to a workspace, with the focused window or without. Says which one it is now, and of how
@@ -215,7 +197,6 @@ pub fn go(
 
 /// Flips a switch of GNOME's accessibility settings.
 pub fn flip(key: &str) {
-    use gio::prelude::*;
     let schema = "org.gnome.desktop.a11y.applications";
     if let Some(s) = tuna_shell_control::gsettings::settings(schema).filter(|s| has(s, key)) {
         let _ = s.set_boolean(key, !s.boolean(key));
@@ -262,12 +243,15 @@ mod tests {
         assert_eq!(does(Action::SwitchMonitor), None);
     }
 
+    /// The daemon's own keys show their level once: by the daemon.
     #[test]
-    fn numbers_start_at_one() {
-        let keys = Shortcuts(vec![Does::Run, Does::AppGrid]);
-        assert_eq!(keys.get(0), None);
-        assert_eq!(keys.get(1), Some(&Does::Run));
-        assert_eq!(keys.get(2), Some(&Does::AppGrid));
-        assert_eq!(keys.get(3), None);
+    fn the_settings_daemon_keeps_its_keys() {
+        let volume = |daemon| {
+            let (keys, does) = keys(daemon, &[]);
+            assert_eq!(keys.len(), does.len());
+            does.iter().any(|d| matches!(d, Does::Volume(_)))
+        };
+        assert!(volume(false));
+        assert!(!volume(true));
     }
 }

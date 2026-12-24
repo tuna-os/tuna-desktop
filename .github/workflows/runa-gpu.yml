@@ -133,6 +133,10 @@ jobs:
         if: '!cancelled()'
         env: *programs
         run: runa/accessible bin bin/runa-tuna
+      - name: Asked by other programs
+        if: '!cancelled()'
+        env: *programs
+        run: runa/programs bin bin/runa-tuna
       # On release builds too: Rust 1.97 to 1.99 compiled one that granted what the user denied.
       - name: Passwords and permission
         if: '!cancelled()'

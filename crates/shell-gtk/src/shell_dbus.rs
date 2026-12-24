@@ -7,32 +7,22 @@
 //! (`introspect_forward.rs`), as GNOME Shell serves it under this name.
 //!
 //! As in GNOME, those methods answer only allowlisted callers (Settings,
-//! the media-keys daemon, the GNOME portal backend). Harnesses set
-//! `TUNA_SHELL_DBUS_UNRESTRICTED=1`, GNOME's unsafe mode.
+//! the media-keys daemon, the GNOME portal backend): `shell_callers.rs`.
+//!
+//! Another shell can include this file by path, so it uses no GTK: what
+//! needs GDK is in `keysyms.rs` and [`ShellActions::activation_token`].
 
 use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, VecDeque};
 use std::rc::Rc;
 
-use gtk4::gio;
-use gtk4::glib;
-use gtk4::prelude::*;
-
-use crate::osd::OsdRequest;
-use glib::translate::IntoGlib;
+use gio::prelude::*;
 
 pub const NAME: &str = "org.gnome.Shell";
 pub const PATH: &str = "/org/gnome/Shell";
 /// The GNOME Shell version Tuna Desktop matches: the `ShellVersion`
 /// property, and what the welcome dialog records as shown.
 pub const SHELL_VERSION: &str = "51.0";
-
-/// GNOME's DBusSenderChecker allowlist for these methods.
-pub const ALLOWED_SENDERS: &[&str] = &[
-    "org.gnome.Settings",
-    "org.gnome.SettingsDaemon.MediaKeys",
-    "org.freedesktop.impl.portal.desktop.gnome",
-];
 
 const XML: &str = r#"<node>
   <interface name="org.gnome.Shell">
@@ -73,6 +63,15 @@ const XML: &str = r#"<node>
   </interface>
 </node>"#;
 
+/// One ShowOSD request, as GNOME's shellDBus.js unpacks it.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct OsdRequest {
+    pub icon: Option<String>,
+    pub label: Option<String>,
+    pub level: Option<f64>,
+    pub max_level: Option<f64>,
+}
+
 /// What the methods act on.
 pub trait ShellActions {
     fn show_osd(&self, request: &OsdRequest);
@@ -88,6 +87,10 @@ pub trait ShellActions {
         &self,
         grabs: Vec<tuna_shell_control::AcceleratorGrab>,
     ) -> Option<AcceleratorRequest>;
+    /// A token that lets the caller whose key was pressed raise its window.
+    fn activation_token(&self) -> Option<String> {
+        None
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -141,19 +144,7 @@ pub fn parse_accelerator(accelerator: &str) -> Option<(u32, u32)> {
     if rest.is_empty() {
         return None;
     }
-    // Letters grab as their lower case, as GTK and Mutter parse them.
-    // Names GDK lacks (XF86Keyboard) come from xkbcommon, as Mutter's.
-    let key = match gtk4::gdk::Key::from_name(rest) {
-        Some(key) => key.to_lower().into_glib(),
-        None => {
-            let sym = xkbcommon::xkb::keysym_from_name(rest, xkbcommon::xkb::KEYSYM_NO_FLAGS);
-            if sym.raw() == 0 {
-                return None;
-            }
-            sym.raw()
-        }
-    };
-    Some((key, bits))
+    Some((crate::keysyms::from_name(rest)?, bits))
 }
 
 /// One caller's grab.
@@ -304,7 +295,7 @@ pub struct Service {
     introspect: RefCell<Option<crate::introspect_forward::Relay>>,
     /// Compass's window contract (#1687) and what it acts on.
     compass_windows: RefCell<Option<crate::compass_windows::Relay>>,
-    windows_backend: Rc<dyn crate::compass_windows::Backend>,
+    windows_backend: Option<Rc<dyn crate::compass_windows::Backend>>,
 }
 
 type GrabReply = Box<dyn FnOnce(Result<glib::Variant, ()>)>;
@@ -351,8 +342,11 @@ impl Service {
     /// Tell Compass's window contract that the window set may have
     /// changed; it signals `WindowsChanged` only if it did (#1687).
     pub fn sync_compass_windows(&self) {
-        if let Some(relay) = self.compass_windows.borrow().as_ref() {
-            relay.sync(self.windows_backend.as_ref());
+        if let (Some(relay), Some(backend)) = (
+            self.compass_windows.borrow().as_ref(),
+            self.windows_backend.as_ref(),
+        ) {
+            relay.sync(backend.as_ref());
         }
     }
 
@@ -762,15 +756,7 @@ impl Service {
             return;
         };
         let token = (!released)
-            .then(|| {
-                gtk4::gdk::Display::default()
-                    .and_then(|display| {
-                        display
-                            .app_launch_context()
-                            .startup_notify_id(None::<&gio::AppInfo>, &[])
-                    })
-                    .map(String::from)
-            })
+            .then(|| self.actions.activation_token())
             .flatten();
         let _ = conn.emit_signal(
             Some(&sender),
@@ -864,37 +850,12 @@ pub fn parse_osd(params: &glib::Variant) -> OsdRequest {
     }
 }
 
-/// Whether `sender` (a unique bus name) owns one of the allowlisted names.
-fn sender_allowed(conn: &gio::DBusConnection, sender: Option<&str>) -> bool {
-    if std::env::var_os("TUNA_SHELL_DBUS_UNRESTRICTED").is_some_and(|v| v == "1") {
-        return true;
-    }
-    let Some(sender) = sender else {
-        return false;
-    };
-    ALLOWED_SENDERS.iter().any(|name| {
-        conn.call_sync(
-            Some("org.freedesktop.DBus"),
-            "/org/freedesktop/DBus",
-            "org.freedesktop.DBus",
-            "GetNameOwner",
-            Some(&(*name,).to_variant()),
-            Some(glib::VariantTy::new("(s)").unwrap()),
-            gio::DBusCallFlags::NONE,
-            500,
-            gio::Cancellable::NONE,
-        )
-        .ok()
-        .and_then(|v| v.get::<(String,)>())
-        .is_some_and(|(owner,)| owner == sender)
-    })
-}
-
 /// Own `org.gnome.Shell` and serve it for the session. Another owner
-/// (a real GNOME Shell) keeps the name.
+/// (a real GNOME Shell) keeps the name. Without a `windows_backend`,
+/// Compass's window contract is not offered.
 pub fn start(
     actions: Rc<dyn ShellActions>,
-    windows_backend: Rc<dyn crate::compass_windows::Backend>,
+    windows_backend: Option<Rc<dyn crate::compass_windows::Backend>>,
 ) -> Rc<Service> {
     let service = Rc::new(Service {
         conn: RefCell::new(None),
@@ -936,13 +897,11 @@ pub fn start(
             let registered = conn
                 .register_object(PATH, &info)
                 .method_call(move |conn, sender, _, _, method, params, invocation| {
-                    if !sender_allowed(&conn, sender) {
-                        invocation.return_dbus_error(
-                            "org.freedesktop.DBus.Error.AccessDenied",
-                            &format!("{method} is not allowed"),
-                        );
+                    let Some(invocation) =
+                        crate::shell_callers::admit(&conn, sender, method, invocation)
+                    else {
                         return;
-                    }
+                    };
                     let sender = sender.unwrap_or_default().to_owned();
                     let mut operation = None;
                     let reply = match method {
@@ -1070,9 +1029,11 @@ pub fn start(
                 Ok(relay) => *leave_svc.introspect.borrow_mut() = Some(relay),
                 Err(e) => eprintln!("tuna-shell-gtk: org.gnome.Shell Introspect relay: {e}"),
             }
-            match crate::compass_windows::register(&conn, leave_svc.windows_backend.clone()) {
-                Ok(relay) => *leave_svc.compass_windows.borrow_mut() = Some(relay),
-                Err(e) => eprintln!("tuna-shell-gtk: Compass windows contract: {e}"),
+            if let Some(backend) = leave_svc.windows_backend.clone() {
+                match crate::compass_windows::register(&conn, backend) {
+                    Ok(relay) => *leave_svc.compass_windows.borrow_mut() = Some(relay),
+                    Err(e) => eprintln!("tuna-shell-gtk: Compass windows contract: {e}"),
+                }
             }
         },
         |_, _| {},
@@ -1268,7 +1229,7 @@ mod tests {
             push_deferred: Cell::new(false),
             introspect: RefCell::new(None),
             compass_windows: RefCell::new(None),
-            windows_backend: Rc::new(NoWindows),
+            windows_backend: Some(Rc::new(NoWindows)),
         }
     }
 
