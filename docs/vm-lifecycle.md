@@ -383,6 +383,22 @@ buses' name owners and activatable names. `settled: false` marks a tree that
 was still changing after 30 seconds. `summary.json` says which panels were
 recorded and why another was not.
 
+`PANEL.txt` is a digest of `PANEL.json`, also printed to the step's log:
+
+- `settled`, `truncated` and the node count.
+- Whether each service behind these panels is `owned`, `activatable` or
+  `absent` on the buses. CUPS is reached over IPP, so `CUPS=absent` does not
+  say that cupsd is not running.
+- A line per showing node that has a name, an ID, an action or an interactive
+  role: depth, role, name, ID, actions and states. The panel's own nodes come
+  before the `Settings sidebar:`. Names over 200 characters end in `…`.
+
+In GitHub Actions the step also publishes each digest as one notice titled
+`settings-probe PANEL`, cut to 3500 bytes (`... N more lines in PANEL.txt`). A
+panel that was not recorded has a notice with its error. They are check-run
+annotations of the `marlin-vm-autotz` job, so they can be read on the run's
+page or through the checks API without the artifact.
+
 ## Required independent native automatic timezone
 
 Whenever `marlin-vm` is selected, its matrix also requires `marlin-vm-autotz`.
