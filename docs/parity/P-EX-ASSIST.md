@@ -14,6 +14,18 @@
 - proof:G-ASSIST-PAIR
 - proof:G-ASSIST-TAMPER
 - proof:G-ASSIST-CPACE
+- proof:G-IDENTITY-ASSIST-SIGN
+- proof:G-IDENTITY-ASSIST-REFUSED
+- cargo:the_assist_signed_bytes_match_the_pairing_library
+- cargo:a_pairing_signature_is_no_binding_or_operation_signature
+- cargo:bad_pairing_fields_are_refused
+- cargo:only_the_unwritable_executable_of_the_required_owner_is_admitted
+- cargo:another_file_named_by_the_admitted_path_is_refused
+- cargo:the_shipped_policy_is_the_root_owned_installed_assist_service
+- cargo:no_pairing_is_signed_while_the_key_awaits_a_restore_or_cannot_be_read
+- cargo:the_identity_service_signs_a_pairing_for_the_admitted_assist_service
+- cargo:the_built_daemon_refuses_to_sign_a_pairing_for_another_executable
+- cargo:no_pairing_is_signed_without_a_bound_identity
 - cargo:an_invitation_code_is_ten_crockford_characters_in_two_groups
 - cargo:every_invitation_code_character_is_equally_likely
 - cargo:two_invitation_codes_differ
@@ -71,5 +83,6 @@
 
 Only a library exists (`crates/assist`): the invitation (the code, its single use, expiry, cancelling, the limit on attempts, and the binding to one helper key) and the pairing handshake as a state machine over byte messages.
 The handshake uses CPace over the code, key confirmation both ways and a signature by each identity key, so a claim needs a helper key that was proved. The CPace crates are unaudited and accepted for LAN use only.
-Nothing is user-visible, networked or installed: there is no transport, signing service, app, consent dialog or screen sharing yet. Consent stays with the portal.
+`tuna-identityd` can sign one pairing transcript with the p2panda key (`SignAssistPairing`), only for the installed, root-owned `tuna-assisted` that owns `org.tunaos.Assist1`. Nothing installs that binary, so the shipped daemon refuses every caller; the accepted path is tested with a policy that admits the test process.
+Nothing is user-visible or networked: there is no transport, assist service, app, consent dialog or screen sharing yet. Consent stays with the portal.
 Decisions and rules: [ADR 0022](../adr/0022-attended-remote-assistance.md) and [ADR 0023](../adr/0023-remote-assistance-pairing-handshake.md). Later slices: [design](../design/remote-assist.md#delivery-slices).
