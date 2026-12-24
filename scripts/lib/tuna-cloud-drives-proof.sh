@@ -1,5 +1,5 @@
 # Sourced by tuna-gtk-shell-proof: the --cloud-drives-only slice, Tuna's
-# Cloud Drives tile (P-EX-CLOUDDRIVE, #1978;
+# Cloud Drives tile and notifications (P-EX-CLOUDDRIVE, #1978;
 # crates/shell-gtk/src/cloud_drives.rs). Emulated: no service is installed
 # yet, so scripts/lib/tuna-clouddrive-stub.py stands in for it. The tile
 # and its menu are pressed with real pointer clicks and read from the
@@ -13,6 +13,15 @@
 #                    the handler for folders and closes the panel
 #   G-QS-CLOUD-DRIVES-ABSENT  no tile without the service, while it lists
 #                    no folder, and after it leaves the bus
+#   G-CLOUD-DRIVES-NOTIFY  a conflict below a drive's folder shows a banner
+#                    whose Show Conflict has the shell ask the file manager
+#                    (the same stand-in) for both versions; one outside
+#                    shows nothing; two share one notification with their
+#                    count; a repeated error shows one, gone once up to date
+# The notification gate finds, expands and clicks its banners with
+# tuna-gtk-notifications-proof.sh's gn_* helpers, whose dumps are named
+# a11y-gtk-notify-cloud-<step>.json. The tile's gates run with banners off:
+# ak_locate finds the quick settings card by its pixels.
 
 CD_LOG="$ARTIFACTS/clouddrive-calls"
 CD_OPENED="$ARTIFACTS/cloud-folder-opened"
@@ -69,24 +78,154 @@ cd_called() {
     fail "$1" "no '$2' call from tuna-shell-gtk; last was '$(tail -n 1 "$CD_LOG" 2>/dev/null)'"
 }
 
+# cd_start GATE LOG: start the stand-in, its output in LOG, and wait until
+# the shell has asked it for everything.
+cd_start() {
+    : >"$CD_LOG"
+    "$PY" "$ROOT/scripts/lib/tuna-clouddrive-stub.py" "$CD_LOG" >"$2" 2>&1 &
+    CD_STUB_PID=$!
+    for _ in $(seq 1 20); do grep -q ready "$2" 2>/dev/null && break; sleep 0.25; done
+    grep -q ready "$2" || fail "$1" "the cloud drive stand-in did not start"
+    cd_called "$1" "ListFolders \(\)"
+    cd_called "$1" "GetStatus \(\)"
+}
+
+cd_stop() {
+    kill "$CD_STUB_PID"
+    wait "$CD_STUB_PID" 2>/dev/null || true
+    CD_STUB_PID=""
+}
+
+# cd_conflict FILE COPY: the stand-in signals a conflict.
+cd_conflict() {
+    gdbus call --session --dest org.tuna.CloudDrive --object-path /org/tuna/CloudDrive \
+        --method org.tuna.Proof.Fixture.Conflict "$1" "$2" >/dev/null ||
+        fail G-CLOUD-DRIVES-NOTIFY "could not signal a conflict"
+}
+
+cd_uri() {
+    "$PY" -c 'import pathlib, sys; print(pathlib.Path(sys.argv[1]).as_uri())' "$1"
+}
+
+# Open the date menu, whose list shows every notification.
+cd_open_list() {
+    xdotool mousemove --window "$WID" $((WIDTH / 2)) 16 click 1
+    ak_until "$1" 'any(.[]; .name == "Clear" and .showing)' ||
+        fail G-CLOUD-DRIVES-NOTIFY "the date menu lists no notification ($1)"
+}
+
+# The list shows one card titled $1 and no group, which would hide others.
+cd_only() {
+    printf '([.[] | select(.role == "label" and .showing and .name == "%s")] | length == 1) and (any(.[]; .showing and (.description | endswith("notifications, collapsed"))) | not)' "$1"
+}
+
+# Empty the open list, close it and take the pointer off the banners.
+cd_clear_list() {
+    "$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-shell-gtk "$ARTIFACTS/a11y-ak-$1.json" 20 --press "Clear" ||
+        fail G-CLOUD-DRIVES-NOTIFY "could not press Clear ($1)"
+    ak_until "$1" 'any(.[]; .name == "No Notifications" and .showing)' ||
+        fail G-CLOUD-DRIVES-NOTIFY "Clear did not empty the list ($1)"
+    cd_close_list "$1"
+}
+
+cd_close_list() {
+    xdotool key Escape
+    xdotool mousemove --window "$WID" $((WIDTH / 3)) $((HEIGHT / 2))
+    ak_until "$1" 'any(.[]; .name == "No Notifications" and .showing) | not' ||
+        fail G-CLOUD-DRIVES-NOTIFY "the date menu stayed open ($1)"
+}
+
+cloud_drives_notify_gate() {
+    cd_one="Two Versions of a File Were Kept"
+    cd_two="Two Versions of 2 Files Were Kept"
+    cd_failed="Cloud Drives Could Not Sync"
+    tuna_gsettings_set org.gnome.desktop.notifications show-banners true
+    xdotool mousemove --window "$WID" $((WIDTH / 3)) $((HEIGHT / 2))
+    cd_start G-CLOUD-DRIVES-NOTIFY "$ARTIFACTS/clouddrive-notify-stub.log"
+    # The status stays up to date, so only the conflict's own read of the
+    # folders tells the shell of this one.
+    cd_set G-CLOUD-DRIVES-NOTIFY up-to-date 0 "[('Proof Drive', '$cd_root')]"
+
+    # Outside the folder, in a sibling whose name starts the same.
+    : >"$CD_LOG"
+    cd_conflict "$cd_root other/a.txt" "$cd_root other/a conflict.txt"
+    cd_called G-CLOUD-DRIVES-NOTIFY "ListFolders \(\)"
+    sleep 1
+    gn_dump cloud-outside G-CLOUD-DRIVES-NOTIFY
+    jq -e 'any(.[]; .showing and (.name | startswith("Two Versions"))) | not' \
+        "$ARTIFACTS/a11y-gtk-notify-cloud-outside.json" >/dev/null ||
+        fail G-CLOUD-DRIVES-NOTIFY "a conflict outside the drive's folder was shown"
+
+    # Names that must be escaped in a URI and in markup.
+    cd_file="$cd_root/sub/Report <b> #1.txt"
+    cd_copy="$cd_root/sub/Report <b> #1 conflict.txt"
+    cd_conflict "$cd_file" "$cd_copy"
+    gn_wait_banner G-CLOUD-DRIVES-NOTIFY cloud-one "$cd_one"
+    showing "$ARTIFACTS/a11y-gtk-notify-cloud-one.json" "Report <b> #1.txt and Report <b> #1 conflict.txt" ||
+        fail G-CLOUD-DRIVES-NOTIFY "the banner does not give the two file names"
+    showing "$ARTIFACTS/a11y-gtk-notify-cloud-one.json" "Cloud Drives" ||
+        fail G-CLOUD-DRIVES-NOTIFY "the banner is not from Cloud Drives"
+    gn_expand G-CLOUD-DRIVES-NOTIFY cloud-one "$cd_one" "Show Conflict"
+    ak_frame cloud-05-conflict
+    gn_at="$(gn_point cloud-one-expanded "Show Conflict")" ||
+        fail G-CLOUD-DRIVES-NOTIFY "Show Conflict has no place on screen"
+    xdotool mousemove --window "$WID" "${gn_at% *}" "${gn_at#* }" click 1
+    cd_called G-CLOUD-DRIVES-NOTIFY "ShowItems .*"
+    cd_shown="call ShowItems (['$(cd_uri "$cd_file")', '$(cd_uri "$cd_copy")'], '') pid="
+    if [ "$(grep -c " call ShowItems " "$CD_LOG")" != 1 ] || ! grep -Fq "$cd_shown" "$CD_LOG"; then
+        fail G-CLOUD-DRIVES-NOTIFY "not one '$cd_shown' but '$(grep " call ShowItems " "$CD_LOG")'"
+    fi
+    # Acted on from its banner, it left the date menu too. An empty list
+    # has no Clear button.
+    xdotool mousemove --window "$WID" $((WIDTH / 2)) 16 click 1
+    ak_until cloud-list-shown "any(.[]; (.name == \"Clear\" or .name == \"No Notifications\") and .showing) and (any(.[]; .showing and .name == \"$cd_one\") | not)" ||
+        fail G-CLOUD-DRIVES-NOTIFY "the notification acted on stayed in the date menu"
+    if jq -e 'any(.[]; .name == "No Notifications" and .showing)' "$ARTIFACTS/a11y-ak-cloud-list-shown.json" >/dev/null; then
+        cd_close_list cloud-list-cleared
+    else
+        cd_clear_list cloud-list-cleared
+    fi
+
+    # That one was acted on, so these two count from one.
+    cd_conflict "$cd_root/b.txt" "$cd_root/b conflict.txt"
+    cd_conflict "$cd_root/c.txt" "$cd_root/c conflict.txt"
+    gn_wait_banner G-CLOUD-DRIVES-NOTIFY cloud-two "$cd_two"
+    showing "$ARTIFACTS/a11y-gtk-notify-cloud-two.json" "Newest: c.txt" ||
+        fail G-CLOUD-DRIVES-NOTIFY "the banner does not name the newest file"
+    ak_frame cloud-06-conflicts
+    cd_open_list cloud-list-two
+    ak_until cloud-list-two "$(cd_only "$cd_two") and (any(.[]; .showing and .name == \"$cd_one\") | not)" ||
+        fail G-CLOUD-DRIVES-NOTIFY "two conflicts did not share one notification"
+    cd_clear_list cloud-list-two-cleared
+
+    cd_set G-CLOUD-DRIVES-NOTIFY error 1 "[('Proof Drive', '$cd_root')]"
+    gn_wait_banner G-CLOUD-DRIVES-NOTIFY cloud-error "$cd_failed"
+    ak_frame cloud-07-error
+    cd_set G-CLOUD-DRIVES-NOTIFY syncing 1 "[('Proof Drive', '$cd_root')]"
+    cd_set G-CLOUD-DRIVES-NOTIFY error 1 "[('Proof Drive', '$cd_root')]"
+    sleep 1
+    cd_open_list cloud-list-error
+    ak_until cloud-list-error "$(cd_only "$cd_failed")" ||
+        fail G-CLOUD-DRIVES-NOTIFY "error, syncing, error did not leave one notification"
+    cd_set G-CLOUD-DRIVES-NOTIFY up-to-date 0 "[('Proof Drive', '$cd_root')]"
+    ak_until cloud-list-over "any(.[]; .name == \"No Notifications\" and .showing) and (any(.[]; .showing and .name == \"$cd_failed\") | not)" ||
+        fail G-CLOUD-DRIVES-NOTIFY "the error notification stayed once up to date"
+    cd_close_list cloud-list-closed
+    cd_stop
+    pass G-CLOUD-DRIVES-NOTIFY "(emulated service and file manager) a conflict below the drive's folder shows a banner with both file names, and a real click on Show Conflict makes tuna-shell-gtk call ShowItems with the two escaped URIs; one outside the folder shows nothing; two conflicts share one notification that counts 2 files; error, syncing, error shows one notification, which goes at up to date"
+}
+
 cloud_drives_gates() {
     # A name that must be escaped in a URI.
     cd_root="$ARTIFACTS/Proof Drive #1 100%"
     mkdir -p "$cd_root"
+    tuna_gsettings_set org.gnome.desktop.notifications show-banners false
 
     # G-QS-CLOUD-DRIVES-ABSENT, before the service and without a folder.
     ak_open_qs cloud-no-service G-QS-CLOUD-DRIVES-ABSENT
     jq -e "$(ak_absent "Cloud Drives")" "$ARTIFACTS/a11y-ak-cloud-no-service.json" >/dev/null ||
         fail G-QS-CLOUD-DRIVES-ABSENT "a tile shows without a cloud drive service"
-    : >"$CD_LOG"
-    "$PY" "$ROOT/scripts/lib/tuna-clouddrive-stub.py" "$CD_LOG" \
-        >"$ARTIFACTS/clouddrive-stub.log" 2>&1 &
-    CD_STUB_PID=$!
-    for _ in $(seq 1 20); do grep -q ready "$ARTIFACTS/clouddrive-stub.log" 2>/dev/null && break; sleep 0.25; done
-    grep -q ready "$ARTIFACTS/clouddrive-stub.log" ||
-        fail G-QS-CLOUD-DRIVES-ABSENT "the cloud drive stand-in did not start"
-    cd_called G-QS-CLOUD-DRIVES-ABSENT "ListFolders \(\)"
-    cd_called G-QS-CLOUD-DRIVES-ABSENT "GetStatus \(\)"
+    cd_start G-QS-CLOUD-DRIVES-ABSENT "$ARTIFACTS/clouddrive-stub.log"
     sleep 1
     ak_dump cloud-no-folder ||
         fail G-QS-CLOUD-DRIVES-ABSENT "could not read the shell's accessible tree"
@@ -127,9 +266,9 @@ cloud_drives_gates() {
     ak_frame cloud-03-menu
     ak_click cloud-click-open "Open Proof Drive" || fail G-QS-CLOUD-DRIVES "could not find Open Proof Drive"
     for _ in $(seq 1 20); do [ -s "$CD_OPENED" ] && break; sleep 0.25; done
-    cd_uri="$("$PY" -c 'import pathlib, sys; print(pathlib.Path(sys.argv[1]).as_uri())' "$cd_root")"
-    [ "$(cat "$CD_OPENED" 2>/dev/null)" = "$cd_uri" ] ||
-        fail G-QS-CLOUD-DRIVES "the folder handler got '$(cat "$CD_OPENED" 2>/dev/null)', not '$cd_uri'"
+    cd_root_uri="$(cd_uri "$cd_root")"
+    [ "$(cat "$CD_OPENED" 2>/dev/null)" = "$cd_root_uri" ] ||
+        fail G-QS-CLOUD-DRIVES "the folder handler got '$(cat "$CD_OPENED" 2>/dev/null)', not '$cd_root_uri'"
     ak_until cloud-panel-closed "$(ak_absent "Dark Style")" ||
         fail G-QS-CLOUD-DRIVES "quick settings stayed open after opening the folder"
     pass G-QS-CLOUD-DRIVES "(emulated service) the tile says Up to date, Syncing 3 files and Sync error as the service does; real clicks send SetPaused true then false from tuna-shell-gtk and the tile unchecks with Paused and checks again; the menu lists Pause Syncing and the current folder, and Open gives its escaped URI to the folder handler and closes the panel"
@@ -138,13 +277,13 @@ cloud_drives_gates() {
     ak_open_qs cloud-reopened G-QS-CLOUD-DRIVES-ABSENT
     ak_until cloud-before-leaving "$(cd_tile true "Sync error")" ||
         fail G-QS-CLOUD-DRIVES-ABSENT "the tile was not showing before the service left"
-    kill "$CD_STUB_PID"
-    wait "$CD_STUB_PID" 2>/dev/null || true
-    CD_STUB_PID=""
+    cd_stop
     ak_until cloud-left "$(ak_absent "Cloud Drives") and (($(ak_toggle "Dark Style" false)) or ($(ak_toggle "Dark Style" true)))" ||
         fail G-QS-CLOUD-DRIVES-ABSENT "the tile stayed after the service left the bus"
     ak_frame cloud-04-absent
     pass G-QS-CLOUD-DRIVES-ABSENT "(emulated service) no Cloud Drives tile without the service, while it lists no folder, or after it leaves the bus"
     xdotool key Escape
     sleep 1
+
+    cloud_drives_notify_gate
 }

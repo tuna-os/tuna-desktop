@@ -47,6 +47,57 @@ class CoreNativeRouting(unittest.TestCase):
                 lane.boot("original.raw", scratch, scratch, 30, True, core_nonce=nonce)
             self.assertEqual(spawn.call_count, 1)
 
+    def test_app_integration_takes_either_image_but_stays_its_own_single_boot(self):
+        """#404: --published joins --app-integration; nothing else does."""
+        import sys
+        base = ["tuna-vm-lane", "--disk", "original.raw", "--app-integration"]
+        for acquired in ([], ["--published"]):
+            for flags in (["--tour"], ["--boots", "2"], ["--strip-image", "receipt.json"],
+                          ["--soak", "900", "--soak-revision", "a" * 40]):
+                with self.subTest(argv=acquired + flags), patch.object(sys, "argv", base + acquired + flags), \
+                        patch.object(lane, "boot") as boot, \
+                        patch("sys.stderr", io.StringIO()) as stderr, self.assertRaises(SystemExit) as error:
+                    lane.main()
+                self.assertEqual(error.exception.code, 2)
+                self.assertIn("--app-integration is its own single pristine boot", stderr.getvalue())
+                boot.assert_not_called()
+
+    def test_a_published_app_integration_boot_reports_every_gate_as_published(self):
+        """The two-head boot reaches GDM through the published login path, and a
+        session that never came up fails every gate instead of omitting it."""
+        import sys
+
+        def display_bus(command, **_kwargs):
+            address = next(arg for arg in command if arg.startswith("--address="))
+            Path(address.removeprefix("--address=unix:path=")).touch()
+            return unittest.mock.Mock()
+
+        for extra, published in ((["--published"], True), ([], False)):
+            with self.subTest(published=published), tempfile.TemporaryDirectory() as out, \
+                    patch.object(sys, "argv", ["tuna-vm-lane", "--disk", "original.raw", "--out", out,
+                                               "--app-integration", *extra]), \
+                    patch.object(lane, "boot", return_value=(unittest.mock.Mock(), "qmp", "serial", True, "qga")) as boot, \
+                    patch.object(lane.baseline, "Qmp"), \
+                    patch.object(lane, "gdm_login", return_value=False) as login, \
+                    patch.object(lane, "observe_updaters", return_value={"error": "no guest"}), \
+                    patch.object(lane, "read_text", return_value=""), \
+                    patch.object(lane.subprocess, "Popen", side_effect=display_bus), \
+                    patch.object(lane.subprocess, "run", return_value=SimpleNamespace(stdout="QEMU test\n")), \
+                    patch("sys.stderr", io.StringIO()):
+                with self.assertRaises(SystemExit) as stopped:
+                    lane.main()
+                self.assertNotEqual(stopped.exception.code, 2)
+                boot.assert_called_once()
+                self.assertTrue(boot.call_args.kwargs["display_bus"].startswith("unix:path="))
+                self.assertEqual(login.call_args.kwargs, {"tuna_greeter": not published, "session_slice": not published})
+                manifest = json.loads((Path(out) / "manifest.json").read_text())
+                self.assertEqual(manifest["acquisition"], "published" if published else "source-built")
+                assertions = manifest["assertions"]
+                for gate in lane.app_integration.GATES:
+                    self.assertIs(assertions[gate]["pass"], False)
+                self.assertEqual("V-STRICT-PUBLISHED" in assertions, published)
+                self.assertEqual("V-WAYLAND-0" in assertions, not published)
+
     def test_native_profile_rejects_waivers_before_boot(self):
         import sys
         base = ["tuna-vm-lane", "--profile", "core-apps", "--core-leg", "basic", "--disk", "original.raw",

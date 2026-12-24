@@ -221,7 +221,8 @@ CODE_OWNED = [
     ("crates/compositor/src/drm/input_thread.rs", ["drm-smoke"]),
     # Its proof-only main-loop stall: only D-CURSOR-STALL-CONTROL asks for one.
     ("crates/compositor/src/drm/main_loop_stall.rs", ["drm-smoke"]),
-    # Direct scanout (#1045): only D-DIRECT-SCANOUT on vkms reads it back.
+    # Direct scanout (#1045): only D-DIRECT-SCANOUT and
+    # D-SCANOUT-TRANCHE on vkms read it back.
     ("crates/compositor/src/drm/direct_scanout.rs", ["drm-smoke"]),
     # Tearing control (#2660): D-TEARING-CONTROL.
     ("crates/compositor/src/drm/async_flip.rs", ["drm-smoke"]),
@@ -322,6 +323,11 @@ CODE_OWNED = [
     # The Ctrl+Alt+Tab popup's speech (G-ORCA-SPEECH-CTRL-ALT-TAB) is
     # proven only in orca-speech.
     ("crates/shell-gtk/src/ctrl_alt_tab.rs", ["orca-speech"]),
+    # So is the default search result's announcement (G-ORCA-SPEECH-SEARCH):
+    # search_nav.rs decides when it speaks, overview.rs starts and ends the
+    # search it speaks for.
+    ("crates/shell-gtk/src/search_nav.rs", ["orca-speech"]),
+    ("crates/shell-gtk/src/overview.rs", ["orca-speech"]),
     # A closed panel menu leaves no shell frame active on AT-SPI:
     # G-ORCA-SPEECH-PANEL-INACTIVE runs only in orca-speech.
     ("crates/compositor/src/popup_focus.rs", ["orca-speech"]),
@@ -473,6 +479,8 @@ OWNED = [
     ("scripts/lib/tuna-keyring-prompter-proof.sh", ["gtk-shell", "journey"]),
     ("scripts/lib/tuna-keyring-prompter-probe.py", ["gtk-shell"]),
     ("scripts/lib/keyring_sx_aes.py", ["gtk-shell"]),
+    # Sourced by it: G-BACKGROUND-MENU (#1184).
+    ("scripts/lib/tuna-background-menu-proof.sh", ["gtk-shell", "journey"]),
     # Sourced by it: the clipboard history gates (#1556) and their client.
     ("scripts/lib/tuna-clipboard-history-proof.sh", ["gtk-shell", "journey"]),
     ("scripts/lib/tuna-clipboard-client.py", ["gtk-shell"]),
@@ -657,7 +665,8 @@ OWNED = [
     ("scripts/lib/tuna-airplane-kbd-proof.sh", ["gtk-shell", "journey"]),
     ("scripts/lib/tuna-gsd-rfkill-kbd-stub.py", ["gtk-shell"]),
     # Sourced by it: the --cloud-drives-only slice (G-QS-CLOUD-DRIVES*,
-    # P-EX-CLOUDDRIVE) and its cloud drive service stand-in.
+    # G-CLOUD-DRIVES-NOTIFY, P-EX-CLOUDDRIVE) and its cloud drive service
+    # and file manager stand-in.
     ("scripts/lib/tuna-cloud-drives-proof.sh", ["gtk-shell", "journey"]),
     ("scripts/lib/tuna-clouddrive-stub.py", ["gtk-shell"]),
     # Shared by G-PANEL-LAYOUT / G-DASH-FAVORITES-RUNNING and installed V-PANEL-LAYOUT (#1198, #1199).
@@ -858,6 +867,7 @@ OWNED = [
     ("scripts/lib/vm_unlock_wake.py", ["marlin-vm"]),
     ("scripts/lib/vm_usb_protection.py", ["marlin-vm"]),
     ("scripts/lib/vm_retention.py", ["marlin-vm"]),
+    ("scripts/lib/vm_datetime_persist.py", ["marlin-vm"]),
     ("scripts/lib/vm_guest_agent.py", ["marlin-vm"]),
     # The fresh-accounts journey (tuna-vm-lane --fresh-accounts).
     ("scripts/lib/fresh_accounts.py", ["marlin-vm"]),

@@ -106,6 +106,7 @@ mod audio_devices;
 mod audio_selection;
 mod audio_state;
 mod auto_brightness;
+mod background_menu;
 mod background_settings;
 mod battery;
 mod battery_gauge;
@@ -163,6 +164,7 @@ mod location;
 mod lock;
 mod lock_curtain;
 mod lock_notifications;
+mod lock_shield;
 mod lock_wiggle;
 mod lockdown;
 mod logic;
@@ -311,6 +313,9 @@ struct Drained {
     /// Grabbed accelerator presses and releases `(action, time, mode, released)`.
     accelerators: Vec<(u32, u32, u32, bool)>,
     menus: Vec<tuna_shell_host::control::WindowMenuRequest>,
+    /// Right clicks and long presses on the wallpaper (GNOME's background
+    /// menu), in order.
+    background_menus: Vec<tuna_shell_host::control::BackgroundMenuRequest>,
     consent: Option<Option<(u64, String)>>,
     clipboard_consent: Option<Option<(u64, String)>>,
     /// Layouts XKB group toggles made active, in order (wire 0.96, #346).
@@ -469,6 +474,7 @@ fn drain(
                 let _ = control.request_snapshot();
             }
             Handled::WindowMenu(request) => out.menus.push(request),
+            Handled::BackgroundMenu(request) => out.background_menus.push(request),
             Handled::ShortcutConsent(request) => out.consent = Some(request),
             Handled::ClipboardConsent(request) => out.clipboard_consent = Some(request),
             Handled::InputSourceChanged(index) => out.input_sources.push(index),
@@ -2632,9 +2638,12 @@ fn quick_settings_popover(
     );
     let cloud_drives = {
         let popover = popover.clone();
-        cloud_drives::CloudDrives::new(cloud_tile.clone(), &cloud_menu_ui.section, move || {
-            popover.popdown()
-        })
+        cloud_drives::CloudDrives::new(
+            cloud_tile.clone(),
+            &cloud_menu_ui.section,
+            notify.clone(),
+            move || popover.popdown(),
+        )
     };
     {
         let cloud_drives = cloud_drives.clone();
@@ -4550,6 +4559,7 @@ fn build(app: &adw::Application) {
         let lock_shell = shell.clone();
         let effect_shell = shell.clone();
         let parental_shell = shell.clone();
+        let shield_ui = Rc::downgrade(&lock_ui);
         let action_notices = notify.clone();
         let register_notices = notify.clone();
         let drop_notices = notify.clone();
@@ -4566,7 +4576,7 @@ fn build(app: &adw::Application) {
         let break_queue: Rc<RefCell<Vec<wellbeing::BreakActionKind>>> =
             Rc::new(RefCell::new(Vec::new()));
         let break_push = break_queue.clone();
-        wellbeing::start(
+        let request_extension = wellbeing::start(
             app.upcast_ref(),
             wellbeing::ShellHooks {
                 post_notice: Rc::new(
@@ -4640,6 +4650,13 @@ fn build(app: &adw::Application) {
                         }
                     }
                 }),
+                // Not from `parental_lock`: the lock screen sends commands of
+                // its own through the shell that hook borrows.
+                parental_shield: Rc::new(move |reached: bool| {
+                    if let Some(lock_ui) = shield_ui.upgrade() {
+                        lock_ui.set_parental_limit(reached);
+                    }
+                }),
                 show_countdown,
                 hide_countdown,
                 lock: Rc::new(move || {
@@ -4652,6 +4669,7 @@ fn build(app: &adw::Application) {
             },
             break_queue,
         );
+        lock_ui.set_extension_request(request_extension);
     }
     let gnome_shell = shell_dbus::start(
         Rc::new(GnomeShellDbus {
@@ -5851,6 +5869,7 @@ fn build(app: &adw::Application) {
                     auth_events,
                     accelerators,
                     menus,
+                    background_menus,
                     consent,
                     clipboard_consent: clipboard_consent_update,
                     input_sources: input_source_changes,
@@ -6143,6 +6162,16 @@ fn build(app: &adw::Application) {
                 }
                 for request in menus {
                     window_menu.open(&request);
+                }
+                // The wallpaper's menu is no business of the lock screen.
+                if !locked {
+                    for request in &background_menus {
+                        background_menu::show(
+                            &window_menu,
+                            request,
+                            Rc::new(background_menu::open_panel),
+                        );
+                    }
                 }
                 for (index, count) in popups {
                     workspace_popup.display(index, count);
