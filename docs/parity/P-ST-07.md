@@ -20,6 +20,7 @@
 - proof:G-DATETIME-POLKIT
 - proof:G-DATETIME-NTP-ABSENT
 - proof:V-AUTOTZ
+- proof:V-DATETIME-PERSIST
 - cargo:a_time_zone_change_redraws_the_clock_at_once
 - cargo:the_zone_is_the_one_localtime_names_now
 - cargo:socket_comes_first_and_speaks_polkits_wire_protocol
@@ -35,5 +36,5 @@ the session's own gsd-datetime moves the zone, `/etc/localtime` and the panel cl
 Its location is a static GeoClue source and its reverse geocoder a loopback stub, not GPS or the live provider.
 The shell's polkit agent reaches polkit's non-setuid helper through `/run/polkit/agent-helper.socket` (`crates/shell-gtk/src/polkit.rs`);
 on the same published image with that shell sideloaded, a non-admin unlocked the panel with an administrator's password after a wrong one was refused ([evidence](../marlin/2026-10-30-polkit-884/polkit-884-vm.txt)).
-Remaining: the zone surviving a reboot has no CI gate, only the Corral run;
-RTC hardware accuracy and hardware evidence are unmeasured ([#359](https://github.com/tuna-os/tuna-desktop/issues/359))
+In the Marlin VM lane a zone set through timedate1 survives the real restart: timedate1, `/etc/localtime` and the next session's panel clock all keep it, with the RTC still in UTC (V-DATETIME-PERSIST, [vm-lifecycle.md](../vm-lifecycle.md)).
+Remaining: RTC hardware accuracy and hardware evidence are unmeasured; only physical hardware can supply them, no VM lane can ([#359](https://github.com/tuna-os/tuna-desktop/issues/359))
