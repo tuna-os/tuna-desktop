@@ -2387,8 +2387,10 @@ class PublishedNightly(unittest.TestCase):
         metas = lambda step: re.findall(r'--meta "([^"]+)"', step)
         self.assertEqual(metas(boot), metas(self.step('--boots 5')))
         self.assertLess(self.workflow.index('--boots 5'), self.workflow.index('--app-integration'))
-        packages = self.step('name: Prepare the existing KVM profile').split()
-        self.assertLessEqual({'qemu-system-modules-opengl', 'dbus-daemon', 'libglib2.0-bin'}, set(packages))
+        # The install line alone: the comment above it names packages too.
+        install, = re.findall(r'(?m)^ *sudo apt-get install (.+)$', self.step('name: Prepare the existing KVM profile'))
+        self.assertLessEqual({'qemu-system-modules-opengl', 'dbus-daemon', 'libglib2.0-bin',
+                              'dosfstools', 'mtools'}, set(install.split()))
         upload = self.step('name: published-marlin-tuna-app-integration-')
         self.assertIn('path: published-vm-app-integration/', upload)
         self.assertIn("steps.app-integration.outcome != 'skipped'", upload)
