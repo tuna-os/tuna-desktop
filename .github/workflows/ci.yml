@@ -586,9 +586,11 @@ jobs:
       - run: python3 scripts/tests/test_vm_lock_fprint.py
       - run: python3 scripts/tests/test_vm_lock_smartcard.py
       - run: python3 scripts/tests/test_vm_lock_keyring.py
+      - run: python3 scripts/tests/test_vm_lock_user_switch.py
       - run: python3 scripts/tests/test_vm_retention.py
       - run: python3 scripts/tests/test_vm_app_integration.py
       - run: python3 scripts/tests/test_vm_removable_media.py
+      - run: python3 scripts/tests/test_vm_mount_handler.py
       - run: python3 scripts/tests/test_gnome_reference_guest.py
       - run: python3 scripts/tests/test_colour_registry_retry.py
       - run: python3 scripts/tests/test_native_switcher_reference.py
@@ -613,6 +615,7 @@ jobs:
       - run: python3 scripts/tests/test_vm_strip_image.py
       - run: python3 scripts/tests/test_vm_strip_stationary_edge.py
       - run: python3 scripts/tests/test_vm_desktop_gates.py
+      - run: python3 scripts/tests/test_vm_background_persist.py
       - run: python3 scripts/tests/test_vm_wm_gates.py
       - run: python3 scripts/tests/test_vm_custom_shortcuts.py
       - run: python3 scripts/tests/test_vm_shell_gates.py
@@ -898,7 +901,8 @@ jobs:
       # development libraries must not conceal missing package dependencies.
       # Its last check starts tuna-identityd from the packaged D-Bus
       # activation file (P-EX-IDENTITY, #1547). The gate is recorded only
-      # when the whole check passed and printed that check's line.
+      # when the whole check passed and printed that check's line. The cloud
+      # drive service's gate (P-EX-CLOUDDRIVE, #1977) is recorded the same way.
       - name: Install the package on a clean Ubuntu image
         run: |
           set -o pipefail
@@ -906,6 +910,8 @@ jobs:
           scripts/check-deb-clean-install package-artifacts/*.deb ubuntu:26.04 | tee "$RUNNER_TEMP/identity-deb/clean-install.log"
           grep -Fxq 'identity service: packaged D-Bus activation OK (WhoAmI answers NoAccount)' "$RUNNER_TEMP/identity-deb/clean-install.log"
           printf '%s\n' 'G-IDENTITY-DEB pass On a clean Ubuntu 26.04 install of the .deb, the packaged D-Bus activation file starts tuna-identityd, and WhoAmI answers NoAccount without Online Accounts' > "$RUNNER_TEMP/identity-deb/assertions.txt"
+          grep -Fxq 'cloud drive service: installed, not enabled' "$RUNNER_TEMP/identity-deb/clean-install.log"
+          printf '%s\n' 'G-CLOUDDRIVE-DEB pass On a clean Ubuntu 26.04 install of the .deb, tuna-clouddrive and its user unit are installed, and nothing enables or starts the service' >> "$RUNNER_TEMP/identity-deb/assertions.txt"
       - uses: actions/upload-artifact@v7.0.2
         if: always()
         with:
@@ -4392,7 +4398,7 @@ jobs:
           df -h / /mnt
       # qemu-system-modules-opengl holds QEMU's D-Bus display (ui-dbus.so),
       # which the app-integration boot uses for virtio-gpu output hotplug;
-      # dosfstools and mtools make its V-REMOVABLE-MEDIA sticks.
+      # dosfstools and mtools make its V-REMOVABLE-MEDIA and V-MOUNT-HANDLER sticks.
       - run: scripts/ci-apt-get update -qq && scripts/ci-apt-get install -y --no-install-recommends qemu-system-x86 qemu-system-modules-opengl qemu-utils ovmf ffmpeg python3-pil fonts-dejavu-core zstd dbus-daemon libglib2.0-bin dosfstools mtools
       - name: Install the owned virgl DEV launcher
         if: matrix.profile == 'colour'
@@ -4791,8 +4797,9 @@ jobs:
       # sandbox identity through xdg-desktop-portal-gnome, a Flatpak caller's
       # file chooser and its document grants (V-PICKER-FLATPAK),
       # V-SWITCH-MONITOR: the Super+P popup mirroring and joining the two heads,
-      # and V-REMOVABLE-MEDIA: hotplugged USB sticks through automount and autorun
-      # (their FAT images need the runner's own mkfs.vfat and mcopy);
+      # V-REMOVABLE-MEDIA: hotplugged USB sticks through automount and autorun
+      # and V-MOUNT-HANDLER: a GTK app unmounting a busy one through gvfs and the
+      # shell's dialog (their FAT images need the runner's own mkfs.vfat and mcopy);
       # V-SHORTCUT-INHIBIT answers the shortcut-inhibit question with real
       # keys, V-VIEWPORTER reads a viewport's pixels from the scanout and
       # V-PROTOCOL-CLIENTS runs protocol-probe as a client of that session.

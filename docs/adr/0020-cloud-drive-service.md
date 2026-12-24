@@ -300,9 +300,10 @@ at all.
 all of this for one person on the session bus. Its user unit is
 `share/systemd/user/tuna-clouddrive.service`.
 
-- *Nothing starts it.* The unit has no `[Install]` section, there is no D-Bus
-  activation file, and no package has the binary or the unit. Someone who has
-  installed both by hand runs `systemctl --user start tuna-clouddrive.service`.
+- *Nothing starts it.* The packages ship the binary and the unit, but the unit
+  has no `[Install]` section and there is no D-Bus activation file, so nothing
+  enables or starts it. Someone who wants to try it runs
+  `systemctl --user start tuna-clouddrive.service`.
 - *Folders.* The drives are in `$HOME`, which must be an absolute path. The state
   folder is `tuna-clouddrive` in `$XDG_STATE_HOME`, or in `~/.local/state` if that is
   not an absolute path. It and its missing parents are made with mode 0700. The
@@ -383,7 +384,8 @@ Files. The first two use `GetWebUrl`, so neither creates a sharing link.
 - A failure of the first two, or to list or show the versions, is one
   notification with a fixed text, chosen by the name of the D-Bus error. An address, a version id and the error's own text are never shown
   or logged.
-- No package installs the plugin yet: it ships together with the service.
+- No package installs the plugin yet, although the packages ship the service: a
+  later slice installs it.
 - Limits: a placeholder is not a file on disk, so until that slice lands, Files
   can offer the items only for files with local content. GVFS locations are not
   covered. The roots have symlinks resolved, so a folder opened through one, such
@@ -607,19 +609,19 @@ Nextcloud accounts, which follow GOA while the service runs, and the service bin
 with its user unit, tested against an
 in-memory remote, a WebDAV test server and a stand-in for GOA.
 The Files menu plugin has Open in Browser, Copy Link and Version History.
-No package has any of it, and nothing starts the service. A placeholder is a record and an explicit
+The packages ship the service binary and its user unit, but nothing enables or
+starts it; no package installs the plugin yet. A placeholder is a record and an explicit
 open call, not a file on disk.
 
 **Next slices**, in order:
 
-1. Packaging the service binary and its user unit, still not enabled.
-2. Asking about unsynced changes when an account is disabled, and about held local
+1. Asking about unsynced changes when an account is disabled, and about held local
    files.
-3. A file watch that wakes the timer, so that a local change syncs soon.
-4. Placeholders on disk, and the document portal.
-5. Installing the Files menu plugin with the service, emblems and conflict
+2. A file watch that wakes the timer, so that a local change syncs soon.
+3. Placeholders on disk, and the document portal.
+4. Installing the Files menu plugin with the service, emblems and conflict
    notifications.
-6. OneDrive and Google Drive. rclone is still the candidate, and its open
+5. OneDrive and Google Drive. rclone is still the candidate, and its open
    questions below come first.
 
 ## Alternatives

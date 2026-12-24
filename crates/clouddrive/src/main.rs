@@ -1,6 +1,7 @@
 //! `tuna-clouddrive`: owns `org.tuna.CloudDrive` on the session bus and keeps
-//! the drives of the person's Nextcloud accounts in sync (ADR 0020). No package
-//! has it yet, and nothing starts it (tuna-clouddrive.service).
+//! the drives of the person's Nextcloud accounts in sync (ADR 0020). The
+//! packages ship it, but nothing enables or starts it
+//! (tuna-clouddrive.service).
 //!
 //! What it writes to stderr are fixed texts: a path, an account or the text of
 //! an error may be private. It installs no logger for the same reason.

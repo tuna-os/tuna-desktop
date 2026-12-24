@@ -14,7 +14,8 @@ folders kept from when the service appeared on the bus. Every call is
 asynchronous and none starts the service. An address, a version id or an
 error's own text is never logged or shown.
 
-Not installed by any package yet: it ships together with the service.
+Not installed by any package yet, although the packages ship the service:
+ADR 0020 installs this plugin in a later slice.
 """
 
 import pathlib

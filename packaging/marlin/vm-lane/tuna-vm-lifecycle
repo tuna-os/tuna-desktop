@@ -1836,6 +1836,147 @@ def keyring_stop():
     return result
 
 
+# V-LOCK-USER-SWITCH (#366): what logind, the compositor and Tuna's login
+# screen say while the fixture user switches away and back. It changes no
+# configuration; userswitch-stop ends the login windows the switch made and
+# clears the one wrong password pam_faillock counted.
+USERSWITCH_STATE = pathlib.Path("/run/tuna-vm-userswitch.json")
+
+
+def userswitch_session(identity):
+    """A logind session's properties; {} once it is gone."""
+    description = call("loginctl", "show-session", identity, "--property=Id", "--property=User",
+                       "--property=Class", "--property=Service", "--property=Active",
+                       "--property=LockedHint", check=False)
+    return dict(item.split("=", 1) for item in description.splitlines() if "=" in item)
+
+
+def userswitch_sessions():
+    rows = call("loginctl", "list-sessions", "--no-legend", "--no-pager").splitlines()
+    return [properties for row in rows if row.split() if (properties := userswitch_session(row.split()[0]))]
+
+
+def userswitch_compositors():
+    """The fixture user's session compositors: not a compositor's own child."""
+    found = {}
+    for pid in call("pgrep", "-u", str(OWNER.pw_uid), "-x", COMPOSITOR_COMM, check=False).splitlines():
+        process = greeter_process(pid)
+        if process is None:
+            continue
+        stat = (pathlib.Path(f"/proc/{pid}") / "stat").read_text().rsplit(")", 1)[1].split()
+        found[process["pid"]] = (process["ppid"], int(stat[19]))
+    return [{"pid": pid, "start_ticks": ticks}
+            for pid, (parent, ticks) in sorted(found.items()) if parent not in found]
+
+
+def userswitch_greeter(since, seat):
+    """The active login screen's page and users, and what every login screen
+    traced since `since` of verifying the fixture user. Its traces name no
+    password."""
+    def traces(*matches):
+        lines = call("journalctl", "--boot", "--quiet", "--no-pager", "--output=cat", *matches,
+                     check=False).splitlines()
+        return [line.removeprefix("tuna-greeter: ") for line in lines if line.startswith("tuna-greeter: ")]
+
+    result = {"page": None, "page_user": None, "users": []}
+    if seat.get("Class") == "greeter":
+        uid = int(seat["User"])
+        clients = [process["pid"] for process in greeter_processes([seat["User"]])["greeter_clients"]
+                   if process["uid"] == uid]
+        if clients:
+            for line in traces(f"_PID={max(clients)}"):
+                if line.startswith("greeter page "):
+                    page, _, user = line.removeprefix("greeter page ").partition(" user=")
+                    result["page"], result["page_user"] = page, user or None
+                elif line.startswith("greeter users names="):
+                    result["users"] = line.partition("=")[2].split(",")
+    lines = traces(f"--since=@{since:.6f}", f"_COMM={GREETER[:15]}")
+    channel = f"greeter verifier user={OWNER.pw_name} channel="
+    channels = [line.removeprefix(channel) for line in lines if line.startswith(channel)]
+    return result | {
+        "channel": channels[-1] if channels else None,
+        "reauthenticated": lines.count(f"greeter reauthenticated user={OWNER.pw_name}"),
+        "questions": sum(line.startswith("auth query service=password ") for line in lines),
+        "answers": lines.count("greeter answer service=gdm-password")}
+
+
+def userswitch_observe(since=None):
+    """The fixture user's login sessions, seat0's active session, the
+    compositor processes and lock, and the login screen. The seat is read
+    before the locks: the lock comes before the switch, so a login window seen
+    here is never beside a lock state from before it."""
+    if since is None:
+        since = json.loads(USERSWITCH_STATE.read_text())["since"]
+    active = call("loginctl", "show-seat", "seat0", "--property=ActiveSession", "--value", check=False)
+    seat = userswitch_session(active) if active else {}
+    sessions = userswitch_sessions()
+    state = json.loads(STATE.read_text())
+    return {"sessions": [{"id": row["Id"], "locked_hint": row.get("LockedHint"), "active": row.get("Active") == "yes"}
+                         for row in sessions
+                         if row.get("User") == str(OWNER.pw_uid) and row.get("Service") == LOGIN_SERVICE],
+            "seat_active": {"id": seat.get("Id"), "class": seat.get("Class"), "service": seat.get("Service")},
+            "compositors": userswitch_compositors(), "locked": state["locked"],
+            "power_save_mode": state.get("power_save_mode"),
+            "greeter": userswitch_greeter(since, seat),
+            "failures": faillock_status()["count"]}
+
+
+def userswitch_start():
+    """Record the session before the switch. It changes nothing."""
+    if USERSWITCH_STATE.exists():
+        raise RuntimeError("the user-switch gate has already begun")
+    since = time.time()
+    result = userswitch_observe(since)
+    if len(result["sessions"]) != 1:
+        raise RuntimeError(f"expected one {LOGIN_SERVICE} session of the user: {result['sessions']}")
+    USERSWITCH_STATE.write_text(json.dumps({
+        "since": since, "session": result["sessions"][0]["id"], "failures": result["failures"],
+        "greeters": [row["Id"] for row in userswitch_sessions() if row.get("Class") == "greeter"]}))
+    return result
+
+
+def userswitch_activate():
+    session = json.loads(USERSWITCH_STATE.read_text())["session"]
+    call("loginctl", "activate", session)
+    return {"activated": session}
+
+
+def userswitch_stop():
+    """End the login windows that appeared since userswitch-start, so the later
+    logout meets GDM as before, and clear the failed password; safe to
+    repeat."""
+    result = {"restored": True, "errors": [], "failures": None}
+    if not USERSWITCH_STATE.exists():
+        return result
+    errors = result["errors"]
+    try:
+        saved = json.loads(USERSWITCH_STATE.read_text())
+
+        def new_greeters():
+            return [row["Id"] for row in userswitch_sessions()
+                    if row.get("Class") == "greeter" and row["Id"] not in saved["greeters"]]
+        if faillock_status()["count"] > saved["failures"]:
+            call("faillock", "--user", OWNER.pw_name, "--reset")
+        result["failures"] = faillock_status()["count"]
+        for identity in new_greeters():
+            # GDM may end its own login window first.
+            call("loginctl", "terminate-session", identity, check=False)
+        deadline = time.monotonic() + 20
+        while new_greeters() and time.monotonic() < deadline:
+            time.sleep(0.5)
+        if new_greeters():
+            errors.append(f"login windows are left: {new_greeters()}")
+        if call("loginctl", "show-seat", "seat0", "--property=ActiveSession", "--value") != saved["session"]:
+            call("loginctl", "activate", saved["session"])
+    except (OSError, RuntimeError, ValueError, KeyError, subprocess.SubprocessError) as error:
+        errors.append(f"{type(error).__name__}: {error}"[:300])
+    if errors:
+        result["restored"] = False
+    else:
+        USERSWITCH_STATE.unlink()
+    return result
+
+
 def privacy_get(key):
     return call("gsettings", "get", PRIVACY_SCHEMA, key, user=True)
 
@@ -2163,7 +2304,7 @@ def await_fixture(predicate, timeout, what):
 
 def fixture_action(action, *arguments):
     """One V-USB-PROTECTION, V-LOCK-FPRINT, V-LOCK-SMARTCARD-MISSING,
-    V-LOCK-KEYRING, V-RETENTION, V-PRIVACY-PERSIST or V-DATETIME-PERSIST
+    V-LOCK-KEYRING, V-LOCK-USER-SWITCH, V-RETENTION, V-PRIVACY-PERSIST or V-DATETIME-PERSIST
     operation. A failed command reports itself and its
     stderr, which the guest agent's exit status alone would lose; none of
     these commands sees a credential."""
@@ -2185,6 +2326,8 @@ FIXTURE_ACTIONS = {"usbguard-start": usbguard_start, "usbguard-observe": usbguar
                    "keyring-start": keyring_start, "keyring-state": keyring_state, "keyring-store": keyring_store,
                    "keyring-lock": lambda: keyring_client("lock"), "keyring-read": keyring_read,
                    "keyring-records": keyring_records, "keyring-stop": keyring_stop,
+                   "userswitch-start": userswitch_start, "userswitch-observe": userswitch_observe,
+                   "userswitch-activate": userswitch_activate, "userswitch-stop": userswitch_stop,
                    "retention-start": retention_start, "retention-plugin": retention_plugin,
                    "retention-observe": retention_observe, "retention-empty": retention_empty,
                    "retention-stop": retention_stop,
