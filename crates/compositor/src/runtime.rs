@@ -10733,10 +10733,7 @@ impl Runtime {
                             over_output: output.to_f64().contains(pointer),
                             locked,
                             tablet_tool: cursor_pos_override.is_some(),
-                            // Not loaded where scale already rules it out.
-                            image: (out.scale == 1.0)
-                                .then(|| self.cursor.plane_image(&cursor_what))
-                                .flatten(),
+                            image: self.cursor.plane_image(&cursor_what, out.scale),
                             magnification,
                             magnifier: zoom_plan.is_some(),
                             hdr,
