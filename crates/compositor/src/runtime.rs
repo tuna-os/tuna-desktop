@@ -3761,6 +3761,13 @@ impl Runtime {
     /// (xwayland feature only.)
     #[cfg(feature = "xwayland")]
     pub fn on_xwayland_event(&mut self, event: smithay::xwayland::XWaylandEvent) {
+        // Known before the window manager starts and any window maps.
+        self.manager.set_xwayland_pid(
+            self.active_x11_client
+                .as_ref()
+                .and_then(|client| client.get_data::<smithay::xwayland::XWaylandClientData>())
+                .and_then(|data| data.process_id()),
+        );
         crate::xwayland::on_xwayland_event(self, event);
     }
 
@@ -7676,8 +7683,9 @@ impl Runtime {
                         owner.app_id.as_deref(),
                     )),
                     sandboxed_app_id: if self.manager.is_x11(entry.id) {
-                        // The Wayland peer here is Xwayland, not the X11 application.
-                        None
+                        // The Wayland peer here is Xwayland, not the X11
+                        // application: this one is the X server's answer.
+                        self.manager.x11_sandboxed_app_id(entry.id)
                     } else {
                         self.manager
                             .surface_of(entry.id)

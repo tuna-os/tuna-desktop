@@ -669,4 +669,27 @@ mod tests {
             "org.gnome.TextEditor"
         );
     }
+    #[test]
+    fn x11_sandbox_identity_is_published_apart_from_a_forged_wm_class() {
+        let mut actual = window(1, Some("org.example.Forged"), false);
+        actual.x11 = true;
+        actual.sandboxed_app_id = Some("org.example.Sandboxed".into());
+        let text = |value: &OwnedVariant| String::try_from(value.clone()).unwrap();
+        let windows = pickable_windows(std::slice::from_ref(&actual));
+        assert_eq!(
+            text(&windows[&1]["sandboxed-app-id"]),
+            "org.example.Sandboxed"
+        );
+        assert_eq!(text(&windows[&1]["wm-class"]), "org.example.Forged");
+        assert_eq!(text(&windows[&1]["app-id"]), "org.example.Forged.desktop");
+        let apps = running_apps(&[actual]);
+        assert_eq!(
+            apps.keys().collect::<Vec<_>>(),
+            ["org.example.Forged.desktop"]
+        );
+        assert_eq!(
+            text(&apps["org.example.Forged.desktop"]["sandboxed-app-id"]),
+            "org.example.Sandboxed"
+        );
+    }
 }
