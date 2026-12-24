@@ -59,6 +59,7 @@
 - proof:D-CURSOR-STALL
 - proof:D-CURSOR-CONSTRAINED
 - proof:D-CURSOR-SCALED
+- proof:D-CURSOR-PLANE-LANES
 - cargo:cursor_plane_is_placed_in_physical_pixels_at_every_output_scale
 - cargo:cursor_plane_is_placed_anew_when_the_output_scale_changes
 - cargo:cursor_plane_follows_the_input_thread_while_the_main_loop_does_nothing
@@ -109,4 +110,5 @@ with `TUNA_HW_CURSOR=1` (off by default, [ADR 0015](../adr/0015-off-main-loop-ha
 D-CURSOR-STALL holds the main loop for 3 s on vkms and requires the kernel's plane to follow injected motion by exactly the same pixels meanwhile, and the pointer and the plane to be at that position afterwards;
 D-CURSOR-CONSTRAINED repeats that stall and motion where the input thread may not move the plane: under a client's pointer lock the kernel's plane stays at its exact position, without the lock the same motion moves it, and on the lock screen the plane has no framebuffer and gets none;
 D-CURSOR-SCALED repeats the move and the stall at scale 2 and requires the kernel's plane to move by twice the injected logical motion;
+D-CURSOR-PLANE-LANES repeats the two-output DRM proof and the Dash to Dock DRM proof with the flag, on vkms devices given cursor planes, requiring a plane in use over each of two outputs and no refused plane call, and repeats drm-smoke's hot-corner and pointer-settings sessions with it (no plane required in use there);
 with the same flag libinput runs on a `tuna-input` thread (`crates/compositor/src/drm/input_thread.rs`), and D-INPUT-THREAD checks on vkms that a live mouse key, an unplug and a replug of an emulated mouse go through it; that thread also moves the plane (`crates/compositor/src/drm/cursor_thread.rs`)

@@ -153,9 +153,12 @@ so the sampler lets the first finish and freezes the second on the same
 timeline. `scripts/tuna-popup-motion-reference` distils `popup-motion.json`
 under the same rules, and the `gnome-motion-reference` workflow runs both. The
 recorded reference is `tests/gnome-reference/popup-motion-reference.json`:
-GNOME Shell 51.2 in image `526d2a699eb5`, from workflow run 51628801683. No
-test compares Tuna Desktop's motion with it yet
-([#501](https://github.com/tuna-os/tuna-desktop/issues/501)).
+GNOME Shell 51.2 in image `526d2a699eb5` (`gnome-shell-51.2-1.fc45`,
+`mutter-51.2-1.fc45`), from run 51628801683. Tests in `transient.rs` compare
+the submenu's two steps (ease-out cubic, 200 ms each) and the menu's dim with
+what Tuna draws, and tests in `switcher.rs` compare the two Alt+Tab fades. They
+pair values and timing, not pixels
+([P-AN-09](../parity/P-AN-09.md)).
 
 `scripts/tuna-gnome-reference --ibus-candidates` records GNOME 51's own IBus
 candidate popup under a GTK 4 entry, and `scripts/tuna-ibus-candidates-reference`
@@ -179,7 +182,18 @@ thumbnails and the search results, with a frame.
 incomplete capture and a direction that never moved. The
 `gnome-reference-capture` workflow runs both with mode `overview-transitions`
 and publishes the distilled JSON in its log, one job notice per direction and
-the step summary. No reference has been recorded yet.
+the step summary.
+
+The committed reference,
+`tests/gnome-reference/overview-transitions-reference.json`, is run 51590356307
+(GNOME 51.2). Run 51627310092 measured the same values; only the image digest
+differs. All four directions are paired with what the compositor draws:
+`the_app_grid_swap_matches_the_gnome_51_capture` (grid shown and hidden:
+duration, delay, easing, controls state, active workspace card) and
+`search_fades_match_the_gnome_51_capture` (search shown and cleared: duration,
+delay, easing, card rectangle and paint opacity). The `check` job runs both. The
+app display and search results are the GTK shell's and are not paired;
+[P-AN-07](../parity/P-AN-07.md) lists those open differences with their numbers.
 
 ## Runa against the GTK shell
 

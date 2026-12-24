@@ -154,6 +154,10 @@ PICTURE_SIZE, PICTURE_BORDER = 320, 40
 DAY = ("#ff0000", "#00ff00", "#0000ff", "#ffff00", "#ffffff")
 NIGHT = ("#0000ff", "#ffff00", "#ff0000", "#00ff00", "#000000")
 STATIC_SECONDS, BLEND_SECONDS = 15, 20
+# V-BACKGROUND-CLOCK-STEP: slides so long that no slide ends while it looks.
+STEP_STATIC_SECONDS = 300
+CLOCK_SAVED = pathlib.Path("/run/tuna-vm-clock-step.json")
+TIME_SYNC_UNITS = ("chronyd.service", "systemd-timesyncd.service")
 # V-BACKGROUND-PERSIST: its dark-style SVG, the keys it keeps over a reboot and
 # where its files live, which unlike RUNTIME outlives the session.
 DARK = ("#ffff00", "#ff0000", "#00ff00", "#0000ff", "#000000")
@@ -165,7 +169,7 @@ PERSIST_KEYS = ("picture-uri", "picture-uri-dark", "picture-options", "primary-c
 # picture URI otherwise takes only the fixture's own files and installed backgrounds.
 COLOR = re.compile(r"#[0-9a-f]{6}")
 PICTURE_URI = re.compile(r"file:///\S+/tuna-vm-gates-[0-9a-f]{16,32}-wallpaper/"
-                         r"(?:day\.png|night\.svg|dark\.svg|cut\.xml|slideshow\.xml)"
+                         r"(?:day\.png|night\.svg|dark\.svg|cut\.xml|slideshow\.xml|step\.xml)"
                          r"|file:///usr/share/backgrounds/(?:[\w-][\w.-]*/)*[\w-][\w.-]*", re.ASCII)
 APPEARANCE_SAVED = pathlib.Path("/run/tuna-vm-appearance.json")
 APPEARANCE = {
@@ -1300,13 +1304,13 @@ def svg(rects):
             f'viewBox="0 0 {PICTURE_SIZE} {PICTURE_SIZE}">{shapes}</svg>\n')
 
 
-def slideshow_xml(day, night, start):
+def slideshow_xml(day, night, start, static=STATIC_SECONDS):
     """GNOME's timed slideshow, as gnome-backgrounds writes it: day, an
     overlay to night, night and an overlay back, from `start` in local time."""
     when = time.localtime(start)
     fields = zip(("year", "month", "day", "hour", "minute", "second"), when[:6])
     slides = "".join(
-        f"<static><duration>{STATIC_SECONDS}.0</duration><file>{shown}</file></static>"
+        f"<static><duration>{static}.0</duration><file>{shown}</file></static>"
         f'<transition type="overlay"><duration>{BLEND_SECONDS}.0</duration><from>{shown}</from><to>{then}</to>'
         "</transition>" for shown, then in ((day, night), (night, day)))
     return (f"<background><starttime>{''.join(f'<{name}>{value}</{name}>' for name, value in fields)}</starttime>"
@@ -1314,8 +1318,9 @@ def slideshow_xml(day, night, start):
 
 
 def wallpaper(action, key, parent=None):
-    """The V-BACKGROUND-PLACEMENT and V-BACKGROUND-SLIDESHOW files, which the
-    session user can read, and the clock the slideshow runs on."""
+    """The V-BACKGROUND-PLACEMENT, V-BACKGROUND-SLIDESHOW and
+    V-BACKGROUND-CLOCK-STEP files, which the session user can read, and the
+    clock the slideshow runs on."""
     directory = (parent or RUNTIME) / f"tuna-vm-gates-{key}-wallpaper"
     day, night = directory / "day.png", directory / "night.svg"
     if action == "start":
@@ -1328,9 +1333,11 @@ def wallpaper(action, key, parent=None):
         for path in (day, night, cut):
             path.chmod(0o644)
         return {"uris": {path.name: path.as_uri() for path in (day, night, cut)}}
-    if action == "slideshow":
-        show, start = directory / "slideshow.xml", int(time.time())
-        show.write_text(slideshow_xml(day, night, start))
+    if action in ("slideshow", "step-slideshow"):
+        name, static = (("slideshow.xml", STATIC_SECONDS) if action == "slideshow"
+                        else ("step.xml", STEP_STATIC_SECONDS))
+        show, start = directory / name, int(time.time())
+        show.write_text(slideshow_xml(day, night, start, static))
         show.chmod(0o644)
         return {"uri": show.as_uri(), "start": start}
     if action == "clock":
@@ -1341,6 +1348,38 @@ def wallpaper(action, key, parent=None):
             shutil.rmtree(directory)
         return {"removed": present}
     raise ValueError("unknown wallpaper action")
+
+
+def clock_step(operation, seconds=None):
+    """V-BACKGROUND-CLOCK-STEP: step the guest's wall clock forward with time
+    synchronization held off, and put both back. What the clock should read is
+    kept as its offset from CLOCK_BOOTTIME, which no step moves."""
+    def systemctl(*args, check=True):
+        return subprocess.run(["systemctl", *args], capture_output=True, text=True, timeout=15, check=check)
+    before = time.time()
+    if operation == "step":
+        if not 0 < int(seconds) <= 3600:
+            raise ValueError("the clock steps forward by at most an hour")
+        if CLOCK_SAVED.exists():
+            raise RuntimeError("the wall clock is already stepped")
+        units = [unit for unit in TIME_SYNC_UNITS
+                 if systemctl("is-active", "--quiet", unit, check=False).returncode == 0]
+        CLOCK_SAVED.write_text(json.dumps({"offset": before - time.clock_gettime(time.CLOCK_BOOTTIME),
+                                           "units": units}))
+        for unit in units:
+            systemctl("stop", unit)
+        before = time.time()
+        time.clock_settime(time.CLOCK_REALTIME, before + int(seconds))
+    elif operation == "restore":
+        if CLOCK_SAVED.exists():
+            saved = json.loads(CLOCK_SAVED.read_text())
+            time.clock_settime(time.CLOCK_REALTIME, time.clock_gettime(time.CLOCK_BOOTTIME) + saved["offset"])
+            for unit in saved["units"]:
+                systemctl("start", unit)
+            CLOCK_SAVED.unlink()
+    else:
+        raise ValueError("unknown clock action")
+    return {"before": before, "now": time.time()}
 
 
 def background_persist(action, key):
@@ -3637,6 +3676,7 @@ def stop(key):
     monitor and waiters, the captive-portal stub, the sound client and recorder,
     the search providers with their files, icon theme and settings, the background pictures,
     and the app-grid entries; confirm absence."""
+    clock_step("restore")  # a gate that died may have left it stepped
     stopped = []
     for role, value in fixtures(key).items():
         if role == "hung":
@@ -3740,6 +3780,8 @@ def main():
         result = screensaver(*args)
     elif action == "gates-wallpaper":
         result = wallpaper(args[0], nonce(args[1]))
+    elif action == "gates-clock":
+        result = clock_step(*args)
     elif action == "gates-background-persist":
         result = background_persist(args[0], nonce(args[1]))
     elif action == "gates-stock-background":

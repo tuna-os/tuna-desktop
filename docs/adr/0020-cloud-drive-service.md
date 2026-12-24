@@ -58,6 +58,8 @@ interface `org.tuna.CloudDrive1`. Paths are absolute local paths in UTF-8.
 | `RestoreVersion` | `ss → ()` | Make the earlier version with this id the file's content |
 | `GetStatus` | `() → su` | The state over all drives, and how many files are syncing or waiting for a sync |
 | `SetPaused` | `b → ()` | Pause or resume syncing on all drives |
+| `ListHeld` | `s → as` | The held files (Held local files, below) of the folder with this root, sorted, as its last completed sync found them; empty before one |
+| `AcceptLocalFiles` | `sas → ()` | Lift the hold of the folder with this root, if the paths are exactly what `ListHeld` returns now, in any order |
 | `GetPauseReason` | `() → s` | `user`, `metered` or `power-saver`, or empty if not paused |
 | `ItemStateChanged` (signal) | `ss` | Path, new state |
 | `ConflictCreated` (signal) | `ss` | Path of the file, path of the conflict copy |
@@ -65,7 +67,11 @@ interface `org.tuna.CloudDrive1`. Paths are absolute local paths in UTF-8.
 | `PauseReasonChanged` (signal) | `s` | What `GetPauseReason` now returns |
 
 Errors are `org.tuna.CloudDrive.Error.` followed by `InvalidPath`, `NotFound`,
-`UnsyncedChanges`, `NoWebUrl`, `NoVersions`, `WebOnly`, `Offline` or `Failed`. `Pin`,
+`UnsyncedChanges`, `NoWebUrl`, `NoVersions`, `WebOnly`, `Offline`, `HeldChanged`
+or `Failed`. `ListHeld` and `AcceptLocalFiles` take a root that `ListFolders`
+returns; any other, such as that of a closed drive, is `InvalidPath`.
+`HeldChanged` is for `AcceptLocalFiles` alone: no sync has completed yet, or the
+paths are not the held files. `Pin`,
 `FreeUpSpace`, `GetWebUrl`, `ListVersions` and `RestoreVersion` take files, not
 folders. A file
 changed on one side and waiting for a sync is `syncing`.
@@ -133,8 +139,22 @@ store or a rejected one, holds new local files.
 - To compare a held file, a sync downloads the remote one without storing it. If
   they differ, it remembers the local digest and the remote revision, in memory
   only, and downloads the file again only after one of them has changed.
-- `Drive::accept_local_files` lifts the hold, once that is saved. The service
-  must ask the user first; nothing asks yet.
+- `Drive::accept_local_files` lifts the hold, once that is saved. The user must
+  be asked first. The service half of that exists: `ListHeld` gives the files to
+  show, and `AcceptLocalFiles` takes that same list back, so nobody accepts a
+  list they were not shown. Nothing in the UI asks yet.
+  - The held files are those the last completed sync reported as held, and
+    those it could not compare. A sync that a pause cut short, or whose listing
+    failed, leaves the list as it was. The list is in memory only, so after a
+    restart it is empty until a sync completes.
+  - A refused call changes and uploads nothing. If the lifted hold cannot be
+    saved, the call is `Failed` and the files stay held.
+  - After an accept the drive syncs as soon as the schedule allows, and not
+    while paused. A held file that differs from the remote one becomes a
+    conflict, and the next sync uploads the copy.
+  - `AcceptLocalFiles` waits for a running sync, then compares.
+  - Limit: the hold covers the whole drive, so a file saved after the last sync
+    is accepted too, although it was not listed.
 - A drive that starts with an empty folder holds nothing. If the core cannot
   tell whether the folder is empty, the drive does not open.
 
@@ -290,7 +310,7 @@ at all.
     again only at the next change in GOA, not on a timer. So is a failed listing.
   - An account that is added again gets a new ID from GOA, and so a new folder.
   - If the address or user name of an account changes, its store no longer counts
-    as its own, and its local files are held. Nothing asks about them yet.
+    as its own, and its local files are held. Nothing in the UI asks about them yet.
   - GOA may wait for the user to unlock the keyring. With `open` the other accounts
     wait with it. The caller must set a method timeout on the connection.
   - Tested only against a stand-in for GOA and the WebDAV test server, **not
@@ -574,8 +594,8 @@ watch because a watch cannot see remote changes, so a timer is needed anyway.
   - A file that an app saves in parts may be uploaded half-written, and again by
     a later sync.
 
-**Shell integration (#1978).** The Quick Settings tile uses this. Item 4 is a
-later slice:
+**Shell integration (#1978).** The Quick Settings tile uses this. Recent, in
+item 4, is a later slice:
 
 1. Done: a "Cloud Drives" tile in Quick Settings, with Pause/Resume and Open
    folder (`crates/shell-gtk/src/cloud_drives.rs`). It is hidden while no service
@@ -598,8 +618,13 @@ later slice:
    the pause. A pause by the user, or for a reason the shell does not know, is
    only "Paused". Limit: the tile is proved in the nested shell only against a
    stub service.
-4. Search: done in the service for Nextcloud, not installed. **Next are Recent and
-   installing the provider** (its `.ini` and desktop file).
+4. Search: done in the service for Nextcloud, and the provider is installed (its
+   `.ini` and `org.tuna.CloudDrive.desktop`). **Next is Recent.**
+   - GNOME Shell, and so this shell, ignores a provider whose app entry should not
+     show (`NoDisplay`). So "Cloud Drives" is a visible app, in the Tuna session
+     only, and opens the Online Accounts settings. There is no D-Bus activation
+     file and nothing starts the service. While it does not run, the shell's call
+     fails at once: no results, no row and no delay to other results.
    - The service serves `org.gnome.Shell.SearchProvider2` on its own name, at
      `/org/tuna/CloudDrive/SearchProvider`. The shell already queries providers
      asynchronously with a 5 second deadline (`crates/shell-gtk/src/providers.rs`),
@@ -622,9 +647,9 @@ later slice:
    - A result's description is the drive's name. Activating it opens the file's web
      address through the desktop portal (`OpenURI`), if it has one, and downloads
      nothing. `LaunchSearch` does nothing.
-   - Limits: not tested against a real Nextcloud or portal. No provider `.ini` or
-     desktop file is installed, so users see nothing: the packages ship the
-     service, but no provider file, and nothing starts it.
+   - Limits: results appear only when a person has started the service by hand
+     (`systemctl --user start tuna-clouddrive.service`). Not tested against a real
+     Nextcloud or portal.
 
 **So far.** `crates/clouddrive` has the contract, the `Engine`
 trait, the sync core with its store and its scan for new local files, the timer
@@ -641,8 +666,9 @@ open call, not a file on disk.
 
 **Next slices**, in order:
 
-1. Asking about unsynced changes when an account is disabled, and about held local
-   files.
+1. The UI that asks about held local files, over `ListHeld` and
+   `AcceptLocalFiles`, and asking about unsynced changes when an account is
+   disabled.
 2. A file watch that wakes the timer, so that a local change syncs soon.
 3. Placeholders on disk, and the document portal.
 4. Emblems and conflict notifications in Files.
@@ -734,7 +760,8 @@ For the service itself:
   `G-CLOUDDRIVE-WEBDAV-VERSIONS`, `G-CLOUDDRIVE-RESTORE`,
   `G-CLOUDDRIVE-WEBDAV-RESTORE`, `G-CLOUDDRIVE-STATUS`,
   `G-CLOUDDRIVE-SCHEDULE`, `G-CLOUDDRIVE-AUTO-PAUSE`, `G-CLOUDDRIVE-ACCOUNT`,
-  `G-CLOUDDRIVE-ACCOUNT-LIVE` and `G-CLOUDDRIVE-SERVICE` for ledger row
+  `G-CLOUDDRIVE-ACCOUNT-LIVE`, `G-CLOUDDRIVE-SERVICE` and `G-CLOUDDRIVE-HELD`
+  (listing and accepting held files) for ledger row
   [P-EX-CLOUDDRIVE](../parity/P-EX-CLOUDDRIVE.md). The Files menu tests run the
   plugin's own functions with PyGObject; only the launcher, the clipboard and the
   version dialog are stand-ins.

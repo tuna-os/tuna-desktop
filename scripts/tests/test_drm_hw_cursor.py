@@ -1,0 +1,195 @@
+#!/usr/bin/env python3
+"""Unit tests of scripts/lib/drm_hw_cursor.py, the flag-on (TUNA_HW_CURSOR=1)
+pass of the DRM pointer proofs (#1931, ADR 0015 slice (d)(ii)): the check
+that keeps such a pass from passing vacuously, the cursor planes its vkms
+devices need, and the D-CURSOR-PLANE-LANES gate made of all the passes.
+"""
+from pathlib import Path
+import re
+import subprocess
+import sys
+import tempfile
+import unittest
+
+ROOT = Path(__file__).resolve().parents[2]
+HELPER = ROOT / "scripts/lib/drm_hw_cursor.py"
+sys.path.insert(0, str(ROOT / "scripts/lib"))
+import drm_dual as dual  # noqa: E402
+import drm_hw_cursor as hw  # noqa: E402
+
+THREADS = ["tuna-compositor", "tuna-input"]
+# The refusal line of crates/compositor/src/drm/cursor_plane.rs.
+REFUSAL = ("tuna-compositor: drm: Virtual-2: cursor plane show: Invalid argument (os error 22); "
+           "drawing the cursor")
+
+
+def planes(*rows):
+    return {"cursor_planes": [
+        {"connector": name, "in_use": used, "position": [3, 4] if used else None,
+         "fallback": None if used else "off-output"} for name, used in rows]}
+
+
+class FlagTest(unittest.TestCase):
+    def test_only_exactly_one_turns_the_flag_on(self):
+        self.assertTrue(hw.flag_on({"TUNA_HW_CURSOR": "1"}))
+        for env in ({}, {"TUNA_HW_CURSOR": "0"}, {"TUNA_HW_CURSOR": "true"}, {"TUNA_HW_CURSOR": ""}):
+            self.assertFalse(hw.flag_on(env), env)
+
+
+class CheckTest(unittest.TestCase):
+    def test_a_thread_and_a_plane_in_use_pass(self):
+        self.assertEqual(hw.problems(THREADS, planes(("Virtual-1", True), ("Virtual-2", False))), [])
+
+    def test_no_input_thread_fails(self):
+        self.assertIn("tuna-input", hw.problems(["tuna-compositor"], planes(("Virtual-1", True)))[0])
+
+    def test_a_state_without_cursor_planes_fails(self):
+        self.assertIn("no cursor_planes", hw.problems(THREADS, {})[0])
+
+    def test_a_composited_cursor_fails(self):
+        self.assertIn("no cursor plane is in use", hw.problems(THREADS, planes(("Virtual-1", False)))[0])
+
+    def test_the_named_output_needs_its_own_plane_in_use(self):
+        state = planes(("Virtual-1", True), ("Virtual-2", False))
+        self.assertEqual(hw.problems(THREADS, state, connector="Virtual-1"), [])
+        self.assertIn("Virtual-2", hw.problems(THREADS, state, connector="Virtual-2")[0])
+
+    def test_without_requiring_use_the_planes_must_still_be_reported(self):
+        self.assertEqual(hw.problems(THREADS, planes(("Virtual-1", False)), in_use=False), [])
+        self.assertTrue(hw.problems(THREADS, {}, in_use=False))
+
+    def test_a_refused_plane_call_is_found_in_the_log(self):
+        self.assertEqual(hw.refusals(f"x\n{REFUSAL}\ny\n"), [REFUSAL])
+        self.assertEqual(hw.refusals("tuna-compositor: drm: output Virtual-1\n"), [])
+
+    def test_a_refused_plane_in_the_state_fails_without_requiring_use(self):
+        state = planes(("Virtual-1", False))
+        state["cursor_planes"][0]["fallback"] = "refused"
+        found = hw.problems(THREADS, state, in_use=False)
+        self.assertTrue(found and "refused" in found[0], found)
+
+    def test_the_refusals_command_fails_on_a_refused_or_missing_log(self):
+        with tempfile.TemporaryDirectory() as directory:
+            log = Path(directory, "compositor.log")
+            def run():
+                return subprocess.run([sys.executable, str(HELPER), "refusals", str(log)],
+                                      capture_output=True, text=True)
+            self.assertEqual(run().returncode, 1, "a log that was never written")
+            log.write_text("tuna-compositor: drm: output Virtual-1\n")
+            self.assertEqual(run().returncode, 0)
+            log.write_text(f"x\n{REFUSAL}\n")
+            refused = run()
+            self.assertEqual(refused.returncode, 1)
+            self.assertIn(REFUSAL, refused.stderr)
+
+    def test_thread_names_reads_each_task(self):
+        with tempfile.TemporaryDirectory() as proc:
+            for tid, name in (("7", "tuna-compositor"), ("8", "tuna-input")):
+                task = Path(proc, "7/task", tid)
+                task.mkdir(parents=True)
+                (task / "comm").write_text(name + "\n")
+            self.assertEqual(sorted(hw.thread_names(7, proc)), THREADS)
+
+
+class ConfigfsTest(unittest.TestCase):
+    def test_cursor_planes_are_added_per_pipe_only_when_asked(self):
+        self.assertNotIn("cursor", dual.configfs_script("/c", 2))
+        script = dual.configfs_script("/c", 2, cursor_planes=True)
+        for pipe in (0, 1):
+            self.assertIn(f'echo 2 > "$C/planes/cursor{pipe}/type"', script)
+            self.assertIn(f'ln -s "$C/crtcs/crtc{pipe}" "$C/planes/cursor{pipe}/possible_crtcs"', script)
+        # A plane can only join a device before it is enabled.
+        self.assertLess(script.index("planes/cursor1/type"), script.index('"$C/enabled"'))
+
+
+class CombineTest(unittest.TestCase):
+    def combine(self, *texts):
+        with tempfile.TemporaryDirectory() as directory:
+            paths = []
+            for index, text in enumerate(texts):
+                path = Path(directory, f"{index}.txt")
+                if text is not None:
+                    path.write_text(text)
+                paths.append(str(path))
+            out = Path(directory, "out/assertions.txt")
+            run = subprocess.run([sys.executable, str(HELPER), "combine", str(out), *paths],
+                                 capture_output=True, text=True)
+            return run.returncode, out.read_text() if out.exists() else "", run.stderr
+
+    @staticmethod
+    def passing(index):
+        return "".join(f"{gate} pass ok\n" for gate in hw.PASSES[index][1])
+
+    def good(self):
+        return [self.passing(index) for index in range(len(hw.PASSES))]
+
+    def test_every_pass_succeeding_appends_the_one_gate(self):
+        code, written, _ = self.combine(*self.good())
+        self.assertEqual(code, 0)
+        self.assertEqual(len(written.splitlines()), 1)
+        self.assertTrue(written.startswith("D-CURSOR-PLANE-LANES pass "))
+
+    def test_any_failed_gate_appends_nothing(self):
+        for index in range(len(hw.PASSES)):
+            texts = self.good()
+            texts[index] += "D-OTHER fail broke\n"
+            code, written, error = self.combine(*texts)
+            self.assertEqual((code, written), (1, ""))
+            self.assertIn("D-OTHER", error)
+
+    def test_a_pass_that_stopped_early_or_never_ran_appends_nothing(self):
+        for index in range(len(hw.PASSES)):
+            for text in (None, "", "\n".join(self.passing(index).splitlines()[:-1])):
+                texts = self.good()
+                texts[index] = text
+                code, written, _ = self.combine(*texts)
+                self.assertEqual((code, written), (1, ""), (index, text))
+
+
+class CiWiringTest(unittest.TestCase):
+    """The flag-on passes reach the ledger as one gate and no gate twice."""
+
+    def test_the_flag_on_lines_stay_out_of_the_ledgers_files(self):
+        ci = (ROOT / ".github/workflows/ci.yml").read_text()
+        self.assertIn("--artifacts drm-smoke-artifacts/dual-hw-cursor\n", ci)
+        self.assertIn("--out hotplug-artifacts/dock-monitors-hw-cursor\n", ci)
+        self.assertIn("--assertions ledger-in/hw-cursor-lanes/assertions.txt", ci)
+        self.assertNotIn("--assertions ledger-in/hotplug/dock-monitors-hw-cursor", ci)
+        self.assertNotIn("--assertions ledger-in/drm-smoke/dual-hw-cursor", ci)
+
+
+class SmokeWiringTest(unittest.TestCase):
+    """tuna-drm-smoke's two passes of the pointer and hot-corner sessions."""
+
+    SMOKE = (ROOT / "scripts/tuna-drm-smoke").read_text()
+
+    def between(self, start, end):
+        begin = self.SMOKE.index(start)
+        return self.SMOKE[begin:self.SMOKE.index(end, begin)]
+
+    def test_every_flag_on_session_fails_on_a_refused_plane(self):
+        pointer = self.between('for pointer_hw in "" 1; do', "\ndone\nASSERTIONS=")
+        self.assertIn('hw_cursor_refusals D-POINTER-SETTINGS "$POINTER_LOG"', pointer)
+        corners = self.between("\ncorner_hw=1\n", 'corner_hw=""')
+        for gate in ("D-HOT-CORNER", "D-HOT-CORNER-RTL"):
+            refusals = corners.index(f'hw_cursor_refusals {gate} "$CORNER_LOG"')
+            self.assertLess(refusals, corners.index(f"pass {gate} "))
+
+    def test_the_second_pass_overwrites_none_of_the_firsts_evidence(self):
+        """What both passes write is named after the pass's directory."""
+        shared = {  # pipes, and the XDG directories: not evidence
+            "pointer-emulator.fifo", "corner-emulator.fifo", "state", "state-corner", "data",
+            "seatd.log",  # only read
+        }
+        for body in (self.between('for pointer_hw in "" 1; do', "\ndone\nASSERTIONS="),
+                     self.between("\ncorner_run() {", "\n}\n")):
+            fixed = set(re.findall(r"\$ARTIFACTS/([A-Za-z0-9_.-]+)", body))
+            self.assertEqual(fixed - shared - {"hw-cursor"}, set())
+        corners = self.between("\ncorner_hw=1\n", 'corner_hw=""')
+        for name in ('corner_out="$ARTIFACTS/hw-cursor"', 'CORNER_LOG="$corner_out/',
+                     'CORNER_CLIENT_LOG="$corner_out/'):
+            self.assertIn(name, corners)
+
+
+if __name__ == "__main__":
+    unittest.main()
