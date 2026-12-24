@@ -10,6 +10,7 @@ use tuna_shell_control::gsettings::{COLOR_FILTER_SCHEMA, settings};
 use tuna_shell_host::control::ControlClient;
 
 use crate::core::has;
+use crate::font::Font;
 use crate::notices::Notice;
 use crate::panel::MenuState;
 use crate::session::{Access, Cmd, Session};
@@ -95,9 +96,12 @@ pub fn read(session: &mut Session) {
         };
         let interface = s.interface.as_ref();
         let animated = interface.filter(|s| has(s, "enable-animations"));
+        let font = interface.map_or_else(String::new, |s| s.string("font-name").into());
+        let font = Font::read(&font);
+        session.fonts = font.families();
         session.look = Look {
             high_contrast: on("High Contrast"),
-            text_scale: interface.map_or(1.0, |s| s.double(SCALE)) as f32,
+            text_scale: font.scale(interface.map_or(1.0, |s| s.double(SCALE)) as f32),
             still: animated.is_some_and(|s| !s.boolean("enable-animations")),
         };
         session.access = SWITCHES

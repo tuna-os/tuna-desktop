@@ -355,6 +355,8 @@ pub struct Session {
     pub on_banner: bool,
     /// How the user wants everything to look.
     pub look: adw::shell::Look,
+    /// The fonts to look for, best first.
+    pub fonts: String,
     /// The switches of the accessibility menu, and whether the top bar has its button.
     pub access: Vec<Access>,
     pub access_shown: bool,

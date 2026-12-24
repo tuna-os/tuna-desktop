@@ -654,6 +654,7 @@ pub fn run() {
     // Runs on the session thread, after every change.
     let asked = RefCell::new(None);
     let looked = Cell::new(shell::Look::default());
+    let fonts = RefCell::new(adw::FONTS.0.to_owned());
     let said = RefCell::new(None);
     let on_banner = Cell::new(false);
     let focused = Cell::new(0);
@@ -668,6 +669,11 @@ pub fn run() {
             banner.handle.resize(banner::size());
             osd.handle.resize(popups::osd_size());
             workspace.handle.resize(popups::osd_size());
+        }
+        if fonts.replace(s.fonts.clone()) != s.fonts {
+            let fonts = s.fonts.clone();
+            // For all surfaces.
+            bar.update(move |_, tx| tx.set_font_families(fonts, adw::FONTS.1));
         }
         // The compositor draws the lock screen; nothing of ours may cover it.
         let open = s.overview && !s.locked;

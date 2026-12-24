@@ -144,6 +144,7 @@ mod dialogs;
 mod displays;
 mod drag;
 mod extras;
+mod font;
 mod grid;
 /// The one function `brightness_service` needs from the GTK shell's `fd_watch.rs`.
 mod fd_watch {
