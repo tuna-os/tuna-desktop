@@ -225,7 +225,8 @@ passes; until it has passed them, they are no evidence.
   call in any compositor log (`D-HW-CURSOR-PLANE`).
 - `scripts/tuna-drm-smoke` runs its pointer-settings session and its hot-corner
   sessions at scale 1.25 again with the flag. These require the thread and the
-  reported planes, not a plane in use.
+  reported planes, none refused, and no refused plane call in their logs, not a
+  plane in use. Their logs and states go under `hw-cursor/`.
 - `D-CURSOR-PLANE-LANES` is written by the `parity-ledger` job, the one place
   that has both lanes' artifacts, only when every gate of these passes passed
   (`scripts/lib/drm_hw_cursor.py`).

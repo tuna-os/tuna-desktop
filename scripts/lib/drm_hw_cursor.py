@@ -2,15 +2,18 @@
 """The flag-on pass of the DRM pointer proofs (#1931, ADR 0015 slice (d)(ii)).
 
 Usage: drm_hw_cursor.py check PID STATE
+       drm_hw_cursor.py refusals LOG
        drm_hw_cursor.py combine OUTPUT DUAL DOCK SMOKE
 
 The proofs run once without TUNA_HW_CURSOR and again with it set to 1. The
 second pass must not pass for having silently drawn the cursor itself:
 `check` fails unless the compositor PID has a `tuna-input` thread and its
-state file STATE lists `cursor_planes` (tuna-drm-smoke's sessions, which
-do not require a plane in use: some run at a fractional scale, where the
-cursor stays composited). The two multi-output proofs call `problems`
-themselves and require a plane in use.
+state file STATE lists `cursor_planes`, none refused (tuna-drm-smoke's
+sessions, which do not require a plane in use: some run at a fractional
+scale, where the cursor stays composited). `refusals` fails if the
+compositor log LOG has a refused plane call, which `check`, run as a
+session starts, would not see. The two multi-output proofs call `problems`
+and `refusals` themselves and require a plane in use.
 
 `combine` writes the D-CURSOR-PLANE-LANES line to OUTPUT from the three
 passes' own assertions files (tuna-drm-dual, tuna-dock-monitors-proof,
@@ -69,6 +72,8 @@ def problems(threads, state, in_use=True, connector=None):
     planes = state.get("cursor_planes")
     if not planes:
         return found + ["the state file has no cursor_planes"]
+    if any(plane["fallback"] == "refused" for plane in planes):
+        found.append(f"a cursor plane was refused: {json.dumps(planes)}")
     if in_use and not any(plane["in_use"] and connector in (None, plane["connector"]) for plane in planes):
         where = f" on {connector}" if connector else ""
         found.append(f"no cursor plane is in use{where}: {json.dumps(planes)}")
@@ -103,7 +108,7 @@ def combine(output, paths):
     out.parent.mkdir(parents=True, exist_ok=True)
     out.write_text(f"{LANES_GATE} pass with {FLAG}=1 every gate of tuna-drm-dual and tuna-dock-monitors-proof, "
                    "and drm-smoke's hot-corner and pointer-settings sessions, passed on vkms with a tuna-input "
-                   "thread and cursor planes; both multi-output proofs had a plane in use\n")
+                   "thread, cursor planes and no refused plane call; both multi-output proofs had a plane in use\n")
 
 
 def main():
@@ -112,6 +117,10 @@ def main():
         found = problems(thread_names(sys.argv[2]), state, in_use=False)
         if found:
             raise SystemExit(f"drm_hw_cursor: {'; '.join(found)}")
+    elif len(sys.argv) == 3 and sys.argv[1] == "refusals":
+        refused = refusals(Path(sys.argv[2]).read_text(errors="replace"))
+        if refused:
+            raise SystemExit(f"drm_hw_cursor: {refused[0]}")
     elif len(sys.argv) >= 3 and sys.argv[1] == "combine":
         combine(sys.argv[2], sys.argv[3:])
     else:

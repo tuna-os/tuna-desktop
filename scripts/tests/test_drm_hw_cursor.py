@@ -5,6 +5,7 @@ that keeps such a pass from passing vacuously, the cursor planes its vkms
 devices need, and the D-CURSOR-PLANE-LANES gate made of all the passes.
 """
 from pathlib import Path
+import re
 import subprocess
 import sys
 import tempfile
@@ -60,6 +61,26 @@ class CheckTest(unittest.TestCase):
     def test_a_refused_plane_call_is_found_in_the_log(self):
         self.assertEqual(hw.refusals(f"x\n{REFUSAL}\ny\n"), [REFUSAL])
         self.assertEqual(hw.refusals("tuna-compositor: drm: output Virtual-1\n"), [])
+
+    def test_a_refused_plane_in_the_state_fails_without_requiring_use(self):
+        state = planes(("Virtual-1", False))
+        state["cursor_planes"][0]["fallback"] = "refused"
+        found = hw.problems(THREADS, state, in_use=False)
+        self.assertTrue(found and "refused" in found[0], found)
+
+    def test_the_refusals_command_fails_on_a_refused_or_missing_log(self):
+        with tempfile.TemporaryDirectory() as directory:
+            log = Path(directory, "compositor.log")
+            def run():
+                return subprocess.run([sys.executable, str(HELPER), "refusals", str(log)],
+                                      capture_output=True, text=True)
+            self.assertEqual(run().returncode, 1, "a log that was never written")
+            log.write_text("tuna-compositor: drm: output Virtual-1\n")
+            self.assertEqual(run().returncode, 0)
+            log.write_text(f"x\n{REFUSAL}\n")
+            refused = run()
+            self.assertEqual(refused.returncode, 1)
+            self.assertIn(REFUSAL, refused.stderr)
 
     def test_thread_names_reads_each_task(self):
         with tempfile.TemporaryDirectory() as proc:
@@ -135,6 +156,39 @@ class CiWiringTest(unittest.TestCase):
         self.assertIn("--assertions ledger-in/hw-cursor-lanes/assertions.txt", ci)
         self.assertNotIn("--assertions ledger-in/hotplug/dock-monitors-hw-cursor", ci)
         self.assertNotIn("--assertions ledger-in/drm-smoke/dual-hw-cursor", ci)
+
+
+class SmokeWiringTest(unittest.TestCase):
+    """tuna-drm-smoke's two passes of the pointer and hot-corner sessions."""
+
+    SMOKE = (ROOT / "scripts/tuna-drm-smoke").read_text()
+
+    def between(self, start, end):
+        begin = self.SMOKE.index(start)
+        return self.SMOKE[begin:self.SMOKE.index(end, begin)]
+
+    def test_every_flag_on_session_fails_on_a_refused_plane(self):
+        pointer = self.between('for pointer_hw in "" 1; do', "\ndone\nASSERTIONS=")
+        self.assertIn('hw_cursor_refusals D-POINTER-SETTINGS "$POINTER_LOG"', pointer)
+        corners = self.between("\ncorner_hw=1\n", 'corner_hw=""')
+        for gate in ("D-HOT-CORNER", "D-HOT-CORNER-RTL"):
+            refusals = corners.index(f'hw_cursor_refusals {gate} "$CORNER_LOG"')
+            self.assertLess(refusals, corners.index(f"pass {gate} "))
+
+    def test_the_second_pass_overwrites_none_of_the_firsts_evidence(self):
+        """What both passes write is named after the pass's directory."""
+        shared = {  # pipes, and the XDG directories: not evidence
+            "pointer-emulator.fifo", "corner-emulator.fifo", "state", "state-corner", "data",
+            "seatd.log",  # only read
+        }
+        for body in (self.between('for pointer_hw in "" 1; do', "\ndone\nASSERTIONS="),
+                     self.between("\ncorner_run() {", "\n}\n")):
+            fixed = set(re.findall(r"\$ARTIFACTS/([A-Za-z0-9_.-]+)", body))
+            self.assertEqual(fixed - shared - {"hw-cursor"}, set())
+        corners = self.between("\ncorner_hw=1\n", 'corner_hw=""')
+        for name in ('corner_out="$ARTIFACTS/hw-cursor"', 'CORNER_LOG="$corner_out/',
+                     'CORNER_CLIENT_LOG="$corner_out/'):
+            self.assertIn(name, corners)
 
 
 if __name__ == "__main__":
