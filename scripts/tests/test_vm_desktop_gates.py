@@ -1,7 +1,8 @@
 """Harness logic of the installed desktop gates (V-CURSOR, V-APP-POPOVER,
 V-WINDOW-BUTTONS, V-MINIMIZE-ANIMATION, V-MOTION-POLICY, V-TRAY, V-A11Y-CLIENT,
 V-A11Y-RESTART, V-A11Y-FOCUS, V-NIGHT-LIGHT, V-BACKGROUND-COLORS,
-V-BACKGROUND-PLACEMENT, V-BACKGROUND-SLIDESHOW, V-CLOSE-DIALOG, V-XWAYLAND, V-MULTI-OUTPUT).
+V-BACKGROUND-PLACEMENT, V-BACKGROUND-SLIDESHOW, V-BACKGROUND-CLOCK-STEP,
+V-CLOSE-DIALOG, V-XWAYLAND, V-MULTI-OUTPUT).
 
 Synthetic compositor snapshots and fake guest transports only: no guest, GTK
 or framebuffer qualification; the marlin-vm lane proves the gates.
@@ -1054,6 +1055,192 @@ class GuestWallpaper(unittest.TestCase):
         source = (ROOT / "packaging" / "marlin" / "vm-lane" / "tuna-vm-desktop-gates").read_text()
         self.assertIn('elif action == "gates-wallpaper":', source)
         self.assertIn('wallpaper("stop", key)', source)
+
+
+class ClockStepDesktop(PictureDesktop):
+    """The guest for V-BACKGROUND-CLOCK-STEP: its wall clock can be stepped
+    while the lane's own clock goes on."""
+
+    def __init__(self, now, quirk=None):
+        super().__init__(now, quirk)
+        self.offset, self.stepped_at, self.steps = 0, None, []
+
+    def clock(self):
+        return super().clock() + self.offset
+
+    def run(self, action, *args, timeout=30):
+        if action == "gates-wallpaper" and args[0] == "step-slideshow":
+            self.start = int(self.clock())
+            if self.quirk == "boundary-near":
+                self.start -= gates.STEP_STATIC_SECONDS - 3
+            return {"uri": "file:///run/fixture/step.xml", "start": self.start}
+        if action != "gates-clock":
+            return super().run(action, *args, timeout=timeout)
+        self.steps.append(args[0])
+        before = self.clock()
+        if args[0] == "step":
+            if self.quirk == "no-set-time":
+                return {"gates_error": "PermissionError: clock_settime"}
+            self.offset, self.stepped_at = int(args[1]), self.now[0]
+        else:
+            assert args[0] == "restore", args
+            self.offset = 0
+        return {"before": before, "now": self.clock()}
+
+    def share(self):
+        seen = self.clock()
+        if self.quirk == "stale":
+            seen -= self.offset
+        if self.quirk == "slow" and self.offset and self.now[0] - self.stepped_at < 30:
+            seen -= self.offset
+        if self.quirk == "stale-after-restore" and self.stepped_at is not None and not self.offset:
+            return 1
+        static, blend = gates.STEP_STATIC_SECONDS, gates.BLEND_SECONDS
+        phase = (seen - self.start) % (2 * (static + blend))
+        if phase < static + blend:
+            return max(0, (phase - static) / blend)
+        return min(1, (2 * (static + blend) - phase) / blend)
+
+    def read_ppm(self, _path):
+        uri = self.settings["picture-uri"]
+        if not uri.endswith("/step.xml"):
+            return super().read_ppm(_path)
+        width, height = gates.WIDTH, gates.HEIGHT
+        share = self.share()
+        data = bytearray(bytes(MAGENTA) * (width * height))
+        if not (self.quirk == "fallback" and self.offset):
+            for x, y in gates.PICTURE_POINTS.values():
+                spot = self.placed(self.settings["picture-options"], x, y)
+                day, night = (gates.picture_color(which, *spot) for which in ("day.png", "night.svg"))
+                at = (y * width + x) * 3
+                data[at:at + 3] = bytes(round(a + (b - a) * share) for a, b in zip(day, night))
+        return width, height, bytes(data)
+
+
+class BackgroundClockStepGate(unittest.TestCase):
+    def run_gate(self, quirk=None):
+        now, records = [0.0], {}
+        desktop = ClockStepDesktop(now, quirk)
+
+        def sleep(seconds):
+            now[0] += seconds
+
+        def monotonic():
+            now[0] += 0.2
+            return now[0]
+        with tempfile.TemporaryDirectory() as out, mock.patch("time.sleep", sleep), \
+                mock.patch("time.monotonic", monotonic):
+            live = gates.Gates(desktop, desktop, out, lambda gate, ok, detail: records.__setitem__(gate, (ok, detail)),
+                               desktop.read_ppm)
+            live.gate("V-BACKGROUND-CLOCK-STEP", live.background_clock_step)
+            self.assertTrue(Path(out, "desktop-gates", "background-clock-step.json").exists())
+        # Pass or fail, the guest is as it was, its clock included.
+        self.assertEqual(desktop.settings, desktop.ORIGINAL)
+        self.assertEqual(desktop.workspace, 0)
+        self.assertIsNone(desktop.files)
+        self.assertEqual(desktop.offset, 0)
+        return desktop, *records["V-BACKGROUND-CLOCK-STEP"]
+
+    def test_the_gate_passes_long_before_the_slide_boundary(self):
+        desktop, ok, detail = self.run_gate()
+        self.assertTrue(ok, detail)
+        self.assertEqual(desktop.steps[0], "step")
+        self.assertIn("restore", desktop.steps)
+        self.assertLess(desktop.now[0], gates.STEP_STATIC_SECONDS / 2)
+
+    def test_the_gate_fails_on_each_fault_and_restores_the_clock(self):
+        for quirk, message in (("stale", "did not follow the clock stepped forward"),
+                               ("slow", "did not follow the clock stepped forward"),
+                               ("fallback", "did not follow the clock stepped forward"),
+                               ("stale-after-restore", "did not follow the clock put back"),
+                               ("boundary-near", "slide boundary"), ("no-set-time", "clock_settime")):
+            with self.subTest(quirk):
+                desktop, ok, detail = self.run_gate(quirk)
+                self.assertFalse(ok)
+                self.assertIn(message, detail)
+                # Too near the boundary the clock is never touched; else it is put back.
+                self.assertEqual("restore" in desktop.steps, quirk != "boundary-near")
+
+    def test_the_step_lands_in_the_night_slide_and_outlasts_the_deadline(self):
+        static, blend = gates.STEP_STATIC_SECONDS, gates.BLEND_SECONDS
+        self.assertGreater(gates.STEP_SECONDS, static + blend)
+        self.assertLess(gates.STEP_SECONDS + 60, 2 * static + blend)
+        self.assertGreater(static, 10 * gates.STEP_DEADLINE_SECONDS)
+
+    def test_the_gate_runs_after_the_slideshow(self):
+        at = gates.GATES.index("V-BACKGROUND-SLIDESHOW")
+        self.assertEqual(gates.GATES[at + 1], "V-BACKGROUND-CLOCK-STEP")
+        self.assertIn('gates.gate("V-BACKGROUND-CLOCK-STEP", gates.background_clock_step)',
+                      Path(gates.__file__).read_text())
+
+
+class GuestClockStep(unittest.TestCase):
+    KEY = "ab" * 16
+    BOOT = 500.0
+
+    def setUp(self):
+        self.guest = load_guest()
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.guest.RUNTIME = Path(directory.name)
+        self.guest.CLOCK_SAVED = Path(directory.name, "clock.json")
+        self.wall, self.calls = 10_000.0, []
+        self.active = {"chronyd.service"}
+
+        def run(argv, **kwargs):
+            self.assertEqual(argv[0], "systemctl")
+            verb, unit = argv[1], argv[-1]
+            if verb == "is-active":
+                return subprocess.CompletedProcess(argv, 0 if unit in self.active else 3)
+            self.calls.append((verb, unit))
+            (self.active.add if verb == "start" else self.active.discard)(unit)
+            return subprocess.CompletedProcess(argv, 0)
+
+        def settime(clock, value):
+            self.assertEqual(clock, time.CLOCK_REALTIME)
+            self.wall = value
+        for patch in (mock.patch.object(self.guest.subprocess, "run", run),
+                      mock.patch.object(self.guest.time, "time", lambda: self.wall),
+                      mock.patch.object(self.guest.time, "clock_gettime", lambda _clock: self.BOOT),
+                      mock.patch.object(self.guest.time, "clock_settime", settime)):
+            patch.start()
+            self.addCleanup(patch.stop)
+
+    def test_a_step_holds_off_time_sync_and_restore_puts_both_back(self):
+        value = self.guest.clock_step("step", "400")
+        self.assertEqual(value, {"before": 10_000.0, "now": 10_400.0})
+        self.assertEqual(self.active, set())
+        self.BOOT += 7  # time the guest really spent
+        value = self.guest.clock_step("restore")
+        self.assertEqual(value, {"before": 10_400.0, "now": 10_007.0})
+        self.assertEqual(self.active, {"chronyd.service"})
+        self.assertEqual(self.calls, [("stop", "chronyd.service"), ("start", "chronyd.service")])
+        # A second restore changes nothing.
+        self.wall = 20_000.0
+        self.assertEqual(self.guest.clock_step("restore"), {"before": 20_000.0, "now": 20_000.0})
+
+    def test_bad_steps_are_refused(self):
+        for args in (("step", "0"), ("step", "3601"), ("step", "-400"), ("step",), ("sleep",)):
+            with self.subTest(args=args), self.assertRaises((ValueError, TypeError)):
+                self.guest.clock_step(*args)
+        self.assertEqual((self.wall, self.calls), (10_000.0, []))
+        self.guest.clock_step("step", "400")
+        with self.assertRaises(RuntimeError):  # the saved offset is the true one
+            self.guest.clock_step("step", "400")
+        self.assertEqual(self.wall, 10_400.0)
+
+    def test_the_step_slideshow_has_long_slides_and_may_be_set(self):
+        self.guest.wallpaper("start", self.KEY)
+        show = self.guest.wallpaper("step-slideshow", self.KEY)
+        root = ElementTree.parse(show["uri"].removeprefix("file://")).getroot()
+        slides = [float(e.find("duration").text) for e in root if e.tag != "starttime"]
+        self.assertEqual(slides, [gates.STEP_STATIC_SECONDS, gates.BLEND_SECONDS] * 2)
+        self.assertTrue(self.guest.PICTURE_URI.fullmatch(show["uri"]))
+
+    def test_the_probe_serves_the_action_and_its_stop_restores_the_clock(self):
+        source = (ROOT / "packaging" / "marlin" / "vm-lane" / "tuna-vm-desktop-gates").read_text()
+        self.assertIn('elif action == "gates-clock":', source)
+        self.assertIn('clock_step("restore")', source)
 
 
 class GuestStockBackground(unittest.TestCase):
