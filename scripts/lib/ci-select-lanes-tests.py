@@ -469,6 +469,7 @@ class Selection(unittest.TestCase):
         self.assertEqual(pr("scripts/lib/vm_lock_smartcard.py"), ["arch-package", "marlin-vm"])
         self.assertEqual(pr("scripts/lib/vm_lock_keyring.py"), ["arch-package", "marlin-vm"])
         self.assertEqual(pr("scripts/lib/vm_lock_user_switch.py"), ["arch-package", "marlin-vm"])
+        self.assertEqual(pr("scripts/lib/vm_lock_second_user.py"), ["arch-package", "marlin-vm"])
         # The fprintd mock serves the nested lock proof and V-LOCK-FPRINT,
         # whichever lanes the rotation would pick.
         for run in range(len(m.ROTATION)):
@@ -1169,6 +1170,14 @@ class Selection(unittest.TestCase):
             for path in ("scripts/lib/drm_frame_cost.py", "scripts/tests/test_drm_frame_cost.py",
                          "scripts/tuna-drm-cost"):
                 self.assertEqual(pr(path, run=run), ["drm-smoke", "arch-package", "marlin-vm"], (path, run))
+
+    def test_small_damage_gate_inputs_run_drm_smoke(self):
+        # D-SMALL-DAMAGE's client, judge and unit tests run nowhere else.
+        for run in range(len(m.ROTATION)):
+            for path in ("crates/compositor/examples/tuna-small-damage-client.rs",
+                         "scripts/lib/drm_small_damage.py",
+                         "scripts/tests/test_drm_small_damage.py"):
+                self.assertIn("drm-smoke", pr(path, run=run), (path, run))
 
     def test_vrr_always_runs_drm_smoke(self):
         # #2659: D-VRR is the only session with it.

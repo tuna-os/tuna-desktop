@@ -590,6 +590,7 @@ jobs:
       - run: python3 scripts/tests/test_vm_lock_smartcard.py
       - run: python3 scripts/tests/test_vm_lock_keyring.py
       - run: python3 scripts/tests/test_vm_lock_user_switch.py
+      - run: python3 scripts/tests/test_vm_lock_second_user.py
       - run: python3 scripts/tests/test_vm_retention.py
       - run: python3 scripts/tests/test_vm_multitasking.py
       - run: python3 scripts/tests/test_vm_app_integration.py
@@ -1225,6 +1226,7 @@ jobs:
       - run: python3 scripts/tests/test_drm_dual.py
       - run: python3 scripts/tests/test_drm_hw_cursor.py
       - run: python3 scripts/tests/test_drm_frame_cost.py
+      - run: python3 scripts/tests/test_drm_small_damage.py
       - run: python3 scripts/tests/test_drm_input_startup.py
       - run: scripts/ci-install-vkms
       # Installer/helper qualification above deliberately uses the merge ref.
