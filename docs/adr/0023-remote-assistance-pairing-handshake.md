@@ -13,9 +13,9 @@
   [design](../design/remote-assist.md)
 
 Delivery step 1, the handshake library in `crates/assist`, and step 2, the signing method in
-`tuna-identityd`, are built. Step 3, the LAN service, ships in parts, and only 3a, the transport
-library in `crates/assisted`, is built: nothing is installed or visible to a user, and with no
-`tuna-assisted` binary the signing method refuses every caller. The
+`tuna-identityd`, are built. Step 3, the LAN service, ships in parts, and only the libraries in
+`crates/assisted` are built, the transport (3a) and mDNS discovery (3b-i): nothing is installed or
+visible to a user, and with no `tuna-assisted` binary the signing method refuses every caller. The
 review was done by Claude at the maintainer's request; it is [not an independent audit by a
 person](#security-review). Facts about crates and specifications were read on 2026-12-23 from
 crates.io, the published crate source, the RFC Editor, the IETF datatracker and the Arch, Fedora and
@@ -316,13 +316,17 @@ configuration.
    installs `tuna-assisted`. Its code needs a security review before it merges.
    Tests: the exact signed bytes, bad lengths and
    roles, a refused caller, and no overlap with binding signatures.
-3. **The `tuna-assisted` service** with LAN discovery, in three parts. Each needs its own security
+3. **The `tuna-assisted` service** with LAN discovery, in four parts. Each needs its own security
    review before it merges.
    - **3a. The transport**, a library in `crates/assisted` (built; not installed). Tests: a pairing
      and a wrong code over loopback, message 1 as early data is not read, the limits, a new helper
      endpoint key in each run, relay URLs and addresses outside the local subnets dropped, the cap
      on hosts, and the warning for one identifier with two endpoint keys.
-   - **3b. mDNS discovery and the service**, with `org.tunaos.Assist1` and signing through
+   - **3b-i. mDNS discovery**, library code in `crates/assisted` (built; not installed). Tests,
+     with no multicast: the user data and its strict parsing, events into the host list (removal
+     and a copied identifier included), the service name and advertise settings, and that
+     announcing stops in each ended state. They do not show what reaches a network.
+   - **3b-ii. The service**, with `org.tunaos.Assist1`, the local subnets and signing through
      `tuna-identityd`.
    - **3c. Installation and the proof on an isolated network**: two instances pair and a wrong code
      does not. A packet capture shows no relay, unicast DNS or gateway traffic, only requirement 6's
@@ -339,6 +343,20 @@ configuration.
 - **Early data.** A server connection taken after its handshake does not say which streams began
   as early data. The host relies on never taking a connection before then: the data of a replayed
   handshake is never read.
+
+### Limits of step 3b-i
+
+- **Its tests use no multicast.** They do not show what a host or helper sends on a network. Step
+  3c's capture must check that.
+- **A host queries too.** The mDNS crate sends queries for the service name whether or not it
+  advertises, so a waiting host does as well as announce.
+- **No goodbye.** Stopping drops the crate's sockets without a last packet, so a helper keeps the
+  host listed until the crate's own expiry.
+- **Events can be lost.** The crate drops events that are not read in time, removals included. A
+  stale host then stays listed, and a pairing with it fails.
+- **The list is bounded.** A helper remembers 64 announcements and ignores further ones, so a
+  flood on the LAN can keep the real host out. This is denial of help, as in the accepted
+  trade-off.
 
 ## Consequences
 

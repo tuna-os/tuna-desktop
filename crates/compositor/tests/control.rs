@@ -7,7 +7,7 @@ use std::time::Duration;
 use tuna_compositor::control::{
     ControlConn, ControlError, ControlHub, ControlServer, Emitted, Handled, Session,
 };
-use tuna_compositor::state::{system_millis, StateModel, TokenStore, MAX_CHANGE_LOG};
+use tuna_compositor::state::{system_millis, StateModel, TokenStore, WindowUpdate, MAX_CHANGE_LOG};
 use tuna_compositor::SEAT_NAME;
 use tuna_shell_control::{
     decode_frame, encode_frame, ActivationToken, CommandKind, CommandStatus, DecodeError,
@@ -398,6 +398,68 @@ fn activation_token_live_store_allows_once_then_denies_replay() {
     };
     assert!(matches!(status, CommandStatus::Denied { .. }));
     assert_eq!(model.focused(), Some(id));
+}
+
+/// meta_window_activate switches to the window's workspace. Without that
+/// the focus is stranded on a hidden window and the compositor's next tick
+/// hands it back to the active workspace (#2840).
+#[test]
+fn activation_switches_to_the_window_workspace() {
+    let mut model = StateModel::new();
+    let away = model.insert("away", None, 0);
+    let sticky = model.insert("sticky", None, 0);
+    model.update(
+        sticky,
+        WindowUpdate {
+            on_all_workspaces: Some(true),
+            ..WindowUpdate::default()
+        },
+    );
+    model.insert("here", None, 1);
+    assert!(model.set_active_workspace(1));
+
+    let store = std::rc::Rc::new(TokenStore::new());
+    let (conn, mut client) = pair();
+    client_write(&mut client, &hello_current());
+    let validate = store.clone().validator("seat0".to_owned());
+    let mut session = Session::handshake_with(
+        conn,
+        &model,
+        move |token: &ActivationToken, app_id: Option<&str>| validate(&token.0, app_id),
+        std::rc::Rc::new(store.clone().minter("seat0".to_owned())),
+        std::rc::Rc::new(std::cell::Cell::new(false)),
+        std::rc::Rc::new(std::cell::Cell::new(false)),
+    )
+    .unwrap();
+    let mut activate = |model: &mut StateModel, request: u64, window: u64| {
+        let token = store.issue("activate", "seat0", None, system_millis());
+        client_write(
+            &mut client,
+            &Message::Command {
+                id: request,
+                kind: CommandKind::ActivateWindow {
+                    window,
+                    token: ActivationToken::new(token),
+                },
+            },
+        );
+        assert_eq!(
+            session.handle_next(model).unwrap(),
+            Handled::CommandResult {
+                id: request,
+                applied: true
+            }
+        );
+    };
+
+    // A window shown on every workspace is already here.
+    activate(&mut model, 1, sticky);
+    assert_eq!(model.active_workspace(), 1);
+    assert_eq!(model.focused(), Some(sticky));
+
+    activate(&mut model, 2, away);
+    assert_eq!(model.active_workspace(), 0);
+    assert_eq!(model.focused(), Some(away));
 }
 
 #[test]

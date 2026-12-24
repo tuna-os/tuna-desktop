@@ -17,7 +17,10 @@
 //!   (`tint`, `tint_color`) and a blur of its own (`blur_radius`), how the
 //!   lens fades (`falloff`), splits colours (`rgb_fringing`) and magnifies
 //!   the backdrop (`backdrop_zoom`), those three sent as the
-//!   `refraction_sampling` feature, with
+//!   `refraction_sampling` feature, and how
+//!   its glass is lit (`gloss`, `fresnel_*`, `specular_strength`,
+//!   `edge_shadow`, `edge_glow`, `shadow`), sent as the
+//!   `refraction_lighting` feature, all with
 //!   the extension's defaults. Its other parameters are ignored, and wave
 //!   is not drawn, as its animation would repaint continuously
 //!   (docs/dock-and-blur.md). A pipeline the part names that does not exist is
@@ -28,6 +31,7 @@
 //!   sigma (`migrate_dynamic_blur_pipelines`).
 
 use gio::prelude::*;
+use tuna_shell_control::features::refraction_lighting::GlassLighting;
 use tuna_shell_control::features::refraction_sampling::GlassSampling;
 use tuna_shell_control::{BlurEffects, BlurRefraction};
 
@@ -54,6 +58,9 @@ pub struct PipelineBlur {
     /// Where the refraction looks up the backdrop, for the
     /// `refraction_sampling` feature; neutral without one.
     pub sampling: GlassSampling,
+    /// How the refraction lights the glass, for the `refraction_lighting`
+    /// feature; unlit without one.
+    pub lighting: GlassLighting,
     /// The pipeline's other effects, which Tuna does not draw.
     pub undrawn: Vec<String>,
 }
@@ -125,6 +132,7 @@ pub fn pipeline_blur(pipelines: &glib::Variant, id: &str) -> Option<PipelineBlur
     let mut undrawn = Vec::new();
     let mut effects_out = BlurEffects::NEUTRAL;
     let mut sampling = GlassSampling::NEUTRAL;
+    let mut lighting = GlassLighting::NEUTRAL;
     let (mut has_color, mut has_noise, mut has_luminosity) = (false, false, false);
     // The first refraction effect's `blur_radius`.
     let mut glass_blur = None;
@@ -200,6 +208,21 @@ pub fn pipeline_blur(pipelines: &glib::Variant, id: &str) -> Option<PipelineBlur
                     rgb_fringing_milli: milli(or("rgb_fringing", 0.13), 1.0),
                     backdrop_zoom_milli: milli(or("backdrop_zoom", 1.0).max(0.1), 4.0),
                 };
+                lighting = GlassLighting {
+                    gloss_milli: milli(or("gloss", 1.0), 1.0),
+                    fresnel_angle_millideg: (or("fresnel_angle", 0.0).clamp(-180.0, 180.0) * 1000.0)
+                        .round() as i32,
+                    fresnel_width_milli: milli(or("fresnel_width", 1.5).max(0.5), 6.0),
+                    fresnel_two_sided: params
+                        .as_ref()
+                        .and_then(|p| p.lookup_value("fresnel_two_sided", None))
+                        .and_then(|v| v.get::<bool>())
+                        .unwrap_or(true),
+                    specular_strength_milli: milli(or("specular_strength", 0.1), 1.0),
+                    edge_shadow_milli: milli(or("edge_shadow", 0.7), 1.0),
+                    edge_glow_milli: milli(or("edge_glow", 0.5), 1.0),
+                    shadow_milli: milli(or("shadow", 0.3), 1.0),
+                };
                 continue;
             }
             _ => {}
@@ -222,6 +245,7 @@ pub fn pipeline_blur(pipelines: &glib::Variant, id: &str) -> Option<PipelineBlur
         brightness,
         effects: effects_out,
         sampling,
+        lighting,
         undrawn,
     })
 }
@@ -335,6 +359,60 @@ mod tests {
         SettingsFixture::new(include_str!(
             "../../../share/glib-2.0/schemas/org.tuna.shell.gschema.xml"
         ))
+    }
+
+    #[test]
+    fn a_refractions_lighting_takes_the_extensions_defaults_and_bounds() {
+        let lighting = |params: &str| {
+            pipeline_blur(&pipeline_of(&[("refraction", params)]), "p")
+                .unwrap()
+                .lighting
+        };
+        let defaults = GlassLighting {
+            gloss_milli: 1000,
+            fresnel_angle_millideg: 0,
+            fresnel_width_milli: 1500,
+            fresnel_two_sided: true,
+            specular_strength_milli: 100,
+            edge_shadow_milli: 700,
+            edge_glow_milli: 500,
+            shadow_milli: 300,
+        };
+        assert_eq!(lighting("{'tint': <0>}"), defaults);
+        assert_eq!(
+            lighting("{'gloss': <0.25>, 'fresnel_angle': <-90>, 'fresnel_width': <3.0>, 'fresnel_two_sided': <false>, 'specular_strength': <0.5>, 'edge_shadow': <0>, 'edge_glow': <1>, 'shadow': <0.2>}"),
+            GlassLighting {
+                gloss_milli: 250,
+                fresnel_angle_millideg: -90_000,
+                fresnel_width_milli: 3000,
+                fresnel_two_sided: false,
+                specular_strength_milli: 500,
+                edge_shadow_milli: 0,
+                edge_glow_milli: 1000,
+                shadow_milli: 200,
+            }
+        );
+        let low = lighting("{'gloss': <-1>, 'fresnel_angle': <-500>, 'fresnel_width': <0.0>}");
+        assert_eq!(
+            (
+                low.gloss_milli,
+                low.fresnel_angle_millideg,
+                low.fresnel_width_milli
+            ),
+            (0, -180_000, 500)
+        );
+        let high = lighting("{'shadow': <9>, 'fresnel_angle': <500>, 'fresnel_width': <60>}");
+        assert_eq!(
+            (
+                high.shadow_milli,
+                high.fresnel_angle_millideg,
+                high.fresnel_width_milli
+            ),
+            (1000, 180_000, 6000)
+        );
+        // Without a refraction, nothing is lit.
+        let none = pipeline_blur(&pipeline_of(&[("noise", "{'noise': <0.1>}")]), "p").unwrap();
+        assert_eq!(none.lighting, GlassLighting::NEUTRAL);
     }
 
     #[test]

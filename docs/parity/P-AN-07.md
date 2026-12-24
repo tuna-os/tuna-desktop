@@ -88,6 +88,8 @@ They are fades, so Reduced Motion keeps them, animations off lands at once and t
 What fades out takes no pointer input, keyboard selection or Enter, the old result tiles stay until the fade ends and are then dropped, and closing the overview mid-fade restores both.
 `the_search_fades_match_the_gnome_51_capture` holds the results' opacity, both ways, and the app display's fade-out to the capture within one byte level;
 G-SEARCH-FADE traces both fades and their settle on the frozen proof clock, with Reduced Motion and animations off.
+The capture clears its search on the window picker, where the app display is not visible, so the grid's fade back in follows `overviewControls.js` `_onSearchChanged` (gnome-shell 51.0), not a measured frame.
+GNOME 51 shows a session's first search without a fade (its search controller starts opaque); Tuna fades every search in.
 
 Show Apps slides the app grid's content up from below the screen and back down (`crates/shell-gtk/src/grid_slide.rs`, `overviewControls.js` `_getAppDisplayBoxForState`), 250 ms ease-out-sine on `crate::anim_clock`, beside the content's own fade, which keeps its 400 ms timing.
 The travel is from the grid's place to the bottom of the monitor (568 px at 1280x800, GNOME's y=232 to y=800);

@@ -727,18 +727,24 @@ def hda_sink_problems(sink):
     return problems
 
 
+def capture_problems(name, case, defaults):
+    """A monitor capture of the default sink, over its whole window."""
+    problems, pcm = [], case["pcm"]
+    if [case["sink"]] != defaults:
+        problems.append(f"{name}: captured {case['sink']}, not the default sink {defaults}")
+    if pcm["bytes"] < pcm["expected_bytes"] * 0.9:
+        problems.append(f"{name}: the capture is too short, {pcm['bytes']} of {pcm['expected_bytes']} bytes")
+    return problems
+
+
 def sound_feedback_problems(identity, positive, control):
     """The dialog sounds with the module and not without it, on the same real
     sink, backend and capture window."""
     problems = sound_identity_problems(identity)
     for name, case in (("positive", positive), ("control", control)):
-        pcm = case["pcm"]
         if case["shown"] is not True:
             problems.append(f"{name}: the dialog was not shown")
-        if [case["sink"]] != identity["sink"]["defaults"]:
-            problems.append(f"{name}: captured {case['sink']}, not the default sink {identity['sink']['defaults']}")
-        if pcm["bytes"] < pcm["expected_bytes"] * 0.9:
-            problems.append(f"{name}: the capture is too short, {pcm['bytes']} of {pcm['expected_bytes']} bytes")
+        problems += capture_problems(name, case, identity["sink"]["defaults"])
     if positive["backend"] != control["backend"]:
         problems.append(f"the cases' backends differ: {positive['backend']} and {control['backend']}")
     if identity["module"]["realpath"] not in positive["module_maps"]:

@@ -209,8 +209,8 @@ class Selection(unittest.TestCase):
                              ["desktop-proofs", "gtk-shell"])
 
     def test_the_measured_overview_transitions_reference_runs_what_reads_it(self):
-        # The distiller's lane. The compositor tests that embed it (P-AN-07)
-        # run in check, on every pull request.
+        # The distiller's lane. The compositor and shell-gtk tests that embed
+        # it (P-AN-07) run in check, on every pull request.
         self.assertIn("check", m.WORKFLOW_ALWAYS_ON_JOBS)
         for run in (0, 4):
             self.assertEqual(pr("tests/gnome-reference/overview-transitions-reference.json", run=run),
@@ -470,6 +470,7 @@ class Selection(unittest.TestCase):
         self.assertEqual(pr("scripts/lib/vm_notify_lock.py"), ["arch-package", "marlin-vm"])
         self.assertEqual(pr("scripts/lib/vm_notify_app.py"), ["arch-package", "marlin-vm"])
         self.assertEqual(pr("scripts/lib/vm_notify_persist.py"), ["arch-package", "marlin-vm"])
+        self.assertEqual(pr("scripts/lib/vm_notify_sound.py"), ["arch-package", "marlin-vm"])
         self.assertEqual(pr("scripts/lib/vm_usb_protection.py"), ["arch-package", "marlin-vm"])
         self.assertEqual(pr("scripts/lib/vm_removable_media.py"), ["arch-package", "marlin-vm"])
         self.assertEqual(pr("scripts/lib/vm_mount_handler.py"), ["arch-package", "marlin-vm"])

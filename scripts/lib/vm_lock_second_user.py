@@ -179,7 +179,7 @@ def run(qmp, agent, evidence, record, switch_user, second_switch_user, password_
     """
     report = {"fixture": None, "start": None, "samples": [], "inputs": [], "stop": None, "error": None,
               "recovery": []}
-    begun, forced = time.monotonic(), []
+    begun, forced, after_removal = time.monotonic(), [], []
 
     def save():
         with open(os.path.join(evidence, "lock-second-user.json"), "w") as stream:
@@ -292,17 +292,22 @@ def run(qmp, agent, evidence, record, switch_user, second_switch_user, password_
         hold("left", lambda value: back(value, identity) and second_locked(value),
              "the second user's session was not left locked behind the first one")
 
-    def recover():
+    def recover(removed):
         """The first session active, unlocked and lit, whatever happened:
         logind activates it, the lock screen takes the password, and only then
-        logind unlocks it. Escape closes a menu a failed run left open."""
+        logind unlocks it. Escape closes a menu a failed run left open.
+
+        Every activation and logind unlock is `forced`, which fails the gate,
+        except an activation once the second account is `removed`: ending its
+        session may bring the login window forward, so that is only recorded."""
         identity = report["start"]["sessions"][0]["id"]
         ways = ["password", "unlock"]
         deadline, tried = time.monotonic() + RECOVER_TIMEOUT, None
         while True:
             now, value = time.monotonic(), guest("userswitch-observe")
             seat, dark = value["seat_active"]["id"], value["power_save_mode"] not in (0, None)
-            report["recovery"].append({"seat": seat, "locked": value["locked"], "dark": dark})
+            report["recovery"].append({"phase": "after-removal" if removed else "before-removal",
+                                       "seat": seat, "locked": value["locked"], "dark": dark})
             if seat == identity and value["locked"] is False and not dark:
                 if report["error"]:
                     press("esc")
@@ -310,8 +315,9 @@ def run(qmp, agent, evidence, record, switch_user, second_switch_user, password_
             if now >= deadline:
                 raise RuntimeError(f"the first session did not come back after {GATE}: {report['recovery'][-1]}")
             if seat != identity:
-                if "activate" not in forced:
-                    forced.append("activate")
+                activations = after_removal if removed else forced
+                if "activate" not in activations:
+                    activations.append("activate")
                 guest("userswitch-activate")
                 time.sleep(POLL)
             elif value["locked"] and ways and (tried is None or now - tried >= RECOVER_TIMEOUT / 4):
@@ -342,18 +348,18 @@ def run(qmp, agent, evidence, record, switch_user, second_switch_user, password_
             if guest("seconduser-stop")["removed"] is not True:
                 raise RuntimeError("the second account was not removed")
         if report["start"] is not None:
-            attempt(recover)
+            attempt(lambda: recover(False))
         attempt(remove)
         if report["start"] is not None:
-            # Ending the second session must leave the first one as it was.
-            attempt(recover)
+            # Ending the second session must not leave the first one locked.
+            attempt(lambda: recover(True))
             try:
                 stop = guest("userswitch-stop")
             except CAUGHT as caught:
                 stop = {"restored": False, "errors": [f"{type(caught).__name__}: {caught}"], "failures": None}
         errors += stop["errors"]
         report["stop"] = stop | {"restored": stop["restored"] is True and not errors, "errors": errors,
-                                 "forced": forced}
+                                 "forced": forced, "after_removal": after_removal}
 
     try:
         report["fixture"] = guest("seconduser-start")

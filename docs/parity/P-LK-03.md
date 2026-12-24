@@ -8,6 +8,7 @@
 
 **Tests:**
 
+- proof:G-GREETER-ENTRY-DOTS
 - proof:G-GREETER-READY
 - proof:G-GREETER-USER-LIST
 - proof:G-GREETER-USER-SESSION

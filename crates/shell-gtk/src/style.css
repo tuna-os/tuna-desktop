@@ -995,8 +995,7 @@ window.tuna-banners {
   font-size: 0.818em;
 }
 
-/* The header's round buttons: expand (banners) and close. Expanded, the
-   expand arrow turns over (messageList.js rotates it 180 degrees). */
+/* The header's round buttons: expand (banners) and close. */
 .message-expand-button,
 .message-close-button {
   min-width: 28px;
@@ -1011,10 +1010,6 @@ window.tuna-banners {
 .message-expand-button:hover,
 .message-close-button:hover {
   background-color: rgba(255, 255, 255, 0.25);
-}
-
-.message.expanded .message-expand-button image {
-  -gtk-icon-transform: rotate(180deg);
 }
 
 .message-content {
@@ -1350,6 +1345,23 @@ window.tuna-audio-device-selection {
   outline: none;
   box-shadow: inset 0 0 0 2px rgb(121, 160, 208);
   background-color: rgba(121, 160, 208, 0.12);
+}
+
+/* The mount dialogs keep the card's spacing in margins: GTK's AT-SPI
+   extents leave out every ancestor's padding, which put the buttons of
+   V-ENCRYPTED-MEDIA and V-MOUNT-HANDLER, and of a screen reader, about
+   40px above where they are drawn (#361). */
+.tuna-mount-operation .modal-dialog {
+  padding: 0;
+}
+
+.tuna-mount-operation .modal-dialog-content-box {
+  margin: 24px 24px 0;
+}
+
+.tuna-mount-operation .modal-dialog-button-box {
+  padding-top: 0;
+  margin: 6px 24px 24px;
 }
 
 /* gnome-shell 51's close dialog (closeDialog.js) over a window that

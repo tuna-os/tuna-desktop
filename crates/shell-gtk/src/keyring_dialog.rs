@@ -16,6 +16,7 @@ use gtk4 as gtk;
 use gtk4::prelude::*;
 use gtk4::{gdk, glib};
 use gtk4_layer_shell::{Edge, KeyboardMode, Layer, LayerShell};
+use tuna_auth_prompt::secret_buffer;
 use zeroize::Zeroizing;
 
 use crate::keyring_prompter::{Kind, View};
@@ -393,9 +394,9 @@ impl KeyringDialog {
             self.finish(Event::Confirm { choice });
             return;
         }
-        let secret = Zeroizing::new(self.password.text().to_string());
+        let secret = Zeroizing::new(secret_buffer::typed(&self.password).to_string());
         if self.new_password.get() {
-            let confirm = Zeroizing::new(self.confirm.text().to_string());
+            let confirm = Zeroizing::new(secret_buffer::typed(&self.confirm).to_string());
             if let Err(why) = check_new_password(&secret, &confirm, paranoid()) {
                 // Let the user correct it.
                 self.set_warning(why);

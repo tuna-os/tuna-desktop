@@ -278,7 +278,8 @@ not exist is `pipeline_default`), G-BLUR-APPS-REFRACTION (an
 `applications` pipeline of `refraction` alone: raising its `strength` from
 0 to 1 live bends the stripes along the window's left edge and leaves its
 centre as it was, sharp; `backdrop_zoom` 2, set live, then magnifies the
-centre) and G-BLUR-OVERVIEW (the
+centre, and `fresnel_angle` -90 with `fresnel_width` 6 lights the left edge
+alone) and G-BLUR-OVERVIEW (the
 overview backdrop's blur follows the overview pipeline, and Blur my
 Shell's switch or Tuna's `overview` key turns it off; frame
 `blur-apps-overview.png`). The shell sends each part's look with
@@ -406,6 +407,14 @@ effect's parameters it reads, with the extension's defaults and bounds:
 | `falloff` | 0.25 to 20 (1.25) | the power by which the bend fades across the lens |
 | `rgb_fringing` | 0 to 1 (0.13) | inside the lens, red bends further and blue less, each by a quarter of this share of the bend |
 | `backdrop_zoom` | 0.1 to 4 (1) | magnifies the backdrop about the shape's centre, with or without a lens; lookups stop at the edge of what the blur sampled |
+| `gloss` | 0 to 1 (1) | white glare in a ring on the rim, on the edges facing the light |
+| `fresnel_angle` | -180 to 180 degrees (0) | where the light comes from: 0 is the top, positive is clockwise |
+| `fresnel_width` | 0.5 to 6 (1.5) | the glare ring's thickness, in logical px per unit |
+| `fresnel_two_sided` | true or false (true) | lights the opposite edges too; off, only the edge facing the angle |
+| `specular_strength` | 0 to 1 (0.1) | a sharper white glare within 3 logical px, half as bright on the side away from the light |
+| `edge_shadow` | 0 to 1 (0.7) | a dark line 1.5 logical px wide on the side edges, those across the light's direction |
+| `edge_glow` | 0 to 1 (0.5) | the colour of the content 8 logical px further in, added within 4 logical px of the edge |
+| `shadow` | 0 to 1 (0.3) | an inner shadow within 8 logical px of the edge, strongest along the bottom |
 
 `falloff`, `rgb_fringing` and `backdrop_zoom` travel beside the styles, as
 the `refraction_sampling` control feature (a value for each part). A
@@ -413,15 +422,24 @@ compositor without it draws the 0.91 lens: a square falloff, no fringing
 and no zoom. A `backdrop_zoom` other than 1 keeps the blur live, as other
 effects do.
 
-Ignored, not drawn: `refraction_style`, `rim_width`, `reach`, `gloss`, the
-`fresnel_*` parameters, `specular_strength`, `edge_shadow`, `edge_glow`,
-`shadow` and `texture_repeat`.
+The lighting (`gloss` down to `shadow`) travels as the `refraction_lighting`
+control feature (a value for each part); a compositor without it lights
+nothing. It is Tuna's own maths on the same shape, and draws with or without
+a lens, `strength` 0 included, unless `gloss`, `specular_strength`,
+`edge_shadow`, `edge_glow` and `shadow` are all 0. Light is only added
+within 6 logical px of the edge and nothing changes further in than 8, so
+the lighting stays in the padding around the shell's text and does not
+lower its contrast. A lit part keeps the blur live, as other effects do.
+
+Ignored, not drawn: `refraction_style`, `rim_width`, `reach` and
+`texture_repeat`.
 A refraction tint that lightens a dimmed backdrop is not counted in the
 shell's own tints, as a `color` effect is not. The overview's and the lock
 screen's pipelines take the refraction's `blur_radius` alone. The maths is
 unit-tested (`the_lens_bends_inward_most_at_the_edge_and_nothing_past_its_band`)
 and checked on the GPU (`refraction_bends_the_edge_band_and_nothing_else`,
-`refraction_samples_follow_falloff_fringing_and_zoom`).
+`refraction_samples_follow_falloff_fringing_and_zoom`,
+`refraction_lighting_lights_the_rim_and_leaves_the_centre`).
 
 #### `wave` is not drawn, by decision
 

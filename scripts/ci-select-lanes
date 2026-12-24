@@ -354,6 +354,10 @@ CODE_OWNED = [
     # The Ctrl+Alt+Tab popup's speech (G-ORCA-SPEECH-CTRL-ALT-TAB) is
     # proven only in orca-speech.
     ("crates/shell-gtk/src/ctrl_alt_tab.rs", ["orca-speech"]),
+    # The reader-only PointerLocator (G-ORCA-SPEECH-POINTER-DENIED), served
+    # beside the KeyboardMonitor.
+    ("crates/compositor/src/a11y_keyboard.rs", ["orca-speech"]),
+    ("crates/compositor/src/a11y_keyboard/*", ["orca-speech"]),
     # So is the default search result's announcement (G-ORCA-SPEECH-SEARCH):
     # search_nav.rs decides when it speaks, overview.rs starts and ends the
     # search it speaks for.
@@ -481,9 +485,9 @@ OWNED = [
     ("tests/gnome-reference/swipe-motion.js", ["desktop-proofs"]),
     # What it measured: G-SWIPE-GNOME51 replays it (P-IN-02).
     ("tests/gnome-reference/swipe-motion-reference.json", ["desktop-proofs", "gtk-shell"]),
-    # The app grid and search capture (P-AN-07). The compositor tests that
-    # and shell-gtk tests that embed it run in check, on every pull request; no
-    # shell proof reads it.
+    # The app grid and search capture (P-AN-07). The compositor and shell-gtk
+    # tests that embed it run in check, on every pull request; no shell proof
+    # reads it.
     ("tests/gnome-reference/overview-transitions-reference.json", ["desktop-proofs"]),
     # It also checks the frames Tuna drew of those swipes.
     ("scripts/lib/tuna-swipe-frames.py", ["gtk-shell", "journey"]),
@@ -718,6 +722,7 @@ OWNED = [
     ("scripts/tests/test_tablet_cycle.py", ["hotplug"]),
     ("scripts/tests/test_native_product.py", ["marlin-vm"]),
     ("scripts/tests/test_remote_security_failure_report.py", ["remote-security"]),
+    ("scripts/tests/test_remote_input_window.py", ["remote-security"]),
     ("scripts/tuna-gtk-accessibility-proof", ["gtk-shell"]),
     ("scripts/tuna-a11y-golden", ["gtk-shell"]),
     # G-WAYLAND-INFO in the nested session, V-WAYLAND-INFO in the installed
@@ -810,8 +815,8 @@ OWNED = [
     # The attended-help invitation library (#1825): its contract test records
     # G-ASSIST-* there, and nothing installs it.
     ("crates/assist/*", ["desktop-proofs"]),
-    # Its LAN transport (#1825, ADR 0023 step 3a): G-ASSIST-LAN-* there, and
-    # nothing installs it either.
+    # Its LAN transport and discovery (#1825, ADR 0023 steps 3a and 3b-i):
+    # G-ASSIST-LAN-* there, and nothing installs it either.
     ("crates/assisted/*", ["desktop-proofs"]),
     # The identity service (#1547): the packages build and install it,
     # desktop-proofs runs the built daemon (G-IDENTITY-*), and journey starts
@@ -836,7 +841,11 @@ OWNED = [
     ("scripts/tuna-scroll-proof", ["desktop-proofs"]),
     # The agent-driven session, its proof and the MCP server it drives live.
     ("scripts/tuna-agent*", ["desktop-proofs"]),
+    # readout.py also reads the login screen's entry (G-GREETER-ENTRY-DOTS).
+    ("scripts/lib/tuna_agent/readout.py", ["desktop-proofs", "gtk-shell"]),
     ("scripts/lib/tuna_agent/*", ["desktop-proofs"]),
+    # The shell's password prompts in live sessions.
+    ("scripts/tuna-prompt-entries-proof", ["desktop-proofs"]),
     ("scripts/tuna-drm-smoke", ["drm-smoke"]),
     # G-SCROLL-PARITY, run by the drm-smoke job after tuna-drm-smoke.
     ("scripts/tuna-scroll-parity-proof", ["drm-smoke"]),
@@ -982,6 +991,7 @@ OWNED = [
     ("scripts/lib/vm_notify_lock.py", ["marlin-vm"]),
     ("scripts/lib/vm_notify_app.py", ["marlin-vm"]),
     ("scripts/lib/vm_notify_persist.py", ["marlin-vm"]),
+    ("scripts/lib/vm_notify_sound.py", ["marlin-vm"]),
     ("scripts/lib/vm_usb_protection.py", ["marlin-vm"]),
     ("scripts/lib/vm_lock_fprint.py", ["marlin-vm"]),
     ("scripts/lib/vm_lock_smartcard.py", ["marlin-vm"]),

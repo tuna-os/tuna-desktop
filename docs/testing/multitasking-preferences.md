@@ -27,9 +27,9 @@ CI evidence (exact-head, see the PR):
 - Nested compositor proof G-CORNER-TILING: `corner_tiling_previews_and_configures_each_quarter` covers all four previews, final rectangles and client tiled-edge states; `corner_tiling_off_keeps_gnomes_top_edge_maximize` keeps GNOME 51 behavior when disabled.
 
 - Two virtual KMS outputs: D-WORKSPACES-PRIMARY (`scripts/tuna-drm-dual`).
-- Source-built Marlin image: V-WORKSPACES-SETTINGS works the workspace controls of the GNOME Settings Multitasking page by keys beside a second virtual output ([vm-proofs.md](vm-proofs.md)); V-WORKSPACES-FIXED and V-WORKSPACES-PERSIST cover the count keys and all three workspace keys over a real restart ([vm-lifecycle.md](../vm-lifecycle.md)).
+- Source-built Marlin image: V-WORKSPACES-SETTINGS is the gate that works the workspace controls of the GNOME Settings Multitasking page by keys beside a second virtual output ([vm-proofs.md](vm-proofs.md)). It has not yet been shown passing (it failed in main run 51658806339). V-WORKSPACES-FIXED and V-WORKSPACES-PERSIST cover the count keys and all three workspace keys over a real restart ([vm-lifecycle.md](../vm-lifecycle.md)).
 
-Not qualified: physical multiple monitors ([#1049](https://github.com/tuna-os/tuna-desktop/issues/1049)), the published image, and a side-by-side GNOME 51 comparison. On the installed image also the Settings page's App Switching and Window Resize (edge tiling) controls (nested G-SWITCHER-WORKSPACE and G-EDGE-TILING-OFF only), restart persistence of those keys, and `center-new-windows` (cargo tests and nested G-CENTER-NEW-WINDOWS only).
+Not qualified: the Settings page journey (until V-WORKSPACES-SETTINGS passes), physical multiple monitors ([#1049](https://github.com/tuna-os/tuna-desktop/issues/1049)), the published image, and a side-by-side GNOME 51 comparison. On the installed image also the Settings page's App Switching and Window Resize (edge tiling) controls (nested G-SWITCHER-WORKSPACE and G-EDGE-TILING-OFF only), restart persistence of those keys, and `center-new-windows` (cargo tests and nested G-CENTER-NEW-WINDOWS only).
 
 GNOME 51 source references:
 

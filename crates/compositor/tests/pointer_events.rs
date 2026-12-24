@@ -13,6 +13,7 @@ use std::time::Instant;
 
 use smithay::input::pointer::CursorIcon;
 use smithay::utils::{Logical, Point};
+use tuna_compositor::a11y_keyboard::Under;
 use tuna_compositor::cursor::Pointer;
 use tuna_compositor::motion_coalesce::MotionCoalescer;
 use tuna_compositor::windows::{
@@ -402,10 +403,16 @@ fn sync(f: &mut Fixture) {
 }
 
 fn fixture() -> Fixture {
+    fixture_with(|comp, server| {
+        comp.add_client(server);
+    })
+}
+
+fn fixture_with(admit: fn(&mut TestCompositor, UnixStream)) -> Fixture {
     let mut comp = TestCompositor::new();
     let manager = comp.window_manager();
     let (server, client_stream) = UnixStream::pair().unwrap();
-    comp.add_client(server);
+    admit(&mut comp, server);
     let conn = Connection::from_socket(client_stream).unwrap();
     let mut queue = conn.new_event_queue();
     let qh = queue.handle();
@@ -998,5 +1005,46 @@ fn a_video_subsurface_parent_restores_cursor_from_motion_enter() {
     assert_eq!(
         f.comp.resolved_cursor(),
         Pointer::Named(CursorIcon::Crosshair, "client")
+    );
+}
+
+/// Mouse review (`PointerLocator`): the client under the pointer with its
+/// surface-local point, truncated as Mutter's is, and nothing otherwise.
+#[test]
+fn pointer_locator_describes_the_client_surface_under_the_pointer() {
+    // The shell client is the one fixture whose peer process is pinned.
+    let mut f = fixture_with(|comp, server| {
+        comp.add_shell_client(server);
+    });
+    let pos = inside(&f) + Point::from((0.75, 0.5));
+    f.manager.pointer_motion(&mut f.comp.state, pos, 1);
+    let under = Under::Client {
+        pid: Some(std::process::id()),
+        x: 20.0,
+        y: 20.0,
+    };
+    assert_eq!(f.manager.pointer_under(&f.comp.state, false), under);
+    // Under the lock, a session window beneath is not described.
+    assert_eq!(f.manager.pointer_under(&f.comp.state, true), Under::Desktop);
+    f.manager
+        .pointer_motion(&mut f.comp.state, (5000.0, 5000.0).into(), 2);
+    assert_eq!(
+        f.manager.pointer_under(&f.comp.state, false),
+        Under::Desktop
+    );
+}
+
+#[test]
+fn pointer_locator_has_no_pid_for_an_unidentified_client() {
+    let mut f = fixture();
+    let pos = inside(&f);
+    f.manager.pointer_motion(&mut f.comp.state, pos, 1);
+    assert_eq!(
+        f.manager.pointer_under(&f.comp.state, false),
+        Under::Client {
+            pid: None,
+            x: 20.0,
+            y: 20.0
+        }
     );
 }

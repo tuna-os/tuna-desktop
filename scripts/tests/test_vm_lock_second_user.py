@@ -178,6 +178,8 @@ class Seat:
         self.account, self.sessions[SECOND], self.compositors[SECOND] = False, [], []
         if self.fault == "removal-locks-first":
             self.locked["2"] = True
+        if self.fault == "removal-shows-login":
+            self.active, self.greeter, self.page = "c3", True, "users"
         return {"removed": True}
 
 
@@ -253,6 +255,43 @@ class Drive(unittest.TestCase):
         self.assertEqual([row[:2] for row in records], [(gate.GATE, True)], records)
         self.assertIsNone(error)
         self.assertEqual((seat.locked["2"], seat.typed[-1]), (False, "clock"))
+
+    def test_a_login_window_brought_forward_by_the_removal_is_recorded_not_failed(self):
+        seat = Seat("removal-shows-login")
+        records, written, error = drive(seat)
+        self.assertEqual([row[:2] for row in records], [(gate.GATE, True)], records)
+        self.assertIsNone(error)
+        self.assertEqual((seat.active, seat.locked["2"], seat.account), ("2", False, False))
+        report = json.loads(written)
+        self.assertEqual((report["stop"]["forced"], report["stop"]["after_removal"]), ([], ["activate"]))
+        self.assertEqual([row["phase"] for row in report["recovery"] if row["seat"] == "c3"], ["after-removal"])
+        self.assertEqual({row["phase"] for row in report["recovery"]}, {"before-removal", "after-removal"})
+
+    def test_an_activation_before_the_removal_fails_whatever_follows_it(self):
+        seat = Seat("no-second-row")
+        run = seat.run
+
+        def removal_shows_login(action, *arguments, **kwargs):
+            result = run(action, *arguments, **kwargs)
+            if action == "seconduser-stop":
+                seat.active, seat.greeter = "c3", True
+            return result
+        seat.run = removal_shows_login
+        records, written, _error = drive(seat)
+        self.assertFalse(records[0][1])
+        stop = json.loads(written)["stop"]
+        self.assertEqual((stop["forced"], stop["after_removal"]), (["activate"], ["activate"]))
+
+    def test_an_unlock_forced_after_the_removal_still_fails(self):
+        seat = Seat("removal-locks-first")
+        unlock = seat.password_unlock
+        seat.password_unlock = lambda: None if not seat.account else unlock()
+        records, written, error = drive(seat)
+        self.assertFalse(records[0][1])
+        self.assertIn("only the cleanup brought the first session back: ['unlock']", records[0][2])
+        self.assertIsNone(error)
+        self.assertEqual(json.loads(written)["stop"]["forced"], ["unlock"])
+        self.assertEqual((seat.locked["2"], seat.account), (False, False))
 
     def test_a_session_that_stays_locked_is_force_unlocked_and_fails(self):
         seat = Seat("never-unlocks")
@@ -331,7 +370,8 @@ class Guest(unittest.TestCase):
         self.calls, self.inputs, self.stuck = [], [], False
         self.scope = {
             "json": json, "pathlib": __import__("pathlib"), "call": self.call, "shlex": __import__("shlex"),
-            "subprocess": SimpleNamespace(run=self.process, SubprocessError=subprocess.SubprocessError),
+            "subprocess": SimpleNamespace(run=self.process, SubprocessError=subprocess.SubprocessError,
+                                          DEVNULL=subprocess.DEVNULL),
             "pwd": SimpleNamespace(getpwnam=self.getpwnam),
             "SECONDUSER": "tuna-zz-second", "SECONDUSER_PASSWORD": "fixture",
             "SECONDUSER_STATE": self.root / "seconduser.json",
@@ -386,6 +426,31 @@ class Guest(unittest.TestCase):
         self.assertEqual((config / "gnome-initial-setup-done").read_text(), "yes\n")
         with self.assertRaises(RuntimeError):
             self.scope["seconduser_start"]()
+
+    def test_start_is_not_held_by_a_daemon_the_settings_write_leaves_behind(self):
+        # gsettings under dbus-run-session returns at once; what its private bus
+        # activated keeps any pipe it inherited, past the call's deadline (#2922).
+        def lingering(command, kwargs):
+            self.calls.append(tuple(command))
+            kwargs["timeout"] = 1
+            return subprocess.run(["sh", "-c", "sleep 3 &"], **kwargs)
+
+        def call(*args, **kwargs):
+            if "gsettings" not in args:
+                return self.call(*args, **kwargs)
+            # The guest's own call() reads the command's output through pipes.
+            return lingering(args, {"capture_output": True, "text": True, "check": True}).stdout
+
+        def run(command, **kwargs):
+            if "gsettings" not in command:
+                return self.process(command, **kwargs)
+            return lingering(command, kwargs)
+
+        self.scope["call"] = call
+        self.scope["subprocess"].run = run
+        self.assertEqual(self.scope["seconduser_start"](), {"name": "tuna-zz-second", "listed": True})
+        written = next(command for command in self.calls if "gsettings" in command)
+        self.assertIn("GIO_USE_VFS=local", written, "no gvfs mount is left in the second user's runtime")
 
     def test_stop_ends_the_session_and_removes_the_account_until_unlisted(self):
         self.scope["seconduser_start"]()
