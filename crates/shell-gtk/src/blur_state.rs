@@ -669,34 +669,34 @@ pub struct ShellBlur {
     pub toolkit: fn() -> bool,
     /// Draws the parts, told of every change ([`Self::apply`]).
     pub paint: Paint,
-    settings: Option<gio::Settings>,
-    a11y: Option<gio::Settings>,
-    shell: Option<gio::Settings>,
+    pub settings: Option<gio::Settings>,
+    pub a11y: Option<gio::Settings>,
+    pub shell: Option<gio::Settings>,
     pub apps: Option<gio::Settings>,
-    style_settings: Option<gio::Settings>,
+    pub style_settings: Option<gio::Settings>,
     /// Blur my Shell's parts: their switches and pipelines.
-    bms: BlurMyShell,
+    pub bms: BlurMyShell,
     /// GNOME's `color-scheme`, for Blur my Shell's light or dark pipeline.
-    interface: Option<gio::Settings>,
+    pub interface: Option<gio::Settings>,
     /// The overview's blurred backdrop now, as `SetOverviewBlur` carries
     /// it (sigma, brightness in thousandths), or `None`.
-    overview: Cell<Option<(u32, u32)>>,
+    pub overview: Cell<Option<(u32, u32)>>,
     /// The lock background's blur now ([`lock_blur`]).
-    lock: Cell<Option<(u32, u32)>>,
+    pub lock: Cell<Option<(u32, u32)>>,
     /// The windows blurred behind now ([`window_blur`]).
-    windows: std::cell::RefCell<WindowBlur>,
-    now: Cell<Conditions>,
-    shown: Cell<Blurred>,
+    pub windows: std::cell::RefCell<WindowBlur>,
+    pub now: Cell<Conditions>,
+    pub shown: Cell<Blurred>,
     /// Whether the toolkit and the compositor blur, once known. The compositor
     /// offers blur only after its first frame passes renderer admission
     /// (`admit_background_blur`), which a shell starting with blur already
     /// on can beat: a "no" from it is asked again a few times.
-    supported: Cell<Option<bool>>,
+    pub supported: Cell<Option<bool>>,
     /// Compositor probes so far that answered no.
-    probes: Cell<u32>,
-    me: OnceCell<Weak<Self>>,
+    pub probes: Cell<u32>,
+    pub me: OnceCell<Weak<Self>>,
     /// What follows a settings change ([`ShellBlur::watch`]).
-    on_settings: std::cell::RefCell<Option<Rc<dyn Fn()>>>,
+    pub on_settings: std::cell::RefCell<Option<Rc<dyn Fn()>>>,
 }
 
 impl ShellBlur {
