@@ -2632,9 +2632,12 @@ fn quick_settings_popover(
     );
     let cloud_drives = {
         let popover = popover.clone();
-        cloud_drives::CloudDrives::new(cloud_tile.clone(), &cloud_menu_ui.section, move || {
-            popover.popdown()
-        })
+        cloud_drives::CloudDrives::new(
+            cloud_tile.clone(),
+            &cloud_menu_ui.section,
+            notify.clone(),
+            move || popover.popdown(),
+        )
     };
     {
         let cloud_drives = cloud_drives.clone();

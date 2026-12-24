@@ -147,9 +147,10 @@
 #   Mode and keyboard backlight tiles, clicked with real input against an
 #   emulated gsd-rfkill and gsd-power over UPower's KbdBacklight, P-PN-05,
 #   #1038; scripts/lib/tuna-airplane-kbd-proof.sh) and G-SHELL-STABLE only.
-#   --cloud-drives-only runs panel readiness, G-QS-CLOUD-DRIVES and
-#   G-QS-CLOUD-DRIVES-ABSENT (Tuna's Cloud Drives tile, clicked with real
-#   input against an emulated cloud drive service, P-EX-CLOUDDRIVE, #1978;
+#   --cloud-drives-only runs panel readiness, G-QS-CLOUD-DRIVES,
+#   G-QS-CLOUD-DRIVES-ABSENT and G-CLOUD-DRIVES-NOTIFY (Tuna's Cloud Drives
+#   tile and notifications, clicked with real input against an emulated
+#   cloud drive service, P-EX-CLOUDDRIVE, #1978;
 #   scripts/lib/tuna-cloud-drives-proof.sh) and G-SHELL-STABLE only.
 #   Run at most one --*-only slice at a time.
 #   --shard N runs the full proof's gates in part N of 4 alone (CI runs the
@@ -367,6 +368,10 @@
 #               its menu opens a drive's folder (emulated service)
 #   G-QS-CLOUD-DRIVES-ABSENT (--cloud-drives-only) no tile without the
 #               service, without a folder, or after the service leaves
+#   G-CLOUD-DRIVES-NOTIFY (--cloud-drives-only) a conflict's banner shows
+#               both versions in the file manager, several share one
+#               notification, and an error is told once until it is over
+#               (emulated service and file manager)
 #   G-GL-WINDOW      a GTK window on the GL renderer maps and paints
 #                    (linux-dmabuf, #89)
 #   G-WAYLAND-INFO   wayland-info lists every global GNOME 51's Mutter
