@@ -166,6 +166,21 @@ impl Remote {
     pub fn connected(&mut self, out: SyncSender<Vec<u8>>, registry: &Registry) {
         self.out = Some(out);
         self.send_settings(registry);
+        // One may have been replaced while there was no link.
+        for id in self.allowed.clone() {
+            self.check_executable(&id);
+        }
+    }
+
+    /// The executable of `id` may have been replaced: the broker, which
+    /// knows the one it launched, relaunches `id` if so. One it does not
+    /// run is not asked about.
+    pub fn check_executable(&mut self, id: &str) {
+        if self.allows(id) {
+            self.send(&FromShell::CheckExecutable {
+                extension: id.to_owned(),
+            });
+        }
     }
 
     /// Tell the broker what the user revoked and which extensions to run,
@@ -921,6 +936,46 @@ mod tests {
         assert_eq!(searches(&sent), []);
     }
 
+    fn check(id: &str) -> FromShell {
+        FromShell::CheckExecutable {
+            extension: id.into(),
+        }
+    }
+
+    #[test]
+    fn remote_checks_only_brokered_executables_and_only_on_connecting() {
+        let quarantined = registry(&Recovery {
+            quarantined: [A.to_owned()].into(),
+            ..Recovery::default()
+        });
+        let mut disabled = registry(&Recovery::default());
+        let only_b = Settings {
+            enabled: [B.to_owned()].into(),
+            ..Settings::default()
+        };
+        apply_settings(&mut disabled, only_b);
+        for registry in [quarantined, disabled] {
+            let mut remote = Remote::new("/x");
+            let (out, sent) = std::sync::mpsc::sync_channel(32);
+            let sent = || -> Vec<FromShell> {
+                sent.try_iter()
+                    .map(|frame: Vec<u8>| serde_json::from_slice(&frame[4..]).unwrap())
+                    .collect()
+            };
+            remote.connected(out, &registry);
+            let on_connecting = sent();
+            assert_eq!(on_connecting[..2], settings_messages(&registry));
+            assert_eq!(on_connecting[2..], [check(B)]);
+            // A change of the settings alone asks nothing more.
+            remote.send_settings(&registry);
+            assert_eq!(sent(), settings_messages(&registry));
+            remote.check_executable(A);
+            assert_eq!(sent(), []);
+            remote.check_executable(B);
+            assert_eq!(sent(), [check(B)]);
+        }
+    }
+
     /// Over a real socket, which appears late as a restarting broker's does.
     #[test]
     fn remote_sends_revocations_before_extensions_on_each_connection() {
@@ -953,12 +1008,13 @@ mod tests {
         let (mut broker, _) = listener.accept().unwrap();
         remote.connected(out, registry);
         let mut frames = FrameReader::new();
-        let sent = [(); 2].map(|()| loop {
+        let sent = [(); 4].map(|()| loop {
             if let Some(frame) = frames.read_frame(&mut broker).unwrap() {
                 break serde_json::from_slice::<FromShell>(&frame).unwrap();
             }
         });
-        assert_eq!(sent, settings_messages(registry));
+        assert_eq!(sent[..2], settings_messages(registry));
         assert!(matches!(&sent[0], FromShell::SetRevoked { revoked } if revoked.contains_key(A)));
+        assert_eq!(sent[2..], [A, B].map(check));
     }
 }

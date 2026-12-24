@@ -36,7 +36,7 @@ use tuna_compositor::windows::{
     TAB_KEYCODE, T_KEYCODE, W_KEYCODE,
 };
 use tuna_compositor::TestCompositor;
-use tuna_shell_control::{SwitcherAction, WELCOME_NAMESPACE};
+use tuna_shell_control::{features::layout_event::LayoutEvent, SwitcherAction, WELCOME_NAMESPACE};
 use wayland_client::{
     protocol::{
         wl_buffer::WlBuffer,
@@ -2368,6 +2368,30 @@ fn open_on_workspace_places_a_late_app_id_once() {
     assert!(f.manager.move_to_workspace(&mut f.comp.state, window.id, 2));
     name_app(&mut f, &window, "app.mail");
     assert_eq!(workspace_of(&f, window.id), 2);
+}
+
+/// `open-on-workspace` moving a window whose app id came late is not the
+/// user moving it, also when it brings the window to the active workspace.
+#[test]
+fn layout_events_leave_out_the_workspace_a_late_app_id_opens_on() {
+    for active in [0, 1, 2] {
+        let mut f = opening_on_mail();
+        let window = open_app(&mut f, None, false);
+        assert!(f.manager.switch_workspace(&mut f.comp.state, active) || active == 0);
+        f.manager.reconcile(&mut f.comp.state);
+        tick_compaction(&mut f.manager);
+        let mut events = tuna_compositor::layout_events::LayoutEvents::default();
+        assert_eq!(events.observe(f.manager.layout_snapshot()), []);
+        name_app(&mut f, &window, "app.mail");
+        assert_eq!(workspace_of(&f, window.id), 1);
+        assert_eq!(f.manager.model().active_workspace(), active);
+        let named = events.observe(f.manager.layout_snapshot());
+        assert_eq!(named, [], "workspace {active} active");
+
+        assert!(f.manager.move_to_workspace(&mut f.comp.state, window.id, 2));
+        let moved = events.observe(f.manager.layout_snapshot());
+        assert_eq!(moved, [LayoutEvent::WindowMovedToWorkspace]);
+    }
 }
 
 /// A window placed by a late app id is the last column of its named
@@ -16299,6 +16323,255 @@ mod client_resize {
         assert_eq!(size(&f, big), (1248, 736));
     }
 
+    /// The width a rule gives a window whose app id arrives a tick after it
+    /// was mapped is no width the user chose; the ones after it are.
+    #[test]
+    fn layout_events_leave_out_the_width_a_window_rule_opens_with() {
+        for rule in [
+            "'open-maximized': <true>",
+            "'open-fullscreen': <true>",
+            "'default-column-width': <0.0>",
+        ] {
+            let mut f = layout_windows();
+            assert!(f.manager.set_scroll(&mut f.comp.state, true));
+            set_rules(&mut f, &format!("[{{'app-id': <'org.tuna.Big'>, {rule}}}]"));
+            let mut events = tuna_compositor::layout_events::LayoutEvents::default();
+            assert_eq!(events.observe(f.manager.layout_snapshot()), []);
+            let (conn, mut queue, mut client) = connect(&mut f.comp);
+            let qh = queue.handle();
+            let surface = client.compositor.as_ref().unwrap().create_surface(&qh, ());
+            let base = client.xdg_base.as_ref().unwrap();
+            let xdg_surface = base.get_xdg_surface(&surface, &qh, ());
+            let toplevel = xdg_surface.get_toplevel(&qh, ());
+            client.xdg_surface = Some(xdg_surface);
+            sync_client(&mut f.comp, &conn, &mut queue, &mut client);
+            f.manager.reconcile(&mut f.comp.state);
+            let opened = events.observe(f.manager.layout_snapshot());
+            assert_eq!(opened, [LayoutEvent::WindowOpened], "{rule}");
+
+            toplevel.set_title("gamma".to_owned());
+            toplevel.set_app_id("org.tuna.Big".to_owned());
+            surface.commit();
+            sync_client(&mut f.comp, &conn, &mut queue, &mut client);
+            f.manager.reconcile(&mut f.comp.state);
+            assert_eq!(events.observe(f.manager.layout_snapshot()), [], "{rule}");
+
+            let id = id_of(&f, "gamma");
+            let full =
+                f.manager.window_layout(id) == Some(WindowLayout::Strip) && size(&f, id).0 == 1248;
+            assert!(f.manager.set_maximized(&mut f.comp.state, id, !full));
+            let chosen = events.observe(f.manager.layout_snapshot());
+            assert_eq!(chosen, [LayoutEvent::ColumnWidthCycled], "{rule}");
+        }
+    }
+
+    /// The user can set the width of a column whose window was to choose it
+    /// (`default-column-width` 0) and has not yet, as a full-width one has
+    /// not. That is the user's width, not the window's.
+    #[test]
+    fn layout_events_report_a_width_set_before_the_window_chose_one() {
+        const BTN_MIDDLE: u32 = BTN_LEFT + 2;
+        #[derive(Debug, Clone, Copy)]
+        enum By {
+            Key,
+            Protocol,
+            Edge,
+        }
+        let cases = [true, false].into_iter().flat_map(|rule| {
+            [true, false].into_iter().flat_map(move |full| {
+                [By::Key, By::Protocol, By::Edge].map(move |by| (rule, full, by))
+            })
+        });
+        for (rule, full, by) in cases {
+            let case = format!("opened full by rule: {rule}, still full: {full}, {by:?}");
+            let mut f = layout_windows();
+            f.manager.set_motion_allowed(false);
+            assert!(f.manager.set_scroll(&mut f.comp.state, true));
+            let maximized = if rule {
+                ", 'open-maximized': <true>"
+            } else {
+                ""
+            };
+            set_rules(
+                &mut f,
+                &format!("[{{'title': <'gamma'>, 'default-column-width': <0.0>{maximized}}}]"),
+            );
+            let (conn, mut queue, mut client) = open_late(&mut f, |toplevel| {
+                toplevel.set_title("gamma".to_owned());
+                if !rule {
+                    toplevel.set_maximized();
+                }
+            });
+            let id = id_of(&f, "gamma");
+            draw(&mut f.comp, &conn, &mut queue, &mut client, (1248, 736));
+            f.manager.reconcile(&mut f.comp.state);
+            assert_eq!(size(&f, id).0, 1248, "{case}");
+            let mut events = tuna_compositor::layout_events::LayoutEvents::default();
+            assert_eq!(events.observe(f.manager.layout_snapshot()), []);
+            if !full {
+                assert!(f.manager.set_maximized(&mut f.comp.state, id, false));
+                let toggled = events.observe(f.manager.layout_snapshot());
+                assert_eq!(toggled, [LayoutEvent::ColumnWidthCycled], "{case}");
+            }
+
+            let before = size(&f, id).0;
+            let snapshot = f.manager.layout_snapshot().unwrap();
+            let mut columns = snapshot.workspaces.values().flatten();
+            let column = columns.find(|column| column.windows == [id]).unwrap();
+            assert!(column.width.awaits_client, "{case}");
+            match by {
+                By::Key => {
+                    for key in [SUPER_LEFT_KEYCODE, MINUS_KEYCODE] {
+                        press(&mut f.manager, &mut f.comp, key);
+                    }
+                    for key in [MINUS_KEYCODE, SUPER_LEFT_KEYCODE] {
+                        release(&mut f.manager, &mut f.comp, key);
+                    }
+                }
+                By::Protocol => {
+                    let action = tuna_shell_control::StripAction::SetColumnWidth { width: 500 };
+                    assert!(f.manager.strip_action(&mut f.comp.state, action));
+                }
+                By::Edge => {
+                    // With Super, so that the client has no say in it.
+                    press(&mut f.manager, &mut f.comp, SUPER_LEFT_KEYCODE);
+                    let g = strip_drawn_geometry(&f.manager, id).unwrap();
+                    let (x, y) = (g.loc.x + g.size.w - 40, g.loc.y + g.size.h / 2);
+                    let state = &mut f.comp.state;
+                    let from = (f64::from(x), f64::from(y)).into();
+                    f.manager.pointer_motion(state, from, 1000);
+                    f.manager.pointer_button(state, BTN_MIDDLE, true, 1000);
+                    assert!(f.manager.grab_active(), "{case}");
+                    let to = (f64::from(x - 40), f64::from(y)).into();
+                    f.manager.pointer_motion(state, to, 1010);
+                    f.manager.pointer_button(state, BTN_MIDDLE, false, 1020);
+                    release(&mut f.manager, &mut f.comp, SUPER_LEFT_KEYCODE);
+                }
+            }
+            f.manager.reconcile(&mut f.comp.state);
+            assert!(size(&f, id).0 < before, "{case}");
+            let set = events.observe(f.manager.layout_snapshot());
+            assert_eq!(set, [LayoutEvent::ColumnWidthAdjusted], "{case}");
+            assert_eq!(events.observe(f.manager.layout_snapshot()), [], "{case}");
+        }
+    }
+
+    /// Nor is a width the user picks for a window that is still opening its
+    /// window rule's, which can only make the column full width after it.
+    #[test]
+    fn layout_events_report_a_width_set_while_a_window_opens() {
+        let mut f = layout_windows();
+        f.manager.set_motion_allowed(false);
+        assert!(f.manager.set_scroll(&mut f.comp.state, true));
+        set_rules(&mut f, "[{'title': <'gamma'>, 'open-maximized': <true>}]");
+        let mut window = map_uncommitted(&mut f, |_| {});
+        let mut events = tuna_compositor::layout_events::LayoutEvents::default();
+        assert_eq!(events.observe(f.manager.layout_snapshot()), []);
+        for (key, event) in [
+            (MINUS_KEYCODE, LayoutEvent::ColumnWidthAdjusted),
+            (R_KEYCODE, LayoutEvent::ColumnWidthCycled),
+            (MINUS_KEYCODE, LayoutEvent::ColumnWidthAdjusted),
+        ] {
+            press(&mut f.manager, &mut f.comp, SUPER_LEFT_KEYCODE);
+            press(&mut f.manager, &mut f.comp, key);
+            release(&mut f.manager, &mut f.comp, key);
+            release(&mut f.manager, &mut f.comp, SUPER_LEFT_KEYCODE);
+            f.manager.reconcile(&mut f.comp.state);
+            assert_eq!(events.observe(f.manager.layout_snapshot()), [event]);
+            assert_eq!(events.observe(f.manager.layout_snapshot()), [], "once");
+        }
+        first_commit(&mut f, &mut window, |toplevel| {
+            toplevel.set_title("gamma".to_owned());
+        });
+        assert_eq!(size(&f, id_of(&f, "gamma")).0, 1248, "the rule's");
+        assert_eq!(events.observe(f.manager.layout_snapshot()), []);
+    }
+
+    /// Super+F on the focused column, which counts as a cycle.
+    #[track_caller]
+    fn cycle_full_width(
+        f: &mut Fixture,
+        events: &mut tuna_compositor::layout_events::LayoutEvents,
+    ) {
+        for key in [SUPER_LEFT_KEYCODE, F_KEYCODE] {
+            press(&mut f.manager, &mut f.comp, key);
+        }
+        for key in [F_KEYCODE, SUPER_LEFT_KEYCODE] {
+            release(&mut f.manager, &mut f.comp, key);
+        }
+        f.manager.reconcile(&mut f.comp.state);
+        let cycled = events.observe(f.manager.layout_snapshot());
+        assert_eq!(cycled, [LayoutEvent::ColumnWidthCycled]);
+    }
+
+    /// The full width a window opens with is not the user's either when it
+    /// opens in a column that was there before it.
+    #[test]
+    fn layout_events_leave_out_the_full_width_a_window_opens_with_in_a_column() {
+        for position in [
+            OpenWindowPosition::Right,
+            OpenWindowPosition::Below,
+            OpenWindowPosition::Above,
+        ] {
+            for rule in [false, true] {
+                let case = format!("{position:?}, by rule: {rule}");
+                let mut f = layout_windows();
+                f.manager.set_motion_allowed(false);
+                assert!(f.manager.set_scroll(&mut f.comp.state, true));
+                f.manager.set_open_window_position(position);
+                if rule {
+                    set_rules(&mut f, "[{'title': <'gamma'>, 'open-maximized': <true>}]");
+                }
+                let mut events = tuna_compositor::layout_events::LayoutEvents::default();
+                assert_eq!(events.observe(f.manager.layout_snapshot()), []);
+                let mut window = map_uncommitted(&mut f, |toplevel| {
+                    toplevel.set_title("gamma".to_owned());
+                    if !rule {
+                        toplevel.set_maximized();
+                    }
+                });
+                let opened = events.observe(f.manager.layout_snapshot());
+                assert_eq!(opened, [LayoutEvent::WindowOpened], "{case}");
+                first_commit(&mut f, &mut window, |_| {});
+                assert_eq!(events.observe(f.manager.layout_snapshot()), [], "{case}");
+                // A rule leaves a column it shares its width.
+                let full = !rule || position == OpenWindowPosition::Right;
+                assert_eq!(size(&f, id_of(&f, "gamma")).0 == 1248, full, "{case}");
+                cycle_full_width(&mut f, &mut events);
+            }
+        }
+    }
+
+    /// Nor when its rule floats it until its title is known, and it only
+    /// then joins that column.
+    #[test]
+    fn layout_events_leave_out_the_full_width_a_window_its_rule_unfloats_brings() {
+        for position in [
+            OpenWindowPosition::Right,
+            OpenWindowPosition::Below,
+            OpenWindowPosition::Above,
+        ] {
+            let mut f = layout_windows();
+            f.manager.set_motion_allowed(false);
+            assert!(f.manager.set_scroll(&mut f.comp.state, true));
+            f.manager.set_open_window_position(position);
+            set_rules(&mut f, "[{'title': <'untitled'>, 'open-floating': <true>}]");
+            let mut window = map_uncommitted(&mut f, |toplevel| toplevel.set_maximized());
+            let mut events = tuna_compositor::layout_events::LayoutEvents::default();
+            assert_eq!(events.observe(f.manager.layout_snapshot()), []);
+            let id = id_of(&f, "untitled");
+            assert_ne!(f.manager.window_layout(id), Some(WindowLayout::Strip));
+            first_commit(&mut f, &mut window, |toplevel| {
+                toplevel.set_title("gamma".to_owned());
+            });
+            assert_eq!(f.manager.window_layout(id), Some(WindowLayout::Strip));
+            assert_eq!(size(&f, id).0, 1248);
+            let settled = events.observe(f.manager.layout_snapshot());
+            assert_eq!(settled, [], "{position:?}");
+            cycle_full_width(&mut f, &mut events);
+        }
+    }
+
     /// What a client asks for before its first commit adds to its rules and
     /// takes nothing from them: it has not been told of them yet.
     #[test]
@@ -16572,6 +16845,63 @@ mod client_resize {
         set_rules(&mut f, INBOX_ON_MAIL);
         let _code = open_app(&mut f, "main.rs", "app.code");
         assert_eq!(workspace_of(&f, id_of(&f, "main.rs")), 2);
+    }
+
+    /// A rule moving a window that `open-on-workspace` sent away, on to a
+    /// workspace or back home, is not the user moving it.
+    #[test]
+    fn layout_events_leave_out_the_workspace_a_window_rule_opens_on() {
+        for position in [OpenWindowPosition::Right, OpenWindowPosition::Below] {
+            for (named, expected) in [("Mail", 1), ("Code", 2), ("Home", 0), ("Far", 0)] {
+                for key_first in [false, true] {
+                    let case = format!("{position:?} {named} key first {key_first}");
+                    let mut f = named_workspaces();
+                    f.manager.set_open_window_position(position);
+                    set_rules(
+                        &mut f,
+                        &format!("[{{'title': <'Inbox'>, 'open-on-workspace': <'{named}'>}}]"),
+                    );
+                    let mut events = tuna_compositor::layout_events::LayoutEvents::default();
+                    assert_eq!(events.observe(f.manager.layout_snapshot()), []);
+                    let mut window = map_uncommitted(&mut f, |toplevel| {
+                        if key_first {
+                            toplevel.set_app_id("app.code".to_owned());
+                        }
+                    });
+                    let id = id_of(&f, "untitled");
+                    assert_eq!(workspace_of(&f, id), if key_first { 2 } else { 0 });
+                    let opened = events.observe(f.manager.layout_snapshot());
+                    assert_eq!(opened, [LayoutEvent::WindowOpened], "{case}");
+
+                    first_commit(&mut f, &mut window, |toplevel| {
+                        toplevel.set_title("Inbox".to_owned());
+                        toplevel.set_app_id("app.code".to_owned());
+                    });
+                    assert_eq!(workspace_of(&f, id), expected, "{case}");
+                    assert_eq!(events.observe(f.manager.layout_snapshot()), [], "{case}");
+
+                    // The user can still move it on.
+                    assert!(f.manager.move_to_workspace(&mut f.comp.state, id, 3));
+                    let moved = events.observe(f.manager.layout_snapshot());
+                    assert_eq!(moved, [LayoutEvent::WindowMovedToWorkspace], "{case}");
+                }
+            }
+        }
+        // Also before its first commit, which then leaves it there.
+        let mut f = named_workspaces();
+        set_rules(&mut f, INBOX_ON_MAIL);
+        let mut window = map_uncommitted(&mut f, |_| {});
+        let id = id_of(&f, "untitled");
+        let mut events = tuna_compositor::layout_events::LayoutEvents::default();
+        assert_eq!(events.observe(f.manager.layout_snapshot()), []);
+        assert!(f.manager.move_to_workspace(&mut f.comp.state, id, 2));
+        let moved = events.observe(f.manager.layout_snapshot());
+        assert_eq!(moved, [LayoutEvent::WindowMovedToWorkspace]);
+        first_commit(&mut f, &mut window, |toplevel| {
+            toplevel.set_title("Inbox".to_owned());
+        });
+        assert_eq!(events.observe(f.manager.layout_snapshot()), []);
+        assert_eq!(workspace_of(&f, id), 2);
     }
 
     #[test]
@@ -24313,6 +24643,370 @@ fn scroll_floating_window_moves_alone_to_a_numbered_and_the_previous_workspace()
         assert_eq!(f.manager.strip_floated(f.id_b), Some(true));
         assert_eq!(f.manager.geometry(f.id_b), floating);
     }
+}
+
+/// What [`LayoutEvents`](tuna_compositor::layout_events::LayoutEvents)
+/// reports from the real window manager (#2015), with alpha, beta and gamma
+/// as columns and alpha focused. The runtime looks once a tick, after
+/// workspaces were compacted.
+struct Observed {
+    f: ThreeFixture,
+    events: tuna_compositor::layout_events::LayoutEvents,
+}
+
+impl Observed {
+    fn new() -> Self {
+        let mut f = three_windows();
+        f.manager.set_motion_allowed(false);
+        let mut events = tuna_compositor::layout_events::LayoutEvents::default();
+        assert_eq!(events.observe(f.manager.layout_snapshot()), []);
+        assert!(f.manager.set_scroll(&mut f.comp.state, true));
+        assert!(f.manager.focus(&mut f.comp.state, Some(f.id_a)));
+        let mut observed = Self { f, events };
+        assert_eq!(observed.tick(), [], "entering is the baseline");
+        observed
+    }
+
+    fn tick(&mut self) -> Vec<LayoutEvent> {
+        self.f.manager.reconcile(&mut self.f.comp.state);
+        self.f.manager.step_strip_view(0.0);
+        tick_compaction(&mut self.f.manager);
+        self.events.observe(self.f.manager.layout_snapshot())
+    }
+
+    /// Type `Super` and `keys`, a tick after each key goes down or up.
+    #[track_caller]
+    fn keys(&mut self, keys: &[u32], due: &[LayoutEvent]) {
+        let keys = [&[SUPER_LEFT_KEYCODE], keys].concat();
+        let mut events = Vec::new();
+        for key in &keys {
+            press(&mut self.f.manager, &mut self.f.comp, *key);
+            events.extend(self.tick());
+        }
+        for key in keys.iter().rev() {
+            release(&mut self.f.manager, &mut self.f.comp, *key);
+            events.extend(self.tick());
+        }
+        assert_eq!(events, due);
+        assert_eq!(self.tick(), [], "once");
+    }
+}
+
+#[test]
+fn layout_events_report_opening_but_not_closing_a_window() {
+    let mut o = Observed::new();
+    let (conn, mut queue, mut client) = connect(&mut o.f.comp);
+    map_toplevel(&mut o.f.comp, &conn, &mut queue, &mut client, "delta");
+    assert_eq!(o.tick(), [LayoutEvent::WindowOpened]);
+    assert_eq!(o.tick(), []);
+    assert_ne!(o.f.manager.model().focused(), Some(o.f.id_a));
+
+    client.toplevel.as_ref().unwrap().destroy();
+    client.xdg_surface.as_ref().unwrap().destroy();
+    client.surface.as_ref().unwrap().destroy();
+    sync_client(&mut o.f.comp, &conn, &mut queue, &mut client);
+    assert_eq!(o.tick(), []);
+    assert_eq!(o.f.manager.model().windows().count(), 3);
+    assert_eq!(o.tick(), []);
+}
+
+#[test]
+fn layout_events_report_focusing_and_moving_a_column() {
+    let mut o = Observed::new();
+    o.keys(&[ARROW_RIGHT_KEYCODE], &[LayoutEvent::ColumnFocused]);
+    // The view follows the focus to the last column.
+    o.keys(&[ARROW_RIGHT_KEYCODE], &[LayoutEvent::ColumnFocused]);
+    assert!(o.f.manager.strip_offset() > 0.0);
+    // There is none after it.
+    o.keys(&[ARROW_RIGHT_KEYCODE], &[]);
+    let left = [SHIFT_LEFT_KEYCODE, ARROW_LEFT_KEYCODE];
+    o.keys(&left, &[LayoutEvent::ColumnMoved]);
+    o.keys(&left, &[LayoutEvent::ColumnMoved]);
+    o.keys(&left, &[]);
+}
+
+#[test]
+fn layout_events_report_cycling_and_adjusting_a_width() {
+    let mut o = Observed::new();
+    o.keys(&[R_KEYCODE], &[LayoutEvent::ColumnWidthCycled]);
+    o.keys(&[EQUAL_KEYCODE], &[LayoutEvent::ColumnWidthAdjusted]);
+    o.keys(&[MINUS_KEYCODE], &[LayoutEvent::ColumnWidthAdjusted]);
+    o.keys(&[F_KEYCODE], &[LayoutEvent::ColumnWidthCycled]);
+    o.keys(&[F_KEYCODE], &[LayoutEvent::ColumnWidthCycled]);
+}
+
+/// Drag alpha's right edge by each of `by` pixels from where it was
+/// pressed, then let go. The drag counts once, as a width of its own.
+#[track_caller]
+fn drag_right_edge(o: &mut Observed, by: &[i32], time: u32) {
+    use wayland_protocols::xdg::shell::client::xdg_toplevel::ResizeEdge;
+    let id = o.f.id_a;
+    let pos = client_resize_at(&mut o.f, id, (100, 100), ResizeEdge::Right, time);
+    assert!(o.f.manager.grab_active());
+    assert_eq!(o.tick(), []);
+    for dx in by {
+        let to = (pos.x + f64::from(*dx), pos.y).into();
+        o.f.manager
+            .pointer_motion(&mut o.f.comp.state, to, time + 10);
+        assert_eq!(o.tick(), [], "still held");
+    }
+    o.f.manager
+        .pointer_button(&mut o.f.comp.state, BTN_LEFT, false, time + 20);
+    assert_eq!(o.tick(), [LayoutEvent::ColumnWidthAdjusted]);
+    assert_eq!(o.tick(), [], "once");
+}
+
+/// An edge drag leaves the column its preset, so the next cycle can pick
+/// the same one again.
+#[test]
+fn layout_events_report_cycling_back_after_an_edge_drag() {
+    let mut o = Observed::new();
+    o.keys(&[R_KEYCODE], &[LayoutEvent::ColumnWidthCycled]);
+    let preset = rects3(&o.f)[0].size.w;
+    drag_right_edge(&mut o, &[-40], 1000);
+    assert_eq!(rects3(&o.f)[0].size.w, preset - 40);
+    o.keys(&[R_KEYCODE], &[LayoutEvent::ColumnWidthCycled]);
+    assert_eq!(rects3(&o.f)[0].size.w, preset, "the same preset again");
+}
+
+/// Full width keeps the column's own width underneath. Shrinking to that
+/// very width is still the user setting it.
+#[test]
+fn layout_events_report_shrinking_from_full_width_to_the_width_underneath() {
+    let mut o = Observed::new();
+    let width = |o: &Observed| rects3(&o.f)[0].size.w;
+    o.keys(&[F_KEYCODE], &[LayoutEvent::ColumnWidthCycled]);
+    let full = width(&o);
+    o.keys(&[MINUS_KEYCODE], &[LayoutEvent::ColumnWidthAdjusted]);
+    let own = width(&o);
+    assert!(own < full);
+    o.keys(&[F_KEYCODE], &[LayoutEvent::ColumnWidthCycled]);
+    assert_eq!(width(&o), full);
+    o.keys(&[MINUS_KEYCODE], &[LayoutEvent::ColumnWidthAdjusted]);
+    assert_eq!(width(&o), own);
+
+    // By its edge, past another width on the way.
+    o.keys(&[F_KEYCODE], &[LayoutEvent::ColumnWidthCycled]);
+    drag_right_edge(&mut o, &[(own - full) / 2, own - full], 1000);
+    assert_eq!(width(&o), own);
+
+    // And by the control protocol.
+    o.keys(&[F_KEYCODE], &[LayoutEvent::ColumnWidthCycled]);
+    let action = tuna_shell_control::StripAction::SetColumnWidth {
+        width: u32::try_from(own).unwrap(),
+    };
+    assert!(o.f.manager.strip_action(&mut o.f.comp.state, action));
+    assert_eq!(o.tick(), [LayoutEvent::ColumnWidthAdjusted]);
+    assert_eq!(o.tick(), [], "once");
+    assert_eq!(width(&o), own);
+}
+
+/// The control protocol's strip actions (#2014) count as the chords do.
+#[test]
+fn layout_events_report_strip_protocol_actions() {
+    use tuna_shell_control::StripAction as A;
+    let mut o = Observed::new();
+    for (action, event) in [
+        (A::FocusColumnRight, LayoutEvent::ColumnFocused),
+        (A::MoveColumnLeft, LayoutEvent::ColumnMoved),
+        (
+            A::SetColumnWidth { width: 700 },
+            LayoutEvent::ColumnWidthAdjusted,
+        ),
+    ] {
+        assert!(o.f.manager.strip_action(&mut o.f.comp.state, action));
+        assert_eq!(o.tick(), [event], "{action:?}");
+        assert_eq!(o.tick(), [], "once");
+    }
+}
+
+#[test]
+fn layout_events_report_a_resize_once_and_a_double_click_as_a_cycle() {
+    use wayland_protocols::xdg::shell::client::xdg_toplevel::ResizeEdge;
+    let mut o = Observed::new();
+    let id = o.f.id_a;
+    let pos = client_resize_at(&mut o.f, id, (100, 100), ResizeEdge::Right, 1000);
+    assert!(o.f.manager.grab_active());
+    assert_eq!(o.tick(), []);
+    for dx in [20.0, 40.0, 60.0] {
+        let to = (pos.x + dx, pos.y).into();
+        o.f.manager.pointer_motion(&mut o.f.comp.state, to, 1010);
+        assert_eq!(o.tick(), [], "still held");
+    }
+    o.f.manager
+        .pointer_button(&mut o.f.comp.state, BTN_LEFT, false, 1020);
+    assert_eq!(o.tick(), [LayoutEvent::ColumnWidthAdjusted]);
+    assert_eq!(o.tick(), []);
+
+    // The first click resizes nothing, the second toggles the full width.
+    click_edge(&mut o.f, id, ResizeEdge::Right, 5000);
+    assert_eq!(o.tick(), []);
+    click_edge(&mut o.f, id, ResizeEdge::Right, 5200);
+    assert_eq!(o.tick(), [LayoutEvent::ColumnWidthCycled]);
+}
+
+#[test]
+fn layout_events_report_joining_and_leaving_a_column() {
+    let mut o = Observed::new();
+    o.keys(&[I_KEYCODE], &[LayoutEvent::WindowJoinedColumn]);
+    let [a, b, _] = rects3(&o.f);
+    assert_eq!(a.loc.x, b.loc.x, "beta is under alpha");
+    o.keys(&[O_KEYCODE], &[LayoutEvent::WindowLeftColumn]);
+    // Into the column on the left, and out again, with the focus.
+    assert!(o.f.manager.focus(&mut o.f.comp.state, Some(o.f.id_b)));
+    assert_eq!(o.tick(), [LayoutEvent::ColumnFocused]);
+    let left = [SHIFT_LEFT_KEYCODE, LEFT_BRACE_KEYCODE];
+    o.keys(&left, &[LayoutEvent::WindowJoinedColumn]);
+    o.keys(&left, &[LayoutEvent::WindowLeftColumn]);
+}
+
+#[test]
+fn layout_events_report_a_dragged_window_once_it_is_dropped() {
+    let mut o = Observed::new();
+    let id = o.f.id_a;
+    let drag = |o: &mut Observed, to: Point<f64, Logical>| {
+        start_strip_drag(&mut o.f, id);
+        assert_eq!(o.tick(), []);
+        o.f.manager.pointer_motion(&mut o.f.comp.state, to, 12);
+        assert_eq!(o.tick(), []);
+        o.f.manager
+            .pointer_button(&mut o.f.comp.state, BTN_LEFT, false, 13);
+        release(&mut o.f.manager, &mut o.f.comp, SUPER_LEFT_KEYCODE);
+        let events = o.tick();
+        assert_eq!(o.tick(), []);
+        events
+    };
+    let b = rects3(&o.f)[1];
+    let (x, w) = (f64::from(b.loc.x), f64::from(b.size.w));
+    let y = f64::from(b.loc.y);
+    let onto = (x + w / 3.0, y + 10.0).into();
+    assert_eq!(drag(&mut o, onto), [LayoutEvent::WindowJoinedColumn]);
+    // Out to the strip's start, left of the column it was in.
+    let start = (2.0, y + 300.0).into();
+    assert_eq!(drag(&mut o, start), [LayoutEvent::WindowLeftColumn]);
+    let b = rects3(&o.f)[1];
+    let past = f64::from(b.loc.x + b.size.w) - 5.0;
+    let past = (past, y + 300.0).into();
+    assert_eq!(drag(&mut o, past), [LayoutEvent::ColumnMoved]);
+}
+
+#[test]
+fn layout_events_report_the_user_sliding_the_view() {
+    let mut o = Observed::new();
+    // A held drift key, frame after frame.
+    o.f.manager.set_motion_allowed(true);
+    hold_drift(&mut o.f, RIGHT_BRACE_KEYCODE);
+    let mut events = o.tick();
+    for _ in 0..20 {
+        o.f.manager.step_strip_view(0.01);
+        events.extend(o.tick());
+    }
+    release(&mut o.f.manager, &mut o.f.comp, RIGHT_BRACE_KEYCODE);
+    release(&mut o.f.manager, &mut o.f.comp, SUPER_LEFT_KEYCODE);
+    events.extend(o.tick());
+    assert!(o.f.manager.strip_offset() > 160.0, "it drifted on");
+    assert_eq!(events, [LayoutEvent::ViewMoved]);
+
+    // A view that goes back to the focused column was not slid.
+    assert!(o.f.manager.focus(&mut o.f.comp.state, Some(o.f.id_a)));
+    let slid = o.f.manager.strip_offset();
+    o.f.manager.set_strip_preferences(
+        &mut o.f.comp.state,
+        24,
+        vec![0.5],
+        tuna_compositor::windows::CenterFocusedColumn::Never,
+    );
+    assert_ne!(o.f.manager.strip_offset(), slid);
+    assert_eq!(o.tick(), []);
+
+    // A swipe, which focuses the column it settles on.
+    assert!(o
+        .f
+        .manager
+        .strip_swipe_begin(&mut o.f.comp.state, 1000, SwipeTuning::default()));
+    let mut events = o.tick();
+    for time in [1010, 1020, 1030] {
+        o.f.manager
+            .strip_swipe_update(&mut o.f.comp.state, 100.0, time);
+        events.extend(o.tick());
+    }
+    o.f.manager.strip_swipe_end(&mut o.f.comp.state, 1040);
+    events.extend(o.tick());
+    assert_ne!(o.f.manager.model().focused(), Some(o.f.id_a));
+    assert_eq!(events, [LayoutEvent::ViewMoved, LayoutEvent::ColumnFocused]);
+}
+
+#[test]
+fn layout_events_report_switching_and_moving_between_workspaces() {
+    let mut o = Observed::new();
+    o.keys(&[PAGE_DOWN_KEYCODE], &[LayoutEvent::WorkspaceSwitched]);
+    o.keys(&[PAGE_UP_KEYCODE], &[LayoutEvent::WorkspaceSwitched]);
+    // The view follows the window.
+    assert!(o.f.manager.focus(&mut o.f.comp.state, Some(o.f.id_a)));
+    o.tick();
+    let down = [CTRL_LEFT_KEYCODE, PAGE_DOWN_KEYCODE];
+    o.keys(&down, &[LayoutEvent::WindowMovedToWorkspace]);
+    assert_eq!(o.f.manager.model().active_workspace(), 1);
+    // Swapping two workspaces moves no window out of its own.
+    o.keys(&[SHIFT_LEFT_KEYCODE, PAGE_UP_KEYCODE], &[]);
+    assert_eq!(o.f.manager.model().active_workspace(), 0);
+    o.keys(&[SHIFT_LEFT_KEYCODE, PAGE_DOWN_KEYCODE], &[]);
+    assert_eq!(o.f.manager.model().active_workspace(), 1);
+    // The overview can move one out of sight.
+    assert!(o
+        .f
+        .manager
+        .move_to_workspace(&mut o.f.comp.state, o.f.id_b, 1));
+    assert_eq!(o.tick(), [LayoutEvent::WindowMovedToWorkspace]);
+    // And make a workspace before the others, which renumbers them.
+    assert!(o
+        .f
+        .manager
+        .insert_workspace_and_move(&mut o.f.comp.state, o.f.id_c, 0));
+    assert_eq!(o.tick(), [LayoutEvent::WindowMovedToWorkspace]);
+    assert_eq!(o.tick(), []);
+}
+
+#[test]
+fn layout_events_leave_out_workspaces_renumbered_by_compaction() {
+    let mut o = Observed::new();
+    // Alpha on the second workspace and beta on the third, looked at.
+    for (id, workspace) in [(o.f.id_a, 1), (o.f.id_b, 2)] {
+        assert!(o
+            .f
+            .manager
+            .move_to_workspace(&mut o.f.comp.state, id, workspace));
+        assert_eq!(o.tick(), [LayoutEvent::WindowMovedToWorkspace]);
+    }
+    assert!(o.f.manager.switch_workspace(&mut o.f.comp.state, 2));
+    assert_eq!(o.tick(), [LayoutEvent::WorkspaceSwitched]);
+    // Alpha closes, so its workspace goes and beta's becomes the second.
+    let client = &o.f.client_a;
+    client.toplevel.as_ref().unwrap().destroy();
+    client.xdg_surface.as_ref().unwrap().destroy();
+    client.surface.as_ref().unwrap().destroy();
+    sync_three(&mut o.f);
+    let mut events = o.tick();
+    events.extend(o.tick());
+    assert_eq!(o.f.manager.model().active_workspace(), 1);
+    assert_eq!(events, []);
+}
+
+#[test]
+fn layout_events_report_the_overview_and_leaving_scroll_mode() {
+    let mut o = Observed::new();
+    o.f.manager.set_overview_open(true);
+    assert_eq!(o.tick(), [LayoutEvent::OverviewOpened]);
+    assert_eq!(o.tick(), []);
+    o.f.manager.set_overview_open(false);
+    assert_eq!(o.tick(), []);
+    assert!(o.f.manager.set_scroll(&mut o.f.comp.state, false));
+    assert_eq!(o.tick(), [LayoutEvent::LayoutLeft]);
+    // Nothing is reported outside it, nor for entering it again.
+    assert!(o.f.manager.focus(&mut o.f.comp.state, Some(o.f.id_b)));
+    assert_eq!(o.tick(), []);
+    assert!(o.f.manager.set_scroll(&mut o.f.comp.state, true));
+    assert_eq!(o.tick(), []);
 }
 
 /// Hide from Screen Sharing (#1725): nothing without its setting; with it,

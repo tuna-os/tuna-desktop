@@ -1,6 +1,7 @@
-"""Installed administrative lockdown gates on the marlin-vm lifecycle boot (#1209, P-ST-05).
+"""Installed administrative lockdown gates on the marlin-vm lifecycle boot (#1209, P-ST-05),
+and the lock screen's own settings keys (#365, P-ST-11).
 
-Proves three installed-image requirements that nested/xvfb tests could not cover alone:
+Proves installed-image requirements that nested/xvfb tests could not cover alone:
 
   V-LOCKDOWN-SHOW-PASSWORD  live on the real lock screen's Password entry
                             (GtkPasswordEntry always reports role `password text`,
@@ -26,6 +27,16 @@ Proves three installed-image requirements that nested/xvfb tests could not cover
                             another user` shows on the lock screen; flipping
                             `disable-user-switching` true hides both live (even while
                             locked or with the menu open), and resetting restores both.
+  V-LOCK-BACKGROUND-COLORS  P-ST-11: org.gnome.desktop.screensaver's
+                            picture-options none, primary-color, secondary-color
+                            and color-shading-type on the locked framebuffer,
+                            dimmed and live, over a magenta desktop whose colours
+                            must never show for them.
+  V-LOCK-POWER-MENU         P-ST-11: restart-enabled shows Power on the lock
+                            screen live; its rows open by a click and Escape
+                            closes them; Restart… asks on the lock surface and is
+                            always cancelled: confirming it, or letting its 60 s
+                            run out, would reboot the lane's guest.
   V-LOCKDOWN                after V-LOGOUT, logs back into a fresh session under an
                             administrator-locked dconf system database
                             (`/etc/dconf/profile/user` + `/etc/dconf/db/tuna-vm-lockdown.d/`
@@ -48,10 +59,22 @@ Observations are pure functions, tested in scripts/tests/test_vm_lockdown_gates.
 import os
 import time
 
-from vm_desktop_gates import GateError, Gates, HEIGHT, WIDTH
+from vm_desktop_gates import (BLUE, CORNERS, CROSSFADE_SECONDS, GateError, Gates, HEIGHT, RED, WIDTH, YELLOW,
+                              inside)
 from vm_shell_gates import find_nodes, focused_node, has
 
-GATES = ("V-LOCKDOWN-SHOW-PASSWORD", "V-LOCKDOWN-USER-SWITCH", "V-LOCKDOWN")
+GATES = ("V-LOCKDOWN-SHOW-PASSWORD", "V-LOCKDOWN-USER-SWITCH", "V-LOCK-BACKGROUND-COLORS", "V-LOCK-POWER-MENU",
+         "V-LOCKDOWN")
+# V-LOCK-BACKGROUND-COLORS, as the nested G-LOCK-BACKGROUND-COLORS: points left
+# and right of the clock and prompt, below the top bar and inside the bottom
+# buttons' 32 px margin; the background is multiplied by crates/wallpaper's
+# LOCK_BRIGHTNESS; the tolerance covers a sample's distance from its gradient
+# stop and the blur.
+LOCK_POINTS = dict(zip(CORNERS, ((10, 80), (10, HEIGHT - 10), (WIDTH - 10, HEIGHT - 10))))
+LOCK_BRIGHTNESS, LOCK_TOLERANCE = 0.65, 26
+LOCK_COLOR_KEYS = ("primary-color", "secondary-color", "color-shading-type", "picture-options")
+POWER_ROWS = ("Restart…", "Power Off…")
+CARD_TEXT = "automatically in"
 LOCKDOWN_KEYS = (
     "disable-command-line",
     "disable-lock-screen",
@@ -356,11 +379,175 @@ def _run_user_switch(gates):
                 gates.guest("gates-switch-user-fixture", "stop", timeout=30)
 
 
+def _wake_lock(gates):
+    """Real pointer motion, off the controls: it lights off the lock's black
+    lightbox and keeps the idle blank of gnome-settings-daemon away. Two
+    points, as one of them may be where the pointer already is."""
+    gates.move(WIDTH // 2, HEIGHT // 2)
+    gates.move(WIDTH // 2 + 4, HEIGHT // 2)
+
+
+def _lock_lit(gates):
+    """Lock by Super+L and wait out the manual lock's fade to black: motion
+    before the fade begins does not stop it, so the pointer moves only after."""
+    def phase(value):
+        return (value["scene"].get("manual_fade") or {}).get("phase")
+    gates.qmp.keys("meta_l", "l")
+    gates.wait(lambda v: v["scene"].get("locked") is True, 15, "Super+L did not lock session")
+    gates.wait(lambda v: phase(v) in ("lit", "off"), 10, "the manual lock's fade never settled")
+    _wake_lock(gates)
+    gates.wait(lambda v: phase(v) == "off", 5, "moving the pointer did not light off the lock's black")
+
+
+def _still_locked(gates, when):
+    if gates.state()["scene"].get("locked") is not True:
+        raise GateError(f"the session did not stay locked {when}")
+
+
+def _run_lock_background_colors(gates):
+    """The nested G-LOCK-BACKGROUND-COLORS on the installed session."""
+    desktop = gates.guest("gates-appearance", "get")
+    lock = gates.guest("gates-screensaver", "get")
+    evidence = {"desktop": desktop, "lock": lock, "points": LOCK_POINTS}
+
+    def lock_keys(**values):
+        for key, value in values.items():
+            gates.guest("gates-screensaver", "set", key.replace("_", "-"), value)
+
+    def painted(label, colors, message):
+        _wake_lock(gates)
+        want = {name: tuple(round(channel * LOCK_BRIGHTNESS) for channel in color)
+                for name, color in zip(CORNERS, colors)}
+        gates.painted(evidence, f"lock-{label}", LOCK_POINTS, want, message, LOCK_TOLERANCE)
+        _still_locked(gates, f"through {label}")
+    try:
+        # The lock screen clears to the desktop's colour until its own is ready.
+        gates.set_appearance(primary_color="#ff00ff", secondary_color="#ff00ff", color_shading_type="solid",
+                             picture_options="none")
+        _lock_lit(gates)
+        lock_keys(color_shading_type="solid", primary_color="#ff0000", picture_options="none")
+        painted("solid", (RED, RED, RED), "solid shading did not paint the lock's primary-color red")
+        lock_keys(secondary_color="#00ff00")
+        time.sleep(CROSSFADE_SECONDS)  # nothing should repaint: leave a wrong one time to show
+        painted("solid-secondary", (RED, RED, RED), "secondary-color changed a solid lock background")
+        lock_keys(primary_color="#ffff00")
+        painted("solid-primary", (YELLOW, YELLOW, YELLOW), "a live primary-color change did not repaint yellow")
+        lock_keys(primary_color="#ff0000", secondary_color="#0000ff", color_shading_type="horizontal")
+        painted("horizontal", (RED, RED, BLUE), "horizontal shading did not run red to blue from left to right")
+        lock_keys(color_shading_type="vertical")
+        painted("vertical", (RED, BLUE, BLUE), "vertical shading did not run red to blue from top to bottom")
+    finally:
+        gates.save("lock-background-colors.json", evidence)
+        gates.unwind(*[lambda key=key: gates.guest("gates-screensaver", "restore", key) for key in LOCK_COLOR_KEYS],
+                     *[lambda key=key: gates.guest("gates-appearance", "set", key, desktop[key])
+                       for key in LOCK_COLOR_KEYS],
+                     lambda: _unlock_session(gates))
+    restored = {"desktop": gates.guest("gates-appearance", "get"), "lock": gates.guest("gates-screensaver", "get")}
+    if restored != {"desktop": desktop, "lock": lock}:
+        raise GateError(f"the background settings did not come back: {restored}")
+    return ("on the installed framebuffer, locked throughout over a magenta desktop, the lock screen without a picture "
+            "paints its own primary-color dimmed under solid shading and ignores secondary-color, a live primary-color "
+            "change repaints, and horizontal and vertical shading run between its two colours on their own axis "
+            "(lockdown-gates/background-lock-*.png, lock-background-colors.json)")
+
+
+def _card_up(nodes):
+    return any(CARD_TEXT in (n.get("name") or "") for n in nodes)
+
+
+def _lock_click(gates, dump, name):
+    """Click the lock screen's control `name` where AT-SPI says it is. A lock
+    surface covers the output from its origin, so window extents are screen ones."""
+    for node in find_nodes(dump["nodes"], name, "Lock Screen"):
+        x, y, w, h = node["extents"]
+        point = (x + w // 2, y + h // 2)
+        if w > 0 and h > 0 and inside(point, (0, 0, WIDTH, HEIGHT)):
+            gates.qmp.click(*point)
+            return
+    raise GateError(f"{name!r} has no usable extents on the lock screen")
+
+
+def _cancel_card(gates):
+    """Escape, which cancels the end-session confirmation wherever it is
+    drawn, until none shows."""
+    for _ in range(5):
+        gates.qmp.keys("esc")
+        time.sleep(0.5)
+        if not _card_up(gates.guest("gates-a11y")["nodes"]):
+            return
+    raise GateError("an end-session confirmation is still counting down")
+
+
+def _run_lock_power_menu(gates):
+    """The nested G-LOCK-POWER-MENU's rows and Cancel on the installed session."""
+    evidence = {"original": gates.guest("gates-screensaver", "get")}
+    if evidence["original"]["restart-enabled"] != "false":
+        raise GateError("restart-enabled is not at its default, false")
+    asked = False  # Restart… was pressed and its confirmation is not known to be gone
+
+    def see(label, predicate, message, timeout=15):
+        # Every wait is on the lock screen: an empty tree must not pass for a hidden control.
+        dump = _see(gates, lambda n: has(n, "Lock Screen", "Lock Screen") and predicate(n), message,
+                    "Lock Screen", timeout=timeout)
+        evidence[label] = dump["nodes"]
+        return dump
+
+    def rows(nodes):
+        return [row for row in POWER_ROWS if has(nodes, row, "Lock Screen")]
+
+    def cancel_if_asked():
+        if asked:
+            _cancel_card(gates)
+    try:
+        _lock_lit(gates)
+        see("default", lambda n: not has(n, "Power", "Lock Screen") and not rows(n),
+            "Power showed on the lock screen with restart-enabled at its default")
+        gates.guest("gates-screensaver", "set", "restart-enabled", "true")
+        shown = see("enabled", lambda n: has(n, "Power", "Lock Screen") and not rows(n),
+                    "restart-enabled true did not show Power, with its rows closed, on the lock screen")
+        _lock_click(gates, shown, "Power")
+        see("open", lambda n: rows(n) == list(POWER_ROWS), "clicking Power did not show Restart… and Power Off…")
+        gates.frame("lock-power-rows")
+        gates.qmp.keys("esc")
+        closed = see("escape", lambda n: has(n, "Power", "Lock Screen") and not rows(n),
+                     "Escape left the power rows showing")
+        _still_locked(gates, "after Escape")
+        _wake_lock(gates)
+        _lock_click(gates, closed, "Power")
+        opened = see("reopened", lambda n: rows(n) == list(POWER_ROWS), "the power rows did not reopen")
+        asked = True
+        _lock_click(gates, opened, "Restart…")
+        card = see("confirmation", lambda n: any("will restart automatically in" in (x.get("name") or "") for x in n)
+                   and has(n, "Cancel", "Lock Screen"), "Restart… showed no confirmation on the lock screen")
+        gates.frame("lock-power-confirm")
+        _lock_click(gates, card, "Cancel")
+        see("cancelled", lambda n: not _card_up(n), "Cancel left the confirmation up", timeout=10)
+        asked = False
+        _still_locked(gates, "after Cancel")
+        gates.guest("gates-screensaver", "restore", "restart-enabled")
+        see("reset", lambda n: not has(n, "Power", "Lock Screen") and not rows(n),
+            "Power stayed after restart-enabled was reset")
+        _still_locked(gates, "after the reset")
+    finally:
+        # A confirmation that comes late, or outlives the lock, moves to the
+        # desktop with its countdown: look again once unlocked.
+        gates.unwind(cancel_if_asked,
+                     lambda: gates.guest("gates-screensaver", "restore", "restart-enabled"),
+                     lambda: _unlock_session(gates),
+                     cancel_if_asked,
+                     lambda: gates.save("lock-power-menu.json", evidence))
+    return ("on the installed lock screen Power is hidden by default and follows restart-enabled live; a click opens "
+            "Restart… and Power Off…, Escape closes them, and Restart… counts down on the lock surface until Cancel "
+            "takes it away, the session locked throughout (lockdown-gates/lock-power-*.png, lock-power-menu.json)")
+
+
 def run_live(qmp, agent, out, record, read_ppm):
-    """Run live Session 1 lockdown gates (peek icon and user switching)."""
+    """Run live Session 1 lockdown gates (peek icon, user switching and the lock screen's own keys)."""
     gates = Gates(qmp, agent, out, record, read_ppm, name="lockdown-gates")
     gates.gate("V-LOCKDOWN-SHOW-PASSWORD", lambda: _run_show_password(gates))
     gates.gate("V-LOCKDOWN-USER-SWITCH", lambda: _run_user_switch(gates))
+    gates.gate("V-LOCK-BACKGROUND-COLORS", lambda: _run_lock_background_colors(gates))
+    gates.gate("V-LOCK-POWER-MENU", lambda: _run_lock_power_menu(gates))
     gates.save("live-steps.json", gates.log)
 
 

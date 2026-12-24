@@ -10,10 +10,13 @@
 //! label is hidden in every other layout. `org.tuna.shell.strip
 //! workspace-colors` puts a swatch of the name's colour before it, and its
 //! `workspace-backgrounds` gives the active workspace a desktop picture of
-//! its own, which `background_settings` publishes instead of GNOME's.
+//! its own, which `background_settings` publishes instead of GNOME's. Its
+//! `workspace-directories` gives it a directory, where the shell starts
+//! programs (`tuna_shell_host::apps::set_launch_directory`).
 
 use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
 use gio::prelude::*;
@@ -33,6 +36,8 @@ const MAX_WIDTH_CHARS: i32 = 20;
 const COLORS_KEY: &str = "workspace-colors";
 /// In `org.tuna.shell.strip`: workspace name to a picture's `file://` URI.
 const BACKGROUNDS_KEY: &str = "workspace-backgrounds";
+/// In `org.tuna.shell.strip`: workspace name to a directory's absolute path.
+const DIRECTORIES_KEY: &str = "workspace-directories";
 /// The swatch's CSS class, which tells extension placement the same.
 pub const SWATCH_CLASS: &str = "workspace-swatch";
 const SWATCH_SIZE: i32 = 10;
@@ -84,6 +89,14 @@ fn background_of(backgrounds: &BTreeMap<String, String>, name: &str) -> Option<S
         .filter(|uri| !uri.is_empty())
 }
 
+/// The absolute path `directories` gives the workspace `name`. Nothing is
+/// expanded, and whether it exists counts only when a program starts.
+fn directory_of(directories: &BTreeMap<String, String>, name: &str) -> Option<PathBuf> {
+    listed(directories, name)
+        .map(PathBuf::from)
+        .filter(|directory| directory.is_absolute())
+}
+
 /// The names setting; `None` when the schema or key is not installed.
 pub fn settings() -> Option<gio::Settings> {
     crate::settings(SCHEMA).filter(|settings| {
@@ -101,9 +114,10 @@ fn string_map(settings: Option<&gio::Settings>, key: &str) -> BTreeMap<String, S
 }
 
 type Show = Box<dyn Fn(Option<&str>, Option<Rgb>)>;
+type DirectoryChanged = Rc<dyn Fn(Option<&Path>)>;
 
-/// The names, their colours and backgrounds and the active position, shown
-/// again whenever any of them or the layout changes.
+/// The names, their colours, backgrounds and directories and the active
+/// position, shown again whenever any of them or the layout changes.
 pub struct WorkspaceNames {
     names: Option<gio::Settings>,
     layout: Option<gio::Settings>,
@@ -111,18 +125,23 @@ pub struct WorkspaceNames {
     colors: Option<gio::Settings>,
     /// `org.tuna.shell.strip`, only when it has `workspace-backgrounds`.
     backgrounds: Option<gio::Settings>,
+    /// `org.tuna.shell.strip`, only when it has `workspace-directories`.
+    directories: Option<gio::Settings>,
     active: Cell<Option<usize>>,
     show: Show,
     /// The active workspace's own picture, in scroll mode.
     background: RefCell<Option<String>>,
     background_changed: RefCell<Option<Rc<dyn Fn()>>>,
+    /// The active workspace's directory, in scroll mode.
+    directory: RefCell<Option<PathBuf>>,
+    directory_changed: RefCell<Option<DirectoryChanged>>,
 }
 
 impl WorkspaceNames {
-    /// Follow `names`, `layout` and the colours and backgrounds in `strip`,
-    /// handing `show` the panel's text (`None`: hidden) and its colour
-    /// (`None`: no swatch) now and after each change. An older `strip`
-    /// schema may lack either key.
+    /// Follow `names`, `layout` and the colours, backgrounds and directories
+    /// in `strip`, handing `show` the panel's text (`None`: hidden) and its
+    /// colour (`None`: no swatch) now and after each change. An older `strip`
+    /// schema may lack any of the three keys.
     pub fn new(
         names: Option<gio::Settings>,
         layout: Option<gio::Settings>,
@@ -141,16 +160,20 @@ impl WorkspaceNames {
             layout,
             colors: strip_with(COLORS_KEY),
             backgrounds: strip_with(BACKGROUNDS_KEY),
+            directories: strip_with(DIRECTORIES_KEY),
             active: Cell::new(None),
             show: Box::new(show),
             background: RefCell::new(None),
             background_changed: RefCell::new(None),
+            directory: RefCell::new(None),
+            directory_changed: RefCell::new(None),
         });
         for (settings, key) in [
             (&this.names, KEY),
             (&this.layout, layout_mode::KEY),
             (&this.colors, COLORS_KEY),
             (&this.backgrounds, BACKGROUNDS_KEY),
+            (&this.directories, DIRECTORIES_KEY),
         ] {
             if let Some(settings) = settings {
                 let weak = Rc::downgrade(&this);
@@ -172,6 +195,7 @@ impl WorkspaceNames {
         let scrolling = self.layout.as_ref().is_some_and(layout_mode::scrolling);
         let colors = string_map(self.colors.as_ref(), COLORS_KEY);
         let backgrounds = string_map(self.backgrounds.as_ref(), BACKGROUNDS_KEY);
+        let directories = string_map(self.directories.as_ref(), DIRECTORIES_KEY);
         let text = panel_text(scrolling, &names, self.active.get());
         (self.show)(text, text.and_then(|name| color_of(&colors, name)));
         let background = text.and_then(|name| background_of(&backgrounds, name));
@@ -180,6 +204,13 @@ impl WorkspaceNames {
             let changed = self.background_changed.borrow().clone();
             if let Some(changed) = changed {
                 changed();
+            }
+        }
+        let directory = text.and_then(|name| directory_of(&directories, name));
+        if self.directory.replace(directory.clone()) != directory {
+            let changed = self.directory_changed.borrow().clone();
+            if let Some(changed) = changed {
+                changed(directory.as_deref());
             }
         }
     }
@@ -196,6 +227,15 @@ impl WorkspaceNames {
     /// that.
     pub fn connect_background_changed(&self, changed: impl Fn() + 'static) {
         *self.background_changed.borrow_mut() = Some(Rc::new(changed));
+    }
+
+    /// Hand `changed` the active workspace's directory (`None`: it has none)
+    /// now and whenever it changes. [`set_active`](Self::set_active) can call
+    /// it while the shell state is borrowed, so it must not borrow that.
+    pub fn connect_directory(&self, changed: impl Fn(Option<&Path>) + 'static) {
+        let directory = self.directory.borrow().clone();
+        changed(directory.as_deref());
+        *self.directory_changed.borrow_mut() = Some(Rc::new(changed));
     }
 
     /// The names by position; empty without the setting.
@@ -628,5 +668,117 @@ mod tests {
             *panel.shown.borrow() == (Some("Mail".to_owned()), Some(BLUE))
         });
         assert_eq!(panel.ui.background(), None);
+    }
+
+    #[test]
+    fn workspace_directory_goes_by_trimmed_name_and_takes_absolute_paths_only() {
+        let directories = map(&[
+            (" Mail ", "/home/me/a b"),
+            ("Code", "/home/me/$SRC/~"),
+            ("", "/unnamed"),
+        ]);
+        let of = |name| directory_of(&directories, name);
+        assert_eq!(of("Mail"), Some("/home/me/a b".into()));
+        assert_eq!(of("\tCode "), Some("/home/me/$SRC/~".into()), "as written");
+        assert_eq!(of("mail"), None, "another case");
+        assert_eq!(of("Music"), None, "not listed");
+        for invalid in [
+            "",
+            " /home/me",
+            "src",
+            "./src",
+            "~/src",
+            "$HOME/src",
+            "file:///home/me",
+        ] {
+            let listed = map(&[("Mail", invalid)]);
+            assert_eq!(directory_of(&listed, "Mail"), None, "{invalid:?}");
+        }
+    }
+
+    #[test]
+    fn workspace_directory_follows_its_key_the_names_the_layout_and_the_switch() {
+        const MAIL: &str = "/work/mail";
+        const CODE: &str = "/work/code";
+        let _guard = crate::test_dispatch_guard();
+        let context = glib::MainContext::default();
+        let panel = panel(SHELL_XML);
+        let set = |directories: &[(&str, &str)]| {
+            panel
+                .strip
+                .set_value(DIRECTORIES_KEY, &map(directories).to_variant())
+                .unwrap();
+        };
+        let reported = Rc::new(RefCell::new(Vec::new()));
+        let connect = || {
+            let reported = reported.clone();
+            panel.ui.connect_directory(move |directory| {
+                reported.borrow_mut().push(directory.map(Path::to_owned));
+            });
+        };
+        // Exactly one report, of `want`, since the last call.
+        let reports = |want: Option<&str>| {
+            dispatch_until(&context, || !reported.borrow().is_empty());
+            assert_eq!(reported.take(), [want.map(PathBuf::from)]);
+        };
+        connect();
+        reports(None);
+        set(&[("Mail", MAIL), ("Code", CODE), ("Chat", CODE), ("", CODE)]);
+        reports(Some(MAIL));
+        // Connecting reports the directory there is already, as at start-up.
+        connect();
+        reports(Some(MAIL));
+        panel.ui.set_active(Some(1));
+        reports(None);
+        panel.names.set_strv(KEY, ["Mail", "Code", "Chat"]).unwrap();
+        reports(Some(CODE));
+        // The same directory on both sides of a switch: no report.
+        panel.ui.set_active(Some(2));
+        assert!(reported.borrow().is_empty());
+        panel
+            .layout
+            .set_string(layout_mode::KEY, "windowed")
+            .unwrap();
+        reports(None);
+        panel.ui.set_active(Some(0));
+        assert!(reported.borrow().is_empty());
+        panel
+            .layout
+            .set_string(layout_mode::KEY, "scrolling")
+            .unwrap();
+        reports(Some(MAIL));
+        set(&[("Mail", "~/mail")]);
+        reports(None);
+        set(&[("Mail", CODE)]);
+        reports(Some(CODE));
+        panel.strip.reset(DIRECTORIES_KEY);
+        reports(None);
+    }
+
+    #[test]
+    fn workspace_color_and_background_show_without_a_directory_key_in_the_schema() {
+        const MAIL: &str = "file:///pics/mail.png";
+        let _guard = crate::test_dispatch_guard();
+        let context = glib::MainContext::default();
+        let (before, rest) = SHELL_XML
+            .split_once("<key name=\"workspace-directories\"")
+            .unwrap();
+        let (_, after) = rest.split_once("</key>").unwrap();
+        let panel = panel(&format!("{before}{after}"));
+        assert!(panel.ui.directories.is_none());
+        let colors = map(&[("Mail", "#0000ff")]).to_variant();
+        panel.strip.set_value(COLORS_KEY, &colors).unwrap();
+        let backgrounds = map(&[("Mail", MAIL)]).to_variant();
+        panel
+            .strip
+            .set_value(BACKGROUNDS_KEY, &backgrounds)
+            .unwrap();
+        dispatch_until(&context, || {
+            *panel.shown.borrow() == (Some("Mail".to_owned()), Some(BLUE))
+                && panel.ui.background().as_deref() == Some(MAIL)
+        });
+        panel
+            .ui
+            .connect_directory(|directory| assert_eq!(directory, None));
     }
 }

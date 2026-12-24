@@ -18,6 +18,7 @@ use rustix::process::{pidfd_open, Pid, PidfdFlags};
 use tuna_extension::broker::{Fault, Outcome, Session};
 use tuna_extension::broker_process::{follow_owner, RECONNECT_SOCKET_ENV};
 use tuna_extension::bus_proxy::BusProxy;
+use tuna_extension::image::Image;
 use tuna_extension::limits::HELLO_TIMEOUT_SECONDS;
 use tuna_extension::link::{write_link_frame, FromShell, Hub, ToShell};
 use tuna_extension::manifest::{Manifest, MAX_MANIFEST_BYTES};
@@ -144,6 +145,9 @@ fn known_at<'a>(known: &'a [Extension], path: &Path) -> Option<&'a Extension> {
 
 struct RunningExtension {
     child: Child,
+    /// The executable just before the launch, so that a replacement while
+    /// it was launched counts as a new one.
+    image: Option<Image>,
     /// Readable once `child` exits, even if a process it left behind
     /// still holds the socket.
     exit: OwnedFd,
@@ -546,6 +550,27 @@ impl Broker {
         }
     }
 
+    /// The executable of one extension may have been replaced: relaunch the
+    /// extension if it runs another image than the file is now. This is no
+    /// failure and no wish of the user's, so the restart budget stays as it
+    /// is. One that waits to restart takes the new file then, and one that
+    /// is off stays off. A file that is no image is still being replaced.
+    fn check_executable(&mut self, id: &str) {
+        let Some(index) = self.extensions.iter().position(|e| e.manifest.id == id) else {
+            return;
+        };
+        let extension = &self.extensions[index];
+        let Some(running) = extension.running.as_ref() else {
+            return;
+        };
+        let image = Image::read(&extension.manifest.exec);
+        if image.is_some() && image != running.image {
+            eprintln!("tuna-extension-broker: {id}: its executable was replaced; restarting");
+            self.stop_extension(index);
+            self.launch_or_fail(index);
+        }
+    }
+
     /// Launch the extension on the shell's request. The first snapshot,
     /// if still due, waits for it to start.
     fn launch_or_fail(&mut self, index: usize) {
@@ -567,13 +592,14 @@ impl Broker {
             .get(&manifest.id)
             .cloned()
             .unwrap_or_default();
+        let image = Image::read(&manifest.exec);
         let launched = launch(manifest)?;
         self.placer.place(&manifest.id, launched.child.id());
         self.hub.insert(
             Session::new(manifest, &revoked, Instant::now()),
             launched.sandbox,
         );
-        self.extensions[index].running = Some(running(launched)?);
+        self.extensions[index].running = Some(running(launched, image)?);
         self.extensions[index].restart_at = None;
         Ok(())
     }
@@ -1037,6 +1063,8 @@ impl Broker {
                         self.set_extensions(manifests);
                     } else if let FromShell::Restart { extension } = request {
                         self.restart_extension(&extension);
+                    } else if let FromShell::CheckExecutable { extension } = request {
+                        self.check_executable(&extension);
                     } else if let Some((id, event)) = self.route(request) {
                         if let Some(index) = self
                             .extensions
@@ -1092,7 +1120,7 @@ enum ExtensionOutput {
     Shell(ToShell),
 }
 
-fn running(mut launched: Launched) -> io::Result<RunningExtension> {
+fn running(mut launched: Launched, image: Option<Image>) -> io::Result<RunningExtension> {
     let exit = launched.socket.set_nonblocking(true).and_then(|()| {
         Ok(pidfd_open(
             Pid::from_child(&launched.child),
@@ -1109,6 +1137,7 @@ fn running(mut launched: Launched) -> io::Result<RunningExtension> {
     };
     Ok(RunningExtension {
         child: launched.child,
+        image,
         exit,
         socket: launched.socket,
         reader: FrameReader::new(),
@@ -1171,6 +1200,7 @@ mod tests {
     use tuna_extension::broker::Contribution;
     use tuna_extension::limits::MAX_FRAME;
     use tuna_extension::link::link_reader;
+    use tuna_extension::supervisor::MAX_RESTARTS;
 
     fn parse(args: &[&str]) -> Result<Arguments, String> {
         parse_args(args.iter().map(OsString::from))
@@ -1417,6 +1447,66 @@ mod tests {
         assert_ne!(child_pid(&broker), first);
         assert!(broker.extensions[0].restart_at.is_none());
         broker.stop_extension(0);
+    }
+
+    #[test]
+    fn a_replaced_executable_leaves_the_restart_budget_as_it_is() {
+        let directory = tempfile::tempdir().unwrap();
+        let exec = directory.path().join("extension");
+        // `install` for the reason in `broker_asks_for_a_scope_on_every_launch`.
+        let replace = || {
+            let staging = directory.path().join("staging");
+            assert!(Command::new("install")
+                .args(["-m", "755", "/bin/cat"])
+                .arg(&staging)
+                .status()
+                .unwrap()
+                .success());
+            std::fs::rename(&staging, &exec).unwrap();
+        };
+        replace();
+        let (mut broker, _peer) = placing_broker(Path::new("/nonexistent"));
+        broker.extensions[0].manifest.exec = exec.clone();
+        let id = broker.extensions[0].manifest.id.clone();
+        broker.set_revoked(BTreeMap::new());
+
+        // More replacements than the budget has restarts spend none of it.
+        let mut pid = child_pid(&broker);
+        for _ in 0..=MAX_RESTARTS {
+            broker.check_executable(&id);
+            assert_eq!(child_pid(&broker), pid, "not replaced");
+            replace();
+            broker.check_executable(&id);
+            assert_ne!(child_pid(&broker), pid);
+            pid = child_pid(&broker);
+        }
+
+        // One between any two failures gives none of it back.
+        let now = Instant::now();
+        for _ in 0..MAX_RESTARTS {
+            broker.fail_extension(0, Fault::Exited("crashed".into()), now);
+            let restart_at = broker.extensions[0].restart_at;
+            assert!(restart_at.is_some());
+            // Nor does it cut the backoff short.
+            replace();
+            broker.check_executable(&id);
+            assert!(broker.extensions[0].running.is_none());
+            assert_eq!(broker.extensions[0].restart_at, restart_at);
+            broker.restart_due(restart_at.unwrap());
+            pid = child_pid(&broker);
+            replace();
+            broker.check_executable(&id);
+            assert_ne!(child_pid(&broker), pid);
+        }
+        broker.fail_extension(0, Fault::Exited("crashed".into()), now);
+        assert!(broker.extensions[0].disabled);
+
+        // Turned off, it stays off.
+        replace();
+        broker.check_executable(&id);
+        assert!(broker.extensions[0].disabled);
+        assert!(broker.extensions[0].running.is_none());
+        assert!(broker.extensions[0].restart_at.is_none());
     }
 
     #[test]

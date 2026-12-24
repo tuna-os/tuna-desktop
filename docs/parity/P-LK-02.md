@@ -111,6 +111,7 @@
 - cargo:gdm_is_used_when_reachable_and_required_when_it_started_the_session
 - proof:V-LOCK-FAILLOCK
 - proof:V-LOCK-FPRINT
+- proof:V-LOCK-SMARTCARD-MISSING
 
 **Evidence:**
 
@@ -128,8 +129,10 @@ The published image's stack is not proven.
 The smart card is GNOME's selectable mechanism: Login Options on the lock screen offers it when `org.gnome.login-screen enable-smartcard-authentication` is on, and choosing it runs `tuna-lock-smartcard` (`share/pam.d/tuna-lock-smartcard`: pam_sss with require_cert_auth plus login's account stack), or GDM's `gdm-smartcard` in a session GDM started;
 nothing typed for the password reaches the PIN question, pulling the card cancels its conversation, and an unavailable card goes back to the password.
 Once the card is chosen the lock screen's clock says GNOME's "Insert smartcard" instead of its default hint, also after going back to the clock, until the next prompt begins with the password (emulated card, ADR 0008).
-Its proofs are emulated (ADR 0008): a pam_sss stand-in under pam_wrapper whose card is a file, and a gsd-smartcard mock;
+Its unlock proofs are emulated (ADR 0008): a pam_sss stand-in under pam_wrapper whose card is a file, and a gsd-smartcard mock;
 no real sssd, card, reader or PIN pad, and not the installed stack.
+On the VM image built from source the smart card cannot unlock: the installed `gdm-smartcard` is GDM's Arch PAM file, which runs `pam_pkcs11.so` and not `pam_sss.so`, and no Arch package installs that module; V-LOCK-SMARTCARD-MISSING records this and proves only that the lock fails closed on it (Smartcard chosen by keyboard runs in GDM's worker and ends unavailable without a question, the session stays locked and the password unlocks), with nothing emulated.
+Smart-card unlock with a real `pam_sss.so` and sssd, SSSD's switchable mechanisms with a real sssd, a physical card and reader, the published image, and unlocking the login keyring are not proven.
 In a session GDM started, a list a PAM module offers through GDM's ChoiceList extension (which certificate of a smart card) shows on the lock prompt in the entry's place and the chosen key goes back with `SelectChoice` before the PIN is asked (shell protocol 0.88);
 proven emulated (ADR 0008) with the greeter proof's GDM mock and a card of two certificates, not with a real GDM, sssd or card, and the private helper has no such list.
 In a session GDM started, with `org.gnome.login-screen enable-switchable-authentication` on, SSSD's web login (`eidp` on GDM's `gdm-switchable-auth`) runs beside the password (shell protocol 0.92): Login Options lists it once it is offered, its dialog shows the message, QR code, URL and code, and only GDM's completion after Done unlocks.
