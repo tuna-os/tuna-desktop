@@ -72,10 +72,11 @@ positions and timing from synthetic events, not pixels or a physical touchpad.
 transitions (`tests/gnome-reference/desktop-motion.js`): the screenshot flash
 over the screen and over one area, the wallpaper crossfade after a
 `picture-uri` change, and the hot-corner ripples. GNOME's own code starts each
-one: a call of its screenshot service (as the portal, by owning its bus name:
-GNOME's unsafe mode would put an icon and a notification in the frames), the
-setting, and the hot corner's pressure trigger (no pointer moves). The script
-pauses every transition and seeks it to fixed times, each ripple ring after its
+one: a call of its screenshot service (as the portal, by owning its bus name,
+for which `run.sh` keeps the real portal backend from starting in the capture
+container: GNOME's unsafe mode would put an icon and a notification in the
+frames), the setting, and the hot corner's pressure trigger (no pointer moves).
+The script pauses every transition and seeks it to fixed times, each ripple ring after its
 own delay, and records opacity, scale, position and the flash's colour with a
 frame per time. `scripts/tuna-desktop-motion-reference` distils
 `desktop-motion.json` and rejects a failed, incomplete or implausible capture,
