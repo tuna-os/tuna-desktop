@@ -1165,6 +1165,14 @@ class Selection(unittest.TestCase):
                          "scripts/tuna-drm-cost"):
                 self.assertEqual(pr(path, run=run), ["drm-smoke", "arch-package", "marlin-vm"], (path, run))
 
+    def test_small_damage_gate_inputs_run_drm_smoke(self):
+        # D-SMALL-DAMAGE's client, judge and unit tests run nowhere else.
+        for run in range(len(m.ROTATION)):
+            for path in ("crates/compositor/examples/tuna-small-damage-client.rs",
+                         "scripts/lib/drm_small_damage.py",
+                         "scripts/tests/test_drm_small_damage.py"):
+                self.assertIn("drm-smoke", pr(path, run=run), (path, run))
+
     def test_vrr_always_runs_drm_smoke(self):
         # #2659: D-VRR is the only session with it.
         for run in range(len(m.ROTATION)):
