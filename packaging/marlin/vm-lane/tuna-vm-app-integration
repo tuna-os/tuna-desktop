@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""CI-only root probes for V-PICKER, V-INTROSPECT (-PICK included), V-XWAYLAND, V-X11-*, V-GLOBAL-SHORTCUTS, V-SWITCH-MONITOR, V-PICKER-FLATPAK, V-PICKER-TEARDOWN, V-CAPTURE-LOCK, V-REMOVABLE-MEDIA, V-MOUNT-HANDLER, V-IME, V-SHORTCUT-INHIBIT, V-VIEWPORTER and V-PROTOCOL-CLIENTS (reached through tuna-vm-lifecycle).
+"""CI-only root probes for V-PICKER, V-INTROSPECT (-PICK and -X11 included), V-XWAYLAND, V-X11-*, V-GLOBAL-SHORTCUTS, V-SWITCH-MONITOR, V-PICKER-FLATPAK, V-PICKER-TEARDOWN, V-CAPTURE-LOCK, V-REMOVABLE-MEDIA, V-MOUNT-HANDLER, V-IME, V-SHORTCUT-INHIBIT, V-VIEWPORTER and V-PROTOCOL-CLIENTS (reached through tuna-vm-lifecycle).
 
 Every action prints one JSON object. Clients run as the fixture session's
 own user with the session's real Wayland/X11 displays and session bus; this
@@ -35,6 +35,11 @@ SANDBOX_APP = "org.tuna.VmSandbox"
 # dialog, and the root-owned file its xdg-foreign handle is printed to.
 SANDBOX_HOST = "org.tuna.VmSandboxHost"
 SANDBOX_HANDLE = pathlib.Path("/run/tuna-vm-sandbox-handle")
+# V-INTROSPECT-X11: the X11-only app, its client and the unrelated WM_CLASS
+# that client sets inside the sandbox.
+XCB_CLIENT = "/usr/libexec/tuna-vm-xcb-client"
+X11_APP = "org.tuna.VmSandboxX11"
+X11_CLASS = "org.tuna.VmX11Class"
 FOREIGN_HANDLE = re.compile(r"[A-Za-z0-9_-]{1,128}")
 FLATPAK_REPO = "/usr/share/tuna-vm/flatpak-repo"
 SHORTCUTS_CLIENT = "/usr/libexec/tuna-vm-shortcuts-client"
@@ -772,7 +777,7 @@ def flatpak_install(app):
     return {"installed": app, "metadata": info.splitlines()[:12]}
 
 
-def sandbox_clients():
+def sandbox_clients(binary="tuna-vm-sandbox-client"):
     """The session user's running sandbox clients, by the window each maps."""
     rows = []
     for proc in pathlib.Path("/proc").iterdir():
@@ -781,7 +786,7 @@ def sandbox_clients():
         try:
             if proc.stat().st_uid != OWNER.pw_uid:
                 continue
-            if pathlib.Path(os.readlink(proc / "exe")).name != "tuna-vm-sandbox-client":
+            if pathlib.Path(os.readlink(proc / "exe")).name != binary:
                 continue
             mode = (proc / "cmdline").read_bytes().split(b"\0")[2:3]
             rows.append({"pid": int(proc.name), "flatpak_info": (proc / "root/.flatpak-info").exists(),
@@ -831,6 +836,19 @@ def flatpak(action, *args):
         return {"pkill": stopped}
     if action == "processes":
         return {"clients": sandbox_clients()}
+    if action == "x11-install":
+        return flatpak_install(X11_APP)
+    if action in ("x11-sandboxed", "x11-forged"):
+        command = (["flatpak", "run", X11_APP, X11_CLASS] if action == "x11-sandboxed"
+                   else [XCB_CLIENT, X11_APP])
+        return {"launcher": spawn_user(*command), "action": action}
+    if action == "x11-processes":
+        return {"clients": sandbox_clients(pathlib.Path(XCB_CLIENT).name)}
+    if action == "x11-stop":
+        stopped = [row["pid"] for row in sandbox_clients(pathlib.Path(XCB_CLIENT).name)]
+        for pid in stopped:
+            os.kill(pid, signal.SIGTERM)
+        return {"stopped": stopped}
     raise ValueError("unknown flatpak action")
 
 

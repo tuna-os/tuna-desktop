@@ -6,7 +6,7 @@ V-PROTOCOL-CLIENTS).
 
 Drives real QEMU input and display changes against the guest fixtures in
 packaging/marlin/vm-lane (tuna-vm-picker, tuna-vm-introspect-watch,
-tuna-vm-sandbox-client, tuna-vm-shortcuts-client, tuna-vm-documents-client and the root probe
+tuna-vm-sandbox-client, tuna-vm-xcb-client, tuna-vm-shortcuts-client, tuna-vm-documents-client and the root probe
 tuna-vm-app-integration, reached
 through tuna-vm-lifecycle's app-* actions; the placed GTK window of
 tuna-vm-desktop-gates and its background fixture through its gates-* actions). The guest never synthesizes
@@ -117,6 +117,9 @@ SHARE_APP = "xdg-desktop-portal-gnome"
 SOURCE_WINDOW = 2
 PICK_TITLES = {"host": "Tuna VM sandbox host", "dialog": "Tuna VM sandbox dialog",
                "ordinary": "Tuna VM scale wayland"}
+# V-INTROSPECT-X11: the X11-only Flatpak app, and the unrelated WM_CLASS its
+# window has (tuna-vm-app-integration X11_APP, X11_CLASS).
+X11_SANDBOX_APP, X11_SANDBOX_CLASS = "org.tuna.VmSandboxX11", "org.tuna.VmX11Class"
 
 # V-CAPTURE-LOCK: its cases in order, each building on the one before; how long
 # a lock may take to end a granted stream, and how long the stream must then
@@ -2058,6 +2061,65 @@ class Lane:
             self.save("introspect-pick.json", steps)
         return failures
 
+    # ---- V-INTROSPECT sandbox identity of X11 windows -------------------
+    def run_introspect_x11(self):
+        """run_sandbox for an X11 client, whose Wayland peer is Xwayland: the
+        portal reports the app whose sandbox the client runs in, whatever its
+        WM_CLASS says, and no app for a WM_CLASS alone."""
+        app, other = X11_SANDBOX_APP, X11_SANDBOX_CLASS
+        failures, steps = [], {}
+
+        def mapped(wm_class):
+            """The scene once it shows an X11 window of this WM_CLASS."""
+            def shown():
+                scene = self.app("app-scene")
+                return scene if any(w.get("app_id") == wm_class and w.get("x11_window_id")
+                                    for w in scene["windows"]) else None
+            return wait_for(shown, 60, f"the client of WM_CLASS {wm_class} never mapped an X11 window")
+
+        def confined(step, expected):
+            clients = steps[step] = self.app("app-flatpak-x11-processes")["clients"]
+            if [client["flatpak_info"] for client in clients] != [expected]:
+                raise AppError(f"the X11 client is {'not ' if expected else ''}in a Flatpak sandbox: {clients}")
+        try:
+            steps["install"] = self.app("app-flatpak-x11-install", timeout=400)
+            steps["baseline"] = self.app("app-background")
+            if app in steps["baseline"]["apps"]:
+                failures.append("the X11 sandbox app is already reported before launch")
+            self.app("app-flatpak-x11-forged")
+            steps["forged_scene"] = mapped(app)
+            confined("forged_client", False)
+            time.sleep(3)  # discovery follows the map
+            steps["forged"] = self.app("app-background")
+            if app in steps["forged"]["apps"]:
+                failures.append("Background.GetAppState trusted a forged WM_CLASS")
+            self.app("app-flatpak-x11-stop")
+            wait_for(lambda: not any(w.get("app_id") == app for w in self.app("app-scene")["windows"]), 15,
+                     "the unsandboxed X11 client's window did not close")
+            self.app("app-flatpak-x11-sandboxed")
+            steps["sandboxed_scene"] = mapped(other)
+            confined("sandboxed_client", True)
+            steps["sandboxed"] = wait_for(
+                lambda: (lambda v: v if app in v["apps"] else None)(self.app("app-background")), 30,
+                "Background.GetAppState never reported the sandboxed X11 app")
+            if steps["sandboxed"]["apps"][app] not in (1, 2):
+                failures.append(f"sandboxed X11 app state {steps['sandboxed']['apps'][app]} is not running/active")
+            if other in steps["sandboxed"]["apps"]:
+                failures.append("Background.GetAppState reports the sandboxed client's WM_CLASS as an app")
+            self.app("app-flatpak-x11-stop")
+            steps["stopped"] = wait_for(
+                lambda: (lambda v: v if app not in v["apps"] else None)(self.app("app-background")), 30,
+                "the sandboxed X11 app is still reported after it exited")
+        except AppError as error:
+            failures.append(str(error))
+        finally:
+            try:
+                self.app("app-flatpak-x11-stop")
+            except AppError as error:
+                failures.append(f"cleanup: {error}")
+            self.save("introspect-x11.json", steps)
+        return failures
+
     # ---- V-CAPTURE-LOCK -------------------------------------------------
     def run_capture_lock(self):
         """Locking the session ends a window cast the user already granted
@@ -3826,8 +3888,8 @@ X11_APP_GATES = {
                      "(app-integration/x11-apps.json)",
 }
 GATES = ("V-XWAYLAND", *X11_APP_GATES, "V-PICKER", "V-PICKER-LOCKED", "V-INTROSPECT-SCREEN", "V-MULTI-OUTPUT",
-         "V-INTROSPECT-SANDBOX", "V-INTROSPECT-TRANSIENT", "V-INTROSPECT-PICK", "V-SERVICE-BOUNDARY",
-         "V-PICKER-FLATPAK", "V-PICKER-TEARDOWN", "V-CAPTURE-LOCK", "V-GLOBAL-SHORTCUTS",
+         "V-INTROSPECT-SANDBOX", "V-INTROSPECT-TRANSIENT", "V-INTROSPECT-PICK", "V-INTROSPECT-X11",
+         "V-SERVICE-BOUNDARY", "V-PICKER-FLATPAK", "V-PICKER-TEARDOWN", "V-CAPTURE-LOCK", "V-GLOBAL-SHORTCUTS",
          "V-SWITCH-MONITOR", "V-SCALE-MIXED", "V-BACKGROUND-OUTPUTS", "V-BACKGROUND-STOCK",
          "V-PICKER-OUTPUTS", "V-REMOVABLE-MEDIA", "V-MOUNT-HANDLER", "V-IME", "V-SHORTCUT-INHIBIT", "V-VIEWPORTER",
          "V-PROTOCOL-CLIENTS")
@@ -3987,6 +4049,7 @@ def run(qmp, connect, out, record, display_bus):
         sandbox = lane.run_sandbox()
         transient = lane.run_transient()
         pick = lane.run_pick()
+        x11_sandbox = lane.run_introspect_x11()
         record("V-INTROSPECT-SCREEN", not size,
                "; ".join(size)[:900] if size else
                "Introspect ScreenSize equals the union of Mutter logical monitors and notifies once per "
@@ -4012,6 +4075,11 @@ def run(qmp, connect, out, record, display_bus):
                "and the transient dialog on it; Escape grants nothing; the dialog window picked with real keys and "
                "Share gives one window stream of exactly its size; once closed it is no longer offered while the "
                "other two are (app-integration/introspect-pick.json, introspect-pick-*.png)")
+        record("V-INTROSPECT-X11", not x11_sandbox,
+               "; ".join(x11_sandbox)[:900] if x11_sandbox else
+               "Background.GetAppState reports a Flatpak app whose only window is an X11 one under an unrelated "
+               "WM_CLASS, not an unsandboxed X11 client with that app's ID as its WM_CLASS, and drops the app on exit "
+               "(app-integration/introspect-x11.json)")
         boundary, report = lane.run_service_boundary()
         record("V-SERVICE-BOUNDARY", not boundary,
                "; ".join(boundary)[:900] if boundary else boundary_detail(report))

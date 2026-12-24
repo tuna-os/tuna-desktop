@@ -12,6 +12,7 @@ use std::{collections::HashMap, time::Instant};
 
 use smithay::xwayland::X11Surface;
 
+use super::x11_identity::X11Identity;
 use crate::xwayland::X11Frame;
 
 /// The managed X11 windows, and those waiting to become managed.
@@ -36,6 +37,11 @@ pub(super) struct X11Windows {
     /// with `_NET_WM_STATE_HIDDEN` (hidden by minimize, or on a workspace
     /// that is not showing), false is NormalState. A window absent here has not been told yet.
     iconic: HashMap<u64, bool>,
+    /// The pinned client process of each X11 window that has one, by
+    /// model id.
+    identities: HashMap<u64, X11Identity>,
+    /// The running Xwayland's PID.
+    server_pid: Option<u32>,
 }
 
 impl X11Windows {
@@ -79,6 +85,35 @@ impl X11Windows {
         self.index.remove(&xid);
         self.frames.remove(&id);
         self.iconic.remove(&id);
+        self.identities.remove(&id);
+    }
+
+    /// Set the running Xwayland's PID.
+    pub(super) fn set_server_pid(&mut self, pid: Option<u32>) {
+        self.server_pid = pid;
+    }
+
+    /// Pin the client process of `id`, which is being mapped.
+    pub(super) fn identify(&mut self, id: u64, surface: &X11Surface) {
+        if let Some(identity) = X11Identity::of(surface, self.server_pid) {
+            self.identities.insert(id, identity);
+        }
+    }
+
+    /// The sandboxed app `id` belongs to, while its process lives.
+    pub(super) fn sandboxed_app_id(&self, id: u64) -> Option<String> {
+        self.identities.get(&id)?.sandboxed_app_id()
+    }
+
+    /// The PID `id`'s identity pins, while that process lives.
+    #[cfg(test)]
+    pub(super) fn pinned_pid(&self, id: u64) -> Option<u32> {
+        self.identities.get(&id)?.pinned_pid()
+    }
+
+    /// Whether `id` has a pinned client process.
+    pub(super) fn has_identity(&self, id: u64) -> bool {
+        self.identities.contains_key(&id)
     }
 
     /// Record the frame `id` is laid out with, and return the one before
@@ -207,6 +242,25 @@ mod tests {
         x11.forget(7, 1);
         assert_eq!((x11.id_of(7), x11.id_of(8)), (None, Some(2)));
         assert!(!x11.has_id(1));
+    }
+
+    #[test]
+    fn forget_drops_the_sandbox_identity_and_its_descriptor() {
+        let client = crate::windows::x11_identity::tests::Client::start();
+        let mut x11 = X11Windows::default();
+        for (xid, id) in [(7, 1), (8, 2)] {
+            x11.insert(xid, id);
+            let app = format!("org.example.App{id}");
+            x11.identities
+                .insert(id, X11Identity::discovered(client.pid(), &app));
+        }
+        assert_eq!(x11.sandboxed_app_id(1).as_deref(), Some("org.example.App1"));
+        assert_eq!(x11.sandboxed_app_id(3), None);
+
+        x11.forget(7, 1);
+        assert!(!x11.has_identity(1));
+        assert_eq!(x11.sandboxed_app_id(1), None);
+        assert_eq!(x11.sandboxed_app_id(2).as_deref(), Some("org.example.App2"));
     }
 
     #[test]
