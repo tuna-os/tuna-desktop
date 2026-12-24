@@ -7,13 +7,14 @@
 //! click unmaps the xdg_popup before GTK even hears of it. So the shell
 //! closes its menus logically at once and the compositor draws the close:
 //! while a menu of such a layer ([`BoxPointerLayer::is_menu`]) is shown its
-//! last frame is retained (imported elements, no copy), and when the popup goes that
-//! frame is copied once into a texture and eased out over
+//! last frame is retained (imported elements, no copy), and when the popup
+//! goes that frame is copied once into a texture and eased out over
 //! `POPUP_ANIMATION_TIME` with EASE_OUT_QUAD: opacity 1→0 and, unless the
 //! close is fade-only, a rise of `-arrow-rise` (6 px) and a shrink to 96%
 //! about the menu's top centre. A menu standing above its button (the
 //! login screen's bottom row, a popup above its key) has its arrow at the
-//! bottom: it drops 6 px and shrinks about its bottom centre. The ghost is never an input target.
+//! bottom: it drops 6 px and shrinks about its bottom centre. The ghost is
+//! never an input target.
 //!
 //! `PopupMenu.close` animates FULL by default; `PopupMenuManager` closes
 //! the old menu fade-only when another menu takes over, which here is a
@@ -151,7 +152,7 @@ pub fn fade_only(sibling_grabbed: bool) -> bool {
     sibling_grabbed
 }
 
-/// An open popup: its surface, its layer and the rectangle it hangs off.
+/// An open popup: its surface, its parent and the rectangle it hangs off.
 struct Open {
     surface: WlSurface,
     parent: WlSurface,
@@ -307,8 +308,8 @@ impl MenuClose {
     }
 
     /// Retain this frame's menus of the panel and the on-screen keyboard
-    /// (the login screen's when running as the `greeter`) and start a ghost for each one that went away since
-    /// the last frame.
+    /// (the login screen's when running as the `greeter`) and start a ghost
+    /// for each one that went away since the last frame.
     pub fn step(
         &mut self,
         renderer: &mut GlesRenderer,
