@@ -11179,6 +11179,109 @@ fn super_ctrl_b_toggles_the_top_bar_and_moves_nothing() {
     assert!(!f.manager.top_bar_hidden());
 }
 
+/// Scroll mode with alpha, beta and gamma on workspace 0 of 0 to 5, named
+/// `names` by position, and the top bar off on the workspaces `listed`
+/// (`workspaces-without-top-bar`, #2006).
+fn without_top_bar(names: &[&str], listed: &[&str]) -> ThreeFixture {
+    let mut f = three_windows();
+    f.manager.set_motion_allowed(false);
+    assert!(f.manager.set_scroll(&mut f.comp.state, true));
+    assert!(f.manager.set_kept_workspaces(5));
+    tick_compaction(&mut f.manager);
+    assert_eq!(f.manager.model().workspaces(), &[0, 1, 2, 3, 4, 5]);
+    f.manager.focus(&mut f.comp.state, Some(f.id_c));
+    let names = names.iter().map(|name| name.to_string()).collect();
+    f.manager
+        .set_open_on_workspace(std::collections::HashMap::new(), names);
+    list_without_top_bar(&mut f, listed);
+    f
+}
+
+fn list_without_top_bar(f: &mut ThreeFixture, listed: &[&str]) {
+    let listed: Vec<String> = listed.iter().map(|name| name.to_string()).collect();
+    f.manager.set_workspaces_without_top_bar(&listed);
+}
+
+/// Whether the top bar is hidden on `workspace`, which becomes active.
+fn top_bar_hidden_on(f: &mut ThreeFixture, workspace: u32) -> bool {
+    if f.manager.model().active_workspace() != workspace {
+        assert!(f.manager.switch_workspace(&mut f.comp.state, workspace));
+        // The switch drops the empty workspaces; the tick keeps the named.
+        tick_compaction(&mut f.manager);
+    }
+    f.manager.top_bar_hidden()
+}
+
+const TOP_BAR_CHORD: [u32; 3] = [SUPER_LEFT_KEYCODE, CTRL_LEFT_KEYCODE, B_KEYCODE];
+
+/// Every workspace with a listed name goes without the top bar, no other
+/// does, and no window moves for it.
+#[test]
+fn a_listed_workspace_has_no_top_bar_and_no_window_moves() {
+    let mut f = without_top_bar(&["Mail", "Code", " Mail ", "mail", " "], &[]);
+    let before = (rects3(&f), f.manager.strip_offset());
+    for workspace in 0..=5 {
+        assert!(!top_bar_hidden_on(&mut f, workspace), "empty by default");
+    }
+    assert!(!top_bar_hidden_on(&mut f, 0));
+
+    list_without_top_bar(&mut f, &["  Mail", "", " "]);
+    assert!(f.manager.top_bar_hidden(), "live, without a switch");
+    assert_eq!((rects3(&f), f.manager.strip_offset()), before);
+    // Code, another Mail, another case, a blank name, no name.
+    let hidden = [1, 2, 3, 4, 5].map(|workspace| top_bar_hidden_on(&mut f, workspace));
+    assert_eq!(hidden, [false, true, false, false, false]);
+    assert!(top_bar_hidden_on(&mut f, 0));
+    assert_eq!((rects3(&f), f.manager.strip_offset()), before);
+
+    // Only scroll mode hides the bar.
+    f.manager.set_scroll(&mut f.comp.state, false);
+    assert!(!f.manager.top_bar_hidden());
+    f.manager.set_scroll(&mut f.comp.state, true);
+    assert!(f.manager.top_bar_hidden());
+}
+
+/// Super+Ctrl+B on a listed workspace acts on its name alone, and on any
+/// other workspace as if there were no list.
+#[test]
+fn super_ctrl_b_on_a_listed_workspace_changes_that_name_only() {
+    let mut f = without_top_bar(&["Mail", "Code", "Chat"], &["Mail", "Chat"]);
+    let before = (rects3(&f), f.manager.strip_offset());
+    chord3(&mut f, &TOP_BAR_CHORD);
+    assert!(!f.manager.top_bar_hidden(), "brought back");
+    assert_eq!((rects3(&f), f.manager.strip_offset()), before);
+    assert!(!top_bar_hidden_on(&mut f, 1), "the session's choice stays");
+    assert!(top_bar_hidden_on(&mut f, 2), "the other name stays hidden");
+    assert!(!top_bar_hidden_on(&mut f, 0), "remembered");
+
+    // Unlisted: the session-wide choice, which no listed name follows.
+    assert!(!top_bar_hidden_on(&mut f, 1));
+    chord3(&mut f, &TOP_BAR_CHORD);
+    assert!(f.manager.top_bar_hidden());
+    assert!(top_bar_hidden_on(&mut f, 3), "every unlisted workspace");
+    assert!(!top_bar_hidden_on(&mut f, 0));
+    chord3(&mut f, &TOP_BAR_CHORD);
+    assert!(f.manager.top_bar_hidden(), "a second press hides it again");
+    assert!(top_bar_hidden_on(&mut f, 1));
+    chord3(&mut f, &TOP_BAR_CHORD);
+    assert!(!f.manager.top_bar_hidden());
+}
+
+/// A name that leaves the list and returns starts hidden again; one that
+/// stays keeps what the chord chose.
+#[test]
+fn a_name_that_leaves_the_list_forgets_the_top_bar_chord() {
+    let mut f = without_top_bar(&["Mail", "Code"], &["Mail"]);
+    chord3(&mut f, &TOP_BAR_CHORD);
+    assert!(!f.manager.top_bar_hidden());
+    list_without_top_bar(&mut f, &["Code", " Mail "]);
+    assert!(!f.manager.top_bar_hidden(), "still listed");
+    list_without_top_bar(&mut f, &["Code"]);
+    assert!(!f.manager.top_bar_hidden(), "unlisted");
+    list_without_top_bar(&mut f, &["Mail"]);
+    assert!(f.manager.top_bar_hidden(), "the override is gone");
+}
+
 /// The bar never stays hidden where the chord cannot bring it back:
 /// floating mode shows it and sends Super+Ctrl+B to the client.
 #[test]
