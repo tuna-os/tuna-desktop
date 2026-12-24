@@ -429,11 +429,12 @@ OWNED = [
     ("scripts/tuna-extension-memory-proof", ["drm-smoke"]),
     ("crates/extension/tests/broker.rs", ["gtk-shell"]),
     # GNOME 51 reference capture diagnostics, its workspace-motion,
-    # workspace-swipe, swipe-motion, desktop-motion, overview-transitions,
-    # pointer-a11y, ibus-candidates, close-dialog and keyring-prompt scripts
-    # and the workspace-motion, swipe-motion, desktop-motion,
-    # overview-transitions, pointer-a11y and ibus-candidates distillers are
-    # tested without the container in desktop-proofs.
+    # workspace-swipe, swipe-motion, desktop-motion, transient-motion,
+    # overview-transitions, pointer-a11y, ibus-candidates, close-dialog and
+    # keyring-prompt scripts and the workspace-motion, swipe-motion,
+    # desktop-motion, transient-motion, overview-transitions, pointer-a11y and
+    # ibus-candidates distillers are tested without the container in
+    # desktop-proofs.
     ("scripts/tuna-gnome-reference", ["desktop-proofs"]),
     ("scripts/lib/tuna-gnome-reference-tests.sh", ["desktop-proofs"]),
     ("scripts/tuna-workspace-motion-reference", ["desktop-proofs"]),
@@ -449,6 +450,10 @@ OWNED = [
     ("scripts/lib/tuna-desktop-motion-reference-tests.py", ["desktop-proofs"]),
     ("scripts/lib/tuna-desktop-motion-tests.mjs", ["desktop-proofs"]),
     ("tests/gnome-reference/desktop-motion.js", ["desktop-proofs"]),
+    ("scripts/tuna-transient-motion-reference", ["desktop-proofs"]),
+    ("scripts/lib/tuna-transient-motion-reference-tests.py", ["desktop-proofs"]),
+    ("scripts/lib/tuna-transient-motion-tests.mjs", ["desktop-proofs"]),
+    ("tests/gnome-reference/transient-motion.js", ["desktop-proofs"]),
     ("scripts/tuna-overview-transitions-reference", ["desktop-proofs"]),
     ("scripts/lib/tuna-overview-transitions-reference-tests.py", ["desktop-proofs"]),
     ("tests/gnome-reference/overview-transitions.js", ["desktop-proofs"]),
@@ -996,6 +1001,7 @@ NO_LANE = [
     "tests/gnome-reference/workspace-swipe.js",
     "tests/gnome-reference/swipe-motion.js",
     "tests/gnome-reference/desktop-motion.js",
+    "tests/gnome-reference/transient-motion.js",
     "tests/gnome-reference/overview-transitions.js",
     ".github/workflows/gnome-motion-reference.yml",
 ]

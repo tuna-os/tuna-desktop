@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Capture GNOME 51 itself in the states Tuna Desktop recreates, for pixel parity.
 #
-# Usage: tuna-gnome-reference [--motion | --overview-motion | --workspace-motion | --workspace-swipe | --swipe-motion | --desktop-motion | --overview-transitions | --pointer-a11y | --ibus-candidates | --close-dialog | --keyring-prompt | --orca] [--out DIR]
+# Usage: tuna-gnome-reference [--motion | --overview-motion | --workspace-motion | --workspace-swipe | --swipe-motion | --desktop-motion | --transient-motion | --overview-transitions | --pointer-a11y | --ibus-candidates | --close-dialog | --keyring-prompt | --orca] [--out DIR]
 #
 # Builds tests/gnome-reference/Containerfile (Fedora 45, GNOME Shell
 # 51) with podman, runs gnome-shell headless at 1280x800 with
@@ -39,6 +39,12 @@
 # target/gnome-reference-desktop-motion);
 # scripts/tuna-desktop-motion-reference turns them into
 # tests/gnome-reference/desktop-motion-reference.json.
+# --transient-motion runs transient-motion.js: the date menu, the OSD and its
+# level, a notification banner and a modal dialog with its lightbox, shown and
+# hidden, sampled at fixed animation times into DIR/transient-motion.json and
+# frames (default DIR target/gnome-reference-transient-motion);
+# scripts/tuna-transient-motion-reference turns them into
+# tests/gnome-reference/transient-motion-reference.json.
 # --overview-transitions runs overview-transitions.js: the window picker to app
 # grid swap and back, and search shown and cleared, sampled at fixed animation
 # times into DIR/overview-transitions.json and frames (default DIR
@@ -90,13 +96,14 @@ while [ $# -gt 0 ]; do
         --workspace-swipe) SCRIPT=workspace-swipe.js; DONE='GREF workspace swipe done'; shift ;;
         --swipe-motion) SCRIPT=swipe-motion.js; DONE='GREF swipe motion done'; shift ;;
         --desktop-motion) SCRIPT=desktop-motion.js; DONE='GREF desktop motion done'; shift ;;
+        --transient-motion) SCRIPT=transient-motion.js; DONE='GREF transient motion done'; shift ;;
         --overview-transitions) SCRIPT=overview-transitions.js; DONE='GREF overview transitions done'; shift ;;
         --pointer-a11y) SCRIPT=pointer-a11y.js; DONE='GREF pointer a11y done'; shift ;;
         --ibus-candidates) SCRIPT=ibus-candidates.js; DONE='GREF ibus candidates done'; shift ;;
         --close-dialog) SCRIPT=close-dialog.js; DONE='GREF close dialog done'; shift ;;
         --keyring-prompt) SCRIPT=keyring-prompt.js; DONE='GREF keyring prompt done'; shift ;;
         --orca) SCRIPT=orca.js; DONE='GREF orca done'; shift ;;
-        --help|-h) sed -n '2,78p' "$0"; exit 0 ;;
+        --help|-h) sed -n '2,84p' "$0"; exit 0 ;;
         *) echo "tuna-gnome-reference: unknown argument $1" >&2; exit 1 ;;
     esac
 done
@@ -108,6 +115,7 @@ if [ -z "$OUT" ]; then
         workspace-swipe.js) OUT="$ROOT/target/gnome-reference-workspace-swipe" ;;
         swipe-motion.js) OUT="$ROOT/target/gnome-reference-swipe-motion" ;;
         desktop-motion.js) OUT="$ROOT/target/gnome-reference-desktop-motion" ;;
+        transient-motion.js) OUT="$ROOT/target/gnome-reference-transient-motion" ;;
         overview-transitions.js) OUT="$ROOT/target/gnome-reference-overview-transitions" ;;
         pointer-a11y.js) OUT="$ROOT/target/gnome-reference-pointer-a11y" ;;
         ibus-candidates.js) OUT="$ROOT/target/gnome-reference-ibus-candidates" ;;
