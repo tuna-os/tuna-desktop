@@ -102,6 +102,8 @@ pub struct ShellModel {
     switcher_all_windows: bool,
     /// Which app a window belongs to (GNOME's WindowTracker).
     app_resolver: AppResolver,
+    /// The Flatpak or Snap app id of each sandboxed window.
+    sandboxes: std::collections::HashMap<u64, String>,
     switcher_workspace_policy: SwitcherWorkspacePolicy,
     fixed_workspace_count: Option<u32>,
 }
@@ -122,13 +124,13 @@ impl Default for SwitcherWorkspacePolicy {
     }
 }
 
-/// Maps a window's app id to the desktop entry it belongs to, or `None`
-/// when no entry claims it: GNOME then makes the window an app of its
+/// Maps a window's app id and its sandbox's to the desktop entry it
+/// belongs to, or `None` when no entry claims it: GNOME then makes the window an app of its
 /// own (a window-backed app). Unset, every app id is its own app.
 #[derive(Default)]
 pub struct AppResolver(Option<ResolveFn>);
 
-type ResolveFn = Box<dyn Fn(&str) -> Option<String>>;
+type ResolveFn = Box<dyn Fn(Option<&str>, Option<&str>) -> Option<String>>;
 
 impl std::fmt::Debug for AppResolver {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -332,10 +334,42 @@ impl ShellModel {
             .count()
     }
 
-    /// Resolve app ids to desktop entries from now on (GNOME's
-    /// WindowTracker): windows no entry claims stop grouping by app id.
-    pub fn set_app_resolver(&mut self, resolve: impl Fn(&str) -> Option<String> + 'static) {
+    /// Resolve windows to desktop entries from now on (GNOME's
+    /// WindowTracker), from their app id and their sandbox's: windows no
+    /// entry claims stop grouping by app id in the switcher.
+    pub fn set_app_resolver(
+        &mut self,
+        resolve: impl Fn(Option<&str>, Option<&str>) -> Option<String> + 'static,
+    ) {
         self.app_resolver = AppResolver(Some(Box::new(resolve)));
+    }
+
+    /// The sandboxed windows, with the app id of the Flatpak or Snap each
+    /// comes from.
+    pub fn set_sandboxes(&mut self, sandboxes: std::collections::HashMap<u64, String>) {
+        self.sandboxes = sandboxes;
+    }
+
+    /// The desktop id (without `.desktop`) of the entry that claims window
+    /// `id`. Without one, the sandbox it comes from, else the app id its
+    /// client gave: a sandboxed window never passes for another app.
+    pub fn window_app(&self, id: u64) -> Option<String> {
+        self.claimed(id).or_else(|| {
+            self.sandboxes.get(&id).cloned().or_else(|| {
+                let window = self.windows.iter().find(|w| w.id == id)?;
+                window.app_id.clone()
+            })
+        })
+    }
+
+    fn claimed(&self, id: u64) -> Option<String> {
+        let window = self.windows.iter().find(|w| w.id == id)?;
+        let app_id = window.app_id.as_deref();
+        match &self.app_resolver.0 {
+            Some(resolve) => resolve(app_id, self.sandboxes.get(&id).map(String::as_str))
+                .map(|entry| entry.trim_end_matches(".desktop").to_owned()),
+            None => app_id.map(str::to_owned),
+        }
     }
 
     pub fn set_switcher_workspace_policy(&mut self, policy: SwitcherWorkspacePolicy) {
@@ -385,17 +419,7 @@ impl ShellModel {
     }
 
     fn app_key(&self, id: u64) -> String {
-        let app_id = self
-            .windows
-            .iter()
-            .find(|w| w.id == id)
-            .and_then(|w| w.app_id.as_deref());
-        match (app_id, &self.app_resolver.0) {
-            (Some(app_id), Some(resolve)) => resolve(app_id),
-            (Some(app_id), None) => Some(app_id.to_owned()),
-            (None, _) => None,
-        }
-        .unwrap_or_else(|| format!("window:{id}"))
+        self.claimed(id).unwrap_or_else(|| format!("window:{id}"))
     }
 
     /// Current switcher selection, if the switcher is open and nonempty:
@@ -826,7 +850,9 @@ mod tests {
         // Only "editor" has a desktop entry (editor.desktop): the two
         // "tool" windows have none, so each is its own app.
         let mut model = ShellModel::new();
-        model.set_app_resolver(|app_id| (app_id == "editor").then(|| "editor.desktop".into()));
+        model.set_app_resolver(|app_id, _| {
+            (app_id == Some("editor")).then(|| "editor.desktop".into())
+        });
         model.apply_window_list(
             vec![
                 WindowEntry::new(1, "Doc 1", true).with_app_id(Some("editor".into())),
@@ -840,6 +866,31 @@ mod tests {
         assert_eq!(model.app_window_count(1), 2);
         assert_eq!(model.app_window_count(2), 1);
         assert_eq!(model.app_windows(4), vec![4]);
+    }
+
+    #[test]
+    fn a_window_is_its_entrys_app_else_its_sandboxs_else_its_own() {
+        let mut model = ShellModel::new();
+        model.set_app_resolver(|app_id, _| {
+            (app_id == Some("rio")).then(|| "com.rioterm.Rio.desktop".into())
+        });
+        model.apply_window_list(
+            vec![
+                WindowEntry::new(1, "Shell", true).with_app_id(Some("rio".into())),
+                WindowEntry::new(2, "Claims Rio", false)
+                    .with_app_id(Some("com.rioterm.Rio".into())),
+                WindowEntry::new(3, "Tool", false).with_app_id(Some("tool".into())),
+                WindowEntry::new(4, "Nameless", false),
+            ],
+            vec![0],
+        );
+        model.set_sandboxes([(2, "org.example.Other".to_owned())].into());
+        let app = |id| model.window_app(id);
+        assert_eq!(app(1).as_deref(), Some("com.rioterm.Rio"));
+        assert_eq!(app(2).as_deref(), Some("org.example.Other"));
+        assert_eq!(app(3).as_deref(), Some("tool"));
+        assert_eq!(app(4), None);
+        assert_eq!(app(5), None);
     }
 
     fn editor_and_browser() -> ShellModel {

@@ -170,8 +170,10 @@ impl Minimap {
         }
         let app = |id: &u64| {
             model
-                .and_then(|model| model.windows().iter().find(|w| w.id == *id))
-                .map(|w| (w.app_id.clone(), w.icon.clone()))
+                .and_then(|model| {
+                    let window = model.windows().iter().find(|w| w.id == *id)?;
+                    Some((model.window_app(*id), window.icon.clone()))
+                })
                 .unwrap_or_default()
         };
         let now: Shown = self.map.borrow().clone().map(|map| {

@@ -939,7 +939,7 @@ pub fn new_window_app<'a>(
     apps: &'a tuna_shell_host::apps::AppProvider,
     focused_app_id: Option<&str>,
 ) -> Option<&'a tuna_shell_host::apps::AppEntry> {
-    crate::providers::provider_app(apps, focused_app_id?)
+    crate::providers::window_entry(apps, focused_app_id?)
         .filter(|entry| entry.can_open_new_window())
 }
 
@@ -1662,6 +1662,7 @@ mod tests {
                 action_argv: None,
             },
             terminal: false,
+            startup_wm_class: None,
         };
         let apps = tuna_shell_host::apps::AppProvider::new(vec![
             entry("org.example.Many", None),

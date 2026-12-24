@@ -25,11 +25,9 @@ pub use tuna_shell_control::SWITCHER_NAMESPACE as NAMESPACE;
 
 type SwitcherItem = (u64, String, Option<String>, usize, Option<String>);
 
-/// The desktop entry of a window's app id.
+/// The desktop entry of a window's app, as `ShellModel::window_app` gives it.
 pub fn app_entry<'a>(apps: &'a AppProvider, app_id: Option<&str>) -> Option<&'a AppEntry> {
-    let app_id = app_id?;
-    apps.entry(app_id.trim_end_matches(".desktop"))
-        .or_else(|| apps.entry(app_id))
+    crate::providers::window_entry(apps, app_id?)
 }
 
 /// A window's app icon: its desktop entry's, the window's own without an
@@ -461,7 +459,7 @@ impl SwitcherUi {
                         (
                             w.id,
                             w.title.clone(),
-                            w.app_id.clone(),
+                            model.window_app(w.id),
                             model.app_window_count(w.id),
                             w.icon.clone(),
                         )

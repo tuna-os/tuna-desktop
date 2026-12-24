@@ -1943,6 +1943,63 @@ fn hub_carries_strip_actions_and_layout_and_gates_lock_and_minor() {
     assert_eq!(client_read(&mut client), shown);
 }
 
+/// The sandboxed windows' apps: sent on change, to a shell joining
+/// mid-state, none while locked, and never to a peer older than 0.102.
+#[test]
+fn window_sandboxes_are_sent_on_change_and_to_newcomers_from_minor_102() {
+    let rio = || std::collections::BTreeMap::from([(7, "com.rioterm.Rio".to_owned())]);
+    for minor in [101, 102] {
+        let dir = private_tempdir();
+        let path = dir.path().join("control.sock");
+        let mut hub =
+            ControlHub::bind(path.clone(), std::rc::Rc::new(TokenStore::new()), SEAT_NAME).unwrap();
+        let mut model = StateModel::new();
+        hub.set_window_sandboxes(rio());
+        let mut client = hub_client(&path);
+        client_write(
+            &mut client,
+            &Message::Hello {
+                version: ProtocolVersion::new(0, minor),
+            },
+        );
+        for _ in 0..3 {
+            hub.poll(&mut model);
+        }
+        hub.set_locked(true);
+        hub.poll(&mut model);
+        hub.set_locked(false);
+        hub.poll(&mut model);
+        hub.set_window_sandboxes(Default::default());
+        hub.poll(&mut model);
+        // Unchanged: nothing more is sent.
+        hub.poll(&mut model);
+        // The answer to a command marks the end of what was sent.
+        client_write(
+            &mut client,
+            &Message::Command {
+                id: 1,
+                kind: CommandKind::WakeUpScreen,
+            },
+        );
+        hub.poll(&mut model);
+        let mut lists = Vec::new();
+        loop {
+            match client_read(&mut client) {
+                Message::WindowSandboxes { windows } => lists.push(windows),
+                Message::CommandResult { .. } | Message::Error { .. } => break,
+                _ => {}
+            }
+        }
+        let expected = if minor < 102 {
+            Vec::new()
+        } else {
+            let rio: Vec<_> = rio().into_iter().collect();
+            vec![rio.clone(), Vec::new(), rio, Vec::new()]
+        };
+        assert_eq!(lists, expected, "0.{minor}");
+    }
+}
+
 /// The position bar's view (#2010): sent on change, to a shell joining
 /// mid-state, and never to a peer older than 0.94.
 #[test]
@@ -2001,9 +2058,9 @@ fn strip_view_is_sent_on_change_and_to_newcomers_from_minor_94() {
 }
 
 /// The strip's minimap (#2010): sent on change, to a shell joining while
-/// Super is held, and never to a peer older than 0.102.
+/// Super is held, and never to a peer older than 0.103.
 #[test]
-fn strip_minimap_is_sent_on_change_and_to_newcomers_from_minor_102() {
+fn strip_minimap_is_sent_on_change_and_to_newcomers_from_minor_103() {
     let column = |start, end, window| tuna_shell_control::StripMinimapColumn {
         start,
         end,
@@ -2020,7 +2077,7 @@ fn strip_minimap_is_sent_on_change_and_to_newcomers_from_minor_102() {
             columns: vec![column(13, 494, 7), column(506, 988, 9)],
         })
     };
-    for minor in [101, 102] {
+    for minor in [102, 103] {
         let dir = private_tempdir();
         let path = dir.path().join("control.sock");
         let mut hub =
@@ -2058,7 +2115,7 @@ fn strip_minimap_is_sent_on_change_and_to_newcomers_from_minor_102() {
                 _ => {}
             }
         }
-        let expected = if minor >= 102 {
+        let expected = if minor >= 103 {
             vec![map(0), map(1), None]
         } else {
             vec![]
