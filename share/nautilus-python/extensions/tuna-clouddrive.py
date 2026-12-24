@@ -1,22 +1,25 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 # SPDX-FileCopyrightText: Tuna OS contributors
 
-"""Files: "Open in Browser" and "Copy Link" for files in a cloud folder.
+"""Files: "Open in Browser", "Copy Link" and "Version History" for cloud files.
 
 A nautilus-python extension over the cloud drive service's D-Bus interface,
-org.tuna.CloudDrive1 (docs/adr/0020-cloud-drive-service.md). Both items use
+org.tuna.CloudDrive1 (docs/adr/0020-cloud-drive-service.md). The first two use
 the address of the page the file already has; neither creates a sharing link.
+Version History lists the file's earlier versions in a dialog and restores one
+after a confirmation.
 
 The menu is built on Files's UI thread, so it only reads the list of cloud
 folders kept from when the service appeared on the bus. Every call is
-asynchronous and none starts the service. An address or an error's own text
-is never logged or shown.
+asynchronous and none starts the service. An address, a version id or an
+error's own text is never logged or shown.
 
 Not installed by any package yet: it ships together with the service.
 """
 
 import pathlib
 import sys
+import time
 import urllib.parse
 
 try:
@@ -42,9 +45,12 @@ NAME = "org.tuna.CloudDrive"
 PATH = "/org/tuna/CloudDrive"
 INTERFACE = "org.tuna.CloudDrive1"
 ERROR_PREFIX = "org.tuna.CloudDrive.Error."
-# Milliseconds. GetWebUrl may wait for the storage service.
+# Milliseconds. GetWebUrl and ListVersions may wait for the storage service.
 LIST_TIMEOUT = 10_000
 WEB_URL_TIMEOUT = 30_000
+VERSIONS_TIMEOUT = 30_000
+# G_MAXINT: no timeout. RestoreVersion may download the whole file.
+RESTORE_TIMEOUT = 2**31 - 1
 NOTIFY_TIMEOUT = 5_000
 
 # Fixed texts without markup characters: a server may read a body as markup.
@@ -54,6 +60,30 @@ MESSAGES = {
     "Offline": "The cloud drive is offline. Try again when you are connected.",
 }
 OTHER_MESSAGE = "Something went wrong. Try again later."
+
+VERSIONS_MESSAGES = {
+    "UnsyncedChanges": "This file has changes that are not synced yet. Sync it first.",
+    "NoVersions": "This file has no version history.",
+    "WebOnly": "This item only exists on the web. Use Open in Browser to see its history.",
+    "Offline": MESSAGES["Offline"],
+    "NotFound": MESSAGES["NotFound"],
+}
+
+# A restore can fail after the server has done it, when the download that
+# follows fails or the reply is lost. Such texts must not say otherwise.
+RESTORE_MESSAGES = {
+    "UnsyncedChanges": "This file has changes that are not synced yet. "
+                       "Sync it, then try again.",
+    "NoVersions": VERSIONS_MESSAGES["NoVersions"],
+    "WebOnly": VERSIONS_MESSAGES["WebOnly"],
+    "Offline": "The cloud drive is offline. The version may have been restored. "
+               "Check the file when you are connected.",
+    "NotFound": "The file or the version was not found. The version may have been "
+                "restored. Check the file.",
+}
+RESTORE_OTHER_MESSAGE = ("Something went wrong. The version may have been restored. "
+                         "Check the file before you try again.")
+RESTORED_MESSAGE = "The version was restored."
 
 
 # --- checks -----------------------------------------------------------------
@@ -92,15 +122,37 @@ def is_https(url):
         return False
 
 
-def failure_message(error=None):
+def failure_message(error=None, messages=MESSAGES, other=OTHER_MESSAGE):
     """The fixed text for a failure, chosen by its D-Bus error name only."""
     try:
         name = Gio.DBusError.get_remote_error(error) or ""
     except Exception:  # not a D-Bus error
         name = ""
     if not name.startswith(ERROR_PREFIX):
-        return OTHER_MESSAGE
-    return MESSAGES.get(name.removeprefix(ERROR_PREFIX), OTHER_MESSAGE)
+        return other
+    return messages.get(name.removeprefix(ERROR_PREFIX), other)
+
+
+# --- formatting -------------------------------------------------------------
+
+
+def size_text(size):
+    """A size in bytes, in decimal units as Files shows them."""
+    if size < 1000:
+        return f"{size} byte" if size == 1 else f"{size} bytes"
+    for unit in ("kB", "MB", "GB", "TB", "PB", "EB"):
+        size /= 1000
+        if round(size, 1) < 1000 or unit == "EB":
+            return f"{size:.1f} {unit}"
+
+
+def version_text(modified, size):
+    """A version's local date and time, from Unix seconds, and its size."""
+    try:
+        when = time.strftime("%x %H:%M", time.localtime(modified))
+    except (OverflowError, OSError, ValueError):  # the service's number
+        when = "Unknown date"
+    return f"{when} \u2014 {size_text(size)}"
 
 
 # --- actions ----------------------------------------------------------------
@@ -213,8 +265,192 @@ class CloudDrive:
         except Exception as error:
             failed(error)
 
+    def show_versions(self, path):
+        """Ask for the earlier versions of path and show them. Never raises; a
+        failure is one notification."""
+        def failed(error=None):
+            notify(self.connection, "Could not show the version history",
+                   failure_message(error, VERSIONS_MESSAGES))
+
+        def answered(connection, result):
+            try:
+                versions, = connection.call_finish(result).unpack()
+                show_history(History(self, path, versions))
+            except Exception as error:
+                failed(error)
+
+        try:
+            self.call("ListVersions", GLib.Variant("(s)", (path,)), "(a(sxt))",
+                      VERSIONS_TIMEOUT, answered)
+        except Exception as error:
+            failed(error)
+
 
 CLOUD = CloudDrive()
+
+
+# --- version history --------------------------------------------------------
+
+
+class Entry:
+    def __init__(self, version_id, text):
+        self.version_id, self.text = version_id, text
+
+
+class History:
+    """The versions of one file, and restoring one of them.
+
+    The dialog is given to restore() as view: confirm(question, answer) calls
+    answer(bool); set_busy(bool) disables the Restore buttons; say(text) shows
+    an outcome; is_open() tells whether it can still be seen.
+    """
+
+    def __init__(self, cloud, path, versions):
+        self.cloud, self.path = cloud, path
+        self.entries = [Entry(version_id, version_text(modified, size))
+                        for version_id, modified, size in versions]
+        self.summary = ("Versions of this file, as listed by the cloud drive."
+                        if self.entries else "There are no earlier versions of this file.")
+        self.running = False
+
+    def restore(self, index, view):
+        """Restore entries[index], after a confirmation."""
+        if self.running:
+            return
+        entry = self.entries[index]
+
+        def answer(yes):
+            if yes and not self.running:
+                self.send(entry, view)
+
+        view.confirm(f"Restore the version from {entry.text}?", answer)
+
+    def send(self, entry, view):
+        def finished(text):
+            self.running = False
+            if view.is_open():
+                view.set_busy(False)
+                view.say(text)
+            else:
+                notify(self.cloud.connection, "Version History", text)
+
+        def failed(error=None):
+            finished(failure_message(error, RESTORE_MESSAGES, RESTORE_OTHER_MESSAGE))
+
+        def answered(connection, result):
+            try:
+                connection.call_finish(result)
+            except Exception as error:
+                failed(error)
+            else:
+                finished(RESTORED_MESSAGE)
+
+        self.running = True
+        view.set_busy(True)
+        try:
+            self.cloud.call("RestoreVersion", GLib.Variant("(ss)", (self.path, entry.version_id)),
+                            "()", RESTORE_TIMEOUT, answered)
+        except Exception as error:
+            failed(error)
+
+
+class HistoryWindow:
+    """The GTK 4 dialog of a History."""
+
+    def __init__(self, history, gtk):
+        self.history, self.gtk, self.open, self.buttons = history, gtk, True, []
+        self.window = gtk.Window(title="Version History", default_width=420, default_height=360)
+        box = gtk.Box(orientation=gtk.Orientation.VERTICAL, spacing=12,
+                      margin_top=12, margin_bottom=12, margin_start=12, margin_end=12)
+
+        def label(text):
+            return gtk.Label(label=text, wrap=True, xalign=0)
+
+        # A Label shows plain text: a file name is never read as markup.
+        name = label(pathlib.PurePosixPath(history.path).name)
+        name.add_css_class("heading")
+        box.append(name)
+        box.append(label(history.summary))
+
+        rows = gtk.ListBox(selection_mode=gtk.SelectionMode.NONE)
+        for index, entry in enumerate(history.entries):
+            line = gtk.Box(spacing=12, margin_top=6, margin_bottom=6,
+                           margin_start=6, margin_end=6)
+            text = label(entry.text)
+            text.set_hexpand(True)
+            line.append(text)
+            button = gtk.Button(label="Restore", valign=gtk.Align.CENTER)
+            button.update_property([gtk.AccessibleProperty.LABEL],
+                                   [f"Restore the version from {entry.text}"])
+            button.connect("clicked", self.clicked, index)
+            line.append(button)
+            self.buttons.append(button)
+            # The button takes the keyboard focus, not the row around it.
+            rows.append(gtk.ListBoxRow(child=line, activatable=False, focusable=False))
+        scrolled = gtk.ScrolledWindow(vexpand=True, hscrollbar_policy=gtk.PolicyType.NEVER)
+        scrolled.set_child(rows)
+        box.append(scrolled)
+
+        self.status = label("")
+        box.append(self.status)
+        close = gtk.Button(label="Close", halign=gtk.Align.END)
+        close.connect("clicked", lambda _button: self.window.close())
+        box.append(close)
+
+        self.window.set_child(box)
+        escape = gtk.ShortcutController()
+        escape.add_shortcut(gtk.Shortcut(
+            trigger=gtk.ShortcutTrigger.parse_string("Escape"),
+            action=gtk.NamedAction.new("window.close")))
+        self.window.add_controller(escape)
+        self.window.connect("close-request", self.closed)
+
+    def clicked(self, _button, index):
+        try:
+            self.history.restore(index, self)
+        except Exception:
+            print("tuna-clouddrive: cannot restore from the dialog", file=sys.stderr)
+            self.say(OTHER_MESSAGE)
+
+    def closed(self, _window):
+        self.open = False
+        return False  # go on closing
+
+    def confirm(self, question, answer):
+        dialog = self.gtk.AlertDialog(
+            message=question, detail="The file in the cloud drive is replaced.",
+            buttons=["Cancel", "Restore"], cancel_button=0, default_button=0, modal=True)
+
+        def chosen(dialog, result):
+            try:
+                yes = dialog.choose_finish(result) == 1
+            except Exception:  # dismissed
+                yes = False
+            try:
+                answer(yes)
+            except Exception:
+                print("tuna-clouddrive: cannot restore from the dialog", file=sys.stderr)
+                self.say(RESTORE_OTHER_MESSAGE)
+
+        dialog.choose(self.window, None, chosen)
+
+    def set_busy(self, busy):
+        for button in self.buttons:
+            button.set_sensitive(not busy)
+        if busy:
+            self.say("Restoring\u2026")
+
+    def say(self, text):
+        self.status.set_label(text)
+
+    def is_open(self):
+        return self.open
+
+
+def show_history(history):
+    gi.require_version("Gtk", "4.0")
+    from gi.repository import Gtk
+    HistoryWindow(history, Gtk).window.present()
 
 
 # --- the menu model ---------------------------------------------------------
@@ -242,6 +478,8 @@ def items_for(paths, cloud=CLOUD):
              lambda: cloud.use_address(path, launch, "Could not open in the browser")),
         Item("TunaCloudDrive::CopyLink", "Copy Link",
              lambda: cloud.use_address(path, copy, "Could not copy the link")),
+        Item("TunaCloudDrive::VersionHistory", "Version History\u2026",
+             lambda: cloud.show_versions(path)),
     ]
 
 
@@ -252,7 +490,7 @@ if Nautilus is not None:
         return out
 
     class TunaCloudDriveMenuProvider(GObject.GObject, Nautilus.MenuProvider):
-        """Open in Browser / Copy Link in the file menu."""
+        """Open in Browser / Copy Link / Version History in the file menu."""
 
         def __init__(self):
             super().__init__()
