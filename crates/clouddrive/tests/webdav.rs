@@ -1181,3 +1181,138 @@ fn a_webdav_file_without_a_valid_time_works_but_its_versions_fail() {
         assert!(matches!(result, Err(EngineError::Other(_))), "{result:?}");
     }
 }
+
+/// [`versioned`] with content for the newer of [`EARLIER`].
+fn restorable() -> DavServer {
+    let server = versioned(&EARLIER);
+    server.set_version_content("1445412480", "old");
+    server
+}
+
+fn moves(server: &DavServer) -> usize {
+    let requests = server.requests();
+    requests.iter().filter(|r| r.starts_with("MOVE ")).count()
+}
+
+#[test]
+fn a_webdav_version_is_restored_with_a_move_into_restore_target() {
+    for account in [false, true] {
+        let server = restorable();
+        let engine = match account {
+            true => server.account_engine(),
+            false => server.engine(),
+        };
+        let revision = engine.revision("docs/a.txt").unwrap();
+        let restored = engine.restore("docs/a.txt", "1445412480", &revision);
+        assert_eq!(restored.unwrap(), Some(()));
+        assert_eq!(server.read("docs/a.txt").unwrap(), "old");
+        let mut destination = None;
+        server.each_request(|request| {
+            if request.method == "MOVE" {
+                assert_eq!(request.target, format!("{VERSIONS}/4711/1445412480"));
+                destination = request.header("destination").map(str::to_owned);
+            }
+        });
+        let root = VERSIONS.strip_suffix("/versions").unwrap();
+        let origin = server.url().replace(COLLECTION, "");
+        assert_eq!(destination, Some(format!("{origin}{root}/restore/target")));
+        assert_eq!(moves(&server), 1);
+        // The replaced content is an earlier version now.
+        let versions = engine.versions("docs/a.txt").unwrap().unwrap();
+        assert!(versions.iter().any(|v| v.size == 7), "{versions:?}");
+    }
+}
+
+#[test]
+fn a_webdav_restore_of_an_unsafe_or_unlisted_id_sends_no_move() {
+    let server = restorable();
+    let engine = server.engine();
+    let revision = engine.revision("docs/a.txt").unwrap();
+    // `current` is listed, but it is the current version.
+    for id in ["", ".", "..", "a/b", "../../x", "current", "999"] {
+        let result = engine.restore("docs/a.txt", id, &revision);
+        assert!(
+            matches!(result, Err(EngineError::NotFound)),
+            "{id}: {result:?}"
+        );
+    }
+    assert_eq!(moves(&server), 0);
+}
+
+#[test]
+fn a_webdav_restore_of_a_changed_file_sends_no_move() {
+    let server = restorable();
+    let engine = server.engine();
+    let revision = engine.revision("docs/a.txt").unwrap();
+    server.write("docs/a.txt", "newer");
+    let result = engine.restore("docs/a.txt", "1445412480", &revision);
+    assert!(matches!(result, Err(EngineError::RevisionMismatch)));
+    // And one that changes while its versions are listed.
+    let revision = engine.revision("docs/a.txt").unwrap();
+    let file = format!("{COLLECTION}/docs/a.txt");
+    let mut seen = 0;
+    let state = server.writer();
+    server.answer(move |request| {
+        if request.method == "PROPFIND" && request.target == file {
+            seen += 1;
+            if seen == 2 {
+                state("docs/a.txt", "newest");
+            }
+        }
+        None
+    });
+    let result = engine.restore("docs/a.txt", "1445412480", &revision);
+    assert!(
+        matches!(result, Err(EngineError::RevisionMismatch)),
+        "{result:?}"
+    );
+    assert_eq!(moves(&server), 0);
+    assert_eq!(server.read("docs/a.txt").unwrap(), "newest");
+}
+
+#[test]
+fn a_webdav_restore_that_changes_nothing_fails() {
+    let server = restorable();
+    let engine = server.engine();
+    let revision = engine.revision("docs/a.txt").unwrap();
+    server.answer(|request| (request.method == "MOVE").then(|| status("201 Created")));
+    let result = engine.restore("docs/a.txt", "1445412480", &revision);
+    assert!(matches!(result, Err(EngineError::Other(_))), "{result:?}");
+    assert_eq!(server.read("docs/a.txt").unwrap(), "current");
+}
+
+#[test]
+fn a_refused_webdav_restore_keeps_the_error_mapping() {
+    for (line, offline) in [
+        ("404 Not Found", false),
+        ("403 Forbidden", false),
+        ("302 Found", false),
+        ("503 Service Unavailable", true),
+    ] {
+        let server = restorable();
+        let engine = server.engine();
+        let revision = engine.revision("docs/a.txt").unwrap();
+        server.answer(move |request| (request.method == "MOVE").then(|| status(line)));
+        let result = engine.restore("docs/a.txt", "1445412480", &revision);
+        match offline {
+            true => assert!(matches!(result, Err(EngineError::Offline)), "{result:?}"),
+            false => assert!(matches!(result, Err(EngineError::Other(_))), "{result:?}"),
+        }
+        assert_eq!(moves(&server), 1, "{line}");
+    }
+}
+
+#[test]
+fn a_webdav_server_without_a_history_restores_nothing() {
+    let server = DavServer::with(&[("a.txt", "current")]);
+    let engine = server.engine();
+    let revision = engine.revision("a.txt").unwrap();
+    for file_id in [None, Some("4711")] {
+        if let Some(id) = file_id {
+            server.set_file_id(id);
+        }
+        let result = engine.restore("a.txt", "1", &revision);
+        assert_eq!(result.unwrap(), None);
+    }
+    assert_eq!(moves(&server), 0);
+}

@@ -272,15 +272,17 @@ fn safe_web_url(url: &str) -> Option<String> {
     safe.then(|| url.into())
 }
 
+/// Whether an id of a version is usable.
+fn is_safe_id(id: &str) -> bool {
+    !id.is_empty() && id.len() <= MAX_VERSION_ID && !id.contains(char::is_control)
+}
+
 /// Whether each id is usable and names only one version.
 fn are_safe_ids(versions: &[Version]) -> bool {
     let mut seen = BTreeSet::new();
-    versions.iter().all(|Version { id, .. }| {
-        !id.is_empty()
-            && id.len() <= MAX_VERSION_ID
-            && !id.contains(char::is_control)
-            && seen.insert(id)
-    })
+    versions
+        .iter()
+        .all(|Version { id, .. }| is_safe_id(id) && seen.insert(id))
 }
 
 impl Drive {
@@ -461,6 +463,53 @@ impl Drive {
         }
         versions.sort_by(|a, b| b.modified.cmp(&a.modified).then_with(|| a.id.cmp(&b.id)));
         Ok(versions)
+    }
+
+    /// Makes an earlier version of a file, named by an id from
+    /// [`versions`](Self::versions), the current one on the storage service.
+    ///
+    /// Nothing local is overwritten or uploaded for it: a file with local
+    /// content must be synced, and is then brought up to date as by a sync, so
+    /// that a save made meanwhile becomes a conflict copy. If that download
+    /// fails, the restore has happened and a later sync fetches the content. A
+    /// placeholder stays one. Works while paused.
+    pub fn restore_version(&self, path: &str, id: &str, sink: Sink) -> Result<(), DriveError> {
+        let path = parse(path)?;
+        let mut store = lock(&self.operation);
+        self.saving(&mut store, || {
+            // Such an id names no version. The error does not repeat it.
+            if !is_safe_id(id) {
+                return Err(DriveError::NotFound);
+            }
+            if let Err(error) = self.restore_remote(&path, id) {
+                self.report(&path, sink);
+                return Err(error);
+            }
+            self.sync_item(&path, false, sink)
+        })
+    }
+
+    /// Restores on the storage service, if that leaves no local change behind.
+    fn restore_remote(&self, path: &RelPath, id: &str) -> Result<(), DriveError> {
+        let revision = self.remote_revision(path)?.ok_or(DriveError::NotFound)?;
+        if let Some(local) = self.tree.digest(path)? {
+            if self.holds(path) {
+                return Err(DriveError::Held);
+            }
+            let records = lock(&self.records);
+            let base = records.get(path).and_then(|record| record.base.as_ref());
+            if !base.is_some_and(|base| base.digest == local && base.revision == revision) {
+                return Err(DriveError::Unsynced);
+            }
+        }
+        self.contact(self.engine.restore(path.as_str(), id, &revision))?
+            .ok_or(DriveError::NoVersions)?;
+        // No longer the one seen, so local content is not `Synced` even if
+        // the download that follows fails.
+        if let Some(record) = lock(&self.records).get_mut(path) {
+            record.remote = None;
+        }
+        Ok(())
     }
 
     /// Reads the remote's listing, without transferring content. Returns
