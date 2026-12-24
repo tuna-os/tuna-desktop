@@ -166,6 +166,8 @@ struct Core {
     tray: Option<Tray>,
     session_bus: Option<gio::DBusConnection>,
     end_session: Option<Rc<EndSession>>,
+    /// What the power menu could offer, if the administrator allows it.
+    power: Vec<PowerAction>,
     lockdown: Option<gio::Settings>,
     /// `org.gnome.ScreenSaver`, which other programs lock the session with.
     screensaver: Option<Rc<screensaver::Service>>,
@@ -287,6 +289,7 @@ fn run(
         tray: None,
         session_bus: None,
         end_session: None,
+        power: Vec::new(),
         lockdown: settings("org.gnome.desktop.lockdown"),
         screensaver: None,
         ending: None,
@@ -598,6 +601,7 @@ fn refresh(core: &Shared) {
     let now = jiff::ZonedDateTime::now().datetime();
     c.session.clock = c.session.dates.clock(&now, settings);
     c.launcher.write(&mut c.session);
+    follow_lockdown(c);
     let accent = c.interface.as_ref().filter(|s| has(s, "accent-color"));
     c.session.accent = crate::background::accent(
         &accent.map_or_else(Default::default, |s| s.string("accent-color")),
@@ -671,6 +675,18 @@ fn refresh(core: &Shared) {
     c.drawn = Some(c.session.clone());
     if redraw != Redraw::Nothing {
         (c.sink)(Arc::new(c.session.clone()), redraw);
+    }
+}
+
+/// What the administrator allows now, in the menus and in a dialog that is open.
+fn follow_lockdown(c: &mut Core) {
+    c.session.never_locks = boolean(&c.lockdown, "disable-lock-screen") == Some(true);
+    let kept = boolean(&c.lockdown, "disable-log-out") == Some(true);
+    let power = c.power.iter().copied();
+    c.session.power = power.filter(|a| power::offers(*a, kept)).collect();
+    let denied = |(w, _): &mut (Wanted, u32)| !power::offers(w.action, kept);
+    if c.ending.take_if(denied).is_some() {
+        c.end_session.iter().for_each(|e| e.answer(None));
     }
 }
 
@@ -1039,7 +1055,14 @@ fn tick_clock(core: &Shared) {
 fn watch_settings(core: &Shared) {
     let all = {
         let c = core.borrow();
-        [&c.interface, &c.color, &c.notifications, &c.shell].map(Clone::clone)
+        let all = [
+            &c.interface,
+            &c.color,
+            &c.notifications,
+            &c.shell,
+            &c.lockdown,
+        ];
+        all.map(Clone::clone)
     };
     for s in all.into_iter().flatten() {
         let core = core.clone();
@@ -1414,7 +1437,14 @@ fn execute(core: &Shared, cmd: Cmd) {
             c.session.shortcuts = None;
             Ok(())
         }
-        (Cmd::Lock, Some(control)) => control.lock().map(drop),
+        (Cmd::Lock, Some(control)) => {
+            if c.session.never_locks {
+                eprintln!("runa-tuna: lock refused by administrator policy");
+                Ok(())
+            } else {
+                control.lock().map(drop)
+            }
+        }
         (Cmd::Power(action), _) => {
             if let Some(bus) = c.session_bus.clone() {
                 glib::spawn_future_local(async move { power::ask(&bus, action).await });
@@ -2116,7 +2146,7 @@ fn join_session_bus(core: &Shared) {
             });
         }
         let offered = power::offered(&bus).await;
-        core.borrow_mut().session.power = offered;
+        core.borrow_mut().power = offered;
         core.borrow_mut().launcher.connect(&bus);
         core.borrow_mut().session_bus = Some(bus);
         refresh(&core);

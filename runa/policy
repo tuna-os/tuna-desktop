@@ -125,6 +125,50 @@ kill -CONT "$old"
 unlock
 stays_unlocked "that locks once too" 6
 
+# What an administrator allows, while the session runs.
+lockdown=org.gnome.desktop.lockdown
+menu() { agent key Escape >/dev/null; agent click menu:System >/dev/null; }
+menu
+check "there is a button to lock" shows 'button "Lock Screen"'
+check "and one to log out" shows 'button "Power Off Menu"'
+set_key $lockdown disable-lock-screen true
+check "the button to lock goes" hides 'button "Lock Screen"'
+set_key $lockdown disable-log-out true
+check "and so does the one to log out" hides 'button "Power Off Menu"'
+agent key Escape >/dev/null
+agent key super+l >/dev/null
+stays_unlocked "Super+L doesn't lock" 6
+! saver Lock >"$work/refused" || fail "a program can't lock either"
+grep -q "disabled by administrator" "$work/refused" || fail "it is told why"
+echo "ok: a program can't lock either"
+agent key Escape >/dev/null
+set_key $session idle-delay 1
+stays_unlocked "it doesn't lock by itself" 30
+set_key $session idle-delay 0
+set_key $lockdown disable-lock-screen false
+menu
+check "the button to lock comes back" shows 'button "Lock Screen"'
+agent key Escape >/dev/null
+agent key super+l >/dev/null
+check "and Super+L locks" locked
+unlock
+
+ending() {
+    call org.gnome.Shell /org/gnome/SessionManager/EndSessionDialog \
+        org.gnome.SessionManager.EndSessionDialog.Open 0 0 60 '[]'
+}
+! ending >"$work/refused" || fail "the question to log out is refused"
+grep -q AccessDenied "$work/refused" || fail "the question to log out is refused"
+echo "ok: the question to log out is refused"
+set_key $lockdown disable-log-out false
+menu
+check "the button to log out comes back" shows 'button "Power Off Menu"'
+agent key Escape >/dev/null
+ending >/dev/null
+check "the question to log out opens" shows 'You will be logged out'
+set_key $lockdown disable-log-out true
+check "and goes when it isn't allowed any more" hides 'You will be logged out'
+
 agent logs --problems | grep -q "no crashes" || { agent logs --problems >&2; fail "a clean log"; }
 grep -qaF "$right" "$TUNA_AGENT_HOME/$name/session.log" && fail "no password in the log"
 echo "ok: nothing crashed, and no password in the log"

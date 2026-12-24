@@ -326,6 +326,8 @@ pub struct Session {
     pub brightness: Option<Level>,
     /// What the power menu offers.
     pub power: Vec<PowerAction>,
+    /// The administrator allows no lock screen.
+    pub never_locks: bool,
     /// The dialog over everything.
     pub dialog: Option<Dialog>,
     /// The question over everything.

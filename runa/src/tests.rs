@@ -459,6 +459,19 @@ fn the_power_menu_offers_what_the_session_can_do() {
     assert!(!read.contains("Restart"), "it isn't offered");
 }
 
+#[test]
+fn the_lock_button_goes_when_it_isnt_allowed() {
+    let read = |never_locks| {
+        let session = Session {
+            never_locks,
+            ..with_services()
+        };
+        menu(panel::system_menu, session).read()
+    };
+    assert!(read(false).contains("Lock Screen"));
+    assert!(!read(true).contains("Lock Screen"));
+}
+
 fn log_out() -> Dialog {
     Dialog {
         title: "Log Out".into(),

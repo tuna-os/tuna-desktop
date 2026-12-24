@@ -849,7 +849,9 @@ fn first_row(m: &MenuState) -> El {
     }
     let lock = shell::round_button("lock", "Lock Screen", "system-lock-screen-symbolic")
         .on_press(|m: &mut MenuState| m.cmds.send(Cmd::Lock));
-    first = first.child(lock);
+    if !s.never_locks {
+        first = first.child(lock);
+    }
     if !s.power.is_empty() {
         let power = shell::round_button(POWER_MENU, "Power Off Menu", "system-shutdown-symbolic")
             .expanded(m.unfolded.as_deref() == Some(POWER_MENU));

@@ -12,6 +12,8 @@ use std::time::Duration;
 use gio::prelude::*;
 use glib::Variant;
 
+use tuna_shell_control::gsettings;
+
 use crate::session::{BusyApp, PowerAction};
 
 const NAME: &str = "org.gnome.SessionManager";
@@ -36,25 +38,35 @@ const DIALOG_XML: &str = r#"<node>
   </interface>
 </node>"#;
 
-/// What this session can do. In a window on another desktop, the session
+/// What this session can do, if [`allowed`]. In a window on another desktop, the session
 /// manager may be that desktop's: only one that is this shell's own
 /// compositor is asked for anything.
 pub async fn offered(bus: &gio::DBusConnection) -> Vec<PowerAction> {
     let hardware = std::env::var("TUNA_SESSION_KIND").is_ok_and(|kind| kind == "hardware");
-    let locked_down = tuna_shell_control::gsettings::settings("org.gnome.desktop.lockdown")
-        .is_some_and(|s| s.boolean("disable-log-out"));
-    let all: &[PowerAction] = match (hardware, locked_down) {
-        (true, true) => &[PowerAction::Suspend],
-        (true, false) => &[
+    let all: &[PowerAction] = match hardware {
+        true => &[
             PowerAction::Suspend,
             PowerAction::Restart,
             PowerAction::PowerOff,
             PowerAction::LogOut,
         ],
-        (false, false) if manager_is_our_compositor(bus).await => &[PowerAction::LogOut],
-        _ => &[],
+        false if manager_is_our_compositor(bus).await => &[PowerAction::LogOut],
+        false => &[],
     };
     all.to_vec()
+}
+
+/// Whether there is `action` when an administrator keeps (`kept`) the session from being ended. As
+/// in GNOME, that is logging out, restarting and powering off.
+pub fn offers(action: PowerAction, kept: bool) -> bool {
+    action == PowerAction::Suspend || !kept
+}
+
+/// Whether the administrator allows `action` now.
+fn allowed(action: PowerAction) -> bool {
+    let kept = gsettings::settings("org.gnome.desktop.lockdown")
+        .is_some_and(|s| s.boolean("disable-log-out"));
+    offers(action, kept)
 }
 
 async fn manager_is_our_compositor(bus: &gio::DBusConnection) -> bool {
@@ -91,6 +103,10 @@ async fn call(
 
 /// Asks the session manager. It answers when the dialog has been.
 pub async fn ask(bus: &gio::DBusConnection, action: PowerAction) {
+    if !allowed(action) {
+        eprintln!("runa-tuna: {action:?} refused by administrator policy");
+        return;
+    }
     let (method, args) = match action {
         PowerAction::Suspend => ("Suspend", None),
         PowerAction::Restart => ("Reboot", None),
@@ -146,6 +162,13 @@ impl EndSession {
                     for path in paths {
                         busy.extend(busy_app(&bus, &path).await);
                     }
+                    // It may have changed meanwhile.
+                    if !allowed(action) {
+                        return call.return_dbus_error(
+                            "org.freedesktop.DBus.Error.AccessDenied",
+                            "Ending the session is disabled by the administrator",
+                        );
+                    }
                     show(Some(Wanted {
                         action,
                         seconds,
@@ -182,10 +205,10 @@ impl EndSession {
         }
     }
 
-    /// Tells the session manager: `None` is Cancel.
+    /// Tells the session manager: `None` is Cancel, and so is what isn't [`allowed`] any more.
     pub fn answer(&self, confirmed: Option<PowerAction>) {
         self.stop();
-        let said = match confirmed {
+        let said = match confirmed.filter(|a| allowed(*a)) {
             Some(PowerAction::LogOut) => "ConfirmedLogout",
             Some(PowerAction::Restart) => "ConfirmedReboot",
             Some(PowerAction::PowerOff) => "ConfirmedShutdown",
@@ -275,6 +298,14 @@ mod tests {
             countdown(PowerAction::LogOut, 60, 1),
             "You will be logged out automatically in 1 second"
         );
+    }
+
+    #[test]
+    fn an_administrator_can_keep_the_session() {
+        use PowerAction::*;
+        let left = |kept| [Suspend, Restart, PowerOff, LogOut].map(|a| offers(a, kept));
+        assert_eq!(left(false), [true; 4]);
+        assert_eq!(left(true), [true, false, false, false]);
     }
 
     #[test]

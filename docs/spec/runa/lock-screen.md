@@ -49,6 +49,10 @@ GNOME's settings decide, and Runa passes them on as the GTK shell does, with the
 - `idle-delay`, `lock-enabled` and `lock-delay` as the idle time (`idle_lock.rs`)
 - `org.gnome.ScreenSaver` for other programs, such as GNOME's settings daemon, which also blanks the
   screen when it says that the session is locked (`screensaver.rs`)
+- An administrator's `disable-lock-screen`: then nothing locks and the button is gone.
+  `disable-log-out` does the same for logging out, restarting and powering off. Both are followed
+  while the session runs. Runa doesn't offer to switch users, so there is nothing to keep
+  `disable-user-switching` from
 
 `runa/policy` checks these. The compositor locks on the lock key itself, whichever program has it.
 
