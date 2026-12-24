@@ -1,0 +1,150 @@
+#!/usr/bin/env bash
+# What Runa tells the user of by itself, in a headless session with stand-ins for the services.
+#
+# Usage: runa/notices GTK_BIN_DIR RUNA_BINARY
+#
+# The welcome and its tour, a network with a login page, removable drives, a window that is ready,
+# a volume that isn't allowed any more, and the size of the user's font. Takes a minute.
+set -euo pipefail
+[ $# = 2 ] || { sed -n '4p' "$0" | cut -c3-; exit 2; }
+# The welcome isn't for root. This is another user for the programs in here.
+[ "$(id -u)" != 0 ] || exec unshare --user --map-user=1000 --map-group=1000 -- "$0" "$@"
+root=$(cd "$(dirname "$0")/.." && pwd)
+dir=$(mktemp -d)
+mkdir "$dir/bin"
+ln -s "$(realpath "$1")/tuna-compositor" "$dir/bin/tuna-compositor"
+ln -s "$(realpath "$2")" "$dir/bin/tuna-shell-gtk"
+name=runa-notices-$$
+for python in python3 python3.12 python3.13 python3.14 /usr/bin/python3; do
+    "$python" -c 'import gi' 2>/dev/null && break
+done
+agent() { local cmd=$1; shift; "$python" "$root/scripts/tuna-agent" "$cmd" --name "$name" "$@"; }
+children=()
+stop() {
+    agent stop >/dev/null 2>&1 || true
+    [ ${#children[@]} = 0 ] || kill "${children[@]}" 2>/dev/null || true
+    rm -r "$dir"
+}
+trap stop EXIT
+
+fail() { echo "FAIL: $1" >&2; agent snapshot >&2; cat "$dir/log" >&2; exit 1; }
+check() {
+    local what=$1 i; shift
+    for i in $(seq 40); do "$@" >/dev/null 2>&1 && { echo "ok: $what"; return; }; sleep 0.2; done
+    fail "$what"
+}
+shows() { agent snapshot | grep -qF -- "$1"; }
+hides() { ! shows "$1"; }
+logged() { grep -qF -- "$1" "$dir/log"; }
+in_front() { agent snapshot | head -1 | grep -q "focused: .*$1"; }
+drive() {
+    local method=$1; shift
+    agent run gdbus call --session --dest org.tuna.ProofVolumes --object-path \
+        /org/gtk/Private/RemoteVolumeMonitor --method "org.tuna.ProofVolumes.$method" "$@" >/dev/null
+}
+
+"$python" "$root/scripts/lib/tuna-notice-stubs.py" prepare "$dir"
+export XDG_DATA_DIRS="$dir/share:${XDG_DATA_DIRS:-/usr/local/share:/usr/share}"
+export GVFS_MONITOR_DIR=$dir/monitors
+dbus-daemon --session --nofork --print-address=1 >"$dir/address" &
+children+=($!)
+for _ in $(seq 25); do [ -s "$dir/address" ] && break; sleep 0.2; done
+DBUS_SYSTEM_BUS_ADDRESS=$(head -1 "$dir/address")
+export DBUS_SYSTEM_BUS_ADDRESS
+TUNA_STUB_SERVICES=nm TUNA_STUB_CONNECTIVITY=2 \
+    "$python" "$root/scripts/lib/tuna-service-stubs.py" "$dir" >/dev/null 2>&1 &
+children+=($!)
+
+agent start --welcome --bin-dir "$dir/bin" >/dev/null
+check "a new user is welcomed" shows '"Welcome to '
+check "and offered the tour" shows 'button "Take Tour"'
+agent key Return >/dev/null
+check "Enter takes the tour" logged "Tour"
+check "and closes the welcome" hides 'button "Take Tour"'
+agent run gsettings get org.gnome.shell welcome-dialog-last-shown-version | grep -q "'51" ||
+    fail "the welcome would come again"
+echo "ok: it doesn't come again"
+
+agent click 640,16 >/dev/null
+check "the calendar opens" shows 'button "Next month"'
+check "a network with a login page says so" shows "Sign in to Network"
+check "with its name" shows "Wired connection 1"
+agent click "Sign in to Network" >/dev/null
+check "a click opens the page" logged \
+    "Authenticate /org/freedesktop/NetworkManager/ActiveConnection/3 http://check.example/"
+check "and takes the notification away" hides "Sign in to Network"
+agent key Escape >/dev/null
+
+# Some distributions turn it off.
+agent run gsettings set org.gnome.desktop.media-handling autorun-never false
+drive Plug "Proof Stick" false
+check "a drive is mounted" logged "mounted Proof Stick"
+check "and the user hears of it" shows "“Proof Stick” connected"
+agent click button:Expand >/dev/null
+check "with what opens it" shows 'button "Open with Proof Files"'
+agent click "Open with Proof Files" >/dev/null
+check "which does" logged "Proof Files $dir/drive"
+drive Unplug
+drive Plug "Second Stick" false
+check "another drive is there" shows "“Second Stick” connected"
+drive Unplug
+check "until it is unplugged" hides "“Second Stick” connected"
+drive Plug "Locked Stick" true
+check "an encrypted drive stays locked" logged "refused Locked Stick"
+hides "“Locked Stick” connected" || fail "a locked drive is offered"
+drive Unplug
+
+requests=$dir/requests
+mkdir -p "$dir/share/applications"
+printf '[Desktop Entry]\nName=Ready App\nIcon=preferences-system\nExec=true\nType=Application\n' \
+    >"$dir/share/applications/org.tuna.Ready.desktop"
+sleep 1.5
+window() {
+    agent run env -u XDG_ACTIVATION_TOKEN -u DESKTOP_STARTUP_ID TUNA_TEST_APP_ID="$2" \
+        TUNA_TEST_REQUESTS="$requests.$2" "$python" "$root/scripts/lib/tuna-test-window.py" "$1" \
+        >"$dir/$2.out" 2>&1 &
+    children+=($!)
+    check "the window $1 is there" in_front "$2"
+}
+asks() {
+    printf '{"generation": %d, "request": "present"}\n' "$1" >"$requests.new"
+    mv "$requests.new" "$requests.org.tuna.Ready"
+}
+window "Long Task" org.tuna.Ready
+window "Front" org.tuna.Front
+asks 1
+check "a window that may not come to the front is ready" shows "“Long Task” is ready"
+check "says its app" shows "Ready App"
+agent click 640,85 >/dev/null
+check "a click goes to it" in_front org.tuna.Ready
+check "and takes the notification away" hides "“Long Task” is ready"
+
+sound() { agent run gsettings set org.gnome.desktop.sound allow-volume-above-100-percent "$1"; }
+volume() { agent run wpctl get-volume @DEFAULT_AUDIO_SINK@ | grep -q "$1"; }
+if command -v pipewire >/dev/null && command -v wireplumber >/dev/null; then
+    sound true
+    agent run pw-cli create-node adapter '{ factory.name=support.null-audio-sink node.name=proof
+        media.class=Audio/Sink object.linger=true audio.position=[FL FR] }' >/dev/null
+    check "there is something to listen to" agent run wpctl set-volume @DEFAULT_AUDIO_SINK@ 1.3
+    agent run wpctl set-mute @DEFAULT_AUDIO_SINK@ 1
+    check "it is loud, and muted" volume "1.30 .MUTED."
+    sleep 1
+    sound false
+    check "it is turned down when that isn't allowed any more, and stays muted" volume "1.00 .MUTED."
+else
+    echo "not checked: the volume, without PipeWire"
+fi
+
+state=$(agent status | "$python" -c "import json, sys; print(json.load(sys.stdin)['dir'])")/state.json
+height() {
+    "$python" -c "import json, sys
+print(*(l['rect'][3] for l in json.load(open(sys.argv[1]))['layers'] if l['namespace'] == 'tuna-panel'))" "$state"
+}
+check "the bar has its height" eval '[ "$(height)" = 32 ]'
+agent run gsettings set org.gnome.desktop.interface font-name "Adwaita Sans 22"
+check "a larger font makes it higher" eval '[ "$(height)" -gt 40 ]'
+agent run gsettings reset org.gnome.desktop.interface font-name
+check "as long as it is" eval '[ "$(height)" = 32 ]'
+
+agent logs --problems | grep -q "no crashes" || { agent logs --problems >&2; fail "a clean log"; }
+echo "ok: nothing crashed"

@@ -8,7 +8,7 @@ shortcuts. "Missing" is against `tuna-shell-gtk`.
 | Top bar | Activities with workspace dots, clock in GNOME's formats, input source with its menu, accessibility and system buttons, other programs' [tray icons](#tray-icons) with their menus, what uses the microphone, the camera, the screen or the location, Stop Screen Sharing, the battery with its percentage, and the smaller indicators | An IBus engine's own settings in the input source menu, extensions, the Thunderbolt indicator, a submenu of the tray with the Right and Left keys |
 | Quick settings | Sound with its inputs and outputs and the sound when the volume changes, microphone, brightness, keyboard backlight, networks, mobile networks, Bluetooth, airplane mode, power mode, printers, window layouts, updates, Dark Style, Night Light, Do Not Disturb, Caffeine, screenshot, Tuna Settings, lock, power menu | The user's own order of the tiles |
 | Calendar | Month in the user's language and week order, pick a day, its events, world clocks, weather; notifications grouped per app, with pictures, markup and links, Clear; media players with cover art | Week numbers |
-| Banners | Text with markup and links, picture, actions, inline reply, expand, close, sound, per-app settings; critical ones stay, and one waits for a user who is away; Super+N opens it and goes to it | |
+| Banners | Text with markup and links, picture, actions, inline reply, expand, close, sound, per-app settings; critical ones stay, and one waits for a user who is away; Super+N opens it and goes to it; [the shell's own](#what-the-shell-tells) for windows, drives and login pages | |
 | Search | Installed apps, ranked as the GTK shell does; search providers in GNOME's order and with its settings, which include the calculator and Settings | Results of extensions |
 | Dash | Pinned and running apps, running dots, Show Apps, menus, names, dragging to pin, move and unpin | The dock; Uninstall and store pages in menus |
 | App grid | Pages by wheel, keys, arrows and dots; folders; menus; dragging to move, to make and fill folders, and to the dash | Items moving aside during a drag (a line shows the place), pages following fingers, dropping on another monitor |
@@ -16,7 +16,7 @@ shortcuts. "Missing" is against `tuna-shell-gtk`.
 | Alt+Tab | Windows with icon and title | Previews, several windows of an app as one |
 | Workspace popup, on-screen display | Both; levels over 100 %, labels; numbers on the monitors for Settings | The display on one given monitor |
 | Window menu | All of its rows | |
-| Dialogs | Log out, restart and power off, Run a Command with Tab completion, each window that doesn't answer, keep display changes, which audio device was plugged in | |
+| Dialogs | Log out, restart and power off, Run a Command with Tab completion, each window that doesn't answer, keep display changes, which audio device was plugged in, the welcome with GNOME's tour | |
 | Shortcuts | GNOME's for windows, workspaces, the overview, volume, brightness (of all monitors or the one with the pointer), switching monitors (Super+P) and screenshots; those of other programs; the list of all of them (Super+?) | A choice of parts with Ctrl+Alt+Tab, magnifier zoom, the coding agent |
 | Screenshots | An area, a monitor or a window, with GNOME's keys; the whole screen or the focused window at once; only to the clipboard where saving is forbidden | [Recording](#screenshots), Open in Gradia; the pointer in a picture, as in the GTK shell |
 | Input source switcher | Super+Space and Shift+Super+Space, with each source's short name | |
@@ -68,15 +68,30 @@ them through PipeWire (`privacy.rs`).
   gives the keyboard to its first control.
 - High contrast has the colours of GNOME Shell's own high contrast style, which the GTK shell
   doesn't have. The compositor still draws the overview's background in the usual colour.
-- Text follows `text-scaling-factor`, and what holds it grows. Without `enable-animations` nothing
-  moves. All of it is `adw::shell::Look`, and follows the settings at once.
+- Text follows `text-scaling-factor` and the family and size of `font-name`, and what holds it grows. Without `enable-animations` nothing
+  moves. All of it is `adw::shell::Look`, and follows the settings at once. The weight and slant of
+  `font-name` aren't followed, which the GTK shell does.
 
 Also missing across all surfaces: blur, and translations but for what follows.
 
 Runa takes the language, first weekday and date formats of the user's locale (`runa/src/dates.rs`),
 and its words from GNOME Shell's translations, as the GTK shell does: a text goes through `tr`, `ntr`
-or `ptr` of `runa/src/words.rs`. The clock, calendar, notifications and banners do. The other
+or `ptr` of `runa/src/words.rs`. The clock, calendar, notifications, banners and the welcome do. The other
 surfaces are still in English.
+
+## What the shell tells
+
+The GTK shell's own files say when (`runa/src/notify.rs` stands in for its `notify.rs`), and
+`runa/notices` checks all of it in a session with stand-ins for the services.
+
+- A window that asks for attention is ready; a click goes to it.
+- A network with a login page. A click opens GNOME's portal helper, where that is installed.
+- A drive that was mounted, with the apps for what is on it. Missing: the dialogs that ask for the
+  password of an encrypted drive, which stays locked, and that ask anything else about a mount.
+- The welcome, once for a user who isn't root and where GNOME's tour is installed.
+
+What is louder than 100 % is turned down when the shell starts and when the user doesn't allow it
+any more, and stays muted if it was.
 
 ## Services for other programs
 
