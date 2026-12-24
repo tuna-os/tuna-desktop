@@ -747,6 +747,33 @@ def session_display(pid):
     return names[0]
 
 
+WAYLAND_INFO_LIMIT = 64 * 1024
+
+
+def wayland_info():
+    """V-WAYLAND-INFO's capture: the real wayland-info, run as the session's
+    owner on the login compositor's own socket. A capture over the limit keeps
+    only its `interface:` lines; one that is empty, cut short or still over
+    the limit is marked truncated, and a timeout has exit -1."""
+    compositor = next(p for p in inventory()["processes"] if p["executable"] == COMPOSITOR)
+    display = session_display(compositor["pid"])
+    try:
+        run = subprocess.run(["runuser", "-u", OWNER.pw_name, "--", "env", f"XDG_RUNTIME_DIR={RUNTIME}",
+                              f"WAYLAND_DISPLAY={display}", "timeout", "-s", "KILL", "5", "wayland-info"],
+                             stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=7, check=False)
+        exit_code, text = run.returncode, run.stdout.decode(errors="replace")
+    except subprocess.TimeoutExpired:
+        exit_code, text = -1, ""
+    truncated = not text.endswith("\n")
+    interfaces_only = len(text) > WAYLAND_INFO_LIMIT
+    if interfaces_only:
+        text = "".join(line for line in text.splitlines(keepends=True) if line.startswith("interface:"))
+        truncated = truncated or len(text) > WAYLAND_INFO_LIMIT
+        text = text[:WAYLAND_INFO_LIMIT]
+    return {"socket": display, "exit": exit_code, "truncated": truncated,
+            "interfaces_only": interfaces_only, "text": text}
+
+
 def session_wayland_display(processes):
     """Login-session socket evidence: what the compositor listens on and what
     its shell was handed. Never raises; a missing reading is None."""
@@ -4332,6 +4359,8 @@ print(json.dumps(result))
                   "capture_exit": attempt("grim", "/tmp/tuna-vm-forbidden-capture.png"),
                   "input_exit": attempt("wtype", "untrusted-input"),
                   "capture_file": pathlib.Path("/tmp/tuna-vm-forbidden-capture.png").exists()}
+    elif action == "wayland-info":
+        result = wayland_info()
     elif action == "start-input-probe":
         compositor = next(p for p in inventory()["processes"] if p["executable"] == COMPOSITOR)
         subprocess.Popen(["runuser", "-u", OWNER.pw_name, "--", "env",

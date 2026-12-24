@@ -712,6 +712,7 @@ jobs:
       - run: python3 scripts/lib/window-menu-fixture-tests.py
       - run: python3 scripts/lib/focus-points-tests.py
       - run: python3 scripts/tests/test_magnifier_probe_readiness.py
+      - run: python3 scripts/tests/test_capture_proof_startup.py
       - run: python3 scripts/tests/test_osk_watcher_readiness.py
       - run: python3 scripts/lib/tuna-pipewire-dump-tests.py
       - run: python3 scripts/lib/tuna-fade-match-tests.py
@@ -1520,6 +1521,7 @@ jobs:
           node --input-type=module --check < tests/gnome-reference/workspace-motion.js
           node --input-type=module --check < tests/gnome-reference/workspace-swipe.js
           node --input-type=module --check < tests/gnome-reference/swipe-motion.js
+          node --input-type=module --check < tests/gnome-reference/desktop-motion.js
           node --input-type=module --check < tests/gnome-reference/overview-transitions.js
           node --input-type=module --check < tests/gnome-reference/close-dialog.js
           node --input-type=module --check < tests/gnome-reference/pointer-a11y.js

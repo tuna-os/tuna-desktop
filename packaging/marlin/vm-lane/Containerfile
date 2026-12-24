@@ -111,6 +111,8 @@ COPY packaging/marlin/vm-lane/tuna-vm-suite-search /usr/libexec/tuna-vm-suite-se
 # The GNOME Settings panel probe (--settings-probe, #1206).
 COPY packaging/marlin/vm-lane/tuna-vm-settings-probe /usr/libexec/tuna-vm-settings-probe
 COPY scripts/lib/tuna-tray-item-stub.py /usr/libexec/tuna-tray-item-stub
+# V-TOUCHPAD-SWIPE's emulated clickpad (drm-smoke's too); it needs python-evdev.
+COPY scripts/lib/tuna-uinput-touchpad.py /usr/libexec/tuna-uinput-touchpad.py
 # V-IME's engine (the nested G-IME proof's); IBus itself is the image's own.
 COPY scripts/lib/tuna-ibus-test-engine.py /usr/libexec/tuna-ibus-test-engine
 COPY packaging/marlin/vm-lane/tuna-vm-orca-token /usr/lib/systemd/user-environment-generators/90-tuna-vm-orca-token
@@ -149,7 +151,7 @@ COPY --chown=0:0 --chmod=0755 packaging/marlin/vm-lane/tuna-vm-admin-policy /tmp
 RUN mkdir -p /usr/share/tuna-vm \
     && pacman -Q tuna-desktop > /usr/share/tuna-vm/shipped-package.txt \
     && pacman -Q > /usr/share/tuna-vm/shipped-packages.txt \
-    && pacman -Syu --needed --noconfirm qemu-guest-agent python python-gobject python-cairo grim wtype wayland-utils gdb libnotify usbguard \
+    && pacman -Syu --needed --noconfirm qemu-guest-agent python python-gobject python-evdev python-cairo grim wtype wayland-utils gdb libnotify usbguard \
     && /usr/libexec/tuna-image-kernels vm \
     && test "$(pacman -Q tuna-desktop)" = "$(cat /usr/share/tuna-vm/shipped-package.txt)" \
     && test "$(vercmp "$(pacman -Q orca | cut -d' ' -f2)" 51)" -ge 0 \

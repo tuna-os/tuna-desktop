@@ -39,6 +39,7 @@ connected output and preserved PCI checks remain unchanged.
 | `V-PANEL` | The session opens on the overview, where the panel is transparent. After Escape, a screendump shows a pure black strip at y=5 across at least 90 percent of the width (the top panel) over a desktop that is not one flat color |
 | `V-NOPANIC` | No `panicked` anywhere in the serial log |
 | `V-WAYLAND-0` | The login session's compositor listens on `wayland-0` and hands its shell `WAYLAND_DISPLAY=wayland-0`, as GNOME's login session does, so libwayland clients with no `WAYLAND_DISPLAY` reach it (source-built image only; published packages before it used `tuna-nested-<pid>`) |
+| `V-WAYLAND-INFO` | `wayland-info`, run as the logged-in user on the login compositor's socket, lists every global of GNOME 51's native Marlin session (`tests/protocols/marlin-gnome51-globals.tsv`) at its version or newer, `wp_drm_lease_device_v1` included; an incomplete capture fails. Source-built image, `lifecycle` profile only. Keeps `wayland-info.txt` and `wayland-info-marlin-compare.txt` ([protocols.md](../protocols.md)) |
 | `V-NO-UPDATER` | The test layer's masked updaters (uupd and its timer, bootc's and podman's auto-updaters) never started, uupd's failure notifier never ran, only vetted timers armed or fired, and the serial journal shows no updater or update notification, so no gate depends on the time of day ([vm-lifecycle.md](../vm-lifecycle.md#no-updater-during-the-lane)) |
 
 The lane retains plymouth and makes five pristine snapshot boots. Tuna Desktop
@@ -499,10 +500,12 @@ The Overview search leg has its own VM journey: the report-only
 `marlin-vm-suite-search` leg types the title of a real document into the
 overview and opens it from the section of the FlatPark build of Letters, Tables
 or Decks ([vm-lifecycle](../vm-lifecycle.md#report-only-flatpark-suite-search),
-#1756). It first ran in
-[run 51395463699](https://github.com/tuna-os/tuna-desktop/actions/runs/51395463699),
-where no provider was started: the journey lacked the opt-in that Flatpak's
-`DefaultDisabled` requires, which it now makes. **A passing run is still owed.**
+#1756). Its first run,
+[51395463699](https://github.com/tuna-os/tuna-desktop/actions/runs/51395463699),
+started no provider: the journey lacked the opt-in that Flatpak's
+`DefaultDisabled` requires, which it now makes. It passed on `main` in
+[run 51452332841](https://github.com/tuna-os/tuna-desktop/actions/runs/51452332841)
+(2026-12-23).
 It runs on schedule and dispatch only, cannot fail `marlin-vm`, and is not a
 ledger input. Its logic is tested without a guest by
 `python3 scripts/tests/test_vm_suite_search.py`.

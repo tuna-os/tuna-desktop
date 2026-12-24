@@ -4,11 +4,13 @@ name: gnome-motion-reference
 # keyboard workspace switch (--workspace-motion, P-AN-05, #596), held and
 # released workspace swipes (--workspace-swipe, P-AN-05, #596), three-finger
 # overview and workspace swipes (--swipe-motion, P-IN-02, #593), window
-# effects (--motion) and overview open/close (--overview-motion), and uploads
-# each output directory. The last steps validate the workspace and swipe
-# captures with scripts/tuna-workspace-motion-reference and
-# scripts/tuna-swipe-motion-reference and print the distilled references in
-# the job log, ready to commit; a rejected capture fails the job.
+# effects (--motion), overview open/close (--overview-motion) and the
+# screenshot flash, wallpaper crossfade and hot-corner ripples
+# (--desktop-motion, P-AN-10, #1455), and uploads each output directory. The
+# last steps validate the workspace, swipe and desktop captures with
+# scripts/tuna-workspace-motion-reference, scripts/tuna-swipe-motion-reference
+# and scripts/tuna-desktop-motion-reference and print the distilled references
+# in the job log, ready to commit; a rejected capture fails the job.
 # Manual, and gates no pull request.
 on:
   workflow_dispatch:
@@ -73,8 +75,26 @@ jobs:
           name: gnome-reference-overview-motion
           path: gnome-reference-overview-motion
           if-no-files-found: warn
+      # After the other recordings and bounded, so it cannot cost them the job.
+      - name: Record GNOME 51 desktop transitions
+        id: desktop-motion
+        if: always()
+        timeout-minutes: 15
+        run: PODMAN="sudo -n podman" scripts/tuna-gnome-reference --desktop-motion --out "$PWD/gnome-reference-desktop-motion"
+      - uses: actions/upload-artifact@v7.0.2
+        if: always()
+        with:
+          name: gnome-reference-desktop-motion
+          path: gnome-reference-desktop-motion
+          if-no-files-found: warn
       # After the recordings, so the references (or a rejected capture's raw
       # measurements) are near the end of the job log.
+      # The desktop transitions come first: their reference is also in job
+      # notices and the step summary. This runs after a failed recording too,
+      # to print what it measured.
+      - name: Distil and publish the GNOME 51 desktop transitions
+        if: always() && steps.desktop-motion.outcome != 'skipped'
+        run: scripts/tuna-desktop-motion-reference --capture "$PWD/gnome-reference-desktop-motion" --out "$RUNNER_TEMP/desktop-motion-reference.json" --publish
       - name: Distil and publish the GNOME 51 workspace switch
         if: always() && steps.workspace-switch.outcome == 'success'
         run: scripts/tuna-workspace-motion-reference --capture "$PWD/gnome-reference-workspace-motion" --out "$RUNNER_TEMP/workspace-motion-reference.json" --publish

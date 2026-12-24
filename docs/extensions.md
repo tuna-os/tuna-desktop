@@ -428,9 +428,11 @@ insensitive; when its restart budget is spent they go, and the Extensions
 window lists them as failed. The crash guard above still applies. Restart
 works for one extension, also for one held back after a shell crash, and an
 extension whose restart budget is spent is listed as failed with the
-reason. This is a prototype: the "was turned off" notice, the sandbox
-status, search, `tuna-extensions dev` and picking up a replaced executable
-do not work in this mode yet.
+reason. The "was turned off" notice appears once for each such failure,
+also for one that happened while the shell was away, and the Extensions
+window shows the sandbox status. This is a prototype: search,
+`tuna-extensions dev` and picking up a replaced executable do not work in
+this mode yet.
 
 ### Process environment
 

@@ -569,8 +569,10 @@ impl Broker {
             .unwrap_or_default();
         let launched = launch(manifest)?;
         self.placer.place(&manifest.id, launched.child.id());
-        self.hub
-            .insert(Session::new(manifest, &revoked, Instant::now()));
+        self.hub.insert(
+            Session::new(manifest, &revoked, Instant::now()),
+            launched.sandbox,
+        );
         self.extensions[index].running = Some(running(launched)?);
         self.extensions[index].restart_at = None;
         Ok(())
@@ -633,8 +635,9 @@ impl Broker {
                 return;
             }
         }
-        if let Err(error) = self.link_writer.queue_for_shell(message) {
-            self.close_link(format!("shell link write failed: {error}"));
+        match self.link_writer.queue_for_shell(message) {
+            Ok(()) => self.hub.queued(message),
+            Err(error) => self.close_link(format!("shell link write failed: {error}")),
         }
     }
 
@@ -643,11 +646,13 @@ impl Broker {
         if self.link_closed {
             return;
         }
-        if let Err(error) = self.link_writer.queue_snapshot(&self.hub.snapshot()) {
+        let snapshot = self.hub.snapshot();
+        if let Err(error) = self.link_writer.queue_snapshot(&snapshot) {
             self.close_link(format!("shell link snapshot failed: {error}"));
         } else if let Err(error) = self.link_writer.append(&mut self.pending_notifications) {
             self.close_link(format!("pending notification delivery failed: {error}"));
         } else {
+            snapshot.iter().for_each(|frame| self.hub.queued(frame));
             self.snapshot_sent = true;
             self.resync = false;
         }
@@ -869,9 +874,9 @@ impl Broker {
                                         running.welcomed = true;
                                         running.next_ping = Instant::now() + HEARTBEAT;
                                         outputs.push(ExtensionOutput::Send(event));
-                                        outputs.push(ExtensionOutput::Shell(ToShell::Available {
-                                            extension: id.clone(),
-                                        }));
+                                        outputs.extend(
+                                            self.hub.available(&id).map(ExtensionOutput::Shell),
+                                        );
                                     }
                                     Ok(Outcome::Reply(event)) => {
                                         outputs.push(ExtensionOutput::Send(event))
@@ -1515,6 +1520,60 @@ mod tests {
         assert!(broker.link_writer.queued_bytes < MAX_QUEUED_BYTES);
     }
 
+    /// Whether each queued report of a failure asks the shell for a notice.
+    fn queued_announcements(broker: &mut Broker) -> Vec<bool> {
+        std::mem::take(&mut broker.link_writer)
+            .frames
+            .iter()
+            .filter_map(|frame| match serde_json::from_slice(&frame[4..]).unwrap() {
+                ToShell::Failed { announce, .. } => Some(announce),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_dropped_failure_is_announced_by_the_next_snapshot() {
+        fn before_the_first_snapshot(broker: &mut Broker) {
+            broker.snapshot_sent = false;
+        }
+        fn without_a_link(broker: &mut Broker) {
+            broker.link_closed = true;
+        }
+        fn while_the_shell_is_behind(broker: &mut Broker) {
+            broker.link_writer.queued_bytes = RESYNC_QUEUED_BYTES;
+        }
+        let (mut broker, _peer) = placing_broker(Path::new("/nonexistent"));
+        let spend_budget = |broker: &mut Broker| {
+            // What a restart on request does, bar the launch.
+            broker.extensions[0].budget.reset();
+            broker.extensions[0].disabled = false;
+            while !broker.extensions[0].disabled {
+                broker.fail_extension(0, Fault::Exited("crashed".into()), Instant::now());
+            }
+        };
+        for drop_deltas in [
+            before_the_first_snapshot,
+            without_a_link,
+            while_the_shell_is_behind,
+        ] {
+            drop_deltas(&mut broker);
+            spend_budget(&mut broker);
+            assert!(queued_announcements(&mut broker).is_empty());
+            broker.link_closed = false;
+            broker.send_snapshot();
+            assert_eq!(queued_announcements(&mut broker), [true]);
+            broker.send_snapshot();
+            assert_eq!(queued_announcements(&mut broker), [false]);
+        }
+
+        // A delta that is queued leaves nothing to the snapshot.
+        spend_budget(&mut broker);
+        assert_eq!(queued_announcements(&mut broker), [true]);
+        broker.send_snapshot();
+        assert_eq!(queued_announcements(&mut broker), [false]);
+    }
+
     #[test]
     fn a_snapshot_over_the_queue_limit_leaves_room_for_notifications() {
         let (mut broker, mut peer) = connected_broker();
@@ -1545,6 +1604,7 @@ mod tests {
         // Neither closes the link nor counts as the shell falling behind.
         broker.publish(&ToShell::Available {
             extension: "org.example.Test".into(),
+            sandbox: None,
         });
         broker.publish(&notification);
         assert!(!broker.link_closed);
@@ -1575,6 +1635,7 @@ mod tests {
         broker.link.set_nonblocking(true).unwrap();
         broker.publish(&ToShell::Available {
             extension: "org.example.Test".into(),
+            sandbox: None,
         });
         for _ in 0..50 {
             write_frame(&mut peer, &FromShell::Reconnect).unwrap();

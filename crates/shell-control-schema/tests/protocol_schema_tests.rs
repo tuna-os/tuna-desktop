@@ -2,49 +2,49 @@
 
 #[cfg(test)]
 mod protocol_version_tests {
-    use tuna_shell_control::{ProtocolVersion, CURRENT_VERSION};
+    use tuna_shell_control::{ProtocolVersion, CURRENT_VERSION, MINORS};
 
     #[test]
-    fn shipped_input_minor_accepts_current_and_rejects_future() {
-        assert_eq!(CURRENT_VERSION, ProtocolVersion::new(0, 105));
-        assert!(ProtocolVersion::new(0, 24).is_compatible_with(&CURRENT_VERSION));
-        assert!(ProtocolVersion::new(0, 25).is_compatible_with(&CURRENT_VERSION));
-        assert!(ProtocolVersion::new(0, 26).is_compatible_with(&CURRENT_VERSION));
-        assert!(ProtocolVersion::new(0, 27).is_compatible_with(&CURRENT_VERSION));
-        assert!(ProtocolVersion::new(0, 28).is_compatible_with(&CURRENT_VERSION));
-        assert!(ProtocolVersion::new(0, 29).is_compatible_with(&CURRENT_VERSION));
-        assert!(ProtocolVersion::new(0, 30).is_compatible_with(&CURRENT_VERSION));
-        assert!(ProtocolVersion::new(0, 31).is_compatible_with(&CURRENT_VERSION));
-        assert!(ProtocolVersion::new(0, 32).is_compatible_with(&CURRENT_VERSION));
-        assert!(ProtocolVersion::new(0, 33).is_compatible_with(&CURRENT_VERSION));
-        assert!(ProtocolVersion::new(0, 34).is_compatible_with(&CURRENT_VERSION));
-        assert!(ProtocolVersion::new(0, 35).is_compatible_with(&CURRENT_VERSION));
-        assert!(ProtocolVersion::new(0, 36).is_compatible_with(&CURRENT_VERSION));
-        assert!(ProtocolVersion::new(0, 37).is_compatible_with(&CURRENT_VERSION));
-        assert!(ProtocolVersion::new(0, 38).is_compatible_with(&CURRENT_VERSION));
-        assert!(ProtocolVersion::new(0, 39).is_compatible_with(&CURRENT_VERSION));
-        assert!(ProtocolVersion::new(0, 40).is_compatible_with(&CURRENT_VERSION));
-        assert!(ProtocolVersion::new(0, 41).is_compatible_with(&CURRENT_VERSION));
-        assert!(ProtocolVersion::new(0, 42).is_compatible_with(&CURRENT_VERSION));
-        assert!(ProtocolVersion::new(0, 43).is_compatible_with(&CURRENT_VERSION));
-        assert!(ProtocolVersion::new(0, 45).is_compatible_with(&CURRENT_VERSION));
-        assert!(ProtocolVersion::new(0, 46).is_compatible_with(&CURRENT_VERSION));
-        assert!(ProtocolVersion::new(0, 47).is_compatible_with(&CURRENT_VERSION));
-        assert!(ProtocolVersion::new(0, 48).is_compatible_with(&CURRENT_VERSION));
-        assert!(ProtocolVersion::new(0, 49).is_compatible_with(&CURRENT_VERSION));
-        assert!(ProtocolVersion::new(0, 50).is_compatible_with(&CURRENT_VERSION));
-        assert!(ProtocolVersion::new(0, 51).is_compatible_with(&CURRENT_VERSION));
-        assert!(ProtocolVersion::new(0, 52).is_compatible_with(&CURRENT_VERSION));
-        assert!(ProtocolVersion::new(0, 53).is_compatible_with(&CURRENT_VERSION));
-        assert!(ProtocolVersion::new(0, 54).is_compatible_with(&CURRENT_VERSION));
-        assert!(ProtocolVersion::new(0, 55).is_compatible_with(&CURRENT_VERSION));
-        assert!(ProtocolVersion::new(0, 56).is_compatible_with(&CURRENT_VERSION));
-        assert!(ProtocolVersion::new(0, 78).is_compatible_with(&CURRENT_VERSION));
-        assert!(ProtocolVersion::new(0, 79).is_compatible_with(&CURRENT_VERSION));
-        assert!(ProtocolVersion::new(0, 90).is_compatible_with(&CURRENT_VERSION));
-        assert!(ProtocolVersion::new(0, 92).is_compatible_with(&CURRENT_VERSION));
+    fn every_listed_minor_negotiates_and_a_future_one_does_not() {
+        for &minor in MINORS {
+            assert!(
+                ProtocolVersion::new(0, minor).is_compatible_with(&CURRENT_VERSION),
+                "0.{minor}"
+            );
+        }
         assert!(!ProtocolVersion::new(0, CURRENT_VERSION.minor + 1)
             .is_compatible_with(&CURRENT_VERSION));
+    }
+
+    #[test]
+    fn current_version_is_the_last_listed_minor() {
+        assert_eq!(MINORS.first(), Some(&2));
+        assert_eq!(MINORS.iter().max(), MINORS.last());
+        assert_eq!(
+            CURRENT_VERSION,
+            ProtocolVersion::new(0, *MINORS.last().unwrap())
+        );
+    }
+
+    /// `src/minors.rs` is the only list of what each minor added: a copy in
+    /// the README goes stale, and conflicts in every pull request that adds
+    /// a message (#2662).
+    #[test]
+    fn readme_does_not_repeat_the_minors() {
+        let readme = include_str!("../README.md");
+        let copies: Vec<&str> = readme
+            .lines()
+            .filter(|line| {
+                line.contains("peers >=")
+                    || line
+                        .match_indices("(0.")
+                        .any(|(at, open)| line[at + open.len()..].starts_with(char::is_numeric))
+            })
+            .collect();
+        assert!(
+            copies.is_empty(),
+            "describe minors in src/minors.rs, not README.md: {copies:#?}"
+        );
     }
 
     #[test]
@@ -72,17 +72,6 @@ mod protocol_version_tests {
         let older = ProtocolVersion { major: 1, minor: 5 };
         let newer = ProtocolVersion { major: 1, minor: 0 };
         assert!(!older.is_compatible_with(&newer));
-    }
-
-    #[test]
-    fn current_version_is_defined() {
-        // Verify that CURRENT_VERSION is accessible and well-formed
-        let major = CURRENT_VERSION.major;
-        let minor = CURRENT_VERSION.minor;
-        assert!(major > 0 || minor > 0); // At least one should be non-zero
-        assert_eq!(CURRENT_VERSION, ProtocolVersion::new(0, 105));
-        assert!(!ProtocolVersion::new(0, CURRENT_VERSION.minor + 1)
-            .is_compatible_with(&CURRENT_VERSION));
     }
 
     #[test]

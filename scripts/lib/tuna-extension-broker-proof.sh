@@ -5,6 +5,8 @@
 #                             broker nor the extension; the new shell draws
 #                             the extension's contribution again, as it
 #                             was, and a press still reaches the extension;
+#                             the service lists the extension's sandbox
+#                             status before and after;
 #                             then Restart, over the shell's D-Bus service,
 #                             replaces the extension's process but not the
 #                             broker (#2552)
@@ -37,6 +39,22 @@ ebs_press() {
     "$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-shell-gtk "$EBS_DUMP" 20 --press "$1" >/dev/null 2>&1
 }
 
+# The sandbox status that the shell's D-Bus service lists for extension $1.
+ebs_sandbox_status() {
+    gdbus call --session --dest org.tuna.Shell.Extensions --object-path /org/tuna/Shell/Extensions \
+        --method org.tuna.Shell.Extensions.List 2>/dev/null |
+        "$PY" -c 'import ast, json, sys
+raw = sys.stdin.read().strip()
+items = json.loads(ast.literal_eval(raw)[0]) if raw else []
+print(next((i.get("sandbox_status", "") for i in items if i.get("id") == sys.argv[1]), ""))' "$1" 2>/dev/null
+}
+# ebs_expect_sandbox WHEN: the sample's manifest has no [sandbox] table.
+ebs_expect_sandbox() {
+    _status="$(ebs_sandbox_status "$EBS_ID" || true)"
+    [ "$_status" = "not sandboxed" ] ||
+        ebs_fail "$1 the listed sandbox status is '$_status', not 'not sandboxed'"
+}
+
 extension_broker_shell_gate() {
     EBS_BIN="${TUNA_PROOF_BIN_DIR:-$ROOT/target/debug}/tuna-extension-hello"
     [ -x "$EBS_BIN" ] || ebs_fail "no sample extension at $EBS_BIN"
@@ -55,6 +73,7 @@ EXT
     tuna_gsettings_set org.tuna.shell.extensions enabled-extensions "['$EBS_ID']"
     ext_guard_wait "$EBS_ID" running || ebs_fail "the extension never ran (state $(ext_guard_state "$EBS_ID"))"
     ebs_wait "Hello" || ebs_fail "the extension's indicator never showed"
+    ebs_expect_sandbox "before the shell is killed"
 
     ebs_shell="$(a11y_shell_pid)" || ebs_fail "expected exactly one owned shell"
     ebs_broker="$(ebs_child "$COMPOSITOR_PID" tuna-extension-broker)" ||
@@ -82,6 +101,7 @@ EXT
     ext_guard_wait "$EBS_ID" running ||
         ebs_fail "the restarted shell does not report the extension running (state $(ext_guard_state "$EBS_ID"))"
     ebs_wait "Hello ×1" || ebs_fail "the contribution did not come back as it was"
+    ebs_expect_sandbox "after the shell is killed"
     # Read by shell_stable_gate: the one deliberate exit.
     EXT_GUARD_TO="$(wc -c <"$LOG")"
     ebs_press "Hello ×1" || ebs_fail "could not press the indicator after the restart"
@@ -109,5 +129,5 @@ EXT
         ebs_fail "Restart replaced the broker (pid $ebs_broker)"
     tuna_gsettings_set org.tuna.shell.extensions enabled-extensions "[]"
     rm -f "$EBS_MANIFEST"
-    pass G-EXTENSION-BROKER-SHELL "with TUNA_EXTENSION_BROKER=1 a killed shell left the broker (pid $ebs_broker) and the extension (pid $ebs_extension) running; the restarted shell (pid $ebs_shell to $ebs_new_shell) shows the contribution as it was and a press reaches the same process; Restart then replaced only the extension (pid $ebs_extension to $ebs_restarted)"
+    pass G-EXTENSION-BROKER-SHELL "with TUNA_EXTENSION_BROKER=1 a killed shell left the broker (pid $ebs_broker) and the extension (pid $ebs_extension) running; the restarted shell (pid $ebs_shell to $ebs_new_shell) shows the contribution as it was, lists its sandbox status as before (not sandboxed), and a press reaches the same process; Restart then replaced only the extension (pid $ebs_extension to $ebs_restarted)"
 }
