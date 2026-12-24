@@ -2,7 +2,7 @@
 //! settings, the notification service and the timers. It hands the surfaces a
 //! new [`Session`] after every change and carries out their [`Cmd`]s.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::os::fd::AsRawFd;
 use std::rc::Rc;
 use std::sync::{Arc, Mutex};
@@ -17,12 +17,15 @@ use tuna_shell_host::control::{
 };
 use tuna_shell_host::intake::NotificationBus;
 use tuna_shell_host::notification_policy::GioPolicyStore;
-use tuna_shell_host::notifications::{Notification, NotificationCenter, Urgency};
+use tuna_shell_host::notifications::{
+    Notification, NotificationAction, NotificationCenter, Urgency,
+};
 
 use crate::auth::{Auth, Timers};
 use crate::clock::{self, ClockSettings};
 use crate::commands;
 use crate::input::Input;
+use crate::launcher::{self, Launcher, Undo};
 use crate::logic::{self, ClockFormat};
 use crate::power::{self, EndSession, Wanted};
 use crate::programs::{self, Asked, Programs};
@@ -30,7 +33,7 @@ use crate::prompts::Prompts;
 use crate::services::Services;
 use crate::session::{
     App, Battery, Cmd, Dialog, Level, LockView, Notice, Osd, PowerAction, Redraw, RunCommand, Same,
-    Session, Stuck, Toggles, Window, WindowMenu, WindowRow, match_app,
+    Session, Stuck, Toggles, Window, WindowMenu, WindowRow,
 };
 use crate::shell_dbus::{AcceleratorRequest, Service};
 use crate::shortcuts::{self, Does};
@@ -114,6 +117,8 @@ struct Core {
     color: Option<gio::Settings>,
     notifications: Option<gio::Settings>,
     shell: Option<gio::Settings>,
+    launcher: Launcher,
+    undo: Undo,
     osd_timer: Option<glib::SourceId>,
     workspace_timer: Option<glib::SourceId>,
     banner_timer: Option<glib::SourceId>,
@@ -168,6 +173,23 @@ fn run(commands: async_channel::Receiver<Cmd>, sink: Sink) {
     bus.ensure();
 
     let interface = settings("org.gnome.desktop.interface");
+    // The core doesn't exist yet, and some changes come from inside `execute`.
+    let (soon, changes_soon) = async_channel::unbounded::<()>();
+    let undo = Undo::default();
+    let launcher = {
+        let (soon, center, undo) = (soon.clone(), center.clone(), undo.clone());
+        let changed = Rc::new(move || {
+            let _ = soon.try_send(());
+        });
+        let tell = {
+            let changed = changed.clone();
+            move |text: String, how| {
+                undo.remember(tell_undoable(&center, &text), how);
+                changed();
+            }
+        };
+        Launcher::new(changed, Box::new(tell))
+    };
     let core = Rc::new(RefCell::new(Core {
         session: Session {
             connected: control.is_some(),
@@ -184,6 +206,8 @@ fn run(commands: async_channel::Receiver<Cmd>, sink: Sink) {
         color: settings("org.gnome.settings-daemon.plugins.color"),
         notifications: settings("org.gnome.desktop.notifications"),
         shell: settings("org.gnome.shell"),
+        launcher,
+        undo: undo.clone(),
         osd_timer: None,
         workspace_timer: None,
         banner_timer: None,
@@ -254,6 +278,14 @@ fn run(commands: async_channel::Receiver<Cmd>, sink: Sink) {
     glib::spawn_future_local({
         let core = core.clone();
         async move {
+            while changes_soon.recv().await.is_ok() {
+                refresh(&core);
+            }
+        }
+    });
+    glib::spawn_future_local({
+        let core = core.clone();
+        async move {
             while let Ok(cmd) = commands.recv().await {
                 if cmd == Cmd::Displays {
                     show_again(&core);
@@ -305,7 +337,7 @@ fn boolean(s: &Option<gio::Settings>, key: &str) -> Option<bool> {
 fn follow_lock(core: &Shared) {
     let c = &mut *core.borrow_mut();
     if let Some(control) = &c.control {
-        read_control(control, &mut c.session);
+        read_control(control, &c.launcher, &mut c.session);
     }
     if !c.session.locked {
         if *c.auth.view() != LockView::default() {
@@ -413,16 +445,7 @@ fn refresh(core: &Shared) {
         &jiff::ZonedDateTime::now().datetime(),
         c.clock.as_ref().map(clock_settings).unwrap_or_default(),
     );
-    c.session.favorites = match &c.shell {
-        Some(s) => {
-            // The desktop entries here go by their name without the extension.
-            let ids = s.strv("favorite-apps");
-            ids.iter()
-                .map(|id| id.trim_end_matches(".desktop").to_owned())
-                .collect()
-        }
-        None => Vec::new(),
-    };
+    c.launcher.write(&mut c.session);
     let accent = c.interface.as_ref().filter(|s| has(s, "accent-color"));
     c.session.accent = crate::background::accent(
         &accent.map_or_else(Default::default, |s| s.string("accent-color")),
@@ -495,7 +518,7 @@ fn expire_banner(core: &Shared, c: &mut Core, id: u64) {
     }));
 }
 
-fn read_control(control: &ControlClient, session: &mut Session) {
+fn read_control(control: &ControlClient, launcher: &Launcher, session: &mut Session) {
     let model = control.model();
     session.connected = true;
     session.locked = control.locked();
@@ -509,7 +532,7 @@ fn read_control(control: &ControlClient, session: &mut Session) {
             app: w
                 .app_id
                 .as_deref()
-                .map(|id| match_app(id, &ids).unwrap_or(id).to_owned()),
+                .map(|id| launcher.app_of(id, &ids).unwrap_or(id).to_owned()),
             focused: w.active,
         })
         .collect();
@@ -526,6 +549,18 @@ fn read_control(control: &ControlClient, session: &mut Session) {
     if let Some(o) = outputs.iter().find(|o| o.primary).or(outputs.first()) {
         session.screen = (o.width as f32, o.height as f32);
     }
+}
+
+/// Says that something was done, and offers to undo it.
+fn tell_undoable(center: &Mutex<NotificationCenter>, text: &str) -> u64 {
+    let undo = NotificationAction {
+        id: launcher::UNDO.into(),
+        label: "Undo".into(),
+    };
+    let mut center = center.lock().unwrap_or_else(|e| e.into_inner());
+    let id = center.notify("System", text, "", vec![undo], Urgency::Normal, None);
+    center.set_source(id, "emblem-system-symbolic", "");
+    id
 }
 
 fn notice(n: &Notification) -> Notice {
@@ -819,6 +854,16 @@ fn execute(core: &Shared, cmd: Cmd) {
             c.session.searching = active;
             control.set_overview_search(active).map(drop)
         }
+        (Cmd::Launcher(what), control) => {
+            let done = c.launcher.run(what, &mut c.session, control);
+            if done
+                && open
+                && let Some(control) = c.control.as_mut()
+            {
+                let _ = control.toggle_overview();
+            }
+            Ok(())
+        }
         (Cmd::CloseWindow(id), Some(control)) => {
             c.session.window_menu = None;
             control.close_window(id).map(drop)
@@ -935,6 +980,7 @@ fn execute(core: &Shared, cmd: Cmd) {
             focused
         }
         (Cmd::Invoke(id, action), _) => {
+            c.undo.run(id, &action);
             if let Err(e) = c.bus.invoke_action(id as u32, &action) {
                 eprintln!("runa-tuna: notification {id}: {e:?}");
             }
@@ -1016,7 +1062,7 @@ fn show_dialogs(c: &mut Core) {
     c.session.stuck = c.stuck.last().map(|r| {
         let name = r.app_id.as_deref().map(|id| {
             let ids: Vec<&str> = c.session.apps.iter().map(|a| a.id.as_str()).collect();
-            let app = match_app(id, &ids).and_then(|id| c.session.app(id));
+            let app = c.launcher.app_of(id, &ids).and_then(|id| c.session.app(id));
             app.map_or(id, |a| &a.name)
         });
         let (x, y, w, h) = (r.x, r.y, r.width, r.height);
@@ -1469,6 +1515,7 @@ fn join_session_bus(core: &Shared) {
         }
         let offered = power::offered(&bus).await;
         core.borrow_mut().session.power = offered;
+        core.borrow_mut().launcher.connect(&bus);
         core.borrow_mut().session_bus = Some(bus);
         refresh(&core);
     });
@@ -1590,8 +1637,7 @@ fn app_icon(name: &str) -> Option<rune::Pixels> {
 
 /// Lists the applications now and whenever one is installed or removed.
 fn watch_apps(core: &Shared) {
-    let (found, list) =
-        async_channel::unbounded::<(Vec<AppEntry>, Vec<App>, Option<rune::Pixels>)>();
+    let (found, list) = async_channel::unbounded();
     let load = move || {
         let found = found.clone();
         // Reading and rasterizing a few hundred icons takes a while.
@@ -1611,17 +1657,41 @@ fn watch_apps(core: &Shared) {
                 shown.retain(|a| a.id != GNOME_SETTINGS);
             }
             shown.sort_by_key(|a| a.name.to_lowercase());
-            let _ = found.send_blocking((entries, shown, app_icon("application-x-executable")));
+            let classes = launcher::read_classes(&entries, &apps::default_app_dirs());
+            let no_icon = app_icon("application-x-executable");
+            let _ = found.send_blocking((entries, classes, shown, no_icon));
         });
     };
     load();
-    let monitor = gio::AppInfoMonitor::get();
-    monitor.connect_changed(move |_| load());
+    // `AppInfoMonitor` says it once, and then waits for GIO's own list to be read again.
+    let later = Rc::new(Cell::new(false));
+    let monitors: Vec<_> = apps::default_app_dirs()
+        .iter()
+        .filter_map(|dir| {
+            let dir = gio::File::for_path(dir);
+            let flags = gio::FileMonitorFlags::WATCH_MOVES;
+            let monitor = dir.monitor_directory(flags, gio::Cancellable::NONE).ok()?;
+            let (load, later) = (load.clone(), later.clone());
+            monitor.connect_changed(move |_, _, _, _| {
+                if later.replace(true) {
+                    return;
+                }
+                // Installing something changes many files.
+                let (load, later) = (load.clone(), later.clone());
+                glib::timeout_add_local_once(Duration::from_millis(500), move || {
+                    later.set(false);
+                    load();
+                });
+            });
+            Some(monitor)
+        })
+        .collect();
     let core = core.clone();
     glib::spawn_future_local(async move {
-        let _keep = monitor;
-        while let Ok((entries, shown, no_icon)) = list.recv().await {
+        let _keep = monitors;
+        while let Ok((entries, classes, shown, no_icon)) = list.recv().await {
             let c = &mut *core.borrow_mut();
+            c.launcher.set_apps(entries.clone(), classes);
             c.entries = entries;
             c.session.apps = Same::new(shown);
             c.session.no_icon = Same::new(no_icon);

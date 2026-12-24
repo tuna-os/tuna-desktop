@@ -10,6 +10,7 @@ use tuna_shell_control::{PreviewInfo, Secret, WindowAction};
 
 use crate::consent::Choice;
 use crate::input::{InputState, Request};
+use crate::launcher::{Do, View};
 use crate::network_secrets::Field;
 use crate::services::Ask;
 use crate::shortcuts_overlay::Entry;
@@ -254,6 +255,7 @@ pub struct Session {
     pub app_grid: bool,
     /// The search entry has text in it.
     pub searching: bool,
+    pub launcher: View,
     pub previews: Vec<PreviewInfo>,
     pub hovered: Option<u64>,
     /// The primary monitor.
@@ -602,6 +604,8 @@ pub enum Cmd {
     AppGrid(bool),
     /// The search entry has text in it.
     Searching(bool),
+    /// Something with the apps of the overview.
+    Launcher(Do),
     CloseWindow(u64),
     /// Focuses the app's window, or launches it when it has none.
     OpenApp(String),

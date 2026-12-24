@@ -5,23 +5,26 @@ with a real driver ([#2564](https://github.com/tuna-os/tuna-desktop/issues/2564)
 
 ## Result
 
-2026-12-24, on a Radeon 8060S (integrated, RADV, Mesa 25.2.8), 1920×1080, release builds,
-[one run](https://github.com/tuna-os/tuna-desktop/actions/runs/51500518627). Seconds of CPU / GPU for
-the shell, and for the compositor under it, over ten openings and closings of the overview:
+2026-12-24, on a Radeon 8060S (integrated, RADV, Mesa 25.2.8), 1920×1080, release builds, at
+`4ef749607`, [one run](https://github.com/tuna-os/tuna-desktop/actions/runs/51538417875). Seconds of
+CPU / GPU for the shell, and for the compositor under it, over ten openings and closings of the
+overview:
 
 | Shell | Scale | Ready | Memory | Shell, overview | Compositor, overview |
 |---|---|---|---|---|---|
-| GTK | 1 | 1.21 s | 186 MiB | 0.25 / 0.026 | 0.80 / 0.062 |
-| Runa | 1 | 1.66 s | 118 MiB | 0.47 / 0.052 | 1.04 / 0.060 |
-| GTK | 2 | 2.59 s | 186 MiB | 0.25 / 0.033 | 0.83 / 0.049 |
-| Runa | 2 | 1.52 s | 109 MiB | 0.51 / 0.051 | 1.22 / 0.065 |
+| GTK | 1 | 1.82 s | 187 MiB | 0.36 / 0.045 | 1.18 / 0.068 |
+| Runa | 1 | 4.34 s | 139 MiB | 0.44 / 0.059 | 1.54 / 0.061 |
+| GTK | 2 | 1.63 s | 187 MiB | 0.31 / 0.039 | 1.02 / 0.070 |
+| Runa | 2 | 3.34 s | 116 MiB | 0.39 / 0.050 | 1.42 / 0.068 |
 
-Idle, neither shell uses any CPU or GPU. Runa takes less memory and works about twice as much for
-the overview. Memory is the process's own share (PSS); what the driver keeps on the GPU may not be
-in it.
+Idle, neither shell uses any CPU or GPU. Runa takes less memory. For the overview it used about a
+quarter more CPU time than GTK in this run, and the compositor under it a third more. Memory is the
+process's own share (PSS); what the driver keeps on the GPU may not be in it.
 
-The machine also does other work, so single numbers move. The time to start moves most: between
-1.0 and 5.0 s for GTK and 1.4 and 2.5 s for Runa over three runs, so it says little here.
+The machine also does other work, so single numbers move: GTK, which hadn't changed, took more than
+in the runs before. The time to start moves most. Runa's was the longest yet here. On another
+machine, with software rendering and debug builds, this version took 4.2 s and the one before it
+4.8 s (medians of four starts in turns; GTK 2.0 s), so that isn't from its changes.
 
 ### Before and after
 
@@ -32,9 +35,11 @@ CPU time of the shell for the same ten overviews, before the changes below and a
 | [Before](https://github.com/tuna-os/tuna-desktop/actions/runs/51488307586) | 0.22 s | 0.55 s | 0.26 s | 0.60 s |
 | [After, busy machine](https://github.com/tuna-os/tuna-desktop/actions/runs/51496239720) | 0.27 s | 0.57 s | 0.30 s | 0.51 s |
 | [After](https://github.com/tuna-os/tuna-desktop/actions/runs/51500518627) | 0.25 s | 0.47 s | 0.25 s | 0.51 s |
+| [Bar's fade shorter](https://github.com/tuna-os/tuna-desktop/actions/runs/51538417875) | 0.36 s | 0.44 s | 0.31 s | 0.39 s |
 
-GTK did not change between these runs, so its column shows the noise. Between the first and the
-last, Runa takes 15% less; it went from 2.3 to 2.5 times GTK's CPU time to about 2 times.
+GTK did not change between these runs, so its column shows the noise. Runa went from 2.3 to 2.5 times
+GTK's CPU time to about 2 times, and then to about 1.2 times. GTK's own numbers were the highest of
+all in that last run, so how much of the last step is Runa's doing needs more runs.
 
 ### What made it slower
 

@@ -2,6 +2,7 @@ use rune::Mods;
 
 use super::*;
 use crate::keyboard_shortcuts::{self, KeyboardShortcuts};
+use crate::launcher::Do;
 use crate::session::Osd;
 use crate::shortcuts_overlay::{self, Sources};
 use crate::{keybindings, labels};
@@ -140,5 +141,7 @@ fn a_program_can_empty_the_search() {
         .runtime
         .update(move |s: &mut Search, _| s.set(cleared));
     search.settle();
-    assert_eq!(search.commands(), [Cmd::Searching(false)]);
+    // What other programs look for ends with it.
+    let stop = Cmd::Launcher(Do::Find(String::new()));
+    assert_eq!(search.commands(), [Cmd::Searching(false), stop]);
 }
