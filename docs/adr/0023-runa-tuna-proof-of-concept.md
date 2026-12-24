@@ -1,15 +1,21 @@
 # ADR 0023: Build the shell on Rune as a proof of concept, on a branch
 
-- Status: Accepted by the owner for a proof of concept only; [0018](0018-rune-ui-framework-evaluation.md)
-  and [0006](0006-gtk4-libadwaita-shell.md) still hold for `main`
+- Status: Accepted by the owner for a proof of concept only; continues as an experiment on this
+  branch ([#2569](https://github.com/tuna-os/tuna-desktop/issues/2569)). [0018](0018-rune-ui-framework-evaluation.md) and
+  [0006](0006-gtk4-libadwaita-shell.md) still hold for `main`
 - Date: 2026-12-23
 - Owner: project
 - Related: [RFC 0001](../rfc/0001-runa-tuna.md), [specs](../spec/runa/README.md),
-  [#2353](https://github.com/tuna-os/tuna-desktop/issues/2353)
+  [#2353](https://github.com/tuna-os/tuna-desktop/issues/2353),
+  [#2569](https://github.com/tuna-os/tuna-desktop/issues/2569) (what happens next),
+  epic [#2570](https://github.com/tuna-os/tuna-desktop/issues/2570)
+
+`main` has a different ADR 0023 (remote assistance), so this record must take a free number if the
+branch ever takes in `main`.
 
 ## Context
 
-ADR 0018 proposes not to use Rune, from reading its code. Since then
+ADR 0018, accepted for `main`, decides against Rune, mostly from reading its code. Since it was written
 [rune-adwaita](https://github.com/hanthor/rune-adwaita) has given Rune libadwaita's look, and a
 patch there lets a bar open popup menus: two of the gaps ADR 0018 named. The owner chose to try
 it. Tuna Desktop has no users whom a branch could break.
@@ -31,6 +37,26 @@ it. Tuna Desktop has no users whom a branch could break.
    they go further ([lock-screen.md](../spec/runa/lock-screen.md),
    [prompts.md](../spec/runa/prompts.md)).
 
+## What happens next (#2569)
+
+Runa continues as an experiment, on this branch only. `main` stays on GTK 4 and libadwaita, with no
+Rune dependency.
+
+**First, what could rule Rune out:** [#2562](https://github.com/tuna-os/tuna-desktop/issues/2562)
+(Orca reads open menus) and [#2564](https://github.com/tuna-os/tuna-desktop/issues/2564) (real
+hardware, and no Vulkan driver). The other Runa feature issues wait for these two. If either shows a
+blocker that cannot be fixed, work stops and the branch is kept for reference.
+
+**The project decides again when all of these hold:**
+
+- it unlocks a session, and its lock screen and password dialogs have passed a security review;
+- Orca reads open menus;
+- it draws without a Vulkan driver;
+- its memory and frame times on real hardware are no worse than the GTK shell's.
+
+Meeting this bar does not replace the GTK shell: that needs a new ADR. `runa/` does not move to a
+repository of its own now; that is asked again only if the bar is met.
+
 ## Consequences
 
 - Until that review Runa is not for `main`. On 2026-12-24 the owner asked to ship it in TunaOS's
@@ -43,4 +69,4 @@ it. Tuna Desktop has no users whom a branch could break.
   of which were split for it. When the control protocol changes, the branch
   must follow.
 - Dropping it costs nothing: delete the branch.
-- This decision doesn't settle ADR 0018. Replacing the GTK shell would need a new ADR.
+- ADR 0018 is accepted for `main`. Replacing the GTK shell would need a new ADR.

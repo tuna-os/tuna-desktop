@@ -18,7 +18,7 @@ pub struct ConsentWindow {
 
 impl ConsentWindow {
     /// Makes the window called `name`, on a layer surface of `namespace`.
-    pub fn create(
+    pub fn build(
         app: &gtk::Application,
         name: &str,
         namespace: &str,

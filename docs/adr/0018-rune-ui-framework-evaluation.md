@@ -1,12 +1,16 @@
 # ADR 0018: Rune does not replace GTK4 and libadwaita in the shell
 
-- Status: Proposed (#2353); owner decision pending
+- Status: Accepted for `main` (#2353, #2569); a maintainer can revise it
 - Date: 2026-12-23
-- Owner: project (decision pending)
+- Owner: project
 - Related: [#2353](https://github.com/tuna-os/tuna-desktop/issues/2353),
+  [#2569](https://github.com/tuna-os/tuna-desktop/issues/2569),
   [ADR 0006](0006-gtk4-libadwaita-shell.md) (the current toolkit),
   [ADR 0012](0012-out-of-process-panel-applet-contract.md) (panel applets),
   [extensions](../extensions.md), [protocols](../protocols.md)
+
+[ADR 0023](0023-runa-tuna-proof-of-concept.md) says what happens to Runa, the
+shell on Rune in this branch.
 
 ## Context
 
@@ -83,7 +87,7 @@ things stand in the way today:
 Ordinary application windows are not affected. An app written with Rune is
 just another Wayland client, and needs no decision here.
 
-## Decision (proposed)
+## Decision
 
 **Reject Rune for the shell, and add no Rune dependency to this
 repository.** GTK4 and libadwaita stay, as ADR 0006 decided.
