@@ -186,16 +186,18 @@ SHIPPED_PACKAGES = pathlib.Path("/usr/share/tuna-vm/shipped-packages.txt")
 SOUND_RATE, SOUND_SECONDS = 24000, 8
 SOUND_CASE_SECONDS = 60
 # J-SEARCH-COMPOSE-*: the providers, by desktop id in alphabetical order.
-# `zlate` heads sort-order; `shadow` is a second .ini for burst's desktop id.
+# `zlate` heads sort-order; `shadow` is a second .ini for burst's desktop id;
+# `optin` alone is DefaultDisabled, so off until `enabled` names it.
 SEARCH_IFACE = "org.gnome.Shell.SearchProvider2"
 SEARCH_SCHEMA = "org.gnome.desktop.search-providers"
-SEARCH_ROLES = ("burst", "dead", "empty", "stuck", "tail", "zlate")
+SEARCH_ROLES = ("burst", "dead", "empty", "optin", "stuck", "tail", "zlate")
 SEARCH_APPS = {"burst": "Vmdedup Burst", **{r: f"Vmsource {r.title()}" for r in SEARCH_ROLES if r != "burst"},
                **{f"tile{n}": f"Vmcompose Tile {n}" for n in range(1, 9)}, "slowtile": "Vmstuck Tile",
-               "icontile": "Vmicon Tile"}
-# V-SEARCH-DISABLE-EXTERNAL and V-ICON-THEME: each key's schema. `start` keeps
+               "icontile": "Vmicon Tile", "optin": "Vmoptin Optin"}
+# V-SEARCH-DISABLE-EXTERNAL, V-ICON-THEME and V-SEARCH-ENABLED: each key's schema. `start` keeps
 # the user's values here, until `stop` has put them back.
-SEARCH_KEYS = {"disable-external": SEARCH_SCHEMA, "icon-theme": "org.gnome.desktop.interface"}
+SEARCH_KEYS = {"disable-external": SEARCH_SCHEMA, "icon-theme": "org.gnome.desktop.interface",
+               "enabled": SEARCH_SCHEMA}
 SEARCH_SAVED = pathlib.Path("/run/tuna-vm-search.json")
 # The icon the fixture theme draws in solid magenta, and `icontile`'s own.
 SEARCH_ICON = "applications-system"
@@ -210,6 +212,7 @@ SEARCH_PLAN = {
     "vmopen": {"tail": (2, 0), "zlate": (3, 2)},
     "vmlate": {"tail": (1, 0), "zlate": (2, 4)},
     "vmlatex": {"tail": (1, 0), "zlate": (2, 0)},
+    "vmoptin": {"optin": (2, 0), "tail": (1, 0)},
 }
 
 
@@ -1530,7 +1533,8 @@ def search_files(key):
         owner, name = ("burst", "zshadow") if role == "shadow" else (role, role)
         files[SEARCH_DIR / f"{prefix}-{name}.ini"] = (
             f"[Shell Search Provider]\nDesktopId={prefix}-{owner}.desktop\nBusName={search_bus_name(role, key)}\n"
-            f"ObjectPath=/org/tuna/VmSearch/{role}\nVersion=2\n")
+            f"ObjectPath=/org/tuna/VmSearch/{role}\nVersion=2\n"
+            + ("DefaultDisabled=true\n" if role == "optin" else ""))
     for name, title in SEARCH_APPS.items():
         files[APPS_DIR / f"{prefix}-{name}.desktop"] = (
             f"[Desktop Entry]\nType=Application\nName={title}\nExec=true\nTerminal=false\n"
@@ -1551,6 +1555,11 @@ def search_theme(key):
     return f"tuna-vm-gates-{key}-icons"
 
 
+def search_opt_in(key):
+    """The gates' value for `enabled`, as gsettings prints a list."""
+    return f"['tuna-vm-gates-{key}-search-optin.desktop']"
+
+
 def search_save():
     """Keep each key's value and whether the user set it, and whether the
     fixture makes ICONS_DIR. What an unfinished run kept is still the original."""
@@ -1569,8 +1578,9 @@ def search_setting(action, key, name=None, value=None):
     if name not in SEARCH_KEYS or not SEARCH_SAVED.exists():
         raise ValueError("invalid search setting request")
     schema = SEARCH_KEYS[name]
-    if action == "set" and value == {"disable-external": "true", "icon-theme": search_theme(key)}[name]:
-        call_user("gsettings", "set", schema, name, value if name == "disable-external" else repr(value))
+    if action == "set" and value == {"disable-external": "true", "icon-theme": search_theme(key),
+                                     "enabled": search_opt_in(key)}[name]:
+        call_user("gsettings", "set", schema, name, repr(value) if name == "icon-theme" else value)
         return {name: call_user("gsettings", "get", schema, name)}
     if action != "restore" or value is not None:
         raise ValueError(f"invalid {name} request")
@@ -1618,7 +1628,7 @@ def search(action, key, *args):
         others = other_search_providers()
         call_user("gsettings", "set", SEARCH_SCHEMA, "disabled", str(others) if others else "@as []")
         call_user("gsettings", "set", SEARCH_SCHEMA, "sort-order", f"['tuna-vm-gates-{key}-search-zlate.desktop']")
-        return {"disabled": others, "icon_theme": search_theme(key)}
+        return {"disabled": others, "icon_theme": search_theme(key), "enabled": search_opt_in(key)}
     if action == "read":
         return {"events": [json.loads(line) for line in private_lines(log)], "now": time.monotonic()}
     if action == "drop":
@@ -1636,7 +1646,7 @@ def search(action, key, *args):
             return {"bus_name": search_bus_name("dead", key), "error": error.stderr.strip()[:300]}
         raise RuntimeError("the dead provider still answers")
     if action == "stop":
-        # First, and whatever is left of the files: the user's own two keys.
+        # First, and whatever is left of the files: the user's own three keys.
         errors, saved = [], json.loads(SEARCH_SAVED.read_text()) if SEARCH_SAVED.exists() else None
         for name in SEARCH_KEYS if saved else ():
             try:
