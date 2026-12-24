@@ -3,11 +3,11 @@
 //! returns or logs a credential, or an engine's own error text.
 //!
 //! [`serve`] only answers calls. [`start_syncing`] makes the service sync its
-//! drives by itself.
+//! drives by itself, and [`follow_conditions`] makes it pause by itself.
 
 use std::future::Future;
 use std::pin::pin;
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{mpsc, Arc, Mutex, MutexGuard, PoisonError};
 use std::task::{Context, Waker};
 use std::time::{Duration, Instant};
 
@@ -15,8 +15,10 @@ use zbus::connection::Builder;
 use zbus::object_server::SignalEmitter;
 use zbus::Connection;
 
+use crate::conditions::Watch;
 use crate::drive::{Drive, DriveError, Event, ItemState, Overall, Sink};
 use crate::engine::{EngineError, Version};
+use crate::pause::{Conditions, Pause, Reason};
 use crate::schedule::{Alarm, Schedule, Woken};
 
 pub const NAME: &str = "org.tuna.CloudDrive";
@@ -105,6 +107,16 @@ fn wire_overall(state: Overall) -> &'static str {
     }
 }
 
+/// Empty if syncing is not paused.
+fn wire_reason(reason: Option<Reason>) -> &'static str {
+    match reason {
+        None => "",
+        Some(Reason::User) => "user",
+        Some(Reason::Metered) => "metered",
+        Some(Reason::PowerSaver) => "power-saver",
+    }
+}
+
 /// The state over all drives, and how many files are syncing or waiting.
 type Status = (Overall, u32);
 
@@ -114,9 +126,23 @@ struct Shared {
     /// Locked from reading the status until its signal is sent, so that the
     /// last signal is always the current status.
     signalled: Mutex<Status>,
+    /// The same for the reason of the pause. At first there is none.
+    signalled_reason: Mutex<Option<Reason>>,
+    /// Never locked while waiting for the bus or a drive.
+    pausing: Mutex<Pausing>,
+}
+
+/// The pause, and what it acts on beside the drives. Under one lock, so that a
+/// call and a change of the conditions apply one after the other.
+#[derive(Default)]
+struct Pausing {
+    pause: Pause,
     /// Those of the workers that sync the drives, in the order of `folders`.
     /// Empty until [`start_syncing`].
-    alarms: Mutex<Vec<Arc<Alarm>>>,
+    alarms: Vec<Arc<Alarm>>,
+    /// That of the thread whose conditions count, if [`follow_conditions`]
+    /// started one.
+    follower: Option<Arc<Alarm>>,
 }
 
 impl Shared {
@@ -125,12 +151,50 @@ impl Shared {
         Self {
             folders,
             signalled,
-            alarms: Mutex::default(),
+            signalled_reason: Mutex::default(),
+            pausing: Mutex::default(),
         }
     }
 
-    fn alarms(&self) -> MutexGuard<'_, Vec<Arc<Alarm>>> {
-        self.alarms.lock().unwrap_or_else(PoisonError::into_inner)
+    fn pausing(&self) -> MutexGuard<'_, Pausing> {
+        self.pausing.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Pauses or resumes the drives as `pausing` now says. The end of a pause
+    /// wakes each worker, and one reason after another does not.
+    fn apply_pause(&self, pausing: &Pausing) {
+        let paused = pausing.pause.reason().is_some();
+        for (index, folder) in self.folders.iter().enumerate() {
+            let resumed = folder.drive.paused() && !paused;
+            folder.drive.set_paused(paused);
+            if let Some(alarm) = pausing.alarms.get(index).filter(|_| resumed) {
+                alarm.resume();
+            }
+        }
+    }
+
+    fn set_user_pause(&self, paused: bool) {
+        let mut pausing = self.pausing();
+        pausing.pause.set_user(paused);
+        self.apply_pause(&pausing);
+    }
+
+    /// Lets the conditions of the thread with this alarm count from now on, and
+    /// stops the one before.
+    fn set_follower(&self, alarm: &Arc<Alarm>) {
+        if let Some(replaced) = self.pausing().follower.replace(alarm.clone()) {
+            replaced.stop();
+        }
+    }
+
+    /// Does nothing if another thread has replaced the one with this alarm.
+    fn set_conditions(&self, alarm: &Arc<Alarm>, conditions: Conditions) {
+        let mut pausing = self.pausing();
+        let follower = pausing.follower.as_ref();
+        if follower.is_some_and(|follower| Arc::ptr_eq(follower, alarm)) {
+            pausing.pause.set_conditions(conditions);
+            self.apply_pause(&pausing);
+        }
     }
 
     /// Runs `work` on a drive. Signals its events, and the overall status
@@ -166,6 +230,24 @@ impl Shared {
             // Fails only when the bus is gone.
             let _ = zbus::block_on(signal);
         }
+    }
+
+    /// Signals the reason of the pause and the status, each if it is not the
+    /// last one signalled. Blocks, so not for a D-Bus thread.
+    fn signal_pause(&self, emitter: &SignalEmitter<'_>) {
+        {
+            let mut signalled = self
+                .signalled_reason
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            let reason = self.pausing().pause.reason();
+            if std::mem::replace(&mut *signalled, reason) != reason {
+                let signal = CloudDrive::pause_reason_changed(emitter, wire_reason(reason));
+                // Fails only when the bus is gone.
+                let _ = zbus::block_on(signal);
+            }
+        }
+        self.signal_status(emitter);
     }
 }
 
@@ -290,23 +372,24 @@ impl CloudDrive {
 
     /// Pauses or resumes syncing on all drives, until the service ends. Does
     /// not wait for a transfer, and `Pin` and `FreeUpSpace` still work. The end
-    /// of a pause starts a sync if the service syncs by itself.
+    /// of a pause starts a sync if the service syncs by itself. Resuming also
+    /// overrides each automatic reason that applies now, until it ends.
     async fn set_paused(&self, paused: bool, #[zbus(signal_emitter)] emitter: SignalEmitter<'_>) {
-        {
-            // Held throughout, so that of two calls only one ends the pause.
-            let alarms = self.0.alarms();
-            for (index, folder) in self.0.folders.iter().enumerate() {
-                let resumed = folder.drive.paused() && !paused;
-                folder.drive.set_paused(paused);
-                if let Some(alarm) = alarms.get(index).filter(|_| resumed) {
-                    alarm.resume();
-                }
-            }
-        }
+        self.0.set_user_pause(paused);
         let shared = self.0.clone();
         let emitter = emitter.into_owned();
-        blocking::unblock(move || shared.signal_status(&emitter)).await;
+        blocking::unblock(move || shared.signal_pause(&emitter)).await;
     }
+
+    /// Why syncing is paused, the first that applies of `user`, `metered` and
+    /// `power-saver`. Empty if it is not paused.
+    async fn get_pause_reason(&self) -> String {
+        wire_reason(self.0.pausing().pause.reason()).to_owned()
+    }
+
+    /// `GetPauseReason` would now return something else than before.
+    #[zbus(signal)]
+    async fn pause_reason_changed(emitter: &SignalEmitter<'_>, reason: &str) -> zbus::Result<()>;
 
     /// `GetStatus` would now return something else than before.
     #[zbus(signal)]
@@ -335,7 +418,8 @@ impl CloudDrive {
 
 /// Adds the service to a connection being built. The object is served before
 /// the name is requested, so no caller finds the name without it. Starts no
-/// sync: [`start_syncing`] does.
+/// sync: [`start_syncing`] does. Pauses only when told to:
+/// [`follow_conditions`] changes that.
 pub fn serve(builder: Builder<'_>, folders: Vec<Folder>) -> Builder<'_> {
     let shared = Arc::new(Shared::new(folders));
     builder.serve_at(PATH, CloudDrive(shared)).name(NAME)
@@ -373,7 +457,7 @@ pub async fn start_syncing(connection: &Connection, schedule: Schedule) -> zbus:
     let shared = service.get().await.0.clone();
     let emitter = SignalEmitter::new(connection, PATH)?.into_owned();
     let alarms: Vec<Arc<Alarm>> = shared.folders.iter().map(|_| Arc::default()).collect();
-    for replaced in std::mem::replace(&mut *shared.alarms(), alarms.clone()) {
+    for replaced in std::mem::replace(&mut shared.pausing().alarms, alarms.clone()) {
         replaced.stop();
     }
     // Made first: if a thread cannot start, its drop stops the others.
@@ -432,4 +516,89 @@ fn keep_syncing(
         delay = schedule.delay(delay, ended - started, failed);
         due = ended.checked_add(delay);
     }
+}
+
+/// Automatic pausing of a service. Dropping it stops following the conditions
+/// and, without waiting for it, ends the pauses they caused.
+#[must_use = "dropping it stops following the conditions"]
+pub struct Following(Arc<Alarm>);
+
+impl Drop for Following {
+    fn drop(&mut self) {
+        self.0.stop();
+    }
+}
+
+/// Pauses the drives that `connection` [serves](serve) while the connection to
+/// the network is metered or power-saver mode is on, until the result is dropped
+/// or either bus connection closes. `system` is the bus with NetworkManager and
+/// the power profiles service: the system bus, except in tests. Neither is
+/// started, and one that is absent or does not answer pauses nothing. A second
+/// call replaces the first.
+///
+/// Returns only after the first read, which takes a few seconds at most. Call it
+/// before [`start_syncing`], so that the first sync does not run on a metered
+/// connection.
+///
+/// A thread keeps both connections open, so drop the result before
+/// [`Connection::graceful_shutdown`], which would wait for it.
+pub async fn follow_conditions(
+    connection: &Connection,
+    system: &Connection,
+) -> zbus::Result<Following> {
+    let service = connection
+        .object_server()
+        .interface::<_, CloudDrive>(PATH)
+        .await?;
+    let shared = service.get().await.0.clone();
+    let emitter = SignalEmitter::new(connection, PATH)?.into_owned();
+    let watch = Watch::new(system).await?;
+    let following = Following(Arc::default());
+    let (alarm, system) = (following.0.clone(), system.clone());
+    let (applied, first) = mpsc::channel();
+    std::thread::Builder::new()
+        .name("clouddrive-conditions".into())
+        .spawn(move || keep_following(&shared, &emitter, &system, watch, &alarm, applied))?;
+    // Ends with an error, as nothing is sent: the thread lets go of its end.
+    blocking::unblock(move || first.recv().ok()).await;
+    Ok(following)
+}
+
+/// The thread of [`follow_conditions`]. Drops `applied` once the first
+/// conditions apply.
+fn keep_following(
+    shared: &Shared,
+    emitter: &SignalEmitter<'_>,
+    system: &Connection,
+    mut watch: Watch,
+    alarm: &Arc<Alarm>,
+    applied: mpsc::Sender<()>,
+) {
+    watch.read(alarm);
+    shared.set_follower(alarm);
+    shared.set_conditions(alarm, watch.conditions());
+    shared.signal_pause(emitter);
+    drop(applied);
+
+    let mut closed = pin!(emitter.connection().closed());
+    let mut system_closed = pin!(system.closed());
+    let waker = Waker::from(alarm.clone());
+    loop {
+        let mut context = Context::from_waker(&waker);
+        if closed.as_mut().poll(&mut context).is_ready() {
+            // Not the end of a pause: it would start a last sync.
+            return;
+        }
+        if system_closed.as_mut().poll(&mut context).is_ready() {
+            break;
+        }
+        if watch.step(alarm) {
+            shared.set_conditions(alarm, watch.conditions());
+            shared.signal_pause(emitter);
+        } else if alarm.wait(None) == Woken::Stopped {
+            break;
+        }
+    }
+    shared.set_conditions(alarm, Conditions::default());
+    shared.signal_pause(emitter);
 }
