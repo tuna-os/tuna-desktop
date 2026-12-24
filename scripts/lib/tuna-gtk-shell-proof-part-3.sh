@@ -1090,6 +1090,82 @@ sleep 1.5
     fail G-WM-KEYS-NUMBERED "after the reset Super+F3..F6 still act, or the windows are not as they were: $numbered_before became $(numbered_state)"
 pass G-WM-KEYS-NUMBERED "bound by the user, switch-to-workspace-2, move-to-workspace-2, toggle-above and toggle-on-all-workspaces act on real keys and undo on a second press; unbound and reset, their chords do nothing"
 
+# G-WM-KEYS-NUMBERED-ALL: the other numbers, 3 to 12, on 12 fixed workspaces.
+# Super+F3 (switch-to-workspace-N) and Super+F4 (move-to-workspace-N), which
+# G-WM-KEYS-NUMBERED just showed nothing else grabs, are rebound for each N.
+all_tap() { fkey_tap Super_L "$1" || fail G-WM-KEYS-NUMBERED-ALL "the $2 tap failed"; }
+all_unbind() {
+    tuna_gsettings_reset org.gnome.desktop.wm.keybindings "switch-to-workspace-$1"
+    tuna_gsettings_reset org.gnome.desktop.wm.keybindings "move-to-workspace-$1"
+}
+# Where every window but $1 (0: every window) is, and the workspaces.
+all_places() {
+    jq -c --argjson but "$1" '[.workspaces, ([.windows[] | select(.id != $but) | [.id, .workspace, .on_all_workspaces]] | sort)]' "$CSTATE"
+}
+# A press that did nothing leaves the window focused on the first workspace.
+all_home=".active_workspace == $numbered_home and .workspaces[0] == $numbered_home and .focused == $numbered_window and any(.windows[]; .id == $numbered_window and .workspace == $numbered_home)"
+cstate "$all_home" "home before the numbers" ||
+    fail G-WM-KEYS-NUMBERED-ALL "the window is not focused on the first workspace before the test"
+all_before="$(numbered_state)"
+tuna_gsettings_set org.gnome.desktop.wm.preferences num-workspaces 12
+tuna_gsettings_set org.gnome.mutter dynamic-workspaces false
+cstate "(.multitasking.dynamic_workspaces | not) and (.workspaces | length) == 12 and $all_home" "12 fixed workspaces" ||
+    fail G-WM-KEYS-NUMBERED-ALL "num-workspaces 12 did not keep 12 fixed workspaces with the window on the first"
+all_windows="$(all_places 0)"
+all_others="$(all_places "$numbered_window")"
+all_n=3
+while [ "$all_n" -le 12 ]; do
+    all_mark="$(log_mark)"
+    [ "$all_n" = 3 ] || all_unbind $((all_n - 1))
+    tuna_gsettings_set org.gnome.desktop.wm.keybindings "switch-to-workspace-$all_n" "['<Super>F3']"
+    tuna_gsettings_set org.gnome.desktop.wm.keybindings "move-to-workspace-$all_n" "['<Super>F4']"
+    # Only with both new keys bound are there two grabs more again.
+    log_wait "$all_mark" "tuna-shell-gtk: keybindings: $((numbered_grabs + 2)) grabs" 10 ||
+        fail G-WM-KEYS-NUMBERED-ALL "the shell did not grab the two keys of workspace $all_n"
+    sleep 0.5
+    all_tap ffc0 "switch-to-workspace-$all_n"
+    cstate ".active_workspace == .workspaces[$((all_n - 1))]" "workspace $all_n" ||
+        fail G-WM-KEYS-NUMBERED-ALL "Super+F3 (switch-to-workspace-$all_n) did not switch to workspace $all_n"
+    [ "$(all_places 0)" = "$all_windows" ] ||
+        fail G-WM-KEYS-NUMBERED-ALL "switch-to-workspace-$all_n moved more than the active workspace: $all_windows became $(all_places 0)"
+    xdotool key super+Home
+    cstate "$all_home" "back from workspace $all_n" ||
+        fail G-WM-KEYS-NUMBERED-ALL "Super+Home did not return from workspace $all_n"
+    all_tap ffc1 "move-to-workspace-$all_n"
+    cstate ".workspaces[$((all_n - 1))] as \$to | .active_workspace == \$to and .focused == $numbered_window and any(.windows[]; .id == $numbered_window and .workspace == \$to)" "window on workspace $all_n" ||
+        fail G-WM-KEYS-NUMBERED-ALL "Super+F4 (move-to-workspace-$all_n) did not move the focused window to workspace $all_n and follow it"
+    [ "$(all_places "$numbered_window")" = "$all_others" ] ||
+        fail G-WM-KEYS-NUMBERED-ALL "move-to-workspace-$all_n moved more than the focused window: $all_others became $(all_places "$numbered_window")"
+    xdotool key super+shift+Home
+    cstate "$all_home" "window back from workspace $all_n" ||
+        fail G-WM-KEYS-NUMBERED-ALL "Super+Shift+Home did not bring the window back from workspace $all_n"
+    all_n=$((all_n + 1))
+done
+# Negative control: with 4 workspaces there is no 12th to go to. The chords
+# are still bound to it.
+tuna_gsettings_set org.gnome.desktop.wm.preferences num-workspaces 4
+cstate "(.workspaces | length) == 4 and $all_home" "4 fixed workspaces" ||
+    fail G-WM-KEYS-NUMBERED-ALL "num-workspaces 4 did not keep 4 fixed workspaces"
+sleep 1
+all_four="$(numbered_state)"
+all_tap ffc0 "switch-to-workspace-12 of 4"
+all_tap ffc1 "move-to-workspace-12 of 4"
+sleep 1.5
+[ "$(numbered_state)" = "$all_four" ] ||
+    fail G-WM-KEYS-NUMBERED-ALL "with 4 workspaces the keys for workspace 12 still act: $all_four became $(numbered_state)"
+all_mark="$(log_mark)"
+all_unbind 12
+log_wait "$all_mark" "tuna-shell-gtk: keybindings: $numbered_grabs grabs" 10 ||
+    fail G-WM-KEYS-NUMBERED-ALL "the shell did not drop the two keys once they were reset"
+tuna_gsettings_reset org.gnome.mutter dynamic-workspaces
+tuna_gsettings_reset org.gnome.desktop.wm.preferences num-workspaces
+cstate ".multitasking.dynamic_workspaces and (.workspaces | length) == $(echo "$all_before" | jq '.[1] | length') and $all_home" "dynamic workspaces again" ||
+    fail G-WM-KEYS-NUMBERED-ALL "resetting the workspace settings did not bring the dynamic workspaces back"
+sleep 1
+[ "$(numbered_state)" = "$all_before" ] ||
+    fail G-WM-KEYS-NUMBERED-ALL "the windows or workspaces are not as they were: $all_before became $(numbered_state)"
+pass G-WM-KEYS-NUMBERED-ALL "bound by the user, switch-to-workspace-3 to -12 go to their workspace and nothing else moves, move-to-workspace-3 to -12 take the focused window there and follow it; with 4 workspaces the keys for the 12th do nothing"
+
 # GNOME's size-change transition (#496, windowManager.js
 # _sizeChangeWindow): the window stays on its old frame until the client
 # draws the new size, then eases 250 ms (ease-out-quad) to it while a
@@ -1288,6 +1364,65 @@ cstate ".focused == $fp_id" "sloppy desktop" 2 ||
     fail G-FOCUS-SLOPPY "sloppy focus dropped focus over the desktop"
 pass G-FOCUS-SLOPPY "sloppy focus follows the pointer into a window without raising it and keeps it over the desktop"
 
+# G-FOCUS-STICKY: a window activated by a key keeps focus although the pointer
+# rests on another, until the pointer has travelled 50 px (Mutter's
+# STICKY_FOCUS_UNSTICK_DISTANCE). Every move stays on one 20 px stroke of the
+# lower window, so a small exposed area is enough.
+fp_policy '.focus_mode == "sloppy" and (.auto_raise | not)' "sloppy, no auto-raise" G-FOCUS-STICKY "the policy is not sloppy without auto-raise"
+fp_upper="$(jq -r '.stacking[-1]' "$CSTATE")"
+read -r fp_x fp_y <<EOF
+$("$PY" "$FOCUS_POINTS" "$CSTATE" visible "$fp_upper")
+EOF
+[ -n "$fp_y" ] || fail G-FOCUS-STICKY "the top window has no visible point"
+xdotool mousemove --window "$WID" "$fp_x" "$fp_y"
+cstate ".focused == $fp_upper" "sticky top focused" || fail G-FOCUS-STICKY "sloppy focus did not return to the top window"
+read -r fp_id fp_x fp_y <<EOF
+$(fp_beneath)
+EOF
+[ -n "$fp_y" ] || fail G-FOCUS-STICKY "no lower window to enter"
+read -r fp_x fp_y fp_dx fp_dy <<EOF
+$("$PY" "$FOCUS_POINTS" "$CSTATE" stroke "$fp_id" 20)
+EOF
+[ -n "$fp_dy" ] || fail G-FOCUS-STICKY "no room for a 20 px stroke inside the lower window $fp_id"
+# fp_stroke PX...: the pointer to each offset along the stroke in turn.
+fp_stroke() {
+    for fp_at in "$@"; do
+        xdotool mousemove --window "$WID" $((fp_x + fp_dx * fp_at)) $((fp_y + fp_dy * fp_at))
+        sleep 0.1
+    done
+}
+# fp_resting PX: the pointer is at that offset, the lower window under it.
+fp_resting() {
+    cstate ".pointer_position | (.[0] - $((fp_x + fp_dx * $1)) | . < 1 and . > -1) and (.[1] - $((fp_y + fp_dy * $1)) | . < 1 and . > -1)" "pointer at $1 px" 5 &&
+        [ "$("$PY" "$FOCUS_POINTS" "$CSTATE" at $((fp_x + fp_dx * $1)) $((fp_y + fp_dy * $1)))" = "$fp_id" ]
+}
+fp_stroke 0
+cstate ".focused == $fp_id and .stacking[-1] == $fp_upper" "sticky enter" ||
+    fail G-FOCUS-STICKY "sloppy focus did not focus the lower window where it is"
+sleep 0.5
+xdotool key alt+Tab
+cstate ".focused == $fp_upper" "sticky activation" || fail G-FOCUS-STICKY "Alt+Tab did not activate the other focus window"
+sleep 1
+fp_resting 0 || fail G-FOCUS-STICKY "the pointer no longer rests on the lower window after Alt+Tab"
+cstate ".focused == $fp_upper" "sticky at rest" 2 ||
+    fail G-FOCUS-STICKY "the window under the resting pointer took focus back from the activated one"
+fp_stroke 4 8 12 16 20
+sleep 1
+fp_resting 20 || fail G-FOCUS-STICKY "the pointer did not move 20 px inside the lower window"
+cstate ".focused == $fp_upper" "sticky after 20 px" 2 ||
+    fail G-FOCUS-STICKY "20 px of motion already took focus from the activated window"
+# Back, forth and back: 80 px in all.
+fp_stroke 16 12 8 4 0 4 8 12 16 20 16 12 8 4 0
+cstate ".focused == $fp_id" "unstuck" ||
+    fail G-FOCUS-STICKY "after 80 px of motion the window under the pointer still had no focus"
+sleep 1
+cstate ".focused == $fp_id and .stacking[-1] == $fp_upper" "unstuck, not raised" 2 ||
+    fail G-FOCUS-STICKY "the window that took focus back was raised or lost it"
+fp_desktop G-FOCUS-STICKY
+sleep 1
+cstate ".focused == $fp_id" "sticky desktop" 2 || fail G-FOCUS-STICKY "sloppy focus dropped focus over the desktop"
+pass G-FOCUS-STICKY "a window activated by Alt+Tab keeps focus while the pointer moves 20 px on another, which takes focus without being raised after 80 px"
+
 # Back onto the top window (focus without raise), so the lower one can be
 # entered again for auto-raise.
 fp_top="$(jq -r '.stacking[-1]' "$CSTATE")"
@@ -1422,9 +1557,10 @@ if command -v ibus-daemon >/dev/null 2>&1 &&
     for _ in $(seq 1 30); do grep -q ready "$ARTIFACTS/ibus-engine.log" && break; sleep 0.5; done
     grep -q ready "$ARTIFACTS/ibus-engine.log" || fail G-IME "the test engine did not register with IBus"
     IME_OUT="$ARTIFACTS/ime.txt"
-    rm -f "$IME_OUT"
+    IME_PASSWORD_OUT="$ARTIFACTS/ime-password.txt"
+    rm -f "$IME_OUT" "$IME_PASSWORD_OUT"
     focused_before="$(grep -c 'tuna-ibus-bridge: text field focused' "$LOG" || true)"
-    WAYLAND_DISPLAY="$SOCKET_NAME" "$PY" "$ROOT/scripts/lib/tuna-ime-window.py" "$IME_OUT" \
+    WAYLAND_DISPLAY="$SOCKET_NAME" "$PY" "$ROOT/scripts/lib/tuna-ime-window.py" "$IME_OUT" "$IME_PASSWORD_OUT" \
         >"$ARTIFACTS/ime-window.log" 2>&1 &
     IME_WINDOW="$!"
     IME_PIDS="$IME_PIDS $IME_WINDOW"
@@ -1780,6 +1916,8 @@ PY_IBUS_PHASE
         env -u DISPLAY -u IBUS_ADDRESS -u WAYLAND_SOCKET WAYLAND_DISPLAY="$SOCKET_NAME" \
             timeout 5 ibus engine "$@" 2>/dev/null
     }
+    # The helpers below fail this gate.
+    ibus_gate=G-INPUT-SOURCE-IBUS
     # Wait for IBus's global engine $1 and the saved order $2.
     ibus_source_wait() {
         end=$(($(date +%s) + 15))
@@ -1787,16 +1925,16 @@ PY_IBUS_PHASE
             [ "$(gsettings get org.gnome.desktop.input-sources mru-sources)" = "$2" ]; } ||
             [ "$(date +%s)" -gt "$end" ]; do sleep 0.2; done
         [ "$(ibus_engine)" = "$1" ] ||
-            fail G-INPUT-SOURCE-IBUS "$3: IBus's engine is $(ibus_engine), not $1"
+            fail "$ibus_gate" "$3: IBus's engine is $(ibus_engine), not $1"
         [ "$(gsettings get org.gnome.desktop.input-sources mru-sources)" = "$2" ] ||
-            fail G-INPUT-SOURCE-IBUS "$3: mru-sources is $(gsettings get org.gnome.desktop.input-sources mru-sources), not $2"
+            fail "$ibus_gate" "$3: mru-sources is $(gsettings get org.gnome.desktop.input-sources mru-sources), not $2"
     }
     # The switcher is gone and the field has the keyboard and its input
     # method again. The bridge's focus report is advisory, as in
     # G-IME-CANDIDATES; what the typing leaves in the field decides.
     ibus_source_field() {
         cstate '.focused_app_id == "tuna-ime" and (.layers | all(.namespace != "tuna-input-source-switcher"))' "IME field after $1" ||
-            fail G-INPUT-SOURCE-IBUS "$1: the IME window does not have the keyboard"
+            fail "$ibus_gate" "$1: the IME window does not have the keyboard"
         end=$(($(date +%s) + 5))
         until [ "$(grep -c 'tuna-ibus-bridge: text field focused' "$LOG")" -gt \
                 "$(grep -c 'tuna-ibus-bridge: text field left' "$LOG")" ] ||
@@ -1810,7 +1948,7 @@ PY_IBUS_PHASE
         end=$(($(date +%s) + 10))
         until [ "$(cat "$IME_OUT")" = "$1" ] || [ "$(date +%s)" -gt "$end" ]; do sleep 0.2; done
         [ "$(cat "$IME_OUT")" = "$1" ] ||
-            fail G-INPUT-SOURCE-IBUS "$2: the field holds '$(cat "$IME_OUT")', not '$1'"
+            fail "$ibus_gate" "$2: the field holds '$(cat "$IME_OUT")', not '$1'"
     }
     ibus_sources_before="$(gsettings get org.gnome.desktop.input-sources sources)"
     ibus_mru_before="$(gsettings get org.gnome.desktop.input-sources mru-sources)"
@@ -1879,6 +2017,69 @@ EOF
     ibus_engine "$ibus_engine_before" >/dev/null || true
     ibus_source_wait "$ibus_engine_before" "$ibus_mru_before" "with the engine restored"
     pass G-INPUT-SOURCE-IBUS "Super+Space switches to an IBus source and back: its engine composes 你好 between Latin text, the held switcher shows its name, and mru-sources keeps it"
+    # A password field drops the IBus sources and leaving it brings them
+    # back (#346, keyboard.js _ibusSetContentType). The IME window adds the
+    # field only now, so that the gates above see the window as it was.
+    ibus_gate=G-INPUT-SOURCE-IBUS-PASSWORD
+    # Click the IME window's field named $1, wherever it is now.
+    ibus_password_click() {
+        end=$(($(date +%s) + 15))
+        ex=null
+        until [ "$ex" != null ] || [ "$(date +%s)" -gt "$end" ]; do
+            "$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-ime "$ARTIFACTS/a11y-ibus-password-field.json" 20 ||
+                fail G-INPUT-SOURCE-IBUS-PASSWORD "entry dump failed"
+            read -r ex ey ew eh <<EOF
+$(jq -r --arg name "$1" '[.[] | select(.name == $name and .showing) | .bounds | select(. != null and .[2] > 0)] | .[0] | "\(.[0]) \(.[1]) \(.[2]) \(.[3])"' "$ARTIFACTS/a11y-ibus-password-field.json")
+EOF
+            [ "$ex" != null ] || sleep 0.3
+        done
+        [ "$ex" != null ] || fail G-INPUT-SOURCE-IBUS-PASSWORD "no $1 bounds to click"
+        read -r ime_x ime_y <<EOF
+$(jq -r '.windows[] | select(.app_id == "tuna-ime") | .rect | "\(.[0]) \(.[1])"' "$CSTATE")
+EOF
+        [ -n "$ime_y" ] || fail G-INPUT-SOURCE-IBUS-PASSWORD "the IME window is gone"
+        xdotool mousemove --window "$WID" $((ime_x + ex + ew / 2)) $((ime_y + ey + eh / 2)) click 1
+    }
+    kill -USR1 "$IME_WINDOW" || fail G-INPUT-SOURCE-IBUS-PASSWORD "the IME window is gone"
+    # One source first, so that a tap picks the IBus one of two.
+    tuna_gsettings_set org.gnome.desktop.input-sources sources "[('xkb', 'us')]"
+    cstate '.keyboard.layouts == ["English (US)"]' "one source before the password field" ||
+        fail G-INPUT-SOURCE-IBUS-PASSWORD "the source list did not become one"
+    tuna_gsettings_set org.gnome.desktop.input-sources sources "[('xkb', 'us'), ('ibus', 'tuna-test')]"
+    ibus_source_wait xkb:us::eng "$ibus_mru_before" "with English (US) current"
+    ibus_password_click "IME Field"
+    ibus_source_field "clicking the field"
+    xdotool key super+space
+    ibus_password_mru="[('ibus', 'tuna-test'), ('xkb', 'us')]"
+    ibus_source_wait tuna-test "$ibus_password_mru" "after the tap"
+    ibus_source_field "the tap"
+    # The password field: the pass-through engine, the saved order as it
+    # was, and the dummy text as typed. The window writes only whether its
+    # text is the dummy, never the text.
+    ibus_password_click "IME Password Field"
+    ibus_source_wait xkb:us::eng "$ibus_password_mru" "in the password field"
+    ibus_source_field "clicking the password field"
+    xdotool type --delay 100 nihao
+    xdotool key space
+    end=$(($(date +%s) + 10))
+    until [ "$(cat "$IME_PASSWORD_OUT" 2>/dev/null)" = match ] || [ "$(date +%s)" -gt "$end" ]; do sleep 0.2; done
+    [ "$(cat "$IME_PASSWORD_OUT" 2>/dev/null)" = match ] ||
+        fail G-INPUT-SOURCE-IBUS-PASSWORD "the password field does not hold the keys as typed"
+    ibus_source_wait xkb:us::eng "$ibus_password_mru" "after typing the password"
+    # The normal field: the IBus source is current again and composes.
+    ibus_password_text="$(cat "$IME_OUT")"
+    ibus_password_click "IME Field"
+    ibus_source_wait tuna-test "$ibus_password_mru" "back in the normal field"
+    ibus_source_field "leaving the password field"
+    ibus_source_type "${ibus_password_text}你好" "back in the normal field"
+    tuna_gsettings_set org.gnome.desktop.input-sources sources "$ibus_sources_before"
+    cstate "[.keyboard.layouts, .keyboard.layout] == $ibus_keyboard_before" "keymap restored after the password field" ||
+        fail G-INPUT-SOURCE-IBUS-PASSWORD "the keymap did not return to $ibus_keyboard_before"
+    tuna_gsettings_set org.gnome.desktop.input-sources mru-sources "$ibus_mru_before"
+    ibus_source_wait xkb:us::eng "$ibus_mru_before" "with the sources restored"
+    ibus_engine "$ibus_engine_before" >/dev/null || true
+    ibus_source_wait "$ibus_engine_before" "$ibus_mru_before" "with the engine restored"
+    pass G-INPUT-SOURCE-IBUS-PASSWORD "a password field drops the IBus source: IBus's engine is xkb:us::eng, the keys arrive as typed and mru-sources stays; the normal field has the IBus source back and composes 你好"
     # shellcheck disable=SC2086 # two pids
     kill $IME_PIDS 2>/dev/null || true
     IME_PIDS=""
@@ -3344,6 +3545,65 @@ a11y_until "$ARTIFACTS/a11y-window-layout-closed.json" 'any(.[]; .showing and .n
 rm "$ARTIFACTS/bin/tuna-extensions"
 tuna_gsettings_reset org.tuna.shell.wm last-selected-layout-mode
 pass G-QS-WINDOW-LAYOUT "the Window Layout tile's menu picks Mosaic and opens its settings page; pressing it switches between Windowed and Mosaic"
+sleep 1
+
+# The Scrolling tour (#2015), started from the same menu. Its card names the
+# current step, which goes on when the compositor reports it done, and never
+# takes the keyboard from the focused window.
+tour_start() {
+    xdotool mousemove --window "$WID" $((WIDTH - 50)) 16 click 1
+    sleep 2
+    for tour_item in "Window Layout Menu" "Take the Scrolling Tour"; do
+        "$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-shell-gtk "$ARTIFACTS/a11y-scroll-tour.json" 20 --press "$tour_item" ||
+            fail G-SCROLL-TOUR "could not press $tour_item"
+    done
+    cstate ".session_mode == \"scroll\" and .focused == $1 and ([.layers[] | select(.namespace == \"tuna-layout-tour\")] | length) == 1" "tour started" ||
+        fail G-SCROLL-TOUR "the menu item did not turn Scrolling on, show one card and leave window $1 focused"
+}
+# The card is at step $1, whose prompt starts with $2.
+tour_step() {
+    a11y_until "$ARTIFACTS/a11y-scroll-tour-$1.json" \
+        "any(.[]; .showing and .name == \"Step $1 of 12\") and any(.[]; .showing and (.name | startswith(\"$2\"))) and
+            any(.[]; .showing and (.role | test(\"button\")) and .name == \"Skip the Scrolling Tour\")" ||
+        fail G-SCROLL-TOUR "the card does not show step $1, \"$2\", and Skip"
+}
+tour_gone() {
+    cstate '.session_mode == "gnome" and all(.layers[]; .namespace != "tuna-layout-tour")' "tour closed by $1" ||
+        fail G-SCROLL-TOUR "$1 did not close the card and leave scroll mode"
+    layout_key windowed || fail G-SCROLL-TOUR "$1 did not set the layout back to Windowed"
+}
+cstate '.session_mode == "gnome" and .focused != null' "windowed before the tour" ||
+    fail G-SCROLL-TOUR "no focused window in the Windowed layout to start from"
+tour_window="$(jq -r .focused "$CSTATE")"
+tour_count="$(jq '.windows | length' "$CSTATE")"
+tour_start "$tour_window"
+tour_step 1 "Open a window: Super+Enter"
+scrot -o "$ARTIFACTS/24o-scroll-tour.png" >/dev/null
+WAYLAND_DISPLAY="$SOCKET_NAME" "$PY" "$ROOT/scripts/lib/tuna-test-window.py" Toured '#00a040' >"$ARTIFACTS/scroll-tour-window.log" 2>&1 &
+SCROLL_PROBE_PID=$!
+cstate "(.windows | length) == $((tour_count + 1)) and .focused_app_id == \"tuna-test-toured\"" "tour window" ||
+    fail G-SCROLL-TOUR "the test window did not open focused"
+tour_step 2 "Focus the column to the left or right"
+# It opened right of the column that was focused.
+xdotool key super+Left
+cstate ".focused == $tour_window" "column on the left focused" ||
+    fail G-SCROLL-TOUR "Super+Left did not focus the column on the left"
+tour_step 3 "Move the column left or right"
+"$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-shell-gtk "$ARTIFACTS/a11y-scroll-tour.json" 20 --press "Skip the Scrolling Tour" ||
+    fail G-SCROLL-TOUR "could not press Skip"
+tour_gone "Skip"
+kill "$SCROLL_PROBE_PID" 2>/dev/null || true
+SCROLL_PROBE_PID=""
+cstate "(.windows | length) == $tour_count and .focused == $tour_window" "tour window closed" ||
+    fail G-SCROLL-TOUR "closing the test window did not give window $tour_window the focus back"
+tour_start "$tour_window"
+tour_step 1 "Open a window"
+xdotool key super+shift+t
+tour_gone "Super+Shift+T"
+cstate ".focused == $tour_window" "focus after the tour" ||
+    fail G-SCROLL-TOUR "the tour did not leave window $tour_window focused"
+tuna_gsettings_reset org.tuna.shell.wm last-selected-layout-mode
+pass G-SCROLL-TOUR "Take the Scrolling Tour turns Scrolling on and shows one card without taking focus; opening a window and Super+Left move it on, Skip closes it and goes back to Windowed, and so does Super+Shift+T"
 sleep 1
 
 # Scroll mode's workspace name (#2006): GNOME's workspace-names, by

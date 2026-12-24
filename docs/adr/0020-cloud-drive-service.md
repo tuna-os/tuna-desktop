@@ -207,6 +207,7 @@ external program. It has been tested only against the small server in
   are errors.
 - *Web address.* On Nextcloud, `<server>/index.php/f/<id>` with the file's
   `fileid`. Other WebDAV servers have none.
+- *Versions.* Only on Nextcloud: see "Version history" below.
 - *Limits.* A name lookup and a connection may each take 30 seconds. A silent
   server is given up after 5 minutes, which includes its work after an upload, and
   a transfer after 6 hours. Until then the drive's other operations wait. A file
@@ -361,17 +362,46 @@ nautilus-python plugin, adds Open in Browser and Copy Link to Files. Both use
 - An id is opaque and untrusted. If any is empty, longer than 1024 bytes, has a
   control character or occurs twice, the whole call is `Failed`, and the id is
   not in the error or logged.
-- The WebDAV engine has no history yet, so each of its files is `NoVersions`.
-  Nextcloud keeps versions in a separate DAV collection, which the engine does
-  not ask. So far the list works only against the mock remote.
+- The WebDAV engine reads Nextcloud's versions with `PROPFIND`, depth 1, on
+  `<server>/remote.php/dav/versions/<user id>/versions/<fileid>/`. Each entry is a
+  version: the last part of its path is the id, `getlastmodified` the time and
+  `getcontentlength` the size. The request goes to an address made of the
+  account's own, the user id and the file id, never to one from a listing.
+- The user id can differ from the name used to sign in. It is in an address of
+  the form `<server>/remote.php/dav/files/<user id>`. But GOA gives every Nextcloud
+  account the address `<server>/remote.php/webdav`, which does not have it. There,
+  each call first asks `<server>/remote.php/dav/` for `current-user-principal`
+  (RFC 5397), with `PROPFIND`, depth 0. The answer must be exactly
+  `<server>/remote.php/dav/principals/users/<user id>/` on the same host. The id is
+  decoded as one part of the path and encoded again. An empty one, `.`, `..` or one
+  with a slash is refused, and so is an answer without a principal: the call is
+  `Failed`, and no request is made with it.
+- Current Nextcloud servers list the current version there too, with the file's
+  own modification time. So an entry with that time is left out. Older servers do
+  not list it, and then every entry is kept. Limit: an earlier version with
+  exactly the same time as the current one cannot be told apart from it, and is
+  left out too.
+- The file is looked up before and after. If its `fileid`, ETag or modification
+  time changed meanwhile, the call is `Failed`, as the version that was current
+  could pass for an earlier one. A later call can succeed.
+- A file is `NoVersions` if it has no numeric `fileid`, if the server has no
+  versions app (404), or if the account's address is at or below neither
+  `remote.php/dav/files/<user id>` nor `remote.php/webdav`, as on other WebDAV
+  servers. The same holds for `remote.php/webdav` if the server has no
+  `remote.php/dav/` (404).
+- An entry from anywhere else, a folder, a missing or malformed time or size, or
+  a list without the collection itself fails the whole call. So does a file
+  without a valid modification time. Nothing but `ListVersions` needs these
+  properties.
+- This has been tested only against the small test server, **not against a real
+  Nextcloud**.
 
 Later slices of #1979:
 
 1. Opening a web-only item in the browser by default. This needs placeholders on
    disk: so far the core only refuses to download it.
-2. Version history: Nextcloud's versions in the WebDAV engine, then restoring a
-   version, which must go through the sync core so that unsynced local changes
-   are never lost, then an entry in the Files menu.
+2. Version history: restoring a version, which must go through the sync core so
+   that unsynced local changes are never lost, then an entry in the Files menu.
 3. Share: people, link scope, and view or edit access. This changes who can
    see a file, so it needs its own design and security review.
 4. Send to a cloud folder from the share portal.
@@ -596,7 +626,8 @@ For the service itself:
   CI records it as `G-CLOUDDRIVE-PLACEHOLDER`, `G-CLOUDDRIVE-PIN`,
   `G-CLOUDDRIVE-CONFLICT`, `G-CLOUDDRIVE-RESTART`, `G-CLOUDDRIVE-NEWFILE`,
   `G-CLOUDDRIVE-WEB-URL`, `G-CLOUDDRIVE-VERSIONS`, `G-CLOUDDRIVE-WEB-ONLY`,
-  `G-CLOUDDRIVE-FILES-MENU`, `G-CLOUDDRIVE-WEBDAV`, `G-CLOUDDRIVE-STATUS`,
+  `G-CLOUDDRIVE-FILES-MENU`, `G-CLOUDDRIVE-WEBDAV`,
+  `G-CLOUDDRIVE-WEBDAV-VERSIONS`, `G-CLOUDDRIVE-STATUS`,
   `G-CLOUDDRIVE-SCHEDULE`, `G-CLOUDDRIVE-AUTO-PAUSE`, `G-CLOUDDRIVE-ACCOUNT` and
   `G-CLOUDDRIVE-ACCOUNT-LIVE` for ledger row
   [P-EX-CLOUDDRIVE](../parity/P-EX-CLOUDDRIVE.md). The Files menu test runs the

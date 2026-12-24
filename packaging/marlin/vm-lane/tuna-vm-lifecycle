@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """CI-only root probes through QGA. Never print credentials or process argv."""
+import grp
 import json
 import hashlib
 import math
@@ -4207,6 +4208,47 @@ def greeter_prompt():
     return json.loads(raw)
 
 
+def administrator_grant():
+    """Published --profile autotz only (#359): put the fixture account in
+    wheel while it is logged out, on that boot's throwaway snapshot. The
+    fixture image keeps it outside wheel, as G-DATETIME-POLKIT's non-admin."""
+    before = call("id", "-nG", OWNER.pw_name).split()
+    result = {"account": OWNER.pw_name, "group": "wheel", "granted": False,
+              "before": before, "after": before, "problem": None}
+    running = call("pgrep", "-u", str(OWNER.pw_uid), check=False).split()
+    if running:
+        result["problem"] = f"the account already runs {len(running)} processes"
+    elif "wheel" in before:
+        result["problem"] = "the fixture account is already in wheel"
+    else:
+        change = subprocess.run(["usermod", "-aG", "wheel", OWNER.pw_name],
+                                capture_output=True, text=True, timeout=15)
+        result["after"] = call("id", "-nG", OWNER.pw_name).split()
+        if change.returncode:
+            result["problem"] = f"usermod exited {change.returncode}: {change.stderr.strip()[:200]}"
+        elif set(result["after"]) != {*before, "wheel"}:
+            result["problem"] = "the account's groups are not the old ones plus wheel"
+        else:
+            result["granted"] = True
+    return result
+
+
+def administrator_session():
+    """Whether the logged-in session itself holds wheel: the kernel's group
+    list of the running compositor and shell, not the account database."""
+    wheel = grp.getgrnam("wheel").gr_gid
+    rows = []
+    for row in inventory()["processes"]:
+        if row["executable"] in (COMPOSITOR, SHELL_GTK):
+            status = pathlib.Path(f"/proc/{row['pid']}/status").read_text()
+            groups = next(line for line in status.splitlines() if line.startswith("Groups:"))
+            rows.append({"pid": row["pid"], "executable": row["executable"],
+                         "groups": [int(gid) for gid in groups.split()[1:]]})
+    return {"account": OWNER.pw_name, "wheel_gid": wheel, "processes": rows,
+            "member": ({row["executable"] for row in rows} == {COMPOSITOR, SHELL_GTK}
+                       and all(wheel in row["groups"] for row in rows))}
+
+
 # V-NO-UPDATER (scripts/tuna-vm-lane): the systemd state that shows the
 # image's updaters stayed masked and idle and which timers could run.
 UNIT_NAME = re.compile(r"[A-Za-z0-9:_.@\\-]{1,200}\.(?:service|timer)")
@@ -4323,6 +4365,10 @@ def main():
         except Exception as error:
             print(json.dumps({"autotz_error": autotz_guest.error_receipt(error, sys.argv[2:])}))
             raise SystemExit(1) from None
+    elif action in ("autotz-administrator-grant", "autotz-administrator-session"):
+        if len(sys.argv) != 2:
+            raise ValueError("the administrator step takes no arguments")
+        result = administrator_grant() if action.endswith("-grant") else administrator_session()
     elif action == "greeter-prompt":
         print(json.dumps(greeter_prompt()))
         return

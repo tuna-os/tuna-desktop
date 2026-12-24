@@ -10,6 +10,7 @@ use support::bus::{connect, Bus};
 use support::goa::{self, Account, Goa};
 use support::webdav::{DavServer, PASSWORD, USER};
 use tuna_clouddrive::accounts::{self, Accounts, Error, Reason};
+use tuna_clouddrive::engine::Version;
 use zbus::Connection;
 
 /// A home and a state folder, and a bus. Each [`open`](Self::open) is one start
@@ -216,6 +217,27 @@ fn an_account_over_https_opens_without_contacting_its_server() {
     let start = machine.open(&[account]);
     assert_eq!(start.skipped(), []);
     assert_eq!(start.folders(), [("Nextcloud", "Nextcloud")]);
+}
+
+#[test]
+fn an_online_accounts_drive_lists_the_versions_of_a_file() {
+    let machine = Machine::new();
+    let server = DavServer::with(&[("a.txt", "current")]);
+    server.set_file_id("4711");
+    let date = "Sun, 06 Nov 1994 08:49:37 GMT";
+    server.set_versions("a.txt", &[("784111777", date, 3)]);
+    let account = Account::nextcloud("a", &server);
+    assert!(account.uri.starts_with("dav://"), "{}", account.uri);
+    assert!(account.uri.ends_with("/remote.php/webdav"));
+
+    let start = machine.open(&[account]);
+    let versions = start.accounts.folders[0].drive().versions("a.txt").unwrap();
+    let expected = Version {
+        id: "784111777".to_owned(),
+        modified: 784_111_777,
+        size: 3,
+    };
+    assert_eq!(versions, [expected]);
 }
 
 #[test]

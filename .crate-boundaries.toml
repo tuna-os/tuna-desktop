@@ -91,8 +91,8 @@ or other workspace crate."""
 name = "remote-assist"
 crates = ["tuna-assist"]
 forbid = ["@workspace", "@wayland", "@gtk", "@glib", "@pixbuf", "@dbus", "@wire", "@media", "@kms", "@x11"]
-reason = """The attended-help invitation library (#1825, ADR 0022) only keeps an invitation's life
-cycle: consent and capture stay with the portal and the compositor, and a later split into its own
+reason = """The attended-help library (#1825, ADR 0022, ADR 0023) only keeps an invitation's life
+cycle and runs its pairing handshake over byte messages: transport stays with a later service, consent and capture stay with the portal and the compositor, and a later split into its own
 repository must stay a file move, so it links no toolkit, IPC, media or other workspace crate."""
 
 # --- Wire protocol ----------------------------------------------------------

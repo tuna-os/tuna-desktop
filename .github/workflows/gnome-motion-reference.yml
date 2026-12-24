@@ -6,12 +6,14 @@ name: gnome-motion-reference
 # overview and workspace swipes (--swipe-motion, P-IN-02, #593), window
 # effects (--motion), overview open/close (--overview-motion), the screenshot
 # flash, wallpaper crossfade and hot-corner ripples (--desktop-motion, P-AN-10,
-# #1455) and the panel menu, OSD, notification banner and modal dialog
-# (--transient-motion, P-AN-09, #501), and uploads each output directory. The
-# last steps validate the workspace, swipe, desktop and transient captures with
-# scripts/tuna-workspace-motion-reference, scripts/tuna-swipe-motion-reference,
-# scripts/tuna-desktop-motion-reference and
-# scripts/tuna-transient-motion-reference and print the distilled references in
+# #1455), the panel menu, OSD, notification banner and modal dialog
+# (--transient-motion, P-AN-09, #501) and the lock curtain and screen transition
+# (--shield-motion, P-AN-10, #1455), and uploads each output directory. The last
+# steps validate the workspace, swipe, desktop, transient and shield captures
+# with scripts/tuna-workspace-motion-reference,
+# scripts/tuna-swipe-motion-reference, scripts/tuna-desktop-motion-reference,
+# scripts/tuna-transient-motion-reference and
+# scripts/tuna-shield-motion-reference and print the distilled references in
 # the job log, ready to commit; a rejected capture fails the job.
 # Manual, and gates no pull request.
 on:
@@ -77,7 +79,7 @@ jobs:
           name: gnome-reference-overview-motion
           path: gnome-reference-overview-motion
           if-no-files-found: warn
-      # These two come after the other recordings and are bounded, so they
+      # These three come after the other recordings and are bounded, so they
       # cannot cost them the job.
       - name: Record GNOME 51 desktop transitions
         id: desktop-motion
@@ -101,10 +103,21 @@ jobs:
           name: gnome-reference-transient-motion
           path: gnome-reference-transient-motion
           if-no-files-found: warn
+      - name: Record GNOME 51 lock curtain and screen transition
+        id: shield-motion
+        if: always()
+        timeout-minutes: 15
+        run: PODMAN="sudo -n podman" scripts/tuna-gnome-reference --shield-motion --out "$PWD/gnome-reference-shield-motion"
+      - uses: actions/upload-artifact@v7.0.2
+        if: always()
+        with:
+          name: gnome-reference-shield-motion
+          path: gnome-reference-shield-motion
+          if-no-files-found: warn
       # After the recordings, so the references (or a rejected capture's raw
       # measurements) are near the end of the job log.
-      # The desktop transitions and transient surfaces come first: their
-      # references are also in job notices and the step summary. These run after
+      # The desktop transitions, transient surfaces and lock curtain come first:
+      # their references are also in job notices and the step summary. These run after
       # a failed recording too, to print what it measured.
       - name: Distil and publish the GNOME 51 desktop transitions
         if: always() && steps.desktop-motion.outcome != 'skipped'
@@ -112,6 +125,9 @@ jobs:
       - name: Distil and publish the GNOME 51 transient surfaces
         if: always() && steps.transient-motion.outcome != 'skipped'
         run: scripts/tuna-transient-motion-reference --capture "$PWD/gnome-reference-transient-motion" --out "$RUNNER_TEMP/transient-motion-reference.json" --publish
+      - name: Distil and publish the GNOME 51 lock curtain and screen transition
+        if: always() && steps.shield-motion.outcome != 'skipped'
+        run: scripts/tuna-shield-motion-reference --capture "$PWD/gnome-reference-shield-motion" --out "$RUNNER_TEMP/shield-motion-reference.json" --publish
       - name: Distil and publish the GNOME 51 workspace switch
         if: always() && steps.workspace-switch.outcome == 'success'
         run: scripts/tuna-workspace-motion-reference --capture "$PWD/gnome-reference-workspace-motion" --out "$RUNNER_TEMP/workspace-motion-reference.json" --publish

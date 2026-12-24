@@ -35,6 +35,18 @@
 - proof:G-SHELL-BLUR-DIALOG
 - proof:G-SHELL-BLUR-SCREENSHOT
 - proof:G-SHELL-BLUR-RESIZE
+- proof:G-SHELL-BLUR-STATIC
+- cargo:the_static_blur_keys_match_the_extension
+- cargo:a_static_blur_change_asks_for_a_sync
+- cargo:static_blur_roundtrips_as_two_bytes_that_never_change
+- cargo:the_static_blur_of_a_shell_reaches_the_compositor_as_sent
+- cargo:a_compositor_without_static_blur_is_sent_nothing
+- cargo:a_static_blur_needs_its_key_and_a_look_a_copy_can_show
+- cargo:a_static_blur_does_not_enlarge_damage_while_a_live_one_does
+- cargo:a_static_blurs_marker_repaints_its_region_when_what_it_draws_changes
+- cargo:static_blur_copies_are_bounded_and_blurred_once_while_in_use
+- cargo:a_static_blur_draws_the_wallpaper_smooth_inside_its_region_alone
+- cargo:a_static_blur_copy_never_blocks_and_a_failed_one_is_not_retried
 - proof:G-SHELL-BLUR-POWER-SAVER
 - cargo:the_power_saver_switch_matches_the_extension
 - cargo:power_saver_turns_every_blur_off_and_back_on
@@ -111,6 +123,7 @@ the blur-parity lane's `G-SHELL-BLUR-PART-STYLES` gate configures distinct red p
 A pipeline's refraction is drawn as Tuna's own simplified lens along the blurred shape's edge, with its tint and blur (`BlurRefraction`, control 0.91), and `G-BLUR-APPS-REFRACTION` checks its pixels behind that window.
 The resize popup is gnome-shell's (`crates/shell-gtk/src/resize_popup.rs`): the size of an X11 window with resize increments, in them, while it is resized (`ResizePopup`, control 0.104; G-SHELL-BLUR-RESIZE).
 In the Power Saver profile nothing is blurred, application windows and the overview included, and the lock screen keeps GNOME's look, unless Blur my Shell's root `power-saver` key (on by default) is false; the blur comes back live (`ShellBlur::set_power_saver`, from the shell's power-profiles-daemon client; G-SHELL-BLUR-POWER-SAVER checks the bar).
+The bar and the dock show the wallpaper blurred once and cached while Blur my Shell's `static-blur` key for each (on by default) is true, and blur live otherwise and wherever a copy cannot show their look (the `static_blur` control feature, `Wallpaper::still_element`; G-SHELL-BLUR-STATIC checks the bar, the dock by unit tests only).
 Wave is not drawn, by decision: its default animation repaints continuously (`docs/dock-and-blur.md`, Effects), and the rest of its pipeline is drawn without it.
-Not yet: refraction's other glass parameters (falloff, style, rim, fringing, gloss, fresnel, specular, shadows, glow and zoom), static blur caching, overview style-components and the lock pipeline's effects other than blur (colour, noise);
+Not yet: refraction's other glass parameters (falloff, style, rim, fringing, gloss, fresnel, specular, shadows, glow and zoom), overview style-components and the lock pipeline's effects other than blur (colour, noise);
 the Extensions app (`tuna-extensions`, #1573) turns the blur on and edits its parts, sigma, brightness and app lists under Built-in Features, writing the same keys

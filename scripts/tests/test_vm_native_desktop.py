@@ -13,12 +13,40 @@ import vm_guest_agent
 from vm_guest_agent import GuestAgent
 import vm_native_desktop
 from vm_native_desktop import NativeDesktop
+from vm_strip_image import PUBLISHED_SCOPE, inspected_members
 
 
 METADATA = {'schema': 1, 'installed_signed_release_qualified': False,
             'commit': 'a' * 40, 'package_sha256': 'b' * 64,
             'image_id': 'c' * 64, 'base_image': 'example@sha256:' + 'd' * 64,
             'member_sha256': {}}
+
+
+class PublishedAdmission(unittest.TestCase):
+    RECEIPT = {'schema': 1, 'acquisition': 'published', 'commit': 'a' * 40, 'harness_commit': 'b' * 40,
+               'image_id': 'sha256:' + 'c' * 64, 'base_image': 'ghcr.io/tuna-os/marlin@sha256:' + 'd' * 64,
+               'package': {'name': 'tuna-desktop', 'version': '1.0.0beta.5-1'},
+               'member_sha256': {name: 'e' * 64 for name in inspected_members('autotz')},
+               'installed_signed_release_qualified': False, 'scope': PUBLISHED_SCOPE}
+
+    def admit(self, metadata, action='autotz'):
+        with tempfile.TemporaryDirectory() as out:
+            return NativeDesktop(None, None, out, metadata, action=action, source_members={})
+
+    def test_a_published_receipt_is_admitted_for_the_timezone_consumer_only(self):
+        self.assertEqual(self.admit(self.RECEIPT).metadata, self.RECEIPT)
+        with self.assertRaises(ValueError):
+            self.admit(self.RECEIPT, action='core-apps')
+
+    def test_neither_variant_borrows_from_the_other(self):
+        for metadata in ({**self.RECEIPT, 'package_sha256': 'f' * 64},
+                         {**self.RECEIPT, 'package': None},
+                         {key: value for key, value in self.RECEIPT.items() if key != 'acquisition'},
+                         {key: value for key, value in METADATA.items() if key != 'package_sha256'},
+                         {**METADATA, 'package_sha256': 'unknown'},
+                         {**METADATA, 'acquisition': 'published'}):
+            with self.subTest(metadata=metadata), self.assertRaises(ValueError):
+                self.admit(metadata)
 
 
 class FakeClock:

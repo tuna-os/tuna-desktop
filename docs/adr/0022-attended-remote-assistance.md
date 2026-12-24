@@ -58,6 +58,11 @@ fixes the rules for the first slice.
   until the host cancels it.
 - Debug output and errors never contain the code.
 
+*Since this record:* the pairing handshake of
+[ADR 0023](0023-remote-assistance-pairing-handshake.md) replaced the comparison
+of codes. A run counts as a wrong code when it begins, unless it claims the
+invitation, and only a run that has authenticated the helper's key can claim.
+
 **What a claim is not.**
 
 - It does not authenticate the helper's key. The caller must have done that,
