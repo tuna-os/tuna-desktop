@@ -30,6 +30,9 @@ pub const GTK_PANEL_NAMESPACE: &str = "tuna-panel";
 /// treats its exclusive zone like the shell panels': the strip the
 /// work area already keeps for the bar, not a further reservation.
 pub const INITIAL_SETUP_PANEL_NAMESPACE: &str = "tuna-initial-setup-panel";
+/// The login screen's only surface (`tuna-greeter`): its dialog, its panel
+/// and the buttons its menus hang off.
+pub const GREETER_NAMESPACE: &str = "tuna-greeter";
 /// Existing GTK notification-stack namespace, distinct from a legacy banner.
 pub const GTK_BANNERS_NAMESPACE: &str = "tuna-shell-banners";
 /// GTK Ctrl+Alt+Tab focus-group popup (gnome-shell's CtrlAltTabPopup).

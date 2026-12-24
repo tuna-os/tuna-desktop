@@ -37,9 +37,11 @@ accelerating while the key is held, as `mousekeys-accel-time` describes. The
 paired comparison (`scripts/lib/vm_input_aids.py compare`) accepts exactly this
 difference, reported as `PASS (explained: …)`: GNOME's path must speed up over
 its first steps and then move 1 px or less for at least five steps, and every
-other step must match. Main run 51407449215 recorded both paths, with verdict
-FAIL under the earlier rule. No run has recorded the explained PASS yet, so
-[P-A11Y-04](../parity/P-A11Y-04.md) stays `partial` until one on main does.
+other step must match. Any other difference fails ci.yml's
+`native-reference-context` job, which runs on main and not on pull requests.
+[Run 51465574688](https://github.com/tuna-os/tuna-desktop/actions/runs/51465574688)
+on main (b63c0b1cf) recorded the explained PASS, with this as the only
+difference; [P-A11Y-04](../parity/P-A11Y-04.md) cites it.
 
 The retained real nested input proof gates are G-A11Y-STICKY,
 G-A11Y-SHORTCUTS, G-A11Y-SLOW, G-A11Y-BOUNCE, and G-A11Y-MOUSEKEYS.
@@ -47,6 +49,12 @@ G-A11Y-KEYMAP checks a real GTK Control latch across repeat changes, release
 on live map replacement, and a configured physical Caps-to-Control chord.
 Focused regressions cover configured roles, remapped modifier locations,
 nonmodifier replacements, and cancellation/release on lock ownership changes.
-These checks still require exact-candidate CI. This document does not qualify
-physical keyboards, installed DRM sessions, every XKB option, XWayland,
-or rendered GNOME parity. Issue #350 and original PR #549 remain open.
+
+On the installed image, V-A11Y-STICKY, V-A11Y-SLOW, V-A11Y-BOUNCE,
+V-A11Y-TOGGLE and V-A11Y-MOUSEKEYS drive the five aids in a DRM session through
+QEMU's emulated keyboard ([vm-lifecycle.md](../vm-lifecycle.md)); the `marlin-vm`
+job that runs them succeeded in the same run 51465574688. The run as a whole
+failed in other jobs. The shortcuts that switch the aids are proven only nested.
+Not qualified: audible beeps, physical keyboards, AltGr/Level3 on hardware and
+keyboard LEDs (post-v1, [#1049](https://github.com/tuna-os/tuna-desktop/issues/1049)),
+every XKB option, XWayland, or rendered GNOME parity.

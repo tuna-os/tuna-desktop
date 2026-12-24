@@ -1179,7 +1179,8 @@ pub struct Runtime {
     /// ripples, startup, monitor change), sampled once per frame.
     transitions: crate::transitions::Transitions,
     screenshot_flashes: crate::screenshot_flash::Flashes,
-    /// Closing GTK panel menus (`crate::menu_close`), drawn over the bar.
+    /// Closing panel and login screen menus (`crate::menu_close`), drawn
+    /// over the layer they hang off.
     menu_close: crate::menu_close::MenuClose,
     screenshot_replies: Vec<PendingScreenshotReply>,
     /// Worker threads (idle watches, Orca, wallpaper, Night Light, IME,
@@ -9642,6 +9643,7 @@ impl Runtime {
             now,
             self.input_settings.motion,
             allowed,
+            self.greeter,
         );
         // The tint program is compiled once per renderer and cached;
         // a compile failure draws this frame untinted.

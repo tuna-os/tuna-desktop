@@ -2627,7 +2627,7 @@ class RustCaches(unittest.TestCase):
     def test_the_debug_builds_share_one_key(self):
         sharing = {name for name, (_, _, with_) in self.caches.items() if with_["shared-key"] == self.STABLE}
         self.assertEqual(sharing, {"ci/check", "ci/drm-smoke", "ci/hotplug", "ci/orca-speech",
-                                   "stress/churn", "stress/hotplug", "visual-capture/build"})
+                                   "runa/runa", "stress/churn", "stress/hotplug", "visual-capture/build"})
 
     def test_one_job_saves_each_entry(self):
         # Jobs sharing an entry build different crates, and the first to save

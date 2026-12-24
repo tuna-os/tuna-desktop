@@ -1,16 +1,19 @@
 //! GNOME 51's panel menu close (`boxpointer.js` `BoxPointer.close`, tag
-//! 51.0) for the GTK shell's panel popovers.
+//! 51.0) for the GTK shell's panel popovers and the login screen's menus
+//! (`tuna-greeter`, in greeter mode).
 //!
 //! GTK hides a popover at once: its `closed` signal, visibility, focus and
 //! accessible state all change in the same main-loop turn, and an outside
 //! click unmaps the xdg_popup before GTK even hears of it. So the shell
 //! closes its menus logically at once and the compositor draws the close:
-//! while a grabbed popup of the shell's top bar is shown its last frame is
+//! while a grabbed popup of such a layer is shown its last frame is
 //! retained (imported elements, no copy), and when the popup goes that
 //! frame is copied once into a texture and eased out over
 //! `POPUP_ANIMATION_TIME` with EASE_OUT_QUAD: opacity 1→0 and, unless the
 //! close is fade-only, a rise of `-arrow-rise` (6 px) and a shrink to 96%
-//! about the menu's top centre. The ghost is never an input target.
+//! about the menu's top centre. A menu standing above its button (the
+//! login screen's bottom row) has its arrow at the bottom: it drops 6 px
+//! and shrinks about its bottom centre. The ghost is never an input target.
 //!
 //! `PopupMenu.close` animates FULL by default; `PopupMenuManager` closes
 //! the old menu fade-only when another menu takes over, which here is a
@@ -61,29 +64,63 @@ pub fn duration(policy: MotionPolicy) -> Duration {
     Duration::from_secs_f64(policy.adjust_ms(MENU_MS) / 1000.0)
 }
 
+/// Which side of its button a menu stands on; its arrow points back.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Side {
+    /// Arrow on top (a panel menu).
+    Below,
+    /// Arrow at the bottom (a menu of the login screen's bottom row).
+    Above,
+}
+
+impl Side {
+    fn of(popup: &smithay::desktop::PopupKind) -> Self {
+        if crate::popup::stands_above_anchor(popup) {
+            Self::Above
+        } else {
+            Self::Below
+        }
+    }
+
+    /// The point of the menu's window geometry it shrinks about: the
+    /// middle of its arrow's edge.
+    pub fn pivot(self, geometry: Rectangle<i32, Logical>) -> (f64, f64) {
+        let geometry = geometry.to_f64();
+        let y = match self {
+            Self::Below => geometry.loc.y,
+            Self::Above => geometry.loc.y + geometry.size.h,
+        };
+        (geometry.loc.x + geometry.size.w / 2.0, y)
+    }
+}
+
 /// One frame of a closing menu.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Frame {
     pub alpha: f64,
-    /// Vertical translation, negative upward (arrow on top).
+    /// Vertical translation toward the button, negative upward.
     pub dy: f64,
     pub scale: f64,
 }
 
 /// `BoxPointer.close` at linear `progress`: all properties ease out quad
 /// from rest; `motion` is `useMotion && animate & SLIDE`.
-pub fn frame(progress: f64, motion: bool) -> Frame {
+pub fn frame(progress: f64, motion: bool, side: Side) -> Frame {
     let p = progress.clamp(0.0, 1.0);
     let e = 1.0 - (1.0 - p).powi(2);
     Frame {
         alpha: 1.0 - e,
-        dy: if motion { -RISE * e } else { 0.0 },
+        dy: match side {
+            _ if !motion => 0.0,
+            Side::Below => -RISE * e,
+            Side::Above => RISE * e,
+        },
         scale: if motion { 1.0 - (1.0 - SCALE) * e } else { 1.0 },
     }
 }
 
-/// `rect` (the copied surface) scaled about `pivot` (the top centre of the
-/// menu's window geometry) and then translated by `dy`.
+/// `rect` (the copied surface) scaled about `pivot` ([`Side::pivot`]) and
+/// then translated by `dy`.
 pub fn transformed(rect: RectF, pivot: (f64, f64), f: Frame) -> RectF {
     Rectangle::new(
         (
@@ -104,6 +141,7 @@ pub fn fade_only(sibling_grabbed: bool) -> bool {
 struct Retained {
     parent: WlSurface,
     rect: Rectangle<i32, Logical>,
+    side: Side,
     pivot: (f64, f64),
     scale: f64,
     elements: Vec<WaylandSurfaceRenderElement<GlesRenderer>>,
@@ -113,6 +151,7 @@ pub struct Ghost {
     surface: WlSurface,
     parent: WlSurface,
     rect: RectF,
+    side: Side,
     pivot: (f64, f64),
     snapshot: Snapshot,
     motion: bool,
@@ -148,7 +187,7 @@ impl MenuClose {
     }
 
     fn ghost_frame(&self, ghost: &Ghost) -> Frame {
-        frame(self.progress(ghost), ghost.motion)
+        frame(self.progress(ghost), ghost.motion, ghost.side)
     }
 
     /// Closing menus of the layer `parent`, bottom to top.
@@ -232,8 +271,9 @@ impl MenuClose {
         }
     }
 
-    /// Retain this frame's panel menus and start a ghost for each one that
-    /// went away since the last frame.
+    /// Retain this frame's panel menus (the login screen's when running as
+    /// the `greeter`) and start a ghost for each one that went away since
+    /// the last frame.
     pub fn step(
         &mut self,
         renderer: &mut GlesRenderer,
@@ -241,6 +281,7 @@ impl MenuClose {
         now: Duration,
         policy: MotionPolicy,
         allowed: bool,
+        greeter: bool,
     ) {
         use smithay::backend::renderer::element::{
             surface::render_elements_from_surface_tree, Kind,
@@ -265,14 +306,14 @@ impl MenuClose {
         let mut present = HashSet::new();
         let mut grabbed_parents = HashSet::new();
         for (parent, (x, y), _) in crate::layer::layer_layout(state) {
-            if !state.is_gtk_panel(&parent) {
+            if !state.has_boxpointer_menus(&parent, greeter) {
                 continue;
             }
             for (popup, offset) in smithay::desktop::PopupManager::popups_for_surface(&parent) {
                 let smithay::desktop::PopupKind::Xdg(xdg) = &popup else {
                     continue;
                 };
-                // Menus hang directly off the bar; nested popovers close
+                // Menus hang directly off the layer; nested popovers close
                 // with their menu.
                 if xdg.get_parent_surface().as_ref() != Some(&parent) {
                     continue;
@@ -316,20 +357,19 @@ impl MenuClose {
                 };
                 match elements {
                     Some((rect, scale, elements)) => {
-                        let pivot = (
-                            f64::from(origin.x + geometry.loc.x)
-                                + f64::from(if geometry.size.w > 0 {
-                                    geometry.size.w
-                                } else {
-                                    rect.size.w
-                                }) / 2.0,
-                            f64::from(origin.y + geometry.loc.y),
-                        );
+                        let side = Side::of(&popup);
+                        let size = if geometry.is_empty() {
+                            rect.size
+                        } else {
+                            geometry.size
+                        };
+                        let pivot = side.pivot(Rectangle::new(origin + geometry.loc, size));
                         self.retained.insert(
                             surface,
                             Retained {
                                 parent: parent.clone(),
                                 rect,
+                                side,
                                 pivot,
                                 scale,
                                 elements,
@@ -374,6 +414,7 @@ impl MenuClose {
                 surface,
                 parent: old.parent,
                 rect: old.rect.to_f64(),
+                side: old.side,
                 pivot: old.pivot,
                 snapshot: Snapshot {
                     texture,
@@ -431,7 +472,7 @@ mod tests {
         let policy = MotionPolicy::from_gnome(true, false, 1.0);
         assert_eq!(duration(policy), Duration::from_millis(150));
         assert_eq!(
-            frame(0.0, true),
+            frame(0.0, true, Side::Below),
             Frame {
                 alpha: 1.0,
                 dy: 0.0,
@@ -439,11 +480,11 @@ mod tests {
             }
         );
         // Ease-out quad: three quarters of the way at half time.
-        let mid = frame(0.5, true);
+        let mid = frame(0.5, true, Side::Below);
         assert!(near(mid.alpha, 0.25) && near(mid.dy, -4.5) && near(mid.scale, 0.97));
-        let end = frame(1.0, true);
+        let end = frame(1.0, true, Side::Below);
         assert!(near(end.alpha, 0.0) && near(end.dy, -RISE) && near(end.scale, SCALE));
-        assert_eq!(frame(2.0, true), end);
+        assert_eq!(frame(2.0, true, Side::Below), end);
     }
 
     #[test]
@@ -451,7 +492,7 @@ mod tests {
         // PopupMenuManager switching closes the old menu fade-only.
         assert!(fade_only(true));
         assert!(!fade_only(false));
-        let faded = frame(0.5, false);
+        let faded = frame(0.5, false, Side::Below);
         assert!(near(faded.alpha, 0.25));
         assert_eq!((faded.dy, faded.scale), (0.0, 1.0));
         let reduced = MotionPolicy::from_gnome(true, true, 1.0);
@@ -466,13 +507,39 @@ mod tests {
     #[test]
     fn shrinks_about_the_top_centre_and_rises() {
         let rect: RectF = Rectangle::new((100.0, 30.0).into(), (200.0, 100.0).into());
-        let pivot = (200.0, 30.0);
-        assert_eq!(transformed(rect, pivot, frame(0.0, true)), rect);
-        let end = transformed(rect, pivot, frame(1.0, true));
+        let pivot = Side::Below.pivot(rect.to_i32_round());
+        assert_eq!(pivot, (200.0, 30.0));
+        assert_eq!(
+            transformed(rect, pivot, frame(0.0, true, Side::Below)),
+            rect
+        );
+        let end = transformed(rect, pivot, frame(1.0, true, Side::Below));
         assert!(near(end.loc.x, 104.0) && near(end.size.w, 192.0));
         assert!(near(end.loc.y, 24.0) && near(end.size.h, 96.0));
         // The centre stays put horizontally.
         assert!(near(end.loc.x + end.size.w / 2.0, 200.0));
+    }
+
+    #[test]
+    fn a_menu_above_its_button_drops_and_shrinks_about_its_bottom_centre() {
+        // boxpointer.js: the arrow's side turns the rise; the login
+        // screen's bottom menus open from +6 px and close back to it.
+        let rect: RectF = Rectangle::new((100.0, 630.0).into(), (200.0, 100.0).into());
+        let pivot = Side::Above.pivot(rect.to_i32_round());
+        assert_eq!(pivot, (200.0, 730.0));
+        let start = frame(0.0, true, Side::Above);
+        assert_eq!(transformed(rect, pivot, start), rect);
+        let mid = frame(0.5, true, Side::Above);
+        assert!(near(mid.alpha, 0.25) && near(mid.dy, 4.5) && near(mid.scale, 0.97));
+        let end = frame(1.0, true, Side::Above);
+        assert!(near(end.alpha, 0.0) && near(end.dy, RISE) && near(end.scale, SCALE));
+        // The bottom edge moves down by the rise alone.
+        let drawn = transformed(rect, pivot, end);
+        assert!(near(drawn.loc.y + drawn.size.h, 736.0) && near(drawn.size.h, 96.0));
+        assert!(near(drawn.loc.x + drawn.size.w / 2.0, 200.0));
+        // Fade-only and Reduced Motion do not move it either.
+        let faded = frame(0.5, false, Side::Above);
+        assert_eq!((faded.dy, faded.scale), (0.0, 1.0));
     }
 
     #[test]
