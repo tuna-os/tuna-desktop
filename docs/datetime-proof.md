@@ -398,8 +398,12 @@ measured.
   [hardware-qualification.md](hardware-qualification.md#real-time-clock-optional)
   and tracked in [#1049](https://github.com/tuna-os/tuna-desktop/issues/1049).
 - Automatic time zone is qualified by `V-AUTOTZ` on the current-build image
-  only, with a static GeoClue source and a stubbed reverse geocoder: not GPS,
-  the live geocoding provider or the published image.
+  only, with a static GeoClue source and a stubbed reverse geocoder: not GPS
+  or the live geocoding provider. The published nightly runs the same gate,
+  report-only, from the first release that contains that wiring
+  ([marlin-tuna-nightly.md](marlin-tuna-nightly.md#automatic-time-zone-boot-report-only)).
+  The harness of `v1.0.0-beta.4` and earlier cannot run it, and no published
+  run has happened yet.
 - The gates above run within one boot. A zone surviving a reboot is
   `V-DATETIME-PERSIST`'s ([vm-lifecycle.md](vm-lifecycle.md)): it sets the
   zone through timedate1 as root before `V-RESTART`'s real restart and reads

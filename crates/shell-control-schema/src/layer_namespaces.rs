@@ -62,6 +62,9 @@ pub const WINDOW_MENU_NAMESPACE: &str = "tuna-window-menu";
 pub const WORKSPACE_POPUP_NAMESPACE: &str = "tuna-workspace-popup";
 /// GTK minimap of scroll mode's strip, shown while Super is held (#2010).
 pub const STRIP_MINIMAP_NAMESPACE: &str = "tuna-strip-minimap";
+/// GTK card of the scroll-mode tour (#2015), beside the windows the user
+/// tries each step on.
+pub const LAYOUT_TOUR_NAMESPACE: &str = "tuna-layout-tour";
 /// GTK network-agent prompt surface.
 pub const NETWORK_AGENT_NAMESPACE: &str = "tuna-network-agent";
 /// GTK on-screen display surface.

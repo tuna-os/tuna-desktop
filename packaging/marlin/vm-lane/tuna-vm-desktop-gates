@@ -2975,11 +2975,15 @@ def stored_profile(text, card):
     return None
 
 
+def profile_stored(card):
+    """stored_profile from the session user's own state file, or None."""
+    state = pathlib.Path(OWNER.pw_dir) / ".local/state/wireplumber/default-profile"
+    return stored_profile(state.read_text(), card) if state.exists() else None
+
+
 def profile_read():
     reading = profile_reading(pw_objects())
-    state = pathlib.Path(OWNER.pw_dir) / ".local/state/wireplumber/default-profile"
-    reading["stored"] = (stored_profile(state.read_text(), reading["card"]["name"])
-                         if reading["card"] and state.exists() else None)
+    reading["stored"] = profile_stored(reading["card"]["name"]) if reading["card"] else None
     return reading
 
 
@@ -3015,14 +3019,16 @@ def tail_lines(text, count=15, width=200):
 
 
 def journal_lines(since, *matches, width=200):
-    """The end of the journal's `matches` from `since` on."""
+    """The end of the journal's `matches` from `since` on, or of this boot's."""
+    start = "--boot" if since is None else f"--since=@{since}"
     return tail_lines(subprocess.run(
-        ["journalctl", "--quiet", "--no-pager", "--output=short-precise", f"--since=@{since}", "--lines=15",
+        ["journalctl", "--quiet", "--no-pager", "--output=short-precise", start, "--lines=15",
          *matches], capture_output=True, text=True, timeout=20, check=True).stdout, width=width)
 
 
-def audio_journal(since):
-    """The end of the session user's audio services' journal from `since` on."""
+def audio_journal(since=None):
+    """The end of the session user's audio services' journal from `since` on,
+    or of this boot's."""
     units = [f"_SYSTEMD_USER_UNIT={name}.service" for name in ("wireplumber", "pipewire", "pipewire-pulse")]
     return journal_lines(since, f"_UID={OWNER.pw_uid}", *units)
 
@@ -3048,13 +3054,18 @@ def profile_control(name):
 def profile(action, key, *args):
     """V-SOUND-PROFILE: the hotplugged USB card, stock Settings beside it, and
     the default output put back afterwards. `settings-log`, `journal` and
-    `control` only explain a profile that did not change. Waits stay below the
-    lane's own guest-agent timeouts."""
+    `control` only explain a profile that did not change; `stored` (by card
+    name, plugged in or not) and `boot-journal` do so after a reboot, without
+    `attach`. Waits stay below the lane's own guest-agent timeouts."""
     saved = pathlib.Path(f"/run/tuna-vm-profile-{key}.json")
     if action == "settings-log":
         return {"lines": tail_lines(settings_log(key).read_text(errors="replace"))}
     if action == "journal":
         return {"lines": audio_journal(json.loads(saved.read_text())["since"])}
+    if action == "boot-journal":
+        return {"lines": audio_journal()}
+    if action == "stored":
+        return {"stored": profile_stored(*args)}
     if action == "control":
         return profile_control(*args)
     if action == "read":
