@@ -63,7 +63,8 @@ command=tuna-vm-sandbox-client
 sockets=wayland;
 EOF
 
-# The same client under a second app ID: V-INTROSPECT-TRANSIENT's parent window.
+# The same client under a second app ID: the parent window of
+# V-INTROSPECT-TRANSIENT and V-INTROSPECT-PICK.
 host="$build/host"
 cp -a "$app" "$host"
 sed -i 's/^name=org\.tuna\.VmSandbox$/name=org.tuna.VmSandboxHost/' "$host/metadata"
