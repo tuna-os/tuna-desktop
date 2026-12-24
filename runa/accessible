@@ -97,7 +97,7 @@ check "a command can be typed" shows 'text box "Run a Command"'
 agent key Escape >/dev/null
 check "Escape closes that" hides 'text box "Run a Command"'
 
-agent click button:Activities >/dev/null
+agent click "toggle button:Activities" >/dev/null
 check "the overview has a search field" shows 'text box "Search"'
 agent type calc >/dev/null
 check "results are listed" shows 'button "Calculator"'

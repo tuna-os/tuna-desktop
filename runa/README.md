@@ -44,7 +44,7 @@ mkdir -p /tmp/runa-bin
 ln -sf $PWD/target/debug/tuna-compositor /tmp/runa-bin/tuna-compositor
 ln -sf $PWD/runa/target/debug/runa-tuna /tmp/runa-bin/tuna-shell-gtk
 scripts/tuna-agent start --bin-dir /tmp/runa-bin
-scripts/tuna-agent click button:Activities
+scripts/tuna-agent click "toggle button:Activities"
 scripts/tuna-agent screenshot
 ```
 
