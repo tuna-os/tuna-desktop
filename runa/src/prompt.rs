@@ -1,16 +1,17 @@
 //! The dialog for [`crate::prompts`]: a question with something to type.
 //!
-//! What is typed is only here, masked, until it is sent with the question's number. It is in no
-//! [`Session`], log or accessibility tree, and is wiped when the question changes.
+//! What is typed is only here, masked, until it is moved out as the [`Answer`] with the question's
+//! number. It is in no [`Session`], [`Cmd`], log or accessibility tree, and is wiped when the
+//! question changes.
 
 use std::sync::Arc;
 
 use adw::shell;
 use rune::edit::{Key, KeyEvent};
 use rune::*;
-use tuna_shell_control::Secret;
 
-use crate::session::{Cmd, Cmds, Prompt, PromptField, Session};
+use crate::secret::Entry;
+use crate::session::{Answer, Cmd, Cmds, FieldKind, Prompt, PromptField, Session};
 
 /// Inside the card.
 const WIDTH: f32 = 363.0;
@@ -24,14 +25,16 @@ pub struct PromptUi {
     pub shown: bool,
     /// The question on the screen. It stays while the dialog goes away.
     prompt: Prompt,
-    edits: Vec<TextEdit>,
+    edits: Vec<Entry>,
     check: bool,
+    /// It was answered, and nothing has come of it yet.
+    sent: bool,
 }
 
-fn edit(field: &PromptField) -> TextEdit {
-    match field.secret {
-        true => TextEdit::default().secure(),
-        false => TextEdit::new(&*field.text),
+fn edit(field: &PromptField) -> Entry {
+    match &field.kind {
+        FieldKind::Secret { .. } => Entry::default(),
+        FieldKind::Plain { text } => Entry::plain(text),
     }
 }
 
@@ -44,6 +47,7 @@ impl PromptUi {
             prompt: Prompt::default(),
             edits: Vec::new(),
             check: false,
+            sent: false,
         }
     }
 
@@ -57,6 +61,7 @@ impl PromptUi {
         let old = std::mem::replace(&mut self.prompt, new);
         let new = &self.prompt;
         let other = old.id != new.id;
+        self.sent &= old == *new;
         if other || old.clears != new.clears {
             self.edits = new.fields.iter().map(edit).collect();
         }
@@ -74,6 +79,12 @@ impl PromptUi {
     /// Forgets what was typed: nothing of it outlives the question or the lock.
     pub fn wipe(&mut self) {
         self.edits = self.prompt.fields.iter().map(edit).collect();
+        self.sent = false;
+    }
+
+    #[cfg(test)]
+    pub fn asked(&self) -> &Prompt {
+        &self.prompt
     }
 
     /// Where the keys go first.
@@ -87,16 +98,21 @@ impl PromptUi {
     fn ready(&self) -> bool {
         let p = &self.prompt;
         let mut fields = p.fields.iter().zip(&self.edits);
-        p.open && (p.retry || fields.all(|(f, e)| f.takes(&e.text)))
+        p.open && (p.retry || fields.all(|(f, e)| e.expose(|text| f.takes(text))))
     }
 
     fn submit(&mut self) {
-        if !self.ready() {
+        // The secrets went with the answer: pressing Enter twice must not send empty ones after it.
+        let gone = || self.edits.iter().all(|e| !e.is_secret() || e.is_empty());
+        if !self.ready() || self.sent && gone() {
             return;
         }
-        let values = self.edits.iter().map(|e| Secret(e.text.clone())).collect();
-        self.cmds
-            .send(Cmd::Reply(self.prompt.id, values, self.check));
+        self.sent = true;
+        self.cmds.answer(Answer::Prompt {
+            id: self.prompt.id,
+            values: self.edits.iter_mut().map(Entry::answer).collect(),
+            check: self.check,
+        });
     }
 
     fn refuse(&self) {
@@ -111,26 +127,22 @@ impl PromptUi {
             None => self.submit(),
         }
     }
-
-    fn typed_hidden(&self, i: usize) -> bool {
-        self.prompt.fields[i].secret && self.edits.get(i).is_some_and(|e| !e.is_revealed())
-    }
 }
 
 fn field(p: &PromptUi, i: usize, f: &PromptField) -> El {
     let Some(edit) = p.edits.get(i) else {
         return el();
     };
-    let hidden = p.typed_hidden(i);
-    let font = match hidden && !edit.text.is_empty() {
+    let hidden = edit.is_hidden();
+    let font = match hidden && !edit.is_empty() {
         true => shell::dots(),
         false => shell::body(),
     };
-    let input = text_input(edit, font)
+    let input = edit
+        .input(font, move |p: &mut PromptUi| p.edits.get_mut(i))
         .key(format!("field-{i}"))
         .label(&*f.label)
         .placeholder(&*f.label, shell::tint(0.55))
-        .single_line()
         .caret_style(CaretStyle {
             width: 1.0,
             ..Default::default()
@@ -138,7 +150,6 @@ fn field(p: &PromptUi, i: usize, f: &PromptField) -> El {
         .grow(1.0)
         .color(shell::tint(0.98))
         .disabled(!p.prompt.open || f.fixed)
-        .on_edit_opt(move |p: &mut PromptUi| p.edits.get_mut(i))
         // The field would only let go of the keys.
         .on_input_key(|p: &mut PromptUi, key, _| {
             let close = key.key == Key::Escape;
@@ -148,7 +159,6 @@ fn field(p: &PromptUi, i: usize, f: &PromptField) -> El {
             close
         })
         .on_submit(move |p: &mut PromptUi, tx| p.enter(i, tx));
-    let input = if f.secret { input.secure() } else { input };
     let (icon, label) = match hidden {
         true => ("view-reveal-symbolic", "Show Text"),
         false => ("view-conceal-symbolic", "Hide Text"),
@@ -158,12 +168,12 @@ fn field(p: &PromptUi, i: usize, f: &PromptField) -> El {
             move |p: &mut PromptUi| {
                 let allowed = p.session.reveal;
                 if let Some(e) = p.edits.get_mut(i) {
-                    e.set_revealed(allowed && !e.is_revealed());
+                    e.set_revealed(allowed && e.is_hidden());
                 }
             },
         )
     };
-    let eye = (f.secret && p.session.reveal).then(eye);
+    let eye = (edit.is_secret() && p.session.reveal).then(eye);
     shell::modal_entry()
         .w(FIELD)
         .child(input)

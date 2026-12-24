@@ -45,6 +45,7 @@ use tuna_shell_control::{
 
 use crate::lockdown::{LockdownPolicy, RestrictedAction};
 use crate::osk::InputPanel;
+use crate::pam_helper::wipe;
 use crate::state::{StateChange, StateModel, TokenPolicy, TokenStore, WindowEntry};
 
 /// How soon the hub wants another [`ControlHub::poll`] while a handshake
@@ -100,14 +101,6 @@ pub struct ControlConn {
 
 /// Bytes read from a control socket at a time.
 const READ_CHUNK: usize = 8192;
-
-/// Overwrite bytes that may have held a password, in a way the compiler keeps.
-fn wipe(bytes: &mut [u8]) {
-    for byte in bytes {
-        // SAFETY: `byte` is an exclusive reference to one valid byte.
-        unsafe { std::ptr::write_volatile(byte, 0) };
-    }
-}
 
 impl ControlConn {
     /// Wrap a connected stream and put it in nonblocking mode.

@@ -351,7 +351,7 @@ mod tests {
     #[test]
     fn run_goes_back_to_what_was_typed() {
         let (send, _keep) = async_channel::unbounded();
-        let mut run = Run::new(Cmds(send));
+        let mut run = Run::new(Cmds(send, async_channel::unbounded().0));
         run.session = Arc::new(Session {
             run: Some(crate::session::RunCommand {
                 error: None,

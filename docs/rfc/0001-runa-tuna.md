@@ -1,6 +1,8 @@
 # RFC 0001: Runa Tuna, the shell on Rune
 
-- Status: Proof of concept built, on a branch; goes to Ohio as an extra, experimental session
+- Status: Proof of concept built; continues as an experiment on this branch
+  ([#2569](https://github.com/tuna-os/tuna-desktop/issues/2569),
+  [ADR 0023](../adr/0023-runa-tuna-proof-of-concept.md)); goes to Ohio as an extra, experimental session
 - Date: 2026-12-23
 - Decision: [ADR 0023](../adr/0023-runa-tuna-proof-of-concept.md)
 - Work: epic [#2570](https://github.com/tuna-os/tuna-desktop/issues/2570)
@@ -73,15 +75,17 @@ Not measured: frame times, Orca, IBus, and GPUs other than AMD's.
 
 ## Alternatives
 
-- **Keep only the GTK shell.** Still what `main` does, and what ADR 0018 recommends.
+- **Keep only the GTK shell.** Still what `main` does, and what ADR 0018 decided.
 - **Use Rune for some surfaces of the GTK shell.** Two event loops, text stacks and accessibility
   bridges in one process.
 - **Draw with Rune's own components.** Less work, but it wouldn't look like GNOME.
 
 ## Open questions
 
-1. Is this worth taking past a proof of concept? Suggested bar: its lock screen and password dialogs pass a review, Orca
-   can read its menus, it runs without a Vulkan driver, and its memory and frame times on real
-   hardware are no worse than the GTK shell's.
+1. Is this worth taking past a proof of concept? **Answered by
+   [ADR 0023](../adr/0023-runa-tuna-proof-of-concept.md#what-happens-next-2569):** it continues as
+   an experiment on this branch, and is decided again when it meets the bar set there.
 2. Who carries the popup patch if Rune doesn't take it?
-3. If it does go on, does it live here, or in a repository of its own?
+3. If it does go on, does it live here, or in a repository of its own? **Answered by
+   [ADR 0023](../adr/0023-runa-tuna-proof-of-concept.md#what-happens-next-2569):** here; a move is
+   asked again only if the bar is met.

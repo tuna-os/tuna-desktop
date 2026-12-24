@@ -15,6 +15,9 @@ exclude = [
   "third-party/**", "**/vendor/**", ".spektacular/**", "**/fixtures/**", "**/corpus/**",
   "**/tests/**", "**/test/**", "**/benches/**", "**/examples/**", "**/testdata/**",
   "**/e2e/**", "**/fuzz/**", "**/*_test.rs", "**/*_tests.rs", "**/tests.rs", "**/test_*",
+  # Runa is an experiment on this branch only (ADR 0023, #2569), and the
+  # budgets were seeded from main. Reconsider this if Runa ever goes to main.
+  "runa/**",
 ]
 exclude-rust-tests = true
 
@@ -34,7 +37,7 @@ budget = 116
 description = "#[allow(...)] / #![allow(...)] in non-test Rust"
 pattern = '#!?\[allow\('
 include = ["**/*.rs"]
-budget = 60
+budget = 59
 
 [metrics.ignored-tests]
 description = "#[ignore] tests, anywhere outside vendored trees"
