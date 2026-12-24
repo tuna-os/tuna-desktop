@@ -70,6 +70,17 @@ pub trait OverviewActions {
     fn mru(&self) -> Vec<u64> {
         Vec::new()
     }
+    /// Whether raising window `id` stays on the active workspace.
+    fn on_this_workspace(&self, _id: u64) -> bool {
+        true
+    }
+    /// `windows` in the order an app's are raised in: those on this
+    /// workspace first, each group most recently used first.
+    fn raise_order(&self, mut windows: Vec<u64>) -> Vec<u64> {
+        let mru = self.mru();
+        windows.sort_by_key(|id| mru.iter().position(|m| m == id).unwrap_or(usize::MAX));
+        windows
+    }
     /// Minimize a window (Dash to Dock's minimize actions).
     fn minimize_window(&self, _id: u64) {}
     /// Switch `step` workspaces down (positive) or up.
@@ -138,9 +149,10 @@ impl Activation {
     }
 }
 
-/// The running window `entry` raises: the dash's first match after
-/// sorting by window ID. The app ID selects a route; the compositor
-/// validates the window token.
+/// The running window `entry` raises: the lowest window ID among those
+/// on this workspace, else among all, as activating one elsewhere
+/// switches there. The app ID selects a route; the compositor validates
+/// the window token.
 fn running_window(actions: &dyn OverviewActions, entry: &AppEntry) -> Option<u64> {
     let app_id = entry
         .app_id
@@ -151,7 +163,7 @@ fn running_window(actions: &dyn OverviewActions, entry: &AppEntry) -> Option<u64
         .into_iter()
         .filter(|(_, app)| !app_id.is_empty() && app.as_deref() == Some(app_id))
         .map(|(id, _)| id)
-        .min()
+        .min_by_key(|id| (!actions.on_this_workspace(*id), *id))
 }
 
 /// `AppIcon.activate`: launch a stopped app, open another window of a
@@ -727,14 +739,15 @@ fn dash_drag_source(button: &gtk::Button, image: &gtk::Image, app_id: String, dn
     button.add_controller(source);
 }
 
-/// The windows a dash item stands for, most recently used first: its
-/// app's, or those of a window-backed app.
+/// The windows a dash item stands for, in
+/// [`OverviewActions::raise_order`]: its app's, or those of a
+/// window-backed app.
 fn item_windows(
     actions: &dyn OverviewActions,
     entry: Option<&Rc<RefCell<AppEntry>>>,
     window: Option<&WindowApp>,
 ) -> Vec<u64> {
-    let mut windows: Vec<u64> = match entry {
+    let windows: Vec<u64> = match entry {
         Some(entry) => {
             let app_id = entry.borrow().app_id.clone();
             let app_id = app_id
@@ -750,9 +763,7 @@ fn item_windows(
         }
         None => window.map_or_else(Vec::new, |app| app.windows(&actions.running())),
     };
-    let mru = actions.mru();
-    windows.sort_by_key(|id| mru.iter().position(|m| m == id).unwrap_or(usize::MAX));
-    windows
+    actions.raise_order(windows)
 }
 
 /// Dash to Dock's click and scroll actions on a dock item: in capture,
@@ -5750,6 +5761,7 @@ mod drag_edge_tests {
 mod app_activation_tests {
     use super::{activate_app, item_windows, Activation, AppEntry, OverviewActions, WindowApp};
     use std::cell::RefCell;
+    use tuna_shell_host::model::{ShellModel, WindowEntry};
 
     #[derive(Default)]
     struct Actions {
@@ -5757,8 +5769,19 @@ mod app_activation_tests {
         events: RefCell<Vec<String>>,
         /// `launch_started` calls: the event before each, and the app id.
         started: RefCell<Vec<(Option<String>, String)>>,
+        /// The workspaces and focus history, for the tests that use them.
+        model: RefCell<ShellModel>,
     }
     impl OverviewActions for Actions {
+        fn on_this_workspace(&self, id: u64) -> bool {
+            self.model.borrow().is_here(id)
+        }
+        fn raise_order(&self, windows: Vec<u64>) -> Vec<u64> {
+            self.model.borrow().raise_order(windows)
+        }
+        fn mru(&self) -> Vec<u64> {
+            self.model.borrow().mru_order().to_vec()
+        }
         fn running(&self) -> Vec<(u64, Option<String>)> {
             self.windows.borrow().clone()
         }
@@ -5960,6 +5983,43 @@ mod app_activation_tests {
         ];
         activate(&actions, &entry(DISKS), false).unwrap();
         assert_eq!(actions.take(), ["activate:1", "close"]);
+    }
+
+    /// Files has window 3 on workspace 1, used last, and window 5 on the
+    /// active workspace 0.
+    fn split_across_workspaces() -> Actions {
+        let actions = Actions::default();
+        let app = Some("org.gnome.DiskUtility".to_owned());
+        *actions.windows.borrow_mut() = vec![(3, app.clone()), (5, app)];
+        actions.model.borrow_mut().apply_window_list(
+            vec![
+                WindowEntry::new(3, "away", false).with_workspace(1),
+                WindowEntry::new(5, "here", false),
+            ],
+            vec![0, 1],
+        );
+        assert_eq!(actions.mru(), [3, 5]);
+        actions
+    }
+
+    #[test]
+    fn a_tile_raises_the_window_on_the_active_workspace() {
+        let actions = split_across_workspaces();
+        activate(&actions, &entry(DISKS), false).unwrap();
+        assert_eq!(actions.take(), ["activate:5", "close"]);
+        // With none here, activating goes to the window.
+        actions.model.borrow_mut().set_active_workspace(2);
+        activate(&actions, &entry(DISKS), false).unwrap();
+        assert_eq!(actions.take(), ["activate:3", "close"]);
+    }
+
+    #[test]
+    fn a_dash_item_lists_the_active_workspace_windows_first() {
+        let actions = split_across_workspaces();
+        let app = WindowApp::of(3, Some("org.gnome.DiskUtility"));
+        assert_eq!(item_windows(&actions, None, Some(&app)), [5, 3]);
+        actions.model.borrow_mut().set_active_workspace(2);
+        assert_eq!(item_windows(&actions, None, Some(&app)), [3, 5]);
     }
 
     #[test]

@@ -13,6 +13,8 @@ import re
 import sys
 import time
 
+from vm_native_desktop import LegBudgetExhausted
+
 
 def require(condition, message):
     if not condition:
@@ -175,9 +177,35 @@ def _alarm_row_summary(observation, name):
         bounds(node)) for node in members)
 
 
+def _alarm_after_remap(desktop, actor, name):
+    """Whether `name` is reported once the Alarms page is unmapped and mapped
+    again. It only describes a failure that stands either way.
+
+    Run 51628235206 drew the name and time (01946-clocks-real-alarm-config.png)
+    while their labels were absent from the tree
+    (01947-failed-clocks-real-alarm-config.json). This tells a stale
+    accessibility subtree from labels GTK never reports.
+    """
+    try:
+        press(desktop, actor, "World", ("page tab",))
+        press(desktop, actor, "Alarms", ("page tab",))
+        try:
+            content(desktop, actor, "clocks-real-alarm-config-remapped", name)
+        except TimeoutError as expired:
+            # Only a wait that read the page and ran out judges the name; a
+            # spent leg or a read that never came back cut it off.
+            if isinstance(expired, LegBudgetExhausted) or getattr(expired, "last_observation", None) is None:
+                raise
+            return "name still not reported"
+    except Exception as error:
+        return "not tried (" + type(error).__name__ + ")"
+    return "name reported"
+
+
 def alarm_config_content(desktop, actor, name, hour, minute):
     """Wait for the new alarm's visible name; a timeout stays a failure and
-    adds whether the alarm was persisted and what its row holds.
+    adds whether the alarm was persisted, whether remapping the page exposes
+    the name, and what its row held.
 
     Run 51315164782 last saw the row's Enable Alarm switch and Delete button
     but no named title or time. The persisted alarm never stands in for the
@@ -192,8 +220,10 @@ def alarm_config_content(desktop, actor, name, hour, minute):
             alarms = desktop.guest("web", "state", app=actor["id"])["values"]["alarms"]
             persisted = any((alarm.get("name"), alarm.get("hour"), alarm.get("minute")) == (name, hour, minute)
                             for alarm in alarms)
-            detail = (f"; alarm persisted: {'yes' if persisted else 'no'}; alarm row: "
-                      + _alarm_row_summary(observation, name))
+            row = _alarm_row_summary(observation, name)
+            detail = (f"; alarm persisted: {'yes' if persisted else 'no'}"
+                      f"; after remapping the Alarms page: {_alarm_after_remap(desktop, actor, name)}"
+                      f"; alarm row: {row}")
         except Exception:
             detail = None
         if detail is None:
