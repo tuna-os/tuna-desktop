@@ -1,7 +1,7 @@
 """Harness logic of the installed desktop gates (V-CURSOR, V-APP-POPOVER,
 V-WINDOW-BUTTONS, V-MINIMIZE-ANIMATION, V-MOTION-POLICY, V-TRAY, V-A11Y-CLIENT,
-V-A11Y-RESTART, V-NIGHT-LIGHT, V-BACKGROUND-COLORS, V-BACKGROUND-PLACEMENT,
-V-BACKGROUND-SLIDESHOW, V-CLOSE-DIALOG, V-XWAYLAND, V-MULTI-OUTPUT).
+V-A11Y-RESTART, V-A11Y-FOCUS, V-NIGHT-LIGHT, V-BACKGROUND-COLORS,
+V-BACKGROUND-PLACEMENT, V-BACKGROUND-SLIDESHOW, V-CLOSE-DIALOG, V-XWAYLAND, V-MULTI-OUTPUT).
 
 Synthetic compositor snapshots and fake guest transports only: no guest, GTK
 or framebuffer qualification; the marlin-vm lane proves the gates.
@@ -1284,6 +1284,233 @@ class A11yRestart(unittest.TestCase):
                 self.assertEqual((value["supervised"], value["restarts_used"]), (os.getpid(), 0))
                 with mock.patch.object(guest, "owned_processes", return_value=[]):
                     self.assertEqual(guest.shell_identity()["shells"], [])
+
+
+class A11yFocusSession:
+    """The installed top bar as V-A11Y-FOCUS sees it: a focus fill lit by the
+    gate's keys, cleared by GTK's seconds timer, on a clock each capture
+    advances. `broken` names the one thing that goes wrong."""
+    PILLS = {"Activities": (3, 3, 62, 26), "Date and Time": (570, 3, 140, 26), "System": (1190, 3, 84, 26)}
+    ORIGINAL = 7
+
+    def __init__(self, broken=None, start=100.0, capture=0.04):
+        self.broken, self.now, self.capture = broken, start, capture
+        self.timeout, self.focused, self.lit, self.clears = self.ORIGINAL, None, (), None
+        self.pressed, self.sets, self.shell, self.stalled = [], [], 900, False
+
+    # The lane's clock.
+    def monotonic(self):
+        return self.now
+
+    def sleep(self, seconds):
+        self.now += seconds
+
+    # QMP
+    def keys(self, *names):
+        self.pressed.append(names)
+        if names == ("esc",):
+            self.focused, self.lit = None, ()
+        else:
+            self.focused = {("ctrl", "alt", "tab"): "Activities", ("tab",): "Date and Time",
+                            ("shift", "tab"): "Activities"}[names]
+            self.lit = {"wrong control": ("System",), "two lit": (self.focused, "System"),
+                        "no fill": ()}.get(self.broken, (self.focused,))
+            self.clears = self.expiry(self.now + 0.1)
+        self.now += 0.15
+
+    def expiry(self, shown):
+        """g_timeout_add_seconds: whole seconds, then onto one sub-second
+        phase, a quarter second early at most (GLib g_timeout_set_expiration)."""
+        if self.timeout == 0:
+            return shown + 6 if self.broken == "zero clears" else None
+        seconds = 3 if self.timeout < 0 or self.broken == "ignores the setting" else self.timeout
+        if self.broken == "early":
+            seconds -= 1
+        if self.broken == "never clears":
+            return None
+        due = shown + seconds - 0.3
+        rest = due % 1
+        return due - rest + (1 if rest >= 0.25 else 0) + 0.3
+
+    def tick(self):
+        if self.clears is not None and self.now >= self.clears:
+            if self.lit and self.broken == "focus lost":
+                self.focused = None
+            self.lit = ()
+
+    def frame(self, path):
+        self.cmd("screendump", filename=path, format="png")
+
+    def cmd(self, name, **args):
+        if name != "screendump":
+            return
+        Path(args["filename"]).touch()
+        self.tick()
+        self.shown = self.lit
+        self.now += self.capture
+        if self.broken == "one stall" and not self.stalled and self.timeout == 2 and self.lit:
+            self.now, self.stalled = self.now + 2.2, True
+
+    def read_ppm(self, _path):
+        pixels = bytearray(b"\x5a" * (gates.WIDTH * gates.HEIGHT * 3))
+        pixels[:gates.WIDTH * 32 * 3] = bytes(gates.WIDTH * 32 * 3)
+        level = 71 if self.broken == "open fill" else 43
+        for name, (x, y, w, h) in self.PILLS.items():
+            for row in range(y, y + h):
+                at = (row * gates.WIDTH + x) * 3
+                if name in self.shown:
+                    pixels[at:at + w * 3] = bytes((level,)) * (w * 3)
+                if y + 8 <= row < y + 18:  # the label, which differs in every frame
+                    text = at + (15 + int(self.now * 10) % 8) * 3
+                    pixels[text:text + 90] = b"\xff" * 90
+        return gates.WIDTH, gates.HEIGHT, bytes(pixels)
+
+    # The guest probe.
+    def setting(self, action, value=None):
+        if action == "set":
+            if self.broken == "set fails" and str(value) == "5":
+                return {"gates_error": "RuntimeError: no gsettings"}
+            self.sets.append(int(value))
+            self.timeout = int(value)
+            if self.broken == "shell restarts":
+                self.shell = 901
+        if action == "restore":
+            self.timeout = self.ORIGINAL
+        return {"timeout": self.timeout, **({"gtk": "4.24.1", "property": self.broken != "no property"}
+                                            if action == "get" else {})}
+
+    def nodes(self):
+        self.now += 0.7
+        self.tick()
+        found = []
+        for name, (x, y, w, h) in self.PILLS.items():
+            if name != "Activities":
+                found.append({"role": "button", "name": name, "extents": [x - 3, 0, w + 6, 32], "focused": False})
+            found.append({"role": "toggle button", "name": name, "extents": [x, y, w, h],
+                          "focused": name == self.focused})
+        return found
+
+    def agent(self):
+        return FakeAgent({"gates-state": lambda *_: {"fixtures": {}, "scene": scene()},
+                          "gates-shell": lambda *_: {"shells": [{"pid": self.shell, "start_ticks": 5}],
+                                                     "supervised": self.shell, "restarts_used": 0},
+                          "gates-a11y": lambda *_: {"nodes": self.nodes(), "scene": scene()},
+                          "gates-a11y-focus": self.setting})
+
+
+class A11yFocus(unittest.TestCase):
+    def drive(self, broken=None, **options):
+        session, records = A11yFocusSession(broken, **options), {}
+        fake_time = mock.Mock(time=session.monotonic, monotonic=session.monotonic, sleep=session.sleep)
+        with tempfile.TemporaryDirectory() as out, mock.patch.object(gates, "time", fake_time):
+            g = gates.Gates(session, session.agent(), out,
+                            lambda name, ok, detail: records.__setitem__(name, (ok, detail)), session.read_ppm)
+            g.gate("V-A11Y-FOCUS", g.a11y_focus)
+            saved = json.loads(Path(out, "desktop-gates", "a11y-focus.json").read_text())
+            files = sorted(p.name for p in Path(out, "desktop-gates").glob("a11y-focus-*.png"))
+        return session, records["V-A11Y-FOCUS"], saved, files
+
+    def test_each_timeout_clears_the_fill_live_and_everything_is_put_back(self):
+        # Whatever sub-second phase the toolkit's timer has against the keys.
+        for start in (100.0, 100.15, 100.3, 100.45, 100.6, 100.75, 100.9):
+            with self.subTest(start=start):
+                session, (ok, detail), saved, files = self.drive(start=start)
+                self.assertTrue(ok, detail)
+                self.assertEqual(list(dict.fromkeys(session.sets)), [-1, 2, 5, 0])
+                self.assertEqual(session.pressed[0], ("ctrl", "alt", "tab"))
+                self.assertLessEqual({("tab",), ("shift", "tab")}, set(session.pressed))
+                self.assertEqual((session.timeout, session.focused), (session.ORIGINAL, None))
+                self.assertEqual(session.pressed[-1], ("esc",))
+                self.assertEqual((saved["toolkit"]["gtk"], saved["toolkit"]["property"]), ("4.24.1", True))
+                for label in ("default", "two", "five", "forever"):
+                    for moment in ("before", "lit", "end"):
+                        self.assertIn(f"a11y-focus-{label}-{moment}.png", files)
+
+    def test_each_fault_fails_and_the_setting_and_focus_are_still_put_back(self):
+        for broken, message in {"no property": "gtk-keyboard-focus-visible-timeout",
+                                "early": "cleared too early", "never clears": "never cleared",
+                                "zero clears": "cleared at", "ignores the setting": "2 s",
+                                "wrong control": "System lit", "two lit": "System lit",
+                                "no fill": "showed no focus fill", "open fill": "not the focus fill",
+                                "focus lost": "keyboard focus", "set fails": "no gsettings",
+                                "shell restarts": "restarted"}.items():
+            with self.subTest(broken=broken):
+                session, (ok, detail), _, _ = self.drive(broken)
+                self.assertFalse(ok)
+                self.assertIn(message, detail)
+                self.assertEqual((session.timeout, session.focused, session.lit), (session.ORIGINAL, None, ()))
+                self.assertEqual(session.pressed[-1], ("esc",))
+
+    def test_a_missing_property_is_refused_before_any_timing(self):
+        session, (ok, _), _, _ = self.drive("no property")
+        self.assertFalse(ok)
+        self.assertEqual((session.sets, session.pressed), ([], [("esc",)]))
+
+    def test_a_slow_capture_is_timed_again_not_judged(self):
+        session, (ok, detail), saved, _ = self.drive("one stall")
+        self.assertTrue(session.stalled)
+        self.assertTrue(ok, detail)
+        self.assertGreater(len([run for run in saved["runs"] if run["case"] == "two"]), 1)
+        _, (ok, detail), _, _ = self.drive(capture=0.4)
+        self.assertFalse(ok)
+        self.assertIn("too slow", detail)
+
+    def test_two_three_and_five_seconds_cannot_be_confused(self):
+        def run(cleared, step=0.05):
+            samples, now = [], 10.15
+            while now < 10 + cleared + 0.2:
+                lit = 10.1 <= now < 10.1 + cleared
+                samples.append({"start": now, "end": now + step,
+                                "levels": {"Activities": [float(lit)] * 3, "System": [0.0] * 3}})
+                now += step
+            return {"target": "Activities", "key": 10.0, "samples": samples}
+        for real in (2, 3, 5):
+            for judged in (2, 3, 5):
+                for drift in (-0.25, 0, 0.25, 0.5, 0.75):
+                    with self.subTest(real=real, judged=judged, drift=drift):
+                        verdict, _, _ = gates.focus_verdict(run(real + drift), judged)
+                        if real != judged:
+                            self.assertNotEqual(verdict, "pass")
+                        else:
+                            self.assertNotEqual(verdict, "fail")
+            self.assertEqual(gates.focus_verdict(run(real + 0.25), real)[0], "pass")
+
+    def test_the_gate_follows_the_restart_gate_and_the_guest_probe_serves_it(self):
+        index = gates.GATES.index("V-A11Y-FOCUS")
+        self.assertEqual(gates.GATES[index - 1], "V-A11Y-RESTART")
+        self.assertLess(gates.__doc__.index("V-A11Y-RESTART "), gates.__doc__.index("V-A11Y-FOCUS "))
+        source = (ROOT / "scripts" / "lib" / "vm_desktop_gates.py").read_text()
+        self.assertRegex(source, r'gates\.gate\("V-A11Y-RESTART", gates\.a11y_restart\)\n'
+                                 r' +gates\.gate\("V-A11Y-FOCUS", gates\.a11y_focus\)')
+        guest = (ROOT / "packaging" / "marlin" / "vm-lane" / "tuna-vm-desktop-gates").read_text()
+        self.assertIn('action == "gates-a11y-focus"', guest)
+
+    def test_the_guest_sets_only_the_gates_values_and_the_original(self):
+        guest, stored, writes = load_guest(), ["12"], []
+
+        def call_user(*command, timeout=15):
+            if "--gtk-focus-property" in command:
+                return json.dumps({"gtk": "4.24.1", "property": True})
+            self.assertEqual(command[0], "gsettings")
+            self.assertEqual(command[2:4], ("org.gnome.desktop.a11y.interface", "keyboard-focus-visible-timeout"))
+            if command[1] == "set":
+                writes.append(command[4])
+                stored[0] = command[4]
+            return stored[0]
+        with tempfile.TemporaryDirectory() as out, mock.patch.object(guest, "call_user", call_user), \
+                mock.patch.object(guest, "FOCUS_SAVED", Path(out, "saved")):
+            with self.assertRaises(ValueError):
+                guest.a11y_focus("set", "2")  # nothing saved to go back to
+            self.assertEqual(guest.a11y_focus("get"), {"timeout": 12, "gtk": "4.24.1", "property": True})
+            for value in ("-1", "2", "5", "0"):
+                self.assertEqual(guest.a11y_focus("set", value), {"timeout": int(value)})
+            for args in (("set",), ("set", "3"), ("set", "12"), ("set", "2; id"), ("get", "2"),
+                         ("restore", "2"), ("reset",)):
+                with self.subTest(args), self.assertRaises(ValueError):
+                    guest.a11y_focus(*args)
+            self.assertEqual(guest.a11y_focus("restore"), {"timeout": 12})
+            self.assertFalse(Path(out, "saved").exists())
+        self.assertEqual(writes, ["-1", "2", "5", "0", "12"])
 
 
 HUNG_APP = "org.tuna.VmGates.nab.hung"
