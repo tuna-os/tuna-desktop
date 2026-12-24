@@ -142,6 +142,7 @@ mod gradia;
 mod grid_animation;
 mod grid_pager;
 mod group_animation;
+mod high_contrast;
 mod hotplug_sniffer;
 mod i18n;
 mod ibus_panel;
@@ -3278,6 +3279,7 @@ fn build(app: &adw::Application) {
             &provider,
             gtk::STYLE_PROVIDER_PRIORITY_APPLICATION,
         );
+        high_contrast::install(&display, settings(A11Y_INTERFACE_SCHEMA));
         // GNOME Shell's bundled icons (dark-mode, screenshooter...).
         register_resource(bundled_resource!("icons.gresource")).ok();
         gtk::IconTheme::for_display(&display).add_resource_path("/org/tuna/Shell/icons");
