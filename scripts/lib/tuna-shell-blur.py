@@ -5,7 +5,7 @@ Usage: tuna-shell-blur.py OUT
 
 OUT holds shell-<step>.png and shell-<step>.json for the steps off,
 off-overview, on, overview, near, on-again, parts, parts-menu and off-again
-(run-shell.sh), plus datemenu, banner, banner-off, dialog, dialog-off,
+(run-shell.sh), plus overview-style-light, overview-style-dark, overview-style-off, datemenu, banner, banner-off, dialog, dialog-off,
 screenshot, screenshot-off, resize, resize-off, static-plain, live-plain,
 live-window, static-window, power-saver,
 power-saver-key-off, power-saver-over, osk, osk-off, osk-disabled, lock,
@@ -69,6 +69,11 @@ Appends to OUT/assertions.txt and writes OUT/shell-report.json:
                       text at 4.5:1; blur-keyboard false, and disabling the
                       whole blur live, each remove the region and leave the
                       keyboard showing, opaque
+  G-SHELL-BLUR-OVERVIEW-STYLE
+                      in the open overview Blur my Shell's style-components
+                      draws the search entry light (0) or dark (1), with
+                      text at 4.5:1, and override-overview-component-style
+                      false restores GNOME's opaque entry
   G-SHELL-BLUR-LIVE   disabled live, the region goes and the bar is opaque
   G-SHELL-BLUR-LOCK   with the blur on and no pipelines the lock screen is
                       GNOME 51's (the stripes blurred, at 0.65); a lockscreen
@@ -125,7 +130,8 @@ def mean_step(image, columns, rows):
 # White text needs a backdrop of at most this relative luminance for 4.5:1
 # ((1 + .05) / (Y + .05)); the sRGB value of that luminance is the cap.
 TEXT_CONTRAST = 4.5
-EXTRA = ("on-again", "datemenu", "banner", "banner-off", "parts", "parts-menu",
+EXTRA = ("on-again", "overview-style-light", "overview-style-dark", "overview-style-off",
+         "datemenu", "banner", "banner-off", "parts", "parts-menu",
          "dialog", "dialog-off", "screenshot", "screenshot-off",
          "resize", "resize-off", "static-plain", "live-plain", "live-window", "static-window",
          "power-saver", "power-saver-key-off", "power-saver-over", "osk", "osk-off", "osk-disabled",
@@ -569,6 +575,37 @@ def judge_lock_effects(before_meta, effects_meta, after_meta, before, tinted, af
     return ok, report, text
 
 
+# The overview's search entry with GNOME's own #404045, as greyscale, and
+# the light style's #222226 text.
+ENTRY_GREY, DARK_TEXT_GREY = 65, 34
+
+
+def judge_overview_style(metas, images):
+    """G-SHELL-BLUR-OVERVIEW-STYLE: (passed, report, text) from the
+    overview-style-light, -dark and -off layers and frames. The median grey
+    of the search entry's surface is its fill: its text is a few pixels."""
+    found = [[layer for layer in meta["layers"] if layer["namespace"] == "tuna-shell-overview"]
+             for meta in metas]
+    if not all(len(layers) == 1 for layers in found):
+        return False, {"shown": [len(layers) for layers in found]}, \
+            "the overview's search entry is missing from a capture"
+    greys = [region_stats(image, [layers[0]["rect"]])[1] for layers, image in zip(found, images)]
+    if None in greys:
+        return False, {"median_grey": greys}, "the overview's search entry has no pixels"
+    light, dark, off = greys
+    white_on_dark = 1.05 / (luminance(dark) + 0.05)
+    dark_on_light = (luminance(light) + 0.05) / (luminance(DARK_TEXT_GREY) + 0.05)
+    report = {"median_grey": dict(zip(("light", "dark", "off"), greys)),
+              "white_on_dark": white_on_dark, "dark_on_light": dark_on_light}
+    ok = light - dark >= 64 and abs(off - ENTRY_GREY) <= 3 \
+        and white_on_dark >= TEXT_CONTRAST and dark_on_light >= TEXT_CONTRAST
+    text = (f"in the open overview style-components 0 draws the search entry light (median grey "
+            f"{light}, dark text at {round(dark_on_light, 1)}:1) and 1 dark ({dark}, white text at "
+            f"{round(white_on_dark, 1)}:1), and override-overview-component-style false restores "
+            f"GNOME's opaque #404045 ({off})")
+    return ok, report, text
+
+
 def main():
     out = Path(sys.argv[1])
     meta = {step: json.loads((out / f"shell-{step}.json").read_text()) for step in STEPS}
@@ -752,6 +789,10 @@ def main():
         extra_img["osk"], extra_img["osk-off"], extra_img["osk-disabled"],
         extra_img["on-again"])
     verdict("G-SHELL-BLUR-OSK", osk_ok, osk_text)
+    style_steps = ("overview-style-light", "overview-style-dark", "overview-style-off")
+    style_ok, report["overview_style"], style_text = judge_overview_style(
+        [extra_meta[step] for step in style_steps], [extra_img[step] for step in style_steps])
+    verdict("G-SHELL-BLUR-OVERVIEW-STYLE", style_ok, style_text)
     lock_ok, report["lock"], lock_text = judge_lock(
         extra_meta["lock"], extra_meta["lock-pipeline"], extra_meta["lock-off"],
         extra_img["lock"], extra_img["lock-pipeline"], extra_img["lock-off"],

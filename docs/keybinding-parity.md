@@ -145,10 +145,10 @@ runs, without writing GNOME's keys, so it needs no restore.
 | `move-to-corner-nw` | — |  | Grabbed, GNOME behaviour | proof:G-WM-KEYS-PLACE, cargo:partial_maximize_and_move_to_place_use_the_work_area |
 | `move-to-corner-se` | — |  | Grabbed, GNOME behaviour | proof:G-WM-KEYS-PLACE, cargo:partial_maximize_and_move_to_place_use_the_work_area |
 | `move-to-corner-sw` | — |  | Grabbed, GNOME behaviour | proof:G-WM-KEYS-PLACE, cargo:partial_maximize_and_move_to_place_use_the_work_area |
-| `move-to-monitor-down` | `<Super><Shift>Down` |  | Grabbed, GNOME behaviour | proof:D-WM-KEYS-MONITOR (no-output no-op only), cargo:move_to_monitor_follows_the_neighbouring_output |
+| `move-to-monitor-down` | `<Super><Shift>Down` |  | Grabbed, GNOME behaviour | proof:D-WM-KEYS-MONITOR-STACKED, cargo:move_to_monitor_follows_vertically_stacked_outputs |
 | `move-to-monitor-left` | `<Super><Shift>Left` |  | Grabbed, GNOME behaviour | proof:D-WM-KEYS-MONITOR, cargo:move_to_monitor_follows_the_neighbouring_output |
 | `move-to-monitor-right` | `<Super><Shift>Right` |  | Grabbed, GNOME behaviour | proof:D-WM-KEYS-MONITOR, cargo:move_to_monitor_follows_the_neighbouring_output |
-| `move-to-monitor-up` | `<Super><Shift>Up` |  | Grabbed, GNOME behaviour | proof:D-WM-KEYS-MONITOR (no-output no-op only), cargo:move_to_monitor_follows_the_neighbouring_output |
+| `move-to-monitor-up` | `<Super><Shift>Up` |  | Grabbed, GNOME behaviour | proof:D-WM-KEYS-MONITOR-STACKED, cargo:move_to_monitor_follows_vertically_stacked_outputs |
 | `move-to-side-e` | — |  | Grabbed, GNOME behaviour | proof:G-WM-KEYS-PLACE, cargo:partial_maximize_and_move_to_place_use_the_work_area |
 | `move-to-side-n` | — |  | Grabbed, GNOME behaviour | proof:G-WM-KEYS-PLACE, cargo:partial_maximize_and_move_to_place_use_the_work_area |
 | `move-to-side-s` | — |  | Grabbed, GNOME behaviour | proof:G-WM-KEYS-PLACE, cargo:partial_maximize_and_move_to_place_use_the_work_area |
