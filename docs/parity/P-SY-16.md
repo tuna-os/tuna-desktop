@@ -18,3 +18,4 @@ The shell ends with `SHELL_RESTART_EXIT_CODE` (75, `tuna-shell-control`);
 the compositor's supervisor (`crates/compositor/src/supervise.rs`) respawns it at once without backoff or crash budget, unless it asks within 10 s of starting (then it counts as a crash).
 Windows and clients stay connected;
 only the shell's surfaces return.
+While parental session limits are on, `r` and `restart` are disabled and run as ordinary command lines ([P-ST-15](P-ST-15.md)).

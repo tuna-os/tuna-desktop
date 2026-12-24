@@ -23,7 +23,7 @@ sat in state `D` between frames, libinput reported event processing lagging
 by 275 to 431 ms, and the owner saw the mouse "frozen frequently". Mutter
 moves its cursor plane from a KMS thread and keeps moving through such stalls.
 
-Before this change `main` had the composited cursor and two preparations:
+Before this decision `main` had the composited cursor and two preparations:
 `drm::cursor_thread::SharedPointer`, a position mirror a second thread can
 advance, and `Runtime::sync_drm_pointer`, which hands the DRM backend the
 authoritative position and whether a lock, constraint or capture owns the
@@ -38,7 +38,7 @@ cursor ioctls (`set_cursor2`, falling back to `set_cursor`, and
 thread can issue them without sharing Smithay's atomic surface state.
 `set_cursor2` also carries the hotspot that virtual GPUs need.
 
-**Input.** The input thread will own the libinput context. It moves the plane
+**Input.** The input thread owns the libinput context. It moves the plane
 and forwards every event to the main loop. A main loop that only fed deltas
 to a cursor thread would still have to read them, and so could not survive its
 own stall. The [amendment](#amendment-2026-12-23-the-thread-boundary) says where
@@ -51,6 +51,8 @@ the thread's boundary runs.
   between resyncs.
 - While the session is locked, a pointer constraint applies or input is
   captured, motion goes back to the main loop.
+- The main loop catching up never pulls the cursor back and never counts a
+  motion twice ([as built](#as-built-in-the-second-part-of-b2)).
 - The composited cursor is the fallback for whatever the plane cannot show:
   client cursor surfaces, animated or enlarged cursors, the magnifier, HDR,
   a tint in the shader, the lock screen, a scale other than 1, rotation,
@@ -65,8 +67,8 @@ the thread's boundary runs.
 
 - (a) The plane behind the flag, moved from the main loop
   (`crates/compositor/src/drm/cursor_plane.rs`). This is step 1 of #1045: a
-  pointer move is a plane update, not a repaint and page flip. It does **not**
-  yet survive a main-loop stall.
+  pointer move is a plane update, not a repaint and page flip. Done. By
+  itself it does not survive a main-loop stall.
 - (b) The input and cursor thread, behind the same flag, in two steps:
   - (b1) Convert libinput events and device handling to owned data at the DRM
     backend's boundary, still on the main loop, with no behaviour change.
@@ -83,21 +85,20 @@ the thread's boundary runs.
       tool settings are `DeviceCommand`s too, so
       `crates/compositor/src/drm/tablet.rs` holds no libinput handle and
       `SourceEvent` is `Send`.
-  - (b2) The thread itself, behind `TUNA_HW_CURSOR=1`, in two parts:
+  - (b2) The thread itself, behind `TUNA_HW_CURSOR=1`, in two parts. Done:
     - The thread owns the libinput context and sends the main loop its
-      events. Done (`crates/compositor/src/drm/input_thread.rs`,
+      events (`crates/compositor/src/drm/input_thread.rs`,
       `D-INPUT-THREAD`). The live-state readback (`input_device_states` and
       the tablet calibration in the state file) comes from snapshots the
       thread sends. Unset, libinput stays on the main loop as before.
-    - Left: the thread moves the plane through `SharedPointer` and leaves
-      motion to the main loop while that is constrained. `D-CURSOR-STALL`
-      replaces the control gate of (c). Until then the cursor still freezes
-      with the main loop.
+    - The thread moves the plane through `SharedPointer`
+      (`crates/compositor/src/drm/cursor_thread.rs`) and leaves motion to
+      the main loop while that is constrained.
 - (c) A test hook that stalls the main loop, and a vkms proof that the plane
   follows injected motion during the stall. Done: the hook
-  (`TUNA_PROOF_STALL_FILE`) and `D-CURSOR-STALL-CONTROL`, which shows that the
-  plane freezes today. The proof itself, `D-CURSOR-STALL`, comes with the
-  rest of (b2).
+  (`TUNA_PROOF_STALL_FILE`) and `D-CURSOR-STALL`. Before the thread moved the
+  plane, a control gate in its place showed the plane frozen in the same
+  measurement.
 - (d) On by default, once the performance, pointer and lock lanes show no
   regression and the cursor stays responsive on a physical device under
   memory pressure.
@@ -147,6 +148,40 @@ As built in the first part of (b2):
   libinput state of every device present. The main loop keeps the latest, and
   its message wakes the loop, which rewrites the state file.
 
+### As built in the second part of (b2)
+
+- **Queue.** The thread is ahead of the main loop by the motion still in the
+  channel. Before it sends a batch it records each relative motion's
+  accelerated delta in a queue in `SharedPointer`, and the main loop takes
+  one entry off for each motion record it receives. The plane belongs at the
+  main loop's position plus the queued deltas, each clamped to the outputs as
+  the main loop clamps it. A resync therefore neither rewinds the cursor nor
+  counts a motion twice, and once the queue is empty both sides agree.
+  The entry's delta moves into the main loop's position as it is taken, so
+  the plane also holds between taking it and the resync.
+- **Barrier.** Only the main loop can map an absolute motion. It is recorded
+  as a barrier: the plane stops there until the main loop has its position.
+- **Constrained.** While a constraint, the lock screen or a capture applies,
+  the thread still records but moves nothing, and the plane is at the main
+  loop's position alone.
+- **One critical section.** Working out the position and issuing the move is
+  one critical section for both threads, or an older position could
+  overwrite a newer one. The cursor ioctls are the only I/O under that lock.
+  Image uploads, logging and channel sends stay outside it. Either thread can
+  so wait for the other's cursor ioctl, but not for anything else.
+- **Armed planes only.** What the plane shows is still decided on the main
+  loop. The thread moves a plane only between a successful show and the
+  moment the main loop starts to take it away: hidden, retired for the
+  composited cursor, reset for a mode change, a switched-off or removed
+  output, or a VT switch.
+- **Edge clamp.** A pointer that leaves its output during a stall holds the
+  plane at that output's edge. The main loop moves the pointer to the other
+  output when it runs, so the cursor never disappears meanwhile.
+- **Errors.** A move the kernel refuses disarms the plane and is left for the
+  main loop, which treats it as its own: a lost VT is no refusal, anything
+  else falls back to the composited cursor for good. The thread goes on
+  reading input.
+
 ## Alternatives
 
 - **Atomic cursor commits from a second thread.** The modern interface, but
@@ -164,9 +199,9 @@ As built in the first part of (b2):
 
 ## Consequences
 
-- Some drivers may block a legacy cursor call behind a pending commit. On the
-  main loop that would stall a frame, which is one reason the calls later
-  move to the thread and the flag starts off.
+- Some drivers may block a legacy cursor call behind a pending commit. The
+  main loop waits for such a call too, its own or the thread's, which can
+  delay a frame. That is one reason the flag starts off.
 - The cursor is no longer in the scanout framebuffer when the plane is in
   use, so a `kmsgrab` of the primary plane shows no pointer. Screenshots and
   casts draw their own cursor and do not change.
@@ -180,9 +215,14 @@ As built in the first part of (b2):
   hide) and VT loss.
 - `D-CURSOR-PLANE` in `scripts/tuna-drm-smoke`: the kernel's debugfs state on
   vkms shows the cursor plane with a framebuffer, following injected motion.
-- `D-CURSOR-STALL-CONTROL` in the same session: with the main loop held for
-  3 s the kernel's plane does not follow injected motion, and it reaches the
-  exact position afterwards. It is the control, not the stall proof.
+- `D-CURSOR-STALL` in the same session: with the main loop held for 3 s the
+  kernel's plane follows injected motion exactly, and the pointer and the
+  plane are at that same position afterwards.
+- Unit tests in `crates/compositor/src/drm/cursor_plane.rs` and
+  `cursor_thread.rs`, on a kernel double: the plane follows while the main
+  side does nothing, a main loop that is behind does not pull it back, edges,
+  constraints, barriers, disarmed planes, both kinds of refused move, and the
+  edge clamp.
 - Unit tests in `crates/compositor/src/drm/input_event.rs` and `touch.rs`:
   records give the same manager inputs as the libinput events did. The
   drm-smoke input gates run the conversion on real libinput events.
@@ -211,5 +251,4 @@ As built in the first part of (b2):
 - `D-INPUT-THREAD` in `scripts/tuna-drm-smoke`: with the flag a `tuna-input`
   thread exists, and a live mouse key, an unplug and a replug reach libinput
   and its readback through it. Without the flag there is no such thread.
-- Open: the rest of slice (b2) with `D-CURSOR-STALL`, and (d), including the
-  physical-device check.
+- Open: (d), including the check on a physical device under memory pressure.
