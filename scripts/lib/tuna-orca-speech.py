@@ -14,6 +14,10 @@ Usage:
       word or letter by letter.
   tuna-orca-speech.py count LOG MARK LINE
       Print how many lines spoken after "=== MARK" are exactly LINE.
+  tuna-orca-speech.py one-of LOG MARK TIMEOUT NAME...
+      Wait up to TIMEOUT seconds until Orca spoke a line that is exactly
+      one of NAME after "=== MARK", and print that name. Exits 1, printing
+      the section, when none comes or when two different ones were spoken.
   tuna-orca-speech.py week-later LOG MARK LATER YYYY-MM-DD
       Exit 1 unless Orca spoke one two-digit day number after "=== MARK",
       one of the last seven days of the month before YYYY-MM-DD's (where
@@ -98,6 +102,23 @@ def expect(log, mark, timeout, wanted):
         if time.monotonic() >= deadline:
             print(f"after '{mark}' Orca never said {wanted}; it said:", file=sys.stderr)
             for line in spoken or []:
+                print(f"  {line}", file=sys.stderr)
+            return 1
+        time.sleep(0.2)
+
+
+def one_of(log, mark, timeout, names):
+    deadline = time.monotonic() + float(timeout)
+    while True:
+        spoken = section(read(log), mark) or []
+        found = [name for name in names if name in spoken]
+        if len(found) == 1:
+            print(found[0])
+            return 0
+        if found or time.monotonic() >= deadline:
+            print(f"after '{mark}' Orca said {found or 'none'} of {names}, not one; it said:",
+                  file=sys.stderr)
+            for line in spoken:
                 print(f"  {line}", file=sys.stderr)
             return 1
         time.sleep(0.2)
@@ -195,6 +216,8 @@ def main(argv):
         spoken = section(read(argv[2]), argv[3]) or []
         print(sum(1 for line in spoken if line == argv[4]))
         return 0
+    if len(argv) >= 6 and argv[1] == "one-of":
+        return one_of(argv[2], argv[3], argv[4], argv[5:])
     if len(argv) == 6 and argv[1] == "week-later":
         return week_later(argv[2], argv[3], argv[4], argv[5])
     if len(argv) >= 4 and argv[1] == "report":

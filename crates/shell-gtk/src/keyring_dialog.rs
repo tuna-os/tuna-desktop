@@ -38,6 +38,14 @@ pub enum Event {
 pub const MISMATCH: &str = "Passwords do not match";
 pub const BLANK: &str = "Password cannot be blank";
 
+/// The card's width, its 24 px padding on each side included.
+const CARD_WIDTH: i32 = 459;
+/// Between the card's parts: header, fields and buttons.
+const SPACING: i32 = 18;
+/// Between the entries, and down to the warning.
+const FIELD_SPACING: i32 = 8;
+const BUTTON_SPACING: i32 = 12;
+
 /// `shell_keyring_prompt_complete`'s checks on a new password: the two
 /// entries match; with `GNOME_KEYRING_PARANOID` set it is not blank.
 /// GNOME's own test there refuses every new password in paranoid mode,
@@ -77,12 +85,13 @@ pub struct KeyringDialog {
     on_event: Rc<dyn Fn(Event)>,
 }
 
-fn entry(hint: &str) -> gtk::PasswordEntry {
+/// An entry that assistive technology calls `name`; like GNOME's it shows no
+/// placeholder.
+fn entry(name: &str) -> gtk::PasswordEntry {
     let entry = gtk::PasswordEntry::new();
     entry.add_css_class("prompt-dialog-password-entry");
     entry.set_halign(gtk::Align::Center);
-    entry.set_property("placeholder-text", hint);
-    entry.update_property(&[gtk::accessible::Property::Label(hint)]);
+    entry.update_property(&[gtk::accessible::Property::Label(name)]);
     crate::lockdown::bind_password_entry(&entry);
     entry
 }
@@ -114,22 +123,22 @@ impl KeyringDialog {
         window.set_exclusive_zone(-1);
         window.set_keyboard_mode(KeyboardMode::Exclusive);
 
-        let card = gtk::Box::new(gtk::Orientation::Vertical, 18);
+        let card = gtk::Box::new(gtk::Orientation::Vertical, SPACING);
         card.add_css_class("modal-dialog");
         card.add_css_class("prompt-dialog");
         card.set_halign(gtk::Align::Center);
         card.set_valign(gtk::Align::Center);
-        card.set_size_request(411, -1);
-        let content = gtk::Box::new(gtk::Orientation::Vertical, 18);
+        card.set_size_request(CARD_WIDTH, -1);
+        let content = gtk::Box::new(gtk::Orientation::Vertical, SPACING);
         content.add_css_class("modal-dialog-content-box");
-        let header = gtk::Box::new(gtk::Orientation::Vertical, 18);
+        let header = gtk::Box::new(gtk::Orientation::Vertical, SPACING);
         let message = heading("message-dialog-title");
         let description = heading("message-dialog-description");
         header.append(&message);
         header.append(&description);
         content.append(&header);
 
-        let fields = gtk::Box::new(gtk::Orientation::Vertical, 6);
+        let fields = gtk::Box::new(gtk::Orientation::Vertical, FIELD_SPACING);
         fields.add_css_class("prompt-dialog-password-layout");
         let password = entry("Password");
         let password_wiggle = crate::lock_wiggle::Wiggle::new(&password);
@@ -147,7 +156,7 @@ impl KeyringDialog {
         content.append(&choice);
         card.append(&content);
 
-        let buttons = gtk::Box::new(gtk::Orientation::Horizontal, 12);
+        let buttons = gtk::Box::new(gtk::Orientation::Horizontal, BUTTON_SPACING);
         buttons.add_css_class("modal-dialog-button-box");
         buttons.set_homogeneous(true);
         let cancel = gtk::Button::with_label("Cancel");
@@ -334,6 +343,7 @@ impl KeyringDialog {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::close_dialog::tests::{css, px};
 
     #[test]
     fn a_new_password_must_be_typed_twice_the_same() {
@@ -347,5 +357,220 @@ mod tests {
         assert_eq!(check_new_password("", "", true), Err(BLANK));
         assert_eq!(check_new_password("x", "x", true), Ok(()));
         assert_eq!(check_new_password("x", "", true), Err(MISMATCH));
+    }
+
+    /// GNOME 51's own dialog, as `scripts/tuna-gnome-reference
+    /// --keyring-prompt` recorded it.
+    fn gnome(state: &str) -> serde_json::Value {
+        let reference: serde_json::Value = serde_json::from_str(include_str!(
+            "../../../tests/gnome-reference/keyring-prompt-reference.json"
+        ))
+        .expect("the reference parses");
+        reference["states"][state].clone()
+    }
+
+    fn rect(actor: &serde_json::Value) -> [i64; 4] {
+        [0, 1, 2, 3].map(|i| actor["rect"][i].as_i64().expect("a rectangle"))
+    }
+
+    const ENTRY: &str = ".tuna-keyring-prompt entry.prompt-dialog-password-entry";
+
+    #[test]
+    fn the_layout_adds_up_to_gnomes_keyring_dialog() {
+        let [card_width, spacing, field_spacing, button_spacing] =
+            [CARD_WIDTH, SPACING, FIELD_SPACING, BUTTON_SPACING].map(i64::from);
+        let padding = px(".tuna-close-dialog .modal-dialog", "padding")[0];
+        let top = px(
+            ".tuna-close-dialog .modal-dialog-content-box",
+            "padding-top",
+        )[0];
+        let button_top = px(".tuna-close-dialog .modal-dialog-button-box", "padding-top")[0];
+        let button = ".tuna-close-dialog .modal-dialog-button";
+        let button_height = px(button, "min-height")[0] + 2 * px(button, "padding")[0];
+        let entry_padding = px(".tuna-polkit entry.prompt-dialog-password-entry", "padding");
+        let entry_height = px(
+            ".tuna-polkit entry.prompt-dialog-password-entry",
+            "min-height",
+        )[0] + 2 * entry_padding[0];
+        let warning_margin = px(".tuna-polkit .prompt-dialog-info-label", "margin")[0];
+
+        for state in ["25-keyring-unlock", "25b-keyring-wrong", "25c-keyring-new"] {
+            let gnome = gnome(state);
+            let [card, title, description, warning] =
+                ["card", "title", "description", "warning"].map(|part| rect(&gnome[part]));
+            let entries: Vec<_> = gnome["entries"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(rect)
+                .collect();
+            let [cancel, ok] = [0, 1].map(|i| rect(&gnome["buttons"][i]));
+
+            // Across: the card, its padded content and two equal buttons in it.
+            assert_eq!(card_width, card[2], "{state}");
+            assert_eq!(card_width - 2 * padding, title[2], "{state}");
+            assert_eq!(button_spacing, ok[0] - cancel[0] - cancel[2], "{state}");
+            // Down: each gap, then the whole card.
+            assert_eq!(padding + top, title[1] - card[1], "{state}");
+            assert_eq!(spacing, description[1] - title[1] - title[3], "{state}");
+            assert_eq!(
+                spacing,
+                entries[0][1] - description[1] - description[3],
+                "{state}"
+            );
+            for entry in &entries {
+                assert_eq!(px(ENTRY, "min-width")[0] + 2 * entry_padding[1], entry[2]);
+                assert_eq!(entry_height, entry[3], "{state}");
+            }
+            for pair in entries.windows(2) {
+                assert_eq!(field_spacing, pair[1][1] - pair[0][1] - pair[0][3]);
+            }
+            let last = entries.last().unwrap();
+            assert_eq!(
+                field_spacing + warning_margin,
+                warning[1] - last[1] - last[3],
+                "{state}"
+            );
+            assert_eq!(
+                warning_margin + spacing + button_top,
+                cancel[1] - warning[1] - warning[3],
+                "{state}"
+            );
+            assert_eq!([button_height; 2], [cancel[3], ok[3]], "{state}");
+            assert_eq!(
+                button_height + padding,
+                card[1] + card[3] - cancel[1],
+                "{state}"
+            );
+        }
+    }
+
+    /// A style.css colour, `#rrggbb` or `rgba(r, g, b, a)`, as the reference
+    /// writes it: `#rrggbbaa`.
+    fn clutter_colour(css: &str) -> String {
+        let Some(rgba) = css.strip_prefix("rgba(") else {
+            return format!("{css}ff");
+        };
+        let parts: Vec<f64> = rgba
+            .trim_end_matches(')')
+            .split(", ")
+            .map(|part| part.parse().unwrap())
+            .collect();
+        let [r, g, b, a] = parts.try_into().expect("four parts");
+        format!(
+            "#{:02x}{:02x}{:02x}{:02x}",
+            r as u8,
+            g as u8,
+            b as u8,
+            (a * 255.0).round() as u8
+        )
+    }
+
+    #[test]
+    fn the_entries_have_gnomes_colours() {
+        let gnome = gnome("25c-keyring-new");
+        let icon = format!("{ENTRY} > image");
+        for (i, selector) in [format!("{ENTRY}:focus-within"), ENTRY.to_owned()]
+            .iter()
+            .enumerate()
+        {
+            let entry = &gnome["entries"][i];
+            for (property, key) in [("background-color", "background_color"), ("color", "color")] {
+                assert_eq!(
+                    clutter_colour(css(selector, property)),
+                    entry[key].as_str().unwrap(),
+                    "{selector} {property}"
+                );
+            }
+            // The peek icon has its entry's colour, undimmed.
+            assert_eq!(gnome["peek_icons"][i]["color"], entry["color"]);
+        }
+        assert_eq!(css(&icon, "opacity"), "1");
+    }
+
+    /// GNOME draws the 16 px peek icon in the middle of a 24 px box that ends
+    /// at the entry's padding.
+    #[test]
+    fn the_peek_icon_and_button_corners_are_gnomes() {
+        let padding = px(".tuna-polkit entry.prompt-dialog-password-entry", "padding")[1];
+        let margin = px(&format!("{ENTRY} > image"), "margin-right")[0];
+        for state in ["25-keyring-unlock", "25b-keyring-wrong", "25c-keyring-new"] {
+            let gnome = gnome(state);
+            let icons = gnome["peek_icons"].as_array().unwrap();
+            assert!(!icons.is_empty());
+            for (icon, entry) in icons.iter().zip(gnome["entries"].as_array().unwrap()) {
+                let (icon, entry) = (rect(icon), rect(entry));
+                assert_eq!(padding, entry[0] + entry[2] - icon[0] - icon[2], "{state}");
+                assert_eq!(margin, (icon[2] - ICON_SIZE) / 2, "{state}");
+            }
+        }
+        // As drawn in GNOME's frames; the reference records no radii.
+        assert_eq!(
+            css(".tuna-keyring-prompt .modal-dialog-button", "border-radius"),
+            "12px"
+        );
+    }
+
+    const ICON_SIZE: i64 = 16;
+
+    /// The dialog itself, laid out by GTK: its entries show no placeholder and
+    /// have GNOME's size, with the peek icon where GNOME draws it. The
+    /// gtk-shell job runs this alone under private Xvfb with
+    /// `TUNA_REQUIRE_KEYRING_DIALOG_GTK=1`, as libadwaita::init() takes the
+    /// default main context for good, and requires its pass marker; anywhere
+    /// else it skips.
+    #[test]
+    fn actual_gtk_entries_show_what_gnomes_do() {
+        if std::env::var("TUNA_REQUIRE_KEYRING_DIALOG_GTK").as_deref() != Ok("1") {
+            eprintln!("skipping actual_gtk_entries_show_what_gnomes_do: needs TUNA_REQUIRE_KEYRING_DIALOG_GTK=1");
+            return;
+        }
+        assert!(std::env::var_os("WAYLAND_DISPLAY").is_none());
+        libadwaita::init().expect("actual GTK display required");
+        let css = gtk::CssProvider::new();
+        css.load_from_string(include_str!("style.css"));
+        gtk::style_context_add_provider_for_display(
+            &gdk::Display::default().unwrap(),
+            &css,
+            gtk::STYLE_PROVIDER_PRIORITY_APPLICATION,
+        );
+        let app = gtk::Application::new(None::<&str>, gtk::gio::ApplicationFlags::NON_UNIQUE);
+        app.register(gtk::gio::Cancellable::NONE).unwrap();
+        let dialog = KeyringDialog::new(&app, Rc::new(|_| {}));
+        dialog.show(&View {
+            kind: Kind::Password,
+            props: crate::keyring_prompter::Props {
+                message: "Choose password for new keyring".to_owned(),
+                password_new: true,
+                ..Default::default()
+            },
+        });
+        let end = std::time::Instant::now() + std::time::Duration::from_secs(1);
+        while std::time::Instant::now() < end {
+            glib::MainContext::default().iteration(false);
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+
+        let gnome = gnome("25c-keyring-new");
+        for (i, entry) in [&dialog.password, &dialog.confirm].into_iter().enumerate() {
+            let placeholder = entry.placeholder_text().unwrap_or_default();
+            assert_eq!(placeholder, "", "a placeholder");
+            let want = rect(&gnome["entries"][i]);
+            let size = entry.compute_bounds(&dialog.window).expect("a drawn entry");
+            assert_eq!(
+                [size.width(), size.height()].map(f64::from),
+                [want[2], want[3]].map(|v| v as f64)
+            );
+            let icon = std::iter::successors(entry.first_child(), |child| child.next_sibling())
+                .filter(|child| child.is_visible() && child.is::<gtk::Image>())
+                .last()
+                .expect("a peek icon");
+            let drawn = icon.compute_bounds(&dialog.window).expect("a drawn icon");
+            let from_right = f64::from(size.x() + size.width() - drawn.x() - drawn.width() / 2.0);
+            let peek = rect(&gnome["peek_icons"][i]);
+            let gnomes = (want[0] + want[2] - peek[0]) as f64 - peek[2] as f64 / 2.0;
+            assert_eq!(from_right, gnomes, "the peek icon's middle");
+        }
+        println!("KEYRING-DIALOG-ENTRIES pass the keyring dialog's two entries show no placeholder and have GNOME 51's size, with the peek icon where GNOME draws it");
     }
 }

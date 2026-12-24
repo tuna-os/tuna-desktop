@@ -32,6 +32,7 @@ use tuna_shell_control::{AuthEvent, AuthService};
 use crate::grid_animation::Zoom;
 use crate::lock_curtain::{self, Curtain, Page, Source};
 use crate::lock_notifications::{LockEntry, MediaActions, MediaEntry, NotificationsBox};
+use crate::lock_shield::Shield;
 use crate::lock_wiggle::Wiggle;
 use crate::logic;
 use crate::polkit::{detach, LockDialog};
@@ -113,23 +114,26 @@ fn trace(line: &str) {
 /// items in a scroll view), pixels.
 const CHOICES_MAX_HEIGHT: i32 = 320;
 
-/// What takes the prompt's keys: the entry, or the choice list or web
-/// login shown in its place.
+/// What takes the prompt's keys: the entry, or the choice list, web login or
+/// parental shield shown in its place.
 #[derive(Clone)]
 struct PromptInput {
     entry: Rc<PromptEntry>,
     choices: Rc<ChoiceList>,
     web_login: Rc<WebLogin>,
+    shield: Rc<Shield>,
 }
 
 impl PromptInput {
     /// Whether something stands in the entry's place.
     fn replaced(&self) -> bool {
-        self.choices.is_shown() || self.web_login.is_shown()
+        self.shield.is_shown() || self.choices.is_shown() || self.web_login.is_shown()
     }
 
     fn focus(&self) {
-        if self.choices.is_shown() {
+        if self.shield.is_shown() {
+            self.shield.focus();
+        } else if self.choices.is_shown() {
             self.choices.focus();
         } else if self.web_login.is_shown() {
             self.web_login.focus();
@@ -354,10 +358,11 @@ impl Screen {
         self.card.is_visible() || self.dialog_shade.is_visible()
     }
 
-    /// Nothing under an open dialog takes the focus.
+    /// Nothing under an open dialog or behind the shield takes the focus.
     fn sync_modal(&self) {
-        self.input.choices.hold_focus(self.modal());
-        self.input.web_login.hold_focus(self.modal());
+        let held = self.modal() || self.input.shield.is_shown();
+        self.input.choices.hold_focus(held);
+        self.input.web_login.hold_focus(held);
         self.covered.set_can_focus(!self.dialog_shade.is_visible());
     }
 
@@ -368,13 +373,16 @@ impl Screen {
         }
     }
 
-    /// Show the shared prompt state on this monitor.
-    fn apply(&self, view: &View) {
+    /// Show the shared prompt state on this monitor, behind the parental
+    /// shield while the limit is reached.
+    fn apply(&self, view: &View, limit_reached: bool) {
+        self.input.shield.set_shown(limit_reached);
+        self.sync_modal();
         self.entry.set_secret(view.secret);
         self.entry.set_hint(&view.hint);
         // authPrompt.js `_onShowChoiceList`: the list takes the entry's
         // place, and the entry takes nothing while it is up.
-        let entry_open = view.sensitive && view.ask.is_none();
+        let entry_open = view.sensitive && view.ask.is_none() && !limit_reached;
         if !entry_open && self.entry.has_focus() {
             // `updateSensitivity(false)` gives the focus to the prompt.
             if let Some(root) = self.entry.current().root() {
@@ -525,6 +533,10 @@ pub struct LockUi {
     open_card: RefCell<Option<crate::power::LockCard>>,
     /// The polkit agent's open dialog, likewise.
     open_dialog: RefCell<Option<LockDialog>>,
+    /// The parental limit is reached: the shield is up.
+    parental_limit: Cell<bool>,
+    /// Asks a parent for more time.
+    request_extension: RefCell<Option<Rc<dyn Fn()>>>,
 }
 
 impl LockUi {
@@ -563,6 +575,8 @@ impl LockUi {
             power_ui: RefCell::new(None),
             open_card: RefCell::new(None),
             open_dialog: RefCell::new(None),
+            parental_limit: Cell::new(false),
+            request_extension: RefCell::new(None),
         });
         if let Some(settings) = crate::power::restart_settings() {
             use gio::prelude::SettingsExt;
@@ -1013,12 +1027,13 @@ impl LockUi {
                 _ => None,
             });
         }
+        let limit_reached = self.parental_limit.get();
         let was_applying = self.applying.replace(true);
         {
             let screens = self.screens.borrow();
             for screen in screens.iter() {
-                screen.apply(&view);
-                screen.auth_menu.apply(&mechanisms, selected);
+                screen.apply(&view, limit_reached);
+                screen.auth_menu.apply(self.offered(&mechanisms), selected);
             }
             for effect in effects {
                 match effect {
@@ -1038,6 +1053,9 @@ impl LockUi {
                             screen.entry.clear();
                         }
                     }
+                    // The entry is not there to take it, and a control
+                    // focused beside the shield keeps it.
+                    Effect::Focus if limit_reached => {}
                     Effect::Focus => {
                         for screen in screens.iter() {
                             if view.sensitive && screen.curtain.active() == Page::Prompt {
@@ -1057,6 +1075,8 @@ impl LockUi {
                     }
                     // GNOME's assertive notification, once (every monitor
                     // shows the same message).
+                    // Behind the shield the message is not shown either.
+                    Effect::Announce(_) if limit_reached => {}
                     Effect::Announce(text) => {
                         let screen = screens
                             .iter()
@@ -1133,6 +1153,55 @@ impl LockUi {
             self.focus_dialog();
         }
         place
+    }
+
+    /// What the parental shield's Ignore does: ask a parent for more time.
+    pub fn set_extension_request(&self, request: Rc<dyn Fn()>) {
+        *self.request_extension.borrow_mut() = Some(request);
+    }
+
+    /// Show the parental shield in the prompt's place on every monitor while
+    /// the parental limit is reached, and give the prompt back after.
+    ///
+    /// authPrompt.js `setAuthBlocked`. A verification under way goes on
+    /// underneath: the compositor refuses to unlock whatever it says.
+    pub fn set_parental_limit(self: &Rc<Self>, reached: bool) {
+        if self.parental_limit.replace(reached) == reached {
+            return;
+        }
+        for screen in self.screens.borrow().iter() {
+            screen.entry.clear();
+        }
+        if !reached && self.prompt_up() {
+            // A new prompt, with nothing left of the last one.
+            self.drive(|auth, port| {
+                auth.stop(port);
+                auth.show_prompt(port, false);
+            });
+        } else {
+            self.render();
+        }
+        for screen in self.screens.borrow().iter() {
+            screen.refocus_prompt();
+        }
+    }
+
+    /// The mechanisms Login Options lists: none behind the shield, which
+    /// hides the menu.
+    fn offered<'a>(&self, mechanisms: &'a [AuthService]) -> &'a [AuthService] {
+        if self.parental_limit.get() {
+            &[]
+        } else {
+            mechanisms
+        }
+    }
+
+    /// Ignore was pressed.
+    fn ignore_limit(&self) {
+        let request = self.request_extension.borrow().clone();
+        if let Some(request) = request.filter(|_| self.parental_limit.get()) {
+            request();
+        }
     }
 
     /// Host the polkit agent's dialog while the session is locked.
@@ -1331,10 +1400,12 @@ impl LockUi {
     /// answer (`startPreemptiveInput`).
     fn lift(self: &Rc<Self>, curtain: &Curtain, input: &PromptInput, preemptive: Option<char>) {
         self.close_power_rows();
+        // The shield takes no text.
+        let preemptive = preemptive.filter(|_| !self.parental_limit.get());
         curtain.show_page(Page::Prompt);
         self.drive(|auth, port| auth.show_prompt(port, preemptive.is_some()));
         self.focus_input(input);
-        // A list or web login still up takes no text.
+        // Nor does a list or web login still up.
         if let Some(c) = preemptive.filter(|_| !input.replaced()) {
             // `startPreemptiveInput(unichar)`: inserted after the reset, at
             // the end of whatever the reset kept.
@@ -1346,18 +1417,29 @@ impl LockUi {
     }
 
     /// Back or Escape (authPrompt.js `cancel`): a later step goes back to
-    /// the first; otherwise the clock comes back.
+    /// the first; otherwise the clock comes back. No step shows behind the
+    /// shield, so from there it is always the clock.
     fn cancel_prompt(self: &Rc<Self>) {
         self.close_power_rows();
-        if self.drive(|auth, port| auth.cancel(port)) {
+        let limit_reached = self.parental_limit.get();
+        let clock = self.drive(|auth, port| {
+            if limit_reached {
+                auth.stop(port);
+            }
+            limit_reached || auth.cancel(port)
+        });
+        if clock {
             for screen in self.screens.borrow().iter() {
                 screen.curtain.show_page(Page::Clock);
             }
         }
     }
 
-    /// Enter or Submit on an entry.
+    /// Enter or Submit on an entry; the shield takes no answer.
     fn submit(self: &Rc<Self>, text: String) {
+        if self.parental_limit.get() {
+            return;
+        }
         self.drive(|auth, port| auth.submit(port, text));
     }
 
@@ -1528,11 +1610,6 @@ impl LockUi {
         web_login.root.set_hexpand(true);
         web_login.root.set_halign(gtk::Align::Center);
         button_box.append(&web_login.root);
-        let input = PromptInput {
-            entry: entry.clone(),
-            choices,
-            web_login,
-        };
         button_box.append(&spacer);
         let caps = gtk::Label::new(None);
         caps.add_css_class("caps-lock-warning-label");
@@ -1543,13 +1620,31 @@ impl LockUi {
         message.set_yalign(0.0);
         // A fingerprint problem wiggles the message.
         let message_wiggle = Wiggle::new(&message);
+        // authPrompt.js `_inputWell`, or the parental shield in its place.
+        let well = gtk::Box::new(gtk::Orientation::Vertical, 0);
+        well.append(&button_box);
+        well.append(&caps);
+        well.append(&message_wiggle);
+        let shield = Rc::new(Shield::new(&well, {
+            let weak = Rc::downgrade(self);
+            move || {
+                if let Some(ui) = weak.upgrade() {
+                    ui.ignore_limit();
+                }
+            }
+        }));
+        let input = PromptInput {
+            entry: entry.clone(),
+            choices,
+            web_login,
+            shield,
+        };
         let prompt = gtk::Box::new(gtk::Orientation::Vertical, 0);
         prompt.add_css_class("login-dialog-prompt-layout");
         prompt.append(&avatar);
         prompt.append(&name);
-        prompt.append(&button_box);
-        prompt.append(&caps);
-        prompt.append(&message_wiggle);
+        prompt.append(&well);
+        prompt.append(input.shield.widget());
 
         // A prompt taller than the output (web login's dialog on a small
         // one) scrolls, following the focus. Not a Tab stop itself.
@@ -1714,8 +1809,12 @@ impl LockUi {
         // when the prompt takes the focus and types into that prompt
         // alone (`_onKeyFocusChanged`).
         let keyboard = self.osk.borrow().as_ref().map(|osk| {
-            let prompt = Rc::downgrade(&entry);
-            osk.lock_keyboard(Rc::new(move || prompt.upgrade().map(|e| e.editable())))
+            let (ui, prompt) = (Rc::downgrade(self), Rc::downgrade(&entry));
+            osk.lock_keyboard(Rc::new(move || {
+                // The shield takes no text.
+                ui.upgrade().filter(|ui| !ui.parental_limit.get())?;
+                prompt.upgrade().map(|e| e.editable())
+            }))
         });
         if let Some(keyboard) = &keyboard {
             overlay.add_overlay(keyboard.widget());
@@ -1960,6 +2059,11 @@ impl LockUi {
                         key,
                         gtk::gdk::Key::Return | gtk::gdk::Key::KP_Enter | gtk::gdk::Key::ISO_Enter
                     );
+                    // Behind the shield Return answers nothing; a focused
+                    // control (Ignore, the power menu) still takes it.
+                    if enter && input.shield.stops_return() {
+                        return glib::Propagation::Stop;
+                    }
                     if enter {
                         trace(&format!(
                             "lock Return received sensitive={}",
@@ -2262,6 +2366,7 @@ impl LockUi {
             let (weak, entry) = (Rc::downgrade(self), Rc::downgrade(&entry));
             let choices = Rc::downgrade(&input.choices);
             let web_login = Rc::downgrade(&input.web_login);
+            let shield = Rc::downgrade(&input.shield);
             let lock_keyboard = keyboard.as_ref().map(Rc::downgrade);
             curtain.connect_settled(move |page| {
                 // The curtain changed pages: the power rows go away.
@@ -2275,16 +2380,24 @@ impl LockUi {
                     // keyboard users can type immediately. Already-focused
                     // entries are unaffected.
                     if page == Page::Prompt {
-                        if let (Some(ui), Some(entry), Some(choices), Some(web_login)) = (
+                        if let (
+                            Some(ui),
+                            Some(entry),
+                            Some(choices),
+                            Some(web_login),
+                            Some(shield),
+                        ) = (
                             weak.upgrade(),
                             entry.upgrade(),
                             choices.upgrade(),
                             web_login.upgrade(),
+                            shield.upgrade(),
                         ) {
                             ui.refocus_input(&PromptInput {
                                 entry,
                                 choices,
                                 web_login,
+                                shield,
                             });
                         }
                     }
@@ -2396,10 +2509,10 @@ impl LockUi {
         };
         {
             let auth = self.auth.borrow();
-            screen.apply(&auth.view());
+            screen.apply(&auth.view(), self.parental_limit.get());
             screen
                 .auth_menu
-                .apply(&auth.mechanisms(&self.port), auth.selected());
+                .apply(self.offered(&auth.mechanisms(&self.port)), auth.selected());
         }
         screen.show_card(self.open_card.borrow().as_ref());
         self.screens.borrow_mut().push(screen);
@@ -4056,6 +4169,181 @@ mod auth_transport_ui_tests {
         assert_eq!(curtain.active(), Page::Prompt, "Escape reached the prompt");
         assert!(entry.has_focus(), "the prompt has its focus back");
 
+        // The parental limit is reached: the shield replaces the prompt.
+        let asked = Rc::new(Cell::new(0));
+        {
+            let asked = asked.clone();
+            ui.set_extension_request(Rc::new(move || asked.set(asked.get() + 1)));
+        }
+        calls.smartcard.set(true);
+        ui.render();
+        let menu = ui.screens.borrow()[0].auth_menu.button.clone();
+        assert!(menu.is_visible());
+        entry.editable().set_text("half");
+        ui.set_parental_limit(true);
+        ui.set_parental_limit(true);
+        let shield = |window: &gtk::Window| {
+            by_class(window.upcast_ref(), "parental-controls-shield").expect("no shield")
+        };
+        let shown = shield(&window);
+        assert!(soon(&|| shown.is_mapped()), "the shield does not show");
+        assert!(!entry.area.is_mapped() && !menu.is_visible());
+        assert_eq!(entry.editable().text(), "", "typed text stayed");
+        for (class, text) in [
+            (
+                "parental-controls-shield-title",
+                "Screen Time Limit Reached",
+            ),
+            (
+                "parental-controls-shield-description",
+                "Daily limit for screen time on this device has been reached. Resume tomorrow.",
+            ),
+        ] {
+            let label = by_class(&shown, class).and_downcast::<gtk::Label>();
+            assert_eq!(label.unwrap().label(), text);
+        }
+        let ignore = button_labelled(&shown, "Ignore").unwrap();
+        let answered = calls.answers.borrow().len();
+        // What a typed password and Return do: nothing.
+        let type_password = |window: &gtk::Window| {
+            for key in [Key::s, Key::Return] {
+                press(window, key);
+            }
+            entry.editable().emit_by_name::<()>("activate", &[]);
+            if let Some(focus) = gtk::prelude::GtkWindowExt::focus(window) {
+                focus.activate();
+            }
+        };
+        assert!(!ignore.is_focus(), "Ignore took the focus by itself");
+        type_password(&window);
+        assert_eq!((asked.get(), calls.unlocks.get()), (0, 0));
+        assert_eq!(calls.answers.borrow().len(), answered);
+        assert!(entry.editable().text().is_empty());
+        window.child_focus(gtk::DirectionType::TabForward);
+        assert!(ignore.is_focus(), "Tab does not reach Ignore");
+        for key in [Key::Return, Key::space] {
+            assert!(!press(&window, key), "the window took Ignore's {key:?}");
+        }
+        ignore.activate();
+        assert!(soon(&|| asked.get() == 1), "Ignore asked for nothing");
+
+        // The controls around the shield keep their Return; with the focus
+        // on the shield itself, or nowhere, it presses nothing.
+        let (toggle, rows, other_user) = {
+            let screens = ui.screens.borrow();
+            let s = &screens[0];
+            (
+                s.power_toggle.clone(),
+                s.power_rows.clone(),
+                s.other_user.clone(),
+            )
+        };
+        toggle.set_visible(true);
+        toggle.set_active(true);
+        other_user.set_visible(true);
+        let row = rows.first_child().expect("no power rows");
+        let enters = [Key::Return, Key::KP_Enter, Key::ISO_Enter];
+        for (name, control) in [
+            ("Power", toggle.upcast_ref::<gtk::Widget>()),
+            ("Restart…", &row),
+            ("the switch-user button", other_user.upcast_ref()),
+        ] {
+            assert!(control.grab_focus(), "{name} takes no focus");
+            for key in enters {
+                assert!(!press(&window, key), "the window took {name}'s {key:?}");
+            }
+            assert!(control.is_focus(), "{name} lost the focus");
+        }
+        // Nor does the verification running underneath take their focus.
+        let running = calls
+            .begins
+            .borrow()
+            .iter()
+            .rev()
+            .find_map(|(service, id)| (*service == AuthService::Password).then_some(*id));
+        ui.auth_event(
+            running.expect("no verification"),
+            AuthService::Password,
+            &AuthEvent::Query {
+                sequence: 0,
+                question: "Password:".into(),
+                secret: true,
+            },
+        );
+        assert!(ui.auth.borrow().view().sensitive, "the question is up");
+        assert!(other_user.is_focus(), "the question took the focus");
+        toggle.set_active(false);
+        toggle.set_visible(false);
+        other_user.set_visible(false);
+        assert!(shown.grab_focus() && shown.is_focus());
+        for key in enters {
+            assert!(press(&window, key), "{key:?} went through the shield");
+        }
+        gtk::prelude::GtkWindowExt::set_focus(&window, gtk::Widget::NONE);
+        for key in enters {
+            assert!(press(&window, key), "{key:?} without a focus was kept");
+        }
+        assert_eq!(asked.get(), 1);
+
+        // The approval opens over the shield and leaves it usable, without
+        // the focus going to Ignore by itself.
+        let over = extend("over-the-shield");
+        assert!(soon(&|| card().is_some()));
+        assert!(focused(&window, &card().unwrap()));
+        assert!(shown.is_mapped());
+        assert!(press(&window, Key::Escape));
+        assert!(soon(&|| cancelled(&over)));
+        pump_until(Duration::from_millis(300), || false);
+        assert!(shown.is_mapped() && !ignore.is_focus());
+        type_password(&window);
+        assert_eq!(asked.get(), 1);
+        window.child_focus(gtk::DirectionType::TabForward);
+        assert!(ignore.is_focus());
+
+        // A monitor plugged in meanwhile shows it too.
+        let other = ui.screen(None, None);
+        other.present();
+        assert!(shield(&other).get_visible());
+        drop(ui.screens.borrow_mut().pop());
+        other.destroy();
+
+        // Escape goes back to the clock, and the key that lifts the curtain
+        // again is not kept.
+        assert!(press(&window, Key::Escape));
+        assert_eq!(curtain.active(), Page::Clock);
+        assert!(soon(&|| !curtain.prompt_shown()));
+        assert!(press(&window, Key::s));
+        assert_eq!(curtain.active(), Page::Prompt);
+        assert!(shown.is_visible() && entry.editable().text().is_empty());
+        assert!(!ignore.is_focus());
+
+        // A release behind the clock takes the shield away as well.
+        assert!(press(&window, Key::Escape));
+        assert!(soon(&|| !curtain.prompt_shown()));
+        ui.set_parental_limit(false);
+        assert!(!shown.get_visible() && entry.area.get_visible());
+        ui.set_parental_limit(true);
+        assert!(shown.get_visible());
+        assert!(press(&window, Key::Return));
+        assert!(shown.is_visible());
+
+        // The release gives a clean prompt back, still locked; under a
+        // dialog without the focus.
+        ui.set_parental_limit(false);
+        assert!(!shown.is_visible() && menu.is_visible());
+        assert!(entry.has_focus() && entry.current().is_sensitive());
+        assert!(entry.editable().text().is_empty());
+        assert!(ui.wants_lock.get());
+        ui.set_parental_limit(true);
+        let over = extend("released-under-it");
+        assert!(soon(&|| card().is_some()));
+        ui.set_parental_limit(false);
+        assert!(focused(&window, &card().unwrap()));
+        assert!(press(&window, Key::Escape));
+        assert!(soon(&|| cancelled(&over)));
+        assert!(entry.has_focus());
+        assert_eq!((asked.get(), calls.unlocks.get()), (1, 0));
+
         // The unlock cancels one still open; what waited is asked for in
         // turn, on the overlay.
         let unanswered = extend("unanswered");
@@ -4085,7 +4373,7 @@ mod auth_transport_ui_tests {
         assert!(soon(&|| cancelled(&second)));
         assert!(soon(&|| !overlay()));
         println!(
-            "LOCK-POLKIT pass only a parent's approval of more time is asked for on the lock screen, modally and without unlocking or answering the prompt; it survives its lock window; other requests wait for the unlock, oldest first"
+            "LOCK-POLKIT pass only a parent's approval of more time is asked for on the lock screen, modally and without unlocking or answering the prompt; it survives its lock window; other requests wait for the unlock, oldest first; at the parental limit a shield replaces the prompt, takes no password, asks for more time by its Ignore alone and goes with the limit"
         );
     }
 

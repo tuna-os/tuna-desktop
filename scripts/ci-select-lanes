@@ -189,8 +189,9 @@ CODE_OWNED = [
     ("crates/compositor/src/animation_settings.rs", ["desktop-proofs"]),
     ("crates/compositor/src/spring.rs", ["desktop-proofs"]),
     # G-SCROLL-WINDOW-RULES, G-SCROLL-WINDOW-RULES-OPEN,
-    # G-SCROLL-WINDOW-RULES-WORKSPACE (#2007): per-app column widths, and
-    # opening maximized, fullscreen or on a named workspace.
+    # G-SCROLL-WINDOW-RULES-WORKSPACE, G-SCROLL-WINDOW-RULES-FLOATING
+    # (#2007): per-app column widths, and opening maximized, fullscreen, on a
+    # named workspace or in the floating layer.
     ("crates/compositor/src/window_rules.rs", ["desktop-proofs"]),
     # G-SCROLL-TOUR-EVENTS (#2015): what scroll mode's tour waits for.
     ("crates/compositor/src/layout_events.rs", ["desktop-proofs"]),
@@ -223,7 +224,8 @@ CODE_OWNED = [
     ("crates/compositor/src/drm/input_thread.rs", ["drm-smoke"]),
     # Its proof-only main-loop stall: only D-CURSOR-STALL-CONTROL asks for one.
     ("crates/compositor/src/drm/main_loop_stall.rs", ["drm-smoke"]),
-    # Direct scanout (#1045): only D-DIRECT-SCANOUT on vkms reads it back.
+    # Direct scanout (#1045): only D-DIRECT-SCANOUT and
+    # D-SCANOUT-TRANCHE on vkms read it back.
     ("crates/compositor/src/drm/direct_scanout.rs", ["drm-smoke"]),
     # Tearing control (#2660): D-TEARING-CONTROL.
     ("crates/compositor/src/drm/async_flip.rs", ["drm-smoke"]),
@@ -324,6 +326,11 @@ CODE_OWNED = [
     # The Ctrl+Alt+Tab popup's speech (G-ORCA-SPEECH-CTRL-ALT-TAB) is
     # proven only in orca-speech.
     ("crates/shell-gtk/src/ctrl_alt_tab.rs", ["orca-speech"]),
+    # So is the default search result's announcement (G-ORCA-SPEECH-SEARCH):
+    # search_nav.rs decides when it speaks, overview.rs starts and ends the
+    # search it speaks for.
+    ("crates/shell-gtk/src/search_nav.rs", ["orca-speech"]),
+    ("crates/shell-gtk/src/overview.rs", ["orca-speech"]),
     # A closed panel menu leaves no shell frame active on AT-SPI:
     # G-ORCA-SPEECH-PANEL-INACTIVE runs only in orca-speech.
     ("crates/compositor/src/popup_focus.rs", ["orca-speech"]),
@@ -416,10 +423,10 @@ OWNED = [
     ("crates/extension/tests/broker.rs", ["gtk-shell"]),
     # GNOME 51 reference capture diagnostics, its workspace-motion,
     # workspace-swipe, swipe-motion, desktop-motion, overview-transitions,
-    # pointer-a11y, ibus-candidates and close-dialog scripts and the
-    # workspace-motion, swipe-motion, desktop-motion, overview-transitions,
-    # pointer-a11y and ibus-candidates distillers are tested without the
-    # container in desktop-proofs.
+    # pointer-a11y, ibus-candidates, close-dialog and keyring-prompt scripts
+    # and the workspace-motion, swipe-motion, desktop-motion,
+    # overview-transitions, pointer-a11y and ibus-candidates distillers are
+    # tested without the container in desktop-proofs.
     ("scripts/tuna-gnome-reference", ["desktop-proofs"]),
     ("scripts/lib/tuna-gnome-reference-tests.sh", ["desktop-proofs"]),
     ("scripts/tuna-workspace-motion-reference", ["desktop-proofs"]),
@@ -451,6 +458,12 @@ OWNED = [
     # What it measured: G-CLOSE-DIALOG compares the dialog's sizes with it.
     ("tests/gnome-reference/close-dialog-reference.json", ["desktop-proofs", "gtk-shell"]),
     ("scripts/lib/tuna-close-dialog-compare", ["desktop-proofs"]),
+    # The keyring dialog's pair (P-SY-19); the measured reference is read by
+    # keyring_dialog.rs's tests (check) and G-KEYRING-PROMPTER.
+    ("tests/gnome-reference/keyring-prompt.js", ["desktop-proofs"]),
+    ("tests/gnome-reference/keyring-prompt-reference.json", ["gtk-shell"]),
+    ("scripts/lib/tuna-keyring-prompt-client.sh", ["desktop-proofs"]),
+    ("scripts/lib/tuna-keyring-prompt-compare", ["desktop-proofs"]),
     # Tuna Desktop's side of the pair: no lane runs the capture itself; the
     # same tests run its close-dialog helpers.
     ("scripts/tuna-parity-capture", ["desktop-proofs"]),
@@ -471,8 +484,8 @@ OWNED = [
     # Sourced by it: G-WINDOW-ATTENTION (#1185).
     ("scripts/lib/tuna-window-attention-proof.sh", ["gtk-shell", "journey"]),
     # Sourced by it: the keyring prompter gates (#1188), their client and
-    # its secret exchange.
-    ("scripts/lib/tuna-keyring-prompter-proof.sh", ["gtk-shell", "journey"]),
+    # its secret exchange. tuna-gnome-reference-tests.sh checks the size check.
+    ("scripts/lib/tuna-keyring-prompter-proof.sh", ["desktop-proofs", "gtk-shell", "journey"]),
     ("scripts/lib/tuna-keyring-prompter-probe.py", ["gtk-shell"]),
     ("scripts/lib/keyring_sx_aes.py", ["gtk-shell"]),
     # Sourced by it: G-BACKGROUND-MENU (#1184).
@@ -713,6 +726,9 @@ OWNED = [
     # desktop-proofs runs the built daemon (G-IDENTITY-*), and journey starts
     # it from the .deb's own activation file (G-IDENTITY-DEB).
     ("crates/identityd/*", ["journey", "arch-package", "desktop-proofs"]),
+    # Its run against a real Synapse, and the pinned server (G-IDENTITY-LIVE-*).
+    ("scripts/tuna-identity-live-proof", ["desktop-proofs"]),
+    ("scripts/lib/synapse-requirements.txt", ["desktop-proofs"]),
     ("share/systemd/user/tuna-identityd.service", ["journey", "arch-package"]),
     ("share/dbus-1/services/org.tunaos.Identity1.service", ["journey", "arch-package"]),
     # The Accounts portal (#1548): arch-package starts it from its packaged
@@ -863,6 +879,7 @@ OWNED = [
     ("scripts/lib/vm_unlock_wake.py", ["marlin-vm"]),
     ("scripts/lib/vm_usb_protection.py", ["marlin-vm"]),
     ("scripts/lib/vm_retention.py", ["marlin-vm"]),
+    ("scripts/lib/vm_datetime_persist.py", ["marlin-vm"]),
     ("scripts/lib/vm_guest_agent.py", ["marlin-vm"]),
     # The fresh-accounts journey (tuna-vm-lane --fresh-accounts).
     ("scripts/lib/fresh_accounts.py", ["marlin-vm"]),

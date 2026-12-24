@@ -473,8 +473,8 @@ Super+Ctrl+Page_Up / Page_Down moves it to another workspace.
 The same chord, or Tile in the menu, puts the window back as a column of its
 own, right of the column focused last. A floated window stays in the layer
 through a Super+Shift+T round trip. Dialogs already float with their parent and
-have no toggle. Window rules cannot open a window floating yet
-([#2007](https://github.com/tuna-os/tuna-desktop/issues/2007)).
+have no toggle. A [window rule](#window-rules) with `open-floating` opens an
+app's windows in the layer.
 
 A right click while a window is dragged with the left button (Super+drag or its
 header bar) switches where it will land, as in niri, and a second one switches
@@ -669,8 +669,9 @@ PaperWM's per-workspace background and directory.
 `org.tuna.shell.strip window-rules` is niri's `window-rule` and PaperWM's
 `winprops`: a list of rules, each naming windows and how they open. A rule
 can set the width of a new column (`G-SCROLL-WINDOW-RULES`), open a window
-maximized or fullscreen (`G-SCROLL-WINDOW-RULES-OPEN`) and open it on a named
-workspace (`G-SCROLL-WINDOW-RULES-WORKSPACE`):
+maximized or fullscreen (`G-SCROLL-WINDOW-RULES-OPEN`), open it floating
+(`G-SCROLL-WINDOW-RULES-FLOATING`) and open it on a named workspace
+(`G-SCROLL-WINDOW-RULES-WORKSPACE`):
 
 ```sh
 gsettings set org.tuna.shell.strip window-rules \
@@ -689,13 +690,20 @@ gsettings set org.tuna.shell.strip window-rules \
   Super+F makes it. Unmaximizing gives the width it would have opened with.
 - `open-fullscreen`: `<true>` opens it covering the output. Leaving fullscreen
   gives its column back, at full width if `open-maximized` is also true.
+- `open-floating`: `<true>` opens it in the [floating layer](#floating-layer)
+  above the strip, at the size it chooses. The columns stay as they are,
+  whatever `open-window-position` says, and Super+Ctrl+V puts the window into
+  the strip as usual. With `open-on-workspace` it floats on that workspace, in
+  the background; with `open-fullscreen` it floats once it leaves fullscreen.
+  `open-maximized` is ignored, and `default-column-width` waits until the
+  window becomes a column.
 - `open-on-workspace`: the name of a workspace, as in the
   [key of that name](#workspace-names). The window opens there in the
   background, as the last column, without focus and without switching
   workspace. The rule wins over the key. If no workspace has the name, none is
   created and the window opens as usual, whatever the key says.
 
-A rule needs at least one of these four settings. For example, this value
+A rule needs at least one of these five settings. For example, this value
 opens every mpv window fullscreen, except the one called "Playlist":
 
 ```
@@ -708,6 +716,12 @@ named "Mail":
 
 ```
 [{"title": <"/Inbox/">, "open-on-workspace": <"Mail">}]
+```
+
+And this one opens GNOME Calculator above the strip:
+
+```
+[{"app-id": <"org.gnome.Calculator">, "open-floating": <true>}]
 ```
 
 Each setting comes from the last matching rule that sets it, as in niri: a
@@ -723,11 +737,12 @@ width, so `open-maximized` does not widen it; `open-fullscreen` still applies.
 Dialogs that float above the strip and the launcher follow no rule, and rules
 apply only in scroll mode. A workspace you moved the window to before it had
 opened, or one restored by the app's window session, wins over
-`open-on-workspace`, which also leaves windows on all workspaces alone.
+`open-on-workspace`, which also leaves windows on all workspaces alone. So does
+your own Super+Ctrl+V by then over `open-floating`.
 
 Still to come in [#2007](https://github.com/tuna-os/tuna-desktop/issues/2007):
-a rule that opens a window in the [floating layer](#floating-layer), and one that
-opens it on a given output ([#1669](https://github.com/tuna-os/tuna-desktop/issues/1669)).
+opening on a given output
+([#1669](https://github.com/tuna-os/tuna-desktop/issues/1669)).
 
 ## Position in the strip
 
@@ -763,13 +778,13 @@ Audited on 2026-12-09 against niri v26.04 (`resources/default-config.kdl`,
 | Window heights | Mod+Ctrl+Shift+R presets, Mod+Ctrl+R reset, Mod+Shift+Minus/Equal, double-click edge resets | Super+Ctrl+Shift+R presets, Super+Ctrl+R reset, Super+Shift+Minus/Equal, pointer resize, double-click edge resets | done |
 | Centering | Mod+C, Mod+Ctrl+C, `center-focused-column`, `always-center-single-column` | Super+C, Super+Ctrl+C, clamped to the strip's ends; `center-focused-column` as a setting that Super+Shift+C cycles, with a panel icon (`G-SCROLL-FOCUS-MODE`), and PaperWM's edge focus mode as its `edge` value (`G-SCROLL-FOCUS-EDGE`); no `always-center-single-column` | [#1671](https://github.com/tuna-os/tuna-desktop/issues/1671), [#2009](https://github.com/tuna-os/tuna-desktop/issues/2009) |
 | Layout options | presets, default width, gaps, struts, focus-follows-mouse `max-scroll-amount` | presets, default width, gaps, struts (`strut-left`, `-right`, `-top`, `-bottom`; no negative values) and `focus-follows-mouse-max-scroll` (with GNOME's sloppy or mouse `focus-mode`; 0 by default) in `org.tuna.shell.strip` | done |
-| Window rules | `window-rule`: width, floating, maximized, fullscreen, workspace, output and more | `window-rules` in `org.tuna.shell.strip`: default column width, maximized, fullscreen and named workspace by app id and title; no floating or output | [#2007](https://github.com/tuna-os/tuna-desktop/issues/2007) |
+| Window rules | `window-rule`: width, floating, maximized, fullscreen, workspace, output and more | `window-rules` in `org.tuna.shell.strip`: default column width, maximized, fullscreen, floating and named workspace by app id and title; no output | [#2007](https://github.com/tuna-os/tuna-desktop/issues/2007) |
 | Animations | `animations {}`: off, spring or easing per action, `slowdown` | off, spring or easing for workspace switches, view movement, window movement, window resize, window open and window close (GNOME's effects by default), with niri's named curves and `cubic-bezier`, plus PaperWM's `animation-time` and `drift-speed` (`G-SCROLL-DRIFT`), in `org.tuna.shell.strip` | done |
 | Windowed fullscreen | `toggle-windowed-fullscreen` | Super+Ctrl+Shift+F keeps the column and tells its client it is fullscreen (`G-SCROLL-WINDOWED-FULLSCREEN`) | done |
 | Consume / expel | Mod+[ / Mod+], Mod+, / Mod+. | same | done |
 | Focus and move | Mod+arrows, Mod+Ctrl+arrows move, Mod+Home/End, Mod+Ctrl+Home/End move | same, but focused when Super is released and Escape cancels (PaperWM); Shift+arrows move too | by design |
 | Tabbed columns | Mod+W, Up/Down switch tabs | Super+W toggles; Super+Up/Down or a click on the indicator switch tabs; no `default-column-display` or `tab-indicator` options | [#1667](https://github.com/tuna-os/tuna-desktop/issues/1667) |
-| Floating | floating layer, Mod+V toggle, dialogs float | Super+Ctrl+V or the window menu, Super+Ctrl+Shift+V switches focus, dialogs float (`G-SCROLL-FLOAT`); no `open-floating` rule yet (#2007) | [#1493](https://github.com/tuna-os/tuna-desktop/issues/1493), [#1668](https://github.com/tuna-os/tuna-desktop/issues/1668) |
+| Floating | floating layer, Mod+V toggle, dialogs float | Super+Ctrl+V or the window menu, Super+Ctrl+Shift+V switches focus, dialogs float (`G-SCROLL-FLOAT`), `open-floating` in [window rules](#window-rules) | [#1493](https://github.com/tuna-os/tuna-desktop/issues/1493), [#1668](https://github.com/tuna-os/tuna-desktop/issues/1668) |
 | Fullscreen / maximize | fullscreen column, maximize to edges | fullscreen covers output and restores the column; maximize requests and Super+Up make a full-width column (gaps kept) and unmaximize restores its width; no gapless maximize to edges | [#1670](https://github.com/tuna-os/tuna-desktop/issues/1670) |
 | Workspaces | per-workspace view, per-output layout, vertical | per-workspace view (ledger row P-WM-17); primary output only, GNOME's horizontal slide; vertical workspaces proposed in [ADR 0016](adr/0016-scroll-mode-vertical-workspaces.md); names from GNOME's `workspace-names`, the active one in the panel, kept while empty with `keep-named-workspaces`, apps opened on them with `open-on-workspace`, and the top bar hidden on them with `workspaces-without-top-bar` (see [Workspace names](#workspace-names)) | [#1669](https://github.com/tuna-os/tuna-desktop/issues/1669), [#2006](https://github.com/tuna-os/tuna-desktop/issues/2006) |
 | Monitors | Mod+Shift+arrows focus, Mod+Shift+Ctrl+arrows move the column | none yet; chords decided in [Multiple monitors](#multiple-monitors), waiting for per-output strips (#1669), whose output model [ADR 0019](adr/0019-scroll-mode-output-model.md) proposes | [#2005](https://github.com/tuna-os/tuna-desktop/issues/2005) |

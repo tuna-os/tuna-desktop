@@ -198,6 +198,7 @@ drop mid-bracket. The bracket checks themselves are unchanged.
 | `desktop-proofs` | `scripts/tuna-agent-proof --bin-dir "$CARGO_TARGET_DIR/debug" --artifacts "$RUNNER_TEMP/agent-proof"` | `python3-gi` | [Agent tools](../agent-testing.md) in a live session: controls clicked by role and name, `tuna-mcp` changing the running shell and undoing it, the `tuna-agent` MCP server; writes `assertions.txt`, uploaded as `agent-proof` |
 | `desktop-proofs` | `scripts/tuna-accounts-portal-proof --bin-dir "$CARGO_TARGET_DIR/debug" --artifacts "$RUNNER_TEMP/accounts-portal"` | `apparmor bubblewrap dbus flatpak python3-gi xdg-desktop-portal` | The Accounts portal on a private bus with the real permission store, called by a bubblewrap app with a `/.flatpak-info`: consent asked once, refusal remembered, nothing after revocation, `SignIn`'s prefilled URL, no token in any reply; the dialog, identity service and browser launcher are stand-ins; writes `assertions.txt`, uploaded as `accounts-portal` |
 | `desktop-proofs` | `cargo test --locked -p tuna-identityd --test contract` | `dbus` | The built `tuna-identityd` on a private bus: its binding is signed by the p2panda key and by the Matrix device key the homeserver publishes, a restart keeps both keys, and a second person's daemon returns no key for a binding tampered with on the server, and with two Matrix accounts the one chosen with `SetAccount` is bound to the same p2panda key and stays bound after a restart; Online Accounts, the Secret Service and the homeserver are stand-ins; the job writes `assertions.txt`, uploaded as `identity` |
+| `desktop-proofs` | `scripts/tuna-identity-live-proof --artifacts "$RUNNER_TEMP/identity"` | `dbus python3-venv`; the script installs Synapse itself (pinned by hash in `scripts/lib/synapse-requirements.txt`) | `tuna-identityd` against a real Synapse it starts on loopback, with two accounts and three machines: a peer's key is unverified before the user-signing signature a Matrix client makes after SAS, verified after it, and gone once the profile field is tampered with; a second machine restores the same key from 4S. Online Accounts and the Secret Service are stand-ins; fails if the server does not start or a live test is skipped. Locally: `just proof identity-live-proof`. Writes `synapse.log` and `live-test.log`, and appends G-IDENTITY-LIVE-VERIFY and G-IDENTITY-LIVE-RESTORE to `assertions.txt`, uploaded as `identity` |
 | `desktop-proofs` | `scripts/tuna-accounts-flatpak-proof --bin-dir "$CARGO_TARGET_DIR/debug" --artifacts "$RUNNER_TEMP/accounts-flatpak" --browser CHROMIUM` | `apparmor bubblewrap flatpak openssl python3-gi xdg-desktop-portal-gtk`, `python3-venv` for Playwright's Chromium (pinned by hash in `scripts/lib/playwright-requirements.txt`), and what [`scripts/tuna-agent`](../agent-testing.md) needs | The Accounts portal in a nested session with an installed Flatpak built on the spot: the real Access dialog names the app and is allowed or denied with the pointer, nothing after revocation, `SignIn` opens Chromium with `login_hint` filled in, no token in any reply; only `org.tunaos.Identity1` is a stand-in; writes `assertions.txt`, uploaded as `accounts-flatpak` |
 | `gtk-shell-shard` | `TUNA_REQUIRE_PAM_WRAPPER=1 scripts/tuna-gtk-shell-proof --shard N --artifacts gtk-shell-artifacts`, N = 1 to 4 ([Proof shards](ci-lanes.md#proof-shards)) | gtk4-layer-shell (`scripts/ci-install-gtk4-layer-shell`), `xwayland pipewire wireplumber at-spi2-core python3-pyatspi fonts-cantarell ffmpeg libpam-wrapper` and the GStreamer PipeWire plugins; see the job for the full list | GTK shell panel, calendar, quick settings, overview, notifications, lock and unlock, AT-SPI trees; writes `assertions.txt` |
 | `gtk-shell` | `scripts/tuna-scale-proof --artifacts gtk-shell-artifacts/scale` | as above | The same session at 150 percent scale; writes `assertions.txt` |
@@ -543,6 +544,17 @@ says whose buffer is on screen: the client's while it is fullscreen, for at
 least 60 frames, and the compositor's before and after. The client draws only
 into released buffers, so it also proves that it gets them back. vkms shows
 no GPU saving; that needs a measurement on hardware.
+
+`D-SCANOUT-TRANCHE` (P-SY-09, #1045) checks the linux-dmabuf hint in that
+same run. The state file's `direct_scanout[].tranche` lists the layouts that
+both the renderer and the output's primary plane read. It must contain
+XRGB8888 with the LINEAR modifier, which the client allocates and the plane is
+reading. If the compositor offers linux-dmabuf version 4 or later, the client
+asks for its surface's feedback: the latest must have a scanout tranche with
+that layout while it is fullscreen, and none after SIGUSR1. If the renderer
+names no device, the global stays at version 3, which carries no feedback. The
+pass message then says that delivery to the client was not exercised; the
+headless tests in `crates/compositor/tests/protocols.rs` cover it.
 
 `D-TEARING-CONTROL` (P-SY-09, #2660) checks the same session, which also sets
 `TUNA_TEARING_CONTROL=1`. `scripts/lib/drm_async_flip.py` asks the kernel for
@@ -920,8 +932,15 @@ The separate `gnome-orca-reference` workflow records GNOME 51's own Orca with
 `scripts/tuna-gnome-reference --orca`. What it said at each step, with the
 package versions, is in its `record` job log and check summary. The dash gate
 (`G-ORCA-SPEECH-DASH`) takes its string from there, and the calendar gate
-(`G-ORCA-SPEECH-CALENDAR`) is compared with it. The recording is a reference
-and qualifies nothing by itself.
+(`G-ORCA-SPEECH-CALENDAR`) is compared with it, as are the top bar, search,
+window previews, app grid tiles, quick settings, Alt+Tab and notification gates
+(run 51472733960; the differences are in
+[P-A11Y-06](../parity/P-A11Y-06.md)). The lock screen is not in the recording.
+The recording is a reference and qualifies nothing by itself.
+
+`G-ORCA-SPEECH-SEARCH` also needs the default search result announced while the
+query is typed, before any key moves into the results, and requires it to be the
+result Shift+Tab then returns to. Which app that is follows discovery order.
 
 This factory revision includes the executable-mode fix from
 [`tunaos-packages#960`](https://github.com/tuna-os/tunaos-packages/pull/960).

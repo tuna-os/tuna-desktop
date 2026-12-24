@@ -1,6 +1,6 @@
 """Harness logic of the installed shell gates (scripts/lib/vm_shell_gates.py):
 V-OVERVIEW-PICKER, V-APP-GRID, V-OVERVIEW-FOCUS, V-NOTIFY, V-NOTIFY-DND,
-V-CAPTIVE-PORTAL, V-SOUND-FEEDBACK, V-SOUND-PROFILE, V-SOUND-BALANCE, V-TILING-KEYS,
+V-CAPTIVE-PORTAL, V-SOUND-FEEDBACK, V-SOUND-PROFILE, V-SOUND-BALANCE, V-SETTINGS-NETWORK, V-TILING-KEYS,
 V-WORKSPACE-KEYS, V-TOUCHPAD-SWIPE, V-WINDOW-MOVE-RESIZE, V-ACCENT-COLOR and V-A11Y-TREE.
 
 The observations are checked on data shaped like the first real marlin-vm
@@ -583,6 +583,63 @@ class SoundBalance(unittest.TestCase):
                 self.assertIn(message, "; ".join(shell.balance_problems(before, after)))
 
 
+WIRED = {"uuid": "11111111-2222-3333-4444-555555555555", "id": "Wired connection 1",
+         "path": "/org/freedesktop/NetworkManager/Settings/1"}
+OTHER_WIRED = {"uuid": "99999999-2222-3333-4444-555555555555", "id": "Wired connection 2",
+               "path": "/org/freedesktop/NetworkManager/Settings/2"}
+
+
+def network_reading(connection=WIRED, **changes):
+    return {"device": "/org/freedesktop/NetworkManager/Devices/2", "interface": "enp0s2", "driver": "virtio_net",
+            "state": 100 if connection else 30, "connection": connection, **changes}
+
+
+def network_panel(title="Connected", checked=True, focused=None, switch=True):
+    """Stock Settings' Network panel as the settings probe recorded it on the
+    installed image (ci run 51465574688), without its unnamed containers. The
+    switch is named by its row's title, which the device's state changes."""
+    rows = [("grouping", "Network", 9), ("grouping", "Wired", 22), ("label", "Wired", 26),
+            ("button", "Add Ethernet Connection", 25), ("list item", title, 28), ("label", title, 31),
+            *([("switch", title, 31)] if switch else []), ("button", "Network Options", 31),
+            ("grouping", "VPN", 18), ("button", "Add VPN", 21), ("grouping", "Proxy", 18), ("button", "Proxy", 22)]
+    return [{"role": role, "name": name, "depth": depth, "checked": role == "switch" and checked,
+             "focused": focused is not None and role == focused} for role, name, depth in rows]
+
+
+class SettingsNetwork(unittest.TestCase):
+    def test_the_switch_is_the_one_in_the_wired_group_whatever_its_name(self):
+        for title in ("Connected", "another title"):
+            nodes = network_panel(title)
+            self.assertEqual(shell.wired_switch(nodes)["name"], title)
+        self.assertIsNone(shell.wired_switch(network_panel(switch=False)))
+        elsewhere = network_panel(switch=False) + [{"role": "switch", "name": "Connected", "depth": 25}]
+        self.assertIsNone(shell.wired_switch(elsewhere), "a switch of another group is not the wired one")
+        with self.assertRaisesRegex(shell.GateError, "2 switches"):
+            shell.wired_switch(network_panel() + network_panel())
+
+    def test_the_tile_is_on_when_either_exposure_is_checked(self):
+        def tile(checked, role="toggle button", name="Wired"):
+            return {"role": role, "name": name, "toplevel": "Top Bar", "checked": checked}
+        self.assertIsNone(shell.wired_tile([tile(True, role="label"), tile(True, name="Wired Menu")]))
+        self.assertIs(shell.wired_tile([tile(False)]), False)
+        self.assertIs(shell.wired_tile([tile(True), tile(False)]), True)
+
+    def test_the_device_must_be_up_on_the_saved_connection_or_down(self):
+        start = network_reading()
+        self.assertEqual(shell.network_problems(start, start, True), [])
+        self.assertEqual(shell.network_problems(start, network_reading(None), False), [])
+        for up, now, message in (
+                (True, network_reading(None), "state 30, not activated (100)"),
+                (True, network_reading(OTHER_WIRED), "not the saved 'Wired connection 1'"),
+                (True, network_reading(state=70), "state 70"),
+                (True, network_reading(device="/other"), "is now /other"),
+                (True, network_reading(driver="e1000e"), "virtio-net"),
+                (False, start, "state 100, not disconnected (30)"),
+                (False, network_reading(state=30), "still names")):
+            with self.subTest(message):
+                self.assertIn(message, "; ".join(shell.network_problems(start, now, up)))
+
+
 # ---- a fake session the gates drive ----------------------------------------
 
 class Clock:
@@ -605,7 +662,7 @@ def golden_lines(stage, frame):
     return dict(shell.golden_groups(golden(stage)))[frame]
 
 
-ABSENT = ("Wired", "Bluetooth", "Printers", "Mobile Network", "Power Mode")
+ABSENT = ("Bluetooth", "Printers", "Mobile Network", "Power Mode")
 
 
 class World:
@@ -641,6 +698,7 @@ class World:
         # The HDA card's linear channel volumes, at a level a gate must put back.
         self.volumes, self.muted, self.balance_saved = [0.512, 0.512], True, None
         self.osd_until = 0.0
+        self.panel, self.wired, self.wired_saved = None, WIRED, None
         self.accent, self.accents = "purple", []
 
     def appearance(self, sub, key=None, value=None):
@@ -666,8 +724,37 @@ class World:
             return sound_case(peak=0 if silent else None, backend=backend)
         return sound_case(False, peak=9000 if "sound-in-control" in self.quirks else 0, backend=backend)
 
+    def switch_wired(self):
+        """Settings' switch: its device goes down, or up on a connection."""
+        if "network-settings-dead" in self.quirks:
+            return
+        again = OTHER_WIRED if "network-wrong-connection" in self.quirks else WIRED
+        self.wired = None if self.wired else again
+
+    def network(self, sub):
+        if sub == "start":
+            self.wired_saved = self.wired
+        elif sub == "release":
+            saved, self.wired_saved = self.wired_saved, None
+            if saved is None:
+                return {"released": True, "restored": None}
+            self.close_settings()
+            if "network-not-restored" not in self.quirks:
+                self.wired = saved
+            return {"released": True, "restored": network_reading(self.wired)}
+        elif sub == "settings":
+            self.open_settings("network")
+            return {"pid": 900}
+        else:
+            assert sub == "read", sub
+        return network_reading(self.wired)
+
     def settings_nodes(self):
-        """Stock Settings' Sound panel: Tab reaches Configuration, whose list opens on the active profile."""
+        """Stock Settings' panel. Sound: Tab reaches Configuration, whose list opens on the active profile."""
+        if self.panel == "network":
+            return network_panel("Connected" if self.wired else "a title no run has recorded", bool(self.wired),
+                                 ("button", "list item", "switch", "list")[self.settings_focus],
+                                 "network-no-switch" not in self.quirks)
         nodes = [{"role": "list item", "name": "", "depth": 4, "focused": False},
                  {"role": "label", "name": "Sound", "depth": 5, "focused": False},
                  {"role": "combo box", "name": "Output Device", "depth": 4, "focused": self.settings_focus == 1},
@@ -684,7 +771,10 @@ class World:
         return nodes
 
     def settings_key(self, names):
-        if names == ("tab",):
+        if self.panel == "network" and names == ("spc",):
+            if self.settings_focus == 2:
+                self.switch_wired()
+        elif names == ("tab",):
             self.settings_focus = (self.settings_focus + 1) % 4
         elif names in (("left",), ("right",)) and self.settings_focus == 3:
             if "balance-settings-dead" not in self.quirks:
@@ -700,6 +790,13 @@ class World:
             self.profile_item = self.profiles.index(self.card)
         elif names in (("down",), ("up",)) and self.profile_item is not None:
             self.profile_item = max(0, min(len(self.profiles) - 1, self.profile_item + (1 if names == ("down",) else -1)))
+
+    def open_settings(self, panel):
+        self.panel, self.settings_focus = panel, 0
+        self.windows[90] = {"id": 90, "app_id": "org.gnome.Settings", "rect": [100, 100, 900, 600], "workspace": 0,
+                            "layout": "floating", "stash": None}
+        self.stack.append(90)
+        self.focus(90)
 
     def close_settings(self):
         if self.windows.pop(90, None):
@@ -751,11 +848,7 @@ class World:
             return {"device": 70, "index": 2, "before": before, "error": None, "active": self.card["name"],
                     "stored": self.stored}
         if sub == "settings":
-            self.settings_focus = 0
-            self.windows[90] = {"id": 90, "app_id": "org.gnome.Settings", "rect": [100, 100, 900, 600], "workspace": 0,
-                                "layout": "floating", "stash": None}
-            self.stack.append(90)
-            self.focus(90)
+            self.open_settings("sound")
             return {"pid": 900}
         if sub == "tree":
             return {"nodes": self.settings_nodes()}
@@ -1285,7 +1378,8 @@ class World:
                 role, name = line.split(": ", 1)
                 if not any(name.startswith(a) for a in skip):
                     extents = controls.get(name, (0, 0, 20, 20)) if role in ("push button", "toggle button") else (0, 0, 20, 20)
-                    add(frame, role, name, extents=extents, checked=(name == "Do Not Disturb" and self.dnd),
+                    wired = name == "Wired" and bool(self.wired or "network-shell-stale" in self.quirks)
+                    add(frame, role, name, extents=extents, checked=wired or (name == "Do Not Disturb" and self.dnd),
                         focused=self.qs and name in self.qs_items() and self.qs_items()[self.ui_focus] == name)
         if self.qs:
             lines("quick-settings", "Top Bar", ABSENT + (("Night Light",) if "qs-drops-night-light" in self.quirks else ()))
@@ -1478,6 +1572,9 @@ class FakeAgent:
         if action == "gates-balance":
             assert args[1] and timeout >= 60
             return w.balance(args[0])
+        if action == "gates-network":
+            assert args[1] and timeout >= 60
+            return w.network(args[0])
         if action == "gates-touchpad":
             assert timeout >= 60
             return w.touchpad(*args)
@@ -1779,6 +1876,56 @@ class EndToEnd(unittest.TestCase):
                 self.assertIn(message, detail)
                 self.assertEqual(evidence["released"], {"released": True})
 
+    def network_outcome(self, *quirks):
+        """V-SETTINGS-NETWORK's result and evidence, and the guest actions; the blocking gates all pass."""
+        world, clock, records = World(quirks), Clock(), {}
+        with tempfile.TemporaryDirectory() as out, mock.patch("time.sleep", clock.sleep), \
+                mock.patch("time.monotonic", clock.monotonic):
+            qmp, agent = FakeQmp(world), FakeAgent(world)
+            shell.run(qmp, agent, out, lambda name, ok, detail: records.__setitem__(name, ok),
+                      lambda _path: accent(world))
+            result, evidence = (json.loads(Path(out, "shell-gates", name).read_text())
+                                for name in ("settings-network-result.json", "settings-network.json"))
+            frames = sorted(path.stem for path in Path(out, "shell-gates").glob("settings-network*.png"))
+            self.assertTrue(shell.run_sound_profile_restart(qmp, agent, out), "the restart half still works")
+        self.assertEqual(records, dict.fromkeys(shell.GATES, True))
+        self.assertFalse(world.qs, "quick settings is closed")
+        self.assertNotIn(90, world.windows, "Settings is closed")
+        self.assertIsNone(world.wired_saved, "the release action ran")
+        return world, result, evidence, frames, [(action, *args[:1]) for action, args in agent.calls]
+
+    def test_settings_network_is_report_only_and_runs_after_every_other_shell_gate(self):
+        self.assertIn("V-SETTINGS-NETWORK", shell.REPORT_ONLY_GATES)
+        self.assertNotIn("V-SETTINGS-NETWORK", shell.GATES)
+        world, result, evidence, frames, actions = self.network_outcome()
+        self.assertIs(result["passed"], True, result)
+        self.assertEqual(world.wired, WIRED)
+        self.assertLess(actions.index(("gates-profile", "release")), actions.index(("gates-network", "start")))
+        self.assertEqual((evidence["start"]["state"], evidence["off"]["state"], evidence["on"]["state"]),
+                         (100, 30, 100))
+        self.assertEqual(evidence["on"]["connection"], WIRED)
+        self.assertEqual(frames, ["settings-network-off", "settings-network-on"])
+        self.assertNotIn("failure", evidence)
+
+    def test_settings_network_names_each_breakage_and_restores_the_connection(self):
+        for quirk, message in (("network-settings-dead", "state 100, not disconnected (30)"),
+                               ("network-shell-stale", "Wired tile did not turn off"),
+                               ("network-wrong-connection", "not the saved 'Wired connection 1'"),
+                               ("network-no-switch", "no switch in its Wired group")):
+            with self.subTest(quirk):
+                world, result, evidence, _, _ = self.network_outcome(quirk)
+                self.assertIs(result["passed"], False)
+                self.assertIn(message, result["detail"])
+                self.assertIn(message, evidence["failure"])
+                self.assertEqual(world.wired, WIRED, "the saved connection is back")
+                self.assertEqual(evidence["released"]["restored"], network_reading())
+
+    def test_a_connection_that_does_not_come_back_fails_the_gate(self):
+        _, result, evidence, _, _ = self.network_outcome("network-wrong-connection", "network-not-restored")
+        self.assertIs(result["passed"], False)
+        self.assertIn("the saved connection was not restored", result["detail"])
+        self.assertIn("not the saved", evidence["failure"], "the first failure stays in the evidence")
+
     def test_every_report_only_verdict_is_kept_for_the_end_of_the_lane(self):
         shell.VERDICTS.clear()
         self.addCleanup(shell.VERDICTS.clear)
@@ -1788,7 +1935,7 @@ class EndToEnd(unittest.TestCase):
         verdicts = {gate: (passed, detail) for gate, passed, detail in shell.report_only_verdicts()}
         self.assertEqual(tuple(verdicts), shell.REPORT_ONLY_GATES)
         self.assertEqual({gate: passed for gate, (passed, _) in verdicts.items()},
-                         {"V-SOUND-PROFILE": False, "V-SOUND-PROFILE-RESTART": False})
+                         {"V-SOUND-PROFILE": False, "V-SETTINGS-NETWORK": True, "V-SOUND-PROFILE-RESTART": False})
         self.assertIn("active profile", verdicts["V-SOUND-PROFILE"][1])
         self.assertEqual(verdicts["V-SOUND-PROFILE-RESTART"][1], "not reached")
 
@@ -2191,6 +2338,89 @@ class BalanceGuest(unittest.TestCase):
             self.scope["balance"]("release", "k")
         self.assertAlmostEqual(self.volumes[0], 0.216)
         self.assertTrue(self.muted)
+
+
+class NetworkGuest(unittest.TestCase):
+    """The guest's gates-network action, on a stand-in NetworkManager."""
+    DEVICE, ACTIVE = "/org/freedesktop/NetworkManager/Devices/2", "/org/freedesktop/NetworkManager/ActiveConnection/1"
+
+    def setUp(self):
+        self.active, self.activated, self.closed, self.waits = WIRED, [], [], []
+        self.devices = {"/lo": {"DeviceType": 32}, self.DEVICE: {
+            "DeviceType": 1, "Interface": "enp0s2", "Driver": "virtio_net"}}
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.saved = Path(tmp.name, "saved.json")
+
+        def nm_props(_bus, path=None, iface=None):
+            if path is None:
+                return {"Devices": list(self.devices)}
+            if path == self.ACTIVE:
+                if self.active is None:
+                    raise RuntimeError("no such object")
+                return {"Uuid": self.active["uuid"], "Id": self.active["id"], "Connection": self.active["path"]}
+            state = {"State": 100 if self.active else 30, "ActiveConnection": self.ACTIVE if self.active else "/"}
+            return {**state, **self.devices[path]}
+
+        def nm_activate(_bus, connection, device):
+            self.activated.append((connection, device))
+            self.active = WIRED
+
+        def wait_for(predicate, timeout, message):
+            self.waits.append(timeout)
+            value = predicate()
+            if not value:
+                raise RuntimeError(message)
+            return value
+        self.scope = guest_scope(
+            "wired_reading", "wired_up", "network", NM_DEVICE_IFACE="device", NM_ACTIVE_IFACE="active",
+            nm_system_bus=lambda: None, nm_props=nm_props, nm_activate=nm_activate, wait_for=wait_for,
+            network_saved=lambda _key: self.saved, owned_processes=lambda _name: [900],
+            start_settings=lambda _key, panel: {"panel": panel},
+            terminate=lambda pids, _what: self.closed.append(pids) or pids)
+
+    def test_the_reading_is_the_one_wired_device_and_its_connection(self):
+        self.assertEqual(self.scope["network"]("read", "k"), network_reading())
+        self.active = None
+        self.assertEqual(self.scope["network"]("read", "k"), network_reading(None))
+        # Gone between the two calls: no connection, not an error.
+        self.devices[self.DEVICE]["ActiveConnection"] = self.ACTIVE
+        self.assertIsNone(self.scope["network"]("read", "k")["connection"])
+        self.devices["/second"] = {"DeviceType": 1}
+        with self.assertRaisesRegex(RuntimeError, "2 wired devices"):
+            self.scope["network"]("read", "k")
+
+    def test_settings_opens_on_the_network_panel_and_no_other_action_exists(self):
+        self.assertEqual(self.scope["network"]("settings", "k"), {"panel": "network"})
+        with self.assertRaises(ValueError):
+            self.scope["network"]("disconnect", "k")
+
+    def test_release_brings_the_saved_connection_back_only_when_it_is_not_up(self):
+        network = self.scope["network"]
+        self.assertEqual(network("release", "k"), {"released": True, "restored": None})
+        self.assertEqual((self.closed, self.activated), ([], []), "nothing saved, nothing touched")
+        for active, activated in ((WIRED, []), (None, [(WIRED["path"], self.DEVICE)]),
+                                  (OTHER_WIRED, [(WIRED["path"], self.DEVICE)])):
+            with self.subTest(active=active):
+                self.active, self.activated = WIRED, []
+                network("start", "k")
+                with self.assertRaisesRegex(RuntimeError, "already exists"):
+                    network("start", "k")
+                self.active = active
+                self.assertEqual(network("release", "k")["restored"], network_reading())
+                self.assertEqual(self.activated, activated)
+                self.assertFalse(self.saved.exists())
+        # With 10 s for Settings to exit and 10 s for the call, below the lane's 60 s.
+        self.assertLessEqual(max(self.waits), 30)
+
+    def test_a_settings_that_will_not_exit_does_not_stop_the_restore(self):
+        def stuck(_pids, _what):
+            raise RuntimeError("Settings did not exit")
+        self.scope["network"]("start", "k")
+        self.active, self.scope["terminate"] = None, stuck
+        with self.assertRaisesRegex(RuntimeError, "did not exit"):
+            self.scope["network"]("release", "k")
+        self.assertEqual(self.active, WIRED)
 
 
 class ProfileGuest(unittest.TestCase):
