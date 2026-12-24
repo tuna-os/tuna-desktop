@@ -250,11 +250,11 @@ console.log(JSON.stringify(litPixels(image)));
 
 
 class Fixtures(unittest.TestCase):
-    def test_session_manager_answers_that_restart_and_power_off_are_available(self):
-        # GNOME Shell 51 reads ActionAvailability (u) from both; 3 is available.
+    def test_session_manager_answers_that_suspend_restart_and_power_off_are_available(self):
+        # GNOME Shell 51 reads ActionAvailability (u) from all three; 3 is available.
         methods = {method.get("name"): [(arg.get("direction"), arg.get("type")) for arg in method]
                    for method in ET.fromstring(FIXTURES["SESSION_XML"]).iter("method")}
-        self.assertEqual(methods, {"CanShutdown": [("out", "u")], "CanReboot": [("out", "u")]})
+        self.assertEqual(methods, {name: [("out", "u")] for name in ("CanShutdown", "CanReboot", "CanSuspend")})
         self.assertEqual(FIXTURES["SESSION_REPLY"], ("(u)", (3,)))
 
     def test_install_writes_providers_apps_and_the_theme(self):

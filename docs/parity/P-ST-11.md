@@ -71,7 +71,8 @@ The run as a whole failed, because V-LOCK-POWER-MENU was inconclusive, so it wro
 | `sort-order` | same | |
 
 V-LOCK-POWER-MENU stays unmeasured: the fixture's session manager did not match GNOME Shell 51's interface, so the unlocked session offered no `Restart…`.
-The fixture is corrected, and the capture has not run again since.
+The fixture now answers `CanShutdown`, `CanReboot` and `CanSuspend` as that interface declares them, and the capture has not run again since.
+By its source, not yet by a capture, GNOME Shell 51.2 offers Suspend on the lock screen whatever `restart-enabled` says (`js/misc/systemActions.js`), so the next run is expected to read `differs` for a Power button shown at the default.
 Its accent scene opens GNOME's tile preview directly, not by a held drag.
 Its V-LOCK-POWER-MENU verdict covers the Power button and its rows only, not the gate's Escape, confirmation and Cancel steps.
 Key-count coverage is not behaviour coverage: 11 GNOME-Settings-exposed implemented keys still have only consumer tests (listed as `observable proof pending`), and 2 keys are unimplemented ([#356](https://github.com/tuna-os/tuna-desktop/issues/356) and [#347](https://github.com/tuna-os/tuna-desktop/issues/347))

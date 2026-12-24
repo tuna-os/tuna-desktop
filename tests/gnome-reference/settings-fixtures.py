@@ -5,9 +5,10 @@
 app and a gnome-shell search-provider .ini for each provider, the app the icon
 scene draws, and an icon theme whose one icon is solid magenta. It runs before
 GNOME Shell starts. `serve` answers for the providers on the session bus,
-appending each query it is asked to CALLS, and for gnome-session's CanShutdown
-and CanReboot (both "available"), without which GNOME offers no Restart or Power
-Off.
+appending each query it is asked to CALLS, and for gnome-session's CanShutdown,
+CanReboot and CanSuspend (all "available"), without which GNOME offers no Power
+Off, Restart or Suspend. It offers Suspend on the lock screen whatever
+restart-enabled says.
 """
 import json
 import sys
@@ -31,6 +32,7 @@ SESSION_XML = (
     "<node><interface name='org.gnome.SessionManager'>"
     "<method name='CanShutdown'><arg type='u' direction='out'/></method>"
     "<method name='CanReboot'><arg type='u' direction='out'/></method>"
+    "<method name='CanSuspend'><arg type='u' direction='out'/></method>"
     "</interface></node>")
 SESSION_REPLY = ("(u)", (3,))
 
