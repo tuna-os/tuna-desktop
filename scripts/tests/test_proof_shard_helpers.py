@@ -10,6 +10,7 @@ import os
 import re
 import subprocess
 import tempfile
+import time
 import unittest
 from pathlib import Path
 
@@ -210,6 +211,56 @@ class LockBackgroundRestart(unittest.TestCase):
         self.assertTrue(self.published(self.OLD, self.NEW))
         self.assertFalse(self.published(self.NEW, self.OLD))
         self.assertFalse(self.published(self.OLD, self.OLD))
+
+
+class CloudDrives(unittest.TestCase):
+    """The Cloud Drives proof's folder handler and stand-in service (#2640)."""
+
+    PROOF = ROOT / "scripts/lib/tuna-cloud-drives-proof.sh"
+
+    def test_the_folder_handler_gets_the_uri_it_was_launched_with(self):
+        with tempfile.TemporaryDirectory() as td:
+            tmp = Path(td)
+            for name in ("bin", "config", "data/applications", "Proof Drive #1 100%"):
+                (tmp / name).mkdir(parents=True)
+            (tmp / "config/mimeapps.list").write_text("[Default Applications]\n")
+            env = {**os.environ, "ARTIFACTS": td, "XDG_DATA_HOME": f"{td}/data", "XDG_CONFIG_HOME": f"{td}/config"}
+            subprocess.run(["sh", "-euc", '. "$1"; cloud_drives_handler', "sh", str(self.PROOF)],
+                           env=env, check=True, timeout=30)
+            uri = (tmp / "Proof Drive #1 100%").as_uri()
+            # As the shell does: GIO's default handler for a URI.
+            subprocess.run(["gio", "open", uri], env=env, check=True, timeout=30)
+            opened = tmp / "cloud-folder-opened"
+            deadline = time.monotonic() + 10
+            while not (opened.exists() and opened.read_text()) and time.monotonic() < deadline:
+                time.sleep(0.05)
+            self.assertEqual(opened.read_text(), uri + "\n")
+
+    def test_a_failed_gate_leaves_no_stand_in_behind(self):
+        empty = "".join(re.findall(r'^[A-Z0-9_]+=""\n', MAIN.read_text(), re.M))
+        script = "OWNED_RUNTIME=\n" + empty + function("cleanup") + """
+            trap cleanup EXIT
+            . "$ROOT/scripts/lib/tuna-cloud-drives-proof.sh"
+            ak_open_qs() { :; }
+            ak_absent() { :; }
+            jq() { :; }
+            fail() { echo "$1 fail $2"; exit 1; }
+            cd_called() { fail "$1" "forced, stand-in $CD_STUB_PID"; }
+            cloud_drives_gates
+        """
+        with tempfile.TemporaryDirectory() as td:
+            stub = Path(td) / "stand-in"
+            stub.write_text("#!/bin/sh\necho ready\nexec sleep 300\n")
+            stub.chmod(0o755)
+            env = {**os.environ, "ARTIFACTS": td, "ROOT": str(ROOT), "PY": str(stub), "TUNA_PROOF_SESSION_GRACE": "2"}
+            # cleanup removes this directory: never the caller's own.
+            env.pop("PIPEWIRE_RUNTIME_DIR", None)
+            run = subprocess.run([ROOT / "scripts/lib/tuna-proof-session", "--", "sh", "-euc", script],
+                                 env=env, capture_output=True, text=True, timeout=60)
+        self.assertEqual(run.returncode, 1, run.stderr)
+        self.assertRegex(run.stdout, r"forced, stand-in \d+")
+        self.assertNotIn("escaped the proof's cleanup", run.stderr)
+        self.assertNotIn("left behind", run.stderr)
 
 
 class ShardHelpers(unittest.TestCase):

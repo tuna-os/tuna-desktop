@@ -46,15 +46,18 @@ session-user GTK fixtures it launches from this same file:
                              Mutter DisplayConfig (method 1, no monitors.xml)
 
 Every action prints one JSON object; a failure prints {"gates_error": ...}.
-The probe never synthesizes input: the lane sends real keys and pointer
-events through QEMU (the only other triggers are the clients' own minimize
-request and modal dialog above and the signals that hang and retire the hung fixture).
+The lane sends real keys and pointer events through QEMU. The probe itself
+synthesizes only gates-touchpad's fixed swipes, on an emulated clickpad
+(uinput) that lives for that one call: QEMU has no multitouch touchpad. The
+other triggers are the clients' own minimize request and modal dialog above
+and the signals that hang and retire the hung fixture.
 Fixture state files (mode 0600, the session's runtime
 directory) hold counts, GTK's own state and widget bounds, nothing else.
 """
 import array
 import ast
 import hashlib
+import importlib.util
 import json
 import os
 import pathlib
@@ -89,6 +92,18 @@ SCENE_KEYS = ("windows", "focused", "minimized", "stacking", "outputs", "layers"
               "thumbnails", "workspace_cards", "workspaces", "active_workspace",
               "focused_app_id", "focused_rect", "session_mode", "tile_preview", "workspace_slide",
               "motion_policy")
+# V-TOUCHPAD-SWIPE: the emulated clickpad (scripts/lib/tuna-uinput-touchpad.py)
+# and, per step, the travels of three fingers (mm right, mm down, ms) and how
+# long they then rest (ms) before they lift. D-TOUCHPAD-SWIPE's distances.
+TOUCHPAD_EMULATOR = "/usr/libexec/tuna-uinput-touchpad.py"
+UINPUT = pathlib.Path("/dev/uinput")
+TOUCHPAD_STEPS = {
+    "overview-open": (((0, -15, 300), (0, -10, 200)), 0),
+    "overview-close": (((0, 25, 250),), 0),
+    "overview-cancel": (((0, -10, 500),), 400),
+    "workspace-next": (((-30, 0, 300),), 0),
+    "workspace-previous": (((30, 0, 300),), 0),
+}
 LOCKDOWN_KEYS = (
     "disable-command-line",
     "disable-lock-screen",
@@ -2813,6 +2828,99 @@ def balance(action, key):
     return {"released": True, "restored": restored}
 
 
+# ---- V-TOUCHPAD-SWIPE ------------------------------------------------------
+
+def touchpad_emulator():
+    """scripts/lib/tuna-uinput-touchpad.py as a module, uinput loaded first."""
+    if not UINPUT.exists():
+        loaded = subprocess.run(["modprobe", "uinput"], capture_output=True, text=True, timeout=10)
+        if not UINPUT.exists():
+            raise RuntimeError(f"the guest kernel has no uinput module: {(loaded.stderr or '').strip()[:200]}")
+    spec = importlib.util.spec_from_file_location("tuna_uinput_touchpad", TOUCHPAD_EMULATOR)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def touchpad_state():
+    for _ in range(50):
+        try:
+            return json.loads(SCENE.read_text())
+        except (OSError, ValueError):
+            time.sleep(0.01)  # the writer renames atomically; retry a vanished read
+    raise RuntimeError("the compositor's state file is gone")
+
+
+def touchpad_sample(state):
+    """What the gate judges, bounded: the swipe, the overview, the workspaces."""
+    slide = state.get("workspace_slide") or {}
+    return {"swipe": state.get("touchpad_swipe"), "progress": state.get("overview_progress"),
+            "open": state.get("overview_open"), "workspace": state.get("active_workspace"),
+            "release": (state.get("overview_motion") or {}).get("release"),
+            "sliding": slide.get("in_flight") is not None, "slide": (slide.get("history") or [None])[-1]}
+
+
+def touchpad_until(predicate, seconds):
+    """(state, whether `predicate` held) within `seconds`; the last state otherwise."""
+    deadline = time.monotonic() + seconds
+    while True:
+        state = touchpad_state()
+        met = bool(predicate(state))
+        if met or time.monotonic() > deadline:
+            return state, met
+        time.sleep(0.02)
+
+
+def touchpad(step):
+    """One three-finger swipe on an emulated clickpad: the state before it,
+    after each travel with the fingers held, once released and settled, and
+    after the clickpad is gone. Only a missing device raises; the lane judges
+    the rest. The waits add up to less than the lane's 60 s."""
+    if step not in TOUCHPAD_STEPS:
+        raise ValueError("unknown touchpad step")
+    travels, pause = TOUCHPAD_STEPS[step]
+    emulator = touchpad_emulator()
+
+    def listed(state):
+        return [d for d in state.get("input_devices") or [] if d.get("name") == emulator.NAME]
+
+    def resting(state):
+        now = touchpad_sample(state)
+        return not (now["swipe"] or {}).get("active") and now["progress"] in (0, 1) and not now["sliding"]
+    if listed(touchpad_state()):
+        raise RuntimeError(f"the compositor already lists a {emulator.NAME}")
+    pad = emulator.Touchpad()
+    try:
+        state, found = touchpad_until(listed, 10)
+        if not found:
+            raise RuntimeError("the compositor never listed the emulated clickpad")
+        device = {key: listed(state)[0].get(key) for key in ("name", "kind", "natural_scroll")}
+        before = touchpad_sample(touchpad_until(resting, 5)[0])
+        held, last = [], before["progress"]
+        pad.down(3)
+        pad.hold(30)
+        for right, down, ms in travels:
+            pad.move(right, down, ms)
+
+            def followed(state, sideways=bool(right), last=last):
+                now = touchpad_sample(state)
+                return (now["swipe"] or {}).get("active") and (sideways or now["progress"] != last)
+            held.append(touchpad_sample(touchpad_until(followed, 3)[0]))
+            last = held[-1]["progress"]
+        pad.hold(pause)
+        pad.up()
+
+        def settled(state):
+            now = touchpad_sample(state)
+            return resting(state) and (now["release"], now["slide"]) != (before["release"], before["slide"])
+        after = touchpad_sample(touchpad_until(settled, 10)[0])
+    finally:
+        pad.close()
+    state, gone = touchpad_until(lambda state: not listed(state), 5)
+    return {"step": step, "device": device, "before": before, "held": held, "after": after,
+            "end": touchpad_sample(state), "device_gone": gone}
+
+
 def stop(key):
     """Retire every fixture of this nonce, the tray stub, the notification
     monitor and waiters, the captive-portal stub, the sound client and recorder,
@@ -2932,6 +3040,8 @@ def main():
         result = profile(args[0], nonce(args[1]), *args[2:])
     elif action == "gates-balance":
         result = balance(args[0], nonce(args[1]))
+    elif action == "gates-touchpad":
+        result = touchpad(*args)
     elif action == "gates-password-entry":
         result = password_entry_state()
     elif action == "gates-lockdown-setting":
