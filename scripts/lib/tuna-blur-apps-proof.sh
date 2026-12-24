@@ -108,10 +108,10 @@ blur_apps_tint() {
     return 1
 }
 
-# blur_apps_glass STRENGTH: BLUR_PIPELINES and one of refraction alone,
-# unblurred and untinted, whose lens is 32 px wide.
+# blur_apps_glass STRENGTH [ZOOM]: BLUR_PIPELINES and one of refraction
+# alone, unblurred and untinted, whose lens is 32 px wide.
 blur_apps_glass() {
-    printf '%s' "${BLUR_PIPELINES%\}}, 'pipeline_apps_glass': {'name': <'Glass'>, 'effects': <[<{'type': <'refraction'>, 'id': <'effect_apps_glass'>, 'params': <{'strength': <$1>, 'edge_size': <32>, 'blur_radius': <0>, 'tint': <0>}>}>]>}}"
+    printf '%s' "${BLUR_PIPELINES%\}}, 'pipeline_apps_glass': {'name': <'Glass'>, 'effects': <[<{'type': <'refraction'>, 'id': <'effect_apps_glass'>, 'params': <{'strength': <$1>, 'backdrop_zoom': <${2:-1.0}>, 'edge_size': <32>, 'blur_radius': <0>, 'tint': <0>}>}>]>}}"
 }
 
 # blur_apps_bend FROM TO: the mean absolute grey difference between the
@@ -329,11 +329,28 @@ blur_apps_gates() {
     tuna_gsettings_set org.tuna.shell.blur-my-shell pipelines "$(blur_apps_glass 1.0)"
     blur_apps_glass_frame glass-bent glass-flat ||
         fail G-BLUR-APPS-REFRACTION "strength 1 changed the window's left edge by $blur_apps_edge (want > 40) and its centre by $blur_apps_centre (want < 4), with mean step $blur_apps_inside inside (want > 128, sharp)"
+    blur_apps_bent_edge=$blur_apps_edge blur_apps_bent_centre=$blur_apps_centre
+    blur_apps_bent_step=$blur_apps_inside
+    # backdrop_zoom alone changes, live: 2 magnifies the one-pixel stripes
+    # in the centre, which the lens at zoom 1 left as they were.
+    tuna_gsettings_set org.tuna.shell.blur-my-shell pipelines "$(blur_apps_glass 1.0 2.0)"
+    blur_apps_zoomed=0
+    for _ in 1 2 3 4 5; do
+        sleep 1
+        blur_apps_steps glass-zoomed >/dev/null ||
+            fail G-BLUR-APPS-REFRACTION "could not sample the glass-zoomed frame"
+        blur_apps_seen="$(blur_apps_bend glass-bent glass-zoomed)" ||
+            fail G-BLUR-APPS-REFRACTION "could not compare the glass-bent and glass-zoomed frames"
+        blur_apps_zoomed=${blur_apps_seen##* }
+        "$PY" -c 'import sys; sys.exit(0 if float(sys.argv[1]) > 40 else 1)' "$blur_apps_zoomed" && break
+    done
+    "$PY" -c 'import sys; sys.exit(0 if float(sys.argv[1]) > 40 else 1)' "$blur_apps_zoomed" ||
+        fail G-BLUR-APPS-REFRACTION "backdrop_zoom 2 changed the window's centre by $blur_apps_zoomed (want > 40)"
     for key in pipeline pipeline-auto-mode; do
         tuna_gsettings_reset org.tuna.shell.blur-my-shell.applications "$key"
     done
     tuna_gsettings_set org.tuna.shell.blur-my-shell pipelines "$BLUR_PIPELINES"
-    pass G-BLUR-APPS-REFRACTION "raising an applications pipeline's refraction from strength 0 to 1 live bends the stripes along the Blueshell window's left edge (mean difference $blur_apps_edge) and leaves its centre as it was ($blur_apps_centre), sharp (step $blur_apps_inside)"
+    pass G-BLUR-APPS-REFRACTION "raising an applications pipeline's refraction from strength 0 to 1 live bends the stripes along the Blueshell window's left edge (mean difference $blur_apps_bent_edge) and leaves its centre as it was ($blur_apps_bent_centre), sharp (step $blur_apps_bent_step); backdrop_zoom 2, set live, then magnifies the centre (mean difference $blur_apps_zoomed)"
 
     cstate '.overview_blur.sigma == 15 and (.overview_blur.brightness * 1000 | round) == 600' "overview blur from its pipeline" ||
         fail G-BLUR-OVERVIEW "the overview's backdrop did not take the overview pipeline's sigma 15 and brightness 0.6"

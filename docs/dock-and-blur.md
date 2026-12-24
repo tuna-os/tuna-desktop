@@ -277,7 +277,8 @@ red, live, with the bar still on `pipeline_default`; a pipeline that does
 not exist is `pipeline_default`), G-BLUR-APPS-REFRACTION (an
 `applications` pipeline of `refraction` alone: raising its `strength` from
 0 to 1 live bends the stripes along the window's left edge and leaves its
-centre as it was, sharp) and G-BLUR-OVERVIEW (the
+centre as it was, sharp; `backdrop_zoom` 2, set live, then magnifies the
+centre) and G-BLUR-OVERVIEW (the
 overview backdrop's blur follows the overview pipeline, and Blur my
 Shell's switch or Tuna's `overview` key turns it off; frame
 `blur-apps-overview.png`). The shell sends each part's look with
@@ -388,8 +389,9 @@ carry everything but the refraction. The stock
 `refraction` (control protocol 0.91, `BlurRefraction`) is drawn as a lens:
 along the inside of the blurred shape's edge the backdrop is looked up
 further inward, by the lens's width at the very edge (at full strength),
-falling with the square of the distance to nothing where the lens ends.
-Everything further in is exactly what the blur alone draws. The shape is the
+fading by `falloff`'s power of the distance to nothing where the lens ends.
+Everything further in is exactly what the blur alone draws (at
+`backdrop_zoom` 1). The shape is the
 extents of the surface's whole blur region with one corner radius, read off
 the region's rows (`background_blur::glass`). This is Tuna's own simplified
 lens, written for Tuna; it is not a pixel match for Blur my Shell's. Of the
@@ -401,15 +403,25 @@ effect's parameters it reads, with the extension's defaults and bounds:
 | `edge_size` | 1 to 500 logical px (32) | the lens's width, at most half the shape's shorter side |
 | `blur_radius` | 0 to 48 (3) | added to the pipeline's blur: the root of the sum of the squared radii, at most 100 |
 | `tint`, `tint_color` | 0 to 1 (0.1), RGBA (0.71373 grey) | a colour over the whole shape, at `tint` times the colour's alpha |
+| `falloff` | 0.25 to 20 (1.25) | the power by which the bend fades across the lens |
+| `rgb_fringing` | 0 to 1 (0.13) | inside the lens, red bends further and blue less, each by a quarter of this share of the bend |
+| `backdrop_zoom` | 0.1 to 4 (1) | magnifies the backdrop about the shape's centre, with or without a lens; lookups stop at the edge of what the blur sampled |
 
-Ignored, not drawn: `falloff`, `refraction_style`, `rim_width`, `reach`,
-`rgb_fringing`, `gloss`, the `fresnel_*` parameters, `specular_strength`,
-`edge_shadow`, `edge_glow`, `backdrop_zoom`, `shadow` and `texture_repeat`.
+`falloff`, `rgb_fringing` and `backdrop_zoom` travel beside the styles, as
+the `refraction_sampling` control feature (a value for each part). A
+compositor without it draws the 0.91 lens: a square falloff, no fringing
+and no zoom. A `backdrop_zoom` other than 1 keeps the blur live, as other
+effects do.
+
+Ignored, not drawn: `refraction_style`, `rim_width`, `reach`, `gloss`, the
+`fresnel_*` parameters, `specular_strength`, `edge_shadow`, `edge_glow`,
+`shadow` and `texture_repeat`.
 A refraction tint that lightens a dimmed backdrop is not counted in the
 shell's own tints, as a `color` effect is not. The overview's and the lock
 screen's pipelines take the refraction's `blur_radius` alone. The maths is
 unit-tested (`the_lens_bends_inward_most_at_the_edge_and_nothing_past_its_band`)
-and checked on the GPU (`refraction_bends_the_edge_band_and_nothing_else`).
+and checked on the GPU (`refraction_bends_the_edge_band_and_nothing_else`,
+`refraction_samples_follow_falloff_fringing_and_zoom`).
 
 #### `wave` is not drawn, by decision
 

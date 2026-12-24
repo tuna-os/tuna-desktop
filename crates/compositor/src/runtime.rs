@@ -1164,6 +1164,13 @@ pub struct Runtime {
     dock_rects: std::collections::BTreeMap<String, Rectangle<i32, Logical>>,
     /// Which windows the shell asked to blur behind as a whole.
     blur_policy: crate::background_effect::WindowBlurPolicy,
+    /// The `refraction_sampling` feature the shell sent, until the next
+    /// tick takes it.
+    refraction_sampling_asked: std::rc::Rc<
+        std::cell::Cell<
+            Option<tuna_shell_control::features::refraction_sampling::RefractionSampling>,
+        >,
+    >,
     /// The `static_blur` feature the shell sent, until the next tick
     /// applies it.
     static_blur_asked:
@@ -1937,6 +1944,12 @@ impl Runtime {
             asked.set(Some(still));
             tuna_shell_control::CommandStatus::Applied
         });
+        let refraction_sampling_asked = std::rc::Rc::new(std::cell::Cell::new(None));
+        let asked = refraction_sampling_asked.clone();
+        control.on_feature(move |sampling, _locked| {
+            asked.set(Some(sampling));
+            tuna_shell_control::CommandStatus::Applied
+        });
         let lock_effects_asked = std::rc::Rc::new(std::cell::Cell::new(None));
         let asked = lock_effects_asked.clone();
         control.on_feature(move |effects, _locked| {
@@ -2299,6 +2312,7 @@ impl Runtime {
             dock_rects: Default::default(),
             blur_policy: Default::default(),
             static_blur_asked,
+            refraction_sampling_asked,
             lock_effects_asked,
             blur_sources: BlurSources::default(),
             overview_blur: None,
@@ -8376,6 +8390,15 @@ impl Runtime {
                 .protocols
                 .background_effects
                 .set_part_style(style);
+        }
+        if let Some(sampling) = self.refraction_sampling_asked.take() {
+            eprintln!("tuna-compositor: refraction sampling: {sampling:?}");
+            self.state
+                .protocols
+                .background_effects
+                .set_sampling(sampling);
+            // Repaint an idle desktop.
+            self.active_at = Instant::now();
         }
         if let Some(still) = self.static_blur_asked.take() {
             eprintln!("tuna-compositor: static blur: {still:?}");
