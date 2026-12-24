@@ -2,8 +2,10 @@
 
 - Status: Accepted as the design (#2568); revisable by a maintainer and by the security review. The
   ruling was made by hive-lite, the delegated decision agent, on the maintainer's behalf. A first
-  version is built on the Runa branch and has had no security review; it needs one before any of it
-  is used on `main` or in a session that matters.
+  version is built on the Runa branch. The owner reports that it passed a security review
+  (2026-12-24); the reviewed commit and the answer for each dialog are still to be recorded in
+  #2642, and until they are, the limits below stay. The gaps in #2643 remain. That Runa goes on,
+  which the text below leaves to #2569, is decided in [ADR 0027](0027-rune-shell.md).
 - Date: 2026-12-23
 - Owner: project
 - Related: [#2568](https://github.com/tuna-os/tuna-desktop/issues/2568),
@@ -19,7 +21,7 @@ While this record was being written, the owner asked for the dialogs there, and 
 were built (`d4ce999d`, described in the branch's
 [prompts.md](https://github.com/tuna-os/tuna-desktop/blob/claude/upbeat-dirac-m6jn8d/docs/spec/runa/prompts.md)).
 That settled neither the design for `main` nor the security review. This record sets the design; the
-review is still to be done. It does not bring Runa or Rune to `main`, and does not change ADR 0018.
+Status says where the review stands. It does not bring Runa or Rune to `main`, and does not change ADR 0018.
 
 Statements about the branch are from reading it at `4ee14466`, not from running it. Statements about
 other projects are from reading their source on 2026-12-23: GeoClue `d76cf14`, polkit `d19a62d`,

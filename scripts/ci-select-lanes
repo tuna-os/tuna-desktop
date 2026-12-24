@@ -450,10 +450,10 @@ OWNED = [
     ("crates/extension/tests/broker.rs", ["gtk-shell"]),
     # GNOME 51 reference capture diagnostics, its workspace-motion,
     # workspace-swipe, swipe-motion, desktop-motion, transient-motion,
-    # overview-transitions, pointer-a11y, ibus-candidates, close-dialog and
+    # shield-motion, overview-transitions, pointer-a11y, ibus-candidates, close-dialog and
     # keyring-prompt scripts and the workspace-motion, swipe-motion,
-    # desktop-motion, transient-motion, overview-transitions, pointer-a11y and
-    # ibus-candidates distillers are tested without the container in
+    # desktop-motion, transient-motion, shield-motion, overview-transitions,
+    # pointer-a11y and ibus-candidates distillers are tested without the container in
     # desktop-proofs.
     ("scripts/tuna-gnome-reference", ["desktop-proofs"]),
     ("scripts/lib/tuna-gnome-reference-tests.sh", ["desktop-proofs"]),
@@ -476,6 +476,10 @@ OWNED = [
     ("scripts/lib/tuna-transient-motion-reference-tests.py", ["desktop-proofs"]),
     ("scripts/lib/tuna-transient-motion-tests.mjs", ["desktop-proofs"]),
     ("tests/gnome-reference/transient-motion.js", ["desktop-proofs"]),
+    ("scripts/tuna-shield-motion-reference", ["desktop-proofs"]),
+    ("scripts/lib/tuna-shield-motion-reference-tests.py", ["desktop-proofs"]),
+    ("scripts/lib/tuna-shield-motion-tests.mjs", ["desktop-proofs"]),
+    ("tests/gnome-reference/shield-motion.js", ["desktop-proofs"]),
     ("scripts/tuna-overview-transitions-reference", ["desktop-proofs"]),
     ("scripts/lib/tuna-overview-transitions-reference-tests.py", ["desktop-proofs"]),
     ("tests/gnome-reference/overview-transitions.js", ["desktop-proofs"]),
@@ -671,6 +675,7 @@ OWNED = [
     ("scripts/tests/test_ci_install_vkms.py", ["drm-smoke"]),
     ("scripts/tests/test_colord_startup.py", ["drm-smoke"]),
     ("scripts/tests/test_drm_dual.py", ["drm-smoke"]),
+    ("scripts/tests/test_drm_frame_cost.py", ["drm-smoke"]),
     ("scripts/tests/test_drm_input_startup.py", ["drm-smoke"]),
     ("scripts/tests/test_display_state_watch.py", ["hotplug"]),
     ("scripts/tests/test_tablet_cycle.py", ["hotplug"]),
@@ -823,6 +828,8 @@ OWNED = [
     ("scripts/lib/drm_main_loop_stall.sh", ["drm-smoke"]),
     ("scripts/lib/drm_primary_plane.py", ["drm-smoke"]),
     ("scripts/lib/drm_async_flip.py", ["drm-smoke"]),
+    # D-SCANOUT-COST's sampler (#1045).
+    ("scripts/lib/drm_frame_cost.py", ["drm-smoke"]),
     ("scripts/lib/drm_input_startup.py", ["drm-smoke"]),
     # D-TOUCHPAD-PINCH-HOLD's comparison of a fling with a held one.
     ("scripts/lib/drm_touchpad_fling.py", ["drm-smoke"]),
@@ -1033,6 +1040,7 @@ NO_LANE = [
     "tests/gnome-reference/swipe-motion.js",
     "tests/gnome-reference/desktop-motion.js",
     "tests/gnome-reference/transient-motion.js",
+    "tests/gnome-reference/shield-motion.js",
     "tests/gnome-reference/overview-transitions.js",
     ".github/workflows/gnome-motion-reference.yml",
 ]

@@ -1,5 +1,5 @@
 """Installed overview-search gates on the marlin-vm lifecycle boot (P-OV-04,
-and the two V- gates P-ST-11).
+and the three V- gates P-ST-11).
 
 docs/design/search-result-composition.md's composition rules on the real Marlin
 session, against deterministic SearchProvider2 services. The guest probe
@@ -14,6 +14,7 @@ them as an app's package would: a desktop entry, a gnome-shell/search-providers
   tail   unlisted, after burst by desktop id; answers at once
   zlate  last by desktop id but first in sort-order; answers after 2 s or more
   shadow a second .ini for burst's desktop id, on its own bus name
+  optin  DefaultDisabled in its .ini, so off until `enabled` names it
 
   J-SEARCH-COMPOSE-SOURCES   the app row, then one section per provider in
                              selection order, though they answer in reverse
@@ -30,7 +31,7 @@ them as an app's package would: a desktop entry, a gnome-shell/search-providers
   J-SEARCH-COMPOSE-CANCEL    a newer query replaces the results, and the
                              older query's late answer never shows
 
-Two settings of the session user, changed live and put back:
+Three settings of the session user, changed live and put back:
 
   V-SEARCH-DISABLE-EXTERNAL  disable-external on: a fresh search still shows
                              the app's tile, but no provider is asked or shows
@@ -39,6 +40,10 @@ Two settings of the session user, changed live and put back:
                              one app is solid magenta: the framebuffer inside
                              that app's tile gains a block of an icon's size in
                              the open search, and loses it once restored
+  V-SEARCH-ENABLED           enabled names the DefaultDisabled provider: never
+                             asked before, it is asked and shows its rows;
+                             restored, neither, while another provider answers
+                             the same query throughout
 
 Every key and click is a QMP input event. The FlatPark builds of the suite apps
 and a Flatpak sandbox's own activation are vm_suite_search.py's, on a report-only
@@ -53,14 +58,16 @@ from vm_shell_gates import FRAME_LAYERS, ShellGates, canonical_role, layer_rect,
 
 # FAIL is last: it takes a provider's bus name away for good.
 GATES = (*(f"J-SEARCH-COMPOSE-{name}" for name in ("SOURCES", "CAPS", "DEDUP", "SLOW", "ACTIVATE", "CANCEL")),
-         "V-SEARCH-DISABLE-EXTERNAL", "V-ICON-THEME", "J-SEARCH-COMPOSE-FAIL")
+         "V-SEARCH-DISABLE-EXTERNAL", "V-ICON-THEME", "V-SEARCH-ENABLED", "J-SEARCH-COMPOSE-FAIL")
 # crates/shell-gtk: overview.rs MAX_RESULTS, providers.rs MAX_ROWS and CALL_TIMEOUT_MS.
 APP_TILES, PROVIDER_ROWS, CALL_TIMEOUT_S = 6, 3, 5
 # Selection order: sort-order's zlate, then the unlisted ones by desktop id.
 ORDER = ("Zlate", "Burst", "Tail")
 ICONS = {"Zlate": "Vmsource Zlate", "Burst": "Vmdedup Burst", "Tail": "Vmsource Tail"}
+# What arm() waits for; not `optin`, which is off until V-SEARCH-ENABLED.
 LOADED = {"burst", "dead", "empty", "stuck", "tail", "zlate"}
 ICON_TILE = "Vmicon Tile"
+OPT_IN_TILE = "Vmoptin Optin"
 # The nested G-ICON-THEME's bounds (scripts/lib/icon-block.py): the sides of an
 # app icon, and the magenta pixels that are not one.
 ICON_SIDES, STRAY_PIXELS, REDRAW_SECONDS = range(48, 161), 50, 15
@@ -163,6 +170,38 @@ def external_off_problems(shown, events, query):
     return problems
 
 
+def control_problems(shown, query):
+    """The ordinary provider's row shows, so the search did reach providers."""
+    got = rows(shown, "Tail", query)
+    return [] if got == wanted("Tail", query, 1) else [f"the control provider shows {got}, not its one row"]
+
+
+def enabled_off_problems(shown, events, query):
+    """The opt-in provider is off: its app shows as a tile alone, without rows,
+    and it was not asked, though another provider answered."""
+    problems = control_problems(shown, query)
+    tiles = [name for name, _ in shown if name == OPT_IN_TILE]
+    if len(tiles) != 1:
+        problems.append(f"the app shows {len(tiles)} times, not as its tile alone")
+    got = rows(shown, "Optin", query)
+    if got:
+        problems.append(f"the opt-in provider's rows still show: {got}")
+    if picked(events, "asked", role="optin"):
+        problems.append("the opt-in provider was still asked")
+    return problems
+
+
+def enabled_on_problems(shown, events, query):
+    """The opt-in provider is on: asked for this query, its rows show."""
+    problems = control_problems(shown, query)
+    got = rows(shown, "Optin", query)
+    if got != wanted("Optin", query, 2):
+        problems.append(f"the opt-in provider shows {got}, not its two rows")
+    if not picked(events, "asked", query, "optin"):
+        problems.append("the opt-in provider was never asked")
+    return problems
+
+
 def tile_rect(tree, name):
     """The one button `name` on screen: its layer's origin plus its extents."""
     found = [rect for label, rect in buttons(tree["nodes"]) if label == name]
@@ -226,6 +265,7 @@ class SearchGates(ShellGates):
         self.since = 0.0
         self.composition = None
         self.icon_theme = None
+        self.opt_in = None
 
     def rest(self):
         try:
@@ -490,6 +530,27 @@ class SearchGates(ShellGates):
                 "square from the fixture theme, gone once the key is restored (search-gates/icon-theme.json, "
                 "icon-theme-*.png)")
 
+    def enabled(self):
+        query, evidence = "vmoptin", {}
+        try:
+            evidence["before"] = self.search_until(query, OPT_IN_TILE, enabled_off_problems, "before the key changed")
+            # The whole log, so no earlier search or retry had it on either.
+            if picked(self.guest("gates-search", "read", self.key)["events"], "asked", role="optin"):
+                raise GateError("the DefaultDisabled provider was asked before it was opted in")
+            self.set_key("enabled", self.opt_in)
+            evidence["enabled"] = self.search_until(query, OPT_IN_TILE, enabled_on_problems,
+                                                    "with the provider in enabled")
+            self.frame("enabled")
+            self.restore_key("enabled")
+            evidence["restored"] = self.search_until(query, OPT_IN_TILE, enabled_off_problems,
+                                                     "after the key was restored")
+        finally:
+            self.unwind(lambda: self.restore_key("enabled"),
+                        lambda: self.save("enabled.json", evidence), self.leave)
+        return ("a DefaultDisabled provider is never asked until enabled, set live, names it: then it is asked and "
+                "shows its rows; restored, neither, and another provider's row shows for the same query throughout "
+                "(search-gates/enabled.json, .png)")
+
     def fail(self):
         query = "vmfail"
         others = [*wanted("Burst", query, 2), *wanted("Tail", query, 2)]
@@ -521,10 +582,12 @@ def run(qmp, agent, out, record, read_ppm):
     setup_error = cleanup_error = None
     try:
         gates.idle_desktop()
-        gates.icon_theme = gates.guest("gates-search", "start", gates.key, timeout=60)["icon_theme"]
+        started = gates.guest("gates-search", "start", gates.key, timeout=60)
+        gates.icon_theme, gates.opt_in = started["icon_theme"], started["enabled"]
         gates.arm()
         for name, body in zip(GATES, (gates.sources, gates.caps, gates.dedup, gates.slow, gates.activate,
-                                      gates.cancel, gates.disable_external, gates.icon_theme_change, gates.fail)):
+                                      gates.cancel, gates.disable_external, gates.icon_theme_change,
+                                      gates.enabled, gates.fail)):
             gates.gate(name, body)
     except (GateError, RuntimeError, ValueError, KeyError, TypeError, OSError) as error:
         setup_error = f"{type(error).__name__}: {error}"
