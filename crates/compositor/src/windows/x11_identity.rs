@@ -35,18 +35,8 @@ pub(crate) fn note_first_seen(surface: &X11Surface) {
 }
 
 fn boot_ticks() -> Option<u64> {
-    let mut now = libc::timespec {
-        tv_sec: 0,
-        tv_nsec: 0,
-    };
-    // SAFETY: `now` is a valid timespec for the call to fill in.
-    if unsafe { libc::clock_gettime(libc::CLOCK_BOOTTIME, &mut now) } != 0 {
-        return None;
-    }
-    // SAFETY: sysconf only reads its argument.
-    let per_second = u64::try_from(unsafe { libc::sysconf(libc::_SC_CLK_TCK) })
-        .ok()
-        .filter(|ticks| *ticks > 0)?;
+    let now = rustix::time::clock_gettime(rustix::time::ClockId::Boottime);
+    let per_second = rustix::param::clock_ticks_per_second();
     let nanoseconds = u64::try_from(now.tv_nsec).ok()?;
     Some(u64::try_from(now.tv_sec).ok()? * per_second + nanoseconds * per_second / 1_000_000_000)
 }
@@ -125,7 +115,8 @@ impl X11Identity {
     #[cfg(test)]
     pub(super) fn discovered(pid: u32, app_id: &str) -> Self {
         Self {
-            credentials: pin_client(u64::MAX, Some(u32::MAX), || Some(pid)).unwrap(),
+            credentials: pin_client(u64::MAX, Some(u32::MAX), || Some(pid))
+                .expect("a live process"),
             sandboxed_app_id: Arc::new(OnceLock::from(Some(app_id.to_owned()))),
         }
     }
