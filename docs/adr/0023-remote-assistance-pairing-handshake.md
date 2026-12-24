@@ -257,9 +257,11 @@ identity key.
 
 Only `tuna-assisted` may call it. The service checks the D-Bus sender as the compositor checks the
 portal backend (ADR 0010): it owns `org.tunaos.Assist1`, and its executable, read through the
-bus's `ProcessFD` where there is one, is the installed, root-owned `tuna-assisted`. That stops
+bus's `ProcessFD` where there is one, is the installed, root-owned `tuna-assisted`: the same
+path and the same file (device and inode), so that another file mounted there in a namespace of
+the caller's own is refused. That stops
 sandboxed apps and processes that only claim the name. It does not stop a native process of the
-same user, which can start the real binary with `LD_PRELOAD`.
+same user, which can start the real binary with `LD_PRELOAD` or with its libraries replaced.
 
 A person has a p2panda key only with a Matrix account in Online Accounts: otherwise `WhoAmI` fails
 with `NoAccount`. Slice 1b therefore needs an account on both sides and says so locally. Help

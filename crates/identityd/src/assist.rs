@@ -3,9 +3,10 @@
 //! the exact bytes that are signed and the check of who may ask for them.
 //! `org.tunaos.Identity1.SignAssistPairing` ([`crate::service`]) uses both.
 
+use std::fs::Metadata;
 use std::os::fd::{AsFd, AsRawFd, BorrowedFd};
 use std::os::unix::fs::MetadataExt;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use p2panda_core::{SigningKey, VerifyingKey};
 use zbus::message::Header;
@@ -70,7 +71,10 @@ impl CallerPolicy {
     }
 
     /// The compositor's `installed_executable` check
-    /// (`capture_security.rs`), copied: identityd links no workspace crate.
+    /// (`capture_security.rs`), copied because identityd links no workspace
+    /// crate, and made to compare the running file too. A caller can still
+    /// change what the genuine executable loads (`LD_PRELOAD`, or libraries
+    /// mounted in a namespace of its own), which ADR 0010 leaves out of scope.
     /// With a bus `ProcessFD` the PID is read through the pin: the
     /// descriptor must name that PID, and its process must still be alive
     /// after `/proc/<pid>/exe` was read, so the read cannot have reached a
@@ -91,9 +95,17 @@ impl CallerPolicy {
     }
 
     fn runs_executable(&self, pid: u32) -> bool {
-        let Ok(exe) = std::fs::read_link(format!("/proc/{pid}/exe")) else {
+        let link = format!("/proc/{pid}/exe");
+        // `metadata` follows the kernel's link to the file that is running.
+        let (Ok(exe), Ok(running)) = (std::fs::read_link(&link), std::fs::metadata(&link)) else {
             return false;
         };
+        self.admits_file(&exe, &running)
+    }
+
+    /// Whether the executable the kernel names `exe`, whose file is
+    /// `running`, is admitted.
+    fn admits_file(&self, exe: &Path, running: &Metadata) -> bool {
         self.executables.iter().any(|path| {
             let Ok(real) = std::fs::canonicalize(path) else {
                 return false;
@@ -101,7 +113,11 @@ impl CallerPolicy {
             let Ok(meta) = real.metadata() else {
                 return false;
             };
-            real == exe && meta.uid() == self.owner && meta.mode() & 0o022 == 0
+            // The name alone is what the caller's mount namespace says.
+            real == exe
+                && (meta.dev(), meta.ino()) == (running.dev(), running.ino())
+                && meta.uid() == self.owner
+                && meta.mode() & 0o022 == 0
         })
     }
 }
@@ -240,9 +256,7 @@ impl Pairing {
 mod tests {
     use std::io::Read as _;
     use std::os::unix::fs::PermissionsExt as _;
-    use std::os::unix::process::CommandExt as _;
-    use std::path::Path;
-    use std::process::{Child, Command};
+    use std::process::{Child, Command, Stdio};
 
     use p2panda_core::{Header, Signature};
 
@@ -357,18 +371,17 @@ mod tests {
         assert!(own.sign(&signer(2)).is_err(), "our own key as the peer");
     }
 
-    /// A child running `program`, killed on drop. Returns once it has
+    /// A child running the shell `program`, killed on drop. Returns once it has
     /// `exec`ed: a close-on-exec socket end it inherits is closed then.
-    struct Sleeper(Child);
+    struct Waiter(Child);
 
-    impl Sleeper {
+    impl Waiter {
         fn start(program: &Path) -> Self {
             let (mut exec_done, inherited) = std::os::unix::net::UnixStream::pair().unwrap();
             let child = Command::new(program)
-                // A multicall `sleep` (uutils) picks its program by argv[0],
-                // which a renamed copy would otherwise get wrong.
-                .arg0("sleep")
-                .arg("60")
+                // Waits in a builtin on the pipe the `Child` holds open.
+                .args(["-c", "read _"])
+                .stdin(Stdio::piped())
                 .spawn()
                 .unwrap();
             drop(inherited);
@@ -377,7 +390,7 @@ mod tests {
         }
     }
 
-    impl Drop for Sleeper {
+    impl Drop for Waiter {
         fn drop(&mut self) {
             let _ = self.0.kill();
             let _ = self.0.wait();
@@ -402,7 +415,9 @@ mod tests {
         // Copied by another process, so no thread of this one holds the
         // file open for writing when it is executed (ETXTBSY).
         assert!(Command::new("cp")
-            .args(["--", "/bin/sleep"])
+            // A shell, not `sleep`: a multicall coreutils (uutils) picks
+            // its program by file name, which a renamed copy gets wrong.
+            .args(["--", "/bin/sh"])
             .arg(&path)
             .status()
             .unwrap()
@@ -412,7 +427,7 @@ mod tests {
         };
         mode(0o755);
         let owner = std::fs::metadata(&path).unwrap().uid();
-        let child = Sleeper::start(&path);
+        let child = Waiter::start(&path);
         let pid = child.0.id();
         let policy = CallerPolicy::new(vec![path.clone()], owner);
         for pinned in [None, Some(pid)] {
@@ -420,7 +435,7 @@ mod tests {
         }
 
         // A pin of another process, or another executable.
-        let other = Sleeper::start(Path::new("/bin/sleep"));
+        let other = Waiter::start(Path::new("/bin/sh"));
         assert!(!policy.runs_admitted(&credentials(pid, Some(other.0.id()))));
         assert!(!policy.runs_admitted(&credentials(other.0.id(), None)));
         assert!(!policy.runs_admitted(&zbus::fdo::ConnectionCredentials::default()));
@@ -437,6 +452,24 @@ mod tests {
         }
         mode(0o755);
         assert!(policy.runs_admitted(&credentials(pid, Some(pid))));
+    }
+
+    /// A caller in its own mount namespace can put any file at the admitted
+    /// path: `/proc/<pid>/exe` then names that path, but leads to a file
+    /// that is not the one we find there.
+    #[test]
+    fn another_file_named_by_the_admitted_path_is_refused() {
+        let directory = tempfile::tempdir().unwrap();
+        let [admitted, other] = ["tuna-assisted", "other"].map(|name| {
+            let path = directory.path().join(name);
+            std::fs::write(&path, name).unwrap();
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+            path.canonicalize().unwrap()
+        });
+        let metadata = |path: &Path| std::fs::metadata(path).unwrap();
+        let policy = CallerPolicy::new(vec![admitted.clone()], metadata(&admitted).uid());
+        assert!(policy.admits_file(&admitted, &metadata(&admitted)));
+        assert!(!policy.admits_file(&admitted, &metadata(&other)));
     }
 
     #[test]

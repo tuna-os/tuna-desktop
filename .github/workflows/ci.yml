@@ -1707,10 +1707,11 @@ jobs:
             assist::tests::a_pairing_signature_is_no_binding_or_operation_signature \
             assist::tests::bad_pairing_fields_are_refused \
             assist::tests::only_the_unwritable_executable_of_the_required_owner_is_admitted \
+            assist::tests::another_file_named_by_the_admitted_path_is_refused \
             assist::tests::the_shipped_policy_is_the_root_owned_installed_assist_service \
             service::tests::no_pairing_is_signed_while_the_key_awaits_a_restore_or_cannot_be_read \
             > "$RUNNER_TEMP/identity/assist-unit.log" 2>&1 \
-            && grep -q '^test result: ok. 6 passed' "$RUNNER_TEMP/identity/assist-unit.log" \
+            && grep -q '^test result: ok. 7 passed' "$RUNNER_TEMP/identity/assist-unit.log" \
             && cargo test --locked -p tuna-identityd --test contract -- --exact \
             the_identity_service_signs_a_pairing_for_the_admitted_assist_service \
             the_built_daemon_refuses_to_sign_a_pairing_for_another_executable \
@@ -1719,7 +1720,7 @@ jobs:
             && grep -q '^test result: ok. 3 passed' "$RUNNER_TEMP/identity/assist.log"; then
             cat "$RUNNER_TEMP/identity/assist-unit.log" "$RUNNER_TEMP/identity/assist.log"
             printf '%s\n' 'G-IDENTITY-ASSIST-SIGN pass With a test policy admitting the caller, SignAssistPairing signs the fixed pairing bytes of either role with the p2panda key, which are no binding or operation message' >> "$RUNNER_TEMP/identity/assertions.txt"
-            printf '%s\n' 'G-IDENTITY-ASSIST-REFUSED pass The built daemon refuses a caller that does not own org.tunaos.Assist1 or owns it from another executable; bad fields, our own key as peer, a writable or wrong-owner executable and an unbound identity are refused' >> "$RUNNER_TEMP/identity/assertions.txt"
+            printf '%s\n' 'G-IDENTITY-ASSIST-REFUSED pass The built daemon refuses a caller that does not own org.tunaos.Assist1 or owns it from another executable; bad fields, our own key as peer, another file under the admitted path, a writable or wrong-owner executable and an unbound identity are refused' >> "$RUNNER_TEMP/identity/assertions.txt"
           else
             cat "$RUNNER_TEMP"/identity/assist*.log
             exit 1
