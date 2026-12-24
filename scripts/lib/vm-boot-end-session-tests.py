@@ -22,6 +22,7 @@ loader = importlib.machinery.SourceFileLoader("vm_boot_lane", str(Path(__file__)
 spec = importlib.util.spec_from_loader(loader.name, loader)
 lane = importlib.util.module_from_spec(spec)
 loader.exec_module(lane)
+import vm_background_persist  # noqa: E402
 import vm_custom_shortcuts  # noqa: E402
 import vm_focus_persist  # noqa: E402
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tests"))
@@ -1502,6 +1503,30 @@ class FakePowerGuest(FakeEndSessionGuest):
                     "focus_change_on_pointer_rest": True}}
 
 
+class BackgroundPersistStub:
+    """Where the lane calls V-BACKGROUND-PERSIST (its own behaviour is
+    scripts/tests/test_vm_background_persist.py's): each step's boot and time
+    zone."""
+
+    def __init__(self, qmp, evidence, record, read_ppm):
+        self.guest, self.record, self.calls, self.recorded = qmp, record, [], False
+        qmp.background = self
+
+    def before(self, agent):
+        self.calls.append(("before", agent.boot, agent.zone))
+
+    def after(self, agent):
+        self.calls.append(("after", agent.boot, agent.zone))
+
+    def recover(self, agent):
+        self.calls.append(("recover", agent.boot, agent.zone))
+
+    def finish(self):
+        if not self.recorded:
+            self.recorded = True
+            self.record(vm_background_persist.GATE, True, "stub")
+
+
 class SettingsPowerGuest(FakePowerGuest):
     """FakePowerGuest with the Settings window and keyboard state the real
     #346 gates drive. An open Settings window takes the keys, so the power
@@ -1590,6 +1615,7 @@ class ConfirmedPowerGates(unittest.TestCase):
                 recorded[gate] = (ok, detail)
             with patch.object(lane, "time", guest), patch.object(vm_focus_persist, "time", guest), \
                     patch.object(lane.guest_agent, "GuestAgent", connect), \
+                    patch.object(vm_background_persist, "BackgroundPersist", BackgroundPersistStub), \
                     patch.object(vm_custom_shortcuts, "time", guest), \
                     patch.dict(vm_custom_shortcuts.__dict__, settings_gates), \
                     patch.object(lane, "await_login", lambda agent, _deadline: (agent.logged_in, None)):
@@ -1598,7 +1624,8 @@ class ConfirmedPowerGates(unittest.TestCase):
             focus = json.loads(Path(out, "lifecycle", "focus-persist.json").read_text())
         guest.focus_report = focus
         self.assertEqual(set(recorded), {*lane.CONFIRMED_POWER_GATES, "V-PRIVACY-PERSIST", "V-DATETIME-PERSIST",
-                                         "V-FOCUS-PERSIST", "V-CUSTOM-SHORTCUTS", "V-NUMLOCK-PERSIST"})
+                                         "V-FOCUS-PERSIST", "V-BACKGROUND-PERSIST",
+                                         "V-CUSTOM-SHORTCUTS", "V-NUMLOCK-PERSIST"})
         return guest, recorded, evidence
 
     def test_both_gates_pass_from_the_session_lockdown_left_logged_in(self):
@@ -1607,6 +1634,35 @@ class ConfirmedPowerGates(unittest.TestCase):
         self.assertTrue(recorded["V-POWER-OFF"][0], recorded)
         self.assertEqual(evidence, {"lane_boot": "boot-1", "before_restart": "boot-2",
                                     "after_restart": "boot-3", "qemu_exit": 0})
+
+    def test_the_background_is_checked_over_the_restart_in_the_time_zone_it_was_set_in(self):
+        """#360: set after V-DATETIME-PERSIST's time zone and read back before
+        that is restored, since the slideshow starts at a local time."""
+        guest, _, _ = self.drive()
+        (first, boot, zone), (second, later_boot, later_zone) = guest.background.calls
+        self.assertEqual((first, boot, second, later_boot), ("before", 2, "after", 3))
+        self.assertEqual(zone, later_zone)
+        self.assertNotEqual(zone, "Etc/UTC")
+
+    def test_a_restart_that_never_happens_still_puts_the_background_back(self):
+        """#360: no next session runs `after`, so the one left restores."""
+        for fault in ("logind-refused", "stays-up"):
+            with self.subTest(fault):
+                guest, _, _ = self.drive(fault)
+                self.assertEqual([(step, boot) for step, boot, _ in guest.background.calls],
+                                 [("before", 2), ("recover", 2)])
+
+    def test_a_failed_login_after_the_restart_still_tries_to_put_the_background_back(self):
+        log_in_again = lane.log_in_again
+
+        def refuse_the_next(*arguments):
+            if arguments[-1] == "power-off":
+                raise RuntimeError("the login after Restart… failed")
+            return log_in_again(*arguments)
+        with patch.object(lane, "log_in_again", refuse_the_next):
+            guest, _, _ = self.drive()
+        self.assertEqual([(step, boot) for step, boot, _ in guest.background.calls],
+                         [("before", 2), ("recover", 3)])
 
     def test_privacy_keys_are_read_back_after_the_restart_and_restored(self):
         """#356: on the source-built and the published image."""

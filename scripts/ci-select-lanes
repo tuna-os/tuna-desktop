@@ -279,6 +279,9 @@ CODE_OWNED = [
     ("crates/shell-gtk/src/shortcut_consent.rs", ["portal-security"]),
     ("scripts/lib/tuna-stock-custom-shortcuts-proof.py", ["portal-security"]),
     ("crates/compositor/src/mutter/*", ["hotplug"]),
+    # R-EIS-TOUCH, R-EIS-REFRESH: the EIS sender a genuine portal client
+    # drives.
+    ("crates/compositor/src/mutter/remote_eis.rs", ["remote-security"]),
     ("crates/compositor/src/runtime/display.rs", ["hotplug"]),
     ("crates/shell-gtk/src/lock.rs", ["hotplug"]),
     # Touchpad gestures (P-IN-02) through real libinput: only
@@ -321,6 +324,8 @@ CODE_OWNED = [
     # blurred copies, and the shell's keys on the wire.
     ("crates/compositor/src/wallpaper.rs", ["blur-parity"]),
     ("crates/shell-control-schema/src/features/static_blur.rs", ["blur-parity"]),
+    # Its lockscreen effects on the wire (G-SHELL-BLUR-LOCK-EFFECTS).
+    ("crates/shell-control-schema/src/features/lock_effects.rs", ["blur-parity"]),
     # A real browser's tab drag runs only there (G-TOPLEVEL-DRAG-BROWSER);
     # gtk-shell's G-TOPLEVEL-DRAG drives a probe client. The jump to
     # another output needs two: hotplug's D-TOPLEVEL-DRAG-MONITOR.
@@ -757,7 +762,8 @@ OWNED = [
     # source, journey on the copy in the built .deb, and the
     # Arch package ships it too.
     # The cloud drive's plugin beside it also runs in desktop-proofs, against
-    # the real service (G-CLOUDDRIVE-FILES-MENU, #1979). No package has it yet.
+    # the real service (G-CLOUDDRIVE-FILES-MENU, #1979). No package installs
+    # the plugin yet.
     ("share/nautilus-python/extensions/tuna-clouddrive.py",
      ["journey", "arch-package", "desktop-proofs"]),
     ("share/nautilus-python/*", ["journey", "arch-package"]),
@@ -774,9 +780,10 @@ OWNED = [
     ("share/greeter/*", ["journey", *CORE, *PACKAGE_CONSUMERS]),
     # The cloud drive service (#1977): its contract test records
     # G-CLOUDDRIVE-* there, the Files plugin's and the built binary's
-    # included. No package has the binary or its user unit yet.
-    ("crates/clouddrive/*", ["desktop-proofs"]),
-    ("share/systemd/user/tuna-clouddrive.service", ["desktop-proofs"]),
+    # included. The packages ship the binary and its user unit, which
+    # journey's clean install checks (G-CLOUDDRIVE-DEB) and arch-package builds.
+    ("crates/clouddrive/*", ["journey", "arch-package", "desktop-proofs"]),
+    ("share/systemd/user/tuna-clouddrive.service", ["journey", "arch-package", "desktop-proofs"]),
     # The attended-help invitation library (#1825): its contract test records
     # G-ASSIST-* there, and nothing installs it.
     ("crates/assist/*", ["desktop-proofs"]),
@@ -845,8 +852,10 @@ OWNED = [
     ("scripts/lib/drm_main_loop_stall.sh", ["drm-smoke"]),
     ("scripts/lib/drm_primary_plane.py", ["drm-smoke"]),
     ("scripts/lib/drm_async_flip.py", ["drm-smoke"]),
-    # D-SCANOUT-COST's sampler (#1045).
+    # D-SCANOUT-COST's and D-CURSOR-COST's sampler (#1045), and the GPU
+    # measurement run on it, whose unit tests are the sampler's.
     ("scripts/lib/drm_frame_cost.py", ["drm-smoke"]),
+    ("scripts/tuna-drm-cost", ["drm-smoke"]),
     ("scripts/lib/drm_input_startup.py", ["drm-smoke"]),
     # D-TOUCHPAD-PINCH-HOLD's comparison of a fling with a held one.
     ("scripts/lib/drm_touchpad_fling.py", ["drm-smoke"]),
@@ -946,12 +955,14 @@ OWNED = [
     ("scripts/lib/vm_lock_fprint.py", ["marlin-vm"]),
     ("scripts/lib/vm_lock_smartcard.py", ["marlin-vm"]),
     ("scripts/lib/vm_lock_keyring.py", ["marlin-vm"]),
+    ("scripts/lib/vm_lock_user_switch.py", ["marlin-vm"]),
     # The nested lock proof's fprintd (gtk-shell), also V-LOCK-FPRINT's in
     # the VM image.
     ("scripts/lib/tuna-fprintd-mock.py", [*CORE, "marlin-vm"]),
     ("scripts/lib/vm_retention.py", ["marlin-vm"]),
     ("scripts/lib/vm_datetime_persist.py", ["marlin-vm"]),
     ("scripts/lib/vm_focus_persist.py", ["marlin-vm"]),
+    ("scripts/lib/vm_background_persist.py", ["marlin-vm"]),
     ("scripts/lib/vm_custom_shortcuts.py", ["marlin-vm"]),
     ("scripts/lib/vm_guest_agent.py", ["marlin-vm"]),
     # The fresh-accounts journey (tuna-vm-lane --fresh-accounts).
@@ -968,6 +979,7 @@ OWNED = [
     ("scripts/lib/explicit_sync_vm.py", ["marlin-vm"]),
     ("scripts/lib/vm_app_integration.py", ["marlin-vm"]),
     ("scripts/lib/vm_removable_media.py", ["marlin-vm"]),
+    ("scripts/lib/vm_mount_handler.py", ["marlin-vm"]),
     ("scripts/lib/vm_desktop_gates.py", ["marlin-vm"]),
     ("scripts/lib/vm_wm_gates.py", ["marlin-vm"]),
     ("scripts/lib/vm_shell_gates.py", ["marlin-vm"]),

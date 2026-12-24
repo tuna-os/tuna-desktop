@@ -583,6 +583,19 @@ because CI runners are noisy and vkms renders in software. Its figures are not
 a GPU measurement; [the steps for one](#measuring-direct-scanout-on-a-physical-gpu)
 are below.
 
+`D-CURSOR-COST` (P-SY-09, #1045) proves the same tool's pointer
+half. With `--motion` there is no client: the sampler adds an emulated mouse of
+its own, puts the pointer over the desktop and moves it back and forth for 5
+seconds. It reports CPU and GPU time per second and per injected motion event,
+the frames drawn, and where the pointer was after every batch of motion. The
+gate takes one sample in the `D-CURSOR-PLANE` session, which must read `plane`,
+and one in a session without `TUNA_HW_CURSOR`, which must read `composited`.
+Both must be complete, with all the motion counted and CPU time. It sets no
+threshold and does not compare them. The results are kept as
+`cursor-cost-plane.json` and `cursor-cost-composited.json`. The unit tests
+(`scripts/tests/test_drm_frame_cost.py`) also run `scripts/tuna-drm-cost`
+against stand-in binaries.
+
 `D-VRR` (P-DS-02, #2659) runs in the same session, which also sets
 `TUNA_VRR=1`, while that client is fullscreen. vkms reports no variable
 refresh rate, so the gate proves only that the flag is harmless there: the
@@ -786,44 +799,15 @@ and daemon commands, not a real privileged mount:
 
 ### Measuring direct scanout on a physical GPU
 
-This takes the same two samples on real hardware. It has not been done yet.
-Use one monitor, close other programs that use the GPU, and build in the
-checkout:
+One run takes both of #1045's measurements, direct scanout and the cursor
+plane, on real hardware. It has not been
+done yet. Use one monitor at its usual mode, close other programs that use the
+GPU, install `python3-evdev` (the system `python3`'s, which sudo also runs),
+and build in the checkout:
 
 ```sh
 cargo build --release -p tuna-compositor -p tuna-shell-gtk
 cargo build --release -p tuna-compositor --example tuna-scanout-client
-```
-
-Save this as `measure.sh` in the checkout:
-
-```sh
-#!/bin/sh
-# Usage: measure.sh /dev/dri/cardN OUTPUT-DIR (an absolute path)
-card=$1
-out=$2
-mkdir -p "$out/config"
-# measure LABEL TUNA_DIRECT_SCANOUT
-measure() {
-    env -u DISPLAY -u WAYLAND_DISPLAY GSETTINGS_BACKEND=memory XDG_CONFIG_HOME="$out/config" \
-        TUNA_DRM_DEVICE="$card" TUNA_COMPOSITOR_STATE="$out/state-$1.json" \
-        TUNA_SCALE=1 TUNA_HW_CURSOR=1 TUNA_DIRECT_SCANOUT="$2" \
-        target/release/tuna-compositor --backend drm --socket "tuna-cost-$1" \
-        --shell-bin target/release/tuna-shell-gtk >"$out/compositor-$1.log" 2>&1 &
-    compositor=$!
-    sleep 10
-    env -u DISPLAY WAYLAND_DISPLAY="tuna-cost-$1" \
-        target/release/examples/tuna-scanout-client "$card" >"$out/client-$1.log" 2>&1 &
-    client=$!
-    sleep 5
-    python3 scripts/lib/drm_frame_cost.py --pid "$compositor" --seconds 30 \
-        --state "$out/state-$1.json" --client-log "$out/client-$1.log" --label "$1" \
-        >"$out/scanout-cost-$1.json" 2>"$out/sampler-$1.log"
-    kill "$client" "$compositor"
-    wait
-}
-measure direct 1
-measure composited 0
 ```
 
 Then:
@@ -832,31 +816,55 @@ Then:
    connected to that card.
 2. Log in on a spare VT (Ctrl+Alt+F3) as an ordinary user and go to the
    checkout.
-3. Run this with that card. The monitor shows a plain fullscreen window twice,
-   for about 100 seconds in all. Do not touch the mouse or keyboard meanwhile.
+3. Run this with that card. It asks for your sudo password once, takes about
+   three minutes and shows a plain fullscreen window twice, then a moving
+   pointer twice. Do not touch the mouse or keyboard meanwhile.
 
    ```sh
-   dbus-run-session -- sh measure.sh /dev/dri/card1 "$HOME/scanout-cost"
+   scripts/tuna-drm-cost /dev/dri/card1 "$HOME/drm-cost"
    ```
-4. Attach `scanout-cost-direct.json` and `scanout-cost-composited.json` to
-   #1045, with the GPU's model, the kernel version and the monitor's mode. If
-   one is empty, attach its `sampler-*.log`, `client-*.log` and
-   `compositor-*.log` instead. Read the logs before you post them.
+4. Attach the files of the output directory to #1045: `summary.txt` and the
+   four `*-cost-*.json`. If `summary.txt` has a case with no result, attach
+   that session's `sampler-*.log`, `compositor-*.log` and `client-*.log` too.
+   Read the logs before you post them.
 
-The answer is `gpu.ms_per_client_frame` and `cpu.ms_per_client_frame`, direct
-against composited. Before comparing them, check three things:
+[`scripts/tuna-drm-cost`](../../scripts/tuna-drm-cost) starts four
+compositor sessions at scale 1, each with its own D-Bus session under
+[`tuna-proof-session`](../../scripts/lib/tuna-proof-session). sudo runs only the
+emulated mouse (`scripts/lib/tuna-uinput-pointers.py`), never the compositor. A case
+that fails does not stop the others.
+
+| File | Session | Load |
+| --- | --- | --- |
+| `scanout-cost-direct.json` | `TUNA_HW_CURSOR=1`, `TUNA_DIRECT_SCANOUT=1` | fullscreen client |
+| `scanout-cost-composited.json` | `TUNA_HW_CURSOR=1` | fullscreen client |
+| `cursor-cost-plane.json` | `TUNA_HW_CURSOR=1` | pointer motion |
+| `cursor-cost-composited.json` | neither flag | the same pointer motion |
+
+For direct scanout, compare `gpu.ms_per_client_frame` and
+`cpu.ms_per_client_frame`, direct against composited. For the cursor, compare
+`ms_per_second` and `ms_per_motion_event` of `cpu` and `gpu`, plane against
+composited. `TUNA_HW_CURSOR=1` also moves libinput to its own thread, so the
+cursor comparison includes that change as well as the plane.
+
+Before comparing, check:
 
 - `scanout.mode` in the first file should be `direct`. The client allocates
   LINEAR dumb buffers, which some GPUs refuse to scan out. The file then says
   `composited`, and `scanout.fallback` gives the reason (`Refused`). Post that
   as it is: it is a result, not a failed run.
+- `pointer.mode` should be `plane` in the third file and `composited` in the
+  fourth. A plane the driver refuses reads `composited`, with the reason in
+  `pointer.fallback`. That too is a result.
 - `gpu.status` is `unavailable` if the driver has no `drm-engine-*` time
   counters in `/proc/PID/fdinfo`. That run gives the CPU cost only.
-- `status` is `incomplete` if the readings could not be compared or the frames
-  were partly direct. `gpu.reasons` and `scanout` say why; run it again.
+- `status` is `incomplete` if the GPU readings could not be compared, the
+  frames were partly direct, the pointer's mode changed or motion was lost.
+  `gpu.reasons`, `scanout`, `pointer` and `received_events` say why; run it
+  again.
 
-Both sessions write the state file on every frame, so the CPU figures include
-that cost equally. Compare them with each other, not with other programs.
+Every session writes the state file as it goes, so the CPU figures include
+that cost on both sides. Compare them with each other, not with other programs.
 
 ## Settings writes in proofs
 

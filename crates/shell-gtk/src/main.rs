@@ -659,6 +659,7 @@ type SentStaticBlur = (u64, tuna_shell_control::features::static_blur::StaticBlu
 type SentOverviewBlur = (u64, Option<(u32, u32)>);
 /// The lock background's blur last sent, the same way (off: GNOME's).
 type SentLockBlur = (u64, Option<(u32, u32)>);
+type SentLockEffects = (u64, tuna_shell_control::features::lock_effects::LockEffects);
 
 /// The Activities span last sent: connection generation, start, width.
 type SentActivitiesBounds = (u64, (u32, u32));
@@ -1228,6 +1229,40 @@ fn render_pills(shell: &mut Shell) {
     }
     shell.pills.show(&wanted);
     shell.pill_state = wanted;
+}
+
+/// The compositor's workspaces and windows, for scroll mode's tour.
+fn tour_desktop(model: &tuna_shell_host::model::ShellModel) -> layout_tour::Desktop {
+    layout_tour::Desktop {
+        active: model.active_workspace(),
+        workspaces: model.workspaces().to_vec(),
+        windows: model
+            .windows()
+            .iter()
+            .map(|window| layout_tour::DesktopWindow {
+                id: window.id,
+                workspace: window.workspace,
+                focused: window.active,
+                everywhere: window.on_all_workspaces,
+                title: window.title.clone(),
+            })
+            .collect(),
+    }
+}
+
+/// Send scroll mode's tour's workspace and window commands.
+fn connect_tour(tour: &Rc<layout_tour_window::LayoutTourWindow>, shell: &Rc<RefCell<Shell>>) {
+    let (focus, activate) = (shell.clone(), shell.clone());
+    tour.connect_compositor(
+        move |workspace| {
+            let mut shell = focus.try_borrow_mut().ok()?;
+            shell.control.as_mut()?.focus_workspace(workspace).ok()
+        },
+        move |window| {
+            let mut shell = activate.try_borrow_mut().ok()?;
+            shell.control.as_mut()?.activate_window(window).ok()
+        },
+    );
 }
 
 /// The active workspace's position among the compositor's, which the
@@ -3832,6 +3867,7 @@ fn build(app: &adw::Application) {
         },
         &extension_host,
     );
+    connect_tour(&layout_tour, &shell);
     let system = panel_menu_button(&indicators, "System", &qs);
 
     // GNOME's screen recorder (org.gnome.Shell.Screencast) and its
@@ -5813,6 +5849,7 @@ fn build(app: &adw::Application) {
             Rc::default();
         let overview_blur_sent: Rc<Cell<Option<SentOverviewBlur>>> = Rc::default();
         let lock_blur_sent: Rc<Cell<Option<SentLockBlur>>> = Rc::default();
+        let lock_effects_sent: Rc<Cell<Option<SentLockEffects>>> = Rc::default();
         let dock_pressure_sent: Rc<Cell<Option<(u64, u32)>>> = Rc::default();
         let clipboard_sent: Rc<Cell<Option<(u64, ClipboardWire)>>> = Rc::default();
         let clipboard_clients_sent: Rc<RefCell<Option<SentClipboardClients>>> = Rc::default();
@@ -6192,8 +6229,17 @@ fn build(app: &adw::Application) {
                     resize_popup_ui.set(popup.as_ref());
                 }
                 // Scroll mode's tour goes on with what the user did.
+                let tour_desktop = shell_rc
+                    .borrow()
+                    .control
+                    .as_ref()
+                    .map(|c| tour_desktop(c.model()));
+                if let Some(desktop) = tour_desktop {
+                    layout_tour.observe(desktop);
+                }
                 layout_tour.set_locked(locked);
                 layout_tour.handle(layout_events);
+                layout_tour.command_results(&results);
                 // GNOME's remote access indicators: a new connection
                 // replays the grants still active.
                 remote_access.sync_connection(auth_generation);
@@ -6352,6 +6398,14 @@ fn build(app: &adw::Application) {
                                 && control.set_overview_blur(key.1).is_ok()
                             {
                                 overview_blur_sent.set(Some(key));
+                            }
+                            // Its lockscreen's colour, noise and luminosity,
+                            // sent as the static blur is.
+                            let key = (control.connection_generation(), shell_blur.lock_effects());
+                            if lock_effects_sent.get() != Some(key)
+                                && control.send_feature(&key.1).is_ok()
+                            {
+                                lock_effects_sent.set(Some(key));
                             }
                             // Its lockscreen: the lock background's look,
                             // while locked too.

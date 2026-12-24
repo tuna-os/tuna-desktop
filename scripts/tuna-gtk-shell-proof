@@ -1040,9 +1040,10 @@
 #                    opens its settings page (#2017), and pressing
 #                    the tile switches between Windowed and the last
 #                    other layout (#2016)
-#   G-SCROLL-TOUR    the same menu starts the Scrolling tour, whose card goes
-#                    on with what the user does; Skip and Super+Shift+T
-#                    close it (#2015)
+#   G-SCROLL-TOUR    the same menu starts the Scrolling tour on two practice
+#                    windows on an empty workspace; its card goes on with what
+#                    the user does, and Skip and Super+Shift+T close both and
+#                    go back to the user's window (#2015)
 #   G-SCROLL-TOUR-OFFER the first switch to Scrolling offers the tour on a
 #                    card that leaves focus alone; Skip is remembered and
 #                    the next switch offers nothing (#2015)
@@ -2694,6 +2695,10 @@ export TUNA_GRID_TRACE
 # settled (G-TRANSIENT-*).
 TUNA_TRANSIENT_TRACE=1
 export TUNA_TRANSIENT_TRACE
+# The compositor logs what each pointer press met: the layer, popup, window
+# and grab under it (#2840: a click in the date menu dismissed it).
+TUNA_POINTER_TRACE=1
+export TUNA_POINTER_TRACE
 # The dash logs its item and label eases, frame by frame (G-DASH-MOTION).
 TUNA_DASH_TRACE=1
 export TUNA_DASH_TRACE

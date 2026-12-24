@@ -1,7 +1,7 @@
 """Host side of the marlin-vm app-integration boot (V-PICKER, V-INTROSPECT,
 V-XWAYLAND, V-X11-RESIZE/DIALOG/CLIPBOARD/CAPTURE, V-MULTI-OUTPUT, V-GLOBAL-SHORTCUTS, V-SWITCH-MONITOR,
 V-SCALE-MIXED, V-BACKGROUND-OUTPUTS, V-BACKGROUND-STOCK, V-PICKER-OUTPUTS, V-PICKER-FLATPAK, V-PICKER-TEARDOWN, V-CAPTURE-LOCK,
-V-REMOTE-LOCK, V-REMOVABLE-MEDIA, V-IME, V-SHORTCUT-INHIBIT, V-VIEWPORTER,
+V-REMOTE-LOCK, V-REMOVABLE-MEDIA, V-MOUNT-HANDLER, V-IME, V-SHORTCUT-INHIBIT, V-VIEWPORTER,
 V-PROTOCOL-CLIENTS).
 
 Drives real QEMU input and display changes against the guest fixtures in
@@ -4092,7 +4092,7 @@ GATES = ("V-XWAYLAND", *X11_APP_GATES, "V-PICKER", "V-PICKER-LOCKED", "V-INTROSP
          "V-SERVICE-BOUNDARY", "V-PICKER-FLATPAK", "V-PICKER-TEARDOWN", "V-CAPTURE-LOCK", "V-REMOTE-LOCK",
          "V-GLOBAL-SHORTCUTS",
          "V-SWITCH-MONITOR", "V-SCALE-MIXED", "V-BACKGROUND-OUTPUTS", "V-BACKGROUND-STOCK",
-         "V-PICKER-OUTPUTS", "V-REMOVABLE-MEDIA", "V-IME", "V-SHORTCUT-INHIBIT", "V-VIEWPORTER",
+         "V-PICKER-OUTPUTS", "V-REMOVABLE-MEDIA", "V-MOUNT-HANDLER", "V-IME", "V-SHORTCUT-INHIBIT", "V-VIEWPORTER",
          "V-PROTOCOL-CLIENTS")
 
 
@@ -4363,6 +4363,9 @@ def run(qmp, connect, out, record, display_bus):
         from vm_removable_media import PASSED as media_passed, run as run_removable_media
         media = run_removable_media(lane)
         record("V-REMOVABLE-MEDIA", not media, "; ".join(media)[:900] if media else media_passed)
+        from vm_mount_handler import PASSED as mounts_passed, run as run_mount_handler
+        mounts = run_mount_handler(lane)
+        record("V-MOUNT-HANDLER", not mounts, "; ".join(mounts)[:900] if mounts else mounts_passed)
         # After the GTK input gates: it changes the session's global IBus
         # engine for its duration.
         ime = lane.run_ime()

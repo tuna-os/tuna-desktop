@@ -1161,7 +1161,7 @@ SOURCES = [
     ("docs/perf/README.md", "Paired benchmark method and metric definitions"),
     (OCT4_DIR, "The 2026-10-04 paired baseline"),
     ("docs/parity-ledger.md", "Parity ledger"),
-    ("packaging/arch/PKGBUILD", "Package contents: the eight executables"),
+    ("packaging/arch/PKGBUILD", "Package contents: the executables"),
     ("site/media/shell-crash.json", "Record of the shell-crash recording"),
     ("site/media/scroll-tiling.json", "Provenance of the scroll-mode clip"),
 ]
