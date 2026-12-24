@@ -550,7 +550,11 @@ fn panel(t: &Tool) -> El {
         .a11y_selected(t.pointer)
         .size(40.0, 40.0)
         .radius(20.0)
-        .fill(Color::srgb(if t.pointer { 0x414148 } else { 0x2e2e33 }))
+        .fill(match (t.pointer, shell::glass().screenshot) {
+            (true, _) => Color::srgb(0x414148),
+            (false, Some(_)) => Color::TRANSPARENT,
+            (false, None) => dark,
+        })
         .child(symbolic(
             "screenshot-ui-show-pointer-symbolic",
             16.0,
@@ -571,7 +575,7 @@ fn panel(t: &Tool) -> El {
         .child(side(kinds))
         .child(capture)
         .child(end);
-    col()
+    let panel = col()
         .key("screenshot-panel")
         .role("toolbar")
         .label(tr_or("Screen Capture", "Screenshot"))
@@ -585,7 +589,12 @@ fn panel(t: &Tool) -> El {
         .fill(dark)
         .border(1.0, shell::tint(0.02))
         .child(row().gap(12.0).children(types))
-        .child(bottom)
+        .child(bottom);
+    // Over the picture of the screen, which this window draws itself.
+    match shell::glass().screenshot {
+        Some((color, radius)) => panel.radius(radius).fill(color).backdrop_blur(24.0),
+        None => panel,
+    }
 }
 
 /// A window to choose, where the compositor laid it out.

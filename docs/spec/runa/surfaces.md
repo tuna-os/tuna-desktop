@@ -66,6 +66,18 @@ from windows as the compositor reports them and comes back when the pointer push
   `preferred-monitor-by-connector`).
 - The click actions that show an app's windows in the GTK shell's popup open the overview.
 
+## Blur
+
+`org.tuna.shell.blur` with the rules of the GTK shell (`crates/shell-gtk/src/blur_state.rs`,
+`runa/src/blur.rs`). The compositor blurs what is behind the parts of a surface that ask for it over
+`ext-background-effect-v1`; Runa only makes them translucent (`adw::shell::Glass`). So the bar, the
+dash and dock, quick settings, menus, banners, dialogs, the switcher, the on-screen display and
+the on-screen keyboard are glass, each with the setting it has in the GTK shell. Menus are `xdg_popup`s,
+which need `rune-popup-blur.patch`.
+
+Runa says in its log what it blurs when that changes, and when a dock that hides itself shows, in the
+GTK shell's words after its own name.
+
 ## Accessibility
 
 - Every surface is a window with a name on the accessibility bus, and the one that has the keyboard
@@ -82,7 +94,7 @@ from windows as the compositor reports them and comes back when the pointer push
   grows. Without `enable-animations` nothing moves. All of it is `adw::shell::Look`, and follows the settings at once. The weight and slant of
   `font-name` aren't followed, which the GTK shell does.
 
-Also missing across all surfaces: blur, and a mirrored layout for languages written from the right.
+Also missing across all surfaces: a mirrored layout for languages written from the right.
 
 ## Languages
 

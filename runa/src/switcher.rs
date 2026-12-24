@@ -411,13 +411,13 @@ pub fn words(s: &Session) -> Option<&str> {
 }
 
 /// A card with room for its shadow, that comes and goes in this way.
-fn card(p: &Popup, at: &Card, moving: fn(El) -> El, content: El) -> El {
+fn card(p: &Popup, look: fn() -> El, at: &Card, moving: fn(El) -> El, content: El) -> El {
     let [_, _, width, height] = at.at;
     let page = el().w_full().h_full().padding(MARGIN);
     if !p.shown {
         return page;
     }
-    let card = shell::switcher()
+    let card = look()
         .size(width, height)
         .label(tr("Windows"))
         .child(content);
@@ -452,12 +452,12 @@ pub fn view(p: &Popup, cx: &mut Cx<Popup>) -> El {
     };
     let row = shell::switcher_row((at.view(), height), at.scroll, items);
     if !switcher.all {
-        return card(p, at, shell::fading_out, row);
+        return card(p, shell::switcher, at, shell::fading_out, row);
     }
     let words = switcher.chosen.map_or("", |id| title(s, id));
     let words = shell::switcher_title(words, at.view());
     let content = col().gap(12.0).child(row).child(words);
-    card(p, at, shell::fading_out, content)
+    card(p, shell::window_switcher, at, shell::fading_out, content)
 }
 
 fn app_icon(s: &Session, window: u64) -> Option<&Pixels> {
@@ -505,7 +505,7 @@ pub fn windows(p: &Popup, cx: &mut Cx<Popup>) -> El {
         shell::switcher_window(&key, title, at.picture, Some(title), on)
     });
     let row = shell::switcher_row((at.view(), at.item.1), at.scroll, items);
-    card(p, at, shell::fading, row)
+    card(p, shell::switcher, at, shell::fading, row)
 }
 
 #[cfg(test)]

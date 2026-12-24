@@ -859,7 +859,7 @@ pub fn system_menu(m: &MenuState, cx: &mut Cx<MenuState>) -> El {
     let content = content.directional_focus();
     m.unfolding(match menu {
         Some(_) => shell::dimmed_menu(36.0, shell::QUICK_PADDING, content),
-        None => shell::menu(36.0, shell::QUICK_PADDING, content),
+        None => shell::quick_settings_menu(36.0, shell::QUICK_PADDING, content),
     })
 }
 
@@ -1095,7 +1095,7 @@ pub fn date_menu(m: &MenuState, cx: &mut Cx<MenuState>) -> El {
         .child(notices::list(m))
         .child(line)
         .child(calendar(m));
-    m.unfolding(shell::menu(30.0, 6.0, content))
+    m.unfolding(shell::calendar_menu(30.0, 6.0, content))
 }
 
 fn calendar(m: &MenuState) -> El {

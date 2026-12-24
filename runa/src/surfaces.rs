@@ -692,6 +692,7 @@ pub fn run() {
     // Runs on the session thread, after every change.
     let asked = RefCell::new(None);
     let looked = Cell::new(shell::Look::default());
+    let glazed = Cell::new(shell::Glass::NONE);
     let fonts = RefCell::new(adw::FONTS.0.to_owned());
     let said = RefCell::new(None);
     let said_part = RefCell::new(None);
@@ -712,6 +713,10 @@ pub fn run() {
             banner.handle.resize(banner::size());
             osd.handle.resize(popups::osd_size());
             workspace.handle.resize(popups::osd_size());
+        }
+        if glazed.replace(s.glass) != s.glass {
+            let glass = s.glass;
+            bar.update(move |_, _| shell::set_glass(glass));
         }
         if fonts.replace(s.fonts.clone()) != s.fonts {
             let fonts = s.fonts.clone();

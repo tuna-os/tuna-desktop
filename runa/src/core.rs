@@ -25,6 +25,7 @@ use tuna_shell_host::notifications::{NotificationAction, NotificationCenter, Urg
 
 use crate::auth::{Auth, Timers};
 use crate::battery;
+use crate::blur::Blur;
 use crate::capture::{self, Shot, Taken};
 use crate::clock::{self, ClockSettings};
 use crate::commands;
@@ -203,6 +204,8 @@ struct Core {
     /// The icon that says that something knows where the user is.
     located: Option<String>,
     input: Option<Rc<Input>>,
+    /// What is blurred behind the shell.
+    blur: Option<Blur>,
     dock: Dock,
     dock_timer: Option<glib::SourceId>,
     /// While the dock shows the trash.
@@ -336,6 +339,7 @@ fn run(
         prompts: None,
         located: None,
         input: None,
+        blur: None,
         dock: Dock::default(),
         dock_timer: None,
         trash: None,
@@ -382,6 +386,14 @@ fn run(
     let shell = core.borrow().shell.clone();
     core.borrow_mut().dock = Dock::new(shell, dock_changed(&core));
     read_dock(&core);
+    let blur = {
+        let core = core.clone();
+        Blur::start(move || {
+            let core = core.clone();
+            glib::idle_add_local_once(move || refresh(&core));
+        })
+    };
+    core.borrow_mut().blur = Some(blur);
     crate::a11y::watch({
         let core = core.clone();
         move || {
@@ -707,6 +719,10 @@ fn refresh(core: &Shared) {
     }
     if let Some(control) = c.control.as_mut() {
         crate::a11y::publish_reader(control);
+    }
+    if let Some(blur) = &mut c.blur {
+        c.session.glass = blur.glass(c.session.overview);
+        c.control.iter_mut().for_each(|c| blur.send(c));
     }
     follow_switcher(core, c);
     tell_icons(c);
@@ -1373,6 +1389,9 @@ fn handle(core: &Shared, message: Handled) {
                 fullscreen,
             };
             core.borrow_mut().dock.overlaps(output, overlap);
+        }
+        Handled::WindowNearPanel(near) => {
+            core.borrow().blur.iter().for_each(|b| b.near(near));
         }
         Handled::DockPressure { output } => {
             let c = &mut *core.borrow_mut();

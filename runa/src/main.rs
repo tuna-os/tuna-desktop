@@ -17,6 +17,8 @@ mod shared {
     pub mod audio_selection_service;
     pub mod audio_state;
     pub mod battery;
+    pub mod blur_my_shell;
+    pub mod blur_state;
     #[allow(unused_imports)]
     pub mod brightness;
     pub mod brightness_service;
@@ -107,15 +109,15 @@ mod shared {
 use shared::test_settings;
 use shared::{
     app_favorites, app_integration, audio_devices, audio_selection_service, audio_state, battery,
-    brightness, brightness_service, bus_names, caffeine, captive_portal, compass_windows, consent,
-    events, folders, hotplug_sniffer, i18n, ibus_daemon, ibus_lookup, input_source_policy,
-    introspect_forward, kbd_backlight, keybindings, keyring_exchange, keyring_prompter,
-    layout_mode, location, logic, magnifier_sync, monitor_switch_rules, mpris, network_agent,
-    network_secrets, polkit, printers, privacy, providers, quick_layout, remote_access_rules,
-    removable_media, rfkill, run_completion, screenshot_rules, screenshot_screens,
-    screenshot_selection, shell_callers, shell_dbus, shortcut_consent, shortcuts_overlay,
-    sound_feedback, store, strip_focus_mode, strip_position, switcheroo, tray_switch, updates,
-    weather, welcome_rules, window_attention, wwan,
+    blur_my_shell, blur_state, brightness, brightness_service, bus_names, caffeine, captive_portal,
+    compass_windows, consent, events, folders, hotplug_sniffer, i18n, ibus_daemon, ibus_lookup,
+    input_source_policy, introspect_forward, kbd_backlight, keybindings, keyring_exchange,
+    keyring_prompter, layout_mode, location, logic, magnifier_sync, monitor_switch_rules, mpris,
+    network_agent, network_secrets, polkit, printers, privacy, providers, quick_layout,
+    remote_access_rules, removable_media, rfkill, run_completion, screenshot_rules,
+    screenshot_screens, screenshot_selection, shell_callers, shell_dbus, shortcut_consent,
+    shortcuts_overlay, sound_feedback, store, strip_focus_mode, strip_position, switcheroo,
+    tray_switch, updates, weather, welcome_rules, window_attention, wwan,
 };
 mod a11y;
 mod app_menu;
@@ -123,6 +125,7 @@ mod attention;
 mod auth;
 mod background;
 mod banner;
+mod blur;
 /// The GTK shell's clipboard history, which Runa doesn't have: it has no shortcuts.
 mod clipboard {
     pub fn settings() -> Option<gio::Settings> {
@@ -280,6 +283,10 @@ mod media_keys {
 
 // Several of the GTK shell's files look for it here.
 use tuna_shell_control::gsettings::settings;
+
+/// What the shell calls itself in the journal, and what draws it.
+const NAME: &str = "runa-tuna";
+const TOOLKIT: &str = "Rune";
 
 /// Only one test at a time may use GLib's main context.
 #[cfg(test)]

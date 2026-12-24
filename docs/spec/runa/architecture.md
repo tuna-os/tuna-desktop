@@ -37,6 +37,8 @@ What must stay true, and where it is in `runa/src`.
   for stacking, input and blur go by them.
 - Menus of the bar are `xdg_popup`s of its surface, so that the compositor closes them on a click
   elsewhere. This needs `rune-layer-popups.patch`.
+- `rune-popup-blur.patch` has the compositor blur what is behind a menu too. Rune asks for that on
+  overlays only.
 - `rune-overlay-a11y.patch` tells assistive technology which surface has the keyboard. Rune does so
   for windows only, and Orca says nothing of what is in a window that isn't active. It also reports
   that an alert shows when it was there from the start, which is how Orca hears of a banner.

@@ -371,6 +371,8 @@ pub struct Session {
     pub on_banner: bool,
     /// How the user wants everything to look.
     pub look: adw::shell::Look,
+    /// Which parts are over a blur, and their colours then.
+    pub glass: adw::shell::Glass,
     /// The fonts to look for, best first.
     pub fonts: String,
     /// The switches of the accessibility menu, and whether the top bar has its button.

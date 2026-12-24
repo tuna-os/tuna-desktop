@@ -82,7 +82,7 @@ What is left:
 - **The editor of quick settings** shows no scroll bar at rest, and has no row for Auto Rotate.
 - **Quick settings** lack some of the GTK shell's buttons, so they are compared one row apart.
 
-Not compared: scale 2, light style, high contrast, hovering and pressing (other than previews),
+Not compared: blur, which needs a newer GTK than the comparison was made with, scale 2, light style, high contrast, hovering and pressing (other than previews),
 and anything in motion.
 
 ## Improving an element
