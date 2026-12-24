@@ -167,6 +167,7 @@ mod surfaces;
 mod test_settings;
 #[cfg(test)]
 mod a11y_tests;
+#[cfg(test)]
 mod input_tests;
 #[cfg(test)]
 mod tests;

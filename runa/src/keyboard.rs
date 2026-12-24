@@ -696,7 +696,7 @@ fn menu_row(key: &str, name: &str) -> El {
         .label(name.to_owned())
         .focusable(true)
         .w_full()
-        .h(shell::WINDOW_MENU_ROW)
+        .h(shell::window_menu_row_height())
         .pl(6.0)
         .pr(12.0)
         .gap(6.0)
