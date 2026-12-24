@@ -47,6 +47,17 @@ retaining `wayland-info-marlin-compare.txt`. Every native captured global
 is represented by a match, a version floor or a recorded deviation; a
 source-only floor is never described as a measured native version.
 
+V-WAYLAND-INFO makes that native comparison on the installed image. In the
+`marlin-vm` job's lifecycle boots, `scripts/tuna-vm-lane` runs `wayland-info`
+as the logged-in user on the login compositor's own socket and keeps
+`wayland-info.txt` and `wayland-info-marlin-compare.txt`. The comparer gets
+`--require wp_drm_lease_device_v1`, which turns that `cond:` global's absence
+into a failure: the native backend advertises it even with nothing to lease.
+The syncobj manager may be absent, as this VM's GPU has no timeline syncobj.
+A capture that errors, times out or is incomplete fails the gate. It covers
+the source-built image on a virtual GPU, and a listed global does not prove
+that a client used it.
+
 **Golden test.** `crates/compositor/tests/protocols.rs` asserts the exact
 list and versions an ordinary client sees (`EXPECTED`), that the
 supervised shell's connection sees exactly that plus `SHELL_ONLY`

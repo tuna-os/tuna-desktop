@@ -68,6 +68,11 @@ checking the same user-visible claim on the real Marlin session:
                                  GNOME's 250 ms slide (times the session's
                                  slow-down factor) with the switcher popup;
                                  with Shift they move the window and follow it
+  V-TOUCHPAD-SWIPE    P-IN-02    three fingers on an emulated clickpad: up holds
+                                 the overview part way and opens it, down closes
+                                 it, a slow swipe short of half way settles back,
+                                 left and right slide to the next workspace and
+                                 back
   V-WINDOW-MOVE-RESIZE P-WM-04   real pointer drags through QMP: the header bar
                                  moves a window, its invisible shadow border
                                  resizes it from the right, bottom-right and
@@ -94,7 +99,8 @@ checking the same user-visible claim on the real Marlin session:
                                  Quick Settings (#1994)
 
 Every key, click and drag is a QMP input event on the VM's own tablet and
-keyboard; the guest probe (packaging/marlin/vm-lane/tuna-vm-desktop-gates)
+keyboard, except V-TOUCHPAD-SWIPE's swipes: QEMU has no multitouch touchpad, so
+the guest makes a uinput clickpad for them. The guest probe (packaging/marlin/vm-lane/tuna-vm-desktop-gates)
 only launches fixtures, runs the session user's notify-send, writes the app
 grid's desktop entries and reads the shell's AT-SPI tree, the compositor's
 state snapshot and the notification bus. Observations are pure functions,
@@ -112,8 +118,8 @@ from vm_desktop_gates import (GateError, Gates, HEIGHT, REPAINT_SECONDS, WIDTH, 
 from vm_strip_acceptance import exposed_point
 
 GATES = ("V-OVERVIEW-PICKER", "V-APP-GRID", "V-OVERVIEW-FOCUS", "V-NOTIFY", "V-NOTIFY-DND",
-         "V-CAPTIVE-PORTAL", "V-SOUND-FEEDBACK", "V-TILING-KEYS", "V-WORKSPACE-KEYS", "V-WINDOW-MOVE-RESIZE",
-         "V-ACCENT-COLOR", "V-A11Y-TREE", "V-SOUND-BALANCE")
+         "V-CAPTIVE-PORTAL", "V-SOUND-FEEDBACK", "V-TILING-KEYS", "V-WORKSPACE-KEYS", "V-TOUCHPAD-SWIPE",
+         "V-WINDOW-MOVE-RESIZE", "V-ACCENT-COLOR", "V-A11Y-TREE", "V-SOUND-BALANCE")
 
 # Report-only gates run and report in the job log and in
 # shell-gates/<name>-result.json, but never call record(), so they cannot fail
@@ -161,6 +167,8 @@ FRAME_LAYERS = {"Top Bar": "tuna-panel", "Search": "tuna-shell-overview", "Dash"
 THUMBNAIL, CARD, STRIP_Y, CARD_Y, PITCH = (43, 26), (849, 509), 102, 152, 49
 # GNOME Shell 51 workspacesView.js WORKSPACE_ANIMATION_TIME.
 SLIDE_MS = 250
+# V-TOUCHPAD-SWIPE's steps, in order (tuna-vm-desktop-gates TOUCHPAD_STEPS).
+TOUCHPAD_STEPS = ("overview-open", "overview-close", "overview-cancel", "workspace-next", "workspace-previous")
 SNAP_EDGE_PX = 2
 TOP_EDGE_Y = 33
 # What a screen-reader user reaches in the nested goldens, minus what depends on the
@@ -427,6 +435,65 @@ def slide_problems(record, source, target, scene):
         problems.append(f"the slide lasted {record.get('duration_ms')} ms, not {expected}")
     if not isinstance(record.get("frames"), int) or record["frames"] < 2:
         problems.append(f"the slide drew {record.get('frames')} frame(s), not at least two")
+    return problems
+
+
+def touchpad_problems(records, home):
+    """tuna-drm-smoke's D-TOUCHPAD-SWIPE rules on gates-touchpad's records:
+    the overview follows held fingers and lands where the release projects,
+    a sideways swipe is one finished gesture slide, nothing is left behind."""
+    problems = [f"{step}: not run" for step in TOUCHPAD_STEPS if step not in records]
+    # Per step: the overview and the workspace it must settle on.
+    ends = {"overview-open": (1, home), "overview-close": (0, home), "overview-cancel": (0, home),
+            "workspace-next": (0, home + 1), "workspace-previous": (0, home)}
+    for step in (s for s in TOUCHPAD_STEPS if s in records):
+        record, found = records[step], []
+        before, after, held = record["before"], record["after"], record["held"]
+        overview, workspace = ends[step]
+        axis = "vertical" if step.startswith("overview-") else "horizontal"
+        if record["device"].get("kind") != "touchpad" or record["device"].get("natural_scroll") is not True:
+            found.append(f"{record['device']} is not a touchpad with GNOME's default natural scrolling")
+        swipes = [sample["swipe"] or {} for sample in held]
+        if not swipes or any((s.get("active"), s.get("fingers"), s.get("orientation")) != (True, 3, axis)
+                             for s in swipes):
+            found.append(f"the held fingers were {swipes}, not a three-finger {axis} swipe")
+        progress = [sample["progress"] for sample in held]
+        if step in ("overview-open", "overview-cancel"):
+            if not all(0 < p < 1 for p in progress):
+                found.append(f"the overview did not follow the held fingers: progress {progress}")
+            elif any(b <= a for a, b in zip(progress, progress[1:])):
+                found.append(f"the overview stopped following the held fingers: progress {progress}")
+            if any(sample["open"] for sample in held):
+                found.append("the overview was open before the release")
+        if (after["progress"], after["open"]) != (overview, overview == 1):
+            found.append(f"the release left the overview at {after['progress']}, open {after['open']}, not {overview}")
+        if after["workspace"] != workspace:
+            found.append(f"workspace {after['workspace']} is active, not {workspace}")
+        if axis == "vertical":
+            release = after["release"]
+            if release is None or release == before["release"]:
+                found.append("no release was recorded")
+            elif release["target"] != overview:
+                found.append(f"the release eased toward {release['target']}, not {overview}")
+            elif step == "overview-cancel" and not (0 < release["from"] < 0.5 and release["velocity"] == 0):
+                found.append(f"the slow swipe was released from {release['from']} at velocity {release['velocity']}, "
+                             "not short of half way at rest")
+        else:
+            slide, source = after["slide"], home if step == "workspace-next" else home + 1
+            if slide is None or slide == before["slide"] or after["sliding"]:
+                found.append("no finished workspace slide was recorded")
+            elif (slide.get("gesture"), slide.get("from"), slide.get("to")) != (True, source, workspace):
+                found.append(f"the slide was {slide}, not a gesture slide {source} -> {workspace}")
+        if record["device_gone"] is not True:
+            found.append("the compositor still lists the emulated clickpad")
+        problems += [f"{step}: {p}" for p in found]
+    if TOUCHPAD_STEPS[-1] in records:
+        end = records[TOUCHPAD_STEPS[-1]]["end"]
+        if (end["swipe"] or {}).get("active") is not False:
+            problems.append("at the end a swipe is still active")
+        if end["open"] or end["progress"] != 0 or end["workspace"] != home:
+            problems.append(f"at the end the overview is at {end['progress']} and workspace {end['workspace']} is "
+                            f"active, not the desktop of workspace {home}")
     return problems
 
 
@@ -1594,6 +1661,25 @@ class ShellGates(Gates):
                 "switcher popup, the empty workspace unfocused; Shift moves the focused window and follows it, then "
                 f"back; workspaces end as {original}; no Page key reaches the client (shell-gates/workspaces.json)")
 
+    # ---- V-TOUCHPAD-SWIPE -------------------------------------------------
+    def touchpad(self):
+        home = self.focus_main()["scene"]["active_workspace"]
+        records = {}
+        try:
+            for step in TOUCHPAD_STEPS:
+                records[step] = self.guest("gates-touchpad", step, timeout=60)
+        finally:
+            self.save("touchpad-swipe.json", records)
+        problems = touchpad_problems(records, home)
+        if problems:
+            raise GateError("; ".join(problems))
+        followed = [round(sample["progress"], 2) for sample in records["overview-open"]["held"]]
+        slow = round(records["overview-cancel"]["after"]["release"]["from"], 2)
+        return (f"on an emulated clickpad (uinput, not hardware) three fingers up hold the overview at {followed} and "
+                f"open it on release, down closes it, a slow swipe released at {slow} settles back closed, left and "
+                f"right slide to workspace {home + 1} and back; the clickpad is gone again "
+                "(shell-gates/touchpad-swipe.json)")
+
     # ---- V-WINDOW-MOVE-RESIZE ---------------------------------------------
     def move_resize(self):
         value = self.focus_main()
@@ -2063,6 +2149,7 @@ def run(qmp, agent, out, record, read_ppm):
         gates.gate("V-SOUND-FEEDBACK", gates.sound_feedback)
         gates.gate("V-TILING-KEYS", gates.tiling)
         gates.gate("V-WORKSPACE-KEYS", gates.workspaces)
+        gates.gate("V-TOUCHPAD-SWIPE", gates.touchpad)
         gates.gate("V-WINDOW-MOVE-RESIZE", gates.move_resize)
         gates.gate("V-ACCENT-COLOR", gates.accent_color)
         gates.gate("V-OVERVIEW-FOCUS", gates.overview_focus)

@@ -106,7 +106,7 @@ state records its state observation next to its stills and clips.
 | P-A11Y-01 | Screen reader sees shell surfaces | `nonvisual` | No adequate capture | AT-SPI dumps ship in every stage artifact; spoken Orca is P-A11Y-06's speech proof |
 | P-A11Y-02 | Keyboard equivalent for every pointer action | `nonvisual` | No adequate capture | keymap/journey behavior; no dedicated visual |
 | P-IN-01 | IME composition in GTK apps | stage:input `nested` | No adequate capture | preedit + candidates stills; surrounding-text/cursor-move visuals open |
-| P-IN-02 | Touchpad gestures | `unsupported-in-nested` | No adequate capture | emulated libinput runs in drm-smoke (`D-TOUCHPAD-SWIPE`), without captures; captures and a physical touchpad need Corral |
+| P-IN-02 | Touchpad gestures | `unsupported-in-nested` | No adequate capture | an emulated clickpad runs through libinput in drm-smoke (`D-TOUCHPAD-SWIPE`) and on the installed image in marlin-vm (`V-TOUCHPAD-SWIPE`), without captures; captures and a physical touchpad need Corral |
 | P-ST-01 | GNOME Settings take effect | stage:settings-a11y `nested` + stage:quick-settings `nested` | Observed subset | dark/clock/wallpaper/OSD stills; fonts, input, idle journeys in CI proofs |
 | P-TR-01 | AppIndicator tray items | stage:panel `nested` | Observed subset | tray-menu still; icon-only and error variants open |
 | P-WM-08 | Multitasking preferences | `missing-product` | No adequate capture | no consumer for fixed count/primary-only/tiling preference; nothing truthful to capture |

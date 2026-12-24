@@ -23,7 +23,7 @@ Gates (assertions.txt):
   G-SCREENSHOT-FLASH-DENIED  an unrelated caller is refused, and a failed
                              capture draws nothing
 """
-import argparse,hashlib,json,os,select,signal,subprocess,sys,time
+import argparse,hashlib,json,os,select,signal,subprocess,sys,tempfile,time
 from pathlib import Path
 if not os.environ.get('TUNA_PROOF_SESSION'):  # one owned session: nothing outlives the proof (#1082)
     session=str(Path(__file__).resolve().parent/'lib'/'tuna-proof-session');os.execv(session,[session,'--',sys.executable,*sys.argv])
@@ -38,7 +38,9 @@ def sha(path):return hashlib.sha256(path.read_bytes()).hexdigest()
 def git(*args):return subprocess.check_output(['git','-C',str(root),*args],text=True).strip()
 binary_sha256={path.name:sha(path) for path in (compositor,codec)}
 art.mkdir(mode=0o700,parents=True)
-runtime=art/'runtime';runtime.mkdir(mode=0o700)
+# Unix socket paths cap at 108 bytes (SUN_LEN); a runtime below a CI
+# checkout's artifacts directory is too deep for the control socket.
+runtime=Path(tempfile.mkdtemp(prefix='tuna-screenshot-flash.',dir='/tmp'))
 clock=art/'clock';clock.write_text('0\n');state=art/'state.json'
 env=os.environ.copy()
 for key in ('DISPLAY','WAYLAND_DISPLAY','WAYLAND_SOCKET','DBUS_SESSION_BUS_ADDRESS','AT_SPI_BUS_ADDRESS'):
