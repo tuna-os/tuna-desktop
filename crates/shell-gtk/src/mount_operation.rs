@@ -105,7 +105,7 @@ pub enum PasswordResponse {
 }
 
 /// A layer-shell modal like the polkit dialog's.
-fn modal_window(app: &gtk::Application, title: &str) -> gtk::Window {
+pub(crate) fn modal_window(app: &gtk::Application, title: &str) -> gtk::Window {
     let window = gtk::Window::new();
     window.set_application(Some(app));
     window.add_css_class("tuna-end-session");
@@ -123,7 +123,7 @@ fn modal_window(app: &gtk::Application, title: &str) -> gtk::Window {
     window
 }
 
-fn card() -> (gtk::Box, gtk::Box) {
+pub(crate) fn card() -> (gtk::Box, gtk::Box) {
     let card = gtk::Box::new(gtk::Orientation::Vertical, 18);
     card.add_css_class("modal-dialog");
     card.add_css_class("prompt-dialog");
@@ -157,21 +157,21 @@ fn message_content(content: &gtk::Box, title: Option<&str>, description: Option<
     content.append(&header);
 }
 
-fn button_box() -> gtk::Box {
+pub(crate) fn button_box() -> gtk::Box {
     let buttons = gtk::Box::new(gtk::Orientation::Horizontal, 12);
     buttons.add_css_class("modal-dialog-button-box");
     buttons.set_homogeneous(true);
     buttons
 }
 
-fn dialog_button(label: &str) -> gtk::Button {
+pub(crate) fn dialog_button(label: &str) -> gtk::Button {
     let button = gtk::Button::with_label(label);
     button.add_css_class("modal-dialog-button");
     button
 }
 
 /// The window fades out, then goes.
-fn close_window(window: &gtk::Window, fade: &crate::transient::ModalFade) {
+pub(crate) fn close_window(window: &gtk::Window, fade: &crate::transient::ModalFade) {
     if !window.is_visible() {
         window.destroy();
         return;

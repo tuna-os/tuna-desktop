@@ -62,6 +62,7 @@ interface `org.tuna.CloudDrive1`. Paths are absolute local paths in UTF-8.
 | `SetPaused` | `b → ()` | Pause or resume syncing on all drives |
 | `ListHeld` | `s → as` | The held files (Held local files, below) of the folder with this root, sorted, as its last completed sync found them; empty before one |
 | `AcceptLocalFiles` | `sas → ()` | Lift the hold of the folder with this root, if the paths are exactly what `ListHeld` returns now, in any order |
+| `HeldFilesChanged` (signal) | `s` | `ListHeld` of the folder with this root would now return something else than before |
 | `GetPauseReason` | `() → s` | `user`, `metered` or `power-saver`, or empty if not paused |
 | `ItemStateChanged` (signal) | `ss` | Path, new state |
 | `ConflictCreated` (signal) | `ss` | Path of the file, path of the conflict copy |
@@ -142,9 +143,11 @@ store or a rejected one, holds new local files.
   they differ, it remembers the local digest and the remote revision, in memory
   only, and downloads the file again only after one of them has changed.
 - `Drive::accept_local_files` lifts the hold, once that is saved. The user must
-  be asked first. The service half of that exists: `ListHeld` gives the files to
-  show, and `AcceptLocalFiles` takes that same list back, so nobody accepts a
-  list they were not shown. Nothing in the UI asks yet.
+  be asked first: `ListHeld` gives the files to show, and `AcceptLocalFiles`
+  takes that same list back, so nobody accepts a list they were not shown.
+  - `HeldFilesChanged` tells of a new list, after a sync, an accept, or the
+    removal of a folder that held files. `StatusChanged` is not enough: a first
+    sync that only holds files the remote does not have changes no status.
   - The held files are those the last completed sync reported as held, and
     those it could not compare. A sync that a pause cut short, or whose listing
     failed, leaves the list as it was. The list is in memory only, so after a
@@ -157,6 +160,22 @@ store or a rejected one, holds new local files.
   - `AcceptLocalFiles` waits for a running sync, then compares.
   - Limit: the hold covers the whole drive, so a file saved after the last sync
     is accepted too, although it was not listed.
+  - *The shell asks* (`crates/shell-gtk/src/cloud_drives.rs`). It reads
+    `ListHeld` of each listed drive when the service appears, when the tile's
+    menu opens, on `StatusChanged` and on `HeldFilesChanged`. A drive with held
+    files gets a menu item, "Review 3 Held Files in …", and one notification
+    with Review for each new list. Both open a dialog that names the drive, says
+    what uploading does (the files go to this account, a differing one is kept
+    in both versions, files saved since the last sync are released too) and
+    lists every path relative to the root. Not Now has the focus and is what
+    Escape does. Only Upload sends `AcceptLocalFiles`, with exactly the listed
+    paths. After an error nothing is retried: the list is read again and a
+    notification says that it changed or could not be accepted.
+  - A drive with a listed path that is not below its root is not offered at all.
+    Control characters and those that reorder text show as `�`.
+  - Proved only against a stand-in service (`G-CLOUD-DRIVES-HELD`, the
+    `cloud_drives_*` tests), and users see nothing until something starts the
+    service.
 - A drive that starts with an empty folder holds nothing. If the core cannot
   tell whether the folder is empty, the drive does not open.
 
@@ -312,7 +331,7 @@ at all.
     again only at the next change in GOA, not on a timer. So is a failed listing.
   - An account that is added again gets a new ID from GOA, and so a new folder.
   - If the address or user name of an account changes, its store no longer counts
-    as its own, and its local files are held. Nothing in the UI asks about them yet.
+    as its own, and its local files are held. The shell asks about them (above).
   - GOA may wait for the user to unlock the keyring. With `open` the other accounts
     wait with it. The caller must set a method timeout on the connection.
   - Tested only against a stand-in for GOA and the WebDAV test server, **not
@@ -770,9 +789,7 @@ open call, not a file on disk.
 
 **Next slices**, in order:
 
-1. The UI that asks about held local files, over `ListHeld` and
-   `AcceptLocalFiles`, and asking about unsynced changes when an account is
-   disabled.
+1. Asking about unsynced changes when an account is disabled or removed.
 2. A file watch that wakes the timer, so that a local change syncs soon.
 3. Placeholders on disk, and the document portal.
 4. Emblems and conflict notifications in Files.
