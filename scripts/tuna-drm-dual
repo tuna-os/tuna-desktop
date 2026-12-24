@@ -78,6 +78,10 @@ refused plane call may appear in a session's log, and one more gate runs:
                     Left then Escape cancels without a capture and the next
                     Enter captures A (P-SY-10, gnome-shell 51 screenshot.js
                     `_rebuildMonitorBins`, `_moveFocus`)
+  D-SCREENSHOT-WINDOWS-MULTI with a window on each output (B at scale 2),
+                    Print and W show each in its own monitor's selector; a
+                    click in B's and the arrows choose across monitors, and
+                    Enter saves the chosen window alone at its scale
   D-MAGNIFIER-MULTI with A at scale 1 and B at scale 2 and the screen
                     magnifier at 2 following the pointer, each output has its
                     own zoom region over its own physical pixels: the
@@ -1432,6 +1436,68 @@ def run(args):
                f"{A} at 1 ({wa}x{ha}), {B} at 2 ({lb}x{lhb} logical, {wm}x{hm}): Print and C mapped one overlay "
                f"per monitor; with the pointer on {B}, Enter saved {A} {first}; Right Right Enter saved {B} "
                f"{right}; reopened, Enter kept {B} {kept}; Left Escape saved nothing and Enter then saved {A} {left}")
+
+        # D-SCREENSHOT-WINDOWS-MULTI: GNOME 51's window selector on each
+        # monitor; the monitors.xml of D-SCREENSHOT-KEYS-MULTI still holds.
+        gate[0] = "D-SCREENSHOT-WINDOWS-MULTI"
+        start_session("screenshot-windows")
+        wait_state("window selector outputs", lambda s: dual.check_outputs(s, monitors))
+        # The marker client on B, then another on A, which has the focus.
+        open_client(MARKER_CLIENT, B)
+        open_client("S", A)
+
+        def shoot_window(label, choose):
+            """Window mode's capture after `choose` picked a window."""
+            before = shots()
+            # GNOME names files to the second: a new second, a new file.
+            time.sleep(1.1)
+            send("tap KEY_SYSRQ")
+            wait_state(f"{label}: Print maps the screenshot UI",
+                       lambda s: dual.check_screenshot_layers(s, monitors))
+            send("tap KEY_W")
+            time.sleep(1)
+            choose()
+            send("tap KEY_ENTER")
+            new = wait_for(f"{label}: a new screenshot", lambda: shots() - before, 15)
+            wait_state(f"{label}: the screenshot UI closes", dual.check_no_screenshot_layers)
+            path = sorted(new)[-1]
+            shutil.copy(path, out / f"shot-{label}.png")
+            return picture(path)
+
+        def capture_window(label, name, scale, choose):
+            """The saved picture is `name`'s window alone, at its scale."""
+            _x, _y, w, h = window(name)["rect"]
+            got, share = measure(shoot_window(label, choose), dual.color_share)
+            marker = name == MARKER_CLIENT
+            problems = dual.check_capture(label, got, share, (w * scale, h * scale), marker)
+            # A window picture has nothing around the window.
+            if marker and share < dual.MARKER_MIN_FILL:
+                problems.append(f"{label}: the marker covers {share:.0%} of the window's own picture")
+            if problems:
+                raise GateFailure("; ".join(problems))
+            return f"{got[0]}x{got[1]}"
+
+        def click_middle_of_b():
+            # Alone in B's selector, a window is in the middle of B.
+            point_to(wa + lb // 2, lhb // 2)
+            send("button BTN_LEFT 1")
+            send("button BTN_LEFT 0")
+            time.sleep(0.5)
+
+        def arrows(*keys):
+            for key in keys:
+                send(f"tap {key}")
+
+        focused = capture_window("window-focused", "S", 1, lambda: None)
+        clicked = capture_window("window-clicked", MARKER_CLIENT, 2, click_middle_of_b)
+        right = capture_window("window-right", MARKER_CLIENT, 2, lambda: arrows("KEY_RIGHT"))
+        back = capture_window("window-back", "S", 1, lambda: arrows("KEY_RIGHT", "KEY_LEFT"))
+        close_clients()
+        stop_session()
+        record("D-SCREENSHOT-WINDOWS-MULTI", True,
+               f"a window on {A} at 1 (focused) and a marker window on {B} at 2: Print, W and Enter saved "
+               f"{A}'s alone {focused}; a click in the middle of {B} and Enter saved the marker window alone "
+               f"{clicked}; Right Enter saved it {right}; Right Left Enter saved {A}'s {back}")
 
         # D-MAGNIFIER-MULTI: a zoom region per output, each at its own
         # scale; the monitors.xml of D-SCREENSHOT-KEYS-MULTI still holds.

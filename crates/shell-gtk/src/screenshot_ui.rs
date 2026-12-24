@@ -5,11 +5,13 @@
 //! and the close button. Capturing saves to ~/Pictures/Screenshots, puts
 //! the image on the clipboard and says so, as GNOME does.
 //!
-//! Window shows GNOME's window selector (`UIWindowSelector`): the active
-//! workspace's windows, pictured when the UI opened and spread out as
-//! the overview spreads them, on the dark system background; the focused
-//! one starts selected, the selection ringed in the accent color with a
-//! check, and Capture saves that window alone at full size. The video
+//! Window shows GNOME's window selectors (`UIWindowSelector`), one per
+//! monitor: the active workspace's windows on it, pictured when the UI
+//! opened and spread out as the overview spreads them, on the dark system
+//! background; the focused one starts selected (with none focused, the
+//! first), one selection across all monitors, ringed in the accent color
+//! with a check; the arrows move it, between monitors too, and Capture
+//! saves that window alone at full size. The video
 //! switch records the selection or the screen instead
 //! (`screencast.rs`), with GNOME's recording indicator in the panel and
 //! the pointer in the recording if the pointer toggle is on.
@@ -24,8 +26,7 @@
 //! opened, into the frozen screen and so into Selection and Screen
 //! screenshots.
 //!
-//! Not yet: the pointer in Window pictures or under the magnifier, and
-//! one window selector per monitor (the primary one shows them all); the
+//! Not yet: the pointer in Window pictures or under the magnifier; the
 //! area selection stays on the primary monitor.
 
 use std::cell::{Cell, RefCell};
@@ -39,7 +40,8 @@ use gtk4_layer_shell::{Edge, KeyboardMode, Layer, LayerShell};
 use crate::screencast::Recorder;
 use crate::screenshot_request::{Done, Requests};
 use crate::screenshot_screens::{
-    layout, neighbour, parse_outputs, recording_area, selected_on_open, ShotOutput, OUTPUTS_REPLY,
+    layout, neighbour, parse_outputs, recording_area, selected_on_open, window_neighbour,
+    ShotOutput, OUTPUTS_REPLY,
 };
 pub use crate::screenshot_selection::{initial_selection, Rect};
 use crate::screenshot_selection::{Direction, SelectionKeys};
@@ -145,40 +147,48 @@ pub struct ShotWindow {
     pub id: u64,
     pub title: String,
     pub focused: bool,
-    /// Its slot in the selector (logical pixels).
+    /// Its slot in the selector: logical pixels local to `output`.
     pub slot: Rect,
+    /// The connector of the monitor whose selector it is in.
+    pub output: String,
     pub path: String,
 }
 
-/// Unpack a `ScreenshotWindows` reply, `(a(tsbiiiis))`.
+/// The type of a `ScreenshotWindows` reply.
+const WINDOWS_REPLY: &str = "(a(tsbiiiiss))";
+
+/// Unpack a `ScreenshotWindows` reply, [`WINDOWS_REPLY`].
 pub fn parse_windows(reply: &glib::Variant) -> Vec<ShotWindow> {
     let Some(list) = reply.try_child_value(0) else {
         return Vec::new();
     };
     list.iter()
-        .filter_map(|w| w.get::<(u64, String, bool, i32, i32, i32, i32, String)>())
-        .map(|(id, title, focused, x, y, w, h, path)| ShotWindow {
-            id,
-            title,
-            focused,
-            slot: Rect {
-                x: f64::from(x),
-                y: f64::from(y),
-                w: f64::from(w),
-                h: f64::from(h),
+        .filter_map(|w| w.get::<(u64, String, bool, i32, i32, i32, i32, String, String)>())
+        .map(
+            |(id, title, focused, x, y, w, h, output, path)| ShotWindow {
+                id,
+                title,
+                focused,
+                slot: Rect {
+                    x: f64::from(x),
+                    y: f64::from(y),
+                    w: f64::from(w),
+                    h: f64::from(h),
+                },
+                output,
+                path,
             },
-            path,
-        })
+        )
         .collect()
 }
 
 /// Which window starts selected: the focused one, else the first (as
 /// GNOME checks the window with focus).
-pub fn initially_selected(windows: &[ShotWindow]) -> Option<usize> {
-    windows
+pub fn initially_selected(focused: &[bool]) -> Option<usize> {
+    focused
         .iter()
-        .position(|w| w.focused)
-        .or((!windows.is_empty()).then_some(0))
+        .position(|&f| f)
+        .or((!focused.is_empty()).then_some(0))
 }
 
 /// Says a screenshot was taken: (summary, body).
@@ -304,10 +314,14 @@ fn binding(key: gdk::Key, modifiers: gdk::ModifierType) -> Option<Binding> {
     })
 }
 
-/// One window in the selector: its picture and its button.
+/// One window in the selector: its picture and its button, and where
+/// its monitor's selector puts it.
 struct PickerWindow {
     texture: gdk::Texture,
     button: gtk::ToggleButton,
+    focused: bool,
+    output: String,
+    slot: Rect,
 }
 
 /// One monitor as the UI froze it: its output and its picture.
@@ -343,11 +357,13 @@ fn frozen_picture<'a, T>(plain: &'a T, with_pointer: Option<&'a T>, show_pointer
     with_pointer.filter(|_| show_pointer).unwrap_or(plain)
 }
 
-/// The overlay over a monitor other than the primary: its screen
-/// selector (`UIMonitorBin`), never taking the keyboard.
+/// The overlay over a monitor other than the primary: its screen and
+/// window selectors (`UIMonitorBin`), never taking the keyboard.
 struct ScreenWindow {
     window: gtk::Window,
     area: gtk::DrawingArea,
+    /// Holds its window selector's buttons over `area`.
+    fixed: gtk::Fixed,
 }
 
 pub struct ScreenshotUi {
@@ -720,6 +736,8 @@ impl ScreenshotUi {
                         } else if ui.mode.get() == Mode::Screen {
                             // `_moveFocus` on the screen selectors.
                             ui.move_screen(direction);
+                        } else if !ui.screen_windows.borrow().is_empty() {
+                            ui.move_window(direction);
                         } else {
                             // `_moveFocus` on the window selector.
                             ui.overlay.child_focus(match direction {
@@ -817,6 +835,37 @@ impl ScreenshotUi {
             .collect();
         if let Some(next) = neighbour(&rects, self.selected_screen.get(), direction) {
             self.select_screen(next);
+        }
+    }
+
+    /// An arrow in Window mode with several monitors: the check moves to
+    /// the window that way, on this monitor or another
+    /// ([`window_neighbour`]). The keyboard stays with the main overlay.
+    fn move_window(&self, direction: Direction) {
+        let screens = self.screens.borrow();
+        let monitors: Vec<Rect> = screens.iter().map(|s| s.output.rect).collect();
+        let target = {
+            let windows = self.windows.borrow();
+            let slots: Vec<(usize, Rect)> = windows
+                .iter()
+                .filter_map(|w| {
+                    let screen = screens.iter().position(|s| s.output.name == w.output)?;
+                    Some((screen, w.slot))
+                })
+                .collect();
+            let from = windows.iter().position(|w| w.button.is_active());
+            from.and_then(|from| window_neighbour(&monitors, &slots, from, direction))
+                .map(|to| (windows[to].button.clone(), slots[to].0))
+        };
+        let Some((button, screen)) = target else {
+            return;
+        };
+        button.set_active(true);
+        // Keyboard focus follows only on the main overlay.
+        if screen == self.primary.get() {
+            button.grab_focus();
+        } else {
+            self.canvas.grab_focus();
         }
     }
 
@@ -1031,7 +1080,7 @@ impl ScreenshotUi {
                         "org.tuna.Screenshot",
                         "ScreenshotWindows",
                         Some(&(windows_dir.to_string_lossy().as_ref(),).to_variant()),
-                        glib::VariantTy::new("(a(tsbiiiis))").ok(),
+                        glib::VariantTy::new(WINDOWS_REPLY).ok(),
                         gio::DBusCallFlags::NONE,
                         10_000,
                         gio::Cancellable::NONE,
@@ -1078,16 +1127,14 @@ impl ScreenshotUi {
     }
 
     /// Build the window selector's buttons (screenshot.js
-    /// `UIWindowSelectorWindow`): the picture in its slot, the 6px border
-    /// around it and the check in the middle.
+    /// `UIWindowSelectorWindow`): the picture at its slot's size, the 6px
+    /// border around it and the check in the middle. [`Self::place_windows`]
+    /// puts them on their monitors.
     fn set_windows(self: &Rc<Self>, shots: Vec<ShotWindow>) {
-        for old in self.windows.borrow_mut().drain(..) {
-            self.fixed.remove(&old.button);
-        }
-        let selected = initially_selected(&shots);
+        self.remove_windows();
         let mut group: Option<gtk::ToggleButton> = None;
         let mut windows = Vec::new();
-        for (index, shot) in shots.into_iter().enumerate() {
+        for shot in shots {
             let texture = gdk::Texture::from_filename(&shot.path).ok();
             let _ = std::fs::remove_file(&shot.path);
             let Some(texture) = texture else { continue };
@@ -1128,7 +1175,6 @@ impl ScreenshotUi {
                 Some(first) => button.set_group(Some(first)),
                 None => group = Some(button.clone()),
             }
-            button.set_active(Some(index) == selected);
             // Focusing a window selects it, as in GNOME.
             button.connect_has_focus_notify(|b| {
                 if b.has_focus() {
@@ -1136,17 +1182,66 @@ impl ScreenshotUi {
                 }
             });
             button.set_visible(self.mode.get() == Mode::Window);
-            self.fixed.put(
-                &button,
-                shot.slot.x - f64::from(WINDOW_BORDER),
-                shot.slot.y - f64::from(WINDOW_BORDER),
-            );
-            windows.push(PickerWindow { texture, button });
+            windows.push(PickerWindow {
+                texture,
+                button,
+                focused: shot.focused,
+                output: shot.output,
+                slot: shot.slot,
+            });
         }
         *self.windows.borrow_mut() = windows;
+    }
+
+    fn remove_windows(&self) {
+        for old in self.windows.borrow_mut().drain(..) {
+            if let Some(fixed) = old.button.parent().and_downcast::<gtk::Fixed>() {
+                fixed.remove(&old.button);
+            }
+        }
+    }
+
+    /// Put each window's button in its monitor's selector and check the
+    /// focused one, one check across all monitors. A window whose monitor
+    /// has no overlay is left out.
+    fn place_windows(&self) {
+        {
+            let screens = self.screens.borrow();
+            let others = self.screen_windows.borrow();
+            let primary = self.primary.get();
+            self.windows.borrow_mut().retain(|w| {
+                let Some(screen) = screens.iter().position(|s| s.output.name == w.output) else {
+                    return false;
+                };
+                let fixed = if screen == primary {
+                    Some(&self.fixed)
+                } else {
+                    // The other overlays, in screen order without the primary.
+                    let other = screen - usize::from(screen > primary);
+                    others.get(other).map(|o| &o.fixed)
+                };
+                let Some(fixed) = fixed else { return false };
+                fixed.put(
+                    &w.button,
+                    w.slot.x - f64::from(WINDOW_BORDER),
+                    w.slot.y - f64::from(WINDOW_BORDER),
+                );
+                true
+            });
+        }
+        self.check_focused_window();
         // The panel and the close button stay above the windows.
         self.panel.insert_before(&self.fixed, None::<&gtk::Widget>);
         self.close.insert_before(&self.fixed, None::<&gtk::Widget>);
+    }
+
+    /// Check the focused window, else the first ([`initially_selected`]).
+    fn check_focused_window(&self) {
+        let windows = self.windows.borrow();
+        let focused: Vec<bool> = windows.iter().map(|w| w.focused).collect();
+        if let Some(window) = initially_selected(&focused).and_then(|i| windows.get(i)) {
+            window.button.set_active(true);
+        }
     }
 
     fn show(self: &Rc<Self>, cast: bool) {
@@ -1225,6 +1320,7 @@ impl ScreenshotUi {
             })
             .collect();
         *self.screen_windows.borrow_mut() = others;
+        self.place_windows();
         self.set_cast(cast);
         self.set_mode(self.mode.get());
         let window = self
@@ -1245,7 +1341,16 @@ impl ScreenshotUi {
         for other in others {
             other.present();
         }
+        // With several monitors the checked window may be on another one:
+        // no window button here may take the keyboard, and with it the
+        // check, as the overlay is mapped.
+        let several = !self.screen_windows.borrow().is_empty();
+        self.canvas.set_focusable(several);
         window.present();
+        if several {
+            self.canvas.grab_focus();
+            self.check_focused_window();
+        }
     }
 
     /// The overlay over a monitor other than the primary: its frozen
@@ -1286,8 +1391,13 @@ impl ScreenshotUi {
                 }
             });
         }
-        self.add_screen_controllers(area.upcast_ref(), Some(index));
-        window.set_child(Some(&area));
+        let fixed = gtk::Fixed::new();
+        let overlay = gtk::Overlay::new();
+        overlay.set_child(Some(&area));
+        overlay.add_overlay(&fixed);
+        window.set_child(Some(&overlay));
+        // On the overlay: the window selector's `fixed` covers the area.
+        self.add_screen_controllers(overlay.upcast_ref(), Some(index));
         // Closed from outside (its output went away): the UI closes, as
         // through Escape.
         let weak = Rc::downgrade(self);
@@ -1297,7 +1407,11 @@ impl ScreenshotUi {
             }
             glib::Propagation::Stop
         });
-        ScreenWindow { window, area }
+        ScreenWindow {
+            window,
+            area,
+            fixed,
+        }
     }
 
     fn new_window(self: &Rc<Self>) -> gtk::Window {
@@ -1359,14 +1473,12 @@ impl ScreenshotUi {
             window.set_child(None::<&gtk::Widget>);
             window.destroy();
         }
+        self.remove_windows();
         let others: Vec<ScreenWindow> = self.screen_windows.borrow_mut().drain(..).collect();
         for other in others {
             other.window.destroy();
         }
         self.screens.borrow_mut().clear();
-        for old in self.windows.borrow_mut().drain(..) {
-            self.fixed.remove(&old.button);
-        }
         self.opening.set(None);
         self.epoch.set(self.epoch.get() + 1);
         // GNOME's `closed`: whoever still waits gets no picture.
@@ -2131,6 +2243,7 @@ mod tests {
                 120i32,
                 400i32,
                 300i32,
+                "DP-1".to_owned(),
                 "/run/a.png".to_owned(),
             ),
             (
@@ -2141,11 +2254,12 @@ mod tests {
                 120,
                 400,
                 300,
+                "HDMI-1".to_owned(),
                 "/run/b.png".to_owned(),
             ),
         ];
         let reply = (windows,).to_variant();
-        assert_eq!(reply.type_().as_str(), "(a(tsbiiiis))");
+        assert_eq!(reply.type_().as_str(), "(a(tsbiiiiss))");
         let parsed = parse_windows(&reply);
         assert_eq!(parsed.len(), 2);
         assert_eq!(parsed[1].title, "Beta");
@@ -2158,11 +2272,13 @@ mod tests {
                 h: 300.0
             }
         );
+        // Each window names the monitor its slot is on.
+        assert_eq!(parsed[0].output, "DP-1");
+        assert_eq!(parsed[1].output, "HDMI-1");
+        assert_eq!(parsed[1].path, "/run/b.png");
         // The focused window starts selected; with none, the first.
-        assert_eq!(initially_selected(&parsed), Some(1));
-        let mut unfocused = parsed.clone();
-        unfocused[1].focused = false;
-        assert_eq!(initially_selected(&unfocused), Some(0));
+        assert_eq!(initially_selected(&[false, true]), Some(1));
+        assert_eq!(initially_selected(&[false, false]), Some(0));
         assert_eq!(initially_selected(&[]), None);
     }
 }
