@@ -112,15 +112,24 @@ grep -Fxq 'Name=org.tunaos.Identity1' "$IDENTITY_ACTIVATION" \
 grep -Fxq 'SystemdService=tuna-identityd.service' "$IDENTITY_ACTIVATION" \
     || fail "org.tunaos.Identity1.service does not start tuna-identityd.service"
 # The cloud drive service (#1977, ADR 0020) ships, and nothing enables or
-# starts it: no D-Bus activation file, no wants entry and no alias.
+# starts it: no D-Bus activation file, wants entry or alias, no unit or drop-in
+# that depends on or triggers it, no timer, socket or path unit of its name, and
+# no [Install] section that a preset could act on.
 CLOUDDRIVE_UNIT="$DIR/usr/lib/systemd/user/tuna-clouddrive.service"
 grep -Fxq 'ExecStart=/usr/bin/tuna-clouddrive' "$CLOUDDRIVE_UNIT" \
     || fail "tuna-clouddrive.service does not start the packaged daemon"
 grep -Fxq 'BusName=org.tuna.CloudDrive' "$CLOUDDRIVE_UNIT" \
     || fail "tuna-clouddrive.service does not own org.tuna.CloudDrive"
 ENABLED="$(find "$DIR" \( -path '*.wants/tuna-clouddrive.service' -o -path '*.requires/tuna-clouddrive.service' \
-    -o -path '*.upholds/tuna-clouddrive.service' -o -lname '*tuna-clouddrive.service' \))"
+    -o -path '*.upholds/tuna-clouddrive.service' -o -lname '*tuna-clouddrive.service' \
+    -o -name tuna-clouddrive.timer -o -name tuna-clouddrive.socket -o -name tuna-clouddrive.path \))"
 [ -z "$ENABLED" ] || fail "the package must not enable tuna-clouddrive.service"
+# Every file, so drop-ins that wait outside the unit directories count too.
+STARTED="$(grep -rIlE '^[[:space:]]*(Wants|Requires|BindsTo|Upholds|OnFailure|OnSuccess|Unit)[[:space:]]*=(.*[[:space:]])?tuna-clouddrive[.]service([[:space:]]|$)' \
+    "$DIR" || true)"
+[ -z "$STARTED" ] || fail "the package must not start tuna-clouddrive.service from a unit or drop-in"
+! grep -Eq '^[[:space:]]*\[Install\]' "$CLOUDDRIVE_UNIT" \
+    || fail "tuna-clouddrive.service must have no [Install] section"
 ACTIVATION="$(grep -rlE '^(Name=org[.]tuna[.]CloudDrive|SystemdService=tuna-clouddrive[.]service)[[:space:]]*$' \
     "$DIR/usr/share/dbus-1" || true)"
 [ -z "$ACTIVATION" ] || fail "the package must not activate org.tuna.CloudDrive over D-Bus"

@@ -430,6 +430,37 @@ esac''')
         alias.symlink_to('tuna-clouddrive.service')
         self.assertNotEqual(self.check(), 0)
         alias.unlink()
+        # A dependency or trigger written inside a unit or drop-in.
+        for name in ('usr/lib/systemd/user/tuna-session.target',
+                     'usr/lib/systemd/user/tuna-greeter.service',
+                     'usr/share/tuna-desktop/greeter/gnome-login.session.conf',
+                     'usr/lib/systemd/user/tuna-clouddrive.service'):
+            path = self.stage / name
+            saved = path.read_text()
+            added = ('\n[Install]\nWantedBy=default.target\n',) if name.endswith('clouddrive.service') else (
+                '\nWants=tuna-clouddrive.service\n', '\nRequires=tuna-clouddrive.service\n',
+                '\nBindsTo=tuna-clouddrive.service\n', '\nUpholds=tuna-clouddrive.service\n',
+                '\n Wants = a.service tuna-clouddrive.service b.service\n',
+                '\nOnFailure=tuna-clouddrive.service\n', '\nOnSuccess=tuna-clouddrive.service\n')
+            for line in added:
+                with self.subTest(file=name, line=line):
+                    path.write_text(saved + line)
+                    self.assertNotEqual(self.check(), 0)
+            path.write_text(saved + '\n# Wants=tuna-clouddrive.service\nAfter=tuna-clouddrive.service\n')
+            self.assertEqual(self.check(), 0, name)
+            path.write_text(saved)
+        for name, body in (
+                ('usr/lib/systemd/user/x.service.d/drive.conf', '[Unit]\nWants=tuna-clouddrive.service\n'),
+                ('usr/lib/systemd/user/x.timer', '[Timer]\nUnit=tuna-clouddrive.service\n'),
+                ('usr/lib/systemd/user/tuna-clouddrive.timer', '[Timer]\nOnStartupSec=1\n'),
+                ('usr/lib/systemd/user/tuna-clouddrive.socket', '[Socket]\nListenStream=%t/x\n'),
+                ('usr/lib/systemd/user/tuna-clouddrive.path', '[Path]\nPathExists=%h\n')):
+            with self.subTest(added=name):
+                path = self.stage / name
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text(body)
+                self.assertNotEqual(self.check(), 0)
+                path.unlink()
         self.assertEqual(self.check(), 0)
 
     def test_every_package_recipe_ships_the_cloud_drive_service(self):
@@ -614,7 +645,7 @@ cp "$3/DEBIAN/control" "$OUTPUT"''')
                                         f"stderr:\n{result.stderr.decode(errors='replace')}")
             return result.returncode, output.read_text() if output.exists() else None
 
-    def test_real_release_delegates_locked_all_eight_and_abi_closure(self):
+    def test_real_release_delegates_locked_build_and_abi_closure(self):
         status, control = self.run_release()
         self.assertEqual(status, 0, self.release_diagnostics)
         self.assertIn('libc6 (>= 2.36)', control)

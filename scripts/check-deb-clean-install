@@ -145,14 +145,21 @@ for path in /usr/lib/systemd/user/tuna-identityd.service \
     [ "$(stat -c "%u:%g %a" "$path")" = "0:0 644" ] || fail "$path not root-owned 0644"
 done
 # The cloud drive service (#1977, ADR 0020) is installed, and nothing enables
-# it (no wants entry or alias) or activates it over D-Bus.
+# it (wants entry, alias or [Install] section), depends on or triggers it from a
+# unit or drop-in, or activates it over D-Bus.
 unit=/usr/lib/systemd/user/tuna-clouddrive.service
 [ -f "$unit" ] && [ ! -L "$unit" ] || fail "invalid cloud drive unit $unit"
 [ "$(stat -c "%u:%g %a" "$unit")" = "0:0 644" ] || fail "$unit not root-owned 0644"
 enabled="$(find /etc /usr/lib /usr/share \( -path "*.wants/tuna-clouddrive.service" \
     -o -path "*.requires/tuna-clouddrive.service" -o -path "*.upholds/tuna-clouddrive.service" \
-    -o -lname "*tuna-clouddrive.service" \))"
+    -o -lname "*tuna-clouddrive.service" -o -name tuna-clouddrive.timer \
+    -o -name tuna-clouddrive.socket -o -name tuna-clouddrive.path \))"
 [ -z "$enabled" ] || fail "the package enabled the cloud drive service: $enabled"
+# /usr/share/tuna-desktop holds drop-ins that an image copies into place.
+started="$(grep -rsIlE "^[[:space:]]*(Wants|Requires|BindsTo|Upholds|OnFailure|OnSuccess|Unit)[[:space:]]*=(.*[[:space:]])?tuna-clouddrive[.]service([[:space:]]|$)" \
+    /etc/systemd /usr/lib/systemd /usr/share/systemd /usr/share/tuna-desktop || true)"
+[ -z "$started" ] || fail "the package starts the cloud drive service: $started"
+if grep -Eq "^[[:space:]]*\[Install\]" "$unit"; then fail "$unit has an [Install] section"; fi
 activation="$(grep -rlE "^(Name=org[.]tuna[.]CloudDrive|SystemdService=tuna-clouddrive[.]service)[[:space:]]*$" /usr/share/dbus-1 || true)"
 [ -z "$activation" ] || fail "the package activates the cloud drive service: $activation"
 echo "cloud drive service: installed, not enabled"

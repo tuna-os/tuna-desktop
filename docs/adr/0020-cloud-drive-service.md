@@ -373,7 +373,8 @@ nautilus-python plugin, adds Open in Browser and Copy Link to Files. Both use
   Copy Link puts it on the clipboard as text.
 - A failure is one notification with a fixed text, chosen by the name of the
   D-Bus error. The address and the error's own text are never shown or logged.
-- No package installs the plugin yet: it ships together with the service.
+- No package installs the plugin yet, although the packages ship the service: a
+  later slice installs it.
 - Limits: a placeholder is not a file on disk, so until that slice lands, Files
   can offer the items only for files with local content. GVFS locations are not
   covered. The roots have symlinks resolved, so a folder opened through one, such
