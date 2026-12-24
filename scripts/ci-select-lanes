@@ -220,7 +220,10 @@ CODE_OWNED = [
     # libinput on its own thread, behind the same flag: only D-INPUT-THREAD
     # runs it on real devices.
     ("crates/compositor/src/drm/input_thread.rs", ["drm-smoke"]),
-    # Its proof-only main-loop stall: only D-CURSOR-STALL-CONTROL asks for one.
+    # What it moves the cursor plane through: D-CURSOR-STALL is the only proof
+    # against a kernel.
+    ("crates/compositor/src/drm/cursor_thread.rs", ["drm-smoke"]),
+    # The proof-only main-loop stall: only D-CURSOR-STALL asks for one.
     ("crates/compositor/src/drm/main_loop_stall.rs", ["drm-smoke"]),
     # Direct scanout (#1045): only D-DIRECT-SCANOUT and
     # D-SCANOUT-TRANCHE on vkms read it back.

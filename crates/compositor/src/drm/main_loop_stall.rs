@@ -3,8 +3,9 @@
 //! With `TUNA_PROOF_STALL_FILE=<path>` a DRM session looks for that file on
 //! its main loop. A file holding a decimal millisecond count is removed and
 //! the main thread then sleeps that long, as a page-in or a blocking read
-//! would hold it. `scripts/tuna-drm-smoke` measures the KMS cursor plane
-//! meanwhile. Unset or empty, nothing is registered.
+//! would hold it. Meanwhile the input thread must go on moving the KMS cursor
+//! plane ([`super::cursor_thread`]), which `D-CURSOR-STALL` in
+//! `scripts/tuna-drm-smoke` reads back from the kernel. Unset or empty, nothing is registered.
 
 use std::ffi::OsString;
 use std::io;
