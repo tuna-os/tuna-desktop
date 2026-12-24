@@ -1,0 +1,116 @@
+#!/usr/bin/env bash
+# What tuna-compositor spends on a physical GPU (#1045): a fullscreen client
+# scanned out directly against composited (D-SCANOUT-COST's sampler), and
+# pointer motion with the cursor on the KMS plane against drawn into the frame
+# (D-CURSOR-COST's).
+#
+# Usage: scripts/tuna-drm-cost /dev/dri/cardN OUTPUT-DIR
+#
+# Run it on a spare VT as an ordinary user, after the release builds in
+# docs/testing/nested-proofs.md. sudo is used for one thing: the emulated
+# mouse (scripts/lib/tuna-uinput-pointers.py). Writes one JSON file per case
+# and summary.txt into OUTPUT-DIR. Exits 1 if any case gave no complete
+# result; the others still run.
+set -u
+
+die() { echo "tuna-drm-cost: $*" >&2; exit 2; }
+
+[ $# = 2 ] || die "usage: tuna-drm-cost /dev/dri/cardN OUTPUT-DIR"
+card=$1
+[ -e "$card" ] || die "no card $card"
+mkdir -p "$2/config" || die "cannot make $2"
+out=$(cd "$2" && pwd)
+root=$(cd "$(dirname "$0")/.." && pwd)
+cd "$root" || die "no checkout at $root"
+
+[ "$(id -u)" != 0 ] || die "run it as an ordinary user, not root"
+for binary in tuna-compositor tuna-shell-gtk examples/tuna-scanout-client; do
+    [ -x "target/release/$binary" ] || die "target/release/$binary is not built"
+done
+python3 -c 'import evdev' 2>/dev/null || die "python3 cannot import evdev: install python3-evdev"
+sudo -v || die "sudo is needed for the emulated mouse"
+if [ -z "${TUNA_DRM_COST_BUS:-}" ]; then
+    # The sessions get a D-Bus session bus of their own.
+    TUNA_DRM_COST_BUS=1 exec dbus-run-session -- bash "$root/scripts/tuna-drm-cost" "$card" "$out"
+fi
+
+compositor=""
+client=""
+failed=0
+
+descendants() {
+    local child
+    for child in $(ps -e -o pid=,ppid= | awk -v parent="$1" '$2 == parent { print $1 }'); do
+        echo "$child"
+        descendants "$child"
+    done
+}
+
+# Ends the client, the compositor and everything they started.
+stop_all() {
+    local all="" pid tries=0 alive
+    for pid in $client $compositor; do
+        all="$all $pid $(descendants "$pid")"
+    done
+    # shellcheck disable=SC2086
+    [ -z "$all" ] || kill $all 2>/dev/null
+    while [ "$tries" -lt 100 ]; do
+        alive=0
+        for pid in $all; do
+            ! kill -0 "$pid" 2>/dev/null || alive=1
+        done
+        [ "$alive" = 1 ] || break
+        tries=$((tries + 1))
+        sleep 0.1
+    done
+    # shellcheck disable=SC2086
+    [ -z "$all" ] || kill -KILL $all 2>/dev/null
+    wait 2>/dev/null
+    client=""
+    compositor=""
+}
+trap stop_all EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM HUP
+
+# run_case SESSION RESULT LABEL client|motion [NAME=VALUE...]: a compositor
+# session with those variables, and its sample into RESULT.json.
+run_case() {
+    local session=$1 result=$2 label=$3 load=$4
+    shift 4
+    local state="$out/state-$session.json"
+    rm -f "$state" "$out/$result.json"
+    echo "tuna-drm-cost: $result"
+    sudo -n -v 2>/dev/null
+    env -u DISPLAY -u WAYLAND_DISPLAY -u TUNA_HW_CURSOR -u TUNA_DIRECT_SCANOUT \
+        GSETTINGS_BACKEND=memory XDG_CONFIG_HOME="$out/config" \
+        TUNA_DRM_DEVICE="$card" TUNA_COMPOSITOR_STATE="$state" TUNA_SCALE=1 "$@" \
+        target/release/tuna-compositor --backend drm --socket "tuna-cost-$session" \
+        --shell-bin target/release/tuna-shell-gtk >"$out/compositor-$session.log" 2>&1 &
+    compositor=$!
+    sleep 10
+    local sample=(--motion)
+    if [ "$load" = client ]; then
+        env -u DISPLAY WAYLAND_DISPLAY="tuna-cost-$session" \
+            target/release/examples/tuna-scanout-client "$card" >"$out/client-$session.log" 2>&1 &
+        client=$!
+        sleep 5
+        sample=(--client-log "$out/client-$session.log")
+    fi
+    if ! python3 scripts/lib/drm_frame_cost.py --pid "$compositor" --seconds 30 --state "$state" \
+        "${sample[@]}" --label "$label" >"$out/$result.json" 2>"$out/sampler-$session.log"; then
+        failed=1
+        echo "tuna-drm-cost: $result: no complete result, see $out/sampler-$session.log" >&2
+    fi
+    stop_all
+}
+
+# Do not touch the mouse or keyboard from here on.
+run_case direct scanout-cost-direct direct client TUNA_HW_CURSOR=1 TUNA_DIRECT_SCANOUT=1
+run_case composited scanout-cost-composited composited client TUNA_HW_CURSOR=1 TUNA_DIRECT_SCANOUT=0
+run_case plane cursor-cost-plane plane motion TUNA_HW_CURSOR=1
+run_case cursor-composited cursor-cost-composited composited motion
+
+python3 scripts/lib/drm_frame_cost.py --summary "$out" --card "$card" || failed=1
+echo "tuna-drm-cost: attach $out"
+exit "$failed"
