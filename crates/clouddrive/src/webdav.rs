@@ -23,7 +23,7 @@ use ureq::http::{header, HeaderMap, HeaderValue, Request, Response};
 use ureq::{AsSendBody, Body, SendBody};
 use url::{Host, Url};
 
-use crate::engine::{Engine, EngineError, ItemKind, RemoteItem, Revision};
+use crate::engine::{Engine, EngineError, ItemKind, RemoteItem, Revision, Version};
 use crate::tree::Exactly;
 
 /// For the name lookup, and again for the connection with its TLS handshake.
@@ -593,6 +593,14 @@ impl Engine for WebDav {
         }
         let base = encode(&self.collection[..entry]);
         Ok(Some(format!("{}{base}/index.php/f/{id}", self.origin)))
+    }
+
+    /// Nextcloud keeps versions in a separate DAV collection, which this does not
+    /// ask yet (ADR 0020).
+    fn versions(&self, path: &str) -> Result<Option<Vec<Version>>, EngineError> {
+        // Also without a history: the file must exist.
+        self.file(path)?;
+        Ok(None)
     }
 
     fn delete(&self, path: &str, replaces: &Revision) -> Result<(), EngineError> {
