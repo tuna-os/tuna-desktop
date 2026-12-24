@@ -17,6 +17,8 @@
             seatd libinput udev libgbm libdrm libxkbcommon pipewire fontconfig
             gtk4 gtk4-layer-shell libadwaita libgweather glib pam libx11
             libxfixes libxi librsvg gdk-pixbuf libsecret libcanberra
+            # The cloud drive's TLS: nixpkgs builds aws-lc-sys against this copy only.
+            aws-lc
             # Run-time data the GApps wrapper puts on XDG_DATA_DIRS: GNOME's
             # settings schemas, icons and cursors, and the image loaders.
             gsettings-desktop-schemas adwaita-icon-theme libglycin glycin-loaders
