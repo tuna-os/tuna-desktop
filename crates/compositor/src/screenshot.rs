@@ -78,6 +78,21 @@ pub struct OutputShot {
     pub scale: f64,
     pub primary: bool,
     pub path: PathBuf,
+    /// The same picture with the pointer in it: only for the output the
+    /// pointer is on, and only while the pointer is drawn.
+    pub pointer_path: Option<PathBuf>,
+}
+
+/// Which of `outputs` (global logical `[x, y, width, height]`) holds the pointer
+/// at `(x, y)`. The far edges are outside, so on the edge two outputs
+/// share the pointer is on one of them only.
+pub fn pointer_output(outputs: &[[i32; 4]], (x, y): (f64, f64)) -> Option<usize> {
+    let within = |at: f64, start: i32, length: i32| {
+        at >= f64::from(start) && at < f64::from(start) + f64::from(length)
+    };
+    outputs
+        .iter()
+        .position(|&[ox, oy, w, h]| within(x, ox, w) && within(y, oy, h))
 }
 
 /// GNOME's window selector container margins
@@ -122,8 +137,9 @@ struct WindowsService {
 pub type WindowShotReply = (u64, String, bool, i32, i32, i32, i32, String);
 
 /// One output as `ScreenshotOutputs` answers it: name, x, y, width,
-/// height (global logical pixels), scale, primary, path.
-pub type OutputShotReply = (String, i32, i32, i32, i32, f64, bool, String);
+/// height (global logical pixels), scale, primary, path, and the path of
+/// the picture with the pointer in it (empty when there is none).
+pub type OutputShotReply = (String, i32, i32, i32, i32, f64, bool, String, String);
 
 #[zbus::interface(name = "org.tuna.Screenshot")]
 impl WindowsService {
@@ -168,10 +184,13 @@ impl WindowsService {
             .collect())
     }
 
-    /// `(directory) -> a(siiiidbs)`: every output's current picture, each
+    /// `(directory) -> a(siiiidbss)`: every output's current picture, each
     /// saved as a PNG at the output's own scale into `directory`, which
     /// must be `$XDG_RUNTIME_DIR/`[`OUTPUTS_DIR`], with its logical
-    /// rectangle and whether it is the primary. The screenshot UI freezes
+    /// rectangle and whether it is the primary. The output the pointer is
+    /// on is saved a second time with the pointer in it, for the UI's Show
+    /// Pointer; the last path is empty for the others, and for all of them
+    /// while the pointer is not drawn. The screenshot UI freezes
     /// each monitor with it, as GNOME 51's stage screenshot. Only the
     /// supervised shell, only while unlocked ([`admit_shell`]).
     async fn screenshot_outputs(
@@ -208,6 +227,9 @@ impl WindowsService {
                     s.scale,
                     s.primary,
                     s.path.to_string_lossy().into_owned(),
+                    s.pointer_path
+                        .map(|path| path.to_string_lossy().into_owned())
+                        .unwrap_or_default(),
                 )
             })
             .collect())
@@ -598,6 +620,22 @@ mod tests {
     fn the_window_selector_leaves_room_for_the_panel() {
         assert_eq!(selector_area(1280, 800), (100, 100, 1080, 500));
         assert_eq!(selector_area(100, 100), (100, 100, 1, 1));
+    }
+
+    #[test]
+    fn the_pointer_is_on_the_one_output_that_contains_it() {
+        // Side by side, the second one shorter, left of a gap.
+        let outputs = [[-1024, 0, 1024, 768], [0, 0, 800, 600], [900, 0, 800, 600]];
+        assert_eq!(pointer_output(&outputs, (-1024.0, 0.0)), Some(0));
+        assert_eq!(pointer_output(&outputs, (400.5, 599.9)), Some(1));
+        // The shared edge belongs to the output it starts, not to both.
+        assert_eq!(pointer_output(&outputs, (-0.1, 10.0)), Some(0));
+        assert_eq!(pointer_output(&outputs, (0.0, 10.0)), Some(1));
+        // Below the shorter output, in the gap and past the last edge.
+        for outside in [(400.0, 600.0), (850.0, 10.0), (1700.0, 10.0)] {
+            assert_eq!(pointer_output(&outputs, outside), None, "{outside:?}");
+        }
+        assert_eq!(pointer_output(&[], (0.0, 0.0)), None);
     }
 
     #[test]

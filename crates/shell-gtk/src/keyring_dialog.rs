@@ -19,6 +19,7 @@ use gtk4_layer_shell::{Edge, KeyboardMode, Layer, LayerShell};
 use zeroize::Zeroizing;
 
 use crate::keyring_prompter::{Kind, View};
+use crate::transient::{fade, Frame, MotionBin, Player};
 
 /// What the user did.
 pub enum Event {
@@ -37,6 +38,8 @@ pub enum Event {
 
 pub const MISMATCH: &str = "Passwords do not match";
 pub const BLANK: &str = "Password cannot be blank";
+/// shellEntry.js `CapsLockWarning`.
+const CAPS_LOCK_WARNING: &str = "Caps lock is on";
 
 /// The card's width, its 24 px padding on each side included.
 const CARD_WIDTH: i32 = 459;
@@ -64,6 +67,25 @@ pub fn check_new_password(
     Ok(())
 }
 
+/// `CapsLockWarning._sync`'s ease.
+const CAPS_LOCK_MS: f64 = 200.0;
+
+/// keyring.js `syncCapsLockWarningVisibility` and the warning's own `_sync`:
+/// password prompts have it, new or not, while Caps Lock is on.
+fn caps_warning(kind: Kind, caps_locked: bool) -> bool {
+    kind == Kind::Password && caps_locked
+}
+
+/// The warning's height and opacity `t` into its ease from `from`.
+fn caps_warning_frame(from: Frame, on: bool, t: f64) -> Frame {
+    let to = if on { 1.0 } else { 0.0 };
+    Frame {
+        opacity: fade(from.opacity, to, t),
+        extent: fade(from.extent, to, t),
+        ..Frame::REST
+    }
+}
+
 fn paranoid() -> bool {
     std::env::var_os("GNOME_KEYRING_PARANOID").is_some_and(|v| !v.is_empty())
 }
@@ -76,11 +98,19 @@ pub struct KeyringDialog {
     password: gtk::PasswordEntry,
     password_wiggle: crate::lock_wiggle::Wiggle,
     confirm: gtk::PasswordEntry,
+    caps_lock: MotionBin,
+    caps_lock_player: Player,
+    /// Whether the Caps Lock warning shows, or is on its way to.
+    caps_lock_on: Cell<bool>,
+    keyboard: Option<gdk::Device>,
     warning: gtk::Label,
     choice: gtk::CheckButton,
     cancel: gtk::Button,
     ok: gtk::Button,
+    /// The unanswered prompt's kind.
     kind: Cell<Option<Kind>>,
+    /// The kind of the prompt on screen, answered or not.
+    shown: Cell<Kind>,
     new_password: Cell<bool>,
     on_event: Rc<dyn Fn(Event)>,
 }
@@ -144,13 +174,24 @@ impl KeyringDialog {
         let password_wiggle = crate::lock_wiggle::Wiggle::new(&password);
         password_wiggle.set_halign(gtk::Align::Center);
         let confirm = entry("Confirm Password");
+        // GNOME's `warningBox`: the Caps Lock warning right over the
+        // client's, with no room of its own while the lock is off.
+        let warnings = gtk::Box::new(gtk::Orientation::Vertical, 0);
+        let caps_label = gtk::Label::new(Some(&crate::i18n::tr(CAPS_LOCK_WARNING)));
+        caps_label.add_css_class("caps-lock-warning-label");
+        caps_label.set_wrap(true);
+        caps_label.set_justify(gtk::Justification::Center);
+        let caps_lock = MotionBin::new(&caps_label);
+        caps_lock.set_visible(false);
         let warning = gtk::Label::new(None);
         warning.add_css_class("prompt-dialog-error-label");
         warning.set_wrap(true);
         warning.set_opacity(0.0);
         fields.append(&password_wiggle);
         fields.append(&confirm);
-        fields.append(&warning);
+        warnings.append(&caps_lock);
+        warnings.append(&warning);
+        fields.append(&warnings);
         content.append(&fields);
         let choice = gtk::CheckButton::new();
         content.append(&choice);
@@ -176,11 +217,18 @@ impl KeyringDialog {
             password,
             password_wiggle,
             confirm,
+            caps_lock,
+            caps_lock_player: Player::new("caps-lock-warning"),
+            caps_lock_on: Cell::new(false),
+            keyboard: gdk::Display::default()
+                .and_then(|display| display.default_seat())
+                .and_then(|seat| seat.keyboard()),
             warning,
             choice,
             cancel,
             ok,
             kind: Cell::new(None),
+            shown: Cell::new(Kind::Confirm),
             new_password: Cell::new(false),
             on_event,
         });
@@ -223,6 +271,14 @@ impl KeyringDialog {
                 }
             }
         });
+        if let Some(keyboard) = &dialog.keyboard {
+            let weak = weak.clone();
+            keyboard.connect_caps_lock_state_notify(move |keyboard| {
+                if let Some(d) = weak.upgrade() {
+                    d.sync_caps_lock(keyboard.is_caps_locked(), true);
+                }
+            });
+        }
         let keys = gtk::EventControllerKey::new();
         keys.connect_key_pressed(move |_, key, _, _| {
             if key == gdk::Key::Escape {
@@ -259,6 +315,9 @@ impl KeyringDialog {
         self.choice.set_active(props.choice_chosen);
         self.set_warning(&props.warning);
         self.kind.set(Some(view.kind));
+        self.shown.set(view.kind);
+        let caps_locked = self.keyboard.as_ref().is_some_and(|k| k.is_caps_locked());
+        self.sync_caps_lock(caps_locked, false);
         self.new_password.set(props.password_new);
         let password = view.kind == Kind::Password;
         self.password_wiggle.set_visible(password);
@@ -283,6 +342,39 @@ impl KeyringDialog {
         if !text.is_empty() && self.password_wiggle.is_visible() {
             self.password_wiggle.start();
         }
+    }
+
+    /// Show or hide the Caps Lock warning for the prompt on screen: eased as
+    /// the lock turns, at once with a new prompt (`CapsLockWarning._sync`).
+    fn sync_caps_lock(&self, caps_locked: bool, animate: bool) {
+        let on = caps_warning(self.shown.get(), caps_locked);
+        if self.caps_lock_on.replace(on) == on {
+            return;
+        }
+        let bin = &self.caps_lock;
+        if !animate {
+            self.caps_lock_player.stop();
+            bin.set_frame(Frame::REST);
+            bin.set_visible(on);
+            return;
+        }
+        let from = if bin.get_visible() {
+            bin.frame()
+        } else {
+            caps_warning_frame(Frame::REST, false, 1.0)
+        };
+        bin.set_visible(true);
+        let done = bin.downgrade();
+        bin.animate(
+            &self.caps_lock_player,
+            CAPS_LOCK_MS,
+            move |_, t| caps_warning_frame(from, on, t),
+            move || {
+                if let Some(bin) = done.upgrade() {
+                    bin.set_visible(on);
+                }
+            },
+        );
     }
 
     /// `_updateSensitivity`.
@@ -357,6 +449,40 @@ mod tests {
         assert_eq!(check_new_password("", "", true), Err(BLANK));
         assert_eq!(check_new_password("x", "x", true), Ok(()));
         assert_eq!(check_new_password("x", "", true), Err(MISMATCH));
+    }
+
+    #[test]
+    fn the_caps_lock_warning_belongs_to_password_prompts() {
+        assert_eq!(CAPS_LOCK_WARNING, "Caps lock is on");
+        assert!(caps_warning(Kind::Password, true));
+        assert!(!caps_warning(Kind::Password, false));
+        assert!(!caps_warning(Kind::Confirm, true));
+        assert!(!caps_warning(Kind::Confirm, false));
+    }
+
+    #[test]
+    fn the_caps_lock_warning_eases_from_where_it_is() {
+        let hidden = caps_warning_frame(Frame::REST, false, 1.0);
+        assert_eq!((hidden.opacity, hidden.extent), (0.0, 0.0));
+        assert_eq!(caps_warning_frame(hidden, true, 1.0), Frame::REST);
+        // The lock turned off half way in: no jump.
+        let half = caps_warning_frame(hidden, true, 0.5);
+        assert!(half.extent > 0.0 && half.extent < 1.0);
+        assert_eq!(caps_warning_frame(half, false, 0.0), half);
+    }
+
+    /// `.caps-lock-warning-label` (_misc.scss) in the error label's amber.
+    #[test]
+    fn the_caps_lock_warning_has_gnomes_style() {
+        let label = ".tuna-keyring-prompt .caps-lock-warning-label";
+        assert_eq!(
+            clutter_colour(css(label, "color")),
+            gnome("25b-keyring-wrong")["warning"]["color"]
+                .as_str()
+                .unwrap()
+        );
+        assert_eq!(css(label, "font-size"), "0.818em");
+        assert_eq!(px(label, "padding-bottom")[0], 8);
     }
 
     /// GNOME 51's own dialog, as `scripts/tuna-gnome-reference
@@ -513,6 +639,19 @@ mod tests {
 
     const ICON_SIZE: i64 = 16;
 
+    /// The Caps Lock warning's label, while it is on screen.
+    fn caps_label(dialog: &KeyringDialog) -> Option<gtk::Widget> {
+        fn find(widget: &gtk::Widget) -> Option<gtk::Widget> {
+            let label = widget.downcast_ref::<gtk::Label>();
+            if widget.is_mapped() && label.is_some_and(|l| l.label() == CAPS_LOCK_WARNING) {
+                return Some(widget.clone());
+            }
+            std::iter::successors(widget.first_child(), |child| child.next_sibling())
+                .find_map(|child| find(&child))
+        }
+        find(dialog.window.upcast_ref())
+    }
+
     /// The dialog itself, laid out by GTK: its entries show no placeholder and
     /// have GNOME's size, with the peek icon where GNOME draws it. The
     /// gtk-shell job runs this alone under private Xvfb with
@@ -545,11 +684,17 @@ mod tests {
                 ..Default::default()
             },
         });
-        let end = std::time::Instant::now() + std::time::Duration::from_secs(1);
-        while std::time::Instant::now() < end {
-            glib::MainContext::default().iteration(false);
-            std::thread::sleep(std::time::Duration::from_millis(2));
-        }
+        let settle = || {
+            let end = std::time::Instant::now() + std::time::Duration::from_secs(1);
+            while std::time::Instant::now() < end {
+                glib::MainContext::default().iteration(false);
+                std::thread::sleep(std::time::Duration::from_millis(2));
+            }
+        };
+        settle();
+        // The X server's own Caps Lock is not the test's business.
+        dialog.sync_caps_lock(false, false);
+        settle();
 
         let gnome = gnome("25c-keyring-new");
         for (i, entry) in [&dialog.password, &dialog.confirm].into_iter().enumerate() {
@@ -571,6 +716,47 @@ mod tests {
             let gnomes = (want[0] + want[2] - peek[0]) as f64 - peek[2] as f64 / 2.0;
             assert_eq!(from_right, gnomes, "the peek icon's middle");
         }
-        println!("KEYRING-DIALOG-ENTRIES pass the keyring dialog's two entries show no placeholder and have GNOME 51's size, with the peek icon where GNOME draws it");
+
+        // The Caps Lock warning: under the entries, over the client's
+        // warning, and with no room kept for it while the lock is off.
+        let bounds = |widget: &gtk::Widget| {
+            let b = widget.compute_bounds(&dialog.window).expect("drawn");
+            [b.y(), b.height()].map(f64::from)
+        };
+        let gap =
+            || bounds(dialog.warning.upcast_ref())[0] - bounds(dialog.confirm.upcast_ref())[0];
+        let [entry, warning] = [&gnome["entries"][1], &gnome["warning"]].map(rect);
+        let gnomes_gap = (warning[1] - entry[1]) as f64;
+        assert_eq!(gap(), gnomes_gap, "Caps Lock off");
+        assert!(caps_label(&dialog).is_none(), "Caps Lock off");
+
+        dialog.sync_caps_lock(true, true);
+        settle();
+        let label = caps_label(&dialog).expect("a warning while Caps Lock is on");
+        let [top, height] = bounds(&label);
+        let [confirm_top, confirm_height] = bounds(dialog.confirm.upcast_ref());
+        assert_eq!(
+            top,
+            confirm_top + confirm_height + f64::from(FIELD_SPACING),
+            "the warning is under the entries"
+        );
+        assert_eq!(gap(), gnomes_gap + height, "the warning takes its height");
+
+        dialog.sync_caps_lock(false, true);
+        settle();
+        assert!(caps_label(&dialog).is_none(), "Caps Lock off again");
+        assert_eq!(gap(), gnomes_gap, "Caps Lock off again");
+
+        // An unlock prompt has it too, a confirm prompt never.
+        for (kind, shown) in [(Kind::Password, true), (Kind::Confirm, false)] {
+            dialog.show(&View {
+                kind,
+                props: Default::default(),
+            });
+            dialog.sync_caps_lock(true, true);
+            settle();
+            assert_eq!(caps_label(&dialog).is_some(), shown, "{kind:?}");
+        }
+        println!("KEYRING-DIALOG-ENTRIES pass the keyring dialog's two entries show no placeholder and have GNOME 51's size, with the peek icon where GNOME draws it; the Caps Lock warning shows under them on password prompts only and takes no room while the lock is off");
     }
 }
