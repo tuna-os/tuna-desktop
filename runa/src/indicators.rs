@@ -8,6 +8,7 @@ pub enum Place {
     Camera,
     Network,
     Location,
+    Thunderbolt,
     NightLight,
     Airplane,
     Caffeine,
@@ -68,5 +69,15 @@ mod tests {
         let icons: Vec<_> = all.iter().map(|s| s.icon.as_str()).collect();
         assert_eq!(icons, ["r", "c", "n", "v"]);
         assert_eq!(all.iter().filter(|s| s.alert).count(), 2);
+    }
+    #[test]
+    fn a_thunderbolt_device_that_is_looked_at_is_no_alert() {
+        let all = arranged([
+            Status::new(Place::Network, "n", "Wired"),
+            Status::new(Place::Thunderbolt, "t", "Thunderbolt"),
+            Status::private(Place::Microphone, "m", "Microphone in use"),
+        ]);
+        let icons: Vec<_> = all.iter().map(|s| (s.icon.as_str(), s.alert)).collect();
+        assert_eq!(icons, [("m", true), ("n", false), ("t", false)]);
     }
 }

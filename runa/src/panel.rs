@@ -607,12 +607,20 @@ impl MenuState {
         let key = key.to_owned();
         match &self.sender {
             Some(sender) => e.on_press(sender.on_press_with(UNFOLD, key)),
-            None => e.on_press(move |m: &mut MenuState| {
-                m.unfolded = match m.tray {
-                    Some(_) => tray_view::pressed(m.unfolded.as_deref(), &key),
-                    None => (m.unfolded.as_ref() != Some(&key)).then(|| key.clone()),
+            None => e.on_press(move |m: &mut MenuState| m.unfold(&key)),
+        }
+    }
+
+    /// Opens or closes a part of quick settings, or a submenu.
+    pub fn unfold(&mut self, key: &str) {
+        match &self.sender {
+            Some(sender) => sender.emit_with(UNFOLD, key.to_owned()),
+            None => {
+                self.unfolded = match self.tray {
+                    Some(_) => tray_view::pressed(self.unfolded.as_deref(), key),
+                    None => (self.unfolded.as_deref() != Some(key)).then(|| key.to_owned()),
                 };
-            }),
+            }
         }
     }
 

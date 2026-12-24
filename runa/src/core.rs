@@ -52,6 +52,7 @@ use crate::sharing::Sharing;
 use crate::shell_dbus::{AcceleratorRequest, Service};
 use crate::shortcuts::{self, Does};
 use crate::shortcuts_overlay;
+use crate::thunderbolt::{self, Notice, Show, Thunderbolt};
 use crate::tray::Tray;
 use crate::words::tr;
 use crate::{bus_names, keybindings, screencast_recorder, tray_switch};
@@ -163,6 +164,9 @@ struct Core {
     devices: Option<Rc<Devices>>,
     sharing: Sharing,
     recording: Option<Rc<Recording>>,
+    thunderbolt: Option<Rc<Thunderbolt>>,
+    /// The icon of Thunderbolt while it looks for devices.
+    probing: Rc<Cell<Option<&'static str>>>,
     /// While other programs may put icons in the top bar.
     tray: Option<Tray>,
     session_bus: Option<gio::DBusConnection>,
@@ -283,6 +287,8 @@ fn run(
         devices: None,
         sharing: Sharing::default(),
         recording: None,
+        thunderbolt: None,
+        probing: Rc::default(),
         tray: None,
         session_bus: None,
         end_session: None,
@@ -311,6 +317,7 @@ fn run(
     core.borrow_mut().services = Some(services);
     start_extras(&core);
     start_recording(&core);
+    start_thunderbolt(&core);
     follow_tray(&core);
 
     start_prompts(&core);
@@ -613,7 +620,10 @@ fn refresh(core: &Shared) {
         });
         let status = services.status().into_iter();
         let status = status.chain(extras.into_iter().flat_map(|e| e.status()));
-        let status = status.chain(located).chain(night).chain(recording);
+        let probing = c.probing.get().into_iter();
+        let probing = probing.map(|i| Status::new(Place::Thunderbolt, i, tr("Thunderbolt")));
+        let status = status.chain(located).chain(probing).chain(night);
+        let status = status.chain(recording);
         c.session.status = indicators::arranged(status);
         c.session.volume = services.volume();
         c.session.outputs = services.outputs();
@@ -621,6 +631,9 @@ fn refresh(core: &Shared) {
         c.session.inputs = services.inputs();
         let own = c.light.as_ref().and_then(|l| l.level());
         c.session.brightness = own.map(brightness_level).or(services.brightness());
+    }
+    if let Some(thunderbolt) = &c.thunderbolt {
+        thunderbolt.sync_lock(locked(c));
     }
     if let (Some(light), Some(control)) = (&c.light, &c.control) {
         light.follow(control.native_outputs());
@@ -979,6 +992,59 @@ fn start_recording(core: &Shared) {
     let recording = Recording::new(Rc::new(notify), changed);
     recording.serve();
     core.borrow_mut().recording = Some(Rc::new(recording));
+}
+
+/// Lets Thunderbolt devices in while the user is here, and says when one can't come in.
+fn start_thunderbolt(core: &Shared) {
+    let indicator = {
+        let (weak, probing) = (Rc::downgrade(core), core.borrow().probing.clone());
+        move |icon| {
+            if probing.replace(icon) == icon {
+                return;
+            }
+            // It can come from inside `refresh`.
+            let weak = weak.clone();
+            glib::idle_add_local_once(move || {
+                if let Some(core) = weak.upgrade() {
+                    refresh(&core);
+                }
+            });
+        }
+    };
+    let notice = {
+        let (core, center) = (core.clone(), core.borrow().center.clone());
+        let actions = core.borrow().undo.clone();
+        move |previous: Option<u64>, notice: &Notice| {
+            let mut center = center.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some(previous) = previous {
+                center.remove(previous);
+            }
+            let open = NotificationAction {
+                id: "default".into(),
+                label: String::new(),
+            };
+            let title = tr(notice.title());
+            let body = match notice {
+                Notice::AuthError(why) => {
+                    let text = "Could not authorize the Thunderbolt device: %s";
+                    tr(text).replacen("%s", why, 1)
+                }
+                _ => tr(&notice.body()),
+            };
+            let id = center.notify("System", &title, &body, vec![open], Urgency::High, None);
+            center.set_source(id, thunderbolt::ICON, "");
+            drop(center);
+            actions.on(id, "default", Rc::new(thunderbolt::open_panel));
+            let core = core.clone();
+            glib::idle_add_local_once(move || refresh_messages(&core));
+            Some(id)
+        }
+    };
+    let thunderbolt = Thunderbolt::start(Show {
+        indicator: Box::new(indicator),
+        notice: Box::new(notice),
+    });
+    core.borrow_mut().thunderbolt = Some(thunderbolt);
 }
 
 /// Has a tray for as long as the user wants one. Its name on the bus goes with it, so that no

@@ -245,6 +245,7 @@ mod switcheroo;
 #[cfg(test)]
 mod test_settings;
 mod thunderbolt;
+mod thunderbolt_indicator;
 mod transient;
 mod tray;
 mod tray_switch;
@@ -4708,7 +4709,7 @@ fn build(app: &adw::Application) {
     let removable_media = removable_media::RemovableMedia::start(app.upcast_ref(), notify.clone());
     // GNOME's Thunderbolt client and auto-enrolment robot (#1041) on
     // boltd; silent while boltd is not on the system bus.
-    let thunderbolt = thunderbolt::Thunderbolt::start(notify.clone(), panel_thunderbolt);
+    let thunderbolt = thunderbolt_indicator::start(notify.clone(), panel_thunderbolt);
 
     // GNOME Shell is IBus's panel: it draws the candidate window.
     ibus_panel::start(app.upcast_ref(), ibus_properties.clone());

@@ -2,8 +2,10 @@
 //! come from.
 
 use adw::shell;
+use rune::edit::{Key, KeyEvent};
 use rune::*;
 
+use crate::keynav::{self, Way};
 use crate::panel::{MenuState, Panel};
 use crate::session::{Cmd, Session};
 use crate::tray::{Mark, TrayAsk, TrayItem, TrayRow};
@@ -31,6 +33,62 @@ pub fn pressed(open: Option<&str>, path: &str) -> Option<String> {
         true => path.rsplit_once('/').map(|(up, _)| up.to_owned()),
         false => Some(path.to_owned()),
     }
+}
+
+/// The first row that the keyboard can go to in the submenu `path`.
+fn first_in(rows: &[TrayRow], path: &str) -> Option<String> {
+    let mut rows = rows;
+    for id in steps(Some(path)) {
+        rows = rows.iter().find(|r| r.id == id)?.rows.as_deref()?;
+    }
+    let first = rows.iter().find(|r| r.enabled && !r.separator)?;
+    Some(format!("{path}/{}", first.id))
+}
+
+/// GNOME's keys on the row `path`: Right opens its submenu and goes in, Left goes back to the row
+/// of the submenu it is in, which closes.
+fn key(m: &mut MenuState, path: &str, key: &KeyEvent, tx: &mut Tx) -> bool {
+    let rows = m.tray.and_then(|id| item(&m.session, id));
+    let rows = rows.map_or(&[][..], |i| &i.menu);
+    if key.key == Key::Left {
+        let Some((up, _)) = path.rsplit_once('/') else {
+            return false;
+        };
+        m.unfold(up);
+        tx.focus(row_key(up), true);
+        return true;
+    }
+    if keynav::way(key) != Some(Way::Right) || !has_rows(rows, path) {
+        return false;
+    }
+    let first = first_in(rows, path);
+    if !steps(m.unfolded.as_deref()).starts_with(&steps(Some(path))) {
+        m.unfold(path);
+    }
+    if let Some(first) = first {
+        tx.focus_when_shown(row_key(&first), true);
+    }
+    true
+}
+
+fn has_rows(rows: &[TrayRow], path: &str) -> bool {
+    let (up, id) = path.rsplit_once('/').unwrap_or(("", path));
+    let mut rows = rows;
+    for step in steps(Some(up)) {
+        match rows.iter().find(|r| r.id == step) {
+            Some(TrayRow {
+                rows: Some(below), ..
+            }) => rows = below,
+            _ => return false,
+        }
+    }
+    let row = rows.iter().find(|r| r.id.to_string() == id);
+    row.is_some_and(|r| r.rows.is_some())
+}
+
+/// The key of a row's element, which has no room for the slashes of its path.
+fn row_key(path: &str) -> String {
+    format!("row-{}", path.replace('/', "-"))
 }
 
 struct Shown<'a> {
@@ -172,8 +230,9 @@ fn within(depth: usize, line: El) -> El {
 
 fn row_view(m: &MenuState, r: &Shown<'_>) -> El {
     let on = matches!(r.row.mark, Mark::Check(true) | Mark::Radio(true));
-    let key = format!("row-{}", r.path);
-    let mut line = shell::window_menu_row(&key, &r.row.label, r.row.enabled, on);
+    let path = r.path.clone();
+    let mut line = shell::window_menu_row(&row_key(&path), &r.row.label, r.row.enabled, on)
+        .on_key(move |m: &mut MenuState, k, tx| key(m, &path, k, tx));
     match r.row.mark {
         Mark::None => {}
         Mark::Check(on) => line = line.role("menuitemcheckbox").checked(on),

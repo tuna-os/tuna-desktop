@@ -437,6 +437,62 @@ fn a_programs_menu_sends_what_was_picked() {
 }
 
 #[test]
+fn right_and_left_go_through_submenus() {
+    let mut item = tray_item();
+    let row = |id, label: &str, rows| TrayRow {
+        id,
+        label: label.into(),
+        enabled: id != 20,
+        separator: id == 21,
+        rows,
+        ..Default::default()
+    };
+    let deep = row(23, "Until", Some(vec![row(24, "Tomorrow", None)]));
+    let first = [
+        row(20, "Now", None),
+        row(21, "", None),
+        row(22, "Away", None),
+    ];
+    item.menu[0].rows = Some(first.into_iter().chain([deep]).collect());
+    let s = Session {
+        tray: vec![item],
+        ..session()
+    };
+    let mut menu = menu(tray_view::view, s);
+    menu.runtime.update(|m, tx| {
+        m.tray = Some(9);
+        tx.focus("row-1", true);
+    });
+    menu.settle();
+    let at = |menu: &mut Surface<MenuState>, key: &str| {
+        let mut focused = String::new();
+        let runtime = &mut menu.runtime;
+        runtime.update(|_, tx| focused = tx.focused().unwrap_or_default().to_owned());
+        assert_eq!(focused.rsplit('/').next(), Some(key));
+    };
+    // Into the submenu, past what can't be picked.
+    menu.press(Key::Right);
+    assert_eq!(menu.runtime.state.unfolded.as_deref(), Some("1"));
+    at(&mut menu, "row-1-22");
+    menu.press(Key::Down);
+    menu.press(Key::Right);
+    assert_eq!(menu.runtime.state.unfolded.as_deref(), Some("1/23"));
+    at(&mut menu, "row-1-23-24");
+    // Out of each one, to its own row.
+    menu.press(Key::Left);
+    assert_eq!(menu.runtime.state.unfolded.as_deref(), Some("1"));
+    at(&mut menu, "row-1-23");
+    menu.press(Key::Left);
+    assert_eq!(menu.runtime.state.unfolded, None);
+    at(&mut menu, "row-1");
+    menu.press(Key::Down);
+    at(&mut menu, "row-3");
+    menu.press(Key::Right);
+    assert_eq!(menu.runtime.state.unfolded, None);
+    at(&mut menu, "row-3");
+}
+
+#[test]
 fn an_area_is_drawn_moved_and_resized() {
     let mut tool = tool();
     let mut drag = |from: (f32, f32), to: (f32, f32)| {

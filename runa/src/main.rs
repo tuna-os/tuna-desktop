@@ -63,6 +63,7 @@ mod shared {
     pub mod strip_focus_mode;
     pub mod strip_position;
     pub mod switcheroo;
+    pub mod thunderbolt;
     pub mod tray_switch;
     pub mod updates;
     pub mod weather;
@@ -108,7 +109,7 @@ use shared::{
     providers, remote_access_rules, rfkill, run_completion, screencast_recorder, screenshot_rules,
     screenshot_screens, screenshot_selection, shell_callers, shell_dbus, shortcut_consent,
     shortcuts_overlay, sound_feedback, store, strip_focus_mode, strip_position, switcheroo,
-    tray_switch, updates, weather, wwan,
+    thunderbolt, tray_switch, updates, weather, wwan,
 };
 mod a11y;
 mod app_menu;
