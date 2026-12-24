@@ -47,15 +47,19 @@ before that, so the split has to be done again on the new one before any of this
 4. `Prompts::reply` takes it to the service that asked.
 
 `Typed` is wiped when it goes and prints as redacted, without its length. It can't be cloned,
-compared, displayed or serialised; the build fails if somebody adds that. `Session` and `Cmd` can
-be cloned and compared, so neither can hold one. What describes a field to the dialog has no room
-for a secret either: a masked one only says whether an answer is known already.
+compared, displayed or serialised; the build fails if somebody adds that. The network agent holds
+typed and stored passwords in a `Secret` of its own (`network_secrets.rs`), which keeps the same
+rules. `Session` and `Cmd` can be cloned and compared, so neither can hold either of them. What
+describes a field to the dialog has no room for a secret: a masked one only says whether an answer
+is known already.
 
-These copies remain, each made at one place and as late as possible:
+These copies remain. Nothing wipes GLib's variants, key files, entries or D-Bus messages:
 
 | Copy | Where |
 |---|---|
-| Network: a `String` that nothing wipes, from there to NetworkManager and `secret-tool`. The stored passwords too | `network_values` in `prompts.rs`, `network_agent.rs`, `network_secrets.rs` |
+| Network: the connection NetworkManager sends, the stored passwords in it, and the VPN helper's prompt, as GLib reads them | `network_secrets.rs`, `network_agent.rs` |
+| Network: the reply to NetworkManager, as a GLib variant and a D-Bus message. `secret-tool`'s pipes | `reply_settings` in `network_agent.rs`, `tool` in `network_secrets.rs` |
+| Network: the text of the GTK shell's own entries | `network_dialog.rs` |
 | Keyring: a `String` that is wiped, for the code that encrypts it | `answer_keyring` in `prompts.rs` |
 | polkit: only lent to the agent, which writes it to polkit's helper | `reply` in `prompts.rs`, `polkit.rs` |
 | Rune's own while it draws a field. It wipes the field's text, but doesn't promise that for text it has shaped while it is revealed | Rune |
@@ -66,7 +70,7 @@ These copies remain, each made at one place and as late as possible:
 |---|---|
 | 1. An answer reaches only the question it was typed for. Every question has a number of its own | `prompts.rs`'s tests |
 | 2. A new question never takes the keys from one that is being answered: the oldest shows first | `prompts.rs`'s tests |
-| 3. Nothing typed or stored is in `Session`, `Cmd`, the log or the accessibility tree | `runa/prompts` searches the whole log and the tree after accepted, refused, cancelled and lock-interrupted requests, and while polkit's password is revealed; `tests.rs`; `session.rs`'s tests search all that `Session` and `Cmd` print |
+| 3. Nothing typed or stored is in `Session`, `Cmd`, the log or the accessibility tree | `runa/prompts` searches the whole log and the tree after accepted, refused, cancelled and lock-interrupted requests, and while the password is revealed in the polkit, network and keyring dialogs; `tests.rs`; `session.rs`'s tests search all that `Session` and `Cmd` print |
 | 4. No question shows while the session is locked, and what was typed before is gone after | `runa/prompts`, also with the idle lock over an open polkit question: the same question is back afterwards, and its field is empty; `tests.rs` for the second |
 | 5. A keyring's password can't be read on the bus, nor asked for in another program's name | `runa/prompts`, with the GTK shell's stand-in |
 | 6. Permission is never the default: Enter and Escape deny | `runa/prompts` |
@@ -80,11 +84,8 @@ it: names, descriptions and the text of plain fields, not what a password field 
 their own. The real ones were not tried, and neither were Orca, VPN
 plugins, smart cards, and picking a new network with a password in quick settings.
 
-Still open ([#2643](https://github.com/tuna-os/tuna-desktop/issues/2643)):
-
-- The network agent's plain `String`s, for typed and for stored passwords
-- No pull request runs `cargo test` in `runa/`
-  ([#2566](https://github.com/tuna-os/tuna-desktop/issues/2566)): only the session scripts run
+Still open, in an issue of its own: no pull request runs `cargo test` in `runa/`
+([#2566](https://github.com/tuna-os/tuna-desktop/issues/2566)), only the session scripts.
 
 The shell's shortcuts, and so Super+L, do nothing while a question is open. That is the
 compositor's rule for windows that take all keys, in both shells.
