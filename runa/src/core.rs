@@ -56,7 +56,7 @@ use crate::shortcuts::{self, Does};
 use crate::shortcuts_overlay;
 use crate::tray::Tray;
 use crate::window_attention::WindowAttention;
-use crate::{attention, bus_names, keybindings, tray_switch};
+use crate::{attention, bus_names, captive_portal, keybindings, tray_switch};
 
 /// `osdWindow.HIDE_TIMEOUT` of GNOME Shell 51, and the workspace popup's `DISPLAY_TIMEOUT`.
 const OSD_TIMEOUT: Duration = Duration::from_millis(1500);
@@ -961,7 +961,8 @@ fn start_own_notices(core: &Shared) {
         }
     };
     let attention = WindowAttention::new(notify.clone(), Rc::new(activate));
-    let media = RemovableMedia::start(|_, _| ShellMountOperation::new(), notify);
+    let media = RemovableMedia::start(|_, _| ShellMountOperation::new(), notify.clone());
+    captive_portal::start(notify);
     let c = &mut *core.borrow_mut();
     c.attention = Some(attention);
     c.media = media;
