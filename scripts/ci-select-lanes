@@ -495,6 +495,8 @@ OWNED = [
     ("scripts/lib/tuna-popup-motion-reference-tests.py", ["desktop-proofs"]),
     ("scripts/lib/tuna-popup-motion-tests.mjs", ["desktop-proofs"]),
     ("tests/gnome-reference/popup-motion.js", ["desktop-proofs"]),
+    # What GNOME 51 drew of those popup surfaces; no Tuna test reads it yet (#501).
+    ("tests/gnome-reference/popup-motion-reference.json", ["desktop-proofs"]),
     ("scripts/tuna-shield-motion-reference", ["desktop-proofs"]),
     ("scripts/lib/tuna-shield-motion-reference-tests.py", ["desktop-proofs"]),
     ("scripts/lib/tuna-shield-motion-tests.mjs", ["desktop-proofs"]),

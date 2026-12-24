@@ -1,0 +1,976 @@
+{
+ "gnome": {
+  "gnome_shell": "51.2",
+  "monitor": "1280x800",
+  "image": [
+   "image",
+   "526d2a699eb5498dd165a1b6d662ac103d9b1f2fb1beeb250fa2903febbdc053",
+   "gnome-shell-51.2-1.fc45.x86_64",
+   "mutter-51.2-1.fc45.x86_64",
+   "gtk4-4.24.2-2.fc45.x86_64",
+   "mesa-dri-drivers-26.3.3-1.fc45.x86_64",
+   "orca-51.2-1.fc45.noarch",
+   "speech-dispatcher-0.12.1-9.fc45.x86_64",
+   "at-spi2-core-2.62.2-1.fc45.x86_64",
+   "ibus-1.5.35-2.fc45.x86_64",
+   "gnome-keyring-51.1-1.fc45.x86_64"
+  ],
+  "popup_motion_js_sha256": "1eb3e6a702ca8200e362b75c68d323eaabac44f1a0f50434c5a0d8bc305b0484",
+  "source": "https://gitlab.gnome.org/GNOME/gnome-shell/-/tree/51.0/js/ui"
+ },
+ "families": {
+  "quick-submenu-open": {
+   "trigger": "QuickToggleMenu.open",
+   "transitions": [
+    {
+     "actor": "submenu",
+     "property": "height",
+     "start_ms": 0,
+     "duration_ms": 200,
+     "delay_ms": 0,
+     "mode": "EASE_OUT_CUBIC"
+    },
+    {
+     "actor": "content",
+     "property": "opacity",
+     "start_ms": 200,
+     "duration_ms": 200,
+     "delay_ms": 0,
+     "mode": "EASE_OUT_CUBIC"
+    },
+    {
+     "actor": "menu",
+     "property": "@effects.dim.brightness",
+     "start_ms": 0,
+     "duration_ms": 400,
+     "delay_ms": 0,
+     "mode": "EASE_OUT_QUAD"
+    }
+   ],
+   "samples": [
+    {
+     "t_ms": 0,
+     "submenu": {
+      "opacity": 255,
+      "position": [
+       0,
+       158
+      ],
+      "size": [
+       364,
+       0
+      ]
+     },
+     "content": {
+      "opacity": 0,
+      "position": [
+       0,
+       0
+      ],
+      "size": [
+       364,
+       0
+      ]
+     },
+     "menu": {
+      "opacity": 255,
+      "position": [
+       872,
+       32
+      ],
+      "size": [
+       402,
+       202
+      ],
+      "dim": 127
+     }
+    },
+    {
+     "t_ms": 50,
+     "submenu": {
+      "opacity": 255,
+      "position": [
+       0,
+       158
+      ],
+      "size": [
+       364,
+       118
+      ]
+     },
+     "content": {
+      "opacity": 0,
+      "position": [
+       0,
+       12
+      ],
+      "size": [
+       364,
+       106
+      ]
+     },
+     "menu": {
+      "opacity": 255,
+      "position": [
+       872,
+       32
+      ],
+      "size": [
+       402,
+       319.35938
+      ],
+      "dim": 115
+     }
+    },
+    {
+     "t_ms": 100,
+     "submenu": {
+      "opacity": 255,
+      "position": [
+       0,
+       158
+      ],
+      "size": [
+       364,
+       178
+      ]
+     },
+     "content": {
+      "opacity": 0,
+      "position": [
+       0,
+       12
+      ],
+      "size": [
+       364,
+       166
+      ]
+     },
+     "menu": {
+      "opacity": 255,
+      "position": [
+       872,
+       32
+      ],
+      "size": [
+       402,
+       379.625
+      ],
+      "dim": 104
+     }
+    },
+    {
+     "t_ms": 150,
+     "submenu": {
+      "opacity": 255,
+      "position": [
+       0,
+       158
+      ],
+      "size": [
+       364,
+       200
+      ]
+     },
+     "content": {
+      "opacity": 0,
+      "position": [
+       0,
+       12
+      ],
+      "size": [
+       364,
+       188
+      ]
+     },
+     "menu": {
+      "opacity": 255,
+      "position": [
+       872,
+       32
+      ],
+      "size": [
+       402,
+       401.82812
+      ],
+      "dim": 95
+     }
+    },
+    {
+     "t_ms": 200,
+     "submenu": {
+      "opacity": 255,
+      "position": [
+       0,
+       158
+      ],
+      "size": [
+       364,
+       203
+      ]
+     },
+     "content": {
+      "opacity": 0,
+      "position": [
+       0,
+       12
+      ],
+      "size": [
+       364,
+       191
+      ]
+     },
+     "menu": {
+      "opacity": 255,
+      "position": [
+       872,
+       32
+      ],
+      "size": [
+       402,
+       405
+      ],
+      "dim": 88
+     }
+    },
+    {
+     "t_ms": 250,
+     "submenu": {
+      "opacity": 255,
+      "position": [
+       0,
+       158
+      ],
+      "size": [
+       364,
+       203
+      ]
+     },
+     "content": {
+      "opacity": 147,
+      "position": [
+       0,
+       12
+      ],
+      "size": [
+       364,
+       191
+      ]
+     },
+     "menu": {
+      "opacity": 255,
+      "position": [
+       872,
+       32
+      ],
+      "size": [
+       402,
+       405
+      ],
+      "dim": 83
+     }
+    },
+    {
+     "t_ms": 300,
+     "submenu": {
+      "opacity": 255,
+      "position": [
+       0,
+       158
+      ],
+      "size": [
+       364,
+       203
+      ]
+     },
+     "content": {
+      "opacity": 223,
+      "position": [
+       0,
+       12
+      ],
+      "size": [
+       364,
+       191
+      ]
+     },
+     "menu": {
+      "opacity": 255,
+      "position": [
+       872,
+       32
+      ],
+      "size": [
+       402,
+       405
+      ],
+      "dim": 79
+     }
+    },
+    {
+     "t_ms": 350,
+     "submenu": {
+      "opacity": 255,
+      "position": [
+       0,
+       158
+      ],
+      "size": [
+       364,
+       203
+      ]
+     },
+     "content": {
+      "opacity": 251,
+      "position": [
+       0,
+       12
+      ],
+      "size": [
+       364,
+       191
+      ]
+     },
+     "menu": {
+      "opacity": 255,
+      "position": [
+       872,
+       32
+      ],
+      "size": [
+       402,
+       405
+      ],
+      "dim": 76
+     }
+    },
+    {
+     "t_ms": 400,
+     "submenu": {
+      "opacity": 255,
+      "position": [
+       0,
+       158
+      ],
+      "size": [
+       364,
+       203
+      ]
+     },
+     "content": {
+      "opacity": 255,
+      "position": [
+       0,
+       12
+      ],
+      "size": [
+       364,
+       191
+      ]
+     },
+     "menu": {
+      "opacity": 255,
+      "position": [
+       872,
+       32
+      ],
+      "size": [
+       402,
+       405
+      ],
+      "dim": 76
+     }
+    }
+   ]
+  },
+  "quick-submenu-close": {
+   "trigger": "QuickToggleMenu.close",
+   "transitions": [
+    {
+     "actor": "submenu",
+     "property": "height",
+     "start_ms": 200,
+     "duration_ms": 200,
+     "delay_ms": 0,
+     "mode": "EASE_OUT_CUBIC"
+    },
+    {
+     "actor": "content",
+     "property": "opacity",
+     "start_ms": 0,
+     "duration_ms": 200,
+     "delay_ms": 0,
+     "mode": "EASE_OUT_CUBIC"
+    },
+    {
+     "actor": "menu",
+     "property": "@effects.dim.brightness",
+     "start_ms": 0,
+     "duration_ms": 400,
+     "delay_ms": 0,
+     "mode": "EASE_OUT_QUAD"
+    }
+   ],
+   "samples": [
+    {
+     "t_ms": 0,
+     "submenu": {
+      "opacity": 255,
+      "position": [
+       0,
+       158
+      ],
+      "size": [
+       364,
+       203
+      ]
+     },
+     "content": {
+      "opacity": 255,
+      "position": [
+       0,
+       12
+      ],
+      "size": [
+       364,
+       191
+      ]
+     },
+     "menu": {
+      "opacity": 255,
+      "position": [
+       872,
+       32
+      ],
+      "size": [
+       402,
+       405
+      ],
+      "dim": 76
+     }
+    },
+    {
+     "t_ms": 50,
+     "submenu": {
+      "opacity": 255,
+      "position": [
+       0,
+       158
+      ],
+      "size": [
+       364,
+       203
+      ]
+     },
+     "content": {
+      "opacity": 107,
+      "position": [
+       0,
+       12
+      ],
+      "size": [
+       364,
+       191
+      ]
+     },
+     "menu": {
+      "opacity": 255,
+      "position": [
+       872,
+       32
+      ],
+      "size": [
+       402,
+       405
+      ],
+      "dim": 87
+     }
+    },
+    {
+     "t_ms": 100,
+     "submenu": {
+      "opacity": 255,
+      "position": [
+       0,
+       158
+      ],
+      "size": [
+       364,
+       203
+      ]
+     },
+     "content": {
+      "opacity": 31,
+      "position": [
+       0,
+       12
+      ],
+      "size": [
+       364,
+       191
+      ]
+     },
+     "menu": {
+      "opacity": 255,
+      "position": [
+       872,
+       32
+      ],
+      "size": [
+       402,
+       405
+      ],
+      "dim": 98
+     }
+    },
+    {
+     "t_ms": 150,
+     "submenu": {
+      "opacity": 255,
+      "position": [
+       0,
+       158
+      ],
+      "size": [
+       364,
+       203
+      ]
+     },
+     "content": {
+      "opacity": 3,
+      "position": [
+       0,
+       12
+      ],
+      "size": [
+       364,
+       191
+      ]
+     },
+     "menu": {
+      "opacity": 255,
+      "position": [
+       872,
+       32
+      ],
+      "size": [
+       402,
+       405
+      ],
+      "dim": 107
+     }
+    },
+    {
+     "t_ms": 200,
+     "submenu": {
+      "opacity": 255,
+      "position": [
+       0,
+       158
+      ],
+      "size": [
+       364,
+       203
+      ]
+     },
+     "content": {
+      "opacity": 0,
+      "position": [
+       0,
+       12
+      ],
+      "size": [
+       364,
+       191
+      ]
+     },
+     "menu": {
+      "opacity": 255,
+      "position": [
+       872,
+       32
+      ],
+      "size": [
+       402,
+       405
+      ],
+      "dim": 114
+     }
+    },
+    {
+     "t_ms": 250,
+     "submenu": {
+      "opacity": 255,
+      "position": [
+       0,
+       158
+      ],
+      "size": [
+       364,
+       86
+      ]
+     },
+     "content": {
+      "opacity": 0,
+      "position": [
+       0,
+       12
+      ],
+      "size": [
+       364,
+       74
+      ]
+     },
+     "menu": {
+      "opacity": 255,
+      "position": [
+       872,
+       32
+      ],
+      "size": [
+       402,
+       287.64062
+      ],
+      "dim": 119
+     }
+    },
+    {
+     "t_ms": 300,
+     "submenu": {
+      "opacity": 255,
+      "position": [
+       0,
+       158
+      ],
+      "size": [
+       364,
+       26
+      ]
+     },
+     "content": {
+      "opacity": 0,
+      "position": [
+       0,
+       12
+      ],
+      "size": [
+       364,
+       14
+      ]
+     },
+     "menu": {
+      "opacity": 255,
+      "position": [
+       872,
+       32
+      ],
+      "size": [
+       402,
+       227.375
+      ],
+      "dim": 123
+     }
+    },
+    {
+     "t_ms": 350,
+     "submenu": {
+      "opacity": 255,
+      "position": [
+       0,
+       158
+      ],
+      "size": [
+       364,
+       4
+      ]
+     },
+     "content": {
+      "opacity": 0,
+      "position": [
+       0,
+       0
+      ],
+      "size": [
+       364,
+       4
+      ]
+     },
+     "menu": {
+      "opacity": 255,
+      "position": [
+       872,
+       32
+      ],
+      "size": [
+       402,
+       205.17188
+      ],
+      "dim": 126
+     }
+    },
+    {
+     "t_ms": 400,
+     "submenu": {
+      "opacity": 255,
+      "position": [
+       0,
+       158
+      ],
+      "size": [
+       364,
+       0
+      ]
+     },
+     "content": {
+      "opacity": 0,
+      "position": [
+       0,
+       0
+      ],
+      "size": [
+       364,
+       0
+      ]
+     },
+     "menu": {
+      "opacity": 255,
+      "position": [
+       872,
+       32
+      ],
+      "size": [
+       402,
+       202
+      ],
+      "dim": 127
+     }
+    }
+   ]
+  },
+  "switcher-thumbnails-in": {
+   "trigger": "Alt+Tab held over an app with two windows",
+   "transitions": [
+    {
+     "actor": "thumbnails",
+     "property": "opacity",
+     "start_ms": 0,
+     "duration_ms": 100,
+     "delay_ms": 0,
+     "mode": "EASE_OUT_QUAD"
+    }
+   ],
+   "samples": [
+    {
+     "t_ms": 0,
+     "popup": {
+      "opacity": 255,
+      "position": [
+       0,
+       0
+      ],
+      "size": [
+       1280,
+       800
+      ]
+     },
+     "thumbnails": {
+      "opacity": 0,
+      "position": [
+       348,
+       500
+      ],
+      "size": [
+       582,
+       300
+      ]
+     }
+    },
+    {
+     "t_ms": 25,
+     "popup": {
+      "opacity": 255,
+      "position": [
+       0,
+       0
+      ],
+      "size": [
+       1280,
+       800
+      ]
+     },
+     "thumbnails": {
+      "opacity": 111,
+      "position": [
+       348,
+       500
+      ],
+      "size": [
+       582,
+       300
+      ]
+     }
+    },
+    {
+     "t_ms": 50,
+     "popup": {
+      "opacity": 255,
+      "position": [
+       0,
+       0
+      ],
+      "size": [
+       1280,
+       800
+      ]
+     },
+     "thumbnails": {
+      "opacity": 191,
+      "position": [
+       348,
+       500
+      ],
+      "size": [
+       582,
+       300
+      ]
+     }
+    },
+    {
+     "t_ms": 75,
+     "popup": {
+      "opacity": 255,
+      "position": [
+       0,
+       0
+      ],
+      "size": [
+       1280,
+       800
+      ]
+     },
+     "thumbnails": {
+      "opacity": 239,
+      "position": [
+       348,
+       500
+      ],
+      "size": [
+       582,
+       300
+      ]
+     }
+    },
+    {
+     "t_ms": 100,
+     "popup": {
+      "opacity": 255,
+      "position": [
+       0,
+       0
+      ],
+      "size": [
+       1280,
+       800
+      ]
+     },
+     "thumbnails": {
+      "opacity": 255,
+      "position": [
+       348,
+       500
+      ],
+      "size": [
+       582,
+       300
+      ]
+     }
+    }
+   ]
+  },
+  "switcher-popup-out": {
+   "trigger": "Alt released",
+   "transitions": [
+    {
+     "actor": "popup",
+     "property": "opacity",
+     "start_ms": 0,
+     "duration_ms": 100,
+     "delay_ms": 0,
+     "mode": "EASE_OUT_QUAD"
+    }
+   ],
+   "samples": [
+    {
+     "t_ms": 0,
+     "popup": {
+      "opacity": 255,
+      "position": [
+       0,
+       0
+      ],
+      "size": [
+       1280,
+       800
+      ]
+     }
+    },
+    {
+     "t_ms": 25,
+     "popup": {
+      "opacity": 143,
+      "position": [
+       0,
+       0
+      ],
+      "size": [
+       1280,
+       800
+      ]
+     }
+    },
+    {
+     "t_ms": 50,
+     "popup": {
+      "opacity": 63,
+      "position": [
+       0,
+       0
+      ],
+      "size": [
+       1280,
+       800
+      ]
+     }
+    },
+    {
+     "t_ms": 75,
+     "popup": {
+      "opacity": 15,
+      "position": [
+       0,
+       0
+      ],
+      "size": [
+       1280,
+       800
+      ]
+     }
+    },
+    {
+     "t_ms": 100,
+     "popup": {
+      "opacity": 0,
+      "position": [
+       0,
+       0
+      ],
+      "size": [
+       1280,
+       800
+      ]
+     }
+    }
+   ]
+  }
+ }
+}
