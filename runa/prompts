@@ -1,18 +1,25 @@
 #!/usr/bin/env bash
 # Has other programs ask Runa for passwords and permission, in a headless session.
 #
-# Usage: runa/prompts GTK_BIN_DIR RUNA_BINARY [polkit|network|keyring|permissions]
+# Usage: runa/prompts GTK_BIN_DIR RUNA_BINARY [polkit|interrupted|network|keyring|permissions]
 #
 # The programs are the stand-ins the GTK shell is proven with (scripts/lib), on a
 # system bus of their own, so nothing here touches the machine's polkit, network,
-# keyring or location. Each part has a
-# session, and all of them run at once unless one is named. Takes half a minute.
+# keyring or location. Each part has a session, and they run at once unless one is named.
+# `interrupted` waits for the idle lock, after `polkit`. Takes about a minute and a half.
+#
+# Every password is random. After each request the session's log and the accessibility tree are
+# searched for all of them; the logs of the stand-ins have them on purpose.
 set -euo pipefail
 [ $# = 2 ] || [ $# = 3 ] || { sed -n '4p' "$0" | cut -c3-; exit 2; }
 if [ $# = 2 ]; then
     parts=() failed=0
-    for part in polkit network keyring permissions; do
-        "$0" "$1" "$2" "$part" 2>&1 | sed "s/^/$part: /" &
+    run() { "$0" "$1" "$2" "$3" 2>&1 | sed "s/^/$3: /"; }
+    # One after the other: there is room for few programs with the PAM wrapper at a time.
+    { ok=0; run "$1" "$2" polkit || ok=1; run "$1" "$2" interrupted || ok=1; exit "$ok"; } &
+    parts+=($!)
+    for part in network keyring permissions; do
+        run "$1" "$2" "$part" &
         parts+=($!)
     done
     for part in "${parts[@]}"; do wait "$part" || failed=1; done
@@ -33,7 +40,15 @@ wrapper=$(first /usr/lib/*/libpam_wrapper.so /usr/lib64/libpam_wrapper.so) || tr
 matrix=$(first /usr/lib/*/pam_wrapper/pam_matrix.so /usr/lib64/pam_wrapper/pam_matrix.so) || true
 [ -n "$wrapper" ] && [ -n "$matrix" ] || { echo "runa/prompts needs libpam-wrapper" >&2; exit 2; }
 mkdir "$work/services"
-echo "$(id -un):open-sesame:tuna-lock" >"$work/passdb"
+# fresh: a new random password, in $password. All there were are in $work/typed, one on each line.
+# In no program's arguments but those of what types it.
+fresh() {
+    password=p$(od -An -N10 -tx1 /dev/urandom | tr -d ' \n')
+    echo "$password" >>"$work/typed"
+}
+fresh
+opens=$password
+echo "$(id -un):$opens:tuna-lock" >"$work/passdb"
 printf 'auth required %s passdb=%s\naccount required %s passdb=%s\n' \
     "$matrix" "$work/passdb" "$matrix" "$work/passdb" >"$work/services/tuna-lock"
 name=runa-prompts-$3-$$
@@ -52,10 +67,10 @@ end() {
 trap end EXIT
 
 fail() { echo "FAIL: $1" >&2; agent snapshot >&2; cat "$work"/*.log >&2; exit 1; }
-# check WHAT COMMAND...: the command has to succeed within ten seconds.
+# check WHAT COMMAND...: the command has to succeed within ten seconds, or $tries of 0.2 seconds.
 check() {
     local what=$1 i; shift
-    for i in $(seq 50); do "$@" >/dev/null 2>&1 && { echo "ok: $what"; return; }; sleep 0.2; done
+    for i in $(seq "${tries:-50}"); do "$@" >/dev/null 2>&1 && { echo "ok: $what"; return; }; sleep 0.2; done
     fail "$what"
 }
 shows() { agent snapshot | grep -qF -- "$1"; }
@@ -63,6 +78,24 @@ hides() { ! shows "$1"; }
 heard() { grep -qE -- "$2" "$work/$1.log"; }
 locked() { agent status | grep -qF "\"locked\": $1"; }
 answer() { agent type "$1" >/dev/null; agent key Return >/dev/null; }
+unlock() {
+    agent type "$opens" >/dev/null
+    sleep 1
+    agent key Return >/dev/null
+    check "the session unlocks" locked false
+}
+# clean WHEN: no password there was so far is in the session's log or the accessibility tree.
+clean() {
+    local tree found=0
+    grep -aqF -f "$work/typed" "$TUNA_AGENT_HOME/$name/session.log" || found=$?
+    [ "$found" != 0 ] || fail "a password is in the log $1"
+    [ "$found" = 1 ] || fail "the log can't be searched $1"
+    tree=$(agent snapshot) || fail "the accessibility tree can't be read $1"
+    # Without a single node nobody answered.
+    grep -qF '[ref=' <<<"$tree" || fail "the accessibility tree is empty $1"
+    ! grep -qF -f "$work/typed" <<<"$tree" || fail "a password is in the accessibility tree $1"
+    echo "ok: no password is in the log or the accessibility tree $1"
+}
 system() { gdbus call --address "$DBUS_SYSTEM_BUS_ADDRESS" "$@"; }
 
 # A bus for the system's services, and the services.
@@ -71,8 +104,11 @@ started+=("$(cat "$work/pid")")
 DBUS_SYSTEM_BUS_ADDRESS=$(cat "$work/address")
 export DBUS_SYSTEM_BUS_ADDRESS
 export TUNA_STUB_NM_LOG=$work/network.log TUNA_STUB_POLKIT_LOG=$work/polkit-agent.log
-export TUNA_POLKIT_HELPER=$lib/tuna-polkit-helper-stub.py TUNA_POLKIT_TEST_PASSWORD=correct-horse
-touch "$work/network.log" "$work/polkit-agent.log" "$work/location.log"
+export TUNA_POLKIT_HELPER=$lib/tuna-polkit-helper-stub.py
+export TUNA_POLKIT_TEST_PASSWORD_FILE=$work/expected TUNA_POLKIT_TEST_RECEIVED_FILE=$work/received.log
+fresh
+export TUNA_KEYRING_TEST_PASSWORD=$password
+touch "$work/received.log" "$work/network.log" "$work/polkit-agent.log" "$work/location.log"
 TUNA_STUB_SERVICES=nm,polkit "$python" "$lib/tuna-service-stubs.py" "$work" >"$work/stubs.log" 2>&1 &
 started+=($!)
 "$python" "$lib/tuna-wwan-location-stub.py" "$work/location.log" >"$work/geoclue.log" 2>&1 &
@@ -80,43 +116,81 @@ started+=($!)
 check "the stand-ins are there" heard stubs ready
 
 export TUNA_AGENT_HOME=${TUNA_AGENT_HOME:-$work/agent}
-# Only for the part that unlocks: there is room for few programs with the wrapper at a time.
-if [ "$3" = polkit ]; then
+# Only for the parts that unlock: there is room for few programs with the wrapper at a time.
+if [ "$3" = polkit ] || [ "$3" = interrupted ]; then
     export LD_PRELOAD=$wrapper PAM_WRAPPER=1 PAM_WRAPPER_SERVICE_DIR=$work/services
 fi
+# Super+L does nothing while a question is open, but the session still locks when it is idle.
+[ "$3" != interrupted ] || export TUNA_IDLE_TIMEOUT_MS=20000
 agent start --bin-dir "$work/bin" >/dev/null 2>&1
 unset LD_PRELOAD PAM_WRAPPER PAM_WRAPPER_SERVICE_DIR
+if [ "$3" = interrupted ]; then
+    # A slow start may have used up the time already.
+    agent key shift >/dev/null
+    if locked true; then unlock; fi
+fi
 check "the bar has its buttons" shows 'button "Activities"'
 
-polkit() {
-# An administrator's right.
-check "polkit has an agent" heard polkit-agent .
+# begin NAME: polkit asks for an administrator's right.
 begin() {
     local at path
     read -r at path <"$work/polkit-agent.log"
-    system --timeout 60 --dest "$at" --object-path "$path" \
+    system --timeout 300 --dest "$at" --object-path "$path" \
         --method org.freedesktop.PolicyKit1.AuthenticationAgent.BeginAuthentication \
         org.tuna.proof "Change the time zone" "" "{}" "cookie-$1" \
         "[('unix-user', {'uid': <uint32 $(id -u)>})]" >"$work/polkit-$1.log" 2>&1 &
     asked=$!
 }
+# The question is there and its field takes text, as it does once polkit's helper has asked.
+asks() {
+    local tree
+    tree=$(agent snapshot) && grep -qF "Change the time zone" <<<"$tree" &&
+        grep -F 'password text "Password"' <<<"$tree" | grep -qvF '[disabled]'
+}
+# right: a new password, which polkit's helper takes from now on.
+right() { fresh; echo "$password" >"$work/expected"; }
+# received PASSWORD...: these are all that polkit's helper ever got, in this order.
+received() {
+    if [ $# = 0 ]; then [ ! -s "$work/received.log" ]; return; fi
+    printf '%s\n' "$@" | cmp -s - "$work/received.log"
+}
+
+polkit() {
+local wrong first
+check "polkit has an agent" heard polkit-agent .
+right
 begin wrong
-check "polkit's question shows" shows "Change the time zone"
-answer battery-staple
+check "polkit's question shows" asks
+fresh; wrong=$password
+answer "$wrong"
 check "a wrong password is refused" shows "didn’t work"
-agent type correct-horse >/dev/null
-check "the question has a field" shows 'password text "Password"'
-hides correct-horse || fail "what is typed isn't read out"
-echo "ok: what is typed isn't read out"
-agent key Return >/dev/null
+check "polkit's helper got that one" received "$wrong"
+clean "after polkit refused one"
+# The helper starts again, and the field is emptied when it asks.
+sleep 1
+check "the question has a field" asks
+right; first=$password
+agent type "$first" >/dev/null
+clean "while one is typed"
+agent click "button:Show Text" >/dev/null
+check "the password can be revealed" shows 'button "Hide Text"'
+clean "while one is revealed"
+agent click button:Authenticate >/dev/null
 check "the right password ends it" hides "Change the time zone"
 wait "$asked" || fail "polkit is told that it was right"
 echo "ok: polkit is told that it was right"
+check "polkit's helper got the right one" received "$wrong" "$first"
+clean "after polkit accepted one"
 begin cancel
-check "polkit can ask again" shows "Change the time zone"
+check "polkit can ask again" asks
+right
+agent type "$password" >/dev/null
 agent key Escape >/dev/null
 check "Escape ends it" hides "Change the time zone"
-wait "$asked" 2>/dev/null || true
+wait "$asked" 2>/dev/null && fail "polkit is told that it was cancelled"
+received "$wrong" "$first" || fail "polkit's helper doesn't get a cancelled password"
+echo "ok: polkit's helper doesn't get a cancelled password"
+clean "after polkit's question was cancelled"
 
 # Under the lock.
 agent key super+l >/dev/null
@@ -125,15 +199,50 @@ begin lock
 sleep 1
 hides "Change the time zone" || fail "no question shows while locked"
 echo "ok: no question shows while locked"
-unlock() {
-    answer open-sesame
-    check "the session unlocks" locked false
-}
 unlock
-check "it shows afterwards" shows "Change the time zone"
-answer correct-horse
+check "it shows afterwards" asks
+right
+answer "$password"
 check "and can be answered" hides "Change the time zone"
 wait "$asked" || fail "polkit is told that it was right after the lock"
+check "polkit's helper got that one too" received "$wrong" "$first" "$password"
+clean "after a question that waited for the lock"
+}
+
+interrupted() {
+# The session locks over a question that is being answered.
+local tried=0
+check "polkit has an agent" heard polkit-agent .
+begin interrupted
+# If it locks before the question is up, unlock and look again. The key restarts the idle time.
+until asks && agent key shift >/dev/null && locked false; do
+    [ $((tried += 1)) -le 50 ] || fail "polkit's question shows"
+    if locked true; then unlock; fi
+    sleep 0.2
+done
+echo "ok: polkit's question shows"
+# It would be right, so if it survived the lock it would be taken.
+right
+agent type "$password" >/dev/null
+locked false || fail "the password is typed before the session locks"
+tries=250 check "the session locks over the question" locked true
+check "which doesn't show any more" hides "Change the time zone"
+clean "while the session is locked over a question"
+unlock
+check "the same question is back" asks
+clean "after a lock interrupted a question"
+agent key Return >/dev/null
+sleep 1
+received || fail "what was typed before the lock is gone"
+asks || fail "Enter alone doesn't answer"
+echo "ok: what was typed before the lock is gone"
+right
+answer "$password"
+check "a new password ends it" hides "Change the time zone"
+wait "$asked" || fail "polkit is told that the new one was right"
+echo "ok: polkit is told that the new one was right"
+check "polkit's helper got only the new one" received "$password"
+clean "after the interrupted question was answered"
 }
 
 network() {
@@ -152,50 +261,79 @@ wifi
 check "a network asks for a name and a password" shows 'text box "Username"'
 agent key Tab >/dev/null
 check "the question says which one" shows "Tuna Desktop Office"
-answer net-secret
-check "NetworkManager gets both" heard network 'identity=alice password=net-secret'
+fresh
+answer "$password"
+check "NetworkManager gets both" heard network "identity=alice password=$password\$"
 check "the network's question is over" hides "Tuna Desktop Office"
+clean "after a network got one"
 wifi
 check "the network asks again" shows "Tuna Desktop Office"
+agent key Tab >/dev/null
+fresh
+agent type "$password" >/dev/null
 agent click button:Cancel >/dev/null
 check "NetworkManager hears of Cancel" heard network 'error=org.freedesktop.NetworkManager.SecretAgent.UserCanceled'
+! heard network "$password" || fail "NetworkManager doesn't get a cancelled password"
+echo "ok: NetworkManager doesn't get a cancelled password"
+check "the cancelled question is over" hides "Tuna Desktop Office"
+clean "after a network's question was cancelled"
 }
 
 keyrings() {
-# A keyring.
+local first
+# keyring SCENARIO [LOG]
 keyring() {
-    agent run "$python" "$lib/tuna-keyring-prompter-probe.py" "$work/$1.log" "$1" \
-        >"$work/$1-client.log" 2>&1 &
+    local log=${2:-$1}
+    agent run "$python" "$lib/tuna-keyring-prompter-probe.py" "$work/$log.log" "$1" \
+        >"$work/$log-client.log" 2>&1 &
     client=$!
 }
 keyring password
 check "a keyring asks" shows "Unlock Login keyring"
 agent click "Automatically unlock this keyring whenever I'm logged in" >/dev/null
 agent click "password text:Password" >/dev/null
-answer hunter2
-check "the keyring gets the password" heard password '^secret hunter2$'
+fresh
+answer "$password"
+check "the keyring gets the password" heard password "^secret $password\$"
 check "and the check mark" heard password 'choice-chosen=True'
 wait "$client"
 check "its question is over" hides "Unlock Login keyring"
+clean "after a keyring got one"
+keyring password cancelled
+check "a keyring asks again" shows "Unlock Login keyring"
+fresh
+agent type "$password" >/dev/null
+agent click button:Cancel >/dev/null
+check "the keyring hears of Cancel" heard cancelled '^reply no$'
+wait "$client"
+! heard cancelled "^secret|$password" || fail "the keyring doesn't get a cancelled password"
+echo "ok: the keyring doesn't get a cancelled password"
+check "the cancelled question is over" hides "Unlock Login keyring"
+clean "after a keyring's question was cancelled"
 keyring new
 check "a new keyring asks twice" shows 'password text "Confirm Password"'
-agent type one >/dev/null
-agent key Return >/dev/null
-answer two
+fresh
+answer "$password"
+fresh
+answer "$password"
 check "two different passwords aren't one" shows "Passwords do not match"
-heard new '^reply' && fail "the keyring isn't told of it"
+! heard new '^reply' || fail "the keyring isn't told of it"
+clean "after two different ones"
 agent key ctrl+a >/dev/null
 agent click "password text:Password" >/dev/null
 agent key ctrl+a >/dev/null
-answer one1
+fresh; first=$password
+answer "$first"
 agent key ctrl+a >/dev/null
-answer one1
-check "the same one twice is" heard new '^secret one1$'
+answer "$first"
+check "the same one twice is" heard new "^secret $first\$"
 check "the client's own warning shows" shows "too weak"
-answer one2
-answer one2
-check "the second answer arrives" heard new '^secret2 one2$'
+fresh
+answer "$password"
+answer "$password"
+check "the second answer arrives" heard new "^secret2 $password\$"
 wait "$client"
+clean "after a new keyring got one"
 keyring confirm
 check "a keyring asks yes or no" shows 'button "Replace"'
 agent click button:Keep >/dev/null
@@ -207,8 +345,9 @@ wait "$client"
 keyring isolation
 check "one of two keyrings asks" shows "Isolation: A"
 check "the other one waits" heard isolation '^b-queued'
-answer "$(sed -n 's/^ISOLATION_PASSWORD = "\(.*\)"$/\1/p' "$lib/tuna-keyring-prompter-probe.py")"
+answer "$TUNA_KEYRING_TEST_PASSWORD"
 wait "$client"
+check "the one that asked gets the password" heard isolation "^a-secret $TUNA_KEYRING_TEST_PASSWORD\$"
 check "nobody can take its place" heard isolation '^b-perform-refused'
 check "it can't be read on the bus" heard isolation '^monitor-clean'
 check "nor deciphered" heard isolation '^monitor-cannot-decrypt'
@@ -263,12 +402,8 @@ kill "$client"
 
 case $3 in
 keyring) keyrings ;;
-polkit | network | permissions) "$3" ;;
+polkit | interrupted | network | permissions) "$3" ;;
 *) fail "there is no part $3" ;;
 esac
 
-# Nothing typed is in the shell's own words.
-for typed in battery-staple correct-horse net-secret hunter2 one1 one2; do
-    agent logs | grep -qF "$typed" && fail "$typed is in the log"
-done
-echo "ok: nothing typed is in the log"
+clean "at the end"

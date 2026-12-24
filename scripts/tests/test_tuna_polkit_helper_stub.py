@@ -13,6 +13,7 @@ rejection branches matter as much as the happy path.
 import os
 import subprocess
 import sys
+import tempfile
 import threading
 import unittest
 from pathlib import Path
@@ -23,8 +24,16 @@ PROMPT = 'PAM_PROMPT_ECHO_OFF Password: '
 COOKIE = '1-6c3b2b5e-0a4f-4f6a-9d0b-6f1c2a1e9f00-42\n'
 
 
-def run(argv, stdin, password_env=None):
-    env = {k: v for k, v in os.environ.items() if k != 'TUNA_POLKIT_TEST_PASSWORD'}
+SETTINGS = ('TUNA_POLKIT_TEST_PASSWORD', 'TUNA_POLKIT_TEST_PASSWORD_FILE',
+            'TUNA_POLKIT_TEST_RECEIVED_FILE')
+
+
+def clean_env():
+    return {k: v for k, v in os.environ.items() if k not in SETTINGS}
+
+
+def run(argv, stdin, password_env=None, **settings):
+    env = dict(clean_env(), **settings)
     if password_env is not None:
         env['TUNA_POLKIT_TEST_PASSWORD'] = password_env
     return subprocess.run([sys.executable, str(STUB), *argv], input=stdin, env=env,
@@ -85,13 +94,58 @@ class Conversation(unittest.TestCase):
         self.assertEqual(self.outcome(COOKIE + 'tuna-proof\n', 'hunter2'), 'FAILURE')
 
 
+class Files(unittest.TestCase):
+    """What runa/prompts uses: a password for each request, and what arrived."""
+
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.expected = Path(folder.name) / 'expected'
+        self.received = Path(folder.name) / 'received'
+
+    def verdict(self, stdin, **settings):
+        result = run(['alice'], stdin, **settings)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        return result.stdout.splitlines()[-1]
+
+    def test_expected_password_is_read_at_each_request(self):
+        settings = {'TUNA_POLKIT_TEST_PASSWORD_FILE': str(self.expected),
+                    'TUNA_POLKIT_TEST_PASSWORD': 'fixed'}
+        for password in ('first', 'second'):
+            self.expected.write_text(password + '\n')
+            with self.subTest(password=password):
+                self.assertEqual(self.verdict(COOKIE + password + '\n', **settings), 'SUCCESS')
+                for wrong in ('fixed', 'tuna-proof', password + ' ', ''):
+                    self.assertEqual(self.verdict(COOKIE + wrong + '\n', **settings), 'FAILURE')
+        self.assertEqual(self.verdict(COOKIE + 'first\n', **settings), 'FAILURE')
+
+    def test_missing_password_file_never_succeeds(self):
+        for answer in ('tuna-proof\n', '\n'):
+            result = run(['alice'], COOKIE + answer,
+                         TUNA_POLKIT_TEST_PASSWORD_FILE=str(self.expected))
+            self.assertNotIn('SUCCESS', result.stdout)
+            self.assertNotEqual(result.returncode, 0)
+
+    def test_received_passwords_are_appended_exactly(self):
+        settings = {'TUNA_POLKIT_TEST_RECEIVED_FILE': str(self.received)}
+        self.assertEqual(self.verdict(COOKIE + 'wrong \n', **settings), 'FAILURE')
+        self.assertEqual(self.verdict(COOKIE + 'tuna-proof\n', **settings), 'SUCCESS')
+        # An empty answer is an answer, and shows as one.
+        self.assertEqual(self.verdict(COOKIE + '\n', **settings), 'FAILURE')
+        self.assertEqual(self.received.read_text(), 'wrong \ntuna-proof\n\n')
+
+    def test_a_dismissed_dialog_leaves_nothing_received(self):
+        self.assertEqual(self.verdict(
+            COOKIE, TUNA_POLKIT_TEST_RECEIVED_FILE=str(self.received)), 'FAILURE')
+        self.assertFalse(self.received.exists())
+
+
 class Interleaving(unittest.TestCase):
     def test_prompt_follows_cookie_and_result_follows_answer(self):
         # A line-buffered agent writes the cookie, waits for the prompt,
         # and only then answers; a stub that blocked on output buffering
         # or answered before reading the password would deadlock or lie.
-        env = {k: v for k, v in os.environ.items() if k != 'TUNA_POLKIT_TEST_PASSWORD'}
-        child = subprocess.Popen([sys.executable, str(STUB), 'alice'], env=env, text=True,
+        child = subprocess.Popen([sys.executable, str(STUB), 'alice'], env=clean_env(), text=True,
                                  stdin=subprocess.PIPE, stdout=subprocess.PIPE)
         # readline() has no deadline of its own; a hung stub is killed.
         watchdog = threading.Timer(30, child.kill)
