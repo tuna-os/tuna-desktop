@@ -581,8 +581,10 @@ jobs:
       - run: python3 scripts/tests/test_vm_unlock_wake.py
       - run: python3 scripts/tests/test_vm_usb_protection.py
       - run: python3 scripts/tests/test_vm_lock_fprint.py
+      - run: python3 scripts/tests/test_vm_lock_smartcard.py
       - run: python3 scripts/tests/test_vm_retention.py
       - run: python3 scripts/tests/test_vm_app_integration.py
+      - run: python3 scripts/tests/test_vm_removable_media.py
       - run: python3 scripts/tests/test_gnome_reference_guest.py
       - run: python3 scripts/tests/test_colour_registry_retry.py
       - run: python3 scripts/tests/test_native_switcher_reference.py
@@ -613,6 +615,7 @@ jobs:
       - run: python3 scripts/tests/test_vm_suite_search.py
       - run: python3 scripts/tests/test_vm_lockdown_gates.py
       - run: python3 scripts/tests/test_vm_input_aids.py
+      - run: python3 scripts/tests/test_vm_a11y_prefs.py
       - run: python3 scripts/tests/test_vm_settings_probe.py
       # The service-identity probe must compile under the strict -std=c11
       # -Werror flags the image build uses (#1793 merge groups).
@@ -1894,8 +1897,9 @@ jobs:
             a_scheduled_sync_runs_without_a_call_over_the_bus \
             syncing_pauses_by_itself_on_a_metered_connection_and_in_power_saver_mode_over_the_bus \
             a_nextcloud_account_gets_a_synced_folder_over_the_bus \
+            an_account_switched_off_and_on_is_followed_without_a_restart_over_the_bus \
             an_engine_error_text_never_reaches_the_bus > "$RUNNER_TEMP/clouddrive/test.log" 2>&1 \
-            && grep -q '^test result: ok. 15 passed' "$RUNNER_TEMP/clouddrive/test.log"; then
+            && grep -q '^test result: ok. 16 passed' "$RUNNER_TEMP/clouddrive/test.log"; then
             cat "$RUNNER_TEMP/clouddrive/test.log"
             printf '%s\n' 'G-CLOUDDRIVE-PLACEHOLDER pass A listed cloud item is online-only over D-Bus and has no local content' > "$RUNNER_TEMP/clouddrive/assertions.txt"
             printf '%s\n' 'G-CLOUDDRIVE-PIN pass Pin keeps content readable offline; free up space drops it, but never unsynced changes' >> "$RUNNER_TEMP/clouddrive/assertions.txt"
@@ -1911,6 +1915,7 @@ jobs:
             printf '%s\n' 'G-CLOUDDRIVE-SCHEDULE pass The service uploads a new file by itself and signals it as synced, syncs nothing while paused, and syncs when resumed' >> "$RUNNER_TEMP/clouddrive/assertions.txt"
             printf '%s\n' 'G-CLOUDDRIVE-AUTO-PAUSE pass The service pauses by itself on a metered connection and in power-saver mode, gives the reason, can be overridden until the reason ends, and syncs again without a call' >> "$RUNNER_TEMP/clouddrive/assertions.txt"
             printf '%s\n' 'G-CLOUDDRIVE-ACCOUNT pass A Nextcloud account in a stand-in for Online Accounts gets a synced folder, which keeps an unsynced edit while Files is switched off and uploads it afterwards' >> "$RUNNER_TEMP/clouddrive/assertions.txt"
+            printf '%s\n' 'G-CLOUDDRIVE-ACCOUNT-LIVE pass Without a service restart, an account switched on in a stand-in for Online Accounts gets a synced folder, which is not listed while Files is switched off, keeps an edit made then, and uploads it once Files is on again' >> "$RUNNER_TEMP/clouddrive/assertions.txt"
           else
             cat "$RUNNER_TEMP/clouddrive/test.log"
             exit 1
@@ -4334,8 +4339,9 @@ jobs:
           sudo mkdir -p /mnt/vm && sudo chown "$(id -u):$(id -g)" /mnt/vm
           df -h / /mnt
       # qemu-system-modules-opengl holds QEMU's D-Bus display (ui-dbus.so),
-      # which the app-integration boot uses for virtio-gpu output hotplug.
-      - run: scripts/ci-apt-get update -qq && scripts/ci-apt-get install -y --no-install-recommends qemu-system-x86 qemu-system-modules-opengl qemu-utils ovmf ffmpeg python3-pil fonts-dejavu-core zstd dbus-daemon libglib2.0-bin
+      # which the app-integration boot uses for virtio-gpu output hotplug;
+      # dosfstools and mtools make its V-REMOVABLE-MEDIA sticks.
+      - run: scripts/ci-apt-get update -qq && scripts/ci-apt-get install -y --no-install-recommends qemu-system-x86 qemu-system-modules-opengl qemu-utils ovmf ffmpeg python3-pil fonts-dejavu-core zstd dbus-daemon libglib2.0-bin dosfstools mtools
       - name: Install the owned virgl DEV launcher
         if: matrix.profile == 'colour'
         # libegl-mesa0 is only the Mesa vendor ICD; QEMU's gtk,gl=on display
@@ -4731,8 +4737,10 @@ jobs:
       # callers, Introspect ScreenSize and the top bar across virtio-gpu
       # hotplug/rotation/unplug with a window on the unplugged output, Flatpak
       # sandbox identity through xdg-desktop-portal-gnome, a Flatpak caller's
-      # file chooser and its document grants (V-PICKER-FLATPAK), and
-      # V-SWITCH-MONITOR: the Super+P popup mirroring and joining the two heads;
+      # file chooser and its document grants (V-PICKER-FLATPAK),
+      # V-SWITCH-MONITOR: the Super+P popup mirroring and joining the two heads,
+      # and V-REMOVABLE-MEDIA: hotplugged USB sticks through automount and autorun
+      # (their FAT images need the runner's own mkfs.vfat and mcopy);
       # V-PROTOCOL-CLIENTS runs protocol-probe as a client of that session.
       - name: App-integration boot (file chooser, Introspect display size and sandbox identity)
         if: ${{ !cancelled() && matrix.profile == 'integration' }}
@@ -5096,6 +5104,18 @@ jobs:
           name: native-core-apps-receipt-${{ matrix.leg }}
           path: vm-lane-artifacts/core-apps-leg.json
           retention-days: ${{ contains(fromJSON('["pull_request", "merge_group"]'), github.event_name) && 7 || 14 }}
+      # Diagnostic only, for reading a failure without the full artifact; the
+      # join never downloads it.
+      - name: Collect the bounded diagnostic evidence
+        if: always()
+        continue-on-error: true
+        run: python3 scripts/lib/core_apps_legs.py evidence --lane vm-lane-artifacts --out native-core-apps-evidence
+      - uses: actions/upload-artifact@v7.0.2
+        if: always()
+        with:
+          name: native-core-apps-evidence-${{ matrix.leg }}
+          path: native-core-apps-evidence/
+          retention-days: ${{ contains(fromJSON('["pull_request", "merge_group"]'), github.event_name) && 7 || 14 }}
       - uses: actions/upload-artifact@v7.0.2
         if: always()
         with:
@@ -5183,6 +5203,16 @@ jobs:
           python3 scripts/lib/vm_input_aids.py compare
           --gnome native-reference-in/gnome/input-aids/member.json
           --tuna native-reference-in/tuna/input-aids/member.json
+          --out native-reference-context
+      # P-A11Y-05: the accessibility menu, top bar focus and reduced motion.
+      # Report-only until a main run has recorded its first result: the verdict
+      # and each difference are the annotation and a11y-prefs-pair.json.
+      - name: Compare the accessibility preferences with stock GNOME 51 (report only)
+        if: ${{ !cancelled() }}
+        run: >-
+          python3 scripts/lib/vm_a11y_prefs.py compare --report-only
+          --gnome native-reference-in/gnome/a11y-prefs/member.json
+          --tuna native-reference-in/tuna/a11y-prefs/member.json
           --out native-reference-context
       - uses: actions/upload-artifact@v7.0.2
         if: always()

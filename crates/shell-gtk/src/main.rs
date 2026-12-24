@@ -3873,6 +3873,10 @@ fn build(app: &adw::Application) {
         },
     );
     workspace_names.set_active(active_workspace_position(&shell.borrow()));
+    // A workspace switch runs this with `shell` borrowed.
+    workspace_names.connect_directory(|directory| {
+        tuna_shell_host::apps::set_launch_directory(directory.map(Into::into));
+    });
     // Scroll mode's position bar (#2010).
     let strip_view_bar = strip_view::Bar::new();
     panel_left.append(strip_view_bar.widget());
@@ -4568,8 +4572,10 @@ fn build(app: &adw::Application) {
     // Test builds compile the module for its unit tests but never start
     // the live runtime (it owns process timers and the real history file).
     // The 0.35 control client reconciles effects with Applied responses.
+    #[cfg(test)]
+    let session_limits_enabled: Rc<dyn Fn() -> bool> = Rc::new(|| false);
     #[cfg(not(test))]
-    {
+    let session_limits_enabled = {
         let notices = notify.clone();
         let (show_countdown, hide_countdown) = osd_ui.countdown_hooks();
         let lock_shell = shell.clone();
@@ -4592,7 +4598,7 @@ fn build(app: &adw::Application) {
         let break_queue: Rc<RefCell<Vec<wellbeing::BreakActionKind>>> =
             Rc::new(RefCell::new(Vec::new()));
         let break_push = break_queue.clone();
-        let request_extension = wellbeing::start(
+        let parental_controls = wellbeing::start(
             app.upcast_ref(),
             wellbeing::ShellHooks {
                 post_notice: Rc::new(
@@ -4685,8 +4691,9 @@ fn build(app: &adw::Application) {
             },
             break_queue,
         );
-        lock_ui.set_extension_request(request_extension);
-    }
+        lock_ui.set_extension_request(parental_controls.request_extension);
+        parental_controls.session_limits_enabled
+    };
     let gnome_shell = shell_dbus::start(
         Rc::new(GnomeShellDbus {
             osd: osd_ui.clone(),
@@ -4750,7 +4757,7 @@ fn build(app: &adw::Application) {
     // Scroll mode's minimap while Super is held (#2010).
     let strip_minimap_ui = strip_minimap::Minimap::new(app.upcast_ref(), apps.clone());
     // GNOME's Run a Command dialog (Alt+F2, #357 lockdown gate inside).
-    let run_dialog = run_dialog::RunDialog::new(app.upcast_ref());
+    let run_dialog = run_dialog::RunDialog::new(app.upcast_ref(), session_limits_enabled);
     // Tuna's Super+? keyboard shortcuts overlay.
     let shortcuts_overlay = shortcuts_overlay::ShortcutsOverlay::new(app.upcast_ref());
 

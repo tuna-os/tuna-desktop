@@ -3067,18 +3067,26 @@ fn arm_break_timer(rt: &Rc<RefCell<Runtime>>) {
     }));
 }
 
+/// What the rest of the shell asks of the parental controls.
+#[cfg(not(test))]
+pub struct ParentalControls {
+    /// Ask a parent for more session time.
+    pub request_extension: Rc<dyn Fn()>,
+    /// Whether a parent has set session limits, reached or not.
+    pub session_limits_enabled: Rc<dyn Fn() -> bool>,
+}
+
 /// Start the live runtime: an immediate first poll, then screen-time boundary
 /// timers with a 30 s background cap and, while reminders are on, the 2 s
 /// break timer, live settings watches that re-poll at once (as
 /// GNOME's changed handlers re-evaluate instead of waiting for the next
-/// tick), and a shutdown flush of the closing history edge. Returns what asks a
-/// parent for more session time.
+/// tick), and a shutdown flush of the closing history edge.
 #[cfg(not(test))]
 pub fn start(
     app: &gio::Application,
     hooks: ShellHooks,
     actions: Rc<RefCell<Vec<BreakActionKind>>>,
-) -> Rc<dyn Fn()> {
+) -> ParentalControls {
     let tracker = ScreenTimeTracker::new(
         read_screen_time_settings(),
         HistoryStore::new(history_path()),
@@ -3196,6 +3204,7 @@ pub fn start(
         })
     };
     let extension_feed = Rc::downgrade(&parental_feed);
+    let policy_feed = parental_feed.clone();
     rt.borrow_mut().parental_feed = Some(parental_feed);
     // The first polls run now so the startup edge, the limit state and any
     // due break apply immediately instead of a tick late.
@@ -3224,11 +3233,14 @@ pub fn start(
             }
         });
     }
-    Rc::new(move || {
-        if let Some(feed) = extension_feed.upgrade() {
-            feed.request_extension();
-        }
-    })
+    ParentalControls {
+        request_extension: Rc::new(move || {
+            if let Some(feed) = extension_feed.upgrade() {
+                feed.request_extension();
+            }
+        }),
+        session_limits_enabled: Rc::new(move || policy_feed.session_limits_enabled()),
+    }
 }
 
 #[cfg(test)]
