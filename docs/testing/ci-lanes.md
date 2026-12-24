@@ -491,6 +491,10 @@ neighbouring pixels below 16) while beside it they stay sharp (above 128),
 from `background-blur.png` (the rounded regions GTK 4.24 sends, at
 fractional scales and against GNOME 51 itself, are the `blur-parity`
 lane's: [Rounded background blur parity](parity-and-performance.md#rounded-background-blur-parity)).
+G-BACKGROUND-BLUR-CLONE: the overview preview of a clear window over bars (a
+subsurface below it), its left half a blur region, smooths the bars inside
+the region (contrast along a row below 40) and keeps them sharp beside it
+(above 150), from `background-blur-clone.png`.
 G-SYNCOBJ: the nested session's software
 renderer has no timeline syncobjs, so the compositor logs Mutter's reason
 (`explicit sync disabled: …`, one of `meta-wayland-linux-drm-syncobj.c`'s
