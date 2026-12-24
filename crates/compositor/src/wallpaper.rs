@@ -1517,6 +1517,7 @@ impl Wallpaper {
         w: i32,
         h: i32,
         geometry: Geometry,
+        at: &[f64],
     ) -> Vec<MemoryRenderBufferRenderElement<GlesRenderer>> {
         let output = Size::<i32, Logical>::from((w, h));
         self.paint_state = None;
@@ -1524,7 +1525,7 @@ impl Wallpaper {
             if self.refresh_stage == Some("source-identity-pending") {
                 // A new source is still being looked at: keep showing the
                 // old picture, which the new one will fade in over.
-                return self.hold(renderer, output);
+                return self.hold(renderer, output, at);
             }
             // No picture to show at all: nothing to fade from later.
             self.shown.retain(|shown| shown.size != output);
@@ -1584,17 +1585,34 @@ impl Wallpaper {
         let fading = fading_at(shown, now, self.policy.slowdown());
         let buffer = shown.buffer.clone();
         self.fades.active = self.shown.iter().any(|s| s.fading.is_some());
-        let at = Point::<f64, Physical>::from((0.0, 0.0));
-        let mut elements = Vec::with_capacity(2);
+        let mut elements = Vec::with_capacity(2 * at.len());
         self.fades.value = fading.as_ref().map(|(_, alpha)| *alpha);
-        if let Some((old, alpha)) = fading {
+        if fading.is_some() {
             self.fades.animated_frames += 1;
+        }
+        // One copy per workspace in view (`workspace_slide`).
+        for x in at {
+            let at = Point::<f64, Physical>::from((*x, 0.0));
+            if let Some((old, alpha)) = &fading {
+                elements.extend(
+                    MemoryRenderBufferRenderElement::from_buffer(
+                        renderer,
+                        at,
+                        old,
+                        Some(*alpha),
+                        None,
+                        Some(output),
+                        Kind::Unspecified,
+                    )
+                    .ok(),
+                );
+            }
             elements.extend(
                 MemoryRenderBufferRenderElement::from_buffer(
                     renderer,
                     at,
-                    &old,
-                    Some(alpha),
+                    &buffer,
+                    None,
                     None,
                     Some(output),
                     Kind::Unspecified,
@@ -1602,34 +1620,24 @@ impl Wallpaper {
                 .ok(),
             );
         }
-        elements.extend(
-            MemoryRenderBufferRenderElement::from_buffer(
-                renderer,
-                at,
-                &buffer,
-                None,
-                None,
-                Some(output),
-                Kind::Unspecified,
-            )
-            .ok(),
-        );
         elements
     }
 
-    /// The picture `output` already shows, unchanged.
+    /// The picture `output` already shows, unchanged, at each of `at`.
     fn hold(
         &mut self,
         renderer: &mut GlesRenderer,
         output: Size<i32, Logical>,
+        at: &[f64],
     ) -> Vec<MemoryRenderBufferRenderElement<GlesRenderer>> {
-        self.shown
-            .iter()
-            .find(|s| s.size == output)
-            .and_then(|shown| {
+        let Some(shown) = self.shown.iter().find(|s| s.size == output) else {
+            return Vec::new();
+        };
+        at.iter()
+            .filter_map(|x| {
                 MemoryRenderBufferRenderElement::from_buffer(
                     renderer,
-                    Point::<f64, Physical>::from((0.0, 0.0)),
+                    Point::<f64, Physical>::from((*x, 0.0)),
                     &shown.buffer,
                     None,
                     None,
@@ -1638,7 +1646,6 @@ impl Wallpaper {
                 )
                 .ok()
             })
-            .into_iter()
             .collect()
     }
 
