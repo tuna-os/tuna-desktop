@@ -284,6 +284,41 @@ fn the_static_blur_of_a_shell_reaches_the_compositor_as_sent() {
     }
 }
 
+/// Blur my Shell's lockscreen effects (#1946), as the shell sends them:
+/// a tint, then neutral when the lock blur goes off.
+#[test]
+fn the_lock_effects_of_a_shell_reach_the_compositor_as_sent() {
+    use features::lock_effects::LockEffects;
+    let mut rig = Rig::new();
+    let heard = std::rc::Rc::new(std::cell::Cell::new(None));
+    let sink = heard.clone();
+    rig.hub.on_feature(move |effects: LockEffects, _| {
+        sink.set(Some(effects));
+        CommandStatus::Applied
+    });
+    let (mut shell, frames) = rig.connect(CURRENT_VERSION.minor);
+    let listed = frames.iter().any(|frame| {
+        matches!(frame, Message::Features { names } if names.iter().any(|n| n == "lock_effects"))
+    });
+    assert!(listed, "{frames:?}");
+    let tinted = LockEffects {
+        color_rgba_milli: [1000, 0, 0, 500],
+        blend_mode: 2,
+        noise_milli: 100,
+        saturation_milli: 1100,
+    };
+    for (id, effects) in [(1, tinted), (2, LockEffects::NEUTRAL)] {
+        let body = features::encode(&effects).unwrap();
+        let answer = Message::CommandResult {
+            id,
+            status: CommandStatus::Applied,
+        };
+        let sent = command(id, "lock_effects", body);
+        assert_eq!(rig.exchange(&mut shell, &sent), [answer]);
+        assert_eq!(heard.take(), Some(effects));
+    }
+}
+
 #[test]
 fn a_newcomer_is_sent_held_state_when_its_list_arrives() {
     let mut rig = Rig::new();
