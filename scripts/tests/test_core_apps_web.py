@@ -811,15 +811,32 @@ class AlarmConfigFailure(unittest.TestCase):
             n('Enable Alarm', 'switch', [0, 1, 0, 0, 1, 0]),
             n('Delete', 'button', [0, 1, 0, 0, 1, 1])]}
 
-    def expire(self, alarms, observation, guest_error=None):
+    def expire(self, alarms, observation, guest_error=None, remapped=False, press_error=None):
         from core_apps_web import alarm_config_content
         expired = TimeoutError(self.EXPIRED)
         expired.last_observation = observation
         reads = []
+        self.pressed = []
+        pressed = self.pressed
+        tabs = [self.row_node(tab, 'page tab', [0, index]) | {'sensitive': True}
+                for index, tab in enumerate(('World', 'Alarms'))]
 
         class Desktop:
             def await_state(self, label, read, predicate, timeout=10):
+                if remapped and label.endswith('-remapped'):
+                    return read()
                 raise expired
+
+            def tree(self, actor):
+                return {'nodes': tabs}
+
+            def press(self, actor, name, role=None):
+                if press_error is not None:
+                    raise press_error
+                pressed.append((name, role))
+
+            def observe(self, label, actor):
+                return {'nodes': []}
 
             def guest(self, domain, operation, **arguments):
                 reads.append((domain, operation, arguments))
@@ -834,7 +851,8 @@ class AlarmConfigFailure(unittest.TestCase):
     def test_persisted_alarm_still_fails_and_describes_its_row(self):
         tree = self.tree()
         _, failure = self.expire([self.SAVED], tree)
-        self.assertEqual(str(failure), self.EXPIRED + '; alarm persisted: yes; alarm row: '
+        self.assertEqual(str(failure), self.EXPIRED + '; alarm persisted: yes; '
+                         'after remapping the Alarms page: name still not reported; alarm row: '
                          'row [9,8,700,90], frame [0,0,870,690]; '
                          'label "" text shown [1,2,3,4], label "" no-text hidden no-bounds, '
                          'list item "" no-text shown [9,8,700,90], '
@@ -871,7 +889,34 @@ class AlarmConfigFailure(unittest.TestCase):
     def test_a_missing_row_or_tree_is_named(self):
         for observation in (None, {'nodes': self.tree()['nodes'][:9]}):
             _, failure = self.expire([], observation)
-            self.assertEqual(str(failure), self.EXPIRED + '; alarm persisted: no; alarm row: not found')
+            self.assertEqual(str(failure), self.EXPIRED + '; alarm persisted: no; '
+                             'after remapping the Alarms page: name still not reported; alarm row: not found')
+
+    def test_a_timeout_reports_whether_remapping_the_page_exposes_the_name(self):
+        """Run 51628235206, 01946-clocks-real-alarm-config.png draws the
+        name and time; 01947-failed-clocks-real-alarm-config.json holds two
+        childless groupings where their labels belong."""
+        n = self.row_node
+        tree = {'nodes': [
+            n('', 'frame', [0], bounds=(0, 0, 870, 690)),
+            n('', 'list item', [0, 0], bounds=(148, 64, 573, 91)),
+            n('', 'panel', [0, 0, 0], bounds=(160, 76, 453, 63)),
+            n('', 'grouping', [0, 0, 0, 0], bounds=(160, 76, 453, 18)),
+            n('', 'grouping', [0, 0, 0, 1], bounds=(160, 139, 453, 0)),
+            n('Enable Alarm', 'switch', [0, 0, 1, 0], bounds=(613, 94, 46, 26)),
+            n('Delete', 'button', [0, 0, 1, 1], bounds=(671, 90, 34, 34))]}
+        for remapped, result in ((True, 'name reported'), (False, 'name still not reported')):
+            with self.subTest(result):
+                _, failure = self.expire([self.SAVED], tree, remapped=remapped)
+                self.assertIn('; after remapping the Alarms page: ' + result + '; alarm row: ', str(failure))
+                self.assertEqual(self.pressed, [('World', 'page tab'), ('Alarms', 'page tab')])
+                # The diagnostic never turns the failure into a pass, nor
+                # replaces what the step last saw.
+                self.assertIs(failure.last_observation, tree)
+
+    def test_a_remap_that_cannot_be_tried_keeps_the_rest_of_the_report(self):
+        _, failure = self.expire([self.SAVED], self.tree(), press_error=RuntimeError('rejected'))
+        self.assertIn('; after remapping the Alarms page: not tried (RuntimeError); alarm row: row ', str(failure))
 
     def test_a_failed_guest_read_keeps_the_original_error(self):
         expired, failure = self.expire([], self.tree(), RuntimeError('guest read failed'))

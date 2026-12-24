@@ -19,11 +19,18 @@ fn contains(area: Rect, window: Rect) -> bool {
 
 /// Mutter 51's `constrain_fully_onscreen` for a window an output change
 /// moved from `before` to `moved`: one wholly inside the old workarea `old`
-/// that fits the new workarea `new` ends wholly inside `new`. `None` when it
-/// was not wholly visible, does not fit, or already sits inside. Never
-/// resizes a client.
+/// that fits the new workarea `new` ends wholly inside `new`. One too tall to
+/// fit keeps its title bar: its top never ends above `new`
+/// (`constrain_titlebar_visible`). `None` when it was not wholly visible or
+/// nothing has to move. Never resizes a client.
 pub(crate) fn keep_fully_visible(before: Rect, old: Rect, moved: Rect, new: Rect) -> Option<Rect> {
-    if !contains(old, before) || moved.2 > new.2 || moved.3 > new.3 {
+    if !contains(old, before) {
+        return None;
+    }
+    if moved.3 > new.3 && moved.1 < new.1 {
+        return Some((moved.0, new.1, moved.2, moved.3));
+    }
+    if moved.2 > new.2 || moved.3 > new.3 {
         return None;
     }
     let max_x = i64::from(new.0) + i64::from(new.2) - i64::from(moved.2);
@@ -125,6 +132,21 @@ mod tests {
                 (0, 32, 1024, 608)
             ),
             None
+        );
+    }
+    /// Run 51628235206, `01292-guest-desktop-state.json`: System Monitor at
+    /// (240,56) 800x720 on 1280x800, scaled to 1024x640, was centred at
+    /// (112,-28), its header bar above the output.
+    #[test]
+    fn a_window_taller_than_the_new_workarea_keeps_its_title_bar_on_screen() {
+        assert_eq!(
+            keep_fully_visible(
+                (240, 56, 800, 720),
+                (0, 32, 1280, 768),
+                (112, -28, 800, 720),
+                (0, 32, 1024, 608)
+            ),
+            Some((112, 32, 800, 720))
         );
     }
     #[test]
