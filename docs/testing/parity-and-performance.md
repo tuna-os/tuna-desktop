@@ -245,6 +245,13 @@ lock-pipeline and lock-off):
   blur-resize-popups false` removes the region and leaves the popup showing,
   flat and opaque. Its judge is unit-tested by
   `scripts/lib/tuna-shell-blur-tests.py`.
+- G-SHELL-BLUR-POWER-SAVER: with the blur on, a stand-in power-profiles-daemon
+  (`scripts/lib/tuna-service-stubs.py`, on a private system bus) switches
+  to `power-saver`: no layer keeps a blur region and the bar is opaque
+  black. `blur-my-shell power-saver false` brings the bar's whole region
+  back in that profile, the stripes behind it smooth (mean step under 16);
+  with the key reset the region goes, and the `balanced` profile brings it
+  back. Its judge is unit-tested by `scripts/lib/tuna-shell-blur-tests.py`.
 - G-SHELL-BLUR-OSK: with `screen-keyboard-enabled` on, a tap into a GTK
   entry (`GTK_DEBUG=touch-ui`: GTK 4.24 does not ask for the keyboard on a
   mouse click) opens `tuna-osk`, whose layer commits a blur region; the stripes
