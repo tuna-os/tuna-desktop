@@ -690,7 +690,7 @@ pub fn plain_row(key: &str, name: &str) -> El {
         .child(shell::line(name, shell::body()).a11y_hidden())
 }
 
-fn menu_row(key: &str, name: &str) -> El {
+pub fn menu_row(key: &str, name: &str) -> El {
     row()
         .key(key.to_owned())
         .label(name.to_owned())

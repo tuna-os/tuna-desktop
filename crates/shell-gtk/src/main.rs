@@ -151,6 +151,7 @@ mod ibus_daemon;
 mod ibus_lookup;
 mod ibus_panel;
 mod ibus_property_menu;
+mod input_aid_rules;
 mod input_source_policy;
 mod input_sources;
 mod introspect_forward;

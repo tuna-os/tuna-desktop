@@ -11,6 +11,7 @@ use rune::edit::Key;
 use rune::*;
 
 use crate::a11y;
+use crate::click_type;
 use crate::core::{GNOME_SETTINGS, TUNA_SETTINGS};
 use crate::direction;
 use crate::displays;
@@ -25,7 +26,7 @@ use crate::session::{
 };
 use crate::tray::TrayAsk;
 use crate::words::tr;
-use crate::{extras, kbd_backlight, tray_view};
+use crate::{extras, input_aid_rules, kbd_backlight, tray_view};
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Menu {
@@ -33,6 +34,7 @@ pub enum Menu {
     Input,
     System,
     Access,
+    Click,
     /// Of this program in the tray.
     Tray(u64),
 }
@@ -54,6 +56,7 @@ pub struct Panel {
     input_at: [f32; 4],
     system_at: [f32; 4],
     access_at: [f32; 4],
+    click_at: [f32; 4],
     tray_at: BTreeMap<u64, [f32; 4]>,
     /// The program in the tray that was pressed, until it is known not to be a double click, and
     /// which press it was.
@@ -77,6 +80,7 @@ impl Panel {
             input_at: [0.0; 4],
             system_at: [0.0; 4],
             access_at: [0.0; 4],
+            click_at: [0.0; 4],
             tray_at: BTreeMap::new(),
             tray_wait: (0, None),
             held: false,
@@ -109,6 +113,9 @@ impl Panel {
             self.close();
         }
         if !self.session.access_shown && self.is_open(Menu::Access) {
+            self.close();
+        }
+        if self.session.click.is_none() && self.is_open(Menu::Click) {
             self.close();
         }
         let tray = &self.session.tray;
@@ -169,6 +176,7 @@ impl Panel {
             ),
             Menu::Access => (self.access_at, a11y::menu_size(&self.session)),
             Menu::Input => (self.input_at, input_menu::size(&self.session)),
+            Menu::Click => (self.click_at, click_type::size()),
             Menu::Tray(id) => (
                 self.tray_at.get(&id).copied().unwrap_or_default(),
                 tray_view::size(&self.session, id, self.unfolded.as_deref()),
@@ -308,6 +316,7 @@ impl Panel {
             Menu::Date => (*DATE, date_menu),
             Menu::System => (*QUICK, system_menu),
             Menu::Access => (*ACCESS, a11y::menu),
+            Menu::Click => (*CLICK, click_type::view),
             Menu::Input => (*KEYBOARD, input_menu::view),
             Menu::Tray(_) => ("Tray Icon Menu", tray_view::view),
         };
@@ -486,6 +495,18 @@ pub fn view(p: &Panel, cx: &mut Cx<Panel>) -> El {
             .child(shell::panel_icon("accessibility-menu-symbolic"))
     });
 
+    let click = s.click.map(|click| {
+        let open = p.is_open(Menu::Click);
+        // GNOME gives this one more room.
+        shell::panel_button("click", *CLICK, 15.0, open)
+            .role("menu")
+            .mr(7.0)
+            .expanded(open)
+            .on_layout(|p: &mut Panel, at| p.click_at = at)
+            .on_press(|p: &mut Panel, tx: &mut Tx| p.toggle(Menu::Click, false, tx))
+            .child(shell::panel_icon(input_aid_rules::icon_of(click)))
+    });
+
     let bar = shell::panel()
         .key("bar")
         .focusable(true)
@@ -504,6 +525,7 @@ pub fn view(p: &Panel, cx: &mut Cx<Panel>) -> El {
                 .justify_end()
                 .children(tray_view::buttons(p))
                 .children(stop)
+                .children(click)
                 .children(access)
                 .children(input)
                 .child(system),
@@ -536,6 +558,7 @@ pub struct MenuState {
 static DATE: LazyLock<&str> = LazyLock::new(|| tr("Date and Time").leak());
 static QUICK: LazyLock<&str> = LazyLock::new(|| tr("Quick Settings").leak());
 static ACCESS: LazyLock<&str> = LazyLock::new(|| tr("Accessibility").leak());
+static CLICK: LazyLock<&str> = LazyLock::new(|| tr("Dwell Click").leak());
 static KEYBOARD: LazyLock<&str> = LazyLock::new(|| tr("Keyboard").leak());
 
 /// Asks for the events of the calendar's page `months` after this one.

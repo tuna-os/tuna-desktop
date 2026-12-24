@@ -8,7 +8,7 @@ use std::time::Duration;
 use jiff::civil::Date;
 use rune::Pixels;
 use tuna_auth_prompt::{Ask as Pick, DEFAULT_QUESTION};
-use tuna_shell_control::{PreviewInfo, Secret, WindowAction};
+use tuna_shell_control::{DwellClick, PreviewInfo, Secret, WindowAction};
 
 use crate::audio_selection_service::Device;
 use crate::capture::Shot;
@@ -23,6 +23,7 @@ use crate::monitors;
 use crate::network_agent::WifiSecret;
 use crate::network_secrets::Field;
 use crate::notices::{Notice, Player};
+use crate::pie::Wait;
 use crate::secret::{Typed, never};
 use crate::services::Ask;
 use crate::shortcuts_overlay::Entry;
@@ -355,6 +356,10 @@ pub struct Session {
     /// The switches of the accessibility menu, and whether the top bar has its button.
     pub access: Vec<Access>,
     pub access_shown: bool,
+    /// The click that resting the pointer makes next, while the top bar has its menu.
+    pub click: Option<DwellClick>,
+    /// The last wait for such a click.
+    pub wait: Option<Wait>,
     /// Counts up each time the search entry has to be empty again, and to have the keyboard.
     pub search_clears: u32,
     pub search_focus: u32,
@@ -711,6 +716,8 @@ pub enum Cmd {
     Tray(TrayAsk),
     /// Flips a switch of the accessibility menu.
     FlipAccess(usize),
+    /// Resting the pointer makes this click next.
+    ClickType(DwellClick),
     /// Takes the keyboard off the banner.
     LeaveBanner,
     /// Something for a system service.

@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 
 use gio::prelude::*;
 use tuna_shell_control::gsettings::settings;
-use tuna_shell_control::{CloseDialogResponse, CommandStatus, WindowAction};
+use tuna_shell_control::{CloseDialogResponse, CommandStatus, DwellClick, WindowAction};
 use tuna_shell_host::apps::{self, AppEntry};
 use tuna_shell_host::control::{
     CloseDialogRequest, ControlClient, ControlError, Handled, WindowMenuRequest,
@@ -183,6 +183,8 @@ struct Core {
     /// The icon that says that something knows where the user is.
     located: Option<String>,
     input: Option<Rc<Input>>,
+    /// What resting the pointer does next.
+    next_click: DwellClick,
 }
 
 type Shared = Rc<RefCell<Core>>;
@@ -295,6 +297,7 @@ fn run(
         prompts: None,
         located: None,
         input: None,
+        next_click: DwellClick::Primary,
     }));
     let services = {
         let core = core.clone();
@@ -330,13 +333,15 @@ fn run(
     }
 
     watch_settings(&core);
-    crate::a11y::watch({
+    let looks = {
         let core = core.clone();
         move || {
             let core = core.clone();
             glib::idle_add_local_once(move || refresh(&core));
         }
-    });
+    };
+    crate::a11y::watch(looks.clone());
+    crate::click_type::watch(looks.clone());
     watch_input_settings(&core);
     crate::magnifier_sync::start_sync();
     crate::magnifier_sync::start_zoom_requests();
@@ -635,6 +640,7 @@ fn refresh(core: &Shared) {
     }
     c.session.on_banner &= c.session.banner.is_some();
     crate::a11y::read(&mut c.session);
+    c.session.click = crate::click_type::chosen_in_the_bar().then_some(c.next_click);
     if let Some(input) = c.input.clone() {
         c.session.input = input.follow(&c.session, c.control.as_mut());
     }
@@ -1182,6 +1188,17 @@ fn handle(core: &Shared, message: Handled) {
                 .iter()
                 .for_each(|p| p.accelerator_deactivated(action, time, mode));
         }
+        Handled::DwellClickType(click) => core.borrow_mut().next_click = click,
+        Handled::PointerTimeout {
+            duration_ms,
+            clicked,
+            x,
+            y,
+            ..
+        } => {
+            let wait = &mut core.borrow_mut().session.wait;
+            crate::pie::follow(wait, duration_ms, clicked, (x, y));
+        }
         message => {
             let input = core.borrow().input.clone();
             if let Some(input) = input {
@@ -1287,6 +1304,10 @@ fn execute(core: &Shared, cmd: Cmd) {
         (Cmd::FlipAccess(index), _) => {
             crate::a11y::flip(index);
             Ok(())
+        }
+        (Cmd::ClickType(click), Some(control)) => {
+            c.next_click = click;
+            control.set_dwell_click_type(click).map(drop)
         }
         (Cmd::LeaveBanner, _) => {
             // The banner lets go of itself, unless the pointer is on it.

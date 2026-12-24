@@ -33,7 +33,7 @@ use crate::popups::{self, Popup};
 use crate::prompt::{self, PromptUi};
 use crate::session::{Cmd, Cmds, Redraw, Session, Stuck};
 use crate::sheet::{self, Sheet};
-use crate::{device_dialog, monitors, screenshot};
+use crate::{device_dialog, monitors, pie, screenshot};
 
 /// Over how many windows that don't answer it can say so at once.
 const WARNINGS: usize = 8;
@@ -311,6 +311,7 @@ pub fn run() {
 
     let locker = Locker::new(&mut app, &cmds);
     let labels = Labels::new(&mut app);
+    let pie = pie::Surface::new(&mut app);
     let keys = || OverlayOptions {
         keys: KeyPolicy::Exclusive,
         ..regions()
@@ -705,6 +706,7 @@ pub fn run() {
 
         locker.set(&s);
         labels.set(&s);
+        pie.set(&s);
         input.set(&s);
         let next = s.clone();
         let handle = dash.handle.clone();
