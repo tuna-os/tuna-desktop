@@ -21,11 +21,13 @@ use crate::indicators::Status;
 use crate::input::{InputState, Request};
 use crate::keynav::Place;
 use crate::launcher::{Do, View};
+use crate::launcher_entries::{Entry as Marks, app_key};
 use crate::lock_notifications::MediaAction;
 use crate::monitors;
 use crate::network_agent::WifiSecret;
 use crate::network_secrets::Field;
 use crate::notices::{Icon, Notice, Player};
+use crate::pad_osd::{Pad, PadAsk};
 use crate::parts;
 use crate::quick_layout::QsMove;
 use crate::secret::{Typed, never};
@@ -337,6 +339,12 @@ pub struct Session {
     pub status: Vec<Status>,
     /// Another program sees the screen, and can be stopped.
     pub shared: bool,
+    /// For how many seconds this shell has been recording the screen.
+    pub recording: Option<u64>,
+    /// What apps say on their icons, by their ids without `.desktop`.
+    pub marks: BTreeMap<String, Marks>,
+    /// The pad of a drawing tablet whose buttons are shown.
+    pub pad: Option<Pad>,
     /// What other programs put in the top bar.
     pub tray: Vec<TrayItem>,
     pub volume: Option<Level>,
@@ -452,6 +460,12 @@ impl Session {
 
     pub fn window(&self, id: u64) -> Option<&Window> {
         self.windows.iter().find(|w| w.id == id)
+    }
+
+    /// What an app says on its icon.
+    pub fn marks(&self, app: &str) -> Marks {
+        let marks = self.marks.get(app_key(app));
+        marks.copied().unwrap_or_default()
     }
 
     /// Pinned apps, then running ones, as GNOME's dash orders them.
@@ -792,6 +806,10 @@ pub enum Cmd {
     Slid(bool),
     /// Ends all sharing of the screen.
     StopSharing,
+    StopRecording,
+    /// Its button is on the screen.
+    RecordingShown,
+    Pad(PadAsk),
     /// Something for a program in the tray.
     Tray(TrayAsk),
     /// Flips a switch of the accessibility menu.
@@ -822,6 +840,8 @@ pub enum Cmd {
     Screenshot(Option<u64>),
     /// Opens the tool to choose what is on a screenshot.
     OpenScreenshot,
+    /// The same to record it, or ends the recording that goes on.
+    OpenRecording,
     /// Something of that tool.
     Shot(Shot),
     /// Says what was plugged in, and whether to open the settings for it.

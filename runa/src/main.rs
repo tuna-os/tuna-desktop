@@ -42,6 +42,7 @@ mod shared {
     pub mod kbd_backlight;
     pub mod keybindings;
     pub mod keyring_exchange;
+    pub mod launcher_entries;
     pub mod layout_mode;
     pub mod location;
     pub mod logic;
@@ -49,6 +50,8 @@ mod shared {
     pub mod monitor_switch_rules;
     pub mod mpris;
     pub mod network_secrets;
+    pub mod pad_diagram;
+    pub mod pad_osd_dbus;
     pub mod printers;
     pub mod providers;
     pub mod quick_layout;
@@ -56,6 +59,7 @@ mod shared {
     pub mod removable_media;
     pub mod rfkill;
     pub mod run_completion;
+    pub mod screencast_recorder;
     pub mod screensaver;
     pub mod screenshot_rules;
     pub mod screenshot_screens;
@@ -70,6 +74,7 @@ mod shared {
     pub mod strip_focus_mode;
     pub mod strip_position;
     pub mod switcheroo;
+    pub mod thunderbolt;
     pub mod tray_switch;
     pub mod uninstall;
     pub mod updates;
@@ -115,12 +120,13 @@ use shared::{
     blur_my_shell, blur_state, brightness, brightness_service, bus_names, caffeine, captive_portal,
     client_grants, clipboard_rules, cloud_state, compass_windows, consent, end_session, events,
     folders, gradia, hotplug_sniffer, i18n, ibus_lookup, idle_lock, introspect_forward,
-    kbd_backlight, keybindings, keyring_exchange, layout_mode, location, logic, magnifier_sync,
-    monitor_switch_rules, mpris, network_secrets, printers, privacy, providers, quick_layout,
-    remote_access_rules, removable_media, rfkill, run_completion, screensaver, screenshot_rules,
-    screenshot_screens, screenshot_selection, shell_callers, shell_dbus, shortcut_consent,
-    shortcuts_overlay, sound_feedback, store, strip_focus_mode, strip_position, switcheroo,
-    tray_switch, uninstall, updates, user_switch, weather, welcome_rules, window_attention, wwan,
+    kbd_backlight, keybindings, keyring_exchange, launcher_entries, layout_mode, location, logic,
+    magnifier_sync, monitor_switch_rules, mpris, network_secrets, pad_diagram, pad_osd_dbus,
+    printers, privacy, providers, quick_layout, remote_access_rules, removable_media, rfkill,
+    run_completion, screencast_recorder, screensaver, screenshot_rules, screenshot_screens,
+    screenshot_selection, shell_callers, shell_dbus, shortcut_consent, shortcuts_overlay,
+    sound_feedback, store, strip_focus_mode, strip_position, switcheroo, thunderbolt, tray_switch,
+    uninstall, updates, user_switch, weather, welcome_rules, window_attention, wwan,
 };
 mod a11y;
 #[cfg(test)]
@@ -196,9 +202,29 @@ mod launcher;
 mod light;
 mod live_apps;
 mod lock;
-/// What `user_switch`'s tests need from the GTK shell's `lockdown.rs`.
-#[cfg(test)]
+/// What `screencast_recorder`, and the tests of `user_switch`, ask of the GTK
+/// shell's `lockdown.rs`.
 mod lockdown {
+    pub struct Policy(Entries);
+
+    #[derive(Clone, Copy)]
+    pub struct Entries {
+        pub save_to_disk: bool,
+    }
+
+    impl Policy {
+        pub fn entry_visibility(&self) -> Entries {
+            self.0
+        }
+    }
+
+    pub fn read() -> Policy {
+        Policy(Entries {
+            save_to_disk: crate::capture::saves_to_disk(),
+        })
+    }
+
+    #[cfg(test)]
     #[derive(Default)]
     #[allow(dead_code)]
     pub struct LockdownPolicy {
@@ -206,10 +232,12 @@ mod lockdown {
         pub disable_log_out: bool,
     }
 
+    #[cfg(test)]
     pub struct EntryVisibility {
         pub user_switch: bool,
     }
 
+    #[cfg(test)]
     impl LockdownPolicy {
         pub fn entry_visibility(&self) -> EntryVisibility {
             EntryVisibility {
@@ -272,6 +300,7 @@ mod mount_operation {
 mod notices;
 mod notify;
 mod overview;
+mod pad_osd;
 mod panel;
 mod parts;
 mod permits;
@@ -282,6 +311,7 @@ mod power;
 mod programs;
 mod prompt;
 mod prompts;
+mod recording;
 mod removal;
 mod restart;
 mod results;
@@ -303,6 +333,12 @@ mod tray;
 mod tray_view;
 mod turning;
 mod welcome;
+/// The one function `screencast_recorder` needs from the GTK shell's `wall_clock.rs`.
+mod wall_clock {
+    pub fn now() -> jiff::ZonedDateTime {
+        jiff::ZonedDateTime::now()
+    }
+}
 mod words;
 mod zoom;
 /// The one function `compass_windows` needs from the GTK shell's `workspace_names.rs`.

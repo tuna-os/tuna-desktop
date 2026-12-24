@@ -12,6 +12,7 @@ use crate::drag::{Links, Target};
 use crate::grid::{self as app_grid, Grid};
 use crate::keynav::{At, Place};
 use crate::launcher::Folder;
+use crate::launcher_entries::Entry as Marks;
 use crate::results::{Hit, Section};
 use crate::sheet::{self, Sheet};
 
@@ -592,6 +593,24 @@ fn the_surface_of_a_menu_goes_by_its_app() {
     let mut s = with_folder(3);
     s.launcher.folder = Some("tools".into());
     assert_eq!(sheet(s).runtime.state.title(), "App Folder");
+}
+
+#[test]
+fn an_app_counts_on_its_icon() {
+    let marks = Marks {
+        count: 7,
+        count_visible: true,
+        progress: 0.5,
+        progress_visible: true,
+        urgent: true,
+    };
+    let mut s = session();
+    s.marks.insert("calc".into(), marks);
+    let read = dash(s).read();
+    assert!(
+        read.contains("Calculator, 7 unread notifications"),
+        "{read}"
+    );
 }
 
 #[test]

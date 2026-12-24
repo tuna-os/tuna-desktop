@@ -13,7 +13,7 @@ use gio::prelude::*;
 use tuna_shell_control::gsettings::settings;
 use tuna_shell_control::{
     CloseDialogResponse, CommandStatus, MAX_WINDOW_ICON_GEOMETRIES, OVERVIEW_STATE_SCALE,
-    WORKSPACE_PROGRESS_SCALE, WindowAction, WindowIconGeometry,
+    PadOsdTarget, WORKSPACE_PROGRESS_SCALE, WindowAction, WindowIconGeometry,
 };
 use tuna_shell_host::apps::{self, AppEntry};
 use tuna_shell_host::control::{
@@ -48,12 +48,14 @@ use crate::monitors::Monitors;
 use crate::mount_operation::ShellMountOperation;
 use crate::mpris::Mpris;
 use crate::notify::NotifyUi;
+use crate::pad_osd::Pads;
 use crate::parts::{Part, Parts};
 use crate::permits::Permits;
 use crate::pictures::Pictures;
 use crate::power::{self, EndSession, People, Wanted};
 use crate::programs::{self, Asked, Programs};
 use crate::prompts::Prompts;
+use crate::recording::{Area, Recording};
 use crate::removable_media::RemovableMedia;
 use crate::run_completion::{command_completion, completion_dirs, completion_prefix};
 use crate::screensaver;
@@ -68,12 +70,14 @@ use crate::shortcuts::{self, Does};
 use crate::shortcuts_overlay;
 use crate::switch_user::{self, SwitchUser};
 use crate::switcher::{Follow, Switcher};
+use crate::thunderbolt::{self, Notice, Show, Thunderbolt};
 use crate::tiles::{self, Tiles};
 use crate::tray::Tray;
 use crate::window_attention::WindowAttention;
 use crate::words::{ntr, ptr, ptrs, tr, tr_or, trs};
 use crate::{
-    attention, bus_names, captive_portal, dialogs, end_session, gradia, keybindings, tray_switch,
+    attention, bus_names, captive_portal, dialogs, end_session, gradia, keybindings,
+    launcher_entries, pad_osd, pad_osd_dbus, screencast_recorder, tray_switch,
 };
 
 /// `osdWindow.HIDE_TIMEOUT` of GNOME Shell 51, and the workspace popup's `DISPLAY_TIMEOUT`.
@@ -190,6 +194,12 @@ struct Core {
     parts: Option<Rc<Parts>>,
     devices: Option<Rc<Devices>>,
     sharing: Sharing,
+    recording: Option<Rc<Recording>>,
+    thunderbolt: Option<Rc<Thunderbolt>>,
+    pads: Pads,
+    pad_calls: Option<Rc<pad_osd_dbus::Service>>,
+    /// The icon of Thunderbolt while it looks for devices.
+    probing: Rc<Cell<Option<&'static str>>>,
     /// While other programs may put icons in the top bar.
     tray: Option<Tray>,
     session_bus: Option<gio::DBusConnection>,
@@ -345,6 +355,11 @@ fn run(
         parts: None,
         devices: None,
         sharing: Sharing::default(),
+        recording: None,
+        thunderbolt: None,
+        pads: Pads::default(),
+        pad_calls: None,
+        probing: Rc::default(),
         tray: None,
         session_bus: None,
         end_session: None,
@@ -389,6 +404,11 @@ fn run(
     core.borrow_mut().services = Some(services);
     start_extras(&core);
     start_own_notices(&core);
+    start_recording(&core);
+    start_thunderbolt(&core);
+    start_pads(&core);
+    let marked = core.clone();
+    launcher_entries::attach(move |app| mark(&marked, app));
     follow_tray(&core);
 
     start_prompts(&core);
@@ -703,6 +723,13 @@ fn refresh(core: &Shared) {
         }
     }
     let c = &mut *core.borrow_mut();
+    if let Some(recording) = &c.recording {
+        // Nobody could see or stop it. The compositor ends it too.
+        if c.session.locked {
+            recording.stop();
+        }
+        c.session.recording = recording.seconds();
+    }
     if let (Some(screensaver), Some(control)) = (&c.screensaver, &c.control) {
         let locked = (!control.needs_snapshot()).then(|| control.locked());
         screensaver.sync(locked, control.lock_screen_shown());
@@ -744,13 +771,16 @@ fn refresh(core: &Shared) {
         let night = c.session.toggles.night_light == Some(true);
         let night = night
             .then(|| Status::new(Place::NightLight, "night-light-symbolic", tr("Night Light")));
-        let recording = c.sharing.recording().then(|| {
+        let recording = c.sharing.recording(c.session.recording.is_some()).then(|| {
             let label = "Screen is being recorded";
             Status::private(Place::Recording, "media-record-symbolic", label)
         });
         let status = services.status().into_iter();
         let status = status.chain(extras.into_iter().flat_map(|e| e.status()));
-        let status = status.chain(located).chain(night).chain(recording);
+        let probing = c.probing.get().into_iter();
+        let probing = probing.map(|i| Status::new(Place::Thunderbolt, i, "Thunderbolt"));
+        let status = status.chain(located).chain(probing).chain(night);
+        let status = status.chain(recording);
         c.session.status = indicators::arranged(status);
         c.session.volume = services.volume();
         c.session.outputs = services.outputs();
@@ -759,6 +789,9 @@ fn refresh(core: &Shared) {
         let own = c.light.as_ref().and_then(|l| l.level());
         c.session.brightness = own.map(brightness_level).or(services.brightness());
     }
+    if let Some(thunderbolt) = &c.thunderbolt {
+        thunderbolt.sync_lock(locked(c));
+    }
     if let (Some(light), Some(control)) = (&c.light, &c.control) {
         light.follow(control.native_outputs());
         light.set_locked(c.session.locked);
@@ -766,6 +799,11 @@ fn refresh(core: &Shared) {
     if c.session.locked {
         c.session.shot.open = None;
     }
+    if c.session.locked {
+        let gone = c.pads.close();
+        tell_pads(c, gone);
+    }
+    c.session.pad = c.pads.shown();
     c.session.monitors = c.monitors.as_ref().and_then(|m| m.choice());
     if c.session.locked {
         c.parts.iter().for_each(|p| p.end());
@@ -817,6 +855,12 @@ fn refresh(core: &Shared) {
     if redraw != Redraw::Nothing {
         (c.sink)(Arc::new(c.session.clone()), redraw);
     }
+}
+
+/// Whether the session is locked, once the compositor has said so.
+fn locked(c: &Core) -> Option<bool> {
+    let control = c.control.as_ref().filter(|c| !c.needs_snapshot());
+    control.map(|c| c.locked())
 }
 
 /// What the administrator allows now, in the menus and in a dialog that is open.
@@ -1335,6 +1379,154 @@ fn follow_own_notices(core: &Shared) {
     }
 }
 
+/// Gets ready to record the screen, for the screenshot tool only.
+fn start_recording(core: &Shared) {
+    let notify = {
+        let core = core.clone();
+        move |title: &str, body: &str| {
+            let (title, body) = (tr(title), body.to_owned());
+            let core = core.clone();
+            glib::idle_add_local_once(move || {
+                {
+                    let c = core.borrow();
+                    let mut center = c.center.lock().unwrap_or_else(|e| e.into_inner());
+                    let id = center.notify(
+                        &tr_or("Screen Capture", "Screenshot"),
+                        &title,
+                        &body,
+                        Vec::new(),
+                        Urgency::Normal,
+                        None,
+                    );
+                    center.set_source(id, "screencast-recorded-symbolic", "");
+                }
+                refresh_messages(&core);
+            });
+        }
+    };
+    let changed = {
+        let core = core.clone();
+        // It can come from inside `refresh`.
+        move || {
+            let core = core.clone();
+            glib::idle_add_local_once(move || refresh(&core));
+        }
+    };
+    let recording = Recording::new(Rc::new(notify), changed);
+    recording.serve();
+    core.borrow_mut().recording = Some(Rc::new(recording));
+}
+
+/// Lets Thunderbolt devices in while the user is here, and says when one can't come in.
+fn start_thunderbolt(core: &Shared) {
+    let indicator = {
+        let (weak, probing) = (Rc::downgrade(core), core.borrow().probing.clone());
+        move |icon| {
+            if probing.replace(icon) == icon {
+                return;
+            }
+            // It can come from inside `refresh`.
+            let weak = weak.clone();
+            glib::idle_add_local_once(move || {
+                if let Some(core) = weak.upgrade() {
+                    refresh(&core);
+                }
+            });
+        }
+    };
+    let notice = {
+        let (core, center) = (core.clone(), core.borrow().center.clone());
+        let actions = core.borrow().undo.clone();
+        move |previous: Option<u64>, notice: &Notice| {
+            let mut center = center.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some(previous) = previous {
+                center.remove(previous);
+            }
+            let open = NotificationAction {
+                id: "default".into(),
+                label: String::new(),
+            };
+            let title = tr(notice.title());
+            let body = match notice {
+                Notice::AuthError(why) => {
+                    tr("Could not authorize the Thunderbolt device: %s").replacen("%s", why, 1)
+                }
+                _ => tr(&notice.body()),
+            };
+            let id = center.notify(
+                &tr("System"),
+                &title,
+                &body,
+                vec![open],
+                Urgency::High,
+                None,
+            );
+            center.set_source(id, thunderbolt::ICON, "");
+            drop(center);
+            actions.on(id, "default", Rc::new(thunderbolt::open_panel));
+            let core = core.clone();
+            glib::idle_add_local_once(move || refresh_messages(&core));
+            Some(id)
+        }
+    };
+    let thunderbolt = Thunderbolt::start(Show {
+        indicator: Box::new(indicator),
+        notice: Box::new(notice),
+    });
+    core.borrow_mut().thunderbolt = Some(thunderbolt);
+}
+
+/// An app says something else on its icon.
+fn mark(core: &Shared, app: &str) {
+    let marks = launcher_entries::current(app);
+    {
+        let all = &mut core.borrow_mut().session.marks;
+        match marks == Default::default() {
+            true => all.remove(app),
+            false => all.insert(app.to_owned(), marks),
+        };
+    }
+    refresh(core);
+}
+
+/// Tells the compositor what became of a tablet's pad.
+fn tell_pads(c: &mut Core, told: impl IntoIterator<Item = pad_osd::Tell>) {
+    let Some(control) = c.control.as_mut() else {
+        return;
+    };
+    for tell in told {
+        let sent = match tell {
+            pad_osd::Tell::Closed(pad) => control.pad_osd_closed(pad),
+            pad_osd::Tell::Request { pad, edition } => {
+                control.request_pad_osd(PadOsdTarget::Pad(pad), edition)
+            }
+        };
+        if let Err(e) = sent {
+            eprintln!("runa-tuna: pad: {e}");
+        }
+    }
+}
+
+/// Lets Settings show what the buttons of a drawing tablet do.
+fn start_pads(core: &Shared) {
+    let asked = core.clone();
+    let request = move |target, edition| {
+        let id = {
+            let c = &mut *asked.borrow_mut();
+            c.control.as_mut()?.request_pad_osd(target, edition).ok()?
+        };
+        // The answer may be in the client's buffer, which the socket's watch would not see.
+        let core = asked.clone();
+        glib::idle_add_local_once(move || {
+            drain(&core);
+            refresh(&core);
+        });
+        Some(id)
+    };
+    let calls = pad_osd_dbus::start(Rc::new(request));
+    core.borrow_mut().pad_calls = Some(calls);
+}
+
 /// Has a tray for as long as the user wants one. Its name on the bus goes with it, so that no
 /// program hides in a tray that isn't there.
 fn follow_tray(core: &Shared) {
@@ -1533,6 +1725,8 @@ fn handle(core: &Shared, message: Handled) {
             core.borrow_mut().switch_user.answered(id, applied);
             let programs = core.borrow().programs.clone();
             programs.iter().for_each(|p| p.command_result(id, applied));
+            let pads = core.borrow().pad_calls.clone();
+            pads.iter().for_each(|p| p.command_result(id, applied));
         }
         Handled::Environment { .. } => {
             if let Some(control) = &core.borrow().control {
@@ -1612,6 +1806,22 @@ fn handle(core: &Shared, message: Handled) {
         }
         Handled::WorkspacePopup { index, count } => {
             show_workspace(core, &mut core.borrow_mut(), index, count);
+        }
+        Handled::ShowPadOsd(info) => {
+            let c = &mut *core.borrow_mut();
+            let told = c.pads.show(*info, locked(c) != Some(false));
+            tell_pads(c, told);
+        }
+        Handled::PadOsdLabels { pad, labels } => core.borrow().pads.labels(pad, labels),
+        Handled::PadOsdInput { pad, event } => {
+            let c = &mut *core.borrow_mut();
+            let told = c.pads.input(pad, event);
+            tell_pads(c, told);
+        }
+        Handled::ClosePadOsd { pad } => {
+            let c = &mut *core.borrow_mut();
+            let told = c.pads.close_pad(pad);
+            tell_pads(c, told);
         }
         Handled::ConfirmDisplayChange(seconds) => confirm_displays(core, seconds),
         Handled::ShowCloseDialog(request) => {
@@ -1756,7 +1966,19 @@ fn execute(core: &Shared, cmd: Cmd) {
         return complete(core, line);
     }
     if let Cmd::OpenScreenshot = cmd {
-        return open_screenshot(core);
+        return open_screenshot(core, false);
+    }
+    if let Cmd::RecordingShown = cmd {
+        let recording = core.borrow().recording.clone();
+        return recording.iter().for_each(|r| r.shown());
+    }
+    if let Cmd::OpenRecording | Cmd::StopRecording = cmd {
+        let recording = core.borrow().recording.clone();
+        return match recording.filter(|r| r.seconds().is_some()) {
+            Some(recording) => recording.stop(),
+            None if cmd == Cmd::OpenRecording => open_screenshot(core, true),
+            None => {}
+        };
     }
     if let Cmd::Shot(shot) = cmd {
         return screenshot(core, shot);
@@ -1764,6 +1986,11 @@ fn execute(core: &Shared, cmd: Cmd) {
     if let Cmd::Monitors(request) = cmd {
         let monitors = core.borrow().monitors.clone();
         return monitors.into_iter().for_each(|m| m.ask(request.clone()));
+    }
+    if let Cmd::Pad(ask) = cmd {
+        let c = &mut *core.borrow_mut();
+        let told = c.pads.ask(ask);
+        return tell_pads(c, told);
     }
     if let Cmd::Parts(request) = cmd {
         let parts = core.borrow().parts.clone();
@@ -2805,7 +3032,7 @@ fn complete(core: &Shared, line: String) {
 }
 
 /// Asks for the frozen screen, and opens the tool on it.
-fn open_screenshot(core: &Shared) {
+fn open_screenshot(core: &Shared, record: bool) {
     let bus = {
         let c = &mut *core.borrow_mut();
         // The compositor refuses too.
@@ -2824,6 +3051,9 @@ fn open_screenshot(core: &Shared) {
         {
             let c = &mut *core.borrow_mut();
             c.freezing = false;
+            let shot = &mut c.session.shot;
+            shot.records = screencast_recorder::supported();
+            shot.record = record && shot.records;
             c.session.shot.open = frozen.filter(|_| !c.session.locked).map(Same::new);
         }
         refresh(&core);
@@ -2846,6 +3076,10 @@ fn screenshot(core: &Shared, shot: Shot) {
         && !locked
         && !matches!(shot, Shot::Close | Shot::Copied)
     {
+        if let Shot::Record(area, pointer) = shot {
+            refresh(core);
+            return record(core, area, pointer);
+        }
         hold(core);
         let core = core.clone();
         glib::spawn_future_local(async move {
@@ -2853,6 +3087,15 @@ fn screenshot(core: &Shared, shot: Shot) {
         });
     }
     refresh(core);
+}
+
+/// Records a part of the desktop, unless the session is locked first.
+fn record(core: &Shared, area: Area, pointer: bool) {
+    let recording = core.borrow().recording.clone();
+    if let Some(recording) = recording {
+        let core = core.clone();
+        recording.begin(area, pointer, move || locked(&core.borrow()) == Some(false));
+    }
 }
 
 /// Keeps the keyboard for the clipboard, but not for long.

@@ -4,7 +4,8 @@
 # Usage: runa/programs GTK_BIN_DIR RUNA_BINARY
 #
 # The GTK shell's proof G-ACCEL with the same stand-in for GNOME's settings daemon, the keys for
-# the app grid and the list of shortcuts, and who may ask the shell for what. Takes half a minute.
+# the app grid and the list of shortcuts, who may ask the shell for what, a count on an app's icon,
+# a submenu in the tray and a Thunderbolt device. Takes a minute.
 set -euo pipefail
 [ $# = 2 ] || { sed -n '4p' "$0" | cut -c3-; exit 2; }
 root=$(cd "$(dirname "$0")/.." && pwd)
@@ -16,9 +17,9 @@ for python in python3 python3.12 python3.13 python3.14 /usr/bin/python3; do
     "$python" -c 'import gi' 2>/dev/null && break
 done
 agent() { local cmd=$1; shift; "$python" "$root/scripts/tuna-agent" "$cmd" --name "$name" "$@"; }
-daemon=
+children=()
 stop() {
-    [ -z "$daemon" ] || kill "$daemon" 2>/dev/null || true
+    kill "${children[@]}" 2>/dev/null || true
     agent stop >/dev/null 2>&1 || true
     rm -r "$bins"
 }
@@ -40,6 +41,13 @@ ask() {
 refused() { ask "$@" | grep -q AccessDenied; }
 marked() { grep -q "$1" "$bins/marker"; }
 
+# A system bus with a Thunderbolt daemon and nobody who allows anything.
+mkfifo "$bins/address"
+dbus-daemon --session --nofork --print-address=1 >"$bins/address" 2>/dev/null &
+children+=($!)
+read -r DBUS_SYSTEM_BUS_ADDRESS <"$bins/address"
+export DBUS_SYSTEM_BUS_ADDRESS
+
 agent start --bin-dir "$bins" >/dev/null
 check "the bar has its buttons" shows 'button "Activities"'
 
@@ -53,7 +61,7 @@ check "nobody can run code in the shell" eval_missing
 
 touch "$bins/marker"
 agent run "$python" "$root/scripts/lib/tuna-accel-probe.py" "$bins/marker" >/dev/null 2>&1 &
-daemon=$!
+children+=($!)
 check "the settings daemon reserves a key" marked "grabbed [1-9]"
 agent key XF86AudioPlay >/dev/null
 check "the key reaches it" marked activated
@@ -76,6 +84,64 @@ agent type "run a command" >/dev/null
 check "one can be searched for" hides 'list "Popular"'
 agent key Escape >/dev/null
 check "Escape closes the list" hides 'dialog "Keyboard Shortcuts"'
+
+cast() {
+    agent run gdbus call --session --dest org.gnome.Shell.Screencast \
+        --object-path /org/gnome/Shell/Screencast --method "$@" 2>&1 || true
+}
+kept_out() { cast "org.gnome.Shell.Screencast.$1" "${@:2}" | grep -q AccessDenied; }
+readable() { cast org.freedesktop.DBus.Properties.Get org.gnome.Shell.Screencast ScreencastSupported | grep -q "<"; }
+check "programs can ask whether the screen can be recorded" readable
+check "but not record it" kept_out Screencast stolen "{}"
+check "or an area of it" kept_out ScreencastArea 0 0 9 9 stolen "{}"
+
+no_pad() {
+    { agent run gdbus call --session --dest org.gnome.Shell.Wacom.PadOsd --object-path /org/gnome/Shell/Wacom \
+        --method org.gnome.Shell.Wacom.PadOsd.Show /dev/input/none false 2>&1 || true; } | grep -q "Invalid params"
+}
+check "a tablet that isn't there has no buttons to show" no_pad
+
+agent run gsettings set org.gnome.shell favorite-apps "['org.gnome.TextEditor.desktop']"
+agent run "$python" "$root/scripts/lib/tuna-launcher-entry.py" \
+    application://org.gnome.TextEditor.desktop 7 0.5 >/dev/null 2>&1 &
+children+=($!)
+agent key super >/dev/null
+check "an app can count on its icon" shows ', 7 unread notifications"'
+pkill -P "${children[-1]}" -f tuna-launcher-entry.py || true
+check "until it is gone" hides ', 7 unread notifications"'
+agent key Escape >/dev/null
+
+agent run gsettings set org.tuna.shell.tray enabled true
+agent run "$python" "$root/scripts/lib/tuna-tray-item-stub.py" "$bins/tray" submenu >/dev/null 2>&1 &
+children+=($!)
+check "a program is in the tray" shows '"Tuna Desktop Tray Probe"'
+agent click "Tuna Desktop Tray Probe" >/dev/null
+check "with its menu" shows '"More Probes"'
+row() { agent snapshot | grep -F "[focused]" | grep -qF -- "$1"; }
+agent key Down >/dev/null
+for _ in 1 2 3; do row '"More Probes"' || agent key Down >/dev/null; done
+check "the keyboard goes to a submenu" row '"More Probes"'
+agent key Right >/dev/null
+check "Right goes into it" row '"Inner Probe"'
+agent key Left >/dev/null
+check "Left goes back" row '"More Probes"'
+check "and closes it" hides '"Inner Probe"'
+agent key Right >/dev/null
+check "in again" row '"Inner Probe"'
+agent key Return >/dev/null
+chosen() { grep -q "clicked 2" "$bins/tray"; }
+check "Enter chooses there" chosen
+
+looks() { agent snapshot | grep -F 'menu "System"' | grep -q Thunderbolt; }
+rests() { ! looks; }
+rests || fail "a Thunderbolt indicator without a device"
+"$python" "$root/scripts/lib/tuna-bolt-stub.py" "$bins/bolt" &
+children+=($!)
+check "a Thunderbolt device that is looked at shows in the bar" looks
+check "one that may not come in is reported" shows 'Unauthorized Thunderbolt device'
+[ ! -e "$bins/bolt" ] || fail "a device that nobody allowed"
+kill -USR1 "${children[-1]}"
+check "the indicator goes" rests
 
 agent logs --problems | grep -q "no crashes" || { agent logs --problems >&2; fail "a clean log"; }
 echo "ok: nothing crashed"

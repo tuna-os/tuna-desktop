@@ -43,9 +43,13 @@ jiff = "1"
 libc = "0.2"
 libgweather = "4.8"
 num-bigint = "0.4"
+# The pictures of drawing tablets, as the GTK shell draws them.
+resvg = { version = "0.51", default-features = false, features = ["raster-images"] }
+roxmltree = "0.21"
 rustix = { version = "1.1.6", features = ["event", "process", "rand"] }
 serde_json = "1"
 sha2 = "0.11"
+svgtypes = "0.16"
 wayland-client = "0.31"
 wayland-protocols = { version = "0.32", features = ["client", "staging"] }
 xkbcommon = "0.9"

@@ -583,9 +583,10 @@ fn show_details(id: &str) {
     });
 }
 
-/// What can be undone from a notification: its id and the undoing.
+/// What the actions of the shell's own notifications do, such as undoing: the notification's id,
+/// the action's name and the doing.
 #[derive(Clone, Default)]
-pub struct Undo(Rc<RefCell<HashMap<u64, Undoing>>>);
+pub struct Undo(Rc<RefCell<HashMap<u64, (&'static str, Undoing)>>>);
 
 type Undoing = Rc<dyn Fn()>;
 
@@ -594,17 +595,21 @@ pub const UNDO: &str = "undo";
 
 impl Undo {
     pub fn remember(&self, notification: u64, undo: Rc<dyn Fn()>) {
-        self.0.borrow_mut().insert(notification, undo);
+        self.on(notification, UNDO, undo);
     }
 
-    /// Undoes it when `action` of a notification says so. Only once.
+    pub fn on(&self, notification: u64, action: &'static str, what: Undoing) {
+        self.0.borrow_mut().insert(notification, (action, what));
+    }
+
+    /// Does what `action` of a notification says. Only once.
     pub fn run(&self, notification: u64, action: &str) {
-        let undo = match action {
-            UNDO => self.0.borrow_mut().remove(&notification),
-            _ => None,
-        };
-        if let Some(undo) = undo {
-            undo();
+        let mut all = self.0.borrow_mut();
+        let known = all.get(&notification).is_some_and(|(a, _)| *a == action);
+        let what = known.then(|| all.remove(&notification)).flatten();
+        drop(all);
+        if let Some((_, what)) = what {
+            what();
         }
     }
 }
@@ -700,6 +705,17 @@ pub mod tests {
         assert_eq!(find("unknown"), None);
         // Its app may have been left out.
         assert_eq!(app_of(&classes, "Code", &["plain"]), None);
+    }
+
+    #[test]
+    fn a_notice_opens_what_it_is_about_only_with_its_own_action() {
+        let opened = Rc::new(Cell::new(0));
+        let (actions, count) = (Undo::default(), opened.clone());
+        actions.on(3, "default", Rc::new(move || count.set(count.get() + 1)));
+        actions.run(3, UNDO);
+        assert_eq!(opened.get(), 0);
+        actions.run(3, "default");
+        assert_eq!(opened.get(), 1);
     }
 
     #[test]

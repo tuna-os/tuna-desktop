@@ -22,6 +22,7 @@ use crate::logic;
 use crate::motion::Leaving;
 use crate::notices;
 use crate::remote_access_rules::STOP_SHARING;
+use crate::screencast_recorder::elapsed;
 use crate::services::Ask;
 use crate::session::{
     Cmd, Cmds, Level, OpenMenu, PowerAction, Quick, QuickMenu, QuickRow, QuickSlide, Session,
@@ -567,6 +568,11 @@ pub fn view(p: &Panel, cx: &mut Cx<Panel>) -> El {
         system = system.description(said.join(", "));
     }
 
+    let record = s.recording.map(|seconds| {
+        shell::panel_stop_recording("stop-recording", &tr("Stop Screencast"), &elapsed(seconds))
+            .a11y_value(elapsed(seconds))
+            .on_press(|p: &mut Panel| p.cmds.send(Cmd::StopRecording))
+    });
     let stop = s.shared.then(|| {
         shell::panel_stop_sharing("stop-sharing", &tr(STOP_SHARING))
             .on_press(|p: &mut Panel| p.cmds.send(Cmd::StopSharing))
@@ -599,6 +605,7 @@ pub fn view(p: &Panel, cx: &mut Cx<Panel>) -> El {
         .child(
             shell::panel_side()
                 .justify_end()
+                .children(record)
                 .children(tray_view::buttons(p))
                 .children(stop)
                 .children(access)
@@ -709,12 +716,20 @@ impl MenuState {
             None if key == tiles::EDIT => e.on_press(|m: &mut MenuState| {
                 (m.editing, m.unfolded) = (!m.editing, None);
             }),
-            None => e.on_press(move |m: &mut MenuState| {
-                m.unfolded = match m.tray {
-                    Some(_) => tray_view::pressed(m.unfolded.as_deref(), &key),
-                    None => (m.unfolded.as_ref() != Some(&key)).then(|| key.clone()),
+            None => e.on_press(move |m: &mut MenuState| m.unfold(&key)),
+        }
+    }
+
+    /// Opens or closes a part of quick settings, or a submenu.
+    pub fn unfold(&mut self, key: &str) {
+        match &self.sender {
+            Some(sender) => sender.emit_with(UNFOLD, key.to_owned()),
+            None => {
+                self.unfolded = match self.tray {
+                    Some(_) => tray_view::pressed(self.unfolded.as_deref(), key),
+                    None => (self.unfolded.as_deref() != Some(key)).then(|| key.to_owned()),
                 };
-            }),
+            }
         }
     }
 

@@ -171,6 +171,7 @@ mod keyring_dialog;
 mod keyring_exchange;
 mod keyring_prompter;
 mod keysyms;
+mod launcher_entries;
 mod launcher_entry;
 mod layout_mode;
 mod layout_tour;
@@ -203,6 +204,7 @@ mod orca;
 mod osd;
 mod osk;
 mod overview;
+mod pad_diagram;
 mod pad_osd;
 mod pad_osd_dbus;
 mod panel_clock;
@@ -230,6 +232,7 @@ mod rfkill_tile;
 mod run_completion;
 mod run_dialog;
 mod screencast;
+mod screencast_recorder;
 mod screensaver;
 mod screenshot_request;
 mod screenshot_rules;
@@ -257,6 +260,7 @@ mod switcheroo;
 #[cfg(test)]
 mod test_settings;
 mod thunderbolt;
+mod thunderbolt_indicator;
 mod transient;
 mod tray;
 mod tray_switch;
@@ -4758,7 +4762,7 @@ fn build(app: &adw::Application) {
     };
     // GNOME's Thunderbolt client and auto-enrolment robot (#1041) on
     // boltd; silent while boltd is not on the system bus.
-    let thunderbolt = thunderbolt::Thunderbolt::start(notify.clone(), panel_thunderbolt);
+    let thunderbolt = thunderbolt_indicator::start(notify.clone(), panel_thunderbolt);
 
     // GNOME Shell is IBus's panel: it draws the candidate window.
     ibus_panel::start(app.upcast_ref(), ibus_properties.clone());

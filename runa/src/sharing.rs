@@ -5,7 +5,7 @@ use std::time::{Duration, Instant};
 
 use tuna_shell_control::{RemoteAccessHandle, RemoteAccessKind};
 
-use crate::remote_access_rules::{Sync, sharing, sync};
+use crate::remote_access_rules::{Sync, recording, sharing, sync};
 
 #[derive(Default)]
 pub struct Sharing {
@@ -13,6 +13,8 @@ pub struct Sharing {
     handles: Vec<(RemoteAccessKind, u64)>,
     since: Option<Instant>,
     recording: bool,
+    /// Another program than this shell records.
+    others: bool,
     /// The control connection it was said on.
     generation: Option<u64>,
 }
@@ -20,8 +22,8 @@ pub struct Sharing {
 impl Sharing {
     /// Takes the whole list of what goes on. `Some` is when to call [`Self::settle`].
     pub fn update(&mut self, handles: &[RemoteAccessHandle], now: Instant) -> Option<Duration> {
-        // Runa has no recorder of its own with a button of its own: every recording is shown.
         self.recording = handles.iter().any(|h| h.recording);
+        self.others = recording(handles);
         self.handles = sharing(handles);
         self.settle(now)
     }
@@ -49,8 +51,10 @@ impl Sharing {
         self.since.is_some()
     }
 
-    pub fn recording(&self) -> bool {
-        self.recording
+    /// Whether the bar has to say that the screen is recorded. `button`: it has the red button
+    /// already, which stands for the shell's own recording.
+    pub fn recording(&self, button: bool) -> bool {
+        if button { self.others } else { self.recording }
     }
 
     pub fn handles(&self) -> Vec<(RemoteAccessKind, u64)> {
@@ -81,7 +85,7 @@ mod tests {
         let start = Instant::now();
         let one = [handle(7, false, RemoteAccessOwner::Portal)];
         assert_eq!(s.update(&one, start), None);
-        assert!(s.shown() && !s.recording());
+        assert!(s.shown() && !s.recording(false));
         assert_eq!(s.handles(), [(RemoteAccessKind::ScreenCast, 7)]);
         let soon = start + Duration::from_secs(1);
         let wait = s.update(&[], soon).unwrap();
@@ -94,10 +98,15 @@ mod tests {
     #[test]
     fn every_recording_is_shown() {
         let mut s = Sharing::default();
-        s.update(&[handle(1, true, RemoteAccessOwner::Shell)], Instant::now());
-        assert!(s.recording() && !s.shown());
+        let own = handle(1, true, RemoteAccessOwner::Shell);
+        s.update(std::slice::from_ref(&own), Instant::now());
+        assert!(!s.recording(true), "the red button says so");
+        assert!(s.recording(false) && !s.shown());
+        let other = handle(2, true, RemoteAccessOwner::Portal);
+        s.update(&[own, other], Instant::now());
+        assert!(s.recording(true));
         // What an earlier compositor allowed is gone with it.
         s.connected(2, Instant::now());
-        assert!(!s.recording());
+        assert!(!s.recording(true) && !s.recording(false));
     }
 }

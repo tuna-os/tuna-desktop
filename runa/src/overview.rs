@@ -14,6 +14,7 @@ use crate::dock::{self, Scroll};
 use crate::drag::{Dragging, Links, Target};
 use crate::keynav::{self, At, Keys, Place, Step};
 use crate::launcher::Do;
+use crate::launcher_entries::accessible_name;
 use crate::session::{App, Cmd, Cmds, Session};
 use crate::words::{tr, tr_or};
 use crate::{grid, results, zoom};
@@ -477,12 +478,28 @@ pub fn dash_view(d: &Dash, cx: &mut Cx<Dash>) -> El {
         let app = s.app(&item.app);
         let picture = shell::app_icon(s.icon(app), look.icon);
         let name = app.map_or(item.app.as_str(), |a| &a.name);
+        let said = s.marks(&item.app);
+        let badge = said.badge();
+        let picture = match said == Default::default() {
+            true => picture,
+            false => shell::dash_marked(
+                picture,
+                look.icon,
+                shell::DashMarks {
+                    badge: badge.as_deref(),
+                    progress: said.bar().map(|done| done as f32),
+                    urgent: said.urgent,
+                },
+            ),
+        };
+        let spoken = accessible_name(name, badge.map_or(0, |_| said.count));
         let windows = item.windows.len();
         let marks = dock.map_or((Mark::Dot, windows.min(1)), |d| d.prefs.marked(windows));
         let (id, new, over) = (item.app.clone(), item.app.clone(), item.app.clone());
-        let mut icon = shell::dash_item(look, &format!("dash-{id}"), name, picture, marks, false)
-            .on_press(move |d: &mut Dash, tx: &mut Tx| d.press(&id, false, tx))
-            .on_middle_press(move |d: &mut Dash, tx: &mut Tx| d.press(&new, true, tx));
+        let mut icon =
+            shell::dash_item(look, &format!("dash-{id}"), &spoken, picture, marks, false)
+                .on_press(move |d: &mut Dash, tx: &mut Tx| d.press(&id, false, tx))
+                .on_middle_press(move |d: &mut Dash, tx: &mut Tx| d.press(&new, true, tx));
         if dock.is_some_and(|d| d.prefs.scroll == Scroll::CycleWindows) {
             icon = icon.on_wheel(move |d: &mut Dash, w, tx| d.wheel(Some(&over), w, tx));
         }

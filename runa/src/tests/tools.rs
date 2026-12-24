@@ -1,6 +1,7 @@
 //! The screenshot tool, Super+P, what was plugged in, and the smaller parts of the dialogs.
 
 use rune::Mods;
+use tuna_shell_control::PadOsdEvent;
 
 use super::*;
 use crate::audio_selection_service::Device;
@@ -9,6 +10,8 @@ use crate::dialogs::Warning;
 use crate::indicators::{Place, Status};
 use crate::input::Request;
 use crate::monitor_switch_rules::items;
+use crate::pad_diagram::ACTION_KEYBINDING;
+use crate::pad_osd::{self, PadAsk, PadUi, Pads};
 use crate::screenshot::{self, Tool};
 use crate::screenshot_rules::ShotWindow;
 use crate::screenshot_screens::ShotOutput;
@@ -53,19 +56,28 @@ fn frozen() -> Frozen {
 fn tool() -> Surface<Tool> {
     let mut s = session();
     s.shot.open = Some(Same::new(frozen()));
-    let mut tool = Surface::new(
+    let mut tool = closed();
+    open(&mut tool, s);
+    tool
+}
+
+fn closed() -> Surface<Tool> {
+    let tool = Surface::new(
         |_, cmds| Tool::new(cmds),
         screenshot::view,
         (1280.0, 800.0),
         session(),
     );
     assert!(!tool.read().contains("Capture"), "it is closed");
+    tool
+}
+
+fn open(tool: &mut Surface<Tool>, s: Session) {
     tool.runtime.update(move |t, tx| {
         assert!(t.set(Arc::new(s), tx));
         tx.focus_when_shown("screenshot", false);
     });
     tool.settle();
-    tool
 }
 
 fn press(tool: &mut Surface<Tool>, key: Key, mods: Mods) -> Vec<Cmd> {
@@ -124,13 +136,86 @@ fn a_key_needs_exactly_its_modifiers() {
     assert_eq!(press(&mut tool, Key::Enter, shift), []);
     press(&mut tool, text("S"), shift);
     assert!(tool.read().contains("Selected area"));
-    // Nothing records the screen here, so there is nothing to switch to.
-    assert_eq!(press(&mut tool, text("v"), plain()), []);
+    // This computer can't record, so there is nothing to switch to.
+    press(&mut tool, text("v"), plain());
+    assert!(!tool.runtime.state.records());
     assert_eq!(
         press(&mut tool, Key::Escape, plain()),
         [Cmd::Shot(Shot::Close)]
     );
     assert_eq!(tool.click("record"), []);
+    assert!(!tool.runtime.state.records());
+}
+
+/// The tool where the screen can be recorded, opened for that or not.
+fn recorder(record: bool) -> Surface<Tool> {
+    let mut tool = closed();
+    let mut s = session();
+    s.shot.open = Some(Same::new(frozen()));
+    (s.shot.records, s.shot.record) = (true, record);
+    open(&mut tool, s);
+    tool
+}
+
+#[test]
+fn the_tool_records_an_area_or_a_monitor_but_no_window() {
+    let mut tool = recorder(false);
+    let area = [Cmd::Shot(Shot::Record((480, 300, 320, 200), false))];
+    tool.click("take-window");
+    press(&mut tool, text("v"), plain());
+    assert!(tool.runtime.state.records());
+    // There is the area again, and no way back to the windows.
+    assert_eq!(tool.click("capture"), area);
+    tool.click("take-window");
+    press(&mut tool, text("w"), plain());
+    assert_eq!(press(&mut tool, Key::Enter, plain()), area);
+    tool.click("take-screen");
+    press(&mut tool, Key::Right, plain());
+    tool.click("show-pointer");
+    let second = Shot::Record((1280, 0, 1280, 800), true);
+    assert_eq!(tool.click("capture"), [Cmd::Shot(second)]);
+    tool.click("photo");
+    assert_eq!(tool.click("capture"), [Cmd::Shot(Shot::Screen(1))]);
+    tool.click("record");
+    assert!(tool.runtime.state.records());
+}
+
+#[test]
+fn the_tool_opens_for_what_was_asked() {
+    assert!(recorder(true).runtime.state.records());
+    let mut tool = recorder(true);
+    let mut s = session();
+    let shut = s.clone();
+    tool.runtime
+        .update(move |t, tx| _ = t.set(Arc::new(shut), tx));
+    s.shot.open = Some(Same::new(frozen()));
+    s.shot.records = true;
+    open(&mut tool, s);
+    assert!(!tool.runtime.state.records(), "a screenshot was asked for");
+}
+
+#[test]
+fn a_recording_shows_its_time_and_ends_with_a_press() {
+    let make = |session, cmds| {
+        let mut panel = Panel::new(cmds);
+        panel.session = session;
+        panel
+    };
+    let bar = |recording| {
+        let s = Session {
+            recording,
+            ..session()
+        };
+        Surface::new(make, panel::view, (1280.0, 32.0), s)
+    };
+    assert!(bar(None).runtime.find("stop-recording").is_none());
+    let mut bar = bar(Some(65));
+    let read = bar.read();
+    assert!(
+        read.contains("Stop Screencast") && read.contains("1:05"),
+        "{read}"
+    );
+    assert_eq!(bar.click("stop-recording"), [Cmd::StopRecording]);
 }
 
 #[test]
@@ -357,6 +442,62 @@ fn a_programs_menu_sends_what_was_picked() {
 }
 
 #[test]
+fn right_and_left_go_through_submenus() {
+    let mut item = tray_item();
+    let row = |id, label: &str, rows| TrayRow {
+        id,
+        label: label.into(),
+        enabled: id != 20,
+        separator: id == 21,
+        rows,
+        ..Default::default()
+    };
+    let deep = row(23, "Until", Some(vec![row(24, "Tomorrow", None)]));
+    let first = [
+        row(20, "Now", None),
+        row(21, "", None),
+        row(22, "Away", None),
+    ];
+    item.menu[0].rows = Some(first.into_iter().chain([deep]).collect());
+    let s = Session {
+        tray: vec![item],
+        ..session()
+    };
+    let mut menu = menu(tray_view::view, s);
+    menu.runtime.update(|m, tx| {
+        m.tray = Some(9);
+        tx.focus("row-1", true);
+    });
+    menu.settle();
+    let at = |menu: &mut Surface<MenuState>, key: &str| {
+        let mut focused = String::new();
+        let runtime = &mut menu.runtime;
+        runtime.update(|_, tx| focused = tx.focused().unwrap_or_default().to_owned());
+        assert_eq!(focused.rsplit('/').next(), Some(key));
+    };
+    // Into the submenu, past what can't be picked.
+    menu.press(Key::Right);
+    assert_eq!(menu.runtime.state.unfolded.as_deref(), Some("1"));
+    at(&mut menu, "row-1-22");
+    menu.press(Key::Down);
+    menu.press(Key::Right);
+    assert_eq!(menu.runtime.state.unfolded.as_deref(), Some("1/23"));
+    at(&mut menu, "row-1-23-24");
+    // Out of each one, to its own row.
+    menu.press(Key::Left);
+    assert_eq!(menu.runtime.state.unfolded.as_deref(), Some("1"));
+    at(&mut menu, "row-1-23");
+    menu.press(Key::Left);
+    assert_eq!(menu.runtime.state.unfolded, None);
+    at(&mut menu, "row-1");
+    menu.press(Key::Down);
+    at(&mut menu, "row-3");
+    menu.press(Key::Right);
+    assert_eq!(menu.runtime.state.unfolded, None);
+    at(&mut menu, "row-3");
+}
+
+#[test]
 fn an_area_is_drawn_moved_and_resized() {
     let mut tool = tool();
     let mut drag = |from: (f32, f32), to: (f32, f32)| {
@@ -396,4 +537,66 @@ fn a_screenshot_is_copied_once_the_keyboard_is_there() {
         t.focus(true, tx);
         assert!(tx.has_pending_copy());
     });
+}
+
+#[test]
+fn a_tablets_pad_shows_what_its_buttons_do() {
+    let layout = tempfile::NamedTempFile::new().unwrap();
+    let svg = r#"<svg xmlns="http://www.w3.org/2000/svg" width="200" height="100">
+      <rect id="ButtonA" class="A Button" x="10" y="10" width="20" height="10"/>
+      <path id="LeaderA" class="A Leader" d="M 32 15 L 40 15"/>
+      <rect id="LabelA" class="A Label" x="42" y="12" width="4" height="4"/>
+    </svg>"#;
+    std::fs::write(layout.path(), svg).unwrap();
+    let pads = Pads::new(pad_osd::tests::Kept::default());
+    pads.show(
+        pad_osd::tests::pad(false, layout.path().to_str().unwrap()),
+        false,
+    );
+    let mut ui = Surface::new(
+        |_, cmds| PadUi::new(cmds),
+        pad_osd::view,
+        (1280.0, 800.0),
+        session(),
+    );
+    let show = |ui: &mut Surface<PadUi>, pads: &Pads<pad_osd::tests::Kept>| {
+        let s = Session {
+            pad: pads.shown(),
+            accent: "#3584e4",
+            ..session()
+        };
+        ui.runtime.update(|p, tx| p.set(Arc::new(s), tx));
+        ui.settle();
+    };
+    show(&mut ui, &pads);
+    let read = ui.read();
+    for part in ["Intuos Pad", "Press any key to exit", "Undo"] {
+        assert!(read.contains(part), "{part} is missing from {read}");
+    }
+    let asked = |ui: &mut Surface<PadUi>, key: &str| match &ui.click(key)[..] {
+        [Cmd::Pad(ask)] => _ = pads.ask(ask.clone()),
+        other => panic!("{other:?}"),
+    };
+    asked(&mut ui, "pad-edit");
+    let pressed = true;
+    pads.input(3, PadOsdEvent::Button { button: 0, pressed });
+    show(&mut ui, &pads);
+    ui.click("pad-action");
+    let keys = format!("pad-action-{ACTION_KEYBINDING}");
+    asked(&mut ui, &keys);
+    show(&mut ui, &pads);
+    let typed = press_pad(&mut ui, Key::Function(5));
+    assert_eq!(typed, [Cmd::Pad(PadAsk::Keys("F5".into()))]);
+    let left = press_pad(&mut ui, Key::Escape);
+    assert_eq!(left, [Cmd::Pad(PadAsk::Leave)]);
+    assert_eq!(ui.click("pad-done"), [Cmd::Pad(PadAsk::Done)]);
+    ui.click("pad-others");
+    assert_eq!(ui.click("pad-4"), [Cmd::Pad(PadAsk::Other(4))]);
+}
+
+fn press_pad(ui: &mut Surface<PadUi>, key: Key) -> Vec<Cmd> {
+    let mods = plain();
+    ui.runtime.key(KeyEvent { key, mods });
+    ui.settle();
+    ui.commands()
 }

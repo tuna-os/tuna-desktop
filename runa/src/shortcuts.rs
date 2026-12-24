@@ -95,6 +95,7 @@ fn does(action: Action) -> Option<Does> {
         Action::OpenNewWindow(n) => Does::App(usize::from(n), true),
         Action::Screenshot => Does::Send(Cmd::Screenshot(None)),
         Action::ShowScreenshotUi => Does::Send(Cmd::OpenScreenshot),
+        Action::ShowScreenRecordingUi => Does::Send(Cmd::OpenRecording),
         Action::ScreenshotWindow => Does::ScreenshotWindow,
         Action::VolumeUp { precise } => volume(true, precise, false),
         Action::VolumeDown { precise } => volume(false, precise, false),
@@ -287,7 +288,7 @@ mod tests {
 
     #[test]
     fn keys_for_what_is_missing_stay_with_the_app() {
-        assert_eq!(does(Action::ShowScreenRecordingUi), None);
+        assert_eq!(does(Action::OpenAgent), None);
     }
 
     /// The daemon's own keys show their level once: by the daemon.
