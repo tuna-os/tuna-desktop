@@ -555,6 +555,7 @@ gtk-shell	greeter/assertions.txt	G-GREETER-INPUT-SOURCE
 gtk-shell	greeter/assertions.txt	G-GREETER-LARGE-TEXT
 gtk-shell	greeter/assertions.txt	G-GREETER-LIVE-USERS
 gtk-shell	greeter/assertions.txt	G-GREETER-LOGO
+gtk-shell	greeter/assertions.txt	G-GREETER-MENU-CLOSE
 gtk-shell	greeter/assertions.txt	G-GREETER-MENU-MOTION
 gtk-shell	greeter/assertions.txt	G-GREETER-MULTISTEP
 gtk-shell	greeter/assertions.txt	G-GREETER-NO-SHELL
@@ -916,6 +917,7 @@ journey-shots	greeter/assertions.txt	G-GREETER-INPUT-SOURCE
 journey-shots	greeter/assertions.txt	G-GREETER-LARGE-TEXT
 journey-shots	greeter/assertions.txt	G-GREETER-LIVE-USERS
 journey-shots	greeter/assertions.txt	G-GREETER-LOGO
+journey-shots	greeter/assertions.txt	G-GREETER-MENU-CLOSE
 journey-shots	greeter/assertions.txt	G-GREETER-MENU-MOTION
 journey-shots	greeter/assertions.txt	G-GREETER-MULTISTEP
 journey-shots	greeter/assertions.txt	G-GREETER-NO-SHELL

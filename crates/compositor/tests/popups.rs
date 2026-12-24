@@ -904,6 +904,60 @@ fn popup_slides_back_onto_the_output() {
     assert_eq!(w, 400, "slide keeps the size");
 }
 
+/// Whether the 400x200 menu of a 40x20 button at `y` of the 1280x800
+/// output (as GTK asks: below it, flipped above when it does not fit)
+/// stands above the button.
+fn menu_stands_above_its_button(y: i32) -> bool {
+    use wayland_protocols::xdg::shell::client::xdg_positioner::ConstraintAdjustment;
+    let mut f = fixture();
+    f.comp.state.set_output_size(1280, 800);
+    sync(&mut f);
+    let qh = f.queue.handle();
+    let base = f.client.xdg_base.clone().unwrap();
+    let positioner = base.create_positioner(&qh, ());
+    let button_y = y - f.window_origin.y;
+    positioner.set_size(400, 200);
+    positioner.set_anchor_rect(200, button_y, 40, 20);
+    positioner.set_anchor(Anchor::Bottom);
+    positioner.set_gravity(Gravity::Bottom);
+    positioner.set_constraint_adjustment(ConstraintAdjustment::FlipY);
+    let surface = f
+        .client
+        .compositor
+        .as_ref()
+        .unwrap()
+        .create_surface(&qh, ());
+    let xdg = base.get_xdg_surface(&surface, &qh, surface.clone());
+    let _popup = xdg.get_popup(Some(&f.toplevel_xdg), &positioner, &qh, ());
+    surface.commit();
+    pump(&mut f, |c| c.popup_configure.is_some());
+    // The placement counts once the client has acked and committed it.
+    surface.commit();
+    sync(&mut f);
+    let (_, popup_y, _, _) = f.client.popup_configure.unwrap();
+    let parent = f.comp.state.toplevels()[0].wl_surface().clone();
+    let (popup, _) = smithay::desktop::PopupManager::popups_for_surface(&parent)
+        .next()
+        .expect("the menu is tracked");
+    let above = tuna_compositor::popup::stands_above_anchor(&popup);
+    // The premise: the compositor flipped it exactly when it had to.
+    assert_eq!(
+        popup_y < button_y,
+        y + 20 + 200 > 800,
+        "placed at {popup_y}"
+    );
+    above
+}
+
+#[test]
+fn a_menu_flipped_above_its_button_stands_above_it() {
+    // In the lower half of the screen too, a menu with room below its
+    // button stands below it.
+    assert!(!menu_stands_above_its_button(100));
+    assert!(!menu_stands_above_its_button(560));
+    assert!(menu_stands_above_its_button(760));
+}
+
 /// Map a Top-layer surface with Exclusive keyboard interactivity (the
 /// panel holding Ctrl+Alt+Tab focus), pumped until configured.
 fn map_exclusive_layer(f: &mut Fixture) -> (WlSurface, ZwlrLayerSurfaceV1) {
