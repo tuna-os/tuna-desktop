@@ -6,7 +6,7 @@ shortcuts. "Missing" is against `tuna-shell-gtk`.
 | Surface | Done | Missing |
 |---|---|---|
 | Top bar | Activities with workspace dots, clock in GNOME's formats, input source with its menu, accessibility and system buttons, other programs' [tray icons](#tray-icons) with their menus, what uses the microphone, the camera, the screen or the location, Stop Screen Sharing, the battery with its percentage, and the smaller indicators | An IBus engine's own settings in the input source menu, extensions, the Thunderbolt indicator, a submenu of the tray with the Right and Left keys |
-| Quick settings | Sound with its inputs and outputs and the sound when the volume changes, microphone, brightness, keyboard backlight, networks, mobile networks, Bluetooth, airplane mode, power mode, printers, window layouts, updates, Dark Style, Night Light, Do Not Disturb, Caffeine, screenshot, Tuna Settings, lock, power menu; the user's own order and hidden toggles, with [their editor](#quick-settings) | Auto Rotate |
+| Quick settings | Sound with its inputs and outputs and the sound when the volume changes, microphone, brightness, keyboard backlight, networks, mobile networks, Bluetooth, airplane mode, power mode, printers, window layouts, updates, Dark Style, Night Light, Do Not Disturb, Caffeine, [cloud drives](#cloud-drives), screenshot, Tuna Settings, lock, power menu; the user's own order and hidden toggles, with [their editor](#quick-settings) | Auto Rotate |
 | Calendar | Month in the user's language and week order, with week numbers for who wants them (`show-weekdate`), pick a day, its events, world clocks, weather; notifications grouped per app, with pictures, markup and links, Clear; media players with cover art | |
 | Banners | Text with markup and links, picture, actions, inline reply, expand, close, sound, per-app settings; critical ones stay, and one waits for a user who is away; Super+N opens it and goes to it; [the shell's own](#what-the-shell-tells) for windows, drives and login pages | |
 | Search | Installed apps, ranked as the GTK shell does, by some of their letters too with `org.tuna.shell.search fuzzy-app-search`; search providers in GNOME's order and with its settings, which include the calculator and Settings | Results of extensions |
@@ -91,14 +91,22 @@ Runa has the text of a secret only while the menu that asked for it is open
 An app that isn't in `org.tuna.shell.launcher clipboard-history-allowed-clients` is asked about once
 (`runa/src/permits.rs`). A question goes away when the screen locks.
 
+## Cloud drives
+
+The toggle shows while `org.tuna.CloudDrive` has a drive and has told its status
+([ADR 0020](../../adr/0020-cloud-drive-service.md)). A click pauses or resumes, and the menu also opens
+each drive. Runa tells of files that were kept twice and of errors. All of that but the looks is one
+file for both shells (`crates/shell-gtk/src/cloud_state.rs`). Unlike in the GTK shell, pausing from
+the menu closes it, as every row does.
+
 ## Apps from the store
 
 With `org.tuna.shell.app-menu flatpak-store-pages` the menu of a Flatpak app has App Details, which
 opens the store (`store-app-id`), and Uninstall…, which asks what is to become of the app's data
 (`runa/src/removal.rs`). An app that is installed twice is left to the store.
 
-`runa/defaults` checks this, the clipboard, blur and the dock in a session, with a stand-in for
-`flatpak`.
+`runa/defaults` checks this, the clipboard, cloud drives, blur and the dock in a session, with
+stand-ins for `flatpak` and the service of cloud drives.
 
 ## Accessibility
 

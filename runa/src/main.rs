@@ -27,6 +27,7 @@ mod shared {
     pub mod captive_portal;
     pub mod client_grants;
     pub mod clipboard_rules;
+    pub mod cloud_state;
     pub mod compass_windows;
     pub mod consent;
     pub mod events;
@@ -108,7 +109,7 @@ use shared::test_settings;
 use shared::{
     app_favorites, app_integration, audio_devices, audio_selection_service, audio_state, battery,
     blur_my_shell, blur_state, brightness, brightness_service, bus_names, caffeine, captive_portal,
-    client_grants, clipboard_rules, compass_windows, consent, events, folders, gradia,
+    client_grants, clipboard_rules, cloud_state, compass_windows, consent, events, folders, gradia,
     hotplug_sniffer, i18n, ibus_lookup, introspect_forward, kbd_backlight, keybindings,
     keyring_exchange, layout_mode, location, logic, magnifier_sync, monitor_switch_rules, mpris,
     network_secrets, printers, privacy, providers, quick_layout, remote_access_rules,
