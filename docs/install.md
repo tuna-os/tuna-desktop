@@ -10,9 +10,11 @@
 > KMS cursor plane instead where one can show the pointer; it is off by
 > default ([ADR 0015](adr/0015-off-main-loop-hardware-cursor.md)).
 > `TUNA_DIRECT_SCANOUT=1`, also off by default, lets the display read a
-> fullscreen client's buffer directly instead of compositing it. `TUNA_VRR=1`,
-> off by default too, uses a monitor's variable refresh rate while one
-> fullscreen window is all it shows; no physical monitor has qualified it yet.
+> fullscreen client's buffer directly instead of compositing it. With it,
+> `TUNA_TEARING_CONTROL=1` lets a game ask for lower latency at the cost of
+> tearing, where the GPU driver supports that. `TUNA_VRR=1`, off by default
+> too, uses a monitor's variable refresh rate while one fullscreen window is
+> all it shows; no physical monitor has qualified it yet.
 
 ## Test-drive in a VM (one command)
 

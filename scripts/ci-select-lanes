@@ -223,6 +223,9 @@ CODE_OWNED = [
     ("crates/compositor/src/drm/main_loop_stall.rs", ["drm-smoke"]),
     # Direct scanout (#1045): only D-DIRECT-SCANOUT on vkms reads it back.
     ("crates/compositor/src/drm/direct_scanout.rs", ["drm-smoke"]),
+    # Tearing control (#2660): D-TEARING-CONTROL.
+    ("crates/compositor/src/drm/async_flip.rs", ["drm-smoke"]),
+    ("crates/compositor/src/tearing_control.rs", ["drm-smoke"]),
     ("crates/compositor/examples/tuna-scanout-client.rs", ["drm-smoke"]),
     # Variable refresh rate (#2659): only D-VRR runs a session with it.
     ("crates/compositor/src/drm/vrr.rs", ["drm-smoke"]),
@@ -761,6 +764,7 @@ OWNED = [
     ("scripts/lib/drm_kms_readback.py", ["drm-smoke"]),
     ("scripts/lib/drm_cursor_plane.py", ["drm-smoke"]),
     ("scripts/lib/drm_primary_plane.py", ["drm-smoke"]),
+    ("scripts/lib/drm_async_flip.py", ["drm-smoke"]),
     ("scripts/lib/drm_input_startup.py", ["drm-smoke"]),
     # D-TOUCHPAD-PINCH-HOLD's comparison of a fling with a held one.
     ("scripts/lib/drm_touchpad_fling.py", ["drm-smoke"]),

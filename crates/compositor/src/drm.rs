@@ -55,6 +55,7 @@ use std::time::Duration;
 use self::input_event::{over_stage, relative_motion_inputs, DeviceId, InputRecord, SourceEvent};
 use crate::windows::ManagerInput;
 
+pub mod async_flip;
 pub mod color;
 pub mod cursor_plane;
 pub mod cursor_thread;
@@ -146,9 +147,7 @@ pub struct DrmOutput {
     /// When the frame now in flight (or last flipped) started rendering.
     pub render_started: Option<std::time::Instant>,
     /// When its last page flip completed.
-    flipped_at: Option<std::time::Instant>,
-    /// Kernel vblank timestamp of its last completed page flip.
-    kernel_flipped_at: Option<std::time::Duration>,
+    last_flip: crate::frame_timing::LastFlip,
     /// Its flips complete without waiting for a vblank.
     flips_at_once: bool,
     pacing_logged: bool,
@@ -301,8 +300,7 @@ impl DrmOutput {
 
     fn reset_pacing(&mut self) {
         self.render_started = None;
-        self.flipped_at = None;
-        self.kernel_flipped_at = None;
+        self.last_flip = Default::default();
         self.paced_until = None;
     }
 
@@ -736,8 +734,7 @@ fn discover_output(
         mode_reverted: false,
         pending: false,
         render_started: None,
-        flipped_at: None,
-        kernel_flipped_at: None,
+        last_flip: Default::default(),
         flips_at_once: false,
         pacing_logged: false,
         paced_until: None,
@@ -2434,18 +2431,8 @@ impl DrmBackend {
                 };
                 let refresh = crate::frame_timing::refresh_of(&out.output);
                 let flipped = std::time::Instant::now();
-                let prev_instant = out.flipped_at.replace(flipped);
-                let prev_kernel = match time {
-                    Some(t) => out.kernel_flipped_at.replace(t),
-                    None => {
-                        out.kernel_flipped_at = None;
-                        None
-                    }
-                };
-                let interval = match (prev_kernel, time) {
-                    (Some(prev), Some(curr)) => curr.checked_sub(prev),
-                    _ => prev_instant.and_then(|prev| flipped.checked_duration_since(prev)),
-                };
+                let tearing = flip.as_ref().is_some_and(|flip| flip.tearing);
+                let interval = out.last_flip.completed(flipped, time, tearing);
                 (out.flips_at_once, out.paced_until) =
                     crate::frame_timing::pace_early_flip_interval(
                         // With variable refresh rate the interval says
@@ -2877,6 +2864,18 @@ impl DrmBackend {
             .map(|plane| plane.snapshot(locked))
             .collect();
         (!planes.is_empty()).then_some(planes)
+    }
+
+    /// Whether the device can flip without waiting for a vblank through the
+    /// KMS API in use (#2660).
+    pub fn async_page_flips(&self) -> bool {
+        use smithay::reexports::drm::{Device, DriverCapability};
+        let capability = if self.drm.is_atomic() {
+            DriverCapability::AtomicASyncPageFlip
+        } else {
+            DriverCapability::ASyncPageFlip
+        };
+        matches!(self.drm.get_driver_capability(capability), Ok(1))
     }
 
     /// Each output's direct scanout for the state file, `None` without

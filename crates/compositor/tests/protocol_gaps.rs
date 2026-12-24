@@ -2138,6 +2138,7 @@ fn queued_flip_delivers_presentation_feedback_before_frame_done() {
         .map(|(surface, _)| surface)
         .collect();
     let mut flip1 = QueuedFlip {
+        tearing: false,
         feedback: take_feedback(&drawn, &output),
         callbacks: take_frame_callbacks(&drawn),
     };
@@ -2182,6 +2183,7 @@ fn queued_flip_delivers_presentation_feedback_before_frame_done() {
 
     // Flip 2 completes cleanly on the next scanout.
     let mut flip2 = QueuedFlip {
+        tearing: false,
         feedback: take_feedback(&drawn, &output),
         callbacks: take_frame_callbacks(&drawn),
     };

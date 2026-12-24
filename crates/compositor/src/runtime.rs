@@ -1999,6 +1999,14 @@ impl Runtime {
                 Backend::Winit(winit) => crate::explicit_sync::probe(winit.renderer()),
                 Backend::Drm(drm) => crate::explicit_sync::probe(drm.renderer()),
             });
+            // Opt-in, and only where a client's buffer can be flipped async
+            // (#2660).
+            #[cfg(feature = "drm")]
+            if let Backend::Drm(drm) = &backend {
+                state.enable_tearing_control(crate::tearing_control::TearingSupport::from_env(
+                    drm.async_page_flips(),
+                ));
+            }
         }
         // On software GL the shell draws with cairo. Telling it here saves
         // it a GL context of its own made only to read GL_RENDERER, which
@@ -8766,8 +8774,12 @@ impl Runtime {
     #[cfg(feature = "drm")]
     fn page_flipped(&mut self, flip: crate::drm::PageFlip) {
         use smithay::utils::Monotonic;
-        let (time, flags) =
-            crate::frame_timing::flip_presentation(flip.time, self.state.presentation_now());
+        let tearing = flip.flip.as_ref().is_some_and(|flip| flip.tearing);
+        let (time, flags) = crate::frame_timing::flip_presentation(
+            flip.time,
+            self.state.presentation_now(),
+            tearing,
+        );
         let mut callbacks = None;
         if let Some(mut queued) = flip.flip {
             queued.feedback.presented::<_, Monotonic>(
@@ -10598,6 +10610,7 @@ impl Runtime {
                         crate::frame_timing::QueuedFlip {
                             feedback,
                             callbacks,
+                            tearing: false,
                         }
                     };
                     // Before the frame is tested or queued: its commit
@@ -10636,23 +10649,33 @@ impl Runtime {
                         let cost = FrameCost::scanned_out(client.index, &elements.owners, size);
                         let format = client.format;
                         let flip = take_flip(&out.output);
-                        if let Err(e) = out.surface_mut().queue_framebuffer(
+                        let wanted = crate::drm::async_flip::choose(
+                            self.state.protocols.tearing_control.is_some(),
+                            crate::tearing_control::hint_of_element(&mine, &client.element),
+                        );
+                        let used = match crate::drm::async_flip::queue(
+                            out.surface_mut(),
+                            wanted,
                             client.fb,
-                            Box::new(client.buffer),
+                            client.buffer,
                             flip,
                         ) {
-                            // Composite from here on.
-                            if let Some(direct) = &mut out.direct_scanout {
-                                direct.refuse(format, &e.to_string());
+                            Ok(used) => used,
+                            Err(e) => {
+                                // Composite from here on.
+                                if let Some(direct) = &mut out.direct_scanout {
+                                    direct.refuse(format, &e);
+                                }
+                                out.vrr_commit_failed(&e);
+                                out.last_frame = None;
+                                out.damage_tracker = None;
+                                owed = true;
+                                continue;
                             }
-                            out.vrr_commit_failed(&e.to_string());
-                            out.last_frame = None;
-                            out.damage_tracker = None;
-                            owed = true;
-                            continue;
-                        }
+                        };
                         if let Some(direct) = &mut out.direct_scanout {
                             direct.queued(true);
+                            direct.flipped(wanted, used);
                         }
                         if let Some(vrr) = &mut out.vrr {
                             vrr.queued();

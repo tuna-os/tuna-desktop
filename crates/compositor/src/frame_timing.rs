@@ -117,12 +117,18 @@ pub fn idle_lookahead(refresh: Duration, varies: bool) -> Duration {
 /// kernel's vblank timestamp (hardware clock) when it gave one on
 /// CLOCK_MONOTONIC, else the compositor's clock at completion,
 /// without claiming a hardware clock.
+///
+/// An async flip (`tearing`, #2660) is no vsync'd one. The kernel stamps its
+/// event with the last vblank, before the flip, so the time is the
+/// compositor's clock at completion.
 pub fn flip_presentation(
     kernel_time: Option<Duration>,
     now: Time<Monotonic>,
+    tearing: bool,
 ) -> (Time<Monotonic>, wp_presentation_feedback::Kind) {
     use wp_presentation_feedback::Kind;
     match kernel_time {
+        _ if tearing => (now, Kind::HwCompletion),
         Some(time) => (
             Time::from(time),
             Kind::Vsync | Kind::HwClock | Kind::HwCompletion,
@@ -196,6 +202,8 @@ pub struct QueuedFlip {
     pub feedback: OutputPresentationFeedback,
     /// Frame callbacks of those surfaces, sent after `feedback.presented`.
     pub callbacks: OutputFrameCallbacks,
+    /// Flipped without waiting for a vblank (#2660).
+    pub tearing: bool,
 }
 
 impl QueuedFlip {
@@ -632,6 +640,44 @@ pub fn pace_early_flip_interval(
     (flips_at_once, due)
 }
 
+/// When an output's last page flip completed.
+#[derive(Debug, Default)]
+pub struct LastFlip {
+    at: Option<std::time::Instant>,
+    /// The kernel's vblank timestamp.
+    kernel: Option<Duration>,
+}
+
+impl LastFlip {
+    /// A flip completed at `flipped`, `kernel` by the kernel's clock: the
+    /// interval since the last one, for [`pace_early_flip_interval`]. An
+    /// async flip (`tearing`, #2660) has none, and neither has the flip
+    /// after it: it completes early by design, which says nothing of whether
+    /// the device waits for vblanks.
+    pub fn completed(
+        &mut self,
+        flipped: std::time::Instant,
+        kernel: Option<Duration>,
+        tearing: bool,
+    ) -> Option<Duration> {
+        if tearing {
+            *self = Self::default();
+            return None;
+        }
+        let last = std::mem::replace(
+            self,
+            Self {
+                at: Some(flipped),
+                kernel,
+            },
+        );
+        match (last.kernel, kernel) {
+            (Some(last), Some(now)) => now.checked_sub(last),
+            _ => last.at.and_then(|at| flipped.checked_duration_since(at)),
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     #[test]
@@ -641,6 +687,34 @@ mod tests {
         assert_eq!(flip_refresh(refresh, true), Refresh::Variable(refresh));
         assert_eq!(idle_lookahead(refresh, false), refresh);
         assert_eq!(idle_lookahead(refresh, true), Duration::ZERO);
+    }
+
+    #[test]
+    fn async_flips_are_not_taken_for_a_device_without_vblanks() {
+        use std::time::Instant;
+        let t0 = Instant::now();
+        let ms = Duration::from_millis;
+        let kernel = |after: u64| Some(ms(5000 + after));
+        let mut last = LastFlip::default();
+        assert_eq!(last.completed(t0, kernel(0), false), None);
+        assert_eq!(
+            last.completed(t0 + ms(17), kernel(16), false),
+            Some(ms(16)),
+            "the kernel's clock"
+        );
+        // A game's async flips, then a vblank-paced one right behind.
+        for after in [18, 20, 22] {
+            let interval = last.completed(t0 + ms(after), kernel(16), true);
+            assert_eq!(interval, None);
+            assert_eq!(
+                pace_early_flip_interval(interval, t0, Some(t0), DEFAULT_REFRESH, false),
+                (false, None),
+                "never capped"
+            );
+        }
+        assert_eq!(last.completed(t0 + ms(33), kernel(32), false), None);
+        assert_eq!(last.completed(t0 + ms(49), None, false), Some(ms(16)));
+        assert_eq!(last.completed(t0 + ms(65), kernel(64), false), Some(ms(16)));
     }
 
     #[test]
@@ -805,15 +879,25 @@ mod tests {
     fn a_kernel_vblank_time_is_reported_as_the_hardware_clock() {
         let now = Time::<Monotonic>::from(Duration::from_secs(500));
         let vblank = Duration::new(499, 999_000_000);
-        let (time, flags) = flip_presentation(Some(vblank), now);
+        let (time, flags) = flip_presentation(Some(vblank), now, false);
         assert_eq!(Duration::from(time), vblank, "the kernel's time, not ours");
         assert_eq!(flags, Kind::Vsync | Kind::HwClock | Kind::HwCompletion);
     }
 
     #[test]
+    fn an_async_flip_claims_neither_vsync_nor_the_vblanks_time() {
+        let now = Time::<Monotonic>::from(Duration::from_secs(500));
+        for vblank in [Some(Duration::new(499, 999_000_000)), None] {
+            let (time, flags) = flip_presentation(vblank, now, true);
+            assert_eq!(Duration::from(time), Duration::from_secs(500));
+            assert_eq!(flags, Kind::HwCompletion);
+        }
+    }
+
+    #[test]
     fn without_a_monotonic_vblank_time_no_hardware_clock_is_claimed() {
         let now = Time::<Monotonic>::from(Duration::from_secs(500));
-        let (time, flags) = flip_presentation(None, now);
+        let (time, flags) = flip_presentation(None, now, false);
         assert_eq!(Duration::from(time), Duration::from_secs(500));
         assert!(!flags.contains(Kind::HwClock));
         assert_eq!(flags, Kind::Vsync | Kind::HwCompletion);

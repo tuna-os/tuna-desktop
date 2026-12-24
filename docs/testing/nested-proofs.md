@@ -553,6 +553,15 @@ vkms does report support, the gate requires VRR on while the window is
 fullscreen and off afterwards. When VRR goes on and off is unit-tested
 (`crates/compositor/src/drm/vrr.rs`); VRR itself needs a physical monitor.
 
+`D-TEARING-CONTROL` (P-SY-09, #2660) checks the same session, which also sets
+`TUNA_TEARING_CONTROL=1`. `scripts/lib/drm_async_flip.py` asks the kernel for
+the card's async page flip capabilities. vkms has none, so the client must
+not have been offered `wp_tearing_control_manager_v1`, and the state file must
+count none of its direct frames as flipped async. If vkms ever gains async
+page flips the gate fails, to be extended. Tearing itself needs a physical
+GPU: there the same client asks for async flips, and `async_frames` and
+`async_refused` under `direct_scanout` in the state file count them.
+
 `D-OVERVIEW-EXIT` starts a session in the overview, as a GDM login does,
 and presses Escape once on an emulated USB keyboard
 (`scripts/lib/tuna-uinput-keyboard.py`, `tap KEY...` on stdin). After
