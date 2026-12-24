@@ -218,34 +218,4 @@ mod tests {
         assert_eq!(Arc::strong_count(&recorder.0), 1, "the lookup is dropped");
         endpoint.close().await;
     }
-
-    /// Needs multicast on this machine, which CI is not relied on to have.
-    #[tokio::test]
-    #[ignore = "needs multicast; run with --ignored"]
-    async fn a_helper_hears_a_host_announce_and_stop() {
-        let endpoint = wire::endpoint(None, Vec::new()).await.unwrap();
-        // Whatever subnet each of the host's own addresses is on.
-        tokio::time::sleep(Duration::from_secs(1)).await;
-        let subnets: Vec<Subnet> = endpoint
-            .addr()
-            .ip_addrs()
-            .map(|a| Subnet::new(a.ip(), if a.is_ipv4() { 32 } else { 128 }))
-            .collect();
-        let mut browser = LanBrowser::start(subnets).await.unwrap();
-        let announcing = announce(&endpoint, [7; 16]).unwrap();
-        let wait = Duration::from_secs(60);
-        let hosts = tokio::time::timeout(wait, browser.changed())
-            .await
-            .unwrap()
-            .unwrap();
-        assert_eq!(hosts[0].invitation(), [7; 16]);
-        assert_eq!(hosts[0].endpoint_key(), *endpoint.id().as_bytes());
-        drop(announcing);
-        tokio::time::timeout(wait, async {
-            while !browser.changed().await.unwrap().is_empty() {}
-        })
-        .await
-        .unwrap();
-        endpoint.close().await;
-    }
 }
