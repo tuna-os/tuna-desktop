@@ -1005,8 +1005,11 @@ class Selection(unittest.TestCase):
     def test_assist_runs_the_lane_that_proves_its_contract(self):
         # #1825: G-ASSIST-* run in desktop-proofs; nothing installs the
         # library, so no other lane sees it.
+        # G-ASSIST-LAN-* (ADR 0023 step 3a) run there too.
         for path in ("crates/assist/src/invitation.rs",
-                     "crates/assist/tests/contract.rs"):
+                     "crates/assist/tests/contract.rs",
+                     "crates/assisted/src/host.rs",
+                     "crates/assisted/tests/contract.rs"):
             for run in range(len(m.ROTATION)):
                 with self.subTest(path=path, run=run):
                     self.assertIn('desktop-proofs', pr(path, run=run))

@@ -2037,6 +2037,44 @@ jobs:
             cat "$RUNNER_TEMP/assist/test.log"
             exit 1
           fi
+      # LAN pairing over that handshake (#1825, ADR 0023 step 3a): a library
+      # on loopback. It proves nothing about what reaches a network.
+      - name: Verify attended-help pairing over the LAN transport
+        if: ${{ !cancelled() && steps.desktop-deps.outcome == 'success' }}
+        env:
+          CARGO_TARGET_DIR: ${{ github.workspace }}/target/ci-grid/fixed
+        run: |
+          mkdir -p "$RUNNER_TEMP/assist"
+          if cargo test --locked -p tuna-assisted --test contract -- --exact \
+            two_endpoints_pair_and_each_gets_the_others_identity_key \
+            a_wrong_code_does_not_pair_and_spends_an_attempt \
+            each_run_has_a_new_helper_endpoint_key_and_each_invitation_a_new_host_key \
+            message_one_sent_as_early_data_is_not_read \
+            an_oversized_message_is_refused_before_it_is_read \
+            connections_that_send_nothing_are_capped_and_time_out \
+            a_stalled_run_times_out \
+            the_third_concurrent_run_is_refused > "$RUNNER_TEMP/assist/lan.log" 2>&1 \
+            && grep -q '^test result: ok. 8 passed' "$RUNNER_TEMP/assist/lan.log" \
+            && cargo test --locked -p tuna-assisted --test discovery -- --exact \
+            relay_urls_and_addresses_outside_the_local_subnets_are_dropped \
+            an_empty_or_boundless_subnet_admits_nothing \
+            the_hosts_and_their_addresses_are_capped \
+            a_host_with_no_local_address_is_not_listed \
+            the_label_comes_from_the_invitation_and_the_endpoint_key \
+            one_identifier_with_two_endpoint_keys_is_warned_about_and_not_chosen \
+            a_full_list_still_warns_about_a_second_endpoint_key > "$RUNNER_TEMP/assist/discovery.log" 2>&1 \
+            && grep -q '^test result: ok. 7 passed' "$RUNNER_TEMP/assist/discovery.log"; then
+            cat "$RUNNER_TEMP/assist/lan.log" "$RUNNER_TEMP/assist/discovery.log"
+            printf '%s\n' 'G-ASSIST-LAN-PAIR pass Over loopback with direct addresses, two endpoints pair and each gets the identity key of the other' >> "$RUNNER_TEMP/assist/assertions.txt"
+            printf '%s\n' 'G-ASSIST-LAN-WRONG-CODE pass A wrong code does not pair and spends an attempt, and five end the invitation' >> "$RUNNER_TEMP/assist/assertions.txt"
+            printf '%s\n' 'G-ASSIST-LAN-EARLY-DATA pass Message 1 sent as early data on a handshake that cannot complete is not read, and starts no run' >> "$RUNNER_TEMP/assist/assertions.txt"
+            printf '%s\n' 'G-ASSIST-LAN-LIMITS pass An over-long message is refused from its length, a stalled run times out, a third concurrent run and a fifth silent connection are refused' >> "$RUNNER_TEMP/assist/assertions.txt"
+            printf '%s\n' 'G-ASSIST-LAN-KEYS pass Each run has a new helper endpoint key, and each invitation a new host endpoint key' >> "$RUNNER_TEMP/assist/assertions.txt"
+            printf '%s\n' 'G-ASSIST-LAN-FILTER pass Relay URLs and addresses outside the local subnets are dropped, the host list is capped, and a second endpoint key for one invitation is warned about' >> "$RUNNER_TEMP/assist/assertions.txt"
+          else
+            cat "$RUNNER_TEMP"/assist/lan.log "$RUNNER_TEMP"/assist/discovery.log
+            exit 1
+          fi
       - uses: actions/upload-artifact@v7.0.2
         if: always()
         with:
