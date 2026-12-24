@@ -99,9 +99,19 @@ the thread's boundary runs.
   (`TUNA_PROOF_STALL_FILE`) and `D-CURSOR-STALL`. Before the thread moved the
   plane, a control gate in its place showed the plane frozen in the same
   measurement.
-- (d) On by default, once the performance, pointer and lock lanes show no
-  regression and the cursor stays responsive on a physical device under
-  memory pressure.
+- (d) On by default, once the steps before it are done:
+  - Done: on vkms the input thread honours pointer locks and the lock screen
+    during a main-loop stall (`D-CURSOR-CONSTRAINED`).
+  - Open:
+    - (i) Decide on plane support at output scales other than 1, and
+      preferably add it. A scaled laptop panel still gets the composited
+      cursor, which still freezes in a stall. This comes before (iii): on a
+      scaled panel the physical check would only exercise the fallback.
+    - (ii) No regression in the performance and pointer lanes with the flag
+      on.
+    - (iii) The cursor stays responsive on a physical device under memory
+      pressure.
+    - (iv) Turn the default on.
 
 ## Amendment (2026-12-23): the thread boundary
 
@@ -222,6 +232,11 @@ As built in the first part of (b2):
 - `D-CURSOR-STALL` in the same session: with the main loop held for 3 s the
   kernel's plane follows injected motion exactly, and the pointer and the
   plane are at that same position afterwards.
+- `D-CURSOR-CONSTRAINED`, last in that session: in the same stall the
+  kernel's plane holds its exact position under a client's pointer lock,
+  follows the motion once the lock is gone, and has no framebuffer on the
+  lock screen. The `drm-smoke` lane, which runs this gate and `D-CURSOR-STALL`
+  on vkms, passed in CI run 51576077466 on commit 99349b464.
 - Unit tests in `crates/compositor/src/drm/cursor_plane.rs` and
   `cursor_thread.rs`, on a kernel double: the plane follows while the main
   side does nothing, a main loop that is behind does not pull it back, edges,
@@ -255,4 +270,5 @@ As built in the first part of (b2):
 - `D-INPUT-THREAD` in `scripts/tuna-drm-smoke`: with the flag a `tuna-input`
   thread exists, and a live mouse key, an unplug and a replug reach libinput
   and its readback through it. Without the flag there is no such thread.
-- Open: (d), including the check on a physical device under memory pressure.
+- Open: (d) (i) to (iv), including the check on a physical device under memory
+  pressure.
