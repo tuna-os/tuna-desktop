@@ -1930,31 +1930,100 @@ pass G-SEARCH-ACTIVATE "clicking a provider result activates it and closes the o
 # The providers are loaded again when their settings change
 # (remoteSearch.js `_reloadRemoteProviders`), as for a store such as
 # Bazaar switched on in Settings or installed after login.
+
+# Search for "report" and dump the results: GATE DUMP [FILTER [SHOT]]. With
+# a jq FILTER, dump again until it holds, for at most 10 s; the caller's own
+# check then reads the last dump. SHOT names a screenshot.
 provider_reload_search() {
     xdotool key Super_L
-    cstate '.overview_open' "overview" || fail G-SEARCH-PROVIDER-RELOAD "overview did not reopen"
+    cstate '.overview_open' "overview" || fail "$1" "overview did not reopen"
     sleep 1
     xdotool type --delay 40 "report"
+    cstate '.overview_search' "search view" || fail "$1" "the overview did not search"
     sleep 1.5
-    "$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-shell-gtk "$ARTIFACTS/$1.json" 20 ||
-        fail G-SEARCH-PROVIDER-RELOAD "accessibility dump failed"
+    if [ -n "${3:-}" ]; then
+        a11y_until "$ARTIFACTS/$2.json" "$3" 10 || true
+    else
+        "$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-shell-gtk "$ARTIFACTS/$2.json" 20 ||
+            fail "$1" "accessibility dump failed"
+    fi
+    if [ -n "${4:-}" ]; then scrot "$ARTIFACTS/$4" >/dev/null; fi
     xdotool key Escape
     if ! cstate '.overview_open | not' "closed" 3; then
         xdotool key Escape
-        cstate '.overview_open | not' "closed" || fail G-SEARCH-PROVIDER-RELOAD "overview would not close"
+        cstate '.overview_open | not' "closed" || fail "$1" "overview would not close"
     fi
 }
 tuna_gsettings_set org.gnome.desktop.search-providers disabled "['tuna-probe.desktop']"
 sleep 1
-provider_reload_search a11y-provider-off
+provider_reload_search G-SEARCH-PROVIDER-RELOAD a11y-provider-off
 hidden "$ARTIFACTS/a11y-provider-off.json" "Quarterly Report.odt" ||
     fail G-SEARCH-PROVIDER-RELOAD "the provider still answered after it was switched off"
 tuna_gsettings_reset org.gnome.desktop.search-providers disabled
 sleep 1
-provider_reload_search a11y-provider-on
+provider_reload_search G-SEARCH-PROVIDER-RELOAD a11y-provider-on
 showing "$ARTIFACTS/a11y-provider-on.json" "Quarterly Report.odt" ||
     fail G-SEARCH-PROVIDER-RELOAD "the provider did not come back when switched on"
 pass G-SEARCH-PROVIDER-RELOAD "search providers follow org.gnome.desktop.search-providers without a restart"
+
+# The other three keys GNOME Settings writes, live (remoteSearch.js
+# `loadRemoteSearchProviders`). The second provider is DefaultDisabled, and
+# by default providers are listed by desktop id: tuna-probe, tuna-x-probe.
+
+# Whether result $2 is drawn wholly above result $3 in the dump $1.
+provider_result_above() {
+    jq -e --arg above "$2" --arg below "$3" '
+        def row($n): [.[] | select(.showing and .name == $n and (.role == "button" or .role == "push button"))
+            | .bounds | select(. != null and .[3] > 0)][0];
+        row($above) as $a | row($below) as $b |
+        $a != null and $b != null and $a[1] + $a[3] <= $b[1]' "$1" >/dev/null
+}
+PROVIDER_ONE="Quarterly Report.odt"
+PROVIDER_TWO="Second Report.odt"
+provider_one_shows='any(.[]; .showing and .name == "Quarterly Report.odt")'
+provider_both_show="$provider_one_shows"' and any(.[]; .showing and .name == "Second Report.odt")'
+provider_settings_default() {
+    provider_reload_search G-SEARCH-PROVIDER-SETTINGS "$1" "$provider_one_shows"
+    showing "$ARTIFACTS/$1.json" "$PROVIDER_ONE" ||
+        fail G-SEARCH-PROVIDER-SETTINGS "$2: the first provider's result is not listed"
+    hidden "$ARTIFACTS/$1.json" "$PROVIDER_TWO" ||
+        fail G-SEARCH-PROVIDER-SETTINGS "$2: a DefaultDisabled provider answered"
+}
+# DUMP ABOVE BELOW WHEN [SHOT]: both results, in that order.
+provider_settings_order() {
+    provider_reload_search G-SEARCH-PROVIDER-SETTINGS "$1" "$provider_both_show" "${5:-}"
+    for provider_result in "$PROVIDER_ONE" "$PROVIDER_TWO"; do
+        showing "$ARTIFACTS/$1.json" "$provider_result" ||
+            fail G-SEARCH-PROVIDER-SETTINGS "$4: $provider_result is not listed"
+    done
+    provider_result_above "$ARTIFACTS/$1.json" "$2" "$3" ||
+        fail G-SEARCH-PROVIDER-SETTINGS "$4: $2 is not above $3"
+}
+grep -q ready "$ARTIFACTS/provider-two.log" ||
+    fail G-SEARCH-PROVIDER-SETTINGS "the second provider did not start"
+provider_settings_default a11y-provider-defaults "with default settings"
+tuna_gsettings_set org.gnome.desktop.search-providers enabled "['tuna-x-probe.desktop']"
+sleep 1
+provider_settings_order a11y-provider-enabled "$PROVIDER_ONE" "$PROVIDER_TWO" "with enabled set"
+tuna_gsettings_set org.gnome.desktop.search-providers sort-order "['tuna-x-probe.desktop']"
+sleep 1
+provider_settings_order a11y-provider-sorted "$PROVIDER_TWO" "$PROVIDER_ONE" "with sort-order set" 10c-search-provider-order.png
+tuna_gsettings_set org.gnome.desktop.search-providers disable-external true
+sleep 1
+provider_reload_search G-SEARCH-PROVIDER-SETTINGS a11y-provider-external-off
+for provider_result in "$PROVIDER_ONE" "$PROVIDER_TWO"; do
+    hidden "$ARTIFACTS/a11y-provider-external-off.json" "$provider_result" ||
+        fail G-SEARCH-PROVIDER-SETTINGS "with disable-external set: $provider_result is still listed"
+done
+tuna_gsettings_reset org.gnome.desktop.search-providers disable-external
+sleep 1
+provider_settings_order a11y-provider-external-on "$PROVIDER_TWO" "$PROVIDER_ONE" "with disable-external reset"
+for provider_key in enabled sort-order disable-external; do
+    tuna_gsettings_reset org.gnome.desktop.search-providers "$provider_key"
+done
+sleep 1
+provider_settings_default a11y-provider-reset "after resetting every key"
+pass G-SEARCH-PROVIDER-SETTINGS "enabled, sort-order and disable-external change the overview's provider results without a restart"
 
 xdotool key Super_L
 cstate '.overview_open' "overview" || fail G-OV-APPGRID "overview did not reopen"

@@ -260,11 +260,57 @@ class TimerShim(unittest.TestCase):
         self.assertEqual(log["ticks"], 2)
         self.assertEqual([os.path.basename(path) for path in log["intercepted"]], ["gsd-housekeeping"])
 
-    def test_the_image_builds_and_ships_the_shim_in_the_test_layer_only(self):
-        source = (LANE / "Containerfile").read_text()
-        self.assertIn("COPY packaging/marlin/vm-lane/tuna-vm-retention-tick.c /build/tuna-vm-retention-tick.c", source)
-        self.assertIn("/usr/libexec/tuna-vm-retention-tick.so /usr/libexec/tuna-vm-retention-tick.so", source)
+    def test_both_fixtures_build_and_install_the_shim_in_the_test_layer_only(self):
+        for name in ("Containerfile", "Containerfile.published"):
+            with self.subTest(fixture=name):
+                builder, final = re.split(r"(?m)^FROM \$\{BASE_IMAGE\}$", (LANE / name).read_text())
+                self.assertIn("COPY packaging/marlin/vm-lane/tuna-vm-retention-tick.c "
+                              "/build/tuna-vm-retention-tick.c\n", builder)
+                self.assertIn("COPY --from=constraint-builder /usr/libexec/tuna-vm-retention-tick.so "
+                              "/usr/libexec/tuna-vm-retention-tick.so\n", final)
         self.assertNotIn("retention-tick", (ROOT / "packaging/marlin/Containerfile").read_text())
+
+
+class LaneRouting(unittest.TestCase):
+    """Which image runs which privacy gate, from scripts/tuna-vm-lane's own
+    statements (#356): the published image does not ship USBGuard, so only
+    V-USB-PROTECTION is left out there."""
+
+    LANE = ROOT / "scripts/tuna-vm-lane"
+
+    def function(self, name):
+        return next(node for node in ast.parse(self.LANE.read_text()).body
+                    if isinstance(node, ast.FunctionDef) and node.name == name)
+
+    def execute(self, body, scope):
+        exec(compile(ast.Module(body=body, type_ignores=[]), str(self.LANE), "exec"), scope)
+
+    def test_the_published_lifecycle_runs_retention_without_usb_protection(self):
+        body = self.function("run_lifecycle").body
+        wake = next(i for i, node in enumerate(body)
+                    if isinstance(node, ast.Expr) and "prove_unlock_wake" in ast.dump(node))
+        faillock = next(i for i, node in enumerate(body)
+                        if isinstance(node, ast.Assign) and "wrong_refusals" in ast.dump(node))
+        for published, expected in ((True, ["retention"]), (False, ["usb-protection", "retention"])):
+            ran = []
+            scope = dict.fromkeys(("qmp", "agent", "evidence", "record", "password_unlock", "usb_bus_from_qtree"))
+            with self.subTest(published=published), \
+                    patch("vm_usb_protection.run", lambda *args: ran.append("usb-protection")), \
+                    patch("vm_retention.run", lambda *args: ran.append("retention")):
+                self.execute(body[wake + 1:faillock], scope | {"published": published})
+                self.assertEqual(ran, expected)
+
+    def test_both_images_fail_the_gates_a_lifecycle_never_reached(self):
+        defaults = next(node for node in ast.walk(self.function("main"))
+                        if isinstance(node, ast.If) and ast.unparse(node.test) == "a.tour"
+                        and "never reached the end-session gates" in ast.dump(node))
+        for published in (True, False):
+            with self.subTest(published=published):
+                results = {}
+                self.execute([defaults], {"a": SimpleNamespace(tour=True, published=published), "results": results,
+                                          "CONFIRMED_POWER_GATES": ("V-RESTART", "V-POWER-OFF")})
+                for name in (gate.GATE, gate.PERSIST_GATE):
+                    self.assertFalse(results[name][0])
 
 
 def guest(*names, **scope):

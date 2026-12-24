@@ -1,17 +1,21 @@
 #!/usr/bin/python3
 """A GNOME Shell search provider for overview proofs (#57).
 
-Usage: tuna-search-provider-stub.py MARKER
+Usage: tuna-search-provider-stub.py MARKER [BUS_NAME OBJECT_PATH TITLE]
 
 Serves org.gnome.Shell.SearchProvider2 as org.tuna.ProbeSearch on the
 session bus. Terms that include "report" find one document; activating
 it (or launching the search) writes "<method> <id> <terms>" to MARKER.
+BUS_NAME, OBJECT_PATH and TITLE give a second provider its own identity
+and document.
 """
 import sys
 
 from gi.repository import Gio, GLib
 
 MARKER = sys.argv[1]
+BUS_NAME, OBJECT_PATH, TITLE = sys.argv[2:] or (
+    "org.tuna.ProbeSearch", "/org/tuna/ProbeSearch", "Quarterly Report.odt")
 XML = """
 <node><interface name="org.gnome.Shell.SearchProvider2">
   <method name="GetInitialResultSet">
@@ -28,7 +32,7 @@ XML = """
     <arg type="as" direction="in"/><arg type="u" direction="in"/></method>
 </interface></node>
 """
-DOCS = {"doc-1": ("Quarterly Report.odt", "~/Documents/Work")}
+DOCS = {"doc-1": (TITLE, "~/Documents/Work")}
 
 
 def hits(terms):
@@ -59,13 +63,13 @@ def method_call(conn, sender, path, iface, method, params, invocation):
 
 def on_bus(conn, name):
     info = Gio.DBusNodeInfo.new_for_xml(XML).interfaces[0]
-    conn.register_object("/org/tuna/ProbeSearch", info, method_call, None, None)
+    conn.register_object(OBJECT_PATH, info, method_call, None, None)
 
 
 def on_name(conn, name):
     print("tuna-search-provider-stub: ready", flush=True)
 
 
-Gio.bus_own_name(Gio.BusType.SESSION, "org.tuna.ProbeSearch",
+Gio.bus_own_name(Gio.BusType.SESSION, BUS_NAME,
                  Gio.BusNameOwnerFlags.NONE, on_bus, on_name, None)
 GLib.MainLoop().run()
