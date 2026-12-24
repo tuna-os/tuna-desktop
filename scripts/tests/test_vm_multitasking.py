@@ -30,6 +30,8 @@ class Agent:
     def run(self, action, *args, timeout=30):
         assert action == "wm-multitasking", action
         if args[0] == "set":
+            if self.fault == "count not restorable" and args[1:] == ("num-workspaces", DEFAULTS["num-workspaces"]):
+                return {"gates_error": "ValueError: invalid"}
             if self.fault == "set refused":
                 return {"gates_error": "ValueError: invalid"}
             self.values[args[1]] = args[2]
@@ -85,6 +87,12 @@ class Persist(unittest.TestCase):
                 _, passed, detail, _ = self.drive(fault)
                 self.assertFalse(passed)
                 self.assertIn(message, detail)
+
+    def test_one_refused_setting_does_not_stop_the_others_being_restored(self):
+        agent, passed, detail, _ = self.drive("count not restorable")
+        self.assertFalse(passed)
+        self.assertIn("ValueError: invalid", detail)
+        self.assertEqual(agent.values, {**DEFAULTS, "num-workspaces": "3"})
 
     def test_a_restart_never_reached_is_no_pass(self):
         _, passed, detail, _ = self.drive(reached=False)

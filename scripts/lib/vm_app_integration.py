@@ -3347,30 +3347,36 @@ class Lane:
         window on each of two outputs. The restart half is V-WORKSPACES-PERSIST."""
         failures, evidence, original = [], {}, None
         self.settings_key = secrets.token_hex(8)
+        # A QMP error reply and a failed reconnect are plain RuntimeErrors.
+        errors = (RuntimeError, KeyError, TypeError, ValueError, IndexError, OSError, StopIteration,
+                  subprocess.SubprocessError)
         try:
             original = evidence["original"] = applied_values(self.multitasking())
             scene, second = self.plug_second(evidence)
             self.workspaces_settings(second, stage_extents(scene), evidence)
-        except (AppError, KeyError, TypeError, ValueError, OSError, StopIteration) as error:
+        except errors as error:
             failures.append(f"{type(error).__name__}: {error}")
             try:
                 evidence["failure_scene"] = self.multitasking()
                 self.frame("workspaces-settings-failure.png")
-            except (AppError, RuntimeError, OSError) as diagnostic:
-                evidence["failure_scene"] = str(diagnostic)
-
-        def restore():
-            for name, value in (original or {}).items():
-                self.app("wm-multitasking", "set", name, value)
+            except errors as diagnostic:
+                evidence["failure_diagnostic"] = f"{type(diagnostic).__name__}: {diagnostic}"
+        finally:
+            # One step each, so a failed one skips none of the others.
+            steps = [lambda: self.app("wm-settings", "close", self.settings_key),
+                     lambda: self.app("gates-stop", self.settings_key),
+                     *(lambda n=name, v=value: self.app("wm-multitasking", "set", n, v)
+                       for name, value in (original or {}).items())]
             if original:
-                self.multitasking_wait(lambda s: value_problems({"scene": s}, original), "the original settings")
-        for step in (lambda: self.app("wm-settings", "close", self.settings_key),
-                     lambda: self.app("gates-stop", self.settings_key), restore, lambda: self.restore_display(None)):
-            try:
-                step()
-            except (AppError, KeyError, TypeError, OSError, subprocess.SubprocessError) as error:
-                failures.append(f"cleanup: {type(error).__name__}: {error}")
-        self.save("workspaces-settings.json", evidence)
+                steps.append(lambda: self.multitasking_wait(
+                    lambda s: value_problems({"scene": s}, original), "the original settings"))
+            steps.append(lambda: self.restore_display(None))
+            for step in steps:
+                try:
+                    step()
+                except errors as error:
+                    failures.append(f"cleanup: {type(error).__name__}: {error}")
+            self.save("workspaces-settings.json", evidence)
         return failures
 
     # ---- V-SCALE-MIXED ---------------------------------------------------

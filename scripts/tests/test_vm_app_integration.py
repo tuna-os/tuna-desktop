@@ -1292,9 +1292,11 @@ class MultitaskingGuest(PickerGuest):
 
 class WorkspacesSettings(unittest.TestCase):
     """V-WORKSPACES-SETTINGS (#337)."""
-    def drive(self, broken=None, **options):
+    def drive(self, broken=None, arrange=None, **options):
         guest = MultitaskingGuest(broken, **options)
         before = dict(guest.values)
+        if arrange:
+            arrange(guest)
         with tempfile.TemporaryDirectory() as out, \
                 mock.patch.object(app, 'time', Clock()), \
                 mock.patch.object(app.Lane, 'set_head',
@@ -1325,6 +1327,93 @@ class WorkspacesSettings(unittest.TestCase):
             with self.subTest(broken):
                 failures, _ = self.drive(broken)
                 self.assertIn(message, '; '.join(failures))
+
+
+    @staticmethod
+    def once(guest, name, error, when):
+        """`guest.name` raises `error` on its first call whose arguments `when` accepts."""
+        real, raised = getattr(guest, name), []
+
+        def call(*args, **kwargs):
+            if not raised and when(*args, **kwargs):
+                raised.append(True)
+                raise error
+            return real(*args, **kwargs)
+        setattr(guest, name, call)
+
+    def test_an_error_from_qemu_or_the_guest_fails_the_gate_and_puts_everything_back(self):
+        """drive() asserts the windows, the second output and the settings."""
+        for what, name, error, when in (
+                ('screendump', 'screendump', RuntimeError('screendump: error'), lambda **kw: kw['head'] == 1),
+                ('send-key', 'keys', RuntimeError('send-key: error'), lambda *names, **kw: names == ('ret',)),
+                ('input-send-event', 'cmd', RuntimeError('input-send-event: error'),
+                 lambda command, **kw: command == 'input-send-event' and bool(self.settings_are_open)),
+                ('evidence frame', 'frame', RuntimeError('screendump: error'), lambda path: True),
+                ('SetUIInfo hangs', 'plug', subprocess.TimeoutExpired('gdbus', 10), lambda connected: connected),
+                ('short reply', 'keys', IndexError('list index out of range'), lambda *names, **kw: names == ('ret',))):
+            with self.subTest(what):
+                def arrange(guest):
+                    self.settings_are_open = False
+                    real = guest.run
+
+                    def run(action, *args, **kwargs):
+                        self.settings_are_open |= action == 'wm-settings' and args[0] == 'open'
+                        return real(action, *args, **kwargs)
+                    guest.run = run
+                    self.once(guest, name, error, when)
+                failures, _ = self.drive(arrange=arrange)
+                self.assertIn(f'{type(error).__name__}: ', '; '.join(failures))
+
+    def test_a_failed_reconnect_in_cleanup_skips_no_later_step(self):
+        """The guest agent's call fails, and so does the connection replacing it."""
+        for action in ('wm-settings', 'gates-stop', 'wm-multitasking'):
+            with self.subTest(action):
+                guest = MultitaskingGuest()
+                before, real, state = dict(guest.values), guest.run, {'failed': False, 'refuse': False}
+
+                def run(name, *args, **kwargs):
+                    cleanup = {'wm-settings': ('close',), 'wm-multitasking': ('set',)}.get(name)
+                    if not state['failed'] and name == action and (cleanup is None or args[0] in cleanup):
+                        state.update(failed=True, refuse=True)
+                        real(name, *args, **kwargs)
+                        raise OSError('guest-exec timed out')
+                    return real(name, *args, **kwargs)
+
+                def connect():
+                    if state['refuse']:
+                        state['refuse'] = False
+                        raise RuntimeError('guest-sync: error')
+                    return guest
+                guest.run = run
+                with tempfile.TemporaryDirectory() as out, \
+                        mock.patch.object(app, 'time', Clock()), \
+                        mock.patch.object(app.Lane, 'set_head',
+                                          lambda lane, head, width, height, x=0, y=0: guest.plug(bool(width))):
+                    lane = app.Lane(guest, connect, out, None, 'unix:path=/unused')
+                    failures = lane.run_workspaces_settings()
+                    lane.close()
+                    self.assertTrue((Path(out) / 'app-integration/workspaces-settings.json').exists())
+                self.assertIn('cleanup: RuntimeError: guest-sync', '; '.join(failures))
+                self.assertEqual((guest.windows, guest.plugged, guest.values), ({}, False, before))
+
+    def test_one_refused_setting_does_not_stop_the_others_being_restored(self):
+        guest = MultitaskingGuest()
+        real = guest.run
+
+        def run(name, *args, **kwargs):
+            if name == 'wm-multitasking' and args[:2] == ('set', 'num-workspaces'):
+                return {'gates_error': 'ValueError: invalid'}
+            return real(name, *args, **kwargs)
+        guest.run = run
+        with tempfile.TemporaryDirectory() as out, \
+                mock.patch.object(app, 'time', Clock()), \
+                mock.patch.object(app.Lane, 'set_head',
+                                  lambda lane, head, width, height, x=0, y=0: guest.plug(bool(width))):
+            lane = app.Lane(guest, lambda: guest, out, None, 'unix:path=/unused')
+            failures = lane.run_workspaces_settings()
+            lane.close()
+        self.assertIn('cleanup: AppError: wm-multitasking: ValueError: invalid', '; '.join(failures))
+        self.assertEqual((guest.values['dynamic-workspaces'], guest.values['workspaces-only-on-primary']), (True, True))
 
 
 class TeardownGuest(PickerGuest):

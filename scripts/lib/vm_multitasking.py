@@ -141,8 +141,14 @@ class MultitaskingPersist:
             return False
 
     def _set(self, agent, values):
-        for name, value in values.items():
-            self._ask(agent, "set", name, value)
+        refused = []
+        for name, value in values.items():  # every key, whatever one of them does
+            try:
+                self._ask(agent, "set", name, value)
+            except (OSError, RuntimeError, ValueError) as error:
+                refused.append(error)
+        if refused:
+            raise refused[0]
         return self._observe(agent, values)
 
     def _store(self, agent):
