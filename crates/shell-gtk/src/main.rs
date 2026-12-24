@@ -158,6 +158,7 @@ mod i18n;
 mod ibus_lookup;
 mod ibus_panel;
 mod ibus_property_menu;
+mod idle_lock;
 mod image_types;
 mod input_sources;
 mod introspect_forward;
@@ -308,7 +309,6 @@ const STRIP_SCHEMA: &str = "org.tuna.shell.strip";
 const A11Y_INTERFACE_SCHEMA: &str = "org.gnome.desktop.a11y.interface";
 const NOTIFICATIONS_SCHEMA: &str = "org.gnome.desktop.notifications";
 const COLOR_SCHEMA: &str = "org.gnome.settings-daemon.plugins.color";
-const SESSION_SCHEMA: &str = "org.gnome.desktop.session";
 const SCREENSAVER_SCHEMA: &str = "org.gnome.desktop.screensaver";
 
 fn release_version() -> &'static str {
@@ -5541,69 +5541,13 @@ fn build(app: &adw::Application) {
         std::mem::forget(pointer);
     }
 
-    // GNOME's idle and lock settings drive the compositor's idle lock
-    // (#63): sent now and on every change.
     {
-        let session = settings(SESSION_SCHEMA);
-        let screensaver = settings(SCREENSAVER_SCHEMA);
-        let interface = settings(INTERFACE_SCHEMA);
-        let a11y = settings(A11Y_INTERFACE_SCHEMA);
-        let lockdown_settings = settings(lockdown::SCHEMA);
-        let send: Rc<dyn Fn()> = {
-            let (shell, session, screensaver, interface, a11y) = (
-                shell.clone(),
-                session.clone(),
-                screensaver.clone(),
-                interface.clone(),
-                a11y.clone(),
-            );
-            Rc::new(move || {
-                let idle = session
-                    .as_ref()
-                    .map(|s| s.uint("idle-delay"))
-                    .unwrap_or(300);
-                let (enabled, delay) = screensaver
-                    .as_ref()
-                    .map(|s| (s.boolean("lock-enabled"), s.uint("lock-delay")))
-                    .unwrap_or((true, 0));
-                // GNOME's idle shield is a fade: reduced motion keeps it,
-                // and the slow-down factor stretches it (screenShield.js).
-                let fade_ms =
-                    tuna_shell_control::gsettings::motion_policy(interface.as_ref(), a11y.as_ref())
-                        .adjust_ms(logic::IDLE_FADE_MS as f64)
-                        .round() as u64;
-                let ms = logic::idle_lock_ms(idle, enabled, delay, fade_ms);
-                // Administrative lockdown (#357): a disabled lock screen
-                // never locks on idle (the compositor backstops this
-                // mapping by denying `Lock` and idle engagement itself).
-                let ms = if lockdown::read().entry_visibility().lock_screen {
-                    ms
-                } else {
-                    0
-                };
-                if let Some(dir) = std::env::var_os("XDG_RUNTIME_DIR") {
-                    let dir = std::path::PathBuf::from(dir);
-                    let temporary = dir.join(".tuna-idle-blank.tmp");
-                    let policy = format!("{}\n{}\n", u64::from(idle) * 1000, fade_ms);
-                    if std::fs::write(&temporary, policy).is_ok() {
-                        let _ = std::fs::rename(temporary, dir.join("tuna-idle-blank"));
-                    }
-                }
-                if let Some(control) = shell.borrow_mut().control.as_mut() {
-                    let _ = control.set_idle_timeout(ms);
-                }
-            })
-        };
-        send();
-        for settings in [session, screensaver, interface, a11y, lockdown_settings]
-            .into_iter()
-            .flatten()
-        {
-            let send = send.clone();
-            settings.connect_changed(None, move |_, _| send());
-            // Keep the settings object (and its signal) alive.
-            std::mem::forget(settings);
-        }
+        let shell = shell.clone();
+        idle_lock::follow(move |ms| {
+            if let Some(control) = shell.borrow_mut().control.as_mut() {
+                let _ = control.set_idle_timeout(ms);
+            }
+        });
     }
 
     // PanelMenu.Button.vfunc_hide: a panel button hidden under its open

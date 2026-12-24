@@ -36,6 +36,7 @@ use crate::device_dialog::Devices;
 use crate::displays::{self, Sources};
 use crate::dock::{self, Dock, Overlap, Plan};
 use crate::extras::Extras;
+use crate::idle_lock;
 use crate::indicators::{self, Place, Status};
 use crate::input::Input;
 use crate::keynav;
@@ -55,6 +56,7 @@ use crate::programs::{self, Asked, Programs};
 use crate::prompts::Prompts;
 use crate::removable_media::RemovableMedia;
 use crate::run_completion::{command_completion, completion_dirs, completion_prefix};
+use crate::screensaver;
 use crate::services::{Ask, Services, brightness_level};
 use crate::session::{
     Answer, App, Battery, Cmd, Dialog, Level, LockView, Osd, PowerAction, Redraw, RunCommand, Same,
@@ -189,6 +191,11 @@ struct Core {
     tray: Option<Tray>,
     session_bus: Option<gio::DBusConnection>,
     end_session: Option<Rc<EndSession>>,
+    /// What the power menu could offer, if the administrator allows it.
+    power: Vec<PowerAction>,
+    lockdown: Option<gio::Settings>,
+    /// `org.gnome.ScreenSaver`, which other programs lock the session with.
+    screensaver: Option<Rc<screensaver::Service>>,
     /// The end-session dialog, and the seconds left of all it had.
     ending: Option<(Wanted, u32)>,
     /// The seconds left to keep a change of the displays.
@@ -334,6 +341,9 @@ fn run(
         tray: None,
         session_bus: None,
         end_session: None,
+        power: Vec::new(),
+        lockdown: settings("org.gnome.desktop.lockdown"),
+        screensaver: None,
         ending: None,
         displays: None,
         display_timer: None,
@@ -419,6 +429,19 @@ fn run(
         }
     });
     watch_input_settings(&core);
+    {
+        let core = core.clone();
+        idle_lock::follow(move |ms| {
+            // A setting the shell writes signals while the core is taken.
+            let core = core.clone();
+            glib::idle_add_local_once(move || {
+                if let Some(control) = core.borrow_mut().control.as_mut() {
+                    let _ = control.set_idle_timeout(ms);
+                }
+            });
+        });
+    }
+    start_screensaver(&core);
     crate::magnifier_sync::start_sync();
     crate::magnifier_sync::start_zoom_requests();
     crate::switcher::watch({
@@ -662,12 +685,17 @@ fn refresh(core: &Shared) {
         }
     }
     let c = &mut *core.borrow_mut();
+    if let (Some(screensaver), Some(control)) = (&c.screensaver, &c.control) {
+        let locked = (!control.needs_snapshot()).then(|| control.locked());
+        screensaver.sync(locked, control.lock_screen_shown());
+    }
     follow_dock(core, c);
     let settings = c.clock.as_ref().map(clock_settings).unwrap_or_default();
     c.session.twelve_hour = settings.twelve_hour;
     let now = jiff::ZonedDateTime::now().datetime();
     c.session.clock = c.session.dates.clock(&now, settings);
     c.launcher.write(&mut c.session);
+    follow_lockdown(c);
     let accent = c.interface.as_ref().filter(|s| has(s, "accent-color"));
     c.session.accent = crate::background::accent(
         &accent.map_or_else(Default::default, |s| s.string("accent-color")),
@@ -732,6 +760,8 @@ fn refresh(core: &Shared) {
     }
     c.session.on_banner &= c.session.banner.is_some();
     crate::a11y::read(&mut c.session);
+    show_dialogs(c);
+    // After the dialogs, for it has to know when one asks for a password.
     if let Some(input) = c.input.clone() {
         c.session.input = input.follow(&c.session, c.control.as_mut());
     }
@@ -762,6 +792,46 @@ fn refresh(core: &Shared) {
     if redraw != Redraw::Nothing {
         (c.sink)(Arc::new(c.session.clone()), redraw);
     }
+}
+
+/// What the administrator allows now, in the menus and in a dialog that is open.
+fn follow_lockdown(c: &mut Core) {
+    c.session.never_locks = boolean(&c.lockdown, "disable-lock-screen") == Some(true);
+    let kept = boolean(&c.lockdown, "disable-log-out") == Some(true);
+    let power = c.power.iter().copied();
+    c.session.power = power.filter(|a| power::offers(*a, kept)).collect();
+    let denied = |(w, _): &mut (Wanted, u32)| !power::offers(w.action, kept);
+    if c.ending.take_if(denied).is_some() {
+        c.end_session.iter().for_each(|e| e.answer(None));
+    }
+}
+
+/// Lets other programs lock the session and hear that it is, as GNOME's settings daemon does.
+fn start_screensaver(core: &Shared) {
+    let lock = {
+        let core = core.clone();
+        move || {
+            let c = &mut *core.borrow_mut();
+            if boolean(&c.lockdown, "disable-lock-screen") == Some(true) {
+                eprintln!("runa-tuna: lock refused by administrator policy");
+                return Err("lock screen disabled by administrator");
+            }
+            let control = c.control.as_mut().ok_or("compositor unavailable")?;
+            let asked = control.lock().map(drop);
+            asked.map_err(|_| "compositor refused the lock request")
+        }
+    };
+    let active = {
+        let core = core.clone();
+        move || {
+            core.borrow()
+                .control
+                .as_ref()
+                .is_some_and(ControlClient::lock_screen_shown)
+        }
+    };
+    let served = screensaver::start(Rc::new(lock), Rc::new(active));
+    core.borrow_mut().screensaver = Some(served);
 }
 
 /// Has the dock come or go.
@@ -1272,6 +1342,7 @@ fn watch_settings(core: &Shared) {
             &c.color,
             &c.notifications,
             &c.shell,
+            &c.lockdown,
             &c.tiles,
             &c.search,
         ]
@@ -1782,7 +1853,14 @@ fn execute(core: &Shared, cmd: Cmd) {
             c.session.shortcuts = None;
             Ok(())
         }
-        (Cmd::Lock, Some(control)) => control.lock().map(drop),
+        (Cmd::Lock, Some(control)) => {
+            if c.session.never_locks {
+                eprintln!("runa-tuna: lock refused by administrator policy");
+                Ok(())
+            } else {
+                control.lock().map(drop)
+            }
+        }
         (Cmd::Power(action), _) => {
             if let Some(bus) = c.session_bus.clone() {
                 glib::spawn_future_local(async move { power::ask(&bus, action).await });
@@ -2551,7 +2629,7 @@ fn join_session_bus(core: &Shared) {
             });
         }
         let offered = power::offered(&bus).await;
-        core.borrow_mut().session.power = offered;
+        core.borrow_mut().power = offered;
         core.borrow_mut().launcher.connect(&bus);
         core.borrow_mut().session_bus = Some(bus);
         refresh(&core);

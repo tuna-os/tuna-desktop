@@ -208,7 +208,7 @@ Who may call `org.gnome.Shell` is the GTK shell's own list, in the same file
 | `org.tuna.Shell.ClipboardHistory1` | The compositor's, with either shell. Runa asks the user once for each app |
 | `com.canonical.Unity.LauncherEntry`, IBus panel, extensions | Missing |
 | `org.gtk.MountOperationHandler` | Missing. It asks for passwords |
-| `org.gnome.ScreenSaver` | Missing. It locks the session |
+| `org.gnome.ScreenSaver`, which locks the session | The same code as the GTK shell |
 | `org.gnome.Shell.Screencast`, the portal for the camera and microphone switches | Missing. They are about consent to capture |
 
 ## Rules for new surfaces

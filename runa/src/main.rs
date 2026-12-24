@@ -36,6 +36,7 @@ mod shared {
     pub mod hotplug_sniffer;
     pub mod i18n;
     pub mod ibus_lookup;
+    pub mod idle_lock;
     pub mod introspect_forward;
     pub mod kbd_backlight;
     pub mod keybindings;
@@ -54,6 +55,7 @@ mod shared {
     pub mod removable_media;
     pub mod rfkill;
     pub mod run_completion;
+    pub mod screensaver;
     pub mod screenshot_rules;
     pub mod screenshot_screens;
     pub mod screenshot_selection;
@@ -110,10 +112,10 @@ use shared::{
     app_favorites, app_integration, audio_devices, audio_selection_service, audio_state, battery,
     blur_my_shell, blur_state, brightness, brightness_service, bus_names, caffeine, captive_portal,
     client_grants, clipboard_rules, cloud_state, compass_windows, consent, events, folders, gradia,
-    hotplug_sniffer, i18n, ibus_lookup, introspect_forward, kbd_backlight, keybindings,
+    hotplug_sniffer, i18n, ibus_lookup, idle_lock, introspect_forward, kbd_backlight, keybindings,
     keyring_exchange, layout_mode, location, logic, magnifier_sync, monitor_switch_rules, mpris,
     network_secrets, printers, privacy, providers, quick_layout, remote_access_rules,
-    removable_media, rfkill, run_completion, screenshot_rules, screenshot_screens,
+    removable_media, rfkill, run_completion, screensaver, screenshot_rules, screenshot_screens,
     screenshot_selection, shell_callers, shell_dbus, shortcut_consent, shortcuts_overlay,
     sound_feedback, store, strip_focus_mode, strip_position, switcheroo, tray_switch, uninstall,
     updates, weather, welcome_rules, window_attention, wwan,

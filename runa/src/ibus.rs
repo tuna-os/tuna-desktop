@@ -414,7 +414,7 @@ impl Ibus {
         self.hide();
     }
 
-    fn hide(&self) {
+    pub fn hide(&self) {
         self.popup.take();
         (self.changed)();
     }
