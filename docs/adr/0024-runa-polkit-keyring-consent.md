@@ -1,7 +1,9 @@
 # ADR 0024: polkit, keyring, network password and consent dialogs in Runa
 
-- Status: Proposed; owner decision pending. A first version is built on the Runa branch and has had
-  no security review; it needs one before any of it is used on `main`
+- Status: Accepted as the design (#2568); revisable by a maintainer and by the security review. The
+  ruling was made by hive-lite, the delegated decision agent, on the maintainer's behalf. A first
+  version is built on the Runa branch and has had no security review; it needs one before any of it
+  is used on `main` or in a session that matters.
 - Date: 2026-12-23
 - Owner: project
 - Related: [#2568](https://github.com/tuna-os/tuna-desktop/issues/2568),
@@ -16,8 +18,8 @@ Runa is a proof of concept on the branch
 While this record was being written, the owner asked for the dialogs there, and five of the seven
 were built (`d4ce999d`, described in the branch's
 [prompts.md](https://github.com/tuna-os/tuna-desktop/blob/claude/upbeat-dirac-m6jn8d/docs/spec/runa/prompts.md)).
-That settles neither the design for `main` nor the security review. This record proposes the design.
-It does not bring Runa or Rune to `main`, and does not change ADR 0018.
+That settled neither the design for `main` nor the security review. This record sets the design; the
+review is still to be done. It does not bring Runa or Rune to `main`, and does not change ADR 0018.
 
 Statements about the branch are from reading it at `4ee14466`, not from running it. Statements about
 other projects are from reading their source on 2026-12-23: GeoClue `d76cf14`, polkit `d19a62d`,
@@ -46,7 +48,7 @@ Runa has the right shape for sharing. Its session thread runs a GLib main loop a
 D-Bus work, its surfaces draw an immutable `Session` and send commands, and the lock screen already
 uses `tuna-auth-prompt`, the crate the GTK shell and the greeter share.
 
-## Decision (proposed)
+## Decision
 
 ### 1. The service parts move into one shared crate; only drawing differs
 
@@ -66,8 +68,8 @@ behaviour: the existing `G-KEYRING-*`, `G-POLKIT*`, `G-QS-LOCATION*`, `G-SHORTCU
 `G-CLIPBOARD-*` and `G-WINDOWS` assertions must pass unchanged. For five of the seven, the branch's
 split is the starting point. The keyring goes first, because it is nearly separate already.
 
-The moves wait until #2569 decides that Runa goes on. Without a second shell they are churn in
-security code. Until then the branch keeps its split and includes the files by path.
+The moves wait until #2569 decides that Runa goes on, and until the security review of the dialogs is
+done. Without a second shell they are churn in security code. Until then the branch keeps its split and includes the files by path.
 
 ### 2. Where Runa has no dialog it refuses at once, and nothing waits
 
@@ -159,7 +161,9 @@ these dialogs quotes the output of `runa/prompts`.
 
 ## Consequences
 
-- Runa stays for nested and headless use until the review is done.
+- Until the review is done, passwords are typed into Runa only on its branch, in nested and headless
+  sessions, and only test credentials. That includes its lock screen, until its own review in #2567.
+- If the review rejects Rune for passwords, the separate GTK program is considered again.
 - If the review takes a dialog out, its refusal comes back: without polkit's, actions that need it
   fail except from a terminal; without the keyring's, a locked keyring stays locked; without
   location's, nothing gets a location, which includes what the desktop itself asks GeoClue for.
@@ -168,13 +172,15 @@ these dialogs quotes the output of `runa/prompts`.
 - If Runa is dropped, `main` has changed only by this record.
 - No parity row changes.
 
-## Issues to file once this is accepted
+## Follow-up issues
 
-None is filed yet, and #2568 stays open until they are. In order; those marked † handle passwords or
-authorisation.
+Acceptance hands this work to separate issues, linked from #2568. The security review is tracked in
+its own issue. In order; those marked † handle passwords or authorisation.
 
 1. **† Security review of the dialogs on the branch,** against this record and `prompts.md`. It says
-   which dialogs stay; one that goes is replaced by its refusal from part 2.
+   which dialogs stay; one that goes is replaced by its refusal from part 2. The branch's `polkit.rs`
+   predates `main`'s change to how requests are handled while the session is locked, as `prompts.md`
+   says, so the split must be redone on `main`'s version before the polkit move (4).
 2. **† Runa: close the gaps in part 3.** On the branch: the secret type, the answer channel, for the
    lock screen too, `SecretInput`, a `Session` that has no room for a secret, and the missing parts
    of `runa/prompts` and the unit test.
@@ -186,12 +192,20 @@ authorisation.
 6. **† Move location and the three consent prompts,** which share one view: a question, Deny and Allow.
 7. **Runa: use the crate** in place of the files included by path. On the branch, after each move.
 
-## Questions for the owner
+## Rulings
 
-1. Is one shared crate right, and may the moves wait for #2569? *Proposed: yes to both.*
-2. Where a dialog is missing or taken out, may Runa refuse location altogether, also for the
-   desktop's own use? *Proposed: yes. The alternative is that requests hang.*
-3. May a password be typed into Rune at all? *Proposed: yes, for nested and headless use, after the
-   review. The lock screen's review
-   ([#2567](https://github.com/tuna-os/tuna-desktop/issues/2567)) asks the same question, so one
-   answer should cover both.*
+Parts 1, 2 and 3 of the decision answer the three questions of #2568, in that order: share the
+service parts, refuse at once, and keep passwords out of `Session`, the log and the accessibility
+tree. These rulings, made as the Status says, settle what the proposal left open. They do not decide
+#2567 or #2569, and do not change ADR 0018.
+
+1. **Is one shared crate right, and may the moves wait for #2569?** Yes: one crate,
+   `tuna-shell-agents`. The moves on `main` wait both for #2569 to decide that Runa goes on and for
+   the security review of the dialogs.
+2. **Where a dialog is missing or taken out, does Runa refuse at once?** Yes. Without the location
+   dialog, Runa refuses location altogether, also for the desktop's own use. It never saves a verdict.
+3. **May a password be typed into Rune at all?** Only on the Runa proof-of-concept branch, in nested
+   and headless sessions, with test credentials and not real ones. Any wider use waits for the
+   security review, which may reject Rune for passwords; the separate GTK program under
+   [Alternatives](#alternatives) then comes back. The same limit applies to the lock screen until
+   its own review in [#2567](https://github.com/tuna-os/tuna-desktop/issues/2567).
