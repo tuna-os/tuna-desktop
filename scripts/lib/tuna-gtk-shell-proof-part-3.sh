@@ -3521,6 +3521,70 @@ cstate ".session_mode == \"gnome\" and .active_workspace == $ws_name_home" "floa
 pass G-SCROLL-WS-BACKGROUND "workspace-backgrounds publishes and decodes the active named workspace's picture, live, and GNOME's returns on another workspace and after a reset"
 sleep 1
 
+# The directory of a named workspace (#2006): in scroll mode, what the Run
+# dialog starts while that workspace is active starts in its
+# workspace-directories entry, live, and not on another workspace.
+#
+# Run the command line $2 from the Run dialog, seen open before the typing
+# and closed after; $1 names the dumps.
+ws_dir_run() {
+    xdotool key alt+F2
+    a11y_until "$ARTIFACTS/a11y-scroll-ws-dir-$1-open.json" 'any(.[]; .showing and .name == "Run a Command")' ||
+        fail G-SCROLL-WS-DIRECTORY "Alt+F2 did not open the Run a Command dialog ($1)"
+    # The dialog fades in; part 4 types after the same pause.
+    sleep 1
+    xdotool type --delay 30 "$2"
+    xdotool key Return
+    a11y_until "$ARTIFACTS/a11y-scroll-ws-dir-$1-closed.json" 'length > 0 and (any(.[]; .showing and .name == "Run a Command") | not)' ||
+        fail G-SCROLL-WS-DIRECTORY "the Run a Command dialog did not run '$2' ($1)"
+}
+# Fail with $2 if a program from the Run dialog starts in the directory.
+ws_dir_elsewhere() {
+    rm -f "$ws_dir_cwd"
+    ws_dir_run "$1" "cp -P /proc/self/cwd $ws_dir_cwd"
+    ws_dir_end=$(($(date +%s) + 10))
+    until [ -L "$ws_dir_cwd" ]; do
+        [ "$(date +%s)" -lt "$ws_dir_end" ] ||
+            fail G-SCROLL-WS-DIRECTORY "the Run dialog's command recorded no working directory ($1)"
+        sleep 0.3
+    done
+    [ "$(readlink "$ws_dir_cwd")" != "$ws_dir" ] || fail G-SCROLL-WS-DIRECTORY "$2"
+}
+# As /proc/self/cwd names it.
+ws_dir="$(readlink -f "$(mktemp -d /tmp/tuna-ws-dir-XXXXXX)")"
+ws_dir_cwd="/tmp/tuna-ws-cwd-$$"
+tuna_gsettings_set org.gnome.desktop.wm.preferences workspace-names "$ws_name_list"
+tuna_gsettings_set org.tuna.shell.wm layout-mode scrolling
+cstate ".session_mode == \"scroll\" and .active_workspace == $ws_name_home" "scroll for the workspace directory" ||
+    fail G-SCROLL-WS-DIRECTORY "layout-mode scrolling did not enter scroll mode on the first workspace"
+tuna_gsettings_set org.tuna.shell.strip workspace-directories "{'Gate Mail': '$ws_dir'}"
+sleep 1
+ws_dir_run listed "touch ws-dir-marker"
+ws_dir_end=$(($(date +%s) + 10))
+until [ -e "$ws_dir/ws-dir-marker" ]; do
+    [ "$(date +%s)" -lt "$ws_dir_end" ] ||
+        fail G-SCROLL-WS-DIRECTORY "the Run dialog's command did not start in the workspace's directory"
+    sleep 0.3
+done
+xdotool key ctrl+alt+Right
+cstate ".active_workspace != $ws_name_home" "workspace without a directory" ||
+    fail G-SCROLL-WS-DIRECTORY "Ctrl+Alt+Right did not switch workspace"
+sleep 1
+ws_dir_elsewhere unlisted "a program on a workspace that is not listed started in the other workspace's directory"
+xdotool key ctrl+alt+Left
+cstate ".active_workspace == $ws_name_home" "back on the workspace with a directory" ||
+    fail G-SCROLL-WS-DIRECTORY "Ctrl+Alt+Left did not return to the first workspace"
+tuna_gsettings_reset org.tuna.shell.strip workspace-directories
+sleep 1
+ws_dir_elsewhere reset "a program still started in the workspace's directory after the reset"
+rm -rf "$ws_dir" "$ws_dir_cwd"
+tuna_gsettings_reset org.gnome.desktop.wm.preferences workspace-names
+tuna_gsettings_set org.tuna.shell.wm layout-mode windowed
+cstate ".session_mode == \"gnome\" and .active_workspace == $ws_name_home" "floating after the workspace directory" ||
+    fail G-SCROLL-WS-DIRECTORY "layout-mode windowed did not leave scroll mode on the first workspace"
+pass G-SCROLL-WS-DIRECTORY "with workspace-directories, the Run dialog's command starts in the active named workspace's directory in scroll mode, and not on another workspace or after a reset"
+sleep 1
+
 # Named workspaces that always exist (#2006): keep-named-workspaces keeps
 # every position up to the last name, plus one empty workspace, in scroll
 # mode. The one name goes past every workspace there is now.

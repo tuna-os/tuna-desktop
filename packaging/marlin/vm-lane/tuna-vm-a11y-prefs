@@ -1,0 +1,136 @@
+#!/usr/bin/env python3
+"""CI-only probe for the paired accessibility preferences (scripts/lib/vm_a11y_prefs.py).
+
+Runs unchanged in the paired stock GNOME 51 and Tuna Desktop sessions. Root
+actions, each printing one JSON object (a failure prints {"gates_error": ...}):
+
+  prefs-settings get          the fixed preferences below, as plain values
+  prefs-settings set KEY VAL  set one of them, as the session user
+  prefs-animations            whether the shell itself has animations on
+  prefs-tree                  the session shell's showing AT-SPI nodes
+
+The tree is tuna-vm-desktop-gates' own read-only walk, run as the session user
+on whichever shell the session has. The probe never synthesizes input: the
+lane sends it through QEMU.
+"""
+import importlib.machinery
+import importlib.util
+import json
+import os
+import pathlib
+import re
+import subprocess
+import sys
+
+HERE = pathlib.Path(__file__).resolve().parent
+WALKER = "/usr/libexec/tuna-vm-desktop-gates"
+SHELLS = ("gnome-shell", "tuna-shell-gtk")
+
+
+def load(name):
+    loader = importlib.machinery.SourceFileLoader(name.replace("-", "_"), str(HERE / name))
+    module = importlib.util.module_from_spec(importlib.util.spec_from_loader(loader.name, loader))
+    loader.exec_module(module)
+    return module
+
+
+# The input aids' probe, in the same image: how to run a command as the
+# session user.
+AIDS = load("tuna-vm-input-aids")
+
+INTERFACE, A11Y = "org.gnome.desktop.interface", "org.gnome.desktop.a11y"
+BOOLEAN = re.compile(r"true|false")
+SETTINGS = {
+    "always-show-universal-access-status": (A11Y, None, BOOLEAN),
+    "high-contrast": (f"{A11Y}.interface", None, BOOLEAN),
+    "screen-magnifier-enabled": (f"{A11Y}.applications", None, BOOLEAN),
+    "text-scaling-factor": (INTERFACE, None, re.compile(r"[0-3]\.[0-9]{1,17}")),
+    "screen-reader-enabled": (f"{A11Y}.applications", None, BOOLEAN),
+    "screen-keyboard-enabled": (f"{A11Y}.applications", None, BOOLEAN),
+    "visual-bell": ("org.gnome.desktop.wm.preferences", None, BOOLEAN),
+    "stickykeys-enable": (f"{A11Y}.keyboard", None, BOOLEAN),
+    "slowkeys-enable": (f"{A11Y}.keyboard", None, BOOLEAN),
+    "bouncekeys-enable": (f"{A11Y}.keyboard", None, BOOLEAN),
+    "mousekeys-enable": (f"{A11Y}.keyboard", None, BOOLEAN),
+    # Tuna's own eleventh menu row. Both images install its schema.
+    "color-filter": ("org.tuna.shell.color-filter", "enabled", BOOLEAN),
+    "enable-animations": (INTERFACE, None, BOOLEAN),
+    "reduced-motion": (f"{A11Y}.interface", None, re.compile(r"no-preference|reduce")),
+    "keyboard-focus-visible-timeout": (f"{A11Y}.interface", None, re.compile(r"-?[0-9]{1,5}")),
+}
+
+
+def settings(action, *args):
+    def read(name):
+        schema, key, _ = SETTINGS[name]
+        # gsettings quotes an enum and may print a type prefix.
+        return AIDS.call_user("gsettings", "get", schema, key or name).split()[-1].strip("'")
+    if action == "get" and not args:
+        return {name: read(name) for name in SETTINGS}
+    if action != "set" or len(args) != 2 or args[0] not in SETTINGS or not SETTINGS[args[0]][2].fullmatch(args[1]):
+        raise ValueError("invalid accessibility preference")
+    name, value = args
+    schema, key, _ = SETTINGS[name]
+    AIDS.call_user("gsettings", "set", schema, key or name, value)
+    return {name: read(name)}
+
+
+def animations():
+    """Introspect's AnimationsEnabled: enable-animations, unless GNOME Shell
+    inhibits animations (main.js _shouldEnableAnimations). Any client may read
+    the property."""
+    name = "org.gnome.Shell.Introspect"
+    printed = AIDS.call_user("gdbus", "call", "--session", "--dest", name, "--object-path",
+                             "/org/gnome/Shell/Introspect", "--method", "org.freedesktop.DBus.Properties.Get",
+                             name, "AnimationsEnabled")
+    values = {"(<true>,)": True, "(<false>,)": False}
+    if printed not in values:
+        raise RuntimeError(f"AnimationsEnabled is not a boolean: {printed}")
+    return {"enabled": values[printed]}
+
+
+def shells():
+    """The session user's shell processes, as (pid, executable name)."""
+    found, uid = [], AIDS.owner().pw_uid
+    for proc in pathlib.Path("/proc").iterdir():
+        if not proc.name.isdigit():
+            continue
+        try:
+            name = pathlib.Path(os.readlink(proc / "exe")).name
+            if name in SHELLS and proc.stat().st_uid == uid:
+                found.append((int(proc.name), name))
+        except OSError:
+            continue  # exited, or a kernel thread
+    return found
+
+
+def tree():
+    found = shells()
+    if len(found) != 1:
+        raise RuntimeError(f"one session shell is required, not {found}")
+    pid, name = found[0]
+    done = subprocess.run(AIDS.user_command(sys.executable, WALKER, "--a11y-dump-all", str(pid)),
+                          capture_output=True, text=True, timeout=35, check=True)
+    return {**json.loads(done.stdout), "shell": name}
+
+
+def main():
+    if os.geteuid() != 0 or AIDS.owner().pw_uid == 0:
+        raise RuntimeError("probe must be root and session owner must not be root")
+    action, args = sys.argv[1], sys.argv[2:]
+    if action == "prefs-settings":
+        result = settings(*args)
+    elif action == "prefs-animations" and not args:
+        result = animations()
+    elif action == "prefs-tree" and not args:
+        result = tree()
+    else:
+        raise ValueError("unknown accessibility preferences action")
+    print(json.dumps(result))
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except Exception as error:  # one bounded line for the lane's record, no traceback
+        print(json.dumps({"gates_error": f"{type(error).__name__}: {error}"[:600]}))

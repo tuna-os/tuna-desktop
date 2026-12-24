@@ -416,7 +416,9 @@ class Selection(unittest.TestCase):
             self.assertEqual(pr(path), ["gtk-shell"], path)
         self.assertEqual(pr("scripts/lib/vm_unlock_wake.py"), ["arch-package", "marlin-vm"])
         self.assertEqual(pr("scripts/lib/vm_usb_protection.py"), ["arch-package", "marlin-vm"])
+        self.assertEqual(pr("scripts/lib/vm_removable_media.py"), ["arch-package", "marlin-vm"])
         self.assertEqual(pr("scripts/lib/vm_lock_fprint.py"), ["arch-package", "marlin-vm"])
+        self.assertEqual(pr("scripts/lib/vm_lock_smartcard.py"), ["arch-package", "marlin-vm"])
         # The fprintd mock serves the nested lock proof and V-LOCK-FPRINT,
         # whichever lanes the rotation would pick.
         for run in range(len(m.ROTATION)):
@@ -508,6 +510,9 @@ class Selection(unittest.TestCase):
         self.assertEqual(pr("scripts/lib/vm_input_aids.py"), ["arch-package", "marlin-vm"])
         self.assertEqual(pr("packaging/marlin/vm-lane/tuna-vm-input-aids"),
                          ["arch-package", "marlin-image", "marlin-vm"])
+        self.assertEqual(pr("scripts/lib/vm_a11y_prefs.py"), ["arch-package", "marlin-vm"])
+        self.assertEqual(pr("packaging/marlin/vm-lane/tuna-vm-a11y-prefs"),
+                         ["arch-package", "marlin-image", "marlin-vm"])
         # G-IME's engine is also V-IME's, copied into the VM image.
         self.assertEqual(pr("scripts/lib/tuna-ibus-test-engine.py"),
                          ["journey", "gtk-shell", "arch-package", "marlin-vm"])
@@ -515,6 +520,9 @@ class Selection(unittest.TestCase):
         self.assertEqual(pr("packaging/marlin/vm-lane/tuna-vm-settings-probe"),
                          ["arch-package", "marlin-image", "marlin-vm"])
         self.assertEqual(pr("scripts/lib/tuna-tray-item-stub.py"),
+                         ["journey", "gtk-shell", "arch-package", "marlin-vm"])
+        # G-FOCUS-*'s targeting is also V-FOCUS-MODES' and V-FOCUS-CLICK's.
+        self.assertEqual(pr("scripts/lib/tuna-focus-points.py"),
                          ["journey", "gtk-shell", "arch-package", "marlin-vm"])
         # The goldens the nested gtk-shell proof checks are the installed V-A11Y-TREE's
         # baseline, so editing one runs both (and the core proofs a code change runs).
@@ -1093,8 +1101,15 @@ class Selection(unittest.TestCase):
             self.assertIn("drm-smoke", lanes, run)
             self.assertIn("hotplug", lanes, run)
 
+    def test_the_cursor_thread_always_runs_drm_smoke(self):
+        # #1931: D-CURSOR-STALL is its only proof against a kernel.
+        for run in range(len(m.ROTATION)):
+            lanes = pr("crates/compositor/src/drm/cursor_thread.rs", run=run)
+            self.assertIn("drm-smoke", lanes, run)
+            self.assertIn("hotplug", lanes, run)
+
     def test_the_main_loop_stall_always_runs_drm_smoke(self):
-        # #1931: only D-CURSOR-STALL-CONTROL stalls the main loop.
+        # #1931: only D-CURSOR-STALL stalls the main loop.
         for run in range(len(m.ROTATION)):
             lanes = pr("crates/compositor/src/drm/main_loop_stall.rs", run=run)
             self.assertIn("drm-smoke", lanes, run)

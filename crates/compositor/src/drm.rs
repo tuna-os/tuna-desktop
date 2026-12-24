@@ -22,9 +22,9 @@
 //! The compositor draws the pointer itself on top of each frame
 //! (`crate::cursor::draw`, called from `runtime.rs`): cursor themes,
 //! requested shapes and client cursor surfaces. With `TUNA_HW_CURSOR=1` a
-//! KMS cursor plane shows it instead where it can ([`cursor_plane`]), still
-//! moved from the main loop; [`cursor_thread::SharedPointer`] mirrors the
-//! position for the input thread (#1931, ADR 0015), which will move it.
+//! KMS cursor plane shows it instead where it can ([`cursor_plane`]), and
+//! the input thread moves it, so it follows the hand while the main loop
+//! stalls ([`cursor_thread::SharedPointer`], #1931, ADR 0015).
 //!
 //! With `TUNA_DIRECT_SCANOUT=1` an output that shows nothing but one opaque
 //! fullscreen client buffer scans that buffer out instead of compositing it
@@ -389,6 +389,17 @@ impl DrmOutput {
         self.vrr.as_ref().is_some_and(|vrr| vrr.varies())
     }
 
+    /// Show `pointer` on the CRTC's cursor plane, if the environment asks.
+    fn attach_cursor_plane(
+        &mut self,
+        drm: &DrmDevice,
+        gbm: &GbmDevice<DrmDeviceFd>,
+        pointer: &cursor_thread::SharedPointer,
+    ) {
+        self.cursor_plane =
+            cursor_plane::CursorPlane::from_env(&self.name, drm, gbm, self.crtc, pointer);
+    }
+
     /// Take the pointer off the cursor plane: the CRTC goes off, changes
     /// mode or leaves the session. The render loop shows it again.
     fn reset_cursor_plane(&mut self) {
@@ -452,6 +463,7 @@ impl DrmOutput {
             return false;
         }
         self.mode_reverted = true;
+        self.reset_cursor_plane();
         self.reset_vrr(vrr::Off::ModeChange);
         let old = old_mode.unwrap_or_else(|| self.surface().pending_mode());
         if let Some(mode) = old_color {
@@ -714,7 +726,6 @@ fn discover_output(
         eprintln!("tuna-compositor: drm: {name} colour reset: {error}");
         white_point.invalidate();
     }
-    let cursor_plane = cursor_plane::CursorPlane::from_env(&name, drm, gbm, crtc);
     let direct_scanout = direct_scanout::DirectScanout::from_env(&name, || {
         use smithay::backend::renderer::ImportDma;
         direct_scanout::tranche_formats(
@@ -790,7 +801,7 @@ fn discover_output(
         white_point,
         privacy,
         tint_fallback: false,
-        cursor_plane,
+        cursor_plane: None,
         direct_scanout,
         vrr,
         vrr_shows: Vec::new(),
@@ -827,7 +838,8 @@ pub struct DrmBackend {
     wake_scanout_blocked: bool,
     wake_event_traces: u8,
     pointer: Point<f64, Logical>,
-    /// Position mirror for the cursor thread (#1931).
+    /// The pointer as the cursor planes show it, which the input thread
+    /// moves too (#1931).
     shared_pointer: cursor_thread::SharedPointer,
     corner_pressure: crate::corner_pressure::CornerPressure,
     /// Dash to Dock's pressure barriers, and the outputs whose hidden
@@ -1303,6 +1315,7 @@ impl DrmBackend {
             .map_err(|e| err("drm resources")(e.to_string()))?;
         let mut used: Vec<crtc::Handle> = Vec::new();
         let mut outputs = Vec::new();
+        let shared_pointer = cursor_thread::SharedPointer::new((0.0, 0.0).into(), Vec::new());
         let lease_names = lease::debug_lease_connectors();
         let mut for_lease = 0usize;
         for handle in resources.connectors() {
@@ -1333,7 +1346,8 @@ impl DrmBackend {
                 &used,
                 keep_scanout_mapped,
             ) {
-                Ok(Some(output)) => {
+                Ok(Some(mut output)) => {
+                    output.attach_cursor_plane(&drm, &gbm, &shared_pointer);
                     used.push(output.crtc);
                     outputs.push(output);
                 }
@@ -1363,7 +1377,8 @@ impl DrmBackend {
         let (input_control, input) =
             if cursor_plane::enabled(std::env::var_os(cursor_plane::ENV).as_deref()) {
                 let (control, source) =
-                    input_thread::start(seat.clone(), session.clone()).map_err(DrmInitError)?;
+                    input_thread::start(seat.clone(), session.clone(), shared_pointer.clone())
+                        .map_err(DrmInitError)?;
                 (
                     input_thread::InputControl::Thread(control),
                     input_thread::InputSource::Thread(source),
@@ -1407,7 +1422,7 @@ impl DrmBackend {
             wake_scanout_blocked: false,
             wake_event_traces: 0,
             pointer: (0.0, 0.0).into(),
-            shared_pointer: cursor_thread::SharedPointer::new((0.0, 0.0).into(), Vec::new()),
+            shared_pointer,
             vt_chord: VtChord::default(),
             devices: Default::default(),
             touch_mode: Default::default(),
@@ -1616,6 +1631,7 @@ impl DrmBackend {
                     {
                         output.output = protocol.clone();
                     }
+                    output.attach_cursor_plane(drm, gbm, &self.shared_pointer);
                     used.push(output.crtc);
                     changes.added.push(output.name.clone());
                     self.outputs.push(output);
@@ -2566,6 +2582,15 @@ impl DrmBackend {
         record: InputRecord,
         layout: &[(Rectangle<i32, Logical>, bool)],
     ) -> Vec<ManagerInput> {
+        // The input thread recorded each of these before it sent it.
+        if self.input.on_thread()
+            && matches!(
+                record,
+                InputRecord::RelativeMotion { .. } | InputRecord::AbsoluteMotion { .. }
+            )
+        {
+            self.shared_pointer.take_motion();
+        }
         match record {
             InputRecord::RelativeMotion {
                 delta,
@@ -2885,13 +2910,11 @@ impl DrmBackend {
         if !self.active {
             return;
         }
-        // On the plane a move needs no repaint (#1931). The plane is only in
-        // use at scale 1, where logical and physical pixels are the same.
+        // On the plane a move needs no repaint (#1931).
         for out in &mut self.outputs {
             let rect = Rectangle::new(out.loc.into(), out.logical_size().into()).to_f64();
             if let Some(plane) = &mut out.cursor_plane {
-                let local = pos - rect.loc;
-                plane.track(rect.contains(pos).then(|| local.to_physical(1.0)));
+                plane.track(rect.contains(pos).then_some(pos));
             }
         }
     }
@@ -2957,13 +2980,8 @@ impl DrmBackend {
         }
     }
 
-    /// Handle the cursor thread reads the pointer position through (#1931).
-    pub fn shared_pointer(&self) -> cursor_thread::SharedPointer {
-        self.shared_pointer.clone()
-    }
-
     /// A pointer lock/confine, session lock or input capture began or
-    /// ended: the cursor thread declines motion while this is set.
+    /// ended: the input thread moves no cursor while this is set.
     pub fn set_pointer_constrained(&self, constrained: bool) {
         self.shared_pointer.set_constrained(constrained);
     }
