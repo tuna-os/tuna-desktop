@@ -34,6 +34,9 @@ PICKER_CASES = (("OpenFile", "cancel"), ("OpenFile", "accept"), ("SaveFile", "ca
 PICKER_SECOND, PICKER_SCALE = (1920, 1080), 1.25
 # V-PICKER-FLATPAK: the sandboxed caller, tuna-vm-documents-client.
 DOCUMENTS_APP = "org.tuna.VmDocuments"
+# The document portal's mount as a Flatpak app sees it, and as the portal names
+# it to one; GetMountPoint tells a host process /run/user/UID/doc.
+SANDBOX_DOCUMENTS = "/run/flatpak/doc"
 # Every gate this boot records, in order.
 # The shell's switch-monitor popup: its layer-shell namespace
 # (crates/shell-gtk/src/monitor_switch.rs NAMESPACE) and GNOME's choices in
@@ -301,11 +304,13 @@ def ime_identity_problems(rows):
 
 
 def document_id(uri, mount, name):
-    """The document a portal URI names: file://MOUNT/ID/NAME, else None."""
+    """The document a portal URI names: file://MOUNT/ID/NAME, with the mount
+    reported to the host or the sandbox's own, else None."""
     parts = urllib.parse.urlsplit(uri)
     folder, _, file = urllib.parse.unquote(parts.path).rpartition("/")
     parent, _, doc = folder.rpartition("/")
-    if (parts.scheme, parts.netloc, parent, file) != ("file", "", mount, name) or not re.fullmatch(r"[0-9a-f]+", doc):
+    if ((parts.scheme, parts.netloc, file) != ("file", "", name) or parent not in (mount, SANDBOX_DOCUMENTS)
+            or not re.fullmatch(r"[0-9A-Za-z_-]+", doc)):
         return None
     return doc
 

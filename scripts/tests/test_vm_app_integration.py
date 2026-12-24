@@ -1271,6 +1271,8 @@ class ShortcutGuest:
 
 
 MOUNT = '/run/user/1000/doc'
+# Where a Flatpak app finds the same documents.
+SANDBOX_MOUNT = '/run/flatpak/doc'
 
 
 class DocumentVerdicts(unittest.TestCase):
@@ -1281,6 +1283,23 @@ class DocumentVerdicts(unittest.TestCase):
                     f'file://{MOUNT}/3fa9/x/a-b.txt', f'file://{MOUNT}/../a-b.txt', f'file://{MOUNT}2/3fa9/a-b.txt',
                     f'https://{MOUNT}/3fa9/a-b.txt', f'file://host{MOUNT}/3fa9/a-b.txt', ''):
             self.assertIsNone(app.document_id(uri, MOUNT, 'a-b.txt'), uri)
+
+    def test_a_sandboxed_app_is_answered_with_its_own_mount(self):
+        # ci.yml run 51476073179: GetMountPoint told a host process MOUNT.
+        for doc, name in (('q5W2AG18UeDzVn2PSTfLsA', 'tuna-vm-documents-acb39f43fca85d8e.txt'),
+                          ('R6c50RaVo0q1IC0URYMrBw', 'tuna-vm-documents-6ef141abca52bdec.txt')):
+            uri = f'file:///run/flatpak/doc/{doc}/{name}'
+            self.assertEqual(app.document_id(uri, MOUNT, name), doc)
+            self.assertIsNone(app.response_problem('accept', {'response': 0, 'uris': [uri]}, MOUNT, name))
+        doc = 'nl_5dRXU-KpEbC2doe5J5w'
+        self.assertEqual(app.document_id(f'file://{MOUNT}/{doc}/a.txt', MOUNT, 'a.txt'), doc)
+        for uri in (f'file:///run/flatpak/other/{doc}/a.txt', f'file://{SANDBOX_MOUNT}/{doc}/x/a.txt',
+                    f'file://{SANDBOX_MOUNT}/{doc}/other.txt', f'file://{SANDBOX_MOUNT}/a.txt',
+                    f'file://{SANDBOX_MOUNT}/../a.txt', f'file://{SANDBOX_MOUNT}/{doc}%0A/a.txt',
+                    f'file://{SANDBOX_MOUNT}2/{doc}/a.txt', f'file:///x{SANDBOX_MOUNT}/{doc}/a.txt',
+                    f'https://{SANDBOX_MOUNT}/{doc}/a.txt', f'file://host{SANDBOX_MOUNT}/{doc}/a.txt',
+                    'file:///home/tuna-test/a.txt', 'file:///var/home/tuna-test/a.txt'):
+            self.assertIsNone(app.document_id(uri, MOUNT, 'a.txt'), uri)
 
     def test_a_response_matches_the_users_decision(self):
         good = f'file://{MOUNT}/3fa9/a.txt'
@@ -1356,7 +1375,7 @@ class DocumentsGuest:
             self.emit('response', response=1, uris=[])
         else:
             doc = self.grant(target)
-            uri = f'file://{MOUNT}/{doc}/{name}' if 'host uri' not in self.faults else f'file://{target}'
+            uri = f'file://{SANDBOX_MOUNT}/{doc}/{name}' if 'host uri' not in self.faults else f'file://{target}'
             self.emit('response', response=0, uris=[uri])
             if method == 'OpenFile':
                 self.probe('after', 'granted', content if 'wrong bytes' not in self.faults else 'other')
@@ -1372,8 +1391,9 @@ class DocumentsGuest:
         apps = {app.DOCUMENTS_APP: ['read', 'write']}
         if 'shared grant' in self.faults:
             apps['org.tuna.VmShortcuts'] = ['read']
-        self.documents[f'{self.count:x}'] = {'path': path, 'apps': apps}
-        return f'{self.count:x}'
+        doc = f'nl_5dRXU-KpEbC2doe5J{self.count}w'
+        self.documents[doc] = {'path': path, 'apps': apps}
+        return doc
 
     def run(self, action, *args, timeout=60):
         action = action.removeprefix('app-documents-')
@@ -1710,7 +1730,8 @@ class PickGuest:
         stream = [44, {'source_type': 1 if self.fault == 'monitor' else 2, 'size': self.SIZES[role]}]
         streams = [stream] * (2 if self.fault == 'two_streams' else 1) if response == 0 else []
         self.clients[self.asking].update(response=response, streams=streams)
-        self.asking = None
+        if self.fault != 'dialog_stuck':
+            self.asking = None
 
     def frame(self, path):
         pass
@@ -1759,13 +1780,17 @@ class PickGuest:
 
 
 class Pick(unittest.TestCase):
-    def play(self, fault=None):
+    def run_gate(self, fault=None):
         guest = PickGuest(fault)
         with tempfile.TemporaryDirectory() as out, mock.patch.object(app, 'time', Clock()):
             lane = app.Lane(guest, lambda: guest, out, None, 'unix:path=/unused')
             failures = lane.run_pick()
             lane.close()
             evidence = json.loads((Path(out) / 'app-integration/introspect-pick.json').read_text())
+        return failures, evidence, guest
+
+    def play(self, fault=None):
+        failures, evidence, guest = self.run_gate(fault)
         # Whatever failed, no caller, dialog or window is left for the next gate.
         self.assertEqual((guest.clients, guest.open, guest.asking), ({}, [], None))
         return failures, evidence, guest
@@ -1791,6 +1816,14 @@ class Pick(unittest.TestCase):
                                ('same_sizes', 'told apart'), ('refused', 'AccessDenied')):
             with self.subTest(fault=fault):
                 self.assertIn(message, '; '.join(self.play(fault)[0]))
+
+    def test_a_dialog_that_outlives_its_caller_fails(self):
+        failures, evidence, guest = self.run_gate('dialog_stuck')
+        self.assertEqual(failures, ['the share dialog outlived its caller'])
+        # The gate stops there, with its own caller and windows cleaned up.
+        self.assertNotIn('pick', evidence)
+        self.assertEqual((guest.clients, guest.open, guest.started), ({}, [], 1))
+        self.assertIsNotNone(guest.asking)
 
     def test_a_refused_start_is_not_a_share(self):
         rects = {role: [0, 0, *size] for role, size in PickGuest.SIZES.items()}
