@@ -595,7 +595,7 @@ OTHER_WIRED = {"uuid": "99999999-2222-3333-4444-555555555555", "id": "Wired conn
 
 def network_reading(connection=WIRED, **changes):
     return {"device": "/org/freedesktop/NetworkManager/Devices/2", "interface": "enp0s2", "driver": "virtio_net",
-            "state": 100 if connection else 30, "connection": connection, **changes}
+            "state": 100 if connection else 30, "reason": 0 if connection else 39, "connection": connection, **changes}
 
 
 REFUSAL = ('Dec 24 09:19:57.1 marlin NetworkManager[707]: <info>  [1.2] audit: op="connection-deactivate" '
@@ -660,6 +660,10 @@ class SettingsNetwork(unittest.TestCase):
                 ({"switch": off, "states": [100]}, False, "the switch reads off, but"),
                 ({"switch": on, "states": [100, 30, 40]}, False, "saw the states 100, 30, 40"),
                 ({"switch": off, "states": [30]}, True, "the switch still reads off, with the focus on nothing"),
+                ({"switch": on, "pressed": off, "states": [100]}, False,
+                 "the switch read off after the click and then went back to on"),
+                ({"switch": on, "pressed": on, "states": [100]}, False, "the switch still reads on"),
+                ({"switch": on, "pressed": {"error": "x"}, "states": [100]}, False, "the switch still reads on"),
                 ({"switch": {"checked": None}, "states": [100]}, False, "the switch is gone"),
                 ({"switch": {"error": "x"}, "states": [100]}, False, "the switch could not be read"),
                 ({"switch": off, "states": [100], "journal": {"lines": None}}, False, "the switch reads off"),
@@ -738,6 +742,7 @@ class World:
         # The clicks on the Network panel's switch, a layout still to settle, and
         # the switch's own state when it is not the device's.
         self.clicks, self.late_layout, self.switch_shows = [], "network-late-layout" in self.quirks, None
+        self.switch_reverts = False
         self.accent, self.accents = "purple", []
 
     def appearance(self, sub, key=None, value=None):
@@ -769,6 +774,9 @@ class World:
             return
         if "network-refused" in self.quirks:  # the switch moves, the device does not
             self.switch_shows = False
+            return
+        if "network-reverted" in self.quirks:  # the switch moves, and is back at the read after next
+            self.switch_shows, self.switch_reverts = False, True
             return
         again = OTHER_WIRED if "network-wrong-connection" in self.quirks else WIRED
         self.wired = None if self.wired else again
@@ -812,10 +820,13 @@ class World:
             x, y, w, h = SWITCH_EXTENTS
             if self.late_layout:  # the panel is still moving into place on this read
                 self.late_layout, y = False, y + 60
-            return network_panel("Connected" if self.wired else "a title no run has recorded",
-                                 bool(self.wired) if self.switch_shows is None else self.switch_shows,
-                                 ("button", "list item", "switch", "list")[self.settings_focus],
-                                 "network-no-switch" not in self.quirks, [x, y, w, h])
+            nodes = network_panel("Connected" if self.wired else "a title no run has recorded",
+                                  bool(self.wired) if self.switch_shows is None else self.switch_shows,
+                                  ("button", "list item", "switch", "list")[self.settings_focus],
+                                  "network-no-switch" not in self.quirks, [x, y, w, h])
+            if self.switch_reverts:
+                self.switch_reverts, self.switch_shows = False, None
+            return nodes
         nodes = [{"role": "list item", "name": "", "depth": 4, "focused": False},
                  {"role": "label", "name": "Sound", "depth": 5, "focused": False},
                  {"role": "combo box", "name": "Output Device", "depth": 4, "focused": self.settings_focus == 1},
@@ -2134,6 +2145,44 @@ class EndToEnd(unittest.TestCase):
         self.assertEqual(evidence["on"]["connection"], WIRED)
         self.assertEqual(frames, ["settings-network-off", "settings-network-on"])
         self.assertNotIn("failure", evidence)
+        self.assertNotIn("diagnosis", evidence)
+        self.assertEqual([(press["wanted"], press["before"]["checked"], press["after"]["checked"])
+                          for press in evidence["presses"]], [("off", True, False), ("on", False, True)])
+
+    def test_every_failed_step_is_named_and_diagnosed(self):
+        for quirk, step, presses in (
+                ("network-no-switch", "click the switch off", 0),
+                ("network-settings-dead", "NetworkManager follows off", 1),
+                ("network-shell-stale", "the shell's tile follows off", 1),
+                ("network-wrong-connection", "NetworkManager follows on", 2)):
+            with self.subTest(quirk):
+                _, _, evidence, frames, _ = self.network_outcome(quirk)
+                self.assertEqual(evidence["step"], step)
+                self.assertEqual(len(evidence.get("presses", [])), presses)
+                self.assertIn("reason", evidence["diagnosis"]["reading"])
+                self.assertTrue(evidence["diagnosis"]["journal"]["lines"])
+                self.assertIn("settings-network-failed", frames)
+                self.assertLessEqual(len(json.dumps(evidence, indent=2)), 6000)
+
+    def test_a_switch_that_moves_and_goes_back_is_told_from_one_that_never_moved(self):
+        _, result, evidence, _, _ = self.network_outcome("network-reverted")
+        self.assertIn("the switch read off after the click and then went back to on", result["detail"])
+        self.assertIs(evidence["presses"][0]["after"]["checked"], False)
+        self.assertIs(evidence["diagnosis"]["switch"]["checked"], True)
+
+    def test_a_switch_that_cannot_be_read_after_the_click_does_not_fail_the_gate(self):
+        read = shell.ShellGates.settings_tree
+
+        def tree(gates):
+            if gates.qmp.world.clicks and not failed:
+                failed.append(True)
+                raise RuntimeError("no tree")
+            return read(gates)
+        failed = []
+        with mock.patch.object(shell.ShellGates, "settings_tree", tree):
+            _, result, evidence, _, _ = self.network_outcome()
+        self.assertIs(result["passed"], True, result)
+        self.assertIn("no tree", evidence["presses"][0]["after"]["error"])
 
     def test_settings_network_names_each_breakage_and_restores_the_connection(self):
         for quirk, message in (("network-settings-dead", "state 100, not disconnected (30)"),
@@ -2156,8 +2205,9 @@ class EndToEnd(unittest.TestCase):
                 self.assertIs(result["passed"], True, result)
                 self.assertFalse(world.late_layout)
                 self.assertEqual(len(world.clicks), 2, "no click missed the switch or came twice")
-                self.assertEqual(evidence["click"], {"point": [914, 236], "window": [100, 100, 900, 600],
-                                                     "extents": SWITCH_EXTENTS})
+                for press in evidence["presses"]:
+                    self.assertEqual((press["point"], press["window"], press["extents"]),
+                                     ([914, 236], [100, 100, 900, 600], SWITCH_EXTENTS))
 
     def test_a_device_that_ignores_the_switch_leaves_the_diagnostics(self):
         for quirk, checked, fact in (
@@ -2173,8 +2223,8 @@ class EndToEnd(unittest.TestCase):
                 diagnosis = evidence["diagnosis"]
                 self.assertEqual((diagnosis["wanted"], diagnosis["states"]), ("off", [100]))
                 self.assertEqual(diagnosis["switch"], {"checked": checked, "name": "Connected",
-                                                       "focus": "button 'Add Ethernet Connection'"})
-                self.assertEqual(evidence["click"]["point"], [914, 236])
+                                                       "focused": False, "focus": "button 'Add Ethernet Connection'"})
+                self.assertEqual(evidence["presses"][-1]["point"], [914, 236])
                 self.assertEqual(diagnosis["session"]["pid"], 900)
                 self.assertTrue(diagnosis["settings_log"]["lines"])
                 self.assertTrue(diagnosis["journal"]["lines"])
@@ -2631,7 +2681,8 @@ class NetworkGuest(unittest.TestCase):
                 if self.active is None:
                     raise RuntimeError("no such object")
                 return {"Uuid": self.active["uuid"], "Id": self.active["id"], "Connection": self.active["path"]}
-            state = {"State": 100 if self.active else 30, "ActiveConnection": self.ACTIVE if self.active else "/"}
+            state = {"State": 100 if self.active else 30, "StateReason": (100, 0) if self.active else (30, 39),
+                     "ActiveConnection": self.ACTIVE if self.active else "/"}
             return {**state, **self.devices[path]}
 
         def nm_activate(_bus, connection, device):
