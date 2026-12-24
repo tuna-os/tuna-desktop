@@ -336,6 +336,8 @@ fn the_top_bar_shows_programs_and_who_watches() {
     for part in ["Chat", "Camera in use", "Stop Screen Sharing"] {
         assert!(read.contains(part), "{part} is missing from {read}");
     }
+    // It has said where Activities is.
+    panel.commands();
     assert_eq!(panel.click("stop-sharing"), [Cmd::StopSharing]);
 }
 

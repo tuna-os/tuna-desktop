@@ -512,6 +512,14 @@ pub fn poll(panel: &mut Panel, _: f64, tx: &mut Tx) -> bool {
     changed
 }
 
+/// Where the compositor takes a press for one on Activities: how far that is from the side the user
+/// starts to read at, and how wide. It goes on to the edge of the screen, as GNOME's does.
+fn activities_span([x, _, width, _]: [f32; 4], screen: f32, right_to_left: bool) -> (u32, u32) {
+    const MARGIN: f32 = 3.0;
+    let before = if right_to_left { screen - x - width } else { x };
+    (0, (before + width + MARGIN).round().max(0.0) as u32)
+}
+
 pub fn view(p: &Panel, cx: &mut Cx<Panel>) -> El {
     shell::focus_ring(cx);
     let s = &*p.session;
@@ -520,11 +528,27 @@ pub fn view(p: &Panel, cx: &mut Cx<Panel>) -> El {
     }
     let activities = shell::panel_button("activities", &tr("Activities"), 12.0, s.overview)
         .checked(s.overview)
+        .on_layout(|p: &mut Panel, at| {
+            let at = activities_span(at, p.session.screen.0, direction::right_to_left());
+            p.cmds.send(Cmd::ActivitiesAt(at));
+        })
+        // From the keyboard or a screen reader.
         .on_press(|p: &mut Panel, tx: &mut Tx| {
             p.leave(tx);
             p.cmds.send(Cmd::ToggleOverview);
         })
-        .child(p.dots.view(s.workspaces.len()));
+        .child(p.dots.view(s.workspaces.len()))
+        .child(
+            // The compositor opens and closes the overview itself when a pointer or finger comes
+            // down here, so what such a press does as it ends mustn't do it again.
+            el().key("activities-pointer")
+                .absolute(0.0, 0.0)
+                .w_full()
+                .h_full()
+                .focusable(false)
+                .a11y_hidden()
+                .on_press(|p: &mut Panel, tx: &mut Tx| _ = p.leave(tx)),
+        );
 
     let open = p.is_open(Menu::Date);
     let clock = shell::panel_button("clock", DATE, 12.0, open)
@@ -1330,4 +1354,19 @@ fn calendar(m: &MenuState) -> El {
         .child(head)
         .child(page.mt(11.0).mx(5.0))
         .child(cards)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn activities_goes_on_to_the_edge_of_the_screen() {
+        assert_eq!(
+            activities_span([3.0, 3.0, 58.4, 26.0], 1280.0, false),
+            (0, 64)
+        );
+        let mirrored = [1280.0 - 61.4, 3.0, 58.4, 26.0];
+        assert_eq!(activities_span(mirrored, 1280.0, true), (0, 64));
+    }
 }

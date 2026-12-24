@@ -117,6 +117,9 @@ in a slowed down session, and checks that nothing is drawn once they are over.
 
 - Runa says where each window's icon is in the dash or dock. The compositor sends a minimized
   window to a corner of the screen all the same, as GNOME does ([why](../../parity/P-AN-03.md)).
+- A pointer or finger that comes down on Activities opens or closes the overview in the compositor,
+  which Runa tells where the button is. Runa toggles it for the keyboard and screen readers only, so
+  that the end of a click doesn't undo its start (`runa/effects` clicks it).
 - The dots of Activities and the app grid follow fingers on a touchpad, and take the compositor's
   time to settle when those let go.
 - What is started from the dash, the grid, a folder or the search grows and fades on a surface of

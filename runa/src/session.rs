@@ -745,6 +745,9 @@ pub enum Cmd {
     /// Asks the session thread for a sign of life: see `guard::watch`.
     Alive,
     ToggleOverview,
+    /// Where Activities is, for the compositor: from the side the user starts to read at, and how
+    /// wide.
+    ActivitiesAt((u32, u32)),
     CloseOverview,
     CloseShortcuts,
     /// Shows the app grid (opening the overview) or goes back to the windows.

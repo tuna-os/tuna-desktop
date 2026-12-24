@@ -285,7 +285,21 @@ fn the_panel_opens_the_overview() {
         panel.runtime.find("clock").map(|(x, _)| x.round()),
         Some(640.0)
     );
-    assert_eq!(panel.click("activities"), [Cmd::ToggleOverview]);
+    // Whatever its place, the compositor hears of it.
+    let sent = panel.commands();
+    let [Cmd::ActivitiesAt((0, wide))] = sent[..] else {
+        panic!("{sent:?}")
+    };
+    let at = |x| panel.runtime.find(x).expect("it is there");
+    assert!(wide as f32 / 2.0 >= at("activities").0 - 2.0 && (wide as f32) < at("clock").0);
+    panel.runtime.update(|_, tx| tx.focus("activities", true));
+    let toggle = [Cmd::ToggleOverview];
+    assert_eq!(panel.press(Key::Enter), toggle);
+    assert_eq!(panel.press(Key::Text(" ".into())), toggle);
+    // A press of the pointer is the compositor's, all over the button.
+    assert_eq!(panel.click("activities-pointer"), []);
+    let pressed = panel.runtime.try_click("activities");
+    assert!(pressed.is_err() || panel.commands().is_empty());
     let read = panel.read();
     for name in ["Activities", "Date and Time", "Wed 13:37", "System"] {
         assert!(read.contains(name), "{name} is missing from {read}");

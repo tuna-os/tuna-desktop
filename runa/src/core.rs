@@ -232,6 +232,8 @@ struct Core {
     trash: Option<gio::FileMonitor>,
     /// Where the compositor was told that the icons of the windows are, and in which connection.
     icons: (u64, Vec<WindowIconGeometry>),
+    /// Where Activities is, and what the compositor was told of that, in which connection.
+    activities: (Option<Span>, Option<(u64, Span)>),
     switching: Follow,
     /// For when the windows of the chosen app show, and for their motion.
     switch_timer: Option<glib::SourceId>,
@@ -239,6 +241,8 @@ struct Core {
 }
 
 type Shared = Rc<RefCell<Core>>;
+/// Where something begins in the top bar, and how wide it is.
+type Span = (u32, u32);
 
 fn run(
     commands: async_channel::Receiver<Cmd>,
@@ -373,6 +377,7 @@ fn run(
         dock_timer: None,
         trash: None,
         icons: Default::default(),
+        activities: Default::default(),
         switching: Follow::default(),
         switch_timer: None,
         switch_moves: false,
@@ -801,6 +806,7 @@ fn refresh(core: &Shared) {
     c.session.clipboard = c.clipboard.view.clone();
     follow_switcher(core, c);
     tell_icons(c);
+    tell_activities(c);
     show_dialogs(c);
     let redraw = match &mut c.drawn {
         Some(drawn) => c.session.redraw(drawn),
@@ -873,6 +879,22 @@ fn follow_dock(core: &Shared, c: &mut Core) {
         && let Some(pressure) = c.dock.pressure(control.connection_generation())
     {
         let _ = control.set_dock_pressure(pressure);
+    }
+}
+
+/// Says where Activities is: the compositor acts on what is pressed there.
+fn tell_activities(c: &mut Core) {
+    let Some(control) = c.control.as_mut() else {
+        return;
+    };
+    let at = c
+        .activities
+        .0
+        .map(|at| (control.connection_generation(), at));
+    if let Some((_, (start, width))) = at.filter(|_| at != c.activities.1)
+        && control.set_activities_bounds(start, width).is_ok()
+    {
+        c.activities.1 = at;
     }
 }
 
@@ -1774,6 +1796,10 @@ fn execute(core: &Shared, cmd: Cmd) {
     }
     let open = c.session.overview;
     let result = match (cmd, c.control.as_mut()) {
+        (Cmd::ActivitiesAt(at), _) => {
+            c.activities.0 = Some(at);
+            Ok(())
+        }
         (Cmd::ToggleOverview, Some(control)) => control.toggle_overview().map(drop),
         (Cmd::CloseOverview, Some(control)) if open => control.toggle_overview().map(drop),
         (Cmd::AppGrid(show), Some(control)) => {
