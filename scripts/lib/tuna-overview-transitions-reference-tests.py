@@ -1,0 +1,206 @@
+#!/usr/bin/env python3
+"""scripts/tuna-overview-transitions-reference on synthetic captures.
+
+The captures are made up here to exercise the distiller. They are NOT GNOME output
+and must never be used as a reference.
+"""
+import json
+import os
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+SCRIPT = Path(__file__).resolve().parents[1] / "tuna-overview-transitions-reference"
+IMAGE = "image sha256:synthetic\ngnome-shell-synthetic\n"
+REFERENCE, RAW = "OVERVIEW-TRANSITIONS-REFERENCE ", "OVERVIEW-TRANSITIONS-RAW "
+TITLE = "GNOME 51 overview transitions"
+GRID = [0, 50, 100, 150, 200, 250, 300, 400, 500]
+SEARCH = [0, 50, 100, 150, 200, 250]
+
+
+def synthetic_capture():
+    """Made-up linear motion; the numbers are as long as real ones."""
+    def direction(name, times, state, opacity):
+        def at(progress):
+            def value(ends):
+                return ends[0] + (ends[1] - ends[0]) * progress
+
+            def actor(alpha=255, visible=True):
+                return {"visible": visible, "opacity": 255, "paint_opacity": alpha,
+                        "rect": [100.123456 + progress, 200.123456, 1000.123456, 600.123456]}
+
+            return {"state": value(state), "card": actor(255 - value(opacity)), "app_display": actor(),
+                    # Never laid out.
+                    "thumbnails": actor(visible=False) | {"rect": [None] * 4},
+                    "search_results": actor(value(opacity), visible=opacity != (0, 0))}
+
+        settled = at(1)
+        settled["search_results"]["visible"] = opacity[1] > 0
+        return {
+            "name": name,
+            "transitions": [{"target": "Synthetic", "property": "value", "duration_ms": 123,
+                             "mode": "MADE_UP", "delay_ms": 45, "since_ms": 0}],
+            "samples": [{"t_ms": t, "png": f"{name}-{t}.png", **at(t / times[-1])} for t in times],
+            "settled": {"png": f"{name}-settled.png", **settled},
+        }
+
+    return {
+        "gnome_shell": "synthetic, not GNOME output", "monitor": "1280x800", "search_query": "made up",
+        "directions": [direction("app-grid-show", GRID, (1, 2), (0, 0)),
+                       direction("app-grid-hide", GRID, (2, 1), (0, 0)),
+                       direction("search-show", SEARCH, (1, 1), (0, 255)),
+                       direction("search-clear", SEARCH, (1, 1), (255, 0))],
+    }
+
+
+class OverviewTransitionsReference(unittest.TestCase):
+    def distil(self, capture, *args, missing=None, image=IMAGE, actions=False, summary=None):
+        """Run the distiller; return the process and the reference, if any."""
+        env = {k: v for k, v in os.environ.items() if k not in ("GITHUB_ACTIONS", "GITHUB_STEP_SUMMARY")}
+        if actions:
+            env["GITHUB_ACTIONS"] = "true"
+        if summary:
+            env["GITHUB_STEP_SUMMARY"] = str(summary)
+        with tempfile.TemporaryDirectory() as tmp:
+            directory, out = Path(tmp) / "capture", Path(tmp) / "reference.json"
+            directory.mkdir()
+            (directory / "overview-transitions.json").write_text(json.dumps(capture))
+            (directory / "image.txt").write_text(image)
+            for direction in synthetic_capture()["directions"]:
+                for frame in (*direction["samples"], direction["settled"]):
+                    if frame["png"] != missing:
+                        (directory / frame["png"]).write_bytes(b"synthetic")
+            done = subprocess.run(
+                [sys.executable, "-I", str(SCRIPT), "--capture", str(directory), "--out", str(out), *args],
+                capture_output=True, text=True, env=env)
+            return done, json.loads(out.read_text()) if out.exists() else None
+
+    def notices(self, done):
+        """Each notice's title and text, unescaped as GitHub does."""
+        found = []
+        for line in done.stdout.splitlines():
+            if line.startswith("::"):
+                title, text = line.removeprefix("::notice title=").split("::", 1)
+                self.assertLess(len(text), 4096)
+                found.append((title, text.replace("%25", "%")))
+        return found
+
+    def assert_rejected(self, capture, message, **kwargs):
+        done, reference = self.distil(capture, "--publish", actions=True, **kwargs)
+        self.assertNotEqual(done.returncode, 0)
+        self.assertIn(message, done.stderr)
+        self.assertNotIn("Traceback", done.stderr)
+        self.assertIsNone(reference)
+        self.assertNotIn(REFERENCE, done.stdout)
+        self.assertEqual(self.notices(done), [])
+        last = done.stdout.splitlines()[-1]
+        self.assertEqual(json.loads(last.removeprefix(RAW)), capture)
+
+    def test_a_complete_capture_is_distilled_and_published(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            summary = Path(tmp) / "summary.md"
+            done, reference = self.distil(synthetic_capture(), "--publish", actions=True, summary=summary)
+            self.assertEqual(done.returncode, 0, done.stderr)
+            fenced = summary.read_text().split("```json\n")[1].split("```")[0]
+        gnome = reference["gnome"]
+        self.assertEqual(gnome["gnome_shell"], "synthetic, not GNOME output")
+        self.assertEqual(gnome["image"][:2], ["image", "sha256:synthetic"])
+        self.assertRegex(gnome["overview_transitions_js_sha256"], "^[0-9a-f]{64}$")
+        directions = {d["name"]: d for d in reference["directions"]}
+        self.assertEqual(list(directions), ["app-grid-show", "app-grid-hide", "search-show", "search-clear"])
+        show = directions["app-grid-show"]
+        self.assertEqual(show["transitions"], synthetic_capture()["directions"][0]["transitions"])
+        self.assertEqual((show["t_ms"], show["state"][:3]), (GRID, [1, 1.1, 1.2]))
+        self.assertEqual(show["card"]["rect"][0], [100.1235, 200.1235, 1000.1235, 600.1235])
+        self.assertEqual(show["thumbnails"]["rect"], [None] * 9)
+        self.assertEqual(show["settled"]["state"], 2)
+        self.assertEqual(directions["search-show"]["search_results"]["paint_opacity"], [0, 51, 102, 153, 204, 255])
+
+        # The log line, the summary and the notices all hold the reference.
+        last = done.stdout.splitlines()[-1]
+        self.assertEqual(json.loads(last.removeprefix(REFERENCE)), reference)
+        self.assertEqual(json.loads(fenced), reference)
+        (title, identity), *rest = self.notices(done)
+        self.assertEqual([title, *(t for t, _ in rest)], [TITLE, *(f"{TITLE}: {name}" for name in directions)])
+        self.assertEqual(json.loads(identity) | {"directions": [json.loads(text) for _, text in rest]}, reference)
+
+    def test_without_publish_only_the_file_is_written(self):
+        done, reference = self.distil(synthetic_capture(), actions=True)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertIsNotNone(reference)
+        self.assertNotIn(REFERENCE, done.stdout)
+        self.assertEqual(self.notices(done), [])
+
+    def test_a_direction_too_long_for_a_notice_continues_in_the_next(self):
+        capture = synthetic_capture()
+        capture["directions"][0]["transitions"] *= 40
+        capture["directions"][0]["transitions"][0]["target"] = "100%" * 300
+        done, reference = self.distil(capture, "--publish", actions=True)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        parts = [(t, text) for t, text in self.notices(done) if "app-grid-show" in t]
+        self.assertGreater(len(parts), 1)
+        self.assertEqual(parts[0][0], f"{TITLE}: app-grid-show (1 of {len(parts)})")
+        self.assertEqual(json.loads("".join(text for _, text in parts)), reference["directions"][0])
+
+    def test_an_absent_actor_stays_null(self):
+        capture = synthetic_capture()
+        for sample in (*capture["directions"][0]["samples"], capture["directions"][0]["settled"]):
+            sample["thumbnails"] = None
+        done, reference = self.distil(capture)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertIsNone(reference["directions"][0]["thumbnails"])
+
+    def test_incomplete_or_still_directions_are_rejected(self):
+        for message, change in (
+                ("directions are", lambda d: d.pop()),
+                ("app-grid-show: GNOME ran no transition", lambda d: d[0]["transitions"].clear()),
+                ("app-grid-show: samples at", lambda d: d[0]["samples"].pop(3)),
+                ("search-show: samples at", lambda d: d[2]["samples"].pop()),
+                ("app-grid-hide: the sampled values never move",
+                 lambda d: [s.update(state=1) for s in d[1]["samples"]]),
+                ("search-clear: the sampled values never move",
+                 lambda d: [s["search_results"].update(paint_opacity=255) for s in d[3]["samples"]]),
+                ("app-grid-show: transition: missing delay_ms", lambda d: d[0]["transitions"][0].pop("delay_ms")),
+                ("app-grid-show: transition: missing mode", lambda d: d[0]["transitions"][0].pop("mode")),
+                ("app-grid-show: transition of value has no duration",
+                 lambda d: d[0]["transitions"][0].update(duration_ms=0)),
+                ("app-grid-show at 50 ms: missing state", lambda d: d[0]["samples"][1].update(state=None)),
+                ("app-grid-show at 50 ms: missing png", lambda d: d[0]["samples"][1].pop("png")),
+                ("app-grid-show at 50 ms: missing thumbnails", lambda d: d[0]["samples"][1].pop("thumbnails")),
+                ("app-grid-show at 50 ms: missing card", lambda d: d[0]["samples"][1].update(card=None)),
+                ("search-show at 0 ms: missing search_results",
+                 lambda d: d[2]["samples"][0].update(search_results=None)),
+                ("app-grid-show at 0 ms: card: missing opacity",
+                 lambda d: d[0]["samples"][0]["card"].pop("opacity")),
+                ("app-grid-show at 0 ms: card: missing visible",
+                 lambda d: d[0]["samples"][0]["card"].pop("visible")),
+                ("app-grid-show at 0 ms: card: missing rect",
+                 lambda d: d[0]["samples"][0]["card"].update(rect=[None] * 4)),
+                ("search-clear: missing settled", lambda d: d[3].update(settled=None)),
+                ("app-grid-show: settled at state 1", lambda d: d[0]["settled"].update(state=1)),
+                ("search-show: settled at state 1 with search hidden",
+                 lambda d: d[2]["settled"]["search_results"].update(visible=False)),
+                ("capture is malformed", lambda d: d[3].pop("samples"))):
+            with self.subTest(message=message):
+                capture = synthetic_capture()
+                change(capture["directions"])
+                self.assert_rejected(capture, message)
+
+    def test_a_failed_or_unidentified_capture_and_a_missing_frame_are_rejected(self):
+        self.assert_rejected(synthetic_capture() | {"error": "fake boom", "stage": "search-show"},
+                             "capture failed in search-show: fake boom")
+        for field in ("gnome_shell", "monitor", "search_query", "directions"):
+            with self.subTest(field=field):
+                capture = synthetic_capture()
+                del capture[field]
+                self.assert_rejected(capture, f"capture is missing {field}")
+        self.assert_rejected(synthetic_capture(), "image.txt has no image identity", image="\n")
+        for frame in ("app-grid-hide-400.png", "search-clear-settled.png"):
+            with self.subTest(frame=frame):
+                self.assert_rejected(synthetic_capture(), f"frame {frame} is missing", missing=frame)
+
+
+if __name__ == "__main__":
+    unittest.main()

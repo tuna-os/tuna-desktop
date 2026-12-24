@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Capture GNOME 51 itself in the states Tuna Desktop recreates, for pixel parity.
 #
-# Usage: tuna-gnome-reference [--motion | --overview-motion | --workspace-motion | --workspace-swipe | --swipe-motion | --pointer-a11y | --close-dialog | --orca] [--out DIR]
+# Usage: tuna-gnome-reference [--motion | --overview-motion | --workspace-motion | --workspace-swipe | --swipe-motion | --overview-transitions | --pointer-a11y | --close-dialog | --orca] [--out DIR]
 #
 # Builds tests/gnome-reference/Containerfile (Fedora 45, GNOME Shell
 # 51) with podman, runs gnome-shell headless at 1280x800 with
@@ -33,6 +33,12 @@
 # released, into DIR/swipe-motion.json and frames (default DIR
 # target/gnome-reference-swipe-motion); scripts/tuna-swipe-motion-reference
 # turns them into tests/gnome-reference/swipe-motion-reference.json.
+# --overview-transitions runs overview-transitions.js: the window picker to app
+# grid swap and back, and search shown and cleared, sampled at fixed animation
+# times into DIR/overview-transitions.json and frames (default DIR
+# target/gnome-reference-overview-transitions);
+# scripts/tuna-overview-transitions-reference turns them into
+# tests/gnome-reference/overview-transitions-reference.json.
 # --pointer-a11y runs pointer-a11y.js: the hover-click pie timer sampled at
 # fixed times and the click-type chooser, into DIR/pointer-a11y.json and frames
 # (default DIR target/gnome-reference-pointer-a11y);
@@ -64,10 +70,11 @@ while [ $# -gt 0 ]; do
         --workspace-motion) SCRIPT=workspace-motion.js; DONE='GREF workspace motion done'; shift ;;
         --workspace-swipe) SCRIPT=workspace-swipe.js; DONE='GREF workspace swipe done'; shift ;;
         --swipe-motion) SCRIPT=swipe-motion.js; DONE='GREF swipe motion done'; shift ;;
+        --overview-transitions) SCRIPT=overview-transitions.js; DONE='GREF overview transitions done'; shift ;;
         --pointer-a11y) SCRIPT=pointer-a11y.js; DONE='GREF pointer a11y done'; shift ;;
         --close-dialog) SCRIPT=close-dialog.js; DONE='GREF close dialog done'; shift ;;
         --orca) SCRIPT=orca.js; DONE='GREF orca done'; shift ;;
-        --help|-h) sed -n '2,53p' "$0"; exit 0 ;;
+        --help|-h) sed -n '2,59p' "$0"; exit 0 ;;
         *) echo "tuna-gnome-reference: unknown argument $1" >&2; exit 1 ;;
     esac
 done
@@ -78,6 +85,7 @@ if [ -z "$OUT" ]; then
         workspace-motion.js) OUT="$ROOT/target/gnome-reference-workspace-motion" ;;
         workspace-swipe.js) OUT="$ROOT/target/gnome-reference-workspace-swipe" ;;
         swipe-motion.js) OUT="$ROOT/target/gnome-reference-swipe-motion" ;;
+        overview-transitions.js) OUT="$ROOT/target/gnome-reference-overview-transitions" ;;
         pointer-a11y.js) OUT="$ROOT/target/gnome-reference-pointer-a11y" ;;
         orca.js) OUT="$ROOT/target/gnome-reference-orca" ;;
         *) OUT="$ROOT/target/gnome-reference" ;;

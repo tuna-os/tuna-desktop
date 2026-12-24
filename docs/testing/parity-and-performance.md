@@ -59,6 +59,21 @@ release target and settled state, and the release duration within 1 ms.
 and also compares the workspace strip's offset, within 1 px. Both compare
 positions and timing from synthetic events, not pixels or a physical touchpad.
 
+`scripts/tuna-gnome-reference --overview-transitions` samples two more pairs of
+GNOME 51 overview transitions on a host with podman
+(`tests/gnome-reference/overview-transitions.js`): the window picker to app grid
+swap and back, and search shown and cleared. Every transition GNOME starts is
+paused and seeked to the sample time minus its own delay.
+`overview-transitions.json` lists each transition's target, property, duration,
+easing and delay, and at each sample and once settled the overview state and the
+opacity and rectangle of the active workspace's card, the app display, the
+thumbnails and the search results, with a frame.
+`scripts/tuna-overview-transitions-reference` distils it and rejects a failed or
+incomplete capture and a direction that never moved. The
+`gnome-reference-capture` workflow runs both with mode `overview-transitions`
+and publishes the distilled JSON in its log, one job notice per direction and
+the step summary. No reference has been recorded yet.
+
 ## Rounded background blur parity
 
 The `blur-parity` lane runs `scripts/tuna-blur-parity --candidate DIR`
