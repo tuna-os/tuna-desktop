@@ -101,6 +101,32 @@ class FocusPoints(unittest.TestCase):
         for rect in ([458, 344, 664, 444], [38, 20, 664, 444]):
             self.assertFalse(focus_points.inside(rect, x, y))
 
+    def test_stroke_stays_on_the_window_over_its_whole_length(self):
+        status, printed = run(state(), "stroke", "1", "20")
+        self.assertEqual(status, 0)
+        x, y, dx, dy = map(int, printed[0].split())
+        self.assertIn((dx, dy), ((1, 0), (0, 1)))
+        for step in range(21):
+            at = (str(x + dx * step), str(y + dy * step))
+            self.assertEqual(run(state(), "at", *at), (0, ["1"]), at)
+
+    def test_stroke_turns_down_a_narrow_strip_and_fails_without_room(self):
+        # 12 px of window 1 shows on its left, inside its edge margin: only
+        # an upright stroke fits; then 0 px, where none does.
+        doc = state()
+        doc["windows"][1]["rect"] = [136, 100, 400, 300]
+        status, printed = run(doc, "stroke", "1", "20")
+        self.assertEqual((status, printed[0].split()[2:]), (0, ["0", "1"]))
+        self.assertEqual(run(doc, "stroke", "1", "400")[0], 1)
+        doc["windows"][1]["rect"] = [100, 100, 400, 300]
+        self.assertEqual(run(doc, "stroke", "1", "20"), (1, []))
+
+    def test_at_names_the_topmost_window_only(self):
+        self.assertEqual(run(state(), "at", "200", "200"), (0, ["2"]))
+        self.assertEqual(run(state(), "at", "120", "200"), (0, ["1"]))
+        self.assertEqual(run(state(), "at", "600", "700"), (1, []), "the desktop")
+        self.assertEqual(run(state(), "at", "120", "10"), (1, []), "the panel")
+
     def test_a_surface_without_an_input_region_takes_the_pointer_over_all_of_it(self):
         window = {"id": 1, "rect": [100, 100, 400, 300], "surface_rect": [80, 80, 440, 340],
                   "input_rect": None}

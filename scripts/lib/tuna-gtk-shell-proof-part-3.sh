@@ -1090,6 +1090,82 @@ sleep 1.5
     fail G-WM-KEYS-NUMBERED "after the reset Super+F3..F6 still act, or the windows are not as they were: $numbered_before became $(numbered_state)"
 pass G-WM-KEYS-NUMBERED "bound by the user, switch-to-workspace-2, move-to-workspace-2, toggle-above and toggle-on-all-workspaces act on real keys and undo on a second press; unbound and reset, their chords do nothing"
 
+# G-WM-KEYS-NUMBERED-ALL: the other numbers, 3 to 12, on 12 fixed workspaces.
+# Super+F3 (switch-to-workspace-N) and Super+F4 (move-to-workspace-N), which
+# G-WM-KEYS-NUMBERED just showed nothing else grabs, are rebound for each N.
+all_tap() { fkey_tap Super_L "$1" || fail G-WM-KEYS-NUMBERED-ALL "the $2 tap failed"; }
+all_unbind() {
+    tuna_gsettings_reset org.gnome.desktop.wm.keybindings "switch-to-workspace-$1"
+    tuna_gsettings_reset org.gnome.desktop.wm.keybindings "move-to-workspace-$1"
+}
+# Where every window but $1 (0: every window) is, and the workspaces.
+all_places() {
+    jq -c --argjson but "$1" '[.workspaces, ([.windows[] | select(.id != $but) | [.id, .workspace, .on_all_workspaces]] | sort)]' "$CSTATE"
+}
+# A press that did nothing leaves the window focused on the first workspace.
+all_home=".active_workspace == $numbered_home and .workspaces[0] == $numbered_home and .focused == $numbered_window and any(.windows[]; .id == $numbered_window and .workspace == $numbered_home)"
+cstate "$all_home" "home before the numbers" ||
+    fail G-WM-KEYS-NUMBERED-ALL "the window is not focused on the first workspace before the test"
+all_before="$(numbered_state)"
+tuna_gsettings_set org.gnome.desktop.wm.preferences num-workspaces 12
+tuna_gsettings_set org.gnome.mutter dynamic-workspaces false
+cstate "(.multitasking.dynamic_workspaces | not) and (.workspaces | length) == 12 and $all_home" "12 fixed workspaces" ||
+    fail G-WM-KEYS-NUMBERED-ALL "num-workspaces 12 did not keep 12 fixed workspaces with the window on the first"
+all_windows="$(all_places 0)"
+all_others="$(all_places "$numbered_window")"
+all_n=3
+while [ "$all_n" -le 12 ]; do
+    all_mark="$(log_mark)"
+    [ "$all_n" = 3 ] || all_unbind $((all_n - 1))
+    tuna_gsettings_set org.gnome.desktop.wm.keybindings "switch-to-workspace-$all_n" "['<Super>F3']"
+    tuna_gsettings_set org.gnome.desktop.wm.keybindings "move-to-workspace-$all_n" "['<Super>F4']"
+    # Only with both new keys bound are there two grabs more again.
+    log_wait "$all_mark" "tuna-shell-gtk: keybindings: $((numbered_grabs + 2)) grabs" 10 ||
+        fail G-WM-KEYS-NUMBERED-ALL "the shell did not grab the two keys of workspace $all_n"
+    sleep 0.5
+    all_tap ffc0 "switch-to-workspace-$all_n"
+    cstate ".active_workspace == .workspaces[$((all_n - 1))]" "workspace $all_n" ||
+        fail G-WM-KEYS-NUMBERED-ALL "Super+F3 (switch-to-workspace-$all_n) did not switch to workspace $all_n"
+    [ "$(all_places 0)" = "$all_windows" ] ||
+        fail G-WM-KEYS-NUMBERED-ALL "switch-to-workspace-$all_n moved more than the active workspace: $all_windows became $(all_places 0)"
+    xdotool key super+Home
+    cstate "$all_home" "back from workspace $all_n" ||
+        fail G-WM-KEYS-NUMBERED-ALL "Super+Home did not return from workspace $all_n"
+    all_tap ffc1 "move-to-workspace-$all_n"
+    cstate ".workspaces[$((all_n - 1))] as \$to | .active_workspace == \$to and .focused == $numbered_window and any(.windows[]; .id == $numbered_window and .workspace == \$to)" "window on workspace $all_n" ||
+        fail G-WM-KEYS-NUMBERED-ALL "Super+F4 (move-to-workspace-$all_n) did not move the focused window to workspace $all_n and follow it"
+    [ "$(all_places "$numbered_window")" = "$all_others" ] ||
+        fail G-WM-KEYS-NUMBERED-ALL "move-to-workspace-$all_n moved more than the focused window: $all_others became $(all_places "$numbered_window")"
+    xdotool key super+shift+Home
+    cstate "$all_home" "window back from workspace $all_n" ||
+        fail G-WM-KEYS-NUMBERED-ALL "Super+Shift+Home did not bring the window back from workspace $all_n"
+    all_n=$((all_n + 1))
+done
+# Negative control: with 4 workspaces there is no 12th to go to. The chords
+# are still bound to it.
+tuna_gsettings_set org.gnome.desktop.wm.preferences num-workspaces 4
+cstate "(.workspaces | length) == 4 and $all_home" "4 fixed workspaces" ||
+    fail G-WM-KEYS-NUMBERED-ALL "num-workspaces 4 did not keep 4 fixed workspaces"
+sleep 1
+all_four="$(numbered_state)"
+all_tap ffc0 "switch-to-workspace-12 of 4"
+all_tap ffc1 "move-to-workspace-12 of 4"
+sleep 1.5
+[ "$(numbered_state)" = "$all_four" ] ||
+    fail G-WM-KEYS-NUMBERED-ALL "with 4 workspaces the keys for workspace 12 still act: $all_four became $(numbered_state)"
+all_mark="$(log_mark)"
+all_unbind 12
+log_wait "$all_mark" "tuna-shell-gtk: keybindings: $numbered_grabs grabs" 10 ||
+    fail G-WM-KEYS-NUMBERED-ALL "the shell did not drop the two keys once they were reset"
+tuna_gsettings_reset org.gnome.mutter dynamic-workspaces
+tuna_gsettings_reset org.gnome.desktop.wm.preferences num-workspaces
+cstate ".multitasking.dynamic_workspaces and (.workspaces | length) == $(echo "$all_before" | jq '.[1] | length') and $all_home" "dynamic workspaces again" ||
+    fail G-WM-KEYS-NUMBERED-ALL "resetting the workspace settings did not bring the dynamic workspaces back"
+sleep 1
+[ "$(numbered_state)" = "$all_before" ] ||
+    fail G-WM-KEYS-NUMBERED-ALL "the windows or workspaces are not as they were: $all_before became $(numbered_state)"
+pass G-WM-KEYS-NUMBERED-ALL "bound by the user, switch-to-workspace-3 to -12 go to their workspace and nothing else moves, move-to-workspace-3 to -12 take the focused window there and follow it; with 4 workspaces the keys for the 12th do nothing"
+
 # GNOME's size-change transition (#496, windowManager.js
 # _sizeChangeWindow): the window stays on its old frame until the client
 # draws the new size, then eases 250 ms (ease-out-quad) to it while a
@@ -1287,6 +1363,65 @@ sleep 1
 cstate ".focused == $fp_id" "sloppy desktop" 2 ||
     fail G-FOCUS-SLOPPY "sloppy focus dropped focus over the desktop"
 pass G-FOCUS-SLOPPY "sloppy focus follows the pointer into a window without raising it and keeps it over the desktop"
+
+# G-FOCUS-STICKY: a window activated by a key keeps focus although the pointer
+# rests on another, until the pointer has travelled 50 px (Mutter's
+# STICKY_FOCUS_UNSTICK_DISTANCE). Every move stays on one 20 px stroke of the
+# lower window, so a small exposed area is enough.
+fp_policy '.focus_mode == "sloppy" and (.auto_raise | not)' "sloppy, no auto-raise" G-FOCUS-STICKY "the policy is not sloppy without auto-raise"
+fp_upper="$(jq -r '.stacking[-1]' "$CSTATE")"
+read -r fp_x fp_y <<EOF
+$("$PY" "$FOCUS_POINTS" "$CSTATE" visible "$fp_upper")
+EOF
+[ -n "$fp_y" ] || fail G-FOCUS-STICKY "the top window has no visible point"
+xdotool mousemove --window "$WID" "$fp_x" "$fp_y"
+cstate ".focused == $fp_upper" "sticky top focused" || fail G-FOCUS-STICKY "sloppy focus did not return to the top window"
+read -r fp_id fp_x fp_y <<EOF
+$(fp_beneath)
+EOF
+[ -n "$fp_y" ] || fail G-FOCUS-STICKY "no lower window to enter"
+read -r fp_x fp_y fp_dx fp_dy <<EOF
+$("$PY" "$FOCUS_POINTS" "$CSTATE" stroke "$fp_id" 20)
+EOF
+[ -n "$fp_dy" ] || fail G-FOCUS-STICKY "no room for a 20 px stroke inside the lower window $fp_id"
+# fp_stroke PX...: the pointer to each offset along the stroke in turn.
+fp_stroke() {
+    for fp_at in "$@"; do
+        xdotool mousemove --window "$WID" $((fp_x + fp_dx * fp_at)) $((fp_y + fp_dy * fp_at))
+        sleep 0.1
+    done
+}
+# fp_resting PX: the pointer is at that offset, the lower window under it.
+fp_resting() {
+    cstate ".pointer_position | (.[0] - $((fp_x + fp_dx * $1)) | . < 1 and . > -1) and (.[1] - $((fp_y + fp_dy * $1)) | . < 1 and . > -1)" "pointer at $1 px" 5 &&
+        [ "$("$PY" "$FOCUS_POINTS" "$CSTATE" at $((fp_x + fp_dx * $1)) $((fp_y + fp_dy * $1)))" = "$fp_id" ]
+}
+fp_stroke 0
+cstate ".focused == $fp_id and .stacking[-1] == $fp_upper" "sticky enter" ||
+    fail G-FOCUS-STICKY "sloppy focus did not focus the lower window where it is"
+sleep 0.5
+xdotool key alt+Tab
+cstate ".focused == $fp_upper" "sticky activation" || fail G-FOCUS-STICKY "Alt+Tab did not activate the other focus window"
+sleep 1
+fp_resting 0 || fail G-FOCUS-STICKY "the pointer no longer rests on the lower window after Alt+Tab"
+cstate ".focused == $fp_upper" "sticky at rest" 2 ||
+    fail G-FOCUS-STICKY "the window under the resting pointer took focus back from the activated one"
+fp_stroke 4 8 12 16 20
+sleep 1
+fp_resting 20 || fail G-FOCUS-STICKY "the pointer did not move 20 px inside the lower window"
+cstate ".focused == $fp_upper" "sticky after 20 px" 2 ||
+    fail G-FOCUS-STICKY "20 px of motion already took focus from the activated window"
+# Back, forth and back: 80 px in all.
+fp_stroke 16 12 8 4 0 4 8 12 16 20 16 12 8 4 0
+cstate ".focused == $fp_id" "unstuck" ||
+    fail G-FOCUS-STICKY "after 80 px of motion the window under the pointer still had no focus"
+sleep 1
+cstate ".focused == $fp_id and .stacking[-1] == $fp_upper" "unstuck, not raised" 2 ||
+    fail G-FOCUS-STICKY "the window that took focus back was raised or lost it"
+fp_desktop G-FOCUS-STICKY
+sleep 1
+cstate ".focused == $fp_id" "sticky desktop" 2 || fail G-FOCUS-STICKY "sloppy focus dropped focus over the desktop"
+pass G-FOCUS-STICKY "a window activated by Alt+Tab keeps focus while the pointer moves 20 px on another, which takes focus without being raised after 80 px"
 
 # Back onto the top window (focus without raise), so the lower one can be
 # entered again for auto-raise.
