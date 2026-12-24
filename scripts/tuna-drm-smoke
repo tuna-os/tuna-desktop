@@ -83,6 +83,11 @@
 #              dmabuf global carries feedback (version 4 and later) the
 #              client hears of the tranche while fullscreen and of its
 #              removal after (#1045)
+#   D-TEARING-CONTROL with TUNA_TEARING_CONTROL=1 in the same session the
+#              kernel reports no async page flips on vkms, so that client
+#              is offered no wp_tearing_control_manager_v1 and none of its
+#              frames is flipped async; tearing itself needs a physical
+#              GPU (#2660)
 #   D-TABLET   an emulated (uinput, ADR 0008) Wacom Cintiq 22HD pen and pad
 #              (P-IN-05): libwacom identity and pen/pad pairing, a GTK 4
 #              GtkGestureStylus client's position, pressure, tilt and tool
@@ -1562,7 +1567,7 @@ LOG="$PLANE_LOG"
 env -u DISPLAY -u WAYLAND_DISPLAY \
     XDG_RUNTIME_DIR="$RUNTIME" XDG_STATE_HOME="$ARTIFACTS/state-plane" XDG_DATA_HOME="$ARTIFACTS/data" \
     LIBSEAT_BACKEND=seatd TUNA_DRM_DEVICE="$CARD" TUNA_COMPOSITOR_STATE="$CSTATE" \
-    TUNA_HW_CURSOR=1 TUNA_DIRECT_SCANOUT=1 TUNA_SCALE=1 TUNA_PROOF_STALL_FILE="$STALL_FILE" \
+    TUNA_HW_CURSOR=1 TUNA_DIRECT_SCANOUT=1 TUNA_TEARING_CONTROL=1 TUNA_SCALE=1 TUNA_PROOF_STALL_FILE="$STALL_FILE" \
     "$ROOT/target/debug/tuna-compositor" --backend drm --socket tuna-drm-plane \
     --shell-bin "$ROOT/target/debug/tuna-shell-gtk" >"$PLANE_LOG" 2>&1 &
 COMP_PID=$!
@@ -1774,6 +1779,21 @@ if [ "$dmabuf_version" -ge 4 ]; then
 else
     pass D-SCANOUT-TRANCHE "the output's scanout tranche lists $tranche_formats layouts, XRGB8888 LINEAR among them; delivery to the client was NOT exercised here, as the renderer names no device and the global is version $dmabuf_version (the headless tests in crates/compositor/tests/protocols.rs cover it)"
 fi
+
+# Tearing control (#2660), off by default, in the same session. vkms flips
+# at a vblank only: the kernel says so itself, the global must stay away from
+# the client above, and its frames must all have been normal flips.
+async_flips="$(sudo python3 "$ROOT/scripts/lib/drm_async_flip.py" "$CARD")" ||
+    fail D-TEARING-CONTROL "the kernel does not say whether $CARD flips async"
+echo "$async_flips" | jq -e '(.legacy or .atomic) | not' >/dev/null ||
+    fail D-TEARING-CONTROL "$CARD flips async now ($async_flips): make this gate prove the async path"
+grep -q 'tearing control not offered: no async page flips' "$PLANE_LOG" ||
+    fail D-TEARING-CONTROL "no verdict on tearing control, or it is offered: $(grep 'tearing control' "$PLANE_LOG" || true)"
+grep -q '^TEARING absent$' "$SCANOUT_LOG" ||
+    fail D-TEARING-CONTROL "the client was offered wp_tearing_control_manager_v1: $(grep '^TEARING' "$SCANOUT_LOG" || true)"
+state '.direct_scanout[0] | .frames >= 60 and .async_frames == 0 and .async_refused == 0' 5 ||
+    fail D-TEARING-CONTROL "a frame was flipped async: $(jq -c .direct_scanout "$CSTATE")"
+pass D-TEARING-CONTROL "with TUNA_TEARING_CONTROL=1 the kernel reports no async page flips on vkms, the global is absent and all $direct_frames direct frames were normal flips; the tearing path needs a physical GPU"
 exec 7>&-
 wait "$POINTER_EMU_PID" 2>/dev/null || true
 POINTER_EMU_PID=""

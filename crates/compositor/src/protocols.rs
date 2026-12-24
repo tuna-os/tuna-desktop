@@ -205,6 +205,9 @@ pub(crate) struct Protocols {
     /// checks ([`crate::explicit_sync`]).
     #[cfg(feature = "drm")]
     pub(crate) syncobj: Option<smithay::wayland::drm_syncobj::DrmSyncobjState>,
+    /// wp_tearing_control_manager_v1, opt-in and only with a device that
+    /// flips async ([`crate::tearing_control`]).
+    pub(crate) tearing_control: Option<GlobalId>,
     /// Acquire points held commits wait on, until the event loop watches them.
     #[cfg(feature = "drm")]
     pub(crate) acquire_waits: Vec<(
@@ -303,6 +306,7 @@ impl Protocols {
             dmabuf_import_check: None,
             #[cfg(feature = "drm")]
             syncobj: None,
+            tearing_control: None,
             #[cfg(feature = "drm")]
             acquire_waits: Vec::new(),
             activation_state: XdgActivationState::new::<State>(dh),

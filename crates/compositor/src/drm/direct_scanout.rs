@@ -8,7 +8,8 @@
 //! everything else is composited as before. The commit goes through the
 //! output's `GbmBufferedSurface`, so page flips, presentation feedback and
 //! frame callbacks are those of any other frame. The client gets its buffer
-//! back only after another one replaced it on the plane.
+//! back only after another one replaced it on the plane. A surface may ask
+//! for an async flip instead ([`super::async_flip`]).
 //!
 //! A composited pointer is part of the frame, so an output with one is
 //! composited: direct scanout needs a hidden pointer, one on another output
@@ -39,6 +40,7 @@ use smithay::reexports::wayland_server::{protocol::wl_surface::WlSurface, Resour
 use smithay::utils::Rectangle;
 use smithay::wayland::compositor::{with_surface_tree_downward, TraversalAction};
 
+use super::async_flip::Flip;
 use crate::native_repaint::FrameSignature;
 use crate::scaled_surface::ScaledSurface;
 
@@ -77,7 +79,7 @@ pub enum Fallback {
 }
 
 /// The error of the output's [`super::ScanoutSurface`].
-type SurfaceError = GbmBufferedSurfaceError<io::Error>;
+pub(super) type SurfaceError = GbmBufferedSurfaceError<io::Error>;
 
 /// Whether the kernel turned a commit down because of what it would show, so
 /// that this kind of buffer would fail again. A device that is paused, busy,
@@ -223,6 +225,8 @@ pub(crate) struct ClientFrame {
     /// Released to the client when dropped.
     pub buffer: Buffer,
     pub format: Format,
+    /// The element, and so the surface, it is of.
+    pub element: Id,
     /// Its place in the scene's elements.
     pub index: usize,
 }
@@ -283,6 +287,10 @@ pub struct DirectScanout {
     /// The last queued frame was a client's buffer.
     active: bool,
     frames: u64,
+    /// Of those, the ones flipped async (#2660).
+    async_frames: u64,
+    /// Async flips the kernel refused, shown by a normal flip instead.
+    async_refused: u64,
     fallback: Option<Fallback>,
     /// Kinds of buffer refused since the last frame that had no candidate:
     /// composited without asking for every frame again.
@@ -303,6 +311,8 @@ impl DirectScanout {
             name: name.to_owned(),
             active: false,
             frames: 0,
+            async_frames: 0,
+            async_refused: 0,
             fallback: None,
             refused: Vec::new(),
             tranche,
@@ -395,6 +405,7 @@ impl DirectScanout {
             fb,
             buffer: buffer.clone(),
             format,
+            element: element.id().clone(),
             index,
         })
     }
@@ -435,6 +446,16 @@ impl DirectScanout {
     /// were dropped or another VT owns it.
     pub(crate) fn stopped(&mut self) {
         self.active = false;
+    }
+
+    /// How a queued client buffer was `wanted` on screen, and the flip that
+    /// was `used`.
+    pub(crate) fn flipped(&mut self, wanted: Flip, used: Flip) {
+        match (wanted, used) {
+            (_, Flip::Async) => self.async_frames += 1,
+            (Flip::Async, Flip::Vsync) => self.async_refused += 1,
+            (Flip::Vsync, Flip::Vsync) => {}
+        }
     }
 
     /// The plane shows a client's buffer, so the swapchain's buffers and
@@ -484,6 +505,8 @@ impl DirectScanout {
             "output": self.name,
             "in_use": self.active,
             "frames": self.frames,
+            "async_frames": self.async_frames,
+            "async_refused": self.async_refused,
             "fallback": self.fallback.map(|reason| format!("{reason:?}")),
         })
     }
@@ -824,12 +847,17 @@ mod tests {
         direct.queued(true);
         assert!(direct.active());
         assert_eq!(direct.snapshot(true)["frames"], 2);
+        direct.flipped(Flip::Async, Flip::Async);
+        direct.flipped(Flip::Async, Flip::Vsync);
+        direct.flipped(Flip::Async, Flip::Async);
+        direct.flipped(Flip::Vsync, Flip::Vsync);
         direct.decided(Some(Fallback::NotFullscreen));
         direct.queued(false);
         assert_eq!(
             direct.snapshot(true),
             serde_json::json!({
-                "output": "Virtual-1", "in_use": false, "frames": 2, "fallback": "NotFullscreen",
+                "output": "Virtual-1", "in_use": false, "frames": 2,
+                "async_frames": 2, "async_refused": 1, "fallback": "NotFullscreen",
                 "tranche": [], "tranche_given": false,
             })
         );

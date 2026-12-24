@@ -41,6 +41,19 @@ impl ScanoutFb {
     }
 }
 
+/// A frame that [`GbmBufferedSurface::flip_framebuffer_async`] did not submit, handed back whole.
+#[derive(Debug)]
+pub struct RefusedFlip<U, E: std::error::Error + Send + Sync + 'static> {
+    /// The framebuffer that was to be shown.
+    pub fb: GbmFramebuffer,
+    /// What keeps the framebuffer's content valid.
+    pub keep_alive: Box<dyn Any + Send>,
+    /// The user data of the frame.
+    pub user_data: U,
+    /// Why it was refused; `None` if another frame or a modeset is pending.
+    pub error: Option<Error<E>>,
+}
+
 #[derive(Debug)]
 struct QueuedFb<U> {
     fb: ScanoutFb,
@@ -409,6 +422,60 @@ where
             self.submit()?;
         }
         Ok(())
+    }
+
+    /// Flips to a framebuffer like [`GbmBufferedSurface::queue_framebuffer`], but without waiting for
+    /// a vblank (see [`DrmSurface::page_flip_async`]).
+    ///
+    /// The flip is submitted now or not at all: if a frame or a modeset is pending, or the flip is
+    /// refused, everything is handed back, to be passed to [`GbmBufferedSurface::queue_framebuffer`].
+    ///
+    /// Like [`GbmBufferedSurface::queue_buffer`] a submitted flip needs to be followed up with
+    /// [`GbmBufferedSurface::frame_submitted`].
+    #[profiling::function]
+    pub fn flip_framebuffer_async(
+        &mut self,
+        fb: GbmFramebuffer,
+        keep_alive: Box<dyn Any + Send>,
+        user_data: U,
+    ) -> Result<(), Box<RefusedFlip<U, A::Error>>> {
+        let flip = if self.pending_fb.is_some() || self.queued_fb.is_some() || self.drm.commit_pending() {
+            Err(None)
+        } else {
+            let (w, h) = self.drm.pending_mode().size();
+            let size = (i32::from(w), i32::from(h));
+            let plane_state = PlaneState {
+                handle: self.plane(),
+                config: Some(PlaneConfig {
+                    src: Rectangle::from_size(size.into()).to_f64(),
+                    dst: Rectangle::from_size(size.into()),
+                    transform: Transform::Normal,
+                    alpha: 1.0,
+                    damage_clips: None,
+                    fb: *fb.as_ref(),
+                    fence: None,
+                }),
+            };
+            self.drm
+                .page_flip_async([plane_state], true)
+                .map_err(|err| Some(Error::DrmError(err)))
+        };
+        match flip {
+            Ok(()) => {
+                let fb = ScanoutFb::External {
+                    fb,
+                    _keep_alive: keep_alive,
+                };
+                self.pending_fb = Some((fb, user_data));
+                Ok(())
+            }
+            Err(error) => Err(Box::new(RefusedFlip {
+                fb,
+                keep_alive,
+                user_data,
+                error,
+            })),
+        }
     }
 
     /// Discard buffers abandoned by a device reset, without submitting any
