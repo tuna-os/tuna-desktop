@@ -485,6 +485,16 @@ actual original-shell AddAgent, source/provider, daemon location/timezone
 and panel-clock gates and restoration requirements. Routing implementation
 alone claims no native runtime qualification.
 
+The same boot is wired for the published image as a report-only step of the
+nightly (`--profile autotz --published`,
+[marlin-tuna-nightly.md](marlin-tuna-nightly.md#automatic-time-zone-boot-report-only)),
+from the first release that contains it. `v1.0.0-beta.4` and earlier cannot
+run it and no published run has happened yet. It differs in two ways. Its
+receipt names the shipped package and version instead of a package hash. The
+published account is outside `wheel`, so the lane adds it at the greeter, on
+that boot's throwaway snapshot. The result's `scope` then says
+`published-image`, not `current-build`.
+
 ### V-AUTOTZ reverse geocoding answers from a fixture
 
 GNOME 51.1's `gsd-datetime`
@@ -502,8 +512,9 @@ a runner egressing from Chile the New York fixture became
 
 The stage therefore answers that host from a fixture:
 
-- **Trust, in this test layer only.** `packaging/marlin/vm-lane/Containerfile`
-  creates a CA named `Tuna VM geocode stub CA`. Its name constraints permit
+- **Trust, in the CI test layers only.**
+  `packaging/marlin/vm-lane/tuna-vm-geocode-stub-build`, run by `Containerfile`
+  and `Containerfile.published`, creates a CA named `Tuna VM geocode stub CA`. Its name constraints permit
   only `nominatim.gnome.org`, and its key is deleted after it signs the one
   leaf. The CA goes into `/etc/ca-certificates/trust-source/anchors` and
   `update-ca-trust extract`; p11-kit lists it, and it is the trust GnuTLS and
@@ -543,7 +554,7 @@ The stage therefore answers that host from a fixture:
   being reachable.
 
 An Arch container with `geocode-glib-2` 3.26.4, glib-networking 2.90.1 and
-GnuTLS 3.8.14 ran this Containerfile step and the stub. A real
+GnuTLS 3.8.14 ran this certificate step (then inline in `Containerfile`) and the stub. A real
 `GeocodeReverse` lookup at the fixture point resolved to `US`/New York and
 was attributed to the client PID; Santiago's coordinates got `Not Found`.
 `/etc/hosts` was then restored byte for byte.
