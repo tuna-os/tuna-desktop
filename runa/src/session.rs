@@ -548,6 +548,8 @@ pub enum Cmd {
     LockAgain,
     /// Monitors came or went, and took the surfaces on them along.
     Displays,
+    /// Asks the session thread for a sign of life: see `guard::watch`.
+    Alive,
     ToggleOverview,
     CloseOverview,
     /// Shows the app grid (opening the overview) or goes back to the windows.

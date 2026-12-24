@@ -12,6 +12,7 @@ use rune::*;
 use tuna_auth_prompt::Ask;
 use tuna_shell_control::Secret;
 
+use crate::guard::{self, Thread};
 use crate::logic;
 use crate::session::{Cmd, Cmds, LockView, Session};
 
@@ -307,6 +308,11 @@ impl Locker {
         };
         let screens: Vec<_> = (0..MONITORS).map(screen).collect();
         let on = vec![None; screens.len()];
+        let (first, session) = (screens[0].clone(), cmds.clone());
+        guard::watch(move || {
+            first.update(|_: &mut LockScreen, _| guard::alive(Thread::Surfaces));
+            session.send(Cmd::Alive);
+        });
         Self {
             app: app.handle(),
             screens,
@@ -322,6 +328,7 @@ impl Locker {
     pub fn set(&self, s: &Arc<Session>) {
         let mut state = lock(&self.state);
         state.locked = s.locked;
+        guard::locked(s.locked);
         if !s.locked {
             // Does nothing before the compositor has confirmed the lock: see `heard`.
             state.held.iter().for_each(SessionLockHandle::unlock);
@@ -369,6 +376,14 @@ fn cover(state: &Mutex<State>, screens: &[OverlayHandle<LockScreen>]) {
                 }
                 // Again for those that are shown: it does nothing then.
                 screen.show();
+                // A session that is locked has no top bar to wait for.
+                if !guard::has_drawn() {
+                    screen.after_presented(|_, outcome, _| {
+                        if outcome.is_presented() {
+                            guard::drawn();
+                        }
+                    });
+                }
             }
             None if old.is_some() => screen.hide(),
             None => {}

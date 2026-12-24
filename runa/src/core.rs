@@ -229,6 +229,10 @@ fn run(commands: async_channel::Receiver<Cmd>, sink: Sink) {
                     show_again(&core);
                     continue;
                 }
+                if cmd == Cmd::Alive {
+                    crate::guard::alive(crate::guard::Thread::Session);
+                    continue;
+                }
                 if cmd == Cmd::LockAgain {
                     let core = core.clone();
                     glib::timeout_add_local_once(LOCK_AGAIN, move || refresh(&core));
