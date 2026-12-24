@@ -1,7 +1,8 @@
 # ADR 0018: Rune does not replace GTK4 and libadwaita in the shell
 
-- Status: Accepted for `main` (#2353, #2569); revisable by a maintainer. No
-  Rune in the shell and no Rune dependency on `main`
+- Status: Superseded by [ADR 0026](0026-rune-shell.md) for the shell and the
+  Rune dependency: the owner decided that the shell moves to Rune (#2569). The
+  toolkit-neutral applet contract below still holds
 - Date: 2026-12-23
 - Owner: project
 - Related: [#2353](https://github.com/tuna-os/tuna-desktop/issues/2353),

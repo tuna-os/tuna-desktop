@@ -1,0 +1,98 @@
+# ADR 0026: Tuna Desktop's shell moves to Rune
+
+- Status: Decided by the owner (#2569): the shell will use Rune. The order of
+  work and the conditions for the switch below are proposed with this record
+- Date: 2026-12-24
+- Owner: project
+- Supersedes: [ADR 0018](0018-rune-ui-framework-evaluation.md) for the shell
+  and the Rune dependency; [ADR 0006](0006-gtk4-libadwaita-shell.md) once the
+  switch below has happened
+- Related: [#2569](https://github.com/tuna-os/tuna-desktop/issues/2569),
+  [#2570](https://github.com/tuna-os/tuna-desktop/issues/2570) (the Runa epic),
+  [ADR 0024](0024-runa-polkit-keyring-consent.md) (password and consent
+  dialogs), [ADR 0025](0025-runa-lock-screen.md) (lock screen)
+
+## Context
+
+ADR 0018 rejected [Rune](https://github.com/anomalyco/rune) for the shell from
+reading its code, and let Runa, a shell drawn with Rune, continue as an
+experiment on the branch `claude/upbeat-dirac-m6jn8d`. The open question was
+whether Runa goes past a proof of concept (#2569).
+
+Runa has since answered part of what ADR 0018 held against Rune:
+
+- [rune-adwaita](https://github.com/hanthor/rune-adwaita) gives Rune
+  libadwaita's look. Runa is compared with the GTK shell picture by picture.
+- A bar can open popup menus, with a patch that Runa carries for Rune.
+- It draws on a real GPU, and Tuna Settings is built with the same toolkit.
+- Without a working Vulkan driver the session starts the GTK shell instead.
+
+What ADR 0018 says about Rune's stability has not changed: it has no releases,
+and it takes issues, not pull requests.
+
+## Decision
+
+**Tuna Desktop's shell will be Runa, drawn with Rune and rune-adwaita.** This
+is no longer an experiment that may be dropped. The question is now when it
+takes over, not whether.
+
+1. **Runa comes to `main`,** as `runa/`, its own Cargo workspace with its own
+   lock file and toolchain. ADR 0018's rule against a Rune dependency on `main`
+   ends with that. The rest of the repository builds as before.
+2. **The GTK shell stays the default until the switch.** It keeps getting
+   fixes. New shell features go to Runa first, unless they are needed before
+   the switch.
+3. **Until its security reviews are done, Runa is opt-in and marked
+   experimental.** The conditions of ADR 0024 and ADR 0025 stay. Offering it in
+   an image before those reviews is the owner's own decision for that image.
+4. **What is missing in Rune or rune-adwaita is fixed there,** and Runa carries
+   a patch only until that is possible.
+5. The applet contract stays toolkit-neutral, as ADR 0018 decided.
+
+### When Runa becomes the default
+
+When all of these hold:
+
+- its lock screen, password dialogs and consent dialogs have passed a security
+  review (#2671, #2642), and the gaps in #2643 are closed;
+- Orca reads its open menus (#2562), and input methods and the on-screen
+  keyboard work (#2563);
+- it covers what the GTK shell covers for the parity ledger's rows (#2557 to
+  #2561), and CI runs its tests and pixel comparison (#2566);
+- a machine without a Vulkan driver still gets a working, locked-when-idle
+  session (#2564);
+- its memory and frame times on real hardware are no worse than the GTK
+  shell's.
+
+The GTK shell is removed later, by its own change, once nothing falls back to
+it.
+
+## Where Runa stands
+
+On a Radeon 8060S on 2026-12-24, over ten openings of the overview
+([run](https://github.com/tuna-os/tuna-desktop/actions/runs/51500518627)): 109 to
+118 MiB of memory against 186 MiB for the GTK shell, and 0.47 to 0.51 s of CPU
+time against 0.25 s. So memory meets the condition and the overview does not
+yet. Orca, input methods, several monitors and a real login have not been
+proven.
+
+## Alternatives considered
+
+- **Keep Runa an experiment** and decide again later, as ADR 0018 had it. The
+  owner decided against it.
+- **Switch at once.** Rejected: the lock screen and the password dialogs have
+  had no security review, and accessibility is not proven.
+- **Mix Rune and GTK in one shell process.** Still rejected, for ADR 0018's
+  reasons: two event loops, text stacks and accessibility bridges.
+
+## Consequences
+
+- For a while there are two shells to keep in step. Service code both need goes
+  into shared crates.
+- The project depends on a framework without releases, pinned by revision, and
+  maintains rune-adwaita. A Rune update is a change to review, not a routine
+  bump.
+- The GTK shell's gates find controls by the names and roles GTK publishes.
+  Each has to pass with Runa, or gain an equivalent, before the switch.
+- The branch has its own ADR 0023 (the proof of concept). That number is taken
+  on `main`, so that record gets a free number when the branch is merged.

@@ -24,9 +24,9 @@ locks after five idle minutes, so a Runa session needs a lock screen.
 
 This record answers the three questions of #2567. It covers Runa only. The GTK
 shell stays the production shell, and nothing here adds Rune to `main`.
-[ADR 0018](0018-rune-ui-framework-evaluation.md#the-runa-tuna-branch) has settled
-what happens to Runa (#2569): it stays an experiment on its own branch, and the
-project decides again when that record's bar is met.
+[ADR 0026](0026-rune-shell.md) has settled what happens to Runa (#2569): it
+will replace the GTK shell, after this lock screen has passed its security
+review and the other conditions there hold.
 
 At the owner's request the branch already has a lock screen. This record was
 checked against the branch at

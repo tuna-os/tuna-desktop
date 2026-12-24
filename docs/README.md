@@ -318,8 +318,7 @@ format. Architecture decisions are recorded there, not in other documents.
 - [0017](adr/0017-google-drive-gvfs-backend.md) — Google Drive returns to
   Files through a Drive v3 gvfs backend. Accepted, not implemented.
 - [0018](adr/0018-rune-ui-framework-evaluation.md) — Rune does not replace
-  GTK4 and libadwaita in the shell. Accepted for `main`; the Runa experiment
-  stays on its own branch.
+  GTK4 and libadwaita in the shell. Superseded by 0026.
 - [0019](adr/0019-scroll-mode-output-model.md) — scroll mode keeps a
   strip per output on one shared workspace list. Proposed.
 - [0020](adr/0020-cloud-drive-service.md) — cloud drive D-Bus contract, with
@@ -341,6 +340,9 @@ format. Architecture decisions are recorded there, not in other documents.
   own lock screen; the compositor keeps the lock and PAM, and the session
   stays locked if Rune cannot draw. Accepted for the proof of concept only;
   needs a security review before any use on `main` or in a real session.
+- [0026](adr/0026-rune-shell.md) — the shell moves to Rune: Runa replaces the
+  GTK shell once its security reviews, accessibility, coverage and performance
+  conditions hold. Decided.
 
 Design proposals, not yet decisions:
 
