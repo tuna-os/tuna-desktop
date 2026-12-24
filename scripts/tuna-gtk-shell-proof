@@ -153,8 +153,9 @@
 #   emulated gsd-rfkill and gsd-power over UPower's KbdBacklight, P-PN-05,
 #   #1038; scripts/lib/tuna-airplane-kbd-proof.sh) and G-SHELL-STABLE only.
 #   --cloud-drives-only runs panel readiness, G-QS-CLOUD-DRIVES,
-#   G-QS-CLOUD-DRIVES-REASON, G-QS-CLOUD-DRIVES-ABSENT and
-#   G-CLOUD-DRIVES-NOTIFY (Tuna's Cloud Drives tile and notifications,
+#   G-QS-CLOUD-DRIVES-REASON, G-QS-CLOUD-DRIVES-ABSENT,
+#   G-CLOUD-DRIVES-NOTIFY and G-CLOUD-DRIVES-HELD (Tuna's Cloud Drives
+#   tile, notifications and held files dialog,
 #   clicked with real input against an emulated cloud drive service,
 #   P-EX-CLOUDDRIVE, #1978;
 #   scripts/lib/tuna-cloud-drives-proof.sh) and G-SHELL-STABLE only.
@@ -383,6 +384,9 @@
 #   G-CLOUD-DRIVES-NOTIFY (--cloud-drives-only) a conflict's banner shows
 #               both versions in the file manager, several share one
 #               notification, and an error is told once until it is over
+#   G-CLOUD-DRIVES-HELD (--cloud-drives-only) held files are listed in a
+#               dialog from a banner or the menu, and only a click on
+#               Upload accepts them, with exactly the listed paths
 #               (emulated service and file manager)
 #   G-GL-WINDOW      a GTK window on the GL renderer maps and paints
 #                    (linux-dmabuf, #89)

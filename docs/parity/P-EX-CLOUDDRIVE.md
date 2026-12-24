@@ -38,6 +38,7 @@
 - proof:G-QS-CLOUD-DRIVES-REASON
 - proof:G-QS-CLOUD-DRIVES-ABSENT
 - proof:G-CLOUD-DRIVES-NOTIFY
+- proof:G-CLOUD-DRIVES-HELD
 - cargo:a_listed_item_is_an_online_only_placeholder_until_it_is_opened
 - cargo:a_pinned_item_is_readable_offline_and_follows_the_remote
 - cargo:free_up_space_drops_only_synced_content
@@ -261,6 +262,11 @@
 - cargo:cloud_drives_show_both_versions_by_escaped_uri
 - cargo:cloud_drives_error_is_told_once_until_up_to_date
 - cargo:cloud_drives_error_needs_the_tile_and_ends_with_the_service
+- cargo:cloud_drives_held_menu_item_counts_and_names_the_drive
+- cargo:cloud_drives_held_files_of_listed_drives_only
+- cargo:cloud_drives_held_paths_show_relative_to_the_root_on_one_line
+- cargo:cloud_drives_upload_sends_exactly_the_listed_paths
+- cargo:cloud_drives_held_files_are_told_once_per_list
 - cargo:a_cloud_search_returns_matching_files_labelled_with_the_drive
 - cargo:the_drives_take_turns_and_each_is_capped
 - cargo:xml_and_wildcard_characters_in_a_cloud_search_stay_literal
@@ -292,7 +298,7 @@ The service opens a drive, in a new folder of its own, for each Nextcloud accoun
 The contract can give a file's web address, and a Files menu plugin (`share/nautilus-python/extensions/tuna-clouddrive.py`) uses it for Open in Browser and Copy Link on cloud items ([#1979](https://github.com/tuna-os/tuna-desktop/issues/1979)). The plugin's functions are tested against the service. The .deb, Arch and Fedora packages install it (`G-CLOUDDRIVE-FILES-DEB` runs its unit tests on the copy in the `.deb`), but its items appear only while the service is running, which nothing starts yet, and it has not been tested inside a running Nautilus.
 The contract can list a file's earlier versions, and the WebDAV engine reads them from Nextcloud's versions collection. This works for the address that GOA gives every Nextcloud account, `remote.php/webdav`, where the engine asks the server for the user id, and for `remote.php/dav/files/<user id>`. It is tested only against the stand-in for GOA and the WebDAV test server.
 The contract can also restore an earlier version (`RestoreVersion`), which refuses a file with unsynced local changes, and the WebDAV engine does it with Nextcloud's `restore/target` move. Restore is tested only against stand-ins (the mock remote, the WebDAV test server and the stand-in for GOA), **not against a real Nextcloud**. The Files plugin's Version History lists a file's versions and, after a confirmation, restores one. Its functions are tested against the service; the dialog has not been tested inside a running Nautilus.
-The contract lists the files held because they may belong to another account (`ListHeld`) and lifts the hold for exactly that list (`AcceptLocalFiles`), tested only against the mock remote. Nothing in the UI asks yet.
+The contract lists the files held because they may belong to another account (`ListHeld`), signals a new list (`HeldFilesChanged`) and lifts the hold for exactly that list (`AcceptLocalFiles`), tested only against the mock remote. The shell asks about them with a menu item, a notification and a dialog whose Upload alone accepts (`G-CLOUD-DRIVES-HELD`, `cloud_drives_*`), proved only against a stand-in service; users see nothing until something starts the service.
 Items without bytes, such as native Google Docs, are web-only: the core never downloads them as an empty file. Opening them in the browser by default still needs placeholders on disk.
 The service also serves the shell's search interface (`org.gnome.Shell.SearchProvider2`, [#1978](https://github.com/tuna-os/tuna-desktop/issues/1978)): a search by name, for all the words typed, on the Nextcloud drives that are open, whose results open in the browser. A request that has not been sent when a drive is removed is not sent. It is tested only against the WebDAV test server and stand-ins for GOA and the desktop portal, **not against a real Nextcloud**. The packages install the provider `.ini` and a "Cloud Drives" desktop file, which is visible in the app grid (a provider with a hidden app is ignored, as in GNOME) and opens the Online Accounts settings. Results appear only when a person has started the service by hand. There is no cloud content in Recent.
 The contract also gives the overall status and can pause syncing. The shell's Cloud Drives tile (`crates/shell-gtk/src/cloud_drives.rs`, [#1978](https://github.com/tuna-os/tuna-desktop/issues/1978)) shows it, pauses and resumes, and opens a drive's folder. The shell also shows a notification for conflicts, whose Show Conflict selects both versions in the file manager, and one when syncing fails. All of it is proved in the nested shell against a stand-in for the service (`scripts/tuna-gtk-shell-proof --cloud-drives-only`), and users see none of it yet, because nothing starts the service yet.

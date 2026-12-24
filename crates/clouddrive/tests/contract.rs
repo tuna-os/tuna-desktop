@@ -612,19 +612,47 @@ impl Session {
 
 const COPY: &str = "a (conflicted copy).txt";
 
+/// The `HeldFilesChanged` signals of the service, from now on.
+fn held_stream<E: Engine + 'static>(session: &Session<E>) -> zbus::MessageStream {
+    let rule = zbus::MatchRule::builder()
+        .msg_type(zbus::message::Type::Signal)
+        .interface("org.tuna.CloudDrive1")
+        .member("HeldFilesChanged")
+        .build()
+        .unwrap();
+    let stream = zbus::MessageStream::for_match_rule(rule, &session.client, None);
+    zbus::block_on(stream).unwrap()
+}
+
+/// The roots of the `HeldFilesChanged` signals not read yet.
+fn held_signals(stream: &mut zbus::MessageStream) -> Vec<String> {
+    let mut seen = Vec::new();
+    while let Some(message) = zbus::block_on(future::poll_once(stream.next())) {
+        let message = message.unwrap().unwrap();
+        seen.push(message.body().deserialize().unwrap());
+    }
+    seen
+}
+
 #[test]
 fn held_files_are_listed_and_upload_once_accepted_over_the_bus() {
     let remote = MockRemote::with(&[("a.txt", "theirs"), ("same.txt", "same")]);
     let local = [("new.txt", "new"), ("a.txt", "mine"), ("same.txt", "same")];
     let session = Session::holding(remote, &local);
+    let mut changed = held_stream(&session);
     // No later sync but the one that accepting asks for.
     let _syncing = session.start_syncing(ONCE);
     let held = [session.path("a.txt"), session.path("new.txt")];
     wait_until("the held files", || session.held() == held);
+    // The first sync tells of them, once.
+    give_it_time();
+    assert_eq!(held_signals(&mut changed), [session.root.as_str()]);
     assert_eq!(session.remote.paths(), ["a.txt", "same.txt"]);
 
     session.accept(&held).unwrap();
     assert!(session.held().is_empty());
+    // Told before the call is answered.
+    assert_eq!(held_signals(&mut changed), [session.root.as_str()]);
     session.wait_for_upload("new.txt", "new");
     let copy = session.path(COPY);
     wait_until("the conflict copy", || Path::new(&copy).exists());
@@ -636,6 +664,8 @@ fn held_files_are_listed_and_upload_once_accepted_over_the_bus() {
     session.set_paused(false);
     session.wait_for_upload(COPY, "mine");
     assert_eq!(session.remote.read("a.txt").unwrap(), "theirs");
+    // Neither the later syncs nor their events changed what is held.
+    assert_eq!(held_signals(&mut changed), Vec::<String>::new());
 }
 
 #[test]

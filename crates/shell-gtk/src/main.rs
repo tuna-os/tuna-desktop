@@ -2699,6 +2699,7 @@ fn quick_settings_popover(
     let cloud_drives = {
         let popover = popover.clone();
         cloud_drives::CloudDrives::new(
+            app.upcast_ref(),
             cloud_tile.clone(),
             &cloud_menu_ui.section,
             notify.clone(),

@@ -10,12 +10,18 @@
 //! the same and opens each drive's folder. The shell never starts the
 //! service, so a session without one has no tile.
 //!
-//! It also posts two notifications: one for the conflicts the service
+//! It also posts notifications: one for the conflicts the service
 //! signals, whose Show Conflict selects both versions in the file manager,
-//! and one for each time syncing starts to fail.
+//! one for each time syncing starts to fail, and one for each new list of
+//! held files.
+//!
+//! Held files were in a drive's folder before the service could tell whose
+//! they were (`ListHeld`). The menu and that notification's Review open a
+//! dialog that lists them, and only its Upload sends `AcceptLocalFiles`,
+//! with exactly the paths it shows.
 
 use std::cell::{Cell, RefCell};
-use std::collections::HashSet;
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::path::{Component, Path, PathBuf};
 use std::rc::Rc;
 
@@ -24,6 +30,7 @@ use gtk::prelude::*;
 use gtk4 as gtk;
 use tuna_shell_host::notifications::Urgency;
 
+use crate::mount_operation::{button_box, card, close_window, dialog_button, modal_window};
 use crate::notify::NotifyUi;
 use crate::services::{self, Tile};
 
@@ -44,6 +51,8 @@ const UP_TO_DATE: &str = "up-to-date";
 const ERROR: &str = "error";
 
 const SHOW_CONFLICT: &str = "show-conflict";
+const REVIEW: &str = "review";
+const HELD_CHANGED: &str = "org.tuna.CloudDrive.Error.HeldChanged";
 
 /// One drive from `ListFolders`.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -68,6 +77,8 @@ struct Service {
     /// `GetPauseReason` and `PauseReasonChanged`; empty until told. It only
     /// counts while the state is paused.
     pause_reason: String,
+    /// `ListHeld` of the listed drives that hold files, by root, as sent.
+    held: BTreeMap<PathBuf, Vec<String>>,
 }
 
 /// What the tile shows.
@@ -129,6 +140,23 @@ impl Service {
         }
     }
 
+    /// The listed drives that hold files. One with a path that is not below
+    /// its root is left out: its list could not be shown as it is sent.
+    fn reviews(&self) -> Vec<Review> {
+        self.folders
+            .iter()
+            .filter_map(|folder| {
+                let paths = self.held.get(&folder.root)?;
+                let below = |path: &String| below(&folder.root, Path::new(path));
+                (!paths.is_empty() && paths.iter().all(below)).then(|| Review {
+                    name: folder.name.clone(),
+                    root: folder.root.clone(),
+                    paths: paths.clone(),
+                })
+            })
+            .collect()
+    }
+
     /// What a click sends with `SetPaused`; nothing before the status is
     /// known.
     fn click_sends(&self) -> Option<bool> {
@@ -142,6 +170,91 @@ impl Service {
         } else {
             "Pause Syncing"
         }
+    }
+}
+
+/// The held files of one listed drive.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Review {
+    name: String,
+    root: PathBuf,
+    /// As `ListHeld` sent them.
+    paths: Vec<String>,
+}
+
+impl Review {
+    /// What `AcceptLocalFiles` gets: the root and exactly the listed paths.
+    fn accept_args(&self) -> (String, Vec<String>) {
+        // The root came as a string, so nothing is lost.
+        (self.root.to_string_lossy().into_owned(), self.paths.clone())
+    }
+}
+
+fn review_label(name: &str, files: usize) -> String {
+    let noun = if files == 1 { "File" } else { "Files" };
+    format!("Review {files} Held {noun} in {name}")
+}
+
+/// `path` relative to `root`, on one line: a control character or one that
+/// reorders text would let a file's name pass for something else.
+fn shown_path(root: &Path, path: &str) -> String {
+    let path = Path::new(path);
+    let relative = path.strip_prefix(root).unwrap_or(path);
+    let hides = |c: char| {
+        c.is_control()
+            || matches!(c, '\u{2028}' | '\u{2029}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
+    };
+    relative.to_string_lossy().replace(hides, "\u{fffd}")
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum HeldStep {
+    /// Post the drive's notification, in place of the one with this id.
+    Post(Review, Option<u64>),
+    Withdraw(u64),
+}
+
+/// The held list each drive's notification told of.
+#[derive(Debug, Default)]
+struct HeldNotices {
+    told: BTreeMap<PathBuf, (Vec<String>, Option<u64>)>,
+}
+
+impl HeldNotices {
+    /// What to do now that `reviews` are what is held.
+    fn step(&mut self, reviews: &[Review]) -> Vec<HeldStep> {
+        let mut steps = Vec::new();
+        self.told.retain(|root, (_, id)| {
+            let held = reviews.iter().any(|review| &review.root == root);
+            if !held {
+                steps.extend(id.map(HeldStep::Withdraw));
+            }
+            held
+        });
+        for review in reviews {
+            let told = self.told.get(&review.root);
+            if told.is_some_and(|(paths, _)| paths == &review.paths) {
+                continue;
+            }
+            let replaces = told.and_then(|(_, id)| *id);
+            self.told
+                .insert(review.root.clone(), (review.paths.clone(), replaces));
+            steps.push(HeldStep::Post(review.clone(), replaces));
+        }
+        steps
+    }
+
+    /// The notification posted for `root`.
+    fn posted(&mut self, root: &Path, posted: Option<u64>) {
+        if let Some((_, id)) = self.told.get_mut(root) {
+            *id = posted;
+        }
+    }
+
+    /// The user answered for `root`: the notification to take back. The
+    /// same list is not told again.
+    fn answered(&mut self, root: &Path) -> Option<u64> {
+        self.told.get_mut(root).and_then(|(_, id)| id.take())
     }
 }
 
@@ -284,6 +397,10 @@ pub struct CloudDrives {
     pause: gtk::Button,
     pause_label: gtk::Label,
     folder_items: gtk::Box,
+    held_items: gtk::Box,
+    /// The labels and roots of the items in `held_items`.
+    held_listed: RefCell<Vec<(String, PathBuf)>>,
+    app: gtk::Application,
     /// Closes the quick settings panel.
     close_panel: Box<dyn Fn()>,
     service: RefCell<Service>,
@@ -294,6 +411,9 @@ pub struct CloudDrives {
     folders_generation: Cell<u64>,
     status_generation: Cell<u64>,
     reason_generation: Cell<u64>,
+    held_generation: Cell<u64>,
+    /// Bumped when the service's name changes hands.
+    owner_generation: Cell<u64>,
     /// A read of the folders is under way.
     reading_folders: Cell<bool>,
     notify: Rc<NotifyUi>,
@@ -303,11 +423,19 @@ pub struct CloudDrives {
     conflict_notice: Cell<Option<u64>>,
     error: RefCell<ErrorEpisode>,
     error_notice: Cell<Option<u64>>,
+    held_notices: RefCell<HeldNotices>,
+    /// Told that an Upload did not work.
+    refused_notice: Cell<Option<u64>>,
+    /// Drives whose `AcceptLocalFiles` has no answer yet.
+    accepting: RefCell<BTreeSet<PathBuf>>,
+    /// The Review dialog, and the root it is for.
+    dialog: RefCell<Option<(PathBuf, HeldDialog)>>,
 }
 
 impl CloudDrives {
     /// The menu's items go into `section`. The tile starts hidden.
     pub fn new(
+        app: &gtk::Application,
         tile: Tile,
         section: &gtk::Box,
         notify: Rc<NotifyUi>,
@@ -316,6 +444,8 @@ impl CloudDrives {
         tile.present(false);
         let (pause, pause_label) = menu_item();
         section.append(&pause);
+        let held_items = gtk::Box::new(gtk::Orientation::Vertical, 0);
+        section.append(&held_items);
         let folder_items = gtk::Box::new(gtk::Orientation::Vertical, 0);
         section.append(&folder_items);
         let this = Rc::new(Self {
@@ -323,12 +453,17 @@ impl CloudDrives {
             pause,
             pause_label,
             folder_items,
+            held_items,
+            held_listed: RefCell::default(),
+            app: app.clone(),
             close_panel: Box::new(close_panel),
             service: RefCell::default(),
             conn: RefCell::default(),
             folders_generation: Cell::new(0),
             status_generation: Cell::new(0),
             reason_generation: Cell::new(0),
+            held_generation: Cell::new(0),
+            owner_generation: Cell::new(0),
             reading_folders: Cell::new(false),
             notify,
             signalled: RefCell::default(),
@@ -336,6 +471,10 @@ impl CloudDrives {
             conflict_notice: Cell::new(None),
             error: RefCell::default(),
             error_notice: Cell::new(None),
+            held_notices: RefCell::default(),
+            refused_notice: Cell::new(None),
+            accepting: RefCell::default(),
+            dialog: RefCell::default(),
         });
         let weak = Rc::downgrade(&this);
         this.tile.on_user_toggle(move |_| {
@@ -386,6 +525,8 @@ impl CloudDrives {
                 // is noticed by the status it brings.
                 if this.service.borrow().folders.is_empty() {
                     this.read_folders();
+                } else {
+                    this.read_held();
                 }
             },
         );
@@ -429,15 +570,35 @@ impl CloudDrives {
         );
         std::mem::forget(sub);
         let this = self.clone();
+        let sub = conn.subscribe_to_signal(
+            Some(BUS_NAME),
+            Some(IFACE),
+            Some("HeldFilesChanged"),
+            Some(OBJECT_PATH),
+            None,
+            gio::DBusSignalFlags::NONE,
+            // The folder may be new or gone: the reply reads the held files.
+            move |_| this.read_folders(),
+        );
+        std::mem::forget(sub);
+        let this = self.clone();
         services::watch_name(conn, BUS_NAME, move |owned| {
             // Another owner, or none: nothing the last one said holds.
             bump(&this.folders_generation);
             bump(&this.status_generation);
             bump(&this.reason_generation);
+            bump(&this.held_generation);
+            bump(&this.owner_generation);
+            this.accepting.borrow_mut().clear();
+            this.close_dialog();
+            if let Some(id) = this.refused_notice.take() {
+                this.notify.remove_notification(id);
+            }
             this.reading_folders.set(false);
             this.signalled.borrow_mut().clear();
             this.service.replace(Service::default());
             this.show_folders();
+            this.show_held();
             this.show();
             if owned {
                 this.read_folders();
@@ -488,10 +649,244 @@ impl CloudDrives {
                     this.service.borrow_mut().folders = folders;
                     this.show_folders();
                     this.show();
+                    this.forget_unlisted();
                 }
             }
+            this.read_held();
             this.tell_conflicts();
         });
+    }
+
+    /// Read the held files of each listed drive. Without an answer the last
+    /// known list stays.
+    fn read_held(self: &Rc<Self>) {
+        let generation = bump(&self.held_generation);
+        let folders = self.service.borrow().folders.clone();
+        for folder in folders {
+            let root = folder.root.to_string_lossy().into_owned();
+            let this = self.clone();
+            self.call(
+                "ListHeld",
+                Some(&(root,).to_variant()),
+                "(as)",
+                move |reply| {
+                    if this.held_generation.get() != generation {
+                        return;
+                    }
+                    if let Some((paths,)) = reply.and_then(|v| v.get::<(Vec<String>,)>()) {
+                        this.set_held(folder.root, paths);
+                    }
+                },
+            );
+        }
+    }
+
+    fn set_held(self: &Rc<Self>, root: PathBuf, paths: Vec<String>) {
+        {
+            let mut service = self.service.borrow_mut();
+            if !service.folders.iter().any(|folder| folder.root == root) {
+                return;
+            }
+            if paths.is_empty() {
+                service.held.remove(&root);
+            } else {
+                service.held.insert(root, paths);
+            }
+        }
+        self.show_held();
+    }
+
+    /// Drop what is held for, and asked about, drives no longer listed.
+    fn forget_unlisted(self: &Rc<Self>) {
+        let roots: BTreeSet<PathBuf> = {
+            let service = self.service.borrow();
+            service.folders.iter().map(|f| f.root.clone()).collect()
+        };
+        self.service
+            .borrow_mut()
+            .held
+            .retain(|root, _| roots.contains(root));
+        let asked = self.dialog.borrow().as_ref().map(|(root, _)| root.clone());
+        if asked.is_some_and(|root| !roots.contains(&root)) {
+            self.close_dialog();
+        }
+        self.show_held();
+    }
+
+    /// The menu's Review items, and the notifications.
+    fn show_held(self: &Rc<Self>) {
+        let reviews = self.service.borrow().reviews();
+        let listed: Vec<(String, PathBuf)> = reviews
+            .iter()
+            .filter(|review| !self.accepting.borrow().contains(&review.root))
+            .map(|review| {
+                let label = review_label(&review.name, review.paths.len());
+                (label, review.root.clone())
+            })
+            .collect();
+        // Unchanged items stay, and the keyboard focus with them.
+        if *self.held_listed.borrow() != listed {
+            while let Some(child) = self.held_items.first_child() {
+                self.held_items.remove(&child);
+            }
+            for (text, root) in &listed {
+                let (button, label) = menu_item();
+                set_item_label(&button, &label, text);
+                let weak = Rc::downgrade(self);
+                let root = root.clone();
+                button.connect_clicked(move |_| {
+                    if let Some(this) = weak.upgrade() {
+                        (this.close_panel)();
+                        this.review(&root);
+                    }
+                });
+                self.held_items.append(&button);
+            }
+            self.held_listed.replace(listed);
+        }
+        self.tell_held(&reviews);
+    }
+
+    fn tell_held(self: &Rc<Self>, reviews: &[Review]) {
+        let steps = self.held_notices.borrow_mut().step(reviews);
+        for step in steps {
+            match step {
+                HeldStep::Withdraw(id) => self.notify.remove_notification(id),
+                HeldStep::Post(review, replaces) => {
+                    let live = replaces.filter(|id| self.notify.is_live(*id));
+                    // One the user dismissed or used may still be listed.
+                    if let (Some(old), None) = (replaces, live) {
+                        self.notify.remove_notification(old);
+                    }
+                    let (title, body) = match review.paths.len() {
+                        1 => (
+                            format!("A File in {} Is Held", review.name),
+                            "Review it before it is uploaded.".to_owned(),
+                        ),
+                        files => (
+                            format!("{files} Files in {} Are Held", review.name),
+                            "Review them before they are uploaded.".to_owned(),
+                        ),
+                    };
+                    let id = self.post_review(&title, &body, &review.root, live);
+                    self.held_notices.borrow_mut().posted(&review.root, id);
+                }
+            }
+        }
+    }
+
+    /// A notification whose Review opens the dialog for `root`.
+    fn post_review(
+        self: &Rc<Self>,
+        title: &str,
+        body: &str,
+        root: &Path,
+        replaces: Option<u64>,
+    ) -> Option<u64> {
+        let id = self.notify.post_with_actions(
+            TITLE,
+            ICON,
+            title,
+            body,
+            &[
+                ("default".to_owned(), String::new()),
+                (REVIEW.to_owned(), "Review".to_owned()),
+            ],
+            Urgency::Normal,
+            replaces,
+        )?;
+        let weak = Rc::downgrade(self);
+        let root = root.to_owned();
+        let open: Rc<dyn Fn()> = Rc::new(move || {
+            if let Some(this) = weak.upgrade() {
+                this.review(&root);
+            }
+        });
+        for action in ["default", REVIEW] {
+            self.notify.on_notification_action(id, action, open.clone());
+        }
+        Some(id)
+    }
+
+    /// Ask about the files held in `root` now.
+    fn review(self: &Rc<Self>, root: &Path) {
+        if self.accepting.borrow().contains(root) {
+            return;
+        }
+        let reviews = self.service.borrow().reviews();
+        let Some(review) = reviews.into_iter().find(|r| r.root == root) else {
+            return;
+        };
+        self.close_dialog();
+        let weak = Rc::downgrade(self);
+        let asked = review.clone();
+        let dialog = HeldDialog::new(&self.app, &review, move |upload| {
+            if let Some(this) = weak.upgrade() {
+                this.close_dialog();
+                if upload {
+                    this.upload(&asked);
+                }
+            }
+        });
+        dialog.open();
+        self.dialog.replace(Some((review.root, dialog)));
+    }
+
+    fn close_dialog(&self) {
+        let open = self.dialog.take();
+        if let Some((_, dialog)) = open {
+            dialog.close();
+        }
+    }
+
+    /// The one place that sends `AcceptLocalFiles`, after a click on Upload.
+    /// An error is not retried: the list is read again and the user told.
+    fn upload(self: &Rc<Self>, review: &Review) {
+        let Some(conn) = self.conn.borrow().clone() else {
+            return;
+        };
+        if let Some(id) = self.refused_notice.take() {
+            self.notify.remove_notification(id);
+        }
+        if let Some(id) = self.held_notices.borrow_mut().answered(&review.root) {
+            self.notify.remove_notification(id);
+        }
+        self.accepting.borrow_mut().insert(review.root.clone());
+        self.show_held();
+        let owner = self.owner_generation.get();
+        let this = self.clone();
+        let (root, name) = (review.root.clone(), review.name.clone());
+        conn.call(
+            Some(BUS_NAME),
+            OBJECT_PATH,
+            IFACE,
+            "AcceptLocalFiles",
+            Some(&review.accept_args().to_variant()),
+            None,
+            gio::DBusCallFlags::NO_AUTO_START,
+            // It waits for a running sync, which may take long.
+            i32::MAX,
+            None::<&gio::Cancellable>,
+            move |reply| {
+                if this.owner_generation.get() != owner {
+                    return;
+                }
+                this.accepting.borrow_mut().remove(&root);
+                if let Err(error) = reply {
+                    let changed = gio::DBusError::remote_error(&error)
+                        .is_some_and(|name| name == HELD_CHANGED);
+                    let body = if changed {
+                        format!("The list of held files in {name} changed.")
+                    } else {
+                        format!("The held files in {name} could not be accepted.")
+                    };
+                    let id = this.post_review("Held Files Were Not Uploaded", &body, &root, None);
+                    this.refused_notice.set(id);
+                }
+                this.show_held();
+                this.read_held();
+            },
+        );
     }
 
     /// Tell of the conflicts signalled below the drives known now, in one
@@ -648,6 +1043,121 @@ impl CloudDrives {
     }
 }
 
+/// Asks whether to upload a drive's held files.
+struct HeldDialog {
+    window: gtk::Window,
+    fade: crate::transient::ModalFade,
+    not_now: gtk::Button,
+}
+
+impl HeldDialog {
+    /// `answer` gets whether Upload was chosen. The names are plain text.
+    fn new(app: &gtk::Application, review: &Review, answer: impl Fn(bool) + 'static) -> Self {
+        let title = format!("Upload Held Files to {}?", review.name);
+        let window = modal_window(app, &title);
+        let (card, content) = card();
+        let text = |text: &str, class: &str| {
+            let label = gtk::Label::new(Some(text));
+            label.add_css_class(class);
+            label.set_wrap(true);
+            label.set_max_width_chars(1);
+            label.set_hexpand(true);
+            label.set_justify(gtk::Justification::Center);
+            content.append(&label);
+        };
+        text(&title, "message-dialog-title");
+        text(
+            "These files were in the folder before the service could tell whose they were, \
+             so uploading sends them to this account.",
+            "message-dialog-description",
+        );
+        text(
+            "A file that differs from the online one is kept in both versions. Uploading \
+             also releases files saved in this folder since the last sync.",
+            "message-dialog-description",
+        );
+        content.append(&path_list(review));
+
+        let buttons = button_box();
+        let not_now = dialog_button("Not Now");
+        let upload = dialog_button("Upload");
+        buttons.append(&not_now);
+        buttons.append(&upload);
+        card.append(&buttons);
+        window.set_child(Some(&card));
+
+        let answer = Rc::new(answer);
+        for (button, uploads) in [(&not_now, false), (&upload, true)] {
+            let answer = answer.clone();
+            button.connect_clicked(move |_| answer(uploads));
+        }
+        let keys = gtk::EventControllerKey::new();
+        keys.connect_key_pressed(move |_, key, _, _| {
+            if key == gtk::gdk::Key::Escape {
+                answer(false);
+                return glib::Propagation::Stop;
+            }
+            glib::Propagation::Proceed
+        });
+        window.add_controller(keys);
+        Self {
+            fade: crate::transient::ModalFade::new(&window),
+            window,
+            not_now,
+        }
+    }
+
+    fn open(&self) {
+        self.fade.present();
+        self.not_now.grab_focus();
+    }
+
+    fn close(&self) {
+        close_window(&self.window, &self.fade);
+    }
+}
+
+/// Every held path, relative to the drive's root. A list view, as there may
+/// be thousands.
+fn path_list(review: &Review) -> gtk::ScrolledWindow {
+    let shown: Vec<String> = review
+        .paths
+        .iter()
+        .map(|path| shown_path(&review.root, path))
+        .collect();
+    let model = gtk::StringList::new(&[]);
+    model.splice(0, 0, &shown.iter().map(String::as_str).collect::<Vec<_>>());
+    let factory = gtk::SignalListItemFactory::new();
+    factory.connect_setup(|_, item| {
+        let label = gtk::Label::new(None);
+        label.set_xalign(0.0);
+        label.set_wrap(true);
+        label.set_wrap_mode(gtk::pango::WrapMode::WordChar);
+        label.set_max_width_chars(1);
+        label.set_hexpand(true);
+        if let Some(item) = item.downcast_ref::<gtk::ListItem>() {
+            item.set_child(Some(&label));
+        }
+    });
+    factory.connect_bind(|_, item| {
+        let Some(item) = item.downcast_ref::<gtk::ListItem>() else {
+            return;
+        };
+        let text = item.item().and_downcast::<gtk::StringObject>();
+        let label = item.child().and_downcast::<gtk::Label>();
+        if let (Some(text), Some(label)) = (text, label) {
+            label.set_text(&text.string());
+        }
+    });
+    let list = gtk::ListView::new(Some(gtk::NoSelection::new(Some(model))), Some(factory));
+    list.update_property(&[gtk::accessible::Property::Label("Held files")]);
+    gtk::ScrolledWindow::builder()
+        .hscrollbar_policy(gtk::PolicyType::Never)
+        .min_content_height(160)
+        .child(&list)
+        .build()
+}
+
 fn bump(generation: &Cell<u64>) -> u64 {
     generation.set(generation.get() + 1);
     generation.get()
@@ -701,6 +1211,7 @@ mod tests {
                 files,
             }),
             pause_reason: String::new(),
+            held: BTreeMap::new(),
         }
     }
 
@@ -972,5 +1483,75 @@ mod tests {
         assert_eq!(episode.step(&service("error", 1)), None);
         assert_eq!(episode.step(&Service::default()), Some(ErrorStep::Withdraw));
         assert_eq!(episode.step(&service("error", 1)), Some(ErrorStep::Post));
+    }
+
+    fn holding(paths: &[&str]) -> Service {
+        let mut held = service("up-to-date", 0);
+        let paths = paths.iter().map(|path| (*path).to_owned()).collect();
+        held.held.insert("/home/me/Work".into(), paths);
+        held
+    }
+
+    #[test]
+    fn cloud_drives_held_menu_item_counts_and_names_the_drive() {
+        assert_eq!(review_label("Work", 1), "Review 1 Held File in Work");
+        assert_eq!(review_label("<b>Work", 3), "Review 3 Held Files in <b>Work");
+    }
+
+    #[test]
+    fn cloud_drives_held_files_of_listed_drives_only() {
+        let held = holding(&["/home/me/Work/a.txt", "/home/me/Work/sub/b.txt"]);
+        let reviews = held.reviews();
+        assert_eq!(reviews.len(), 1);
+        assert_eq!(reviews[0].name, "Work");
+        assert_eq!(reviews[0].paths.len(), 2);
+        let mut unlisted = held.clone();
+        unlisted.folders.clear();
+        assert!(unlisted.reviews().is_empty());
+        assert!(holding(&[]).reviews().is_empty());
+        // A list that cannot be shown whole is not offered at all.
+        for bad in ["/etc/passwd", "/home/me/Work", "/home/me/Work/../x", "x"] {
+            let held = holding(&["/home/me/Work/a.txt", bad]);
+            assert!(held.reviews().is_empty(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn cloud_drives_held_paths_show_relative_to_the_root_on_one_line() {
+        let shown = |path: &str| shown_path(Path::new("/home/me/Work"), path);
+        assert_eq!(shown("/home/me/Work/sub/<b> & #1.txt"), "sub/<b> & #1.txt");
+        assert_eq!(shown("/home/me/Work/a\nb\u{202e}c"), "a\u{fffd}b\u{fffd}c");
+    }
+
+    #[test]
+    fn cloud_drives_upload_sends_exactly_the_listed_paths() {
+        let paths = ["/home/me/Work/b\nc", "/home/me/Work/a.txt"];
+        let review = holding(&paths).reviews().remove(0);
+        let (root, sent) = review.accept_args();
+        assert_eq!(root, "/home/me/Work");
+        assert_eq!(sent, paths);
+    }
+
+    #[test]
+    fn cloud_drives_held_files_are_told_once_per_list() {
+        let mut told = HeldNotices::default();
+        let one = holding(&["/home/me/Work/a"]).reviews();
+        let two = holding(&["/home/me/Work/a", "/home/me/Work/b"]).reviews();
+        let root = PathBuf::from("/home/me/Work");
+        assert_eq!(told.step(&[]), []);
+        assert_eq!(told.step(&one), [HeldStep::Post(one[0].clone(), None)]);
+        told.posted(&root, Some(7));
+        assert_eq!(told.step(&one), []);
+        assert_eq!(told.step(&two), [HeldStep::Post(two[0].clone(), Some(7))]);
+        told.posted(&root, Some(8));
+        assert_eq!(told.step(&[]), [HeldStep::Withdraw(8)]);
+        assert_eq!(told.step(&[]), []);
+        // Held again, as after the service returns.
+        assert_eq!(told.step(&one), [HeldStep::Post(one[0].clone(), None)]);
+        told.posted(&root, Some(9));
+        // Taken back on Upload, and not posted again for the same list.
+        assert_eq!(told.answered(&root), Some(9));
+        assert_eq!(told.step(&one), []);
+        assert_eq!(told.step(&[]), []);
     }
 }
