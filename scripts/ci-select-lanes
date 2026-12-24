@@ -477,6 +477,8 @@ OWNED = [
     ("scripts/lib/tuna-shield-motion-reference-tests.py", ["desktop-proofs"]),
     ("scripts/lib/tuna-shield-motion-tests.mjs", ["desktop-proofs"]),
     ("tests/gnome-reference/shield-motion.js", ["desktop-proofs"]),
+    # What it measured: G-LOCK-SLIDE drives the curtain it timed (P-AN-10).
+    ("tests/gnome-reference/shield-motion-reference.json", ["desktop-proofs", "gtk-shell"]),
     ("scripts/tuna-overview-transitions-reference", ["desktop-proofs"]),
     ("scripts/lib/tuna-overview-transitions-reference-tests.py", ["desktop-proofs"]),
     ("tests/gnome-reference/overview-transitions.js", ["desktop-proofs"]),

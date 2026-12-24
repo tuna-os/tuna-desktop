@@ -107,8 +107,13 @@ different durations; the script records the transition left on the actor. It
 turns off the lightboxes that would black out the frames, and records opacity,
 translation, position, size and scale. `scripts/tuna-shield-motion-reference`
 distils `shield-motion.json` under the same rules, and the
-`gnome-motion-reference` workflow runs both and publishes the result. No
-reference is committed yet, and the startup capture is not scripted
+`gnome-motion-reference` workflow runs both and publishes the result. The
+committed reference is
+`tests/gnome-reference/shield-motion-reference.json` (run 51594609699), which
+`cargo:the_curtain_lowers_as_in_the_gnome_51_capture`,
+`cargo:the_curtain_lifts_as_in_the_gnome_51_capture` and
+`cargo:a_monitor_change_fades_as_in_the_gnome_51_capture` compare Tuna Desktop's
+timing, translation and opacity with. The startup capture is not scripted
 ([#1455](https://github.com/tuna-os/tuna-desktop/issues/1455)).
 gnome-shell calls an automation script's exported `init()` before the startup
 animation, while `run()` starts only after it, so that capture has to hold its

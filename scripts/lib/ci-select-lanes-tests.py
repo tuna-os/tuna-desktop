@@ -180,6 +180,12 @@ class Selection(unittest.TestCase):
             self.assertEqual(pr("tests/gnome-reference/desktop-motion-reference.json", run=run),
                              ["desktop-proofs", "gtk-shell"])
 
+    def test_the_measured_shield_motion_reference_runs_what_reads_it(self):
+        # The distiller's lane, and the compositor's G-LOCK-SLIDE curtain.
+        for run in (0, 4):
+            self.assertEqual(pr("tests/gnome-reference/shield-motion-reference.json", run=run),
+                             ["desktop-proofs", "gtk-shell"])
+
     def test_shared_inputs_run_every_lane(self):
         for path in (".github/workflows/ci.yml", "Cargo.lock", "Cargo.toml",
                      "third-party/smithay/src/lib.rs", "scripts/ci-prepare-artifacts",
