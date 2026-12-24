@@ -284,6 +284,41 @@ fn the_static_blur_of_a_shell_reaches_the_compositor_as_sent() {
     }
 }
 
+/// Blur my Shell's refraction sampling (#1946), as the shell sends it,
+/// beside the 0.91 styles.
+#[test]
+fn the_refraction_sampling_of_a_shell_reaches_the_compositor_as_sent() {
+    use features::refraction_sampling::{GlassSampling, RefractionSampling};
+    let mut rig = Rig::new();
+    let heard = std::rc::Rc::new(std::cell::Cell::new(None));
+    let sink = heard.clone();
+    rig.hub.on_feature(move |sampling: RefractionSampling, _| {
+        sink.set(Some(sampling));
+        CommandStatus::Applied
+    });
+    let (mut shell, frames) = rig.connect(CURRENT_VERSION.minor);
+    let listed = frames.iter().any(|frame| {
+        matches!(frame, Message::Features { names } if names.iter().any(|n| n == "refraction_sampling"))
+    });
+    assert!(listed, "{frames:?}");
+    let sampling = RefractionSampling {
+        applications: GlassSampling {
+            falloff_milli: 1250,
+            rgb_fringing_milli: 130,
+            backdrop_zoom_milli: 2000,
+        },
+        ..RefractionSampling::default()
+    };
+    let body = features::encode(&sampling).unwrap();
+    let answer = Message::CommandResult {
+        id: 1,
+        status: CommandStatus::Applied,
+    };
+    let sent = command(1, "refraction_sampling", body);
+    assert_eq!(rig.exchange(&mut shell, &sent), [answer]);
+    assert_eq!(heard.take(), Some(sampling));
+}
+
 /// Blur my Shell's lockscreen effects (#1946), as the shell sends them:
 /// a tint, then neutral when the lock blur goes off.
 #[test]
