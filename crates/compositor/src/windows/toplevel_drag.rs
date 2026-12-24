@@ -19,11 +19,11 @@
 //! - A window still maximized moves to the output whose work area has the
 //!   pointer in its top [`SHAKE_THRESHOLD`] pixels, maximized there, and
 //!   the drag goes on as if it had been attached at that point. So does one
-//!   shaken loose from maximized while edge tiling was off (`shaken_loose`),
-//!   maximized again there; neither the output it is on nor the one the
-//!   drag last maximized it on takes it, and it holds still in the top band of
-//!   any output. Mutter also does this for one shaken loose from a tile;
-//!   that is missing.
+//!   shaken loose from maximized or a tile while edge tiling was off
+//!   (`shaken_loose`), maximized again there; neither the output it is on
+//!   nor the one the drag last maximized it on takes it, and it holds still
+//!   in the top band of any output. The motion that frees it only restores
+//!   it.
 //! - The dragged window takes no part in the hit test (its actor is made
 //!   non-reactive), so the drag finds the targets beneath it.
 //! - The window drag raises and focuses the window as it begins
@@ -31,8 +31,13 @@
 //!   end only if it barely moved.
 //! - A drop leaves the window where it is, tiled or maximized if dropped
 //!   on a screen edge (`end_grab_op`); Escape returns it to where its drag
-//!   began, in the layout it had (`process_mouse_move_resize_grab`).
+//!   began, in the layout it had (`process_mouse_move_resize_grab`). One
+//!   still shaken loose that started tiled is maximized instead, where it
+//!   is; one that was tiled, then maximized again elsewhere, is tiled where
+//!   it was.
 //!   Destroying the toplevel drag, its source or the toplevel just stops.
+//! - However the drag ends, the output it leaves a window it moved on is
+//!   the one that window prefers when the monitors change.
 
 use smithay::utils::{Logical, Point, Rectangle, Size};
 
@@ -64,9 +69,12 @@ pub(super) struct ToplevelWindowDrag {
     /// Whether it follows the pointer yet, or was held by its layout since
     /// the drag began.
     loose: bool,
-    /// Mutter's `shaken_loose`: freed from maximized with edge tiling off,
-    /// so the top of another output maximizes it again.
+    /// Mutter's `shaken_loose`: freed from maximized or a tile with edge
+    /// tiling off, so the top of another output maximizes it again.
     shaken_loose: bool,
+    /// Whether it was so freed from the tile its drag began in, which keeps
+    /// `start`, and so the output Escape tiles it on.
+    shaken_from_start_tile: bool,
     /// The output the window was last maximized on by the drag (Mutter's
     /// `target_monitor_number`), which does not take a shaken one again.
     maximized_on: Option<Rectangle<i32, Logical>>,
@@ -144,16 +152,19 @@ impl WindowManager {
             anchor,
             ..
         } = *drag;
-        let was_maximized = self.window_layout(id) == Some(WindowLayout::Maximized);
+        let layout = self.window_layout(id);
         if !self.shake_loose(id, anchor) {
             self.move_held_to_pointer_output(state, id);
             return;
         }
-        if was_maximized {
+        let shaken = !self.workspace_policy.edge_tiling;
+        let from_tile = shaken && matches!(layout, Some(WindowLayout::Tiled(_)));
+        if from_tile || layout == Some(WindowLayout::Maximized) {
             // Freed by this motion, which only restores it.
-            let shaken = !self.workspace_policy.edge_tiling;
             if let Some(drag) = self.toplevel_drag.as_mut() {
                 drag.shaken_loose |= shaken;
+                drag.shaken_from_start_tile |=
+                    from_tile && matches!(drag.layout, WindowLayout::Tiled(_));
             }
         } else if self.move_held_to_pointer_output(state, id) {
             return;
@@ -238,8 +249,11 @@ impl WindowManager {
             drag.anchor = pointer;
             drag.offset = pointer - work.loc;
             drag.frame = Some(work.size);
-            // Escape maximizes it here from now on.
-            drag.start = restore;
+            // Escape maximizes it here from now on; one that started
+            // tiled goes back to its tile's output.
+            if !drag.shaken_from_start_tile {
+                drag.start = restore;
+            }
             drag.maximized_on = Some(*output);
             if loose {
                 // Held again, as one maximized all along.
@@ -296,6 +310,11 @@ impl WindowManager {
             }
             _ => {}
         }
+        // A drag that moved the window picks the output it returns to
+        // after a monitor change, however it ended (Escape included).
+        if drag.loose || drag.maximized_on.is_some() {
+            self.note_preferred_output(state, drag.id);
+        }
         if self.focus_policy.grab_raises_at_end(drag.distance)
             && self.windows.contains_key(&drag.id)
         {
@@ -310,6 +329,18 @@ impl WindowManager {
             return;
         };
         let layout = window.layout;
+        // Mutter's `shaken_loose` wins over the initial tile: the window is
+        // maximized on the output it is on.
+        if drag.shaken_loose
+            && matches!(drag.layout, WindowLayout::Tiled(_))
+            && matches!(
+                layout,
+                WindowLayout::Floating | WindowLayout::Maximized | WindowLayout::Tiled(_)
+            )
+        {
+            self.apply_layout(state, drag.id, WindowLayout::Maximized);
+            return;
+        }
         if layout == drag.layout && !drag.loose {
             return;
         }
@@ -368,6 +399,7 @@ impl WindowManager {
                 .into(),
             loose: !held,
             shaken_loose: false,
+            shaken_from_start_tile: false,
             maximized_on: None,
             start,
             layout,

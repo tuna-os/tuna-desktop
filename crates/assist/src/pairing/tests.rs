@@ -934,7 +934,9 @@ fn the_handshake_hash_and_confirmation_tags_match_fixed_values() {
     }
 }
 
-/// `tuna-identityd` must build the same bytes in delivery step 2.
+/// `tuna-identityd` signs these bytes. The fixed values here and in
+/// `the_assist_signed_bytes_match_the_pairing_library` in
+/// `crates/identityd/src/assist.rs` must match.
 #[test]
 fn the_signed_bytes_match_fixed_values() {
     let sid = [[0x11; 16], [0x22; 16]].concat();

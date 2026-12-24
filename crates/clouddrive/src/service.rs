@@ -2,6 +2,9 @@
 //! real engine ships (ADR 0020). Paths are absolute local paths. Nothing here
 //! returns or logs a credential, or an engine's own error text.
 //!
+//! [`serve`] also serves the shell's search, `org.gnome.Shell.SearchProvider2`,
+//! over the drives (`service/search.rs`).
+//!
 //! [`serve`] only answers calls. [`start_syncing`] makes the service sync its
 //! drives by itself, and [`follow_conditions`] makes it pause by itself. Folders
 //! can come and go while it runs: [`accounts::follow`](crate::accounts::follow)
@@ -23,6 +26,8 @@ use crate::drive::{Drive, DriveError, Event, ItemState, Overall, Sink};
 use crate::engine::{EngineError, Version};
 use crate::pause::{Conditions, Pause, Reason};
 use crate::schedule::{Alarm, Schedule, Woken};
+
+mod search;
 
 pub const NAME: &str = "org.tuna.CloudDrive";
 pub const PATH: &str = "/org/tuna/CloudDrive";
@@ -136,6 +141,7 @@ pub(crate) struct Served {
     /// Whether signals about its files are sent. Locked while one is, so that
     /// none follows the removal.
     signals: Mutex<bool>,
+    searches: Arc<search::Turn>,
     /// The last field, so that the drive is gone before it tells.
     _released: Released,
 }
@@ -145,6 +151,7 @@ impl Served {
         Arc::new(Self {
             folder,
             signals: Mutex::new(true),
+            searches: Arc::default(),
             _released: Released(released),
         })
     }
@@ -630,7 +637,10 @@ impl CloudDrive {
 /// [`follow_conditions`] changes that.
 pub fn serve(builder: Builder<'_>, folders: Vec<Folder>) -> Builder<'_> {
     let shared = Arc::new(Shared::new(folders));
-    builder.serve_at(PATH, CloudDrive(shared)).name(NAME)
+    builder
+        .serve_at(search::PATH, search::SearchProvider(shared.clone()))
+        .serve_at(PATH, CloudDrive(shared))
+        .name(NAME)
 }
 
 /// Syncing of the drives of a service by itself. Dropping it ends the waits

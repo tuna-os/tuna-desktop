@@ -1555,7 +1555,12 @@ window.tuna-lock .unlock-power-card {
   background-color: rgba(30, 30, 30, 0.95);
   color: #fafafb;
   border-radius: 18px;
-  padding: 24px;
+}
+/* A margin, not padding on the card: GTK leaves padding out of AT-SPI
+   extents, so Cancel was announced 24px up and left of where it is drawn
+   and a click at its reported centre missed it (V-LOCK-POWER-MENU). */
+window.tuna-lock .unlock-power-content {
+  margin: 24px;
   min-width: 24em;
 }
 window.tuna-lock .unlock-power-card .message-dialog-title {

@@ -407,6 +407,12 @@ impl Drive {
         &self.root
     }
 
+    /// For a search, which must not keep the drive, and with it its folder,
+    /// in use while the server is slow.
+    pub(crate) fn engine(&self) -> Arc<dyn Engine> {
+        self.engine.clone()
+    }
+
     /// The state of a file, noticing a local change since the last sync.
     pub fn state(&self, path: &str) -> Result<ItemState, DriveError> {
         let path = parse(path)?;

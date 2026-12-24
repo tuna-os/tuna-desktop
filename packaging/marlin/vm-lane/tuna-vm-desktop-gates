@@ -154,12 +154,18 @@ PICTURE_SIZE, PICTURE_BORDER = 320, 40
 DAY = ("#ff0000", "#00ff00", "#0000ff", "#ffff00", "#ffffff")
 NIGHT = ("#0000ff", "#ffff00", "#ff0000", "#00ff00", "#000000")
 STATIC_SECONDS, BLEND_SECONDS = 15, 20
+# V-BACKGROUND-PERSIST: its dark-style SVG, the keys it keeps over a reboot and
+# where its files live, which unlike RUNTIME outlives the session.
+DARK = ("#ffff00", "#ff0000", "#00ff00", "#0000ff", "#000000")
+PERSIST_PARENT = pathlib.Path("/var/tmp")
+PERSIST_KEYS = ("picture-uri", "picture-uri-dark", "picture-options", "primary-color", "secondary-color",
+                "color-shading-type", "color-scheme")
 # V-BACKGROUND-* and V-ACCENT-COLOR: each key's schema and the new values it
 # accepts. The first `get` keeps the originals, which `set` always accepts; a
 # picture URI otherwise takes only the fixture's own files and installed backgrounds.
 COLOR = re.compile(r"#[0-9a-f]{6}")
 PICTURE_URI = re.compile(r"file:///\S+/tuna-vm-gates-[0-9a-f]{16,32}-wallpaper/"
-                         r"(?:day\.png|night\.svg|cut\.xml|slideshow\.xml)"
+                         r"(?:day\.png|night\.svg|dark\.svg|cut\.xml|slideshow\.xml)"
                          r"|file:///usr/share/backgrounds/(?:[\w-][\w.-]*/)*[\w-][\w.-]*", re.ASCII)
 APPEARANCE_SAVED = pathlib.Path("/run/tuna-vm-appearance.json")
 APPEARANCE = {
@@ -204,6 +210,10 @@ NOTIFY_LOCK_ROLES = {"private": None, "detailed": ("details-in-lock-screen", "tr
                      "hidden": ("show-in-lock-screen", "false"), "off": ("enable", "false")}
 NOTIFY_LOCK_GLOBALS = ("show-banners", "show-in-lock-screen")
 NOTIFY_LOCK_RUN = pathlib.Path("/run")
+# V-NOTIFY-APP: its own four apps. Their bodies are long enough to wrap.
+NOTIFY_APP_ROLES = {"plain": None, "quiet": ("show-banners", "false"), "off": ("enable", "false"),
+                    "forced": ("force-expanded", "true")}
+NOTIFY_APP_BODY = re.compile(r"[A-Za-z0-9][A-Za-z0-9 ._-]{0,191}")
 # J-SEARCH-COMPOSE-*: the providers, by desktop id in alphabetical order.
 # `zlate` heads sort-order; `shadow` is a second .ini for burst's desktop id;
 # `optin` alone is DefaultDisabled, so off until `enabled` names it.
@@ -1205,11 +1215,14 @@ def motion_settings(action, *values):
     return {name: call_user("gsettings", "get", schema, name).strip("'") for schema, name, _ in keys}
 
 
+def read_appearance(name):
+    return ast.literal_eval(call_user("gsettings", "get", APPEARANCE[name][0], name))
+
+
 def appearance(action, key=None, value=None):
     """The desktop background's keys, accent-color and color-scheme, as plain values:
     gsettings prints and takes strings and enums as quoted GVariant text."""
-    def read(name):
-        return ast.literal_eval(call_user("gsettings", "get", APPEARANCE[name][0], name))
+    read = read_appearance
     if action == "get" and key is None:
         values = {name: read(name) for name in APPEARANCE}
         if not APPEARANCE_SAVED.exists():
@@ -1300,10 +1313,10 @@ def slideshow_xml(day, night, start):
             f"{slides}</background>\n")
 
 
-def wallpaper(action, key):
+def wallpaper(action, key, parent=None):
     """The V-BACKGROUND-PLACEMENT and V-BACKGROUND-SLIDESHOW files, which the
     session user can read, and the clock the slideshow runs on."""
-    directory = RUNTIME / f"tuna-vm-gates-{key}-wallpaper"
+    directory = (parent or RUNTIME) / f"tuna-vm-gates-{key}-wallpaper"
     day, night = directory / "day.png", directory / "night.svg"
     if action == "start":
         directory.mkdir()
@@ -1328,6 +1341,41 @@ def wallpaper(action, key):
             shutil.rmtree(directory)
         return {"removed": present}
     raise ValueError("unknown wallpaper action")
+
+
+def background_persist(action, key):
+    """V-BACKGROUND-PERSIST (#360): wallpaper()'s files and the user's own
+    values on storage a reboot keeps, and what one boot's session holds."""
+    directory = PERSIST_PARENT / f"tuna-vm-gates-{key}-wallpaper"
+    originals = directory / "originals.json"
+
+    def settings():
+        return {name: read_appearance(name) for name in PERSIST_KEYS}
+    if action == "start":
+        values = settings()
+        result = wallpaper("start", key, PERSIST_PARENT)
+        dark = directory / "dark.svg"
+        dark.write_text(svg(picture_rects(DARK)))
+        dark.chmod(0o644)
+        originals.write_text(json.dumps(values))
+        result["uris"][dark.name] = dark.as_uri()
+        result["originals"] = values
+        return result
+    if action in ("slideshow", "clock", "stop"):
+        return wallpaper(action, key, PERSIST_PARENT)
+    if action == "observe":
+        compositors = []
+        for pid in owned_processes("tuna-compositor"):
+            stat = pathlib.Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()
+            compositors.append({"pid": pid, "start_ticks": int(stat[19])})
+        return {"boot_id": pathlib.Path("/proc/sys/kernel/random/boot_id").read_text().strip(),
+                "compositors": compositors, "settings": settings(),
+                "files": sorted(path.name for path in directory.glob("*"))}
+    if action == "restore":
+        for name, value in json.loads(originals.read_text()).items():
+            call_user("gsettings", "set", APPEARANCE[name][0], name, repr(value))
+        return settings()
+    raise ValueError("unknown background-persist action")
 
 
 def installed_package(name):
@@ -1900,12 +1948,23 @@ def notify(action, key, *args):
     raise ValueError("unknown notify action")
 
 
-def notify_lock(action, key, *args):
-    """V-NOTIFY-LOCK's four apps, each with its own lock-screen policy, and
-    their notifications through the real Notify call. `stop` undoes it all."""
-    saved = NOTIFY_LOCK_RUN / f"tuna-vm-notify-lock-{key}.json"
-    ids = {role: f"tuna-vm-gates-{key}-lock-{role}" for role in NOTIFY_LOCK_ROLES}
-    names = {role: f"Tuna VM Lock {role.title()} {key[:8]}" for role in NOTIFY_LOCK_ROLES}
+def notify_app(action, key, *args):
+    """V-NOTIFY-APP's four apps, each with its own unlocked policy."""
+    return notify_lock(action, key, *args, kind="app")
+
+
+def notify_lock(action, key, *args, kind="lock"):
+    """V-NOTIFY-LOCK's four apps, each with its own lock-screen policy (or
+    V-NOTIFY-APP's), and their notifications through the real Notify call.
+    `stop` undoes it all."""
+    roles, unnamed, body_text, actions = {
+        # Listed, the names that must be nowhere would label the app grid.
+        "lock": (NOTIFY_LOCK_ROLES, ("hidden", "off"), TEXT, "[]"),
+        "app": (NOTIFY_APP_ROLES, ("off",), NOTIFY_APP_BODY, "['reply', 'Reply']"),
+    }[kind]
+    saved = NOTIFY_LOCK_RUN / f"tuna-vm-notify-{kind}-{key}.json"
+    ids = {role: f"tuna-vm-gates-{key}-{kind}-{role}" for role in roles}
+    names = {role: f"Tuna VM {kind.title()} {role.title()} {key[:8]}" for role in roles}
     entries = {role: APPS_DIR / f"{ident}.desktop" for role, ident in ids.items()}
     # The ids are canonical already (notification_policy.rs canonical_app_id).
     paths = {role: f"{NOTIFY_SCHEMA}.application:/org/gnome/desktop/notifications/application/{ident}/"
@@ -1929,14 +1988,13 @@ def notify_lock(action, key, *args):
         saved.write_text(json.dumps({"globals": original, "sent": []}))
         ensure_user_dir(APPS_DIR)
         for role, path in entries.items():
-            # Listed, the two names that must be nowhere would label the app
-            # grid. The shell reads a NoDisplay app's policy all the same.
-            unlisted = "NoDisplay=true\n" if role in ("hidden", "off") else ""
+            # The shell reads a NoDisplay app's policy all the same.
+            unlisted = "NoDisplay=true\n" if role in unnamed else ""
             fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o644)
             with os.fdopen(fd, "w") as stream:
                 stream.write(f"[Desktop Entry]\nType=Application\nName={names[role]}\nExec=true\n{unlisted}")
             os.chown(path, OWNER.pw_uid, OWNER.pw_gid)
-        for role, policy in NOTIFY_LOCK_ROLES.items():
+        for role, policy in roles.items():
             if policy is not None:
                 setting("set", paths[role], *policy)
         for name in NOTIFY_LOCK_GLOBALS:
@@ -1944,7 +2002,8 @@ def notify_lock(action, key, *args):
         return {"names": names}
     if action == "send" and len(args) in (4, 5):
         role, title, body, urgency, replaces = (*args, "0")[:5]
-        if not (role in ids and TEXT.fullmatch(title) and TEXT.fullmatch(body) and urgency in ("normal", "critical")):
+        if not (role in ids and TEXT.fullmatch(title) and body_text.fullmatch(body)
+                and urgency in ("normal", "critical")):
             raise ValueError("invalid lock notification")
         state = json.loads(saved.read_text()) if saved.exists() else None
         if state is None:
@@ -1952,14 +2011,19 @@ def notify_lock(action, key, *args):
         if replaces not in ("0", *map(str, state["sent"])):
             raise ValueError("only this fixture's own notifications may be replaced")
         # The sender's name is the app's, so a leak is one name to look for.
-        reply = bus("Notify", names[role], replaces, "", title, body, "[]",
+        reply = bus("Notify", names[role], replaces, "", title, body, actions,
                     f"{{'desktop-entry': <'{ids[role]}'>, 'urgency': <byte {2 if urgency == 'critical' else 1}>}}",
                     "-1")
         ident = int(re.fullmatch(r"\(uint32 ([0-9]+),\)", reply)[1])
         state["sent"] = sorted({*state["sent"], ident})
         saved.write_text(json.dumps(state))
         return {"id": ident}
-    if action == "details" and len(args) == 1 and args[0] in ("true", "false"):
+    if action == "enable" and kind == "app" and len(args) == 2 and args[0] == "plain" and args[1] in ("true", "false"):
+        if not saved.exists():
+            raise RuntimeError("the lock notification fixtures were not started")
+        setting("set", paths["plain"], "enable", args[1])
+        return {"enable": args[1]}
+    if action == "details" and kind == "lock" and len(args) == 1 and args[0] in ("true", "false"):
         if not saved.exists():
             raise RuntimeError("the lock notification fixtures were not started")
         setting("set", paths["private"], "details-in-lock-screen", args[0])
@@ -3321,22 +3385,29 @@ def wired_up(bus, uuid=None):
     return now if up else None
 
 
-def network_unit(key):
+def settings_unit(key):
     return f"tuna-vm-settings-{key}.service"
 
 
-def start_network_settings(key):
-    """Settings on its Network panel in the session user's own manager, as the
+def start_unit_settings(key, *panel):
+    """Settings on `panel` in the session user's own manager, as the
     settings probe starts it. Through runuser it would be in a session of its
     own that is not the active one, and polkit judges a caller by its session.
     Its output is in the journal of the unit."""
     if owned_processes("gnome-control-center"):
         raise RuntimeError("Settings is already running")
-    call_user("systemd-run", "--user", "--quiet", "--collect", f"--unit={network_unit(key)}",
+    call_user("systemd-run", "--user", "--quiet", "--collect", f"--unit={settings_unit(key)}",
               *[f"--setenv={value}" for value in (*session_env(), "XDG_CURRENT_DESKTOP=Tuna:GNOME")],
-              "gnome-control-center", "network")
+              "gnome-control-center", *panel)
     wait_for(lambda: owned_processes("gnome-control-center"), 20, "Settings did not start")
     return {"pid": settings_pid()}
+
+
+def close_unit_settings(key):
+    terminate(owned_processes("gnome-control-center"), "Settings")
+    # --collect unloads the unit once it has stopped, failed or not.
+    wait_for(lambda: call_user("systemctl", "--user", "show", "--property=LoadState", "--value", settings_unit(key),
+                               timeout=5) == "not-found", 5, "Settings' unit is still loaded")
 
 
 def network_session():
@@ -3363,7 +3434,7 @@ def network(action, key):
     saved = network_saved(key)
     if action == "settings-log":
         return {"lines": journal_lines(json.loads(saved.read_text())["since"], f"_UID={OWNER.pw_uid}",
-                                       f"_SYSTEMD_USER_UNIT={network_unit(key)}", width=320)}
+                                       f"_SYSTEMD_USER_UNIT={settings_unit(key)}", width=320)}
     if action == "journal":
         # Wide enough for the reason at the end of NetworkManager's audit lines.
         return {"lines": journal_lines(json.loads(saved.read_text())["since"], "_SYSTEMD_UNIT=NetworkManager.service",
@@ -3380,22 +3451,90 @@ def network(action, key):
         saved.write_text(json.dumps({**now, "since": int(time.time())}))
         return now
     if action == "settings":
-        return start_network_settings(key)
+        return start_unit_settings(key, "network")
     if action != "release":
         raise ValueError("unknown network action")
     if not saved.exists():
         return {"released": True, "restored": None}
     try:
-        terminate(owned_processes("gnome-control-center"), "Settings")
-        # --collect unloads the unit once it has stopped, failed or not.
-        wait_for(lambda: call_user("systemctl", "--user", "show", "--property=LoadState", "--value", network_unit(key),
-                                   timeout=5) == "not-found", 5, "Settings' unit is still loaded")
+        close_unit_settings(key)
     finally:
         start = json.loads(saved.read_text())
         uuid = start["connection"]["uuid"]
         if not wired_up(bus, uuid):
             nm_activate(bus, start["connection"]["path"], start["device"])
         restored = wait_for(lambda: wired_up(bus, uuid), 25, "the saved wired connection did not come back up")
+        saved.unlink()
+    return {"released": True, "restored": restored}
+
+
+# ---- V-SETTINGS-USERS ------------------------------------------------------
+
+ACCOUNTS_BUS = "org.freedesktop.Accounts"
+
+
+def users_saved(key):
+    return pathlib.Path(f"/run/tuna-vm-users-{key}.json")
+
+
+def accounts_user(bus):
+    """The session user's AccountsService object path, user name and RealName."""
+    from gi.repository import Gio, GLib
+    path = bus.call_sync(ACCOUNTS_BUS, "/org/freedesktop/Accounts", ACCOUNTS_BUS, "FindUserById",
+                         GLib.Variant("(x)", (OWNER.pw_uid,)), GLib.VariantType("(o)"),
+                         Gio.DBusCallFlags.NONE, 5000, None).unpack()[0]
+    props = bus.call_sync(ACCOUNTS_BUS, path, "org.freedesktop.DBus.Properties", "GetAll",
+                          GLib.Variant("(s)", (f"{ACCOUNTS_BUS}.User",)), GLib.VariantType("(a{sv})"),
+                          Gio.DBusCallFlags.NONE, 5000, None).unpack()[0]
+    return path, {"user_name": props["UserName"], "real_name": props["RealName"]}
+
+
+def accounts_set_real_name(bus, path, name):
+    from gi.repository import Gio, GLib
+    bus.call_sync(ACCOUNTS_BUS, path, f"{ACCOUNTS_BUS}.User", "SetRealName", GLib.Variant("(s)", (name,)),
+                  None, Gio.DBusCallFlags.NONE, 10000, None)
+
+
+def users(action, key):
+    """V-SETTINGS-USERS: what AccountsService says of the session user, stock
+    Settings on its Users panel, and the original name put back. No action sets
+    the name under test: only Settings may, and `release` writes only the saved
+    one. `settings-log` and `journal` only explain a name that did not change."""
+    saved = users_saved(key)
+    if action == "settings-log":
+        return {"lines": journal_lines(json.loads(saved.read_text())["since"], f"_UID={OWNER.pw_uid}",
+                                       f"_SYSTEMD_USER_UNIT={settings_unit(key)}", width=320)}
+    if action == "journal":
+        return {"lines": journal_lines(json.loads(saved.read_text())["since"],
+                                       "_SYSTEMD_UNIT=accounts-daemon.service", "_SYSTEMD_UNIT=polkit.service",
+                                       width=320)}
+    if action == "settings":
+        return start_unit_settings(key, "system", "users")
+    if action not in ("read", "start", "release"):
+        raise ValueError("unknown users action")
+    if action == "release" and not saved.exists():
+        return {"released": True, "restored": None}
+    bus = nm_system_bus()
+    if action == "read":
+        return accounts_user(bus)[1]
+    if action == "start":
+        if saved.exists():
+            raise RuntimeError("a users case already exists")
+        now = accounts_user(bus)[1]
+        saved.write_text(json.dumps({**now, "since": int(time.time())}))
+        return now
+    try:
+        close_unit_settings(key)
+    finally:
+        name = json.loads(saved.read_text())["real_name"]
+        path, now = accounts_user(bus)
+        if now["real_name"] != name:
+            accounts_set_real_name(bus, path, name)
+
+        def back():
+            reading = accounts_user(bus)[1]
+            return reading if reading["real_name"] == name else None
+        restored = wait_for(back, 10, "the user's original name was not restored")
         saved.unlink()
     return {"released": True, "restored": restored}
 
@@ -3601,6 +3740,8 @@ def main():
         result = screensaver(*args)
     elif action == "gates-wallpaper":
         result = wallpaper(args[0], nonce(args[1]))
+    elif action == "gates-background-persist":
+        result = background_persist(args[0], nonce(args[1]))
     elif action == "gates-stock-background":
         result = stock_background(*args)
     elif action.startswith("gates-tray-"):
@@ -3625,6 +3766,8 @@ def main():
         result = notify(args[0], nonce(args[1]), *args[2:])
     elif action == "gates-notify-lock":
         result = notify_lock(args[0], nonce(args[1]), *args[2:])
+    elif action == "gates-notify-app":
+        result = notify_app(args[0], nonce(args[1]), *args[2:])
     elif action == "gates-banners":
         result = banners(*args)
     elif action == "gates-portal":
@@ -3639,6 +3782,8 @@ def main():
         result = balance(args[0], nonce(args[1]))
     elif action == "gates-network":
         result = network(args[0], nonce(args[1]))
+    elif action == "gates-users":
+        result = users(args[0], nonce(args[1]))
     elif action == "gates-touchpad":
         result = touchpad(*args)
     elif action == "gates-password-entry":

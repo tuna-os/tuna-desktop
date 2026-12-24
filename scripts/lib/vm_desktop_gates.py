@@ -490,20 +490,20 @@ def night_share(phase):
     return min(1.0, (CYCLE_SECONDS - phase) / BLEND_SECONDS)
 
 
-def slideshow_colors(share):
-    day, night = placement_colors("day.png", "zoom"), placement_colors("night.svg", "zoom")
+def slideshow_colors(share, placement="zoom"):
+    day, night = placement_colors("day.png", placement), placement_colors("night.svg", placement)
     return {point: tuple(round(a + (b - a) * share) for a, b in zip(day[point], night[point])) for point in day}
 
 
-def slideshow_problems(seen, earliest, latest):
+def slideshow_problems(seen, earliest, latest, placement="zoom"):
     """The frame shows the slideshow at some moment from LAG_SECONDS before
     `earliest` up to `latest`, both in seconds since its start."""
     phase = max(0.0, earliest - LAG_SECONDS)
     while phase < latest:
-        if not background_problems(seen, slideshow_colors(night_share(phase)), COLOR_TOLERANCE):
+        if not background_problems(seen, slideshow_colors(night_share(phase), placement), COLOR_TOLERANCE):
             return []
         phase += 0.25
-    want = slideshow_colors(night_share(latest))
+    want = slideshow_colors(night_share(latest), placement)
     problems = background_problems(seen, want, COLOR_TOLERANCE)
     return problems and [f"{latest:.1f} s into the slideshow the desktop is not where the clock is: "
                          + "; ".join(problems)]

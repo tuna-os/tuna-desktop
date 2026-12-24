@@ -5,6 +5,7 @@
 //! G-CLOUDDRIVE-VERSIONS, G-CLOUDDRIVE-WEBDAV-VERSIONS,
 //! G-CLOUDDRIVE-RESTORE, G-CLOUDDRIVE-WEBDAV-RESTORE,
 //! G-CLOUDDRIVE-WEB-ONLY, G-CLOUDDRIVE-FILES-MENU, G-CLOUDDRIVE-STATUS,
+//! G-CLOUDDRIVE-FILES-VERSIONS,
 //! G-CLOUDDRIVE-SCHEDULE, G-CLOUDDRIVE-AUTO-PAUSE, G-CLOUDDRIVE-ACCOUNT,
 //! G-CLOUDDRIVE-ACCOUNT-LIVE, G-CLOUDDRIVE-HELD), and the built `tuna-clouddrive` as a child
 //! process (G-CLOUDDRIVE-SERVICE). The Files menu test needs `/usr/bin/python3`
@@ -433,7 +434,7 @@ fn the_files_menu_opens_and_copies_the_web_address_over_the_bus() {
     assert_eq!(seen["outside"], serde_json::json!([]));
     for (name, url) in urls {
         let expected = serde_json::json!({
-            "labels": ["Open in Browser", "Copy Link"],
+            "labels": ["Open in Browser", "Copy Link", "Version History…"],
             "used": [["launch", url], ["copy", url]],
         });
         assert_eq!(seen["items"][session.path(name)], expected, "{name}");
@@ -444,6 +445,43 @@ fn the_files_menu_opens_and_copies_the_web_address_over_the_bus() {
     // Nothing was downloaded.
     assert_eq!(states(), before);
     assert_eq!(std::fs::read_dir(&session.root).unwrap().count(), 0);
+}
+
+#[test]
+fn the_files_menu_lists_and_restores_versions_over_the_bus() {
+    let session = Session::start(&[("a.txt", "two"), ("b.txt", "two")]);
+    for name in ["a.txt", "b.txt"] {
+        session.remote.add_version(name, "v1", 1_700_000_000, "one");
+        session.pin(name).unwrap();
+    }
+    let (synced, unsynced) = (session.path("a.txt"), session.path("b.txt"));
+    std::fs::write(&unsynced, "edited").unwrap();
+
+    let manifest = env!("CARGO_MANIFEST_DIR");
+    let output = Command::new("/usr/bin/python3")
+        .arg(format!("{manifest}/tests/version_history.py"))
+        .arg(format!(
+            "{manifest}/../../share/nautilus-python/extensions/tuna-clouddrive.py"
+        ))
+        .args([&synced, &unsynced])
+        .env("DBUS_SESSION_BUS_ADDRESS", &session.bus.address)
+        .env("PYTHONDONTWRITEBYTECODE", "1")
+        .output()
+        .unwrap();
+    let errors = String::from_utf8_lossy(&output.stderr);
+    assert!(output.status.success(), "needs PyGObject: {errors}");
+    let seen: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+
+    assert_eq!(seen[&synced]["versions"], 1);
+    let said = |path: &str| seen[path]["said"].as_str().unwrap().to_owned();
+    assert!(said(&synced).contains("was restored"), "{seen}");
+    assert!(said(&unsynced).contains("not synced"), "{seen}");
+    assert_eq!(errors, "");
+
+    assert_eq!(std::fs::read_to_string(&synced).unwrap(), "one");
+    assert_eq!(session.remote.read("a.txt").unwrap(), "one");
+    assert_eq!(std::fs::read_to_string(&unsynced).unwrap(), "edited");
+    assert_eq!(session.remote.read("b.txt").unwrap(), "two");
 }
 
 #[test]

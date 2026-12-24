@@ -1001,6 +1001,7 @@ mod tests {
         let show = Show {
             pointer: (100.0, 100.0).into(),
             output,
+            scale: 1.0,
             hotspot: (0.0, 0.0),
             anew: true,
         };
