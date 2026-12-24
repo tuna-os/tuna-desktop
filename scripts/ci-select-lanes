@@ -306,9 +306,10 @@ CODE_OWNED = [
     # Scene::with_blur integrates the effect into compositor rendering.
     ("crates/compositor/src/runtime.rs", ["blur-parity"]),
     # A real browser's tab drag runs only there (G-TOPLEVEL-DRAG-BROWSER);
-    # gtk-shell's G-TOPLEVEL-DRAG drives a probe client.
+    # gtk-shell's G-TOPLEVEL-DRAG drives a probe client. The jump to
+    # another output needs two: hotplug's D-TOPLEVEL-DRAG-MONITOR.
     ("crates/compositor/src/toplevel_drag.rs", ["blur-parity"]),
-    ("crates/compositor/src/windows/toplevel_drag.rs", ["blur-parity"]),
+    ("crates/compositor/src/windows/toplevel_drag.rs", ["blur-parity", "hotplug"]),
     # Tuna's opt-in shell blur is proven there too (run-shell.sh).
     ("crates/shell-gtk/src/blur.rs", ["blur-parity"]),
     ("crates/shell-gtk/src/blur_my_shell.rs", ["blur-parity"]),
@@ -347,8 +348,9 @@ CODE_OWNED = [
     # (V-NIGHT-LIGHT-GEOCLUE) runs it against a real GeoClue daemon.
     ("crates/compositor/src/night_light_geoclue.rs", ["marlin-vm"]),
     # The nested protocol gates' client, also V-PROTOCOL-CLIENTS' in the
-    # installed session (marlin-vm's integration leg, #588).
-    ("crates/compositor/examples/protocol-probe.rs", ["marlin-vm"]),
+    # installed session (marlin-vm's integration leg, #588) and
+    # D-TOPLEVEL-DRAG-MONITOR's on vkms (hotplug).
+    ("crates/compositor/examples/protocol-probe.rs", ["marlin-vm", "hotplug"]),
 ]
 
 # fnmatch patterns: `*` also matches `/`. First matching rule wins.
