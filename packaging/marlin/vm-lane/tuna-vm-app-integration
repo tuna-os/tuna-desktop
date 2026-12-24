@@ -1024,9 +1024,11 @@ def screencast_worker(key, consume=False, remote=False):
     SIGUSR1 it tries OpenPipeWireRemote on the same session handle again.
 
     With `remote` (V-REMOTE-LOCK) it asks org.freedesktop.portal.RemoteDesktop
-    for keyboard and pointer instead and connects to EIS. It publishes when
-    its session was Closed and EIS disconnected it; on each SIGUSR1 it injects
-    one key and one button click through Notify* and through EIS."""
+    for keyboard and pointer instead. It publishes when its session was Closed;
+    on each SIGUSR1 it injects one key and one button click by one route. The
+    portal refuses Notify* on a session that called ConnectToEIS, so the routes
+    are two sessions: `remote` "notify" uses Notify*, any other true value
+    connects to EIS and publishes when EIS disconnected it."""
     from gi.repository import Gio, GLib
     signal.alarm(300)
     path = screencast_path(nonce(key))
@@ -1123,8 +1125,7 @@ def screencast_worker(key, consume=False, remote=False):
                     refused[edge] = Gio.DBusError.get_remote_error(error) or str(error)[:200]
         return refused
 
-    def inject_until_stopped():
-        """Connect to EIS, then inject whenever told to."""
+    def connect_eis():
         publish(stage="ConnectToEIS")
         reply, fds = bus.call_with_unix_fd_list_sync(
             "org.freedesktop.portal.Desktop", "/org/freedesktop/portal/desktop",
@@ -1132,27 +1133,34 @@ def screencast_worker(key, consume=False, remote=False):
             None, Gio.DBusCallFlags.NONE, 30000, None, None)
         fd = fds.get(reply.unpack()[0])
         try:
-            eis = EisClient(fd)
+            return EisClient(fd)
         finally:
             os.close(fd)
+
+    def inject_until_stopped():
+        """Connect to EIS unless this caller uses Notify*, then inject whenever
+        told to."""
+        eis = None if remote == "notify" else connect_eis()
         try:
-            publish(eis=eis.line(15), stage="injecting")
+            publish(eis=eis.line(15) if eis else None, stage="injecting")
             published = 0
             while not stopping:
                 GLib.MainContext.default().iteration(False)
-                eis.pump()
+                if eis:
+                    eis.pump()
                 if injecting:
                     injecting.clear()
-                    attempt = {"notify": notify(), "eis": eis.ask("inject"), "fd": eis.ask("fd")}
+                    attempt = {"eis": eis.ask("inject"), "fd": eis.ask("fd")} if eis else {"notify": notify()}
                     publish(attempts=[*state["attempts"], attempt])
                 now = time.monotonic()
                 if now - published >= 0.1:
                     published = now
                     publish(now=now, closed_at=closed[0] if closed else None,
-                            eis_disconnected_at=eis.disconnected_at)
+                            eis_disconnected_at=eis.disconnected_at if eis else None)
                 time.sleep(0.02)
         finally:
-            eis.close()
+            if eis:
+                eis.close()
 
     def on_response(_bus, _sender, request, _interface, _signal, parameters, _data):
         responses[request] = parameters.unpack()
@@ -1242,7 +1250,7 @@ def screencast(action, *args):
         return json.loads(as_user(sys.executable, DESKTOP_GATES, "--a11y-dump-all", str(backend), timeout=40).stdout)
     key = nonce(args[0])
     path = screencast_path(key)
-    if action in ("start", "consume", "remote"):
+    if action in ("start", "consume", "remote", "notify"):
         if path.exists():
             raise RuntimeError("screencast caller already exists")
         spawn_user(sys.executable, __file__, "--screencast-app", key, *([] if action == "start" else [action]))
@@ -1259,7 +1267,7 @@ def screencast(action, *args):
         found = node_serials(as_user("pw-dump", "--no-colors").stdout, node)
         return {"node": node, "serial": serial, "present": serial in found, "now": time.monotonic()}
     if action == "inject":
-        if "attempts" not in client or client["eis"] is None:
+        if "attempts" not in client or client["stage"] != "injecting":
             raise RuntimeError("only a granted remote caller injects")
         before = len(client["attempts"])
         os.kill(client_pid(client["pid"], "tuna-vm-app-integration"), signal.SIGUSR1)
@@ -2265,6 +2273,9 @@ def main():
         return
     if len(sys.argv) == 4 and sys.argv[1] == "--screencast-app" and sys.argv[3] == "remote":
         screencast_worker(sys.argv[2], remote=True)
+        return
+    if len(sys.argv) == 4 and sys.argv[1] == "--screencast-app" and sys.argv[3] == "notify":
+        screencast_worker(sys.argv[2], remote="notify")
         return
     if len(sys.argv) == 2 and sys.argv[1] == "user-remote-owners":
         print(json.dumps(user_owners(REMOTE_SERVICES)))
