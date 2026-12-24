@@ -4,7 +4,7 @@
 
 **Status:** partial
 
-**Owner:** Remaining under [#365](https://github.com/tuna-os/tuna-desktop/issues/365): V-LOCK-POWER-MENU and V-LOCK-BACKGROUND-COLORS each read `differs` from GNOME 51. Tracked elsewhere: the 11 `observable proof pending` keys in [#1049](https://github.com/tuna-os/tuna-desktop/issues/1049) (4 keyboard beeps, moved to the post-v1 hardware matrix), [#361](https://github.com/tuna-os/tuna-desktop/issues/361) (4 autorun keys) and [#356](https://github.com/tuna-os/tuna-desktop/issues/356) (3 privacy keys), and the 2 unimplemented keys in [#356](https://github.com/tuna-os/tuna-desktop/issues/356) and [#347](https://github.com/tuna-os/tuna-desktop/issues/347).
+**Owner:** Remaining under [#365](https://github.com/tuna-os/tuna-desktop/issues/365): V-LOCK-POWER-MENU reads `differs` from GNOME 51. Decided, not a remaining gap and not a parity pass: V-LOCK-BACKGROUND-COLORS also reads `differs`, a deliberate deviation, kept by owner decision (#365). Tracked elsewhere: the 11 `observable proof pending` keys in [#1049](https://github.com/tuna-os/tuna-desktop/issues/1049) (4 keyboard beeps, moved to the post-v1 hardware matrix), [#361](https://github.com/tuna-os/tuna-desktop/issues/361) (4 autorun keys) and [#356](https://github.com/tuna-os/tuna-desktop/issues/356) (3 privacy keys), and the 2 unimplemented keys in [#356](https://github.com/tuna-os/tuna-desktop/issues/356) and [#347](https://github.com/tuna-os/tuna-desktop/issues/347).
 
 **Tests:**
 
@@ -87,7 +87,9 @@ In run 51665468205, with the screensaver keys set to red, yellow, blue and both 
 GNOME Shell 51.2's `js/ui/unlockDialog.js` builds the lock background with `BackgroundManager`'s default schema, `org.gnome.desktop.background` (`js/ui/background.js`).
 So GNOME reads none of the screensaver's colour, shading or placement keys there, which the [inventory](../settings-desktop-inventory.md) records as a GNOME 51 difference.
 By that source the same holds for the screensaver's `picture-uri`, which Tuna Desktop draws on its lock screen; the capture set `picture-options` `none`, so it did not exercise that key.
-Whether Tuna Desktop keeps this deviation or follows GNOME needs an owner decision.
+Tuna Desktop keeps drawing its lock-screen background from `org.gnome.desktop.screensaver` (`picture-uri`, `picture-options`, `primary-color`, `secondary-color`, `color-shading-type`), a deliberate deviation, kept by owner decision (#365).
+It preserves working, tested behaviour; the inventory marks these keys as exposed by GNOME Settings' background panel; and the choice can be reversed later.
+This is not GNOME parity.
 
 The capture's accent scene opens GNOME's tile preview directly, not by a held drag.
 The capture judges V-LOCK-POWER-MENU on the Power button and its rows only, not on the gate's Escape, confirmation and Cancel steps.
