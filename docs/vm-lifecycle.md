@@ -417,15 +417,20 @@ panel: it records the real names the P-ST-10 `V-SETTINGS` gates are to be
 written against.
 
 `packaging/marlin/vm-lane/tuna-vm-settings-probe` opens Network, Bluetooth,
-Online Accounts, Sharing, Users, Region and Updates one at a time with
-`gnome-control-center`, sends no input and changes no setting. In GNOME 51
+Online Accounts, Sharing, Users, Region, Updates and Printers one at a time with
+`gnome-control-center` and changes no setting. Its only input is one QMP pointer
+click on the Region page's Formats row (`button: Formats`), after that page is
+recorded: the chooser it opens is recorded as `region-formats`, and Settings is
+closed with nothing chosen. A click that shows nothing new, or any other
+failure of this follow-on, is reported as its own unrecorded row. In GNOME 51
 Users and Region are pages of the System panel (`system users`,
 `system region`) and updates are that panel's Software Updates row, so
 `updates` records the System panel itself.
 
 `settings-probe/` in the leg's artifact holds, per panel, `PANEL.png` and
 `PANEL.json`: the AT-SPI tree (role, name, description, accessible ID, states
-and actions, hidden nodes included), `gsettings list-recursively`, and both
+and actions, hidden nodes included; window-relative extents for showing ones),
+`gsettings list-recursively`, and both
 buses' name owners and activatable names. `settled: false` marks a tree that
 was still changing after 30 seconds. `summary.json` says which panels were
 recorded and why another was not.

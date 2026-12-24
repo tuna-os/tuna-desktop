@@ -7812,6 +7812,60 @@ impl WindowManager {
         crate::popup::popup_at(&placed, pos).cloned()
     }
 
+    /// Where a screen cast of window `id` has the pointer: the placement
+    /// and window-geometry offset that map the global position into the
+    /// window's frames. `None` when the pointer is not in the stream
+    /// ([`crate::screencast::PointerHit`]), hit-tested in the order
+    /// [`pointer_pick`](Self::pointer_pick) picks in.
+    pub fn window_stream_pointer(
+        &self,
+        state: &State,
+        id: u64,
+        excluded: &HashSet<u64>,
+    ) -> Option<(crate::popup::SurfacePlacement, Point<i32, Logical>)> {
+        use crate::popup::{placed_popups, window_geometry_loc, SurfacePlacement};
+        let pos = self.pointer_pos;
+        let surface = self.surface_of(id)?;
+        let popup = self.popup_at(state, pos);
+        // This window's popup under the pointer, on screen.
+        let own = popup.as_ref().filter(|popup| {
+            self.presented_entries()
+                .into_iter()
+                .any(|(entry, _, geometry)| {
+                    entry == id
+                        && self
+                            .window_popups(id, &surface, self.drawn(id, geometry))
+                            .iter()
+                            .any(|placed| placed.surface == popup.surface)
+                })
+        });
+        let window = self.window_at(pos);
+        let hit = crate::screencast::PointerHit {
+            popup: popup.as_ref().map(|_| own.map(|_| id)),
+            covered: self.overview_open
+                || self.chrome_at(state, pos).is_some()
+                || self.edge_preview_takes_press(state, pos)
+                || self.tab_at(state, pos).is_some()
+                || window.is_some_and(|under| self.close_dialog_hit(state, under, pos).is_some()),
+            window,
+        };
+        if !hit.in_window_stream(id, excluded) {
+            return None;
+        }
+        let Some(popup) = own else {
+            let placement = self.drawn_placement(id, &surface)?;
+            return Some((placement, window_geometry_loc(&surface)));
+        };
+        // A popup is drawn unscaled into the frames, from where it hangs
+        // off the window geometry at their corner.
+        let geo = window_geometry_loc(&surface);
+        let in_frame = placed_popups(&surface, (-geo.x, -geo.y).into(), true)
+            .into_iter()
+            .find(|placed| placed.surface == popup.surface)?;
+        let origin = (popup.origin - in_frame.origin).to_f64();
+        Some((SurfacePlacement::at(origin), (0, 0).into()))
+    }
+
     /// The surface a press at `pos` would land on (layer, unmanaged X11
     /// window or window).
     fn surface_for_click(&self, state: &State, pos: Point<f64, Logical>) -> Option<WlSurface> {

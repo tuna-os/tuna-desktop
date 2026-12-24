@@ -568,6 +568,17 @@ fn the_shares_of_a_webdav_file_are_listed_over_the_bus() {
     let sent = server.requests().split_off(before);
     assert_eq!(sent.len(), 1, "{sent:?}");
     assert!(sent[0].starts_with("GET "), "{sent:?}");
+
+    // The folder has no share, so the server would answer with an empty list.
+    let before = server.requests().len();
+    let error = session
+        .call::<_, Shares>("ListShares", &(session.path("docs"),))
+        .unwrap_err();
+    assert!(
+        error.starts_with("org.tuna.CloudDrive.Error.NotFound: "),
+        "{error}"
+    );
+    assert_eq!(server.requests().len(), before);
 }
 
 #[test]

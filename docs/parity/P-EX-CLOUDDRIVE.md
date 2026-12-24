@@ -33,6 +33,7 @@
 - cargo:held_files_are_listed_and_upload_once_accepted_over_the_bus
 - cargo:a_refused_acceptance_of_held_files_uploads_nothing_over_the_bus
 - proof:G-CLOUDDRIVE-SEARCH
+- proof:G-CLOUDDRIVE-RECENT
 - proof:G-CLOUDDRIVE-DEB
 - proof:G-CLOUDDRIVE-FILES-DEB
 - proof:G-QS-CLOUD-DRIVES
@@ -132,6 +133,7 @@
 - cargo:a_refused_listing_of_shares_is_named_over_the_bus
 - cargo:shares_are_listed_without_a_download_and_a_link_has_no_name
 - cargo:a_share_with_an_unusable_name_is_refused_and_not_repeated
+- cargo:listing_shares_does_not_wait_for_a_transfer
 - cargo:webdav_shares_are_listed_without_their_links_and_tokens
 - cargo:listing_webdav_shares_only_sends_get
 - cargo:webdav_shares_of_a_folder_below_the_user_files_use_the_path_from_there

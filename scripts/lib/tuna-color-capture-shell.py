@@ -156,6 +156,15 @@ def capture_stream(prefix, target, connector, window, expected, hdr=False):
         call(destination, session, session_interface, 'Stop')
 
 
+def selected_window():
+    windows, = call('org.gnome.Shell.Introspect', '/org/gnome/Shell/Introspect',
+                    'org.gnome.Shell.Introspect', 'GetWindows')
+    selected = [key for key, value in windows.items()
+                if value.get('app-id', '').startswith('tuna-color-')
+                and value.get('has-focus')]
+    return selected[0] if len(selected) == 1 else None
+
+
 def watch_cursor(request):
     """A cursor-mode stream held open, its native consumer logging what the
     cursor metadata says until the proof has moved the pointer enough."""
@@ -169,6 +178,10 @@ def watch_cursor(request):
         if request['target'] == 'area':
             stream, = call(destination, session, session_interface, 'RecordArea',
                            '(iiiia{sv})', (*request['area'], options))
+        elif request['target'] == 'window':
+            window = wait(selected_window, 'focused colour proof window')
+            stream, = call(destination, session, session_interface, 'RecordWindow',
+                           '(a{sv})', ({**options, 'window-id': GLib.Variant('t', window)},))
         else:
             _, monitors, _, _ = call(
                 'org.gnome.Mutter.DisplayConfig', '/org/gnome/Mutter/DisplayConfig',
@@ -335,14 +348,6 @@ def capture(request):
         'org.gnome.Mutter.DisplayConfig', 'GetCurrentState')
     assert len(monitors) == 1, monitors
     connector = monitors[0][0][0]
-
-    def selected_window():
-        windows, = call('org.gnome.Shell.Introspect', '/org/gnome/Shell/Introspect',
-                        'org.gnome.Shell.Introspect', 'GetWindows')
-        selected = [key for key, value in windows.items()
-                    if value.get('app-id', '').startswith('tuna-color-')
-                    and value.get('has-focus')]
-        return selected[0] if len(selected) == 1 else None
 
     window = wait(selected_window, 'focused colour proof window')
     evidence = {'id': prefix, 'expected_rgb': expected, 'window': window,

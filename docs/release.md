@@ -54,6 +54,17 @@ not provide Marlin or physical hardware qualification.
    walkthrough-media/*.mp4 walkthrough-media/*.png`.
    Link the media index from the release notes. Refresh the canonical feature
    walkthrough only through its [visual capture workflow](visual-capture-refresh.md).
+10. Run the hardware benchmark by hand on the himachal laptop, on battery,
+    with the same brightness as last time. The laptop must be running the
+    release being measured. Follow [Every release](benchmarks.md#every-release):
+    - Keep the last release's results: `mv ~/bench ~/bench-<last release>`.
+    - Run `sudo ./himachal-bench.sh --previous ~/bench-<last release>`. If
+      there are no earlier results, run it without `--previous` (and skip
+      the `mv`).
+    - Post the *Against the previous release* section of `~/bench/report.md`
+      to [#1518](https://github.com/tuna-os/tuna-desktop/issues/1518).
+    - Read any `REGRESSION`, `not compared` and `left out` lines before
+      calling the release clean.
 
 The package version, the binaries' `--version` output, and the notes must
 agree — the release script enforces the first two by construction.

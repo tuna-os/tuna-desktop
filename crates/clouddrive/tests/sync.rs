@@ -941,6 +941,24 @@ fn listing_versions_does_not_wait_for_a_transfer() {
     assert_eq!(answer.recv().unwrap().unwrap(), ["v1"]);
 }
 
+#[test]
+fn listing_shares_does_not_wait_for_a_transfer() {
+    let f = Fixture::new(&[("a.txt", "one")]);
+    f.remote
+        .set_shares("a.txt", &[(ShareKind::Group, Access::View, Some("Staff"))]);
+    let drive = Arc::new(Drive::new(&f.dir.path().join("root"), f.remote.clone()).unwrap());
+    let (send, answer) = mpsc::channel();
+    let during = drive.clone();
+    f.remote.during_next_fetch(move || {
+        let (done, wait) = mpsc::channel();
+        std::thread::spawn(move || done.send(during.shares("a.txt").map(|shares| shares.len())));
+        send.send(wait.recv_timeout(Duration::from_secs(10)))
+            .unwrap();
+    });
+    drive.pin("a.txt", &|_| {}).unwrap();
+    assert_eq!(answer.recv().unwrap().unwrap().unwrap(), 1);
+}
+
 /// Asserts that `a.gdoc` is web-only and that nothing is on disk, not even a
 /// temporary file.
 fn assert_only_on_the_web(f: &Fixture) {

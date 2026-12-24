@@ -939,9 +939,32 @@ fn layer_window(app: &gtk::Application, namespace: &str, css: &str) -> gtk::Appl
 }
 
 /// The overview's shell surfaces.
+/// What a swipe's phase does to the search entry and dash while the
+/// overview is not yet open.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum SwipeChrome {
+    Show,
+    /// Once the release has eased back over this many milliseconds.
+    Hide(f64),
+    Keep,
+}
+
+fn swipe_chrome(state: f64, settle_ms: Option<f64>) -> SwipeChrome {
+    match settle_ms {
+        None if state > 0.0 => SwipeChrome::Show,
+        Some(ms) if state < 1.0 => SwipeChrome::Hide(ms),
+        _ => SwipeChrome::Keep,
+    }
+}
+
 pub struct OverviewUi {
     search: gtk::ApplicationWindow,
     entry: gtk::SearchEntry,
+    /// The results and the provider sections, which fade as one.
+    results_area: gtk::Box,
+    results_fade: Rc<crate::search_fade::SearchFade>,
+    /// The app grid's fade under search.
+    grid_search_fade: Rc<crate::search_fade::SearchFade>,
     results: gtk::Box,
     /// One section per search provider with hits, in provider order.
     provider_box: gtk::Box,
@@ -1003,6 +1026,10 @@ pub struct OverviewUi {
     want_apps: std::cell::Cell<bool>,
     /// The session's first overview has played GNOME's startup animation.
     startup_played: std::cell::Cell<bool>,
+    /// A swipe mapped the search entry and dash before the overview opened.
+    swipe_revealed: Cell<bool>,
+    /// Outdates the pending hide of an earlier swipe's release.
+    swipe_generation: Cell<u64>,
     /// The startup animation's frame callback while it runs.
     startup_tick: Rc<RefCell<Option<gtk::TickCallbackId>>>,
     /// GNOME's app folder dialog.
@@ -1157,9 +1184,12 @@ impl OverviewUi {
         provider_box.add_css_class("overview-providers");
         provider_box.set_halign(gtk::Align::Center);
         provider_box.set_visible(false);
+        let results_area = gtk::Box::new(gtk::Orientation::Vertical, 12);
+        results_area.set_visible(false);
+        results_area.append(&results);
+        results_area.append(&provider_box);
         column.append(&entry);
-        column.append(&results);
-        column.append(&provider_box);
+        column.append(&results_area);
         search.set_child(Some(&column));
 
         // Search providers: bound when the bus is up, and loaded again
@@ -1281,6 +1311,9 @@ impl OverviewUi {
         let ui = Rc::new(RefCell::new(Self {
             search,
             entry,
+            results_area,
+            results_fade: crate::search_fade::SearchFade::new("search-results"),
+            grid_search_fade: crate::search_fade::SearchFade::new("search-grid"),
             results,
             provider_box,
             remotes,
@@ -1322,6 +1355,8 @@ impl OverviewUi {
             // animation belongs to the startup overview alone, not to the
             // first overview opened by hand.
             startup_played: std::cell::Cell::new(!crate::startup_animation::session_startup()),
+            swipe_revealed: Cell::new(false),
+            swipe_generation: Cell::new(0),
             startup_tick: Rc::default(),
             mirrors: RefCell::new(Vec::new()),
             dock_outputs: RefCell::new(Vec::new()),
@@ -1902,35 +1937,159 @@ impl OverviewUi {
         }
     }
 
-    /// Hide the app grid without dropping Show Apps state so search results sit
-    /// cleanly on the overview background and clearing search restores the grid.
+    /// Fade the app grid out without dropping Show Apps state, so search
+    /// results sit cleanly on the overview background and clearing search
+    /// restores the grid. It takes no input while it fades, and is hidden
+    /// once gone.
     fn suspend_grid_for_search(&self) {
         self.folder_dialog.close_now();
         self.menus.close();
         if self.keynav.get() == Keynav::Grid {
             self.reset_keynav();
         }
-        self.grid_fade.stop();
-        self.grid.set_visible(false);
-        if let Some(content) = self.grid.child() {
-            content.set_opacity(1.0);
-            content.set_can_target(true);
+        // Another keystroke leaves a running fade alone.
+        if !self.grid.is_visible() || self.grid_search_fade.leaving() {
+            return;
         }
+        self.grid_fade.stop();
+        let Some(content) = self.grid.child() else {
+            self.grid.set_visible(false);
+            return;
+        };
+        content.set_can_target(false);
+        content.set_can_focus(false);
+        let grid = self.grid.downgrade();
+        self.grid_search_fade.start(
+            &self.grid,
+            content.opacity(),
+            false,
+            grid_opacity(&self.grid),
+            move || {
+                if let Some(grid) = grid.upgrade() {
+                    grid.set_visible(false);
+                    reset_grid_content(&grid);
+                }
+            },
+        );
+    }
+
+    /// Search cleared with Show Apps still on: the grid fades back from
+    /// where it is drawn.
+    fn restore_grid_after_search(&self) {
+        let Some(content) = self.grid.child() else {
+            self.grid.set_visible(true);
+            return;
+        };
+        let from = if self.grid.is_visible() {
+            content.opacity()
+        } else {
+            0.0
+        };
+        self.grid_fade.stop();
+        content.set_opacity(from);
+        content.set_can_target(true);
+        content.set_can_focus(true);
+        set_grid_slide(&content, 0.0);
+        self.grid.set_visible(true);
+        self.grid_search_fade
+            .start(&self.grid, from, true, grid_opacity(&self.grid), || {});
+    }
+
+    /// Search started: the results fade in, from where a fade-out they
+    /// interrupt left them.
+    fn show_results_area(&self) {
+        let from = if self.results_area.is_visible() {
+            self.results_fade.drawn()
+        } else {
+            0.0
+        };
+        self.selection.resume();
+        self.results_area.set_can_target(true);
+        self.results_area.set_can_focus(true);
+        self.results_area.set_opacity(from);
+        self.results_area.set_visible(true);
+        let area = self.results_area.downgrade();
+        self.results_fade.start(
+            &self.results_area,
+            from,
+            true,
+            move |opacity| {
+                if let Some(area) = area.upgrade() {
+                    area.set_opacity(opacity);
+                }
+            },
+            || {},
+        );
+    }
+
+    /// Search cleared: the old results stay drawn while they fade out,
+    /// taking no input, and are dropped once gone.
+    fn fade_out_results(&self) {
+        if let Some(search) = self.search_cancel.borrow_mut().take() {
+            search.cancel();
+        }
+        *self.first_remote_hit.borrow_mut() = None;
+        if let Some(diagnostic) = self.public_diagnostic.borrow_mut().as_mut() {
+            diagnostic.withhold();
+        }
+        self.menus.close();
+        self.selection.search("");
+        if self.selection.focused_result().is_some() {
+            self.entry.grab_focus();
+        }
+        self.selection.suspend();
+        self.results_area.set_can_target(false);
+        self.results_area.set_can_focus(false);
+        let from = self.results_fade.drawn();
+        let area = self.results_area.downgrade();
+        let apply = move |opacity| {
+            if let Some(area) = area.upgrade() {
+                area.set_opacity(opacity);
+            }
+        };
+        let area = self.results_area.clone();
+        let lists = [self.results.clone(), self.provider_box.clone()];
+        let extensions = self.extension_search.borrow().clone();
+        let selection = self.selection.clone();
+        self.results_fade
+            .start(&self.results_area, from, false, apply, move || {
+                if let Some(extensions) = extensions {
+                    extensions.query("");
+                }
+                drop_results(&area, &lists);
+                selection.resume();
+                selection.refresh();
+            });
     }
 
     fn show_results(&self, query: &str) {
         let active = !query.trim().is_empty();
-        if self.search_active.replace(active) != active {
+        let was_active = self.search_active.replace(active);
+        if was_active != active {
             self.actions.set_search(active);
         }
         let grid_action = grid_action_for_search(
             self.open,
             self.apps_shown.get(),
             self.grid.is_visible(),
+            was_active,
             active,
         );
         if grid_action == GridSearchAction::Hide {
             self.suspend_grid_for_search();
+        }
+        // A cleared search keeps its tiles until they have faded out.
+        if !active && (was_active || self.results_fade.leaving()) {
+            if was_active {
+                self.fade_out_results();
+            }
+            if grid_action == GridSearchAction::Restore {
+                self.restore_grid_after_search();
+            }
+            return;
+        }
+        if active && !was_active {
+            self.show_results_area();
         }
         while let Some(child) = self.results.first_child() {
             self.results.remove(&child);
@@ -1968,7 +2127,7 @@ impl OverviewUi {
         self.search_providers(query);
         self.selection.refresh();
         if grid_action == GridSearchAction::Restore {
-            self.fade_grid(true);
+            self.restore_grid_after_search();
         }
     }
 
@@ -3502,6 +3661,8 @@ impl OverviewUi {
     pub fn follow_swipe(ui: &Rc<RefCell<Self>>, state: f64, settle_ms: Option<f64>) {
         let mut me = ui.borrow();
         if !me.open {
+            drop(me);
+            Self::follow_swipe_chrome(ui, state, settle_ms);
             return;
         }
         let Some(settle_ms) = settle_ms else {
@@ -3537,6 +3698,69 @@ impl OverviewUi {
         toggle.set_active(grid);
     }
 
+    /// The search entry and dash while a swipe holds a not yet open
+    /// overview: GNOME 51 shows the overview from the first non-zero
+    /// progress (overview.js `_gestureUpdate`) with both at their places
+    /// in every state (overviewControls.js `vfunc_allocate`). Neither
+    /// takes the keyboard until the overview opens.
+    fn follow_swipe_chrome(ui: &Rc<RefCell<Self>>, state: f64, settle_ms: Option<f64>) {
+        match swipe_chrome(state, settle_ms) {
+            SwipeChrome::Show => {
+                {
+                    let me = ui.borrow();
+                    me.swipe_generation.set(me.swipe_generation.get() + 1);
+                    if me.swipe_revealed.replace(true) {
+                        return;
+                    }
+                }
+                let docked = ui.borrow().dock.active();
+                if !docked {
+                    Self::rebuild_dash(ui, false);
+                }
+                let me = ui.borrow();
+                // The chrome is on screen: no startup fall over it later.
+                me.startup_played.set(true);
+                me.entry.set_text("");
+                me.results.set_visible(false);
+                me.search.set_keyboard_mode(KeyboardMode::None);
+                me.search.set_default_size(1, 1);
+                me.search.present();
+                if !docked {
+                    me.dash.present();
+                }
+            }
+            SwipeChrome::Hide(settle_ms) => {
+                let me = ui.borrow();
+                if !me.swipe_revealed.get() {
+                    return;
+                }
+                let generation = me.swipe_generation.get() + 1;
+                me.swipe_generation.set(generation);
+                let weak = Rc::downgrade(ui);
+                glib::timeout_add_local_once(
+                    std::time::Duration::from_secs_f64(settle_ms.max(0.0) / 1000.0),
+                    move || {
+                        let Some(ui) = weak.upgrade() else {
+                            return;
+                        };
+                        let me = ui.borrow();
+                        if me.open
+                            || me.swipe_generation.get() != generation
+                            || !me.swipe_revealed.replace(false)
+                        {
+                            return;
+                        }
+                        me.search.set_visible(false);
+                        if !me.dock.active() {
+                            me.dash.set_visible(false);
+                        }
+                    },
+                );
+            }
+            SwipeChrome::Keep => {}
+        }
+    }
+
     /// The grid's height, how far below the monitor a swipe starts it.
     fn grid_height(&self) -> f64 {
         let height = f64::from(self.grid.height());
@@ -3562,6 +3786,8 @@ impl OverviewUi {
         }
         if self.grid.is_visible() {
             self.grid_fade.stop();
+            self.grid_search_fade.stop();
+            content.set_can_focus(true);
             content.set_opacity(shown);
             let dy = crate::grid_animation::swipe_slide(shown, self.grid_height());
             set_grid_slide(&content, dy);
@@ -3657,6 +3883,12 @@ impl OverviewUi {
         }
         ui.borrow_mut().dash_signature = signature;
         ui.borrow_mut().open = open;
+        {
+            // Opening or closing takes the chrome over from a swipe.
+            let me = ui.borrow();
+            me.swipe_revealed.set(false);
+            me.swipe_generation.set(me.swipe_generation.get() + 1);
+        }
         if open {
             // The initial fill does not animate (dash.js:784-798); a dock
             // already on screen does.
@@ -3666,6 +3898,7 @@ impl OverviewUi {
             me.search_active.set(false);
             me.entry.set_text("");
             me.results.set_visible(false);
+            me.results_area.set_visible(false);
             me.search.set_keyboard_mode(KeyboardMode::Exclusive);
             // Ask for the content's size on every open: a layer surface
             // keeps the 200x200 size gtk4-layer-shell first asks for
@@ -3724,9 +3957,12 @@ impl OverviewUi {
                 me.dash_drag_fade.set(&me.dash, false);
             }
             me.grid_fade.stop();
+            me.grid_search_fade.stop();
+            me.results_fade.stop();
             me.apps_shown.set(false);
             me.search_active.set(false);
             me.grid.set_visible(false);
+            reset_grid_content(&me.grid);
             // A tile per installed app (button, icon, label, drag and
             // hover controllers) is rebuilt whenever the grid shows, so
             // none outlives the overview. A drag keeps its source tree
@@ -3743,12 +3979,11 @@ impl OverviewUi {
                 search.cancel();
             }
             me.search_extensions("");
-            for list in [&me.results, &me.provider_box] {
-                while let Some(child) = list.first_child() {
-                    list.remove(&child);
-                }
-                list.set_visible(false);
-            }
+            drop_results(
+                &me.results_area,
+                &[me.results.clone(), me.provider_box.clone()],
+            );
+            me.selection.resume();
             *me.first_remote_hit.borrow_mut() = None;
         }
     }
@@ -3978,6 +4213,8 @@ impl OverviewUi {
         if shown {
             self.grid.set_visible(true);
         }
+        self.grid_search_fade.stop();
+        content.set_can_focus(true);
         content.set_can_target(shown);
         // The grid's content, not this one: a rebuild mid-fade swaps it.
         let step = {
@@ -4014,6 +4251,41 @@ impl OverviewUi {
                 }
             });
     }
+}
+
+/// Draws a fade's opacity on the grid's content, whichever it is by then
+/// (a rebuild mid-fade swaps it, and the new one takes no input either).
+fn grid_opacity(grid: &gtk::ApplicationWindow) -> impl Fn(f64) + 'static {
+    let weak = grid.downgrade();
+    move |opacity| {
+        if let Some(content) = weak.upgrade().and_then(|grid| grid.child()) {
+            content.set_opacity(opacity);
+        }
+    }
+}
+
+/// The grid's content as it is when nothing fades or slides it.
+fn reset_grid_content(grid: &gtk::ApplicationWindow) {
+    if let Some(content) = grid.child() {
+        content.set_opacity(1.0);
+        content.set_can_target(true);
+        content.set_can_focus(true);
+        set_grid_slide(&content, 0.0);
+    }
+}
+
+/// Empty and hide the search results.
+fn drop_results(area: &gtk::Box, lists: &[gtk::Box]) {
+    for list in lists {
+        while let Some(child) = list.first_child() {
+            list.remove(&child);
+        }
+        list.set_visible(false);
+    }
+    area.set_visible(false);
+    area.set_opacity(1.0);
+    area.set_can_target(true);
+    area.set_can_focus(true);
 }
 
 /// How far down the grid's content is drawn (a swipe's slide).
@@ -5285,13 +5557,14 @@ enum GridSearchAction {
 }
 
 /// Whether search suspends a visible app grid or clearing search restores it.
-/// Any active query hides the grid immediately (including an in-flight fade)
-/// so grid icons never mix with or intercept search results; clearing the
-/// query while Show Apps stays active fades the grid back in.
+/// Any active query fades the grid out (from wherever an in-flight fade left
+/// it); clearing the query while Show Apps stays active fades it back in,
+/// also part way through the fade-out.
 fn grid_action_for_search(
     open: bool,
     apps_shown: bool,
     grid_visible: bool,
+    was_searching: bool,
     search_active: bool,
 ) -> GridSearchAction {
     if search_active {
@@ -5300,7 +5573,7 @@ fn grid_action_for_search(
         } else {
             GridSearchAction::None
         }
-    } else if open && apps_shown && !grid_visible {
+    } else if open && apps_shown && (was_searching || !grid_visible) {
         GridSearchAction::Restore
     } else {
         GridSearchAction::None
@@ -5426,6 +5699,25 @@ mod gtk_page_dot_tests {
             assert_eq!(sync_page_dot(&button, index, 0.5), None);
         }
         println!("GRID-PAGE-DOTS pass samples observe stored scale/opacity through page, hover and pressed updates; no sample for disposed drawing");
+    }
+}
+
+#[cfg(test)]
+mod swipe_chrome_tests {
+    use super::{swipe_chrome, SwipeChrome};
+
+    /// GNOME shows the overview, its search entry and dash at full from
+    /// the first non-zero progress (overview.js `_gestureUpdate`), and
+    /// hides it when a release has eased back to the desktop.
+    #[test]
+    fn a_held_swipe_shows_the_search_entry_and_dash() {
+        for state in [0.001, 0.2, 0.4, 1.0] {
+            assert_eq!(swipe_chrome(state, None), SwipeChrome::Show, "{state}");
+        }
+        assert_eq!(swipe_chrome(0.0, None), SwipeChrome::Keep);
+        assert_eq!(swipe_chrome(0.0, Some(250.0)), SwipeChrome::Hide(250.0));
+        // Released into the overview: opening it takes over.
+        assert_eq!(swipe_chrome(1.0, Some(250.0)), SwipeChrome::Keep);
     }
 }
 
@@ -5830,35 +6122,43 @@ mod grid_search_tests {
     #[test]
     fn typing_in_app_grid_hides_grid_and_clearing_restores_it() {
         assert_eq!(
-            grid_action_for_search(true, true, true, true),
+            grid_action_for_search(true, true, true, false, true),
             GridSearchAction::Hide
         );
         assert_eq!(
-            grid_action_for_search(true, true, false, true),
+            grid_action_for_search(true, true, false, false, true),
             GridSearchAction::Hide
         );
         assert_eq!(
-            grid_action_for_search(true, true, false, false),
+            grid_action_for_search(true, true, false, false, false),
             GridSearchAction::Restore
         );
         assert_eq!(
-            grid_action_for_search(true, true, true, false),
+            grid_action_for_search(true, true, true, false, false),
             GridSearchAction::None
+        );
+    }
+
+    #[test]
+    fn clearing_mid_fade_brings_the_still_visible_grid_back() {
+        assert_eq!(
+            grid_action_for_search(true, true, true, true, false),
+            GridSearchAction::Restore
         );
     }
 
     #[test]
     fn mid_fade_out_grid_hides_on_search_and_stays_hidden_without_show_apps() {
         assert_eq!(
-            grid_action_for_search(true, false, true, true),
+            grid_action_for_search(true, false, true, false, true),
             GridSearchAction::Hide
         );
         assert_eq!(
-            grid_action_for_search(true, false, false, false),
+            grid_action_for_search(true, false, false, false, false),
             GridSearchAction::None
         );
         assert_eq!(
-            grid_action_for_search(false, true, false, false),
+            grid_action_for_search(false, true, false, false, false),
             GridSearchAction::None
         );
     }

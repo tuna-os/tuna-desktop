@@ -1412,10 +1412,12 @@ fn webdav_shares_of_a_missing_file_or_a_folder_are_not_found() {
     let server = shared(&[(0, 1, "Bob")]);
     server.set_shares("docs", &[(0, 1, "Bob")]);
     let engine = server.engine();
-    for path in ["missing", "docs", "", ".."] {
+    // These name no file, so nothing is asked.
+    for path in ["", "..", "docs/../.."] {
         let result = engine.shares(path);
         assert!(result.is_err(), "{path}: {result:?}");
     }
+    assert!(server.requests().is_empty(), "{:?}", server.requests());
     for path in ["missing", "docs"] {
         let result = engine.shares(path);
         assert!(
@@ -1439,8 +1441,9 @@ fn malformed_webdav_shares_fail_the_whole_list() {
         server.answer(move |_| Some(answer.clone()));
         server.engine().shares("a.txt")
     };
-    let answer = ocs("200 OK", 200, &good);
-    assert_eq!(listed(answer).unwrap().unwrap().len(), 1);
+    // Nextcloud indents its answers.
+    let answer = ocs("200 OK", 200, &format!("\n  {good}\n  {good}\n "));
+    assert_eq!(listed(answer).unwrap().unwrap().len(), 2);
 
     let mut bad: Vec<Vec<u8>> = [
         element("", "1", "file"),
@@ -1450,6 +1453,7 @@ fn malformed_webdav_shares_fail_the_whole_list() {
         element("0", "1", "s3cret"),
         "<element/>".to_owned(),
         "<s3cret/>".to_owned(),
+        good.replace("element>", "s3cret>"),
     ]
     .iter()
     .map(|bad| ocs("200 OK", 200, &format!("{good}{bad}")))
@@ -1461,6 +1465,11 @@ fn malformed_webdav_shares_fail_the_whole_list() {
             "200 OK",
             "",
             "<ocs><meta><statuscode>200</statuscode></meta></ocs>",
+        ),
+        respond(
+            "200 OK",
+            "",
+            "<s3cret><meta><statuscode>200</statuscode></meta><data/></s3cret>",
         ),
         respond("200 OK", "", "<!DOCTYPE ocs [<!ENTITY a \"b\">]><ocs/>"),
         status("403 Forbidden"),

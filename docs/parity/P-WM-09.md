@@ -2,7 +2,7 @@
 
 **Behavior:** The full GNOME window-manager shortcut list and focus policy (focus mode, auto-raise, raise on click, mouse-button modifier)
 
-**Status:** partial
+**Status:** pass
 
 **Owner:** —
 
@@ -77,6 +77,7 @@ in both, the chords do nothing before binding and after reset;
 `move-to-monitor-*` (Super+Shift+arrows, GNOME's defaults) is driven by a uinput keyboard over two side-by-side vkms outputs in D-WM-KEYS-MONITOR: left and right move a floating GTK window to the neighbouring output, wholly inside it at its size, and back, and each arrow with no output that way leaves it where it is;
 D-WM-KEYS-MONITOR-STACKED puts the second output directly below the first and proves that `move-to-monitor-down` and `-up` move the window there and back (cargo:move_to_monitor_follows_vertically_stacked_outputs covers the same in the compositor, with a maximized window);
 `cycle-panels` is grabbed and does nothing, and so are `switch-`/`move-to-workspace-up`/`-down` outside scroll mode, as in GNOME's one-row layout; in scroll mode, which stacks workspaces, they go to the previous and next one (#2004; cargo:up_and_down_workspace_keys_act_in_scroll_mode_only, G-SCROLL-WS-VERTICAL).
+Mutter's `cancel-input-capture` is handled by the compositor at its default chord and ignores rebinding, as [docs/keybinding-parity.md](../keybinding-parity.md#mutter-orggnomemutterkeybindings) records.
 Keys Tiling Shell or PaperWM cleared are put back once at session start (G-EXT-RESTORE).
 Mutter's `switch-monitor` (Super+P, XF86Display; P-DS-05) and `rotate-monitor` (XF86RotateWindows; D-ROTATE-MONITOR) are grabbed too;
 the per-binding table is [docs/keybinding-parity.md](../keybinding-parity.md).
@@ -93,4 +94,9 @@ V-FOCUS-CLICK proves raise-on-click off and on, and that `mouse-button-modifier`
 V-FOCUS-X11 proves the same on two XWayland windows, the clicked one also taking the X server's input focus, and that `resize-with-right-button` makes a modifier+right-drag resize the window from its bottom-right corner instead of opening the window menu;
 V-FOCUS-PERSIST proves that the six `org.gnome.desktop.wm.preferences` focus-policy keys keep non-default values over a real restart and that the next session's compositor reports them;
 V-WM-KEYS proves that six chords do nothing until they are bound, and that `move-to-workspace-3`, `switch-to-workspace-3`, `switch-to-workspace-12`, `toggle-above`, `toggle-on-all-workspaces` and `show-desktop` then act on a GTK window, the last three undone by a second press.
-Still open: G-WM-KEYS-PLACE, G-WM-KEYS-STACK and D-WM-KEYS-MONITOR have not yet run in CI.
+On main at `ca4ed8747a52aa616ce11aed74a503447cbdfbe9`, in [run 51655383902](https://github.com/tuna-os/tuna-desktop/actions/runs/51655383902), the `hotplug` job (D-WM-KEYS-MONITOR and D-WM-KEYS-MONITOR-STACKED) and the `marlin-vm` job (the installed-image V-WM-KEYS and V-FOCUS-* gates) passed.
+The `check` job passed.
+`gtk-shell-shard (3)` ran G-WM-KEYS-PLACE and G-WM-KEYS-STACK and got past both.
+The job then failed at a later, unrelated scrolling-tour gate.
+The proof exits at the first failing gate, so both had passed.
+The whole run was not green.
