@@ -43,6 +43,7 @@ use crate::power::{self, EndSession, Wanted};
 use crate::programs::{self, Asked, Programs};
 use crate::prompts::Prompts;
 use crate::run_completion::{command_completion, completion_dirs, completion_prefix};
+use crate::screensaver;
 use crate::services::{Ask, Services, brightness_level};
 use crate::session::{
     Answer, App, Battery, Cmd, Dialog, Level, LockView, Osd, PowerAction, Redraw, RunCommand, Same,
@@ -165,6 +166,9 @@ struct Core {
     tray: Option<Tray>,
     session_bus: Option<gio::DBusConnection>,
     end_session: Option<Rc<EndSession>>,
+    lockdown: Option<gio::Settings>,
+    /// `org.gnome.ScreenSaver`, which other programs lock the session with.
+    screensaver: Option<Rc<screensaver::Service>>,
     /// The end-session dialog, and the seconds left of all it had.
     ending: Option<(Wanted, u32)>,
     /// The seconds left to keep a change of the displays.
@@ -283,6 +287,8 @@ fn run(
         tray: None,
         session_bus: None,
         end_session: None,
+        lockdown: settings("org.gnome.desktop.lockdown"),
+        screensaver: None,
         ending: None,
         displays: None,
         display_timer: None,
@@ -350,6 +356,7 @@ fn run(
             });
         });
     }
+    start_screensaver(&core);
     crate::background::watch();
     start_programs(&core);
     watch_control(&core);
@@ -582,6 +589,10 @@ fn refresh(core: &Shared) {
         }
     }
     let c = &mut *core.borrow_mut();
+    if let (Some(screensaver), Some(control)) = (&c.screensaver, &c.control) {
+        let locked = (!control.needs_snapshot()).then(|| control.locked());
+        screensaver.sync(locked, control.lock_screen_shown());
+    }
     let settings = c.clock.as_ref().map(clock_settings).unwrap_or_default();
     c.session.twelve_hour = settings.twelve_hour;
     let now = jiff::ZonedDateTime::now().datetime();
@@ -661,6 +672,34 @@ fn refresh(core: &Shared) {
     if redraw != Redraw::Nothing {
         (c.sink)(Arc::new(c.session.clone()), redraw);
     }
+}
+
+/// Lets other programs lock the session and hear that it is, as GNOME's settings daemon does.
+fn start_screensaver(core: &Shared) {
+    let lock = {
+        let core = core.clone();
+        move || {
+            let c = &mut *core.borrow_mut();
+            if boolean(&c.lockdown, "disable-lock-screen") == Some(true) {
+                eprintln!("runa-tuna: lock refused by administrator policy");
+                return Err("lock screen disabled by administrator");
+            }
+            let control = c.control.as_mut().ok_or("compositor unavailable")?;
+            let asked = control.lock().map(drop);
+            asked.map_err(|_| "compositor refused the lock request")
+        }
+    };
+    let active = {
+        let core = core.clone();
+        move || {
+            core.borrow()
+                .control
+                .as_ref()
+                .is_some_and(ControlClient::lock_screen_shown)
+        }
+    };
+    let served = screensaver::start(Rc::new(lock), Rc::new(active));
+    core.borrow_mut().screensaver = Some(served);
 }
 
 fn read_control(control: &ControlClient, launcher: &Launcher, session: &mut Session) {

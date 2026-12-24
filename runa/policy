@@ -91,6 +91,40 @@ check "and then locks" locked
 set_key $session idle-delay 0
 unlock
 
+# Other programs, and the settings daemon with the key.
+marked() { grep -qx -- "$1" "$work/marker"; }
+times() { grep -cx -- "$1" "$work/marker" || true; }
+active() { saver GetActive | grep -qF "($1,)"; }
+touch "$work/marker"
+agent run "$python" "$root/scripts/lib/tuna-lock-keys-probe.py" "$work/marker" >/dev/null 2>&1 &
+daemon=$!
+check "the settings daemon takes Super+L" marked grabbed
+check "the screen saver is off" active false
+saver Lock >/dev/null || fail "a program can lock the session"
+locked || fail "a program can lock the session"
+echo "ok: a program can lock the session"
+check "the screen saver is on" active true
+check "and says so" marked "ActiveChanged True"
+saver SetActive false >/dev/null
+still_locked "a program can't unlock it"
+unlock
+check "the screen is woken" marked WakeUpScreen
+check "the screen saver says that it is off" marked "ActiveChanged False"
+
+agent key super+l >/dev/null
+check "Super+L locks beside the settings daemon" locked
+check "the screen saver is on again" active true
+unlock
+stays_unlocked "it locks once" 6
+[ "$(times 'ActiveChanged True')" = 2 ] || fail "each lock is told once"
+echo "ok: each lock is told once"
+old=$(shell); kill -STOP "$old"
+timeout 5 "$python" "$root/scripts/tuna-agent" key --name "$name" super+l >/dev/null 2>&1 || true
+check "Super+L locks beside it while the shell is stopped" locked
+kill -CONT "$old"
+unlock
+stays_unlocked "that locks once too" 6
+
 agent logs --problems | grep -q "no crashes" || { agent logs --problems >&2; fail "a clean log"; }
 grep -qaF "$right" "$TUNA_AGENT_HOME/$name/session.log" && fail "no password in the log"
 echo "ok: nothing crashed, and no password in the log"

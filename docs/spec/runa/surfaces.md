@@ -96,7 +96,7 @@ Who may call `org.gnome.Shell` is the GTK shell's own list, in the same file
 | `org.kde.StatusNotifierWatcher` | The same code as the GTK shell, while the tray is on |
 | `com.canonical.Unity.LauncherEntry`, IBus panel, extensions, Compass's windows | Missing |
 | `org.gtk.MountOperationHandler` | Missing. It asks for passwords |
-| `org.gnome.ScreenSaver` | Missing. It locks the session |
+| `org.gnome.ScreenSaver`, which locks the session | The same code as the GTK shell |
 | `org.gnome.Shell.Screencast`, the portal for the camera and microphone switches | Missing. They are about consent to capture |
 
 ## Rules for new surfaces

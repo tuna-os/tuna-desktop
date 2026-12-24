@@ -50,6 +50,7 @@ mod shared {
     pub mod remote_access_rules;
     pub mod rfkill;
     pub mod run_completion;
+    pub mod screensaver;
     pub mod screenshot_rules;
     pub mod screenshot_screens;
     pub mod screenshot_selection;
@@ -105,7 +106,7 @@ use shared::{
     i18n, ibus_daemon, ibus_lookup, idle_lock, input_source_policy, introspect_forward,
     kbd_backlight, keybindings, keyring_exchange, keyring_prompter, layout_mode, location, logic,
     monitor_switch_rules, mpris, network_agent, network_secrets, polkit, printers, privacy,
-    providers, remote_access_rules, rfkill, run_completion, screenshot_rules,
+    providers, remote_access_rules, rfkill, run_completion, screensaver, screenshot_rules,
     screenshot_screens, screenshot_selection, shell_callers, shell_dbus, shortcut_consent,
     shortcuts_overlay, sound_feedback, store, strip_focus_mode, strip_position, switcheroo,
     tray_switch, updates, weather, wwan,
