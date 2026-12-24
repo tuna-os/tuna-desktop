@@ -1,6 +1,6 @@
 """Host side of the marlin-vm app-integration boot (V-PICKER, V-INTROSPECT,
 V-XWAYLAND, V-X11-RESIZE/DIALOG/CLIPBOARD/CAPTURE, V-MULTI-OUTPUT, V-GLOBAL-SHORTCUTS, V-SWITCH-MONITOR,
-V-SCALE-MIXED, V-BACKGROUND-OUTPUTS, V-BACKGROUND-STOCK, V-PICKER-OUTPUTS, V-PICKER-FLATPAK, V-PICKER-TEARDOWN,
+V-SCALE-MIXED, V-BACKGROUND-OUTPUTS, V-BACKGROUND-STOCK, V-PICKER-OUTPUTS, V-PICKER-FLATPAK, V-PICKER-TEARDOWN, V-CAPTURE-LOCK,
 V-REMOVABLE-MEDIA, V-IME, V-PROTOCOL-CLIENTS).
 
 Drives real QEMU input and display changes against the guest fixtures in
@@ -103,6 +103,15 @@ SHARE_APP = "xdg-desktop-portal-gnome"
 SOURCE_WINDOW = 2
 PICK_TITLES = {"host": "Tuna VM sandbox host", "dialog": "Tuna VM sandbox dialog",
                "ordinary": "Tuna VM scale wayland"}
+
+# V-CAPTURE-LOCK: its cases in order, each building on the one before; how long
+# a lock may take to end a granted stream, and how long the stream must then
+# stay silent, in seconds; and the D-Bus errors that mean the portal is gone
+# rather than that it refused.
+CAPTURE_CASES = ("granted", "lock-revokes", "stays-revoked", "asks-again")
+REVOKE_SECONDS, SILENT_SECONDS = 15, 2
+PORTAL_GONE = tuple("org.freedesktop.DBus.Error." + name for name in (
+    "Disconnected", "NameHasNoOwner", "NoReply", "NoServer", "ServiceUnknown", "Timeout", "TimedOut"))
 
 
 class AppError(RuntimeError):
@@ -508,6 +517,63 @@ def share_problems(answer, rects, picked):
         problems.append(f"the stream has source_type {properties.get('source_type')}, not a window's {SOURCE_WINDOW}")
     if properties.get("size") != rects[picked][2:]:
         problems.append(f"the stream is {properties.get('size')}, not the {picked} window's {rects[picked][2:]}")
+    return problems
+
+
+def live_problems(sample):
+    """Why a granted stream is not live: frames came, nothing ended it."""
+    state, problems = sample["state"], []
+    if state["closed_at"] is not None:
+        problems.append("the caller's session was Closed")
+    if not sample["node"]["present"]:
+        problems.append(f"the granted node {sample['node']['node']} does not exist")
+    if not state["frames"]:
+        problems.append(f"no frame arrived (pipeline ended: {state['ended'] or 'no'})")
+    return problems
+
+
+def revoked_problems(sample):
+    """What a session lock left of a granted stream."""
+    problems = []
+    if sample["state"]["closed_at"] is None:
+        problems.append("the caller's session got no Closed")
+    if sample["node"]["present"]:
+        problems.append(f"the granted node {sample['node']['node']} still exists")
+    return problems
+
+
+def silence_problems(before, samples, when):
+    """A revoked stream stayed so in every sample: no frame more than the
+    caller had `before`, no node, and a caller that would have reported them."""
+    first, last = samples[0]["state"], samples[-1]["state"]
+    problems = []
+    if last["now"] - first["now"] < SILENT_SECONDS / 2:
+        problems.append(f"the caller stopped reporting {when}")
+    more = last["frames"] - before["state"]["frames"]
+    if more:
+        problems.append(f"{more} frames arrived {when}")
+    if any(sample["node"]["present"] for sample in samples):
+        problems.append(f"the revoked node {last['node']} exists {when}")
+    return problems
+
+
+def reopen_problems(answer):
+    """The portal itself refused a remote for the revoked session."""
+    if answer["opened"]:
+        return ["the revoked session still opens a PipeWire remote"]
+    if not answer["error"] or answer["error"] in PORTAL_GONE:
+        return [f"no D-Bus refusal of the revoked session: {answer['error']} ({answer['message']})"]
+    return []
+
+
+def capture_problems(cases):
+    """V-CAPTURE-LOCK's verdict: every case ran and passed."""
+    rows = {row["case"]: row for row in cases}
+    problems = []
+    for case in CAPTURE_CASES:
+        row = rows.get(case) or {"result": "unmeasured", "reason": "not recorded"}
+        if row["result"] != "passed":
+            problems.append(f"{case}: {row['result']} ({row.get('reason')})")
     return problems
 
 
@@ -1843,9 +1909,24 @@ class Lane:
                 for w in windows if w["id"] in parents or w["id"] == ordinary
                 or (w.get("app_id") == app and w.get("parent_window_id") in parents)}
 
+    def share_window(self, role):
+        """Choose this window's row with real keys, then Share."""
+        self.share_focus(PICK_TITLES[role])
+        self.qmp.keys("ret")
+        # The dialog enables Share once a row is chosen.
+        self.share_focus("Share")
+        self.qmp.keys("ret")
+
     def pick_case(self, step, name, expected, clients, act):
+        """pick_request, after which its caller closes the session."""
+        client, answer = self.pick_request(step, name, expected, clients, act)
+        self.pick_end(client, clients)
+        return answer
+
+    def pick_request(self, step, name, expected, clients, act, action="app-screencast-start", gate="introspect-pick"):
         """One ScreenCast request for a window: its dialog must offer exactly
-        the `expected` candidates; `act` answers it, and the answer returns.
+        the `expected` candidates; `act` answers it. Returns the caller, whose
+        session stays open, and the answer.
 
         xdg-desktop-portal-gnome 51.0 src/screencastwidget.c: the list is
         Introspect GetWindows (shellintrospect.c), one AdwActionRow titled with
@@ -1854,7 +1935,7 @@ class Lane:
         dialog, which GetWindows lists although it makes no app run."""
         client = secrets.token_hex(8)
         clients.append(client)
-        self.app("app-screencast-start", client)
+        self.app(action, client)
 
         def state():
             value = step["client"] = self.app("app-screencast-state", client)
@@ -1877,12 +1958,11 @@ class Lane:
             shown = set(step["rows"]) & set(PICK_TITLES.values())
             raise AppError(f"{name}: the share dialog lists {step['rows']}: missing {sorted(wanted - shown)}, "
                            f"closed {sorted(shown - wanted)}") from error
-        self.frame(f"introspect-pick-{name}.png")
+        self.frame(f"{gate}-{name}.png")
         act()
         step["answer"] = wait_for(lambda: (lambda value: value if value["response"] is not None else None)(state()),
                                   30, f"{name}: Start was never answered")
-        self.pick_end(client, clients)
-        return step["answer"]
+        return client, step["answer"]
 
     def pick_end(self, client, clients):
         """Close the caller's session; its dialog, if still open, goes too."""
@@ -1901,11 +1981,7 @@ class Lane:
             self.qmp.keys("esc")
 
         def share():
-            self.share_focus(PICK_TITLES["dialog"])
-            self.qmp.keys("ret")
-            # The dialog enables Share once a row is chosen.
-            self.share_focus("Share")
-            self.qmp.keys("ret")
+            self.share_window("dialog")
 
         def cancelled(name, answer):
             if answer["response"] == 0 or answer["streams"]:
@@ -1952,6 +2028,185 @@ class Lane:
                 pass
             self.save("introspect-pick.json", steps)
         return failures
+
+    # ---- V-CAPTURE-LOCK -------------------------------------------------
+    def run_capture_lock(self):
+        """Locking the session ends a window cast the user already granted
+        (GNOME's inhibit_remote_access, docs/remote-desktop.md), and it stays
+        ended. A case a failure kept from running stays unmeasured."""
+        cases = [{"case": case, "result": "unmeasured", "reason": "never reached"} for case in CAPTURE_CASES]
+        evidence = {"cases": cases}
+        shared = {"key": secrets.token_hex(8), "clients": [], "locked": False, "window": False}
+        steps = {"granted": self.capture_granted, "lock-revokes": self.capture_revoked,
+                 "stays-revoked": self.capture_stays_revoked, "asks-again": self.capture_asks_again}
+        cleanup = []
+        try:
+            for row in cases:
+                detail = evidence[row["case"]] = {}
+                try:
+                    problems = steps[row["case"]](shared, detail)
+                except (RuntimeError, KeyError, TypeError, ValueError, IndexError, OSError) as error:
+                    problems = [str(error) if isinstance(error, AppError) else f"{type(error).__name__}: {error}"]
+                if not problems:
+                    row.update(result="passed", reason=None)
+                    continue
+                row.update(result="failed", reason="; ".join(problems))
+                for later in cases[cases.index(row) + 1:]:
+                    later["reason"] = f"not reached: {row['case']} failed"
+                try:
+                    self.frame(f"capture-lock-{row['case']}-failure.png")
+                except (RuntimeError, OSError) as failed:
+                    evidence["frame_error"] = str(failed)
+                break
+        finally:
+            cleanup = evidence["cleanup"] = self.capture_cleanup(shared)
+            self.save("capture-lock.json", evidence)
+        return capture_problems(cases) + cleanup
+
+    def capture_cleanup(self, shared):
+        """Leave the next gate an unlocked session without this gate's
+        callers, share dialog or window."""
+        failures = []
+
+        def attempt(step):
+            try:
+                step()
+            except (RuntimeError, OSError) as error:
+                failures.append(f"cleanup: {error}")
+        if shared["locked"]:
+            attempt(lambda: self.capture_unlock(shared))
+        for client in list(shared["clients"]):
+            attempt(lambda client=client: self.pick_end(client, shared["clients"]))
+        attempt(self.capture_dismiss)
+        if shared["window"]:
+            attempt(lambda: self.app("app-scale-stop", "wayland", shared["key"]))
+        return failures
+
+    def capture_dismiss(self):
+        """Escape a share dialog that outlived its caller."""
+        if self.only_window(SHARE_APP):
+            self.focus_dialog(SHARE_APP, "the leftover share dialog")
+            self.qmp.keys("esc")
+            wait_for(lambda: not self.only_window(SHARE_APP), 10, "a share dialog was left behind")
+
+    def capture_unlock(self, shared):
+        self.app("unlock-session")
+        wait_for(lambda: self.app("app-scene").get("locked") is False, 15, "session never unlocked")
+        shared["locked"] = False
+
+    def capture_state(self, shared):
+        state = self.app("app-screencast-state", shared["client"])
+        if state["error"]:
+            raise AppError(f"the caller failed at {state['stage']}: {state['error']}")
+        return state
+
+    def capture_sample(self, shared):
+        """What the caller reports, and whether its node exists."""
+        return {"state": self.capture_state(shared), "node": self.app("app-screencast-node", shared["client"])}
+
+    def capture_samples(self, shared):
+        """Samples over SILENT_SECONDS at least."""
+        samples, start = [self.capture_sample(shared)], time.monotonic()
+        while time.monotonic() - start < SILENT_SECONDS + 0.5:
+            time.sleep(0.5)
+            samples.append(self.capture_sample(shared))
+        return samples
+
+    def capture_click(self, shared):
+        """One real click on the window, which then draws itself again."""
+        self.qmp.click(*(int(v) for v in center(shared["rect"])))
+
+    def capture_granted(self, shared, detail):
+        shared["window"] = True
+        window = self.app("app-scale-start", "wayland", shared["key"])["window"]["id"]
+        rects = detail["windows"] = self.pick_windows(window)
+        shared["rect"] = rects["ordinary"]
+        shared["client"], answer = self.pick_request(
+            detail, "granted", {"ordinary"}, shared["clients"], lambda: self.share_window("ordinary"),
+            action="app-screencast-consume", gate="capture-lock")
+        problems = share_problems(answer, rects, "ordinary")
+        if problems:
+            return problems
+
+        def reading(seconds):
+            """The caller's stream gave a frame, or ended, within this time."""
+            deadline = time.monotonic() + seconds
+            while time.monotonic() < deadline:
+                state = self.capture_state(shared)
+                if state["serial"] is not None and (state["frames"] or state["ended"]):
+                    return True
+                time.sleep(0.5)
+            return False
+        if not reading(10):
+            # A window that draws nothing new may give none: make it draw.
+            detail["clicked"] = True
+            self.capture_click(shared)
+            reading(10)
+        shared["last"] = detail["sample"] = self.capture_sample(shared)
+        return live_problems(shared["last"])
+
+    def capture_revoked(self, shared, detail):
+        before = detail["before"] = self.capture_sample(shared)
+        problems = live_problems(before)
+        if problems:
+            return [f"before the lock: {problem}" for problem in problems]
+
+        def is_locked():
+            return self.app("app-scene").get("locked") is True
+        shared["locked"] = True
+        self.app("lock-session")
+        wait_for(is_locked, 15, "session never locked")
+        deadline = time.monotonic() + REVOKE_SECONDS
+        while True:
+            after = detail["after"] = self.capture_sample(shared)
+            # Both on the guest's clock, from just before the lock was asked for.
+            asked = before["node"]["now"]
+            if after["state"]["closed_at"] is not None:
+                detail["closed_after"] = round(after["state"]["closed_at"] - asked, 3)
+            if not after["node"]["present"]:
+                detail.setdefault("node_gone_after", round(after["node"]["now"] - asked, 3))
+            problems = revoked_problems(after)
+            if not problems or time.monotonic() >= deadline:
+                break
+            time.sleep(0.2)
+        if problems:
+            return [f"{problem} {REVOKE_SECONDS} s after the lock" for problem in problems]
+        samples = detail["locked_samples"] = self.capture_samples(shared)
+        shared["last"] = samples[-1]
+        problems = silence_problems(after, samples, "while the session was locked")
+        if not is_locked():
+            problems.append("the session was not locked throughout")
+        return problems
+
+    def capture_stays_revoked(self, shared, detail):
+        self.capture_unlock(shared)
+
+        def clicks():
+            return self.app("app-scale-state", "wayland", shared["key"])["client"]["clicks"]
+        before = clicks()
+
+        def clicked():
+            self.capture_click(shared)
+            time.sleep(0.5)
+            return clicks() > before
+        wait_for(clicked, 10, "real input never reached the window after the unlock")
+        samples = detail["samples"] = self.capture_samples(shared)
+        problems = silence_problems(shared["last"], samples, "after the unlock")
+        detail["reopen"] = self.app("app-screencast-reopen", shared["client"])
+        return problems + reopen_problems(detail["reopen"])
+
+    def capture_asks_again(self, shared, detail):
+        try:
+            client, answer = self.pick_request(detail, "asks-again", {"ordinary"}, shared["clients"],
+                                               lambda: self.qmp.keys("esc"), gate="capture-lock")
+        except AppError as error:
+            if "rows" not in detail and (detail.get("client") or {}).get("response") == 0:
+                raise AppError("a new request was granted without a share dialog") from error
+            raise
+        self.pick_end(client, shared["clients"])
+        if answer["response"] == 0 or answer["streams"]:
+            return [f"Start answered {answer['response']} with streams {answer['streams']} after Escape"]
+        return []
 
     # ---- a portal service's own dialog ----------------------------------
     def only_window(self, app_id):
@@ -3294,8 +3549,9 @@ X11_APP_GATES = {
 }
 GATES = ("V-XWAYLAND", *X11_APP_GATES, "V-PICKER", "V-PICKER-LOCKED", "V-INTROSPECT-SCREEN", "V-MULTI-OUTPUT",
          "V-INTROSPECT-SANDBOX", "V-INTROSPECT-TRANSIENT", "V-INTROSPECT-PICK", "V-SERVICE-BOUNDARY",
-         "V-PICKER-FLATPAK", "V-PICKER-TEARDOWN", "V-GLOBAL-SHORTCUTS", "V-SWITCH-MONITOR", "V-SCALE-MIXED", "V-BACKGROUND-OUTPUTS",
-         "V-BACKGROUND-STOCK", "V-PICKER-OUTPUTS", "V-REMOVABLE-MEDIA", "V-IME", "V-PROTOCOL-CLIENTS")
+         "V-PICKER-FLATPAK", "V-PICKER-TEARDOWN", "V-CAPTURE-LOCK", "V-GLOBAL-SHORTCUTS",
+         "V-SWITCH-MONITOR", "V-SCALE-MIXED", "V-BACKGROUND-OUTPUTS", "V-BACKGROUND-STOCK",
+         "V-PICKER-OUTPUTS", "V-REMOVABLE-MEDIA", "V-IME", "V-PROTOCOL-CLIENTS")
 
 
 DBUS_ERROR = "org.freedesktop.DBus.Error."
@@ -3497,6 +3753,13 @@ def run(qmp, connect, out, record, display_bus):
                "process of the same package, whose dialog Escape cancels; when the caller is killed its window and "
                "dialog go, the bystander takes input under the same compositor process, and a new caller opens and "
                "cancels a picker (app-integration/picker-teardown.json)")
+        capture = lane.run_capture_lock()
+        record("V-CAPTURE-LOCK", not capture,
+               "; ".join(capture)[:900] if capture else
+               "a window cast granted with real keys in the GNOME share dialog delivers frames; loginctl lock-session "
+               "closes the caller's portal session and removes its PipeWire node, and no frame arrives while locked; "
+               "after unlock-session neither node nor frames return, the old session opens no PipeWire remote and a new "
+               "request shows the share dialog again (app-integration/capture-lock.json)")
         shortcuts = lane.run_shortcuts()
         record("V-GLOBAL-SHORTCUTS", not shortcuts,
                "; ".join(shortcuts)[:900] if shortcuts else
