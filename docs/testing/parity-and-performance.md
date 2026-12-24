@@ -140,6 +140,19 @@ and `G-TRANSIENT-CLOSE-CLOCK` compares the running compositor's menu close at
 75 ms. [P-AN-09](../parity/P-AN-09.md) records what differs or is not compared
 ([#501](https://github.com/tuna-os/tuna-desktop/issues/501)).
 
+`scripts/tuna-gnome-reference --popup-motion` scripts the capture of two more
+surfaces (`tests/gnome-reference/popup-motion.js`): a quick-settings submenu
+opening and closing with the dim on the rest of the menu (every 50 ms from 0 to
+400 ms), and Alt+Tab's thumbnail strip fading in and its popup fading out
+(0/25/50/75/100 ms). The script adds its own GNOME `QuickMenuToggle`, so the
+submenu does not depend on the session's devices, and holds Alt+Tab on a virtual
+keyboard over two windows of GNOME's perf helper. A submenu moves in two steps,
+so the sampler lets the first finish and freezes the second on the same
+timeline. `scripts/tuna-popup-motion-reference` distils `popup-motion.json`
+under the same rules, and the `gnome-motion-reference` workflow runs both. No
+reference is committed yet, and no test compares Tuna Desktop with it
+([#501](https://github.com/tuna-os/tuna-desktop/issues/501)).
+
 `scripts/tuna-gnome-reference --ibus-candidates` records GNOME 51's own IBus
 candidate popup under a GTK 4 entry, and `scripts/tuna-ibus-candidates-reference`
 validates and distils it

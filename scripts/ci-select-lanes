@@ -456,9 +456,9 @@ OWNED = [
     ("crates/extension/tests/broker.rs", ["gtk-shell"]),
     # GNOME 51 reference capture diagnostics, its workspace-motion,
     # workspace-swipe, swipe-motion, desktop-motion, transient-motion,
-    # shield-motion, overview-transitions, pointer-a11y, ibus-candidates, close-dialog and
+    # popup-motion, shield-motion, overview-transitions, pointer-a11y, ibus-candidates, close-dialog and
     # keyring-prompt scripts and the workspace-motion, swipe-motion,
-    # desktop-motion, transient-motion, shield-motion, overview-transitions,
+    # desktop-motion, transient-motion, popup-motion, shield-motion, overview-transitions,
     # pointer-a11y and ibus-candidates distillers are tested without the container in
     # desktop-proofs.
     ("scripts/tuna-gnome-reference", ["desktop-proofs"]),
@@ -486,6 +486,10 @@ OWNED = [
     ("tests/gnome-reference/transient-motion.js", ["desktop-proofs"]),
     # What it measured: G-TRANSIENT-CLOSE-CLOCK compares the menu close with it.
     ("tests/gnome-reference/transient-motion-reference.json", ["desktop-proofs", "gtk-shell"]),
+    ("scripts/tuna-popup-motion-reference", ["desktop-proofs"]),
+    ("scripts/lib/tuna-popup-motion-reference-tests.py", ["desktop-proofs"]),
+    ("scripts/lib/tuna-popup-motion-tests.mjs", ["desktop-proofs"]),
+    ("tests/gnome-reference/popup-motion.js", ["desktop-proofs"]),
     ("scripts/tuna-shield-motion-reference", ["desktop-proofs"]),
     ("scripts/lib/tuna-shield-motion-reference-tests.py", ["desktop-proofs"]),
     ("scripts/lib/tuna-shield-motion-tests.mjs", ["desktop-proofs"]),
@@ -949,6 +953,7 @@ OWNED = [
     ("scripts/lib/vm_datetime_persist.py", ["marlin-vm"]),
     ("scripts/lib/vm_focus_persist.py", ["marlin-vm"]),
     ("scripts/lib/vm_background_persist.py", ["marlin-vm"]),
+    ("scripts/lib/vm_custom_shortcuts.py", ["marlin-vm"]),
     ("scripts/lib/vm_guest_agent.py", ["marlin-vm"]),
     # The fresh-accounts journey (tuna-vm-lane --fresh-accounts).
     ("scripts/lib/fresh_accounts.py", ["marlin-vm"]),
@@ -1056,6 +1061,7 @@ NO_LANE = [
     "tests/gnome-reference/swipe-motion.js",
     "tests/gnome-reference/desktop-motion.js",
     "tests/gnome-reference/transient-motion.js",
+    "tests/gnome-reference/popup-motion.js",
     "tests/gnome-reference/shield-motion.js",
     "tests/gnome-reference/overview-transitions.js",
     ".github/workflows/gnome-motion-reference.yml",

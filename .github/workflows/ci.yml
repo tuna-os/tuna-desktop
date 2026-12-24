@@ -615,6 +615,7 @@ jobs:
       - run: python3 scripts/tests/test_vm_desktop_gates.py
       - run: python3 scripts/tests/test_vm_background_persist.py
       - run: python3 scripts/tests/test_vm_wm_gates.py
+      - run: python3 scripts/tests/test_vm_custom_shortcuts.py
       - run: python3 scripts/tests/test_vm_shell_gates.py
       - run: python3 scripts/tests/test_vm_search_gates.py
       - run: python3 scripts/tests/test_vm_suite_search.py
@@ -1546,6 +1547,7 @@ jobs:
           node --input-type=module --check < tests/gnome-reference/swipe-motion.js
           node --input-type=module --check < tests/gnome-reference/desktop-motion.js
           node --input-type=module --check < tests/gnome-reference/transient-motion.js
+          node --input-type=module --check < tests/gnome-reference/popup-motion.js
           node --input-type=module --check < tests/gnome-reference/shield-motion.js
           node --input-type=module --check < tests/gnome-reference/overview-transitions.js
           node --input-type=module --check < tests/gnome-reference/close-dialog.js
