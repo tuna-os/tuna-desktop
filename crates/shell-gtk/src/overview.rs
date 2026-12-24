@@ -1843,11 +1843,7 @@ impl OverviewUi {
         let tile = self
             .results
             .first_child()
-            .filter(|tile| {
-                self.search_active.get()
-                    && self.results.is_visible()
-                    && tile.widget_name() == entry.app_id
-            })
+            .filter(|tile| self.results.is_visible() && tile.widget_name() == entry.app_id)
             .and_downcast::<gtk::Button>();
         let result = activate_app(
             self.actions.as_ref(),

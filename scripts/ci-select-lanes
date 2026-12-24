@@ -482,7 +482,7 @@ OWNED = [
     # What it measured: G-SWIPE-GNOME51 replays it (P-IN-02).
     ("tests/gnome-reference/swipe-motion-reference.json", ["desktop-proofs", "gtk-shell"]),
     # The app grid and search capture (P-AN-07). The compositor and shell-gtk
-    # tests that embed it run in check, on every pull request; no proof lane
+    # tests that embed it run in check, on every pull request; no shell proof
     # reads it.
     ("tests/gnome-reference/overview-transitions-reference.json", ["desktop-proofs"]),
     # It also checks the frames Tuna drew of those swipes.
