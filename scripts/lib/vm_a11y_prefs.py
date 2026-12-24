@@ -150,7 +150,18 @@ def menu_rows(nodes, closed):
 
 
 def overview_open(nodes):
-    return any(node["role"] in SEARCH_ROLES for node in nodes)
+    """Whether the overview's search field shows. Tuna Desktop's is an entry.
+    GNOME 51's is an unnamed text node in a panel (st-entry.c;
+    tests/a11y/gnome51/overview.json); a label, such as the clock's, holds a
+    text node too, so the parent tells them apart."""
+    above = []  # (depth, role) of the nodes that hold the current one
+    for node in nodes:
+        while above and above[-1][0] >= node["depth"]:
+            above.pop()
+        if node["role"] in SEARCH_ROLES or node["role"] == "text" and above and above[-1][1] == "panel":
+            return True
+        above.append((node["depth"], node["role"]))
+    return False
 
 
 def sampled(image):

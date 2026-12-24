@@ -163,7 +163,15 @@ class Session:
         def add(depth, role, name="", extents=(0, 0, 0, 0), checked=False, focused=False):
             nodes.append({"depth": depth, "role": role, "name": name, "extents": list(extents), "checked": checked,
                           "focused": focused, "toplevel": "Top Bar" if self.tuna else "Main stage"})
-        add(1, "frame", "Top Bar" if self.tuna else "Main stage", (0, 0, WIDTH, 32 if self.tuna else HEIGHT))
+        # GNOME's roles and nesting are those of tests/a11y/gnome51/*.json.
+        if self.tuna:
+            add(1, "frame", "Top Bar", (0, 0, WIDTH, 32))
+        else:
+            add(1, "window", "Main stage", (0, 0, WIDTH, HEIGHT))
+            if self.overview:
+                add(2, "panel", "Overview", (0, 0, WIDTH, HEIGHT))
+                add(3, "panel", "", (400, 40, 300, 36))
+                add(4, "text", "", (430, 46, 240, 24))
         for name, rect in self.BAR.items():
             if name == "a11y" and not self.indicator():
                 continue
@@ -174,7 +182,10 @@ class Session:
                     focused=focused)
             else:
                 add(2, "toggle button" if name == "start" else "menu", self.names[name], rect, focused=focused)
-                add(3, "label", "a label", rect)
+                add(3, "panel", "", rect)
+                if name == "centre":
+                    add(4, "label", "<clock>", rect)
+                    add(5, "text", "", rect)
             if self.menu and self.tuna and name == "a11y":
                 add(4, "panel")
                 for row, (label, checked) in enumerate(self.rows()):
@@ -186,7 +197,8 @@ class Session:
                 add(4, "menu item" if label.endswith("Settings") else "check menu item", "",
                     (1000, 50 + 30 * row, 200, 30), checked)
                 add(5, "label", label)
-        if self.overview:
+                add(6, "text")
+        if self.overview and self.tuna:
             nodes.append({"depth": 1, "role": "entry", "name": "Search", "extents": [400, 40, 300, 36],
                           "checked": False, "focused": False, "toplevel": "Search"})
         return {"shell": "simulated", "nodes": nodes}
@@ -361,6 +373,38 @@ class Pair(unittest.TestCase):
                 code, text = self.cli(tuna, "--report-only")
                 self.assertEqual(code, 0)
                 self.assertIn(f"::{'notice' if status == 0 else 'warning'} {TITLE}::{verdict}", text)
+
+
+class Captures(unittest.TestCase):
+    """The committed trees of the real shells, not the simulation."""
+    A11Y = ROOT / "tests" / "a11y"
+
+    def test_the_overview_is_told_from_the_desktop_in_both_shells(self):
+        for stage, is_open in (("overview", True), ("panel", False), ("quick-settings", False)):
+            native = json.loads((self.A11Y / "gnome51" / f"{stage}.json").read_text())["nodes"]
+            golden = [dict(zip(("role", "name"), line.split(": ", 1), strict=True), depth=1)
+                      for line in (self.A11Y / f"{stage}.txt").read_text().splitlines()]
+            for shell, nodes in (("gnome", native), ("tuna", golden)):
+                with self.subTest(shell=shell, stage=stage):
+                    self.assertIs(prefs.overview_open(nodes), is_open)
+
+    def test_the_simulated_gnome_has_the_captured_controls_and_text_nodes(self):
+        def shape(nodes):
+            """Each top bar control, and each text node with its parent's role."""
+            found = []
+            for index, node in enumerate(nodes):
+                if node["role"] == "text":
+                    found.append((next(up["role"] for up in reversed(nodes[:index]) if up["depth"] < node["depth"]),
+                                  "text"))
+                elif node["role"] in ("menu", "toggle button") and node["name"] != "Show Apps":
+                    found.append((node["role"], node["name"]))
+            return found
+        for stage in ("panel", "overview"):
+            with self.subTest(stage):
+                session = Session("gnome")
+                session.overview = stage == "overview"
+                native = json.loads((self.A11Y / "gnome51" / f"{stage}.json").read_text())["nodes"]
+                self.assertEqual(shape(session.tree()["nodes"]), shape(native))
 
 
 class Collect(unittest.TestCase):
