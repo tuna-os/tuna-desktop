@@ -532,6 +532,27 @@ pub(crate) mod tests {
             spin(500);
             ui.shown.borrow()[&7].window.clone()
         };
+        // The shown card has the height its wrapped labels need at its
+        // width, in the middle of the window, as `shaded_card`'s bin asks.
+        let check_layout = |window: &gtk::Window| {
+            let shown = ui.shown.borrow();
+            let Dialog { bin, card, .. } = &shown[&7];
+            let vertical = gtk::Orientation::Vertical;
+            let bounds = card.compute_bounds(window).unwrap();
+            let (min, natural, ..) = card.measure(vertical, card.width());
+            assert_eq!(bounds.height(), natural as f32, "{bounds:?}");
+            assert!(natural < request.height * 3 / 4, "{natural} px");
+            let center = (bounds.center().x(), bounds.center().y());
+            let middle = (window.width() as f32 / 2.0, window.height() as f32 / 2.0);
+            assert!(
+                (center.0 - middle.0).abs() <= 1.0 && (center.1 - middle.1).abs() <= 1.0,
+                "{bounds:?} in {middle:?}"
+            );
+            // A window shorter than the card makes room for all of it.
+            assert_eq!(bin.request_mode(), card.request_mode());
+            let (bin_min, bin_natural, ..) = bin.measure(vertical, card.width());
+            assert_eq!((bin_min, bin_natural), (min, natural));
+        };
         let press_wait = |window: &gtk::Window| {
             let force_quit = window.default_widget().unwrap();
             let wait = force_quit.next_sibling().unwrap();
@@ -542,6 +563,7 @@ pub(crate) mod tests {
             animate(true, reduced);
             answers.borrow_mut().clear();
             let window = show();
+            check_layout(&window);
             let (bin, card) = {
                 let shown = ui.shown.borrow();
                 (shown[&7].bin.clone(), shown[&7].card.clone())
@@ -611,10 +633,11 @@ pub(crate) mod tests {
     }
 
     /// The card as GTK draws it: scaling in with animations on, at its
-    /// size at once with them off; and the whole dialog leaving. The gtk-shell job runs this alone under
-    /// private Xvfb with `TUNA_REQUIRE_CLOSE_DIALOG_GTK=1`, as gtk::init()
-    /// takes the default main context for good, and requires its pass
-    /// marker; anywhere else it skips.
+    /// size at once with them off; and the whole dialog, laid out over its
+    /// window and leaving. The gtk-shell job runs this alone under private
+    /// Xvfb with `TUNA_REQUIRE_CLOSE_DIALOG_GTK=1`, as gtk::init() takes
+    /// the default main context for good, and requires its pass marker;
+    /// anywhere else it skips.
     #[test]
     fn actual_gtk_card_scales_in_unless_animations_are_off() {
         if std::env::var("TUNA_REQUIRE_CLOSE_DIALOG_GTK").as_deref() != Ok("1") {
@@ -700,7 +723,7 @@ pub(crate) mod tests {
             "{reduced:?}"
         );
         println!(
-            "CLOSE-DIALOG-SCALE-IN pass the close dialog's card scales in from {:.2} over {} frames, and draws all {} at its size with animations off; an answered dialog fades and scales out to {:.2} over {} frames, only fades over {} with reduced motion, goes at once with animations off or when locked, answers once, and can be shown again meanwhile",
+            "CLOSE-DIALOG-SCALE-IN pass the close dialog's card scales in from {:.2} over {} frames, and draws all {} at its size with animations off; the shown dialog's card is as high as its wrapped text needs and centered over the window; an answered dialog fades and scales out to {:.2} over {} frames, only fades over {} with reduced motion, goes at once with animations off or when locked, answers once, and can be shown again meanwhile",
             on.iter().copied().fold(1.0, f32::min),
             on.iter().filter(|scale| **scale != 1.0).count(),
             off.len(),

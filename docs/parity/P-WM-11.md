@@ -41,7 +41,7 @@ It moves, scales and fades with the window through a workspace switch, a size ch
 G-CLOSE-DIALOG proves that too: a window over the hung one covers the dialog and gets the click there, and with no click first Escape answers Wait and Enter answers Force Quit.
 The card scales in from 0.8 over 150 ms with Clutter's `EASE_OUT_BACK`, and not at all with animations off; CLOSE-DIALOG-SCALE-IN measures both on the real GTK card.
 The dialog leaves as `vfunc_hide` has it ([#2555](https://github.com/tuna-os/tuna-desktop/issues/2555)): the window's dimming goes at once, and the card fades and scales out to 0.8 over 150 ms with `EASE_OUT_QUAD`, only fades with reduced motion, and goes at once with animations off.
-CLOSE-DIALOG-SCALE-IN measures that on the shell's real dialog: Wait is answered at once and only once, a dialog shown again meanwhile works, and removing every dialog, as the lock does, takes the leaving one too.
+CLOSE-DIALOG-SCALE-IN measures that on the shell's real dialog, after checking that its card is as high as its wrapped text needs and centered over the window: Wait is answered at once and only once, a dialog shown again meanwhile works, and removing every dialog, as the lock does, takes the leaving one too.
 A dialog on its way out takes neither the keyboard nor the pointer from the window beneath, and G-CLOSE-DIALOG sees the fade run in the nested session after Escape and after a click on Wait.
 V-CLOSE-DIALOG runs the same sequence on the installed image in the marlin-vm lifecycle lane, with a GTK 4 window and QMP pointer input.
 The paired GNOME 51 frame is scripted: `.github/workflows/gnome-reference-capture.yml`, mode `close-dialog`, captures GNOME's own dialog and Tuna Desktop's over the same stopped window and compares them.
