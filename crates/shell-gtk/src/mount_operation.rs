@@ -855,6 +855,7 @@ mod tests {
             categories: Vec::new(),
             new_window: Default::default(),
             terminal: false,
+            startup_wm_class: None,
         };
         let choices = ["Cancel".to_owned(), "Unmount Anyway".to_owned()];
         let answered = Rc::new(Cell::new(None));
