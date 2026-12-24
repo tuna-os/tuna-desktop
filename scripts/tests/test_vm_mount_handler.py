@@ -1,5 +1,6 @@
 """V-MOUNT-HANDLER's drive against a scripted guest with one fault at a time,
 and the guest probe's own readings; no VM."""
+import re
 import sys
 import tempfile
 import unittest
@@ -215,6 +216,17 @@ class Probe(unittest.TestCase):
             self.assertNotIn(forbidden, text)
         for layer in ("Containerfile", "Containerfile.published"):
             self.assertNotRegex((ROOT / "packaging/marlin/vm-lane" / layer).read_text(), r"\b(lsof|psmisc)\b")
+
+    def test_every_direct_caller_uses_the_interface_the_shell_exports(self):
+        """The interface is org.Gtk, the bus name org.gtk; the old spelling
+        gets "No such interface" from the shell."""
+        shell = (ROOT / "crates/shell-gtk/src/mount_handler.rs").read_text()
+        self.assertIn('<interface name="org.Gtk.MountOperationHandler">', shell)
+        stress = (ROOT / "scripts/tuna-stress").read_text()
+        called = re.findall(r'"([\w.]+)",\s*"(?:AskPassword|AskQuestion|ShowProcesses|Close)"', stress)
+        self.assertEqual(called, ["org.Gtk.MountOperationHandler"] * 3)
+        client = (ROOT / "scripts/lib/tuna-mount-handler-client.py").read_text()
+        self.assertIn('INTERFACE = "org.Gtk.MountOperationHandler"', client)
 
 
 if __name__ == "__main__":
