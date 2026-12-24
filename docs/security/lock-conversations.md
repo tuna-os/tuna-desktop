@@ -444,6 +444,8 @@ idle or sleep lock), origin loss or unlock cancels the conversation.
   private helper and controlled multi-prompt module (visible question,
   distinct secret, info, error, separate PIN); stale sequence, wrong PIN,
   cancellation and a second conversation stay locked; fresh answers unlock.
+  At the parental limit right answers and logind's `Unlock` (a stub on a
+  private bus) are refused.
   Run by `scripts/tuna-auth-owner-ci-proof`.
 - `crates/compositor/tests/auth_owner_runtime.rs`
   `actual_main_runtime_fingerprint_through_pam`: the actual runtime, the

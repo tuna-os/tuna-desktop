@@ -523,7 +523,9 @@
 #                  session then stays locked until the password is typed
 #                  (lock assertions need pam_wrapper). Active time is
 #                  recorded with timerd only while limits are on, also with
-#                  the screen-time history off, and never in a loop (#1637)
+#                  the screen-time history off, and never in a loop. While
+#                  they are on, Alt+F2 r does not restart the shell but ends
+#                  in "Command not found" (#1637)
 #   G-WELLBEING-BEDTIME controlled-clock bedtime schedule: entering,
 #                  10 min warning, reaching (Time for bed + grayscale),
 #                  leaving at 03:00 rollover, and earliest-wins with a

@@ -17,6 +17,9 @@
 //! `org.gnome.desktop.lockdown disable-command-line` denies, re-read on
 //! every open exactly as `RunDialog.open()` does.
 //!
+//! Parental controls (#1637): while a parent has set session limits, the
+//! internal commands `r` and `restart` run as ordinary command lines.
+//!
 //! Not carried over: GNOME Shell's developer commands (`lg`, `rt`,
 //! `debugexit`, `check_cloexec_fds`), which drive Looking Glass and
 //! the St theme of GNOME Shell's own process; here those words run as
@@ -251,10 +254,12 @@ pub struct RunDialog {
     history: RefCell<History>,
     shell_settings: Option<gio::Settings>,
     completer: gio::FilenameCompleter,
+    /// Whether a parent has set session limits, asked on every run.
+    session_limits: Rc<dyn Fn() -> bool>,
 }
 
 impl RunDialog {
-    pub fn new(app: &gtk::Application) -> Rc<Self> {
+    pub fn new(app: &gtk::Application, session_limits: Rc<dyn Fn() -> bool>) -> Rc<Self> {
         let window = gtk::Window::new();
         window.set_application(Some(app));
         window.set_title(Some(TITLE));
@@ -307,6 +312,7 @@ impl RunDialog {
             history: RefCell::new(History::new(items, HISTORY_LIMIT)),
             shell_settings,
             completer,
+            session_limits,
         });
         if let Some(settings) = ui.shell_settings.as_ref() {
             let weak = Rc::downgrade(&ui);
@@ -455,10 +461,16 @@ impl RunDialog {
             }
         }
         self.command_error.set(false);
-        if is_restart_command(&input) {
-            self.close();
-            request_restart();
-            return;
+        match internal_command(&input, (self.session_limits)()) {
+            Some(InternalCommand::Restart) => {
+                self.close();
+                request_restart();
+                return;
+            }
+            Some(InternalCommand::Disabled) => eprintln!(
+                "tuna-shell-gtk: run dialog: internal commands are disabled by parental controls"
+            ),
+            None => {}
         }
         let command = if in_terminal {
             let (exec, arg) = schema(TERMINAL_SCHEMA)
@@ -500,6 +512,26 @@ fn is_restart_command(input: &str) -> bool {
     matches!(input, "r" | "restart")
 }
 
+/// What an internal command line does.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum InternalCommand {
+    /// Restart the shell in place.
+    Restart,
+    /// Nothing: it runs as an ordinary command line, as in GNOME while
+    /// parental controls are on (`_updateEnableInternalCommands`).
+    Disabled,
+}
+
+/// The internal command `input` names, if any. `session_limits` is whether a
+/// parent has set session limits, the parental control Tuna knows.
+fn internal_command(input: &str, session_limits: bool) -> Option<InternalCommand> {
+    is_restart_command(input).then_some(if session_limits {
+        InternalCommand::Disabled
+    } else {
+        InternalCommand::Restart
+    })
+}
+
 /// End the shell's main loop for a restart in place
 /// ([`restart_requested`] then picks the exit status).
 pub fn request_restart() {
@@ -527,6 +559,27 @@ mod tests {
             assert!(!is_restart_command(other), "{other:?} runs as a command");
         }
         assert!(!restart_requested());
+    }
+
+    #[test]
+    fn parental_session_limits_disable_the_internal_commands() {
+        for command in ["r", "restart"] {
+            assert_eq!(
+                internal_command(command, false),
+                Some(InternalCommand::Restart),
+                "{command} without session limits"
+            );
+            assert_eq!(
+                internal_command(command, true),
+                Some(InternalCommand::Disabled),
+                "{command} with session limits"
+            );
+        }
+        for other in ["", "R", "restart now", "rm"] {
+            for limits in [false, true] {
+                assert_eq!(internal_command(other, limits), None, "{other:?}");
+            }
+        }
     }
 
     #[test]
