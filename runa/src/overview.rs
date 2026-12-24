@@ -12,10 +12,16 @@ use crate::popups::Popup;
 use crate::session::{App, Cmd, Cmds, DashItem, Session};
 
 /// The search surface with the entry only, and with results under it.
-pub const SEARCH_SIZE: (f32, f32) = (980.0, 60.0);
+pub fn search_size(results: bool) -> (f32, f32) {
+    // The entry and the names under the icons.
+    let text = shell::body().line_height - 19.0;
+    match results {
+        true => (980.0, 240.0 + 2.0 * text),
+        false => (980.0, 60.0 + text),
+    }
+}
 /// GNOME shows one row of apps.
 const RESULTS: usize = 5;
-pub const RESULTS_HEIGHT: f32 = 240.0;
 
 /// An app under its icon, `size` points big.
 fn tile(s: &Session, app: &App, size: f32, selected: bool) -> El {
@@ -89,13 +95,18 @@ impl Search {
         }
     }
 
-    /// Down and Tab go right, as there is one row; the ends stop.
-    fn step(&mut self, forward: bool) {
-        let count = self.session.search(&self.edit.text, RESULTS).len();
+    /// Down and Tab go right, as there is one row; the ends stop. The caret stays in the entry, so
+    /// a screen reader is told where this is.
+    fn step(&mut self, forward: bool, tx: &mut Tx) {
+        let found = self.session.search(&self.edit.text, RESULTS);
+        let count = found.len();
         self.selected = match forward {
             true => (self.selected + 1).min(count.saturating_sub(1)),
             false => self.selected.saturating_sub(1),
         };
+        if let Some(app) = found.get(self.selected) {
+            tx.announce(app.name.as_str(), LiveRegion::Polite);
+        }
     }
 }
 
@@ -107,9 +118,9 @@ fn search_key(s: &mut Search, key: &KeyEvent, tx: &mut Tx) -> bool {
             // Rune takes the caret out of a field on Escape.
             s.focus(tx);
         }
-        Key::Down => s.step(true),
-        Key::Tab => s.step(!key.mods.shift),
-        Key::Up => s.step(false),
+        Key::Down => s.step(true, tx),
+        Key::Tab => s.step(!key.mods.shift, tx),
+        Key::Up => s.step(false, tx),
         _ => return false,
     }
     true
@@ -171,14 +182,14 @@ pub struct Grid {
     pub cmds: Cmds,
 }
 
-const CELL: f32 = 113.0;
 const CELL_GAP: f32 = 12.0;
 
 /// The other applications, by name. It scrolls; GNOME's grid has pages.
 pub fn grid(g: &Grid, cx: &mut Cx<Grid>) -> El {
     shell::focus_ring(cx);
     let width = cx.window_size().0;
-    let columns = (((width - 2.0 * 48.0 + CELL_GAP) / (CELL + CELL_GAP)) as usize).clamp(1, 8);
+    let cell = shell::app_tile_size(64.0);
+    let columns = (((width - 2.0 * 48.0 + CELL_GAP) / (cell + CELL_GAP)) as usize).clamp(1, 8);
     // As in GNOME, what is pinned to the dash is only there.
     let pinned = &g.session.favorites;
     let apps = g.session.apps.iter().filter(|a| !pinned.contains(&a.id));
@@ -187,7 +198,7 @@ pub fn grid(g: &Grid, cx: &mut Cx<Grid>) -> El {
         tile(&g.session, app, 64.0, false)
             .on_press(move |g: &mut Grid| g.cmds.send(Cmd::OpenApp(id.clone())))
     });
-    let inner = columns as f32 * (CELL + CELL_GAP) - CELL_GAP;
+    let inner = columns as f32 * (cell + CELL_GAP) - CELL_GAP;
     col()
         .w_full()
         .h_full()

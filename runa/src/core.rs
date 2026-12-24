@@ -203,6 +203,13 @@ fn run(commands: async_channel::Receiver<Cmd>, sink: Sink) {
     start_prompts(&core);
 
     watch_settings(&core);
+    crate::a11y::watch({
+        let core = core.clone();
+        move || {
+            let core = core.clone();
+            glib::idle_add_local_once(move || refresh(&core));
+        }
+    });
     watch_input_settings(&core);
     crate::background::watch();
     watch_control(&core);
@@ -409,6 +416,7 @@ fn refresh(core: &Shared) {
         c.session.microphone = services.microphone();
         c.session.brightness = services.brightness();
     }
+    let mut expiring = None;
     {
         let center = c.center.lock().unwrap_or_else(|e| e.into_inner());
         let banner = center
@@ -423,15 +431,18 @@ fn refresh(core: &Shared) {
             }
             // GNOME leaves critical banners up until they are dealt with.
             if let Some(id) = banner.as_ref().filter(|_| !critical).map(|b| b.id) {
-                let core = core.clone();
-                c.banner_timer = Some(glib::timeout_add_local_once(BANNER_TIMEOUT, move || {
-                    core.borrow_mut().banner_timer = None;
-                    let _ = core.borrow().bus.dismiss_banner(id as u32, EXPIRED);
-                    refresh(&core);
-                }));
+                expiring = Some(id);
             }
         }
         c.session.banner = banner;
+    }
+    if let Some(id) = expiring {
+        expire_banner(core, c, id);
+    }
+    c.session.on_banner &= c.session.banner.is_some();
+    crate::a11y::read(&mut c.session);
+    if let Some(control) = c.control.as_mut() {
+        crate::a11y::publish_reader(control);
     }
     show_dialogs(c);
     let redraw = match &mut c.drawn {
@@ -442,6 +453,16 @@ fn refresh(core: &Shared) {
     if redraw != Redraw::Nothing {
         (c.sink)(Arc::new(c.session.clone()), redraw);
     }
+}
+
+/// Takes the banner away after a while.
+fn expire_banner(core: &Shared, c: &mut Core, id: u64) {
+    let core = core.clone();
+    c.banner_timer = Some(glib::timeout_add_local_once(BANNER_TIMEOUT, move || {
+        core.borrow_mut().banner_timer = None;
+        let _ = core.borrow().bus.dismiss_banner(id as u32, EXPIRED);
+        refresh(&core);
+    }));
 }
 
 fn read_control(control: &ControlClient, session: &mut Session) {
@@ -750,6 +771,18 @@ fn execute(core: &Shared, cmd: Cmd) {
         (Cmd::CloseWindow(id), Some(control)) => {
             c.session.window_menu = None;
             control.close_window(id).map(drop)
+        }
+        (Cmd::FlipAccess(index), _) => {
+            crate::a11y::flip(index);
+            Ok(())
+        }
+        (Cmd::LeaveBanner, _) => {
+            if std::mem::take(&mut c.session.on_banner)
+                && let Some(id) = c.session.banner.as_ref().map(|b| b.id)
+            {
+                expire_banner(core, c, id);
+            }
+            Ok(())
         }
         (Cmd::OpenApp(id), _) => {
             open_app(c, &id, true);
@@ -1081,6 +1114,12 @@ fn try_press(core: &Shared, does: Does) -> Result<(), ControlError> {
         Does::Menu(menu) => {
             let count = c.session.open_menu.0.wrapping_add(1);
             c.session.open_menu = (count, Some(menu));
+        }
+        Does::Bar => c.session.focus_bar = c.session.focus_bar.wrapping_add(1),
+        Does::Banner if c.session.banner.is_some() => {
+            c.session.on_banner = true;
+            // It stays for as long as the user is on it.
+            c.banner_timer.take().into_iter().for_each(|t| t.remove());
         }
         Does::Volume(change) => {
             if let Some(level) = c.services.as_ref().and_then(|s| s.volume_key(change)) {

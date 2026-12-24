@@ -193,13 +193,15 @@ pub fn run(r: &Run, cx: &mut Cx<Run>) -> El {
 }
 
 /// Wide enough for the longest of GNOME's rows.
-const MENU_WIDTH: f32 = 261.0;
+fn menu_width() -> f32 {
+    (261.0 * shell::look().text_scale.max(1.0)).round()
+}
 /// The border and padding of the menu.
 const MENU_AROUND: f32 = 7.0;
 
 fn menu_height(menu: &WindowMenu) -> f32 {
     let height = |row: &Option<_>| match row {
-        Some(_) => shell::WINDOW_MENU_ROW,
+        Some(_) => shell::window_menu_row_height(),
         None => shell::WINDOW_MENU_LINE,
     };
     menu.rows.iter().map(height).sum::<f32>() + 2.0 * MENU_AROUND
@@ -210,7 +212,7 @@ fn menu_at(menu: &WindowMenu, screen: (f32, f32)) -> (f32, f32) {
     let fit = |at: f32, size: f32, screen: f32| at.min(screen - size).max(0.0);
     let (x, y) = menu.at;
     (
-        fit(x, MENU_WIDTH, screen.0),
+        fit(x, menu_width(), screen.0),
         fit(y + MENU_AROUND, menu_height(menu), screen.1),
     )
 }
@@ -231,7 +233,7 @@ pub fn window_menu(p: &Popup, cx: &mut Cx<Popup>) -> El {
     let (x, y) = menu_at(menu, p.session.screen);
     let card = shell::window_menu("Window Menu")
         .absolute(x, y)
-        .w(MENU_WIDTH)
+        .w(menu_width())
         .children(rows);
     let close = |p: &mut Popup| p.cmds.send(Cmd::CloseWindowMenu(None));
     let (w, h) = p.session.screen;

@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Puts Rune in .deps/rune and rune-adwaita, with Tuna Settings, in .deps/rune-adwaita, at the
-# revisions Cargo.toml names. Rune gets the patch that lets a panel open popup menus, which lives
-# in rune-adwaita.
+# revisions Cargo.toml names. Rune gets the patches in rune-adwaita/patches, in the order of their
+# names: a panel can open popup menus, and assistive technology hears which surface is in use.
 set -euo pipefail
 cd "$(dirname "$0")"
 
@@ -23,13 +23,13 @@ grep -q "anomalyco/rune\", rev = \"$rune_rev\"" .deps/rune-adwaita/Cargo.toml ||
     exit 1
 }
 
-patch=.deps/rune-adwaita/patches/rune-layer-popups.patch
-want="$rune_rev $(sha256sum "$patch" | cut -d' ' -f1)"
+patches=("$PWD"/.deps/rune-adwaita/patches/rune-*.patch)
+want="$rune_rev $(cat "${patches[@]}" | sha256sum | cut -d' ' -f1)"
 if [ "$(cat .deps/rune.stamp 2>/dev/null)" != "$want" ]; then
     # Only our own checkout: files the patch added must go before it is applied again.
     [ -d .deps/rune/.git ] && git -C .deps/rune clean -qfd
     checkout .deps/rune https://github.com/anomalyco/rune "$rune_rev"
-    git -C .deps/rune apply "$PWD/$patch"
+    for patch in "${patches[@]}"; do git -C .deps/rune apply "$patch"; done
     echo "$want" > .deps/rune.stamp
 fi
-echo "Rune ${rune_rev:0:12} with layer popups is in runa/.deps/rune"
+echo "Rune ${rune_rev:0:12} with its patches is in runa/.deps/rune"

@@ -213,6 +213,27 @@ pub enum Redraw {
     All,
 }
 
+/// A switch of the accessibility menu.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Access {
+    /// On or off.
+    Switch(bool),
+    /// The same, and an administrator says which.
+    Fixed(bool),
+    /// This computer doesn't have it.
+    Missing,
+}
+
+impl Access {
+    pub fn on(self) -> bool {
+        matches!(self, Self::Switch(true) | Self::Fixed(true))
+    }
+
+    pub fn can_change(self) -> bool {
+        matches!(self, Self::Switch(_))
+    }
+}
+
 /// One consistent view of the session.
 #[derive(Clone, Default, PartialEq)]
 pub struct Session {
@@ -269,6 +290,15 @@ pub struct Session {
     pub window_menu: Option<WindowMenu>,
     /// Counts up each time a key asks for a menu.
     pub open_menu: (u32, Option<OpenMenu>),
+    /// Counts up each time a key asks for the top bar.
+    pub focus_bar: u32,
+    /// The keyboard is on the banner.
+    pub on_banner: bool,
+    /// How the user wants everything to look.
+    pub look: adw::shell::Look,
+    /// The switches of the accessibility menu, and whether the top bar has its button.
+    pub access: Vec<Access>,
+    pub access_shown: bool,
 }
 
 /// One item of the dash.
@@ -566,6 +596,10 @@ pub enum Cmd {
     ClearNotices,
     /// Quick settings have been opened.
     QuickOpened,
+    /// Flips a switch of the accessibility menu.
+    FlipAccess(usize),
+    /// Takes the keyboard off the banner.
+    LeaveBanner,
     /// Something for a system service.
     Ask(Ask),
     Lock,

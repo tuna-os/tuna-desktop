@@ -1,0 +1,246 @@
+//! What is said to assistive technology, what the keyboard reaches, and how the look follows the
+//! accessibility settings.
+
+use std::sync::Arc;
+
+use adw::shell::{self, Look};
+use rune::edit::{Key, KeyEvent};
+use rune::{Cx, El, Env, Runtime};
+
+use crate::a11y;
+use crate::overview::{self, Search};
+use crate::panel::{self, MenuState, Panel};
+use crate::popups::{self, Popup};
+use crate::session::{Access, App, Cmd, Cmds, Notice, Same, Session};
+
+type Sent = async_channel::Receiver<Cmd>;
+
+fn surface<T: 'static>(
+    make: impl FnOnce(Cmds) -> T,
+    view: fn(&T, &mut Cx<T>) -> El,
+    size: (f32, f32),
+) -> (Runtime<T>, Sent) {
+    let (send, sent) = async_channel::unbounded();
+    let mut rt = Runtime::new(make(Cmds(send)), view, size, Env::new(true, 1.0));
+    settle(&mut rt);
+    (rt, sent)
+}
+
+fn settle<T: 'static>(rt: &mut Runtime<T>) {
+    rt.frame(0.0);
+    for _ in 0..60 {
+        if !rt.frame(1.0 / 60.0) {
+            break;
+        }
+    }
+}
+
+fn press<T: 'static>(rt: &mut Runtime<T>, key: Key) {
+    rt.key(KeyEvent {
+        key,
+        mods: Default::default(),
+    });
+    settle(rt);
+}
+
+fn session() -> Session {
+    Session {
+        screen: (1280.0, 800.0),
+        clock: "Wed 13:37".into(),
+        workspaces: vec![1],
+        active_workspace: 1,
+        access: vec![Access::Switch(false); 11],
+        ..Session::default()
+    }
+}
+
+fn menu(
+    view: fn(&MenuState, &mut Cx<MenuState>) -> El,
+    session: Session,
+) -> (Runtime<MenuState>, Sent) {
+    let make = |cmds| MenuState {
+        session: Arc::new(session),
+        cmds,
+        month: 0,
+        picked: None,
+        unfolded: None,
+        shown: true,
+        keyboard: true,
+        sender: None,
+    };
+    surface(make, view, (780.0, 560.0))
+}
+
+fn focus<T: 'static>(rt: &mut Runtime<T>, key: &'static str) {
+    rt.update(move |_, tx| tx.focus(key, true));
+    settle(rt);
+}
+
+#[test]
+fn arrows_walk_the_top_bar() {
+    let make = |cmds| {
+        let mut panel = Panel::new(cmds);
+        panel.session = Arc::new(Session {
+            access_shown: true,
+            ..session()
+        });
+        panel
+    };
+    let (mut bar, sent) = surface(make, panel::view, (1280.0, 32.0));
+    focus(&mut bar, "activities");
+    for next in ["clock", "access", "system"] {
+        press(&mut bar, Key::Right);
+        assert_eq!(bar.presented_focus_key(), Some(next));
+    }
+    press(&mut bar, Key::Left);
+    assert_eq!(bar.presented_focus_key(), Some("access"));
+    focus(&mut bar, "activities");
+    press(&mut bar, Key::Text(" ".into()));
+    assert_eq!(sent.try_recv(), Ok(Cmd::ToggleOverview));
+    // Escape gives the keyboard back, and the focus ring goes with it.
+    bar.state.held = true;
+    press(&mut bar, Key::Escape);
+    assert!(!bar.state.held);
+    assert_eq!(bar.presented_focus_key(), None);
+}
+
+#[test]
+fn the_accessibility_menu_flips_what_is_there() {
+    let mut s = session();
+    s.access[0] = Access::Switch(true);
+    s.access[1] = Access::Missing;
+    s.access[3] = Access::Fixed(true);
+    let (mut menu, sent) = menu(a11y::menu, s);
+    let read = menu.accessibility_json().to_string();
+    for name in [
+        "High Contrast",
+        "Large Text",
+        "Screen Reader",
+        "Color Filter",
+    ] {
+        assert!(read.contains(name), "{name} is missing from {read}");
+    }
+    menu.click("access-0");
+    menu.click("access-2");
+    assert_eq!(sent.try_recv(), Ok(Cmd::FlipAccess(0)));
+    assert_eq!(sent.try_recv(), Ok(Cmd::FlipAccess(2)));
+    menu.click("access-1");
+    menu.click("access-3");
+    assert!(sent.try_recv().is_err(), "these can't be changed");
+}
+
+#[test]
+fn days_can_be_picked_with_the_keyboard() {
+    let (mut menu, _sent) = menu(panel::date_menu, session());
+    let read = menu.accessibility_json().to_string();
+    for name in ["Sunday", "Thursday", "Saturday"] {
+        assert!(read.contains(name), "{name} is missing from {read}");
+    }
+    focus(&mut menu, "day-1-2");
+    press(&mut menu, Key::Down);
+    assert_eq!(menu.presented_focus_key(), Some("day-2-2"));
+    press(&mut menu, Key::Right);
+    assert_eq!(menu.presented_focus_key(), Some("day-2-3"));
+    press(&mut menu, Key::Text(" ".into()));
+    let picked = menu.state.picked.expect("a day is picked");
+    assert_eq!(picked.weekday(), jiff::civil::Weekday::Wednesday);
+    assert_eq!(menu.state.month, 0);
+    // The last days of the page are in the next month, and turn it.
+    menu.click("day-5-6");
+    settle(&mut menu);
+    assert_eq!(menu.state.month, 1);
+    menu.click("today");
+    settle(&mut menu);
+    assert_eq!((menu.state.month, menu.state.picked), (0, None));
+}
+
+#[test]
+fn banners_answer_to_keys() {
+    let banner = Notice {
+        id: 7,
+        app: "Mail".into(),
+        icon: String::new(),
+        title: "New message".into(),
+        body: "Hello".into(),
+        received: 0,
+        actions: Vec::new(),
+        has_default: false,
+    };
+    let session = Arc::new(Session {
+        banner: Some(banner),
+        ..session()
+    });
+    let make = |cmds| Popup {
+        session,
+        cmds,
+        shown: true,
+    };
+    let (mut rt, sent) = surface(make, popups::banner_view, popups::banner_size());
+    focus(&mut rt, "banner");
+    assert_eq!(rt.presented_focus_key(), Some("banner"));
+    press(&mut rt, Key::Text(" ".into()));
+    assert_eq!(sent.try_recv(), Ok(Cmd::Dismiss(7)));
+    for (key, cmd) in [
+        (Key::Escape, Cmd::LeaveBanner),
+        (Key::Delete, Cmd::Dismiss(7)),
+    ] {
+        let event = KeyEvent {
+            key,
+            mods: Default::default(),
+        };
+        rt.update(move |p, tx| assert!(popups::banner_key(p, &event, tx)));
+        assert_eq!(sent.try_recv(), Ok(cmd));
+    }
+}
+
+/// Every text of the menus fits with the biggest text GNOME offers.
+#[test]
+fn menus_grow_with_the_text() {
+    let normal = a11y::menu_size(&session());
+    shell::set_look(Look {
+        text_scale: 2.0,
+        ..Look::default()
+    });
+    let mut s = session();
+    s.look = shell::look();
+    let big = a11y::menu_size(&s);
+    assert!(big.0 > normal.0 && big.1 > normal.1, "{normal:?} {big:?}");
+    assert!(popups::osd_size().1 >= shell::body().line_height);
+    assert!(shell::panel_height() > 32.0);
+    shell::set_look(Look::default());
+    assert_eq!(shell::panel_height(), 32.0);
+}
+
+#[test]
+fn a_search_says_which_result_is_chosen() {
+    let app = |name: &str| App {
+        id: name.into(),
+        name: name.into(),
+        keywords: Vec::new(),
+        icon: None,
+    };
+    let session = Session {
+        overview: true,
+        apps: Same::new(vec![app("Calculator"), app("Calendar")]),
+        ..session()
+    };
+    let make = |cmds| {
+        let mut search = Search::new(cmds);
+        search.set(Arc::new(session));
+        search
+    };
+    let (mut rt, _sent) = surface(make, overview::search, overview::search_size(true));
+    focus(&mut rt, "search");
+    press(&mut rt, Key::Text("cal".into()));
+    rt.take_announcements();
+    let said = |rt: &mut Runtime<Search>| {
+        let said = rt.take_announcements();
+        said.into_iter().map(|(text, _)| text).collect::<Vec<_>>()
+    };
+    press(&mut rt, Key::Tab);
+    let next = said(&mut rt);
+    press(&mut rt, Key::Up);
+    let first = said(&mut rt);
+    assert_eq!((next.len(), first.len()), (1, 1));
+    assert_ne!(next, first);
+}

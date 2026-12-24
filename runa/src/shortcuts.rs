@@ -18,6 +18,10 @@ pub enum Does {
     AppGrid,
     Run,
     Menu(OpenMenu),
+    /// Gives the keyboard to the top bar.
+    Bar,
+    /// Gives it to the notification that is on screen.
+    Banner,
     /// To the focused window.
     Window(WindowAction),
     CloseWindow,
@@ -55,6 +59,9 @@ fn does(action: Action) -> Option<Does> {
         Action::ToggleApplicationView => Does::AppGrid,
         Action::ToggleMessageTray => Does::Menu(OpenMenu::Date),
         Action::ToggleQuickSettings => Does::Menu(OpenMenu::System),
+        // GNOME lets the user pick a part of the shell first. The top bar is its first choice.
+        Action::FocusPanel { .. } => Does::Bar,
+        Action::FocusActiveNotification => Does::Banner,
         Action::SwitchToApplication(n) => Does::App(usize::from(n), false),
         Action::OpenNewWindow(n) => Does::App(usize::from(n), true),
         // There is no screenshot UI yet: this takes the whole screen.
@@ -230,6 +237,8 @@ mod tests {
     fn gnomes_keys_do_what_they_say() {
         assert_eq!(key("<Alt>F2"), Some(Does::Run));
         assert_eq!(key("<Super>s"), Some(Does::Menu(OpenMenu::System)));
+        assert_eq!(key("<Control><Alt>Tab"), Some(Does::Bar));
+        assert_eq!(key("<Super>n"), Some(Does::Banner));
         assert_eq!(key("<Super>l"), Some(Does::Send(Cmd::Lock)));
         assert_eq!(key("<Alt>F4"), Some(Does::CloseWindow));
         assert_eq!(key("<Super>1"), Some(Does::App(1, false)));

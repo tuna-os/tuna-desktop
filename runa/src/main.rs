@@ -10,6 +10,7 @@
 #[path = "../../crates/shell-gtk/src/audio_state.rs"]
 #[allow(dead_code, clippy::collapsible_if)]
 mod audio_state;
+mod a11y;
 mod auth;
 mod background;
 #[rustfmt::skip]
@@ -142,6 +143,8 @@ mod surfaces;
 #[path = "../../crates/shell-gtk/src/test_settings.rs"]
 #[allow(dead_code)]
 mod test_settings;
+#[cfg(test)]
+mod a11y_tests;
 #[cfg(test)]
 mod tests;
 

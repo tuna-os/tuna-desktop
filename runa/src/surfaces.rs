@@ -4,7 +4,7 @@ use std::cell::{Cell, RefCell};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
-use adw::shell::{self, PANEL_HEIGHT as PANEL};
+use adw::shell::{self, panel_height};
 use rune::*;
 use tuna_shell_control::app_grid::grid_top;
 use tuna_shell_control::{
@@ -14,6 +14,7 @@ use tuna_shell_control::{
     WORKSPACE_POPUP_NAMESPACE,
 };
 
+use crate::a11y;
 use crate::core;
 use crate::dialogs::{self, Run};
 use crate::guard;
@@ -193,11 +194,11 @@ pub fn run() {
     let bar = app.overlay(
         layer(
             GTK_PANEL_NAMESPACE,
-            (1280.0, PANEL),
+            (1280.0, panel_height()),
             ScreenEdge::Top,
             panel::view,
         )
-        .exclusive_zone(ExclusiveZone::Reserve(PANEL as u32))
+        .exclusive_zone(ExclusiveZone::Reserve(panel_height() as u32))
         .span_edge(true)
         .options(OverlayOptions {
             keys: KeyPolicy::Exclusive,
@@ -228,7 +229,7 @@ pub fn run() {
         app.overlay(
             layer(
                 OVERVIEW_NAMESPACE,
-                overview::SEARCH_SIZE,
+                overview::search_size(false),
                 ScreenEdge::Top,
                 overview::search,
             )
@@ -305,17 +306,18 @@ pub fn run() {
         app.overlay(
             layer(
                 GTK_BANNERS_NAMESPACE,
-                popups::BANNER_SIZE,
+                popups::banner_size(),
                 ScreenEdge::Top,
                 popups::banner_view,
             )
-            .options(regions()),
+            .options(keys())
+            .on_key(popups::banner_key),
             popup(),
         ),
         shell::DROP,
     );
     let floating = |name, view| {
-        layer(name, popups::OSD_SIZE, ScreenEdge::Bottom, view)
+        layer(name, popups::osd_size(), ScreenEdge::Bottom, view)
             .margin(popups::OSD_MARGIN)
             .interactive(false)
             .wayland_layer(WaylandLayer::Overlay)
@@ -394,9 +396,38 @@ pub fn run() {
         shell::FADE,
     );
 
+    a11y::name(&bar, "Top Bar");
+    a11y::name(&search.handle, "Search");
+    a11y::name(&grid.handle, "App Grid");
+    a11y::name(&dash.handle, "Dash");
+    a11y::name(&previews.handle, "Window Previews");
+    a11y::name(&switcher.handle, "Switch Windows");
+    a11y::name(&banner.handle, "Notifications");
+    a11y::name(&osd.handle, "On-Screen Display");
+    a11y::name(&workspace.handle, "Workspace");
+    a11y::name(&dialog.handle, "Dialog");
+    a11y::name(&window_menu.handle, "Window Menu");
+    a11y::name(&stuck.handle, "Not Responding");
+    a11y::name(&run.handle, "Run a Command");
+    a11y::name(&prompt.handle, "Authentication");
+
     // Runs on the session thread, after every change.
     let asked = RefCell::new(None);
+    let looked = Cell::new(shell::Look::default());
+    let said = RefCell::new(None);
+    let on_banner = Cell::new(false);
     let show = move |s: Arc<Session>, redraw: Redraw| {
+        if looked.replace(s.look) != s.look {
+            // Sizes are asked for on this thread, and everything is drawn on the other.
+            let look = s.look;
+            shell::set_look(look);
+            bar.update(move |_, _| shell::set_look(look));
+            bar.resize((s.screen.0, panel_height()));
+            bar.set_exclusive_zone(ExclusiveZone::Reserve(panel_height() as u32));
+            banner.handle.resize(popups::banner_size());
+            osd.handle.resize(popups::osd_size());
+            workspace.handle.resize(popups::osd_size());
+        }
         // The compositor draws the lock screen; nothing of ours may cover it.
         let open = s.overview && !s.locked;
         let next = s.clone();
@@ -419,14 +450,11 @@ pub fn run() {
             search.handle.request_keys();
             search.handle.update(Search::focus);
         }
-        search.handle.resize(match s.searching {
-            true => (overview::SEARCH_SIZE.0, overview::RESULTS_HEIGHT),
-            false => overview::SEARCH_SIZE,
-        });
+        search.handle.resize(overview::search_size(s.searching));
 
         let next = s.clone();
         grid.handle.update(move |v: &mut Grid, _| v.session = next);
-        let work = s.screen.1 - PANEL;
+        let work = s.screen.1 - panel_height();
         let height = work - grid_top(work as i32) as f32 - GRID_BOTTOM;
         grid.handle.resize((s.screen.0, height.max(140.0)));
         grid.set(open && s.app_grid && !s.searching);
@@ -445,6 +473,12 @@ pub fn run() {
                 .update(move |v: &mut Popup, _| v.session = next);
         }
         switcher.set(on && s.switcher.is_some());
+        let now = a11y::chosen(&s).filter(|_| on);
+        if said.replace(now.clone()) != now
+            && let Some(name) = now
+        {
+            a11y::say(&switcher.handle, name);
+        }
         for (popup, on) in [
             (&banner, on && s.banner.is_some()),
             (&osd, s.osd.is_some()),
@@ -458,6 +492,18 @@ pub fn run() {
                     .update(move |v: &mut Popup, _| v.session = next);
             }
             popup.set(on);
+        }
+        let keyboard = on && s.on_banner;
+        if on_banner.replace(keyboard) != keyboard {
+            match keyboard {
+                true => {
+                    banner.handle.request_keys();
+                    banner
+                        .handle
+                        .update(|_: &mut Popup, tx| tx.focus_when_shown("banner", true));
+                }
+                false => banner.handle.release_keys(),
+            }
         }
         for (surface, on) in [
             (&dialog, on && s.dialog.is_some()),

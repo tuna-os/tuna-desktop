@@ -135,8 +135,10 @@ fn menu(view: fn(&MenuState, &mut Cx<MenuState>) -> El, s: Session) -> Surface<M
         session,
         cmds,
         month: 0,
+        picked: None,
         unfolded: None,
         shown: true,
+        keyboard: false,
         sender: None,
     };
     Surface::new(make, view, (766.0, 489.0), s)
@@ -214,7 +216,7 @@ fn the_panel_opens_the_overview() {
     );
     assert_eq!(panel.click("activities"), [Cmd::ToggleOverview]);
     let read = panel.read();
-    for name in ["Activities", "Wed 13:37", "System"] {
+    for name in ["Activities", "Date and Time", "Wed 13:37", "System"] {
         assert!(read.contains(name), "{name} is missing from {read}");
     }
 }
@@ -325,7 +327,7 @@ fn banners_offer_their_actions() {
         [Cmd::Invoke(7, "reply".into())]
     );
     assert_eq!(banner.click("close-banner"), [Cmd::Dismiss(7)]);
-    assert!(banner.read().contains("New message: Hello"));
+    assert!(banner.read().contains("Mail, New message, Hello"));
 }
 
 #[test]
