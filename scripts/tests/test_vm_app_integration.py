@@ -1,9 +1,13 @@
 """V-SWITCH-MONITOR gate logic on a simulated guest; no VM or QEMU."""
 import copy
 import json
+import os
 from pathlib import Path
+import re
+import subprocess
 import sys
 import tempfile
+import textwrap
 import unittest
 from unittest import mock
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'lib'))
@@ -1921,6 +1925,122 @@ class Pick(unittest.TestCase):
         _, state = self.ask_portal(dict(answers, SelectSources=(2, {})))
         self.assertIn('SelectSources answered 2', state['error'])
         self.assertIsNone(state['response'])
+
+
+
+class PublishedNightly(unittest.TestCase):
+    """marlin-tuna-nightly.yml's report-only app-integration boot (#404), run
+    from the workflow's own step scripts on a scratch runner; no VM."""
+    ROOT = Path(__file__).resolve().parents[2]
+    TAG = 'v1.0.0-beta.9'
+
+    def setUp(self):
+        self.workflow = (self.ROOT / '.github/workflows/marlin-tuna-nightly.yml').read_text()
+        self.steps = re.split(r'(?m)^      - ', self.workflow.split('    steps:\n', 1)[1])[1:]
+        scratch = tempfile.TemporaryDirectory()
+        self.addCleanup(scratch.cleanup)
+        self.work = Path(scratch.name)
+        self.vm = self.work / 'mnt-vm'
+        self.vm.mkdir()
+        (self.vm / 'harness-tag').write_text(self.TAG + '\n')
+        (self.work / 'release-harness').mkdir()
+        (self.work / 'release-harness/scripts').symlink_to(self.ROOT / 'scripts')
+
+    def step(self, marker):
+        found = [step for step in self.steps if marker in step]
+        self.assertEqual(len(found), 1, marker)
+        return found[0]
+
+    def shell(self, step, **env):
+        script = textwrap.dedent(step.split('run: |\n', 1)[1]).replace('/mnt/vm', str(self.vm))
+        paths = {name: self.work / name.lower() for name in ('GITHUB_OUTPUT', 'GITHUB_STEP_SUMMARY')}
+        for path in paths.values():
+            path.write_text('')
+        subprocess.run(['bash', '-e', '-c', script], cwd=self.work, check=True, capture_output=True, text=True,
+                       timeout=60, env={**os.environ, **{k: str(v) for k, v in paths.items()}, **env})
+        return {name: path.read_text() for name, path in paths.items()}
+
+    def supported(self, containerfile):
+        lane = self.work / 'release-harness/packaging/marlin/vm-lane'
+        lane.mkdir(parents=True, exist_ok=True)
+        (lane / 'Containerfile.published').write_text(containerfile)
+        return self.shell(self.step('id: app-integration-support\n'))['GITHUB_OUTPUT']
+
+    def publish(self, supported, outcome, assertions=None):
+        if assertions is not None:
+            out = self.work / 'published-vm-app-integration'
+            out.mkdir(exist_ok=True)
+            (out / 'assertions.txt').write_text(assertions)
+            (out / 'manifest.json').write_text(json.dumps({
+                'acquisition': 'published', 'qualification_mode': 'strict',
+                'waived_assertions': [], 'skipped_assertions': []}))
+        lifecycle = self.work / 'published-vm-artifacts'
+        lifecycle.mkdir(exist_ok=True)
+        (lifecycle / 'assertions.txt').write_text('V-LIFECYCLE pass boot 5 of 5\n')
+        summary = self.shell(self.step('name: Publish per-check results'), RUN_ID='7', RUN_URL='https://example.invalid/7',
+                             APP_INTEGRATION_SUPPORTED=supported, APP_INTEGRATION_OUTCOME=outcome)['GITHUB_STEP_SUMMARY']
+        return json.loads((lifecycle / 'qualification.json').read_text()), summary
+
+    def test_the_boot_runs_the_release_harness_on_the_installed_disk(self):
+        boot = self.step('id: app-integration\n')
+        self.assertIn('release-harness/scripts/tuna-vm-lane --disk /mnt/vm/disk.raw --out published-vm-app-integration', boot)
+        for flag in ('--published', '--require-kvm', '--app-integration'):
+            self.assertRegex(boot, rf'{flag}(?=\s)')
+        self.assertNotRegex(boot, r'--(tour|boots|soak)')
+        self.assertIn("if: ${{ !cancelled() && steps.disk.outcome == 'success' && "
+                      "steps.app-integration-support.outputs.supported == 'true' }}", boot)
+        self.assertIn('continue-on-error: true', boot)
+        self.assertIn('timeout-minutes: 30\n', boot)
+        self.assertIn('    timeout-minutes: 180\n', self.workflow)
+        metas = lambda step: re.findall(r'--meta "([^"]+)"', step)
+        self.assertEqual(metas(boot), metas(self.step('--boots 5')))
+        self.assertLess(self.workflow.index('--boots 5'), self.workflow.index('--app-integration'))
+        packages = self.step('name: Prepare the existing KVM profile').split()
+        self.assertLessEqual({'qemu-system-modules-opengl', 'dbus-daemon', 'libglib2.0-bin'}, set(packages))
+        upload = self.step('name: published-marlin-tuna-app-integration-')
+        self.assertIn('path: published-vm-app-integration/', upload)
+        self.assertIn("steps.app-integration.outcome != 'skipped'", upload)
+        self.assertIn('retention-days: 30', upload)
+
+    def test_support_is_read_from_the_checked_out_harness(self):
+        fixture = (self.ROOT / 'packaging/marlin/vm-lane/Containerfile.published').read_text()
+        self.assertEqual(self.supported(fixture), 'supported=true\n')
+        old = re.sub(r'(?m)^COPY .*tuna-vm-app-integration\n', '# no tuna-vm-app-integration here\n', fixture)
+        self.assertNotEqual(old, fixture)
+        self.assertEqual(self.supported(old), 'supported=false\n')
+
+    def test_an_old_harness_is_reported_as_not_run_never_as_a_pass(self):
+        results, summary = self.publish('false', 'skipped')
+        line = f'not run: harness {self.TAG} has no published app-integration boot'
+        self.assertIn(line, summary)
+        self.assertEqual(results['app_integration']['status'], line)
+        self.assertEqual(results['app_integration']['checks'], {})
+        # Without a disk the harness was never asked, and that is said instead.
+        results, summary = self.publish('', 'skipped')
+        self.assertNotIn(line, summary)
+        self.assertTrue(results['app_integration']['status'].startswith('not run: '))
+
+    def test_verdicts_are_reported_apart_from_the_strict_checks(self):
+        results, summary = self.publish('true', 'failure', 'V-PICKER pass centred | modal\nV-PICKER-FLATPAK fail no grant\n')
+        section = results['app_integration']
+        self.assertEqual((section['status'], section['report_only'], section['acquisition']), ('fail', True, 'published'))
+        self.assertEqual(section['checks'], {'V-PICKER': {'pass': True, 'detail': 'centred | modal'},
+                                             'V-PICKER-FLATPAK': {'pass': False, 'detail': 'no grant'}})
+        self.assertEqual(set(results['checks']), {'V-LIFECYCLE', 'V-STRICT-PUBLISHED-REPEAT'})
+        strict, table = summary.split('## App-integration boot (report-only)')
+        self.assertNotIn('V-PICKER', strict)
+        self.assertIn('| V-PICKER | pass | centred \\| modal |', table)
+        self.assertIn('| V-PICKER-FLATPAK | **FAIL** | no grant |', table)
+        results, _ = self.publish('true', 'success', 'V-PICKER pass centred\n')
+        self.assertEqual(results['app_integration']['status'], 'pass')
+        # The lane failed after it wrote passing gates: still not a pass.
+        results, _ = self.publish('true', 'failure', 'V-PICKER pass centred\n')
+        self.assertEqual(results['app_integration']['status'], 'fail')
+
+    def test_a_boot_that_ends_without_verdicts_is_a_failure(self):
+        results, summary = self.publish('true', 'failure')
+        self.assertTrue(results['app_integration']['status'].startswith('fail: '))
+        self.assertIn('**FAIL**', summary.split('## App-integration boot (report-only)')[1])
 
 
 if __name__ == '__main__':

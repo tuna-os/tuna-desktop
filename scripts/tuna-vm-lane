@@ -48,9 +48,13 @@ socket, polls it over the guest agent, retrieves its files into soak/
 (digest-checked) and asserts V-SOAK from scripts/lib/soak_report.py, which
 writes soak/summary.md and soak/summary.json (docs/soak.md).
 
+With --app-integration (either image, its own single boot), the guest gets a
+second, hotpluggable head and the file-picker, Introspect, sandbox, output and
+IME gates of scripts/lib/vm_app_integration.py run instead of the tour.
+
 Usage:
   scripts/tuna-vm-lane --disk DISK.raw [--out DIR] [--timeout S] [--tour]
-                        [--published] [--meta KEY=VALUE ...]
+                        [--published] [--app-integration] [--meta KEY=VALUE ...]
                         [--soak S --soak-revision COMMIT [--soak-warmup S] [--soak-interval S]]
 
 Needs qemu-system-x86_64 and OVMF; KVM strongly recommended. Reuses the
@@ -5862,7 +5866,9 @@ def main():
     ap.add_argument("--soak-revision", metavar="COMMIT",
                     help="the shipped payload's exact 40-digit source commit (deployment record)")
     ap.add_argument("--app-integration", action="store_true",
-                    help="two-head boot running V-PICKER, V-INTROSPECT and V-SWITCH-MONITOR instead of the tour")
+                    help="two-head boot running V-PICKER, V-INTROSPECT and V-SWITCH-MONITOR instead of the tour, on the "
+                         "source-built or (--published) the published image; its own single boot, without --tour, "
+                         "--strip-image or --soak")
     ap.add_argument("--fresh-accounts", action="store_true",
                     help="tunaOS#4092: run only the record-free standard/admin account GDM journey "
                          "(first login, logout, login, reboot, login), not the tuna-test lane")
@@ -5931,8 +5937,8 @@ def main():
             ap.error("--soak must exceed a nonnegative warmup, at most 86400, with a positive interval")
         if not re.fullmatch("[0-9a-f]{40}", a.soak_revision or ""):
             ap.error("--soak needs --soak-revision, the exact 40-digit source commit")
-    if a.app_integration and (a.tour or a.boots > 1 or a.strip_image or a.soak or a.published):
-        ap.error("--app-integration is its own single current-build boot")
+    if a.app_integration and (a.tour or a.boots > 1 or a.strip_image or a.soak):
+        ap.error("--app-integration is its own single pristine boot, without --tour, --strip-image or --soak")
     strip_image = None
     if a.strip_edge and not a.strip_image:
         ap.error("--strip-edge requires exact installed image admission")
