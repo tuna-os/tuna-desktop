@@ -50,3 +50,11 @@ tray-menu	39-tray-menu	1000,32,280,240	=	12.0
 screenshot-area	40-screenshot-area	0,0,1280,800	=	1.0
 screenshot-window	41-screenshot-window	0,0,1280,800	=	1.0
 audio-device	42-audio-device	380,250,520,300	=	5.0
+window-switcher	55-window-switcher	300,280,680,240	=	0.9
+windows-of-an-app	56-windows-of-an-app	260,300,700,500	=	2.1
+parts	57-parts	480,290,320,220	=	1.8
+parts-in-the-overview	58-parts-in-the-overview	320,310,640,180	=	2.1
+dock	59-dock	360,700,560,100	=	1.0
+dock-extended	61-dock-extended	1190,32,90,768	=	0.9
+dock-floating	62-dock-floating	0,0,1280,800	=	0.6
+# 60-dock-left isn't scored: the GTK shell cuts off the end of a dock at the left edge.
