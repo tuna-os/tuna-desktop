@@ -14,6 +14,8 @@
 - cargo:screenshot_flash::tests::flashes_match_the_gnome_51_capture
 - cargo:the_crossfade_matches_the_gnome_51_capture
 - cargo:ripples_match_the_gnome_51_capture
+- cargo:a_wallpaper_swap_matches_the_gnome_51_capture
+- cargo:hot_corner_ripples_match_the_gnome_51_capture
 - proof:G-SCREENSHOT-FLASH-CLOCK
 - proof:G-SCREENSHOT-FLASH-AREA
 - proof:G-SCREENSHOT-FLASH-POLICY

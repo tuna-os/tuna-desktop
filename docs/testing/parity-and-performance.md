@@ -88,7 +88,11 @@ The recorded reference is `tests/gnome-reference/desktop-motion-reference.json`.
 `cargo:flashes_match_the_gnome_51_capture`,
 `cargo:the_crossfade_matches_the_gnome_51_capture` and
 `cargo:ripples_match_the_gnome_51_capture` compare Tuna Desktop's timing,
-opacity and scale with it, and `G-SCREENSHOT-FLASH-CLOCK` takes the opacities it
+opacity and scale with it.
+`cargo:a_wallpaper_swap_matches_the_gnome_51_capture` and
+`cargo:hot_corner_ripples_match_the_gnome_51_capture` do so through the state
+that draws the wallpaper swap and the hot-corner ripples.
+`G-SCREENSHOT-FLASH-CLOCK` takes the opacities it
 expects in the output pixels from it. The wallpaper's and the ripples' pixels
 are not compared with GNOME's. Captures of the lock curtain, startup and monitor
 change are not scripted yet
