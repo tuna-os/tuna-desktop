@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""tuna-prompt-entries-proof — the password prompts.
+"""tuna-prompt-entries-proof — the lock shortcut and the password prompts.
 
 Usage: scripts/tuna-prompt-entries-proof [--bin-dir DIR] [--artifacts DIR] [--only TEXT]
 
@@ -8,6 +8,12 @@ isolated sessions with scripts/lib/tuna_agent, whose system bus has the
 stand-ins of scripts/lib/tuna-service-stubs.py. Every password is random. Writes
 assertions.txt ("<ID> pass|fail <description>") and logs:
 
+  G-LOCK-KEY-SHELL-BUSY  Super+L locks while the shell does not run, and the
+                         shell, running again, neither locks twice nor after
+                         the unlock
+  G-LOCK-KEY-SETTING     the user's own keys lock, the default then does not,
+                         without keys nothing does, and neither does any with
+                         disable-lock-screen
   G-ENTRY-DOTS-*         what is typed into the prompt of polkit, a keyring,
                          a network, a volume and the lock screen reads as dots
                          to assistive technology, and arrives as typed
@@ -21,6 +27,7 @@ import getpass
 import glob
 import os
 import secrets
+import signal
 import subprocess
 import sys
 import tempfile
@@ -43,6 +50,11 @@ DOT = "●"
 def expect(what, check, seconds=10):
     if not wait_for(check, seconds, 0.05):
         raise AgentError(f"never happened: {what}")
+
+
+def always(what, check, seconds=2):
+    if wait_for(lambda: not check(), seconds, 0.05):
+        raise AgentError(f"did not stay: {what}")
 
 
 def password():
@@ -68,6 +80,27 @@ class Proof:
         """A key press, without waiting for what it starts."""
         self.session.run(["xdotool", "key", chord], check=True)
 
+    def shell(self):
+        found = subprocess.run(
+            ["pgrep", "-P", str(self.session.record["compositor"]["pid"]), "-f", "tuna-shell-gtk"],
+            capture_output=True, text=True).stdout.split()
+        if not found:
+            raise AgentError("the compositor has no shell")
+        return int(found[0])
+
+    @contextmanager
+    def busy_shell(self):
+        shell = self.shell()
+        os.kill(shell, signal.SIGSTOP)
+        try:
+            yield
+        finally:
+            os.kill(shell, signal.SIGCONT)
+
+    def set(self, schema, key, value):
+        self.session.run(["gsettings", "set", schema, key, value], check=True)
+        time.sleep(1)
+
     def shows(self, text):
         return any(text in node.name for node in self.readout.tree.read().walk()
                    if "showing" in node.states)
@@ -80,6 +113,41 @@ class Proof:
         self.desktop.type(self.unlock)
         self.desktop.key("Return")
         expect("the unlock", lambda: not self.locked())
+
+    # -- the lock shortcut
+
+    def busy(self):
+        with self.busy_shell():
+            self.key("super+l")
+            expect("the lock, without the shell", self.locked, 2)
+        self.unlock_session()
+        always("the unlocked session", lambda: not self.locked(), 3)
+        # And as usual, with the shell running.
+        self.key("super+l")
+        expect("the lock", self.locked, 2)
+        self.unlock_session()
+        always("the unlocked session, again", lambda: not self.locked(), 3)
+
+    def setting(self):
+        try:
+            self.set(MEDIA_KEYS, "screensaver", "['<Super><Control>k']")
+            with self.busy_shell():
+                self.key("super+l")
+                always("Super+L no longer locks", lambda: not self.locked())
+                self.key("ctrl+super+k")
+                expect("the lock by the user's key", self.locked, 2)
+            self.unlock_session()
+            self.set("org.gnome.desktop.lockdown", "disable-lock-screen", "true")
+            self.key("ctrl+super+k")
+            always("no lock where it is disabled", lambda: not self.locked())
+            self.set("org.gnome.desktop.lockdown", "disable-lock-screen", "false")
+            self.set(MEDIA_KEYS, "screensaver", "[]")
+            for chord in ("super+l", "ctrl+super+k"):
+                self.key(chord)
+            always("no lock without a key", lambda: not self.locked())
+        finally:
+            self.set("org.gnome.desktop.lockdown", "disable-lock-screen", "false")
+            self.set(MEDIA_KEYS, "screensaver", "['<Super>l']")
 
     # -- the prompts
 
@@ -216,6 +284,10 @@ class Proof:
 
 
 STEPS = (
+    ("G-LOCK-KEY-SHELL-BUSY", Proof.busy, "Super+L locks at once while the shell does not run, "
+     "and once: the unlocked session stays unlocked"),
+    ("G-LOCK-KEY-SETTING", Proof.setting, "The user's own keys lock and the default no longer "
+     "does; without keys, or with disable-lock-screen, none does"),
     ("G-ENTRY-DOTS-POLKIT", Proof.polkit, "polkit's password reads as dots and arrives as typed"),
     ("G-ENTRY-DOTS-KEYRING", Proof.keyring, "A keyring's password does"),
     ("G-ENTRY-DOTS-NETWORK", Proof.network, "A network's password does"),

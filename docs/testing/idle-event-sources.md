@@ -85,6 +85,7 @@ vblank` once when the cap is applied.
 | Idle-blank file, wallpaper drop | inotify on `XDG_RUNTIME_DIR` (`wake::file_watch`); each file is read again only after a change there. Not watched when the state document is written there; then both are read every tick |
 | Wallpaper picture | inotify on the picture's directory, each symbolic link's on the way and the file itself, placed by the observation worker before it reads anything, which then waits on it (`wallpaper::SourceWatch`); one wake per change, then one observation |
 | `org.gnome.desktop.lockdown` `disable-lock-screen` | GSettings `changed` on an owned GIO thread (`lockdown_settings`), then the `wake::Wake` ping; no `gsettings` process |
+| The lock shortcut (`screensaver`, `screensaver-static`) | GSettings `changed` on an owned GIO thread (`lock_shortcut`), then the `wake::Wake` ping |
 | X11 window icons | `PropertyNotify` for `_NET_WM_ICON` and `WM_HINTS` on the icon worker's own X connection (`x11_icons`), then the `wake::Wake` ping; the worker is told of the windows only when they change |
 | Worker threads: IdleMonitor registrations, `org.gnome.SessionManager` inhibitors (taken, released or their owner gone), Orca watchers and departures, wallpaper identity/decode/card and source watch, Night Light, focus policy and tablet settings, IME address probe, PAM, logind sleep | One per-runtime coalesced `wake::Wake` ping; completion wakes fire after the result is published, including on unwind |
 | KMS presentation | DRM page-flip source |
