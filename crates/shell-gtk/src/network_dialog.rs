@@ -10,7 +10,7 @@ use gtk4 as gtk;
 use gtk4_layer_shell::{Edge, KeyboardMode, Layer, LayerShell};
 
 use crate::network_agent::{live_entry_visibility, reveal_toggle_visibility, Dialog, NetworkAgent};
-use crate::network_secrets::Field;
+use crate::network_secrets::{Field, Secret};
 
 struct Ui {
     /// The modal fade in and out (`ModalDialog`, 100 ms).
@@ -34,7 +34,7 @@ pub fn start(app: &gtk::Application) {
 }
 
 impl Dialog for NetworkDialog {
-    fn show(&self, title: &str, message: &str, fields: &[Field]) {
+    fn show(&self, title: &str, message: &str, fields: Vec<Field>) {
         self.0.show(title, message, fields);
     }
 
@@ -158,7 +158,7 @@ impl Ui {
         }
     }
 
-    fn show(self: &Rc<Self>, title: &str, message: &str, fields: &[Field]) {
+    fn show(self: &Rc<Self>, title: &str, message: &str, fields: Vec<Field>) {
         self.title.set_text(title);
         self.window.set_title(Some(title));
         self.message.set_text(message);
@@ -166,12 +166,13 @@ impl Ui {
             self.content.remove(&entry);
         }
         let mut entries = vec![];
-        for field in fields {
+        for mut field in fields {
             let entry = gtk::Entry::new();
             entry.add_css_class("prompt-dialog-password-entry");
             entry.set_halign(gtk::Align::Center);
             entry.set_placeholder_text(Some(&field.label));
-            entry.set_text(&field.value);
+            // The entry has the only use for the value.
+            entry.set_text(std::mem::take(&mut field.value).expose());
             entry.set_visibility(!field.password);
             entry.set_editable(field.key.is_some());
             entry.set_can_focus(field.key.is_some());
@@ -214,7 +215,7 @@ impl Ui {
                 }
             });
             self.content.append(&entry);
-            entries.push((field.clone(), entry));
+            entries.push((field, entry));
         }
         *self.entries.borrow_mut() = entries;
         self.validate();
@@ -241,7 +242,7 @@ impl Ui {
             .entries
             .borrow()
             .iter()
-            .map(|(_, e)| e.text().to_string())
+            .map(|(_, e)| Secret::new(e.text().to_string()))
             .collect();
         if let Some(agent) = self.agent.upgrade() {
             agent.submit(values);

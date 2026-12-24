@@ -96,6 +96,12 @@ clean() {
     ! grep -qF -f "$work/typed" <<<"$tree" || fail "a password is in the accessibility tree $1"
     echo "ok: no password is in the log or the accessibility tree $1"
 }
+# revealed: shows what is typed, and searches again.
+revealed() {
+    agent click "button:Show Text" >/dev/null
+    check "the password can be revealed" shows 'button "Hide Text"'
+    clean "while one is revealed"
+}
 system() { gdbus call --address "$DBUS_SYSTEM_BUS_ADDRESS" "$@"; }
 
 # A bus for the system's services, and the services.
@@ -172,9 +178,7 @@ check "the question has a field" asks
 right; first=$password
 agent type "$first" >/dev/null
 clean "while one is typed"
-agent click "button:Show Text" >/dev/null
-check "the password can be revealed" shows 'button "Hide Text"'
-clean "while one is revealed"
+revealed
 agent click button:Authenticate >/dev/null
 check "the right password ends it" hides "Change the time zone"
 wait "$asked" || fail "polkit is told that it was right"
@@ -262,7 +266,9 @@ check "a network asks for a name and a password" shows 'text box "Username"'
 agent key Tab >/dev/null
 check "the question says which one" shows "Tuna Desktop Office"
 fresh
-answer "$password"
+agent type "$password" >/dev/null
+revealed
+agent click button:Connect >/dev/null
 check "NetworkManager gets both" heard network "identity=alice password=$password\$"
 check "the network's question is over" hides "Tuna Desktop Office"
 clean "after a network got one"
@@ -293,7 +299,9 @@ check "a keyring asks" shows "Unlock Login keyring"
 agent click "Automatically unlock this keyring whenever I'm logged in" >/dev/null
 agent click "password text:Password" >/dev/null
 fresh
-answer "$password"
+agent type "$password" >/dev/null
+revealed
+agent click button:Unlock >/dev/null
 check "the keyring gets the password" heard password "^secret $password\$"
 check "and the check mark" heard password 'choice-chosen=True'
 wait "$client"
