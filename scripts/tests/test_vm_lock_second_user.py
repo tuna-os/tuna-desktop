@@ -178,6 +178,8 @@ class Seat:
         self.account, self.sessions[SECOND], self.compositors[SECOND] = False, [], []
         if self.fault == "removal-locks-first":
             self.locked["2"] = True
+        if self.fault == "removal-shows-login":
+            self.active, self.greeter, self.page = "c3", True, "users"
         return {"removed": True}
 
 
@@ -253,6 +255,43 @@ class Drive(unittest.TestCase):
         self.assertEqual([row[:2] for row in records], [(gate.GATE, True)], records)
         self.assertIsNone(error)
         self.assertEqual((seat.locked["2"], seat.typed[-1]), (False, "clock"))
+
+    def test_a_login_window_brought_forward_by_the_removal_is_recorded_not_failed(self):
+        seat = Seat("removal-shows-login")
+        records, written, error = drive(seat)
+        self.assertEqual([row[:2] for row in records], [(gate.GATE, True)], records)
+        self.assertIsNone(error)
+        self.assertEqual((seat.active, seat.locked["2"], seat.account), ("2", False, False))
+        report = json.loads(written)
+        self.assertEqual((report["stop"]["forced"], report["stop"]["after_removal"]), ([], ["activate"]))
+        self.assertEqual([row["phase"] for row in report["recovery"] if row["seat"] == "c3"], ["after-removal"])
+        self.assertEqual({row["phase"] for row in report["recovery"]}, {"before-removal", "after-removal"})
+
+    def test_an_activation_before_the_removal_fails_whatever_follows_it(self):
+        seat = Seat("no-second-row")
+        run = seat.run
+
+        def removal_shows_login(action, *arguments, **kwargs):
+            result = run(action, *arguments, **kwargs)
+            if action == "seconduser-stop":
+                seat.active, seat.greeter = "c3", True
+            return result
+        seat.run = removal_shows_login
+        records, written, _error = drive(seat)
+        self.assertFalse(records[0][1])
+        stop = json.loads(written)["stop"]
+        self.assertEqual((stop["forced"], stop["after_removal"]), (["activate"], ["activate"]))
+
+    def test_an_unlock_forced_after_the_removal_still_fails(self):
+        seat = Seat("removal-locks-first")
+        unlock = seat.password_unlock
+        seat.password_unlock = lambda: None if not seat.account else unlock()
+        records, written, error = drive(seat)
+        self.assertFalse(records[0][1])
+        self.assertIn("only the cleanup brought the first session back: ['unlock']", records[0][2])
+        self.assertIsNone(error)
+        self.assertEqual(json.loads(written)["stop"]["forced"], ["unlock"])
+        self.assertEqual((seat.locked["2"], seat.account), (False, False))
 
     def test_a_session_that_stays_locked_is_force_unlocked_and_fails(self):
         seat = Seat("never-unlocks")
