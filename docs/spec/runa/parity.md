@@ -66,6 +66,9 @@ Share of visibly different pixels, at 1280×800 and scale 1, drawn with Mesa's s
 | days-beside-week-numbers | – | 1.1 | 1.9 |
 | own-quick-settings | – | 2.7 | 4.0 |
 | quick-settings-editor | – | 6.3 | 8.7 |
+| clipboard | – | 4.2 | 6.0 |
+| store-pages | – | 2.7 | 4.0 |
+| uninstall | – | 5.2 | 7.3 |
 
 "First" for quick settings, search, the app grid and the switcher also includes a wrong crop,
 broken search and a different choice of apps, not only looks.
@@ -82,7 +85,7 @@ What is left:
 - **The editor of quick settings** shows no scroll bar at rest, and has no row for Auto Rotate.
 - **Quick settings** lack some of the GTK shell's buttons, so they are compared one row apart.
 
-Not compared: scale 2, light style, high contrast, hovering and pressing (other than previews),
+Not compared: blur, which needs a newer GTK than the comparison was made with, scale 2, light style, high contrast, hovering and pressing (other than previews),
 and anything in motion.
 
 ## Improving an element

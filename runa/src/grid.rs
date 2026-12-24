@@ -317,12 +317,21 @@ pub fn picture(s: &Session, item: &Item, size: f32) -> El {
 }
 
 /// An app or folder with its name.
+/// An app that is being uninstalled is grey and can't be started.
+pub fn greyed(tile: El, s: &Session, app: &str) -> El {
+    match s.launcher.leaving.iter().any(|l| l == app) {
+        true => tile.grayscale(1.0).opacity(0.7).disabled(true),
+        false => tile,
+    }
+}
+
 pub fn tile(s: &Session, item: &Item, icon: f32) -> El {
     match item {
         Item::App(id) => {
             let app = s.app(id);
             let name = app.map_or(id.as_str(), |a| &a.name);
-            shell::app_tile(&item.key(), name, s.icon(app), icon, false).help(name)
+            let tile = shell::app_tile(&item.key(), name, s.icon(app), icon, false).help(name);
+            greyed(tile, s, id)
         }
         Item::Folder(folder) => {
             shell::folder_tile(&item.key(), &folder.name, picture(s, item, icon), icon)

@@ -5,6 +5,7 @@ use gio::prelude::*;
 use tuna_shell_control::{MAX_SWITCHER_KEYS, WindowAction, dynamic_workspace_count};
 use tuna_shell_host::control::{ControlClient, ControlError};
 
+use crate::clipboard;
 use crate::core::has;
 use crate::keybindings::{self, Action, Binding, Target};
 use crate::light::BrightnessStep;
@@ -85,6 +86,7 @@ fn does(action: Action) -> Option<Does> {
         Action::ShiftOverviewDown => Does::Shift(false),
         Action::ShowKeyboardShortcuts => Does::ShowAll,
         Action::ToggleMessageTray => Does::Menu(OpenMenu::Date),
+        Action::ToggleClipboardHistory => Does::Menu(OpenMenu::Clipboard),
         Action::ToggleQuickSettings => Does::Menu(OpenMenu::System),
         Action::FocusPanel { backward } => Does::Parts { backward, mods: 0 },
         Action::FocusActiveNotification => Does::Banner,
@@ -144,7 +146,7 @@ pub fn keys(daemon: bool, own: &[Binding]) -> (Vec<(String, u32, u32)>, Vec<Does
         keybindings::mutter_settings().as_ref(),
         keybindings::media_settings().as_ref(),
         daemon,
-        &[],
+        &clipboard::accelerators(clipboard::settings().as_ref()),
     );
     all.extend_from_slice(own);
     let scrolling = layout().is_some_and(|s| s.string(LAYOUT) == "scrolling");

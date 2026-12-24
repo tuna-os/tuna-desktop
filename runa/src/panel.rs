@@ -11,6 +11,8 @@ use rune::edit::Key;
 use rune::*;
 
 use crate::a11y;
+use crate::clipboard::Request;
+use crate::clipboard_menu::{self, COPIED_WORDS};
 use crate::core::{GNOME_SETTINGS, TUNA_SETTINGS};
 use crate::direction;
 use crate::displays;
@@ -33,6 +35,7 @@ pub enum Menu {
     Input,
     System,
     Access,
+    Clipboard,
     /// Of this program in the tray.
     Tray(u64),
 }
@@ -56,6 +59,8 @@ pub struct Panel {
     input_at: [f32; 4],
     system_at: [f32; 4],
     access_at: [f32; 4],
+    clipboard_at: Option<[f32; 4]>,
+    clipboard_shape: clipboard_menu::Shape,
     tray_at: BTreeMap<u64, [f32; 4]>,
     /// The program in the tray that was pressed, until it is known not to be a double click, and
     /// which press it was.
@@ -80,6 +85,8 @@ impl Panel {
             input_at: [0.0; 4],
             system_at: [0.0; 4],
             access_at: [0.0; 4],
+            clipboard_at: None,
+            clipboard_shape: Default::default(),
             tray_at: BTreeMap::new(),
             tray_wait: (0, None),
             held: false,
@@ -93,6 +100,11 @@ impl Panel {
             self.session = session.clone();
             match asked.1 {
                 Some(OpenMenu::Date) => self.toggle(Menu::Date, true, tx),
+                Some(OpenMenu::Clipboard) => {
+                    if session.clipboard.enabled {
+                        self.toggle(Menu::Clipboard, true, tx);
+                    }
+                }
                 Some(OpenMenu::System) => self.toggle(Menu::System, true, tx),
                 None => _ = self.close(),
             }
@@ -114,6 +126,14 @@ impl Panel {
         let gone = self.is_open(Menu::Input) && self.session.input.current().is_none();
         if close || gone || self.session.locked {
             self.close();
+        }
+        if self.is_open(Menu::Clipboard) {
+            if !self.session.clipboard.enabled {
+                self.close();
+            }
+        } else {
+            // Nobody waits for them any more.
+            self.session.clipboard.shown.take();
         }
         if !self.session.access_shown && self.is_open(Menu::Access) {
             self.close();
@@ -179,6 +199,15 @@ impl Panel {
                 system_size(&self.session, self.unfolded.as_deref(), self.editing),
             ),
             Menu::Access => (self.access_at, a11y::menu_size(&self.session)),
+            Menu::Clipboard => {
+                // The button may only come with the menu, to the left of quick settings.
+                let [x, y, _, h] = self.system_at;
+                let at = self.clipboard_at.unwrap_or([x - 34.0, y, 34.0, h]);
+                (
+                    at,
+                    clipboard_menu::size(&self.session, &self.clipboard_shape),
+                )
+            }
             Menu::Input => (self.input_at, input_menu::size(&self.session)),
             Menu::Tray(id) => (
                 self.tray_at.get(&id).copied().unwrap_or_default(),
@@ -219,6 +248,7 @@ impl Panel {
     fn closed(&mut self, menu: Menu) {
         match menu {
             Menu::System => self.cmds.send(Cmd::QuickClosed),
+            Menu::Clipboard => self.cmds.send(Cmd::Clip(Request::Leave)),
             Menu::Tray(id) => {
                 self.unfold_tray(id, None);
                 self.cmds.send(Cmd::Tray(TrayAsk::Opened(id, 0, false)));
@@ -238,6 +268,14 @@ impl Panel {
         let say = |row: i32, open| self.cmds.send(Cmd::Tray(TrayAsk::Opened(id, row, open)));
         old[same..].iter().rev().for_each(|row| say(*row, false));
         new[same..].iter().for_each(|row| say(*row, true));
+    }
+
+    pub fn clipboard_moved(&mut self, at: [f32; 4]) {
+        self.clipboard_at = Some(at);
+    }
+
+    pub fn clipboard_pressed(&mut self, tx: &mut Tx) {
+        self.toggle(Menu::Clipboard, false, tx);
     }
 
     pub fn tray_open(&self, id: u64) -> bool {
@@ -319,10 +357,12 @@ impl Panel {
             Menu::Date => (DATE, date_menu),
             Menu::System => (QUICK, system_menu),
             Menu::Access => (*ACCESS, a11y::menu),
+            Menu::Clipboard => ("Clipboard", clipboard_menu::view),
             Menu::Input => (*KEYBOARD, input_menu::view),
             Menu::Tray(_) => ("Tray Icon Menu", tray_view::view),
         };
         (self.unfolded, self.day, self.editing) = (None, None, false);
+        self.clipboard_shape = Default::default();
         let keyboard = keyboard || self.held;
         let (at, size) = self.room(menu);
         self.size = size;
@@ -351,6 +391,7 @@ impl Panel {
             unfolded: None,
             editing: false,
             tray,
+            clip: Default::default(),
             shown: false,
             keyboard,
             sender: Some(sender),
@@ -391,6 +432,11 @@ pub fn poll(panel: &mut Panel, _: f64, tx: &mut Tx) -> bool {
                 panel.day = payload.parse().ok();
                 panel.fit();
             }
+            clipboard_menu::SHAPE => {
+                panel.clipboard_shape = clipboard_menu::Shape::read(payload);
+                panel.fit();
+            }
+            clipboard_menu::COPIED => tx.announce(COPIED_WORDS, LiveRegion::Polite),
             _ => {}
         }
     }
@@ -523,6 +569,7 @@ pub fn view(p: &Panel, cx: &mut Cx<Panel>) -> El {
                 .children(stop)
                 .children(access)
                 .children(input)
+                .children(clipboard_menu::button(p))
                 .child(system),
         )
 }
@@ -543,6 +590,8 @@ pub struct MenuState {
     pub editing: bool,
     /// The program in the tray whose menu this is.
     pub tray: Option<u64>,
+    /// What the clipboard's menu has of its own.
+    pub clip: clipboard_menu::Local,
     /// Not in the first frame, so that the menu moves in.
     pub shown: bool,
     /// It was opened with a key: its first control gets the keyboard.
@@ -567,6 +616,7 @@ fn events_needed(s: &Session, months: i32) -> Cmd {
 impl MenuState {
     fn set(&mut self, session: Arc<Session>) {
         self.session = session;
+        self.clip.follow(&self.session.clipboard);
         self.editing &= self.session.tiles.editable;
         notices::still_open(&self.session, &mut self.open_groups);
     }
@@ -859,7 +909,7 @@ pub fn system_menu(m: &MenuState, cx: &mut Cx<MenuState>) -> El {
     let content = content.directional_focus();
     m.unfolding(match menu {
         Some(_) => shell::dimmed_menu(36.0, shell::QUICK_PADDING, content),
-        None => shell::menu(36.0, shell::QUICK_PADDING, content),
+        None => shell::quick_settings_menu(36.0, shell::QUICK_PADDING, content),
     })
 }
 
@@ -1095,7 +1145,7 @@ pub fn date_menu(m: &MenuState, cx: &mut Cx<MenuState>) -> El {
         .child(notices::list(m))
         .child(line)
         .child(calendar(m));
-    m.unfolding(shell::menu(30.0, 6.0, content))
+    m.unfolding(shell::calendar_menu(30.0, 6.0, content))
 }
 
 fn calendar(m: &MenuState) -> El {

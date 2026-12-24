@@ -400,6 +400,7 @@ pub fn candidates(p: &Picker, _: &mut Cx<Picker>) -> El {
             p.size = (width, height);
             p.follow();
         });
+    card = shell::behind(card, shell::glass().candidates);
     for text in [preedit, hint].into_iter().flatten() {
         card = card.child(shell::line(text, shell::body()));
     }

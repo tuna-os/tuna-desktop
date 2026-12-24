@@ -9,8 +9,8 @@ shortcuts. "Missing" is against `tuna-shell-gtk`.
 | Quick settings | Sound with its inputs and outputs and the sound when the volume changes, microphone, brightness, keyboard backlight, networks, mobile networks, Bluetooth, airplane mode, power mode, printers, window layouts, updates, Dark Style, Night Light, Do Not Disturb, Caffeine, screenshot, Tuna Settings, lock, power menu; the user's own order and hidden toggles, with [their editor](#quick-settings) | Auto Rotate |
 | Calendar | Month in the user's language and week order, with week numbers for who wants them (`show-weekdate`), pick a day, its events, world clocks, weather; notifications grouped per app, with pictures, markup and links, Clear; media players with cover art | |
 | Banners | Text with markup and links, picture, actions, inline reply, expand, close, sound, per-app settings; critical ones stay, and one waits for a user who is away; Super+N opens it and goes to it; [the shell's own](#what-the-shell-tells) for windows, drives and login pages | |
-| Search | Installed apps, ranked as the GTK shell does; search providers in GNOME's order and with its settings, which include the calculator and Settings | Results of extensions |
-| Dash | Pinned and running apps, running dots, Show Apps, menus, names, dragging to pin, move and unpin; as a [dock](#dock) | Uninstall and store pages in menus |
+| Search | Installed apps, ranked as the GTK shell does, by some of their letters too with `org.tuna.shell.search fuzzy-app-search`; search providers in GNOME's order and with its settings, which include the calculator and Settings | Results of extensions |
+| Dash | Pinned and running apps, running dots, Show Apps, menus, names, dragging to pin, move and unpin; as a [dock](#dock); [store pages and Uninstall](#apps-from-the-store) for Flatpak apps | |
 | App grid | Pages by wheel, keys, arrows and dots, and that follow fingers on a touchpad; folders; menus; dragging to move, with the others moving aside, to make and fill folders, and to the dash | Swiping pages on a touch screen, dropping on another monitor |
 | Window previews | Icon, title and close button, which fade in; keyboard navigation | |
 | Alt+Tab | Apps with a list of their windows, the windows of one app, or single windows; previews; arrow keys | Choosing with the pointer, as in the GTK shell |
@@ -18,7 +18,8 @@ shortcuts. "Missing" is against `tuna-shell-gtk`.
 | Window menu | All of its rows | |
 | Dialogs | Log out, restart and power off, Run a Command with Tab completion, where `r` or `restart` starts the shell again, each window that doesn't answer, keep display changes, which audio device was plugged in, the welcome with GNOME's tour | |
 | Shortcuts | GNOME's for windows, workspaces, the overview, volume, brightness (of all monitors or the one with the pointer), switching monitors (Super+P) and screenshots; the magnifier and its zoom; those of other programs; the list of all of them (Super+?); the choice of parts with Ctrl+Alt+Tab | The coding agent |
-| Screenshots | An area, a monitor or a window, with GNOME's keys; the whole screen or the focused window at once; only to the clipboard where saving is forbidden | [Recording](#screenshots), Open in Gradia; the pointer in a picture, as in the GTK shell |
+| Screenshots | An area, a monitor or a window, with GNOME's keys; the whole screen or the focused window at once; only to the clipboard where saving is forbidden; Open in Gradia and Extract Text on the notification, with `org.tuna.shell.screenshot gradia-integration` and Gradia installed | [Recording](#screenshots); the pointer in a picture, as in the GTK shell |
+| Clipboard | [What was copied before](#clipboard), with search, a page to change a text, and masked secrets | |
 | Input source switcher | Super+Space and Shift+Super+Space, with each source's short name | |
 | Input methods | IBus engines as sources, candidates with paging, at the text cursor | Engine settings |
 | On-screen keyboard | GNOME's layouts, shift and its lock, more characters, emoji, input sources, the edge swipe | On the lock screen, the arrow of its popups, word suggestions |
@@ -66,6 +67,39 @@ from windows as the compositor reports them and comes back when the pointer push
   `preferred-monitor-by-connector`).
 - The click actions that show an app's windows in the GTK shell's popup open the overview.
 
+## Blur
+
+`org.tuna.shell.blur` with the rules of the GTK shell (`crates/shell-gtk/src/blur_state.rs`,
+`runa/src/blur.rs`). The compositor blurs what is behind the parts of a surface that ask for it over
+`ext-background-effect-v1`; Runa only makes them translucent (`adw::shell::Glass`). So the bar, the
+dash and dock, quick settings, menus, banners, dialogs, the switcher, the on-screen display and
+the on-screen keyboard are glass, each with the setting it has in the GTK shell. Menus are `xdg_popup`s,
+which need `rune-popup-blur.patch`.
+
+Runa says in its log what it blurs when that changes, and when a dock that hides itself shows, in the
+GTK shell's words after its own name.
+
+## Clipboard
+
+`org.tuna.shell.clipboard` turns the history on, and Super+Shift+V or the button in the top bar opens
+it. The compositor keeps it (`crates/compositor/src/clipboard_history.rs`,
+[the design](../../design/clipboard-history.md)), and with it the rules: a copy that is marked as
+secret is masked, goes after five minutes or when the screen locks, and no other program gets it.
+Runa has the text of a secret only while the menu that asked for it is open
+(`runa/src/clipboard.rs`), and never in the session that the other surfaces see.
+
+An app that isn't in `org.tuna.shell.launcher clipboard-history-allowed-clients` is asked about once
+(`runa/src/permits.rs`). A question goes away when the screen locks.
+
+## Apps from the store
+
+With `org.tuna.shell.app-menu flatpak-store-pages` the menu of a Flatpak app has App Details, which
+opens the store (`store-app-id`), and Uninstall…, which asks what is to become of the app's data
+(`runa/src/removal.rs`). An app that is installed twice is left to the store.
+
+`runa/defaults` checks this, the clipboard, blur and the dock in a session, with a stand-in for
+`flatpak`.
+
 ## Accessibility
 
 - Every surface is a window with a name on the accessibility bus, and the one that has the keyboard
@@ -84,7 +118,7 @@ from windows as the compositor reports them and comes back when the pointer push
   grows. Without `enable-animations` nothing moves. All of it is `adw::shell::Look`, and follows the settings at once. The weight and slant of
   `font-name` aren't followed, which the GTK shell does.
 
-Also missing across all surfaces: blur, and a mirrored layout for languages written from the right.
+Also missing across all surfaces: a mirrored layout for languages written from the right.
 
 ## Languages
 
@@ -162,7 +196,9 @@ Who may call `org.gnome.Shell` is the GTK shell's own list, in the same file
 | `org.gnome.Shell.Brightness` (dimming when idle) | The same code as the GTK shell |
 | `org.gnome.Shell.Wacom.PadOsd` | Missing |
 | `org.kde.StatusNotifierWatcher` | The same code as the GTK shell, while the tray is on |
-| `com.canonical.Unity.LauncherEntry`, IBus panel, extensions, Compass's windows | Missing |
+| `org.tunaos.compass.Shell.Windows` (Compass's windows) | The same code as the GTK shell: the apps of `org.tuna.shell.launcher list-windows-allowed-clients` get the list, others are asked about once |
+| `org.tuna.Shell.ClipboardHistory1` | The compositor's, with either shell. Runa asks the user once for each app |
+| `com.canonical.Unity.LauncherEntry`, IBus panel, extensions | Missing |
 | `org.gtk.MountOperationHandler` | Missing. It asks for passwords |
 | `org.gnome.ScreenSaver` | Missing. It locks the session |
 | `org.gnome.Shell.Screencast`, the portal for the camera and microphone switches | Missing. They are about consent to capture |

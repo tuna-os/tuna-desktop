@@ -341,6 +341,15 @@ impl Services {
         }
     }
 
+    /// Whether the power profile is the one that saves power.
+    pub fn power_saver(&self) -> bool {
+        let state = self.state.borrow();
+        state
+            .power
+            .as_ref()
+            .is_some_and(|p| p.profile == "power-saver")
+    }
+
     /// The toggles for what this computer has, in GNOME's order.
     pub fn quick(&self, printers: Option<Quick>) -> Vec<Quick> {
         let state = &*self.state.borrow();

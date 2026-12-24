@@ -317,7 +317,7 @@ impl Dash {
 /// Adds a menu, dragging and a name to an item.
 pub fn item(tile: El, id: &str, name: &str, at: usize, d: &Dash) -> El {
     let app = id.to_owned();
-    let mut tile = tile;
+    let mut tile = grid::greyed(tile, &d.session, id);
     if d.drag
         .held
         .as_ref()
