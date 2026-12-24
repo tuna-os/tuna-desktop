@@ -167,7 +167,7 @@ Scope and remaining differences from GNOME 51:
 - The installed-package run proves only the focus gates. It keeps its original shell for G-INSTALLED-STABLE, so it skips the restart gate.
 - A paired GNOME 51 comparison of the menu, top bar focus and reduced motion exists (`scripts/lib/vm_a11y_prefs.py`, [vm-lifecycle.md](vm-lifecycle.md)). It runs in the native reference legs, on main and not on pull requests, and is report-only. No main run has recorded a result yet, so nothing here is measured against GNOME by it. Its motion part is expected to be inconclusive there, because GNOME Shell inhibits animations without hardware rendering. Hardware sessions are still missing.
 - Text size across the shell's dialogs is not yet verified ([#351](https://github.com/tuna-os/tuna-desktop/issues/351)): G-SETTINGS-FONT proves only the panel.
-- `show-status-shapes` on the shell's switches is not implemented. It is shell behaviour, not only the toolkit's: GNOME Shell's own popup menu switch reads it ([`popupMenu.js` `_updateIconOpacity`](https://github.com/GNOME/gnome-shell/blob/51.0/js/ui/popupMenu.js)).
+- `show-status-shapes` covers the switches in the shell's menus only ([below](#status-shapes-on-menu-switches-351)).
 - Always-visible scrollbars in the shell's surfaces are not yet verified.
 - High contrast covers the surfaces listed in the next section only.
 - GNOME Shell's own St chrome does not read `keyboard-focus-visible-timeout`: a focused GNOME panel button stays lit for as long as it has key focus. Tuna's shell is GTK and applies the key, so with the default its panel indication clears after three seconds while focus stays. This is a known difference, not a GNOME behaviour.
@@ -192,6 +192,14 @@ Differences from GNOME 51:
 Tests: `high_contrast_rules_follow_the_key_live`, `high_contrast_rules_load_at_start_up` and `high_contrast_stays_off_without_the_schema_or_its_key` cover the switch. `high_contrast_restyles_shell_surfaces_and_back` (`crates/shell-gtk/tests/high_contrast.rs`) runs under Xvfb: the file parses without errors, and the drawn pixels of a panel button, a menu, a toggle, a card, a banner and a dialog change and return while their sizes stay.
 
 **G-A11Y-HIGH-CONTRAST** runs in the nested shell, in the full journey and with `--a11y-focus-only`, not in the installed-package run. A real click opens quick settings and Alt+F2 opens Run a Command. For each, the gate takes a frame with the key off, on and off again without a shell restart. Inside the accessible tree's rectangles, the Settings and Lock Screen buttons must gain an outline on a darker menu, the dialog's hint must gain contrast on a darker card, and both must return to their first look (`scripts/lib/tuna-high-contrast-check.py`). Only those rectangles are read, so the clock does not count. The other covered surfaces rest on the stylesheet and the tests above.
+
+## Status shapes on menu switches (#351)
+
+GNOME Shell 51's popup menu switch shows its on or off shape while `org.gnome.desktop.a11y.interface show-status-shapes` is on, and none while it is off ([`popupMenu.js`, `Switch._updateIconOpacity`](https://github.com/GNOME/gnome-shell/blob/51.0/js/ui/popupMenu.js)). GtkSwitch already draws both shapes, under its handle, and shows them by `gtk-show-status-shapes`. GTK 4.22 takes that setting from the GNOME key on Wayland; GTK 4.14 does not. So `status_shapes.rs` draws nothing of its own: it sets the opacity of GtkSwitch's two images from the key, at start-up and live. A host without the schema or the key is left to GTK. The switch's size, accessible role, name and checked state do not change.
+
+Covered: the switch row of an extension's menu and the Auto Brightness switch. The Extensions window and extension settings windows are applications and are left to GTK.
+
+Tests: `status_shapes_follow_the_key_live`, `status_shapes_are_read_at_start_up` and `status_shapes_are_left_to_gtk_without_the_schema_or_its_key` cover the key. `status_shapes_appear_on_shell_menu_switches_and_go` (`crates/shell-gtk/tests/status_shapes.rs`) runs under Xvfb, with High Contrast off and on: on the production extension menu row, and on a switch set up as Auto Brightness's, the on and off states gain different shapes in the half the handle leaves free, the key off again restores every pixel, and the size stays. No paired GNOME 51 comparison has been made.
 
 ## On-screen keyboard (#349)
 

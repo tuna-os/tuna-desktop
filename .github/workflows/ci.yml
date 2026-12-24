@@ -457,6 +457,8 @@ jobs:
       - id: test-strategy
         run: scripts/tuna-test-strategy --test-list test-list.txt --report test-strategy-report.md
       - run: python3 scripts/lib/victory-signal-tests.py
+      # G-SWIPE-GNOME51's frame check (P-IN-02).
+      - run: python3 scripts/lib/tuna-swipe-frames-tests.py
       - uses: actions/upload-artifact@v7.0.2
         if: ${{ !cancelled() && steps.test-strategy.outcome != 'skipped' }}
         with:
@@ -2497,6 +2499,14 @@ jobs:
         run: |
           cargo test --locked -p tuna-shell-gtk --test high_contrast --no-run
           env -u WAYLAND_DISPLAY -u WAYLAND_SOCKET dbus-run-session -- xvfb-run -a env GDK_BACKEND=x11 TUNA_REQUIRE_DISPLAY=1 cargo test --locked -p tuna-shell-gtk --test high_contrast -- --test-threads=1 --nocapture
+      # Status shapes (P-A11Y-05, #351): show-status-shapes puts the on and
+      # off shapes on the shell's menu switches and takes them away again,
+      # read from the pixels of real GTK widgets without resizing them.
+      - name: Prove status shapes on the shell's menu switches
+        if: matrix.shard == 1
+        run: |
+          cargo test --locked -p tuna-shell-gtk --test status_shapes --no-run
+          env -u WAYLAND_DISPLAY -u WAYLAND_SOCKET dbus-run-session -- xvfb-run -a env GDK_BACKEND=x11 TUNA_REQUIRE_DISPLAY=1 cargo test --locked -p tuna-shell-gtk --test status_shapes -- --test-threads=1 --nocapture
       # Multi-step, fingerprint and smart-card lock authentication (#366,
       # P-LK-02): the nested session with a pam_wrapper password + OTP stack,
       # a mock fprintd on a private system bus and an emulated pam_sss and
