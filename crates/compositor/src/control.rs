@@ -43,6 +43,7 @@ use tuna_shell_control::{
     ProtocolVersion, ResizePopup, StateOp, SwitcherAction, WorkspaceInfo, CURRENT_VERSION,
     FEATURES_MINOR,
 };
+use zeroize::Zeroize;
 
 use crate::lockdown::{LockdownPolicy, RestrictedAction};
 use crate::osk::InputPanel;
@@ -102,14 +103,6 @@ pub struct ControlConn {
 /// Bytes read from a control socket at a time.
 const READ_CHUNK: usize = 8192;
 
-/// Overwrite bytes that may have held a password, in a way the compiler keeps.
-fn wipe(bytes: &mut [u8]) {
-    for byte in bytes {
-        // SAFETY: `byte` is an exclusive reference to one valid byte.
-        unsafe { std::ptr::write_volatile(byte, 0) };
-    }
-}
-
 impl ControlConn {
     /// Wrap a connected stream and put it in nonblocking mode.
     pub fn new(stream: UnixStream) -> Result<Self, ControlError> {
@@ -132,7 +125,7 @@ impl ControlConn {
                 let message = decode_frame(&self.rbuf[..total]).map_err(ControlError::Decode);
                 let len = self.rbuf.len();
                 self.rbuf.copy_within(total.., 0);
-                wipe(&mut self.rbuf[len - total..]);
+                self.rbuf[len - total..].zeroize();
                 self.rbuf.truncate(len - total);
                 return message;
             }
@@ -149,7 +142,7 @@ impl ControlConn {
                 }
                 Ok(n) => {
                     self.buffer(&chunk[..n]);
-                    wipe(&mut chunk[..n]);
+                    chunk[..n].zeroize();
                 }
                 Err(e) => return Err(ControlError::from(e)),
             }
@@ -163,7 +156,7 @@ impl ControlConn {
         if len > self.rbuf.capacity() {
             let mut grown = Vec::with_capacity(len.next_power_of_two());
             grown.extend_from_slice(&self.rbuf);
-            wipe(&mut self.rbuf);
+            self.rbuf.as_mut_slice().zeroize();
             self.rbuf = grown;
         }
         self.rbuf.extend_from_slice(bytes);
