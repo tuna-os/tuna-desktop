@@ -65,14 +65,18 @@ pub const SETTINGS_SCHEMAS: &[&str] = &[
     "org.gnome.shell.window-switcher",
 ];
 
-/// Keys inside an allowed schema that are the desktop's own bookkeeping,
-/// not preferences: one-time migration flags, lists the shell writes for
-/// itself and history. Readable, never written by an agent.
+/// Keys inside an allowed schema that are not an agent's to change: the
+/// desktop's own bookkeeping (one-time migration flags, lists the shell
+/// writes for itself, history), and switches that let other programs
+/// control the desktop, which only the user turns on. Readable, never
+/// written by an agent.
 pub const READ_ONLY_KEYS: &[(&str, &str)] = &[
     ("org.tuna.shell.audio-devices", "migrated"),
     ("org.tuna.shell.audio-devices", "available-output-names"),
     ("org.tuna.shell.audio-devices", "available-input-names"),
     ("org.tuna.shell.caffeine", "migrated"),
+    // Opens the strip to scripts over D-Bus (#2014): the user's switch.
+    ("org.tuna.shell.strip", "scripting"),
     ("org.tuna.shell.wm", "previous-layout-mode"),
     ("org.tuna.shell.wm", "last-selected-layout-mode"),
     ("org.tuna.shell.wm", "scrolling-tour-offer"),
@@ -193,6 +197,13 @@ mod tests {
         assert!(!schema_allowed("ca.desrt.dconf-editor.Settings"));
         assert!(!schema_allowed(""));
         assert!(!schema_allowed("org.tuna.shell.blur "));
+    }
+
+    #[test]
+    fn strip_scripting_is_readable_but_never_writable() {
+        assert!(schema_allowed("org.tuna.shell.strip"));
+        assert!(!key_writable("org.tuna.shell.strip", "scripting"));
+        assert!(key_writable("org.tuna.shell.strip", "gaps"));
     }
 
     #[test]

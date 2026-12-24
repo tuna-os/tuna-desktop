@@ -333,11 +333,14 @@ OWNED_PROOFS = [
     "tuna-media-completion-proof", "lib/tuna-sound-consumers-proof.py", "tuna-shell-memory-profile",
 ]
 # dbus-run-session stays only where something else owns every process:
-# inside a podman container, or under auth_proof_process.bounded_command's
-# subreaper retirement, or in workflow-owned CI tooling.
+# inside a podman or docker container (deb-clean-install-tests.py names the
+# call check-deb-clean-install makes there, on stand-in tools), or under
+# auth_proof_process.bounded_command's subreaper retirement, or in
+# workflow-owned CI tooling.
 DBUS_RUN_SESSION_ALLOWED = {
     "tuna-niri-compare", "tuna-niri-reference", "tuna-gnome-wayland-info",
     "tuna-auth-no-replay-gtk-proof", "gtk-atspi-root-proof",
+    "check-deb-clean-install", "deb-clean-install-tests.py",
 }
 
 

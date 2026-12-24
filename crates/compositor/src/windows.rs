@@ -16097,9 +16097,12 @@ impl WindowManager {
         true
     }
 
-    /// Carry out a control-protocol strip action (#2014). A navigation
-    /// under way ends first, as with any other chord. False when no strip
-    /// column has the focus.
+    /// Carry out a strip action of the control protocol or of
+    /// `org.tuna.Shell.Strip` (#2014). A navigation or a pointer drag
+    /// under way ends first, as with any other chord. Whether the action
+    /// changed the focus, the order of the columns or a width: false at
+    /// the strip's end, for the width a column has already, and when no
+    /// strip column has the focus.
     pub fn strip_action(
         &mut self,
         state: &mut State,
@@ -16113,26 +16116,22 @@ impl WindowManager {
         {
             return false;
         }
+        self.cancel_strip_pointer(state);
+        let before = (self.strip_layout_info(state), self.model.focused());
+        // These also answer true where they had nothing to do.
         match action {
-            StripAction::FocusColumnLeft | StripAction::FocusColumnRight => {
-                let step = if action == StripAction::FocusColumnLeft {
-                    -1
-                } else {
-                    1
-                };
-                self.cancel_strip_pointer(state);
-                let moved = self.focus_neighbor_in_strip(state, step);
-                // No Super release follows to focus the selection.
-                self.commit_strip_preview(state);
-                moved
-            }
+            StripAction::FocusColumnLeft => self.focus_neighbor_in_strip(state, -1),
+            StripAction::FocusColumnRight => self.focus_neighbor_in_strip(state, 1),
             StripAction::MoveColumnLeft => self.move_focused_in_strip(state, -1),
             StripAction::MoveColumnRight => self.move_focused_in_strip(state, 1),
             StripAction::SetColumnWidth { width } => {
                 let width = i32::try_from(width).unwrap_or(i32::MAX);
                 self.set_column_width(state, |_| width)
             }
-        }
+        };
+        // No Super release follows to focus the selection.
+        self.commit_strip_preview(state);
+        (self.strip_layout_info(state), self.model.focused()) != before
     }
 
     /// The active workspace's strip for the control protocol: `None`

@@ -211,6 +211,7 @@ mod st_corner;
 pub mod startup;
 pub mod state;
 mod state_snapshot;
+pub(crate) mod strip_dbus;
 pub mod strip_swipe;
 pub mod strip_view;
 pub mod supervise;

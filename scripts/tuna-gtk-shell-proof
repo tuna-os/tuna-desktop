@@ -982,6 +982,11 @@
 #   G-SCROLL-DIALOG  GTK dialogs float over their parent in the strip
 #   G-SCROLL-SETTING org.tuna.shell.wm layout-mode moves the session live;
 #                    Super+Shift+T and the Window Layout tile write it
+#   G-SCROLL-SCRIPTING org.tuna.Shell.Strip on the session bus is refused
+#                    until org.tuna.shell.strip scripting is on, then
+#                    focuses, moves and resizes columns and reads the
+#                    layout, answering false when nothing changed (#2014)
+#   G-SCROLL-SCRIPTING-LOCKED it answers Locked on the lock screen
 #   G-QS-WINDOW-LAYOUT the Window Layout tile's menu picks Mosaic and
 #                    opens its settings page (#2017), and pressing
 #                    the tile switches between Windowed and the last

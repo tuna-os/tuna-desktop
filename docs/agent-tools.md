@@ -110,6 +110,8 @@ prompt for MCP tools is the second gate.
   screen locking; the user changes these in Settings.
 - **Bookkeeping keys** inside allowed schemas (`migrated` flags, lists the
   shell writes for itself, command history): readable, not writable.
+- **`org.tuna.shell.strip scripting`**, which lets programs drive the
+  scrolling layout over D-Bus: readable, not writable; the user turns it on.
 - **Values of the wrong type or out of range**: the value is parsed as a
   GVariant of the key's type and checked with the schema's range, enum or
   flags (`g_settings_schema_key_range_check`); the error lists what is
