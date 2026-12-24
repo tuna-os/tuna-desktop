@@ -69,6 +69,10 @@ read these secrets because it is the user's own trusted screen reader,
 exactly as in Mutter; they are not broadcast to other bus listeners, logged,
 or delivered to session surfaces.
 
+`org.freedesktop.a11y.PointerLocator` (mouse review) admits the same owner.
+While locked, `QueryPointer` describes the lock surface or nothing, never a
+session window beneath it.
+
 ### Unlock focus and held-key quarantine (#939)
 
 The authoritative compositor unlock transition calls

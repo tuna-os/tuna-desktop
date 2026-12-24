@@ -9,6 +9,9 @@ use std::sync::{mpsc, Arc, Mutex};
 use std::time::{Duration, Instant};
 use zbus::{fdo, interface, message::Header, Connection};
 
+mod pointer;
+pub use pointer::Under;
+
 pub const NAME: &str = "org.freedesktop.a11y.Manager";
 const PATH: &str = "/org/freedesktop/a11y/Manager";
 const INTERFACE: &str = "org.freedesktop.a11y.KeyboardMonitor";
@@ -64,6 +67,7 @@ struct Inner {
     last_custom: Option<(u32, Instant)>,
     passed_custom: HashSet<u16>,
     revoked: HashSet<String>,
+    locator: pointer::Locator,
 }
 impl Inner {
     fn invalidate(&mut self) {
@@ -77,6 +81,7 @@ impl Inner {
         self.custom.clear();
         self.last_custom = None;
         self.passed_custom.clear();
+        self.locator.cancel();
         // Held grabbed releases remain suppressed until physically released.
     }
     fn request_reset(&mut self) {
@@ -131,10 +136,12 @@ impl Inner {
 pub(crate) struct Event {
     epoch: u64,
     owner: String,
-    /// `None` stops the emitter.
+    /// `None` stops the emitter, unless the pointer moved.
     key: Option<Key>,
     lifetime: u64,
     custom_modifier: bool,
+    /// Send `PointerPositionChanged` instead of a key.
+    pointer_moved: bool,
 }
 #[derive(Clone)]
 pub struct Monitor {
@@ -172,6 +179,7 @@ impl Monitor {
             last_custom: None,
             passed_custom: HashSet::new(),
             revoked: HashSet::new(),
+            locator: Default::default(),
         }));
         let (events, incoming) = mpsc::sync_channel::<Event>(256);
         let monitor = Self { inner, events };
@@ -226,12 +234,17 @@ impl Monitor {
             key: None,
             lifetime: 0,
             custom_modifier: false,
+            pointer_moved: false,
         });
     }
     /// Snapshot mirror only: lock does not change trusted AT delivery or grabs.
     /// Ordinary isolation (including unlock hold quarantine) runs after AT.
     pub fn set_locked(&self, locked: bool) {
         let mut inner = self.inner.lock().unwrap();
+        // Nothing beneath the lock is described, even before the next frame.
+        if locked && !inner.locked {
+            inner.locator.forget_surface();
+        }
         inner.locked = locked;
     }
     /// Pure local seat decision; no credential lookup or D-Bus roundtrip.
@@ -306,6 +319,7 @@ impl Monitor {
                 key: Some(key),
                 lifetime: inner.lifetime,
                 custom_modifier: custom,
+                pointer_moved: false,
             };
             if self.events.try_send(event).is_err() {
                 // Losing a press/release can strand Orca modifiers. Fail closed
@@ -337,6 +351,7 @@ impl Monitor {
                     key: None,
                     lifetime: 0,
                     custom_modifier: false,
+                    pointer_moved: false,
                 });
             }
             inner.revoked.insert(old.to_owned());
@@ -404,7 +419,11 @@ impl Monitor {
             // built connection starts listening in the background, and an
             // AT calling on NameOwnerChanged could otherwise arrive first
             // and never be answered (zbus `Connection::object_server`).
-            let exported = zbus::block_on(conn.object_server().at(PATH, self.clone()));
+            let exported = zbus::block_on(async {
+                let server = conn.object_server();
+                server.at(PATH, self.clone()).await?;
+                server.at(PATH, pointer::PointerLocator(self.clone())).await
+            });
             if let Err(error) = exported {
                 let _ = zbus::block_on(conn.close());
                 return Err(error);
@@ -440,6 +459,14 @@ impl Monitor {
                         .map_err(|_| mpsc::RecvTimeoutError::Disconnected)
                 };
                 match next {
+                    Ok(event) if event.pointer_moved => {
+                        if self.pointer_event_current(&event) {
+                            if let Err(error) = pointer::emit_moved(&conn, &event.owner) {
+                                delivery = Err(error);
+                                break;
+                            }
+                        }
+                    }
                     Ok(event) if event.key.is_none() => break,
                     Ok(event) => {
                         if let Err(error) =
@@ -703,6 +730,7 @@ pub(crate) mod tests {
             last_custom: None,
             passed_custom: HashSet::new(),
             revoked: HashSet::new(),
+            locator: Default::default(),
         };
         (
             Monitor {
