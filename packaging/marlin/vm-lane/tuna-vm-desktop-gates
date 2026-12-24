@@ -217,6 +217,9 @@ NOTIFY_LOCK_RUN = pathlib.Path("/run")
 # V-NOTIFY-APP: its own four apps. Their bodies are long enough to wrap.
 NOTIFY_APP_ROLES = {"plain": None, "quiet": ("show-banners", "false"), "off": ("enable", "false"),
                     "forced": ("force-expanded", "true")}
+# V-NOTIFY-PERSIST: V-NOTIFY-APP's apps, and a record of the user's values
+# that V-RESTART's reboot keeps.
+NOTIFY_PERSIST_DIR = pathlib.Path("/var/lib")
 NOTIFY_APP_BODY = re.compile(r"[A-Za-z0-9][A-Za-z0-9 ._-]{0,191}")
 # J-SEARCH-COMPOSE-*: the providers, by desktop id in alphabetical order.
 # `zlate` heads sort-order; `shadow` is a second .ini for burst's desktop id;
@@ -1992,16 +1995,22 @@ def notify_app(action, key, *args):
     return notify_lock(action, key, *args, kind="app")
 
 
+def notify_persist(action, key, *args):
+    """V-NOTIFY-PERSIST's four apps: V-NOTIFY-APP's, kept over a reboot."""
+    return notify_lock(action, key, *args, kind="persist")
+
+
 def notify_lock(action, key, *args, kind="lock"):
     """V-NOTIFY-LOCK's four apps, each with its own lock-screen policy (or
-    V-NOTIFY-APP's), and their notifications through the real Notify call.
+    V-NOTIFY-APP's, or V-NOTIFY-PERSIST's), and their notifications through the real Notify call.
     `stop` undoes it all."""
     roles, unnamed, body_text, actions = {
         # Listed, the names that must be nowhere would label the app grid.
         "lock": (NOTIFY_LOCK_ROLES, ("hidden", "off"), TEXT, "[]"),
         "app": (NOTIFY_APP_ROLES, ("off",), NOTIFY_APP_BODY, "['reply', 'Reply']"),
+        "persist": (NOTIFY_APP_ROLES, ("off",), NOTIFY_APP_BODY, "['reply', 'Reply']"),
     }[kind]
-    saved = NOTIFY_LOCK_RUN / f"tuna-vm-notify-{kind}-{key}.json"
+    saved = (NOTIFY_PERSIST_DIR if kind == "persist" else NOTIFY_LOCK_RUN) / f"tuna-vm-notify-{kind}-{key}.json"
     ids = {role: f"tuna-vm-gates-{key}-{kind}-{role}" for role in roles}
     names = {role: f"Tuna VM {kind.title()} {role.title()} {key[:8]}" for role in roles}
     entries = {role: APPS_DIR / f"{ident}.desktop" for role, ident in ids.items()}
@@ -2057,6 +2066,12 @@ def notify_lock(action, key, *args, kind="lock"):
         state["sent"] = sorted({*state["sent"], ident})
         saved.write_text(json.dumps(state))
         return {"id": ident}
+    if action == "observe" and kind == "persist" and not args:
+        if not saved.exists():
+            raise RuntimeError("the lock notification fixtures were not started")
+        return {"boot_id": pathlib.Path("/proc/sys/kernel/random/boot_id").read_text().strip(),
+                "settings": {role: {name: setting("get", paths[role], name)
+                                    for name in ("enable", "show-banners", "force-expanded")} for role in roles}}
     if action == "enable" and kind == "app" and len(args) == 2 and args[0] == "plain" and args[1] in ("true", "false"):
         if not saved.exists():
             raise RuntimeError("the lock notification fixtures were not started")
@@ -3810,6 +3825,8 @@ def main():
         result = notify_lock(args[0], nonce(args[1]), *args[2:])
     elif action == "gates-notify-app":
         result = notify_app(args[0], nonce(args[1]), *args[2:])
+    elif action == "gates-notify-persist":
+        result = notify_persist(args[0], nonce(args[1]), *args[2:])
     elif action == "gates-banners":
         result = banners(*args)
     elif action == "gates-portal":
