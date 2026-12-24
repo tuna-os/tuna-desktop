@@ -66,6 +66,9 @@ Share of visibly different pixels, at 1280×800 and scale 1, drawn with Mesa's s
 | days-beside-week-numbers | – | 1.1 | 1.9 |
 | own-quick-settings | – | 2.7 | 4.0 |
 | quick-settings-editor | – | 6.3 | 8.7 |
+| clipboard | – | 4.2 | 6.0 |
+| store-pages | – | 2.7 | 4.0 |
+| uninstall | – | 5.2 | 7.3 |
 
 "First" for quick settings, search, the app grid and the switcher also includes a wrong crop,
 broken search and a different choice of apps, not only looks.

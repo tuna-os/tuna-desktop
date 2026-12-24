@@ -81,10 +81,18 @@ class SystemBus:
         (self.dir / "weather.json").write_text(json.dumps({
             "state": "forecast", "location": "Lisbon", "forecasts": [
                 {"in_minutes": 95 + 60 * n, "icon": "weather-clear-symbolic", "temp": 21.4 - n} for n in range(6)]}))
+        # A Flatpak installation, and a `flatpak` that knows what is in it.
+        self.flatpaks = self.dir / "flatpak/exports/share/applications"
+        self.flatpaks.mkdir(parents=True)
+        flatpak = self.dir / "bin/flatpak"
+        flatpak.parent.mkdir()
+        flatpak.write_text('#!/bin/sh\n[ "$1 $2" = "info --user" ]\n')
+        flatpak.chmod(0o755)
         self.env = {
+            "PATH": f"{flatpak.parent}:{os.environ['PATH']}",
             "DBUS_SYSTEM_BUS_ADDRESS": daemon.stdout.readline().strip(),
             "TUNA_STUB_SERVICES": "polkit",
-            "XDG_DATA_DIRS": f"{self.notices}/share:{os.environ.get('XDG_DATA_DIRS') or '/usr/local/share:/usr/share'}",
+            "XDG_DATA_DIRS": f"{self.notices}/share:{self.dir}/flatpak/exports/share:{os.environ.get('XDG_DATA_DIRS') or '/usr/local/share:/usr/share'}",
             "GVFS_MONITOR_DIR": str(self.notices / "monitors"),
             "TUNA_STUB_POLKIT_LOG": str(self.dir / "polkit"),
             "TUNA_POLKIT_HELPER": str(ROOT / "scripts/lib/tuna-polkit-helper-stub.py"),
@@ -285,6 +293,7 @@ class Capture:
         self.dock()
         self.own_notices()
         self.clipboard()
+        self.store_pages()
         self.questions()
         self.key("super+l")
         self.until("locked", lambda s: s["locked"])
@@ -599,6 +608,41 @@ time.sleep(60)
         client.terminate()
         client.wait()
         self.run("gsettings", "reset", schema, "enabled")
+        time.sleep(1)
+
+    def store_pages(self):
+        """A Flatpak app's menu, and the question before it is uninstalled."""
+        app = self.bus.flatpaks / "org.tuna.Draw.desktop"
+        app.write_text("[Desktop Entry]\nName=Draw\nType=Application\nExec=/bin/true\n"
+                       "Icon=application-x-executable\n")
+        store = self.session.dir / "home/.local/share/applications/org.tuna.Store.desktop"
+        store.write_text("[Desktop Entry]\nName=Store\nType=Application\nExec=/bin/true\n")
+        menu, shell = "org.tuna.shell.app-menu", ("org.gnome.shell", "favorite-apps")
+        self.run("gsettings", "set", menu, "flatpak-store-pages", "true")
+        self.run("gsettings", "set", menu, "store-app-id", "org.tuna.Store")
+        self.run("gsettings", "set", *shell, "['org.tuna.Draw.desktop']")
+        time.sleep(3)
+        self.key("super")
+        self.overview(True)
+        time.sleep(1)
+        x, y, _, h = self.layer("tuna-shell-dash")
+        self.run("xdotool", "mousemove", str(x + 48), str(y + h // 2), "click", "3")
+        # Uninstall is the last row, close above the dash.
+        time.sleep(1)
+        self.run("xdotool", "mousemove", str(x - 17), str(y + h // 2 - 70))
+        self.shot("91-store-pages")
+        self.run("xdotool", "click", "1")
+        self.park()
+        self.shot("92-uninstall", 1.5)
+        # The first one is the overview's.
+        self.key("Escape")
+        self.overview(False)
+        self.key("Escape")
+        time.sleep(0.6)
+        app.unlink()
+        store.unlink()
+        self.run("gsettings", "reset-recursively", menu)
+        self.run("gsettings", "set", *next(s for s in SETTINGS if s[:2] == shell))
         time.sleep(1)
 
     def drive(self, method, *args):

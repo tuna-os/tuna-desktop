@@ -68,7 +68,7 @@ use crate::tiles::{self, Tiles};
 use crate::tray::Tray;
 use crate::window_attention::WindowAttention;
 use crate::words::{ntr, ptr, ptrs, tr, tr_or, trs};
-use crate::{attention, bus_names, captive_portal, keybindings, tray_switch};
+use crate::{attention, bus_names, captive_portal, gradia, keybindings, tray_switch};
 
 /// `osdWindow.HIDE_TIMEOUT` of GNOME Shell 51, and the workspace popup's `DISPLAY_TIMEOUT`.
 const OSD_TIMEOUT: Duration = Duration::from_millis(1500);
@@ -148,6 +148,7 @@ struct Core {
     shell: Option<gio::Settings>,
     /// The user's own order of quick settings.
     tiles: Option<gio::Settings>,
+    search: Option<gio::Settings>,
     launcher: Launcher,
     undo: Undo,
     /// What the shell itself says.
@@ -302,6 +303,7 @@ fn run(
         notifications: settings("org.gnome.desktop.notifications"),
         shell: settings("org.gnome.shell"),
         tiles: settings(tiles::SCHEMA),
+        search: settings("org.tuna.shell.search"),
         launcher,
         undo: undo.clone(),
         own,
@@ -677,6 +679,7 @@ fn refresh(core: &Shared) {
         night_light: boolean(&c.color, "night-light-enabled"),
         do_not_disturb: boolean(&c.notifications, "show-banners").map(|show| !show),
     };
+    c.session.fuzzy = boolean(&c.search, "fuzzy-app-search") == Some(true);
     c.session.tiles = Tiles::read(c.tiles.as_ref());
     if let Some(services) = &c.services {
         let extras = c.extras.as_ref();
@@ -741,6 +744,7 @@ fn refresh(core: &Shared) {
     if c.session.locked {
         c.clipboard.lock();
         c.permits.dismiss();
+        c.launcher.removal.dismiss();
     }
     c.clipboard.follow(c.control.as_mut());
     c.session.clipboard = c.clipboard.view.clone();
@@ -1260,7 +1264,15 @@ fn tick_clock(core: &Shared) {
 fn watch_settings(core: &Shared) {
     let all = {
         let c = core.borrow();
-        [&c.interface, &c.color, &c.notifications, &c.shell, &c.tiles].map(Clone::clone)
+        [
+            &c.interface,
+            &c.color,
+            &c.notifications,
+            &c.shell,
+            &c.tiles,
+            &c.search,
+        ]
+        .map(Clone::clone)
     };
     for s in all.into_iter().flatten() {
         let core = core.clone();
@@ -1752,6 +1764,10 @@ fn execute(core: &Shared, cmd: Cmd) {
             }
             Ok(())
         }
+        (Cmd::Remove(answer), _) => {
+            c.launcher.removal.answer(answer);
+            Ok(())
+        }
         (Cmd::Grant(id, choice), control) => {
             c.permits.answer(id, choice, control);
             Ok(())
@@ -1992,6 +2008,14 @@ fn show_dialogs(c: &mut Core) {
     if free && c.session.prompt.is_none() {
         c.session.dialog = prompts.and_then(|p| p.permission());
         c.session.dialog = c.session.dialog.take().or_else(|| c.permits.dialog());
+    }
+    c.session.delete_data = None;
+    if free
+        && c.session.prompt.is_none()
+        && c.session.dialog.is_none()
+        && let Some((dialog, delete)) = c.launcher.removal.dialog()
+    {
+        (c.session.dialog, c.session.delete_data) = (Some(dialog), delete);
     }
     let stuck = c.stuck.iter().map(|r| {
         let name = r.app_id.as_deref().map(|id| {
@@ -2640,17 +2664,13 @@ fn taken(core: &Shared, taken: Option<Taken>) {
             let copy = &mut c.session.shot.copy;
             *copy = (copy.0.wrapping_add(1), Some(Same::new(image)));
         }
-        let mut center = c.center.lock().unwrap_or_else(|e| e.into_inner());
-        let title = tr_or("Screenshot Captured", "Screenshot captured");
-        let id = center.notify(
+        gradia::post_saved(
+            &c.own,
             &tr_or("Screen Capture", "Screenshot"),
-            &title,
+            &tr_or("Screenshot Captured", "Screenshot captured"),
             &body,
-            Vec::new(),
-            Urgency::Normal,
-            None,
+            file.as_deref(),
         );
-        center.set_source(id, "screenshot-recorded-symbolic", "");
     }
     refresh(core);
 }

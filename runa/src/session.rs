@@ -9,6 +9,7 @@ use jiff::civil::Date;
 use rune::Pixels;
 use tuna_auth_prompt::{Ask as Pick, DEFAULT_QUESTION};
 use tuna_shell_control::{PreviewInfo, Secret, WindowAction};
+use tuna_shell_host::fuzzy;
 
 use crate::audio_selection_service::Device;
 use crate::capture::Shot;
@@ -369,6 +370,10 @@ pub struct Session {
     pub go_to: (u32, Option<Place>),
     /// The keyboard is on the banner.
     pub on_banner: bool,
+    /// The dialog asks whether to delete an app's data, and this is chosen now.
+    pub delete_data: Option<bool>,
+    /// The search finds apps by some of their letters too.
+    pub fuzzy: bool,
     /// The clipboard and what was copied before.
     pub clipboard: crate::clipboard::Clip,
     /// How the user wants everything to look.
@@ -489,7 +494,17 @@ impl Session {
             .collect();
         // The apps are sorted by name, and this keeps that order.
         hits.sort_by_key(|(rank, _)| *rank);
-        hits.into_iter().take(limit).map(|(_, a)| a).collect()
+        let mut hits: Vec<_> = hits.into_iter().map(|(_, a)| a).collect();
+        if self.fuzzy {
+            let score = |a: &&App| fuzzy::app_score(&query, &a.name, &a.keywords);
+            let others = self.apps.iter().filter(|a| rank(a).is_none());
+            let mut others: Vec<_> = others.map(|a| (score(&a), a)).collect();
+            others.retain(|(score, _)| *score > 0.0);
+            others.sort_by(|a, b| b.0.total_cmp(&a.0));
+            hits.extend(others.into_iter().map(|(_, a)| a));
+        }
+        hits.truncate(limit);
+        hits
     }
 }
 
@@ -712,6 +727,8 @@ pub enum Cmd {
     Invoke(u64, String),
     /// Of the clipboard history. Prints without texts.
     Clip(crate::clipboard::Request),
+    /// Answers the question of [`crate::removal`].
+    Remove(crate::removal::Answer),
     /// Answers a question of [`crate::permits`], by its number.
     Grant(u64, crate::client_grants::Choice),
     /// Answers a notification. Prints as redacted.
@@ -996,6 +1013,16 @@ mod tests {
     fn search_ranks_and_ignores_blank_text() {
         let s = session();
         assert!(s.search("  ", 5).is_empty());
+        assert_eq!(s.search("file", 5)[0].id, "files");
+        assert!(s.search("zzzz", 5).is_empty());
+    }
+
+    #[test]
+    fn some_letters_find_an_app_only_when_that_is_on_and_after_the_others() {
+        let mut s = session();
+        assert!(s.search("fls", 5).is_empty());
+        s.fuzzy = true;
+        assert_eq!(s.search("fls", 5)[0].id, "files");
         assert_eq!(s.search("file", 5)[0].id, "files");
         assert!(s.search("zzzz", 5).is_empty());
     }

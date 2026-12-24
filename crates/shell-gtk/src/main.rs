@@ -252,6 +252,7 @@ mod thunderbolt;
 mod transient;
 mod tray;
 mod tray_switch;
+mod uninstall;
 mod updates;
 mod updates_tile;
 mod user_switch;
@@ -3133,6 +3134,7 @@ fn take_screenshot(window: bool, notify: Rc<notify::NotifyUi>) {
                             // Gradia's hand-off when it is installed.
                             gradia::post_saved(
                                 &notify,
+                                "Screenshot",
                                 "Screenshot captured",
                                 &name,
                                 (!path.is_empty()).then_some(file),
@@ -4614,7 +4616,7 @@ fn build(app: &adw::Application) {
             Rc::new(move || take_screenshot(true, notify_shot.clone())),
             Rc::new(
                 move |summary: &str, body: &str, file: Option<&std::path::Path>| {
-                    gradia::post_saved(&notify_post, summary, body, file);
+                    gradia::post_saved(&notify_post, "Screenshot", summary, body, file);
                 },
             ),
             recorder.clone(),

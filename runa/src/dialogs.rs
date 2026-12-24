@@ -8,11 +8,15 @@ use rune::*;
 
 use crate::direction;
 use crate::popups::Popup;
+use crate::removal::Answer;
 use crate::session::{Cmd, Cmds, Dialog, Same, Session, Stuck, WindowMenu};
+use crate::uninstall::text;
 use crate::words::{later, tr};
 
 /// The width GNOME gives dialogs, without their padding.
 const WIDTH: f32 = 352.0;
+/// The same of the question before an app is uninstalled.
+const REMOVE_WIDTH: f32 = 312.0;
 /// The same of the dialog over a window.
 const STUCK_WIDTH: f32 = 411.0;
 
@@ -48,11 +52,37 @@ pub struct Warning {
     pub window: u64,
 }
 
-fn card<S: Answers>(s: &Session, dialog: &Dialog, width: f32) -> El {
+/// Whether an app's data goes with it.
+fn data_choice(delete: bool) -> El {
+    let row = |key: &str, title, detail, on, answer| {
+        shell::modal_radio(key, title, detail, on)
+            .on_press(move |p: &mut Popup| p.cmds.send(Cmd::Remove(answer)))
+    };
+    let keep = row(
+        "keep-data",
+        text::KEEP_DATA,
+        text::KEEP_DATA_SUBTITLE,
+        !delete,
+        Answer::DeleteData(false),
+    );
+    let gone = row(
+        "delete-data",
+        text::DELETE_DATA,
+        text::DELETE_DATA_SUBTITLE,
+        delete,
+        Answer::DeleteData(true),
+    );
+    shell::modal_radios("App Data", [keep, gone])
+}
+
+fn card<S: Answers>(s: &Session, dialog: &Dialog, more: Option<El>, width: f32) -> El {
     let mut card = direction::read(shell::modal_card(&dialog.title, width))
         .description(dialog.body.clone())
         .child(shell::modal_title(&dialog.title))
-        .child(shell::modal_text(&dialog.body, shell::body()));
+        .child(match more {
+            Some(_) => shell::modal_text(&dialog.body, shell::body()).mt(12.0),
+            None => shell::modal_text(&dialog.body, shell::body()),
+        });
     if !dialog.busy.is_empty() {
         let title = later("Some applications are busy or have unsaved work");
         card = card.child(shell::modal_text(&tr(title), shell::bold()));
@@ -74,9 +104,15 @@ fn card<S: Answers>(s: &Session, dialog: &Dialog, width: f32) -> El {
         let list = col().w_full().mt(12.0).gap(6.0).children(rows);
         card = card.child(list.max_h(200.0).scroll(ScrollSpec::default()));
     }
+    card = card.children(more);
     let buttons = dialog.buttons.iter().enumerate().map(|(i, (label, cmd))| {
         let cmd = cmd.clone();
-        shell::modal_button(&format!("answer-{i}"), label)
+        let key = format!("answer-{i}");
+        let button = match cmd {
+            Cmd::Remove(Answer::Uninstall) => shell::modal_destructive(&key, label),
+            _ => shell::modal_button(&key, label),
+        };
+        button
             .focus_ring_always()
             .on_press(move |p: &mut S| p.answer(&cmd))
     });
@@ -106,11 +142,14 @@ pub fn dialog(p: &Popup, cx: &mut Cx<Popup>) -> El {
         return el();
     };
     let (w, h) = p.session.screen;
-    over(
-        (w, h),
-        shell::modal_shade(w, h),
-        card::<Popup>(&p.session, dialog, WIDTH),
-    )
+    let choice = p.session.delete_data.map(data_choice);
+    let width = if choice.is_some() {
+        REMOVE_WIDTH
+    } else {
+        WIDTH
+    };
+    let card = card::<Popup>(&p.session, dialog, choice, width);
+    over((w, h), shell::modal_shade(w, h), card)
 }
 
 pub fn stuck(p: &Warning, cx: &mut Cx<Warning>) -> El {
@@ -126,7 +165,7 @@ pub fn stuck(p: &Warning, cx: &mut Cx<Warning>) -> El {
     over(
         (w, h),
         shade,
-        card::<Warning>(&p.session, &stuck.dialog, STUCK_WIDTH),
+        card::<Warning>(&p.session, &stuck.dialog, None, STUCK_WIDTH),
     )
 }
 

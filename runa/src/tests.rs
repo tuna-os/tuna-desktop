@@ -16,6 +16,7 @@ use crate::overview::{self, Dash, Previews, Search};
 use crate::panel::{self, MenuState, Panel};
 use crate::popups::{self, Popup};
 use crate::prompt::{self, PromptUi};
+use crate::removal;
 use crate::services::Ask;
 use crate::session::{
     Answer, App, BusyApp, Cmd, Cmds, Dialog, Level, LockView, Needs, PowerAction, Prompt,
@@ -569,6 +570,33 @@ fn dialogs_say_what_they_ask_and_answer_once() {
 
     let mut dialog = over_the_screen(dialogs::dialog, shown());
     assert_eq!(dialog.press(Key::Escape), [Cmd::EndSession(None)]);
+}
+
+#[test]
+fn an_app_is_uninstalled_with_or_without_its_data() {
+    let (dialog, delete_data) = removal::tests::question();
+    let mut dialog = over_the_screen(
+        dialogs::dialog,
+        Session {
+            dialog: Some(dialog),
+            delete_data,
+            ..session()
+        },
+    );
+    let read = dialog.read();
+    for part in ["Remove Draw?", "radio-group", "Keep Data", "Permanently"] {
+        assert!(read.contains(part), "{part} is missing from {read}");
+    }
+    let chosen = Cmd::Remove(removal::Answer::DeleteData(true));
+    assert_eq!(dialog.click("delete-data"), [chosen]);
+    assert_eq!(
+        dialog.click("answer-1"),
+        [Cmd::Remove(removal::Answer::Uninstall)]
+    );
+    assert_eq!(
+        dialog.press(Key::Escape),
+        [Cmd::Remove(removal::Answer::Close)]
+    );
 }
 
 #[test]

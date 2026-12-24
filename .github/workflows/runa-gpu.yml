@@ -141,6 +141,10 @@ jobs:
         if: '!cancelled()'
         env: *programs
         run: runa/notices bin bin/runa-tuna
+      - name: With an image's defaults
+        if: '!cancelled()'
+        env: *programs
+        run: runa/defaults bin bin/runa-tuna
       # On release builds too: Rust 1.97 to 1.99 compiled one that granted what the user denied.
       - name: Passwords and permission
         if: '!cancelled()'

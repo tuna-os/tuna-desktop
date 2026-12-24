@@ -67,3 +67,6 @@ network-login	81-sign-in	370,32,540,115	=	3.0
 drive	82-drive	370,32,540,115	=	3.5
 welcome	83-welcome	380,90,520,620	=	2.5
 font	84-font	0,0,1280,600	=	7.0
+clipboard	90-clipboard	881,38,394,400	=	6.0
+store-pages	91-store-pages	350,490,250,210	=	4.0
+uninstall	92-uninstall	460,230,360,340	=	7.3

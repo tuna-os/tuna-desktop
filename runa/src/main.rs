@@ -31,6 +31,7 @@ mod shared {
     pub mod consent;
     pub mod events;
     pub mod folders;
+    pub mod gradia;
     pub mod hotplug_sniffer;
     pub mod i18n;
     pub mod ibus_daemon;
@@ -71,6 +72,7 @@ mod shared {
     pub mod strip_position;
     pub mod switcheroo;
     pub mod tray_switch;
+    pub mod uninstall;
     pub mod updates;
     pub mod weather;
     pub mod welcome_rules;
@@ -111,14 +113,14 @@ use shared::test_settings;
 use shared::{
     app_favorites, app_integration, audio_devices, audio_selection_service, audio_state, battery,
     blur_my_shell, blur_state, brightness, brightness_service, bus_names, caffeine, captive_portal,
-    client_grants, clipboard_rules, compass_windows, consent, events, folders, hotplug_sniffer,
-    i18n, ibus_daemon, ibus_lookup, input_source_policy, introspect_forward, kbd_backlight,
-    keybindings, keyring_exchange, keyring_prompter, layout_mode, location, logic, magnifier_sync,
-    monitor_switch_rules, mpris, network_agent, network_secrets, polkit, printers, privacy,
-    providers, quick_layout, remote_access_rules, removable_media, rfkill, run_completion,
+    client_grants, clipboard_rules, compass_windows, consent, events, folders, gradia,
+    hotplug_sniffer, i18n, ibus_daemon, ibus_lookup, input_source_policy, introspect_forward,
+    kbd_backlight, keybindings, keyring_exchange, keyring_prompter, layout_mode, location, logic,
+    magnifier_sync, monitor_switch_rules, mpris, network_agent, network_secrets, polkit, printers,
+    privacy, providers, quick_layout, remote_access_rules, removable_media, rfkill, run_completion,
     screenshot_rules, screenshot_screens, screenshot_selection, shell_callers, shell_dbus,
     shortcut_consent, shortcuts_overlay, sound_feedback, store, strip_focus_mode, strip_position,
-    switcheroo, tray_switch, updates, weather, welcome_rules, window_attention, wwan,
+    switcheroo, tray_switch, uninstall, updates, weather, welcome_rules, window_attention, wwan,
 };
 mod a11y;
 #[cfg(test)]
@@ -240,6 +242,7 @@ mod power;
 mod programs;
 mod prompt;
 mod prompts;
+mod removal;
 mod restart;
 mod results;
 mod screenshot;
