@@ -155,7 +155,7 @@ the step summary. No reference has been recorded yet.
 
 ## Runa against the GTK shell
 
-Runa, the proof of concept on Rune ([ADR 0018](../adr/0018-rune-ui-framework-evaluation.md#the-runa-tuna-branch)),
+Runa, the shell on Rune that will replace the GTK shell ([ADR 0027](../adr/0027-rune-shell.md)),
 is on the branch `claude/upbeat-dirac-m6jn8d`. The `runa` workflow
 (`.github/workflows/runa.yml`) is on `main` and checks that branch out. It
 runs Runa's format check, clippy and tests, then compares its pixels with the
