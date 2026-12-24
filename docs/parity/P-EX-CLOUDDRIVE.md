@@ -32,6 +32,7 @@
 - cargo:held_files_are_listed_and_upload_once_accepted_over_the_bus
 - cargo:a_refused_acceptance_of_held_files_uploads_nothing_over_the_bus
 - proof:G-CLOUDDRIVE-SEARCH
+- proof:G-CLOUDDRIVE-RECENT
 - proof:G-CLOUDDRIVE-DEB
 - proof:G-CLOUDDRIVE-FILES-DEB
 - proof:G-QS-CLOUD-DRIVES

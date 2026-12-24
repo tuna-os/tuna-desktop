@@ -23,7 +23,9 @@ use ureq::http::{header, HeaderMap, HeaderValue, Request, Response};
 use ureq::{AsSendBody, Body, SendBody};
 use url::{Host, Url};
 
-use crate::engine::{Engine, EngineError, ItemKind, RemoteItem, Revision, SearchHit, Version};
+use crate::engine::{
+    Engine, EngineError, ItemKind, RecentFile, RemoteItem, Revision, SearchHit, Version,
+};
 use crate::tree::Exactly;
 
 /// For the name lookup, and again for the connection with its TLS handshake.
@@ -35,7 +37,7 @@ const STALL_TIMEOUT: Duration = Duration::from_secs(5 * 60);
 /// For one whole request or answer body, however steadily it moves. A file that
 /// needs longer cannot be synced.
 const TRANSFER_TIMEOUT: Duration = Duration::from_secs(6 * 60 * 60);
-/// For both requests of a search together: a person is waiting.
+/// For both requests of a search or of the recent files: a person is waiting.
 const SEARCH_TIMEOUT: Duration = Duration::from_secs(3);
 /// The largest answer to a listing. It is held in memory.
 const MAX_LISTING: u64 = 64 * 1024 * 1024;
@@ -60,6 +62,15 @@ fn search_request(scope: &str, patterns: &[String], limit: usize) -> String {
     format!(
         r#"<?xml version="1.0" encoding="utf-8"?>
 <d:searchrequest xmlns:d="DAV:"><d:basicsearch><d:select><d:prop><d:resourcetype/></d:prop></d:select><d:from><d:scope><d:href>{scope}</d:href><d:depth>infinity</d:depth></d:scope></d:from><d:where><d:and>{names}<d:not><d:is-collection/></d:not></d:and></d:where><d:orderby/><d:limit><d:nresults>{limit}</d:nresults></d:limit></d:basicsearch></d:searchrequest>"#
+    )
+}
+
+/// Nextcloud's search for the files that were modified last. `scope` is XML
+/// text.
+fn recent_request(scope: &str, limit: usize) -> String {
+    format!(
+        r#"<?xml version="1.0" encoding="utf-8"?>
+<d:searchrequest xmlns:d="DAV:"><d:basicsearch><d:select><d:prop><d:resourcetype/><d:getlastmodified/></d:prop></d:select><d:from><d:scope><d:href>{scope}</d:href><d:depth>infinity</d:depth></d:scope></d:from><d:where><d:not><d:is-collection/></d:not></d:where><d:orderby><d:order><d:prop><d:getlastmodified/></d:prop><d:descending/></d:order></d:orderby><d:limit><d:nresults>{limit}</d:nresults></d:limit></d:basicsearch></d:searchrequest>"#
     )
 }
 
@@ -732,6 +743,67 @@ impl WebDav {
         Ok(found.map(|(user, below)| (entry, user, below)))
     }
 
+    /// The files below the collection that Nextcloud finds for a `SEARCH`, with
+    /// their paths relative to it. `request` makes the body for a scope. Empty
+    /// once no longer `wanted`; [`EngineError::Unsupported`] for other servers.
+    fn search_files(
+        &self,
+        deadline: Instant,
+        wanted: &dyn Fn() -> bool,
+        request: impl FnOnce(&str) -> String,
+    ) -> Result<Vec<(String, Resource)>, EngineError> {
+        let Some((mut root, user, below)) = self.search_root(deadline)? else {
+            return Err(EngineError::Unsupported);
+        };
+        let address = format!("{}{}/", self.origin, encode(&root));
+        // A relative scope is a path as it is: Nextcloud does not decode it.
+        let mut scope = String::new();
+        for name in [&b"files"[..], &user]
+            .into_iter()
+            .chain(below.iter().map(Vec::as_slice))
+        {
+            let name = std::str::from_utf8(name).map_err(|_| EngineError::Unsupported)?;
+            scope.push('/');
+            scope.push_str(name);
+        }
+        let scope = xml_text(&scope).ok_or(EngineError::Unsupported)?;
+        // The user id may have been asked for since the last look.
+        if !wanted() {
+            return Ok(Vec::new());
+        }
+        let request = request(&scope);
+        let headers = [("Content-Type", "text/xml; charset=utf-8")];
+        let response = self.send_until(
+            Some(deadline),
+            "SEARCH",
+            &address,
+            &headers,
+            request.as_str(),
+        )?;
+        match response.status().as_u16() {
+            207 => {}
+            404 | 405 | 501 => return Err(EngineError::Unsupported),
+            _ => return Err(refusal("SEARCH", &response)),
+        }
+        // Results are below the user's files, not at the collection's address.
+        root.extend([b"files".to_vec(), user]);
+        root.extend_from_slice(below);
+        let below_root = |resource: Resource| {
+            let names = resource.path.strip_prefix(root.as_slice())?;
+            let names: Vec<&str> = names
+                .iter()
+                .map(|name| std::str::from_utf8(name).ok())
+                .collect::<Option<_>>()?;
+            let unsafe_name = |name: &&str| matches!(*name, "." | "..") || name.contains('/');
+            if resource.folder || names.is_empty() || names.iter().any(unsafe_name) {
+                return None;
+            }
+            Some((names.join("/"), resource))
+        };
+        let resources = self.listing(response)?;
+        Ok(resources.into_iter().filter_map(below_root).collect())
+    }
+
     /// The earlier versions of a file, or `None` if it has no history.
     /// Current servers list the current version too, which only its time
     /// tells apart.
@@ -1000,59 +1072,30 @@ impl Engine for WebDav {
         let Some(patterns) = patterns.filter(|patterns| !patterns.is_empty()) else {
             return Ok(Vec::new());
         };
-        let Some((mut root, user, below)) = self.search_root(deadline)? else {
-            return Err(EngineError::Unsupported);
+        let request = |scope: &str| search_request(scope, &patterns, limit);
+        let found = self.search_files(deadline, wanted, request)?;
+        let hit = |(path, _): (String, Resource)| {
+            let name = path.rsplit('/').next()?.to_owned();
+            Some(SearchHit { name, path })
         };
-        let address = format!("{}{}/", self.origin, encode(&root));
-        // A relative scope is a path as it is: Nextcloud does not decode it.
-        let mut scope = String::new();
-        for name in [&b"files"[..], &user]
-            .into_iter()
-            .chain(below.iter().map(Vec::as_slice))
-        {
-            let name = std::str::from_utf8(name).map_err(|_| EngineError::Unsupported)?;
-            scope.push('/');
-            scope.push_str(name);
-        }
-        let scope = xml_text(&scope).ok_or(EngineError::Unsupported)?;
-        // The user id may have been asked for since the last look.
-        if !wanted() {
-            return Ok(Vec::new());
-        }
-        let request = search_request(&scope, &patterns, limit);
-        let headers = [("Content-Type", "text/xml; charset=utf-8")];
-        let response = self.send_until(
-            Some(deadline),
-            "SEARCH",
-            &address,
-            &headers,
-            request.as_str(),
-        )?;
-        match response.status().as_u16() {
-            207 => {}
-            404 | 405 | 501 => return Err(EngineError::Unsupported),
-            _ => return Err(refusal("SEARCH", &response)),
-        }
-        // Results are below the user's files, not at the collection's address.
-        root.extend([b"files".to_vec(), user]);
-        root.extend_from_slice(below);
-        let hit = |resource: Resource| {
-            let names = resource.path.strip_prefix(root.as_slice())?;
-            let names: Vec<&str> = names
-                .iter()
-                .map(|name| std::str::from_utf8(name).ok())
-                .collect::<Option<_>>()?;
-            let unsafe_name = |name: &&str| matches!(*name, "." | "..") || name.contains('/');
-            if resource.folder || names.iter().any(unsafe_name) {
-                return None;
-            }
-            Some(SearchHit {
-                name: (*names.last()?).to_owned(),
-                path: names.join("/"),
-            })
+        Ok(found.into_iter().filter_map(hit).take(limit).collect())
+    }
+
+    /// Also by Nextcloud's `SEARCH`. A file without a valid time is left out.
+    fn recent(
+        &self,
+        limit: usize,
+        wanted: &dyn Fn() -> bool,
+    ) -> Result<Vec<RecentFile>, EngineError> {
+        let deadline = Instant::now() + SEARCH_TIMEOUT;
+        let request = |scope: &str| recent_request(scope, limit);
+        let found = self.search_files(deadline, wanted, request)?;
+        let file = |(path, resource): (String, Resource)| {
+            let modified = resource.modified()?;
+            Some(RecentFile { path, modified })
         };
-        let resources = self.listing(response)?;
-        Ok(resources.into_iter().filter_map(hit).take(limit).collect())
+        // All of them: the server's order is not relied on.
+        Ok(found.into_iter().filter_map(file).collect())
     }
 
     fn delete(&self, path: &str, replaces: &Revision) -> Result<(), EngineError> {
