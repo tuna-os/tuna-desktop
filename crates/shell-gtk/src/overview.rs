@@ -1276,6 +1276,7 @@ impl OverviewUi {
         let selection = Rc::new(crate::search_nav::Selection::new(
             vec![results.clone().upcast(), provider_box.clone().upcast()],
             search.clone().upcast(),
+            entry.clone(),
         ));
         let ui = Rc::new(RefCell::new(Self {
             search,
@@ -1963,6 +1964,7 @@ impl OverviewUi {
                 || self.actions.public_navigation_unlocked(),
             );
         }
+        self.selection.search(query);
         self.search_providers(query);
         self.selection.refresh();
         if grid_action == GridSearchAction::Restore {
@@ -3687,6 +3689,7 @@ impl OverviewUi {
             me.folder_dialog.close_now();
             me.menus.close();
             me.reset_keynav();
+            me.selection.search("");
             // The overview's `hiding`: no label waits or stays.
             let show_apps = me
                 .show_apps

@@ -1320,6 +1320,7 @@ class FakePowerGuest(FakeEndSessionGuest):
         self.poisoned = False
         self.privacy = {"disable-camera": "false", "disable-microphone": "false",
                         "old-files-age": "uint32 30", "remove-old-trash-files": "false"}
+        self.zone = "Etc/UTC"
 
     @classmethod
     def whole_receipt(cls, method):
@@ -1400,7 +1401,7 @@ class FakePowerGuest(FakeEndSessionGuest):
             raise lane.subprocess.TimeoutExpired("qemu", timeout)
         return self.exit_code
 
-    def run(self, action, *arguments):
+    def run(self, action, *arguments, **_):
         if self.clock < self.down_until or self.exit_code is not None:
             self.clock += 0.3
             raise TimeoutError("the guest is down")
@@ -1432,6 +1433,18 @@ class FakePowerGuest(FakeEndSessionGuest):
             return {"boot_id": f"boot-{self.boot}", "settings": dict(self.privacy), "backend": "tuna-shell-gtk",
                     "lockdown": {key: self.privacy[key] == "true" for key in ("disable-camera", "disable-microphone")}}
         assert not self.poisoned, "a poisoned guest agent connection was used again"
+        if action.startswith("datetime-persist-"):
+            assert self.logged_in, "the panel clock belongs to a session"
+            if self.fault == "datetime-probe-hangs":
+                self.poisoned = True
+                raise TimeoutError("datetime probe")
+            if action == "datetime-persist-set":
+                self.zone, = arguments
+                return {}
+            epoch = 1791704435  # 2026-10-11 07:40:35 UTC, 20:40 in Auckland
+            return {"boot_id": f"boot-{self.boot}", "timezone": self.zone, "local_rtc": "no",
+                    "localtime_link": f"../usr/share/zoneinfo/{self.zone}", "epoch": epoch, "panel_error": None,
+                    "labels": ["Oct 11  20:40" if self.zone == "Pacific/Auckland" else "Oct 11  07:40"]}
         return super().run(action, *arguments)
 
 
@@ -1456,7 +1469,7 @@ class ConfirmedPowerGates(unittest.TestCase):
                     patch.object(lane, "await_login", lambda agent, _deadline: (agent.logged_in, None)):
                 lane.run_confirmed_power_gates(guest, "unused.sock", out, serial, guest, record, published=published)
             evidence = json.loads(Path(out, "lifecycle", "confirmed-power.json").read_text())
-        self.assertEqual(set(recorded), {*lane.CONFIRMED_POWER_GATES, "V-PRIVACY-PERSIST"})
+        self.assertEqual(set(recorded), {*lane.CONFIRMED_POWER_GATES, "V-PRIVACY-PERSIST", "V-DATETIME-PERSIST"})
         return guest, recorded, evidence
 
     def test_both_gates_pass_from_the_session_lockdown_left_logged_in(self):
@@ -1476,12 +1489,23 @@ class ConfirmedPowerGates(unittest.TestCase):
                 self.assertEqual(guest.privacy, FakePowerGuest(None).privacy)
                 self.assertTrue(recorded["V-POWER-OFF"][0], recorded)
 
-    def test_a_failed_privacy_probe_costs_neither_power_gate_its_verdict(self):
-        _, recorded, _ = self.drive("privacy-probe-hangs")
-        self.assertFalse(recorded["V-PRIVACY-PERSIST"][0])
-        self.assertIn("TimeoutError", recorded["V-PRIVACY-PERSIST"][1])
-        self.assertTrue(recorded["V-RESTART"][0], recorded)
-        self.assertTrue(recorded["V-POWER-OFF"][0], recorded)
+    def test_a_time_zone_is_read_back_after_the_restart_and_restored(self):
+        """#359: on the source-built and the published image."""
+        for published in (False, True):
+            with self.subTest(published=published):
+                guest, recorded, _ = self.drive(published=published)
+                self.assertTrue(recorded["V-DATETIME-PERSIST"][0], recorded)
+                self.assertIn("boot-2 -> boot-3", recorded["V-DATETIME-PERSIST"][1])
+                self.assertEqual(guest.zone, "Etc/UTC")
+
+    def test_a_hanging_persistence_probe_costs_no_other_gate_its_verdict(self):
+        """Its poisoned connection is replaced before the next probe."""
+        for fault, failed in (("privacy-probe-hangs", "V-PRIVACY-PERSIST"),
+                              ("datetime-probe-hangs", "V-DATETIME-PERSIST")):
+            with self.subTest(fault=fault):
+                _, recorded, _ = self.drive(fault)
+                self.assertIn("TimeoutError", recorded[failed][1])
+                self.assertEqual([gate for gate, (ok, _) in recorded.items() if not ok], [failed], recorded)
 
     def test_a_logind_receipt_split_across_serial_records_still_counts(self):
         """One eprintln! can reach the serial console in pieces, with the

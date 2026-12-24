@@ -1,13 +1,13 @@
 """Host side of the marlin-vm app-integration boot (V-PICKER, V-INTROSPECT,
 V-XWAYLAND, V-X11-RESIZE/DIALOG/CLIPBOARD/CAPTURE, V-MULTI-OUTPUT, V-GLOBAL-SHORTCUTS, V-SWITCH-MONITOR,
-V-SCALE-MIXED, V-PICKER-OUTPUTS, V-PICKER-FLATPAK, V-IME).
+V-SCALE-MIXED, V-BACKGROUND-OUTPUTS, V-PICKER-OUTPUTS, V-PICKER-FLATPAK, V-IME).
 
 Drives real QEMU input and display changes against the guest fixtures in
 packaging/marlin/vm-lane (tuna-vm-picker, tuna-vm-introspect-watch,
 tuna-vm-sandbox-client, tuna-vm-xcb-client, tuna-vm-shortcuts-client, tuna-vm-documents-client and the root probe
 tuna-vm-app-integration, reached
 through tuna-vm-lifecycle's app-* actions; the placed GTK window of
-tuna-vm-desktop-gates through its gates-* actions). The guest never synthesizes
+tuna-vm-desktop-gates and its background fixture through its gates-* actions). The guest never synthesizes
 input; every click and key below is a QMP input event on the VM's own
 USB tablet and keyboard, and every output change is QEMU's own virtio-gpu
 scanout hotplug through its D-Bus display (org.qemu.Display1).
@@ -22,6 +22,9 @@ import time
 import urllib.parse
 import xml.etree.ElementTree as ET
 
+from vm_desktop_gates import (BACKGROUND_KEYS, COLOR_TOLERANCE, MAGENTA, PICTURE_SIZE, REPAINT_SECONDS,
+                              near_color, picture_color)
+
 # Nautilus file chooser typed-location keys: QEMU qcodes for path characters.
 QCODES = {"/": "slash", "-": "minus", ".": "dot", "_": ("shift", "minus")}
 TOPLEVEL = (1280, 800)
@@ -32,6 +35,13 @@ PICKER_CASES = (("OpenFile", "cancel"), ("OpenFile", "accept"), ("SaveFile", "ca
 # V-PICKER-OUTPUTS: the second head's mode and scale (1536x864 logical, room
 # for the 1100x700 caller under Mutter's 80% auto-maximize threshold).
 PICKER_SECOND, PICKER_SCALE = (1920, 1080), 1.25
+# V-BACKGROUND-OUTPUTS: the second head's plugged mode and both scales; the
+# grid of points compared on each head; how far, in physical pixels, a point
+# keeps from a colour's edge; how many points a head must compare, and how many
+# of them must tell its placement from each other one.
+BACKDROP_SECOND, BACKDROP_SCALES = (1920, 1080), (1.5, 2.0)
+BACKDROP_GRID, BACKDROP_MARGIN, BACKDROP_POINTS, BACKDROP_TELLING = (48, 27), 16, 100, 8
+BACKDROP_STYLES = ("zoom", "stretched", "centered", "spanned")
 # V-PICKER-FLATPAK: the sandboxed caller, tuna-vm-documents-client.
 DOCUMENTS_APP = "org.tuna.VmDocuments"
 # The document portal's mount as a Flatpak app sees it, and as the portal names
@@ -2201,6 +2211,121 @@ class Lane:
             self.save("ime.json", steps)
         return failures
 
+    # ---- V-BACKGROUND-OUTPUTS --------------------------------------------
+    def set_background(self, **values):
+        """org.gnome.desktop.background keys, `_` for `-`, one after another."""
+        for key, value in values.items():
+            self.app("gates-appearance", "set", key.replace("_", "-"), value)
+
+    def backdrop_stage(self, evidence, key, label, connectors, name, style, stale=None):
+        """Wait for each head, `connectors` in head order, to show the picture
+        `name` placed `style`: a change repaints asynchronously, over a 1 s
+        crossfade. Returns failures."""
+        logical = {c: lm for lm in self.app("app-display")["logical"] for c in lm["monitors"]}
+        stage = {"label": label, "picture": name, "placement": style}
+        evidence["stages"].append(stage)
+        deadline = time.monotonic() + REPAINT_SECONDS
+        while True:
+            scene, failures, stage["heads"] = self.app("gates-state", key)["scene"], [], []
+            if scene.get("overview_open"):
+                failures.append(f"{label}: the overview is open")
+            for head, connector in enumerate(connectors):
+                frame = read_ppm(self.head_frame(head, f"background-outputs-{label}-head{head}.ppm"))
+                problems, record = backdrop_problems(
+                    frame, scene, connector, logical[connector]["scale"], name, style, stale)
+                stage["heads"].append({"head": head, "connector": connector, **record})
+                failures.extend(f"{label}: head {head} ({connector}): {p}" for p in problems)
+            if not failures or time.monotonic() >= deadline:
+                stage["failures"] = failures
+                return failures
+            time.sleep(0.5)
+
+    def run_background_outputs(self):
+        """One picture on the primary output at 150% and a second one at 200%,
+        then on the primary alone after the second is unplugged."""
+        failures, evidence = [], {"stages": []}
+        key = secrets.token_hex(8)
+        original = initial = None
+        try:
+            initial = evidence["initial_display"] = self.app("app-display")
+            if len(initial["monitors"]) != 1:
+                raise AppError(f"expected 1 initial monitor, got {len(initial['monitors'])}")
+            primary = initial["monitors"][0]["connector"]
+            original = evidence["original"] = self.app("gates-appearance", "get")
+            uris = self.app("gates-wallpaper", "start", key)["uris"]
+
+            self.set_head(1, *BACKDROP_SECOND, x=TOPLEVEL[0], y=0)
+            plugged = wait_for(lambda: (d := self.app("app-display")) and len(d["monitors"]) == 2 and d,
+                               45, "the second virtio-gpu output did not plug", interval=1)
+            first, other = sorted(plugged["monitors"], key=lambda m: m["connector"] != primary)
+            second = other["connector"]
+            modes = [pick_scale_mode(monitor, (scale,)) for monitor, scale in zip((first, other), BACKDROP_SCALES)]
+            if None in modes:
+                raise AppError(f"no modes for {BACKDROP_SCALES}: {plugged['monitors']}")
+            sizes = [[round(mode[side] / scale) for side in ("width", "height")]
+                     for mode, scale in zip(modes, BACKDROP_SCALES)]
+            applied = self.app("app-apply-monitors", str(plugged["serial"]), "1", json.dumps([
+                [0, 0, BACKDROP_SCALES[0], 0, True, [[primary, modes[0]["id"]]]],
+                [sizes[0][0], 0, BACKDROP_SCALES[1], 0, False, [[second, modes[1]["id"]]]]]))
+            if not applied.get("ok"):
+                raise AppError(f"150% beside 200% was refused: {applied}")
+            expected = {primary: [0, 0, *sizes[0]], second: [sizes[0][0], 0, *sizes[1]]}
+            scene = wait_for(lambda: (v := self.app("app-scene")) and output_rects(v) == expected and v,
+                             10, f"the outputs did not settle to {expected}")
+            evidence["outputs"], stage = expected, stage_extents(scene)
+            # Out of the way of the pictures, in the primary's lower right corner.
+            self.tablet_move(sizes[0][0] - 20, sizes[0][1] - 20, stage)
+
+            self.set_background(primary_color="#ff00ff", color_shading_type="solid")
+            # Spanned last, for the unplug to change.
+            for label, name, style in (("day-zoom", "day.png", "zoom"), ("day-centered", "day.png", "centered"),
+                                       ("night-zoom", "night.svg", "zoom"), ("day-spanned", "day.png", "spanned")):
+                self.set_background(picture_options=style, picture_uri=uris[name], picture_uri_dark=uris[name])
+                failures.extend(self.backdrop_stage(evidence, key, label, (primary, second), name, style))
+
+            self.set_head(1, 0, 0)
+            wait_for(lambda: len((d := self.app("app-display"))["monitors"]) == len(d["logical"]) == 1
+                     and list(output_rects(self.app("app-scene"))) == [primary],
+                     45, "the second output never left the layout", interval=1)
+            failures.extend(self.backdrop_stage(
+                evidence, key, "unplugged", (primary,), "day.png", "spanned",
+                stale=(expected[primary], (0, 0, *stage), BACKDROP_SCALES[0])))
+        except (AppError, KeyError, TypeError, ValueError, OSError) as error:
+            failures.append(f"{type(error).__name__}: {error}")
+        finally:
+            for step in ([lambda name=name: self.app("gates-appearance", "set", name, original[name])
+                          for name in BACKGROUND_KEYS] if original else []) + [
+                    lambda: self.app("gates-wallpaper", "stop", key),
+                    lambda: self.restore_display(initial)]:
+                try:
+                    step()
+                except (AppError, KeyError, TypeError, OSError, subprocess.SubprocessError) as error:
+                    failures.append(f"cleanup: {type(error).__name__}: {error}")
+            self.save("background-outputs.json", evidence)
+        return failures
+
+    def restore_display(self, initial):
+        """Unplug the second head and give the first its `initial` mode and
+        scale back, for this session only."""
+        self.set_head(1, 0, 0)
+        current = wait_for(lambda: (d := self.app("app-display")) and len(d["monitors"]) == 1 and d,
+                           20, "the second head did not unplug", interval=1)
+        if initial is None:
+            return
+        monitor, scale = initial["monitors"][0], initial["logical"][0]["scale"]
+
+        def restored(display):
+            return (display["monitors"][0]["current"] == monitor["current"]
+                    and abs(display["logical"][0]["scale"] - scale) < 1e-3)
+        if restored(current):
+            return
+        mode = pick_exact_mode(monitor, *monitor["current"])
+        applied = self.app("app-apply-monitors", str(current["serial"]), "1",
+                           json.dumps([[0, 0, scale, 0, True, [[monitor["connector"], mode["id"]]]]]))
+        if not applied.get("ok"):
+            raise AppError(f"the first mode was refused: {applied}")
+        wait_for(lambda: restored(self.app("app-display")), 10, "the first mode did not return")
+
     # ---- V-SCALE-MIXED ---------------------------------------------------
     def head_frame(self, head, name):
         """Capture one virtio-gpu head's scanout via QMP screendump (PPM)."""
@@ -2529,6 +2654,38 @@ class Lane:
         return failures
 
 
+def backdrop_problems(frame, scene, connector, scale, name, style, stale=None):
+    """One head's captured frame against the picture its output should draw, as
+    (problems, what was compared). `stale` is the (output, desktop, scale) of a
+    layout this head must no longer show."""
+    width, height, pixels = frame
+    output, desktop = output_rects(scene)[connector], (0, 0, *stage_extents(scene))
+    if max(abs(width - output[2] * scale), abs(height - output[3] * scale)) > 2:
+        return [f"its capture is {width}x{height}, not {output} at {scale:.0%}"], {"compared": 0}
+    area = picture_area(style, output, desktop, scale, (width, height))
+    want = steady_colors(name, area, desktop_points(scene, output, scale, (width, height)))
+    record = {"output": output, "scale": scale, "area": area, "compared": len(want)}
+    if len(want) < BACKDROP_POINTS:
+        covers = [w["rect"] for w in scene.get("windows") or []]
+        return [f"too little of the desktop is clear: {len(want)} points, windows {covers}"], record
+    # The points must tell this placement from every other and from no picture.
+    others = {other: picture_area(other, output, desktop, scale, (width, height)) for other in BACKDROP_STYLES}
+    if stale:
+        others["the unplugged layout"] = picture_area(style, *stale, (width, height))
+    telling = record["telling"] = {
+        other: sum(area_color(name, place, *point) != color for point, color in want.items())
+        for other, place in others.items() if place != area}
+    telling["primary-color"] = sum(color != MAGENTA for color in want.values())
+    if min(telling.values()) < BACKDROP_TELLING:
+        return [f"the points do not tell {style} from the rest: {telling}"], record
+    wrong = [(point, seen, color) for point, color in want.items()
+             if not near_color(seen := ppm_pixel(width, height, pixels, *point), color, COLOR_TOLERANCE)]
+    record["wrong"] = len(wrong)
+    return ([f"{len(wrong)} of {len(want)} points are not {name} {style}, first "
+             + ", ".join(f"{point} is {seen}, not {color}" for point, seen, color in wrong[:3])] if wrong else [],
+            record)
+
+
 def pick_exact_mode(monitor, width, height):
     for mode in monitor.get("mode_details") or ():
         if mode["width"] == width and mode["height"] == height:
@@ -2543,6 +2700,64 @@ def pick_scale_mode(monitor, required_scales):
         if all(any(abs(s - req) < 1e-3 for s in supported) for req in required_scales):
             candidates.append((mode["width"] * mode["height"], mode))
     return min(candidates, key=lambda item: item[0])[1] if candidates else None
+
+
+def picture_area(style, output, desktop, scale, size):
+    """Where one output of `size` physical pixels draws the fixture picture, as
+    (x, y, width, height) in those pixels: Mutter 51 meta-background.c
+    get_texture_area on the monitor's scaled rectangle, as `source_coordinate`
+    in crates/wallpaper/src/background.rs. `output` and `desktop`, the union of
+    the outputs, are logical."""
+    width, height = size
+    if style == "stretched":
+        return 0, 0, width, height
+    if style == "spanned":
+        return (round((desktop[0] - output[0]) * scale), round((desktop[1] - output[1]) * scale),
+                round(desktop[2] * scale), round(desktop[3] * scale))
+    # Centered is the picture's own size in physical pixels at every scale.
+    side = {"centered": PICTURE_SIZE, "zoom": max(width, height)}[style]
+    return width // 2 - side // 2, height // 2 - side // 2, side, side
+
+
+def area_color(name, area, x, y):
+    """The colour a head shows at one pixel: the picture's, or primary-color
+    where the picture does not reach."""
+    left, top, width, height = area
+    column, row = (x - left) * PICTURE_SIZE / width, (y - top) * PICTURE_SIZE / height
+    if not (0 <= column < PICTURE_SIZE and 0 <= row < PICTURE_SIZE):
+        return MAGENTA
+    return picture_color(name, column, row)
+
+
+def steady_colors(name, area, points):
+    """The expected colour at each point that lies BACKDROP_MARGIN inside it."""
+    steady = {}
+    for x, y in points:
+        around = {area_color(name, area, x + dx, y + dy)
+                  for dx in (-BACKDROP_MARGIN, 0, BACKDROP_MARGIN) for dy in (-BACKDROP_MARGIN, 0, BACKDROP_MARGIN)}
+        if len(around) == 1:
+            steady[x, y] = around.pop()
+    return steady
+
+
+def desktop_points(scene, output, scale, size):
+    """The physical pixels of BACKDROP_GRID on one output where only the
+    desktop is drawn: clear of windows (and their shadows), of the pointer and
+    of every layer surface but one covering a whole output, which draws nothing
+    on an idle desktop."""
+    outputs = [o["rect"] for o in scene["outputs"]]
+    covers = [(window["rect"], 40) for window in scene.get("windows") or []
+              if window.get("workspace") in (None, scene.get("active_workspace"))]
+    covers += [(layer["rect"], 8) for layer in scene.get("layers") or []
+               if not any(contains(layer["rect"], rect) for rect in outputs)]
+    if scene.get("pointer_position"):
+        covers.append(([*scene["pointer_position"], 1, 1], 40))
+    grown = [(x - pad, y - pad, w + 2 * pad, h + 2 * pad) for (x, y, w, h), pad in covers]
+    columns, rows = BACKDROP_GRID
+    points = [(int((i + 0.5) * size[0] / columns), int((j + 0.5) * size[1] / rows))
+              for j in range(rows) for i in range(columns)]
+    return [(x, y) for x, y in points
+            if not any(inside((output[0] + x / scale, output[1] + y / scale), rect) for rect in grown)]
 
 
 def output_rects(scene):
@@ -2705,7 +2920,7 @@ X11_APP_GATES = {
 GATES = ("V-XWAYLAND", *X11_APP_GATES, "V-PICKER", "V-PICKER-LOCKED", "V-INTROSPECT-SCREEN", "V-MULTI-OUTPUT",
          "V-INTROSPECT-SANDBOX", "V-INTROSPECT-TRANSIENT", "V-INTROSPECT-PICK", "V-INTROSPECT-X11",
          "V-SERVICE-BOUNDARY", "V-PICKER-FLATPAK", "V-GLOBAL-SHORTCUTS", "V-SWITCH-MONITOR", "V-SCALE-MIXED",
-         "V-PICKER-OUTPUTS", "V-IME")
+         "V-BACKGROUND-OUTPUTS", "V-PICKER-OUTPUTS", "V-IME")
 
 
 DBUS_ERROR = "org.freedesktop.DBus.Error."
@@ -2928,6 +3143,13 @@ def run(qmp, connect, out, record, display_bus):
                "GTK 4 Wayland client switches wp_fractional_scale across the 150%/200% boundary (both ways) with "
                "matching logical pointer events and physical pixels on both virtio-gpu heads; X11 client paints and "
                "takes clicks at 150%; unplug/replug restores saved per-topology scales (app-integration/scale-mixed.json)")
+        backgrounds = lane.run_background_outputs()
+        record("V-BACKGROUND-OUTPUTS", not backgrounds,
+               "; ".join(backgrounds)[:900] if backgrounds else
+               "installed backgrounds on both virtio-gpu heads, 150% beside 200%, in physical pixels: a PNG zoomed "
+               "whole on each output, centered at its own size over primary-color and spanned as one picture across "
+               "the two, and an SVG zoomed on each; with the second head unplugged the primary repaints spanned for "
+               "itself alone (app-integration/background-outputs.json, background-outputs-*.ppm)")
         outputs = lane.run_picker_outputs()
         record("V-PICKER-OUTPUTS", not outputs,
                "; ".join(outputs)[:900] if outputs else

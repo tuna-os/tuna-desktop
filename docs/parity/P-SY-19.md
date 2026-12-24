@@ -13,6 +13,10 @@
 - proof:G-KEYRING-GNOME-KEYRING
 - proof:G-KEYRING-SSH-AGENT
 - proof:G-KEYRING-PINENTRY
+- cargo:the_layout_adds_up_to_gnomes_keyring_dialog
+- cargo:the_entries_have_gnomes_colours
+- cargo:the_peek_icon_and_button_corners_are_gnomes
+- proof:KEYRING-DIALOG-ENTRIES
 - cargo:replies_put_each_property_in_two_variants_as_gcr_does
 - cargo:a_password_prompt_over_the_bus
 - cargo:a_confirm_prompt_over_the_bus
@@ -44,5 +48,9 @@ there is no Caps Lock warning under the entries;
 GNOME's `GNOME_KEYRING_PARANOID` test refuses every new password, here only a blank one;
 the next waiting client goes ahead when the active one leaves the bus (gcr waits for the next call);
 peers' public keys of 1 or p − 1 are refused.
-Not done: there is no paired capture against GNOME 51.
-([#2572](https://github.com/tuna-os/tuna-desktop/issues/2572))
+The dialog is paired with GNOME Shell 51.2 at 1280x800, scale 1, in three states the real gnome-keyring asks for: a locked login keyring, a wrong password's warning and a new keyring's password ([gnome-parity.md](../gnome-parity.md#keyring-dialog-p-sy-19), captured 2026-12-24).
+The capture led to a fix of the card's and entries' widths, the gap between the entries, their colours, the placeholders GNOME does not show and the buttons' corners.
+`tests/gnome-reference/keyring-prompt-reference.json` keeps GNOME's figures: the cargo tests hold the code to them, G-KEYRING-PROMPTER the running dialog's title, entries and buttons, and KEYRING-DIALOG-ENTRIES the entries' lack of a placeholder and their peek icons, as GTK lays them out.
+Of the card's pixels 1.0%, 1.5% and 2.4% are still off by more than 24 levels: some text is drawn up to 1 px to the left, the entry's caret is 2 px further left and taller, and the focused entry's ring is slightly darker.
+Not done: the Caps Lock warning, those last pixel differences, and a pair at another scale or on the installed image.
+([#2673](https://github.com/tuna-os/tuna-desktop/issues/2673))
