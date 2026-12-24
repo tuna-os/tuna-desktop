@@ -275,6 +275,8 @@ pub struct Wallpaper {
     locked: Vec<(String, Size<i32, Logical>, MemoryRenderBuffer)>,
     /// Lock-screen blurs running on worker threads (see [`LockBlurs`]).
     lock_blurs: LockBlurs,
+    /// The copies Blur my Shell's static blur draws.
+    stills: Stills,
     /// What each output size last showed, with the picture it is fading
     /// out of (GNOME's background crossfade).
     shown: Vec<Shown<MemoryRenderBuffer>>,
@@ -373,16 +375,7 @@ impl LockBlurs {
         if self.jobs.len() >= MAX_WALLPAPER_SLOTS {
             return None;
         }
-        let (send, result) = std::sync::mpsc::channel();
-        let completion = wake.completion();
-        let spawned = std::thread::Builder::new()
-            .name("tuna-lock-blur".into())
-            .spawn(move || {
-                let _completion = completion;
-                let result_sender = send;
-                let _ = result_sender.send(blur(full, size));
-            });
-        if spawned.is_ok() {
+        if let Some(result) = spawn_blur("tuna-lock-blur", full, size, wake, blur) {
             self.jobs.push(LockBlurJob {
                 uri: uri.to_owned(),
                 size,
@@ -401,6 +394,196 @@ impl LockBlurs {
             )
         });
     }
+}
+
+/// Most copies of the wallpaper kept for the static blur: the bar's and
+/// the dock's looks on four outputs. A 4K copy is 33 MB.
+const MAX_STILLS: usize = 8;
+
+/// How a copy for the static blur looks, in the output's pixels.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct StillLook {
+    pub sigma: f32,
+    pub brightness: f32,
+}
+
+/// One blurred copy, of `picture` (which names its settings and geometry
+/// too) at an output's `size`.
+#[derive(Debug)]
+struct Still {
+    picture: String,
+    size: Size<i32, Logical>,
+    look: StillLook,
+    /// Tells copies apart in damage tracking; never used twice.
+    serial: usize,
+    state: StillState,
+}
+
+#[derive(Debug)]
+enum StillState {
+    Blurring(std::sync::mpsc::Receiver<Option<Vec<u8>>>),
+    Ready(MemoryRenderBuffer),
+    /// The blur gave nothing: not tried again for this copy.
+    Failed,
+}
+
+/// What an output draws the static blur with now.
+#[derive(Debug)]
+struct StillUse {
+    output: String,
+    picture: String,
+    size: Size<i32, Logical>,
+    looks: Vec<StillLook>,
+}
+
+/// The wallpaper blurred once for each look of Blur my Shell's static blur
+/// (`static-blur`), apart from the lock's and the overview's copies, which
+/// evict each other by age. A copy stays while its output shows its picture
+/// and the settings ask for its look, whether or not a surface is drawn
+/// over it now, and goes as soon as they do not.
+#[derive(Debug, Default)]
+struct Stills {
+    copies: Vec<Still>,
+    uses: Vec<StillUse>,
+    serial: usize,
+    /// A clone lives as long as each running worker.
+    workers: std::sync::Arc<()>,
+}
+
+impl Stills {
+    /// `output` shows `picture` and may ask for `looks`: drop what no
+    /// output uses any more.
+    fn keep(&mut self, output: &str, picture: &str, size: Size<i32, Logical>, looks: &[StillLook]) {
+        match self.uses.iter_mut().find(|used| used.output == output) {
+            Some(used) if used.picture == picture && used.size == size && used.looks == looks => {
+                return
+            }
+            Some(used) => {
+                picture.clone_into(&mut used.picture);
+                used.size = size;
+                looks.clone_into(&mut used.looks);
+            }
+            None => self.uses.push(StillUse {
+                output: output.to_owned(),
+                picture: picture.to_owned(),
+                size,
+                looks: looks.to_vec(),
+            }),
+        }
+        self.prune();
+    }
+
+    /// Forget the outputs that are not `there` any more.
+    fn keep_outputs(&mut self, there: impl Fn(&str) -> bool) {
+        let before = self.uses.len();
+        self.uses.retain(|used| there(&used.output));
+        if self.uses.len() != before {
+            self.prune();
+        }
+    }
+
+    fn prune(&mut self) {
+        let uses = &self.uses;
+        self.copies.retain(|copy| {
+            uses.iter().any(|used| {
+                used.picture == copy.picture
+                    && used.size == copy.size
+                    && used.looks.contains(&copy.look)
+            })
+        });
+    }
+
+    /// The copy of `picture` with `look`, once its worker has finished,
+    /// else `None` after starting (or while waiting for) that worker.
+    /// `full` is the picture, sharp. Never blurs on the calling thread and
+    /// never waits. A cache full of copies in use takes no other.
+    fn get<F>(
+        &mut self,
+        picture: &str,
+        size: Size<i32, Logical>,
+        look: StillLook,
+        full: impl FnOnce() -> Option<std::sync::Arc<[u8]>>,
+        wake: &crate::wake::Wake,
+        blur: F,
+    ) -> Option<(&MemoryRenderBuffer, usize)>
+    where
+        F: FnOnce(std::sync::Arc<[u8]>, Size<i32, Logical>) -> Option<Vec<u8>> + Send + 'static,
+    {
+        let at = self
+            .copies
+            .iter()
+            .position(|copy| copy.picture == picture && copy.size == size && copy.look == look);
+        let Some(at) = at else {
+            if self.copies.len() >= MAX_STILLS
+                || std::sync::Arc::strong_count(&self.workers) > MAX_WALLPAPER_SLOTS
+            {
+                return None;
+            }
+            let running = self.workers.clone();
+            let result = spawn_blur("tuna-still-blur", full()?, size, wake, move |full, size| {
+                let pixels = blur(full, size);
+                drop(running);
+                pixels
+            })?;
+            self.serial += 1;
+            self.copies.push(Still {
+                picture: picture.to_owned(),
+                size,
+                look,
+                serial: self.serial,
+                state: StillState::Blurring(result),
+            });
+            return None;
+        };
+        let copy = &mut self.copies[at];
+        if let StillState::Blurring(result) = &copy.state {
+            let pixels = match result.try_recv() {
+                Err(std::sync::mpsc::TryRecvError::Empty) => return None,
+                Ok(pixels) => pixels,
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => None,
+            };
+            copy.state = match pixels {
+                Some(pixels) => StillState::Ready(MemoryRenderBuffer::from_slice(
+                    &pixels,
+                    Fourcc::Argb8888,
+                    (size.w, size.h),
+                    1,
+                    Transform::Normal,
+                    opaque_region(&pixels, (size.w, size.h)),
+                )),
+                None => StillState::Failed,
+            };
+        }
+        match &copy.state {
+            StillState::Ready(buffer) => Some((buffer, copy.serial)),
+            _ => None,
+        }
+    }
+}
+
+/// Run `blur` on `full` on a thread called `name`, which wakes the loop
+/// once its result is there; `None` when no thread starts.
+fn spawn_blur<F>(
+    name: &str,
+    full: std::sync::Arc<[u8]>,
+    size: Size<i32, Logical>,
+    wake: &crate::wake::Wake,
+    blur: F,
+) -> Option<std::sync::mpsc::Receiver<Option<Vec<u8>>>>
+where
+    F: FnOnce(std::sync::Arc<[u8]>, Size<i32, Logical>) -> Option<Vec<u8>> + Send + 'static,
+{
+    let (send, result) = std::sync::mpsc::channel();
+    let completion = wake.completion();
+    std::thread::Builder::new()
+        .name(name.into())
+        .spawn(move || {
+            let _completion = completion;
+            let result_sender = send;
+            let _ = result_sender.send(blur(full, size));
+        })
+        .ok()?;
+    Some(result)
 }
 
 /// The picture one output size shows, and the one it replaced while
@@ -961,6 +1144,7 @@ impl Wallpaper {
         self.loaded.clear();
         self.locked.clear();
         self.lock_blurs.forget_finished();
+        self.stills.keep_outputs(|_| false);
         self.animation_samples.clear();
         if let Ok(mut placed) = self.image_cache.placed.lock() {
             placed.clear();
@@ -1462,6 +1646,75 @@ impl Wallpaper {
             0,
             alpha,
         )
+    }
+
+    /// The static blur's looks on the output called `output`, of `w` x `h`
+    /// pixels, now that [`element`](Self::element) drew it: copies of other
+    /// pictures and looks go. The copies are of the picture on screen, so
+    /// one still showing while its successor decodes keeps its own.
+    pub(crate) fn keep_stills(&mut self, output: &str, (w, h): (i32, i32), looks: &[StillLook]) {
+        let size = Size::<i32, Logical>::from((w, h));
+        let picture = self
+            .shown
+            .iter()
+            .find(|shown| shown.size == size)
+            .map_or("", |shown| shown.key.as_str());
+        self.stills.keep(output, picture, size, looks);
+    }
+
+    /// Drop the static blur's copies for outputs that are not `there`.
+    #[cfg(feature = "drm")]
+    pub(crate) fn keep_still_outputs(&mut self, there: impl Fn(&str) -> bool) {
+        self.stills.keep_outputs(there);
+    }
+
+    /// The picture a `w` x `h` output shows, over all of it at `alpha` and
+    /// blurred with `look` on a worker, and the copy's serial number.
+    /// `None` without a picture, and until the copy is ready: the static
+    /// blur is drawn live then. After [`keep_stills`](Self::keep_stills).
+    pub(crate) fn still_element(
+        &mut self,
+        renderer: &mut GlesRenderer,
+        (w, h): (i32, i32),
+        look: StillLook,
+        alpha: f32,
+    ) -> Option<(MemoryRenderBufferRenderElement<GlesRenderer>, usize)> {
+        let size = Size::<i32, Logical>::from((w, h));
+        let shown = self.shown.iter().find(|shown| shown.size == size)?;
+        let loaded = &self.loaded;
+        let full = || {
+            loaded
+                .iter()
+                .find(|l| l.uri == shown.key && l.size == Some(size))
+                .and_then(|l| l.pixels.clone())
+        };
+        let (buffer, serial) = self.stills.get(
+            &shown.key,
+            size,
+            look,
+            full,
+            &self.wake,
+            move |full, size| {
+                tuna_wallpaper::blur_dim_argb(
+                    &full,
+                    size.w as u32,
+                    size.h as u32,
+                    look.sigma,
+                    look.brightness,
+                )
+            },
+        )?;
+        let element = MemoryRenderBufferRenderElement::from_buffer(
+            renderer,
+            Point::<f64, Physical>::from((0.0, 0.0)),
+            buffer,
+            (alpha < 1.0).then_some(alpha),
+            None,
+            Some(size),
+            Kind::Unspecified,
+        )
+        .ok()?;
+        Some((element, serial))
     }
 
     /// `uri`'s picture over `output`, blurred and dimmed as `blur` says
@@ -2860,6 +3113,249 @@ mod tests {
             .poll("file:///b.png", size, None, &wake, |_, _| unreachable!())
             .is_none());
         assert!(blurs.jobs.is_empty());
+    }
+
+    /// Poll `stills` for a copy whose blur is instant, until it is there;
+    /// `blurs` counts the workers started.
+    fn still(
+        stills: &mut Stills,
+        picture: &str,
+        look: StillLook,
+        blurs: &std::sync::Arc<std::sync::atomic::AtomicUsize>,
+    ) -> Option<usize> {
+        use std::sync::atomic::Ordering;
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        loop {
+            let started = blurs.clone();
+            let before = stills.copies.len();
+            let got = stills.get(
+                picture,
+                (2, 2).into(),
+                look,
+                || Some(vec![7u8; 16].into()),
+                &crate::wake::Wake::default(),
+                move |full, _| {
+                    started.fetch_add(1, Ordering::SeqCst);
+                    Some(full.to_vec())
+                },
+            );
+            if let Some((_, serial)) = got {
+                return Some(serial);
+            }
+            let refused = before >= MAX_STILLS
+                && !stills
+                    .copies
+                    .iter()
+                    .any(|c| c.picture == picture && c.look == look);
+            if refused {
+                return None;
+            }
+            assert!(std::time::Instant::now() < deadline, "blur never finished");
+            std::thread::sleep(Duration::from_millis(2));
+        }
+    }
+
+    #[test]
+    fn static_blur_copies_are_bounded_and_blurred_once_while_in_use() {
+        use std::sync::atomic::Ordering;
+        let blurs = std::sync::Arc::default();
+        let mut stills = Stills::default();
+        let look = |sigma| StillLook {
+            sigma,
+            brightness: 0.6,
+        };
+        let (bar, dock) = (look(12.0), look(30.0));
+        let size: Size<i32, Logical> = (2, 2).into();
+        // More outputs than copies fit, each with two looks.
+        let outputs: Vec<String> = (0..MAX_STILLS).map(|i| format!("DP-{i}")).collect();
+        let mut serials = Vec::new();
+        for frame in 0..3 {
+            let mut drawn = Vec::new();
+            for output in &outputs {
+                stills.keep(output, output, size, &[bar, dock]);
+                for look in [bar, dock] {
+                    drawn.push(still(&mut stills, output, look, &blurs));
+                }
+                assert!(stills.copies.len() <= MAX_STILLS);
+            }
+            // The first ones keep their copies; the rest stay live.
+            assert_eq!(drawn.iter().flatten().count(), MAX_STILLS);
+            assert!(drawn[..MAX_STILLS].iter().all(Option::is_some));
+            if frame == 0 {
+                serials = drawn;
+            } else {
+                assert_eq!(drawn, serials, "frame {frame}");
+            }
+        }
+        assert_eq!(blurs.load(Ordering::SeqCst), MAX_STILLS);
+        // An output gone makes room for another's.
+        stills.keep_outputs(|name| name != "DP-0");
+        assert_eq!(stills.copies.len(), MAX_STILLS - 2);
+        assert!(still(&mut stills, &outputs[4], bar, &blurs).is_some());
+        // The settings' other look takes the old one's place at once.
+        stills.keep("DP-1", "DP-1", size, &[bar]);
+        assert!(!stills
+            .copies
+            .iter()
+            .any(|c| c.picture == "DP-1" && c.look == dock));
+        // So does a new picture; the same picture and look share a copy.
+        for output in &outputs {
+            stills.keep(output, "new", size, &[bar, bar]);
+        }
+        assert!(stills.copies.is_empty());
+        let shared = still(&mut stills, "new", bar, &blurs);
+        assert_eq!(shared, still(&mut stills, "new", bar, &blurs));
+        assert_eq!(stills.copies.len(), 1);
+        assert!(!serials.contains(&shared));
+    }
+
+    #[test]
+    fn a_static_blur_copy_never_blocks_and_a_failed_one_is_not_retried() {
+        let mut stills = Stills::default();
+        let wake = crate::wake::Wake::default();
+        let size: Size<i32, Logical> = (2, 2).into();
+        let look = StillLook {
+            sigma: 12.0,
+            brightness: 1.0,
+        };
+        let full = || Some(std::sync::Arc::from(vec![7u8; 16]));
+        // Not decoded yet: nothing starts, and nothing is remembered.
+        let none = stills.get("a", size, look, || None, &wake, |_, _| unreachable!());
+        assert!(none.is_none());
+        assert!(stills.copies.is_empty());
+        // The worker blocks until released; the poll returns at once. Were
+        // the blur inline this would hang.
+        let (release, gate) = std::sync::mpsc::channel::<()>();
+        let blocked = stills.get("a", size, look, full, &wake, move |_, _| {
+            let _ = gate.recv();
+            None
+        });
+        assert!(blocked.is_none());
+        release.send(()).unwrap();
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        while !matches!(stills.copies[0].state, StillState::Failed) {
+            let again = stills.get("a", size, look, full, &wake, |_, _| unreachable!());
+            assert!(again.is_none());
+            assert!(std::time::Instant::now() < deadline, "blur never finished");
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        let retry = stills.get("a", size, look, full, &wake, |_, _| unreachable!());
+        assert!(retry.is_none());
+    }
+
+    /// The static blur on the GPU: the wallpaper's stripes smooth and
+    /// dimmed in the surface's blur region, and nothing outside it.
+    #[cfg(feature = "drm")]
+    #[test]
+    fn a_static_blur_draws_the_wallpaper_smooth_inside_its_region_alone() {
+        use smithay::backend::renderer::gles::GlesTexture;
+        use smithay::backend::renderer::{Bind, Color32F, ExportMem, Frame, Offscreen, Renderer};
+        let Some(mut renderer) = headless_renderer() else {
+            eprintln!("no EGL here: skipped");
+            return;
+        };
+        let size: Size<i32, Logical> = (64, 64).into();
+        let stripes: Vec<u8> = (0..64 * 64)
+            .flat_map(|i| if i % 2 == 0 { [0, 0, 0, 255] } else { [255; 4] })
+            .collect();
+        let buffer = |pixels: &[u8]| {
+            MemoryRenderBuffer::from_slice(
+                pixels,
+                Fourcc::Argb8888,
+                (64, 64),
+                1,
+                Transform::Normal,
+                None,
+            )
+        };
+        let mut wallpaper = Wallpaper::new();
+        let look = StillLook {
+            sigma: 6.0,
+            brightness: 0.6,
+        };
+        // No picture on this output: nothing to draw, so it blurs live.
+        wallpaper.keep_stills("DP-1", (64, 64), &[look]);
+        assert!(wallpaper
+            .still_element(&mut renderer, (64, 64), look, 1.0)
+            .is_none());
+        wallpaper.shown.push(Shown {
+            size,
+            picture: "stripes".into(),
+            key: "stripes".into(),
+            buffer: buffer(&stripes),
+            fading: None,
+        });
+        wallpaper.loaded.push(Loaded {
+            paint: None,
+            epoch: None,
+            uri: "stripes".into(),
+            size: Some(size),
+            pixels: Some(stripes.clone().into()),
+            buffer: Some(buffer(&stripes)),
+            cards_prewarmed: true,
+        });
+        wallpaper.keep_stills("DP-1", (64, 64), &[look]);
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        let (element, serial) = loop {
+            let still = wallpaper.still_element(&mut renderer, (64, 64), look, 1.0);
+            if let Some(still) = still {
+                break still;
+            }
+            assert!(std::time::Instant::now() < deadline, "blur never finished");
+            std::thread::sleep(Duration::from_millis(2));
+        };
+        // The next frame draws the same copy.
+        wallpaper.keep_stills("DP-1", (64, 64), &[look]);
+        let next = wallpaper.still_element(&mut renderer, (64, 64), look, 1.0);
+        assert_eq!(next.unwrap().1, serial);
+
+        let frame_size: Size<i32, Physical> = (64, 64).into();
+        let mut target: GlesTexture = renderer
+            .create_buffer(Fourcc::Abgr8888, (64, 64).into())
+            .unwrap();
+        let mut bound = renderer.bind(&mut target).unwrap();
+        {
+            let mut frame = renderer
+                .render(&mut bound, frame_size, Transform::Normal)
+                .unwrap();
+            let green = Color32F::new(0.0, 1.0, 0.0, 1.0);
+            frame
+                .clear(green, &[Rectangle::from_size(frame_size)])
+                .unwrap();
+            let region = vec![Rectangle::new((8, 0).into(), (40, 16).into())];
+            crate::occlusion::draw_planned::<GlesRenderer, _>(
+                &mut frame,
+                1.0,
+                &[element],
+                &[region],
+                false,
+            )
+            .unwrap();
+            let _ = frame.finish().unwrap();
+        }
+        let mapping = renderer
+            .copy_framebuffer(
+                &bound,
+                Rectangle::from_size((64, 64).into()),
+                Fourcc::Abgr8888,
+            )
+            .unwrap();
+        let pixels = renderer.map_texture(&mapping).unwrap();
+        for (i, pixel) in pixels.as_chunks::<4>().0.iter().enumerate() {
+            let (x, y) = (i % 64, i / 64);
+            if (8..48).contains(&x) && y < 16 {
+                // Half of white, times 0.6; the edges extend one stripe.
+                let grey = 255.0 * 0.5 * 0.6;
+                assert!(
+                    pixel[..3]
+                        .iter()
+                        .all(|c| (f32::from(*c) - grey).abs() < 8.0),
+                    "({x}, {y}): {pixel:?}"
+                );
+            } else {
+                assert_eq!(*pixel, [0, 255, 0, 255], "({x}, {y})");
+            }
+        }
     }
 
     #[test]
@@ -4510,6 +5006,42 @@ mod tests {
             false
         ));
         assert_eq!(shown.len(), 2);
+    }
+
+    /// The same capture against a swap through the slots that are drawn.
+    #[test]
+    fn a_wallpaper_swap_matches_the_gnome_51_capture() {
+        use std::time::Duration;
+        let reference: serde_json::Value = serde_json::from_str(include_str!(
+            "../../../tests/gnome-reference/desktop-motion-reference.json"
+        ))
+        .unwrap();
+        let family = &reference["families"]["wallpaper"];
+        let transitions = family["transitions"].as_array().unwrap();
+        assert_eq!(transitions.len(), 1);
+        assert_eq!(transitions[0]["actor"], "outgoing");
+        assert_eq!(transitions[0]["property"], "opacity");
+        assert_eq!(transitions[0]["delay_ms"], 0);
+        assert_eq!(transitions[0]["duration_ms"], tuna_wallpaper::CROSSFADE_MS);
+
+        let start = Duration::from_secs(5);
+        let size = Size::from((1280, 800));
+        let mut shown = Vec::new();
+        present(&mut shown, size, "a", "a", Some(1), start, false);
+        assert!(present(&mut shown, size, "b", "b", Some(2), start, false));
+        let samples = family["samples"].as_array().unwrap();
+        assert_eq!(samples.len(), 5);
+        for sample in samples {
+            let t = sample["t_ms"].as_u64().unwrap();
+            let ours = fading_at(&mut shown[0], start + Duration::from_millis(t), 1.0)
+                .map_or(0.0, |(_, alpha)| f64::from(alpha));
+            let gnome = sample["outgoing"]["opacity"].as_f64().unwrap() / 255.0;
+            // GNOME cuts an opacity to a whole step of 255.
+            assert!(
+                (ours - gnome).abs() < 1.0 / 255.0 + 1e-4,
+                "at {t} ms: {ours}, GNOME {gnome}"
+            );
+        }
     }
 
     /// A picture that is missing, unreadable (EACCES) or undecodable

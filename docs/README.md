@@ -321,8 +321,7 @@ format. Architecture decisions are recorded there, not in other documents.
 - [0017](adr/0017-google-drive-gvfs-backend.md) — Google Drive returns to
   Files through a Drive v3 gvfs backend. Accepted, not implemented.
 - [0018](adr/0018-rune-ui-framework-evaluation.md) — Rune does not replace
-  GTK4 and libadwaita in the shell. Accepted for `main`; the Runa experiment
-  stays on its own branch.
+  GTK4 and libadwaita in the shell. Superseded by 0027.
 - [0019](adr/0019-scroll-mode-output-model.md) — scroll mode keeps a
   strip per output on one shared workspace list. Proposed.
 - [0020](adr/0020-cloud-drive-service.md) — cloud drive D-Bus contract, with
@@ -335,18 +334,22 @@ format. Architecture decisions are recorded there, not in other documents.
   portal. Accepted for the invitation slice.
 - [0023](adr/0023-remote-assistance-pairing-handshake.md) — pairing handshake
   for remote help: a password-authenticated key exchange over the code, then
-  identity signatures. Accepted after a security review; not implemented.
+  identity signatures. Accepted after a security review; only the handshake
+  library is built.
 - [0024](adr/0024-runa-polkit-keyring-consent.md) — polkit, keyring, network
   password and consent dialogs in Runa, the proof of concept on Rune: shared
   service code, refusal where a dialog is missing, and where passwords may go.
-  Accepted as the design; the first version is on the Runa branch only and has
-  had no security review, and nothing is on `main`.
+  Accepted as the design; the first version is on the Runa branch only. The
+  owner reports that it passed its security review.
 - [0025](adr/0025-runa-lock-screen.md) — the Runa proof of concept draws its
   own lock screen; the compositor keeps the lock and PAM, and the session
-  stays locked if Rune cannot draw. Accepted for the proof of concept only;
-  needs a security review before any use on `main` or in a real session.
+  stays locked if Rune cannot draw. Accepted; the owner
+  reports that its security review passed.
 - [0026](adr/0026-shell-control-named-features.md) — new shell-control
   messages are named features in their own files, not protocol minors.
+- [0027](adr/0027-rune-shell.md) — the shell moves to Rune: Runa replaces the
+  GTK shell once its password handling, accessibility, coverage and performance
+  conditions hold. Decided.
 
 Design proposals, not yet decisions:
 

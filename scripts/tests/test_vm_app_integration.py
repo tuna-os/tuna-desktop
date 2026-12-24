@@ -1,5 +1,6 @@
 """V-SWITCH-MONITOR gate logic on a simulated guest; no VM or QEMU."""
 import copy
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -183,6 +184,7 @@ class Run(unittest.TestCase):
                 mock.patch.object(app.Lane, 'run_switch_monitor', lambda lane: ['Mirror never applied']), \
                 mock.patch.object(app.Lane, 'run_scale_mixed', lambda lane: []), \
                 mock.patch.object(app.Lane, 'run_background_outputs', lambda lane: ['spanned: repeated']), \
+                mock.patch.object(app.Lane, 'run_background_stock', lambda lane: ['light: magenta']), \
                 mock.patch.object(app.Lane, 'run_picker_outputs', lambda lane: ['x11: dialog off its output']), \
                 mock.patch('vm_removable_media.run', lambda lane: ['ask: never mounted']), \
                 mock.patch('vm_mount_handler.run', lambda lane: ['busy: no dialog']), \
@@ -190,13 +192,14 @@ class Run(unittest.TestCase):
                 mock.patch.object(app.Lane, 'run_protocol_clients', lambda lane: ['xdg-dialog: FAIL no dim']):
             app.run(guest, lambda: guest, out, lambda gate, ok, desc: recorded.append((gate, ok, desc)), 'unused')
         self.assertEqual([gate for gate, _, _ in recorded], list(app.GATES))
-        self.assertEqual(recorded[-12], ('V-PICKER-FLATPAK', False, 'OpenFile accept: no grant'))
-        self.assertEqual(recorded[-11], ('V-PICKER-TEARDOWN', False, 'x11 caller-exit: unmeasured'))
-        self.assertEqual(recorded[-10], ('V-CAPTURE-LOCK', False, 'lock-revokes: failed'))
-        self.assertEqual(recorded[-9][0:2], ('V-GLOBAL-SHORTCUTS', True))
-        self.assertEqual(recorded[-8], ('V-SWITCH-MONITOR', False, 'Mirror never applied'))
-        self.assertEqual(recorded[-7][0:2], ('V-SCALE-MIXED', True))
-        self.assertEqual(recorded[-6], ('V-BACKGROUND-OUTPUTS', False, 'spanned: repeated'))
+        self.assertEqual(recorded[-13], ('V-PICKER-FLATPAK', False, 'OpenFile accept: no grant'))
+        self.assertEqual(recorded[-12], ('V-PICKER-TEARDOWN', False, 'x11 caller-exit: unmeasured'))
+        self.assertEqual(recorded[-11], ('V-CAPTURE-LOCK', False, 'lock-revokes: failed'))
+        self.assertEqual(recorded[-10][0:2], ('V-GLOBAL-SHORTCUTS', True))
+        self.assertEqual(recorded[-9], ('V-SWITCH-MONITOR', False, 'Mirror never applied'))
+        self.assertEqual(recorded[-8][0:2], ('V-SCALE-MIXED', True))
+        self.assertEqual(recorded[-7], ('V-BACKGROUND-OUTPUTS', False, 'spanned: repeated'))
+        self.assertEqual(recorded[-6], ('V-BACKGROUND-STOCK', False, 'light: magenta'))
         self.assertEqual(recorded[-5], ('V-PICKER-OUTPUTS', False, 'x11: dialog off its output'))
         self.assertEqual(recorded[-4], ('V-REMOVABLE-MEDIA', False, 'ask: never mounted'))
         self.assertEqual(recorded[-3], ('V-MOUNT-HANDLER', False, 'busy: no dialog'))
@@ -744,6 +747,153 @@ class BackgroundOutputs(unittest.TestCase):
         self.assertEqual(app.steady_colors('day.png', area, points),
                          {(20, 100): (255, 255, 255), (100, 100): (255, 0, 0), (220, 220): (255, 255, 0),
                           (400, 100): app.MAGENTA})
+
+
+class StockGuest(ScaleGuest):
+    """One 1280x800 head whose desktop shows gnome-backgrounds' light or dark
+    picture, by color-scheme, zoomed as Mutter does. Each picture is an 8x8
+    board of plain colours. `fault` breaks one thing."""
+    ORIGINAL = {**BackdropGuest.ORIGINAL, 'color-scheme': 'prefer-light'}
+    SIZE = 4096
+    PAIR = {'light': 'file:///usr/share/backgrounds/gnome/adwaita-l.jxl',
+            'dark': 'file:///usr/share/backgrounds/gnome/adwaita-d.jxl'}
+
+    def __init__(self, fault=None, window=None):
+        super().__init__()
+        self.fault, self.window = fault, window
+        self.settings, self.sampled, self.drawn = dict(self.ORIGINAL), [], {}
+
+    def color(self, role, column, row):
+        """A picture's colour at one of its pixels."""
+        at = (int(column) // 512 + int(row) // 512 * 3) % 8
+        return (10 * at, 60, 150 + 10 * at) if role == 'light' or self.fault == 'alike' else (5 * at, 20, 40)
+
+    def run(self, action, *args, timeout=60):
+        if action == 'gates-appearance':
+            if args[0] == 'set':
+                if self.fault == 'set-fails' and args[2] == 'prefer-dark':
+                    return {'gates_error': 'RuntimeError: no gsettings'}
+                self.settings[args[1]] = args[2]
+            return dict(self.settings)
+        if action == 'gates-stock-background':
+            if self.fault == 'no-package':
+                return {'gates_error': 'RuntimeError: gnome-backgrounds is not installed'}
+            if args == ('find',):
+                return {'packages': {'gnome-backgrounds': '51.0.1-1', 'glycin': '2.2.6-2'}, 'options': 'zoom',
+                        **{role: {'path': uri[7:], 'uri': uri, 'sha256': role * 8, 'size': [self.SIZE, self.SIZE]}
+                           for role, uri in self.PAIR.items()}}
+            verb, role, width, height, corners = args
+            assert verb == 'patches', args
+            self.sampled.append(role)
+            patches = []
+            for corner in corners.split():
+                x, y = map(int, corner.split(','))
+                around = {self.color(role, x + dx, y + dy) for dx in (0, int(width) - 1) for dy in (0, int(height) - 1)}
+                assert 0 <= x <= self.SIZE - int(width) and 0 <= y <= self.SIZE - int(height), corner
+                patches.append([*self.color(role, x, y), 0 if len(around) == 1 else 200])
+            return {'size': [self.SIZE, self.SIZE], 'patches': patches}
+        if action == 'gates-state':
+            windows = [{'id': 1, 'workspace': 0, 'rect': self.window}] if self.window else []
+            return {'fixtures': {}, 'scene': {**self._scene(), 'windows': windows, 'active_workspace': 0,
+                                              'overview_open': self.fault == 'overview'}}
+        return super().run(action, *args, timeout=timeout)
+
+    def shown(self):
+        role = 'dark' if self.settings['color-scheme'] == 'prefer-dark' else 'light'
+        if self.fault == 'light-only':
+            role = 'light'
+        if self.fault == 'swapped':
+            role = {'dark': 'light', 'light': 'dark'}[role]
+        uri = self.settings['picture-uri-dark' if role == 'dark' else 'picture-uri']
+        return role if uri == self.PAIR[role] and self.fault != 'undecoded' else None
+
+    def cmd(self, command, **args):
+        if command != 'screendump':
+            return super().cmd(command, **args)
+        role = self.shown()
+        if role not in self.drawn:
+            width, height = 1280, 800
+            top = 0 if self.fault == 'off-place' else 240
+            rows, data = {}, bytearray(bytes(3 * width * 32))
+            for y in range(32, height):
+                row = (y + top) * self.SIZE / width
+                if row // 512 not in rows:
+                    rows[row // 512] = b''.join(bytes(self.color(role, x * self.SIZE / width, row) if role
+                                                      else app.MAGENTA) for x in range(width))
+                data += rows[row // 512]
+            self.drawn[role] = f'P6 {width} {height} 255\n'.encode() + data
+        Path(args['filename']).write_bytes(self.drawn[role])
+        return {}
+
+
+class BackgroundStock(unittest.TestCase):
+    def drive(self, fault=None, **options):
+        guest, clock = StockGuest(fault, **options), Clock()
+        with tempfile.TemporaryDirectory() as out, \
+                mock.patch.object(app, 'time', clock), mock.patch.object(app, 'REPAINT_SECONDS', 1):
+            lane = app.Lane(guest, lambda: guest, out, None, 'unix:path=/unused')
+            failures = lane.run_background_stock()
+            lane.close()
+            evidence = json.loads((Path(out) / 'app-integration/background-stock.json').read_text())
+            evidence['files'] = sorted(p.name for p in Path(out, 'app-integration').glob('background-stock-*.ppm'))
+        # Pass or fail, every key is back, color-scheme too.
+        self.assertEqual(guest.settings, guest.ORIGINAL)
+        return guest, '; '.join(failures), evidence
+
+    def test_the_light_and_dark_pictures_pass(self):
+        guest, failures, evidence = self.drive()
+        self.assertEqual(failures, '')
+        self.assertEqual(guest.sampled, ['light', 'dark'])
+        self.assertEqual(evidence['pair']['packages']['gnome-backgrounds'], '51.0.1-1')
+        self.assertEqual(evidence['pair']['dark']['sha256'], 'dark' * 8)
+        self.assertEqual([stage['variant'] for stage in evidence['stages']], ['light', 'dark'])
+        for stage in evidence['stages']:
+            self.assertGreaterEqual(stage['compared'], app.BACKDROP_POINTS)
+            self.assertEqual(stage['wrong'], 0)
+        self.assertEqual(evidence['files'], ['background-stock-dark.ppm', 'background-stock-light.ppm'])
+
+    def test_the_magenta_fallback_fails(self):
+        _, failures, evidence = self.drive('undecoded')
+        self.assertIn('light: ', failures)
+        self.assertIn('dark: ', failures)
+        for stage in evidence['stages']:
+            self.assertEqual(stage['magenta'], stage['compared'])
+        self.assertIn('the magenta primary-color', failures)
+
+    def test_the_wrong_variant_fails(self):
+        _, failures, _ = self.drive('light-only')
+        self.assertNotIn('light: ', failures)
+        self.assertRegex(failures, r'^dark: .* show the light picture')
+        _, failures, _ = self.drive('swapped')
+        self.assertRegex(failures, r'light: .* show the dark picture.*dark: .* show the light picture')
+
+    def test_a_missing_package_fails(self):
+        guest, failures, evidence = self.drive('no-package')
+        self.assertIn('gnome-backgrounds is not installed', failures)
+        self.assertEqual(evidence['stages'], [])
+        self.assertEqual(guest.sampled, [])
+
+    def test_no_pass_without_telling_points_or_a_clear_desktop(self):
+        self.assertIn('cannot be told apart', self.drive('alike')[1])
+        self.assertIn('too little of the desktop', self.drive(window=[0, 32, 1280, 688])[1])
+        self.assertIn('overview is open', self.drive('overview')[1])
+        self.assertIn('no gsettings', self.drive('set-fails')[1])
+        self.assertIn('not the light picture', self.drive('off-place')[1])
+
+    def test_a_patch_is_the_pictures_part_under_the_same_pixels(self):
+        # A 4096x4096 picture zoomed on 1280x800: 1280 wide, 240 px cut off its top.
+        area = app.picture_area('zoom', None, None, 1.0, (1280, 800), (4096, 4096))
+        self.assertEqual(area, (0, -240, 1280, 1280))
+        self.assertEqual(app.source_patches(area, (4096, 4096), [(2, 2), (640, 400), (1279, 799)]),
+                         (16, 16, [(0, 768), (2041, 2041), (4080, 3318)]))
+        # Mutter truncates the scaled side.
+        self.assertEqual(app.picture_area('zoom', None, None, 1.0, (1280, 800), (3000, 1777)), (-35, 0, 1350, 800))
+
+    def test_a_patch_averages_the_frames_pixels(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / 'shot.ppm'
+            write_ppm(path, 20, 10, fill=(0, 0, 0), rects=[(8, 0, 1, 10, (250, 100, 50))])
+            self.assertEqual(app.patch_mean(app.read_ppm(path), 10, 5), (50, 20, 10))
 
 
 class PickerGuest:
@@ -2892,8 +3042,8 @@ class CaptureLock(unittest.TestCase):
 
 
 class PublishedNightly(unittest.TestCase):
-    """marlin-tuna-nightly.yml's report-only app-integration boot (#404), run
-    from the workflow's own step scripts on a scratch runner; no VM."""
+    """marlin-tuna-nightly.yml's report-only app-integration (#404) and
+    automatic time zone (#359) boots, run from the workflow's own step scripts on a scratch runner; no VM."""
     ROOT = Path(__file__).resolve().parents[2]
     TAG = 'v1.0.0-beta.9'
 
@@ -2923,15 +3073,16 @@ class PublishedNightly(unittest.TestCase):
                        timeout=60, env={**os.environ, **{k: str(v) for k, v in paths.items()}, **env})
         return {name: path.read_text() for name, path in paths.items()}
 
-    def supported(self, containerfile):
+    def supported(self, containerfile, boot='app-integration'):
         lane = self.work / 'release-harness/packaging/marlin/vm-lane'
         lane.mkdir(parents=True, exist_ok=True)
         (lane / 'Containerfile.published').write_text(containerfile)
-        return self.shell(self.step('id: app-integration-support\n'))['GITHUB_OUTPUT']
+        return self.shell(self.step(f'id: {boot}-support\n'))['GITHUB_OUTPUT']
 
-    def publish(self, supported, outcome, assertions=None):
+    def publish(self, supported, outcome, assertions=None, boot='app-integration'):
+        boots = {'app-integration': ('false', 'skipped'), 'autotz': ('false', 'skipped'), boot: (supported, outcome)}
         if assertions is not None:
-            out = self.work / 'published-vm-app-integration'
+            out = self.work / f'published-vm-{boot}'
             out.mkdir(exist_ok=True)
             (out / 'assertions.txt').write_text(assertions)
             (out / 'manifest.json').write_text(json.dumps({
@@ -2941,7 +3092,10 @@ class PublishedNightly(unittest.TestCase):
         lifecycle.mkdir(exist_ok=True)
         (lifecycle / 'assertions.txt').write_text('V-LIFECYCLE pass boot 5 of 5\n')
         summary = self.shell(self.step('name: Publish per-check results'), RUN_ID='7', RUN_URL='https://example.invalid/7',
-                             APP_INTEGRATION_SUPPORTED=supported, APP_INTEGRATION_OUTCOME=outcome)['GITHUB_STEP_SUMMARY']
+                             APP_INTEGRATION_SUPPORTED=boots['app-integration'][0],
+                             APP_INTEGRATION_OUTCOME=boots['app-integration'][1],
+                             AUTOTZ_SUPPORTED=boots['autotz'][0],
+                             AUTOTZ_OUTCOME=boots['autotz'][1])['GITHUB_STEP_SUMMARY']
         return json.loads((lifecycle / 'qualification.json').read_text()), summary
 
     def test_the_boot_runs_the_release_harness_on_the_installed_disk(self):
@@ -3006,6 +3160,98 @@ class PublishedNightly(unittest.TestCase):
         results, summary = self.publish('true', 'failure')
         self.assertTrue(results['app_integration']['status'].startswith('fail: '))
         self.assertIn('**FAIL**', summary.split('## App-integration boot (report-only)')[1])
+
+    AUTOTZ_TITLE = '## Automatic time zone boot (report-only)'
+    AUTOTZ_PASS = 'V-GDM-LOGIN pass typed\nV-AUTOTZ pass zone | followed\nV-NIGHT-LIGHT-GEOCLUE pass fix\n'
+
+    def test_the_autotz_boot_runs_the_release_harness_with_an_image_receipt(self):
+        boot = self.step('id: autotz\n')
+        self.assertIn('release-harness/scripts/tuna-vm-lane --profile autotz --disk /mnt/vm/disk.raw '
+                      '--out published-vm-autotz', boot)
+        for flag in ('--published', '--require-kvm', '--strip-image /mnt/vm/published-autotz-receipt.json'):
+            self.assertRegex(boot, rf'{flag}(?=\s)')
+        self.assertNotRegex(boot, r'--(tour|boots|soak|app-integration)')
+        self.assertIn("if: ${{ !cancelled() && steps.disk.outcome == 'success' && "
+                      "steps.autotz-support.outputs.supported == 'true' }}", boot)
+        self.assertIn('continue-on-error: true', boot)
+        self.assertIn('timeout-minutes: 20\n', boot)
+        metas = lambda step: re.findall(r'--meta "([^"]+)"', step)
+        self.assertEqual(metas(boot), metas(self.step('--boots 5'))
+                         + ['shipped_source_commit=$(cat /mnt/vm/source-commit)'])
+        # The receipt is read from the fixture image, before the disk step
+        # removes every image, and cannot fail the strict qualification.
+        receipt = self.step('id: autotz-support\n')
+        self.assertIn('continue-on-error: true', receipt)
+        order = [self.steps.index(self.step(marker)) for marker in
+                 ('podman build -f release-harness', 'id: autotz-support\n', 'podman rmi -a -f',
+                  'id: app-integration\n', 'id: autotz\n', 'id: soak\n')]
+        self.assertEqual(order, sorted(order))
+        upload = self.step('name: published-marlin-tuna-autotz-')
+        self.assertIn('path: published-vm-autotz/', upload)
+        self.assertIn("steps.autotz.outcome != 'skipped'", upload)
+        self.assertIn('retention-days: 30', upload)
+
+    def test_the_published_receipt_is_made_only_for_a_harness_with_the_boot(self):
+        root = self.ROOT
+        fixture = (root / 'packaging/marlin/vm-lane/Containerfile.published').read_text()
+        old = re.sub(r'(?m)^COPY .*tuna-native-session/\n', '', fixture)
+        self.assertNotEqual(old, fixture)
+        self.assertEqual(self.supported(old, 'autotz'), 'supported=false\n')
+        self.assertFalse((self.vm / 'published-autotz-receipt.json').exists())
+        # The real helper over a stand-in for podman, which prints what the
+        # inspection program would read from the image.
+        from vm_strip_image import GEOCLUE_POLICY, fixture_members, inspected_members, validate_published
+        head = subprocess.check_output(['git', 'rev-parse', 'HEAD'], cwd=root, text=True).strip()
+        members = {}
+        for name in inspected_members('autotz'):
+            source = root / fixture_members('autotz').get(name, 'packaging/marlin/vm-lane/' + Path(name).name)
+            members[name] = ('a' * 64 if name.startswith('/usr/bin/') or name == GEOCLUE_POLICY
+                             else hashlib.sha256(source.read_bytes()).hexdigest())
+        tools = self.work / 'bin'
+        tools.mkdir()
+        (self.work / 'observed.json').write_text(json.dumps(
+            {'schema': 1, 'image_id': 'sha256:' + 'c' * 64, 'member_sha256': members}))
+        (tools / 'sudo').write_text(f'#!/bin/sh\n[ "$2" = run ] || exit 0\ncat > /dev/null\ncat {self.work}/observed.json\n')
+        (tools / 'sudo').chmod(0o755)
+        for name, value in (('fixture-image-id', 'c' * 64), ('source-commit', 'b' * 40), ('harness-commit', head),
+                            ('published-digest', 'sha256:' + 'e' * 64), ('shipped-package', 'tuna-desktop 1.0.0beta.9-1')):
+            (self.vm / name).write_text(value + '\n')
+        with mock.patch.dict(os.environ, PATH=f"{tools}:{os.environ['PATH']}", GITHUB_RUN_ID='7', GITHUB_RUN_ATTEMPT='1'):
+            self.assertEqual(self.supported(fixture, 'autotz'), 'supported=true\n')
+        receipt = json.loads((self.vm / 'published-autotz-receipt.json').read_text())
+        validate_published(receipt)
+        self.assertEqual((receipt['commit'], receipt['harness_commit'], receipt['image_id']),
+                         ('b' * 40, head, 'sha256:' + 'c' * 64))
+
+    def test_an_old_harness_has_no_automatic_time_zone_verdict(self):
+        results, summary = self.publish('false', 'skipped', boot='autotz')
+        line = f'not run: harness {self.TAG} has no published automatic time zone boot'
+        self.assertIn(line, summary.split(self.AUTOTZ_TITLE)[1])
+        self.assertEqual((results['automatic_timezone']['status'], results['automatic_timezone']['checks']), (line, {}))
+        results, _ = self.publish('', 'skipped', boot='autotz')
+        self.assertTrue(results['automatic_timezone']['status'].startswith('not run: no installed disk'))
+
+    def test_automatic_time_zone_verdicts_stay_out_of_the_strict_checks(self):
+        results, summary = self.publish('true', 'success', self.AUTOTZ_PASS, boot='autotz')
+        section = results['automatic_timezone']
+        self.assertEqual((section['status'], section['report_only'], section['acquisition']), ('pass', True, 'published'))
+        self.assertEqual(section['artifact'], 'published-marlin-tuna-autotz-7')
+        self.assertEqual(set(results['checks']), {'V-LIFECYCLE', 'V-STRICT-PUBLISHED-REPEAT'})
+        strict, table = summary.split(self.AUTOTZ_TITLE)
+        self.assertNotIn('V-AUTOTZ', strict)
+        self.assertIn('| V-AUTOTZ | pass | zone \\| followed |', table)
+        failed = self.AUTOTZ_PASS.replace('V-AUTOTZ pass', 'V-AUTOTZ fail')
+        results, summary = self.publish('true', 'failure', failed, boot='autotz')
+        self.assertEqual(results['automatic_timezone']['status'], 'fail')
+        self.assertIn('| V-AUTOTZ | **FAIL** |', summary.split(self.AUTOTZ_TITLE)[1])
+
+    def test_a_boot_without_an_automatic_time_zone_verdict_is_a_failure(self):
+        for outcome, assertions in (('failure', None), ('cancelled', None), ('success', 'V-GDM-LOGIN pass typed\n'),
+                                    ('success', 'V-AUTOTZ pass zone\n')):
+            with self.subTest(outcome=outcome, assertions=assertions):
+                results, summary = self.publish('true', outcome, assertions, boot='autotz')
+                self.assertTrue(results['automatic_timezone']['status'].startswith('fail: '))
+                self.assertIn('**FAIL**', summary.split(self.AUTOTZ_TITLE)[1])
 
 
 if __name__ == '__main__':

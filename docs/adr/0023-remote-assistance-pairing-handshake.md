@@ -12,10 +12,12 @@
   [ADR 0010](0010-same-uid-trusted-identity.md) (same-user trust limits),
   [design](../design/remote-assist.md)
 
-Nothing here is implemented. The review was done by Claude at the maintainer's request; it is
-[not an independent audit by a person](#security-review). Facts about crates and specifications were
-read on 2026-12-23 from crates.io, the published crate source, the RFC Editor, the IETF datatracker
-and the Arch, Fedora and nixpkgs package data. *(to verify)* marks what was not checked.
+Delivery step 1, the handshake library in `crates/assist`, is built. Steps 2 and 3, the signing
+method and the LAN service, are not: nothing is networked, installed or visible to a user. The
+review was done by Claude at the maintainer's request; it is [not an independent audit by a
+person](#security-review). Facts about crates and specifications were read on 2026-12-23 from
+crates.io, the published crate source, the RFC Editor, the IETF datatracker and the Arch, Fedora and
+nixpkgs package data. *(to verify)* marks what was not checked.
 
 ## Context and threat model
 
@@ -114,6 +116,28 @@ both shares and both AD values, so a tag sent back to its sender, or one for an 
 fails. This follows the draft's section 10.4, which derives one key for both directions and has each
 tag cover only its sender's message.
 
+### Field order
+
+The exact bytes, as step 1 builds them and step 2 must. `lv_cat` puts a length (unsigned LEB128, one
+byte for all of these) before each field:
+
+```text
+name           = "org.tunaos.assist.pairing.v1"
+version        = one byte, 0x01
+sid            = invitation identifier (16) || helper nonce (16)
+channel        = lv_cat(name, version, host endpoint key (32), helper endpoint key (32))
+handshake_hash = SHA-512(lv_cat(version, sid, host nonce (16), helper share (32), host share (32)))
+signed bytes   = name || "\n" ||
+                 lv_cat(role, invitation identifier (16),
+                        host endpoint key (32), helper endpoint key (32), handshake_hash (64),
+                        host identity key (32), helper identity key (32))
+```
+
+`role` is the signer's, `host` or `helper`. The other fields keep their order whoever signs. The
+tests in `crates/assist/src/pairing/tests.rs` hold fixed values for `handshake_hash` and the signed
+bytes. The messages are the table's fields in its order, without lengths, because every field has a
+fixed size. A refusal is the single byte 0x00.
+
 ### Requirements
 
 1. **Transcript.** It binds a protocol name and version, both roles, both p2panda identity keys,
@@ -184,10 +208,11 @@ feature may simply not work.
 
 ## Gaps in today's code
 
-### `Invitation::claim` compares a typed code
+### `Invitation::claim` compared a typed code
 
-[`Invitation::claim`](../../crates/assist/src/invitation.rs) takes the code the helper typed. In a
-PAKE the host never receives it. The library needs this shape instead:
+Closed by step 1. `Invitation::claim` took the code the helper typed, but in a PAKE the host never
+receives it. [The library](../../crates/assist/src/invitation.rs) now has this shape instead,
+private to the crate, so that only a completed handshake can claim:
 
 ```rust
 fn begin(&mut self, helper_nonce: [u8; 16], now: Instant) -> Result<Attempt, BeginError>;
@@ -276,11 +301,11 @@ configuration.
 ## Delivery order: one pull request per step, each with tests and a gate
 
 1. **The handshake as a transport-free state machine** in `crates/assist`, with the new attempt
-   API. Not installed. Tests: wrong code, reflection, swapped identity key, changed transcript,
+   API. Built; not installed. Tests: wrong code, reflection, swapped identity key, changed transcript,
    replay, a reused helper nonce, a different `sid` in each run of one invitation, early abort,
    expiry during the handshake, a weak identity key, a confirmation tag sent back to its sender, and
    the CPace draft's ristretto255 vectors (B.3), the refused points of B.3.11 included. It has no
-   network code and can start now.
+   network code.
 2. **The signing method** in `tuna-identityd`. Its code needs a security review before it merges.
    Tests: the exact signed bytes, bad lengths and
    roles, a refused caller, and no overlap with binding signatures.
@@ -294,7 +319,7 @@ configuration.
 
 ## Consequences
 
-- The parity row [P-EX-ASSIST](../parity/P-EX-ASSIST.md) does not change until code lands.
+- The parity row [P-EX-ASSIST](../parity/P-EX-ASSIST.md) stays partial while only the library exists.
   Consent, viewing, control and internet use remain later slices.
 - We take on an unaudited cryptography crate and two unaudited mDNS crates, for LAN use only.
   Internet use needs a new decision.

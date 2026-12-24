@@ -114,6 +114,10 @@ class Selection(unittest.TestCase):
                      "scripts/lib/tuna-transient-motion-reference-tests.py",
                      "scripts/lib/tuna-transient-motion-tests.mjs",
                      "tests/gnome-reference/transient-motion.js",
+                     "scripts/tuna-shield-motion-reference",
+                     "scripts/lib/tuna-shield-motion-reference-tests.py",
+                     "scripts/lib/tuna-shield-motion-tests.mjs",
+                     "tests/gnome-reference/shield-motion.js",
                      "scripts/tuna-overview-transitions-reference",
                      "scripts/lib/tuna-overview-transitions-reference-tests.py",
                      "tests/gnome-reference/overview-transitions.js",
@@ -488,6 +492,10 @@ class Selection(unittest.TestCase):
         for path in ("crates/shell-gtk/src/services.rs", "scripts/lib/tuna-service-stubs.py"):
             self.assertIn("blur-parity", pr(path, run=0), path)
             self.assertIn("gtk-shell", pr(path, run=0), path)
+        # G-SHELL-BLUR-STATIC: the wallpaper's copies and the keys' feature.
+        for path in ("crates/compositor/src/wallpaper.rs",
+                     "crates/shell-control-schema/src/features/static_blur.rs"):
+            self.assertIn("blur-parity", pr(path, run=0), path)
         self.assertNotIn("blur-parity", pr("crates/compositor/src/occlusion.rs", run=0))
         # The real-GTK session restore gate (#1631): its harness and pinned
         # GTK build alone, and the window session code beside the code lanes.
@@ -796,6 +804,12 @@ class Selection(unittest.TestCase):
                 with self.subTest(path=path, run=run):
                     self.assertIn("orca-speech", pr(path, run=run, size=0))
 
+    def test_the_panel_clocks_text_always_runs_the_speech_proof(self):
+        # G-ORCA-SPEECH-CLOCK is the only proof that the time is spoken.
+        for run in range(len(m.ROTATION)):
+            with self.subTest(run=run):
+                self.assertIn("orca-speech", pr("crates/shell-gtk/src/panel_clock.rs", run=run, size=0))
+
     def test_gdm_reauthentication_always_runs_the_vm_lifecycle(self):
         # V-LOCK-FAILLOCK is the only gate that runs it against GDM itself;
         # a change never waits for the round-robin to pick marlin-vm.
@@ -1088,6 +1102,9 @@ class Selection(unittest.TestCase):
             for path in ("scripts/lib/drm_primary_plane.py",
                          "crates/compositor/examples/tuna-scanout-client.rs"):
                 self.assertIn("drm-smoke", pr(path, run=run), (path, run))
+            # D-SCANOUT-COST's sampler and its unit tests run nowhere else.
+            for path in ("scripts/lib/drm_frame_cost.py", "scripts/tests/test_drm_frame_cost.py"):
+                self.assertEqual(pr(path, run=run), ["drm-smoke", "arch-package", "marlin-vm"], (path, run))
 
     def test_vrr_always_runs_drm_smoke(self):
         # #2659: D-VRR is the only session with it.
