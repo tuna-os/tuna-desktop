@@ -79,6 +79,10 @@ COPY packaging/marlin/vm-lane/tuna-vm-orca-token /usr/lib/systemd/user-environme
 COPY packaging/marlin/vm-lane/tuna-vm-gdm.tmpfiles /usr/lib/tmpfiles.d/tuna-vm-lane.conf
 COPY packaging/marlin/vm-lane/journald.conf /usr/lib/systemd/journald.conf.d/90-tuna-vm-lane.conf
 COPY packaging/marlin/vm-lane/kargs.toml /usr/lib/bootc/kargs.d/90-tuna-vm-lane.toml
+# The login screen's page, user-list and verification traces, as in the
+# current-build Containerfile, which V-LOCK-USER-SWITCH judges: a drop-in that
+# only sets the trace variable beside the shipped tuna-greeter.service.
+COPY packaging/marlin/vm-lane/tuna-greeter-trace.conf /usr/lib/systemd/user/tuna-greeter.service.d/90-tuna-vm-lane.conf
 COPY packaging/marlin/vm-lane/tuna-vm-health /usr/libexec/tuna-vm-health
 COPY packaging/marlin/vm-lane/tuna-vm-health.service /usr/lib/systemd/system/tuna-vm-health.service
 

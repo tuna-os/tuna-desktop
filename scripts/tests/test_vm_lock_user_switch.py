@@ -414,10 +414,11 @@ class Guest(unittest.TestCase):
 
 
 class Lane(unittest.TestCase):
-    def test_the_gate_follows_the_keyring_on_the_source_built_image_only(self):
+    def test_the_gate_follows_the_keyring_on_both_images(self):
         body = next(node for node in ast.parse(LANE.read_text()).body
                     if isinstance(node, ast.FunctionDef) and node.name == "run_lifecycle").body
         keyring = next(i for i, node in enumerate(body) if "vm_lock_keyring" in ast.unparse(node))
+        statements = body[keyring + 2:keyring + 4]
         for published in (True, False):
             ran, rows = [], []
             scope = dict.fromkeys(("qmp", "agent", "evidence", "record"))
@@ -428,8 +429,17 @@ class Lane(unittest.TestCase):
                 args[4]()
                 ran.append(args[5])
             with self.subTest(published=published), patch("vm_lock_user_switch.run", run):
-                exec(compile(ast.Module(body=[body[keyring + 1]], type_ignores=[]), str(LANE), "exec"), scope)
-                self.assertEqual((ran, rows), ([], []) if published else (["clock"], ["Switch User…"]))
+                exec(compile(ast.Module(body=statements, type_ignores=[]), str(LANE), "exec"), scope)
+                self.assertEqual((ran, rows), (["clock"], ["Switch User…"]))
+
+    def test_the_published_test_layer_ships_what_the_gate_calls(self):
+        layer = (LANE.parents[1] / "packaging/marlin/vm-lane/Containerfile.published").read_text()
+        # The guest operations, the second account's fixture, the power menu's
+        # observer, and the login screen's traces, which the gate judges.
+        for helper in ("tuna-vm-lifecycle", "tuna-vm-desktop-gates", "tuna-vm-shell-focus"):
+            self.assertIn(f"COPY packaging/marlin/vm-lane/{helper} /usr/libexec/{helper}\n", layer)
+        self.assertIn("COPY packaging/marlin/vm-lane/tuna-greeter-trace.conf "
+                      "/usr/lib/systemd/user/tuna-greeter.service.d/90-tuna-vm-lane.conf\n", layer)
 
 
 if __name__ == "__main__":
