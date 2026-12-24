@@ -30,9 +30,7 @@
 use std::cell::RefCell;
 use std::rc::Rc;
 
-use gtk4::gio;
-use gtk4::glib;
-use gtk4::prelude::*;
+use gio::prelude::*;
 
 use tuna_shell_control::introspect::{CALLER_APP_ID_FOR, FORWARDED_INTERFACE};
 
