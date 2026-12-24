@@ -36,6 +36,8 @@
 //!   is; one that was tiled, then maximized again elsewhere, is tiled where
 //!   it was.
 //!   Destroying the toplevel drag, its source or the toplevel just stops.
+//! - However the drag ends, the output it leaves a window it moved on is
+//!   the one that window prefers when the monitors change.
 
 use smithay::utils::{Logical, Point, Rectangle, Size};
 
@@ -307,6 +309,11 @@ impl WindowManager {
                 }
             }
             _ => {}
+        }
+        // A drag that moved the window picks the output it returns to
+        // after a monitor change, however it ended (Escape included).
+        if drag.loose || drag.maximized_on.is_some() {
+            self.note_preferred_output(state, drag.id);
         }
         if self.focus_policy.grab_raises_at_end(drag.distance)
             && self.windows.contains_key(&drag.id)

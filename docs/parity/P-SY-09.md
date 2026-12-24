@@ -88,6 +88,7 @@
 - cargo:toplevel_drag_keeps_a_window_shaken_from_a_tile_floating_outside_the_band
 - cargo:toplevel_drag_escape_after_remaximizing_a_tile_tiles_it_where_it_was
 - cargo:toplevel_drag_escape_maximizes_a_window_still_shaken_from_a_tile
+- cargo:toplevel_drag_end_notes_the_output_the_window_is_left_on
 - proof:G-TOPLEVEL-DRAG
 - proof:G-TOPLEVEL-DRAG-SHAKE
 - proof:D-TOPLEVEL-DRAG-MONITOR

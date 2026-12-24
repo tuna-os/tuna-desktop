@@ -3744,6 +3744,24 @@ impl ManagedDrag {
         self.travel(x - self.press.0, y - self.press.1);
     }
 
+    /// The window prefers `output`, where it is, so another monitor
+    /// plugged in leaves it there.
+    fn assert_stays_on(&mut self, output: &str, when: &str) {
+        assert_eq!(
+            self.manager.preferred_output(self.id),
+            Some(output),
+            "{when}"
+        );
+        let rect = self.manager.geometry(self.id);
+        let before = self.comp.state.output_slices();
+        self.comp.state.add_output("other-9", None, 512, 600);
+        self.comp.state.set_output_location("other-9", (-512, 0));
+        self.manager
+            .relocate_for_monitors_changed(&self.comp.state, &before);
+        self.manager.reapply_derived_layouts(&mut self.comp.state);
+        assert_eq!(self.manager.geometry(self.id), rect, "{when}");
+    }
+
     /// Floating at its old size, at (`x`, `y`).
     fn assert_floating_at(&self, x: i32, y: i32, when: &str) {
         assert_eq!(
@@ -4012,6 +4030,7 @@ fn toplevel_drag_escape_after_remaximizing_a_tile_tiles_it_where_it_was() {
     case.escape();
     (case.layout, case.managed, case.floating) = (layout, managed, floating);
     case.assert_held("after Escape");
+    case.assert_stays_on("tuna-0", "tiled where it was");
     case.assert_restores();
 }
 
@@ -4040,6 +4059,12 @@ fn toplevel_drag_escape_maximizes_a_window_still_shaken_from_a_tile() {
             "{remaximized} {x}"
         );
         assert_eq!(case.manager.geometry(case.id), Some(work_area_of(output)));
+        let name = if output == first_output() {
+            "tuna-0"
+        } else {
+            "other-0"
+        };
+        case.assert_stays_on(name, "maximized where it was");
     }
 
     // Its client maximized it again meanwhile.
@@ -4050,6 +4075,46 @@ fn toplevel_drag_escape_maximizes_a_window_still_shaken_from_a_tile() {
         case.manager.window_layout(case.id),
         Some(WindowLayout::Maximized)
     );
+}
+
+/// The output a drag leaves a window on is the one it prefers, however
+/// the drag ends.
+#[test]
+fn toplevel_drag_end_notes_the_output_the_window_is_left_on() {
+    let top = work_area_of(second_output()).loc.y;
+    // Floating, dropped; maximized or tiled by a drop on an edge; or left
+    // there by its toplevel drag going.
+    for (end, x, y, layout) in [
+        ("drop", 1700, 300, WindowLayout::Floating),
+        ("drop on top", 1700, top, WindowLayout::Maximized),
+        (
+            "drop on the side",
+            2303,
+            300,
+            WindowLayout::Tiled(TileSide::Right),
+        ),
+        ("destroy", 1700, 300, WindowLayout::Floating),
+    ] {
+        let mut case = held_beside_second();
+        case.travel(0, 60);
+        case.assert_freed(0, 60);
+        case.point(x, y);
+        if end == "destroy" {
+            case.drag.destroy();
+            case.pump();
+        } else {
+            case.release();
+        }
+        assert_eq!(case.manager.window_layout(case.id), Some(layout), "{end}");
+        case.assert_stays_on("other-0", end);
+    }
+
+    // Escape takes a floating one back to the output it started on.
+    let mut case = held_beside_second();
+    case.travel(0, 60);
+    case.point(1700, 300);
+    case.escape();
+    case.assert_stays_on("tuna-0", "Escape");
 }
 
 /// Mutter's two errors: a source takes one toplevel drag, and a toplevel
