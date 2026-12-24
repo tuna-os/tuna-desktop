@@ -1445,6 +1445,9 @@ menu_close() {
     cstate "(.menu_close.closing | length) == 0 and (.menu_close.history[-1] | .outcome == \"started\" and .motion == $motion)" 10 ||
         fail G-GREETER-MENU-CLOSE "$2's close had not finished 150 ms in"
 }
+# The accessibility menu is open from the gate before: close it on real
+# time, before the clock freezes, so each sample opens its own menu.
+a11y_menu F-close-start
 cstate '.motion_policy == "full" and (.menu_close.closing | length) == 0' 10 ||
     fail G-GREETER-MENU-CLOSE "the compositor does not animate fully before the gate"
 anim_clock 0
@@ -1474,6 +1477,10 @@ gs reset org.gnome.desktop.interface enable-animations
 rm -f "$TUNA_ANIMATION_CLOCK"
 cstate '(.animation_clock_manual | not) and .motion_policy == "full"' 10 ||
     fail G-GREETER-MENU-CLOSE "the clock and the animations did not come back"
+# The gates after this one press the accessibility menu's toggles.
+a11y_menu F-close-end
+dump F-close-end-1
+showing F-close-end-1 "High Contrast" || fail G-GREETER-MENU-CLOSE "the Accessibility menu did not open again after the gate"
 pass G-GREETER-MENU-CLOSE "Accessibility (above its button) closed dropping 6px and System (below the panel) rising 6px, each fading out and shrinking to 96% over 150 ms, sampled at 0/75/150 ms on the frozen clock after the accessible tree had lost the menu; reduced-motion kept the fade alone and enable-animations=false drew no close"
 
 CURRENT_GATE=G-GREETER-LARGE-TEXT
