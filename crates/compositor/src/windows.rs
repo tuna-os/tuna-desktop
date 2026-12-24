@@ -35,6 +35,8 @@ mod x11;
 mod x11_modal_tests;
 #[cfg(all(test, feature = "xwayland"))]
 mod x11_open_on_workspace_tests;
+#[cfg(all(test, feature = "xwayland"))]
+mod x11_placement_tests;
 
 pub use mosaic::MosaicOverflow;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
