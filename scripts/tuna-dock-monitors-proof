@@ -38,6 +38,13 @@ With the dock off again, on the same two outputs:
                     shaken loose on its output is maximized again as the
                     pointer enters the other one near the top, and stays so
                     when dropped
+  D-WM-KEYS-MONITOR
+                    GNOME's Super+Shift+arrows (move-to-monitor-*), from a
+                    uinput keyboard, move a focused GTK window to the other
+                    output, wholly inside it and at its size, and back; the
+                    directions without a neighbouring output leave it where
+                    it is (for outputs side by side: up, down and one of
+                    left and right, so up and down never move here)
 
 Writes DIR/assertions.txt ("<ID> pass|fail <detail>"), DIR/state-*.json at
 each gate and the compositor and shell log. Needs what the hotplug lane
@@ -453,6 +460,81 @@ def run(out):
                         edge_tiling(True)
         gate("D-TOPLEVEL-DRAG-MONITOR", toplevel_drag_gate)
         gate("D-TOPLEVEL-DRAG-REMAXIMIZE", lambda: toplevel_drag_gate(remaximize=True))
+
+        def monitor_keys_gate():
+            wait_for(f"{A} and {B} alone, without a dock", lambda: set(outputs()) == {A, B}
+                     and not layers(DASH) and not layers(EDGE), 30)
+            if state().get("overview_open"):
+                send("key KEY_ESC")
+                wait_for("the overview closed", lambda: state().get("overview_open") is False)
+            app_id = hotplug.APP_PREFIX + "monitor-keys"
+
+            def window():
+                return next((w for w in state().get("windows", []) if w.get("app_id") == app_id), {})
+
+            def inside(rect, output):
+                return (output[0] <= rect[0] and rect[0] + rect[2] <= output[0] + output[2]
+                        and output[1] <= rect[1] and rect[1] + rect[3] <= output[1] + output[3])
+
+            def neighbour(here, there, key):
+                """Whether output `there` shares `here`'s edge in `key`'s direction."""
+                x, y, w, h = here
+                ox, oy, ow, oh = there
+                beside = oy < y + h and y < oy + oh
+                stacked = ox < x + w and x < ox + ow
+                return {"KEY_LEFT": ox + ow == x and beside, "KEY_RIGHT": ox == x + w and beside,
+                        "KEY_UP": oy + oh == y and stacked, "KEY_DOWN": oy == y + h and stacked}[key]
+
+            def press(key):
+                send(f"chord KEY_LEFTMETA KEY_LEFTSHIFT {key}")
+
+            client = launch([sys.executable, str(ROOT / "scripts/tuna-hotplug-stress"), "--client", "monitor-keys"],
+                            "monitor-keys-client", env | {"WAYLAND_DISPLAY": SOCKET, "GDK_BACKEND": "wayland"})
+            try:
+                wait_for("the focused client window", lambda: window()
+                         and state().get("focused") == window()["id"], 30)
+                time.sleep(1)
+                outs = outputs()
+                start = window()["rect"]
+                source = next((n for n in outs if inside(start, outs[n])), None)
+                if source is None or window().get("layout") != "Floating":
+                    raise RuntimeError(f"expected a floating window on one output: {window()}, {outs}")
+                target = B if source == A else A
+                keys = ("KEY_LEFT", "KEY_RIGHT", "KEY_UP", "KEY_DOWN")
+                moves = []
+                for here, there in ((source, target), (target, source)):
+                    toward = [k for k in keys if neighbour(outs[here], outs[there], k)]
+                    if len(toward) != 1:
+                        raise RuntimeError(f"{here} and {there} are not neighbours: {outs}")
+                    # First, the directions with no output that way.
+                    before = window()["rect"]
+                    for key in keys:
+                        if key != toward[0]:
+                            press(key)
+                            time.sleep(1)
+                            if window().get("rect") != before:
+                                raise RuntimeError(f"{key} on {here}, with no output that way, moved the window "
+                                                   f"from {before} to {window()}")
+                    press(toward[0])
+                    wait_for(f"the window wholly on {there}",
+                             lambda: inside(window().get("rect", before), outs[there]), 10)
+                    time.sleep(1)
+                    after = window()["rect"]
+                    if not inside(after, outs[there]) or after[2:] != before[2:]:
+                        raise RuntimeError(f"moved from {before} on {here} to {after}, not onto {there} at its size")
+                    snapshot(f"monitor-keys-{there}")
+                    moves.append(f"Super+Shift+{toward[0][4:].title()} takes it from {before} on {here} "
+                                 f"to {after} on {there}")
+                return (f"{'; '.join(moves)}; on each output the three other arrows, with no output that way, "
+                        "leave the window where it is")
+            finally:
+                if client.poll() is None:
+                    os.killpg(client.pid, 15)
+                    try:
+                        client.wait(timeout=5)
+                    except subprocess.TimeoutExpired:
+                        os.killpg(client.pid, 9)
+        gate("D-WM-KEYS-MONITOR", monitor_keys_gate)
         alive = compositor.poll() is None and "panicked" not in log_path.read_text(errors="replace")
         assertions["D-DOCK-LIVE"] = [alive, "the compositor and shell stayed up" if alive else "the compositor exited or panicked"]
     except Exception as error:  # noqa: BLE001

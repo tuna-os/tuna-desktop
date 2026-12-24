@@ -1166,6 +1166,199 @@ sleep 1
     fail G-WM-KEYS-NUMBERED-ALL "the windows or workspaces are not as they were: $all_before became $(numbered_state)"
 pass G-WM-KEYS-NUMBERED-ALL "bound by the user, switch-to-workspace-3 to -12 go to their workspace and nothing else moves, move-to-workspace-3 to -12 take the focused window there and follow it; with 4 workspaces the keys for the 12th do nothing"
 
+# G-WM-KEYS-PLACE and G-WM-KEYS-STACK: GNOME's unbound placement and stacking
+# keys on two dedicated windows of one size, closed again at the end.
+keys_before="$(numbered_state)"
+keys_pids=""
+keys_ids=""
+for keys_title in "Keys One" "Keys Two"; do
+    TUNA_TEST_SIZE=480x320 WAYLAND_DISPLAY="$SOCKET_NAME" "$PY" "$ROOT/scripts/lib/tuna-test-window.py" \
+        "$keys_title" '#1a5fb4' >"$ARTIFACTS/window-$keys_title.log" 2>&1 &
+    keys_pids="$keys_pids $!"
+    keys_app="tuna-test-$(echo "$keys_title" | tr '[:upper:]' '[:lower:]')"
+    cstate ".focused_app_id == \"$keys_app\" and .focused_rect != null" "$keys_title mapped" ||
+        fail G-WM-KEYS-PLACE "the $keys_title window never mapped focused"
+    sleep 1
+    keys_ids="$keys_ids $(jq -r '.focused' "$CSTATE")"
+done
+keys_one="$(echo "$keys_ids" | awk '{print $1}')"
+keys_two="$(echo "$keys_ids" | awk '{print $2}')"
+keys_rect() { jq -r '.focused_rect | "\(.[0]) \(.[1]) \(.[2]) \(.[3])"' "$CSTATE"; }
+# Keys Two is focused at rect $1 $2 $3 $4.
+keys_at() { cstate ".focused == $keys_two and .focused_rect == [$1, $2, $3, $4]" "$5"; }
+
+# The work area, as the compositor maximizes into it.
+read -r keys_x keys_y keys_w keys_h <<EOF
+$(keys_rect)
+EOF
+xdotool key super+Up
+cstate ".focused_rect[2] == $WIDTH" "maximized for the work area" ||
+    fail G-WM-KEYS-PLACE "Super+Up did not maximize"
+sleep 1
+read -r work_x work_y work_w work_h <<EOF
+$(keys_rect)
+EOF
+xdotool key super+Down
+keys_at "$keys_x" "$keys_y" "$keys_w" "$keys_h" "unmaximized" ||
+    fail G-WM-KEYS-PLACE "Super+Down did not restore the window"
+sleep 1
+[ "$keys_y" != "$work_y" ] || [ "$keys_h" != "$work_h" ] ||
+    fail G-WM-KEYS-PLACE "the window already fills the work area's height"
+[ "$keys_x" != "$work_x" ] || [ "$keys_w" != "$work_w" ] ||
+    fail G-WM-KEYS-PLACE "the window already fills the work area's width"
+
+# NAME:KEYSYM:F-KEY, all on Super+Ctrl.
+keys_place="maximize-vertically:ffbe:F1 maximize-horizontally:ffbf:F2 move-to-corner-nw:ffc0:F3
+    move-to-corner-ne:ffc1:F4 move-to-corner-sw:ffc2:F5 move-to-corner-se:ffc3:F6 move-to-side-n:ffc4:F7
+    move-to-side-s:ffc5:F8 move-to-side-e:ffc6:F9 move-to-side-w:ffc7:F10 move-to-center:ffc8:F11"
+place_tap() { fkey_tap "Super_L Control_L" "$1" || fail G-WM-KEYS-PLACE "the $2 tap failed"; }
+place_tap_all() {
+    for keys_bind in $keys_place; do
+        keys_sym="${keys_bind#*:}"
+        place_tap "${keys_sym%:*}" "$1 ${keys_bind%%:*}"
+    done
+}
+keys_unbound="$(numbered_state)"
+place_tap_all unbound
+sleep 1.5
+[ "$(numbered_state)" = "$keys_unbound" ] ||
+    fail G-WM-KEYS-PLACE "Super+Ctrl+F1..F11 acted before they were bound: $keys_unbound became $(numbered_state)"
+keys_mark="$(log_mark)"
+for keys_bind in $keys_place; do
+    tuna_gsettings_set org.gnome.desktop.wm.keybindings "${keys_bind%%:*}" "['<Super><Control>${keys_bind##*:}']"
+done
+log_wait "$keys_mark" "tuna-shell-gtk: keybindings: $((numbered_grabs + 11)) grabs" 10 ||
+    fail G-WM-KEYS-PLACE "the shell did not grab the eleven keys once they were bound"
+sleep 1
+keys_cx=$((work_x + (work_w - keys_w) / 2))
+keys_cy=$((work_y + (work_h - keys_h) / 2))
+# The other window goes to the centre too, where G-WM-KEYS-STACK wants it.
+xdotool key alt+Tab
+cstate ".focused == $keys_one" "the other window" || fail G-WM-KEYS-PLACE "Alt+Tab did not reach Keys One"
+sleep 1
+place_tap ffc8 "move-to-center"
+cstate ".focused == $keys_one and .focused_rect == [$keys_cx, $keys_cy, $keys_w, $keys_h]" "Keys One centred" ||
+    fail G-WM-KEYS-PLACE "move-to-center did not centre Keys One in the work area"
+sleep 0.5
+xdotool key alt+Tab
+keys_at "$keys_x" "$keys_y" "$keys_w" "$keys_h" "back to Keys Two" ||
+    fail G-WM-KEYS-PLACE "Alt+Tab did not come back to Keys Two"
+sleep 1
+
+place_tap ffbe "maximize-vertically"
+keys_at "$keys_x" "$work_y" "$keys_w" "$work_h" "maximized vertically" ||
+    fail G-WM-KEYS-PLACE "maximize-vertically did not fill the work area's height alone"
+sleep 1
+place_tap ffbe "maximize-vertically"
+keys_at "$keys_x" "$keys_y" "$keys_w" "$keys_h" "vertical undone" ||
+    fail G-WM-KEYS-PLACE "a second maximize-vertically did not restore the window"
+sleep 1
+place_tap ffbf "maximize-horizontally"
+keys_at "$work_x" "$keys_y" "$work_w" "$keys_h" "maximized horizontally" ||
+    fail G-WM-KEYS-PLACE "maximize-horizontally did not fill the work area's width alone"
+sleep 1
+place_tap ffbf "maximize-horizontally"
+keys_at "$keys_x" "$keys_y" "$keys_w" "$keys_h" "horizontal undone" ||
+    fail G-WM-KEYS-PLACE "a second maximize-horizontally did not restore the window"
+sleep 1
+
+keys_right=$((work_x + work_w - keys_w))
+keys_bottom=$((work_y + work_h - keys_h))
+# $1 keysym, $2 key, $3 x, $4 y: the press moves the window there, size kept.
+place_step() {
+    jq -e ".focused_rect != [$3, $4, $keys_w, $keys_h]" "$CSTATE" >/dev/null ||
+        fail G-WM-KEYS-PLACE "the window is where $2 puts it before the press"
+    place_tap "$1" "$2"
+    keys_at "$3" "$4" "$keys_w" "$keys_h" "$2" ||
+        fail G-WM-KEYS-PLACE "$2 did not move the window to $3,$4 in the work area, size kept"
+    sleep 0.5
+}
+place_step ffc3 move-to-corner-se "$keys_right" "$keys_bottom"
+place_step ffc2 move-to-corner-sw "$work_x" "$keys_bottom"
+place_step ffc0 move-to-corner-nw "$work_x" "$work_y"
+place_step ffc1 move-to-corner-ne "$keys_right" "$work_y"
+place_step ffc8 move-to-center "$keys_cx" "$keys_cy"
+# A side keeps the other axis.
+place_step ffc4 move-to-side-n "$keys_cx" "$work_y"
+place_step ffc6 move-to-side-e "$keys_right" "$work_y"
+place_step ffc5 move-to-side-s "$keys_right" "$keys_bottom"
+place_step ffc7 move-to-side-w "$work_x" "$keys_bottom"
+place_step ffc8 move-to-center "$keys_cx" "$keys_cy"
+
+keys_mark="$(log_mark)"
+for keys_bind in $keys_place; do
+    tuna_gsettings_reset org.gnome.desktop.wm.keybindings "${keys_bind%%:*}"
+done
+log_wait "$keys_mark" "tuna-shell-gtk: keybindings: $numbered_grabs grabs" 10 ||
+    fail G-WM-KEYS-PLACE "the shell did not drop the eleven keys once they were reset"
+sleep 1
+keys_unbound="$(numbered_state)"
+place_tap_all reset
+sleep 1.5
+[ "$(numbered_state)" = "$keys_unbound" ] ||
+    fail G-WM-KEYS-PLACE "after the reset Super+Ctrl+F1..F11 still act: $keys_unbound became $(numbered_state)"
+pass G-WM-KEYS-PLACE "bound by the user, maximize-vertically/-horizontally stretch a floating window over the work area on one axis and a second press restores it; the four move-to-corner, four move-to-side and move-to-center keys place it in the work area with its size kept; unbound and reset, their chords do nothing"
+
+# G-WM-KEYS-STACK: both windows are centred, so they overlap exactly, and
+# Keys Two is focused on top.
+cstate ".focused == $keys_two and .stacking[-1] == $keys_two and ([.windows[] | select(.id == $keys_one or .id == $keys_two) | .rect] | length == 2 and .[0] == .[1]) and (any(.above[]; . == $keys_two) | not)" "overlapping windows" ||
+    fail G-WM-KEYS-STACK "the two windows do not overlap with Keys Two on top"
+stack_tap() { fkey_tap Super_L "$1" || fail G-WM-KEYS-STACK "the $2 tap failed"; }
+keys_unbound="$(numbered_state)"
+for keys_sym in ffc0 ffc1 ffc2 ffc3; do stack_tap "$keys_sym" "unbound chord $keys_sym"; done
+sleep 1.5
+[ "$(numbered_state)" = "$keys_unbound" ] ||
+    fail G-WM-KEYS-STACK "Super+F3..F6 acted before they were bound: $keys_unbound became $(numbered_state)"
+keys_mark="$(log_mark)"
+tuna_gsettings_set org.gnome.desktop.wm.keybindings raise "['<Super>F3']"
+tuna_gsettings_set org.gnome.desktop.wm.keybindings lower "['<Super>F4']"
+tuna_gsettings_set org.gnome.desktop.wm.keybindings raise-or-lower "['<Super>F5']"
+tuna_gsettings_set org.gnome.desktop.wm.keybindings always-on-top "['<Super>F6']"
+log_wait "$keys_mark" "tuna-shell-gtk: keybindings: $((numbered_grabs + 4)) grabs" 10 ||
+    fail G-WM-KEYS-STACK "the shell did not grab the four keys once they were bound"
+sleep 1
+stack_lowered=".stacking[0] == $keys_two and .focused == $keys_two"
+stack_raised=".stacking[-1] == $keys_two and .focused == $keys_two"
+stack_tap ffc1 "lower"
+cstate "$stack_lowered" "lowered" || fail G-WM-KEYS-STACK "lower did not put the window under the others"
+sleep 0.5
+stack_tap ffc0 "raise"
+cstate "$stack_raised" "raised" || fail G-WM-KEYS-STACK "raise did not put the window on top"
+sleep 0.5
+stack_tap ffc2 "raise-or-lower"
+cstate "$stack_lowered" "lowered from the top" ||
+    fail G-WM-KEYS-STACK "raise-or-lower did not lower the window that was on top"
+sleep 0.5
+stack_tap ffc2 "raise-or-lower"
+cstate "$stack_raised" "raised from beneath" ||
+    fail G-WM-KEYS-STACK "raise-or-lower did not raise the covered window"
+sleep 0.5
+stack_tap ffc3 "always-on-top"
+cstate "any(.above[]; . == $keys_two)" "above" || fail G-WM-KEYS-STACK "always-on-top did not keep the window above"
+sleep 0.5
+stack_tap ffc3 "always-on-top"
+cstate "any(.above[]; . == $keys_two) | not" "no longer above" ||
+    fail G-WM-KEYS-STACK "a second always-on-top left the window above"
+keys_mark="$(log_mark)"
+for keys_key in raise lower raise-or-lower always-on-top; do
+    tuna_gsettings_reset org.gnome.desktop.wm.keybindings "$keys_key"
+done
+log_wait "$keys_mark" "tuna-shell-gtk: keybindings: $numbered_grabs grabs" 10 ||
+    fail G-WM-KEYS-STACK "the shell did not drop the four keys once they were reset"
+sleep 1
+keys_unbound="$(numbered_state)"
+for keys_sym in ffc0 ffc1 ffc2 ffc3; do stack_tap "$keys_sym" "reset chord $keys_sym"; done
+sleep 1.5
+[ "$(numbered_state)" = "$keys_unbound" ] ||
+    fail G-WM-KEYS-STACK "after the reset Super+F3..F6 still act: $keys_unbound became $(numbered_state)"
+echo "$keys_pids" | xargs kill 2>/dev/null || true
+cstate "(any(.windows[]; .id == $keys_one or .id == $keys_two) | not) and .focused == $numbered_window" "fixtures gone" ||
+    fail G-WM-KEYS-STACK "closing the two windows did not give the focus back"
+sleep 1
+[ "$(numbered_state)" = "$keys_before" ] ||
+    fail G-WM-KEYS-STACK "the windows or workspaces are not as they were: $keys_before became $(numbered_state)"
+pass G-WM-KEYS-STACK "bound by the user, lower puts the focused window under the others and raise on top, raise-or-lower lowers it from the top and raises it when covered, always-on-top turns on and off; unbound and reset, their chords do nothing"
+
 # GNOME's size-change transition (#496, windowManager.js
 # _sizeChangeWindow): the window stays on its old frame until the client
 # draws the new size, then eases 250 ms (ease-out-quad) to it while a
