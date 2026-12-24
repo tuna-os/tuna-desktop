@@ -2795,12 +2795,17 @@ def tail_lines(text, count=15, width=200):
     return [line[:width] for line in text.splitlines()[-count:]]
 
 
+def journal_lines(since, *matches, width=200):
+    """The end of the journal's `matches` from `since` on."""
+    return tail_lines(subprocess.run(
+        ["journalctl", "--quiet", "--no-pager", "--output=short-precise", f"--since=@{since}", "--lines=15",
+         *matches], capture_output=True, text=True, timeout=20, check=True).stdout, width=width)
+
+
 def audio_journal(since):
     """The end of the session user's audio services' journal from `since` on."""
     units = [f"_SYSTEMD_USER_UNIT={name}.service" for name in ("wireplumber", "pipewire", "pipewire-pulse")]
-    return tail_lines(subprocess.run(
-        ["journalctl", "--quiet", "--no-pager", "--output=short-precise", f"--since=@{since}", "--lines=15",
-         f"_UID={OWNER.pw_uid}", *units], capture_output=True, text=True, timeout=20, check=True).stdout)
+    return journal_lines(since, f"_UID={OWNER.pw_uid}", *units)
 
 
 def profile_control(name):
@@ -2960,28 +2965,75 @@ def wired_up(bus, uuid=None):
     return now if up else None
 
 
+def network_unit(key):
+    return f"tuna-vm-settings-{key}.service"
+
+
+def start_network_settings(key):
+    """Settings on its Network panel in the session user's own manager, as the
+    settings probe starts it. Through runuser it would be in a session of its
+    own that is not the active one, and polkit judges a caller by its session.
+    Its output is in the journal of the unit."""
+    if owned_processes("gnome-control-center"):
+        raise RuntimeError("Settings is already running")
+    call_user("systemd-run", "--user", "--quiet", "--collect", f"--unit={network_unit(key)}",
+              *[f"--setenv={value}" for value in (*session_env(), "XDG_CURRENT_DESKTOP=Tuna:GNOME")],
+              "gnome-control-center", "network")
+    wait_for(lambda: owned_processes("gnome-control-center"), 20, "Settings did not start")
+    return {"pid": settings_pid()}
+
+
+def network_session():
+    """Which logind session polkit judges Settings by: that of its cgroup, or,
+    for a process of the user's manager, the user's display session."""
+    def loginctl(*args):
+        return subprocess.run(["loginctl", *args], capture_output=True, text=True, timeout=10,
+                              check=True).stdout.strip()
+    pid = settings_pid()
+    cgroup = pathlib.Path(f"/proc/{pid}/cgroup").read_text().strip().rpartition("::")[2][:300]
+    own = re.search(r"/session-([^/]+)\.scope", cgroup)
+    judged = own[1] if own else loginctl("show-user", str(OWNER.pw_uid), "--property=Display", "--value")
+    return {"pid": pid, "cgroup": cgroup, "session": own and own[1],
+            "judged_by": tail_lines(loginctl("show-session", judged, *[f"--property={name}" for name in (
+                "Id", "Class", "Type", "Seat", "Active", "State", "Remote")]))}
+
+
 def network(action, key):
     """V-SETTINGS-NETWORK: what NetworkManager says of the wired device, stock
     Settings on its Network panel, and the connection that was active brought
-    back. No action takes the device down: only Settings may. The waits of
-    each action add up to less than the lane's 60 s."""
-    bus, saved = nm_system_bus(), network_saved(key)
+    back. No action takes the device down: only Settings may. `settings-log`,
+    `journal` and `session` only explain a device that did not follow the
+    switch. The waits of each action add up to less than the lane's 60 s."""
+    saved = network_saved(key)
+    if action == "settings-log":
+        return {"lines": journal_lines(json.loads(saved.read_text())["since"], f"_UID={OWNER.pw_uid}",
+                                       f"_SYSTEMD_USER_UNIT={network_unit(key)}", width=320)}
+    if action == "journal":
+        # Wide enough for the reason at the end of NetworkManager's audit lines.
+        return {"lines": journal_lines(json.loads(saved.read_text())["since"], "_SYSTEMD_UNIT=NetworkManager.service",
+                                       "_SYSTEMD_UNIT=polkit.service", width=320)}
+    if action == "session":
+        return network_session()
+    bus = nm_system_bus()
     if action == "read":
         return wired_reading(bus)
     if action == "start":
         if saved.exists():
             raise RuntimeError("a network case already exists")
         now = wait_for(lambda: wired_up(bus), 15, "NetworkManager's wired device is not activated")
-        saved.write_text(json.dumps(now))
+        saved.write_text(json.dumps({**now, "since": int(time.time())}))
         return now
     if action == "settings":
-        return start_settings(key, "network")
+        return start_network_settings(key)
     if action != "release":
         raise ValueError("unknown network action")
     if not saved.exists():
         return {"released": True, "restored": None}
     try:
         terminate(owned_processes("gnome-control-center"), "Settings")
+        # --collect unloads the unit once it has stopped, failed or not.
+        wait_for(lambda: call_user("systemctl", "--user", "show", "--property=LoadState", "--value", network_unit(key),
+                                   timeout=5) == "not-found", 5, "Settings' unit is still loaded")
     finally:
         start = json.loads(saved.read_text())
         uuid = start["connection"]["uuid"]
