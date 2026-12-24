@@ -828,9 +828,10 @@ Then:
    that session's `sampler-*.log`, `compositor-*.log` and `client-*.log` too.
    Read the logs before you post them.
 
-[`scripts/tuna-drm-cost`](../../scripts/tuna-drm-cost) starts its own D-Bus
-session and four compositor sessions at scale 1. sudo runs only the emulated
-mouse (`scripts/lib/tuna-uinput-pointers.py`), never the compositor. A case
+[`scripts/tuna-drm-cost`](../../scripts/tuna-drm-cost) starts four
+compositor sessions at scale 1, each with its own D-Bus session under
+[`tuna-proof-session`](../../scripts/lib/tuna-proof-session). sudo runs only the
+emulated mouse (`scripts/lib/tuna-uinput-pointers.py`), never the compositor. A case
 that fails does not stop the others.
 
 | File | Session | Load |

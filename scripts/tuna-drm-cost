@@ -29,78 +29,58 @@ for binary in tuna-compositor tuna-shell-gtk examples/tuna-scanout-client; do
 done
 python3 -c 'import evdev' 2>/dev/null || die "python3 cannot import evdev: install python3-evdev"
 sudo -v || die "sudo is needed for the emulated mouse"
-if [ -z "${TUNA_DRM_COST_BUS:-}" ]; then
-    # The sessions get a D-Bus session bus of their own.
-    TUNA_DRM_COST_BUS=1 exec dbus-run-session -- bash "$root/scripts/tuna-drm-cost" "$card" "$out"
-fi
 
-compositor=""
+session=""
 client=""
 failed=0
 
-descendants() {
-    local child
-    for child in $(ps -e -o pid=,ppid= | awk -v parent="$1" '$2 == parent { print $1 }'); do
-        echo "$child"
-        descendants "$child"
-    done
-}
-
-# Ends the client, the compositor and everything they started.
+# Ends the client's and the compositor's sessions, which end everything they
+# started (scripts/lib/tuna-proof-session).
 stop_all() {
-    local all="" pid tries=0 alive
-    for pid in $client $compositor; do
-        all="$all $pid $(descendants "$pid")"
+    local pid
+    for pid in $client $session; do
+        kill "$pid" 2>/dev/null
     done
-    # shellcheck disable=SC2086
-    [ -z "$all" ] || kill $all 2>/dev/null
-    while [ "$tries" -lt 100 ]; do
-        alive=0
-        for pid in $all; do
-            ! kill -0 "$pid" 2>/dev/null || alive=1
-        done
-        [ "$alive" = 1 ] || break
-        tries=$((tries + 1))
-        sleep 0.1
-    done
-    # shellcheck disable=SC2086
-    [ -z "$all" ] || kill -KILL $all 2>/dev/null
     wait 2>/dev/null
     client=""
-    compositor=""
+    session=""
 }
 trap stop_all EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM HUP
 
-# run_case SESSION RESULT LABEL client|motion [NAME=VALUE...]: a compositor
+# run_case NAME RESULT LABEL client|motion [NAME=VALUE...]: a compositor
 # session with those variables, and its sample into RESULT.json.
 run_case() {
-    local session=$1 result=$2 label=$3 load=$4
+    local name=$1 result=$2 label=$3 load=$4
     shift 4
-    local state="$out/state-$session.json"
-    rm -f "$state" "$out/$result.json"
+    local state="$out/state-$name.json" pidfile="$out/compositor.pid" compositor
+    rm -f "$state" "$pidfile" "$out/$result.json"
     echo "tuna-drm-cost: $result"
     sudo -n -v 2>/dev/null
     env -u DISPLAY -u WAYLAND_DISPLAY -u TUNA_HW_CURSOR -u TUNA_DIRECT_SCANOUT \
         GSETTINGS_BACKEND=memory XDG_CONFIG_HOME="$out/config" \
         TUNA_DRM_DEVICE="$card" TUNA_COMPOSITOR_STATE="$state" TUNA_SCALE=1 "$@" \
-        target/release/tuna-compositor --backend drm --socket "tuna-cost-$session" \
-        --shell-bin target/release/tuna-shell-gtk >"$out/compositor-$session.log" 2>&1 &
-    compositor=$!
+        scripts/lib/tuna-proof-session --bus --label tuna-drm-cost -- \
+        sh -c "echo \$\$ >\"\$1\"; shift; exec \"\$@\"" sh "$pidfile" \
+        target/release/tuna-compositor --backend drm --socket "tuna-cost-$name" \
+        --shell-bin target/release/tuna-shell-gtk >"$out/compositor-$name.log" 2>&1 &
+    session=$!
     sleep 10
+    compositor=$(cat "$pidfile" 2>/dev/null)
     local sample=(--motion)
     if [ "$load" = client ]; then
-        env -u DISPLAY WAYLAND_DISPLAY="tuna-cost-$session" \
-            target/release/examples/tuna-scanout-client "$card" >"$out/client-$session.log" 2>&1 &
+        env -u DISPLAY WAYLAND_DISPLAY="tuna-cost-$name" \
+            scripts/lib/tuna-proof-session --label tuna-drm-cost -- \
+            target/release/examples/tuna-scanout-client "$card" >"$out/client-$name.log" 2>&1 &
         client=$!
         sleep 5
-        sample=(--client-log "$out/client-$session.log")
+        sample=(--client-log "$out/client-$name.log")
     fi
     if ! python3 scripts/lib/drm_frame_cost.py --pid "$compositor" --seconds 30 --state "$state" \
-        "${sample[@]}" --label "$label" >"$out/$result.json" 2>"$out/sampler-$session.log"; then
+        "${sample[@]}" --label "$label" >"$out/$result.json" 2>"$out/sampler-$name.log"; then
         failed=1
-        echo "tuna-drm-cost: $result: no complete result, see $out/sampler-$session.log" >&2
+        echo "tuna-drm-cost: $result: no complete result, see $out/sampler-$name.log" >&2
     fi
     stop_all
 }

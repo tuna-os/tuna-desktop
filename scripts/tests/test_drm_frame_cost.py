@@ -454,17 +454,29 @@ class Script(unittest.TestCase):
         self.tree = Path(temporary.name)
         self.pids = self.tree / "pids"
         self.calls = self.tree / "calls"
+        self.sessions = self.tree / "sessions"
         script = self.tree / "scripts/tuna-drm-cost"
         script.parent.mkdir()
         script.write_bytes((ROOT / "scripts/tuna-drm-cost").read_bytes())
+        self.executable("scripts/lib/tuna-proof-session",
+                        (ROOT / "scripts/lib/tuna-proof-session").read_text())
+        self.executable("scripts/lib/tuna-proof-preflight", "#!/bin/sh\n")
         # A long-lived process that has a child of its own.
         forever = f"#!/bin/sh\n/bin/sleep 60 &\necho $! $$ >>{self.pids}\nexec /bin/sleep 60\n"
         self.executable("target/release/tuna-compositor",
                         forever.replace("\n", f"\necho \"compositor HW=${{TUNA_HW_CURSOR:-unset}} "
-                                        f"DS=${{TUNA_DIRECT_SCANOUT:-unset}}\" >>{self.calls}\n", 1))
+                                        f"DS=${{TUNA_DIRECT_SCANOUT:-unset}}\" >>{self.calls}\n"
+                                        f"echo \"$$ ${{DBUS_SESSION_BUS_ADDRESS:-nobus}}\" >>{self.sessions}\n", 1))
         self.executable("target/release/tuna-shell-gtk", "#!/bin/sh\n")
         self.executable("target/release/examples/tuna-scanout-client", forever)
         self.executable("bin/sudo", "#!/bin/sh\n")
+        # The session bus: prints its address where it is asked to, then stays.
+        self.executable("bin/dbus-daemon", f"""#!/usr/bin/env python3
+import os, sys, time
+open({str(self.pids)!r}, "a").write(str(os.getpid()) + chr(10))
+os.write(int(sys.argv[-1].split("=")[1]), b"unix:path=/stand-in" + bytes([10]))
+time.sleep(60)
+""")
         self.executable("bin/sleep", "#!/bin/sh\nexec /bin/sleep 0.2\n")
         self.executable("scripts/lib/drm_frame_cost.py", f"""import sys
 open({str(self.calls)!r}, "a").write(" ".join(sys.argv[1:]) + chr(10))
@@ -481,7 +493,7 @@ sys.exit("--label composited " in " ".join(sys.argv) + " " and "--client-log" in
 
     def test_every_case_runs_and_nothing_is_left_behind(self):
         env = {**os.environ, "PATH": f"{self.tree / 'bin'}:{os.environ['PATH']}",
-               "PYTHONPATH": str(self.tree), "TUNA_DRM_COST_BUS": "1", "TUNA_HW_CURSOR": "1",
+               "PYTHONPATH": str(self.tree), "TUNA_HW_CURSOR": "1",
                "TUNA_DIRECT_SCANOUT": "1"}
         done = subprocess.run(["bash", str(self.tree / "scripts/tuna-drm-cost"), str(self.tree / "card1"),
                                str(self.tree / "out")], env=env, capture_output=True, text=True, timeout=120)
@@ -495,6 +507,11 @@ sys.exit("--label composited " in " ".join(sys.argv) + " " and "--client-log" in
         self.assertEqual(samples, ["direct", "composited", "plane", "composited"])
         self.assertEqual(sum("--motion" in line for line in calls), 2)
         self.assertIn("--summary", calls[-1])
+        # Each sample is of the compositor itself, which had a session bus.
+        sessions = [line.split() for line in self.sessions.read_text().splitlines()]
+        self.assertEqual([line.split("--pid ")[1].split()[0] for line in calls if "--pid" in line],
+                         [pid for pid, _ in sessions])
+        self.assertNotIn("nobus", [bus for _, bus in sessions])
         for pid in self.pids.read_text().split():
             stat = Path("/proc") / pid / "stat"
             alive = stat.exists() and stat.read_text().rsplit(")", 1)[1].split()[0] != "Z"
