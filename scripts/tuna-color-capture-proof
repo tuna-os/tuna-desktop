@@ -607,7 +607,7 @@ def cursor_cases():
     def move(x, y):
         run(['xdotool', 'mousemove', '--window', window, str(x), str(y)])
 
-    client = spawn([str(color_client), '--sdr'], 'client-cursor')
+    client = spawn([str(color_client), '--hide-cursor-corner', '--sdr'], 'client-cursor')
     try:
         wait(lambda: 'PRESENTED-CLOCK ' in (art / 'client-cursor.log').read_text(),
              'presented cursor window')
@@ -673,6 +673,18 @@ def cursor_cases():
         # The control: the same pointer drawn into the pixels is seen there.
         watch('cursor-embedded', 'monitor', 1, (700, 450),
               [(None, lambda line: line['cursor'] is None and line['differing'] > 0)])
+
+        # The client hides its cursor (last: it stays hidden): still id 1
+        # where the pointer is, with a bitmap that shows nothing.
+        def blank(line):
+            cursor = line['cursor']
+            return (shown(100, 700, True)(line) and cursor['bitmap']['opaque'] == 0
+                    and cursor['bitmap']['width'] == cursor['bitmap']['height'] == 1)
+
+        seen, lines = watch('cursor-hidden', 'monitor', 2, (400, 300),
+                            [(None, shown(400, 300, True)), ((100, 700), blank)])
+        assert seen[0]['cursor']['bitmap']['opaque'] > 0, seen[0]
+        assert all(line['differing'] == 0 for line in lines), lines
     finally:
         terminate(client)
 
@@ -939,7 +951,7 @@ if report['passed'] and args.mode == 'cursor':
     (art / 'assertions.txt').write_text(
         'G-SCREENCAST-CURSOR-METADATA pass real PipeWire consumer reads SPA_META_Cursor from monitor '
         'and area casts: position follows the moved pointer, the bitmap comes once, id 0 outside the '
-        'area, and the pointer is in no frame pixels (embedded-mode control draws it)\n')
+        'area, id 1 with a transparent bitmap when the client hides it, and the pointer is in no frame pixels (embedded-mode control draws it)\n')
     print(json.dumps(report))
 elif report['passed'] and args.mode == 'icc':
     (art / 'assertions.txt').write_text(

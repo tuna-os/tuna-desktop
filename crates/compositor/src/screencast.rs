@@ -10,9 +10,10 @@
 //!
 //! Monitor and area streams recorded with `cursor-mode` metadata carry
 //! `SPA_META_Cursor` as mutter 51.0's meta-stream-source.c writes it: id
-//! 1 with the pointer's position in frame pixels, or id 0 while it is
-//! hidden or outside the source, and an RGBA bitmap only when the image
-//! changes. Every frame is a full one at [`FRAME_INTERVAL`], so a moved
+//! 1 with the pointer's position in frame pixels, or id 0 while there
+//! is no pointer information (outside the source, for one), and an RGBA
+//! bitmap only when the image or its hotspot changes. A pointer a client
+//! hid is id 1 with a transparent bitmap, as mutter's blank cursor is. Every frame is a full one at [`FRAME_INTERVAL`], so a moved
 //! pointer needs no cursor-only buffer of mutter's kind.
 
 use std::cell::RefCell;
@@ -196,12 +197,35 @@ pub struct CursorImage {
     pub rgba: Vec<u8>,
 }
 
+impl CursorImage {
+    /// The image of a pointer that shows nothing: one transparent pixel,
+    /// mutter's blank cursor. Consumers may ignore a bitmap of no size.
+    pub fn blank() -> Self {
+        Self {
+            size: (1, 1),
+            rgba: vec![0; BYTES_PER_PIXEL as usize],
+        }
+    }
+}
+
 /// The pointer as one frame's metadata reports it, in frame pixels.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CursorSample {
     pub position: (i32, i32),
     pub hotspot: (i32, i32),
     pub image: CursorImage,
+}
+
+impl CursorSample {
+    /// A pointer a client hid, at `position`. Not id 0, which says
+    /// nothing and leaves a consumer showing the last image.
+    pub fn hidden(position: (i32, i32)) -> Self {
+        Self {
+            position,
+            hotspot: (0, 0),
+            image: CursorImage::blank(),
+        }
+    }
 }
 
 /// Where global logical `pointer` is in a frame: the output at `offset`
@@ -220,9 +244,9 @@ pub fn frame_position(
     inside.then(|| (fx.round() as i32, fy.round() as i32))
 }
 
-/// The image a stream's consumer was last sent.
+/// The hotspot and image a stream's consumer was last sent.
 #[derive(Default)]
-pub struct CursorSent(Option<CursorImage>);
+pub struct CursorSent(Option<((i32, i32), CursorImage)>);
 
 impl CursorSent {
     /// Send the image again with the next visible pointer: the consumer
@@ -231,9 +255,16 @@ impl CursorSent {
         self.0 = None;
     }
 
+    /// [`write`](Self::write) for a buffer whose frame did or did not
+    /// fit. One that did not is queued as corrupted, which a consumer
+    /// drops whole: it carries no pointer and counts as sending nothing.
+    pub fn write_buffer(&mut self, meta: &mut [u8], sample: Option<&CursorSample>, fits: bool) {
+        self.write(meta, sample.filter(|_| fits));
+    }
+
     /// Fill one buffer's cursor meta, `meta` being exactly the bytes the
     /// buffer negotiated for it. Buffers are reused, so every one is
-    /// written; `None` (no pointer in this source) is id 0. A bitmap too
+    /// written; `None` (no pointer information) is id 0. A bitmap too
     /// large for the meta is cropped to it.
     pub fn write(&mut self, meta: &mut [u8], sample: Option<&CursorSample>) {
         const CURSOR: usize = std::mem::size_of::<spa_meta_cursor>();
@@ -252,7 +283,11 @@ impl CursorSent {
         put(meta, 12, sample.position.1 as u32);
         put(meta, 16, sample.hotspot.0 as u32);
         put(meta, 20, sample.hotspot.1 as u32);
-        if self.0.as_ref() == Some(&sample.image) || meta.len() < CURSOR + BITMAP {
+        let unchanged = self
+            .0
+            .as_ref()
+            .is_some_and(|(hotspot, image)| *hotspot == sample.hotspot && *image == sample.image);
+        if unchanged || meta.len() < CURSOR + BITMAP {
             return;
         }
         let pixel = BYTES_PER_PIXEL as usize;
@@ -287,7 +322,7 @@ impl CursorSent {
                 to.copy_from_slice(&from[..row]);
             }
         }
-        self.0 = Some(sample.image.clone());
+        self.0 = Some((sample.hotspot, sample.image.clone()));
     }
 }
 
@@ -647,6 +682,8 @@ impl Cast {
             if std::mem::take(&mut self.inner.borrow_mut().cursor_stale) {
                 self.cursor_sent.forget();
             }
+            let data = &mut *(*spa_buffer).datas;
+            let fits = !data.data.is_null() && data.maxsize as usize >= size;
             if (*spa_buffer).n_metas > 0 {
                 let metas =
                     std::slice::from_raw_parts((*spa_buffer).metas, (*spa_buffer).n_metas as usize);
@@ -656,12 +693,11 @@ impl Cast {
                             meta.data.cast::<u8>(),
                             meta.size as usize,
                         );
-                        self.cursor_sent.write(bytes, cursor);
+                        self.cursor_sent.write_buffer(bytes, cursor, fits);
                     }
                 }
             }
-            let data = &mut *(*spa_buffer).datas;
-            if !data.data.is_null() && data.maxsize as usize >= size {
+            if fits {
                 std::ptr::copy_nonoverlapping(pixels.as_ptr(), data.data as *mut u8, size);
                 let chunk = &mut *data.chunk;
                 chunk.offset = 0;
@@ -1195,6 +1231,43 @@ mod tests {
         sent.forget();
         sent.write(&mut meta, Some(&sample((11, 22), 2, 9)));
         assert_eq!(word(&meta, 24), 28, "a renegotiated stream");
+
+        // The same pixels about another hotspot: consumers take a
+        // hotspot only with a bitmap.
+        let mut moved = sample((11, 22), 2, 9);
+        moved.hotspot = (1, 1);
+        sent.write(&mut meta, Some(&moved));
+        assert_eq!(word(&meta, 24), 28, "a new hotspot");
+        assert_eq!((word(&meta, 16), word(&meta, 20)), (1, 1));
+        sent.write(&mut meta, Some(&moved));
+        assert_eq!(word(&meta, 24), 0);
+    }
+
+    #[test]
+    fn a_hidden_cursor_is_a_valid_one_with_a_transparent_bitmap() {
+        let mut meta = vec![0; cursor_meta_size(8, 8)];
+        let mut sent = CursorSent::default();
+        sent.write(&mut meta, Some(&sample((10, 20), 2, 7)));
+        sent.write(&mut meta, Some(&CursorSample::hidden((11, 22))));
+        assert_eq!(word(&meta, 0), 1, "id 0 would keep the last image shown");
+        assert_eq!((word(&meta, 8), word(&meta, 12)), (11, 22));
+        assert_eq!(word(&meta, 24), 28);
+        assert_eq!((word(&meta, 32), word(&meta, 36)), (1, 1));
+        assert_eq!(&meta[48..52], &[0; 4]);
+        // Shown again: the image the hidden one replaced is sent anew.
+        sent.write(&mut meta, Some(&sample((10, 20), 2, 7)));
+        assert_eq!(word(&meta, 24), 28);
+    }
+
+    #[test]
+    fn a_buffer_without_its_frame_does_not_count_as_sending_the_image() {
+        let mut meta = vec![0; cursor_meta_size(8, 8)];
+        let mut sent = CursorSent::default();
+        let cursor = sample((10, 20), 2, 7);
+        sent.write_buffer(&mut meta, Some(&cursor), false);
+        assert_eq!(word(&meta, 0), 0, "a corrupted buffer carries no pointer");
+        sent.write_buffer(&mut meta, Some(&cursor), true);
+        assert_eq!(word(&meta, 24), 28, "the image the consumer never got");
     }
 
     #[test]

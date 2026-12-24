@@ -5702,17 +5702,23 @@ impl Runtime {
         .gesture(self.input_aids.gesture_active())
     }
 
-    /// Whether the screen shows the pointer now, unlocked: not while it is
-    /// blanked or an InputCapture session holds the input, not while a
-    /// tablet tool's cursor stands in for it, and not hidden by a client.
+    /// Whether the screen shows the pointer now, unlocked: it is
+    /// [on screen](Self::pointer_on_screen) and not hidden by a client.
     fn pointer_in_session_frames(&mut self) -> bool {
+        self.pointer_on_screen()
+            && !matches!(self.session_pointer(), crate::cursor::Pointer::Hidden)
+    }
+
+    /// Whether the unlocked screen has a pointer to show or hide: not
+    /// while it is blanked or an InputCapture session holds the input, and
+    /// not while a tablet tool's cursor stands in for it.
+    fn pointer_on_screen(&mut self) -> bool {
         pointer_drawn(
             false,
             false,
             self.blank_alpha(),
             self.input_capture.is_capturing(),
         ) && self.state.tablet_cursor.is_none()
-            && !matches!(self.session_pointer(), crate::cursor::Pointer::Hidden)
     }
 
     /// Physical size of window `id` at its output's scale, and the scale.
@@ -6237,8 +6243,10 @@ impl Runtime {
     /// The pointer for a `cursor-mode` metadata frame of `connector`'s
     /// output (the primary when `None`) cropped to `source`, taken just
     /// after [`render_pixels`](Self::render_pixels) rendered it. `None`
-    /// while locked, while no pointer is shown, while that frame was
-    /// magnified (which carries no pointer) and outside the source.
+    /// while locked, while there is no pointer
+    /// [on screen](Self::pointer_on_screen), while that frame was
+    /// magnified (which carries no pointer) and outside the source. A
+    /// pointer a client hid is reported, with a blank image.
     fn cursor_sample(
         &mut self,
         connector: Option<&str>,
@@ -6246,7 +6254,7 @@ impl Runtime {
     ) -> Option<crate::screencast::CursorSample> {
         #[cfg(not(feature = "drm"))]
         let _ = connector;
-        if self.is_locked() || self.capture_magnified || !self.pointer_in_session_frames() {
+        if self.is_locked() || self.capture_magnified || !self.pointer_on_screen() {
             return None;
         }
         let (offset, scale) = match &self.backend {
@@ -6263,6 +6271,9 @@ impl Runtime {
         let pointer = self.manager.pointer_pos();
         let position =
             crate::screencast::frame_position((pointer.x, pointer.y), offset, scale, source)?;
+        if matches!(self.session_pointer(), crate::cursor::Pointer::Hidden) {
+            return Some(crate::screencast::CursorSample::hidden(position));
+        }
         let (image, hotspot) = self.cursor_bitmap(scale)?;
         Some(crate::screencast::CursorSample {
             position,
@@ -6300,12 +6311,9 @@ impl Runtime {
         let max = crate::screencast::MAX_CURSOR_SIDE as i32;
         let (w, h) = (bounds.size.w.clamp(0, max), bounds.size.h.clamp(0, max));
         let hotspot = (-bounds.loc.x, -bounds.loc.y);
-        let mut image = crate::screencast::CursorImage {
-            size: (w as u32, h as u32),
-            rgba: Vec::new(),
-        };
+        // A client's cursor surface with nothing on it shows nothing.
         if w == 0 || h == 0 {
-            return Some((image, hotspot));
+            return Some((crate::screencast::CursorImage::blank(), (0, 0)));
         }
         let sprite = self.cursor.sprite_at(
             renderer,
@@ -6330,7 +6338,10 @@ impl Runtime {
         let mapping = renderer
             .copy_framebuffer(&target, Rectangle::from_size((w, h).into()), fourcc)
             .ok()?;
-        image.rgba = renderer.map_texture(&mapping).ok()?.to_vec();
+        let image = crate::screencast::CursorImage {
+            size: (w as u32, h as u32),
+            rgba: renderer.map_texture(&mapping).ok()?.to_vec(),
+        };
         Some((image, hotspot))
     }
 
