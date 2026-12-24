@@ -11322,6 +11322,9 @@ impl Runtime {
             self.timing_frame_beat(&throttled);
         }
         crate::grid_trace::event(&self.state, "render_end", format_args!("queued={queued}"));
+        if queued {
+            crate::redraw_stats::frame();
+        }
         // Hidden windows get theirs on a slow beat of their own, whether
         // or not anything was drawn.
         self.hidden_frame_beat(&throttled);
