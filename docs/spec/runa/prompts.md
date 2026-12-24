@@ -66,11 +66,15 @@ These copies remain, each made at one place and as late as possible:
 |---|---|
 | 1. An answer reaches only the question it was typed for. Every question has a number of its own | `prompts.rs`'s tests |
 | 2. A new question never takes the keys from one that is being answered: the oldest shows first | `prompts.rs`'s tests |
-| 3. Nothing typed or stored is in `Session`, `Cmd`, the log or the accessibility tree | `runa/prompts`, `tests.rs`; `session.rs`'s tests search all that `Session` and `Cmd` print |
-| 4. No question shows while the session is locked, and what was typed before is gone after | `runa/prompts` for the first, `tests.rs` for the second. Locking over an open question was not tried in a session |
+| 3. Nothing typed or stored is in `Session`, `Cmd`, the log or the accessibility tree | `runa/prompts` searches the whole log and the tree after accepted, refused, cancelled and lock-interrupted requests, and while polkit's password is revealed; `tests.rs`; `session.rs`'s tests search all that `Session` and `Cmd` print |
+| 4. No question shows while the session is locked, and what was typed before is gone after | `runa/prompts`, also with the idle lock over an open polkit question: the same question is back afterwards, and its field is empty; `tests.rs` for the second |
 | 5. A keyring's password can't be read on the bus, nor asked for in another program's name | `runa/prompts`, with the GTK shell's stand-in |
 | 6. Permission is never the default: Enter and Escape deny | `runa/prompts` |
 | 7. `disable-show-password` hides the button that shows what is typed, here and on the lock screen | `tests.rs` |
+
+`runa/prompts` types a different random password into each dialog, and the stand-ins confirm what they
+received, and that they got no cancelled one. It searches the tree as `tuna-agent snapshot` prints
+it: names, descriptions and the text of plain fields, not what a password field gives as its text.
 
 `runa/prompts` has stand-ins for polkit, NetworkManager, GeoClue and a keyring ask, on buses of
 their own. The real ones were not tried, and neither were Orca, VPN
@@ -79,9 +83,6 @@ plugins, smart cards, and picking a new network with a password in quick setting
 Still open ([#2643](https://github.com/tuna-os/tuna-desktop/issues/2643)):
 
 - The network agent's plain `String`s, for typed and for stored passwords
-- `runa/prompts` types fixed passwords. It should type a different random one into each dialog, and
-  search the log and the accessibility tree after accepted, refused, cancelled and lock-interrupted
-  requests, the tree also while the password is revealed
 - No pull request runs `cargo test` in `runa/`
   ([#2566](https://github.com/tuna-os/tuna-desktop/issues/2566)): only the session scripts run
 
