@@ -228,6 +228,7 @@ mod shortcuts;
 mod surfaces;
 #[cfg(test)]
 mod tests;
+mod tokens;
 mod tray;
 mod tray_view;
 mod words;

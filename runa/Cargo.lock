@@ -1528,6 +1528,8 @@ dependencies = [
  "tuna-settings",
  "tuna-shell-control",
  "tuna-shell-host",
+ "wayland-client",
+ "wayland-protocols",
  "xkbcommon",
  "zeroize",
 ]

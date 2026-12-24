@@ -42,9 +42,11 @@ jiff = "1"
 libc = "0.2"
 libgweather = "4.8"
 num-bigint = "0.4"
-rustix = { version = "1.1.6", features = ["process", "rand"] }
+rustix = { version = "1.1.6", features = ["event", "process", "rand"] }
 serde_json = "1"
 sha2 = "0.11"
+wayland-client = "0.31"
+wayland-protocols = { version = "0.32", features = ["client", "staging"] }
 xkbcommon = "0.9"
 zeroize = "1"
 

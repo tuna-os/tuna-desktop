@@ -162,6 +162,20 @@ has "not $probe" || fail "the app was there already"
 check "its window comes" has "$probe"
 check "and the pointer is no longer busy" has 'not s["startup"]["busy"]'
 
+check "it reserves a key" marked grabbed
+big Other
+check "another window has the keyboard" has 's["focused_app_id"] == "tuna-test-other"'
+agent key XF86AudioPlay >/dev/null
+check "the key brings a token" marked token
+check "with which the app comes to the front" has "$focused"
+big Third
+check "another window has the keyboard" has 's["focused_app_id"] == "tuna-test-third"'
+agent key super+v >/dev/null
+check "its notification is in the list" shows "Probe is done"
+agent click "Probe is done" >/dev/null
+check "pressing that asks the app to show itself" marked shown
+check "and it may come to the front" has "$focused"
+
 # The restart above is the only end of the shell that it logs.
 problems=$(agent logs --problems | grep -v 'no crashes\|ShellExited { code: Some(75) }' || true)
 [ -z "$problems" ] || fail "a clean log: $problems"

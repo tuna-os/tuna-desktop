@@ -88,7 +88,8 @@ Runa only passes these on, and `runa/effects` checks in a session that they arri
 | `org.tuna.shell.color-filter`, `org.tuna.shell.pointer shake-to-find`, `org.gnome.mutter overlay-key` and `auto-maximize` | With the keyboard's and pointers' settings (`runa/src/input_settings.rs`) |
 
 The pointer is busy from when the dash, the app grid or search starts an app until its window is
-there.
+there. An app that a key or a notification calls gets an activation token, with which it may come to
+the front. Runa asks for it over a Wayland connection of its own (`runa/src/tokens.rs`).
 
 ## Services for other programs
 
@@ -97,7 +98,7 @@ Who may call `org.gnome.Shell` is the GTK shell's own list, in the same file
 
 | Service | Runa |
 |---|---|
-| `org.gnome.Shell`: on-screen display, search, app grid, monitor labels, reserved keys, version | As the GTK shell, without a token to raise a window with `AcceleratorActivated` |
+| `org.gnome.Shell`: on-screen display, search, app grid, monitor labels, reserved keys, version | As the GTK shell |
 | `org.gnome.Shell.Introspect` | As the GTK shell: passed on to the compositor, which decides who may ask |
 | `org.freedesktop.Notifications`, `org.gtk.Notifications` | The same code as the GTK shell |
 | End-session dialog, keyring prompter, polkit, network and location agents | See [prompts](prompts.md) |

@@ -215,6 +215,7 @@ fn run(
         let _ = changed.try_send(());
     });
     bus.deliver_in(context.clone());
+    bus.activation_tokens(Box::new(|app| crate::tokens::mint(Some(app))));
     let (open, to_open) = async_channel::unbounded::<String>();
     bus.on_open_app(move |id| {
         let _ = open.try_send(id.to_owned());
@@ -1941,6 +1942,7 @@ fn start_programs(core: &Shared) {
         ask: Box::new(ask),
         overview: Box::new(overview),
         grab: Box::new(grab),
+        token: Box::new(|| crate::tokens::mint(None)),
     });
     core.borrow_mut().programs = Some(programs);
 }
