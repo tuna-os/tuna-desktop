@@ -540,6 +540,15 @@ class Selection(unittest.TestCase):
                     self.assertTrue({"portal-security", "arch-package", *m.CORE, *m.rotation(run, 2)}
                                     <= set(pr(path, run=run)))
         self.assertIn("portal-security", pr("tests/portal-reference/screen-reader-run.sh"))
+        # V-STOCK-CUSTOM-SHORTCUTS (#346): only portal-security has stock
+        # Settings capture a chord; the consent keeps the lanes it had.
+        for path in ("crates/shell-gtk/src/shortcut_consent.rs",
+                     "scripts/lib/tuna-stock-custom-shortcuts-proof.py"):
+            for run in range(len(m.ROTATION)):
+                with self.subTest(path=path, run=run):
+                    self.assertTrue({"portal-security", "arch-package", *m.CORE, *m.rotation(run, 2)}
+                                    <= set(pr(path, run=run)))
+        self.assertIn("portal-security", pr("tests/portal-reference/custom-shortcuts-run.sh"))
         # Control: other shell code reaches it only by rotation.
         self.assertNotIn("portal-security", pr("crates/shell-gtk/src/audio_devices.rs", run=0))
         # Control: other compositor code reaches hotplug only by rotation.
