@@ -27,6 +27,7 @@ mod shared {
     pub mod consent;
     pub mod events;
     pub mod folders;
+    pub mod hotplug_sniffer;
     pub mod i18n;
     pub mod ibus_daemon;
     pub mod ibus_lookup;
@@ -47,6 +48,7 @@ mod shared {
     pub mod printers;
     pub mod providers;
     pub mod remote_access_rules;
+    pub mod removable_media;
     pub mod rfkill;
     pub mod run_completion;
     pub mod screenshot_rules;
@@ -102,13 +104,13 @@ use shared::test_settings;
 use shared::{
     app_favorites, app_integration, audio_devices, audio_selection_service, audio_state, battery,
     brightness, brightness_service, bus_names, caffeine, compass_windows, consent, events, folders,
-    i18n, ibus_daemon, ibus_lookup, input_source_policy, introspect_forward, kbd_backlight,
-    keybindings, keyring_exchange, keyring_prompter, layout_mode, location, logic,
+    hotplug_sniffer, i18n, ibus_daemon, ibus_lookup, input_source_policy, introspect_forward,
+    kbd_backlight, keybindings, keyring_exchange, keyring_prompter, layout_mode, location, logic,
     monitor_switch_rules, mpris, network_agent, network_secrets, polkit, printers, privacy,
-    providers, remote_access_rules, rfkill, run_completion, screenshot_rules, screenshot_screens,
-    screenshot_selection, shell_callers, shell_dbus, shortcut_consent, shortcuts_overlay,
-    sound_feedback, store, strip_focus_mode, strip_position, switcheroo, tray_switch, updates,
-    weather, window_attention, wwan,
+    providers, remote_access_rules, removable_media, rfkill, run_completion, screenshot_rules,
+    screenshot_screens, screenshot_selection, shell_callers, shell_dbus, shortcut_consent,
+    shortcuts_overlay, sound_feedback, store, strip_focus_mode, strip_position, switcheroo,
+    tray_switch, updates, weather, window_attention, wwan,
 };
 mod a11y;
 mod app_menu;
@@ -146,6 +148,15 @@ mod fd_watch {
 }
 mod guard;
 mod ibus;
+/// What counts as a picture for `hotplug_sniffer`: gdk-pixbuf says it in the GTK shell.
+mod image_types {
+    pub fn image_types() -> std::collections::HashSet<String> {
+        let all = gio::content_types_get_registered().into_iter();
+        all.map(String::from)
+            .filter(|kind| kind.starts_with("image/"))
+            .collect()
+    }
+}
 mod indicators;
 mod input;
 mod input_menu;
@@ -186,6 +197,31 @@ mod lock_notifications {
 mod messages;
 mod mobile;
 mod monitors;
+/// What `removable_media` mounts a drive with. The GTK shell's asks for the password of an encrypted
+/// one; this answers no question, so that such a drive stays locked.
+mod mount_operation {
+    use std::rc::Rc;
+
+    pub struct PasswordDialog;
+
+    pub struct ShellMountOperation(gio::MountOperation);
+
+    impl ShellMountOperation {
+        pub fn new() -> Rc<Self> {
+            Rc::new(Self(gio::MountOperation::new()))
+        }
+
+        pub fn mount_op(&self) -> &gio::MountOperation {
+            &self.0
+        }
+
+        pub fn borrow_dialog(&self) -> Option<Rc<PasswordDialog>> {
+            None
+        }
+
+        pub fn close(&self) {}
+    }
+}
 mod notices;
 mod notify;
 mod overview;

@@ -36,12 +36,14 @@ use crate::light::Light;
 use crate::logic::{self, ClockFormat};
 use crate::messages;
 use crate::monitors::Monitors;
+use crate::mount_operation::ShellMountOperation;
 use crate::mpris::Mpris;
 use crate::notify::NotifyUi;
 use crate::pictures::Pictures;
 use crate::power::{self, EndSession, Wanted};
 use crate::programs::{self, Asked, Programs};
 use crate::prompts::Prompts;
+use crate::removable_media::RemovableMedia;
 use crate::run_completion::{command_completion, completion_dirs, completion_prefix};
 use crate::services::{Ask, Services, brightness_level};
 use crate::session::{
@@ -137,6 +139,7 @@ struct Core {
     /// What the shell itself says.
     own: Rc<NotifyUi>,
     attention: Option<Rc<WindowAttention>>,
+    media: Option<Rc<RemovableMedia>>,
     osd_timer: Option<glib::SourceId>,
     workspace_timer: Option<glib::SourceId>,
     banner_timer: Option<glib::SourceId>,
@@ -272,6 +275,7 @@ fn run(
         undo: undo.clone(),
         own,
         attention: None,
+        media: None,
         osd_timer: None,
         workspace_timer: None,
         banner_timer: None,
@@ -573,7 +577,7 @@ fn start_prompts(core: &Shared) {
 /// Rebuilds what is read rather than pushed, and hands it to the surfaces.
 fn refresh(core: &Shared) {
     follow_lock(core);
-    follow_attention(core);
+    follow_own_notices(core);
     let prompts = core.borrow().prompts.clone();
     if let Some(prompts) = &prompts {
         let known = core.borrow().control.is_some();
@@ -956,13 +960,21 @@ fn start_own_notices(core: &Shared) {
             follow(&core);
         }
     };
-    let attention = WindowAttention::new(notify, Rc::new(activate));
-    core.borrow_mut().attention = Some(attention);
+    let attention = WindowAttention::new(notify.clone(), Rc::new(activate));
+    let media = RemovableMedia::start(|_, _| ShellMountOperation::new(), notify);
+    let c = &mut *core.borrow_mut();
+    c.attention = Some(attention);
+    c.media = media;
 }
 
-/// Tells of windows that ask for attention, once their apps are known.
-fn follow_attention(core: &Shared) {
+/// Tells of windows that ask for attention, once their apps are known, and of drives while the
+/// session isn't locked.
+fn follow_own_notices(core: &Shared) {
     let c = core.borrow();
+    if let Some(media) = &c.media {
+        // Without a compositor there is nobody to say that the session isn't locked.
+        media.sync_lock(c.control.is_some().then_some(c.session.locked));
+    }
     if let Some(attention) = c.attention.as_ref().filter(|_| !c.entries.is_empty()) {
         let source = |app: Option<&str>| attention::source(&c.entries, app);
         attention.sync(&attention::windows(&c.session), &source);
