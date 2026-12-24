@@ -157,7 +157,7 @@ runs, without writing GNOME's keys, so it needs no restore.
 | `move-to-workspace-10` | — |  | Grabbed when bound, GNOME behaviour | cargo:numbered_workspaces_2_to_12_register_unbound_and_resolve_by_index |
 | `move-to-workspace-11` | — |  | Grabbed when bound, GNOME behaviour | cargo:numbered_workspaces_2_to_12_register_unbound_and_resolve_by_index |
 | `move-to-workspace-12` | — |  | Grabbed when bound, GNOME behaviour | cargo:numbered_workspaces_2_to_12_register_unbound_and_resolve_by_index |
-| `move-to-workspace-2` | — |  | Grabbed when bound, GNOME behaviour | cargo:numbered_workspaces_2_to_12_register_unbound_and_resolve_by_index |
+| `move-to-workspace-2` | — |  | Grabbed when bound, GNOME behaviour | proof:G-WM-KEYS-NUMBERED, cargo:numbered_workspaces_2_to_12_register_unbound_and_resolve_by_index |
 | `move-to-workspace-3` | — |  | Grabbed when bound, GNOME behaviour | cargo:numbered_workspaces_2_to_12_register_unbound_and_resolve_by_index |
 | `move-to-workspace-4` | — |  | Grabbed when bound, GNOME behaviour | cargo:numbered_workspaces_2_to_12_register_unbound_and_resolve_by_index |
 | `move-to-workspace-5` | — |  | Grabbed when bound, GNOME behaviour | cargo:numbered_workspaces_2_to_12_register_unbound_and_resolve_by_index |
@@ -188,7 +188,7 @@ runs, without writing GNOME's keys, so it needs no restore.
 | `switch-to-workspace-10` | — |  | Grabbed when bound, GNOME behaviour | cargo:numbered_workspaces_2_to_12_register_unbound_and_resolve_by_index |
 | `switch-to-workspace-11` | — |  | Grabbed when bound, GNOME behaviour | cargo:numbered_workspaces_2_to_12_register_unbound_and_resolve_by_index |
 | `switch-to-workspace-12` | — |  | Grabbed when bound, GNOME behaviour | cargo:numbered_workspaces_2_to_12_register_unbound_and_resolve_by_index |
-| `switch-to-workspace-2` | — |  | Grabbed when bound, GNOME behaviour | cargo:numbered_workspaces_2_to_12_register_unbound_and_resolve_by_index |
+| `switch-to-workspace-2` | — |  | Grabbed when bound, GNOME behaviour | proof:G-WM-KEYS-NUMBERED, cargo:numbered_workspaces_2_to_12_register_unbound_and_resolve_by_index |
 | `switch-to-workspace-3` | — |  | Grabbed when bound, GNOME behaviour | cargo:numbered_workspaces_2_to_12_register_unbound_and_resolve_by_index |
 | `switch-to-workspace-4` | — |  | Grabbed when bound, GNOME behaviour | cargo:numbered_workspaces_2_to_12_register_unbound_and_resolve_by_index |
 | `switch-to-workspace-5` | — |  | Grabbed when bound, GNOME behaviour | cargo:numbered_workspaces_2_to_12_register_unbound_and_resolve_by_index |
@@ -203,10 +203,10 @@ runs, without writing GNOME's keys, so it needs no restore.
 | `switch-to-workspace-up` | `<Control><Alt>Up` |  | Scroll mode: the workspace above; other layouts: grabbed, no-op as in GNOME | cargo:every_gnome_51_keybinding_is_grabbed_with_gnome_51s_defaults, cargo:up_and_down_workspace_keys_act_in_scroll_mode_only, proof:G-SCROLL-WS-VERTICAL |
 | `switch-windows` | — | `<Alt>Tab` | Grabbed, GNOME behaviour | proof:G-CYCLE-KEYS |
 | `switch-windows-backward` | — | `<Shift><Alt>Tab` | Grabbed, GNOME behaviour | proof:G-CYCLE-KEYS |
-| `toggle-above` | — |  | Grabbed when bound, GNOME behaviour | cargo:numbered_workspaces_2_to_12_register_unbound_and_resolve_by_index, proof:G-WINDOW-MENU |
+| `toggle-above` | — |  | Grabbed when bound, GNOME behaviour | proof:G-WM-KEYS-NUMBERED, cargo:numbered_workspaces_2_to_12_register_unbound_and_resolve_by_index, proof:G-WINDOW-MENU |
 | `toggle-fullscreen` | — |  | Grabbed, GNOME behaviour | proof:G-WM-KEYS-PARITY, cargo:fullscreen_raise_and_lower_keys_follow_mutter |
 | `toggle-maximized` | `<Alt>F10` |  | Grabbed, GNOME behaviour | proof:G-WM-KEYS |
-| `toggle-on-all-workspaces` | — |  | Grabbed when bound, GNOME behaviour | cargo:numbered_workspaces_2_to_12_register_unbound_and_resolve_by_index, proof:G-WINDOW-MENU |
+| `toggle-on-all-workspaces` | — |  | Grabbed when bound, GNOME behaviour | proof:G-WM-KEYS-NUMBERED, cargo:numbered_workspaces_2_to_12_register_unbound_and_resolve_by_index, proof:G-WINDOW-MENU |
 | `unmaximize` | `<Super>Down`, `<Alt>F5` | `<Super>Down` | Grabbed, GNOME behaviour | cargo:gnome_51_defaults_without_the_schema |
 
 ## Legacy and debug keys

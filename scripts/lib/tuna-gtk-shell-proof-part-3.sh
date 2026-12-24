@@ -972,9 +972,123 @@ fkey_tap Super_L ffc6 || fail G-WM-REBIND "Super+F9 tap failed"
 cstate ".focused_rect[2] == $WIDTH" "rebound" || fail G-WM-REBIND "Super+F9 did not maximize"
 xdotool key super+Down
 cstate ".focused_rect[2] != $WIDTH" "restored" || fail G-WM-REBIND "Super+Down did not restore"
+# Disabled (GNOME Settings' Backspace writes the empty list): no chord
+# maximizes, neither GNOME's default nor the one just unbound.
+rebind_mark="$(log_mark)"
+tuna_gsettings_set org.gnome.desktop.wm.keybindings maximize "[]"
+log_wait "$rebind_mark" 'tuna-shell-gtk: keybindings: .* maximize on \[\]' 10 ||
+    fail G-WM-REBIND "the shell did not drop maximize's grab when it was disabled"
+sleep 0.5
+xdotool key super+Up
+sleep 1.5
+cstate ".focused_rect[2] != $WIDTH" "Super+Up disabled" 3 ||
+    fail G-WM-REBIND "Super+Up still maximized with maximize disabled"
+fkey_tap Super_L ffc6 || fail G-WM-REBIND "Super+F9 tap failed"
+sleep 1.5
+cstate ".focused_rect[2] != $WIDTH" "Super+F9 disabled" 3 ||
+    fail G-WM-REBIND "Super+F9 still maximized with maximize disabled"
+# Reset: GNOME's default works again.
+rebind_mark="$(log_mark)"
 tuna_gsettings_reset org.gnome.desktop.wm.keybindings maximize
+log_wait "$rebind_mark" 'tuna-shell-gtk: keybindings: .* maximize on \["<Super>Up"\]' 10 ||
+    fail G-WM-REBIND "the shell did not grab Super+Up again after maximize was reset"
+sleep 0.5
+xdotool key super+Up
+cstate ".focused_rect[2] == $WIDTH" "maximized after reset" ||
+    fail G-WM-REBIND "Super+Up did not maximize after maximize was reset"
+xdotool key super+Down
+cstate ".focused_rect[2] != $WIDTH" "restored after reset" ||
+    fail G-WM-REBIND "Super+Down did not restore after maximize was reset"
 sleep 1
-pass G-WM-REBIND "GNOME's maximize key rebinds: the old chord stops and the new one maximizes"
+pass G-WM-REBIND "GNOME's maximize key rebinds (the old chord stops, the new one maximizes), disabled no chord maximizes, and reset Super+Up does again"
+
+# G-WM-KEYS-NUMBERED: keys GNOME ships unbound, on chords nothing grabs:
+# Super+F3 switch-to-workspace-2, Super+F4 move-to-workspace-2, Super+F5
+# toggle-above, Super+F6 toggle-on-all-workspaces.
+numbered_tap() { fkey_tap Super_L "$1" || fail G-WM-KEYS-NUMBERED "the $2 tap failed"; }
+# What the four keys change; the gate ends with it as it began.
+numbered_state() {
+    jq -c '[.active_workspace, .workspaces, .focused, .above, .stacking,
+        [.windows[] | [.id, .workspace, .on_all_workspaces, .rect]]]' "$CSTATE"
+}
+# Workspace 2 is there to go to: dynamic workspaces keep an empty one last.
+numbered_second() {
+    cstate ".active_workspace == $numbered_home and .workspaces[0] == $numbered_home and (.workspaces | length) >= 2" "workspace 2 exists" ||
+        fail G-WM-KEYS-NUMBERED "not on the first of at least two workspaces $1"
+    numbered_two="$(jq -r '.workspaces[1]' "$CSTATE")"
+}
+numbered_home="$(jq -r '.active_workspace' "$CSTATE")"
+numbered_window="$(jq -r '.focused' "$CSTATE")"
+numbered_second "before the test"
+# Another window keeps the first workspace occupied while this one is away.
+cstate "any(.windows[]; .id != $numbered_window and .workspace == $numbered_home) and any(.windows[]; .id == $numbered_window and .on_all_workspaces == false) and (any(.above[]; . == $numbered_window) | not)" "ordinary focused window" ||
+    fail G-WM-KEYS-NUMBERED "the focused window is alone, above or on all workspaces before the test"
+numbered_before="$(numbered_state)"
+for numbered_key in ffc0 ffc1 ffc2 ffc3; do numbered_tap "$numbered_key" "unbound chord $numbered_key"; done
+sleep 1.5
+[ "$(numbered_state)" = "$numbered_before" ] ||
+    fail G-WM-KEYS-NUMBERED "Super+F3..F6 acted before they were bound: $numbered_before became $(numbered_state)"
+# Four more grabs: the shell has all of the keys, not just the first.
+numbered_grabs="$(grep -o 'tuna-shell-gtk: keybindings: [0-9]* grabs' "$LOG" | tail -1 | tr -dc '0-9')"
+numbered_mark="$(log_mark)"
+tuna_gsettings_set org.gnome.desktop.wm.keybindings switch-to-workspace-2 "['<Super>F3']"
+tuna_gsettings_set org.gnome.desktop.wm.keybindings move-to-workspace-2 "['<Super>F4']"
+tuna_gsettings_set org.gnome.desktop.wm.keybindings toggle-above "['<Super>F5']"
+tuna_gsettings_set org.gnome.desktop.wm.keybindings toggle-on-all-workspaces "['<Super>F6']"
+log_wait "$numbered_mark" "tuna-shell-gtk: keybindings: $((numbered_grabs + 4)) grabs" 10 ||
+    fail G-WM-KEYS-NUMBERED "the shell did not grab the four keys once they were bound"
+sleep 1
+numbered_tap ffc0 "switch-to-workspace-2"
+cstate ".active_workspace == $numbered_two and .workspaces[1] == $numbered_two and any(.windows[]; .id == $numbered_window and .workspace == $numbered_home)" "workspace 2" ||
+    fail G-WM-KEYS-NUMBERED "Super+F3 (switch-to-workspace-2) did not switch to workspace 2 alone"
+xdotool key super+Home
+cstate ".active_workspace == $numbered_home and .focused == $numbered_window" "back from workspace 2" ||
+    fail G-WM-KEYS-NUMBERED "Super+Home did not return from workspace 2"
+numbered_second "before move-to-workspace-2"
+numbered_tap ffc1 "move-to-workspace-2"
+cstate ".active_workspace == $numbered_two and .workspaces[1] == $numbered_two and .focused == $numbered_window and [.windows[] | select(.workspace == $numbered_two) | .id] == [$numbered_window]" "window on workspace 2" ||
+    fail G-WM-KEYS-NUMBERED "Super+F4 (move-to-workspace-2) did not move the focused window to workspace 2 and follow it"
+xdotool key super+shift+Home
+cstate ".active_workspace == $numbered_home and .focused == $numbered_window and any(.windows[]; .id == $numbered_window and .workspace == $numbered_home)" "window back" ||
+    fail G-WM-KEYS-NUMBERED "Super+Shift+Home did not bring the window back"
+numbered_tap ffc2 "toggle-above"
+cstate "any(.above[]; . == $numbered_window)" "above" ||
+    fail G-WM-KEYS-NUMBERED "Super+F5 (toggle-above) did not keep the window above"
+numbered_tap ffc2 "toggle-above"
+cstate "any(.above[]; . == $numbered_window) | not" "no longer above" ||
+    fail G-WM-KEYS-NUMBERED "Super+F5 again left the window above"
+numbered_second "before toggle-on-all-workspaces"
+numbered_tap ffc3 "toggle-on-all-workspaces"
+cstate "any(.windows[]; .id == $numbered_window and .on_all_workspaces)" "on all workspaces" ||
+    fail G-WM-KEYS-NUMBERED "Super+F6 (toggle-on-all-workspaces) did not put the window on all workspaces"
+numbered_tap ffc0 "switch-to-workspace-2"
+cstate ".active_workspace == $numbered_two and [.windows[] | select(.workspace == $numbered_two) | .id] == [$numbered_window]" "window on both workspaces" ||
+    fail G-WM-KEYS-NUMBERED "the window on all workspaces, and it alone, is not on workspace 2"
+xdotool key super+Home
+cstate ".active_workspace == $numbered_home and .focused == $numbered_window" "back with the window" ||
+    fail G-WM-KEYS-NUMBERED "Super+Home did not return with the window on all workspaces"
+numbered_tap ffc3 "toggle-on-all-workspaces"
+cstate "any(.windows[]; .id == $numbered_window and .on_all_workspaces == false)" "on one workspace" ||
+    fail G-WM-KEYS-NUMBERED "Super+F6 again left the window on all workspaces"
+numbered_second "after toggle-on-all-workspaces"
+numbered_tap ffc0 "switch-to-workspace-2"
+cstate ".active_workspace == $numbered_two and any(.windows[]; .id == $numbered_window and .workspace == $numbered_home) and (any(.windows[]; .workspace == $numbered_two) | not)" "window left behind" ||
+    fail G-WM-KEYS-NUMBERED "the window still follows to workspace 2 after the second Super+F6"
+xdotool key super+Home
+cstate ".active_workspace == $numbered_home and .focused == $numbered_window" "home" ||
+    fail G-WM-KEYS-NUMBERED "Super+Home did not return at the end"
+numbered_mark="$(log_mark)"
+for numbered_key in switch-to-workspace-2 move-to-workspace-2 toggle-above toggle-on-all-workspaces; do
+    tuna_gsettings_reset org.gnome.desktop.wm.keybindings "$numbered_key"
+done
+log_wait "$numbered_mark" "tuna-shell-gtk: keybindings: $numbered_grabs grabs" 10 ||
+    fail G-WM-KEYS-NUMBERED "the shell did not drop the four keys once they were reset"
+sleep 1
+for numbered_key in ffc0 ffc1 ffc2 ffc3; do numbered_tap "$numbered_key" "reset chord $numbered_key"; done
+sleep 1.5
+[ "$(numbered_state)" = "$numbered_before" ] ||
+    fail G-WM-KEYS-NUMBERED "after the reset Super+F3..F6 still act, or the windows are not as they were: $numbered_before became $(numbered_state)"
+pass G-WM-KEYS-NUMBERED "bound by the user, switch-to-workspace-2, move-to-workspace-2, toggle-above and toggle-on-all-workspaces act on real keys and undo on a second press; unbound and reset, their chords do nothing"
 
 # GNOME's size-change transition (#496, windowManager.js
 # _sizeChangeWindow): the window stays on its old frame until the client

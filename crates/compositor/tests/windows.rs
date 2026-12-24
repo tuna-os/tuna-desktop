@@ -1489,6 +1489,31 @@ fn window_menu_actions_follow_gnome() {
     );
 }
 
+/// `toggle-on-all-workspaces` twice: the window reports being on every
+/// workspace and follows the view, then stays where it was unstuck.
+#[test]
+fn toggle_sticky_twice_ends_on_the_workspace_in_view() {
+    use tuna_shell_control::WindowAction;
+    let mut f = two_windows();
+    let toggle = |f: &mut Fixture| {
+        assert!(f
+            .manager
+            .window_action(&mut f.comp.state, f.id_b, WindowAction::ToggleSticky));
+        f.manager.model().window(f.id_b).unwrap().on_all_workspaces
+    };
+    let shown_on = |f: &Fixture| {
+        let windows = f.manager.overview_windows();
+        windows.iter().find(|w| w.id == f.id_b).unwrap().workspace
+    };
+    assert!(toggle(&mut f));
+    assert!(f.manager.switch_relative(&mut f.comp.state, 1));
+    assert_eq!(shown_on(&f), 1);
+    assert!(f.manager.switch_relative(&mut f.comp.state, -1));
+    assert!(!toggle(&mut f));
+    assert!(f.manager.switch_relative(&mut f.comp.state, 1));
+    assert_eq!(shown_on(&f), 0);
+}
+
 #[test]
 fn switch_relative_creates_next_and_clamps_at_first() {
     let mut f = two_windows();

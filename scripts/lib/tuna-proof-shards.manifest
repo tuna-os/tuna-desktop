@@ -429,6 +429,7 @@ gtk-shell	assertions.txt	G-WINDOW-MENU-KEYS
 gtk-shell	assertions.txt	G-WINDOW-SWITCHER
 gtk-shell	assertions.txt	G-WINDOWS
 gtk-shell	assertions.txt	G-WM-KEYS
+gtk-shell	assertions.txt	G-WM-KEYS-NUMBERED
 gtk-shell	assertions.txt	G-WM-KEYS-PARITY
 gtk-shell	assertions.txt	G-WM-REBIND
 gtk-shell	assertions.txt	G-WORKSPACE-SLIDE
@@ -1362,6 +1363,7 @@ tuna-deb-installed-proof	controls/assertions.txt	G-WINDOW-MENU-KEYS
 tuna-deb-installed-proof	controls/assertions.txt	G-WINDOW-SWITCHER
 tuna-deb-installed-proof	controls/assertions.txt	G-WINDOWS
 tuna-deb-installed-proof	controls/assertions.txt	G-WM-KEYS
+tuna-deb-installed-proof	controls/assertions.txt	G-WM-KEYS-NUMBERED
 tuna-deb-installed-proof	controls/assertions.txt	G-WM-KEYS-PARITY
 tuna-deb-installed-proof	controls/assertions.txt	G-WM-REBIND
 tuna-deb-installed-proof	controls/assertions.txt	G-WORKSPACE-SLIDE
