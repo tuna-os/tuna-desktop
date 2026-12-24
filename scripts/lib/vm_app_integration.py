@@ -1,6 +1,6 @@
 """Host side of the marlin-vm app-integration boot (V-PICKER, V-INTROSPECT,
 V-XWAYLAND, V-X11-RESIZE/DIALOG/CLIPBOARD/CAPTURE, V-MULTI-OUTPUT, V-GLOBAL-SHORTCUTS, V-SWITCH-MONITOR,
-V-SCALE-MIXED, V-BACKGROUND-OUTPUTS, V-PICKER-OUTPUTS, V-PICKER-FLATPAK, V-PICKER-TEARDOWN, V-CAPTURE-LOCK,
+V-SCALE-MIXED, V-BACKGROUND-OUTPUTS, V-BACKGROUND-STOCK, V-PICKER-OUTPUTS, V-PICKER-FLATPAK, V-PICKER-TEARDOWN, V-CAPTURE-LOCK,
 V-REMOVABLE-MEDIA, V-IME, V-PROTOCOL-CLIENTS).
 
 Drives real QEMU input and display changes against the guest fixtures in
@@ -43,6 +43,11 @@ PICKER_SECOND, PICKER_SCALE = (1920, 1080), 1.25
 BACKDROP_SECOND, BACKDROP_SCALES = (1920, 1080), (1.5, 2.0)
 BACKDROP_GRID, BACKDROP_MARGIN, BACKDROP_POINTS, BACKDROP_TELLING = (48, 27), 16, 100, 8
 BACKDROP_STYLES = ("zoom", "stretched", "centered", "spanned")
+# V-BACKGROUND-STOCK: each grid point is compared as the mean of a square of
+# physical pixels, which evens out the picture's grain and the scaling filter;
+# the range a channel may have in the picture's part under it (smooth, no edge);
+# and how far each channel's mean may be from the picture's.
+STOCK_PATCH, STOCK_SPREAD, STOCK_TOLERANCE = 5, 32, 16
 # V-PICKER-FLATPAK: the sandboxed caller, tuna-vm-documents-client.
 DOCUMENTS_APP = "org.tuna.VmDocuments"
 # V-PICKER-TEARDOWN: its cases in order, for each caller role, and the installed
@@ -2714,7 +2719,7 @@ class Lane:
 
     # ---- V-BACKGROUND-OUTPUTS --------------------------------------------
     def set_background(self, **values):
-        """org.gnome.desktop.background keys, `_` for `-`, one after another."""
+        """org.gnome.desktop.background keys and color-scheme, `_` for `-`, one after another."""
         for key, value in values.items():
             self.app("gates-appearance", "set", key.replace("_", "-"), value)
 
@@ -2803,6 +2808,65 @@ class Lane:
                 except (AppError, KeyError, TypeError, OSError, subprocess.SubprocessError) as error:
                     failures.append(f"cleanup: {type(error).__name__}: {error}")
             self.save("background-outputs.json", evidence)
+        return failures
+
+    # ---- V-BACKGROUND-STOCK ----------------------------------------------
+    def stock_reference(self, pair, size):
+        """Each role's picture, zoomed on a head of `size` physical pixels, at
+        the whole grid: {role: {point: (its mean colour, its range)}}."""
+        points = desktop_points({"outputs": []}, (0, 0), 1.0, size)
+        reference = {}
+        for role in ("light", "dark"):
+            picture = pair[role]["size"]
+            width, height, corners = source_patches(
+                picture_area(pair["options"], None, None, 1.0, size, picture), picture, points)
+            decoded = self.app("gates-stock-background", "patches", role, str(width), str(height),
+                               " ".join(f"{x},{y}" for x, y in corners))
+            pair[role]["cicp"], patches = decoded.get("cicp"), decoded["patches"]
+            reference[role] = {point: (tuple(patch[:3]), patch[3])
+                               for point, patch in zip(points, patches, strict=True)}
+        return reference
+
+    def run_background_stock(self):
+        """gnome-backgrounds' own light/dark pair on the one head, by color-scheme."""
+        failures, evidence = [], {"tolerance": STOCK_TOLERANCE, "spread": STOCK_SPREAD, "stages": []}
+        key, original = secrets.token_hex(8), None
+        try:
+            original = evidence["original"] = self.app("gates-appearance", "get")
+            pair = evidence["pair"] = self.app("gates-stock-background", "find")
+            display = evidence["display"] = self.app("app-display")
+            if len(display["monitors"]) != 1:
+                raise AppError(f"expected 1 monitor, got {len(display['monitors'])}")
+            connector, size = display["monitors"][0]["connector"], tuple(display["monitors"][0]["current"])
+            reference = self.stock_reference(pair, size)
+            self.set_background(color_scheme="default", primary_color="#ff00ff", color_shading_type="solid",
+                                picture_options=pair["options"], picture_uri=pair["light"]["uri"],
+                                picture_uri_dark=pair["dark"]["uri"])
+            for role, scheme in (("light", "default"), ("dark", "prefer-dark")):
+                self.set_background(color_scheme=scheme)
+                stage = {"variant": role, "color-scheme": scheme}
+                evidence["stages"].append(stage)
+                deadline = time.monotonic() + REPAINT_SECONDS
+                while True:
+                    scene = self.app("gates-state", key)["scene"]
+                    frame = read_ppm(self.head_frame(0, f"background-stock-{role}.ppm"))
+                    problems, record = stock_problems(
+                        frame, size, scene, connector, display["logical"][0]["scale"], role, reference)
+                    stage.update(record)
+                    if not problems or time.monotonic() >= deadline:
+                        break
+                    time.sleep(0.5)
+                stage["failures"] = problems
+                failures.extend(f"{role}: {problem}" for problem in problems)
+        except (AppError, KeyError, TypeError, ValueError, OSError) as error:
+            failures.append(f"{type(error).__name__}: {error}")
+        finally:
+            for name in (*BACKGROUND_KEYS, "color-scheme") if original else ():
+                try:
+                    self.app("gates-appearance", "set", name, original[name])
+                except (AppError, KeyError) as error:
+                    failures.append(f"cleanup: {type(error).__name__}: {error}")
+            self.save("background-stock.json", evidence)
         return failures
 
     def restore_display(self, initial):
@@ -3187,6 +3251,57 @@ def backdrop_problems(frame, scene, connector, scale, name, style, stale=None):
             record)
 
 
+def source_patches(area, picture, points):
+    """The part of a `picture` (width, height), drawn over `area` of a head,
+    under the STOCK_PATCH square round each point: (width, height, corners)."""
+    left, top, wide, high = area
+    width, height = (math.ceil(STOCK_PATCH * whole / drawn) for whole, drawn in zip(picture, (wide, high)))
+    return width, height, [
+        (min(max(int((x - STOCK_PATCH // 2 - left) * picture[0] / wide), 0), picture[0] - width),
+         min(max(int((y - STOCK_PATCH // 2 - top) * picture[1] / high), 0), picture[1] - height)) for x, y in points]
+
+
+def patch_mean(frame, x, y):
+    """The mean colour of the STOCK_PATCH square round one of a frame's pixels."""
+    around = range(-(STOCK_PATCH // 2), STOCK_PATCH // 2 + 1)
+    pixels = [ppm_pixel(*frame, x + dx, y + dy) for dy in around for dx in around]
+    return tuple(round(sum(channel) / len(pixels), 1) for channel in zip(*pixels))
+
+
+def stock_problems(frame, size, scene, connector, scale, role, reference):
+    """The captured head against the `role` picture of stock_reference, as
+    (problems, what was compared)."""
+    if scene.get("overview_open"):
+        return ["the overview is open"], {"compared": 0}
+    if tuple(frame[:2]) != size:
+        return [f"the capture is {frame[0]}x{frame[1]}, not {size}"], {"compared": 0}
+    other = {"light": "dark", "dark": "light"}[role]
+    clear = desktop_points(scene, output_rects(scene)[connector], scale, size)
+    smooth = [point for point in clear if all(reference[r][point][1] <= STOCK_SPREAD for r in reference)]
+    record = {"clear": len(clear), "compared": len(smooth)}
+    if len(smooth) < BACKDROP_POINTS:
+        covers = [w["rect"] for w in scene.get("windows") or []]
+        return [f"too little of the desktop is clear and smooth: {len(smooth)} points, windows {covers}"], record
+    # No colour may pass for two of the light picture, the dark one and magenta.
+    colors = {point: (reference[role][point][0], reference[other][point][0], MAGENTA) for point in smooth}
+    record["telling"] = sum(not any(near_color(a, b, 2 * STOCK_TOLERANCE) for a, b in ((want, not_), (want, plain)))
+                            for want, not_, plain in colors.values())
+    if record["telling"] < BACKDROP_POINTS:
+        return [f"light, dark and magenta cannot be told apart: {record['telling']} of {len(smooth)} points"], record
+    seen = {point: patch_mean(frame, *point) for point in smooth}
+    wrong = [point for point in smooth if not near_color(seen[point], colors[point][0], STOCK_TOLERANCE)]
+    record.update(wrong=len(wrong), magenta=sum(near_color(seen[p], MAGENTA, STOCK_TOLERANCE) for p in wrong),
+                  other=sum(near_color(seen[p], colors[p][1], STOCK_TOLERANCE) for p in wrong),
+                  furthest=max(abs(a - b) for p in smooth for a, b in zip(seen[p], colors[p][0])),
+                  sample=[{"point": p, "seen": seen[p], "want": colors[p][0]} for p in (wrong or smooth)[:5]])
+    if not wrong:
+        return [], record
+    point = wrong[0]
+    return [f"{len(wrong)} of {len(smooth)} points are not the {role} picture, first {point} is {seen[point]}, not "
+            f"{colors[point][0]}; {record['other']} show the {other} picture, "
+            f"{record['magenta']} the magenta primary-color"], record
+
+
 def pick_exact_mode(monitor, width, height):
     for mode in monitor.get("mode_details") or ():
         if mode["width"] == width and mode["height"] == height:
@@ -3203,8 +3318,8 @@ def pick_scale_mode(monitor, required_scales):
     return min(candidates, key=lambda item: item[0])[1] if candidates else None
 
 
-def picture_area(style, output, desktop, scale, size):
-    """Where one output of `size` physical pixels draws the fixture picture, as
+def picture_area(style, output, desktop, scale, size, picture=(PICTURE_SIZE, PICTURE_SIZE)):
+    """Where one output of `size` physical pixels draws a picture of `picture` pixels, as
     (x, y, width, height) in those pixels: Mutter 51 meta-background.c
     get_texture_area on the monitor's scaled rectangle, as `source_coordinate`
     in crates/wallpaper/src/background.rs. `output` and `desktop`, the union of
@@ -3216,8 +3331,9 @@ def picture_area(style, output, desktop, scale, size):
         return (round((desktop[0] - output[0]) * scale), round((desktop[1] - output[1]) * scale),
                 round(desktop[2] * scale), round(desktop[3] * scale))
     # Centered is the picture's own size in physical pixels at every scale.
-    side = {"centered": PICTURE_SIZE, "zoom": max(width, height)}[style]
-    return width // 2 - side // 2, height // 2 - side // 2, side, side
+    ratio = {"centered": 1, "zoom": max(width / picture[0], height / picture[1])}[style]
+    wide, high = (int(side * ratio) for side in picture)
+    return width // 2 - wide // 2, height // 2 - high // 2, wide, high
 
 
 def area_color(name, area, x, y):
@@ -3434,8 +3550,8 @@ X11_APP_GATES = {
 GATES = ("V-XWAYLAND", *X11_APP_GATES, "V-PICKER", "V-PICKER-LOCKED", "V-INTROSPECT-SCREEN", "V-MULTI-OUTPUT",
          "V-INTROSPECT-SANDBOX", "V-INTROSPECT-TRANSIENT", "V-INTROSPECT-PICK", "V-SERVICE-BOUNDARY",
          "V-PICKER-FLATPAK", "V-PICKER-TEARDOWN", "V-CAPTURE-LOCK", "V-GLOBAL-SHORTCUTS",
-         "V-SWITCH-MONITOR", "V-SCALE-MIXED", "V-BACKGROUND-OUTPUTS", "V-PICKER-OUTPUTS",
-         "V-REMOVABLE-MEDIA", "V-IME", "V-PROTOCOL-CLIENTS")
+         "V-SWITCH-MONITOR", "V-SCALE-MIXED", "V-BACKGROUND-OUTPUTS", "V-BACKGROUND-STOCK",
+         "V-PICKER-OUTPUTS", "V-REMOVABLE-MEDIA", "V-IME", "V-PROTOCOL-CLIENTS")
 
 
 DBUS_ERROR = "org.freedesktop.DBus.Error."
@@ -3674,6 +3790,13 @@ def run(qmp, connect, out, record, display_bus):
                "whole on each output, centered at its own size over primary-color and spanned as one picture across "
                "the two, and an SVG zoomed on each; with the second head unplugged the primary repaints spanned for "
                "itself alone (app-integration/background-outputs.json, background-outputs-*.ppm)")
+        stock = lane.run_background_stock()
+        record("V-BACKGROUND-STOCK", not stock,
+               "; ".join(stock)[:900] if stock else
+               "the installed gnome-backgrounds package's own light/dark pair, zoomed on the primary head: its "
+               "physical pixels are the light picture under color-scheme default and the dark one under prefer-dark, "
+               "as GNOME's loader Glycin decodes them, over a magenta primary-color that never shows "
+               "(app-integration/background-stock.json, background-stock-*.ppm)")
         outputs = lane.run_picker_outputs()
         record("V-PICKER-OUTPUTS", not outputs,
                "; ".join(outputs)[:900] if outputs else

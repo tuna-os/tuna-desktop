@@ -207,6 +207,7 @@ external program. It has been tested only against the small server in
   are errors.
 - *Web address.* On Nextcloud, `<server>/index.php/f/<id>` with the file's
   `fileid`. Other WebDAV servers have none.
+- *Versions.* Only on Nextcloud: see "Version history" below.
 - *Limits.* A name lookup and a connection may each take 30 seconds. A silent
   server is given up after 5 minutes, which includes its work after an upload, and
   a transfer after 6 hours. Until then the drive's other operations wait. A file
@@ -361,17 +362,46 @@ nautilus-python plugin, adds Open in Browser and Copy Link to Files. Both use
 - An id is opaque and untrusted. If any is empty, longer than 1024 bytes, has a
   control character or occurs twice, the whole call is `Failed`, and the id is
   not in the error or logged.
-- The WebDAV engine has no history yet, so each of its files is `NoVersions`.
-  Nextcloud keeps versions in a separate DAV collection, which the engine does
-  not ask. So far the list works only against the mock remote.
+- The WebDAV engine reads Nextcloud's versions with `PROPFIND`, depth 1, on
+  `<server>/remote.php/dav/versions/<user id>/versions/<fileid>/`. Each entry is a
+  version: the last part of its path is the id, `getlastmodified` the time and
+  `getcontentlength` the size. The request goes to an address made of the
+  account's own, the user id and the file id, never to one from a listing.
+- The user id can differ from the name used to sign in. It is in an address of
+  the form `<server>/remote.php/dav/files/<user id>`. But GOA gives every Nextcloud
+  account the address `<server>/remote.php/webdav`, which does not have it. There,
+  each call first asks `<server>/remote.php/dav/` for `current-user-principal`
+  (RFC 5397), with `PROPFIND`, depth 0. The answer must be exactly
+  `<server>/remote.php/dav/principals/users/<user id>/` on the same host. The id is
+  decoded as one part of the path and encoded again. An empty one, `.`, `..` or one
+  with a slash is refused, and so is an answer without a principal: the call is
+  `Failed`, and no request is made with it.
+- Current Nextcloud servers list the current version there too, with the file's
+  own modification time. So an entry with that time is left out. Older servers do
+  not list it, and then every entry is kept. Limit: an earlier version with
+  exactly the same time as the current one cannot be told apart from it, and is
+  left out too.
+- The file is looked up before and after. If its `fileid`, ETag or modification
+  time changed meanwhile, the call is `Failed`, as the version that was current
+  could pass for an earlier one. A later call can succeed.
+- A file is `NoVersions` if it has no numeric `fileid`, if the server has no
+  versions app (404), or if the account's address is at or below neither
+  `remote.php/dav/files/<user id>` nor `remote.php/webdav`, as on other WebDAV
+  servers. The same holds for `remote.php/webdav` if the server has no
+  `remote.php/dav/` (404).
+- An entry from anywhere else, a folder, a missing or malformed time or size, or
+  a list without the collection itself fails the whole call. So does a file
+  without a valid modification time. Nothing but `ListVersions` needs these
+  properties.
+- This has been tested only against the small test server, **not against a real
+  Nextcloud**.
 
 Later slices of #1979:
 
 1. Opening a web-only item in the browser by default. This needs placeholders on
    disk: so far the core only refuses to download it.
-2. Version history: Nextcloud's versions in the WebDAV engine, then restoring a
-   version, which must go through the sync core so that unsynced local changes
-   are never lost, then an entry in the Files menu.
+2. Version history: restoring a version, which must go through the sync core so
+   that unsynced local changes are never lost, then an entry in the Files menu.
 3. Share: people, link scope, and view or edit access. This changes who can
    see a file, so it needs its own design and security review.
 4. Send to a cloud folder from the share portal.
@@ -465,8 +495,8 @@ watch because a watch cannot see remote changes, so a timer is needed anyway.
   - A file that an app saves in parts may be uploaded half-written, and again by
     a later sync.
 
-**Shell integration (#1978).** The Quick Settings tile uses this. The
-rest of item 3, and item 4, are later slices, in order:
+**Shell integration (#1978).** The Quick Settings tile uses this. Item 4 is a
+later slice:
 
 1. Done: a "Cloud Drives" tile in Quick Settings, with Pause/Resume and Open
    folder (`crates/shell-gtk/src/cloud_drives.rs`). It is hidden while no service
@@ -482,12 +512,13 @@ rest of item 3, and item 4, are later slices, in order:
    them. An error is told once, until everything is up to date or the service
    leaves. Limits: a conflict signalled while the shell is not running is not
    shown, and an error names no file or drive. Proved like the tile.
-3. Automatic pause on metered connections and in power-saver mode:
-   - Done in the service, with an override and the reason over D-Bus (Overall status
-     and pause, above). The tile already shows such a pause as paused, and its click
-     overrides it.
-   - Next: the tile shows the reason ("Paused on metered connection", "Paused in
-     power saver"), proved in the nested shell.
+3. Done: automatic pause on metered connections and in power-saver mode. The
+   service has it, with an override and the reason over D-Bus (Overall status and
+   pause, above). The unchecked tile shows the reason ("Metered",
+   "Power saver"; a longer sentence does not fit it), and its click overrides
+   the pause. A pause by the user, or for a reason the shell does not know, is
+   only "Paused". Limit: the tile is proved in the nested shell only against a
+   stub service.
 4. Remote search and Recent, once a real engine and GOA accounts exist. Search
    is served as `org.gnome.Shell.SearchProvider2`, which the shell already
    queries asynchronously with a deadline (`crates/shell-gtk/src/providers.rs`),
@@ -596,7 +627,8 @@ For the service itself:
   CI records it as `G-CLOUDDRIVE-PLACEHOLDER`, `G-CLOUDDRIVE-PIN`,
   `G-CLOUDDRIVE-CONFLICT`, `G-CLOUDDRIVE-RESTART`, `G-CLOUDDRIVE-NEWFILE`,
   `G-CLOUDDRIVE-WEB-URL`, `G-CLOUDDRIVE-VERSIONS`, `G-CLOUDDRIVE-WEB-ONLY`,
-  `G-CLOUDDRIVE-FILES-MENU`, `G-CLOUDDRIVE-WEBDAV`, `G-CLOUDDRIVE-STATUS`,
+  `G-CLOUDDRIVE-FILES-MENU`, `G-CLOUDDRIVE-WEBDAV`,
+  `G-CLOUDDRIVE-WEBDAV-VERSIONS`, `G-CLOUDDRIVE-STATUS`,
   `G-CLOUDDRIVE-SCHEDULE`, `G-CLOUDDRIVE-AUTO-PAUSE`, `G-CLOUDDRIVE-ACCOUNT` and
   `G-CLOUDDRIVE-ACCOUNT-LIVE` for ledger row
   [P-EX-CLOUDDRIVE](../parity/P-EX-CLOUDDRIVE.md). The Files menu test runs the
@@ -604,7 +636,8 @@ For the service itself:
   stand-ins.
 - `scripts/tuna-gtk-shell-proof --cloud-drives-only`: the Quick Settings tile
   and the notifications against a stub service, as `G-QS-CLOUD-DRIVES`,
-  `G-QS-CLOUD-DRIVES-ABSENT` and `G-CLOUD-DRIVES-NOTIFY`.
+  `G-QS-CLOUD-DRIVES-REASON`, `G-QS-CLOUD-DRIVES-ABSENT` and
+  `G-CLOUD-DRIVES-NOTIFY`.
 - `scripts/tests/test_nautilus_clouddrive.py`: when the menu items show, that
   building the menu calls nothing, refused addresses, and each failure message.
 - `crates/clouddrive/tests/accounts.rs`: which accounts are used, their folders
