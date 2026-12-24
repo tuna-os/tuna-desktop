@@ -119,7 +119,9 @@ install -Dpm0644 share/initial-setup/gnome-initial-setup.conf %{buildroot}%{_dat
 install -Dpm0644 share/gnome-control-center/keybindings/50-tuna-shell.xml %{buildroot}%{_datadir}/gnome-control-center/keybindings/50-tuna-shell.xml
 # The Extensions window, its ports, manifests, schemas and icons (docs/extensions.md).
 install -Dpm0644 share/applications/org.tuna.Extensions.desktop %{buildroot}%{_datadir}/applications/org.tuna.Extensions.desktop
+install -Dpm0644 share/applications/org.tuna.CloudDrive.desktop %{buildroot}%{_datadir}/applications/org.tuna.CloudDrive.desktop
 install -Dpm0644 share/gnome-shell/search-providers/org.tuna.Extensions.search-provider.ini %{buildroot}%{_datadir}/gnome-shell/search-providers/org.tuna.Extensions.search-provider.ini
+install -Dpm0644 share/gnome-shell/search-providers/org.tuna.CloudDrive.search-provider.ini %{buildroot}%{_datadir}/gnome-shell/search-providers/org.tuna.CloudDrive.search-provider.ini
 install -Dpm0644 share/dbus-1/services/org.tuna.Extensions.service %{buildroot}%{_datadir}/dbus-1/services/org.tuna.Extensions.service
 for port in target/release/tuna-ext-*; do
     [ -x "$port" ] && [ -f "$port" ] || continue
@@ -180,7 +182,9 @@ glib-compile-schemas %{_datadir}/glib-2.0/schemas &>/dev/null || :
 %{_userunitdir}/tuna-greeter.service
 %{_userunitdir}/tuna-initial-setup.service
 %{_datadir}/applications/org.tuna.Extensions.desktop
+%{_datadir}/applications/org.tuna.CloudDrive.desktop
 %{_datadir}/gnome-shell/search-providers/org.tuna.Extensions.search-provider.ini
+%{_datadir}/gnome-shell/search-providers/org.tuna.CloudDrive.search-provider.ini
 %{_datadir}/dbus-1/services/org.tuna.Extensions.service
 %{_datadir}/gnome-control-center/keybindings/50-tuna-shell.xml
 %{_datadir}/nautilus-python/extensions/tuna-tailscale.py

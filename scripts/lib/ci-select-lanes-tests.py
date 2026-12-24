@@ -981,7 +981,9 @@ class Selection(unittest.TestCase):
         for path in ("crates/clouddrive/src/drive.rs",
                      "crates/clouddrive/src/main.rs",
                      "crates/clouddrive/tests/contract.rs",
-                     "share/systemd/user/tuna-clouddrive.service"):
+                     "share/systemd/user/tuna-clouddrive.service",
+                     "share/gnome-shell/search-providers/org.tuna.CloudDrive.search-provider.ini",
+                     "share/applications/org.tuna.CloudDrive.desktop"):
             for run in range(len(m.ROTATION)):
                 with self.subTest(path=path, run=run):
                     lanes = pr(path, run=run)
