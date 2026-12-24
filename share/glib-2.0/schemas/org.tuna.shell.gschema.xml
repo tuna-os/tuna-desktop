@@ -1560,6 +1560,15 @@
       <default>'pipeline_default'</default>
       <summary>The pipeline in the dark style</summary>
     </key>
+    <key name="override-overview-component-style" type="b">
+      <default>true</default>
+      <summary>Style the overview's components over its blurred backdrop</summary>
+    </key>
+    <key name="style-components" type="i">
+      <default>3</default>
+      <summary>The overview components' style</summary>
+      <description>0 light, 1 dark, 2 transparent, 3 (or any other value) automatic: by color-scheme.</description>
+    </key>
   </schema>
   <schema id="org.tuna.shell.blur-my-shell.lockscreen" path="/org/gnome/shell/extensions/blur-my-shell/lockscreen/">
     <key name="blur" type="b">
