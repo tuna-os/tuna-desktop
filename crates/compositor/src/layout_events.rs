@@ -4,7 +4,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use tuna_shell_control::LayoutEvent;
+use tuna_shell_control::features::layout_event::LayoutEvent;
 
 /// A column's width, as far as the user chooses it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -189,6 +189,12 @@ pub fn between(before: &Snapshot, after: Option<&Snapshot>) -> Vec<LayoutEvent> 
         let Some(&(old, opening)) = widths.get(&column.id) else {
             continue;
         };
+        // A window can also open into a column that was there before it.
+        let opening = opening
+            || column
+                .windows
+                .iter()
+                .any(|id| before.opening.contains(id) || !before.windows.contains(id));
         let set = new.own_sets != old.own_sets;
         // Its window, not the user, chose the width of its own.
         let chosen = old.awaits_client && !new.awaits_client && !set;
@@ -558,6 +564,41 @@ mod tests {
             &widened(&opened, ruled),
             &[E::ColumnWidthAdjusted],
         );
+    }
+
+    #[test]
+    fn full_width_an_opening_window_brings_to_a_column_is_no_event() {
+        let before = layout(&[&[&[1], &[2]]], 1);
+        let full = Width {
+            full: true,
+            ..Width::default()
+        };
+        // It opens in the column, above or below.
+        for column in [&[1, 3][..], &[3, 1]] {
+            let into = with(layout(&[&[column, &[2]]], 3), |s| {
+                s.workspaces.get_mut(&1).unwrap()[0].id = 10;
+            });
+            check(&before, &widened(&into, full), &[E::WindowOpened]);
+            // It was open already: floating, until its rule let it go.
+            let floating = with(before.clone(), |s| {
+                s.windows.insert(3);
+            });
+            let opening = with(floating.clone(), |s| {
+                s.opening.insert(3);
+            });
+            check(&opening, &widened(&into, full), &[]);
+            // Once it has opened, full width is the user's again.
+            let events = &[E::ColumnWidthCycled];
+            check(&floating, &widened(&into, full), events);
+            // So is a width the user sets as it opens.
+            let own = Width {
+                fixed: Some(300),
+                own_sets: 1,
+                ..Width::default()
+            };
+            let events = &[E::WindowOpened, E::ColumnWidthAdjusted];
+            check(&before, &widened(&into, own), events);
+        }
     }
 
     #[test]

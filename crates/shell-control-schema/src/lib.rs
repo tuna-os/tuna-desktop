@@ -15,6 +15,7 @@
 //! `docs/api-stability.md` in the repository.
 
 pub mod app_grid;
+pub mod features;
 pub mod framing;
 pub mod gl;
 #[cfg(feature = "gio")]
@@ -24,6 +25,7 @@ mod minors;
 pub mod motion;
 pub mod screenshot_ui;
 pub mod scroll_chords;
+pub use features::{Feature, FeatureBody, PeerFeatures, FEATURES, FEATURES_MINOR};
 pub use minors::MINORS;
 pub use motion::{MotionLevel, MotionPolicy};
 
@@ -582,6 +584,10 @@ pub enum CommandKind {
     /// (#2014). Denied while locked and with no focused column (always so
     /// outside scroll mode). The effect shows in [`Message::StripLayout`].
     StripAction { action: StripAction },
+    /// Since 0.107, and the last variant claimed for a new command: the
+    /// payload of the [named feature](features) `name`. Sent only to a
+    /// compositor that listed it; one without it answers `UnknownCommand`.
+    Feature { name: String, body: FeatureBody },
 }
 
 /// Since 0.99: what [`CommandKind::StripAction`] does, as niri's actions of
@@ -2230,37 +2236,16 @@ pub enum Message {
     /// [`StripMinimap`]. Sent on change and in each handshake while set,
     /// only to peers advertising minor >= 106.
     StripMinimap { map: Option<StripMinimap> },
-    /// Since 0.107: the user did `event` in scroll mode (#2015), once per
-    /// action and in order. It names no window. What happens while the
-    /// session is locked is not reported, nor is anything replayed in a
-    /// handshake; only to peers advertising minor >= 107.
-    LayoutEvent { event: LayoutEvent },
-}
-
-/// Something the user did in scroll mode ([`Message::LayoutEvent`]), which
-/// a step of the layout's tour can wait for.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-pub enum LayoutEvent {
-    WindowOpened,
-    ColumnFocused,
-    ColumnMoved,
-    /// The column took another of the preset widths, or its full width or
-    /// back (a double click on its side edge).
-    ColumnWidthCycled,
-    /// The column grew or shrank to a width of its own.
-    ColumnWidthAdjusted,
-    WindowJoinedColumn,
-    WindowLeftColumn,
-    /// The user slid the view along the strip, with the focus, the columns
-    /// and their widths as they were: drift keys, a swipe, or a window
-    /// dragged to the screen's edge and dropped back in its place.
-    ViewMoved,
-    WorkspaceSwitched,
-    /// Also when the view followed the window there.
-    WindowMovedToWorkspace,
-    OverviewOpened,
-    /// The session left scroll mode.
-    LayoutLeft,
+    /// Since 0.107: the [named features](features) the sender understands.
+    /// Each side sends it once per connection, even when empty, right after
+    /// it knows the peer's minor is >= 107. A peer that never sends it has
+    /// none.
+    Features { names: Vec<String> },
+    /// Since 0.107, and the last variant claimed for a new message: the
+    /// compositor-to-shell payload of the [named feature](features) `name`.
+    /// Sent only to a shell that listed it, which ignores a name it has no
+    /// use for.
+    Feature { name: String, body: FeatureBody },
 }
 
 /// Windows one [`Message::WindowSandboxes`] names at most.
@@ -3600,6 +3585,10 @@ fn validate_titles(msg: &Message) -> Result<(), DecodeError> {
             ));
         }
         Message::Command {
+            kind: CommandKind::Feature { name, body },
+            ..
+        } => features::check_frame(name, body)?,
+        Message::Command {
             kind: CommandKind::SetClipboardHistoryClients { allowed, denied },
             ..
         } => {
@@ -3963,7 +3952,7 @@ fn validate_titles(msg: &Message) -> Result<(), DecodeError> {
                 ));
             }
         }
-        Message::InputSourceChanged { .. } | Message::LayoutEvent { .. } => {}
+        Message::InputSourceChanged { .. } => {}
         Message::WindowSandboxes { windows } => {
             if windows.len() > MAX_SANDBOXED_WINDOWS {
                 return Err(DecodeError::CollectionTooLong {
@@ -3994,6 +3983,8 @@ fn validate_titles(msg: &Message) -> Result<(), DecodeError> {
                 ));
             }
         }
+        Message::Features { names } => features::check_names(names)?,
+        Message::Feature { name, body } => features::check_frame(name, body)?,
     }
     Ok(())
 }
@@ -7713,40 +7704,6 @@ mod strip_minimap_wire_tests {
         ] {
             let frame = encode_frame(&Message::StripMinimap { map: Some(map) });
             assert!(decode_frame(&frame).is_err(), "{what}");
-        }
-    }
-}
-
-#[cfg(test)]
-mod layout_event_wire_tests {
-    use super::*;
-
-    #[test]
-    fn layout_event_follows_strip_minimap_and_round_trips() {
-        let previous = encode_frame(&Message::StripMinimap { map: None })[4];
-        for (body, event) in [
-            LayoutEvent::WindowOpened,
-            LayoutEvent::ColumnFocused,
-            LayoutEvent::ColumnMoved,
-            LayoutEvent::ColumnWidthCycled,
-            LayoutEvent::ColumnWidthAdjusted,
-            LayoutEvent::WindowJoinedColumn,
-            LayoutEvent::WindowLeftColumn,
-            LayoutEvent::ViewMoved,
-            LayoutEvent::WorkspaceSwitched,
-            LayoutEvent::WindowMovedToWorkspace,
-            LayoutEvent::OverviewOpened,
-            LayoutEvent::LayoutLeft,
-        ]
-        .into_iter()
-        .enumerate()
-        {
-            let message = Message::LayoutEvent { event };
-            let frame = encode_frame(&message);
-            assert_eq!(frame[4], previous + 1);
-            // The event alone: nothing says which window it was.
-            assert_eq!(&frame[5..], [body as u8]);
-            assert_eq!(decode_frame(&frame).unwrap(), message);
         }
     }
 }

@@ -120,7 +120,7 @@ that a `core_apps_only` dispatch reports it as `core-apps-gate` and a
 `sound_gates_only` one as `sound-gates-gate`. On a
 pull request or merge group it reports as `proof-lanes`, and the check named
 `ci-gate` that the ruleset requires comes from `pr-gate`. `pr-gate` waits
-only for `select-lanes` and `check`. A pull request therefore merges on
+only for `select-lanes`, `check` and `ratchet`. A pull request therefore merges on
 `pr-gate` without waiting on
 the proof lanes in GitHub's hosted queue. A red `proof-lanes` still shows on
 the pull request. See [ci-runners.md](../ci-runners.md#the-required-ci-gate).
@@ -132,7 +132,8 @@ queue entry: a temporary branch holding `main` plus the queued pull
 requests ahead of that entry. A merge group is not a `pull_request`; it
 runs a fixed fast battery: `scripts/ci-select-lanes` selects only
 `gtk-shell-smoke` (its `MERGE_QUEUE`), so the group runs `select-lanes` and
-that one GTK session, and `check`. `gtk-shell-smoke` runs `scripts/tuna-gtk-shell-proof
+that one GTK session, `check`, and `ratchet`, because two pull requests can
+exceed a budget together. `gtk-shell-smoke` runs `scripts/tuna-gtk-shell-proof
 --smoke-only`: session start, the bar (`G-PANEL`, `A11Y-PANEL`), three app
 windows (`G-WINDOWS`), the overview (`G-OV-OPEN`, `G-OV-PICK`), locking
 over the bar's menus and unlocking through PAM (`G-LOCK-WITH-MENU-OPEN`)
@@ -164,7 +165,7 @@ A pull request starts one workflow run, `ci`, and its `proof-lanes` check
 | `ci` job | Workflow | Runs when the change touches |
 |---|---|---|
 | `actions-security` | `actions-security.yml` | anything under `.github/`, `action.yml` files |
-| `ratchet` | `ratchet.yml` | every pull request |
+| `ratchet` | `ratchet.yml` | every pull request and merge group |
 | `coverage` | `measured-coverage.yml` | `crates/`, `Cargo.*`, the coverage scripts and floors |
 | `visual-capture` | `visual-capture.yml` | the capture scripts, `docs/visual-capture-*` |
 | `site` | `pages.yml` | `site/` |
@@ -492,6 +493,12 @@ attached through `xdg_toplevel_drag_v1` at offset (30, 15); as xdotool
 moves the pointer the window's origin is the pointer less that offset,
 and releasing over nothing sends `dnd_drop_performed` then `cancelled`
 and leaves the window where it fell.
+G-TOPLEVEL-DRAG-SHAKE: the probe's window, shown and maximized, is attached
+to a drag from a real press in it (`toplevel-drag --maximized`); 40 px down
+and 250 px across the state file still reports it `Maximized` with the same
+rectangle, past 48 px down it is `Floating` at its old size with the pointer
+at the same proportion of its frame, and it follows the pointer and stays
+where it is dropped.
 G-VIEWPORTER: the green right half of a red and green buffer fills a window
 of the viewport's size, and `viewport_exists`, `bad_value` and
 `out_of_buffer` are raised. G-FRAME-PACING: five updates committed at once
@@ -666,8 +673,9 @@ runs a session with `TUNA_EXTENSION_BROKER=1`
 (`scripts/lib/tuna-extension-broker-proof.sh`) and kills its shell:
 G-EXTENSION-BROKER-SHELL (the broker and the sample extension keep their
 PIDs, the restarted shell shows and drives the extension again and, like
-the first one, lists its sandbox status, and Restart then replaces only
-the extension).
+the first one, lists its sandbox status, Restart then replaces only the
+extension, and the Search sample is sent nothing without its prefix, lists
+its row in the overview with it and hears the row chosen).
 `scripts/tuna-gtk-shell-proof --airplane-kbd-only --artifacts DIR` proves
 GNOME 51's Airplane Mode and Keyboard tiles (P-PN-05) against emulated
 daemons: `scripts/lib/tuna-gsd-rfkill-kbd-stub.py` stands in for gsd-rfkill
@@ -781,11 +789,11 @@ Wayland app. A libadwaita window must answer its pings for 8 s of pointer
 motion with no dialog. Held with SIGSTOP, it must get the dialog with Force
 Quit and Wait, its card and buttons the sizes measured on GNOME 51
 (`tests/gnome-reference/close-dialog-reference.json`). Escape with no click
-first, then a pointer click on Wait, must hide the dialog and leave the app
-running, and the dialog must come back while the app is still hung. A window
-maximized over the hung one must cover the dialog and get the click on its
-Wait button. A click on Force Quit must end the app with SIGKILL and close its
-window, and so must Enter, with no click, for a second hung app.
+first, then a pointer click on Wait, must fade the dialog out over 150 ms and
+leave the app running, and the dialog must come back while the app is still
+hung. A window maximized over the hung one must cover the dialog and get the
+click on its Wait button. A click on Force Quit must end the app with SIGKILL
+and close its window, and so must Enter, with no click, for a second hung app.
 `close-dialog-{wait,covered,force-quit}.png` in DIR show the dialog each time.
 The slice takes about a minute; CI runs the gate in the full proof (part 1),
 from the source build and from the installed `.deb`. G-X11-PING, also in

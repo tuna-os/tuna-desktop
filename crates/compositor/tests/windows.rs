@@ -36,7 +36,7 @@ use tuna_compositor::windows::{
     TAB_KEYCODE, T_KEYCODE, W_KEYCODE,
 };
 use tuna_compositor::TestCompositor;
-use tuna_shell_control::{LayoutEvent, SwitcherAction, WELCOME_NAMESPACE};
+use tuna_shell_control::{features::layout_event::LayoutEvent, SwitcherAction, WELCOME_NAMESPACE};
 use wayland_client::{
     protocol::{
         wl_buffer::WlBuffer,
@@ -2620,6 +2620,7 @@ fn workspace_switch_reaches_the_shell_and_never_snaps_back_on_the_wire() {
     let mut session = Session::handshake(conn, manager.model()).unwrap();
     let mut frames = peer.drain();
     assert!(matches!(frames.pop(), Some(Message::Snapshot { .. })));
+    assert!(matches!(frames.pop(), Some(Message::Features { .. })));
     assert!(matches!(frames.pop(), Some(Message::Hello { .. })));
     assert!(frames.is_empty());
 
@@ -15202,6 +15203,23 @@ mod unresponsive_windows {
             sync_client(&mut f.comp, &self.conn, &mut self.queue, &mut self.client);
         }
 
+        /// What the shell commits as the dialog starts to fade out.
+        fn leave(&mut self, f: &mut Fixture) {
+            let qh = self.queue.handle();
+            let nowhere = self
+                .client
+                .compositor
+                .as_ref()
+                .unwrap()
+                .create_region(&qh, ());
+            self.surface.set_input_region(Some(&nowhere));
+            self.layer
+                .set_keyboard_interactivity(KeyboardInteractivity::None);
+            self.surface.commit();
+            self.sync(f);
+            f.manager.reconcile(&mut f.comp.state);
+        }
+
         fn unmap(mut self, f: &mut Fixture) {
             self.layer.destroy();
             self.surface.destroy();
@@ -15316,6 +15334,42 @@ mod unresponsive_windows {
         assert_eq!((f.client_a.keys.len(), f.client_b.keys.len()), (2, 2));
     }
 
+    /// closeDialog.js `vfunc_hide` fades the dialog out: the shell's
+    /// surface stays for that, asking for no input, and the keyboard and
+    /// the pointer go back to the window beneath at once.
+    #[test]
+    fn a_close_dialog_on_its_way_out_takes_no_input() {
+        let mut f = two_windows();
+        assert!(f.manager.focus(&mut f.comp.state, Some(f.id_a)));
+        sync_windows(&mut f);
+        let (hung, frame) = (f.id_a, f.manager.geometry(f.id_a).unwrap());
+        let mut dialog = ShellDialog::map(&mut f, hung, frame);
+        let input = |f: &mut Fixture, dialog: &mut ShellDialog| {
+            press(&mut f.manager, &mut f.comp, KEY_A);
+            release(&mut f.manager, &mut f.comp, KEY_A);
+            click(f, alpha_only());
+            sync_windows(f);
+            dialog.sync(f);
+            [&f.client_a, &dialog.client]
+                .map(|client| (client.keys.len(), client.pointer_buttons.len()))
+        };
+        assert_eq!(input(&mut f, &mut dialog), [(0, 0), (2, 2)]);
+
+        dialog.leave(&mut f);
+        assert_eq!(input(&mut f, &mut dialog), [(2, 2), (2, 2)]);
+        // Nor does focus coming back to its window give it the keyboard.
+        assert!(f.manager.focus(&mut f.comp.state, Some(f.id_b)));
+        f.manager.reconcile(&mut f.comp.state);
+        assert!(f.manager.focus(&mut f.comp.state, Some(f.id_a)));
+        f.manager.reconcile(&mut f.comp.state);
+        assert_eq!(input(&mut f, &mut dialog), [(4, 4), (2, 2)]);
+
+        // Shown again, the new dialog has both.
+        dialog.unmap(&mut f);
+        let mut dialog = ShellDialog::map(&mut f, hung, frame);
+        assert_eq!(input(&mut f, &mut dialog), [(4, 4), (2, 2)]);
+    }
+
     /// A workspace switch slides the dialog along with its window: the
     /// pointer has it only where it is drawn, and gets it back at the end
     /// without moving.
@@ -15369,6 +15423,65 @@ mod unresponsive_windows {
         dialog.sync(&mut f);
         assert_eq!(dialog.client.pointer_buttons.len(), 2);
         assert_eq!(dialog.client.pointer_local, Some((edge, 10.0)));
+    }
+
+    /// The shell fades an answered dialog out over 150 ms (closeDialog.js
+    /// `vfunc_hide`): still mapped, it takes no more input, and its window
+    /// has the pointer and the keyboard again.
+    #[test]
+    fn a_hiding_close_dialog_takes_no_input() {
+        let mut f = two_windows();
+        f.client_a.frozen = true;
+        assert!(f.manager.focus(&mut f.comp.state, Some(f.id_a)));
+        let timeout = Instant::now() + Duration::from_millis(5000);
+        sync_windows(&mut f);
+        f.manager
+            .run_alive_checks(&mut f.comp.state, timeout, false);
+        let (hung, ..) = shown(&mut f.manager);
+        let frame = f.manager.geometry(hung).unwrap();
+        let mut dialog = ShellDialog::map(&mut f, hung, frame);
+        let input = |f: &mut Fixture, dialog: &mut ShellDialog| {
+            click(f, alpha_only());
+            press(&mut f.manager, &mut f.comp, KEY_A);
+            release(&mut f.manager, &mut f.comp, KEY_A);
+            sync_windows(f);
+            dialog.sync(f);
+            [&f.client_a, &dialog.client]
+                .map(|client| (client.pointer_buttons.len(), client.keys.len()))
+        };
+        assert_eq!(input(&mut f, &mut dialog), [(0, 0), (2, 2)]);
+
+        assert!(f
+            .manager
+            .close_dialog_response(hung, CloseDialogResponse::Wait));
+        f.manager.take_close_dialogs();
+        f.manager.reconcile(&mut f.comp.state);
+        assert_eq!(input(&mut f, &mut dialog), [(2, 2), (2, 2)]);
+
+        // Still hung after Wait: the dialog shown again takes input again.
+        let rearmed = Instant::now() + Duration::from_millis(5000);
+        f.manager
+            .run_alive_checks(&mut f.comp.state, rearmed, false);
+        assert_eq!(shown(&mut f.manager).0, hung);
+        dialog.unmap(&mut f);
+        let mut dialog = ShellDialog::map(&mut f, hung, frame);
+        assert_eq!(input(&mut f, &mut dialog), [(2, 2), (2, 2)]);
+    }
+
+    /// A child of the window actor in GNOME, the dialog moves with its
+    /// window in the same frame, before the shell hears of the move.
+    #[test]
+    fn a_close_dialog_moves_with_its_window_at_once() {
+        let mut f = two_windows();
+        let (hung, frame) = (f.id_a, f.manager.geometry(f.id_a).unwrap());
+        assert!(f.manager.focus(&mut f.comp.state, Some(hung)));
+        let mut dialog = ShellDialog::map(&mut f, hung, frame);
+        assert!(f.manager.move_window(hung, 30, 40));
+        f.manager.reconcile(&mut f.comp.state);
+        let pos = (frame.loc + Point::from((40, 50))).to_f64();
+        f.manager.pointer_motion(&mut f.comp.state, pos, 1);
+        dialog.sync(&mut f);
+        assert_eq!(dialog.client.pointer_local, Some((10.0, 10.0)));
     }
 
     /// A dialog that shows over a window without focus leaves the
@@ -16372,6 +16485,91 @@ mod client_resize {
         });
         assert_eq!(size(&f, id_of(&f, "gamma")).0, 1248, "the rule's");
         assert_eq!(events.observe(f.manager.layout_snapshot()), []);
+    }
+
+    /// Super+F on the focused column, which counts as a cycle.
+    #[track_caller]
+    fn cycle_full_width(
+        f: &mut Fixture,
+        events: &mut tuna_compositor::layout_events::LayoutEvents,
+    ) {
+        for key in [SUPER_LEFT_KEYCODE, F_KEYCODE] {
+            press(&mut f.manager, &mut f.comp, key);
+        }
+        for key in [F_KEYCODE, SUPER_LEFT_KEYCODE] {
+            release(&mut f.manager, &mut f.comp, key);
+        }
+        f.manager.reconcile(&mut f.comp.state);
+        let cycled = events.observe(f.manager.layout_snapshot());
+        assert_eq!(cycled, [LayoutEvent::ColumnWidthCycled]);
+    }
+
+    /// The full width a window opens with is not the user's either when it
+    /// opens in a column that was there before it.
+    #[test]
+    fn layout_events_leave_out_the_full_width_a_window_opens_with_in_a_column() {
+        for position in [
+            OpenWindowPosition::Right,
+            OpenWindowPosition::Below,
+            OpenWindowPosition::Above,
+        ] {
+            for rule in [false, true] {
+                let case = format!("{position:?}, by rule: {rule}");
+                let mut f = layout_windows();
+                f.manager.set_motion_allowed(false);
+                assert!(f.manager.set_scroll(&mut f.comp.state, true));
+                f.manager.set_open_window_position(position);
+                if rule {
+                    set_rules(&mut f, "[{'title': <'gamma'>, 'open-maximized': <true>}]");
+                }
+                let mut events = tuna_compositor::layout_events::LayoutEvents::default();
+                assert_eq!(events.observe(f.manager.layout_snapshot()), []);
+                let mut window = map_uncommitted(&mut f, |toplevel| {
+                    toplevel.set_title("gamma".to_owned());
+                    if !rule {
+                        toplevel.set_maximized();
+                    }
+                });
+                let opened = events.observe(f.manager.layout_snapshot());
+                assert_eq!(opened, [LayoutEvent::WindowOpened], "{case}");
+                first_commit(&mut f, &mut window, |_| {});
+                assert_eq!(events.observe(f.manager.layout_snapshot()), [], "{case}");
+                // A rule leaves a column it shares its width.
+                let full = !rule || position == OpenWindowPosition::Right;
+                assert_eq!(size(&f, id_of(&f, "gamma")).0 == 1248, full, "{case}");
+                cycle_full_width(&mut f, &mut events);
+            }
+        }
+    }
+
+    /// Nor when its rule floats it until its title is known, and it only
+    /// then joins that column.
+    #[test]
+    fn layout_events_leave_out_the_full_width_a_window_its_rule_unfloats_brings() {
+        for position in [
+            OpenWindowPosition::Right,
+            OpenWindowPosition::Below,
+            OpenWindowPosition::Above,
+        ] {
+            let mut f = layout_windows();
+            f.manager.set_motion_allowed(false);
+            assert!(f.manager.set_scroll(&mut f.comp.state, true));
+            f.manager.set_open_window_position(position);
+            set_rules(&mut f, "[{'title': <'untitled'>, 'open-floating': <true>}]");
+            let mut window = map_uncommitted(&mut f, |toplevel| toplevel.set_maximized());
+            let mut events = tuna_compositor::layout_events::LayoutEvents::default();
+            assert_eq!(events.observe(f.manager.layout_snapshot()), []);
+            let id = id_of(&f, "untitled");
+            assert_ne!(f.manager.window_layout(id), Some(WindowLayout::Strip));
+            first_commit(&mut f, &mut window, |toplevel| {
+                toplevel.set_title("gamma".to_owned());
+            });
+            assert_eq!(f.manager.window_layout(id), Some(WindowLayout::Strip));
+            assert_eq!(size(&f, id).0, 1248);
+            let settled = events.observe(f.manager.layout_snapshot());
+            assert_eq!(settled, [], "{position:?}");
+            cycle_full_width(&mut f, &mut events);
+        }
     }
 
     /// What a client asks for before its first commit adds to its rules and

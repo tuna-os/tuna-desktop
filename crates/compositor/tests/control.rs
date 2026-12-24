@@ -40,7 +40,11 @@ fn client_read(client: &mut UnixStream) -> Message {
     client.read_exact(&mut body).unwrap();
     let mut frame = prefix.to_vec();
     frame.extend_from_slice(&body);
-    decode_frame(&frame).unwrap()
+    match decode_frame(&frame).unwrap() {
+        // Every greeted peer gets it; tests/control_features.rs covers it.
+        Message::Features { .. } => client_read(client),
+        message => message,
+    }
 }
 
 fn hello_current() -> Message {
@@ -2211,65 +2215,5 @@ fn strip_minimap_is_sent_on_change_and_to_newcomers_from_minor_106() {
             vec![]
         };
         assert_eq!(maps, expected, "minor {minor}");
-    }
-}
-
-/// What the user did in scroll mode (#2015): sent once and in order to the
-/// shells connected then, not replayed to one joining later, and never sent
-/// to a peer older than 0.107.
-#[test]
-fn layout_events_are_sent_once_in_order_from_minor_107() {
-    use tuna_shell_control::LayoutEvent;
-    for minor in [106, 107] {
-        let dir = private_tempdir();
-        let path = dir.path().join("control.sock");
-        let mut hub =
-            ControlHub::bind(path.clone(), std::rc::Rc::new(TokenStore::new()), SEAT_NAME).unwrap();
-        let mut model = StateModel::new();
-        // Nobody is connected yet: this one is gone.
-        hub.push_layout_events([LayoutEvent::WindowOpened]);
-        assert!(hub.next_poll(&model).is_some(), "an idle loop wakes for it");
-        hub.poll(&mut model);
-        let mut client = hub_client(&path);
-        client_write(
-            &mut client,
-            &Message::Hello {
-                version: ProtocolVersion::new(0, minor),
-            },
-        );
-        for _ in 0..3 {
-            hub.poll(&mut model);
-        }
-        hub.push_layout_events([LayoutEvent::ColumnMoved, LayoutEvent::ViewMoved]);
-        hub.push_layout_events([LayoutEvent::ColumnMoved]);
-        hub.poll(&mut model);
-        hub.poll(&mut model);
-        // The answer to a command marks the end of what was sent.
-        client_write(
-            &mut client,
-            &Message::Command {
-                id: 1,
-                kind: CommandKind::WakeUpScreen,
-            },
-        );
-        hub.poll(&mut model);
-        let mut events = Vec::new();
-        loop {
-            match client_read(&mut client) {
-                Message::LayoutEvent { event } => events.push(event),
-                Message::CommandResult { .. } | Message::Error { .. } => break,
-                _ => {}
-            }
-        }
-        let expected = if minor >= 107 {
-            vec![
-                LayoutEvent::ColumnMoved,
-                LayoutEvent::ViewMoved,
-                LayoutEvent::ColumnMoved,
-            ]
-        } else {
-            vec![]
-        };
-        assert_eq!(events, expected, "minor {minor}");
     }
 }

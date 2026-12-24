@@ -38,9 +38,10 @@ use std::io::{Read, Write};
 use std::os::unix::net::{UnixListener, UnixStream};
 
 use tuna_shell_control::{
-    decode_frame, encode_frame, framing, ActivationToken, CommandKind, CommandStatus, DecodeError,
-    ErrorKind, Message, OutputInfo, ProtocolVersion, ResizePopup, StateOp, SwitcherAction,
-    WorkspaceInfo, CURRENT_VERSION,
+    decode_frame, encode_frame, features, framing, ActivationToken, CommandKind, CommandStatus,
+    DecodeError, ErrorKind, Feature, FeatureBody, Message, OutputInfo, PeerFeatures,
+    ProtocolVersion, ResizePopup, StateOp, SwitcherAction, WorkspaceInfo, CURRENT_VERSION,
+    FEATURES_MINOR,
 };
 
 use crate::lockdown::{LockdownPolicy, RestrictedAction};
@@ -241,6 +242,9 @@ pub enum Handled {
         /// Revision of the snapshot that was sent.
         revision: u64,
     },
+    /// The shell listed the named features it understands. Nothing was
+    /// sent; feature state held for it can go now.
+    Features,
 }
 
 /// Outcome of [`Session::emit_deltas`]: how the shell was caught up.
@@ -272,6 +276,13 @@ pub enum Emitted {
 pub type TokenValidator<'a> = Box<dyn Fn(&ActivationToken, Option<&str>) -> bool + 'a>;
 /// Per-window activation-token minter for snapshots and deltas.
 pub type TokenMinter = std::rc::Rc<dyn Fn(Option<&str>) -> String>;
+
+/// Acts on one feature command's payload; the flag is whether the session is
+/// locked.
+type FeatureHandler = std::rc::Rc<dyn Fn(&FeatureBody, bool) -> CommandStatus>;
+/// The handlers by feature name, shared by the hub and its sessions.
+type FeatureHandlers =
+    std::rc::Rc<std::cell::RefCell<std::collections::BTreeMap<&'static str, FeatureHandler>>>;
 
 /// Current supervised process generation, never supplied by the shell wire.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -321,6 +332,11 @@ pub struct Session<'a> {
     /// window content, unlocking restores it.
     locked_sent: bool,
     peer_minor: u16,
+    /// The named features the shell listed on this connection; none until
+    /// its `Features` arrives. A resync `Hello` keeps them.
+    peer_features: PeerFeatures,
+    /// The hub's handlers for the feature commands of the shell.
+    feature_handlers: FeatureHandlers,
     /// Window ids the shell asked to close this round (`CloseWindow`
     /// commands the mirror applied). Drained by [`ControlHub::poll`]
     /// so the runtime can send the polite client close.
@@ -507,6 +523,8 @@ impl<'a> Session<'a> {
             locked,
             locked_sent,
             peer_minor: 0,
+            peer_features: PeerFeatures::default(),
+            feature_handlers: FeatureHandlers::default(),
             closed: Vec::new(),
             idle_timeout: None,
             parental_lock: None,
@@ -604,6 +622,12 @@ impl<'a> Session<'a> {
         session.conn.write_frame(&Message::Hello {
             version: CURRENT_VERSION,
         })?;
+        // Once per connection, and even when empty; not again on a resync.
+        if session.peer_minor >= FEATURES_MINOR {
+            session.conn.write_frame(&Message::Features {
+                names: features::ours(),
+            })?;
+        }
         session.send_snapshot(model)?;
         Ok(session)
     }
@@ -657,6 +681,32 @@ impl<'a> Session<'a> {
         self.conn.write_frame(&Message::NativeOutputInventory {
             outputs: outputs.to_vec(),
         })
+    }
+
+    /// Whether the shell listed the named feature `F` on this connection.
+    pub fn peer_supports<F: Feature>(&self) -> bool {
+        self.peer_features.supports::<F>()
+    }
+
+    /// Send a named feature's payload. `Ok(false)`, with nothing sent, when
+    /// the shell did not list `F` (or not yet: see
+    /// [`ControlHub::set_feature_state`] for state it must not miss).
+    pub fn send_feature<F: Feature>(&mut self, value: &F) -> Result<bool, ControlError> {
+        if !self.peer_supports::<F>() {
+            return Ok(false);
+        }
+        self.send_feature_body(F::NAME, &features::encode(value)?)
+    }
+
+    fn send_feature_body(&mut self, name: &str, body: &FeatureBody) -> Result<bool, ControlError> {
+        if !self.peer_features.contains(name) {
+            return Ok(false);
+        }
+        self.conn.write_frame(&Message::Feature {
+            name: name.to_owned(),
+            body: body.clone(),
+        })?;
+        Ok(true)
     }
 
     /// The latest `SetIdleTimeout` the shell sent, once (#63).
@@ -925,18 +975,6 @@ impl<'a> Session<'a> {
             .write_frame(&Message::StripMinimap { map: map.cloned() })
     }
 
-    /// Send what the user just did in scroll mode. Peers older than 0.107
-    /// cannot decode it and receive nothing.
-    pub fn send_layout_event(
-        &mut self,
-        event: tuna_shell_control::LayoutEvent,
-    ) -> Result<(), ControlError> {
-        if self.peer_minor < 107 {
-            return Ok(());
-        }
-        self.conn.write_frame(&Message::LayoutEvent { event })
-    }
-
     /// Send a window's attention flags (gnome-shell's "is ready"
     /// notification). Peers older than 0.64 cannot decode it and receive
     /// nothing.
@@ -1189,7 +1227,9 @@ impl<'a> Session<'a> {
     ///   send (`Snapshot`, `Changes`, `CommandResult`, `Error`) get a typed
     ///   `UnknownCommand` error.
     /// - `Hello` → reconnect on a live connection: resend our `Hello` plus
-    ///   a fresh snapshot.
+    ///   a fresh snapshot. The features stay as listed, and ours are not
+    ///   sent again.
+    /// - `Features` → keep the shell's names for this connection.
     /// - Decode failures → typed `Error` for the offending frame; oversize
     ///   and stale-version failures additionally close the session (an
     ///   `Err` is returned after the `Error` is sent).
@@ -1236,6 +1276,33 @@ impl<'a> Session<'a> {
                 })?;
                 let revision = self.send_snapshot(model)?;
                 Ok(Handled::HelloResync { revision })
+            }
+            Message::Features { names } if self.peer_minor >= FEATURES_MINOR => {
+                self.peer_features = PeerFeatures::new(names);
+                Ok(Handled::Features)
+            }
+            Message::Command {
+                id,
+                kind: CommandKind::Feature { name, body },
+            } => {
+                // Cloned out, so a handler may use the hub's registry.
+                let handler = (self.peer_minor >= FEATURES_MINOR)
+                    .then(|| self.feature_handlers.borrow().get(&*name).cloned())
+                    .flatten();
+                let Some(handler) = handler else {
+                    self.conn.write_frame(&Message::Error {
+                        kind: ErrorKind::UnknownCommand,
+                        message: format!("unknown feature command {name}"),
+                    })?;
+                    return Ok(Handled::ErrorSent {
+                        kind: ErrorKind::UnknownCommand,
+                    });
+                };
+                let status = handler(&body, self.locked.get());
+                let applied = matches!(status, CommandStatus::Applied);
+                self.conn
+                    .write_frame(&Message::CommandResult { id, status })?;
+                Ok(Handled::CommandResult { id, applied })
             }
             Message::Command {
                 id,
@@ -2247,7 +2314,6 @@ impl<'a> Session<'a> {
             | Message::StripView { .. }
             | Message::WindowSandboxes { .. }
             | Message::StripMinimap { .. }
-            | Message::LayoutEvent { .. }
             | Message::PointerTimeout { .. }
             | Message::ShortcutConsent { .. }
             | Message::ConfirmDisplayChange { .. }
@@ -2268,6 +2334,8 @@ impl<'a> Session<'a> {
             | Message::InputSourceChanged { .. }
             | Message::ResizePopup { .. }
             | Message::BackgroundMenu { .. }
+            | Message::Features { .. }
+            | Message::Feature { .. }
             | Message::Error { .. } => {
                 let _ = self.conn.write_frame(&Message::Error {
                     kind: ErrorKind::UnknownCommand,
@@ -2336,7 +2404,6 @@ fn message_kind(msg: &Message) -> &'static str {
         Message::StripView { .. } => "StripView",
         Message::WindowSandboxes { .. } => "WindowSandboxes",
         Message::StripMinimap { .. } => "StripMinimap",
-        Message::LayoutEvent { .. } => "LayoutEvent",
         Message::InputSourceChanged { .. } => "InputSourceChanged",
         Message::BackgroundMenu { .. } => "BackgroundMenu",
         Message::ShowOsd { .. } => "ShowOsd",
@@ -2353,6 +2420,8 @@ fn message_kind(msg: &Message) -> &'static str {
         Message::OskGesture { .. } => "OskGesture",
         Message::MonitorSwitch { .. } => "MonitorSwitch",
         Message::ResizePopup { .. } => "ResizePopup",
+        Message::Features { .. } => "Features",
+        Message::Feature { .. } => "Feature",
     }
 }
 
@@ -2586,6 +2655,13 @@ fn apply_command(
         | CommandKind::OskInput { .. }
         | CommandKind::SetDwellClickType { .. }
         | CommandKind::SetInputSettings(_) => (CommandStatus::Applied, None),
+        // `Session::handle_next` runs its handler and never gets here.
+        CommandKind::Feature { .. } => (
+            CommandStatus::Denied {
+                reason: "feature commands need a handler".to_owned(),
+            },
+            None,
+        ),
         CommandKind::Lock => {
             // Manual lock from the shell (session-lock set path):
             // engage the compositor-owned flag; idempotent, always
@@ -2893,8 +2969,6 @@ pub struct ControlHub {
     switcher_queue: Vec<SwitcherAction>,
     /// Outputs whose hidden dock a push revealed, not yet sent.
     dock_pressure_queue: Vec<String>,
-    /// What the user did in scroll mode (0.107) since the last poll.
-    layout_event_queue: Vec<tuna_shell_control::LayoutEvent>,
     /// The connection whose switcher thumbnails are drawn. The shell
     /// clears them when its popup's fade ends; a shell that goes away
     /// first takes them with it, as GNOME's clones die with its popup.
@@ -2994,6 +3068,12 @@ pub struct ControlHub {
     /// every session holds.
     previews: (Vec<tuna_shell_control::PreviewInfo>, Option<u64>),
     previews_sent: (Vec<tuna_shell_control::PreviewInfo>, Option<u64>),
+    /// The latest payload of each named feature that is state, and what
+    /// every live session that lists the feature holds.
+    feature_states: std::collections::BTreeMap<&'static str, FeatureBody>,
+    feature_states_sent: std::collections::BTreeMap<&'static str, FeatureBody>,
+    /// What acts on each feature command, shared with the sessions.
+    feature_handlers: FeatureHandlers,
     /// Peer admission rule (#30); the runtime narrows it to the
     /// supervised shell's pid every tick.
     gate: PeerGate,
@@ -3064,7 +3144,6 @@ impl ControlHub {
             pad_targets: std::rc::Rc::default(),
             switcher_queue: Vec::new(),
             dock_pressure_queue: Vec::new(),
-            layout_event_queue: Vec::new(),
             switcher_thumbnails_owner: None,
             accelerator_queue: Vec::new(),
             menu_queue: Vec::new(),
@@ -3087,6 +3166,9 @@ impl ControlHub {
             strip_view_sent: None,
             sandboxes: Default::default(),
             sandboxes_sent: Default::default(),
+            feature_states: Default::default(),
+            feature_states_sent: Default::default(),
+            feature_handlers: Default::default(),
             resize_popup: None,
             resize_popup_sent: None,
             strip_minimap: None,
@@ -3284,7 +3366,6 @@ impl ControlHub {
             || self.outputs != self.outputs_sent
             || !self.switcher_queue.is_empty()
             || !self.dock_pressure_queue.is_empty()
-            || !self.layout_event_queue.is_empty()
             || self.osk_sent != Some(self.osk)
             || self.osk_shift != self.osk_shift_sent
             || self.touch_mode_sent != Some(self.touch_mode)
@@ -3303,6 +3384,7 @@ impl ControlHub {
             || self.monitor_switch_sent != Some(self.monitor_switch)
             || !self.accelerator_queue.is_empty()
             || !self.menu_queue.is_empty()
+            || self.feature_states != self.feature_states_sent
             || self.sessions.iter().any(|s| s.owes_deltas(model));
         (owed || self.pending_count() > 0).then_some(RETRY)
     }
@@ -3415,15 +3497,6 @@ impl ControlHub {
         } else {
             std::borrow::Cow::Borrowed(&self.sandboxes)
         }
-    }
-
-    /// The user did `events` in scroll mode, in this order: the next
-    /// [`poll`](Self::poll) tells the shell, once.
-    pub fn push_layout_events(
-        &mut self,
-        events: impl IntoIterator<Item = tuna_shell_control::LayoutEvent>,
-    ) {
-        self.layout_event_queue.extend(events);
     }
 
     /// What the resize popup shows, for the state snapshot.
@@ -3745,6 +3818,43 @@ impl ControlHub {
         }
     }
 
+    /// Hold a named feature's payload as state: each shell that lists `F`
+    /// gets it when it changes, and a newcomer as soon as its feature list
+    /// arrives, which is after its first snapshot. An older shell gets
+    /// nothing. The hub does not look into it: while the session is locked,
+    /// the caller sets a value without window content.
+    pub fn set_feature_state<F: Feature>(&mut self, value: &F) -> Result<(), DecodeError> {
+        self.feature_states
+            .insert(F::NAME, features::encode(value)?);
+        Ok(())
+    }
+
+    /// Send a named feature's payload once, to each shell that lists `F`
+    /// now: an event, which a newcomer does not get.
+    pub fn send_feature<F: Feature>(&mut self, value: &F) -> Result<(), DecodeError> {
+        let body = features::encode(value)?;
+        for session in &mut self.sessions {
+            let _ = session.send_feature_body(F::NAME, &body);
+        }
+        Ok(())
+    }
+
+    /// Act on the shell's commands of the named feature `F` with `handler`,
+    /// which gets the validated payload and whether the session is locked.
+    /// Without a handler the shell is answered `UnknownCommand`; a payload
+    /// that does not validate is denied before it reaches `handler`.
+    pub fn on_feature<F: Feature>(&mut self, handler: impl Fn(F, bool) -> CommandStatus + 'static) {
+        let handler = move |body: &FeatureBody, locked| match features::decode::<F>(body) {
+            Ok(value) => handler(value, locked),
+            Err(_) => CommandStatus::Denied {
+                reason: format!("invalid {} payload", F::NAME),
+            },
+        };
+        self.feature_handlers
+            .borrow_mut()
+            .insert(F::NAME, std::rc::Rc::new(handler));
+    }
+
     pub fn queue_message(&mut self, message: Message) {
         match &message {
             Message::ShowCloseDialog { window, .. } => {
@@ -3855,6 +3965,15 @@ impl ControlHub {
                 session.remote_access = self.remote_access.clone();
                 session.strip = self.strip.clone();
                 let cmd_ok = match session.handle_next(model) {
+                    Ok(Handled::Features) => {
+                        received = true;
+                        // The state a newcomer is owed, now that its list
+                        // is here (best-effort, as in `advance_pending`).
+                        for (name, body) in &self.feature_states {
+                            let _ = session.send_feature_body(name, body);
+                        }
+                        true
+                    }
                     Ok(_) => {
                         received = true;
                         true
@@ -4377,11 +4496,6 @@ impl ControlHub {
                 self.outputs_sent = self.outputs.clone();
             }
         }
-        for event in std::mem::take(&mut self.layout_event_queue) {
-            for session in &mut self.sessions {
-                let _ = session.send_layout_event(event);
-            }
-        }
         // Broadcast switcher drive events (002 workspaces): each queued
         // action goes to every live session exactly once; actions that
         // miss a session stay queued for the next poll.
@@ -4415,6 +4529,20 @@ impl ControlHub {
                 } else {
                     session.send_accelerator(action, time, mode)
                 };
+            }
+        }
+        if self.feature_states != self.feature_states_sent {
+            let mut all_sent = true;
+            for (name, body) in &self.feature_states {
+                if self.feature_states_sent.get(name) == Some(body) {
+                    continue;
+                }
+                for session in &mut self.sessions {
+                    all_sent &= session.send_feature_body(name, body).is_ok();
+                }
+            }
+            if all_sent {
+                self.feature_states_sent = self.feature_states.clone();
             }
         }
         for menu in std::mem::take(&mut self.menu_queue) {
@@ -4461,6 +4589,7 @@ impl ControlHub {
             {
                 // Newcomers join the hub's live lockdown policy (#357).
                 session.set_lockdown_policy(self.lockdown);
+                session.feature_handlers = self.feature_handlers.clone();
                 // Newcomers join mid-state: tell them the intent and the
                 // inventory now (best-effort; the poll broadcast covers
                 // the rest). An empty inventory means unknown — never

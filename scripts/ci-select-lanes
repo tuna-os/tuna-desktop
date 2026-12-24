@@ -459,6 +459,8 @@ OWNED = [
     ("scripts/lib/tuna-ibus-candidates-reference-tests.py", ["desktop-proofs"]),
     ("tests/gnome-reference/ibus-candidates.js", ["desktop-proofs"]),
     ("tests/gnome-reference/ibus-client.py", ["desktop-proofs"]),
+    # What it measured: G-IME-CANDIDATES lays the popup's rows out like it.
+    ("tests/gnome-reference/ibus-candidates-reference.json", ["desktop-proofs", "gtk-shell"]),
     ("tests/gnome-reference/close-dialog.js", ["desktop-proofs"]),
     # What it measured: G-CLOSE-DIALOG compares the dialog's sizes with it.
     ("tests/gnome-reference/close-dialog-reference.json", ["desktop-proofs", "gtk-shell"]),

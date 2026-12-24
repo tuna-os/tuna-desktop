@@ -167,6 +167,20 @@ fn anchor_point(popup: &PopupKind) -> Option<Point<i32, Logical>> {
     })
 }
 
+/// The rectangle an xdg popup hangs off, relative to its parent.
+pub fn anchor_rect(popup: &PopupKind) -> Option<Rectangle<i32, Logical>> {
+    let PopupKind::Xdg(popup) = popup else {
+        return None;
+    };
+    with_states(popup.wl_surface(), |states| {
+        let data = states.data_map.get::<XdgPopupSurfaceData>()?;
+        let data = data
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        Some(data.current.positioner.anchor_rect)
+    })
+}
+
 /// Whether an xdg popup stands above what it hangs off (a menu of a button
 /// at the bottom of the screen, flipped there or asked for there).
 ///

@@ -69,10 +69,10 @@ pub fn remember_answer(settings: &gio::Settings, layout: Layout, answer: Answer)
     }
 }
 
-/// Something the compositor reports the user did, as `Handled::LayoutEvent`
-/// brings it. `LayoutLeft` is what the last step asks for, and it ends the
-/// tour at any other.
-pub use tuna_shell_control::LayoutEvent as Event;
+/// Something the compositor reports the user did, as the named feature
+/// `layout_event` in `Handled::Feature`. `LayoutLeft` is what the last step
+/// asks for, and it ends the tour at any other.
+pub use tuna_shell_control::features::layout_event::LayoutEvent as Event;
 
 /// Scroll mode's touchpad swipes, as `org.tuna.shell.strip` sets them. The
 /// shortcuts overlay lists GNOME's, which differ: in scroll mode three

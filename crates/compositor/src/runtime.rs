@@ -1195,8 +1195,9 @@ pub struct Runtime {
     /// ripples, startup, monitor change), sampled once per frame.
     transitions: crate::transitions::Transitions,
     screenshot_flashes: crate::screenshot_flash::Flashes,
-    /// Closing panel and login screen menus (`crate::menu_close`), drawn
-    /// over the layer they hang off.
+    /// Closing menus (`crate::menu_close`: the panel's, the on-screen
+    /// keyboard's popups, the login screen's), drawn over the layer they
+    /// hang off.
     menu_close: crate::menu_close::MenuClose,
     screenshot_replies: Vec<PendingScreenshotReply>,
     /// Worker threads (idle watches, Orca, wallpaper, Night Light, IME,
@@ -4082,6 +4083,7 @@ impl Runtime {
                     "application_window_id": self.manager.application_window(w.id),
                     "icon": model.window(w.id).and_then(|w| w.icon.clone()),
                     "workspace": w.workspace,
+                    "layout": self.manager.window_layout(w.id).map(|layout| format!("{layout:?}")),
                     // Shown on every workspace; `workspace` is then the
                     // active one.
                     "on_all_workspaces": model.window(w.id)
@@ -7378,7 +7380,11 @@ impl Runtime {
             return;
         }
         let events = self.layout_events.observe(self.manager.layout_snapshot());
-        self.control.push_layout_events(events);
+        for event in events {
+            if let Err(error) = self.control.send_feature(&event) {
+                eprintln!("tuna-compositor: layout event not sent: {error}");
+            }
+        }
     }
 
     /// The size of an X11 window being resized, for gnome-shell's resize
@@ -13493,7 +13499,7 @@ fn scene_elements(
                 None,
             );
         }
-        // Panel menus closing over the bar they hang off.
+        // Menus closing over the layer they hang off.
         for ghost in menu_close.ghosts_of(&surface) {
             snapshots.extend(
                 menu_close

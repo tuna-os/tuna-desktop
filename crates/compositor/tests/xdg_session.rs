@@ -702,7 +702,9 @@ fn restored_workspace_wins(rule: bool) {
         seen.extend(events.observe(run.manager.layout_snapshot()));
         // The session moved it there, not the user.
         assert!(
-            !seen.contains(&tuna_shell_control::LayoutEvent::WindowMovedToWorkspace),
+            !seen.contains(
+                &tuna_shell_control::features::layout_event::LayoutEvent::WindowMovedToWorkspace
+            ),
             "mapped first {mapped_first}, late app id {late_app_id}: {seen:?}"
         );
         assert!(peer.position("restored main").is_some());
