@@ -20,9 +20,13 @@
 //! white; the primary starts selected, the arrows move between monitors
 //! and Capture saves the selected output alone, in its own pixels.
 //!
-//! Not yet: the pointer in still screenshots, and one window
-//! selector per monitor (the primary one shows them all); the area
-//! selection stays on the primary monitor.
+//! The pointer toggle also puts the pointer, as it was when the UI
+//! opened, into the frozen screen and so into Selection and Screen
+//! screenshots.
+//!
+//! Not yet: the pointer in Window pictures or under the magnifier, and
+//! one window selector per monitor (the primary one shows them all); the
+//! area selection stays on the primary monitor.
 
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
@@ -35,7 +39,7 @@ use gtk4_layer_shell::{Edge, KeyboardMode, Layer, LayerShell};
 use crate::screencast::Recorder;
 use crate::screenshot_request::{Done, Requests};
 use crate::screenshot_screens::{
-    layout, neighbour, parse_outputs, recording_area, selected_on_open, ShotOutput,
+    layout, neighbour, parse_outputs, recording_area, selected_on_open, ShotOutput, OUTPUTS_REPLY,
 };
 pub use crate::screenshot_selection::{initial_selection, Rect};
 use crate::screenshot_selection::{Direction, SelectionKeys};
@@ -310,6 +314,33 @@ struct PickerWindow {
 struct Screen {
     output: ShotOutput,
     texture: gdk::Texture,
+    /// The same with the pointer in it, on the monitor it was on.
+    pointer_texture: Option<gdk::Texture>,
+}
+
+impl Screen {
+    /// Read `output`'s pictures and delete their files, whether or not
+    /// they could be read. `None` without the plain picture.
+    fn read(output: ShotOutput) -> Option<Self> {
+        let read = |path: &String| {
+            let texture = gdk::Texture::from_filename(path).ok();
+            let _ = std::fs::remove_file(path);
+            texture
+        };
+        let texture = read(&output.path);
+        let pointer_texture = output.pointer_path.as_ref().and_then(read);
+        Some(Self {
+            texture: texture?,
+            pointer_texture,
+            output,
+        })
+    }
+}
+
+/// The picture of a frozen screen that is shown and saved: the one with
+/// the pointer if Show Pointer is on and the pointer was on that screen.
+fn frozen_picture<'a, T>(plain: &'a T, with_pointer: Option<&'a T>, show_pointer: bool) -> &'a T {
+    with_pointer.filter(|_| show_pointer).unwrap_or(plain)
 }
 
 /// The overlay over a monitor other than the primary: its screen
@@ -526,6 +557,15 @@ impl ScreenshotUi {
             ui.cast.connect_toggled(move |_| {
                 if let Some(ui) = weak.upgrade() {
                     ui.sync_cast();
+                }
+            });
+        }
+        {
+            // What is shown is what is saved, on every monitor.
+            let weak = Rc::downgrade(&ui);
+            ui.pointer.connect_toggled(move |_| {
+                if let Some(ui) = weak.upgrade() {
+                    ui.queue_draw_screens();
                 }
             });
         }
@@ -929,7 +969,7 @@ impl ScreenshotUi {
                 "org.tuna.Screenshot",
                 "ScreenshotOutputs",
                 Some(&(outputs_dir.to_string_lossy().as_ref(),).to_variant()),
-                glib::VariantTy::new("(a(siiiidbs))").ok(),
+                glib::VariantTy::new(OUTPUTS_REPLY).ok(),
                 gio::DBusCallFlags::NONE,
                 10_000,
                 gio::Cancellable::NONE,
@@ -945,17 +985,8 @@ impl ScreenshotUi {
                             return;
                         }
                     };
-                    let screens: Vec<Screen> = outputs
-                        .into_iter()
-                        .filter_map(|output| {
-                            let texture = gdk::Texture::from_filename(&output.path).ok();
-                            let _ = std::fs::remove_file(&output.path);
-                            Some(Screen {
-                                output,
-                                texture: texture?,
-                            })
-                        })
-                        .collect();
+                    let screens: Vec<Screen> =
+                        outputs.into_iter().filter_map(Screen::read).collect();
                     if ui.epoch.get() != epoch {
                         // Closed (a lock) while the screen was being frozen.
                         return;
@@ -1317,9 +1348,22 @@ impl ScreenshotUi {
         self.requests.take().finish(None);
     }
 
+    /// Screen `index` as it was frozen, with the pointer if Show Pointer
+    /// is on: what its overlay shows and a screenshot of it saves.
+    fn frozen(&self, index: usize) -> Option<gdk::Texture> {
+        self.screens.borrow().get(index).map(|s| {
+            frozen_picture(
+                &s.texture,
+                s.pointer_texture.as_ref(),
+                self.pointer.is_active(),
+            )
+            .clone()
+        })
+    }
+
     /// Screen `index` frozen, scaled to its overlay's logical size.
     fn paint_frozen(&self, cr: &gtk::cairo::Context, index: usize, w: f64, h: f64) {
-        let Some(texture) = self.screens.borrow().get(index).map(|s| s.texture.clone()) else {
+        let Some(texture) = self.frozen(index) else {
             return;
         };
         let sx = w / f64::from(texture.width());
@@ -1495,12 +1539,7 @@ impl ScreenshotUi {
             Mode::Screen => {
                 // The checked monitor alone, in its own pixels (at its
                 // scale), as `_getSelectedGeometry` cuts the stage.
-                let Some(texture) = self
-                    .screens
-                    .borrow()
-                    .get(self.selected_screen.get())
-                    .map(|s| s.texture.clone())
-                else {
+                let Some(texture) = self.frozen(self.selected_screen.get()) else {
                     return;
                 };
                 let waiting = self.requests.take();
@@ -1516,12 +1555,7 @@ impl ScreenshotUi {
                 waiting.finish(self.saved(shot));
             }
             Mode::Selection => {
-                let Some(texture) = self
-                    .screens
-                    .borrow()
-                    .get(self.primary.get())
-                    .map(|s| s.texture.clone())
-                else {
+                let Some(texture) = self.frozen(self.primary.get()) else {
                     return;
                 };
                 let crop = match self.selection.get() {
@@ -1914,6 +1948,56 @@ mod tests {
         assert_eq!(answers.take(), [None]);
         assert_eq!(ui.opening.get(), None);
         println!("SCREENSHOT-REQUEST pass an app's request that arrives while the screenshot UI is opening or recording takes recording away; the focused-window fallback answers it with the saved file, or without one when it fails; a lock while opening answers it with none");
+    }
+
+    #[test]
+    fn show_pointer_picks_the_picture_with_the_pointer_where_there_is_one() {
+        assert_eq!(frozen_picture(&"plain", Some(&"pointer"), true), &"pointer");
+        assert_eq!(frozen_picture(&"plain", Some(&"pointer"), false), &"plain");
+        // The pointer is on another monitor, or hidden.
+        assert_eq!(frozen_picture(&"plain", None, true), &"plain");
+        assert_eq!(frozen_picture(&"plain", None, false), &"plain");
+    }
+
+    #[test]
+    fn frozen_pictures_are_read_once_and_never_left_behind() {
+        let dir = std::env::temp_dir().join(format!("tuna-frozen-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let picture = |name: &str, good: bool| {
+            let path = dir.join(name);
+            if good {
+                let pixels = glib::Bytes::from_owned(vec![255u8; 3 * 2 * 4]);
+                gdk::MemoryTexture::new(3, 2, gdk::MemoryFormat::R8g8b8a8, &pixels, 3 * 4)
+                    .save_to_png(&path)
+                    .unwrap();
+            } else {
+                std::fs::write(&path, "not a picture").unwrap();
+            }
+            path.to_string_lossy().into_owned()
+        };
+        // (plain readable, pointer readable) -> (a screen, with a pointer)
+        for (plain, pointer, screen, with_pointer) in [
+            (true, Some(true), true, true),
+            (true, Some(false), true, false),
+            (true, None, true, false),
+            (false, Some(true), false, false),
+        ] {
+            let read = Screen::read(ShotOutput {
+                name: "A".into(),
+                rect: initial_selection(1280.0, 800.0),
+                scale: 1.0,
+                primary: true,
+                path: picture("output-0.png", plain),
+                pointer_path: pointer.map(|good| picture("output-0-pointer.png", good)),
+            });
+            assert_eq!(read.is_some(), screen);
+            assert_eq!(
+                read.is_some_and(|s| s.pointer_texture.is_some()),
+                with_pointer
+            );
+            assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 0, "left behind");
+        }
+        std::fs::remove_dir(&dir).unwrap();
     }
 
     #[test]

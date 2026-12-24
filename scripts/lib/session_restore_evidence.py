@@ -47,7 +47,29 @@ _SESSION_SCOPE_RE = re.compile(r"\btuna-session-[A-Za-z0-9]+-\d+\.scope\b")
 _STOPPED = ("Deactivated", "Stopped", "Consumed")
 
 
-def parse_shutdown_ordering(raw, before_store_stat=None, after_store_stat=None, scope_unit="tuna-sr-session-2"):
+def store_shows_exit_recording(before_store, after_store, session_id, main_rect, aux_rect):
+    """Whether the two stores show that the compositor recorded the open windows as it exited.
+
+    An open window's rectangle is written only when the window closes or when the
+    compositor exits and still holds it; a client that leaves first leaves it
+    unrecorded, and the journey's client closes no window. So a layout missing
+    from the store just before the reboot and present after it was recorded at
+    the exit, before the client left.
+    """
+    if not session_id or main_rect is None or aux_rect is None:
+        return False
+    before, after = (before_store or {}).get("doc"), (after_store or {}).get("doc")
+    session = ((before or {}).get("sessions") or {}).get(session_id) or {}
+    main = (session.get("toplevels") or {}).get("main")
+    if not main or stored_rect(main)[1] is None:
+        return False
+    # `main` itself must have been elsewhere: `aux` alone does not count.
+    return (bool(verify_store_session(before, session_id, main_rect))
+            and not verify_store_session(after, session_id, main_rect, aux_rect))
+
+
+def parse_shutdown_ordering(raw, before_store_stat=None, after_store_stat=None, scope_unit="tuna-sr-session-2",
+                            session_id=None, main_rect=None, aux_rect=None):
     """Classify who went first at reboot, the apps or the compositor.
 
     The same boot also holds the journey's logout, so only lines after the
@@ -55,6 +77,10 @@ def parse_shutdown_ordering(raw, before_store_stat=None, after_store_stat=None, 
     windows it still held at exit were recorded, windows whose client left
     before that were not. Scope timestamps alone cannot show that the apps went
     first, since losing their display also ends them.
+
+    An image from before those lines can still show the order through its store:
+    given the session id and the layout on screen before the reboot, the two
+    stores decide when the journal says nothing. `basis` names the evidence used.
     """
     entries = []
     for line in (raw or "").splitlines():
@@ -89,11 +115,18 @@ def parse_shutdown_ordering(raw, before_store_stat=None, after_store_stat=None, 
         order = "compositor_before_scope"
     else:
         order = "unknown"
+    basis = None if order == "unknown" else "journal"
+    # An exit line that recorded nothing is journal evidence too, and without the
+    # reboot request no line can be placed after it: the store decides neither.
+    if (order == "unknown" and reboot_sent_ts is not None and saved_ts is None
+            and store_shows_exit_recording(before_store_stat, after_store_stat, session_id, main_rect, aux_rect)):
+        order, basis = "compositor_before_scope", "store"
 
     before_mtime = (before_store_stat or {}).get("mtime_ns")
     after_mtime = (after_store_stat or {}).get("mtime_ns")
     return {
         "order": order,
+        "basis": basis,
         "scope_stopped_ts": scope_ts,
         "compositor_exit_ts": saved_ts if saved_ts is not None else session_scope_ts,
         "recorded_at_exit": recorded,
