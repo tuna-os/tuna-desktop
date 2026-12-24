@@ -43,11 +43,20 @@ Found with software rendering, five openings and closings of the overview:
 - **The top bar was drawn far too often.** Its colours changed over Rune's usual 0.5 s, where GNOME
   takes 0.25 s. That was most of the bar's frames: 552 frames with 1.24 s of CPU time became 463
   with 0.87 s.
+- **It was still drawn after its fade was over.** Rune changes colours with springs. That one ran for
+  about 390 ms, and nothing changed on screen in the last 200. The bar's black and the light of an
+  open button now fade on their own, with a timed curve that ends after GNOME's 250 ms: 1494 ms of
+  CPU time became 737 for ten openings and closings (medians of five runs; GTK 380).
 - **Nothing is redrawn for news that changes nothing.** The session was published again for every
   message of the compositor. Now it is compared first, and new window previews reach only the
   previews.
 - **Later starts are quick, the first isn't.** Mesa compiles Rune's shaders once and keeps them:
   2.1 s to the first top bar without its cache, 0.9 s with it, against 0.7 s for GTK.
+- **Not fixed: a surface that opens holds up the bar.** Before a surface has shown anything, Mesa
+  asks the compositor for its globals again for each question Rune has about it, about 22 times for
+  the search field and the dash. The bar's fade stands still meanwhile when the compositor is busy.
+  `optional/rune-wayland-surface-facts.patch` in rune-adwaita asks once. Runa doesn't use it, as the frames
+  that are no longer lost cost CPU time: 972 ms instead of 737.
 
 ## Running it
 

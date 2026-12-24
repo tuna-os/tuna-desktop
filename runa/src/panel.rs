@@ -325,13 +325,7 @@ pub fn view(p: &Panel, cx: &mut Cx<Panel>) -> El {
             .child(shell::panel_icon("accessibility-menu-symbolic"))
     });
 
-    // Over the wallpaper in the overview, black otherwise, as in GNOME.
-    let bar = if s.overview {
-        shell::panel()
-    } else {
-        shell::panel().fill(Color::BLACK)
-    };
-    let bar = bar
+    let bar = shell::panel()
         .key("bar")
         .focusable(true)
         .on_key(|p: &mut Panel, key, tx| match p.open {
@@ -339,7 +333,9 @@ pub fn view(p: &Panel, cx: &mut Cx<Panel>) -> El {
             None => key.key == Key::Escape && p.leave(tx),
         })
         .directional_focus();
-    bar.child(shell::panel_side().child(activities))
+    // Over the wallpaper in the overview, black otherwise, as in GNOME.
+    bar.child(shell::panel_black(!s.overview))
+        .child(shell::panel_side().child(activities))
         .child(clock)
         .child(
             shell::panel_side()
