@@ -2,7 +2,8 @@
 """Unit tests for tuna-shell-blur.py: G-SHELL-BLUR-PART-STYLES' colours, and
 the judges of G-SHELL-BLUR-OSK, G-SHELL-BLUR-DIALOG, G-SHELL-BLUR-SCREENSHOT,
 G-SHELL-BLUR-RESIZE, G-SHELL-BLUR-STATIC, G-SHELL-BLUR-POWER-SAVER,
-G-SHELL-BLUR-LOCK and G-SHELL-BLUR-LOCK-EFFECTS on synthetic captures, one-pixel stripes behind the bar, behind a keyboard of
+G-SHELL-BLUR-LOCK, G-SHELL-BLUR-LOCK-EFFECTS and
+G-SHELL-BLUR-OVERVIEW-STYLE on synthetic captures, one-pixel stripes behind the bar, behind a keyboard of
 opaque keys, behind a modal dialog's vignette and card, behind the screenshot
 UI's panel, behind the resize popup, and blurred on the lock screen."""
 import importlib.util
@@ -592,6 +593,37 @@ class LockEffects(unittest.TestCase):
 
     def test_an_unlocked_capture_fails(self):
         self.assertFalse(self.verdict(locked=False))
+
+
+class OverviewStyle(unittest.TestCase):
+    RECT = [20, 10, 370, 37]
+
+    def verdict(self, light=219, dark=55, off=65, shown=True):
+        metas, images = [], []
+        for grey in (light, dark, off):
+            layers = [{"namespace": "tuna-shell-overview", "rect": self.RECT}] if shown else []
+            metas.append({"layers": layers})
+            images.append(Image.new("L", (420, 60), grey))
+        return shell_blur.judge_overview_style(metas, images)[0]
+
+    def test_light_dark_and_gnomes_look_pass(self):
+        self.assertTrue(self.verdict())
+
+    def test_one_look_for_light_and_dark_is_rejected(self):
+        self.assertFalse(self.verdict(light=55))
+        self.assertFalse(self.verdict(dark=219))
+
+    def test_a_style_left_on_with_the_override_off_is_rejected(self):
+        self.assertFalse(self.verdict(off=55))
+        self.assertFalse(self.verdict(off=219))
+
+    def test_unreadable_text_is_rejected(self):
+        # White text on the dark entry, dark text on the light one.
+        self.assertFalse(self.verdict(dark=130, light=230))
+        self.assertFalse(self.verdict(light=120, dark=20))
+
+    def test_a_missing_search_entry_is_rejected(self):
+        self.assertFalse(self.verdict(shown=False))
 
 
 if __name__ == "__main__":
