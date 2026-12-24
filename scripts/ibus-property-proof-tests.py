@@ -241,14 +241,16 @@ class Controls(unittest.TestCase):
 
     def test_production_callback_keeps_epoch_and_peer_lock_guards(self):
         gtk = (ROOT / "crates/shell-gtk/src/ibus_property_menu.rs").read_text()
+        daemon = (ROOT / "crates/shell-gtk/src/ibus_daemon.rs").read_text()
         host = (ROOT / "crates/ibus/src/ibus_properties.rs").read_text()
         self.assertIn('let token = self.model.borrow().token(&p.key);', gtk)
         self.assertIn('menu.activate(&token)', gtk)
         self.assertIn('token.epoch != self.epoch', host)
         self.assertIn('trusted_sender(self.peer.borrow().as_ref(), sender)', gtk)
-        self.assertRegex(gtk, r'conn\s*\.stream\(\)')
-        self.assertIn('credentials.unix_user()', gtk)
-        self.assertIn('same_file(&self.expected, &actual)', gtk)
+        self.assertIn('Peer::bind(conn)', gtk)
+        self.assertRegex(daemon, r'conn\s*\.stream\(\)')
+        self.assertIn('credentials.unix_user()', daemon)
+        self.assertIn('same_file(&self.expected, &actual)', daemon)
         self.assertIn('!self.owned.get()', gtk)
         self.assertIn('(self.locked)()', gtk)
 
@@ -263,7 +265,7 @@ class Controls(unittest.TestCase):
         # ibus-daemon reads PropertyActivate as (&su); an (si) body reaches
         # the engine as a NULL key (journey 38726161191).
         host = (ROOT / "crates/ibus/src/ibus_properties.rs").read_text()
-        panel = (ROOT / "crates/shell-gtk/src/ibus_panel.rs").read_text()
+        panel = (ROOT / "crates/shell-gtk/src/ibus_lookup.rs").read_text()
         self.assertIn('pub fn activate(&mut self, token: &Token) -> Vec<(String, u32)>', host)
         self.assertIn('<signal name="PropertyActivate"><arg type="s"/><arg type="u"/></signal>', panel)
 

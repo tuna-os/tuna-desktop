@@ -179,6 +179,7 @@ A pull request starts one workflow run, `ci`, and its `proof-lanes` check
 | `fuzz` | `fuzz.yml` | `fuzz/`, the schema crates, the extension API and the shell lifecycle registry |
 | `bench` | `bench-vs-gnome.yml` | the GNOME-against-Tuna benchmark; one short pass, or the full run with the `bench-full` label |
 | `corral-tools` | `corral-visual-tools.yml` | the corral capture tools |
+| `runa` | `runa-gpu.yml` | `runa/`, `crates/`, `Cargo.lock`; its `gpu` job is by hand only |
 
 The exact paths are in `scripts/ci-select-workflows`, which `select-lanes`
 runs on the pull request's diff. Editing that script calls every workflow.

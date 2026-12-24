@@ -63,8 +63,11 @@ class Selection(unittest.TestCase):
         self.assertEqual(m.select(["README.md"]), ["ratchet"])
 
     def test_paths_pick_their_workflow(self):
-        self.assertEqual(m.select(["crates/compositor/src/lib.rs"]), ["ratchet", "coverage"])
-        self.assertEqual(m.select(["crates/shell-control-schema/src/lib.rs"]), ["ratchet", "coverage", "fuzz"])
+        self.assertEqual(m.select(["crates/compositor/src/lib.rs"]), ["ratchet", "coverage", "runa"])
+        self.assertEqual(m.select(["crates/shell-control-schema/src/lib.rs"]),
+                         ["ratchet", "coverage", "fuzz", "runa"])
+        self.assertEqual(m.select(["runa/src/main.rs"]), ["ratchet", "runa"])
+        self.assertEqual(m.select(["scripts/lib/runa-parity-tests.py"]), ["ratchet", "runa"])
         self.assertEqual(m.select(["docs/visual-capture-matrix.md"]), ["ratchet", "visual-capture"])
         self.assertEqual(m.select(["site/index.html"]), ["ratchet", "site"])
         self.assertEqual(m.select(["scripts/tuna-vm-perf"]), ["ratchet", "perf-baseline", "corral-tools"])

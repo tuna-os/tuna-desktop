@@ -75,6 +75,8 @@ WORKFLOWS = {
         "scripts/tuna-corral-accounts-journey", "scripts/lib/goa_matrix_guest.py",
         "scripts/lib/corral_*.py", "scripts/tests/test_corral_*.py", ".github/workflows/corral-visual-tools.yml",
     ],
+    "runa": ["runa/**", "crates/**", "Cargo.lock", "scripts/lib/runa-parity-tests.py",
+             ".github/workflows/runa-gpu.yml"],
 }
 
 # Editing this selector runs every workflow, so a change to what selects

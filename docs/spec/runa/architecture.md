@@ -11,7 +11,7 @@ What must stay true, and where it is in `runa/src`.
 - Bluetooth, networks, sound and power are on the session thread too (`services.rs`),
   asynchronous and with timeouts.
 - What the GTK shell has without GTK is shared, not copied: `audio_state.rs`, `keybindings.rs` and
-  `logic.rs` are included by path (`main.rs`), as are the services that ask for passwords and
+  `logic.rs` are included by path (`shared.rs`), as are the services that ask for passwords and
   permission ([prompts.md](prompts.md)). The lock screen's questions are the crate
   `tuna-auth-prompt`.
 

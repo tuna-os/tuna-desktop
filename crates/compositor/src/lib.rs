@@ -287,8 +287,6 @@ pub struct State {
     // Held alive for the output globals; never read directly.
     _output_manager_state: OutputManagerState,
     seat_state: SeatState<State>,
-    // Kept alive for the seat global; input routing (R4) attaches here later.
-    #[allow(dead_code)]
     seat: Seat<State>,
     /// Display handle for client lookups that need no round-trip
     /// (clipboard focus follows keyboard focus by resolving the
