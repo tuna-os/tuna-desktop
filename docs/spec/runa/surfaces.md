@@ -9,10 +9,10 @@ on-screen display. "Missing" is against `tuna-shell-gtk`.
 | Quick settings | Sound with its outputs, microphone, brightness, networks, Bluetooth, power mode, Dark Style, Night Light, Do Not Disturb, Caffeine, screenshot, Tuna Settings, lock, power menu | Mobile networks, privacy switches, printers, window layouts, the sound when the volume changes; brightness of one screen only |
 | Calendar | Month, change month, notifications with actions, Clear, Add World Clocks | Events, world clocks, weather, media controls, first day of the week from the locale |
 | Banners | Text, icon, actions, close; critical ones stay | Stacks per app, images, markup, replies |
-| Search | Installed apps, ranked as the GTK shell does | Search providers, calculator, settings, windows |
-| Dash | Pinned and running apps, running dots, Show Apps | Menus, dragging, tooltips, the dock |
-| App grid | All other apps by name | Pages, folders, dragging, menus |
-| Window previews | Icon, title, close button | Keyboard navigation, fading in |
+| Search | Installed apps, ranked as the GTK shell does; search providers in GNOME's order and with its settings, which include the calculator and Settings | Results of extensions |
+| Dash | Pinned and running apps, running dots, Show Apps, menus, names, dragging to pin, move and unpin | The dock; Uninstall and store pages in menus |
+| App grid | Pages by wheel, keys, arrows and dots; folders; menus; dragging to move, to make and fill folders, and to the dash | Items moving aside during a drag (a line shows the place), pages following fingers, dropping on another monitor |
+| Window previews | Icon, title, close button, keyboard navigation | Fading in |
 | Alt+Tab | Windows with icon and title | Previews, several windows of an app as one |
 | Workspace popup, on-screen display | Both | Per-monitor display |
 | Window menu | All of its rows | |
@@ -22,6 +22,9 @@ on-screen display. "Missing" is against `tuna-shell-gtk`.
 | On-screen keyboard, input methods, shortcuts overlay | | Everything |
 | Lock screen | Clock, password, messages, one per monitor | [Security review](lock-screen.md), power menu, login options, notifications |
 | Passwords and permission | polkit, networks, keyrings, location, shortcuts | [Security review](prompts.md), the user's picture |
+
+Escape closes the whole overview rather than an open folder or app menu: the compositor takes the
+key first unless a search or an `xdg_popup` is open, and Runa draws both on a layer surface.
 
 The bar, menus and dialogs follow when a monitor is unplugged. Banners, menus, dialogs, the
 on-screen display and the lock screen move as GNOME's do when they come; menus go without.

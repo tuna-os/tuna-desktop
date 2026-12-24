@@ -25,4 +25,8 @@ lock-question	24-lock-question	380,190,520,360	=	1.2
 polkit	25-polkit	380,190,520,420	=	5.0
 polkit-wrong	26-polkit-wrong	380,190,520,420	=	5.0
 keyring	27-keyring	380,190,520,420	=	5.0
+app-menu	29-dash-menu	0,560,1280,240	=	7.1
+app-grid-page	30-app-grid-page	0,240,1280,440	=	1.7
+search-provider	31-search-provider	300,34,680,220	=	4.7
+folder	32-folder	0,32,1280,768	=	0.8
 # 28-location isn't scored: GNOME centres a question and shares the row between its buttons, as Runa does and the GTK shell doesn't.

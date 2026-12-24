@@ -79,6 +79,9 @@ takes about a minute and needs `tuna-shell-gtk` built too. See
 | `src/bin/tuna-settings.rs` | Tuna Settings; the app itself is in rune-adwaita |
 | `src/guard.rs` | Starts the GTK shell where Runa can't draw |
 | `src/panel.rs`, `overview.rs`, `popups.rs`, `dialogs.rs`, `prompt.rs`, `lock.rs` | What is in them |
+| `src/grid.rs`, `dash.rs`, `sheet.rs`, `results.rs` | More of the overview: the app grid, what the dash does, folders and app menus, what search providers find |
+| `src/launcher.rs` | Pinned apps, folders and the order of the grid, and what menus and drags do with them |
+| `src/drag.rs`, `keynav.rs` | Dragging apps, and the keyboard between the overview's surfaces |
 | `src/services.rs`, `shortcuts.rs`, `auth.rs`, `prompts.rs` | Sound, networks and the like; keys; the lock's questions; those of other programs |
 | `adw::shell` in rune-adwaita | How it looks: sizes, colours and parts. Fix looks there |
 
