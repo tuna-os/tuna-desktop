@@ -174,6 +174,9 @@ pub enum Handled {
         has_builtin: bool,
         current: Option<tuna_shell_control::MonitorSwitchConfig>,
     },
+    /// What the resize popup shows (0.104): the size of the X11 window being
+    /// resized, `None` once the resize ends.
+    ResizePopup(Option<tuna_shell_control::ResizePopup>),
     /// The keyboard switched Sticky or Slow Keys: save and confirm.
     KeyboardAidToggled {
         aid: tuna_shell_control::KeyboardAid,
@@ -1786,6 +1789,7 @@ impl ControlClient {
                 has_builtin,
                 current,
             }),
+            Message::ResizePopup { popup } => Ok(Handled::ResizePopup(popup)),
             Message::KeyboardAidToggled { aid, enabled } => {
                 Ok(Handled::KeyboardAidToggled { aid, enabled })
             }
@@ -2189,6 +2193,7 @@ fn message_label(msg: &Message) -> &'static str {
         Message::LockScreenShown { .. } => "LockScreenShown",
         Message::RemoteAccess { .. } => "RemoteAccess",
         Message::MonitorSwitch { .. } => "MonitorSwitch",
+        Message::ResizePopup { .. } => "ResizePopup",
     }
 }
 

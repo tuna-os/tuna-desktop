@@ -1361,6 +1361,9 @@ pub struct Runtime {
     /// `org.tuna.Shell.ClipboardHistory1` D-Bus service (#1651).
     clipboard_dbus: Option<crate::clipboard_dbus::Handle>,
     clipboard_grants: crate::clipboard_dbus::ClipboardGrants,
+    /// `org.tuna.shell.strip scripting`: whether `org.tuna.Shell.Strip`
+    /// answers scripts (#2014).
+    strip_scripting: bool,
     pending_clipboard_paste: Option<PendingClipboardPaste>,
     /// The touchpad swipe the shell holds (#60, GNOME's
     /// `TouchpadSwipeGesture`) and the tracker it drives.
@@ -2201,6 +2204,17 @@ impl Runtime {
                 None
             };
 
+        if crate::login_services::Service::Strip.runs(session.greeter) {
+            event_loop
+                .handle()
+                .insert_source(crate::strip_dbus::start(), |event, _, rt: &mut Runtime| {
+                    if let calloop::channel::Event::Msg(method) = event {
+                        rt.on_strip_dbus_request(method);
+                    }
+                })
+                .map_err(|e| RuntimeError::Loop(e.to_string()))?;
+        }
+
         let loop_handle = event_loop.handle();
         let state_path = std::env::var_os("TUNA_COMPOSITOR_STATE")
             .map(std::path::PathBuf::from)
@@ -2378,6 +2392,7 @@ impl Runtime {
             introspect,
             clipboard_dbus,
             clipboard_grants: Default::default(),
+            strip_scripting: false,
             pending_clipboard_paste: None,
             idle_since: Instant::now(),
             unlock_results,
@@ -4102,6 +4117,11 @@ impl Runtime {
             // Blur my Shell's lock background (`SetLockBlur`), or null for
             // GNOME's own.
             "lock_blur": lock_blur_json,
+            "resize_popup": self.control.resize_popup().map(|popup| serde_json::json!({
+                "rect": [popup.x, popup.y, popup.width, popup.height],
+                "columns": popup.columns,
+                "rows": popup.rows,
+            })),
             // GNOME's controls state: 0 desktop, 1 window picker, 2 app grid.
             "overview_state": self.overview_motion.controls_state(self.overview_app_grid),
             "workspace_cards": workspace_cards,
@@ -6665,6 +6685,24 @@ impl Runtime {
         self.sync_clipboard_dbus();
     }
 
+    /// A script's call on `org.tuna.Shell.Strip` (#2014). The tick that
+    /// follows every loop dispatch publishes what an action changed, as it
+    /// does for the control protocol's strip actions.
+    fn on_strip_dbus_request(&mut self, method: crate::strip_dbus::Method) {
+        use crate::strip_dbus::Method;
+        let admitted = crate::strip_dbus::admit(self.strip_scripting, self.is_locked());
+        match method {
+            Method::Action { action, reply } => reply.send(admitted.map(|()| {
+                let changed = self.manager.strip_action(&mut self.state, action);
+                eprintln!("tuna-compositor: D-Bus strip action {action:?}: changed {changed}");
+                changed
+            })),
+            Method::GetLayout { reply } => {
+                reply.send(admitted.map(|()| self.manager.strip_layout_info(&self.state)));
+            }
+        }
+    }
+
     fn sync_clipboard_dbus(&mut self) {
         if let Some(generation) = self.state.clipboard_history.take_dbus_changed() {
             if let Some(handle) = &self.clipboard_dbus {
@@ -7292,6 +7330,15 @@ impl Runtime {
             self.manager.strip_view_position(&self.state)
         };
         self.control.set_strip_view(view);
+    }
+
+    /// The size of an X11 window being resized, for gnome-shell's resize
+    /// popup (`ResizePopup`); never while locked.
+    fn publish_resize_popup(&mut self) {
+        let popup = (!self.is_locked())
+            .then(|| self.manager.resize_popup(&self.state))
+            .flatten();
+        self.control.set_resize_popup(popup);
     }
 
     /// Which windows reach each GTK dash surface (`DockOverlap`), for
@@ -8180,8 +8227,8 @@ impl Runtime {
             self.manager.window_action(&mut self.state, window, action);
         }
         for action in outcome.strip_actions {
-            let done = self.manager.strip_action(&mut self.state, action);
-            eprintln!("tuna-compositor: strip action {action:?}: {done}");
+            let changed = self.manager.strip_action(&mut self.state, action);
+            eprintln!("tuna-compositor: strip action {action:?}: changed {changed}");
         }
         if let Some(thumbnails) = outcome.switcher_thumbnails {
             // A fade frame landing after the lock engaged draws nothing.
@@ -8600,6 +8647,7 @@ impl Runtime {
         self.publish_strip_view();
         self.publish_panel_proximity();
         crate::grid_trace::stage(&self.state, "publish_panel_proximity");
+        self.publish_resize_popup();
         self.publish_dock_overlap();
         self.control
             .set_strip_layout(self.manager.strip_layout_info(&self.state));
@@ -9063,6 +9111,7 @@ impl Runtime {
             if self.manager.set_strip_keybindings(&raw.strip_keybindings) {
                 self.publish_state();
             }
+            self.strip_scripting = raw.strip_scripting();
             if let Some(strip) = &raw.strip {
                 self.manager
                     .set_focus_indicator(crate::windows::FocusIndicator::from_nick(

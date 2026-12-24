@@ -46,6 +46,11 @@ already holds stays with its holder until Settings' Replace unbinds it
 (proof:G-GSD-CUSTOM-CONFLICT). Custom shortcuts do not run on the lock
 screen (proof:G-GSD-CUSTOM-LOCK) or without gsd-media-keys, and a new
 gsd-media-keys runs every saved one (proof:G-GSD-CUSTOM-RESTART).
+The window of stock GNOME Settings 51 adds, edits, replaces and removes
+them with real keys, also across a desktop restart, in a nested packaged
+session (proof:V-STOCK-CUSTOM-SHORTCUTS). Its chord capture inhibits the
+shell's shortcuts without a prompt, as in GNOME Shell. Settings 51.0 has no
+Reset for a custom shortcut; the reset above is a plain GSettings one.
 
 | Binding | Command | Source |
 |---|---|---|
@@ -282,7 +287,7 @@ runs, without writing GNOME's keys, so it needs no restore.
 | `calculator-static` | `XF86Calculator` |  | gsd-media-keys through Tuna's grabs | proof:G-GSD-MEDIA-OWNER |
 | `control-center` | — |  | gsd-media-keys through Tuna's grabs | proof:G-GSD-MEDIA-OWNER |
 | `control-center-static` | `XF86Tools` |  | gsd-media-keys through Tuna's grabs | proof:G-GSD-MEDIA-OWNER |
-| `custom-keybindings` | — |  | gsd-media-keys (custom shortcuts above) | proof:G-GSD-CUSTOM, proof:G-GSD-CUSTOM-SETTINGS |
+| `custom-keybindings` | — |  | gsd-media-keys (custom shortcuts above) | proof:G-GSD-CUSTOM, proof:G-GSD-CUSTOM-SETTINGS, proof:V-STOCK-CUSTOM-SHORTCUTS |
 | `decrease-text-size` | — |  | gsd-media-keys through Tuna's grabs | proof:G-GSD-MEDIA-OWNER |
 | `eject` | — |  | gsd-media-keys through Tuna's grabs | proof:G-GSD-MEDIA-OWNER |
 | `eject-static` | `XF86Eject` |  | gsd-media-keys through Tuna's grabs | proof:G-GSD-MEDIA-OWNER |

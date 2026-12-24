@@ -204,6 +204,33 @@ class RowTests(unittest.TestCase):
             sound.row_control(twice, 'Music', 'slider')
 
 
+class FailureReportTests(unittest.TestCase):
+    def test_every_slider_is_listed_hidden_ones_too(self):
+        fade = {**record('slider', 'Fade', [0], showing=False), 'focused': False, 'value': 0.0}
+        lfe = {**record('slider', 'Subwoofer', [0]), 'focused': True, 'value': 39322.0}
+        self.assertEqual(sound.sliders([record('label', 'Fade', [0]), fade, lfe]), [
+            {'name': 'Fade', 'value': 0.0, 'showing': False, 'focused': False},
+            {'name': 'Subwoofer', 'value': 39322.0, 'showing': True, 'focused': True}])
+
+    def test_each_reading_is_one_line(self):
+        report = sound.failure_report({'Output Device': lambda: ['Tuna\nSpeakers'], 'sliders': lambda: []})
+        self.assertEqual(report, ["at the failure, Output Device: ['Tuna\\nSpeakers']",
+                                  'at the failure, sliders: []'])
+
+    def test_an_unreadable_part_is_named_and_hides_neither_the_rest_nor_the_error(self):
+        def gone():
+            raise ValueError('the application\nno longer exists')
+        with self.assertRaisesRegex(RuntimeError, '^the original error$'):
+            try:
+                raise RuntimeError('the original error')
+            except RuntimeError:
+                report = sound.failure_report({'sliders': gone, 'PipeWire': lambda: {'sink': 'first'}})
+                raise
+        self.assertEqual(report, [
+            "at the failure, sliders: not readable: ValueError('the application\\nno longer exists')",
+            "at the failure, PipeWire: {'sink': 'first'}"])
+
+
 def option(name, row, focused=False, checked=False, showing=True):
     return {**record('radio button', name, [0, row], showing), 'focused': focused, 'checked': checked}
 

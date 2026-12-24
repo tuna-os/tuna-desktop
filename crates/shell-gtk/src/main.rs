@@ -200,10 +200,12 @@ mod public_search_diagnostic;
 mod remote_access;
 mod removable_media;
 mod renderer;
+mod resize_popup;
 mod rfkill;
 mod run_dialog;
 mod screencast;
 mod screensaver;
+mod screenshot_request;
 mod screenshot_screens;
 mod screenshot_selection;
 mod screenshot_ui;
@@ -367,6 +369,8 @@ struct Drained {
     outputs_changed: bool,
     /// What the switch-monitor popup reads, when the compositor changed it.
     monitor_switch: Option<(bool, bool, Option<tuna_shell_control::MonitorSwitchConfig>)>,
+    /// What the resize popup shows, when it changed: `Some(None)` hides it.
+    resize_popup: Option<Option<tuna_shell_control::ResizePopup>>,
 }
 
 /// `org.tuna.shell.clipboard` as the compositor takes it: enabled, max
@@ -572,6 +576,7 @@ fn drain(
                 has_builtin,
                 current,
             } => out.monitor_switch = Some((can_switch, has_builtin, current)),
+            Handled::ResizePopup(popup) => out.resize_popup = Some(popup),
             Handled::CommandResult { id, status } => out.results.push((
                 id,
                 matches!(status, tuna_shell_control::CommandStatus::Applied),
@@ -2130,7 +2135,7 @@ fn quick_settings_popover(
         let (popover, notify) = (popover.clone(), notify.clone());
         screenshot.connect_clicked(move |_| {
             popover.popdown();
-            take_screenshot(false, notify.clone());
+            take_screenshot(false, notify.clone(), Box::new(|_| {}));
         });
     }
     {
@@ -3123,7 +3128,10 @@ fn open_settings_panel(panel: &str) {
 /// `screenshot.js` `_storeScreenshot` does — captured into a private
 /// runtime file that is read back and removed at once, never into
 /// Pictures.
-fn take_screenshot(window: bool, notify: Rc<notify::NotifyUi>) {
+///
+/// `done` is told the saved file. It is told of none, or dropped, when
+/// there is none.
+fn take_screenshot(window: bool, notify: Rc<notify::NotifyUi>, done: screenshot_request::Done) {
     glib::timeout_add_local_once(Duration::from_millis(400), move || {
         let to_disk = lockdown::read().entry_visibility().save_to_disk;
         let scratch = (!to_disk).then(|| glib::user_runtime_dir().join("tuna-screenshot-clip.png"));
@@ -3158,10 +3166,6 @@ fn take_screenshot(window: bool, notify: Rc<notify::NotifyUi>) {
                     None::<&gio::Cancellable>,
                     move |reply| match reply {
                         Ok(reply) => {
-                            let path = reply
-                                .try_child_value(1)
-                                .and_then(|v| v.get::<String>())
-                                .unwrap_or_default();
                             if let Some(scratch) = scratch {
                                 let texture = gtk::gdk::Texture::from_filename(&scratch).ok();
                                 let _ = std::fs::remove_file(&scratch);
@@ -3183,18 +3187,22 @@ fn take_screenshot(window: bool, notify: Rc<notify::NotifyUi>) {
                                 );
                                 return;
                             }
-                            let file = std::path::Path::new(&path);
+                            let Some(file) = screenshot_request::saved_file(&reply) else {
+                                eprintln!("tuna-shell-gtk: screenshot failed");
+                                return;
+                            };
                             let name = file
                                 .file_name()
                                 .map(|n| n.to_string_lossy().into_owned())
-                                .unwrap_or_else(|| path.clone());
+                                .unwrap_or_default();
                             // Gradia's hand-off when it is installed.
                             gradia::post_saved(
                                 &notify,
                                 "Screenshot captured",
                                 &name,
-                                (!path.is_empty()).then_some(file),
+                                Some(&file),
                             );
+                            done(Some(file));
                         }
                         Err(e) => eprintln!("tuna-shell-gtk: screenshot failed: {e}"),
                     },
@@ -4665,7 +4673,7 @@ fn build(app: &adw::Application) {
         let pointer_shell = shell.clone();
         screenshot_ui::ScreenshotUi::new(
             app.upcast_ref(),
-            Rc::new(move || take_screenshot(true, notify_shot.clone())),
+            Rc::new(move |done| take_screenshot(true, notify_shot.clone(), done)),
             Rc::new(
                 move |summary: &str, body: &str, file: Option<&std::path::Path>| {
                     gradia::post_saved(&notify_post, summary, body, file);
@@ -4679,6 +4687,8 @@ fn build(app: &adw::Application) {
             }),
         )
     };
+    // Apps' interactive screenshots, asked for through the portal.
+    screenshot_request::serve(&screenshot_ui);
 
     // GNOME Shell is the session's polkit agent.
     let polkit_agent = polkit::start(app.upcast_ref());
@@ -4976,8 +4986,10 @@ fn build(app: &adw::Application) {
                     }
                     Action::ShowScreenshotUi => screenshot_ui.open(),
                     Action::ShowScreenRecordingUi => screenshot_ui.open_recording(),
-                    Action::Screenshot => take_screenshot(false, notify.clone()),
-                    Action::ScreenshotWindow => take_screenshot(true, notify.clone()),
+                    Action::Screenshot => take_screenshot(false, notify.clone(), Box::new(|_| {})),
+                    Action::ScreenshotWindow => {
+                        take_screenshot(true, notify.clone(), Box::new(|_| {}))
+                    }
                     Action::NextInputSource | Action::PreviousInputSource => {
                         let accelerator = fired_accelerator.borrow().clone();
                         input_sources.binding(
@@ -5567,7 +5579,7 @@ fn build(app: &adw::Application) {
                     window_menu::Item::Screenshot => {
                         // The menu's window is the focused one.
                         let _ = control.activate_window(window);
-                        take_screenshot(true, notify.clone());
+                        take_screenshot(true, notify.clone(), Box::new(|_| {}));
                     }
                     window_menu::Item::Action(action) => {
                         let _ = control.window_action(window, action);
@@ -5627,6 +5639,9 @@ fn build(app: &adw::Application) {
             }),
         )
     };
+    // gnome-shell's resize popup: the size of an X11 terminal being resized.
+    let resize_popup_ui = resize_popup::ResizePopupUi::new(app.upcast_ref());
+    let resize_popup_generation = Cell::new(None);
     // gnome-shell's pad OSD and its org.gnome.Shell.Wacom.PadOsd service.
     let pad_osd_ui = {
         let (closed_shell, request_shell) = (shell.clone(), shell.clone());
@@ -5861,6 +5876,7 @@ fn build(app: &adw::Application) {
                     remote_access: remote_access_update,
                     outputs_changed,
                     monitor_switch: monitor_switch_state,
+                    resize_popup: resize_popup_update,
                 } = drained;
                 if outputs_changed {
                     brightness_controller.refresh_soon();
@@ -6017,6 +6033,8 @@ fn build(app: &adw::Application) {
                 }
                 // Thunderbolt devices enrol only in an unlocked session.
                 thunderbolt.sync_lock(authoritative_lock);
+                // A lock closes the screenshot UI and drops its frozen screen.
+                screenshot_ui.sync_lock(authoritative_lock);
                 // The keyring's prompts work only in an unlocked session
                 // (keyring.js `enable`/`disable` by session mode).
                 keyring_prompter.sync_lock(authoritative_lock);
@@ -6075,6 +6093,13 @@ fn build(app: &adw::Application) {
                         let entry = app_id.and_then(|id| providers::window_entry(&apps, id));
                         close_dialog::app_name(entry.map(|entry| entry.name.as_str()), app_id)
                     });
+                }
+                // A new connection replays the popup only while it shows.
+                if resize_popup_generation.replace(auth_generation) != auth_generation || locked {
+                    resize_popup_ui.set(None);
+                }
+                if let Some(popup) = resize_popup_update.filter(|_| !locked) {
+                    resize_popup_ui.set(popup.as_ref());
                 }
                 // GNOME's remote access indicators: a new connection
                 // replays the grants still active.

@@ -15,6 +15,9 @@ const PATH: &str = "/org/freedesktop/impl/portal/PermissionStore";
 const TABLE: &str = "gnome";
 const ID: &str = "shortcuts-inhibitor";
 
+/// The apps GNOME Shell allows without asking (inhibitShortcutsDialog.js).
+const APP_ALLOWLIST: [&str; 1] = ["org.gnome.Settings.desktop"];
+
 type Answer = Rc<dyn Fn(u64, bool)>;
 
 /// What the user did with the prompt.
@@ -66,6 +69,11 @@ fn stored_decision(reply: Option<&glib::Variant>, app_id: &str) -> Stored {
         Some("DENIED") => Stored::Denied,
         _ => Stored::Ask,
     }
+}
+
+/// Whether `app_id` inhibits shortcuts without a prompt or a stored verdict.
+fn always_allowed(app_id: &str) -> bool {
+    APP_ALLOWLIST.contains(&app_id)
 }
 
 /// `SetPermission(table, create, id, app, permissions)` for a verdict.
@@ -257,6 +265,10 @@ impl Consent {
             self.fade.present();
             return;
         };
+        if always_allowed(&app_id) {
+            self.respond(true, false);
+            return;
+        }
         // Both bus acquisition and calls are asynchronous and bounded;
         // missing/broken PermissionStore opens the prompt, never grants.
         let weak = Rc::downgrade(self);
@@ -437,6 +449,21 @@ mod tests {
         }
         // Another app's grant is not this app's.
         assert_eq!(stored_decision(Some(&reply), "granted"), Stored::Ask);
+    }
+
+    #[test]
+    fn settings_alone_inhibits_without_a_prompt() {
+        // inhibitShortcutsDialog.js APP_ALLOWLIST: Settings captures the
+        // chord of a keyboard shortcut.
+        assert!(always_allowed("org.gnome.Settings.desktop"));
+        for app in [
+            "org.gnome.Settings",
+            "org.gnome.settings.desktop",
+            "org.example.Vm.desktop",
+            "",
+        ] {
+            assert!(!always_allowed(app), "{app:?}");
+        }
     }
 
     #[test]

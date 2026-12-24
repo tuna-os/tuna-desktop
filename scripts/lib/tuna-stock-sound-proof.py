@@ -328,12 +328,14 @@ class Settings:
             wait_for(lambda: self.selected('Output Device') and self.selected('Input Device'),
                      f'{self.case}: the Sound panel shows no devices', 30)
         except BaseException:
+            self.explain()
             self.stop()
             raise
         return self
 
     def __exit__(self, kind, error, trace):
         if kind is not None:
+            self.explain()
             screenshot(f'{self.case}-failure')
         self.stop()
         if kind is None:
@@ -346,6 +348,20 @@ class Settings:
             self.process.wait(timeout=10)
         finally:
             self.log.close()
+
+    def explain(self):
+        """Print what the panel shows when a surround step fails (#2365)."""
+        if PHASE != 'surround':
+            return
+
+        @functools.lru_cache
+        def records():
+            # Without guard(): a changed process is no reason to say nothing.
+            return tree(self.process.pid, f'{self.case}-failure')[1]
+        for line in sound.failure_report({
+                'Output Device': lambda: labels_under(records(), only(records(), 'combo box', 'Output Device')),
+                'sliders': lambda: sound.sliders(records())}):
+            print(f'{self.case}: {line}', flush=True)
 
     def guard(self):
         if self.process.poll() is not None or bus_identity(NAME, EXE) != self.identity:
@@ -929,6 +945,16 @@ def add_surround_sink():
 
 
 def surround():
+    """The surround case, whose failure also logs the six channels."""
+    try:
+        surround_case()
+    except Exception:
+        for line in sound.failure_report({'PipeWire': surround_reading}):
+            print(f'surround: {line}', flush=True)
+        raise
+
+
+def surround_case():
     """Fade and Subwoofer show for a six-channel output only, and each moves
     only its own channels."""
     baseline = add_surround_sink()
