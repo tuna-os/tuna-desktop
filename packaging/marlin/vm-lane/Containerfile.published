@@ -43,6 +43,8 @@ COPY packaging/marlin/vm-lane/tuna-vm-desktop-gates /usr/libexec/tuna-vm-desktop
 COPY packaging/marlin/vm-lane/tuna-vm-wm-gates /usr/libexec/tuna-vm-wm-gates
 COPY packaging/marlin/vm-lane/tuna-vm-input-aids /usr/libexec/tuna-vm-input-aids
 COPY scripts/lib/tuna-tray-item-stub.py /usr/libexec/tuna-tray-item-stub
+# V-TOUCHPAD-SWIPE's emulated clickpad (drm-smoke's too); it needs python-evdev.
+COPY scripts/lib/tuna-uinput-touchpad.py /usr/libexec/tuna-uinput-touchpad.py
 COPY packaging/marlin/vm-lane/tuna-vm-orca-token /usr/lib/systemd/user-environment-generators/90-tuna-vm-orca-token
 COPY packaging/marlin/vm-lane/tuna-vm-gdm.tmpfiles /usr/lib/tmpfiles.d/tuna-vm-lane.conf
 COPY packaging/marlin/vm-lane/journald.conf /usr/lib/systemd/journald.conf.d/90-tuna-vm-lane.conf
@@ -84,7 +86,7 @@ RUN --mount=type=bind,source=packaging/marlin/vm-lane/tuna-vm-published-pacman,t
          "$@" > /usr/share/tuna-vm/shipped-payload.sha256 \
     && test "$(readlink -f /etc/systemd/system/display-manager.service)" = /usr/lib/systemd/system/gdm.service \
     && ! grep -Eiq '^[[:space:]]*(AutomaticLoginEnable|TimedLoginEnable)[[:space:]]*=[[:space:]]*(true|yes|y|1)[[:space:]]*$' /etc/gdm/custom.conf \
-    && bash /run/tuna-vm-published-pacman qemu-guest-agent python python-gobject grim wtype wayland-utils gnome-disk-utility gnome-system-monitor libnotify \
+    && bash /run/tuna-vm-published-pacman qemu-guest-agent python python-gobject python-evdev grim wtype wayland-utils gnome-disk-utility gnome-system-monitor libnotify \
     && useradd -M -d /home/tuna-test -s /bin/bash -U tuna-test \
     && echo 'tuna-test:tuna' | chpasswd \
     && chmod 0755 /usr/libexec/tuna-vm-lifecycle /usr/libexec/tuna-vm-input /usr/libexec/tuna-vm-shell-focus \

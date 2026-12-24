@@ -8,10 +8,17 @@
 # org.gnome.Shell for gnome-settings-daemon: a caller outside GNOME's
 # allowlist is refused; the media-keys daemon's grab takes the key away
 # from apps, fires AcceleratorActivated, and its ShowOSD shows the OSD.
-if gdbus call --session --dest org.gnome.Shell --object-path /org/gnome/Shell \
-    --method org.gnome.Shell.GrabAccelerator "<Super>F9" 1 0 >/dev/null 2>&1; then
-    fail G-ACCEL "a caller outside the allowlist grabbed an accelerator"
-fi
+accel_refused() { # accel_refused METHOD ARG...: an unlisted call gets AccessDenied
+    accel_method="$1"
+    shift
+    reply="$(gdbus call --session --dest org.gnome.Shell --object-path /org/gnome/Shell \
+        --method "org.gnome.Shell.$accel_method" "$@" 2>&1)" &&
+        fail G-ACCEL "a caller outside the allowlist was let into $accel_method: $reply"
+    case "$reply" in *AccessDenied*) ;; *) fail G-ACCEL "unexpected $accel_method denial: $reply" ;; esac
+}
+accel_refused GrabAccelerator "<Super>F9" 1 0
+accel_refused ShowOSD "{'label': <'unlisted'>}"
+accel_refused ShowApplications
 ACCEL_MARKER="$ARTIFACTS/accel-marker"
 rm -f "$ACCEL_MARKER"
 "$PY" "$ROOT/scripts/lib/tuna-accel-probe.py" "$ACCEL_MARKER" >"$ARTIFACTS/accel.log" 2>&1 &

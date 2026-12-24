@@ -1797,6 +1797,148 @@ class WaylandZeroGate(unittest.TestCase):
                 self.assertFalse(self.records(displays)[0])
 
 
+class WaylandInfoGate(unittest.TestCase):
+    """V-WAYLAND-INFO (#588): the installed login session's globals against the
+    native Marlin GNOME 51 list. The good capture is GNOME's own from that
+    session, used as wayland-info text to parse; it is no Tuna Desktop capture."""
+
+    GNOME = (Path(__file__).resolve().parents[2]
+             / "tests/protocols/marlin-gnome-wayland-info.txt").read_text(encoding="utf-8")
+
+    def gate(self, reply):
+        """Record the gate for one guest reply; (ok, detail, artifact names)."""
+        records, calls = [], []
+
+        def run(action, *_, **__):
+            calls.append(action)
+            if isinstance(reply, Exception):
+                raise reply
+            return reply
+        with tempfile.TemporaryDirectory() as out:
+            lane.record_wayland_info(SimpleNamespace(run=run), out, lambda *row: records.append(row))
+            self.files = {path.name: path.read_text() for path in Path(out).iterdir()}
+        self.assertEqual(calls, ["wayland-info"])
+        self.assertEqual([row[0] for row in records], ["V-WAYLAND-INFO"])
+        self.assertNotIn("\n", records[0][2])
+        return records[0][1:]
+
+    def reply(self, text=None, **changes):
+        return {"socket": "wayland-0", "exit": 0, "truncated": False, "interfaces_only": False,
+                "text": self.GNOME if text is None else text, **changes}
+
+    def without(self, interface):
+        text = re.sub(rf"(?m)^interface: '{interface}'.*\n", "", self.GNOME)
+        self.assertNotEqual(text, self.GNOME)
+        return text
+
+    def test_a_capture_at_gnomes_versions_passes_and_is_kept(self):
+        ok, detail = self.gate(self.reply())
+        self.assertTrue(ok, detail)
+        self.assertEqual(self.files["wayland-info.txt"], self.GNOME)
+        self.assertRegex(self.files["wayland-info-marlin-compare.txt"], r"wp_drm_lease_device_v1 .* ok\n")
+
+    def test_interface_lines_alone_are_enough(self):
+        text = "".join(line for line in self.GNOME.splitlines(True) if line.startswith("interface:"))
+        ok, detail = self.gate(self.reply(text, interfaces_only=True))
+        self.assertTrue(ok, detail)
+
+    def test_a_missing_global_fails(self):
+        ok, detail = self.gate(self.reply(self.without("xdg_activation_v1")))
+        self.assertFalse(ok)
+        self.assertIn("xdg_activation_v1: missing", detail)
+
+    def test_an_older_global_fails(self):
+        text = re.sub(r"('xdg_wm_base',\s+version:\s+)7", r"\g<1>6", self.GNOME)
+        ok, detail = self.gate(self.reply(text))
+        self.assertFalse(ok)
+        self.assertIn("xdg_wm_base: v6, need v7", detail)
+
+    def test_the_native_session_must_offer_drm_lease(self):
+        ok, detail = self.gate(self.reply(self.without("wp_drm_lease_device_v1")))
+        self.assertFalse(ok)
+        self.assertIn("wp_drm_lease_device_v1: missing", detail)
+
+    def test_a_probe_without_a_complete_capture_fails(self):
+        for reply in (RuntimeError("guest lifecycle wayland-info failed (exit=1)"),
+                      TimeoutError("absolute guest-agent deadline"),
+                      self.reply(exit=1), self.reply(exit=137), self.reply(exit=-1, text=""),
+                      self.reply(text=""), self.reply(text="no globals here\n"),
+                      self.reply(truncated=True), {}, None):
+            with self.subTest(reply=str(reply)[:60]):
+                self.assertFalse(self.gate(reply)[0])
+
+    def test_a_session_that_never_came_up_cannot_omit_the_gate(self):
+        for extra, expected in (([], False), (["--published"], None)):
+            with self.subTest(extra=extra), tempfile.TemporaryDirectory() as out, \
+                    patch.object(sys, "argv", ["tuna-vm-lane", "--disk", "original.raw", "--out", out, *extra]), \
+                    patch.object(lane, "boot", return_value=(unittest.mock.Mock(), "qmp", "serial", True, "qga")), \
+                    patch.object(lane.baseline, "Qmp"), \
+                    patch.object(lane, "gdm_login", return_value=False), \
+                    patch.object(lane, "read_text", return_value=""), \
+                    patch.object(lane.subprocess, "run", return_value=SimpleNamespace(stdout="QEMU test\n")), \
+                    patch("sys.stderr", io.StringIO()):
+                with self.assertRaises(SystemExit):
+                    lane.main()
+                assertions = json.loads((Path(out) / "manifest.json").read_text())["assertions"]
+                self.assertEqual(assertions.get("V-WAYLAND-INFO", {}).get("pass"), expected)
+
+
+class GuestWaylandInfo(unittest.TestCase):
+    """The guest's half: the real wayland-info, as the owner, on the login
+    compositor's own socket, bounded, with an incomplete capture marked."""
+
+    LINE = "interface: 'wl_shm', version:  2, name:  2\n"
+
+    def probe(self, stdout=None, returncode=0, error=None):
+        source = Path(__file__).resolve().parents[2] / "packaging/marlin/vm-lane/tuna-vm-lifecycle"
+        nodes = [node for node in ast.parse(source.read_text()).body
+                 if (isinstance(node, ast.FunctionDef) and node.name == "wayland_info")
+                 or (isinstance(node, ast.Assign) and node.targets[0].id == "WAYLAND_INFO_LIMIT")]
+        self.commands = []
+
+        def run(command, **options):
+            self.commands.append(command)
+            self.assertGreater(options["timeout"], 0)
+            if error:
+                raise error
+            return SimpleNamespace(returncode=returncode, stdout=stdout)
+        scope = {"subprocess": SimpleNamespace(run=run, PIPE=-1, DEVNULL=-3,
+                                               TimeoutExpired=subprocess.TimeoutExpired),
+                 "OWNER": SimpleNamespace(pw_name="tuna-test"), "RUNTIME": "/run/user/1000",
+                 "COMPOSITOR": "tuna-compositor", "session_display": {7: "wayland-0"}.__getitem__,
+                 "inventory": lambda: {"processes": [{"pid": 5, "executable": "tuna-shell-gtk"},
+                                                     {"pid": 7, "executable": "tuna-compositor"}]}}
+        exec(compile(ast.Module(body=nodes, type_ignores=[]), str(source), "exec"), scope)
+        self.limit = scope["WAYLAND_INFO_LIMIT"]
+        return scope["wayland_info"]()
+
+    def test_it_runs_as_the_owner_on_the_compositors_socket(self):
+        text = self.LINE + "\tformats (fourcc):\n"
+        self.assertEqual(self.probe(text.encode()), {"socket": "wayland-0", "exit": 0, "truncated": False,
+                                                     "interfaces_only": False, "text": text})
+        command, = self.commands
+        self.assertEqual(command[:3], ["runuser", "-u", "tuna-test"])
+        self.assertIn("XDG_RUNTIME_DIR=/run/user/1000", command)
+        self.assertIn("WAYLAND_DISPLAY=wayland-0", command)
+        self.assertEqual(command[-1], "wayland-info")
+
+    def test_a_large_capture_keeps_only_its_interface_lines(self):
+        self.probe(b"")
+        result = self.probe(self.LINE.encode() + b"\tmode\n" * self.limit)
+        self.assertEqual((result["text"], result["interfaces_only"], result["truncated"]),
+                         (self.LINE, True, False))
+        result = self.probe(self.LINE.encode() * self.limit)
+        self.assertTrue(result["truncated"])
+        self.assertLessEqual(len(result["text"]), self.limit)
+
+    def test_incomplete_captures_are_marked(self):
+        self.assertTrue(self.probe(b"")["truncated"])
+        self.assertTrue(self.probe(self.LINE.encode()[:-1])["truncated"])
+        self.assertEqual(self.probe(self.LINE.encode(), returncode=137)["exit"], 137)
+        timed_out = self.probe(error=subprocess.TimeoutExpired("wayland-info", 7))
+        self.assertEqual((timed_out["exit"], timed_out["truncated"]), (-1, True))
+
+
 COLOUR_HELPER = Path(__file__).resolve().parents[2] / "packaging/marlin/vm-lane/tuna-vm-colour"
 
 
