@@ -134,7 +134,7 @@ class FinalizationTests(unittest.TestCase):
     def test_actual_wrapper_preserves_primary_nonzero_status(self):
         for name in ('run.sh', 'settings-run.sh', 'global-shortcuts-run.sh',
                      'backgrounds-run.sh', 'slideshow-run.sh', 'svg-run.sh', 'sound-run.sh',
-                     'screen-reader-run.sh', 'gnome52-screencast-run.sh'):
+                     'screen-reader-run.sh', 'custom-shortcuts-run.sh', 'gnome52-screencast-run.sh'):
             wrapper = (Path(__file__).parents[2] / 'tests/portal-reference' / name).read_text()
             start = wrapper.index('finalization=0')
             tail = wrapper[start:wrapper.index('fi\n', start)]
@@ -161,7 +161,7 @@ class FinalizationTests(unittest.TestCase):
 
 class FixtureRetirementTests(unittest.TestCase):
     FIXTURES = ('run.sh', 'backgrounds-run.sh', 'slideshow-run.sh', 'svg-run.sh', 'sound-run.sh',
-                'screen-reader-run.sh', 'gnome52-screencast-run.sh')
+                'screen-reader-run.sh', 'custom-shortcuts-run.sh', 'gnome52-screencast-run.sh')
     ROOT = Path(__file__).parents[2]
 
     def start_child(self, body):
@@ -496,6 +496,7 @@ class StageReportTests(unittest.TestCase):
               ('stock-svg', 'stock-svg', 'svg-run.sh'),
               ('stock-sound', 'stock-sound', 'sound-run.sh'),
               ('stock-screen-reader', 'stock-screen-reader', 'screen-reader-run.sh'),
+              ('stock-custom-shortcuts', 'stock-custom-shortcuts', 'custom-shortcuts-run.sh'),
               ('gnome52-screencast', 'gnome52-screencast', 'gnome52-screencast-run.sh')]
     # Records each run, then writes ten logs and fails in the chosen script.
     # The newest log has no final newline; an empty and a nested log are noise.

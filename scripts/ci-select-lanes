@@ -255,6 +255,10 @@ CODE_OWNED = [
     # Screen Reader switch of stock Settings.
     ("crates/compositor/src/orca.rs", ["portal-security"]),
     ("scripts/lib/tuna-stock-screen-reader-proof.py", ["portal-security"]),
+    # V-STOCK-CUSTOM-SHORTCUTS (#346): stock Settings inhibits the shell's
+    # shortcuts while it reads a chord.
+    ("crates/shell-gtk/src/shortcut_consent.rs", ["portal-security"]),
+    ("scripts/lib/tuna-stock-custom-shortcuts-proof.py", ["portal-security"]),
     ("crates/compositor/src/mutter/*", ["hotplug"]),
     ("crates/compositor/src/runtime/display.rs", ["hotplug"]),
     ("crates/shell-gtk/src/lock.rs", ["hotplug"]),
