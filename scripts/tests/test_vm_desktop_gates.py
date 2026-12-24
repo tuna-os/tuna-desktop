@@ -1819,7 +1819,7 @@ class MultiOutput(unittest.TestCase):
                                           "V-INTROSPECT-SANDBOX", "V-INTROSPECT-TRANSIENT",
                                           "V-INTROSPECT-PICK", "V-INTROSPECT-X11",
                                           "V-SERVICE-BOUNDARY", "V-PICKER-FLATPAK",
-                                          "V-PICKER-TEARDOWN", "V-CAPTURE-LOCK",
+                                          "V-PICKER-TEARDOWN", "V-CAPTURE-LOCK", "V-WORKSPACES-SETTINGS",
                                           "V-REMOTE-LOCK",
                                           "V-GLOBAL-SHORTCUTS",
                                           "V-SWITCH-MONITOR", "V-SCALE-MIXED", "V-BACKGROUND-OUTPUTS",
