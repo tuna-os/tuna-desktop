@@ -1,0 +1,215 @@
+#!/usr/bin/python3
+"""Distil a GNOME 51 lock-curtain capture into tests/gnome-reference/shield-motion-reference.json.
+
+Usage: tuna-shield-motion-reference [--capture DIR] [--out FILE] [--publish]
+
+DIR is the output of `scripts/tuna-gnome-reference --shield-motion`
+(shield-motion.json, its frames and image.txt; default
+target/gnome-reference-shield-motion). For the screen transition and the lock
+curtain coming down and lifting the reference keeps the transition's duration,
+delay and easing mode, and what GNOME drew at each time. A capture that failed,
+is not from GNOME Shell 51, lacks a family, time, frame or finite value, or does
+not start, move and end as such a transition must is rejected, so a partial
+capture cannot become the measured reference. Values are never compared with
+Tuna Desktop's: finding such differences is the purpose. A transition may take
+any time its samples cover.
+
+--publish also prints the reference as one compact JSON line, the last line of
+stdout, prefixed SHIELD-MOTION-REFERENCE; in GitHub Actions it adds a notice
+and the step summary. A reference too long for one notice is split into a
+notice for the identity and one for each family. A rejected capture still
+fails, after its raw measurements are printed on a line prefixed
+SHIELD-MOTION-RAW, and emits no notice.
+"""
+import argparse
+import hashlib
+import json
+import math
+import os
+import re
+import sys
+from pathlib import Path
+
+root = Path(__file__).resolve().parent.parent
+SCRIPT = root / "tests/gnome-reference/shield-motion.js"
+# What the reference keeps of every actor, with each field's number of values.
+DRAWN = {"opacity": 1, "translation": 2, "position": 2, "size": 2, "scale": 2}
+# Family: its sample times, its actor, the property GNOME must animate, and
+# whether that starts or ends at 0 (a curtain that is down is not translated).
+FAMILIES = {
+    "screen-transition": ([0, 250, 375, 500, 625, 750], "screen", "opacity", "end"),
+    "curtain-lower": ([0, 62, 125, 187, 250], "curtain", "translation-y", "end"),
+    "curtain-lift": ([0, 62, 125, 187, 250, 300], "curtain", "translation-y", "start"),
+}
+NOTICE_LIMIT = 4096  # GitHub cuts a longer notice
+TITLE = "GNOME 51 lock curtain and screen transition"
+
+
+def fail(message):
+    raise SystemExit(f"tuna-shield-motion-reference: {message}")
+
+
+def finite(where, name, value):
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
+        fail(f"{where}: {name} is {value}, not a finite number")
+    return value
+
+
+def field(where, record, name, count=1):
+    value = record.get(name)
+    if count == 1:
+        return finite(where, name, value)
+    if not isinstance(value, list) or len(value) != count:
+        fail(f"{where}: {name} is {value}, expected {count} numbers")
+    return [finite(where, name, v) for v in value]
+
+
+def distil_transitions(name, family, actor, wanted, end):
+    kept = []
+    for t in family["transitions"]:
+        where = f"{name} {t.get('actor')} {t.get('property')}"
+        times = {key: field(where, t, key) for key in ("duration_ms", "delay_ms")}
+        if times["duration_ms"] <= 0 or times["delay_ms"] < 0:
+            fail(f"{where}: implausible timing {times}")
+        if sum(times.values()) > end:
+            fail(f"{where}: runs until {sum(times.values())} ms, after the last sample at {end} ms")
+        if not isinstance(t.get("mode"), str) or not t["mode"]:
+            fail(f"{where}: missing the easing mode")
+        kept.append({"actor": t["actor"], "property": t["property"], **times, "mode": t["mode"]})
+    started = [(t["actor"], t["property"]) for t in kept].count((actor, wanted))
+    if started != 1:
+        fail(f"{name}: GNOME started {started} {actor} {wanted} transitions, expected 1")
+    return kept
+
+
+def distil_samples(name, family, delays, actor, directory):
+    times = [s.get("t_ms") for s in family["samples"]]
+    if times != delays:
+        fail(f"{name}: sampled at {times} ms, expected {delays}")
+    kept = []
+    for s in family["samples"]:
+        path = directory / s["png"]
+        if not path.is_file() or not path.stat().st_size:
+            fail(f"{name}: frame {s['png']} is missing")
+        where = f"{name} {actor} at {s['t_ms']} ms"
+        if actor not in s["actors"]:
+            fail(f"{where}: not recorded")
+        values = {f: field(where, s["actors"][actor], f, count) for f, count in DRAWN.items()}
+        if not 0 <= values["opacity"] <= 255:
+            fail(f"{where}: opacity is outside 0 to 255: {values['opacity']}")
+        if min(values["size"] + values["scale"]) <= 0:
+            fail(f"{where}: nothing is drawn: size {values['size']}, scale {values['scale']}")
+        kept.append({"t_ms": s["t_ms"], actor: values})
+    return kept
+
+
+def check_moves(name, samples, actor, prop, zero):
+    """The property goes to or from 0, through values between its two ends."""
+    drawn = [s[actor] for s in samples]
+    values = [d["opacity"] if prop == "opacity" else d["translation"][1] for d in drawn]
+    if values[0] == values[-1]:
+        fail(f"{name}: {actor} {prop} does not change: {values}")
+    if values[0 if zero == "start" else -1] != 0:
+        fail(f"{name}: {actor} {prop} does not {zero} at 0: {values}")
+    if all(v in (values[0], values[-1]) for v in values):
+        fail(f"{name}: {actor} {prop} only jumps: {values}")
+
+
+def distil_family(name, family, directory):
+    if family.get("error"):
+        fail(f"{name}: {family['error']}")
+    delays, actor, prop, zero = FAMILIES[name]
+    transitions = distil_transitions(name, family, actor, prop, delays[-1])
+    samples = distil_samples(name, family, delays, actor, directory)
+    check_moves(name, samples, actor, prop, zero)
+    return {"trigger": family["trigger"], "transitions": transitions, "samples": samples}
+
+
+def distil(capture, image, directory):
+    if capture.get("error"):
+        fail(f"capture failed in {capture.get('stage')}: {capture['error']}")
+    for name in ("gnome_shell", "monitor", "families"):
+        if capture.get(name) is None:
+            fail(f"capture is missing {name}")
+    if not re.match(r"51(\.|$)", str(capture["gnome_shell"])):
+        fail(f"captured on GNOME Shell {capture['gnome_shell']}, expected 51")
+    if not re.fullmatch(r"\d+x\d+", capture["monitor"]):
+        fail(f"monitor is {capture['monitor']}, expected WIDTHxHEIGHT")
+    identity = image.split()
+    if len(identity) < 2 or identity[0] != "image":
+        fail("image.txt has no image identity")
+    if set(capture["families"]) != set(FAMILIES):
+        fail(f"families are {list(capture['families'])}, expected {list(FAMILIES)}")
+    return rounded({
+        "gnome": {
+            "gnome_shell": capture["gnome_shell"],
+            "monitor": capture["monitor"],
+            "image": identity,
+            "shield_motion_js_sha256": hashlib.sha256(SCRIPT.read_bytes()).hexdigest(),
+            "source": "https://gitlab.gnome.org/GNOME/gnome-shell/-/tree/51.0/js/ui",
+        },
+        "families": {name: distil_family(name, capture["families"][name], directory) for name in FAMILIES},
+    })
+
+
+def rounded(value):
+    if isinstance(value, float):
+        return round(value, 5)
+    if isinstance(value, list):
+        return [rounded(v) for v in value]
+    if isinstance(value, dict):
+        return {k: rounded(v) for k, v in value.items()}
+    return value
+
+
+def compact(value):
+    return json.dumps(value, separators=(",", ":"))
+
+
+def escaped(value):
+    return compact(value).replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
+
+
+def publish(reference):
+    if os.environ.get("GITHUB_ACTIONS") == "true":
+        notices = [(TITLE, reference)]
+        if len(escaped(reference)) > NOTICE_LIMIT:
+            notices = [(TITLE, {"gnome": reference["gnome"]}),
+                       *((f"{TITLE}: {name}", family) for name, family in reference["families"].items())]
+        for title, value in notices:
+            print(f"::notice title={title}::{escaped(value)}")
+    summary = os.environ.get("GITHUB_STEP_SUMMARY")
+    if summary:
+        with open(summary, "a") as f:
+            f.write(f"### {TITLE}\n\n```json\n{json.dumps(reference, indent=1)}\n```\n")
+    print(f"SHIELD-MOTION-REFERENCE {compact(reference)}")
+
+
+def main(argv):
+    p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    p.add_argument("--capture", type=Path, default=root / "target/gnome-reference-shield-motion")
+    p.add_argument("--out", type=Path, default=root / "tests/gnome-reference/shield-motion-reference.json")
+    p.add_argument("--publish", action="store_true",
+                   help="print the reference, or a rejected capture's raw measurements, for the job log")
+    a = p.parse_args(argv)
+    try:
+        capture = json.loads((a.capture / "shield-motion.json").read_text())
+        image = (a.capture / "image.txt").read_text()
+    except (OSError, ValueError) as e:
+        fail(f"cannot read the capture in {a.capture}: {e}")
+    try:
+        reference = distil(capture, image, a.capture)
+    except (SystemExit, AttributeError, KeyError, TypeError) as e:
+        if a.publish:
+            print(f"SHIELD-MOTION-RAW {compact(capture)}", flush=True)
+        if isinstance(e, SystemExit):
+            raise
+        fail(f"capture is malformed: {e!r}")
+    a.out.parent.mkdir(parents=True, exist_ok=True)
+    a.out.write_text(json.dumps(reference, indent=1) + "\n")
+    print(f"tuna-shield-motion-reference: GNOME {capture['gnome_shell']} lock curtain and screen transition -> {a.out}")
+    if a.publish:
+        publish(reference)
+
+
+main(sys.argv[1:])
