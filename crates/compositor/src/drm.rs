@@ -525,6 +525,13 @@ fn is_ten_bit(format: Fourcc) -> bool {
     )
 }
 
+/// HDR-capable outputs scan out ten bits unless `TUNA_SDR_SCANOUT=1` asks for
+/// eight, which gives up HDR. Intel's framebuffer compression does not take
+/// the ten-bit format, so this is how its cost in power is measured.
+fn prefers_ten_bit(hdr_capable: bool, sdr_scanout: Option<&std::ffi::OsStr>) -> bool {
+    hdr_capable && sdr_scanout.is_none_or(|value| value != "1")
+}
+
 /// A candidate is usable only after allocation, KMS testing and renderer
 /// binding succeed. The factory drops a failed candidate before retrying, so
 /// its DRM surface releases the CRTC/plane claim before the SDR replacement.
@@ -704,7 +711,10 @@ fn discover_output(
     };
     let edid = color::connector_edid(drm, handle);
     let mut connector_color = color::ConnectorColor::discover(drm, handle, edid.as_deref());
-    let prefer_ten_bit = connector_color.caps.supports_bt2100();
+    let prefer_ten_bit = prefers_ten_bit(
+        connector_color.caps.supports_bt2100(),
+        std::env::var_os("TUNA_SDR_SCANOUT").as_deref(),
+    );
     let mut surface = create_scanout_surface(
         drm,
         gbm,
@@ -3347,6 +3357,15 @@ mod tests {
         let left = clamp_to_outputs((-50.0, 10.0).into(), &outputs);
         assert_eq!(left, (0.0, 10.0).into());
     }
+    #[test]
+    fn sdr_scanout_opts_out_of_ten_bits_only_when_exactly_one() {
+        use std::ffi::OsStr;
+        assert!(prefers_ten_bit(true, None));
+        assert!(prefers_ten_bit(true, Some(OsStr::new("0"))));
+        assert!(!prefers_ten_bit(true, Some(OsStr::new("1"))));
+        assert!(!prefers_ten_bit(false, None));
+    }
+
     #[test]
     fn unusable_ten_bit_candidate_is_released_before_sdr_replacement() {
         use std::cell::Cell;

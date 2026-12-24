@@ -73,7 +73,7 @@ optdepends=(
     'geoclue: location services (the shell agent; tuna-geoclue-agent-policy image hook)'
     'gdm: the Tuna login screen (tuna-greeter, on GDM 49 or later)'
     'python-gobject: portal screenshots from the tuna-desktop agent skill'
-    'python-nautilus: Files menu of the Tailscale extension (Send to Tailscale Device, Share on Tailnet)'
+    'python-nautilus: Files menu of the Tailscale extension (Send to Tailscale Device, Share on Tailnet) and cloud file actions (Open in Browser, Copy Link, Version History)'
 )
 options=('!lto' '!debug')
 backup=('etc/pam.d/tuna-lock' 'etc/pam.d/tuna-lock-fingerprint' 'etc/pam.d/tuna-lock-smartcard' 'etc/pam.d/roost-lock')  # tuna-rename: keep
@@ -173,6 +173,10 @@ package() {
         "$pkgdir/usr/share/applications/org.tuna.Extensions.desktop"
     install -Dm0644 "$root/share/gnome-shell/search-providers/org.tuna.Extensions.search-provider.ini" \
         "$pkgdir/usr/share/gnome-shell/search-providers/org.tuna.Extensions.search-provider.ini"
+    install -Dm0644 "$root/share/applications/org.tuna.CloudDrive.desktop" \
+        "$pkgdir/usr/share/applications/org.tuna.CloudDrive.desktop"
+    install -Dm0644 "$root/share/gnome-shell/search-providers/org.tuna.CloudDrive.search-provider.ini" \
+        "$pkgdir/usr/share/gnome-shell/search-providers/org.tuna.CloudDrive.search-provider.ini"
     install -Dm0644 "$root/share/dbus-1/services/org.tuna.Extensions.service" \
         "$pkgdir/usr/share/dbus-1/services/org.tuna.Extensions.service"
     # Extension ports (docs/extension-ports.md): one binary and manifest
@@ -203,6 +207,11 @@ package() {
     # nautilus-python where it is installed and inert while the extension is off.
     install -Dm0644 "$root/share/nautilus-python/extensions/tuna-tailscale.py" \
         "$pkgdir/usr/share/nautilus-python/extensions/tuna-tailscale.py"
+    # The cloud drive's Files menu (Open in Browser, Copy Link, Version
+    # History; docs/adr/0020-cloud-drive-service.md), inert while the service
+    # is not running.
+    install -Dm0644 "$root/share/nautilus-python/extensions/tuna-clouddrive.py" \
+        "$pkgdir/usr/share/nautilus-python/extensions/tuna-clouddrive.py"
     # Listing pictures the manifests name (docs/extensions.md, "Screenshots").
     install -d "$pkgdir/usr/share/tuna/extensions/screenshots"
     cp -a "$root/share/tuna/extensions/screenshots/." "$pkgdir/usr/share/tuna/extensions/screenshots/"

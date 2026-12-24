@@ -222,9 +222,8 @@ pub enum ToLoop {
         stream_id: u64,
         grant: Arc<AtomicBool>,
         target: CastTarget,
-        /// The request's `cursor-mode` was embedded: the frames carry the
-        /// pointer image.
-        embed_cursor: bool,
+        /// The request's `cursor-mode`.
+        cursor_mode: crate::screencast::CursorMode,
         /// The monitor a `RecordMonitor` stream was created for, as
         /// Mutter's MetaStreamMonitor holds its MetaMonitor.
         monitor: Option<OutputSnapshot>,
@@ -1114,8 +1113,7 @@ struct Stream {
     /// Recorded with `is-recording` (mutter's
     /// `META_SCREEN_CAST_FLAG_IS_RECORDING`).
     recording: bool,
-    /// `cursor-mode` was [`CURSOR_MODE_EMBEDDED`].
-    embed_cursor: bool,
+    cursor_mode: crate::screencast::CursorMode,
     /// Mutter's `meta_stream_is_started`.
     started: Arc<AtomicBool>,
     owner: String,
@@ -1153,10 +1151,6 @@ fn session_owner(
         ))
     }
 }
-
-/// Mutter's `MetaScreenCastCursorMode`: hidden (the default), drawn into
-/// the frames, or sent as stream metadata.
-pub(crate) const CURSOR_MODE_EMBEDDED: u32 = 1;
 
 #[derive(Debug, DeserializeDict, Type)]
 #[zbus(signature = "dict")]
@@ -1480,7 +1474,7 @@ impl Session {
         recording: bool,
         cursor_mode: Option<u32>,
     ) -> fdo::Result<OwnedObjectPath> {
-        let embed_cursor = cursor_mode == Some(CURSOR_MODE_EMBEDDED);
+        let cursor_mode = crate::screencast::CursorMode::from_request(cursor_mode);
         if self
             .streams
             .lock()
@@ -1498,7 +1492,7 @@ impl Session {
             id,
             source,
             recording,
-            embed_cursor,
+            cursor_mode,
             started: Arc::new(AtomicBool::new(false)),
             owner: self.owner.clone(),
             authority: self.authority.clone(),
@@ -1611,7 +1605,7 @@ impl Stream {
                 stream_id: self.id,
                 grant: self.stopped.clone(),
                 target: self.source.target(),
-                embed_cursor: self.embed_cursor,
+                cursor_mode: self.cursor_mode,
                 monitor: match &self.source {
                     StreamSource::Monitor(output, _) => Some(output.clone()),
                     StreamSource::Window(_) | StreamSource::Area(..) => None,

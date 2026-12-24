@@ -1331,6 +1331,7 @@ class FakePowerGuest(FakeEndSessionGuest):
         self.privacy = {"disable-camera": "false", "disable-microphone": "false",
                         "old-files-age": "uint32 30", "remove-old-trash-files": "false"}
         self.zone = "Etc/UTC"
+        self.multitasking = {"num-workspaces": "4", "dynamic-workspaces": "true", "workspaces-only-on-primary": "true"}
         self.focus_keys = dict(FOCUS_ORIGINAL)
         self.focus_reads = 0
         self.focus_probe_down = False
@@ -1458,6 +1459,20 @@ class FakePowerGuest(FakeEndSessionGuest):
             return {"boot_id": f"boot-{self.boot}", "timezone": self.zone, "local_rtc": "no",
                     "localtime_link": f"../usr/share/zoneinfo/{self.zone}", "epoch": epoch, "panel_error": None,
                     "labels": ["Oct 11  20:40" if self.zone == "Pacific/Auckland" else "Oct 11  07:40"]}
+        if action == "wm-multitasking":
+            assert self.logged_in, "the Multitasking keys belong to a session"
+            if self.fault == "multitasking-probe-hangs":
+                self.poisoned = True
+                raise TimeoutError("multitasking probe")
+            if arguments[0] == "set":
+                self.multitasking[arguments[1]] = arguments[2]
+                return {}
+            dynamic = self.multitasking["dynamic-workspaces"] == "true"
+            count = int(self.multitasking["num-workspaces"])
+            return {"boot_id": f"boot-{self.boot}", "scene": {
+                "workspaces": list(range(2 if dynamic else count)), "active_workspace": 0,
+                "multitasking": {"dynamic_workspaces": dynamic, "num_workspaces": count,
+                                 "workspaces_only_on_primary": self.multitasking["workspaces-only-on-primary"] == "true"}}}
         if action.startswith("wm-focus-"):
             return self.focus_probe(action, *arguments)
         return super().run(action, *arguments)
@@ -1624,7 +1639,7 @@ class ConfirmedPowerGates(unittest.TestCase):
             focus = json.loads(Path(out, "lifecycle", "focus-persist.json").read_text())
         guest.focus_report = focus
         self.assertEqual(set(recorded), {*lane.CONFIRMED_POWER_GATES, "V-PRIVACY-PERSIST", "V-DATETIME-PERSIST",
-                                         "V-FOCUS-PERSIST", "V-BACKGROUND-PERSIST",
+                                         "V-WORKSPACES-PERSIST", "V-FOCUS-PERSIST", "V-BACKGROUND-PERSIST",
                                          "V-CUSTOM-SHORTCUTS", "V-NUMLOCK-PERSIST"})
         return guest, recorded, evidence
 
@@ -1683,6 +1698,14 @@ class ConfirmedPowerGates(unittest.TestCase):
                 self.assertIn("boot-2 -> boot-3", recorded["V-DATETIME-PERSIST"][1])
                 self.assertEqual(guest.zone, "Etc/UTC")
 
+    def test_multitasking_settings_are_read_back_after_the_restart_and_restored(self):
+        """#337: on the source-built and the published image."""
+        for published in (False, True):
+            with self.subTest(published=published):
+                guest, recorded, _ = self.drive(published=published)
+                self.assertTrue(recorded["V-WORKSPACES-PERSIST"][0], recorded)
+                self.assertIn("boot-2 -> boot-3", recorded["V-WORKSPACES-PERSIST"][1])
+                self.assertEqual(guest.multitasking, FakePowerGuest(None).multitasking)
     def test_the_focus_policy_is_read_back_after_the_restart_and_restored(self):
         """#347: on the source-built and the published image, also when the
         new session publishes its state, then the policy, a little late."""
@@ -1778,7 +1801,8 @@ class ConfirmedPowerGates(unittest.TestCase):
     def test_a_hanging_persistence_probe_costs_no_other_gate_its_verdict(self):
         """Its poisoned connection is replaced before the next probe."""
         for fault, failed in (("privacy-probe-hangs", "V-PRIVACY-PERSIST"),
-                              ("datetime-probe-hangs", "V-DATETIME-PERSIST")):
+                              ("datetime-probe-hangs", "V-DATETIME-PERSIST"),
+                              ("multitasking-probe-hangs", "V-WORKSPACES-PERSIST")):
             with self.subTest(fault=fault):
                 _, recorded, _ = self.drive(fault)
                 self.assertIn("TimeoutError", recorded[failed][1])

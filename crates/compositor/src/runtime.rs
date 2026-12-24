@@ -1322,6 +1322,8 @@ pub struct Runtime {
     pipewire: Option<crate::screencast::PipeWire>,
     /// Running screen casts.
     casts: Vec<crate::screencast::Cast>,
+    /// The last capture frame went through the magnifier.
+    capture_magnified: bool,
     /// Per-monitor, size-qualified HDR capture targets; `None` caches a
     /// failed readback qualification instead of retrying every frame.
     #[cfg(feature = "drm")]
@@ -2437,6 +2439,7 @@ impl Runtime {
             a11y_keyboard,
             pipewire: None,
             casts: Vec::new(),
+            capture_magnified: false,
             #[cfg(feature = "drm")]
             capture_hdr: Default::default(),
             cast_outputs,
@@ -5699,17 +5702,23 @@ impl Runtime {
         .gesture(self.input_aids.gesture_active())
     }
 
-    /// Whether the screen shows the pointer now, unlocked: not while it is
-    /// blanked or an InputCapture session holds the input, not while a
-    /// tablet tool's cursor stands in for it, and not hidden by a client.
+    /// Whether the screen shows the pointer now, unlocked: it is
+    /// [on screen](Self::pointer_on_screen) and not hidden by a client.
     fn pointer_in_session_frames(&mut self) -> bool {
+        self.pointer_on_screen()
+            && !matches!(self.session_pointer(), crate::cursor::Pointer::Hidden)
+    }
+
+    /// Whether the unlocked screen has a pointer to show or hide: not
+    /// while it is blanked or an InputCapture session holds the input, and
+    /// not while a tablet tool's cursor stands in for it.
+    fn pointer_on_screen(&mut self) -> bool {
         pointer_drawn(
             false,
             false,
             self.blank_alpha(),
             self.input_capture.is_capturing(),
         ) && self.state.tablet_cursor.is_none()
-            && !matches!(self.session_pointer(), crate::cursor::Pointer::Hidden)
     }
 
     /// Physical size of window `id` at its output's scale, and the scale.
@@ -5933,9 +5942,15 @@ impl Runtime {
             .filter(|(id, _)| !excluded.contains(id));
         let drag_icon = !self.manager.drag_icon_excluded(&self.state, excluded);
         let accent = self.wallpaper.accent();
-        let decor_global = cards
+        let mut decor_global = cards
             .map(|layout| overview_decor(layout, accent))
             .unwrap_or_default();
+        let slides = if overview.is_none() {
+            self.manager.slide_pages()
+        } else {
+            Vec::new()
+        };
+        decor_global.push(slide_gap_decor(&slides));
         let background = if overview.is_some() {
             OVERVIEW_BACKGROUND
         } else {
@@ -6074,6 +6089,7 @@ impl Runtime {
             background_geometry(size, view, desktop),
             view,
             overview.is_none(),
+            &paper_offsets(&slides, view),
             cards,
             None,
             None,
@@ -6106,6 +6122,7 @@ impl Runtime {
             .as_ref()
             .filter(|plan| !plan.effects.identity)
             .and_then(|_| crate::magnifier::effects_program(renderer));
+        self.capture_magnified = zoom_plan.is_some();
         // The magnifier's passes (#349): captures and casts carry the
         // zoom region as shown, without the pointer sprite.
         let zoomed = match zoom_plan.as_ref() {
@@ -6228,6 +6245,111 @@ impl Runtime {
             .ok()?;
         let bytes = renderer.map_texture(&mapping).ok()?.to_vec();
         Some((size.w, size.h, bytes))
+    }
+
+    /// The pointer for a `cursor-mode` metadata frame of `connector`'s
+    /// output (the primary when `None`) cropped to `source`, taken just
+    /// after [`render_pixels`](Self::render_pixels) rendered it. `None`
+    /// while locked, while there is no pointer
+    /// [on screen](Self::pointer_on_screen), while that frame was
+    /// magnified (which carries no pointer) and outside the source. A
+    /// pointer a client hid is reported, with a blank image.
+    fn cursor_sample(
+        &mut self,
+        connector: Option<&str>,
+        source: (i32, i32, i32, i32),
+    ) -> Option<crate::screencast::CursorSample> {
+        #[cfg(not(feature = "drm"))]
+        let _ = connector;
+        if self.is_locked() || self.capture_magnified || !self.pointer_on_screen() {
+            return None;
+        }
+        let (offset, scale) = match &self.backend {
+            Backend::Winit(_) => ((0, 0), self.scale),
+            #[cfg(feature = "drm")]
+            Backend::Drm(drm) => {
+                let out = match connector {
+                    Some(name) => drm.outputs.iter().find(|o| o.name == name)?,
+                    None => drm.outputs.first()?,
+                };
+                (out.loc, out.scale)
+            }
+        };
+        let pointer = self.manager.pointer_pos();
+        let position =
+            crate::screencast::frame_position((pointer.x, pointer.y), offset, scale, source)?;
+        if matches!(self.session_pointer(), crate::cursor::Pointer::Hidden) {
+            return Some(crate::screencast::CursorSample::hidden(position));
+        }
+        let (image, hotspot) = self.cursor_bitmap(scale)?;
+        Some(crate::screencast::CursorSample {
+            position,
+            hotspot,
+            image,
+        })
+    }
+
+    /// The pointer image alone at `scale`, and its hotspot in it.
+    fn cursor_bitmap(
+        &mut self,
+        scale: f64,
+    ) -> Option<(crate::screencast::CursorImage, (i32, i32))> {
+        use smithay::backend::renderer::element::Element;
+        use smithay::backend::renderer::{ExportMem, Offscreen};
+        let what = self.session_pointer();
+        let now = self.animation_clock.now();
+        let renderer = match &mut self.backend {
+            Backend::Winit(backend) => backend.renderer(),
+            #[cfg(feature = "drm")]
+            Backend::Drm(drm) => drm.renderer_mut(),
+        };
+        // Measured with the hotspot at the origin, then drawn with the
+        // image's corner there.
+        let probe = self
+            .cursor
+            .sprite_at(renderer, &what, (0.0, 0.0).into(), scale, now);
+        let bounds = probe
+            .images
+            .iter()
+            .map(|e| e.geometry(1.0.into()))
+            .chain(probe.surface.iter().map(|e| e.geometry(scale.into())))
+            .reduce(Rectangle::merge)
+            .unwrap_or_default();
+        let max = crate::screencast::MAX_CURSOR_SIDE as i32;
+        let (w, h) = (bounds.size.w.clamp(0, max), bounds.size.h.clamp(0, max));
+        let hotspot = (-bounds.loc.x, -bounds.loc.y);
+        // A client's cursor surface with nothing on it shows nothing.
+        if w == 0 || h == 0 {
+            return Some((crate::screencast::CursorImage::blank(), (0, 0)));
+        }
+        let sprite = self.cursor.sprite_at(
+            renderer,
+            &what,
+            (f64::from(hotspot.0), f64::from(hotspot.1)).into(),
+            scale,
+            now,
+        );
+        // Abgr8888 is RGBA in memory, SPA's bitmap format.
+        let fourcc = smithay::backend::allocator::Fourcc::Abgr8888;
+        let size: smithay::utils::Size<i32, smithay::utils::Physical> = (w, h).into();
+        let mut texture: smithay::backend::renderer::gles::GlesTexture =
+            renderer.create_buffer(fourcc, (w, h).into()).ok()?;
+        let mut target = renderer.bind(&mut texture).ok()?;
+        {
+            let full = Rectangle::from_size(size);
+            let mut frame = renderer.render(&mut target, size, Transform::Normal).ok()?;
+            frame.clear([0.0, 0.0, 0.0, 0.0].into(), &[full]).ok()?;
+            crate::cursor::draw_sprite(&mut frame, &sprite, scale, &[full], None).ok()?;
+            let _ = frame.finish().ok()?;
+        }
+        let mapping = renderer
+            .copy_framebuffer(&target, Rectangle::from_size((w, h).into()), fourcc)
+            .ok()?;
+        let image = crate::screencast::CursorImage {
+            size: (w as u32, h as u32),
+            rgba: renderer.map_texture(&mapping).ok()?.to_vec(),
+        };
+        Some((image, hotspot))
     }
 
     /// The screen magnifier's tracking points this frame (#349), in
@@ -6384,6 +6506,7 @@ impl Runtime {
     /// D-Bus side asked for, and feed every streaming cast a frame.
     fn screencast_tick(&mut self) {
         use crate::mutter::CastTarget;
+        use crate::screencast::CursorMode;
         if self.is_locked() {
             for grant in self.cast_grants.values() {
                 grant.store(true, std::sync::atomic::Ordering::SeqCst);
@@ -6432,18 +6555,27 @@ impl Runtime {
         }
         // An area cast with no output under it gets no frames
         // (meta-stream-source-area.c watches only the views over it).
-        let wanted: Vec<(usize, CastTarget, crate::screencast::CaptureFrame, bool)> = self
+        let wanted: Vec<(
+            usize,
+            CastTarget,
+            crate::screencast::CaptureFrame,
+            CursorMode,
+        )> = self
             .casts
             .iter()
             .enumerate()
             .filter_map(|(i, cast)| {
                 cast.wants_frame()
-                    .map(|size| (i, cast.target.clone(), size, cast.embed_cursor))
+                    .map(|size| (i, cast.target.clone(), size, cast.cursor_mode))
             })
             .collect();
         drop(guard);
         let excluded = self.manager.capture_excluded();
-        for (index, target, negotiated, embed) in wanted {
+        for (index, target, negotiated, cursor_mode) in wanted {
+            let embed = cursor_mode == CursorMode::Embedded;
+            // The pointer for a metadata stream, taken with its frame.
+            let metadata = cursor_mode == CursorMode::Metadata;
+            let mut cursor = None;
             let size = negotiated.size;
             let fourcc = negotiated.format.fourcc();
             let frame = match &target {
@@ -6462,7 +6594,11 @@ impl Runtime {
                         #[cfg(feature = "drm")]
                         Backend::Drm(_) => Some(connector.as_str()),
                     };
-                    self.render_pixels(output, fourcc, embed, Ghosts::Drawn, &excluded)
+                    let frame = self.render_pixels(output, fourcc, embed, Ghosts::Drawn, &excluded);
+                    if let Some((w, h, _)) = frame.as_ref().filter(|_| metadata) {
+                        cursor = self.cursor_sample(output, (0, 0, *w, *h));
+                    }
+                    frame
                 }
                 CastTarget::Area(logical) => {
                     // Like meta-stream-source-area.c on_monitors_changed,
@@ -6485,7 +6621,9 @@ impl Runtime {
                     };
                     #[cfg(not(feature = "drm"))]
                     let _ = snapshot;
-                    self.render_pixels(output, fourcc, embed, Ghosts::Drawn, &excluded).and_then(|(w, h, pixels)| {
+                    let frame = self
+                        .render_pixels(output, fourcc, embed, Ghosts::Drawn, &excluded)
+                        .and_then(|(w, h, pixels)| {
                         let cropped = crate::screencast::crop(&pixels, (w, h), area);
                         if cropped.is_none() {
                             eprintln!(
@@ -6494,7 +6632,11 @@ impl Runtime {
                             );
                         }
                         cropped.map(|cropped| (area.2, area.3, cropped))
-                    })
+                    });
+                    if metadata && frame.is_some() {
+                        cursor = self.cursor_sample(output, area);
+                    }
+                    frame
                 }
             };
             let Some(cast) = self.casts.get_mut(index) else {
@@ -6515,7 +6657,7 @@ impl Runtime {
                 continue;
             };
             cast.frameless = false;
-            cast.send_frame(w, h, &bgrx);
+            cast.send_frame(w, h, &bgrx, cursor.as_ref());
         }
         #[cfg(feature = "drm")]
         if self.casts.is_empty() {
@@ -7112,7 +7254,7 @@ impl Runtime {
                 stream_id,
                 grant,
                 target,
-                embed_cursor,
+                cursor_mode,
                 monitor,
                 signal,
             } => {
@@ -7164,15 +7306,13 @@ impl Runtime {
                 let offer = crate::screencast::StreamOffer {
                     size,
                     hdr_available: self.hdr_capture_available(&target),
+                    cursor_mode,
                 };
                 let Some(pw) = self.pipewire.as_ref() else {
                     return;
                 };
                 match pw.start_cast(session_id, stream_id, target, monitor, offer, signal) {
-                    Some(mut cast) => {
-                        cast.embed_cursor = embed_cursor;
-                        self.casts.push(cast);
-                    }
+                    Some(cast) => self.casts.push(cast),
                     None => eprintln!("tuna-compositor: screen cast: stream failed to start"),
                 }
             }
@@ -9976,7 +10116,7 @@ impl Runtime {
             .flatten();
         let tile = self.animated_tile_preview(tile);
         let accent = self.wallpaper.accent();
-        let decor_global = cards
+        let mut decor_global = cards
             .map(|layout| overview_decor(layout, accent))
             .unwrap_or_default();
         let background = if overview.is_some() {
@@ -9985,6 +10125,12 @@ impl Runtime {
             background
         };
         let show_paper = show_content && !overlay_visible && overview.is_none();
+        let slides = if show_paper {
+            self.manager.slide_pages()
+        } else {
+            Vec::new()
+        };
+        decor_global.push(slide_gap_decor(&slides));
         #[cfg(feature = "drm")]
         let overview_requested = self.control.overview_open();
         #[cfg(feature = "drm")]
@@ -10187,6 +10333,7 @@ impl Runtime {
                         background_geometry(size, view, desktop),
                         view,
                         show_paper,
+                        &paper_offsets(&slides, view),
                         cards,
                         lock_curtain,
                         lock_blur,
@@ -10719,6 +10866,7 @@ impl Runtime {
                         background_geometry(logical, view, desktop),
                         view,
                         show_paper,
+                        &paper_offsets(&slides, view),
                         cards,
                         lock_curtain,
                         lock_blur,
@@ -11322,6 +11470,9 @@ impl Runtime {
             self.timing_frame_beat(&throttled);
         }
         crate::grid_trace::event(&self.state, "render_end", format_args!("queued={queued}"));
+        if queued {
+            crate::redraw_stats::frame();
+        }
         // Hidden windows get theirs on a slow beat of their own, whether
         // or not anything was drawn.
         self.hidden_frame_beat(&throttled);
@@ -11524,6 +11675,48 @@ enum SwipeTarget {
 
 /// Overview backdrop (GNOME 51's `#overviewGroup`, #222226).
 const OVERVIEW_BACKGROUND: Color32F = Color32F::new(34.0 / 255.0, 34.0 / 255.0, 38.0 / 255.0, 1.0);
+
+/// Between workspaces during a switch: GNOME 51's `.workspace-animation`,
+/// `$system_bg_color` (#222226 lightened 5%).
+const WORKSPACE_GAP: Color32F = Color32F::new(46.0 / 255.0, 46.0 / 255.0, 51.0 / 255.0, 1.0);
+
+/// The dark fill where no workspace covers a sliding output, in global
+/// logical space, over the wallpaper and under the windows.
+fn slide_gap_decor(
+    slides: &[(Rectangle<i32, Logical>, Vec<i32>)],
+) -> (Color32F, Vec<Rectangle<i32, Logical>>) {
+    let rects = slides
+        .iter()
+        .flat_map(|(output, pages)| {
+            crate::workspace_slide::gaps(output.size.w, pages)
+                .into_iter()
+                .map(|(x, width)| {
+                    Rectangle::new(
+                        (output.loc.x + x, output.loc.y).into(),
+                        (width, output.size.h).into(),
+                    )
+                })
+        })
+        .collect();
+    (WORKSPACE_GAP, rects)
+}
+
+/// Where one output's wallpaper copies start, in its physical pixels: one
+/// per workspace in view during a switch, else the one in place.
+fn paper_offsets(slides: &[(Rectangle<i32, Logical>, Vec<i32>)], view: View) -> Vec<f64> {
+    slides
+        .iter()
+        .find(|(output, _)| (output.loc.x, output.loc.y) == view.offset)
+        .map_or_else(
+            || vec![0.0],
+            |(_, pages)| {
+                pages
+                    .iter()
+                    .map(|x| (f64::from(*x) * view.scale).round())
+                    .collect()
+            },
+        )
+}
 
 /// The overview's solid fills (the workspace thumbnails strip) in
 /// global logical space.
@@ -13951,6 +14144,7 @@ fn backdrop(
     geometry: tuna_wallpaper::background::Geometry,
     view: View,
     show_paper: bool,
+    paper_at: &[f64],
     cards: Option<&crate::overview::OverviewLayout>,
     curtain: Option<crate::transitions::CurtainFrame>,
     lock_blur: Option<(f32, f32)>,
@@ -13976,7 +14170,7 @@ fn backdrop(
             .collect();
     }
     if show_paper {
-        return wallpaper.element(renderer, size.w, size.h, geometry);
+        return wallpaper.element(renderer, size.w, size.h, geometry, paper_at);
     }
     // Under the cards (front to back: last), Blur my Shell's overview
     // backdrop, fading in with the overview over its flat grey.

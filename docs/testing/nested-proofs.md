@@ -497,6 +497,19 @@ regression covers this mirrored/clamped arithmetic without timing sleeps.
 Fresh native evidence is still required for that RTL route correction and
 the remainder of the DRM lane.
 
+`D-CURSOR-PLANE-LANES` (P-IN-03, #1931,
+[ADR 0015](../adr/0015-off-main-loop-hardware-cursor.md#as-built-the-flag-on-proof-passes))
+runs DRM pointer proofs a second time with `TUNA_HW_CURSOR=1`:
+`scripts/tuna-drm-dual` (`--artifacts drm-smoke-artifacts/dual-hw-cursor`),
+`scripts/tuna-dock-monitors-proof`
+(`--out hotplug-artifacts/dock-monitors-hw-cursor`), and, inside
+`scripts/tuna-drm-smoke`, the pointer-settings and hot-corner sessions (lines
+in `hw-cursor/assertions.txt`). The `parity-ledger` job combines the three
+files with `scripts/lib/drm_hw_cursor.py combine` into the one gate. To run a
+pass locally, put `TUNA_HW_CURSOR=1` before the command and give it a fresh
+directory. Only DRM-backend proofs read the flag; the nested ones do not, and
+none of this measures performance.
+
 `D-INPUT-THREAD` (P-IN-03, #1931, [ADR 0015](../adr/0015-off-main-loop-hardware-cursor.md))
 runs in the `TUNA_HW_CURSOR=1` session below, before its other gates. It
 requires a thread named `tuna-input` in the compositor
@@ -1079,8 +1092,10 @@ package versions, is in its `record` job log and check summary. The dash gate
 (`G-ORCA-SPEECH-CALENDAR`) is compared with it, as are the top bar, search,
 window previews, app grid tiles, quick settings, Alt+Tab and notification gates
 (run 51472733960; the differences are in
-[P-A11Y-06](../parity/P-A11Y-06.md)). The lock screen is not in the recording.
-The recording is a reference and qualifies nothing by itself.
+[P-A11Y-06](../parity/P-A11Y-06.md)). Run a Command and the lock screen, up to
+typing in the unlock prompt, are compared with run 51635268514. GDM is a stub
+there and no unlock is recorded ([P-A11Y-06](../parity/P-A11Y-06.md) lists the
+limits). The recording is a reference and qualifies nothing by itself.
 
 `G-ORCA-SPEECH-CLOCK` needs the top bar clock's text spoken when Right reaches
 "Date and Time", in the format the session's `clock-*` settings give (the proof

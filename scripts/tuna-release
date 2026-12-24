@@ -98,6 +98,12 @@ install -Dm0644 share/applications/org.tuna.Extensions.desktop \
     "$STAGE/usr/share/applications/org.tuna.Extensions.desktop"
 install -Dm0644 share/gnome-shell/search-providers/org.tuna.Extensions.search-provider.ini \
     "$STAGE/usr/share/gnome-shell/search-providers/org.tuna.Extensions.search-provider.ini"
+# Cloud drive files in overview search (#1978). No activation file: nothing
+# starts the service.
+install -Dm0644 share/applications/org.tuna.CloudDrive.desktop \
+    "$STAGE/usr/share/applications/org.tuna.CloudDrive.desktop"
+install -Dm0644 share/gnome-shell/search-providers/org.tuna.CloudDrive.search-provider.ini \
+    "$STAGE/usr/share/gnome-shell/search-providers/org.tuna.CloudDrive.search-provider.ini"
 install -Dm0644 share/dbus-1/services/org.tuna.Extensions.service \
     "$STAGE/usr/share/dbus-1/services/org.tuna.Extensions.service"
 # Extension ports (docs/extension-ports.md): one binary and manifest per
@@ -125,6 +131,10 @@ cp -a share/tuna/extensions/icons/. "$STAGE/usr/share/tuna/extensions/icons/"
 # loaded by nautilus-python where it is installed.
 install -Dm0644 share/nautilus-python/extensions/tuna-tailscale.py \
     "$STAGE/usr/share/nautilus-python/extensions/tuna-tailscale.py"
+# The cloud drive's Files menu (Open in Browser, Copy Link, Version History;
+# docs/adr/0020-cloud-drive-service.md), inert while the service is not running.
+install -Dm0644 share/nautilus-python/extensions/tuna-clouddrive.py \
+    "$STAGE/usr/share/nautilus-python/extensions/tuna-clouddrive.py"
 install -d "$STAGE/usr/share/tuna/extensions/screenshots"
 cp -a share/tuna/extensions/screenshots/. "$STAGE/usr/share/tuna/extensions/screenshots/"
 install -d "$STAGE/usr/share/tuna-desktop/icons"
