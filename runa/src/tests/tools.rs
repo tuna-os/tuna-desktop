@@ -1,6 +1,7 @@
 //! The screenshot tool, Super+P, what was plugged in, and the smaller parts of the dialogs.
 
 use rune::Mods;
+use tuna_shell_control::PadOsdEvent;
 
 use super::*;
 use crate::audio_selection_service::Device;
@@ -9,6 +10,8 @@ use crate::dialogs::Warning;
 use crate::indicators::{Place, Status};
 use crate::input::Request;
 use crate::monitor_switch_rules::items;
+use crate::pad_diagram::ACTION_KEYBINDING;
+use crate::pad_osd::{self, PadAsk, PadUi, Pads};
 use crate::screenshot::{self, Tool};
 use crate::screenshot_rules::ShotWindow;
 use crate::screenshot_screens::ShotOutput;
@@ -532,4 +535,66 @@ fn a_screenshot_is_copied_once_the_keyboard_is_there() {
         t.focus(true, tx);
         assert!(tx.has_pending_copy());
     });
+}
+
+#[test]
+fn a_tablets_pad_shows_what_its_buttons_do() {
+    let layout = tempfile::NamedTempFile::new().unwrap();
+    let svg = r#"<svg xmlns="http://www.w3.org/2000/svg" width="200" height="100">
+      <rect id="ButtonA" class="A Button" x="10" y="10" width="20" height="10"/>
+      <path id="LeaderA" class="A Leader" d="M 32 15 L 40 15"/>
+      <rect id="LabelA" class="A Label" x="42" y="12" width="4" height="4"/>
+    </svg>"#;
+    std::fs::write(layout.path(), svg).unwrap();
+    let pads = Pads::new(pad_osd::tests::Kept::default());
+    pads.show(
+        pad_osd::tests::pad(false, layout.path().to_str().unwrap()),
+        false,
+    );
+    let mut ui = Surface::new(
+        |_, cmds| PadUi::new(cmds),
+        pad_osd::view,
+        (1280.0, 800.0),
+        session(),
+    );
+    let show = |ui: &mut Surface<PadUi>, pads: &Pads<pad_osd::tests::Kept>| {
+        let s = Session {
+            pad: pads.shown(),
+            accent: "#3584e4",
+            ..session()
+        };
+        ui.runtime.update(|p, tx| p.set(Arc::new(s), tx));
+        ui.settle();
+    };
+    show(&mut ui, &pads);
+    let read = ui.read();
+    for part in ["Intuos Pad", "Press any key to exit", "Undo"] {
+        assert!(read.contains(part), "{part} is missing from {read}");
+    }
+    let asked = |ui: &mut Surface<PadUi>, key: &str| match &ui.click(key)[..] {
+        [Cmd::Pad(ask)] => _ = pads.ask(ask.clone()),
+        other => panic!("{other:?}"),
+    };
+    asked(&mut ui, "pad-edit");
+    let pressed = true;
+    pads.input(3, PadOsdEvent::Button { button: 0, pressed });
+    show(&mut ui, &pads);
+    ui.click("pad-action");
+    let keys = format!("pad-action-{ACTION_KEYBINDING}");
+    asked(&mut ui, &keys);
+    show(&mut ui, &pads);
+    let typed = press_pad(&mut ui, Key::Function(5));
+    assert_eq!(typed, [Cmd::Pad(PadAsk::Keys("F5".into()))]);
+    let left = press_pad(&mut ui, Key::Escape);
+    assert_eq!(left, [Cmd::Pad(PadAsk::Leave)]);
+    assert_eq!(ui.click("pad-done"), [Cmd::Pad(PadAsk::Done)]);
+    ui.click("pad-others");
+    assert_eq!(ui.click("pad-4"), [Cmd::Pad(PadAsk::Other(4))]);
+}
+
+fn press_pad(ui: &mut Surface<PadUi>, key: Key) -> Vec<Cmd> {
+    let mods = plain();
+    ui.runtime.key(KeyEvent { key, mods });
+    ui.settle();
+    ui.commands()
 }

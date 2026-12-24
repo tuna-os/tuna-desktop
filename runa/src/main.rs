@@ -44,6 +44,8 @@ mod shared {
     pub mod mpris;
     pub mod network_agent;
     pub mod network_secrets;
+    pub mod pad_diagram;
+    pub mod pad_osd_dbus;
     pub mod polkit;
     pub mod printers;
     pub mod providers;
@@ -106,11 +108,11 @@ use shared::{
     brightness, brightness_service, bus_names, caffeine, compass_windows, consent, events, folders,
     i18n, ibus_daemon, ibus_lookup, input_source_policy, introspect_forward, kbd_backlight,
     keybindings, keyring_exchange, keyring_prompter, launcher_entries, layout_mode, location,
-    logic, monitor_switch_rules, mpris, network_agent, network_secrets, polkit, printers, privacy,
-    providers, remote_access_rules, rfkill, run_completion, screencast_recorder, screenshot_rules,
-    screenshot_screens, screenshot_selection, shell_callers, shell_dbus, shortcut_consent,
-    shortcuts_overlay, sound_feedback, store, strip_focus_mode, strip_position, switcheroo,
-    thunderbolt, tray_switch, updates, weather, wwan,
+    logic, monitor_switch_rules, mpris, network_agent, network_secrets, pad_diagram, pad_osd_dbus,
+    polkit, printers, privacy, providers, remote_access_rules, rfkill, run_completion,
+    screencast_recorder, screenshot_rules, screenshot_screens, screenshot_selection, shell_callers,
+    shell_dbus, shortcut_consent, shortcuts_overlay, sound_feedback, store, strip_focus_mode,
+    strip_position, switcheroo, thunderbolt, tray_switch, updates, weather, wwan,
 };
 mod a11y;
 mod app_menu;
@@ -231,6 +233,7 @@ mod notify {
     }
 }
 mod overview;
+mod pad_osd;
 mod panel;
 mod pictures;
 mod popups;

@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 
 use gio::prelude::*;
 use tuna_shell_control::gsettings::{self, settings};
-use tuna_shell_control::{CloseDialogResponse, CommandStatus, WindowAction};
+use tuna_shell_control::{CloseDialogResponse, CommandStatus, PadOsdTarget, WindowAction};
 use tuna_shell_host::apps::{self, AppEntry};
 use tuna_shell_host::control::{
     CloseDialogRequest, ControlClient, ControlError, Handled, WindowMenuRequest,
@@ -37,6 +37,7 @@ use crate::logic::{self, ClockFormat};
 use crate::messages;
 use crate::monitors::Monitors;
 use crate::mpris::Mpris;
+use crate::pad_osd::Pads;
 use crate::pictures::Pictures;
 use crate::power::{self, EndSession, Wanted};
 use crate::programs::{self, Asked, Programs};
@@ -55,7 +56,10 @@ use crate::shortcuts_overlay;
 use crate::thunderbolt::{self, Notice, Show, Thunderbolt};
 use crate::tray::Tray;
 use crate::words::tr;
-use crate::{bus_names, keybindings, launcher_entries, screencast_recorder, tray_switch};
+use crate::{
+    bus_names, keybindings, launcher_entries, pad_osd, pad_osd_dbus, screencast_recorder,
+    tray_switch,
+};
 
 /// `osdWindow.HIDE_TIMEOUT` of GNOME Shell 51, and the workspace popup's `DISPLAY_TIMEOUT`.
 const OSD_TIMEOUT: Duration = Duration::from_millis(1500);
@@ -165,6 +169,8 @@ struct Core {
     sharing: Sharing,
     recording: Option<Rc<Recording>>,
     thunderbolt: Option<Rc<Thunderbolt>>,
+    pads: Pads,
+    pad_calls: Option<Rc<pad_osd_dbus::Service>>,
     /// The icon of Thunderbolt while it looks for devices.
     probing: Rc<Cell<Option<&'static str>>>,
     /// While other programs may put icons in the top bar.
@@ -288,6 +294,8 @@ fn run(
         sharing: Sharing::default(),
         recording: None,
         thunderbolt: None,
+        pads: Pads::default(),
+        pad_calls: None,
         probing: Rc::default(),
         tray: None,
         session_bus: None,
@@ -318,6 +326,7 @@ fn run(
     start_extras(&core);
     start_recording(&core);
     start_thunderbolt(&core);
+    start_pads(&core);
     let marked = core.clone();
     launcher_entries::attach(move |app| mark(&marked, app));
     follow_tray(&core);
@@ -644,6 +653,11 @@ fn refresh(core: &Shared) {
     if c.session.locked {
         c.session.shot.open = None;
     }
+    if c.session.locked {
+        let gone = c.pads.close();
+        tell_pads(c, gone);
+    }
+    c.session.pad = c.pads.shown();
     c.session.monitors = c.monitors.as_ref().and_then(|m| m.choice());
     c.session.devices = c.devices.as_ref().and_then(|d| d.asked());
     c.session.shared = c.sharing.shown();
@@ -1062,6 +1076,44 @@ fn mark(core: &Shared, app: &str) {
     refresh(core);
 }
 
+/// Tells the compositor what became of a tablet's pad.
+fn tell_pads(c: &mut Core, told: impl IntoIterator<Item = pad_osd::Tell>) {
+    let Some(control) = c.control.as_mut() else {
+        return;
+    };
+    for tell in told {
+        let sent = match tell {
+            pad_osd::Tell::Closed(pad) => control.pad_osd_closed(pad),
+            pad_osd::Tell::Request { pad, edition } => {
+                control.request_pad_osd(PadOsdTarget::Pad(pad), edition)
+            }
+        };
+        if let Err(e) = sent {
+            eprintln!("runa-tuna: pad: {e}");
+        }
+    }
+}
+
+/// Lets Settings show what the buttons of a drawing tablet do.
+fn start_pads(core: &Shared) {
+    let asked = core.clone();
+    let request = move |target, edition| {
+        let id = {
+            let c = &mut *asked.borrow_mut();
+            c.control.as_mut()?.request_pad_osd(target, edition).ok()?
+        };
+        // The answer may be in the client's buffer, which the socket's watch would not see.
+        let core = asked.clone();
+        glib::idle_add_local_once(move || {
+            drain(&core);
+            refresh(&core);
+        });
+        Some(id)
+    };
+    let calls = pad_osd_dbus::start(Rc::new(request));
+    core.borrow_mut().pad_calls = Some(calls);
+}
+
 /// Has a tray for as long as the user wants one. Its name on the bus goes with it, so that no
 /// program hides in a tray that isn't there.
 fn follow_tray(core: &Shared) {
@@ -1247,6 +1299,8 @@ fn handle(core: &Shared, message: Handled) {
             authenticate(core, |auth, control| auth.result(control, id, applied));
             let programs = core.borrow().programs.clone();
             programs.iter().for_each(|p| p.command_result(id, applied));
+            let pads = core.borrow().pad_calls.clone();
+            pads.iter().for_each(|p| p.command_result(id, applied));
         }
         Handled::Environment { .. } => {
             if let Some(control) = &core.borrow().control {
@@ -1266,6 +1320,22 @@ fn handle(core: &Shared, message: Handled) {
         }
         Handled::WorkspacePopup { index, count } => {
             show_workspace(core, &mut core.borrow_mut(), index, count);
+        }
+        Handled::ShowPadOsd(info) => {
+            let c = &mut *core.borrow_mut();
+            let told = c.pads.show(*info, locked(c) != Some(false));
+            tell_pads(c, told);
+        }
+        Handled::PadOsdLabels { pad, labels } => core.borrow().pads.labels(pad, labels),
+        Handled::PadOsdInput { pad, event } => {
+            let c = &mut *core.borrow_mut();
+            let told = c.pads.input(pad, event);
+            tell_pads(c, told);
+        }
+        Handled::ClosePadOsd { pad } => {
+            let c = &mut *core.borrow_mut();
+            let told = c.pads.close_pad(pad);
+            tell_pads(c, told);
         }
         Handled::ConfirmDisplayChange(seconds) => confirm_displays(core, seconds),
         Handled::ShowCloseDialog(request) => {
@@ -1382,6 +1452,11 @@ fn execute(core: &Shared, cmd: Cmd) {
     if let Cmd::Monitors(request) = cmd {
         let monitors = core.borrow().monitors.clone();
         return monitors.into_iter().for_each(|m| m.ask(request.clone()));
+    }
+    if let Cmd::Pad(ask) = cmd {
+        let c = &mut *core.borrow_mut();
+        let told = c.pads.ask(ask);
+        return tell_pads(c, told);
     }
     if let Cmd::Device(device, settings) = cmd {
         let devices = core.borrow().devices.clone();

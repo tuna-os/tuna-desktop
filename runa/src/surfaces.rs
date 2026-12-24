@@ -28,6 +28,7 @@ use crate::keynav::{At, Keys, Place};
 use crate::labels::Labels;
 use crate::lock::Locker;
 use crate::overview::{self, Dash, Previews, Search};
+use crate::pad_osd::{self, PadUi};
 use crate::panel::{self, Panel};
 use crate::popups::{self, Popup};
 use crate::prompt::{self, PromptUi};
@@ -553,6 +554,14 @@ pub fn run() {
         app.overlay(over(device_dialog::NAMESPACE, device_dialog::view), popup()),
         shell::FADE,
     );
+    let pad = Shown::new(
+        app.overlay(
+            over(pad_osd::NAMESPACE, pad_osd::view)
+                .on_key(pad_osd::key)
+                .options(held()),
+            PadUi::new(cmds.clone()),
+        ),
+    );
     let prompt = Moving::new(
         app.overlay(
             over(POLKIT_NAMESPACE, prompt::view).on_key(prompt::key),
@@ -583,6 +592,7 @@ pub fn run() {
     }
     a11y::name(&monitors.handle, "Switch Monitor");
     a11y::name(&devices.handle, "Select Audio Device");
+    a11y::name(&pad.handle, "Tablet Buttons");
     let input = input_views::Surfaces::new(&mut app, &cmds);
     let sheet = Moving::new(
         app.overlay(
@@ -896,6 +906,27 @@ pub fn run() {
         }
         if monitors.set(choosing) {
             monitors.handle.request_keys();
+        }
+        let shown = s.pad.as_ref().filter(|_| on);
+        let connector = shown.map(|p| p.info.connector.clone());
+        let next = s.clone();
+        let handle = pad.handle.clone();
+        pad.handle.update(move |p: &mut PadUi, tx| {
+            p.set(next, tx);
+            // On the thread that knows the displays.
+            let Some(connector) = connector else { return };
+            let named = |d: &Display| connector.is_some() && d.name == connector;
+            let size = displays().into_iter().find(named).map(|d| {
+                let [_, _, width, height] = d.native_bounds();
+                (width as f32, height as f32)
+            });
+            handle.set_display(display(connector.as_deref(), displays()));
+            cover(&handle, size.unwrap_or(p.screen()));
+        });
+        if pad.set(shown.is_some()) {
+            pad.handle.request_keys();
+            pad.handle
+                .update(|_: &mut PadUi, tx| tx.focus_when_shown("pad-osd", false));
         }
         warn(&stuck, &s);
         if on && s.run.is_some() {

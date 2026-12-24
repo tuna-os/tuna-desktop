@@ -24,6 +24,7 @@ use crate::monitors;
 use crate::network_agent::WifiSecret;
 use crate::network_secrets::Field;
 use crate::notices::{Notice, Player};
+use crate::pad_osd::{Pad, PadAsk};
 use crate::secret::{Typed, never};
 use crate::services::Ask;
 use crate::shortcuts_overlay::Entry;
@@ -320,6 +321,8 @@ pub struct Session {
     pub recording: Option<u64>,
     /// What apps say on their icons, by their ids without `.desktop`.
     pub marks: BTreeMap<String, Marks>,
+    /// The pad of a drawing tablet whose buttons are shown.
+    pub pad: Option<Pad>,
     /// What other programs put in the top bar.
     pub tray: Vec<TrayItem>,
     pub volume: Option<Level>,
@@ -721,6 +724,7 @@ pub enum Cmd {
     StopRecording,
     /// Its button is on the screen.
     RecordingShown,
+    Pad(PadAsk),
     /// Something for a program in the tray.
     Tray(TrayAsk),
     /// Flips a switch of the accessibility menu.

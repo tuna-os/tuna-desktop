@@ -196,6 +196,7 @@ mod orca;
 mod osd;
 mod osk;
 mod overview;
+mod pad_diagram;
 mod pad_osd;
 mod pad_osd_dbus;
 mod panel_fade;
