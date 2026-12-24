@@ -780,6 +780,8 @@ gtk-shell	panel-dash/scale-1/assertions.txt	G-PANEL-LAYOUT
 gtk-shell	panel-dash/scale-1/assertions.txt	G-SHELL-CAIRO
 gtk-shell	panel-dash/scale-1/assertions.txt	G-SHELL-STABLE
 gtk-shell	popup-submenu/assertions.txt	POPUP-SUBMENU
+gtk-shell	submenu-reopen/assertions.txt	SUBMENU-REOPEN
+gtk-shell	card-expand/assertions.txt	CARD-EXPAND
 gtk-shell	preview-close/assertions.txt	G-OV-CLOSE
 gtk-shell	preview-close/assertions.txt	G-OV-CLOSE-CONFIRM
 gtk-shell	preview-close/assertions.txt	G-OV-CLOSE-WAYLAND

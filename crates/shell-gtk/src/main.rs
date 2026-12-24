@@ -118,6 +118,7 @@ mod bt_menu;
 mod caffeine;
 mod calendar;
 mod captive_portal;
+mod card_expand;
 mod cli;
 mod clipboard;
 mod clipboard_consent;
