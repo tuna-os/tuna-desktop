@@ -953,7 +953,7 @@ def network_conclusion(diagnosis, up):
     """The decisive fact about a device that did not follow the switch."""
     lines = (diagnosis.get("journal") or {}).get("lines") or []
     refusal = next((line for line in reversed(lines) if re.search(r'result="fail"|not authorized', line, re.I)), None)
-    switch, want = diagnosis["switch"], "on" if up else "off"
+    switch, want, other = diagnosis["switch"], *(("on", "off") if up else ("off", "on"))
     if refusal is not None:
         reason = re.search(r'reason="([^"]+)"', refusal)
         fact = f"refused: {(reason[1] if reason else refusal[-160:])[:160]}"
@@ -963,8 +963,10 @@ def network_conclusion(diagnosis, up):
         fact = "the switch is gone after Space"
     elif switch["checked"] is up:
         fact = f"the switch reads {want}, but the device did not follow"
+    elif (diagnosis.get("pressed") or {}).get("checked") is up:
+        fact = f"the switch read {want} after Space and then went back to {other}"
     else:
-        fact = f"the switch still reads {'off' if up else 'on'}, with the focus on {switch['focus'] or 'nothing'}"
+        fact = f"the switch still reads {other}, with the focus on {switch['focus'] or 'nothing'}"
     return f"{fact}; NetworkManager polls saw the states {', '.join(map(str, diagnosis['states'])) or 'none'}"
 
 
@@ -1725,25 +1727,30 @@ class ShellGates(Gates):
         try:
             return self.network_when(evidence["start"], up, timeout, states)
         except GateError as error:
-            fact = self.attempt(lambda: {"is": self.diagnose_network(evidence, up, states)}).get("is")
+            def conclude():
+                diagnosis = self.diagnose_network(evidence, wanted="on" if up else "off", states=states)
+                return {"is": network_conclusion({**diagnosis, "pressed": evidence["presses"][-1]["after"]}, up)}
+            fact = self.attempt(conclude).get("is")
             raise GateError(f"{fact}; {error}" if fact else str(error)) from error
 
-    def diagnose_network(self, evidence, up, states):
-        diagnosis = evidence["diagnosis"] = {"wanted": "on" if up else "off", "states": states}
-        diagnosis["switch"] = self.attempt(self.wired_switch_state)
+    def diagnose_network(self, evidence, **known):
+        """What the lane and the guest can tell of a failed step, into the evidence."""
+        diagnosis = evidence["diagnosis"] = known
+        diagnosis["switch"] = self.attempt(lambda: self.wired_switch_state(self.settings_tree()))
+        diagnosis["reading"] = self.attempt(lambda: self.network("read"))
         self.attempt(lambda: self.frame("settings-network-failed"))
         for name, action in (("settings_log", "settings-log"), ("journal", "journal"), ("session", "session")):
             diagnosis[name] = self.attempt(lambda action=action: self.network(action))
         # Now too, in case the release never returns.
         self.attempt(lambda: self.save("settings-network.json", cut_logs(evidence, NETWORK_EVIDENCE_BYTES)))
-        return network_conclusion(diagnosis, up)
+        return diagnosis
 
-    def wired_switch_state(self):
+    @staticmethod
+    def wired_switch_state(nodes):
         """The Wired switch, `checked` None without one, and the focused node."""
-        nodes = self.settings_tree()
-        switch = wired_switch(nodes) or {"checked": None, "name": None}
+        switch = wired_switch(nodes) or {"checked": None, "name": None, "focused": False}
         focus = next((f"{node['role']} {node['name'][:80]!r}" for node in nodes if node["focused"]), None)
-        return {"checked": switch["checked"], "name": switch["name"], "focus": focus}
+        return {"checked": switch["checked"], "name": switch["name"], "focused": switch["focused"], "focus": focus}
 
     def shell_wired(self, want, frame=None):
         """Quick settings, opened by keys, shows the Wired tile on (or off)."""
@@ -1757,10 +1764,11 @@ class ShellGates(Gates):
         finally:
             self.close_quick_settings(WIRED)
 
-    def press_wired_switch(self, reads):
+    def press_wired_switch(self, evidence, reads):
         """Press Settings' Wired switch by keys alone, once it `reads` on or
         off. Space follows only two focused reads in a row with no key between
-        them: a Tab still queued may move the focus on after the first."""
+        them: a Tab still queued may move the focus on after the first. The
+        evidence keeps the switch as it was before Space and right after it."""
         self.settings_focused()
         deadline = time.monotonic() + 20
         while True:
@@ -1773,7 +1781,8 @@ class ShellGates(Gates):
             time.sleep(0.5)
         focused = False
         for _ in range(60):
-            switch, before = wired_switch(self.settings_tree()), focused
+            nodes, before = self.settings_tree(), focused
+            switch = wired_switch(nodes)
             focused = switch is not None and switch["focused"]
             if focused and before:
                 break
@@ -1782,7 +1791,10 @@ class ShellGates(Gates):
             time.sleep(0.2)
         else:
             raise GateError("Tab never focused Settings' Wired switch")
+        press = {"wanted": "off" if reads else "on", "before": self.wired_switch_state(nodes)}
+        evidence.setdefault("presses", []).append(press)
         self.qmp.keys("spc")
+        press["after"] = self.attempt(lambda: self.wired_switch_state(self.settings_tree()))
 
     def settings_network(self):
         evidence = {}
@@ -1790,6 +1802,8 @@ class ShellGates(Gates):
             return self.network_followed(evidence)
         except Exception as error:
             evidence["failure"] = f"{type(error).__name__}: {error}"  # even if the cleanup fails too
+            if "start" in evidence and "diagnosis" not in evidence:  # a step other than network_follows
+                self.attempt(lambda: self.diagnose_network(evidence))
             raise
         finally:
             try:
@@ -1805,18 +1819,29 @@ class ShellGates(Gates):
                     self.save("settings-network.json", cut_logs(evidence, NETWORK_EVIDENCE_BYTES))
 
     def network_followed(self, evidence):
+        def step(name):
+            evidence["step"] = name  # the last one reached stays in the evidence
+        step("start")
         self.idle_desktop()
         start = evidence["start"] = self.network("start")
         problems = network_problems(start, start, True)
         if problems:
             raise GateError("; ".join(problems))
+        step("the shell's tile is on")
         self.shell_wired(True)
+        step("open Settings")
         self.network("settings")
-        self.press_wired_switch(True)
+        step("press the switch off")
+        self.press_wired_switch(evidence, True)
+        step("NetworkManager follows off")
         evidence["off"] = self.network_follows(evidence, False, 20)
+        step("the shell's tile follows off")
         self.shell_wired(False, "settings-network-off")
-        self.press_wired_switch(False)
+        step("press the switch on")
+        self.press_wired_switch(evidence, False)
+        step("NetworkManager follows on")
         evidence["on"] = self.network_follows(evidence, True, 45)  # DHCP included
+        step("the shell's tile follows on")
         self.shell_wired(True, "settings-network-on")
         return (f"the Wired switch of stock Settings' Network panel, pressed by keys, took {start['interface']} down "
                 f"and up again on {start['connection']['id']!r} in NetworkManager, and the shell's Wired tile went "
