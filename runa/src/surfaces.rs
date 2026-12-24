@@ -6,26 +6,27 @@ use std::time::Duration;
 
 use adw::shell::{self, PANEL_HEIGHT as PANEL};
 use rune::*;
-use tuna_shell_control::app_grid::grid_top;
 use tuna_shell_control::{
     APP_GRID_NAMESPACE, CLOSE_DIALOG_NAMESPACE, DASH_NAMESPACE, END_SESSION_NAMESPACE,
-    GTK_BANNERS_NAMESPACE, GTK_PANEL_NAMESPACE, OSD_NAMESPACE, OVERVIEW_NAMESPACE,
-    POLKIT_NAMESPACE, PREVIEW_CHROME_NAMESPACE, SWITCHER_NAMESPACE, WINDOW_MENU_NAMESPACE,
-    WORKSPACE_POPUP_NAMESPACE,
+    FOLDER_DIALOG_NAMESPACE, GTK_BANNERS_NAMESPACE, GTK_PANEL_NAMESPACE, OSD_NAMESPACE,
+    OVERVIEW_NAMESPACE, POLKIT_NAMESPACE, PREVIEW_CHROME_NAMESPACE, SWITCHER_NAMESPACE,
+    WINDOW_MENU_NAMESPACE, WORKSPACE_POPUP_NAMESPACE,
 };
 
 use crate::core;
+use crate::dash::{self, Named, Names};
 use crate::dialogs::{self, Run};
+use crate::drag::{self, Carried, Links, Tell};
+use crate::grid::{self, Grid};
 use crate::guard;
+use crate::keynav::{At, Keys, Place};
 use crate::lock::Locker;
-use crate::overview::{self, Dash, Grid, Search};
+use crate::overview::{self, Dash, Previews, Search};
 use crate::panel::{self, Panel};
 use crate::popups::{self, Popup};
 use crate::prompt::{self, PromptUi};
 use crate::session::{Cmd, Cmds, Redraw, Session, Stuck};
-
-/// Space GNOME leaves under the app grid, for the dash.
-const GRID_BOTTOM: f32 = 127.0;
+use crate::sheet::{self, Sheet};
 
 fn layer<T: 'static>(
     name: &'static str,
@@ -84,6 +85,12 @@ impl Content for Run {
 }
 
 impl Content for PromptUi {
+    fn shown(&mut self) -> &mut bool {
+        &mut self.shown
+    }
+}
+
+impl Content for Sheet {
     fn shown(&mut self) -> &mut bool {
         &mut self.shown
     }
@@ -224,6 +231,12 @@ pub fn run() {
         keys: KeyPolicy::Exclusive,
         ..regions()
     };
+    let (nav, names, links) = (Keys::default(), Names::default(), Links::default());
+    // The whole surface takes the pointer, and the keyboard when it is sent there.
+    let held = || OverlayOptions {
+        keys: KeyPolicy::Exclusive,
+        ..Default::default()
+    };
     let search = Shown::new(
         app.overlay(
             layer(
@@ -233,7 +246,7 @@ pub fn run() {
                 overview::search,
             )
             .options(keys()),
-            Search::new(cmds.clone()),
+            Search::new(cmds.clone(), nav.clone()),
         ),
     );
     let grid = Shown::new(
@@ -242,14 +255,13 @@ pub fn run() {
                 APP_GRID_NAMESPACE,
                 (1280.0, 400.0),
                 ScreenEdge::Bottom,
-                overview::grid,
+                grid::grid,
             )
-            .margin(GRID_BOTTOM)
-            .span_edge(true),
-            Grid {
-                session: Arc::default(),
-                cmds: cmds.clone(),
-            },
+            .margin(grid::BOTTOM)
+            .span_edge(true)
+            .options(held())
+            .on_key(grid::key),
+            Grid::new(cmds.clone(), nav.clone(), links.clone()),
         ),
     );
     let dash = Shown::new(
@@ -260,11 +272,10 @@ pub fn run() {
                 ScreenEdge::Bottom,
                 overview::dash_view,
             )
-            .margin(overview::DASH_MARGIN),
-            Dash {
-                session: Arc::default(),
-                cmds: cmds.clone(),
-            },
+            .margin(overview::DASH_MARGIN)
+            .options(held())
+            .on_key(dash::key),
+            Dash::new(cmds.clone(), nav.clone(), names.clone(), links.clone()),
         ),
     );
 
@@ -283,8 +294,14 @@ pub fn run() {
                 overview::previews,
             )
             .exclusive_zone(ExclusiveZone::Ignore)
-            .options(regions()),
-            popup(),
+            .options(keys())
+            .on_key(overview::preview_key),
+            Previews {
+                session: Arc::default(),
+                cmds: cmds.clone(),
+                keys: nav.clone(),
+                focused: None,
+            },
         ),
     );
     let switcher = Shown::new(
@@ -394,6 +411,67 @@ pub fn run() {
         shell::FADE,
     );
 
+    let sheet = Moving::new(
+        app.overlay(
+            over(FOLDER_DIALOG_NAMESPACE, sheet::view)
+                .options(held())
+                .on_key(sheet::key),
+            Sheet::new(cmds.clone(), links.clone()),
+        ),
+        shell::UNFOLD,
+    );
+    let carried = app.overlay(untouched("tuna-shell-drag", drag::carried), None::<Carried>);
+    let label = app.overlay(
+        untouched("tuna-shell-dash-label", dash::name),
+        None::<Named>,
+    );
+    navigate(
+        &nav,
+        &search.handle,
+        &grid.handle,
+        &previews.handle,
+        &dash.handle,
+    );
+    names.connect({
+        let label = label.clone();
+        move |named| {
+            let Some(named) = named else {
+                return label.hide();
+            };
+            let [x, y, width, height] = dash::name_rect(&named);
+            label.resize((width, height));
+            label.set_placement(Some(OverlayPlacement::Rect {
+                x,
+                y,
+                width,
+                height,
+            }));
+            label.update(move |shown, _| *shown = Some(named));
+            label.show();
+        }
+    });
+    links.connect({
+        let dash = dash.handle.clone();
+        move |what| match what {
+            Tell::Carry(None) => {
+                carried.hide();
+                carried.update(|c, _| *c = None);
+            }
+            Tell::Carry(Some(icon)) => {
+                carried.resize(icon.session.screen);
+                carried.update(move |c, _| *c = Some(icon));
+                carried.show();
+            }
+            Tell::Dash(over) => {
+                let handle = dash.clone();
+                dash.update(move |d: &mut Dash, _| {
+                    d.over = over;
+                    handle.resize(d.size());
+                });
+            }
+        }
+    });
+
     // Runs on the session thread, after every change.
     let asked = RefCell::new(None);
     let show = move |s: Arc<Session>, redraw: Redraw| {
@@ -402,7 +480,7 @@ pub fn run() {
         let next = s.clone();
         previews
             .handle
-            .update(move |v: &mut Popup, _| v.session = next);
+            .update(move |v: &mut Previews, _| v.session = next);
         previews.handle.resize(s.screen);
         previews.set(open && !s.searching && !s.previews.is_empty());
         if redraw != Redraw::All {
@@ -416,26 +494,54 @@ pub fn run() {
         let next = s.clone();
         search.handle.update(move |v: &mut Search, _| v.set(next));
         if search.set(open) {
+            grid.handle.release_keys();
+            previews.handle.release_keys();
+            previews.handle.update(|p: &mut Previews, tx| {
+                p.focused = None;
+                tx.blur();
+            });
+            dash.handle.release_keys();
+            grid.handle.update(|_, tx| tx.blur());
+            dash.handle.update(|_, tx| tx.blur());
             search.handle.request_keys();
             search.handle.update(Search::focus);
         }
-        search.handle.resize(match s.searching {
-            true => (overview::SEARCH_SIZE.0, overview::RESULTS_HEIGHT),
-            false => overview::SEARCH_SIZE,
-        });
+        search.handle.resize(overview::search_size(&s));
 
         let next = s.clone();
-        grid.handle.update(move |v: &mut Grid, _| v.session = next);
-        let work = s.screen.1 - PANEL;
-        let height = work - grid_top(work as i32) as f32 - GRID_BOTTOM;
-        grid.handle.resize((s.screen.0, height.max(140.0)));
+        grid.handle.update(move |v: &mut Grid, _| v.set(next));
+        grid.handle.resize((s.screen.0, grid::height(s.screen)));
         grid.set(open && s.app_grid && !s.searching);
 
         locker.set(&s);
         let next = s.clone();
-        dash.handle.update(move |v: &mut Dash, _| v.session = next);
-        dash.handle.resize(overview::dash_size(&s));
+        let handle = dash.handle.clone();
+        dash.handle.update(move |v: &mut Dash, _| {
+            v.session = next;
+            handle.resize(v.size());
+        });
         dash.set(open);
+        if !open || s.launcher.menu.is_some() {
+            label.hide();
+        }
+
+        let (folder, menu) = (&s.launcher.folder, &s.launcher.menu);
+        let sheets = open && (folder.is_some() || menu.is_some());
+        if sheets {
+            let next = s.clone();
+            sheet.handle.update(move |v: &mut Sheet, tx| {
+                tx.animated();
+                if let Some(key) = v.set(next) {
+                    tx.focus_when_shown(key, true);
+                }
+            });
+        }
+        sheet.handle.resize(s.screen);
+        if s.locked {
+            sheet.drop_now();
+        } else if sheet.set(sheets) {
+            sheet.handle.request_keys();
+        }
 
         let on = !s.locked;
         if on && s.switcher.is_some() {
@@ -553,6 +659,59 @@ pub fn run() {
     };
     core::spawn(commands, show);
     app.on_displays(move |_, _| cmds.send(Cmd::Displays)).run();
+}
+
+/// A surface above the others that never takes the pointer.
+fn untouched<T: 'static>(name: &'static str, view: fn(&T, &mut Cx<T>) -> El) -> OverlaySpec<T> {
+    layer(name, (1280.0, 800.0), ScreenEdge::Top, view)
+        .interactive(false)
+        .wayland_layer(WaylandLayer::Overlay)
+        .exclusive_zone(ExclusiveZone::Ignore)
+}
+
+/// Lets the keyboard go from one surface of the overview to another: the compositor gives it to
+/// the one that asks for it, and otherwise to the search entry.
+fn navigate(
+    keys: &Keys,
+    search: &OverlayHandle<Search>,
+    grid: &OverlayHandle<Grid>,
+    previews: &OverlayHandle<Previews>,
+    dash: &OverlayHandle<Dash>,
+) {
+    let (search, grid) = (search.clone(), grid.clone());
+    let (previews, dash) = (previews.clone(), dash.clone());
+    keys.connect(move |place, at| {
+        if let At::Page(on) = at {
+            return grid.update(move |g, tx| g.turn(on, tx));
+        }
+        if place != Place::Grid {
+            grid.release_keys();
+            grid.update(|_, tx| tx.blur());
+        }
+        if place != Place::Previews {
+            previews.release_keys();
+            previews.update(|_, tx| tx.blur());
+        }
+        if place != Place::Dash {
+            dash.release_keys();
+            dash.update(|_, tx| tx.blur());
+        }
+        match place {
+            Place::Search => search.update(move |s, tx| s.enter(at, tx)),
+            Place::Grid => {
+                grid.request_keys();
+                grid.update(move |g, tx| g.enter(at, tx));
+            }
+            Place::Previews => {
+                previews.request_keys();
+                previews.update(move |p, tx| p.enter(at, tx));
+            }
+            Place::Dash => {
+                dash.request_keys();
+                dash.update(move |d, tx| d.enter(tx));
+            }
+        }
+    });
 }
 
 #[cfg(test)]

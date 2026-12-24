@@ -10,6 +10,11 @@
 #[path = "../../crates/shell-gtk/src/audio_state.rs"]
 #[allow(dead_code, clippy::collapsible_if)]
 mod audio_state;
+#[rustfmt::skip]
+#[path = "../../crates/shell-gtk/src/app_favorites.rs"]
+#[allow(dead_code, clippy::collapsible_if)] // An older edition.
+mod app_favorites;
+mod app_menu;
 mod auth;
 mod background;
 #[rustfmt::skip]
@@ -23,12 +28,20 @@ mod commands;
 #[allow(dead_code)]
 mod consent;
 mod core;
+mod dash;
 mod dialogs;
+mod drag;
+#[rustfmt::skip]
+#[path = "../../crates/shell-gtk/src/folders.rs"]
+#[allow(dead_code, clippy::collapsible_if)] // An older edition.
+mod folders;
+mod grid;
 mod guard;
 #[rustfmt::skip]
 #[path = "../../crates/shell-gtk/src/keybindings.rs"]
 #[allow(dead_code)]
 mod keybindings;
+mod keynav;
 #[rustfmt::skip]
 #[path = "../../crates/shell-gtk/src/keyring_exchange.rs"]
 #[allow(dead_code)]
@@ -37,6 +50,8 @@ mod keyring_exchange;
 #[path = "../../crates/shell-gtk/src/keyring_prompter.rs"]
 #[allow(dead_code)]
 mod keyring_prompter;
+mod launcher;
+mod live_apps;
 #[rustfmt::skip]
 #[path = "../../crates/shell-gtk/src/location.rs"]
 #[allow(dead_code)]
@@ -89,17 +104,13 @@ mod privacy {
         pub muted_now: BTreeSet<u64>,
     }
 }
-/// The one function `keybindings` needs from the GTK shell's `providers.rs`.
-mod providers {
-    use tuna_shell_host::apps::{AppEntry, AppProvider};
-
-    pub fn provider_app<'a>(apps: &'a AppProvider, id: &str) -> Option<&'a AppEntry> {
-        apps.entry(id.trim_end_matches(".desktop"))
-            .or_else(|| apps.entry(id))
-    }
-}
+#[rustfmt::skip]
+#[path = "../../crates/shell-gtk/src/providers.rs"]
+#[allow(dead_code)]
+mod providers;
 mod prompt;
 mod prompts;
+mod results;
 mod services;
 mod session;
 /// The one function `keybindings` needs from the GTK shell's `shell_dbus.rs`, which uses GDK.
@@ -134,8 +145,13 @@ mod shell_dbus {
 #[path = "../../crates/shell-gtk/src/shortcut_consent.rs"]
 #[allow(dead_code)]
 mod shortcut_consent;
+mod sheet;
 mod shortcuts;
 mod surfaces;
+#[rustfmt::skip]
+#[path = "../../crates/shell-gtk/src/switcheroo.rs"]
+#[allow(dead_code)]
+mod switcheroo;
 /// For the shared files' own tests.
 #[cfg(test)]
 #[rustfmt::skip]

@@ -1,0 +1,545 @@
+//! The app grid, folders, menus, search results, dragging and the keyboard of the overview.
+
+use std::sync::{Arc, Mutex};
+
+use rune::edit::Mods;
+use rune::{GesturePhase, Tx, WheelEvent};
+
+use super::*;
+use crate::app_menu::{Anchor, Command, Menu, Row};
+use crate::dash::Names;
+use crate::drag::{Links, Target};
+use crate::grid::{self as app_grid, Grid};
+use crate::keynav::{At, Place};
+use crate::launcher::{Folder, Side};
+use crate::results::{Hit, Section};
+use crate::sheet::{self, Sheet};
+
+pub fn grid(s: Session) -> Surface<Grid> {
+    let size = (s.screen.0, app_grid::height(s.screen));
+    let make = |session, cmds| {
+        let mut grid = Grid::new(cmds, Keys::default(), Links::default());
+        grid.set(session);
+        grid
+    };
+    Surface::new(make, app_grid::grid, size, s)
+}
+
+pub fn dash(s: Session) -> Surface<Dash> {
+    let size = overview::dash_size(&s);
+    let make = |session, cmds| {
+        let mut dash = Dash::new(cmds, Keys::default(), Names::default(), Links::default());
+        dash.session = session;
+        dash
+    };
+    Surface::new(make, overview::dash_view, size, s)
+}
+
+fn sheet(s: Session) -> Surface<Sheet> {
+    let size = s.screen;
+    let make = |session, cmds| {
+        let mut sheet = Sheet::new(cmds, Links::default());
+        sheet.shown = true;
+        sheet.set(session);
+        sheet
+    };
+    Surface::new(make, sheet::view, size, s)
+}
+
+fn id(n: usize) -> String {
+    format!("app{n:02}")
+}
+
+/// Sixty apps on three pages.
+fn many() -> Session {
+    let mut s = session();
+    let apps = (0..60).map(|n| app(&id(n), &format!("App {n:02}")));
+    s.apps = Same::new(apps.collect());
+    s.favorites = Vec::new();
+    s.windows = Vec::new();
+    let all: Vec<_> = (0..60).map(|n| Item::App(id(n))).collect();
+    s.launcher.pages = Same::new(all.chunks(24).map(<[_]>::to_vec).collect());
+    s
+}
+
+fn folder(apps: usize) -> Folder {
+    Folder {
+        id: "tools".into(),
+        name: "Tools".into(),
+        apps: (0..apps).map(id).collect(),
+    }
+}
+
+fn with_folder(apps: usize) -> Session {
+    let mut s = many();
+    let mut pages = s.launcher.pages.to_vec();
+    pages[0][0] = Item::Folder(folder(apps));
+    s.launcher.pages = Same::new(pages);
+    s
+}
+
+impl<T: 'static> Surface<T> {
+    /// A key that the surface gets rather than what has the keyboard.
+    fn surface_key(
+        &mut self,
+        on_key: fn(&mut T, &KeyEvent, &mut Tx) -> bool,
+        key: Key,
+        shift: bool,
+    ) {
+        let mods = Mods {
+            shift,
+            ..Default::default()
+        };
+        self.runtime.update(|s, tx| {
+            on_key(s, &KeyEvent { key, mods }, tx);
+        });
+        self.settle();
+    }
+
+    fn focused(&mut self) -> String {
+        let mut focused = String::new();
+        self.runtime
+            .update(|_, tx| focused = tx.focused().unwrap_or_default().to_owned());
+        focused.rsplit('/').next().unwrap_or_default().to_owned()
+    }
+
+    fn at(&self, key: &str) -> (f32, f32) {
+        let at = self.runtime.find(key);
+        at.unwrap_or_else(|| panic!("there is no {key:?}"))
+    }
+
+    fn drag(&mut self, key: &str, to: &[(f32, f32)]) {
+        let (x, y) = self.at(key);
+        self.runtime.pointer_move(x, y);
+        self.runtime.pointer_down(x, y);
+        for (x, y) in to {
+            self.runtime.pointer_move(*x, *y);
+            self.settle();
+        }
+    }
+
+    fn drop(&mut self, (x, y): (f32, f32)) -> Vec<Cmd> {
+        self.runtime.pointer_up(x, y);
+        self.settle();
+        self.commands()
+    }
+
+    fn secondary(&mut self, key: &str) -> Vec<Cmd> {
+        let (x, y) = self.at(key);
+        self.runtime.pointer_move(x, y);
+        self.runtime.secondary_down(x, y);
+        self.runtime.secondary_up(x, y);
+        self.settle();
+        self.commands()
+    }
+
+    fn scroll(&mut self, dy: f32, precise: bool) {
+        let mut wheel = WheelEvent::default();
+        (wheel.x, wheel.y, wheel.dy) = (640.0, 200.0, dy);
+        (wheel.precise, wheel.phase) = (precise, GesturePhase::Moved);
+        self.runtime.wheel_event(wheel);
+        self.settle();
+    }
+}
+
+fn does(what: Do) -> [Cmd; 1] {
+    [Cmd::Launcher(what)]
+}
+
+#[test]
+fn all_of_sixty_apps_can_be_opened() {
+    let mut grid = grid(many());
+    for page in 0..3 {
+        if page > 0 {
+            grid.click(&format!("dot-{page}"));
+        }
+        for n in page * 24..(page * 24 + 24).min(60) {
+            let opened = grid.click(&format!("app-{}", id(n)));
+            assert_eq!(opened, [Cmd::OpenApp(id(n))]);
+        }
+    }
+    assert!(grid.read().contains("Page 3"));
+}
+
+#[test]
+fn the_wheel_the_arrows_and_the_keyboard_turn_pages() {
+    let mut grid = grid(many());
+    assert!(grid.runtime.find("previous-page").is_none());
+    grid.click("next-page");
+    grid.click("next-page");
+    assert_eq!(grid.runtime.state.page, 2);
+    assert!(grid.runtime.find("next-page").is_none());
+    grid.click("previous-page");
+    assert_eq!(grid.runtime.state.page, 1);
+
+    // A notch down is a page on, and fingers have to go a way.
+    grid.scroll(-60.0, false);
+    assert_eq!(grid.runtime.state.page, 2);
+    grid.scroll(20.0, true);
+    assert_eq!(grid.runtime.state.page, 2);
+    grid.scroll(20.0, true);
+    assert_eq!(grid.runtime.state.page, 1);
+
+    grid.surface_key(app_grid::key, Key::Home, false);
+    assert_eq!(
+        (grid.runtime.state.page, grid.focused()),
+        (0, "app-app00".into())
+    );
+    grid.surface_key(app_grid::key, Key::PageDown, false);
+    grid.surface_key(app_grid::key, Key::Left, false);
+    assert_eq!(
+        (grid.runtime.state.page, grid.focused()),
+        (0, "app-app23".into())
+    );
+    grid.surface_key(app_grid::key, Key::End, false);
+    assert_eq!(
+        (grid.runtime.state.page, grid.focused()),
+        (2, "app-app59".into())
+    );
+    assert_eq!(grid.press(Key::Enter), [Cmd::OpenApp(id(59))]);
+}
+
+#[test]
+fn turning_a_page_moves_it() {
+    let mut grid = grid(many());
+    let before = grid.at("app-app24").0;
+    grid.runtime.update(|g, tx| g.turn_to(1, tx));
+    grid.runtime.frame(0.0);
+    grid.runtime.frame(0.1);
+    let during = grid.at("app-app24").0;
+    grid.settle();
+    let after = grid.at("app-app24").0;
+    assert!(
+        after < during && during < before,
+        "{before} {during} {after}"
+    );
+}
+
+/// Where the keyboard is sent to from a surface.
+fn listen(keys: &Keys) -> Arc<Mutex<Vec<(Place, At)>>> {
+    let went = Arc::<Mutex<Vec<_>>>::default();
+    let to = went.clone();
+    keys.connect(move |place, at| to.lock().unwrap().push((place, at)));
+    went
+}
+
+#[test]
+fn the_keyboard_goes_between_the_surfaces() {
+    let mut search = search();
+    let went = listen(&search.runtime.state.keys);
+    search.press(Key::Down);
+    let mut s = session();
+    s.app_grid = true;
+    search.runtime.state.session = Arc::new(s);
+    search.press(Key::PageDown);
+    search.press(Key::Tab);
+    assert_eq!(
+        *went.lock().unwrap(),
+        [
+            (Place::Previews, At::First),
+            (Place::Grid, At::Page(true)),
+            (Place::Grid, At::First),
+        ],
+    );
+
+    let mut grid = grid(session());
+    let went = listen(&grid.runtime.state.keys);
+    grid.runtime.update(|g, tx| g.enter(At::First, tx));
+    grid.settle();
+    assert_eq!(grid.focused(), "app-editor");
+    grid.surface_key(app_grid::key, Key::Down, false);
+    grid.surface_key(app_grid::key, Key::Tab, true);
+    grid.surface_key(app_grid::key, Key::Text("f".into()), false);
+    assert_eq!(
+        *went.lock().unwrap(),
+        [
+            (Place::Dash, At::First),
+            (Place::Search, At::First),
+            (Place::Search, At::Typing("f".into())),
+        ],
+    );
+    let mut search = self::search();
+    search
+        .runtime
+        .update(|s, tx| s.enter(At::Typing("f".into()), tx));
+    search.settle();
+    assert_eq!(search.commands(), finds("f"));
+
+    let mut dash = dash(session());
+    let went = listen(&dash.runtime.state.keys);
+    dash.runtime.update(|d, tx| d.enter(tx));
+    dash.settle();
+    dash.surface_key(crate::dash::key, Key::Right, false);
+    assert_eq!(dash.focused(), "dash-editor");
+    assert_eq!(dash.press(Key::Enter), [Cmd::OpenApp("editor".into())]);
+    dash.surface_key(crate::dash::key, Key::Up, false);
+    assert_eq!(*went.lock().unwrap(), [(Place::Search, At::First)]);
+}
+
+#[test]
+fn windows_are_chosen_with_the_keyboard() {
+    let preview = |window, x| tuna_shell_control::PreviewInfo {
+        window,
+        x,
+        y: 100,
+        width: 300,
+        height: 200,
+    };
+    let s = Session {
+        previews: vec![preview(1, 100), preview(2, 500)],
+        ..session()
+    };
+    let make = |session, cmds| Previews {
+        session,
+        cmds,
+        keys: Keys::default(),
+        focused: None,
+    };
+    let mut chrome = Surface::new(make, overview::previews, (1280.0, 800.0), s);
+    assert!(chrome.runtime.find("close-2").is_none());
+    chrome.runtime.update(|p, tx| p.enter(At::First, tx));
+    chrome.settle();
+    chrome.surface_key(overview::preview_key, Key::Right, false);
+    assert_eq!(chrome.focused(), "preview-2");
+    assert!(chrome.runtime.find("close-2").is_some());
+    assert_eq!(chrome.press(Key::Enter), does(Do::Raise(2)));
+
+    // Past them when there is none.
+    let went = listen(&chrome.runtime.state.keys);
+    chrome.runtime.state.session = Arc::new(session());
+    chrome.runtime.update(|p, tx| p.enter(At::First, tx));
+    assert_eq!(*went.lock().unwrap(), [(Place::Dash, At::First)]);
+}
+
+#[test]
+fn a_folder_opens_and_starts_its_apps() {
+    let mut grid = grid(with_folder(12));
+    assert!(grid.read().contains("Tools"));
+    assert_eq!(
+        grid.click("folder-tools"),
+        does(Do::OpenFolder("tools".into()))
+    );
+
+    let mut s = with_folder(12);
+    s.launcher.folder = Some("tools".into());
+    let mut sheet = sheet(s);
+    assert_eq!(sheet.click("app-app00"), [Cmd::OpenApp(id(0))]);
+    sheet.click("dot-1");
+    assert_eq!(sheet.click("app-app11"), [Cmd::OpenApp(id(11))]);
+    // Beside the folder.
+    sheet.runtime.pointer_move(20.0, 400.0);
+    sheet.runtime.pointer_down(20.0, 400.0);
+    assert_eq!(sheet.drop((20.0, 400.0)), does(Do::CloseFolder));
+    assert_eq!(sheet.press(Key::Escape), does(Do::CloseFolder));
+}
+
+#[test]
+fn a_folder_gets_another_name() {
+    let mut s = with_folder(3);
+    s.launcher.folder = Some("tools".into());
+    let mut sheet = sheet(s);
+    sheet.click("rename");
+    // Leaves the field, not the folder.
+    assert_eq!(sheet.press(Key::Escape), []);
+    sheet.click("rename");
+    sheet.press(Key::Text("Work".into()));
+    let named = Do::RenameFolder("tools".into(), "Work".into());
+    assert_eq!(sheet.press(Key::Enter), does(named));
+}
+
+#[test]
+fn a_secondary_press_opens_the_menu_of_an_app() {
+    let mut grid = grid(many());
+    let (x, y) = grid.at("app-app00");
+    let top = app_grid::top((1280.0, 800.0));
+    match &grid.secondary("app-app00")[..] {
+        [Cmd::Launcher(Do::Menu(app, at))] => {
+            assert_eq!((app.as_str(), at.above), ("app00", false));
+            let [left, above, width, height] = at.icon;
+            assert_eq!((left + width / 2.0, above + height / 2.0), (x, y + top));
+        }
+        other => panic!("{other:?}"),
+    }
+    match &dash(session()).secondary("dash-calc")[..] {
+        [Cmd::Launcher(Do::Menu(app, at))] => {
+            assert_eq!((app.as_str(), at.above), ("calc", true));
+            // Where it is on the screen, not in the dash.
+            let (width, _) = overview::dash_size(&session());
+            assert_eq!(at.icon[0], ((1280.0 - width) / 2.0).floor() + 12.0);
+        }
+        other => panic!("{other:?}"),
+    }
+}
+
+#[test]
+fn a_menu_is_used_with_the_keyboard_and_the_pointer() {
+    let mut s = session();
+    s.launcher.menu = Some(Menu {
+        app: "calc".into(),
+        rows: vec![
+            Row::Item("New Window".into(), Command::NewWindow),
+            Row::Line,
+            Row::Item("Unpin".into(), Command::TogglePin),
+        ],
+        at: Anchor {
+            icon: [600.0, 700.0, 76.0, 76.0],
+            above: true,
+            keyboard: true,
+        },
+    });
+    let mut sheet = sheet(s);
+    assert_eq!(sheet.click("menu-0"), does(Do::Choose(Command::NewWindow)));
+    sheet.surface_key(sheet::key, Key::Down, false);
+    sheet.surface_key(sheet::key, Key::Down, false);
+    let chosen = sheet.press(Key::Enter);
+    assert!(
+        [Command::NewWindow, Command::TogglePin]
+            .map(|c| does(Do::Choose(c)).to_vec())
+            .contains(&chosen),
+        "{chosen:?}",
+    );
+    let read = sheet.read();
+    assert!(
+        read.contains("menu-item") && read.contains("Unpin"),
+        "{read}"
+    );
+    assert_eq!(sheet.press(Key::Escape), does(Do::CloseMenu));
+}
+
+fn found() -> Session {
+    let hit = |id: &str, name: &str| Hit {
+        id: id.into(),
+        name: name.into(),
+        about: Some("A setting".into()),
+        icon: None,
+    };
+    let mut s = session();
+    s.searching = true;
+    s.launcher.results = Same::new(vec![Section {
+        program: 3,
+        app: "calc".into(),
+        hits: vec![hit("one", "Colour"), hit("two", "Cursor")],
+    }]);
+    s
+}
+
+#[test]
+fn what_programs_find_comes_after_the_apps() {
+    let size = overview::search_size(&found());
+    assert!(size.1 > overview::RESULTS_HEIGHT);
+    let make = |session, cmds| {
+        let mut search = Search::new(cmds, Keys::default());
+        search.set(session);
+        search
+    };
+    let mut search = Surface::new(make, overview::search, size, found());
+    search.runtime.update(Search::focus);
+    search.settle();
+    search.press(Key::Text("c".into()));
+    search.commands();
+    // Past the one app and then the first of them.
+    search.press(Key::Down);
+    search.press(Key::Down);
+    assert_eq!(search.press(Key::Enter), does(Do::Result(3, "two".into())));
+    search.press(Key::Up);
+    search.press(Key::Up);
+    assert_eq!(search.press(Key::Enter), [Cmd::OpenApp("calc".into())]);
+    assert_eq!(search.click("result-1"), does(Do::Result(3, "two".into())));
+    assert_eq!(search.click("more-3"), does(Do::More(3)));
+}
+
+#[test]
+fn the_dash_is_put_in_another_order() {
+    let mut s = session();
+    s.favorites = vec!["calc".into(), "editor".into()];
+    let mut dash = dash(s);
+    let start = dash.at("dash-calc");
+    dash.drag("dash-editor", &[start]);
+    assert_eq!(
+        dash.runtime.state.drag.held.as_ref().unwrap().target,
+        Some(Target::Dash(0))
+    );
+    assert_eq!(dash.drop(start), does(Do::Pin("editor".into(), Some(0))));
+
+    // On Show Apps it is let go of.
+    let apps = dash.at("show-apps");
+    dash.drag("dash-calc", &[apps]);
+    assert_eq!(dash.drop(apps), does(Do::Unpin("calc".into())));
+
+    // A short way is a press.
+    let (x, y) = dash.at("dash-calc");
+    let near = (x + 6.0, y);
+    dash.drag("dash-calc", &[near]);
+    assert_eq!(dash.drop(near), [Cmd::OpenApp("calc".into())]);
+}
+
+#[test]
+fn the_dash_makes_room() {
+    let mut dash = dash(session());
+    let (width, _) = dash.runtime.state.size();
+    dash.runtime.update(|d, _| d.over = Some(Target::Dash(1)));
+    dash.settle();
+    assert_eq!(dash.runtime.state.size().0, width + adw::shell::DASH_ITEM);
+    assert!(dash.runtime.find("dash-room").is_some());
+    dash.runtime.update(|d, _| d.over = Some(Target::Unpin));
+    dash.settle();
+    assert!(dash.read().contains("Unpin"));
+}
+
+#[test]
+fn apps_are_dragged_in_the_grid() {
+    let mut grid = grid(with_folder(2));
+    let (from, to) = (grid.at("app-app03"), grid.at("app-app05"));
+    let folder = grid.at("folder-tools");
+    // Its icon goes on another one, beside it, and on a folder.
+    grid.drag("app-app03", &[from, to]);
+    assert_eq!(grid.drop(to), does(Do::Into(id(3), Item::App(id(5)))));
+    let beside = (to.0 + 50.0, to.1);
+    grid.drag("app-app03", &[beside]);
+    assert!(grid.runtime.find("drop-line").is_some());
+    let moved = Do::Move(id(3) + ".desktop", id(5) + ".desktop", Side::After);
+    assert_eq!(grid.drop(beside), does(moved));
+    grid.drag("app-app03", &[folder]);
+    let onto = Item::Folder(self::folder(2));
+    assert_eq!(grid.drop(folder), does(Do::Into(id(3), onto)));
+
+    // Down to the dash, which is under the grid's surface.
+    let screen = (1280.0, 800.0);
+    let dash = (590.0, screen.1 - 60.0 - app_grid::top(screen));
+    let mut s = session();
+    s.favorites = vec!["calc".into()];
+    let mut grid = self::grid(s);
+    grid.drag("app-editor", &[dash]);
+    assert!(matches!(
+        &grid.drop(dash)[..],
+        [Cmd::Launcher(Do::Pin(app, Some(_)))] if app == "editor"
+    ));
+}
+
+#[test]
+fn a_drag_at_the_side_turns_the_page() {
+    let mut grid = grid(many());
+    let from = grid.at("app-app03");
+    let edge = (1275.0, 200.0);
+    grid.drag("app-app03", &[(from.0 + 20.0, from.1), edge]);
+    assert_eq!(grid.runtime.state.page, 1);
+    // What is dragged can still be let go on the page it came to.
+    let to = grid.at("app-app25");
+    grid.runtime.pointer_move(to.0, to.1);
+    grid.settle();
+    assert_eq!(grid.drop(to), does(Do::Into(id(3), Item::App(id(25)))));
+}
+
+#[test]
+fn an_app_is_dragged_out_of_a_folder() {
+    let mut s = with_folder(3);
+    s.launcher.folder = Some("tools".into());
+    let mut sheet = sheet(s);
+    let out = (100.0, 400.0);
+    sheet.drag("app-app01", &[out]);
+    let out_of = Do::Out("tools".into(), id(1));
+    assert_eq!(
+        sheet.drop(out),
+        [Cmd::Launcher(Do::CloseFolder), Cmd::Launcher(out_of)],
+    );
+}

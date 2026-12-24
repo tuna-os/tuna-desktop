@@ -7,8 +7,10 @@ use rune::{Cx, El, Env, Runtime};
 use tuna_shell_control::Secret;
 
 use crate::dialogs::{self, Run};
+use crate::keynav::Keys;
+use crate::launcher::{Do, Item, View};
 use crate::lock::{self, LockScreen};
-use crate::overview::{self, Dash, Grid, Search};
+use crate::overview::{self, Dash, Previews, Search};
 use crate::panel::{self, MenuState, Panel};
 use crate::popups::{self, Popup};
 use crate::prompt::{self, PromptUi};
@@ -18,6 +20,8 @@ use crate::session::{
     PromptField, Quick, QuickMenu, QuickRow, Redraw, RunCommand, Same, Session, Toggles, Window,
     WindowMenu, WindowRow,
 };
+
+mod launcher;
 
 type Sent = async_channel::Receiver<Cmd>;
 
@@ -69,8 +73,20 @@ fn session() -> Session {
             do_not_disturb: Some(false),
         },
         accent: "#3584e4",
+        launcher: View {
+            pages: Same::new(vec![vec![Item::App("editor".into())]]),
+            columns: 8,
+            pins: true,
+            ..Default::default()
+        },
         ..Default::default()
     }
+}
+
+/// What typing in the search entry sends.
+fn finds(text: &str) -> [Cmd; 2] {
+    let find = Cmd::Launcher(Do::Find(text.into()));
+    [Cmd::Searching(!text.is_empty()), find]
 }
 
 struct Surface<T: 'static> {
@@ -190,7 +206,7 @@ fn popup(view: fn(&Popup, &mut Cx<Popup>) -> El, s: Session) -> Surface<Popup> {
 
 fn search() -> Surface<Search> {
     let make = |session, cmds| {
-        let mut search = Search::new(cmds);
+        let mut search = Search::new(cmds, Keys::default());
         search.set(session);
         search
     };
@@ -268,7 +284,7 @@ fn the_calendar_turns_pages_and_comes_back() {
 #[test]
 fn typing_searches_and_enter_opens() {
     let mut search = search();
-    assert_eq!(search.press(Key::Text("c".into())), [Cmd::Searching(true)]);
+    assert_eq!(search.press(Key::Text("c".into())), finds("c"));
     assert!(search.runtime.find("app-calc").is_some());
     assert_eq!(search.press(Key::Enter), [Cmd::OpenApp("calc".into())]);
 }
@@ -277,22 +293,21 @@ fn typing_searches_and_enter_opens() {
 fn clearing_the_search_keeps_the_caret() {
     let mut search = search();
     search.press(Key::Text("c".into()));
-    assert_eq!(search.click("clear-search"), [Cmd::Searching(false)]);
-    assert_eq!(search.press(Key::Text("t".into())), [Cmd::Searching(true)]);
+    assert_eq!(search.click("clear-search"), finds(""));
+    assert_eq!(search.press(Key::Text("t".into())), finds("t"));
 }
 
 #[test]
 fn escape_leaves_one_level_at_a_time() {
     let mut search = search();
     search.press(Key::Text("c".into()));
-    assert_eq!(search.press(Key::Escape), [Cmd::Searching(false)]);
+    assert_eq!(search.press(Key::Escape), finds(""));
     assert_eq!(search.press(Key::Escape), [Cmd::CloseOverview]);
 }
 
 #[test]
 fn the_dash_opens_apps_and_the_grid() {
-    let make = |session, cmds| Dash { session, cmds };
-    let mut dash = Surface::new(make, overview::dash_view, (500.0, 100.0), session());
+    let mut dash = launcher::dash(session());
     assert_eq!(dash.click("dash-calc"), [Cmd::OpenApp("calc".into())]);
     assert_eq!(dash.click("dash-editor"), [Cmd::OpenApp("editor".into())]);
     assert_eq!(dash.click("show-apps"), [Cmd::AppGrid(true)]);
@@ -302,8 +317,7 @@ fn the_dash_opens_apps_and_the_grid() {
 
 #[test]
 fn the_grid_opens_apps() {
-    let make = |session, cmds| Grid { session, cmds };
-    let mut grid = Surface::new(make, overview::grid, (1280.0, 441.0), session());
+    let mut grid = launcher::grid(session());
     assert!(
         grid.runtime.find("app-calc").is_none(),
         "it is in the dash already"
@@ -366,10 +380,11 @@ fn a_hovered_preview_can_be_closed() {
         hovered: Some(2),
         ..session()
     };
-    let make = |session, cmds| Popup {
+    let make = |session, cmds| Previews {
         session,
         cmds,
-        shown: true,
+        keys: Keys::default(),
+        focused: None,
     };
     let mut chrome = Surface::new(make, overview::previews, (1280.0, 800.0), s);
     // The middle of the button is the corner of the window.
