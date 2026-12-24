@@ -36,7 +36,8 @@ x11 = ["x11", "x11-*", "x11rb", "x11rb-*", "xcb", "xcb-*", "as-raw-xcb-connectio
 workspace = ["tuna-*"]
 # Binaries other crates must not link: they run as their own processes.
 processes = ["tuna-compositor", "tuna-shell-gtk", "tuna-greeter", "tuna-x11-frames", "tuna-wallpaper-svg",
-             "tuna-identityd", "tuna-mcp", "tuna-crash-agent", "tuna-portal-accounts"]
+             "tuna-identityd", "tuna-mcp", "tuna-crash-agent", "tuna-portal-accounts",
+             "tuna-clouddrive"]
 
 # --- Domain records --------------------------------------------------------
 
