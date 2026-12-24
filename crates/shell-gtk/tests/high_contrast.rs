@@ -54,6 +54,19 @@ fn button(classes: &[&str], checked: bool) -> gtk::Widget {
     button.upcast()
 }
 
+/// A button of a surface drawn by its CSS classes, around some empty room,
+/// in the given states.
+fn control(classes: &[&str], states: gtk::StateFlags) -> gtk::Widget {
+    let button = gtk::Button::builder()
+        .child(&popup(&[], None))
+        .focusable(false)
+        .css_classes(classes)
+        .build();
+    button.set_sensitive(!states.contains(gtk::StateFlags::INSENSITIVE));
+    button.set_state_flags(states, false);
+    button.upcast()
+}
+
 /// The size of `widget`'s box, its padding and border included.
 fn size(widget: &gtk::Widget) -> (usize, usize) {
     let bounds = widget.compute_bounds(widget).expect("allocated");
@@ -74,7 +87,10 @@ fn middle_column(widget: &gtk::Widget) -> Vec<Rgb> {
     let paintable = gtk::WidgetPaintable::new(Some(widget));
     let snapshot = gtk::Snapshot::new();
     paintable.snapshot(&snapshot, width as f64, height as f64);
-    let node = snapshot.to_node().expect("the widget draws something");
+    // A flat button at rest draws nothing at all.
+    let Some(node) = snapshot.to_node() else {
+        return vec![[0; 3]; height];
+    };
     let renderer = widget.native().unwrap().renderer().unwrap();
     let viewport = gtk::graphene::Rect::new(0.0, 0.0, width as f32, height as f32);
     let texture = renderer.render_texture(&node, Some(&viewport));
@@ -173,6 +189,79 @@ fn high_contrast_restyles_shell_surfaces_and_back() {
     popover.set_parent(&panel);
     let menu = popover.first_child().expect("the popover's contents");
 
+    // The window menu, the other OSD-style surfaces and the screenshot UI.
+    let rest = gtk::StateFlags::NORMAL;
+    let hover = gtk::StateFlags::PRELIGHT;
+    let checked = gtk::StateFlags::CHECKED;
+    let disabled = gtk::StateFlags::INSENSITIVE;
+    let focus = gtk::StateFlags::FOCUSED | gtk::StateFlags::FOCUS_VISIBLE;
+    let row = |states| control(&["popup-menu-item"], states);
+    let (plain_row, hovered_row) = (row(rest), row(hover));
+    let (focused_row, disabled_row) = (row(focus), row(disabled | hover));
+    let line = boxed(&["popup-separator-menu-item-separator"], &[]);
+    line.set_size_request(64, -1);
+    let window_menu: gtk::Widget = boxed(
+        &["popup-menu-content"],
+        &[
+            &plain_row,
+            &hovered_row,
+            &focused_row,
+            &disabled_row,
+            line.upcast_ref(),
+        ],
+    )
+    .upcast();
+    let monitor_label = popup(&["osd-monitor-label"], None);
+    let pad_button = control(&[], rest);
+    let pad_focused = control(&[], focus);
+    let pad = boxed(&["pad-osd-window"], &[&pad_button, &pad_focused]);
+    let backdrop = popup(&["pad-osd-window"], None);
+    let selected_column = popup(&["strip-minimap-column", "selected"], None);
+    let other_column = popup(&["strip-minimap-column"], None);
+    let view_frame = popup(&["strip-minimap-view"], None);
+    let minimap: gtk::Widget = boxed(
+        &["strip-minimap"],
+        &[&selected_column, &other_column, &view_frame],
+    )
+    .upcast();
+    let kind = |states| control(&["screenshot-ui-type-button"], states);
+    let (type_off, type_on) = (kind(rest), kind(checked));
+    let (type_hovered, type_focused) = (kind(hover), kind(focus));
+    let shot = |states| control(&["screenshot-ui-shot-cast-button"], states);
+    let (shot_off, shot_on) = (shot(rest), shot(checked));
+    let shot_disabled = shot(disabled);
+    let shot_cast: gtk::Widget = boxed(
+        &["screenshot-ui-shot-cast-container"],
+        &[&shot_off, &shot_on, &shot_disabled],
+    )
+    .upcast();
+    let capture = |states| control(&["screenshot-ui-capture-button"], states);
+    let (capture_rest, capture_focused) = (capture(rest), capture(focus));
+    let pointer = |states| control(&["screenshot-ui-show-pointer-button"], states);
+    let (pointer_off, pointer_on) = (pointer(rest), pointer(checked));
+    let close = control(&["screenshot-ui-close-button"], rest);
+    let tile = |states| control(&["screenshot-ui-window-selector-window"], states);
+    let (tile_off, tile_on) = (tile(rest), tile(checked));
+    let (tile_hovered, tile_focused) = (tile(hover), tile(checked | focus));
+    let screenshot_panel = popup(&["screenshot-ui-panel"], None);
+    let screenshot = boxed(
+        &[],
+        &[
+            &screenshot_panel,
+            &type_off,
+            &type_on,
+            &type_hovered,
+            &type_focused,
+            &shot_cast,
+            &capture_rest,
+            &capture_focused,
+            &pointer_off,
+            &pointer_on,
+            &close,
+        ],
+    );
+    let tiles = boxed(&[], &[&tile_off, &tile_on, &tile_hovered, &tile_focused]);
+
     let mut windows = Vec::new();
     for (class, child) in [
         ("tuna-panel-window", panel.upcast_ref::<gtk::Widget>()),
@@ -189,6 +278,13 @@ fn high_contrast_restyles_shell_surfaces_and_back() {
         ("tuna-resize-popup", &resize),
         ("tuna-workspace-popup", &workspaces),
         ("tuna-workspace-popup", &column),
+        ("tuna-window-menu", &window_menu),
+        ("tuna-monitor-label", &monitor_label),
+        ("tuna-pad-osd", pad.upcast_ref()),
+        ("tuna-pad-osd", &backdrop),
+        ("tuna-strip-minimap", &minimap),
+        ("tuna-screenshot-ui", screenshot.upcast_ref()),
+        ("tuna-screenshot-ui", tiles.upcast_ref()),
     ] {
         let window = gtk::Window::new();
         window.add_css_class(class);
@@ -219,6 +315,37 @@ fn high_contrast_restyles_shell_surfaces_and_back() {
         ("resize popup", &resize),
         ("workspace popup", &workspaces),
         ("vertical workspace popup", &column),
+        ("window menu", &window_menu),
+        ("window menu row", &plain_row),
+        ("hovered window menu row", &hovered_row),
+        ("focused window menu row", &focused_row),
+        ("disabled window menu row", &disabled_row),
+        ("monitor label", &monitor_label),
+        ("pad OSD button", &pad_button),
+        ("focused pad OSD button", &pad_focused),
+        ("pad OSD backdrop", &backdrop),
+        ("strip minimap", &minimap),
+        ("selected minimap column", &selected_column),
+        ("minimap column", &other_column),
+        ("minimap view frame", &view_frame),
+        ("screenshot panel", &screenshot_panel),
+        ("type button", &type_off),
+        ("checked type button", &type_on),
+        ("hovered type button", &type_hovered),
+        ("focused type button", &type_focused),
+        ("shot/cast toggle", &shot_cast),
+        ("shot button", &shot_off),
+        ("checked shot button", &shot_on),
+        ("disabled cast button", &shot_disabled),
+        ("capture button", &capture_rest),
+        ("focused capture button", &capture_focused),
+        ("show-pointer button", &pointer_off),
+        ("checked show-pointer button", &pointer_on),
+        ("close button", &close),
+        ("window tile", &tile_off),
+        ("checked window tile", &tile_on),
+        ("hovered window tile", &tile_hovered),
+        ("focused window tile", &tile_focused),
     ];
     let look = || {
         settle();
@@ -227,14 +354,23 @@ fn high_contrast_restyles_shell_surfaces_and_back() {
     // The list above the previews, at its top padding: the size of what it
     // holds, and whether anything of its own is painted there.
     let icons_look = || (size(&icons), top(&icons));
+    let separator = || middle_column(line.upcast_ref())[0];
+    let line_off = separator();
     let (off, icons_off) = (look(), icons_look());
     a11y.set_boolean("high-contrast", true).unwrap();
     let (on, icons_on) = (look(), icons_look());
+    let line_on = separator();
     a11y.set_boolean("high-contrast", false).unwrap();
     let restored = look();
     println!("off {off:?}\non  {on:?}");
 
     assert_eq!(off, restored, "the key off again leaves nothing behind");
+    assert_eq!(line_off, separator(), "the separator returns");
+    // White at 10%, then at 50%.
+    assert!(
+        line_off[0] <= 30 && line_on[0] >= 120,
+        "separator {line_on:?}"
+    );
     assert_eq!(icons_off.1, [[0; 3]; 5], "the icons' list is unpainted");
     assert_eq!(icons_off, icons_on, "the icons' list stays unpainted");
     for ((name, size, [fill, edge]), (_, size_on, [fill_on, edge_on])) in off.iter().zip(&on) {
@@ -243,6 +379,10 @@ fn high_contrast_restyles_shell_surfaces_and_back() {
         let outline = |fill: &Rgb, edge: &Rgb| i32::from(edge[0]) - i32::from(fill[0]);
         match *name {
             "menu" => assert_eq!((*fill, *fill_on), ([0x36, 0x36, 0x3a], [0x1a; 3])),
+            "window menu" => {
+                assert_eq!((*fill, *fill_on), ([0x36, 0x36, 0x3a], [0x1a; 3]));
+                assert!(edge_on[0] >= 130, "{name}: edge {edge_on:?}");
+            }
             "dialog" => assert_eq!((*fill, *fill_on), ([0x36, 0x36, 0x3a], [0x1a; 3])),
             // GNOME's %osd_panel: black inside a white outline.
             "app switcher"
@@ -253,13 +393,52 @@ fn high_contrast_restyles_shell_surfaces_and_back() {
             | "OSD"
             | "resize popup"
             | "workspace popup"
-            | "vertical workspace popup" => {
+            | "vertical workspace popup"
+            | "screenshot panel"
+            | "strip minimap" => {
                 assert_eq!((*fill, *fill_on), ([0x2e, 0x2e, 0x33], [0; 3]), "{name}");
                 assert!(outline(fill, edge) <= 5, "{name}: outlined when off");
                 assert!(outline(fill_on, edge_on) >= 90, "{name}: no outline");
             }
-            // GNOME's %default_button has no outline.
-            "checked quick toggle" => assert_eq!((fill, edge), (fill_on, edge_on)),
+            "monitor label" => {
+                assert_eq!(*fill_on, [0; 3], "{name}");
+                assert!(outline(fill_on, edge_on) >= 90, "{name}: no outline");
+            }
+            // GNOME's %default_button has no outline, and neither do flat
+            // buttons at rest or disabled ones; the pad OSD's backdrop is
+            // over the whole monitor.
+            "checked quick toggle"
+            | "window menu row"
+            | "disabled window menu row"
+            | "pad OSD backdrop"
+            | "type button"
+            | "checked shot button"
+            | "disabled cast button"
+            | "capture button"
+            | "show-pointer button"
+            | "checked window tile"
+            | "hovered window tile" => {
+                assert_eq!((fill, edge), (fill_on, edge_on), "{name}")
+            }
+            // The accent ring, inside the capture button's white one.
+            "focused window menu row"
+            | "focused pad OSD button"
+            | "focused type button"
+            | "focused capture button"
+            | "focused window tile" => {
+                let ring = if *name == "focused capture button" {
+                    fill_on
+                } else {
+                    edge_on
+                };
+                assert!(
+                    ring[0] >= 100 && ring[2] >= ring[0].saturating_add(40),
+                    "{name}: ring {ring:?}"
+                );
+            }
+            // The frame's own 2px border, from 80% white to white.
+            "minimap view frame" => assert_eq!((edge[0], edge_on[0]), (204, 255), "{name}"),
+            "window tile" => assert!(edge[0] == 0 && edge_on[0] >= 90, "{name}: {edge_on:?}"),
             _ => {
                 assert!(outline(fill, edge).abs() <= 2, "{name}: outlined when off");
                 assert!(outline(fill_on, edge_on) >= 40, "{name}: no outline");
