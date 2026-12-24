@@ -59,6 +59,10 @@ struct State {
     /// The file with earlier versions, and these. `None` without the versions app.
     versions: Option<(String, Vec<Earlier>)>,
     omit_current_version: bool,
+    /// What the versions that can be restored hold, by id.
+    contents: BTreeMap<String, Vec<u8>>,
+    /// Files whose time is not that of their last write: a restored one.
+    times: BTreeMap<String, String>,
     log: Vec<Received>,
     rule: Option<Rule>,
 }
@@ -70,6 +74,7 @@ impl State {
             self.folders.insert(path[..end].to_owned());
         }
         self.files.insert(path.to_owned(), (content, self.clock));
+        self.times.remove(path);
     }
 
     fn etag(&self, path: &str) -> Option<String> {
@@ -82,6 +87,9 @@ impl State {
     /// after the one before.
     fn modified(&self, path: &str) -> Option<String> {
         let (_, second) = self.files.get(path)?;
+        if let Some(restored) = self.times.get(path) {
+            return Some(restored.clone());
+        }
         assert!(*second < 60);
         Some(format!("Tue, 14 Nov 2023 22:13:{second:02} GMT"))
     }
@@ -228,6 +236,11 @@ impl DavServer {
         self.lock().versions = Some((path.to_owned(), versions.iter().map(own).collect()));
     }
 
+    /// What the version with this id holds, so that it can be restored.
+    pub fn set_version_content(&self, id: &str, content: &str) {
+        self.lock().contents.insert(id.to_owned(), content.into());
+    }
+
     /// Leaves the current version out of the versions, as older servers do.
     pub fn omit_current_version(&self) {
         self.lock().omit_current_version = true;
@@ -259,6 +272,16 @@ impl DavServer {
             }
             None
         });
+    }
+
+    /// Writes a file, for use inside a [rule](Self::answer).
+    pub fn writer(&self) -> impl Fn(&str, &str) + Send + 'static {
+        let state = Arc::downgrade(&self.state);
+        move |path, content| {
+            // The rule runs without the lock.
+            let state = state.upgrade().unwrap();
+            state.lock().unwrap().write(path, content.into());
+        }
     }
 
     /// The method and address of each request so far.
@@ -428,8 +451,46 @@ fn principal(request: &Received, body: &[u8]) -> Vec<u8> {
     dav_root(&asked(body, &[("d:current-user-principal", &href)]))
 }
 
-/// The versions of the file with this id: read-only, and only as a whole.
-fn versions(request: &Received, body: &[u8], id: &str, state: &State) -> Vec<u8> {
+/// Puts a version back, as `apps/files_versions` of Nextcloud does: it keeps
+/// the current content as a version, unless one of the same time exists, and
+/// gives the file the time of the restored one.
+fn restore(request: &Received, id: &str, state: &mut State) -> Vec<u8> {
+    let host = request.header("host").unwrap();
+    let root = VERSIONS.strip_suffix("/versions").unwrap();
+    let target = format!("http://{host}{root}/restore/target");
+    if request.header("destination") != Some(&target) {
+        return status("403 Forbidden");
+    }
+    let file_id = state.file_id.clone().unwrap_or_default();
+    let version = id.strip_prefix(&format!("{file_id}/"));
+    let (Some(version), Some((path, earlier))) = (version, &state.versions) else {
+        return status("404 Not Found");
+    };
+    let path = path.clone();
+    let found = earlier.iter().find(|(id, ..)| id == version);
+    let (Some((_, date, _)), Some(content)) = (found, state.contents.get(version)) else {
+        return status("404 Not Found");
+    };
+    let (date, content) = (date.clone(), content.clone());
+    let current = state.modified(&path).unwrap();
+    let replaced = state.files[&path].0.clone();
+    let id = format!("replaced-{}", state.clock);
+    if let Some((_, earlier)) = &mut state.versions {
+        if earlier.iter().all(|(_, date, _)| *date != current) {
+            state.contents.insert(id.clone(), replaced.clone());
+            earlier.push((id, current, replaced.len()));
+        }
+    }
+    state.write(&path, content);
+    state.times.insert(path, date);
+    status("201 Created")
+}
+
+/// The versions of the file with this id: read as a whole, or restored one.
+fn versions(request: &Received, body: &[u8], id: &str, state: &mut State) -> Vec<u8> {
+    if request.method == "MOVE" {
+        return restore(request, id, state);
+    }
     let (path, earlier) = match &state.versions {
         Some((path, earlier)) if state.file_id.as_deref() == Some(id) => (path, earlier),
         _ => return status("404 Not Found"),
