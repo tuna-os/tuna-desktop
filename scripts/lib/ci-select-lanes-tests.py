@@ -131,12 +131,17 @@ class Selection(unittest.TestCase):
                      "tests/gnome-reference/close-dialog.js",
                      "scripts/lib/tuna-close-dialog-compare",
                      "tests/gnome-reference/keyring-prompt.js",
-                     "scripts/lib/tuna-keyring-prompt-client.sh",
                      "scripts/lib/tuna-keyring-prompt-compare",
                      "scripts/tuna-parity-capture",
                      "scripts/lib/tuna-parity-close-dialog.sh"):
             for run in (0, 4):
                 self.assertEqual(pr(path, run=run), ["desktop-proofs"], path)
+
+    def test_the_keyring_prompt_client_runs_both_proofs_that_drive_it(self):
+        # P-SY-19's paired frames, and G-ORCA-SPEECH-DIALOG-SECRET.
+        for run in (0, 4):
+            self.assertEqual(pr("scripts/lib/tuna-keyring-prompt-client.sh", run=run),
+                             ["desktop-proofs", "orca-speech"])
 
     def test_the_measured_pointer_a11y_reference_runs_what_reads_it(self):
         # The distiller's tests, and G-A11Y-DWELL-CHOOSER's measured layout.
@@ -812,6 +817,14 @@ class Selection(unittest.TestCase):
             for run in range(len(m.ROTATION)):
                 with self.subTest(path=path, run=run):
                     self.assertIn("orca-speech", pr(path, run=run, size=0))
+
+    def test_the_spoken_dialogs_always_run_the_speech_proof(self):
+        # G-ORCA-SPEECH-DIALOG and -SECRET; the code rule's lanes stay.
+        for name in ("run_dialog", "power", "keyring_dialog"):
+            for run in range(len(m.ROTATION)):
+                with self.subTest(name=name, run=run):
+                    lanes = pr(f"crates/shell-gtk/src/{name}.rs", run=run, size=0)
+                    self.assertEqual(lanes, ["desktop-proofs", "gtk-shell", "orca-speech"])
 
     def test_the_panel_clocks_text_always_runs_the_speech_proof(self):
         # G-ORCA-SPEECH-CLOCK is the only proof that the time is spoken.
