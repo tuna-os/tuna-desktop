@@ -13,6 +13,8 @@ import re
 import sys
 import time
 
+from vm_native_desktop import LegBudgetExhausted
+
 
 def require(condition, message):
     if not condition:
@@ -188,8 +190,12 @@ def _alarm_after_remap(desktop, actor, name):
         press(desktop, actor, "World", ("page tab",))
         press(desktop, actor, "Alarms", ("page tab",))
         try:
-            content(desktop, actor, "clocks-real-alarm-config-remapped", name, timeout=5)
-        except TimeoutError:
+            content(desktop, actor, "clocks-real-alarm-config-remapped", name)
+        except TimeoutError as expired:
+            # Only a wait that read the page and ran out judges the name; a
+            # spent leg or a read that never came back cut it off.
+            if isinstance(expired, LegBudgetExhausted) or getattr(expired, "last_observation", None) is None:
+                raise
             return "name still not reported"
     except Exception as error:
         return "not tried (" + type(error).__name__ + ")"
