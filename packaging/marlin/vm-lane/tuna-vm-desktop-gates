@@ -2837,11 +2837,17 @@ def stored_profile(text, card):
     return None
 
 
+def stored_by_name(card):
+    """The stored profile of the card called `card`, plugged in or not, and the
+    guest's time, from which the journal of a following plug is read."""
+    state = pathlib.Path(OWNER.pw_dir) / ".local/state/wireplumber/default-profile"
+    return {"stored": stored_profile(state.read_text(), card) if state.exists() else None,
+            "since": int(time.time())}
+
+
 def profile_read():
     reading = profile_reading(pw_objects())
-    state = pathlib.Path(OWNER.pw_dir) / ".local/state/wireplumber/default-profile"
-    reading["stored"] = (stored_profile(state.read_text(), reading["card"]["name"])
-                         if reading["card"] and state.exists() else None)
+    reading["stored"] = stored_by_name(reading["card"]["name"])["stored"] if reading["card"] else None
     return reading
 
 
@@ -2910,13 +2916,16 @@ def profile_control(name):
 def profile(action, key, *args):
     """V-SOUND-PROFILE: the hotplugged USB card, stock Settings beside it, and
     the default output put back afterwards. `settings-log`, `journal` and
-    `control` only explain a profile that did not change. Waits stay below the
+    `control` only explain a profile that did not change. `stored`, and
+    `journal` with a time, serve V-SOUND-PROFILE-RESTART. Waits stay below the
     lane's own guest-agent timeouts."""
     saved = pathlib.Path(f"/run/tuna-vm-profile-{key}.json")
     if action == "settings-log":
         return {"lines": tail_lines(settings_log(key).read_text(errors="replace"))}
     if action == "journal":
-        return {"lines": audio_journal(json.loads(saved.read_text())["since"])}
+        return {"lines": audio_journal(int(args[0]) if args else json.loads(saved.read_text())["since"])}
+    if action == "stored":
+        return stored_by_name(*args)
     if action == "control":
         return profile_control(*args)
     if action == "read":
