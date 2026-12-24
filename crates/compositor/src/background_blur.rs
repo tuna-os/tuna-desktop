@@ -171,7 +171,6 @@ pub(crate) fn resolve_blend_mode(mode: u32) -> u32 {
 
 /// One channel of blend `mode` with backdrop `b` and source `s`, both
 /// in [0,1]; mirrors `blend_channel` in [`COMPOSITE`].
-#[cfg(test)]
 pub(crate) fn blend_channel(mode: u32, b: f32, s: f32) -> f32 {
     let overlay = |b: f32, s: f32| {
         if b < 0.5 {
@@ -227,7 +226,6 @@ pub(crate) fn blend_channel(mode: u32, b: f32, s: f32) -> f32 {
 }
 
 /// The tint over a backdrop colour: the blend, mixed in by alpha.
-#[cfg(test)]
 pub(crate) fn apply_color(mode: u32, backdrop: [f32; 3], tint: [f32; 4]) -> [f32; 3] {
     let mode = if mode < BLEND_MODES { mode } else { 0 };
     let a = tint[3].clamp(0.0, 1.0);
@@ -239,7 +237,6 @@ pub(crate) fn apply_color(mode: u32, backdrop: [f32; 3], tint: [f32; 4]) -> [f32
 
 /// The grain added before `noise` scaling, for `r` in [0,1]; in
 /// [-0.5, 0.5]. Mirrors [`COMPOSITE`].
-#[cfg(test)]
 pub(crate) fn grain(r: f32) -> f32 {
     let u = 2.0 * r - 1.0;
     0.5 * u.signum() * (1.0 - (1.0 - u.abs()).max(0.0).sqrt())

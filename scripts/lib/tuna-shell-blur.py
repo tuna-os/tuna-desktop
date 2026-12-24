@@ -9,7 +9,7 @@ off-overview, on, overview, near, on-again, parts, parts-menu and off-again
 screenshot, screenshot-off, resize, resize-off, static-plain, live-plain,
 live-window, static-window, power-saver,
 power-saver-key-off, power-saver-over, osk, osk-off, osk-disabled, lock,
-lock-pipeline and lock-off, shell-compositor.log (with the shell's
+lock-pipeline, lock-effects, lock-effects-off and lock-off, shell-compositor.log (with the shell's
 WAYLAND_DEBUG=client requests) and shell-off.offset (its size when the key was set). The
 wallpaper is one-pixel black and white columns at scale 1, so a bar pixel
 shows whether the blur covers it: unblurred, neighbours differ by the
@@ -75,6 +75,11 @@ Appends to OUT/assertions.txt and writes OUT/shell-report.json:
                       pipeline of brightness 0.3 set while locked dims it by
                       that ratio, still smooth; lockscreen blur false brings
                       GNOME's back
+  G-SHELL-BLUR-LOCK-EFFECTS
+                      a red colour effect on that pipeline, set while
+                      locked, tints the lock background with no channel
+                      over GNOME's brightness, and removing it brings the
+                      untinted look back
 Exits nonzero when a gate fails.
 """
 import json
@@ -124,7 +129,7 @@ EXTRA = ("on-again", "datemenu", "banner", "banner-off", "parts", "parts-menu",
          "dialog", "dialog-off", "screenshot", "screenshot-off",
          "resize", "resize-off", "static-plain", "live-plain", "live-window", "static-window",
          "power-saver", "power-saver-key-off", "power-saver-over", "osk", "osk-off", "osk-disabled",
-         "lock", "lock-pipeline", "lock-off")
+         "lock", "lock-pipeline", "lock-effects", "lock-effects-off", "lock-off")
 
 
 def luminance(value):
@@ -533,6 +538,37 @@ def judge_lock(on_meta, pipeline_meta, off_meta, on, pipeline, off, plain):
     return ok, report, text
 
 
+def judge_lock_effects(before_meta, effects_meta, after_meta, before, tinted, after):
+    """G-SHELL-BLUR-LOCK-EFFECTS: (passed, report, text) from the
+    lock-pipeline, lock-effects and lock-effects-off states and RGB frames.
+    The pipeline's red colour effect, set while locked, would take the
+    margins past GNOME's brightness; it is capped there."""
+    metas = (before_meta, effects_meta, after_meta)
+    locked = [meta.get("locked") is True for meta in metas]
+    states = [meta.get("lock_effects") for meta in metas]
+    margins = dialog_sides([0, 0, tinted.width, tinted.height])
+    images = (before, tinted, after)
+    medians = [median_rgb(image, margins) for image in images]
+    brightest = max(max(tinted.getpixel((col, row))) for x, y, w, h in margins
+                    for row in range(y + 4, y + h - 4) for col in range(x + 4, x + w - 4))
+    cap = round(LOCK_BRIGHTNESS * 255)
+    step, _ = region_stats(tinted.convert("L"), margins)
+    report = {"locked": locked, "lock_effects": states, "median_rgb": medians,
+              "brightest": brightest, "cap": cap, "mean_step": step}
+    plain, (red, green, blue), again = medians
+    ok = all(locked) and states[0] is None and states[1] is not None and states[2] is None \
+        and max(plain) - min(plain) <= 4 \
+        and red - max(green, blue) >= 100 \
+        and brightest <= cap \
+        and step < SMOOTH \
+        and all(abs(got - want) <= 2 for got, want in zip(again, plain))
+    text = (f"a red colour effect set on the lockscreen pipeline while locked tints the lock "
+            f"background from median RGB {plain} to {medians[1]} (mean step {round(step, 2)}), "
+            f"no channel over GNOME's {cap} (brightest {brightest}), and removing it brings "
+            f"back {again} (state {states[1]}; locked {locked})")
+    return ok, report, text
+
+
 def main():
     out = Path(sys.argv[1])
     meta = {step: json.loads((out / f"shell-{step}.json").read_text()) for step in STEPS}
@@ -721,6 +757,11 @@ def main():
         extra_img["lock"], extra_img["lock-pipeline"], extra_img["lock-off"],
         extra_img["on-again"])
     verdict("G-SHELL-BLUR-LOCK", lock_ok, lock_text)
+    effect_steps = ("lock-pipeline", "lock-effects", "lock-effects-off")
+    effects_ok, report["lock_effects"], effects_text = judge_lock_effects(
+        *[extra_meta[step] for step in effect_steps],
+        *[Image.open(out / f"shell-{step}.png").convert("RGB") for step in effect_steps])
+    verdict("G-SHELL-BLUR-LOCK-EFFECTS", effects_ok, effects_text)
     (out / "shell-report.json").write_text(json.dumps(report, indent=1) + "\n")
     with open(out / "assertions.txt", "a") as assertions:
         assertions.write("\n".join(lines) + "\n")

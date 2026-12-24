@@ -521,6 +521,9 @@ class Selection(unittest.TestCase):
         for path in ("crates/compositor/src/wallpaper.rs",
                      "crates/shell-control-schema/src/features/static_blur.rs"):
             self.assertIn("blur-parity", pr(path, run=0), path)
+        # G-SHELL-BLUR-LOCK-EFFECTS: the lockscreen effects on the wire.
+        lock = "crates/shell-control-schema/src/features/lock_effects.rs"
+        self.assertIn("blur-parity", pr(lock, run=0), lock)
         self.assertNotIn("blur-parity", pr("crates/compositor/src/occlusion.rs", run=0))
         # The real-GTK session restore gate (#1631): its harness and pinned
         # GTK build alone, and the window session code beside the code lanes.
@@ -1141,8 +1144,9 @@ class Selection(unittest.TestCase):
             for path in ("scripts/lib/drm_primary_plane.py",
                          "crates/compositor/examples/tuna-scanout-client.rs"):
                 self.assertIn("drm-smoke", pr(path, run=run), (path, run))
-            # D-SCANOUT-COST's sampler and its unit tests run nowhere else.
-            for path in ("scripts/lib/drm_frame_cost.py", "scripts/tests/test_drm_frame_cost.py"):
+            # The cost sampler, tuna-drm-cost and their unit tests run nowhere else.
+            for path in ("scripts/lib/drm_frame_cost.py", "scripts/tests/test_drm_frame_cost.py",
+                         "scripts/tuna-drm-cost"):
                 self.assertEqual(pr(path, run=run), ["drm-smoke", "arch-package", "marlin-vm"], (path, run))
 
     def test_vrr_always_runs_drm_smoke(self):
