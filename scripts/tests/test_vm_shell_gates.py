@@ -594,7 +594,7 @@ OTHER_WIRED = {"uuid": "99999999-2222-3333-4444-555555555555", "id": "Wired conn
 
 def network_reading(connection=WIRED, **changes):
     return {"device": "/org/freedesktop/NetworkManager/Devices/2", "interface": "enp0s2", "driver": "virtio_net",
-            "state": 100 if connection else 30, "connection": connection, **changes}
+            "state": 100 if connection else 30, "reason": 0 if connection else 39, "connection": connection, **changes}
 
 
 def network_panel(title="Connected", checked=True, focused=None, switch=True):
@@ -737,7 +737,7 @@ class World:
 
     def switch_wired(self):
         """Settings' switch: its device goes down, or up on a connection."""
-        if "network-settings-dead" in self.quirks:
+        if "network-settings-dead" in self.quirks or ("network-on-dead" in self.quirks and not self.wired):
             return
         again = OTHER_WIRED if "network-wrong-connection" in self.quirks else WIRED
         self.wired = None if self.wired else again
@@ -756,6 +756,11 @@ class World:
         elif sub == "settings":
             self.open_settings("network")
             return {"pid": 900}
+        elif sub == "journal":
+            assert self.wired_saved, "the journal is read before the release"
+            if "diagnosis-fails" in self.quirks:
+                return {"gates_error": "RuntimeError: no journal"}
+            return {"lines": [f"NetworkManager {n} " + "x" * 180 for n in range(30)]}
         else:
             assert sub == "read", sub
         return network_reading(self.wired)
@@ -2029,6 +2034,46 @@ class EndToEnd(unittest.TestCase):
                 self.assertEqual(world.wired, WIRED, "the saved connection is back")
                 self.assertEqual(evidence["released"]["restored"], network_reading())
 
+    def test_a_network_failure_names_its_step_and_keeps_what_the_next_reader_needs(self):
+        for quirk, step, message, last in (
+                ("network-settings-dead", "off", "state 100, not disconnected (30)", "switch on, focused"),
+                ("network-on-dead", "on", "state 30, not activated (100)", "switch off, focused")):
+            with self.subTest(quirk):
+                _, result, evidence, frames, _ = self.network_outcome(quirk)
+                # The first 48 characters were all that run 51543937622's report kept.
+                self.assertIn(f"switch {step}: state {message.split()[1][:-1]}", result["detail"][:48])
+                self.assertIn(message, result["detail"])
+                pressed = evidence[f"press_{step}"]
+                self.assertTrue(pressed["keys"][-1].startswith("spc: "), pressed)
+                self.assertIn(last, pressed["keys"][-1])
+                self.assertIn("focus on switch", pressed["keys"][-1])
+                self.assertEqual(len(pressed["states"]), 1, "a state is kept once, when it changes")
+                self.assertIn(message.split(",")[0], pressed["states"][0])
+                diagnosis = evidence["diagnosis"]
+                self.assertIn(last, diagnosis["at_failure"])
+                self.assertEqual(diagnosis["settings_log"]["lines"][-1].split(" x")[0], "settings-log 14")
+                self.assertEqual(diagnosis["journal"]["lines"][-1].split(" x")[0], "NetworkManager 29")
+                self.assertIn("settings-network-failure", frames)
+                self.assertLessEqual(len(json.dumps(evidence, indent=2)), shell.PROFILE_EVIDENCE_BYTES)
+
+    def test_every_key_of_a_passing_network_run_is_recorded_with_the_state_after_it(self):
+        _, _, evidence, _, _ = self.network_outcome()
+        off, on = evidence["press_off"], evidence["press_on"]
+        self.assertEqual([line.split(":")[0] for line in off["keys"]], ["no key", "tab", "tab", "spc"])
+        self.assertIn("state 100", off["keys"][0])
+        self.assertIn("switch on, not focused", off["keys"][0])
+        self.assertIn("switch on, focused", off["keys"][2])
+        self.assertIn("state 30 (reason 39)", off["states"][-1])
+        self.assertEqual([line.split(":")[0] for line in on["keys"]], ["no key", "spc"])
+        self.assertIn("state 100", on["states"][-1])
+        self.assertNotIn("diagnosis", evidence)
+
+    def test_a_failed_network_diagnosis_never_hides_the_original_failure(self):
+        _, result, evidence, _, _ = self.network_outcome("network-settings-dead", "diagnosis-fails")
+        self.assertIn("state 100, not disconnected (30)", result["detail"])
+        self.assertIn("no journal", evidence["diagnosis"]["journal"]["error"])
+        self.assertEqual(evidence["released"]["restored"], network_reading())
+
     def test_a_connection_that_does_not_come_back_fails_the_gate(self):
         _, result, evidence, _, _ = self.network_outcome("network-wrong-connection", "network-not-restored")
         self.assertIs(result["passed"], False)
@@ -2457,6 +2502,7 @@ class NetworkGuest(unittest.TestCase):
         self.active, self.activated, self.closed, self.waits = WIRED, [], [], []
         self.devices = {"/lo": {"DeviceType": 32}, self.DEVICE: {
             "DeviceType": 1, "Interface": "enp0s2", "Driver": "virtio_net"}}
+        self.journal = []
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.saved = Path(tmp.name, "saved.json")
@@ -2468,7 +2514,8 @@ class NetworkGuest(unittest.TestCase):
                 if self.active is None:
                     raise RuntimeError("no such object")
                 return {"Uuid": self.active["uuid"], "Id": self.active["id"], "Connection": self.active["path"]}
-            state = {"State": 100 if self.active else 30, "ActiveConnection": self.ACTIVE if self.active else "/"}
+            state = {"State": 100 if self.active else 30, "StateReason": (100, 0) if self.active else (30, 39),
+                     "ActiveConnection": self.ACTIVE if self.active else "/"}
             return {**state, **self.devices[path]}
 
         def nm_activate(_bus, connection, device):
@@ -2486,6 +2533,7 @@ class NetworkGuest(unittest.TestCase):
             nm_system_bus=lambda: None, nm_props=nm_props, nm_activate=nm_activate, wait_for=wait_for,
             network_saved=lambda _key: self.saved, owned_processes=lambda _name: [900],
             start_settings=lambda _key, panel: {"panel": panel},
+            journal_tail=lambda *args, **options: self.journal.append((args, options)) or ["line"],
             terminate=lambda pids, _what: self.closed.append(pids) or pids)
 
     def test_the_reading_is_the_one_wired_device_and_its_connection(self):
@@ -2503,6 +2551,12 @@ class NetworkGuest(unittest.TestCase):
         self.assertEqual(self.scope["network"]("settings", "k"), {"panel": "network"})
         with self.assertRaises(ValueError):
             self.scope["network"]("disconnect", "k")
+
+    def test_the_journal_is_networkmanagers_from_the_start_on(self):
+        self.scope["network"]("start", "k")
+        since = json.loads(self.saved.read_text())["since"]
+        self.assertEqual(self.scope["network"]("journal", "k"), {"lines": ["line"]})
+        self.assertEqual(self.journal, [((since, "_SYSTEMD_UNIT=NetworkManager.service"), {"count": 30})])
 
     def test_release_brings_the_saved_connection_back_only_when_it_is_not_up(self):
         network = self.scope["network"]
@@ -2603,6 +2657,14 @@ class ProfileGuest(unittest.TestCase):
                                           "active": active["name"], "stored": None})
         result, _ = self.control(True, fails=True)
         self.assertEqual((result["active"], result["error"]), (STEREO["name"], "Object '70' not found"))
+
+    def test_a_journal_tail_asks_for_its_matches_and_its_count(self):
+        run = mock.Mock(return_value=mock.Mock(stdout="\n".join(map(str, range(50)))))
+        scope = guest_scope("tail_lines", "journal_tail", subprocess=mock.Mock(run=run))
+        self.assertEqual(scope["journal_tail"](7, "A=1", "B=2", count=20), [str(n) for n in range(30, 50)])
+        command = run.call_args.args[0]
+        self.assertEqual(command[-2:], ["A=1", "B=2"])
+        self.assertTrue({"--since=@7", "--lines=20"} <= set(command), command)
 
     def test_log_tails_are_short(self):
         tail = guest_scope("tail_lines")["tail_lines"]("\n".join(f"{n} " + "x" * 500 for n in range(50)))

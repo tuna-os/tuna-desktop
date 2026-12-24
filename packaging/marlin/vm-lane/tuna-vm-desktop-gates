@@ -2795,12 +2795,17 @@ def tail_lines(text, count=15, width=200):
     return [line[:width] for line in text.splitlines()[-count:]]
 
 
+def journal_tail(since, *matches, count=15):
+    """The last lines of the journal entries that fit `matches`, from `since` on."""
+    return tail_lines(subprocess.run(
+        ["journalctl", "--quiet", "--no-pager", "--output=short-precise", f"--since=@{since}", f"--lines={count}",
+         *matches], capture_output=True, text=True, timeout=20, check=True).stdout, count)
+
+
 def audio_journal(since):
     """The end of the session user's audio services' journal from `since` on."""
     units = [f"_SYSTEMD_USER_UNIT={name}.service" for name in ("wireplumber", "pipewire", "pipewire-pulse")]
-    return tail_lines(subprocess.run(
-        ["journalctl", "--quiet", "--no-pager", "--output=short-precise", f"--since=@{since}", "--lines=15",
-         f"_UID={OWNER.pw_uid}", *units], capture_output=True, text=True, timeout=20, check=True).stdout)
+    return journal_tail(since, f"_UID={OWNER.pw_uid}", *units)
 
 
 def profile_control(name):
@@ -2937,7 +2942,7 @@ def network_saved(key):
 
 def wired_reading(bus):
     """NetworkManager's one wired device (NM_DEVICE_TYPE_ETHERNET, 1), its
-    state and the connection active on it."""
+    state, the reason for it (NMDeviceStateReason) and the connection active on it."""
     devices = [(path, nm_props(bus, path=path, iface=NM_DEVICE_IFACE)) for path in nm_props(bus)["Devices"]]
     wired = [(path, props) for path, props in devices if props["DeviceType"] == 1]
     if len(wired) != 1:
@@ -2950,7 +2955,7 @@ def wired_reading(bus):
         except Exception:  # it went away since the device was read: the lane reads again
             pass
     return {"device": path, "interface": props["Interface"], "driver": props["Driver"], "state": props["State"],
-            "connection": connection}
+            "reason": props["StateReason"][1], "connection": connection}
 
 
 def wired_up(bus, uuid=None):
@@ -2963,8 +2968,9 @@ def wired_up(bus, uuid=None):
 def network(action, key):
     """V-SETTINGS-NETWORK: what NetworkManager says of the wired device, stock
     Settings on its Network panel, and the connection that was active brought
-    back. No action takes the device down: only Settings may. The waits of
-    each action add up to less than the lane's 60 s."""
+    back. No action takes the device down: only Settings may. `journal` only
+    explains a failure. The waits of each action add up to less than the
+    lane's 60 s."""
     bus, saved = nm_system_bus(), network_saved(key)
     if action == "read":
         return wired_reading(bus)
@@ -2972,8 +2978,11 @@ def network(action, key):
         if saved.exists():
             raise RuntimeError("a network case already exists")
         now = wait_for(lambda: wired_up(bus), 15, "NetworkManager's wired device is not activated")
-        saved.write_text(json.dumps(now))
+        saved.write_text(json.dumps({**now, "since": int(time.time())}))
         return now
+    if action == "journal":
+        since = json.loads(saved.read_text())["since"]
+        return {"lines": journal_tail(since, "_SYSTEMD_UNIT=NetworkManager.service", count=30)}
     if action == "settings":
         return start_settings(key, "network")
     if action != "release":

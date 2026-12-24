@@ -839,8 +839,21 @@ def bounded_profile_evidence(evidence):
     card's profile list, then the logs lose their oldest lines."""
     value = json.loads(json.dumps(evidence))
     ((value.get("changed") or {}).get("card") or {}).pop("profiles", None)
-    logs = [log["lines"] for log in (value.get("diagnosis") or {}).values()
-            if isinstance(log.get("lines"), list)]
+    return drop_oldest_lines(value, [log.get("lines") for log in (value.get("diagnosis") or {}).values()])
+
+
+def bounded_network_evidence(evidence):
+    """A copy within PROFILE_EVIDENCE_BYTES: the longest of the logs and the
+    key and state records loses its oldest lines first."""
+    value = json.loads(json.dumps(evidence))
+    logs = [log.get("lines") for log in (value.get("diagnosis") or {}).values() if isinstance(log, dict)]
+    return drop_oldest_lines(value, logs + [lines for name in ("press_off", "press_on")
+                                            for lines in value.get(name, {}).values()])
+
+
+def drop_oldest_lines(value, logs):
+    """`value` once the `logs` inside it are short enough for PROFILE_EVIDENCE_BYTES."""
+    logs = [lines for lines in logs if isinstance(lines, list)]
     while len(json.dumps(value, indent=2)) > PROFILE_EVIDENCE_BYTES and any(logs):
         max(logs, key=lambda lines: len(json.dumps(lines))).pop(0)
     return value
@@ -912,6 +925,21 @@ def wired_switch(nodes):
     return found[0] if found else None
 
 
+def device_line(now):
+    """A NetworkManager reading in a few words."""
+    active = now["connection"]
+    return f"state {now['state']} (reason {now['reason']}) on {active and active['id']!r}"
+
+
+def switch_line(nodes):
+    """Settings' Wired switch and the focused nodes, in a few words."""
+    switch = wired_switch(nodes)
+    shown = "no switch" if switch is None else (f"switch {'on' if switch['checked'] else 'off'}, "
+                                                f"{'focused' if switch['focused'] else 'not focused'}")
+    focus = ", ".join(f"{node['role']} {node['name']!r}" for node in nodes if node["focused"])
+    return f"{shown}; focus on {focus or 'nothing'}"
+
+
 def wired_tile(nodes):
     """Whether quick settings' Wired tile is on, or None when it is not showing.
     GTK may expose it twice; either one checked is on."""
@@ -929,7 +957,9 @@ def network_problems(start, now, up):
         problems.append(f"the wired device was {start['device']} and is now {now['device']}")
     want, word = (NM_ACTIVATED, "activated") if up else (NM_DISCONNECTED, "disconnected")
     if now["state"] != want:
-        problems.append(f"NetworkManager reports {now['interface']} in state {now['state']}, not {word} ({want})")
+        # The state first, because reports cut a detail at its end.
+        problems.append(f"state {now['state']}, not {word} ({want}), is what NetworkManager reports for "
+                        f"{now['interface']}")
     active, saved = now["connection"], start["connection"]
     if up and (active or {}).get("uuid") != saved["uuid"]:
         problems.append(f"the active connection is {active and active['id']!r}, not the saved {saved['id']!r}")
@@ -1673,11 +1703,24 @@ class ShellGates(Gates):
     def network(self, action):
         return self.guest("gates-network", action, self.key, timeout=60)
 
-    def network_when(self, start, up, timeout):
-        """The first reading with the device up (or down), or a failure naming what differs."""
-        deadline = time.monotonic() + timeout
+    def wired_line(self, tree):
+        """The device's state, Settings' switch and the focus now. It never fails the gate."""
+        device = self.attempt(lambda: {"line": device_line(self.network("read"))})
+        switch = self.attempt(lambda: {"line": switch_line(tree())})
+        return "; ".join(part.get("line") or f"{name} not read ({part['error']})"
+                         for name, part in (("NetworkManager", device), ("Settings", switch)))
+
+    def network_when(self, start, up, timeout, states):
+        """The first reading with the device up (or down), or a failure naming
+        what differs. Each change goes into `states`, with the seconds
+        since the first reading."""
+        began, last = time.monotonic(), None
+        deadline = began + timeout
         while True:
             now = self.network("read")
+            if device_line(now) != last:
+                last = device_line(now)
+                states.append(f"{time.monotonic() - began:.1f} s: {last}")
             problems = network_problems(start, now, up)
             if not problems:
                 return now
@@ -1697,8 +1740,9 @@ class ShellGates(Gates):
         finally:
             self.close_quick_settings(WIRED)
 
-    def press_wired_switch(self, reads):
-        """Press Settings' Wired switch by keys alone, once it `reads` on or off."""
+    def press_wired_switch(self, reads, keys):
+        """Press Settings' Wired switch by keys alone, once it `reads` on or
+        off. The state after each key goes into `keys`."""
         self.settings_focused()
         deadline = time.monotonic() + 20
         while True:
@@ -1709,15 +1753,42 @@ class ShellGates(Gates):
                 raise GateError("Settings' Network panel has no switch in its Wired group" if switch is None else
                                 f"Settings' Wired switch never read {'on' if reads else 'off'}")
             time.sleep(0.5)
+        key = "no key"
         for _ in range(60):
-            switch = wired_switch(self.settings_tree())
+            nodes = self.settings_tree()
+            switch = wired_switch(nodes)
+            keys.append(f"{key}: {self.wired_line(lambda nodes=nodes: nodes)}")
             if switch is not None and switch["focused"]:
                 break
-            self.qmp.keys("tab")
+            key = "tab"
+            self.qmp.keys(key)
             time.sleep(0.2)
         else:
             raise GateError("Tab never focused Settings' Wired switch")
         self.qmp.keys("spc")
+        keys.append(f"spc: {self.wired_line(self.settings_tree)}")
+
+    def follow_switch(self, start, up, evidence):
+        """Press the switch and require NetworkManager, then the shell, to
+        follow. A failure names the step first."""
+        word = "on" if up else "off"
+        pressed = evidence[f"press_{word}"] = {"keys": [], "states": []}
+        try:
+            self.press_wired_switch(not up, pressed["keys"])
+            evidence[word] = self.network_when(start, up, 45 if up else 20, pressed["states"])  # DHCP included
+            self.shell_wired(up, f"settings-network-{word}")
+        except Exception as error:
+            cause = error if isinstance(error, GateError) else f"{type(error).__name__}: {error}"
+            raise GateError(f"switch {word}: {cause}") from error
+
+    def diagnose_network(self, evidence):
+        """What the evidence needs to explain a failure, read before the
+        release closes Settings. No part of it can fail or pass the gate."""
+        diagnosis = evidence["diagnosis"] = {"at_failure": self.wired_line(self.settings_tree)}
+        self.attempt(lambda: self.frame("settings-network-failure"))
+        diagnosis["settings_log"] = self.attempt(
+            lambda: self.guest("gates-profile", "settings-log", self.key, timeout=60))
+        diagnosis["journal"] = self.attempt(lambda: self.network("journal"))
 
     def settings_network(self):
         evidence = {}
@@ -1725,6 +1796,8 @@ class ShellGates(Gates):
             return self.network_followed(evidence)
         except Exception as error:
             evidence["failure"] = f"{type(error).__name__}: {error}"  # even if the cleanup fails too
+            if "start" in evidence:
+                self.diagnose_network(evidence)
             raise
         finally:
             try:
@@ -1737,7 +1810,7 @@ class ShellGates(Gates):
                     if problems:
                         raise GateError("the saved connection was not restored: " + "; ".join(problems))
                 finally:
-                    self.save("settings-network.json", evidence)
+                    self.save("settings-network.json", bounded_network_evidence(evidence))
 
     def network_followed(self, evidence):
         self.idle_desktop()
@@ -1747,12 +1820,8 @@ class ShellGates(Gates):
             raise GateError("; ".join(problems))
         self.shell_wired(True)
         self.network("settings")
-        self.press_wired_switch(True)
-        evidence["off"] = self.network_when(start, False, 20)
-        self.shell_wired(False, "settings-network-off")
-        self.press_wired_switch(False)
-        evidence["on"] = self.network_when(start, True, 45)  # DHCP included
-        self.shell_wired(True, "settings-network-on")
+        self.follow_switch(start, False, evidence)
+        self.follow_switch(start, True, evidence)
         return (f"the Wired switch of stock Settings' Network panel, pressed by keys, took {start['interface']} down "
                 f"and up again on {start['connection']['id']!r} in NetworkManager, and the shell's Wired tile went "
                 "off and on with it (shell-gates/settings-network.json)")
