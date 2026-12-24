@@ -131,6 +131,15 @@ JSON (`protocol::write_frame`). Types live in `tuna_extension::link`:
 - Extension processes and their sockets stay owned by the broker; they
   see no change.
 
+**Development extensions stay with the shell.** The shell itself runs an
+extension under development (`tuna-extensions dev`), with its in-process
+broker, also when the standalone broker runs every installed one. Such a
+session belongs to a terminal command whose socket the shell holds: it is
+the extension's stderr, carries the shell's reports, and ends the session
+when it closes. Nothing needs it to outlive the shell, so it ends with the
+shell, as it does without the broker. The broker never hears of it: it is
+in no `SetExtensions`, and no file descriptor crosses the link.
+
 **Grace period.** When the link drops, the shell keeps drawing the
 last-known contributions, insensitive, until the next snapshot
 (`ShellView`). The shell reconnects with the same finite budget; once it
@@ -164,7 +173,9 @@ before it counts a failed connection as another loss.
   budget; extension PIDs are stable across shell restarts.
 - The shell loses direct access to the extension's `Session`; anything it
   reads from one today (granted capabilities, tray supersession, notices)
-  must be added to the link before the in-shell broker is removed.
+  must be added to the link before the switch becomes the default.
+- The in-shell broker is not removed, even if the switch becomes the
+  default: the shell still runs development extensions with it.
 - A same-UID process that can reach the reconnect socket can press rows;
   the private directory keeps other users out.
 
@@ -190,7 +201,7 @@ killed: it is given the compositor's pid in
 exits at once if it is already gone.
 
 A shell given the socket (`crates/shell-gtk/src/extensions/remote.rs`)
-launches no extension itself. It reads and writes the link on threads,
+launches no installed extension itself. It reads and writes the link on threads,
 waits up to 3 s for the socket before it counts a loss, and draws the
 broker's contributions with the same code as its own: panel indicators and
 menus, Quick Settings toggles and indicators, decorations and
@@ -200,9 +211,12 @@ notifications. Extensions the crash guard holds back are left out of
 checks that the broker and extension PIDs stay, the contribution returns
 and a press still reaches the extension, that both shells list its sandbox
 status, then restarts that extension and replaces its executable, which
-restarts it again. Last it searches: text without the
+restarts it again. It then searches: text without the
 sample's prefix never reaches it, its row is listed, and choosing the row
-reports back.
+reports back. Then it runs `tuna-extensions dev`: the extension is the
+shell's child, its stderr and the shell's welcome reach the command, a
+rebuild replaces it, and it goes when the command ends, with the broker
+untouched.
 
 Evidence for the broker itself:
 `crates/extension/tests/broker.rs` (the real binary keeps the broker and
@@ -257,8 +271,9 @@ The reconnect socket sits on a filesystem path because a new shell process
 needs a way to reach a broker that outlived the old one. The broker
 enforces the 0700 directory rule; the compositor chooses the path.
 
-What remains, each as follow-up work:
+Development extensions run in the shell beside the broker
+(`a_development_extension_is_not_the_brokers` in
+`crates/shell-gtk/src/extensions/registry.rs` and the broker-mode scenarios
+of the headless host test in `mod.rs`).
 
-- development extensions (`tuna-extensions dev`), which the shell logs as
-  not supported in broker mode
-- turning the switch on by default, a separate decision
+What remains is turning the switch on by default, a separate decision.
