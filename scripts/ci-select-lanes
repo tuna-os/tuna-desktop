@@ -225,7 +225,8 @@ CODE_OWNED = [
     # What it moves the cursor plane through: D-CURSOR-STALL is the only proof
     # against a kernel.
     ("crates/compositor/src/drm/cursor_thread.rs", ["drm-smoke"]),
-    # The proof-only main-loop stall: only D-CURSOR-STALL asks for one.
+    # The proof-only main-loop stall: only D-CURSOR-STALL and
+    # D-CURSOR-CONSTRAINED ask for one.
     ("crates/compositor/src/drm/main_loop_stall.rs", ["drm-smoke"]),
     # Direct scanout (#1045): only D-DIRECT-SCANOUT and
     # D-SCANOUT-TRANCHE on vkms read it back.
@@ -234,6 +235,8 @@ CODE_OWNED = [
     ("crates/compositor/src/drm/async_flip.rs", ["drm-smoke"]),
     ("crates/compositor/src/tearing_control.rs", ["drm-smoke"]),
     ("crates/compositor/examples/tuna-scanout-client.rs", ["drm-smoke"]),
+    # D-CURSOR-CONSTRAINED's pointer lock (#1931).
+    ("crates/compositor/examples/tuna-pointer-lock-client.rs", ["drm-smoke"]),
     # Variable refresh rate (#2659): only D-VRR runs a session with it.
     ("crates/compositor/src/drm/vrr.rs", ["drm-smoke"]),
     # libinput events as owned records and device settings and keyboard LEDs
@@ -349,6 +352,10 @@ CODE_OWNED = [
     # search it speaks for.
     ("crates/shell-gtk/src/search_nav.rs", ["orca-speech"]),
     ("crates/shell-gtk/src/overview.rs", ["orca-speech"]),
+    # The dialogs G-ORCA-SPEECH-DIALOG and -DIALOG-SECRET read.
+    ("crates/shell-gtk/src/run_dialog.rs", ["orca-speech"]),
+    ("crates/shell-gtk/src/power.rs", ["orca-speech"]),
+    ("crates/shell-gtk/src/keyring_dialog.rs", ["orca-speech"]),
     # And the time on the top bar's clock (G-ORCA-SPEECH-CLOCK).
     ("crates/shell-gtk/src/panel_clock.rs", ["orca-speech"]),
     # A closed panel menu leaves no shell frame active on AT-SPI:
@@ -360,10 +367,12 @@ CODE_OWNED = [
     # Night Light's GeoClue client (#1204): only marlin-vm's autotz leg
     # (V-NIGHT-LIGHT-GEOCLUE) runs it against a real GeoClue daemon.
     ("crates/compositor/src/night_light_geoclue.rs", ["marlin-vm"]),
-    # The nested protocol gates' client, also V-PROTOCOL-CLIENTS' in the
-    # installed session (marlin-vm's integration leg, #588) and
+    # The nested protocol gates' clients, also V-PROTOCOL-CLIENTS',
+    # V-VIEWPORTER's and V-SHORTCUT-INHIBIT's in the installed session
+    # (marlin-vm's integration leg, #588). protocol-probe is also
     # D-TOPLEVEL-DRAG-MONITOR's on vkms (hotplug).
     ("crates/compositor/examples/protocol-probe.rs", ["marlin-vm", "hotplug"]),
+    ("crates/compositor/examples/shortcut-inhibit-client.rs", ["marlin-vm"]),
 ]
 
 # fnmatch patterns: `*` also matches `/`. First matching rule wins.
@@ -473,6 +482,8 @@ OWNED = [
     ("scripts/lib/tuna-transient-motion-reference-tests.py", ["desktop-proofs"]),
     ("scripts/lib/tuna-transient-motion-tests.mjs", ["desktop-proofs"]),
     ("tests/gnome-reference/transient-motion.js", ["desktop-proofs"]),
+    # What it measured: G-TRANSIENT-CLOSE-CLOCK compares the menu close with it.
+    ("tests/gnome-reference/transient-motion-reference.json", ["desktop-proofs", "gtk-shell"]),
     ("scripts/tuna-shield-motion-reference", ["desktop-proofs"]),
     ("scripts/lib/tuna-shield-motion-reference-tests.py", ["desktop-proofs"]),
     ("scripts/lib/tuna-shield-motion-tests.mjs", ["desktop-proofs"]),
@@ -499,7 +510,7 @@ OWNED = [
     # keyring_dialog.rs's tests (check) and G-KEYRING-PROMPTER.
     ("tests/gnome-reference/keyring-prompt.js", ["desktop-proofs"]),
     ("tests/gnome-reference/keyring-prompt-reference.json", ["gtk-shell"]),
-    ("scripts/lib/tuna-keyring-prompt-client.sh", ["desktop-proofs"]),
+    ("scripts/lib/tuna-keyring-prompt-client.sh", ["desktop-proofs", "orca-speech"]),
     ("scripts/lib/tuna-keyring-prompt-compare", ["desktop-proofs"]),
     # Tuna Desktop's side of the pair: no lane runs the capture itself; the
     # same tests run its close-dialog helpers.
@@ -753,10 +764,11 @@ OWNED = [
     # in both packages and the images; journey checks the installed layout.
     ("share/systemd/user/tuna-greeter.service", ["journey", *CORE, *PACKAGE_CONSUMERS]),
     ("share/greeter/*", ["journey", *CORE, *PACKAGE_CONSUMERS]),
-    # The cloud drive library (#1977): its contract test records
-    # G-CLOUDDRIVE-* there, the Files plugin's included, and nothing installs
-    # it.
+    # The cloud drive service (#1977): its contract test records
+    # G-CLOUDDRIVE-* there, the Files plugin's and the built binary's
+    # included. No package has the binary or its user unit yet.
     ("crates/clouddrive/*", ["desktop-proofs"]),
+    ("share/systemd/user/tuna-clouddrive.service", ["desktop-proofs"]),
     # The attended-help invitation library (#1825): its contract test records
     # G-ASSIST-* there, and nothing installs it.
     ("crates/assist/*", ["desktop-proofs"]),
@@ -822,6 +834,7 @@ OWNED = [
     ("scripts/lib/drm_dual.py", ["drm-smoke"]),
     ("scripts/lib/drm_kms_readback.py", ["drm-smoke"]),
     ("scripts/lib/drm_cursor_plane.py", ["drm-smoke"]),
+    ("scripts/lib/drm_main_loop_stall.sh", ["drm-smoke"]),
     ("scripts/lib/drm_primary_plane.py", ["drm-smoke"]),
     ("scripts/lib/drm_async_flip.py", ["drm-smoke"]),
     # D-SCANOUT-COST's sampler (#1045).
@@ -920,9 +933,11 @@ OWNED = [
     ("packaging/marlin/*", ["marlin-image", "marlin-vm"]),
     ("scripts/tuna-vm-lane", ["marlin-vm"]),
     ("scripts/lib/vm_unlock_wake.py", ["marlin-vm"]),
+    ("scripts/lib/vm_notify_lock.py", ["marlin-vm"]),
     ("scripts/lib/vm_usb_protection.py", ["marlin-vm"]),
     ("scripts/lib/vm_lock_fprint.py", ["marlin-vm"]),
     ("scripts/lib/vm_lock_smartcard.py", ["marlin-vm"]),
+    ("scripts/lib/vm_lock_keyring.py", ["marlin-vm"]),
     # The nested lock proof's fprintd (gtk-shell), also V-LOCK-FPRINT's in
     # the VM image.
     ("scripts/lib/tuna-fprintd-mock.py", [*CORE, "marlin-vm"]),

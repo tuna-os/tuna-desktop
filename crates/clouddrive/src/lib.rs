@@ -12,9 +12,12 @@
 //!   itself on a metered connection and in power-saver mode.
 //! - [`accounts::follow`] gives a running service a drive for each Nextcloud
 //!   account in GNOME Online Accounts, and follows their changes.
-//!   [`accounts::open`] reads them only once. Only the tests call them so far.
+//!   [`accounts::open`] reads them only once.
+//! - [`process`] finds and checks the folders of the `tuna-clouddrive` binary
+//!   (`main.rs`), which runs all of this on the session bus.
 //!
-//! This is a library only: nothing installs or starts it.
+//! No package has the binary or its user unit, and nothing starts it. It has
+//! been tested only against stand-ins, not a real Online Accounts or Nextcloud.
 
 // The mock remote in `tests/support` names this crate as the integration
 // tests do.
@@ -29,6 +32,7 @@ mod conditions;
 pub mod drive;
 pub mod engine;
 mod pause;
+pub mod process;
 pub mod schedule;
 pub mod service;
 mod store;

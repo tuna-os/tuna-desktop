@@ -603,7 +603,11 @@ REFUSAL = ('Dec 24 09:19:57.1 marlin NetworkManager[707]: <info>  [1.2] audit: o
            'reason="Not authorized to deactivate connections"')
 
 
-def network_panel(title="Connected", checked=True, focused=None, switch=True):
+# The Wired switch in Settings' window, where run 51577526825's frame has it.
+SWITCH_EXTENTS = [791, 123, 46, 27]
+
+
+def network_panel(title="Connected", checked=True, focused=None, switch=True, extents=SWITCH_EXTENTS):
     """Stock Settings' Network panel as the settings probe recorded it on the
     installed image (ci run 51465574688), without its unnamed containers. The
     switch is named by its row's title, which the device's state changes."""
@@ -612,7 +616,8 @@ def network_panel(title="Connected", checked=True, focused=None, switch=True):
             *([("switch", title, 31)] if switch else []), ("button", "Network Options", 31),
             ("grouping", "VPN", 18), ("button", "Add VPN", 21), ("grouping", "Proxy", 18), ("button", "Proxy", 22)]
     return [{"role": role, "name": name, "depth": depth, "checked": role == "switch" and checked,
-             "focused": focused is not None and role == focused} for role, name, depth in rows]
+             "focused": focused is not None and role == focused,
+             "extents": list(extents) if role == "switch" else [0, 0, 0, 0]} for role, name, depth in rows]
 
 
 class SettingsNetwork(unittest.TestCase):
@@ -656,7 +661,7 @@ class SettingsNetwork(unittest.TestCase):
                 ({"switch": on, "states": [100, 30, 40]}, False, "saw the states 100, 30, 40"),
                 ({"switch": off, "states": [30]}, True, "the switch still reads off, with the focus on nothing"),
                 ({"switch": on, "pressed": off, "states": [100]}, False,
-                 "the switch read off after Space and then went back to on"),
+                 "the switch read off after the click and then went back to on"),
                 ({"switch": on, "pressed": on, "states": [100]}, False, "the switch still reads on"),
                 ({"switch": on, "pressed": {"error": "x"}, "states": [100]}, False, "the switch still reads on"),
                 ({"switch": {"checked": None}, "states": [100]}, False, "the switch is gone"),
@@ -734,9 +739,9 @@ class World:
         self.volumes, self.muted, self.balance_saved = [0.512, 0.512], True, None
         self.osd_until = 0.0
         self.panel, self.wired, self.wired_saved = None, WIRED, None
-        # Where Space landed in the Network panel, a focus move still to come, and
+        # The clicks on the Network panel's switch, a layout still to settle, and
         # the switch's own state when it is not the device's.
-        self.spaces, self.late_tab, self.switch_shows = [], "network-late-tab" in self.quirks, None
+        self.clicks, self.late_layout, self.switch_shows = [], "network-late-layout" in self.quirks, None
         self.switch_reverts = False
         self.accent, self.accents = "purple", []
 
@@ -776,6 +781,10 @@ class World:
         again = OTHER_WIRED if "network-wrong-connection" in self.quirks else WIRED
         self.wired = None if self.wired else again
 
+    def click_switch(self):
+        self.clicks.append(tuple(self.pointer))
+        self.switch_wired()
+
     def network(self, sub):
         if sub == "start":
             self.wired_saved = self.wired
@@ -808,14 +817,15 @@ class World:
         """Stock Settings' panel. Sound: Tab reaches Configuration, whose list opens on the active profile."""
         self.land_arrows()
         if self.panel == "network":
+            x, y, w, h = SWITCH_EXTENTS
+            if self.late_layout:  # the panel is still moving into place on this read
+                self.late_layout, y = False, y + 60
             nodes = network_panel("Connected" if self.wired else "a title no run has recorded",
                                   bool(self.wired) if self.switch_shows is None else self.switch_shows,
                                   ("button", "list item", "switch", "list")[self.settings_focus],
-                                  "network-no-switch" not in self.quirks)
+                                  "network-no-switch" not in self.quirks, [x, y, w, h])
             if self.switch_reverts:
                 self.switch_reverts, self.switch_shows = False, None
-            if self.late_tab and self.settings_focus == 2:  # a queued Tab lands right after this read
-                self.late_tab, self.settings_focus = False, 3
             return nodes
         nodes = [{"role": "list item", "name": "", "depth": 4, "focused": False},
                  {"role": "label", "name": "Sound", "depth": 5, "focused": False},
@@ -848,11 +858,7 @@ class World:
 
     def settings_key(self, names):
         self.land_arrows()
-        if self.panel == "network" and names == ("spc",):
-            self.spaces.append(self.settings_focus)
-            if self.settings_focus == 2:
-                self.switch_wired()
-        elif names == ("tab",):
+        if names == ("tab",):
             self.settings_focus = (self.settings_focus + 1) % 4
         elif names in (("left",), ("right",)) and self.settings_focus == 3:
             if "balance-settings-dead" not in self.quirks:
@@ -1265,6 +1271,9 @@ class World:
     def targets(self):
         """Pointer targets the shell and the overview draw, screen rectangles first."""
         rows = [(self.panel_controls()["System"], self.press_system)]
+        if self.panel == "network" and self.focused == 90:
+            (left, top), (x, y, w, h) = self.windows[90]["rect"][:2], SWITCH_EXTENTS
+            rows.append(([left + x, top + y, w, h], self.click_switch))
         for note in self.banners():
             if note.get("title") == "Sign in to Network":
                 rows.append(([self.BANNER[0] + 10, self.BANNER[1] + 10, 200, 20],
@@ -2139,11 +2148,10 @@ class EndToEnd(unittest.TestCase):
         self.assertNotIn("diagnosis", evidence)
         self.assertEqual([(press["wanted"], press["before"]["checked"], press["after"]["checked"])
                           for press in evidence["presses"]], [("off", True, False), ("on", False, True)])
-        self.assertTrue(all(press["before"]["focused"] for press in evidence["presses"]))
 
     def test_every_failed_step_is_named_and_diagnosed(self):
         for quirk, step, presses in (
-                ("network-no-switch", "press the switch off", 0),
+                ("network-no-switch", "click the switch off", 0),
                 ("network-settings-dead", "NetworkManager follows off", 1),
                 ("network-shell-stale", "the shell's tile follows off", 1),
                 ("network-wrong-connection", "NetworkManager follows on", 2)):
@@ -2158,15 +2166,15 @@ class EndToEnd(unittest.TestCase):
 
     def test_a_switch_that_moves_and_goes_back_is_told_from_one_that_never_moved(self):
         _, result, evidence, _, _ = self.network_outcome("network-reverted")
-        self.assertIn("the switch read off after Space and then went back to on", result["detail"])
+        self.assertIn("the switch read off after the click and then went back to on", result["detail"])
         self.assertIs(evidence["presses"][0]["after"]["checked"], False)
         self.assertIs(evidence["diagnosis"]["switch"]["checked"], True)
 
-    def test_a_switch_that_cannot_be_read_after_space_does_not_fail_the_gate(self):
+    def test_a_switch_that_cannot_be_read_after_the_click_does_not_fail_the_gate(self):
         read = shell.ShellGates.settings_tree
 
         def tree(gates):
-            if gates.qmp.world.spaces and not failed:
+            if gates.qmp.world.clicks and not failed:
                 failed.append(True)
                 raise RuntimeError("no tree")
             return read(gates)
@@ -2189,15 +2197,22 @@ class EndToEnd(unittest.TestCase):
                 self.assertEqual(world.wired, WIRED, "the saved connection is back")
                 self.assertEqual(evidence["released"]["restored"], network_reading())
 
-    def test_a_focus_that_moves_on_after_one_read_never_gets_the_space(self):
-        world, result, _, _, _ = self.network_outcome("network-late-tab")
-        self.assertFalse(world.late_tab, "the focus did move on")
-        self.assertEqual(world.spaces, [2, 2], "Space reached only the switch")
-        self.assertIs(result["passed"], True, result)
+    def test_the_switch_is_clicked_once_off_and_once_on_at_its_place_on_screen(self):
+        # Settings' window is at 100,100 in this world; the switch is window-relative.
+        for quirks in ((), ("network-late-layout",)):
+            with self.subTest(quirks):
+                world, result, evidence, _, _ = self.network_outcome(*quirks)
+                self.assertIs(result["passed"], True, result)
+                self.assertFalse(world.late_layout)
+                self.assertEqual(len(world.clicks), 2, "no click missed the switch or came twice")
+                for press in evidence["presses"]:
+                    self.assertEqual((press["point"], press["window"], press["extents"]),
+                                     ([914, 236], [100, 100, 900, 600], SWITCH_EXTENTS))
 
     def test_a_device_that_ignores_the_switch_leaves_the_diagnostics(self):
         for quirk, checked, fact in (
-                ("network-settings-dead", True, "the switch still reads on, with the focus on switch 'Connected'"),
+                ("network-settings-dead", True,
+                 "the switch still reads on, with the focus on button 'Add Ethernet Connection'"),
                 ("network-refused", False, "refused: Not authorized to deactivate connections")):
             with self.subTest(quirk):
                 world, result, evidence, frames, actions = self.network_outcome(quirk)
@@ -2208,7 +2223,8 @@ class EndToEnd(unittest.TestCase):
                 diagnosis = evidence["diagnosis"]
                 self.assertEqual((diagnosis["wanted"], diagnosis["states"]), ("off", [100]))
                 self.assertEqual(diagnosis["switch"], {"checked": checked, "name": "Connected",
-                                                       "focused": True, "focus": "switch 'Connected'"})
+                                                       "focused": False, "focus": "button 'Add Ethernet Connection'"})
+                self.assertEqual(evidence["presses"][-1]["point"], [914, 236])
                 self.assertEqual(diagnosis["session"]["pid"], 900)
                 self.assertTrue(diagnosis["settings_log"]["lines"])
                 self.assertTrue(diagnosis["journal"]["lines"])
