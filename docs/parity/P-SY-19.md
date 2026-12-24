@@ -9,7 +9,7 @@
 **Tests:**
 
 - proof:G-ENTRY-DOTS-KEYRING
-- cargo:a_password_entry_reads_as_it_shows
+- cargo:password_peek_follows_disable_show_password_live
 - proof:G-ENTRY-DOTS-POLKIT
 - proof:G-ENTRY-DOTS-NETWORK
 - proof:G-ENTRY-DOTS-VOLUME
