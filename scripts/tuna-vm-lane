@@ -2258,6 +2258,13 @@ def run_lifecycle(qmp, agent, out, serial_path, record, strip_image=None, reconn
                              lambda mark: session_records(complete_serial(serial_path)[mark:]),
                              lambda mark: lock_password("tuna", mark=mark)[0], password_unlock)
 
+    # What the login password does to the login keyring at login and at the
+    # lock screen, with the real GDM, PAM module and gnome-keyring (#366).
+    if not published:
+        from vm_lock_keyring import run as prove_lock_keyring
+        prove_lock_keyring(qmp, agent, evidence, record, lambda: len(complete_serial(serial_path)),
+                           lock_password, password_unlock)
+
     # Real distribution Orca owns a credential-verified bus name under the ordinary
     # session user. Settings writes trigger Tuna Desktop's consumer, not test start/stop.
     orca_observations = []

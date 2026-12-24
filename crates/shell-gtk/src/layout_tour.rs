@@ -3,9 +3,9 @@
 //! window. Its owner (`layout_tour_window`) feeds a [`Guide`] what the
 //! compositor reports and shows [`Guide::step`] and [`Guide::prompt`].
 //!
-//! Only Scrolling has steps so far; Mosaic has its offer key alone. Nothing
-//! offers a tour by itself yet: the user starts it from the Window Layout
-//! menu.
+//! Only Scrolling has steps so far; Mosaic has its offer key alone. The user
+//! starts the Scrolling tour from the Window Layout menu, or takes it from the
+//! one offer made when they first turn Scrolling on.
 
 use std::cell::{Cell, RefCell};
 
@@ -21,8 +21,6 @@ const NOT_OFFERED: &str = "not-offered";
 const OFFERED: &str = "offered";
 
 /// The user's answer to the offer.
-// The automatic offer is a later part of #2015.
-#[cfg_attr(not(test), expect(dead_code))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Answer {
     /// "Take the tour".
@@ -61,8 +59,6 @@ fn installed_key(settings: &gio::Settings, layout: Layout) -> Option<&'static st
 /// Whether to offer `layout`'s tour now that the user turned it on: true
 /// once per layout. The offer is remembered before it is shown, so one left
 /// unanswered does not come back; one that cannot be remembered is not made.
-// The automatic offer is a later part of #2015.
-#[cfg_attr(not(test), expect(dead_code))]
 pub fn take_offer(settings: &gio::Settings, layout: Layout) -> bool {
     installed_key(settings, layout).is_some_and(|key| {
         settings.string(key) == NOT_OFFERED && settings.set_string(key, OFFERED).is_ok()
@@ -70,14 +66,18 @@ pub fn take_offer(settings: &gio::Settings, layout: Layout) -> bool {
 }
 
 /// Remember the user's answer to `layout`'s offer.
-// The automatic offer is a later part of #2015.
-#[cfg_attr(not(test), expect(dead_code))]
 pub fn remember_answer(settings: &gio::Settings, layout: Layout, answer: Answer) {
     if let Some(key) = installed_key(settings, layout) {
         if let Err(error) = settings.set_string(key, answer.nick()) {
             eprintln!("tuna-shell-gtk: saving {key} failed: {error}");
         }
     }
+}
+
+/// Whether an offer may show at all: not over the welcome dialog, and only in
+/// a user's session (`XDG_SESSION_CLASS`, where unset means a user's).
+pub fn may_offer(welcome_up: bool, session_class: Option<&str>) -> bool {
+    !welcome_up && session_class.is_none_or(|class| class.starts_with("user"))
 }
 
 /// Something the compositor reports the user did, as the named feature
@@ -341,30 +341,40 @@ struct Running {
     before: Option<Layout>,
 }
 
-/// Runs the Scrolling tour: at most one, with the layout on, in an unlocked
-/// session. It changes the layout, so it borrows nothing of its own while the
-/// setting's handlers run.
+/// Runs the Scrolling tour and its offer: at most one of the two, with the
+/// layout on, in an unlocked session. It changes the layout, so it borrows
+/// nothing of its own while the setting's handlers run.
 pub struct Guide {
     settings: gio::Settings,
     running: RefCell<Option<Running>>,
     locked: Cell<bool>,
+    /// The layout when last looked at, to tell a switch from a rewrite.
+    last: Cell<Layout>,
+    /// Whether the offer waits for its answer.
+    offering: Cell<bool>,
 }
 
 impl Guide {
     /// `settings` are [`layout_mode::settings`].
     pub fn new(settings: gio::Settings) -> Self {
+        let last = Cell::new(layout_mode::current(&settings));
         Self {
             settings,
             running: RefCell::default(),
             locked: Cell::default(),
+            last,
+            offering: Cell::default(),
         }
     }
 
     /// Start the tour from its first step, also when one is under way, and
-    /// turn Scrolling on for it.
+    /// turn Scrolling on for it. It answers an offer that is up.
     pub fn start(&self) {
         if self.locked.get() {
             return;
+        }
+        if self.offering.replace(false) {
+            remember_answer(&self.settings, Layout::Scrolling, Answer::Tour);
         }
         let now = layout_mode::current(&self.settings);
         let restarted = self.running.take();
@@ -373,7 +383,11 @@ impl Guide {
         } else {
             Some(now)
         };
+        // Not the user's switch, so nothing to offer, whether the setting's
+        // handlers run now or later.
+        self.last.set(Layout::Scrolling);
         layout_mode::set(&self.settings, Layout::Scrolling);
+        self.last.set(layout_mode::current(&self.settings));
         if layout_mode::scrolling(&self.settings) {
             let running = Tour::new(Layout::Scrolling).map(|tour| Running { tour, before });
             self.running.replace(running);
@@ -401,19 +415,45 @@ impl Guide {
         }
     }
 
-    /// The layout setting changed: the tour is over once it is not
-    /// Scrolling, whose steps cannot be done then.
-    pub fn layout_changed(&self) {
-        if !layout_mode::scrolling(&self.settings) {
+    /// The layout setting changed. The tour and the offer are over once it is
+    /// not Scrolling, whose steps cannot be done then. A switch to Scrolling
+    /// makes the offer, unless a tour runs, the session is locked or
+    /// `may_offer` says no; an offer held back stays to be made later.
+    pub fn layout_changed(&self, may_offer: bool) {
+        let now = layout_mode::current(&self.settings);
+        let was = self.last.replace(now);
+        if now != Layout::Scrolling {
             self.running.take();
+            self.offering.set(false);
+        } else if was != now
+            && may_offer
+            && !self.locked.get()
+            && self.running.borrow().is_none()
+            && take_offer(&self.settings, now)
+        {
+            self.offering.set(true);
         }
     }
 
-    /// The session locked, which ends the tour as [`Self::skip`] does, or
-    /// unlocked. None starts while it is locked.
+    /// Whether the offer is to be shown.
+    pub fn offering(&self) -> bool {
+        self.offering.get()
+    }
+
+    /// The offer's Skip: remember it, and leave Scrolling on.
+    pub fn decline(&self) {
+        if self.offering.replace(false) {
+            remember_answer(&self.settings, Layout::Scrolling, Answer::Skip);
+        }
+    }
+
+    /// The session locked, which ends the tour as [`Self::skip`] does and
+    /// closes the offer unanswered, or unlocked. None starts while it is
+    /// locked.
     pub fn set_locked(&self, locked: bool) {
         self.locked.set(locked);
         if locked {
+            self.offering.set(false);
             self.skip();
         }
     }
@@ -573,14 +613,14 @@ mod tests {
             for reported_first in [true, false] {
                 let guide = guide(&fixture, Layout::Windowed);
                 guide.start();
-                guide.layout_changed();
+                guide.layout_changed(true);
                 assert!(guide.step().is_some(), "Scrolling is still on");
                 if reported_first {
                     assert!(guide.handle(Event::LayoutLeft));
                     assert_eq!(guide.step(), None);
                 }
                 layout_mode::set(&guide.settings, chosen);
-                guide.layout_changed();
+                guide.layout_changed(true);
                 assert_eq!(guide.step(), None);
                 assert!(!guide.handle(Event::LayoutLeft));
                 guide.skip();
@@ -634,6 +674,148 @@ mod tests {
         assert_eq!(guide.step(), None, "an unlock brings no tour back");
         guide.start();
         assert_eq!(guide.step(), Some((1, 12)));
+    }
+
+    /// Switch `guide`'s layout as the user does, then tell it.
+    fn switch(guide: &Guide, layout: Layout, may_offer: bool) {
+        layout_mode::set(&guide.settings, layout);
+        guide.layout_changed(may_offer);
+    }
+
+    fn offer_value(guide: &Guide) -> String {
+        guide.settings.string("scrolling-tour-offer").into()
+    }
+
+    /// A guide over settings where no tour was offered, with `layout` on.
+    fn unoffered(fixture: &SettingsFixture, layout: Layout) -> Guide {
+        let guide = guide(fixture, layout);
+        guide.settings.reset("scrolling-tour-offer");
+        guide
+    }
+
+    #[test]
+    fn turning_scrolling_on_offers_the_tour_once() {
+        let _guard = crate::test_dispatch_guard();
+        let fixture = wm_fixture();
+        for before in [Layout::Windowed, Layout::Mosaic] {
+            let guide = unoffered(&fixture, before);
+            switch(&guide, Layout::Scrolling, true);
+            assert!(guide.offering(), "from {before:?}");
+            assert_eq!(offer_value(&guide), "offered");
+            assert_eq!(guide.step(), None, "no tour until it is taken");
+            // The same value written again changes nothing.
+            guide.layout_changed(true);
+            assert!(guide.offering());
+            switch(&guide, before, true);
+            switch(&guide, Layout::Scrolling, true);
+            assert!(!guide.offering(), "offered once");
+        }
+    }
+
+    #[test]
+    fn both_answers_to_the_offer_are_remembered() {
+        let _guard = crate::test_dispatch_guard();
+        let fixture = wm_fixture();
+        let guide = unoffered(&fixture, Layout::Windowed);
+        switch(&guide, Layout::Scrolling, true);
+        guide.decline();
+        assert!(!guide.offering());
+        assert_eq!(offer_value(&guide), "skip");
+        assert_eq!(layout_mode::current(&guide.settings), Layout::Scrolling);
+        assert_eq!(guide.step(), None);
+
+        // "Take the tour", and the menu item while the offer is up.
+        let guide = unoffered(&fixture, Layout::Windowed);
+        switch(&guide, Layout::Scrolling, true);
+        guide.start();
+        assert!(!guide.offering());
+        assert_eq!(offer_value(&guide), "tour");
+        assert_eq!(guide.step(), Some((1, 12)));
+        // The user chose Scrolling before the tour: it stays on.
+        guide.skip();
+        assert_eq!(layout_mode::current(&guide.settings), Layout::Scrolling);
+        switch(&guide, Layout::Windowed, true);
+        switch(&guide, Layout::Scrolling, true);
+        assert!(!guide.offering());
+
+        let guide = unoffered(&fixture, Layout::Windowed);
+        switch(&guide, Layout::Scrolling, true);
+        guide.start();
+        guide.set_locked(true);
+        assert_eq!(layout_mode::current(&guide.settings), Layout::Scrolling);
+    }
+
+    #[test]
+    fn a_suppressed_offer_is_kept_for_later() {
+        let _guard = crate::test_dispatch_guard();
+        let fixture = wm_fixture();
+        let kept = |guide: &Guide, case: &str| {
+            assert!(!guide.offering(), "{case}");
+            assert_eq!(offer_value(guide), "not-offered", "{case}");
+        };
+        // On already when the shell starts.
+        let guide = unoffered(&fixture, Layout::Scrolling);
+        guide.layout_changed(true);
+        kept(&guide, "startup");
+        // The tour turned it on, whether the setting's handler runs after.
+        let guide = unoffered(&fixture, Layout::Windowed);
+        guide.start();
+        guide.layout_changed(true);
+        kept(&guide, "the tour's own switch");
+        // A tour is running.
+        guide.last.set(Layout::Windowed);
+        guide.layout_changed(true);
+        kept(&guide, "tour running");
+        // Locked.
+        let guide = unoffered(&fixture, Layout::Windowed);
+        guide.set_locked(true);
+        switch(&guide, Layout::Scrolling, true);
+        kept(&guide, "locked");
+        guide.set_locked(false);
+        guide.layout_changed(true);
+        kept(&guide, "an unlock is no switch");
+        // The welcome dialog, or a session that is not a user's.
+        let guide = unoffered(&fixture, Layout::Windowed);
+        switch(&guide, Layout::Scrolling, false);
+        kept(&guide, "may not offer");
+        // The next switch offers it.
+        switch(&guide, Layout::Windowed, true);
+        switch(&guide, Layout::Scrolling, true);
+        assert!(guide.offering());
+    }
+
+    #[test]
+    fn only_a_user_session_without_the_welcome_dialog_may_offer() {
+        assert!(may_offer(false, None));
+        assert!(may_offer(false, Some("user")));
+        assert!(may_offer(false, Some("user-early")));
+        assert!(!may_offer(false, Some("greeter")));
+        assert!(!may_offer(false, Some("lock-screen")));
+        assert!(!may_offer(true, Some("user")));
+    }
+
+    #[test]
+    fn a_lock_or_leaving_scrolling_closes_the_offer_without_an_answer() {
+        let _guard = crate::test_dispatch_guard();
+        let fixture = wm_fixture();
+        let guide = unoffered(&fixture, Layout::Windowed);
+        switch(&guide, Layout::Scrolling, true);
+        guide.set_locked(true);
+        assert!(!guide.offering());
+        guide.set_locked(false);
+        assert!(!guide.offering(), "an unlock brings no offer back");
+        assert_eq!(offer_value(&guide), "offered");
+        assert_eq!(layout_mode::current(&guide.settings), Layout::Scrolling);
+
+        for chosen in [Layout::Windowed, Layout::Mosaic] {
+            let guide = unoffered(&fixture, Layout::Windowed);
+            switch(&guide, Layout::Scrolling, true);
+            switch(&guide, chosen, true);
+            assert!(!guide.offering(), "{chosen:?}");
+            assert_eq!(offer_value(&guide), "offered");
+            guide.decline();
+            assert_eq!(offer_value(&guide), "offered", "no card, no answer");
+        }
     }
 
     #[test]

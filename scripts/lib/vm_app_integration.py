@@ -1,7 +1,8 @@
 """Host side of the marlin-vm app-integration boot (V-PICKER, V-INTROSPECT,
 V-XWAYLAND, V-X11-RESIZE/DIALOG/CLIPBOARD/CAPTURE, V-MULTI-OUTPUT, V-GLOBAL-SHORTCUTS, V-SWITCH-MONITOR,
 V-SCALE-MIXED, V-BACKGROUND-OUTPUTS, V-BACKGROUND-STOCK, V-PICKER-OUTPUTS, V-PICKER-FLATPAK, V-PICKER-TEARDOWN, V-CAPTURE-LOCK,
-V-REMOVABLE-MEDIA, V-IME, V-PROTOCOL-CLIENTS).
+V-REMOVABLE-MEDIA, V-IME, V-SHORTCUT-INHIBIT, V-VIEWPORTER,
+V-PROTOCOL-CLIENTS).
 
 Drives real QEMU input and display changes against the guest fixtures in
 packaging/marlin/vm-lane (tuna-vm-picker, tuna-vm-introspect-watch,
@@ -90,6 +91,19 @@ CANDIDATES = ("你", "尼", "泥")
 POPUP_RISE, POPUP_SHADOW = 6, 6
 IME_MOVE = (65, 45)
 IME_BINARIES = {"daemon": ("/usr/bin/ibus-daemon", "ibus"), "bridge": ("/usr/bin/tuna-ibus-bridge", "tuna-desktop")}
+
+# V-SHORTCUT-INHIBIT: the two proof apps of tuna-vm-app-integration's
+# CONSENT_APPS, by the button pressed on their question: the desktop ID the
+# answer is stored under, the name the question must use and the answer. How
+# long the gate watches for something that must not happen.
+CONSENT_ROLES = {"allow": ("org.tuna.VmConsentAllow.desktop", "Tuna VM consent allow", "GRANTED"),
+                 "deny": ("org.tuna.VmConsentDeny.desktop", "Tuna VM consent deny", "DENIED")}
+WATCH_SECONDS = 2
+# V-VIEWPORTER: protocol-probe viewporter's window, the green of its source
+# (crates/compositor/examples/protocol-probe.rs), how far from the window's
+# side edges a pixel is read and how far it may be from that green.
+VIEWPORT_APP, VIEWPORT_SIZE, VIEWPORT_GREEN = "tuna-probe-viewport", [480, 300], (51, 209, 122)
+VIEWPORT_INSET, VIEWPORT_TOLERANCE = 12, 6
 
 # V-PROTOCOL-CLIENTS: protocol-probe's checks, in the order they run;
 # `activation` is last because it leaves GNOME's "is ready" notification.
@@ -521,6 +535,21 @@ def share_problems(answer, rects, picked):
     if properties.get("size") != rects[picked][2:]:
         problems.append(f"the stream is {properties.get('size')}, not the {picked} window's {rects[picked][2:]}")
     return problems
+
+
+def consent_shown(scene):
+    """Whether the shell's shortcut-inhibit question is on screen."""
+    return any(layer.get("namespace") == CONSENT_LAYER for layer in scene["layers"] or ())
+
+
+def viewport_pixels(image, rect, origin, scale):
+    """The physical pixels at the window's left, middle and right, half way
+    down; `rect` and the output's `origin` are logical."""
+    x, y, width, height = rect
+    return {place: list(ppm_pixel(*image, int((x + across + 0.5 - origin[0]) * scale),
+                                  int((y + height / 2 - origin[1]) * scale)))
+            for place, across in (("left", VIEWPORT_INSET), ("middle", width // 2),
+                                  ("right", width - VIEWPORT_INSET))}
 
 
 def live_problems(sample):
@@ -2499,7 +2528,7 @@ class Lane:
                 stop(key)
 
     def consent_open(self):
-        return any(layer.get("namespace") == CONSENT_LAYER for layer in self.app("app-scene")["layers"] or ())
+        return consent_shown(self.app("app-scene"))
 
     def run_shortcuts(self):
         """The GlobalShortcuts portal for a native and a Flatpak caller, and
@@ -2761,6 +2790,255 @@ class Lane:
             except AppError as error:
                 failures.append(f"stop: {error}")
             self.save("ime.json", steps)
+        return failures
+
+    # ---- V-SHORTCUT-INHIBIT and V-VIEWPORTER ------------------------------
+    def held_wait(self, steps, name, client, predicate, message, timeout=10):
+        """The client's first state for which `predicate` holds, kept as
+        steps[name]; a failure reports what the client last printed."""
+        def reached():
+            steps[name] = value = self.app("app-client-state", *client)
+            failed = next((line for line in value["output"] if line.startswith("FAIL")), None)
+            if failed:
+                raise AppError(failed)
+            return value if predicate(value) else None
+        try:
+            return wait_for(reached, timeout, message, interval=0.3)
+        except AppError as error:
+            last = steps.get(name) or {}
+            raise AppError(f"{error} (alive {last.get('alive')}, output {last.get('output')})") from error
+
+    def held_watch(self, steps, name, client):
+        """What the client and the shell do for WATCH_SECONDS, one row a look."""
+        rows = steps[name] = []
+        end = time.monotonic() + WATCH_SECONDS
+        while True:
+            value = self.app("app-client-state", *client)
+            rows.append({"t": round(WATCH_SECONDS - end + time.monotonic(), 2), "alive": value["alive"],
+                         "output": value["output"], "question": consent_shown(value["scene"]),
+                         "overview_open": value["scene"]["overview_open"], "focused": value["scene"]["focused"]})
+            if time.monotonic() >= end:
+                break
+            time.sleep(0.3)
+        if not all(row["alive"] for row in rows):
+            raise AppError(f"the client exited: {rows[-1]['output']}")
+        return rows
+
+    def held_leftovers(self, app_ids):
+        """What of a gate is still on screen: the next needs a quiet session."""
+        scene = self.app("app-scene")
+        left = [f"window {w['id']} of {w['app_id']}" for w in scene["windows"] or () if w.get("app_id") in app_ids]
+        if consent_shown(scene):
+            left.append("the shortcut-inhibit question")
+        if scene["overview_open"] is not False:
+            left.append("the overview")
+        return left
+
+    def held_settle(self):
+        """Close a question or an overview that a failed step left open."""
+        for _ in range(3):
+            scene = self.app("app-scene")
+            if not consent_shown(scene) and scene["overview_open"] is False:
+                return
+            self.qmp.keys("esc")
+            time.sleep(1)
+
+    def held_cleanup(self, failures, clients, app_ids):
+        """Answer a question and close an overview a failure left, end every
+        client with all it installed, and check that nothing is left."""
+        def step(what, act):
+            try:
+                act()
+            except (KeyError, TypeError, ValueError, OSError, RuntimeError) as error:
+                failures.append(f"{what}: {error}")
+
+        def clean():
+            last = []
+
+            def gone():
+                last[:] = self.held_leftovers(app_ids)
+                return not last
+            try:
+                wait_for(gone, 10, "left behind")
+            except AppError as error:
+                raise AppError(f"{error}: {', '.join(last)}") from error
+        # Before the clients end: an answered question is stored, and stopping
+        # its client deletes that.
+        step("settle", self.held_settle)
+        for client in clients:
+            step("stop", lambda client=client: self.app("app-client-stop", *client))
+        step("cleanup", clean)
+
+    def failure_frame(self, name):
+        try:
+            self.frame(name)
+        except (OSError, RuntimeError, ValueError):
+            pass  # the failure it would show is recorded already
+
+    def consent_client(self, steps, name, role, clients):
+        """A new focused client of the role's app, which then asks to inhibit
+        shortcuts; its request starts out inactive."""
+        client = (role, secrets.token_hex(8))
+        clients.append(client)
+        steps[f"{name}_started"] = self.app("app-client-start", *client)
+        self.held_wait(steps, f"{name}_focused", client,
+                       lambda v: v["window"] and v["scene"]["focused"] == v["window"]["id"],
+                       "the client did not map and take focus", timeout=30)
+        self.app("app-client-request", *client)
+        return client
+
+    def consent_ask(self, steps, role, clients):
+        """The first request of an app: inactive until the user answers the
+        question that names it, with real keys."""
+        client = self.consent_client(steps, "first", role, clients)
+        self.held_wait(steps, "asked", client, lambda v: "INACTIVE" in v["output"] and consent_shown(v["scene"]),
+                       "the request did not start inactive with the shell's question", timeout=15)
+        rows = self.held_watch(steps, "before_answer", client)
+        if any("ACTIVE" in row["output"] for row in rows):
+            raise AppError("the request was granted before the answer")
+        title = f"Allow {CONSENT_ROLES[role][1]} to inhibit shortcuts?"
+
+        def named():
+            steps["question"] = [node["name"] for node in self.tree(consent=True)]
+            return title in steps["question"]
+        try:
+            wait_for(named, 15, f"the question does not name the app: no {title!r}")
+        except AppError as error:
+            raise AppError(f"{error} in {steps['question']}") from error
+        self.frame(f"shortcut-inhibit-{role}-question.png")
+        self.activate(role.capitalize(), consent=True)
+        self.held_wait(steps, "answered", client,
+                       lambda v: not consent_shown(v["scene"]) and v["scene"]["focused"] == v["window"]["id"],
+                       "the question did not close and give the focus back")
+        return client
+
+    def super_opens(self, steps, name, client):
+        """A real Super tap reaches the shell; the overview is closed again."""
+        before = self.app("app-scene")["overview_open"]
+        if before is not False:
+            raise AppError(f"overview_open is {before} before the Super tap")
+        self.qmp.keys("meta_l")
+        self.held_wait(steps, name, client, lambda v: v["scene"]["overview_open"] is True,
+                       "a Super tap did not open the overview")
+        time.sleep(0.5)  # its opening animation
+        self.qmp.keys("esc")
+        self.held_wait(steps, f"{name}_closed", client, lambda v: v["scene"]["overview_open"] is False,
+                       "Escape did not close the overview")
+
+    def consent_allow(self, steps, clients):
+        client = self.consent_ask(steps, "allow", clients)
+        self.held_wait(steps, "active", client, lambda v: "ACTIVE" in v["output"],
+                       "choosing Allow did not activate the inhibitor")
+        self.qmp.keys("meta_l")
+        if any(row["overview_open"] is not False for row in self.held_watch(steps, "super_while_active", client)):
+            raise AppError("a Super tap reached the shell while the client inhibits shortcuts")
+        self.qmp.keys("meta_l", "esc")
+        self.held_wait(steps, "restored", client, lambda v: v["output"].count("INACTIVE") >= 2,
+                       "Super+Escape did not restore the shortcuts")
+        if any(row["overview_open"] is not False for row in self.held_watch(steps, "after_escape", client)):
+            raise AppError("Super+Escape itself opened the overview")
+        self.super_opens(steps, "super_after_escape", client)
+        # The next client is a new process of the same app.
+        self.app("app-client-stop", *client, "keep")
+
+        def unasked(value):
+            if consent_shown(value["scene"]):
+                raise AppError("the remembered Allow was asked again")
+            return "ACTIVE" in value["output"]
+        client = self.consent_client(steps, "remembered", "allow", clients)
+        self.held_wait(steps, "remembered_active", client, unasked, "the remembered Allow did not activate")
+        if any(row["question"] for row in self.held_watch(steps, "remembered_quiet", client)):
+            raise AppError("the remembered Allow was asked again")
+
+    def consent_deny(self, steps, clients):
+        client = self.consent_ask(steps, "deny", clients)
+        if any("ACTIVE" in row["output"] for row in self.held_watch(steps, "after_deny", client)):
+            raise AppError("choosing Deny activated the inhibitor")
+        self.super_opens(steps, "super_after_deny", client)
+        self.app("app-client-stop", *client, "keep")
+        client = self.consent_client(steps, "remembered", "deny", clients)
+        self.held_wait(steps, "remembered_inactive", client, lambda v: "INACTIVE" in v["output"],
+                       "the second request was not answered inactive")
+        rows = self.held_watch(steps, "remembered_quiet", client)
+        if any(row["question"] for row in rows):
+            raise AppError("the remembered Deny was asked again")
+        if any("ACTIVE" in row["output"] for row in rows):
+            raise AppError("the remembered Deny activated the inhibitor")
+
+    def run_shortcut_inhibit(self):
+        """keyboard-shortcuts-inhibit's consent on the installed session: one
+        app is allowed, another denied, each then asks again unasked."""
+        failures, evidence, clients = [], {"allow": {}, "deny": {}}, []
+        errors = (KeyError, TypeError, ValueError, OSError, RuntimeError)
+        app_ids = [desktop.removesuffix(".desktop") for desktop, _, _ in CONSENT_ROLES.values()]
+        try:
+            for role, step in (("allow", self.consent_allow), ("deny", self.consent_deny)):
+                started = []
+                try:
+                    step(evidence[role], started)
+                except errors as error:
+                    evidence[role]["error"] = f"{type(error).__name__}: {error}"
+                    failures.append(f"{role}: {error}")
+                    self.failure_frame(f"shortcut-inhibit-{role}-failure.png")
+                clients.extend(started)
+                # The other app starts from a desktop without this one's.
+                try:
+                    self.held_settle()
+                    for client in started:
+                        self.app("app-client-stop", *client, "keep")
+                except errors as error:
+                    failures.append(f"{role} stop: {error}")
+            expected = {desktop: [answer] for desktop, _, answer in CONSENT_ROLES.values()}
+
+            def remembered():
+                evidence["permissions"] = self.app("app-client-permissions")["permissions"]
+                return evidence["permissions"] == expected
+            try:
+                wait_for(remembered, 5, f"PermissionStore does not hold {expected}")
+            except errors as error:
+                failures.append(f"{error}: {evidence.get('permissions')}")
+        finally:
+            self.held_cleanup(failures, clients, app_ids)
+            self.save("shortcut-inhibit.json", evidence)
+        return failures
+
+    def run_viewporter(self):
+        """protocol-probe viewporter's window in the virtual GPU's scanout: the
+        green right half of its buffer alone, at the viewport's size."""
+        failures, steps = [], {}
+        client = ("viewporter", secrets.token_hex(8))
+        try:
+            steps["started"] = self.app("app-client-start", *client)
+            # `ready` follows the three protocol-error checks.
+            value = self.held_wait(steps, "ready", client, lambda v: "ready" in v["output"] and v["window"],
+                                   "the probe never got ready", timeout=40)
+            stage = stage_extents(value["scene"])
+            self.tablet_move(stage[0] - 2, stage[1] - 2, stage)
+            time.sleep(1.5)  # the map animation settles
+            value = steps["settled"] = self.app("app-client-state", *client)
+            rect, pointer = value["window"]["rect"], value["scene"]["pointer_position"]
+            if inside(pointer, rect):
+                raise AppError(f"the pointer at {pointer} is still on the window {rect}")
+            if rect[2:] != VIEWPORT_SIZE:
+                failures.append(f"the window is {rect[2]}x{rect[3]}, not its viewport's "
+                                f"{VIEWPORT_SIZE[0]}x{VIEWPORT_SIZE[1]}")
+            display = steps["display"] = self.app("app-display")
+            output, = display["logical"]
+            image = read_ppm(self.head_frame(0, "viewporter.ppm"))
+            steps["frame"] = list(image[:2])
+            if steps["frame"] != display["monitors"][0]["current"]:
+                raise AppError(f"the frame is {steps['frame']}, not the mode {display['monitors'][0]['current']}")
+            pixels = steps["pixels"] = viewport_pixels(image, rect, (output["x"], output["y"]), output["scale"])
+            failures.extend(f"the {place} pixel is {pixel}, not the source's green {list(VIEWPORT_GREEN)}"
+                            for place, pixel in pixels.items()
+                            if not near_color(pixel, VIEWPORT_GREEN, VIEWPORT_TOLERANCE))
+        except (KeyError, TypeError, ValueError, OSError, RuntimeError) as error:
+            steps["error"] = f"{type(error).__name__}: {error}"
+            failures.append(steps["error"])
+            self.failure_frame("viewporter-failure.png")
+        finally:
+            self.held_cleanup(failures, [client], [VIEWPORT_APP])
+            self.save("viewporter.json", steps)
         return failures
 
     def run_protocol_clients(self):
@@ -3613,7 +3891,8 @@ GATES = ("V-XWAYLAND", *X11_APP_GATES, "V-PICKER", "V-PICKER-LOCKED", "V-INTROSP
          "V-INTROSPECT-SANDBOX", "V-INTROSPECT-TRANSIENT", "V-INTROSPECT-PICK", "V-INTROSPECT-X11",
          "V-SERVICE-BOUNDARY", "V-PICKER-FLATPAK", "V-PICKER-TEARDOWN", "V-CAPTURE-LOCK", "V-GLOBAL-SHORTCUTS",
          "V-SWITCH-MONITOR", "V-SCALE-MIXED", "V-BACKGROUND-OUTPUTS", "V-BACKGROUND-STOCK",
-         "V-PICKER-OUTPUTS", "V-REMOVABLE-MEDIA", "V-IME", "V-PROTOCOL-CLIENTS")
+         "V-PICKER-OUTPUTS", "V-REMOVABLE-MEDIA", "V-IME", "V-SHORTCUT-INHIBIT", "V-VIEWPORTER",
+         "V-PROTOCOL-CLIENTS")
 
 
 DBUS_ERROR = "org.freedesktop.DBus.Error."
@@ -3874,7 +4153,7 @@ def run(qmp, connect, out, record, display_bus):
         from vm_removable_media import PASSED as media_passed, run as run_removable_media
         media = run_removable_media(lane)
         record("V-REMOVABLE-MEDIA", not media, "; ".join(media)[:900] if media else media_passed)
-        # After every other input gate: it changes the session's global IBus
+        # After the GTK input gates: it changes the session's global IBus
         # engine for its duration.
         ime = lane.run_ime()
         record("V-IME", not ime,
@@ -3884,6 +4163,20 @@ def run(qmp, connect, out, record, display_bus):
                "before the cursor; IBus's global text cursor is in the field's window and follows a real drag; the "
                "shell's popup shows 你 尼 泥 under it and a real click commits 尼 without taking the focus "
                "(app-integration/ime.json, ime-preedit.png, ime-candidates.png)")
+        inhibit = lane.run_shortcut_inhibit()
+        record("V-SHORTCUT-INHIBIT", not inhibit,
+               "; ".join(inhibit)[:900] if inhibit else
+               "a Wayland client's keyboard-shortcuts-inhibit request on the installed session stays inactive until the "
+               "shell's question, which names the app, is answered with real keys: Allow gives the client a real Super "
+               "tap, Super+Escape gives Super back to the shell; Deny never activates and Super opens the overview; a "
+               "second client of either app gets the remembered answer unasked, which the real PermissionStore holds as "
+               "GRANTED and DENIED (app-integration/shortcut-inhibit.json, shortcut-inhibit-*-question.png)")
+        viewport = lane.run_viewporter()
+        record("V-VIEWPORTER", not viewport,
+               "; ".join(viewport)[:900] if viewport else
+               "protocol-probe on the installed session (virtual GPU): wp_viewporter's three errors are raised, and a "
+               "160x200 source of a 320x200 buffer fills a 480x300 window with that half's green alone in the "
+               "scanned-out frame; the window goes with its client (app-integration/viewporter.json, viewporter.ppm)")
         # Last: its activation probe leaves a notification.
         clients = lane.run_protocol_clients()
         record("V-PROTOCOL-CLIENTS", not clients,
