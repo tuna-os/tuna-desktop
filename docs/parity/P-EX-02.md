@@ -57,6 +57,8 @@
 - cargo:the_lock_blur_needs_pipelines_its_switch_and_no_high_contrast
 - proof:G-SHELL-BLUR-LOCK-EFFECTS
 - cargo:lock_effects_roundtrip_and_are_bounded
+- cargo:the_lock_effects_of_a_shell_reach_the_compositor_as_sent
+- cargo:a_compositor_without_lock_effects_is_sent_nothing
 - cargo:the_lock_effects_are_the_lockscreen_pipelines_while_its_blur_applies
 - cargo:lock_effects_tint_within_gnomes_brightness
 - cargo:lock_effects_saturate_and_grain_the_same_way_every_time

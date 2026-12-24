@@ -75,12 +75,12 @@ Appends to OUT/assertions.txt and writes OUT/shell-report.json:
                       pipeline of brightness 0.3 set while locked dims it by
                       that ratio, still smooth; lockscreen blur false brings
                       GNOME's back
-Exits nonzero when a gate fails.
   G-SHELL-BLUR-LOCK-EFFECTS
                       a red colour effect on that pipeline, set while
                       locked, tints the lock background with no channel
                       over GNOME's brightness, and removing it brings the
                       untinted look back
+Exits nonzero when a gate fails.
 """
 import json
 import sys

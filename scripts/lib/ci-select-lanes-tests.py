@@ -510,6 +510,9 @@ class Selection(unittest.TestCase):
         for path in ("crates/compositor/src/wallpaper.rs",
                      "crates/shell-control-schema/src/features/static_blur.rs"):
             self.assertIn("blur-parity", pr(path, run=0), path)
+        # G-SHELL-BLUR-LOCK-EFFECTS: the lockscreen effects on the wire.
+        lock = "crates/shell-control-schema/src/features/lock_effects.rs"
+        self.assertIn("blur-parity", pr(lock, run=0), lock)
         self.assertNotIn("blur-parity", pr("crates/compositor/src/occlusion.rs", run=0))
         # The real-GTK session restore gate (#1631): its harness and pinned
         # GTK build alone, and the window session code beside the code lanes.
