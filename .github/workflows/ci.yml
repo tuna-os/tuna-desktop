@@ -579,6 +579,7 @@ jobs:
       # package database (#1498); the pacman controls skip without root.
       - run: python3 scripts/tests/test_geoclue_agent_policy.py
       - run: python3 scripts/tests/test_vm_unlock_wake.py
+      - run: python3 scripts/tests/test_vm_notify_lock.py
       - run: python3 scripts/tests/test_vm_usb_protection.py
       - run: python3 scripts/tests/test_vm_lock_fprint.py
       - run: python3 scripts/tests/test_vm_retention.py
