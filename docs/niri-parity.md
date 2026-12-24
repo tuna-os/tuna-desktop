@@ -762,8 +762,12 @@ key held and has no setting. Activities is left out, and panel items with a
 scroll of their own, such as tray items, keep it. In the overview and in other
 layouts it does nothing.
 
-Still to do in [#2010](https://github.com/tuna-os/tuna-desktop/issues/2010):
-PaperWM's minimap while Super is held.
+While Super is held in a strip navigation, a minimap under the top bar shows the
+strip as a row of columns, as PaperWM's does: each as wide as its real one in
+proportion, with the app icons of its windows, the selected column highlighted
+and the part in view framed. It follows each step and goes as Super's release
+commits or Escape cancels (`G-SCROLL-MINIMAP`). It is display only, and does not
+show for fewer than two columns, in the overview or for the panel wheel.
 
 ## Gaps against niri 26.04
 

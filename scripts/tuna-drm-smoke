@@ -77,6 +77,11 @@
 #              the compositor's buffers by its pitch, for 60 frames and
 #              more; out of fullscreen the compositor's buffer is back
 #              (#1045)
+#   D-VRR      with TUNA_VRR=1 (#2659) the compositor reports each output's
+#              variable refresh rate. vkms has none, so this proves only that
+#              the flag is harmless there: unsupported is reported, VRR stays
+#              off and a fullscreen client's frames still flow. VRR itself
+#              needs a physical monitor
 #   D-SCANOUT-TRANCHE in that session the output's scanout tranche (the
 #              layouts both the renderer and the primary plane read) lists
 #              XRGB8888 LINEAR, which the client allocates; where the
@@ -1449,6 +1454,9 @@ corner_run() {
     if printf '%s\n' "$threads" | grep -qx tuna-input; then
         fail D-INPUT-THREAD "a session without TUNA_HW_CURSOR has an input thread"
     fi
+    # Without TUNA_VRR nothing is reported of it (D-VRR).
+    jq -e 'has("vrr") | not' "$CSTATE" >/dev/null ||
+        fail D-VRR "a session without TUNA_VRR reports $(jq -c .vrr "$CSTATE")"
     # cm DX DY COUNT INTERVAL_MS: motion, mirrored in right-to-left.
     cm() { pemu move mouse $((SIGN * $1)) "$2" "$3" "$4"; }
     # at X Y: the pointer at logical (X, Y) from the corner's side.
@@ -1567,7 +1575,7 @@ LOG="$PLANE_LOG"
 env -u DISPLAY -u WAYLAND_DISPLAY \
     XDG_RUNTIME_DIR="$RUNTIME" XDG_STATE_HOME="$ARTIFACTS/state-plane" XDG_DATA_HOME="$ARTIFACTS/data" \
     LIBSEAT_BACKEND=seatd TUNA_DRM_DEVICE="$CARD" TUNA_COMPOSITOR_STATE="$CSTATE" \
-    TUNA_HW_CURSOR=1 TUNA_DIRECT_SCANOUT=1 TUNA_TEARING_CONTROL=1 TUNA_SCALE=1 TUNA_PROOF_STALL_FILE="$STALL_FILE" \
+    TUNA_HW_CURSOR=1 TUNA_DIRECT_SCANOUT=1 TUNA_TEARING_CONTROL=1 TUNA_VRR=1 TUNA_SCALE=1 TUNA_PROOF_STALL_FILE="$STALL_FILE" \
     "$ROOT/target/debug/tuna-compositor" --backend drm --socket tuna-drm-plane \
     --shell-bin "$ROOT/target/debug/tuna-shell-gtk" >"$PLANE_LOG" 2>&1 &
 COMP_PID=$!
@@ -1759,11 +1767,30 @@ cp "$ARTIFACTS/direct-scanout-kernel.txt" "$ARTIFACTS/direct-scanout-kernel-clie
 # The client draws only into released buffers, so it got them back.
 grep -q '^FRAMES 60$' "$SCANOUT_LOG" ||
     fail D-DIRECT-SCANOUT "the client drew fewer than 60 frames: $(tail -n 3 "$SCANOUT_LOG")"
+# Variable refresh rate (#2659), off by default, while that client is all the
+# output shows. A kernel whose vkms does have VRR must see it on here and off
+# once the window leaves fullscreen.
+vrr_support="$(jq -r '.vrr[0].support' "$CSTATE")"
+if [ "$vrr_support" = unsupported ]; then
+    vrr_fullscreen='(.enabled | not) and .off_reason == "Unsupported"'
+    vrr_windowed="$vrr_fullscreen"
+else
+    vrr_fullscreen='.enabled and .off_reason == null'
+    vrr_windowed='(.enabled | not) and .off_reason == "NotFullscreen"'
+fi
+state ".vrr | length == 1 and (.[0] | $vrr_fullscreen)" 5 ||
+    fail D-VRR "with a fullscreen window the compositor reports $(jq -c .vrr "$CSTATE")"
+vrr_frames="$(jq '.direct_scanout[0].frames' "$CSTATE")"
+state ".direct_scanout[0].frames >= $((vrr_frames + 60))" 20 ||
+    fail D-VRR "frames stopped after $vrr_frames: $(jq -c '{vrr, direct_scanout}' "$CSTATE")"
+cp "$CSTATE" "$ARTIFACTS/vrr-fullscreen.json"
 direct_frames="$(jq '.direct_scanout[0].frames' "$CSTATE")"
 kill -USR1 "$CLIENT_PID"
 state '.direct_scanout[0] | (.in_use | not) and .fallback == "NotFullscreen"' 10 ||
     fail D-DIRECT-SCANOUT "the window left fullscreen but is still scanned out: $(jq -c .direct_scanout "$CSTATE")"
 wait_pitch "$composited_pitch"
+state ".vrr[0] | $vrr_windowed" 5 ||
+    fail D-VRR "out of fullscreen the compositor reports $(jq -c .vrr "$CSTATE")"
 state '.direct_scanout[0].tranche_given | not' 5 ||
     fail D-SCANOUT-TRANCHE "the window left fullscreen but keeps its tranche: $(jq -c .direct_scanout "$CSTATE")"
 [ "$dmabuf_version" -lt 4 ] || client_tranche off
@@ -1774,6 +1801,11 @@ kill "$CLIENT_PID"
 wait "$CLIENT_PID" 2>/dev/null || true
 CLIENT_PID=""
 pass D-DIRECT-SCANOUT "the kernel's primary plane read a fullscreen client's own buffers (pitch $client_pitch) for $direct_frames frames, and the compositor's (pitch $composited_pitch) before and after"
+if [ "$vrr_support" = unsupported ]; then
+    pass D-VRR "TUNA_VRR=1 is harmless without VRR: vkms is reported as unsupported, VRR stays off and a fullscreen client's frames keep flowing; VRR itself needs a physical monitor"
+else
+    pass D-VRR "vkms reports VRR support ($vrr_support): on while a fullscreen window is all the output shows, with frames flowing, and off after it; a physical monitor's refresh is unproven"
+fi
 if [ "$dmabuf_version" -ge 4 ]; then
     pass D-SCANOUT-TRANCHE "the output's scanout tranche lists $tranche_formats layouts, XRGB8888 LINEAR among them; the version $dmabuf_version client got it while fullscreen and the default feedback after"
 else

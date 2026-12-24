@@ -760,7 +760,11 @@
 #                  runs every saved shortcut
 #   G-WM-KEYS-PARITY show-desktop and toggle-fullscreen by real keys
 #   G-WM-REBIND    GNOME's maximize key rebinds through its settings:
-#                  the old chord stops, the new one maximizes
+#                  the old chord stops, the new one maximizes; disabled
+#                  no chord does, and reset Super+Up does again
+#   G-WM-KEYS-NUMBERED switch-to-workspace-2, move-to-workspace-2,
+#                  toggle-above and toggle-on-all-workspaces, unbound in
+#                  GNOME, by real keys once bound, and not after a reset
 #   G-FOCUS-SLOPPY GNOME's focus-mode sloppy: entering a window focuses
 #                  it without raising; the desktop keeps focus
 #   G-FOCUS-AUTORAISE auto-raise lifts the entered window after its delay
@@ -1032,6 +1036,10 @@
 #   G-SCROLL-PANEL-WHEEL a wheel over the top bar focuses a column to the
 #                    right (down) or left (up) in scroll mode, and the view
 #                    follows (PaperWM, #2010)
+#   G-SCROLL-MINIMAP while Super is held after a step along the strip, a
+#                    minimap shows its columns with the selected one
+#                    highlighted; Super's release and Escape hide it
+#                    (PaperWM, #2010)
 #   G-SCROLL-SWIPE   scroll mode's three-finger swipe follows niri: the
 #                    strip view tracks the fingers, snaps and focuses;
 #                    vertical switches workspaces; four fingers still

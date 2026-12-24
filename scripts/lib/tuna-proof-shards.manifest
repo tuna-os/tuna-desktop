@@ -321,6 +321,7 @@ gtk-shell	assertions.txt	G-SCROLL-BORDER
 gtk-shell	assertions.txt	G-SCROLL-FULL-CENTER
 gtk-shell	assertions.txt	G-SCROLL-KEYBINDINGS
 gtk-shell	assertions.txt	G-SCROLL-LAYOUTS
+gtk-shell	assertions.txt	G-SCROLL-MINIMAP
 gtk-shell	assertions.txt	G-SCROLL-OVERVIEW
 gtk-shell	assertions.txt	G-SCROLL-OVERVIEW-SWIPE
 gtk-shell	assertions.txt	G-SCROLL-PANEL-WHEEL
@@ -429,6 +430,7 @@ gtk-shell	assertions.txt	G-WINDOW-MENU-KEYS
 gtk-shell	assertions.txt	G-WINDOW-SWITCHER
 gtk-shell	assertions.txt	G-WINDOWS
 gtk-shell	assertions.txt	G-WM-KEYS
+gtk-shell	assertions.txt	G-WM-KEYS-NUMBERED
 gtk-shell	assertions.txt	G-WM-KEYS-PARITY
 gtk-shell	assertions.txt	G-WM-REBIND
 gtk-shell	assertions.txt	G-WORKSPACE-SLIDE
@@ -1257,6 +1259,7 @@ tuna-deb-installed-proof	controls/assertions.txt	G-SCROLL-BORDER
 tuna-deb-installed-proof	controls/assertions.txt	G-SCROLL-FULL-CENTER
 tuna-deb-installed-proof	controls/assertions.txt	G-SCROLL-KEYBINDINGS
 tuna-deb-installed-proof	controls/assertions.txt	G-SCROLL-LAYOUTS
+tuna-deb-installed-proof	controls/assertions.txt	G-SCROLL-MINIMAP
 tuna-deb-installed-proof	controls/assertions.txt	G-SCROLL-OVERVIEW
 tuna-deb-installed-proof	controls/assertions.txt	G-SCROLL-OVERVIEW-SWIPE
 tuna-deb-installed-proof	controls/assertions.txt	G-SCROLL-PANEL-WHEEL
@@ -1362,6 +1365,7 @@ tuna-deb-installed-proof	controls/assertions.txt	G-WINDOW-MENU-KEYS
 tuna-deb-installed-proof	controls/assertions.txt	G-WINDOW-SWITCHER
 tuna-deb-installed-proof	controls/assertions.txt	G-WINDOWS
 tuna-deb-installed-proof	controls/assertions.txt	G-WM-KEYS
+tuna-deb-installed-proof	controls/assertions.txt	G-WM-KEYS-NUMBERED
 tuna-deb-installed-proof	controls/assertions.txt	G-WM-KEYS-PARITY
 tuna-deb-installed-proof	controls/assertions.txt	G-WM-REBIND
 tuna-deb-installed-proof	controls/assertions.txt	G-WORKSPACE-SLIDE

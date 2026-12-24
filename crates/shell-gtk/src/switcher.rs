@@ -17,12 +17,32 @@ use gtk4 as gtk;
 use gtk4::prelude::*;
 use gtk4_layer_shell::{Edge, KeyboardMode, Layer, LayerShell};
 use tuna_shell_control::SwitcherThumbnail;
+use tuna_shell_host::apps::{AppEntry, AppProvider};
 use tuna_shell_host::model::ShellModel;
 
 /// Layer namespace (matches the legacy shell's switcher surface).
 pub use tuna_shell_control::SWITCHER_NAMESPACE as NAMESPACE;
 
 type SwitcherItem = (u64, String, Option<String>, usize, Option<String>);
+
+/// The desktop entry of a window's app, as `ShellModel::window_app` gives it.
+pub fn app_entry<'a>(apps: &'a AppProvider, app_id: Option<&str>) -> Option<&'a AppEntry> {
+    crate::providers::window_entry(apps, app_id?)
+}
+
+/// A window's app icon: its desktop entry's, the window's own without an
+/// entry, or the generic one.
+pub fn app_image(entry: Option<&AppEntry>, window_icon: Option<&str>) -> gtk::Image {
+    let icon = match entry {
+        Some(entry) => entry.icon.as_deref(),
+        None => window_icon.filter(|icon| crate::usable_window_icon(icon)),
+    };
+    match icon {
+        Some(icon) if icon.starts_with('/') => gtk::Image::from_file(icon),
+        Some(icon) => gtk::Image::from_icon_name(icon),
+        None => gtk::Image::from_icon_name("application-x-executable"),
+    }
+}
 
 /// What is on screen, to rebuild only on change.
 #[derive(PartialEq, Default, Clone)]
@@ -930,23 +950,8 @@ impl SwitcherUi {
         let icon_size = crate::logic::switcher_icon_size(now.items.len(), width);
         let mut selected_title = String::new();
         for (id, title, app_id, windows, window_icon) in &now.items {
-            let entry = app_id
-                .as_deref()
-                .and_then(|a| crate::providers::window_entry(&apps, a));
-            let icon = match entry.and_then(|e| e.icon.clone()).or_else(|| {
-                entry
-                    .is_none()
-                    .then(|| {
-                        window_icon
-                            .clone()
-                            .filter(|icon| crate::usable_window_icon(icon))
-                    })
-                    .flatten()
-            }) {
-                Some(icon) if icon.starts_with('/') => gtk::Image::from_file(icon),
-                Some(icon) => gtk::Image::from_icon_name(&icon),
-                None => gtk::Image::from_icon_name("application-x-executable"),
-            };
+            let entry = app_entry(&apps, app_id.as_deref());
+            let icon = app_image(entry, window_icon.as_deref());
             // The app's name (window-backed apps: their app id), as
             // GNOME labels the tile; a window's title in the window list.
             let name = if now.all_windows {
