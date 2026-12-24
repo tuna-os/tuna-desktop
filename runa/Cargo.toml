@@ -19,13 +19,14 @@ publish = false
 [dependencies]
 # Every Rune line must name the same revision as rune-adwaita does (./setup checks).
 rune = { git = "https://github.com/anomalyco/rune", rev = "6e57ad774e94b3409cd24ba138678b43e7e9ff5a" }
-adw = { package = "rune-adwaita", git = "https://github.com/hanthor/rune-adwaita", rev = "4f528ab461aa4605f82f80c789bf645934315eaf", default-features = false }
+adw = { package = "rune-adwaita", git = "https://github.com/hanthor/rune-adwaita", rev = "b9897f4ce5c4275d4606f10539598616935e9a83", default-features = false }
 # The settings app, built with the shell as src/bin/tuna-settings.rs.
-tuna-settings = { git = "https://github.com/hanthor/rune-adwaita", rev = "4f528ab461aa4605f82f80c789bf645934315eaf" }
+tuna-settings = { git = "https://github.com/hanthor/rune-adwaita", rev = "b9897f4ce5c4275d4606f10539598616935e9a83" }
 tuna-auth-prompt = { path = "../crates/auth-prompt" }
 tuna-backlight = { path = "../crates/backlight" }
 tuna-background = { path = "../crates/background" }
 tuna-ibus = { path = "../crates/ibus" }
+tuna-magnifier = { path = "../crates/magnifier", features = ["gio"] }
 tuna-output = { path = "../crates/output" }
 tuna-osk = { path = "../crates/osk", default-features = false }
 tuna-shell-host = { path = "../crates/shell-host" }
@@ -41,9 +42,11 @@ jiff = "1"
 libc = "0.2"
 libgweather = "4.8"
 num-bigint = "0.4"
-rustix = { version = "1.1.6", features = ["process", "rand"] }
+rustix = { version = "1.1.6", features = ["event", "process", "rand"] }
 serde_json = "1"
 sha2 = "0.11"
+wayland-client = "0.31"
+wayland-protocols = { version = "0.32", features = ["client", "staging"] }
 xkbcommon = "0.9"
 zeroize = "1"
 

@@ -9,6 +9,7 @@ use tuna_shell_control::AcceleratorGrab;
 
 use crate::session::Osd;
 use crate::shell_dbus::{self, AcceleratorRequest, OsdRequest, Service, ShellActions};
+use crate::words::tr;
 
 /// What a program asked for.
 #[derive(Debug, PartialEq)]
@@ -26,6 +27,8 @@ pub struct Programs {
     pub ask: Box<dyn Fn(Asked)>,
     pub overview: Box<dyn Fn() -> bool>,
     pub grab: Box<dyn Fn(Vec<AcceleratorGrab>) -> Option<AcceleratorRequest>>,
+    /// Lets the program that a key belongs to come to the front.
+    pub token: Box<dyn Fn() -> Option<String>>,
 }
 
 impl ShellActions for Programs {
@@ -54,6 +57,10 @@ impl ShellActions for Programs {
     fn set_accelerator_grabs(&self, grabs: Vec<AcceleratorGrab>) -> Option<AcceleratorRequest> {
         (self.grab)(grabs)
     }
+
+    fn activation_token(&self) -> Option<String> {
+        (self.token)()
+    }
 }
 
 /// Takes the shell's name and answers under it.
@@ -67,10 +74,10 @@ fn osd(request: &OsdRequest) -> Option<Osd> {
     let label = request.label.clone().unwrap_or_default();
     // The daemon says no more than this; a reader of the screen hears what the icon shows.
     let spoken = match &*label {
-        "" if icon.starts_with("audio-") => "Volume",
-        "" if icon.starts_with("microphone-") => "Microphone",
-        "" if icon.starts_with("display-brightness") => "Brightness",
-        "" if icon.starts_with("keyboard-brightness") => "Keyboard Brightness",
+        "" if icon.starts_with("audio-") => &tr("Volume"),
+        "" if icon.starts_with("microphone-") => &tr("Microphone"),
+        "" if icon.starts_with("display-brightness") => &tr("Brightness"),
+        "" if icon.starts_with("keyboard-brightness") => &tr("Keyboard Brightness"),
         label => label,
     };
     let finite = |n: Option<f64>| n.filter(|n| n.is_finite()).map(|n| n as f32);
@@ -245,6 +252,7 @@ mod tests {
                     let id = tables.borrow().len() as u64;
                     Some(AcceleratorRequest { generation: 1, id })
                 }),
+                token: Box::new(|| Some("token-1".into())),
             })
         };
         let ran: Rc<RefCell<Vec<usize>>> = Rc::default();
@@ -322,7 +330,8 @@ mod tests {
         }
 
         // A key is the program's once the compositor says so, and only then.
-        let heard: Rc<RefCell<Vec<u32>>> = Rc::default();
+        type Heard = (u32, Option<String>);
+        let heard: Rc<RefCell<Vec<Heard>>> = Rc::default();
         let hear = heard.clone();
         let _hears = keys.subscribe_to_signal(
             None,
@@ -332,8 +341,10 @@ mod tests {
             None,
             gio::DBusSignalFlags::NONE,
             move |s| {
-                hear.borrow_mut()
-                    .push(s.parameters.child_value(0).get().unwrap())
+                let more = glib::VariantDict::new(Some(&s.parameters.child_value(1)));
+                let token = more.lookup("activation-token").unwrap();
+                let action = s.parameters.child_value(0).get().unwrap();
+                hear.borrow_mut().push((action, token));
             },
         );
         let answers = {
@@ -352,7 +363,7 @@ mod tests {
         assert_eq!(taken.get::<(u32,)>(), Some((0,)), "the shell has this key");
         service.accelerator_activated(action, 5, 1);
         wait(|| !heard.borrow().is_empty());
-        assert_eq!(*heard.borrow(), [action]);
+        assert_eq!(*heard.borrow(), [(action, Some("token-1".into()))]);
         let ours = tables.borrow().last().unwrap()[0].accelerator.action;
         service.accelerator_activated(ours, 6, 1);
         assert_eq!(*ran.borrow(), [0]);

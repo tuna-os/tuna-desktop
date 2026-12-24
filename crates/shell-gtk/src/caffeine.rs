@@ -36,6 +36,7 @@ use std::rc::Rc;
 use gio::prelude::*;
 
 use crate::bus_names::{self, WatchBus};
+use crate::i18n::ntr;
 
 pub const TITLE: &str = "Caffeine";
 pub const MENU_TITLE: &str = "Caffeine Timer";
@@ -205,15 +206,11 @@ pub fn duration_label(seconds: u32) -> String {
     }
     let (h, m) = (seconds / 3600, seconds % 3600 / 60);
     let mut parts = Vec::new();
-    match h {
-        0 => {}
-        1 => parts.push("1 hour".to_owned()),
-        h => parts.push(format!("{h} hours")),
+    if h > 0 {
+        parts.push(ntr("%d hour", "%d hours", h as usize));
     }
-    match m {
-        0 => {}
-        1 => parts.push("1 minute".to_owned()),
-        m => parts.push(format!("{m} minutes")),
+    if m > 0 {
+        parts.push(ntr("%d minute", "%d minutes", m as usize));
     }
     parts.join(" ")
 }

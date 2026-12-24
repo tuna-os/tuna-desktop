@@ -6,7 +6,7 @@
 //! external-UI prompts, and stores agent-owned secrets through libsecret.
 //! [`crate::network_dialog`] draws the dialog.
 
-use crate::network_secrets::{self, Field};
+use crate::network_secrets::{self, Field, Secret};
 use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
 use std::rc::{Rc, Weak};
@@ -142,7 +142,25 @@ struct Pending {
     connection_path: String,
     setting: String,
     fields: Vec<Field>,
-    values: BTreeMap<String, String>,
+    values: BTreeMap<String, Secret>,
+}
+
+/// The setting's dictionary in a GetSecrets reply: VPN nests an `a{ss}`
+/// under `secrets`, every other setting has its string values directly.
+fn reply_settings(setting: &str, values: &BTreeMap<String, Secret>) -> glib::Variant {
+    let inner = glib::VariantDict::new(None);
+    if setting == "vpn" {
+        let secrets: BTreeMap<&str, &str> = values
+            .iter()
+            .map(|(key, value)| (key.as_str(), value.expose()))
+            .collect();
+        inner.insert_value("secrets", &secrets.to_variant());
+    } else {
+        for (key, value) in values {
+            inner.insert_value(key, &value.expose().to_variant());
+        }
+    }
+    inner.end()
 }
 
 /// The dialog, which gives back what is typed through
@@ -150,7 +168,7 @@ struct Pending {
 pub trait Dialog {
     /// Show the dialog with these fields. Connect works while all of them
     /// are [valid](Field::valid).
-    fn show(&self, title: &str, message: &str, fields: &[Field]);
+    fn show(&self, title: &str, message: &str, fields: Vec<Field>);
     /// Hide it and empty its entries.
     fn close(&self);
 }
@@ -234,7 +252,7 @@ impl NetworkAgent {
             for field in &mut prompt.fields {
                 if field.password {
                     if flags & 2 != 0 {
-                        field.value.clear();
+                        field.value = Secret::default();
                     } else if let Some(key) = field.key.as_deref() {
                         if let Some(stored) = network_secrets::lookup(&uuid, &setting, key).await {
                             field.value = stored;
@@ -245,7 +263,7 @@ impl NetworkAgent {
             if agent.generation.get() != generation {
                 return;
             }
-            let complete = prompt.fields.iter().all(|f| f.valid(&f.value));
+            let complete = prompt.fields.iter().all(|f| f.valid(f.value.expose()));
             {
                 let mut request = agent.pending.borrow_mut();
                 let Some(pending) = request.as_mut() else {
@@ -274,20 +292,33 @@ impl NetworkAgent {
         });
     }
     fn show(&self, title: &str, message: &str) {
-        let fields = self.pending.borrow().as_ref().map(|p| p.fields.clone());
+        // Each stored value moves out once, so the request holds none while
+        // the dialog is open. The borrow ends here: the dialog may re-enter.
+        let fields = self.pending.borrow_mut().as_mut().map(|p| {
+            p.fields
+                .iter_mut()
+                .map(|f| Field {
+                    key: f.key.clone(),
+                    label: f.label.clone(),
+                    value: std::mem::take(&mut f.value),
+                    password: f.password,
+                    validator: f.validator.clone(),
+                })
+                .collect()
+        });
         if let Some(fields) = fields {
-            self.dialog.show(title, message, &fields);
+            self.dialog.show(title, message, fields);
         }
     }
     /// Connect was pressed with these values, one for each field. Refused
     /// unless all are valid.
-    pub fn submit(self: &Rc<Self>, values: Vec<String>) {
+    pub fn submit(self: &Rc<Self>, values: Vec<Secret>) {
         {
             let mut pending = self.pending.borrow_mut();
             let Some(pending) = pending.as_mut() else {
                 return;
             };
-            let valid = |(f, v): (&Field, &String)| f.valid(v);
+            let valid = |(f, v): (&Field, &Secret)| f.valid(v.expose());
             if values.len() != pending.fields.len()
                 || !pending.fields.iter().zip(&values).all(valid)
             {
@@ -364,15 +395,8 @@ impl NetworkAgent {
                     .return_dbus_error(USER_CANCELED, "the agent stopped");
                 return;
             }
-            let inner = glib::VariantDict::new(None);
-            if p.setting == "vpn" {
-                inner.insert_value("secrets", &p.values.to_variant());
-            } else {
-                for (key, value) in p.values {
-                    inner.insert_value(&key, &value.to_variant());
-                }
-            }
-            let entry = glib::Variant::from_dict_entry(&p.setting.to_variant(), &inner.end());
+            let settings = reply_settings(&p.setting, &p.values);
+            let entry = glib::Variant::from_dict_entry(&p.setting.to_variant(), &settings);
             let dict = glib::Variant::array_from_iter_with_type(
                 glib::VariantTy::new("{sa{sv}}").expect("valid type"),
                 [entry],
@@ -414,10 +438,8 @@ fn keyring_method(connection: glib::Variant, delete: bool, invocation: gio::DBus
                 continue;
             }
             let values = if setting == "vpn" {
-                glib::VariantDict::new(Some(&entry.child_value(1)))
-                    .lookup_value("secrets", None)
-                    .and_then(|v| v.get::<BTreeMap<String, String>>())
-                    .unwrap_or_default()
+                let dict = glib::VariantDict::new(Some(&entry.child_value(1)));
+                network_secrets::secret_map(&dict, "secrets")
             } else {
                 entry
                     .child_value(1)
@@ -425,7 +447,7 @@ fn keyring_method(connection: glib::Variant, delete: bool, invocation: gio::DBus
                     .filter_map(|e| {
                         Some((
                             e.child_value(0).str()?.to_owned(),
-                            e.child_value(1).as_variant()?.get::<String>()?,
+                            Secret::new(e.child_value(1).as_variant()?.get::<String>()?),
                         ))
                     })
                     .collect()
@@ -637,6 +659,22 @@ mod tests {
         assert_eq!(
             wifi_message("Home"),
             "Passwords or encryption keys are required to access the wireless network \u{201c}Home\u{201d}"
+        );
+    }
+
+    #[test]
+    fn reply_types_match_what_networkmanager_expects() {
+        let values = BTreeMap::from([("password".to_owned(), Secret::new("typed".into()))]);
+        let plain = glib::VariantDict::new(Some(&reply_settings("802-1x", &values)));
+        let password = plain.lookup_value("password", None).unwrap();
+        assert_eq!(password.type_().as_str(), "s");
+        assert_eq!(password.str(), Some("typed"));
+        let vpn = glib::VariantDict::new(Some(&reply_settings("vpn", &values)));
+        let secrets = vpn.lookup_value("secrets", None).unwrap();
+        assert_eq!(secrets.type_().as_str(), "a{ss}");
+        assert_eq!(
+            secrets.get::<BTreeMap<String, String>>().unwrap()["password"],
+            "typed"
         );
     }
 }

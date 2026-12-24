@@ -39,6 +39,7 @@ mod shared {
     pub mod layout_mode;
     pub mod location;
     pub mod logic;
+    pub mod magnifier_sync;
     pub mod monitor_switch_rules;
     pub mod mpris;
     pub mod network_agent;
@@ -46,6 +47,7 @@ mod shared {
     pub mod polkit;
     pub mod printers;
     pub mod providers;
+    pub mod quick_layout;
     pub mod remote_access_rules;
     pub mod rfkill;
     pub mod run_completion;
@@ -102,12 +104,12 @@ use shared::{
     app_favorites, app_integration, audio_devices, audio_selection_service, audio_state, battery,
     brightness, brightness_service, bus_names, caffeine, compass_windows, consent, events, folders,
     i18n, ibus_daemon, ibus_lookup, input_source_policy, introspect_forward, kbd_backlight,
-    keybindings, keyring_exchange, keyring_prompter, layout_mode, location, logic,
+    keybindings, keyring_exchange, keyring_prompter, layout_mode, location, logic, magnifier_sync,
     monitor_switch_rules, mpris, network_agent, network_secrets, polkit, printers, privacy,
-    providers, remote_access_rules, rfkill, run_completion, screenshot_rules, screenshot_screens,
-    screenshot_selection, shell_callers, shell_dbus, shortcut_consent, shortcuts_overlay,
-    sound_feedback, store, strip_focus_mode, strip_position, switcheroo, tray_switch, updates,
-    weather, wwan,
+    providers, quick_layout, remote_access_rules, rfkill, run_completion, screenshot_rules,
+    screenshot_screens, screenshot_selection, shell_callers, shell_dbus, shortcut_consent,
+    shortcuts_overlay, sound_feedback, store, strip_focus_mode, strip_position, switcheroo,
+    tray_switch, updates, weather, wwan,
 };
 mod a11y;
 mod app_menu;
@@ -134,7 +136,9 @@ mod dash;
 mod dates;
 mod device_dialog;
 mod dialogs;
+mod direction;
 mod displays;
+mod dock;
 mod drag;
 mod extras;
 mod grid;
@@ -147,6 +151,7 @@ mod ibus;
 mod indicators;
 mod input;
 mod input_menu;
+mod input_settings;
 #[cfg(test)]
 mod input_tests;
 mod input_views;
@@ -208,12 +213,15 @@ mod notify {
 }
 mod overview;
 mod panel;
+mod parts;
+mod picking;
 mod pictures;
 mod popups;
 mod power;
 mod programs;
 mod prompt;
 mod prompts;
+mod restart;
 mod results;
 mod screenshot;
 mod secret;
@@ -223,10 +231,14 @@ mod sharing;
 mod sheet;
 mod shortcuts;
 mod surfaces;
+mod switcher;
 #[cfg(test)]
 mod tests;
+mod tiles;
+mod tokens;
 mod tray;
 mod tray_view;
+mod turning;
 mod words;
 /// The one function `compass_windows` needs from the GTK shell's `workspace_names.rs`.
 mod workspace_names {

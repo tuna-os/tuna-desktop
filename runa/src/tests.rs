@@ -1,10 +1,12 @@
 //! Drives each surface without a window: what it shows, says to assistive technology and sends.
 
 use std::sync::Arc;
+use std::time::Instant;
 
 use rune::edit::{Key, KeyEvent};
 use rune::{Cx, El, Env, Runtime};
 
+use crate::dates::Dates;
 use crate::dialogs::{self, Run};
 use crate::keynav::Keys;
 use crate::launcher::{Do, Item, View};
@@ -20,6 +22,8 @@ use crate::session::{
     PromptField, Quick, QuickMenu, QuickRow, Redraw, RunCommand, Same, Session, Toggles, Window,
     WindowMenu, WindowRow,
 };
+
+use crate::switcher::{self, Follow, Switcher};
 
 mod launcher;
 /// Notifications, media players and the calendar.
@@ -82,6 +86,7 @@ pub fn session() -> Session {
         launcher: View {
             pages: Same::new(vec![vec![Item::App("editor".into())]]),
             columns: 8,
+            rows: 3,
             pins: true,
             ..Default::default()
         },
@@ -199,6 +204,7 @@ pub fn menu(view: fn(&MenuState, &mut Cx<MenuState>) -> El, s: Session) -> Surfa
         day: None,
         open_groups: Default::default(),
         unfolded: None,
+        editing: false,
         tray: None,
         shown: true,
         keyboard: false,
@@ -342,6 +348,29 @@ fn the_calendar_turns_pages_and_comes_back() {
 }
 
 #[test]
+fn weeks_get_numbers_when_the_user_wants_them() {
+    let plain = menu(panel::date_menu, session());
+    assert!(plain.runtime.find("week-0").is_none());
+    let today = jiff::ZonedDateTime::now().date();
+    let plain = panel::date_size(&session(), Some(today));
+    let mut dates = Dates::default();
+    dates.numbered = true;
+    let numbered = Session {
+        dates: Same::new(dates),
+        ..session()
+    };
+    let wider = panel::date_size(&numbered, Some(today));
+    assert_eq!(wider.0 - plain.0, adw::shell::week_number_width());
+    let mut menu = menu(panel::date_menu, numbered);
+    assert!(menu.runtime.find("week-0").is_some());
+    assert!(menu.runtime.find("week-5").is_some());
+    assert!(menu.runtime.find("week-6").is_none());
+    // The days are still theirs.
+    menu.click("next-month");
+    assert_eq!(menu.runtime.state.month, 1);
+}
+
+#[test]
 fn typing_searches_and_enter_opens() {
     let mut search = search();
     assert_eq!(search.press(Key::Text("c".into())), finds("c"));
@@ -385,18 +414,56 @@ fn the_grid_opens_apps() {
     assert_eq!(grid.click("app-editor"), [Cmd::OpenApp("editor".into())]);
 }
 
-#[test]
-fn the_switcher_names_the_chosen_window() {
-    let switcher = Some((vec![1, 2], Some(2)));
-    let switcher = popup(
-        popups::switcher,
-        Session {
-            switcher,
-            ..session()
+/// Alt+Tab with this on, after the windows of the chosen app have come.
+fn switching(all: bool) -> Session {
+    let mut s = session();
+    s.switcher = Some(Switcher {
+        items: if all {
+            vec![(1, 1), (2, 1)]
+        } else {
+            vec![(1, 2)]
         },
+        chosen: Some(1),
+        all,
+        windows: if all { Vec::new() } else { vec![1, 2] },
+        window: (!all).then_some(1),
+        ..Default::default()
+    });
+    Follow::default().follow(&mut s, Instant::now());
+    s
+}
+
+#[test]
+fn the_switcher_lists_apps_and_their_windows() {
+    let list = popup(switcher::view, switching(false));
+    let read = list.read();
+    assert!(
+        read.contains("\"Text Editor\"") && read.contains("list-item"),
+        "{read}"
     );
-    assert!(switcher.runtime.find("switch-1").is_some());
-    assert!(switcher.read().contains("Two"));
+    let windows = popup(switcher::windows, switching(false));
+    assert!(windows.runtime.find("window-2").is_some());
+    let read = windows.read();
+    assert!(
+        read.contains("\"One\"") && read.contains("\"Two\""),
+        "{read}"
+    );
+    // Icons are only over pictures.
+    let icons = popup(switcher::icons, switching(false));
+    assert!(icons.runtime.find("icons").is_none());
+}
+
+#[test]
+fn the_switcher_lists_windows() {
+    let list = popup(switcher::view, switching(true));
+    assert!(list.runtime.find("switch-1").is_some());
+    let read = list.read();
+    assert!(
+        read.contains("\"One\"") && read.contains("\"Two\""),
+        "{read}"
+    );
+    let icons = popup(switcher::icons, switching(true));
+    assert!(icons.runtime.find("icons").is_some());
 }
 
 #[test]

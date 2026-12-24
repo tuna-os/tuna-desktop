@@ -7,10 +7,11 @@ use std::time::Duration;
 use adw::shell::{self, panel_height};
 use rune::*;
 use tuna_shell_control::{
-    APP_GRID_NAMESPACE, CLOSE_DIALOG_NAMESPACE, DASH_NAMESPACE, END_SESSION_NAMESPACE,
-    FOLDER_DIALOG_NAMESPACE, GTK_BANNERS_NAMESPACE, GTK_PANEL_NAMESPACE, OSD_NAMESPACE,
-    OVERVIEW_NAMESPACE, POLKIT_NAMESPACE, PREVIEW_CHROME_NAMESPACE, SCREENSHOT_NAMESPACE,
-    SWITCHER_NAMESPACE, WINDOW_MENU_NAMESPACE, WORKSPACE_POPUP_NAMESPACE,
+    APP_GRID_NAMESPACE, CLOSE_DIALOG_NAMESPACE, CTRL_ALT_TAB_NAMESPACE, DASH_NAMESPACE,
+    DOCK_EDGE_NAMESPACE, END_SESSION_NAMESPACE, FOLDER_DIALOG_NAMESPACE, GTK_BANNERS_NAMESPACE,
+    GTK_PANEL_NAMESPACE, OSD_NAMESPACE, OVERVIEW_NAMESPACE, POLKIT_NAMESPACE,
+    PREVIEW_CHROME_NAMESPACE, SCREENSHOT_NAMESPACE, SWITCHER_ICONS_NAMESPACE, SWITCHER_NAMESPACE,
+    SWITCHER_THUMBNAILS_NAMESPACE, WINDOW_MENU_NAMESPACE, WORKSPACE_POPUP_NAMESPACE,
 };
 
 use crate::a11y;
@@ -29,10 +30,13 @@ use crate::labels::Labels;
 use crate::lock::Locker;
 use crate::overview::{self, Dash, Previews, Search};
 use crate::panel::{self, Panel};
+use crate::parts;
 use crate::popups::{self, Popup};
 use crate::prompt::{self, PromptUi};
 use crate::session::{Cmd, Cmds, Redraw, Session, Stuck};
 use crate::sheet::{self, Sheet};
+use crate::switcher;
+use crate::words::{trs, trs_or};
 use crate::{device_dialog, monitors, screenshot};
 
 /// Over how many windows that don't answer it can say so at once.
@@ -71,7 +75,7 @@ pub struct Shown<T: 'static> {
 pub struct Moving<T: 'static> {
     pub handle: OverlayHandle<T>,
     /// How long going away takes.
-    time: Duration,
+    time: Cell<Duration>,
     on: Cell<bool>,
     /// Hides the surface once its content is gone.
     leaving: Arc<Mutex<Option<glib::SourceId>>>,
@@ -83,6 +87,12 @@ pub trait Content: 'static {
 }
 
 impl Content for Popup {
+    fn shown(&mut self) -> &mut bool {
+        &mut self.shown
+    }
+}
+
+impl Content for Dash {
     fn shown(&mut self) -> &mut bool {
         &mut self.shown
     }
@@ -128,7 +138,7 @@ impl<T: Content> Moving<T> {
     pub fn new(handle: OverlayHandle<T>, seconds: f32) -> Self {
         Self {
             handle,
-            time: Duration::from_secs_f32(seconds),
+            time: Cell::new(Duration::from_secs_f32(seconds)),
             on: Cell::new(false),
             leaving: Arc::default(),
         }
@@ -162,7 +172,7 @@ impl<T: Content> Moving<T> {
             *leaving.lock().unwrap_or_else(PoisonError::into_inner) = None;
             handle.hide();
         };
-        let timer = glib::timeout_add_local_once(self.time, hide);
+        let timer = glib::timeout_add_local_once(self.time.get(), hide);
         *self.leaving.lock().unwrap_or_else(PoisonError::into_inner) = Some(timer);
         false
     }
@@ -173,6 +183,17 @@ impl<T: Content> Moving<T> {
         if let Some(leaving) = leaving.take() {
             leaving.remove();
         }
+    }
+
+    /// The same without a motion.
+    pub fn put(&self, on: bool) {
+        if !on {
+            return self.drop_now();
+        }
+        self.stay();
+        self.on.set(true);
+        self.handle.update(|content, _| *content.shown() = true);
+        self.handle.show();
     }
 
     /// Takes it off the screen at once.
@@ -329,6 +350,9 @@ pub fn run() {
                 ScreenEdge::Top,
                 overview::search,
             )
+            // It stays in the middle of the screen beside a dock.
+            .exclusive_zone(ExclusiveZone::Ignore)
+            .margin(panel_height())
             .options(keys()),
             Search::new(cmds.clone(), nav.clone()),
         ),
@@ -343,12 +367,13 @@ pub fn run() {
             )
             .margin(grid::BOTTOM)
             .span_edge(true)
+            .exclusive_zone(ExclusiveZone::Ignore)
             .options(held())
             .on_key(grid::key),
             Grid::new(cmds.clone(), nav.clone(), links.clone()),
         ),
     );
-    let dash = Shown::new(
+    let dash = Moving::new(
         app.overlay(
             layer(
                 DASH_NAMESPACE,
@@ -356,10 +381,22 @@ pub fn run() {
                 ScreenEdge::Bottom,
                 overview::dash_view,
             )
-            .margin(overview::DASH_MARGIN)
             .options(held())
             .on_key(dash::key),
             Dash::new(cmds.clone(), nav.clone(), names.clone(), links.clone()),
+        ),
+        0.0,
+    );
+    let strip = Shown::new(
+        app.overlay(
+            layer(
+                DOCK_EDGE_NAMESPACE,
+                (600.0, 1.0),
+                ScreenEdge::Bottom,
+                dash::strip,
+            )
+            .exclusive_zone(ExclusiveZone::Ignore),
+            dash::Strip { cmds: cmds.clone() },
         ),
     );
 
@@ -388,20 +425,16 @@ pub fn run() {
             },
         ),
     );
-    let switcher = Shown::new(
-        app.overlay(
-            layer(
-                SWITCHER_NAMESPACE,
-                (400.0, 160.0),
-                ScreenEdge::Top,
-                popups::switcher,
-            )
+    let mut listed = |name, view| {
+        let spec = layer(name, (400.0, 160.0), ScreenEdge::Top, view)
             .interactive(false)
             .wayland_layer(WaylandLayer::Overlay)
-            .exclusive_zone(ExclusiveZone::Ignore),
-            popup(),
-        ),
-    );
+            .exclusive_zone(ExclusiveZone::Ignore);
+        Moving::new(app.overlay(spec, popup()), shell::FADE)
+    };
+    let switcher = listed(SWITCHER_NAMESPACE, switcher::view);
+    let switcher_icons = listed(SWITCHER_ICONS_NAMESPACE, switcher::icons);
+    let switcher_windows = listed(SWITCHER_THUMBNAILS_NAMESPACE, switcher::windows);
     let banner = Moving::new(
         app.overlay(
             layer(
@@ -537,18 +570,19 @@ pub fn run() {
         .collect();
     let handles: Vec<_> = shot_others.iter().map(|o| o.handle.clone()).collect();
     screenshot::join(&shot.handle, &handles);
-    let monitors = Shown::new(
-        app.overlay(
-            over(monitors::NAMESPACE, monitors::view)
-                .on_key(input_views::switcher_key)
-                .on_focus(|c: &mut Chooser, on, tx| c.focus(on, input_views::held(tx.mods())))
-                .poll(|c: &mut Chooser, _, tx| {
-                    c.hold(input_views::held(tx.mods()));
-                    false
-                }),
-            monitors::chooser(cmds.clone()),
-        ),
-    );
+    let chooses = |mut spec: OverlaySpec<Chooser>| {
+        // Rune has a method for this on windows only.
+        spec.runtime.on_mods = Some(|c, mods, _| c.hold(input_views::held(mods)));
+        spec.on_focus(|c: &mut Chooser, on, tx| c.focus(on, input_views::held(tx.mods())))
+    };
+    let monitors = Shown::new(app.overlay(
+        chooses(over(monitors::NAMESPACE, monitors::view).on_key(input_views::switcher_key)),
+        monitors::chooser(cmds.clone()),
+    ));
+    let parts = Shown::new(app.overlay(
+        chooses(over(CTRL_ALT_TAB_NAMESPACE, parts::view).on_key(parts::key)),
+        parts::chooser(cmds.clone()),
+    ));
     let devices = Moving::new(
         app.overlay(over(device_dialog::NAMESPACE, device_dialog::view), popup()),
         shell::FADE,
@@ -561,12 +595,15 @@ pub fn run() {
         shell::FADE,
     );
 
-    a11y::name(&bar, "Top Bar");
-    a11y::name(&search.handle, "Search");
-    a11y::name(&grid.handle, "App Grid");
-    a11y::name(&dash.handle, "Dash");
+    a11y::name(&bar, trs("Top Bar"));
+    a11y::name(&search.handle, trs("Search"));
+    a11y::name(&grid.handle, trs_or("App grid", "App Grid"));
+    a11y::name(&dash.handle, trs("Dash"));
+    a11y::name(&strip.handle, "Dock Edge");
     a11y::name(&previews.handle, "Window Previews");
     a11y::name(&switcher.handle, "Switch Windows");
+    a11y::name(&switcher_icons.handle, "Icons");
+    a11y::name(&switcher_windows.handle, trs("Windows"));
     a11y::name(&banner.handle, "Notifications");
     a11y::name(&osd.handle, "On-Screen Display");
     a11y::name(&workspace.handle, "Workspace");
@@ -575,14 +612,15 @@ pub fn run() {
     for (_, warning) in &stuck {
         a11y::name(&warning.handle, "Not Responding");
     }
-    a11y::name(&run.handle, "Run a Command");
+    a11y::name(&run.handle, trs("Run a Command"));
     a11y::name(&prompt.handle, "Authentication");
-    a11y::name(&shot.handle, "Screenshot");
+    a11y::name(&shot.handle, trs_or("Screen Capture", "Screenshot"));
     for other in &shot_others {
-        a11y::name(&other.handle, "Screenshot");
+        a11y::name(&other.handle, trs_or("Screen Capture", "Screenshot"));
     }
-    a11y::name(&monitors.handle, "Switch Monitor");
-    a11y::name(&devices.handle, "Select Audio Device");
+    a11y::name(&monitors.handle, trs_or("Switch monitor", "Switch Monitor"));
+    a11y::name(&parts.handle, "Switch System Controls");
+    a11y::name(&devices.handle, trs("Select Audio Device"));
     let input = input_views::Surfaces::new(&mut app, &cmds);
     let sheet = Moving::new(
         app.overlay(
@@ -650,6 +688,10 @@ pub fn run() {
     let asked = RefCell::new(None);
     let looked = Cell::new(shell::Look::default());
     let said = RefCell::new(None);
+    let said_part = RefCell::new(None);
+    // Which part of the overview gets the keyboard as soon as it is there.
+    let asked_for = Cell::new(0);
+    let going = Cell::new(None::<Place>);
     let on_banner = Cell::new(false);
     let focused = Cell::new(0);
     let show = move |s: Arc<Session>, redraw: Redraw| {
@@ -659,6 +701,7 @@ pub fn run() {
             shell::set_look(look);
             bar.update(move |_, _| shell::set_look(look));
             bar.resize((s.screen.0, panel_height()));
+            search.handle.place(ScreenEdge::Top, panel_height());
             bar.set_exclusive_zone(ExclusiveZone::Reserve(panel_height() as u32));
             banner.handle.resize(banner::size());
             osd.handle.resize(popups::osd_size());
@@ -667,11 +710,25 @@ pub fn run() {
         // The compositor draws the lock screen; nothing of ours may cover it.
         let open = s.overview && !s.locked;
         let next = s.clone();
-        previews
-            .handle
-            .update(move |v: &mut Previews, _| v.session = next);
+        previews.handle.update(move |v: &mut Previews, tx| {
+            if v.session.hovered != next.hovered {
+                tx.animated();
+            }
+            v.session = next;
+        });
         previews.handle.resize(s.screen);
-        previews.set(open && !s.searching && !s.previews.is_empty());
+        let pickable = open && !s.searching && !s.previews.is_empty();
+        previews.set(pickable);
+        if asked_for.replace(s.go_to.0) != s.go_to.0 {
+            going.set(s.go_to.1);
+        }
+        if !open || s.search_focus != focused.get() {
+            going.set(None);
+        }
+        if pickable && !s.app_grid && going.get() == Some(Place::Previews) {
+            going.set(None);
+            nav.go(Place::Previews, At::First);
+        }
         if redraw != Redraw::All {
             return;
         }
@@ -699,26 +756,74 @@ pub fn run() {
         search.handle.resize(overview::search_size(&s));
 
         let next = s.clone();
-        grid.handle.update(move |v: &mut Grid, _| v.set(next));
+        grid.handle.update(move |v: &mut Grid, tx| {
+            if v.set(next) {
+                tx.instant();
+            }
+        });
         grid.handle.resize((s.screen.0, grid::height(s.screen)));
         grid.set(open && s.app_grid && !s.searching);
 
         locker.set(&s);
         labels.set(&s);
         input.set(&s);
+        let dock = s.dock.as_ref().filter(|_| !s.locked);
+        let place = dash::layout(&s, false);
+        // Over the overview it is there at once.
+        let fades = dock.is_some() && !open;
         let next = s.clone();
         let handle = dash.handle.clone();
-        dash.handle.update(move |v: &mut Dash, _| {
-            v.session = next;
+        dash.handle.update(move |v: &mut Dash, tx| {
+            v.set(next);
+            v.fades = fades;
+            if fades {
+                tx.animated();
+            }
             handle.resize(v.size());
         });
-        dash.set(open);
-        if !open || s.launcher.menu.is_some() {
+        let [_, y, width, height] = place.at;
+        let margin = match dock {
+            Some(_) => 0.0,
+            None => s.screen.1 - y - height,
+        };
+        dash.handle.place(place.look.edge, margin);
+        let thick = if place.look.vertical() { width } else { height };
+        dash.handle
+            .set_exclusive_zone(match dock.is_some_and(|d| d.prefs.fixed) {
+                true => ExclusiveZone::Reserve(thick as u32),
+                false => ExclusiveZone::None,
+            });
+        match dock {
+            Some(dock) if fades => {
+                dash.time.set(dock.prefs.animation);
+                dash.set(dock.shown);
+            }
+            _ => dash.put(open),
+        }
+        let [x, y, width, height] = dash::strip_rect(&place);
+        strip.handle.resize((width, height));
+        strip.handle.set_placement(Some(OverlayPlacement::Rect {
+            x,
+            y,
+            width,
+            height,
+        }));
+        strip.set(dock.is_some_and(|d| d.strip));
+        let there = match going.get() {
+            Some(Place::Dash) => true,
+            Some(Place::Grid) => s.app_grid && !s.searching,
+            _ => false,
+        };
+        if let Some(place) = going.get().filter(|_| there) {
+            going.set(None);
+            nav.go(place, At::First);
+        }
+        if !(open || dock.is_some_and(|d| d.shown)) || s.launcher.menu.is_some() {
             label.hide();
         }
 
         let (folder, menu) = (&s.launcher.folder, &s.launcher.menu);
-        let sheets = open && (folder.is_some() || menu.is_some());
+        let sheets = (open || dock.is_some()) && (folder.is_some() || menu.is_some());
         if sheets {
             let next = s.clone();
             sheet.handle.update(move |v: &mut Sheet, tx| {
@@ -737,14 +842,34 @@ pub fn run() {
         }
 
         let on = !s.locked;
-        if on && s.switcher.is_some() {
-            let next = s.clone();
-            switcher
-                .handle
-                .update(move |v: &mut Popup, _| v.session = next);
+        let open = s.switcher.as_ref().filter(|_| on);
+        let below = open.and_then(|o| o.strip.as_ref());
+        for (surface, at) in [
+            (&switcher, open.map(|o| &o.list)),
+            (&switcher_icons, open.filter(|o| o.all).map(|o| &o.list)),
+            (&switcher_windows, below),
+        ] {
+            if let Some(at) = at {
+                let [x, y, width, height] = at.surface();
+                let next = s.clone();
+                surface.handle.update(move |v: &mut Popup, tx| {
+                    v.session = next;
+                    tx.animated();
+                });
+                surface.handle.resize((width, height));
+                surface.handle.set_placement(Some(OverlayPlacement::Rect {
+                    x,
+                    y,
+                    width,
+                    height,
+                }));
+            }
+            if s.locked {
+                surface.drop_now();
+            }
+            surface.set(at.is_some());
         }
-        switcher.set(on && s.switcher.is_some());
-        let now = a11y::chosen(&s).filter(|_| on);
+        let now = open.and_then(|_| switcher::words(&s)).map(str::to_owned);
         if said.replace(now.clone()) != now
             && let Some(name) = now
         {
@@ -864,22 +989,31 @@ pub fn run() {
         if shot.set(on && (frozen.is_some() || s.shot.busy)) {
             shot.handle.request_keys();
         }
-        let choosing = on && s.monitors.is_some();
-        if choosing {
-            let next = s.clone();
-            let handle = &monitors.handle;
-            handle.update(move |c: &mut Chooser, tx| c.set(next, input_views::held(tx.mods())));
-            let height = monitors::height();
-            handle.set_placement(Some(OverlayPlacement::Rect {
-                x: 0.0,
-                y: ((s.screen.1 - height) / 2.0).floor(),
-                width: s.screen.0,
-                height,
-            }));
-            handle.resize((s.screen.0, height));
+        for (surface, on, height) in [
+            (&monitors, on && s.monitors.is_some(), monitors::height()),
+            (&parts, on && s.parts.is_some(), parts::height()),
+        ] {
+            if on {
+                let next = s.clone();
+                let handle = &surface.handle;
+                handle.update(move |c: &mut Chooser, tx| c.set(next, input_views::held(tx.mods())));
+                handle.set_placement(Some(OverlayPlacement::Rect {
+                    x: 0.0,
+                    y: ((s.screen.1 - height) / 2.0).floor(),
+                    width: s.screen.0,
+                    height,
+                }));
+                handle.resize((s.screen.0, height));
+            }
+            if surface.set(on) {
+                surface.handle.request_keys();
+            }
         }
-        if monitors.set(choosing) {
-            monitors.handle.request_keys();
+        let now = parts::words(&s).filter(|_| on);
+        if said_part.replace(now.clone()) != now
+            && let Some(name) = now
+        {
+            a11y::say(&parts.handle, name);
         }
         warn(&stuck, &s);
         if on && s.run.is_some() {
@@ -919,17 +1053,6 @@ pub fn run() {
         if shortcuts.set(on && s.shortcuts.is_some()) {
             shortcuts.handle.request_keys();
             shortcuts.handle.update(KeyboardShortcuts::open);
-        }
-        if s.switcher.is_some() {
-            let [x, y, width, height] = popups::switcher_rect(&s);
-            switcher.handle.resize((width, height));
-            let at = OverlayPlacement::Rect {
-                x,
-                y,
-                width,
-                height,
-            };
-            switcher.handle.set_placement(Some(at));
         }
     };
     core::spawn(commands, answers, show);

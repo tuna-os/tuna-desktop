@@ -3,7 +3,6 @@
 
 use std::cell::{Cell, RefCell};
 use std::rc::{Rc, Weak};
-use std::time::Duration;
 
 use adw::icon::symbolic;
 use adw::shell;
@@ -11,18 +10,17 @@ use rune::*;
 use tuna_shell_control::MonitorSwitchConfig;
 
 use crate::input::Request;
-use crate::input_source_policy::{NO_MODS_TIMEOUT, POPUP_DELAY, primary_modifier, released};
 use crate::input_views::{self, Chooser};
 use crate::monitor_switch_rules::{self as rules, Item};
+use crate::picking::Picking;
 use crate::session::{Cmd, Session};
+use crate::words::{tr, tr_or};
 
 /// The namespace the GTK shell gives it too.
 pub const NAMESPACE: &str = "tuna-monitor-switch";
 const ICON: f32 = 96.0;
 /// Around the card, for its shadow.
 const AROUND: f32 = 16.0;
-/// How long after the popup has the keyboard its modifiers are known.
-const MODIFIERS_KNOWN: Duration = Duration::from_millis(30);
 
 /// The popup, while it is up.
 #[derive(Clone, Debug, PartialEq)]
@@ -43,23 +41,10 @@ struct Known {
     current: Option<MonitorSwitchConfig>,
 }
 
-struct Open {
-    choice: Choice,
-    /// The modifier that ends it when it is let go.
-    mask: u32,
-    focused: bool,
-    held: u32,
-}
-
 pub struct Monitors {
     known: Cell<Known>,
-    open: RefCell<Option<Open>>,
-    number: Cell<u32>,
-    /// Counts what puts off the choice that comes by itself.
-    waits: Cell<u32>,
-    choose: Box<dyn Fn(MonitorSwitchConfig)>,
-    changed: Box<dyn Fn()>,
-    own: Weak<Self>,
+    items: RefCell<Vec<Item>>,
+    picking: Rc<Picking>,
 }
 
 impl Monitors {
@@ -67,19 +52,30 @@ impl Monitors {
         choose: impl Fn(MonitorSwitchConfig) + 'static,
         changed: impl Fn() + 'static,
     ) -> Rc<Self> {
-        Rc::new_cyclic(|own| Self {
-            known: Cell::default(),
-            open: RefCell::default(),
-            number: Cell::default(),
-            waits: Cell::default(),
-            choose: Box::new(choose),
-            changed: Box::new(changed),
-            own: own.clone(),
+        Rc::new_cyclic(|own: &Weak<Self>| {
+            let own = own.clone();
+            let picked = move |at: usize| {
+                let item = own.upgrade().and_then(|m| {
+                    let items = m.items.borrow();
+                    items.get(at).map(|i| i.config)
+                });
+                item.into_iter().for_each(&choose);
+            };
+            Self {
+                known: Cell::default(),
+                items: RefCell::default(),
+                picking: Picking::new(picked, changed),
+            }
         })
     }
 
     pub fn choice(&self) -> Option<Choice> {
-        self.open.borrow().as_ref().map(|o| o.choice.clone())
+        self.picking.now().map(|now| Choice {
+            items: self.items.borrow().clone(),
+            chosen: now.chosen,
+            shown: now.shown,
+            number: now.number,
+        })
     }
 
     pub fn follow(
@@ -95,149 +91,25 @@ impl Monitors {
         });
         if !can_switch {
             // The monitor that made it possible went away.
-            self.end();
+            self.picking.end();
         }
     }
 
     /// The key was pressed with these modifiers.
     pub fn press(&self, mods: u32) {
-        if self.open.borrow().is_some() {
-            return self.step(false);
-        }
         let known = self.known.get();
-        if !known.can_switch {
+        if self.picking.step(false) || !known.can_switch {
             return;
         }
         let items = rules::items(known.has_builtin);
-        let number = self.number.get().wrapping_add(1);
-        self.number.set(number);
-        let mask = primary_modifier(mods);
-        *self.open.borrow_mut() = Some(Open {
-            choice: Choice {
-                chosen: rules::initial_selection(known.current, items.len()),
-                items,
-                shown: false,
-                number,
-            },
-            mask,
-            focused: false,
-            held: 0,
-        });
-        self.after(POPUP_DELAY, move |m| {
-            if let Some(o) = &mut *m.open.borrow_mut()
-                && o.choice.number == number
-            {
-                o.choice.shown = true;
-            }
-            (m.changed)();
-        });
-        if mask == 0 {
-            self.wait();
-        }
-        (self.changed)();
-    }
-
-    fn after(&self, wait: Duration, f: impl FnOnce(&Self) + 'static) {
-        let own = self.own.clone();
-        // `timeout_add_local` would use the default context, also in a test that has its own.
-        glib::MainContext::ref_thread_default().spawn_local(async move {
-            glib::timeout_future(wait).await;
-            if let Some(m) = own.upgrade() {
-                f(&m);
-            }
-        });
-    }
-
-    /// Without a modifier to let go of, it chooses by itself after a while.
-    fn wait(&self) {
-        let (count, number) = (self.waits.get().wrapping_add(1), self.number.get());
-        self.waits.set(count);
-        self.after(NO_MODS_TIMEOUT, move |m| {
-            if m.waits.get() == count && m.number.get() == number {
-                m.pick();
-            }
-        });
-    }
-
-    fn step(&self, backward: bool) {
-        let mask = match &mut *self.open.borrow_mut() {
-            Some(o) => {
-                let c = &mut o.choice;
-                c.chosen = rules::step(c.chosen, c.items.len(), backward);
-                c.shown = true;
-                o.mask
-            }
-            None => return,
-        };
-        if mask == 0 {
-            self.wait();
-        }
-        (self.changed)();
-    }
-
-    /// Picks when the modifier has been let go, which may have been before the popup had the
-    /// keyboard.
-    fn check(&self, number: u32) {
-        let let_go =
-            self.open.borrow().as_ref().is_some_and(|o| {
-                o.choice.number == number && o.focused && released(o.mask, o.held)
-            });
-        if let_go {
-            self.pick();
-        }
-    }
-
-    fn pick(&self) {
-        let open = self.open.borrow_mut().take();
-        if let Some(Open { choice, .. }) = open {
-            (self.choose)(choice.items[choice.chosen].config);
-            (self.changed)();
-        }
-    }
-
-    fn end(&self) {
-        if self.open.borrow_mut().take().is_some() {
-            (self.changed)();
-        }
+        let first = rules::initial_selection(known.current, items.len());
+        let count = items.len();
+        *self.items.borrow_mut() = items;
+        self.picking.open(count, first, mods);
     }
 
     pub fn ask(&self, request: Request) {
-        match request {
-            Request::Focused(mods) => {
-                if let Some(o) = &mut *self.open.borrow_mut() {
-                    (o.focused, o.held) = (true, mods);
-                }
-                let number = self.number.get();
-                self.after(MODIFIERS_KNOWN, move |m| m.check(number));
-            }
-            Request::Held(mods) => {
-                let mask = self.open.borrow_mut().as_mut().map(|o| {
-                    o.held = mods;
-                    o.mask
-                });
-                match mask {
-                    Some(0) => self.wait(),
-                    Some(_) => self.check(self.number.get()),
-                    None => {}
-                }
-            }
-            Request::Step(backward) => self.step(backward),
-            Request::Choose(index) => {
-                let there = match &mut *self.open.borrow_mut() {
-                    Some(o) if index < o.choice.items.len() => {
-                        o.choice.chosen = index;
-                        true
-                    }
-                    _ => false,
-                };
-                if there {
-                    self.pick();
-                }
-            }
-            Request::Pick => self.pick(),
-            Request::Cancel => self.end(),
-            _ => {}
-        }
+        self.picking.ask(request);
     }
 }
 
@@ -260,13 +132,13 @@ pub fn view(c: &Chooser, cx: &mut Cx<Chooser>) -> El {
     let cells = choice.items.iter().enumerate().map(|(i, item)| {
         let icon = symbolic(item.icon, ICON, shell::tint(1.0));
         let key = format!("monitors-{i}");
-        input_views::item(&key, item.label, icon, i == choice.chosen)
+        input_views::item(&key, &tr(item.label), icon, i == choice.chosen)
             .on_press(move |c: &mut Chooser| c.ask(Request::Choose(i)))
     });
     let card = shell::switcher()
         .key("monitors")
         .role("listbox")
-        .label("Switch Monitor")
+        .label(tr_or("Switch monitor", "Switch Monitor"))
         .hit()
         .child(row().gap(shell::SWITCHER_GAP).children(cells));
     row()

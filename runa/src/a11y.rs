@@ -13,6 +13,7 @@ use crate::core::has;
 use crate::notices::Notice;
 use crate::panel::MenuState;
 use crate::session::{Access, Cmd, Session};
+use crate::words::{later, tr};
 
 const INTERFACE: &str = "org.gnome.desktop.interface";
 const A11Y: &str = "org.gnome.desktop.a11y";
@@ -25,20 +26,28 @@ const LARGE: f64 = 1.25;
 
 /// The menu's switches, in GNOME's order, then Tuna's own.
 const SWITCHES: [(&str, &str, &str); 11] = [
-    ("High Contrast", A11Y_INTERFACE, "high-contrast"),
-    ("Zoom", APPLICATIONS, "screen-magnifier-enabled"),
-    ("Large Text", INTERFACE, SCALE),
-    ("Screen Reader", APPLICATIONS, "screen-reader-enabled"),
-    ("Screen Keyboard", APPLICATIONS, "screen-keyboard-enabled"),
+    (later("High Contrast"), A11Y_INTERFACE, "high-contrast"),
+    (later("Zoom"), APPLICATIONS, "screen-magnifier-enabled"),
+    (later("Large Text"), INTERFACE, SCALE),
     (
-        "Visual Alerts",
+        later("Screen Reader"),
+        APPLICATIONS,
+        "screen-reader-enabled",
+    ),
+    (
+        later("Screen Keyboard"),
+        APPLICATIONS,
+        "screen-keyboard-enabled",
+    ),
+    (
+        later("Visual Alerts"),
         "org.gnome.desktop.wm.preferences",
         "visual-bell",
     ),
-    ("Sticky Keys", KEYBOARD, "stickykeys-enable"),
-    ("Slow Keys", KEYBOARD, "slowkeys-enable"),
-    ("Bounce Keys", KEYBOARD, "bouncekeys-enable"),
-    ("Mouse Keys", KEYBOARD, "mousekeys-enable"),
+    (later("Sticky Keys"), KEYBOARD, "stickykeys-enable"),
+    (later("Slow Keys"), KEYBOARD, "slowkeys-enable"),
+    (later("Bounce Keys"), KEYBOARD, "bouncekeys-enable"),
+    (later("Mouse Keys"), KEYBOARD, "mousekeys-enable"),
     ("Color Filter", COLOR_FILTER_SCHEMA, "enabled"),
 ];
 
@@ -169,22 +178,6 @@ pub fn banner_words(n: &Notice) -> String {
     parts.join(", ")
 }
 
-/// What a window is called in the switcher: its app, or that app's id, and its title.
-pub fn window_words(s: &Session, id: u64) -> String {
-    let Some(window) = s.window(id) else {
-        return String::new();
-    };
-    let app = window.app.as_deref().unwrap_or(&window.title);
-    let app = s.app(app).map_or(app, |a| &a.name);
-    format!("{app}: {}", window.title)
-}
-
-/// What is chosen in the switcher, to say.
-pub fn chosen(s: &Session) -> Option<String> {
-    let id = s.switcher.as_ref()?.1?;
-    Some(window_words(s, id)).filter(|w| !w.is_empty())
-}
-
 /// Says `text` once this surface has drawn, without moving the keyboard.
 pub fn say<T: 'static>(surface: &OverlayHandle<T>, text: impl Into<String>) {
     let text = text.into();
@@ -212,7 +205,7 @@ pub fn menu(m: &MenuState, cx: &mut Cx<MenuState>) -> El {
     let access = m.session.access.iter().enumerate();
     let rows = SWITCHES.iter().zip(access).map(|((label, ..), (i, a))| {
         let on = a.on();
-        let row = shell::window_menu_row(&format!("access-{i}"), label, a.can_change(), on)
+        let row = shell::window_menu_row(&format!("access-{i}"), &tr(label), a.can_change(), on)
             .role("menuitemcheckbox")
             .checked(on)
             .on_press(move |m: &mut MenuState| m.cmds.send(Cmd::FlipAccess(i)));
@@ -226,8 +219,12 @@ pub fn menu(m: &MenuState, cx: &mut Cx<MenuState>) -> El {
         .children(rows);
     let content = match crate::panel::settings_app(&m.session) {
         Some(_) => {
-            let row =
-                shell::window_menu_row("access-settings", "Accessibility Settings", true, false);
+            let row = shell::window_menu_row(
+                "access-settings",
+                &tr("Accessibility Settings"),
+                true,
+                false,
+            );
             let ask = crate::services::Ask::Settings("universal-access");
             content
                 .child(shell::window_menu_line())
@@ -242,7 +239,6 @@ pub fn menu(m: &MenuState, cx: &mut Cx<MenuState>) -> El {
 mod tests {
     use super::*;
     use crate::notices::Styled;
-    use crate::session::Window;
 
     #[test]
     fn a_banner_says_all_of_itself() {
@@ -257,24 +253,5 @@ mod tests {
         assert_eq!(banner_words(&n), all);
         n.body = Styled::default();
         assert_eq!(banner_words(&n), "Tuna Proof, Build finished");
-    }
-
-    #[test]
-    fn the_switcher_says_the_window() {
-        let window = |id, title: &str| Window {
-            id,
-            title: title.into(),
-            app: Some("org.example.App".into()),
-            focused: false,
-        };
-        let mut s = Session {
-            windows: vec![window(1, "One"), window(2, "Two")],
-            ..Session::default()
-        };
-        assert_eq!(chosen(&s), None);
-        s.switcher = Some((vec![1, 2], Some(1)));
-        assert_eq!(chosen(&s).as_deref(), Some("org.example.App: One"));
-        s.switcher = Some((vec![1, 2], Some(2)));
-        assert_eq!(chosen(&s).as_deref(), Some("org.example.App: Two"));
     }
 }

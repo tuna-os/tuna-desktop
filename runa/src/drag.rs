@@ -6,14 +6,13 @@
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
-use adw::shell;
 use rune::*;
 
 use crate::app_favorites::{beside_itself, desktop_id, drop_position, placeholder_slot};
+use crate::dash;
 use crate::grid;
 use crate::launcher::{Do, Item, Side};
 use crate::logic::{DropEdge, drop_edge};
-use crate::overview;
 use crate::session::{Cmd, Session};
 
 /// How far the pointer goes before a press is a drag.
@@ -32,6 +31,8 @@ pub enum Target {
     Unpin,
     /// Beside this item of the grid.
     Beside(String, Side),
+    /// Where it is already.
+    Here,
     /// On this item of the grid, which makes a folder or fills one.
     Onto(Item),
     /// At the side of the grid, where the page turns: back or on.
@@ -185,7 +186,6 @@ fn drop(session: &Session, item: Item, folder: Option<String>, target: Target) -
             Some(Do::Pin(app, Some(at)))
         }
         (Target::Unpin, Item::App(app)) => Some(Do::Unpin(app)),
-        (Target::Beside(id, side), item) => Some(Do::Move(item.id(), id, side)),
         (Target::Onto(onto), Item::App(app)) => Some(Do::Into(app, onto)),
         (Target::Out, Item::App(app)) => Some(Do::Out(folder?, app)),
         _ => None,
@@ -193,29 +193,28 @@ fn drop(session: &Session, item: Item, folder: Option<String>, target: Target) -
 }
 
 /// What of the dash is at a point of the screen. It is wider while it makes room.
-pub fn dash_at(s: &Session, held: &Held, [x, y]: [f32; 2]) -> Option<Target> {
+pub fn dash_at(s: &Session, held: &Held, at: [f32; 2]) -> Option<Target> {
     let Item::App(app) = &held.item else {
         return None;
     };
-    let (mut width, height) = overview::dash_size(s);
-    if let Some(Target::Dash(_)) = held.target {
-        width += shell::DASH_ITEM;
-    }
-    let left = ((s.screen.0 - width) / 2.0).floor();
-    let top = s.screen.1 - overview::DASH_MARGIN - height;
-    if !s.launcher.pins || x < left || x >= left + width || y < top {
+    let l = dash::layout(s, matches!(held.target, Some(Target::Dash(_))));
+    if !s.launcher.pins || !l.has(at) {
         return None;
     }
     let items = s.dash();
     let pinned = items.iter().filter(|i| i.favorite).count();
     let own = items.iter().position(|i| i.favorite && i.app == *app);
-    if x >= left + width - 10.0 - shell::DASH_ITEM {
+    let (along, room) = (l.along(at), l.look.item());
+    let on_apps = match l.apps_first {
+        true => along < l.start(),
+        false => along >= l.length - 10.0 - room,
+    };
+    if l.show_apps && on_apps {
         return own.map(|_| Target::Unpin);
     }
-    let row = items.len() as f32 * shell::DASH_ITEM;
     let slot = placeholder_slot(
-        f64::from(x - left - 10.0),
-        f64::from(row),
+        f64::from(along - l.start()),
+        f64::from(items.len() as f32 * room),
         items.len(),
         pinned,
         items.is_empty(),
@@ -223,15 +222,20 @@ pub fn dash_at(s: &Session, held: &Held, [x, y]: [f32; 2]) -> Option<Target> {
     (!beside_itself(slot, own)).then_some(Target::Dash(slot))
 }
 
-/// What of the grid's `page` is at a point of the screen.
-pub fn grid_at(s: &Session, page: usize, item: &Item, at: [f32; 2]) -> Option<Target> {
+/// What of the grid's `page` of `pages` is at a point of the screen.
+pub fn grid_at(
+    s: &Session,
+    pages: &[Vec<Item>],
+    page: usize,
+    item: &Item,
+    at: [f32; 2],
+) -> Option<Target> {
     let [x, y] = at;
     let top = grid::top(s.screen);
     if y < top || y >= top + grid::height(s.screen) {
         return None;
     }
     let width = s.screen.0;
-    let pages = &s.launcher.pages;
     // The grid has a tenth of its width at both sides for turning pages.
     let side = (width - grid::inner(s.launcher.columns)) / 2.0;
     let side = side.min(width / 10.0).max(EDGE);
@@ -261,7 +265,7 @@ pub fn grid_at(s: &Session, page: usize, item: &Item, at: [f32; 2]) -> Option<Ta
         return Some(Target::Beside(last.id(), Side::After));
     };
     if other == item {
-        return None;
+        return Some(Target::Here);
     }
     Some(match drop_edge(f64::from(x), f64::from(grid::CELL)) {
         DropEdge::Start => Target::Beside(other.id(), Side::Before),

@@ -37,6 +37,8 @@ CORNER = (SIZE[0] - 4, SIZE[1] - 4)
 CLOCK = (SIZE[0] // 2, 16)
 SYSTEM = (SIZE[0] - 30, 16)
 INPUT = (SIZE[0] - 65, 16)
+# Quick settings' Edit button. Here only the GTK shell has one for Settings before it.
+EDIT = {"gtk": (1021, 76), "runa": (972, 76)}
 # Apps for the grid, and how many of them are in a folder.
 MANY, FOLDER = 60, 5
 # The icon of a program in the tray, in the same place without the input source.
@@ -202,6 +204,7 @@ class Capture:
         self.shot("03-quick-settings")
         self.key("Escape")
         time.sleep(0.5)
+        self.own_look()
         self.key("super")
         self.overview(True)
         self.shot("04-overview-empty")
@@ -277,6 +280,8 @@ class Capture:
         self.osds()
         self.input_sources()
         self.tools()
+        self.switchers()
+        self.dock()
         self.questions()
         self.key("super+l")
         self.until("locked", lambda s: s["locked"])
@@ -287,6 +292,29 @@ class Capture:
         self.shot("23-lock", 1.6)
         self.key("o")
         self.shot("24-lock-question", 1)
+
+    def own_look(self):
+        """Week numbers, and quick settings in the user's own order with their editor."""
+        weeks = ("org.gnome.desktop.calendar", "show-weekdate")
+        self.run("gsettings", "set", *weeks, "true")
+        time.sleep(0.5)
+        self.click(CLOCK)
+        self.shot("50-week-numbers")
+        self.key("Escape")
+        self.run("gsettings", "reset", *weeks)
+        tiles = "org.tuna.shell.quick-settings"
+        self.run("gsettings", "set", tiles, "editable", "true")
+        self.run("gsettings", "set", tiles, "layout", "['scrolling', 'dark-style']")
+        self.run("gsettings", "set", tiles, "hidden", "['do-not-disturb', 'printers']")
+        time.sleep(0.5)
+        self.click(SYSTEM)
+        self.shot("51-own-quick-settings")
+        self.click(EDIT[self.name])
+        self.shot("52-quick-settings-editor")
+        self.key("Escape")
+        for key in ("editable", "layout", "hidden"):
+            self.run("gsettings", "reset", tiles, key)
+        time.sleep(0.5)
 
     def notify(self, app, title, body, actions="[]", hints="{}", icon="cog-wheel-symbolic"):
         self.run("gdbus", "call", "--session", "--dest", "org.freedesktop.Notifications",
@@ -446,6 +474,59 @@ time.sleep(60)
         self.shot("42-audio-device", 1.5)
         self.key("Escape")
         time.sleep(0.5)
+
+    def hold(self, modifiers, key, *shots):
+        """Pictures of what is there while the modifiers are held; Escape closes it."""
+        self.run("xdotool", *(word for m in modifiers for word in ("keydown", m)), "key", key)
+        for state, settle in shots:
+            self.shot(state, settle)
+        self.run("xdotool", "key", "Escape", *(word for m in modifiers for word in ("keyup", m)))
+        time.sleep(0.8)
+
+    def switchers(self):
+        """Windows one by one, those of an app, and the parts of the shell."""
+        bindings = ("org.gnome.desktop.wm.keybindings", "switch-windows")
+        self.run("gsettings", "set", *bindings, "['<Super>F9']")
+        second = subprocess.Popen(
+            [self.python, str(ROOT / "scripts/lib/tuna-test-window.py"), *WINDOWS[0]],
+            env=dict(self.session.env, WAYLAND_DISPLAY=f"tuna-agent-parity-{self.name}"),
+            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        self.until("a second window of Alpha", lambda s: len(s["windows"]) == len(WINDOWS) + 1)
+        time.sleep(1)
+        self.hold(["Super_L"], "F9", ("55-window-switcher", 2))
+        self.hold(["Alt_L"], "grave", ("56-windows-of-an-app", 2))
+        self.hold(["Control_L", "Alt_L"], "Tab", ("57-parts", 2))
+        self.key("super")
+        self.overview(True)
+        time.sleep(0.6)
+        self.hold(["Control_L", "Alt_L"], "Tab", ("58-parts-in-the-overview", 2))
+        if self.session.state()["overview_open"]:
+            self.key("super")
+        self.overview(False)
+        second.kill()
+        second.wait()
+        self.until("no second window of Alpha", lambda s: len(s["windows"]) == len(WINDOWS))
+        self.run("gsettings", "reset", *bindings)
+
+    def dock(self):
+        """The dash as a dock: at three edges, over their whole length, and hidden by a window."""
+        schema = "org.tuna.shell.dock"
+
+        def put(**keys):
+            for key, value in keys.items():
+                self.run("gsettings", "set", schema, key.replace("_", "-"), value)
+
+        put(dock_fixed="true", enabled="true")
+        self.park()
+        self.shot("59-dock", 3)
+        put(dock_position="LEFT")
+        self.shot("60-dock-left", 2)
+        put(dock_position="RIGHT", extend_height="true")
+        self.shot("61-dock-extended", 2)
+        put(extend_height="false", dock_position="BOTTOM", dock_fixed="false")
+        self.shot("62-dock-floating", 2)
+        self.run("gsettings", "reset-recursively", schema)
+        time.sleep(1.5)
 
     @staticmethod
     def field(state):
