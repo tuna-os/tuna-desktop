@@ -29,6 +29,14 @@ The installed-image proof of the parts of ledger rows that the desktop gates
                               shrinking it moves the window on a removed one
                               to the new last, dynamic-workspaces on again
                               is read live; the user's own values return
+  V-WM-KEYS          P-WM-09  GNOME's window keys on the installed session
+                              (G-WM-KEYS-NUMBERED, G-WM-KEYS-PARITY), with 12
+                              fixed workspaces: six chords do nothing until
+                              they are bound, then move-to-workspace-3,
+                              switch-to-workspace-3 and -12, toggle-above,
+                              toggle-on-all-workspaces and show-desktop act,
+                              the last three undone by a second press; the
+                              user's own values return
   V-MODAL-DIM        P-AN-06  the image's attach-modal-dialogs key reaches the
                               compositor live: a GTK modal dialog dims its
                               parent's pixels to 88/127, key off restores them
@@ -95,7 +103,7 @@ _POINTS = importlib.util.module_from_spec(importlib.util.spec_from_loader(_POINT
 _POINTS_LOADER.exec_module(_POINTS)
 
 GATES = ("V-WINDOW-MENU", "V-X11-INPUT-FOCUS", "V-X11-ICONIC", "V-X11-RESTART", "V-WORKSPACES-FIXED",
-         "V-MODAL-DIM", "V-A11Y-DWELL", "V-FOCUS-MODES", "V-FOCUS-CLICK", "V-FOCUS-X11")
+         "V-WM-KEYS", "V-MODAL-DIM", "V-A11Y-DWELL", "V-FOCUS-MODES", "V-FOCUS-CLICK", "V-FOCUS-X11")
 CLEANUP_GATE = "V-X11-CLEANUP"
 MENU_NAMESPACE = "tuna-window-menu"
 # The menu's own AT-SPI toplevel (crates/shell-gtk/src/window_menu.rs), as
@@ -112,6 +120,12 @@ MENU_ORDER = ("Take Screenshot", "Hide", "Maximize", "Move", "Resize", "Always o
 MODAL_PARENT_COLOR = (200, 160, 120)
 DIM = 88 / 127
 PIXEL_TOLERANCE = 3
+# The keys V-WM-KEYS binds, each to Super and this F key, which neither GNOME
+# 51 nor Dakota grabs. The shell regrabs once per change and in order, so the
+# last one bound, a switch that is safe to press again, shows all are.
+WM_KEYS = {"move-to-workspace-3": "f3", "switch-to-workspace-3": "f4", "toggle-above": "f5",
+           "toggle-on-all-workspaces": "f6", "show-desktop": "f7", "switch-to-workspace-12": "f8"}
+WM_KEYS_WORKSPACES = 12
 # The shell's pie timer (POINTER_A11Y_NAMESPACE) and GNOME's dwell-click menu.
 PIE_NAMESPACE = "tuna-pointer-a11y"
 CLICK_TYPES = ("Single Click", "Double Click", "Drag", "Secondary Click")
@@ -628,6 +642,115 @@ class WmGates(Gates):
                 "window to the 4th; num-workspaces 2 moves it to the new last; dynamic-workspaces on is applied "
                 "live; the user's own values are restored (wm-gates/workspaces-fixed.json)")
 
+    # ---- V-WM-KEYS ------------------------------------------------------
+    def first_workspace(self):
+        """Super+Home, unless the first workspace is the active one."""
+        scene = self.state()["scene"]
+        if scene["active_workspace"] != scene["workspaces"][0]:
+            self.qmp.keys("meta_l", "home")
+            self.wait(lambda v: v["scene"]["active_workspace"] == v["scene"]["workspaces"][0], 10,
+                      "Super+Home did not reach the first workspace")
+        self.popup_gone()
+
+    def retire_fixtures(self, *actions):
+        for action in actions:
+            if self.guest(action, self.key, timeout=60).get("confirmed") is not True:
+                raise GateError(f"{action}: the earlier gates' fixtures were not retired")
+
+    def wm_keys(self):
+        original = {"keybindings": self.guest("wm-keybindings", "get"),
+                    "multitasking": self.guest("wm-multitasking", "get")}
+        evidence = {"original": original, "chords": {name: f"<Super>{key.upper()}" for name, key in WM_KEYS.items()},
+                    "steps": {}}
+        try:
+            # V-WORKSPACES-FIXED's bystander may still run, and a role starts
+            # only once.
+            self.retire_fixtures("gates-stop")
+            self.first_workspace()
+            self.wm_keys_body(evidence)
+        finally:
+            evidence["not_restored"] = (self.restore("wm-keybindings", original["keybindings"])
+                                        + self.restore("wm-multitasking", original["multitasking"]))
+            self.save("wm-keys.json", evidence)
+            # The window goes with whatever a failed step left on it (above,
+            # on all workspaces, hidden).
+            self.unwind(lambda: self.retire_fixtures("gates-stop"), self.first_workspace)
+        if evidence["not_restored"]:
+            raise GateError(f"the user's own values were not restored: {evidence['not_restored']}")
+        return (f"with {WM_KEYS_WORKSPACES} fixed workspaces, Super+F3 to F8 do nothing until they are bound; then "
+                "move-to-workspace-3 takes the window to the 3rd workspace and follows it, switch-to-workspace-12 and "
+                "switch-to-workspace-3 go to the 12th and the 3rd without it, toggle-above and "
+                "toggle-on-all-workspaces turn on and off again, and show-desktop hides the window and brings it "
+                "back; the user's own values are restored (wm-gates/wm-keys.json)")
+
+    def wm_keys_body(self, evidence):
+        ident = self.guest("gates-start", "bystander", self.key)["window"]["id"]
+        self.wait(lambda v: v["scene"]["focused"] == ident and drawn(v["scene"], ident) is not None, 10,
+                  "the GTK window never took focus with its first buffer drawn")
+        self.set_multitasking(num_workspaces=WM_KEYS_WORKSPACES, dynamic_workspaces=False)
+        self.wait(lambda v: (v["scene"].get("multitasking") or {}).get("dynamic_workspaces") is False
+                  and len(v["scene"].get("workspaces") or []) == WM_KEYS_WORKSPACES, 10,
+                  f"dynamic-workspaces off did not keep {WM_KEYS_WORKSPACES} fixed workspaces")
+
+        def seen(scene):
+            """What the six keys change, workspaces by their number from 1."""
+            window, slots = window_of(scene, ident) or {}, scene["workspaces"]
+
+            def number(workspace):
+                return slots.index(workspace) + 1 if workspace in slots else None
+            return {"active": number(scene["active_workspace"]), "window": number(window.get("workspace")),
+                    "focused": scene["focused"] == ident, "above": ident in (scene["above"] or []),
+                    "everywhere": window.get("on_all_workspaces") is True,
+                    "hidden": ident in (scene["minimized"] or [])}
+
+        def press(name):
+            self.qmp.keys("meta_l", WM_KEYS[name])
+
+        def expect(step, message, **changes):
+            wanted = {**plain, **changes}
+            try:
+                self.wait(lambda v: seen(v["scene"]) == wanted, 10, message)
+            except GateError:
+                raise GateError(f"{message}: {seen(self.state()['scene'])}, not {wanted}") from None
+            evidence["steps"][step] = wanted
+
+        plain = {"active": 1, "window": 1, "focused": True, "above": False, "everywhere": False, "hidden": False}
+        expect("start", "the window is not an ordinary focused one on the first workspace")
+        for name in WM_KEYS:
+            press(name)
+            self.holds(lambda s: seen(s) == plain, f"Super+{WM_KEYS[name].upper()} acted before {name} was bound to it",
+                       0.5)
+        self.holds(lambda s: seen(s) == plain, "a chord acted late, before it was bound")
+        evidence["steps"]["unbound"] = plain
+
+        for name, key in WM_KEYS.items():
+            self.guest("wm-keybindings", "set", name, f"['<Super>{key.upper()}']")
+
+        def go_to_last():
+            press("switch-to-workspace-12")
+            return self.state()
+        self.wait_on(go_to_last, lambda v: seen(v["scene"])["active"] == 12, 15,
+                     "switch-to-workspace-12, once bound, never went to the 12th workspace")
+        expect("switch-12", "switch-to-workspace-12 did not leave the window on the first workspace", active=12,
+               focused=False)
+        self.qmp.keys("meta_l", "home")
+        expect("home", "Super+Home did not return to the window")
+
+        plain = {**plain, "active": 3, "window": 3}
+        press("move-to-workspace-3")
+        expect("move-3", "move-to-workspace-3 did not take the window to the 3rd workspace and follow it")
+        press("switch-to-workspace-12")
+        expect("switch-12-again", "switch-to-workspace-12 did not go from the 3rd workspace to the 12th alone",
+               active=12, focused=False)
+        press("switch-to-workspace-3")
+        expect("switch-3", "switch-to-workspace-3 did not go to the window on the 3rd workspace")
+        for name, on in (("toggle-above", {"above": True}), ("toggle-on-all-workspaces", {"everywhere": True}),
+                         ("show-desktop", {"hidden": True, "focused": False})):
+            press(name)
+            expect(f"{name}-on", f"{name} did not act on the window", **on)
+            press(name)
+            expect(f"{name}-off", f"{name} pressed again did not undo it")
+
     # ---- V-MODAL-DIM ----------------------------------------------------
     def wait_pixel(self, label, point, expected):
         """The pixel at `point` once a frame shows `expected`: the snapshot
@@ -872,17 +995,17 @@ class WmGates(Gates):
         return self.wait(lambda v: wanted.items() <= (v["scene"].get("focus_policy") or {}).items(), 10,
                          f"{values} never reached the compositor")["scene"]
 
-    def restore_focus_policy(self, original):
-        """Every value the user had, each tried whatever the others did.
-        Returns what is not back."""
+    def restore(self, action, original):
+        """Every value the user had, set through the guest's `action` and read
+        back, each tried whatever the others did. Returns what is not back."""
         problems = []
         for name, value in original.items():
             try:
-                self.guest("wm-focus-policy", "set", name, value)
+                self.guest(action, "set", name, value)
             except (GateError, RuntimeError, ValueError, KeyError, TypeError, OSError) as error:
                 problems.append(f"{name} {value}: {error}")
         try:
-            now = self.guest("wm-focus-policy", "get")
+            now = self.guest(action, "get")
             problems += [f"{name} is {now.get(name)}, not {value}" for name, value in original.items()
                          if now.get(name) != value]
         except (GateError, RuntimeError, ValueError, KeyError, TypeError, OSError) as error:
@@ -969,16 +1092,14 @@ class WmGates(Gates):
         try:
             # Earlier gates' fixtures may still run, one of them maximized, and
             # a role starts only once: retire them all.
-            for stop in windows[2]:
-                if self.guest(stop, self.key, timeout=60).get("confirmed") is not True:
-                    raise GateError(f"{stop}: the earlier gates' fixtures were not retired")
+            self.retire_fixtures(*windows[2])
             self.set_focus_policy(FOCUS_BASELINE)
             scene = self.state()["scene"]
             home = scene["active_workspace"]
             self.to_workspace(empty_workspace(scene))
             detail = body(evidence, *self.focus_windows(evidence, windows))
         finally:
-            evidence["not_restored"] = self.restore_focus_policy(original)
+            evidence["not_restored"] = self.restore("wm-focus-policy", original)
             self.save(name, evidence)
             if home is not None:
                 self.unwind(lambda: self.to_workspace(home))
@@ -1270,6 +1391,7 @@ def run(qmp, agent, out, record, read_ppm):
         gates.gate("V-X11-ICONIC", gates.x11_iconic)
         gates.gate("V-X11-RESTART", gates.x11_restart)
         gates.gate("V-WORKSPACES-FIXED", gates.workspaces_fixed)
+        gates.gate("V-WM-KEYS", gates.wm_keys)
         gates.gate("V-MODAL-DIM", gates.modal_dim)
         gates.gate("V-A11Y-DWELL", gates.a11y_dwell)
         gates.gate("V-FOCUS-MODES", gates.focus_modes)

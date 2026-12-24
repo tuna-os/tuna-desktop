@@ -80,6 +80,15 @@ FOCUS_POLICY = {
         r"|disabled|(<(primary|control|ctrl|ctl|shift|shft|alt|meta|super|hyper|mod[1-5])>){1,4}", re.IGNORECASE),
     "resize-with-right-button": re.compile(r"true|false"),
 }
+# The window keys V-WM-KEYS may change, all in KEYBINDINGS_SCHEMA, and the only
+# values the probe accepts: an accelerator list as gsettings prints one, the
+# empty list ("@as []") included. An empty accelerator ("['']") also disables a
+# key, so a user may have it stored.
+KEYBINDINGS_SCHEMA = "org.gnome.desktop.wm.keybindings"
+KEYBINDINGS = ("switch-to-workspace-3", "move-to-workspace-3", "switch-to-workspace-12", "toggle-above",
+               "toggle-on-all-workspaces", "show-desktop")
+ACCELERATOR = r"'((<[A-Za-z][A-Za-z0-9]{0,15}>){0,5}[A-Za-z0-9_]{1,32})?'"
+ACCELERATORS = re.compile(rf"(@as )?\[\]|\[{ACCELERATOR}(, {ACCELERATOR}){{0,7}}\]")
 # GNOME 51's window menu rows (windowMenu.js), as the shell labels them.
 MENU_LABELS = ("Take Screenshot", "Hide", "Maximize", "Restore", "Move", "Resize", "Always on Top",
                "Always on Visible Workspace", "Move to Workspace Left", "Move to Workspace Right", "Close")
@@ -470,6 +479,27 @@ def multitasking(base, action, name=None, value=None):
     return {name: base.call_user("gsettings", "get", schema, name)}
 
 
+def keybindings(base, action, *values):
+    """Read, or set, one of GNOME's window keys for the session user. `get`
+    returns every key exactly as gsettings prints it, which `set` accepts, and
+    refuses a stored value that could not be put back."""
+    def read(name):
+        return base.call_user("gsettings", "get", KEYBINDINGS_SCHEMA, name)
+    if action == "get" and not values:
+        current = {name: read(name) for name in KEYBINDINGS}
+        refused = {name: value for name, value in current.items() if not ACCELERATORS.fullmatch(value)}
+        if refused:
+            raise ValueError(f"window keys the probe could not restore: {refused}")
+        return current
+    if action != "set" or len(values) != 2 or values[0] not in KEYBINDINGS:
+        raise ValueError("unknown window-key action or key")
+    name, value = values
+    if not ACCELERATORS.fullmatch(value):
+        raise ValueError("invalid accelerator list")
+    base.call_user("gsettings", "set", KEYBINDINGS_SCHEMA, name, value)
+    return {name: read(name)}
+
+
 def attach_modal(base, action, *values):
     """Read, or set to true or false, GNOME's attach-modal-dialogs for the
     session user. gsettings fails when the image lacks the schema or key."""
@@ -585,6 +615,8 @@ def main():
         result = menu(base)
     elif action == "wm-multitasking":
         result = multitasking(base, *args)
+    elif action == "wm-keybindings":
+        result = keybindings(base, *args)
     elif action == "wm-attach-modal":
         result = attach_modal(base, *args)
     elif action == "wm-dwell":
