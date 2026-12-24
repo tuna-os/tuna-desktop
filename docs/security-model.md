@@ -549,8 +549,12 @@ UI classification remain required for both legs.
 - **Hardware.** Qualification covers the Marlin VM, vkms and CI. The
   physical GPU/support matrix is open
   ([architecture](architecture.md#decisions-still-open)).
-- **Sandboxed app identity** is best-effort metadata, unqualified for
-  shipped Flatpak/Snap processes, and X11 windows have none
+- **Sandboxed app identity** is best-effort metadata and authorizes nothing.
+  An X11 window's comes from the X server's client PID, checked against PID
+  reuse but weaker than a Wayland client's kernel-pinned peer, so it reaches
+  only the published window list. VM gates cover Flatpak apps on the
+  source-built image. Snap parsing is unit-tested only, because no VM lane
+  runs snapd, and no published image has been qualified for these gates yet
   ([service channel](portal-service-channel.md#optional-gnome-sandbox-identities-410)).
 
 ## Release gates

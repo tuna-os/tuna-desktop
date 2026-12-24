@@ -31,6 +31,8 @@ mod toplevel_drag;
 mod unmanaged;
 #[cfg(feature = "xwayland")]
 mod x11;
+#[cfg(feature = "xwayland")]
+pub(crate) mod x11_identity;
 #[cfg(all(test, feature = "xwayland"))]
 mod x11_modal_tests;
 #[cfg(all(test, feature = "xwayland"))]
@@ -2210,6 +2212,8 @@ impl WindowManager {
         check("x11_index", self.x11.has_id(id));
         #[cfg(feature = "xwayland")]
         check("x11_iconic", self.x11.has_iconic(id));
+        #[cfg(feature = "xwayland")]
+        check("x11_identity", self.x11.has_identity(id));
         check("stacking", self.stacking.contains(&id));
         check("focus_history", self.focus_history.contains(&id));
         check("strip_preview", self.strip_preview.contains(&id));
@@ -2916,6 +2920,26 @@ impl WindowManager {
             [from.x, from.y, to.x - from.x, to.y - from.y]
         };
         Some((global(Rectangle::from_size(size)), input.map(global)))
+    }
+
+    /// The sandboxed app X11 window `id` belongs to, for the published
+    /// window snapshot only, never authority (see [`x11_identity`]).
+    pub(crate) fn x11_sandboxed_app_id(&self, id: u64) -> Option<String> {
+        #[cfg(feature = "xwayland")]
+        {
+            self.x11.sandboxed_app_id(id)
+        }
+        #[cfg(not(feature = "xwayland"))]
+        {
+            let _ = id;
+            None
+        }
+    }
+
+    /// The running Xwayland's PID, which is no X11 application's.
+    #[cfg(feature = "xwayland")]
+    pub(crate) fn set_xwayland_pid(&mut self, pid: Option<u32>) {
+        self.x11.set_server_pid(pid);
     }
 
     /// Whether window `id` is an X11 window (through Xwayland).
@@ -5007,6 +5031,7 @@ impl WindowManager {
         let window = Window::new_x11_window(surface.clone());
         let id = self.insert_managed(&title, app_id.as_deref());
         self.x11.insert(surface.window_id(), id);
+        self.x11.identify(id, surface);
         eprintln!("tuna-compositor: X11 window {id} mapped ({title})");
         // GNOME placement at the size the client asked for: the frame
         // rectangle is that size plus the title bar of its frame, or
@@ -5091,6 +5116,7 @@ impl WindowManager {
             self.unmap(state, id);
         }
         self.x11.clear_waiting_and_frames();
+        self.x11.set_server_pid(None);
         self.x11_unmanaged_clear();
         state.x11_events.clear();
     }

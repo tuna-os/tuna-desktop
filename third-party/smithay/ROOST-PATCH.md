@@ -1212,6 +1212,7 @@ Un-diffed in-tree changes (no `*-PATCH.diff` file to send yet):
 | `src/backend/egl/display.rs` (`72146a2aa`) | upstream candidate | General thread-safety race fix in `EGLDisplay::new` / `DISPLAYS` / `eglTerminate`. |
 | `src/input/pointer/mod.rs` & `src/wayland/selection/data_device/` (`0460eaf1f`, `5e191a5ca`) | upstream candidate | `PointerHandle::pending_motion` and initial DnD target/surface-retention fix. |
 | `src/xwayland/xserver.rs` `DISPLAY_TEST_LOCK` (`72dc867ac`) | upstream candidate | Serializes `XWaylandSockets` tests against parallel display reuse (depends on `INITIAL-API-PATCH`). |
+| `src/xwayland/xserver.rs` `XWaylandClientData::process_id` (#410) | upstream candidate | Additive accessor for the spawned server's PID, which the compositor-made socket pair's peer credentials cannot give. |
 | Unused `tracing::error` import cleanups (`3ca601f89`) | upstream candidate | Trivial warning cleanup across 6 files. |
 | `src/backend/renderer/gles/{mod.rs,texture.rs}` mipmap base (`47dce90bf`) | tuna-specific | Base for `MIPMAP-MINIFY-PATCH` (`generate_mipmaps`, `mipmapped`, `mipmap_tests`). |
 | `Cargo.toml` / `Cargo.lock` / `.github/workflows/ci.yml` maintenance | tuna-specific | Local vendored dependency updates (`libloading`, `rand`, lockfiles) and CI pins. |

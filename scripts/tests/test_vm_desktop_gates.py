@@ -1697,7 +1697,7 @@ class MultiOutput(unittest.TestCase):
                                           "V-PICKER", "V-PICKER-LOCKED",
                                           "V-INTROSPECT-SCREEN", "V-MULTI-OUTPUT",
                                           "V-INTROSPECT-SANDBOX", "V-INTROSPECT-TRANSIENT",
-                                          "V-INTROSPECT-PICK",
+                                          "V-INTROSPECT-PICK", "V-INTROSPECT-X11",
                                           "V-SERVICE-BOUNDARY", "V-PICKER-FLATPAK",
                                           "V-GLOBAL-SHORTCUTS",
                                           "V-SWITCH-MONITOR", "V-SCALE-MIXED",
