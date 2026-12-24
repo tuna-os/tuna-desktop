@@ -623,6 +623,13 @@ impl Broker {
             }
             return;
         }
+        // A search answer is worth nothing late and is in no snapshot: a
+        // shell that is behind goes without.
+        if matches!(message, ToShell::SearchResults { .. })
+            && (self.resync || self.link_writer.backlog() >= RESYNC_QUEUED_BYTES)
+        {
+            return;
+        }
         // Dropping state is safe: the hub keeps the full state, and the
         // snapshot sent once the queue drains replaces everything the
         // shell has. Notifications are in no snapshot, so they are always
@@ -770,6 +777,7 @@ impl Broker {
                 self.snapshot_sent = false;
                 self.resync = false;
                 self.link_closed = false;
+                self.hub.end_searches();
             }
             Err(error) if error.kind() == io::ErrorKind::WouldBlock => {}
             Err(error) => {
@@ -911,9 +919,12 @@ impl Broker {
                                     Ok(Outcome::Subscribed) => {
                                         self.next_status = Some(Instant::now())
                                     }
-                                    // The link carries no searches yet, so
-                                    // no answer is ever due (ADR 0014).
-                                    Ok(Outcome::Nothing | Outcome::SearchResults(_)) => {}
+                                    Ok(Outcome::SearchResults(results)) => outputs.extend(
+                                        self.hub
+                                            .search_results(&id, results)
+                                            .map(ExtensionOutput::Shell),
+                                    ),
+                                    Ok(Outcome::Nothing) => {}
                                     Err(error) => {
                                         failure = Some(error);
                                         break;
@@ -987,6 +998,20 @@ impl Broker {
         }
     }
 
+    /// The event a shell request puts to an extension, if any.
+    fn route(&mut self, request: FromShell) -> Option<(String, Event)> {
+        if let FromShell::Search {
+            extension,
+            serial,
+            query,
+        } = request
+        {
+            let event = self.hub.search(&extension, serial, &query)?;
+            return Some((extension, event));
+        }
+        self.hub.route(&request)
+    }
+
     fn poll_link(&mut self) {
         if self.link_closed {
             return;
@@ -1012,7 +1037,7 @@ impl Broker {
                         self.set_extensions(manifests);
                     } else if let FromShell::Restart { extension } = request {
                         self.restart_extension(&extension);
-                    } else if let Some((id, event)) = self.hub.route(&request) {
+                    } else if let Some((id, event)) = self.route(request) {
                         if let Some(index) = self
                             .extensions
                             .iter()
@@ -1645,6 +1670,40 @@ mod tests {
 
         assert!(!broker.link_closed);
         assert!(broker.resync);
+        assert_eq!(broker.link_writer.frames.len(), 1);
+    }
+
+    #[test]
+    fn a_shell_that_is_behind_goes_without_search_answers() {
+        fn before_the_first_snapshot(broker: &mut Broker) {
+            broker.snapshot_sent = false;
+        }
+        fn resyncing(broker: &mut Broker) {
+            broker.resync = true;
+        }
+        fn backlogged(broker: &mut Broker) {
+            broker.link_writer.queued_bytes = RESYNC_QUEUED_BYTES;
+        }
+        fn full(broker: &mut Broker) {
+            broker.link_writer.queued_bytes = MAX_QUEUED_BYTES;
+        }
+        let answer = ToShell::SearchResults {
+            extension: "org.example.Test".into(),
+            serial: 1,
+            results: Vec::new(),
+        };
+        for behind in [before_the_first_snapshot, resyncing, backlogged, full] {
+            let (mut broker, _peer) = connected_broker();
+            behind(&mut broker);
+            let resync = broker.resync;
+            broker.publish(&answer);
+            assert!(!broker.link_closed);
+            assert_eq!(broker.resync, resync, "no snapshot makes up for it");
+            assert!(broker.link_writer.frames.is_empty());
+            assert!(broker.pending_notifications.frames.is_empty());
+        }
+        let (mut broker, _peer) = connected_broker();
+        broker.publish(&answer);
         assert_eq!(broker.link_writer.frames.len(), 1);
     }
 

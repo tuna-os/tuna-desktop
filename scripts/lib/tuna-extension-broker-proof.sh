@@ -9,7 +9,11 @@
 #                             status before and after;
 #                             then Restart, over the shell's D-Bus service,
 #                             replaces the extension's process but not the
-#                             broker (#2552)
+#                             broker (#2552);
+#                             then the Search sample, as in
+#                             G-EXTENSION-SEARCH: text without its prefix
+#                             never reaches it, its row is listed, and
+#                             choosing the row reports back
 
 extension_broker_shell_setup() {
     TUNA_EXTENSION_BROKER=1
@@ -129,5 +133,15 @@ EXT
         ebs_fail "Restart replaced the broker (pid $ebs_broker)"
     tuna_gsettings_set org.tuna.shell.extensions enabled-extensions "[]"
     rm -f "$EBS_MANIFEST"
-    pass G-EXTENSION-BROKER-SHELL "with TUNA_EXTENSION_BROKER=1 a killed shell left the broker (pid $ebs_broker) and the extension (pid $ebs_extension) running; the restarted shell (pid $ebs_shell to $ebs_new_shell) shows the contribution as it was, lists its sandbox status as before (not sandboxed), and a press reaches the same process; Restart then replaced only the extension (pid $ebs_extension to $ebs_restarted)"
+
+    # Overview search over the link, with extension_search_gate's helpers.
+    XS_BIN="$EBS_BIN"
+    xs_enable G-EXTENSION-BROKER-SHELL extension-broker-search
+    ebs_child "$ebs_broker" tuna-extension-hello >/dev/null ||
+        xs_fail "the search sample is not the broker's child"
+    xs_expect_unaddressed
+    xs_expect_chosen
+    tuna_gsettings_set org.tuna.shell.extensions enabled-extensions "[]"
+    rm -f "$XS_MANIFEST"
+    pass G-EXTENSION-BROKER-SHELL "with TUNA_EXTENSION_BROKER=1 a killed shell left the broker (pid $ebs_broker) and the extension (pid $ebs_extension) running; the restarted shell (pid $ebs_shell to $ebs_new_shell) shows the contribution as it was, lists its sandbox status as before (not sandboxed), and a press reaches the same process; Restart then replaced only the extension (pid $ebs_extension to $ebs_restarted); a search extension is sent nothing without its prefix, lists its row in the overview with it, and hears the row chosen"
 }
