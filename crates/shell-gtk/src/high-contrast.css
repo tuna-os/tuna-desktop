@@ -320,7 +320,8 @@ window.tuna-pad-osd popover > contents {
 }
 
 /* The screenshot UI (_screenshot.scss). The switch and its buttons are
-   inset as there; the other buttons are flat, outlined when hovered or
+   inset as there, except that a disabled button, which GNOME insets too,
+   is left bare here. The other buttons are flat, outlined when hovered or
    chosen, which was not checked against upstream. */
 window.tuna-screenshot-ui .screenshot-ui-shot-cast-container,
 window.tuna-screenshot-ui button.screenshot-ui-shot-cast-button:not(:disabled),

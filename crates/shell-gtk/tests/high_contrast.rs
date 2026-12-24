@@ -381,7 +381,8 @@ fn high_contrast_restyles_shell_surfaces_and_back() {
             "menu" => assert_eq!((*fill, *fill_on), ([0x36, 0x36, 0x3a], [0x1a; 3])),
             "window menu" => {
                 assert_eq!((*fill, *fill_on), ([0x36, 0x36, 0x3a], [0x1a; 3]));
-                assert!(edge_on[0] >= 130, "{name}: edge {edge_on:?}");
+                // White at 50%: GTK 4.14 draws 128 here, later GTK more.
+                assert!(edge_on[0] >= 120, "{name}: edge {edge_on:?}");
             }
             "dialog" => assert_eq!((*fill, *fill_on), ([0x36, 0x36, 0x3a], [0x1a; 3])),
             // GNOME's %osd_panel: black inside a white outline.
