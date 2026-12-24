@@ -709,7 +709,12 @@ vkms configfs, sudo) runs the dock on real DRM outputs with the hotplug
 lane's hardware: D-DOCK-PRIMARY, D-DOCK-PREFERRED, D-DOCK-MULTI and
 D-DOCK-PRESSURE (a uinput relative mouse pushes 16 px, which leaves the
 dock hidden, then past the 100 px threshold, which reveals it through the
-compositor's barrier).
+compositor's barrier). Then, with the dock off, D-TOPLEVEL-DRAG-MONITOR:
+`protocol-probe toplevel-drag --maximized` (build it with `cargo build -p
+tuna-compositor --example protocol-probe`) attaches its maximized window to a
+drag by the uinput mouse. Moved to the other output near the top, the window is
+maximized there; 100 px further down it floats at 480x320, and it stays there
+when dropped.
 
 `scripts/tuna-gtk-shell-proof --dock-only --artifacts DIR` runs Tuna's
 built-in Dash to Dock gates (`scripts/lib/tuna-dock-proof.sh`,
