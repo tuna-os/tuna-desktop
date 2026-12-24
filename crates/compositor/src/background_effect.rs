@@ -108,7 +108,7 @@ impl BlurStyle {
     /// blur. `None` when a copy cannot show it: brighter than the
     /// wallpaper, or with effects only the live blur's composite draws.
     pub(crate) fn still_look(&self, scale: f64) -> Option<StillLook> {
-        (self.brightness <= 1.0 && self.effects.is_neutral()).then(|| StillLook {
+        (self.brightness <= 1.0 && self.effects.is_neutral()).then_some(StillLook {
             sigma: (self.radius / 2.0 * scale) as f32,
             brightness: self.brightness,
         })
