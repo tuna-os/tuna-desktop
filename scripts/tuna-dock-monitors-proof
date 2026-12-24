@@ -37,14 +37,21 @@ With the dock off again, on the same two outputs:
                     with org.gnome.mutter edge-tiling off, the same window
                     shaken loose on its output is maximized again as the
                     pointer enters the other one near the top, and stays so
-                    when dropped
+                    when dropped; so is one tiled with Super+Left and then
+                    shaken loose
   D-WM-KEYS-MONITOR
                     GNOME's Super+Shift+arrows (move-to-monitor-*), from a
                     uinput keyboard, move a focused GTK window to the other
                     output, wholly inside it and at its size, and back; the
                     directions without a neighbouring output leave it where
                     it is (for outputs side by side: up, down and one of
-                    left and right, so up and down never move here)
+                    left and right; up and down moving a window is
+                    D-WM-KEYS-MONITOR-STACKED's)
+  D-WM-KEYS-MONITOR-STACKED
+                    the same with B put directly below A (ApplyMonitorsConfig,
+                    temporary, on the private session bus): Super+Shift+Down
+                    and Up move the window, the other arrows with no output
+                    that way do not; side by side again afterwards
 
 Writes DIR/assertions.txt ("<ID> pass|fail <detail>"), DIR/state-*.json at
 each gate and the compositor and shell log. Needs what the hotplug lane
@@ -328,7 +335,7 @@ def run(out):
             wait_for(f"the compositor to hear edge-tiling {enabled}",
                      lambda: state().get("multitasking", {}).get("edge_tiling") is enabled)
 
-        def toplevel_drag_gate(remaximize=False):
+        def toplevel_drag_gate(remaximize=False, tiled=False):
             # No dock, and A and B alone, whatever an earlier gate left.
             for key in ("enabled", "multi-monitor", "autohide", "require-pressure-to-show"):
                 gset(key, "false")
@@ -361,6 +368,9 @@ def run(out):
                 wait_for(what, there, 60)
 
             name = "toplevel-drag-remaximize" if remaximize else "toplevel-drag"
+            if tiled:
+                name += "-tiled"
+            layout = "Tiled(Left)" if tiled else "Maximized"
             probe_log = out / f"{name}-probe.log"
             if remaximize:
                 edge_tiling(False)
@@ -391,16 +401,22 @@ def run(out):
                 source = next((n for n in outs if inside(filled, outs[n])), None)
                 if source is None:
                     raise RuntimeError(f"the maximized window {filled} is on neither output: {outs}")
+                if tiled:
+                    send("chord KEY_LEFTMETA KEY_LEFT")
+                    wait_for(f"Super+Left to tile the window on {source}", lambda: window().get("layout") == layout
+                             and window()["rect"][2] < outs[source][2]
+                             and window().get("buffer_rect") == window()["rect"], 10)
+                    filled = window()["rect"]
                 target = B if source == A else A
                 src, dst = outs[source], outs[target]
                 # Pressed near the edge the two outputs share.
                 rightwards = dst[0] > src[0]
-                press = (src[0] + src[2] - 150 if rightwards else src[0] + 150, filled[1] + 20)
+                press = (filled[0] + filled[2] - 150 if rightwards else filled[0] + 150, filled[1] + 20)
                 landing = dst[0] + 200 if rightwards else dst[0] + dst[2] - 200
-                steer("the pointer on the maximized window", *press)
+                steer(f"the pointer on the {layout} window", *press)
                 send("press")
                 probe_says("dragging")
-                if window().get("layout") != "Maximized" or window()["rect"] != filled:
+                if window().get("layout") != layout or window()["rect"] != filled:
                     raise RuntimeError(f"the press alone changed the window: {window()}")
                 if remaximize:
                     # Down on its own output, which shakes it loose, and
@@ -429,7 +445,8 @@ def run(out):
                     if window().get("layout") != "Maximized" or window()["rect"] != held:
                         raise RuntimeError(f"dropped maximized at {held}, the window went to {window()}")
                     leaves()
-                    return (f"with edge-tiling off, shaken loose on {source} and taken near the top of {target}, "
+                    return (f"with edge-tiling off, {layout} and shaken loose on {source}, then taken near the top "
+                            f"of {target}, "
                             f"the window is maximized again at {held} and stays when dropped")
                 steer("the pointer 100 px further down", landing, press[1] + 100)
                 wait_for(f"the window floating at 480x320 on {target}", lambda: window().get("layout") == "Floating"
@@ -459,15 +476,19 @@ def run(out):
                     if remaximize:
                         edge_tiling(True)
         gate("D-TOPLEVEL-DRAG-MONITOR", toplevel_drag_gate)
-        gate("D-TOPLEVEL-DRAG-REMAXIMIZE", lambda: toplevel_drag_gate(remaximize=True))
+        gate("D-TOPLEVEL-DRAG-REMAXIMIZE", lambda: "; ".join(
+            toplevel_drag_gate(remaximize=True, tiled=tiled) for tiled in (False, True)))
 
-        def monitor_keys_gate():
+        def monitor_keys(name):
+            """Move a fresh GTK window between A and B with GNOME's keys, in
+            whatever arrangement they are in: (detail, the keys that moved it).
+            `name` names the client, its log and the snapshots."""
             wait_for(f"{A} and {B} alone, without a dock", lambda: set(outputs()) == {A, B}
                      and not layers(DASH) and not layers(EDGE), 30)
             if state().get("overview_open"):
                 send("key KEY_ESC")
                 wait_for("the overview closed", lambda: state().get("overview_open") is False)
-            app_id = hotplug.APP_PREFIX + "monitor-keys"
+            app_id = hotplug.APP_PREFIX + name
 
             def window():
                 return next((w for w in state().get("windows", []) if w.get("app_id") == app_id), {})
@@ -488,8 +509,8 @@ def run(out):
             def press(key):
                 send(f"chord KEY_LEFTMETA KEY_LEFTSHIFT {key}")
 
-            client = launch([sys.executable, str(ROOT / "scripts/tuna-hotplug-stress"), "--client", "monitor-keys"],
-                            "monitor-keys-client", env | {"WAYLAND_DISPLAY": SOCKET, "GDK_BACKEND": "wayland"})
+            client = launch([sys.executable, str(ROOT / "scripts/tuna-hotplug-stress"), "--client", name],
+                            f"{name}-client", env | {"WAYLAND_DISPLAY": SOCKET, "GDK_BACKEND": "wayland"})
             try:
                 wait_for("the focused client window", lambda: window()
                          and state().get("focused") == window()["id"], 30)
@@ -501,7 +522,7 @@ def run(out):
                     raise RuntimeError(f"expected a floating window on one output: {window()}, {outs}")
                 target = B if source == A else A
                 keys = ("KEY_LEFT", "KEY_RIGHT", "KEY_UP", "KEY_DOWN")
-                moves = []
+                moves, moved_by = [], []
                 for here, there in ((source, target), (target, source)):
                     toward = [k for k in keys if neighbour(outs[here], outs[there], k)]
                     if len(toward) != 1:
@@ -522,11 +543,12 @@ def run(out):
                     after = window()["rect"]
                     if not inside(after, outs[there]) or after[2:] != before[2:]:
                         raise RuntimeError(f"moved from {before} on {here} to {after}, not onto {there} at its size")
-                    snapshot(f"monitor-keys-{there}")
+                    snapshot(f"{name}-{there}")
+                    moved_by.append(toward[0])
                     moves.append(f"Super+Shift+{toward[0][4:].title()} takes it from {before} on {here} "
                                  f"to {after} on {there}")
                 return (f"{'; '.join(moves)}; on each output the three other arrows, with no output that way, "
-                        "leave the window where it is")
+                        "leave the window where it is"), moved_by
             finally:
                 if client.poll() is None:
                     os.killpg(client.pid, 15)
@@ -534,7 +556,57 @@ def run(out):
                         client.wait(timeout=5)
                     except subprocess.TimeoutExpired:
                         os.killpg(client.pid, 9)
-        gate("D-WM-KEYS-MONITOR", monitor_keys_gate)
+        gate("D-WM-KEYS-MONITOR", lambda: monitor_keys("monitor-keys")[0])
+
+        def stacked_monitor_keys_gate():
+            from gi.repository import Gio, GLib
+            wait_for("DisplayConfig on the session bus",
+                     lambda: log_has(0, "serving org.gnome.Mutter.DisplayConfig"), 30)
+            wait_for(f"{A} and {B} alone", lambda: set(outputs()) == {A, B}, 30)
+            dbus = Gio.DBusConnection.new_for_address_sync(
+                env["DBUS_SESSION_BUS_ADDRESS"],
+                Gio.DBusConnectionFlags.AUTHENTICATION_CLIENT | Gio.DBusConnectionFlags.MESSAGE_BUS_CONNECTION,
+                None, None)
+
+            def display_call(method, args=None, reply=None):
+                return dbus.call_sync("org.gnome.Mutter.DisplayConfig", "/org/gnome/Mutter/DisplayConfig",
+                                      "org.gnome.Mutter.DisplayConfig", method, args,
+                                      GLib.VariantType.new(reply) if reply else None,
+                                      Gio.DBusCallFlags.NONE, 10000, None)
+
+            def current_state():
+                return display_call("GetCurrentState", None,
+                                    "(ua((ssss)a(siiddada{sv})a{sv})a(iiduba(ssss)a{sv})a{sv})").unpack()
+
+            def apply(logical):
+                """ApplyMonitorsConfig method 1 (temporary):
+                [(x, y, scale, transform, primary, connector)]."""
+                serial, monitors, _logical, _props = current_state()
+                modes = {spec[0]: next(m[0] for m in listed if m[6].get("is-current"))
+                         for spec, listed, _ in monitors}
+                config = [(x, y, scale, transform, primary, [(connector, modes[connector], {})])
+                          for x, y, scale, transform, primary, connector in logical]
+                display_call("ApplyMonitorsConfig",
+                             GLib.Variant("(uua(iiduba(ssa{sv}))a{sv})", (serial, 1, config, {})))
+
+            _serial, monitors, logical, _props = current_state()
+            side_by_side = [(x, y, scale, transform, primary, specs[0][0])
+                            for x, y, scale, transform, primary, specs, _ in logical]
+            # At scale 1, A's logical height is its mode's height.
+            height = next(m[2] for spec, listed, _ in monitors if spec[0] == A
+                          for m in listed if m[6].get("is-current"))
+            try:
+                apply([(0, 0, 1.0, 0, True, A), (0, height, 1.0, 0, False, B)])
+                wait_for(f"{B} directly below {A}", lambda: outputs().get(A, [])[:2] == [0, 0]
+                         and outputs().get(A, [])[3:] == [height] and outputs().get(B, [])[:2] == [0, height], 20)
+                detail, moved_by = monitor_keys("monitor-keys-stacked")
+                if sorted(moved_by) != ["KEY_DOWN", "KEY_UP"]:
+                    raise RuntimeError(f"expected Down and Up to move the window between stacked outputs, "
+                                       f"it was {moved_by}")
+                return f"{B} below {A}: {detail}"
+            finally:
+                apply(side_by_side)
+        gate("D-WM-KEYS-MONITOR-STACKED", stacked_monitor_keys_gate)
         alive = compositor.poll() is None and "panicked" not in log_path.read_text(errors="replace")
         assertions["D-DOCK-LIVE"] = [alive, "the compositor and shell stayed up" if alive else "the compositor exited or panicked"]
     except Exception as error:  # noqa: BLE001

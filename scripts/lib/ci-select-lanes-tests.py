@@ -137,6 +137,10 @@ class Selection(unittest.TestCase):
                      "scripts/lib/tuna-close-dialog-compare",
                      "tests/gnome-reference/keyring-prompt.js",
                      "scripts/lib/tuna-keyring-prompt-compare",
+                     "tests/gnome-reference/settings-scenes.js",
+                     "tests/gnome-reference/settings-fixtures.py",
+                     "scripts/tuna-settings-scenes-reference",
+                     "scripts/lib/tuna-settings-scenes-reference-tests.py",
                      "scripts/tuna-parity-capture",
                      "scripts/lib/tuna-parity-close-dialog.sh"):
             for run in (0, 4):
@@ -460,6 +464,7 @@ class Selection(unittest.TestCase):
         self.assertEqual(pr("scripts/lib/vm_usb_protection.py"), ["arch-package", "marlin-vm"])
         self.assertEqual(pr("scripts/lib/vm_removable_media.py"), ["arch-package", "marlin-vm"])
         self.assertEqual(pr("scripts/lib/vm_mount_handler.py"), ["arch-package", "marlin-vm"])
+        self.assertEqual(pr("scripts/lib/vm_encrypted_media.py"), ["arch-package", "marlin-vm"])
         self.assertEqual(pr("scripts/lib/vm_lock_fprint.py"), ["arch-package", "marlin-vm"])
         self.assertEqual(pr("scripts/lib/vm_lock_smartcard.py"), ["arch-package", "marlin-vm"])
         self.assertEqual(pr("scripts/lib/vm_lock_keyring.py"), ["arch-package", "marlin-vm"])

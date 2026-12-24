@@ -13,6 +13,9 @@
 #   overview      the overview open: GNOME's see-through bar, the dash
 #   near          a maximized window reaches the bar
 #   on-again      the window is gone
+#   overview-style-light  the overview open, style-components 0
+#   overview-style-dark   the overview open, style-components 1
+#   overview-style-off    the overview open, the component override off
 #   datemenu      the date menu open (a popup of the bar's layer surface)
 #   banner        a notification's banner showing
 #   banner-off    the banner still showing, blur-notifications false
@@ -172,6 +175,20 @@ kill "$client"
 wait_for ".windows | length == 0"
 wait_for "$PANEL | .blur_region != null and .blur_source == \"static\"" "on-again: the bar's blur is back, static"
 capture on-again
+# Blur my Shell's overview component styles: the search entry light, dark,
+# then GNOME's own with the override off. The pointer stays off the entry.
+BMS_OVERVIEW=org.tuna.shell.blur-my-shell.overview
+STYLED="($DASH | .blur_region != null) and ([.layers[] | select(.namespace == \"tuna-shell-overview\")] | length == 1)"
+xdotool mousemove --window "$wid" 20 600
+gsettings set "$BMS_OVERVIEW" style-components 0
+overview overview-style-light "$STYLED"
+gsettings set "$BMS_OVERVIEW" style-components 1
+overview overview-style-dark "$STYLED"
+gsettings set "$BMS_OVERVIEW" override-overview-component-style false
+overview overview-style-off "$STYLED"
+gsettings reset "$BMS_OVERVIEW" style-components
+gsettings reset "$BMS_OVERVIEW" override-overview-component-style
+wait_for "$PANEL | .blur_region != null" "overview-style: the bar is blurred again"
 # The date menu: clicking the clock opens a popover, an xdg popup of the
 # bar's layer surface; it commits its own blur region.
 POPUPS='[.layers[].popups[]?]'

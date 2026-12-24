@@ -172,6 +172,7 @@ class Run(unittest.TestCase):
         with tempfile.TemporaryDirectory() as out, \
                 mock.patch('vm_removable_media.run', lambda lane: ['ask: never mounted']), \
                 mock.patch('vm_mount_handler.run', lambda lane: ['busy: no dialog']), \
+                mock.patch('vm_encrypted_media.run', lambda lane: ['unlock: no dialog']), \
                 mock.patch.multiple(
                     app.Lane,
                     app=lambda lane, action, *args, **kwargs: {},
@@ -200,19 +201,20 @@ class Run(unittest.TestCase):
             app.run(guest, lambda: guest, out, lambda gate, ok, desc: recorded.append((gate, ok, desc)), 'unused')
         self.assertEqual([gate for gate, _, _ in recorded], list(app.GATES))
         self.assertIn(('V-INTROSPECT-X11', False, 'no X11 window'), recorded)
-        self.assertEqual(recorded[-17], ('V-PICKER-FLATPAK', False, 'OpenFile accept: no grant'))
-        self.assertEqual(recorded[-16], ('V-PICKER-TEARDOWN', False, 'x11 caller-exit: unmeasured'))
-        self.assertEqual(recorded[-15], ('V-CAPTURE-LOCK', False, 'lock-revokes: failed'))
-        self.assertEqual(recorded[-14], ('V-REMOTE-LOCK', False, 'stays-revoked: failed'))
-        self.assertEqual(recorded[-13][0:2], ('V-GLOBAL-SHORTCUTS', True))
-        self.assertEqual(recorded[-12], ('V-SWITCH-MONITOR', False, 'Mirror never applied'))
-        self.assertEqual(recorded[-11][0:2], ('V-SCALE-MIXED', True))
-        self.assertEqual(recorded[-10], ('V-BACKGROUND-OUTPUTS', False, 'spanned: repeated'))
-        self.assertEqual(recorded[-9], ('V-BACKGROUND-STOCK', False, 'light: magenta'))
-        self.assertEqual(recorded[-8], ('V-PICKER-OUTPUTS', False, 'x11: dialog off its output'))
-        self.assertEqual(recorded[-7], ('V-WORKSPACES-SETTINGS', False, 'window not migrated'))
-        self.assertEqual(recorded[-6], ('V-REMOVABLE-MEDIA', False, 'ask: never mounted'))
-        self.assertEqual(recorded[-5], ('V-MOUNT-HANDLER', False, 'busy: no dialog'))
+        self.assertEqual(recorded[-18], ('V-PICKER-FLATPAK', False, 'OpenFile accept: no grant'))
+        self.assertEqual(recorded[-17], ('V-PICKER-TEARDOWN', False, 'x11 caller-exit: unmeasured'))
+        self.assertEqual(recorded[-16], ('V-CAPTURE-LOCK', False, 'lock-revokes: failed'))
+        self.assertEqual(recorded[-15], ('V-REMOTE-LOCK', False, 'stays-revoked: failed'))
+        self.assertEqual(recorded[-14][0:2], ('V-GLOBAL-SHORTCUTS', True))
+        self.assertEqual(recorded[-13], ('V-SWITCH-MONITOR', False, 'Mirror never applied'))
+        self.assertEqual(recorded[-12][0:2], ('V-SCALE-MIXED', True))
+        self.assertEqual(recorded[-11], ('V-BACKGROUND-OUTPUTS', False, 'spanned: repeated'))
+        self.assertEqual(recorded[-10], ('V-BACKGROUND-STOCK', False, 'light: magenta'))
+        self.assertEqual(recorded[-9], ('V-PICKER-OUTPUTS', False, 'x11: dialog off its output'))
+        self.assertEqual(recorded[-8], ('V-WORKSPACES-SETTINGS', False, 'window not migrated'))
+        self.assertEqual(recorded[-7], ('V-REMOVABLE-MEDIA', False, 'ask: never mounted'))
+        self.assertEqual(recorded[-6], ('V-MOUNT-HANDLER', False, 'busy: no dialog'))
+        self.assertEqual(recorded[-5], ('V-ENCRYPTED-MEDIA', False, 'unlock: no dialog'))
         self.assertEqual(recorded[-4], ('V-IME', False, 'compose: no preedit'))
         self.assertEqual(recorded[-3], ('V-SHORTCUT-INHIBIT', False, 'deny: granted'))
         self.assertEqual(recorded[-2], ('V-VIEWPORTER', False, 'wrong pixel'))

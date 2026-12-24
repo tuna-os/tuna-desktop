@@ -521,6 +521,10 @@ OWNED = [
     ("tests/gnome-reference/ibus-client.py", ["desktop-proofs"]),
     # What it measured: G-IME-CANDIDATES lays the popup's rows out like it.
     ("tests/gnome-reference/ibus-candidates-reference.json", ["desktop-proofs", "gtk-shell"]),
+    ("tests/gnome-reference/settings-scenes.js", ["desktop-proofs"]),
+    ("tests/gnome-reference/settings-fixtures.py", ["desktop-proofs"]),
+    ("scripts/tuna-settings-scenes-reference", ["desktop-proofs"]),
+    ("scripts/lib/tuna-settings-scenes-reference-tests.py", ["desktop-proofs"]),
     ("tests/gnome-reference/close-dialog.js", ["desktop-proofs"]),
     # What it measured: G-CLOSE-DIALOG compares the dialog's sizes with it.
     ("tests/gnome-reference/close-dialog-reference.json", ["desktop-proofs", "gtk-shell"]),
@@ -988,6 +992,7 @@ OWNED = [
     ("scripts/lib/vm_app_integration.py", ["marlin-vm"]),
     ("scripts/lib/vm_removable_media.py", ["marlin-vm"]),
     ("scripts/lib/vm_mount_handler.py", ["marlin-vm"]),
+    ("scripts/lib/vm_encrypted_media.py", ["marlin-vm"]),
     ("scripts/lib/vm_desktop_gates.py", ["marlin-vm"]),
     ("scripts/lib/vm_wm_gates.py", ["marlin-vm"]),
     ("scripts/lib/vm_shell_gates.py", ["marlin-vm"]),
