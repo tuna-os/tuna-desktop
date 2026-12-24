@@ -63,6 +63,25 @@ release target and settled state, and the release duration within 1 ms.
 and also compares the workspace strip's offset, within 1 px. Both compare
 positions and timing from synthetic events, not pixels or a physical touchpad.
 
+## Runa against the GTK shell
+
+Runa, the proof of concept on Rune ([ADR 0018](../adr/0018-rune-ui-framework-evaluation.md#the-runa-tuna-branch)),
+is on the branch `claude/upbeat-dirac-m6jn8d`. The `runa` workflow
+(`.github/workflows/runa.yml`) is on `main` and checks that branch out. It
+runs Runa's format check, clippy and tests, then compares its pixels with the
+GTK shell's and fails when an element is further off than the branch allows.
+The pairs are in the `runa-parity` artifact for 7 days. No pull request runs it:
+
+```sh
+gh workflow run runa.yml --ref main
+gh workflow run runa.yml --ref main -f prove_limits=true
+```
+
+The second sets every limit to 0 in the runner's checkout and must end red,
+which shows that an exceeded limit fails the run. `-f ref=<branch or commit>`
+tests something else than the branch's head. Pushes to the branch that touch
+Runa or the crates it shares start it too, once the branch has merged `main`.
+
 ## Rounded background blur parity
 
 The `blur-parity` lane runs `scripts/tuna-blur-parity --candidate DIR`

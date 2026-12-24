@@ -1,0 +1,147 @@
+name: Runa
+# Runa Tuna's checks and its pixel comparison with the GTK shell (#2566). Runa is a proof of concept
+# on a branch of its own, claude/upbeat-dirac-m6jn8d. Only this file is on main, and it checks that
+# branch out: GitHub starts by hand only workflows that are on main.
+#
+#   gh workflow run runa.yml --ref main
+#   gh workflow run runa.yml --ref main -f prove_limits=true   # must end red
+#
+# The push trigger works once that branch has merged main, and with it this file.
+on:
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: Branch or commit to test
+        required: false
+        type: string
+        default: claude/upbeat-dirac-m6jn8d
+      prove_limits:
+        description: Set every parity limit to 0, to show that the comparison fails
+        required: false
+        type: boolean
+        default: false
+  push:
+    branches: [claude/upbeat-dirac-m6jn8d]
+    paths:
+      - 'runa/**'
+      - 'crates/shell-host/**'
+      - 'crates/shell-control*/**'
+      - 'crates/background/**'
+      - '.github/workflows/runa.yml'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: runa-${{ inputs.ref || github.ref_name }}-${{ inputs.prove_limits || false }}
+  cancel-in-progress: true
+
+jobs:
+  runa:
+    # 26.04 packages the Adwaita Sans font, which 24.04 does not.
+    runs-on: ubuntu-26.04
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          ref: ${{ inputs.ref || github.sha }}
+          persist-credentials: false
+      - run: test -x runa/parity || { echo "::error::The tested ref has no runa/parity. Pass the Runa branch as the ref input."; exit 1; }
+      - uses: dtolnay/rust-toolchain@v1
+        with:
+          toolchain: stable
+      - name: Identify native cache platform
+        id: cache-platform
+        run: |
+          . /etc/os-release
+          echo "distro=$ID-$VERSION_ID" >> "$GITHUB_OUTPUT"
+      # ci.yml's drm-smoke cache, restored only.
+      - uses: Swatinem/rust-cache@v2.9.3
+        with:
+          shared-key: rust-stable-${{ steps.cache-platform.outputs.distro }}
+          save-if: "false"
+      # Rune's build, under a key only this workflow uses.
+      - uses: actions/cache/restore@v6.1.0
+        id: rune-cache
+        with:
+          path: |
+            runa/.deps
+            runa/target
+            ~/.cargo/git
+          key: runa-rune-${{ steps.cache-platform.outputs.distro }}-${{ hashFiles('runa/Cargo.toml', 'runa/Cargo.lock', 'runa/rust-toolchain.toml') }}
+          restore-keys: runa-rune-${{ steps.cache-platform.outputs.distro }}-
+      # The last three lines are what runa/parity runs: its sessions, the apps in the dash and the
+      # search, and Mesa's software Vulkan, which draws Runa.
+      - name: Install build and parity dependencies
+        run: |
+          scripts/ci-apt-get update
+          scripts/ci-apt-get install -y --no-install-recommends \
+            libseat-dev libinput-dev libudev-dev libgbm-dev libdrm-dev libxkbcommon-dev libxkbcommon-x11-dev pkg-config libglib2.0-dev libgtk-4-dev libfontconfig1-dev libpipewire-0.3-dev libadwaita-1-dev libgweather-4-dev libpam0g-dev meson ninja-build libwayland-dev wayland-protocols \
+            xvfb xdotool scrot xwayland dbus dbus-daemon dbus-x11 libglib2.0-bin at-spi2-core python3-gi gir1.2-gtk-4.0 gir1.2-adw-1 gir1.2-atspi-2.0 python3-pil \
+            nautilus gnome-text-editor gnome-calculator adwaita-icon-theme fonts-adwaita-sans librsvg2-common gsettings-desktop-schemas gnome-settings-daemon-common \
+            mesa-vulkan-drivers libegl1 libgl1-mesa-dri libgbm1
+      - uses: $/.github/actions/ci-tool
+        id: layer-shell
+        with:
+          tool: gtk4-layer-shell
+          version: 948622589fbfc8cb6bf1f436ba06592d5802e255
+      # From here each check needs only its own build, so one failure does not hide another. Any of
+      # them still fails the job.
+      - name: Build the compositor and the GTK shell
+        id: desktop
+        run: cargo build --locked -p tuna-compositor -p tuna-shell-gtk
+      - name: Fetch Rune and Runa's toolchain
+        id: setup
+        if: ${{ !cancelled() && steps.layer-shell.outcome == 'success' }}
+        working-directory: runa
+        run: |
+          rustup show active-toolchain || rustup toolchain install
+          ./setup
+      - name: Format
+        if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
+        working-directory: runa
+        run: cargo fmt --check
+      - name: Clippy
+        if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
+        working-directory: runa
+        run: cargo clippy --locked --all-targets -- -D warnings
+      - name: Test
+        if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
+        working-directory: runa
+        run: cargo test --locked
+      - name: Build Runa
+        id: build
+        if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
+        working-directory: runa
+        run: cargo build --locked
+      # Before the comparison, so that an exceeded limit does not lose it. Only runs on main save,
+      # as for the other caches.
+      - uses: actions/cache/save@v6.1.0
+        if: ${{ !cancelled() && steps.build.outcome == 'success' && steps.rune-cache.outputs.cache-hit != 'true' && github.ref == 'refs/heads/main' }}
+        with:
+          path: |
+            runa/.deps
+            runa/target
+            ~/.cargo/git
+          key: ${{ steps.rune-cache.outputs.cache-primary-key }}
+      # Only in this runner's checkout. Real differences between the shells then exceed the limits.
+      - name: Set every parity limit to 0
+        id: limits
+        if: ${{ !cancelled() && inputs.prove_limits }}
+        run: |
+          awk 'BEGIN { FS = OFS = "\t" } NF && !/^#/ { $NF = "0" } { print }' runa/parity.tsv > "$RUNNER_TEMP/parity.tsv"
+          cp "$RUNNER_TEMP/parity.tsv" runa/parity.tsv
+          git diff --stat -- runa/parity.tsv
+      - name: Compare with the GTK shell
+        id: parity
+        if: ${{ !cancelled() && steps.desktop.outcome == 'success' && steps.build.outcome == 'success' && steps.limits.outcome != 'failure' }}
+        timeout-minutes: 15
+        run: /usr/bin/python3 runa/parity target/debug runa/target/debug/runa-tuna --out target/runa-parity --check
+      - uses: actions/upload-artifact@v7.0.2
+        if: ${{ !cancelled() && steps.parity.outcome != 'skipped' }}
+        with:
+          name: runa-parity
+          path: |
+            target/runa-parity
+            !target/runa-parity/bin/**
+          retention-days: 7
