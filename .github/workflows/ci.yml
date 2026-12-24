@@ -2034,6 +2034,27 @@ jobs:
             cat "$RUNNER_TEMP/clouddrive/provider.log" || true
             exit 1
           fi
+      # ListRecent (#2940), on the same stand-ins, and the reading of the
+      # privacy setting. Appends to the assertions of the steps above.
+      - name: Verify the cloud drive recent files
+        if: ${{ !cancelled() && steps.desktop-deps.outcome == 'success' }}
+        env:
+          CARGO_TARGET_DIR: ${{ github.workspace }}/target/ci-grid/fixed
+        run: |
+          mkdir -p "$RUNNER_TEMP/clouddrive"
+          if cargo test --locked -p tuna-clouddrive --test recent > "$RUNNER_TEMP/clouddrive/recent.log" 2>&1 \
+            && grep -q '^test result: ok. 6 passed' "$RUNNER_TEMP/clouddrive/recent.log" \
+            && cargo test --locked -p tuna-clouddrive --lib -- --exact \
+              service::recent::tests::only_a_clear_yes_lets_recent_files_be_listed \
+              > "$RUNNER_TEMP/clouddrive/privacy.log" 2>&1 \
+            && grep -q '^test result: ok. 1 passed' "$RUNNER_TEMP/clouddrive/privacy.log"; then
+            cat "$RUNNER_TEMP/clouddrive/recent.log" "$RUNNER_TEMP/clouddrive/privacy.log"
+            printf '%s\n' 'G-CLOUDDRIVE-RECENT pass ListRecent returns the files modified last on a WebDAV test server shaped like Nextcloud, newest first and capped per drive, and sends nothing for a drive whose account has Files switched off or while remember-recent-files is not on' >> "$RUNNER_TEMP/clouddrive/assertions.txt"
+          else
+            cat "$RUNNER_TEMP/clouddrive/recent.log"
+            cat "$RUNNER_TEMP/clouddrive/privacy.log" || true
+            exit 1
+          fi
       - uses: actions/upload-artifact@v7.0.2
         if: always()
         with:
