@@ -11,6 +11,10 @@
 #                    the menu lists the pause item and the folders as they
 #                    are now, and Open <name> gives the folder's URI to
 #                    the handler for folders and closes the panel
+#   G-QS-CLOUD-DRIVES-REASON  a pause the service made by itself unchecks the
+#                    tile, which names a metered connection or power saver
+#                    and follows a change of the reason alone; a click sends
+#                    one SetPaused false and the tile checks again
 #   G-QS-CLOUD-DRIVES-ABSENT  no tile without the service, while it lists
 #                    no folder, and after it leaves the bus
 #   G-CLOUD-DRIVES-NOTIFY  a conflict below a drive's folder shows a banner
@@ -55,6 +59,13 @@ cd_set() {
     gdbus call --session --dest org.tuna.CloudDrive --object-path /org/tuna/CloudDrive \
         --method org.tuna.Proof.Fixture.Set "$2" "$3" "$4" >/dev/null ||
         fail "$1" "could not set the cloud drive stand-in to $2"
+}
+
+# cd_reason GATE REASON: change only the stand-in's pause reason.
+cd_reason() {
+    gdbus call --session --dest org.tuna.CloudDrive --object-path /org/tuna/CloudDrive \
+        --method org.tuna.Proof.Fixture.SetPauseReason "$2" >/dev/null ||
+        fail "$1" "could not set the cloud drive stand-in's pause reason to $2"
 }
 
 # The tile showing with checked state $1 and subtitle $2.
@@ -272,6 +283,34 @@ cloud_drives_gates() {
     ak_until cloud-panel-closed "$(ak_absent "Dark Style")" ||
         fail G-QS-CLOUD-DRIVES "quick settings stayed open after opening the folder"
     pass G-QS-CLOUD-DRIVES "(emulated service) the tile says Up to date, Syncing 3 files and Sync error as the service does; real clicks send SetPaused true then false from tuna-shell-gtk and the tile unchecks with Paused and checks again; the menu lists Pause Syncing and the current folder, and Open gives its escaped URI to the folder handler and closes the panel"
+
+    # G-QS-CLOUD-DRIVES-REASON, the reason before the status as the service
+    # sends them.
+    ak_open_qs cloud-reason-open G-QS-CLOUD-DRIVES-REASON
+    : >"$CD_LOG"
+    cd_reason G-QS-CLOUD-DRIVES-REASON metered
+    cd_set G-QS-CLOUD-DRIVES-REASON paused 3 "[('Proof Drive', '$cd_root')]"
+    ak_until cloud-metered "$(cd_tile false "Metered")" ||
+        fail G-QS-CLOUD-DRIVES-REASON "the tile is not unchecked with 'Metered'"
+    ak_frame cloud-08-metered
+    # The state stays paused, so only PauseReasonChanged is sent.
+    cd_reason G-QS-CLOUD-DRIVES-REASON power-saver
+    ak_until cloud-power-saver "$(cd_tile false "Power saver")" ||
+        fail G-QS-CLOUD-DRIVES-REASON "the tile is not unchecked with 'Power saver'"
+    ak_frame cloud-09-power-saver
+    ak_click cloud-click-override "Cloud Drives" ||
+        fail G-QS-CLOUD-DRIVES-REASON "could not find the Cloud Drives tile"
+    cd_called G-QS-CLOUD-DRIVES-REASON "SetPaused \(false,\)"
+    ak_until cloud-overridden "$(cd_tile true "Syncing 3 files") and (any(.[]; .role == \"label\" and .showing and (.name == \"Paused\" or .name == \"Metered\" or .name == \"Power saver\")) | not)" ||
+        fail G-QS-CLOUD-DRIVES-REASON "the tile is not checked again without a pause subtitle after the click"
+    [ "$(grep -c " call SetPaused " "$CD_LOG")" = 1 ] ||
+        fail G-QS-CLOUD-DRIVES-REASON "one click did not make exactly one SetPaused call"
+    # As the next gate expects it: an error, and quick settings closed.
+    cd_set G-QS-CLOUD-DRIVES-REASON error 1 "[('Proof Drive', '$cd_root')]"
+    xdotool key Escape
+    ak_until cloud-reason-closed "$(ak_absent "Dark Style")" ||
+        fail G-QS-CLOUD-DRIVES-REASON "quick settings stayed open after Escape"
+    pass G-QS-CLOUD-DRIVES-REASON "(emulated service) an automatic pause unchecks the tile, which says Metered, then Power saver when only the reason changes; a real click sends one SetPaused false from tuna-shell-gtk and the tile checks again"
 
     # G-QS-CLOUD-DRIVES-ABSENT, after the service leaves.
     ak_open_qs cloud-reopened G-QS-CLOUD-DRIVES-ABSENT

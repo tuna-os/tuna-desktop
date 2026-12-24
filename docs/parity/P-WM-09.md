@@ -17,6 +17,7 @@
 - cargo:workspace_targets_resolve_like_mutter
 - cargo:gnome_51_defaults_without_the_schema
 - proof:G-FOCUS-SLOPPY
+- proof:G-FOCUS-STICKY
 - proof:G-FOCUS-AUTORAISE
 - proof:G-FOCUS-MOUSE
 - proof:G-FOCUS-RAISE-ON-CLICK
@@ -39,6 +40,8 @@
 - cargo:actual_gio_watch_delivers_live_focus_mode_changes_on_the_owned_context
 - proof:G-WM-KEYS-PARITY
 - proof:G-WM-KEYS-NUMBERED
+- proof:G-WM-KEYS-NUMBERED-ALL
+- proof:V-WM-KEYS
 - cargo:toggle_sticky_twice_ends_on_the_workspace_in_view
 - proof:G-EXT-RESTORE
 - cargo:every_gnome_51_keybinding_is_grabbed_with_gnome_51s_defaults
@@ -59,7 +62,8 @@
 Listed accelerators and the six switch/cycle bindings work (Alt+Space, Alt+F10, Super+End/Home, window cycling, switch-panels and live rebinding are proven in the nested GTK shell);
 G-WM-REBIND also disables `maximize` (the empty list: neither chord maximizes) and resets it (Super+Up maximizes again);
 `switch-to-workspace-2`–`12`, `move-to-workspace-2`–`12`, `toggle-above` and `toggle-on-all-workspaces` are registered (GNOME's empty defaults, bound once the user sets them; cargo:numbered_workspaces_2_to_12_register_unbound_and_resolve_by_index);
-of these `switch-to-workspace-2`, `move-to-workspace-2`, `toggle-above` and `toggle-on-all-workspaces` are bound, driven by real keys and reset in G-WM-KEYS-NUMBERED, their chords doing nothing before and after; `switch-to-workspace-3`–`12` and `move-to-workspace-3`–`12` are unit-tested only;
+of these `switch-to-workspace-2`, `move-to-workspace-2`, `toggle-above` and `toggle-on-all-workspaces` are bound, driven by real keys and reset in G-WM-KEYS-NUMBERED, their chords doing nothing before and after;
+`switch-to-workspace-3`–`12` and `move-to-workspace-3`–`12` are each bound and driven by real keys on 12 fixed workspaces in G-WM-KEYS-NUMBERED-ALL, where with 4 workspaces the keys for the 12th do nothing;
 `panel-main-menu` (legacy) and `set-spew-mark` (debug) are deliberately unsupported, with the reasons in [docs/keybinding-parity.md](../keybinding-parity.md#legacy-and-debug-keys) (cargo:every_unregistered_wm_key_has_a_recorded_compatibility_decision);
 every other key of GNOME 51's `org.gnome.desktop.wm.keybindings` and `org.gnome.mutter.keybindings` is now grabbed with GNOME 51.1's defaults (cargo:every_gnome_51_keybinding_is_grabbed_with_gnome_51s_defaults compares against a dump of GNOME 51.1's session): `show-desktop` (Dakota binds Super+D) and a bound `toggle-fullscreen` are driven by real keys in G-WM-KEYS-PARITY;
 `move-to-monitor-*` (Super+Shift+arrows), `raise`, `lower`, `raise-or-lower`, `maximize-vertically`/`-horizontally`, `move-to-corner-*`/`-side-*`/`-center` and `always-on-top` are unit-tested on the compositor;
@@ -72,10 +76,12 @@ auto-raise after auto-raise-delay only in sloppy/mouse;
 raise-on-click false focuses clicks and client (xdg-activation) activations without raising, grabs raise only when shorter than 8 px, shell activations still raise;
 mouse-button-modifier selects the move/resize/menu modifier (Mod2/Mod3/Mod5 contribute nothing, a deliberate narrowing) and resize-with-right-button swaps resize and menu.
 In the scrollable strip, sloppy and mouse focus scroll the view at most `org.tuna.shell.strip focus-follows-mouse-max-scroll` (P-WM-15), and mouse keeps focus over gaps.
-Pointer-rest and sticky focus are unit-tested only;
-the nested proof drives sloppy, auto-raise, mouse, raise-on-click and modifier changes live.
+G-FOCUS-STICKY proves sticky focus with real input: a window activated by Alt+Tab keeps focus while the pointer moves 20 px on another, which takes focus without being raised once the pointer has travelled 80 px.
+Decision: the 25 ms pointer-rest timing is proven by cargo:pointer_rest_focuses_only_once_the_pointer_stops alone and gets no runtime gate, because a stalled runner would make a pointer that is still moving look rested, and the gate would flake.
+The nested proof drives sloppy, auto-raise, mouse, raise-on-click and modifier changes live.
 On the installed Marlin image, with the VM's own tablet and keyboard over two native GTK windows (`scripts/lib/vm_wm_gates.py`), V-FOCUS-MODES proves that hovering does nothing in click mode, that sloppy focuses without raising and keeps focus over the desktop, that auto-raise waits for its delay, and that mouse focus lets go over the desktop;
 V-FOCUS-CLICK proves raise-on-click off and on, and that `mouse-button-modifier` `<Alt>` moves the window drag from Super to Alt;
 V-FOCUS-X11 proves the same on two XWayland windows, the clicked one also taking the X server's input focus, and that `resize-with-right-button` makes a modifier+right-drag resize the window from its bottom-right corner instead of opening the window menu;
-V-FOCUS-PERSIST proves that the six `org.gnome.desktop.wm.preferences` focus-policy keys keep non-default values over a real restart and that the next session's compositor reports them.
-Still open: pointer-rest and sticky focus beyond unit tests, and `switch-`/`move-to-workspace-3`–`12` beyond unit tests
+V-FOCUS-PERSIST proves that the six `org.gnome.desktop.wm.preferences` focus-policy keys keep non-default values over a real restart and that the next session's compositor reports them;
+V-WM-KEYS proves that six chords do nothing until they are bound, and that `move-to-workspace-3`, `switch-to-workspace-3`, `switch-to-workspace-12`, `toggle-above`, `toggle-on-all-workspaces` and `show-desktop` then act on a GTK window, the last three undone by a second press.
+Still open: a runtime proof with real keys for `move-to-monitor-*` on two outputs, and for `raise`, `lower`, `raise-or-lower`, `always-on-top`, `maximize-vertically`/`-horizontally` and `move-to-corner-*`/`-side-*`/`-center`, which are unit-tested only

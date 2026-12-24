@@ -36,6 +36,7 @@ The proofs that run the compositor and shell in a nested session, how to
 write settings in them, and the stress and fuzzing suites.
 
 - <a id="nested-proofs"></a>[Nested proofs](testing/nested-proofs.md#nested-proofs)
+- <a id="measuring-direct-scanout-on-a-physical-gpu"></a>[Measuring direct scanout on a physical GPU](testing/nested-proofs.md#measuring-direct-scanout-on-a-physical-gpu)
 - <a id="settings-writes-in-proofs"></a>[Settings writes in proofs](testing/nested-proofs.md#settings-writes-in-proofs)
 - <a id="settings-bindings-in-unit-tests"></a>[Settings bindings in unit tests](testing/nested-proofs.md#settings-bindings-in-unit-tests)
 - <a id="shell-state-across-session-transitions"></a>[Shell state across session transitions](testing/nested-proofs.md#shell-state-across-session-transitions)

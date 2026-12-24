@@ -184,19 +184,21 @@ class Run(unittest.TestCase):
                 mock.patch.object(app.Lane, 'run_switch_monitor', lambda lane: ['Mirror never applied']), \
                 mock.patch.object(app.Lane, 'run_scale_mixed', lambda lane: []), \
                 mock.patch.object(app.Lane, 'run_background_outputs', lambda lane: ['spanned: repeated']), \
+                mock.patch.object(app.Lane, 'run_background_stock', lambda lane: ['light: magenta']), \
                 mock.patch.object(app.Lane, 'run_picker_outputs', lambda lane: ['x11: dialog off its output']), \
                 mock.patch('vm_removable_media.run', lambda lane: ['ask: never mounted']), \
                 mock.patch.object(app.Lane, 'run_ime', lambda lane: ['compose: no preedit']), \
                 mock.patch.object(app.Lane, 'run_protocol_clients', lambda lane: ['xdg-dialog: FAIL no dim']):
             app.run(guest, lambda: guest, out, lambda gate, ok, desc: recorded.append((gate, ok, desc)), 'unused')
         self.assertEqual([gate for gate, _, _ in recorded], list(app.GATES))
-        self.assertEqual(recorded[-11], ('V-PICKER-FLATPAK', False, 'OpenFile accept: no grant'))
-        self.assertEqual(recorded[-10], ('V-PICKER-TEARDOWN', False, 'x11 caller-exit: unmeasured'))
-        self.assertEqual(recorded[-9], ('V-CAPTURE-LOCK', False, 'lock-revokes: failed'))
-        self.assertEqual(recorded[-8][0:2], ('V-GLOBAL-SHORTCUTS', True))
-        self.assertEqual(recorded[-7], ('V-SWITCH-MONITOR', False, 'Mirror never applied'))
-        self.assertEqual(recorded[-6][0:2], ('V-SCALE-MIXED', True))
-        self.assertEqual(recorded[-5], ('V-BACKGROUND-OUTPUTS', False, 'spanned: repeated'))
+        self.assertEqual(recorded[-12], ('V-PICKER-FLATPAK', False, 'OpenFile accept: no grant'))
+        self.assertEqual(recorded[-11], ('V-PICKER-TEARDOWN', False, 'x11 caller-exit: unmeasured'))
+        self.assertEqual(recorded[-10], ('V-CAPTURE-LOCK', False, 'lock-revokes: failed'))
+        self.assertEqual(recorded[-9][0:2], ('V-GLOBAL-SHORTCUTS', True))
+        self.assertEqual(recorded[-8], ('V-SWITCH-MONITOR', False, 'Mirror never applied'))
+        self.assertEqual(recorded[-7][0:2], ('V-SCALE-MIXED', True))
+        self.assertEqual(recorded[-6], ('V-BACKGROUND-OUTPUTS', False, 'spanned: repeated'))
+        self.assertEqual(recorded[-5], ('V-BACKGROUND-STOCK', False, 'light: magenta'))
         self.assertEqual(recorded[-4], ('V-PICKER-OUTPUTS', False, 'x11: dialog off its output'))
         self.assertEqual(recorded[-3], ('V-REMOVABLE-MEDIA', False, 'ask: never mounted'))
         self.assertEqual(recorded[-2], ('V-IME', False, 'compose: no preedit'))
@@ -743,6 +745,153 @@ class BackgroundOutputs(unittest.TestCase):
         self.assertEqual(app.steady_colors('day.png', area, points),
                          {(20, 100): (255, 255, 255), (100, 100): (255, 0, 0), (220, 220): (255, 255, 0),
                           (400, 100): app.MAGENTA})
+
+
+class StockGuest(ScaleGuest):
+    """One 1280x800 head whose desktop shows gnome-backgrounds' light or dark
+    picture, by color-scheme, zoomed as Mutter does. Each picture is an 8x8
+    board of plain colours. `fault` breaks one thing."""
+    ORIGINAL = {**BackdropGuest.ORIGINAL, 'color-scheme': 'prefer-light'}
+    SIZE = 4096
+    PAIR = {'light': 'file:///usr/share/backgrounds/gnome/adwaita-l.jxl',
+            'dark': 'file:///usr/share/backgrounds/gnome/adwaita-d.jxl'}
+
+    def __init__(self, fault=None, window=None):
+        super().__init__()
+        self.fault, self.window = fault, window
+        self.settings, self.sampled, self.drawn = dict(self.ORIGINAL), [], {}
+
+    def color(self, role, column, row):
+        """A picture's colour at one of its pixels."""
+        at = (int(column) // 512 + int(row) // 512 * 3) % 8
+        return (10 * at, 60, 150 + 10 * at) if role == 'light' or self.fault == 'alike' else (5 * at, 20, 40)
+
+    def run(self, action, *args, timeout=60):
+        if action == 'gates-appearance':
+            if args[0] == 'set':
+                if self.fault == 'set-fails' and args[2] == 'prefer-dark':
+                    return {'gates_error': 'RuntimeError: no gsettings'}
+                self.settings[args[1]] = args[2]
+            return dict(self.settings)
+        if action == 'gates-stock-background':
+            if self.fault == 'no-package':
+                return {'gates_error': 'RuntimeError: gnome-backgrounds is not installed'}
+            if args == ('find',):
+                return {'packages': {'gnome-backgrounds': '51.0.1-1', 'glycin': '2.2.6-2'}, 'options': 'zoom',
+                        **{role: {'path': uri[7:], 'uri': uri, 'sha256': role * 8, 'size': [self.SIZE, self.SIZE]}
+                           for role, uri in self.PAIR.items()}}
+            verb, role, width, height, corners = args
+            assert verb == 'patches', args
+            self.sampled.append(role)
+            patches = []
+            for corner in corners.split():
+                x, y = map(int, corner.split(','))
+                around = {self.color(role, x + dx, y + dy) for dx in (0, int(width) - 1) for dy in (0, int(height) - 1)}
+                assert 0 <= x <= self.SIZE - int(width) and 0 <= y <= self.SIZE - int(height), corner
+                patches.append([*self.color(role, x, y), 0 if len(around) == 1 else 200])
+            return {'size': [self.SIZE, self.SIZE], 'patches': patches}
+        if action == 'gates-state':
+            windows = [{'id': 1, 'workspace': 0, 'rect': self.window}] if self.window else []
+            return {'fixtures': {}, 'scene': {**self._scene(), 'windows': windows, 'active_workspace': 0,
+                                              'overview_open': self.fault == 'overview'}}
+        return super().run(action, *args, timeout=timeout)
+
+    def shown(self):
+        role = 'dark' if self.settings['color-scheme'] == 'prefer-dark' else 'light'
+        if self.fault == 'light-only':
+            role = 'light'
+        if self.fault == 'swapped':
+            role = {'dark': 'light', 'light': 'dark'}[role]
+        uri = self.settings['picture-uri-dark' if role == 'dark' else 'picture-uri']
+        return role if uri == self.PAIR[role] and self.fault != 'undecoded' else None
+
+    def cmd(self, command, **args):
+        if command != 'screendump':
+            return super().cmd(command, **args)
+        role = self.shown()
+        if role not in self.drawn:
+            width, height = 1280, 800
+            top = 0 if self.fault == 'off-place' else 240
+            rows, data = {}, bytearray(bytes(3 * width * 32))
+            for y in range(32, height):
+                row = (y + top) * self.SIZE / width
+                if row // 512 not in rows:
+                    rows[row // 512] = b''.join(bytes(self.color(role, x * self.SIZE / width, row) if role
+                                                      else app.MAGENTA) for x in range(width))
+                data += rows[row // 512]
+            self.drawn[role] = f'P6 {width} {height} 255\n'.encode() + data
+        Path(args['filename']).write_bytes(self.drawn[role])
+        return {}
+
+
+class BackgroundStock(unittest.TestCase):
+    def drive(self, fault=None, **options):
+        guest, clock = StockGuest(fault, **options), Clock()
+        with tempfile.TemporaryDirectory() as out, \
+                mock.patch.object(app, 'time', clock), mock.patch.object(app, 'REPAINT_SECONDS', 1):
+            lane = app.Lane(guest, lambda: guest, out, None, 'unix:path=/unused')
+            failures = lane.run_background_stock()
+            lane.close()
+            evidence = json.loads((Path(out) / 'app-integration/background-stock.json').read_text())
+            evidence['files'] = sorted(p.name for p in Path(out, 'app-integration').glob('background-stock-*.ppm'))
+        # Pass or fail, every key is back, color-scheme too.
+        self.assertEqual(guest.settings, guest.ORIGINAL)
+        return guest, '; '.join(failures), evidence
+
+    def test_the_light_and_dark_pictures_pass(self):
+        guest, failures, evidence = self.drive()
+        self.assertEqual(failures, '')
+        self.assertEqual(guest.sampled, ['light', 'dark'])
+        self.assertEqual(evidence['pair']['packages']['gnome-backgrounds'], '51.0.1-1')
+        self.assertEqual(evidence['pair']['dark']['sha256'], 'dark' * 8)
+        self.assertEqual([stage['variant'] for stage in evidence['stages']], ['light', 'dark'])
+        for stage in evidence['stages']:
+            self.assertGreaterEqual(stage['compared'], app.BACKDROP_POINTS)
+            self.assertEqual(stage['wrong'], 0)
+        self.assertEqual(evidence['files'], ['background-stock-dark.ppm', 'background-stock-light.ppm'])
+
+    def test_the_magenta_fallback_fails(self):
+        _, failures, evidence = self.drive('undecoded')
+        self.assertIn('light: ', failures)
+        self.assertIn('dark: ', failures)
+        for stage in evidence['stages']:
+            self.assertEqual(stage['magenta'], stage['compared'])
+        self.assertIn('the magenta primary-color', failures)
+
+    def test_the_wrong_variant_fails(self):
+        _, failures, _ = self.drive('light-only')
+        self.assertNotIn('light: ', failures)
+        self.assertRegex(failures, r'^dark: .* show the light picture')
+        _, failures, _ = self.drive('swapped')
+        self.assertRegex(failures, r'light: .* show the dark picture.*dark: .* show the light picture')
+
+    def test_a_missing_package_fails(self):
+        guest, failures, evidence = self.drive('no-package')
+        self.assertIn('gnome-backgrounds is not installed', failures)
+        self.assertEqual(evidence['stages'], [])
+        self.assertEqual(guest.sampled, [])
+
+    def test_no_pass_without_telling_points_or_a_clear_desktop(self):
+        self.assertIn('cannot be told apart', self.drive('alike')[1])
+        self.assertIn('too little of the desktop', self.drive(window=[0, 32, 1280, 688])[1])
+        self.assertIn('overview is open', self.drive('overview')[1])
+        self.assertIn('no gsettings', self.drive('set-fails')[1])
+        self.assertIn('not the light picture', self.drive('off-place')[1])
+
+    def test_a_patch_is_the_pictures_part_under_the_same_pixels(self):
+        # A 4096x4096 picture zoomed on 1280x800: 1280 wide, 240 px cut off its top.
+        area = app.picture_area('zoom', None, None, 1.0, (1280, 800), (4096, 4096))
+        self.assertEqual(area, (0, -240, 1280, 1280))
+        self.assertEqual(app.source_patches(area, (4096, 4096), [(2, 2), (640, 400), (1279, 799)]),
+                         (16, 16, [(0, 768), (2041, 2041), (4080, 3318)]))
+        # Mutter truncates the scaled side.
+        self.assertEqual(app.picture_area('zoom', None, None, 1.0, (1280, 800), (3000, 1777)), (-35, 0, 1350, 800))
+
+    def test_a_patch_averages_the_frames_pixels(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / 'shot.ppm'
+            write_ppm(path, 20, 10, fill=(0, 0, 0), rects=[(8, 0, 1, 10, (250, 100, 50))])
+            self.assertEqual(app.patch_mean(app.read_ppm(path), 10, 5), (50, 20, 10))
 
 
 class PickerGuest:
