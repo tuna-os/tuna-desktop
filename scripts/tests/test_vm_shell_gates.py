@@ -19,6 +19,7 @@ import importlib.machinery
 import importlib.util
 import inspect
 import json
+import pathlib
 import subprocess
 import sys
 import tempfile
@@ -908,14 +909,18 @@ class World:
 
     def profile(self, sub, *args):
         if sub == "stored":
+            assert self.card is None and args == (CARD,), "read before the card is back, by its name"
             if "diagnosis-fails" in self.quirks:
                 return {"gates_error": "RuntimeError: no state file"}
-            stored = {"profile-store-lost": None, "profile-store-changed": STEREO["name"]}
-            stored = next((stored[q] for q in stored if q in self.quirks), self.stored)
-            return {"stored": stored if args[0] == CARD else None, "since": 1234}
-        if sub in ("settings-log", "journal"):
+            if "profile-lost" in self.quirks:
+                self.stored = None
+            return {"stored": STEREO["name"] if "profile-store-changed" in self.quirks else self.stored}
+        if sub in ("settings-log", "journal", "boot-journal"):
+            assert sub != "boot-journal" or self.card is not None, "read before the card is unplugged"
             if "diagnosis-fails" in self.quirks:
                 return {"gates_error": f"RuntimeError: no {sub}"}
+            if "journal-hangs" in self.quirks:
+                raise TimeoutError("guest agent")
             return {"lines": [f"{sub} {n} " + "x" * 180 for n in range(15)]}
         if sub == "control":
             if "diagnosis-fails" in self.quirks:
@@ -936,6 +941,9 @@ class World:
             self.close_settings()
             return {"released": True}
         assert sub in ("read", "attach", "await")
+        if sub == "await" and "profile-no-output" in self.quirks:
+            self.card = {"name": "off", "description": "Off"}
+            return {"gates_error": "RuntimeError: the USB sound card never came up in PipeWire"}
         if self.card is None:
             return {"card": None, "default": SINK, "default_device": 40, "stored": self.stored, "outputs": [HDA_OUTPUT]}
         outputs = [HDA_OUTPUT, "Analog Output \u2013 QEMU USB Audio " + self.card["description"]]
@@ -1566,7 +1574,7 @@ class FakeQmp:
             assert args == {"driver": "usb-audio", "id": "tuna-vm-surround", "audiodev": "tuna-audio", "multi": True}
             self.world.plugs += 1
             forgot = self.world.plugs > 1 and self.world.quirks & {
-                "profile-forgotten", "profile-store-lost", "profile-store-changed", "profile-renamed"}
+                "profile-forgotten", "profile-store-changed", "profile-renamed"}
             self.world.card = next((p for p in self.world.profiles if p["name"] == self.world.stored and not forgot),
                                    STEREO)
             return {}
@@ -1848,6 +1856,10 @@ class EndToEnd(unittest.TestCase):
             profile, restart = (json.loads(Path(out, "shell-gates", f"{name}-result.json").read_text())
                                 for name in ("sound-profile", "sound-profile-restart"))
             text = Path(out, "shell-gates", "sound-profile.json").read_text()
+            path = Path(out, "shell-gates", "sound-profile-restart.json")
+            restarted = path.read_text() if path.exists() else "null"
+        self.assertLess(len(restarted), 8192, "the report prints only the last 8 KB")
+        self.restarted = json.loads(restarted)
         self.assertEqual(records, dict.fromkeys(shell.GATES, True))
         self.assertIsNone(world.card, "the card is unplugged")
         self.assertNotIn(90, world.windows, "Settings is closed")
@@ -1890,7 +1902,7 @@ class EndToEnd(unittest.TestCase):
     def test_a_restart_failure_starts_with_what_happened_to_the_stored_choice(self):
         for quirk, fact in (
                 ("profile-forgotten", "the stored entry was right before the plug and WirePlumber did not apply it"),
-                ("profile-store-lost", "the stored entry was already missing before the plug"),
+                ("profile-lost", "the stored entry was already missing before the plug"),
                 ("profile-store-changed",
                  f"the stored entry was already {STEREO['name']!r} before the plug"),
                 ("profile-renamed", f"the card name is {CARD + '.2'!r}, not {CARD!r} as before the reboot")):
@@ -1903,21 +1915,19 @@ class EndToEnd(unittest.TestCase):
                 self.assertEqual((result["card_before_reboot"], result["chosen"], result["active"]),
                                  (CARD, SURROUND["name"], STEREO["name"]))
                 self.assertEqual(result["stored_before_plug"],
-                                 {"profile-store-lost": None, "profile-store-changed": STEREO["name"]}
+                                 {"profile-lost": None, "profile-store-changed": STEREO["name"]}
                                  .get(quirk, SURROUND["name"]))
                 self.assertIn("stored", result)
                 self.assertTrue(result["journal"])
-                # The state file is read before the plug, the journal from just before it.
-                self.assertEqual([name for name, _ in actions][0], "stored")
-                self.assertIn(("journal", ("1234",)), actions)
+                # The state file is read before the plug.
+                self.assertEqual(actions[0][0], "stored")
 
     def test_a_restart_pass_records_the_card_and_no_journal(self):
-        result, actions = self.restart_outcome()
+        result, _ = self.restart_outcome()
         self.assertIs(result["passed"], True, result)
         self.assertEqual((result["card"], result["active"], result["stored"], result["stored_before_plug"]),
                          (CARD, SURROUND["name"], SURROUND["name"], SURROUND["name"]))
         self.assertNotIn("journal", result)
-        self.assertNotIn("journal", [name for name, _ in actions])
 
     def test_failing_restart_diagnostics_neither_raise_nor_change_the_verdict(self):
         result, _ = self.restart_outcome("diagnosis-fails")
@@ -1925,7 +1935,62 @@ class EndToEnd(unittest.TestCase):
         result, _ = self.restart_outcome("diagnosis-fails", "profile-forgotten")
         self.assertTrue(result["detail"].startswith("GateError: the stored entry could not be read before the plug"),
                         result["detail"])
-        self.assertIn("no journal", result["journal_error"])
+        self.assertIn("no boot-journal", result["journal_error"])
+
+    def test_the_restart_evidence_tells_the_causes_of_a_lost_profile_apart(self):
+        """Not stored or lost over the reboot, or stored and not applied; a pass saves the same reading."""
+        for quirks, passed, stored, active in (((), True, SURROUND, SURROUND),
+                                               (("profile-lost",), False, None, STEREO),
+                                               (("profile-forgotten",), False, SURROUND, STEREO)):
+            with self.subTest(quirks):
+                profile, restart, _ = self.profile_outcome(*quirks)
+                self.assertEqual((profile["passed"], restart["passed"]), (True, passed), restart)
+                evidence, stored = self.restarted, stored and stored["name"]
+                self.assertEqual(evidence["before_reboot"],
+                                 {"card": CARD, "chosen": SURROUND["name"], "stored": SURROUND["name"]})
+                self.assertEqual(evidence["login"], {"stored": stored})
+                after = evidence["after"]
+                self.assertEqual((after["card"]["name"], after["card"]["active"], after["stored"], after["default"]),
+                                 (CARD, active, stored, "usb"))
+                self.assertEqual(evidence["diagnosis"]["journal"]["lines"][-1].split(" x")[0], "boot-journal 14")
+                self.assertEqual(evidence["released"], {"released": True})
+                if not passed:
+                    self.assertIn(f"not the chosen {SURROUND['name']}", restart["detail"])
+                    self.assertIn(f"stored {SURROUND['name']} before the reboot, {stored} after the login and "
+                                  f"{stored} with the card back", restart["detail"])
+
+    def test_a_card_without_an_output_after_the_restart_is_still_read(self):
+        profile, restart, _ = self.profile_outcome("profile-no-output")
+        self.assertEqual((profile["passed"], restart["passed"]), (True, False))
+        self.assertIn("never came up", restart["detail"])
+        self.assertEqual(self.restarted["after"]["card"]["active"]["name"], "off")
+        self.assertEqual(self.restarted["after"]["stored"], SURROUND["name"])
+        self.assertTrue(self.restarted["diagnosis"]["journal"]["lines"])
+
+    def test_a_failed_journal_never_changes_the_restart_verdict(self):
+        for quirk, message in (("diagnosis-fails", "no boot-journal"), ("journal-hangs", "TimeoutError")):
+            for quirks, passed in (((), True), (("profile-forgotten",), False)):
+                with self.subTest(quirk, quirks=quirks):
+                    _, restart, _ = self.profile_outcome(quirk, *quirks)
+                    self.assertIs(restart["passed"], passed, restart)
+                    self.assertIn(message, self.restarted["diagnosis"]["journal"]["error"])
+                    self.assertEqual(self.restarted["after"]["card"]["name"], CARD)
+
+    def test_the_restart_evidence_is_saved_when_the_release_fails(self):
+        release = World.profile
+
+        def failing(world, sub, *args):
+            if sub == "release" and world.restarting:
+                return {"gates_error": "RuntimeError: the USB sound card is still present"}
+            world.restarting = world.restarting or sub == "stored"
+            return release(world, sub, *args)
+        with mock.patch.object(World, "restarting", False, create=True), \
+                mock.patch.object(World, "profile", failing):
+            _, restart, _ = self.profile_outcome()
+        self.assertIs(restart["passed"], False)
+        self.assertIn("still present", restart["detail"])
+        self.assertNotIn("WirePlumber did not apply", restart["detail"])
+        self.assertEqual(self.restarted["after"]["card"]["active"], SURROUND)
 
     def test_the_configuration_target_is_surround_51_or_else_the_first_other_profile(self):
         for quirks, target in (((), SURROUND), (("profile-no-51",), SURROUND_50)):
@@ -2022,6 +2087,7 @@ class EndToEnd(unittest.TestCase):
                 profile, restart, evidence = self.profile_outcome(quirk)
                 self.assertEqual((profile["passed"], restart["passed"]), (False, False))
                 self.assertIn("not run", restart["detail"])
+                self.assertIsNone(self.restarted, "nothing was read after the reboot")
                 self.assertNotIn("chosen", evidence)
                 # The lane's own annotation keeps 400 characters of a detail.
                 self.assertIn(f"the Configuration row showed '{row['description']}'", profile["detail"][:400])
@@ -2789,6 +2855,26 @@ class ProfileGuest(unittest.TestCase):
         self.assertEqual(scope["stored_profile"](text, CARD), "output:analog-stereo")
         self.assertIsNone(scope["stored_profile"](text, "missing"))
 
+    def test_the_stored_profile_and_the_boots_journal_need_neither_the_card_nor_the_attach_time(self):
+        run = mock.Mock(return_value=mock.Mock(stdout="one\ntwo\n"))
+        with tempfile.TemporaryDirectory() as home:
+            scope = guest_scope("profile", "profile_stored", "stored_profile", "audio_journal", "journal_lines",
+                                "tail_lines", pathlib=pathlib, subprocess=mock.Mock(run=run),
+                                OWNER=mock.Mock(pw_dir=home, pw_uid=1000))
+            self.assertEqual(scope["profile"]("stored", "missing", CARD), {"stored": None})
+            state = Path(home, ".local/state/wireplumber/default-profile")
+            state.parent.mkdir(parents=True)
+            state.write_text(f"[default-profile]\n{CARD}={SURROUND['name']}\n")
+            self.assertEqual(scope["profile"]("stored", "missing", CARD), {"stored": SURROUND["name"]})
+            self.assertEqual(scope["profile"]("boot-journal", "missing"), {"lines": ["one", "two"]})
+            command = run.call_args.args[0]
+            self.assertIn("--boot", command)
+            self.assertFalse([word for word in command if word.startswith("--since")])
+            self.assertIn("_SYSTEMD_USER_UNIT=wireplumber.service", command)
+            scope["audio_journal"](7)
+            self.assertIn("--since=@7", run.call_args.args[0])
+            self.assertNotIn("--boot", run.call_args.args[0])
+
     def control(self, takes, fails=False):
         """profile_control on a card that takes the profile set directly, or not."""
         active, calls = [STEREO["name"]], []
@@ -2815,26 +2901,6 @@ class ProfileGuest(unittest.TestCase):
                                           "active": active["name"], "stored": None})
         result, _ = self.control(True, fails=True)
         self.assertEqual((result["active"], result["error"]), (STEREO["name"], "Object '70' not found"))
-
-    def test_the_stored_choice_is_read_without_the_card(self):
-        with tempfile.TemporaryDirectory() as home:
-            scope = guest_scope("stored_profile", "stored_by_name", pathlib=__import__("pathlib"),
-                                OWNER=mock.Mock(pw_dir=home))
-            self.assertIsNone(scope["stored_by_name"](CARD)["stored"])
-            state = Path(home, ".local/state/wireplumber/default-profile")
-            state.parent.mkdir(parents=True)
-            state.write_text(f"[default-profile]\n{CARD}={SURROUND['name']}\n")
-            result = scope["stored_by_name"](CARD)
-        self.assertEqual(result["stored"], SURROUND["name"])
-        self.assertIsInstance(result["since"], int)
-
-    def test_the_journal_is_read_from_the_given_time(self):
-        seen = []
-        scope = guest_scope("profile", pathlib=__import__("pathlib"), stored_by_name=lambda name: {"card": name},
-                            audio_journal=lambda since: seen.append(since) or ["line"])
-        self.assertEqual(scope["profile"]("journal", "k", "1234"), {"lines": ["line"]})
-        self.assertEqual(seen, [1234])
-        self.assertEqual(scope["profile"]("stored", "k", CARD), {"card": CARD})
 
     def test_log_tails_are_short(self):
         tail = guest_scope("tail_lines")["tail_lines"]("\n".join(f"{n} " + "x" * 500 for n in range(50)))

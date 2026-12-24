@@ -61,7 +61,10 @@ checking the same user-visible claim on the real Marlin session:
                                  active Route and on the sink node
   V-SOUND-PROFILE-RESTART P-SN-01 (report-only) after the guest has rebooted
                                  and logged in again, the same card comes back
-                                 with the profile chosen in Settings
+                                 with the profile chosen in Settings. The
+                                 evidence has the stored profile before the
+                                 reboot, after the login and with the card
+                                 back, and the audio services' journal
   V-SETTINGS-NETWORK  P-ST-10    (report-only) real keys on the Wired switch
                                  of stock Settings' Network panel take the
                                  VM's virtio-net device down and up again:
@@ -2360,8 +2363,11 @@ def restart_conclusion(facts):
 def run_sound_profile_restart(qmp, agent, out):
     """V-SOUND-PROFILE-RESTART, in the session logged in after the guest's
     reboot: the replugged card returns to the profile chosen in Settings.
+    Pass or fail, sound-profile-restart.json says whether the choice was not
+    stored, was lost over the reboot or was not applied to the card.
     Never raises, as the blocking power gates share this session."""
     evidence, key, facts = Path(out, "shell-gates"), uuid.uuid4().hex, {}
+    attempt = ShellGates.attempt
 
     def guest(action, *args):
         value = agent.run("gates-profile", action, key, *args, timeout=90)
@@ -2372,47 +2378,75 @@ def run_sound_profile_restart(qmp, agent, out):
     def short(value):
         return None if value is None else str(value)[:200]
 
+    def note(reading):
+        """The result file's facts from a reading of the card."""
+        if "card" in reading:
+            card = reading["card"] or {}
+            facts.update(card=short(card.get("name")), active=short((card.get("active") or {}).get("name")),
+                         stored=short(reading.get("stored")))
+
+    def came_back(chosen, readings):
+        deadline = time.monotonic() + 15
+        while True:
+            try:
+                now = readings["after"] = guest("await")
+            except Exception:
+                # A card without an output, or none: what is there explains it.
+                readings["after"] = attempt(lambda: guest("read"))
+                note(readings["after"])
+                raise
+            note(now)
+            card = now["card"]
+            active = ((card or {}).get("active") or {}).get("name")
+            if active == chosen:
+                return f"after the reboot and a new login, {card['name']} came back with {chosen}"
+            if time.monotonic() > deadline:
+                raise GateError(f"after the reboot the card runs {active}, not the chosen {chosen}; WirePlumber had "
+                                f"stored {readings['before_reboot']['stored']} before the reboot, "
+                                f"{readings['login'].get('stored', 'an unread profile')} after the login and "
+                                f"{now.get('stored')} with the card back")
+            time.sleep(0.5)
+
     def restored():
         path = evidence / "sound-profile.json"
-        saved = json.loads(path.read_text()) if path.exists() else {}
-        chosen = saved.get("chosen")
+        before = json.loads(path.read_text()) if path.exists() else {}
+        chosen = before.get("chosen")
         if chosen is None:
             raise GateError("not run: V-SOUND-PROFILE changed no profile")
-        name = (((saved.get("changed") or {}).get("card")) or {}).get("name")
+        changed = before["changed"]
+        name = changed["card"]["name"]
+        readings = {"before_reboot": {"card": name, "chosen": chosen, "stored": changed["stored"]},
+                    # Before the card is back, as WirePlumber may store another profile for it then.
+                    "login": attempt(lambda: guest("stored", name))}
+        login = readings["login"]
         facts.update(card_before_reboot=name, chosen=chosen)
-        # Before the plug: WirePlumber may rewrite the entry once the card is there.
-        before = ShellGates.attempt(lambda: guest("stored", name)) if name else {}
-        if "stored" in before:
-            facts["stored_before_plug"] = short(before["stored"])
-        elif "error" in before:
-            facts["stored_error"] = before["error"]
-        # The guest's own time, or else the lane's, which the guest's clock follows.
-        since = before.get("since", int(time.time()) - 5)
-        qmp.cmd("device_add", **PROFILE_CARD)
+        if "stored" in login:
+            facts["stored_before_plug"] = short(login["stored"])
+        else:
+            facts["stored_error"] = short(login.get("error"))
         try:
-            deadline = time.monotonic() + 15
-            while True:
-                reading = guest("await")
-                card = reading["card"] or {}
-                active = (card.get("active") or {}).get("name")
-                facts.update(card=short(card.get("name")), active=short(active),
-                             stored=short(reading.get("stored")))
-                if active == chosen:
-                    return f"after the reboot and a new login, {card['name']} came back with {chosen}"
-                if time.monotonic() > deadline:
-                    raise GateError(f"after the reboot the card runs {active}, not the chosen {chosen}")
-                time.sleep(0.5)
-        except Exception as error:
-            log = ShellGates.attempt(lambda: guest("journal", str(since)))
-            if isinstance(log.get("lines"), list):
-                facts["journal"] = [str(line)[:200] for line in log["lines"][-15:]]
-            else:
-                facts["journal_error"] = short(log.get("error"))
-            # First, because annotations cut a long detail at its end.
-            raise GateError(f"{restart_conclusion(facts)}; {error}") from error
+            qmp.cmd("device_add", **PROFILE_CARD)
+            failed = False
+            try:
+                return came_back(chosen, readings)
+            except Exception as error:
+                failed = True
+                # First, because annotations cut a long detail at its end.
+                raise GateError(f"{restart_conclusion(facts)}; {error}") from error
+            finally:
+                # Before the card is unplugged, which the services log too.
+                journal = attempt(lambda: guest("boot-journal"))
+                readings["diagnosis"] = {"journal": journal}
+                if failed:
+                    if isinstance(journal.get("lines"), list):
+                        facts["journal"] = [str(line)[:200] for line in journal["lines"][-15:]]
+                    else:
+                        facts["journal_error"] = short(journal.get("error"))
+                qmp.cmd("device_del", id=PROFILE_CARD["id"])
+                readings["released"] = guest("release")
         finally:
-            qmp.cmd("device_del", id=PROFILE_CARD["id"])
-            guest("release")
+            (evidence / "sound-profile-restart.json").write_text(
+                json.dumps(bounded_profile_evidence(readings), indent=2))
     try:
         passed, detail = True, restored()
     except Exception as error:  # noqa: BLE001 - report-only: the detail says what happened
