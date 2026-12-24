@@ -455,6 +455,7 @@ pub fn view(k: &Osk, cx: &mut Cx<Osk>) -> El {
                     .opacity(part.max(0.01)),
             )
         }
+        None if shell::look().still || shell::look().fades_only => shell::fading(card),
         None => {
             let curve = Curve::tween(SLIDE, Easing::cubic(0.5, 1.0, 0.89, 1.0));
             card.transition(Transition::move_edge(Edge::Bottom))
