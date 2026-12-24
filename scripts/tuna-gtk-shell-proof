@@ -724,6 +724,8 @@
 #                  indicator shows in the panel, its stop button ends it,
 #                  and a VP8 WebM of the selection's size lands in
 #                  Videos/Screencasts
+#   G-SCREENCAST-POINTER the same selection recorded with Show Pointer on
+#                  has the pointer in it, and with it off does not (#590)
 #   G-SCREENCAST-DBUS org.gnome.Shell.Screencast records the screen
 #                  between Screencast and StopScreencast
 #   G-POLKIT       the shell is the polkit agent: GNOME's dialog, a wrong

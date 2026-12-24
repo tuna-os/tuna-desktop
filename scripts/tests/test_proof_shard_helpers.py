@@ -45,6 +45,32 @@ def function(name, path=MAIN):
     return re.search(rf"^{name}\(\) \{{[^\n]*\n.*?^\}}\n", path.read_text(), re.M | re.S).group(0)
 
 
+class CastPointer(unittest.TestCase):
+    """G-SCREENCAST-POINTER's frame comparison (#590)."""
+
+    def differing(self, one, other):
+        with tempfile.TemporaryDirectory() as td:
+            for name, pixels in (("one", one), ("other", other)):
+                (Path(td) / name).write_bytes(bytes(pixels))
+            script = function("cast_differing", PARTS[3]) + f"cast_differing {td}/one {td}/other"
+            run = subprocess.run(["sh", "-euc", script], capture_output=True, text=True, timeout=30)
+            self.assertEqual(run.returncode, 0, run.stderr)
+            return run.stdout.strip()
+
+    def test_only_clear_differences_count(self):
+        still = [111] * 2304
+        self.assertEqual(self.differing(still, still), "0")
+        # VP8 loss, either way.
+        self.assertEqual(self.differing(still, [111 + (-1) ** i * 20 for i in range(2304)]), "0")
+        # A black arrow with a white outline.
+        self.assertEqual(self.differing(still, [0] * 80 + [255] * 60 + still[140:]), "140")
+
+    def test_a_missing_or_short_frame_is_no_match(self):
+        still = [111] * 2304
+        for one, other in (([], []), (still, []), ([], still), (still, still[:100])):
+            self.assertEqual(self.differing(one, other), "unreadable")
+
+
 class FailureEvidence(unittest.TestCase):
     """What a failed notification gate leaves behind (#2385)."""
 

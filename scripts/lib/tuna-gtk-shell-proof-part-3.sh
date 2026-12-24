@@ -4722,6 +4722,123 @@ dims="$(ffprobe -v error -select_streams v:0 -show_entries stream=width,height -
 pass G-SCREENSHOT-UI-WINDOW "Window shows GNOME's window selector ($focused_title chosen); choosing $target and Capture saves it alone ($dims)"
 sleep 1
 
+# cast_differing A B: how many of two raw gray pictures' pixels differ by more
+# than VP8's loss, or "unreadable" unless both have the same, non-zero size.
+cast_differing() {
+    { od -An -v -tu1 -w1 "$1"; echo next; od -An -v -tu1 -w1 "$2"; } | awk '
+        $1 == "next" { second = 1; next }
+        !second { a[n++] = $1; next }
+        { d = $1 - a[m++]; if (d > 40 || d < -40) differ++ }
+        END { if (!n || n != m) print "unreadable"; else print differ + 0 }'
+}
+# cast_region VIDEO W H X Y OUT: that part of VIDEO's last frame, raw gray.
+cast_region() {
+    ffmpeg -nostdin -loglevel error -i "$1" -vf "crop=$2:$3:$4:$5,format=gray" -f rawvideo - |
+        tail -c $(($2 * $3)) >"$6"
+}
+# pointer_cast on|off: record the selection with Show Pointer so set and the
+# pointer at $cast_px,$cast_py, into $ARTIFACTS/screencast-pointer-$1.webm.
+pointer_cast() {
+    cast_tree="$ARTIFACTS/a11y-cast-pointer-$1"
+    [ "$1" = on ] && cast_checked=true || cast_checked=false
+    cast_toggle="any(.[]; .name == \"Show Pointer\" and .showing and .checked == $cast_checked)"
+    xdotool key Print
+    a11y_until "$cast_tree-open.json" 'any(.[]; .name == "Capture" and .showing)' 20 ||
+        fail G-SCREENCAST-POINTER "Print did not open the screenshot UI ($1)"
+    "$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-shell-gtk "$cast_tree-switch.json" 20 \
+        --press "Record Screen" || fail G-SCREENCAST-POINTER "could not switch to screencast ($1)"
+    "$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-shell-gtk "$cast_tree-toggle.json" 20 \
+        --press "Selection" || fail G-SCREENCAST-POINTER "could not choose Selection ($1)"
+    if ! jq -e "$cast_toggle" "$cast_tree-toggle.json" >/dev/null; then
+        "$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-shell-gtk "$cast_tree-toggle.json" 20 \
+            --press "Show Pointer" || fail G-SCREENCAST-POINTER "could not press Show Pointer ($1)"
+        jq -e "$cast_toggle" "$cast_tree-toggle.json" >/dev/null ||
+            fail G-SCREENCAST-POINTER "Show Pointer did not turn $1"
+    fi
+    : >"$ARTIFACTS/screencast-pointer-$1.started"
+    "$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-shell-gtk "$cast_tree-capture.json" 20 \
+        --press "Capture" || fail G-SCREENCAST-POINTER "could not press Capture ($1)"
+    cast_video=""
+    end=$(($(date +%s) + 20))
+    until [ -n "$cast_video" ] || [ "$(date +%s)" -gt "$end" ]; do
+        sleep 0.3
+        cast_video="$(find "$XDG_VIDEOS_DIR/Screencasts" -name 'Screencast From *.webm' \
+            -newer "$ARTIFACTS/screencast-pointer-$1.started" 2>/dev/null | head -1)"
+    done
+    [ -n "$cast_video" ] || fail G-SCREENCAST-POINTER "no recording started ($1)"
+    # The UI is gone: a real motion ending at the same place both times.
+    xdotool mousemove --window "$WID" $((cast_px + 3)) "$cast_py"
+    sleep 0.2
+    xdotool mousemove --window "$WID" "$cast_px" "$cast_py"
+    cstate ".pointer_position == [$cast_px, $cast_py]" "the pointer inside the recorded area" 5 ||
+        fail G-SCREENCAST-POINTER "the pointer is not inside the recorded area ($1)"
+    sleep 3
+    a11y_until "$cast_tree-recording.json" 'any(.[]; .name == "Stop Screencast" and .showing)' 20 ||
+        fail G-SCREENCAST-POINTER "no recording indicator in the panel ($1)"
+    "$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-shell-gtk "$cast_tree-stop.json" 20 \
+        --press "Stop Screencast" || fail G-SCREENCAST-POINTER "could not press Stop Screencast ($1)"
+    # The indicator goes once the file is finished.
+    a11y_until "$cast_tree-stopped.json" 'all(.[]; (.name == "Stop Screencast" and .showing) | not)' 20 ||
+        fail G-SCREENCAST-POINTER "the indicator stayed after Stop ($1)"
+    mv "$cast_video" "$ARTIFACTS/screencast-pointer-$1.webm"
+}
+# G-SCREENCAST-POINTER (#590): GNOME's draw-cursor. The same selection (the
+# centred quarter), over a still window of one color, recorded with Show
+# Pointer on and then off, which is how the UI starts and is left.
+screencast_pointer_gate() {
+    cast_focus="$(jq -r .focused "$CSTATE")"
+    cast_home="$(jq -r '.pointer_position | map(floor) | join(" ")' "$CSTATE")"
+    TUNA_TEST_SOLID_BACKGROUND=1 WAYLAND_DISPLAY="$SOCKET_NAME" "$PY" "$ROOT/scripts/lib/tuna-test-window.py" Pointer "#2a9d3a" \
+        >"$ARTIFACTS/window-Pointer.log" 2>&1 &
+    COVER_PID=$!
+    cstate '.focused_app_id == "tuna-test-pointer"' "the still window focused" ||
+        fail G-SCREENCAST-POINTER "the still window never took focus"
+    xdotool key super+Up
+    cast_x=$((WIDTH * 3 / 8))
+    cast_y=$((HEIGHT * 3 / 8))
+    cast_w=$((WIDTH / 4))
+    cast_h=$((HEIGHT / 4))
+    # Its header bar (under 60px) stays above the recorded area.
+    cstate "any(.windows[]; .app_id == \"tuna-test-pointer\" and (.rect | .[0] <= $cast_x and .[1] + 60 <= $cast_y
+        and .[0] + .[2] >= $((cast_x + cast_w)) and .[1] + .[3] >= $((cast_y + cast_h))))" "the still window over the area" ||
+        fail G-SCREENCAST-POINTER "the still window does not cover the recorded area"
+    # Up and left of the window's centred label.
+    cast_px=$((cast_x + 60))
+    cast_py=$((cast_y + 50))
+    pointer_cast on
+    pointer_cast off
+    for cast_state in on off; do
+        cast_dims="$(ffprobe -v error -select_streams v:0 -show_entries stream=width,height -of csv=p=0 \
+            "$ARTIFACTS/screencast-pointer-$cast_state.webm")"
+        [ "$cast_dims" = "$cast_w,$cast_h" ] ||
+            fail G-SCREENCAST-POINTER "the recording with Show Pointer $cast_state is $cast_dims, not $cast_w,$cast_h"
+        # 48x48 around the pointer; the plain color beside it; and the
+        # right half, with half of the label in it.
+        cast_raw="$ARTIFACTS/screencast-pointer-$cast_state"
+        cast_region "$cast_raw.webm" 48 48 48 38 "$cast_raw-at.gray"
+        cast_region "$cast_raw.webm" 48 48 48 140 "$cast_raw-plain.gray"
+        cast_region "$cast_raw.webm" $((cast_w / 2)) "$cast_h" $((cast_w / 2)) 0 "$cast_raw-away.gray"
+    done
+    cast_raw="$ARTIFACTS/screencast-pointer"
+    cast_on_off="$(cast_differing "$cast_raw-on-at.gray" "$cast_raw-off-at.gray")"
+    cast_off_plain="$(cast_differing "$cast_raw-off-at.gray" "$cast_raw-off-plain.gray")"
+    cast_away="$(cast_differing "$cast_raw-on-away.gray" "$cast_raw-off-away.gray")"
+    [ "$cast_on_off" -ge 40 ] 2>/dev/null ||
+        fail G-SCREENCAST-POINTER "Show Pointer on and off record the same at the pointer ($cast_on_off pixels differ)"
+    [ "$cast_off_plain" -le 4 ] 2>/dev/null ||
+        fail G-SCREENCAST-POINTER "with Show Pointer off something is drawn at the pointer ($cast_off_plain pixels off the plain color)"
+    [ "$cast_away" -le $((cast_w * cast_h / 200)) ] 2>/dev/null ||
+        fail G-SCREENCAST-POINTER "the two recordings differ away from the pointer ($cast_away pixels)"
+    kill "$COVER_PID" 2>/dev/null || true
+    wait "$COVER_PID" 2>/dev/null || true
+    COVER_PID=""
+    cstate ".focused == $cast_focus" "the focus back where it was" ||
+        fail G-SCREENCAST-POINTER "closing the still window did not give the focus back"
+    # shellcheck disable=SC2086
+    xdotool mousemove --window "$WID" $cast_home
+    pass G-SCREENCAST-POINTER "Show Pointer on records the pointer ($cast_on_off pixels at it) and off leaves it out ($cast_off_plain); the rest of the picture is the same ($cast_away)"
+}
+
 # Screen sharing (#61): the portal's calls, a frame over PipeWire.
 if [ -n "$PW_PIDS" ] && command -v gst-launch-1.0 >/dev/null 2>&1; then
     "$PY" "$ROOT/scripts/lib/tuna-capture-security-client.py" >"$ARTIFACTS/capture-denial.log" 2>&1 ||
@@ -4799,6 +4916,7 @@ if [ -n "$PW_PIDS" ] && command -v gst-launch-1.0 >/dev/null 2>&1; then
     frames="${info##*,}"
     [ "${frames:-0}" -ge 2 ] 2>/dev/null || fail G-SCREENCAST-UI "the recording has ${frames:-no} frames"
     pass G-SCREENCAST-UI "the video switch records the selection ($info) to $(basename "$video") with GNOME's indicator"
+    screencast_pointer_gate
 
     # External D-Bus callers cannot borrow the shell's capture identity.
     reply="$(gdbus call --session --dest org.gnome.Shell.Screencast \
