@@ -146,13 +146,19 @@ class Media:
     def settings(self, **values):
         return self.lane.app("app-media-settings", json.dumps(values))
 
+    def image(self, label, content):
+        return stick_image(self.scratch, label, content)
+
+    def relock(self, case):
+        """Nothing to lock: only V-ENCRYPTED-MEDIA's sticks are encrypted."""
+
     def plug(self, case):
         """Hotplug a fresh stick, recorded in `case` before anything can fail."""
         self.count += 1
         label = f"STICK{self.count}"
         stick = {"label": label, "serial": f"TUNAMEDIA{self.count}", "root": f"{MOUNT_ROOT}/{label}",
                  "content": f"tuna removable media {secrets.token_hex(8)}\n", "node": None, "device": None}
-        image = stick_image(self.scratch, label, stick["content"])
+        image = self.image(label, stick["content"])
         case["stick"] = stick
         node = f"tuna-media-{self.count}"
         self.lane.qmp.cmd("blockdev-add", driver="raw", file={"driver": "file", "filename": image},
@@ -309,10 +315,12 @@ class Media:
 
         def unplug():
             self.lane.qmp.cmd("device_del", id=stick["device"])
-            self.until(case, "unplugged", lambda state: not (state["block"] or state["volume"]), DEVICE_TIMEOUT,
+            self.until(case, "unplugged", lambda state: not (state["block"] or state["volume"] or state.get("crypto")),
+                       DEVICE_TIMEOUT,
                        f"{stick['label']} did not leave the guest")
         if stick["device"]:
             attempt(unmount)
+            attempt(lambda: self.relock(case))
             attempt(unplug)
         if stick["node"]:
             attempt(lambda: self.lane.qmp.cmd("blockdev-del", **{"node-name": stick["node"]}))
