@@ -915,8 +915,8 @@ class FixtureLoginSession(unittest.TestCase):
         # Containerfile.colour layer installs it from the native colour overlay.
         # The Core app modules serve only the native-core-apps row, whose
         # separate layer (Containerfile.core-apps, #1004) installs them over
-        # the ordinary fixture. V-RETENTION's timer shim (#356) serves only the
-        # current build's lifecycle.
+        # the ordinary fixture. V-RETENTION's timer shim (#356) serves both
+        # lifecycles, so neither fixture may skip it.
         colour = "/usr/libexec/tuna-vm-colour"
         explicit_sync = "/usr/libexec/tuna-vm-explicit-sync"
         self.assertIn("COPY native-colour-overlay/usr/ /usr/", self.fixture("Containerfile.colour"))
@@ -929,7 +929,6 @@ class FixtureLoginSession(unittest.TestCase):
                   "Containerfile.published": {"/usr/libexec/tuna-vm-gdm-trace",
                                               "/usr/libexec/tuna-native-session",
                                               "/usr/libexec/tuna-vm-app-integration",
-                                              "/usr/libexec/tuna-vm-retention-tick.so",
                                               colour, explicit_sync} | core}
         # Orca's token-gated test presenter (orca-speech-trigger) reads the
         # runtime token this user environment generator writes.

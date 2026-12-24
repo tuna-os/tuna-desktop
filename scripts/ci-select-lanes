@@ -188,8 +188,9 @@ CODE_OWNED = [
     ("crates/compositor/src/animation.rs", ["desktop-proofs"]),
     ("crates/compositor/src/animation_settings.rs", ["desktop-proofs"]),
     ("crates/compositor/src/spring.rs", ["desktop-proofs"]),
-    # G-SCROLL-WINDOW-RULES, G-SCROLL-WINDOW-RULES-OPEN (#2007): per-app
-    # column widths, and opening maximized or fullscreen.
+    # G-SCROLL-WINDOW-RULES, G-SCROLL-WINDOW-RULES-OPEN,
+    # G-SCROLL-WINDOW-RULES-WORKSPACE (#2007): per-app column widths, and
+    # opening maximized, fullscreen or on a named workspace.
     ("crates/compositor/src/window_rules.rs", ["desktop-proofs"]),
     # G-SCROLL-WINDOW-ANIMATIONS (#2025): its window open and close keys.
     ("crates/compositor/src/window_lifecycle.rs", ["desktop-proofs"]),

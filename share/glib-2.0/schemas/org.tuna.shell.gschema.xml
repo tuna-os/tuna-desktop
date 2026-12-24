@@ -525,7 +525,9 @@
         rule names the windows it is for with "app-id", "title" or both,
         and sets at least one of: "default-column-width" for their new
         columns, written as in the key of that name; "open-maximized" and
-        "open-fullscreen", true or false. A name is matched exactly, or
+        "open-fullscreen", true or false; "open-on-workspace", the name of
+        the workspace they open on, which wins over the key of that name.
+        An app id or title is matched exactly, or
         as a regular expression when put between slashes. Each setting
         comes from the last matching rule that sets it; a rule that is
         not valid is skipped. Windows already open stay as they are when
@@ -1080,6 +1082,14 @@
     <key name="move-column-to-workspace-9" type="as">
       <default>[]</default>
       <summary>Move the column to workspace 9</summary>
+    </key>
+    <key name="move-column-to-new-workspace-below" type="as">
+      <default>[]</default>
+      <summary>Move the column to a new workspace below</summary>
+    </key>
+    <key name="move-column-to-new-workspace-above" type="as">
+      <default>[]</default>
+      <summary>Move the column to a new workspace above</summary>
     </key>
   </schema>
   <!-- The keys org.tuna.shell.wm layout-mode replaced, at their old

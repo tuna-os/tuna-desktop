@@ -190,6 +190,11 @@
 - cargo:previous_workspace_survives_renumbering
 - cargo:previous_workspace_is_forgotten_with_its_workspace
 - cargo:strip_column_moves_whole_to_the_previous_and_a_numbered_workspace
+- cargo:strip_column_moves_whole_to_a_new_workspace_below_and_above
+- cargo:the_view_slides_to_a_new_workspace_below_and_above
+- cargo:a_new_workspace_for_a_column_shifts_the_later_ones
+- cargo:a_new_workspace_for_a_column_keeps_the_other_views
+- cargo:a_new_workspace_needs_a_column_with_company_and_a_dynamic_count
 - cargo:scroll_mode_leaves_alt_arrows_to_the_shell_and_keeps_shift_page_keys
 - cargo:super_ctrl_wheel_moves_the_column_between_workspaces
 - cargo:super_ctrl_wheel_moves_a_column_to_its_dialogs_workspace
@@ -276,6 +281,7 @@ these chords are the defaults of `org.tuna.shell.strip.keybindings`, one live ac
 Super+Shift+Page_Down/Up swaps the active workspace with its neighbour (niri `move-workspace-down/up`, #2003), workspace names staying with their position, while Super+Shift+Alt+Left/Right still moves one window as in GNOME;
 niri's `focus-window-or-workspace-*`, `swap-window-*` and looping focus actions and PaperWM's `switch-second` to `switch-eleventh` are keys there too, unbound by default (#2002);
 so are `focus-workspace-previous`, `move-column-to-workspace-previous` and `move-column-to-workspace-1` to `-9`, a number past the end meaning the last workspace, while Super+digit and Super+Above_Tab stay GNOME's (#2003; G-SCROLL-WORKSPACES binds the first and a numbered one, which no cited run has passed yet);
+`move-column-to-new-workspace-below` and `-above`, unbound too, take the whole focused column to a workspace inserted next to the active one, and do nothing for a column alone on its workspace or with a fixed workspace count (#2003; G-SCROLL-WORKSPACES binds the first, which no cited run has passed yet);
 Super+Ctrl+V, or Float and Tile in the window menu, moves the focused window between the strip and a floating layer above it, where GNOME's move, resize, maximize and edge tiling apply, and Super+Ctrl+Shift+V moves focus between the two (niri `toggle-window-floating`, `switch-focus-between-floating-and-tiling`; #1668, G-SCROLL-FLOAT);
 Super+Ctrl+B hides the top bar and shows it again without moving the strip (PaperWM; #2030);
 Super+Return opens one more window of the focused app (PaperWM `new-window`; `crates/shell-gtk/src/keybindings.rs`), is grabbed only in scroll mode, and does nothing for an app with a single main window or no desktop file (#2019; G-SCROLL-NEW-WINDOW passed in the app-menu proof of CI run 51247709041, gtk-shell shard 2, at `6e5f0517c`);
