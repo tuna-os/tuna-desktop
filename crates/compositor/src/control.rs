@@ -98,13 +98,24 @@ pub struct ControlConn {
     rbuf: Vec<u8>,
 }
 
+/// Bytes read from a control socket at a time.
+const READ_CHUNK: usize = 8192;
+
+/// Overwrite bytes that may have held a password, in a way the compiler keeps.
+fn wipe(bytes: &mut [u8]) {
+    for byte in bytes {
+        // SAFETY: `byte` is an exclusive reference to one valid byte.
+        unsafe { std::ptr::write_volatile(byte, 0) };
+    }
+}
+
 impl ControlConn {
     /// Wrap a connected stream and put it in nonblocking mode.
     pub fn new(stream: UnixStream) -> Result<Self, ControlError> {
         stream.set_nonblocking(true)?;
         Ok(Self {
             stream,
-            rbuf: Vec::new(),
+            rbuf: Vec::with_capacity(READ_CHUNK),
         })
     }
 
@@ -116,10 +127,15 @@ impl ControlConn {
             if let Some(total) = framing::complete_frame_len(&self.rbuf)
                 .map_err(|e| ControlError::Decode(e.into()))?
             {
-                let frame: Vec<u8> = self.rbuf.drain(..total).collect();
-                return decode_frame(&frame).map_err(ControlError::Decode);
+                // The frame may hold the lock screen's password: no copy of it stays behind.
+                let message = decode_frame(&self.rbuf[..total]).map_err(ControlError::Decode);
+                let len = self.rbuf.len();
+                self.rbuf.copy_within(total.., 0);
+                wipe(&mut self.rbuf[len - total..]);
+                self.rbuf.truncate(len - total);
+                return message;
             }
-            let mut chunk = [0u8; 8192];
+            let mut chunk = [0u8; READ_CHUNK];
             match self.stream.read(&mut chunk) {
                 Ok(0) => {
                     if self.rbuf.is_empty() {
@@ -130,10 +146,26 @@ impl ControlConn {
                         actual: self.rbuf.len(),
                     }));
                 }
-                Ok(n) => self.rbuf.extend_from_slice(&chunk[..n]),
+                Ok(n) => {
+                    self.buffer(&chunk[..n]);
+                    wipe(&mut chunk[..n]);
+                }
                 Err(e) => return Err(ControlError::from(e)),
             }
         }
+    }
+
+    /// Append to the read buffer. Growing it in place would leave the old allocation's bytes, which
+    /// may be part of a password, in freed memory.
+    fn buffer(&mut self, bytes: &[u8]) {
+        let len = self.rbuf.len() + bytes.len();
+        if len > self.rbuf.capacity() {
+            let mut grown = Vec::with_capacity(len.next_power_of_two());
+            grown.extend_from_slice(&self.rbuf);
+            wipe(&mut self.rbuf);
+            self.rbuf = grown;
+        }
+        self.rbuf.extend_from_slice(bytes);
     }
 
     /// Observe half/full closure without consuming queued command bytes.
@@ -4259,6 +4291,32 @@ mod readiness_tests {
             conn.has_buffered_frame(),
             "invalid buffered header must be rejected without another socket edge"
         );
+    }
+    #[test]
+    fn a_password_that_was_read_does_not_stay_in_the_buffer() {
+        let (receiver, mut sender) = UnixStream::pair().unwrap();
+        let mut conn = ControlConn::new(receiver).unwrap();
+        let unlock = encode_frame(&Message::Command {
+            id: 1,
+            kind: CommandKind::Unlock {
+                password: tuna_shell_control::Secret("hunter2-hunter2".into()),
+            },
+        });
+        let idle = Message::Command {
+            id: 2,
+            kind: CommandKind::SetIdleTimeout { ms: 10 },
+        };
+        let bytes = [unlock.as_slice(), encode_frame(&idle).as_slice()].concat();
+        sender.write_all(&bytes).unwrap();
+        assert!(matches!(
+            conn.read_frame().unwrap(),
+            Message::Command { id: 1, .. }
+        ));
+        assert_eq!(conn.read_frame().unwrap(), idle);
+        assert!(conn.rbuf.is_empty() && conn.rbuf.capacity() >= bytes.len());
+        // SAFETY: these bytes are allocated, and the read above initialized them.
+        let left = unsafe { std::slice::from_raw_parts(conn.rbuf.as_ptr(), bytes.len()) };
+        assert!(left.iter().all(|byte| *byte == 0));
     }
     #[test]
     fn partial_buffer_and_unread_kernel_bytes_rewake_without_a_new_write() {
