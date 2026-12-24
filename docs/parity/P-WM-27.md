@@ -4,7 +4,7 @@
 
 **Status:** partial
 
-**Owner:** The user takes the tour from the offer made when they first turn Scrolling on, or starts it from the Window Layout menu, on their own windows. The practice windows, the shortcuts overlay entry, Mosaic's steps and offer, and a proof that drives the tour to its end are tracked in #2015.
+**Owner:** The user takes the tour from the offer made when they first turn Scrolling on, or starts it from the Window Layout menu. It practises on two windows of its own on an empty workspace, or on the open windows when no workspace is empty. The shortcuts overlay entry, Mosaic's steps and offer, and a proof that drives the tour to its end are tracked in #2015.
 
 **Tests:**
 
@@ -46,6 +46,15 @@
 - cargo:a_wrong_event_leaves_the_guide_at_its_step
 - cargo:restarting_the_tour_goes_to_its_first_step_and_keeps_the_way_back
 - cargo:a_lock_ends_the_tour_and_none_starts_behind_it
+- cargo:the_tour_practises_on_an_empty_workspace_or_on_none
+- cargo:without_an_empty_workspace_the_tour_uses_the_open_windows
+- cargo:the_practice_windows_and_the_switch_advance_no_step
+- cargo:every_end_of_the_tour_closes_the_practice_windows_and_goes_back
+- cargo:a_lock_closes_the_practice_windows_and_goes_back_after_the_unlock
+- cargo:the_way_back_follows_the_users_windows
+- cargo:restarting_keeps_the_practice_windows_and_the_way_back
+- cargo:a_refused_switch_leaves_the_tour_on_the_open_windows
+- cargo:leaving_scrolling_before_the_windows_are_up_ends_the_tour
 - cargo:only_a_whole_layout_event_is_taken_from_a_feature
 - cargo:an_on_demand_layer_takes_the_keyboard_on_a_press_and_gives_it_back
 
@@ -54,6 +63,6 @@
 `crates/compositor/src/layout_events.rs` compares the strip's layout between ticks and sends what the user did as the named feature `layout_event`, never which window it was.
 Compositor tests with real Wayland clients prove it in the desktop-proofs lane.
 The shell has the steps (`crates/shell-gtk/src/layout_tour.rs`) and shows them on a card (`crates/shell-gtk/src/layout_tour_window.rs`) that the Window Layout menu opens.
-G-SCROLL-TOUR in the gtk-shell lane starts it, takes its first two steps, and leaves it with Skip and with Super+Shift+T.
+G-SCROLL-TOUR in the gtk-shell lane starts it, finds its practice windows on another workspace, takes its first two steps, and leaves it with Skip and with Super+Shift+T, after which the practice windows are gone and the user's workspace and focus are back.
 The same card offers the tour once, on the first switch to Scrolling; G-SCROLL-TOUR-OFFER turns Scrolling on, finds both buttons, presses Skip and sees no second offer.
 The offer's buttons cannot be reached by keyboard alone, since the card takes the keyboard only when pressed; the menu item is the keyboard route to the tour.
