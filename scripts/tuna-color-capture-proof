@@ -23,7 +23,8 @@ D-COLOR-ICC and D-COLOR-FEEDBACK instead of D-COLOR-CAPTURE.
 --mode cursor (winit on Xvfb only) records monitor and area casts with
 cursor-mode metadata, moves the real X pointer over a one-colour window and
 reads SPA_META_Cursor with the native consumer, with an embedded-mode
-control; it records G-SCREENCAST-CURSOR-METADATA.
+control, then does both for casts of a floating window; it records
+G-SCREENCAST-CURSOR-METADATA and G-SCREENCAST-CURSOR-WINDOW.
 The raw cast buffers and actual negotiated SPA colour fields are retained;
 generated cast previews are only viewing aids, not producer PNG metadata evidence.
 An explicit --host-wayland-socket /absolute/socket instead nests only the
@@ -600,7 +601,8 @@ def run_cases(prefix, hdr_active, night_light_kelvin=None, modes=None):
 
 
 def cursor_cases():
-    """cursor-mode metadata (#590), against a fullscreen one-colour window."""
+    """cursor-mode metadata (#590): monitor and area casts against a
+    fullscreen one-colour window, then casts of a floating window."""
     assert args.backend == 'winit' and host_socket is None, 'the pointer is moved on Xvfb'
     window = run(['xdotool', 'search', '--pid', str(core.pid), '--name', 'Smithay'])
 
@@ -608,29 +610,36 @@ def cursor_cases():
         run(['xdotool', 'mousemove', '--window', window, str(x), str(y)])
 
     client = spawn([str(color_client), '--hide-cursor-corner', '--sdr'], 'client-cursor')
+    occluders = []
     try:
         wait(lambda: 'PRESENTED-CLOCK ' in (art / 'client-cursor.log').read_text(),
              'presented cursor window')
 
         def watch(name, target, cursor_mode, at, steps, area=(320, 200, 640, 400)):
-            """Each step: (pointer move or None, expected line)."""
+            """Each step: (pointer move, action or None, expected line)."""
             move(*at)
-            source = area if target == 'area' else (0, 0, 1280, 800)
+            source = (window_rect if target == 'window'
+                      else area if target == 'area' else (0, 0, 1280, 800))
             payload = {'id': name, 'action': 'cursor', 'target': target, 'area': area,
                        'cursor_mode': cursor_mode, 'at': [at[0] - source[0], at[1] - source[1]]}
             (art / 'capture-request.tmp').write_text(json.dumps(payload))
             (art / 'capture-request.tmp').replace(art / 'capture-request.json')
             log = art / (name + '.jsonl')
-            seen = []
+            seen, after = [], 0
             for pointer, matches in steps:
-                if pointer:
+                if callable(pointer):
+                    pointer()
+                elif pointer:
                     move(*pointer)
 
                 def matched():
                     lines = [json.loads(line) for line in log.read_text().splitlines()]
-                    return next((line for line in lines[len(seen):] if matches(line)), None)
+                    return next(((index, line) for index, line in enumerate(lines)
+                                 if index >= after and matches(line)), None)
 
-                seen.append(wait(matched, f'{name} step {len(seen)}: see {log.name}'))
+                index, line = wait(matched, f'{name} step {len(seen)}: see {log.name}')
+                after = index + 1
+                seen.append(line)
             (art / (name + '.done')).touch()
 
             def response():
@@ -685,7 +694,55 @@ def cursor_cases():
                             [(None, shown(400, 300, True)), ((100, 700), blank)])
         assert seen[0]['cursor']['bitmap']['opaque'] > 0, seen[0]
         assert all(line['differing'] == 0 for line in lines), lines
+
+        # A floating window with a client-side shadow margin: its stream has
+        # the pointer only while the pointer is over its window geometry.
+        terminate(client)
+        move(1200, 750)
+        client = spawn([str(color_client), '--windowed', '--sdr'], 'client-cursor-window')
+        wait(lambda: 'PRESENTED-CLOCK ' in (art / 'client-cursor-window.log').read_text(),
+             'presented floating cursor window')
+
+        def floating():
+            rects = [w['rect'] for w in read_json(art / 'compositor-state.json')['windows']
+                     if w['app_id'] == 'tuna-color-pixel']
+            return rects[0] if len(rects) == 1 and rects[0][2:] == [400, 300] else None
+
+        window_rect = wait(floating, 'floating window geometry')
+        x, y = window_rect[:2]
+        assert x + 460 < 1280 and y + 310 < 800, window_rect
+        report['window_rect'] = window_rect
+        def occlude():
+            name = f'client-cursor-occluder-{len(occluders)}'
+            occluders.append(spawn([str(color_client), '--unmanaged'], name))
+
+        inside, outside, shadow = (x + 100, y + 100), (x + 460, y + 100), (x + 100, y + 310)
+        seen, lines = watch('cursor-window', 'window', 2, inside, [
+            (None, shown(100, 100, True)),
+            ((x + 250, y + 180), shown(250, 180, False)),
+            (outside, hidden),
+            ((x + 150, y + 220), shown(150, 220, False)),
+            (shadow, hidden),
+            (inside, shown(100, 100, False)),
+            (occlude, hidden),
+        ])
+        assert seen[0]['cursor']['bitmap']['opaque'] > 0, seen[0]
+        assert all(line['differing'] == 0 for line in lines), lines
+        terminate(occluders[-1])
+
+        def drawn(line):
+            return line['cursor'] is None and line['differing'] > 0
+
+        def clean(line):
+            return line['cursor'] is None and line['differing'] == 0
+
+        wait(lambda: len(read_json(art / 'compositor-state.json')['windows']) == 1,
+             'occluding window gone')
+        watch('cursor-window-embedded', 'window', 1, inside,
+              [(None, drawn), (outside, clean), (inside, drawn), (occlude, clean)])
     finally:
+        for process in occluders:
+            terminate(process)
         terminate(client)
 
 
@@ -951,7 +1008,10 @@ if report['passed'] and args.mode == 'cursor':
     (art / 'assertions.txt').write_text(
         'G-SCREENCAST-CURSOR-METADATA pass real PipeWire consumer reads SPA_META_Cursor from monitor '
         'and area casts: position follows the moved pointer, the bitmap comes once, id 0 outside the '
-        'area, id 1 with a transparent bitmap when the client hides it, and the pointer is in no frame pixels (embedded-mode control draws it)\n')
+        'area, id 1 with a transparent bitmap when the client hides it, and the pointer is in no frame pixels (embedded-mode control draws it)\n'
+        'G-SCREENCAST-CURSOR-WINDOW pass a real PipeWire consumer records a floating window: metadata mode '
+        'reports the pointer in window-geometry pixels with no pointer in the frames, embedded mode draws it, '
+        'and it is id 0 and undrawn outside the window, in its shadow margin and under another window\n')
     print(json.dumps(report))
 elif report['passed'] and args.mode == 'icc':
     (art / 'assertions.txt').write_text(

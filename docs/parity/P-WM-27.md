@@ -4,7 +4,7 @@
 
 **Status:** partial
 
-**Owner:** The user takes the tour from the offer made when they first turn Scrolling on, or starts it from the Window Layout menu or the keyboard shortcuts overlay. It practises on two windows of its own on an empty workspace, or on the open windows when no workspace is empty. Mosaic's steps and offer, and a proof that drives the tour to its end are tracked in #2015.
+**Owner:** The user takes the tour from the offer made when they first turn Scrolling on, or starts it from the Window Layout menu or the keyboard shortcuts overlay. It practises on two windows of its own on an empty workspace, or on the open windows when no workspace is empty. Mosaic's steps and offer, and a proof that completes the tour with a pointer alone, are tracked in #2015.
 
 **Tests:**
 
@@ -43,6 +43,7 @@
 - cargo:a_layout_event_is_one_byte_that_never_changes
 - cargo:what_changes_behind_the_lock_is_not_reported
 - cargo:a_step_advances_only_on_its_own_event
+- cargo:a_prompt_leaves_out_a_chord_scroll_mode_takes
 - cargo:starting_the_tour_turns_scrolling_on_and_skip_restores_the_layout
 - cargo:leaving_scrolling_ends_the_tour_and_keeps_the_layout_chosen
 - cargo:a_wrong_event_leaves_the_guide_at_its_step
@@ -71,5 +72,7 @@ Compositor tests with real Wayland clients prove it in the desktop-proofs lane.
 The shell has the steps (`crates/shell-gtk/src/layout_tour.rs`) and shows them on a card (`crates/shell-gtk/src/layout_tour_window.rs`) that the Window Layout menu opens.
 G-SCROLL-TOUR in the gtk-shell lane starts it, finds its practice windows on another workspace, takes its first two steps (the first with Super+Return on a practice window), and leaves it with Skip and with Super+Shift+T, after which the practice windows are gone and the user's workspace and focus are back.
 It then starts the tour from the shortcuts overlay by keyboard, sees the overlay close and the card and practice windows appear, and leaves with Skip.
+Finally it starts the tour there again and takes all 12 steps with default keys alone, checking at each that the card shows the step; after the last, the card and every practice window are gone, also the one moved to another workspace, and no user window has moved.
+Where scroll mode takes a GNOME chord for itself (Super+Shift+Page Up and Down move the whole workspace), the card names the next chord bound to the action.
 The same card offers the tour once, on the first switch to Scrolling; G-SCROLL-TOUR-OFFER turns Scrolling on, finds both buttons, sees the note follow the workspaces, presses Skip and sees no second offer.
 The offer's buttons cannot be reached by keyboard alone, since the card takes the keyboard only when pressed; the menu item and the shortcuts overlay are the keyboard routes to the tour.

@@ -27,6 +27,7 @@ use crate::engine::{EngineError, Version};
 use crate::pause::{Conditions, Pause, Reason};
 use crate::schedule::{Alarm, Schedule, Woken};
 
+mod recent;
 mod search;
 
 pub const NAME: &str = "org.tuna.CloudDrive";
@@ -142,6 +143,8 @@ pub(crate) struct Served {
     /// none follows the removal.
     signals: Mutex<bool>,
     searches: Arc<search::Turn>,
+    /// The same for `ListRecent`, which must not give up a search.
+    recents: Arc<search::Turn>,
     /// The last field, so that the drive is gone before it tells.
     _released: Released,
 }
@@ -152,6 +155,7 @@ impl Served {
             folder,
             signals: Mutex::new(true),
             searches: Arc::default(),
+            recents: Arc::default(),
             _released: Released(released),
         })
     }
@@ -432,7 +436,7 @@ impl Service {
     }
 }
 
-struct CloudDrive(Arc<Shared>);
+struct CloudDrive(Arc<Shared>, recent::Remember);
 
 impl CloudDrive {
     /// Runs `work` on the drive holding `path`, with its signals, off the
@@ -504,6 +508,15 @@ impl CloudDrive {
             Ok::<_, DriveError>(())
         });
         Ok(result.await?)
+    }
+
+    /// The files of the open drives that were modified last, the newest first,
+    /// at most 20 of each: (path, modified in Unix seconds). Most are not on
+    /// this device. Downloads and changes nothing. Empty, and no server is
+    /// asked, unless `org.gnome.desktop.privacy remember-recent-files` is on.
+    async fn list_recent(&self) -> Vec<(String, i64)> {
+        let (shared, remember) = (self.0.clone(), self.1.clone());
+        blocking::unblock(move || recent::list(&shared, &remember)).await
     }
 
     /// `online-only`, `syncing`, `synced`, `web-only` or `error`.
@@ -636,10 +649,20 @@ impl CloudDrive {
 /// sync: [`start_syncing`] does. Pauses only when told to:
 /// [`follow_conditions`] changes that.
 pub fn serve(builder: Builder<'_>, folders: Vec<Folder>) -> Builder<'_> {
+    serve_with_privacy(builder, folders, Arc::new(recent::remember_setting))
+}
+
+/// [`serve`], with another way to tell whether the person lets the desktop
+/// remember recent files, which `ListRecent` asks each time.
+pub fn serve_with_privacy<'a>(
+    builder: Builder<'a>,
+    folders: Vec<Folder>,
+    remember: Arc<dyn Fn() -> bool + Send + Sync>,
+) -> Builder<'a> {
     let shared = Arc::new(Shared::new(folders));
     builder
         .serve_at(search::PATH, search::SearchProvider(shared.clone()))
-        .serve_at(PATH, CloudDrive(shared))
+        .serve_at(PATH, CloudDrive(shared, remember))
         .name(NAME)
 }
 

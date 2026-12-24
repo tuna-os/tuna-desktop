@@ -4,7 +4,7 @@
 
 **Status:** partial
 
-**Owner:** Remaining under [#365](https://github.com/tuna-os/tuna-desktop/issues/365): V-LOCK-POWER-MENU and V-LOCK-BACKGROUND-COLORS both have a paired verdict, and both `differ` from GNOME 51. Tracked elsewhere: the 11 `observable proof pending` keys in [#1049](https://github.com/tuna-os/tuna-desktop/issues/1049) (4 keyboard beeps, moved to the post-v1 hardware matrix), [#361](https://github.com/tuna-os/tuna-desktop/issues/361) (4 autorun keys) and [#356](https://github.com/tuna-os/tuna-desktop/issues/356) (3 privacy keys), and the 2 unimplemented keys in [#356](https://github.com/tuna-os/tuna-desktop/issues/356) and [#347](https://github.com/tuna-os/tuna-desktop/issues/347).
+**Owner:** Remaining under [#365](https://github.com/tuna-os/tuna-desktop/issues/365): V-LOCK-POWER-MENU and V-LOCK-BACKGROUND-COLORS each read `differs` from GNOME 51. Tracked elsewhere: the 11 `observable proof pending` keys in [#1049](https://github.com/tuna-os/tuna-desktop/issues/1049) (4 keyboard beeps, moved to the post-v1 hardware matrix), [#361](https://github.com/tuna-os/tuna-desktop/issues/361) (4 autorun keys) and [#356](https://github.com/tuna-os/tuna-desktop/issues/356) (3 privacy keys), and the 2 unimplemented keys in [#356](https://github.com/tuna-os/tuna-desktop/issues/356) and [#347](https://github.com/tuna-os/tuna-desktop/issues/347).
 
 **Tests:**
 
@@ -58,25 +58,27 @@ V-SEARCH-DISABLE-EXTERNAL (`scripts/lib/vm_search_gates.py`) checks there that `
 V-SEARCH-ENABLED (`scripts/lib/vm_search_gates.py`) checks there that a `DefaultDisabled` provider is not asked until `enabled`, set live, names it, that it is then asked and shows its rows, and that it is off again when the key is restored, while another provider answers the same query throughout.
 No passing Marlin run is recorded here for V-ICON-THEME, V-SEARCH-DISABLE-EXTERNAL, V-SEARCH-ENABLED, V-LOCK-BACKGROUND-COLORS or V-LOCK-POWER-MENU.
 The GNOME 51 side of the eight pairs (V-BACKGROUND-COLORS, V-ACCENT-COLOR, V-LOCK-BACKGROUND-COLORS, V-LOCK-POWER-MENU, V-ICON-THEME, V-SEARCH-DISABLE-EXTERNAL, V-SEARCH-ENABLED and `sort-order`) has a capture: the `settings-scenes` mode of `.github/workflows/gnome-reference-capture.yml` (`scripts/tuna-gnome-reference --settings-scenes`), judged by `scripts/tuna-settings-scenes-reference` against what each gate expects of Tuna Desktop.
-It ran in [run 51663535308](https://github.com/tuna-os/tuna-desktop/actions/runs/51663535308) on image `87728d7ffca23b1ee9fc1a2f53be8d759d2dfaccb1d140f61f02bd6845d07a7f` (`gnome-shell-51.2-1.fc45`, `mutter-51.2-1.fc45`).
-Every scene was conclusive; the verdicts below are those of the run's `settings-scenes-reference.json` (artifact `gnome51-settings-scenes`).
+It ran in [run 51665468205](https://github.com/tuna-os/tuna-desktop/actions/runs/51665468205) on image `7d76afe8f1a5fedede6f224843decf91772604b3eb0fe67cb6775913319879d1` (`gnome-shell-51.2-1.fc45`, `mutter-51.2-1.fc45`, `gtk4-4.24.2-2.fc45`, `mesa-dri-drivers-26.3.3-1.fc45`).
+The verdicts below are the judge's on that run's artifact.
+Another capture, [run 51663535308](https://github.com/tuna-os/tuna-desktop/actions/runs/51663535308), ran on image `87728d7ffca23b1ee9fc1a2f53be8d759d2dfaccb1d140f61f02bd6845d07a7f` (`gnome-shell-51.2-1.fc45`, `mutter-51.2-1.fc45`, `gtk4-4.24.2-2.fc45`, `mesa-dri-drivers-26.3.3-1.fc45`).
+Every scene was conclusive, and its `settings-scenes-reference.json` (artifact `gnome51-settings-scenes`) gives the same eight verdicts as the table below.
 
-A second capture, [run 51652681713](https://github.com/tuna-os/tuna-desktop/actions/runs/51652681713), ran before 51663535308 and before the session-manager fixture fix that let it measure V-LOCK-POWER-MENU, on GNOME Shell 51.2 (`gnome-shell-51.2-1.fc45`, `mutter-51.2-1.fc45`, `gtk4-4.24.2-2.fc45`; `image.txt` image `8fccfcb9308d133564fb625511cc2c13c2539487a4ac8c3900dd611d5cfd1c9d`), headless at 1280x800.
-It gave the same verdicts for the other seven pairs, and V-LOCK-POWER-MENU was inconclusive there.
+An earlier capture, [run 51652681713](https://github.com/tuna-os/tuna-desktop/actions/runs/51652681713), ran before a fix to the fixture's session manager, on GNOME Shell 51.2 (`gnome-shell-51.2-1.fc45`, `mutter-51.2-1.fc45`, `gtk4-4.24.2-2.fc45`; `image.txt` image `8fccfcb9308d133564fb625511cc2c13c2539487a4ac8c3900dd611d5cfd1c9d`), headless at 1280x800.
+It gave the same verdicts for the other seven pairs; V-LOCK-POWER-MENU was inconclusive there.
 
 | Gate | GNOME 51 | What GNOME did |
 |---|---|---|
 | V-BACKGROUND-COLORS | same | |
 | V-ACCENT-COLOR | same | |
 | V-LOCK-BACKGROUND-COLORS | differs | In all five states the lock screen showed `(166, 0, 166)`, the magenta desktop dimmed, and none of the `org.gnome.desktop.screensaver` colours or shadings |
-| V-LOCK-POWER-MENU | differs | The lock screen showed the Power button at the default and after reset, its only row `Suspend` (under the menu's `Power Off` header); with `restart-enabled` true the rows were `Suspend`, `Restart…` and `Power Off…` |
+| V-LOCK-POWER-MENU | differs | The Power button was shown on the lock screen with `restart-enabled` at its default and again after reset; its menu then held `Suspend`, with no `Restart…` or `Power Off…`. In run 51663535308 that menu's `Suspend` row sat under its `Power Off` header, and with `restart-enabled` true the rows were `Suspend`, `Restart…` and `Power Off…` |
 | V-ICON-THEME | same | |
 | V-SEARCH-DISABLE-EXTERNAL | same | |
 | V-SEARCH-ENABLED | same | |
 | `sort-order` | same | |
 
 V-LOCK-BACKGROUND-COLORS is not parity.
-In run 51652681713, with the screensaver keys set to red, yellow, blue and both gradients over a magenta desktop, the judge's differences were:
+In run 51665468205, with the screensaver keys set to red, yellow, blue and both gradients over a magenta desktop, the judge's differences were:
 
 - `solid` shows `[[166, 0, 166] x3]`, not `[(166, 0, 0) x3]`
 - `solid-secondary` shows `[[166, 0, 166] x3]`, not `[(166, 0, 0) x3]`

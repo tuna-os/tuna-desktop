@@ -41,6 +41,15 @@ pub struct SearchHit {
     pub name: String,
 }
 
+/// A file among those changed last. Both are untrusted: the caller checks them.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RecentFile {
+    /// Relative to the drive's root, as for the other calls.
+    pub path: String,
+    /// When it was last modified, in seconds since the Unix epoch.
+    pub modified: i64,
+}
+
 /// An earlier version of a file.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Version {
@@ -148,6 +157,17 @@ pub trait Engine: Send + Sync {
         _limit: usize,
         _wanted: &dyn Fn() -> bool,
     ) -> Result<Vec<SearchHit>, EngineError> {
+        Err(EngineError::Unsupported)
+    }
+
+    /// The files that were modified last, the newest first, at most `limit` of
+    /// them. Read-only, and as for [`search`](Self::search) it should give up
+    /// after a few seconds and heed `wanted`.
+    fn recent(
+        &self,
+        _limit: usize,
+        _wanted: &dyn Fn() -> bool,
+    ) -> Result<Vec<RecentFile>, EngineError> {
         Err(EngineError::Unsupported)
     }
 
