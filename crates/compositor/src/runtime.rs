@@ -1703,9 +1703,7 @@ impl Runtime {
                 flips = Some(FlipLoop::new(sources.drm, &handle)?);
                 // Connector hotplug and lessee changes (Mutter's
                 // resources-changed and lease-changed) arrive as udev
-                // changes of the device: the lease device updates its
-                // leases and connectors first, so the desktop rescan sees
-                // the CRTCs leases still hold.
+                // changes of the device.
                 if let Some(udev) = sources.udev {
                     handle
                         .insert_source(udev, |event, _, rt: &mut Runtime| {
@@ -1718,9 +1716,6 @@ impl Runtime {
                             }
                             if matches!(&rt.backend, Backend::Drm(drm) if drm.is_device(device_id))
                             {
-                                if let Some(lease) = rt.state.protocols.drm_lease.as_mut() {
-                                    lease.device_changed();
-                                }
                                 rt.on_drm_hotplug();
                             }
                         })
@@ -2710,8 +2705,9 @@ impl Runtime {
             self.engage_lock();
             #[cfg(feature = "drm")]
             {
+                let leased = self.leased_crtcs();
                 if let Backend::Drm(drm) = &mut self.backend {
-                    drm.resume_from_sleep();
+                    drm.resume_from_sleep(&leased);
                 }
                 // Monitors (and their HDR signalling) may have changed
                 // while suspended.
@@ -5411,8 +5407,9 @@ impl Runtime {
             return None;
         }
         let now = self.animation_clock.now();
+        let flash_ms = crate::screenshot_flash::FLASH_MS;
         let duration =
-            Duration::from_secs_f64(self.input_settings.motion.adjust_ms(500.0) / 1000.0);
+            Duration::from_secs_f64(self.input_settings.motion.adjust_ms(flash_ms) / 1000.0);
         self.screenshot_flashes.trigger(area, now, duration);
         now.checked_add(duration)
     }
@@ -7123,8 +7120,11 @@ impl Runtime {
                 eprintln!("tuna-compositor: display power save mode {mode}");
                 self.power_save_beat = None;
                 #[cfg(feature = "drm")]
-                if let Backend::Drm(drm) = &mut self.backend {
-                    drm.power_off(disable_outputs);
+                {
+                    let leased = self.leased_crtcs();
+                    if let Backend::Drm(drm) = &mut self.backend {
+                        drm.power_off(disable_outputs, &leased);
+                    }
                 }
                 #[cfg(not(feature = "drm"))]
                 let _ = disable_outputs;
@@ -9592,7 +9592,21 @@ impl Runtime {
     fn recover_gpu(&mut self, status: crate::gpu_reset::ResetStatus) -> Result<(), RuntimeError> {
         let released = self.invalidate_gpu_resources();
         if let Backend::Drm(drm) = &mut self.backend {
+            // Every CRTC is reset and every surface made again, those of
+            // monitors for lease too.
+            if let Some(lease) = self.state.protocols.drm_lease.as_mut() {
+                lease.pause();
+            }
             drm.recover_gpu(status).map_err(RuntimeError::Dispatch)?;
+            if let Some(lease) = self
+                .state
+                .protocols
+                .drm_lease
+                .as_mut()
+                .filter(|_| drm.active)
+            {
+                lease.resume();
+            }
             let blank =
                 crate::buffer_upload::restore_released(drm.renderer_mut(), &self.state, &released);
             if blank > 0 {
@@ -10569,12 +10583,13 @@ impl Runtime {
                     // The cursor plane shows the pointer (#1931): the frame
                     // leaves the sprite out, so a pure move changes nothing
                     // in it and queues no flip.
-                    let output = Rectangle::new(out.loc.into(), out.logical_size().into()).to_f64();
+                    let output = Rectangle::new(out.loc.into(), out.logical_size().into());
                     if let Some(plane) = &mut out.cursor_plane {
                         let magnification = self.cursor.shake.magnification(cursor_now);
                         let candidate = crate::drm::cursor_plane::Candidate {
+                            output,
                             crtc_lit: out.last_frame.is_some(),
-                            over_output: output.contains(pointer),
+                            over_output: output.to_f64().contains(pointer),
                             locked,
                             tablet_tool: cursor_pos_override.is_some(),
                             // Not loaded where scale already rules it out.
@@ -10591,8 +10606,7 @@ impl Runtime {
                         };
                         let drawn =
                             cursor.sprite_visible(view.scale, Rectangle::from_size(logical));
-                        if plane.present(&candidate, (pointer - output.loc).to_physical(1.0), drawn)
-                        {
+                        if plane.present(&candidate, pointer, drawn) {
                             cursor.remove_sprite();
                         }
                     }
@@ -14582,9 +14596,14 @@ fn run_loop(
     }
     // The session's logind object, as GNOME's screen shield follows it:
     // Lock/Unlock signals in, LockedHint out (#846). Nested runs share
-    // the host's session and leave it alone.
+    // the host's session and leave it alone, except in a proof that
+    // brings its own logind (#1637).
     #[cfg(feature = "drm")]
-    let mut logind_session = if matches!(runtime.backend, Backend::Drm(_)) {
+    let mut logind_session = if crate::logind_session::follows_session(
+        matches!(runtime.backend, Backend::Drm(_)),
+        std::env::var_os(crate::logind_session::PROOF_SESSION_ENV).as_deref(),
+        std::env::var_os("DBUS_SYSTEM_BUS_ADDRESS").as_deref(),
+    ) {
         match crate::logind_session::Session::start() {
             Ok(session) => Some(session),
             Err(error) => {
@@ -15355,7 +15374,7 @@ mod power_save_frame_tests {
 #[path = "runtime_surface_order_tests.rs"]
 mod surface_order_tests;
 
-/// Whether the cursor thread must decline motion and leave it to the main
+/// Whether the input thread must move no cursor and leave it to the main
 /// loop: session lock, an active or eligible Wayland pointer constraint, or
 /// active InputCapture (#1931).
 #[cfg(feature = "drm")]
@@ -15641,7 +15660,7 @@ mod cursor_constraint_sync_tests {
             vec![Rectangle::new((0, 0).into(), (1280, 800).into())],
         );
 
-        // Unlocked, unconstrained, uncaptured: the cursor thread moves freely.
+        // Unlocked, unconstrained, uncaptured: the input thread moves freely.
         sync_shared(&shared, false, &manager, &comp.state, false);
         assert!(!shared.is_constrained());
         assert_eq!(

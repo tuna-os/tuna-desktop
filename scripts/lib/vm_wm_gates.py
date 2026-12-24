@@ -58,6 +58,13 @@ The installed-image proof of the parts of ledger rows that the desktop gates
                               mouse-button-modifier <Alt> a Super+drag leaves
                               the window alone and an Alt+drag moves it
                               (G-FOCUS-MODIFIER); the user's own values return
+  V-FOCUS-X11        P-WM-09  the same on two XWayland windows, the clicked one
+                              also the X server's input focus; with
+                              resize-with-right-button an Alt+right-drag
+                              resizes from the pressed corner and opens no
+                              window menu, without it the drag opens the menu
+                              and resizes nothing (G-FOCUS-MODIFIER); the
+                              user's own values return
   V-X11-CLEANUP      P-SY-04  recorded at the lifecycle's Log Out (V-LOGOUT):
                               the X socket and display lock the session owned
                               while it ran are gone once it ended
@@ -88,7 +95,7 @@ _POINTS = importlib.util.module_from_spec(importlib.util.spec_from_loader(_POINT
 _POINTS_LOADER.exec_module(_POINTS)
 
 GATES = ("V-WINDOW-MENU", "V-X11-INPUT-FOCUS", "V-X11-ICONIC", "V-X11-RESTART", "V-WORKSPACES-FIXED",
-         "V-MODAL-DIM", "V-A11Y-DWELL", "V-FOCUS-MODES", "V-FOCUS-CLICK")
+         "V-MODAL-DIM", "V-A11Y-DWELL", "V-FOCUS-MODES", "V-FOCUS-CLICK", "V-FOCUS-X11")
 CLEANUP_GATE = "V-X11-CLEANUP"
 MENU_NAMESPACE = "tuna-window-menu"
 # The menu's own AT-SPI toplevel (crates/shell-gtk/src/window_menu.rs), as
@@ -110,11 +117,15 @@ PIE_NAMESPACE = "tuna-pointer-a11y"
 CLICK_TYPES = ("Single Click", "Double Click", "Drag", "Secondary Click")
 DWELL_THRESHOLD = 10
 PRIMARY_BUTTON, SECONDARY_BUTTON = 1, 3
-# The focus gates' two plain floating windows, and what both gates start from:
-# GNOME 51's defaults, whatever the user's own values are.
-FOCUS_ROLES = ("modal-parent", "launched")
+# The focus gates' two plain floating windows: the guest action that starts
+# one, its roles, and the actions that retire what earlier gates left of them
+# (a role starts only once). Native GTK windows, and XWayland ones.
+NATIVE_WINDOWS = ("gates-start", ("modal-parent", "launched"), ("gates-stop",))
+X11_WINDOWS = ("wm-x11-start", ("first", "again"), ("gates-stop", "wm-stop"))
+# What every focus gate starts from: GNOME 51's defaults, whatever the user's
+# own values are.
 FOCUS_BASELINE = {"focus-mode": "click", "auto-raise": "false", "auto-raise-delay": "500", "raise-on-click": "true",
-                  "mouse-button-modifier": "<Super>"}
+                  "mouse-button-modifier": "<Super>", "resize-with-right-button": "false"}
 # The snapshot's focus_policy field for each key, and its value there
 # (MOD_LOGO and MOD_ALT, crates/shell-control-schema).
 FOCUS_FIELDS = {
@@ -122,6 +133,7 @@ FOCUS_FIELDS = {
     "auto-raise-delay": ("auto_raise_delay_ms", int),
     "raise-on-click": ("raise_on_click", lambda value: value == "true"),
     "mouse-button-modifier": ("modifier", {"<Super>": 64, "<Alt>": 8}.__getitem__),
+    "resize-with-right-button": ("resize_with_right_button", lambda value: value == "true"),
 }
 AUTO_RAISE_MS = 600
 # As the nested gate allows. The clock starts before the pointer is sent, and
@@ -130,6 +142,8 @@ AUTO_RAISE_MARGIN_MS = 100
 # Mutter's sticky focus after an activation ends once the pointer travelled
 # this far (STICKY_UNSTICK_DISTANCE, crates/compositor/src/focus_policy.rs).
 STICKY_DISTANCE = 50
+# How far V-FOCUS-X11 drags the bottom-right corner outwards.
+RESIZE_OFFSET = (60, 40)
 # The tablet's 0..32767 axes round each end of a drag to within a pixel.
 DRAG_TOLERANCE = 2
 X_FOCUS_NAMES = {0: "None", 1: "PointerRoot"}
@@ -147,6 +161,10 @@ def menu_layer(scene):
     """The shell's window-menu overlay: one layer, the whole output."""
     rects = [layer["rect"] for layer in scene.get("layers") or [] if layer.get("namespace") == MENU_NAMESPACE]
     return rects[0] if len(rects) == 1 else None
+
+
+def menu_open(scene):
+    return any(layer.get("namespace") == MENU_NAMESPACE for layer in scene.get("layers") or [])
 
 
 def menu_rows(observed):
@@ -349,10 +367,11 @@ def chooser_point(rows, popup, name):
     return point
 
 
-def own_point(scene, ident):
-    """A point where window `ident` is the topmost thing, None without one."""
+def own_point(scene, ident, third=None):
+    """A point where window `ident` is the topmost thing, None without one;
+    with `third` "br", one in its bottom-right third on both axes."""
     stack, layers = _POINTS.scene(scene)
-    return next((_POINTS.visible_point(stack, layers, w) for w in stack if w["id"] == ident), None)
+    return next((_POINTS.visible_point(stack, layers, w, third) for w in stack if w["id"] == ident), None)
 
 
 def desktop_point(scene, target):
@@ -383,6 +402,13 @@ def moved(rect, before, offset):
     """`rect` is `before` moved by `offset` within the tolerance, size kept."""
     return (rect[2:] == before[2:]
             and all(abs(rect[axis] - before[axis] - offset[axis]) <= DRAG_TOLERANCE for axis in (0, 1)))
+
+
+def grown(rect, before, offset):
+    """`rect` is `before` with its bottom-right corner dragged by `offset`
+    and its top-left corner left where it was, within the tolerance."""
+    return all(abs(rect[axis] - before[axis]) <= DRAG_TOLERANCE
+               and abs(rect[axis + 2] - before[axis + 2] - offset[axis]) <= DRAG_TOLERANCE for axis in (0, 1))
 
 
 def overlap(a, b):
@@ -816,9 +842,9 @@ class WmGates(Gates):
                 "choice returns to a single click; gesture mode shows the crosshair and clicks nothing without a "
                 "direction; the user's own values are restored (wm-gates/a11y-dwell.json)")
 
-    # ---- V-FOCUS-MODES, V-FOCUS-CLICK -----------------------------------
-    def button(self, down):
-        self.qmp.cmd("input-send-event", events=[{"type": "btn", "data": {"down": down, "button": "left"}}])
+    # ---- V-FOCUS-MODES, V-FOCUS-CLICK, V-FOCUS-X11 ----------------------
+    def button(self, down, button="left"):
+        self.qmp.cmd("input-send-event", events=[{"type": "btn", "data": {"down": down, "button": button}}])
         time.sleep(0.1)
 
     def hold(self, qcode, down):
@@ -826,17 +852,17 @@ class WmGates(Gates):
             {"type": "key", "data": {"down": down, "key": {"type": "qcode", "data": qcode}}}])
         time.sleep(0.1)
 
-    def held_drag(self, qcode, start, offset, steps=6):
-        """Drag from `start` by `offset` with `qcode` held; the button and the
-        key are both released whatever failed."""
+    def held_drag(self, qcode, start, offset, steps=6, button="left"):
+        """Drag `button` from `start` by `offset` with `qcode` held; the button
+        and the key are both released whatever failed."""
         try:
             self.move(*start)
             self.hold(qcode, True)
-            self.button(True)
+            self.button(True, button)
             for step in range(1, steps + 1):
                 self.move(start[0] + offset[0] * step / steps, start[1] + offset[1] * step / steps)
         finally:
-            self.unwind(lambda: self.button(False), lambda: self.hold(qcode, False))
+            self.unwind(lambda: self.button(False, button), lambda: self.hold(qcode, False))
 
     def set_focus_policy(self, values):
         """Set the keys, then wait for the compositor to report every one."""
@@ -875,11 +901,12 @@ class WmGates(Gates):
                 return value["scene"]
             time.sleep(0.15)
 
-    def point_on(self, ident):
+    def point_on(self, ident, third=None):
         scene = self.state()["scene"]
-        point = own_point(scene, ident)
+        point = own_point(scene, ident, third)
         if point is None:
-            raise GateError(f"window {ident} has no exposed point: {window_of(scene, ident)}")
+            raise GateError(f"window {ident} has no exposed point{f' in its {third} third' if third else ''}: "
+                            f"{window_of(scene, ident)}")
         return scene, point
 
     def enter(self, ident):
@@ -895,16 +922,26 @@ class WmGates(Gates):
         """Move from window `ident` to the bare desktop."""
         self.move(*desktop_point(*self.point_on(ident)))
 
-    def focus_windows(self, evidence):
-        """Two overlapping floating windows, the lower with an exposed point, on
-        the workspace now active; returns them bottom to top."""
-        idents = []
-        for role in FOCUS_ROLES:
-            ident = self.guest("gates-start", role, self.key)["window"]["id"]
+    def focus_windows(self, evidence, windows):
+        """Two overlapping floating `windows`, the lower with an exposed point,
+        on the workspace now active; returns them bottom to top."""
+        start, roles, _ = windows
+        idents, fixtures = [], evidence.setdefault("fixtures", {})
+        for role in roles:
+            started = self.guest(start, role, self.key)
+            ident = started["window"]["id"]
             idents.append(ident)
-            scene = self.wait(lambda v, ident=ident: v["scene"]["focused"] == ident
-                              and drawn(v["scene"], ident) is not None, 10,
-                              f"the {role} window never took focus with its first buffer drawn")["scene"]
+            fixtures[ident] = {"role": role, "xid": started["fixture"].get("xid")}
+            self.wait(lambda v, ident=ident: v["scene"]["focused"] == ident and drawn(v["scene"], ident) is not None,
+                      10, f"the {role} window never took focus with its first buffer drawn")
+
+        # An X11 window's frame may come after it mapped, and grows it.
+        def rects():
+            seen = self.state()["scene"]
+            shown = [drawn(seen, ident) for ident in idents]
+            return [window["rect"] for window in shown] if all(shown) else None
+        self.settled(rects, "the two windows never settled where they are")
+        scene = self.state()["scene"]
         order = order_of(scene, idents)
         if len(order) != 2:
             raise GateError(f"the windows {idents} are not both stacked: {scene['stacking']}")
@@ -923,21 +960,23 @@ class WmGates(Gates):
                   "the upper window is not the focused one")
         return order
 
-    def with_focus_policy(self, name, body):
-        """Run body(evidence, lower, upper) on an empty workspace from GNOME's
-        default focus policy, then put the user's own values back."""
+    def with_focus_policy(self, name, body, windows=NATIVE_WINDOWS):
+        """Run body(evidence, lower, upper) with two fresh `windows` on an empty
+        workspace from GNOME's default focus policy, then put the user's own
+        values back."""
         original = self.guest("wm-focus-policy", "get")
         evidence, home = {"original": original, "steps": {}}, None
         try:
             # Earlier gates' fixtures may still run, one of them maximized, and
             # a role starts only once: retire them all.
-            if self.guest("gates-stop", self.key, timeout=60).get("confirmed") is not True:
-                raise GateError("the earlier gates' fixtures were not retired")
+            for stop in windows[2]:
+                if self.guest(stop, self.key, timeout=60).get("confirmed") is not True:
+                    raise GateError(f"{stop}: the earlier gates' fixtures were not retired")
             self.set_focus_policy(FOCUS_BASELINE)
             scene = self.state()["scene"]
             home = scene["active_workspace"]
             self.to_workspace(empty_workspace(scene))
-            detail = body(evidence, *self.focus_windows(evidence))
+            detail = body(evidence, *self.focus_windows(evidence, windows))
         finally:
             evidence["not_restored"] = self.restore_focus_policy(original)
             self.save(name, evidence)
@@ -1028,6 +1067,87 @@ class WmGates(Gates):
         return ("raise-on-click false focuses a clicked window beneath the other, true raises it; with "
                 f"mouse-button-modifier <Alt>, Super+drag leaves the window at {rect} and Alt+drag by {list(offset)} "
                 f"moves it to {steps['dragged']['after']} (within {DRAG_TOLERANCE} px)")
+
+    def focus_x11(self):
+        return self.with_focus_policy("focus-x11.json", self.focus_x11_body, X11_WINDOWS)
+
+    def focus_x11_body(self, evidence, low, top):
+        steps, fixtures = evidence["steps"], evidence["fixtures"]
+        scene = self.state()["scene"]
+        for ident, fixture in fixtures.items():
+            shown = window_of(scene, ident).get("x11_window_id")
+            if not fixture["xid"] or shown != fixture["xid"]:
+                raise GateError(f"window {ident} is X11 window {shown}, not the {fixture['role']} fixture's "
+                                f"{fixture['xid']}")
+        role, xid = fixtures[low]["role"], fixtures[low]["xid"]
+
+        def rect_of(scene):
+            return window_of(scene, low)["rect"]
+        self.set_focus_policy({"raise-on-click": "false"})
+        self.qmp.click(*self.point_on(low)[1])
+        clicked = self.wait_x11(role, lambda v: v["scene"]["focused"] == low and not x_focus_problems(v["x11"], xid),
+                                10, "the click did not give the lower X11 window model and X input focus")
+        scene = self.holds(lambda s: s["focused"] == low and order_of(s, (low, top)) == [low, top],
+                           "raise-on-click false still raised the clicked X11 window, or it lost focus")
+        steps["clicked-beneath"] = {"focused": low, "stacking": scene["stacking"], "x11": clicked["x11"]}
+        self.set_focus_policy({"raise-on-click": "true"})
+        self.qmp.click(*self.point_on(low)[1])
+        scene = self.wait(lambda v: v["scene"]["focused"] == low and order_of(v["scene"], (low, top)) == [top, low], 10,
+                          "with raise-on-click true the click did not raise the X11 window")["scene"]
+        steps["clicked-raised"] = {"focused": low, "stacking": scene["stacking"]}
+
+        self.set_focus_policy({"mouse-button-modifier": "<Alt>"})
+        scene, start = self.point_on(low)
+        rect = rect_of(scene)
+        offset = toward_room(rect, work_area(scene), (80, 50))
+        self.held_drag("meta_l", start, offset)
+        self.holds(lambda s: rect_of(s) == rect and not s["overview_open"],
+                   "with mouse-button-modifier <Alt>, Super+drag still moved the X11 window or opened the overview")
+        self.held_drag("alt", start, offset)
+        dragged = rect_of(self.wait(lambda v: moved(rect_of(v["scene"]), rect, offset), 10,
+                                    f"Alt+drag did not move the X11 window by {list(offset)}")["scene"])
+        steps["dragged"] = {"offset": offset, "before": rect, "after": dragged}
+        try:
+            grew, kept = self.right_button_drags(low, steps)
+        except (GateError, RuntimeError, ValueError, KeyError, TypeError, OSError):
+            self.unwind(lambda: self.qmp.keys("esc"))  # an open menu would hold the next gate's input
+            raise
+        return (f"on two XWayland windows, raise-on-click false focuses the clicked one beneath the other, the X "
+                f"server's input focus on it ({xid}), and true raises it; with mouse-button-modifier <Alt>, Super+drag "
+                f"leaves it at {rect} and Alt+drag by {list(offset)} moves it to {dragged}; with "
+                f"resize-with-right-button, Alt+right-drag from its bottom-right corner resizes it to {grew} and opens "
+                f"no window menu, without it the drag opens the menu and leaves {kept} (within {DRAG_TOLERANCE} px)")
+
+    def right_button_drags(self, ident, steps):
+        """The same modifier+right-drag in window `ident`'s bottom-right corner
+        with resize-with-right-button on, then off. The Alt+drag before it
+        went toward the roomier sides, which leaves the corner more room than
+        RESIZE_OFFSET. Returns the two rectangles."""
+        def rect_of(scene):
+            return window_of(scene, ident)["rect"]
+        self.set_focus_policy({"resize-with-right-button": "true"})
+        scene, corner = self.point_on(ident, "br")
+        before = rect_of(scene)
+        self.held_drag("alt", corner, RESIZE_OFFSET, button="right")
+        self.wait(lambda v: grown(rect_of(v["scene"]), before, RESIZE_OFFSET), 10,
+                  f"with resize-with-right-button, Alt+right-drag did not resize the window by {list(RESIZE_OFFSET)} "
+                  "from its corner")
+        grew = rect_of(self.holds(lambda s: grown(rect_of(s), before, RESIZE_OFFSET) and not menu_open(s),
+                                  "the right-button resize opened a window menu, or did not last"))
+        steps["resized"] = {"offset": RESIZE_OFFSET, "before": before, "after": grew}
+
+        self.set_focus_policy({"resize-with-right-button": "false"})
+        scene, corner = self.point_on(ident, "br")
+        before = rect_of(scene)
+        rows, _ = self.open_menu(lambda: self.held_drag("alt", corner, RESIZE_OFFSET, button="right"), maximized=False)
+        self.holds(lambda s: rect_of(s) == before,
+                   "without resize-with-right-button, Alt+right-drag still resized or moved the window")
+        self.qmp.keys("esc")
+        closed = self.wait(lambda v: not menu_open(v["scene"]), 10, "Escape did not close the window menu")["scene"]
+        steps["menu"] = {"rows": sorted(rows), "before": before, "after": rect_of(closed)}
+        if rect_of(closed) != before:
+            raise GateError(f"the window went from {before} to {rect_of(closed)} under its menu")
+        return grew, before
 
     # ---- V-X11-INPUT-FOCUS ----------------------------------------------
     def x11_focus(self):
@@ -1138,10 +1258,10 @@ def fixed_workspace_problems(scene, ident, count):
 
 
 def run(qmp, agent, out, record, read_ppm):
-    """Every gate in GATES; each records pass or fail on its own. The X11 gates
-    share one client, so a failed start fails all three. Raises only when
-    fixture cleanup is unconfirmed, which would leave the lifecycle's own
-    window baseline changed."""
+    """Every gate in GATES; each records pass or fail on its own. The three
+    V-X11-* gates share one client, so a failed start fails them all. Raises
+    only when fixture cleanup is unconfirmed, which would leave the
+    lifecycle's own window baseline changed."""
     gates = WmGates(qmp, agent, out, record, read_ppm)
     setup_error = None
     try:
@@ -1154,6 +1274,7 @@ def run(qmp, agent, out, record, read_ppm):
         gates.gate("V-A11Y-DWELL", gates.a11y_dwell)
         gates.gate("V-FOCUS-MODES", gates.focus_modes)
         gates.gate("V-FOCUS-CLICK", gates.focus_click)
+        gates.gate("V-FOCUS-X11", gates.focus_x11)
     except (GateError, RuntimeError, ValueError, KeyError, TypeError, OSError) as error:
         setup_error = f"{type(error).__name__}: {error}"
     finally:

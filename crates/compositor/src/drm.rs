@@ -22,9 +22,9 @@
 //! The compositor draws the pointer itself on top of each frame
 //! (`crate::cursor::draw`, called from `runtime.rs`): cursor themes,
 //! requested shapes and client cursor surfaces. With `TUNA_HW_CURSOR=1` a
-//! KMS cursor plane shows it instead where it can ([`cursor_plane`]), still
-//! moved from the main loop; [`cursor_thread::SharedPointer`] mirrors the
-//! position for the input thread (#1931, ADR 0015), which will move it.
+//! KMS cursor plane shows it instead where it can ([`cursor_plane`]), and
+//! the input thread moves it, so it follows the hand while the main loop
+//! stalls ([`cursor_thread::SharedPointer`], #1931, ADR 0015).
 //!
 //! With `TUNA_DIRECT_SCANOUT=1` an output that shows nothing but one opaque
 //! fullscreen client buffer scans that buffer out instead of compositing it
@@ -131,6 +131,8 @@ pub struct DrmOutput {
     pub transform: u32,
     /// Lit; GNOME Settings switched it off when false (#340).
     pub enabled: bool,
+    /// Switched off and offered for DRM lease ([`lease`]).
+    for_lease: bool,
     /// The connector leading the mirrored logical monitor this output
     /// clones (same region, scale and mode size); not a wl_output.
     pub mirror_of: Option<String>,
@@ -389,6 +391,17 @@ impl DrmOutput {
         self.vrr.as_ref().is_some_and(|vrr| vrr.varies())
     }
 
+    /// Show `pointer` on the CRTC's cursor plane, if the environment asks.
+    fn attach_cursor_plane(
+        &mut self,
+        drm: &DrmDevice,
+        gbm: &GbmDevice<DrmDeviceFd>,
+        pointer: &cursor_thread::SharedPointer,
+    ) {
+        self.cursor_plane =
+            cursor_plane::CursorPlane::from_env(&self.name, drm, gbm, self.crtc, pointer);
+    }
+
     /// Take the pointer off the cursor plane: the CRTC goes off, changes
     /// mode or leaves the session. The render loop shows it again.
     fn reset_cursor_plane(&mut self) {
@@ -435,6 +448,21 @@ impl DrmOutput {
         self.damage_tracker = None;
     }
 
+    /// The monitor was for lease and is lit again: a lessee may have
+    /// changed connector and CRTC state, as another VT's owner may.
+    fn reclaim_from_lease(&mut self) {
+        if !std::mem::take(&mut self.for_lease) {
+            return;
+        }
+        if let Err(error) = self.surface().surface().reset_state() {
+            eprintln!(
+                "tuna-compositor: drm: {}: reading scanout state after leasing failed: {error}",
+                self.name
+            );
+        }
+        self.white_point.invalidate();
+    }
+
     /// A frame in a new mode reached the hardware: the mode stays.
     pub fn mode_committed(&mut self) {
         self.rollback_mode = None;
@@ -452,6 +480,7 @@ impl DrmOutput {
             return false;
         }
         self.mode_reverted = true;
+        self.reset_cursor_plane();
         self.reset_vrr(vrr::Off::ModeChange);
         let old = old_mode.unwrap_or_else(|| self.surface().pending_mode());
         if let Some(mode) = old_color {
@@ -714,7 +743,6 @@ fn discover_output(
         eprintln!("tuna-compositor: drm: {name} colour reset: {error}");
         white_point.invalidate();
     }
-    let cursor_plane = cursor_plane::CursorPlane::from_env(&name, drm, gbm, crtc);
     let direct_scanout = direct_scanout::DirectScanout::from_env(&name, || {
         use smithay::backend::renderer::ImportDma;
         direct_scanout::tranche_formats(
@@ -767,6 +795,7 @@ fn discover_output(
         scale: 1.0,
         transform: 0,
         enabled: true,
+        for_lease: false,
         mirror_of: None,
         rollback_mode: None,
         rollback_color_mode: None,
@@ -790,7 +819,7 @@ fn discover_output(
         white_point,
         privacy,
         tint_fallback: false,
-        cursor_plane,
+        cursor_plane: None,
         direct_scanout,
         vrr,
         vrr_shows: Vec::new(),
@@ -827,7 +856,8 @@ pub struct DrmBackend {
     wake_scanout_blocked: bool,
     wake_event_traces: u8,
     pointer: Point<f64, Logical>,
-    /// Position mirror for the cursor thread (#1931).
+    /// The pointer as the cursor planes show it, which the input thread
+    /// moves too (#1931).
     shared_pointer: cursor_thread::SharedPointer,
     corner_pressure: crate::corner_pressure::CornerPressure,
     /// Dash to Dock's pressure barriers, and the outputs whose hidden
@@ -1229,28 +1259,43 @@ impl DrmBackend {
             .collect()
     }
 
-    /// The CRTCs and primary planes the desktop outputs own, which the
-    /// lease device never leases.
-    pub fn desktop_resources(&self) -> (Vec<crtc::Handle>, Vec<control::plane::Handle>) {
-        (
-            self.outputs.iter().map(|o| o.crtc).collect(),
-            self.outputs.iter().map(|o| o.surface().plane()).collect(),
-        )
+    /// What the outputs keep from leases and offer for lease.
+    pub fn lease_desktop(&self) -> lease::Desktop {
+        self.lease_desktop_after(&[])
+    }
+
+    /// [`lease_desktop`](Self::lease_desktop) once `layouts` apply.
+    pub fn lease_desktop_after(
+        &self,
+        layouts: &[crate::display_config::OutputLayout],
+    ) -> lease::Desktop {
+        lease::Desktop::new(self.outputs.iter().map(|out| {
+            let (lit, for_lease) = layouts
+                .iter()
+                .find(|layout| layout.connector == out.name)
+                .map_or((out.enabled, out.for_lease), |layout| {
+                    (layout.enabled.is_some(), layout.for_lease)
+                });
+            lease::OutputResources {
+                connector: out.connector,
+                crtc: out.crtc,
+                plane: out.surface().plane(),
+                lit,
+                for_lease,
+            }
+        }))
     }
 
     /// The `wp_drm_lease_device_v1` global for this device (Mutter's
-    /// native backend only); it never leases the desktop's CRTCs and
-    /// primary planes.
+    /// native backend only).
     pub fn lease_device(
         &self,
         dh: &smithay::reexports::wayland_server::DisplayHandle,
     ) -> Result<lease::LeaseDevice, String> {
-        let (crtcs, planes) = self.desktop_resources();
         lease::LeaseDevice::new(
             dh,
             &self.drm,
-            crtcs,
-            planes,
+            self.lease_desktop(),
             lease::debug_lease_connectors(),
         )
     }
@@ -1303,6 +1348,7 @@ impl DrmBackend {
             .map_err(|e| err("drm resources")(e.to_string()))?;
         let mut used: Vec<crtc::Handle> = Vec::new();
         let mut outputs = Vec::new();
+        let shared_pointer = cursor_thread::SharedPointer::new((0.0, 0.0).into(), Vec::new());
         let lease_names = lease::debug_lease_connectors();
         let mut for_lease = 0usize;
         for handle in resources.connectors() {
@@ -1333,7 +1379,8 @@ impl DrmBackend {
                 &used,
                 keep_scanout_mapped,
             ) {
-                Ok(Some(output)) => {
+                Ok(Some(mut output)) => {
+                    output.attach_cursor_plane(&drm, &gbm, &shared_pointer);
                     used.push(output.crtc);
                     outputs.push(output);
                 }
@@ -1363,7 +1410,8 @@ impl DrmBackend {
         let (input_control, input) =
             if cursor_plane::enabled(std::env::var_os(cursor_plane::ENV).as_deref()) {
                 let (control, source) =
-                    input_thread::start(seat.clone(), session.clone()).map_err(DrmInitError)?;
+                    input_thread::start(seat.clone(), session.clone(), shared_pointer.clone())
+                        .map_err(DrmInitError)?;
                 (
                     input_thread::InputControl::Thread(control),
                     input_thread::InputSource::Thread(source),
@@ -1407,7 +1455,7 @@ impl DrmBackend {
             wake_scanout_blocked: false,
             wake_event_traces: 0,
             pointer: (0.0, 0.0).into(),
-            shared_pointer: cursor_thread::SharedPointer::new((0.0, 0.0).into(), Vec::new()),
+            shared_pointer,
             vt_chord: VtChord::default(),
             devices: Default::default(),
             touch_mode: Default::default(),
@@ -1484,7 +1532,11 @@ impl DrmBackend {
     pub fn log_outputs(&self) {
         for out in &self.outputs {
             if !out.enabled {
-                eprintln!("tuna-compositor: drm: connector {} switched off", out.name);
+                eprintln!(
+                    "tuna-compositor: drm: connector {} switched off{}",
+                    out.name,
+                    if out.for_lease { ", for lease" } else { "" }
+                );
                 continue;
             }
             eprintln!(
@@ -1519,7 +1571,10 @@ impl DrmBackend {
     /// renderer admission as startup. Replaced sinks cannot retain a cached
     /// HDR capability. Connectors now for lease leave the desktop; new ones
     /// are lit on a CRTC neither the desktop nor a lease (`leased_crtcs`)
-    /// holds. Runtime owns the stored/current/previous layout policy.
+    /// holds. A monitor whose own CRTC is leased is left alone while it is
+    /// connected: replacing it would switch the lessee's CRTC off, and the
+    /// lease's end is another device change. Runtime owns the
+    /// stored/current/previous layout policy.
     pub fn rescan_connectors(&mut self, leased_crtcs: &[crtc::Handle]) -> ConnectorChanges {
         let mut changes = ConnectorChanges::default();
         if !self.active || !self.drm.is_active() {
@@ -1545,6 +1600,9 @@ impl DrmBackend {
                             &self.lease_names,
                         )
                 });
+            if connected && !out.enabled && leased_crtcs.contains(&out.crtc) {
+                return true;
+            }
             let edid = connected
                 .then(|| color::connector_edid(&self.drm, out.connector))
                 .flatten();
@@ -1616,6 +1674,7 @@ impl DrmBackend {
                     {
                         output.output = protocol.clone();
                     }
+                    output.attach_cursor_plane(drm, gbm, &self.shared_pointer);
                     used.push(output.crtc);
                     changes.added.push(output.name.clone());
                     self.outputs.push(output);
@@ -1711,7 +1770,9 @@ impl DrmBackend {
             // Before the tests, which then see what the next frame commits.
             // The frame after it decides again, also if a test refuses.
             out.reset_vrr(vrr::Off::ModeChange);
-            tested.push((*index, old, old_color));
+            let was_for_lease = out.for_lease;
+            out.reclaim_from_lease();
+            tested.push((*index, old, old_color, was_for_lease));
             let result = out
                 .stage_color_mode(enabled.color_mode)
                 .and_then(|()| {
@@ -1725,8 +1786,9 @@ impl DrmBackend {
                         .map_err(|error| error.to_string())
                 });
             if let Err(error) = result {
-                for (index, old, old_color) in tested.into_iter().rev() {
+                for (index, old, old_color, was_for_lease) in tested.into_iter().rev() {
                     let output = &mut self.outputs[index];
+                    output.for_lease = was_for_lease;
                     if let Err(rollback_error) = output.stage_color_mode(old_color).and_then(|()| {
                         output
                             .surface_mut()
@@ -1749,15 +1811,16 @@ impl DrmBackend {
             self.outputs[index].hdr_buffer = Some(buffer);
         }
         // Commit phase.
-        for (index, target) in plan {
+        for ((index, target), requested) in plan.into_iter().zip(layouts) {
             let out = &mut self.outputs[index];
             let Some((layout, mode)) = target else {
                 out.switch_off();
+                out.for_lease = requested.for_lease;
                 continue;
             };
-            let replaced = tested.iter().find(|(i, _, _)| *i == index);
-            out.rollback_mode = replaced.map(|(_, mode, _)| *mode);
-            out.rollback_color_mode = replaced.map(|(_, _, color)| *color);
+            let replaced = tested.iter().find(|(i, ..)| *i == index);
+            out.rollback_mode = replaced.map(|(_, mode, ..)| *mode);
+            out.rollback_color_mode = replaced.map(|(_, _, color, _)| *color);
             out.awaiting_configuration_commit = true;
             out.reset_cursor_plane();
             if !out.enabled {
@@ -1817,6 +1880,14 @@ impl DrmBackend {
     /// change: the runtime republishes the display state when it moves.
     pub fn layout_generation(&self) -> u64 {
         self.layout_generation
+    }
+
+    /// The layout the next [`take_mode_reverted`](Self::take_mode_reverted)
+    /// restores, if any.
+    pub fn layout_to_restore(&self) -> Option<&[crate::display_config::OutputLayout]> {
+        self.rollback_layout
+            .as_deref()
+            .filter(|_| self.outputs.iter().any(|out| out.mode_reverted))
     }
 
     /// Whether a refused commit restored an output's previous mode
@@ -2000,6 +2071,7 @@ impl DrmBackend {
                     color_mode: out.color_mode,
                     supported_color_modes: out.supported_color_modes().to_vec(),
                     privacy_screen: out.privacy.state(),
+                    for_lease: out.for_lease,
                 }
             })
             .collect();
@@ -2278,14 +2350,16 @@ impl DrmBackend {
                 self.active = true;
                 self.privacy_resume();
                 if self.sleep_reset_pending {
-                    self.resume_from_sleep();
+                    // No lease outlives the session's pause.
+                    self.resume_from_sleep(&[]);
                 }
             }
         }
     }
 
     /// Recover scanout after real system sleep, independently of VT events.
-    pub fn resume_from_sleep(&mut self) {
+    /// The CRTCs in `leased` are their lessees'.
+    pub fn resume_from_sleep(&mut self, leased: &[crtc::Handle]) {
         self.wake_scanout_blocked = true;
         if !self.active {
             // Never program KMS off-seat; retain the wake until activation.
@@ -2296,7 +2370,7 @@ impl DrmBackend {
         eprintln!("tuna-compositor: drm: system wake scanout reset");
         let trace = std::env::var_os("TUNA_LOCK_TRACE").is_some();
         self.wake_event_traces = if trace { 2 } else { 0 };
-        if let Err(error) = self.retire_scanout(trace) {
+        if let Err(error) = self.retire_scanout(trace, leased) {
             eprintln!("tuna-compositor: drm: wake {error}");
             // An unsuccessful reset cannot retire old kernel completions.
             // Stay masked without submitting a frame whose feedback could
@@ -2320,8 +2394,9 @@ impl DrmBackend {
 
     /// Drop pending and queued flips, turn every CRTC off and drain the
     /// completions the disable commit retired. The next frame commits the
-    /// retained modes and surfaces again.
-    fn retire_scanout(&mut self, trace: bool) -> Result<(), String> {
+    /// retained modes and surfaces again. The CRTCs in `leased` stay as
+    /// their lessees set them.
+    fn retire_scanout(&mut self, trace: bool, leased: &[crtc::Handle]) -> Result<(), String> {
         // Pending and queued flips can be lost across S3. Drop both without
         // submitting an old queued scene or claiming presentation. Ordinary
         // frame_submitted() would submit queued_fb as a side effect.
@@ -2341,7 +2416,11 @@ impl DrmBackend {
         }
         // Reset actual connector/plane state too: an active VT does not imply
         // that the kernel restored its framebuffer.
-        let count = self.reset_kms()?;
+        let count = if leased.is_empty() {
+            self.reset_kms()?
+        } else {
+            self.clear_outputs()?
+        };
         if trace {
             eprintln!("tuna-compositor: drm: wake obsolete events drained={count}");
         }
@@ -2361,11 +2440,33 @@ impl DrmBackend {
         )
     }
 
+    /// [`reset_kms`](Self::reset_kms) for the lit outputs alone, while
+    /// leases hold other CRTCs of the device.
+    fn clear_outputs(&mut self) -> Result<usize, String> {
+        let outputs = &self.outputs;
+        reset_and_drain(
+            &mut self.drm,
+            |_| {
+                outputs
+                    .iter()
+                    .filter(|out| out.enabled)
+                    .try_for_each(|out| {
+                        out.surface()
+                            .surface()
+                            .clear()
+                            .map_err(|error| format!("{}: {error}", out.name))
+                    })
+            },
+            |drm| drm.receive_events().map(|events| events.count()),
+        )
+    }
+
     /// DisplayConfig `PowerSaveMode` left on (#355): no frame is submitted
     /// until [`power_on`](Self::power_on). With `disable_outputs` every
     /// CRTC turns off, as Mutter's `meta_kms_device_disable`; off-seat the
-    /// next activation does it.
-    pub fn power_off(&mut self, disable_outputs: bool) {
+    /// next activation does it. The CRTCs in `leased` stay on: they show
+    /// their lessees' content.
+    pub fn power_off(&mut self, disable_outputs: bool, leased: &[crtc::Handle]) {
         self.powered_off = true;
         if self.active {
             for out in &mut self.outputs {
@@ -2380,7 +2481,7 @@ impl DrmBackend {
         if !self.active {
             return;
         }
-        if let Err(error) = self.retire_scanout(false) {
+        if let Err(error) = self.retire_scanout(false, leased) {
             eprintln!("tuna-compositor: drm: power save {error}");
             // Same recovery as an unsuccessful wake reset: never attach new
             // feedback to a flip the disable may not have retired.
@@ -2566,6 +2667,15 @@ impl DrmBackend {
         record: InputRecord,
         layout: &[(Rectangle<i32, Logical>, bool)],
     ) -> Vec<ManagerInput> {
+        // The input thread recorded each of these before it sent it.
+        if self.input.on_thread()
+            && matches!(
+                record,
+                InputRecord::RelativeMotion { .. } | InputRecord::AbsoluteMotion { .. }
+            )
+        {
+            self.shared_pointer.take_motion();
+        }
         match record {
             InputRecord::RelativeMotion {
                 delta,
@@ -2885,13 +2995,11 @@ impl DrmBackend {
         if !self.active {
             return;
         }
-        // On the plane a move needs no repaint (#1931). The plane is only in
-        // use at scale 1, where logical and physical pixels are the same.
+        // On the plane a move needs no repaint (#1931).
         for out in &mut self.outputs {
             let rect = Rectangle::new(out.loc.into(), out.logical_size().into()).to_f64();
             if let Some(plane) = &mut out.cursor_plane {
-                let local = pos - rect.loc;
-                plane.track(rect.contains(pos).then(|| local.to_physical(1.0)));
+                plane.track(rect.contains(pos).then_some(pos));
             }
         }
     }
@@ -2957,13 +3065,8 @@ impl DrmBackend {
         }
     }
 
-    /// Handle the cursor thread reads the pointer position through (#1931).
-    pub fn shared_pointer(&self) -> cursor_thread::SharedPointer {
-        self.shared_pointer.clone()
-    }
-
     /// A pointer lock/confine, session lock or input capture began or
-    /// ended: the cursor thread declines motion while this is set.
+    /// ended: the input thread moves no cursor while this is set.
     pub fn set_pointer_constrained(&self, constrained: bool) {
         self.shared_pointer.set_constrained(constrained);
     }

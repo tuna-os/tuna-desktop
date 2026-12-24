@@ -507,7 +507,7 @@ requires a thread named `tuna-input` in the compositor
 again must bring it back with the current keys. The key is then reset, so the
 exact motion of the next gates is unchanged. The hot-corner sessions, which
 run without the flag, must have no such thread. The gate says nothing about
-the cursor during a stall.
+the cursor during a stall; `D-CURSOR-STALL` does.
 
 `D-CURSOR-PLANE` (P-IN-03, #1931, [ADR 0015](../adr/0015-off-main-loop-hardware-cursor.md))
 runs its own session with `TUNA_HW_CURSOR=1` at scale 1 and moves the
@@ -518,21 +518,21 @@ is missing). The gate requires a framebuffer on that plane, the same
 position there as in the compositor state's `cursor_planes`, and 140,100 px
 of motion to move it by exactly that much. Twenty moves may draw at most ten
 frames, where the composited cursor repaints for each. A card without a
-cursor plane fails the gate. The plane is still moved from the main loop, so
-this does not prove that the cursor survives a stall.
+cursor plane fails the gate. The main loop runs throughout, so this does not
+prove that the cursor survives a stall.
 
-`D-CURSOR-STALL-CONTROL` measures that in the same session. It is a control:
-it passes because the cursor still freezes. The script writes `3000` to the
-session's `TUNA_PROOF_STALL_FILE`, and the compositor's main thread sleeps
-that long, between a `main loop stall begin` and a `main loop stall end` log
-line. The gate injects 40,30 px of motion during the sleep and requires the
-kernel's plane not to move. It fails if the stall ended before the plane was
-read. After the stall the pointer and the plane must reach the exact final
-position, so no motion was lost. The kernel's state during and after the
-stall is kept as `cursor-stall-kernel-during.txt` and
-`cursor-stall-kernel-after.txt`. Once the input thread also moves the plane
-(the rest of ADR 0015 slice (b2)), `D-CURSOR-STALL` replaces this gate and
-requires the plane to follow during the stall.
+`D-CURSOR-STALL` (P-IN-03, #1931) proves that in the same session. The script
+writes `3000` to the session's `TUNA_PROOF_STALL_FILE`, and the compositor's
+main thread sleeps that long, between a `main loop stall begin` and a `main
+loop stall end` log line. The gate injects 40,30 px of motion during the sleep
+and requires the kernel's plane to have a framebuffer and to have moved by
+exactly that much: the input thread moves it
+(`crates/compositor/src/drm/cursor_thread.rs`). It fails if the stall ended
+before the plane was read. After the stall the pointer and the plane must be
+at that same position, so no motion was lost or counted twice. The kernel's
+state during and after the stall is kept as `cursor-stall-kernel-during.txt`
+and `cursor-stall-kernel-after.txt`. vkms is not a physical device under
+memory pressure; that check is still open (ADR 0015 slice (d)).
 
 `D-DIRECT-SCANOUT` (P-SY-09, #1045) runs in the same session, which also sets
 `TUNA_DIRECT_SCANOUT=1`. A fullscreen client
@@ -624,6 +624,12 @@ old behaviour produces:
   disable, each kept with Enter on the shell's "Keep these display
   settings?" dialog, land in `tuna/monitors.xml`, and the next session
   starts mirrored, then with B off, in the kernel;
+- `D-LEASE-CONFIGURED` (P-SY-09, #364): `ApplyMonitorsConfig` with B in
+  `monitors-for-lease` turns B off, keeps it listed with `is-for-lease` and
+  offers it alone over `wp_drm_lease_device_v1`; off without the property it
+  is not offered. A client leases it and gives it back while A scans out;
+  kept on the dialog, `<forlease>` makes the next session offer it; extending
+  to B while a client scans out on the lease ends it and relights B;
 - `D-WORKSPACES-PRIMARY` (P-WM-08): with `workspaces-only-on-primary`,
   Super+Page_Down hides A's window (throttled frame callbacks) while B's
   stays on the active workspace and keeps drawing; with the key false
@@ -946,6 +952,12 @@ window previews, app grid tiles, quick settings, Alt+Tab and notification gates
 (run 51472733960; the differences are in
 [P-A11Y-06](../parity/P-A11Y-06.md)). The lock screen is not in the recording.
 The recording is a reference and qualifies nothing by itself.
+
+`G-ORCA-SPEECH-CLOCK` needs the top bar clock's text spoken when Right reaches
+"Date and Time", in the format the session's `clock-*` settings give (the proof
+turns `clock-show-seconds` off). Orca also speaks the new text when the minute
+turns while the clock has the keyboard, so the proof presses Right 2 to 25
+seconds into a minute and accepts only that minute's text, heard before it ends.
 
 `G-ORCA-SPEECH-SEARCH` also needs the default search result announced while the
 query is typed, before any key moves into the results, and requires it to be the

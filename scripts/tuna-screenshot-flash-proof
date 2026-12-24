@@ -1,5 +1,5 @@
 #!/usr/bin/python3
-"""GNOME 51's screenshot flash by nested output pixels; no paired GNOME frames.
+"""GNOME 51's screenshot flash by nested output pixels.
 
 Usage:
   scripts/tuna-screenshot-flash-proof --compositor BIN [--codec BIN] --artifacts NEW-DIR
@@ -9,11 +9,13 @@ the shell's place, so production admission authenticates its declared bus
 name. Output pixels come from a private Xvfb with the animation clock frozen;
 the saved PNG comes from the production offscreen capture. --codec is
 tuna-color-cast-client (default: examples/ beside the compositor), whose wire
-codec modes the fixture uses.
+codec modes the fixture uses. The expected fade is the one GNOME 51 drew
+(flash-screen in tests/gnome-reference/desktop-motion-reference.json); GNOME's
+opacities are compared, not its frames.
 
 Gates (assertions.txt):
-  G-SCREENSHOT-FLASH-CLOCK   white at 0 ms, out-quad at 125/250/375 ms, gone
-                             at 500 ms; the PNG has no flash in it and the
+  G-SCREENSHOT-FLASH-CLOCK   GNOME 51's measured opacity at 0/125/250/375 ms,
+                             gone at 500 ms; the PNG has no flash in it and the
                              reply waits for the fade; flash=false draws none
   G-SCREENSHOT-FLASH-AREA    FlashArea stays in its rectangle; an invalid
                              area is refused and draws nothing
@@ -34,6 +36,20 @@ a=p.parse_args();compositor=a.compositor.resolve();art=a.artifacts.resolve()
 codec=(a.codec or compositor.parent/'examples'/'tuna-color-cast-client').resolve()
 root=Path(__file__).resolve().parent.parent
 client_script=root/'scripts/lib/tuna-screenshot-flash-client.py'
+FLASH_TIMES=[0,125,250,375,500]
+def gnome_flash(path):
+    """GNOME 51's version and its flash's opacity (0 to 1) at each of FLASH_TIMES."""
+    try:
+        reference=json.loads(path.read_text());version=reference['gnome']['gnome_shell']
+        samples=reference['families']['flash-screen']['samples']
+        times=[s['t_ms'] for s in samples]
+        opacities=[s['flash']['opacity']/255*s['flash']['color'][3]/255 for s in samples]
+    except (OSError,ValueError,KeyError,TypeError,IndexError) as e:
+        sys.exit(f'tuna-screenshot-flash-proof: cannot read the GNOME 51 flash in {path}: {e!r}')
+    if times!=FLASH_TIMES:
+        sys.exit(f'tuna-screenshot-flash-proof: the GNOME 51 flash in {path} is sampled at {times} ms, expected {FLASH_TIMES}')
+    return version,opacities
+gnome_version,gnome_opacities=gnome_flash(root/'tests/gnome-reference/desktop-motion-reference.json')
 def sha(path):return hashlib.sha256(path.read_bytes()).hexdigest()
 def git(*args):return subprocess.check_output(['git','-C',str(root),*args],text=True).strip()
 binary_sha256={path.name:sha(path) for path in (compositor,codec)}
@@ -144,8 +160,9 @@ try:
     results=[]
     answer=response(request('Screenshot','(bbs)',[False,False,str(art/'no-flash.png')]));assert answer.get('answer',[False])[0],answer
     unflashed('02-no-flash');receipt['cases']['flash-false']=answer
-    seen=flash('flash-full',[(125,.5625),(125,.25),(125,.0625),(125,0)])
-    results.append(f'G-SCREENSHOT-FLASH-CLOCK pass white {seen[0]}, then {seen[1]} {seen[2]} {seen[3]} at 125/250/375 ms and {seen[4]} at 500 ms on background {base}; saved PNG clean, reply after the fade, none with flash=false')
+    assert gnome_opacities[0]==1,'GNOME 51 did not start at full white'  # flash() waits for white
+    seen=flash('flash-full',[(at-before,opacity) for before,at,opacity in zip(FLASH_TIMES,FLASH_TIMES[1:],gnome_opacities[1:])])
+    results.append(f'G-SCREENSHOT-FLASH-CLOCK pass white {seen[0]}, then {seen[1]} {seen[2]} {seen[3]} at 125/250/375 ms and {seen[4]} at 500 ms on background {base}, as GNOME {gnome_version} drew it (desktop-motion-reference.json); saved PNG clean, reply after the fade, none with flash=false')
     answer=response(request('Screenshot','(bbs)',[False,True,str(art/'no-flash.png'/'failed.png')]));assert answer.get('answer',[True])[0] is False,answer
     unflashed('06-failed');receipt['cases']['failed-capture']=answer
     results.append('G-SCREENSHOT-FLASH-DENIED pass unrelated bus caller AccessDenied; failed capture reports failure; neither flashes')

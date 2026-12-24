@@ -1422,9 +1422,10 @@ if command -v ibus-daemon >/dev/null 2>&1 &&
     for _ in $(seq 1 30); do grep -q ready "$ARTIFACTS/ibus-engine.log" && break; sleep 0.5; done
     grep -q ready "$ARTIFACTS/ibus-engine.log" || fail G-IME "the test engine did not register with IBus"
     IME_OUT="$ARTIFACTS/ime.txt"
-    rm -f "$IME_OUT"
+    IME_PASSWORD_OUT="$ARTIFACTS/ime-password.txt"
+    rm -f "$IME_OUT" "$IME_PASSWORD_OUT"
     focused_before="$(grep -c 'tuna-ibus-bridge: text field focused' "$LOG" || true)"
-    WAYLAND_DISPLAY="$SOCKET_NAME" "$PY" "$ROOT/scripts/lib/tuna-ime-window.py" "$IME_OUT" \
+    WAYLAND_DISPLAY="$SOCKET_NAME" "$PY" "$ROOT/scripts/lib/tuna-ime-window.py" "$IME_OUT" "$IME_PASSWORD_OUT" \
         >"$ARTIFACTS/ime-window.log" 2>&1 &
     IME_WINDOW="$!"
     IME_PIDS="$IME_PIDS $IME_WINDOW"
@@ -1780,6 +1781,8 @@ PY_IBUS_PHASE
         env -u DISPLAY -u IBUS_ADDRESS -u WAYLAND_SOCKET WAYLAND_DISPLAY="$SOCKET_NAME" \
             timeout 5 ibus engine "$@" 2>/dev/null
     }
+    # The helpers below fail this gate.
+    ibus_gate=G-INPUT-SOURCE-IBUS
     # Wait for IBus's global engine $1 and the saved order $2.
     ibus_source_wait() {
         end=$(($(date +%s) + 15))
@@ -1787,16 +1790,16 @@ PY_IBUS_PHASE
             [ "$(gsettings get org.gnome.desktop.input-sources mru-sources)" = "$2" ]; } ||
             [ "$(date +%s)" -gt "$end" ]; do sleep 0.2; done
         [ "$(ibus_engine)" = "$1" ] ||
-            fail G-INPUT-SOURCE-IBUS "$3: IBus's engine is $(ibus_engine), not $1"
+            fail "$ibus_gate" "$3: IBus's engine is $(ibus_engine), not $1"
         [ "$(gsettings get org.gnome.desktop.input-sources mru-sources)" = "$2" ] ||
-            fail G-INPUT-SOURCE-IBUS "$3: mru-sources is $(gsettings get org.gnome.desktop.input-sources mru-sources), not $2"
+            fail "$ibus_gate" "$3: mru-sources is $(gsettings get org.gnome.desktop.input-sources mru-sources), not $2"
     }
     # The switcher is gone and the field has the keyboard and its input
     # method again. The bridge's focus report is advisory, as in
     # G-IME-CANDIDATES; what the typing leaves in the field decides.
     ibus_source_field() {
         cstate '.focused_app_id == "tuna-ime" and (.layers | all(.namespace != "tuna-input-source-switcher"))' "IME field after $1" ||
-            fail G-INPUT-SOURCE-IBUS "$1: the IME window does not have the keyboard"
+            fail "$ibus_gate" "$1: the IME window does not have the keyboard"
         end=$(($(date +%s) + 5))
         until [ "$(grep -c 'tuna-ibus-bridge: text field focused' "$LOG")" -gt \
                 "$(grep -c 'tuna-ibus-bridge: text field left' "$LOG")" ] ||
@@ -1810,7 +1813,7 @@ PY_IBUS_PHASE
         end=$(($(date +%s) + 10))
         until [ "$(cat "$IME_OUT")" = "$1" ] || [ "$(date +%s)" -gt "$end" ]; do sleep 0.2; done
         [ "$(cat "$IME_OUT")" = "$1" ] ||
-            fail G-INPUT-SOURCE-IBUS "$2: the field holds '$(cat "$IME_OUT")', not '$1'"
+            fail "$ibus_gate" "$2: the field holds '$(cat "$IME_OUT")', not '$1'"
     }
     ibus_sources_before="$(gsettings get org.gnome.desktop.input-sources sources)"
     ibus_mru_before="$(gsettings get org.gnome.desktop.input-sources mru-sources)"
@@ -1879,6 +1882,69 @@ EOF
     ibus_engine "$ibus_engine_before" >/dev/null || true
     ibus_source_wait "$ibus_engine_before" "$ibus_mru_before" "with the engine restored"
     pass G-INPUT-SOURCE-IBUS "Super+Space switches to an IBus source and back: its engine composes 你好 between Latin text, the held switcher shows its name, and mru-sources keeps it"
+    # A password field drops the IBus sources and leaving it brings them
+    # back (#346, keyboard.js _ibusSetContentType). The IME window adds the
+    # field only now, so that the gates above see the window as it was.
+    ibus_gate=G-INPUT-SOURCE-IBUS-PASSWORD
+    # Click the IME window's field named $1, wherever it is now.
+    ibus_password_click() {
+        end=$(($(date +%s) + 15))
+        ex=null
+        until [ "$ex" != null ] || [ "$(date +%s)" -gt "$end" ]; do
+            "$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-ime "$ARTIFACTS/a11y-ibus-password-field.json" 20 ||
+                fail G-INPUT-SOURCE-IBUS-PASSWORD "entry dump failed"
+            read -r ex ey ew eh <<EOF
+$(jq -r --arg name "$1" '[.[] | select(.name == $name and .showing) | .bounds | select(. != null and .[2] > 0)] | .[0] | "\(.[0]) \(.[1]) \(.[2]) \(.[3])"' "$ARTIFACTS/a11y-ibus-password-field.json")
+EOF
+            [ "$ex" != null ] || sleep 0.3
+        done
+        [ "$ex" != null ] || fail G-INPUT-SOURCE-IBUS-PASSWORD "no $1 bounds to click"
+        read -r ime_x ime_y <<EOF
+$(jq -r '.windows[] | select(.app_id == "tuna-ime") | .rect | "\(.[0]) \(.[1])"' "$CSTATE")
+EOF
+        [ -n "$ime_y" ] || fail G-INPUT-SOURCE-IBUS-PASSWORD "the IME window is gone"
+        xdotool mousemove --window "$WID" $((ime_x + ex + ew / 2)) $((ime_y + ey + eh / 2)) click 1
+    }
+    kill -USR1 "$IME_WINDOW" || fail G-INPUT-SOURCE-IBUS-PASSWORD "the IME window is gone"
+    # One source first, so that a tap picks the IBus one of two.
+    tuna_gsettings_set org.gnome.desktop.input-sources sources "[('xkb', 'us')]"
+    cstate '.keyboard.layouts == ["English (US)"]' "one source before the password field" ||
+        fail G-INPUT-SOURCE-IBUS-PASSWORD "the source list did not become one"
+    tuna_gsettings_set org.gnome.desktop.input-sources sources "[('xkb', 'us'), ('ibus', 'tuna-test')]"
+    ibus_source_wait xkb:us::eng "$ibus_mru_before" "with English (US) current"
+    ibus_password_click "IME Field"
+    ibus_source_field "clicking the field"
+    xdotool key super+space
+    ibus_password_mru="[('ibus', 'tuna-test'), ('xkb', 'us')]"
+    ibus_source_wait tuna-test "$ibus_password_mru" "after the tap"
+    ibus_source_field "the tap"
+    # The password field: the pass-through engine, the saved order as it
+    # was, and the dummy text as typed. The window writes only whether its
+    # text is the dummy, never the text.
+    ibus_password_click "IME Password Field"
+    ibus_source_wait xkb:us::eng "$ibus_password_mru" "in the password field"
+    ibus_source_field "clicking the password field"
+    xdotool type --delay 100 nihao
+    xdotool key space
+    end=$(($(date +%s) + 10))
+    until [ "$(cat "$IME_PASSWORD_OUT" 2>/dev/null)" = match ] || [ "$(date +%s)" -gt "$end" ]; do sleep 0.2; done
+    [ "$(cat "$IME_PASSWORD_OUT" 2>/dev/null)" = match ] ||
+        fail G-INPUT-SOURCE-IBUS-PASSWORD "the password field does not hold the keys as typed"
+    ibus_source_wait xkb:us::eng "$ibus_password_mru" "after typing the password"
+    # The normal field: the IBus source is current again and composes.
+    ibus_password_text="$(cat "$IME_OUT")"
+    ibus_password_click "IME Field"
+    ibus_source_wait tuna-test "$ibus_password_mru" "back in the normal field"
+    ibus_source_field "leaving the password field"
+    ibus_source_type "${ibus_password_text}你好" "back in the normal field"
+    tuna_gsettings_set org.gnome.desktop.input-sources sources "$ibus_sources_before"
+    cstate "[.keyboard.layouts, .keyboard.layout] == $ibus_keyboard_before" "keymap restored after the password field" ||
+        fail G-INPUT-SOURCE-IBUS-PASSWORD "the keymap did not return to $ibus_keyboard_before"
+    tuna_gsettings_set org.gnome.desktop.input-sources mru-sources "$ibus_mru_before"
+    ibus_source_wait xkb:us::eng "$ibus_mru_before" "with the sources restored"
+    ibus_engine "$ibus_engine_before" >/dev/null || true
+    ibus_source_wait "$ibus_engine_before" "$ibus_mru_before" "with the engine restored"
+    pass G-INPUT-SOURCE-IBUS-PASSWORD "a password field drops the IBus source: IBus's engine is xkb:us::eng, the keys arrive as typed and mru-sources stays; the normal field has the IBus source back and composes 你好"
     # shellcheck disable=SC2086 # two pids
     kill $IME_PIDS 2>/dev/null || true
     IME_PIDS=""
@@ -3346,6 +3412,65 @@ tuna_gsettings_reset org.tuna.shell.wm last-selected-layout-mode
 pass G-QS-WINDOW-LAYOUT "the Window Layout tile's menu picks Mosaic and opens its settings page; pressing it switches between Windowed and Mosaic"
 sleep 1
 
+# The Scrolling tour (#2015), started from the same menu. Its card names the
+# current step, which goes on when the compositor reports it done, and never
+# takes the keyboard from the focused window.
+tour_start() {
+    xdotool mousemove --window "$WID" $((WIDTH - 50)) 16 click 1
+    sleep 2
+    for tour_item in "Window Layout Menu" "Take the Scrolling Tour"; do
+        "$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-shell-gtk "$ARTIFACTS/a11y-scroll-tour.json" 20 --press "$tour_item" ||
+            fail G-SCROLL-TOUR "could not press $tour_item"
+    done
+    cstate ".session_mode == \"scroll\" and .focused == $1 and ([.layers[] | select(.namespace == \"tuna-layout-tour\")] | length) == 1" "tour started" ||
+        fail G-SCROLL-TOUR "the menu item did not turn Scrolling on, show one card and leave window $1 focused"
+}
+# The card is at step $1, whose prompt starts with $2.
+tour_step() {
+    a11y_until "$ARTIFACTS/a11y-scroll-tour-$1.json" \
+        "any(.[]; .showing and .name == \"Step $1 of 12\") and any(.[]; .showing and (.name | startswith(\"$2\"))) and
+            any(.[]; .showing and (.role | test(\"button\")) and .name == \"Skip the Scrolling Tour\")" ||
+        fail G-SCROLL-TOUR "the card does not show step $1, \"$2\", and Skip"
+}
+tour_gone() {
+    cstate '.session_mode == "gnome" and all(.layers[]; .namespace != "tuna-layout-tour")' "tour closed by $1" ||
+        fail G-SCROLL-TOUR "$1 did not close the card and leave scroll mode"
+    layout_key windowed || fail G-SCROLL-TOUR "$1 did not set the layout back to Windowed"
+}
+cstate '.session_mode == "gnome" and .focused != null' "windowed before the tour" ||
+    fail G-SCROLL-TOUR "no focused window in the Windowed layout to start from"
+tour_window="$(jq -r .focused "$CSTATE")"
+tour_count="$(jq '.windows | length' "$CSTATE")"
+tour_start "$tour_window"
+tour_step 1 "Open a window: Super+Enter"
+scrot -o "$ARTIFACTS/24o-scroll-tour.png" >/dev/null
+WAYLAND_DISPLAY="$SOCKET_NAME" "$PY" "$ROOT/scripts/lib/tuna-test-window.py" Toured '#00a040' >"$ARTIFACTS/scroll-tour-window.log" 2>&1 &
+SCROLL_PROBE_PID=$!
+cstate "(.windows | length) == $((tour_count + 1)) and .focused_app_id == \"tuna-test-toured\"" "tour window" ||
+    fail G-SCROLL-TOUR "the test window did not open focused"
+tour_step 2 "Focus the column to the left or right"
+# It opened right of the column that was focused.
+xdotool key super+Left
+cstate ".focused == $tour_window" "column on the left focused" ||
+    fail G-SCROLL-TOUR "Super+Left did not focus the column on the left"
+tour_step 3 "Move the column left or right"
+"$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-shell-gtk "$ARTIFACTS/a11y-scroll-tour.json" 20 --press "Skip the Scrolling Tour" ||
+    fail G-SCROLL-TOUR "could not press Skip"
+tour_gone "Skip"
+kill "$SCROLL_PROBE_PID" 2>/dev/null || true
+SCROLL_PROBE_PID=""
+cstate "(.windows | length) == $tour_count and .focused == $tour_window" "tour window closed" ||
+    fail G-SCROLL-TOUR "closing the test window did not give window $tour_window the focus back"
+tour_start "$tour_window"
+tour_step 1 "Open a window"
+xdotool key super+shift+t
+tour_gone "Super+Shift+T"
+cstate ".focused == $tour_window" "focus after the tour" ||
+    fail G-SCROLL-TOUR "the tour did not leave window $tour_window focused"
+tuna_gsettings_reset org.tuna.shell.wm last-selected-layout-mode
+pass G-SCROLL-TOUR "Take the Scrolling Tour turns Scrolling on and shows one card without taking focus; opening a window and Super+Left move it on, Skip closes it and goes back to Windowed, and so does Super+Shift+T"
+sleep 1
+
 # Scroll mode's workspace name (#2006): GNOME's workspace-names, by
 # position, shown after Activities for the active workspace in scroll mode
 # only. The names start at the current workspace's position.
@@ -3519,6 +3644,70 @@ tuna_gsettings_set org.tuna.shell.wm layout-mode windowed
 cstate ".session_mode == \"gnome\" and .active_workspace == $ws_name_home" "floating after the workspace background" ||
     fail G-SCROLL-WS-BACKGROUND "layout-mode windowed did not leave scroll mode on the first workspace"
 pass G-SCROLL-WS-BACKGROUND "workspace-backgrounds publishes and decodes the active named workspace's picture, live, and GNOME's returns on another workspace and after a reset"
+sleep 1
+
+# The directory of a named workspace (#2006): in scroll mode, what the Run
+# dialog starts while that workspace is active starts in its
+# workspace-directories entry, live, and not on another workspace.
+#
+# Run the command line $2 from the Run dialog, seen open before the typing
+# and closed after; $1 names the dumps.
+ws_dir_run() {
+    xdotool key alt+F2
+    a11y_until "$ARTIFACTS/a11y-scroll-ws-dir-$1-open.json" 'any(.[]; .showing and .name == "Run a Command")' ||
+        fail G-SCROLL-WS-DIRECTORY "Alt+F2 did not open the Run a Command dialog ($1)"
+    # The dialog fades in; part 4 types after the same pause.
+    sleep 1
+    xdotool type --delay 30 "$2"
+    xdotool key Return
+    a11y_until "$ARTIFACTS/a11y-scroll-ws-dir-$1-closed.json" 'length > 0 and (any(.[]; .showing and .name == "Run a Command") | not)' ||
+        fail G-SCROLL-WS-DIRECTORY "the Run a Command dialog did not run '$2' ($1)"
+}
+# Fail with $2 if a program from the Run dialog starts in the directory.
+ws_dir_elsewhere() {
+    rm -f "$ws_dir_cwd"
+    ws_dir_run "$1" "cp -P /proc/self/cwd $ws_dir_cwd"
+    ws_dir_end=$(($(date +%s) + 10))
+    until [ -L "$ws_dir_cwd" ]; do
+        [ "$(date +%s)" -lt "$ws_dir_end" ] ||
+            fail G-SCROLL-WS-DIRECTORY "the Run dialog's command recorded no working directory ($1)"
+        sleep 0.3
+    done
+    [ "$(readlink "$ws_dir_cwd")" != "$ws_dir" ] || fail G-SCROLL-WS-DIRECTORY "$2"
+}
+# As /proc/self/cwd names it.
+ws_dir="$(readlink -f "$(mktemp -d /tmp/tuna-ws-dir-XXXXXX)")"
+ws_dir_cwd="/tmp/tuna-ws-cwd-$$"
+tuna_gsettings_set org.gnome.desktop.wm.preferences workspace-names "$ws_name_list"
+tuna_gsettings_set org.tuna.shell.wm layout-mode scrolling
+cstate ".session_mode == \"scroll\" and .active_workspace == $ws_name_home" "scroll for the workspace directory" ||
+    fail G-SCROLL-WS-DIRECTORY "layout-mode scrolling did not enter scroll mode on the first workspace"
+tuna_gsettings_set org.tuna.shell.strip workspace-directories "{'Gate Mail': '$ws_dir'}"
+sleep 1
+ws_dir_run listed "touch ws-dir-marker"
+ws_dir_end=$(($(date +%s) + 10))
+until [ -e "$ws_dir/ws-dir-marker" ]; do
+    [ "$(date +%s)" -lt "$ws_dir_end" ] ||
+        fail G-SCROLL-WS-DIRECTORY "the Run dialog's command did not start in the workspace's directory"
+    sleep 0.3
+done
+xdotool key ctrl+alt+Right
+cstate ".active_workspace != $ws_name_home" "workspace without a directory" ||
+    fail G-SCROLL-WS-DIRECTORY "Ctrl+Alt+Right did not switch workspace"
+sleep 1
+ws_dir_elsewhere unlisted "a program on a workspace that is not listed started in the other workspace's directory"
+xdotool key ctrl+alt+Left
+cstate ".active_workspace == $ws_name_home" "back on the workspace with a directory" ||
+    fail G-SCROLL-WS-DIRECTORY "Ctrl+Alt+Left did not return to the first workspace"
+tuna_gsettings_reset org.tuna.shell.strip workspace-directories
+sleep 1
+ws_dir_elsewhere reset "a program still started in the workspace's directory after the reset"
+rm -rf "$ws_dir" "$ws_dir_cwd"
+tuna_gsettings_reset org.gnome.desktop.wm.preferences workspace-names
+tuna_gsettings_set org.tuna.shell.wm layout-mode windowed
+cstate ".session_mode == \"gnome\" and .active_workspace == $ws_name_home" "floating after the workspace directory" ||
+    fail G-SCROLL-WS-DIRECTORY "layout-mode windowed did not leave scroll mode on the first workspace"
+pass G-SCROLL-WS-DIRECTORY "with workspace-directories, the Run dialog's command starts in the active named workspace's directory in scroll mode, and not on another workspace or after a reset"
 sleep 1
 
 # Named workspaces that always exist (#2006): keep-named-workspaces keeps

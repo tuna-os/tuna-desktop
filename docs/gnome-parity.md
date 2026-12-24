@@ -142,10 +142,20 @@ Unit tests in `crates/shell-gtk/src/close_dialog.rs` hold the layout to the
 reference, and `G-CLOSE-DIALOG` compares the running dialog's sizes with it.
 The dialog fades and scales out over GNOME's 150 ms since
 [#2555](https://github.com/tuna-os/tuna-desktop/issues/2555), which
-`CLOSE-DIALOG-SCALE-OUT` measures on the real GTK dialog. What still differs, the
-window crop above and the missing fade after Force Quit, where the dialog goes
-with its killed window, is followed up in
-[#2623](https://github.com/tuna-os/tuna-desktop/issues/2623).
+`CLOSE-DIALOG-SCALE-OUT` measures on the real GTK dialog.
+
+Two differences remain, both recorded in the ledger row,
+[P-WM-11](parity/P-WM-11.md):
+
+- The window crop above is still 2.8% off. That is a measurement which has not
+  been broken down, and it keeps the row `partial`.
+- After Force Quit the dialog goes at once with its killed window instead of
+  fading out, and a leaving dialog goes at once when the dialog shows again for
+  the same window. The compositor draws the dialog only as part of its window,
+  so it goes when the window does; and it takes one dialog per window, so the
+  shell removes the leaving one when it shows the new one. This is accepted,
+  with no follow-up planned: at most the 150 ms exit animation is lost, and
+  neither the answer nor input is affected.
 
 ### Keyring dialog (P-SY-19)
 
