@@ -41,13 +41,17 @@ Usage:
       [--clock-tolerance SECONDS]
   tuna-datetime-proof.py check evidence.json [--assertions assertions.txt]
   tuna-datetime-proof.py panel-dump [--app NAME] [--timeout SECONDS]
+  tuna-datetime-proof.py observe --desktop-user USER
 
 `collect` prints nothing on success; `check` prints one
 "<ID> pass|fail <detail>" assertion line per gate (the shape
 scripts/tuna-ledger consumes) and exits 1 when any gate fails.
 `panel-dump` runs as the desktop user and prints {"nodes", "epoch"}
 for the shell's accessible labels; `collect --desktop-user` runs it
-through the user's systemd manager.
+through the user's systemd manager. `observe` writes nothing: it prints
+the boot ID, timedate1's zone and LocalRTC, the /etc/localtime target and
+the panel's clock labels with their epoch (V-DATETIME-PERSIST,
+scripts/lib/vm_datetime_persist.py).
 """
 import argparse
 import datetime
@@ -187,6 +191,11 @@ def read_localtime_link():
         return os.readlink("/etc/localtime")
     except OSError:
         return ""
+
+
+def read_boot_id():
+    with open("/proc/sys/kernel/random/boot_id", encoding="utf-8") as handle:
+        return handle.read().strip()
 
 
 def read_adjtime():
@@ -1002,6 +1011,21 @@ def collect(run_command=run, *, target_tz=None, desktop_user=None,
     return evidence
 
 
+def observe(run_command, desktop_user):
+    """One read-only look at the zone and the panel clock. A panel that is
+    not up yet leaves no labels and its error; the caller polls."""
+    show = timedate1_show(run_command)
+    observed = {"boot_id": read_boot_id(), "timezone": show.get("Timezone", ""),
+                "local_rtc": show.get("LocalRTC", ""), "localtime_link": read_localtime_link(),
+                "epoch": system_epoch(run_command), "labels": [], "panel_error": None}
+    try:
+        snapshot = dump_panel_as(run_command, desktop_user)
+        observed.update(epoch=snapshot["epoch"], labels=panel_clock_labels(snapshot["nodes"]))
+    except ValueError as error:
+        observed["panel_error"] = str(error)[-600:]
+    return observed
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     sub = parser.add_subparsers(dest="command", required=True)
@@ -1020,7 +1044,12 @@ def main(argv=None):
     dump = sub.add_parser("panel-dump", help="the shell's accessible labels, as the desktop user")
     dump.add_argument("--app", default="tuna-shell-gtk")
     dump.add_argument("--timeout", type=float, default=10.0)
+    look = sub.add_parser("observe", help="print the zone, boot and panel clock; writes nothing")
+    look.add_argument("--desktop-user", required=True)
     args = parser.parse_args(argv)
+    if args.command == "observe":
+        print(json.dumps(observe(run, args.desktop_user)))
+        return 0
     if args.command == "panel-dump":
         json.dump(panel_dump(args.app, args.timeout), sys.stdout)
         sys.stdout.write("\n")

@@ -327,6 +327,15 @@ impl DrmOutput {
         }
     }
 
+    /// Nothing this output drew is known to be on screen any more: another
+    /// VT owns it, scanout was reset or the CRTC turned off.
+    fn reset_scanout(&mut self) {
+        self.scanout_lock.reset();
+        if let Some(direct) = &mut self.direct_scanout {
+            direct.stopped();
+        }
+    }
+
     /// Turn the CRTC off (GNOME Settings disabled the monitor): queued
     /// frames are dropped, never presented.
     fn switch_off(&mut self) {
@@ -350,7 +359,7 @@ impl DrmOutput {
         self.awaiting_configuration_commit = false;
         self.pending = false;
         self.reset_pacing();
-        self.scanout_lock.reset();
+        self.reset_scanout();
         self.last_frame = None;
         self.damage_tracker = None;
     }
@@ -634,7 +643,13 @@ fn discover_output(
         white_point.invalidate();
     }
     let cursor_plane = cursor_plane::CursorPlane::from_env(&name, drm, gbm, crtc);
-    let direct_scanout = direct_scanout::DirectScanout::from_env(&name);
+    let direct_scanout = direct_scanout::DirectScanout::from_env(&name, || {
+        use smithay::backend::renderer::ImportDma;
+        direct_scanout::tranche_formats(
+            renderer.dmabuf_formats(),
+            &surface.surface().plane_info().formats,
+        )
+    });
     let privacy = privacy::discover(drm, handle);
     let (mm_w, mm_h) = info.size().unwrap_or((0, 0));
     let output = Output::new(
@@ -1063,7 +1078,7 @@ impl DrmBackend {
                     output.recovery_hdr = false;
                     output.pending = false;
                     output.reset_pacing();
-                    output.scanout_lock.reset();
+                    output.reset_scanout();
                     output.last_frame = None;
                     output.damage_tracker = None;
                 }
@@ -1110,7 +1125,7 @@ impl DrmBackend {
             output.recovery_hdr |= output.hdr_buffer.take().is_some();
             output.pending = false;
             output.reset_pacing();
-            output.scanout_lock.reset();
+            output.reset_scanout();
             output.last_frame = None;
             output.damage_tracker = None;
         }
@@ -1669,7 +1684,7 @@ impl DrmBackend {
             if !out.enabled {
                 out.surface_mut().reset_buffers();
                 out.pending = false;
-                out.scanout_lock.reset();
+                out.reset_scanout();
             }
             out.reset_pacing();
             out.color_mode = layout.color_mode;
@@ -2133,7 +2148,7 @@ impl DrmBackend {
                 // Another VT owns the screen now.
                 for out in &mut self.outputs {
                     out.reset_cursor_plane();
-                    out.scanout_lock.reset();
+                    out.reset_scanout();
                 }
             }
             SessionEvent::ActivateSession => {
@@ -2163,7 +2178,7 @@ impl DrmBackend {
                     out.surface_mut().reset_buffers();
                     out.pending = false;
                     out.reset_pacing();
-                    out.scanout_lock.reset();
+                    out.reset_scanout();
                     out.last_frame = None;
                     out.damage_tracker = None;
                     // Another VT owner may have changed the ramp
@@ -2227,7 +2242,7 @@ impl DrmBackend {
             out.surface_mut().reset_buffers();
             out.pending = false;
             out.reset_pacing();
-            out.scanout_lock.reset();
+            out.reset_scanout();
             out.last_frame = None;
             out.damage_tracker = None;
             out.wake_trace = trace;
@@ -2793,13 +2808,13 @@ impl DrmBackend {
     }
 
     /// Each output's direct scanout for the state file, `None` without
-    /// `TUNA_DIRECT_SCANOUT=1`.
-    pub fn direct_scanout(&self) -> Option<Vec<serde_json::Value>> {
+    /// `TUNA_DIRECT_SCANOUT=1`. `feedback`: clients can hear of its tranche.
+    pub fn direct_scanout(&self, feedback: bool) -> Option<Vec<serde_json::Value>> {
         let outputs: Vec<_> = self
             .outputs
             .iter()
             .filter_map(|out| out.direct_scanout.as_ref())
-            .map(|direct| direct.snapshot())
+            .map(|direct| direct.snapshot(feedback))
             .collect();
         (!outputs.is_empty()).then_some(outputs)
     }

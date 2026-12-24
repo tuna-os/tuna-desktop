@@ -1704,6 +1704,39 @@ window.tuna-lock .web-login-url-label:focus,
 window.tuna-lock .web-login-code-label:focus {
   outline: 2px solid rgba(250, 250, 251, 0.4);
 }
+/* .parental-controls-shield in the input well's place: 0.75em between the
+   title, the description and the button. The shield holds the focus until
+   Tab goes to the button, without a ring of its own (GNOME draws none). */
+window.tuna-lock .parental-controls-shield {
+  outline: none;
+}
+window.tuna-lock .parental-controls-shield-title {
+  font-size: 1.182em;
+  font-weight: 700;
+  margin-top: 9px;
+}
+window.tuna-lock .parental-controls-shield-description {
+  margin-top: 11px;
+}
+window.tuna-lock button.parental-controls-shield-button {
+  font-size: 1.182em;
+  font-weight: 700;
+  margin-top: 24px;
+  padding: 16px 44px;
+  border-radius: 999px;
+  background-color: rgba(250, 250, 251, 0.1);
+  color: #fafafb;
+  box-shadow: none;
+  filter: none;
+}
+window.tuna-lock button.parental-controls-shield-button:hover {
+  background-color: rgba(250, 250, 251, 0.15);
+}
+window.tuna-lock button.parental-controls-shield-button:focus {
+  background-color: rgba(250, 250, 251, 0.2);
+  box-shadow: inset 0 0 0 2px rgba(250, 250, 251, 0.2);
+  outline: none;
+}
 window.tuna-lock .button-box-spacer {
   min-width: 40px;
 }
@@ -2490,6 +2523,26 @@ window.tuna-folder-dialog button.folder-tile:hover {
 .tuna-polkit .prompt-dialog-info-label {
   color: #ffffff;
   background-color: rgba(255, 255, 255, 0.1);
+}
+/* The keyring dialog, as measured on GNOME 51
+   (tests/gnome-reference/keyring-prompt-reference.json): 20em entries in
+   StEntry's own colours, the peek icon 4px further in and as
+   bright as the text, 12px button corners. */
+.tuna-keyring-prompt entry.prompt-dialog-password-entry {
+  min-width: 293px;
+  background-color: #48484c;
+  color: rgba(255, 255, 255, 0.7);
+}
+.tuna-keyring-prompt entry.prompt-dialog-password-entry:focus-within {
+  background-color: #4b4d54;
+  color: #ffffff;
+}
+.tuna-keyring-prompt entry.prompt-dialog-password-entry > image {
+  margin-right: 4px;
+  opacity: 1;
+}
+.tuna-keyring-prompt .modal-dialog-button {
+  border-radius: 12px;
 }
 .tuna-polkit .modal-dialog-button:disabled {
   color: rgba(255, 255, 255, 0.5);

@@ -20,8 +20,9 @@
 //! on the lock screen, as polkitAgent.js `_onInitiate` does: the lock
 //! windows host the same card ([`LockDialog`]) that the overlay window
 //! shows otherwise, and answering it unlocks nothing. Every other request
-//! waits, unanswered and unseen, for the unlock ([`Requests`]). Nothing in
-//! Tuna sends the extension request itself yet (#1637).
+//! waits, unanswered and unseen, for the unlock ([`Requests`]). The lock
+//! screen's parental shield asks timerd for the extension (`malcontent.rs`),
+//! which has polkit ask here.
 
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, VecDeque};

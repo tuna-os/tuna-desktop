@@ -28,6 +28,8 @@
 - proof:G-WALLPAPER-COLORS
 - proof:G-WALLPAPER-COLORS-RESTART
 - proof:D-WALLPAPER-GNOME-XML
+- proof:V-BACKGROUND-PLACEMENT
+- proof:V-BACKGROUND-SLIDESHOW
 - cargo:bluefin_shaped_jpeg_xl_decodes_with_its_icc_profile
 - cargo:large_png_decodes_shrunk_and_keeps_its_intrinsic_size
 - cargo:source_admission_and_retained_size_keep_aspect_within_budget
@@ -50,5 +52,6 @@ Corral VM 2026-10-30 on published Marlin `sha256:ae6363c1…` (ships tuna-deskto
 XML and SVG fail there because beta.1 predates both.
 The same image with main `a3308583` sideloaded passes stock-Settings XML, Add Picture… SVG, same-URI SVG/XML edits, malformed/oversized SVG fallback, lock pixels, real s2idle resume, clock steps, zone changes and restart persistence;
 it also showed beta.1 persisting colour fallbacks of failed decodes, which main then read instead of the SVG (fixed by static cache version 6, which persists only actual raster decodes).
-V-BACKGROUND-PLACEMENT and V-BACKGROUND-SLIDESHOW (`scripts/lib/vm_desktop_gates.py`) are written to check, on the installed Marlin image's framebuffer, the six drawn placements, an SVG and one whole cycle of an XML slideshow against the guest's clock with a malformed XML control; they are not yet confirmed green in CI, so they are not cited here, and they cover one output at scale 1.
-Open: the image ships no gnome-backgrounds, no shipped image carries the SVG/XML code yet, and physical multi-output/scale and paired GNOME captures are missing ([#360](https://github.com/tuna-os/tuna-desktop/issues/360), [#452](https://github.com/tuna-os/tuna-desktop/issues/452))
+V-BACKGROUND-PLACEMENT and V-BACKGROUND-SLIDESHOW (`scripts/lib/vm_desktop_gates.py`) passed in CI run 51467868304 on the Marlin test image built from source `b63c0b1cf01b95dc6f4eeb0b89cbd00570587386`: its framebuffer shows the six drawn placements, an SVG centered and zoomed, and one whole cycle of an XML slideshow following the guest's clock, with a malformed XML falling back to `primary-color`; they cover one output at scale 1.
+V-BACKGROUND-OUTPUTS (`scripts/lib/vm_app_integration.py`) is written to check, on the same image's two virtio-gpu heads at 150% and 200%, `zoom`, `centered` and `spanned`, an SVG, and the repaint after an unplug; it is not yet confirmed green in CI, so it is not cited here.
+Open: that run's test image lists gnome-backgrounds 51.0.1-1 among its shipped packages, but no gate selects one of its backgrounds, these gates' backgrounds are not qualified on a published image carrying the SVG/XML code, suspend, clock steps and restart persistence have no installed-image gate, and physical multi-output/scale and paired GNOME captures are missing ([#360](https://github.com/tuna-os/tuna-desktop/issues/360), [#452](https://github.com/tuna-os/tuna-desktop/issues/452))
