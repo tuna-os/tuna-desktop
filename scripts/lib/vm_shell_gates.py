@@ -61,7 +61,10 @@ checking the same user-visible claim on the real Marlin session:
                                  active Route and on the sink node
   V-SOUND-PROFILE-RESTART P-SN-01 (report-only) after the guest has rebooted
                                  and logged in again, the same card comes back
-                                 with the profile chosen in Settings
+                                 with the profile chosen in Settings. The
+                                 evidence has the stored profile before the
+                                 reboot, after the login and with the card
+                                 back, and the audio services' journal
   V-SETTINGS-NETWORK  P-ST-10    (report-only) real keys on the Wired switch
                                  of stock Settings' Network panel take the
                                  VM's virtio-net device down and up again:
@@ -2283,34 +2286,61 @@ def _report_only(self, name, filename, body):
 def run_sound_profile_restart(qmp, agent, out):
     """V-SOUND-PROFILE-RESTART, in the session logged in after the guest's
     reboot: the replugged card returns to the profile chosen in Settings.
+    Pass or fail, sound-profile-restart.json says whether the choice was not
+    stored, was lost over the reboot or was not applied to the card.
     Never raises, as the blocking power gates share this session."""
     evidence, key = Path(out, "shell-gates"), uuid.uuid4().hex
+    attempt = ShellGates.attempt
 
-    def guest(action):
-        value = agent.run("gates-profile", action, key, timeout=90)
+    def guest(action, *args):
+        value = agent.run("gates-profile", action, key, *args, timeout=90)
         if "gates_error" in value:
             raise GateError(value["gates_error"])
         return value
 
+    def came_back(chosen, readings):
+        deadline = time.monotonic() + 15
+        while True:
+            try:
+                now = readings["after"] = guest("await")
+            except Exception:
+                # A card without an output, or none: what is there explains it.
+                readings["after"] = attempt(lambda: guest("read"))
+                raise
+            card = now["card"]
+            active = ((card or {}).get("active") or {}).get("name")
+            if active == chosen:
+                return f"after the reboot and a new login, {card['name']} came back with {chosen}"
+            if time.monotonic() > deadline:
+                raise GateError(f"after the reboot the card runs {active}, not the chosen {chosen}; WirePlumber had "
+                                f"stored {readings['before_reboot']['stored']} before the reboot, "
+                                f"{readings['login'].get('stored', 'an unread profile')} after the login and "
+                                f"{now.get('stored')} with the card back")
+            time.sleep(0.5)
+
     def restored():
         path = evidence / "sound-profile.json"
-        chosen = json.loads(path.read_text()).get("chosen") if path.exists() else None
+        before = json.loads(path.read_text()) if path.exists() else {}
+        chosen = before.get("chosen")
         if chosen is None:
             raise GateError("not run: V-SOUND-PROFILE changed no profile")
-        qmp.cmd("device_add", **PROFILE_CARD)
+        changed = before["changed"]
+        name = changed["card"]["name"]
+        readings = {"before_reboot": {"card": name, "chosen": chosen, "stored": changed["stored"]},
+                    # Before the card is back, as WirePlumber may store another profile for it then.
+                    "login": attempt(lambda: guest("stored", name))}
         try:
-            deadline = time.monotonic() + 15
-            while True:
-                card = guest("await")["card"]
-                active = ((card or {}).get("active") or {}).get("name")
-                if active == chosen:
-                    return f"after the reboot and a new login, {card['name']} came back with {chosen}"
-                if time.monotonic() > deadline:
-                    raise GateError(f"after the reboot the card runs {active}, not the chosen {chosen}")
-                time.sleep(0.5)
+            qmp.cmd("device_add", **PROFILE_CARD)
+            try:
+                return came_back(chosen, readings)
+            finally:
+                # Before the card is unplugged, which the services log too.
+                readings["diagnosis"] = {"journal": attempt(lambda: guest("boot-journal"))}
+                qmp.cmd("device_del", id=PROFILE_CARD["id"])
+                readings["released"] = guest("release")
         finally:
-            qmp.cmd("device_del", id=PROFILE_CARD["id"])
-            guest("release")
+            (evidence / "sound-profile-restart.json").write_text(
+                json.dumps(bounded_profile_evidence(readings), indent=2))
     try:
         passed, detail = True, restored()
     except Exception as error:  # noqa: BLE001 - report-only: the detail says what happened
