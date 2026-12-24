@@ -83,8 +83,9 @@ transition if it is too long. No reference is committed yet
 candidate popup under a GTK 4 entry, and `scripts/tuna-ibus-candidates-reference`
 validates and distils it
 ([details](../gnome-parity.md#ibus-candidate-popup-p-in-01)). The dispatched
-`gnome-reference-capture` workflow runs both with mode `ibus-candidates`. It has
-not run yet, so there is no recorded reference and nothing is compared with it.
+`gnome-reference-capture` workflow runs both with mode `ibus-candidates`. Tuna
+Desktop's popup is compared with run 51494957184's figures; the distilled
+reference is not committed yet.
 
 `scripts/tuna-gnome-reference --overview-transitions` samples two more pairs of
 GNOME 51 overview transitions on a host with podman

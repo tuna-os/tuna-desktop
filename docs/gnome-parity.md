@@ -208,8 +208,31 @@ included) and the capture script's hash. The `gnome-reference-capture` workflow
 runs both with mode `ibus-candidates`, prints the reference in the job log and
 the step summary, and uploads it with the frame as `gnome51-ibus-candidates`.
 
-The capture has not run yet: no reference is committed and Tuna Desktop's popup
-is not compared with GNOME's.
+Run 51494957184 captured GNOME Shell 51.2 with IBus 1.5.35 at 1280x800, scale 1.
+Its frame shows the three candidates. In pixels, sides as top, right, bottom,
+left:
+
+| | GNOME 51.2, measured | Tuna Desktop |
+|---|---|---|
+| Popup under the caret | gap 6, left edges aligned | same (`ARROW_RISE`, `place()`) |
+| Content padding, spacing | 6 on each side, 6 | same |
+| Content border width, radius | 1, 12 | same |
+| Background | `#36363a` | same |
+| Row padding, radius | 6 12 6 12, 8 | same |
+| Row height, pitch | 35, 35 (a 23 px label and 12 of padding) | the label's height and 12; the CJK fallback font sets the label's height |
+| Index label padding, colour | 0 6 0 0, `#9b9b9d` | same |
+| Index label's text | at the top of the row (seen in the frame) | same; it was centred before this comparison |
+| Fonts | Adwaita Sans 14.666 px | same (11pt), where Adwaita Sans is installed |
+| Selected row | `#3584e4`, white text | the session accent; the same with GNOME's default blue |
+| Page buttons | hidden for one page | same |
+
+The unit tests in `crates/shell-gtk/src/ibus_panel.rs` hold the placement and
+style to these figures, and G-IME-CANDIDATES checks the live rows' height and
+pitch. The distilled `ibus-candidates-reference.json` is not committed yet, so
+the tests carry the figures themselves. The capture has one vertical page: the
+horizontal layout, page buttons, hover, the preedit and auxiliary texts and the
+shadow were not measured. Row width depends on the font and is not compared,
+and nothing here claims a pixel match.
 
 ### Shared capture conditions
 
