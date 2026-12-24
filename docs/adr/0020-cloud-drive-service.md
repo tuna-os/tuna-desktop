@@ -384,9 +384,11 @@ Files. The first two use `GetWebUrl`, so neither creates a sharing link.
 - A failure of the first two, or to list or show the versions, is one
   notification with a fixed text, chosen by the name of the D-Bus error. An address, a version id and the error's own text are never shown
   or logged.
-- No package installs the plugin yet, although the packages ship the service: a
-  later slice installs it.
-- Limits: a placeholder is not a file on disk, so until that slice lands, Files
+- The .deb, Arch and Fedora packages install the plugin, in
+  `/usr/share/nautilus-python/extensions/`; nautilus-python stays optional.
+  Nothing starts the service yet, so the items appear only while someone runs
+  it.
+- Limits: a placeholder is not a file on disk, so until placeholders are on disk, Files
   can offer the items only for files with local content. GVFS locations are not
   covered. The roots have symlinks resolved, so a folder opened through one, such
   as `/home` where it links to `/var/home`, gets no items. The folders are read
@@ -610,7 +612,9 @@ with its user unit, tested against an
 in-memory remote, a WebDAV test server and a stand-in for GOA.
 The Files menu plugin has Open in Browser, Copy Link and Version History.
 The packages ship the service binary and its user unit, but nothing enables or
-starts it; no package installs the plugin yet. A placeholder is a record and an explicit
+starts it. The packages install the plugin too, so its items appear only while
+someone runs the service, and it has not been tested inside a running Nautilus.
+A placeholder is a record and an explicit
 open call, not a file on disk.
 
 **Next slices**, in order:
@@ -619,8 +623,7 @@ open call, not a file on disk.
    files.
 2. A file watch that wakes the timer, so that a local change syncs soon.
 3. Placeholders on disk, and the document portal.
-4. Installing the Files menu plugin with the service, emblems and conflict
-   notifications.
+4. Emblems and conflict notifications in Files.
 5. OneDrive and Google Drive. rclone is still the candidate, and its open
    questions below come first.
 

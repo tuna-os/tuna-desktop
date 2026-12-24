@@ -56,6 +56,7 @@ for path in \
     usr/libexec/tuna-dictation-engine \
     usr/libexec/tuna-geoclue-agent-policy \
     usr/share/nautilus-python/extensions/tuna-tailscale.py \
+    usr/share/nautilus-python/extensions/tuna-clouddrive.py \
     etc/pam.d/tuna-lock \
     etc/pam.d/tuna-lock-fingerprint; do
     printf '%s' "$CONTENTS" | grep -q "$path" || fail "missing $path"
@@ -144,13 +145,16 @@ done
 HELPER="$DIR/usr/libexec/tuna-geoclue-agent-policy"
 [ -f "$HELPER" ] && [ ! -L "$HELPER" ] && [ -x "$HELPER" ] || fail "invalid executable tuna-geoclue-agent-policy"
 [ "$(head -n 1 "$HELPER")" = '#!/usr/bin/python3' ] || fail "tuna-geoclue-agent-policy interpreter is not the declared python3"
-# The Tailscale extension's Files menu (docs/extension-ports.md "Tailscale"):
-# plain Python data for nautilus-python, not an executable. The journey job
-# runs the plugin's suite against this packaged copy.
-PLUGIN="$DIR/usr/share/nautilus-python/extensions/tuna-tailscale.py"
-[ -f "$PLUGIN" ] && [ ! -L "$PLUGIN" ] && [ ! -x "$PLUGIN" ] || fail "invalid Nautilus plugin tuna-tailscale.py"
-python3 -c 'import ast, sys; ast.parse(open(sys.argv[1], encoding="utf-8").read())' "$PLUGIN" \
-    || fail "Nautilus plugin tuna-tailscale.py does not parse"
+# The Files menus of the Tailscale extension (docs/extension-ports.md
+# "Tailscale") and of the cloud drive (docs/adr/0020-cloud-drive-service.md):
+# plain Python data for nautilus-python, not executables. The journey job
+# runs each plugin's suite against this packaged copy.
+for name in tuna-tailscale.py tuna-clouddrive.py; do
+    PLUGIN="$DIR/usr/share/nautilus-python/extensions/$name"
+    [ -f "$PLUGIN" ] && [ ! -L "$PLUGIN" ] && [ ! -x "$PLUGIN" ] || fail "invalid Nautilus plugin $name"
+    python3 -c 'import ast, sys; ast.parse(open(sys.argv[1], encoding="utf-8").read())' "$PLUGIN" \
+        || fail "Nautilus plugin $name does not parse"
+done
 # The opt-in dictation input method (#1915): ibus-daemon reads the component
 # and execs the engine it names, so both must be present and agree.
 ENGINE="$DIR/usr/libexec/tuna-dictation-engine"

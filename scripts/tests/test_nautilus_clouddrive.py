@@ -5,6 +5,9 @@ share/nautilus-python/extensions/tuna-clouddrive.py adds Open in Browser,
 Copy Link and Version History to files below a cloud folder. A fake connection stands in for
 org.tuna.CloudDrive here, so this needs neither PyGObject nor Nautilus. The
 real service, over a mock remote, is in crates/clouddrive/tests/contract.rs.
+
+TUNA_NAUTILUS_CLOUDDRIVE_PLUGIN names another copy of the plugin to test
+(the journey job runs this against the one in the built .deb).
 """
 
 import contextlib
@@ -19,7 +22,8 @@ import unittest
 from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[2]
-PLUGIN = ROOT / "share/nautilus-python/extensions/tuna-clouddrive.py"
+PLUGIN = Path(os.environ.get("TUNA_NAUTILUS_CLOUDDRIVE_PLUGIN")
+              or ROOT / "share/nautilus-python/extensions/tuna-clouddrive.py")
 URL = "https://drive.example/file/d/s3cret/view"
 FILE = "/home/ada/Drive/docs/a.txt"
 LABELS = ["Open in Browser", "Copy Link"]
