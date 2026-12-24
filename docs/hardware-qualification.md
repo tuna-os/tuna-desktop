@@ -80,8 +80,10 @@ this runbook is posted on #1049 and a dated table is added under
 For a machine with a touchpad, in the installed Tuna Desktop session with
 default settings. CI proves these gestures through libinput on an emulated
 clickpad only (`D-TOUCHPAD-SWIPE`, `D-TOUCHPAD-PINCH-HOLD` and, on the
-installed image, `V-TOUCHPAD-SWIPE`); a physical one is what ledger row
-[P-IN-02](parity/P-IN-02.md) lacks.
+installed image, `V-TOUCHPAD-SWIPE`). Ledger row
+[P-IN-02](parity/P-IN-02.md) passes on that emulated clickpad; a run on a
+physical touchpad is a follow-up tracked on
+[#1049](https://github.com/tuna-os/tuna-desktop/issues/1049).
 
 | Do | Pass when |
 |---|---|
@@ -96,6 +98,41 @@ Post each result, failures included, on
 [#1049](https://github.com/tuna-os/tuna-desktop/issues/1049) with the
 touchpad's name from `libinput list-devices` and the image version.
 `scripts/tuna-hw-qualify` has no step for this, and `report` does not need it.
+
+## Real-time clock (optional)
+
+For any machine with a hardware clock, in the installed Tuna Desktop session.
+CI proves only that the clock is kept in UTC (`G-DATETIME-RTC`) and that a
+time zone survives a restart (`V-DATETIME-PERSIST`), both in a VM; how well a
+physical clock keeps time while the machine is off is what ledger row
+[P-ST-07](parity/P-ST-07.md) lacks.
+
+1. With the network connected, run `timedatectl show`. It must say
+   `NTPSynchronized=yes` and `LocalRTC=no`.
+2. Compare the hardware clock with the system clock and record both numbers:
+
+   ```sh
+   cat /sys/class/rtc/rtc0/since_epoch; date +%s
+   ```
+3. In Settings, Date & Time, choose a time zone other than the current one and
+   turn on Seconds, so that the panel clock can be read to the second.
+4. Disconnect the network so that it stays off at the next boot (unplug the
+   cable, turn Wi-Fi off). Otherwise NTP corrects the clock before you read it.
+5. Power off fully, not suspend, for at least 8 hours.
+6. Boot with the network still disconnected and log in. Compare the panel
+   clock with an independent reference, such as a phone on network time.
+   Record the offset in seconds and the hours powered off.
+7. Run `timedatectl show` again, before you reconnect. `NTPSynchronized=yes`
+   now means that NTP corrected the clock, and the run does not count.
+
+It passes when the chosen zone is kept, `LocalRTC` is still `no` and the
+offset is at most 5 s. The 5 s threshold is this project's own choice, not a
+GNOME requirement.
+
+Post each result, failures included, on
+[#1049](https://github.com/tuna-os/tuna-desktop/issues/1049) with the machine
+model and the image version. `scripts/tuna-hw-qualify` has no step for this,
+and `report` does not need it.
 
 ## GPU reset recovery (amdgpu)
 

@@ -858,6 +858,14 @@ FPRINT_MOCK_UNIT = "tuna-vm-fprintd-mock.service"
 # Root's alone: the mock's control socket and call log.
 FPRINT_DIR = pathlib.Path("/run/tuna-vm-fprintd")
 FPRINT_LOG_ENTRIES = 200
+# V-LOCK-SMARTCARD-MISSING (#366): the installed smart-card service, recorded
+# as it is. smartcard-start turns GNOME's setting on for the fixture user and
+# smartcard-stop puts back what was there; no PAM file or package changes.
+SMARTCARD_SERVICE = "gdm-smartcard"
+SMARTCARD_KEY = "/org/gnome/login-screen/enable-smartcard-authentication"
+SMARTCARD_STATE = pathlib.Path("/run/tuna-vm-smartcard.json")
+PAM_MODULE_DIR = pathlib.Path("/usr/lib/security")
+SMARTCARD_WORKER = "/usr/lib/gdm-session-worker"
 PRIVACY_SCHEMA = "org.gnome.desktop.privacy"
 # V-RETENTION (#356): retention-start and retention-stop bracket the only use
 # of the timer shim (tuna-vm-retention-tick.c), which a runtime drop-in loads
@@ -1549,6 +1557,77 @@ def fprint_stop():
     return {"restored": not errors, "errors": errors}
 
 
+def smartcard_missing_modules():
+    """The modules the installed smart-card service names but nothing installs."""
+    names = dict.fromkeys(module for _kind, module in pam_stack_modules(SMARTCARD_SERVICE))
+    return [name for name in names if not (PAM_MODULE_DIR / name).is_file()]
+
+
+def smartcard_start():
+    """Record the installed smart-card service, then offer the smart card."""
+    service = pam_service_file(SMARTCARD_SERVICE)
+    if service is None:
+        raise RuntimeError(f"GDM's {SMARTCARD_SERVICE} PAM service is not installed")
+    if SMARTCARD_STATE.exists():
+        raise RuntimeError("the smart-card setting is already on for the gate")
+    try:
+        owner = call("pacman", "-Qqo", str(service))
+    except subprocess.CalledProcessError as error:
+        raise RuntimeError(f"no installed package owns {service}: {error.stderr}") from error
+    shipped = pathlib.Path("/usr/share/tuna-vm/shipped-packages.txt").read_text().splitlines()
+    text = service.read_text()
+    result = {"pam_service": str(service), "pam_service_owner": call("pacman", "-Q", owner),
+              "pam_service_sha256": hashlib.sha256(text.encode()).hexdigest(),
+              "pam_service_lines": [line for line in map(str.strip, text.splitlines())
+                                    if line and not line.startswith("#")],
+              "pam_modules": pam_stack_modules(SMARTCARD_SERVICE), "missing_modules": smartcard_missing_modules(),
+              "pam_sss_installed": (PAM_MODULE_DIR / "pam_sss.so").is_file(),
+              "sssd_shipped": any(line.split(" ")[0] == "sssd" for line in shipped)}
+    # The user's own value, empty when only the schema's default applies.
+    SMARTCARD_STATE.write_text(json.dumps({"value": call("dconf", "read", SMARTCARD_KEY, user=True),
+                                           "since": time.time()}))
+    call("dconf", "write", SMARTCARD_KEY, "true", user=True)
+    enabled = call("gsettings", "get", "org.gnome.login-screen", "enable-smartcard-authentication", user=True)
+    return result | {"enabled": enabled == "true"}
+
+
+def smartcard_loads():
+    """GDM's session worker's own records, since smartcard-start, of a module
+    of the smart-card service it could not load (libpam's "unable to dlopen").
+    uid and exe are journald's trusted fields."""
+    if not SMARTCARD_STATE.exists():
+        return {"loads": []}
+    since, missing = json.loads(SMARTCARD_STATE.read_text())["since"], smartcard_missing_modules()
+    lines = call("journalctl", "--boot", "--quiet", "--no-pager", "--output=json", f"--since=@{int(since)}",
+                 "--output-fields=MESSAGE,_UID,_EXE,_PID", f"_EXE={SMARTCARD_WORKER}").splitlines()
+    loads = []
+    for row in map(json.loads, lines):
+        # journald gives a message that is not UTF-8 as a list of bytes.
+        text = row.get("MESSAGE")
+        found = re.search(r"unable to dlopen\((\S+)\)", text) if type(text) is str else None
+        if found and pathlib.Path(found[1]).name in missing:
+            loads.append({"module": pathlib.Path(found[1]).name, "uid": int(row["_UID"]),
+                          "pid": int(row["_PID"]), "exe": row["_EXE"]})
+    return {"loads": loads[:20]}
+
+
+def smartcard_stop():
+    """Undo smartcard-start, whatever point it reached; safe to repeat."""
+    errors = []
+    if SMARTCARD_STATE.exists():
+        try:
+            value = json.loads(SMARTCARD_STATE.read_text())["value"]
+            call("dconf", *(("write", SMARTCARD_KEY, value) if value else ("reset", SMARTCARD_KEY)), user=True)
+            left = call("dconf", "read", SMARTCARD_KEY, user=True)
+            if left != value:
+                errors.append(f"the smart-card setting is {left!r}, not {value!r}")
+            else:
+                SMARTCARD_STATE.unlink()
+        except (OSError, ValueError, KeyError, subprocess.SubprocessError) as error:
+            errors.append(f"{type(error).__name__}: {error}")
+    return {"restored": not errors, "errors": errors}
+
+
 def privacy_get(key):
     return call("gsettings", "get", PRIVACY_SCHEMA, key, user=True)
 
@@ -1875,8 +1954,8 @@ def await_fixture(predicate, timeout, what):
 
 
 def fixture_action(action, *arguments):
-    """One V-USB-PROTECTION, V-LOCK-FPRINT, V-RETENTION, V-PRIVACY-PERSIST or
-    V-DATETIME-PERSIST operation. A failed command reports itself and its
+    """One V-USB-PROTECTION, V-LOCK-FPRINT, V-LOCK-SMARTCARD-MISSING,
+    V-RETENTION, V-PRIVACY-PERSIST or V-DATETIME-PERSIST operation. A failed command reports itself and its
     stderr, which the guest agent's exit status alone would lose; none of
     these commands sees a credential."""
     try:
@@ -1892,6 +1971,8 @@ FIXTURE_ACTIONS = {"usbguard-start": usbguard_start, "usbguard-observe": usbguar
                    "usbguard-restart-plugin": usbguard_restart_plugin, "usbguard-diagnose": usbguard_diagnose,
                    "fprint-start": fprint_start, "fprint-state": fprint_state, "fprint-press": fprint_press,
                    "fprint-enrolled": fprint_enrolled, "fprint-stop": fprint_stop,
+                   "smartcard-start": smartcard_start, "smartcard-loads": smartcard_loads,
+                   "smartcard-stop": smartcard_stop,
                    "retention-start": retention_start, "retention-plugin": retention_plugin,
                    "retention-observe": retention_observe, "retention-empty": retention_empty,
                    "retention-stop": retention_stop,

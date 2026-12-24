@@ -8,6 +8,8 @@ use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
+use tuna_extension::image::Image;
+
 #[derive(Clone, Copy)]
 pub(super) enum Interest {
     Manifests,
@@ -104,30 +106,6 @@ impl Watch {
 impl Drop for Watch {
     fn drop(&mut self) {
         self.cancel();
-    }
-}
-
-// One fingerprint per launched image. A single rename may emit several
-// Gio events; a notification alone is not evidence of a new image.
-#[derive(PartialEq, Eq)]
-struct Image {
-    dev: u64,
-    ino: u64,
-    size: u64,
-    modified: (i64, i64),
-    changed: (i64, i64),
-}
-
-impl Image {
-    fn read(path: &Path) -> Option<Self> {
-        let m = fs::metadata(path).ok()?;
-        (m.is_file() && m.mode() & 0o111 != 0).then(|| Self {
-            dev: m.dev(),
-            ino: m.ino(),
-            size: m.size(),
-            modified: (m.mtime(), m.mtime_nsec()),
-            changed: (m.ctime(), m.ctime_nsec()),
-        })
     }
 }
 

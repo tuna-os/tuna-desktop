@@ -44,6 +44,20 @@ The installed-image proof of the parts of ledger rows that the desktop gates
                               crosshair while it reads a direction and clicks
                               nothing without one; the user's own values
                               return
+  V-FOCUS-MODES      P-WM-09  GNOME's focus-mode from the image's own settings:
+                              in click mode hovering a window changes nothing;
+                              sloppy focuses the window the pointer enters
+                              without raising it and keeps it over the desktop
+                              (G-FOCUS-SLOPPY); auto-raise raises it after
+                              auto-raise-delay (G-FOCUS-AUTORAISE); mouse also
+                              lets go of it over the desktop (G-FOCUS-MOUSE);
+                              the user's own values return
+  V-FOCUS-CLICK      P-WM-09  raise-on-click false focuses a clicked window
+                              where it is, true raises it
+                              (G-FOCUS-RAISE-ON-CLICK); with
+                              mouse-button-modifier <Alt> a Super+drag leaves
+                              the window alone and an Alt+drag moves it
+                              (G-FOCUS-MODIFIER); the user's own values return
   V-X11-CLEANUP      P-SY-04  recorded at the lifecycle's Log Out (V-LOGOUT):
                               the X socket and display lock the session owned
                               while it ran are gone once it ended
@@ -56,17 +70,25 @@ snapshot and the shell's AT-SPI tree; the GTK windows are the desktop gates'
 fixtures. Every pointer move, click and key is a QMP input event on the
 VM's own tablet and keyboard; the guest never synthesizes input.
 """
+import importlib.machinery
+import importlib.util
 import json
 import math
 import os
 import time
 
-from vm_desktop_gates import GateError, Gates, inside, work_area
+from vm_desktop_gates import GateError, Gates, empty_workspace, inside, work_area
 from vm_shell_gates import find_nodes, node_point
 from vm_strip_acceptance import exposed_point
 
+# The nested focus-policy proof's targeting: which window is under a point.
+_POINTS_LOADER = importlib.machinery.SourceFileLoader(
+    "tuna_focus_points", os.path.join(os.path.dirname(__file__), "tuna-focus-points.py"))
+_POINTS = importlib.util.module_from_spec(importlib.util.spec_from_loader(_POINTS_LOADER.name, _POINTS_LOADER))
+_POINTS_LOADER.exec_module(_POINTS)
+
 GATES = ("V-WINDOW-MENU", "V-X11-INPUT-FOCUS", "V-X11-ICONIC", "V-X11-RESTART", "V-WORKSPACES-FIXED",
-         "V-MODAL-DIM", "V-A11Y-DWELL")
+         "V-MODAL-DIM", "V-A11Y-DWELL", "V-FOCUS-MODES", "V-FOCUS-CLICK")
 CLEANUP_GATE = "V-X11-CLEANUP"
 MENU_NAMESPACE = "tuna-window-menu"
 # The menu's own AT-SPI toplevel (crates/shell-gtk/src/window_menu.rs), as
@@ -88,6 +110,28 @@ PIE_NAMESPACE = "tuna-pointer-a11y"
 CLICK_TYPES = ("Single Click", "Double Click", "Drag", "Secondary Click")
 DWELL_THRESHOLD = 10
 PRIMARY_BUTTON, SECONDARY_BUTTON = 1, 3
+# The focus gates' two plain floating windows, and what both gates start from:
+# GNOME 51's defaults, whatever the user's own values are.
+FOCUS_ROLES = ("modal-parent", "launched")
+FOCUS_BASELINE = {"focus-mode": "click", "auto-raise": "false", "auto-raise-delay": "500", "raise-on-click": "true",
+                  "mouse-button-modifier": "<Super>"}
+# The snapshot's focus_policy field for each key, and its value there
+# (MOD_LOGO and MOD_ALT, crates/shell-control-schema).
+FOCUS_FIELDS = {
+    "focus-mode": ("focus_mode", str), "auto-raise": ("auto_raise", lambda value: value == "true"),
+    "auto-raise-delay": ("auto_raise_delay_ms", int),
+    "raise-on-click": ("raise_on_click", lambda value: value == "true"),
+    "mouse-button-modifier": ("modifier", {"<Super>": 64, "<Alt>": 8}.__getitem__),
+}
+AUTO_RAISE_MS = 600
+# As the nested gate allows. The clock starts before the pointer is sent, and
+# the raise is seen after it happened, so a correct raise is never this early.
+AUTO_RAISE_MARGIN_MS = 100
+# Mutter's sticky focus after an activation ends once the pointer travelled
+# this far (STICKY_UNSTICK_DISTANCE, crates/compositor/src/focus_policy.rs).
+STICKY_DISTANCE = 50
+# The tablet's 0..32767 axes round each end of a drag to within a pixel.
+DRAG_TOLERANCE = 2
 X_FOCUS_NAMES = {0: "None", 1: "PointerRoot"}
 
 
@@ -303,6 +347,51 @@ def chooser_point(rows, popup, name):
     if not inside(point, popup):
         raise GateError(f"the {name!r} row at {point} is outside the chooser {popup}")
     return point
+
+
+def own_point(scene, ident):
+    """A point where window `ident` is the topmost thing, None without one."""
+    stack, layers = _POINTS.scene(scene)
+    return next((_POINTS.visible_point(stack, layers, w) for w in stack if w["id"] == ident), None)
+
+
+def desktop_point(scene, target):
+    """The bare desktop point farthest from `target`, clear of every window by
+    the nested proof's margin: going there and back ends sticky focus."""
+    stack, layers = _POINTS.scene(scene)
+    edge, step = _POINTS.EDGE, _POINTS.STEP
+    left, top, width, height = work_area(scene)
+
+    def bare(point):
+        return all(_POINTS.topmost(stack, layers, point[0] + dx, point[1] + dy) is None
+                   for dx in (-edge, 0, edge) for dy in (-edge, 0, edge))
+    points = [(x, y) for y in range(top + edge, top + height - edge, step)
+              for x in range(left + edge, left + width - edge, step) if bare((x, y))]
+    found = max(points, key=lambda point: math.dist(point, target), default=None)
+    if found is None or math.dist(found, target) <= STICKY_DISTANCE:
+        raise GateError(f"no bare desktop point over {STICKY_DISTANCE} px from {list(target)}")
+    return found
+
+
+def toward_room(rect, area, offset):
+    """`offset` with each axis turned to the side of `area` with more room."""
+    room = [(area[axis] + area[axis + 2] - rect[axis] - rect[axis + 2], rect[axis] - area[axis]) for axis in (0, 1)]
+    return tuple(step if after >= before else -step for step, (after, before) in zip(offset, room, strict=True))
+
+
+def moved(rect, before, offset):
+    """`rect` is `before` moved by `offset` within the tolerance, size kept."""
+    return (rect[2:] == before[2:]
+            and all(abs(rect[axis] - before[axis] - offset[axis]) <= DRAG_TOLERANCE for axis in (0, 1)))
+
+
+def overlap(a, b):
+    return all(a[axis] < b[axis] + b[axis + 2] and b[axis] < a[axis] + a[axis + 2] for axis in (0, 1))
+
+
+def order_of(scene, idents):
+    """`idents` as they are stacked, bottom to top."""
+    return [i for i in scene.get("stacking") or [] if i in idents]
 
 
 def cleanup_problems(during, after):
@@ -727,6 +816,219 @@ class WmGates(Gates):
                 "choice returns to a single click; gesture mode shows the crosshair and clicks nothing without a "
                 "direction; the user's own values are restored (wm-gates/a11y-dwell.json)")
 
+    # ---- V-FOCUS-MODES, V-FOCUS-CLICK -----------------------------------
+    def button(self, down):
+        self.qmp.cmd("input-send-event", events=[{"type": "btn", "data": {"down": down, "button": "left"}}])
+        time.sleep(0.1)
+
+    def hold(self, qcode, down):
+        self.qmp.cmd("input-send-event", events=[
+            {"type": "key", "data": {"down": down, "key": {"type": "qcode", "data": qcode}}}])
+        time.sleep(0.1)
+
+    def held_drag(self, qcode, start, offset, steps=6):
+        """Drag from `start` by `offset` with `qcode` held; the button and the
+        key are both released whatever failed."""
+        try:
+            self.move(*start)
+            self.hold(qcode, True)
+            self.button(True)
+            for step in range(1, steps + 1):
+                self.move(start[0] + offset[0] * step / steps, start[1] + offset[1] * step / steps)
+        finally:
+            self.unwind(lambda: self.button(False), lambda: self.hold(qcode, False))
+
+    def set_focus_policy(self, values):
+        """Set the keys, then wait for the compositor to report every one."""
+        for name, value in values.items():
+            self.guest("wm-focus-policy", "set", name, value)
+        wanted = {FOCUS_FIELDS[name][0]: FOCUS_FIELDS[name][1](value) for name, value in values.items()}
+        return self.wait(lambda v: wanted.items() <= (v["scene"].get("focus_policy") or {}).items(), 10,
+                         f"{values} never reached the compositor")["scene"]
+
+    def restore_focus_policy(self, original):
+        """Every value the user had, each tried whatever the others did.
+        Returns what is not back."""
+        problems = []
+        for name, value in original.items():
+            try:
+                self.guest("wm-focus-policy", "set", name, value)
+            except (GateError, RuntimeError, ValueError, KeyError, TypeError, OSError) as error:
+                problems.append(f"{name} {value}: {error}")
+        try:
+            now = self.guest("wm-focus-policy", "get")
+            problems += [f"{name} is {now.get(name)}, not {value}" for name, value in original.items()
+                         if now.get(name) != value]
+        except (GateError, RuntimeError, ValueError, KeyError, TypeError, OSError) as error:
+            problems.append(f"the restored values were not read: {error}")
+        return problems
+
+    def holds(self, predicate, message, seconds=1):
+        """`predicate` is true of every observation for `seconds`."""
+        deadline = time.monotonic() + seconds
+        while True:
+            value = self.state()
+            if not predicate(value["scene"]):
+                self.save(f"changed-{len(self.log):03d}.json", {"message": message, "last": value})
+                raise GateError(message)
+            if time.monotonic() >= deadline:
+                return value["scene"]
+            time.sleep(0.15)
+
+    def point_on(self, ident):
+        scene = self.state()["scene"]
+        point = own_point(scene, ident)
+        if point is None:
+            raise GateError(f"window {ident} has no exposed point: {window_of(scene, ident)}")
+        return scene, point
+
+    def enter(self, ident):
+        """Move onto window `ident` from the bare desktop, farther away than
+        sticky focus lasts. Returns the time just before it was entered."""
+        scene, point = self.point_on(ident)
+        self.move(*desktop_point(scene, point))
+        entered = time.monotonic()
+        self.move(*point)
+        return entered
+
+    def leave(self, ident):
+        """Move from window `ident` to the bare desktop."""
+        self.move(*desktop_point(*self.point_on(ident)))
+
+    def focus_windows(self, evidence):
+        """Two overlapping floating windows, the lower with an exposed point, on
+        the workspace now active; returns them bottom to top."""
+        idents = []
+        for role in FOCUS_ROLES:
+            ident = self.guest("gates-start", role, self.key)["window"]["id"]
+            idents.append(ident)
+            scene = self.wait(lambda v, ident=ident: v["scene"]["focused"] == ident
+                              and drawn(v["scene"], ident) is not None, 10,
+                              f"the {role} window never took focus with its first buffer drawn")["scene"]
+        order = order_of(scene, idents)
+        if len(order) != 2:
+            raise GateError(f"the windows {idents} are not both stacked: {scene['stacking']}")
+        low, top = (window_of(scene, ident)["rect"] for ident in order)
+        evidence["windows"] = {"order": order, "rects": [low, top]}
+        if own_point(scene, order[0]) is None or not overlap(low, top):
+            # Same size, centred on each other (or side by side): Super+drag the
+            # upper one until the lower shows beside it.
+            aside = toward_room(low, work_area(scene), (160, 80))
+            offset = [low[axis] + aside[axis] - top[axis] for axis in (0, 1)]
+            self.held_drag("meta_l", self.point_on(order[1])[1], offset)
+            scene = self.wait(lambda v: moved(window_of(v["scene"], order[1])["rect"], top, offset), 10,
+                              f"Super+drag did not move the upper window by {offset}")["scene"]
+            evidence["arranged"] = {"offset": offset, "rect": window_of(scene, order[1])["rect"]}
+        self.wait(lambda v: v["scene"]["focused"] == order[1] and order_of(v["scene"], order) == order, 10,
+                  "the upper window is not the focused one")
+        return order
+
+    def with_focus_policy(self, name, body):
+        """Run body(evidence, lower, upper) on an empty workspace from GNOME's
+        default focus policy, then put the user's own values back."""
+        original = self.guest("wm-focus-policy", "get")
+        evidence, home = {"original": original, "steps": {}}, None
+        try:
+            # Earlier gates' fixtures may still run, one of them maximized, and
+            # a role starts only once: retire them all.
+            if self.guest("gates-stop", self.key, timeout=60).get("confirmed") is not True:
+                raise GateError("the earlier gates' fixtures were not retired")
+            self.set_focus_policy(FOCUS_BASELINE)
+            scene = self.state()["scene"]
+            home = scene["active_workspace"]
+            self.to_workspace(empty_workspace(scene))
+            detail = body(evidence, *self.focus_windows(evidence))
+        finally:
+            evidence["not_restored"] = self.restore_focus_policy(original)
+            self.save(name, evidence)
+            if home is not None:
+                self.unwind(lambda: self.to_workspace(home))
+        if evidence["not_restored"]:
+            raise GateError(f"the user's own values were not restored: {evidence['not_restored']}")
+        return f"{detail}; the user's own values are restored (wm-gates/{name})"
+
+    def focus_modes(self):
+        return self.with_focus_policy("focus-modes.json", self.focus_modes_body)
+
+    def focus_modes_body(self, evidence, low, top):
+        steps = evidence["steps"]
+
+        def keep(step, scene):
+            steps[step] = {key: scene.get(key) for key in ("focused", "stacking", "pointer_position", "focus_policy")}
+
+        def is_at(focused, order):
+            return lambda scene: scene["focused"] == focused and order_of(scene, order) == order
+
+        def focuses(ident, message):
+            self.wait(lambda v: v["scene"]["focused"] == ident, 10, message)
+        self.enter(low)
+        keep("click-hover", self.holds(is_at(top, [low, top]),
+                                       "in click mode hovering the lower window changed focus or stacking"))
+
+        self.set_focus_policy({"focus-mode": "sloppy"})
+        self.enter(low)
+        focuses(low, "sloppy focus did not focus the window the pointer entered")
+        keep("sloppy-entered", self.holds(is_at(low, [low, top]), "sloppy focus raised the entered window or lost it"))
+        self.leave(low)
+        keep("sloppy-desktop", self.holds(is_at(low, [low, top]), "sloppy focus did not keep focus over the desktop"))
+
+        # Back onto the upper window, so that the lower one is entered again.
+        self.enter(top)
+        focuses(top, "sloppy focus did not return to the upper window")
+        self.set_focus_policy({"auto-raise-delay": str(AUTO_RAISE_MS), "auto-raise": "true"})
+        entered = self.enter(low)
+        raised = self.wait(lambda v: is_at(low, [top, low])(v["scene"]), 10,
+                           "the entered window was not raised after auto-raise-delay")["scene"]
+        elapsed = evidence["auto_raise_ms"] = round((time.monotonic() - entered) * 1000)
+        keep("auto-raised", raised)
+        if elapsed < AUTO_RAISE_MS - AUTO_RAISE_MARGIN_MS:
+            raise GateError(f"raised within {elapsed} ms, before the {AUTO_RAISE_MS} ms auto-raise-delay")
+
+        # The windows have changed places: `top` is now the lower one.
+        self.set_focus_policy({"auto-raise": "false", "focus-mode": "mouse"})
+        self.enter(top)
+        focuses(top, "mouse focus did not focus the window the pointer entered")
+        keep("mouse-entered", self.holds(is_at(top, [top, low]), "mouse focus raised the entered window or lost it"))
+        self.leave(top)
+        focuses(None, "mouse focus kept focus over the desktop")
+        keep("mouse-desktop", self.holds(is_at(None, [top, low]), "focus came back over the bare desktop"))
+        return ("in click mode hovering the lower window changes neither focus nor stacking; sloppy focuses it without "
+                "raising it and keeps it focused over the desktop; auto-raise raises the entered window "
+                f"({elapsed} ms seen for a {AUTO_RAISE_MS} ms delay); mouse focuses the entered window and drops focus "
+                "over the desktop")
+
+    def focus_click(self):
+        return self.with_focus_policy("focus-click.json", self.focus_click_body)
+
+    def focus_click_body(self, evidence, low, top):
+        steps = evidence["steps"]
+        self.set_focus_policy({"raise-on-click": "false"})
+        self.qmp.click(*self.point_on(low)[1])
+        self.wait(lambda v: v["scene"]["focused"] == low, 10, "the click did not focus the lower window")
+        scene = self.holds(lambda s: s["focused"] == low and order_of(s, (low, top)) == [low, top],
+                           "raise-on-click false still raised the clicked window, or it lost focus")
+        steps["clicked-beneath"] = {"focused": scene["focused"], "stacking": scene["stacking"]}
+        self.set_focus_policy({"raise-on-click": "true"})
+        self.qmp.click(*self.point_on(low)[1])
+        scene = self.wait(lambda v: v["scene"]["focused"] == low and order_of(v["scene"], (low, top)) == [top, low], 10,
+                          "with raise-on-click true the click did not raise the window")["scene"]
+        steps["clicked-raised"] = {"focused": scene["focused"], "stacking": scene["stacking"]}
+
+        self.set_focus_policy({"mouse-button-modifier": "<Alt>"})
+        scene, start = self.point_on(low)
+        rect = window_of(scene, low)["rect"]
+        offset = toward_room(rect, work_area(scene), (80, 50))
+        self.held_drag("meta_l", start, offset)
+        self.holds(lambda s: window_of(s, low)["rect"] == rect and not s["overview_open"],
+                   "with mouse-button-modifier <Alt>, Super+drag still moved the window or opened the overview")
+        self.held_drag("alt", start, offset)
+        dragged = self.wait(lambda v: moved(window_of(v["scene"], low)["rect"], rect, offset), 10,
+                            f"Alt+drag did not move the window by {list(offset)}")["scene"]
+        steps["dragged"] = {"offset": offset, "before": rect, "after": window_of(dragged, low)["rect"]}
+        return ("raise-on-click false focuses a clicked window beneath the other, true raises it; with "
+                f"mouse-button-modifier <Alt>, Super+drag leaves the window at {rect} and Alt+drag by {list(offset)} "
+                f"moves it to {steps['dragged']['after']} (within {DRAG_TOLERANCE} px)")
+
     # ---- V-X11-INPUT-FOCUS ----------------------------------------------
     def x11_focus(self):
         started = self.guest("wm-x11-start", "first", self.key)
@@ -836,7 +1138,7 @@ def fixed_workspace_problems(scene, ident, count):
 
 
 def run(qmp, agent, out, record, read_ppm):
-    """All seven gates; each records pass or fail on its own. The X11 gates
+    """Every gate in GATES; each records pass or fail on its own. The X11 gates
     share one client, so a failed start fails all three. Raises only when
     fixture cleanup is unconfirmed, which would leave the lifecycle's own
     window baseline changed."""
@@ -850,6 +1152,8 @@ def run(qmp, agent, out, record, read_ppm):
         gates.gate("V-WORKSPACES-FIXED", gates.workspaces_fixed)
         gates.gate("V-MODAL-DIM", gates.modal_dim)
         gates.gate("V-A11Y-DWELL", gates.a11y_dwell)
+        gates.gate("V-FOCUS-MODES", gates.focus_modes)
+        gates.gate("V-FOCUS-CLICK", gates.focus_click)
     except (GateError, RuntimeError, ValueError, KeyError, TypeError, OSError) as error:
         setup_error = f"{type(error).__name__}: {error}"
     finally:

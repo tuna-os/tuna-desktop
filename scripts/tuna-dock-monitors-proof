@@ -1,5 +1,6 @@
 #!/usr/bin/python3
-"""Tuna's built-in Dash to Dock across real DRM outputs (vkms).
+"""Tuna's built-in Dash to Dock, and a toplevel drag, across real DRM
+outputs (vkms).
 
 Usage: scripts/tuna-dock-monitors-proof [--out DIR]
 
@@ -23,9 +24,20 @@ GTK shell, whose settings live in a keyfile this script writes live
                     reveals it, through the compositor's pointer barrier
                     on the edge strip ("dock pressure on A")
 
+With the dock off again, on the same two outputs:
+
+  D-TOPLEVEL-DRAG-MONITOR
+                    a maximized window attached to a real pointer drag
+                    (xdg_toplevel_drag_v1, protocol-probe toplevel-drag
+                    --maximized) moves to the other output, still
+                    maximized, as the pointer enters it near the top; 48 px
+                    further down it floats there at its own 480x320, and
+                    stays there when dropped
+
 Writes DIR/assertions.txt ("<ID> pass|fail <detail>"), DIR/state-*.json at
 each gate and the compositor and shell log. Needs what the hotplug lane
-needs (Linux 6.19+ vkms configfs, sudo, python3-evdev).
+needs (Linux 6.19+ vkms configfs, sudo, python3-evdev) and the
+protocol-probe example of tuna-compositor.
 """
 import argparse
 import importlib.machinery
@@ -48,6 +60,7 @@ _loader.exec_module(hotplug)
 SOCKET = "tuna-dock-monitors"
 DASH = "tuna-shell-dash"
 EDGE = "tuna-shell-dock-edge"
+DRAGGED = "tuna-probe-drag-shake"
 
 
 def run(out):
@@ -151,7 +164,8 @@ def run(out):
                           if layer.get("namespace") == ns] for ns in (DASH, EDGE)}
             print(f"tuna-dock-monitors-proof: {name} state: outputs {outputs()}, primary "
                   f"{[o['name'] for o in st.get('outputs', []) if o.get('primary')]}, docks {found[DASH]}, "
-                  f"edges {found[EDGE]}, pointer {st.get('pointer_position')}", flush=True)
+                  f"edges {found[EDGE]}, pointer {st.get('pointer_position')}, windows "
+                  f"{[(w.get('app_id'), w.get('layout'), w.get('rect')) for w in st.get('windows', [])]}", flush=True)
             if log_path.exists():
                 lines = [line for line in log_path.read_text(errors="replace").splitlines()
                          if "dock" in line.lower() or "output" in line.lower()]
@@ -291,6 +305,110 @@ def run(out):
             snapshot("pressure")
             return f"pushes under the 100 px threshold leave the dock hidden; pushing past it on {A}'s bottom edge reveals it"
         gate("D-DOCK-PRESSURE", pressure_gate)
+
+        def toplevel_drag_gate():
+            # No dock, and A and B alone, whatever an earlier gate left.
+            for key in ("enabled", "multi-monitor", "autohide", "require-pressure-to-show"):
+                gset(key, "false")
+            if C in outputs():
+                vkms.plug(2, False)
+            if B not in outputs():
+                vkms.plug(1, True)
+            wait_for(f"{A} and {B} alone, without a dock", lambda: set(outputs()) == {A, B}
+                     and not layers(DASH) and not layers(EDGE), 30)
+            if state().get("overview_open"):
+                send("key KEY_ESC")
+                wait_for("the overview closed", lambda: state().get("overview_open") is False)
+
+            def window():
+                return next((w for w in state().get("windows", []) if w.get("app_id") == DRAGGED), {})
+
+            def inside(rect, output):
+                return (output[0] <= rect[0] and rect[0] + rect[2] <= output[0] + output[2]
+                        and output[1] <= rect[1] and rect[1] + rect[3] <= output[1] + output[3])
+
+            def steer(what, x, y):
+                """Small relative moves until the pointer is within 3 px of (x, y)."""
+                def there():
+                    pos = state().get("pointer_position") or [0, 0]
+                    dx, dy = x - pos[0], y - pos[1]
+                    if abs(dx) <= 3 and abs(dy) <= 3:
+                        return True
+                    send(f"move {max(-20, min(20, round(dx)))} {max(-20, min(20, round(dy)))}")
+                    return False
+                wait_for(what, there, 60)
+
+            probe_log = out / "toplevel-drag-probe.log"
+            probe = launch([str(ROOT / "target/debug/examples/protocol-probe"), "toplevel-drag", "--maximized",
+                            "--state", str(state_path)], "toplevel-drag-probe", env | {"WAYLAND_DISPLAY": SOCKET})
+
+            def probe_says(line):
+                def said():
+                    text = probe_log.read_text(errors="replace")
+                    if line in text.splitlines():
+                        return True
+                    if probe.poll() is not None:
+                        raise RuntimeError(f"protocol-probe exited with {probe.returncode} before {line!r}: "
+                                           f"{text.strip()[-300:]}")
+                    return False
+                wait_for(f"protocol-probe to print {line!r}", said, 30)
+
+            try:
+                probe_says("ready")
+                outs = outputs()
+                filled = window()["rect"]
+                source = next((n for n in outs if inside(filled, outs[n])), None)
+                if source is None:
+                    raise RuntimeError(f"the maximized window {filled} is on neither output: {outs}")
+                target = B if source == A else A
+                src, dst = outs[source], outs[target]
+                # Pressed near the edge the two outputs share.
+                rightwards = dst[0] > src[0]
+                press = (src[0] + src[2] - 150 if rightwards else src[0] + 150, filled[1] + 20)
+                landing = dst[0] + 200 if rightwards else dst[0] + dst[2] - 200
+                steer("the pointer on the maximized window", *press)
+                send("press")
+                probe_says("dragging")
+                if window().get("layout") != "Maximized" or window()["rect"] != filled:
+                    raise RuntimeError(f"the press alone changed the window: {window()}")
+                # Across, at the height of the press: under the 48 px that
+                # would free it.
+                steer(f"the pointer on {target}", landing, press[1])
+                wait_for(f"the window maximized on {target}", lambda: window().get("layout") == "Maximized"
+                         and inside(window()["rect"], dst), 10)
+                held = window()["rect"]
+                if held[2] != dst[2]:
+                    raise RuntimeError(f"the maximized window {held} does not fill {target} {dst}")
+                snapshot("toplevel-drag-held")
+                steer("the pointer 100 px further down", landing, press[1] + 100)
+                wait_for(f"the window floating at 480x320 on {target}", lambda: window().get("layout") == "Floating"
+                         and window()["rect"][2:] == [480, 320] and inside(window()["rect"], dst), 10)
+                time.sleep(0.5)
+                freed = window()["rect"]
+                send("release")
+                probe_says("dropped")
+                time.sleep(0.5)
+                if window().get("layout") != "Floating" or window()["rect"] != freed:
+                    raise RuntimeError(f"dropped at {freed}, the window went to {window()}")
+                snapshot("toplevel-drag-dropped")
+                # It leaves by itself, unless a protocol error ended it.
+                if probe.wait(timeout=20) != 0:
+                    raise RuntimeError(f"protocol-probe exited with {probe.returncode}: "
+                                       f"{probe_log.read_text(errors='replace').strip()[-300:]}")
+                return (f"dragged from {source} to {target} near the top, the window maximized at {filled} stays "
+                        f"maximized at {held}; 100 px further down it floats at 480x320 and stays at {freed} when dropped")
+            finally:
+                # Releasing a button that is up is no event.
+                try:
+                    send("release")
+                finally:
+                    if probe.poll() is None:
+                        os.killpg(probe.pid, 15)
+                        try:
+                            probe.wait(timeout=5)
+                        except subprocess.TimeoutExpired:
+                            os.killpg(probe.pid, 9)
+        gate("D-TOPLEVEL-DRAG-MONITOR", toplevel_drag_gate)
         alive = compositor.poll() is None and "panicked" not in log_path.read_text(errors="replace")
         assertions["D-DOCK-LIVE"] = [alive, "the compositor and shell stayed up" if alive else "the compositor exited or panicked"]
     except Exception as error:  # noqa: BLE001
@@ -331,7 +449,7 @@ def run(out):
     for name, value in assertions.items():
         print(f"tuna-dock-monitors-proof: {name} {'pass' if value[0] else 'FAIL'}: {value[1]}")
     if not assertions or not all(value[0] for value in assertions.values()):
-        raise SystemExit("tuna-dock-monitors-proof: a dock gate failed")
+        raise SystemExit("tuna-dock-monitors-proof: a gate failed")
 
 
 def main():
