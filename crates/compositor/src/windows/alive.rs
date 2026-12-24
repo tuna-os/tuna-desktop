@@ -28,7 +28,7 @@
 //! the shell fades a hidden dialog out (`vfunc_hide`) its surface is still
 //! drawn there, but asks for no keyboard and has an empty input region.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::time::Instant;
 
 use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
@@ -82,9 +82,18 @@ pub(super) struct AliveState {
     /// Every shown dialog and where the shell has it (`None`: hidden
     /// because its window is off screen).
     placed: HashMap<u64, Option<Placement>>,
+    /// Windows whose dialog was told to hide: the shell keeps it up for
+    /// closeDialog.js `vfunc_hide`'s animation, and it takes no input.
+    hiding: HashSet<u64>,
 }
 
 impl AliveState {
+    /// Have the shell hide `id`'s dialog, which takes no input from now.
+    fn hide_dialog(&mut self, id: u64) {
+        self.hiding.insert(id);
+        self.outbox.push(Message::HideCloseDialog { window: id });
+    }
+
     pub(super) fn new(state: &State) -> Self {
         Self {
             checks: AliveChecks::new(),
@@ -92,6 +101,7 @@ impl AliveState {
             shell_pid: None,
             outbox: Vec::new(),
             placed: HashMap::new(),
+            hiding: HashSet::new(),
         }
     }
 
@@ -210,6 +220,7 @@ impl WindowManager {
         }
         let windows = &self.windows;
         self.alive.checks.retain(|id| windows.contains_key(&id));
+        self.alive.hiding.retain(|id| windows.contains_key(id));
         for event in self.alive.checks.tick(now) {
             if let Event::Ping(id) = event {
                 match self.ping_target(id) {
@@ -252,9 +263,7 @@ impl WindowManager {
         }
         // The answering shell hid it already; any other one hides too.
         if let Some(Some(_)) = self.alive.placed.remove(&id) {
-            self.alive
-                .outbox
-                .push(Message::HideCloseDialog { window: id });
+            self.alive.hide_dialog(id);
         }
         if outcome == Response::ForceClose {
             self.kill_window(id);
@@ -369,6 +378,16 @@ impl WindowManager {
         crate::layer::close_dialog_layer(state, id)
     }
 
+    /// [`Self::close_dialog_over`] while it takes input: not once it is told
+    /// to hide (closeDialog.js `vfunc_hide` makes it inactive, then
+    /// animates), even before the shell's own surface says so.
+    fn close_dialog_active(&self, state: &State, id: u64) -> Option<WlSurface> {
+        if self.alive.hiding.contains(&id) {
+            return None;
+        }
+        self.close_dialog_over(state, id).map(|(dialog, _)| dialog)
+    }
+
     /// `id`'s close dialog as this frame draws it. Drawing, hit-testing
     /// and input all go by this. A child of the window actor in GNOME, it
     /// moves, scales and fades with its window: along with a workspace
@@ -381,7 +400,7 @@ impl WindowManager {
         if effects.is_minimizing(id) {
             return None;
         }
-        // The frame the shell placed it over, and where that is drawn.
+        // The window's frame at rest, and where that is drawn.
         let rest = self.shifted(id, window.geometry);
         let slide = Point::from((f64::from(self.slide_dx(id)), 0.0));
         let drawn = self.drawn(id, window.geometry).to_f64();
@@ -412,15 +431,12 @@ impl WindowManager {
         if !(scale.0.is_finite() && scale.1.is_finite() && scale.0 > 0.0 && scale.1 > 0.0) {
             return None;
         }
-        // The shell may have placed it a frame ago, off the window's frame.
-        let offset = (rect.loc - rest.loc).to_f64();
+        // At its window's own place, not where the shell last put it: the
+        // shell hears of a move a frame late.
         Some(DrawnCloseDialog {
             surface,
             size: rect.size,
-            placement: SurfacePlacement {
-                origin: to + Point::from((offset.x * scale.0, offset.y * scale.1)),
-                scale,
-            },
+            placement: SurfacePlacement { origin: to, scale },
             alpha,
         })
     }
@@ -432,6 +448,7 @@ impl WindowManager {
             .panel_surfaces
             .iter()
             .filter_map(|record| record.window)
+            .filter(|id| self.close_dialog_active(state, *id).is_some())
             .filter_map(|id| Some((id, self.close_dialog_drawn(state, id)?.placement)))
             .collect()
     }
@@ -444,6 +461,7 @@ impl WindowManager {
         id: u64,
         pos: Point<f64, Logical>,
     ) -> Option<(WlSurface, Point<f64, Logical>)> {
+        self.close_dialog_active(state, id)?;
         let dialog = self.close_dialog_drawn(state, id)?;
         let local = dialog.placement.to_local(pos);
         (Rectangle::from_size(dialog.size).to_f64().contains(local)
@@ -460,8 +478,7 @@ impl WindowManager {
     /// `id`'s close dialog where it takes the keyboard: not one that the
     /// shell is fading out.
     fn close_dialog_keyboard(&self, state: &State, id: u64) -> Option<WlSurface> {
-        self.close_dialog_over(state, id)
-            .map(|(dialog, _)| dialog)
+        self.close_dialog_active(state, id)
             .filter(crate::layer::surface_takes_keyboard_on_press)
     }
 
@@ -519,9 +536,7 @@ impl WindowManager {
             .collect();
         for id in gone {
             if let Some(Some(_)) = self.alive.placed.remove(&id) {
-                self.alive
-                    .outbox
-                    .push(Message::HideCloseDialog { window: id });
+                self.alive.hide_dialog(id);
             }
         }
         for id in shown {
@@ -531,20 +546,21 @@ impl WindowManager {
                 continue;
             }
             match &placement {
-                Some(placement) => self.alive.outbox.push(Message::ShowCloseDialog {
-                    window: id,
-                    app_id: placement.app_id.clone(),
-                    connector: placement.connector.clone(),
-                    x: placement.frame.loc.x,
-                    y: placement.frame.loc.y,
-                    width: placement.frame.size.w,
-                    height: placement.frame.size.h,
-                }),
+                Some(placement) => {
+                    self.alive.hiding.remove(&id);
+                    self.alive.outbox.push(Message::ShowCloseDialog {
+                        window: id,
+                        app_id: placement.app_id.clone(),
+                        connector: placement.connector.clone(),
+                        x: placement.frame.loc.x,
+                        y: placement.frame.loc.y,
+                        width: placement.frame.size.w,
+                        height: placement.frame.size.h,
+                    });
+                }
                 None => {
                     if previous.is_some_and(Option::is_some) {
-                        self.alive
-                            .outbox
-                            .push(Message::HideCloseDialog { window: id });
+                        self.alive.hide_dialog(id);
                     }
                 }
             }

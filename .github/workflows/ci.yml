@@ -771,6 +771,9 @@ jobs:
       # `cargo metadata`, builds nothing, takes about a second.
       - run: scripts/tuna-crate-boundaries
       - run: cargo fmt --all -- --check
+      # The shell-control features are declared by generated code, which
+      # cargo fmt does not follow.
+      - run: find crates/shell-control-schema/src/features -name '*.rs' -exec rustfmt --edition 2021 --check {} +
       - name: Check bounded EIS transport regression tests
         run: |
           cargo fmt --manifest-path third-party/reis/Cargo.toml --all -- --check
@@ -3126,7 +3129,7 @@ jobs:
           PY
       # Each proof's marker line is its assertions.txt ("<ID> pass <desc>"):
       # the parity ledger reads lock-idle-frames' (#1122).
-      - name: Prove real GTK OSD fade-out, panel menu close/switch (#501), lock curtain (#502), a settled lock screen's idle frame clock (#1122), the lock screen's end-session card (#365) and polkit dialog (#1637), the busy-volume prompt (#361), remote access indicator (#1162 F2), quick-settings dimming (#1615), the end-session dialog's other users (#1210), the close dialog's scale-in (#2498), the keyring dialog's entries (#2673), the background menu's rows (#1184), the IBus candidate popup's rows (#592) and the shortcuts card's fit (#2245)
+      - name: Prove real GTK OSD fade-out, panel menu close/switch (#501), lock curtain (#502), a settled lock screen's idle frame clock (#1122), the lock screen's end-session card (#365) and polkit dialog (#1637), the busy-volume prompt (#361), remote access indicator (#1162 F2), quick-settings dimming (#1615), the end-session dialog's other users (#1210), the close dialog's scale-in (#2498) and scale-out (#2623), the keyring dialog's entries (#2673), the background menu's rows (#1184), the IBus candidate popup's rows (#592) and the shortcuts card's fit (#2245)
         run: |
           /usr/bin/python3 - <<'PY'
           import hashlib, json, os, pathlib, signal, subprocess
@@ -3141,6 +3144,7 @@ jobs:
               ('osd-fade', 'TUNA_REQUIRE_OSD_FADE=1', 'osd::gtk_fade_tests::actual_gtk_show_during_fade_out_lets_the_fade_complete', 'OSD-FADE-OUT pass ', 'actual GTK widgets, frame clock and GLib timers under private X11; Wayland layer-shell and the compositor-drawn close are proven by G-TRANSIENT-CLOSE-CLOCK'),
               ('menu-motion', 'TUNA_REQUIRE_MENU_MOTION=1', 'transient::gtk_menu_tests::actual_gtk_menus_close_at_once_and_switch_fade_only', 'MENU-MOTION pass ', 'actual GTK widgets, frame clock and GLib timers under private X11; Wayland layer-shell and the compositor-drawn close are proven by G-TRANSIENT-CLOSE-CLOCK'),
               ('close-dialog-scale-in', 'TUNA_REQUIRE_CLOSE_DIALOG_GTK=1', 'close_dialog::tests::actual_gtk_card_scales_in_unless_animations_are_off', 'CLOSE-DIALOG-SCALE-IN pass ', 'actual GTK card, style sheet and frame clock under private X11 (#2498); the dialog of the running shell is proven by G-CLOSE-DIALOG'),
+              ('close-dialog-scale-out', 'TUNA_REQUIRE_CLOSE_DIALOG_GTK=1', 'close_dialog::tests::actual_gtk_card_fades_and_scales_out_unless_animations_are_off', 'CLOSE-DIALOG-SCALE-OUT pass ', 'actual GTK dialog, style sheet, frame clock and timers under private X11 (#2623); that the compositor gives a hiding dialog no input is tested in crates/compositor/tests/windows.rs'),
               ('keyring-dialog-entries', 'TUNA_REQUIRE_KEYRING_DIALOG_GTK=1', 'keyring_dialog::tests::actual_gtk_entries_show_what_gnomes_do', 'KEYRING-DIALOG-ENTRIES pass ', 'actual GTK keyring dialog and style sheet under private X11 (#2673); the dialog of the running shell is proven by G-KEYRING-PROMPTER'),
               ('popup-submenu', 'TUNA_REQUIRE_MENU_MOTION=1', 'transient::gtk_menu_tests::actual_gtk_popup_submenus_ease_open_and_closed', 'POPUP-SUBMENU pass ', 'actual GTK widgets, frame clock and GLib timers under private X11 (PopupSubMenu height and arrow, #501); the NetworkManager and IBus menus holding them are not driven by a proof'),
               ('background-menu-rows', 'TUNA_REQUIRE_BACKGROUND_MENU=1', 'background_menu::tests::actual_gtk_background_menu_lists_gnomes_rows_and_opens_their_panels', 'BACKGROUND-MENU pass ', 'actual GTK popup rows and buttons under private X11 (#1184); the compositor gestures, the layer surface and the real click are proven by G-BACKGROUND-MENU'),
@@ -5412,6 +5416,7 @@ jobs:
             --assertions ledger-in/gtk-shell/mount-processes/assertions.txt \
             --assertions ledger-in/gtk-shell/lock-power-card/assertions.txt \
             --assertions ledger-in/gtk-shell/close-dialog-scale-in/assertions.txt \
+            --assertions ledger-in/gtk-shell/close-dialog-scale-out/assertions.txt \
             --assertions ledger-in/gtk-shell/keyring-dialog-entries/assertions.txt \
             --assertions ledger-in/gtk-shell/qs-dim/assertions.txt \
             --assertions ledger-in/gtk-shell/notify-stack/assertions.txt \
@@ -5496,7 +5501,9 @@ jobs:
 
   ratchet:
     needs: select-lanes
-    if: ${{ !cancelled() && needs.select-lanes.result == 'success' && github.event_name == 'pull_request' && contains(fromJSON(needs.select-lanes.outputs.workflows), 'ratchet') }}
+    # Also in every merge group: two pull requests that each stay within a
+    # budget can exceed it together (#2744).
+    if: ${{ !cancelled() && needs.select-lanes.result == 'success' && (github.event_name == 'merge_group' || github.event_name == 'pull_request' && contains(fromJSON(needs.select-lanes.outputs.workflows), 'ratchet')) }}
     permissions:
       contents: read
     uses: $/.github/workflows/ratchet.yml
@@ -5601,7 +5608,8 @@ jobs:
 
   pr-gate:
     # The required "ci-gate" of a pull request or merge group (ruleset
-    # 28229332): the lane selection and check's three jobs. Nothing else, so
+    # 28229332): the lane selection, check's three jobs and Ratchet (a pull
+    # request that does not select Ratchet skips it). Nothing else, so
     # a pull request merges as soon as they are green, without waiting on the proof
     # lanes in the hosted queue. The proof lanes
     # report through ci-gate's job above as "proof-lanes". Skipped, under
@@ -5610,11 +5618,11 @@ jobs:
     name: ${{ (github.event_name == 'pull_request' || github.event_name == 'merge_group') && 'ci-gate' || 'pr-gate' }}
     timeout-minutes: 5
     if: ${{ !cancelled() && (github.event_name == 'pull_request' || github.event_name == 'merge_group') }}
-    needs: [select-lanes, check, check-scripts, check-lint]
+    needs: [select-lanes, check, check-scripts, check-lint, ratchet]
     runs-on: *runner-light
     steps:
       - env:
           RESULTS: ${{ toJSON(needs) }}
         run: |
           jq -r 'to_entries[] | "\(.key): \(.value.result)"' <<<"$RESULTS"
-          jq -e '.["select-lanes"].result == "success" and .check.result == "success" and .["check-scripts"].result == "success" and .["check-lint"].result == "success"' <<<"$RESULTS" >/dev/null
+          jq -e '.["select-lanes"].result == "success" and .check.result == "success" and .["check-scripts"].result == "success" and .["check-lint"].result == "success" and (.ratchet.result == "success" or (env.GITHUB_EVENT_NAME == "pull_request" and .ratchet.result == "skipped"))' <<<"$RESULTS" >/dev/null
