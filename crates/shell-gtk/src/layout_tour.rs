@@ -9,8 +9,9 @@
 //! runs on the open windows.
 //!
 //! Only Scrolling has steps so far; Mosaic has its offer key alone. The user
-//! starts the Scrolling tour from the Window Layout menu, or takes it from the
-//! one offer made when they first turn Scrolling on.
+//! starts the Scrolling tour from the Window Layout menu or the keyboard
+//! shortcuts overlay, or takes it from the one offer made when they first turn
+//! Scrolling on.
 
 use std::cell::{Cell, RefCell};
 
@@ -341,6 +342,8 @@ impl Tour {
 
 /// The titles of the two windows the tour opens to practise on.
 pub const PRACTICE_TITLES: [&str; 2] = ["Practice Window 1", "Practice Window 2"];
+/// How the title of every practice window starts, those opened later too.
+pub const PRACTICE_PREFIX: &str = "Practice Window ";
 
 /// A window as the compositor lists it.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -390,6 +393,8 @@ pub enum Request {
     Activate(u64),
     /// Open the practice windows on the active workspace.
     Open,
+    /// Open one more practice window.
+    OpenAnother,
     /// Close the practice windows, and no other.
     Close,
 }
@@ -401,10 +406,8 @@ enum Stage {
     Switching {
         asked: Option<u64>,
     },
-    /// Waiting for both windows; `before` were there when they were asked for.
-    Opening {
-        before: Vec<u64>,
-    },
+    /// Waiting for both windows.
+    Opening,
     /// The windows are up, but what the compositor saw of them may still be
     /// on its way. It answers this command after sending that.
     Settling {
@@ -424,6 +427,8 @@ struct Practice {
     /// where it is once workspaces are renumbered.
     anchors: Vec<u64>,
     workspace: u32,
+    /// The windows there when the practice ones were asked for.
+    before: Vec<u64>,
     /// The practice windows' ids, once the compositor lists them.
     windows: Vec<u64>,
     stage: Stage,
@@ -443,9 +448,24 @@ impl Practice {
             focused: here.first().filter(|w| w.focused).map(|w| w.id),
             anchors: here.iter().map(|window| window.id).collect(),
             workspace,
+            before: Vec::new(),
             windows: Vec::new(),
             stage: Stage::Switching { asked: None },
         })
+    }
+
+    /// The practice windows `desktop` lists that are not yet known.
+    fn new_windows(&self, desktop: &Desktop) -> Vec<u64> {
+        desktop
+            .windows
+            .iter()
+            .filter(|w| {
+                !self.before.contains(&w.id)
+                    && !self.windows.contains(&w.id)
+                    && w.title.starts_with(PRACTICE_PREFIX)
+            })
+            .map(|window| window.id)
+            .collect()
     }
 
     /// How to get the user back to where they were; `None` when that
@@ -569,24 +589,61 @@ impl Guide {
         if self.host.borrow().is_none() {
             return;
         }
-        let existing = self.practice.borrow().as_ref().map(|practice| {
+        if self.practice.borrow().is_none() {
+            let practice = Practice::new(&self.desktop.borrow());
+            self.practice.replace(practice);
+            self.switch_to_practice();
+            return;
+        }
+        let (none_left, elsewhere) = {
+            let practice = self.practice.borrow();
             let desktop = self.desktop.borrow();
-            practice.windows.iter().copied().find(|id| {
-                desktop
-                    .workspace_of(*id)
-                    .is_some_and(|workspace| workspace != desktop.active)
-            })
-        });
-        match existing {
-            Some(Some(window)) => {
-                self.ask(Request::Activate(window));
+            let Some(practice) = practice.as_ref() else {
+                return;
+            };
+            // Still on its way up: nothing to go back to yet.
+            if !matches!(practice.stage, Stage::Settling { .. } | Stage::Ready) {
+                return;
             }
-            Some(None) => {}
-            None => {
-                let practice = Practice::new(&self.desktop.borrow());
-                self.practice.replace(practice);
-                self.switch_to_practice();
-            }
+            let left: Vec<&DesktopWindow> = desktop
+                .windows
+                .iter()
+                .filter(|window| practice.windows.contains(&window.id))
+                .collect();
+            let here = left
+                .iter()
+                .any(|window| window.everywhere || window.workspace == desktop.active);
+            let elsewhere = left.first().filter(|_| !here).map(|window| window.id);
+            (left.is_empty(), elsewhere)
+        };
+        if none_left {
+            self.set_up_again();
+        } else if let Some(window) = elsewhere {
+            self.ask(Request::Activate(window));
+        }
+    }
+
+    /// New practice windows for a tour that starts over with none left,
+    /// keeping the way back. With no empty workspace now, go that way and
+    /// run on the open windows.
+    fn set_up_again(&self) {
+        let Some(old) = self.practice.take() else {
+            return;
+        };
+        // Drop what is left of the closed windows.
+        self.ask(Request::Close);
+        let workspace = self.desktop.borrow().empty_workspace();
+        if let Some(workspace) = workspace {
+            self.practice.replace(Some(Practice {
+                workspace,
+                windows: Vec::new(),
+                stage: Stage::Switching { asked: None },
+                ..old
+            }));
+            self.switch_to_practice();
+        } else {
+            self.returning.replace(Some(old));
+            self.go_back();
         }
     }
 
@@ -618,26 +675,24 @@ impl Guide {
             };
             match &practice.stage {
                 Stage::Switching { .. } if desktop.active == practice.workspace => {
-                    practice.stage = Stage::Opening {
-                        before: desktop.windows.iter().map(|window| window.id).collect(),
-                    };
+                    practice.before = desktop.windows.iter().map(|window| window.id).collect();
+                    practice.stage = Stage::Opening;
                     Request::Open
                 }
-                Stage::Opening { before } => {
-                    let new: Vec<u64> = desktop
-                        .windows
-                        .iter()
-                        .filter(|w| {
-                            !before.contains(&w.id) && PRACTICE_TITLES.contains(&w.title.as_str())
-                        })
-                        .map(|window| window.id)
-                        .collect();
+                Stage::Opening => {
+                    let new = practice.new_windows(&desktop);
                     if new.len() < PRACTICE_TITLES.len() {
                         return;
                     }
                     practice.windows = new;
                     // Already active: the command only marks the time.
                     Request::Focus(desktop.active)
+                }
+                // Those opened since, for the user.
+                Stage::Settling { .. } | Stage::Ready => {
+                    let new = practice.new_windows(&desktop);
+                    practice.windows.extend(new);
+                    return;
                 }
                 _ => return,
             }
@@ -688,9 +743,7 @@ impl Guide {
         if self.locked.get() {
             return;
         }
-        if self.offering.replace(false) {
-            remember_answer(&self.settings, Layout::Scrolling, Answer::Tour);
-        }
+        self.offering.set(false);
         let now = layout_mode::current(&self.settings);
         // A tour that starts over stays in place until replaced, so that
         // the setting's handlers below leave its practice windows alone.
@@ -705,6 +758,8 @@ impl Guide {
         layout_mode::set(&self.settings, Layout::Scrolling);
         self.last.set(layout_mode::current(&self.settings));
         if layout_mode::scrolling(&self.settings) {
+            // Taken, whether or not it was offered first.
+            remember_answer(&self.settings, Layout::Scrolling, Answer::Tour);
             let running = Tour::new(Layout::Scrolling).map(|tour| Running { tour, before });
             self.running.replace(running);
             self.begin_practice();
@@ -712,6 +767,26 @@ impl Guide {
             self.running.take();
             self.end_practice();
         }
+    }
+
+    /// The user asked for a new window of the focused one's app. A practice
+    /// window has no app that opens another, so while the tour runs the tour
+    /// opens it, from a practice window or on its emptied workspace: true
+    /// when it did.
+    pub fn new_window(&self) -> bool {
+        let ours = self.running.borrow().is_some()
+            && self.practice.borrow().as_ref().is_some_and(|practice| {
+                let desktop = self.desktop.borrow();
+                let focused = desktop.windows.iter().find(|window| window.focused);
+                matches!(practice.stage, Stage::Ready)
+                    && focused.map_or(desktop.active == practice.workspace, |window| {
+                        practice.windows.contains(&window.id)
+                    })
+            });
+        if ours {
+            self.ask(Request::OpenAnother);
+        }
+        ours
     }
 
     /// Take a compositor event: true when the tour went on or ended.
@@ -1096,6 +1171,7 @@ mod tests {
         // The tour turned it on, whether the setting's handler runs after.
         let guide = unoffered(&fixture, Layout::Windowed);
         guide.start();
+        guide.settings.reset("scrolling-tour-offer");
         guide.layout_changed(true);
         kept(&guide, "the tour's own switch");
         // A tour is running.
@@ -1406,6 +1482,106 @@ mod tests {
         assert_eq!(take(&asked), [], "no more windows");
         guide.skip();
         assert_eq!(take(&asked), [Request::Activate(2), Request::Close]);
+    }
+
+    #[test]
+    fn a_new_window_from_a_practice_window_is_the_tours_to_open() {
+        let _guard = crate::test_dispatch_guard();
+        let fixture = wm_fixture();
+        let (guide, asked) = practising(&fixture, Layout::Windowed);
+        assert!(guide.new_window(), "no desktop file opens another");
+        assert_eq!(take(&asked), [Request::OpenAnother]);
+        assert!(guide.handle(Event::WindowOpened));
+        // The third window is one of the tour's too.
+        let mut three = practising_desktop();
+        three.windows[3].focused = false;
+        let mut third = window(5, 1, true);
+        third.title = "Practice Window 3".into();
+        three.windows.push(third);
+        guide.observe(three.clone());
+        assert!(guide.new_window());
+        assert_eq!(take(&asked), [Request::OpenAnother]);
+        // The user's own window opens its app's, as ever.
+        let mut home = three.clone();
+        home.active = 0;
+        home.windows[4].focused = false;
+        home.windows[1].focused = true;
+        guide.observe(home);
+        assert!(!guide.new_window());
+        // With nothing left there to focus, the practice workspace is enough.
+        let mut emptied = desktop();
+        emptied.active = 1;
+        emptied.windows[1].focused = false;
+        guide.observe(emptied);
+        assert!(guide.new_window());
+        assert_eq!(take(&asked), [Request::OpenAnother]);
+        guide.skip();
+        take(&asked);
+        assert!(!guide.new_window(), "no tour");
+        assert_eq!(take(&asked), []);
+    }
+
+    #[test]
+    fn taking_the_tour_without_an_offer_answers_it() {
+        let _guard = crate::test_dispatch_guard();
+        let fixture = wm_fixture();
+        let guide = unoffered(&fixture, Layout::Windowed);
+        guide.start();
+        assert_eq!(offer_value(&guide), "tour");
+        guide.skip();
+        switch(&guide, Layout::Scrolling, true);
+        assert!(!guide.offering(), "the tour just taken");
+        // One that does not start answers nothing.
+        let guide = unoffered(&fixture, Layout::Windowed);
+        guide.set_locked(true);
+        guide.start();
+        assert_eq!(offer_value(&guide), "not-offered");
+    }
+
+    #[test]
+    fn restarting_on_the_practice_workspace_stays_there() {
+        let _guard = crate::test_dispatch_guard();
+        let fixture = wm_fixture();
+        let (guide, asked) = practising(&fixture, Layout::Windowed);
+        // One practice window was moved to another workspace.
+        let mut moved = practising_desktop();
+        moved.windows[2].workspace = 0;
+        guide.observe(moved);
+        guide.start();
+        assert_eq!(guide.step(), Some((1, 12)));
+        assert_eq!(take(&asked), []);
+    }
+
+    #[test]
+    fn restarting_with_no_practice_window_left_sets_the_practice_up_again() {
+        let _guard = crate::test_dispatch_guard();
+        let fixture = wm_fixture();
+        let (guide, asked) = practising(&fixture, Layout::Windowed);
+        let mut closed = practising_desktop();
+        closed.windows.truncate(2);
+        guide.observe(closed.clone());
+        guide.start();
+        assert_eq!(take(&asked), [Request::Close, Request::Open]);
+        assert!(!guide.handle(Event::WindowOpened), "the tour's own");
+        let mut again = practising_desktop();
+        again.windows[2].id = 5;
+        again.windows[3].id = 6;
+        guide.observe(again);
+        assert_eq!(take(&asked), [Request::Focus(1)], "the barrier");
+        guide.command_result(3, false);
+        assert!(guide.handle(Event::WindowOpened));
+        // The way back is still to where the user first was.
+        guide.skip();
+        assert_eq!(take(&asked), [Request::Activate(2), Request::Close]);
+
+        // With every workspace taken since, back to the user's windows.
+        let (guide, asked) = practising(&fixture, Layout::Windowed);
+        closed.windows.push(window(7, 1, true));
+        guide.observe(closed);
+        guide.start();
+        assert_eq!(take(&asked), [Request::Close, Request::Activate(2)]);
+        assert!(!guide.uses_practice_windows());
+        assert!(guide.handle(Event::WindowOpened));
     }
 
     #[test]
