@@ -67,6 +67,8 @@ pub(crate) struct BackgroundEffects {
     still: StaticBlur,
     /// Where each part's lens looks up the backdrop.
     sampling: RefractionSampling,
+    /// Whether `windows` stay blurred in their overview previews.
+    overview_windows: bool,
 }
 
 /// Blur my Shell's `sigma` and `brightness`, for the shell's surfaces and
@@ -239,6 +241,7 @@ impl BackgroundEffects {
             parts: std::collections::HashMap::new(),
             still: StaticBlur::default(),
             sampling: RefractionSampling::default(),
+            overview_windows: false,
         }
     }
 
@@ -276,6 +279,17 @@ impl BackgroundEffects {
     /// `backdrop_zoom` (the `refraction_sampling` feature).
     pub(crate) fn set_sampling(&mut self, sampling: RefractionSampling) {
         self.sampling = sampling;
+    }
+
+    /// Blur my Shell's `blur-on-overview` (the `overview_window_blur`
+    /// feature).
+    pub(crate) fn set_overview_windows(&mut self, on: bool) {
+        self.overview_windows = on;
+    }
+
+    /// Whether windows blurred behind as a whole are so in the overview.
+    pub(crate) fn overview_windows(&self) -> bool {
+        self.overview_windows
     }
 
     /// Blur my Shell's `static-blur` keys (the `static_blur` feature).

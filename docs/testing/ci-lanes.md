@@ -655,7 +655,10 @@ mean step between neighbouring pixels inside and beside it
 shell blur off), G-BLUR-APPS (blurred, under 16, once
 `org.tuna.shell.blur enabled` is set, and sharp beside it),
 G-BLUR-APPS-LIST (sharp off the whitelist, blurred with `enable-all`,
-sharp again when blacklisted) and G-BLUR-STYLE (Blur my Shell's
+sharp again when blacklisted), G-BLUR-APPS-OVERVIEW (over a striped
+wallpaper, the window's overview preview keeps a contrast over 150 by
+default, under 60 with `blur-on-overview` set live, and over 150 again off
+the whitelist) and G-BLUR-STYLE (Blur my Shell's
 `brightness` 0.5 darkens the blurred backdrop by more than 30 grey levels;
 `sigma` 30 blurs with radius 60). G-BLUR-APPS-PIPELINE gives the
 applications part a half-red pipeline of its own, live: red leads green by

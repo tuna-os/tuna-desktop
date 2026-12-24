@@ -1948,6 +1948,48 @@ fn window_clones_blur_what_is_behind_their_blur_region() {
     // Region removed: sharp again.
     commit_region(&mut s, None);
     let (pixels, live, _) = draw(&s, Some(&layout), &thumbnails);
+    assert!(step(&pixels, inside.clone(), 40) > 128);
+    assert!(!live);
+
+    // The window blurred behind as a whole (Blur my Shell's applications):
+    // its preview stays sharp until `blur-on-overview`, the default.
+    let whole = vec![(server.clone(), vec![Rectangle::from_size(size)])];
+    let effects = |s: &mut Session, windows: &[_], overview| {
+        let effects = &mut s.comp.state.protocols.background_effects;
+        effects.set_blurred_windows(windows.to_vec());
+        effects.set_overview_windows(overview);
+    };
+    effects(&mut s, &whole, false);
+    let (pixels, live, damage) = draw(&s, Some(&layout), &[]);
+    assert!(step(&pixels, inside.clone(), 40) > 128);
+    assert!(!live);
+    assert_eq!(damage.len(), 1);
+    // Turned on live: blurred in the preview alone, not the thumbnail.
+    effects(&mut s, &whole, true);
+    let (pixels, live, _) = draw(&s, Some(&layout), &[]);
+    assert!(
+        step(&pixels, inside.clone(), 40) < 16,
+        "preview of a whole-window blur not blurred: {}",
+        step(&pixels, inside.clone(), 40)
+    );
+    assert!(step(&pixels, beside.clone(), 40) > 128);
+    assert!(live);
+    let (pixels, ..) = draw(&s, None, &thumbnails);
+    assert!(step(&pixels, within, row) > 128, "thumbnail changed");
+    // The client's own region wins: blurred there once, nowhere else.
+    commit_region(&mut s, Some((0, 0, size.w / 2, size.h)));
+    let (pixels, ..) = draw(&s, Some(&layout), &[]);
+    assert!(step(&pixels, 20..44, 40) < 16);
+    assert!(step(&pixels, 52..76, 40) > 128);
+    commit_region(&mut s, None);
+    // A window the policy does not list is not among them.
+    effects(&mut s, &[], true);
+    let (pixels, live, _) = draw(&s, Some(&layout), &[]);
+    assert!(step(&pixels, inside.clone(), 40) > 128);
+    assert!(!live);
+    // Turned off live.
+    effects(&mut s, &whole, false);
+    let (pixels, live, _) = draw(&s, Some(&layout), &[]);
     assert!(step(&pixels, inside, 40) > 128);
     assert!(!live);
 }

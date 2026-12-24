@@ -1175,6 +1175,13 @@ pub struct Runtime {
     /// applies it.
     static_blur_asked:
         std::rc::Rc<std::cell::Cell<Option<tuna_shell_control::features::static_blur::StaticBlur>>>,
+    /// The `overview_window_blur` feature the shell sent, until the next
+    /// tick applies it.
+    overview_window_blur_asked: std::rc::Rc<
+        std::cell::Cell<
+            Option<tuna_shell_control::features::overview_window_blur::OverviewWindowBlur>,
+        >,
+    >,
     /// The `lock_effects` feature the shell sent, until the next tick
     /// applies it.
     lock_effects_asked: std::rc::Rc<
@@ -1952,6 +1959,12 @@ impl Runtime {
             asked.set(Some(sampling));
             tuna_shell_control::CommandStatus::Applied
         });
+        let overview_window_blur_asked = std::rc::Rc::new(std::cell::Cell::new(None));
+        let asked = overview_window_blur_asked.clone();
+        control.on_feature(move |blur, _locked| {
+            asked.set(Some(blur));
+            tuna_shell_control::CommandStatus::Applied
+        });
         let lock_effects_asked = std::rc::Rc::new(std::cell::Cell::new(None));
         let asked = lock_effects_asked.clone();
         control.on_feature(move |effects, _locked| {
@@ -2314,6 +2327,7 @@ impl Runtime {
             dock_rects: Default::default(),
             blur_policy: Default::default(),
             static_blur_asked,
+            overview_window_blur_asked,
             refraction_sampling_asked,
             lock_effects_asked,
             blur_sources: BlurSources::default(),
@@ -4227,6 +4241,8 @@ impl Runtime {
             // Blur my Shell's overview backdrop (`SetOverviewBlur`), or
             // null for GNOME's flat grey.
             "overview_blur": overview_blur_json,
+            // Blur my Shell's `blur-on-overview` (`overview_window_blur`).
+            "overview_window_blur": self.state.protocols.background_effects.overview_windows(),
             // Blur my Shell's lock background (`SetLockBlur`), or null for
             // GNOME's own.
             "lock_blur": lock_blur_json,
@@ -8616,6 +8632,15 @@ impl Runtime {
             // Repaint an idle desktop.
             self.active_at = Instant::now();
         }
+        if let Some(blur) = self.overview_window_blur_asked.take() {
+            eprintln!("tuna-compositor: overview window blur: {}", blur.on);
+            self.state
+                .protocols
+                .background_effects
+                .set_overview_windows(blur.on);
+            // Repaint an idle desktop.
+            self.active_at = Instant::now();
+        }
         if let Some(blur) = outcome.overview_blur {
             self.overview_blur =
                 blur.map(|(sigma, brightness)| OverviewBlur::from_wire(sigma, brightness));
@@ -12289,24 +12314,22 @@ fn blur_behind(
 }
 
 /// The blurs of window clones (front to back), one per clone of a surface
-/// with a committed region. Blur my Shell's whole-window blur is not
-/// among them.
+/// with a committed region and, with `whole`, of a window blurred behind as
+/// a whole ([`crate::background_blur::clone_targets`]).
 fn clone_blurs(
     blurred: &[crate::background_effect::Blurred],
     clones: &[PreviewElement],
     scale: f64,
+    whole: bool,
 ) -> Vec<crate::background_blur::Behind> {
     use smithay::backend::renderer::element::Element;
-    clones
-        .iter()
-        .enumerate()
-        .filter_map(|(index, element)| {
-            let surface = blurred
-                .iter()
-                .find(|b| !b.styled && b.id == *element.id())
-                .filter(|b| b.size.w > 0 && b.size.h > 0)?;
+    let keys: Vec<_> = clones.iter().map(|e| (e.id(), e.placement())).collect();
+    crate::background_blur::clone_targets(blurred, &keys, whole)
+        .into_iter()
+        .filter_map(|(index, under, surface)| {
+            let element = &clones[index];
             let quad = element.exact(scale.into());
-            let behind = blur_behind(surface, index, element, quad, scale, None);
+            let behind = blur_behind(surface, under, element, quad, scale, None);
             (!behind.rects.is_empty()).then_some(behind)
         })
         .collect()
@@ -12384,8 +12407,10 @@ impl Scene {
 
     /// The blurs of the window clones drawn with this scene, the
     /// overview's `previews` and the switcher's `top`: Mutter paints a
-    /// surface's blur in every clone of it, scaled with the clone. Only
-    /// the regions clients committed (no blurred surface: no work).
+    /// surface's blur in every clone of it, scaled with the clone. The
+    /// regions clients committed, and in previews with Blur my Shell's
+    /// `blur-on-overview` the windows blurred behind as a whole (no blurred
+    /// surface: no work). Switcher thumbnails take client regions only.
     fn blur_clones(&mut self, state: &State, previews: &[PreviewElement], scale: f64) {
         if previews.is_empty() && self.top.is_empty() {
             return;
@@ -12394,8 +12419,9 @@ impl Scene {
         if blurred.is_empty() {
             return;
         }
-        self.preview_blur = clone_blurs(&blurred, previews, scale);
-        self.top_blur = clone_blurs(&blurred, &self.top, scale);
+        let whole = state.protocols.background_effects.overview_windows();
+        self.preview_blur = clone_blurs(&blurred, previews, scale, whole);
+        self.top_blur = clone_blurs(&blurred, &self.top, scale, false);
         let marks = self.preview_blur.iter().chain(&self.top_blur);
         self.blur_markers
             .extend(marks.filter_map(crate::background_blur::Behind::mark));
