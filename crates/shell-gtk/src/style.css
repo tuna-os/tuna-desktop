@@ -2505,6 +2505,26 @@ window.tuna-folder-dialog button.folder-tile:hover {
   color: #ffffff;
   background-color: rgba(255, 255, 255, 0.1);
 }
+/* The keyring dialog, as measured on GNOME 51
+   (tests/gnome-reference/keyring-prompt-reference.json): 20em entries in
+   StEntry's own colours, the peek icon 4px further in and as
+   bright as the text, 12px button corners. */
+.tuna-keyring-prompt entry.prompt-dialog-password-entry {
+  min-width: 293px;
+  background-color: #48484c;
+  color: rgba(255, 255, 255, 0.7);
+}
+.tuna-keyring-prompt entry.prompt-dialog-password-entry:focus-within {
+  background-color: #4b4d54;
+  color: #ffffff;
+}
+.tuna-keyring-prompt entry.prompt-dialog-password-entry > image {
+  margin-right: 4px;
+  opacity: 1;
+}
+.tuna-keyring-prompt .modal-dialog-button {
+  border-radius: 12px;
+}
 .tuna-polkit .modal-dialog-button:disabled {
   color: rgba(255, 255, 255, 0.5);
   filter: none;

@@ -122,6 +122,9 @@ class Selection(unittest.TestCase):
                      "tests/gnome-reference/ibus-client.py",
                      "tests/gnome-reference/close-dialog.js",
                      "scripts/lib/tuna-close-dialog-compare",
+                     "tests/gnome-reference/keyring-prompt.js",
+                     "scripts/lib/tuna-keyring-prompt-client.sh",
+                     "scripts/lib/tuna-keyring-prompt-compare",
                      "scripts/tuna-parity-capture",
                      "scripts/lib/tuna-parity-close-dialog.sh"):
             for run in (0, 4):
@@ -137,6 +140,19 @@ class Selection(unittest.TestCase):
         for run in (0, 4):
             self.assertEqual(pr("tests/gnome-reference/close-dialog-reference.json", run=run),
                              ["desktop-proofs", "gtk-shell"])
+
+    def test_the_measured_keyring_reference_runs_what_reads_it(self):
+        # G-KEYRING-PROMPTER's measured sizes.
+        for run in (0, 4):
+            self.assertEqual(pr("tests/gnome-reference/keyring-prompt-reference.json", run=run),
+                             ["gtk-shell"])
+
+    def test_the_keyring_gates_run_the_size_checks_own_test(self):
+        # tuna-gnome-reference-tests.sh runs its size check in desktop-proofs.
+        for run in (0, 4):
+            lanes = pr("scripts/lib/tuna-keyring-prompter-proof.sh", run=run)
+            self.assertIn("desktop-proofs", lanes)
+            self.assertIn("gtk-shell", lanes)
 
     def test_the_measured_swipe_reference_runs_what_reads_it(self):
         # The distiller's lane, and G-SWIPE-GNOME51's replay of the capture.
