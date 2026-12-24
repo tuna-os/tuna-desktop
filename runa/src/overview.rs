@@ -15,7 +15,7 @@ use crate::drag::{Dragging, Links, Target};
 use crate::keynav::{self, At, Keys, Place, Step};
 use crate::launcher::Do;
 use crate::session::{App, Cmd, Cmds, Session};
-use crate::{grid, results};
+use crate::{grid, results, zoom};
 
 const SEARCH_WIDTH: f32 = 980.0;
 
@@ -123,10 +123,24 @@ impl Search {
         }
     }
 
-    fn open_selected(&mut self) {
+    /// Where its surface is on the screen.
+    fn origin(s: &Session) -> [f32; 2] {
+        let left = (s.screen.0 - SEARCH_WIDTH) / 2.0;
+        [left, shell::panel_height()]
+    }
+
+    fn open(&self, id: &str, tx: &mut Tx) {
+        let (key, origin) = (format!("app-{id}"), Self::origin(&self.session));
+        let what = zoom::What::Tile(96.0);
+        zoom::launch::<Search>(&key, origin, &self.session, (id, false), what, tx);
+        self.cmds.send(Cmd::OpenApp(id.to_owned()));
+    }
+
+    fn open_selected(&mut self, tx: &mut Tx) {
         let found = self.session.search(&self.edit.text, RESULTS);
         if let Some(app) = found.get(self.selected) {
-            return self.cmds.send(Cmd::OpenApp(app.id.clone()));
+            let id = app.id.clone();
+            return self.open(&id, tx);
         }
         let behind = self.selected - found.len();
         if let Some((program, hit)) = results::listed(&self.session).nth(behind) {
@@ -207,7 +221,7 @@ pub fn search(s: &Search, cx: &mut Cx<Search>) -> El {
                 .placeholder("Type to search", color.alpha(0.5))
                 .on_edit(|s: &mut Search| &mut s.edit)
                 .on_input_change(|s: &mut Search, _| s.edited())
-                .on_submit(|s: &mut Search, _| s.open_selected())
+                .on_submit(|s: &mut Search, tx: &mut Tx| s.open_selected(tx))
                 .on_key_preview(|s: &mut Search, key, tx| search_key(s, key, tx)),
         );
     let page = col().w_full().h_full().items_center();
@@ -237,18 +251,10 @@ pub fn search(s: &Search, cx: &mut Cx<Search>) -> El {
         grid::menu(
             tile,
             &app.id,
-            |s: &Search| {
-                (
-                    [
-                        (s.session.screen.0 - SEARCH_WIDTH) / 2.0,
-                        shell::panel_height(),
-                    ],
-                    Side::Beside,
-                )
-            },
+            |s: &Search| (Search::origin(&s.session), Side::Beside),
             |s: &Search| &s.cmds,
         )
-        .on_press(move |s: &mut Search| s.cmds.send(Cmd::OpenApp(id.clone())))
+        .on_press(move |s: &mut Search, tx: &mut Tx| s.open(&id, tx))
     });
     let mut page = page;
     if apps > 0 {

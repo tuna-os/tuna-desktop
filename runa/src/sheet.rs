@@ -13,6 +13,7 @@ use crate::keynav::{self, Step};
 use crate::launcher::{Do, Folder, Item, View};
 use crate::session::{Cmd, Cmds, Session};
 use crate::turning::{Turn, Turning};
+use crate::zoom;
 
 pub struct Sheet {
     pub session: Arc<Session>,
@@ -109,6 +110,33 @@ impl Sheet {
             self.page = page;
             tx.animated();
         }
+    }
+
+    fn launch(&self, cmd: Cmd, new: bool, tx: &mut Tx) {
+        if let Cmd::OpenApp(id) | Cmd::LaunchApp(id) = &cmd {
+            let what = zoom::What::Tile(ICON);
+            let key = format!("app-{id}");
+            zoom::launch::<Sheet>(&key, [0.0; 2], &self.session, (id, new), what, tx);
+        }
+        self.cmds.send(cmd);
+    }
+
+    /// Where the open folder's icon is in the grid behind it: how far from the card, and how big
+    /// compared to it.
+    fn icon(&self, folder: &str) -> ([f32; 2], f32) {
+        let view = &self.session.launcher;
+        let screen = self.session.screen;
+        let [left, top, width, _] = card_at(screen);
+        let find = |page: &Vec<Item>| {
+            let is = |i: &Item| matches!(i, Item::Folder(f) if f.id == folder);
+            page.iter().position(is)
+        };
+        let Some(at) = view.pages.iter().find_map(find) else {
+            return ([0.0; 2], 1.0);
+        };
+        let (x, y) = grid::cell_at(at, view.columns, screen.0);
+        let from = [x - left, y + grid::top(screen) - top];
+        (from, grid::CELL / width)
     }
 
     /// Starts to change the name, or is done with it.
@@ -211,13 +239,11 @@ pub fn view(s: &Sheet, cx: &mut Cx<Sheet>) -> El {
     shell::focus_ring(cx);
     let (width, height) = s.session.screen;
     let mut page = el().size(width, height);
-    if !s.shown {
-        return page;
-    }
+    // It starts at its icon, before it is shown.
     if let Some(folder) = s.folder() {
         page = page.child(folder_view(s, folder));
     }
-    if let Some(menu) = &s.session.launcher.menu {
+    if let Some(menu) = s.session.launcher.menu.as_ref().filter(|_| s.shown) {
         page = page.child(menu_view(menu, (width, height)));
     }
     page
@@ -296,7 +322,7 @@ fn folder_view(s: &Sheet, folder: &Folder) -> El {
             &s.turning,
             pages,
         ))
-        .child(grid::dots(count, s.page, Sheet::turn_to))
+        .child(grid::dots(count, s.page, &s.turning, Sheet::turn_to))
         .on_wheel(move |s: &mut Sheet, w, tx| {
             let now = tx.clock();
             match s.turning.wheel(&w, s.page, count, card_width, now) {
@@ -314,13 +340,17 @@ fn folder_view(s: &Sheet, folder: &Folder) -> El {
         .absolute(0.0, shell::panel_height())
         .size(width, height - shell::panel_height())
         .fill(Color::BLACK.alpha(0.8));
-    let card = el()
-        .absolute(left, top)
-        .child(shell::fading(card.modal(true, close)));
+    // The wheel and the keys are for it only while it is open.
+    let card = if s.shown {
+        card.modal(true, close)
+    } else {
+        card
+    };
+    let card = el().key("card").absolute(left, top).child(card);
     el().absolute(0.0, 0.0)
         .size(width, height)
-        .child(shell::fading(shade))
-        .child(card)
+        .children(s.shown.then(|| shell::folder_shade(shade.key("shade"))))
+        .child(shell::folder_zoom(card, s.shown, s.icon(&folder.id)))
 }
 
 fn app(s: &Sheet, id: &str) -> El {
@@ -334,8 +364,12 @@ fn app(s: &Sheet, id: &str) -> El {
     grid::menu(tile, id, |_: &Sheet| ([0.0; 2], Side::Beside), |s| &s.cmds)
         .click_slop(drag::FAR)
         .on_drag(move |s: &mut Sheet, d, tx| s.dragged(&app, d, tx))
-        .on_press(move |s: &mut Sheet| s.cmds.send(open.clone()))
-        .on_middle_press(move |s: &mut Sheet| s.cmds.send(new.clone()))
+        .on_press(move |s: &mut Sheet, tx: &mut Tx| {
+            s.launch(open.clone(), false, tx);
+        })
+        .on_middle_press(move |s: &mut Sheet, tx: &mut Tx| {
+            s.launch(new.clone(), true, tx);
+        })
 }
 
 /// The menu is as wide as GNOME's, and its rows no wider than 40 letters.

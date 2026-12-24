@@ -241,6 +241,7 @@ mod tray;
 mod tray_view;
 mod turning;
 mod words;
+mod zoom;
 /// The one function `compass_windows` needs from the GTK shell's `workspace_names.rs`.
 mod workspace_names {
     pub fn name_at(names: &[String], position: usize) -> Option<&str> {

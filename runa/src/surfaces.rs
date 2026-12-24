@@ -98,6 +98,12 @@ impl Content for Dash {
     }
 }
 
+impl Content for Grid {
+    fn shown(&mut self) -> &mut bool {
+        &mut self.shown
+    }
+}
+
 impl Content for Banner {
     fn shown(&mut self) -> &mut bool {
         &mut self.shown
@@ -357,7 +363,7 @@ pub fn run() {
             Search::new(cmds.clone(), nav.clone()),
         ),
     );
-    let grid = Shown::new(
+    let grid = Moving::new(
         app.overlay(
             layer(
                 APP_GRID_NAMESPACE,
@@ -372,6 +378,7 @@ pub fn run() {
             .on_key(grid::key),
             Grid::new(cmds.clone(), nav.clone(), links.clone()),
         ),
+        shell::GRID_FADE,
     );
     let dash = Moving::new(
         app.overlay(
@@ -790,7 +797,6 @@ pub fn run() {
             }
         });
         grid.handle.resize((s.screen.0, grid::height(s.screen)));
-        grid.set(open && s.app_grid && !s.searching);
 
         locker.set(&s);
         labels.set(&s);
@@ -862,6 +868,13 @@ pub fn run() {
                 }
                 tx.set_title(v.title());
             });
+        }
+        // It keeps what it showed last while that goes.
+        if sheets {
+            sheet.time.set(Duration::from_secs_f32(match folder {
+                Some(_) => shell::time(shell::FOLDER),
+                None => shell::time(shell::UNFOLD),
+            }));
         }
         sheet.handle.resize(s.screen);
         if s.locked {
