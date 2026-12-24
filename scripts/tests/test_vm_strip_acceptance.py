@@ -456,6 +456,73 @@ class Tests(unittest.TestCase):
         self.assertNotIn('move-leaves-layout', source)
 
 
+class SecondButtonDuringDrag(unittest.TestCase):
+    """The right click inside the title drag, against a synthetic compositor
+    with the geometry marlin-vm runs 51517974621 and 51520426063 retained:
+    Alpha lifted, the strip closed up behind it, the hint after Beta."""
+    HINT = {'window': 1, 'rect': [490, 48, 300, 736]}
+
+    def drag(self, *, fault=None):
+        value, found = Tests.strip(proof.EDGE_ROLES, dict.fromkeys(proof.EDGE_ROLES, 616) | {'alpha': 879}, 0,
+                                   held='alpha')
+        state = value['inventory']['state']
+        state['tile_preview'] = dict(self.HINT)
+        counts = {'move_requests': 1, 'resize_requests': 1, 'delivered_buttons': 1}
+        value['fixture'] = {'windows': {'alpha': counts}}
+        events = []
+
+        def button(down, name='left'):
+            events.append((name, down))
+            if not down:
+                return
+            presses = sum(event == ('right', True) for event in events)
+            if fault == 'ignored' or (fault == 'toggles-once' and presses > 1):
+                return
+            if fault == 'delivered':
+                counts['delivered_buttons'] += 1
+            if fault == 'drops-floating':
+                found['alpha']['rect'] = [478, 396, 879, 736]
+            if fault == 'drops-in-strip':
+                # Alpha's own column again, after Beta.
+                for role, x in (('alpha', 648), ('gamma', 1543), ('delta', 2175)):
+                    found[role]['rect'] = [x, 48, found[role]['rect'][2], 736]
+            state['tile_preview'] = None if state['tile_preview'] else dict(self.HINT)
+
+        def ready(mode, previous=None, extra=None):
+            events.append('observed')
+            if mode != 'scroll' or not extra(value, found):
+                raise TimeoutError('installed strip endpoint did not become ready before deadline')
+            return copy.deepcopy(value)
+
+        def hint_shown(sample, _found):
+            return sample['inventory']['state']['tile_preview'] == self.HINT
+
+        hinted = copy.deepcopy(value)
+        held = proof.second_button_keeps_drag(ready, button, hinted, copy.deepcopy(found), hint_shown)
+        return held, events
+
+    def test_two_right_clicks_toggle_the_drop_layer_and_back(self):
+        held, events = self.drag()
+        self.assertEqual(held['inventory']['state']['tile_preview'], self.HINT)
+        click = [('right', True), ('right', False), 'observed']
+        # Each toggle is observed by itself, and the left button stays down.
+        self.assertEqual(events, click * 2)
+
+    def test_a_click_that_ends_the_drag_or_reaches_the_client_never_passes(self):
+        for fault in ('ignored', 'toggles-once', 'delivered', 'drops-floating', 'drops-in-strip'):
+            with self.subTest(fault=fault), self.assertRaises(TimeoutError):
+                self.drag(fault=fault)
+
+    def test_the_installed_drag_runs_the_clicks_between_hint_and_release(self):
+        import inspect
+        source = inspect.getsource(proof.prove_installed_strip)
+        places = [source.index(text) for text in (
+            "hinted = ready('scroll', extra=after_beta)", 'still_owned = second_button_keeps_drag(',
+            "reordered = ready('scroll', still_owned")]
+        self.assertEqual(places, sorted(places))
+        self.assertNotIn("button(True, 'right')", source)
+
+
 class EndpointEvidence(unittest.TestCase):
     def test_storage_failure_preserves_exact_primary_endpoint_exception(self):
         from unittest.mock import patch
