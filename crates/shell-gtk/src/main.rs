@@ -122,8 +122,10 @@ mod caffeine_tile;
 mod calendar;
 mod captive_portal;
 mod cli;
+mod client_grants;
 mod clipboard;
 mod clipboard_consent;
+mod clipboard_rules;
 mod close_dialog;
 mod compass_windows;
 mod consent;
@@ -272,7 +274,7 @@ mod wwan;
 mod wwan_menu;
 
 use quick_layout::{
-    QS_CATEGORIES, QsMove, quick_settings_grid_ids, quick_settings_move, quick_settings_order,
+    quick_settings_grid_ids, quick_settings_move, quick_settings_order, QsMove, QS_CATEGORIES,
 };
 use std::cell::{Cell, RefCell};
 use std::os::fd::AsRawFd;
@@ -4594,7 +4596,10 @@ fn build(app: &adw::Application) {
         }),
         Some(Rc::new(CompassWindows {
             shell: shell.clone(),
-            consent: windows_consent::Consent::new(app.upcast_ref(), windows_consent::settings()),
+            consent: windows_consent::Consent::new(
+                app.upcast_ref(),
+                client_grants::settings(client_grants::WINDOWS),
+            ),
             workspace_names: workspace_names.clone(),
         })),
     );
@@ -5542,7 +5547,7 @@ fn build(app: &adw::Application) {
         let shell = shell.clone();
         clipboard_consent::Consent::new(
             app.upcast_ref(),
-            clipboard_consent::settings(),
+            client_grants::settings(client_grants::CLIPBOARD),
             Rc::new(move |request, allow| {
                 if let Some(control) = shell.borrow_mut().control.as_mut() {
                     let _ = control.clipboard_consent(request, allow);

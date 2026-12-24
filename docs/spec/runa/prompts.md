@@ -93,8 +93,6 @@ compositor's rule for windows that take all keys, in both shells.
 ## Not there
 
 - The user's picture; the disc stays a symbol
-- Clipboard history and the list of windows ask for permission too, in the GTK shell. Runa has
-  neither, so nothing asks
 - What the portals ask, such as sharing the screen, is not the shell's to draw
 
 ## Check release builds

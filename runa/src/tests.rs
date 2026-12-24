@@ -206,6 +206,7 @@ pub fn menu(view: fn(&MenuState, &mut Cx<MenuState>) -> El, s: Session) -> Surfa
         unfolded: None,
         editing: false,
         tray: None,
+        clip: Default::default(),
         shown: true,
         keyboard: false,
         sender: None,

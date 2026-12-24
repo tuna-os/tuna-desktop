@@ -369,6 +369,8 @@ pub struct Session {
     pub go_to: (u32, Option<Place>),
     /// The keyboard is on the banner.
     pub on_banner: bool,
+    /// The clipboard and what was copied before.
+    pub clipboard: crate::clipboard::Clip,
     /// How the user wants everything to look.
     pub look: adw::shell::Look,
     /// Which parts are over a blur, and their colours then.
@@ -664,6 +666,7 @@ pub struct RunCommand {
 /// A menu to open from the keyboard.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum OpenMenu {
+    Clipboard,
     Date,
     System,
 }
@@ -707,6 +710,10 @@ pub enum Cmd {
     DoNotDisturb(bool),
     /// Does what a notification offers.
     Invoke(u64, String),
+    /// Of the clipboard history. Prints without texts.
+    Clip(crate::clipboard::Request),
+    /// Answers a question of [`crate::permits`], by its number.
+    Grant(u64, crate::client_grants::Choice),
     /// Answers a notification. Prints as redacted.
     ReplyTo(u64, Secret),
     /// Takes a notification out of the list, and its banner away.

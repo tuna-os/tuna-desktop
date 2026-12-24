@@ -27,6 +27,7 @@ use crate::auth::{Auth, Timers};
 use crate::battery;
 use crate::blur::Blur;
 use crate::capture::{self, Shot, Taken};
+use crate::clipboard::{self, Clipboard};
 use crate::clock::{self, ClockSettings};
 use crate::commands;
 use crate::dates::Dates;
@@ -46,6 +47,7 @@ use crate::mount_operation::ShellMountOperation;
 use crate::mpris::Mpris;
 use crate::notify::NotifyUi;
 use crate::parts::{Part, Parts};
+use crate::permits::Permits;
 use crate::pictures::Pictures;
 use crate::power::{self, EndSession, Wanted};
 use crate::programs::{self, Asked, Programs};
@@ -204,6 +206,8 @@ struct Core {
     /// The icon that says that something knows where the user is.
     located: Option<String>,
     input: Option<Rc<Input>>,
+    clipboard: Clipboard,
+    permits: Permits,
     /// What is blurred behind the shell.
     blur: Option<Blur>,
     dock: Dock,
@@ -339,6 +343,8 @@ fn run(
         prompts: None,
         located: None,
         input: None,
+        clipboard: Clipboard::default(),
+        permits: Permits::default(),
         blur: None,
         dock: Dock::default(),
         dock_timer: None,
@@ -394,6 +400,14 @@ fn run(
         })
     };
     core.borrow_mut().blur = Some(blur);
+    let clipboard = {
+        let core = core.clone();
+        Clipboard::new(move || {
+            let core = core.clone();
+            glib::idle_add_local_once(move || refresh(&core));
+        })
+    };
+    core.borrow_mut().clipboard = clipboard;
     crate::a11y::watch({
         let core = core.clone();
         move || {
@@ -724,6 +738,12 @@ fn refresh(core: &Shared) {
         c.session.glass = blur.glass(c.session.overview);
         c.control.iter_mut().for_each(|c| blur.send(c));
     }
+    if c.session.locked {
+        c.clipboard.lock();
+        c.permits.dismiss();
+    }
+    c.clipboard.follow(c.control.as_mut());
+    c.session.clipboard = c.clipboard.view.clone();
     follow_switcher(core, c);
     tell_icons(c);
     show_dialogs(c);
@@ -1390,6 +1410,17 @@ fn handle(core: &Shared, message: Handled) {
             };
             core.borrow_mut().dock.overlaps(output, overlap);
         }
+        Handled::ClipboardHistory { current, items } => {
+            let c = &mut *core.borrow_mut();
+            if c.clipboard.update(current, items, c.session.look.still) {
+                rearm(core, &mut c.clipboard.flash_timer, clipboard::FLASH, |c| {
+                    c.clipboard.flash_timer = None;
+                    c.clipboard.view.lit = false;
+                });
+            }
+        }
+        Handled::ClipboardRevealed { id, text } => core.borrow_mut().clipboard.reveal(id, text),
+        Handled::ClipboardConsent(request) => core.borrow_mut().permits.clipboard(request),
         Handled::WindowNearPanel(near) => {
             core.borrow().blur.iter().for_each(|b| b.near(near));
         }
@@ -1710,6 +1741,21 @@ fn execute(core: &Shared, cmd: Cmd) {
             c.services.iter().for_each(|s| s.ask(ask.clone()));
             Ok(())
         }
+        (Cmd::Clip(request), Some(control)) => {
+            if c.clipboard.ask(request, control) {
+                rearm(core, &mut c.clipboard.type_timer, clipboard::TYPED, |c| {
+                    c.clipboard.type_timer = None;
+                    if let Some(control) = c.control.as_mut() {
+                        c.clipboard.keep(control);
+                    }
+                });
+            }
+            Ok(())
+        }
+        (Cmd::Grant(id, choice), control) => {
+            c.permits.answer(id, choice, control);
+            Ok(())
+        }
         (Cmd::CloseShortcuts, _) => {
             c.session.shortcuts = None;
             Ok(())
@@ -1945,6 +1991,7 @@ fn show_dialogs(c: &mut Core) {
     c.session.prompt = prompts.filter(|_| free).and_then(|p| p.first());
     if free && c.session.prompt.is_none() {
         c.session.dialog = prompts.and_then(|p| p.permission());
+        c.session.dialog = c.session.dialog.take().or_else(|| c.permits.dialog());
     }
     let stuck = c.stuck.iter().map(|r| {
         let name = r.app_id.as_deref().map(|id| {

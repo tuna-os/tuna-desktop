@@ -18,7 +18,8 @@ shortcuts. "Missing" is against `tuna-shell-gtk`.
 | Window menu | All of its rows | |
 | Dialogs | Log out, restart and power off, Run a Command with Tab completion, where `r` or `restart` starts the shell again, each window that doesn't answer, keep display changes, which audio device was plugged in, the welcome with GNOME's tour | |
 | Shortcuts | GNOME's for windows, workspaces, the overview, volume, brightness (of all monitors or the one with the pointer), switching monitors (Super+P) and screenshots; the magnifier and its zoom; those of other programs; the list of all of them (Super+?); the choice of parts with Ctrl+Alt+Tab | The coding agent |
-| Screenshots | An area, a monitor or a window, with GNOME's keys; the whole screen or the focused window at once; only to the clipboard where saving is forbidden | [Recording](#screenshots), Open in Gradia; the pointer in a picture, as in the GTK shell |
+| Screenshots | An area, a monitor or a window, with GNOME's keys; the whole screen or the focused window at once; only to the clipboard where saving is forbidden; Open in Gradia and Extract Text on the notification, with `org.tuna.shell.screenshot gradia-integration` and Gradia installed | [Recording](#screenshots); the pointer in a picture, as in the GTK shell |
+| Clipboard | [What was copied before](#clipboard), with search, a page to change a text, and masked secrets | |
 | Input source switcher | Super+Space and Shift+Super+Space, with each source's short name | |
 | Input methods | IBus engines as sources, candidates with paging, at the text cursor | Engine settings |
 | On-screen keyboard | GNOME's layouts, shift and its lock, more characters, emoji, input sources, the edge swipe | On the lock screen, the arrow of its popups, word suggestions |
@@ -77,6 +78,18 @@ which need `rune-popup-blur.patch`.
 
 Runa says in its log what it blurs when that changes, and when a dock that hides itself shows, in the
 GTK shell's words after its own name.
+
+## Clipboard
+
+`org.tuna.shell.clipboard` turns the history on, and Super+Shift+V or the button in the top bar opens
+it. The compositor keeps it (`crates/compositor/src/clipboard_history.rs`,
+[the design](../../design/clipboard-history.md)), and with it the rules: a copy that is marked as
+secret is masked, goes after five minutes or when the screen locks, and no other program gets it.
+Runa has the text of a secret only while the menu that asked for it is open
+(`runa/src/clipboard.rs`), and never in the session that the other surfaces see.
+
+An app that isn't in `org.tuna.shell.launcher clipboard-history-allowed-clients` is asked about once
+(`runa/src/permits.rs`). A question goes away when the screen locks.
 
 ## Accessibility
 

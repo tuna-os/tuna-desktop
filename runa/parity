@@ -284,6 +284,7 @@ class Capture:
         self.switchers()
         self.dock()
         self.own_notices()
+        self.clipboard()
         self.questions()
         self.key("super+l")
         self.until("locked", lambda s: s["locked"])
@@ -573,6 +574,31 @@ time.sleep(60)
         self.shot("84-font", 1.5)
         self.key("Escape")
         self.run("gsettings", "set", *font, "Adwaita Sans 11")
+        time.sleep(1)
+
+    def clipboard(self):
+        """The clipboard and what was copied before, a secret among it."""
+        schema = "org.tuna.shell.clipboard"
+        self.run("gsettings", "set", schema, "enabled", "true")
+        time.sleep(0.5)
+        requests = self.session.dir / "copies"
+        log = open(self.session.dir / "copies.log", "wb")
+        client = subprocess.Popen(
+            [self.python, str(ROOT / "scripts/lib/tuna-clipboard-client.py"), str(requests)],
+            env=dict(self.session.env, WAYLAND_DISPLAY=f"tuna-agent-parity-{self.name}"), stdout=log, stderr=log)
+        self.until("a window to copy from", lambda s: s["focused_app_id"] == "tuna-clipboard-client")
+        copies = (("The first copy", False), ("https://tunaos.org", False), ("hunter2", True), ("The last copy", False))
+        for n, (text, concealed) in enumerate(copies, 1):
+            requests.with_suffix(".new").write_text(
+                json.dumps({"generation": n, "copy": text, "concealed": concealed}))
+            requests.with_suffix(".new").rename(requests)
+            time.sleep(1)
+        self.key("super+shift+v")
+        self.shot("90-clipboard", 2)
+        self.key("Escape")
+        client.terminate()
+        client.wait()
+        self.run("gsettings", "reset", schema, "enabled")
         time.sleep(1)
 
     def drive(self, method, *args):
