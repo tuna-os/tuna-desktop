@@ -9149,10 +9149,21 @@ impl Runtime {
                 if self.manager.set_kept_workspaces(raw.kept_workspaces()) {
                     self.active_at = now;
                 }
+                let top_bar_hidden = self.manager.top_bar_hidden();
                 self.manager.set_open_on_workspace(
                     strip.open_on_workspace.clone().unwrap_or_default(),
                     raw.workspace_names.clone().unwrap_or_default(),
                 );
+                self.manager.set_workspaces_without_top_bar(
+                    strip
+                        .workspaces_without_top_bar
+                        .as_deref()
+                        .unwrap_or_default(),
+                );
+                // The list or the names changed: the next tick syncs the bar.
+                if self.manager.top_bar_hidden() != top_bar_hidden {
+                    self.active_at = now;
+                }
                 self.manager.set_strip_drift_speed(
                     strip
                         .drift_speed

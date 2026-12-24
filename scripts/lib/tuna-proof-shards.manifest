@@ -339,6 +339,7 @@ gtk-shell	assertions.txt	G-SCROLL-WS-COLOR
 gtk-shell	assertions.txt	G-SCROLL-WS-KEEP
 gtk-shell	assertions.txt	G-SCROLL-WS-NAME
 gtk-shell	assertions.txt	G-SCROLL-WS-OPEN
+gtk-shell	assertions.txt	G-SCROLL-WS-TOP-BAR
 gtk-shell	assertions.txt	G-SCROLL-WS-VERTICAL
 gtk-shell	assertions.txt	G-SCROLL-X11
 gtk-shell	assertions.txt	G-SEARCH-ACTIVATE
@@ -1257,6 +1258,7 @@ tuna-deb-installed-proof	controls/assertions.txt	G-SCROLL-WS-COLOR
 tuna-deb-installed-proof	controls/assertions.txt	G-SCROLL-WS-KEEP
 tuna-deb-installed-proof	controls/assertions.txt	G-SCROLL-WS-NAME
 tuna-deb-installed-proof	controls/assertions.txt	G-SCROLL-WS-OPEN
+tuna-deb-installed-proof	controls/assertions.txt	G-SCROLL-WS-TOP-BAR
 tuna-deb-installed-proof	controls/assertions.txt	G-SCROLL-WS-VERTICAL
 tuna-deb-installed-proof	controls/assertions.txt	G-SCROLL-X11
 tuna-deb-installed-proof	controls/assertions.txt	G-SEARCH-ACTIVATE
