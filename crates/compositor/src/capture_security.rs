@@ -225,6 +225,15 @@ impl Authority {
             .iter()
             .any(|name| name == sender)
     }
+    /// The unique name owning `org.gnome.Shell`, when the supervised shell
+    /// declared it: whom the compositor may ask to show shell UI.
+    pub async fn shell_owner(&self, conn: &Connection) -> Option<String> {
+        let name =
+            zbus::names::BusName::try_from(tuna_shell_control::screenshot_ui::SHELL_NAME).ok()?;
+        let dbus = fdo::DBusProxy::new(conn).await.ok()?;
+        let owner = dbus.get_name_owner(name).await.ok()?;
+        self.is_shell(owner.as_str()).then(|| owner.to_string())
+    }
     pub fn unlocked(&self) -> fdo::Result<()> {
         if self.locked.load(Ordering::SeqCst) {
             return Err(denied("session locked"));

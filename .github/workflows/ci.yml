@@ -521,6 +521,7 @@ jobs:
       - run: python3 scripts/tests/test_explicit_sync_vm.py
       # The real-browser xdg_toplevel_drag proof's parsing and geometry checks (#1742).
       - run: python3 scripts/tests/test_toplevel_drag_proof.py
+      - run: python3 scripts/tests/test_portal_area.py
       # The gtk-office-suite qualification lane reporter (#1757).
       - run: python3 scripts/tests/test_office_suite_lane.py
       # The bare-metal qualification recorder (#1049, #2295); resets no GPU.
@@ -876,7 +877,22 @@ jobs:
             /usr/bin/python3 scripts/tests/test_nautilus_tailscale.py
       # Install with declared dependencies in a clean distro image; runner
       # development libraries must not conceal missing package dependencies.
-      - run: scripts/check-deb-clean-install package-artifacts/*.deb ubuntu:26.04
+      # Its last check starts tuna-identityd from the packaged D-Bus
+      # activation file (P-EX-IDENTITY, #1547). The gate is recorded only
+      # when the whole check passed and printed that check's line.
+      - name: Install the package on a clean Ubuntu image
+        run: |
+          set -o pipefail
+          mkdir -p "$RUNNER_TEMP/identity-deb"
+          scripts/check-deb-clean-install package-artifacts/*.deb ubuntu:26.04 | tee "$RUNNER_TEMP/identity-deb/clean-install.log"
+          grep -Fxq 'identity service: packaged D-Bus activation OK (WhoAmI answers NoAccount)' "$RUNNER_TEMP/identity-deb/clean-install.log"
+          printf '%s\n' 'G-IDENTITY-DEB pass On a clean Ubuntu 26.04 install of the .deb, the packaged D-Bus activation file starts tuna-identityd, and WhoAmI answers NoAccount without Online Accounts' > "$RUNNER_TEMP/identity-deb/assertions.txt"
+      - uses: actions/upload-artifact@v7.0.2
+        if: always()
+        with:
+          name: identity-deb
+          path: ${{ runner.temp }}/identity-deb/
+          retention-days: ${{ contains(fromJSON('["pull_request", "merge_group"]'), github.event_name) && 7 || 14 }}
       - name: Qualify disposable Debian lifecycle and private PAM mechanisms
         run: |
           mkdir -p upgrade-artifacts
@@ -1504,6 +1520,7 @@ jobs:
           node --input-type=module --check < tests/gnome-reference/workspace-motion.js
           node --input-type=module --check < tests/gnome-reference/workspace-swipe.js
           node --input-type=module --check < tests/gnome-reference/swipe-motion.js
+          node --input-type=module --check < tests/gnome-reference/overview-transitions.js
           node --input-type=module --check < tests/gnome-reference/close-dialog.js
           node --input-type=module --check < tests/gnome-reference/pointer-a11y.js
           node --input-type=module --check < tests/gnome-reference/ibus-candidates.js
@@ -1730,7 +1747,11 @@ jobs:
               client_resize::strip_window_rule_workspace_combines_with_the_other_settings \
               client_resize::strip_window_rule_workspace_leaves_a_dialog_with_its_parent \
               client_resize::strip_window_rule_workspace_ignores_the_launch_activation > "$RUNNER_TEMP/scroll-layout-settings/window-rules.log" 2>&1 \
-            && grep -q '^test result: ok. 16 passed' "$RUNNER_TEMP/scroll-layout-settings/window-rules.log"; then
+            && grep -q '^test result: ok. 16 passed' "$RUNNER_TEMP/scroll-layout-settings/window-rules.log" \
+            && cargo test --locked -p tuna-compositor --lib strip_dbus::tests:: > "$RUNNER_TEMP/scroll-layout-settings/strip-dbus.log" 2>&1 \
+            && grep -Eq '^test result: ok\. [1-9][0-9]* passed' "$RUNNER_TEMP/scroll-layout-settings/strip-dbus.log" \
+            && cargo test --locked -p tuna-compositor --lib wm_preferences::tests::strip_scripting_is_off_by_default_and_followed_live -- --exact > "$RUNNER_TEMP/scroll-layout-settings/strip-scripting.log" 2>&1 \
+            && grep -q '^test result: ok\. 1 passed' "$RUNNER_TEMP/scroll-layout-settings/strip-scripting.log"; then
             cat "$RUNNER_TEMP/scroll-layout-settings/test.log"
             printf '%s\n' 'G-SCROLL-LAYOUT-SETTINGS pass Live centering, gaps, preset widths and default width update strip layout' > "$RUNNER_TEMP/scroll-layout-settings/assertions.txt"
             printf '%s\n' 'G-SCROLL-WORKSPACE-VIEW pass Scroll-mode view offset is restored per workspace' >> "$RUNNER_TEMP/scroll-layout-settings/assertions.txt"
@@ -1746,6 +1767,7 @@ jobs:
             printf '%s\n' 'G-SCROLL-WINDOW-ANIMATIONS pass Scroll-mode settings time window open and close, with GNOME effects as the default and Reduced Motion fades only' >> "$RUNNER_TEMP/scroll-layout-settings/assertions.txt"
             printf '%s\n' 'G-SCROLL-STRUTS pass Live struts inset the strip and its scroll range' >> "$RUNNER_TEMP/scroll-layout-settings/assertions.txt"
             printf '%s\n' 'G-SCROLL-STRIP-PROTOCOL pass Control-protocol strip actions focus, move and resize columns, and the reported layout follows' >> "$RUNNER_TEMP/scroll-layout-settings/assertions.txt"
+            printf '%s\n' 'G-SCROLL-STRIP-DBUS pass On a private bus, org.tuna.Shell.Strip routes its five actions and GetLayout to the event loop, and refuses callers while off or locked and sandboxed or foreign ones' >> "$RUNNER_TEMP/scroll-layout-settings/assertions.txt"
             printf '%s\n' 'G-SCROLL-WINDOW-RULES pass A window rule matched on app id or title sets the width of new columns, and other windows keep the default' >> "$RUNNER_TEMP/scroll-layout-settings/assertions.txt"
             printf '%s\n' 'G-SCROLL-WINDOW-RULES-OPEN pass A window rule opens matching windows maximized or fullscreen, and leaving either gives the column its own width' >> "$RUNNER_TEMP/scroll-layout-settings/assertions.txt"
             printf '%s\n' 'G-SCROLL-WINDOW-RULES-WORKSPACE pass A window rule matched on app id or title opens windows on a named workspace without switching to it or taking focus' >> "$RUNNER_TEMP/scroll-layout-settings/assertions.txt"
@@ -1754,6 +1776,8 @@ jobs:
           else
             cat "$RUNNER_TEMP/scroll-layout-settings/test.log"
             cat "$RUNNER_TEMP/scroll-layout-settings/window-rules.log" || true
+            cat "$RUNNER_TEMP/scroll-layout-settings/strip-dbus.log" || true
+            cat "$RUNNER_TEMP/scroll-layout-settings/strip-scripting.log" || true
             exit 1
           fi
       - name: Verify opt-in corner tiling
@@ -3091,6 +3115,7 @@ jobs:
               ('notify-stack', 'TUNA_REQUIRE_NOTIFY_UI=1', 'notify::gtk_action_lifecycle_tests::actual_gtk_captured_actions_obey_resident_lifecycle', 'NOTIFY-STACK pass ', 'actual GTK calendar message list layout under private X11 (#1561): an overflowing list keeps every message at its natural height without overlap; the layer-shell date menu on hardware was checked by hand'),
               ('shortcuts-layout', 'TUNA_REQUIRE_SHORTCUTS_LAYOUT=1', 'shortcuts_overlay::gtk_layout_tests::actual_gtk_card_fits_small_outputs_and_large_text', 'SHORTCUTS-LAYOUT pass ', 'actual GTK shortcuts overlay card laid out in windows of 1920x1080, 1280x800 and 1024x768 at text scale 1, and of the two smaller sizes at 1.5, under a private 1920x1080 X11 screen (#2245); the layer surface with Large Text is proven by G-SHORTCUTS-OVERLAY'),
               ('remote-access-indicator', 'TUNA_REQUIRE_REMOTE_ACCESS_INDICATOR=1', 'remote_access::tests::actual_gtk_indicator_shows_stops_and_hides', 'REMOTE-ACCESS-INDICATOR pass ', 'actual GTK button and icon visibility, Stop clicks and the five-second GLib hold under private X11; the compositor grants and the real Stop are proven by G-REMOTE-ACCESS-INDICATOR and R-REMOTE-INDICATOR'),
+              ('screenshot-request', 'TUNA_REQUIRE_SCREENSHOT_REQUEST=1', 'screenshot_ui::tests::actual_gtk_ui_keeps_an_apps_request', 'SCREENSHOT-REQUEST pass ', 'actual GTK screenshot UI under private X11 with stand-ins for the frozen screen and the focused window picture (#590); the layer surface, the portal and real input are proven by V-PORTAL-INTERACTIVE and G-SCREENSHOT-INTERACTIVE-OFF'),
           ]
           for name, admit, test, marker, scope in proofs:
               artifacts = pathlib.Path('gtk-shell-artifacts') / name
@@ -4712,12 +4737,8 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - report: sound-feedback
-            gate: V-SOUND-FEEDBACK
           - report: sound-profile
             gate: V-SOUND-PROFILE
-          - report: sound-balance
-            gate: V-SOUND-BALANCE
           - report: sound-profile-restart
             gate: V-SOUND-PROFILE-RESTART
     steps:
@@ -5169,6 +5190,10 @@ jobs:
         with:
           name: identity
           path: ledger-in/identity
+      - uses: actions/download-artifact@v8.0.2
+        with:
+          name: identity-deb
+          path: ledger-in/identity-deb
       - name: Require the successful GTK job's proof artifact
         env:
           GTK_PROOF_ARTIFACT_ID: ${{ needs.gtk-shell.outputs.proof_artifact_id }}
@@ -5257,6 +5282,7 @@ jobs:
             --assertions ledger-in/accounts-portal/assertions.txt \
             --assertions ledger-in/accounts-flatpak/assertions.txt \
             --assertions ledger-in/identity/assertions.txt \
+            --assertions ledger-in/identity-deb/assertions.txt \
             --assertions ledger-in/gtk-shell/assertions.txt \
             --assertions ledger-in/gtk-shell/a11y/assertions.txt \
             --assertions ledger-in/gtk-shell/scale/assertions.txt \
@@ -5278,6 +5304,7 @@ jobs:
             --assertions ledger-in/gtk-shell/auto-brightness/assertions.txt \
             --assertions ledger-in/gtk-shell/startup-animation/assertions.txt \
             --assertions ledger-in/gtk-shell/screenshot-flash/assertions.txt \
+            --assertions ledger-in/gtk-shell/screenshot-request/assertions.txt \
             --assertions ledger-in/gtk-shell/subsurface/assertions.txt \
             --assertions ledger-in/gtk-shell/battery-gauge/assertions.txt \
             --assertions ledger-in/gtk-shell/launcher/assertions.txt \

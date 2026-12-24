@@ -4,13 +4,14 @@
 
 **Status:** partial
 
-**Owner:** Remains: interactive SAS verification, the `.deb` packaging route and the exit test with two VMs and two accounts. Owner: services; tracked in [#1547](https://github.com/tuna-os/tuna-desktop/issues/1547)
+**Owner:** Remains: interactive SAS verification and the exit test with two VMs and two accounts. Owner: services; tracked in [#1547](https://github.com/tuna-os/tuna-desktop/issues/1547)
 
 **Tests:**
 
 - proof:G-IDENTITY-DEVICE-SIGNED
 - proof:G-IDENTITY-TAMPER
 - proof:G-IDENTITY-ACCOUNT
+- proof:G-IDENTITY-DEB
 - cargo:the_daemon_signs_the_binding_with_the_p2panda_and_device_keys
 - cargo:a_peers_daemon_refuses_a_binding_tampered_with_on_the_server
 - cargo:the_chosen_account_is_bound_and_survives_a_restart
@@ -23,5 +24,6 @@
 
 `crates/identityd/tests/contract.rs` runs the built `tuna-identityd` on a private bus and calls it over D-Bus.
 Stand-ins replace Online Accounts, the Secret Service and the homeserver, so no real keyring or Matrix server is exercised there.
+`scripts/check-deb-clean-install` installs the `.deb` on a clean Ubuntu 26.04 image without Online Accounts, where the packaged D-Bus activation file starts the daemon and `WhoAmI` answers `NoAccount`.
 The 4S backup and the cross-signing chain are unit-tested against an in-memory homeserver; `crates/identityd/src/live_tests.rs` runs by hand against a real one.
 [Design](../design/accounts-collab-office.md#2-tuna-identityd)
