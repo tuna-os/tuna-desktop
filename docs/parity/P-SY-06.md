@@ -4,7 +4,7 @@
 
 **Status:** partial
 
-**Owner:** Global gaps: gtk_shell1 (missing), not planned. xdg_wm_base 7, wl_seat 10 and text-input 2 are at Mutter's versions (P-SY-09). dmabuf feedback has no scanout tranches, as nothing is scanned out directly (`docs/protocols.md`). Offered only where Mutter offers them: syncobj with a timeline-syncobj renderer device, DRM lease on the native backend, the Xwayland keyboard grab to Xwayland alone (P-SY-09). Shortcut inhibition uses the GTK shell's consent dialog and GNOME PermissionStore (G-SHORTCUT-CONSENT); Xwayland grabs follow Mutter's `xwayland-grab-access-rules` instead (P-SY-09). Native reference uses the derived Marlin GNOME 51 baseline, four-vCPU/6-GiB/1280×800 KVM; Bochs still advertises dmabuf v3, so GPU-capable native-backend feedback remains unqualified (#364). Row owner #588
+**Owner:** Global gaps: gtk_shell1 (missing), not planned. xdg_wm_base 7, wl_seat 10 and text-input 2 are at Mutter's versions (P-SY-09). dmabuf feedback has scanout tranches only with direct scanout, off by default (`docs/protocols.md`, P-SY-09). Offered only where Mutter offers them: syncobj with a timeline-syncobj renderer device, DRM lease on the native backend, the Xwayland keyboard grab to Xwayland alone (P-SY-09). Shortcut inhibition uses the GTK shell's consent dialog and GNOME PermissionStore (G-SHORTCUT-CONSENT); Xwayland grabs follow Mutter's `xwayland-grab-access-rules` instead (P-SY-09). Native reference uses the derived Marlin GNOME 51 baseline, four-vCPU/6-GiB/1280×800 KVM; Bochs still advertises dmabuf v3, so GPU-capable native-backend feedback remains unqualified (#364). Row owner #588
 
 **Tests:**
 
@@ -44,6 +44,7 @@
 - proof:S-FRACTIONAL
 - proof:V-SYNCOBJ
 - proof:V-WAYLAND-INFO
+- proof:V-PROTOCOL-CLIENTS
 - proof:V-PICKER
 - proof:V-PICKER-LOCKED
 - proof:V-PICKER-OUTPUTS
@@ -62,10 +63,11 @@ The headless capture's 40 globals plus 3 source-derived floors remain in `tests/
 Native Marlin GNOME 51 capture [37196669447](https://github.com/tuna-os/tuna-desktop/actions/runs/37196669447) records the same 40 versions plus DRM lease v1;
 `tests/protocols/marlin-gnome51-globals.tsv` represents all 41 captured globals plus two remaining source-only floors, with raw candidate/reference captures and digest/image/package/observer manifest retained.
 V-WAYLAND-INFO compares the source-built installed Marlin image's native login session, in a VM, with the Marlin GNOME 51 list, DRM lease required; it lists globals and proves no client's use of them.
+V-PROTOCOL-CLIENTS runs a real client in that image's login session, in a VM with a virtual GPU, for xdg-foreign, presentation-time and fifo, idle-inhibit, xdg-dialog and xdg-activation.
 G-WAYLAND-INFO compares both lists;
 each global is offered at GNOME's version where Mutter offers it, except the gaps above (`scripts/tests/test_protocol_gaps.py` holds this row, `docs/protocols.md` and those lists to one gap set).
 Each listed protocol answers a real client; `docs/protocols.md` ("Real clients") names the gate for each and its scope.
-They run nested on a software renderer, except V-SYNCOBJ, whose client imports real dmabufs on a virtio GPU;
+The G- and S- gates run nested on a software renderer; V-SYNCOBJ's client imports real dmabufs on a virtio GPU;
 direct scanout and physical GPUs are not measured.
 Added for parity with Mutter (#89): wl_compositor v6;
 presentation-time v2 with feedback from the frame path (kernel vblank time and sequence on hardware), fifo and commit-timing released per refresh cycle, commit-timing tv_nsec validated as Mutter does (`crates/compositor/src/frame_timing.rs`);

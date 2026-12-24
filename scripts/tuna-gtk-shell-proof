@@ -732,6 +732,8 @@
 #                  indicator shows in the panel, its stop button ends it,
 #                  and a VP8 WebM of the selection's size lands in
 #                  Videos/Screencasts
+#   G-SCREENCAST-POINTER the same selection recorded with Show Pointer on
+#                  has the pointer in it, and with it off does not (#590)
 #   G-SCREENCAST-DBUS org.gnome.Shell.Screencast records the screen
 #                  between Screencast and StopScreencast
 #   G-POLKIT       the shell is the polkit agent: GNOME's dialog, a wrong
@@ -758,7 +760,11 @@
 #                  runs every saved shortcut
 #   G-WM-KEYS-PARITY show-desktop and toggle-fullscreen by real keys
 #   G-WM-REBIND    GNOME's maximize key rebinds through its settings:
-#                  the old chord stops, the new one maximizes
+#                  the old chord stops, the new one maximizes; disabled
+#                  no chord does, and reset Super+Up does again
+#   G-WM-KEYS-NUMBERED switch-to-workspace-2, move-to-workspace-2,
+#                  toggle-above and toggle-on-all-workspaces, unbound in
+#                  GNOME, by real keys once bound, and not after a reset
 #   G-FOCUS-SLOPPY GNOME's focus-mode sloppy: entering a window focuses
 #                  it without raising; the desktop keeps focus
 #   G-FOCUS-AUTORAISE auto-raise lifts the entered window after its delay
