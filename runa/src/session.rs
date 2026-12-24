@@ -271,6 +271,15 @@ impl Access {
     }
 }
 
+/// Where fingers on the touchpad have things.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Swipe {
+    pub workspace: Option<crate::dots::Swiped>,
+    /// The overview: 0 is the desktop, 1 the windows and 2 the app grid. With how many seconds it
+    /// takes to get there, once the fingers are gone.
+    pub overview: Option<(f32, Option<f32>)>,
+}
+
 /// One consistent view of the session.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Session {
@@ -288,6 +297,9 @@ pub struct Session {
     pub launcher: View,
     pub previews: Vec<PreviewInfo>,
     pub hovered: Option<u64>,
+    pub swipe: Swipe,
+    /// A window is dragged in the overview.
+    pub dragging: bool,
     /// The primary monitor.
     pub screen: (f32, f32),
     /// Alt+Tab, while it is up.
@@ -391,9 +403,11 @@ impl Session {
         if self.locked || old.locked {
             return Redraw::All;
         }
-        let moved = self.previews != old.previews || self.hovered != old.hovered;
+        let moved =
+            self.previews != old.previews || self.hovered != old.hovered || self.swipe != old.swipe;
         let new = (std::mem::take(&mut self.previews), self.hovered.take());
         (old.previews, old.hovered) = Default::default();
+        old.swipe = self.swipe;
         let same = self == old;
         (self.previews, self.hovered) = new;
         match (same, moved) {

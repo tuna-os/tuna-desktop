@@ -14,6 +14,7 @@ use crate::a11y;
 use crate::core::{GNOME_SETTINGS, TUNA_SETTINGS};
 use crate::direction;
 use crate::displays;
+use crate::dots::Dots;
 use crate::input_menu;
 use crate::logic;
 use crate::notices;
@@ -44,6 +45,9 @@ pub struct Panel {
     /// The bar itself, to ask for the keyboard. `None` in tests.
     pub bar: Option<OverlayHandle<Panel>>,
     open: Option<(Menu, PopupId)>,
+    dots: Dots,
+    /// The menu gets smaller, which its surface does last.
+    shrinking: Leaving,
     /// The menu open in quick settings, by the key of its button.
     unfolded: Option<String>,
     /// The day whose events the date menu shows, instead of today.
@@ -70,6 +74,8 @@ impl Panel {
             host: PopupHost::default(),
             bar: None,
             open: None,
+            dots: Dots::default(),
+            shrinking: Leaving::default(),
             unfolded: None,
             day: None,
             size: (0.0, 0.0),
@@ -80,6 +86,15 @@ impl Panel {
             tray_at: BTreeMap::new(),
             tray_wait: (0, None),
             held: false,
+        }
+    }
+
+    /// The dots of the workspaces go with a swipe between them.
+    pub fn swipe(&mut self, s: &Session, tx: &mut Tx) {
+        let mut all = s.workspaces.iter();
+        let active = all.position(|id| *id == s.active_workspace);
+        if active.is_some_and(|a| self.dots.follow(a, s.swipe.workspace)) {
+            tx.animated();
         }
     }
 
@@ -105,6 +120,7 @@ impl Panel {
         if session.leave_bar != self.session.leave_bar {
             self.leave(tx);
         }
+        self.swipe(&session, tx);
         let close = session.overview && !self.session.overview;
         self.session = session.clone();
         let gone = self.is_open(Menu::Input) && self.session.input.current().is_none();
@@ -411,18 +427,13 @@ pub fn view(p: &Panel, cx: &mut Cx<Panel>) -> El {
     if s.locked {
         return el();
     }
-    let active = s
-        .workspaces
-        .iter()
-        .position(|id| *id == s.active_workspace)
-        .unwrap_or(0);
     let activities = shell::panel_button("activities", "Activities", 12.0, s.overview)
         .checked(s.overview)
         .on_press(|p: &mut Panel, tx: &mut Tx| {
             p.leave(tx);
             p.cmds.send(Cmd::ToggleOverview);
         })
-        .child(shell::workspace_dots(s.workspaces.len(), active));
+        .child(p.dots.view(s.workspaces.len()));
 
     let open = p.is_open(Menu::Date);
     let clock = shell::panel_button("clock", *DATE, 12.0, open)

@@ -10,10 +10,10 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use gio::prelude::*;
-use tuna_shell_control::gsettings::{self, settings};
+use tuna_shell_control::gsettings::settings;
 use tuna_shell_control::{
-    CloseDialogResponse, CommandStatus, MAX_WINDOW_ICON_GEOMETRIES, WindowAction,
-    WindowIconGeometry,
+    CloseDialogResponse, CommandStatus, MAX_WINDOW_ICON_GEOMETRIES, OVERVIEW_STATE_SCALE,
+    WORKSPACE_PROGRESS_SCALE, WindowAction, WindowIconGeometry,
 };
 use tuna_shell_host::apps::{self, AppEntry};
 use tuna_shell_host::control::{
@@ -1276,6 +1276,7 @@ fn handle(core: &Shared, message: Handled) {
         Handled::Overview { open: false } => {
             let c = &mut *core.borrow_mut();
             c.session.launcher.menu = None;
+            c.session.swipe.overview = None;
             set_app_grid(c, false);
         }
         Handled::DockOverlap {
@@ -1308,6 +1309,26 @@ fn handle(core: &Shared, message: Handled) {
                 limit: 1.0,
             };
             show_osd(core, &mut core.borrow_mut(), osd);
+        }
+        Handled::WorkspaceProgress {
+            position,
+            duration_us,
+        } => {
+            let at = position as f32 / WORKSPACE_PROGRESS_SCALE as f32;
+            let seconds = duration_us as f32 / 1e6;
+            core.borrow_mut().session.swipe.workspace = Some((at, seconds));
+        }
+        Handled::OverviewSwipe { state, settle_us } => {
+            let c = &mut *core.borrow_mut();
+            let at = state as f32 / OVERVIEW_STATE_SCALE as f32;
+            let settle = settle_us.map(|us| us as f32 / 1e6);
+            c.session.swipe.overview = Some((at, settle));
+            if settle.is_some() && c.session.overview && !c.session.searching {
+                set_app_grid(c, at >= 2.0);
+            }
+        }
+        Handled::OverviewWindowDrag(dragging) => {
+            core.borrow_mut().session.dragging = dragging;
         }
         Handled::WorkspacePopup { index, count } => {
             show_workspace(core, &mut core.borrow_mut(), index, count);

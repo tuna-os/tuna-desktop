@@ -138,6 +138,7 @@ mod dialogs;
 mod direction;
 mod displays;
 mod dock;
+mod dots;
 mod drag;
 mod extras;
 mod grid;

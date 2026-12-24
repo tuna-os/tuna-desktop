@@ -33,7 +33,7 @@ use crate::panel::{self, Panel};
 use crate::parts;
 use crate::popups::{self, Popup};
 use crate::prompt::{self, PromptUi};
-use crate::session::{Cmd, Cmds, Redraw, Session, Stuck};
+use crate::session::{Cmd, Cmds, Redraw, Session, Stuck, Swipe};
 use crate::sheet::{self, Sheet};
 use crate::switcher;
 use crate::{device_dialog, monitors, motion, screenshot, zoom};
@@ -693,6 +693,8 @@ pub fn run() {
     let going = Cell::new(None::<Place>);
     let on_banner = Cell::new(false);
     let focused = Cell::new(0);
+    let swiped = Cell::new(Swipe::default());
+    let pulling = Cell::new(None::<(f32, Option<f32>)>);
     let show = move |s: Arc<Session>, redraw: Redraw| {
         if looked.replace(s.look) != s.look {
             // Sizes are asked for on this thread, and everything is drawn on the other.
@@ -716,6 +718,40 @@ pub fn run() {
             v.session = next;
         });
         previews.handle.resize(s.screen);
+        if swiped.replace(s.swipe) != s.swipe && redraw == Redraw::Previews {
+            let next = s.clone();
+            bar.update(move |p: &mut Panel, tx| p.swipe(&next, tx));
+        }
+        let here = open && !s.searching;
+        let pull = s.swipe.overview.filter(|_| here);
+        let pulled = pull.map(|(state, _)| (state - 1.0).clamp(0.0, 1.0));
+        // Fingers bring it in before Show Apps is set.
+        let held = pull.is_some_and(|(_, settle)| settle.is_none());
+        let grid_on = here && (s.app_grid || (held && pulled > Some(0.0)));
+        if pulling.replace(s.swipe.overview) != s.swipe.overview
+            && let (Some(to), Some((_, settle))) = (pulled, pull)
+        {
+            grid.time
+                .set(Duration::from_secs_f32(settle.unwrap_or(0.0)));
+            if grid_on {
+                grid.put(true);
+            }
+            grid.handle.update(move |g: &mut Grid, tx| {
+                g.pull = Some((to, settle.unwrap_or(0.0)));
+                match settle {
+                    Some(_) => tx.animated(),
+                    None => tx.instant(),
+                }
+            });
+        } else if grid.on.get() != grid_on {
+            grid.time
+                .set(Duration::from_secs_f32(shell::time(shell::GRID_FADE)));
+            grid.handle.update(|g: &mut Grid, _| g.pull = None);
+        }
+        if !here {
+            grid.drop_now();
+        }
+        grid.set(grid_on);
         let pickable = open && !s.searching && !s.previews.is_empty();
         previews.set(pickable);
         if asked_for.replace(s.go_to.0) != s.go_to.0 {
