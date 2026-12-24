@@ -10,7 +10,8 @@ use tuna_shell_control::{
     APP_GRID_NAMESPACE, CLOSE_DIALOG_NAMESPACE, DASH_NAMESPACE, END_SESSION_NAMESPACE,
     FOLDER_DIALOG_NAMESPACE, GTK_BANNERS_NAMESPACE, GTK_PANEL_NAMESPACE, OSD_NAMESPACE,
     OVERVIEW_NAMESPACE, POLKIT_NAMESPACE, PREVIEW_CHROME_NAMESPACE, SCREENSHOT_NAMESPACE,
-    SWITCHER_NAMESPACE, WINDOW_MENU_NAMESPACE, WORKSPACE_POPUP_NAMESPACE,
+    SWITCHER_ICONS_NAMESPACE, SWITCHER_NAMESPACE, SWITCHER_THUMBNAILS_NAMESPACE,
+    WINDOW_MENU_NAMESPACE, WORKSPACE_POPUP_NAMESPACE,
 };
 
 use crate::a11y;
@@ -35,6 +36,7 @@ use crate::session::{Cmd, Cmds, Redraw, Session, Stuck};
 use crate::sheet::{self, Sheet};
 use crate::{device_dialog, monitors, screenshot};
 
+use crate::switcher;
 /// Over how many windows that don't answer it can say so at once.
 const WARNINGS: usize = 8;
 
@@ -388,20 +390,16 @@ pub fn run() {
             },
         ),
     );
-    let switcher = Shown::new(
-        app.overlay(
-            layer(
-                SWITCHER_NAMESPACE,
-                (400.0, 160.0),
-                ScreenEdge::Top,
-                popups::switcher,
-            )
+    let mut listed = |name, view| {
+        let spec = layer(name, (400.0, 160.0), ScreenEdge::Top, view)
             .interactive(false)
             .wayland_layer(WaylandLayer::Overlay)
-            .exclusive_zone(ExclusiveZone::Ignore),
-            popup(),
-        ),
-    );
+            .exclusive_zone(ExclusiveZone::Ignore);
+        Moving::new(app.overlay(spec, popup()), shell::FADE)
+    };
+    let switcher = listed(SWITCHER_NAMESPACE, switcher::view);
+    let switcher_icons = listed(SWITCHER_ICONS_NAMESPACE, switcher::icons);
+    let switcher_windows = listed(SWITCHER_THUMBNAILS_NAMESPACE, switcher::windows);
     let banner = Moving::new(
         app.overlay(
             layer(
@@ -581,6 +579,8 @@ pub fn run() {
     for other in &shot_others {
         a11y::name(&other.handle, "Screenshot");
     }
+    a11y::name(&switcher_icons.handle, "Icons");
+    a11y::name(&switcher_windows.handle, "Windows");
     a11y::name(&monitors.handle, "Switch Monitor");
     a11y::name(&devices.handle, "Select Audio Device");
     let input = input_views::Surfaces::new(&mut app, &cmds);
@@ -737,14 +737,34 @@ pub fn run() {
         }
 
         let on = !s.locked;
-        if on && s.switcher.is_some() {
-            let next = s.clone();
-            switcher
-                .handle
-                .update(move |v: &mut Popup, _| v.session = next);
+        let open = s.switcher.as_ref().filter(|_| on);
+        let below = open.and_then(|o| o.strip.as_ref());
+        for (surface, at) in [
+            (&switcher, open.map(|o| &o.list)),
+            (&switcher_icons, open.filter(|o| o.all).map(|o| &o.list)),
+            (&switcher_windows, below),
+        ] {
+            if let Some(at) = at {
+                let [x, y, width, height] = at.surface();
+                let next = s.clone();
+                surface.handle.update(move |v: &mut Popup, tx| {
+                    v.session = next;
+                    tx.animated();
+                });
+                surface.handle.resize((width, height));
+                surface.handle.set_placement(Some(OverlayPlacement::Rect {
+                    x,
+                    y,
+                    width,
+                    height,
+                }));
+            }
+            if s.locked {
+                surface.drop_now();
+            }
+            surface.set(at.is_some());
         }
-        switcher.set(on && s.switcher.is_some());
-        let now = a11y::chosen(&s).filter(|_| on);
+        let now = open.and_then(|_| switcher::words(&s)).map(str::to_owned);
         if said.replace(now.clone()) != now
             && let Some(name) = now
         {
@@ -919,17 +939,6 @@ pub fn run() {
         if shortcuts.set(on && s.shortcuts.is_some()) {
             shortcuts.handle.request_keys();
             shortcuts.handle.update(KeyboardShortcuts::open);
-        }
-        if s.switcher.is_some() {
-            let [x, y, width, height] = popups::switcher_rect(&s);
-            switcher.handle.resize((width, height));
-            let at = OverlayPlacement::Rect {
-                x,
-                y,
-                width,
-                height,
-            };
-            switcher.handle.set_placement(Some(at));
         }
     };
     core::spawn(commands, answers, show);

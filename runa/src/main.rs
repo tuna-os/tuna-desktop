@@ -225,6 +225,7 @@ mod shortcuts;
 mod surfaces;
 #[cfg(test)]
 mod tests;
+mod switcher;
 mod tray;
 mod tray_view;
 mod words;

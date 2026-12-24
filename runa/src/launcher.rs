@@ -18,7 +18,7 @@ use crate::folders::{self, FolderWatch};
 use crate::live_apps::LiveApps;
 use crate::logic::{self, DropEdge};
 use crate::results::{Finder, Section};
-use crate::session::{Same, Session, match_app};
+use crate::session::{App, Same, Session, match_app};
 use crate::switcheroo::Switcheroo;
 
 /// A folder of the app grid with the apps in it.
@@ -281,6 +281,26 @@ impl Launcher {
     /// See [`app_of`].
     pub fn app_of<'a>(&'a self, name: &str, ids: &[&'a str]) -> Option<&'a str> {
         app_of(&self.classes, name, ids)
+    }
+
+    /// Which app the windows of this name belong to, as GNOME's `WindowTracker` has it. Those of
+    /// an app that nothing says anything of are each on their own.
+    pub fn resolver(&self, apps: &[App]) -> impl Fn(&str) -> Option<String> + 'static {
+        let classes = self.classes.clone();
+        let ids: Vec<String> = apps.iter().map(|a| a.id.clone()).collect();
+        let known = RefCell::new(HashMap::new());
+        move |name| {
+            let find = || {
+                let ids: Vec<&str> = ids.iter().map(String::as_str).collect();
+                let id = name.trim_end_matches(".desktop");
+                let hidden = || apps::desktop_file_exists(id).then(|| id.to_owned());
+                app_of(&classes, name, &ids)
+                    .map(str::to_owned)
+                    .or_else(hidden)
+            };
+            let mut known = known.borrow_mut();
+            known.entry(name.to_owned()).or_insert_with(find).clone()
+        }
     }
 
     /// The pinned apps that are installed, by their ids without the extension.

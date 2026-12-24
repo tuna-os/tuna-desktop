@@ -53,6 +53,7 @@ use crate::shortcuts::{self, Does};
 use crate::shortcuts_overlay;
 use crate::tray::Tray;
 use crate::{bus_names, keybindings, tray_switch};
+use crate::switcher::{Follow, Switcher};
 
 /// `osdWindow.HIDE_TIMEOUT` of GNOME Shell 51, and the workspace popup's `DISPLAY_TIMEOUT`.
 const OSD_TIMEOUT: Duration = Duration::from_millis(1500);
@@ -186,6 +187,10 @@ struct Core {
 }
 
 type Shared = Rc<RefCell<Core>>;
+    switching: Follow,
+    /// For when the windows of the chosen app show, and for their motion.
+    switch_timer: Option<glib::SourceId>,
+    switch_moves: bool,
 
 fn run(
     commands: async_channel::Receiver<Cmd>,
@@ -298,6 +303,9 @@ fn run(
     let services = {
         let core = core.clone();
         let shell = core.borrow().shell.clone();
+        switching: Follow::default(),
+        switch_timer: None,
+        switch_moves: false,
         Services::start(settings("org.gnome.desktop.sound"), shell, move || {
             // Some of these come from inside `execute`.
             let core = core.clone();
@@ -341,6 +349,14 @@ fn run(
     start_programs(&core);
     watch_control(&core);
     watch_apps(&core);
+    crate::switcher::watch({
+        let core = core.clone();
+        move |policy| {
+            if let Some(control) = core.borrow_mut().control.as_mut() {
+                control.set_switcher_workspace_policy(policy);
+            }
+        }
+    });
     watch_battery(&core);
     watch_shortcuts(&core);
     join_session_bus(&core);
@@ -646,6 +662,7 @@ fn refresh(core: &Shared) {
     c.drawn = Some(c.session.clone());
     if redraw != Redraw::Nothing {
         (c.sink)(Arc::new(c.session.clone()), redraw);
+    follow_switcher(core, c);
     }
 }
 
@@ -657,6 +674,39 @@ fn read_control(control: &ControlClient, launcher: &Launcher, session: &mut Sess
     session.windows = model
         .windows()
         .iter()
+/// Has the compositor draw the windows of the switcher, now and as they move.
+fn follow_switcher(core: &Shared, c: &mut Core) {
+    if let Some(timer) = c.switch_timer.take() {
+        timer.remove();
+    }
+    let now = Instant::now();
+    if let Some(wait) = c.switching.follow(&mut c.session, now) {
+        rearm(core, &mut c.switch_timer, wait, |c| c.switch_timer = None);
+    }
+    let Some(control) = c.control.as_mut() else {
+        return;
+    };
+    c.switching.send(control, now);
+    if c.switch_moves || !c.switching.moves(now) {
+        return;
+    }
+    c.switch_moves = true;
+    // Only the compositor draws again for these.
+    let core = core.clone();
+    glib::timeout_add_local(Duration::from_millis(8), move || {
+        let c = &mut *core.borrow_mut();
+        let now = Instant::now();
+        c.switch_moves = c.switching.moves(now);
+        if let Some(control) = c.control.as_mut() {
+            c.switching.send(control, now);
+        }
+        match c.switch_moves {
+            true => glib::ControlFlow::Continue,
+            false => glib::ControlFlow::Break,
+        }
+    });
+}
+
         .map(|w| Window {
             id: w.id,
             title: w.title.clone(),
@@ -673,9 +723,7 @@ fn read_control(control: &ControlClient, launcher: &Launcher, session: &mut Sess
     let (previews, hovered) = control.overview_previews();
     session.previews = previews.to_vec();
     session.hovered = hovered;
-    session.switcher = model
-        .is_switcher_open()
-        .then(|| (model.switcher_items(), model.switcher_selection()));
+    session.switcher = Switcher::of(control);
     let outputs = control.outputs();
     if let Some(o) = outputs.iter().find(|o| o.primary).or(outputs.first()) {
         session.screen = (o.width as f32, o.height as f32);
@@ -2398,6 +2446,9 @@ fn watch_battery(core: &Shared) {
 
 #[cfg(test)]
 mod tests {
+            if let Some(control) = c.control.as_mut() {
+                control.set_app_resolver(c.launcher.resolver(&c.session.apps));
+            }
     use rune::SecretString;
 
     use super::*;

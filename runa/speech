@@ -224,10 +224,10 @@ said "Escape goes back" reply-leave "Beta button"
 
 echo "=== switcher" >>"$SPOKEN"
 xdotool keydown alt key Tab
-said "Alt+Tab" switcher "org.tuna.ProbeAlpha: Alpha"
+said "Alt+Tab" switcher "org.tuna.ProbeAlpha"
 echo "=== switcher-next" >>"$SPOKEN"
 xdotool key Tab
-said "the next window" switcher-next "org.tuna.ProbeBeta: Beta"
+said "the next window" switcher-next "org.tuna.ProbeBeta"
 xdotool keyup alt
 sleep 1
 

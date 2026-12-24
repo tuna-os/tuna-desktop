@@ -169,22 +169,6 @@ pub fn banner_words(n: &Notice) -> String {
     parts.join(", ")
 }
 
-/// What a window is called in the switcher: its app, or that app's id, and its title.
-pub fn window_words(s: &Session, id: u64) -> String {
-    let Some(window) = s.window(id) else {
-        return String::new();
-    };
-    let app = window.app.as_deref().unwrap_or(&window.title);
-    let app = s.app(app).map_or(app, |a| &a.name);
-    format!("{app}: {}", window.title)
-}
-
-/// What is chosen in the switcher, to say.
-pub fn chosen(s: &Session) -> Option<String> {
-    let id = s.switcher.as_ref()?.1?;
-    Some(window_words(s, id)).filter(|w| !w.is_empty())
-}
-
 /// Says `text` once this surface has drawn, without moving the keyboard.
 pub fn say<T: 'static>(surface: &OverlayHandle<T>, text: impl Into<String>) {
     let text = text.into();
@@ -242,7 +226,6 @@ pub fn menu(m: &MenuState, cx: &mut Cx<MenuState>) -> El {
 mod tests {
     use super::*;
     use crate::notices::Styled;
-    use crate::session::Window;
 
     #[test]
     fn a_banner_says_all_of_itself() {
@@ -257,24 +240,5 @@ mod tests {
         assert_eq!(banner_words(&n), all);
         n.body = Styled::default();
         assert_eq!(banner_words(&n), "Tuna Proof, Build finished");
-    }
-
-    #[test]
-    fn the_switcher_says_the_window() {
-        let window = |id, title: &str| Window {
-            id,
-            title: title.into(),
-            app: Some("org.example.App".into()),
-            focused: false,
-        };
-        let mut s = Session {
-            windows: vec![window(1, "One"), window(2, "Two")],
-            ..Session::default()
-        };
-        assert_eq!(chosen(&s), None);
-        s.switcher = Some((vec![1, 2], Some(1)));
-        assert_eq!(chosen(&s).as_deref(), Some("org.example.App: One"));
-        s.switcher = Some((vec![1, 2], Some(2)));
-        assert_eq!(chosen(&s).as_deref(), Some("org.example.App: Two"));
     }
 }

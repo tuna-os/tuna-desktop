@@ -28,6 +28,7 @@ use crate::services::Ask;
 use crate::shortcuts_overlay::Entry;
 use crate::tray::{TrayAsk, TrayItem};
 
+use crate::switcher::Switcher;
 /// An installed application.
 #[derive(Clone, Debug)]
 pub struct App {
@@ -286,8 +287,8 @@ pub struct Session {
     pub hovered: Option<u64>,
     /// The primary monitor.
     pub screen: (f32, f32),
-    /// Alt+Tab, while it is up: the windows in order and the chosen one.
-    pub switcher: Option<(Vec<u64>, Option<u64>)>,
+    /// Alt+Tab, while it is up.
+    pub switcher: Option<Switcher>,
     /// The workspace just switched to, and how many there are.
     pub workspace_popup: Option<(u32, u32)>,
     pub osd: Option<Osd>,
