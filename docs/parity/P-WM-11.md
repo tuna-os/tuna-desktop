@@ -21,6 +21,8 @@
 - cargo:a_close_dialog_follows_its_windows_animations
 - cargo:a_sliding_close_dialog_takes_the_pointer_where_it_is_drawn
 - cargo:the_scale_in_is_clutters_ease_out_back
+- cargo:the_dialog_leaves_as_gnomes_does
+- cargo:a_close_dialog_on_its_way_out_takes_no_input
 - cargo:card_layout_adds_up_to_gnomes
 - proof:G-X11-PING
 - proof:G-CLOSE-DIALOG
@@ -38,6 +40,9 @@ The dialog is part of its window, as a child of GNOME's window actor is ([#2498]
 It moves, scales and fades with the window through a workspace switch, a size change and the restore and map effects, and takes input where it is drawn.
 G-CLOSE-DIALOG proves that too: a window over the hung one covers the dialog and gets the click there, and with no click first Escape answers Wait and Enter answers Force Quit.
 The card scales in from 0.8 over 150 ms with Clutter's `EASE_OUT_BACK`, and not at all with animations off; CLOSE-DIALOG-SCALE-IN measures both on the real GTK card.
+The dialog leaves as `vfunc_hide` has it ([#2555](https://github.com/tuna-os/tuna-desktop/issues/2555)): the window's dimming goes at once, and the card fades and scales out to 0.8 over 150 ms with `EASE_OUT_QUAD`, only fades with reduced motion, and goes at once with animations off.
+CLOSE-DIALOG-SCALE-IN measures that on the shell's real dialog: Wait is answered at once and only once, a dialog shown again meanwhile works, and removing every dialog, as the lock does, takes the leaving one too.
+A dialog on its way out takes neither the keyboard nor the pointer from the window beneath, and G-CLOSE-DIALOG sees the fade run in the nested session after Escape and after a click on Wait.
 V-CLOSE-DIALOG runs the same sequence on the installed image in the marlin-vm lifecycle lane, with a GTK 4 window and QMP pointer input.
 The paired GNOME 51 frame is scripted: `.github/workflows/gnome-reference-capture.yml`, mode `close-dialog`, captures GNOME's own dialog and Tuna Desktop's over the same stopped window and compares them.
 Run 51411158346 (main 7fb83a807, 1280x800) is the current comparison, taken after the layout fix below and with the stacking, keyboard focus and scale-in of #2498.
@@ -49,5 +54,6 @@ The layout fix corrected the card: it had 12 px instead of 18 px between the tit
 It changed the default button's background too, so the improvement is not the layout's alone.
 The layout now follows GNOME's figures, committed as `tests/gnome-reference/close-dialog-reference.json` and measured the same in the repeat runs: the cargo test holds the code's widths, gaps and paddings to them, and G-CLOSE-DIALOG the running card's and buttons' sizes.
 This is still not a pixel match: 2.8% of the window crop is off.
-Remaining differences, followed up in [#2498](https://github.com/tuna-os/tuna-desktop/issues/2498): the dialog hides at once, without GNOME's 150 ms fade and scale-out, and follows a moving window as the shell receives its new frame.
+Remaining differences, followed up in [#2498](https://github.com/tuna-os/tuna-desktop/issues/2498): the dialog follows a moving window as the shell receives its new frame.
+A dialog on its way out goes at once when its window does (after Force Quit, say), and when the dialog shows again for the same window, where GNOME draws both.
 ([#1035](https://github.com/tuna-os/tuna-desktop/issues/1035))

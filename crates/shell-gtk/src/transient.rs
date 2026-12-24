@@ -475,6 +475,14 @@ impl MotionBin {
         bin
     }
 
+    /// A dialog card's bin: it scales about its centre and never clips
+    /// the card's shadow.
+    pub fn dialog_card(child: &impl IsA<gtk::Widget>) -> Self {
+        let bin = Self::new(child);
+        bin.imp().clip.set(false);
+        bin
+    }
+
     /// Turn the child `degrees` about `pivot` (fractions of its size).
     pub fn set_rotation(&self, degrees: f64, pivot: (f64, f64)) {
         let imp = self.imp();
