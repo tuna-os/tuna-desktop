@@ -114,6 +114,10 @@ class Selection(unittest.TestCase):
                      "scripts/lib/tuna-transient-motion-reference-tests.py",
                      "scripts/lib/tuna-transient-motion-tests.mjs",
                      "tests/gnome-reference/transient-motion.js",
+                     "scripts/tuna-popup-motion-reference",
+                     "scripts/lib/tuna-popup-motion-reference-tests.py",
+                     "scripts/lib/tuna-popup-motion-tests.mjs",
+                     "tests/gnome-reference/popup-motion.js",
                      "scripts/tuna-shield-motion-reference",
                      "scripts/lib/tuna-shield-motion-reference-tests.py",
                      "scripts/lib/tuna-shield-motion-tests.mjs",
@@ -191,6 +195,12 @@ class Selection(unittest.TestCase):
         # The distiller's lane, and G-SCREENSHOT-FLASH-CLOCK's opacities.
         for run in (0, 4):
             self.assertEqual(pr("tests/gnome-reference/desktop-motion-reference.json", run=run),
+                             ["desktop-proofs", "gtk-shell"])
+
+    def test_the_measured_shield_motion_reference_runs_what_reads_it(self):
+        # The distiller's lane, and the compositor's G-LOCK-SLIDE curtain.
+        for run in (0, 4):
+            self.assertEqual(pr("tests/gnome-reference/shield-motion-reference.json", run=run),
                              ["desktop-proofs", "gtk-shell"])
 
     def test_shared_inputs_run_every_lane(self):
@@ -458,6 +468,7 @@ class Selection(unittest.TestCase):
         self.assertEqual(pr("scripts/lib/vm_retention.py"), ["arch-package", "marlin-vm"])
         self.assertEqual(pr("scripts/lib/vm_datetime_persist.py"), ["arch-package", "marlin-vm"])
         self.assertEqual(pr("scripts/lib/vm_focus_persist.py"), ["arch-package", "marlin-vm"])
+        self.assertEqual(pr("scripts/lib/vm_custom_shortcuts.py"), ["arch-package", "marlin-vm"])
         self.assertEqual(pr("packaging/marlin/vm-lane/tuna-vm-retention-tick.c"),
                          ["arch-package", "marlin-image", "marlin-vm"])
         # The nested GTK gates (G-*) live in the GTK shell proof; journey

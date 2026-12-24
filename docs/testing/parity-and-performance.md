@@ -107,8 +107,13 @@ different durations; the script records the transition left on the actor. It
 turns off the lightboxes that would black out the frames, and records opacity,
 translation, position, size and scale. `scripts/tuna-shield-motion-reference`
 distils `shield-motion.json` under the same rules, and the
-`gnome-motion-reference` workflow runs both and publishes the result. No
-reference is committed yet, and the startup capture is not scripted
+`gnome-motion-reference` workflow runs both and publishes the result. The
+committed reference is
+`tests/gnome-reference/shield-motion-reference.json` (run 51594609699), which
+`cargo:the_curtain_lowers_as_in_the_gnome_51_capture`,
+`cargo:the_curtain_lifts_as_in_the_gnome_51_capture` and
+`cargo:a_monitor_change_fades_as_in_the_gnome_51_capture` compare Tuna Desktop's
+timing, translation and opacity with. The startup capture is not scripted
 ([#1455](https://github.com/tuna-os/tuna-desktop/issues/1455)).
 gnome-shell calls an automation script's exported `init()` before the startup
 animation, while `run()` starts only after it, so that capture has to hold its
@@ -133,6 +138,19 @@ image `13a32a18b239`, from workflow run 51555991016. The unit tests of
 compare Tuna Desktop's motion with every sample, except the banner going out,
 and `G-TRANSIENT-CLOSE-CLOCK` compares the running compositor's menu close at
 75 ms. [P-AN-09](../parity/P-AN-09.md) records what differs or is not compared
+([#501](https://github.com/tuna-os/tuna-desktop/issues/501)).
+
+`scripts/tuna-gnome-reference --popup-motion` scripts the capture of two more
+surfaces (`tests/gnome-reference/popup-motion.js`): a quick-settings submenu
+opening and closing with the dim on the rest of the menu (every 50 ms from 0 to
+400 ms), and Alt+Tab's thumbnail strip fading in and its popup fading out
+(0/25/50/75/100 ms). The script adds its own GNOME `QuickMenuToggle`, so the
+submenu does not depend on the session's devices, and holds Alt+Tab on a virtual
+keyboard over two windows of GNOME's perf helper. A submenu moves in two steps,
+so the sampler lets the first finish and freezes the second on the same
+timeline. `scripts/tuna-popup-motion-reference` distils `popup-motion.json`
+under the same rules, and the `gnome-motion-reference` workflow runs both. No
+reference is committed yet, and no test compares Tuna Desktop with it
 ([#501](https://github.com/tuna-os/tuna-desktop/issues/501)).
 
 `scripts/tuna-gnome-reference --ibus-candidates` records GNOME 51's own IBus

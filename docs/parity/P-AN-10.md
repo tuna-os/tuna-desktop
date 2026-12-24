@@ -15,6 +15,9 @@
 - cargo:the_crossfade_matches_the_gnome_51_capture
 - cargo:ripples_match_the_gnome_51_capture
 - cargo:a_wallpaper_swap_matches_the_gnome_51_capture
+- cargo:the_curtain_lowers_as_in_the_gnome_51_capture
+- cargo:the_curtain_lifts_as_in_the_gnome_51_capture
+- cargo:a_monitor_change_fades_as_in_the_gnome_51_capture
 - cargo:hot_corner_ripples_match_the_gnome_51_capture
 - proof:G-SCREENSHOT-FLASH-CLOCK
 - proof:G-SCREENSHOT-FLASH-AREA
@@ -128,4 +131,7 @@ the uiGroup 0.75 scale is still not drawn;
 the screenshot flash, wallpaper crossfade and hot-corner ripples are paired with GNOME Shell 51.2 (`tests/gnome-reference/desktop-motion-reference.json`, recorded by `.github/workflows/gnome-motion-reference.yml` in run 51550053887):
 the cargo tests `*_the_gnome_51_capture` compare duration, delay and easing mode, the flash's area and opacity, the outgoing wallpaper's opacity and each ring's scale and opacity at every sampled time (opacity within GNOME's 8-bit step, scale within 0.001), and G-SCREENSHOT-FLASH-CLOCK compares output pixels, for the flash only;
 the capture showed the second and third rings up to 1.6/255 more opaque here than in GNOME, which truncates their starting opacity to 8 bits before easing, so `ripple_ring` now does too;
-the GNOME 51 capture of the lock curtain and the screen transition (monitor change) is scripted (`scripts/tuna-gnome-reference --shield-motion`) but no reference is committed yet, and the startup capture is still not scripted ([#1455](https://github.com/tuna-os/tuna-desktop/issues/1455))
+the lock curtain and the screen transition (monitor change) are paired with GNOME Shell 51.2 too (`tests/gnome-reference/shield-motion-reference.json`, distilled from `scripts/tuna-gnome-reference --shield-motion` in run 51594609699):
+`cargo:the_curtain_lowers_as_in_the_gnome_51_capture`, `cargo:the_curtain_lifts_as_in_the_gnome_51_capture` and `cargo:a_monitor_change_fades_as_in_the_gnome_51_capture` compare duration, delay and easing mode, the curtain's translation and opacity and the old screen's opacity at every sampled time (full motion only; computed values, not output pixels);
+the capture showed GNOME lifting the curtain in 250 ms ease-out quad (`_continueDeactivate` replaces the 300 ms `CURTAIN_SLIDE_TIME` slide), so Tuna now does too, and by GNOME's source also from part way down, which the capture did not sample;
+the startup capture is still not scripted ([#1455](https://github.com/tuna-os/tuna-desktop/issues/1455))
