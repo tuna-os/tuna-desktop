@@ -1,9 +1,11 @@
 # ADR 0025: The Runa shell draws its own lock screen; the compositor keeps the lock
 
-- Status: Proposed (#2567); owner decision pending. Needs a security review
-  before any use outside the proof of concept
+- Status: Accepted for the Runa proof of concept only (#2567); revisable. The
+  ruling was made by hive-lite, the delegated decision agent, on the
+  maintainer's behalf. The code on the Runa branch has had no security review,
+  and needs one before any use on `main` or in a real session.
 - Date: 2026-12-23
-- Owner: project (decision pending)
+- Owner: project
 - Related: [#2567](https://github.com/tuna-os/tuna-desktop/issues/2567),
   [ADR 0003](0003-nested-supervision-and-recovery.md) (supervision),
   [ADR 0010](0010-same-uid-trusted-identity.md) (who is trusted) and
@@ -49,7 +51,7 @@ What the compositor on `main` does for any shell:
 - On a real (DRM) session Ctrl+Alt+F1 to F12 switch VT while locked, with or
   without a lock surface (`VtChord` in `crates/compositor/src/drm.rs`).
 
-## Decision (proposed)
+## Decision
 
 1. **The supervised Runa shell draws the lock screen, with Rune's own
    `ext-session-lock-v1` client.** No separate lock program. Lock state, PAM
@@ -95,6 +97,23 @@ it before there is work to lose, not at the first idle lock. This check does not
 help when the GPU fails or the shell stalls later; the review must say whether
 that remaining risk is acceptable.
 
+### What acceptance covers
+
+Accepted, for the Runa proof of concept only: decisions 1 to 3 above. The
+supervised Runa shell draws the lock screen with Rune's own
+`ext-session-lock-v1` client; only `crates/auth-prompt` is shared, and nothing
+is extracted from the GTK lock screen; and the session stays locked and hidden
+if Rune cannot draw.
+
+Acceptance does not:
+
+- approve the code on the branch;
+- allow Rune or Runa's lock screen on `main`;
+- decide ADR 0010, ADR 0011, ADR 0018 or ADR 0024;
+- decide whether Runa goes on, which is #2569;
+- accept the remaining risk of a frozen lock screen, which stays with the
+  security review.
+
 ## Alternatives considered
 
 - **A small separate lock program for both shells.** It could use a toolkit
@@ -127,10 +146,11 @@ that remaining risk is acceptable.
 
 ## Security review
 
-The review comes after the owner accepts this design, and before any use on
-`main` or in a real session. A maintainer other than the author of the code
-does it, on a fixed commit, and records the findings in #2567, each with a
-disposition as in ADR 0010. It must cover:
+The design is accepted, so this review is the next step. It comes before any use
+on `main` or in a real session. A maintainer other than the author of the code
+does it, on a fixed commit, and records the findings in the security review's
+own tracking issue, linked from #2567, each with a disposition as in ADR 0010.
+It must cover:
 
 1. **Failing closed.** Kill, stall and restart the shell while locked; use up
    its restarts; run without a Vulkan driver; lose the GPU device while locked.
@@ -158,7 +178,8 @@ disposition as in ADR 0010. It must cover:
 
 ## Follow-up work
 
-File these as issues only after the review, changed by what it finds:
+File these as issues only after the review, changed by what it finds. The
+security review's tracking issue also holds the filing of these issues:
 
 1. The startup check of decision 3, with a test that runs without a Vulkan
    driver.
