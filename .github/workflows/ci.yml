@@ -4888,6 +4888,8 @@ jobs:
         include:
           - report: sound-profile
             gate: V-SOUND-PROFILE
+          - report: settings-users
+            gate: V-SETTINGS-USERS
           - report: settings-network
             gate: V-SETTINGS-NETWORK
           - report: sound-profile-restart
