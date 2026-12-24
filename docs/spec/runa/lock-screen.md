@@ -22,7 +22,7 @@ compositor's socket. It is never in `Session`, and it prints as redacted.
 
 | | Checked by |
 |---|---|
-| 1. If the shell crashes, stalls or can't draw, the session stays locked and shows nothing of it | `runa/locks` kills it. Stalling and failing to draw are not tried |
+| 1. If the shell crashes, stalls or can't draw, the session stays locked and shows nothing of it | `runa/locks` kills it, and checks that the next one stays. A shell that hangs ends itself after about 30 seconds, except when the whole process is stopped. Losing the GPU is not tried |
 | 2. Only the process the compositor started can lock or unlock | The compositor; unchanged, and not tried with Runa |
 | 3. The password is never logged, never in `Session`, never in the accessibility tree | `runa/locks`, `tests.rs` |
 | 4. Every monitor is covered, also one that is plugged in while locked | Only the choice of surfaces, in `lock.rs`'s tests; two monitors were not tried. Past eight, one stays blank |
@@ -31,8 +31,15 @@ compositor's socket. It is never in `Session`, and it prints as redacted.
 `runa/locks` runs a session with a password of its own (libpam-wrapper) and tries a wrong
 password, none, shortcuts, a crash and the right one.
 
-Rune wipes the field's text when it goes. The copies on the way to the compositor are not wiped,
-as in the GTK shell.
+Rune wipes the field's text when it goes, the shell's copies are wiped once they are sent, and the
+compositor wipes what it read from the socket.
+
+## After a crash
+
+The compositor starts the shell again, locked. A shell that has drawn nothing for 20 seconds stops,
+so that the GTK shell can take over (`runa/src/guard.rs`). A locked session shows no top bar, so
+there a lock screen counts as well. Before that did, one crash while locked used up all restarts in
+under two minutes, and no password could unlock the session.
 
 ## Not there
 

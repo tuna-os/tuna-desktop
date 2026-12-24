@@ -79,7 +79,10 @@ agent key Escape >/dev/null
 old=$(shell); kill -KILL "$old"
 still_locked "the session stays locked when the shell crashes"
 check "the shell comes back" restarted
-sleep 2
+# Longer than the 20 seconds it gives its top bar (src/guard.rs), which a locked session never shows.
+new=$(shell); sleep 25
+[ "$(shell)" = "$new" ] || fail "it stays while the session is locked"
+echo "ok: it stays while the session is locked"
 agent type "$right" >/dev/null
 check "and asks again" shows 'password text "Password"'
 agent key Return >/dev/null
