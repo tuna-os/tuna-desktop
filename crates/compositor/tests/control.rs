@@ -2150,3 +2150,70 @@ fn strip_view_is_sent_on_change_and_to_newcomers_from_minor_94() {
         assert_eq!(views, expected, "minor {minor}");
     }
 }
+
+/// The strip's minimap (#2010): sent on change, to a shell joining while
+/// Super is held, and never to a peer older than 0.106.
+#[test]
+fn strip_minimap_is_sent_on_change_and_to_newcomers_from_minor_106() {
+    let column = |start, end, window| tuna_shell_control::StripMinimapColumn {
+        start,
+        end,
+        windows: vec![window],
+    };
+    let map = |focused| {
+        Some(tuna_shell_control::StripMinimap {
+            view: tuna_shell_control::StripView {
+                columns: 2,
+                focused: Some(focused),
+                start: 0,
+                end: 1000,
+            },
+            columns: vec![column(13, 494, 7), column(506, 988, 9)],
+        })
+    };
+    for minor in [105, 106] {
+        let dir = private_tempdir();
+        let path = dir.path().join("control.sock");
+        let mut hub =
+            ControlHub::bind(path.clone(), std::rc::Rc::new(TokenStore::new()), SEAT_NAME).unwrap();
+        let mut model = StateModel::new();
+        hub.set_strip_minimap(map(0));
+        let mut client = hub_client(&path);
+        client_write(
+            &mut client,
+            &Message::Hello {
+                version: ProtocolVersion::new(0, minor),
+            },
+        );
+        for _ in 0..3 {
+            hub.poll(&mut model);
+        }
+        for next in [map(1), None, None] {
+            hub.set_strip_minimap(next);
+            hub.poll(&mut model);
+        }
+        // The answer to a command marks the end of what was sent.
+        client_write(
+            &mut client,
+            &Message::Command {
+                id: 1,
+                kind: CommandKind::WakeUpScreen,
+            },
+        );
+        hub.poll(&mut model);
+        let mut maps = Vec::new();
+        loop {
+            match client_read(&mut client) {
+                Message::StripMinimap { map } => maps.push(map),
+                Message::CommandResult { .. } | Message::Error { .. } => break,
+                _ => {}
+            }
+        }
+        let expected = if minor >= 106 {
+            vec![map(0), map(1), None]
+        } else {
+            vec![]
+        };
+        assert_eq!(maps, expected, "minor {minor}");
+    }
+}

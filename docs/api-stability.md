@@ -104,7 +104,7 @@ from its last entry.
 - Decoding rejects a foreign major before any other `Hello` handling
   (`decode_frame` in `lib.rs`).
 - Each side then lists the named features it understands in
-  `Message::Features`, once per connection, to a peer of minor 106 or later.
+  `Message::Features`, once per connection, to a peer of minor 107 or later.
 
 **Postcard is positional.** Enum variants are encoded by index and struct
 fields in order. Appending a variant or field therefore changes the bytes,

@@ -55,14 +55,9 @@ fn the_envelope_is_a_listed_minor_and_every_shipped_name_is_valid() {
 
 #[test]
 fn the_variants_follow_the_last_ones_and_a_body_is_plain_bytes() {
-    let background_menu = Message::BackgroundMenu {
-        connector: None,
-        x: 0,
-        y: 0,
-    };
-    let after_background_menu = encode_frame(&background_menu)[4] + 1;
+    let after_strip_minimap = encode_frame(&Message::StripMinimap { map: None })[4] + 1;
     let list = encode_frame(&names(vec!["ab".into()]));
-    assert_eq!(&list[4..], &[after_background_menu, 1, 2, b'a', b'b']);
+    assert_eq!(&list[4..], &[after_strip_minimap, 1, 2, b'a', b'b']);
 
     let strip_action = encode_frame(&Message::Command {
         id: 1,
@@ -74,7 +69,7 @@ fn the_variants_follow_the_last_ones_and_a_body_is_plain_bytes() {
     // Name and body, each behind its length: bytes, not varints.
     let payload = [2, b'a', b'b', 2, 7, 200];
     let message = encode_frame(&message);
-    assert_eq!(message[4], after_background_menu + 1);
+    assert_eq!(message[4], after_strip_minimap + 1);
     assert_eq!(&message[5..], &payload);
     let command = encode_frame(&command);
     assert_eq!(command[6], strip_action[6] + 1);

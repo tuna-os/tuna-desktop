@@ -5948,6 +5948,7 @@ dependencies = [
  "ureq",
  "url",
  "zbus",
+ "zeroize",
 ]
 
 [[package]]

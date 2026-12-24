@@ -22,7 +22,7 @@ include!(concat!(env!("OUT_DIR"), "/features.rs"));
 
 /// The first minor whose peers know the envelope. An older one is sent none
 /// of its three variants.
-pub const FEATURES_MINOR: u16 = 106;
+pub const FEATURES_MINOR: u16 = 107;
 
 /// Names one [`Message::Features`](crate::Message::Features) lists at most.
 pub const MAX_FEATURES: usize = 1024;

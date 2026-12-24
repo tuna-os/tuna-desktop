@@ -962,6 +962,19 @@ impl<'a> Session<'a> {
         })
     }
 
+    /// Send the strip's minimap. Peers older than 0.106 cannot decode it and
+    /// receive nothing.
+    pub fn send_strip_minimap(
+        &mut self,
+        map: Option<&tuna_shell_control::StripMinimap>,
+    ) -> Result<(), ControlError> {
+        if self.peer_minor < 106 {
+            return Ok(());
+        }
+        self.conn
+            .write_frame(&Message::StripMinimap { map: map.cloned() })
+    }
+
     /// Send a window's attention flags (gnome-shell's "is ready"
     /// notification). Peers older than 0.64 cannot decode it and receive
     /// nothing.
@@ -2300,6 +2313,7 @@ impl<'a> Session<'a> {
             | Message::StripLayout { .. }
             | Message::StripView { .. }
             | Message::WindowSandboxes { .. }
+            | Message::StripMinimap { .. }
             | Message::PointerTimeout { .. }
             | Message::ShortcutConsent { .. }
             | Message::ConfirmDisplayChange { .. }
@@ -2389,6 +2403,7 @@ fn message_kind(msg: &Message) -> &'static str {
         Message::StripLayout { .. } => "StripLayout",
         Message::StripView { .. } => "StripView",
         Message::WindowSandboxes { .. } => "WindowSandboxes",
+        Message::StripMinimap { .. } => "StripMinimap",
         Message::InputSourceChanged { .. } => "InputSourceChanged",
         Message::BackgroundMenu { .. } => "BackgroundMenu",
         Message::ShowOsd { .. } => "ShowOsd",
@@ -2994,6 +3009,9 @@ pub struct ControlHub {
     /// value every live session holds (#1946).
     resize_popup: Option<ResizePopup>,
     resize_popup_sent: Option<ResizePopup>,
+    /// The strip in small during a strip navigation (0.106), likewise.
+    strip_minimap: Option<tuna_shell_control::StripMinimap>,
+    strip_minimap_sent: Option<tuna_shell_control::StripMinimap>,
     /// A window preview is being dragged in the overview (0.67).
     window_drag: bool,
     window_drag_sent: bool,
@@ -3153,6 +3171,8 @@ impl ControlHub {
             feature_handlers: Default::default(),
             resize_popup: None,
             resize_popup_sent: None,
+            strip_minimap: None,
+            strip_minimap_sent: None,
             window_drag: false,
             window_drag_sent: false,
             attention: Default::default(),
@@ -3353,6 +3373,7 @@ impl ControlHub {
             || self.strip_view_sent != self.strip_view
             || self.sandboxes_sent != *self.visible_sandboxes()
             || self.resize_popup_sent != self.resize_popup
+            || self.strip_minimap_sent != self.strip_minimap
             || self.window_drag_sent != self.window_drag
             || self.attention != self.attention_sent
             || self.docks != self.docks_sent
@@ -3487,6 +3508,12 @@ impl ControlHub {
     /// [`poll`](Self::poll) broadcasts a change.
     pub fn set_resize_popup(&mut self, popup: Option<ResizePopup>) {
         self.resize_popup = popup;
+    }
+
+    /// Refresh the strip's minimap; the next [`poll`](Self::poll)
+    /// broadcasts a change.
+    pub fn set_strip_minimap(&mut self, map: Option<tuna_shell_control::StripMinimap>) {
+        self.strip_minimap = map;
     }
 
     /// Refresh whether an overview window drag is running; the next
@@ -4317,6 +4344,20 @@ impl ControlHub {
                 self.resize_popup_sent = self.resize_popup.clone();
             }
         }
+        if self.strip_minimap_sent != self.strip_minimap {
+            let mut all_sent = true;
+            for session in &mut self.sessions {
+                if session
+                    .send_strip_minimap(self.strip_minimap.as_ref())
+                    .is_err()
+                {
+                    all_sent = false;
+                }
+            }
+            if all_sent {
+                self.strip_minimap_sent = self.strip_minimap.clone();
+            }
+        }
         if self.window_drag_sent != self.window_drag {
             let mut all_sent = true;
             for session in &mut self.sessions {
@@ -4592,6 +4633,9 @@ impl ControlHub {
                 }
                 if self.resize_popup.is_some() {
                     let _ = session.send_resize_popup(&self.resize_popup);
+                }
+                if self.strip_minimap.is_some() {
+                    let _ = session.send_strip_minimap(self.strip_minimap.as_ref());
                 }
                 if self.window_drag {
                     let _ = session.send_overview_window_drag(true);

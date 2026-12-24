@@ -791,13 +791,28 @@ pub const MINORS: &[u16] = &[
     // `x`/`y` are logical pixels local to the output `connector` (`None`:
     // the primary output). Never sent while locked (#1184).
     105,
-    // `0.106` appends the envelope of the named features (#2662, ADR 0026):
+    // `0.106` appends the compositor-to-shell `StripMinimap` message: the
+    // columns and windows of the active workspace's strip while Super is
+    // held in a strip navigation (#2010).
+    //
+    // Strip minimap (0.106): `Message::StripMinimap { map:
+    // Option<StripMinimap> }` (appended, peers >=106) carries, while a strip
+    // navigation is under way with Super held, the `StripView` with the
+    // selected column as the focused one, and each column's range in
+    // `STRIP_VIEW_SCALE` parts of the strip with its window ids.
+    // `StripMinimap::is_valid` bounds it (`MAX_STRIP_MINIMAP_COLUMNS`,
+    // `MAX_STRIP_MINIMAP_WINDOWS` in a column); decoding refuses anything
+    // else, and the compositor sends `None` for a strip over the bounds.
+    // `None` also with fewer than two columns, in the overview and while
+    // locked (#2010).
+    106,
+    // `0.107` appends the envelope of the named features (#2662, ADR 0026):
     // `Message::Features { names }`, sent once per connection by each side
-    // to a peer >=106, and `Message::Feature` and `CommandKind::Feature`
+    // to a peer >=107, and `Message::Feature` and `CommandKind::Feature`
     // `{ name, body }`, sent only to a peer that listed the name. A new
     // message, command or field is now a file in `src/features/` and claims
     // no minor: append one here only to change the envelope itself.
-    106,
+    107,
 ];
 
 /// The newest minor. Does not compile unless [`MINORS`] ascends without a

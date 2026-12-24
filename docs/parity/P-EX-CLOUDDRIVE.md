@@ -20,6 +20,7 @@
 - proof:G-CLOUDDRIVE-WEBDAV
 - proof:G-CLOUDDRIVE-STATUS
 - proof:G-CLOUDDRIVE-SCHEDULE
+- proof:G-CLOUDDRIVE-ACCOUNT
 - proof:G-QS-CLOUD-DRIVES
 - proof:G-QS-CLOUD-DRIVES-ABSENT
 - proof:G-CLOUD-DRIVES-NOTIFY
@@ -134,6 +135,19 @@
 - cargo:dropping_the_handle_stops_syncing_and_releases_the_drives
 - cargo:syncing_ends_when_the_connection_closes
 - cargo:a_slow_drive_does_not_delay_another
+- cargo:a_nextcloud_account_gets_a_synced_folder_over_the_bus
+- cargo:without_online_accounts_there_are_no_drives
+- cargo:accounts_that_are_no_enabled_nextcloud_are_not_reported
+- cargo:an_account_that_cannot_be_used_safely_is_skipped_without_its_password
+- cargo:an_account_over_https_opens_without_contacting_its_server
+- cargo:two_objects_with_one_account_id_do_not_share_a_folder
+- cargo:an_existing_folder_is_never_adopted
+- cargo:two_accounts_keep_their_folders_when_their_order_changes
+- cargo:a_missing_or_replaced_folder_is_neither_recreated_nor_followed
+- cargo:a_damaged_names_file_opens_no_drive_and_is_kept
+- cargo:a_folder_whose_name_cannot_be_remembered_is_not_left_behind
+- cargo:a_failing_password_leaves_no_folder_and_does_not_stop_another_account
+- cargo:no_error_or_reason_names_the_account
 - cargo:the_delay_grows_with_the_duration_of_the_sync_between_its_limits
 - cargo:failures_double_the_delay_up_to_the_limit_and_a_success_resets_it
 - cargo:a_signal_given_before_the_wait_is_not_lost
@@ -156,9 +170,10 @@
 The `org.tuna.CloudDrive1` D-Bus contract, the sync core and a WebDAV engine for Nextcloud exist (`crates/clouddrive`, a library, which keeps pins and synced versions across a restart and uploads new local files), tested on a private bus against a mock remote and a small WebDAV test server.
 The WebDAV engine has not been tested against a real Nextcloud.
 The service can sync its drives by itself on a timer, which backs off after failures and respects the pause; nothing starts the service yet, and there is no file watch.
+The library can open a drive, in a new folder of its own, for each Nextcloud account in GNOME Online Accounts (GOA) that has Files switched on. It reads the accounts once, at the start, and leaves the files of an account that is switched off or removed in place. This is tested only against a stand-in for GOA and the WebDAV test server.
 The contract can give a file's web address, and a Files menu plugin (`share/nautilus-python/extensions/tuna-clouddrive.py`) uses it for Open in Browser and Copy Link on cloud items ([#1979](https://github.com/tuna-os/tuna-desktop/issues/1979)). The plugin's functions are tested against the service; it is not installed yet and has not been tested inside a running Nautilus.
 The contract can list a file's earlier versions, but so far this works only against the mock remote: the WebDAV engine reports no version history, and no version can be restored.
 Items without bytes, such as native Google Docs, are web-only: the core never downloads them as an empty file. Opening them in the browser by default still needs placeholders on disk.
 The contract also gives the overall status and can pause syncing. The shell's Cloud Drives tile (`crates/shell-gtk/src/cloud_drives.rs`, [#1978](https://github.com/tuna-os/tuna-desktop/issues/1978)) shows it, pauses and resumes, and opens a drive's folder. The shell also shows a notification for conflicts, whose Show Conflict selects both versions in the file manager, and one when syncing fails. All of it is proved in the nested shell against a stand-in for the service (`scripts/tuna-gtk-shell-proof --cloud-drives-only`), and users see none of it yet, because no service is installed yet.
-Nothing is installed or user-visible yet: no GOA accounts, OneDrive or Google Drive engine, FUSE placeholders, emblems, Sign in again or Flatpak portal journey.
+Nothing is installed or user-visible yet: no reaction to accounts that change while the service runs, no question about unsynced changes, and no OneDrive or Google Drive engine, FUSE placeholders, emblems, Sign in again or Flatpak portal journey.
 Contract, data-safety rules and open questions: [ADR 0020](../adr/0020-cloud-drive-service.md).

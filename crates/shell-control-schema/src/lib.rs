@@ -55,8 +55,8 @@ pub use layer_namespaces::{
     KEYRING_PROMPT_NAMESPACE, MOUNT_OPERATION_NAMESPACE, NETWORK_AGENT_NAMESPACE, OSD_NAMESPACE,
     OSK_NAMESPACE, OVERVIEW_NAMESPACE, PAD_OSD_NAMESPACE, PANEL_NAMESPACE, POINTER_A11Y_NAMESPACE,
     POLKIT_NAMESPACE, PREVIEW_CHROME_NAMESPACE, RESIZE_POPUP_NAMESPACE, SCREENSHOT_NAMESPACE,
-    SHORTCUT_CONSENT_NAMESPACE, SWITCHER_ICONS_NAMESPACE, SWITCHER_NAMESPACE,
-    SWITCHER_THUMBNAILS_NAMESPACE, WELCOME_NAMESPACE, WINDOW_MENU_NAMESPACE,
+    SHORTCUT_CONSENT_NAMESPACE, STRIP_MINIMAP_NAMESPACE, SWITCHER_ICONS_NAMESPACE,
+    SWITCHER_NAMESPACE, SWITCHER_THUMBNAILS_NAMESPACE, WELCOME_NAMESPACE, WINDOW_MENU_NAMESPACE,
     WORKSPACE_POPUP_NAMESPACE,
 };
 
@@ -584,7 +584,7 @@ pub enum CommandKind {
     /// (#2014). Denied while locked and with no focused column (always so
     /// outside scroll mode). The effect shows in [`Message::StripLayout`].
     StripAction { action: StripAction },
-    /// Since 0.106, and the last variant claimed for a new command: the
+    /// Since 0.107, and the last variant claimed for a new command: the
     /// payload of the [named feature](features) `name`. Sent only to a
     /// compositor that listed it; one without it answers `UnknownCommand`.
     Feature { name: String, body: FeatureBody },
@@ -2229,12 +2229,19 @@ pub enum Message {
         x: i32,
         y: i32,
     },
-    /// Since 0.106: the [named features](features) the sender understands.
+    /// Since 0.106: the active workspace's strip while a strip navigation is
+    /// under way with Super held (#2010, PaperWM's minimap), `None`
+    /// otherwise: also for fewer than two columns, in the overview, while
+    /// the session is locked and for a strip over the bounds of
+    /// [`StripMinimap`]. Sent on change and in each handshake while set,
+    /// only to peers advertising minor >= 106.
+    StripMinimap { map: Option<StripMinimap> },
+    /// Since 0.107: the [named features](features) the sender understands.
     /// Each side sends it once per connection, even when empty, right after
-    /// it knows the peer's minor is >= 106. A peer that never sends it has
+    /// it knows the peer's minor is >= 107. A peer that never sends it has
     /// none.
     Features { names: Vec<String> },
-    /// Since 0.106, and the last variant claimed for a new message: the
+    /// Since 0.107, and the last variant claimed for a new message: the
     /// compositor-to-shell payload of the [named feature](features) `name`.
     /// Sent only to a shell that listed it, which ignores a name it has no
     /// use for.
@@ -2288,6 +2295,51 @@ pub struct ResizePopup {
     /// columns and rows.
     pub columns: i32,
     pub rows: i32,
+}
+
+/// The most columns a [`StripMinimap`] carries.
+pub const MAX_STRIP_MINIMAP_COLUMNS: usize = 256;
+/// The most windows one [`StripMinimapColumn`] carries.
+pub const MAX_STRIP_MINIMAP_WINDOWS: usize = 64;
+
+/// A workspace's strip in small ([`Message::StripMinimap`]).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StripMinimap {
+    /// The part in view, and the selected column as the focused one.
+    pub view: StripView,
+    /// Every column, from the left; `view.columns` of them, at most
+    /// [`MAX_STRIP_MINIMAP_COLUMNS`].
+    pub columns: Vec<StripMinimapColumn>,
+}
+
+/// One column of a [`StripMinimap`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StripMinimapColumn {
+    /// The column's left edge, in [`STRIP_VIEW_SCALE`] parts of the strip.
+    pub start: u32,
+    /// Its right edge, past `start`.
+    pub end: u32,
+    /// Its windows from the top, or its tabs in order; at least one and at
+    /// most [`MAX_STRIP_MINIMAP_WINDOWS`].
+    pub windows: Vec<WindowId>,
+}
+
+impl StripMinimap {
+    /// Whether the view is valid, its columns are the ones listed, they run
+    /// left to right inside the strip, and none is empty or over a bound.
+    pub fn is_valid(&self) -> bool {
+        let mut edge = 0;
+        self.view.is_valid()
+            && self.columns.len() <= MAX_STRIP_MINIMAP_COLUMNS
+            && self.columns.len() == self.view.columns as usize
+            && self.columns.iter().all(|column| {
+                let ordered = edge <= column.start && column.start < column.end;
+                edge = column.end;
+                ordered
+                    && column.end <= STRIP_VIEW_SCALE
+                    && (1..=MAX_STRIP_MINIMAP_WINDOWS).contains(&column.windows.len())
+            })
+    }
 }
 
 /// [`Message::WorkspaceProgress`] positions are workspace indices times
@@ -3924,6 +3976,13 @@ fn validate_titles(msg: &Message) -> Result<(), DecodeError> {
             }
         }
         Message::ResizePopup { popup: None } => {}
+        Message::StripMinimap { map } => {
+            if map.as_ref().is_some_and(|map| !map.is_valid()) {
+                return Err(DecodeError::Malformed(
+                    postcard::Error::DeserializeBadEncoding,
+                ));
+            }
+        }
         Message::Features { names } => features::check_names(names)?,
         Message::Feature { name, body } => features::check_frame(name, body)?,
     }
@@ -7543,5 +7602,108 @@ mod background_menu_wire_tests {
             decode_frame(&encode_frame(&long)),
             Err(DecodeError::TitleTooLong { .. })
         ));
+    }
+}
+
+#[cfg(test)]
+mod strip_minimap_wire_tests {
+    use super::*;
+
+    fn column(start: u32, end: u32, windows: &[WindowId]) -> StripMinimapColumn {
+        StripMinimapColumn {
+            start,
+            end,
+            windows: windows.to_vec(),
+        }
+    }
+
+    /// Two columns, the second shared and selected.
+    fn map() -> StripMinimap {
+        StripMinimap {
+            view: StripView {
+                columns: 2,
+                focused: Some(1),
+                start: 100,
+                end: STRIP_VIEW_SCALE,
+            },
+            columns: vec![column(8, 500, &[7]), column(508, 992, &[9, 4])],
+        }
+    }
+
+    #[test]
+    fn strip_minimap_follows_background_menu_and_round_trips() {
+        let previous = encode_frame(&Message::BackgroundMenu {
+            connector: None,
+            x: 0,
+            y: 0,
+        })[4];
+        for (map, body) in [
+            (
+                Some(map()),
+                &[
+                    1, 2, 1, 1, 100, 0xe8, 0x07, 2, 8, 0xf4, 0x03, 1, 7, 0xfc, 0x03, 0xe0, 0x07, 2,
+                    9, 4,
+                ][..],
+            ),
+            (None, &[0]),
+        ] {
+            let message = Message::StripMinimap { map };
+            let frame = encode_frame(&message);
+            assert_eq!(frame[4], previous + 1);
+            assert_eq!(&frame[5..], body);
+            assert_eq!(decode_frame(&frame).unwrap(), message);
+        }
+    }
+
+    #[test]
+    fn strip_minimap_at_its_bounds_round_trips() {
+        let windows = vec![WindowId::MAX; MAX_STRIP_MINIMAP_WINDOWS];
+        let count = MAX_STRIP_MINIMAP_COLUMNS as u32;
+        let map = StripMinimap {
+            view: StripView {
+                columns: count,
+                ..map().view
+            },
+            columns: (0..count).map(|i| column(i, i + 1, &windows)).collect(),
+        };
+        let message = Message::StripMinimap { map: Some(map) };
+        assert_eq!(decode_frame(&encode_frame(&message)).unwrap(), message);
+    }
+
+    #[test]
+    fn malformed_strip_minimaps_are_rejected() {
+        let with = |edit: fn(&mut StripMinimap)| {
+            let mut map = map();
+            edit(&mut map);
+            map
+        };
+        for (what, map) in [
+            ("an invalid view", with(|m| m.view.focused = Some(2))),
+            ("a column missing", with(|m| m.view.columns = 3)),
+            ("a column too many", with(|m| m.view.columns = 1)),
+            ("columns that overlap", with(|m| m.columns[1].start = 499)),
+            ("columns out of order", with(|m| m.columns.reverse())),
+            ("a column of no width", with(|m| m.columns[0].end = 8)),
+            (
+                "a column past the strip",
+                with(|m| m.columns[1].end = STRIP_VIEW_SCALE + 1),
+            ),
+            ("an empty column", with(|m| m.columns[0].windows.clear())),
+            (
+                "too many windows",
+                with(|m| m.columns[0].windows = vec![1; MAX_STRIP_MINIMAP_WINDOWS + 1]),
+            ),
+            (
+                "too many columns",
+                with(|m| {
+                    let count = MAX_STRIP_MINIMAP_COLUMNS as u32 + 1;
+                    m.view.columns = count;
+                    m.columns = (0..count).map(|i| column(i, i + 1, &[1])).collect();
+                }),
+            ),
+        ] {
+            let frame = encode_frame(&Message::StripMinimap { map: Some(map) });
+            assert!(decode_frame(&frame).is_err(), "{what}");
+        }
     }
 }
