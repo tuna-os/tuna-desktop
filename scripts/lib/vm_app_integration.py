@@ -1,6 +1,7 @@
 """Host side of the marlin-vm app-integration boot (V-PICKER, V-INTROSPECT,
 V-XWAYLAND, V-X11-RESIZE/DIALOG/CLIPBOARD/CAPTURE, V-MULTI-OUTPUT, V-GLOBAL-SHORTCUTS, V-SWITCH-MONITOR,
-V-SCALE-MIXED, V-BACKGROUND-OUTPUTS, V-PICKER-OUTPUTS, V-PICKER-FLATPAK, V-IME).
+V-SCALE-MIXED, V-BACKGROUND-OUTPUTS, V-PICKER-OUTPUTS, V-PICKER-FLATPAK, V-IME,
+V-PROTOCOL-CLIENTS).
 
 Drives real QEMU input and display changes against the guest fixtures in
 packaging/marlin/vm-lane (tuna-vm-picker, tuna-vm-introspect-watch,
@@ -79,6 +80,10 @@ CANDIDATES = ("你", "尼", "泥")
 POPUP_RISE, POPUP_SHADOW = 6, 6
 IME_MOVE = (65, 45)
 IME_BINARIES = {"daemon": ("/usr/bin/ibus-daemon", "ibus"), "bridge": ("/usr/bin/tuna-ibus-bridge", "tuna-desktop")}
+
+# V-PROTOCOL-CLIENTS: protocol-probe's checks, in the order they run;
+# `activation` is last because it leaves GNOME's "is ready" notification.
+PROTOCOL_PROBES = ("xdg-foreign-v1", "frame-pacing", "idle-inhibit", "xdg-dialog", "activation")
 
 # V-INTROSPECT-PICK: the portal backend, which its share dialog's window has as
 # app ID (xdg-desktop-portal-gnome 51.0 src/xdg-desktop-portal-gnome.c sets it
@@ -2211,6 +2216,22 @@ class Lane:
             self.save("ime.json", steps)
         return failures
 
+    def run_protocol_clients(self):
+        """Every protocol-probe check as a client of the login session. No
+        input is sent: idle-inhibit needs a quiet session."""
+        failures, evidence = [], {}
+        for name in PROTOCOL_PROBES:
+            try:
+                result = evidence[name] = self.app("app-protocol-client", name, timeout=90)
+                problem = protocol_problem(result)
+            except (OSError, RuntimeError, ValueError, KeyError, TypeError) as error:
+                problem = f"{type(error).__name__}: {error}"
+                evidence.setdefault(name, {"error": problem})
+            if problem:
+                failures.append(f"{name}: {problem}")
+        self.save("protocol-clients.json", evidence)
+        return failures
+
     # ---- V-BACKGROUND-OUTPUTS --------------------------------------------
     def set_background(self, **values):
         """org.gnome.desktop.background keys, `_` for `-`, one after another."""
@@ -2826,6 +2847,19 @@ def x11_dialog_problems(value):
     return problems
 
 
+def protocol_problem(result):
+    """Why one protocol-probe run did not pass, or None."""
+    code = result["exit"]
+    if code in (124, 137):
+        return f"exit {code}: timed out"
+    if code != 0:
+        why = next((line for line in result["stderr"].splitlines() if line.startswith("FAIL")), None)
+        return f"exit {code}: {why or 'no FAIL line; ' + result['stderr'].strip()[:200]}"
+    if not any(line.startswith("ok ") for line in result["stdout"].splitlines()):
+        return "exit 0 without an 'ok ' line"
+    return None
+
+
 def spans_outputs(rect, scene, first, second):
     rects = output_rects(scene)
     return (first in rects and second in rects
@@ -2920,7 +2954,7 @@ X11_APP_GATES = {
 GATES = ("V-XWAYLAND", *X11_APP_GATES, "V-PICKER", "V-PICKER-LOCKED", "V-INTROSPECT-SCREEN", "V-MULTI-OUTPUT",
          "V-INTROSPECT-SANDBOX", "V-INTROSPECT-TRANSIENT", "V-INTROSPECT-PICK", "V-INTROSPECT-X11",
          "V-SERVICE-BOUNDARY", "V-PICKER-FLATPAK", "V-GLOBAL-SHORTCUTS", "V-SWITCH-MONITOR", "V-SCALE-MIXED",
-         "V-BACKGROUND-OUTPUTS", "V-PICKER-OUTPUTS", "V-IME")
+         "V-BACKGROUND-OUTPUTS", "V-PICKER-OUTPUTS", "V-IME", "V-PROTOCOL-CLIENTS")
 
 
 DBUS_ERROR = "org.freedesktop.DBus.Error."
@@ -3156,7 +3190,8 @@ def run(qmp, connect, out, record, display_bus):
                "X11 and native Wayland callers on a hotplugged 125% output beside the 100% primary one: Nautilus "
                "OpenFile/SaveFile cancel/accept dialogs open on the caller's output, centred and stacked above it; "
                "exposed-parent clicks blocked, focus and input returned (app-integration/picker-outputs.json)")
-        # Last: it changes the session's global IBus engine for its duration.
+        # After every other input gate: it changes the session's global IBus
+        # engine for its duration.
         ime = lane.run_ime()
         record("V-IME", not ime,
                "; ".join(ime)[:900] if ime else
@@ -3165,5 +3200,14 @@ def run(qmp, connect, out, record, display_bus):
                "before the cursor; IBus's global text cursor is in the field's window and follows a real drag; the "
                "shell's popup shows 你 尼 泥 under it and a real click commits 尼 without taking the focus "
                "(app-integration/ime.json, ime-preedit.png, ime-candidates.png)")
+        # Last: its activation probe leaves a notification.
+        clients = lane.run_protocol_clients()
+        record("V-PROTOCOL-CLIENTS", not clients,
+               "; ".join(clients)[:900] if clients else
+               "protocol-probe, run as the session user on the installed login compositor (virtual GPU): xdg-foreign "
+               "handles parent another client's window until revoked; wp_fifo_v1 updates are each presented in turn by "
+               "wp_presentation; an idle inhibitor holds only while its window is shown; a modal xdg-dialog dims its "
+               "parent and keeps its focus; an xdg-activation token focuses another client's window once, and only "
+               "with a serial and focus (app-integration/protocol-clients.json)")
     finally:
         lane.close()

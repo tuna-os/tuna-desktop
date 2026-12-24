@@ -3683,6 +3683,26 @@ jobs:
           path: native-colour-overlay.tar
           if-no-files-found: error
           retention-days: ${{ contains(fromJSON('["pull_request", "merge_group"]'), github.event_name) && 7 || 14 }}
+      # V-PROTOCOL-CLIENTS' client, a CI fixture for the marlin-vm integration
+      # leg: its own artifact, never in the package or tuna-arch. Built with
+      # makepkg's profile, version and compiler flags, so the dependencies it
+      # compiled are reused.
+      - name: Build the installed-session protocol client
+        if: contains(fromJSON(needs.select-lanes.outputs.lanes), 'marlin-vm')
+        run: |
+          su builder -c "cd '$GITHUB_WORKSPACE' && . /etc/makepkg.conf \
+            && for conf in /etc/makepkg.conf.d/*.conf; do if [ -r \"\$conf\" ]; then . \"\$conf\"; fi; done \
+            && export CFLAGS CXXFLAGS LDFLAGS RUSTFLAGS \
+            && export TUNA_VERSION=\"v\$(sed -n 's/^_semver=//p' packaging/arch/PKGBUILD)\" \
+            && CARGO_HOME='$CARGO_HOME' CARGO_TARGET_DIR='$CARGO_TARGET_DIR' RUSTUP_TOOLCHAIN=stable \
+               cargo build --locked --release -p tuna-compositor --example protocol-probe"
+      - uses: actions/upload-artifact@v7.0.2
+        if: contains(fromJSON(needs.select-lanes.outputs.lanes), 'marlin-vm')
+        with:
+          name: native-protocol-probe
+          path: target/ci-arch/release/examples/protocol-probe
+          if-no-files-found: error
+          retention-days: ${{ contains(fromJSON('["pull_request", "merge_group"]'), github.event_name) && 7 || 14 }}
       - name: Fetch locked workspace inputs for offline protocol metadata
         if: contains(fromJSON(needs.select-lanes.outputs.lanes), 'marlin-vm')
         run: |
@@ -4270,6 +4290,11 @@ jobs:
           name: native-protocol-xml
           path: protocol-xml
       - uses: actions/download-artifact@v8.0.2
+        if: matrix.profile == 'integration'
+        with:
+          name: native-protocol-probe
+          path: native-protocol-probe
+      - uses: actions/download-artifact@v8.0.2
         with:
           name: gdm51-native-package
           path: gdm51-artifacts
@@ -4361,8 +4386,8 @@ jobs:
       # never a retained product: their admission binds the extra installed
       # observers, so they are always built fresh from this run's package and
       # checkout. The integration leg boots the ordinary lifecycle fixture
-      # image, also built fresh: product selection and retention stay with
-      # the lifecycle leg.
+      # image plus V-PROTOCOL-CLIENTS' client, also built fresh: product
+      # selection and retention stay with the lifecycle leg.
       - name: Use this run's package for the fresh integration, automatic-timezone, suite-search, colour or explicit-sync image
         id: fresh-product
         if: matrix.profile == 'integration' || matrix.profile == 'autotz' || matrix.profile == 'suite-search' || matrix.profile == 'colour' || matrix.profile == 'explicit-sync'
@@ -4437,6 +4462,11 @@ jobs:
               sudo podman build -f packaging/marlin/vm-lane/Containerfile.explicit-sync \
               -t localhost/marlin-tuna-vm-explicit-sync:ci .
             sudo podman tag localhost/marlin-tuna-vm-explicit-sync:ci localhost/marlin-tuna-vm:ci
+          fi
+          if [[ "$MATRIX_PROFILE" == integration ]]; then
+            sudo podman build -f packaging/marlin/vm-lane/Containerfile.protocol-clients \
+              -t localhost/marlin-tuna-vm-protocol-clients:ci .
+            sudo podman tag localhost/marlin-tuna-vm-protocol-clients:ci localhost/marlin-tuna-vm:ci
           fi
           # Final overlay follows the colour layer and every Syu.
           # FROM receives an immutable prior image ID, never a mutable tag.
@@ -4681,7 +4711,8 @@ jobs:
       # hotplug/rotation/unplug with a window on the unplugged output, Flatpak
       # sandbox identity through xdg-desktop-portal-gnome, a Flatpak caller's
       # file chooser and its document grants (V-PICKER-FLATPAK), and
-      # V-SWITCH-MONITOR: the Super+P popup mirroring and joining the two heads.
+      # V-SWITCH-MONITOR: the Super+P popup mirroring and joining the two heads;
+      # V-PROTOCOL-CLIENTS runs protocol-probe as a client of that session.
       - name: App-integration boot (file chooser, Introspect display size and sandbox identity)
         if: ${{ !cancelled() && matrix.profile == 'integration' }}
         # Pickers (4 cases for each GTK and Flatpak caller), the small local

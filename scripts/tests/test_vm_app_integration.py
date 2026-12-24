@@ -181,16 +181,18 @@ class Run(unittest.TestCase):
                 mock.patch.object(app.Lane, 'run_scale_mixed', lambda lane: []), \
                 mock.patch.object(app.Lane, 'run_background_outputs', lambda lane: ['spanned: repeated']), \
                 mock.patch.object(app.Lane, 'run_picker_outputs', lambda lane: ['x11: dialog off its output']), \
-                mock.patch.object(app.Lane, 'run_ime', lambda lane: ['compose: no preedit']):
+                mock.patch.object(app.Lane, 'run_ime', lambda lane: ['compose: no preedit']), \
+                mock.patch.object(app.Lane, 'run_protocol_clients', lambda lane: ['xdg-dialog: FAIL no dim']):
             app.run(guest, lambda: guest, out, lambda gate, ok, desc: recorded.append((gate, ok, desc)), 'unused')
         self.assertEqual([gate for gate, _, _ in recorded], list(app.GATES))
         self.assertIn(('V-INTROSPECT-X11', False, 'no X11 window'), recorded)
-        self.assertEqual(recorded[-7], ('V-PICKER-FLATPAK', False, 'OpenFile accept: no grant'))
-        self.assertEqual(recorded[-5], ('V-SWITCH-MONITOR', False, 'Mirror never applied'))
-        self.assertEqual(recorded[-4][0:2], ('V-SCALE-MIXED', True))
-        self.assertEqual(recorded[-3], ('V-BACKGROUND-OUTPUTS', False, 'spanned: repeated'))
-        self.assertEqual(recorded[-2], ('V-PICKER-OUTPUTS', False, 'x11: dialog off its output'))
-        self.assertEqual(recorded[-1], ('V-IME', False, 'compose: no preedit'))
+        self.assertEqual(recorded[-8], ('V-PICKER-FLATPAK', False, 'OpenFile accept: no grant'))
+        self.assertEqual(recorded[-6], ('V-SWITCH-MONITOR', False, 'Mirror never applied'))
+        self.assertEqual(recorded[-5][0:2], ('V-SCALE-MIXED', True))
+        self.assertEqual(recorded[-4], ('V-BACKGROUND-OUTPUTS', False, 'spanned: repeated'))
+        self.assertEqual(recorded[-3], ('V-PICKER-OUTPUTS', False, 'x11: dialog off its output'))
+        self.assertEqual(recorded[-2], ('V-IME', False, 'compose: no preedit'))
+        self.assertEqual(recorded[-1], ('V-PROTOCOL-CLIENTS', False, 'xdg-dialog: FAIL no dim'))
 
 
 class Choices(unittest.TestCase):
@@ -1139,6 +1141,224 @@ class Ime(unittest.TestCase):
         installs = [line for line in layer.splitlines() if 'pacman -S' in line]
         self.assertTrue(installs)
         self.assertFalse(any('ibus' in line for line in installs))
+
+
+class ProbeGuest:
+    """A session whose protocol-probe runs answer as `answers` says; a probe
+    without an entry passes."""
+    def __init__(self, answers=None):
+        self.answers, self.ran, self.connections = answers or {}, [], 0
+
+    def connect(self):
+        self.connections += 1
+        return self
+
+    def run(self, action, *args, timeout=60):
+        if action != 'app-protocol-client':
+            raise AssertionError(action)
+        name, = args
+        self.ran.append(name)
+        answer = self.answers.get(name, {'probe': name, 'exit': 0, 'stdout': f'ok {name} works\n', 'stderr': ''})
+        if isinstance(answer, Exception):
+            raise answer
+        return answer
+
+    def close(self):
+        pass
+
+
+class ProtocolClients(unittest.TestCase):
+    """V-PROTOCOL-CLIENTS: protocol-probe in the installed session."""
+    ROOT = Path(__file__).resolve().parents[2]
+    ORDER = ['xdg-foreign-v1', 'frame-pacing', 'idle-inhibit', 'xdg-dialog', 'activation']
+
+    def drive(self, answers=None):
+        guest = ProbeGuest(answers)
+        with tempfile.TemporaryDirectory() as out, mock.patch.object(app, 'time', Clock()):
+            # No QMP at all: a probe that needed input here would raise.
+            lane = app.Lane(None, guest.connect, out, None, 'unix:path=/unused')
+            failures = lane.run_protocol_clients()
+            lane.close()
+            evidence = json.loads((Path(out) / 'app-integration/protocol-clients.json').read_text())
+        # Whatever failed, every probe ran once, activation last.
+        self.assertEqual(guest.ran, self.ORDER)
+        self.assertEqual(list(evidence), self.ORDER)
+        return failures, evidence, guest
+
+    def test_all_five_pass(self):
+        failures, evidence, _ = self.drive()
+        self.assertEqual(failures, [])
+        self.assertEqual(evidence['activation']['stdout'], 'ok activation works\n')
+
+    def test_failing_probes_are_named_and_the_others_still_run(self):
+        failures, evidence, _ = self.drive({
+            'frame-pacing': {'probe': 'frame-pacing', 'exit': 1, 'stdout': 'ok first half\n',
+                             'stderr': 'noise\nFAIL behind fifo barriers\n'},
+            'xdg-dialog': {'probe': 'xdg-dialog', 'exit': 101, 'stdout': '', 'stderr': 'thread main panicked\n'}})
+        self.assertEqual(len(failures), 2)
+        self.assertEqual(failures[0], 'frame-pacing: exit 1: FAIL behind fifo barriers')
+        self.assertIn('xdg-dialog: exit 101: no FAIL line', failures[1])
+        self.assertIn('panicked', failures[1])
+        self.assertEqual(evidence['frame-pacing']['exit'], 1)
+
+    def test_a_timeout_an_agent_error_and_a_missing_binary_fail(self):
+        failures, evidence, guest = self.drive({
+            'xdg-foreign-v1': {'probe': 'xdg-foreign-v1', 'exit': 124, 'stdout': 'ok one\n', 'stderr': ''},
+            'idle-inhibit': TimeoutError('guest lifecycle timed out'),
+            'activation': {'app_error': 'RuntimeError: /usr/libexec/tuna-vm-protocol-probe is not installed'}})
+        self.assertEqual([failure.split(':')[0] for failure in failures],
+                         ['xdg-foreign-v1', 'idle-inhibit', 'activation'])
+        self.assertIn('timed out', failures[0])
+        self.assertIn('timed out', failures[1])
+        self.assertIn('is not installed', failures[2])
+        self.assertIn('timed out', evidence['idle-inhibit']['error'])
+        # The channel a timeout poisoned was replaced for the next probe.
+        self.assertEqual(guest.connections, 2)
+
+    def test_exit_0_without_an_ok_line_fails(self):
+        for stdout in ('', 'okay\n', 'not ok 1\n'):
+            with self.subTest(stdout):
+                failures, _, _ = self.drive({'idle-inhibit': {'probe': 'idle-inhibit', 'exit': 0,
+                                                              'stdout': stdout, 'stderr': ''}})
+                self.assertEqual(failures, ["idle-inhibit: exit 0 without an 'ok ' line"])
+
+    def guest_probe(self):
+        probe = {'__name__': 'probe', '__file__': 'probe'}
+        source = self.ROOT / 'packaging/marlin/vm-lane/tuna-vm-app-integration'
+        with mock.patch('pwd.getpwnam', return_value=mock.Mock(pw_uid=os.getuid(), pw_name='tuna-test',
+                                                               pw_dir='/home/tuna-test')):
+            exec(compile(source.read_text(), str(source), 'exec'), probe)
+        return probe
+
+    def test_the_guest_refuses_a_probe_outside_its_allowlist(self):
+        probe = self.guest_probe()
+        self.assertEqual(list(probe['PROTOCOL_PROBES']), self.ORDER)
+        self.assertEqual(list(app.PROTOCOL_PROBES), self.ORDER)
+        started = mock.Mock()
+        probe['as_user'] = started
+        for name in ('viewporter', 'text-input-v2', '', 'activation --state /etc/shadow', '../activation'):
+            with self.subTest(name), self.assertRaisesRegex(ValueError, 'unknown protocol probe'):
+                probe['protocol_client'](name)
+        started.assert_not_called()
+
+    def test_the_guest_runs_the_probe_as_the_owner_on_the_login_display(self):
+        probe = self.guest_probe()
+        probe['systemd_env'] = lambda: {'WAYLAND_DISPLAY': 'wayland-7', 'DISPLAY': ':0'}
+        probe['ime_pids'] = lambda match: []
+        with tempfile.NamedTemporaryFile() as binary:
+            os.chmod(binary.name, 0o755)
+            probe['PROTOCOL_PROBE'] = binary.name
+            for name in self.ORDER:
+                with self.subTest(name), mock.patch('subprocess.run', return_value=mock.Mock(
+                        returncode=1, stdout='ok a\n' + 'x' * 9000, stderr='FAIL b\n' + 'y' * 9000)) as run:
+                    result = probe['protocol_client'](name)
+                argv = run.call_args.args[0]
+                self.assertEqual(argv[:4], ['runuser', '-u', 'tuna-test', '--'])
+                self.assertIn('WAYLAND_DISPLAY=wayland-7', argv)
+                self.assertIn(f"XDG_RUNTIME_DIR={probe['RUNTIME']}", argv)
+                state = [] if name == 'frame-pacing' else ['--state', str(probe['SCENE'])]
+                command = argv[argv.index('timeout'):]
+                self.assertRegex(command[1], '^--kill-after=')
+                self.assertEqual(command[3:], [binary.name, name, *state])
+                self.assertEqual((result['probe'], result['exit']), (name, 1))
+                self.assertTrue(result['stdout'].startswith('ok a\n') and result['stderr'].startswith('FAIL b\n'))
+                # qemu-ga truncates a large answer, which would hide the verdict.
+                self.assertLess(len(json.dumps(result)), 10000)
+            probe['systemd_env'] = lambda: {}
+            with self.assertRaisesRegex(RuntimeError, 'WAYLAND_DISPLAY'):
+                probe['protocol_client']('activation')
+        with self.assertRaisesRegex(RuntimeError, 'is not installed'):
+            probe['protocol_client']('activation')
+
+    def test_a_probe_that_hangs_is_killed_and_leaves_no_process(self):
+        probe = self.guest_probe()
+        probe['user_env'] = lambda: {'WAYLAND_DISPLAY': 'wayland-0'}
+        probe['PROTOCOL_TIMEOUT'] = 1
+        with tempfile.TemporaryDirectory() as directory:
+            # A real executable of its own, deaf to SIGTERM.
+            binary, source = Path(directory, 'probe'), Path(directory, 'probe.c')
+            source.write_text('#include <signal.h>\n#include <stdio.h>\n#include <unistd.h>\n'
+                              'int main(void) { signal(SIGTERM, SIG_IGN); puts("ok one"); fflush(stdout);'
+                              ' for (;;) pause(); }\n')
+            subprocess.run(['cc', str(source), '-o', str(binary)], check=True)
+            probe['PROTOCOL_PROBE'] = str(binary)
+            probe['PROTOCOL_KILL_AFTER'] = 1
+            real = subprocess.run
+
+            def unprivileged(argv, **kwargs):
+                return real(argv[argv.index('timeout'):], **kwargs)
+            with mock.patch('subprocess.run', unprivileged):
+                result = probe['protocol_client']('activation')
+            self.assertIn(result['exit'], (124, 137, -9))
+            self.assertEqual(result['stdout'], 'ok one\n')
+            self.assertEqual(probe['ime_pids'](lambda proc: os.readlink(proc / 'exe') == str(binary)), [])
+
+    def test_the_client_is_built_and_installed_for_the_integration_leg_only(self):
+        import yaml
+        jobs = yaml.safe_load((self.ROOT / '.github/workflows/ci.yml').read_text())['jobs']
+        arch = jobs['arch-package']['steps']
+        makepkg = next(i for i, step in enumerate(arch) if 'makepkg -f' in str(step.get('run', '')))
+        build = next(i for i, step in enumerate(arch) if '--example protocol-probe' in str(step.get('run', '')))
+        self.assertGreater(build, makepkg)
+        self.assertIn('cargo build --locked --release -p tuna-compositor --example protocol-probe', arch[build]['run'])
+        upload = next(step for step in arch if step.get('with', {}).get('name') == 'native-protocol-probe')
+        for step in (arch[build], upload):
+            self.assertEqual(step['if'], "contains(fromJSON(needs.select-lanes.outputs.lanes), 'marlin-vm')")
+        self.assertEqual(upload['with']['if-no-files-found'], 'error')
+        # Never in the package or its artifact.
+        self.assertNotIn('protocol-probe', (self.ROOT / 'packaging/arch/PKGBUILD').read_text())
+
+        downloads = [(name, step) for name, job in jobs.items() for step in job.get('steps', ())
+                     if step.get('with', {}).get('name') == 'native-protocol-probe' and name != 'arch-package']
+        self.assertEqual([(name, step['if']) for name, step in downloads],
+                         [('marlin-vm', "matrix.profile == 'integration'")])
+        steps = jobs['marlin-vm']['steps']
+        ids = [step.get('id') for step in steps]
+        self.assertLess(ids.index('build-fixture'), ids.index('gdm51-overlay'))
+        fixture = steps[ids.index('build-fixture')]['run']
+        # Run the shared step itself with a podman that only records.
+        for profile, built in (('integration', True), ('lifecycle', False), ('autotz', False), ('suite-search', False),
+                               ('colour', False), ('explicit-sync', False), (None, False)):
+            with self.subTest(profile), tempfile.TemporaryDirectory() as directory:
+                work = Path(directory)
+                (work / 'bin').mkdir()
+                (work / 'scripts').mkdir()
+                for name, body in (('bin/sudo', 'echo "$@" >> "$LOG"'), ('scripts/tuna-explicit-sync-stage', ':')):
+                    (work / name).write_text(f'#!/bin/sh\n{body}\n')
+                    (work / name).chmod(0o755)
+                (work / 'base-digest').write_text('sha256:0\n')
+                (work / 'p.pkg.tar.zst').write_text('')
+                env = {**os.environ, 'PATH': f"{work / 'bin'}:{os.environ['PATH']}", 'LOG': str(work / 'log'),
+                       'PRODUCT_PACKAGE': 'p.pkg.tar.zst'}
+                env.pop('MATRIX_PROFILE', None)
+                if profile:
+                    env['MATRIX_PROFILE'] = profile
+                subprocess.run(['bash', '-e', '-c', fixture.replace('/mnt/vm', str(work))], cwd=work, env=env,
+                               check=True, capture_output=True, timeout=30)
+                log = (work / 'log').read_text()
+                self.assertEqual('Containerfile.protocol-clients' in log, built)
+                self.assertEqual('podman tag localhost/marlin-tuna-vm-protocol-clients:ci '
+                                 'localhost/marlin-tuna-vm:ci' in log, built)
+
+    def test_the_overlay_adds_the_client_to_the_unchanged_product(self):
+        overlay = (self.ROOT / 'packaging/marlin/vm-lane/Containerfile.protocol-clients').read_text()
+        self.assertIn('\nCOPY --chmod=0755 native-protocol-probe/protocol-probe /usr/libexec/tuna-vm-protocol-probe\n',
+                      overlay)
+        self.assertIn('sha256sum --check /usr/share/tuna-vm/shipped-payload.sha256', overlay)
+        self.assertIn('test "$(pacman -Q tuna-desktop)" = "$(cat /usr/share/tuna-vm/shipped-package.txt)"', overlay)
+        check = re.search(r'^RUN (.*?)\nLABEL', overlay, re.M | re.S).group(1).replace('\\\n', ' ')
+        for ldd, status, passes in (('libc.so.6 => /usr/lib/libc.so.6', 0, True),
+                                    ('libdrm.so.2 => not found', 0, False),
+                                    ('not a dynamic executable', 1, False)):
+            with self.subTest(ldd), tempfile.TemporaryDirectory() as directory:
+                binary = Path(directory, 'probe')
+                binary.write_text('')
+                binary.chmod(0o755)
+                script = (f'sha256sum() {{ :; }}; pacman() {{ :; }}; cat() {{ :; }}; '
+                          f"ldd() {{ echo '{ldd}'; return {status}; }}; "
+                          + check.replace('/usr/libexec/tuna-vm-protocol-probe', str(binary)))
+                done = subprocess.run(['sh', '-c', script], capture_output=True, text=True, timeout=30)
+                self.assertEqual(done.returncode == 0, passes, done.stderr)
 
 
 class X11Guest:

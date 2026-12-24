@@ -1953,6 +1953,18 @@ sys.exit(subprocess.run(["jq", "-r", query], input=json.dumps(page), text=True).
                     self.assertIn("marlin-vm", selected)
                     self.assertIn("arch-package", selected)
 
+    def test_the_protocol_probe_selects_its_installed_session_lane(self):
+        # V-PROTOCOL-CLIENTS runs protocol-probe in the marlin-vm integration
+        # leg; its nested gates keep every lane a compositor example selects.
+        probe = "crates/compositor/examples/protocol-probe.rs"
+        for run in range(len(m.ROTATION)):
+            with self.subTest(run=run):
+                selected = pr(probe, run=run, size=0)
+                self.assertLessEqual(set(pr("crates/compositor/examples/unlisted.rs", run=run, size=0)), set(selected))
+                self.assertLessEqual({"gtk-shell", "arch-package", "marlin-vm"}, set(selected))
+                self.assertIn("marlin-vm", pr("packaging/marlin/vm-lane/Containerfile.protocol-clients",
+                                              run=run, size=0))
+
     def test_night_light_geoclue_feed_selects_its_live_daemon_lane(self):
         # V-NIGHT-LIGHT-GEOCLUE (marlin-vm-autotz) alone runs a real GeoClue (#1204).
         for run in range(len(m.ROTATION)):
