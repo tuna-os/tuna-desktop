@@ -622,6 +622,28 @@ impl WorkspaceSlide {
         self.placement_over(workspace, f64::from(output_width + WORKSPACE_SPACING), now)
     }
 
+    /// Where each workspace's wallpaper starts on an output `output_width`
+    /// wide while the strip slides: each workspace carries its own, as in
+    /// GNOME 51 (`workspaceAnimation.js` `WorkspaceBackground`). `None` at
+    /// rest and in a crossfade, where the one wallpaper stays put.
+    pub fn pages_on(&self, output_width: i32, now: Duration) -> Option<Vec<i32>> {
+        if !self.running() || self.drawn() != Motion::Slide {
+            return None;
+        }
+        Some(
+            self.strip
+                .iter()
+                .filter_map(|w| self.placement_on(*w, output_width, now))
+                .map(|p| p.dx)
+                .collect(),
+        )
+    }
+
+    /// [`pages_on`](Self::pages_on) at the last stepped frame.
+    pub fn frame_pages_on(&self, output_width: i32) -> Option<Vec<i32>> {
+        self.pages_on(output_width, self.frame?)
+    }
+
     /// [`placement_on`](Self::placement_on) at the last stepped frame.
     pub fn frame_placement_on(&self, workspace: u32, output_width: i32) -> Option<Placement> {
         self.placement_on(workspace, output_width, self.frame?)
@@ -1102,6 +1124,23 @@ impl WorkspaceSlide {
     }
 }
 
+/// The `(x, width)` strips of an output that no workspace covers.
+pub fn gaps(output_width: i32, pages: &[i32]) -> Vec<(i32, i32)> {
+    let mut pages = pages.to_vec();
+    pages.sort_unstable();
+    let mut covered = 0;
+    let mut gaps = Vec::new();
+    // A last page just off the output closes the strip's far end.
+    for page in pages.into_iter().chain([output_width]) {
+        let end = page.min(output_width);
+        if end > covered {
+            gaps.push((covered, end - covered));
+        }
+        covered = covered.max(page + output_width);
+    }
+    gaps
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1151,6 +1190,34 @@ mod tests {
         slide.observe(1, &[0, 1, 2], 1280, reduced, false, ms(2000));
         assert_eq!(slide.record.as_ref().unwrap().duration_ms, 600.0);
         assert_eq!(slide.placement(1, ms(2100)).unwrap().dx, 0);
+    }
+
+    #[test]
+    fn the_gap_between_workspaces_follows_the_strip() {
+        let t0 = Duration::from_secs(10);
+        let full = MotionPolicy::default();
+        let mut slide = WorkspaceSlide::default();
+        slide.observe(0, &[0, 1], 1280, full, false, t0);
+        assert_eq!(slide.pages_on(1280, t0), None, "at rest");
+        slide.observe(1, &[0, 1], 1280, full, false, t0);
+        // At the start one wallpaper fills the output.
+        let pages = slide.pages_on(1280, t0).unwrap();
+        assert_eq!(pages, [0]);
+        assert_eq!(gaps(1280, &pages), []);
+        // (100 ms: no half pixel for the two offsets to round apart.)
+        let pages = slide.pages_on(1280, t0 + ms(100)).unwrap();
+        assert_eq!(pages.len(), 2);
+        assert_eq!(gaps(1280, &pages), [(1280 + pages[0], 100)]);
+        // Past either end of the strip the background shows, as in GNOME.
+        assert_eq!(gaps(1280, &[40]), [(0, 40)]);
+        assert_eq!(gaps(1280, &[-40]), [(1240, 40)]);
+        // Right to left the strip is mirrored, so is the gap.
+        assert_eq!(gaps(1280, &[276, -1104]), [(176, 100)]);
+        // A crossfade moves nothing.
+        let fade = policy(MotionLevel::FadeOnly, 1.0);
+        slide.observe(0, &[0, 1], 1280, fade, false, ms(20_000));
+        assert!(slide.running());
+        assert_eq!(slide.pages_on(1280, ms(20_100)), None);
     }
 
     #[test]
