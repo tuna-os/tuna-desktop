@@ -339,7 +339,8 @@ GitHub-hosted queues for the org held pull request checks 48 to 76 minutes
   package list or the bootstrap change and weekly; Renovate moves the pin.
   [scripts/ci-pac-bootstrap](../scripts/ci-pac-bootstrap) then installs only
   packages missing from the image (none, normally: no apt, no apt lock),
-  hands the checkout to `runner`, and installs rustup and a pinned
+  hands the checkout to `runner`, and installs rustup, the Rust
+  release `rust-toolchain.toml` pins and a pinned
   `sccache` on the cache volume.
   The script evaluates `if:` and `${{ }}` like the Actions runner and maps
   the actions `check` uses onto the cluster. The PVC `tuna-desktop-cache`

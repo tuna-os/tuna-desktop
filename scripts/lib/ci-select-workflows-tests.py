@@ -4,6 +4,7 @@ import importlib.machinery
 import importlib.util
 import json
 import os
+import re
 import subprocess
 import tempfile
 import unittest
@@ -84,6 +85,9 @@ class Selection(unittest.TestCase):
         self.assertIn("actions-security", m.select([".github/workflows/fuzz.yml"]))
         self.assertIn("fuzz", m.select([".github/workflows/fuzz.yml"]))
         self.assertIn("fuzz", m.select(["crates/ipp/src/lib.rs"]))
+
+    def test_a_rust_release_runs_the_workflows_that_build_with_it(self):
+        self.assertEqual(m.select(["rust-toolchain.toml"]), ["ratchet", "coverage", "visual-capture", "stress"])
 
     def test_the_selector_edit_runs_every_workflow(self):
         self.assertEqual(m.select(["scripts/ci-select-workflows"]), list(m.WORKFLOWS))
@@ -218,6 +222,32 @@ class WorkflowSync(unittest.TestCase):
                 for entry in entries:
                     self.assertIn(entry, deps)
         self.assertEqual(set(locked_workflows), expected_keys)
+
+
+class PinnedRust(unittest.TestCase):
+    """A change to rust-toolchain.toml runs every path-filtered workflow that
+    builds with the pinned release (#2859), on its own pull request and push."""
+
+    def test_every_path_filter_of_a_rust_build_lists_the_pin(self):
+        callers = {job["uses"].removeprefix("$/.github/workflows/"): name
+                   for name, job in load("ci.yml")["jobs"].items() if "uses" in job}
+        checked = set()
+        for path in sorted((ROOT / ".github/workflows").glob("*.yml")):
+            text = path.read_text()
+            # RUSTUP_TOOLCHAIN overrides the file (fuzz's dated nightly).
+            if "RUSTUP_TOOLCHAIN:" in text or not re.search(r"\bcargo (?:build|test|clippy|llvm-cov)\b", text):
+                continue
+            filters = {}
+            push = (triggers(yaml.safe_load(text)).get("push") or {})
+            if "paths" in push:
+                filters["push"] = push["paths"]
+            if m.WORKFLOWS.get(callers.get(path.name)):
+                filters["pull_request"] = m.WORKFLOWS[callers[path.name]]
+            for event, patterns in filters.items():
+                checked.add((path.name, event))
+                with self.subTest(workflow=path.name, event=event):
+                    self.assertTrue(m.matches("rust-toolchain.toml", patterns))
+        self.assertIn(("measured-coverage.yml", "push"), checked)
 
 
 class RunaSettings(unittest.TestCase):

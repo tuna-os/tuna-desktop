@@ -309,6 +309,15 @@ pub struct CursorImage {
 }
 
 impl CursorImage {
+    /// The physical size a sprite of `logical` size is drawn at, at
+    /// `drawn` physical pixels per logical one.
+    fn drawn_size((w, h): (f64, f64), drawn: f64) -> (i32, i32) {
+        (
+            (w * drawn).round().max(1.0) as i32,
+            (h * drawn).round().max(1.0) as i32,
+        )
+    }
+
     /// Logical size and hotspot when the theme size is `size`: the
     /// image scaled by `size / nominal` (Mutter's effective theme
     /// scale), so a 48px image loaded for scale 2 draws 24 logical.
@@ -734,7 +743,7 @@ impl CursorElements {
     }
 }
 
-/// The theme image an output at scale 1 shows, for its cursor plane.
+/// The theme image an output shows at its scale, for its cursor plane.
 #[cfg(feature = "drm")]
 #[derive(Clone, Copy)]
 pub struct PlaneImage<'a> {
@@ -988,20 +997,22 @@ impl Cursor {
         self.sprite(renderer, what, hotspot, scale, now).0
     }
 
-    /// The theme image `what` shows at scale 1, for the cursor plane
-    /// (#1931); `None` for a hidden pointer or a client's surface.
+    /// The theme image `what` shows on an output at `scale`, for the cursor
+    /// plane (#1931); `None` for a hidden pointer or a client's surface.
     #[cfg(feature = "drm")]
-    pub(crate) fn plane_image(&mut self, what: &Pointer) -> Option<PlaneImage<'_>> {
+    pub(crate) fn plane_image(&mut self, what: &Pointer, scale: f64) -> Option<PlaneImage<'_>> {
         let Pointer::Named(icon, _) = what else {
             return None;
         };
         let size = self.size;
-        let loaded = self.loaded(*icon, 1.0);
+        let loaded = self.loaded(*icon, scale);
         let image = &loaded.frames.first()?.image;
+        let drawn = CursorImage::drawn_size(image.logical(size).0, scale);
         Some(PlaneImage {
             image,
             frames: loaded.frames.len(),
-            unscaled: image.nominal == size,
+            unscaled: (i64::from(drawn.0), i64::from(drawn.1))
+                == (i64::from(image.width), i64::from(image.height)),
         })
     }
 
@@ -1063,10 +1074,7 @@ impl Cursor {
                 let drawn = scale * magnification;
                 let at: Point<f64, Physical> =
                     (hotspot.x - hx * drawn, hotspot.y - hy * drawn).into();
-                let physical = (
-                    (w * drawn).round().max(1.0) as i32,
-                    (h * drawn).round().max(1.0) as i32,
-                );
+                let physical = CursorImage::drawn_size((w, h), drawn);
                 let src = Rectangle::from_size(
                     (f64::from(frame.image.width), f64::from(frame.image.height)).into(),
                 );
@@ -2246,7 +2254,7 @@ mod tests {
         for size in [24, 48] {
             cursor.size = size;
             cursor.clear_cache();
-            let plane = cursor.plane_image(&arrow).unwrap();
+            let plane = cursor.plane_image(&arrow, 1.0).unwrap();
             assert_eq!((plane.frames, plane.unscaled), (1, true), "{size}");
             assert_eq!((plane.image.width, plane.image.height), (size, size));
             assert_eq!(
@@ -2259,12 +2267,25 @@ mod tests {
         // A size the theme lacks is drawn scaled, which no plane can do.
         cursor.size = 31;
         cursor.clear_cache();
-        assert!(!cursor.plane_image(&arrow).unwrap().unscaled);
+        assert!(!cursor.plane_image(&arrow, 1.0).unwrap().unscaled);
+        // At other output scales the image the sprite would draw counts:
+        // only one that needs no resampling is for the plane.
+        cursor.size = 24;
+        cursor.clear_cache();
+        let plane = cursor.plane_image(&arrow, 2.0).unwrap();
+        assert!(plane.unscaled, "48px drawn 48px");
+        assert_eq!((plane.image.width, plane.image.height), (48, 48));
+        assert_eq!(plane.image.hotspot, (12.0, 6.0));
+        for scale in [1.25, 1.5] {
+            // The 48px image would be drawn 30 or 36px: composited.
+            let plane = cursor.plane_image(&arrow, scale).unwrap();
+            assert!(!plane.unscaled, "{scale}");
+        }
         cursor.size = 24;
         cursor.clear_cache();
         let wait = Pointer::Named(CursorIcon::Wait, "client");
-        assert_eq!(cursor.plane_image(&wait).unwrap().frames, 2);
-        assert!(cursor.plane_image(&Pointer::Hidden).is_none());
+        assert_eq!(cursor.plane_image(&wait, 1.0).unwrap().frames, 2);
+        assert!(cursor.plane_image(&Pointer::Hidden, 1.0).is_none());
     }
 
     /// With the pointer on the cursor plane (#1931) its frame loses the

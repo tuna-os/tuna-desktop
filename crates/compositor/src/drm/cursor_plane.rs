@@ -12,9 +12,9 @@
 //! pointer for good is *armed* for the thread, which only moves it. Every
 //! way off the screen disarms it first.
 //!
-//! The plane shows only a still theme image at its own size on an upright
-//! output at scale 1 ([`placement`]); everything else keeps the composited
-//! cursor (`crate::cursor::draw`). The render loop decides per output and
+//! The plane shows only a still theme image at its own pixel size on an
+//! upright output of any scale ([`placement`]); everything else keeps the
+//! composited cursor (`crate::cursor::draw`). The render loop decides per output and
 //! frame ([`CursorPlane::present`]) and leaves the pointer sprite out of a
 //! frame whose pointer the plane shows. Going back to the composited cursor,
 //! the plane stays up until the frame with the sprite is on screen, so the
@@ -103,7 +103,8 @@ pub struct Candidate<'a> {
     pub over_output: bool,
     pub locked: bool,
     pub tablet_tool: bool,
-    /// The theme image at scale 1; `None` when hidden or a client surface.
+    /// The theme image at the output's scale; `None` when hidden or a client
+    /// surface.
     pub image: Option<PlaneImage<'a>>,
     /// Shake to find's magnification, 1 at rest.
     pub magnification: f64,
@@ -129,7 +130,10 @@ pub fn placement<'a>(c: &Candidate<'a>, size: (u32, u32)) -> Result<&'a CursorIm
         (c.magnifier, Fallback::Magnifier),
         (c.hdr, Fallback::Hdr),
         (c.tinted, Fallback::Tinted),
-        (c.scale != 1.0, Fallback::OutputScale),
+        (
+            !(c.scale.is_finite() && c.scale > 0.0),
+            Fallback::OutputScale,
+        ),
         (c.transform != 0, Fallback::Transform),
         (c.mirrored, Fallback::Mirrored),
     ];
@@ -334,7 +338,7 @@ impl<K: Kms> CursorPlane<K> {
             placement(candidate, self.kms.size())
         };
         let reason = match placed {
-            Ok(image) => match self.show(image, pointer, candidate.output) {
+            Ok(image) => match self.show(image, pointer, candidate.output, candidate.scale) {
                 Ok(()) => {
                     self.fallback = None;
                     self.retiring = false;
@@ -362,6 +366,7 @@ impl<K: Kms> CursorPlane<K> {
         image: &CursorImage,
         pointer: Point<f64, Logical>,
         output: Rectangle<i32, Logical>,
+        scale: f64,
     ) -> io::Result<()> {
         let new_image = self.image.as_ref().is_none_or(|(shown, _)| shown != image);
         let uploaded = new_image.then(|| self.kms.upload(image)).transpose()?;
@@ -372,6 +377,7 @@ impl<K: Kms> CursorPlane<K> {
         let show = Show {
             pointer,
             output,
+            scale,
             hotspot: image.hotspot,
             anew: !self.visible,
         };
@@ -867,6 +873,51 @@ mod tests {
     }
 
     #[test]
+    fn cursor_plane_is_placed_in_physical_pixels_at_every_output_scale() {
+        // Where it appears at (10, 20) on the output, where the input
+        // thread's 100,50 logical px take it, and where the right and
+        // bottom edges hold it. The hotspot is (4, 3) image pixels.
+        for (scale, shown, moved, edge) in [
+            (2.0, (16, 37), (216, 137), (1594, 1195)),
+            (1.5, (11, 27), (161, 102), (1195, 896)),
+            (1.25, (9, 22), (134, 85), (995, 746)),
+        ] {
+            let kms = Fake::default();
+            let output = Rectangle::new((800, 100).into(), OUTPUT.into());
+            let pointer = SharedPointer::new((810.0, 120.0).into(), vec![output]);
+            let mut plane = CursorPlane::new("Virtual-1", kms.clone(), &pointer);
+            let arrow = image(24, 24, 1);
+            let mut c = candidate(&arrow);
+            c.output = output;
+            c.scale = scale;
+            assert!(plane.present(&c, (810.0, 120.0).into(), true), "{scale}");
+            assert_eq!(
+                kms.take(),
+                [Call::Upload, Call::Move(shown), Call::Show((4, 3))],
+                "{scale}"
+            );
+            pointer.follow(&[relative(100.0, 50.0)]);
+            assert_eq!(kms.take(), [Call::Move(moved)], "{scale}: the thread");
+            plane.track(Some((810.0, 120.0).into()));
+            assert_eq!(kms.take(), [], "{scale}: the main loop is behind");
+            pointer.follow(&[relative(5000.0, 5000.0)]);
+            assert_eq!(kms.take(), [Call::Move(edge)], "{scale}: the edges");
+        }
+    }
+
+    #[test]
+    fn cursor_plane_is_placed_anew_when_the_output_scale_changes() {
+        let (kms, mut plane, arrow, pointer) = shared();
+        let mut c = candidate(&arrow);
+        c.scale = 2.0;
+        c.output = Rectangle::from_size((400, 300).into());
+        assert!(plane.present(&c, (100.0, 50.0).into(), true));
+        assert_eq!(kms.take(), [Call::Move((196, 97))]);
+        pointer.follow(&[relative(1.0, 1.0)]);
+        assert_eq!(kms.take(), [Call::Move((198, 99))]);
+    }
+
+    #[test]
     fn cursor_plane_is_off_unless_the_flag_is_exactly_one() {
         assert!(enabled(Some(OsStr::new("1"))));
         for value in [None, Some(""), Some("0"), Some("true"), Some("11")] {
@@ -879,7 +930,7 @@ mod tests {
         type Change = fn(&mut Candidate<'_>);
         let arrow = image(24, 24, 1);
         assert_eq!(placement(&candidate(&arrow), (64, 64)), Ok(&arrow));
-        let cases: [(Change, Fallback); 15] = [
+        let cases: [(Change, Fallback); 17] = [
             (|c| c.crtc_lit = false, Fallback::CrtcUnlit),
             (|c| c.over_output = false, Fallback::OffOutput),
             (|c| c.locked = true, Fallback::Locked),
@@ -890,8 +941,10 @@ mod tests {
             (|c| c.magnifier = true, Fallback::Magnifier),
             (|c| c.hdr = true, Fallback::Hdr),
             (|c| c.tinted = true, Fallback::Tinted),
-            (|c| c.scale = 1.25, Fallback::OutputScale),
-            (|c| c.scale = 2.0, Fallback::OutputScale),
+            (|c| c.scale = 0.0, Fallback::OutputScale),
+            (|c| c.scale = -1.0, Fallback::OutputScale),
+            (|c| c.scale = f64::NAN, Fallback::OutputScale),
+            (|c| c.scale = f64::INFINITY, Fallback::OutputScale),
             (|c| c.transform = 1, Fallback::Transform),
             (|c| c.mirrored = true, Fallback::Mirrored),
             (
@@ -903,6 +956,13 @@ mod tests {
             let mut c = candidate(&arrow);
             change(&mut c);
             assert_eq!(placement(&c, (64, 64)), Err(expected));
+        }
+        for scale in [1.25, 1.5, 2.0] {
+            let mut c = candidate(&arrow);
+            c.scale = scale;
+            assert_eq!(placement(&c, (64, 64)), Ok(&arrow), "{scale}");
+            c.image.as_mut().unwrap().unscaled = false;
+            assert_eq!(placement(&c, (64, 64)), Err(Fallback::ImageScaled));
         }
         let exact = image(64, 64, 1);
         assert_eq!(placement(&candidate(&exact), (64, 64)), Ok(&exact));

@@ -62,6 +62,19 @@
 //!   (switching first could make a second key); and `…Error.Failed` when
 //!   the current account's profile names the p2panda key (call
 //!   `SetPublished(false)` first) or cannot be read.
+//! - `SignAssistPairing(s role, ay invitation_id, ay host_endpoint,
+//!   ay helper_endpoint, ay handshake_hash, s peer_identity_key) ->
+//!   (ay signature)`: signs one pairing transcript of attended remote help
+//!   with the p2panda key (ADR 0023). It takes fields, never bytes to sign:
+//!   `role` is `host` or `helper`, the others are 16, 32, 32 and 64 bytes,
+//!   the two endpoint keys differ, and `peer_identity_key` is another
+//!   person's p2panda key in hex. Only the installed `tuna-assisted` may
+//!   call it: the sender must own `org.tunaos.Assist1` and run that
+//!   root-owned executable ([`crate::assist::CallerPolicy`]). Nothing is
+//!   installed there yet, so every caller is refused with
+//!   `…Error.AccessDenied`. Also fails with `…Error.NoAccount`,
+//!   `…Error.RestoreNeeded` or `…Error.Failed` (refused fields, or no bound
+//!   identity). Neither the fields nor the signature are logged.
 //! - `Changed(as user_ids)`: the Matrix IDs whose answers may have changed;
 //!   today the person's own (the old and the new one after a switch), when
 //!   the account, key, binding, backup, cross-signing or published state
@@ -79,10 +92,12 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use event_listener::Event;
 use futures_lite::{future, StreamExt as _};
 use zbus::fdo::{RequestNameFlags, RequestNameReply};
+use zbus::message::Header;
 use zbus::object_server::SignalEmitter;
 use zbus::Variant as Value;
 use zeroize::Zeroizing;
 
+use crate::assist::{CallerPolicy, Pairing};
 use crate::backup::{self, BackupError, Outcome};
 use crate::binding::{self, Binding};
 use crate::choice;
@@ -126,6 +141,23 @@ struct Bound {
 }
 
 impl Snapshot {
+    /// The bound identity, or the error a caller that needs it gets.
+    fn bound(self) -> Result<Bound, Error> {
+        match self {
+            Self::Bound(bound) => Ok(bound),
+            Self::NoAccount => Err(Error::NoAccount(
+                "No Matrix account in Online Accounts".into(),
+            )),
+            Self::RestoreNeeded(account) => Err(Error::RestoreNeeded(format!(
+                "{}'s p2panda identity is backed up in secret storage; \
+                 restore it with UseRecoveryKey",
+                account.user_id
+            ))),
+            Self::Failed(reason) => Err(Error::Failed(reason)),
+            Self::Starting => Err(Error::Failed("the service is starting".into())),
+        }
+    }
+
     fn user_id(&self) -> Option<&str> {
         match self {
             Self::Bound(bound) => Some(&bound.account.user_id),
@@ -184,6 +216,7 @@ enum Error {
     BadRecoveryKey(String),
     Conflict(String),
     Failed(String),
+    AccessDenied(String),
 }
 
 impl From<BackupError> for Error {
@@ -202,6 +235,10 @@ impl From<BackupError> for Error {
 
 /// A D-Bus request handed to the task that owns the state.
 enum Request {
+    SignAssistPairing {
+        pairing: Box<Pairing>,
+        reply: async_channel::Sender<Result<Vec<u8>, Error>>,
+    },
     UseRecoveryKey {
         recovery_key: Zeroizing<String>,
         reply: async_channel::Sender<Result<&'static str, Error>>,
@@ -230,6 +267,7 @@ enum Request {
 struct Identity1 {
     shared: Arc<Shared>,
     requests: async_channel::Sender<Request>,
+    callers: CallerPolicy,
 }
 
 impl Identity1 {
@@ -253,31 +291,20 @@ impl Identity1 {
 impl Identity1 {
     #[zbus(name = "WhoAmI")]
     async fn who_am_i(&self) -> Result<HashMap<&'static str, Value<'static>>, Error> {
-        match self.shared.settled().await {
-            Snapshot::Bound(bound) => Ok(HashMap::from([
-                ("user-id", Value::from(bound.account.user_id)),
-                ("device-id", Value::from(bound.account.device_id)),
-                ("homeserver-url", Value::from(bound.account.homeserver_url)),
-                ("p2panda-key", Value::from(bound.key_hex)),
-                ("binding", Value::from(bound.binding)),
-                ("device-signed", Value::from(bound.device_signed)),
-                ("device-key", Value::from(bound.device_key)),
-                ("cross-signed", Value::from(bound.cross_signed)),
-                ("backed-up", Value::from(bound.backed_up)),
-                ("published", Value::from(bound.published)),
-                ("credentials-valid", Value::from(bound.credentials_valid)),
-            ])),
-            Snapshot::NoAccount => Err(Error::NoAccount(
-                "No Matrix account in Online Accounts".into(),
-            )),
-            Snapshot::RestoreNeeded(account) => Err(Error::RestoreNeeded(format!(
-                "{}'s p2panda identity is backed up in secret storage; \
-                 restore it with UseRecoveryKey",
-                account.user_id
-            ))),
-            Snapshot::Failed(reason) => Err(Error::Failed(reason)),
-            Snapshot::Starting => unreachable!("settled() waits for the first snapshot"),
-        }
+        let bound = self.shared.settled().await.bound()?;
+        Ok(HashMap::from([
+            ("user-id", Value::from(bound.account.user_id)),
+            ("device-id", Value::from(bound.account.device_id)),
+            ("homeserver-url", Value::from(bound.account.homeserver_url)),
+            ("p2panda-key", Value::from(bound.key_hex)),
+            ("binding", Value::from(bound.binding)),
+            ("device-signed", Value::from(bound.device_signed)),
+            ("device-key", Value::from(bound.device_key)),
+            ("cross-signed", Value::from(bound.cross_signed)),
+            ("backed-up", Value::from(bound.backed_up)),
+            ("published", Value::from(bound.published)),
+            ("credentials-valid", Value::from(bound.credentials_valid)),
+        ]))
     }
 
     async fn use_recovery_key(&self, recovery_key: String) -> Result<String, Error> {
@@ -312,6 +339,38 @@ impl Identity1 {
 
     async fn resolve_user(&self, user_id: String) -> Result<(Vec<String>, bool), Error> {
         self.call_service(|reply| Request::ResolveUser { user_id, reply })
+            .await
+    }
+
+    #[allow(clippy::too_many_arguments)] // fixed D-Bus signature plus the caller check
+    async fn sign_assist_pairing(
+        &self,
+        role: String,
+        invitation_id: Vec<u8>,
+        host_endpoint: Vec<u8>,
+        helper_endpoint: Vec<u8>,
+        handshake_hash: Vec<u8>,
+        peer_identity_key: String,
+        #[zbus(header)] header: Header<'_>,
+        #[zbus(connection)] connection: &zbus::Connection,
+    ) -> Result<Vec<u8>, Error> {
+        // First, so that a refused caller learns nothing else.
+        if !self.callers.admits(connection, &header).await {
+            return Err(Error::AccessDenied(
+                "only the installed tuna-assisted may ask for a pairing signature".into(),
+            ));
+        }
+        let pairing = Pairing::parse(
+            &role,
+            &invitation_id,
+            &host_endpoint,
+            &helper_endpoint,
+            &handshake_hash,
+            &peer_identity_key,
+        )
+        .map_err(|reason| Error::Failed(reason.into()))?;
+        let pairing = Box::new(pairing);
+        self.call_service(|reply| Request::SignAssistPairing { pairing, reply })
             .await
     }
 
@@ -363,6 +422,7 @@ pub(crate) async fn serve(
     connection: zbus::Connection,
     store: impl SecretStore,
     api: impl MatrixApi,
+    callers: CallerPolicy,
 ) -> Result<(), ServeError> {
     let shared = Arc::new(Shared {
         snapshot: Mutex::new(Snapshot::Starting),
@@ -376,6 +436,7 @@ pub(crate) async fn serve(
             Identity1 {
                 shared: shared.clone(),
                 requests,
+                callers,
             },
         )
         .await?;
@@ -462,6 +523,11 @@ pub(crate) async fn serve(
             Wake::Request(Request::ResolveUser { user_id, reply }) => {
                 let result = service.resolve_user(&user_id).await;
                 let _ = reply.send(result).await;
+            }
+            Wake::Request(Request::SignAssistPairing { pairing, reply }) => {
+                let _ = reply
+                    .send(service.sign_assist_pairing(&pairing).await)
+                    .await;
             }
             Wake::Stop => return Ok(()),
         }
@@ -699,6 +765,19 @@ impl<S: SecretStore, A: MatrixApi> Service<'_, S, A> {
             }),
             retry,
         }
+    }
+
+    /// Signs `pairing` with the bound p2panda key.
+    async fn sign_assist_pairing(&self, pairing: &Pairing) -> Result<Vec<u8>, Error> {
+        let bound = self.shared.current().bound()?;
+        let identity = keystore::load(self.store)
+            .await
+            .map_err(|error| Error::Failed(format!("p2panda identity: {error}")))?
+            .filter(|identity| identity.public().to_hex() == bound.key_hex)
+            .ok_or_else(|| Error::Failed("the bound p2panda identity is not stored".into()))?;
+        pairing
+            .sign(&identity.signing)
+            .map_err(|reason| Error::Failed(reason.into()))
     }
 
     async fn active_session(&self) -> Result<(MatrixAccount, Session), Error> {
@@ -1212,7 +1291,8 @@ pub(crate) mod tests {
     ) -> std::thread::JoinHandle<()> {
         let connection = bus.connect();
         std::thread::spawn(move || {
-            let _ = zbus::block_on(serve(connection, store, api));
+            let callers = CallerPolicy::installed();
+            let _ = zbus::block_on(serve(connection, store, api, callers));
         })
     }
 
@@ -1471,7 +1551,12 @@ pub(crate) mod tests {
         // A second instance does not take over or make another key.
         let second = bus.connect();
         assert!(matches!(
-            zbus::block_on(serve(second, store.clone(), server.clone())),
+            zbus::block_on(serve(
+                second,
+                store.clone(),
+                server.clone(),
+                CallerPolicy::installed()
+            )),
             Err(ServeError::AlreadyRunning)
         ));
         assert_eq!(identities(&store), 1);
@@ -1574,6 +1659,56 @@ pub(crate) mod tests {
 
     fn machine(server: &MemoryHomeserver, device_id: &str) -> Machine {
         machine_for(server, ALICE, device_id)
+    }
+
+    #[test]
+    fn no_pairing_is_signed_while_the_key_awaits_a_restore_or_cannot_be_read() {
+        let server = MemoryHomeserver::default();
+        let setup = Session {
+            homeserver_url: String::new(),
+            user_id: ALICE.into(),
+            device_id: "ELEMENT".into(),
+            token: Zeroizing::new(String::new()),
+        };
+        let recovery = zbus::block_on(backup::set_up_secret_storage(&server, &setup)).unwrap();
+        let a = machine(&server, "TUNAA");
+        use_recovery_key(&a.client, &recovery).unwrap();
+        // The request the service task handles once the caller is admitted:
+        // the caller check is the contract tests'.
+        let sign = |store: &MemoryStore, snapshot: Snapshot| {
+            let shared = Shared {
+                snapshot: Mutex::new(snapshot),
+                ready: Event::new(),
+            };
+            let service = Service {
+                connection: &a.client,
+                store,
+                api: &server,
+                shared: &shared,
+                known_keys: Mutex::default(),
+            };
+            let peer = p2panda_core::SigningKey::generate()
+                .verifying_key()
+                .to_hex();
+            let pairing =
+                Pairing::parse("host", &[1; 16], &[2; 32], &[3; 32], &[4; 64], &peer).unwrap();
+            zbus::block_on(service.sign_assist_pairing(&pairing))
+        };
+        let account = MatrixAccount {
+            user_id: ALICE.into(),
+            path: zbus::OwnedObjectPath::try_from(ACCOUNT).unwrap(),
+            homeserver_url: String::new(),
+            device_id: "TUNAA".into(),
+            account_management_url: String::new(),
+        };
+        assert!(matches!(
+            sign(&a.store, Snapshot::RestoreNeeded(account)),
+            Err(Error::RestoreNeeded(_))
+        ));
+        assert!(matches!(
+            sign(&a.store, Snapshot::Failed("locked".into())),
+            Err(Error::Failed(_))
+        ));
     }
 
     #[test]

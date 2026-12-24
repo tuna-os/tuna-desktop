@@ -1,7 +1,7 @@
 """Host side of the marlin-vm app-integration boot (V-PICKER, V-INTROSPECT,
 V-XWAYLAND, V-X11-RESIZE/DIALOG/CLIPBOARD/CAPTURE, V-MULTI-OUTPUT, V-GLOBAL-SHORTCUTS, V-SWITCH-MONITOR,
 V-SCALE-MIXED, V-BACKGROUND-OUTPUTS, V-BACKGROUND-STOCK, V-PICKER-OUTPUTS, V-PICKER-FLATPAK, V-PICKER-TEARDOWN, V-CAPTURE-LOCK,
-V-REMOVABLE-MEDIA, V-MOUNT-HANDLER, V-IME, V-SHORTCUT-INHIBIT, V-VIEWPORTER,
+V-REMOTE-LOCK, V-REMOVABLE-MEDIA, V-MOUNT-HANDLER, V-IME, V-SHORTCUT-INHIBIT, V-VIEWPORTER,
 V-PROTOCOL-CLIENTS).
 
 Drives real QEMU input and display changes against the guest fixtures in
@@ -129,6 +129,20 @@ CAPTURE_CASES = ("granted", "lock-revokes", "stays-revoked", "asks-again")
 REVOKE_SECONDS, SILENT_SECONDS = 15, 2
 PORTAL_GONE = tuple("org.freedesktop.DBus.Error." + name for name in (
     "Disconnected", "NameHasNoOwner", "NoReply", "NoServer", "ServiceUnknown", "Timeout", "TimedOut"))
+
+# V-REMOTE-LOCK: the same four cases for a RemoteDesktop grant; the switch in
+# GNOME's consent dialog; the evdev keys the caller injects through Notify* and
+# through EIS, and the one the lane types itself; and the installed program
+# behind each identity.
+REMOTE_CASES = CAPTURE_CASES
+REMOTE_SWITCH = "Allow Remote Interaction"
+INJECTED_KEYS, REAL_KEY = (30, 48), ("c", 46)
+NOTIFY_CALLS = tuple(f"{method} {edge}" for method in ("NotifyKeyboardKeycode", "NotifyPointerButton")
+                     for edge in ("press", "release"))
+REMOTE_BINARIES = {
+    "frontend": ("/usr/lib/xdg-desktop-portal", "/usr/libexec/xdg-desktop-portal"),
+    "backend": ("/usr/lib/xdg-desktop-portal-gnome", "/usr/libexec/xdg-desktop-portal-gnome"),
+    "provider": ("/usr/bin/tuna-compositor",)}
 
 
 class AppError(RuntimeError):
@@ -598,8 +612,40 @@ def reopen_problems(answer):
     return []
 
 
+def remote_identity_problems(rows):
+    """The portal, its GNOME backend and the compositor that provides remote
+    input are each the session user's process of the installed executable."""
+    problems = []
+    for name, executables in REMOTE_BINARIES.items():
+        row = rows.get(name)
+        if not row:
+            problems.append(f"no {name} process")
+        elif (not row["uid"] or row["exe_uid"] != 0 or row["exe_mode"] & 0o022 or not row["package"]
+              or row["exe"] not in executables):
+            problems.append(f"the {name} is not the installed {executables[0]}: {row}")
+    return problems
+
+
+def route_problems(attempt, when):
+    """Both injection routes of a revoked RemoteDesktop session are dead: the
+    portal itself refused each Notify* call, the EIS client was disconnected
+    and the compositor closed its socket. A locked session hands the test
+    window no input, so this, unlike the window, shows a route left live."""
+    problems = []
+    live = [call for call in NOTIFY_CALLS
+            if not (error := attempt["notify"].get(call)) or not error.startswith("org.freedesktop.")
+            or error in PORTAL_GONE]
+    if live:
+        problems.append(f"the portal did not refuse {', '.join(live)} {when}: {attempt['notify']}")
+    if attempt["eis"] != "dead":
+        problems.append(f"the EIS client still sends {when}")
+    if attempt["fd"] != "hangup":
+        problems.append(f"the EIS socket is still open {when}")
+    return problems
+
+
 def capture_problems(cases):
-    """V-CAPTURE-LOCK's verdict: every case ran and passed."""
+    """V-CAPTURE-LOCK's and V-REMOTE-LOCK's verdict: every case ran and passed."""
     rows = {row["case"]: row for row in cases}
     problems = []
     for case in CAPTURE_CASES:
@@ -2125,17 +2171,21 @@ class Lane:
         """Locking the session ends a window cast the user already granted
         (GNOME's inhibit_remote_access, docs/remote-desktop.md), and it stays
         ended. A case a failure kept from running stays unmeasured."""
-        cases = [{"case": case, "result": "unmeasured", "reason": "never reached"} for case in CAPTURE_CASES]
+        return self.run_lock_cases("capture-lock", CAPTURE_CASES, (
+            self.capture_granted, self.capture_revoked, self.capture_stays_revoked, self.capture_asks_again))
+
+    def run_lock_cases(self, gate, names, steps):
+        """Run the cases of a lock-revocation gate in order, up to the first
+        that fails, then clean up and save `gate`.json."""
+        cases = [{"case": case, "result": "unmeasured", "reason": "never reached"} for case in names]
         evidence = {"cases": cases}
         shared = {"key": secrets.token_hex(8), "clients": [], "locked": False, "window": False}
-        steps = {"granted": self.capture_granted, "lock-revokes": self.capture_revoked,
-                 "stays-revoked": self.capture_stays_revoked, "asks-again": self.capture_asks_again}
         cleanup = []
         try:
-            for row in cases:
+            for row, step in zip(cases, steps):
                 detail = evidence[row["case"]] = {}
                 try:
-                    problems = steps[row["case"]](shared, detail)
+                    problems = step(shared, detail)
                 except (RuntimeError, KeyError, TypeError, ValueError, IndexError, OSError) as error:
                     problems = [str(error) if isinstance(error, AppError) else f"{type(error).__name__}: {error}"]
                 if not problems:
@@ -2145,13 +2195,13 @@ class Lane:
                 for later in cases[cases.index(row) + 1:]:
                     later["reason"] = f"not reached: {row['case']} failed"
                 try:
-                    self.frame(f"capture-lock-{row['case']}-failure.png")
+                    self.frame(f"{gate}-{row['case']}-failure.png")
                 except (RuntimeError, OSError) as failed:
                     evidence["frame_error"] = str(failed)
                 break
         finally:
             cleanup = evidence["cleanup"] = self.capture_cleanup(shared)
-            self.save("capture-lock.json", evidence)
+            self.save(f"{gate}.json", evidence)
         return capture_problems(cases) + cleanup
 
     def capture_cleanup(self, shared):
@@ -2297,6 +2347,156 @@ class Lane:
         self.pick_end(client, shared["clients"])
         if answer["response"] == 0 or answer["streams"]:
             return [f"Start answered {answer['response']} with streams {answer['streams']} after Escape"]
+        return []
+
+    # ---- V-REMOTE-LOCK --------------------------------------------------
+    def run_remote_lock(self):
+        """Locking the session ends a RemoteDesktop grant of keyboard and
+        pointer, and it stays ended. A grant is judged by what a test window
+        receives. A locked session hands that window nothing, so the end of a
+        grant is also judged by what each route answers (route_problems)."""
+        return self.run_lock_cases("remote-lock", REMOTE_CASES, (
+            self.remote_granted, self.remote_revoked, self.remote_stays_revoked, self.remote_asks_again))
+
+    def remote_window(self, shared):
+        """What the test window has received."""
+        client = self.app("app-scale-state", "wayland", shared["key"])["client"]
+        return {"clicks": client["clicks"], "keys": client["keys"]}
+
+    def remote_focus_click(self, shared):
+        """A real click that reaches the window, which focuses it."""
+        before = self.remote_window(shared)["clicks"]
+
+        def clicked():
+            self.capture_click(shared)
+            time.sleep(0.5)
+            return self.remote_window(shared)["clicks"] > before
+        wait_for(clicked, 10, "real input never reached the window")
+        return self.remote_window(shared)
+
+    def remote_untouched(self, shared, before, when):
+        """Nothing reaches the window over SILENT_SECONDS."""
+        start = time.monotonic()
+        while True:
+            now = self.remote_window(shared)
+            if now != before:
+                return [f"injected input reached the window {when}: {before} became {now}"]
+            if time.monotonic() - start >= SILENT_SECONDS:
+                return []
+            time.sleep(0.5)
+
+    def remote_request(self, shared, detail, name, act):
+        """One RemoteDesktop request; `act` answers its consent dialog."""
+        client = shared["client"] = secrets.token_hex(8)
+        shared["clients"].append(client)
+        self.app("app-screencast-remote", client)
+
+        def state():
+            value = detail["client"] = self.capture_state(shared)
+            return value
+
+        def dialog():
+            if state()["response"] is not None:
+                raise AppError(f"{name}: a new request was answered without a consent dialog")
+            return self.only_window(SHARE_APP)
+        wait_for(dialog, 40, f"{name}: the GNOME consent dialog never mapped")
+        self.focus_dialog(SHARE_APP, "the GNOME consent dialog")
+        wait_for(lambda: any(n["name"] == REMOTE_SWITCH for n in self.share_tree()), 20,
+                 f"{name}: the dialog offers no {REMOTE_SWITCH!r}")
+        self.frame(f"remote-lock-{name}.png")
+        act()
+        detail["answer"] = wait_for(lambda: (lambda value: value if value["response"] is not None else None)(state()),
+                                    30, f"{name}: Start was never answered")
+        return detail["answer"]
+
+    def remote_allow(self):
+        """Switch remote interaction on and Share, with real keys."""
+        self.share_focus(REMOTE_SWITCH)
+        self.qmp.keys("spc")
+        wait_for(lambda: any(n["name"] == REMOTE_SWITCH and n.get("checked") for n in self.share_tree()), 10,
+                 f"{REMOTE_SWITCH!r} never switched on")
+        self.share_focus("Share")
+        self.qmp.keys("ret")
+
+    def remote_granted(self, shared, detail):
+        rows = detail["identity"] = self.app("app-screencast-identity")
+        problems = remote_identity_problems(rows)
+        if problems:
+            return problems
+        shared["window"] = True
+        window = self.app("app-scale-start", "wayland", shared["key"])["window"]["id"]
+        shared["rect"] = detail["rect"] = self.pick_windows(window)["ordinary"]
+        answer = self.remote_request(shared, detail, "granted", self.remote_allow)
+        if answer["response"] != 0 or answer["devices"] != 3:
+            return [f"Start answered {answer['response']} with devices {answer['devices']}, not 0 with 3"]
+        wait_for(lambda: self.capture_state(shared)["eis"] == "resumed", 20, "the caller's EIS devices never resumed")
+        before = detail["before"] = self.remote_focus_click(shared)
+        detail["attempt"] = self.app("app-screencast-inject", shared["client"])
+
+        def delivered():
+            now = detail["after"] = self.remote_window(shared)
+            return (now["clicks"] >= before["clicks"] + 2
+                    and set(INJECTED_KEYS) <= set(now["keys"][len(before["keys"]):]))
+        try:
+            wait_for(delivered, 10, "")
+        except AppError:
+            return [f"Notify and EIS input did not reach the window: {before} became {detail['after']} "
+                    f"({detail['attempt']})"]
+        state = self.capture_state(shared)
+        if state["closed_at"] is not None or state["eis_disconnected_at"] is not None:
+            return ["the unlocked grant was already ended"]
+        return []
+
+    def remote_revoked(self, shared, detail):
+        # Both on the guest's clock, from just before the lock was asked for.
+        asked = self.capture_state(shared)["now"]
+        shared["locked"] = True
+        self.app("lock-session")
+        wait_for(lambda: self.app("app-scene").get("locked") is True, 15, "session never locked")
+        ends = {"closed_at": ("closed_after", "portal Closed"),
+                "eis_disconnected_at": ("eis_disconnected_after", "EIS disconnect")}
+        deadline = time.monotonic() + REVOKE_SECONDS
+        while True:
+            state = detail["after"] = self.capture_state(shared)
+            for seen, (after, _) in ends.items():
+                if state[seen] is not None:
+                    detail[after] = round(state[seen] - asked, 3)
+            missing = [name for after, name in ends.values() if after not in detail]
+            if not missing or time.monotonic() >= deadline:
+                break
+            time.sleep(0.2)
+        if missing:
+            return [f"the caller got no {' or '.join(missing)} {REVOKE_SECONDS} s after the lock"]
+        detail["attempt"] = self.app("app-screencast-inject", shared["client"])
+        problems = route_problems(detail["attempt"], "while the session was locked")
+        if self.app("app-scene").get("locked") is not True:
+            problems.append("the session was not locked throughout")
+        return problems
+
+    def remote_stays_revoked(self, shared, detail):
+        self.capture_unlock(shared)
+        before = detail["before"] = self.remote_focus_click(shared)
+        detail["attempt"] = self.app("app-screencast-inject", shared["client"])
+        problems = (route_problems(detail["attempt"], "after the unlock")
+                    + self.remote_untouched(shared, before, "after the unlock"))
+        if problems:
+            return problems
+        # The window still takes keys, so the silence above means something.
+        key, code = REAL_KEY
+        self.qmp.keys(key)
+        try:
+            wait_for(lambda: code in self.remote_window(shared)["keys"][len(before["keys"]):], 10, "")
+        except AppError:
+            return ["a real key never reached the window after the unlock"]
+        return []
+
+    def remote_asks_again(self, shared, detail):
+        for client in list(shared["clients"]):
+            self.pick_end(client, shared["clients"])
+        answer = self.remote_request(shared, detail, "asks-again", lambda: self.qmp.keys("esc"))
+        self.pick_end(shared["client"], shared["clients"])
+        if answer["response"] == 0 or answer["devices"]:
+            return [f"Start answered {answer['response']} with devices {answer['devices']} after Escape"]
         return []
 
     # ---- a portal service's own dialog ----------------------------------
@@ -3889,7 +4089,8 @@ X11_APP_GATES = {
 }
 GATES = ("V-XWAYLAND", *X11_APP_GATES, "V-PICKER", "V-PICKER-LOCKED", "V-INTROSPECT-SCREEN", "V-MULTI-OUTPUT",
          "V-INTROSPECT-SANDBOX", "V-INTROSPECT-TRANSIENT", "V-INTROSPECT-PICK", "V-INTROSPECT-X11",
-         "V-SERVICE-BOUNDARY", "V-PICKER-FLATPAK", "V-PICKER-TEARDOWN", "V-CAPTURE-LOCK", "V-GLOBAL-SHORTCUTS",
+         "V-SERVICE-BOUNDARY", "V-PICKER-FLATPAK", "V-PICKER-TEARDOWN", "V-CAPTURE-LOCK", "V-REMOTE-LOCK",
+         "V-GLOBAL-SHORTCUTS",
          "V-SWITCH-MONITOR", "V-SCALE-MIXED", "V-BACKGROUND-OUTPUTS", "V-BACKGROUND-STOCK",
          "V-PICKER-OUTPUTS", "V-REMOVABLE-MEDIA", "V-MOUNT-HANDLER", "V-IME", "V-SHORTCUT-INHIBIT", "V-VIEWPORTER",
          "V-PROTOCOL-CLIENTS")
@@ -4107,6 +4308,15 @@ def run(qmp, connect, out, record, display_bus):
                "closes the caller's portal session and removes its PipeWire node, and no frame arrives while locked; "
                "after unlock-session neither node nor frames return, the old session opens no PipeWire remote and a new "
                "request shows the share dialog again (app-integration/capture-lock.json)")
+        remote = lane.run_remote_lock()
+        record("V-REMOTE-LOCK", not remote,
+               "; ".join(remote)[:900] if remote else
+               "a RemoteDesktop grant of keyboard and pointer, given with real keys in the GNOME consent dialog, "
+               "reaches a test window through Notify* and EIS; loginctl lock-session ends it (portal Closed and EIS "
+               "disconnect), and while locked and after unlock-session the portal refuses every Notify* call and the "
+               "EIS socket is hung up; after the unlock neither route reaches the window, while real input does; a "
+               "new request shows the dialog again and Escape grants nothing "
+               "(app-integration/remote-lock.json)")
         shortcuts = lane.run_shortcuts()
         record("V-GLOBAL-SHORTCUTS", not shortcuts,
                "; ".join(shortcuts)[:900] if shortcuts else
