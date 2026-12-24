@@ -5,7 +5,7 @@ use std::sync::Arc;
 
 use adw::shell;
 use gio::prelude::*;
-use rune::{El, Tx, col};
+use rune::{El, LiveRegion, Tx, col};
 
 use crate::core::has;
 use crate::panel::MenuState;
@@ -59,6 +59,16 @@ impl Tiles {
         if let Some(layout) = self.after(id, way) {
             self.layout = layout;
         }
+    }
+
+    /// Which toggle of its group it is, and how many there are.
+    fn place(&self, id: &str) -> Option<(usize, usize)> {
+        let category = |id: &str| ALL.iter().find(|t| t.id == id).map(|t| t.category);
+        let order = rules::quick_settings_order(&ids(), &self.layout, &[]);
+        let group = order.iter().filter(|other| category(other) == category(id));
+        let group: Vec<_> = group.collect();
+        let at = group.iter().position(|other| *other == id)?;
+        Some((at + 1, group.len()))
     }
 
     pub fn write(&self, settings: &gio::Settings) -> Result<(), glib::BoolError> {
@@ -190,6 +200,9 @@ pub fn editor(s: &Session) -> El {
                     change(m, Cmd::MoveTile(id, way), |t| t.shift(id, way));
                     // It keeps the keyboard, so it stays in view.
                     tx.scroll_into_view(key.clone());
+                    if let Some((at, of)) = m.session.tiles.place(id) {
+                        tx.announce(format!("{title}, {at} of {of}"), LiveRegion::Polite);
+                    }
                 }
             })
         };
@@ -263,6 +276,8 @@ mod tests {
         assert_eq!(tiles.hidden, ["extension:a:b"]);
         tiles.shift("wifi", QsMove::Up);
         assert_eq!(tiles.layout[..3], ["extension:a:b", "wifi", "wired"]);
+        assert_eq!(tiles.place("wifi"), Some((1, 5)));
+        assert_eq!(tiles.place("wired"), Some((2, 5)));
         let same = tiles.clone();
         tiles.shift("wifi", QsMove::Up);
         assert_eq!(tiles, same, "it is the first of its group");
@@ -295,7 +310,10 @@ mod tests {
         assert_eq!(menu.click("show-wifi"), shows);
         assert_eq!(menu.click("up-wifi"), [], "it is the first already");
         let moves = [Cmd::MoveTile("wifi", QsMove::Down)];
+        menu.runtime.take_announcements();
         assert_eq!(menu.click("down-wifi"), moves);
+        let said = menu.runtime.take_announcements();
+        assert_eq!(said[0].0, format!("{}, 2 of 5", title("wifi")));
         let back = [Cmd::MoveTile("wifi", QsMove::Up)];
         assert_eq!(menu.click("up-wifi"), back);
         menu.click(EDIT);

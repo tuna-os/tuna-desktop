@@ -1131,11 +1131,19 @@ fn calendar(m: &MenuState) -> El {
     };
 
     let page = dates.month_page(month);
+    let (names, weeks) = (dates.weekdays(), dates.weeks(&page));
+    // The numbers of weeks can't get the keyboard, so their days say them.
+    let label = |at: usize, day: Date| {
+        let day = format!("{}, {}", dates.weekday(day), dates.day(day));
+        let week = weeks.get(at / 7);
+        week.map_or_else(|| day.clone(), |(_, week)| format!("{day}, {week}"))
+    };
     let days: Vec<Day> = page
         .iter()
-        .map(|day| Day {
+        .enumerate()
+        .map(|(at, day)| Day {
             number: day.day() as u8,
-            label: format!("{}, {}", dates.weekday(*day), dates.day(*day)),
+            label: label(at, *day),
             today: *day == today,
             weekend: logic::is_weekend(*day),
             other_month: day.month() != month.month(),
@@ -1160,7 +1168,6 @@ fn calendar(m: &MenuState) -> El {
     };
     let accent = hex(m.session.accent);
     let title = dates.month(month, today);
-    let (names, weeks) = (dates.weekdays(), dates.weeks(&page));
     let page = shell::calendar(&title, names, &days, &weeks, accent, pagers, press);
 
     let cards = displays::cards(m, shown, today);

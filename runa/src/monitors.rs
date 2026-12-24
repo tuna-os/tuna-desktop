@@ -14,7 +14,7 @@ use crate::input_views::{self, Chooser};
 use crate::monitor_switch_rules::{self as rules, Item};
 use crate::picking::Picking;
 use crate::session::{Cmd, Session};
-use crate::words::{tr, tr_or};
+use crate::words::tr;
 
 /// The namespace the GTK shell gives it too.
 pub const NAMESPACE: &str = "tuna-monitor-switch";
@@ -138,7 +138,6 @@ pub fn view(c: &Chooser, cx: &mut Cx<Chooser>) -> El {
     let card = shell::switcher()
         .key("monitors")
         .role("listbox")
-        .label(tr_or("Switch monitor", "Switch Monitor"))
         .hit()
         .child(row().gap(shell::SWITCHER_GAP).children(cells));
     row()
