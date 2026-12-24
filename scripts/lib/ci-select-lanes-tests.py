@@ -170,6 +170,12 @@ class Selection(unittest.TestCase):
             self.assertEqual(pr("tests/gnome-reference/swipe-motion-reference.json", run=run),
                              ["desktop-proofs", "gtk-shell"])
 
+    def test_the_measured_desktop_motion_reference_runs_what_reads_it(self):
+        # The distiller's lane, and G-SCREENSHOT-FLASH-CLOCK's opacities.
+        for run in (0, 4):
+            self.assertEqual(pr("tests/gnome-reference/desktop-motion-reference.json", run=run),
+                             ["desktop-proofs", "gtk-shell"])
+
     def test_shared_inputs_run_every_lane(self):
         for path in (".github/workflows/ci.yml", "Cargo.lock", "Cargo.toml",
                      "third-party/smithay/src/lib.rs", "scripts/ci-prepare-artifacts",
@@ -426,6 +432,7 @@ class Selection(unittest.TestCase):
                              ["desktop-proofs", "gtk-shell", "arch-package", "marlin-vm"])
         self.assertEqual(pr("scripts/lib/vm_retention.py"), ["arch-package", "marlin-vm"])
         self.assertEqual(pr("scripts/lib/vm_datetime_persist.py"), ["arch-package", "marlin-vm"])
+        self.assertEqual(pr("scripts/lib/vm_focus_persist.py"), ["arch-package", "marlin-vm"])
         self.assertEqual(pr("packaging/marlin/vm-lane/tuna-vm-retention-tick.c"),
                          ["arch-package", "marlin-image", "marlin-vm"])
         # The nested GTK gates (G-*) live in the GTK shell proof; journey
@@ -517,7 +524,7 @@ class Selection(unittest.TestCase):
                          ["arch-package", "marlin-image", "marlin-vm"])
         self.assertEqual(pr("scripts/lib/tuna-tray-item-stub.py"),
                          ["journey", "gtk-shell", "arch-package", "marlin-vm"])
-        # G-FOCUS-*'s targeting is also V-FOCUS-MODES' and V-FOCUS-CLICK's.
+        # G-FOCUS-*'s targeting is also that of the V-FOCUS-* gates.
         self.assertEqual(pr("scripts/lib/tuna-focus-points.py"),
                          ["journey", "gtk-shell", "arch-package", "marlin-vm"])
         # The goldens the nested gtk-shell proof checks are the installed V-A11Y-TREE's

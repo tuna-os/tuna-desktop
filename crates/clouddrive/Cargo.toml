@@ -8,6 +8,7 @@ description = "org.tuna.CloudDrive: the cloud drive contract and sync core, with
 [dependencies]
 base64 = "0.23"
 blocking = "1"
+futures-lite = "2"
 percent-encoding = "2"
 roxmltree = "0.21"
 rustix.workspace = true
@@ -23,5 +24,4 @@ zbus.workspace = true
 zeroize = "1"
 
 [dev-dependencies]
-futures-lite = "2"
 tempfile = "3"
