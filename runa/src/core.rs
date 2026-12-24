@@ -337,6 +337,8 @@ fn run(
         }
     });
     watch_input_settings(&core);
+    crate::magnifier_sync::start_sync();
+    crate::magnifier_sync::start_zoom_requests();
     crate::background::watch();
     start_programs(&core);
     watch_control(&core);
@@ -1825,6 +1827,7 @@ fn try_press(core: &Shared, does: Does) -> Result<(), ControlError> {
             c.services.iter().for_each(|s| s.toggle_microphone());
         }
         Does::Accessibility(key) => shortcuts::flip(key),
+        Does::Zoom(closer) => crate::magnifier_sync::zoom(closer),
         does => {
             let focused = c.session.windows.iter().find(|w| w.focused).map(|w| w.id);
             let Some(control) = c.control.as_mut() else {

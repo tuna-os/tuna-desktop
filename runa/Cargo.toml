@@ -26,6 +26,7 @@ tuna-auth-prompt = { path = "../crates/auth-prompt" }
 tuna-backlight = { path = "../crates/backlight" }
 tuna-background = { path = "../crates/background" }
 tuna-ibus = { path = "../crates/ibus" }
+tuna-magnifier = { path = "../crates/magnifier", features = ["gio"] }
 tuna-output = { path = "../crates/output" }
 tuna-osk = { path = "../crates/osk", default-features = false }
 tuna-shell-host = { path = "../crates/shell-host" }

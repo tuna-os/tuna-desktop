@@ -17,7 +17,7 @@ shortcuts. "Missing" is against `tuna-shell-gtk`.
 | Workspace popup, on-screen display | Both; levels over 100 %, labels; numbers on the monitors for Settings | The display on one given monitor |
 | Window menu | All of its rows | |
 | Dialogs | Log out, restart and power off, Run a Command with Tab completion, each window that doesn't answer, keep display changes, which audio device was plugged in | |
-| Shortcuts | GNOME's for windows, workspaces, the overview, volume, brightness (of all monitors or the one with the pointer), switching monitors (Super+P) and screenshots; those of other programs; the list of all of them (Super+?) | A choice of parts with Ctrl+Alt+Tab, magnifier zoom, the coding agent |
+| Shortcuts | GNOME's for windows, workspaces, the overview, volume, brightness (of all monitors or the one with the pointer), switching monitors (Super+P) and screenshots; the magnifier and its zoom; those of other programs; the list of all of them (Super+?) | A choice of parts with Ctrl+Alt+Tab, the coding agent |
 | Screenshots | An area, a monitor or a window, with GNOME's keys; the whole screen or the focused window at once; only to the clipboard where saving is forbidden | [Recording](#screenshots), Open in Gradia; the pointer in a picture, as in the GTK shell |
 | Input source switcher | Super+Space and Shift+Super+Space, with each source's short name | |
 | Input methods | IBus engines as sources, candidates with paging, at the text cursor | Engine settings |
@@ -77,6 +77,14 @@ Runa takes the language, first weekday and date formats of the user's locale (`r
 and its words from GNOME Shell's translations, as the GTK shell does: a text goes through `tr`, `ntr`
 or `ptr` of `runa/src/words.rs`. The clock, calendar, notifications and banners do. The other
 surfaces are still in English.
+
+## Settings the compositor carries out
+
+Runa only passes these on, and `runa/effects` checks in a session that they arrive:
+
+| Setting | How |
+|---|---|
+| The screen magnifier, with scrolling to zoom | The GTK shell's `magnifier_sync.rs`, through a file in `$XDG_RUNTIME_DIR` |
 
 ## Services for other programs
 

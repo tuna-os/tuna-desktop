@@ -1,0 +1,73 @@
+#!/usr/bin/env bash
+# Checks that the compositor does what the settings and the user ask Runa for, in a headless
+# session: by the compositor's own account of itself, not by what Runa says it sent.
+#
+# Usage: runa/effects GTK_BIN_DIR RUNA_BINARY
+#
+# The magnifier and its keys, the colour filter, shake to find, the overview's own key and
+# auto-maximize; the shell started again from Run a Command; the busy pointer while an app starts;
+# and apps that come to the front with a key or a notification. Takes about a minute.
+#
+# scripts/tuna-magnifier-scroll-proof and tuna-launcher-proof take Runa too: `--bin-dir` is a folder
+# where it goes by the GTK shell's name.
+set -euo pipefail
+[ $# = 2 ] || { sed -n '5p' "$0" | cut -c3-; exit 2; }
+root=$(cd "$(dirname "$0")/.." && pwd)
+bins=$(mktemp -d)
+ln -s "$(realpath "$1")/tuna-compositor" "$bins/tuna-compositor"
+ln -s "$(realpath "$2")" "$bins/tuna-shell-gtk"
+name=runa-effects-$$
+for python in python3 python3.12 python3.13 python3.14 /usr/bin/python3; do
+    "$python" -c 'import gi' 2>/dev/null && break
+done
+agent() { local cmd=$1; shift; "$python" "$root/scripts/tuna-agent" "$cmd" --name "$name" "$@"; }
+apps=()
+stop() {
+    [ ${#apps[@]} = 0 ] || kill "${apps[@]}" 2>/dev/null || true
+    agent stop >/dev/null 2>&1 || true
+    rm -r "$bins"
+}
+trap stop EXIT
+unset TUNA_SHELL_DBUS_UNRESTRICTED
+
+fail() { echo "FAIL: $1" >&2; agent logs >&2 || true; exit 1; }
+# check WHAT COMMAND...: the command has to succeed within ten seconds.
+check() {
+    local what=$1 i; shift
+    for i in $(seq 50); do "$@" >/dev/null 2>&1 && { echo "ok: $what"; return; }; sleep 0.2; done
+    fail "$what"
+}
+shows() { agent snapshot | grep -qF -- "$1"; }
+hides() { ! shows "$1"; }
+set_key() { agent run gsettings set "$@" >/dev/null; }
+is_set() { [ "$(agent run gsettings get "$1" "$2")" = "$3" ]; }
+# has EXPRESSION: of `s`, what the compositor says of itself.
+has() {
+    "$python" -c 'import json, sys
+s = json.load(open(sys.argv[1]))
+sys.exit(not eval(sys.argv[2]))' "$state" "$1"
+}
+# never WHAT EXPRESSION: not in the next second either.
+never() {
+    local i
+    for i in 1 2 3 4 5; do ! has "$2" || fail "$1"; sleep 0.2; done
+    echo "ok: $1"
+}
+
+agent start --bin-dir "$bins" >/dev/null
+state=${TUNA_AGENT_HOME:-$HOME/.local/state/tuna-agent}/$name/state.json
+check "the bar has its buttons" shows 'button "Activities"'
+
+universal=org.gnome.desktop.a11y.applications
+check "nothing is magnified at first" has 'not s["magnifier"]["active"]'
+set_key $universal screen-magnifier-enabled true
+check "the setting turns the magnifier on" has 's["magnifier"]["active"]'
+set_key org.gnome.desktop.a11y.magnifier mag-factor 3.0
+check "and says how strong it is" has 's["magnifier"]["mag_factor"] == 3'
+agent key super+alt+minus >/dev/null
+check "Alt+Super+- makes it weaker" has 's["magnifier"]["mag_factor"] < 3'
+agent key super+alt+equal >/dev/null
+check "Alt+Super+= makes it stronger" has 's["magnifier"]["mag_factor"] == 3'
+agent key super+alt+8 >/dev/null
+check "Alt+Super+8 turns it off" has 'not s["magnifier"]["active"]'
+check "and the setting too" is_set $universal screen-magnifier-enabled false

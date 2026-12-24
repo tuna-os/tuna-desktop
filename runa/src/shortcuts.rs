@@ -47,6 +47,8 @@ pub enum Does {
     MuteMicrophone,
     /// Turns a setting of the accessibility schema on or off.
     Accessibility(&'static str),
+    /// The magnifier one step closer, or back.
+    Zoom(bool),
     RotateMonitor,
     PowerOffMonitors,
     ScreenshotWindow,
@@ -105,6 +107,7 @@ fn does(action: Action) -> Option<Does> {
         Action::BrightnessCycleMonitor => Does::Brightness(Step::Cycle, true),
         Action::SwitchMonitor => Does::SwitchMonitor { mods: 0 },
         Action::ToggleMagnifier => Does::Accessibility("screen-magnifier-enabled"),
+        Action::MagnifierZoom { zoom_in } => Does::Zoom(zoom_in),
         Action::ToggleScreenReader => Does::Accessibility("screen-reader-enabled"),
         Action::WindowMenu => Does::Window(W::ShowMenu),
         Action::ToggleMaximized => Does::Window(W::ToggleMaximize),
@@ -261,6 +264,16 @@ mod tests {
             key("XF86AudioRaiseVolume"),
             Some(Does::Volume(Some(louder), false))
         );
+    }
+
+    #[test]
+    fn the_magnifier_has_its_keys() {
+        let switch = Does::Accessibility("screen-magnifier-enabled");
+        assert_eq!(does(Action::ToggleMagnifier), Some(switch));
+        for zoom_in in [true, false] {
+            let zoom = does(Action::MagnifierZoom { zoom_in });
+            assert_eq!(zoom, Some(Does::Zoom(zoom_in)));
+        }
     }
 
     #[test]

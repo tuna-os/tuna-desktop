@@ -39,6 +39,7 @@ mod shared {
     pub mod layout_mode;
     pub mod location;
     pub mod logic;
+    pub mod magnifier_sync;
     pub mod monitor_switch_rules;
     pub mod mpris;
     pub mod network_agent;
@@ -102,7 +103,7 @@ use shared::{
     app_favorites, app_integration, audio_devices, audio_selection_service, audio_state, battery,
     brightness, brightness_service, bus_names, caffeine, compass_windows, consent, events, folders,
     i18n, ibus_daemon, ibus_lookup, input_source_policy, introspect_forward, kbd_backlight,
-    keybindings, keyring_exchange, keyring_prompter, layout_mode, location, logic,
+    keybindings, keyring_exchange, keyring_prompter, layout_mode, location, logic, magnifier_sync,
     monitor_switch_rules, mpris, network_agent, network_secrets, polkit, printers, privacy,
     providers, remote_access_rules, rfkill, run_completion, screenshot_rules, screenshot_screens,
     screenshot_selection, shell_callers, shell_dbus, shortcut_consent, shortcuts_overlay,
