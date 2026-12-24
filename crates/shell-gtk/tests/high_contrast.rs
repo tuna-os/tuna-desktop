@@ -177,6 +177,15 @@ fn high_contrast_restyles_shell_surfaces_and_back() {
     ));
     let a11y = fixture.settings("org.gnome.desktop.a11y.interface");
     high_contrast::install(&display, Some(a11y.clone()));
+    // The accent is the host's setting (Ubuntu's is orange), and the focus
+    // rings and fills are checked by colour: pin it.
+    let pinned = gtk::CssProvider::new();
+    pinned.load_from_string("@define-color accent_bg_color #3584e4;");
+    gtk::style_context_add_provider_for_display(
+        &display,
+        &pinned,
+        gtk::STYLE_PROVIDER_PRIORITY_USER,
+    );
 
     let open = button(&["panel-button"], true);
     let toggle = button(&["qs-toggle"], false);
