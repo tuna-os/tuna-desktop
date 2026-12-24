@@ -107,6 +107,7 @@ gtk-shell	assertions.txt	G-FOCUS-RAISE-ON-CLICK
 gtk-shell	assertions.txt	G-FOCUS-RING
 gtk-shell	assertions.txt	G-FOCUS-RING-TIMEOUT
 gtk-shell	assertions.txt	G-FOCUS-SLOPPY
+gtk-shell	assertions.txt	G-FOCUS-STICKY
 gtk-shell	assertions.txt	G-FOLDER-DND
 gtk-shell	assertions.txt	G-FOLDER-ZOOM
 gtk-shell	assertions.txt	G-GL-WINDOW
@@ -438,6 +439,7 @@ gtk-shell	assertions.txt	G-WINDOW-SWITCHER
 gtk-shell	assertions.txt	G-WINDOWS
 gtk-shell	assertions.txt	G-WM-KEYS
 gtk-shell	assertions.txt	G-WM-KEYS-NUMBERED
+gtk-shell	assertions.txt	G-WM-KEYS-NUMBERED-ALL
 gtk-shell	assertions.txt	G-WM-KEYS-PARITY
 gtk-shell	assertions.txt	G-WM-REBIND
 gtk-shell	assertions.txt	G-WORKSPACE-SLIDE
@@ -1055,6 +1057,7 @@ tuna-deb-installed-proof	controls/assertions.txt	G-FOCUS-RAISE-ON-CLICK
 tuna-deb-installed-proof	controls/assertions.txt	G-FOCUS-RING
 tuna-deb-installed-proof	controls/assertions.txt	G-FOCUS-RING-TIMEOUT
 tuna-deb-installed-proof	controls/assertions.txt	G-FOCUS-SLOPPY
+tuna-deb-installed-proof	controls/assertions.txt	G-FOCUS-STICKY
 tuna-deb-installed-proof	controls/assertions.txt	G-FOLDER-DND
 tuna-deb-installed-proof	controls/assertions.txt	G-FOLDER-ZOOM
 tuna-deb-installed-proof	controls/assertions.txt	G-GL-WINDOW
@@ -1383,6 +1386,7 @@ tuna-deb-installed-proof	controls/assertions.txt	G-WINDOW-SWITCHER
 tuna-deb-installed-proof	controls/assertions.txt	G-WINDOWS
 tuna-deb-installed-proof	controls/assertions.txt	G-WM-KEYS
 tuna-deb-installed-proof	controls/assertions.txt	G-WM-KEYS-NUMBERED
+tuna-deb-installed-proof	controls/assertions.txt	G-WM-KEYS-NUMBERED-ALL
 tuna-deb-installed-proof	controls/assertions.txt	G-WM-KEYS-PARITY
 tuna-deb-installed-proof	controls/assertions.txt	G-WM-REBIND
 tuna-deb-installed-proof	controls/assertions.txt	G-WORKSPACE-SLIDE

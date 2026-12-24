@@ -1,6 +1,6 @@
 """Harness logic of the installed window-manager gates (V-WINDOW-MENU,
 V-X11-INPUT-FOCUS, V-X11-ICONIC, V-X11-RESTART, V-WORKSPACES-FIXED,
-V-MODAL-DIM, V-A11Y-DWELL, V-FOCUS-MODES, V-FOCUS-CLICK, V-FOCUS-X11,
+V-WM-KEYS, V-MODAL-DIM, V-A11Y-DWELL, V-FOCUS-MODES, V-FOCUS-CLICK, V-FOCUS-X11,
 V-X11-CLEANUP;
 scripts/lib/vm_wm_gates.py).
 
@@ -51,6 +51,11 @@ DWELL_ORIGINAL = {"dwell-click-enabled": "false", "dwell-mode": "gesture", "dwel
 FOCUS_ORIGINAL = {"focus-mode": "click", "auto-raise": "true", "auto-raise-delay": "700",
                   "raise-on-click": "false", "mouse-button-modifier": "<Control><Super>",
                   "resize-with-right-button": "true"}
+# The user's own window keys: Dakota's show-desktop, the rest as GNOME ships them.
+KEYS_ORIGINAL = {"switch-to-workspace-3": "@as []", "move-to-workspace-3": "@as []",
+                 "switch-to-workspace-12": "@as []", "toggle-above": "@as []",
+                 "toggle-on-all-workspaces": "@as []", "show-desktop": "['<Super>d']"}
+MULTITASKING_ORIGINAL = {"num-workspaces": "4", "dynamic-workspaces": "true", "workspaces-only-on-primary": "false"}
 FOCUS_MODIFIERS = {"<Super>": 64, "<Alt>": 8, "<Control><Super>": 68}
 MODIFIER_KEYS = {64: {"meta_l"}, 8: {"alt"}, 68: {"ctrl", "meta_l"}}
 DWELL_BUTTON, DWELL_POPUP = [1000, 0, 40, 32], [930, 36, 180, 164]
@@ -235,7 +240,9 @@ class Session:
         self.gtk_alive = False
         self.pointer = (0, 0)
         self.keys_sent = []
-        self.settings = {"num-workspaces": "4", "dynamic-workspaces": "true", "workspaces-only-on-primary": "false"}
+        self.settings = dict(MULTITASKING_ORIGINAL)
+        self.keybindings = dict(KEYS_ORIGINAL)
+        self.desktop_shown = {}  # workspace -> what show-desktop hid there
         self.slots = [0]
         self.active = 0
         self.attach_modal = "false"  # the user's own value, not GNOME's default
@@ -567,9 +574,9 @@ class Session:
         elif names == ("meta_l", "shift", "home"):
             self.move_focused(self.slots[0])
         elif names in (("meta_l", "pgdn"), ("meta_l", "pgup")):
-            self.active += 1 if names[1] == "pgdn" else -1
-            here = [w["id"] for w in self.windows if w["workspace"] == self.active and w["id"] not in self.minimized]
-            self.focused = next((i for i in self.mru if i in here), None)
+            self.switch(self.active + (1 if names[1] == "pgdn" else -1))
+        elif names == ("meta_l", "home"):
+            self.switch(self.slots[0])
         elif names == ("alt", "spc"):
             self.open_menu(self.focused, *self.pointer)
         elif names == ("x",):
@@ -577,6 +584,54 @@ class Session:
             for fixture in self.x11.values():
                 if fixture["alive"] and fixture["xid"] == target:
                     fixture["keys"] += 1
+        elif len(names) == 2 and names[0] == "meta_l":
+            for name, value in self.keybindings.items():
+                bound = f"'<Super>{names[1].upper()}'" in value
+                if self.old == f"{name} acts unbound":
+                    bound = names[1] == wm.WM_KEYS[name]
+                if bound and self.old != f"ignores {name}":
+                    self.window_key(name)
+
+    def switch(self, workspace):
+        self.active = workspace
+        here = [w["id"] for w in self.windows if w["id"] not in self.minimized
+                and (w["workspace"] == workspace or w.get("on_all_workspaces"))]
+        self.focused = next((i for i in self.mru if i in here), None)
+
+    def window_key(self, name):
+        """keybindings.rs and Mutter: a workspace that does not exist is no
+        target, and the window keys act on the focused window."""
+        if name.startswith(("switch-to-workspace-", "move-to-workspace-")):
+            slot = int(name.rsplit("-", 1)[1]) - 1
+            if slot not in self.slots:
+                return
+            if name.startswith("switch"):
+                self.switch(slot)
+            elif self.focused is not None:
+                moved = self.focused
+                self.move_focused(slot)
+                if self.old == "moves without following":
+                    self.switch(self.slots[0])
+                elif self.old == "switches without moving":
+                    self.window(moved)["workspace"] = self.slots[0]
+        elif name == "show-desktop":
+            if self.active in self.desktop_shown:
+                if self.old != "the desktop stays shown":
+                    hidden = self.desktop_shown.pop(self.active)
+                    self.minimized -= set(hidden)
+                    self.switch(self.active)
+                return
+            hidden = [w["id"] for w in self.windows if w["workspace"] == self.active and w["id"] not in self.minimized]
+            self.desktop_shown[self.active] = hidden
+            self.minimized |= set(hidden)
+            self.focused = None
+        elif self.focused is not None:
+            window = self.window(self.focused)
+            if name == "toggle-above":
+                self.above = self.above | {self.focused} if self.old == "above sticks" else self.above ^ {self.focused}
+            else:
+                window["on_all_workspaces"] = (self.old == "on all workspaces sticks"
+                                               or not window.get("on_all_workspaces"))
 
     def apply_settings(self):
         """Mutter's workspace manager: fixed slots when dynamic is off (and
@@ -660,6 +715,11 @@ class Agent:
                 return dict(s.focus_settings)
             s.focus_settings[args[1]] = args[2]
             return {args[1]: args[2]}
+        if action == "wm-keybindings":
+            if args[0] == "set":
+                s.keybindings[args[1]] = "@as []" if args[2] == "[]" else args[2]
+                return {args[1]: s.keybindings[args[1]]}
+            return dict(s.keybindings)
         if action == "wm-multitasking":
             if args[0] == "get":
                 return dict(s.settings)
@@ -682,6 +742,8 @@ class Agent:
         if action == "gates-stop":
             s.windows = [w for w in s.windows if w["id"] not in (10, 12, 14, 15, 16)]
             s.mru = [i for i in s.mru if i not in (10, 12, 14, 15, 16)]
+            s.minimized -= {10, 12, 14, 15, 16}
+            s.above -= {10, 12, 14, 15, 16}
             if s.focused not in s.mru:
                 s.focused = s.mru[0]
             if "launched" in s.started:
@@ -812,8 +874,8 @@ class Run(unittest.TestCase):
         self.assertEqual([w["id"] for w in session.windows if w["x11_window_id"] is None], [1, 2, 3])
         self.assertEqual(session.above, set())
         # The user's own Multitasking values return after the gate.
-        self.assertEqual(session.settings, {"num-workspaces": "4", "dynamic-workspaces": "true",
-                                            "workspaces-only-on-primary": "false"})
+        self.assertEqual(session.settings, MULTITASKING_ORIGINAL)
+        self.assertEqual(session.keybindings, KEYS_ORIGINAL)
         self.assertEqual(session.attach_modal, "false")
         self.assertEqual(session.dwell_settings, DWELL_ORIGINAL)
         # A primary, then the chosen secondary; the gesture clicked nothing.
@@ -834,7 +896,17 @@ class Run(unittest.TestCase):
             # start afterwards.
             "no restart": {"V-X11-RESTART", "V-FOCUS-X11"},
             # Multitasking keys never reach the compositor (before #654).
-            "ignores settings": {"V-WORKSPACES-FIXED"},
+            # V-WM-KEYS needs twelve workspaces to go to.
+            "ignores settings": {"V-WORKSPACES-FIXED", "V-WM-KEYS"},
+            # A bound chord does nothing, or one acts before it is bound.
+            **{fault: {"V-WM-KEYS"} for name in KEYS_ORIGINAL
+               for fault in (f"ignores {name}", f"{name} acts unbound")},
+            # The move is only half made, or the second press undoes nothing.
+            "moves without following": {"V-WM-KEYS"},
+            "switches without moving": {"V-WM-KEYS"},
+            "above sticks": {"V-WM-KEYS"},
+            "on all workspaces sticks": {"V-WM-KEYS"},
+            "the desktop stays shown": {"V-WM-KEYS"},
             # attach-modal-dialogs never reaches the compositor.
             "ignores attach-modal-dialogs": {"V-MODAL-DIM"},
             # The state says dimmed, the parent's pixels never change.
@@ -891,6 +963,7 @@ class Run(unittest.TestCase):
                 self.assertEqual(session.attach_modal, "false")
                 self.assertEqual(session.dwell_settings, DWELL_ORIGINAL)
                 self.assertEqual(session.focus_settings, FOCUS_ORIGINAL)
+                self.assertEqual((session.settings, session.keybindings), (MULTITASKING_ORIGINAL, KEYS_ORIGINAL))
                 self.assertEqual((session.held, session.active, session.menu), (set(), 0, None))
                 self.assertEqual({name for name, (ok, _) in records.items() if not ok}, failing, records)
 
@@ -985,7 +1058,7 @@ class Run(unittest.TestCase):
         with tempfile.TemporaryDirectory() as out, simulated_time():
             wm.run(Qmp(session), agent, out, lambda n, ok, d: records.__setitem__(n, (ok, d)),
                    read_ppm=session.read_ppm)
-            for name in ("focus-modes.json", "focus-click.json", "focus-x11.json"):
+            for name in ("wm-keys.json", "focus-modes.json", "focus-click.json", "focus-x11.json"):
                 saved[name] = json.loads(Path(out, "wm-gates", name).read_text())
         return records, saved
 
@@ -1003,6 +1076,30 @@ class Run(unittest.TestCase):
                                  {"auto-raise-delay"})
                 self.assertEqual(saved["focus-modes.json"]["original"], FOCUS_ORIGINAL)
                 self.assertTrue(saved["focus-modes.json"]["not_restored"])
+
+    def test_every_window_key_and_workspace_value_is_tried_on_restore(self):
+        """A value that cannot be put back, its write refused or lost, fails
+        V-WM-KEYS alone and keeps no other from being restored."""
+        refused = {"gates_error": "CalledProcessError: gsettings set returned 1"}
+        for action, name, value in (("wm-keybindings", "show-desktop", "['<Super>d']"),
+                                    ("wm-keybindings", "switch-to-workspace-3", "@as []"),
+                                    ("wm-multitasking", "num-workspaces", "4")):
+            for reply in (refused, {name: value}):
+                with self.subTest(name=name, reply=reply):
+                    session, stopped = Session(), []
+
+                    def answer(called, args, action=action, name=name, value=value, reply=reply, stopped=stopped):
+                        # From V-WM-KEYS on: V-WORKSPACES-FIXED restores too.
+                        stopped.extend([called] if called == "wm-keybindings" else [])
+                        return reply if stopped and called == action and args == ("set", name, value) else None
+                    records, saved = self.run_with(session, answer)
+                    self.assertEqual({n for n, (ok, _) in records.items() if not ok}, {"V-WM-KEYS"}, records)
+                    self.assertIn(name, records["V-WM-KEYS"][1])
+                    now, original = {**session.keybindings, **session.settings}, {**KEYS_ORIGINAL, **MULTITASKING_ORIGINAL}
+                    self.assertEqual({k for k in original if now[k] != original[k]}, {name})
+                    self.assertEqual(saved["wm-keys.json"]["original"],
+                                     {"keybindings": KEYS_ORIGINAL, "multitasking": MULTITASKING_ORIGINAL})
+                    self.assertTrue(saved["wm-keys.json"]["not_restored"])
 
     def test_the_focus_windows_need_no_drag_when_they_are_already_apart(self):
         session = Session()
@@ -1202,6 +1299,53 @@ class DwellProbe(unittest.TestCase):
         self.assertIsNone(wm.chooser_rows(nodes[:3] + [{**nodes[3], "extents": [0, 0, 0, 0]}]))
         with self.assertRaises(base.GateError):
             wm.chooser_point(rows, [930, 36, 180, 60], "Secondary Click")
+
+
+class KeybindingProbe(unittest.TestCase):
+    """The guest probe's window-key action."""
+    SCHEMA = "org.gnome.desktop.wm.keybindings"
+
+    def setUp(self):
+        loader = importlib.machinery.SourceFileLoader("tuna_vm_wm_gates_guest", str(GUEST))
+        self.guest = importlib.util.module_from_spec(importlib.util.spec_from_loader(loader.name, loader))
+        loader.exec_module(self.guest)
+
+    def test_only_the_gates_keys_take_only_accelerator_lists(self):
+        base = mock.Mock()
+        base.call_user.return_value = "['<Super>F3']"
+        self.assertEqual(set(self.guest.KEYBINDINGS), set(wm.WM_KEYS))
+        for name in wm.WM_KEYS:
+            self.assertEqual(self.guest.keybindings(base, "set", name, "['<Super>F3']"), {name: "['<Super>F3']"})
+            base.call_user.assert_any_call("gsettings", "set", self.SCHEMA, name, "['<Super>F3']")
+        base.reset_mock()
+        for args in (("set",), ("set", "show-desktop"), ("reset",), ("reset", "show-desktop"), ("get", "show-desktop"),
+                     ("set", "show-desktop", "[]", "[]"), ("set", "switch-to-workspace-4", "[]"),
+                     ("set", "close", "[]"), ("set", "num-workspaces", "4"), ("set", "panel-run-dialog", "[]"),
+                     *(("set", "show-desktop", value) for value in (
+                         "", "<Super>d", "'<Super>d'", "['<Super>d'", "['<Super>d',]", "['<Super>d' '<Super>e']",
+                         "['<Super>d']\n", "[<Super>d]", "[1]", "@as", "@as ['<Super>d']", "@ai []", "[[]]",
+                         "['<Super']", "['Super>d']", "['<Super>d; id']", "['$(id)']", '["<Super>d"]',
+                         "['<Super>d\\'']"))):
+            with self.subTest(args), self.assertRaises(ValueError):
+                self.guest.keybindings(base, *args)
+        base.call_user.assert_not_called()
+
+    def test_what_get_returns_can_be_set_again(self):
+        printed = dict(KEYS_ORIGINAL)
+        base = mock.Mock()
+        base.call_user.side_effect = lambda *command: printed[command[3]]
+        for stored in ("@as []", "['<Super>d']", "['<Super>d', '<Shift><Control><Alt>Page_Down']", "['']",
+                       "['disabled']", "['<Super>Above_Tab', 'XF86Display']"):
+            printed["toggle-above"] = stored
+            with self.subTest(stored):
+                values = self.guest.keybindings(base, "get")
+                self.assertEqual(values, printed, "exactly as gsettings prints them")
+                for name, value in values.items():
+                    self.assertEqual(self.guest.keybindings(base, "set", name, value), {name: value})
+        # A value `set` would refuse is refused before the gate changes any.
+        printed["toggle-above"] = "['<Super> d']"
+        with self.assertRaises(ValueError):
+            self.guest.keybindings(base, "get")
 
 
 class FocusProbe(unittest.TestCase):
