@@ -214,6 +214,9 @@ pub enum Handled {
     /// Which windows come from a Flatpak or Snap changed (0.102); read back
     /// through [`ShellModel::window_app`].
     WindowSandboxes,
+    /// The strip in small while Super is held in a strip navigation (0.106);
+    /// `None` hides the minimap.
+    StripMinimap(Option<tuna_shell_control::StripMinimap>),
     /// An overview window drag started or ended (0.67): the dash fades.
     OverviewWindowDrag(bool),
     /// A window's attention flags changed (0.64): mutter's
@@ -1821,6 +1824,7 @@ impl ControlClient {
                 self.model.set_sandboxes(windows.into_iter().collect());
                 Ok(Handled::WindowSandboxes)
             }
+            Message::StripMinimap { map } => Ok(Handled::StripMinimap(map)),
             Message::OverviewWindowDrag { dragging } => Ok(Handled::OverviewWindowDrag(dragging)),
             Message::DockPressure { output } => Ok(Handled::DockPressure { output }),
             Message::ClipboardHistory { current, items } => {
@@ -2198,6 +2202,7 @@ fn message_label(msg: &Message) -> &'static str {
         Message::ClipboardConsent { .. } => "ClipboardConsent",
         Message::StripView { .. } => "StripView",
         Message::WindowSandboxes { .. } => "WindowSandboxes",
+        Message::StripMinimap { .. } => "StripMinimap",
         Message::InputSourceChanged { .. } => "InputSourceChanged",
         Message::PointerTimeout { .. } => "PointerTimeout",
         Message::ShowOsd { .. } => "ShowOsd",
@@ -2874,6 +2879,31 @@ mod tests {
             server_write(&mut peer, &Message::WindowSandboxes { windows });
             assert_eq!(client.poll().expect("list"), Handled::WindowSandboxes);
             assert_eq!(client.model().window_app(id).as_deref(), Some(app));
+        }
+        assert_eq!(client.revision(), Some(7), "UI messages keep the revision");
+    }
+
+    #[test]
+    fn strip_minimap_reaches_the_shell_without_moving_the_revision() {
+        let (mut client, mut peer) = handshook();
+        server_write(&mut peer, &snapshot_rev7());
+        client.poll().expect("snapshot");
+        let shown = tuna_shell_control::StripMinimap {
+            view: tuna_shell_control::StripView {
+                columns: 1,
+                focused: Some(0),
+                start: 0,
+                end: 1000,
+            },
+            columns: vec![tuna_shell_control::StripMinimapColumn {
+                start: 13,
+                end: 494,
+                windows: vec![7, 9],
+            }],
+        };
+        for map in [Some(shown), None] {
+            server_write(&mut peer, &Message::StripMinimap { map: map.clone() });
+            assert_eq!(client.poll().expect("map"), Handled::StripMinimap(map));
         }
         assert_eq!(client.revision(), Some(7), "UI messages keep the revision");
     }

@@ -4198,6 +4198,8 @@ impl Runtime {
         // One clock/sample also makes the diagnostic tuple internally coherent.
         let wellbeing_now = self.animation_clock.now();
         let wellbeing_sample = self.wellbeing_effects.sample(wellbeing_now);
+        // The minimap shown while Super is held (#2010).
+        doc["strip_minimap"] = serde_json::json!(self.manager.strip_minimap(&self.state));
         doc["wellbeing_effects"] = serde_json::json!({
             "desaturation": wellbeing_sample.desaturation,
             "brightness": wellbeing_sample.brightness,
@@ -7354,6 +7356,13 @@ impl Runtime {
         self.control.set_resize_popup(popup);
     }
 
+    /// The strip in small while Super is held in a strip navigation
+    /// (`StripMinimap`); `None` when locked or in the overview.
+    fn publish_strip_minimap(&mut self) {
+        self.control
+            .set_strip_minimap(self.manager.strip_minimap(&self.state));
+    }
+
     /// Which windows reach each GTK dash surface (`DockOverlap`), for
     /// Dash to Dock's intellihide; and when what layer surfaces reserve
     /// on the primary output changed (a fixed dock), maximized and tiled
@@ -8670,6 +8679,7 @@ impl Runtime {
         self.publish_overview_previews();
         crate::grid_trace::stage(&self.state, "publish_overview_previews");
         self.publish_strip_view();
+        self.publish_strip_minimap();
         self.publish_panel_proximity();
         crate::grid_trace::stage(&self.state, "publish_panel_proximity");
         self.publish_resize_popup();
