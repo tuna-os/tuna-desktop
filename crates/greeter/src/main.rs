@@ -211,7 +211,7 @@ impl Greeter {
         if gtk4_layer_shell::is_supported() {
             window.init_layer_shell();
             window.set_layer(Layer::Top);
-            window.set_namespace(Some("tuna-greeter"));
+            window.set_namespace(Some(tuna_shell_control::GREETER_NAMESPACE));
             for edge in [Edge::Top, Edge::Bottom, Edge::Left, Edge::Right] {
                 window.set_anchor(edge, true);
             }

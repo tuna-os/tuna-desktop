@@ -213,6 +213,7 @@ mod screenshot_ui;
 mod search_nav;
 mod services;
 mod settings_probe;
+mod shell_callers;
 mod shell_dbus;
 mod shortcut_consent;
 mod shortcuts_overlay;

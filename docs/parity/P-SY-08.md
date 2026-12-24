@@ -12,6 +12,7 @@
 - proof:G-SESSION-RESTORE-STATE
 - proof:G-SESSION-RESTORE-OPTIN
 - proof:G-SESSION-RESTORE-ORDER
+- proof:G-SESSION-RESTORE-CRASH
 - proof:G-SESSION-RESTORE-GTK
 - proof:G-SESSION-RESTORE-GTK-EXIT
 - proof:G-SESSION-RESTORE-GTK-PRISTINE
@@ -61,4 +62,5 @@ that app's moved, resized, workspace-2 window and its maximized window come back
 A window closed just before its client exits (GTK's quit) is recorded, as Mutter records it on unmanage.
 The unwired gnome-session relaunch facade (`session_restore.rs`, #654) was removed.
 The compositor logs how many session windows it recorded at exit, and how many a client left open and unrecorded, so a shutdown's journal shows which went first (G-SESSION-RESTORE-ORDER; `scripts/tuna-corral-journey --session-restore` reads it at reboot, #1632).
-Not yet proven: logout and reboot of the installed Marlin session (tuna-session stopping the compositor): no passing run of that journey is recorded yet, so there is no image digest or package version to cite (dispatching the `session-restore-journey` workflow is the way to obtain that evidence); multi-output restore on hardware, and a stock GTK 4.26 app once GTK ships the API again ([#338](https://github.com/tuna-os/tuna-desktop/issues/338))
+After a crash the layout last saved comes back, not the one on screen: G-SESSION-RESTORE-CRASH closes a moved window, waits for the running compositor to save it, unmaximizes the other, SIGKILLs the compositor and checks the next one restores the closed window where it was closed and the other still maximized, from a store holding no window title or app id.
+Not yet proven: logout, reboot and compositor crash of the installed Marlin session (tuna-session stopping the compositor): no passing run of that journey is recorded yet, so there is no image digest or package version to cite (dispatching the `session-restore-journey` workflow is the way to obtain that evidence); multi-output restore on hardware, and a stock GTK 4.26 app once GTK ships the API again ([#338](https://github.com/tuna-os/tuna-desktop/issues/338))
