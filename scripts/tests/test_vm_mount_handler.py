@@ -209,6 +209,15 @@ class Probe(unittest.TestCase):
     def test_the_holder_is_named_as_the_gate_expects(self):
         self.assertEqual(self.probe.HOLDER_NAME, gate.HOLDER)
 
+    def test_the_image_installs_the_program_gvfs_lists_with(self):
+        """Arch's gvfs runs lsof; the base image may lack it. Both install
+        branches, so the pinned perf build matches the preview."""
+        text = (ROOT / "packaging/marlin/Containerfile").read_text()
+        installs = re.findall(r"pacman -S(?:yu)? --needed --noconfirm ([^;\\&]+)", text)
+        self.assertEqual(len(installs), 2)
+        for packages in installs:
+            self.assertIn("lsof", packages.split())
+
     def test_only_gtk_speaks_to_the_handler(self):
         """And no test layer brings the listing program the image may lack."""
         text = (ROOT / "packaging/marlin/vm-lane/tuna-vm-app-integration").read_text()
