@@ -1,0 +1,391 @@
+#!/usr/bin/env python3
+"""Check tuna-identityd between two people on three Ohio VMs in Corral.
+
+The accounts phase-2 exit criterion (#1547): B sees A's p2panda key
+unverified before SAS, verified after it, and gets no key once A's profile
+field is tampered with on the server; A's second machine restores the same
+key from 4S.
+
+The three VMs (A: Alice, B: Bob, A2: Alice's second machine) are booted and
+each already signed in with `tuna-corral-accounts-journey --keep-account`;
+this script neither creates nor deletes them. The homeserver is a throwaway
+one on this host's loopback, tunnelled into each guest as in that script,
+with fresh accounts that have cross-signing and recovery set up.
+
+The checks come from org.tunaos.Identity1 on each guest's session bus
+(scripts/lib/identity_guest.py). The room the two share and the tampering
+use password sessions on this host. A person does the SAS verification in
+two ordinary Matrix clients when the script asks; it never signs a key
+itself. Checks and observed values go to manifest.json in --out. Passwords,
+recovery keys and access tokens are never recorded and never in argv.
+Exits 0 only if every step passed. See docs/identity-vm-journey.md.
+"""
+import argparse
+import copy
+import importlib.machinery
+import importlib.util
+import json
+from pathlib import Path
+import shlex
+import signal
+import sys
+import time
+from types import SimpleNamespace
+import urllib.parse
+
+
+def load_accounts_journey():
+    """The accounts journey, whose guest, tunnel and server code this uses."""
+    path = Path(__file__).resolve().parent / 'tuna-corral-accounts-journey'
+    loader = importlib.machinery.SourceFileLoader('accounts_journey', str(path))
+    module = importlib.util.module_from_spec(importlib.util.spec_from_loader(loader.name, loader))
+    loader.exec_module(module)
+    return module
+
+
+accounts = load_accounts_journey()
+NotExercised, now = accounts.NotExercised, accounts.now
+
+GUEST_HELPER = Path(__file__).resolve().parent / 'lib' / 'identity_guest.py'
+DAEMON = '/usr/bin/tuna-identityd'
+ACTIVATION = '/usr/share/dbus-1/services/org.tunaos.Identity1.service'
+PROFILE_FIELD = 'org.tunaos.p2panda.keys'
+RESTORE_NEEDED = 'org.tunaos.Identity1.Error.RestoreNeeded'
+# RFC 8032 section 7.1, TEST 1: a valid Ed25519 public key that is not Alice's.
+RFC8032_PUBLIC_KEY = 'd75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a'
+# The daemon asks an unreachable homeserver again after 60 s.
+SETTLE = 150
+NO_KEYS = {'keys': [], 'verified': False}
+SIGNED = ('device-signed', 'cross-signed', 'backed-up')
+
+# (step, the step it needs, title)
+STEPS = (
+    ('preflight', None, 'Three VMs with tuna-identityd, each signed in as the expected user'),
+    ('keys', 'preflight', "A and B: identity signed by the device, cross-signed and backed up"),
+    ('unpublished', 'keys', "B gets no key while Alice's is not published"),
+    ('unverified', 'unpublished', "B sees Alice's published key as unverified"),
+    ('verified', 'unverified', "After SAS in Matrix clients, B sees Alice's key as verified"),
+    ('tampered', 'verified', "B gets no key while Alice's profile field is tampered with"),
+    ('restored', 'keys', "Alice's second machine restores the same key from 4S"),
+)
+
+
+def loopback(url):
+    """Plain http on 127.0.0.1, with no user info: a throwaway server."""
+    try:
+        parts = urllib.parse.urlsplit(url)
+        parts.port  # raises ValueError when it is not a port
+    except ValueError:
+        return False
+    return parts.scheme == 'http' and parts.hostname == '127.0.0.1' and '@' not in parts.netloc
+
+
+class IdentityJourney:
+    def __init__(self, args, guests, alice, bob, recovery_keys, out):
+        self.args, self.guests, self.alice, self.bob, self.out = args, guests, alice, bob, out
+        self.recovery_keys = recovery_keys    # {'A': ..., 'B': ...}
+        self.receipt = {
+            'journey': 'identity', 'issue': 'tuna-os/tuna-desktop#1547', 'started': now(),
+            'options': {k: v for k, v in vars(args).items() if '_file' not in k}, 'steps': []}
+        self.user_a = self.user_b = self.key_a = None
+
+    def redacted(self, value):
+        """`value` without any password, recovery key or access token."""
+        if isinstance(value, dict):
+            return {k: self.redacted(v) for k, v in value.items()}
+        if isinstance(value, (list, tuple)):
+            return [self.redacted(v) for v in value]
+        if isinstance(value, str):
+            secrets = [s for server in (self.alice, self.bob) for s in (server.password, server.observer)]
+            for key in self.recovery_keys.values():
+                secrets += [key, ''.join(key.split())]
+            for secret in sorted(filter(None, secrets), key=len, reverse=True):
+                value = value.replace(secret, '<secret>')
+        return value
+
+    def save(self):
+        (self.out / 'manifest.json').write_text(json.dumps(self.redacted(self.receipt), indent=2) + '\n')
+
+    def step(self, sid, needs, title):
+        """Runs one step and records it as the accounts journey does; these
+        steps show nothing on screen, so there is no frame."""
+        record = {'id': sid, 'title': title, 'started': now(), 'checks': [], 'result': 'fail'}
+        done = {s['id']: s['result'] for s in self.receipt['steps']}
+        self.receipt['steps'].append(record)
+        checks = record['checks']
+
+        def check(name, ok, observed):
+            checks.append({'name': name, 'ok': bool(ok), 'observed': observed})
+            return ok
+        try:
+            if needs and done[needs] != 'pass':
+                raise NotExercised(f'{needs} did not pass')
+            getattr(self, sid)(check)
+            record['result'] = 'pass' if checks and all(c['ok'] for c in checks) else 'fail'
+        except NotExercised as e:
+            record.update(result='not-exercised', reason=str(e))
+        except Exception as e:  # recorded; the journey goes on with the next step
+            check('step ran', False, f'{type(e).__name__}: {e}')
+        record['finished'] = now()
+        print(f"{record['result']:4}  {sid}: {title}", flush=True)
+        for c in checks:
+            if not c['ok']:
+                print(f"      failed: {c['name']}", flush=True)
+        self.save()
+
+    def run(self):
+        try:
+            for sid, needs, title in STEPS:
+                self.step(sid, needs, title)
+        finally:
+            for server in (self.alice, self.bob):
+                try:
+                    server.logout_observer()
+                except Exception as e:
+                    self.receipt.setdefault('cleanup_errors', []).append(f'host session logout: {e}')
+            steps = self.receipt['steps']
+            ok = len(steps) == len(STEPS) and all(s['result'] == 'pass' for s in steps)
+            self.receipt.update(finished=now(), result='pass' if ok else 'fail')
+            self.save()
+        return ok
+
+    # What the steps ask --------------------------------------------------------------
+
+    def ask(self, vm, *argv, input=None):
+        return self.guests[vm].helper(GUEST_HELPER, *argv, input=input)
+
+    def alice_seen_by_b(self):
+        """B's ResolveUser(Alice) and ResolveKey(Alice's key)."""
+        return {'ResolveUser': self.ask('B', 'resolve-user', self.user_a),
+                'ResolveKey': self.ask('B', 'resolve-key', self.key_a)}
+
+    def alice_resolved(self, verified):
+        return {'ResolveUser': {'keys': [self.key_a], 'verified': verified},
+                'ResolveKey': {'user_id': self.user_a, 'verified': verified}}
+
+    def poll(self, read, wanted, timeout, interval=5):
+        """The last value read: the first `wanted` one, or what was there at
+        the timeout. A failed read (the tunnel or guest shell) is retried."""
+        last = None
+
+        def attempt():
+            nonlocal last
+            try:
+                last = read()
+            except RuntimeError as e:
+                last = {'error': str(e)}
+                return False
+            return wanted(last)
+        try:
+            accounts.wait_for(attempt, timeout, 'poll', interval)
+        except TimeoutError:
+            pass
+        return last
+
+    def matrix(self, server, method, path, body=None):
+        """A client API call in one person's session on this host."""
+        return server.http(method, f'{server.base}/_matrix/client/v3/{path}', body, token=server.observer)
+
+    # The steps -----------------------------------------------------------------------
+
+    def preflight(self, check):
+        self.user_a, self.user_b = self.alice.login_observer(), self.bob.login_observer()
+        check('Alice and Bob are two users', self.user_a != self.user_b, [self.user_a, self.user_b])
+        self.receipt['users'] = {'A': self.user_a, 'B': self.user_b}
+        vms = self.receipt['vms'] = {}
+        for vm, guest in self.guests.items():
+            seen = vms[vm] = {'booted_digest': guest.booted_digest()}
+            check(f'{vm}: booted image digest', seen['booted_digest'].startswith('sha256:'), seen['booted_digest'])
+            missing = guest.out(f'test -x {DAEMON} || echo {DAEMON}; test -f {ACTIVATION} || echo {ACTIVATION}')
+            check(f'{vm}: the image ships tuna-identityd', not missing,
+                  f'missing: {", ".join(missing.split())}; boot an image that ships tuna-identityd'
+                  if missing else [DAEMON, ACTIVATION])
+            url = shlex.quote(f'{self.alice.base}/_matrix/client/versions')
+            code = self.poll(lambda: guest.sh(f'curl -s -o /dev/null -w "%{{http_code}}" {url}')[1],
+                             lambda status: status == '200', 30)
+            check(f'{vm}: reaches the homeserver on its own loopback', code == '200', code)
+            # Not WhoAmI: on A2 it would make a second key, as A's is not backed up yet.
+            found = [a['matrix'] or {} for a in guest.goa('list')['accounts']]
+            expected = self.user_b if vm == 'B' else self.user_a
+            check(f'{vm}: Online Accounts holds one Matrix account, {expected}',
+                  [m.get('UserId') for m in found] == [expected], [m.get('UserId') for m in found])
+            seen['device_id'] = found[0].get('DeviceId') if found else None
+        devices = [vms['A']['device_id'], vms['A2']['device_id']]
+        check('A and A2 are different devices', all(devices) and devices[0] != devices[1], devices)
+
+    def who_am_i(self, vm):
+        """WhoAmI without the binding, which only repeats the rest."""
+        return {k: v for k, v in self.ask(vm, 'who-am-i').items() if k != 'binding'}
+
+    def keys(self, check):
+        for vm, user in (('A', self.user_a), ('B', self.user_b)):
+            used = self.ask(vm, 'use-recovery-key', input=self.recovery_keys[vm])
+            check(f'{vm}: UseRecoveryKey succeeds', 'outcome' in used, used)
+            who = self.poll(lambda: self.who_am_i(vm), lambda w: all(w.get(k) is True for k in SIGNED),
+                            SETTLE if 'outcome' in used else 1)
+            check(f'{vm}: WhoAmI is {user} with a p2panda key', who.get('user-id') == user and who.get('p2panda-key'),
+                  who)
+            for name in SIGNED:
+                check(f'{vm}: {name}', who.get(name) is True, who.get(name))
+            if vm == 'A':
+                self.key_a = who.get('p2panda-key')
+
+    def unpublished(self, check):
+        # ResolveKey looks for a key's owner among the members of joined rooms.
+        status, room = self.matrix(self.alice, 'POST', 'createRoom',
+                                   {'preset': 'private_chat', 'invite': [self.user_b]})
+        if not check('Alice makes a room and invites Bob', status == 200 and room.get('room_id'), status):
+            return
+        path = urllib.parse.quote(room['room_id'], safe='')
+        status, _ = self.matrix(self.bob, 'POST', f'join/{path}', {})
+        check('Bob joins it', status == 200, status)
+        members = sorted(self.matrix(self.bob, 'GET', f'rooms/{path}/joined_members')[1].get('joined', {}))
+        check('Alice and Bob share the room', {self.user_a, self.user_b} <= set(members), members)
+        published = self.who_am_i('A').get('published')
+        if check("A: Alice's key is not published", published is False, published):
+            seen = self.ask('B', 'resolve-user', self.user_a)
+            check('B: ResolveUser returns no keys', seen == NO_KEYS, seen)
+
+    def unverified(self, check):
+        done = self.ask('A', 'set-published', 'true')
+        check('A: SetPublished(true)', done == {'ok': True}, done)
+        published = self.poll(lambda: self.who_am_i('A').get('published'), lambda p: p is True, SETTLE)
+        check('A: WhoAmI reports published', published is True, published)
+        seen, wanted = self.alice_seen_by_b(), self.alice_resolved(False)
+        for method in wanted:
+            check(f"B: {method} gives Alice's key and verified=false", seen[method] == wanted[method], seen[method])
+        already = any(answer.get('verified') for answer in seen.values())
+        check('Bob has not verified Alice before SAS', not already,
+              'already verified: the run needs fresh accounts' if already else 'not verified')
+
+    def verified(self, check):
+        timeout, wanted = self.args.sas_timeout, self.alice_resolved(True)
+        sas = self.receipt['sas'] = {
+            'method': 'by hand: emoji verification in ordinary Matrix clients, not by this script', 'asked': now()}
+        print(f'\nNow verify by emoji (SAS): in Bob\'s ordinary Matrix client ({self.user_b}), start verifying\n'
+              f'{self.user_a}, accept in Alice\'s client, compare the emoji and confirm in both.\n'
+              f'Waiting up to {timeout:g} s for B to see it.\n', flush=True)
+        seen = self.poll(self.alice_seen_by_b, lambda s: s == wanted, timeout)
+        if seen == wanted:
+            sas['seen_verified'] = now()
+        for method in wanted:
+            answer = (seen or {}).get(method, seen)
+            check(f"B: {method} gives Alice's key and verified=true within {timeout:g} s", answer == wanted[method],
+                  answer)
+
+    def tampered(self, check):
+        path = f"profile/{urllib.parse.quote(self.user_a, safe='')}/{PROFILE_FIELD}"
+
+        def read():
+            status, body = self.matrix(self.alice, 'GET', path)
+            return body.get(PROFILE_FIELD) if status == 200 else None
+
+        def write(value):
+            return self.matrix(self.alice, 'PUT', path, {PROFILE_FIELD: value})[0]
+
+        def put_back():
+            for attempt in range(3):
+                try:
+                    if write(original) == 200 and read() == original:
+                        return True
+                except Exception:  # the server or the tunnel; try again
+                    pass
+                time.sleep(2)
+            return False
+
+        original = read()
+        keys = [k.get('p2panda') for k in (original or {}).get('keys', [])]
+        if not check("Alice's profile field names her key", keys == [self.key_a], keys):
+            return
+        value = copy.deepcopy(original)
+        value['keys'][0]['p2panda'] = RFC8032_PUBLIC_KEY   # the signatures stay as they are
+        try:
+            status = write(value)
+            if check('the key in the profile field is replaced on the server', status == 200 and read() == value,
+                     {'status': status, 'p2panda': RFC8032_PUBLIC_KEY}):
+                seen = self.alice_seen_by_b()
+                check('B: ResolveUser returns no keys and verified=false', seen['ResolveUser'] == NO_KEYS,
+                      seen['ResolveUser'])
+                check("B: ResolveKey does not resolve Alice's real key",
+                      seen['ResolveKey'] == {'user_id': '', 'verified': False}, seen['ResolveKey'])
+        finally:
+            restored = put_back()
+            check('the original profile field is put back', restored, restored)
+        wanted = self.alice_resolved(True)
+        seen = self.poll(self.alice_seen_by_b, lambda s: s == wanted, SETTLE)
+        check("B: Alice's key is verified again", seen == wanted, seen)
+
+    def restored(self, check):
+        first = self.who_am_i('A2')
+        if not check('A2: WhoAmI first fails with RestoreNeeded', first.get('error') == RESTORE_NEEDED, first):
+            return
+        used = self.ask('A2', 'use-recovery-key', input=self.recovery_keys['A'])
+        check('A2: UseRecoveryKey returns restored', used == {'outcome': 'restored'}, used)
+        who = self.who_am_i('A2')
+        check("A2: WhoAmI reports A's p2panda key", who.get('p2panda-key') == self.key_a,
+              {'A': self.key_a, 'A2': who})
+
+
+def secret_file(path):
+    value = Path(path).read_text().strip()
+    if not value:
+        sys.exit(f'{path} is empty')
+    return value
+
+
+def main():
+    p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    p.add_argument('--vm-a', required=True, help="Alice's VM (name or canonical ID)")
+    p.add_argument('--vm-b', required=True, help="Bob's VM")
+    p.add_argument('--vm-a2', required=True, help="Alice's second machine")
+    p.add_argument('--namespace', default='corral-vms')
+    p.add_argument('--kube-context', required=True)
+    p.add_argument('--identity', help='SSH key for virtctl ssh')
+    p.add_argument('--image', required=True, help='image reference pinned by digest, for the receipt')
+    p.add_argument('--homeserver', required=True, help='client API base, http://127.0.0.1:PORT')
+    p.add_argument('--login-api', help='where m.login.password goes, if not the homeserver (MAS compat)')
+    p.add_argument('--tunnel-port', type=int, action='append', required=True)
+    for person, name in (('a', 'Alice'), ('b', 'Bob')):
+        p.add_argument(f'--username-{person}', required=True, help=f"{name}'s user name")
+        p.add_argument(f'--password-file-{person}', required=True)
+        p.add_argument(f'--recovery-key-file-{person}', required=True, help=f"{name}'s Matrix recovery key")
+    p.add_argument('--sas-timeout', type=float, default=900, help='seconds to wait for the verification (900)')
+    p.add_argument('--out', required=True)
+    a = p.parse_args()
+    if not all(loopback(url) for url in (a.homeserver, a.login_api or a.homeserver)):
+        p.error('--homeserver and --login-api must be http://127.0.0.1:PORT: '
+                'this journey is only for a throwaway server on this host')
+
+    def server(username, password_file):
+        secret_file(password_file)
+        return accounts.Server(SimpleNamespace(homeserver=a.homeserver, login_api=a.login_api,
+                                               username=username, password_file=password_file))
+    alice, bob = server(a.username_a, a.password_file_a), server(a.username_b, a.password_file_b)
+    recovery_keys = {'A': secret_file(a.recovery_key_file_a), 'B': secret_file(a.recovery_key_file_b)}
+    out = Path(a.out)
+    out.mkdir(parents=True, exist_ok=True)
+
+    # A stopped run must still put Alice's profile field back and log out.
+    for sig in (signal.SIGTERM, signal.SIGHUP):
+        signal.signal(sig, lambda number, _: sys.exit(128 + number))
+    guests, tunnels = {}, []
+    try:
+        for name, vm in (('A', a.vm_a), ('B', a.vm_b), ('A2', a.vm_a2)):
+            target = SimpleNamespace(vm_name=vm.rsplit('/', 1)[-1], namespace=a.namespace,
+                                     kube_context=a.kube_context, identity=a.identity)
+            guests[name] = accounts.Guest(vm, [*accounts.virtctl_ssh(target), '-c'])
+            tunnels.append(accounts.Tunnel(target, a.tunnel_port))
+            tunnels[-1].start()
+        time.sleep(5)
+        for name, tunnel in zip(guests, tunnels):
+            if tunnel.proc.poll() is not None:
+                sys.exit(f'tunnel to {name} failed: {tunnel.proc.stderr.read()[-600:]}')
+        ok = IdentityJourney(a, guests, alice, bob, recovery_keys, out).run()
+    finally:
+        for tunnel in tunnels:
+            tunnel.stop()
+    sys.exit(0 if ok else 1)
+
+
+if __name__ == '__main__':
+    main()

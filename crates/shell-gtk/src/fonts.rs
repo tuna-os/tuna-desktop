@@ -441,6 +441,15 @@ pub const GNOME51: &[Surface] = &[
         size: Size::Em(0.818),
     },
     Surface {
+        name: "keyring caps lock warning",
+        path: &[
+            "window.tuna-keyring-prompt",
+            "label.caps-lock-warning-label",
+        ],
+        gnome: ".caps-lock-warning-label",
+        size: Size::Em(0.818),
+    },
+    Surface {
         name: "folder name",
         path: &["window.tuna-folder-dialog", "label.folder-name-label"],
         gnome: ".app-folder-dialog .folder-name-container .folder-name-label",
