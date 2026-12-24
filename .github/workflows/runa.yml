@@ -28,6 +28,7 @@ on:
       - 'crates/shell-control*/**'
       - 'crates/background/**'
       - '.github/workflows/runa.yml'
+      - 'rust-toolchain.toml'
 
 permissions:
   contents: read
