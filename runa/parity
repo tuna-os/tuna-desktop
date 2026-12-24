@@ -525,7 +525,11 @@ time.sleep(60)
         self.shot("60-dock-left", 2)
         put(dock_position="RIGHT", extend_height="true")
         self.shot("61-dock-extended", 2)
-        put(extend_height="false", dock_position="BOTTOM", dock_fixed="false")
+        # Turned off in between: a dock of the GTK shell that changes all this while it shows is
+        # sometimes cut off, until something else moves it.
+        put(enabled="false", extend_height="false", dock_position="BOTTOM", dock_fixed="false")
+        time.sleep(1)
+        put(enabled="true")
         self.shot("62-dock-floating", 2)
         self.run("gsettings", "reset-recursively", schema)
         time.sleep(1.5)
