@@ -186,21 +186,51 @@ pub fn message(t: f64, adding: bool) -> Frame {
 
 /// A quick-settings submenu at `t` of [`SUBMENU_MS`]. Opening grows the
 /// height over the first half, then fades the content in; closing
-/// fades it out, then shrinks. Each step is ease-out cubic, as GNOME
-/// Shell 51 was captured (popup-motion-reference.json).
+/// (from fully open, [`submenu_close`]) fades it out, then shrinks. Each
+/// step is ease-out cubic, as GNOME Shell 51 was captured
+/// (popup-motion-reference.json).
 pub fn submenu(t: f64, opening: bool) -> Frame {
-    let first = ease_out_cubic(t * 2.0);
-    let second = ease_out_cubic(t * 2.0 - 1.0);
-    let (extent, opacity) = if opening {
-        (first, second)
+    if !opening {
+        return submenu_close(Frame::REST, t);
+    }
+    Frame {
+        opacity: ease_out_cubic(t * 2.0 - 1.0),
+        dy: 0.0,
+        scale: 1.0,
+        extent: ease_out_cubic(t * 2.0),
+    }
+}
+
+/// How long [`submenu_close`] takes from the frame `from`: the fade,
+/// shortened to the opacity reached, then the whole height step.
+pub fn submenu_close_ms(from: Frame) -> f64 {
+    let step = SUBMENU_MS / 2.0;
+    step * from.opacity.clamp(0.0, 1.0) + step
+}
+
+/// A quick-settings submenu closing from the drawn frame `from` (it may
+/// still be opening), at `t` of [`submenu_close_ms`]: the content fades
+/// out, then the height shrinks (`QuickToggleMenu.close`).
+pub fn submenu_close(from: Frame, t: f64) -> Frame {
+    let step = SUBMENU_MS / 2.0;
+    let total = submenu_close_ms(from);
+    let fade = total - step;
+    let ms = t.clamp(0.0, 1.0) * total;
+    let (extent, opacity) = if ms < fade {
+        (
+            from.extent,
+            from.opacity * (1.0 - ease_out_cubic(ms / fade)),
+        )
     } else {
-        (1.0 - second, 1.0 - first)
+        (
+            from.extent * (1.0 - ease_out_cubic((ms - fade) / step)),
+            0.0,
+        )
     };
     Frame {
         opacity,
-        dy: 0.0,
-        scale: 1.0,
         extent,
+        ..Frame::REST
     }
 }
 
@@ -1011,12 +1041,14 @@ impl Submenu {
         if !self.is_open() {
             return;
         }
+        // On from the drawn frame, should it still be opening.
+        let from = self.bin.frame();
         self.outer.add_css_class(SUBMENU_CLOSING);
         let outer = self.outer.downgrade();
         self.bin.animate(
             &self.player,
-            SUBMENU_MS,
-            |_, t| submenu(t, false),
+            submenu_close_ms(from),
+            move |_, t| submenu_close(from, t),
             move || {
                 if let Some(outer) = outer.upgrade() {
                     outer.set_visible(false);
@@ -1500,6 +1532,42 @@ mod tests {
         // Animations off land it at once.
         let off = progress(0.0, submenu_reopen_ms(from), false);
         assert_eq!(submenu_reopen(from, off), Frame::REST);
+    }
+
+    #[test]
+    fn a_submenu_closes_from_where_it_stands() {
+        // Closed while growing: the content is still clear, so only the
+        // height shrinks, over the whole step, from where it stands.
+        let from = Frame {
+            opacity: 0.0,
+            extent: 0.4,
+            ..Frame::REST
+        };
+        assert!(close(submenu_close_ms(from), 200.0));
+        assert!(close(submenu_close(from, 0.0).extent, 0.4));
+        assert!(close(submenu_close(from, 0.0).opacity, 0.0));
+        assert!(close(
+            submenu_close(from, 0.5).extent,
+            0.4 * (1.0 - ease_out_cubic(0.5))
+        ));
+        assert!(close(submenu_close(from, 1.0).extent, 0.0));
+        // Closed while fading in: the fade out is shortened to the
+        // opacity reached, then the whole shrink.
+        let from = Frame {
+            opacity: 0.5,
+            ..Frame::REST
+        };
+        let ms = submenu_close_ms(from);
+        assert!(close(ms, 100.0 + 200.0));
+        let at = |t_ms: f64| submenu_close(from, t_ms / ms);
+        assert!(close(at(0.0).opacity, 0.5));
+        assert!(close(at(50.0).opacity, 0.5 * (1.0 - ease_out_cubic(0.5))));
+        assert!(close(at(50.0).extent, 1.0));
+        assert!(close(at(100.0).opacity, 0.0));
+        assert!(close(at(200.0).extent, 1.0 - ease_out_cubic(0.5)));
+        assert!(close(at(ms).extent, 0.0));
+        // From fully open it is the whole close.
+        assert!(close(submenu_close_ms(Frame::REST), SUBMENU_MS));
     }
 
     #[test]
@@ -2183,8 +2251,33 @@ mod gtk_menu_tests {
         assert_eq!(bin.frame().extent, 1.0);
         assert_eq!(bin.frame().opacity, 0.0);
         assert!(pump_until(Duration::from_secs(5), || bin.frame() == Frame::REST));
-        // Animations off: it lands at once.
+        // Closed again while reopening: on from the drawn frame, both
+        // while it grows and while its content fades in.
         crate::motion::set(MotionPolicy::default());
+        for fading in [false, true] {
+            menu.set_open(false);
+            assert!(pump_until(Duration::from_secs(5), || {
+                let extent = bin.frame().extent;
+                extent > 0.0 && extent < 0.5
+            }));
+            menu.set_open(true);
+            assert!(pump_until(Duration::from_secs(5), || {
+                let f = bin.frame();
+                if fading {
+                    f.opacity > 0.0 && f.opacity < 1.0
+                } else {
+                    f.extent < 1.0 && f.opacity == 0.0
+                }
+            }));
+            let drawn = bin.frame();
+            menu.set_open(false);
+            assert!(!menu.is_open());
+            assert_eq!(bin.frame(), drawn, "the close jumped");
+            assert!(pump_until(Duration::from_secs(5), || !outer.is_visible()));
+            menu.set_open(true);
+            assert!(pump_until(Duration::from_secs(5), || bin.frame() == Frame::REST));
+        }
+        // Animations off: it lands at once.
         menu.set_open(false);
         crate::motion::set(MotionPolicy::new(MotionLevel::Off, 1.0));
         menu.set_open(true);
