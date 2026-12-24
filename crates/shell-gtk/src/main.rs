@@ -151,6 +151,7 @@ mod ibus_daemon;
 mod ibus_lookup;
 mod ibus_panel;
 mod ibus_property_menu;
+mod image_types;
 mod input_source_policy;
 mod input_sources;
 mod introspect_forward;
@@ -255,6 +256,7 @@ mod wall_clock;
 mod weather;
 mod weather_section;
 mod welcome;
+mod welcome_rules;
 mod wellbeing;
 mod wifi;
 mod window_attention;
@@ -4626,7 +4628,13 @@ fn build(app: &adw::Application) {
     captive_portal::start(notify.clone());
     // GNOME's automount and autorun components (#361); off until the
     // compositor says the session is unlocked.
-    let removable_media = removable_media::RemovableMedia::start(app.upcast_ref(), notify.clone());
+    let removable_media = {
+        let app = app.clone();
+        let operation = move |volume: &gio::Volume, dialog| {
+            mount_operation::ShellMountOperation::new(app.upcast_ref(), volume, dialog)
+        };
+        removable_media::RemovableMedia::start(operation, notify.clone())
+    };
     // GNOME's Thunderbolt client and auto-enrolment robot (#1041) on
     // boltd; silent while boltd is not on the system bus.
     let thunderbolt = thunderbolt::Thunderbolt::start(notify.clone(), panel_thunderbolt);

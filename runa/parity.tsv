@@ -62,3 +62,8 @@ dock-floating	62-dock-floating	0,0,1280,800	=	0.6
 days-beside-week-numbers	50-week-numbers	735,165,268,240	744,165,268,240	1.9
 own-quick-settings	51-own-quick-settings	860,32,420,140	=	4.0
 quick-settings-editor	52-quick-settings-editor	870,104,400,400	=	8.7
+window-ready	80-window-ready	370,32,540,115	=	4.0
+network-login	81-sign-in	370,32,540,115	=	3.0
+drive	82-drive	370,32,540,115	=	3.5
+welcome	83-welcome	380,90,520,620	=	2.5
+font	84-font	0,0,1280,600	=	7.0

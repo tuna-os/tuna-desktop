@@ -37,7 +37,7 @@ use crate::session::{Cmd, Cmds, Redraw, Session, Stuck};
 use crate::sheet::{self, Sheet};
 use crate::switcher;
 use crate::words::{trs, trs_or};
-use crate::{device_dialog, monitors, screenshot};
+use crate::{device_dialog, monitors, screenshot, welcome};
 
 /// Over how many windows that don't answer it can say so at once.
 const WARNINGS: usize = 8;
@@ -587,6 +587,10 @@ pub fn run() {
         app.overlay(over(device_dialog::NAMESPACE, device_dialog::view), popup()),
         shell::FADE,
     );
+    let welcomed = Moving::new(
+        app.overlay(over(welcome::NAMESPACE, welcome::view), popup()),
+        shell::FADE,
+    );
     let prompt = Moving::new(
         app.overlay(
             over(POLKIT_NAMESPACE, prompt::view).on_key(prompt::key),
@@ -621,6 +625,7 @@ pub fn run() {
     a11y::name(&monitors.handle, trs_or("Switch monitor", "Switch Monitor"));
     a11y::name(&parts.handle, "Switch System Controls");
     a11y::name(&devices.handle, trs("Select Audio Device"));
+    a11y::name(&welcomed.handle, "Welcome");
     let input = input_views::Surfaces::new(&mut app, &cmds);
     let sheet = Moving::new(
         app.overlay(
@@ -687,6 +692,7 @@ pub fn run() {
     // Runs on the session thread, after every change.
     let asked = RefCell::new(None);
     let looked = Cell::new(shell::Look::default());
+    let fonts = RefCell::new(adw::FONTS.0.to_owned());
     let said = RefCell::new(None);
     let said_part = RefCell::new(None);
     // Which part of the overview gets the keyboard as soon as it is there.
@@ -706,6 +712,11 @@ pub fn run() {
             banner.handle.resize(banner::size());
             osd.handle.resize(popups::osd_size());
             workspace.handle.resize(popups::osd_size());
+        }
+        if fonts.replace(s.fonts.clone()) != s.fonts {
+            let fonts = s.fonts.clone();
+            // For all surfaces.
+            bar.update(move |_, tx| tx.set_font_families(fonts, adw::FONTS.1));
         }
         // The compositor draws the lock screen; nothing of ours may cover it.
         let open = s.overview && !s.locked;
@@ -918,6 +929,7 @@ pub fn run() {
             (&dialog, on && s.dialog.is_some()),
             (&window_menu, on && s.window_menu.is_some()),
             (&devices, on && s.devices.is_some()),
+            (&welcomed, on && s.welcome.is_some()),
         ] {
             if on {
                 let next = s.clone();
@@ -958,6 +970,13 @@ pub fn run() {
             devices
                 .handle
                 .update(move |_: &mut Popup, tx| tx.focus_when_shown(first, true));
+        }
+        welcomed.handle.resize(s.screen);
+        if welcomed.set(on && s.welcome.is_some()) {
+            welcomed.handle.request_keys();
+            welcomed
+                .handle
+                .update(|_: &mut Popup, tx| tx.focus_when_shown(welcome::TOUR, true));
         }
         let frozen = s.shot.open.as_ref().filter(|_| on);
         let primary = frozen.map_or(0, |f| f.primary());

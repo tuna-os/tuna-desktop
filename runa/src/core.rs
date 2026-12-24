@@ -41,12 +41,15 @@ use crate::light::Light;
 use crate::logic::{self, ClockFormat};
 use crate::messages;
 use crate::monitors::Monitors;
+use crate::mount_operation::ShellMountOperation;
 use crate::mpris::Mpris;
 use crate::parts::{Part, Parts};
+use crate::notify::NotifyUi;
 use crate::pictures::Pictures;
 use crate::power::{self, EndSession, Wanted};
 use crate::programs::{self, Asked, Programs};
 use crate::prompts::Prompts;
+use crate::removable_media::RemovableMedia;
 use crate::run_completion::{command_completion, completion_dirs, completion_prefix};
 use crate::services::{Ask, Services, brightness_level};
 use crate::session::{
@@ -61,7 +64,8 @@ use crate::switcher::{Follow, Switcher};
 use crate::tiles::{self, Tiles};
 use crate::tray::Tray;
 use crate::words::{ntr, ptr, ptrs, tr, tr_or, trs};
-use crate::{bus_names, keybindings, tray_switch};
+use crate::window_attention::WindowAttention;
+use crate::{attention, bus_names, captive_portal, keybindings, tray_switch};
 
 /// `osdWindow.HIDE_TIMEOUT` of GNOME Shell 51, and the workspace popup's `DISPLAY_TIMEOUT`.
 const OSD_TIMEOUT: Duration = Duration::from_millis(1500);
@@ -143,6 +147,10 @@ struct Core {
     tiles: Option<gio::Settings>,
     launcher: Launcher,
     undo: Undo,
+    /// What the shell itself says.
+    own: Rc<NotifyUi>,
+    attention: Option<Rc<WindowAttention>>,
+    media: Option<Rc<RemovableMedia>>,
     osd_timer: Option<glib::SourceId>,
     workspace_timer: Option<glib::SourceId>,
     banner_timer: Option<glib::SourceId>,
@@ -263,6 +271,12 @@ fn run(
         };
         Launcher::new(changed, Box::new(tell))
     };
+    let own = {
+        let soon = soon.clone();
+        NotifyUi::new(center.clone(), move || {
+            let _ = soon.try_send(());
+        })
+    };
     let core = Rc::new(RefCell::new(Core {
         session: Session {
             connected: control.is_some(),
@@ -283,6 +297,9 @@ fn run(
         tiles: settings(tiles::SCHEMA),
         launcher,
         undo: undo.clone(),
+        own,
+        attention: None,
+        media: None,
         osd_timer: None,
         workspace_timer: None,
         banner_timer: None,
@@ -338,6 +355,7 @@ fn run(
     };
     core.borrow_mut().services = Some(services);
     start_extras(&core);
+    start_own_notices(&core);
     follow_tray(&core);
 
     start_prompts(&core);
@@ -604,6 +622,7 @@ fn start_prompts(core: &Shared) {
 /// Rebuilds what is read rather than pushed, and hands it to the surfaces.
 fn refresh(core: &Shared) {
     follow_lock(core);
+    follow_own_notices(core);
     let prompts = core.borrow().prompts.clone();
     if let Some(prompts) = &prompts {
         let known = core.borrow().control.is_some();
@@ -1098,6 +1117,52 @@ fn start_extras(core: &Shared) {
     c.parts = Some(parts);
 }
 
+/// Starts what the shell tells the user of by itself.
+fn start_own_notices(core: &Shared) {
+    let notify = core.borrow().own.clone();
+    let activate = {
+        let core = core.clone();
+        move |window| {
+            {
+                let c = &mut *core.borrow_mut();
+                if let Some(control) = c.control.as_mut() {
+                    let _ = control.activate_window(window);
+                }
+                leave_overview(c);
+            }
+            follow(&core);
+        }
+    };
+    let attention = WindowAttention::new(notify.clone(), Rc::new(activate));
+    let media = RemovableMedia::start(|_, _| ShellMountOperation::new(), notify.clone());
+    captive_portal::start(notify);
+    let shell = core.borrow().shell.clone();
+    if let Some(shell) = &shell {
+        let core = core.clone();
+        crate::welcome::start(shell, move |welcome| {
+            core.borrow_mut().session.welcome = Some(welcome);
+            refresh(&core);
+        });
+    }
+    let c = &mut *core.borrow_mut();
+    c.attention = Some(attention);
+    c.media = media;
+}
+
+/// Tells of windows that ask for attention, once their apps are known, and of drives while the
+/// session isn't locked.
+fn follow_own_notices(core: &Shared) {
+    let c = core.borrow();
+    if let Some(media) = &c.media {
+        // Without a compositor there is nobody to say that the session isn't locked.
+        media.sync_lock(c.control.is_some().then_some(c.session.locked));
+    }
+    if let Some(attention) = c.attention.as_ref().filter(|_| !c.entries.is_empty()) {
+        let source = |app: Option<&str>| attention::source(&c.entries, app);
+        attention.sync(&attention::windows(&c.session), &source);
+    }
+}
+
 /// Has a tray for as long as the user wants one. Its name on the bus goes with it, so that no
 /// program hides in a tray that isn't there.
 fn follow_tray(core: &Shared) {
@@ -1377,6 +1442,15 @@ fn handle(core: &Shared, message: Handled) {
                 .iter()
                 .for_each(|p| p.accelerator_deactivated(action, time, mode));
         }
+        Handled::WindowAttention {
+            window,
+            demands_attention,
+            urgent,
+        } => {
+            if let Some(attention) = &core.borrow().attention {
+                attention.update(window, demands_attention, urgent);
+            }
+        }
         message => {
             let input = core.borrow().input.clone();
             if let Some(input) = input {
@@ -1482,6 +1556,14 @@ fn execute(core: &Shared, cmd: Cmd) {
             commands::settings_panel("sound");
         }
         if device.is_some() || settings {
+            execute(core, Cmd::CloseOverview);
+        }
+        return;
+    }
+    if let Cmd::Welcomed(tour) = cmd {
+        core.borrow_mut().session.welcome = None;
+        if tour {
+            crate::welcome::take_tour();
             execute(core, Cmd::CloseOverview);
         }
         return;
@@ -1686,6 +1768,9 @@ fn execute(core: &Shared, cmd: Cmd) {
             c.messages_changed = true;
             let invoked = c.bus.invoke_action(id as u32, &action);
             let _ = c.bus.dismiss_banner(id as u32, DISMISSED);
+            if invoked.is_ok() {
+                c.own.chosen(id, &action);
+            }
             match invoked {
                 Ok(Invoked::Freedesktop) => {}
                 Ok(Invoked::Gtk {

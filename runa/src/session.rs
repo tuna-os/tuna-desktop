@@ -33,6 +33,7 @@ use crate::shortcuts_overlay::Entry;
 use crate::switcher::Switcher;
 use crate::tiles::Tiles;
 use crate::tray::{TrayAsk, TrayItem};
+use crate::welcome::Welcome;
 
 /// An installed application.
 #[derive(Clone, Debug)]
@@ -354,6 +355,8 @@ pub struct Session {
     pub monitors: Option<monitors::Choice>,
     /// What may have been plugged in, while the user is asked.
     pub devices: Option<Vec<Device>>,
+    /// To someone who is here for the first time.
+    pub welcome: Option<Welcome>,
     /// Input sources, input methods and the on-screen keyboard.
     pub input: InputState,
     /// Counts up each time a key asks for a menu.
@@ -368,6 +371,8 @@ pub struct Session {
     pub on_banner: bool,
     /// How the user wants everything to look.
     pub look: adw::shell::Look,
+    /// The fonts to look for, best first.
+    pub fonts: String,
     /// The switches of the accessibility menu, and whether the top bar has its button.
     pub access: Vec<Access>,
     pub access_shown: bool,
@@ -760,6 +765,8 @@ pub enum Cmd {
     Shot(Shot),
     /// Says what was plugged in, and whether to open the settings for it.
     Device(Option<Device>, bool),
+    /// Closes the welcome, and takes the tour or not.
+    Welcomed(bool),
     /// Something about the popup of Super+P.
     Monitors(Request),
     /// The same for Ctrl+Alt+Tab.
