@@ -223,27 +223,30 @@ impl FrameSignature {
             .collect()
     }
 
+    /// Whether no pass after `scene` draws anything in the frame.
+    #[cfg(any(feature = "drm", test))]
+    pub(crate) fn nothing_over(&self, scene: usize) -> bool {
+        self.groups.iter().skip(scene + 1).all(Vec::is_empty)
+    }
+
     /// Whether the topmost element of pass `scene` is all the frame shows:
     /// upright, opaque, exactly the frame's size and under nothing. Only for
     /// a frame without an output transform.
     #[cfg(any(feature = "drm", test))]
     pub(crate) fn shows_only_top_of(&self, scene: usize) -> bool {
         let frame = Rectangle::from_size(self.size.into());
-        let Some((pass, above)) = self
-            .groups
-            .get(scene..)
-            .and_then(|groups| groups.split_first())
-        else {
-            return false;
-        };
-        above.iter().all(Vec::is_empty)
+        self.nothing_over(scene)
             && self.dimmed.is_empty()
-            && pass.last().is_some_and(|top| {
-                top.geometry == frame
-                    && top.transform == Transform::Normal
-                    && top.alpha >= 1.0
-                    && frame.subtract_rects(top.opaque.iter().copied()).is_empty()
-            })
+            && self
+                .groups
+                .get(scene)
+                .and_then(|pass| pass.last())
+                .is_some_and(|top| {
+                    top.geometry == frame
+                        && top.transform == Transform::Normal
+                        && top.alpha >= 1.0
+                        && frame.subtract_rects(top.opaque.iter().copied()).is_empty()
+                })
     }
 
     /// Inputs outside the element damage history must repaint the complete

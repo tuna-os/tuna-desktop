@@ -790,14 +790,29 @@ pub const MINORS: &[u16] = &[
     // `x`/`y` are logical pixels local to the output `connector` (`None`:
     // the primary output). Never sent while locked (#1184).
     105,
-    // `0.106` appends the compositor-to-shell `LayoutEvent` message: what
+    // `0.106` appends the compositor-to-shell `StripMinimap` message: the
+    // columns and windows of the active workspace's strip while Super is
+    // held in a strip navigation (#2010).
+    //
+    // Strip minimap (0.106): `Message::StripMinimap { map:
+    // Option<StripMinimap> }` (appended, peers >=106) carries, while a strip
+    // navigation is under way with Super held, the `StripView` with the
+    // selected column as the focused one, and each column's range in
+    // `STRIP_VIEW_SCALE` parts of the strip with its window ids.
+    // `StripMinimap::is_valid` bounds it (`MAX_STRIP_MINIMAP_COLUMNS`,
+    // `MAX_STRIP_MINIMAP_WINDOWS` in a column); decoding refuses anything
+    // else, and the compositor sends `None` for a strip over the bounds.
+    // `None` also with fewer than two columns, in the overview and while
+    // locked (#2010).
+    106,
+    // `0.107` appends the compositor-to-shell `LayoutEvent` message: what
     // the user just did in scroll mode, for the layout's tour (#2015).
     //
-    // Layout event (0.106): `Message::LayoutEvent { event }` (appended,
-    // peers >=106) names the action, such as `ColumnMoved` or `ViewMoved`,
+    // Layout event (0.107): `Message::LayoutEvent { event }` (appended,
+    // peers >=107) names the action, such as `ColumnMoved` or `ViewMoved`,
     // once per action. It names no window, and what happens while locked is
     // not reported (#2015).
-    106,
+    107,
 ];
 
 /// The newest minor. Does not compile unless [`MINORS`] ascends without a

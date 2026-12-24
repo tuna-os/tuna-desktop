@@ -1044,6 +1044,13 @@ class Selection(unittest.TestCase):
                          "crates/compositor/examples/tuna-scanout-client.rs"):
                 self.assertIn("drm-smoke", pr(path, run=run), (path, run))
 
+    def test_vrr_always_runs_drm_smoke(self):
+        # #2659: D-VRR is the only session with it.
+        for run in range(len(m.ROTATION)):
+            lanes = pr("crates/compositor/src/drm/vrr.rs", run=run)
+            self.assertIn("drm-smoke", lanes, run)
+            self.assertIn("hotplug", lanes, run)
+
     def test_tearing_control_always_runs_drm_smoke(self):
         # #2660: D-TEARING-CONTROL is the only proof against a kernel.
         for run in range(len(m.ROTATION)):
@@ -1952,6 +1959,18 @@ sys.exit(subprocess.run(["jq", "-r", query], input=json.dumps(page), text=True).
                     selected = pr(path, run=run, size=0)
                     self.assertIn("marlin-vm", selected)
                     self.assertIn("arch-package", selected)
+
+    def test_the_protocol_probe_selects_its_installed_session_lane(self):
+        # V-PROTOCOL-CLIENTS runs protocol-probe in the marlin-vm integration
+        # leg; its nested gates keep every lane a compositor example selects.
+        probe = "crates/compositor/examples/protocol-probe.rs"
+        for run in range(len(m.ROTATION)):
+            with self.subTest(run=run):
+                selected = pr(probe, run=run, size=0)
+                self.assertLessEqual(set(pr("crates/compositor/examples/unlisted.rs", run=run, size=0)), set(selected))
+                self.assertLessEqual({"gtk-shell", "arch-package", "marlin-vm"}, set(selected))
+                self.assertIn("marlin-vm", pr("packaging/marlin/vm-lane/Containerfile.protocol-clients",
+                                              run=run, size=0))
 
     def test_night_light_geoclue_feed_selects_its_live_daemon_lane(self):
         # V-NIGHT-LIGHT-GEOCLUE (marlin-vm-autotz) alone runs a real GeoClue (#1204).

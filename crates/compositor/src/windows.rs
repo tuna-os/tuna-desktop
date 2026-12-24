@@ -11663,6 +11663,32 @@ impl WindowManager {
         )
     }
 
+    /// The active workspace's strip in small while a strip navigation is
+    /// under way with Super held (#2010, PaperWM's minimap), the selected
+    /// column as its focused one. `None` with fewer than two columns, in
+    /// the overview and while locked.
+    pub fn strip_minimap(&self, state: &State) -> Option<tuna_shell_control::StripMinimap> {
+        if self.strip_preview.is_empty() || self.overview_open || self.session_locked {
+            return None;
+        }
+        let view = self
+            .strip_view_position(state)
+            .filter(|view| view.columns > 1)?;
+        let columns = self.strip_active_columns();
+        let view_w = self.strip_work_area(state).size.w;
+        let gap = self.strip_layout_gap();
+        crate::strip_view::strip_minimap(
+            view,
+            f64::from(self.strip_total(&columns, view_w) + 2 * gap),
+            f64::from(view_w),
+            f64::from(gap),
+            columns.into_iter().map(|(_, members)| {
+                let width = self.strip_column_pixels(&members, view_w);
+                (f64::from(width), members)
+            }),
+        )
+    }
+
     /// Where each visible strip window's column animation heads, in strip
     /// coordinates.
     fn strip_column_targets(&self) -> Vec<(u64, Rectangle<i32, Logical>)> {
