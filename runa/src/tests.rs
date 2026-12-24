@@ -24,6 +24,8 @@ use crate::session::{
 mod launcher;
 /// What other programs show, and the list of shortcuts.
 mod programs;
+/// The screenshot tool and the smaller dialogs.
+mod tools;
 
 type Sent = async_channel::Receiver<Cmd>;
 
@@ -155,6 +157,7 @@ pub fn menu(view: fn(&MenuState, &mut Cx<MenuState>) -> El, s: Session) -> Surfa
         month: 0,
         picked: None,
         unfolded: None,
+        tray: None,
         shown: true,
         keyboard: false,
         sender: None,
@@ -246,7 +249,7 @@ fn quick_settings_send_the_opposite() {
     let mut menu = menu(panel::system_menu, s);
     assert_eq!(menu.click("dark"), [Cmd::Dark(true)]);
     assert_eq!(menu.click("dnd"), [Cmd::DoNotDisturb(false)]);
-    assert_eq!(menu.click("screenshot"), [Cmd::Screenshot(None)]);
+    assert_eq!(menu.click("screenshot"), [Cmd::OpenScreenshot]);
     assert!(
         menu.runtime.find("night-light").is_none(),
         "it isn't supported here"
@@ -496,6 +499,7 @@ fn a_command_runs_and_its_error_shows() {
         run: Some(RunCommand {
             error: Some("Command not found".into()),
             history: vec!["ls".into()],
+            completion: None,
         }),
         ..session()
     };

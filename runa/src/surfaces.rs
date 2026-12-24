@@ -9,18 +9,19 @@ use rune::*;
 use tuna_shell_control::{
     APP_GRID_NAMESPACE, CLOSE_DIALOG_NAMESPACE, DASH_NAMESPACE, END_SESSION_NAMESPACE,
     FOLDER_DIALOG_NAMESPACE, GTK_BANNERS_NAMESPACE, GTK_PANEL_NAMESPACE, OSD_NAMESPACE,
-    OVERVIEW_NAMESPACE, POLKIT_NAMESPACE, PREVIEW_CHROME_NAMESPACE, SWITCHER_NAMESPACE,
-    WINDOW_MENU_NAMESPACE, WORKSPACE_POPUP_NAMESPACE,
+    OVERVIEW_NAMESPACE, POLKIT_NAMESPACE, PREVIEW_CHROME_NAMESPACE, SCREENSHOT_NAMESPACE,
+    SWITCHER_NAMESPACE, WINDOW_MENU_NAMESPACE, WORKSPACE_POPUP_NAMESPACE,
 };
 
 use crate::a11y;
 use crate::core;
 use crate::dash::{self, Named, Names};
-use crate::dialogs::{self, Run};
+use crate::dialogs::{self, Run, Warning};
 use crate::drag::{self, Carried, Links, Tell};
 use crate::grid::{self, Grid};
 use crate::guard;
 use crate::input_views;
+use crate::input_views::Chooser;
 use crate::keyboard_shortcuts::{self, KeyboardShortcuts};
 use crate::keynav::{At, Keys, Place};
 use crate::labels::Labels;
@@ -31,6 +32,10 @@ use crate::popups::{self, Popup};
 use crate::prompt::{self, PromptUi};
 use crate::session::{Cmd, Cmds, Redraw, Session, Stuck};
 use crate::sheet::{self, Sheet};
+use crate::{device_dialog, monitors, screenshot};
+
+/// Over how many windows that don't answer it can say so at once.
+const WARNINGS: usize = 8;
 
 pub fn layer<T: 'static>(
     name: &'static str,
@@ -77,6 +82,12 @@ pub trait Content: 'static {
 }
 
 impl Content for Popup {
+    fn shown(&mut self) -> &mut bool {
+        &mut self.shown
+    }
+}
+
+impl Content for Warning {
     fn shown(&mut self) -> &mut bool {
         &mut self.shown
     }
@@ -198,6 +209,60 @@ fn display(connector: Option<&str>, all: Vec<Display>) -> DisplayTarget {
     let found = connector.and_then(|c| all.into_iter().find(|d| d.name.as_deref() == Some(c)));
     let id = found.and_then(|d| d.id);
     id.map_or(DisplayTarget::Primary, DisplayTarget::Id)
+}
+
+/// Has each window that doesn't answer keep the surface it got first.
+fn warn(surfaces: &[(Cell<Option<u64>>, Moving<Warning>)], s: &Arc<Session>) {
+    let all: &[Stuck] = if s.locked { &[] } else { &s.stuck };
+    let has = |window| surfaces.iter().any(|(of, _)| of.get() == Some(window));
+    let mut new = all.iter().filter(|w| !has(w.window)).collect::<Vec<_>>();
+    for (of, surface) in surfaces {
+        let mut now = all.iter().find(|w| of.get() == Some(w.window));
+        // One that has just lost its window goes away first.
+        if of.get().is_none() {
+            now = (!new.is_empty()).then(|| new.remove(0));
+        }
+        of.set(now.map(|w| w.window));
+        if let Some(Stuck {
+            window,
+            at,
+            monitor,
+            ..
+        }) = now
+        {
+            let (handle, monitor) = (surface.handle.clone(), monitor.clone());
+            let (window, next) = (*window, s.clone());
+            // On the thread that knows the displays.
+            surface.handle.update(move |w: &mut Warning, _| {
+                (w.window, w.session) = (window, next);
+                handle.set_display(display(monitor.as_deref(), displays()));
+            });
+            let [x, y, width, height] = *at;
+            surface.handle.resize((width, height));
+            let at = OverlayPlacement::Rect {
+                x,
+                y,
+                width,
+                height,
+            };
+            surface.handle.set_placement(Some(at));
+        }
+        if s.locked {
+            surface.drop_now();
+        }
+        surface.set(now.is_some());
+    }
+}
+
+/// Puts a surface over all of its monitor.
+fn cover<T: 'static>(handle: &OverlayHandle<T>, (width, height): (f32, f32)) {
+    handle.resize((width, height));
+    handle.set_placement(Some(OverlayPlacement::Rect {
+        x: 0.0,
+        y: 0.0,
+        width,
+        height,
+    }));
 }
 
 pub fn run() {
@@ -382,23 +447,33 @@ pub fn run() {
         shell::UNFOLD,
     );
     // Over a window, which keeps the keyboard until the dialog is clicked.
-    let stuck = Moving::new(
-        app.overlay(
-            layer(
-                CLOSE_DIALOG_NAMESPACE,
-                (600.0, 400.0),
-                ScreenEdge::Top,
-                dialogs::stuck,
-            )
-            .exclusive_zone(ExclusiveZone::Ignore)
-            .options(OverlayOptions {
-                keys: KeyPolicy::OnDemand,
-                ..Default::default()
-            }),
-            popup(),
-        ),
-        shell::FADE,
-    );
+    let mut warning = || {
+        Moving::new(
+            app.overlay(
+                layer(
+                    CLOSE_DIALOG_NAMESPACE,
+                    (600.0, 400.0),
+                    ScreenEdge::Top,
+                    dialogs::stuck,
+                )
+                .exclusive_zone(ExclusiveZone::Ignore)
+                .options(OverlayOptions {
+                    keys: KeyPolicy::OnDemand,
+                    ..Default::default()
+                }),
+                Warning {
+                    session: Arc::default(),
+                    cmds: cmds.clone(),
+                    shown: false,
+                    window: 0,
+                },
+            ),
+            shell::FADE,
+        )
+    };
+    let stuck: Vec<_> = (0..WARNINGS)
+        .map(|_| (Cell::new(None::<u64>), warning()))
+        .collect();
     let run = Moving::new(
         app.overlay(
             layer(
@@ -423,6 +498,49 @@ pub fn run() {
         app.overlay(list, KeyboardShortcuts::new(cmds.clone())),
         shell::FADE,
     );
+    let shot = Shown::new(
+        app.overlay(
+            over(SCREENSHOT_NAMESPACE, screenshot::view)
+                .on_key(screenshot::key)
+                .on_focus(|t: &mut screenshot::Tool, on, tx| t.focus(on, tx))
+                .options(OverlayOptions {
+                    keys: KeyPolicy::Exclusive,
+                    ..Default::default()
+                }),
+            screenshot::Tool::new(cmds.clone()),
+        ),
+    );
+    let shot_others: Vec<_> = (1..screenshot::MONITORS)
+        .map(|_| {
+            let spec = layer(
+                SCREENSHOT_NAMESPACE,
+                (1280.0, 800.0),
+                ScreenEdge::Top,
+                screenshot::other,
+            )
+            .wayland_layer(WaylandLayer::Overlay)
+            .exclusive_zone(ExclusiveZone::Ignore);
+            Shown::new(app.overlay(spec, screenshot::Other::new()))
+        })
+        .collect();
+    let handles: Vec<_> = shot_others.iter().map(|o| o.handle.clone()).collect();
+    screenshot::join(&shot.handle, &handles);
+    let monitors = Shown::new(
+        app.overlay(
+            over(monitors::NAMESPACE, monitors::view)
+                .on_key(input_views::switcher_key)
+                .on_focus(|c: &mut Chooser, on, tx| c.focus(on, input_views::held(tx.mods())))
+                .poll(|c: &mut Chooser, _, tx| {
+                    c.hold(input_views::held(tx.mods()));
+                    false
+                }),
+            monitors::chooser(cmds.clone()),
+        ),
+    );
+    let devices = Moving::new(
+        app.overlay(over(device_dialog::NAMESPACE, device_dialog::view), popup()),
+        shell::FADE,
+    );
     let prompt = Moving::new(
         app.overlay(
             over(POLKIT_NAMESPACE, prompt::view).on_key(prompt::key),
@@ -442,9 +560,17 @@ pub fn run() {
     a11y::name(&workspace.handle, "Workspace");
     a11y::name(&dialog.handle, "Dialog");
     a11y::name(&window_menu.handle, "Window Menu");
-    a11y::name(&stuck.handle, "Not Responding");
+    for (_, warning) in &stuck {
+        a11y::name(&warning.handle, "Not Responding");
+    }
     a11y::name(&run.handle, "Run a Command");
     a11y::name(&prompt.handle, "Authentication");
+    a11y::name(&shot.handle, "Screenshot");
+    for other in &shot_others {
+        a11y::name(&other.handle, "Screenshot");
+    }
+    a11y::name(&monitors.handle, "Switch Monitor");
+    a11y::name(&devices.handle, "Select Audio Device");
     let input = input_views::Surfaces::new(&mut app, &cmds);
     let sheet = Moving::new(
         app.overlay(
@@ -640,7 +766,7 @@ pub fn run() {
         for (surface, on) in [
             (&dialog, on && s.dialog.is_some()),
             (&window_menu, on && s.window_menu.is_some()),
-            (&stuck, on && s.stuck.is_some()),
+            (&devices, on && s.devices.is_some()),
         ] {
             if on {
                 let next = s.clone();
@@ -672,26 +798,67 @@ pub fn run() {
                 .handle
                 .update(|_: &mut Popup, tx| tx.focus_when_shown("row-0", true));
         }
-        if let Some(Stuck { at, monitor, .. }) = &s.stuck {
-            let (handle, monitor) = (stuck.handle.clone(), monitor.clone());
-            // On the thread that knows the displays.
-            stuck.handle.update(move |_: &mut Popup, _| {
-                handle.set_display(display(monitor.as_deref(), displays()));
-            });
-            let [x, y, width, height] = *at;
-            stuck.handle.resize((width, height));
-            let at = OverlayPlacement::Rect {
-                x,
-                y,
-                width,
-                height,
-            };
-            stuck.handle.set_placement(Some(at));
+        devices.handle.resize(s.screen);
+        if devices.set(on && s.devices.is_some())
+            && let Some(first) = s.devices.as_ref().and_then(|d| d.first())
+        {
+            let first = first.name();
+            devices.handle.request_keys();
+            devices
+                .handle
+                .update(move |_: &mut Popup, tx| tx.focus_when_shown(first, true));
         }
-        stuck.set(on && s.stuck.is_some());
+        let frozen = s.shot.open.as_ref().filter(|_| on);
+        let primary = frozen.map_or(0, |f| f.primary());
+        let next = s.clone();
+        shot.handle.update(move |t: &mut screenshot::Tool, tx| {
+            if t.set(next, tx) {
+                tx.focus_when_shown("screenshot", false);
+            }
+        });
+        let mut rest = frozen.into_iter().flat_map(|f| {
+            let screens = f.screens.iter().enumerate();
+            screens.filter(move |(i, _)| *i != primary)
+        });
+        for other in &shot_others {
+            let next = rest.next();
+            if let Some((i, (output, _))) = next {
+                let (handle, name) = (other.handle.clone(), output.name.clone());
+                other.handle.update(move |o: &mut screenshot::Other, _| {
+                    o.put(i);
+                    handle.set_display(display(Some(&name), displays()));
+                });
+                cover(&other.handle, (output.rect.w as f32, output.rect.h as f32));
+            }
+            other.set(next.is_some());
+        }
+        if let Some((output, _)) = frozen.and_then(|f| f.screens.get(primary)) {
+            cover(&shot.handle, (output.rect.w as f32, output.rect.h as f32));
+        }
+        if shot.set(on && (frozen.is_some() || s.shot.busy)) {
+            shot.handle.request_keys();
+        }
+        let choosing = on && s.monitors.is_some();
+        if choosing {
+            let next = s.clone();
+            let handle = &monitors.handle;
+            handle.update(move |c: &mut Chooser, tx| c.set(next, input_views::held(tx.mods())));
+            let height = monitors::height();
+            handle.set_placement(Some(OverlayPlacement::Rect {
+                x: 0.0,
+                y: ((s.screen.1 - height) / 2.0).floor(),
+                width: s.screen.0,
+                height,
+            }));
+            handle.resize((s.screen.0, height));
+        }
+        if monitors.set(choosing) {
+            monitors.handle.request_keys();
+        }
+        warn(&stuck, &s);
         if on && s.run.is_some() {
             let next = s.clone();
-            run.handle.update(move |v: &mut Run, _| v.session = next);
+            run.handle.update(move |v: &mut Run, _| v.set(next));
         }
         if s.locked {
             run.drop_now();
