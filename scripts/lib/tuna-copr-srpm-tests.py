@@ -85,6 +85,11 @@ class Requirements(unittest.TestCase):
         self.assertIn("libcanberra-gtk3", required)
         self.assertIn("libcanberra-backend-pulse", required)
 
+    def test_the_dbus_filter_of_in_tree_extensions_is_required(self):
+        # Extensions that declare dbus-talk do not start without it (#1903).
+        required = [line.split()[1] for line in SPEC.read_text().splitlines() if line.startswith("Requires:")]
+        self.assertIn("xdg-dbus-proxy", required)
+
 
 class SourceRpm(unittest.TestCase):
     def setUp(self):

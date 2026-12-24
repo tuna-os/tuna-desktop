@@ -1,0 +1,505 @@
+%A %B %-d
+%A %B %e %Y
+%A, %H:%M
+%A, %l:%M %p
+%B %-d		calendar heading
+%B %-d %Y
+%B %-d %Y		calendar heading
+%B %-d %Y, %H:%M
+%B %-d %Y, %l:%M %p
+%B %-d, %H:%M
+%B %-d, %l:%M %p
+%H:%M
+%OB
+%OB %Y
+%d		date day number format
+%d Background App	%d Background Apps
+%d Connected	%d Connected
+%d connected	%d connected
+%d day	%d days
+%d day ago	%d days ago
+%d hour	%d hours
+%d hour ago	%d hours ago
+%d minute	%d minutes
+%d minute ago	%d minutes ago
+%d month ago	%d months ago
+%d more	%d more
+%d second	%d seconds
+%d week ago	%d weeks ago
+%d year ago	%d years ago
+%d × %d
+%l:%M %p
+%m/%d
+%s (console)
+%s (remote)
+%s Hotspot
+%s Pinned to Dash
+%s Unpinned From Dash
+%s has not emitted any errors
+%s left in your break	%s left in your break
+%s will be logged out automatically in %d second	%s will be logged out automatically in %d seconds
+%s, %s, %s
+(e.g., user or %s)
+(or place finger on reader)
+(or swipe finger across reader)
+06		calendar-no-work
+<unknown>
+A password is required to connect to “%s”
+Accessibility
+Accessibility Settings
+Activating
+Activation of network connection failed
+Active
+Activities
+Add World Clocks…
+Administrator
+Airplane Mode
+All Day		event list time
+All Networks
+Allow
+Allow inhibiting shortcuts
+Allow location access
+Alternatively you can connect by pushing the “WPS” button on your router
+Always on Top
+Always on Visible Workspace
+An app wants to inhibit shortcuts
+App Details
+App Settings
+App defined
+App grid
+Apps
+Apps known to be running without a window
+Apps now have unrestricted access
+Area Selection
+Assign keystroke
+Authenticate
+Authentication Required
+Authentication dialog was dismissed by the user
+Authentication error
+Authentication required
+Auto Rotate
+Back
+Background Apps		title
+Background Authentication Methods
+Balanced		Power profile
+Bluetooth
+Bluetooth Settings
+Bluetooth Tethers
+Boot Options		button
+Bounce Keys
+Break Interrupted
+Break Overdue
+Break Soon
+Break complete sound
+Break in %d second	Break in %d seconds
+Break in Progress
+Brightness
+Built-in Only
+Cancel
+Caps lock is on
+Capture
+Change Background…
+Clear
+Clear all notifications		action
+Click here to view the video
+Click or press a key
+Close
+Command not found
+Connect
+Connect to %s
+Connection failed
+Continue looking away for %s	Continue looking away for %s
+Continue moving around for %s	Continue moving around for %s
+Copy
+Copy Error
+Could not authorize the Thunderbolt device: %s
+Custom		Power profile
+DSL authentication
+Daily limit for screen time on this device has been reached. Resume tomorrow.
+Dark Style
+Dash
+Deactivating
+Delay
+Deny
+Deny Access
+Disabled
+Disconnect
+Disconnect %s
+Disk can now be used
+Dismiss
+Display Settings
+Do Not Disturb
+Done
+Double Click
+Download and install “%s” from extensions.gnome.org?
+Downloading
+Drag
+Dwell Click
+Edit folder name
+Edit…
+Enabled
+Error
+Error Details
+Execution of “%s” failed:
+Extension Error
+Extension Updates Available
+Extension updates are ready to be installed
+External Only
+External drive connected
+External drive disconnected
+Eyesight Break Soon
+Eyesight Break in Progress
+F		grid friday
+Failed to launch “%s”
+Failed to load icon
+Fingerprint
+Folder name
+Force Quit
+Force Stop
+Force animations to be enabled
+Force stopping will quit any running apps and processes, and could result in data loss
+GNOME %s
+GNOME needs to lock the screen
+GNOME needs to save screen time data
+Go Online for Weather Information
+Grant Access
+Headphones
+Headset
+Hidden Volume
+Hide
+Hide Errors
+Hide Text
+High
+High Contrast
+Hotspot Login
+Icon '%s' not present in theme %s
+Identity
+If you want to learn your way around, check out the tour
+Ignore
+Inactive
+Information about this problem may be available on the %s.
+Insert Smartcard
+Insert security key
+Insert smartcard
+Install
+Install & Power Off		button
+Install Extension
+Install Updates & Power Off		title
+Install Updates & Restart		title
+Install pending software updates		checkbox
+It will be time for a break in %s	It will be time for a break in %s
+It’s time to stop using the device
+It’s time to take a break. Get away from the device for %s!	It’s time to take a break. Get away from the device for %s!
+Join Displays
+Just now
+Keep Changes
+Keep these display settings?
+Key
+Keyboard
+Keyboard Brightness
+Keyboard Settings
+Large Text
+Launch Using Discrete Graphics Card
+Launch Using Integrated Graphics Card
+Leave Off
+Leave On
+List possible modes
+Loading…
+Location access can be changed at any time from the privacy settings
+Lock Screen		action
+Lock Screen		search-result
+Lock Screen Rotation		search-result
+Log Out		button
+Log Out		search-result
+Log Out		title
+Log Out %s		title
+Log Out…
+Log in as another user
+Logged in as a privileged user
+Login Attempt Timed Out
+Login Options
+Login Window
+Login code: 
+Login is not possible because a remote session is already running for %s. To login, you must log out from the remote session or force stop it.
+Login is not possible because a session is already running for %s. To login, you must log out from the session or force stop it.
+Login took too long, please try again
+Low
+Low battery power: please plug in before installing updates
+M		grid monday
+Maximize
+Microphone
+Mirror
+Mobile
+Mobile Broadband Settings
+Mobile Connections
+Mode used by GDM for login screen
+Mouse Keys
+Move
+Move to Monitor Down
+Move to Monitor Left
+Move to Monitor Right
+Move to Monitor Up
+Move to Workspace Down
+Move to Workspace Left
+Move to Workspace Right
+Move to Workspace Up
+Movement Break Soon
+Movement Break in Progress
+Mute
+Network name
+New Window
+New device has been detected and needs to be authorized by an administrator
+New device has been detected while you were away. Please disconnect and reconnect the device to start using it.
+New shortcut…
+Next month
+Night Light
+No Background Apps
+No Events
+No Notifications
+No available or connected devices
+No extensions installed
+No results
+None
+Not listed?
+Not secure
+Notification sound
+Off
+Open %s
+Open Bluetooth menu
+Open Bluetooth tethers menu
+Open VPN menu
+Open Windows
+Open Wi–Fi menu
+Open brightness menu
+Open keyboard brightness menu
+Open menu
+Open mobile connections menu
+Open power profiles menu
+Open sound input menu
+Open sound output menu
+Open wired connections menu
+Open with %s
+Organization
+Other users are logged in
+Out of date
+Overview
+PIM Number
+PIN
+PIN code is needed for the mobile broadband device
+PIN code required
+Password
+Password cannot be blank
+Passwords do not match
+Passwords or encryption keys are required to access the wireless network “%s”
+Paste
+Performance		Power profile
+Pin to Dash
+Power Mode		Quick settings button title
+Power Mode		Quick settings menu header
+Power Off		button
+Power Off		search-result
+Power Off		title
+Power Off Menu
+Power Off…
+Power Saver		Power profile
+Power Settings
+Power off after updates are installed		checkbox
+Press ESC to close
+Press Esc to exit
+Press a button to configure
+Press any key to exit
+Previous month
+Print version
+Private key password
+Quit
+Record Screen
+Remember Password
+Reminders
+Remote login is not possible because a local session is already running for %s. To login remotely, you must log out from the local session or force stop it.
+Remote login is not possible because a remote session is already running for %s. To login remotely, you must log out from the remote session or force stop it.
+Resize
+Restart		button
+Restart		search-result
+Restart		title
+Restart & Install		button
+Restart & Install Updates		title
+Restart…
+Restore
+Revert Settings
+Run a Command
+Running a session as a privileged user should be avoided for security reasons. If possible, you should log in as a normal user.
+S		grid saturday
+S		grid sunday
+Screen
+Screen Capture
+Screen Keyboard
+Screen Lock disabled
+Screen Locking requires the GNOME display manager
+Screen Reader
+Screen Selection
+Screen Time Limit Reached
+Screen Time Limit in %d Minute	Screen Time Limit in %d Minutes
+Screen Time Limit is almost up
+Screencast Failed
+Screencast Failed to Start
+Screencast Failed, Please Try Again
+Screencast Failed: Out of Disk Space
+Screencast From %d %t
+Screencast Recorded
+Screencasts
+Screenshot Captured
+Screenshot From %s
+Screenshot taken
+Screenshots
+Search
+Searching
+Secondary Click
+Secure
+Select Audio Device
+Select Identity
+Select Weather Location…
+Selection
+Service
+Session Already Running
+Session Type
+Settings
+Settings changes will revert in %d second	Settings changes will revert in %d seconds
+Show Apps
+Show Errors
+Show Keyboard Layout
+Show Pointer
+Show Text
+Show in Files
+Show on-screen help
+Sign in to Network
+Signal strength %s%%
+Single Click
+Skip
+Slow Keys
+Slow Keys Turned Off
+Slow Keys Turned On
+Smartcard
+Snooze
+Some applications are busy or have unsaved work
+Sorry, that didn’t work. Please try again.
+Sound Input
+Sound Output
+Sound Settings
+Sticky Keys
+Sticky Keys Turned Off
+Sticky Keys Turned On
+Stop Screen Sharing
+Stop Screencast
+Submit
+Suspend
+Suspend		search-result
+Swipe up
+Switch User		search-result
+Switch User…
+Switch monitor
+System
+System		System menu in the top bar
+System was put in unsafe mode
+T		grid thursday
+T		grid tuesday
+Take
+Take Screenshot
+Take Screenshot		window-menu
+Take Tour
+Take a Screenshot		search-result
+Take a break from the device and move around for %s	Take a break from the device and move around for %s
+Take a break from the screen. Look at least 6 meters away for at least %s	Take a break from the screen. Look at least 6 meters away for at least %s
+Tether
+The PIM must be a number or empty
+The app %s wants to access your location
+The app %s wants to inhibit shortcuts
+The computer will lock in %d second.	The computer will lock in %d seconds.
+The installed udisks version does not support the PIM setting
+The system will automatically restart and install updates in %d second	The system will automatically restart and install updates in %d seconds
+The system will power off automatically in %d second	The system will power off automatically in %d seconds
+The system will restart automatically in %d second	The system will restart automatically in %d seconds
+There is %s remaining in your break	There are %s remaining in your break
+Thunderbolt authorization error
+Time for a Break
+Time for a Movement Break
+Time for an Eyesight Break
+To unlock a volume that uses keyfiles, use the <i>%s</i> utility instead
+Today
+Tomorrow
+Top Bar
+Turn Off
+Turn On
+Turn on Bluetooth to connect to devices
+Type to search
+Unable to display the settings for “%s”.
+Unable to unlock volume
+Unauthorized Thunderbolt device
+Undo
+Unknown		program
+Unknown App
+Unknown Thunderbolt device
+Unknown artist
+Unknown title
+Unlock
+Unlock Options
+Unlock Screen Rotation		search-result
+Unlock Window
+Unlock with fingerprint
+Unmute
+Unnamed Folder
+Unpin
+Use a specific mode, e.g. “gdm” for login screen
+Username
+Uses Keyfiles
+VPN
+VPN Settings
+VPN password
+View Source
+Visual Alerts
+Volume
+Volume changed
+W		grid wednesday
+Wait
+Weather
+Weather Information Unavailable
+Web Page
+Week %V
+Welcome to %s
+Window
+Window Selection
+Windows
+Windows System Volume
+Wired 802.1X authentication
+Wired Connections
+Wired Settings
+Wi–Fi
+World Clocks
+Yesterday
+Yesterday, %H:%M
+Yesterday, %l:%M %p
+You can paste the image from the clipboard
+You can restore shortcuts by pressing %s
+You have %d attempts left. If the passkey gets locked, you may not able to access your account.
+You just held down the Shift key for 8 seconds. This is the shortcut for the Slow Keys feature, which affects the way your keyboard works.
+You just pressed the Shift key 5 times in a row. This is the shortcut for the Sticky Keys feature, which affects the way your keyboard works.
+You just pressed two keys at once, or pressed the Shift key 5 times in a row. This turns off the Sticky Keys feature, which affects the way your keyboard works.
+You may choose to wait a short while for it to continue or force the app to quit entirely
+You need an external utility like <i>Disks</i> to unlock a volume that uses keyfiles
+You were due to take a break %s ago	You were due to take a break %s ago
+You will be logged out automatically in %d second	You will be logged out automatically in %d seconds
+Your connection seems to be secure
+Your connection to this hotspot login is not secure. Passwords or other information you enter on this page can be viewed by people nearby.
+Your screen time limit is approaching
+Zoom
+extension website
+lock orientation;unlock orientation;screen;rotation
+lock screen
+logout;log out;sign off
+power off;poweroff;shutdown;halt;stop
+reboot;restart;
+screenshot;screencast;snip;capture;record
+suspend;sleep
+switch user
+“%s” Is Not Responding
+“%s” connected
+“%s” is ready

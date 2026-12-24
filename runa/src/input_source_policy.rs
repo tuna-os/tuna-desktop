@@ -60,7 +60,7 @@ use std::time::Duration;
 
 use gio::prelude::*;
 use tuna_ibus::engines::EngineDesc;
-use tuna_osk::xkb::{unique_short_names, XkbNames};
+use tuna_osk::xkb::{XkbNames, unique_short_names};
 
 /// GNOME's input-sources schema.
 pub const SCHEMA: &str = "org.gnome.desktop.input-sources";

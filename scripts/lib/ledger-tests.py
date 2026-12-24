@@ -249,6 +249,16 @@ class CommittedLedger(unittest.TestCase):
         self.assertGreater(len(rows), 100)
         self.assertEqual(parity_ledger.parse_table((ROOT / "docs/parity-ledger.md").read_text()), [])
 
+    def test_every_suspend_gate_the_hardware_page_relies_on_is_cited(self):
+        """#1416: a gate named only in prose is never required by `tuna-ledger check`."""
+        page = (ROOT / "docs/suspend-resume-hardware.md").read_text()
+        proven = page.split("## What is already proven\n", 1)[1].split("\n## ", 1)[0]
+        gates = set(re.findall(r"`(V-[A-Z0-9-]+)`", proven))
+        self.assertIn("V-SUSPEND-LOCKED-FRAME", gates)
+        rows, _ = parity_ledger.load(ROOT / "docs/parity")
+        cited = {ref for row in rows for ref in row["tests"]}
+        self.assertEqual(sorted(gate for gate in gates if f"proof:{gate}" not in cited), [])
+
     def test_living_docs_link_row_files_not_the_page(self):
         """A reference that names a row must lead to its file: the page holds no row."""
         listed = subprocess.run(["git", "-C", str(ROOT), "ls-files", "-z", "--", "*.md", "*.rs"],

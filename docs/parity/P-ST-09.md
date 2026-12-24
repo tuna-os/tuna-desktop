@@ -24,13 +24,30 @@
 - cargo:interface_matches_gtks_mount_operation_handler
 - cargo:unlock_returns_the_gvfs_detail_keys
 - cargo:cancel_aborts_and_a_choice_returns_its_index
+- cargo:a_replaced_or_closed_call_is_unhandled_not_aborted
+- cargo:busy_apps_are_listed_once_in_the_callers_order
+- cargo:a_process_is_named_by_the_unit_that_holds_it
+- cargo:a_gio_launch_names_only_the_process_it_started
+- proof:G-MOUNT-HANDLER
+- proof:MOUNT-PROCESSES
 - proof:V-INTROSPECT-SANDBOX
+- proof:V-INTROSPECT-TRANSIENT
+- proof:V-INTROSPECT-PICK
+- proof:V-INTROSPECT-X11
+- cargo:x11_client_pin_accepts_a_live_process_older_than_its_window
+- cargo:x11_client_pin_refuses_a_process_started_after_its_window
+- cargo:x11_client_pin_refuses_a_changed_second_answer
+- cargo:x11_sandbox_identity_is_published_apart_from_a_forged_wm_class
 - proof:V-GLOBAL-SHORTCUTS
+- proof:V-REMOVABLE-MEDIA
 
 **Evidence:**
 
 Shortcut-inhibit requests need consent and the decision persists per app in PermissionStore (G-SHORTCUT-CONSENT).
 The Background portal reads a sandboxed Flatpak app's state through Introspect on a Marlin VM (V-INTROSPECT-SANDBOX).
+It omits an app whose only window is a dialog on another app's window, and gets no answer while the session is locked (V-INTROSPECT-TRANSIENT, source-built image, #410).
+The ScreenCast portal's GNOME share dialog offers ordinary, sandboxed and transient dialog windows, shares the picked one and drops a closed one (V-INTROSPECT-PICK, source-built image, #410).
+An X11 app gets its sandbox identity from the X server's client PID, checked against PID reuse, and not from its `WM_CLASS`; V-INTROSPECT-X11 checks this with a Flatpak and an unsandboxed client through `Background.GetAppState` (source-built image, #410).
 On the source-built Marlin image, a native and a Flatpak app each bind, rebind and get back a global shortcut under their own app ID through the real portal, across app and portal service restarts, and a host process without an app ID is refused (V-GLOBAL-SHORTCUTS, #776).
 The GTK shell now carries GNOME Shell 51's automount/autorun components (`media-handling` consumer, passphrase prompt, in-process hotplug sniffer; unit-tested with fake volumes).
 Corral VM on the published Marlin image (2026-10-30): shipped build leaves a hotplugged volume unmounted (no consumer, no org.gnome.SessionManager in that build);
@@ -39,7 +56,10 @@ GlobalShortcuts CreateSession/BindShortcuts/ListShortcuts work through GNOME Set
 the shipped (2026-10-15) build missed the chord's Activated, while this candidate sideloaded on the same image delivers Activated and Deactivated to a sandboxed client through xdg-desktop-portal-gnome's GrabAccelerators path.
 The candidate sideloaded on the published image (`bootc usroverlay`) mounts a hotplugged removable volume and posts the "connected" notification whose Open with Files action opens it, mounts silently under `autorun-never`, leaves the volume unmounted while an automount inhibitor is held, defers a lock-time plug to unlock without autorun, and re-asks a wrong LUKS2 passphrase in the same dialog;
 Settings > Default Apps switching changes `xdg-mime` and the shell's open path follows it.
+On the source-built Marlin image, hotplugged FAT-formatted emulated USB sticks mount and offer Open with Files, mount silently under `autorun-never`, stay unmounted with `automount` off, and wait for the unlock when plugged in while locked (V-REMOVABLE-MEDIA, emulated USB only).
 GNOME Settings' per-app list is empty on the image (libmalcontent without the malcontent package, a tunaOS image packaging gap), so per-app permission toggles are unqualified.
-The shell also owns `org.gtk.MountOperationHandler` (`mount_handler.rs`: AskPassword, AskQuestion, ShowProcesses without the process list, Close, re-ask in the same dialog);
-unit-tested for the wire shape, not yet exercised from a real gvfs or sandboxed client.
-Remaining: per-app permissions through Settings, a Corral run of the handler, the candidate in a published image, and physical USB/optical media ([#361](https://github.com/tuna-os/tuna-desktop/issues/361))
+The shell also owns `org.gtk.MountOperationHandler` (`mount_handler.rs`: AskPassword, AskQuestion, ShowProcesses, Close, re-ask and update in the same dialog, a replaced or closed call answered unhandled as GNOME does).
+ShowProcesses names the apps holding the volume, found from GLib's launch record or the process's systemd app unit; GNOME matches the pid of an app's windows instead, so a helper process is listed here under its app and not there.
+In the nested session a D-Bus client drives all four methods through the real dialogs (G-MOUNT-HANDLER, MOUNT-PROCESSES);
+not yet exercised from a real gvfs or sandboxed client.
+Remaining: per-app permissions through Settings (blocked on `malcontent` in the tunaOS image), the mount handler driven by a real gvfs or sandboxed client, the candidate in a published image, and physical USB/optical media ([#361](https://github.com/tuna-os/tuna-desktop/issues/361))

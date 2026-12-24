@@ -21,10 +21,10 @@ and plans under `.spektacular/` are historical records, not current state
 | GNOME 52's colour-management move and Tuna's upstream gate | [gnome-52-colour-management-spike.md](gnome-52-colour-management-spike.md) |
 | What is planned and in what order | [roadmap.md](roadmap.md) and the GitHub roadmap project |
 | Installing or test-driving a build | [install.md](install.md) |
-| Running checks locally before a pull request | [testing.md](testing.md#before-opening-a-pr) (`just check`) |
-| Which CI lanes a pull request runs | [testing.md](testing.md#which-lanes-a-pull-request-runs); `scripts/ci-select-lanes` is authoritative |
-| Running a nested proof | [testing.md](testing.md#nested-proofs) (`just proof <name>`) |
-| How the parity ledger is checked against test results | [testing.md](testing.md#parity-ledger-check) and [parity-ledger.md](parity-ledger.md#how-to-update) |
+| Running checks locally before a pull request | [testing/ci-lanes.md](testing/ci-lanes.md#before-opening-a-pr) (`just check`) |
+| Which CI lanes a pull request runs | [testing/ci-lanes.md](testing/ci-lanes.md#which-lanes-a-pull-request-runs); `scripts/ci-select-lanes` is authoritative |
+| Running a nested proof | [testing/nested-proofs.md](testing/nested-proofs.md#nested-proofs) (`just proof <name>`) |
+| How the parity ledger is checked against test results | [testing/ci-lanes.md](testing/ci-lanes.md#parity-ledger-check) and [parity-ledger.md](parity-ledger.md#how-to-update) |
 | The shell-control wire version and its rules | `ProtocolVersion::CURRENT` in [`crates/shell-control-schema/src/lib.rs`](../crates/shell-control-schema/src/lib.rs); rules in [api-stability.md](api-stability.md#shell-control-protocol-tuna-shell-control) |
 | Wayland globals Tuna Desktop advertises | [protocols.md](protocols.md) |
 | Every keyboard shortcut | [keymap.md](keymap.md), [keybinding-parity.md](keybinding-parity.md) |
@@ -88,9 +88,11 @@ and plans under `.spektacular/` are historical records, not current state
 
 - [development.md](development.md) — prerequisites, project structure,
   running the nested compositor, common tasks.
-- [testing.md](testing.md) — every CI check run locally: `just` recipes,
-  lane selection, nested proofs, the Marlin VM lane, the ledger check,
-  stress and fuzzing.
+- [testing.md](testing.md) — every CI check run locally. An index of
+  [CI lanes and `just` recipes](testing/ci-lanes.md),
+  [nested proofs, stress and fuzzing](testing/nested-proofs.md),
+  [VM and hotplug proofs](testing/vm-proofs.md) and
+  [parity and frame cost](testing/parity-and-performance.md).
 - [agent-testing.md](agent-testing.md) — drive a headless session from an
   agent or a script: snapshots, clicks by name, screenshots, MCP, Playwright.
 - [test-strategy.md](test-strategy.md) — verification layers and required
@@ -120,6 +122,9 @@ and plans under `.spektacular/` are historical records, not current state
   (niri, cosmic-comp, Mutter, GNOME Shell); never copy their source.
 - [research/README.md](research/README.md) — evidence rules for research
   notes and upstream reports.
+- [upstream-reports/bazaar-launcher-entry.md](upstream-reports/bazaar-launcher-entry.md)
+  — why install progress on Bazaar's dock icon is left to Bazaar (#1712),
+  with the issue and merge request drafts to file there. Not filed yet.
 - [visual-capture-refresh.md](visual-capture-refresh.md) — how README and
   walkthrough media are produced and refreshed.
 - [visual-capture-matrix.md](visual-capture-matrix.md) — which frame
@@ -163,6 +168,9 @@ and plans under `.spektacular/` are historical records, not current state
   account added in Settings in an Ohio VM, checked on D-Bus and on the
   server (#1546); run of 2026-12-09 in
   [accounts/2026-12-09-matrix-journey](accounts/2026-12-09-matrix-journey/README.md).
+- [identity-vm-journey.md](identity-vm-journey.md) — `tuna-identityd`
+  between two people on three Ohio VMs, with SAS done by hand in a Matrix
+  client (#1547); no run recorded yet.
 - [marlin-tuna-nightly.md](marlin-tuna-nightly.md) — the nightly run
   against the published Marlin Tuna image.
 - [upgrade-recovery.md](upgrade-recovery.md) — the upgrade, rollback and
@@ -314,17 +322,36 @@ format. Architecture decisions are recorded there, not in other documents.
 - [0017](adr/0017-google-drive-gvfs-backend.md) — Google Drive returns to
   Files through a Drive v3 gvfs backend. Accepted, not implemented.
 - [0018](adr/0018-rune-ui-framework-evaluation.md) — Rune does not replace
-  GTK4 and libadwaita in the shell. Accepted for `main`.
+  GTK4 and libadwaita in the shell. Superseded by 0027.
 - [0019](adr/0019-scroll-mode-output-model.md) — scroll mode keeps a
   strip per output on one shared workspace list. Proposed.
 - [0020](adr/0020-cloud-drive-service.md) — cloud drive D-Bus contract, with
   the sync engine behind a trait. Accepted for the contract, mock,
-  record store and new local files slices.
+  record store, new local files, WebDAV engine, schedule, account and service
+  process slices.
 - [0021](adr/0021-dynamic-screencast-target.md) — switching what a running
   screencast shows needs its own consent. Declined for now.
 - [0022](adr/0022-attended-remote-assistance.md) — attended remote help over
   p2panda: attended only, no default relay, and consent stays with the
   portal. Accepted for the invitation slice.
+- [0023](adr/0023-remote-assistance-pairing-handshake.md) — pairing handshake
+  for remote help: a password-authenticated key exchange over the code, then
+  identity signatures. Accepted after a security review; only the handshake
+  library is built.
+- [0024](adr/0024-runa-polkit-keyring-consent.md) — polkit, keyring, network
+  password and consent dialogs in Runa, the proof of concept on Rune: shared
+  service code, refusal where a dialog is missing, and where passwords may go.
+  Accepted as the design; the first version is on the Runa branch only. The
+  owner reports that it passed its security review.
+- [0025](adr/0025-runa-lock-screen.md) — the Runa proof of concept draws its
+  own lock screen; the compositor keeps the lock and PAM, and the session
+  stays locked if Rune cannot draw. Accepted; the owner
+  reports that its security review passed.
+- [0026](adr/0026-shell-control-named-features.md) — new shell-control
+  messages are named features in their own files, not protocol minors.
+- [0027](adr/0027-rune-shell.md) — the shell moves to Rune: Runa replaces the
+  GTK shell once its password handling, accessibility, coverage and performance
+  conditions hold. Decided.
 
 Design proposals, not yet decisions:
 
@@ -350,7 +377,10 @@ Design proposals, not yet decisions:
 - [design/accounts-sso.md](design/accounts-sso.md) — single sign-on:
   one sign-in at an identity provider, one "Add account" from an address
   that creates a linked group of GOA accounts, and the self-hosted stack.
-  Proposed; Stalwart as the identity provider decided 2026-12-10.
+  Proposed; Stalwart as the identity provider decided 2026-12-10. Decided
+  2026-12-23: no Google or GitHub sign-in for every family service, a
+  static Tuna accounts file (or manual entry) to name a Nextcloud, and a
+  documented "disable in both places".
 - [design/accounts-cloud-login.md](design/accounts-cloud-login.md) —
   signing in to the computer with Google or a server account. Decided
   2026-12-10: our own stack (tuna-os/tuna-auth); the authd, SSSD and
@@ -400,6 +430,8 @@ provenance; take current state from the living documents above.
   settings, privacy, RDP, polkit, published-image diagnosis).
 - [variants/2026-10-31/](variants/2026-10-31/) — variant qualification
   matrices and receipts.
+- [gnome-parity/](gnome-parity/) — paired GNOME 51 frames behind
+  [gnome-parity.md](gnome-parity.md).
 - [niri-parity/](niri-parity/) — paired niri frames behind
   [niri-parity.md](niri-parity.md).
 - [testing/frame-callback-clock/](testing/frame-callback-clock/) — the

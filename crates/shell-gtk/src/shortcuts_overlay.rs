@@ -387,7 +387,7 @@ fn describe(action: Action) -> (Category, String, bool) {
         }
         // GNOME grabs these so the chord does not reach the focused app,
         // even though the layout gives them nothing to do.
-        Action::Swallow => s(C::System, "Reserved by the desktop (does nothing)"),
+        Action::Swallow => s(C::System, "Reserved (does nothing)"),
     }
 }
 
@@ -419,6 +419,8 @@ fn describe_window(action: tuna_shell_control::WindowAction) -> (Category, Strin
         W::ToggleTiledBottomLeft => s("Tile window to bottom left"),
         W::ToggleTiledBottomRight => s("Tile window to bottom right"),
         W::ToggleMosaicFloat => s("Float window above the mosaic"),
+        W::ToggleCaptureExclusion => s("Hide window from screen sharing"),
+        W::ToggleStripFloat => s("Float window above the strip, or tile it"),
         W::ToggleFullscreen => s("Toggle fullscreen"),
         W::Raise => s("Raise window above other windows"),
         W::Lower => s("Lower window below other windows"),
@@ -538,8 +540,9 @@ const GESTURES: [(Category, &str, &str); 4] = [
     ),
     (
         Category::System,
-        "Show the on-screen keyboard",
-        "Swipe up from the bottom edge of a touchscreen",
+        // A gesture cannot wrap, so the longer half goes in the title.
+        "Show the on-screen keyboard on a touchscreen",
+        "Swipe up from the bottom",
     ),
 ];
 
@@ -866,7 +869,8 @@ pub fn settings() -> Option<gio::Settings> {
     schema(SCHEMA)
 }
 
-/// The GSettings the overlay reads, held for change notification.
+/// The GSettings the overlay reads, held for change notification. The
+/// layout tour's prompts read them too.
 pub struct Watched {
     shell: Option<gio::Settings>,
     wm: Option<gio::Settings>,
@@ -1410,7 +1414,7 @@ pub(crate) mod tests {
         // cycle-panels alone is left doing nothing.
         let reserved = all
             .iter()
-            .find(|e| e.title == "Reserved by the desktop (does nothing)")
+            .find(|e| e.title == "Reserved (does nothing)")
             .unwrap();
         assert_eq!(
             reserved.accels,

@@ -54,11 +54,11 @@ jobs:
           version: 948622589fbfc8cb6bf1f436ba06592d5802e255
       - if: matrix.shell == 'gtk'
         run: |
-          cargo build --release --locked -p tuna-compositor -p tuna-shell-gtk
+          cargo build --release --locked -p tuna-compositor -p tuna-shell-gtk -p tuna-shell-host
           cargo build --release --locked -p tuna-compositor --example shortcut-inhibit-client
           mkdir -p bin/examples
           cp target/release/examples/shortcut-inhibit-client bin/examples/
-          cp target/release/tuna-compositor target/release/tuna-shell-gtk /usr/local/lib/x86_64-linux-gnu/libgtk4-layer-shell.so* bin/
+          cp target/release/tuna-compositor target/release/tuna-shell-gtk target/release/tuna-ibus-bridge /usr/local/lib/x86_64-linux-gnu/libgtk4-layer-shell.so* bin/
       - if: matrix.shell == 'runa'
         run: |
           mkdir bin
@@ -119,8 +119,8 @@ jobs:
           pattern: runa-gpu-bin-*
           merge-multiple: true
           path: bin
-      - run: scripts/ci-apt-get update && scripts/ci-apt-get install -y --no-install-recommends xwayland mesa-vulkan-drivers libgl1-mesa-dri xvfb xdotool scrot dbus dbus-x11 dconf-gsettings-backend dconf-service libglib2.0-bin at-spi2-core python3-gi gir1.2-atspi-2.0 python3-pil adwaita-icon-theme gsettings-desktop-schemas libnotify-bin gnome-settings-daemon-common gnome-calculator gir1.2-gtk-4.0 gir1.2-adw-1 libpam-wrapper fonts-inter libadwaita-1-0 libgtk-4-1 libgweather-4-0t64 libpipewire-0.3-0t64 libseat1 libinput10 libgbm1 libegl1 libpam0g libxkbcommon-x11-0
-      - run: chmod +x bin/tuna-compositor bin/tuna-shell-gtk bin/runa-tuna bin/tuna-settings bin/examples/*
+      - run: scripts/ci-apt-get update && scripts/ci-apt-get install -y --no-install-recommends xwayland mesa-vulkan-drivers libgl1-mesa-dri xvfb xdotool scrot dbus dbus-x11 dconf-gsettings-backend dconf-service libglib2.0-bin at-spi2-core python3-gi gir1.2-atspi-2.0 python3-pil adwaita-icon-theme gsettings-desktop-schemas libnotify-bin gnome-settings-daemon-common gnome-shell-common mutter-common pipewire wireplumber gnome-calculator gir1.2-gtk-4.0 gir1.2-adw-1 gvfs libpam-wrapper ibus gir1.2-ibus-1.0 fonts-inter libadwaita-1-0 libgtk-4-1 libgweather-4-0t64 libpipewire-0.3-0t64 libseat1 libinput10 libgbm1 libegl1 libpam0g libxkbcommon-x11-0
+      - run: chmod +x bin/tuna-compositor bin/tuna-shell-gtk bin/tuna-ibus-bridge bin/runa-tuna bin/tuna-settings bin/examples/*
       - name: Without Vulkan
         env: &programs
           LD_LIBRARY_PATH: ${{ github.workspace }}/bin
@@ -137,6 +137,14 @@ jobs:
         if: '!cancelled()'
         env: *programs
         run: runa/programs bin bin/runa-tuna
+      - name: What it tells by itself
+        if: '!cancelled()'
+        env: *programs
+        run: runa/notices bin bin/runa-tuna
+      - name: With an image's defaults
+        if: '!cancelled()'
+        env: *programs
+        run: runa/defaults bin bin/runa-tuna
       # On release builds too: Rust 1.97 to 1.99 compiled one that granted what the user denied.
       - name: Passwords and permission
         if: '!cancelled()'
@@ -146,6 +154,14 @@ jobs:
         if: '!cancelled()'
         env: *programs
         run: runa/locks bin bin/runa-tuna
+      - name: Passwords beside an input method
+        if: '!cancelled()'
+        env: *programs
+        run: runa/methods bin bin/runa-tuna
+      - name: When it locks, and what an administrator allows
+        if: '!cancelled()'
+        env: *programs
+        run: runa/policy bin bin/runa-tuna
 
   gpu:
     needs: build

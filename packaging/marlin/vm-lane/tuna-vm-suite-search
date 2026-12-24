@@ -11,6 +11,8 @@ object (a failure prints {"gates_error": ...}):
                               and what Flatpak exported for each app
   suite-logged-out            whether the session user's manager has ended
   suite-session               what the new session sees of Flatpak's exports
+  suite-enable APP...         opt the apps' search providers in, as Settings >
+                              Search does; the search settings before and after
   suite-document APP TITLE    a small document in the user's Documents folder
   suite-open APP TITLE        open it through the app's exported desktop entry
   suite-titles                every application window title on AT-SPI
@@ -19,6 +21,7 @@ object (a failure prints {"gates_error": ...}):
 It never writes to Flatpak's exports, never starts a provider and never ends
 one: reading a name's owner does not activate it.
 """
+import ast
 import configparser
 import io
 import json
@@ -41,13 +44,21 @@ REMOTES = {"flatpark": "https://dl.flatpark.org/flatpark.flatpakrepo",
            "flathub": "https://dl.flathub.org/repo/flathub.flatpakrepo"}
 BRANCH = "stable"
 APPS = {"letters": ".md", "tables": ".csv", "decks": ".pptx"}
+# The launcher (J-SEARCH-COMPOSE-COMPASS): no documents, and its search provider
+# has a bus name apart from the app's.
+COMPASS = "compass"
+SEARCH_SCHEMA = "org.gnome.desktop.search-providers"
 TITLE = re.compile(r"[a-z]{8,32}")
 
 
 def app_id(app):
-    if app not in APPS:
+    if app not in APPS and app != COMPASS:
         raise ValueError("unknown suite app")
     return f"org.tunaos.{app}"
+
+
+def bus_name(app):
+    return app_id(app) + (".SearchProvider" if app == COMPASS else "")
 
 
 def owner():
@@ -104,15 +115,28 @@ def exported(path):
     return path.read_text(errors="replace")[:1000] if path.is_file() else None
 
 
+def default_disabled(path):
+    """Whether a provider file is off until its desktop id is in `enabled`.
+    Flatpak adds the key to every one it exports. None: no readable provider."""
+    config = configparser.ConfigParser(interpolation=None, strict=False, delimiters=("=",))
+    config.optionxform = str  # a key file's keys are case-sensitive
+    try:
+        config.read_string(path.read_text(errors="replace"))
+        return config["Shell Search Provider"].get("DefaultDisabled", "false").strip() in ("true", "1")
+    except (OSError, KeyError, configparser.Error):
+        return None
+
+
 def inventory():
     apps = {}
-    for app in APPS:
+    for app in (*APPS, COMPASS):
         ident, facts = app_id(app), {}
         for name in ("ref", "commit", "origin"):
             done = attempt("flatpak", "info", "--system", f"--show-{name}", f"{ident}//{BRANCH}", timeout=30)
             facts[name] = done["output"].strip() if done["status"] == 0 else None
-        facts["ini"] = exported(EXPORTS / "gnome-shell" / "search-providers" / f"{ident}.search-provider.ini")
-        facts["service"] = exported(EXPORTS / "dbus-1" / "services" / f"{ident}.service")
+        ini = EXPORTS / "gnome-shell" / "search-providers" / f"{ident}.search-provider.ini"
+        facts["ini"], facts["default_disabled"] = exported(ini), default_disabled(ini)
+        facts["service"] = exported(EXPORTS / "dbus-1" / "services" / f"{bus_name(app)}.service")
         apps[app] = facts
     config = FLATPAK / "repo" / "config"
     disk = os.statvfs("/var")
@@ -142,8 +166,26 @@ def shell_data_dirs():
     raise RuntimeError("the session has no running shell")
 
 
+def search_settings():
+    """The shell's provider settings, as plain values."""
+    def read(key):
+        text = call_user("gsettings", "get", SEARCH_SCHEMA, key)
+        # An empty list is printed with its type: "@as []".
+        return text == "true" if key == "disable-external" else ast.literal_eval(text.removeprefix("@as "))
+    return {key: read(key) for key in ("enabled", "disabled", "disable-external", "sort-order")}
+
+
+def enable(apps):
+    """Add the apps to the user's `enabled` list, keeping what is there."""
+    wanted, before = [f"{app_id(app)}.desktop" for app in apps], search_settings()
+    enabled = list(dict.fromkeys([*before["enabled"], *wanted]))
+    if enabled != before["enabled"]:
+        call_user("gsettings", "set", SEARCH_SCHEMA, "enabled", repr(enabled))
+    return {"before": before, "after": search_settings()}
+
+
 def user_names():
-    """As the session user: each suite name's owner and PID on the session bus,
+    """As the session user: each provider name's owner and PID on the session bus,
     and whether the bus can activate it. None of the calls starts anything."""
     import gi
     gi.require_version("Gio", "2.0")
@@ -154,10 +196,10 @@ def user_names():
         return bus.call_sync("org.freedesktop.DBus", "/org/freedesktop/DBus", "org.freedesktop.DBus", method, args,
                              None, Gio.DBusCallFlags.NONE, 5000, None).unpack()[0]
     activatable, names = ask("ListActivatableNames"), {}
-    for app in APPS:
-        row = {"activatable": app_id(app) in activatable, "owner": None, "pid": None}
+    for app in (*APPS, COMPASS):
+        row = {"activatable": bus_name(app) in activatable, "owner": None, "pid": None}
         try:
-            unique = ask("GetNameOwner", GLib.Variant("(s)", (app_id(app),)))
+            unique = ask("GetNameOwner", GLib.Variant("(s)", (bus_name(app),)))
             row.update(owner=unique, pid=ask("GetConnectionUnixProcessID", GLib.Variant("(s)", (unique,))))
         except GLib.Error as error:
             if "NameHasNoOwner" not in error.message:
@@ -353,6 +395,8 @@ def main():
         result = logged_out()
     elif action == "suite-session" and not args:
         result = {"data_dirs": shell_data_dirs(), "exports": str(EXPORTS), **state()}
+    elif action == "suite-enable" and args:
+        result = enable(args)
     elif action == "suite-document" and len(args) == 2:
         result = document(*args)
     elif action == "suite-open" and len(args) == 2:

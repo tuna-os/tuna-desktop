@@ -3,14 +3,13 @@
 
 use std::cell::Cell;
 use std::rc::Rc;
-use std::sync::LazyLock;
 
 use gio::prelude::*;
 use tuna_shell_control::gsettings::{TOUCHSCREEN_SCHEMA, settings};
 
 use crate::core::has;
 use crate::session::{Cmd, Quick, QuickMenu, QuickRow};
-use crate::words::tr;
+use crate::words::{tr, trs};
 
 const LOCK: &str = "orientation-lock";
 /// Tuna's own, off unless the user turns it on: GNOME has no such switch yet.
@@ -142,15 +141,18 @@ impl Sensors {
     }
 }
 
+pub fn rotation_name() -> &'static str {
+    trs("Auto Rotate")
+}
+
 fn rotation(on: bool) -> Quick {
-    static TITLE: LazyLock<&str> = LazyLock::new(|| tr("Auto Rotate").leak());
     let icon = match on {
         true => "rotation-allowed-symbolic",
         false => "rotation-locked-symbolic",
     };
     Quick {
         key: "auto-rotate",
-        title: *TITLE,
+        title: rotation_name(),
         subtitle: None,
         icon: icon.into(),
         on,
@@ -164,7 +166,7 @@ fn brightness(on: bool) -> QuickMenu {
         icon: "display-brightness-symbolic".into(),
         title: tr("Brightness"),
         rows: vec![QuickRow {
-            label: tr("Automatic Screen Brightness"),
+            label: "Automatic Screen Brightness".into(),
             switch: Some(on),
             cmd: Some(Cmd::Follow(Follow::Light(!on))),
             ..QuickRow::default()

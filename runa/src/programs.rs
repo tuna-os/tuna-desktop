@@ -7,8 +7,10 @@ use std::rc::Rc;
 use gio::prelude::*;
 use tuna_shell_control::AcceleratorGrab;
 
+use crate::compass_windows::Backend;
 use crate::session::Osd;
 use crate::shell_dbus::{self, AcceleratorRequest, OsdRequest, Service, ShellActions};
+use crate::words::tr;
 
 /// What a program asked for.
 #[derive(Debug, PartialEq)]
@@ -63,8 +65,8 @@ impl ShellActions for Programs {
 }
 
 /// Takes the shell's name and answers under it.
-pub fn start(programs: Programs) -> Rc<Service> {
-    shell_dbus::start(Rc::new(programs), None)
+pub fn start(programs: Programs, windows: Option<Rc<dyn Backend>>) -> Rc<Service> {
+    shell_dbus::start(Rc::new(programs), windows)
 }
 
 /// `None` without an icon: GNOME shows nothing then.
@@ -73,10 +75,10 @@ fn osd(request: &OsdRequest) -> Option<Osd> {
     let label = request.label.clone().unwrap_or_default();
     // The daemon says no more than this; a reader of the screen hears what the icon shows.
     let spoken = match &*label {
-        "" if icon.starts_with("audio-") => "Volume",
-        "" if icon.starts_with("microphone-") => "Microphone",
-        "" if icon.starts_with("display-brightness") => "Brightness",
-        "" if icon.starts_with("keyboard-brightness") => "Keyboard Brightness",
+        "" if icon.starts_with("audio-") => &tr("Volume"),
+        "" if icon.starts_with("microphone-") => &tr("Microphone"),
+        "" if icon.starts_with("display-brightness") => &tr("Brightness"),
+        "" if icon.starts_with("keyboard-brightness") => &tr("Keyboard Brightness"),
         label => label,
     };
     let finite = |n: Option<f64>| n.filter(|n| n.is_finite()).map(|n| n as f32);
@@ -243,7 +245,7 @@ mod tests {
         let tables: Rc<RefCell<Vec<Vec<AcceleratorGrab>>>> = Rc::default();
         let service = {
             let (asked, tables) = (asked.clone(), tables.clone());
-            start(Programs {
+            let programs = Programs {
                 ask: Box::new(move |a| asked.borrow_mut().push(a)),
                 overview: Box::new(|| true),
                 grab: Box::new(move |grabs| {
@@ -252,7 +254,8 @@ mod tests {
                     Some(AcceleratorRequest { generation: 1, id })
                 }),
                 token: Box::new(|| Some("token-1".into())),
-            })
+            };
+            start(programs, None)
         };
         let ran: Rc<RefCell<Vec<usize>>> = Rc::default();
         let run = ran.clone();

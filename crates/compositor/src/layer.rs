@@ -229,6 +229,51 @@ fn is_top_bar_namespace(namespace: &str) -> bool {
     )
 }
 
+/// A layer whose popups close as GNOME's BoxPointer (`crate::menu_close`),
+/// and so how its menus are told from its other popups.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BoxPointerLayer {
+    /// The GTK shell's top bar: its grabbed popups are menus, the others
+    /// tooltips.
+    Panel,
+    /// The login screen, in greeter mode: grabbed popups, as on the bar.
+    LoginScreen,
+    /// The shell's on-screen keyboard: every popup directly on it is one.
+    /// They are GNOME's `NoGrabPopup` and take no grab, so the text field
+    /// keeps the keyboard. `crates/osk` sets no tooltips; one added on
+    /// this layer would close as a menu, so revisit this rule first.
+    Keyboard,
+}
+
+impl BoxPointerLayer {
+    fn of(namespace: &str, greeter: bool) -> Option<Self> {
+        match namespace {
+            tuna_shell_control::GTK_PANEL_NAMESPACE => Some(Self::Panel),
+            tuna_shell_control::GREETER_NAMESPACE if greeter => Some(Self::LoginScreen),
+            tuna_shell_control::OSK_NAMESPACE => Some(Self::Keyboard),
+            _ => None,
+        }
+    }
+
+    /// Whether a popup directly on this layer is a BoxPointer menu.
+    pub fn is_menu(self, grabbed: bool) -> bool {
+        grabbed || self == Self::Keyboard
+    }
+
+    /// Whether `CloseMenuUnanimated`, a hidden panel button's request, can
+    /// mean a popup of this layer.
+    pub fn closes_unanimated(self) -> bool {
+        self == Self::Panel
+    }
+
+    /// Whether a popup opening where another one closes is that menu
+    /// opening again. The keyboard makes a new popup each time, so only
+    /// the key it stands on tells; elsewhere a menu keeps its surface.
+    pub fn reopens_by_anchor(self) -> bool {
+        self == Self::Keyboard
+    }
+}
+
 /// Whether `surface` is a mapped top bar ([`is_top_bar_namespace`]).
 pub(crate) fn is_top_bar_surface(state: &State, surface: &WlSurface) -> bool {
     state
@@ -346,6 +391,10 @@ pub struct PanelSurface {
     /// primary). Resolved once at creation: the client's resource
     /// identifies the output through its protocol handle.
     pub output_name: Option<String>,
+    /// The window a close dialog belongs to
+    /// ([`tuna_shell_control::close_dialog_window`]): it stacks and takes
+    /// focus with that window, not with its layer.
+    pub window: Option<u64>,
     pub(crate) surface: WlSurface,
 }
 
@@ -380,8 +429,15 @@ impl WlrLayerShellHandler for State {
                     .then(|| self.new_window_output().map(|entry| entry.name.clone()))
                     .flatten()
             });
+        // A close dialog's namespace is its role and its window.
+        let window = tuna_shell_control::close_dialog_window(&namespace);
+        let namespace = match window {
+            Some(_) => tuna_shell_control::CLOSE_DIALOG_NAMESPACE.to_owned(),
+            None => namespace,
+        };
         self.panel_surfaces.push(PanelSurface {
             namespace,
+            window,
             layer,
             configured: false,
             output_name,
@@ -528,22 +584,35 @@ fn wants_exclusive_keyboard(surface: &WlSurface) -> bool {
 /// The topmost mapped surface on the top or overlay layer that asked
 /// for exclusive keyboard interactivity: under wlr-layer-shell it gets
 /// the keyboard while mapped (a modal dialog, the unlock prompt).
+///
+/// The notification banner asks for it when the pointer comes onto it, but
+/// is not modal: while a menu is open elsewhere the menu keeps the
+/// keyboard, as under GNOME's modal grab, and the banner's turn comes once
+/// it has closed.
 pub fn exclusive_keyboard_layer(state: &State) -> Option<WlSurface> {
+    let menu_root = state.popup_grab_root();
     layer_layout(state)
         .into_iter()
         .rev()
         .filter(|(_, _, layer)| matches!(layer, Layer::Top | Layer::Overlay))
         .map(|(surface, _, _)| surface)
-        .find(wants_exclusive_keyboard)
+        .filter(wants_exclusive_keyboard)
+        .find(|surface| {
+            menu_root.as_ref().is_none_or(|root| root == surface)
+                || !state.is_banner_surface(surface)
+        })
 }
 
-/// Exclusive popups use their own accelerator mode. The shell's overview
-/// surfaces also own the keyboard exclusively (the search entry, and the
+/// Exclusive popups use their own accelerator mode. A focused notification
+/// banner is no popup: GNOME's tray moves the key focus without a modal
+/// grab (messageTray.js FocusGrabber), so every shortcut still works. The
+/// shell's overview surfaces also own the keyboard exclusively (the search entry, and the
 /// app grid or window picker under keyboard navigation), but retain
 /// overview navigation/accelerators.
 pub fn exclusive_popup_keyboard_layer(state: &State) -> Option<WlSurface> {
     let surface = exclusive_keyboard_layer(state)?;
     (state.overview_surface().as_ref() != Some(&surface)
+        && !state.is_banner_surface(&surface)
         && !state.is_overview_keynav_surface(&surface))
     .then_some(surface)
 }
@@ -569,7 +638,10 @@ const OVERVIEW_KEYNAV_NAMESPACES: [&str; 3] = [
 /// (SwitcherPopup's modal grab), and its Top Bar group moves the
 /// keyboard into the panel while the overview stays open
 /// (ctrlAltTab.js).
-const OVERVIEW_KEYBOARD_PRIORITY: [&str; 6] = [
+/// The welcome dialog is before them all: a login opens it, modal, over
+/// the overview (#2530).
+const OVERVIEW_KEYBOARD_PRIORITY: [&str; 7] = [
+    tuna_shell_control::WELCOME_NAMESPACE,
     tuna_shell_control::CTRL_ALT_TAB_NAMESPACE,
     tuna_shell_control::GTK_PANEL_NAMESPACE,
     tuna_shell_control::FOLDER_DIALOG_NAMESPACE,
@@ -656,7 +728,9 @@ pub fn placed_size(state: &State, surface: &WlSurface) -> Option<Size<i32, Logic
 
 /// Topmost layer surface at output coordinates, with its placed origin.
 /// Returns `None` where no mapped layer surface covers the point, so the
-/// caller falls through to window routing.
+/// caller falls through to window routing. A window's close dialog is
+/// left to that routing: it is hit where its window is
+/// ([`close_dialog_layer`]).
 pub fn topmost_layer_at(state: &State, x: i32, y: i32) -> Option<(WlSurface, (i32, i32))> {
     topmost_layer_entry_at(state, x, y).map(|(surface, origin, _)| (surface, origin))
 }
@@ -667,7 +741,8 @@ pub fn topmost_layer_entry_at(
     x: i32,
     y: i32,
 ) -> Option<(WlSurface, (i32, i32), Layer)> {
-    let placed = layer_layout(state);
+    let mut placed = layer_layout(state);
+    placed.retain(|(surface, _, _)| state.close_dialog_window(surface).is_none());
     let rects: Vec<(i32, i32, i32, i32)> = placed
         .iter()
         .map(|(surface, (ox, oy), _)| {
@@ -687,7 +762,31 @@ pub fn topmost_layer_entry_at(
     hit_layer_rect(&rects, x, y).map(|index| placed[index].clone())
 }
 
+/// The mapped close dialog of window `window` and its rectangle.
+pub(crate) fn close_dialog_layer(
+    state: &State,
+    window: u64,
+) -> Option<(WlSurface, Rectangle<i32, Logical>)> {
+    let surface = &state
+        .panel_surfaces
+        .iter()
+        .find(|record| record.window == Some(window))?
+        .surface;
+    // Mapped once it has a buffer; until then it takes no focus.
+    let size = crate::windows::buffer_size(surface)?;
+    let origin = layer_origin(state, surface)?;
+    Some((surface.clone(), Rectangle::new(origin.into(), size)))
+}
+
 impl State {
+    /// The window whose close dialog `surface` is.
+    pub(crate) fn close_dialog_window(&self, surface: &WlSurface) -> Option<u64> {
+        self.panel_surfaces
+            .iter()
+            .find(|record| &record.surface == surface)?
+            .window
+    }
+
     /// Record which outputs a fullscreen window covers
     /// ([`crate::windows::WindowManager::fullscreen_outputs`]): their top
     /// bar leaves [`layer_layout`], so it is neither drawn nor hit over
@@ -769,11 +868,45 @@ impl State {
         })
     }
 
-    /// Where the open overview parks the keyboard: the Ctrl+Alt+Tab popup
-    /// or the top bar it focused, the app folder dialog, or the app grid,
-    /// window picker or dash while the shell navigates them by keyboard
-    /// (each asks for exclusive keyboard meanwhile), otherwise the search
-    /// surface. `None` without a mapped search surface.
+    /// Whether `surface` is the shell's notification banners.
+    pub fn is_banner_surface(&self, surface: &WlSurface) -> bool {
+        self.panel_surfaces.iter().any(|record| {
+            &record.surface == surface
+                && record.namespace == tuna_shell_control::GTK_BANNERS_NAMESPACE
+        })
+    }
+
+    /// Whether GNOME's welcome dialog is on screen. It is modal over the
+    /// overview a login opens, so Escape is its Skip button and not the
+    /// overview's close (#2530).
+    pub fn welcome_dialog_open(&self) -> bool {
+        layer_layout(self).iter().any(|(surface, _, _)| {
+            self.panel_surfaces.iter().any(|record| {
+                &record.surface == surface
+                    && record.namespace == tuna_shell_control::WELCOME_NAMESPACE
+            })
+        })
+    }
+
+    /// Whether an open app folder has the keyboard, or the app menu that
+    /// Runa shows on the same surface. Escape is theirs then and closes
+    /// them alone, as in GNOME (appDisplay.js `AppFolderDialog`); the
+    /// overview stays.
+    pub fn app_folder_has_keyboard(&self) -> bool {
+        self.keyboard_focus_root().is_some_and(|focus| {
+            self.panel_surfaces.iter().any(|record| {
+                record.surface == focus
+                    && record.namespace == tuna_shell_control::FOLDER_DIALOG_NAMESPACE
+            })
+        })
+    }
+
+    /// Where the open overview parks the keyboard: the welcome dialog over
+    /// it, the Ctrl+Alt+Tab popup or the top bar it focused, the app folder
+    /// dialog, or the app grid, window picker or dash while the shell
+    /// navigates them by keyboard (each asks for exclusive keyboard
+    /// meanwhile), otherwise the search surface. `None` without a mapped
+    /// search surface.
     pub fn overview_keyboard_surface(&self) -> Option<WlSurface> {
         let search = self.overview_surface()?;
         let placed = layer_layout(self);
@@ -789,18 +922,6 @@ impl State {
                 .cloned()
         });
         Some(keynav.unwrap_or(search))
-    }
-
-    /// Whether an open app folder has the keyboard, or the app menu that
-    /// Runa shows on the same surface. Escape is theirs then, as in
-    /// GNOME: it closes them and the overview stays.
-    pub fn app_folder_has_keyboard(&self) -> bool {
-        self.keyboard_focus_root().is_some_and(|focus| {
-            self.panel_surfaces.iter().any(|record| {
-                record.surface == focus
-                    && record.namespace == tuna_shell_control::FOLDER_DIALOG_NAMESPACE
-            })
-        })
     }
 
     /// What the layer surfaces on the primary output (and the unbound
@@ -891,6 +1012,18 @@ impl State {
         })
     }
 
+    /// The kind of layer `surface` is when its menus close as GNOME's
+    /// BoxPointer (`crate::menu_close`): the GTK shell's top bar, its
+    /// on-screen keyboard, or the login screen's layer when the compositor
+    /// runs as the `greeter`. Like [`Self::is_gtk_panel`], this only
+    /// chooses a visual effect.
+    pub fn boxpointer_layer(&self, surface: &WlSurface, greeter: bool) -> Option<BoxPointerLayer> {
+        self.panel_surfaces
+            .iter()
+            .find(|record| &record.surface == surface)
+            .and_then(|record| BoxPointerLayer::of(&record.namespace, greeter))
+    }
+
     /// Whether `surface` holds the GTK window switcher's app icons, drawn
     /// over the switcher's window images rather than in its layer
     /// (altTab.js `WindowIcon`). Like [`Self::is_gtk_panel`], this only
@@ -907,7 +1040,7 @@ impl State {
 mod tests {
     use super::{
         front_to_back, hit_layer_rect, is_shell_peer, is_top_bar_namespace, press_takes_keyboard,
-        stack_rank, KeyboardInteractivity, Layer, OVERVIEW_KEYBOARD_PRIORITY,
+        stack_rank, BoxPointerLayer, KeyboardInteractivity, Layer, OVERVIEW_KEYBOARD_PRIORITY,
         OVERVIEW_KEYNAV_NAMESPACES,
     };
 
@@ -954,6 +1087,39 @@ mod tests {
     }
 
     #[test]
+    fn the_shells_bar_keyboard_and_the_login_screen_have_boxpointer_menus() {
+        use tuna_shell_control::{GREETER_NAMESPACE, GTK_PANEL_NAMESPACE, OSK_NAMESPACE};
+        let of = BoxPointerLayer::of;
+        assert_eq!(of(GTK_PANEL_NAMESPACE, false), Some(BoxPointerLayer::Panel));
+        assert_eq!(of(OSK_NAMESPACE, false), Some(BoxPointerLayer::Keyboard));
+        assert_eq!(
+            of(GREETER_NAMESPACE, true),
+            Some(BoxPointerLayer::LoginScreen)
+        );
+        // The login screen's name means nothing in a user's session.
+        assert_eq!(of(GREETER_NAMESPACE, false), None);
+        for other in [
+            tuna_shell_control::INITIAL_SETUP_PANEL_NAMESPACE,
+            tuna_shell_control::DASH_NAMESPACE,
+        ] {
+            assert_eq!(of(other, true), None, "{other}");
+        }
+    }
+
+    #[test]
+    fn only_the_keyboards_popups_are_menus_without_a_grab() {
+        use BoxPointerLayer::{Keyboard, LoginScreen, Panel};
+        // keyboard.js NoGrabPopup: no grab, and no tooltips beside them.
+        assert!(Keyboard.is_menu(false));
+        // An ungrabbed popup of the bar or the login screen is a tooltip
+        // (or, at the login screen, its keyboard's popup).
+        for layer in [Panel, LoginScreen] {
+            assert!(!layer.is_menu(false), "{layer:?}");
+            assert!(layer.is_menu(true), "{layer:?}");
+        }
+    }
+
+    #[test]
     fn every_sessions_top_bar_is_a_top_bar() {
         // The shell's two panels and GNOME Initial Setup's panel: each
         // is its session's bar, whose zone the work area's strip
@@ -977,9 +1143,11 @@ mod tests {
 
     #[test]
     fn ctrl_alt_tab_and_the_bar_it_focuses_hold_the_overview_keyboard_first() {
+        // Only the modal welcome dialog is ahead of them.
         assert_eq!(
-            OVERVIEW_KEYBOARD_PRIORITY[..2],
+            OVERVIEW_KEYBOARD_PRIORITY[..3],
             [
+                tuna_shell_control::WELCOME_NAMESPACE,
                 tuna_shell_control::CTRL_ALT_TAB_NAMESPACE,
                 tuna_shell_control::GTK_PANEL_NAMESPACE
             ]

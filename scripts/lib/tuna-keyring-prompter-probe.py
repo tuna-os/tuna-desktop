@@ -21,6 +21,11 @@ Scenarios (each opens its own callback object, so several may run):
              suffix.
   quiet      A confirm prompt whose client takes the answer ("reply yes") and
              then does nothing for 12 s before it stops ("done").
+  create     Not a prompter client itself: asks the real Secret Service
+             (gnome-keyring) for a new keyring labelled "Proof keyring", locks
+             it and unlocks it again, so gnome-keyring prompts twice. Notes
+             "created PATH", "relocked", "unlocked PATH", "done", or
+             "dismissed" when a prompt was cancelled.
   isolation  Two clients and an eavesdropper at once. Client A runs a
              password prompt ("shown"); client B, another connection, tries
              to perform, answer and stop A's prompt ("b-perform-refused",
@@ -90,6 +95,18 @@ def session_bus():
         None, None)
 
 
+def reply_properties(dictionary):
+    """The values as libgcr's update_properties_from_iter reads them: each in
+    a variant of its own inside the a{sv}'s; one that is not is lost."""
+    props = {}
+    for i in range(dictionary.n_children()):
+        entry = dictionary.get_child_value(i)
+        value = entry.get_child_value(1).get_variant()
+        if value.get_type_string() == "v":
+            props[entry.get_child_value(0).get_string()] = value.get_variant().unpack()
+    return props
+
+
 class Client:
     """One GcrSystemPrompt."""
 
@@ -105,7 +122,8 @@ class Client:
 
     def _call(self, conn, sender, path, iface, method, params, invocation):
         if method == "PromptReady":
-            reply, props, exchange = params.unpack()
+            reply, _, exchange = params.unpack()
+            props = reply_properties(params.get_child_value(1))
             self.prompter_exchanges.append(exchange)
             self.ready.append((reply, props, exchange))
         elif method == "PromptDone":
@@ -293,8 +311,53 @@ def scenario_isolation():
     note("a-secret-expected " + password)
 
 
+def secret_prompt(bus, prompt_path):
+    """Run a Secret Service prompt; its result once the user has answered."""
+    secrets = "org.freedesktop.secrets"
+    completed = []
+    watch = bus.signal_subscribe(
+        secrets, "org.freedesktop.Secret.Prompt", "Completed", prompt_path, None,
+        Gio.DBusSignalFlags.NONE, lambda *args: completed.append(args[5].unpack()))
+    bus.call_sync(secrets, prompt_path, "org.freedesktop.Secret.Prompt", "Prompt",
+                  GLib.Variant("(s)", ("",)), None, Gio.DBusCallFlags.NONE, 10000, None)
+    spin(lambda: completed, "the Secret Service prompt's Completed")
+    bus.signal_unsubscribe(watch)
+    dismissed, result = completed[0]
+    if dismissed:
+        note("dismissed")
+        sys.exit(1)
+    return result
+
+
+def scenario_create():
+    bus = session_bus()
+
+    def service(method, params):
+        return bus.call_sync("org.freedesktop.secrets", "/org/freedesktop/secrets",
+                             "org.freedesktop.Secret.Service", method, params, None,
+                             Gio.DBusCallFlags.NONE, 10000, None).unpack()
+
+    label = GLib.Variant("s", "Proof keyring")
+    _, prompt_path = service("CreateCollection", GLib.Variant(
+        "(a{sv}s)", ({"org.freedesktop.Secret.Collection.Label": label}, "")))
+    collection = secret_prompt(bus, prompt_path)
+    note("created " + collection)
+    locked, _ = service("Lock", GLib.Variant("(ao)", ([collection],)))
+    if locked != [collection]:
+        note("lock-failed")
+        sys.exit(1)
+    note("relocked")
+    unlocked, prompt_path = service("Unlock", GLib.Variant("(ao)", ([collection],)))
+    if unlocked:
+        note("unlocked-WITHOUT-A-PROMPT")
+        sys.exit(1)
+    note("unlocked " + " ".join(secret_prompt(bus, prompt_path)))
+    note("done")
+
+
 SCENARIOS = {"password": scenario_password, "new": scenario_new,
-             "confirm": scenario_confirm, "quiet": scenario_quiet, "isolation": scenario_isolation}
+             "confirm": scenario_confirm, "quiet": scenario_quiet, "isolation": scenario_isolation,
+             "create": scenario_create}
 
 if __name__ == "__main__":
     if SCENARIO not in SCENARIOS:

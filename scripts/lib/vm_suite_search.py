@@ -17,27 +17,41 @@ search inside their own Flatpak sandboxes, answer in time and open the result.
                              own Flatpak instance, run as its D-Bus service
   V-SUITE-SEARCH-IDLE        providers that only a search started exit on their
                              own, and the next search starts them again
+  V-SUITE-SEARCH-COMPASS     J-SEARCH-COMPOSE-COMPASS: FlatPark's Compass adds
+                             nothing until it is enabled, and is then one section
+                             of at most 3 rows, with nothing from the clipboard,
+                             the open windows or an AI
 
 The apps are installed in the booted guest, then the session is logged out and
 in, so it meets Flatpak's exports as it would a preinstalled image's: through
-its own XDG_DATA_DIRS. Nothing starts a provider but the search, nothing ends
-one, and the shell keeps its 5 s call timeout: a cold start that misses it is a
-finding. Every key and click is a QMP input event. Guest side:
-packaging/marlin/vm-lane/tuna-vm-suite-search. Observations are pure functions,
-tested in scripts/tests/test_vm_suite_search.py.
+its own XDG_DATA_DIRS. Flatpak marks every provider it exports DefaultDisabled,
+and the shell, as GNOME's, leaves such a provider off until its desktop id is in
+org.gnome.desktop.search-providers `enabled`. So one search is observed with the
+providers as installed (before-opt-in.json, no gate), and then they are switched
+on as a user does in Settings > Search (enabled.json). Nothing starts a provider
+but the search, nothing ends one, and the shell keeps its 5 s call timeout: a
+cold start that misses it is a finding. Every key and click is a QMP input
+event. Guest side: packaging/marlin/vm-lane/tuna-vm-suite-search. Observations
+are pure functions, tested in scripts/tests/test_vm_suite_search.py.
 """
 import re
 import time
 
-from vm_desktop_gates import GateError, Gates, HEIGHT, WIDTH, inside
-from vm_search_gates import SearchGates, buttons
+from vm_desktop_gates import GateError, Gates, HEIGHT, WIDTH, contains, inside
+from vm_search_gates import PROVIDER_ROWS, SearchGates, buttons
 from vm_shell_gates import FRAME_LAYERS, layer_rect
 
 APPS = {"letters": "Letters", "tables": "Tables", "decks": "Decks"}
 EXTENSIONS = {"letters": ".md", "tables": ".csv", "decks": ".pptx"}
 INSTALL, ACTIVATION, IDLE = (f"V-SUITE-SEARCH-{name}" for name in ("INSTALL", "ACTIVATION", "IDLE"))
 APP_GATES = {app: f"V-SUITE-SEARCH-{app.upper()}" for app in APPS}
-GATES = (INSTALL, *APP_GATES.values(), ACTIVATION, IDLE)
+COMPASS, COMPASS_NAME, COMPASS_GATE = "compass", "Compass", "V-SUITE-SEARCH-COMPASS"
+GATES = (INSTALL, *APP_GATES.values(), ACTIVATION, IDLE, COMPASS_GATE)
+# Words for Compass's own commands; one that it answers is enough. None is in its
+# desktop entry, whose app tile would be a second button called Compass.
+COMPASS_QUERIES = ("settings", "emoji", "shortcut")
+# Compass labels an AI answer as generated (docs/design/compass-integration.md).
+GENERATED_RE = re.compile(r"\bgenerated\b", re.I)
 FLATPARK_URL = "https://dl.flatpark.org/"
 # All downloads together, and one attempt; the first also brings the GNOME runtime.
 DOWNLOAD_BUDGET_S, ATTEMPT_S = 900, 420
@@ -45,6 +59,9 @@ DOWNLOAD_BUDGET_S, ATTEMPT_S = 900, 420
 EXIT_WAIT_S = 90
 # Longer than the shell's 5 s call timeout: no section can still come after it.
 RESULT_WAIT_S = 15
+# The shell reloads its providers when `enabled` changes, without a new login.
+RELOAD_S = 3
+FLATPAK_EXPORTS = "/var/lib/flatpak/exports/share"
 NETWORK_RE = re.compile(r"resolve host|could ?n.t connect|failed to connect|connection|network|timed? ?out|"
                         r"\bcurl\b|\bSSL\b|\bTLS\b|HTTP|status [45]\d\d|unable to load summary|"
                         r"while (?:fetching|pulling|downloading)|no such ref|nothing matches|"
@@ -115,6 +132,49 @@ def own_rows(shown, app, name):
     return [rect for label, rect in shown if label == name and section_of(shown, rect) == APPS[app]]
 
 
+def compass_section(shown):
+    """(how many Compass sections show, their rows' rectangles). A section's icon
+    has its first row beside it; an app tile or a row of that name has none."""
+    icons = [rect for name, rect in shown if name == COMPASS_NAME
+             and section_of(shown, rect) != COMPASS_NAME
+             and any(r[0] >= rect[0] + rect[2] and abs(r[1] - rect[1]) <= rect[3] / 2 for _, r in shown)]
+    return len(icons), [rect for _, rect in shown if section_of(shown, rect) == COMPASS_NAME] if icons else []
+
+
+def compass_seen(nodes):
+    """Compass's sections, and all the text of each of their rows: its name and
+    the labels inside it, such as its description."""
+    sections, rects = compass_section(buttons(nodes))
+    texts = []
+    for rect in rects:
+        inside_row = [n["name"] for n in nodes if n.get("toplevel") == "Search" and contains(rect, n["extents"])]
+        texts.append(list(dict.fromkeys(inside_row)))
+    return {"sections": sections, "rows": texts}
+
+
+def compass_problems(seen, secret):
+    """`secret` is what the open window's title and the clipboard hold."""
+    problems = []
+    if seen["sections"] != 1:
+        problems.append(f"the search shows {seen['sections']} Compass sections, not one")
+    if not 1 <= len(seen["rows"]) <= PROVIDER_ROWS:
+        problems.append(f"Compass shows {len(seen['rows'])} rows, not 1 to {PROVIDER_ROWS}")
+    private = [row for row in seen["rows"] if any(secret in text or GENERATED_RE.search(text) for text in row)]
+    if private:
+        problems.append(f"Compass shows private or generated results: {private}")
+    return problems
+
+
+def compass_install_problems(facts):
+    if not from_flatpark(facts):
+        return [f"{app_id(COMPASS)} is installed from {facts.get('origin')!r}, not the flatpark remote"]
+    problems = [f"{app_id(COMPASS)} exports no {what}" for key, what in
+                (("ini", "search provider .ini"), ("service", "D-Bus service file")) if not facts.get(key)]
+    if facts.get("ini") and facts.get("default_disabled") is not True:
+        problems.append(f"{app_id(COMPASS)}'s provider is not off by default")
+    return problems
+
+
 def opened(titles, app, name):
     """A window of the app titled after the document ("<file> — <App>")."""
     return any(title.startswith(name) and title.endswith(APPS[app]) for title in titles)
@@ -126,15 +186,25 @@ def running(provider):
     return (provider["sandbox"]["instance"], min(row["started"] for row in rows)) if rows else None
 
 
-def start_problems(app, before, after):
+def not_started_facts(app, data_dirs, facts, enabled):
+    """What decides whether the shell asks a provider at all, for a message."""
+    def said(value):
+        return {True: "yes", False: "no", None: "unknown"}[value]
+    return (f" (shell's XDG_DATA_DIRS has Flatpak's exports: "
+            f"{said(FLATPAK_EXPORTS in [path.rstrip('/') for path in data_dirs])}; "
+            f"DefaultDisabled: {said(facts.get('default_disabled'))}; "
+            f"in 'enabled': {said(f'{app_id(app)}.desktop' in enabled)})")
+
+
+def start_problems(app, before, after, why=""):
     """The search between `before` and `after` started this provider by D-Bus
-    activation, in the app's own sandbox."""
+    activation, in the app's own sandbox. `why` follows "did not start"."""
     was, now = before["providers"][app], after["providers"][app]
     if was["owner"] is not None:
         return [f"{app_id(app)} already had an owner before the search"]
     if now["owner"] is None:
         return [f"the search did not start {app_id(app)}"
-                + ("" if now["activatable"] else ", which the session bus cannot activate")]
+                + ("" if now["activatable"] else ", which the session bus cannot activate") + why]
     sandbox = now["sandbox"] or {}
     if sandbox.get("application") != app_id(app) or not sandbox.get("instance"):
         return [f"{app_id(app)} is owned by PID {now['pid']}, whose Flatpak application is "
@@ -156,6 +226,8 @@ class SuiteSearch(SearchGates):
         self.titles = titles_for(self.key)
         self.installed, self.unopened, self.found = [], {}, []
         self.starts = {}
+        self.facts, self.data_dirs, self.enabled = {}, [], []
+        self.compass_failure, self.compass_searches = None, []
 
     def document(self, app):
         return file_name(app, self.titles[app])
@@ -189,8 +261,16 @@ class SuiteSearch(SearchGates):
             log[app], problem = self.fetch(f"installing {app_id(app)}", deadline, "suite-install", app)
             if problem:
                 failures[app] = problem
+        # Last, so that it takes no download time from the suite; its own gate
+        # reports it.
+        self.compass_failure = failures.get("remotes")
+        if self.compass_failure is None:
+            log[COMPASS], self.compass_failure = self.fetch(f"installing {app_id(COMPASS)}", deadline,
+                                                            "suite-install", COMPASS)
         inventory = self.guest("suite-inventory", timeout=400)
-        self.save("install.json", {"steps": log, "failures": failures, "inventory": inventory})
+        self.save("install.json", {"steps": log, "failures": failures, "compass_failure": self.compass_failure,
+                                   "inventory": inventory})
+        self.facts = inventory["apps"]
         self.installed = [app for app in APPS if from_flatpark(inventory["apps"][app])]
         problems = install_problems(inventory, failures)
         if problems:
@@ -262,6 +342,37 @@ class SuiteSearch(SearchGates):
                 self.unopened[app] = f"{type(error).__name__}: {error}"
                 self.rest()
 
+    def observe_before_opt_in(self):
+        """One search with the providers as installed. An observation only: it
+        fails nothing, and `starts` never sees what it started."""
+        app = next((app for app in self.installed if app not in self.unopened), self.installed[0])
+        seen = {"query": self.titles[app], "before": None, "after": None, "started": None, "error": None}
+        try:
+            self.leave()
+            self.open_overview()
+            time.sleep(0.5)
+            seen["before"] = self.providers()
+            self.qmp.type_text(self.titles[app])
+            seen["after"] = self.await_started()
+            seen["started"] = [each for each in self.installed if seen["after"]["providers"][each]["owner"]
+                               and not seen["before"]["providers"][each]["owner"]]
+            self.frame("before-opt-in")
+        except Exception as error:  # noqa: BLE001 - the gates report what still fails
+            seen["error"] = f"{type(error).__name__}: {error}"
+        self.save("before-opt-in.json", seen)
+        self.rest()
+
+    def opt_in(self):
+        """Switch the installed apps' providers on, as Settings > Search does."""
+        value = self.guest("suite-enable", *self.installed)
+        self.enabled = value["after"]["enabled"]
+        self.save("enabled.json", {"apps": self.installed, **value, "default_disabled": {
+            app: self.facts[app].get("default_disabled") for app in self.installed}})
+        time.sleep(RELOAD_S)
+
+    def why(self, app):
+        return not_started_facts(app, self.data_dirs, self.facts[app], self.enabled)
+
     def search(self, app, label):
         """Type the document's title in a fresh overview search. Returns the
         tree with the settled row, the row's rectangle and the providers
@@ -302,7 +413,8 @@ class SuiteSearch(SearchGates):
                 f"{failure} within {RESULT_WAIT_S} s of typing its title; the provider "
                 + ("was already running" if before["providers"][app]["owner"] else
                    f"started {service[1] - before['now']:.1f} s after the search began" if service else
-                   "has no service process") + f" (suite-search/{label}.json)")
+                   "has no service process" + ("" if own["owner"] else self.why(app)))
+                + f" (suite-search/{label}.json)")
         return tree, rects[0], before, after
 
     def await_started(self, timeout=10):
@@ -350,7 +462,7 @@ class SuiteSearch(SearchGates):
     def activation(self):
         problems = [] if self.starts else ["no search ran with a provider's bus name free"]
         for app in self.installed if self.starts else ():
-            problems += (start_problems(app, *self.starts[app]) if app in self.starts else
+            problems += (start_problems(app, *self.starts[app], self.why(app)) if app in self.starts else
                          [f"{app_id(app)} had an owner before every search"])
         if problems:
             raise GateError("; ".join(problems))
@@ -373,7 +485,7 @@ class SuiteSearch(SearchGates):
         self.leave()
         for app in self.found:
             if first["providers"][app]["owner"] is None:
-                problems.append(f"the first search did not start {app_id(app)}")
+                problems.append(f"the first search did not start {app_id(app)}{self.why(app)}")
                 continue
             log[app] = {"exited_after": self.unowned(app)}
             if log[app]["exited_after"] is None:
@@ -394,6 +506,108 @@ class SuiteSearch(SearchGates):
                 + ", ".join(f"{app} after {row['exited_after']} s" for app, row in log.items())
                 + "), and a second search started them again and returned the results (suite-search/idle.json)")
 
+    # Compass (J-SEARCH-COMPOSE-COMPASS).
+    def compass_search(self, query, enabled):
+        """Search, and what Compass's section shows once it settles, or after
+        RESULT_WAIT_S without one."""
+        self.leave()
+        self.open_overview()
+        time.sleep(0.5)
+        self.qmp.type_text(query)
+        started, previous = time.monotonic(), None
+        while time.monotonic() - started < RESULT_WAIT_S:
+            tree = self.dump("Search")
+            seen = compass_seen(tree["nodes"])
+            if seen["sections"] and seen == previous:
+                break
+            previous = seen
+            time.sleep(0.3)
+        label = f"compass-{len(self.compass_searches)}-{'on' if enabled else 'off'}"
+        self.frame(label)
+        self.compass_searches.append({"query": query, "enabled": enabled, "frame": label, **seen,
+                                      "buttons": buttons(tree["nodes"])})
+        if not tree["scene"]["overview_search"]:
+            raise GateError(f"the overview was not searching for {query!r}")
+        return seen
+
+    def copy(self, app):
+        """Put the title in the clipboard from the search entry, and paste it
+        into a new search: the document it finds proves what was copied."""
+        self.leave()
+        self.open_overview()
+        time.sleep(0.5)
+        self.qmp.type_text(self.titles[app])
+        self.qmp.keys("ctrl", "a")
+        self.qmp.keys("ctrl", "c")
+        time.sleep(0.5)
+        self.leave()
+        self.open_overview()
+        time.sleep(0.5)
+        self.qmp.keys("ctrl", "v")
+        self.see(lambda nodes: self.document(app) in [name for name, _ in buttons(nodes)],
+                 "the clipboard never held the document's title: pasted in the search, it found no document",
+                 "Search", timeout=RESULT_WAIT_S)
+        self.leave()
+
+    def compass(self):
+        if self.compass_failure:
+            raise GateError(self.compass_failure)
+        problems = compass_install_problems(self.facts[COMPASS])
+        if problems:
+            raise GateError("; ".join(problems))
+        app = next((app for app in self.installed if app not in self.unopened), None)
+        if app is None:
+            raise GateError("no suite app opened a document, so no window has a title to look for")
+        evidence = {"searches": self.compass_searches, "enabled": None, "answered": None, "provider": None}
+        try:
+            return self.compass_journey(app, evidence)
+        finally:
+            self.save("compass.json", evidence)
+            self.rest()
+            self.close(app)
+
+    def compass_journey(self, app, evidence):
+        secret = self.titles[app]
+        for query in COMPASS_QUERIES:
+            if self.compass_search(query, False)["sections"]:
+                raise GateError(f"a search for {query!r} shows Compass before it was enabled")
+        # A window with the title, and the title in the clipboard.
+        self.leave()
+        self.guest("suite-open", app, secret)
+        self.await_document(app, 60, f"{APPS[app]} never opened its document again")
+        self.copy(app)
+        evidence["enabled"] = value = self.guest("suite-enable", COMPASS)
+        self.enabled = value["after"]["enabled"]
+        if f"{app_id(COMPASS)}.desktop" in value["before"]["enabled"]:
+            raise GateError("Compass was in 'enabled' before the journey added it")
+        time.sleep(RELOAD_S)
+        # Twice: the first search may only start Compass.
+        for query in COMPASS_QUERIES * 2:
+            seen = self.compass_search(query, True)
+            if seen["sections"]:
+                evidence["answered"] = query
+                break
+        else:
+            raise GateError(f"enabled, Compass answered none of {COMPASS_QUERIES}, each searched twice"
+                            + self.why(COMPASS))
+        evidence["provider"] = provider = self.providers()["providers"][COMPASS]
+        problems = compass_problems(seen, secret)
+        owner = (provider["sandbox"] or {}).get("application")
+        if owner != app_id(COMPASS):
+            problems.append(f"Compass's provider is owned by the Flatpak application {owner!r}")
+        # No command has this title. A section could only hold the window, the
+        # clipboard, the file or an AI's answer to any text.
+        found = self.compass_search(secret, True)
+        if found["sections"]:
+            problems.append("Compass answered the title of an open window, which the clipboard holds too, "
+                            f"with {found['rows']}")
+        if problems:
+            raise GateError("; ".join(problems))
+        return (f"Compass showed nothing for {', '.join(COMPASS_QUERIES)} until it was enabled; then "
+                f"{evidence['answered']!r} shows one Compass section with {len(seen['rows'])} rows, none private or "
+                f"generated, and the title of an open window, also in the clipboard, shows none "
+                "(suite-search/compass.json)")
+
 
 def run(qmp, agent, out, record, read_ppm, log_in_again):
     """Every V-SUITE-SEARCH-* assertion, each recorded on its own; one that is
@@ -405,13 +619,19 @@ def run(qmp, agent, out, record, read_ppm, log_in_again):
         if not gates.installed:
             raise GateError(f"no suite app was installed; see {INSTALL}")
         log_in_again()
-        gates.save("session.json", gates.guest("suite-session", timeout=60))
+        session = gates.guest("suite-session", timeout=60)
+        gates.save("session.json", session)
+        gates.data_dirs = session["data_dirs"]
         gates.idle_desktop()
         gates.prepare()
+        gates.observe_before_opt_in()
+        gates.opt_in()
         for app, name in APP_GATES.items():
             gates.gate(name, gates.journey, app)
         gates.gate(ACTIVATION, gates.activation)
         gates.gate(IDLE, gates.idle)
+        # Last: it leaves Compass running and enabled.
+        gates.gate(COMPASS_GATE, gates.compass)
     except Exception as failure:  # noqa: BLE001 - the unreached gates carry it
         error = f"{type(failure).__name__}: {failure}"
     finally:

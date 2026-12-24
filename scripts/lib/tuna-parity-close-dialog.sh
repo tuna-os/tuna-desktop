@@ -1,6 +1,7 @@
 # shellcheck shell=sh
 # The --close-dialog-only path of scripts/tuna-parity-capture (P-WM-11, #1035):
-# the waits it retries, and what it prints when one fails.
+# the waits it retries, and what it prints when one fails. --keyring-prompt-only
+# (P-SY-19, #2673) shares its overview wait and its failure report.
 #
 # Sourced. The caller sets OUT, WID, TUNA_COMPOSITOR_STATE, HUNG_PID and
 # cleanup(), and traps EXIT with: close_dialog_exit $?
@@ -128,6 +129,7 @@ close_dialog_exit() {
     {
         close_dialog_log 60 "$OUT/nested.log"
         close_dialog_log 40 "$OUT/window-Hung.log"
+        close_dialog_log 40 "$OUT/keyring-client.log"
         echo "tuna-parity-capture: compositor state:"
         jq -c '{overview_open, focused_app_id, focused_rect,
             windows: [.windows[]? | {app_id, title, rect}],

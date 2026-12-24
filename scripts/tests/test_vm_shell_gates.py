@@ -1,7 +1,7 @@
 """Harness logic of the installed shell gates (scripts/lib/vm_shell_gates.py):
 V-OVERVIEW-PICKER, V-APP-GRID, V-OVERVIEW-FOCUS, V-NOTIFY, V-NOTIFY-DND,
-V-CAPTIVE-PORTAL, V-SOUND-FEEDBACK, V-SOUND-PROFILE, V-SOUND-BALANCE, V-TILING-KEYS,
-V-WORKSPACE-KEYS, V-WINDOW-MOVE-RESIZE, V-ACCENT-COLOR and V-A11Y-TREE.
+V-CAPTIVE-PORTAL, V-SOUND-FEEDBACK, V-SOUND-PROFILE, V-SOUND-BALANCE, V-SETTINGS-NETWORK, V-TILING-KEYS,
+V-WORKSPACE-KEYS, V-TOUCHPAD-SWIPE, V-WINDOW-MOVE-RESIZE, V-ACCENT-COLOR and V-A11Y-TREE.
 
 The observations are checked on data shaped like the first real marlin-vm
 run's (run 43788586136: GNOME_SHELL_SLOWDOWN_FACTOR 0.8, GTK's nested double
@@ -19,6 +19,8 @@ import importlib.machinery
 import importlib.util
 import inspect
 import json
+import pathlib
+import subprocess
 import sys
 import tempfile
 import threading
@@ -231,6 +233,115 @@ class Workspaces(unittest.TestCase):
         self.assertTrue(shell.popup_problems({"samples": [{"rect": [540, 340, 200, 120]}], "gone": False}))
 
 
+def touchpad_sample(progress=0.0, workspace=0, swipe=None, release=None, slide=None):
+    return {"swipe": {"active": bool(swipe), "fingers": 3 if swipe else None, "orientation": swipe},
+            "progress": progress, "open": progress == 1, "workspace": workspace, "release": release,
+            "sliding": False, "slide": slide}
+
+
+def touchpad_records(home=0):
+    """What gates-touchpad reports of each step in a session that behaves,
+    with the progress and releases D-TOUCHPAD-SWIPE measured."""
+    def release(start, target, velocity=0.0):
+        return {"from": start, "target": target, "velocity": velocity, "duration_ms": 200.0,
+                "curve": "ease-out-cubic"}
+
+    def slide(source, target):
+        return {"from": source, "to": target, "motion": "slide", "gesture": True, "frames": 12}
+
+    def record(step, before, held, after):
+        return {"step": step, "device": {"name": "Synaptics TM3053-004", "kind": "touchpad", "natural_scroll": True},
+                "before": before, "held": held, "after": after, "end": after, "device_gone": True}
+    opened, closed, back = release(0.77, 1), release(0.18, 0), release(0.29, 0)
+    there, home_again = slide(home, home + 1), slide(home + 1, home)
+    at = touchpad_sample
+    return {
+        "overview-open": record("overview-open", at(0.0, home), [at(0.42, home, "vertical"), at(0.77, home, "vertical")],
+                                at(1.0, home, release=opened)),
+        "overview-close": record("overview-close", at(1.0, home, release=opened),
+                                 [at(0.18, home, "vertical", opened)], at(0.0, home, release=closed)),
+        "overview-cancel": record("overview-cancel", at(0.0, home, release=closed),
+                                  [at(0.29, home, "vertical", closed)], at(0.0, home, release=back)),
+        "workspace-next": record("workspace-next", at(0.0, home, release=back),
+                                 [at(0.0, home, "horizontal", back)], at(0.0, home + 1, release=back, slide=there)),
+        "workspace-previous": record("workspace-previous", at(0.0, home + 1, release=back, slide=there),
+                                     [at(0.0, home + 1, "horizontal", back, there)],
+                                     at(0.0, home, release=back, slide=home_again)),
+    }
+
+
+class Touchpad(unittest.TestCase):
+    def test_a_session_that_behaves_has_no_problems(self):
+        for home in (0, 2):
+            self.assertEqual(shell.touchpad_problems(touchpad_records(home), home), [])
+
+    def test_each_broken_observation_is_named(self):
+        def unfollowed(r):
+            for sample in r["overview-open"]["held"]:
+                sample["progress"] = 0.0
+
+        def stuck(r):
+            r["overview-open"]["held"][1]["progress"] = 0.42
+
+        def opened_early(r):
+            r["overview-open"]["held"][0]["open"] = True
+
+        def two_fingers(r):
+            r["overview-open"]["held"][0]["swipe"]["fingers"] = 2
+
+        def never_opened(r):
+            r["overview-open"]["after"] |= {"progress": 0.0, "open": False}
+
+        def never_closed(r):
+            r["overview-close"]["after"] |= {"progress": 1.0, "open": True}
+
+        def slow_opened(r):
+            r["overview-cancel"]["after"] |= {"progress": 1.0, "open": True}
+            r["overview-cancel"]["after"]["release"] = r["overview-cancel"]["after"]["release"] | {"target": 1}
+
+        def slow_was_fast(r):
+            r["overview-cancel"]["after"]["release"] = r["overview-cancel"]["after"]["release"] | {"velocity": 0.7}
+
+        def no_release(r):
+            r["overview-cancel"]["after"]["release"] = r["overview-cancel"]["before"]["release"]
+
+        def no_switch(r):
+            r["workspace-next"]["after"] |= {"workspace": 0, "slide": None}
+
+        def not_a_gesture(r):
+            r["workspace-previous"]["after"]["slide"]["gesture"] = False
+
+        def left_behind(r):
+            r["workspace-previous"]["device_gone"] = False
+
+        def still_active(r):
+            r["workspace-previous"]["end"]["swipe"]["active"] = True
+
+        def reversed_scroll(r):
+            r["overview-open"]["device"]["natural_scroll"] = False
+
+        def nothing_held(r):
+            r["overview-open"]["held"] = []
+
+        def missing(r):
+            del r["workspace-previous"]
+        for change, message in (
+                (unfollowed, "did not follow the held fingers"), (stuck, "stopped following"),
+                (opened_early, "open before the release"), (two_fingers, "three-finger vertical swipe"),
+                (never_opened, "overview-open: the release left the overview"),
+                (never_closed, "overview-close: the release left the overview"),
+                (slow_opened, "overview-cancel: the release left the overview"),
+                (slow_was_fast, "velocity 0.7"), (no_release, "no release"),
+                (no_switch, "workspace-next: workspace 0 is active, not 1"), (not_a_gesture, "not a gesture slide 1 -> 0"),
+                (left_behind, "still lists the emulated clickpad"), (still_active, "a swipe is still active"),
+                (reversed_scroll, "natural scrolling"), (nothing_held, "three-finger vertical swipe"),
+                (missing, "workspace-previous: not run")):
+            with self.subTest(change.__name__):
+                records = json.loads(json.dumps(touchpad_records()))
+                change(records)
+                self.assertIn(message, "; ".join(shell.touchpad_problems(records, 0)))
+
+
 class Windows(unittest.TestCase):
     def test_half_tiles(self):
         self.assertEqual(shell.half_rects(WORK), ([0, 32, 640, 768], [640, 32, 640, 768]))
@@ -406,7 +517,11 @@ class SoundFeedback(unittest.TestCase):
 
 
 STEREO = {"name": "output:analog-stereo", "description": "Analog Stereo Output"}
+SURROUND_50 = {"name": "output:analog-surround-50", "description": "Analog Surround 5.0 Output"}
 SURROUND = {"name": "output:analog-surround-51", "description": "Analog Surround 5.1 Output"}
+SURROUND_40, SURROUND_41, SURROUND_71 = (
+    {"name": f"output:analog-surround-{n}", "description": f"Analog Surround {n[0]}.{n[1]} Output"}
+    for n in ("40", "41", "71"))
 CARD = "alsa_card.usb-QEMU_QEMU_USB_Audio_1-00"
 HDA_OUTPUT = "Line Out \u2013 Built-in Audio Analog Stereo"
 
@@ -472,6 +587,91 @@ class SoundBalance(unittest.TestCase):
                 self.assertIn(message, "; ".join(shell.balance_problems(before, after)))
 
 
+WIRED = {"uuid": "11111111-2222-3333-4444-555555555555", "id": "Wired connection 1",
+         "path": "/org/freedesktop/NetworkManager/Settings/1"}
+OTHER_WIRED = {"uuid": "99999999-2222-3333-4444-555555555555", "id": "Wired connection 2",
+               "path": "/org/freedesktop/NetworkManager/Settings/2"}
+
+
+def network_reading(connection=WIRED, **changes):
+    return {"device": "/org/freedesktop/NetworkManager/Devices/2", "interface": "enp0s2", "driver": "virtio_net",
+            "state": 100 if connection else 30, "reason": 0 if connection else 39, "connection": connection, **changes}
+
+
+REFUSAL = ('Dec 24 09:19:57.1 marlin NetworkManager[707]: <info>  [1.2] audit: op="connection-deactivate" '
+           f'uuid="{WIRED["uuid"]}" name="Wired connection 1" pid=900 uid=1000 result="fail" '
+           'reason="Not authorized to deactivate connections"')
+
+
+# The Wired switch in Settings' window, where run 51577526825's frame has it.
+SWITCH_EXTENTS = [791, 123, 46, 27]
+
+
+def network_panel(title="Connected", checked=True, focused=None, switch=True, extents=SWITCH_EXTENTS):
+    """Stock Settings' Network panel as the settings probe recorded it on the
+    installed image (ci run 51465574688), without its unnamed containers. The
+    switch is named by its row's title, which the device's state changes."""
+    rows = [("grouping", "Network", 9), ("grouping", "Wired", 22), ("label", "Wired", 26),
+            ("button", "Add Ethernet Connection", 25), ("list item", title, 28), ("label", title, 31),
+            *([("switch", title, 31)] if switch else []), ("button", "Network Options", 31),
+            ("grouping", "VPN", 18), ("button", "Add VPN", 21), ("grouping", "Proxy", 18), ("button", "Proxy", 22)]
+    return [{"role": role, "name": name, "depth": depth, "checked": role == "switch" and checked,
+             "focused": focused is not None and role == focused,
+             "extents": list(extents) if role == "switch" else [0, 0, 0, 0]} for role, name, depth in rows]
+
+
+class SettingsNetwork(unittest.TestCase):
+    def test_the_switch_is_the_one_in_the_wired_group_whatever_its_name(self):
+        for title in ("Connected", "another title"):
+            nodes = network_panel(title)
+            self.assertEqual(shell.wired_switch(nodes)["name"], title)
+        self.assertIsNone(shell.wired_switch(network_panel(switch=False)))
+        elsewhere = network_panel(switch=False) + [{"role": "switch", "name": "Connected", "depth": 25}]
+        self.assertIsNone(shell.wired_switch(elsewhere), "a switch of another group is not the wired one")
+        with self.assertRaisesRegex(shell.GateError, "2 switches"):
+            shell.wired_switch(network_panel() + network_panel())
+
+    def test_the_tile_is_on_when_either_exposure_is_checked(self):
+        def tile(checked, role="toggle button", name="Wired"):
+            return {"role": role, "name": name, "toplevel": "Top Bar", "checked": checked}
+        self.assertIsNone(shell.wired_tile([tile(True, role="label"), tile(True, name="Wired Menu")]))
+        self.assertIs(shell.wired_tile([tile(False)]), False)
+        self.assertIs(shell.wired_tile([tile(True), tile(False)]), True)
+
+    def test_the_device_must_be_up_on_the_saved_connection_or_down(self):
+        start = network_reading()
+        self.assertEqual(shell.network_problems(start, start, True), [])
+        self.assertEqual(shell.network_problems(start, network_reading(None), False), [])
+        for up, now, message in (
+                (True, network_reading(None), "state 30, not activated (100)"),
+                (True, network_reading(OTHER_WIRED), "not the saved 'Wired connection 1'"),
+                (True, network_reading(state=70), "state 70"),
+                (True, network_reading(device="/other"), "is now /other"),
+                (True, network_reading(driver="e1000e"), "virtio-net"),
+                (False, start, "state 100, not disconnected (30)"),
+                (False, network_reading(state=30), "still names")):
+            with self.subTest(message):
+                self.assertIn(message, "; ".join(shell.network_problems(start, now, up)))
+
+
+    def test_the_conclusion_names_the_decisive_fact(self):
+        on, off = ({"checked": checked, "name": "Connected", "focus": None} for checked in (True, False))
+        for diagnosis, up, message in (
+                ({"switch": off, "states": [100]}, False, "the switch reads off, but"),
+                ({"switch": on, "states": [100, 30, 40]}, False, "saw the states 100, 30, 40"),
+                ({"switch": off, "states": [30]}, True, "the switch still reads off, with the focus on nothing"),
+                ({"switch": on, "pressed": off, "states": [100]}, False,
+                 "the switch read off after the click and then went back to on"),
+                ({"switch": on, "pressed": on, "states": [100]}, False, "the switch still reads on"),
+                ({"switch": on, "pressed": {"error": "x"}, "states": [100]}, False, "the switch still reads on"),
+                ({"switch": {"checked": None}, "states": [100]}, False, "the switch is gone"),
+                ({"switch": {"error": "x"}, "states": [100]}, False, "the switch could not be read"),
+                ({"switch": off, "states": [100], "journal": {"lines": None}}, False, "the switch reads off"),
+                ({"switch": off, "states": [100], "journal": {"lines": [REFUSAL]}}, False, "refused: Not authorized")):
+            with self.subTest(message):
+                self.assertIn(message, shell.network_conclusion(diagnosis, up))
+
+
 # ---- a fake session the gates drive ----------------------------------------
 
 class Clock:
@@ -494,7 +694,7 @@ def golden_lines(stage, frame):
     return dict(shell.golden_groups(golden(stage)))[frame]
 
 
-ABSENT = ("Wired", "Bluetooth", "Printers", "Mobile Network", "Power Mode")
+ABSENT = ("Bluetooth", "Printers", "Mobile Network", "Power Mode")
 
 
 class World:
@@ -518,7 +718,17 @@ class World:
         self.qs = self.date = self.expanded = False
         self.ui_focus, self.banner_focus = 0, False
         self.notes, self.events, self.dnd, self.next_note = [], [], False, 1
-        self.card = self.stored = self.settings_focus = self.profile_item = None
+        self.card = self.stored = self.settings_focus = self.profile_item = self.row_shows = None
+        # The Configuration list: surround 5.1 is not the first choice beside the active one.
+        self.profiles = (STEREO, SURROUND_50) if "profile-no-51" in self.quirks else (STEREO, SURROUND_50, SURROUND)
+        if "profile-many" in self.quirks:
+            self.profiles = (STEREO, SURROUND_40, SURROUND_41, SURROUND_50, SURROUND, SURROUND_71)
+        elif "profile-above" in self.quirks:
+            self.profiles = (SURROUND, SURROUND_50, STEREO)
+        # The accessibility tree may list the profiles in another order than the arrow keys visit them.
+        self.profile_tree = sorted(self.profiles, key=lambda p: p["name"], reverse=True) \
+            if "profile-tree-order" in self.quirks else self.profiles
+        self.arrows, self.arrows_due, self.focus_blink, self.profile_picks = [], [], False, []
         self.sound_menu = False
         self.apps, self.page, self.launch_name = [f"Base App {i:02d}" for i in range(10)], 0, None
         self.connectivity, self.portal_requests, self.portal_win = 4, [], None
@@ -528,6 +738,11 @@ class World:
         # The HDA card's linear channel volumes, at a level a gate must put back.
         self.volumes, self.muted, self.balance_saved = [0.512, 0.512], True, None
         self.osd_until = 0.0
+        self.panel, self.wired, self.wired_saved = None, WIRED, None
+        # The clicks on the Network panel's switch, a layout still to settle, and
+        # the switch's own state when it is not the device's.
+        self.clicks, self.late_layout, self.switch_shows = [], "network-late-layout" in self.quirks, None
+        self.switch_reverts = False
         self.accent, self.accents = "purple", []
 
     def appearance(self, sub, key=None, value=None):
@@ -553,8 +768,65 @@ class World:
             return sound_case(peak=0 if silent else None, backend=backend)
         return sound_case(False, peak=9000 if "sound-in-control" in self.quirks else 0, backend=backend)
 
+    def switch_wired(self):
+        """Settings' switch: its device goes down, or up on a connection."""
+        if "network-settings-dead" in self.quirks:
+            return
+        if "network-refused" in self.quirks:  # the switch moves, the device does not
+            self.switch_shows = False
+            return
+        if "network-reverted" in self.quirks:  # the switch moves, and is back at the read after next
+            self.switch_shows, self.switch_reverts = False, True
+            return
+        again = OTHER_WIRED if "network-wrong-connection" in self.quirks else WIRED
+        self.wired = None if self.wired else again
+
+    def click_switch(self):
+        self.clicks.append(tuple(self.pointer))
+        self.switch_wired()
+
+    def network(self, sub):
+        if sub == "start":
+            self.wired_saved = self.wired
+        elif sub == "release":
+            saved, self.wired_saved = self.wired_saved, None
+            if saved is None:
+                return {"released": True, "restored": None}
+            self.close_settings()
+            if "network-not-restored" not in self.quirks:
+                self.wired = saved
+            return {"released": True, "restored": network_reading(self.wired)}
+        elif sub == "settings":
+            self.open_settings("network")
+            return {"pid": 900}
+        elif sub in ("settings-log", "journal", "session"):
+            assert 90 in self.windows, "Settings is still open"
+            if "diagnosis-fails" in self.quirks:
+                return {"gates_error": f"RuntimeError: no {sub}"}
+            if sub == "session":
+                return {"pid": 900, "cgroup": "/user.slice/x.service", "session": None}
+            lines = [f"{sub} {n} " + "x" * 280 for n in range(15)]
+            if sub == "journal" and "network-refused" in self.quirks:
+                lines.append(REFUSAL)
+            return {"lines": lines}
+        else:
+            assert sub == "read", sub
+        return network_reading(self.wired)
+
     def settings_nodes(self):
-        """Stock Settings' Sound panel: Tab reaches Configuration, whose list opens on the active profile."""
+        """Stock Settings' panel. Sound: Tab reaches Configuration, whose list opens on the active profile."""
+        self.land_arrows()
+        if self.panel == "network":
+            x, y, w, h = SWITCH_EXTENTS
+            if self.late_layout:  # the panel is still moving into place on this read
+                self.late_layout, y = False, y + 60
+            nodes = network_panel("Connected" if self.wired else "a title no run has recorded",
+                                  bool(self.wired) if self.switch_shows is None else self.switch_shows,
+                                  ("button", "list item", "switch", "list")[self.settings_focus],
+                                  "network-no-switch" not in self.quirks, [x, y, w, h])
+            if self.switch_reverts:
+                self.switch_reverts, self.switch_shows = False, None
+            return nodes
         nodes = [{"role": "list item", "name": "", "depth": 4, "focused": False},
                  {"role": "label", "name": "Sound", "depth": 5, "focused": False},
                  {"role": "combo box", "name": "Output Device", "depth": 4, "focused": self.settings_focus == 1},
@@ -562,15 +834,30 @@ class World:
         if "profile-one-choice" not in self.quirks:
             nodes += [{"role": "combo box", "name": "Configuration", "depth": 4,
                        "focused": self.settings_focus == 2 and self.profile_item is None},
-                      {"role": "label", "name": (self.card or STEREO)["description"], "depth": 5, "focused": False}]
+                      {"role": "label", "name": (self.row_shows or self.card or STEREO)["description"], "depth": 5, "focused": False}]
         nodes.append({"role": "slider", "name": "Balance", "depth": 4, "focused": self.settings_focus == 3})
         if self.profile_item is not None:
-            for index, profile in enumerate((STEREO, SURROUND)):
-                nodes += [{"role": "list item", "name": "", "depth": 6, "focused": index == self.profile_item},
+            focused, self.focus_blink = None if self.focus_blink else self.profiles[self.profile_item], False
+            for profile in self.profile_tree:
+                nodes += [{"role": "list item", "name": "", "depth": 6, "focused": profile is focused},
                           {"role": "label", "name": profile["description"], "depth": 7, "focused": False}]
         return nodes
 
+    def land_arrows(self):
+        """Move the list's focus by the arrow keys that have taken effect by now."""
+        while self.arrows_due and self.arrows_due[0][0] <= time.monotonic():
+            step = self.arrows_due.pop(0)[1]
+            if self.profile_item is None:
+                continue
+            item = self.profile_item + step
+            if "profile-unfocusable" in self.quirks and 0 <= item < len(self.profiles) \
+                    and self.profiles[item] is SURROUND:
+                item += step
+            if 0 <= item < len(self.profiles):
+                self.profile_item, self.focus_blink = item, "profile-focus-blinks" in self.quirks
+
     def settings_key(self, names):
+        self.land_arrows()
         if names == ("tab",):
             self.settings_focus = (self.settings_focus + 1) % 4
         elif names in (("left",), ("right",)) and self.settings_focus == 3:
@@ -578,19 +865,34 @@ class World:
                 quiet = self.volumes[0] ** (1 / 3) + (-0.05 if names == ("right",) else 0.05)
                 self.volumes[0] = max(0.0, min(quiet, self.volumes[1] ** (1 / 3))) ** 3
         elif names == ("ret",) and self.profile_item is not None:
-            self.card = self.card if "profile-ignored" in self.quirks else (STEREO, SURROUND)[self.profile_item]
-            self.stored, self.profile_item = self.card["name"], None
+            picked, self.profile_item = self.profiles[self.profile_item], None
+            self.profile_picks.append(picked["name"])
+            if "profile-ignored" in self.quirks:  # Settings shows the choice and sends nothing
+                self.row_shows = picked
+            elif "profile-refused" not in self.quirks:
+                self.card, self.stored = picked, picked["name"]
         elif names == ("ret",) and self.settings_focus == 2:
-            self.profile_item = (STEREO, SURROUND).index(self.card)
+            self.profile_item = self.profiles.index(self.card)
         elif names in (("down",), ("up",)) and self.profile_item is not None:
-            self.profile_item = max(0, min(1, self.profile_item + (1 if names == ("down",) else -1)))
+            self.arrows.append(names[0])
+            if "profile-key-lost" in self.quirks and len(self.arrows) == 1:
+                return
+            delay = 2.5 if "profile-focus-very-late" in self.quirks else 1 if "profile-focus-late" in self.quirks else 0
+            self.arrows_due.append((time.monotonic() + delay, 1 if names == ("down",) else -1))
+
+    def open_settings(self, panel):
+        self.panel, self.settings_focus = panel, 0
+        self.windows[90] = {"id": 90, "app_id": "org.gnome.Settings", "rect": [100, 100, 900, 600], "workspace": 0,
+                            "layout": "floating", "stash": None}
+        self.stack.append(90)
+        self.focus(90)
 
     def close_settings(self):
         if self.windows.pop(90, None):
             self.stack.remove(90)
             self.mru.remove(90)
             self.focus(self.mru[0])
-        self.settings_focus = self.profile_item = None
+        self.settings_focus = self.profile_item = self.row_shows = None
 
     def balance(self, sub):
         if sub == "start":
@@ -620,13 +922,30 @@ class World:
         card = STEREO if "profile-shell-stale" in self.quirks else self.card
         return [HDA_OUTPUT] + (["Analog Output \u2013 QEMU USB Audio " + card["description"]] if card else [])
 
-    def profile(self, sub):
+    def profile(self, sub, *args):
+        if sub == "stored":
+            assert self.card is None and args == (CARD,), "read before the card is back, by its name"
+            if "profile-lost" in self.quirks:
+                self.stored = None
+            return {"stored": self.stored}
+        if sub in ("settings-log", "journal", "boot-journal"):
+            assert sub != "boot-journal" or self.card is not None, "read before the card is unplugged"
+            if "diagnosis-fails" in self.quirks:
+                return {"gates_error": f"RuntimeError: no {sub}"}
+            if "journal-hangs" in self.quirks:
+                raise TimeoutError("guest agent")
+            return {"lines": [f"{sub} {n} " + "x" * 180 for n in range(15)]}
+        if sub == "control":
+            if "diagnosis-fails" in self.quirks:
+                return ["malformed"]
+            before = self.card["name"]
+            if "profile-refused" not in self.quirks:
+                self.card = next(p for p in self.profiles if p["name"] == args[0])
+                self.stored = args[0]
+            return {"device": 70, "index": 2, "before": before, "error": None, "active": self.card["name"],
+                    "stored": self.stored}
         if sub == "settings":
-            self.settings_focus = 0
-            self.windows[90] = {"id": 90, "app_id": "org.gnome.Settings", "rect": [100, 100, 900, 600], "workspace": 0,
-                                "layout": "floating", "stash": None}
-            self.stack.append(90)
-            self.focus(90)
+            self.open_settings("sound")
             return {"pid": 900}
         if sub == "tree":
             return {"nodes": self.settings_nodes()}
@@ -635,10 +954,13 @@ class World:
             self.close_settings()
             return {"released": True}
         assert sub in ("read", "attach", "await")
+        if sub == "await" and "profile-no-output" in self.quirks:
+            self.card = {"name": "off", "description": "Off"}
+            return {"gates_error": "RuntimeError: the USB sound card never came up in PipeWire"}
         if self.card is None:
             return {"card": None, "default": SINK, "default_device": 40, "stored": self.stored, "outputs": [HDA_OUTPUT]}
         outputs = [HDA_OUTPUT, "Analog Output \u2013 QEMU USB Audio " + self.card["description"]]
-        return {"card": {"id": 70, "name": CARD, "active": self.card, "profiles": [STEREO, SURROUND]},
+        return {"card": {"id": 70, "name": CARD, "active": self.card, "profiles": list(self.profiles)},
                 "default": "usb", "default_device": 70, "stored": self.stored, "outputs": outputs}
 
     def logical_width(self):
@@ -770,6 +1092,37 @@ class World:
         self.focused = carry if carry is not None else next((i for i in self.mru if i in shown), keep)
         if self.focused is not None:
             self.focus(self.focused)
+
+    def touchpad(self, step):
+        """tuna-vm-desktop-gates' gates-touchpad on this session: the clickpad
+        comes and goes within the call."""
+        if "no-uinput" in self.quirks:
+            return {"gates_error": "RuntimeError: the guest kernel has no uinput module"}
+        record = touchpad_records(0)[step]
+        release = record["after"]["release"]
+        slide = record["after"]["slide"]
+
+        def now(**changes):
+            return touchpad_sample(1.0 if self.overview else 0.0, self.active) | changes
+        record["before"] = now(release=record["before"]["release"], slide=record["before"]["slide"])
+        for sample in record["held"]:
+            sample["workspace"] = self.active
+            if "swipe-not-followed" in self.quirks:
+                sample["progress"] = record["before"]["progress"]
+        if step == "overview-open":
+            self.overview, self.prev_focus = True, self.focused
+        elif step == "overview-close":
+            self.close_overview(restore=True)
+        elif step == "overview-cancel" and "slow-swipe-opens" in self.quirks:
+            self.overview, self.prev_focus = True, self.focused
+        elif step == "workspace-next" and "swipe-no-switch" not in self.quirks:
+            self.switch(self.active + 1)
+        elif step == "workspace-previous" and self.active and "swipe-stays-away" not in self.quirks:
+            self.switch(self.active - 1)
+        self.layer_seen.clear()
+        record["after"] = record["end"] = now(release=release, slide=slide)
+        record["device_gone"] = "touchpad-left-behind" not in self.quirks
+        return record
 
     def key_to_client(self, name):
         role = self.role_of(self.focused)
@@ -918,6 +1271,9 @@ class World:
     def targets(self):
         """Pointer targets the shell and the overview draw, screen rectangles first."""
         rows = [(self.panel_controls()["System"], self.press_system)]
+        if self.panel == "network" and self.focused == 90:
+            (left, top), (x, y, w, h) = self.windows[90]["rect"][:2], SWITCH_EXTENTS
+            rows.append(([left + x, top + y, w, h], self.click_switch))
         for note in self.banners():
             if note.get("title") == "Sign in to Network":
                 rows.append(([self.BANNER[0] + 10, self.BANNER[1] + 10, 200, 20],
@@ -1125,7 +1481,8 @@ class World:
                 role, name = line.split(": ", 1)
                 if not any(name.startswith(a) for a in skip):
                     extents = controls.get(name, (0, 0, 20, 20)) if role in ("push button", "toggle button") else (0, 0, 20, 20)
-                    add(frame, role, name, extents=extents, checked=(name == "Do Not Disturb" and self.dnd),
+                    wired = name == "Wired" and bool(self.wired or "network-shell-stale" in self.quirks)
+                    add(frame, role, name, extents=extents, checked=wired or (name == "Do Not Disturb" and self.dnd),
                         focused=self.qs and name in self.qs_items() and self.qs_items()[self.ui_focus] == name)
         if self.qs:
             lines("quick-settings", "Top Bar", ABSENT + (("Night Light",) if "qs-drops-night-light" in self.quirks else ()))
@@ -1231,7 +1588,8 @@ class FakeQmp:
         if name == "device_add":
             assert args == {"driver": "usb-audio", "id": "tuna-vm-surround", "audiodev": "tuna-audio", "multi": True}
             forgot = "profile-forgotten" in self.world.quirks
-            self.world.card = SURROUND if self.world.stored == SURROUND["name"] and not forgot else STEREO
+            self.world.card = next((p for p in self.world.profiles if p["name"] == self.world.stored and not forgot),
+                                   STEREO)
             return {}
         if name == "device_del":
             assert args == {"id": "tuna-vm-surround"}
@@ -1313,10 +1671,16 @@ class FakeAgent:
             return w.sound(args[0], *args[2:])
         if action == "gates-profile":
             assert args[1] and timeout >= 60
-            return w.profile(args[0])
+            return w.profile(args[0], *args[2:])
         if action == "gates-balance":
             assert args[1] and timeout >= 60
             return w.balance(args[0])
+        if action == "gates-network":
+            assert args[1] and timeout >= 60
+            return w.network(args[0])
+        if action == "gates-touchpad":
+            assert timeout >= 60
+            return w.touchpad(*args)
         if action == "gates-stop":
             return {"confirmed": True}
         raise AssertionError(f"unexpected guest action {action}")
@@ -1348,7 +1712,7 @@ def run_world(quirks=(), results=None):
         shell.run(FakeQmp(world), FakeAgent(world), out,
                   lambda name, ok, detail: records.__setitem__(name, (ok, detail)), lambda _path: accent(world))
         steps = json.loads(Path(out, "shell-gates", "steps.json").read_text())
-        result = Path(out, "shell-gates", "sound-feedback-result.json")
+        result = Path(out, "shell-gates", "sound-profile-result.json")
         if results is not None and result.exists():
             results.update(json.loads(result.read_text()))
     return records, world, steps
@@ -1403,6 +1767,12 @@ class EndToEnd(unittest.TestCase):
             "arrows-leak": ("V-TILING-KEYS", "arrow press"),
             "slide-unscaled": ("V-WORKSPACE-KEYS", "not 200"),
             "no-popup": ("V-WORKSPACE-KEYS", "popup never appeared"),
+            "swipe-not-followed": ("V-TOUCHPAD-SWIPE", "did not follow the held fingers"),
+            "slow-swipe-opens": ("V-TOUCHPAD-SWIPE", "overview-cancel: the release left the overview"),
+            "swipe-no-switch": ("V-TOUCHPAD-SWIPE", "workspace-next: workspace 0 is active, not 1"),
+            "swipe-stays-away": ("V-TOUCHPAD-SWIPE", "workspace-previous: workspace 1 is active, not 0"),
+            "touchpad-left-behind": ("V-TOUCHPAD-SWIPE", "still lists the emulated clickpad"),
+            "no-uinput": ("V-TOUCHPAD-SWIPE", "the guest kernel has no uinput module"),
             "escape-drops-focus": ("V-OVERVIEW-FOCUS", "did not return focus"),
             "no-strip": ("V-OVERVIEW-PICKER", "thumbnails"),
             "no-ring": ("V-OVERVIEW-PICKER", "accent ring"),
@@ -1421,6 +1791,13 @@ class EndToEnd(unittest.TestCase):
             "portal-no-window": ("V-CAPTIVE-PORTAL", "did not open org.gnome.Shell.PortalHelper"),
             "portal-no-redirect": ("V-CAPTIVE-PORTAL", "/portal"),
             "portal-stays-open": ("V-CAPTIVE-PORTAL", "did not close org.gnome.Shell.PortalHelper"),
+            "sound-silent": ("V-SOUND-FEEDBACK", "with the module, the sink's monitor"),
+            "sound-in-control": ("V-SOUND-FEEDBACK", "without the module"),
+            "sound-not-shipped": ("V-SOUND-FEEDBACK", "shipped"),
+            "balance-flattened": ("V-SOUND-BALANCE", "ratio"),
+            "balance-settings-dead": ("V-SOUND-BALANCE", "Balance slider"),
+            "balance-not-hda": ("V-SOUND-BALANCE", "not the ALSA HDA device"),
+            "balance-node-stale": ("V-SOUND-BALANCE", "sink node"),
         }
         for quirk, (gate, message) in cases.items():
             with self.subTest(quirk):
@@ -1439,102 +1816,449 @@ class EndToEnd(unittest.TestCase):
         for error in (IndexError("boom"), AttributeError("boom")):
             with self.subTest(type(error).__name__):
                 result = {}
-                with mock.patch.object(shell.ShellGates, "sound_feedback", side_effect=error):
+                with mock.patch.object(shell.ShellGates, "sound_profile", side_effect=error):
                     records, _, _ = run_world(results=result)
                 self.assertEqual(records, good)
                 self.assertIs(result["passed"], False)
                 self.assertIn(type(error).__name__, result["detail"])
 
-    def test_sound_feedback_is_report_only(self):
-        self.assertNotIn("V-SOUND-FEEDBACK", shell.GATES)
-        self.assertIn("V-SOUND-FEEDBACK", shell.REPORT_ONLY_GATES)
-        good = {}
-        records, world, _ = run_world(results=good)
-        self.assertNotIn("V-SOUND-FEEDBACK", records)
-        self.assertEqual((good["gate"], good["report_only"], good["passed"]), ("V-SOUND-FEEDBACK", True, True))
+    def test_a_malformed_guest_reply_fails_only_its_own_sound_gate(self):
+        good, _, _ = run_world()
+        # Replies of the wrong shape: an empty list of sinks, and no mapping at all.
+        no_sinks = balance_reading() | {"sink": {"defaults": [], "sinks": []}, "route": {"volumes": []}}
+        for gate, method, reply in (("V-SOUND-FEEDBACK", "sound", {"packages": []}),
+                                    ("V-SOUND-FEEDBACK", "sound", {**sound_identity(), "packages": None}),
+                                    ("V-SOUND-BALANCE", "balance", no_sinks),
+                                    ("V-SOUND-BALANCE", "balance", [])):
+            with self.subTest(gate, reply=reply), \
+                    mock.patch.object(World, method, lambda _world, *_args, reply=reply: reply):
+                records, _, _ = run_world()
+                self.assertEqual({**good, gate: None}, {**records, gate: None})
+                self.assertIs(records[gate][0], False)
+        for gate, method in (("V-SOUND-FEEDBACK", "sound_feedback"), ("V-SOUND-BALANCE", "sound_balance")):
+            for error in (IndexError("boom"), AttributeError("boom")):
+                with self.subTest(gate, error=error), mock.patch.object(shell.ShellGates, method, side_effect=error):
+                    records, _, _ = run_world()
+                    self.assertEqual({**records, gate: None}, {**good, gate: None})
+                    self.assertEqual(records[gate], (False, f"{type(error).__name__}: boom"))
+
+    def test_sound_feedback_is_blocking_and_always_retires_its_client(self):
+        self.assertIn("V-SOUND-FEEDBACK", shell.GATES)
+        self.assertNotIn("V-SOUND-FEEDBACK", shell.REPORT_ONLY_GATES)
+        records, world, _ = run_world()
+        self.assertIs(records["V-SOUND-FEEDBACK"][0], True)
         self.assertEqual(world.sound_plays, [("present", "wayland"), ("absent", "wayland")])
         self.assertTrue(world.sound_stopped)
         for quirk, plays in {"sound-silent": 3, "sound-in-control": 2, "sound-not-shipped": 0}.items():
             with self.subTest(quirk):
-                bad = {}
-                bad_records, bad_world, _ = run_world({quirk}, results=bad)
-                self.assertEqual(bad_records, records)
-                self.assertIs(bad["passed"], False)
+                bad_records, bad_world, _ = run_world({quirk})
+                self.assertIs(bad_records["V-SOUND-FEEDBACK"][0], False)
                 self.assertEqual(len(bad_world.sound_plays), plays)
                 self.assertTrue(bad_world.sound_stopped)
 
+    def profile_outcome(self, *quirks):
+        """The profile and restart results and the profile evidence; the blocking gates all pass."""
+        world, clock, records = World(quirks), Clock(), {}
+        self.world = world
+        with tempfile.TemporaryDirectory() as out, mock.patch("time.sleep", clock.sleep), \
+                mock.patch("time.monotonic", clock.monotonic):
+            qmp, agent = FakeQmp(world), FakeAgent(world)
+            shell.run(qmp, agent, out, lambda name, ok, detail: records.__setitem__(name, ok),
+                      lambda _path: accent(world))
+            shell.run_sound_profile_restart(qmp, agent, out)
+            profile, restart = (json.loads(Path(out, "shell-gates", f"{name}-result.json").read_text())
+                                for name in ("sound-profile", "sound-profile-restart"))
+            text = Path(out, "shell-gates", "sound-profile.json").read_text()
+            path = Path(out, "shell-gates", "sound-profile-restart.json")
+            restarted = path.read_text() if path.exists() else "null"
+        self.assertLess(len(restarted), 8192, "the report prints only the last 8 KB")
+        self.restarted = json.loads(restarted)
+        self.assertEqual(records, dict.fromkeys(shell.GATES, True))
+        self.assertIsNone(world.card, "the card is unplugged")
+        self.assertNotIn(90, world.windows, "Settings is closed")
+        self.assertLess(len(text), 8192, "the report prints only the last 8 KB")
+        return profile, restart, json.loads(text)
+
     def test_sound_profile_is_report_only_and_survives_a_restart(self):
-        def outcome(quirk=None):
-            world, clock, records = World({quirk} if quirk else ()), Clock(), {}
-            with tempfile.TemporaryDirectory() as out, mock.patch("time.sleep", clock.sleep), \
-                    mock.patch("time.monotonic", clock.monotonic):
-                qmp, agent = FakeQmp(world), FakeAgent(world)
-                shell.run(qmp, agent, out, lambda name, ok, detail: records.__setitem__(name, ok),
-                          lambda _path: accent(world))
-                shell.run_sound_profile_restart(qmp, agent, out)
-                results = [json.loads(Path(out, "shell-gates", f"{name}-result.json").read_text())
-                           for name in ("sound-profile", "sound-profile-restart")]
-            self.assertEqual(records, dict.fromkeys(shell.GATES, True))
-            self.assertIsNone(world.card, "the card is unplugged")
-            self.assertNotIn(90, world.windows, "Settings is closed")
-            return results
         for name in ("V-SOUND-PROFILE", "V-SOUND-PROFILE-RESTART"):
             self.assertIn(name, shell.REPORT_ONLY_GATES)
             self.assertNotIn(name, shell.GATES)
-        profile, restart = outcome()
+        profile, restart, evidence = self.profile_outcome()
         self.assertEqual((profile["passed"], restart["passed"]), (True, True), (profile, restart))
         self.assertIn("output:analog-surround-51", restart["detail"])
+        self.assertNotIn("diagnosis", evidence)
         for quirk, passed, message in (("profile-one-choice", (False, False), "Configuration"),
                                        ("profile-ignored", (False, False), "active profile"),
                                        ("profile-shell-stale", (False, True), "output list"),
                                        ("profile-forgotten", (True, False), "output:analog-stereo")):
             with self.subTest(quirk):
-                results = outcome(quirk)
+                results = self.profile_outcome(quirk)[:2]
                 self.assertEqual(tuple(r["passed"] for r in results), passed, results)
                 self.assertIn(message, next(r["detail"] for r in results if not r["passed"]))
 
-    def test_sound_balance_is_report_only_and_restores_the_sink(self):
+    def test_the_restart_evidence_tells_the_causes_of_a_lost_profile_apart(self):
+        """Not stored or lost over the reboot, or stored and not applied; a pass saves the same reading."""
+        for quirks, passed, stored, active in (((), True, SURROUND, SURROUND),
+                                               (("profile-lost",), False, None, STEREO),
+                                               (("profile-forgotten",), False, SURROUND, STEREO)):
+            with self.subTest(quirks):
+                profile, restart, _ = self.profile_outcome(*quirks)
+                self.assertEqual((profile["passed"], restart["passed"]), (True, passed), restart)
+                evidence, stored = self.restarted, stored and stored["name"]
+                self.assertEqual(evidence["before_reboot"],
+                                 {"card": CARD, "chosen": SURROUND["name"], "stored": SURROUND["name"]})
+                self.assertEqual(evidence["login"], {"stored": stored})
+                after = evidence["after"]
+                self.assertEqual((after["card"]["name"], after["card"]["active"], after["stored"], after["default"]),
+                                 (CARD, active, stored, "usb"))
+                self.assertEqual(evidence["diagnosis"]["journal"]["lines"][-1].split(" x")[0], "boot-journal 14")
+                self.assertEqual(evidence["released"], {"released": True})
+                if not passed:
+                    self.assertIn(f"not the chosen {SURROUND['name']}", restart["detail"])
+                    self.assertIn(f"stored {SURROUND['name']} before the reboot, {stored} after the login and "
+                                  f"{stored} with the card back", restart["detail"])
+
+    def test_a_card_without_an_output_after_the_restart_is_still_read(self):
+        profile, restart, _ = self.profile_outcome("profile-no-output")
+        self.assertEqual((profile["passed"], restart["passed"]), (True, False))
+        self.assertIn("never came up", restart["detail"])
+        self.assertEqual(self.restarted["after"]["card"]["active"]["name"], "off")
+        self.assertEqual(self.restarted["after"]["stored"], SURROUND["name"])
+        self.assertTrue(self.restarted["diagnosis"]["journal"]["lines"])
+
+    def test_a_failed_journal_never_changes_the_restart_verdict(self):
+        for quirk, message in (("diagnosis-fails", "no boot-journal"), ("journal-hangs", "TimeoutError")):
+            for quirks, passed in (((), True), (("profile-forgotten",), False)):
+                with self.subTest(quirk, quirks=quirks):
+                    _, restart, _ = self.profile_outcome(quirk, *quirks)
+                    self.assertIs(restart["passed"], passed, restart)
+                    self.assertIn(message, self.restarted["diagnosis"]["journal"]["error"])
+                    self.assertEqual(self.restarted["after"]["card"]["name"], CARD)
+
+    def test_the_restart_evidence_is_saved_when_the_release_fails(self):
+        release = World.profile
+
+        def failing(world, sub, *args):
+            if sub == "release" and world.restarting:
+                return {"gates_error": "RuntimeError: the USB sound card is still present"}
+            world.restarting = world.restarting or sub == "stored"
+            return release(world, sub, *args)
+        with mock.patch.object(World, "restarting", False, create=True), \
+                mock.patch.object(World, "profile", failing):
+            _, restart, _ = self.profile_outcome()
+        self.assertIs(restart["passed"], False)
+        self.assertIn("still present", restart["detail"])
+        self.assertEqual(self.restarted["after"]["card"]["active"], SURROUND)
+
+    def test_the_configuration_target_is_surround_51_or_else_the_first_other_profile(self):
+        for quirks, target in (((), SURROUND), (("profile-no-51",), SURROUND_50)):
+            with self.subTest(target["name"]):
+                profile, _, evidence = self.profile_outcome(*quirks)
+                self.assertIs(profile["passed"], True, profile)
+                self.assertEqual(evidence["chosen"], target["name"])
+                choice = evidence["choice"]
+                self.assertEqual((choice["focused"], choice["target"]), (STEREO["description"], target))
+                self.assertIn(target["description"], choice["offered"])
+                self.assertEqual((choice["after_return"]["closed"], choice["after_return"]["row"]),
+                                 (True, target["description"]))
+
+    def test_the_configuration_walk_reaches_its_target_by_the_focus_alone(self):
+        for quirks, arrows in ((("profile-many", "profile-tree-order"), ["down"] * 4),
+                               (("profile-key-lost",), ["down"] * 3),
+                               (("profile-many", "profile-focus-late"), ["down"] * 4),
+                               (("profile-many", "profile-focus-blinks"), ["down"] * 4),
+                               # Two keys without an answer at the end of the list, then the other way.
+                               (("profile-above",), ["down"] * 2 + ["up"] * 2),
+                               (("profile-above", "profile-tree-order"), ["down"] * 2 + ["up"] * 2)):
+            with self.subTest(quirks):
+                profile, restart, evidence = self.profile_outcome(*quirks)
+                self.assertEqual((profile["passed"], restart["passed"]), (True, True), (profile, restart))
+                self.assertEqual(self.world.arrows, arrows)
+                self.assertEqual(self.world.profile_picks, [SURROUND["name"]])
+                self.assertEqual(evidence["chosen"], SURROUND["name"])
+                walk = evidence["choice"]["walk"]
+                # After a key that seemed lost, the target is looked at once more.
+                keys = arrows + (["wait"] if len(arrows) != self.world.profiles.index(SURROUND) else [])
+                self.assertEqual([step.split(": ")[0] for step in walk], keys)
+                self.assertEqual(walk[-1], f"{keys[-1]}: {SURROUND['description']}")
+
+    def test_no_return_while_a_late_key_still_moves_the_focus_off_the_target(self):
+        # Every key takes longer than the walk waits, so one is always still under way.
+        profile, _, evidence = self.profile_outcome("profile-many", "profile-focus-very-late")
+        self.assertIs(profile["passed"], False)
+        self.assertEqual(self.world.profile_picks, [])
+        walk = evidence["choice"]["walk"]
+        self.assertIn(f"down: {SURROUND['description']}", walk)
+        self.assertIn(f"wait: {SURROUND_71['description']}", walk)
+        self.assertLessEqual(len(self.world.arrows), 2 * len(self.world.profiles) + 4)
+
+    def test_a_focused_target_needs_no_arrow_key(self):
+        gates = shell.ShellGates.__new__(shell.ShellGates)
+        gates.qmp = mock.Mock()
+        target = SURROUND["description"]
+        self.assertEqual(gates.walk_configuration(target, {"offered": [target], "focused": target}, set()),
+                         (True, [target]))
+        gates.qmp.keys.assert_not_called()
+
+    def test_a_target_whose_focus_is_gone_again_is_not_reached(self):
+        gates = shell.ShellGates.__new__(shell.ShellGates)
+        gates.qmp, target = mock.Mock(), SURROUND["description"]
+        choice = {"offered": [STEREO["description"], target], "focused": STEREO["description"]}
+        # The first key moves nothing, the second reaches the target, then the list has no focus any more.
+        readings = [STEREO["description"], target] + [None] * 20
+        with mock.patch.object(gates, "next_focus", side_effect=readings):
+            reached, visited = gates.walk_configuration(target, choice, set())
+        self.assertIs(reached, False)
+        self.assertEqual(visited, [STEREO["description"], target])
+        self.assertEqual(choice["walk"][2], "wait: (no focused item)")
+        self.assertLessEqual(gates.qmp.keys.call_count, 8)
+
+    def test_an_unreachable_target_fails_within_its_bound_and_is_diagnosed(self):
+        for quirks, verdict in (((), "PipeWire accepted the same profile set directly"),
+                                (("profile-refused",), "PipeWire did not take the same profile set directly"),
+                                (("diagnosis-fails",), "the direct control gave no answer")):
+            with self.subTest(quirks):
+                profile, restart, evidence = self.profile_outcome("profile-many", "profile-unfocusable", *quirks)
+                self.assertEqual((profile["passed"], restart["passed"]), (False, False))
+                self.assertIn("not run", restart["detail"])
+                self.assertEqual(self.world.profile_picks, [], "Return is pressed on no other item")
+                choice, detail = evidence["choice"], profile["detail"]
+                self.assertLessEqual(len(self.world.arrows), 2 * len(choice["offered"]) + 4)
+                self.assertEqual([step.split(": ")[0] for step in choice["walk"]], self.world.arrows)
+                self.assertNotIn("after_return", choice)
+                self.assertNotIn("chosen", evidence)
+                down = [p["description"] for p in (STEREO, SURROUND_40, SURROUND_41, SURROUND_50, SURROUND_71)]
+                self.assertIn(f"never focused '{SURROUND['description']}'", detail)
+                self.assertIn(f"last focused item is '{STEREO['description']}'", detail)
+                self.assertIn(f"visited {down + down[-2::-1]}", detail)
+                self.assertIn("Return was not pressed", detail[:400])
+                self.assertIn(verdict, detail[:400])
+                self.assertEqual(set(evidence["diagnosis"]), {"settings_log", "journal", "control"})
+                if not quirks:
+                    self.assertEqual(evidence["diagnosis"]["control"]["active"], SURROUND["name"])
+
+    def test_an_unchanged_profile_is_diagnosed_and_stays_failed(self):
+        for quirk, row, active, verdict in (
+                ("profile-ignored", SURROUND, SURROUND, "PipeWire accepted the same profile set directly"),
+                ("profile-refused", STEREO, STEREO, "PipeWire did not take the same profile set directly")):
+            with self.subTest(quirk):
+                profile, restart, evidence = self.profile_outcome(quirk)
+                self.assertEqual((profile["passed"], restart["passed"]), (False, False))
+                self.assertIn("not run", restart["detail"])
+                self.assertIsNone(self.restarted, "nothing was read after the reboot")
+                self.assertNotIn("chosen", evidence)
+                # The lane's own annotation keeps 400 characters of a detail.
+                self.assertIn(f"the Configuration row showed '{row['description']}'", profile["detail"][:400])
+                self.assertIn(verdict, profile["detail"][:400])
+                self.assertIn("active profile", profile["detail"])
+                diagnosis = evidence["diagnosis"]
+                self.assertEqual(diagnosis["control"]["active"], active["name"])
+                self.assertEqual(diagnosis["settings_log"]["lines"][-1].split(" x")[0], "settings-log 14")
+                self.assertEqual(diagnosis["journal"]["lines"][-1].split(" x")[0], "journal 14")
+
+    def test_a_failed_diagnosis_never_hides_the_original_failure(self):
+        profile, restart, evidence = self.profile_outcome("profile-ignored", "diagnosis-fails")
+        self.assertEqual((profile["passed"], restart["passed"]), (False, False))
+        self.assertIn("the direct control gave no answer", profile["detail"])
+        self.assertIn("active profile", profile["detail"])
+        self.assertIn("no journal", evidence["diagnosis"]["journal"]["error"])
+
+    def test_a_half_formed_diagnosis_still_gives_a_sentence(self):
+        for shown, control, message in (
+                (None, {"error": "x"}, "Return was not pressed"),
+                ({"error": "x"}, {"active": STEREO["name"]}, "could not be read after Return"),
+                ({"closed": False, "row": None}, {"error": "x"}, "with its list still open"),
+                ({"closed": True, "row": "x"}, {"active": SURROUND["name"], "before": SURROUND["name"]}, "changed late")):
+            with self.subTest(message):
+                self.assertIn(message, shell.profile_conclusion(shown, control, SURROUND))
+        shell.bounded_profile_evidence({"changed": {"card": None}, "diagnosis": {"journal": {"lines": None}}})
+
+    def test_profile_evidence_is_cut_from_the_logs_and_keeps_the_facts(self):
+        evidence = {"start": {"card": {"profiles": [STEREO] * 12}}, "changed": {"card": {"profiles": [STEREO] * 12}},
+                    "chosen": "x", "diagnosis": {"settings_log": {"lines": ["\u2013" * 200] * 15},
+                                                 "journal": {"lines": ["j" * 200] * 15}, "control": {"active": "y"}}}
+        kept = shell.bounded_profile_evidence(evidence)
+        self.assertLessEqual(len(json.dumps(kept, indent=2)), shell.PROFILE_EVIDENCE_BYTES)
+        self.assertEqual((kept["chosen"], kept["diagnosis"]["control"]), ("x", {"active": "y"}))
+        self.assertEqual(len(kept["start"]["card"]["profiles"]), 12)
+        self.assertTrue(kept["diagnosis"]["journal"]["lines"])
+        self.assertEqual(len(evidence["diagnosis"]["journal"]["lines"]), 15, "the original is untouched")
+
+    def test_sound_balance_is_blocking_and_restores_the_sink(self):
         def outcome(quirk=None):
             world, clock, records = World({quirk} if quirk else ()), Clock(), {}
             initial = (list(world.volumes), world.muted)
             with tempfile.TemporaryDirectory() as out, mock.patch("time.sleep", clock.sleep), \
                     mock.patch("time.monotonic", clock.monotonic):
-                shell.run(FakeQmp(world), FakeAgent(world), out,
-                          lambda name, ok, detail: records.__setitem__(name, ok), lambda _path: accent(world))
-                result, evidence = (json.loads(Path(out, "shell-gates", name).read_text())
-                                    for name in ("sound-balance-result.json", "sound-balance.json"))
-            self.assertEqual(records, dict.fromkeys(shell.GATES, True))
+                agent = FakeAgent(world)
+                shell.run(FakeQmp(world), agent, out,
+                          lambda name, ok, detail: records.__setitem__(name, (ok, detail)), lambda _path: accent(world))
+                evidence = json.loads(Path(out, "shell-gates", "sound-balance.json").read_text())
             self.assertEqual((world.volumes, world.muted), initial, "the level and mute state are back, balanced")
             self.assertFalse(world.qs, "quick settings is closed")
             self.assertNotIn(90, world.windows, "Settings is closed")
-            self.assertEqual((result["gate"], result["report_only"]), ("V-SOUND-BALANCE", True))
-            return result, evidence
-        self.assertIn("V-SOUND-BALANCE", shell.REPORT_ONLY_GATES)
-        self.assertNotIn("V-SOUND-BALANCE", shell.GATES)
-        result, evidence = outcome()
-        self.assertIs(result["passed"], True, result)
+            # The report-only gate's USB card is plugged in only after the blocking gate is done.
+            actions = [(action, *args[:1]) for action, args in agent.calls]
+            self.assertLess(actions.index(("gates-balance", "release")), actions.index(("gates-profile", "attach")))
+            return records["V-SOUND-BALANCE"], evidence
+        self.assertIn("V-SOUND-BALANCE", shell.GATES)
+        self.assertNotIn("V-SOUND-BALANCE", shell.REPORT_ONLY_GATES)
+        (passed, detail), evidence = outcome()
+        self.assertIs(passed, True, detail)
         self.assertLess(evidence["balanced"]["route"]["volumes"][0], evidence["balanced"]["route"]["volumes"][1])
         self.assertLess(max(evidence["final"]["route"]["volumes"]), max(evidence["balanced"]["route"]["volumes"]))
         for quirk, message in (("balance-flattened", "ratio"), ("balance-settings-dead", "Balance slider"),
                                ("balance-not-hda", "not the ALSA HDA device"), ("balance-node-stale", "sink node")):
             with self.subTest(quirk):
-                result, evidence = outcome(quirk)
+                (passed, detail), evidence = outcome(quirk)
+                self.assertIs(passed, False)
+                self.assertIn(message, detail)
+                self.assertEqual(evidence["released"], {"released": True})
+
+    def network_outcome(self, *quirks):
+        """V-SETTINGS-NETWORK's result and evidence, and the guest actions; the blocking gates all pass."""
+        world, clock, records = World(quirks), Clock(), {}
+        with tempfile.TemporaryDirectory() as out, mock.patch("time.sleep", clock.sleep), \
+                mock.patch("time.monotonic", clock.monotonic):
+            qmp, agent = FakeQmp(world), FakeAgent(world)
+            shell.run(qmp, agent, out, lambda name, ok, detail: records.__setitem__(name, ok),
+                      lambda _path: accent(world))
+            result, evidence = (json.loads(Path(out, "shell-gates", name).read_text())
+                                for name in ("settings-network-result.json", "settings-network.json"))
+            frames = sorted(path.stem for path in Path(out, "shell-gates").glob("settings-network*.png"))
+            self.assertTrue(shell.run_sound_profile_restart(qmp, agent, out), "the restart half still works")
+        self.assertEqual(records, dict.fromkeys(shell.GATES, True))
+        self.assertFalse(world.qs, "quick settings is closed")
+        self.assertNotIn(90, world.windows, "Settings is closed")
+        self.assertIsNone(world.wired_saved, "the release action ran")
+        return world, result, evidence, frames, [(action, *args[:1]) for action, args in agent.calls]
+
+    def test_settings_network_is_report_only_and_runs_after_every_other_shell_gate(self):
+        self.assertIn("V-SETTINGS-NETWORK", shell.REPORT_ONLY_GATES)
+        self.assertNotIn("V-SETTINGS-NETWORK", shell.GATES)
+        world, result, evidence, frames, actions = self.network_outcome()
+        self.assertIs(result["passed"], True, result)
+        self.assertEqual(world.wired, WIRED)
+        self.assertLess(actions.index(("gates-profile", "release")), actions.index(("gates-network", "start")))
+        self.assertEqual((evidence["start"]["state"], evidence["off"]["state"], evidence["on"]["state"]),
+                         (100, 30, 100))
+        self.assertEqual(evidence["on"]["connection"], WIRED)
+        self.assertEqual(frames, ["settings-network-off", "settings-network-on"])
+        self.assertNotIn("failure", evidence)
+        self.assertNotIn("diagnosis", evidence)
+        self.assertEqual([(press["wanted"], press["before"]["checked"], press["after"]["checked"])
+                          for press in evidence["presses"]], [("off", True, False), ("on", False, True)])
+
+    def test_every_failed_step_is_named_and_diagnosed(self):
+        for quirk, step, presses in (
+                ("network-no-switch", "click the switch off", 0),
+                ("network-settings-dead", "NetworkManager follows off", 1),
+                ("network-shell-stale", "the shell's tile follows off", 1),
+                ("network-wrong-connection", "NetworkManager follows on", 2)):
+            with self.subTest(quirk):
+                _, _, evidence, frames, _ = self.network_outcome(quirk)
+                self.assertEqual(evidence["step"], step)
+                self.assertEqual(len(evidence.get("presses", [])), presses)
+                self.assertIn("reason", evidence["diagnosis"]["reading"])
+                self.assertTrue(evidence["diagnosis"]["journal"]["lines"])
+                self.assertIn("settings-network-failed", frames)
+                self.assertLessEqual(len(json.dumps(evidence, indent=2)), 6000)
+
+    def test_a_switch_that_moves_and_goes_back_is_told_from_one_that_never_moved(self):
+        _, result, evidence, _, _ = self.network_outcome("network-reverted")
+        self.assertIn("the switch read off after the click and then went back to on", result["detail"])
+        self.assertIs(evidence["presses"][0]["after"]["checked"], False)
+        self.assertIs(evidence["diagnosis"]["switch"]["checked"], True)
+
+    def test_a_switch_that_cannot_be_read_after_the_click_does_not_fail_the_gate(self):
+        read = shell.ShellGates.settings_tree
+
+        def tree(gates):
+            if gates.qmp.world.clicks and not failed:
+                failed.append(True)
+                raise RuntimeError("no tree")
+            return read(gates)
+        failed = []
+        with mock.patch.object(shell.ShellGates, "settings_tree", tree):
+            _, result, evidence, _, _ = self.network_outcome()
+        self.assertIs(result["passed"], True, result)
+        self.assertIn("no tree", evidence["presses"][0]["after"]["error"])
+
+    def test_settings_network_names_each_breakage_and_restores_the_connection(self):
+        for quirk, message in (("network-settings-dead", "state 100, not disconnected (30)"),
+                               ("network-shell-stale", "Wired tile did not turn off"),
+                               ("network-wrong-connection", "not the saved 'Wired connection 1'"),
+                               ("network-no-switch", "no switch in its Wired group")):
+            with self.subTest(quirk):
+                world, result, evidence, _, _ = self.network_outcome(quirk)
                 self.assertIs(result["passed"], False)
                 self.assertIn(message, result["detail"])
-                self.assertEqual(evidence["released"], {"released": True})
+                self.assertIn(message, evidence["failure"])
+                self.assertEqual(world.wired, WIRED, "the saved connection is back")
+                self.assertEqual(evidence["released"]["restored"], network_reading())
+
+    def test_the_switch_is_clicked_once_off_and_once_on_at_its_place_on_screen(self):
+        # Settings' window is at 100,100 in this world; the switch is window-relative.
+        for quirks in ((), ("network-late-layout",)):
+            with self.subTest(quirks):
+                world, result, evidence, _, _ = self.network_outcome(*quirks)
+                self.assertIs(result["passed"], True, result)
+                self.assertFalse(world.late_layout)
+                self.assertEqual(len(world.clicks), 2, "no click missed the switch or came twice")
+                for press in evidence["presses"]:
+                    self.assertEqual((press["point"], press["window"], press["extents"]),
+                                     ([914, 236], [100, 100, 900, 600], SWITCH_EXTENTS))
+
+    def test_a_device_that_ignores_the_switch_leaves_the_diagnostics(self):
+        for quirk, checked, fact in (
+                ("network-settings-dead", True,
+                 "the switch still reads on, with the focus on button 'Add Ethernet Connection'"),
+                ("network-refused", False, "refused: Not authorized to deactivate connections")):
+            with self.subTest(quirk):
+                world, result, evidence, frames, actions = self.network_outcome(quirk)
+                self.assertTrue(result["detail"].startswith(f"GateError: {fact}"), result["detail"])
+                self.assertIn("state 100, not disconnected (30)", evidence["failure"])
+                self.assertEqual(world.wired, WIRED)
+                self.assertEqual(evidence["released"]["restored"], network_reading())
+                diagnosis = evidence["diagnosis"]
+                self.assertEqual((diagnosis["wanted"], diagnosis["states"]), ("off", [100]))
+                self.assertEqual(diagnosis["switch"], {"checked": checked, "name": "Connected",
+                                                       "focused": False, "focus": "button 'Add Ethernet Connection'"})
+                self.assertEqual(evidence["presses"][-1]["point"], [914, 236])
+                self.assertEqual(diagnosis["session"]["pid"], 900)
+                self.assertTrue(diagnosis["settings_log"]["lines"])
+                self.assertTrue(diagnosis["journal"]["lines"])
+                self.assertIn("settings-network-failed", frames)
+                self.assertLessEqual(len(json.dumps(evidence, indent=2)), 6000)
+                self.assertLess(actions.index(("gates-network", "session")), actions.index(("gates-network", "release")))
+
+    def test_an_error_while_diagnosing_keeps_the_first_failure(self):
+        world, result, evidence, _, _ = self.network_outcome("network-settings-dead", "diagnosis-fails")
+        self.assertIn("state 100, not disconnected (30)", result["detail"])
+        self.assertIn("no journal", evidence["diagnosis"]["journal"]["error"])
+        self.assertEqual((world.wired, evidence["released"]["restored"]), (WIRED, network_reading()))
+        with mock.patch.object(shell, "network_conclusion", side_effect=KeyError("broken")):
+            world, result, evidence, _, _ = self.network_outcome("network-settings-dead")
+        self.assertTrue(result["detail"].startswith("GateError: NetworkManager reports"), result["detail"])
+        self.assertEqual((world.wired, evidence["released"]["restored"]), (WIRED, network_reading()))
+
+    def test_a_connection_that_does_not_come_back_fails_the_gate(self):
+        _, result, evidence, _, _ = self.network_outcome("network-wrong-connection", "network-not-restored")
+        self.assertIs(result["passed"], False)
+        self.assertIn("the saved connection was not restored", result["detail"])
+        self.assertIn("not the saved", evidence["failure"], "the first failure stays in the evidence")
 
     def test_every_report_only_verdict_is_kept_for_the_end_of_the_lane(self):
         shell.VERDICTS.clear()
         self.addCleanup(shell.VERDICTS.clear)
         self.assertEqual(shell.report_only_verdicts(),
                          [(gate, False, "not reached") for gate in shell.REPORT_ONLY_GATES])
-        run_world({"balance-flattened"})
+        run_world({"profile-ignored"})
         verdicts = {gate: (passed, detail) for gate, passed, detail in shell.report_only_verdicts()}
         self.assertEqual(tuple(verdicts), shell.REPORT_ONLY_GATES)
         self.assertEqual({gate: passed for gate, (passed, _) in verdicts.items()},
-                         {"V-SOUND-FEEDBACK": True, "V-SOUND-PROFILE": True, "V-SOUND-BALANCE": False,
-                          "V-SOUND-PROFILE-RESTART": False})
-        self.assertIn("ratio", verdicts["V-SOUND-BALANCE"][1])
+                         {"V-SOUND-PROFILE": False, "V-SETTINGS-NETWORK": True, "V-SOUND-PROFILE-RESTART": False})
+        self.assertIn("active profile", verdicts["V-SOUND-PROFILE"][1])
         self.assertEqual(verdicts["V-SOUND-PROFILE-RESTART"][1], "not reached")
 
     def test_the_restart_half_never_raises(self):
@@ -1542,11 +2266,11 @@ class EndToEnd(unittest.TestCase):
             self.assertFalse(shell.run_sound_profile_restart(mock.Mock(), mock.Mock(), out))
 
     def test_a_module_silent_on_wayland_runs_both_cases_through_xwayland(self):
-        result = {}
-        _, world, _ = run_world({"sound-silent-on-wayland"}, results=result)
+        records, world, _ = run_world({"sound-silent-on-wayland"})
         self.assertEqual(world.sound_plays, [("present", "wayland"), ("present", "x11"), ("absent", "x11")])
-        self.assertIs(result["passed"], True)
-        self.assertIn("x11", result["detail"])
+        passed, detail = records["V-SOUND-FEEDBACK"]
+        self.assertIs(passed, True, detail)
+        self.assertIn("x11", detail)
 
     def test_a_failed_fixture_start_fails_every_gate_and_still_cleans_up(self):
         world, clock, records = World(), Clock(), {}
@@ -1651,6 +2375,135 @@ class Guest(unittest.TestCase):
         for bad in (("set", "2.0"), ("set", "1.5"), ("get", "1.0"), ("bogus",)):
             with self.subTest(bad), self.assertRaises(ValueError):
                 scope["scale"](*bad)
+
+
+def guest_constant(name):
+    source = (ROOT / "packaging" / "marlin" / "vm-lane" / "tuna-vm-desktop-gates").read_text()
+    return ast.literal_eval(next(node.value for node in ast.parse(source).body if isinstance(node, ast.Assign)
+                                 and getattr(node.targets[0], "id", None) == name))
+
+
+class FakeClickpad:
+    """The emulator's Touchpad and a compositor that follows it at once."""
+    NAME = "Synaptics TM3053-004"
+    OVERVIEW_MM, WORKSPACE_MM = 30.0, 40.0
+
+    def __init__(self, breaks=None):
+        self.breaks, self.plugged, self.closed, self.calls = breaks, False, 0, []
+        self.travel, self.axis, self.down_now = 0.0, None, False
+        self.base, self.workspace, self.release, self.history = 0.0, 0, None, []
+
+    def Touchpad(self):  # noqa: N802 - the emulator module's class
+        self.plugged = True
+        return self
+
+    def down(self, count):
+        self.calls.append(("down", count))
+        self.down_now, self.travel, self.axis = True, 0.0, None
+
+    def hold(self, ms):
+        self.calls.append(("hold", ms))
+
+    def move(self, dx, dy, ms):
+        self.calls.append(("move", dx, dy, ms))
+        if self.breaks == "move":
+            raise ValueError("fingers ran off the pad")
+        self.axis = "horizontal" if dx else "vertical"
+        self.travel += dx or dy
+
+    def progress(self):
+        moved = -self.travel / self.OVERVIEW_MM if self.axis == "vertical" else 0.0
+        return max(0.0, min(1.0, self.base + moved))
+
+    def up(self):
+        self.calls.append(("up",))
+        if self.axis == "vertical":
+            start = self.progress()
+            self.base = float(round(start))
+            self.release = {"from": start, "target": self.base, "velocity": 0.0}
+        elif abs(self.travel) > self.WORKSPACE_MM / 2:
+            target = self.workspace + (1 if self.travel < 0 else -1)
+            self.history.append({"from": self.workspace, "to": target, "gesture": True})
+            self.workspace = target
+        self.down_now, self.travel, self.axis = False, 0.0, None
+
+    def close(self):
+        self.closed += 1
+        self.plugged = self.breaks == "stays"
+
+    def read_text(self):
+        devices = [{"name": "QEMU HID Tablet", "kind": "pointer"}]
+        if self.plugged and self.breaks != "unlisted":
+            devices.append({"name": self.NAME, "kind": "touchpad", "natural_scroll": True})
+        progress = self.progress()
+        return json.dumps({
+            "input_devices": devices, "overview_progress": progress,
+            "overview_open": self.base == 1 and not self.down_now, "active_workspace": self.workspace,
+            "touchpad_swipe": {"active": self.axis is not None, "fingers": 3 if self.axis else None,
+                               "orientation": self.axis},
+            "overview_motion": {"release": self.release, "open": {"samples": [0.0] * 1000}},
+            "workspace_slide": {"in_flight": None, "history": self.history}})
+
+
+class TouchpadGuest(unittest.TestCase):
+    def probe(self, pad):
+        clock = Clock()
+        scope = guest_scope("touchpad", "touchpad_state", "touchpad_sample", "touchpad_until", SCENE=pad, time=clock,
+                            TOUCHPAD_STEPS=guest_constant("TOUCHPAD_STEPS"), touchpad_emulator=lambda: pad)
+        return scope["touchpad"]
+
+    def test_the_steps_drive_the_emulator_into_records_the_host_accepts(self):
+        pad = FakeClickpad()
+        probe = self.probe(pad)
+        records = {step: probe(step) for step in shell.TOUCHPAD_STEPS}
+        self.assertEqual(shell.touchpad_problems(records, 0), [])
+        self.assertEqual(tuple(guest_constant("TOUCHPAD_STEPS")), shell.TOUCHPAD_STEPS)
+        self.assertEqual(pad.closed, len(shell.TOUCHPAD_STEPS), "each call removes its own clickpad")
+        self.assertEqual({call[1] for call in pad.calls if call[0] == "down"}, {3})
+        self.assertLess(len(json.dumps(records)), 8192, "the record is bounded")
+
+    def test_only_the_fixed_steps_run(self):
+        pad = FakeClickpad()
+        for bad in ("down 3", "swipe", "", "../overview-open"):
+            with self.subTest(bad), self.assertRaises(ValueError):
+                self.probe(pad)(bad)
+        self.assertFalse(pad.plugged)
+
+    def test_the_clickpad_is_removed_whatever_fails(self):
+        for breaks, error in (("move", ValueError), ("unlisted", RuntimeError)):
+            with self.subTest(breaks):
+                pad = FakeClickpad(breaks)
+                with self.assertRaises(error):
+                    self.probe(pad)("overview-open")
+                self.assertEqual((pad.closed, pad.plugged), (1, False))
+
+    def test_a_clickpad_the_compositor_keeps_is_reported(self):
+        self.assertIs(self.probe(FakeClickpad("stays"))("overview-open")["device_gone"], False)
+
+    def test_a_kernel_without_uinput_fails_with_its_name(self):
+        ran = []
+
+        def modprobe(argv, **_):
+            ran.append(argv)
+            return subprocess.CompletedProcess(argv, 1, "", "modprobe: FATAL: Module uinput not found.")
+        with tempfile.TemporaryDirectory() as scratch:
+            scope = guest_scope("touchpad_emulator", UINPUT=Path(scratch, "uinput"), importlib=importlib,
+                                TOUCHPAD_EMULATOR="/nonexistent",
+                                subprocess=mock.Mock(run=modprobe))
+            with self.assertRaisesRegex(RuntimeError, "the guest kernel has no uinput module.*uinput not found"):
+                scope["touchpad_emulator"]()
+        self.assertEqual(ran, [["modprobe", "uinput"]])
+
+    def test_both_images_install_the_emulator_and_evdev_in_the_fixture_layer_only(self):
+        lane = ROOT / "packaging" / "marlin" / "vm-lane"
+        target = guest_constant("TOUCHPAD_EMULATOR")
+        for name, install in (("Containerfile", "pacman -Syu --needed --noconfirm qemu-guest-agent"),
+                              ("Containerfile.published", "/run/tuna-vm-published-pacman qemu-guest-agent")):
+            with self.subTest(name):
+                text = (lane / name).read_text()
+                self.assertIn(f"COPY scripts/lib/tuna-uinput-touchpad.py {target}\n", text)
+                self.assertIn("python-evdev", text.split(install, 1)[1].split("&&", 1)[0].split())
+        self.assertNotIn("evdev", (ROOT / "packaging" / "marlin" / "Containerfile").read_text())
 
 
 class SoundGuest(unittest.TestCase):
@@ -1809,6 +2662,159 @@ class BalanceGuest(unittest.TestCase):
         self.assertTrue(self.muted)
 
 
+class NetworkGuest(unittest.TestCase):
+    """The guest's gates-network action, on a stand-in NetworkManager."""
+    DEVICE, ACTIVE = "/org/freedesktop/NetworkManager/Devices/2", "/org/freedesktop/NetworkManager/ActiveConnection/1"
+
+    def setUp(self):
+        self.active, self.activated, self.closed, self.waits = WIRED, [], [], []
+        self.devices = {"/lo": {"DeviceType": 32}, self.DEVICE: {
+            "DeviceType": 1, "Interface": "enp0s2", "Driver": "virtio_net"}}
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.saved = Path(tmp.name, "saved.json")
+
+        def nm_props(_bus, path=None, iface=None):
+            if path is None:
+                return {"Devices": list(self.devices)}
+            if path == self.ACTIVE:
+                if self.active is None:
+                    raise RuntimeError("no such object")
+                return {"Uuid": self.active["uuid"], "Id": self.active["id"], "Connection": self.active["path"]}
+            state = {"State": 100 if self.active else 30, "StateReason": (100, 0) if self.active else (30, 39),
+                     "ActiveConnection": self.ACTIVE if self.active else "/"}
+            return {**state, **self.devices[path]}
+
+        def nm_activate(_bus, connection, device):
+            self.activated.append((connection, device))
+            self.active = WIRED
+
+        def wait_for(predicate, timeout, message):
+            self.waits.append(timeout)
+            value = predicate()
+            if not value:
+                raise RuntimeError(message)
+            return value
+        self.scope = guest_scope(
+            "wired_reading", "wired_up", "network", "network_unit", "start_network_settings", "network_session",
+            "tail_lines", "journal_lines", NM_DEVICE_IFACE="device", NM_ACTIVE_IFACE="active",
+            nm_system_bus=lambda: None, nm_props=nm_props, nm_activate=nm_activate, wait_for=wait_for,
+            network_saved=lambda _key: self.saved,
+            pathlib=__import__("pathlib"), OWNER=mock.Mock(pw_name="tuna-test", pw_uid=1000),
+            settings_pid=lambda: 900, session_env=lambda: ["WAYLAND_DISPLAY=wayland-1", "GDK_BACKEND=wayland"],
+            call_user=self.call_user, subprocess=mock.Mock(run=self.run_root),
+            terminate=lambda pids, _what: self.closed.append(pids) or pids)
+        self.running, self.user_calls, self.root_calls, self.unit_state = [], [], [], "not-found"
+        self.scope["owned_processes"] = lambda _name: self.running
+
+    def call_user(self, *command, timeout=15):
+        self.user_calls.append(command)
+        if command[0] == "systemd-run":
+            self.running = [900]
+        return self.unit_state if command[0] == "systemctl" else ""
+
+    def run_root(self, command, **_options):
+        self.root_calls.append(command)
+        return mock.Mock(stdout="\n".join(f"line {n} " + "x" * 500 for n in range(40)))
+
+    def test_the_reading_is_the_one_wired_device_and_its_connection(self):
+        self.assertEqual(self.scope["network"]("read", "k"), network_reading())
+        self.active = None
+        self.assertEqual(self.scope["network"]("read", "k"), network_reading(None))
+        # Gone between the two calls: no connection, not an error.
+        self.devices[self.DEVICE]["ActiveConnection"] = self.ACTIVE
+        self.assertIsNone(self.scope["network"]("read", "k")["connection"])
+        self.devices["/second"] = {"DeviceType": 1}
+        with self.assertRaisesRegex(RuntimeError, "2 wired devices"):
+            self.scope["network"]("read", "k")
+
+    def test_settings_opens_on_the_network_panel_and_no_other_action_exists(self):
+        self.assertEqual(self.scope["network"]("settings", "k"), {"pid": 900})
+        # In the user's own manager, so in no session of the guest agent's.
+        self.assertEqual(self.user_calls, [(
+            "systemd-run", "--user", "--quiet", "--collect", "--unit=tuna-vm-settings-k.service",
+            "--setenv=WAYLAND_DISPLAY=wayland-1", "--setenv=GDK_BACKEND=wayland",
+            "--setenv=XDG_CURRENT_DESKTOP=Tuna:GNOME", "gnome-control-center", "network")])
+        with self.assertRaisesRegex(RuntimeError, "already running"):
+            self.scope["network"]("settings", "k")
+        with self.assertRaises(ValueError):
+            self.scope["network"]("disconnect", "k")
+
+    def test_the_sound_panel_is_still_launched_through_runuser(self):
+        spawned, running = [], []
+
+        def spawn_user(*command, log):
+            spawned.append((command, log))
+            running.append(900)
+        scope = guest_scope("start_settings", "settings_log", "profile", pathlib=__import__("pathlib"),
+                            spawn_user=spawn_user, owned_processes=lambda _name: running,
+                            settings_pid=lambda: 900, wait_for=lambda predicate, *_: predicate())
+        self.assertEqual(scope["profile"]("settings", "k"), {"pid": 900})
+        self.assertEqual(spawned, [(("XDG_CURRENT_DESKTOP=Tuna:GNOME", "gnome-control-center", "sound"),
+                                    "/run/tuna-vm-settings-k.log")])
+
+    def test_the_logs_are_short_and_start_with_the_gate(self):
+        network = self.scope["network"]
+        network("start", "k")
+        since = json.loads(self.saved.read_text())["since"]
+        for action, matches in (("journal", ["_SYSTEMD_UNIT=NetworkManager.service", "_SYSTEMD_UNIT=polkit.service"]),
+                                ("settings-log", ["_UID=1000", "_SYSTEMD_USER_UNIT=tuna-vm-settings-k.service"])):
+            with self.subTest(action):
+                lines = network(action, "k")["lines"]
+                self.assertEqual((len(lines), max(map(len, lines))), (15, 320))
+                self.assertIn(f"--since=@{since}", self.root_calls[-1])
+                self.assertEqual(self.root_calls[-1][-2:], matches)
+
+    def test_the_session_is_the_cgroups_own_or_the_users_display(self):
+        for cgroup, asked, session in (
+                ("0::/user.slice/user-1000.slice/session-3200.scope\n", ["show-session", "3200"], "3200"),
+                ("0::/user.slice/user-1000.slice/user@1000.service/app.slice/x.service\n",
+                 ["show-user", "1000"], None)):
+            with self.subTest(cgroup):
+                self.root_calls.clear()
+                self.scope["pathlib"] = mock.Mock(Path=lambda _path, text=cgroup: mock.Mock(read_text=lambda: text))
+                found = self.scope["network"]("session", "k")
+                self.assertEqual((found["pid"], found["cgroup"], found["session"]), (900, cgroup.strip()[3:], session))
+                self.assertEqual(self.root_calls[0][1:3], asked)
+
+    def test_release_leaves_no_settings_unit_behind(self):
+        network = self.scope["network"]
+        network("start", "k")
+        network("settings", "k")
+        self.unit_state = "loaded"
+        with self.assertRaisesRegex(RuntimeError, "unit"):
+            network("release", "k")
+        self.assertEqual(self.closed, [[900]])
+        self.assertFalse(self.saved.exists(), "the connection was still restored")
+
+    def test_release_brings_the_saved_connection_back_only_when_it_is_not_up(self):
+        network = self.scope["network"]
+        self.assertEqual(network("release", "k"), {"released": True, "restored": None})
+        self.assertEqual((self.closed, self.activated), ([], []), "nothing saved, nothing touched")
+        for active, activated in ((WIRED, []), (None, [(WIRED["path"], self.DEVICE)]),
+                                  (OTHER_WIRED, [(WIRED["path"], self.DEVICE)])):
+            with self.subTest(active=active):
+                self.active, self.activated = WIRED, []
+                network("start", "k")
+                with self.assertRaisesRegex(RuntimeError, "already exists"):
+                    network("start", "k")
+                self.active = active
+                self.assertEqual(network("release", "k")["restored"], network_reading())
+                self.assertEqual(self.activated, activated)
+                self.assertFalse(self.saved.exists())
+        # With 10 s for Settings to exit and 10 s for the call, below the lane's 60 s.
+        self.assertLessEqual(max(self.waits), 30)
+
+    def test_a_settings_that_will_not_exit_does_not_stop_the_restore(self):
+        def stuck(_pids, _what):
+            raise RuntimeError("Settings did not exit")
+        self.scope["network"]("start", "k")
+        self.active, self.scope["terminate"] = None, stuck
+        with self.assertRaisesRegex(RuntimeError, "did not exit"):
+            self.scope["network"]("release", "k")
+        self.assertEqual(self.active, WIRED)
+
+
 class ProfileGuest(unittest.TestCase):
     """The pure part of the guest's gates-profile action."""
     @staticmethod
@@ -1853,6 +2859,57 @@ class ProfileGuest(unittest.TestCase):
         text = f"[default-profile]\nother=off\n{CARD}=output:analog-stereo\n{CARD}:eld=x\n"
         self.assertEqual(scope["stored_profile"](text, CARD), "output:analog-stereo")
         self.assertIsNone(scope["stored_profile"](text, "missing"))
+
+    def test_the_stored_profile_and_the_boots_journal_need_neither_the_card_nor_the_attach_time(self):
+        run = mock.Mock(return_value=mock.Mock(stdout="one\ntwo\n"))
+        with tempfile.TemporaryDirectory() as home:
+            scope = guest_scope("profile", "profile_stored", "stored_profile", "audio_journal", "journal_lines",
+                                "tail_lines", pathlib=pathlib, subprocess=mock.Mock(run=run),
+                                OWNER=mock.Mock(pw_dir=home, pw_uid=1000))
+            self.assertEqual(scope["profile"]("stored", "missing", CARD), {"stored": None})
+            state = Path(home, ".local/state/wireplumber/default-profile")
+            state.parent.mkdir(parents=True)
+            state.write_text(f"[default-profile]\n{CARD}={SURROUND['name']}\n")
+            self.assertEqual(scope["profile"]("stored", "missing", CARD), {"stored": SURROUND["name"]})
+            self.assertEqual(scope["profile"]("boot-journal", "missing"), {"lines": ["one", "two"]})
+            command = run.call_args.args[0]
+            self.assertIn("--boot", command)
+            self.assertFalse([word for word in command if word.startswith("--since")])
+            self.assertIn("_SYSTEMD_USER_UNIT=wireplumber.service", command)
+            scope["audio_journal"](7)
+            self.assertIn("--since=@7", run.call_args.args[0])
+            self.assertNotIn("--boot", run.call_args.args[0])
+
+    def control(self, takes, fails=False):
+        """profile_control on a card that takes the profile set directly, or not."""
+        active, calls = [STEREO["name"]], []
+
+        def call_user(*command, timeout):
+            calls.append(command)
+            if fails:
+                raise subprocess.CalledProcessError(1, command, stderr="Object '70' not found\n")
+            active[0] = SURROUND["name"] if takes else active[0]
+
+        def profile_read():
+            return {"card": {"active": {"name": active[0]}}, "stored": None}
+        scope = guest_scope("usb_card", "profile_control", "tail_lines", subprocess=subprocess,
+                            time=mock.Mock(), call_user=call_user, profile_read=profile_read,
+                            pw_objects=lambda: self.objects(active[0]))
+        return scope["profile_control"](SURROUND["name"]), calls
+
+    def test_the_direct_control_sets_the_profiles_own_index_and_reports_what_stayed(self):
+        for takes, active in ((True, SURROUND), (False, STEREO)):
+            with self.subTest(takes=takes):
+                result, calls = self.control(takes)
+                self.assertEqual(calls, [("wpctl", "set-profile", "70", "2")])
+                self.assertEqual(result, {"device": 70, "index": 2, "before": STEREO["name"], "error": None,
+                                          "active": active["name"], "stored": None})
+        result, _ = self.control(True, fails=True)
+        self.assertEqual((result["active"], result["error"]), (STEREO["name"], "Object '70' not found"))
+
+    def test_log_tails_are_short(self):
+        tail = guest_scope("tail_lines")["tail_lines"]("\n".join(f"{n} " + "x" * 500 for n in range(50)))
+        self.assertEqual((len(tail), tail[-1][:3], max(map(len, tail))), (15, "49 ", 200))
 
 
 def panel_frame(world):

@@ -1,9 +1,6 @@
 //! Sticky and Slow Keys switched on or off with the Shift key: the compositor does it, the shell
 //! writes it to the settings at once and asks whether that was meant.
 
-use std::collections::HashMap;
-use std::sync::LazyLock;
-
 use gio::prelude::*;
 use rune::*;
 use tuna_shell_control::KeyboardAid;
@@ -13,7 +10,7 @@ use crate::dialogs;
 use crate::input_aid_rules::{dialog_text, key_of};
 use crate::popups::Popup;
 use crate::session::{Cmd, Dialog};
-use crate::words::tr;
+use crate::words::{tr, trs};
 
 /// An aid that was switched, and whether it is on now.
 pub type Switched = (KeyboardAid, bool);
@@ -27,18 +24,11 @@ pub fn save((aid, _): Switched, on: bool) {
     }
 }
 
-/// The words of the buttons in the user's language, which doesn't change while the shell runs.
-static LABELS: LazyLock<HashMap<&str, &str>> = LazyLock::new(|| {
-    let words = [true, false].map(|on| dialog_text(KeyboardAid::StickyKeys, on));
-    let labels = words.into_iter().flat_map(|(_, _, on, off)| [on, off]);
-    labels.map(|label| (label, &*tr(label).leak())).collect()
-});
-
 /// Asks whether to leave it like that. Escape takes it back, as in GNOME.
 pub fn dialog(switched: Switched) -> Dialog {
     let (aid, on) = switched;
     let (title, body, keep, drop) = dialog_text(aid, on);
-    let button = |label, on| (LABELS[label], Cmd::SwitchAid(on));
+    let button = |label, on| (trs(label), Cmd::SwitchAid(on));
     Dialog {
         title: tr(title),
         body: tr(body),
@@ -50,7 +40,7 @@ pub fn dialog(switched: Switched) -> Dialog {
 }
 
 pub fn view(p: &Popup, cx: &mut Cx<Popup>) -> El {
-    dialogs::asking(p, p.session.aid.as_ref(), cx)
+    dialogs::asking(p, p.session.aid.as_ref(), None, cx)
 }
 
 #[cfg(test)]

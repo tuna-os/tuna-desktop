@@ -59,32 +59,20 @@ fn string(properties: &HashMap<String, OwnedVariant>, name: &str) -> Option<Stri
     <&str>::try_from(&**value).ok().map(str::to_owned)
 }
 
-/// The Matrix account the identity binds to: the first by object path.
-/// None when there is none or when Online Accounts is not installed.
-///
-/// Several Matrix accounts are not expected (the provider makes one
-/// identity device per account, and the design binds one person); which one
-/// to bind when there are several is a follow-up on #1547.
-pub(crate) async fn find_matrix_account(
+/// The signed-in Matrix accounts in Online Accounts, ordered by object
+/// path; none when Online Accounts is not installed. [`crate::choice`]
+/// picks the one the identity binds to.
+pub(crate) async fn list_matrix_accounts(
     connection: &zbus::Connection,
-) -> zbus::Result<Option<MatrixAccount>> {
+) -> zbus::Result<Vec<MatrixAccount>> {
     let manager = object_manager(connection).await?;
-    let objects = match manager.get_managed_objects().await {
-        Ok(objects) => objects,
+    match manager.get_managed_objects().await {
+        Ok(objects) => Ok(matrix_accounts(&objects)),
         Err(zbus::fdo::Error::ServiceUnknown(_) | zbus::fdo::Error::NameHasNoOwner(_)) => {
-            return Ok(None)
+            Ok(Vec::new())
         }
-        Err(error) => return Err(error.into()),
-    };
-    let accounts = matrix_accounts(&objects);
-    if accounts.len() > 1 {
-        eprintln!(
-            "tuna-identityd: {} Matrix accounts; binding {}",
-            accounts.len(),
-            accounts[0].user_id
-        );
+        Err(error) => Err(error.into()),
     }
-    Ok(accounts.into_iter().next())
 }
 
 /// GOA's ObjectManager, uncached (it has no properties to cache).

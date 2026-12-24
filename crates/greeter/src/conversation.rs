@@ -53,9 +53,6 @@ pub use crate::gdm::sssd::{Role, SERVICE as SWITCHABLE_SERVICE};
 pub const PASSWORD_SERVICE: &str = "gdm-password";
 pub const SMARTCARD_SERVICE: &str = "gdm-smartcard";
 
-/// authServicesSSSDSwitchable.js: SSSD warns before a passkey locks.
-const PASSKEY_ATTEMPTS: &str =
-    "You have %d attempts left. If the passkey gets locked, you may not able to access your account.";
 /// SSSD reports an expired password only as PAM text.
 const PASSWORD_EXPIRED: &str = "Password expired. Change your password now";
 
@@ -177,22 +174,7 @@ enum PromptStatus {
 /// `_parseCertInstruction`: the first line describes, the second is the
 /// subject; the list shows its CN (and O).
 fn certificate_choice(cert: &Certificate) -> Choice {
-    let mut lines = cert.instruction.splitn(2, '\n');
-    let description = lines.next().unwrap_or_default().to_owned();
-    let subject = lines.next().unwrap_or_default();
-    let field = |prefix: &str| {
-        subject
-            .split(',')
-            .map(str::trim)
-            .find_map(|f| f.strip_prefix(prefix))
-            .map(str::to_owned)
-    };
-    let title = field("CN=").unwrap_or_else(|| cert.label.clone());
-    let subtitle = match field("O=") {
-        Some(org) if !description.is_empty() => Some(format!("{description} — {org}")),
-        Some(org) => Some(org),
-        None => Some(description).filter(|d| !d.is_empty()),
-    };
+    let (title, subtitle) = cert.title_and_subtitle();
     Choice {
         key: cert.key_id.clone(),
         title,
@@ -712,8 +694,7 @@ impl Conversations {
                 }
                 state.prompt = PromptStatus::PinPrompt;
                 Self::query(state, Step::Json, &m.pin_prompt, true);
-                if (1..=3).contains(&m.pin_attempts) {
-                    let text = PASSKEY_ATTEMPTS.replace("%d", &m.pin_attempts.to_string());
+                if let Some(text) = tuna_auth_prompt::passkey_attempts_warning(m.pin_attempts) {
                     Self::message(state, AuthEvent::Info { text });
                 }
             }
@@ -727,9 +708,9 @@ impl Conversations {
             return;
         }
         let prompt = if m.certificates.is_empty() {
-            "Insert Smartcard"
+            tuna_auth_prompt::INSERT_SMARTCARD
         } else {
-            "Select Identity"
+            tuna_auth_prompt::SELECT_IDENTITY
         };
         state.prompt = PromptStatus::CertList;
         Self::ask(
@@ -791,6 +772,11 @@ impl Conversations {
             return;
         };
         let response = match m.role {
+            Role::Passkey => {
+                let pin = answer.unwrap_or_default();
+                let json = sssd::passkey_reply(&m.id, pin, &m.kerberos, &m.crypto_challenge);
+                return Self::send_reply(state, json);
+            }
             Role::Password => json!({ "password": answer.unwrap_or_default() }),
             Role::Smartcard => {
                 let cert = state
@@ -798,26 +784,15 @@ impl Conversations {
                     .and_then(|i| m.certificates.get(i))
                     .cloned()
                     .unwrap_or_default();
-                let mut response = json!({
-                    "pin": answer.unwrap_or_default(),
-                    "tokenName": cert.token_name,
-                    "moduleName": cert.module_name,
-                    "keyId": cert.key_id,
-                    "label": cert.label,
-                });
-                if cert.uses_keypad {
-                    response["usesKeypad"] = json!(true);
-                }
-                response
+                let json = sssd::smartcard_reply(&m.id, answer.unwrap_or_default(), &cert);
+                return Self::send_reply(state, json);
             }
-            Role::Passkey => json!({
-                "pin": answer.unwrap_or_default(),
-                "kerberos": m.kerberos,
-                "cryptoChallenge": m.crypto_challenge,
-            }),
             Role::WebLogin => json!({}),
         };
-        let json = sssd::reply(&m.id, response);
+        Self::send_reply(state, sssd::reply(&m.id, response));
+    }
+
+    fn send_reply(state: &mut State, json: String) {
         state.calls.push((
             Call::JsonReply {
                 service: SWITCHABLE_SERVICE.to_owned(),

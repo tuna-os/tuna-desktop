@@ -20,6 +20,7 @@ use std::rc::{Rc, Weak};
 use gio::prelude::*;
 
 use crate::consent::{Choice, OnChoice, View};
+use crate::NAME;
 
 pub const LOCATION_SCHEMA: &str = "org.gnome.system.location";
 pub const ENABLED_KEY: &str = "enabled";
@@ -97,8 +98,9 @@ pub fn max_accuracy(enabled: bool, setting: &str) -> u32 {
 
 /// Clamp a grant to the ceiling; `NONE`, the lowest level, stays denied.
 ///
-/// Don't ask for `NONE` apart here or in [`live_grant`]: with that, Rust 1.97 to 1.99.1 (LLVM before
-/// 23.1.8) compiles a release build in which [`auth_reply`] grants what the user denied.
+/// Don't test for `NONE` apart here or in [`live_grant`]. LLVM 22.1.6 to
+/// 23.1.1 (Rust 1.97 to 1.99.1) can then drop [`auth_reply`]'s own test
+/// in an optimized build, which grants what the user denied.
 pub fn clamp_accuracy(level: u32, max: u32) -> u32 {
     level.min(max)
 }
@@ -631,8 +633,8 @@ impl LocationAgent {
             10_000,
             gio::Cancellable::NONE,
             |res| match res {
-                Ok(_) => eprintln!("tuna-shell-gtk: location agent registered: {AGENT_ID}"),
-                Err(e) => eprintln!("tuna-shell-gtk: location agent not registered: {e}"),
+                Ok(_) => eprintln!("{NAME}: location agent registered: {AGENT_ID}"),
+                Err(e) => eprintln!("{NAME}: location agent not registered: {e}"),
             },
         );
     }

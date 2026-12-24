@@ -5,6 +5,7 @@ use gio::prelude::*;
 use tuna_shell_control::{MAX_SWITCHER_KEYS, WindowAction, dynamic_workspace_count};
 use tuna_shell_host::control::{ControlClient, ControlError};
 
+use crate::clipboard;
 use crate::core::has;
 use crate::keybindings::{self, Action, Binding, Target};
 use crate::light::BrightnessStep;
@@ -22,8 +23,11 @@ pub enum Does {
     ShowAll,
     Run,
     Menu(OpenMenu),
-    /// Gives the keyboard to the top bar.
-    Bar,
+    /// Lets the user choose the part of the shell that gets the keyboard.
+    Parts {
+        backward: bool,
+        mods: u32,
+    },
     /// Gives it to the notification that is on screen.
     Banner,
     /// To the focused window.
@@ -82,9 +86,9 @@ fn does(action: Action) -> Option<Does> {
         Action::ShiftOverviewDown => Does::Shift(false),
         Action::ShowKeyboardShortcuts => Does::ShowAll,
         Action::ToggleMessageTray => Does::Menu(OpenMenu::Date),
+        Action::ToggleClipboardHistory => Does::Menu(OpenMenu::Clipboard),
         Action::ToggleQuickSettings => Does::Menu(OpenMenu::System),
-        // GNOME lets the user pick a part of the shell first. The top bar is its first choice.
-        Action::FocusPanel { .. } => Does::Bar,
+        Action::FocusPanel { backward } => Does::Parts { backward, mods: 0 },
         Action::FocusActiveNotification => Does::Banner,
         Action::SwitchToApplication(n) => Does::App(usize::from(n), false),
         Action::NewWindowOfFocusedApp => Does::NewWindow,
@@ -142,7 +146,7 @@ pub fn keys(daemon: bool, own: &[Binding]) -> (Vec<(String, u32, u32)>, Vec<Does
         keybindings::mutter_settings().as_ref(),
         keybindings::media_settings().as_ref(),
         daemon,
-        &[],
+        &clipboard::accelerators(clipboard::settings().as_ref()),
     );
     all.extend_from_slice(own);
     let scrolling = layout().is_some_and(|s| s.string(LAYOUT) == "scrolling");
@@ -151,7 +155,10 @@ pub fn keys(daemon: bool, own: &[Binding]) -> (Vec<(String, u32, u32)>, Vec<Does
     all.into_iter()
         .filter_map(|b| {
             let mut does = does(b.action)?;
-            if let Does::InputSource { mods, .. } | Does::SwitchMonitor { mods } = &mut does {
+            if let Does::InputSource { mods, .. }
+            | Does::Parts { mods, .. }
+            | Does::SwitchMonitor { mods } = &mut does
+            {
                 *mods = parse_accelerator(&b.accelerator)?.1;
             }
             Some(((b.accelerator, b.modes, b.flags), does))
@@ -247,7 +254,9 @@ mod tests {
     fn gnomes_keys_do_what_they_say() {
         assert_eq!(key("<Alt>F2"), Some(Does::Run));
         assert_eq!(key("<Super>s"), Some(Does::Menu(OpenMenu::System)));
-        assert_eq!(key("<Control><Alt>Tab"), Some(Does::Bar));
+        let parts = |backward| Some(Does::Parts { backward, mods: 0 });
+        assert_eq!(key("<Control><Alt>Tab"), parts(false));
+        assert_eq!(key("<Shift><Control><Alt>Tab"), parts(true));
         assert_eq!(key("<Super>n"), Some(Does::Banner));
         assert_eq!(key("<Super>l"), Some(Does::Send(Cmd::Lock)));
         assert_eq!(key("<Alt>F4"), Some(Does::CloseWindow));

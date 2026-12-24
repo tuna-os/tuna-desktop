@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""CI-only root probes for V-PICKER, V-INTROSPECT, V-XWAYLAND, V-X11-*, V-GLOBAL-SHORTCUTS and V-SWITCH-MONITOR (reached through tuna-vm-lifecycle).
+"""CI-only root probes for V-PICKER, V-INTROSPECT (-PICK and -X11 included), V-XWAYLAND, V-X11-*, V-GLOBAL-SHORTCUTS, V-SWITCH-MONITOR, V-PICKER-FLATPAK, V-PICKER-TEARDOWN, V-CAPTURE-LOCK, V-REMOVABLE-MEDIA, V-IME, V-SHORTCUT-INHIBIT, V-VIEWPORTER and V-PROTOCOL-CLIENTS (reached through tuna-vm-lifecycle).
 
 Every action prints one JSON object. Clients run as the fixture session's
 own user with the session's real Wayland/X11 displays and session bus; this
@@ -14,6 +14,8 @@ import os
 import pathlib
 import pwd
 import re
+import secrets
+import select
 import signal
 import subprocess
 import sys
@@ -28,6 +30,16 @@ SANDBOX_CLIENT = "/usr/libexec/tuna-vm-sandbox-client"
 BOUNDARY = "/usr/libexec/tuna-vm-service-boundary"
 DESKTOP_GATES = "/usr/libexec/tuna-vm-desktop-gates"
 SANDBOX_APP = "org.tuna.VmSandbox"
+# V-INTROSPECT-TRANSIENT: the app whose exported window parents SANDBOX_APP's
+# dialog, and the root-owned file its xdg-foreign handle is printed to.
+SANDBOX_HOST = "org.tuna.VmSandboxHost"
+SANDBOX_HANDLE = pathlib.Path("/run/tuna-vm-sandbox-handle")
+# V-INTROSPECT-X11: the X11-only app, its client and the unrelated WM_CLASS
+# that client sets inside the sandbox.
+XCB_CLIENT = "/usr/libexec/tuna-vm-xcb-client"
+X11_APP = "org.tuna.VmSandboxX11"
+X11_CLASS = "org.tuna.VmX11Class"
+FOREIGN_HANDLE = re.compile(r"[A-Za-z0-9_-]{1,128}")
 FLATPAK_REPO = "/usr/share/tuna-vm/flatpak-repo"
 SHORTCUTS_CLIENT = "/usr/libexec/tuna-vm-shortcuts-client"
 # The app IDs the portal must derive: from the native caller's systemd unit
@@ -36,6 +48,41 @@ SHORTCUTS_APPS = {"native": "org.tuna.VmShortcutsNative", "flatpak": "org.tuna.V
 SHORTCUTS_SERVICES = {"frontend": "org.freedesktop.portal.Desktop",
                       "backend": "org.freedesktop.impl.portal.desktop.gnome",
                       "provider": "org.gnome.Settings.GlobalShortcutsProvider"}
+# V-PICKER-TEARDOWN: the name xdg-desktop-portal-gnome 51 passes FileChooser
+# requests to (src/filechooser.c); the installed portal preference is `gnome`.
+PICKER_SERVICES = {"provider": "org.gnome.Nautilus"}
+# V-PICKER-FLATPAK: the Flatpak FileChooser caller and its binary's name.
+DOCUMENTS_APP = "org.tuna.VmDocuments"
+DOCUMENTS_CLIENT = "tuna-vm-documents-client"
+# V-IME: the nested proof's IBus engine (scripts/lib/tuna-ibus-test-engine.py)
+# and the installed programs it composes through.
+IME_ENGINE = "/usr/libexec/tuna-ibus-test-engine"
+IME_ENGINE_NAME = "tuna-test"
+IME_PROCESSES = {"daemon": "/usr/bin/ibus-daemon", "bridge": "/usr/bin/tuna-ibus-bridge"}
+# V-REMOVABLE-MEDIA: the gate's sticks and their file
+# (scripts/lib/vm_removable_media.py), and the keys it may change.
+MEDIA_SERIAL = re.compile(r"TUNAMEDIA[0-9]{1,2}")
+MEDIA_FILE = "tuna-removable-media.txt"
+MEDIA_KEYS = ("automount", "autorun-never")
+FILES_APP = "org.gnome.Nautilus"
+# V-PROTOCOL-CLIENTS: crates/compositor/examples/protocol-probe.rs, installed
+# by Containerfile.protocol-clients, and the only subcommands it may run.
+PROTOCOL_PROBE = "/usr/libexec/tuna-vm-protocol-probe"
+PROTOCOL_PROBES = ("xdg-foreign-v1", "frame-pacing", "idle-inhibit", "xdg-dialog", "activation")
+PROTOCOL_TIMEOUT, PROTOCOL_KILL_AFTER, PROTOCOL_OUTPUT = 60, 5, 4000
+# V-SHORTCUT-INHIBIT and V-VIEWPORTER: the clients that keep a window until the
+# lane stops them, by the only roles accepted. `allow` and `deny` are the same
+# client, crates/compositor/examples/shortcut-inhibit-client.rs, as two
+# proof-only apps, each with a desktop entry so that the shell can name it and
+# GNOME's PermissionStore remember the answer.
+SHORTCUT_CLIENT = "/usr/libexec/tuna-vm-shortcut-inhibit-client"
+HELD_CLIENTS = {"viewporter": PROTOCOL_PROBE, "allow": SHORTCUT_CLIENT, "deny": SHORTCUT_CLIENT}
+VIEWPORT_APP = "tuna-probe-viewport"
+CONSENT_APPS = {"allow": ("org.tuna.VmConsentAllow", "Tuna VM consent allow"),
+                "deny": ("org.tuna.VmConsentDeny", "Tuna VM consent deny")}
+HELD_TIMEOUT = 240
+# V-CAPTURE-LOCK: what the consuming ScreenCast caller builds its pipeline from.
+CAPTURE_ELEMENTS = ("pipewiresrc", "videoconvert", "capsfilter", "fakesink")
 NONCE = re.compile(r"[0-9a-f]{16}")
 
 
@@ -95,19 +142,31 @@ def as_user(*command, extra=(), check=True, timeout=15):
                           timeout=timeout, check=check)
 
 
-def spawn_user(*command, extra=(), stdout=subprocess.DEVNULL):
+def spawn_user(*command, extra=(), stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL):
     env = user_env()
     return subprocess.Popen(["runuser", "-u", OWNER.pw_name, "--", "env", f"XDG_RUNTIME_DIR={RUNTIME}",
                              f"DBUS_SESSION_BUS_ADDRESS=unix:path={RUNTIME}/bus", f"HOME={OWNER.pw_dir}",
                              *(f"{k}={v}" for k, v in env.items()), *extra, *command],
                             stdin=subprocess.DEVNULL, stdout=stdout,
-                            stderr=subprocess.DEVNULL, start_new_session=True).pid
+                            stderr=stderr, start_new_session=True).pid
+
+
+def desktop_entry(app):
+    return pathlib.Path(OWNER.pw_dir, ".local/share/applications", f"{app}.desktop")
+
+
+def user_desktop_entry(app, name, command):
+    """An installed app of the session user's that no menu shows."""
+    text = f"[Desktop Entry]\nType=Application\nName={name}\nExec={command}\nNoDisplay=true\n"
+    as_user("sh", "-c", 'mkdir -p "$(dirname "$1")" && printf %s "$2" > "$1"', "sh",
+            str(desktop_entry(app)), text)
 
 
 def scene():
     state = json.loads(SCENE.read_text())
     return {key: state.get(key) for key in ("focused", "windows", "locked", "stacking", "display_config",
-                                            "layers", "outputs", "pointer_position", "interactive_move_window")}
+                                            "layers", "outputs", "pointer_position", "interactive_move_window",
+                                            "overview_open")}
 
 
 def owned_json(path):
@@ -213,7 +272,51 @@ def picker(action, role, key):
         wait_for(lambda: not pathlib.Path(f"/proc/{client['pid']}").exists(), 10, "picker client did not exit")
         path.unlink()
         return {"stopped": client["pid"]}
+    if action == "kill":
+        # V-PICKER-TEARDOWN's crashed caller. Its state goes with it, so a
+        # later stop of a caller that was not killed here still fails.
+        if role == "bystander":
+            raise ValueError("the bystander is never killed")
+        os.kill(client["pid"], signal.SIGKILL)
+        wait_for(lambda: not pathlib.Path(f"/proc/{client['pid']}").exists(), 10, "the killed caller is still there")
+        path.unlink()
+        path.with_suffix(".cmd").unlink(missing_ok=True)
+        return {"killed": client["pid"]}
     raise ValueError("unknown picker action")
+
+
+def picker_provider():
+    """The process that owns the file chooser provider's bus name now (None:
+    not running; asking starts none) and the session's one compositor."""
+    pid = json.loads(as_user(sys.executable, __file__, "user-picker-owner").stdout)["provider"]
+    provider = None if pid is None else process_identity(pid)
+    if provider is not None and provider["uid"] != OWNER.pw_uid:
+        raise RuntimeError("the file chooser provider is not the session user's process")
+    compositors = ime_pids(lambda proc: pathlib.Path(os.readlink(proc / "exe")).name == "tuna-compositor")
+    return {"provider": provider,
+            "compositor": process_identity(compositors[0]) if len(compositors) == 1 else None}
+
+
+def picker_provider_kill(pid, start_ticks):
+    """SIGKILL the provider `app-picker-provider` reported, and nothing else."""
+    if not (re.fullmatch(r"[0-9]{1,10}", pid) and re.fullmatch(r"[0-9]{1,20}", start_ticks)):
+        raise ValueError("invalid provider process")
+    wanted = (int(pid), int(start_ticks))
+    # The descriptor pins the process before its identity is checked.
+    try:
+        process = os.pidfd_open(wanted[0])
+    except ProcessLookupError as error:
+        raise RuntimeError("the file chooser provider changed: it exited") from error
+    try:
+        provider = picker_provider()["provider"]
+        if provider is None or (provider["pid"], provider["start_ticks"]) != wanted:
+            raise RuntimeError(f"the file chooser provider changed: {provider}")
+        signal.pidfd_send_signal(process, signal.SIGKILL)
+        if not select.select([process], [], [], 10)[0]:
+            raise RuntimeError("the killed file chooser provider did not exit")
+    finally:
+        os.close(process)
+    return {"killed": wanted[0]}
 
 
 def introspect(action, key):
@@ -373,6 +476,7 @@ def scale_client_worker(role, key):
         def on_pressed(_gesture, _n, x, y):
             state["click_at"] = [float(x), float(y)]
             state["clicks"] += 1
+            area.queue_draw()  # V-CAPTURE-LOCK: real input gives a new frame
             publish()
 
         clicks.connect("pressed", on_pressed)
@@ -669,9 +773,54 @@ def flatpak_install(app):
     return {"installed": app, "metadata": info.splitlines()[:12]}
 
 
-def flatpak(action):
+def sandbox_clients(binary="tuna-vm-sandbox-client"):
+    """The session user's running sandbox clients, by the window each maps."""
+    rows = []
+    for proc in pathlib.Path("/proc").iterdir():
+        if not proc.name.isdigit():
+            continue
+        try:
+            if proc.stat().st_uid != OWNER.pw_uid:
+                continue
+            if pathlib.Path(os.readlink(proc / "exe")).name != binary:
+                continue
+            mode = (proc / "cmdline").read_bytes().split(b"\0")[2:3]
+            rows.append({"pid": int(proc.name), "flatpak_info": (proc / "root/.flatpak-info").exists(),
+                         "role": {b"export": "host", b"dialog": "dialog"}.get(mode[0] if mode else b"",
+                                                                              "standalone")})
+        except (FileNotFoundError, PermissionError, ProcessLookupError, OSError):
+            continue
+    return rows
+
+
+def flatpak(action, *args):
     if action == "install":
         return flatpak_install(SANDBOX_APP)
+    if action == "host-install":
+        return flatpak_install(SANDBOX_HOST)
+    if action == "host":
+        SANDBOX_HANDLE.unlink(missing_ok=True)
+        with SANDBOX_HANDLE.open("w") as stream:
+            return {"launcher": spawn_user("flatpak", "run", SANDBOX_HOST, SANDBOX_HOST, "export", stdout=stream)}
+    if action == "host-handle":
+        text = SANDBOX_HANDLE.read_text()
+        handle = text.strip()
+        if text.endswith("\n") and not FOREIGN_HANDLE.fullmatch(handle):
+            raise RuntimeError(f"unexpected xdg-foreign handle {handle[:80]!r}")
+        return {"handle": handle if text.endswith("\n") else None}
+    if action == "dialog":
+        (handle,) = args
+        if not FOREIGN_HANDLE.fullmatch(handle):
+            raise ValueError("invalid xdg-foreign handle")
+        return {"launcher": spawn_user("flatpak", "run", SANDBOX_APP, SANDBOX_APP, "dialog", handle)}
+    if action in ("stop-host", "stop-dialog", "stop-standalone"):
+        role = action.removeprefix("stop-")
+        stopped = [row["pid"] for row in sandbox_clients() if row["role"] == role]
+        for pid in stopped:
+            os.kill(pid, signal.SIGTERM)
+        if not stopped:
+            raise RuntimeError(f"no {role} sandbox client is running")
+        return {"stopped": stopped}
     if action in ("sandboxed", "forged"):
         command = (["flatpak", "run", SANDBOX_APP, SANDBOX_APP] if action == "sandboxed"
                    else [SANDBOX_CLIENT, SANDBOX_APP])
@@ -682,20 +831,20 @@ def flatpak(action):
                                  capture_output=True, timeout=10).returncode
         return {"pkill": stopped}
     if action == "processes":
-        rows = []
-        for proc in pathlib.Path("/proc").iterdir():
-            if not proc.name.isdigit():
-                continue
-            try:
-                if proc.stat().st_uid != OWNER.pw_uid:
-                    continue
-                if pathlib.Path(os.readlink(proc / "exe")).name != "tuna-vm-sandbox-client":
-                    continue
-                info = (proc / "root/.flatpak-info")
-                rows.append({"pid": int(proc.name), "flatpak_info": info.exists()})
-            except (FileNotFoundError, PermissionError, ProcessLookupError, OSError):
-                continue
-        return {"clients": rows}
+        return {"clients": sandbox_clients()}
+    if action == "x11-install":
+        return flatpak_install(X11_APP)
+    if action in ("x11-sandboxed", "x11-forged"):
+        command = (["flatpak", "run", X11_APP, X11_CLASS] if action == "x11-sandboxed"
+                   else [XCB_CLIENT, X11_APP])
+        return {"launcher": spawn_user(*command), "action": action}
+    if action == "x11-processes":
+        return {"clients": sandbox_clients(pathlib.Path(XCB_CLIENT).name)}
+    if action == "x11-stop":
+        stopped = [row["pid"] for row in sandbox_clients(pathlib.Path(XCB_CLIENT).name)]
+        for pid in stopped:
+            os.kill(pid, signal.SIGTERM)
+        return {"stopped": stopped}
     raise ValueError("unknown flatpak action")
 
 
@@ -746,10 +895,263 @@ def background_state():
     return {"raw": text[:2000], "apps": {k: int(v) for k, v in apps.items()}}
 
 
-def service_boundary():
+def bus_error(dest, path, method):
+    """The D-Bus error name the session user's gdbus gets, None when answered."""
+    done = as_user("gdbus", "call", "--session", "--dest", dest, "--object-path", path, "--method", method,
+                   check=False, timeout=30)
+    if done.returncode == 0:
+        return None
+    name = re.search(r"GDBus\.Error:([\w.]+):", done.stderr)
+    return name.group(1) if name else f"no D-Bus error: {done.stderr.strip()[:200]}"
+
+
+def introspect_refusals():
+    """V-INTROSPECT-TRANSIENT: what the portal backend answers, and what the
+    same user's ordinary gdbus gets from Introspect under both its names."""
+    return {"portal": bus_error("org.freedesktop.impl.portal.desktop.gnome", "/org/freedesktop/portal/desktop",
+                                "org.freedesktop.impl.portal.Background.GetAppState"),
+            "direct": {f"{dest} {method}": bus_error(dest, "/org/gnome/Shell/Introspect",
+                                                     f"org.gnome.Shell.Introspect.{method}")
+                       for dest in ("org.gnome.Shell", "org.gnome.Shell.Introspect")
+                       for method in ("GetRunningApplications", "GetWindows")}}
+
+
+# ---- V-INTROSPECT-PICK, V-CAPTURE-LOCK -------------------------------------
+def screencast_path(key):
+    return RUNTIME / f"tuna-vm-screencast-{key}.json"
+
+
+def node_serials(text, node):
+    """Every object.serial this pw-dump output shows for the node with id
+    `node`. Objects that change while pw-dump runs follow its snapshot as
+    further documents; without a complete snapshot nothing is known."""
+    decoder, objects, text = json.JSONDecoder(), [], text.strip()
+    while text:
+        document, end = decoder.raw_decode(text)
+        objects.extend(document)
+        text = text[end:].lstrip()
+    if not any(item.get("type") == "PipeWire:Interface:Core" for item in objects):
+        raise RuntimeError("pw-dump gave no complete snapshot")
+    return {((item.get("info") or {}).get("props") or {}).get("object.serial") for item in objects
+            if item.get("id") == node and item.get("type") == "PipeWire:Interface:Node"}
+
+
+def load_gstreamer():
+    """GStreamer with every element the capture needs, else an error naming
+    what the image lacks."""
+    import gi
+    try:
+        gi.require_version("Gst", "1.0")
+        from gi.repository import Gst
+    except (ImportError, ValueError) as error:
+        raise RuntimeError(f"missing GStreamer typelib Gst-1.0: {error}") from error
+    Gst.init(None)
+    missing = [name for name in CAPTURE_ELEMENTS if Gst.ElementFactory.find(name) is None]
+    if missing:
+        raise RuntimeError(f"missing GStreamer elements: {', '.join(missing)}")
+    return Gst
+
+
+def screencast_worker(key, consume=False):
+    """Session user: an app asking org.freedesktop.portal.ScreenCast for one
+    window. It publishes Start's answer, keeps the session open until SIGTERM,
+    then closes it, with the dialog if that is still unanswered.
+
+    With `consume` (V-CAPTURE-LOCK) it also reads the granted stream and
+    publishes, ten times a second, the frames it got and whether its session
+    was Closed or its pipeline ended; both are observations, not failures. On
+    SIGUSR1 it tries OpenPipeWireRemote on the same session handle again."""
+    from gi.repository import Gio, GLib
+    signal.alarm(300)
+    path = screencast_path(nonce(key))
+    state = {"pid": os.getpid(), "stage": None, "session": None, "response": None, "streams": None, "error": None}
+    stopping, responses = [], {}
+    signal.signal(signal.SIGTERM, lambda *_: stopping.append(True))
+    closed, reopening = [], []
+    if consume:
+        state.update(consume=True, now=None, node=None, serial=None, frames=0, last_frame_at=None, closed_at=None,
+                     ended=[], reopen=None)
+        signal.signal(signal.SIGUSR1, lambda *_: reopening.append(True))
+
+    def publish(**changes):
+        state.update(changes)
+        temporary = path.with_suffix(".tmp")
+        fd = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o600)
+        with os.fdopen(fd, "w") as stream:
+            json.dump(state, stream)
+        temporary.replace(path)
+
+    publish()
+    bus = Gio.bus_get_sync(Gio.BusType.SESSION, None)
+
+    def open_remote():
+        reply, fds = bus.call_with_unix_fd_list_sync(
+            "org.freedesktop.portal.Desktop", "/org/freedesktop/portal/desktop", "org.freedesktop.portal.ScreenCast",
+            "OpenPipeWireRemote", GLib.Variant("(oa{sv})", (state["session"], {})), None,
+            Gio.DBusCallFlags.NONE, 30000, None, None)
+        return fds.get(reply.unpack()[0])
+
+    def try_reopen():
+        try:
+            os.close(open_remote())
+        except GLib.Error as error:
+            return {"opened": False, "error": Gio.DBusError.get_remote_error(error), "message": str(error)[:200]}
+        return {"opened": True, "error": None, "message": None}
+
+    def capture(Gst, node):
+        """Read the granted node until told to stop."""
+        publish(stage="pw-dump", node=node)
+        dump = subprocess.run(["pw-dump", "--no-colors"], capture_output=True, text=True, timeout=10, check=True)
+        serials = node_serials(dump.stdout, node)
+        if len(serials) != 1 or None in serials:
+            raise RuntimeError(f"the granted node {node} has the serials {sorted(map(str, serials))}, not one")
+        publish(serial=serials.pop(), stage="OpenPipeWireRemote")
+        fd, pipeline, seen, ended = open_remote(), None, {"frames": 0, "last_frame_at": None}, []
+
+        def on_frame(_sink, buffer, _pad):
+            if buffer.get_size():
+                seen.update(frames=seen["frames"] + 1, last_frame_at=time.monotonic())
+        try:
+            publish(stage="capture")
+            pipeline = Gst.parse_launch(f"pipewiresrc fd={fd} path={node} ! videoconvert ! video/x-raw,format=RGB "
+                                        "! fakesink name=sink sync=false signal-handoffs=true")
+            pipeline.get_by_name("sink").connect("handoff", on_frame)
+            messages = pipeline.get_bus()
+            pipeline.set_state(Gst.State.PLAYING)
+            published = 0
+            while not stopping:
+                GLib.MainContext.default().iteration(False)
+                message = messages.pop_filtered(Gst.MessageType.ERROR | Gst.MessageType.EOS)
+                if message is not None and len(ended) < 5:
+                    error = message.type == Gst.MessageType.ERROR
+                    ended.append({"type": "error" if error else "eos", "at": time.monotonic(),
+                                  "message": str(message.parse_error()[0])[:200] if error else None})
+                if reopening:
+                    reopening.clear()
+                    publish(reopen=try_reopen())
+                now = time.monotonic()
+                if now - published >= 0.1:
+                    published = now
+                    publish(now=now, closed_at=closed[0] if closed else None, ended=ended, **seen)
+                time.sleep(0.02)
+        finally:
+            if pipeline is not None:
+                pipeline.set_state(Gst.State.NULL)
+            os.close(fd)
+
+    def on_response(_bus, _sender, request, _interface, _signal, parameters, _data):
+        responses[request] = parameters.unpack()
+
+    def call(interface, method, arguments=None, target="/org/freedesktop/portal/desktop"):
+        return bus.call_sync("org.freedesktop.portal.Desktop", target, f"org.freedesktop.portal.{interface}", method,
+                             arguments, None, Gio.DBusCallFlags.NONE, 30000, None).unpack()
+
+    def until(done, timeout):
+        deadline = time.monotonic() + timeout
+        while not done() and not stopping and time.monotonic() < deadline:
+            GLib.MainContext.default().iteration(False)
+            time.sleep(0.02)
+
+    def ask(method, signature, *arguments, timeout=30, **options):
+        """One portal request's (response, results), None when told to stop."""
+        publish(stage=method)
+        options["handle_token"] = GLib.Variant("s", f"tuna{key}{method.lower()}")
+        handle, = call("ScreenCast", method, GLib.Variant(signature, (*arguments, options)))
+        until(lambda: handle in responses, timeout)
+        if handle not in responses:
+            try:
+                call("Request", "Close", target=handle)
+            except GLib.Error:
+                pass  # answered in the meantime
+            if not stopping:
+                raise RuntimeError(f"{method} was not answered in {timeout} s")
+            return None
+        return responses.pop(handle)
+
+    def granted(answer):
+        if answer is not None and answer[0] != 0:
+            raise RuntimeError(f"{state['stage']} answered {answer[0]}")
+        return answer
+
+    bus.signal_subscribe("org.freedesktop.portal.Desktop", "org.freedesktop.portal.Request", "Response", None, None,
+                         Gio.DBusSignalFlags.NONE, on_response, None)
+    try:
+        if consume:
+            publish(stage="GStreamer")
+            gstreamer = load_gstreamer()
+        created = granted(ask("CreateSession", "(a{sv})", session_handle_token=GLib.Variant("s", f"tuna{key}")))
+        if created is None:
+            return
+        session = created[1]["session_handle"]
+        publish(session=session)
+        if consume:  # before Start, so that no Closed is missed
+            bus.signal_subscribe("org.freedesktop.portal.Desktop", "org.freedesktop.portal.Session", "Closed", session,
+                                 None, Gio.DBusSignalFlags.NONE, lambda *_: closed.append(time.monotonic()), None)
+        # types 2: windows only, so the dialog shows the window list alone.
+        if granted(ask("SelectSources", "(oa{sv})", session, types=GLib.Variant("u", 2),
+                       multiple=GLib.Variant("b", False), cursor_mode=GLib.Variant("u", 1))) is None:
+            return
+        answer = ask("Start", "(osa{sv})", session, "", timeout=240)
+        if answer is not None:
+            publish(response=answer[0], streams=answer[1].get("streams", []))
+            if consume and answer[0] == 0 and state["streams"]:
+                capture(gstreamer, state["streams"][0][0])
+            until(lambda: False, 300)
+    except (GLib.Error, RuntimeError, KeyError, ValueError, OSError, subprocess.SubprocessError) as error:
+        publish(error=f"{type(error).__name__}: {error}"[:400])
+        until(lambda: False, 300)
+    finally:
+        if state["session"]:
+            try:
+                call("Session", "Close", target=state["session"])
+            except GLib.Error:
+                pass  # the portal closes a refused session itself
+
+
+def screencast(action, *args):
+    if action == "tree":
+        # The share dialog is the portal backend's own window.
+        backend = json.loads(as_user(sys.executable, __file__, "user-shortcut-owners").stdout)["backend"]
+        if backend is None:
+            raise RuntimeError("the GNOME portal backend is not running")
+        return json.loads(as_user(sys.executable, DESKTOP_GATES, "--a11y-dump-all", str(backend), timeout=40).stdout)
+    key = nonce(args[0])
+    path = screencast_path(key)
+    if action in ("start", "consume"):
+        if path.exists():
+            raise RuntimeError("screencast caller already exists")
+        spawn_user(sys.executable, __file__, "--screencast-app", key, *(["consume"] if action == "consume" else []))
+        return wait_for(lambda: path.exists() and owned_json(path), 20, "the screencast caller did not start")
+    client = owned_json(path)
+    if action == "state":
+        client_pid(client["pid"], "tuna-vm-app-integration")
+        return client
+    if action == "node":
+        # Whether the granted node still exists; PipeWire reuses ids, never serials.
+        node, serial = client["node"], client["serial"]
+        if node is None or serial is None:
+            raise RuntimeError("the caller has no granted node")
+        found = node_serials(as_user("pw-dump", "--no-colors").stdout, node)
+        return {"node": node, "serial": serial, "present": serial in found, "now": time.monotonic()}
+    if action == "reopen":
+        if not client.get("consume") or client["reopen"] is not None:
+            raise RuntimeError("only a consuming caller tries its old session again, and once")
+        os.kill(client_pid(client["pid"], "tuna-vm-app-integration"), signal.SIGUSR1)
+        return wait_for(lambda: owned_json(path)["reopen"], 40, "the caller never tried its old session again")
+    if action == "stop":
+        if pathlib.Path(f"/proc/{client['pid']}").exists():
+            os.kill(client_pid(client["pid"], "tuna-vm-app-integration"), signal.SIGTERM)
+        wait_for(lambda: not pathlib.Path(f"/proc/{client['pid']}").exists(), 15, "the screencast caller did not exit")
+        path.unlink()
+        return {"stopped": client["pid"]}
+    raise ValueError("unknown screencast action")
+
+
+def service_boundary(*mode):
     """V-SERVICE-BOUNDARY: the session user's ordinary app (not the compositor,
-    not a portal) tries typed bootstrap, capture and forged provider names."""
-    done = as_user(BOUNDARY, timeout=90)
+    not a portal) tries typed bootstrap, capture, remote input, the connection
+    bounds and forged provider names; in `locked` mode only the denied calls."""
+    done = as_user(BOUNDARY, *mode, timeout=90)
     return json.loads(done.stdout)
 
 
@@ -757,17 +1159,26 @@ def shortcuts_log(role, key):
     return RUNTIME / f"tuna-vm-shortcuts-{role}-{key}.jsonl"
 
 
-def shortcuts_process(key):
-    """The caller's own process, not flatpak's or bwrap's that carry its arguments."""
+def caller_process(binary, key):
+    """The portal caller's own process, not flatpak's or bwrap's that carry its arguments."""
     for proc in pathlib.Path("/proc").iterdir():
         try:
             if (proc.name.isdigit() and proc.stat().st_uid == OWNER.pw_uid
-                    and pathlib.Path(os.readlink(proc / "exe")).name == "tuna-vm-shortcuts-client"
+                    and pathlib.Path(os.readlink(proc / "exe")).name == binary
                     and key.encode() in (proc / "cmdline").read_bytes().split(b"\0")):
                 return proc
         except OSError:
             continue
     return None
+
+
+def shortcuts_process(key):
+    return caller_process("tuna-vm-shortcuts-client", key)
+
+
+def json_events(log):
+    """A portal caller's reports; a line still being written has no newline yet."""
+    return [json.loads(line) for line in log.read_text().splitlines(keepends=True) if line.endswith("\n")]
 
 
 def shortcuts_start(role, key, letter):
@@ -782,10 +1193,7 @@ def shortcuts_start(role, key, letter):
         # process in the systemd user unit named after it, which is where
         # the portal reads a host caller's app ID.
         app = SHORTCUTS_APPS[role]
-        entry = pathlib.Path(OWNER.pw_dir, ".local/share/applications", f"{app}.desktop")
-        text = ("[Desktop Entry]\nType=Application\nName=Tuna VM native portal caller\n"
-                f"Exec={SHORTCUTS_CLIENT}\nNoDisplay=true\n")
-        as_user("sh", "-c", 'mkdir -p "$(dirname "$1")" && printf %s "$2" > "$1"', "sh", str(entry), text)
+        user_desktop_entry(app, "Tuna VM native portal caller", SHORTCUTS_CLIENT)
         as_user("systemd-run", "--user", "--quiet", "--collect", f"--unit=app-tuna-{app}@{key}.service",
                 f"--property=StandardOutput=append:{log}", SHORTCUTS_CLIENT, *arguments)
     else:
@@ -797,9 +1205,7 @@ def shortcuts_start(role, key, letter):
 
 
 def shortcuts_state(role, key):
-    # A line still being written has no newline yet.
-    events = [json.loads(line) for line in shortcuts_log(role, key).read_text().splitlines(keepends=True)
-              if line.endswith("\n")]
+    events = json_events(shortcuts_log(role, key))
     proc = shortcuts_process(key)
     result = {"events": events, "alive": proc is not None, "sandboxed": None, "cgroup": None, "persisted": ""}
     if proc is not None:
@@ -821,7 +1227,7 @@ def shortcuts_signal(role, key, number):
     return {"signalled": int(proc.name)}
 
 
-def user_shortcut_owners():
+def user_owners(services):
     """Session user: the PID owning each service's name now; starts none."""
     from gi.repository import Gio, GLib
     bus = Gio.bus_get_sync(Gio.BusType.SESSION, None)
@@ -830,7 +1236,20 @@ def user_shortcut_owners():
         return bus.call_sync("org.freedesktop.DBus", "/org/freedesktop/DBus", "org.freedesktop.DBus", method,
                              GLib.Variant("(s)", (name,)), None, Gio.DBusCallFlags.NONE, 5000, None).unpack()[0]
     return {key: ask("GetConnectionUnixProcessID", name) if ask("NameHasOwner", name) else None
-            for key, name in SHORTCUTS_SERVICES.items()}
+            for key, name in services.items()}
+
+
+def process_identity(pid):
+    """One process, its executable and the installed package that owns it."""
+    proc = pathlib.Path(f"/proc/{pid}")
+    exe = os.readlink(proc / "exe")
+    info = (proc / "exe").stat()
+    package = subprocess.run(["pacman", "-Qo", exe], capture_output=True, text=True, timeout=20)
+    return {"pid": pid, "uid": proc.stat().st_uid, "exe": exe, "exe_uid": info.st_uid,
+            "exe_mode": info.st_mode & 0o7777,
+            "start_ticks": int((proc / "stat").read_text().rsplit(")", 1)[1].split()[19]),
+            "sha256": hashlib.sha256((proc / "exe").read_bytes()).hexdigest(),
+            "package": package.stdout.strip().partition(" is owned by ")[2] or None}
 
 
 def shortcuts_identity():
@@ -838,18 +1257,7 @@ def shortcuts_identity():
     executable and the installed package it belongs to."""
     rows = {}
     for name, pid in json.loads(as_user(sys.executable, __file__, "user-shortcut-owners").stdout).items():
-        if pid is None:
-            rows[name] = None
-            continue
-        proc = pathlib.Path(f"/proc/{pid}")
-        exe = os.readlink(proc / "exe")
-        info = (proc / "exe").stat()
-        package = subprocess.run(["pacman", "-Qo", exe], capture_output=True, text=True, timeout=20)
-        rows[name] = {"pid": pid, "uid": proc.stat().st_uid, "exe": exe, "exe_uid": info.st_uid,
-                      "exe_mode": info.st_mode & 0o7777,
-                      "start_ticks": int((proc / "stat").read_text().rsplit(")", 1)[1].split()[19]),
-                      "sha256": hashlib.sha256((proc / "exe").read_bytes()).hexdigest(),
-                      "package": package.stdout.strip().partition(" is owned by ")[2] or None}
+        rows[name] = None if pid is None else process_identity(pid)
     return rows
 
 
@@ -895,9 +1303,640 @@ def shortcuts(action, *args):
     raise ValueError("unknown shortcuts action")
 
 
+# ---- V-PICKER-FLATPAK ------------------------------------------------------
+def documents_paths(key):
+    """The caller's log, the file the user picks and one in the same folder
+    that is never picked."""
+    home = pathlib.Path(OWNER.pw_dir)
+    return (RUNTIME / f"tuna-vm-documents-{key}.jsonl", home / f"tuna-vm-documents-{key}.txt",
+            home / f"tuna-vm-ungranted-{key}.txt")
+
+
+def private_file(path, text=""):
+    """A new file of the session user's own."""
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+    with os.fdopen(fd, "w") as stream:
+        stream.write(text)
+    os.chown(path, OWNER.pw_uid, OWNER.pw_gid)
+
+
+def user_documents(clear=False):
+    """Session user: what the document portal grants DOCUMENTS_APP, and to
+    whom else each of those documents is granted; or revoke all of it."""
+    from gi.repository import Gio, GLib
+    bus = Gio.bus_get_sync(Gio.BusType.SESSION, None)
+
+    def ask(method, *arguments):
+        return bus.call_sync("org.freedesktop.portal.Documents", "/org/freedesktop/portal/documents",
+                             "org.freedesktop.portal.Documents", method,
+                             GLib.Variant("(s)", arguments) if arguments else None, None,
+                             Gio.DBusCallFlags.NONE, 10000, None).unpack()
+
+    def path(value):
+        return os.fsdecode(bytes(value).rstrip(b"\0"))
+    if clear:
+        for doc in ask("List", DOCUMENTS_APP)[0]:
+            ask("Delete", doc)
+    documents = {}
+    for doc in ask("List", DOCUMENTS_APP)[0]:
+        host, apps = ask("Info", doc)
+        documents[doc] = {"path": os.path.realpath(path(host)), "apps": apps}
+    return {"mount": path(ask("GetMountPoint")[0]), "documents": documents}
+
+
+def documents_start(key, method):
+    if method not in ("OpenFile", "SaveFile"):
+        raise ValueError("unknown document request")
+    log, target, sibling = documents_paths(key)
+    if target.exists():
+        raise RuntimeError("the document already exists")
+    content = secrets.token_hex(32)
+    private_file(log)
+    private_file(sibling, secrets.token_hex(32))
+    arguments = [key, method, str(target), str(sibling)]
+    if method == "OpenFile":
+        private_file(target, content)  # the app is never told what it holds
+    else:
+        arguments.append(content)
+    with log.open("a") as stream:
+        spawn_user("flatpak", "run", DOCUMENTS_APP, *arguments, stdout=stream)
+    return {"target": str(target), "sibling": str(sibling), "content": content}
+
+
+def documents_state(key):
+    proc, current = caller_process(DOCUMENTS_CLIENT, key), scene()
+    windows = [w for w in current["windows"] if w.get("app_id") == DOCUMENTS_APP and w.get("x11_window_id") is None]
+    return {"events": json_events(documents_paths(key)[0]), "alive": proc is not None,
+            "sandboxed": proc is not None and (proc / "root/.flatpak-info").exists(),
+            "window": windows[0] if len(windows) == 1 else None, "scene": current}
+
+
+def documents_result(key):
+    """The app's grants, and the chosen host path as root reads it."""
+    target = documents_paths(key)[1]
+    exists = target.is_file()
+    return {**json.loads(as_user(sys.executable, __file__, "user-documents").stdout),
+            "file": {"path": os.path.realpath(target), "exists": exists,
+                     "owner_uid": target.stat().st_uid if exists else None,
+                     "content": target.read_text() if exists else None}}
+
+
+def documents_stop(key):
+    """End the caller, then revoke its grants and remove its files."""
+    try:
+        proc = caller_process(DOCUMENTS_CLIENT, key)
+        if proc is not None:
+            os.kill(int(proc.name), signal.SIGTERM)
+        wait_for(lambda: caller_process(DOCUMENTS_CLIENT, key) is None, 10, "the Flatpak caller did not exit")
+        left = json.loads(as_user(sys.executable, __file__, "user-documents-clear").stdout)["documents"]
+        if left:
+            raise RuntimeError(f"document grants were not revoked: {left}")
+    finally:
+        for path in documents_paths(key):
+            path.unlink(missing_ok=True)
+    return {"stopped": key}
+
+
+def documents(action, *args):
+    if action == "install":
+        return flatpak_install(DOCUMENTS_APP)
+    key = nonce(args[0])
+    if action == "start":
+        return documents_start(key, args[1])
+    if action == "state":
+        return documents_state(key)
+    if action == "request":
+        proc = caller_process(DOCUMENTS_CLIENT, key)
+        if proc is None:
+            raise RuntimeError("the Flatpak caller is not running")
+        os.kill(int(proc.name), signal.SIGUSR1)
+        return {"requested": int(proc.name)}
+    if action == "result":
+        return documents_result(key)
+    if action == "stop":
+        return documents_stop(key)
+    raise ValueError("unknown documents action")
+
+
+# ---- V-IME -----------------------------------------------------------------
+
+def ime_path(key):
+    return RUNTIME / f"tuna-vm-ime-{key}.json"
+
+
+def ime_log(key):
+    return RUNTIME / f"tuna-vm-ime-{key}.log"
+
+
+def ime_app_worker(key):
+    """A GTK 4 window with one focused entry that publishes its text and its
+    preedit. GTK_IM_MODULE=wayland (ime_start) keeps it on text-input-v3, the
+    path through the compositor and tuna-ibus-bridge."""
+    nonce(key)
+    import gi
+    gi.require_version("Gtk", "4.0")
+    from gi.repository import Gio, GLib, Gtk
+
+    signal.alarm(300)
+    path = ime_path(key)
+    state = {"role": "wayland", "nonce": key, "pid": os.getpid(), "uid": os.getuid(),
+             "app_id": f"org.tuna.VmIme.n{key}", "mapped": False, "text": "", "preedit": ""}
+
+    def publish():
+        temporary = path.with_suffix(".tmp")
+        fd = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o600)
+        with os.fdopen(fd, "w") as stream:
+            json.dump(state, stream)
+        temporary.replace(path)
+
+    def update(**values):
+        state.update(values)
+        publish()
+
+    def activate(app):
+        window = Gtk.ApplicationWindow(application=app, title="Tuna VM input method")
+        window.set_default_size(480, 160)
+        entry = Gtk.Entry(valign=Gtk.Align.CENTER, margin_start=12, margin_end=12)
+        entry.connect("changed", lambda *_: update(text=entry.get_text()))
+        entry.get_delegate().connect("preedit-changed", lambda _text, preedit: update(preedit=preedit))
+        window.set_child(entry)
+
+        def sync():
+            if state["mapped"] != bool(window.get_mapped()):
+                update(mapped=bool(window.get_mapped()))
+            return GLib.SOURCE_CONTINUE
+        GLib.timeout_add(50, sync)
+        window.present()
+        entry.grab_focus()
+
+    publish()
+    application = Gtk.Application(application_id=state["app_id"], flags=Gio.ApplicationFlags.NON_UNIQUE)
+    application.connect("activate", activate)
+    application.run([])
+
+
+def user_ime_engine(name=None):
+    """Session user: IBus's global engine, set to `name` first when given."""
+    import gi
+    gi.require_version("IBus", "1.0")
+    from gi.repository import IBus
+    IBus.init()
+    bus = IBus.Bus.new()
+    if not bus.is_connected():
+        raise RuntimeError("the session has no IBus daemon")
+    if name is not None and not bus.set_global_engine(name):
+        raise RuntimeError(f"IBus refused the engine {name}")
+    engine = bus.get_global_engine()
+    return {"engine": engine.get_name() if engine else None}
+
+
+def ime_command(*command):
+    """The session's IBus is found through its Wayland display, like the
+    bridge's; a caller-side X display must not decide it."""
+    return ("env", "-u", "DISPLAY", "PYTHONUTF8=1", *command)
+
+
+def ime_global_engine(*name):
+    value = json.loads(as_user(*ime_command(sys.executable, __file__, "user-ime-engine", *name), timeout=30).stdout)
+    if "app_error" in value:
+        raise RuntimeError(value["app_error"])
+    return value["engine"]
+
+
+def ime_engine_events(text):
+    """The proof engine's log: whether it is IBus's global engine, the last
+    surrounding text and caret IBus gave it, and every candidate click."""
+    events = {"ready": False, "surrounding": None, "cursor": None, "clicked": []}
+    for line in text.splitlines(keepends=True):
+        # A line still being written has no newline yet.
+        body = line.removeprefix("tuna-ibus-test-engine: ")
+        if body == line or not line.endswith("\n"):
+            continue
+        kind, _, rest = body[:-1].partition(" ")
+        if body == "ready\n":
+            events["ready"] = True
+        elif kind == "surrounding":
+            seen, cursor, anchor = rest.rsplit(" ", 2)
+            events["surrounding"] = [seen, int(cursor), int(anchor)]
+        elif kind == "cursor":
+            events["cursor"] = [int(v) for v in rest.split()]
+        elif body.startswith("candidate clicked "):
+            events["clicked"].append([int(v) for v in body.split()[2:]])
+    return events
+
+
+def ime_pids(match):
+    """The session user's processes for which `match(proc)` holds."""
+    found = []
+    for proc in pathlib.Path("/proc").iterdir():
+        try:
+            if proc.name.isdigit() and proc.stat().st_uid == OWNER.pw_uid and match(proc):
+                found.append(int(proc.name))
+        except OSError:
+            continue
+    return sorted(found)
+
+
+def ime_fixtures(key):
+    """The engine and the app, by their own arguments."""
+    own = ([IME_ENGINE.encode()], [__file__.encode(), b"--ime-app", key.encode()])
+    return ime_pids(lambda proc: (proc / "cmdline").read_bytes().split(b"\0")[1:-1] in own)
+
+
+def ime_identity():
+    """The session's one IBus daemon and one bridge, None when not unique."""
+    rows = {}
+    for name, executable in IME_PROCESSES.items():
+        wanted = pathlib.Path(executable).name
+        pids = ime_pids(lambda proc, wanted=wanted: pathlib.Path(os.readlink(proc / "exe")).name == wanted)
+        rows[name] = process_identity(pids[0]) if len(pids) == 1 else None
+    return rows
+
+
+def ime_read(key):
+    client = owned_json(ime_path(key))
+    client_pid(client["pid"], "tuna-vm-app-integration")
+    current = scene()
+    return {"client": client, "window": scale_client_window(client, current), "scene": current,
+            "engine": ime_engine_events(ime_log(key).read_text(encoding="utf-8"))}
+
+
+def ime_start(key):
+    identity = ime_identity()
+    previous = ime_global_engine()
+    log = ime_log(key)
+    os.close(os.open(log, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600))
+    os.chown(log, OWNER.pw_uid, OWNER.pw_gid)
+    with log.open("a") as stream:
+        spawn_user(*ime_command(sys.executable, IME_ENGINE), stdout=stream)
+    wait_for(lambda: ime_engine_events(log.read_text(encoding="utf-8"))["ready"], 20,
+             "the proof engine did not become IBus's global engine")
+    spawn_user(sys.executable, __file__, "--ime-app", key, extra=("GDK_BACKEND=wayland", "GTK_IM_MODULE=wayland"))
+
+    def ready():
+        if not ime_path(key).exists():
+            return None
+        value = ime_read(key)
+        window = value["window"]
+        return value if window and value["scene"]["focused"] == window["id"] else None
+    value = wait_for(ready, 40, "the text field's window did not map and take focus")
+    return {**value, "identity": identity, "previous_engine": previous}
+
+
+def ime_stop(key):
+    """End whatever of the fixture runs and leave no proof engine selected."""
+    problems = []
+    current = None
+    try:
+        current = ime_global_engine()
+        if current is None or current.startswith(IME_ENGINE_NAME):
+            # What GNOME selects for its default source; a fresh account's
+            # IBus has no engine to go back to.
+            current = ime_global_engine("xkb:us::eng")
+    except (OSError, RuntimeError, ValueError, subprocess.SubprocessError) as error:
+        problems.append(f"engine not restored: {error}")
+    for pid in ime_fixtures(key):
+        os.kill(pid, signal.SIGTERM)
+    wait_for(lambda: not ime_fixtures(key), 10, "the input method fixture did not exit")
+    for path in (ime_path(key), ime_log(key)):
+        path.unlink(missing_ok=True)
+    if problems:
+        raise RuntimeError("; ".join(problems))
+    return {"stopped": True, "engine": current}
+
+
+def ime(action, key):
+    actions = {"start": ime_start, "state": ime_read, "stop": ime_stop}
+    if action not in actions:
+        raise ValueError("unknown input method action")
+    return actions[action](nonce(key))
+
+
+# ---- V-REMOVABLE-MEDIA -----------------------------------------------------
+
+def media_block(objects, serial):
+    """The one filesystem on the drive with this serial, as udisks has it."""
+    udisks = "org.freedesktop.UDisks2."
+
+    def text(value):
+        return bytes(value).rstrip(b"\0").decode()
+    drives = {path: value[udisks + "Drive"] for path, value in objects.items()
+              if value.get(udisks + "Drive", {}).get("Serial") == serial}
+    found = []
+    for value in objects.values():
+        block, filesystem = value.get(udisks + "Block"), value.get(udisks + "Filesystem")
+        if block is None or filesystem is None or block["Drive"] not in drives:
+            continue
+        drive = drives[block["Drive"]]
+        found.append({"device": text(block["Device"]), "label": block["IdLabel"],
+                      "mounts": [text(point) for point in filesystem["MountPoints"]],
+                      "hint_auto": block["HintAuto"], "hint_system": block["HintSystem"],
+                      "connection_bus": drive["ConnectionBus"], "removable": drive["Removable"]})
+    if len(found) > 1:
+        raise RuntimeError(f"{len(found)} filesystems on the stick {serial}")
+    return found[0] if found else None
+
+
+def mount_points(table, major, minor):
+    """Where a mountinfo table has this device mounted."""
+    rows = [line.split(" ") for line in table.splitlines()]
+    return [re.sub(r"\\([0-7]{3})", lambda code: chr(int(code[1], 8)), row[4])
+            for row in rows if row[2] == f"{major}:{minor}"]
+
+
+def user_json(*command):
+    value = json.loads(as_user(sys.executable, __file__, *command, timeout=30).stdout)
+    if "app_error" in value:
+        raise RuntimeError(value["app_error"])
+    return value
+
+
+def user_media_settings(values):
+    """Session user: set these media-handling keys (null resets one) and
+    return the user's own values, null where a key is at its default."""
+    from gi.repository import Gio, GLib
+    settings = Gio.Settings.new("org.gnome.desktop.media-handling")
+    for key, value in json.loads(values).items():
+        if value is None:
+            settings.reset(key)
+        elif not settings.set_value(key, GLib.Variant("b", value)):
+            raise RuntimeError(f"{key} is not writable")
+    Gio.Settings.sync()
+    own = {key: settings.get_user_value(key) for key in MEDIA_KEYS}
+    return {"user": {key: None if value is None else value.unpack() for key, value in own.items()},
+            "values": {key: settings.get_boolean(key) for key in MEDIA_KEYS}}
+
+
+def user_media_state(device):
+    """Session user: gvfs's volume on this device ("" for none), and the
+    locations Files' windows have open, as the running Files exports them
+    (nautilus 51.0 data/freedesktop-dbus-interfaces.xml). It starts no Files."""
+    from gi.repository import Gio, GLib
+    volume = None
+    for candidate in Gio.VolumeMonitor.get().get_volumes() if device else ():
+        if candidate.get_identifier("unix-device") == device:
+            mount = candidate.get_mount()
+            volume = {"name": candidate.get_name(), "should_automount": candidate.should_automount(),
+                      "mount": mount.get_root().get_path() if mount else None}
+    locations = set()
+    try:
+        properties = Gio.bus_get_sync(Gio.BusType.SESSION, None).call_sync(
+            "org.freedesktop.FileManager1", "/org/freedesktop/FileManager1", "org.freedesktop.DBus.Properties",
+            "GetAll", GLib.Variant("(s)", ("org.freedesktop.FileManager1",)), None,
+            Gio.DBusCallFlags.NO_AUTO_START, 5000, None).unpack()[0]
+        locations.update(properties.get("OpenLocations", ()))
+        for uris in properties.get("OpenWindowsWithLocations", {}).values():
+            locations.update(uris)
+    except GLib.Error:
+        pass  # Files is not running; its windows are read from the compositor
+    return {"volume": volume, "locations": sorted(locations)}
+
+
+def media_state(serial):
+    from gi.repository import Gio
+    objects = Gio.bus_get_sync(Gio.BusType.SYSTEM, None).call_sync(
+        "org.freedesktop.UDisks2", "/org/freedesktop/UDisks2", "org.freedesktop.DBus.ObjectManager",
+        "GetManagedObjects", None, None, Gio.DBusCallFlags.NONE, 10000, None).unpack()[0]
+    block = media_block(objects, serial)
+    mounts, content = [], None
+    if block:
+        try:
+            number = os.stat(block["device"]).st_rdev
+        except FileNotFoundError:
+            block = None  # unplugged since udisks answered
+        else:
+            table = pathlib.Path("/proc/1/mountinfo").read_text()
+            mounts = mount_points(table, os.major(number), os.minor(number))
+    if len(mounts) == 1:
+        # As the session user: root could read what they cannot.
+        read = as_user("head", "-c", "256", f"{mounts[0]}/{MEDIA_FILE}", check=False)
+        content = read.stdout if read.returncode == 0 else None
+    user = user_json("user-media-state", block["device"] if block else "")
+    current = scene()
+    windows = [window["id"] for window in current["windows"] if window.get("app_id") == FILES_APP]
+    return {"block": block, "mounts": mounts, "content": content, "volume": user["volume"],
+            "files": {"windows": windows, "locations": user["locations"]}, "locked": current["locked"]}
+
+
+def media_unmount(serial):
+    """The session user's own unmount, again while something still reads it."""
+    block = media_state(serial)["block"]
+    if block is None:
+        raise RuntimeError("the stick is not in the guest")
+
+    def done():
+        nonlocal result
+        result = as_user("udisksctl", "unmount", "--no-user-interaction", "--block-device", block["device"],
+                         check=False)
+        return result.returncode == 0
+    result = None
+    try:
+        wait_for(done, 15, "still mounted")
+    except RuntimeError as error:
+        raise RuntimeError(f"udisksctl unmount: {result.stderr.strip()[-300:]}") from error
+    return {"unmounted": block["device"]}
+
+
+def media_files_close():
+    def windows():
+        return [window["id"] for window in scene()["windows"] if window.get("app_id") == FILES_APP]
+    found = windows()
+    if found:
+        as_user("nautilus", "--quit", check=False)
+        wait_for(lambda: not windows(), 15, "Files did not close")
+    return {"closed": found}
+
+
+def media(action, *args):
+    if action == "files-close" and not args:
+        return media_files_close()
+    if action == "settings" and len(args) == 1:
+        values = json.loads(args[0])
+        if not set(values) <= set(MEDIA_KEYS) or any(type(v) not in (bool, type(None)) for v in values.values()):
+            raise ValueError("invalid media-handling settings")
+        return user_json("user-media-settings", args[0])
+    if action in ("state", "unmount") and len(args) == 1:
+        if not MEDIA_SERIAL.fullmatch(args[0]):
+            raise ValueError("invalid stick serial")
+        return media_state(args[0]) if action == "state" else media_unmount(args[0])
+    raise ValueError("unknown removable media action")
+
+
+# ---- V-PROTOCOL-CLIENTS ----------------------------------------------------
+def protocol_client(name):
+    """Run one protocol-probe check as the session user, a client of the login
+    compositor; its exit code (124 or 137: killed at the limit) and output."""
+    if name not in PROTOCOL_PROBES:
+        raise ValueError("unknown protocol probe")
+    if not os.access(PROTOCOL_PROBE, os.X_OK):
+        raise RuntimeError(f"{PROTOCOL_PROBE} is not installed")
+    if "WAYLAND_DISPLAY" not in user_env():
+        raise RuntimeError("the session publishes no WAYLAND_DISPLAY")
+    state = () if name == "frame-pacing" else ("--state", str(SCENE))
+    try:
+        done = as_user("timeout", f"--kill-after={PROTOCOL_KILL_AFTER}", str(PROTOCOL_TIMEOUT),
+                       PROTOCOL_PROBE, name, *state, check=False,
+                       timeout=PROTOCOL_TIMEOUT + PROTOCOL_KILL_AFTER + 10)
+    finally:
+        for pid in ime_pids(lambda proc: os.readlink(proc / "exe") == PROTOCOL_PROBE):
+            try:
+                os.kill(pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass  # it ended by itself
+    return {"probe": name, "exit": done.returncode, "stdout": done.stdout[:PROTOCOL_OUTPUT],
+            "stderr": done.stderr[:PROTOCOL_OUTPUT]}
+
+
+# ---- V-SHORTCUT-INHIBIT and V-VIEWPORTER -----------------------------------
+def held_paths(role, key):
+    """The client's output, and the file whose appearance has it ask."""
+    return RUNTIME / f"tuna-vm-client-{role}-{key}.log", RUNTIME / f"tuna-vm-client-{role}-{key}.request"
+
+
+def held_pids(role, key):
+    """The client itself, not the `timeout` around it: the process that runs
+    its executable and writes this key's log."""
+    log = str(held_paths(role, key)[0])
+    return ime_pids(lambda proc: os.readlink(proc / "exe") == HELD_CLIENTS[role]
+                    and os.readlink(proc / "fd/1") == log)
+
+
+def held_start(role, key):
+    binary, (log, trigger) = HELD_CLIENTS[role], held_paths(role, key)
+    if not os.access(binary, os.X_OK):
+        raise RuntimeError(f"{binary} is not installed")
+    if "WAYLAND_DISPLAY" not in user_env():
+        raise RuntimeError("the session publishes no WAYLAND_DISPLAY")
+    private_file(log)
+    if role in CONSENT_APPS:
+        app, name = CONSENT_APPS[role]
+        user_desktop_entry(app, name, "true")
+        arguments = (app, str(trigger))
+    else:
+        app, arguments = VIEWPORT_APP, ("viewporter", "--state", str(SCENE))
+    with log.open("a") as stream:
+        spawn_user("timeout", f"--kill-after={PROTOCOL_KILL_AFTER}", str(HELD_TIMEOUT), binary, *arguments,
+                   stdout=stream, stderr=stream)
+    return {"role": role, "app_id": app}
+
+
+def held_state(role, key):
+    """The client's complete lines so far, its one window and the scene."""
+    with held_paths(role, key)[0].open(encoding="utf-8", errors="replace") as stream:
+        text = stream.read(PROTOCOL_OUTPUT)
+    current = scene()
+    app = CONSENT_APPS[role][0] if role in CONSENT_APPS else VIEWPORT_APP
+    windows = [w for w in current["windows"] or () if w.get("app_id") == app]
+    return {"alive": bool(held_pids(role, key)), "output": text[:text.rfind("\n") + 1].splitlines(),
+            "window": windows[0] if len(windows) == 1 else None, "scene": current}
+
+
+def held_request(role, key):
+    if role not in CONSENT_APPS:
+        raise ValueError(f"the {role} client asks for nothing")
+    if not held_pids(role, key):
+        raise RuntimeError(f"the {role} client is not running")
+    private_file(held_paths(role, key)[1])
+    return {"requested": role}
+
+
+def held_stop(role, key, keep=False):
+    """End the client and remove its files; unless its app's next client is to
+    `keep` them, also the app's desktop entry and remembered answer."""
+    try:
+        for pid in held_pids(role, key):
+            try:
+                os.kill(pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass  # it ended by itself
+        wait_for(lambda: not held_pids(role, key), 10, f"the {role} client did not exit")
+    finally:
+        for path in held_paths(role, key):
+            path.unlink(missing_ok=True)
+        if role in CONSENT_APPS and not keep:
+            desktop_entry(CONSENT_APPS[role][0]).unlink(missing_ok=True)
+            app = f"{CONSENT_APPS[role][0]}.desktop"
+            left = consent_permissions("user-consent-forget", app)["permissions"]
+            if app in left:
+                raise RuntimeError(f"the answer for {app} was not deleted: {left}")
+    return {"stopped": role, "kept": keep}
+
+
+def held_client(action, role, key, *args):
+    if role not in HELD_CLIENTS:
+        raise ValueError("unknown held client")
+    actions = {"start": held_start, "state": held_state, "request": held_request, "stop": held_stop}
+    if action not in actions or args not in ((), ("keep",)) or (args and action != "stop"):
+        raise ValueError("unknown held client action")
+    return actions[action](role, nonce(key), *(True for _ in args))
+
+
+def user_consent_permissions(forget=None):
+    """Session user: what the real PermissionStore remembers of the proof apps'
+    shortcut-inhibit answers; `forget` deletes that one app's first."""
+    from gi.repository import Gio, GLib
+    apps = {f"{app}.desktop" for app, _ in CONSENT_APPS.values()}
+    if forget is not None and forget not in apps:
+        raise ValueError("not a proof app")
+    store = "org.freedesktop.impl.portal.PermissionStore"
+    entry = ("gnome", "shortcuts-inhibitor")
+    bus = Gio.bus_get_sync(Gio.BusType.SESSION, None)
+
+    def ask(method, signature, *arguments):
+        return bus.call_sync(store, "/org/freedesktop/impl/portal/PermissionStore", store, method,
+                             GLib.Variant(signature, arguments), None, Gio.DBusCallFlags.NONE, 5000, None).unpack()
+
+    def read():
+        try:
+            found = ask("Lookup", "(ss)", *entry)[0]
+        except GLib.Error as error:
+            if Gio.DBusError.get_remote_error(error) != "org.freedesktop.portal.Error.NotFound":
+                raise
+            found = {}  # no app was ever asked
+        return {app: list(answer) for app, answer in found.items() if app in apps}
+    if forget is not None and forget in read():
+        ask("DeletePermission", "(sss)", *entry, forget)
+    return {"permissions": read()}
+
+
+def consent_permissions(*command):
+    value = json.loads(as_user(sys.executable, __file__, *command, timeout=30).stdout)
+    if "app_error" in value:
+        raise RuntimeError(value["app_error"])
+    return value
+
+
 def main():
+    if len(sys.argv) in (2, 3) and sys.argv[1] == "user-ime-engine":
+        print(json.dumps(user_ime_engine(*sys.argv[2:])))
+        return
+    if len(sys.argv) == 2 and sys.argv[1] == "user-consent-permissions":
+        print(json.dumps(user_consent_permissions()))
+        return
+    if len(sys.argv) == 3 and sys.argv[1] == "user-consent-forget":
+        print(json.dumps(user_consent_permissions(sys.argv[2])))
+        return
+    if len(sys.argv) == 3 and sys.argv[1] in ("user-media-settings", "user-media-state"):
+        helper = user_media_settings if sys.argv[1].endswith("-settings") else user_media_state
+        print(json.dumps(helper(sys.argv[2])))
+        return
+    if len(sys.argv) == 3 and sys.argv[1] == "--ime-app":
+        ime_app_worker(sys.argv[2])
+        return
+    if len(sys.argv) == 3 and sys.argv[1] == "--screencast-app":
+        screencast_worker(sys.argv[2])
+        return
+    if len(sys.argv) == 4 and sys.argv[1] == "--screencast-app" and sys.argv[3] == "consume":
+        screencast_worker(sys.argv[2], consume=True)
+        return
     if len(sys.argv) == 2 and sys.argv[1] == "user-shortcut-owners":
-        print(json.dumps(user_shortcut_owners()))
+        print(json.dumps(user_owners(SHORTCUTS_SERVICES)))
+        return
+    if len(sys.argv) == 2 and sys.argv[1] == "user-picker-owner":
+        print(json.dumps(user_owners(PICKER_SERVICES)))
+        return
+    if len(sys.argv) == 2 and sys.argv[1] in ("user-documents", "user-documents-clear"):
+        print(json.dumps(user_documents(clear=sys.argv[1].endswith("-clear"))))
         return
     if len(sys.argv) == 4 and sys.argv[1] == "--scale-client":
         scale_client_worker(sys.argv[2], sys.argv[3])
@@ -924,14 +1963,22 @@ def main():
         result = {"env": user_env(), "scene": scene()}
     elif action == "app-x11-state":
         result = x11_state()
+    elif action == "app-picker-provider":
+        result = picker_provider()
+    elif action == "app-picker-provider-kill":
+        result = picker_provider_kill(sys.argv[2], sys.argv[3])
     elif action.startswith("app-picker-"):
         result = picker(action.removeprefix("app-picker-"), sys.argv[2], sys.argv[3])
+    elif action == "app-introspect-refusals":
+        result = introspect_refusals()
     elif action.startswith("app-introspect-"):
         result = introspect(action.removeprefix("app-introspect-"), sys.argv[2])
     elif action.startswith("app-scale-"):
         result = scale_client(action.removeprefix("app-scale-"), sys.argv[2], sys.argv[3])
     elif action.startswith("app-x11-app-"):
         result = x11_app(action.removeprefix("app-x11-app-"), sys.argv[2], sys.argv[3])
+    elif action.startswith("app-screencast-"):
+        result = screencast(action.removeprefix("app-screencast-"), *sys.argv[2:3])
     elif action.startswith("app-screenshots-"):
         result = screenshots(action.removeprefix("app-screenshots-"), *sys.argv[2:3])
     elif action == "app-rotate":
@@ -945,13 +1992,27 @@ def main():
     elif action == "app-monitors-xml":
         result = monitors_xml(sys.argv[2])
     elif action.startswith("app-flatpak-"):
-        result = flatpak(action.removeprefix("app-flatpak-"))
+        result = flatpak(action.removeprefix("app-flatpak-"), *sys.argv[2:])
     elif action.startswith("app-drm-"):
         result = drm(action.removeprefix("app-drm-"))
     elif action.startswith("app-shortcuts-"):
         result = shortcuts(action.removeprefix("app-shortcuts-"), *sys.argv[2:])
+    elif action.startswith("app-documents-"):
+        result = documents(action.removeprefix("app-documents-"), *sys.argv[2:])
+    elif action.startswith("app-ime-"):
+        result = ime(action.removeprefix("app-ime-"), sys.argv[2])
+    elif action == "app-client-permissions":
+        result = consent_permissions("user-consent-permissions")
+    elif action.startswith("app-client-"):
+        result = held_client(action.removeprefix("app-client-"), *sys.argv[2:])
+    elif action.startswith("app-media-"):
+        result = media(action.removeprefix("app-media-"), *sys.argv[2:])
+    elif action == "app-protocol-client":
+        result = protocol_client(sys.argv[2])
     elif action == "app-service-boundary":
         result = service_boundary()
+    elif action == "app-service-boundary-locked":
+        result = service_boundary("locked")
     elif action == "app-background":
         result = background_state()
     elif action == "app-display":

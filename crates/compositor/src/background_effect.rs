@@ -19,7 +19,7 @@ use std::hash::{Hash, Hasher};
 use std::sync::Mutex;
 
 use smithay::backend::renderer::element::Id;
-use smithay::backend::renderer::utils::{CommitCounter, RendererSurfaceStateUserData};
+use smithay::backend::renderer::utils::RendererSurfaceStateUserData;
 use smithay::reexports::wayland_protocols::ext::background_effect::v1::server::{
     ext_background_effect_manager_v1::{self, ExtBackgroundEffectManagerV1},
     ext_background_effect_surface_v1::{self, ExtBackgroundEffectSurfaceV1},
@@ -34,8 +34,10 @@ use smithay::wayland::compositor::{
     get_region_attributes, with_states, Cacheable, RectangleKind, RegionAttributes,
 };
 
+use tuna_shell_control::features::static_blur::StaticBlur;
 use tuna_shell_control::{BlurPart, BlurPartStyle};
 
+use crate::wallpaper::StillLook;
 use crate::State;
 
 /// `META_EXT_BACKGROUND_EFFECT_V1_VERSION` in meta-wayland-versions.h.
@@ -60,6 +62,8 @@ pub(crate) struct BackgroundEffects {
     style: BlurStyle,
     /// Styles of single shell parts, over `style`.
     parts: std::collections::HashMap<BlurPart, BlurStyle>,
+    /// The parts whose blur is static; none until the shell says so.
+    still: StaticBlur,
 }
 
 /// Blur my Shell's `sigma` and `brightness`, for the shell's surfaces and
@@ -96,6 +100,18 @@ impl BlurStyle {
             brightness: (brightness_milli.min(2000) as f32) / 1000.0,
             effects: crate::background_blur::EffectParams::default(),
         }
+    }
+}
+
+impl BlurStyle {
+    /// The wallpaper copy that shows this style at `scale`, for the static
+    /// blur. `None` when a copy cannot show it: brighter than the
+    /// wallpaper, or with effects only the live blur's composite draws.
+    pub(crate) fn still_look(&self, scale: f64) -> Option<StillLook> {
+        (self.brightness <= 1.0 && self.effects.is_neutral()).then_some(StillLook {
+            sigma: (self.radius / 2.0 * scale) as f32,
+            brightness: self.brightness,
+        })
     }
 }
 
@@ -186,8 +202,10 @@ pub(crate) struct Blurred {
     pub id: Id,
     /// Damage-tracking id of the area the blur samples.
     pub marker: Id,
-    /// Changes whenever the committed region does.
-    pub commit: CommitCounter,
+    /// Changes whenever the committed region or the style does.
+    pub commit: usize,
+    /// Whether Blur my Shell's static blur is on for this surface's part.
+    pub still: bool,
     /// The shell part or application style, when this surface takes one.
     pub style: Option<BlurStyle>,
     /// Surface-local, clipped to the surface's size.
@@ -216,6 +234,7 @@ impl BackgroundEffects {
             shell: Vec::new(),
             style: BlurStyle::default(),
             parts: std::collections::HashMap::new(),
+            still: StaticBlur::default(),
         }
     }
 
@@ -242,6 +261,33 @@ impl BackgroundEffects {
     /// The style `part` draws with: its own, else the one in force.
     pub(crate) fn style_of(&self, part: BlurPart) -> BlurStyle {
         self.parts.get(&part).copied().unwrap_or(self.style)
+    }
+
+    /// Blur my Shell's `static-blur` keys (the `static_blur` feature).
+    pub(crate) fn set_static(&mut self, still: StaticBlur) {
+        self.still = still;
+    }
+
+    /// Whether `part` shows the wallpaper blurred once.
+    fn is_still(&self, part: BlurPart) -> bool {
+        match part {
+            BlurPart::Panel => self.still.panel,
+            BlurPart::DashToDock => self.still.dash_to_dock,
+            _ => false,
+        }
+    }
+
+    /// The looks of the wallpaper copies an output at `scale` may draw: one
+    /// when the bar's and the dock's are the same.
+    pub(crate) fn still_looks(&self, scale: f64) -> Vec<StillLook> {
+        let mut looks = Vec::new();
+        for part in [BlurPart::Panel, BlurPart::DashToDock] {
+            let look = self.style_of(part).still_look(scale);
+            if let Some(look) = look.filter(|look| self.is_still(part) && !looks.contains(look)) {
+                looks.push(look);
+            }
+        }
+        looks
     }
 
     /// Blur my Shell's sigma and brightness.
@@ -319,8 +365,9 @@ impl BackgroundEffects {
                     .shell
                     .iter()
                     .find(|(weak, _)| weak.upgrade().ok().as_ref() == Some(&surface))
-                    .map(|(_, part)| self.style_of(*part));
-                Some((surface, rects, style))
+                    .map(|(_, part)| (self.style_of(*part), self.is_still(*part)));
+                let still = style.is_some_and(|(_, still)| still);
+                Some((surface, rects, style.map(|(style, _)| style), still))
             });
         let windows = self
             .windows
@@ -330,9 +377,10 @@ impl BackgroundEffects {
                     weak.upgrade().ok()?,
                     region.clone(),
                     Some(self.style_of(BlurPart::Applications)),
+                    false,
                 ))
             })
-            .filter(|(surface, _, _)| blur_region(surface).is_none());
+            .filter(|(surface, ..)| blur_region(surface).is_none());
         let whole = |surface: &WlSurface| {
             blur_region(surface).is_none()
                 && self
@@ -342,7 +390,7 @@ impl BackgroundEffects {
         };
         requested
             .chain(windows)
-            .filter_map(|(surface, rects, style)| {
+            .filter_map(|(surface, rects, style, still)| {
                 let (size, marker) = with_states(&surface, |states| {
                     let size = states
                         .data_map
@@ -381,7 +429,8 @@ impl BackgroundEffects {
                     id: Id::from_wayland_resource(&surface),
                     style,
                     marker,
-                    commit: CommitCounter::from(hasher.finish() as usize),
+                    commit: hasher.finish() as usize,
+                    still,
                     rects,
                     size,
                     styled,
@@ -659,6 +708,93 @@ mod tests {
         effects.set_style(BlurStyle::from_wire(30, 500));
         assert_eq!(effects.style_of(BlurPart::DashToDock), dock);
         assert_eq!(effects.style_of(BlurPart::Panel).radius, 60.0);
+    }
+
+    #[test]
+    fn a_static_blur_needs_its_key_and_a_look_a_copy_can_show() {
+        use super::BackgroundEffects;
+        use tuna_shell_control::features::static_blur::StaticBlur;
+        use tuna_shell_control::{BlurEffects, BlurPart, BlurPartStyle, BlurRefraction};
+        let display = smithay::reexports::wayland_server::Display::<crate::State>::new().unwrap();
+        let mut effects = BackgroundEffects::new(&display.handle());
+        let style = |part, brightness_milli, effects| BlurPartStyle {
+            part,
+            sigma: 20,
+            brightness_milli,
+            effects,
+        };
+        for part in [BlurPart::Panel, BlurPart::DashToDock, BlurPart::Popup] {
+            effects.set_part_style(style(part, 600, BlurEffects::NEUTRAL));
+        }
+        // Live until the shell says otherwise, and in every other part.
+        assert!(effects.still_looks(1.0).is_empty());
+        let (panel, dash_to_dock) = (true, true);
+        effects.set_static(StaticBlur {
+            panel,
+            dash_to_dock,
+        });
+        for part in [BlurPart::Popup, BlurPart::AppFolder, BlurPart::Applications] {
+            assert!(!effects.is_still(part), "{part:?}");
+        }
+        // The bar and the dock share a copy while they look the same.
+        let looks = effects.still_looks(1.5);
+        assert_eq!(looks.len(), 1);
+        assert_eq!((looks[0].sigma, looks[0].brightness), (30.0, 0.6));
+        effects.set_part_style(style(BlurPart::DashToDock, 1000, BlurEffects::NEUTRAL));
+        assert_eq!(effects.still_looks(1.0).len(), 2);
+        effects.set_static(StaticBlur {
+            panel: false,
+            dash_to_dock,
+        });
+        assert_eq!(effects.still_looks(1.0)[0].brightness, 1.0);
+        // Brighter than the wallpaper, or with effects of its own: live.
+        let glass = |refraction| BlurEffects {
+            refraction,
+            ..BlurEffects::NEUTRAL
+        };
+        for (brightness, own) in [
+            (1001, BlurEffects::NEUTRAL),
+            (
+                1000,
+                BlurEffects {
+                    color_rgba_milli: [1000, 0, 0, 500],
+                    ..BlurEffects::NEUTRAL
+                },
+            ),
+            (
+                1000,
+                BlurEffects {
+                    noise_milli: 300,
+                    ..BlurEffects::NEUTRAL
+                },
+            ),
+            (
+                1000,
+                BlurEffects {
+                    saturation_milli: 1500,
+                    ..BlurEffects::NEUTRAL
+                },
+            ),
+            (
+                1000,
+                glass(BlurRefraction {
+                    strength_milli: 1000,
+                    edge_size: 32,
+                    tint_rgba_milli: [0; 4],
+                }),
+            ),
+            (
+                1000,
+                glass(BlurRefraction {
+                    strength_milli: 0,
+                    edge_size: 0,
+                    tint_rgba_milli: [714, 714, 714, 100],
+                }),
+            ),
+        ] {
+            effects.set_part_style(style(BlurPart::DashToDock, brightness, own));
+            assert!(effects.still_looks(1.0).is_empty(), "{brightness} {own:?}");
+        }
     }
 
     #[test]

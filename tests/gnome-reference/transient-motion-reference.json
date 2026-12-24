@@ -1,0 +1,1753 @@
+{
+ "gnome": {
+  "gnome_shell": "51.2",
+  "monitor": "1280x800",
+  "image": [
+   "image",
+   "13a32a18b239d0f49de85d2105da6493beed5de1da892d92ae6e28df42405efb",
+   "gnome-shell-51.2-1.fc45.x86_64",
+   "mutter-51.2-1.fc45.x86_64",
+   "gtk4-4.24.2-2.fc45.x86_64",
+   "mesa-dri-drivers-26.3.3-1.fc45.x86_64",
+   "orca-51.2-1.fc45.noarch",
+   "speech-dispatcher-0.12.1-9.fc45.x86_64",
+   "at-spi2-core-2.62.2-1.fc45.x86_64",
+   "ibus-1.5.35-2.fc45.x86_64",
+   "gnome-keyring-51.1-1.fc45.x86_64"
+  ],
+  "transient_motion_js_sha256": "e36167d11beb6a933fae3fd901888ed9dcfe844d7739c1ffde4f4b58df22ca57",
+  "source": "https://gitlab.gnome.org/GNOME/gnome-shell/-/tree/51.0/js/ui"
+ },
+ "families": {
+  "panel-menu-open": {
+   "trigger": "PopupMenu.open of the date menu",
+   "transitions": [
+    {
+     "actor": "menu",
+     "property": "opacity",
+     "duration_ms": 150,
+     "delay_ms": 0,
+     "mode": "EASE_OUT_QUAD"
+    },
+    {
+     "actor": "menu",
+     "property": "translation-x",
+     "duration_ms": 150,
+     "delay_ms": 0,
+     "mode": "EASE_OUT_QUAD"
+    },
+    {
+     "actor": "menu",
+     "property": "translation-y",
+     "duration_ms": 150,
+     "delay_ms": 0,
+     "mode": "EASE_OUT_QUAD"
+    },
+    {
+     "actor": "menu",
+     "property": "scale-x",
+     "duration_ms": 150,
+     "delay_ms": 0,
+     "mode": "EASE_OUT_QUAD"
+    },
+    {
+     "actor": "menu",
+     "property": "scale-y",
+     "duration_ms": 150,
+     "delay_ms": 0,
+     "mode": "EASE_OUT_QUAD"
+    }
+   ],
+   "samples": [
+    {
+     "t_ms": 0,
+     "menu": {
+      "opacity": 0,
+      "scale": [
+       0.96,
+       0.96
+      ],
+      "pivot": [
+       0.5,
+       0
+      ],
+      "position": [
+       263,
+       26
+      ],
+      "size": [
+       754,
+       503
+      ]
+     }
+    },
+    {
+     "t_ms": 38,
+     "menu": {
+      "opacity": 112,
+      "scale": [
+       0.9777,
+       0.9777
+      ],
+      "pivot": [
+       0.5,
+       0
+      ],
+      "position": [
+       263,
+       28.65493
+      ],
+      "size": [
+       754,
+       503
+      ]
+     }
+    },
+    {
+     "t_ms": 75,
+     "menu": {
+      "opacity": 191,
+      "scale": [
+       0.99,
+       0.99
+      ],
+      "pivot": [
+       0.5,
+       0
+      ],
+      "position": [
+       263,
+       30.5
+      ],
+      "size": [
+       754,
+       503
+      ]
+     }
+    },
+    {
+     "t_ms": 113,
+     "menu": {
+      "opacity": 239,
+      "scale": [
+       0.99757,
+       0.99757
+      ],
+      "pivot": [
+       0.5,
+       0
+      ],
+      "position": [
+       263,
+       31.63493
+      ],
+      "size": [
+       754,
+       503
+      ]
+     }
+    },
+    {
+     "t_ms": 150,
+     "menu": {
+      "opacity": 255,
+      "scale": [
+       1,
+       1
+      ],
+      "pivot": [
+       0.5,
+       0
+      ],
+      "position": [
+       263,
+       32
+      ],
+      "size": [
+       754,
+       503
+      ]
+     }
+    }
+   ]
+  },
+  "panel-menu-close": {
+   "trigger": "PopupMenu.close of the date menu",
+   "transitions": [
+    {
+     "actor": "menu",
+     "property": "opacity",
+     "duration_ms": 150,
+     "delay_ms": 0,
+     "mode": "EASE_OUT_QUAD"
+    },
+    {
+     "actor": "menu",
+     "property": "translation-x",
+     "duration_ms": 150,
+     "delay_ms": 0,
+     "mode": "EASE_OUT_QUAD"
+    },
+    {
+     "actor": "menu",
+     "property": "translation-y",
+     "duration_ms": 150,
+     "delay_ms": 0,
+     "mode": "EASE_OUT_QUAD"
+    },
+    {
+     "actor": "menu",
+     "property": "scale-x",
+     "duration_ms": 150,
+     "delay_ms": 0,
+     "mode": "EASE_OUT_QUAD"
+    },
+    {
+     "actor": "menu",
+     "property": "scale-y",
+     "duration_ms": 150,
+     "delay_ms": 0,
+     "mode": "EASE_OUT_QUAD"
+    }
+   ],
+   "samples": [
+    {
+     "t_ms": 0,
+     "menu": {
+      "opacity": 255,
+      "scale": [
+       1,
+       1
+      ],
+      "pivot": [
+       0.5,
+       0
+      ],
+      "position": [
+       263,
+       32
+      ],
+      "size": [
+       754,
+       503
+      ]
+     }
+    },
+    {
+     "t_ms": 38,
+     "menu": {
+      "opacity": 142,
+      "scale": [
+       0.9823,
+       0.9823
+      ],
+      "pivot": [
+       0.5,
+       0
+      ],
+      "position": [
+       263,
+       29.34507
+      ],
+      "size": [
+       754,
+       503
+      ]
+     }
+    },
+    {
+     "t_ms": 75,
+     "menu": {
+      "opacity": 63,
+      "scale": [
+       0.97,
+       0.97
+      ],
+      "pivot": [
+       0.5,
+       0
+      ],
+      "position": [
+       263,
+       27.5
+      ],
+      "size": [
+       754,
+       503
+      ]
+     }
+    },
+    {
+     "t_ms": 113,
+     "menu": {
+      "opacity": 15,
+      "scale": [
+       0.96243,
+       0.96243
+      ],
+      "pivot": [
+       0.5,
+       0
+      ],
+      "position": [
+       263,
+       26.36507
+      ],
+      "size": [
+       754,
+       503
+      ]
+     }
+    },
+    {
+     "t_ms": 150,
+     "menu": {
+      "opacity": 0,
+      "scale": [
+       0.96,
+       0.96
+      ],
+      "pivot": [
+       0.5,
+       0
+      ],
+      "position": [
+       263,
+       26
+      ],
+      "size": [
+       754,
+       503
+      ]
+     }
+    }
+   ]
+  },
+  "osd-show": {
+   "trigger": "OsdWindowManager.showAll",
+   "transitions": [
+    {
+     "actor": "osd",
+     "property": "opacity",
+     "duration_ms": 100,
+     "delay_ms": 0,
+     "mode": "EASE_OUT_QUAD"
+    }
+   ],
+   "samples": [
+    {
+     "t_ms": 0,
+     "osd": {
+      "opacity": 0,
+      "scale": [
+       1,
+       1
+      ],
+      "pivot": [
+       0,
+       0
+      ],
+      "position": [
+       516,
+       683
+      ],
+      "size": [
+       248,
+       117
+      ]
+     },
+     "level": {
+      "opacity": 255,
+      "scale": [
+       1,
+       1
+      ],
+      "pivot": [
+       0,
+       0
+      ],
+      "position": [
+       0,
+       0
+      ],
+      "size": [
+       160,
+       6
+      ],
+      "value": 0.25
+     }
+    },
+    {
+     "t_ms": 25,
+     "osd": {
+      "opacity": 111,
+      "scale": [
+       1,
+       1
+      ],
+      "pivot": [
+       0,
+       0
+      ],
+      "position": [
+       516,
+       683
+      ],
+      "size": [
+       248,
+       117
+      ]
+     },
+     "level": {
+      "opacity": 255,
+      "scale": [
+       1,
+       1
+      ],
+      "pivot": [
+       0,
+       0
+      ],
+      "position": [
+       0,
+       0
+      ],
+      "size": [
+       160,
+       6
+      ],
+      "value": 0.25
+     }
+    },
+    {
+     "t_ms": 50,
+     "osd": {
+      "opacity": 191,
+      "scale": [
+       1,
+       1
+      ],
+      "pivot": [
+       0,
+       0
+      ],
+      "position": [
+       516,
+       683
+      ],
+      "size": [
+       248,
+       117
+      ]
+     },
+     "level": {
+      "opacity": 255,
+      "scale": [
+       1,
+       1
+      ],
+      "pivot": [
+       0,
+       0
+      ],
+      "position": [
+       0,
+       0
+      ],
+      "size": [
+       160,
+       6
+      ],
+      "value": 0.25
+     }
+    },
+    {
+     "t_ms": 75,
+     "osd": {
+      "opacity": 239,
+      "scale": [
+       1,
+       1
+      ],
+      "pivot": [
+       0,
+       0
+      ],
+      "position": [
+       516,
+       683
+      ],
+      "size": [
+       248,
+       117
+      ]
+     },
+     "level": {
+      "opacity": 255,
+      "scale": [
+       1,
+       1
+      ],
+      "pivot": [
+       0,
+       0
+      ],
+      "position": [
+       0,
+       0
+      ],
+      "size": [
+       160,
+       6
+      ],
+      "value": 0.25
+     }
+    },
+    {
+     "t_ms": 100,
+     "osd": {
+      "opacity": 255,
+      "scale": [
+       1,
+       1
+      ],
+      "pivot": [
+       0,
+       0
+      ],
+      "position": [
+       516,
+       683
+      ],
+      "size": [
+       248,
+       117
+      ]
+     },
+     "level": {
+      "opacity": 255,
+      "scale": [
+       1,
+       1
+      ],
+      "pivot": [
+       0,
+       0
+      ],
+      "position": [
+       0,
+       0
+      ],
+      "size": [
+       160,
+       6
+      ],
+      "value": 0.25
+     }
+    }
+   ]
+  },
+  "osd-level": {
+   "trigger": "OsdWindowManager.showAll with another level while shown",
+   "transitions": [
+    {
+     "actor": "level",
+     "property": "value",
+     "duration_ms": 100,
+     "delay_ms": 0,
+     "mode": "EASE_OUT_QUAD"
+    }
+   ],
+   "samples": [
+    {
+     "t_ms": 0,
+     "osd": {
+      "opacity": 255,
+      "scale": [
+       1,
+       1
+      ],
+      "pivot": [
+       0,
+       0
+      ],
+      "position": [
+       516,
+       683
+      ],
+      "size": [
+       248,
+       117
+      ]
+     },
+     "level": {
+      "opacity": 255,
+      "scale": [
+       1,
+       1
+      ],
+      "pivot": [
+       0,
+       0
+      ],
+      "position": [
+       0,
+       0
+      ],
+      "size": [
+       160,
+       6
+      ],
+      "value": 0.25
+     }
+    },
+    {
+     "t_ms": 25,
+     "osd": {
+      "opacity": 255,
+      "scale": [
+       1,
+       1
+      ],
+      "pivot": [
+       0,
+       0
+      ],
+      "position": [
+       516,
+       683
+      ],
+      "size": [
+       248,
+       117
+      ]
+     },
+     "level": {
+      "opacity": 255,
+      "scale": [
+       1,
+       1
+      ],
+      "pivot": [
+       0,
+       0
+      ],
+      "position": [
+       0,
+       0
+      ],
+      "size": [
+       160,
+       6
+      ],
+      "value": 0.46875
+     }
+    },
+    {
+     "t_ms": 50,
+     "osd": {
+      "opacity": 255,
+      "scale": [
+       1,
+       1
+      ],
+      "pivot": [
+       0,
+       0
+      ],
+      "position": [
+       516,
+       683
+      ],
+      "size": [
+       248,
+       117
+      ]
+     },
+     "level": {
+      "opacity": 255,
+      "scale": [
+       1,
+       1
+      ],
+      "pivot": [
+       0,
+       0
+      ],
+      "position": [
+       0,
+       0
+      ],
+      "size": [
+       160,
+       6
+      ],
+      "value": 0.625
+     }
+    },
+    {
+     "t_ms": 75,
+     "osd": {
+      "opacity": 255,
+      "scale": [
+       1,
+       1
+      ],
+      "pivot": [
+       0,
+       0
+      ],
+      "position": [
+       516,
+       683
+      ],
+      "size": [
+       248,
+       117
+      ]
+     },
+     "level": {
+      "opacity": 255,
+      "scale": [
+       1,
+       1
+      ],
+      "pivot": [
+       0,
+       0
+      ],
+      "position": [
+       0,
+       0
+      ],
+      "size": [
+       160,
+       6
+      ],
+      "value": 0.71875
+     }
+    },
+    {
+     "t_ms": 100,
+     "osd": {
+      "opacity": 255,
+      "scale": [
+       1,
+       1
+      ],
+      "pivot": [
+       0,
+       0
+      ],
+      "position": [
+       516,
+       683
+      ],
+      "size": [
+       248,
+       117
+      ]
+     },
+     "level": {
+      "opacity": 255,
+      "scale": [
+       1,
+       1
+      ],
+      "pivot": [
+       0,
+       0
+      ],
+      "position": [
+       0,
+       0
+      ],
+      "size": [
+       160,
+       6
+      ],
+      "value": 0.75
+     }
+    }
+   ]
+  },
+  "osd-hide": {
+   "trigger": "OsdWindowManager.hideAll",
+   "transitions": [
+    {
+     "actor": "osd",
+     "property": "opacity",
+     "duration_ms": 100,
+     "delay_ms": 0,
+     "mode": "EASE_OUT_QUAD"
+    }
+   ],
+   "samples": [
+    {
+     "t_ms": 0,
+     "osd": {
+      "opacity": 255,
+      "scale": [
+       1,
+       1
+      ],
+      "pivot": [
+       0,
+       0
+      ],
+      "position": [
+       516,
+       683
+      ],
+      "size": [
+       248,
+       117
+      ]
+     },
+     "level": {
+      "opacity": 255,
+      "scale": [
+       1,
+       1
+      ],
+      "pivot": [
+       0,
+       0
+      ],
+      "position": [
+       0,
+       0
+      ],
+      "size": [
+       160,
+       6
+      ],
+      "value": 0.75
+     }
+    },
+    {
+     "t_ms": 25,
+     "osd": {
+      "opacity": 143,
+      "scale": [
+       1,
+       1
+      ],
+      "pivot": [
+       0,
+       0
+      ],
+      "position": [
+       516,
+       683
+      ],
+      "size": [
+       248,
+       117
+      ]
+     },
+     "level": {
+      "opacity": 255,
+      "scale": [
+       1,
+       1
+      ],
+      "pivot": [
+       0,
+       0
+      ],
+      "position": [
+       0,
+       0
+      ],
+      "size": [
+       160,
+       6
+      ],
+      "value": 0.75
+     }
+    },
+    {
+     "t_ms": 50,
+     "osd": {
+      "opacity": 63,
+      "scale": [
+       1,
+       1
+      ],
+      "pivot": [
+       0,
+       0
+      ],
+      "position": [
+       516,
+       683
+      ],
+      "size": [
+       248,
+       117
+      ]
+     },
+     "level": {
+      "opacity": 255,
+      "scale": [
+       1,
+       1
+      ],
+      "pivot": [
+       0,
+       0
+      ],
+      "position": [
+       0,
+       0
+      ],
+      "size": [
+       160,
+       6
+      ],
+      "value": 0.75
+     }
+    },
+    {
+     "t_ms": 75,
+     "osd": {
+      "opacity": 15,
+      "scale": [
+       1,
+       1
+      ],
+      "pivot": [
+       0,
+       0
+      ],
+      "position": [
+       516,
+       683
+      ],
+      "size": [
+       248,
+       117
+      ]
+     },
+     "level": {
+      "opacity": 255,
+      "scale": [
+       1,
+       1
+      ],
+      "pivot": [
+       0,
+       0
+      ],
+      "position": [
+       0,
+       0
+      ],
+      "size": [
+       160,
+       6
+      ],
+      "value": 0.75
+     }
+    },
+    {
+     "t_ms": 100,
+     "osd": {
+      "opacity": 0,
+      "scale": [
+       1,
+       1
+      ],
+      "pivot": [
+       0,
+       0
+      ],
+      "position": [
+       516,
+       683
+      ],
+      "size": [
+       248,
+       117
+      ]
+     },
+     "level": {
+      "opacity": 255,
+      "scale": [
+       1,
+       1
+      ],
+      "pivot": [
+       0,
+       0
+      ],
+      "position": [
+       0,
+       0
+      ],
+      "size": [
+       160,
+       6
+      ],
+      "value": 0.75
+     }
+    }
+   ]
+  },
+  "banner-in": {
+   "trigger": "org.freedesktop.Notifications.Notify",
+   "transitions": [
+    {
+     "actor": "banner",
+     "property": "opacity",
+     "duration_ms": 200,
+     "delay_ms": 0,
+     "mode": "EASE_OUT_QUAD"
+    },
+    {
+     "actor": "banner",
+     "property": "y",
+     "duration_ms": 200,
+     "delay_ms": 0,
+     "mode": "EASE_OUT_BACK"
+    },
+    {
+     "actor": "banner",
+     "property": "scale-x",
+     "duration_ms": 200,
+     "delay_ms": 0,
+     "mode": "EASE_OUT_BACK"
+    },
+    {
+     "actor": "banner",
+     "property": "scale-y",
+     "duration_ms": 200,
+     "delay_ms": 0,
+     "mode": "EASE_OUT_BACK"
+    }
+   ],
+   "samples": [
+    {
+     "t_ms": 0,
+     "banner": {
+      "opacity": 0,
+      "scale": [
+       0.9,
+       0.9
+      ],
+      "pivot": [
+       0.5,
+       0.5
+      ],
+      "position": [
+       379,
+       -102
+      ],
+      "size": [
+       521,
+       110
+      ]
+     }
+    },
+    {
+     "t_ms": 50,
+     "banner": {
+      "opacity": 111,
+      "scale": [
+       0.98174,
+       0.98174
+      ],
+      "pivot": [
+       0.5,
+       0.5
+      ],
+      "position": [
+       379,
+       -19
+      ],
+      "size": [
+       521,
+       110
+      ]
+     }
+    },
+    {
+     "t_ms": 100,
+     "banner": {
+      "opacity": 191,
+      "scale": [
+       1.00877,
+       1.00877
+      ],
+      "pivot": [
+       0.5,
+       0.5
+      ],
+      "position": [
+       379,
+       8
+      ],
+      "size": [
+       521,
+       110
+      ]
+     }
+    },
+    {
+     "t_ms": 150,
+     "banner": {
+      "opacity": 239,
+      "scale": [
+       1.00641,
+       1.00641
+      ],
+      "pivot": [
+       0.5,
+       0.5
+      ],
+      "position": [
+       379,
+       6
+      ],
+      "size": [
+       521,
+       110
+      ]
+     }
+    },
+    {
+     "t_ms": 200,
+     "banner": {
+      "opacity": 255,
+      "scale": [
+       1,
+       1
+      ],
+      "pivot": [
+       0.5,
+       0.5
+      ],
+      "position": [
+       379,
+       0
+      ],
+      "size": [
+       521,
+       110
+      ]
+     }
+    }
+   ]
+  },
+  "banner-out": {
+   "trigger": "MessageTray._expireNotification",
+   "transitions": [
+    {
+     "actor": "banner",
+     "property": "opacity",
+     "duration_ms": 200,
+     "delay_ms": 0,
+     "mode": "EASE_OUT_BACK"
+    },
+    {
+     "actor": "banner",
+     "property": "y",
+     "duration_ms": 200,
+     "delay_ms": 0,
+     "mode": "EASE_OUT_BACK"
+    }
+   ],
+   "samples": [
+    {
+     "t_ms": 0,
+     "banner": {
+      "opacity": 254,
+      "scale": [
+       1,
+       1
+      ],
+      "pivot": [
+       0.5,
+       0.5
+      ],
+      "position": [
+       379,
+       -1
+      ],
+      "size": [
+       521,
+       110
+      ]
+     }
+    },
+    {
+     "t_ms": 50,
+     "banner": {
+      "opacity": 46,
+      "scale": [
+       1,
+       1
+      ],
+      "pivot": [
+       0.5,
+       0.5
+      ],
+      "position": [
+       379,
+       -90
+      ],
+      "size": [
+       521,
+       110
+      ]
+     }
+    },
+    {
+     "t_ms": 100,
+     "banner": {
+      "opacity": 234,
+      "scale": [
+       1,
+       1
+      ],
+      "pivot": [
+       0.5,
+       0.5
+      ],
+      "position": [
+       379,
+       -120
+      ],
+      "size": [
+       521,
+       110
+      ]
+     }
+    },
+    {
+     "t_ms": 150,
+     "banner": {
+      "opacity": 240,
+      "scale": [
+       1,
+       1
+      ],
+      "pivot": [
+       0.5,
+       0.5
+      ],
+      "position": [
+       379,
+       -118
+      ],
+      "size": [
+       521,
+       110
+      ]
+     }
+    },
+    {
+     "t_ms": 200,
+     "banner": {
+      "opacity": 0,
+      "scale": [
+       1,
+       1
+      ],
+      "pivot": [
+       0.5,
+       0.5
+      ],
+      "position": [
+       379,
+       -110
+      ],
+      "size": [
+       521,
+       110
+      ]
+     }
+    }
+   ]
+  },
+  "modal-open": {
+   "trigger": "org.gnome.SessionManager.EndSessionDialog.Open",
+   "transitions": [
+    {
+     "actor": "dialog",
+     "property": "opacity",
+     "duration_ms": 100,
+     "delay_ms": 0,
+     "mode": "EASE_OUT_QUAD"
+    }
+   ],
+   "samples": [
+    {
+     "t_ms": 0,
+     "dialog": {
+      "opacity": 0,
+      "scale": [
+       1,
+       1
+      ],
+      "pivot": [
+       0,
+       0
+      ],
+      "position": [
+       0,
+       0
+      ],
+      "size": [
+       1280,
+       800
+      ]
+     },
+     "lightbox": {
+      "opacity": 255,
+      "scale": [
+       1,
+       1
+      ],
+      "pivot": [
+       0,
+       0
+      ],
+      "position": [
+       0,
+       0
+      ],
+      "size": [
+       1280,
+       800
+      ],
+      "vignette": [
+       0.5,
+       0.7
+      ]
+     }
+    },
+    {
+     "t_ms": 25,
+     "dialog": {
+      "opacity": 111,
+      "scale": [
+       1,
+       1
+      ],
+      "pivot": [
+       0,
+       0
+      ],
+      "position": [
+       0,
+       0
+      ],
+      "size": [
+       1280,
+       800
+      ]
+     },
+     "lightbox": {
+      "opacity": 255,
+      "scale": [
+       1,
+       1
+      ],
+      "pivot": [
+       0,
+       0
+      ],
+      "position": [
+       0,
+       0
+      ],
+      "size": [
+       1280,
+       800
+      ],
+      "vignette": [
+       0.5,
+       0.7
+      ]
+     }
+    },
+    {
+     "t_ms": 50,
+     "dialog": {
+      "opacity": 191,
+      "scale": [
+       1,
+       1
+      ],
+      "pivot": [
+       0,
+       0
+      ],
+      "position": [
+       0,
+       0
+      ],
+      "size": [
+       1280,
+       800
+      ]
+     },
+     "lightbox": {
+      "opacity": 255,
+      "scale": [
+       1,
+       1
+      ],
+      "pivot": [
+       0,
+       0
+      ],
+      "position": [
+       0,
+       0
+      ],
+      "size": [
+       1280,
+       800
+      ],
+      "vignette": [
+       0.5,
+       0.7
+      ]
+     }
+    },
+    {
+     "t_ms": 75,
+     "dialog": {
+      "opacity": 239,
+      "scale": [
+       1,
+       1
+      ],
+      "pivot": [
+       0,
+       0
+      ],
+      "position": [
+       0,
+       0
+      ],
+      "size": [
+       1280,
+       800
+      ]
+     },
+     "lightbox": {
+      "opacity": 255,
+      "scale": [
+       1,
+       1
+      ],
+      "pivot": [
+       0,
+       0
+      ],
+      "position": [
+       0,
+       0
+      ],
+      "size": [
+       1280,
+       800
+      ],
+      "vignette": [
+       0.5,
+       0.7
+      ]
+     }
+    },
+    {
+     "t_ms": 100,
+     "dialog": {
+      "opacity": 255,
+      "scale": [
+       1,
+       1
+      ],
+      "pivot": [
+       0,
+       0
+      ],
+      "position": [
+       0,
+       0
+      ],
+      "size": [
+       1280,
+       800
+      ]
+     },
+     "lightbox": {
+      "opacity": 255,
+      "scale": [
+       1,
+       1
+      ],
+      "pivot": [
+       0,
+       0
+      ],
+      "position": [
+       0,
+       0
+      ],
+      "size": [
+       1280,
+       800
+      ],
+      "vignette": [
+       0.5,
+       0.7
+      ]
+     }
+    }
+   ]
+  },
+  "modal-close": {
+   "trigger": "org.gnome.SessionManager.EndSessionDialog.Close",
+   "transitions": [
+    {
+     "actor": "dialog",
+     "property": "opacity",
+     "duration_ms": 100,
+     "delay_ms": 0,
+     "mode": "EASE_OUT_QUAD"
+    }
+   ],
+   "samples": [
+    {
+     "t_ms": 0,
+     "dialog": {
+      "opacity": 255,
+      "scale": [
+       1,
+       1
+      ],
+      "pivot": [
+       0,
+       0
+      ],
+      "position": [
+       0,
+       0
+      ],
+      "size": [
+       1280,
+       800
+      ]
+     },
+     "lightbox": {
+      "opacity": 255,
+      "scale": [
+       1,
+       1
+      ],
+      "pivot": [
+       0,
+       0
+      ],
+      "position": [
+       0,
+       0
+      ],
+      "size": [
+       1280,
+       800
+      ],
+      "vignette": [
+       0.5,
+       0.7
+      ]
+     }
+    },
+    {
+     "t_ms": 25,
+     "dialog": {
+      "opacity": 143,
+      "scale": [
+       1,
+       1
+      ],
+      "pivot": [
+       0,
+       0
+      ],
+      "position": [
+       0,
+       0
+      ],
+      "size": [
+       1280,
+       800
+      ]
+     },
+     "lightbox": {
+      "opacity": 255,
+      "scale": [
+       1,
+       1
+      ],
+      "pivot": [
+       0,
+       0
+      ],
+      "position": [
+       0,
+       0
+      ],
+      "size": [
+       1280,
+       800
+      ],
+      "vignette": [
+       0.5,
+       0.7
+      ]
+     }
+    },
+    {
+     "t_ms": 50,
+     "dialog": {
+      "opacity": 63,
+      "scale": [
+       1,
+       1
+      ],
+      "pivot": [
+       0,
+       0
+      ],
+      "position": [
+       0,
+       0
+      ],
+      "size": [
+       1280,
+       800
+      ]
+     },
+     "lightbox": {
+      "opacity": 255,
+      "scale": [
+       1,
+       1
+      ],
+      "pivot": [
+       0,
+       0
+      ],
+      "position": [
+       0,
+       0
+      ],
+      "size": [
+       1280,
+       800
+      ],
+      "vignette": [
+       0.5,
+       0.7
+      ]
+     }
+    },
+    {
+     "t_ms": 75,
+     "dialog": {
+      "opacity": 15,
+      "scale": [
+       1,
+       1
+      ],
+      "pivot": [
+       0,
+       0
+      ],
+      "position": [
+       0,
+       0
+      ],
+      "size": [
+       1280,
+       800
+      ]
+     },
+     "lightbox": {
+      "opacity": 255,
+      "scale": [
+       1,
+       1
+      ],
+      "pivot": [
+       0,
+       0
+      ],
+      "position": [
+       0,
+       0
+      ],
+      "size": [
+       1280,
+       800
+      ],
+      "vignette": [
+       0.5,
+       0.7
+      ]
+     }
+    },
+    {
+     "t_ms": 100,
+     "dialog": {
+      "opacity": 0,
+      "scale": [
+       1,
+       1
+      ],
+      "pivot": [
+       0,
+       0
+      ],
+      "position": [
+       0,
+       0
+      ],
+      "size": [
+       1280,
+       800
+      ]
+     },
+     "lightbox": {
+      "opacity": 255,
+      "scale": [
+       1,
+       1
+      ],
+      "pivot": [
+       0,
+       0
+      ],
+      "position": [
+       0,
+       0
+      ],
+      "size": [
+       1280,
+       800
+      ],
+      "vignette": [
+       0.5,
+       0.7
+      ]
+     }
+    }
+   ]
+  }
+ }
+}

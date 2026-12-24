@@ -62,7 +62,7 @@ pub fn notice(n: &Notification, center: &NotificationCenter, pictures: &Rc<Pictu
         actions: others.map(|a| (a.id.clone(), a.label.clone())).collect(),
         has_default: actions.iter().any(|a| a.id == "default"),
         reply: reply.map(|a| match a.label.as_str() {
-            "" => crate::words::tr("Reply"),
+            "" => "Reply".to_owned(),
             label => label.to_owned(),
         }),
         expanded: center.banner_opens_expanded(n.id),

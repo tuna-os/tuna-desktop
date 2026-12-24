@@ -1,9 +1,9 @@
 //! The toggles of quick settings, and icons of the top bar, that belong to the desktop rather than
-//! to a system service: airplane mode, the keyboard's backlight, window layouts, Caffeine, updates
-//! and printers. What each means is the GTK shell's own code.
+//! to a system service: airplane mode, the keyboard's backlight, window layouts, Caffeine, cloud
+//! drives, updates and printers. What each means is the GTK shell's own code.
 
 use std::cell::{Cell, RefCell};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::time::Duration;
 
@@ -12,14 +12,17 @@ use tuna_shell_control::gsettings::settings;
 use tuna_shell_host::apps;
 
 use crate::caffeine::{self, DbusInhibitor};
+use crate::cloud_state::{self, CloudState, Service};
 use crate::indicators::{Place, Status};
 use crate::kbd_backlight::{self, KeyboardState};
 use crate::layout_mode::{self, Layout};
+use crate::notify::NotifyUi;
 use crate::printers::{self, CupsClient, CupsError, Snapshot};
 use crate::rfkill::{self, RfkillState};
 use crate::services::{Ask, Props, set, watch};
 use crate::session::{Cmd, Quick, QuickMenu, QuickRow, QuickSlide, Slides};
 use crate::updates::{self, Source, Summary};
+use crate::words::{tr, trs};
 use crate::{store, strip_focus_mode, strip_position};
 
 /// How often printers are asked for while quick settings are open.
@@ -35,6 +38,12 @@ pub enum Extra {
     Caffeine(bool),
     /// For so many seconds; 0 is for as long as the user likes.
     CaffeineFor(u32),
+    /// Pauses the cloud drives, or resumes them.
+    CloudPause,
+    /// Their menu opens.
+    CloudRead,
+    /// Opens a drive.
+    CloudFolder(PathBuf),
     Store,
 }
 
@@ -53,6 +62,8 @@ pub struct Extras {
     layout: Option<gio::Settings>,
     strip: Option<gio::Settings>,
     caffeine: Option<Caffeine>,
+    cloud: Rc<CloudState>,
+    drives: Rc<RefCell<Service>>,
     updates: Option<Updates>,
     printers: Printers,
 }
@@ -85,8 +96,22 @@ fn stop(timer: &RefCell<Option<glib::SourceId>>) {
 }
 
 impl Extras {
-    /// `changed` runs whenever something here may differ.
-    pub fn start(changed: impl Fn() + 'static, notify: impl Fn(&str, &str) + 'static) -> Rc<Self> {
+    /// `changed` runs whenever something here may differ. `own` tells of the cloud drives.
+    pub fn start(
+        changed: impl Fn() + 'static,
+        notify: impl Fn(&str, &str) + 'static,
+        own: Rc<NotifyUi>,
+    ) -> Rc<Self> {
+        let changed: Rc<dyn Fn()> = Rc::new(changed);
+        let drives = Rc::new(RefCell::new(Service::default()));
+        let cloud = CloudState::new(own, {
+            let (changed, drives) = (changed.clone(), drives.clone());
+            move |service, _| {
+                if drives.replace(service.clone()) != *service {
+                    changed();
+                }
+            }
+        });
         let strip = settings("org.tuna.shell.strip");
         let has = |s: &gio::Settings| {
             [
@@ -110,7 +135,7 @@ impl Extras {
             monitors: RefCell::default(),
         });
         let extras = Rc::new(Self {
-            changed: Rc::new(changed),
+            changed,
             notify: Box::new(notify),
             bus: RefCell::default(),
             airplane: Cell::default(),
@@ -119,6 +144,8 @@ impl Extras {
             layout: layout_mode::settings(),
             strip: strip.filter(has),
             caffeine,
+            cloud,
+            drives,
             updates,
             printers: Printers::default(),
         });
@@ -129,6 +156,7 @@ impl Extras {
         extras.follow_daemons();
         extras.start_caffeine();
         extras.start_updates();
+        extras.cloud.attach();
         extras
     }
 
@@ -423,6 +451,9 @@ impl Extras {
                     false => self.caffeinated(),
                 }
             }
+            Extra::CloudPause => self.cloud.clicked(),
+            Extra::CloudRead => self.cloud.read_folders(),
+            Extra::CloudFolder(root) => cloud_state::open_folder(&root),
             Extra::Store => {
                 let Some(store) = store::store_app() else {
                     return eprintln!("runa-tuna: there is no app for updates");
@@ -457,7 +488,8 @@ impl Extras {
             })
         });
         let updates = self.updates.as_ref().and_then(|u| updates(u.waiting.get()));
-        [keyboard, airplane, layout, caffeine, updates]
+        let cloud = cloud(&self.drives.borrow());
+        [keyboard, airplane, layout, caffeine, cloud, updates]
             .into_iter()
             .flatten()
             .collect()
@@ -466,7 +498,11 @@ impl Extras {
     pub fn status(&self) -> Vec<Status> {
         let mut icons = Vec::new();
         if self.airplane.get().indicator_visible() {
-            icons.push(Status::new(Place::Airplane, rfkill::ICON, rfkill::TITLE));
+            icons.push(Status::new(
+                Place::Airplane,
+                rfkill::ICON,
+                tr(rfkill::TITLE),
+            ));
         }
         if let Some(c) = &self.caffeine {
             let on = c.core.borrow().is_on();
@@ -523,7 +559,7 @@ fn extra(e: Extra) -> Cmd {
 fn airplane(state: RfkillState) -> Option<Quick> {
     state.toggle_visible().then(|| Quick {
         key: "airplane",
-        title: rfkill::TITLE,
+        title: trs(rfkill::TITLE),
         subtitle: None,
         icon: rfkill::ICON.into(),
         on: state.toggle_checked(),
@@ -538,7 +574,7 @@ fn keyboard(state: KeyboardState, lit: i32) -> Option<Quick> {
     let current = kbd_backlight::level_for_brightness(brightness, levels);
     let row = |level: kbd_backlight::Level| QuickRow {
         icon: level.icon().into(),
-        label: level.label().into(),
+        label: tr(level.label()),
         checked: current == Some(level),
         cmd: Some(extra(Extra::Keyboard(kbd_backlight::brightness_for_level(
             level, levels,
@@ -552,18 +588,18 @@ fn keyboard(state: KeyboardState, lit: i32) -> Option<Quick> {
     let click = kbd_backlight::click_brightness(state.checked(), lit);
     Some(Quick {
         key: "keyboard-backlight",
-        title: kbd_backlight::TITLE,
+        title: trs(kbd_backlight::TITLE),
         subtitle: None,
         icon: kbd_backlight::ICON.into(),
         on: state.checked(),
         cmd: extra(Extra::Keyboard(click)),
         menu: Some(QuickMenu {
             icon: kbd_backlight::ICON.into(),
-            title: kbd_backlight::TITLE.into(),
+            title: tr(kbd_backlight::TITLE),
             rows: offered.map(row).collect(),
             slides: slides
                 .then(|| QuickSlide {
-                    label: kbd_backlight::SLIDER_NAME.into(),
+                    label: tr(kbd_backlight::SLIDER_NAME),
                     percent: f64::from(brightness),
                     what: Slides::Keyboard,
                 })
@@ -631,6 +667,35 @@ fn awake<I: caffeine::Inhibitor>(core: &caffeine::Core<I>, presets: &[i32], time
     }
 }
 
+fn cloud(service: &Service) -> Option<Quick> {
+    let view = service.view();
+    let pause = QuickRow {
+        label: service.pause_label().into(),
+        cmd: Some(extra(Extra::CloudPause)),
+        ..QuickRow::default()
+    };
+    let open = service.folders.iter().map(|folder| QuickRow {
+        label: cloud_state::open_label(folder),
+        cmd: Some(extra(Extra::CloudFolder(folder.root.clone()))),
+        ..QuickRow::default()
+    });
+    view.visible.then(|| Quick {
+        key: "cloud-drives",
+        title: cloud_state::TITLE,
+        subtitle: view.subtitle,
+        icon: cloud_state::ICON.into(),
+        on: view.checked,
+        cmd: extra(Extra::CloudPause),
+        menu: Some(QuickMenu {
+            icon: cloud_state::ICON.into(),
+            title: cloud_state::TITLE.into(),
+            rows: [pause].into_iter().chain(open).collect(),
+            opening: Some(extra(Extra::CloudRead)),
+            ..QuickMenu::default()
+        }),
+    })
+}
+
 fn updates(waiting: Summary) -> Option<Quick> {
     waiting.any().then(|| Quick {
         key: "updates",
@@ -666,7 +731,7 @@ fn printers_quick(known: Option<&Result<Snapshot, CupsError>>) -> Quick {
             title: "Printers".into(),
             rows: rows.collect(),
             empty: match known {
-                None => "Loading…",
+                None => trs("Loading…"),
                 Some(Ok(_)) => "No Printers",
                 Some(Err(e)) => e.title(),
             },
@@ -679,6 +744,43 @@ fn printers_quick(known: Option<&Result<Snapshot, CupsError>>) -> Quick {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cloud_drives_show_with_a_folder_and_a_status() {
+        let mut service = Service::default();
+        assert!(cloud(&service).is_none());
+        let folder = |name: &str| cloud_state::Folder {
+            name: name.into(),
+            root: format!("/home/me/{name}").into(),
+        };
+        service.folders = vec![folder("Work"), folder("Home")];
+        assert!(cloud(&service).is_none());
+        let status = |state: &str| {
+            Some(cloud_state::Status {
+                state: state.into(),
+                files: 3,
+            })
+        };
+        service.status = status("syncing");
+        let q = cloud(&service).unwrap();
+        assert_eq!((q.on, q.cmd), (true, extra(Extra::CloudPause)));
+        assert_eq!(q.subtitle.as_deref(), Some("Syncing 3 files"));
+        let menu = q.menu.unwrap();
+        assert_eq!(menu.opening, Some(extra(Extra::CloudRead)));
+        let labels = |menu: &QuickMenu| {
+            menu.rows
+                .iter()
+                .map(|r| r.label.clone())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(labels(&menu), ["Pause Syncing", "Open Work", "Open Home"]);
+        let home = Extra::CloudFolder("/home/me/Home".into());
+        assert_eq!(menu.rows[2].cmd, Some(extra(home)));
+        (service.status, service.pause_reason) = (status("paused"), "metered".into());
+        let q = cloud(&service).unwrap();
+        assert_eq!((q.on, q.subtitle.as_deref()), (false, Some("Metered")));
+        assert_eq!(labels(&q.menu.unwrap())[0], "Resume Syncing");
+    }
 
     #[test]
     fn airplane_mode_shows_only_where_it_makes_sense() {

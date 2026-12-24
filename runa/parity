@@ -37,6 +37,8 @@ CORNER = (SIZE[0] - 4, SIZE[1] - 4)
 CLOCK = (SIZE[0] // 2, 16)
 SYSTEM = (SIZE[0] - 30, 16)
 INPUT = (SIZE[0] - 65, 16)
+# Quick settings' Edit button. Here only the GTK shell has one for Settings before it.
+EDIT = {"gtk": (1021, 76), "runa": (972, 76)}
 # Apps for the grid, and how many of them are in a folder.
 MANY, FOLDER = 60, 5
 # The icon of a program in the tray, in the same place without the input source.
@@ -74,20 +76,37 @@ class SystemBus:
         daemon = subprocess.Popen(["dbus-daemon", "--session", "--nofork", "--print-address=1"],
                                   stdout=subprocess.PIPE, text=True)
         self.children.append(daemon)
+        self.notices = self.dir / "notices"
+        subprocess.run([python, str(ROOT / "scripts/lib/tuna-notice-stubs.py"), "prepare", str(self.notices)], check=True)
         (self.dir / "weather.json").write_text(json.dumps({
             "state": "forecast", "location": "Lisbon", "forecasts": [
                 {"in_minutes": 95 + 60 * n, "icon": "weather-clear-symbolic", "temp": 21.4 - n} for n in range(6)]}))
+        # A Flatpak installation, and a `flatpak` that knows what is in it.
+        self.flatpaks = self.dir / "flatpak/exports/share/applications"
+        self.flatpaks.mkdir(parents=True)
+        flatpak = self.dir / "bin/flatpak"
+        flatpak.parent.mkdir()
+        flatpak.write_text('#!/bin/sh\n[ "$1 $2" = "info --user" ]\n')
+        flatpak.chmod(0o755)
         self.env = {
+            "PATH": f"{flatpak.parent}:{os.environ['PATH']}",
             "DBUS_SYSTEM_BUS_ADDRESS": daemon.stdout.readline().strip(),
             "TUNA_STUB_SERVICES": "polkit",
+            "XDG_DATA_DIRS": f"{self.notices}/share:{self.dir}/flatpak/exports/share:{os.environ.get('XDG_DATA_DIRS') or '/usr/local/share:/usr/share'}",
+            "GVFS_MONITOR_DIR": str(self.notices / "monitors"),
             "TUNA_STUB_POLKIT_LOG": str(self.dir / "polkit"),
             "TUNA_POLKIT_HELPER": str(ROOT / "scripts/lib/tuna-polkit-helper-stub.py"),
             "TUNA_WEATHER_FIXTURE": str(self.dir / "weather.json"),
         }
         for stub, log in (("tuna-service-stubs.py", self.dir), ("tuna-wwan-location-stub.py", self.dir / "geoclue")):
-            self.children.append(subprocess.Popen(
-                [python, str(ROOT / "scripts/lib" / stub), str(log)], env=dict(os.environ, **self.env),
-                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL))
+            self.serve(python, stub, log)
+
+    def serve(self, python, stub, log, **more):
+        """Starts a stand-in, which goes with the bus at the latest."""
+        self.children.append(subprocess.Popen(
+            [python, str(ROOT / "scripts/lib" / stub), str(log)], env={**os.environ, **self.env, **more},
+            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL))
+        return self.children[-1]
 
     @contextlib.contextmanager
     def in_environment(self):
@@ -123,7 +142,8 @@ class SystemBus:
 
 
 class Capture:
-    def __init__(self, name, bins, out, python):
+    def __init__(self, name, bins, out, python, welcome=False):
+        self.welcome = welcome
         self.python = python
         self.name, self.bins, self.out = name, bins, out / name
         self.out.mkdir(parents=True, exist_ok=True)
@@ -134,7 +154,7 @@ class Capture:
             Session.attach(f"parity-{self.name}").stop()
         self.bus = SystemBus(self.python)
         with self.bus.in_environment():
-            self.session = Session.start(f"parity-{self.name}", SIZE, self.bins)
+            self.session = Session.start(f"parity-{self.name}", SIZE, self.bins, welcome=self.welcome)
         for schema, key, value in SETTINGS:
             self.run("gsettings", "set", schema, key, value)
         return self
@@ -193,6 +213,7 @@ class Capture:
         self.shot("03-quick-settings")
         self.key("Escape")
         time.sleep(0.5)
+        self.own_look()
         self.key("super")
         self.overview(True)
         self.shot("04-overview-empty")
@@ -268,6 +289,11 @@ class Capture:
         self.osds()
         self.input_sources()
         self.tools()
+        self.switchers()
+        self.dock()
+        self.own_notices()
+        self.clipboard()
+        self.store_pages()
         self.aids()
         self.questions()
         self.key("super+l")
@@ -279,6 +305,29 @@ class Capture:
         self.shot("23-lock", 1.6)
         self.key("o")
         self.shot("24-lock-question", 1)
+
+    def own_look(self):
+        """Week numbers, and quick settings in the user's own order with their editor."""
+        weeks = ("org.gnome.desktop.calendar", "show-weekdate")
+        self.run("gsettings", "set", *weeks, "true")
+        time.sleep(0.5)
+        self.click(CLOCK)
+        self.shot("50-week-numbers")
+        self.key("Escape")
+        self.run("gsettings", "reset", *weeks)
+        tiles = "org.tuna.shell.quick-settings"
+        self.run("gsettings", "set", tiles, "editable", "true")
+        self.run("gsettings", "set", tiles, "layout", "['scrolling', 'dark-style']")
+        self.run("gsettings", "set", tiles, "hidden", "['do-not-disturb', 'printers']")
+        time.sleep(0.5)
+        self.click(SYSTEM)
+        self.shot("51-own-quick-settings")
+        self.click(EDIT[self.name])
+        self.shot("52-quick-settings-editor")
+        self.key("Escape")
+        for key in ("editable", "layout", "hidden"):
+            self.run("gsettings", "reset", tiles, key)
+        time.sleep(0.5)
 
     def notify(self, app, title, body, actions="[]", hints="{}", icon="cog-wheel-symbolic"):
         self.run("gdbus", "call", "--session", "--dest", "org.freedesktop.Notifications",
@@ -479,6 +528,172 @@ time.sleep(60)
         self.run("gsettings", "reset", "org.tuna.shell.panel", "battery-gauge")
         time.sleep(1)
 
+    def hold(self, modifiers, key, *shots):
+        """Pictures of what is there while the modifiers are held; Escape closes it."""
+        self.run("xdotool", *(word for m in modifiers for word in ("keydown", m)), "key", key)
+        for state, settle in shots:
+            self.shot(state, settle)
+        self.run("xdotool", "key", "Escape", *(word for m in modifiers for word in ("keyup", m)))
+        time.sleep(0.8)
+
+    def switchers(self):
+        """Windows one by one, those of an app, and the parts of the shell."""
+        bindings = ("org.gnome.desktop.wm.keybindings", "switch-windows")
+        self.run("gsettings", "set", *bindings, "['<Super>F9']")
+        second = subprocess.Popen(
+            [self.python, str(ROOT / "scripts/lib/tuna-test-window.py"), *WINDOWS[0]],
+            env=dict(self.session.env, WAYLAND_DISPLAY=f"tuna-agent-parity-{self.name}"),
+            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        self.until("a second window of Alpha", lambda s: len(s["windows"]) == len(WINDOWS) + 1)
+        time.sleep(1)
+        self.hold(["Super_L"], "F9", ("55-window-switcher", 2))
+        self.hold(["Alt_L"], "grave", ("56-windows-of-an-app", 2))
+        self.hold(["Control_L", "Alt_L"], "Tab", ("57-parts", 2))
+        self.key("super")
+        self.overview(True)
+        time.sleep(0.6)
+        self.hold(["Control_L", "Alt_L"], "Tab", ("58-parts-in-the-overview", 2))
+        if self.session.state()["overview_open"]:
+            self.key("super")
+        self.overview(False)
+        second.kill()
+        second.wait()
+        self.until("no second window of Alpha", lambda s: len(s["windows"]) == len(WINDOWS))
+        self.run("gsettings", "reset", *bindings)
+
+    def dock(self):
+        """The dash as a dock: at three edges, over their whole length, and hidden by a window."""
+        schema = "org.tuna.shell.dock"
+
+        def put(**keys):
+            for key, value in keys.items():
+                self.run("gsettings", "set", schema, key.replace("_", "-"), value)
+
+        put(dock_fixed="true", enabled="true")
+        self.park()
+        self.shot("59-dock", 3)
+        put(dock_position="LEFT")
+        self.shot("60-dock-left", 2)
+        put(dock_position="RIGHT", extend_height="true")
+        self.shot("61-dock-extended", 2)
+        # Turned off in between: a dock of the GTK shell that changes all this while it shows is
+        # sometimes cut off, until something else moves it.
+        put(enabled="false", extend_height="false", dock_position="BOTTOM", dock_fixed="false")
+        time.sleep(1)
+        put(enabled="true")
+        self.shot("62-dock-floating", 2)
+        self.run("gsettings", "reset-recursively", schema)
+        time.sleep(1.5)
+
+    def own_notices(self):
+        """What the shell tells the user of by itself, and the user's font."""
+        env = dict(self.session.env, WAYLAND_DISPLAY=f"tuna-agent-parity-{self.name}",
+                   TUNA_TEST_REQUESTS=str(self.session.dir / "requests"), TUNA_TEST_APP_ID="org.tuna.Ready")
+        for key in ("XDG_ACTIVATION_TOKEN", "DESKTOP_STARTUP_ID"):
+            env.pop(key, None)
+        window = [self.python, str(ROOT / "scripts/lib/tuna-test-window.py")]
+        log = open(self.session.dir / "ready.log", "wb")
+        ready = subprocess.Popen([*window, "Long Task"], env=env, stdout=log, stderr=log)
+        self.until("a window", lambda s: s["focused_app_id"] == "org.tuna.Ready")
+        env.update(TUNA_TEST_REQUESTS="", TUNA_TEST_APP_ID="org.tuna.Front")
+        front = subprocess.Popen([*window, "Front"], env=env, stdout=log, stderr=log)
+        self.until("another window", lambda s: s["focused_app_id"] == "org.tuna.Front")
+        time.sleep(1)
+        requests = self.session.dir / "requests"
+        requests.with_suffix(".new").write_text('{"generation": 1, "request": "present"}')
+        requests.with_suffix(".new").rename(requests)
+        self.shot("80-window-ready", 1.5)
+        for program in (ready, front):
+            program.terminate()
+            program.wait()
+        time.sleep(1)
+
+        network = self.bus.serve(self.python, "tuna-service-stubs.py", self.bus.dir,
+                                 TUNA_STUB_SERVICES="nm", TUNA_STUB_CONNECTIVITY="2")
+        self.shot("81-sign-in", 3)
+        network.kill()
+        network.wait()
+        time.sleep(1.5)
+
+        self.run("gsettings", "set", "org.gnome.desktop.media-handling", "autorun-never", "false")
+        self.drive("Plug", "Proof Stick", "false")
+        self.shot("82-drive", 2)
+        self.drive("Unplug")
+        time.sleep(1.5)
+
+        font = ("org.gnome.desktop.interface", "font-name")
+        self.run("gsettings", "set", *font, "DejaVu Sans 14")
+        time.sleep(1)
+        self.click(CLOCK)
+        self.shot("84-font", 1.5)
+        self.key("Escape")
+        self.run("gsettings", "set", *font, "Adwaita Sans 11")
+        time.sleep(1)
+
+    def clipboard(self):
+        """The clipboard and what was copied before, a secret among it."""
+        schema = "org.tuna.shell.clipboard"
+        self.run("gsettings", "set", schema, "enabled", "true")
+        time.sleep(0.5)
+        requests = self.session.dir / "copies"
+        log = open(self.session.dir / "copies.log", "wb")
+        client = subprocess.Popen(
+            [self.python, str(ROOT / "scripts/lib/tuna-clipboard-client.py"), str(requests)],
+            env=dict(self.session.env, WAYLAND_DISPLAY=f"tuna-agent-parity-{self.name}"), stdout=log, stderr=log)
+        self.until("a window to copy from", lambda s: s["focused_app_id"] == "tuna-clipboard-client")
+        copies = (("The first copy", False), ("https://tunaos.org", False), ("hunter2", True), ("The last copy", False))
+        for n, (text, concealed) in enumerate(copies, 1):
+            requests.with_suffix(".new").write_text(
+                json.dumps({"generation": n, "copy": text, "concealed": concealed}))
+            requests.with_suffix(".new").rename(requests)
+            time.sleep(1)
+        self.key("super+shift+v")
+        self.shot("90-clipboard", 2)
+        self.key("Escape")
+        client.terminate()
+        client.wait()
+        self.run("gsettings", "reset", schema, "enabled")
+        time.sleep(1)
+
+    def store_pages(self):
+        """A Flatpak app's menu, and the question before it is uninstalled."""
+        app = self.bus.flatpaks / "org.tuna.Draw.desktop"
+        app.write_text("[Desktop Entry]\nName=Draw\nType=Application\nExec=/bin/true\n"
+                       "Icon=application-x-executable\n")
+        store = self.session.dir / "home/.local/share/applications/org.tuna.Store.desktop"
+        store.write_text("[Desktop Entry]\nName=Store\nType=Application\nExec=/bin/true\n")
+        menu, shell = "org.tuna.shell.app-menu", ("org.gnome.shell", "favorite-apps")
+        self.run("gsettings", "set", menu, "flatpak-store-pages", "true")
+        self.run("gsettings", "set", menu, "store-app-id", "org.tuna.Store")
+        self.run("gsettings", "set", *shell, "['org.tuna.Draw.desktop']")
+        time.sleep(3)
+        self.key("super")
+        self.overview(True)
+        time.sleep(1)
+        x, y, _, h = self.layer("tuna-shell-dash")
+        self.run("xdotool", "mousemove", str(x + 48), str(y + h // 2), "click", "3")
+        # Uninstall is the last row, close above the dash.
+        time.sleep(1)
+        self.run("xdotool", "mousemove", str(x - 17), str(y + h // 2 - 70))
+        self.shot("91-store-pages")
+        self.run("xdotool", "click", "1")
+        self.park()
+        self.shot("92-uninstall", 1.5)
+        # The first one is the overview's.
+        self.key("Escape")
+        self.overview(False)
+        self.key("Escape")
+        time.sleep(0.6)
+        app.unlink()
+        store.unlink()
+        self.run("gsettings", "reset-recursively", menu)
+        self.run("gsettings", "set", *next(s for s in SETTINGS if s[:2] == shell))
+        time.sleep(1)
+
+    def drive(self, method, *args):
+        self.run("gdbus", "call", "--session", "--dest", "org.tuna.ProofVolumes", "--object-path",
+                 "/org/gtk/Private/RemoteVolumeMonitor", "--method", f"org.tuna.ProofVolumes.{method}", *args)
+
     @staticmethod
     def field(state):
         """Where the window with a text field is."""
@@ -528,8 +743,7 @@ time.sleep(60)
         self.shot("35-app-grid-page")
         self.run("xdotool", "mousemove", "640", "400", "click", "5")
         time.sleep(1)
-        # After the last of the apps by name: the first one in the third row.
-        self.click((202, 560))
+        self.click(self.folder())
         self.shot("37-folder")
         self.escape_inside("a folder")
         self.key("Escape")
@@ -551,6 +765,22 @@ time.sleep(60)
         for file in apps.glob("proof-*.desktop"):
             file.unlink()
         time.sleep(1)
+
+    def folder(self):
+        """Where the folder is. It is after the apps, whose number differs between computers, and the
+        only one with a background."""
+        self.park()
+        self.shot("grid", 0.5)
+        file = self.out / "grid.png"
+        with Image.open(file) as picture:
+            picture = picture.convert("L")
+            for x, y in ((202 + 125 * column, 310 + 125 * row) for row in range(3) for column in range(8)):
+                if abs(picture.getpixel((x - 48, y)) - picture.getpixel((60, y))) > 8:
+                    break
+            else:
+                raise SystemExit(f"parity: {self.name}: there is no folder in the grid")
+        file.unlink()
+        return x, y
 
     def questions(self):
         """What other programs ask."""
@@ -621,6 +851,7 @@ def main():
     parser.add_argument("runa", type=Path)
     parser.add_argument("--out", type=Path, default=RUNA / "target/parity")
     parser.add_argument("--check", action="store_true")
+    parser.add_argument("--welcome", action="store_true", help=argparse.SUPPRESS)
     parser.add_argument("--score-only", action="store_true", help="reuse the screenshots in --out")
     args = parser.parse_args()
     out = args.out.resolve()
@@ -640,8 +871,11 @@ def main():
 
     def capture(name, directory):
         try:
-            with Capture(name, directory, out, python) as c:
-                c.states()
+            with Capture(name, directory, out, python, welcome=args.welcome) as c:
+                if args.welcome:
+                    c.shot("83-welcome", 3)
+                else:
+                    c.states()
             failures.extend(c.failures)
         except Exception as error:  # reported below: the other side goes on
             failures.append(f"{name}: {error}")
@@ -653,6 +887,17 @@ def main():
             side.start()
         for side in sides:
             side.join()
+
+    if args.welcome:
+        for failure in failures:
+            print(f"parity: {failure}", file=sys.stderr)
+        return bool(failures)
+    if not args.score_only:
+        # The welcome isn't for root. This is another user for the programs in there.
+        other = [] if os.getuid() else ["unshare", "--user", "--map-user=1000", "--map-group=1000", "--"]
+        again = [sys.executable, __file__, str(args.gtk), str(args.runa), "--out", str(out), "--welcome"]
+        if subprocess.run([*other, *again], check=False).returncode:
+            failures.append("there are no pictures of the welcome")
 
     names, limits = [], []
     for name, state, crops, most in elements():

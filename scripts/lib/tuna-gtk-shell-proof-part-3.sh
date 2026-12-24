@@ -8,10 +8,17 @@
 # org.gnome.Shell for gnome-settings-daemon: a caller outside GNOME's
 # allowlist is refused; the media-keys daemon's grab takes the key away
 # from apps, fires AcceleratorActivated, and its ShowOSD shows the OSD.
-if gdbus call --session --dest org.gnome.Shell --object-path /org/gnome/Shell \
-    --method org.gnome.Shell.GrabAccelerator "<Super>F9" 1 0 >/dev/null 2>&1; then
-    fail G-ACCEL "a caller outside the allowlist grabbed an accelerator"
-fi
+accel_refused() { # accel_refused METHOD ARG...: an unlisted call gets AccessDenied
+    accel_method="$1"
+    shift
+    reply="$(gdbus call --session --dest org.gnome.Shell --object-path /org/gnome/Shell \
+        --method "org.gnome.Shell.$accel_method" "$@" 2>&1)" &&
+        fail G-ACCEL "a caller outside the allowlist was let into $accel_method: $reply"
+    case "$reply" in *AccessDenied*) ;; *) fail G-ACCEL "unexpected $accel_method denial: $reply" ;; esac
+}
+accel_refused GrabAccelerator "<Super>F9" 1 0
+accel_refused ShowOSD "{'label': <'unlisted'>}"
+accel_refused ShowApplications
 ACCEL_MARKER="$ARTIFACTS/accel-marker"
 rm -f "$ACCEL_MARKER"
 "$PY" "$ROOT/scripts/lib/tuna-accel-probe.py" "$ACCEL_MARKER" >"$ARTIFACTS/accel.log" 2>&1 &
@@ -965,9 +972,199 @@ fkey_tap Super_L ffc6 || fail G-WM-REBIND "Super+F9 tap failed"
 cstate ".focused_rect[2] == $WIDTH" "rebound" || fail G-WM-REBIND "Super+F9 did not maximize"
 xdotool key super+Down
 cstate ".focused_rect[2] != $WIDTH" "restored" || fail G-WM-REBIND "Super+Down did not restore"
+# Disabled (GNOME Settings' Backspace writes the empty list): no chord
+# maximizes, neither GNOME's default nor the one just unbound.
+rebind_mark="$(log_mark)"
+tuna_gsettings_set org.gnome.desktop.wm.keybindings maximize "[]"
+log_wait "$rebind_mark" 'tuna-shell-gtk: keybindings: .* maximize on \[\]' 10 ||
+    fail G-WM-REBIND "the shell did not drop maximize's grab when it was disabled"
+sleep 0.5
+xdotool key super+Up
+sleep 1.5
+cstate ".focused_rect[2] != $WIDTH" "Super+Up disabled" 3 ||
+    fail G-WM-REBIND "Super+Up still maximized with maximize disabled"
+fkey_tap Super_L ffc6 || fail G-WM-REBIND "Super+F9 tap failed"
+sleep 1.5
+cstate ".focused_rect[2] != $WIDTH" "Super+F9 disabled" 3 ||
+    fail G-WM-REBIND "Super+F9 still maximized with maximize disabled"
+# Reset: GNOME's default works again.
+rebind_mark="$(log_mark)"
 tuna_gsettings_reset org.gnome.desktop.wm.keybindings maximize
+log_wait "$rebind_mark" 'tuna-shell-gtk: keybindings: .* maximize on \["<Super>Up"\]' 10 ||
+    fail G-WM-REBIND "the shell did not grab Super+Up again after maximize was reset"
+sleep 0.5
+xdotool key super+Up
+cstate ".focused_rect[2] == $WIDTH" "maximized after reset" ||
+    fail G-WM-REBIND "Super+Up did not maximize after maximize was reset"
+xdotool key super+Down
+cstate ".focused_rect[2] != $WIDTH" "restored after reset" ||
+    fail G-WM-REBIND "Super+Down did not restore after maximize was reset"
 sleep 1
-pass G-WM-REBIND "GNOME's maximize key rebinds: the old chord stops and the new one maximizes"
+pass G-WM-REBIND "GNOME's maximize key rebinds (the old chord stops, the new one maximizes), disabled no chord maximizes, and reset Super+Up does again"
+
+# G-WM-KEYS-NUMBERED: keys GNOME ships unbound, on chords nothing grabs:
+# Super+F3 switch-to-workspace-2, Super+F4 move-to-workspace-2, Super+F5
+# toggle-above, Super+F6 toggle-on-all-workspaces.
+numbered_tap() { fkey_tap Super_L "$1" || fail G-WM-KEYS-NUMBERED "the $2 tap failed"; }
+# What the four keys change; the gate ends with it as it began.
+numbered_state() {
+    jq -c '[.active_workspace, .workspaces, .focused, .above, .stacking,
+        [.windows[] | [.id, .workspace, .on_all_workspaces, .rect]]]' "$CSTATE"
+}
+# Workspace 2 is there to go to: dynamic workspaces keep an empty one last.
+numbered_second() {
+    cstate ".active_workspace == $numbered_home and .workspaces[0] == $numbered_home and (.workspaces | length) >= 2" "workspace 2 exists" ||
+        fail G-WM-KEYS-NUMBERED "not on the first of at least two workspaces $1"
+    numbered_two="$(jq -r '.workspaces[1]' "$CSTATE")"
+}
+numbered_home="$(jq -r '.active_workspace' "$CSTATE")"
+numbered_window="$(jq -r '.focused' "$CSTATE")"
+numbered_second "before the test"
+# Another window keeps the first workspace occupied while this one is away.
+cstate "any(.windows[]; .id != $numbered_window and .workspace == $numbered_home) and any(.windows[]; .id == $numbered_window and .on_all_workspaces == false) and (any(.above[]; . == $numbered_window) | not)" "ordinary focused window" ||
+    fail G-WM-KEYS-NUMBERED "the focused window is alone, above or on all workspaces before the test"
+numbered_before="$(numbered_state)"
+for numbered_key in ffc0 ffc1 ffc2 ffc3; do numbered_tap "$numbered_key" "unbound chord $numbered_key"; done
+sleep 1.5
+[ "$(numbered_state)" = "$numbered_before" ] ||
+    fail G-WM-KEYS-NUMBERED "Super+F3..F6 acted before they were bound: $numbered_before became $(numbered_state)"
+# Four more grabs: the shell has all of the keys, not just the first.
+numbered_grabs="$(grep -o 'tuna-shell-gtk: keybindings: [0-9]* grabs' "$LOG" | tail -1 | tr -dc '0-9')"
+numbered_mark="$(log_mark)"
+tuna_gsettings_set org.gnome.desktop.wm.keybindings switch-to-workspace-2 "['<Super>F3']"
+tuna_gsettings_set org.gnome.desktop.wm.keybindings move-to-workspace-2 "['<Super>F4']"
+tuna_gsettings_set org.gnome.desktop.wm.keybindings toggle-above "['<Super>F5']"
+tuna_gsettings_set org.gnome.desktop.wm.keybindings toggle-on-all-workspaces "['<Super>F6']"
+log_wait "$numbered_mark" "tuna-shell-gtk: keybindings: $((numbered_grabs + 4)) grabs" 10 ||
+    fail G-WM-KEYS-NUMBERED "the shell did not grab the four keys once they were bound"
+sleep 1
+numbered_tap ffc0 "switch-to-workspace-2"
+cstate ".active_workspace == $numbered_two and .workspaces[1] == $numbered_two and any(.windows[]; .id == $numbered_window and .workspace == $numbered_home)" "workspace 2" ||
+    fail G-WM-KEYS-NUMBERED "Super+F3 (switch-to-workspace-2) did not switch to workspace 2 alone"
+xdotool key super+Home
+cstate ".active_workspace == $numbered_home and .focused == $numbered_window" "back from workspace 2" ||
+    fail G-WM-KEYS-NUMBERED "Super+Home did not return from workspace 2"
+numbered_second "before move-to-workspace-2"
+numbered_tap ffc1 "move-to-workspace-2"
+cstate ".active_workspace == $numbered_two and .workspaces[1] == $numbered_two and .focused == $numbered_window and [.windows[] | select(.workspace == $numbered_two) | .id] == [$numbered_window]" "window on workspace 2" ||
+    fail G-WM-KEYS-NUMBERED "Super+F4 (move-to-workspace-2) did not move the focused window to workspace 2 and follow it"
+xdotool key super+shift+Home
+cstate ".active_workspace == $numbered_home and .focused == $numbered_window and any(.windows[]; .id == $numbered_window and .workspace == $numbered_home)" "window back" ||
+    fail G-WM-KEYS-NUMBERED "Super+Shift+Home did not bring the window back"
+numbered_tap ffc2 "toggle-above"
+cstate "any(.above[]; . == $numbered_window)" "above" ||
+    fail G-WM-KEYS-NUMBERED "Super+F5 (toggle-above) did not keep the window above"
+numbered_tap ffc2 "toggle-above"
+cstate "any(.above[]; . == $numbered_window) | not" "no longer above" ||
+    fail G-WM-KEYS-NUMBERED "Super+F5 again left the window above"
+numbered_second "before toggle-on-all-workspaces"
+numbered_tap ffc3 "toggle-on-all-workspaces"
+cstate "any(.windows[]; .id == $numbered_window and .on_all_workspaces)" "on all workspaces" ||
+    fail G-WM-KEYS-NUMBERED "Super+F6 (toggle-on-all-workspaces) did not put the window on all workspaces"
+numbered_tap ffc0 "switch-to-workspace-2"
+cstate ".active_workspace == $numbered_two and [.windows[] | select(.workspace == $numbered_two) | .id] == [$numbered_window]" "window on both workspaces" ||
+    fail G-WM-KEYS-NUMBERED "the window on all workspaces, and it alone, is not on workspace 2"
+xdotool key super+Home
+cstate ".active_workspace == $numbered_home and .focused == $numbered_window" "back with the window" ||
+    fail G-WM-KEYS-NUMBERED "Super+Home did not return with the window on all workspaces"
+numbered_tap ffc3 "toggle-on-all-workspaces"
+cstate "any(.windows[]; .id == $numbered_window and .on_all_workspaces == false)" "on one workspace" ||
+    fail G-WM-KEYS-NUMBERED "Super+F6 again left the window on all workspaces"
+numbered_second "after toggle-on-all-workspaces"
+numbered_tap ffc0 "switch-to-workspace-2"
+cstate ".active_workspace == $numbered_two and any(.windows[]; .id == $numbered_window and .workspace == $numbered_home) and (any(.windows[]; .workspace == $numbered_two) | not)" "window left behind" ||
+    fail G-WM-KEYS-NUMBERED "the window still follows to workspace 2 after the second Super+F6"
+xdotool key super+Home
+cstate ".active_workspace == $numbered_home and .focused == $numbered_window" "home" ||
+    fail G-WM-KEYS-NUMBERED "Super+Home did not return at the end"
+numbered_mark="$(log_mark)"
+for numbered_key in switch-to-workspace-2 move-to-workspace-2 toggle-above toggle-on-all-workspaces; do
+    tuna_gsettings_reset org.gnome.desktop.wm.keybindings "$numbered_key"
+done
+log_wait "$numbered_mark" "tuna-shell-gtk: keybindings: $numbered_grabs grabs" 10 ||
+    fail G-WM-KEYS-NUMBERED "the shell did not drop the four keys once they were reset"
+sleep 1
+for numbered_key in ffc0 ffc1 ffc2 ffc3; do numbered_tap "$numbered_key" "reset chord $numbered_key"; done
+sleep 1.5
+[ "$(numbered_state)" = "$numbered_before" ] ||
+    fail G-WM-KEYS-NUMBERED "after the reset Super+F3..F6 still act, or the windows are not as they were: $numbered_before became $(numbered_state)"
+pass G-WM-KEYS-NUMBERED "bound by the user, switch-to-workspace-2, move-to-workspace-2, toggle-above and toggle-on-all-workspaces act on real keys and undo on a second press; unbound and reset, their chords do nothing"
+
+# G-WM-KEYS-NUMBERED-ALL: the other numbers, 3 to 12, on 12 fixed workspaces.
+# Super+F3 (switch-to-workspace-N) and Super+F4 (move-to-workspace-N), which
+# G-WM-KEYS-NUMBERED just showed nothing else grabs, are rebound for each N.
+all_tap() { fkey_tap Super_L "$1" || fail G-WM-KEYS-NUMBERED-ALL "the $2 tap failed"; }
+all_unbind() {
+    tuna_gsettings_reset org.gnome.desktop.wm.keybindings "switch-to-workspace-$1"
+    tuna_gsettings_reset org.gnome.desktop.wm.keybindings "move-to-workspace-$1"
+}
+# Where every window but $1 (0: every window) is, and the workspaces.
+all_places() {
+    jq -c --argjson but "$1" '[.workspaces, ([.windows[] | select(.id != $but) | [.id, .workspace, .on_all_workspaces]] | sort)]' "$CSTATE"
+}
+# A press that did nothing leaves the window focused on the first workspace.
+all_home=".active_workspace == $numbered_home and .workspaces[0] == $numbered_home and .focused == $numbered_window and any(.windows[]; .id == $numbered_window and .workspace == $numbered_home)"
+cstate "$all_home" "home before the numbers" ||
+    fail G-WM-KEYS-NUMBERED-ALL "the window is not focused on the first workspace before the test"
+all_before="$(numbered_state)"
+tuna_gsettings_set org.gnome.desktop.wm.preferences num-workspaces 12
+tuna_gsettings_set org.gnome.mutter dynamic-workspaces false
+cstate "(.multitasking.dynamic_workspaces | not) and (.workspaces | length) == 12 and $all_home" "12 fixed workspaces" ||
+    fail G-WM-KEYS-NUMBERED-ALL "num-workspaces 12 did not keep 12 fixed workspaces with the window on the first"
+all_windows="$(all_places 0)"
+all_others="$(all_places "$numbered_window")"
+all_n=3
+while [ "$all_n" -le 12 ]; do
+    all_mark="$(log_mark)"
+    [ "$all_n" = 3 ] || all_unbind $((all_n - 1))
+    tuna_gsettings_set org.gnome.desktop.wm.keybindings "switch-to-workspace-$all_n" "['<Super>F3']"
+    tuna_gsettings_set org.gnome.desktop.wm.keybindings "move-to-workspace-$all_n" "['<Super>F4']"
+    # Only with both new keys bound are there two grabs more again.
+    log_wait "$all_mark" "tuna-shell-gtk: keybindings: $((numbered_grabs + 2)) grabs" 10 ||
+        fail G-WM-KEYS-NUMBERED-ALL "the shell did not grab the two keys of workspace $all_n"
+    sleep 0.5
+    all_tap ffc0 "switch-to-workspace-$all_n"
+    cstate ".active_workspace == .workspaces[$((all_n - 1))]" "workspace $all_n" ||
+        fail G-WM-KEYS-NUMBERED-ALL "Super+F3 (switch-to-workspace-$all_n) did not switch to workspace $all_n"
+    [ "$(all_places 0)" = "$all_windows" ] ||
+        fail G-WM-KEYS-NUMBERED-ALL "switch-to-workspace-$all_n moved more than the active workspace: $all_windows became $(all_places 0)"
+    xdotool key super+Home
+    cstate "$all_home" "back from workspace $all_n" ||
+        fail G-WM-KEYS-NUMBERED-ALL "Super+Home did not return from workspace $all_n"
+    all_tap ffc1 "move-to-workspace-$all_n"
+    cstate ".workspaces[$((all_n - 1))] as \$to | .active_workspace == \$to and .focused == $numbered_window and any(.windows[]; .id == $numbered_window and .workspace == \$to)" "window on workspace $all_n" ||
+        fail G-WM-KEYS-NUMBERED-ALL "Super+F4 (move-to-workspace-$all_n) did not move the focused window to workspace $all_n and follow it"
+    [ "$(all_places "$numbered_window")" = "$all_others" ] ||
+        fail G-WM-KEYS-NUMBERED-ALL "move-to-workspace-$all_n moved more than the focused window: $all_others became $(all_places "$numbered_window")"
+    xdotool key super+shift+Home
+    cstate "$all_home" "window back from workspace $all_n" ||
+        fail G-WM-KEYS-NUMBERED-ALL "Super+Shift+Home did not bring the window back from workspace $all_n"
+    all_n=$((all_n + 1))
+done
+# Negative control: with 4 workspaces there is no 12th to go to. The chords
+# are still bound to it.
+tuna_gsettings_set org.gnome.desktop.wm.preferences num-workspaces 4
+cstate "(.workspaces | length) == 4 and $all_home" "4 fixed workspaces" ||
+    fail G-WM-KEYS-NUMBERED-ALL "num-workspaces 4 did not keep 4 fixed workspaces"
+sleep 1
+all_four="$(numbered_state)"
+all_tap ffc0 "switch-to-workspace-12 of 4"
+all_tap ffc1 "move-to-workspace-12 of 4"
+sleep 1.5
+[ "$(numbered_state)" = "$all_four" ] ||
+    fail G-WM-KEYS-NUMBERED-ALL "with 4 workspaces the keys for workspace 12 still act: $all_four became $(numbered_state)"
+all_mark="$(log_mark)"
+all_unbind 12
+log_wait "$all_mark" "tuna-shell-gtk: keybindings: $numbered_grabs grabs" 10 ||
+    fail G-WM-KEYS-NUMBERED-ALL "the shell did not drop the two keys once they were reset"
+tuna_gsettings_reset org.gnome.mutter dynamic-workspaces
+tuna_gsettings_reset org.gnome.desktop.wm.preferences num-workspaces
+cstate ".multitasking.dynamic_workspaces and (.workspaces | length) == $(echo "$all_before" | jq '.[1] | length') and $all_home" "dynamic workspaces again" ||
+    fail G-WM-KEYS-NUMBERED-ALL "resetting the workspace settings did not bring the dynamic workspaces back"
+sleep 1
+[ "$(numbered_state)" = "$all_before" ] ||
+    fail G-WM-KEYS-NUMBERED-ALL "the windows or workspaces are not as they were: $all_before became $(numbered_state)"
+pass G-WM-KEYS-NUMBERED-ALL "bound by the user, switch-to-workspace-3 to -12 go to their workspace and nothing else moves, move-to-workspace-3 to -12 take the focused window there and follow it; with 4 workspaces the keys for the 12th do nothing"
 
 # GNOME's size-change transition (#496, windowManager.js
 # _sizeChangeWindow): the window stays on its old frame until the client
@@ -1167,6 +1364,65 @@ cstate ".focused == $fp_id" "sloppy desktop" 2 ||
     fail G-FOCUS-SLOPPY "sloppy focus dropped focus over the desktop"
 pass G-FOCUS-SLOPPY "sloppy focus follows the pointer into a window without raising it and keeps it over the desktop"
 
+# G-FOCUS-STICKY: a window activated by a key keeps focus although the pointer
+# rests on another, until the pointer has travelled 50 px (Mutter's
+# STICKY_FOCUS_UNSTICK_DISTANCE). Every move stays on one 20 px stroke of the
+# lower window, so a small exposed area is enough.
+fp_policy '.focus_mode == "sloppy" and (.auto_raise | not)' "sloppy, no auto-raise" G-FOCUS-STICKY "the policy is not sloppy without auto-raise"
+fp_upper="$(jq -r '.stacking[-1]' "$CSTATE")"
+read -r fp_x fp_y <<EOF
+$("$PY" "$FOCUS_POINTS" "$CSTATE" visible "$fp_upper")
+EOF
+[ -n "$fp_y" ] || fail G-FOCUS-STICKY "the top window has no visible point"
+xdotool mousemove --window "$WID" "$fp_x" "$fp_y"
+cstate ".focused == $fp_upper" "sticky top focused" || fail G-FOCUS-STICKY "sloppy focus did not return to the top window"
+read -r fp_id fp_x fp_y <<EOF
+$(fp_beneath)
+EOF
+[ -n "$fp_y" ] || fail G-FOCUS-STICKY "no lower window to enter"
+read -r fp_x fp_y fp_dx fp_dy <<EOF
+$("$PY" "$FOCUS_POINTS" "$CSTATE" stroke "$fp_id" 20)
+EOF
+[ -n "$fp_dy" ] || fail G-FOCUS-STICKY "no room for a 20 px stroke inside the lower window $fp_id"
+# fp_stroke PX...: the pointer to each offset along the stroke in turn.
+fp_stroke() {
+    for fp_at in "$@"; do
+        xdotool mousemove --window "$WID" $((fp_x + fp_dx * fp_at)) $((fp_y + fp_dy * fp_at))
+        sleep 0.1
+    done
+}
+# fp_resting PX: the pointer is at that offset, the lower window under it.
+fp_resting() {
+    cstate ".pointer_position | (.[0] - $((fp_x + fp_dx * $1)) | . < 1 and . > -1) and (.[1] - $((fp_y + fp_dy * $1)) | . < 1 and . > -1)" "pointer at $1 px" 5 &&
+        [ "$("$PY" "$FOCUS_POINTS" "$CSTATE" at $((fp_x + fp_dx * $1)) $((fp_y + fp_dy * $1)))" = "$fp_id" ]
+}
+fp_stroke 0
+cstate ".focused == $fp_id and .stacking[-1] == $fp_upper" "sticky enter" ||
+    fail G-FOCUS-STICKY "sloppy focus did not focus the lower window where it is"
+sleep 0.5
+xdotool key alt+Tab
+cstate ".focused == $fp_upper" "sticky activation" || fail G-FOCUS-STICKY "Alt+Tab did not activate the other focus window"
+sleep 1
+fp_resting 0 || fail G-FOCUS-STICKY "the pointer no longer rests on the lower window after Alt+Tab"
+cstate ".focused == $fp_upper" "sticky at rest" 2 ||
+    fail G-FOCUS-STICKY "the window under the resting pointer took focus back from the activated one"
+fp_stroke 4 8 12 16 20
+sleep 1
+fp_resting 20 || fail G-FOCUS-STICKY "the pointer did not move 20 px inside the lower window"
+cstate ".focused == $fp_upper" "sticky after 20 px" 2 ||
+    fail G-FOCUS-STICKY "20 px of motion already took focus from the activated window"
+# Back, forth and back: 80 px in all.
+fp_stroke 16 12 8 4 0 4 8 12 16 20 16 12 8 4 0
+cstate ".focused == $fp_id" "unstuck" ||
+    fail G-FOCUS-STICKY "after 80 px of motion the window under the pointer still had no focus"
+sleep 1
+cstate ".focused == $fp_id and .stacking[-1] == $fp_upper" "unstuck, not raised" 2 ||
+    fail G-FOCUS-STICKY "the window that took focus back was raised or lost it"
+fp_desktop G-FOCUS-STICKY
+sleep 1
+cstate ".focused == $fp_id" "sticky desktop" 2 || fail G-FOCUS-STICKY "sloppy focus dropped focus over the desktop"
+pass G-FOCUS-STICKY "a window activated by Alt+Tab keeps focus while the pointer moves 20 px on another, which takes focus without being raised after 80 px"
+
 # Back onto the top window (focus without raise), so the lower one can be
 # entered again for auto-raise.
 fp_top="$(jq -r '.stacking[-1]' "$CSTATE")"
@@ -1301,9 +1557,10 @@ if command -v ibus-daemon >/dev/null 2>&1 &&
     for _ in $(seq 1 30); do grep -q ready "$ARTIFACTS/ibus-engine.log" && break; sleep 0.5; done
     grep -q ready "$ARTIFACTS/ibus-engine.log" || fail G-IME "the test engine did not register with IBus"
     IME_OUT="$ARTIFACTS/ime.txt"
-    rm -f "$IME_OUT"
+    IME_PASSWORD_OUT="$ARTIFACTS/ime-password.txt"
+    rm -f "$IME_OUT" "$IME_PASSWORD_OUT"
     focused_before="$(grep -c 'tuna-ibus-bridge: text field focused' "$LOG" || true)"
-    WAYLAND_DISPLAY="$SOCKET_NAME" "$PY" "$ROOT/scripts/lib/tuna-ime-window.py" "$IME_OUT" \
+    WAYLAND_DISPLAY="$SOCKET_NAME" "$PY" "$ROOT/scripts/lib/tuna-ime-window.py" "$IME_OUT" "$IME_PASSWORD_OUT" \
         >"$ARTIFACTS/ime-window.log" 2>&1 &
     IME_WINDOW="$!"
     IME_PIDS="$IME_PIDS $IME_WINDOW"
@@ -1509,6 +1766,29 @@ if command -v ibus-daemon >/dev/null 2>&1 &&
         print (!bare && (mx0-mn0)>100 && mx0>150) ? "yes" : "no" }')"
     [ "$hl" = yes ] ||
         fail G-IME-CANDIDATES "the first candidate is not highlighted (pixel $r0 $g0 $b0)"
+    # GNOME 51.2's rows (gnome-reference-capture run 51494957184) are 35px
+    # high and 35px apart: 6px of padding above and below a 23px label. The
+    # label's height is the CJK fallback font's, so hold the rows to the
+    # padding plus this runner's own label height, within 1px of rounding.
+    row1="$(grep -oE 'ibus candidate 1 尼 at -?[0-9]+ -?[0-9]+ [0-9]+ [0-9]+' "$LOG" | tail -1 | sed 's/.* at //')"
+    label_height="$(jq -r '[.[] | select(.name == "你" and .showing and ((.bounds[3] // 0) > 0))][0].bounds[3] // empty' \
+        "$ARTIFACTS/a11y-ime-candidates.json")"
+    { [ -n "$row1" ] && [ -n "$label_height" ]; } ||
+        fail G-IME-CANDIDATES "no second row ($row1) or candidate label height ($label_height) to measure"
+    read -r _ row0_y _ row_height <<ROW
+$row0
+ROW
+    read -r _ row1_y _ _ <<ROW
+$row1
+ROW
+    row_pitch=$((row1_y - row0_y)) row_expected=$((label_height + 12))
+    rows_measured="row height $row_height, pitch $row_pitch; expected $row_expected (label $label_height + 12); GNOME 51.2: 35 (label 23 + 12)"
+    echo "tuna-gtk-shell-proof: G-IME-CANDIDATES measured: $rows_measured"
+    for size in "$row_height" "$row_pitch"; do
+        if [ $((size - row_expected)) -lt -1 ] || [ $((size - row_expected)) -gt 1 ]; then
+            fail G-IME-CANDIDATES "the candidate rows are not laid out like GNOME's: $rows_measured"
+        fi
+    done
     row1="$(grep 'ibus candidate 1 尼 at' "$LOG" | tail -1 | sed 's/.* at //')"
     # shellcheck disable=SC2086 # four numbers
     set -- $row1
@@ -1636,6 +1916,8 @@ PY_IBUS_PHASE
         env -u DISPLAY -u IBUS_ADDRESS -u WAYLAND_SOCKET WAYLAND_DISPLAY="$SOCKET_NAME" \
             timeout 5 ibus engine "$@" 2>/dev/null
     }
+    # The helpers below fail this gate.
+    ibus_gate=G-INPUT-SOURCE-IBUS
     # Wait for IBus's global engine $1 and the saved order $2.
     ibus_source_wait() {
         end=$(($(date +%s) + 15))
@@ -1643,16 +1925,16 @@ PY_IBUS_PHASE
             [ "$(gsettings get org.gnome.desktop.input-sources mru-sources)" = "$2" ]; } ||
             [ "$(date +%s)" -gt "$end" ]; do sleep 0.2; done
         [ "$(ibus_engine)" = "$1" ] ||
-            fail G-INPUT-SOURCE-IBUS "$3: IBus's engine is $(ibus_engine), not $1"
+            fail "$ibus_gate" "$3: IBus's engine is $(ibus_engine), not $1"
         [ "$(gsettings get org.gnome.desktop.input-sources mru-sources)" = "$2" ] ||
-            fail G-INPUT-SOURCE-IBUS "$3: mru-sources is $(gsettings get org.gnome.desktop.input-sources mru-sources), not $2"
+            fail "$ibus_gate" "$3: mru-sources is $(gsettings get org.gnome.desktop.input-sources mru-sources), not $2"
     }
     # The switcher is gone and the field has the keyboard and its input
     # method again. The bridge's focus report is advisory, as in
     # G-IME-CANDIDATES; what the typing leaves in the field decides.
     ibus_source_field() {
         cstate '.focused_app_id == "tuna-ime" and (.layers | all(.namespace != "tuna-input-source-switcher"))' "IME field after $1" ||
-            fail G-INPUT-SOURCE-IBUS "$1: the IME window does not have the keyboard"
+            fail "$ibus_gate" "$1: the IME window does not have the keyboard"
         end=$(($(date +%s) + 5))
         until [ "$(grep -c 'tuna-ibus-bridge: text field focused' "$LOG")" -gt \
                 "$(grep -c 'tuna-ibus-bridge: text field left' "$LOG")" ] ||
@@ -1666,7 +1948,7 @@ PY_IBUS_PHASE
         end=$(($(date +%s) + 10))
         until [ "$(cat "$IME_OUT")" = "$1" ] || [ "$(date +%s)" -gt "$end" ]; do sleep 0.2; done
         [ "$(cat "$IME_OUT")" = "$1" ] ||
-            fail G-INPUT-SOURCE-IBUS "$2: the field holds '$(cat "$IME_OUT")', not '$1'"
+            fail "$ibus_gate" "$2: the field holds '$(cat "$IME_OUT")', not '$1'"
     }
     ibus_sources_before="$(gsettings get org.gnome.desktop.input-sources sources)"
     ibus_mru_before="$(gsettings get org.gnome.desktop.input-sources mru-sources)"
@@ -1680,13 +1962,12 @@ PY_IBUS_PHASE
     read -r ime_x ime_y <<EOF
 $(jq -r '.windows[] | select(.app_id == "tuna-ime") | .rect | "\(.[0]) \(.[1])"' "$CSTATE")
 EOF
-    read -r field_x field_y field_w field_h <<EOF
+    read -r ex ey ew eh <<EOF
 $(jq -r '[.[] | select(.name == "IME Field") | .bounds] | .[0] | "\(.[0]) \(.[1]) \(.[2]) \(.[3])"' "$ARTIFACTS/a11y-ibus-source-field.json")
 EOF
-    case "$ime_x $field_x" in
-    *null* | " "* | *" ") fail G-INPUT-SOURCE-IBUS "no IME Field bounds to click" ;;
-    esac
-    xdotool mousemove --window "$WID" $((ime_x + field_x + field_w / 2)) $((ime_y + field_y + field_h / 2)) click 1
+    { [ "$ex" = null ] || [ -z "$ex" ]; } && fail G-INPUT-SOURCE-IBUS "no IME Field bounds to click"
+    [ -n "$ime_y" ] || fail G-INPUT-SOURCE-IBUS "the IME window is gone"
+    xdotool mousemove --window "$WID" $((ime_x + ex + ew / 2)) $((ime_y + ey + eh / 2)) click 1
     ibus_source_field "clicking the field"
     xdotool key ctrl+a
     xdotool key BackSpace
@@ -1736,6 +2017,69 @@ EOF
     ibus_engine "$ibus_engine_before" >/dev/null || true
     ibus_source_wait "$ibus_engine_before" "$ibus_mru_before" "with the engine restored"
     pass G-INPUT-SOURCE-IBUS "Super+Space switches to an IBus source and back: its engine composes 你好 between Latin text, the held switcher shows its name, and mru-sources keeps it"
+    # A password field drops the IBus sources and leaving it brings them
+    # back (#346, keyboard.js _ibusSetContentType). The IME window adds the
+    # field only now, so that the gates above see the window as it was.
+    ibus_gate=G-INPUT-SOURCE-IBUS-PASSWORD
+    # Click the IME window's field named $1, wherever it is now.
+    ibus_password_click() {
+        end=$(($(date +%s) + 15))
+        ex=null
+        until [ "$ex" != null ] || [ "$(date +%s)" -gt "$end" ]; do
+            "$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-ime "$ARTIFACTS/a11y-ibus-password-field.json" 20 ||
+                fail G-INPUT-SOURCE-IBUS-PASSWORD "entry dump failed"
+            read -r ex ey ew eh <<EOF
+$(jq -r --arg name "$1" '[.[] | select(.name == $name and .showing) | .bounds | select(. != null and .[2] > 0)] | .[0] | "\(.[0]) \(.[1]) \(.[2]) \(.[3])"' "$ARTIFACTS/a11y-ibus-password-field.json")
+EOF
+            [ "$ex" != null ] || sleep 0.3
+        done
+        [ "$ex" != null ] || fail G-INPUT-SOURCE-IBUS-PASSWORD "no $1 bounds to click"
+        read -r ime_x ime_y <<EOF
+$(jq -r '.windows[] | select(.app_id == "tuna-ime") | .rect | "\(.[0]) \(.[1])"' "$CSTATE")
+EOF
+        [ -n "$ime_y" ] || fail G-INPUT-SOURCE-IBUS-PASSWORD "the IME window is gone"
+        xdotool mousemove --window "$WID" $((ime_x + ex + ew / 2)) $((ime_y + ey + eh / 2)) click 1
+    }
+    kill -USR1 "$IME_WINDOW" || fail G-INPUT-SOURCE-IBUS-PASSWORD "the IME window is gone"
+    # One source first, so that a tap picks the IBus one of two.
+    tuna_gsettings_set org.gnome.desktop.input-sources sources "[('xkb', 'us')]"
+    cstate '.keyboard.layouts == ["English (US)"]' "one source before the password field" ||
+        fail G-INPUT-SOURCE-IBUS-PASSWORD "the source list did not become one"
+    tuna_gsettings_set org.gnome.desktop.input-sources sources "[('xkb', 'us'), ('ibus', 'tuna-test')]"
+    ibus_source_wait xkb:us::eng "$ibus_mru_before" "with English (US) current"
+    ibus_password_click "IME Field"
+    ibus_source_field "clicking the field"
+    xdotool key super+space
+    ibus_password_mru="[('ibus', 'tuna-test'), ('xkb', 'us')]"
+    ibus_source_wait tuna-test "$ibus_password_mru" "after the tap"
+    ibus_source_field "the tap"
+    # The password field: the pass-through engine, the saved order as it
+    # was, and the dummy text as typed. The window writes only whether its
+    # text is the dummy, never the text.
+    ibus_password_click "IME Password Field"
+    ibus_source_wait xkb:us::eng "$ibus_password_mru" "in the password field"
+    ibus_source_field "clicking the password field"
+    xdotool type --delay 100 nihao
+    xdotool key space
+    end=$(($(date +%s) + 10))
+    until [ "$(cat "$IME_PASSWORD_OUT" 2>/dev/null)" = match ] || [ "$(date +%s)" -gt "$end" ]; do sleep 0.2; done
+    [ "$(cat "$IME_PASSWORD_OUT" 2>/dev/null)" = match ] ||
+        fail G-INPUT-SOURCE-IBUS-PASSWORD "the password field does not hold the keys as typed"
+    ibus_source_wait xkb:us::eng "$ibus_password_mru" "after typing the password"
+    # The normal field: the IBus source is current again and composes.
+    ibus_password_text="$(cat "$IME_OUT")"
+    ibus_password_click "IME Field"
+    ibus_source_wait tuna-test "$ibus_password_mru" "back in the normal field"
+    ibus_source_field "leaving the password field"
+    ibus_source_type "${ibus_password_text}你好" "back in the normal field"
+    tuna_gsettings_set org.gnome.desktop.input-sources sources "$ibus_sources_before"
+    cstate "[.keyboard.layouts, .keyboard.layout] == $ibus_keyboard_before" "keymap restored after the password field" ||
+        fail G-INPUT-SOURCE-IBUS-PASSWORD "the keymap did not return to $ibus_keyboard_before"
+    tuna_gsettings_set org.gnome.desktop.input-sources mru-sources "$ibus_mru_before"
+    ibus_source_wait xkb:us::eng "$ibus_mru_before" "with the sources restored"
+    ibus_engine "$ibus_engine_before" >/dev/null || true
+    ibus_source_wait "$ibus_engine_before" "$ibus_mru_before" "with the engine restored"
+    pass G-INPUT-SOURCE-IBUS-PASSWORD "a password field drops the IBus source: IBus's engine is xkb:us::eng, the keys arrive as typed and mru-sources stays; the normal field has the IBus source back and composes 你好"
     # shellcheck disable=SC2086 # two pids
     kill $IME_PIDS 2>/dev/null || true
     IME_PIDS=""
@@ -1828,6 +2172,37 @@ tuna_gsettings_reset org.tuna.shell.strip focus-ring-active-gradient
 cstate '.focus_ring == {"width": 4, "color": [127, 200, 255]} and .focus_ring_gradient == null' "default ring" ||
     fail G-SCROLL-FOCUS-RING-GRADIENT "niri's default ring did not come back: $(jq -c '{focus_ring, focus_ring_gradient}' "$CSTATE")"
 pass G-SCROLL-FOCUS-RING-GRADIENT "focus-ring-active-gradient runs down the ring live"
+# niri's border (#2027): 8px of red just outside the focused window, which
+# gives them up at its top and bottom; the gap stays outside them.
+border_before="$(jq -c .focused_rect "$CSTATE")"
+tuna_gsettings_set org.tuna.shell.strip focus-indicator none
+tuna_gsettings_set org.tuna.shell.strip border-width 8
+tuna_gsettings_set org.tuna.shell.strip border-active-color '#ff0000'
+cstate ".focus_indicator == \"none\" and
+    .strip_border == {\"width\": 8, \"color\": [255, 0, 0], \"gradient\": null} and
+    .focused_rect[1] == ${border_before}[1] + 8 and
+    .focused_rect[3] == ${border_before}[3] - 16" "strip border" ||
+    fail G-SCROLL-BORDER "the border keys were not applied live: $(jq -c '{focus_indicator, strip_border, focused_rect}' "$CSTATE") (was $border_before)"
+sleep 0.5
+border_png="$ARTIFACTS/24j-scroll-border.png"
+scrot "$border_png" >/dev/null
+read -r border_x border_y <<RECT
+$(jq -r '.focused_rect | "\(.[0]) \(.[1])"' "$CSTATE")
+RECT
+border_px="$(px "$border_png" $((border_x - 4)) $((border_y + 200)))"
+read -r border_r border_g border_b <<PIXEL
+$border_px
+PIXEL
+{ [ "${border_r:-0}" -ge 200 ] && [ "${border_g:-255}" -le 60 ] && [ "${border_b:-255}" -le 60 ]; } ||
+    fail G-SCROLL-BORDER "the 8px red border does not show 4px left of the window (pixel $border_px)"
+tuna_gsettings_reset org.tuna.shell.strip border-width
+tuna_gsettings_reset org.tuna.shell.strip border-active-color
+tuna_gsettings_set org.tuna.shell.strip focus-indicator ring
+cstate ".focus_indicator == \"ring\" and .strip_border.width == 0 and
+    .focused_rect == $border_before" "no border" ||
+    fail G-SCROLL-BORDER "the window did not get its place back: $(jq -c '{focus_indicator, strip_border, focused_rect}' "$CSTATE") (was $border_before)"
+sleep 0.5
+pass G-SCROLL-BORDER "border-width makes room for a border-active-color border live"
 tuna_gsettings_set org.tuna.shell.strip focus-indicator paperwm
 cstate '.focus_indicator == "paperwm"' "paperwm indicator" ||
     fail G-SCROLL-SELECTION "focus-indicator 'paperwm' was not restored"
@@ -1972,6 +2347,84 @@ cstate "(.focused_windowed_fullscreen | not) and .focused_rect == $windowed_rect
     fail G-SCROLL-WINDOWED-FULLSCREEN "a second Super+Ctrl+Shift+F did not end windowed fullscreen"
 scroll_told false || fail G-SCROLL-WINDOWED-FULLSCREEN "GTK was not told it left fullscreen"
 pass G-SCROLL-WINDOWED-FULLSCREEN "Super+Ctrl+Shift+F tells the focused column's GTK client it is fullscreen and back while the column keeps its rectangle and the panel stays"
+# niri's toggle-window-floating (#1668): Super+Ctrl+V lifts the probe over
+# the strip at a size of its own, where moving along the strip leaves it,
+# and the window menu's Tile puts it back right of the column focused last,
+# its parent column.
+FLOAT_RECT='(.windows[] | select(.id == $probe) | .rect)'
+float_rect() { jq -c --argjson probe "$scroll_probe" "$FLOAT_RECT" "$CSTATE"; }
+xdotool key super+ctrl+v
+cstate ".focused == $scroll_probe and .focused_strip_floating and .focused_rect != $windowed_rect" "probe floats" ||
+    fail G-SCROLL-FLOAT "Super+Ctrl+V did not float the focused column: $(jq -c '{focused, focused_strip_floating, focused_rect}' "$CSTATE")"
+# The size its client picks in answer, before comparing.
+sleep 1
+floated_rect="$(float_rect)"
+scrot "$ARTIFACTS/24k-scroll-float.png" >/dev/null
+xdotool key super+ctrl+shift+v
+cstate ".focused == $scroll_parent and (.focused_strip_floating | not)" "focus back in the strip" ||
+    fail G-SCROLL-FLOAT "Super+Ctrl+Shift+V did not focus the strip from the floating window"
+xdotool key super+Home
+sleep 1
+xdotool key super+End
+sleep 1
+[ "$(float_rect)" = "$floated_rect" ] ||
+    fail G-SCROLL-FLOAT "scrolling the strip moved the floating window from $floated_rect to $(float_rect)"
+for _ in 1 2 3 4 5 6 7 8; do
+    [ "$(jq .focused "$CSTATE")" != "$scroll_parent" ] || break
+    xdotool key super+Left
+    sleep 0.5
+done
+cstate ".focused == $scroll_parent" "parent column focused under the floating window" ||
+    fail G-SCROLL-FLOAT "Super+Left did not return to the parent column"
+xdotool key super+ctrl+shift+v
+cstate ".focused == $scroll_probe and .focused_strip_floating" "focus on the floating window" ||
+    fail G-SCROLL-FLOAT "Super+Ctrl+Shift+V did not focus the floating window from the strip"
+xdotool key alt+space
+sleep 1.5
+"$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-shell-gtk "$ARTIFACTS/a11y-scroll-float-menu.json" 20 \
+    --press "Tile" || fail G-SCROLL-FLOAT "the floating window's menu has no Tile"
+cstate ".focused == $scroll_probe and (.focused_strip_floating | not) and .focused_rect[2:] == ($windowed_rect | .[2:])" "probe tiled again" ||
+    fail G-SCROLL-FLOAT "Tile did not return the window to its column size: $(jq -c '{focused, focused_strip_floating, focused_rect}' "$CSTATE"), was $windowed_rect"
+strip_whole "tiled column whole" || fail G-SCROLL-FLOAT "the tiled column is not whole on screen"
+[ "$(jq -r --argjson id "$scroll_probe" '.strip_offset as $v | .windows[] | select(.id == $id) | (.rect[0] + $v | round)' "$CSTATE")" -eq "$probe_x" ] ||
+    fail G-SCROLL-FLOAT "the tiled window is not right of the column focused last"
+# niri's right click during a move: drag the probe with Super held from its
+# middle to $1,$2, toggling on the way where it drops.
+float_drag() {
+    float_from="$(jq -r '.focused_rect | "\(.[0] + (.[2] / 2 | floor)) \(.[1] + (.[3] / 2 | floor))"' "$CSTATE")"
+    xdotool mousemove --window "$WID" "${float_from% *}" "${float_from#* }" keydown Super_L mousedown 1
+    sleep 0.3
+    xdotool mousemove --window "$WID" $((${float_from% *} - 20)) $((${float_from#* } + 20))
+    sleep 0.3
+    xdotool click 3
+    sleep 0.3
+    xdotool mousemove --window "$WID" "$1" "$2"
+    sleep 0.5
+    xdotool mouseup 1 keyup Super_L
+}
+float_drag $((WIDTH / 2)) $((HEIGHT / 2))
+cstate ".focused == $scroll_probe and .focused_strip_floating" "right click in a drag floats the probe" ||
+    fail G-SCROLL-FLOAT "a right click during a Super+drag did not float the column: $(jq -c '{focused, focused_strip_floating, focused_rect}' "$CSTATE")"
+sleep 1
+scrot "$ARTIFACTS/24k-scroll-float-drag.png" >/dev/null
+# Back at the parent column's edge that is in view, half its height down, so
+# that it lands as a column of its own.
+float_edge="$(jq -r --argjson id "$scroll_parent" '.windows[] | select(.id == $id) | .rect | if .[0] >= 48 then .[0] - 8 else .[0] + .[2] + 8 end' "$CSTATE")"
+float_drag "$float_edge" $((HEIGHT / 2))
+cstate ".focused == $scroll_probe and (.focused_strip_floating | not) and .focused_rect[2:] == ($windowed_rect | .[2:])" "right click in a drag tiles the probe" ||
+    fail G-SCROLL-FLOAT "a right click during a Super+drag did not put the window back in the strip: $(jq -c '{focused, focused_strip_floating, focused_rect}' "$CSTATE")"
+# Right of its parent again, wherever it landed, for the checks below.
+xdotool key super+ctrl+v
+cstate ".focused == $scroll_probe and .focused_strip_floating" "probe floats before it goes back" ||
+    fail G-SCROLL-FLOAT "Super+Ctrl+V did not float the dropped column"
+sleep 1
+xdotool key super+ctrl+v
+cstate ".focused == $scroll_probe and (.focused_strip_floating | not) and .focused_rect[2:] == ($windowed_rect | .[2:])" "probe back in the strip" ||
+    fail G-SCROLL-FLOAT "Super+Ctrl+V did not put the window back in the strip"
+strip_whole "probe column whole after the drags" || fail G-SCROLL-FLOAT "the column is not whole on screen after the drags"
+[ "$(jq -r --argjson id "$scroll_probe" '.strip_offset as $v | .windows[] | select(.id == $id) | (.rect[0] + $v | round)' "$CSTATE")" -eq "$probe_x" ] ||
+    fail G-SCROLL-FLOAT "the window is not right of its parent column after the drags"
+pass G-SCROLL-FLOAT "Super+Ctrl+V floats the focused column over the strip, scrolling the strip leaves it in place, Super+Ctrl+Shift+V moves focus between them, the window menu's Tile puts it back in the strip, and a right click during a Super+drag switches it between the two"
 scroll_preset_w="$(jq -r '.focused_rect[2]' "$CSTATE")"
 scroll_request 3 maximize
 strip_whole "maximize kept a column" || fail G-SCROLL-LAYOUTS "maximize escaped the strip"
@@ -2174,6 +2627,78 @@ for _ in 1 2 3 4 5; do xdotool key super+Right; sleep 0.2; done
 full_column_from_end ||
     fail G-SCROLL-PANEL-WHEEL "focus did not return to column $full_column"
 pass G-SCROLL-PANEL-WHEEL "a wheel over the top bar focuses a column to the right (down, $swipe_first to $panel_wheel_right) and one to the left (up), and the view follows"
+# PaperWM's minimap (#2010): while Super is held in a strip navigation a pill
+# under the top bar shows the strip's columns. A failure lets Super go first.
+minimap_fail() {
+    snapshot_state "$CSTATE" "$ARTIFACTS/scroll-minimap-fail.json" || true
+    scrot -o "$ARTIFACTS/24l-scroll-minimap-fail.png" >/dev/null || true
+    xdotool keyup super || true
+    fail G-SCROLL-MINIMAP "$1"
+}
+# From the first column, one step right with Super still down.
+minimap_open() {
+    for _ in 1 2 3 4 5; do xdotool key super+Left; sleep 0.2; done
+    cstate ".focused == $swipe_first and .strip_offset == 0 and .strip_minimap == null and (.layers | any(.namespace == \"tuna-strip-minimap\") | not)" "strip at its start without a minimap" ||
+        minimap_fail "the strip is not at its start, or a minimap shows, before Super is held"
+    xdotool keydown super key Right
+    cstate ".strip_minimap != null and .strip_minimap.view.focused == 1 and (.strip_minimap.columns | length) == .strip_minimap.view.columns and .focused == $swipe_first" "minimap with the second column selected" ||
+        minimap_fail "the compositor reports no minimap with the second column selected while Super is held: $(jq -c '[.focused, .strip_minimap]' "$CSTATE")"
+}
+minimap_gone='.strip_minimap == null and (.overview_open | not) and (.layers | any(.namespace == "tuna-strip-minimap") | not)'
+# Whether screenshot $1 shows the pill of snapshot $2: its background in the
+# padding, and the selected column brighter than it and unlike the first one.
+minimap_drawn() {
+    read -r minimap_pad_x minimap_first_x minimap_selected_x minimap_y <<EOF
+$(jq -r '.strip_minimap as $map | (.layers[] | select(.namespace == "tuna-strip-minimap") | .rect) as $rect |
+    def middle: $rect[0] + 13 + (.start + .end) / 2 * ($rect[2] - 26) / 1000 | floor;
+    "\($rect[0] + 7) \($map.columns[0] | middle) \($map.columns[1] | middle) \($rect[1] + $rect[3] / 2 | floor)"' "$2")
+EOF
+    # The columns are read near their top, over the icons in their middle.
+    minimap_top="$(jq '[.layers[] | select(.namespace == "tuna-strip-minimap")][0].rect[1] + 13 + 6 + 3' "$2")"
+    minimap_pad="$(px "$1" "$minimap_pad_x" "$minimap_y")"
+    minimap_first="$(px "$1" "$minimap_first_x" "$minimap_top")"
+    minimap_selected="$(px "$1" "$minimap_selected_x" "$minimap_top")"
+    echo "$minimap_pad $minimap_first $minimap_selected" | awk '
+        function abs(v) { return v < 0 ? -v : v }
+        function apart(a, b) { return abs($a - $b) + abs($(a + 1) - $(b + 1)) + abs($(a + 2) - $(b + 2)) }
+        { exit !(NF == 9 && abs($1 - 46) <= 6 && abs($2 - 46) <= 6 && abs($3 - 51) <= 6 &&
+                 apart(1, 4) >= 40 && apart(4, 7) >= 60) }'
+}
+minimap_open
+a11y_until "$ARTIFACTS/a11y-scroll-minimap.json" \
+    'any(.[]; .showing and (.name | startswith("Strip minimap: Column 2 of ")) and .bounds[2] > 0 and .bounds[3] > 0)' ||
+    minimap_fail "the accessibility tree has no strip minimap on the second column"
+cstate '.layers | any(.namespace == "tuna-strip-minimap" and .rect[2] > 26 and .rect[3] > 26)' "minimap layer" ||
+    minimap_fail "the minimap has no layer on screen"
+minimap_seen=
+for _ in 1 2 3 4 5 6 7 8 9 10; do
+    snapshot_state "$CSTATE" "$ARTIFACTS/scroll-minimap.json"
+    scrot -o "$ARTIFACTS/24l-scroll-minimap.png" >/dev/null
+    if minimap_drawn "$ARTIFACTS/24l-scroll-minimap.png" "$ARTIFACTS/scroll-minimap.json"; then
+        minimap_seen=1
+        break
+    fi
+    sleep 0.3
+done
+[ -n "$minimap_seen" ] ||
+    minimap_fail "the minimap is not drawn (padding $minimap_pad, first column $minimap_first, selected column $minimap_selected)"
+minimap_windows="$(jq -c '.strip_minimap.columns[1].windows' "$ARTIFACTS/scroll-minimap.json")"
+xdotool keyup super
+cstate "$minimap_gone and (.focused as \$focused | $minimap_windows | index(\$focused) != null)" "minimap gone and the selected column focused" ||
+    minimap_fail "Super's release did not hide the minimap and focus the selected column ($minimap_windows)"
+minimap_open
+cstate '.layers | any(.namespace == "tuna-strip-minimap")' "minimap layer before Escape" ||
+    minimap_fail "the minimap has no layer on screen the second time"
+xdotool key Escape
+cstate "$minimap_gone and .focused == $swipe_first and .strip_offset == 0" "minimap gone after Escape" ||
+    minimap_fail "Escape did not hide the minimap and keep the first column"
+xdotool keyup super
+cstate "$minimap_gone and .focused == $swipe_first" "first column focused after Escape" ||
+    minimap_fail "focus is not on the first column after Escape and Super's release"
+for _ in 1 2 3 4 5; do xdotool key super+Right; sleep 0.2; done
+full_column_from_end ||
+    minimap_fail "focus did not return to column $full_column"
+pass G-SCROLL-MINIMAP "while Super is held after a step along the strip, a minimap under the top bar shows the columns with the selected one highlighted; Super's release hides it and focuses that column, Escape hides it and keeps the first"
 strip_swipe begin 0 0 41000
 strip_swipe update 0 -240 41010
 strip_swipe end 0 0 41600
@@ -2651,6 +3176,27 @@ xdotool key Escape
 cstate '.overview_open == false' "scroll thumbnails closed" || fail G-SCROLL-WORKSPACES "overview did not close"
 xdotool key ctrl+alt+Left
 cstate ".active_workspace == $scroll_workspace" "scroll workspace restored" || fail G-SCROLL-WORKSPACES "workspace not restored"
+# niri's focus-workspace-previous (#2003), without a chord by default: twice
+# returns to the start. Then back to the gate's workspace.
+other_workspace=$((scroll_workspace + 1))
+tuna_gsettings_set org.tuna.shell.strip.keybindings focus-workspace-previous "['<Super>y']"
+cstate '.strip_keybindings_changed == {"focus-workspace-previous": ["<Super>y"]}' "bound focus-workspace-previous" 10 ||
+    fail G-SCROLL-WORKSPACES "the compositor did not follow focus-workspace-previous"
+xdotool key ctrl+alt+Right
+cstate ".active_workspace == $other_workspace" "next workspace before Super+Y" ||
+    fail G-SCROLL-WORKSPACES "Ctrl+Alt+Right did not reach workspace $other_workspace"
+xdotool key super+y
+cstate ".active_workspace == $scroll_workspace" "previous workspace" ||
+    fail G-SCROLL-WORKSPACES "focus-workspace-previous did not return to workspace $scroll_workspace"
+xdotool key super+y
+cstate ".active_workspace == $other_workspace" "previous workspace again" ||
+    fail G-SCROLL-WORKSPACES "a second focus-workspace-previous did not go back to workspace $other_workspace"
+tuna_gsettings_reset org.tuna.shell.strip.keybindings focus-workspace-previous
+cstate '.strip_keybindings_changed == {}' "focus-workspace-previous reset" 10 ||
+    fail G-SCROLL-WORKSPACES "the compositor did not follow the reset of focus-workspace-previous"
+xdotool key ctrl+alt+Left
+cstate ".active_workspace == $scroll_workspace and .focused != null" "scroll workspace after focus-workspace-previous" ||
+    fail G-SCROLL-WORKSPACES "workspace not restored after focus-workspace-previous"
 # niri's move-column-to-workspace-down and -up (#2003). Back up, the column
 # lands right of the one focused last there, so take it back to its place.
 order_before="$(column_order)"
@@ -2666,6 +3212,26 @@ cstate ".focused == $moved_column and ${COLUMN_ORDER}[0] == $moved_column" "retu
     fail G-SCROLL-WORKSPACES "the returned column did not move to the first place"
 restore_columns "$order_before" ||
     fail G-SCROLL-WORKSPACES "the columns did not return to $order_before (now $(column_order))"
+# niri's move-column-to-workspace with a number, counted from 1 and without
+# a chord by default: the next workspace's, 2 from the first workspace.
+numbered_key="move-column-to-workspace-$((other_workspace + 1))"
+tuna_gsettings_set org.tuna.shell.strip.keybindings "$numbered_key" "['<Super>y']"
+cstate ".strip_keybindings_changed == {\"$numbered_key\": [\"<Super>y\"]}" "bound $numbered_key" 10 ||
+    fail G-SCROLL-WORKSPACES "the compositor did not follow $numbered_key"
+xdotool key super+y
+cstate ".focused == $moved_column and .active_workspace == $other_workspace and any(.windows[]; .id == $moved_column and .workspace == $other_workspace)" "column on the numbered workspace" ||
+    fail G-SCROLL-WORKSPACES "$numbered_key did not move the focused column to workspace $other_workspace"
+tuna_gsettings_reset org.tuna.shell.strip.keybindings "$numbered_key"
+cstate '.strip_keybindings_changed == {}' "$numbered_key reset" 10 ||
+    fail G-SCROLL-WORKSPACES "the compositor did not follow the reset of $numbered_key"
+xdotool key super+ctrl+Page_Up
+cstate ".focused == $moved_column and .active_workspace == $scroll_workspace and any(.windows[]; .id == $moved_column and .workspace == $scroll_workspace)" "column back from the numbered workspace" ||
+    fail G-SCROLL-WORKSPACES "the column did not return from the numbered workspace"
+xdotool key super+ctrl+Home
+cstate ".focused == $moved_column and ${COLUMN_ORDER}[0] == $moved_column" "column first after the numbered workspace" ||
+    fail G-SCROLL-WORKSPACES "the column back from the numbered workspace did not move to the first place"
+restore_columns "$order_before" ||
+    fail G-SCROLL-WORKSPACES "the columns did not return to $order_before after the numbered workspace (now $(column_order))"
 # niri's move-workspace-up and -down (#2003), with the shell's keys grabbed.
 # GNOME's Super+Shift+Alt+Right still moves one window, which puts windows on
 # two workspaces; the swap then trades every window's workspace.
@@ -2691,7 +3257,32 @@ cstate ".focused == $moved_column and ${COLUMN_ORDER}[0] == $moved_column" "retu
     fail G-SCROLL-WORKSPACES "the returned window's column did not move to the first place"
 restore_columns "$order_before" ||
     fail G-SCROLL-WORKSPACES "the columns did not return to $order_before after the swaps (now $(column_order))"
-pass G-SCROLL-WORKSPACES "workspace switching and overview thumbnails preserve scroll mode; Super+Ctrl+Page_Down and Page_Up move the focused column between workspaces, Super+Shift+Page_Up and Page_Down swap the workspace with its neighbour, windows and all, and Super+Shift+Alt+Right moves one window"
+# move-column-to-new-workspace-below (#2003), without a chord by default: the
+# focused column gets a new workspace to itself, and later ones shift by one.
+# It needs another column here, since a lone one stays. Back up, the empty
+# workspace goes away again.
+new_workspace_key="move-column-to-new-workspace-below"
+cstate "($COLUMN_ORDER | length) >= 2 and .focused == $moved_column and $WINDOW_WORKSPACES == $workspaces_before" "two columns before the new workspace" ||
+    fail G-SCROLL-WORKSPACES "no second column before $new_workspace_key: $(column_order)"
+tuna_gsettings_set org.tuna.shell.strip.keybindings "$new_workspace_key" "['<Super>y']"
+cstate ".strip_keybindings_changed == {\"$new_workspace_key\": [\"<Super>y\"]}" "bound $new_workspace_key" 10 ||
+    fail G-SCROLL-WORKSPACES "the compositor did not follow $new_workspace_key"
+workspaces_inserted="$(jq -cn --argjson w "$workspaces_before" --arg id "$moved_column" --argjson from "$scroll_workspace" '$w | map_values(if . > $from then . + 1 else . end) | .[$id] = $from + 1')"
+xdotool key super+y
+cstate ".focused == $moved_column and .active_workspace == $next_workspace and $COLUMN_ORDER == [$moved_column] and $WINDOW_WORKSPACES == $workspaces_inserted" "column alone on a new workspace" ||
+    fail G-SCROLL-WORKSPACES "$new_workspace_key did not give the focused column a new workspace: $workspaces_before then $(jq -c "$WINDOW_WORKSPACES" "$CSTATE")"
+tuna_gsettings_reset org.tuna.shell.strip.keybindings "$new_workspace_key"
+cstate '.strip_keybindings_changed == {}' "$new_workspace_key reset" 10 ||
+    fail G-SCROLL-WORKSPACES "the compositor did not follow the reset of $new_workspace_key"
+xdotool key super+ctrl+Page_Up
+cstate ".focused == $moved_column and .active_workspace == $scroll_workspace and $WINDOW_WORKSPACES == $workspaces_before" "column back from the new workspace" ||
+    fail G-SCROLL-WORKSPACES "the column did not return from the new workspace: $workspaces_before then $(jq -c "$WINDOW_WORKSPACES" "$CSTATE")"
+xdotool key super+ctrl+Home
+cstate ".focused == $moved_column and ${COLUMN_ORDER}[0] == $moved_column" "column first after the new workspace" ||
+    fail G-SCROLL-WORKSPACES "the column back from the new workspace did not move to the first place"
+restore_columns "$order_before" ||
+    fail G-SCROLL-WORKSPACES "the columns did not return to $order_before after the new workspace (now $(column_order))"
+pass G-SCROLL-WORKSPACES "workspace switching and overview thumbnails preserve scroll mode; Super+Ctrl+Page_Down and Page_Up move the focused column between workspaces, Super+Shift+Page_Up and Page_Down swap the workspace with its neighbour, windows and all, Super+Shift+Alt+Right moves one window, and once bound focus-workspace-previous toggles between two workspaces, a numbered move-column-to-workspace takes the focused column there and move-column-to-new-workspace-below gives it a new one"
 pass G-SCROLL-OVERVIEW "overview previews coexist with the strip, and its workspaces stack in a column"
 xdotool keydown Alt_L key Tab
 cstate '.session_mode == "scroll" and any(.layers[]; .namespace == "tuna-shell-switcher")' "scroll switcher" || fail G-SCROLL-SWITCHER "switcher changed mode"
@@ -2809,6 +3400,97 @@ layout_key windowed || fail G-SCROLL-SETTING "Super+Shift+T did not save the flo
 pass G-SCROLL-SETTING "org.tuna.shell.wm layout-mode moves the session live; Super+Shift+T and the Quick Settings Window Layout tile write it"
 sleep 1
 
+# Scripts on the session bus (#2014): org.tuna.Shell.Strip is refused until
+# `scripting` is on, then drives this session's strip. Only the probe moves
+# or is resized, and focus only visits it and the window it opened beside, so
+# closing it leaves the columns, the focus and the stacking as they were.
+strip_call() {
+    strip_method=$1
+    shift
+    gdbus call --session --dest org.tuna.Shell.Strip --object-path /org/tuna/Shell/Strip \
+        --method "org.tuna.Shell.Strip1.$strip_method" "$@" 2>&1
+}
+# The compositor reads the key on its own tick: poll until GetLayout's answer
+# contains $1.
+strip_answers() {
+    end=$(($(date +%s) + 10))
+    until strip_answer="$(strip_call GetLayout)"; case $strip_answer in *"$1"*) true ;; *) false ;; esac; do
+        [ "$(date +%s)" -lt "$end" ] || return 1
+        sleep 0.2
+    done
+}
+strip_do() {
+    strip_want=$1
+    shift
+    strip_answer="$(strip_call "$@")" || true
+    [ "$strip_answer" = "($strip_want,)" ] ||
+        fail G-SCROLL-SCRIPTING "$* answered $strip_answer, not $strip_want"
+}
+# GetLayout satisfies the jq filter $1, where $probe and $parent are windows.
+strip_layout_is() {
+    strip_answer="$(strip_call GetLayout)" || true
+    printf '%s\n' "$strip_answer" | sed -n "s/^('\(.*\)',)$/\1/p" |
+        jq -e --argjson probe "$strip_probe" --argjson parent "$strip_parent" "$1" >/dev/null ||
+        fail G-SCROLL-SCRIPTING "$2: GetLayout answered $strip_answer"
+}
+strip_answers "org.tuna.Shell.Strip.Error.Disabled" ||
+    fail G-SCROLL-SCRIPTING "GetLayout with the key off answered $strip_answer, not Disabled"
+tuna_gsettings_set org.tuna.shell.strip scripting true
+strip_answers "('null',)" ||
+    fail G-SCROLL-SCRIPTING "GetLayout with the key on, outside scroll mode, answered $strip_answer, not null"
+strip_do false FocusColumnLeft
+tuna_gsettings_set org.tuna.shell.wm layout-mode scrolling
+cstate '.session_mode == "scroll"' "scroll mode for scripts" ||
+    fail G-SCROLL-SCRIPTING "layout-mode scrolling did not enter scroll mode"
+strip_parent="$(jq -r .focused "$CSTATE")"
+strip_count="$(jq '.windows | length' "$CSTATE")"
+WAYLAND_DISPLAY="$SOCKET_NAME" "$PY" "$ROOT/scripts/lib/tuna-test-window.py" Scripted '#00a040' >"$ARTIFACTS/strip-script.log" 2>&1 &
+SCROLL_PROBE_PID=$!
+cstate "(.windows | length) == $((strip_count + 1)) and .focused_app_id == \"tuna-test-scripted\"" "strip script window" ||
+    fail G-SCROLL-SCRIPTING "the probe window did not open focused"
+strip_probe="$(jq -r .focused "$CSTATE")"
+sleep 1
+strip_layout_is '(.columns | length) >= 2 and .columns[.focused_column].windows == [$probe] and
+    (.columns[.focused_column - 1].windows | index($parent)) != null' "the probe is not the focused column right of its parent"
+strip_do true FocusColumnLeft
+strip_layout_is '.columns[.focused_column].windows | index($parent) != null' "FocusColumnLeft did not focus the parent"
+cstate ".focused == $strip_parent" "script focused the parent" ||
+    fail G-SCROLL-SCRIPTING "the session's focus did not follow FocusColumnLeft"
+strip_do true FocusColumnRight
+strip_layout_is '.columns[.focused_column].windows == [$probe]' "FocusColumnRight did not focus the probe"
+strip_do true MoveColumnLeft
+strip_layout_is '.columns[.focused_column].windows == [$probe] and
+    (.columns[.focused_column + 1].windows | index($parent)) != null' "MoveColumnLeft did not move the probe"
+# As a script does: right until nothing changes.
+strip_moves=0
+while strip_answer="$(strip_call MoveColumnRight)" && [ "$strip_answer" = "(true,)" ]; do
+    strip_moves=$((strip_moves + 1))
+    [ "$strip_moves" -le "$strip_count" ] ||
+        fail G-SCROLL-SCRIPTING "MoveColumnRight still answers true after $strip_moves moves in a strip of $((strip_count + 1)) windows"
+done
+{ [ "$strip_answer" = "(false,)" ] && [ "$strip_moves" -ge 1 ]; } ||
+    fail G-SCROLL-SCRIPTING "MoveColumnRight answered $strip_answer after $strip_moves moves"
+strip_do false FocusColumnRight
+strip_layout_is '.focused_column == (.columns | length) - 1 and .columns[-1].windows == [$probe]' "the probe is not the last column, focused"
+strip_width="$(strip_call GetLayout | sed -n "s/^('\(.*\)',)$/\1/p" | jq '.columns[-1].width - 40')"
+strip_do true SetColumnWidth "$strip_width"
+strip_do false SetColumnWidth "$strip_width"
+strip_layout_is ".columns[-1].width == $strip_width" "SetColumnWidth did not make the probe $strip_width wide"
+cstate ".focused == $strip_probe and .focused_rect[2] == $strip_width" "probe resized" ||
+    fail G-SCROLL-SCRIPTING "the window did not follow SetColumnWidth $strip_width: $(jq -c .focused_rect "$CSTATE")"
+kill "$SCROLL_PROBE_PID" 2>/dev/null || true
+SCROLL_PROBE_PID=""
+cstate "(.windows | length) == $strip_count and .focused == $strip_parent" "strip script window closed" ||
+    fail G-SCROLL-SCRIPTING "closing the probe did not give its parent the focus back"
+tuna_gsettings_set org.tuna.shell.wm layout-mode windowed
+cstate '.session_mode == "gnome"' "floating after the scripts" ||
+    fail G-SCROLL-SCRIPTING "layout-mode windowed did not leave scroll mode"
+tuna_gsettings_reset org.tuna.shell.strip scripting
+strip_answers "org.tuna.Shell.Strip.Error.Disabled" ||
+    fail G-SCROLL-SCRIPTING "GetLayout with the key off again answered $strip_answer, not Disabled"
+pass G-SCROLL-SCRIPTING "with org.tuna.shell.strip scripting on, D-Bus calls focus, move and resize the live session's columns and answer false at the strip's end and for an unchanged width; with it off they are refused"
+sleep 1
+
 # The Window Layout tile (#2016): its menu picks Mosaic, which closes the
 # panel, and presses then go to Windowed and back to Mosaic, not to the
 # scroll mode used before it.
@@ -2865,6 +3547,95 @@ tuna_gsettings_reset org.tuna.shell.wm last-selected-layout-mode
 pass G-QS-WINDOW-LAYOUT "the Window Layout tile's menu picks Mosaic and opens its settings page; pressing it switches between Windowed and Mosaic"
 sleep 1
 
+# The Scrolling tour (#2015), started from the same menu. Its card names the
+# current step, which goes on when the compositor reports it done, and never
+# takes the keyboard from the focused window.
+tour_start() {
+    xdotool mousemove --window "$WID" $((WIDTH - 50)) 16 click 1
+    sleep 2
+    for tour_item in "Window Layout Menu" "Take the Scrolling Tour"; do
+        "$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-shell-gtk "$ARTIFACTS/a11y-scroll-tour.json" 20 --press "$tour_item" ||
+            fail G-SCROLL-TOUR "could not press $tour_item"
+    done
+    cstate ".session_mode == \"scroll\" and .focused == $1 and ([.layers[] | select(.namespace == \"tuna-layout-tour\")] | length) == 1" "tour started" ||
+        fail G-SCROLL-TOUR "the menu item did not turn Scrolling on, show one card and leave window $1 focused"
+}
+# The card is at step $1, whose prompt starts with $2.
+tour_step() {
+    a11y_until "$ARTIFACTS/a11y-scroll-tour-$1.json" \
+        "any(.[]; .showing and .name == \"Step $1 of 12\") and any(.[]; .showing and (.name | startswith(\"$2\"))) and
+            any(.[]; .showing and (.role | test(\"button\")) and .name == \"Skip the Scrolling Tour\")" ||
+        fail G-SCROLL-TOUR "the card does not show step $1, \"$2\", and Skip"
+}
+tour_gone() {
+    cstate '.session_mode == "gnome" and all(.layers[]; .namespace != "tuna-layout-tour")' "tour closed by $1" ||
+        fail G-SCROLL-TOUR "$1 did not close the card and leave scroll mode"
+    layout_key windowed || fail G-SCROLL-TOUR "$1 did not set the layout back to Windowed"
+}
+cstate '.session_mode == "gnome" and .focused != null' "windowed before the tour" ||
+    fail G-SCROLL-TOUR "no focused window in the Windowed layout to start from"
+tour_window="$(jq -r .focused "$CSTATE")"
+tour_count="$(jq '.windows | length' "$CSTATE")"
+tour_start "$tour_window"
+tour_step 1 "Open a window: Super+Enter"
+scrot -o "$ARTIFACTS/24o-scroll-tour.png" >/dev/null
+WAYLAND_DISPLAY="$SOCKET_NAME" "$PY" "$ROOT/scripts/lib/tuna-test-window.py" Toured '#00a040' >"$ARTIFACTS/scroll-tour-window.log" 2>&1 &
+SCROLL_PROBE_PID=$!
+cstate "(.windows | length) == $((tour_count + 1)) and .focused_app_id == \"tuna-test-toured\"" "tour window" ||
+    fail G-SCROLL-TOUR "the test window did not open focused"
+tour_step 2 "Focus the column to the left or right"
+# It opened right of the column that was focused.
+xdotool key super+Left
+cstate ".focused == $tour_window" "column on the left focused" ||
+    fail G-SCROLL-TOUR "Super+Left did not focus the column on the left"
+tour_step 3 "Move the column left or right"
+"$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-shell-gtk "$ARTIFACTS/a11y-scroll-tour.json" 20 --press "Skip the Scrolling Tour" ||
+    fail G-SCROLL-TOUR "could not press Skip"
+tour_gone "Skip"
+kill "$SCROLL_PROBE_PID" 2>/dev/null || true
+SCROLL_PROBE_PID=""
+cstate "(.windows | length) == $tour_count and .focused == $tour_window" "tour window closed" ||
+    fail G-SCROLL-TOUR "closing the test window did not give window $tour_window the focus back"
+tour_start "$tour_window"
+tour_step 1 "Open a window"
+xdotool key super+shift+t
+tour_gone "Super+Shift+T"
+cstate ".focused == $tour_window" "focus after the tour" ||
+    fail G-SCROLL-TOUR "the tour did not leave window $tour_window focused"
+tuna_gsettings_reset org.tuna.shell.wm last-selected-layout-mode
+pass G-SCROLL-TOUR "Take the Scrolling Tour turns Scrolling on and shows one card without taking focus; opening a window and Super+Left move it on, Skip closes it and goes back to Windowed, and so does Super+Shift+T"
+sleep 1
+
+# The offer of the tour (#2015), made once, on the first switch to Scrolling.
+tour_offer_scrolling() {
+    tuna_gsettings_set org.tuna.shell.wm layout-mode "$1"
+    cstate ".session_mode == \"$2\"" "tour offer $1" ||
+        fail G-SCROLL-TOUR-OFFER "layout-mode $1 did not reach the compositor"
+}
+tuna_gsettings_reset org.tuna.shell.wm scrolling-tour-offer
+tour_offer_scrolling scrolling scroll
+cstate ".focused == $tour_window and ([.layers[] | select(.namespace == \"tuna-layout-tour\")] | length) == 1" "tour offered" ||
+    fail G-SCROLL-TOUR-OFFER "turning Scrolling on did not show one card and leave window $tour_window focused"
+a11y_until "$ARTIFACTS/a11y-scroll-tour-offer.json" \
+    '[.[] | select(.showing and (.role | test("button")) and (.name == "Start the Scrolling Tour" or .name == "Skip the Scrolling Tour")) | .name] | sort == ["Skip the Scrolling Tour", "Start the Scrolling Tour"]' ||
+    fail G-SCROLL-TOUR-OFFER "the card does not have Take the tour and Skip"
+scrot -o "$ARTIFACTS/24o-scroll-tour-offer.png" >/dev/null
+"$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-shell-gtk "$ARTIFACTS/a11y-scroll-tour-offer-skip.json" 20 --press "Skip the Scrolling Tour" ||
+    fail G-SCROLL-TOUR-OFFER "could not press Skip"
+cstate '.session_mode == "scroll" and all(.layers[]; .namespace != "tuna-layout-tour")' "tour offer closed" ||
+    fail G-SCROLL-TOUR-OFFER "Skip did not close the card and leave Scrolling on"
+[ "$(gsettings get org.tuna.shell.wm scrolling-tour-offer)" = "'skip'" ] ||
+    fail G-SCROLL-TOUR-OFFER "Skip was not remembered: $(gsettings get org.tuna.shell.wm scrolling-tour-offer)"
+tour_offer_scrolling windowed gnome
+tour_offer_scrolling scrolling scroll
+sleep 2
+cstate 'all(.layers[]; .namespace != "tuna-layout-tour")' "no second offer" ||
+    fail G-SCROLL-TOUR-OFFER "the tour was offered a second time"
+tour_offer_scrolling windowed gnome
+tuna_gsettings_reset org.tuna.shell.wm last-selected-layout-mode
+pass G-SCROLL-TOUR-OFFER "the first switch to Scrolling offers its tour on one card without taking focus; Skip is remembered, leaves Scrolling on, and the next switch offers nothing"
+sleep 1
+
 # Scroll mode's workspace name (#2006): GNOME's workspace-names, by
 # position, shown after Activities for the active workspace in scroll mode
 # only. The names start at the current workspace's position.
@@ -2896,6 +3667,212 @@ xdotool key ctrl+alt+Left
 cstate ".active_workspace == $ws_name_home" "workspace restored after the names" ||
     fail G-SCROLL-WS-NAME "Ctrl+Alt+Left did not return to the first workspace"
 pass G-SCROLL-WS-NAME "the panel shows the active workspace's workspace-names entry in scroll mode only and follows a switch"
+sleep 1
+
+# The colour of a named workspace (#2006): workspace-colors draws a mark
+# just left of the name, live, and the name goes back without it.
+ws_color_label() {
+    a11y_until "$ARTIFACTS/a11y-scroll-ws-color-$1.json" \
+        "any(.[]; .showing and .role == \"label\" and .name == \"Gate Mail\" and .bounds[2] > 0 and ($2))" || return 1
+    read -r ws_color_x ws_color_y <<EOF
+$(jq -r '[.[] | select(.showing and .role == "label" and .name == "Gate Mail")][0].bounds |
+    "\(.[0] | floor) \(.[1] + .[3] / 2 | floor)"' "$ARTIFACTS/a11y-scroll-ws-color-$1.json")
+EOF
+}
+# Whether the pixel $2,$3 of the screenshot $1 is the mark's green.
+ws_color_seen() {
+    ws_color_px="$(px "$1" "$2" "$3")"
+    read -r ws_color_r ws_color_g ws_color_b <<PIXEL
+$ws_color_px
+PIXEL
+    [ "${ws_color_r:-255}" -le 60 ] && [ "${ws_color_g:-0}" -ge 180 ] && [ "${ws_color_b:-255}" -le 60 ]
+}
+tuna_gsettings_set org.gnome.desktop.wm.preferences workspace-names "$ws_name_list"
+tuna_gsettings_set org.tuna.shell.wm layout-mode scrolling
+cstate '.session_mode == "scroll"' "scroll for the workspace colour" ||
+    fail G-SCROLL-WS-COLOR "layout-mode scrolling did not enter scroll mode"
+ws_color_label plain true || fail G-SCROLL-WS-COLOR "the panel does not show the workspace's name"
+ws_color_plain_x="$ws_color_x"
+tuna_gsettings_set org.tuna.shell.strip workspace-colors "{'Gate Mail': '#00c800'}"
+ws_color_label marked ".bounds[0] >= $((ws_color_plain_x + 10))" ||
+    fail G-SCROLL-WS-COLOR "workspace-colors made no room for a mark before the name"
+ws_color_mark_x=$((ws_color_x - 8))
+sleep 0.5
+scrot -o "$ARTIFACTS/24o-scroll-workspace-color.png" >/dev/null
+ws_color_seen "$ARTIFACTS/24o-scroll-workspace-color.png" "$ws_color_mark_x" "$ws_color_y" ||
+    fail G-SCROLL-WS-COLOR "the workspace's colour is not drawn left of its name (pixel $ws_color_px)"
+tuna_gsettings_reset org.tuna.shell.strip workspace-colors
+ws_color_label reset ".bounds[0] < $((ws_color_plain_x + 1))" ||
+    fail G-SCROLL-WS-COLOR "the name did not go back to its place without a colour"
+sleep 0.5
+scrot -o "$ARTIFACTS/24o-scroll-workspace-color-reset.png" >/dev/null
+for ws_color_at in "$ws_color_mark_x" $((ws_color_x - 8)); do
+    ! ws_color_seen "$ARTIFACTS/24o-scroll-workspace-color-reset.png" "$ws_color_at" "$ws_color_y" ||
+        fail G-SCROLL-WS-COLOR "the workspace's colour still shows after the reset (pixel $ws_color_px)"
+done
+tuna_gsettings_reset org.gnome.desktop.wm.preferences workspace-names
+tuna_gsettings_set org.tuna.shell.wm layout-mode windowed
+cstate ".session_mode == \"gnome\" and .active_workspace == $ws_name_home" "floating after the workspace colour" ||
+    fail G-SCROLL-WS-COLOR "layout-mode windowed did not leave scroll mode on the first workspace"
+pass G-SCROLL-WS-COLOR "workspace-colors draws the active workspace's colour just left of its name, live, and a reset removes it"
+sleep 1
+
+# Named workspaces without the top bar (#2006): workspaces-without-top-bar
+# hides the bar on the listed workspace only, live, and Super+Ctrl+B brings
+# it back there.
+ws_bar_up='(.layers | any(.namespace == "tuna-panel"))'
+tuna_gsettings_set org.gnome.desktop.wm.preferences workspace-names "$ws_name_list"
+tuna_gsettings_set org.tuna.shell.wm layout-mode scrolling
+cstate ".session_mode == \"scroll\" and .active_workspace == $ws_name_home and $ws_bar_up" "scroll with the top bar up" ||
+    fail G-SCROLL-WS-TOP-BAR "the top bar is not up on the first workspace in scroll mode"
+tuna_gsettings_set org.tuna.shell.strip workspaces-without-top-bar "['Gate Mail']"
+cstate "$ws_bar_up | not" "no top bar on the listed workspace" ||
+    fail G-SCROLL-WS-TOP-BAR "workspaces-without-top-bar did not hide the top bar on its workspace"
+scrot -o "$ARTIFACTS/24o-scroll-workspace-top-bar.png" >/dev/null
+xdotool key ctrl+alt+Right
+cstate ".active_workspace != $ws_name_home and $ws_bar_up" "top bar on the unlisted workspace" ||
+    fail G-SCROLL-WS-TOP-BAR "the top bar does not show on a workspace that is not listed"
+xdotool key ctrl+alt+Left
+cstate ".active_workspace == $ws_name_home and ($ws_bar_up | not)" "no top bar back on the listed workspace" ||
+    fail G-SCROLL-WS-TOP-BAR "the top bar did not hide again on the listed workspace"
+xdotool key super+ctrl+b
+cstate ".active_workspace == $ws_name_home and $ws_bar_up" "Super+Ctrl+B shows the listed workspace's top bar" ||
+    fail G-SCROLL-WS-TOP-BAR "Super+Ctrl+B did not bring the top bar back on the listed workspace"
+tuna_gsettings_reset org.tuna.shell.strip workspaces-without-top-bar
+# Time for the reset to arrive: the bar is up before and after it.
+sleep 1
+cstate "$ws_bar_up" "top bar up after the reset" ||
+    fail G-SCROLL-WS-TOP-BAR "the top bar is hidden after workspaces-without-top-bar was reset"
+tuna_gsettings_reset org.gnome.desktop.wm.preferences workspace-names
+tuna_gsettings_set org.tuna.shell.wm layout-mode windowed
+cstate ".session_mode == \"gnome\" and .active_workspace == $ws_name_home" "floating after the workspace top bar" ||
+    fail G-SCROLL-WS-TOP-BAR "layout-mode windowed did not leave scroll mode on the first workspace"
+pass G-SCROLL-WS-TOP-BAR "workspaces-without-top-bar hides the top bar on the listed workspace only, live, and Super+Ctrl+B brings it back there"
+sleep 1
+
+# The background of a named workspace (#2006): workspace-backgrounds puts
+# its picture in the wallpaper drop file while that workspace is active in
+# scroll mode, live, and GNOME's picture comes back everywhere else.
+ws_background_first() {
+    sed -n '1p' "$XDG_RUNTIME_DIR/tuna-wallpaper" 2>/dev/null || true
+}
+# Wait until line 1 of the drop file is $1.
+ws_background_until() {
+    ws_background_end=$(($(date +%s) + 15))
+    while :; do
+        ws_background_now="$(ws_background_first)"
+        [ "$ws_background_now" != "$1" ] || return 0
+        [ "$(date +%s)" -lt "$ws_background_end" ] || return 1
+        sleep 0.3
+    done
+}
+ws_background_before="$(ws_background_first)"
+ws_background_options="$(gsettings get org.gnome.desktop.background picture-options)"
+[ "$ws_background_options" != "'none'" ] ||
+    fail G-SCROLL-WS-BACKGROUND "picture-options is none, which allows no workspace picture"
+ws_background_picture="$ARTIFACTS/scroll-workspace-background.png"
+ffmpeg -loglevel error -y -f lavfi -i color=c=0x0050ff:s=64x64 -frames:v 1 -threads 1 "$ws_background_picture"
+ws_background_uri=$("$PY" -c 'from pathlib import Path; import sys; print(Path(sys.argv[1]).resolve().as_uri())' "$ws_background_picture")
+tuna_gsettings_set org.gnome.desktop.wm.preferences workspace-names "$ws_name_list"
+tuna_gsettings_set org.tuna.shell.wm layout-mode scrolling
+cstate ".session_mode == \"scroll\" and .active_workspace == $ws_name_home" "scroll for the workspace background" ||
+    fail G-SCROLL-WS-BACKGROUND "layout-mode scrolling did not enter scroll mode on the first workspace"
+tuna_gsettings_set org.tuna.shell.strip workspace-backgrounds "{'Gate Mail': '$ws_background_uri'}"
+ws_background_until "$ws_background_uri" ||
+    fail G-SCROLL-WS-BACKGROUND "the shell did not publish the workspace's picture (got '$ws_background_now')"
+ws_background_end=$(($(date +%s) + 20))
+while :; do
+    snapshot_state "$CSTATE" "$ARTIFACTS/scroll-ws-background.json"
+    "$PY" "$ROOT/scripts/lib/tuna-set-gates.py" wallpaper-check "$ARTIFACTS/scroll-ws-background.json" \
+        --uri "$ws_background_uri" --identity file --decoded \
+        >"$ARTIFACTS/scroll-ws-background-check.txt" 2>&1 && break
+    [ "$(date +%s)" -lt "$ws_background_end" ] ||
+        fail G-SCROLL-WS-BACKGROUND "the compositor never decoded the workspace's picture: $(cat "$ARTIFACTS/scroll-ws-background-check.txt")"
+    sleep 0.3
+done
+scrot -o "$ARTIFACTS/24o-scroll-workspace-background.png" >/dev/null
+xdotool key ctrl+alt+Right
+cstate ".active_workspace != $ws_name_home" "workspace without a background" ||
+    fail G-SCROLL-WS-BACKGROUND "Ctrl+Alt+Right did not switch workspace"
+ws_background_until "$ws_background_before" ||
+    fail G-SCROLL-WS-BACKGROUND "GNOME's picture did not return on a workspace that is not listed (got '$ws_background_now')"
+xdotool key ctrl+alt+Left
+cstate ".active_workspace == $ws_name_home" "back on the workspace with a background" ||
+    fail G-SCROLL-WS-BACKGROUND "Ctrl+Alt+Left did not return to the first workspace"
+ws_background_until "$ws_background_uri" ||
+    fail G-SCROLL-WS-BACKGROUND "the workspace's picture did not return with its workspace (got '$ws_background_now')"
+tuna_gsettings_reset org.tuna.shell.strip workspace-backgrounds
+ws_background_until "$ws_background_before" ||
+    fail G-SCROLL-WS-BACKGROUND "GNOME's picture did not return after the reset (got '$ws_background_now')"
+tuna_gsettings_reset org.gnome.desktop.wm.preferences workspace-names
+tuna_gsettings_set org.tuna.shell.wm layout-mode windowed
+cstate ".session_mode == \"gnome\" and .active_workspace == $ws_name_home" "floating after the workspace background" ||
+    fail G-SCROLL-WS-BACKGROUND "layout-mode windowed did not leave scroll mode on the first workspace"
+pass G-SCROLL-WS-BACKGROUND "workspace-backgrounds publishes and decodes the active named workspace's picture, live, and GNOME's returns on another workspace and after a reset"
+sleep 1
+
+# The directory of a named workspace (#2006): in scroll mode, what the Run
+# dialog starts while that workspace is active starts in its
+# workspace-directories entry, live, and not on another workspace.
+#
+# Run the command line $2 from the Run dialog, seen open before the typing
+# and closed after; $1 names the dumps.
+ws_dir_run() {
+    xdotool key alt+F2
+    a11y_until "$ARTIFACTS/a11y-scroll-ws-dir-$1-open.json" 'any(.[]; .showing and .name == "Run a Command")' ||
+        fail G-SCROLL-WS-DIRECTORY "Alt+F2 did not open the Run a Command dialog ($1)"
+    # The dialog fades in; part 4 types after the same pause.
+    sleep 1
+    xdotool type --delay 30 "$2"
+    xdotool key Return
+    a11y_until "$ARTIFACTS/a11y-scroll-ws-dir-$1-closed.json" 'length > 0 and (any(.[]; .showing and .name == "Run a Command") | not)' ||
+        fail G-SCROLL-WS-DIRECTORY "the Run a Command dialog did not run '$2' ($1)"
+}
+# Fail with $2 if a program from the Run dialog starts in the directory.
+ws_dir_elsewhere() {
+    rm -f "$ws_dir_cwd"
+    ws_dir_run "$1" "cp -P /proc/self/cwd $ws_dir_cwd"
+    ws_dir_end=$(($(date +%s) + 10))
+    until [ -L "$ws_dir_cwd" ]; do
+        [ "$(date +%s)" -lt "$ws_dir_end" ] ||
+            fail G-SCROLL-WS-DIRECTORY "the Run dialog's command recorded no working directory ($1)"
+        sleep 0.3
+    done
+    [ "$(readlink "$ws_dir_cwd")" != "$ws_dir" ] || fail G-SCROLL-WS-DIRECTORY "$2"
+}
+# As /proc/self/cwd names it.
+ws_dir="$(readlink -f "$(mktemp -d /tmp/tuna-ws-dir-XXXXXX)")"
+ws_dir_cwd="/tmp/tuna-ws-cwd-$$"
+tuna_gsettings_set org.gnome.desktop.wm.preferences workspace-names "$ws_name_list"
+tuna_gsettings_set org.tuna.shell.wm layout-mode scrolling
+cstate ".session_mode == \"scroll\" and .active_workspace == $ws_name_home" "scroll for the workspace directory" ||
+    fail G-SCROLL-WS-DIRECTORY "layout-mode scrolling did not enter scroll mode on the first workspace"
+tuna_gsettings_set org.tuna.shell.strip workspace-directories "{'Gate Mail': '$ws_dir'}"
+sleep 1
+ws_dir_run listed "touch ws-dir-marker"
+ws_dir_end=$(($(date +%s) + 10))
+until [ -e "$ws_dir/ws-dir-marker" ]; do
+    [ "$(date +%s)" -lt "$ws_dir_end" ] ||
+        fail G-SCROLL-WS-DIRECTORY "the Run dialog's command did not start in the workspace's directory"
+    sleep 0.3
+done
+xdotool key ctrl+alt+Right
+cstate ".active_workspace != $ws_name_home" "workspace without a directory" ||
+    fail G-SCROLL-WS-DIRECTORY "Ctrl+Alt+Right did not switch workspace"
+sleep 1
+ws_dir_elsewhere unlisted "a program on a workspace that is not listed started in the other workspace's directory"
+xdotool key ctrl+alt+Left
+cstate ".active_workspace == $ws_name_home" "back on the workspace with a directory" ||
+    fail G-SCROLL-WS-DIRECTORY "Ctrl+Alt+Left did not return to the first workspace"
+tuna_gsettings_reset org.tuna.shell.strip workspace-directories
+sleep 1
+ws_dir_elsewhere reset "a program still started in the workspace's directory after the reset"
+rm -rf "$ws_dir" "$ws_dir_cwd"
+tuna_gsettings_reset org.gnome.desktop.wm.preferences workspace-names
+tuna_gsettings_set org.tuna.shell.wm layout-mode windowed
+cstate ".session_mode == \"gnome\" and .active_workspace == $ws_name_home" "floating after the workspace directory" ||
+    fail G-SCROLL-WS-DIRECTORY "layout-mode windowed did not leave scroll mode on the first workspace"
+pass G-SCROLL-WS-DIRECTORY "with workspace-directories, the Run dialog's command starts in the active named workspace's directory in scroll mode, and not on another workspace or after a reset"
 sleep 1
 
 # Named workspaces that always exist (#2006): keep-named-workspaces keeps
@@ -3058,6 +4035,54 @@ tuna_gsettings_set org.tuna.shell.wm layout-mode windowed
 cstate ".session_mode == \"gnome\" and .active_workspace == $ws_vertical_home" "floating after the vertical workspaces" ||
     fail G-SCROLL-WS-VERTICAL "the proof did not end in the layout and workspace it started from"
 pass G-SCROLL-WS-VERTICAL "Ctrl+Alt+Down and Up switch workspace in scroll mode only, the switcher popup is a column there, and a layout switch re-arranges an open overview between a column and a row"
+sleep 1
+
+# The open overview's workspaces follow a three-finger vertical swipe in
+# scroll mode, 300 units each (#2004); four fingers keep GNOME's gesture,
+# which closes the overview. Every release is slow, so it has no velocity.
+overview_swipe_settled='(.overview_motion.scroll | . == null or ((.held | not) and .position == .to))'
+overview_swipe_card() {
+    jq -c --argjson ws "$ws_vertical_home" '[.workspace_cards[] | select(.workspace == $ws)][0].rect' "$ARTIFACTS/$1"
+}
+tuna_gsettings_set org.tuna.shell.wm layout-mode scrolling
+cstate '.session_mode == "scroll" and .workspace_swipe_fingers == 3' "scroll for the overview swipe" ||
+    fail G-SCROLL-OVERVIEW-SWIPE "layout-mode scrolling did not enter scroll mode with three-finger workspace swipes"
+sleep 1
+xdotool key Super_L
+cstate ".overview_open and .overview_progress == 1 and (.overview_app_grid | not) and .active_workspace == $ws_vertical_home and
+    $overview_swipe_settled and .overview_motion.morph == null and
+    ([.workspace_cards[].workspace] | index($ws_vertical_home) != null and length > 1)" "overview for the swipe" ||
+    fail G-SCROLL-OVERVIEW-SWIPE "the overview did not open with at least two workspace cards"
+snapshot_state "$CSTATE" "$ARTIFACTS/scroll-overview-swipe-rest.json"
+overview_swipe_rest="$(overview_swipe_card scroll-overview-swipe-rest.json)"
+strip_swipe begin 0 0 60000
+strip_swipe update 0 -150 60010
+cstate ".touchpad_swipe.active and .touchpad_swipe.orientation == \"vertical\" and .overview_open and .overview_progress == 1 and
+    .active_workspace == $ws_vertical_home and (.overview_motion.scroll | .held and
+        ((.position - (.workspaces | index($ws_vertical_home)) - 0.5) | fabs) < 0.001) and
+    ([.workspace_cards[] | select(.workspace == $ws_vertical_home)][0].rect[1] < ($overview_swipe_rest | .[1]))" "overview held half way up" ||
+    fail G-SCROLL-OVERVIEW-SWIPE "150 units up did not hold the overview's cards half a workspace up: $(jq -c '{overview_open, overview_progress, active_workspace, scroll: .overview_motion.scroll, workspace_cards}' "$CSTATE")"
+scrot "$ARTIFACTS/24p-overview-swipe-held.png" >/dev/null
+strip_swipe update 0 -90 60020
+strip_swipe end 0 0 60600
+cstate "(.touchpad_swipe.active | not) and .active_workspace == $ws_vertical_home + 1 and .overview_open and .overview_progress == 1 and
+    $overview_swipe_settled" "overview swiped to the workspace below" ||
+    fail G-SCROLL-OVERVIEW-SWIPE "three fingers up did not go to the next workspace with the overview open"
+strip_swipe begin 0 0 61000
+strip_swipe update 0 240 61010
+strip_swipe end 0 0 61600
+cstate "(.touchpad_swipe.active | not) and .active_workspace == $ws_vertical_home and .overview_open and .overview_progress == 1 and
+    $overview_swipe_settled" "overview swiped back up" ||
+    fail G-SCROLL-OVERVIEW-SWIPE "three fingers down did not return to the workspace with the overview open"
+strip_swipe begin 0 0 62000 4
+strip_swipe update 0 400 62010
+strip_swipe end 0 0 62600
+cstate "(.touchpad_swipe.active | not) and (.overview_open | not) and .overview_progress == 0 and .active_workspace == $ws_vertical_home" "four fingers closed the overview" ||
+    fail G-SCROLL-OVERVIEW-SWIPE "four fingers down did not close the overview"
+tuna_gsettings_set org.tuna.shell.wm layout-mode windowed
+cstate ".session_mode == \"gnome\" and .active_workspace == $ws_vertical_home" "floating after the overview swipe" ||
+    fail G-SCROLL-OVERVIEW-SWIPE "the proof did not end in the layout and workspace it started from"
+pass G-SCROLL-OVERVIEW-SWIPE "in scroll mode's open overview three fingers up hold the workspace column part way and go to the next workspace, down returns, and four fingers down close the overview"
 sleep 1
 
 # GNOME's workspace switcher popup: a dark pill above the bottom edge
@@ -3557,11 +4582,26 @@ pass G-SWIPE-VELOCITY "a fast flick lands in ${flick_ms}ms, a slow drag in ${dra
 
 # The swipes GNOME 51's own trackers were handed (swipe-motion.js), event
 # for event: the overview and the strip are held where GNOME drew them,
-# and the release goes to the same place in the same time (P-IN-02). The
-# strip's pixels are not compared: this output is not the capture's width.
+# and the release goes to the same place in the same time (P-IN-02). Each
+# held point and settled state is saved as a frame beside the names GNOME's
+# capture gives its own; no pixels are compared with GNOME's.
 swipe_gnome="$ROOT/tests/gnome-reference/swipe-motion-reference.json"
 swipe_gnome_get() {
     jq -r --arg name "$swipe_case" ".cases[] | select(.name == \$name) | $1" "$swipe_gnome"
+}
+# swipe_gnome_shot NAME: the state is already asserted; keep the frame once
+# two captures in a row match, so the shell has drawn it.
+swipe_gnome_shot() {
+    swipe_shot="$ARTIFACTS/swipe-gnome51-$1.png"
+    sleep 0.3
+    scrot -o "$swipe_shot" >/dev/null || fail G-SWIPE-GNOME51 "could not capture $1"
+    for _ in 1 2 3 4 5 6 7 8 9 10; do
+        mv "$swipe_shot" "$swipe_shot.previous"
+        sleep 0.3
+        scrot -o "$swipe_shot" >/dev/null || fail G-SWIPE-GNOME51 "could not capture $1"
+        cmp -s "$swipe_shot" "$swipe_shot.previous" && break
+    done
+    rm -f "$swipe_shot.previous"
 }
 # swipe_gnome_case NAME BASE: replay the case with its times offset by BASE.
 swipe_gnome_case() {
@@ -3589,6 +4629,7 @@ EOF
             held_at "$swipe_held" "$1 held at $swipe_t ms" ||
                 fail G-SWIPE-GNOME51 "$1: the strip was not held $swipe_held over at $swipe_t ms, where GNOME 51 drew it"
         fi
+        swipe_gnome_shot "$1-held-$swipe_holds"
         swipe_from=$swipe_held
         swipe_holds=$((swipe_holds + 1))
     done
@@ -3603,6 +4644,7 @@ EOF
         cstate ".workspace_slide.history != $swipe_history and (.workspace_slide.history[-1] | .gesture and .to == $gesture_home + $swipe_end and (.duration_ms - $swipe_ms | fabs <= 1))" "$1 release" 5 ||
             fail G-SWIPE-GNOME51 "$1: the release was not GNOME 51's ($swipe_end in $swipe_ms ms): $(slide_last)"
     fi
+    swipe_gnome_shot "$1-settled"
     snapshot_state "$CSTATE" "$ARTIFACTS/swipe-gnome51-$1.json"
 }
 swipe_names="$(jq -r '[.cases[].name] | join(" ")' "$swipe_gnome")"
@@ -3620,7 +4662,9 @@ swipe_at begin 0 150000
 swipe_at update 240 150010
 swipe_at end 0 150500
 slide_settled "$gesture_home" "captured swipes home" || fail G-SWIPE-GNOME51 "could not return to the first workspace"
-pass G-SWIPE-GNOME51 "GNOME 51's four captured swipes hold within 0.001 of its progress and release to its target within 1 ms of its duration"
+"$PY" "$ROOT/scripts/lib/tuna-swipe-frames.py" "$swipe_gnome" "$ARTIFACTS" ||
+    fail G-SWIPE-GNOME51 "Tuna's frames of the captured swipes are missing, blank or unmoved"
+pass G-SWIPE-GNOME51 "GNOME 51's four captured swipes hold within 0.001 of its progress and release to its target within 1 ms of its duration, each held and settled frame saved"
 
 # The Activities dots follow a held three-finger swipe and settle on its
 # release (#596): GNOME binds the primary monitor's swipe progress to the
@@ -4030,12 +5074,19 @@ sleep 0.2
 printf '{"phase":"update","dy":-150,"sequence":2}\n' >"$TUNA_PROOF_SWIPE_INPUT.tmp"
 mv "$TUNA_PROOF_SWIPE_INPUT.tmp" "$TUNA_PROOF_SWIPE_INPUT"
 swipe_consumed 2
-cstate '.overview_progress == 0.5 and (.thumbnails | length) == 3 and any(.workspace_cards[]; (.active | not) and .alpha > 0 and .alpha < 1)' "half swipe" ||
-    fail G-SWIPE-PROGRESS "neighbour cards or thumbnails are missing mid-gesture"
+# GNOME 51 keeps a neighbour card opaque at 0.94 of the active one and
+# shrinks both from the whole work area; half way, the picker's 40 px of
+# padding is half in on top of the 24 px between workspaces (#499).
+cstate '.overview_progress == 0.5 and (.thumbnails | length) == 3 and all(.thumbnails[]; .alpha == 0.5) and
+    (([.workspace_cards[] | select(.active)][0].rect) as $a |
+    [.workspace_cards[] | select(.active | not)] | length > 0 and
+    all(.[]; .alpha == 1 and (.rect[2] - 0.94 * $a[2] | fabs) <= 2 and (.rect[3] - 0.94 * $a[3] | fabs) <= 2 and
+        (((.rect[0] + .rect[2] / 2) - ($a[0] + $a[2] / 2) | fabs) - ($a[2] + 44) | fabs) <= 3))' "half swipe" ||
+    fail G-SWIPE-PROGRESS "neighbour cards or thumbnails are missing or misplaced mid-gesture"
 sleep 0.2
 scrot "$ARTIFACTS/24f-mid-swipe-workspaces.png" >/dev/null
 snapshot_state "$CSTATE" "$ARTIFACTS/mid-swipe-state.json"
-pass G-SWIPE-PROGRESS "neighbour workspaces and thumbnails slide and fade during a held three-finger swipe"
+pass G-SWIPE-PROGRESS "neighbour workspaces shrink opaque beside the active one as GNOME 51 draws them, and thumbnails slide and fade, during a held three-finger swipe"
 printf '{"phase":"end","sequence":3}\n' >"$TUNA_PROOF_SWIPE_INPUT.tmp"
 mv "$TUNA_PROOF_SWIPE_INPUT.tmp" "$TUNA_PROOF_SWIPE_INPUT"
 swipe_consumed 3
@@ -4183,6 +5234,36 @@ grep -q '^error org.freedesktop.DBus.Error.AccessDenied ' "$ARTIFACTS/portal-pro
     fail G-SCREENSHOT-WINDOWS-DENY "a refused ScreenshotWindows wrote window pictures"
 pass G-SCREENSHOT-WINDOWS-DENY "the installed portal's identity takes a Screenshot but is refused ScreenshotWindows ($(cut -d' ' -f3- "$ARTIFACTS/portal-probe-windows.txt"))"
 
+# G-SCREENSHOT-INTERACTIVE-OFF (#590): with org.tuna.shell.screenshot
+# interactive-portal off, the portal's InteractiveScreenshot is answered
+# (false, '') at once; a UI waiting for the user would outlast the probe's
+# ten seconds. The control, the key back on, shows the UI to the same
+# caller and answers when Escape closes it.
+tuna_gsettings_set org.tuna.shell.screenshot interactive-portal false
+portal_probe interactive-off org.gnome.Shell.Screenshot.InteractiveScreenshot "()"
+grep -qF "accepted (false, '')" "$ARTIFACTS/portal-probe-interactive-off.txt" ||
+    fail G-SCREENSHOT-INTERACTIVE-OFF "switched off, the request was not refused at once: $(cat "$ARTIFACTS/portal-probe-interactive-off.txt")"
+jq -e 'all(.layers[]; .namespace != "tuna-screenshot-ui")' "$CSTATE" >/dev/null ||
+    fail G-SCREENSHOT-INTERACTIVE-OFF "switched off, the request opened the screenshot UI"
+tuna_gsettings_set org.tuna.shell.screenshot interactive-portal true
+rm -f "$ARTIFACTS/interactive-on-shown"
+(
+    cstate 'any(.layers[]; .namespace == "tuna-screenshot-ui")' "the screenshot UI for the portal" 8 || exit 0
+    : >"$ARTIFACTS/interactive-on-shown"
+    sleep 0.5
+    xdotool key Escape
+) &
+interactive_escape=$!
+portal_probe interactive-on org.gnome.Shell.Screenshot.InteractiveScreenshot "()"
+wait "$interactive_escape" || true
+[ -f "$ARTIFACTS/interactive-on-shown" ] ||
+    fail G-SCREENSHOT-INTERACTIVE-OFF "switched on, the same request showed no screenshot UI: $(cat "$ARTIFACTS/portal-probe-interactive-on.txt")"
+grep -qF "accepted (false, '')" "$ARTIFACTS/portal-probe-interactive-on.txt" ||
+    fail G-SCREENSHOT-INTERACTIVE-OFF "Escape did not answer the request: $(cat "$ARTIFACTS/portal-probe-interactive-on.txt")"
+cstate 'all(.layers[]; .namespace != "tuna-screenshot-ui")' "the screenshot UI closed" 5 ||
+    fail G-SCREENSHOT-INTERACTIVE-OFF "Escape left the screenshot UI open"
+pass G-SCREENSHOT-INTERACTIVE-OFF "interactive-portal off refuses the portal's interactive screenshot without showing the UI; back on, the same request shows it and Escape answers without a picture"
+
 open_qs
 "$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-shell-gtk "$ARTIFACTS/a11y-shot.json" 20 \
     --press "Take Screenshot" || fail G-SCREENSHOT-BUTTON "could not press Take Screenshot"
@@ -4284,6 +5365,196 @@ dims="$(ffprobe -v error -select_streams v:0 -show_entries stream=width,height -
 pass G-SCREENSHOT-UI-WINDOW "Window shows GNOME's window selector ($focused_title chosen); choosing $target and Capture saves it alone ($dims)"
 sleep 1
 
+# cast_differing A B: how many of two raw gray pictures' pixels differ by more
+# than VP8's loss, or "unreadable" unless both have the same, non-zero size.
+cast_differing() {
+    { od -An -v -tu1 -w1 "$1"; echo next; od -An -v -tu1 -w1 "$2"; } | awk '
+        $1 == "next" { second = 1; next }
+        !second { a[n++] = $1; next }
+        { d = $1 - a[m++]; if (d > 40 || d < -40) differ++ }
+        END { if (!n || n != m) print "unreadable"; else print differ + 0 }'
+}
+# cast_region PICTURE W H X Y OUT: that part of a video's last frame, or of a
+# still picture, raw gray.
+cast_region() {
+    ffmpeg -nostdin -loglevel error -i "$1" -vf "crop=$2:$3:$4:$5,format=gray" -f rawvideo - |
+        tail -c $(($2 * $3)) >"$6"
+}
+# pointer_toggle GATE on|off TREE: turn Show Pointer so in the open screenshot
+# UI, whose accessible tree TREE holds.
+pointer_toggle() {
+    [ "$2" = on ] && cast_checked=true || cast_checked=false
+    cast_toggle="any(.[]; .name == \"Show Pointer\" and .showing and .checked == $cast_checked)"
+    if ! jq -e "$cast_toggle" "$3" >/dev/null; then
+        "$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-shell-gtk "$3" 20 \
+            --press "Show Pointer" || fail "$1" "could not press Show Pointer ($2)"
+        jq -e "$cast_toggle" "$3" >/dev/null ||
+            fail "$1" "Show Pointer did not turn $2"
+    fi
+}
+# pointer_window_open GATE: a still window of one color over the centred
+# quarter ($cast_x,$cast_y, $cast_w x $cast_h), and $cast_px,$cast_py in it.
+pointer_window_open() {
+    cast_focus="$(jq -r .focused "$CSTATE")"
+    cast_home_x="$(jq -r '.pointer_position[0] | floor' "$CSTATE")"
+    cast_home_y="$(jq -r '.pointer_position[1] | floor' "$CSTATE")"
+    TUNA_TEST_SOLID_BACKGROUND=1 WAYLAND_DISPLAY="$SOCKET_NAME" "$PY" "$ROOT/scripts/lib/tuna-test-window.py" Pointer "#2a9d3a" \
+        >"$ARTIFACTS/window-Pointer.log" 2>&1 &
+    COVER_PID=$!
+    cstate '.focused_app_id == "tuna-test-pointer"' "the still window focused" ||
+        fail "$1" "the still window never took focus"
+    xdotool key super+Up
+    cast_x=$((WIDTH * 3 / 8))
+    cast_y=$((HEIGHT * 3 / 8))
+    cast_w=$((WIDTH / 4))
+    cast_h=$((HEIGHT / 4))
+    # Its header bar (under 60px) stays above the captured area.
+    cstate "any(.windows[]; .app_id == \"tuna-test-pointer\" and (.rect | .[0] <= $cast_x and .[1] + 60 <= $cast_y
+        and .[0] + .[2] >= $((cast_x + cast_w)) and .[1] + .[3] >= $((cast_y + cast_h))))" "the still window over the area" ||
+        fail "$1" "the still window does not cover the captured area"
+    # Up and left of the window's centred label.
+    cast_px=$((cast_x + 60))
+    cast_py=$((cast_y + 50))
+}
+# pointer_place GATE STATE: a real motion ending at $cast_px,$cast_py.
+pointer_place() {
+    xdotool mousemove --window "$WID" $((cast_px + 3)) "$cast_py"
+    sleep 0.2
+    xdotool mousemove --window "$WID" "$cast_px" "$cast_py"
+    cstate ".pointer_position == [$cast_px, $cast_py]" "the pointer inside the captured area" 5 ||
+        fail "$1" "the pointer is not inside the captured area ($2)"
+}
+# pointer_window_close GATE: the window gone, focus and pointer put back.
+pointer_window_close() {
+    kill "$COVER_PID" 2>/dev/null || true
+    wait "$COVER_PID" 2>/dev/null || true
+    COVER_PID=""
+    cstate ".focused == $cast_focus" "the focus back where it was" ||
+        fail "$1" "closing the still window did not give the focus back"
+    xdotool mousemove --window "$WID" "$cast_home_x" "$cast_home_y"
+}
+# pointer_compare GATE PICTURES EXTENSION: the size and the pointer's pixels of
+# PICTURES-on.EXTENSION and PICTURES-off.EXTENSION. Sets $cast_on_off,
+# $cast_off_plain and $cast_away: the pixels that differ at the pointer, off
+# the plain color there with the toggle off, and in the right half.
+pointer_compare() {
+    for cast_state in on off; do
+        cast_raw="$2-$cast_state"
+        cast_dims="$(ffprobe -v error -select_streams v:0 -show_entries stream=width,height -of csv=p=0 "$cast_raw.$3")"
+        [ "$cast_dims" = "$cast_w,$cast_h" ] ||
+            fail "$1" "the picture with Show Pointer $cast_state is $cast_dims, not $cast_w,$cast_h"
+        # 48x48 around the pointer; the plain color beside it; and the
+        # right half, with half of the label in it.
+        cast_region "$cast_raw.$3" 48 48 48 38 "$cast_raw-at.gray"
+        cast_region "$cast_raw.$3" 48 48 48 140 "$cast_raw-plain.gray"
+        cast_region "$cast_raw.$3" $((cast_w / 2)) "$cast_h" $((cast_w / 2)) 0 "$cast_raw-away.gray"
+    done
+    cast_on_off="$(cast_differing "$2-on-at.gray" "$2-off-at.gray")"
+    cast_off_plain="$(cast_differing "$2-off-at.gray" "$2-off-plain.gray")"
+    cast_away="$(cast_differing "$2-on-away.gray" "$2-off-away.gray")"
+    [ "$cast_on_off" -ge 40 ] 2>/dev/null ||
+        fail "$1" "Show Pointer on and off look the same at the pointer ($cast_on_off pixels differ)"
+    [ "$cast_off_plain" -le 4 ] 2>/dev/null ||
+        fail "$1" "with Show Pointer off something is drawn at the pointer ($cast_off_plain pixels off the plain color)"
+}
+# pointer_shot on|off: a Selection screenshot with Show Pointer so set, into
+# $ARTIFACTS/screenshot-pointer-$1.png. The UI shows the screen as it was when
+# it opened, so the pointer is put at $cast_px,$cast_py before that.
+pointer_shot() {
+    shot_tree="$ARTIFACTS/a11y-shot-pointer-$1"
+    shot_area="any(.[]; .showing and .name == \"Selected area at x $cast_x, y $cast_y, width $cast_w, height $cast_h\")"
+    pointer_place G-SCREENSHOT-POINTER "$1"
+    xdotool key Print
+    a11y_until "$shot_tree-open.json" 'any(.[]; .name == "Capture" and .showing)' 20 ||
+        fail G-SCREENSHOT-POINTER "Print did not open the screenshot UI ($1)"
+    # Selection, and its first area whatever an earlier gate left.
+    xdotool key --clearmodifiers s r
+    a11y_until "$shot_tree-toggle.json" "$shot_area" 20 ||
+        fail G-SCREENSHOT-POINTER "the selection is not the centred quarter ($1)"
+    pointer_toggle G-SCREENSHOT-POINTER "$1" "$shot_tree-toggle.json"
+    scrot "$ARTIFACTS/screenshot-pointer-$1-ui.png" >/dev/null
+    sleep 1.1 # GNOME filenames have one-second resolution.
+    : >"$ARTIFACTS/screenshot-pointer-$1.started"
+    "$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-shell-gtk "$shot_tree-capture.json" 20 \
+        --press "Capture" || fail G-SCREENSHOT-POINTER "could not press Capture ($1)"
+    cstate 'all(.layers[]; .namespace != "tuna-screenshot-ui")' "the screenshot UI closed" ||
+        fail G-SCREENSHOT-POINTER "Capture left the screenshot UI open ($1)"
+    shot_file=""
+    end=$(($(date +%s) + 15))
+    until [ -n "$shot_file" ] || [ "$(date +%s)" -gt "$end" ]; do
+        sleep 0.3
+        shot_file="$(find "$XDG_PICTURES_DIR/Screenshots" -name 'Screenshot From *.png' \
+            -newer "$ARTIFACTS/screenshot-pointer-$1.started" 2>/dev/null | head -1)"
+    done
+    [ -n "$shot_file" ] || fail G-SCREENSHOT-POINTER "Capture saved nothing ($1)"
+    sleep 0.3 # The file may have been found while it was being written.
+    cp "$shot_file" "$ARTIFACTS/screenshot-pointer-$1.png"
+}
+# G-SCREENSHOT-POINTER (#590): Show Pointer decides whether a still screenshot
+# has the pointer that was there when the UI opened. The toggle is left off,
+# as the UI starts.
+screenshot_pointer_gate() {
+    pointer_window_open G-SCREENSHOT-POINTER
+    pointer_shot on
+    pointer_shot off
+    pointer_compare G-SCREENSHOT-POINTER "$ARTIFACTS/screenshot-pointer" png
+    [ "$cast_away" -le 4 ] 2>/dev/null ||
+        fail G-SCREENSHOT-POINTER "the two screenshots differ away from the pointer ($cast_away pixels)"
+    pointer_window_close G-SCREENSHOT-POINTER
+    pass G-SCREENSHOT-POINTER "a Selection screenshot has the pointer with Show Pointer on ($cast_on_off pixels at it) and not with it off ($cast_off_plain); the rest of the picture is the same ($cast_away)"
+}
+# pointer_cast on|off: record the selection with Show Pointer so set and the
+# pointer at $cast_px,$cast_py, into $ARTIFACTS/screencast-pointer-$1.webm.
+pointer_cast() {
+    cast_tree="$ARTIFACTS/a11y-cast-pointer-$1"
+    xdotool key Print
+    a11y_until "$cast_tree-open.json" 'any(.[]; .name == "Capture" and .showing)' 20 ||
+        fail G-SCREENCAST-POINTER "Print did not open the screenshot UI ($1)"
+    "$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-shell-gtk "$cast_tree-switch.json" 20 \
+        --press "Record Screen" || fail G-SCREENCAST-POINTER "could not switch to screencast ($1)"
+    "$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-shell-gtk "$cast_tree-toggle.json" 20 \
+        --press "Selection" || fail G-SCREENCAST-POINTER "could not choose Selection ($1)"
+    pointer_toggle G-SCREENCAST-POINTER "$1" "$cast_tree-toggle.json"
+    : >"$ARTIFACTS/screencast-pointer-$1.started"
+    "$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-shell-gtk "$cast_tree-capture.json" 20 \
+        --press "Capture" || fail G-SCREENCAST-POINTER "could not press Capture ($1)"
+    cast_video=""
+    end=$(($(date +%s) + 20))
+    until [ -n "$cast_video" ] || [ "$(date +%s)" -gt "$end" ]; do
+        sleep 0.3
+        cast_video="$(find "$XDG_VIDEOS_DIR/Screencasts" -name 'Screencast From *.webm' \
+            -newer "$ARTIFACTS/screencast-pointer-$1.started" 2>/dev/null | head -1)"
+    done
+    [ -n "$cast_video" ] || fail G-SCREENCAST-POINTER "no recording started ($1)"
+    # The UI is gone: the pointer ends at the same place both times.
+    pointer_place G-SCREENCAST-POINTER "$1"
+    sleep 3
+    a11y_until "$cast_tree-recording.json" 'any(.[]; .name == "Stop Screencast" and .showing)' 20 ||
+        fail G-SCREENCAST-POINTER "no recording indicator in the panel ($1)"
+    "$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-shell-gtk "$cast_tree-stop.json" 20 \
+        --press "Stop Screencast" || fail G-SCREENCAST-POINTER "could not press Stop Screencast ($1)"
+    # The indicator goes once the file is finished.
+    a11y_until "$cast_tree-stopped.json" 'all(.[]; (.name == "Stop Screencast" and .showing) | not)' 20 ||
+        fail G-SCREENCAST-POINTER "the indicator stayed after Stop ($1)"
+    mv "$cast_video" "$ARTIFACTS/screencast-pointer-$1.webm"
+}
+# G-SCREENCAST-POINTER (#590): GNOME's draw-cursor. The same selection (the
+# centred quarter), over a still window of one color, recorded with Show
+# Pointer on and then off, which is how the UI starts and is left.
+screencast_pointer_gate() {
+    pointer_window_open G-SCREENCAST-POINTER
+    pointer_cast on
+    pointer_cast off
+    pointer_compare G-SCREENCAST-POINTER "$ARTIFACTS/screencast-pointer" webm
+    [ "$cast_away" -le $((cast_w * cast_h / 200)) ] 2>/dev/null ||
+        fail G-SCREENCAST-POINTER "the two recordings differ away from the pointer ($cast_away pixels)"
+    pointer_window_close G-SCREENCAST-POINTER
+    pass G-SCREENCAST-POINTER "Show Pointer on records the pointer ($cast_on_off pixels at it) and off leaves it out ($cast_off_plain); the rest of the picture is the same ($cast_away)"
+}
+
+# Still screenshots need no PipeWire.
+screenshot_pointer_gate
+
 # Screen sharing (#61): the portal's calls, a frame over PipeWire.
 if [ -n "$PW_PIDS" ] && command -v gst-launch-1.0 >/dev/null 2>&1; then
     "$PY" "$ROOT/scripts/lib/tuna-capture-security-client.py" >"$ARTIFACTS/capture-denial.log" 2>&1 ||
@@ -4361,6 +5632,7 @@ if [ -n "$PW_PIDS" ] && command -v gst-launch-1.0 >/dev/null 2>&1; then
     frames="${info##*,}"
     [ "${frames:-0}" -ge 2 ] 2>/dev/null || fail G-SCREENCAST-UI "the recording has ${frames:-no} frames"
     pass G-SCREENCAST-UI "the video switch records the selection ($info) to $(basename "$video") with GNOME's indicator"
+    screencast_pointer_gate
 
     # External D-Bus callers cannot borrow the shell's capture identity.
     reply="$(gdbus call --session --dest org.gnome.Shell.Screencast \

@@ -34,6 +34,28 @@ class ToplevelDragProofTests(unittest.TestCase):
         self.assertFalse(follows([20, 30, 800, 600], [100, 30, 800, 600], (80, 40)))
         self.assertFalse(follows([20, 30, 800, 600], [180, 110, 800, 600], (80, 40)))
 
+    def test_a_snapshot_from_before_the_move_is_not_its_result(self):
+        at = HELPER["pointer_at"]
+        self.assertFalse(at({"pointer_position": [711.0, 973.0]}, 850, 550))
+        self.assertFalse(at({"pointer_position": [850.0, 973.0]}, 850, 550))
+        self.assertTrue(at({"pointer_position": [850.0, 550.0]}, 850, 550))
+
+    def test_the_browser_keeps_its_sandbox_unless_asked(self):
+        required = ["--browser", "/b", "--compositor-pid", "1", "--state", "/s", "--artifacts", "/a",
+                    "--input-display", ":9", "--wayland-display", "w", "--source-revision", "0" * 40,
+                    "--source-status", "/g"]
+        parse = HELPER["argument_parser"]().parse_args
+        for extra, expected in (([], False), (["--browser-no-sandbox"], True)):
+            with self.subTest(extra):
+                args = parse(required + extra)
+                self.assertEqual(args.browser_no_sandbox, expected)
+                command = HELPER["browser_command"]("/b", "/p", ["file:///A"], args.browser_no_sandbox)
+                self.assertEqual("--no-sandbox" in command, expected)
+                # The gate is about the protocol: always the real feature,
+                # and nothing after the fixtures it opens.
+                self.assertIn("--enable-features=WaylandXdgToplevelDrag", command)
+                self.assertEqual(command[-1], "file:///A")
+
 
 if __name__ == "__main__":
     unittest.main()

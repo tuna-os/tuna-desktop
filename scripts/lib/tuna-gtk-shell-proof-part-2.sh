@@ -265,10 +265,13 @@ pass G-WELLBEING-BEDTIME "controlled clock covers entering, warning, reaching an
 
 # Parental session limits reach the live wellbeing consumer over the system
 # bus, from AccountsService and malcontent-timerd stand-ins. Reaching the
-# limit locks the screen, and until the limit is released the compositor
-# refuses the right password too; after the release the password unlocks
-# (#1637). It refuses logind's Unlock by the same decision, which has no
-# logind here and is unit-tested only.
+# limit locks the screen, and until the limit is released a shield takes the
+# password entry's place there; after the release the password unlocks
+# (#1637). Its Ignore asks a parent for more time through timerd. While
+# limits are on, reached or not, the run dialog has no internal commands.
+# That the compositor also refuses a right password and logind's Unlock is
+# proven in auth_owner_runtime.rs, with a logind stub: the shield takes no
+# password, and there is no logind here.
 MALCONTENT_CALLS="$ARTIFACTS/malcontent-calls"
 : >"$MALCONTENT_CALLS"
 malcontent_stub() {
@@ -283,32 +286,68 @@ parental_locked() {
     [ -n "$PAM_ON" ] || return 0
     cstate '.locked' "locked by the parental limit" 10 || fail G-WELLBEING-PARENTAL "$1"
 }
-# Type the right password at the lock screen, whether its curtain is still
-# down or the prompt is up with the last refusal.
-parental_type_password() {
+# Bring the prompt up, whether the lock screen's curtain is still down or
+# not. The click is clear of the shield's Ignore in the middle.
+parental_lift() {
     # Motion first: the pointer may still be where the last unlock left it.
     xdotool mousemove --window "$WID" $((WIDTH / 2)) $((HEIGHT / 2))
-    xdotool mousemove --window "$WID" $((WIDTH / 2)) $((HEIGHT * 3 / 4)) click 1 ||
+    xdotool mousemove --window "$WID" $((WIDTH / 8)) $((HEIGHT * 3 / 4)) click 1 ||
         fail G-WELLBEING-PARENTAL "could not lift the curtain"
     sleep 1
+}
+# Type the right password at the lock screen.
+parental_type_password() {
+    parental_lift
     xdotool key ctrl+a BackSpace || fail G-WELLBEING-PARENTAL "could not clear the password entry"
     sleep 0.3
     xdotool type --delay 30 "$UNLOCK_PASSWORD" ||
         fail G-WELLBEING-PARENTAL "could not type the password"
     xdotool key Return || fail G-WELLBEING-PARENTAL "could not submit the password"
 }
-# While the limit is reached even the right password does not unlock.
+# The lock screen shows the parental shield and its Ignore button, and no
+# password entry ($1 names the accessibility dump, $2 says when).
+parental_password_entry='any(.[]; .role == "password text" and .showing)'
+parental_shield_up() {
+    a11y_until "$ARTIFACTS/a11y-wellbeing-parental-$1.json" \
+        'any(.[]; .name == "Screen Time Limit Reached" and .showing)' ||
+        fail G-WELLBEING-PARENTAL "the lock screen shows no shield $2"
+    button_showing "$ARTIFACTS/a11y-wellbeing-parental-$1.json" "Ignore" ||
+        fail G-WELLBEING-PARENTAL "the shield has no Ignore button $2"
+    if jq -e "$parental_password_entry" "$ARTIFACTS/a11y-wellbeing-parental-$1.json" >/dev/null; then
+        fail G-WELLBEING-PARENTAL "the password entry still shows $2"
+    fi
+}
+parental_requests() { grep -c " RequestExtension login-session 0$" "$MALCONTENT_CALLS" || true; }
+# timerd has been asked for more time exactly $1 times; $2 says when.
+parental_requested() {
+    for _ in $(seq 1 20); do
+        [ "$(parental_requests)" -ge "$1" ] && break
+        sleep 0.5
+    done
+    # A request too many may still be on its way.
+    sleep 1
+    [ "$(parental_requests)" -eq "$1" ] ||
+        fail G-WELLBEING-PARENTAL "$(parental_requests) extension requests instead of $1 $2"
+}
+# While the limit is reached the shield takes even the right password: it
+# neither unlocks nor presses Ignore.
 parental_refused() {
     [ -n "$PAM_ON" ] || return 0
     cstate '.parental_locked' "the compositor holds the parental limit" 10 ||
         fail G-WELLBEING-PARENTAL "the reached limit did not get to the compositor"
-    parental_refused_mark="$(log_mark)"
+    parental_lift
+    parental_shield_up shield "at the limit"
+    scrot -o "$ARTIFACTS/25a-wellbeing-parental-shield.png" >/dev/null
     parental_type_password
-    log_wait "$parental_refused_mark" "tuna-compositor: verified unlock refused: parental time limit reached" 15 ||
-        fail G-WELLBEING-PARENTAL "the compositor did not refuse the right password at the limit"
     sleep 1
-    cstate '.locked and .parental_locked' "still locked after the refusal" 2 ||
+    cstate '.locked and .parental_locked' "still locked after the password" 2 ||
         fail G-WELLBEING-PARENTAL "the right password unlocked the session at the limit"
+    parental_requested 0 "after typing a password"
+}
+# Press Ignore as assistive technology does.
+parental_ignore() {
+    "$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-shell-gtk "$ARTIFACTS/a11y-wellbeing-parental-ignore.json" 20 --press "Ignore" ||
+        fail G-WELLBEING-PARENTAL "could not press Ignore"
 }
 # Releasing the limit does not unlock the session; the password does.
 parental_unlock() {
@@ -461,14 +500,48 @@ log_wait "$parental_failed_mark" "parental state Active unlock_allowed=true" 30 
     fail G-WELLBEING-PARENTAL "the shell did not ask timerd again after a failed call"
 parental_unlock "the retried estimate"
 
-# EstimatedTimesChanged extends the limit as well.
+# EstimatedTimesChanged extends the limit as well: at the lock screen after
+# Ignore asked a parent for more time, one request at a time, and only once
+# the parent grants it. (Without pam_wrapper there is no lock screen.)
 parental_reach "$parental_fourth_deadline"
+parental_fifth_deadline=$((parental_fourth_deadline + 10000000))
+if [ -n "$PAM_ON" ]; then
+    parental_lift
+    parental_shield_up reached-again "at the extended limit"
+    parental_ignore
+    parental_requested 1 "after pressing Ignore"
+    parental_ignore
+    parental_requested 1 "after pressing Ignore again before the answer"
+    parental_refusal_mark="$(log_mark)"
+    malcontent_stub AnswerExtension 0
+    log_wait "$parental_refusal_mark" "the request for more screen time was refused" 15 ||
+        fail G-WELLBEING-PARENTAL "the shell did not take the parent's refusal"
+    sleep 1
+    cstate '.locked and .parental_locked' "still locked after the parent's refusal" 2 ||
+        fail G-WELLBEING-PARENTAL "a refused request released the limit"
+    parental_shield_up refused "after the parent's refusal"
+    # From the keyboard this time: Tab, then Return.
+    xdotool key Tab
+    a11y_until "$ARTIFACTS/a11y-wellbeing-parental-tab.json" 'any(.[]; .name == "Ignore" and .focused)' ||
+        fail G-WELLBEING-PARENTAL "Tab did not reach Ignore"
+    xdotool key Return
+    parental_requested 2 "after pressing Ignore again after the refusal"
+fi
 parental_extend_mark="$(log_mark)"
-malcontent_stub SetSessionEnd "$((parental_fourth_deadline + 10000000))"
+if [ -n "$PAM_ON" ]; then
+    malcontent_stub AnswerExtension "$parental_fifth_deadline"
+else
+    malcontent_stub SetSessionEnd "$parental_fifth_deadline"
+fi
 log_wait "$parental_extend_mark" "parental state Active unlock_allowed=true" 15 ||
     fail G-WELLBEING-PARENTAL "the estimated-time extension did not clear the hard lock"
 log_wait "$parental_extend_mark" "parental notice $PARENTAL_NOTICE_ID removed" 15 ||
     fail G-WELLBEING-PARENTAL "the extension did not remove the reached notice"
+if [ -n "$PAM_ON" ]; then
+    a11y_until "$ARTIFACTS/a11y-wellbeing-parental-released.json" \
+        "$parental_password_entry"' and (any(.[]; .name == "Screen Time Limit Reached" and .showing) | not)' ||
+        fail G-WELLBEING-PARENTAL "the granted extension did not give the password entry back"
+fi
 parental_unlock "the extension"
 
 # Usage reaches timerd without the screen-time history too: a child who
@@ -496,6 +569,37 @@ if grep -q "RecordUsage rejected" "$MALCONTENT_CALLS"; then
     fail G-WELLBEING-PARENTAL "the shell sent an invalid usage record"
 fi
 
+# With limits on, Alt+F2 r is an ordinary command line, as GNOME's internal
+# commands are under parental controls. (G-SHELL-RESTART-IN-PLACE has it
+# restart the shell without them.)
+parental_shell="$(a11y_shell_pid)" || fail G-WELLBEING-PARENTAL "expected exactly one owned shell"
+parental_run_mark="$(log_mark)"
+xdotool key alt+F2
+a11y_until "$ARTIFACTS/a11y-wellbeing-parental-run-open.json" \
+    'any(.[]; .name == "Run a Command" and .showing)' ||
+    fail G-WELLBEING-PARENTAL "Alt+F2 did not open the run dialog"
+xdotool type --delay 30 r
+xdotool key Return
+log_wait "$parental_run_mark" "run dialog: internal commands are disabled by parental controls" 10 ||
+    fail G-WELLBEING-PARENTAL "the run dialog did not refuse its internal command with session limits on"
+a11y_until "$ARTIFACTS/a11y-wellbeing-parental-run-refused.json" \
+    'any(.[]; .name == "Command not found" and .showing)' ||
+    fail G-WELLBEING-PARENTAL "Alt+F2 r was not run as an ordinary command line"
+[ "$(a11y_shell_pid || true)" = "$parental_shell" ] ||
+    fail G-WELLBEING-PARENTAL "Alt+F2 r replaced the shell with session limits on"
+if tail -c +"$((parental_run_mark + 1))" "$LOG" | grep -q "restarting in place"; then
+    fail G-WELLBEING-PARENTAL "Alt+F2 r restarted the shell with session limits on"
+fi
+xdotool key Escape
+a11y_until "$ARTIFACTS/a11y-wellbeing-parental-run-closed.json" \
+    'length > 0 and (any(.[]; .name == "Run a Command" and .showing) | not)' ||
+    fail G-WELLBEING-PARENTAL "Escape did not close the run dialog"
+# The proof's fallback org.gnome.shell schema has no history to reset.
+if gsettings list-keys org.gnome.shell | grep -qx command-history; then
+    tuna_gsettings_reset org.gnome.shell command-history ||
+        fail G-WELLBEING-PARENTAL "could not reset the run dialog's history"
+fi
+
 # Limits off again before the stand-ins go, so later gates see none.
 parental_off_mark="$(log_mark)"
 malcontent_stub SetLimitType 0
@@ -516,9 +620,9 @@ if [ -z "$PAM_ON" ]; then
     cstate '.lock_screen_allowed' "lock screen allowed again" ||
         fail G-WELLBEING-PARENTAL "resetting disable-lock-screen did not reach the compositor"
 fi
-parental_lock_result="locks the screen there, refuses the right password until the limit is released and takes it after"
+parental_lock_result="locks the screen there with a shield that takes no password and asks a parent for more time once at a time, and takes the password after the limit is released"
 [ -n "$PAM_ON" ] || parental_lock_result="(screen lock not asserted: no pam_wrapper)"
-pass G-WELLBEING-PARENTAL "over D-Bus the live shell records usage while limits are on, warns across 60 seconds, reaches the parental limit, $parental_lock_result, keeps the limit without timerd, and clears it on an extension, a policy edit or a retried call"
+pass G-WELLBEING-PARENTAL "over D-Bus the live shell records usage while limits are on, warns across 60 seconds, reaches the parental limit, $parental_lock_result, keeps the limit without timerd, clears it on an extension, a policy edit or a retried call, and runs Alt+F2 r as an ordinary command instead of restarting"
 
 # Break reminders with correct timing: a 10 s eyesight interval shows the
 # OSD countdown, then the due notice; an idle user takes the break (fade
@@ -1816,6 +1920,10 @@ while [ "$(date +%s)" -le "$end" ]; do
         # The banner lives BANNER_TIMEOUT (4 s) once shown.
         end=$((skip_due_epoch + 6))
     fi
+    # A break banner opens collapsed; Super+N shows its actions.
+    xdotool key super+n || fail G-WELLBEING-ACTION-SKIP "could not expand the due banner"
+    sleep 0.3
+    wb_a11y_dump "$ARTIFACTS/a11y-wb-skip-due.json" 20 >/dev/null 2>&1 || continue
     if jq -e 'any(.[]; (.name == "Take" or .name == "Delay" or .name == "Skip")
             and .role != "label" and .showing)' \
         "$ARTIFACTS/a11y-wb-skip-due.json" >/dev/null; then

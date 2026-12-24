@@ -26,12 +26,21 @@
 //!   (`Occlusion::uncover`; Mutter likewise drops the sample area from the
 //!   surface's opaque region).
 //!
+//! - Beyond Mutter too, Blur my Shell's static blur (`static-blur`): the
+//!   top bar and the dock draw a copy of the wallpaper blurred once
+//!   (`Wallpaper::still_element`) instead ([`Behind::still`]). It samples
+//!   nothing, so it adds no damage.
+//!
 //! Nothing here runs unless a surface has a committed blur region.
 
+use std::collections::hash_map::DefaultHasher;
+use std::hash::{Hash, Hasher};
 use std::sync::{Arc, Mutex};
 
-use smithay::backend::renderer::element::Id;
+use smithay::backend::renderer::element::solid::SolidColorRenderElement;
+use smithay::backend::renderer::element::{Id, Kind};
 use smithay::backend::renderer::gles::{ffi, Capability, GlesError, GlesFrame};
+use smithay::backend::renderer::Color32F;
 use smithay::utils::{Logical, Physical, Rectangle};
 
 pub(crate) type PhysicalRect = Rectangle<i32, Physical>;
@@ -125,6 +134,18 @@ impl EffectParams {
                 tint: effects.refraction.tint_rgba_milli.map(unit),
             },
         }
+    }
+
+    /// Whether these draw nothing beyond Mutter's look: no tint, lens,
+    /// or grain and saturation of their own. Only the live composite
+    /// shader draws more.
+    pub(crate) fn is_neutral(&self) -> bool {
+        let neutral = Self::default();
+        self.saturation == neutral.saturation
+            && self.noise == neutral.noise
+            && self.color[3] <= 0.0
+            && !self.refraction.bends()
+            && self.refraction.tint[3] <= 0.0
     }
 
     /// These effects on a surface drawn at `scale` frame pixels per
@@ -244,13 +265,44 @@ pub(crate) struct Behind {
     pub brightness: f32,
     /// Saturation, grain and the colour tint.
     pub effects: EffectParams,
+    /// The look of the wallpaper copy to draw instead, where Blur my
+    /// Shell's static blur is on.
+    pub look: Option<crate::wallpaper::StillLook>,
+    /// The serial number of that copy, once this frame draws it; `None`
+    /// blurs live.
+    pub still: Option<usize>,
+    /// Damage-tracking id of the blur, and its region's and style's state.
+    pub marker: Id,
+    pub commit: usize,
 }
 
 impl Behind {
     /// Everything the blur samples (Mutter's paint volume and
-    /// redraw-clip expansion).
+    /// redraw-clip expansion); a static blur samples nothing.
     pub(crate) fn sample(&self) -> Option<PhysicalRect> {
-        sample_area(&self.rects, self.radius)
+        match self.still {
+            Some(_) => None,
+            None => sample_area(&self.rects, self.radius),
+        }
+    }
+
+    /// What this blur is to damage tracking, never drawn: its sample area,
+    /// or a static blur's region. A region that moves or changes, another
+    /// copy and a turn from live to static or back repaint old and new.
+    pub(crate) fn mark(&self) -> Option<SolidColorRenderElement> {
+        let area = match self.still {
+            Some(_) => self.rects.iter().copied().reduce(Rectangle::merge),
+            None => self.sample(),
+        }?;
+        let mut hasher = DefaultHasher::new();
+        (self.commit, self.still).hash(&mut hasher);
+        Some(SolidColorRenderElement::new(
+            self.marker.clone(),
+            area,
+            hasher.finish() as usize,
+            Color32F::TRANSPARENT,
+            Kind::Unspecified,
+        ))
     }
 }
 
@@ -1392,7 +1444,65 @@ mod tests {
             rects,
             radius,
             alpha: 1.0,
+            look: None,
+            still: None,
+            marker: Id::new(),
+            commit: 1,
         }
+    }
+
+    #[test]
+    fn a_static_blur_does_not_enlarge_damage_while_a_live_one_does() {
+        let output = rect(0, 0, 1280, 800);
+        let live = behind(vec![rect(0, 0, 1280, 32)], 24.0);
+        let still = Behind {
+            still: Some(1),
+            ..live.clone()
+        };
+        assert_eq!(live.sample(), Some(rect(-48, -48, 1376, 128)));
+        assert_eq!(still.sample(), None);
+        // A window repaints a corner just under the bar.
+        let damage = vec![rect(600, 40, 8, 8)];
+        let expanded = expand_damage(damage.clone(), std::slice::from_ref(&live), output);
+        assert!(expanded.contains(&rect(0, 0, 1280, 80)), "{expanded:?}");
+        let kept = expand_damage(damage.clone(), std::slice::from_ref(&still), output);
+        assert_eq!(kept, damage);
+    }
+
+    #[test]
+    fn a_static_blurs_marker_repaints_its_region_when_what_it_draws_changes() {
+        use smithay::backend::renderer::damage::OutputDamageTracker;
+        use smithay::utils::Transform;
+        let mut tracker = OutputDamageTracker::new((1280, 800), 1.0, Transform::Normal);
+        let live = behind(vec![rect(0, 0, 1280, 32)], 24.0);
+        let still = |serial, y| Behind {
+            still: Some(serial),
+            rects: vec![rect(0, y, 1280, 32)],
+            ..live.clone()
+        };
+        let mut damage = |blur: &Behind| {
+            let mark = [blur.mark().unwrap()];
+            let (damage, _) = tracker.damage_output(1, &mark).unwrap();
+            damage.cloned().unwrap_or_default()
+        };
+        let covers = |damage: &[PhysicalRect], area: PhysicalRect| {
+            Rectangle::subtract_rects_many([area], damage.iter().copied()).is_empty()
+        };
+        damage(&live);
+        assert_eq!(damage(&live), []);
+        // Its copy is ready: the bar repaints, and is quiet after.
+        let bar = rect(0, 0, 1280, 32);
+        assert!(covers(&damage(&still(1, 0)), bar));
+        assert_eq!(damage(&still(1, 0)), []);
+        // Another copy repaints it alone, not what a live blur samples.
+        let changed = damage(&still(2, 0));
+        assert!(covers(&changed, bar));
+        assert!(!changed.iter().any(|d| d.overlaps(rect(0, 32, 1280, 768))));
+        // Moved: the old place and the new one.
+        let moved = damage(&still(2, 100));
+        assert!(covers(&moved, bar) && covers(&moved, rect(0, 100, 1280, 32)));
+        // Live again.
+        assert!(covers(&damage(&live), rect(0, 0, 1280, 80)));
     }
 
     #[test]

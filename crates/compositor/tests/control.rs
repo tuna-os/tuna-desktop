@@ -40,7 +40,11 @@ fn client_read(client: &mut UnixStream) -> Message {
     client.read_exact(&mut body).unwrap();
     let mut frame = prefix.to_vec();
     frame.extend_from_slice(&body);
-    decode_frame(&frame).unwrap()
+    match decode_frame(&frame).unwrap() {
+        // Every greeted peer gets it; tests/control_features.rs covers it.
+        Message::Features { .. } => client_read(client),
+        message => message,
+    }
 }
 
 fn hello_current() -> Message {
@@ -1134,6 +1138,61 @@ fn hub_carries_the_switch_monitor_state_and_choices() {
     assert_eq!(client_read(&mut old), Message::Overview { open: true });
 }
 
+/// What the resize popup shows (#1946): broadcast when it changes, replayed
+/// to a newcomer only while it shows, never sent to a peer older than 0.104.
+#[test]
+fn hub_carries_the_resize_popup_and_replays_it() {
+    let popup = tuna_shell_control::ResizePopup {
+        connector: Some("winit".into()),
+        x: 100,
+        y: 50,
+        width: 800,
+        height: 480,
+        columns: 80,
+        rows: 24,
+    };
+    let shown = Message::ResizePopup {
+        popup: Some(popup.clone()),
+    };
+    let dir = private_tempdir();
+    let path = dir.path().join("control.sock");
+    let mut hub =
+        ControlHub::bind(path.clone(), std::rc::Rc::new(TokenStore::new()), SEAT_NAME).unwrap();
+    let mut model = StateModel::new();
+    let mut client = hub_client(&path);
+    hub_handshake(&mut hub, &mut model, &mut client);
+    // No popup is what a shell assumes: the next frame is the shown one.
+    hub.set_resize_popup(None);
+    hub.poll(&mut model);
+    hub.set_resize_popup(Some(popup.clone()));
+    hub.poll(&mut model);
+    assert_eq!(client_read(&mut client), shown);
+
+    let mut newcomer = hub_client(&path);
+    hub_handshake(&mut hub, &mut model, &mut newcomer);
+    assert_eq!(client_read(&mut newcomer), shown);
+
+    hub.set_resize_popup(None);
+    hub.poll(&mut model);
+    for peer in [&mut client, &mut newcomer] {
+        assert_eq!(client_read(peer), Message::ResizePopup { popup: None });
+    }
+
+    let (conn, mut old) = pair();
+    client_write(
+        &mut old,
+        &Message::Hello {
+            version: ProtocolVersion::new(CURRENT_VERSION.major, 103),
+        },
+    );
+    let mut session = Session::handshake(conn, &StateModel::new()).unwrap();
+    assert!(matches!(client_read(&mut old), Message::Hello { .. }));
+    assert!(matches!(client_read(&mut old), Message::Snapshot { .. }));
+    session.send_resize_popup(&Some(popup)).unwrap();
+    session.send_overview(true).unwrap();
+    assert_eq!(client_read(&mut old), Message::Overview { open: true });
+}
+
 /// `rotate-monitor` (#1536) requires negotiated minor 79, is denied while
 /// locked, and reaches the runtime poll outcome when unlocked.
 #[test]
@@ -1392,6 +1451,41 @@ fn hub_adds_up_strip_column_steps_and_gates_zero_lock_and_minor() {
             ..
         }
     ));
+}
+
+/// The background menu (#1184) reaches live shells of minor 105 and is
+/// never sent to an older peer, which could not decode it.
+#[test]
+fn background_menu_reaches_current_peers_and_is_gated_at_minor105() {
+    let menu = Message::BackgroundMenu {
+        connector: Some("DP-1".into()),
+        x: 40,
+        y: 60,
+    };
+    let dir = private_tempdir();
+    let path = dir.path().join("control.sock");
+    let mut hub =
+        ControlHub::bind(path.clone(), std::rc::Rc::new(TokenStore::new()), SEAT_NAME).unwrap();
+    let mut model = StateModel::new();
+    let mut client = hub_client(&path);
+    hub_handshake(&mut hub, &mut model, &mut client);
+    hub.queue_message(menu.clone());
+    hub.poll(&mut model);
+    assert_eq!(client_read(&mut client), menu);
+
+    let (conn, mut old) = pair();
+    client_write(
+        &mut old,
+        &Message::Hello {
+            version: ProtocolVersion::new(CURRENT_VERSION.major, 104),
+        },
+    );
+    let mut session = Session::handshake(conn, &StateModel::new()).unwrap();
+    assert!(matches!(client_read(&mut old), Message::Hello { .. }));
+    assert!(matches!(client_read(&mut old), Message::Snapshot { .. }));
+    session.send_window_menu(&menu).unwrap();
+    session.send_overview(true).unwrap();
+    assert_eq!(client_read(&mut old), Message::Overview { open: true });
 }
 
 /// Force Quit and Wait reach the window manager for a known window only.
@@ -1830,6 +1924,176 @@ fn startup_sequences_require_minor53() {
     }
 }
 
+/// Strip actions reach the window manager only from an unlocked 0.99 peer
+/// and with a focused column; the strip's columns are broadcast on change,
+/// handed to newcomers and withheld while locked (#2014).
+#[test]
+fn hub_carries_strip_actions_and_layout_and_gates_lock_and_minor() {
+    use tuna_shell_control::{StripAction, StripColumn, StripLayout};
+
+    let dir = private_tempdir();
+    let path = dir.path().join("control.sock");
+    let mut hub =
+        ControlHub::bind(path.clone(), std::rc::Rc::new(TokenStore::new()), SEAT_NAME).unwrap();
+    let mut model = StateModel::new();
+    let mut client = hub_client(&path);
+    hub_handshake(&mut hub, &mut model, &mut client);
+    let action = StripAction::SetColumnWidth { width: 700 };
+    let ask = |hub: &mut ControlHub, model: &mut StateModel, client: &mut UnixStream| {
+        client_write(
+            client,
+            &Message::Command {
+                id: 1,
+                kind: CommandKind::StripAction { action },
+            },
+        );
+        let actions = hub.poll(model).strip_actions;
+        let Message::CommandResult { id: 1, status } = client_read(client) else {
+            panic!("no result");
+        };
+        (actions, status)
+    };
+    let denied = |reason: &str| CommandStatus::Denied {
+        reason: reason.into(),
+    };
+
+    // No strip: nothing was sent, and there is no column to act on.
+    assert_eq!(
+        ask(&mut hub, &mut model, &mut client),
+        (vec![], denied("no focused strip column"))
+    );
+
+    let strip = StripLayout {
+        workspace: 1,
+        columns: vec![StripColumn {
+            windows: vec![7, 8],
+            width: 616,
+        }],
+        focused_column: Some(0),
+    };
+    let shown = Message::StripLayout {
+        layout: Some(strip.clone()),
+    };
+    let none = Message::StripLayout { layout: None };
+    hub.set_strip_layout(Some(strip));
+    hub.flush(&model);
+    assert_eq!(client_read(&mut client), shown);
+    // Unchanged: the result is the next message.
+    assert_eq!(
+        ask(&mut hub, &mut model, &mut client),
+        (vec![action], CommandStatus::Applied)
+    );
+
+    let mut newcomer = hub_client(&path);
+    hub_handshake(&mut hub, &mut model, &mut newcomer);
+    assert_eq!(client_read(&mut newcomer), shown);
+
+    // A 0.98 peer is sent no layout and cannot send actions.
+    let mut old = hub_client(&path);
+    hub.poll(&mut model);
+    client_write(
+        &mut old,
+        &Message::Hello {
+            version: ProtocolVersion::new(CURRENT_VERSION.major, 98),
+        },
+    );
+    hub.poll(&mut model);
+    client_write(
+        &mut old,
+        &Message::Command {
+            id: 1,
+            kind: CommandKind::StripAction { action },
+        },
+    );
+    assert_eq!(hub.poll(&mut model).strip_actions, vec![]);
+    assert!(matches!(client_read(&mut old), Message::Hello { .. }));
+    assert!(matches!(client_read(&mut old), Message::Snapshot { .. }));
+    assert!(matches!(client_read(&mut old), Message::Overview { .. }));
+    assert!(matches!(
+        client_read(&mut old),
+        Message::Error {
+            kind: ErrorKind::UnknownCommand,
+            ..
+        }
+    ));
+
+    hub.set_locked(true);
+    hub.flush(&model);
+    assert!(matches!(
+        client_read(&mut client),
+        Message::Snapshot { locked: true, .. }
+    ));
+    assert_eq!(client_read(&mut client), none);
+    assert_eq!(
+        ask(&mut hub, &mut model, &mut client),
+        (vec![], denied("locked"))
+    );
+    hub.set_locked(false);
+    hub.flush(&model);
+    assert!(matches!(
+        client_read(&mut client),
+        Message::Snapshot { locked: false, .. }
+    ));
+    assert_eq!(client_read(&mut client), shown);
+}
+
+/// The sandboxed windows' apps: sent on change, to a shell joining
+/// mid-state, none while locked, and never to a peer older than 0.102.
+#[test]
+fn window_sandboxes_are_sent_on_change_and_to_newcomers_from_minor_102() {
+    let rio = || std::collections::BTreeMap::from([(7, "com.rioterm.Rio".to_owned())]);
+    for minor in [101, 102] {
+        let dir = private_tempdir();
+        let path = dir.path().join("control.sock");
+        let mut hub =
+            ControlHub::bind(path.clone(), std::rc::Rc::new(TokenStore::new()), SEAT_NAME).unwrap();
+        let mut model = StateModel::new();
+        hub.set_window_sandboxes(rio());
+        let mut client = hub_client(&path);
+        client_write(
+            &mut client,
+            &Message::Hello {
+                version: ProtocolVersion::new(0, minor),
+            },
+        );
+        for _ in 0..3 {
+            hub.poll(&mut model);
+        }
+        hub.set_locked(true);
+        hub.poll(&mut model);
+        hub.set_locked(false);
+        hub.poll(&mut model);
+        hub.set_window_sandboxes(Default::default());
+        hub.poll(&mut model);
+        // Unchanged: nothing more is sent.
+        hub.poll(&mut model);
+        // The answer to a command marks the end of what was sent.
+        client_write(
+            &mut client,
+            &Message::Command {
+                id: 1,
+                kind: CommandKind::WakeUpScreen,
+            },
+        );
+        hub.poll(&mut model);
+        let mut lists = Vec::new();
+        loop {
+            match client_read(&mut client) {
+                Message::WindowSandboxes { windows } => lists.push(windows),
+                Message::CommandResult { .. } | Message::Error { .. } => break,
+                _ => {}
+            }
+        }
+        let expected = if minor < 102 {
+            Vec::new()
+        } else {
+            let rio: Vec<_> = rio().into_iter().collect();
+            vec![rio.clone(), Vec::new(), rio, Vec::new()]
+        };
+        assert_eq!(lists, expected, "0.{minor}");
+    }
+}
+
 /// The position bar's view (#2010): sent on change, to a shell joining
 /// mid-state, and never to a peer older than 0.94.
 #[test]
@@ -1884,5 +2148,72 @@ fn strip_view_is_sent_on_change_and_to_newcomers_from_minor_94() {
             vec![]
         };
         assert_eq!(views, expected, "minor {minor}");
+    }
+}
+
+/// The strip's minimap (#2010): sent on change, to a shell joining while
+/// Super is held, and never to a peer older than 0.106.
+#[test]
+fn strip_minimap_is_sent_on_change_and_to_newcomers_from_minor_106() {
+    let column = |start, end, window| tuna_shell_control::StripMinimapColumn {
+        start,
+        end,
+        windows: vec![window],
+    };
+    let map = |focused| {
+        Some(tuna_shell_control::StripMinimap {
+            view: tuna_shell_control::StripView {
+                columns: 2,
+                focused: Some(focused),
+                start: 0,
+                end: 1000,
+            },
+            columns: vec![column(13, 494, 7), column(506, 988, 9)],
+        })
+    };
+    for minor in [105, 106] {
+        let dir = private_tempdir();
+        let path = dir.path().join("control.sock");
+        let mut hub =
+            ControlHub::bind(path.clone(), std::rc::Rc::new(TokenStore::new()), SEAT_NAME).unwrap();
+        let mut model = StateModel::new();
+        hub.set_strip_minimap(map(0));
+        let mut client = hub_client(&path);
+        client_write(
+            &mut client,
+            &Message::Hello {
+                version: ProtocolVersion::new(0, minor),
+            },
+        );
+        for _ in 0..3 {
+            hub.poll(&mut model);
+        }
+        for next in [map(1), None, None] {
+            hub.set_strip_minimap(next);
+            hub.poll(&mut model);
+        }
+        // The answer to a command marks the end of what was sent.
+        client_write(
+            &mut client,
+            &Message::Command {
+                id: 1,
+                kind: CommandKind::WakeUpScreen,
+            },
+        );
+        hub.poll(&mut model);
+        let mut maps = Vec::new();
+        loop {
+            match client_read(&mut client) {
+                Message::StripMinimap { map } => maps.push(map),
+                Message::CommandResult { .. } | Message::Error { .. } => break,
+                _ => {}
+            }
+        }
+        let expected = if minor >= 106 {
+            vec![map(0), map(1), None]
+        } else {
+            vec![]
+        };
+        assert_eq!(maps, expected, "minor {minor}");
     }
 }

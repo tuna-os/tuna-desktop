@@ -147,6 +147,18 @@
 #                        turns the compositor's magnifier on, Visual Alerts
 #                        and Sticky/Slow/Bounce/Mouse Keys reach the
 #                        compositor's bell and keyboard aids
+#   G-GREETER-MENU-MOTION the login screen's menus open as GNOME's
+#                        BoxPointer over 150 ms: Accessibility above its
+#                        button rises from +6px, System below the panel
+#                        drops from -6px, both fading in from 96%; Reduced
+#                        Motion keeps the fade; animations off is instant
+#   G-GREETER-MENU-CLOSE the same menus close as BoxPointer.close, drawn by
+#                        the compositor and sampled at 0/75/150 ms on its
+#                        frozen animation clock: Accessibility drops 6px,
+#                        System rises 6px, both fading out and shrinking to
+#                        96%, while the accessible tree loses them at once;
+#                        Reduced Motion fades only; animations off draws
+#                        no close
 #   G-GREETER-LARGE-TEXT Large Text sets text-scaling-factor 1.25 and the
 #                        login screen's text grows
 #   G-GREETER-ORCA       (--orca-only) Screen Reader starts the
@@ -210,7 +222,7 @@ while [ $# -gt 0 ]; do
         --display) DISPLAY_ARG="$2"; shift 2 ;;
         --artifacts) ARTIFACTS="$2"; shift 2 ;;
         --orca-only) ORCA_ONLY=1; shift ;;
-        --help|-h) sed -n '2,172p' "$0"; exit 0 ;;
+        --help|-h) sed -n '2,207p' "$0"; exit 0 ;;
         *) echo "tuna-greeter-proof: unknown argument $1" >&2; exit 2 ;;
     esac
 done
@@ -250,11 +262,17 @@ XDG_DATA_DIRS="$FIXTURE/share:/usr/local/share:/usr/share"
 GDM_SUPPORTED_SESSION_TYPES=wayland
 GSETTINGS_BACKEND=keyfile
 TUNA_COMPOSITOR_STATE="$CSTATE"
+# Freezes the compositor's animations while it exists (G-GREETER-MENU-CLOSE).
+TUNA_ANIMATION_CLOCK="$ARTIFACTS/animation-clock"
+rm -f "$TUNA_ANIMATION_CLOCK"
 TUNA_XWAYLAND=0
 # GDM 51.1.1's own org.gnome.login-screen schema, unmodified (scripts/lib),
 # next to the system's GNOME schemas; the keys are set with gsettings.
 mkdir -p "$FIXTURE/schemas"
 cp "$ROOT/scripts/lib/org.gnome.login-screen.gschema.xml" "$FIXTURE/schemas/"
+# GNOME 51's reduced-motion key, where the system's schemas predate it.
+gsettings range org.gnome.desktop.a11y.interface reduced-motion >/dev/null 2>&1 ||
+    cp "$ROOT/tests/settings/gnome51-a11y-interface.gschema.xml" "$FIXTURE/schemas/"
 glib-compile-schemas "$FIXTURE/schemas" ||
     { echo "tuna-greeter-proof: glib-compile-schemas failed" >&2; exit 1; }
 GSETTINGS_SCHEMA_DIR="$FIXTURE/schemas"
@@ -263,7 +281,7 @@ GSETTINGS_SCHEMA_DIR="$FIXTURE/schemas"
 TUNA_SESSION_KIND=hardware
 LANG=C.UTF-8
 export HOME XDG_RUNTIME_DIR XDG_CONFIG_HOME XDG_DATA_HOME XDG_CACHE_HOME XDG_STATE_HOME \
-    XDG_DATA_DIRS GDM_SUPPORTED_SESSION_TYPES GSETTINGS_BACKEND TUNA_COMPOSITOR_STATE TUNA_XWAYLAND \
+    XDG_DATA_DIRS GDM_SUPPORTED_SESSION_TYPES GSETTINGS_BACKEND TUNA_COMPOSITOR_STATE TUNA_ANIMATION_CLOCK TUNA_XWAYLAND \
     GSETTINGS_SCHEMA_DIR TUNA_SESSION_KIND LANG
 unset WAYLAND_DISPLAY WAYLAND_SOCKET DBUS_SYSTEM_BUS_ADDRESS AT_SPI_BUS_ADDRESS NOTIFY_SOCKET \
     GDM_MESSAGE_TIME_MULTIPLIER TUNA_GREETER_BIN TUNA_SHELL_BIN XDG_SESSION_ID LC_ALL LC_MESSAGES \
@@ -1012,7 +1030,7 @@ for name in org.gnome.Mutter.DisplayConfig org.gnome.Mutter.IdleMonitor org.free
         fail G-GREETER-SERVICES "the compositor says it refuses $name, which the gdm mode runs"
 done
 for name in org.gnome.Mutter.ScreenCast org.gnome.Mutter.RemoteDesktop org.gnome.Mutter.InputCapture \
-    org.gnome.SettingsDaemon.Color org.gnome.SessionManager; do
+    org.gnome.SettingsDaemon.Color org.gnome.SessionManager org.tuna.Shell.Strip; do
     ! grep -qF "'$name'" "$ARTIFACTS/session-bus-names.txt" ||
         fail G-GREETER-SERVICES "$name is served at the login screen"
     grep -qF "tuna-compositor: greeter: not serving $name (" "$LOG" ||
@@ -1329,6 +1347,141 @@ for aid in "Sticky Keys:sticky" "Slow Keys:slow" "Bounce Keys:bounce" "Mouse Key
     cstate ".input_aids.${aid#*:} == false" 10 || fail G-GREETER-A11Y-MENU "${aid%%:*} did not turn off"
 done
 pass G-GREETER-A11Y-MENU "Accessibility (bottom right) lists $order; High Contrast restyled the login screen ($hc_px pixels of the button), Zoom drove the compositor's magnifier, Visual Alerts its bell, Sticky/Slow/Bounce/Mouse Keys its keyboard aids, each on and off (F-2-a11y-menu.png)"
+
+CURRENT_GATE=G-GREETER-MENU-MOTION
+# The menus' own trace from pressing $2 (dump $1) until the menu landed:
+# checked as $3 (full, fade-only, off) from a first dy of $4.
+menu_motion() {
+    mm="$(mark)"
+    dump "$1" --press "$2"
+    mm_end=$(($(date +%s) + 10))
+    until tail -n "+$((mm + 1))" "$LOG" | grep -Eq '^tuna-greeter: greeter menu (settled|instant)'; do
+        [ "$(date +%s)" -lt "$mm_end" ] || fail G-GREETER-MENU-MOTION "$2's menu did not land ($3)"
+        sleep 0.2
+    done
+    tail -n "+$((mm + 1))" "$LOG" | grep '^tuna-greeter: greeter menu ' >"$ARTIFACTS/$1-frames.txt"
+    "$PY" - "$ARTIFACTS/$1-frames.txt" "$3" "$4" <<'MOTION' || fail G-GREETER-MENU-MOTION "$2's menu did not open as BoxPointer ($3): see $1-frames.txt"
+import re, sys
+text = open(sys.argv[1]).read()
+level, rise = sys.argv[2], float(sys.argv[3])
+frames = [tuple(map(float, m)) for m in
+          re.findall(r'menu frame opacity=(\S+) dx=\S+ dy=(\S+) scale=(\S+)', text)]
+settled = re.search(r'menu settled ms=(\d+) of=150', text)
+rest = (1.0, 0.0, 1.0)
+if level == 'off':
+    ok = frames == [rest] and 'menu instant' in text and not settled
+else:
+    first = (0.0, rise, 0.96) if level == 'full' else (0.0, 0.0, 1.0)
+    ok = (len(frames) >= 3 and frames[0] == first and frames[-1] == rest
+          and settled is not None and int(settled.group(1)) >= 150
+          and all(a[0] <= b[0] and abs(a[1]) >= abs(b[1]) and a[2] <= b[2]
+                  for a, b in zip(frames, frames[1:])))
+    if level == 'fade-only':
+        ok = ok and all(f[1:] == rest[1:] for f in frames)
+sys.exit(0 if ok else f'{level}: {frames} settled={settled and settled.group(0)}')
+MOTION
+}
+# The accessibility menu is open from the gate before.
+a11y_menu F-motion-0
+menu_motion F-motion-1 "Accessibility" full 6
+a11y_menu F-motion-2
+menu_motion F-motion-3 "System" full -6
+dump F-motion-4 --press "System"
+sleep 0.8
+m="$(mark)"
+gs set org.gnome.desktop.a11y.interface reduced-motion reduce
+twait "$m" "greeter a11y motion=fade-only" 10 >/dev/null || fail G-GREETER-MENU-MOTION "Reduced Motion did not reach the greeter"
+menu_motion F-motion-5 "Accessibility" fade-only 0
+a11y_menu F-motion-6
+gs reset org.gnome.desktop.a11y.interface reduced-motion
+m="$(mark)"
+gs set org.gnome.desktop.interface enable-animations false
+twait "$m" "greeter a11y motion=off" 10 >/dev/null || fail G-GREETER-MENU-MOTION "enable-animations=false did not reach the greeter"
+menu_motion F-motion-7 "Accessibility" off 0
+a11y_menu F-motion-8
+m="$(mark)"
+gs reset org.gnome.desktop.interface enable-animations
+twait "$m" "greeter a11y motion=full" 10 >/dev/null || fail G-GREETER-MENU-MOTION "the animations did not come back on"
+a11y_menu F-motion-9
+pass G-GREETER-MENU-MOTION "Accessibility (above its button) rose from +6px and System (below the panel) dropped from -6px, each fading in and growing from 96% over 150 ms; reduced-motion kept the fade alone and enable-animations=false opened the menu at once"
+
+CURRENT_GATE=G-GREETER-MENU-CLOSE
+# The compositor's animation clock: the first write freezes it, a later one
+# moves it to that moment plus $1 ms, and removing the file frees it. The
+# greeter plays its menus' opening on real time.
+anim_clock() {
+    printf '%s\n' "$1" >"$TUNA_ANIMATION_CLOCK.tmp"
+    mv "$TUNA_ANIMATION_CLOCK.tmp" "$TUNA_ANIMATION_CLOCK"
+}
+menu_ghost() { cstate "(.menu_close.closing | length) == 1 and (.menu_close.closing[0] | $1)" 10; }
+# Open $2's menu (dump $1), whose item $3 shows, and wait until the
+# compositor holds a drawn frame of it to close from.
+close_open() {
+    dump "$1-0" --press "$2"
+    sleep 0.8
+    dump "$1-1"
+    showing "$1-1" "$3" || fail G-GREETER-MENU-CLOSE "$2's menu did not open ($1)"
+    cstate '.menu_close.retained == 1 and (.menu_close.closing | length) == 0' 10 ||
+        fail G-GREETER-MENU-CLOSE "the compositor holds no frame of $2's open menu ($1)"
+}
+# Close it with Escape on the clock standing at $4 ms and sample the close
+# at 0, 75 and 150 ms: $5 is the way it moves in px (0: the fade alone).
+menu_close() {
+    close_open "$1" "$2" "$3"
+    motion=true shrink=0.03
+    [ "$5" != 0 ] || motion=false shrink=0
+    xdotool key Escape
+    menu_ghost ".elapsed_ms == 0 and .duration_ms == 150 and .motion == $motion and (.fade_only | not) and .frame.alpha == 1 and .frame.dy == 0 and .frame.scale == 1" ||
+        fail G-GREETER-MENU-CLOSE "Escape did not start a frozen 150 ms close of $2's menu: $(jq -c .menu_close "$CSTATE")"
+    dump "$1-2"
+    hidden "$1-2" "$3" || fail G-GREETER-MENU-CLOSE "$2's menu stayed in the accessible tree during its close"
+    menu_ghost '.elapsed_ms == 0' || fail G-GREETER-MENU-CLOSE "$2's close was not still drawn once the accessible tree lost the menu"
+    anim_clock $(($4 + 75))
+    # Ease-out quad: three quarters of the way at half time.
+    menu_ghost ".elapsed_ms == 75 and ((.frame.alpha - 0.25) | fabs) < 1e-9 and ((.frame.dy - ($5 * 0.75)) | fabs) < 1e-9 and ((.frame.scale - (1 - $shrink)) | fabs) < 1e-9" ||
+        fail G-GREETER-MENU-CLOSE "$2's menu was not three quarters closed 75 ms in (dy $5): $(jq -c .menu_close "$CSTATE")"
+    cp "$CSTATE" "$ARTIFACTS/$1-75ms.json"
+    anim_clock $(($4 + 150))
+    cstate "(.menu_close.closing | length) == 0 and (.menu_close.history[-1] | .outcome == \"started\" and .motion == $motion)" 10 ||
+        fail G-GREETER-MENU-CLOSE "$2's close had not finished 150 ms in"
+}
+# The accessibility menu is open from the gate before: close it on real
+# time, before the clock freezes, so each sample opens its own menu.
+a11y_menu F-close-start
+cstate '.motion_policy == "full" and (.menu_close.closing | length) == 0' 10 ||
+    fail G-GREETER-MENU-CLOSE "the compositor does not animate fully before the gate"
+anim_clock 0
+cstate '.animation_clock_manual' 10 || fail G-GREETER-MENU-CLOSE "the animation clock did not freeze"
+menu_close F-close-a11y "Accessibility" "High Contrast" 0 6
+menu_close F-close-system "System" "Power Off Menu" 150 -6
+gs set org.gnome.desktop.a11y.interface reduced-motion reduce
+cstate '.motion_policy == "fade-only"' 10 || fail G-GREETER-MENU-CLOSE "Reduced Motion did not reach the compositor"
+menu_close F-close-reduced "Accessibility" "High Contrast" 300 0
+gs reset org.gnome.desktop.a11y.interface reduced-motion
+gs set org.gnome.desktop.interface enable-animations false
+cstate '.motion_policy == "off"' 10 || fail G-GREETER-MENU-CLOSE "enable-animations=false did not reach the compositor"
+# Off, the compositor retains no menu to close from. On the frozen clock a
+# close would stay drawn.
+history="$(jq -c .menu_close.history "$CSTATE")"
+dump F-close-off-0 --press "Accessibility"
+sleep 0.8
+dump F-close-off-1
+showing F-close-off-1 "High Contrast" || fail G-GREETER-MENU-CLOSE "the Accessibility menu did not open with animations off"
+xdotool key Escape
+sleep 0.8
+dump F-close-off-2
+hidden F-close-off-2 "High Contrast" || fail G-GREETER-MENU-CLOSE "Escape did not close the menu with animations off"
+cstate "(.menu_close.closing | length) == 0 and .menu_close.history == $history" 5 ||
+    fail G-GREETER-MENU-CLOSE "a close was drawn with animations off: $(jq -c .menu_close "$CSTATE")"
+gs reset org.gnome.desktop.interface enable-animations
+rm -f "$TUNA_ANIMATION_CLOCK"
+cstate '(.animation_clock_manual | not) and .motion_policy == "full"' 10 ||
+    fail G-GREETER-MENU-CLOSE "the clock and the animations did not come back"
+# The gates after this one press the accessibility menu's toggles.
+a11y_menu F-close-end
+dump F-close-end-1
+showing F-close-end-1 "High Contrast" || fail G-GREETER-MENU-CLOSE "the Accessibility menu did not open again after the gate"
+pass G-GREETER-MENU-CLOSE "Accessibility (above its button) closed dropping 6px and System (below the panel) rising 6px, each fading out and shrinking to 96% over 150 ms, sampled at 0/75/150 ms on the frozen clock after the accessible tree had lost the menu; reduced-motion kept the fade alone and enable-animations=false drew no close"
 
 CURRENT_GATE=G-GREETER-LARGE-TEXT
 dump F-text-0

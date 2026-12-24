@@ -244,6 +244,12 @@ impl ColorFrame {
     pub(crate) fn is_empty(&self) -> bool {
         self.entries.is_empty()
     }
+
+    /// Whether the surface drawn as `id` is converted (or refused) here.
+    #[cfg(feature = "drm")]
+    pub(crate) fn manages(&self, id: &Id) -> bool {
+        self.entries.contains_key(id)
+    }
 }
 
 fn capture_target() -> Arc<color_state::ColorState> {

@@ -34,6 +34,29 @@ Tailscale extension.
 Bodies from `org.gtk.Notifications` and the notices the shell files itself
 are plain text: a tag in them is always shown as typed.
 
+## Collapsed and expanded
+
+A banner or a date menu card opens on one line of title and one of body, line
+breaks drawn as spaces. Expanded, by the arrow in its header, it shows up to
+six lines of body and the action buttons. The pointer coming onto a banner
+expands it and gives it the keyboard until the pointer leaves; the session's
+shortcuts keep working meanwhile, and an open menu keeps the keyboard until it
+closes.
+
+A click on a banner or a date menu card, or Enter or Space with the keyboard
+focus on it, runs the notification's `default` action. Without one it opens the
+sender's app, when the notification names an installed one, and the app's other
+`Notify` notifications leave with it, except `resident` ones. In a collapsed
+group a click expands the group instead. The default action or an action button
+emits `ActionInvoked` (or activates the `org.gtk.Notifications` app); the
+notification then leaves both the banner and the date menu, with
+`NotificationClosed` reason 2 for a `Notify` sender. A `Notify`
+with the `resident` hint stays instead, on its banner and in the date menu,
+and its actions can be used again, for a sender that updates it in place.
+A banner that times out or is closed stays in the date menu.
+Notices the shell files itself have no buttons in the date menu: their
+actions end with the banner.
+
 ## Images
 
 A picture sent with a `Notify` (an avatar, a preview) is drawn beside the
@@ -64,8 +87,8 @@ notification's `icon` instead.
 
 ## Inline reply
 
-As a Tuna addition, beyond GNOME 51, a `Notify` sender can take a typed reply
-in the banner, through the extension KDE Plasma introduced:
+As a Tuna addition, beyond GNOME 51, a sender can take a typed reply in the
+banner. A `Notify` sender uses the extension KDE Plasma introduced:
 
 - `GetCapabilities` lists `inline-reply`.
 - An action with the key `inline-reply` is drawn as a button with its label
@@ -78,10 +101,30 @@ in the banner, through the extension KDE Plasma introduced:
   on the session bus, not addressed to the sender alone.
 
 The lock screen never offers the field, and locking the session discards an
-unsent reply. Date menu cards draw no actions, so they take no reply either.
-KDE's `x-kde-reply-*` hints are not read. `org.gtk.Notifications`, and so the
-portal's `im.reply-with-text` button purpose, has no inline reply yet
-([#1981](https://github.com/tuna-os/tuna-desktop/issues/1981)).
+unsent reply. Date menu cards draw the other actions once expanded, but no
+reply button.
+KDE's `x-kde-reply-*` hints are not read.
+
+An `org.gtk.Notifications` sender gives a button the `purpose`
+`im.reply-with-text`, as version 2 of the Notification portal names it. The
+button opens the same field; its `label` may be left out ("Reply" is shown).
+Any other purpose is a plain button. The banner offers one reply field: further
+reply buttons are not drawn. Sending an update with the same id replaces the
+notification, so unlike with `replaces_id` an open field closes and its text is
+lost. The text comes back last in the action's parameter array, in the
+portal's documented order, where a button without a `target` leaves it out:
+
+| Button's `action` | The app receives |
+|---|---|
+| `app.NAME` | `org.freedesktop.Application.ActivateAction(NAME, [target, text], platform_data)` |
+| Any other | `ActionInvoked(app_id, id, action, [target, platform_data, text], platform_data)`, a broadcast signal |
+
+A sandboxed app that sends through the portal does not get the field with a
+stock backend: xdg-desktop-portal removes `purpose` unless its backend reports
+version 2 of the interface, and xdg-desktop-portal-gnome 51 does not. The
+downstream patch to that backend, which belongs in tuna-os/tunaos-packages, is
+what remains of [#1981](https://github.com/tuna-os/tuna-desktop/issues/1981).
+A direct `org.gtk.Notifications` caller needs no patch.
 
 ## Conversations
 

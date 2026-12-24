@@ -1,0 +1,202 @@
+#!/usr/bin/env python3
+"""CI-only guest side of the GNOME Settings panel probe (#1206).
+
+Root actions for scripts/lib/vm_settings_probe.py, each printing one JSON
+object (a failure prints {"probe_error": ...}):
+
+  settings-open PANEL   start GNOME Settings on PANEL in the session user's
+                        own manager
+  settings-read PANEL   once the window stops changing: its whole AT-SPI tree,
+                        every GSettings value, and who owns which bus name
+  settings-close        stop it
+
+It only opens panels and reads: no input, no setting written.
+"""
+import json
+import os
+import pathlib
+import pwd
+import subprocess
+import sys
+import time
+
+SELF = "/usr/libexec/tuna-vm-settings-probe"
+OWNER_NAME = "tuna-test"
+UNIT = "tuna-vm-settings-probe.service"
+# gnome-control-center's arguments. In GNOME 51 Users and Region & Language are
+# pages of the System panel, and updates are its Software Updates row, which
+# opens the software centre.
+PANELS = {"network": ("network",), "bluetooth": ("bluetooth",), "online-accounts": ("online-accounts",),
+          "sharing": ("sharing",), "users": ("system", "users"), "region": ("system", "region"),
+          "updates": ("system",)}
+MAX_NODES = 6000
+WALK_SECONDS = 20
+STABLE_SECONDS = 3
+SETTLE_SECONDS = 30
+
+
+def owner():
+    return pwd.getpwnam(OWNER_NAME)
+
+
+def user(*command, timeout=20, check=True):
+    runtime = f"/run/user/{owner().pw_uid}"
+    return subprocess.run(["runuser", "-u", OWNER_NAME, "--", "env", f"XDG_RUNTIME_DIR={runtime}",
+                           f"DBUS_SESSION_BUS_ADDRESS=unix:path={runtime}/bus", f"HOME={owner().pw_dir}", *command],
+                          capture_output=True, text=True, timeout=timeout, check=check).stdout.strip()
+
+
+def settings_pid():
+    pid = int(user("systemctl", "--user", "show", "--property=MainPID", "--value", UNIT) or 0)
+    if not pid:
+        said = subprocess.run(["journalctl", f"_SYSTEMD_USER_UNIT={UNIT}", "--lines=10", "--output=cat"],
+                              capture_output=True, text=True, timeout=15).stdout
+        raise RuntimeError(f"GNOME Settings is not running: {said.strip()[-400:]}")
+    return pid
+
+
+def open_panel(panel):
+    if panel not in PANELS:
+        raise ValueError("unknown Settings panel")
+    # Settings refuses to start unless the desktop is GNOME.
+    user("systemd-run", "--user", "--quiet", "--collect", f"--unit={UNIT}",
+         "--setenv=XDG_CURRENT_DESKTOP=Tuna:GNOME", "gnome-control-center", *PANELS[panel])
+    return {"pid": settings_pid()}
+
+
+# ---- as the session user ----------------------------------------------------
+
+def walk(root, gone, limit=MAX_NODES, seconds=WALK_SECONDS):
+    """(every node in tree order, whether a bound cut the walk). `gone` is the
+    error of a node that went away; it loses only its own subtree. Nodes that
+    are not showing are kept: their states say so."""
+    nodes, pending, deadline = [], [(root, 0)], time.monotonic() + seconds
+    while pending:
+        if len(nodes) >= limit or time.monotonic() > deadline:
+            return nodes, True
+        node, depth = pending.pop()
+        try:
+            action = node.get_action_iface()
+            row = {"depth": depth, "role": node.get_role_name(), "name": node.get_name() or "",
+                   "description": node.get_description() or "", "id": node.get_accessible_id() or "",
+                   "states": sorted(state.value_nick for state in node.get_state_set().get_states()),
+                   "actions": [action.get_action_name(i) for i in range(action.get_n_actions())] if action else []}
+            children = [node.get_child_at_index(i) for i in range(min(node.get_child_count(), 512))]
+        except gone:
+            continue
+        nodes.append(row)
+        pending.extend((child, depth + 1) for child in reversed(children) if child is not None)
+    return nodes, False
+
+
+def user_tree(pid):
+    import gi
+    gi.require_version("Atspi", "2.0")
+    from gi.repository import Atspi, GLib
+    Atspi.set_timeout(1000, 1000)
+    desktop = Atspi.get_desktop(0)
+    for i in range(min(desktop.get_child_count(), 64)):
+        try:
+            app = desktop.get_child_at_index(i)
+            if app is not None and app.get_process_id() == pid:
+                return walk(app, GLib.Error)
+        except GLib.Error:
+            continue
+    return [], False  # not on the accessibility bus yet
+
+
+def user_names():
+    """Each bus's well-known names with the owning process, and the names it
+    could start. None of the calls starts anything."""
+    import gi
+    gi.require_version("Gio", "2.0")
+    from gi.repository import Gio, GLib
+    result = {}
+    for label, kind in (("session", Gio.BusType.SESSION), ("system", Gio.BusType.SYSTEM)):
+        bus = Gio.bus_get_sync(kind, None)
+
+        def ask(method, *name, bus=bus):
+            args = GLib.Variant("(s)", name) if name else None
+            return bus.call_sync("org.freedesktop.DBus", "/org/freedesktop/DBus", "org.freedesktop.DBus", method,
+                                 args, None, Gio.DBusCallFlags.NONE, 5000, None).unpack()[0]
+        owners = {}
+        for name in sorted(n for n in ask("ListNames") if not n.startswith(":")):
+            try:
+                pid = ask("GetConnectionUnixProcessID", name)
+                owners[name] = {"pid": pid, "comm": pathlib.Path(f"/proc/{pid}/comm").read_text().strip()}
+            except (GLib.Error, OSError):
+                owners[name] = None  # it left, or the bus itself
+        result[label] = {"owners": owners, "activatable": sorted(ask("ListActivatableNames"))}
+    return result
+
+
+# ---- root --------------------------------------------------------------------
+
+def settle(dump, seconds):
+    """The window's tree once it has stayed the same for STABLE_SECONDS, else
+    the last one read in `seconds`."""
+    started = since = time.monotonic()
+    last, settled = ([], False), False
+    while True:
+        tree, now = dump(), time.monotonic()
+        if tree != last:
+            last, since = tree, now
+        # The application's root alone is not a window yet.
+        elif len(tree[0]) > 1 and now - since >= STABLE_SECONDS:
+            settled = True
+            break
+        if now - started >= seconds:
+            break
+        time.sleep(1)
+    nodes, truncated = last
+    if len(nodes) < 2:
+        raise RuntimeError("GNOME Settings showed no window on the accessibility bus")
+    return {"nodes": nodes, "truncated": truncated, "settled": settled}
+
+
+def read_panel(panel):
+    if panel not in PANELS:
+        raise ValueError("unknown Settings panel")
+    # A process per dump: libatspi would answer a second one from its cache.
+    tree = settle(lambda: json.loads(user(sys.executable, SELF, "--tree", str(settings_pid()), timeout=40)),
+                  SETTLE_SECONDS)
+    return {"panel": panel, "command": ["gnome-control-center", *PANELS[panel]],
+            "package": subprocess.run(["pacman", "-Q", "gnome-control-center"], capture_output=True, text=True,
+                                      timeout=15).stdout.strip(),
+            **tree,
+            "gsettings": sorted(user("gsettings", "list-recursively").splitlines()),
+            "names": json.loads(user(sys.executable, SELF, "--names", timeout=30))}
+
+
+def main():
+    if len(sys.argv) == 3 and sys.argv[1] == "--tree":
+        print(json.dumps(user_tree(int(sys.argv[2]))))
+        return
+    if sys.argv[1:] == ["--names"]:
+        print(json.dumps(user_names()))
+        return
+    if os.geteuid() != 0 or owner().pw_uid == 0:
+        raise RuntimeError("probe must be root and session owner must not be root")
+    action, args = sys.argv[1], sys.argv[2:]
+    if action == "settings-open" and len(args) == 1:
+        result = open_panel(*args)
+    elif action == "settings-read" and len(args) == 1:
+        result = read_panel(*args)
+    elif action == "settings-close" and not args:
+        # Not loaded any more when Settings has already exited.
+        user("systemctl", "--user", "stop", UNIT, check=False)
+        result = {"closed": True}
+    else:
+        raise ValueError("unknown Settings probe action")
+    print(json.dumps(result))
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except Exception as error:  # one bounded line for the probe's record, no traceback
+        if sys.argv[1:2] and sys.argv[1].startswith("--"):
+            raise  # the root action reports its user helper's stderr
+        said = getattr(error, "stderr", None) or ""
+        said = said.decode(errors="replace") if isinstance(said, bytes) else said
+        print(json.dumps({"probe_error": f"{type(error).__name__}: {error} {said.strip()[-300:]}".strip()[:900]}))

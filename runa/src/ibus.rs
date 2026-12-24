@@ -563,7 +563,7 @@ impl Ibus {
         });
     }
 
-    fn hide(&self) {
+    pub fn hide(&self) {
         self.popup.take();
         (self.changed)();
     }

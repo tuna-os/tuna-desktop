@@ -3,6 +3,7 @@
 use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
 
+use crate::words::tr;
 use gio::prelude::*;
 use tuna_shell_control::gsettings::settings;
 use tuna_shell_host::{app_scope, apps};
@@ -65,7 +66,7 @@ fn in_terminal(line: &str) -> Result<String, String> {
                 glib::shell_quote(line).to_string_lossy()
             ))
         }
-        None => Err("Command not found".into()),
+        None => Err(tr("Command not found")),
     }
 }
 
@@ -105,7 +106,7 @@ fn spawn(line: &str) -> Result<(), String> {
     let argv = glib::shell_parse_argv(line).map_err(|e| e.message().to_owned())?;
     let (program, args) = argv.split_first().ok_or("Text was empty")?;
     start(program, args).map_err(|e| match e.kind() {
-        std::io::ErrorKind::NotFound => "Command not found".to_owned(),
+        std::io::ErrorKind::NotFound => tr("Command not found"),
         _ => e.to_string(),
     })
 }

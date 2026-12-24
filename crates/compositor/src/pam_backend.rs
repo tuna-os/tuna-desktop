@@ -782,23 +782,79 @@ fn run_gdm_job(
                     }
                     continue;
                 }
-                Step::WebLogin(offer) => {
-                    let Ok(expires) = web_login_expiry(Instant::now(), offer.timeout) else {
+                Step::Offer {
+                    web_login,
+                    passkey,
+                    smartcard,
+                } => {
+                    use crate::pam_conversation::{Certificate, Offered, Passkey, WebLogin};
+                    // A web login whose limit cannot be kept is not offered.
+                    let web_login = web_login.and_then(|offer| {
+                        let expires = web_login_expiry(Instant::now(), offer.timeout).ok()?;
+                        Some((offer, expires))
+                    });
+                    if web_login.is_none() && passkey.is_none() && smartcard.is_none() {
                         declined = true;
                         break 'drive None;
-                    };
-                    let web_login = crate::pam_conversation::WebLogin {
-                        button: offer.button,
-                        url: offer.url,
-                        code: offer.code,
-                        expires,
-                    };
-                    let done = job.relay.as_mut().is_some_and(|relay| {
-                        relay
-                            .ask_web_login(sequence, offer.message, web_login)
-                            .is_ok()
+                    }
+                    let (id, web_login) = web_login
+                        .map(|(offer, expires)| {
+                            let shown = WebLogin {
+                                button: offer.button,
+                                url: offer.url,
+                                code: offer.code,
+                                expires,
+                            };
+                            (offer.id, (offer.message, shown))
+                        })
+                        .unzip();
+                    let shown = passkey.as_ref().map(|offer| Passkey {
+                        key_connected: offer.key_connected,
+                        init_instruction: offer.init_instruction.clone(),
+                        pin_prompt: offer.pin_prompt.clone(),
+                        pin_attempts: offer.pin_attempts,
+                        touch_instruction: offer.touch_instruction.clone(),
                     });
-                    if !done || conversation.web_login_done(&offer.id).is_err() {
+                    let certificates = smartcard.as_ref().map(|card| {
+                        let shown = card.certificates.iter().map(|certificate| {
+                            let (title, subtitle) = certificate.title_and_subtitle();
+                            Certificate {
+                                title,
+                                subtitle,
+                                pin_prompt: certificate.pin_prompt.clone(),
+                                uses_keypad: certificate.uses_keypad,
+                            }
+                        });
+                        shown.collect()
+                    });
+                    let answer = job.relay.as_mut().and_then(|relay| {
+                        relay
+                            .ask_offer(sequence, web_login, shown, certificates)
+                            .ok()
+                    });
+                    let sent = match answer {
+                        Some(Offered::WebLogin) => {
+                            id.as_deref().map(|id| conversation.web_login_done(id))
+                        }
+                        Some(Offered::Passkey(pin)) => passkey
+                            .as_ref()
+                            .map(|passkey| conversation.passkey_pin(passkey, pin.as_str())),
+                        Some(Offered::Smartcard { certificate, pin }) => {
+                            smartcard.as_ref().and_then(|card| {
+                                let certificate = card.certificates.get(certificate)?;
+                                Some(conversation.smartcard_pin(
+                                    &card.id,
+                                    certificate,
+                                    pin.as_str(),
+                                ))
+                            })
+                        }
+                        None => None,
+                    };
+                    let Some(sent) = sent else {
+                        break 'drive None;
+                    };
+                    if sent.is_err() {
                         break 'drive None;
                     }
                     continue;

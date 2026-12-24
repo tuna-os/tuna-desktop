@@ -447,6 +447,7 @@ dependencies = [
  "serde_json",
  "tempfile",
  "tuna-extension",
+ "tuna-ipp",
  "tuna-shell-control",
 ]
 
@@ -454,10 +455,18 @@ dependencies = [
 name = "tuna-extension"
 version = "0.1.0"
 dependencies = [
+ "libc",
  "rustix",
  "serde",
  "serde_json",
  "toml",
+]
+
+[[package]]
+name = "tuna-ipp"
+version = "0.1.0"
+dependencies = [
+ "libc",
 ]
 
 [[package]]

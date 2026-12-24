@@ -10,7 +10,8 @@
 use smithay::input::keyboard::ModifiersState;
 use tuna_shell_control::{
     Accelerator, AcceleratorGrab, GRAB_IGNORE_AUTOREPEAT, GRAB_TRIGGER_RELEASE, MAX_ACCELERATORS,
-    MOD_ALT, MOD_CTRL, MOD_LOGO, MOD_SHIFT, SUPPORTED_GRAB_FLAGS,
+    MODE_LOCK_SCREEN, MODE_NORMAL, MODE_OVERVIEW, MOD_ALT, MOD_CTRL, MOD_LOGO, MOD_SHIFT,
+    SUPPORTED_GRAB_FLAGS,
 };
 
 /// A grab with the generation it was admitted under.
@@ -35,6 +36,10 @@ pub(super) struct Accelerators {
     accel_released: Vec<(u32, u32, u32)>,
     /// Fired accelerators `(action, time, mode)`, drained by the runtime.
     accel_fired: Vec<(u32, u32, u32)>,
+    /// Keysym and modifiers of the keys that lock the session.
+    lock_keys: Vec<(u32, u32)>,
+    /// A grab of one of them fired, drained by the runtime.
+    lock_pressed: bool,
 }
 
 /// A physical key whose press the compositor consumed. `grab` holds the
@@ -80,12 +85,30 @@ impl Accelerators {
         &self.accelerators
     }
 
-    /// The grabs active in any mode of `mode_mask`.
+    /// The grabs active in any mode of `mode_mask`. A key that locks the
+    /// session and is nobody's grab, as while the shell is not up, is one
+    /// too, in the modes GNOME gives it.
     pub(super) fn active_in(&self, mode_mask: u32) -> Vec<AdmittedGrab> {
+        let modes = MODE_NORMAL | MODE_OVERVIEW;
+        let own = self.lock_keys.iter().filter(|key| {
+            let mut grabs = self.accelerators.iter();
+            modes & mode_mask != 0 && !grabs.any(|a| (a.keysym, a.mods) == **key)
+        });
+        let own = own.map(|&(keysym, mods)| {
+            let accelerator = Accelerator {
+                action: 0,
+                keysym,
+                mods,
+                modes,
+            };
+            let flags = GRAB_IGNORE_AUTOREPEAT;
+            (AcceleratorGrab { accelerator, flags }, 0)
+        });
         self.accelerator_grabs
             .iter()
             .filter(|(g, _)| g.accelerator.modes & mode_mask != 0)
             .copied()
+            .chain(own)
             .collect()
     }
 
@@ -106,8 +129,26 @@ impl Accelerators {
         });
     }
 
-    /// Record a press that fired `grab`, and queue its action.
+    /// The keys that lock the session: [`Self::fire`] keeps them here.
+    pub(super) fn set_lock_keys(&mut self, keys: Vec<(u32, u32)>) {
+        self.lock_keys = keys;
+    }
+
+    /// Record a press that fired `grab`, and queue its action, or that
+    /// the session is to lock.
     pub(super) fn fire(&mut self, keycode: u32, grab: AdmittedGrab, time: u32, mode: u32) {
+        let key = (grab.0.accelerator.keysym, grab.0.accelerator.mods);
+        if mode != MODE_LOCK_SCREEN && self.lock_keys.contains(&key) {
+            self.lock_pressed = true;
+            // Under no admitted generation: its repeats and release are
+            // swallowed and reported to nobody.
+            self.accel_held.push(HeldAccelerator {
+                keycode,
+                grab: Some((grab.0, 0)),
+                mode,
+            });
+            return;
+        }
         self.accel_held.push(HeldAccelerator {
             keycode,
             grab: Some(grab),
@@ -186,12 +227,18 @@ impl Accelerators {
         }
         self.accel_released.clear();
         self.accel_fired.clear();
+        self.lock_pressed = false;
     }
 
     /// Releases of GRAB_TRIGGER_RELEASE grabs since the last call:
     /// `(action, time, mode)`.
     pub(super) fn take_released(&mut self) -> Vec<(u32, u32, u32)> {
         std::mem::take(&mut self.accel_released)
+    }
+
+    /// Whether a key that locks the session was pressed since the last call.
+    pub(super) fn take_lock_pressed(&mut self) -> bool {
+        std::mem::take(&mut self.lock_pressed)
     }
 
     /// Accelerators fired since the last call: `(action, time, mode)`.
@@ -244,7 +291,6 @@ pub(super) fn accelerator_mods(m: &ModifiersState) -> u32 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use tuna_shell_control::{MODE_NORMAL, MODE_OVERVIEW};
 
     const KEY: u32 = 30;
 
@@ -349,6 +395,44 @@ mod tests {
             assert_eq!(accelerators.take_released(), expected);
             assert!(!accelerators.is_held(KEY));
         }
+    }
+
+    #[test]
+    fn a_key_that_locks_asks_once_and_is_reported_to_nobody() {
+        let g = grab(1, GRAB_TRIGGER_RELEASE);
+        let mut accelerators = Accelerators::default();
+        accelerators.set_lock_keys(vec![(g.accelerator.keysym, MOD_LOGO)]);
+        accelerators.set_grabs(vec![g, grab(2, 0)]);
+        let grabs = accelerators.active_in(MODE_NORMAL);
+        accelerators.fire(KEY, grabs[0], 1, MODE_NORMAL);
+        assert!(accelerators.take_lock_pressed());
+        assert!(!accelerators.take_lock_pressed());
+        assert!(accelerators.repeat(KEY, 2, MODE_NORMAL, false));
+        assert!(accelerators.release(KEY, 3, MODE_NORMAL, false));
+        assert!(!accelerators.take_lock_pressed());
+        assert!(accelerators.take_fired().is_empty());
+        assert!(accelerators.take_released().is_empty());
+        // Another grab, and the same one on the lock screen, are the shell's.
+        accelerators.fire(KEY, grabs[1], 4, MODE_NORMAL);
+        accelerators.fire(KEY + 1, grabs[0], 5, MODE_LOCK_SCREEN);
+        assert!(!accelerators.take_lock_pressed());
+        assert_eq!(accelerators.take_fired().len(), 2);
+    }
+
+    #[test]
+    fn a_lock_key_nobody_grabbed_locks_all_the_same() {
+        let g = grab(1, 0);
+        let mut accelerators = Accelerators::default();
+        accelerators.set_grabs(vec![grab(2, 0)]);
+        accelerators.set_lock_keys(vec![(g.accelerator.keysym, MOD_LOGO)]);
+        assert!(accelerators.active_in(MODE_LOCK_SCREEN).is_empty());
+        let own = accelerators.active_in(MODE_OVERVIEW)[0];
+        accelerators.fire(KEY, own, 1, MODE_OVERVIEW);
+        assert!(accelerators.take_lock_pressed());
+        // Its grab decides where it applies.
+        accelerators.set_grabs(vec![g]);
+        assert_eq!(accelerators.active_in(MODE_NORMAL), vec![(g, 2)]);
+        assert!(accelerators.active_in(MODE_OVERVIEW).is_empty());
     }
 
     #[test]

@@ -15,13 +15,18 @@
 //! `docs/api-stability.md` in the repository.
 
 pub mod app_grid;
+pub mod features;
 pub mod framing;
 pub mod gl;
 #[cfg(feature = "gio")]
 pub mod gsettings;
 pub mod introspect;
+mod minors;
 pub mod motion;
+pub mod screenshot_ui;
 pub mod scroll_chords;
+pub use features::{Feature, FeatureBody, PeerFeatures, FEATURES, FEATURES_MINOR};
+pub use minors::MINORS;
 pub use motion::{MotionLevel, MotionPolicy};
 
 use serde::{Deserialize, Serialize};
@@ -42,15 +47,18 @@ pub const MAX_TITLE_LEN: usize = 512;
 
 pub mod layer_namespaces;
 pub use layer_namespaces::{
-    APP_GRID_NAMESPACE, BANNER_NAMESPACE, CLIPBOARD_CONSENT_NAMESPACE, CLOSE_DIALOG_NAMESPACE,
-    CTRL_ALT_TAB_NAMESPACE, DASH_NAMESPACE, DISPLAY_CHANGE_NAMESPACE, DOCK_EDGE_NAMESPACE,
-    DOCK_NAMESPACE, END_SESSION_NAMESPACE, FOLDER_DIALOG_NAMESPACE, GTK_BANNERS_NAMESPACE,
-    GTK_PANEL_NAMESPACE, IBUS_CANDIDATES_NAMESPACE, INITIAL_SETUP_PANEL_NAMESPACE,
-    KBD_A11Y_NAMESPACE, KEYRING_PROMPT_NAMESPACE, MOUNT_OPERATION_NAMESPACE,
+    close_dialog_namespace, close_dialog_window, APP_GRID_NAMESPACE, BANNER_NAMESPACE,
+    CLIPBOARD_CONSENT_NAMESPACE, CLOSE_DIALOG_NAMESPACE, CTRL_ALT_TAB_NAMESPACE, DASH_NAMESPACE,
+    DISPLAY_CHANGE_NAMESPACE, DOCK_EDGE_NAMESPACE, DOCK_NAMESPACE, END_SESSION_NAMESPACE,
+    FOLDER_DIALOG_NAMESPACE, GREETER_NAMESPACE, GTK_BANNERS_NAMESPACE, GTK_PANEL_NAMESPACE,
+    IBUS_CANDIDATES_NAMESPACE, INITIAL_SETUP_PANEL_NAMESPACE, KBD_A11Y_NAMESPACE,
+    KEYRING_PROMPT_NAMESPACE, LAYOUT_TOUR_NAMESPACE, MOUNT_OPERATION_NAMESPACE,
     NETWORK_AGENT_NAMESPACE, OSD_NAMESPACE, OSK_NAMESPACE, OVERVIEW_NAMESPACE, PAD_OSD_NAMESPACE,
     PANEL_NAMESPACE, POINTER_A11Y_NAMESPACE, POLKIT_NAMESPACE, PREVIEW_CHROME_NAMESPACE,
-    SCREENSHOT_NAMESPACE, SHORTCUT_CONSENT_NAMESPACE, SWITCHER_ICONS_NAMESPACE, SWITCHER_NAMESPACE,
-    SWITCHER_THUMBNAILS_NAMESPACE, WINDOW_MENU_NAMESPACE, WORKSPACE_POPUP_NAMESPACE,
+    RESIZE_POPUP_NAMESPACE, SCREENSHOT_NAMESPACE, SHORTCUT_CONSENT_NAMESPACE,
+    STRIP_MINIMAP_NAMESPACE, SWITCHER_ICONS_NAMESPACE, SWITCHER_NAMESPACE,
+    SWITCHER_THUMBNAILS_NAMESPACE, WELCOME_NAMESPACE, WINDOW_MENU_NAMESPACE,
+    WORKSPACE_POPUP_NAMESPACE,
 };
 
 /// Panel height in pixels (compositor ↔ shell contract).
@@ -103,323 +111,11 @@ pub struct ProtocolVersion {
 }
 
 impl ProtocolVersion {
-    /// Version spoken by this crate.
-    ///
-    /// `0.2` adds a per-window `activation_token` to `WindowInfo`. The
-    /// postcard body is positional, so the field addition is
-    /// wire-incompatible with `0.1` despite the minor bump; both sides
-    /// always ship from this workspace, and a mixed pair fails closed at
-    /// decode time.
-    ///
-    /// `0.3` appends the compositor-to-shell `Overview` message (002
-    /// overview triggers). Enum variants serialize by index and the new
-    /// variant sits last, so earlier discriminants are untouched.
-    ///
-    /// `0.4` appends the compositor-to-shell `Switcher` message (002
-    /// Alt-Tab drive), again last for the same reason.
-    ///
-    /// `0.5` appends the shell-to-compositor `CloseWindow` command
-    /// (dock quit), again last for the same reason.
-    ///
-    /// `0.6` appends `locked` to the compositor-to-shell `Snapshot` and
-    /// the shell-to-compositor `Lock` command (session-lock). The struct
-    /// field sits last and the enum variant sits last, so earlier
-    /// positions are untouched; like `0.2`, the body is still
-    /// wire-incompatible with older peers despite the minor bump, and
-    /// both sides always ship from this workspace.
-    ///
-    /// `0.7` appends the compositor-to-shell `Outputs` message
-    /// (multi-monitor inventory), again last for the same reason.
-    ///
-    /// `0.8` appends the compositor-to-shell `Environment` message
-    /// (session variables such as `DISPLAY` once XWayland is up), again
-    /// last for the same reason.
-    ///
-    /// `0.9` appends the shell-to-compositor `SetIdleTimeout` command
-    /// (GNOME's idle and lock settings, #63), again last.
-    ///
-    /// `0.10` appends the shell-to-compositor `SetOverviewSearch`
-    /// command (search hides the workspace view, as in GNOME), again last.
-    ///
-    /// `0.11` appends the shell-to-compositor `SetInputSettings` command
-    /// (GNOME's keyboard, touchpad and mouse settings), again last.
-    ///
-    /// `0.12` appends the shell-to-compositor `SetOverviewAppGrid`
-    /// command (the app grid shrinks the workspaces to thumbnails along
-    /// the top, as in GNOME), again last.
-    ///
-    /// `0.13` appends the compositor-to-shell `OverviewPreviews` message
-    /// (where each window preview sits, so the shell can draw GNOME's
-    /// app icons, captions and close buttons on them), again last.
-    ///
-    /// `0.14` appends the shell-to-compositor `Unlock` command (the lock
-    /// screen's password, verified by the compositor), again last.
-    ///
-    /// `0.15` appends the shell-to-compositor `SetAccelerators` command
-    /// and the compositor-to-shell `AcceleratorActivated` message
-    /// (org.gnome.Shell's GrabAccelerators for gnome-settings-daemon's
-    /// media keys), again last.
-    ///
-    /// `0.16` appends the compositor-to-shell `WindowMenu` message and
-    /// the shell-to-compositor `WindowAction` command (GNOME's window
-    /// menu), again last.
-    ///
-    /// `0.17` appends the compositor-to-shell `WorkspacePopup` message
-    /// (GNOME's workspace switcher popup), again last.
-    ///
-    /// `0.18` appends `Maximize`, `ToggleTiledLeft` and `ToggleTiledRight`
-    /// to `WindowAction` and the shell-to-compositor `SwitchInputSource`
-    /// command (GNOME's rebindable window-manager keys), again last.
-    ///
-    /// `0.19` appends `StepWindow` and `Key` to `SwitcherAction` and the
-    /// shell-to-compositor `SetSwitcherThumbnails` command (GNOME's
-    /// window thumbnails in the Alt+Tab switcher), again last.
-    ///
-    /// `0.20` appends the shell-to-compositor `SetSwitcherKeys` command
-    /// (GNOME's rebindable switcher keys), again last.
-    ///
-    /// `0.21` appends `enable_animations` to `InputSettings`. Like earlier
-    /// positional struct extensions, the postcard body changes and both
-    /// sides ship together from this workspace.
-    ///
-    /// `0.22` appends shortcut inhibition consent requests and responses.
-    ///
-    /// `0.23` appends window/cycle switcher actions and pointer output.
-    ///
-    /// `0.24` appends window-backed icon metadata to WindowInfo.
-    /// Postcard positional structs require peers to upgrade together.
-    ///
-    /// `0.25` appends mouse/touchpad handedness to InputSettings.
-    /// Both peers ship together because the postcard body is positional.
-    /// `0.26` appends the shell text direction to InputSettings.
-    /// Both positional postcard peers ship together.
-    /// `0.27` appends hardware Screen Reader preference/status messages.
-    ///
-    /// `0.28` replaces `InputSettings::enable_animations` with `motion`,
-    /// GNOME's three-state motion policy plus its slow-down factor.
-    /// The positional postcard body changes, so both peers ship together.
-    /// `0.29` appends private screenshot selection pointer movement.
-    /// `0.30` appends live sound/bell and attached-modal brightness preferences.
-    /// `0.31` appends workspace and edge-tiling preferences.
-    /// `0.32` appends trusted dash icon targets for minimize/restore.
-    /// `0.33` appends cursor theme, size, locate-pointer and its keysym preference.
-    /// `0.34` appends keyboard accessibility aids and toggle notifications.
-    /// `0.35` appends atomic wellbeing scene effects.
-    /// `0.36` appends GNOME's pointer accessibility aids to
-    /// `InputSettings`, the shell-to-compositor `SetDwellClickType`
-    /// command and the compositor-to-shell `DwellClickType` and
-    /// `PointerTimeout` messages (hover click's chooser and GNOME's pie
-    /// timer). Positional: both peers ship together.
-    /// `0.37` appends NativeOutputInventory without altering OutputInfo.
-    /// `0.38` appends typed accelerator grabs
-    /// (`SetAcceleratorGrabs`) and `AcceleratorDeactivated`.
-    /// `0.39` appends the mouse acceleration profile to InputSettings.
-    /// Positional postcard peers must ship together.
-    /// `0.40` appends GNOME's per-device-class touchpad, mouse, trackball
-    /// and pointing-stick settings to InputSettings (send-events, click
-    /// method, scroll methods, tap options, middle-click emulation,
-    /// scroll-wheel emulation and per-class acceleration).
-    /// `MouseAccelProfile` becomes `PointerAccelProfile`; positional
-    /// postcard peers must ship together.
-    /// `0.41` appends mutter's `center-new-windows` to InputSettings;
-    /// positional postcard peers must ship together.
-    /// `0.42` appends GNOME's display-change confirmation: compositor-to-shell
-    /// `ConfirmDisplayChange` and shell-to-compositor `CompleteDisplayChange`.
-    /// `0.43` appends GNOME's on-screen keyboard (#349): the
-    /// shell-to-compositor `OskInput` command (typing into the focused
-    /// client) and the compositor-to-shell `OnScreenKeyboard` message
-    /// (input-method focus, the input-panel request and touch-mode
-    /// auto-show); positional postcard peers must ship together.
-    /// `0.44` appends the lock screen's authentication conversation (GDM's
-    /// UserVerifier shape): shell-to-compositor `BeginVerification`,
-    /// `AnswerQuery` and `CancelVerification`, and compositor-to-shell
-    /// `AuthEvent`. Positional postcard peers must ship together.
-    /// `0.45` appends drawing-tablet shell UI (P-IN-05): compositor-to-shell
-    /// `ShowOsd`, `ShowPadOsd`, `PadOsdLabels`, `PadOsdInput`, `ClosePadOsd`
-    /// and shell-to-compositor `RequestPadOsd`, `PadOsdClosed`.
-    /// Positional postcard peers must ship together.
-    /// `0.46` appends compositor-to-shell `SeatTouchMode` (the seat's
-    /// touch-mode, which picks the unlock dialog's hint text, #502).
-    /// Positional postcard peers must ship together.
-    /// `0.47` appends `opacity` to `SwitcherThumbnail` (the switcher's
-    /// window images fade with their GTK frame, altTab.js 51
-    /// THUMBNAIL_FADE_TIME and switcherPopup.js POPUP_FADE_OUT_TIME) and
-    /// the shell-to-compositor `CloseMenuUnanimated` command (panelMenu.js
-    /// 51 `vfunc_hide`: a hidden panel button's menu closes without
-    /// BoxPointer's close). Positional postcard peers must ship together.
-    /// `0.48` appends the compositor-to-shell `WorkspaceProgress` message
-    /// (a finger-following workspace swipe's position, for the Activities
-    /// dots, #596). Positional postcard peers must ship together.
-    /// `0.49` appends the compositor-to-shell `OverviewSwipe` message (the
-    /// overview controls state a touchpad swipe holds or settles, so the
-    /// shell's app grid follows it, #593). Positional postcard peers must
-    /// ship together.
-    /// `0.50` appends mutter's close dialog for windows that stopped
-    /// answering pings (#1035): compositor-to-shell `ShowCloseDialog` and
-    /// `HideCloseDialog`, and the shell-to-compositor `RespondCloseDialog`
-    /// (gnome-shell's Force Quit / Wait). Positional postcard peers must
-    /// ship together.
-    /// `0.51` appends the compositor-to-shell `LockScreenShown` message
-    /// (the lock curtain has landed, screenShield.js `_lockScreenShown`):
-    /// the shell reports the screen saver active only then, because
-    /// gnome-settings-daemon blanks the screen on `ActiveChanged(true)`.
-    /// Positional postcard peers must ship together.
-    /// `0.52` appends the shell-to-compositor `DeclareBusName` command: the
-    /// supervised shell names its session-bus connection over this
-    /// pidfd-pinned socket, and the compositor recognises the shell on
-    /// D-Bus by that unique name only (ADR 0010). Positional postcard peers
-    /// must ship together.
-    /// `0.53` appends mutter's `auto-maximize` and `overlay-key` to
-    /// InputSettings and the shell-to-compositor `BeginStartupSequence`
-    /// (an app launch's startup sequence: the busy cursor until its window
-    /// maps). Positional postcard peers must ship together.
-    /// `0.54` appends the active remote access grants (GNOME 51
-    /// `status/remoteAccess.js` over mutter's `MetaRemoteAccessHandle`s):
-    /// compositor-to-shell `RemoteAccess` and the shell-to-compositor
-    /// `StopRemoteAccess` (#1162 F2). Positional postcard peers must ship together.
-    /// `0.55` appends the shell-to-compositor `WakeUpScreen` command (a
-    /// notification wakes the locked, blanked screen, #348). Positional
-    /// postcard peers must ship together.
-    /// `0.56` appends GNOME's per-class `custom-accel-config` curves and the
-    /// touchpad `disable-while-typing-timeout` to InputSettings (#343).
-    /// `0.61` (provisional: 0.57-0.60 are reserved for other open
-    /// changes) appends GNOME's bottom-edge OSK drag: compositor-to-shell
-    /// `OskGesture` (`ShellEdgeDragGesture` progress, activate, cancel).
-    /// Positional postcard peers must ship together.
-    /// `0.62` appends text-input-v3 version 2's input-panel OFF request:
-    /// compositor-to-shell `HideInputPanel`, sent after the
-    /// `OnScreenKeyboard` update it belongs to. Positional postcard peers
-    /// must ship together.
-    /// `0.63` appends compositor-to-shell `WindowNearPanel`: whether a
-    /// window reaches the GTK shell's top bar, which the opt-in shell
-    /// blur makes opaque again (Blur my Shell's window proximity).
-    /// Positional postcard peers must ship together.
-    /// `0.64` appends compositor-to-shell `WindowAttention`: a window's
-    /// mutter `demands-attention` and `urgent` flags, for gnome-shell's
-    /// "“%s” is ready" notification (`windowAttentionHandler.js`).
-    /// Positional postcard peers must ship together.
-    /// `0.65` appends `xkb_model` (`org.gnome.desktop.input-sources
-    /// xkb-model`) to InputSettings (#346). Positional postcard peers must
-    /// ship together.
-    /// `0.66` appends the `Smartcard` lock-screen authentication service
-    /// (GDM's `gdm-smartcard`, #366): a new `AuthService` variant.
-    /// Positional postcard peers must ship together.
-    /// `0.67` appends compositor-to-shell `OverviewWindowDrag`: whether a
-    /// window preview is being dragged in the overview, for the dash's
-    /// drag fade (#499). Positional postcard peers must ship together.
-    /// `0.68` appends GNOME's on-screen keyboard surrounding-text features
-    /// (#1201): compositor-to-shell `OskAutoShift` (the Shift decision of
-    /// `_updateLevelFromHints` for an auto-capitalised field, never the
-    /// text) and the `OskInput::Delete` variant (`toggleDelete`: the
-    /// compositor deletes character by character, then word by word).
-    /// Positional postcard peers must ship together.
-    /// `0.69` appends GNOME's
-    /// remaining window-manager key actions to `WindowAction`
-    /// (`ToggleFullscreen`, `Raise`, `Lower`, `RaiseOrLower`,
-    /// `MaximizeVertically`, `MaximizeHorizontally`, `MoveToMonitor`,
-    /// `MoveTo` and `ToggleShowDesktop`). Positional postcard peers must
-    /// ship together.
-    /// `0.70` appends compositor-to-shell `DockOverlap`: which windows reach the
-    /// shell's dock on one output, for Dash to Dock's intellihide.
-    /// Positional postcard peers must ship together.
-    /// `0.71` appends the shell-to-compositor `SetBlurWindows` command:
-    /// the windows blurred behind as a whole (Blur my Shell's
-    /// applications). Positional postcard peers must ship together.
-    /// `0.72` appends `SetBlurStyle` (Blur my Shell's sigma and
-    /// brightness). Positional postcard peers must ship together.
-    /// `0.73` appends `SetDockPressure` and compositor-to-shell
-    /// `DockPressure` (Dash to Dock's pressure reveal). Positional
-    /// postcard peers must ship together.
-    /// `0.74` appends `color_filter` to InputSettings: Tuna's colour-vision
-    /// filter (`org.tuna.shell.color-filter`, #1643). Positional postcard
-    /// peers must ship together.
-    /// `0.75` appends `SetClipboardHistory` and `ClipboardHistory`
-    /// commands and the compositor-to-shell `ClipboardHistory` and
-    /// `ClipboardRevealed` messages (clipboard history, #1556). Positional postcard peers must ship
-    /// together.
-    /// `0.76` appends `shake_to_find` to InputSettings: Tuna's shake to
-    /// find the pointer (`org.tuna.shell.pointer shake-to-find`, #1647).
-    /// Positional postcard peers must ship together.
-    /// `0.77` appends GNOME's switch-monitor popup (#1195): the
-    /// shell-to-compositor `SwitchMonitor` command and the
-    /// compositor-to-shell `MonitorSwitch` state (can switch, built-in
-    /// panel present, switch configuration in effect). Positional
-    /// postcard peers must ship together.
-    /// `0.78` appends `SetActivitiesBounds`: where the shell drew
-    /// Activities, so the compositor's Activities press follows it when an
-    /// extension's menu sits ahead of it. Positional postcard peers must
-    /// ship together.
-    /// `0.79` appends `CommandKind::RotateMonitor`: Mutter's `rotate-monitor`
-    /// (`XF86RotateWindows`, #1536), rotating the built-in panel to its next
-    /// transform as a temporary display configuration. Positional postcard
-    /// peers must ship together.
-    /// `0.80` appends `ClipboardHistoryAction::PrepareEdit`,
-    /// `ClipboardHistoryAction::Edit`, and `ClipItem::thumbnail`
-    /// (`Option<ClipThumbnail>`, <= 96x96 RGBA8) and raises
-    /// `MAX_CLIP_REVEAL` to 64 KiB so the Edit sub-view can load and
-    /// save full text (#1556). Positional postcard peers must ship
-    /// together.
-    /// `0.81` appends `CommandKind::SetOverviewBlur`: Blur my Shell's
-    /// overview component, the wallpaper blurred behind the overview.
-    /// Positional postcard peers must ship together.
-    /// `0.82` appends `SetClipboardHistoryClients` and `ClipboardConsent`
-    /// commands and the compositor-to-shell `ClipboardConsent` message
-    /// (`org.tuna.Shell.ClipboardHistory1` client grants, #1651).
-    /// Positional postcard peers must ship together.
-    /// `0.83` appends `CommandKind::SetBlurEffects`: the colour, noise and
-    /// saturation effects of Blur my Shell's pipeline (#1945).
-    /// Positional postcard peers must ship together.
-    /// `0.84` appends `CommandKind::WorkspaceEdge`: a workspace key the
-    /// shell resolved to the first or last workspace (#1726).
-    /// Positional postcard peers must ship together.
-    /// `0.85` appends the opt-in `corner_tiling` preference to
-    /// `WorkspacePolicy` (`org.tuna.shell.wm corner-tiling`).
-    /// Positional postcard peers must ship together.
-    /// `0.86` appends `CommandKind::SetBlurPartStyle`: one blur style per
-    /// shell part (#1945). Positional postcard peers must ship together.
-    /// `0.87` appends `ToggleTiledTopLeft`, `ToggleTiledTopRight`,
-    /// `ToggleTiledBottomLeft` and `ToggleTiledBottomRight` to
-    /// `WindowAction` (the optional quarter-tiling keys, #1644).
-    /// Positional postcard peers must ship together.
-    /// `0.88` appends `AuthEvent::ChoiceQuery`: a list a PAM module offers
-    /// through GDM (which certificate of a smart card), answered with
-    /// `AnswerQuery` carrying the chosen key (#366).
-    /// Positional postcard peers must ship together.
-    /// `0.89` appends `ToggleMosaicFloat` to `WindowAction` and
-    /// `mosaic_floated` and `mosaic_can_toggle` to `WindowMenu` (Mosaic's
-    /// float/tile toggle, #2038).
-    /// Positional postcard peers must ship together.
-    /// `0.90` appends `CommandKind::SetLockBlur`: Blur my Shell's
-    /// lockscreen component, the lock background's blur and brightness
-    /// (#1946). Positional postcard peers must ship together.
-    /// `0.91` appends `CommandKind::SetRefractedBlurEffects` and
-    /// `CommandKind::SetRefractedBlurPartStyle`: the 0.83 and 0.86 blur
-    /// commands with the lens and tint of Blur my Shell's refraction effect
-    /// (#2244). The older two keep their bytes, for 0.90 peers.
-    /// `0.92` appends `AuthService::WebLogin` and `AuthEvent::WebLogin`:
-    /// logging in online from the lock screen through GDM (SSSD's `eidp`),
-    /// answered with an empty `AnswerQuery` (#366).
-    /// Positional postcard peers must ship together.
-    /// `0.93` appends `CommandKind::PowerOffMonitors`: Tuna's optional
-    /// `power-off-monitors` key (#2031), turning the displays off until the
-    /// next input. Positional postcard peers must ship together.
-    /// `0.94` appends compositor-to-shell `StripView`: where scroll mode's
-    /// view is in the active workspace's strip, for the top bar's position
-    /// bar (#2010). Positional postcard peers must ship together.
-    /// `0.95` appends `CommandKind::SetParentalLock`: the parental session
-    /// limit is reached, so the compositor refuses to unlock (#1637).
-    /// Positional postcard peers must ship together.
-    /// `0.96` appends `CommandKind::SetInputSource` and
-    /// `Message::InputSourceChanged`: the keyboard layout by index, both
-    /// ways, so the shell and the compositor cannot drift apart (#346).
-    /// `SwitchInputSource` keeps its bytes, for the greeter.
-    /// Positional postcard peers must ship together.
-    /// `0.97` appends `CommandKind::FocusStripColumn`: a wheel step over the
-    /// top bar moves between scroll mode's columns (#2010). Positional
-    /// postcard peers must ship together.
+    /// Version spoken by this crate: the last entry of [`MINORS`], which
+    /// lists what every minor added.
     pub const CURRENT: Self = Self {
         major: 0,
-        minor: 97,
+        minor: minors::CURRENT_MINOR,
     };
 
     /// Build a version explicitly (handy for `Hello` probes in tests).
@@ -885,6 +581,67 @@ pub enum CommandKind {
     /// read. Applied without effect elsewhere and past the strip's ends.
     /// Denied for 0 and while locked.
     FocusStripColumn { step: i32 },
+    /// Since 0.99: act on the focused column of the scroll-mode strip
+    /// (#2014). Denied while locked and with no focused column (always so
+    /// outside scroll mode). The effect shows in [`Message::StripLayout`].
+    StripAction { action: StripAction },
+    /// Since 0.107, and the last variant claimed for a new command: the
+    /// payload of the [named feature](features) `name`. Sent only to a
+    /// compositor that listed it; one without it answers `UnknownCommand`.
+    Feature { name: String, body: FeatureBody },
+}
+
+/// Since 0.99: what [`CommandKind::StripAction`] does, as niri's actions of
+/// the same names. Focus and moves stop at the strip's ends.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum StripAction {
+    /// Focus the column to the left, on its window focused last.
+    FocusColumnLeft,
+    /// Focus the column to the right, on its window focused last.
+    FocusColumnRight,
+    /// Swap the focused column with the one to its left.
+    MoveColumnLeft,
+    /// Swap the focused column with the one to its right.
+    MoveColumnRight,
+    /// Make the focused column `width` logical pixels wide, clamped to what
+    /// Super+Minus and Super+Equal allow and to its windows' size limits.
+    SetColumnWidth { width: u32 },
+}
+
+/// Since 0.99: the active workspace's scroll-mode strip.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StripLayout {
+    /// The workspace the strip belongs to.
+    pub workspace: WorkspaceId,
+    /// Its columns, left to right.
+    pub columns: Vec<StripColumn>,
+    /// Index into `columns` of the one holding the focus, itself or through
+    /// a dialog of one of its windows.
+    pub focused_column: Option<u32>,
+}
+
+/// One column of a [`StripLayout`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StripColumn {
+    /// Its windows, top to bottom.
+    pub windows: Vec<WindowId>,
+    /// Its width in logical pixels.
+    pub width: u32,
+}
+
+/// Most windows, and so most columns, a [`StripLayout`] carries.
+pub const MAX_STRIP_WINDOWS: usize = 4096;
+
+impl StripLayout {
+    /// Whether it is within [`MAX_STRIP_WINDOWS`], has no empty column and
+    /// `focused_column` names one of its columns.
+    pub fn is_valid(&self) -> bool {
+        self.columns.iter().all(|column| !column.windows.is_empty())
+            && self.columns.iter().map(|c| c.windows.len()).sum::<usize>() <= MAX_STRIP_WINDOWS
+            && self
+                .focused_column
+                .is_none_or(|index| (index as usize) < self.columns.len())
+    }
 }
 
 /// Since 0.86: the shell parts that take a blur style of their own, as
@@ -1395,6 +1152,16 @@ pub enum AuthService {
     /// GDM's `gdm-switchable-auth`), only in a session GDM started. It runs
     /// beside the password, as the fingerprint does.
     WebLogin,
+    /// Since 0.98: SSSD's passkey, offered by the conversation that
+    /// [`Self::WebLogin`] begins (GDM has one for all of SSSD's mechanisms).
+    /// It names the offer, its answer and the choice in Login Options; a
+    /// [`CommandKind::BeginVerification`] of it is refused.
+    Passkey,
+    /// Since 0.103: SSSD's smart card, offered by the conversation that
+    /// [`Self::WebLogin`] begins, as [`Self::Passkey`] is; not GDM's own
+    /// `gdm-smartcard`, which is [`Self::Smartcard`]. A
+    /// [`CommandKind::BeginVerification`] of it is refused.
+    SssdSmartcard,
 }
 
 /// Longest PAM prompt, message or answer text on the wire.
@@ -1442,8 +1209,73 @@ pub fn web_login_valid(button: Option<&str>, message: &str, url: &str, code: Opt
             .all(|text| text.len() <= MAX_WEB_LOGIN_LABEL_LEN)
 }
 
+/// Whether a passkey may be shown: every text within its bound, and the one
+/// the prompt starts with (the PIN's question, or without the key the
+/// instruction to insert it) not empty.
+pub fn passkey_valid(
+    key_connected: bool,
+    init_instruction: &str,
+    pin_prompt: &str,
+    touch_instruction: &str,
+) -> bool {
+    let first = if key_connected {
+        pin_prompt
+    } else {
+        init_instruction
+    };
+    !first.is_empty()
+        && [init_instruction, pin_prompt, touch_instruction]
+            .iter()
+            .all(|text| text.len() <= MAX_AUTH_TEXT_LEN)
+}
+
+/// One certificate of [`AuthEvent::SssdSmartcard`], as the prompt shows it.
+/// What SSSD needs to find it again stays with the compositor.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SmartcardCertificate {
+    /// Names this certificate in [`CommandKind::AnswerQuery`].
+    pub sequence: u32,
+    pub title: String,
+    pub subtitle: Option<String>,
+    /// The PIN's question, or with `uses_keypad` the instruction to type it
+    /// on the reader.
+    pub pin_prompt: String,
+    /// The reader takes the PIN: the answer is empty.
+    pub uses_keypad: bool,
+}
+
+/// Never whose certificate it is.
+impl std::fmt::Debug for SmartcardCertificate {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SmartcardCertificate")
+            .field("sequence", &self.sequence)
+            .field("uses_keypad", &self.uses_keypad)
+            .finish_non_exhaustive()
+    }
+}
+
+/// Whether SSSD's smart card may be shown: at most [`MAX_AUTH_CHOICES`]
+/// certificates (none asks for the card), every text within its bound, a PIN
+/// prompt for each, and no sequence twice (an answer names one certificate).
+pub fn sssd_smartcard_valid(certificates: &[SmartcardCertificate]) -> bool {
+    certificates.len() <= MAX_AUTH_CHOICES
+        && certificates.iter().enumerate().all(|(index, cert)| {
+            !cert.pin_prompt.is_empty()
+                && cert.pin_prompt.len() <= MAX_AUTH_TEXT_LEN
+                && cert.title.len() <= MAX_AUTH_CHOICE_LEN
+                && cert
+                    .subtitle
+                    .as_ref()
+                    .is_none_or(|text| text.len() <= MAX_AUTH_CHOICE_LEN)
+                && !certificates[..index]
+                    .iter()
+                    .any(|other| other.sequence == cert.sequence)
+        })
+}
+
 /// Since 0.44: one step of an authentication conversation (GDM's
-/// UserVerifier signals). `Debug` leaves out [`Self::WebLogin`]'s texts.
+/// UserVerifier signals). `Debug` leaves out the texts of [`Self::WebLogin`],
+/// [`Self::Passkey`] and [`Self::SssdSmartcard`].
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum AuthEvent {
     /// An informational message (`PAM_TEXT_INFO`, GDM `Info`).
@@ -1487,6 +1319,30 @@ pub enum AuthEvent {
         url: String,
         code: Option<String>,
     },
+    /// Since 0.98: a passkey is offered, on web login's request. Without the
+    /// key (`key_connected` false) there is only `init_instruction` to show
+    /// and nothing to answer. With it `pin_prompt` asks for the PIN, which
+    /// goes back once with [`CommandKind::AnswerQuery`] of
+    /// [`AuthService::Passkey`]; then `touch_instruction` stands until the
+    /// result. `pin_attempts` is how many tries are left, 0 when unknown.
+    /// Always [`passkey_valid`].
+    Passkey {
+        sequence: u32,
+        key_connected: bool,
+        init_instruction: String,
+        pin_prompt: String,
+        pin_attempts: u32,
+        touch_instruction: String,
+    },
+    /// Since 0.103: SSSD's smart card is offered, on web login's request.
+    /// Without a certificate there is no card to use and nothing to answer.
+    /// Else one certificate is answered, once, with
+    /// [`CommandKind::AnswerQuery`] of [`AuthService::SssdSmartcard`] naming
+    /// its sequence: the PIN, or nothing when it `uses_keypad`. Always
+    /// [`sssd_smartcard_valid`].
+    SssdSmartcard {
+        certificates: Vec<SmartcardCertificate>,
+    },
 }
 
 /// The derived form, but a web login's texts are the login: they never
@@ -1525,6 +1381,19 @@ impl std::fmt::Debug for AuthEvent {
                 .debug_struct("WebLogin")
                 .field("sequence", sequence)
                 .finish_non_exhaustive(),
+            Self::Passkey {
+                sequence,
+                key_connected,
+                ..
+            } => f
+                .debug_struct("Passkey")
+                .field("sequence", sequence)
+                .field("key_connected", key_connected)
+                .finish_non_exhaustive(),
+            Self::SssdSmartcard { certificates } => f
+                .debug_struct("SssdSmartcard")
+                .field("certificates", certificates)
+                .finish(),
         }
     }
 }
@@ -1784,6 +1653,14 @@ pub enum WindowAction {
     /// it back (Tuna's `toggle-mosaic-float`). Does nothing while Mosaic is
     /// not arranging windows.
     ToggleMosaicFloat,
+    /// Leave the window and its dialogs out of screen casts and screenshots,
+    /// or put them back; on a dialog, the window it belongs to. Does nothing while
+    /// `org.tuna.shell.privacy capture-exclusion` is off. Since 0.100.
+    ToggleCaptureExclusion,
+    /// Move the window from scroll mode's strip to the floating layer above
+    /// it, or back. Does nothing outside scroll mode and for a dialog.
+    /// Since 0.101.
+    ToggleStripFloat,
 }
 
 /// A direction on screen.
@@ -2042,6 +1919,13 @@ pub enum Message {
         /// Whether `ToggleMosaicFloat` would act on it now: not while it is
         /// maximized, fullscreen or tiled to an edge. Since 0.89.
         mosaic_can_toggle: bool,
+        /// Whether it is left out of screen casts and screenshots; `None`
+        /// while `org.tuna.shell.privacy capture-exclusion` is off.
+        /// Since 0.100.
+        capture_excluded: Option<bool>,
+        /// Whether the user floated it above scroll mode's strip; `None`
+        /// when it has no choice (another mode, a dialog). Since 0.101.
+        strip_floated: Option<bool>,
     },
     /// Compositor-to-shell: a workspace key switched workspaces outside
     /// the overview; the shell shows GNOME's switcher popup. Sits last.
@@ -2317,7 +2201,56 @@ pub enum Message {
     /// One read before the result of a later `SetInputSource` is overtaken
     /// by that command.
     InputSourceChanged { index: u32 },
+    /// Since 0.99: the scroll-mode strip's columns, whole on every change
+    /// and in each handshake while there is one (#2014). `None` outside
+    /// scroll mode, while locked, and past [`MAX_STRIP_WINDOWS`]. Sent only
+    /// to peers advertising minor >= 99.
+    StripLayout { layout: Option<StripLayout> },
+    /// Since 0.102: every window whose client runs in a Flatpak or Snap, with
+    /// the sandbox's app id: the start of its desktop files' names, whatever
+    /// app id the client claims. Replaces the previous list. Sent on change
+    /// and in each handshake while not empty, only to peers advertising
+    /// minor >= 102.
+    WindowSandboxes { windows: Vec<(WindowId, String)> },
+    /// Since 0.104: what gnome-shell's resize popup (`resizePopup.js`) shows
+    /// while an interactive resize runs on an X11 window with resize
+    /// increments, `None` once none does (mutter's `show-resize-popup`
+    /// signal). Sent whenever it changes and to a newcomer while it shows,
+    /// only to peers advertising minor >= 104.
+    ResizePopup { popup: Option<ResizePopup> },
+    /// Since 0.105: a right click, or a primary press or touch held 500 ms
+    /// within 36 px, on the bare wallpaper (no window, layer surface or
+    /// popup there): open gnome-shell 51's background menu
+    /// (`backgroundMenu.js`: "Change Background…", "Display Settings",
+    /// "Settings") at that point. `x`/`y` are logical pixels local to the
+    /// output `connector` (`None`: the primary output). Sent only to peers
+    /// advertising minor >= 105, never while locked.
+    BackgroundMenu {
+        connector: Option<String>,
+        x: i32,
+        y: i32,
+    },
+    /// Since 0.106: the active workspace's strip while a strip navigation is
+    /// under way with Super held (#2010, PaperWM's minimap), `None`
+    /// otherwise: also for fewer than two columns, in the overview, while
+    /// the session is locked and for a strip over the bounds of
+    /// [`StripMinimap`]. Sent on change and in each handshake while set,
+    /// only to peers advertising minor >= 106.
+    StripMinimap { map: Option<StripMinimap> },
+    /// Since 0.107: the [named features](features) the sender understands.
+    /// Each side sends it once per connection, even when empty, right after
+    /// it knows the peer's minor is >= 107. A peer that never sends it has
+    /// none.
+    Features { names: Vec<String> },
+    /// Since 0.107, and the last variant claimed for a new message: the
+    /// compositor-to-shell payload of the [named feature](features) `name`.
+    /// Sent only to a shell that listed it, which ignores a name it has no
+    /// use for.
+    Feature { name: String, body: FeatureBody },
 }
+
+/// Windows one [`Message::WindowSandboxes`] names at most.
+pub const MAX_SANDBOXED_WINDOWS: usize = 1024;
 
 /// [`StripView`] positions are fractions of the strip times this.
 pub const STRIP_VIEW_SCALE: u32 = 1000;
@@ -2345,6 +2278,68 @@ impl StripView {
             && self.focused.is_none_or(|focused| focused < self.columns)
             && self.start < self.end
             && self.end <= STRIP_VIEW_SCALE
+    }
+}
+
+/// The size shown over a window being resized ([`Message::ResizePopup`]).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ResizePopup {
+    /// The output the window overlaps most.
+    pub connector: Option<String>,
+    /// The window's client area, local to `connector`'s output, in logical
+    /// pixels; each side is 1 to [`MAX_CLOSE_DIALOG_SIDE`].
+    pub x: i32,
+    pub y: i32,
+    pub width: i32,
+    pub height: i32,
+    /// The client area in the window's resize increments: a terminal's
+    /// columns and rows.
+    pub columns: i32,
+    pub rows: i32,
+}
+
+/// The most columns a [`StripMinimap`] carries.
+pub const MAX_STRIP_MINIMAP_COLUMNS: usize = 256;
+/// The most windows one [`StripMinimapColumn`] carries.
+pub const MAX_STRIP_MINIMAP_WINDOWS: usize = 64;
+
+/// A workspace's strip in small ([`Message::StripMinimap`]).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StripMinimap {
+    /// The part in view, and the selected column as the focused one.
+    pub view: StripView,
+    /// Every column, from the left; `view.columns` of them, at most
+    /// [`MAX_STRIP_MINIMAP_COLUMNS`].
+    pub columns: Vec<StripMinimapColumn>,
+}
+
+/// One column of a [`StripMinimap`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StripMinimapColumn {
+    /// The column's left edge, in [`STRIP_VIEW_SCALE`] parts of the strip.
+    pub start: u32,
+    /// Its right edge, past `start`.
+    pub end: u32,
+    /// Its windows from the top, or its tabs in order; at least one and at
+    /// most [`MAX_STRIP_MINIMAP_WINDOWS`].
+    pub windows: Vec<WindowId>,
+}
+
+impl StripMinimap {
+    /// Whether the view is valid, its columns are the ones listed, they run
+    /// left to right inside the strip, and none is empty or over a bound.
+    pub fn is_valid(&self) -> bool {
+        let mut edge = 0;
+        self.view.is_valid()
+            && self.columns.len() <= MAX_STRIP_MINIMAP_COLUMNS
+            && self.columns.len() == self.view.columns as usize
+            && self.columns.iter().all(|column| {
+                let ordered = edge <= column.start && column.start < column.end;
+                edge = column.end;
+                ordered
+                    && column.end <= STRIP_VIEW_SCALE
+                    && (1..=MAX_STRIP_MINIMAP_WINDOWS).contains(&column.windows.len())
+            })
     }
 }
 
@@ -2487,6 +2482,9 @@ pub struct WorkspacePolicy {
     pub edge_tiling: bool,
     /// Tuna's opt-in quarter tiling (`org.tuna.shell.wm corner-tiling`).
     pub corner_tiling: bool,
+    /// Tuna's opt-in Hide from Screen Sharing window-menu item
+    /// (`org.tuna.shell.privacy capture-exclusion`). Since 0.100.
+    pub capture_exclusion: bool,
 }
 
 impl Default for WorkspacePolicy {
@@ -2497,6 +2495,7 @@ impl Default for WorkspacePolicy {
             only_on_primary: true,
             edge_tiling: true,
             corner_tiling: false,
+            capture_exclusion: false,
         }
     }
 }
@@ -3476,6 +3475,22 @@ pub fn decode_frame(bytes: &[u8]) -> Result<Message, DecodeError> {
     Ok(msg)
 }
 
+/// A window's rectangle as sent to the shell: each side 1 to
+/// [`MAX_CLOSE_DIALOG_SIDE`], its far corner within `i32`.
+fn check_window_rect(x: i32, y: i32, width: i32, height: i32) -> Result<(), DecodeError> {
+    let side = 1..=MAX_CLOSE_DIALOG_SIDE;
+    if side.contains(&width)
+        && side.contains(&height)
+        && x.checked_add(width).is_some()
+        && y.checked_add(height).is_some()
+    {
+        return Ok(());
+    }
+    Err(DecodeError::Malformed(
+        postcard::Error::DeserializeBadEncoding,
+    ))
+}
+
 /// Reject messages carrying titles over [`MAX_TITLE_LEN`] bytes.
 fn validate_titles(msg: &Message) -> Result<(), DecodeError> {
     fn check_len(len: usize) -> Result<(), DecodeError> {
@@ -3570,6 +3585,10 @@ fn validate_titles(msg: &Message) -> Result<(), DecodeError> {
                 postcard::Error::DeserializeBadEncoding,
             ));
         }
+        Message::Command {
+            kind: CommandKind::Feature { name, body },
+            ..
+        } => features::check_frame(name, body)?,
         Message::Command {
             kind: CommandKind::SetClipboardHistoryClients { allowed, denied },
             ..
@@ -3671,13 +3690,45 @@ fn validate_titles(msg: &Message) -> Result<(), DecodeError> {
                 postcard::Error::DeserializeBadEncoding,
             ));
         }
+        Message::AuthEvent {
+            event:
+                AuthEvent::Passkey {
+                    key_connected,
+                    init_instruction,
+                    pin_prompt,
+                    touch_instruction,
+                    ..
+                },
+            ..
+        } if !passkey_valid(
+            *key_connected,
+            init_instruction,
+            pin_prompt,
+            touch_instruction,
+        ) =>
+        {
+            return Err(DecodeError::Malformed(
+                postcard::Error::DeserializeBadEncoding,
+            ));
+        }
+        Message::AuthEvent {
+            event: AuthEvent::SssdSmartcard { certificates },
+            ..
+        } if !sssd_smartcard_valid(certificates) => {
+            return Err(DecodeError::Malformed(
+                postcard::Error::DeserializeBadEncoding,
+            ));
+        }
         Message::AuthEvent { event, .. } => {
             let text = match event {
+                AuthEvent::Passkey { pin_prompt, .. } => pin_prompt.as_str(),
                 AuthEvent::WebLogin { message, .. } => message.as_str(),
                 AuthEvent::ChoiceQuery { prompt, .. } => prompt.as_str(),
                 AuthEvent::Info { text } | AuthEvent::Problem { text } => text.as_str(),
                 AuthEvent::Query { question, .. } => question.as_str(),
-                AuthEvent::FingerprintScan { .. } | AuthEvent::Unavailable => "",
+                AuthEvent::FingerprintScan { .. }
+                | AuthEvent::Unavailable
+                | AuthEvent::SssdSmartcard { .. } => "",
             };
             if text.len() > MAX_AUTH_TEXT_LEN {
                 return Err(DecodeError::TitleTooLong {
@@ -3755,6 +3806,13 @@ fn validate_titles(msg: &Message) -> Result<(), DecodeError> {
         }
         Message::DockOverlap { output, .. } | Message::DockPressure { output } => {
             check_title(output)?
+        }
+        Message::StripLayout { layout } => {
+            if layout.as_ref().is_some_and(|layout| !layout.is_valid()) {
+                return Err(DecodeError::Malformed(
+                    postcard::Error::DeserializeBadEncoding,
+                ));
+            }
         }
         Message::ClipboardHistory { current, items } => {
             if items.len() > MAX_CLIP_ITEMS {
@@ -3847,17 +3905,14 @@ fn validate_titles(msg: &Message) -> Result<(), DecodeError> {
             for text in [app_id, connector].into_iter().flatten() {
                 check_title(text)?;
             }
-            if !(1..=MAX_CLOSE_DIALOG_SIDE).contains(width)
-                || !(1..=MAX_CLOSE_DIALOG_SIDE).contains(height)
-                || x.checked_add(*width).is_none()
-                || y.checked_add(*height).is_none()
-            {
-                return Err(DecodeError::Malformed(
-                    postcard::Error::DeserializeBadEncoding,
-                ));
-            }
+            check_window_rect(*x, *y, *width, *height)?;
         }
         Message::HideCloseDialog { .. } | Message::LockScreenShown { .. } => {}
+        Message::BackgroundMenu { connector, .. } => {
+            if let Some(connector) = connector {
+                check_title(connector)?;
+            }
+        }
         Message::RemoteAccess { handles } => {
             if handles.len() > MAX_REMOTE_ACCESS_HANDLES {
                 return Err(DecodeError::CollectionTooLong {
@@ -3899,6 +3954,38 @@ fn validate_titles(msg: &Message) -> Result<(), DecodeError> {
             }
         }
         Message::InputSourceChanged { .. } => {}
+        Message::WindowSandboxes { windows } => {
+            if windows.len() > MAX_SANDBOXED_WINDOWS {
+                return Err(DecodeError::CollectionTooLong {
+                    len: windows.len(),
+                    max: MAX_SANDBOXED_WINDOWS,
+                });
+            }
+            for (_, app_id) in windows {
+                check_title(app_id)?;
+            }
+        }
+        Message::ResizePopup { popup: Some(popup) } => {
+            if let Some(connector) = &popup.connector {
+                check_title(connector)?;
+            }
+            check_window_rect(popup.x, popup.y, popup.width, popup.height)?;
+            if popup.columns < 0 || popup.rows < 0 {
+                return Err(DecodeError::Malformed(
+                    postcard::Error::DeserializeBadEncoding,
+                ));
+            }
+        }
+        Message::ResizePopup { popup: None } => {}
+        Message::StripMinimap { map } => {
+            if map.as_ref().is_some_and(|map| !map.is_valid()) {
+                return Err(DecodeError::Malformed(
+                    postcard::Error::DeserializeBadEncoding,
+                ));
+            }
+        }
+        Message::Features { names } => features::check_names(names)?,
+        Message::Feature { name, body } => features::check_frame(name, body)?,
     }
     Ok(())
 }
@@ -4056,6 +4143,7 @@ mod tests {
                             only_on_primary: !enabled,
                             edge_tiling: enabled,
                             corner_tiling: !enabled,
+                            capture_exclusion: enabled,
                         },
                         ..Default::default()
                     })),
@@ -4063,6 +4151,7 @@ mod tests {
             }
         }
         assert!(!WorkspacePolicy::default().corner_tiling);
+        assert!(!WorkspacePolicy::default().capture_exclusion);
     }
 
     #[test]
@@ -4198,14 +4287,6 @@ mod tests {
         let shown = format!("{kind:?}");
         assert!(!shown.contains("hunter2"), "{shown}");
         assert!(shown.contains("redacted"));
-    }
-
-    #[test]
-    fn current_version_is_0_97() {
-        assert_eq!(CURRENT_VERSION, ProtocolVersion::new(0, 97));
-        // A 0.96 shell still negotiates; a newer minor does not.
-        assert!(ProtocolVersion::new(0, 96).is_compatible_with(&CURRENT_VERSION));
-        assert!(!ProtocolVersion::new(0, 98).is_compatible_with(&CURRENT_VERSION));
     }
 
     #[test]
@@ -4881,36 +4962,9 @@ mod tests {
     fn version_compat_same_major_minor_not_newer() {
         let ours = ProtocolVersion::CURRENT;
         assert!(ours.is_compatible_with(&ours));
-        assert!(ProtocolVersion::new(0, 0).is_compatible_with(&ours));
-        assert!(ProtocolVersion::new(0, 1).is_compatible_with(&ours));
-        assert!(ProtocolVersion::new(0, 2).is_compatible_with(&ours));
-        assert!(ProtocolVersion::new(0, 3).is_compatible_with(&ours));
-        assert!(ProtocolVersion::new(0, 4).is_compatible_with(&ours));
-        assert!(ProtocolVersion::new(0, 5).is_compatible_with(&ours));
-        assert!(ProtocolVersion::new(0, 6).is_compatible_with(&ours));
-        assert!(ProtocolVersion::new(0, 7).is_compatible_with(&ours));
-        assert!(ProtocolVersion::new(0, 8).is_compatible_with(&ours));
-        assert!(ProtocolVersion::new(0, 9).is_compatible_with(&ours));
-        assert!(ProtocolVersion::new(0, 10).is_compatible_with(&ours));
-        assert!(ProtocolVersion::new(0, 11).is_compatible_with(&ours));
-        assert!(ProtocolVersion::new(0, 12).is_compatible_with(&ours));
-        assert!(ProtocolVersion::new(0, 13).is_compatible_with(&ours));
-        assert!(ProtocolVersion::new(0, 14).is_compatible_with(&ours));
-        assert!(ProtocolVersion::new(0, 15).is_compatible_with(&ours));
-        assert!(ProtocolVersion::new(0, 16).is_compatible_with(&ours));
-        assert!(ProtocolVersion::new(0, 17).is_compatible_with(&ours));
-        assert!(ProtocolVersion::new(0, 18).is_compatible_with(&ours));
-        assert!(ProtocolVersion::new(0, 19).is_compatible_with(&ours));
-        assert!(ProtocolVersion::new(0, 20).is_compatible_with(&ours));
-        assert!(ProtocolVersion::new(0, 21).is_compatible_with(&ours));
-        assert!(ProtocolVersion::new(0, 22).is_compatible_with(&ours));
-        assert!(ProtocolVersion::new(0, 23).is_compatible_with(&ours));
-        assert!(ProtocolVersion::new(0, 24).is_compatible_with(&ours));
-        assert!(ProtocolVersion::new(0, 25).is_compatible_with(&ours));
-        assert!(ProtocolVersion::new(0, 26).is_compatible_with(&ours));
-        assert!(ProtocolVersion::new(0, 27).is_compatible_with(&ours));
-        assert!(ProtocolVersion::new(0, 28).is_compatible_with(&ours));
-        assert!(ProtocolVersion::new(0, 29).is_compatible_with(&ours));
+        for minor in 0..=ours.minor {
+            assert!(ProtocolVersion::new(0, minor).is_compatible_with(&ours));
+        }
         assert!(!ProtocolVersion::new(ours.major, ours.minor + 1).is_compatible_with(&ours));
         assert!(!ProtocolVersion::new(1, 4).is_compatible_with(&ours));
         assert!(!ProtocolVersion::new(1, 0).is_compatible_with(&ours));
@@ -5575,6 +5629,10 @@ mod auth_conversation_wire_tests {
         assert_eq!(index(AuthService::Smartcard), 2);
         // 0.92 appends web login.
         assert_eq!(index(AuthService::WebLogin), 3);
+        // 0.98 appends the passkey.
+        assert_eq!(index(AuthService::Passkey), 4);
+        // 0.103 appends SSSD's smart card.
+        assert_eq!(index(AuthService::SssdSmartcard), 5);
     }
 
     #[test]
@@ -5799,6 +5857,144 @@ mod auth_conversation_wire_tests {
             Some(&label[1..]),
         );
         assert_eq!(decode_frame(&encode_frame(&fits)).unwrap(), fits);
+    }
+
+    fn passkey(key_connected: bool, texts: [&str; 3]) -> Message {
+        let [init_instruction, pin_prompt, touch_instruction] = texts.map(str::to_owned);
+        Message::AuthEvent {
+            request: 9,
+            service: AuthService::Passkey,
+            event: AuthEvent::Passkey {
+                sequence: 2,
+                key_connected,
+                init_instruction,
+                pin_prompt,
+                pin_attempts: 3,
+                touch_instruction,
+            },
+        }
+    }
+
+    #[test]
+    fn passkeys_are_appended_and_round_trip() {
+        let index = |message: &Message| {
+            let Message::AuthEvent { event, .. } = message else {
+                unreachable!()
+            };
+            let mut buffer = [0_u8; 256];
+            postcard::to_slice(event, &mut buffer).unwrap()[0]
+        };
+        // 0.98 sits after 0.92's web login.
+        let web = web_login(None, "", "http://a", None);
+        for connected in [false, true] {
+            let message = passkey(connected, ["Insert it", "PIN", "Touch it"]);
+            assert_eq!(index(&message), index(&web) + 1);
+            assert_eq!(decode_frame(&encode_frame(&message)).unwrap(), message);
+        }
+    }
+
+    #[test]
+    fn passkeys_out_of_bounds_are_refused_on_decode() {
+        let text = "x".repeat(MAX_AUTH_TEXT_LEN + 1);
+        for (what, message) in [
+            ("instruction", passkey(false, [&text, "PIN", "t"])),
+            ("prompt", passkey(true, ["i", &text, "t"])),
+            ("touch", passkey(true, ["i", "PIN", &text])),
+            // Whatever the prompt would show first must be there.
+            ("no instruction", passkey(false, ["", "PIN", "t"])),
+            ("no prompt", passkey(true, ["i", "", "t"])),
+        ] {
+            assert!(decode_frame(&encode_frame(&message)).is_err(), "{what}");
+        }
+        for fits in [
+            passkey(true, [&text[1..]; 3]),
+            passkey(false, ["i", "", ""]),
+            passkey(true, ["", "PIN", ""]),
+        ] {
+            assert_eq!(decode_frame(&encode_frame(&fits)).unwrap(), fits);
+        }
+    }
+
+    fn certificate(sequence: u32, texts: [&str; 3], uses_keypad: bool) -> SmartcardCertificate {
+        let [title, subtitle, pin_prompt] = texts.map(str::to_owned);
+        SmartcardCertificate {
+            sequence,
+            title,
+            subtitle: Some(subtitle).filter(|text| !text.is_empty()),
+            pin_prompt,
+            uses_keypad,
+        }
+    }
+
+    fn sssd_smartcard(certificates: Vec<SmartcardCertificate>) -> Message {
+        Message::AuthEvent {
+            request: 9,
+            service: AuthService::SssdSmartcard,
+            event: AuthEvent::SssdSmartcard { certificates },
+        }
+    }
+
+    #[test]
+    fn sssd_smartcards_are_appended_round_trip_and_never_debug_their_texts() {
+        let index = |message: &Message| {
+            let Message::AuthEvent { event, .. } = message else {
+                unreachable!()
+            };
+            let mut buffer = [0_u8; 256];
+            postcard::to_slice(event, &mut buffer).unwrap()[0]
+        };
+        // 0.103 sits after 0.98's passkey.
+        let key = passkey(true, ["i", "PIN", "t"]);
+        for certificates in [
+            vec![],
+            vec![certificate(2, ["Ada", "", "PIN"], false)],
+            vec![
+                certificate(2, ["Ada", "Login", "PIN"], false),
+                certificate(3, ["Ada", "Signing", "Use the keypad"], true),
+            ],
+        ] {
+            let message = sssd_smartcard(certificates);
+            assert_eq!(index(&message), index(&key) + 1);
+            assert_eq!(decode_frame(&encode_frame(&message)).unwrap(), message);
+            let debug = format!("{message:?}");
+            assert!(!debug.contains("Ada") && !debug.contains("Signing"));
+        }
+    }
+
+    #[test]
+    fn sssd_smartcards_out_of_bounds_are_refused_on_decode() {
+        let text = "x".repeat(MAX_AUTH_TEXT_LEN + 1);
+        let label = "x".repeat(MAX_AUTH_CHOICE_LEN + 1);
+        let many = |count: usize| {
+            (0..count)
+                .map(|i| certificate(i as u32, ["Ada", "", "PIN"], false))
+                .collect()
+        };
+        let one = |texts| vec![certificate(1, texts, false)];
+        for (what, certificates) in [
+            ("too many", many(MAX_AUTH_CHOICES + 1)),
+            ("title", one([&label, "", "PIN"])),
+            ("subtitle", one(["Ada", &label, "PIN"])),
+            ("prompt", one(["Ada", "", &text])),
+            ("no prompt", one(["Ada", "", ""])),
+            (
+                "sequence twice",
+                vec![
+                    certificate(1, ["Ada", "", "PIN"], false),
+                    certificate(1, ["Bob", "", "PIN"], false),
+                ],
+            ),
+        ] {
+            let message = sssd_smartcard(certificates);
+            assert!(decode_frame(&encode_frame(&message)).is_err(), "{what}");
+        }
+        for certificates in [
+            many(MAX_AUTH_CHOICES),
+            one([&label[1..], &label[1..], &text[1..]]),
+        ] {
+            let fits = sssd_smartcard(certificates);
+            assert_eq!(decode_frame(&encode_frame(&fits)).unwrap(), fits);
+        }
     }
 
     #[test]
@@ -6648,6 +6844,53 @@ mod input_panel_wire_tests {
 }
 
 #[cfg(test)]
+mod resize_popup_wire_tests {
+    use super::*;
+
+    fn popup() -> ResizePopup {
+        ResizePopup {
+            connector: Some("DP-1".into()),
+            x: -40,
+            y: 80,
+            width: 800,
+            height: 480,
+            columns: 80,
+            rows: 24,
+        }
+    }
+
+    #[test]
+    fn resize_popup_follows_window_sandboxes_and_bounds_the_window() {
+        let tag = |message: &Message| {
+            let mut buffer = [0_u8; 64];
+            postcard::to_slice(message, &mut buffer).unwrap()[0]
+        };
+        // 0.104 appends after 0.102's WindowSandboxes.
+        let sandboxes = tag(&Message::WindowSandboxes {
+            windows: Vec::new(),
+        });
+        for popup in [Some(popup()), None] {
+            let message = Message::ResizePopup { popup };
+            assert_eq!(tag(&message), sandboxes + 1);
+            assert_eq!(decode_frame(&encode_frame(&message)).unwrap(), message);
+        }
+        let mut bad = vec![popup(); 5];
+        bad[0].width = 0;
+        bad[1].height = MAX_CLOSE_DIALOG_SIDE + 1;
+        bad[2].x = i32::MAX;
+        bad[3].rows = -1;
+        bad[4].connector = Some("x".repeat(MAX_TITLE_LEN + 1));
+        for popup in bad {
+            let message = Message::ResizePopup { popup: Some(popup) };
+            assert!(
+                decode_frame(&encode_frame(&message)).is_err(),
+                "{message:?}"
+            );
+        }
+    }
+}
+
+#[cfg(test)]
 mod monitor_switch_wire_tests {
     use super::*;
 
@@ -7047,6 +7290,10 @@ mod blur_effects_wire_tests {
         assert_eq!(BlurPart::of_namespace(OSD_NAMESPACE), BlurPart::Popup);
         assert_eq!(BlurPart::of_namespace(OSK_NAMESPACE), BlurPart::Popup);
         assert_eq!(
+            BlurPart::of_namespace(RESIZE_POPUP_NAMESPACE),
+            BlurPart::Popup
+        );
+        assert_eq!(
             BlurPart::of_namespace(IBUS_CANDIDATES_NAMESPACE),
             BlurPart::Popup
         );
@@ -7100,11 +7347,13 @@ mod mosaic_float_wire_tests {
     use super::*;
 
     #[test]
-    fn window_menu_ends_with_the_0_89_mosaic_fields_and_round_trips() {
-        for (mosaic_floated, mosaic_can_toggle, tail) in [
-            (None, false, &[0, 0][..]),
-            (Some(false), true, &[1, 0, 1]),
-            (Some(true), false, &[1, 1, 0]),
+    fn window_menu_ends_with_the_mosaic_capture_and_strip_fields_and_round_trips() {
+        for (mosaic_floated, mosaic_can_toggle, capture_excluded, strip_floated, tail) in [
+            (None, false, None, None, &[0, 0, 0, 0][..]),
+            (Some(false), true, Some(false), None, &[1, 0, 1, 1, 0, 0]),
+            (Some(true), false, Some(true), None, &[1, 1, 0, 1, 1, 0]),
+            (None, false, None, Some(false), &[0, 0, 0, 1, 0]),
+            (None, false, Some(false), Some(true), &[0, 0, 1, 0, 1, 1]),
         ] {
             let message = Message::WindowMenu {
                 window: 300,
@@ -7117,10 +7366,12 @@ mod mosaic_float_wire_tests {
                 workspace_right: true,
                 mosaic_floated,
                 mosaic_can_toggle,
+                capture_excluded,
+                strip_floated,
             };
             let frame = encode_frame(&message);
             // After the variant tag: the varint window id, the zigzag
-            // position and the older flags, then what 0.89 appended.
+            // position and the older flags, then what 0.89, 0.100 and 0.101 appended.
             assert_eq!(&frame[5..15], &[0xac, 0x02, 2, 1, 1, 0, 1, 0, 1, tail[0]]);
             assert_eq!(&frame[14..], tail);
             assert_eq!(decode_frame(&frame).unwrap(), message);
@@ -7135,6 +7386,10 @@ mod mosaic_float_wire_tests {
         };
         let quarter = tag(WindowAction::ToggleTiledBottomRight)[0];
         assert_eq!(tag(WindowAction::ToggleMosaicFloat), [quarter + 1]);
+        // 0.100 follows it (#1725).
+        assert_eq!(tag(WindowAction::ToggleCaptureExclusion), [quarter + 2]);
+        // 0.101 follows that (#1668).
+        assert_eq!(tag(WindowAction::ToggleStripFloat), [quarter + 3]);
         let command = Message::Command {
             id: 1,
             kind: CommandKind::WindowAction {
@@ -7143,6 +7398,86 @@ mod mosaic_float_wire_tests {
             },
         };
         assert_eq!(decode_frame(&encode_frame(&command)).unwrap(), command);
+    }
+}
+
+#[cfg(test)]
+mod strip_wire_tests {
+    use super::*;
+
+    fn layout(columns: Vec<StripColumn>, focused_column: Option<u32>) -> Message {
+        Message::StripLayout {
+            layout: Some(StripLayout {
+                workspace: 1,
+                columns,
+                focused_column,
+            }),
+        }
+    }
+
+    fn column(windows: Vec<WindowId>) -> StripColumn {
+        StripColumn {
+            windows,
+            width: 616,
+        }
+    }
+
+    #[test]
+    fn strip_actions_and_layout_are_appended_and_round_trip() {
+        let command = |action| Message::Command {
+            id: 1,
+            kind: CommandKind::StripAction { action },
+        };
+        // Body: the message tag, the id, then the command's tag.
+        let last = encode_frame(&Message::Command {
+            id: 1,
+            kind: CommandKind::FocusStripColumn { step: 1 },
+        })[6];
+        for (tag, action) in [
+            StripAction::FocusColumnLeft,
+            StripAction::FocusColumnRight,
+            StripAction::MoveColumnLeft,
+            StripAction::MoveColumnRight,
+            StripAction::SetColumnWidth { width: 800 },
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let frame = encode_frame(&command(action));
+            assert_eq!(frame[6..8], [last + 1, tag as u8]);
+            assert_eq!(decode_frame(&frame).unwrap(), command(action));
+        }
+
+        // StripLayout directly follows 0.96's InputSourceChanged.
+        let last = encode_frame(&Message::InputSourceChanged { index: 0 })[4];
+        for message in [
+            Message::StripLayout { layout: None },
+            layout(Vec::new(), None),
+            layout(vec![column(vec![3, 9]), column(vec![4])], Some(1)),
+        ] {
+            let frame = encode_frame(&message);
+            assert_eq!(frame[4], last + 1);
+            assert_eq!(decode_frame(&frame).unwrap(), message);
+        }
+    }
+
+    #[test]
+    fn strip_layouts_out_of_bounds_are_refused_on_decode() {
+        let most = layout(vec![column(vec![1; MAX_STRIP_WINDOWS])], Some(0));
+        assert_eq!(decode_frame(&encode_frame(&most)).unwrap(), most);
+        for (what, message) in [
+            (
+                "windows",
+                layout(
+                    vec![column(vec![1; MAX_STRIP_WINDOWS]), column(vec![2])],
+                    None,
+                ),
+            ),
+            ("empty column", layout(vec![column(Vec::new())], None)),
+            ("focus", layout(vec![column(vec![1])], Some(1))),
+        ] {
+            assert!(decode_frame(&encode_frame(&message)).is_err(), "{what}");
+        }
     }
 }
 
@@ -7195,6 +7530,181 @@ mod strip_view_wire_tests {
         ] {
             let frame = encode_frame(&Message::StripView { view: Some(view) });
             assert!(decode_frame(&frame).is_err(), "{view:?}");
+        }
+    }
+}
+
+#[cfg(test)]
+mod window_sandboxes_wire_tests {
+    use super::*;
+
+    #[test]
+    fn window_sandboxes_follow_strip_layout_and_round_trip() {
+        let previous = encode_frame(&Message::StripLayout { layout: None })[4];
+        for windows in [Vec::new(), vec![(7, "com.rioterm.Rio".to_owned())]] {
+            let message = Message::WindowSandboxes { windows };
+            let frame = encode_frame(&message);
+            assert_eq!(frame[4], previous + 1);
+            assert_eq!(decode_frame(&frame).unwrap(), message);
+        }
+    }
+
+    #[test]
+    fn oversized_window_sandboxes_are_rejected() {
+        for windows in [
+            vec![(1, "a".to_owned()); MAX_SANDBOXED_WINDOWS + 1],
+            vec![(1, "a".repeat(MAX_TITLE_LEN + 1))],
+        ] {
+            let frame = encode_frame(&Message::WindowSandboxes { windows });
+            assert!(decode_frame(&frame).is_err());
+        }
+    }
+}
+
+#[cfg(test)]
+mod background_menu_wire_tests {
+    use super::*;
+
+    #[test]
+    fn background_menu_follows_resize_popup_and_roundtrips() {
+        let tag = |bytes: &[u8]| bytes[0];
+        let mut buffer = [0_u8; 256];
+        let previous = Message::ResizePopup { popup: None };
+        let previous = tag(postcard::to_slice(&previous, &mut buffer).unwrap());
+        let menu = Message::BackgroundMenu {
+            connector: Some("DP-1".into()),
+            x: 640,
+            y: 360,
+        };
+        assert_eq!(
+            tag(postcard::to_slice(&menu, &mut buffer).unwrap()),
+            previous + 1
+        );
+        for message in [
+            menu,
+            Message::BackgroundMenu {
+                connector: None,
+                x: 0,
+                y: 0,
+            },
+        ] {
+            assert_eq!(decode_frame(&encode_frame(&message)).unwrap(), message);
+        }
+    }
+
+    #[test]
+    fn background_menu_connector_is_bounded() {
+        let long = Message::BackgroundMenu {
+            connector: Some("a".repeat(MAX_TITLE_LEN + 1)),
+            x: 0,
+            y: 0,
+        };
+        assert!(matches!(
+            decode_frame(&encode_frame(&long)),
+            Err(DecodeError::TitleTooLong { .. })
+        ));
+    }
+}
+
+#[cfg(test)]
+mod strip_minimap_wire_tests {
+    use super::*;
+
+    fn column(start: u32, end: u32, windows: &[WindowId]) -> StripMinimapColumn {
+        StripMinimapColumn {
+            start,
+            end,
+            windows: windows.to_vec(),
+        }
+    }
+
+    /// Two columns, the second shared and selected.
+    fn map() -> StripMinimap {
+        StripMinimap {
+            view: StripView {
+                columns: 2,
+                focused: Some(1),
+                start: 100,
+                end: STRIP_VIEW_SCALE,
+            },
+            columns: vec![column(8, 500, &[7]), column(508, 992, &[9, 4])],
+        }
+    }
+
+    #[test]
+    fn strip_minimap_follows_background_menu_and_round_trips() {
+        let previous = encode_frame(&Message::BackgroundMenu {
+            connector: None,
+            x: 0,
+            y: 0,
+        })[4];
+        for (map, body) in [
+            (
+                Some(map()),
+                &[
+                    1, 2, 1, 1, 100, 0xe8, 0x07, 2, 8, 0xf4, 0x03, 1, 7, 0xfc, 0x03, 0xe0, 0x07, 2,
+                    9, 4,
+                ][..],
+            ),
+            (None, &[0]),
+        ] {
+            let message = Message::StripMinimap { map };
+            let frame = encode_frame(&message);
+            assert_eq!(frame[4], previous + 1);
+            assert_eq!(&frame[5..], body);
+            assert_eq!(decode_frame(&frame).unwrap(), message);
+        }
+    }
+
+    #[test]
+    fn strip_minimap_at_its_bounds_round_trips() {
+        let windows = vec![WindowId::MAX; MAX_STRIP_MINIMAP_WINDOWS];
+        let count = MAX_STRIP_MINIMAP_COLUMNS as u32;
+        let map = StripMinimap {
+            view: StripView {
+                columns: count,
+                ..map().view
+            },
+            columns: (0..count).map(|i| column(i, i + 1, &windows)).collect(),
+        };
+        let message = Message::StripMinimap { map: Some(map) };
+        assert_eq!(decode_frame(&encode_frame(&message)).unwrap(), message);
+    }
+
+    #[test]
+    fn malformed_strip_minimaps_are_rejected() {
+        let with = |edit: fn(&mut StripMinimap)| {
+            let mut map = map();
+            edit(&mut map);
+            map
+        };
+        for (what, map) in [
+            ("an invalid view", with(|m| m.view.focused = Some(2))),
+            ("a column missing", with(|m| m.view.columns = 3)),
+            ("a column too many", with(|m| m.view.columns = 1)),
+            ("columns that overlap", with(|m| m.columns[1].start = 499)),
+            ("columns out of order", with(|m| m.columns.reverse())),
+            ("a column of no width", with(|m| m.columns[0].end = 8)),
+            (
+                "a column past the strip",
+                with(|m| m.columns[1].end = STRIP_VIEW_SCALE + 1),
+            ),
+            ("an empty column", with(|m| m.columns[0].windows.clear())),
+            (
+                "too many windows",
+                with(|m| m.columns[0].windows = vec![1; MAX_STRIP_MINIMAP_WINDOWS + 1]),
+            ),
+            (
+                "too many columns",
+                with(|m| {
+                    let count = MAX_STRIP_MINIMAP_COLUMNS as u32 + 1;
+                    m.view.columns = count;
+                    m.columns = (0..count).map(|i| column(i, i + 1, &[1])).collect();
+                }),
+            ),
+        ] {
+            let frame = encode_frame(&Message::StripMinimap { map: Some(map) });
+            assert!(decode_frame(&frame).is_err(), "{what}");
         }
     }
 }

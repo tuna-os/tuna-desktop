@@ -17,8 +17,8 @@ use crate::decoration::{Anchor, Badge, Tone};
 use crate::limits::{self, *};
 use crate::manifest::Manifest;
 use crate::protocol::{
-    decode_request, DecodeError, Event, IndicatorArea, MenuItem, MenuItemKind, NotifyAction,
-    PanelPlacement, Request, SearchResult, FEATURES,
+    decode_request, DecodeError, Event, IconTone, IndicatorArea, MenuItem, MenuItemKind,
+    NotifyAction, PanelPlacement, Request, SearchResult, FEATURES,
 };
 use crate::system_status::{Readings, Subscriptions, Topic};
 use crate::API_VERSION;
@@ -31,6 +31,7 @@ pub enum Contribution {
         label: String,
         tooltip: String,
         area: IndicatorArea,
+        tone: IconTone,
     },
     PanelMenu {
         icon: String,
@@ -39,6 +40,7 @@ pub enum Contribution {
         items: Vec<MenuItem>,
         /// Where it goes; `None` is with the other extension items.
         placement: Option<PanelPlacement>,
+        tone: IconTone,
     },
     Toggle {
         title: String,
@@ -47,6 +49,7 @@ pub enum Contribution {
         active: bool,
         menu_title: String,
         items: Vec<MenuItem>,
+        tone: IconTone,
     },
     /// A tone and badge on a shell-owned control. Which extension's
     /// decoration is drawn is the shell's call ([`crate::decoration::resolve`]).
@@ -213,8 +216,10 @@ struct Search {
 
 /// The words of `query` after `prefix`, when it starts with it and says
 /// anything more. A query past [`MAX_TEXT`] is not a search for a name
-/// and yields nothing.
-fn search_terms(prefix: &str, query: &str) -> Option<Vec<String>> {
+/// and yields nothing. This is the one matcher: [`Session::search`] decides
+/// with it what an extension is sent, and a shell with a stand-alone broker
+/// which extensions a query is sent to at all.
+pub fn search_terms(prefix: &str, query: &str) -> Option<Vec<String>> {
     let head = query.get(..prefix.len())?;
     if !head.eq_ignore_ascii_case(prefix) || query.len() > MAX_TEXT {
         return None;
@@ -413,6 +418,7 @@ impl Session {
                 label,
                 tooltip,
                 area,
+                tone,
             } => self.upsert(
                 kind,
                 key,
@@ -421,6 +427,7 @@ impl Session {
                     label,
                     tooltip,
                     area,
+                    tone,
                 },
             ),
             Request::SetPanelMenu {
@@ -430,6 +437,7 @@ impl Session {
                 tooltip,
                 items,
                 placement,
+                tone,
             } => self.upsert(
                 kind,
                 key,
@@ -439,6 +447,7 @@ impl Session {
                     tooltip,
                     items,
                     placement,
+                    tone,
                 },
             ),
             Request::SetToggle {
@@ -449,6 +458,7 @@ impl Session {
                 active,
                 menu_title,
                 items,
+                tone,
             } => self.upsert(
                 kind,
                 key,
@@ -459,6 +469,7 @@ impl Session {
                     active,
                     menu_title,
                     items,
+                    tone,
                 },
             ),
             Request::SetDecoration {
@@ -904,6 +915,7 @@ mod parity_tests {
                     ..MenuItem::action(id, id)
                 })
                 .collect(),
+            tone: Default::default(),
         };
         assert!(c.has_item("slider") && c.has_item("row"));
         assert!(!c.has_item("sub") && !c.has_item("gauge"));

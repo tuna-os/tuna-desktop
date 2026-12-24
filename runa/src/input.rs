@@ -30,6 +30,8 @@ use crate::session::Session;
 
 /// The layout viewer that "Show Keyboard Layout" opens.
 const VIEWER: &str = "org.gnome.Tecla.desktop";
+/// `zwp_text_input_v3`'s purpose of a password field.
+const PASSWORD: u32 = 8;
 /// How long after the switcher has the keyboard its modifiers are known.
 const MODIFIERS_KNOWN: Duration = Duration::from_millis(30);
 
@@ -169,6 +171,12 @@ pub struct Input {
     no_modifier: Timer,
     known: Timer,
     locked: Cell<bool>,
+    /// The text field with the keyboard asks for a password, whoever's it is.
+    password: Cell<bool>,
+    /// A password is asked for, so there are no input methods.
+    private: Cell<bool>,
+    /// The sources with the input methods among them, while there are none.
+    aside: RefCell<Option<Manager>>,
     presence: RefCell<Presence>,
     enabled: Cell<bool>,
     touch: Cell<bool>,
@@ -215,6 +223,9 @@ impl Input {
                 no_modifier: Timer::default(),
                 known: Timer::default(),
                 locked: Cell::default(),
+                password: Cell::default(),
+                private: Cell::default(),
+                aside: RefCell::default(),
                 presence: RefCell::new(presence),
                 enabled: Cell::default(),
                 touch: Cell::default(),
@@ -281,8 +292,18 @@ impl Input {
             .into_iter()
             .map(|(kind, id)| Source { kind, id })
             .collect();
-        let list = policy::source_list(s, "sources");
-        let activation = self.manager.borrow_mut().update(&list, &saved);
+        let mut list = policy::source_list(s, "sources");
+        let swapped = self.set_aside(&list);
+        if self.aside.borrow().is_some() {
+            list.retain(|(kind, _)| kind != "ibus");
+        }
+        let activation = {
+            let mut manager = self.manager.borrow_mut();
+            // The one from before is in use again, which is news to the others.
+            let again = manager.current().filter(|_| swapped);
+            let changed = manager.update(&list, &saved);
+            changed.or_else(|| again.map(|index| manager.activate(index, false)))
+        };
         let Some(activation) = activation else {
             return false;
         };
@@ -291,8 +312,51 @@ impl Input {
         true
     }
 
+    /// While a password is asked for only the keyboard layouts are left, as with GNOME's
+    /// `_ibusSetContentType`: an input method would keep and show what is typed. Afterwards
+    /// everything is as it was. True when that changed.
+    fn set_aside(&self, list: &[(String, String)]) -> bool {
+        let wanted = self.private.get() && !policy::ibus_ids(list).is_empty();
+        let mut aside = self.aside.borrow_mut();
+        match (wanted, aside.is_some()) {
+            (true, false) => {
+                let mut manager = self.manager.borrow_mut();
+                let before = std::mem::take(&mut *manager);
+                *manager = without_methods(&before, list);
+                *aside = Some(before);
+                if let Some(ibus) = &self.ibus {
+                    ibus.set_engine(policy::XKB_ENGINE);
+                    ibus.hide();
+                }
+            }
+            (false, true) => {
+                self.manager.replace(aside.take().unwrap_or_default());
+            }
+            _ => return false,
+        }
+        true
+    }
+
+    /// Whether a password is asked for.
+    fn ask_privately(&self, session: &Session) {
+        let prompt = session.prompt.as_ref();
+        let asks = prompt.is_some_and(|p| p.fields.iter().any(|f| f.kind.is_secret()));
+        let private = session.locked || asks || self.password.get();
+        if self.private.replace(private) != private {
+            self.follow_sources();
+        }
+    }
+
     fn engines_changed(&self, engines: Option<policy::Engines>) {
         let ready = engines.is_some();
+        if let Some(manager) = &mut *self.aside.borrow_mut() {
+            manager.set_engines(engines);
+            // A daemon that came back has its own engine set.
+            if let Some(ibus) = self.ibus.as_ref().filter(|_| ready) {
+                ibus.set_engine(policy::XKB_ENGINE);
+            }
+            return;
+        }
         self.manager.borrow_mut().set_engines(engines);
         // A daemon that came back has its own engine set, also when that changes no source.
         if !self.follow_sources() && ready {
@@ -325,6 +389,9 @@ impl Input {
 
     /// Remembers which sources were used last.
     fn save(&self) {
+        if self.aside.borrow().is_some() {
+            return;
+        }
         let Some(s) = self.settings.as_ref().filter(|s| has(s, "mru-sources")) else {
             return;
         };
@@ -513,6 +580,8 @@ impl Input {
                 if self.touch.replace(touch_auto) != touch_auto {
                     self.enable();
                 }
+                self.password
+                    .set(focus.is_some_and(|f| f.purpose == PASSWORD));
                 if let Some(field) = focus {
                     let count = self.field.get().2.wrapping_add(1);
                     self.field.set((field.purpose, field.hints, count));
@@ -578,7 +647,8 @@ impl Input {
     }
 
     fn emit(&self, signal: &str, args: Option<glib::Variant>) {
-        self.ibus.iter().for_each(|i| i.emit(signal, args.clone()));
+        let ibus = self.ibus.iter().filter(|_| !self.private.get());
+        ibus.for_each(|i| i.emit(signal, args.clone()));
     }
 
     fn lock(&self, locked: bool) {
@@ -598,6 +668,7 @@ impl Input {
     /// draw.
     pub fn follow(&self, session: &Session, control: Option<&mut ControlClient>) -> InputState {
         self.lock(session.locked);
+        self.ask_privately(session);
         let window = session.windows.iter().find(|w| w.focused);
         let holder = match session.overview {
             true => Some(Holder::Overview),
@@ -637,7 +708,7 @@ impl Input {
             shown: c.shown,
             number: c.number,
         });
-        let candidates = self.ibus.as_ref().filter(|_| !self.locked.get());
+        let candidates = self.ibus.as_ref().filter(|_| !self.private.get());
         InputState {
             sources,
             switcher,
@@ -652,6 +723,15 @@ impl Input {
             },
         }
     }
+}
+
+/// The layouts among the sources, with the one last used in use.
+fn without_methods(before: &Manager, list: &[(String, String)]) -> Manager {
+    let layouts = list.iter().filter(|(kind, _)| kind != "ibus").cloned();
+    let layouts: Vec<_> = layouts.collect();
+    let mut manager = Manager::default();
+    manager.update(&layouts, before.mru());
+    manager
 }
 
 /// Ends something, which it may do at any time: a key held on goes on for the lock screen.
@@ -680,5 +760,27 @@ fn show_layout() {
         if let Err(e) = app.launch(&[], Some(&context)) {
             eprintln!("runa-tuna: the keyboard layout: {e}");
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn ids(sources: &[(&str, &str)]) -> Vec<String> {
+        let own = |(kind, id): &(&str, &str)| (kind.to_string(), id.to_string());
+        let list: Vec<_> = sources.iter().map(own).collect();
+        let mut before = Manager::default();
+        before.update(&list, &[]);
+        let manager = without_methods(&before, &list);
+        assert!(!manager.sources().iter().any(Source::is_ibus));
+        manager.sources().iter().map(|s| s.id.clone()).collect()
+    }
+
+    #[test]
+    fn a_password_leaves_only_the_layouts() {
+        let all = [("xkb", "de"), ("ibus", "libpinyin"), ("xkb", "us")];
+        assert_eq!(ids(&all), ["de", "us"]);
+        assert_eq!(ids(&[("ibus", "libpinyin")]), ["us"]);
     }
 }

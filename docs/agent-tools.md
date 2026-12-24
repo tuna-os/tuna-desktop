@@ -101,13 +101,17 @@ prompt for MCP tools is the second gate.
   `org.tuna.shell.extensions` is not in it: enabling extensions goes
   through `set_extension_enabled` only, and `revoked-capabilities` and
   `disable-user-extensions` (the user's security controls) are not
-  writable at all. Relocatable schemas are refused.
+  writable at all. `org.tuna.shell.screenshot` is not in it either:
+  whether apps may ask for a screen capture is the user's choice.
+  Relocatable schemas are refused.
 - **Lock screen and idle settings** (`org.gnome.desktop.screensaver`,
   `org.gnome.desktop.session`): readable, never writable
   (`allowlist::READ_ONLY_SCHEMAS`). An agent must not be able to turn off
   screen locking; the user changes these in Settings.
 - **Bookkeeping keys** inside allowed schemas (`migrated` flags, lists the
   shell writes for itself, command history): readable, not writable.
+- **`org.tuna.shell.strip scripting`**, which lets programs drive the
+  scrolling layout over D-Bus: readable, not writable; the user turns it on.
 - **Values of the wrong type or out of range**: the value is parsed as a
   GVariant of the key's type and checked with the schema's range, enum or
   flags (`g_settings_schema_key_range_check`); the error lists what is

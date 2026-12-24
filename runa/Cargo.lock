@@ -1522,6 +1522,7 @@ dependencies = [
  "tuna-background",
  "tuna-backlight",
  "tuna-ibus",
+ "tuna-ipp",
  "tuna-magnifier",
  "tuna-osk",
  "tuna-output",
@@ -2652,6 +2653,7 @@ name = "tuna-auth-prompt"
 version = "0.1.0"
 dependencies = [
  "tuna-shell-control",
+ "zeroize",
 ]
 
 [[package]]
@@ -2674,6 +2676,13 @@ name = "tuna-ibus"
 version = "0.1.0"
 dependencies = [
  "gio 0.22.11",
+]
+
+[[package]]
+name = "tuna-ipp"
+version = "0.1.0"
+dependencies = [
+ "libc",
 ]
 
 [[package]]

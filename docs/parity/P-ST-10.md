@@ -22,7 +22,7 @@
 **Evidence:**
 
 Printers: the quick-settings Printers tile and menu list the live CUPS queue over IPP, and a row or Print Settings opens GNOME Settings' printers panel, which manages them;
-with no print server the tile and menu say No Print Service (`crates/shell-gtk/src/printers.rs`, nested proof against a CUPS stub).
+with no print server the tile and menu say No Print Service (`crates/shell-gtk/src/printers.rs`, `crates/ipp`, nested proof against a CUPS stub).
 Mobile broadband and location services run against live service shapes in the nested proof: the Mobile Network menu reads modems through NetworkManager `Udi` and ModemManager `Modem3gpp` (operator, signal, APN) and its tile flips `WwanEnabled`;
 the shell's GeoClue2 agent registers, `InUse` drives the panel indicator, and `AuthorizeApp` answers from the permission store under the Settings-owned switch and `max-accuracy-level` ceiling with first-use consent;
 without ModemManager or GeoClue the tile and indicator hide and grants stay gated (`crates/shell-gtk/src/wwan.rs`, `location.rs`).

@@ -18,6 +18,8 @@ import re
 import shlex
 import time
 
+from vm_native_desktop import LegBudgetExhausted, PointerTargetGone
+
 
 def _require(value, message):
     if not value:
@@ -38,10 +40,9 @@ def _content_strings(tree):
                      for key in ("name", "text"))
 
 
-def _node(desktop, actor, names, roles=None):
-    if isinstance(names, str):
-        names = (names,)
-    nodes = _visible(desktop.tree(actor))
+def _matches(tree, names, roles=None):
+    """Sensitive controls so named, only the focused dialog's when several match."""
+    nodes = _visible(tree)
     matches = [n for n in nodes if n.get("name") in names
                and (roles is None or n.get("role") in roles) and n.get("sensitive", True)]
     if len(matches) > 1:
@@ -51,6 +52,13 @@ def _node(desktop, actor, names, roles=None):
         if dialogs:
             dialog = max(dialogs, key=lambda n: len(n["path"]))
             matches = [n for n in matches if n["path"][:len(dialog["path"])] == dialog["path"]]
+    return matches
+
+
+def _node(desktop, actor, names, roles=None):
+    if isinstance(names, str):
+        names = (names,)
+    matches = _matches(desktop.tree(actor), names, roles)
     _require(len(matches) == 1, "expected one live native control " + repr(names) + "; found " + str(len(matches)))
     return matches[0]
 
@@ -61,13 +69,67 @@ def _click(desktop, actor, *names, roles=None):
     return node
 
 
+def _buttons_seen(tree):
+    if tree is None:
+        return "no tree was read"
+    return "buttons on screen: " + (", ".join(
+        f"{n['role']} {(n.get('name') or '')[:40]!r}" + ("" if n.get("sensitive", True) else " (insensitive)")
+        for n in _visible(tree) if n.get("role") in ("push button", "button")) or "none")
+
+
+def _click_settled(desktop, actor, label, *names, roles=None, unless=None, timeout=30):
+    """Wait for exactly one such control, then press it once.
+
+    Software's details page reloads after a transaction, so a control one
+    read showed can be missing from the next: in run 51460800990 tree 00501
+    holds Uninstall and tree 00502 only "Loading App Details". A click that
+    sent no input because the page changed again (PointerTargetGone) is read
+    again within the same bound; any other failure may follow a press and is
+    never repeated. Returns None, pressing nothing, once `unless` holds.
+    """
+    deadline = time.monotonic() + timeout
+    seen = refused = None
+
+    def read():
+        nonlocal seen
+        if refused is not None and time.monotonic() >= deadline:
+            raise TimeoutError("actual readiness absolute deadline expired: " + label)
+        seen = desktop.tree(actor)
+        return seen
+
+    def settled(tree):
+        return (unless is not None and unless(tree)) or len(_matches(tree, names, roles)) == 1
+
+    while True:
+        try:
+            tree = desktop.await_state(label, read, settled, timeout=timeout)
+        except LegBudgetExhausted:
+            raise
+        except TimeoutError as expired:
+            failure = TimeoutError(
+                f"{expired}; native control {names!r} found {0 if seen is None else len(_matches(seen, names, roles))}"
+                + ("" if refused is None else f"; last click refused: {refused}") + "; " + _buttons_seen(seen))
+            # The leg's failure report can then say what was on screen.
+            failure.last_observation = seen
+            raise failure from expired
+        if unless is not None and unless(tree):
+            return None
+        node = _matches(tree, names, roles)[0]
+        try:
+            desktop.click_path(actor, node["path"])
+            return node
+        except PointerTargetGone as error:
+            refused = error
+
+
 def _remove_confirmation(desktop, actor, label):
     """Click Uninstall/Remove and wait for the removal confirmation dialog.
 
     The click can be consumed by the details page re-rendering once the
     install lands (run 48953847090 tree 00511 reads "Loading App Details"
     between the control read and the click), so when the confirmation does
-    not appear the control is re-read fresh and clicked once more. The
+    not appear the control is re-read fresh and clicked once more, unless
+    the dialog came late: its own Uninstall would then be pressed. The
     confirmation itself is the effect; a longer blind timeout would only
     wait out a click that never landed.
     """
@@ -75,20 +137,15 @@ def _remove_confirmation(desktop, actor, label):
         return any(n.get("name") == "Cancel" and n.get("role") in ("push button", "button")
                    and n.get("sensitive", True) for n in _visible(tree))
 
-    def uninstall_control(tree):
-        return any(n.get("name") in ("Uninstall", "Remove") and n.get("role") in ("push button", "button")
-                   and n.get("sensitive", True) for n in _visible(tree))
-
     for attempt in range(2):
-        _click(desktop, actor, "Uninstall", "Remove", roles=("push button", "button"))
+        _click_settled(desktop, actor, label + "-control", "Uninstall", "Remove",
+                       roles=("push button", "button"), unless=cancel_dialog if attempt else None)
         try:
             desktop.await_state(label, lambda: desktop.tree(actor), cancel_dialog)
             return
         except TimeoutError:
             if attempt == 1:
                 raise
-            desktop.await_state(label + "-uninstall-control", lambda: desktop.tree(actor),
-                                uninstall_control, timeout=30)
 
 
 def _click_described(desktop, actor, description):
@@ -228,14 +285,58 @@ def _entries_seen(expired):
             f"{[len(n.get('text') or '') for n in entries]}; focused: " + (", ".join(focused) or "nothing"))
 
 
-def _reopen_search(desktop, actor, empty):
+class _SearchBarStuck(RuntimeError):
+    """One stage of reopening System Monitor's search bar did not settle."""
+
+    def __init__(self, stage, observation, seen=""):
+        super().__init__(stage + (": " + seen if seen else ""))
+        self.stage, self.last_observation, self.seen = stage, observation, seen
+
+
+def _toggle_search(desktop, actor, label, stage, toggle, settled):
+    try:
+        toggle()
+        desktop.await_state(label, lambda: desktop.tree(actor), settled, timeout=10)
+    except TimeoutError as error:
+        raise _SearchBarStuck(stage + " wait expired", getattr(error, "last_observation", None),
+                              _entries_seen(error)) from error
+
+
+def _reopen_by_keyboard(desktop, actor, empty):
     """Close and reopen System Monitor's search bar: its Ctrl+F toggles the
     bar, and GTK clears the entry on close and focuses it on open."""
-    desktop.keys("ctrl", "f")
-    desktop.await_state("search-bar-closed", lambda: desktop.tree(actor),
-                        lambda tree: not _editable_entries(tree), timeout=10)
-    desktop.keys("ctrl", "f")
-    desktop.await_state("search-bar-reopened-empty", lambda: desktop.tree(actor), empty, timeout=10)
+    def press():
+        desktop.keys("ctrl", "f")
+    _toggle_search(desktop, actor, "search-bar-closed", "Ctrl+F close", press,
+                   lambda tree: not _editable_entries(tree))
+    _toggle_search(desktop, actor, "search-bar-reopened-empty", "Ctrl+F reopen", press, empty)
+
+
+def _reopen_by_pointer(desktop, actor, empty):
+    """The same through the header bar's Search toggle, which needs no
+    keyboard focus. A bar that is already closed takes one click."""
+    def click():
+        tree = desktop.tree(actor)
+        toggles = [n for n in _visible(tree) if n.get("role") == "toggle button"
+                   and n.get("name") == "Search" and n.get("sensitive")]
+        if len(toggles) != 1:
+            raise _SearchBarStuck(f"pointer found {len(toggles)} Search toggle buttons, expected one", tree)
+        desktop.click_path(actor, toggles[0]["path"])
+    if _editable_entries(desktop.tree(actor)):
+        _toggle_search(desktop, actor, "search-bar-pointer-closed", "pointer close", click,
+                       lambda tree: not _editable_entries(tree))
+    _toggle_search(desktop, actor, "search-bar-pointer-reopened-empty", "pointer reopen", click, empty)
+
+
+def _keyboard_facts(desktop, actor):
+    """What the compositor says of the window's keyboard, for a failure only."""
+    try:
+        focus = "yes" if _window_keyboard_focused(desktop, actor) else "no"
+    except Exception as error:
+        focus = "unknown (" + type(error).__name__ + ")"
+    scale = getattr(desktop, "scale", None)
+    return ("compositor reports actual_keyboard_focus for this window: " + focus
+            + ("" if scale is None else f"; display scale {scale:g}"))
 
 
 def _clear_entry(desktop, actor, node, reopen_search=False):
@@ -246,8 +347,9 @@ def _clear_entry(desktop, actor, node, reopen_search=False):
     # "tcsel5467e424tcsel5467e424". That cause is inferred, so the entry
     # must read empty before anything is typed. In run 51315164782 it never
     # did, probably because the click gave the entry no keyboard focus.
-    # `reopen_search` then reopens the search bar, once, and the caller types
-    # without another click.
+    # `reopen_search` then reopens the search bar, once by keyboard and, as
+    # Ctrl+F did not reach it either in run 51399409689, once by pointer; the
+    # caller types without another click.
     def empty(tree):
         entries = _editable_entries(tree)
         return len(entries) == 1 and entries[0].get("text") == ""
@@ -263,15 +365,22 @@ def _clear_entry(desktop, actor, node, reopen_search=False):
             return
         except TimeoutError as error:
             expired = error
-    message = "native entry could not be cleared before typing: " + _entries_seen(expired)
+    message, seen = "native entry could not be cleared before typing: ", _entries_seen(expired)
     if reopen_search:
-        try:
-            _reopen_search(desktop, actor, empty)
-            return
-        except TimeoutError as error:
-            expired = error
-            message += "; the search bar did not close and reopen empty: " + _entries_seen(error)
-    failure = RuntimeError(message)
+        stages = []
+        for reopen in (_reopen_by_keyboard, _reopen_by_pointer):
+            try:
+                reopen(desktop, actor, empty)
+                return
+            except _SearchBarStuck as error:
+                expired = error
+                stages.append(error)
+        # The leg report keeps 500 characters: each stage's name comes before
+        # what that stage saw.
+        message += ("the search bar did not close and reopen empty: " + ", ".join(error.stage for error in stages)
+                    + "; " + _keyboard_facts(desktop, actor) + "; first ")
+        seen += "".join("; then " + error.seen for error in stages if error.seen)
+    failure = RuntimeError(message + seen)
     # The leg's failure report can then say what was on screen.
     failure.last_observation = getattr(expired, "last_observation", None)
     raise failure from expired
@@ -736,7 +845,8 @@ def _software(desktop):
         _click(desktop, current, "gitg", roles=("label",))
         _await_text(desktop, current, "software-remove-after-restart", "Uninstall")
         _remove_confirmation(desktop, current, "software-remove-after-restart-confirmation")
-        _click(desktop, current, "Uninstall", "Remove", roles=("push button", "button"))
+        _click_settled(desktop, current, "software-remove-confirmed", "Uninstall", "Remove",
+                       roles=("push button", "button"))
         removed = desktop.await_state("software-native-ui-remove", lambda: desktop.guest("system", "flatpak-read", **args),
                                        lambda state: not state["installed"], timeout=30)
         data["native_remove"] = removed

@@ -3,10 +3,14 @@
 //! owns so that gvfs and sandboxed apps show their mount prompts in the
 //! shell: `AskPassword`, `AskQuestion`, `ShowProcesses` and `Close`.
 //! Replies are deferred until the dialog is answered. Response codes are
-//! `GMountOperationResult`: 0 handled, 1 aborted. A second `AskPassword`
-//! for the same object id re-asks in the dialog that is still up, as
-//! `reaskPassword` does after a wrong passphrase. `ShowProcesses` shows
-//! the message and its choices; the busy-process list is not drawn.
+//! `GMountOperationResult`: 0 handled, 1 aborted, 2 unhandled. A second
+//! `AskPassword` for the same object id re-asks in the dialog that is still
+//! up, as `reaskPassword` does after a wrong passphrase; a second
+//! `AskQuestion` or `ShowProcesses` updates the open dialog. A call that is
+//! replaced or closed while it waits is answered unhandled: GTK takes that
+//! as "wait for the newer call", and an abort as the user's Cancel.
+//! `ShowProcesses` lists the apps the pids belong to
+//! ([`tuna_shell_host::app_scope::app_of_process`]).
 //!
 //! Prompts are keyed by the caller's bus name and its object id (#1659),
 //! so a second caller can never take the answer to another's prompt;
@@ -20,7 +24,10 @@ use std::rc::Rc;
 use gtk4::prelude::*;
 use gtk4::{self as gtk, gio, glib};
 
-use crate::mount_operation::{PasswordDialog, PasswordResponse, QuestionDialog};
+use crate::bus_names::{bus_watch_name, NameWatch, WatchBus};
+use crate::mount_operation::{
+    apps_for_pids, PasswordDialog, PasswordResponse, QuestionDialog, DISMISSED,
+};
 
 pub const NAME: &str = "org.gtk.MountOperationHandler";
 pub const PATH: &str = "/org/gtk/MountOperationHandler";
@@ -59,6 +66,7 @@ const XML: &str = r#"<node>
 
 const HANDLED: u32 = 0;
 const ABORTED: u32 = 1;
+const UNHANDLED: u32 = 2;
 
 /// The `(ua{sv})` reply.
 pub fn reply(response: u32, details: &[(&str, glib::Variant)]) -> glib::Variant {
@@ -102,21 +110,65 @@ pub fn password_reply(answer: &PasswordResponse) -> glib::Variant {
 }
 
 pub fn choice_reply(choice: i32) -> glib::Variant {
+    if choice == DISMISSED {
+        return reply(ABORTED, &[]);
+    }
     reply(HANDLED, &[("choice", choice.to_variant())])
 }
 
-type Invocation = Rc<RefCell<Option<gio::DBusMethodInvocation>>>;
+/// A method call that can be answered once.
+trait Call {
+    fn answer(self, value: &glib::Variant);
+}
+
+impl Call for gio::DBusMethodInvocation {
+    fn answer(self, value: &glib::Variant) {
+        self.return_value(Some(value));
+    }
+}
+
+/// The call an open prompt still owes an answer (`_currentInvocation`).
+struct Waiting<C>(RefCell<Option<C>>);
+
+impl<C: Call> Waiting<C> {
+    fn new(call: C) -> Rc<Self> {
+        Rc::new(Self(RefCell::new(Some(call))))
+    }
+
+    /// Answer the call still waiting, once.
+    fn finish(&self, value: &glib::Variant) {
+        let call = self.0.borrow_mut().take();
+        if let Some(call) = call {
+            call.answer(value);
+        }
+    }
+
+    /// `_clearCurrentRequest(UNHANDLED)`: the prompt went without an answer
+    /// from the user.
+    fn drop_unanswered(&self) {
+        self.finish(&reply(UNHANDLED, &[]));
+    }
+
+    /// `_setCurrentRequest`: `call` waits from here on, not the one before.
+    fn replace(&self, call: C) {
+        self.drop_unanswered();
+        *self.0.borrow_mut() = Some(call);
+    }
+}
+
+type Invocation = Rc<Waiting<gio::DBusMethodInvocation>>;
 
 enum Shown {
     Password(Rc<PasswordDialog>),
-    Question(QuestionDialog),
+    Question(Rc<QuestionDialog>),
+    Processes(Rc<QuestionDialog>),
 }
 
 impl Shown {
     fn close(&self) {
         match self {
             Shown::Password(d) => d.close(),
-            Shown::Question(d) => d.close(),
+            Shown::Question(d) | Shown::Processes(d) => d.close(),
         }
     }
 }
@@ -127,12 +179,21 @@ struct Entry {
 }
 
 impl Entry {
-    /// Answer the call still waiting, once.
-    fn finish(&self, value: glib::Variant) {
-        if let Some(invocation) = self.pending.borrow_mut().take() {
-            invocation.return_value(Some(&value));
-        }
+    /// The prompt goes without an answer from the user.
+    fn discard(self) {
+        self.shown.close();
+        self.pending.drop_unanswered();
     }
+}
+
+/// The installed app `id` names. One hidden from menus is listed too, as
+/// GNOME lists any app with a window.
+fn installed_app(id: &str) -> Option<tuna_shell_host::apps::AppEntry> {
+    tuna_shell_host::apps::default_app_dirs()
+        .into_iter()
+        .map(|dir| dir.join(format!("{id}.desktop")))
+        .find(|path| path.is_file())
+        .and_then(|path| tuna_shell_host::apps::handler_entry_from_file(&path))
 }
 
 /// Open prompts the handler keeps at most, per caller and in all (#1659).
@@ -201,7 +262,7 @@ struct Handler {
     entries: RefCell<Prompts<Entry>>,
     /// A name watch per caller with a prompt open, so its prompts go when
     /// it leaves the bus.
-    watches: RefCell<HashMap<String, gio::WatcherId>>,
+    watches: RefCell<HashMap<String, NameWatch>>,
 }
 
 impl Handler {
@@ -211,18 +272,19 @@ impl Handler {
             return;
         }
         let me = Rc::downgrade(self);
-        let id = gio::bus_watch_name_on_connection(
-            &invocation.connection(),
+        let name = sender.to_owned();
+        let watch = bus_watch_name(
+            WatchBus::Connection(&invocation.connection()),
             sender,
             gio::BusNameWatcherFlags::NONE,
-            |_, _, _| {},
-            move |_, name| {
+            || {},
+            move || {
                 if let Some(me) = me.upgrade() {
-                    me.sender_left(name);
+                    me.sender_left(&name);
                 }
             },
         );
-        self.watches.borrow_mut().insert(sender.to_owned(), id);
+        self.watches.borrow_mut().insert(sender.to_owned(), watch);
     }
 
     /// Stop watching `sender` once it has no prompt open.
@@ -230,9 +292,9 @@ impl Handler {
         if self.entries.borrow().has_sender(sender) {
             return;
         }
-        if let Some(id) = self.watches.borrow_mut().remove(sender) {
+        if let Some(watch) = self.watches.borrow_mut().remove(sender) {
             // Not inside GIO's own callback: unwatch on the next idle.
-            glib::idle_add_local_once(move || gio::bus_unwatch_name(id));
+            glib::idle_add_local_once(move || watch.unwatch());
         }
     }
 
@@ -241,8 +303,7 @@ impl Handler {
     fn sender_left(&self, sender: &str) {
         let gone = self.entries.borrow_mut().take_sender(sender);
         for entry in gone {
-            entry.shown.close();
-            entry.finish(reply(ABORTED, &[]));
+            entry.discard();
         }
         self.prune(sender);
     }
@@ -260,7 +321,7 @@ impl Handler {
             return;
         }
         self.watch(&invocation, sender);
-        let pending: Invocation = Rc::new(RefCell::new(Some(invocation)));
+        let pending: Invocation = Waiting::new(invocation);
         let reused = match self.entries.borrow().get(sender, &id) {
             Some(Entry {
                 shown: Shown::Password(d),
@@ -275,8 +336,7 @@ impl Handler {
             }
             None => {
                 if let Some(old) = self.entries.borrow_mut().remove(sender, &id) {
-                    old.shown.close();
-                    old.finish(reply(ABORTED, &[]));
+                    old.discard();
                 }
                 PasswordDialog::new(&self.app, message, flags)
             }
@@ -285,9 +345,7 @@ impl Handler {
         let me = Rc::downgrade(self);
         let key = (sender.to_owned(), id.clone());
         dialog.set_response(Some(Rc::new(move |answer| {
-            if let Some(invocation) = waiting.borrow_mut().take() {
-                invocation.return_value(Some(&password_reply(&answer)));
-            }
+            waiting.finish(&password_reply(&answer));
             // A cancel ends the prompt; an unlock leaves the dialog up for a re-ask.
             if answer == PasswordResponse::Cancel {
                 if let Some(me) = me.upgrade() {
@@ -308,16 +366,18 @@ impl Handler {
                 pending,
             },
         ) {
-            // A re-ask replaces its own spent entry.
-            old.finish(reply(ABORTED, &[]));
+            // A re-ask replaces its own entry, spent unless asked early.
+            old.pending.drop_unanswered();
         }
     }
 
+    /// `AskQuestion`, or `ShowProcesses` when `pids` is given.
     fn ask_choice(
         self: &Rc<Self>,
         sender: &str,
         id: String,
         message: &str,
+        pids: Option<&[i32]>,
         choices: &[String],
         invocation: gio::DBusMethodInvocation,
     ) {
@@ -325,23 +385,50 @@ impl Handler {
             invocation.return_value(Some(&reply(ABORTED, &[])));
             return;
         }
+        let apps: Vec<_> = apps_for_pids(
+            pids.unwrap_or_default(),
+            tuna_shell_host::app_scope::app_of_process,
+        )
+        .iter()
+        .filter_map(|id| installed_app(id))
+        .collect();
+        let open = match (self.entries.borrow().get(sender, &id), pids) {
+            (
+                Some(Entry {
+                    shown: Shown::Question(dialog),
+                    pending,
+                }),
+                None,
+            )
+            | (
+                Some(Entry {
+                    shown: Shown::Processes(dialog),
+                    pending,
+                }),
+                Some(_),
+            ) => Some((dialog.clone(), pending.clone())),
+            _ => None,
+        };
+        if let Some((dialog, pending)) = open {
+            pending.replace(invocation);
+            dialog.update(message, &apps, choices);
+            return;
+        }
         self.watch(&invocation, sender);
         if let Some(old) = self.entries.borrow_mut().remove(sender, &id) {
-            old.shown.close();
-            old.finish(reply(ABORTED, &[]));
+            old.discard();
         }
-        let pending: Invocation = Rc::new(RefCell::new(Some(invocation)));
+        let pending: Invocation = Waiting::new(invocation);
         let waiting = pending.clone();
         let me = Rc::downgrade(self);
         let key = (sender.to_owned(), id.clone());
-        let dialog = QuestionDialog::open(
+        let dialog = Rc::new(QuestionDialog::open(
             &self.app,
             message,
+            &apps,
             choices,
             Rc::new(move |choice| {
-                if let Some(invocation) = waiting.borrow_mut().take() {
-                    invocation.return_value(Some(&choice_reply(choice)));
-                }
+                waiting.finish(&choice_reply(choice));
                 if let Some(me) = me.upgrade() {
                     let gone = me.entries.borrow_mut().remove(&key.0, &key.1);
                     if let Some(entry) = gone {
@@ -350,24 +437,26 @@ impl Handler {
                     me.prune(&key.0);
                 }
             }),
-        );
+        ));
         self.entries.borrow_mut().insert(
             sender,
             &id,
             Entry {
-                shown: Shown::Question(dialog),
+                shown: match pids {
+                    Some(_) => Shown::Processes(dialog),
+                    None => Shown::Question(dialog),
+                },
                 pending,
             },
         );
     }
 
-    /// `Close`: the calling sender's own prompts go; its waiting calls see
-    /// an abort. Another caller's prompts are left alone.
+    /// `Close`: the calling sender's own prompts go; its waiting calls are
+    /// answered unhandled. Another caller's prompts are left alone.
     fn close(&self, sender: &str) {
         let mine = self.entries.borrow_mut().take_sender(sender);
         for entry in mine {
-            entry.shown.close();
-            entry.finish(reply(ABORTED, &[]));
+            entry.discard();
         }
         self.prune(sender);
     }
@@ -415,15 +504,23 @@ pub fn start(app: &gtk::Application) {
                             if let Some((id, message, _icon, choices)) =
                                 params.get::<(String, String, String, Vec<String>)>()
                             {
-                                handler.ask_choice(&sender, id, &message, &choices, invocation);
+                                handler
+                                    .ask_choice(&sender, id, &message, None, &choices, invocation);
                                 return;
                             }
                         }
                         "ShowProcesses" => {
-                            if let Some((id, message, _icon, _pids, choices)) =
+                            if let Some((id, message, _icon, pids, choices)) =
                                 params.get::<(String, String, String, Vec<i32>, Vec<String>)>()
                             {
-                                handler.ask_choice(&sender, id, &message, &choices, invocation);
+                                handler.ask_choice(
+                                    &sender,
+                                    id,
+                                    &message,
+                                    Some(&pids),
+                                    &choices,
+                                    invocation,
+                                );
                                 return;
                             }
                         }
@@ -541,5 +638,37 @@ mod tests {
         let c = choice_reply(1);
         assert_eq!(c.child_value(0).get::<u32>(), Some(HANDLED));
         assert_eq!(details(&c).lookup::<i32>("choice").unwrap(), Some(1));
+        let escape = choice_reply(DISMISSED);
+        assert_eq!(escape.child_value(0).get::<u32>(), Some(ABORTED));
+        assert_eq!(escape.child_value(1).n_children(), 0);
+    }
+
+    /// Records each answer as (call, response code).
+    struct Recorded(&'static str, Rc<RefCell<Vec<(&'static str, u32)>>>);
+
+    impl Call for Recorded {
+        fn answer(self, value: &glib::Variant) {
+            let code = value.child_value(0).get::<u32>().unwrap();
+            self.1.borrow_mut().push((self.0, code));
+        }
+    }
+
+    #[test]
+    fn a_replaced_or_closed_call_is_unhandled_not_aborted() {
+        // gtkmountoperation.c `call_processes_proxy_cb` returns on
+        // unhandled ("it means we called the method again") and cancels
+        // the unmount on aborted.
+        let answers = Rc::new(RefCell::new(Vec::new()));
+        let call = |name| Recorded(name, answers.clone());
+        let waiting = Waiting::new(call("first"));
+        waiting.replace(call("update"));
+        assert_eq!(*answers.borrow(), [("first", UNHANDLED)]);
+        waiting.finish(&choice_reply(1));
+        waiting.drop_unanswered();
+        assert_eq!(answers.borrow()[1..], [("update", HANDLED)], "once only");
+
+        answers.borrow_mut().clear();
+        Waiting::new(call("closed")).drop_unanswered();
+        assert_eq!(*answers.borrow(), [("closed", UNHANDLED)]);
     }
 }

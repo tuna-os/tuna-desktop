@@ -18,9 +18,10 @@
 //! extensions whose data the shell is handling, so a shell restarted
 //! after a crash holds those back, and safe mode holds back all (#1900).
 //!
-//! With the opt-in extension broker (ADR 0014) none of these processes is
-//! the shell's: [`remote`] draws what the broker reports instead, and
-//! [`Host::conns`] stays empty.
+//! With the opt-in extension broker (ADR 0014) the installed extensions'
+//! processes are not the shell's: [`remote`] draws what the broker reports
+//! instead. The shell still runs those under development, and
+//! [`Host::conns`] holds only them.
 //!
 //! Settings: `org.tuna.shell.extensions` (`enabled-extensions`,
 //! `disable-user-extensions`, `revoked-capabilities`). The Extensions
@@ -52,8 +53,8 @@ use tuna_extension::discovery::{self, Installed, Origin};
 use tuna_extension::limits::{HEARTBEAT_SECONDS, HELLO_TIMEOUT_SECONDS, MAX_QUEUED_EVENTS};
 use tuna_extension::link::{FromShell, ToShell};
 use tuna_extension::protocol::{
-    Event, FrameError, FrameReader, IndicatorArea, MenuItem, MenuItemKind, NotifyAction, PanelBox,
-    PanelPlacement, SearchResult,
+    Event, FrameError, FrameReader, IconTone, IndicatorArea, MenuItem, MenuItemKind, NotifyAction,
+    PanelBox, PanelPlacement, SearchResult,
 };
 use tuna_extension::supervisor::Decision;
 use tuna_extension::system_status::{Monitor, Topic};
@@ -230,7 +231,8 @@ struct Development {
 pub struct Host {
     registry: RefCell<Registry>,
     conns: RefCell<HashMap<String, Conn>>,
-    /// The session's extension broker, which then runs every extension.
+    /// The session's extension broker, which then runs every extension but
+    /// those under development ([`Host::remote_for`]).
     remote: Option<RefCell<Remote>>,
     surfaces: RefCell<HashMap<String, Surface>>,
     discovery_watches: RefCell<Vec<watch::Watch>>,
@@ -390,10 +392,7 @@ impl Host {
         }
         let labels: Vec<bool> = children
             .iter()
-            .map(|c| {
-                c.has_css_class(crate::workspace_names::LABEL_CLASS)
-                    || c.has_css_class(crate::strip_view::CLASS)
-            })
+            .map(|c| belongs_to_item_before(|class| c.has_css_class(class)))
             .collect();
         let items = panel_items(&labels);
         let after = insert_after(items.len(), placement.position).map(|i| &children[items[i]]);
@@ -505,10 +504,40 @@ impl Host {
         }
     }
 
+    /// The extension broker's link, if the broker runs `id`: not without a
+    /// broker, nor for an extension under development, which the shell runs
+    /// itself.
+    fn remote_for(&self, id: &str) -> Option<&RefCell<Remote>> {
+        let developing = |id| {
+            self.registry
+                .borrow()
+                .entry(id)
+                .is_some_and(|e| e.developing)
+        };
+        self.remote.as_ref().filter(|_| !developing(id))
+    }
+
     /// The overview's search text is now `query` (`""` when it ends). Each
     /// extension's [`Session::search`] decides whether it is told and
     /// what. The extensions asked: (id, name), by name.
     pub fn search(self: &Rc<Self>, query: &str) -> Vec<(String, String)> {
+        let mut ids = self.search_own(query);
+        if let Some(remote) = self.remote.as_ref() {
+            ids.extend(remote.borrow_mut().search(query, &self.registry.borrow()));
+        }
+        let mut asked: Vec<(String, String)> = ids
+            .into_iter()
+            .map(|id| {
+                let name = self.display_name(&id);
+                (id, name)
+            })
+            .collect();
+        asked.sort_by(|a, b| (&a.1, &a.0).cmp(&(&b.1, &b.0)));
+        asked
+    }
+
+    /// [`Self::search`] among the extensions the shell runs itself.
+    fn search_own(self: &Rc<Self>, query: &str) -> Vec<String> {
         let events: Vec<(String, Event)> = self
             .conns
             .borrow_mut()
@@ -520,21 +549,20 @@ impl Host {
         }
         // Sending can end a connection whose queue is full.
         let conns = self.conns.borrow();
-        let mut asked: Vec<(String, String)> = events
+        events
             .into_iter()
-            .filter(|(id, _)| conns.contains_key(id))
-            .map(|(id, _)| {
-                let name = self.display_name(&id);
-                (id, name)
-            })
-            .collect();
-        asked.sort_by(|a, b| (&a.1, &a.0).cmp(&(&b.1, &b.0)));
-        asked
+            .map(|(id, _)| id)
+            .filter(|id| conns.contains_key(id))
+            .collect()
     }
 
     /// The user chose the search result `result` of `id`.
     pub fn activate_search_result(self: &Rc<Self>, id: &str, result: &str) {
         self.mark(id);
+        if let Some(remote) = self.remote_for(id) {
+            remote.borrow_mut().activate_result(id, result);
+            return;
+        }
         let event = self
             .conns
             .borrow()
@@ -632,14 +660,16 @@ impl Host {
         let Some(remote) = self.remote.as_ref() else {
             return;
         };
-        let mut notification = None;
+        let mut transient = None;
         match event {
             LinkEvent::Connected(out) => {
                 eprintln!("tuna-shell-gtk: connected to the extension broker");
                 remote.borrow_mut().connected(out, &self.registry.borrow());
             }
             LinkEvent::Frame(frame) => match serde_json::from_slice::<ToShell>(&frame) {
-                Ok(frame @ ToShell::Notification { .. }) => notification = Some(frame),
+                Ok(frame @ (ToShell::Notification { .. } | ToShell::SearchResults { .. })) => {
+                    transient = Some(frame)
+                }
                 Ok(frame) => remote.borrow_mut().apply(frame),
                 Err(error) => {
                     eprintln!("tuna-shell-gtk: extension broker: invalid frame: {error}");
@@ -664,21 +694,36 @@ impl Host {
                 ),
             },
         }
-        if let Some(ToShell::Notification {
-            extension,
-            title,
-            body,
-            icon,
-            id,
-            actions,
-        }) = notification
-        {
-            if remote.borrow().allows(&extension) {
-                self.show_notification(&extension, &title, &body, &icon, &id, &actions);
+        match transient {
+            Some(ToShell::Notification {
+                extension,
+                title,
+                body,
+                icon,
+                id,
+                actions,
+            }) => {
+                let allowed = remote.borrow().allows(&extension);
+                if allowed {
+                    self.show_notification(&extension, &title, &body, &icon, &id, &actions);
+                }
             }
-            return;
+            Some(ToShell::SearchResults {
+                extension,
+                serial,
+                results,
+            }) => {
+                let awaited = remote.borrow().awaits_answer(&extension, serial);
+                if awaited {
+                    self.mark(&extension);
+                    self.search_update(SearchUpdate::Results {
+                        extension: &extension,
+                        results: &results,
+                    });
+                }
+            }
+            _ => self.follow_broker(),
         }
-        self.follow_broker();
     }
 
     /// Take the extensions' states and contributions from the broker's link.
@@ -693,15 +738,19 @@ impl Host {
                 .map(|e| e.state.clone())
                 .collect()
         };
-        let (actions, changed) = {
+        let (gone, actions, changed) = {
             let mut registry = self.registry.borrow_mut();
             let mut remote = remote.borrow_mut();
-            remote.note_running(registry.entries().keys());
+            let gone = remote.take_gone(&registry);
+            remote.note_running(registry.entries().keys(), &self.next_seq);
             let before = states(&registry);
-            let why = remote.unavailable().then_some(remote::UNAVAILABLE);
-            let actions = registry.follow_broker(|id| remote.running(id), why);
-            (actions, before != states(&registry))
+            let announced = remote.take_announced();
+            let actions = registry.follow_broker(|id| remote.reported(id), &announced);
+            (gone, actions, before != states(&registry))
         };
+        for extension in &gone {
+            self.search_update(SearchUpdate::Gone { extension });
+        }
         self.run(actions);
         if changed {
             self.changed();
@@ -815,15 +864,21 @@ impl Host {
                     if host.rescan_pending.replace(false) {
                         host.reload();
                     }
-                    let mut registry = host.registry.borrow_mut();
-                    let actions = host
+                    let replaced = host
                         .binary_watches
                         .borrow_mut()
                         .iter_mut()
-                        .filter_map(|(id, watch)| watch.refresh().then_some(id))
-                        .flat_map(|id| registry.binary_updated(id))
+                        .filter_map(|(id, watch)| watch.refresh().then(|| id.clone()))
                         .collect::<Vec<_>>();
-                    drop(registry);
+                    let mut actions = Vec::new();
+                    for id in &replaced {
+                        match host.remote_for(id) {
+                            Some(remote) => remote.borrow_mut().check_executable(id),
+                            None => {
+                                actions.extend(host.registry.borrow_mut().binary_updated(id));
+                            }
+                        }
+                    }
                     if !actions.is_empty() {
                         host.run(actions);
                         host.changed();
@@ -846,6 +901,34 @@ impl Host {
         }
     }
 
+    /// Tell the extension broker, if there is one, what to run, and watch
+    /// the executables of just those extensions and, as [`Self::launch`] left
+    /// them, of those under development.
+    fn send_settings(self: &Rc<Self>) {
+        let Some(remote) = self.remote.as_ref() else {
+            return;
+        };
+        let registry = self.registry.borrow();
+        let brokered: BTreeMap<&String, &Path> = registry
+            .brokered_entries()
+            .map(|(id, entry)| (id, entry.installed.manifest.exec.as_path()))
+            .collect();
+        let mut watches = self.binary_watches.borrow_mut();
+        // A watch that stays is not refreshed: that would swallow a change
+        // the broker has not been asked about yet.
+        watches.retain(|id, watch| {
+            registry.entry(id).is_some_and(|entry| entry.developing)
+                || brokered.get(id).is_some_and(|exec| *exec == watch.path())
+        });
+        for (id, exec) in brokered {
+            watches
+                .entry(id.clone())
+                .or_insert_with(|| watch::Binary::new(exec.to_owned(), self.watch_callback(false)));
+        }
+        drop(watches);
+        remote.borrow_mut().send_settings(&registry);
+    }
+
     /// Rescan manifests and re-apply settings.
     pub fn reload(self: &Rc<Self>) {
         for watch in self.discovery_watches.borrow_mut().iter_mut() {
@@ -859,8 +942,8 @@ impl Host {
         self.load_development(&mut found, &mut settings);
         let actions = self.registry.borrow_mut().reconcile(found, settings);
         self.run(actions);
-        if let Some(remote) = self.remote.as_ref() {
-            remote.borrow_mut().send_settings(&self.registry.borrow());
+        if self.remote.is_some() {
+            self.send_settings();
             self.follow_broker();
         }
         self.changed();
@@ -881,15 +964,7 @@ impl Host {
                     }
                 };
                 let id = &installed.manifest.id;
-                if self.remote.is_some() {
-                    eprintln!(
-                        "tuna-shell-gtk: extension {id}: development extensions are not \
-                         supported with the extension broker"
-                    );
-                    lease.reject(
-                        "Development extensions are not supported with TUNA_EXTENSION_BROKER",
-                    );
-                } else if settings.disable_user_extensions {
+                if settings.disable_user_extensions {
                     lease.reject("User extensions are disabled");
                 } else if found.extensions.contains_key(id) || sessions.contains_key(id) {
                     lease.reject(
@@ -988,8 +1063,9 @@ impl Host {
     fn run(self: &Rc<Self>, actions: Vec<Action>) {
         for action in actions {
             match action {
-                // The broker launches and stops what `send_settings` lists.
-                Action::Launch { .. } | Action::Stop { .. } if self.remote.is_some() => {}
+                // The broker launches and stops what `send_settings` lists,
+                // and `stop` finds no connection of the shell's to those.
+                Action::Launch { id, .. } if self.remote_for(&id).is_some() => {}
                 Action::Launch { id, generation } => self.launch(&id, generation),
                 Action::Stop { id, generation } => self.stop(&id, generation),
                 Action::RestartAfter {
@@ -1009,6 +1085,11 @@ impl Host {
                 Action::Notice { id, title, body } => self.notice(&id, &title, &body),
                 Action::TrayRules(rules) => crate::tray::set_superseding(rules),
             }
+        }
+        if self.remote.is_some() {
+            // `send_settings` sees to them: the broker's stay while one
+            // restarts.
+            return;
         }
         let registry = self.registry.borrow();
         self.binary_watches.borrow_mut().retain(|id, _| {
@@ -1184,15 +1265,28 @@ impl Host {
 
     /// Restart in the Extensions window or a notice: a fresh budget.
     fn manual_restart(self: &Rc<Self>, id: &str) {
-        if self.remote.is_some() {
-            eprintln!(
-                "tuna-shell-gtk: extension {id}: restarting one extension is not supported with \
-                 the extension broker"
-            );
-            return;
+        // The broker has every extension it runs but those held back, which
+        // it starts once they are listed.
+        let remote = self.remote_for(id);
+        let listed = remote.is_some_and(|remote| remote.borrow().allows(id));
+        if let Some(remote) = remote.filter(|_| listed) {
+            let request = FromShell::Restart {
+                extension: id.to_owned(),
+            };
+            if !remote.borrow_mut().send(&request) {
+                eprintln!(
+                    "tuna-shell-gtk: extension {id}: not restarted: no link to the extension \
+                     broker"
+                );
+                return;
+            }
         }
         let actions = self.registry.borrow_mut().manual_restart(id);
         self.run(actions);
+        if remote.is_some() && !listed {
+            self.send_settings();
+            self.follow_broker();
+        }
         self.changed();
     }
 
@@ -1473,6 +1567,7 @@ impl Host {
                     icon,
                     label,
                     tooltip,
+                    tone,
                     area: IndicatorArea::Panel,
                 },
                 Some(Drawn::Panel {
@@ -1485,6 +1580,7 @@ impl Host {
                 }),
             ) => {
                 set_panel(&widget, &image, &text, &icon, &label, &tooltip);
+                set_panel_tone(&widget, &image, tone, &label, &tooltip);
                 Drawn::Panel {
                     widget,
                     image,
@@ -1501,6 +1597,7 @@ impl Host {
                     tooltip,
                     items,
                     placement,
+                    tone,
                 },
                 Some(Drawn::Panel {
                     widget,
@@ -1512,6 +1609,7 @@ impl Host {
                 }),
             ) if placement == drawn_at => {
                 set_panel(&widget, &image, &text, &icon, &label, &tooltip);
+                set_panel_tone(&widget, &image, tone, &label, &tooltip);
                 self.fill_menu(&list, id, key, &items, Some(&popover), None);
                 Drawn::Panel {
                     widget,
@@ -1529,6 +1627,7 @@ impl Host {
                     icon,
                     active,
                     items,
+                    tone,
                     ..
                 },
                 Some(Drawn::Toggle {
@@ -1539,6 +1638,7 @@ impl Host {
                 }),
             ) if old_title == title && list.is_some() == !items.is_empty() => {
                 tile.icon.set_icon_name(Some(&icon));
+                set_tone(&tile.icon, &tile.button, tone, "");
                 tile.show_state(active, (!subtitle.is_empty()).then_some(subtitle.as_str()));
                 if let (Some(list), Some(menu)) = (list.as_ref(), menu.as_ref()) {
                     menu.header_icon.set_icon_name(Some(&icon));
@@ -1556,11 +1656,13 @@ impl Host {
                     icon,
                     label,
                     tooltip,
+                    tone,
                     area: IndicatorArea::QuickSettings,
                 },
                 Some(Drawn::Status { image }),
             ) => {
                 set_status(&image, &icon, &label, &tooltip);
+                set_tone(&image, &image, tone, "");
                 Drawn::Status { image }
             }
             (contribution, old) => {
@@ -1600,6 +1702,7 @@ impl Host {
                 icon,
                 label,
                 tooltip,
+                tone,
                 area: IndicatorArea::QuickSettings,
             } => {
                 let mut surfaces = self.surfaces.borrow_mut();
@@ -1612,6 +1715,7 @@ impl Host {
                 let image = gtk::Image::new();
                 image.add_css_class("system-status-icon");
                 set_status(&image, &icon, &label, &tooltip);
+                set_tone(&image, &image, tone, "");
                 status.append(&image);
                 Some(Drawn::Status { image })
             }
@@ -1619,6 +1723,7 @@ impl Host {
                 icon,
                 label,
                 tooltip,
+                tone,
                 area: IndicatorArea::Panel,
             } => {
                 let (content, image, text) = panel_content();
@@ -1626,6 +1731,7 @@ impl Host {
                 button.add_css_class("panel-button");
                 button.add_css_class("flat");
                 set_panel(button.upcast_ref(), &image, &text, &icon, &label, &tooltip);
+                set_panel_tone(button.upcast_ref(), &image, tone, &label, &tooltip);
                 let (weak, id, key) = (Rc::downgrade(self), id.to_owned(), key.to_owned());
                 button.connect_clicked(move |_| {
                     if let Some(host) = weak.upgrade() {
@@ -1648,6 +1754,7 @@ impl Host {
                 tooltip,
                 items,
                 placement,
+                tone,
             } => {
                 let (content, image, text) = panel_content();
                 let popover = crate::transient::MenuPopover::new_popover();
@@ -1661,6 +1768,7 @@ impl Host {
                 let name = if label.is_empty() { &tooltip } else { &label };
                 let button = crate::panel_menu_button(&content, name, &popover);
                 set_panel(button.upcast_ref(), &image, &text, &icon, &label, &tooltip);
+                set_panel_tone(button.upcast_ref(), &image, tone, &label, &tooltip);
                 self.fill_menu(&list, id, key, &items, Some(&popover), None);
                 self.place(button.upcast_ref(), placement);
                 Some(Drawn::Panel {
@@ -1679,6 +1787,7 @@ impl Host {
                 active,
                 menu_title,
                 items,
+                tone,
             } => {
                 let hooks = self.qs.borrow();
                 let hooks = hooks.as_ref()?;
@@ -1697,6 +1806,7 @@ impl Host {
                     self.fill_menu(&list, id, key, &items, None, Some(&menu));
                     (tile, Some(menu), Some(list))
                 };
+                set_tone(&tile.icon, &tile.button, tone, "");
                 tile.show_state(active, sub);
                 let (weak, owner, k) = (Rc::downgrade(self), id.to_owned(), key.to_owned());
                 tile.on_user_toggle(move |active| {
@@ -1751,7 +1861,7 @@ impl Host {
 
     fn press(self: &Rc<Self>, id: &str, key: &str, active: bool) {
         self.mark(id);
-        if let Some(remote) = self.remote.as_ref() {
+        if let Some(remote) = self.remote_for(id) {
             remote.borrow_mut().send(&FromShell::Press {
                 extension: id.to_owned(),
                 key: key.to_owned(),
@@ -1770,7 +1880,7 @@ impl Host {
     }
 
     fn notification_action(self: &Rc<Self>, id: &str, notification: &str, action: &str) {
-        if let Some(remote) = self.remote.as_ref() {
+        if let Some(remote) = self.remote_for(id) {
             remote.borrow_mut().send(&FromShell::NotificationAction {
                 extension: id.to_owned(),
                 id: notification.to_owned(),
@@ -1798,7 +1908,7 @@ impl Host {
                 row.is_some_and(|r| r.show_applications),
             )
         };
-        let (event, (copy, apps)) = if let Some(remote) = self.remote.as_ref() {
+        let (event, (copy, apps)) = if let Some(remote) = self.remote_for(id) {
             let mut remote = remote.borrow_mut();
             let row = remote.contribution(id, key).and_then(|c| c.item(item));
             let asks = row_asks(row);
@@ -1840,14 +1950,14 @@ impl Host {
         let registry = self.registry.borrow();
         let conns = self.conns.borrow();
         let owners = self.decoration_owners();
-        let brokered = self.remote.is_some();
         let mut list: Vec<serde_json::Value> = registry
             .entries()
             .values()
             .map(|e| {
                 let m = &e.installed.manifest;
                 let revoked = registry.revoked(&m.id);
-                let running = brokered && e.state == State::Running;
+                let remote = self.remote_for(&m.id);
+                let running = remote.is_some() && e.state == State::Running;
                 let granted: Vec<&str> = if running {
                     let granted = m.capabilities.difference(&revoked);
                     granted.map(|c| c.as_str()).collect()
@@ -1859,7 +1969,9 @@ impl Host {
                 };
                 let sandbox_status = conns
                     .get(&m.id)
-                    .map(|c| c.sandbox.describe())
+                    .map(|c| c.sandbox)
+                    .or_else(|| remote?.borrow().sandbox(&m.id))
+                    .map(|status| status.describe())
                     .unwrap_or_else(|| {
                         if running {
                             "not reported by the extension broker".to_owned()
@@ -1965,9 +2077,7 @@ impl Host {
                             }
                             "Restart" => {
                                 let id = params.child_value(0).str().unwrap_or("").to_owned();
-                                if host.remote.is_none() {
-                                    crash_guard::release(host.guard_dir.as_deref(), &id);
-                                }
+                                crash_guard::release(host.guard_dir.as_deref(), &id);
                                 host.manual_restart(&id);
                                 invocation.return_value(None);
                             }
@@ -2310,9 +2420,21 @@ fn insert_after(children: usize, position: u32) -> Option<usize> {
     position.min(children).checked_sub(1)
 }
 
+/// Whether a panel widget with these CSS classes is no item of its own: the
+/// workspace name, its colour swatch and the position bar.
+fn belongs_to_item_before(has_class: impl Fn(&str) -> bool) -> bool {
+    [
+        crate::workspace_names::LABEL_CLASS,
+        crate::workspace_names::SWATCH_CLASS,
+        crate::strip_view::CLASS,
+    ]
+    .into_iter()
+    .any(has_class)
+}
+
 /// The panel items a placement counts, each as the index of its last
-/// widget: the workspace name and the position bar (`labels`) belong to the
-/// item before them, so positions stay GNOME's.
+/// widget: the widgets marked in `labels` belong to the item before them
+/// (`belongs_to_item_before`), so positions stay GNOME's.
 fn panel_items(labels: &[bool]) -> Vec<usize> {
     (0..labels.len())
         .filter(|&i| labels.get(i + 1) != Some(&true))
@@ -2427,6 +2549,44 @@ fn set_panel(
     if !name.is_empty() {
         widget.update_property(&[gtk::accessible::Property::Label(name)]);
     }
+}
+
+/// [`set_tone`] for a panel button: a tooltip that is not already its
+/// name stays in the description.
+fn set_panel_tone(
+    widget: &gtk::Widget,
+    image: &gtk::Image,
+    tone: IconTone,
+    label: &str,
+    tooltip: &str,
+) {
+    set_tone(
+        image,
+        widget,
+        tone,
+        if label.is_empty() { "" } else { tooltip },
+    );
+}
+
+/// Colour `image` with libadwaita's style class for `tone`, and say the
+/// tone in `described`'s accessible description, after `also`: colour is
+/// never the only signal.
+fn set_tone(image: &gtk::Image, described: &impl IsA<gtk::Accessible>, tone: IconTone, also: &str) {
+    for class in IconTone::MARKED.into_iter().filter_map(IconTone::name) {
+        image.remove_css_class(class);
+    }
+    let Some(name) = tone.name() else {
+        // Back to unset, not an empty string.
+        described.reset_property(gtk::AccessibleProperty::Description);
+        return;
+    };
+    image.add_css_class(name);
+    let description = if also.is_empty() {
+        name.to_owned()
+    } else {
+        format!("{also}, {name}")
+    };
+    described.update_property(&[gtk::accessible::Property::Description(&description)]);
 }
 
 /// Read frames and hand them to the main loop. Back-pressure: a full
@@ -2563,6 +2723,23 @@ mod tests {
         assert_eq!(panel_items(&[false, false, true]), [0, 2]);
         // Activities, the workspace name, the position bar, an extension.
         assert_eq!(panel_items(&[false, true, true, false]), [2, 3]);
+    }
+
+    /// Activities, the workspace's colour swatch and name, the position bar
+    /// and an extension's menu are two items: position 1 is after the bar.
+    #[test]
+    fn placement_does_not_count_the_workspace_swatch_as_an_item() {
+        let labels = [
+            "panel-button",
+            crate::workspace_names::SWATCH_CLASS,
+            crate::workspace_names::LABEL_CLASS,
+            crate::strip_view::CLASS,
+            "panel-button",
+        ]
+        .map(|own| belongs_to_item_before(|class| class == own));
+        let items = panel_items(&labels);
+        assert_eq!(items, [3, 4]);
+        assert_eq!(insert_after(items.len(), 1).map(|i| items[i]), Some(3));
     }
 
     /// Build an extension session and its connection inside a headless
@@ -2744,6 +2921,7 @@ mod tests {
             label: "VPN".into(),
             tooltip: "Connected".into(),
             area: IndicatorArea::Panel,
+            tone: Default::default(),
         }
     }
 
@@ -2760,6 +2938,7 @@ mod tests {
                 MenuItem::separator(),
             ],
             placement,
+            tone: Default::default(),
         }
     }
 
@@ -2772,6 +2951,7 @@ mod tests {
             active: true,
             menu_title: String::new(),
             items,
+            tone: Default::default(),
         }
     }
 
@@ -2837,10 +3017,15 @@ mod tests {
         keeps_contribution_and_menu_bounds_under_a_hostile_sequence();
         draws_subtitles_switches_and_progress_in_both_menus();
         an_indeterminate_bar_moves_only_while_it_is_on_screen();
+        tones_set_the_icons_class_and_the_accessible_description();
         a_development_session_reports_its_welcome();
         a_subscribed_extension_is_sent_restart_pending_on_change();
         a_search_reaches_only_the_addressed_extension_and_its_rows_go_with_it();
         broker_mode_draws_presses_dims_and_gives_up();
+        broker_mode_restarts_a_quarantined_extension();
+        broker_mode_searches_only_the_addressed_extension();
+        broker_mode_asks_once_about_a_replaced_executable();
+        broker_mode_runs_a_development_extension_in_the_shell();
     }
 
     /// The extension broker's link end to end in the host, bar the socket.
@@ -2872,17 +3057,18 @@ mod tests {
         let next = || serde_json::from_slice::<FromShell>(&sent.try_recv().unwrap()[4..]).unwrap();
         host.link_event(LinkEvent::Connected(out));
         assert!(matches!(next(), FromShell::SetRevoked { .. }));
-        assert_eq!(
-            next(),
-            FromShell::SetExtensions {
-                manifests: vec![path]
-            }
-        );
+        let listed = FromShell::SetExtensions {
+            manifests: vec![path],
+        };
+        assert_eq!(next(), listed);
+        let check = FromShell::CheckExecutable {
+            extension: id.into(),
+        };
+        assert_eq!(next(), check);
         let frame = |frame: ToShell| {
             host.link_event(LinkEvent::Frame(serde_json::to_vec(&frame).unwrap()));
         };
-        frame(ToShell::SnapshotBegin);
-        frame(ToShell::Upsert {
+        let cell = || ToShell::Upsert {
             extension: id.into(),
             key: "cell".into(),
             contribution: Contribution::Indicator {
@@ -2890,12 +3076,19 @@ mod tests {
                 label: "Hello".into(),
                 tooltip: String::new(),
                 area: IndicatorArea::Panel,
+                tone: Default::default(),
             },
-        });
+        };
+        frame(ToShell::SnapshotBegin);
+        frame(cell());
         frame(ToShell::SnapshotEnd);
         let state = || {
             let list: serde_json::Value = serde_json::from_str(&host.list_json()).unwrap();
             (list[0]["state"].clone(), list[0]["error"].clone())
+        };
+        let sandbox = || {
+            let list: serde_json::Value = serde_json::from_str(&host.list_json()).unwrap();
+            list[0]["sandbox_status"].clone()
         };
         assert_eq!(state().0, "running");
         assert_eq!(shown_text(&host.panel()), ["Hello"]);
@@ -2911,6 +3104,55 @@ mod tests {
             }
         );
 
+        // Restart asks the broker, whose reports then say how it went.
+        let restart = FromShell::Restart {
+            extension: id.into(),
+        };
+        host.manual_restart(id);
+        assert_eq!(next(), restart);
+        assert_eq!(state().0, "starting");
+        frame(ToShell::Unavailable {
+            extension: id.into(),
+        });
+        frame(ToShell::Failed {
+            extension: id.into(),
+            reason: "stopped responding".into(),
+            announce: true,
+        });
+        assert_eq!(state(), ("failed".into(), "stopped responding".into()));
+        assert_eq!(sandbox(), "not sandboxed", "no process, as in-process");
+        assert_eq!(children(&host.panel()), 0);
+        // A failed extension stays the broker's to keep off or restart.
+        host.remote
+            .as_ref()
+            .unwrap()
+            .borrow_mut()
+            .send_settings(&host.registry.borrow());
+        assert!(matches!(next(), FromShell::SetRevoked { .. }));
+        assert_eq!(next(), listed);
+        host.manual_restart(id);
+        assert_eq!(next(), restart);
+        frame(ToShell::Unavailable {
+            extension: id.into(),
+        });
+        frame(ToShell::Available {
+            extension: id.into(),
+            sandbox: None,
+        });
+        assert_eq!(sandbox(), "not reported by the extension broker");
+        frame(ToShell::Available {
+            extension: id.into(),
+            sandbox: Some(tuna_extension::sandbox::Status {
+                filesystem: true,
+                network: true,
+                ..Default::default()
+            }),
+        });
+        assert_eq!(sandbox(), "filesystem confined, network denied");
+        frame(cell());
+        assert_eq!(state(), ("running".into(), serde_json::Value::Null));
+        let button = all::<gtk::Button>(&host.panel()).remove(0);
+
         host.link_event(LinkEvent::Lost("gone".into()));
         assert!(!button.is_sensitive(), "last known, dimmed");
         assert_eq!(state().0, "restarting");
@@ -2921,6 +3163,638 @@ mod tests {
         }
         assert_eq!(children(&host.panel()), 0);
         assert_eq!(state(), ("failed".into(), remote::UNAVAILABLE.into()));
+    }
+
+    /// Restart lists an extension held back after a shell crash, which is
+    /// all the broker needs to start it: once, not twice.
+    fn broker_mode_restarts_a_quarantined_extension() {
+        let _dispatch = crate::test_dispatch_guard();
+        let host = Host::headless_with(Some(Remote::new("/nonexistent/shell.sock")));
+        let id = "org.tuna.extensions.Held";
+        let path = PathBuf::from(format!("/x/{id}.toml"));
+        let installed = Installed {
+            manifest: test_manifest(id, &[Capability::AddIndicator]),
+            path: path.clone(),
+            origin: Origin::User,
+        };
+        host.registry.borrow_mut().recover(&crash_guard::Recovery {
+            quarantined: [id.to_owned()].into(),
+            ..Default::default()
+        });
+        host.registry.borrow_mut().reconcile(
+            Found {
+                extensions: [(id.to_owned(), installed)].into(),
+                problems: Vec::new(),
+            },
+            Settings {
+                enabled: [id.to_owned()].into(),
+                ..Settings::default()
+            },
+        );
+        let (out, sent) = std::sync::mpsc::sync_channel::<Vec<u8>>(8);
+        let next = || serde_json::from_slice::<FromShell>(&sent.try_recv().unwrap()[4..]).unwrap();
+        host.link_event(LinkEvent::Connected(out));
+        next();
+        assert_eq!(
+            next(),
+            FromShell::SetExtensions {
+                manifests: Vec::new()
+            }
+        );
+        let state = || host.registry.borrow().entry(id).unwrap().state.clone();
+        assert!(matches!(state(), State::Quarantined(_)));
+
+        host.manual_restart(id);
+        assert!(matches!(next(), FromShell::SetRevoked { .. }));
+        assert_eq!(
+            next(),
+            FromShell::SetExtensions {
+                manifests: vec![path]
+            }
+        );
+        assert!(sent.try_recv().is_err(), "no second start");
+        assert_eq!(state(), State::Starting);
+        for frame in [
+            ToShell::SnapshotBegin,
+            ToShell::Available {
+                extension: id.into(),
+                sandbox: None,
+            },
+            ToShell::SnapshotEnd,
+        ] {
+            host.link_event(LinkEvent::Frame(serde_json::to_vec(&frame).unwrap()));
+        }
+        assert_eq!(state(), State::Running);
+    }
+
+    /// The shell watches the executables of just the broker's extensions,
+    /// also while one restarts, and asks the broker about a new file once.
+    fn broker_mode_asks_once_about_a_replaced_executable() {
+        let _dispatch = crate::test_dispatch_guard();
+        let host = Host::headless_with(Some(Remote::new("/nonexistent/shell.sock")));
+        let (id, off) = ("org.example.Replaced", "org.example.Off");
+        let dir = tempfile::tempdir().unwrap();
+        let replace = |id: &str| {
+            use std::os::unix::fs::PermissionsExt;
+            let staging = dir.path().join("staging");
+            std::fs::write(&staging, "image").unwrap();
+            std::fs::set_permissions(&staging, std::fs::Permissions::from_mode(0o700)).unwrap();
+            std::fs::rename(&staging, dir.path().join(id)).unwrap();
+        };
+        let extensions: BTreeMap<_, _> = [id, off]
+            .map(|id| {
+                replace(id);
+                let mut manifest = test_manifest(id, &[Capability::AddIndicator]);
+                manifest.exec = dir.path().join(id);
+                let installed = Installed {
+                    manifest,
+                    path: PathBuf::from(format!("/x/{id}.toml")),
+                    origin: Origin::User,
+                };
+                (id.to_owned(), installed)
+            })
+            .into();
+        // What a reload does, bar reading the disk.
+        let set_enabled = |enabled: &[&str]| {
+            let actions = host.registry.borrow_mut().reconcile(
+                Found {
+                    extensions: extensions.clone(),
+                    problems: Vec::new(),
+                },
+                Settings {
+                    enabled: enabled.iter().map(|id| id.to_string()).collect(),
+                    ..Settings::default()
+                },
+            );
+            host.run(actions);
+            host.send_settings();
+            host.follow_broker();
+        };
+        let watched = || -> Vec<String> { host.binary_watches.borrow().keys().cloned().collect() };
+        let (out, sent) = std::sync::mpsc::sync_channel::<Vec<u8>>(32);
+        let checked = || -> Vec<String> {
+            sent.try_iter()
+                .filter_map(|frame| match serde_json::from_slice(&frame[4..]).unwrap() {
+                    FromShell::CheckExecutable { extension } => Some(extension),
+                    _ => None,
+                })
+                .collect()
+        };
+        let context = glib::MainContext::default();
+        // Dispatch until a check is sent, then as long again as one takes.
+        let checks = |patience: Duration| {
+            let mut found = Vec::new();
+            let mut deadline = Instant::now() + patience;
+            while Instant::now() < deadline {
+                while context.iteration(false) {}
+                let new = checked();
+                if !new.is_empty() {
+                    found.extend(new);
+                    deadline = Instant::now() + 3 * WATCH_QUIET;
+                }
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            found
+        };
+
+        set_enabled(&[id]);
+        assert_eq!(watched(), [id]);
+        host.link_event(LinkEvent::Connected(out));
+        assert_eq!(checked(), [id]);
+        for frame in [
+            ToShell::SnapshotBegin,
+            ToShell::Available {
+                extension: id.into(),
+                sandbox: None,
+            },
+            ToShell::SnapshotEnd,
+        ] {
+            host.link_event(LinkEvent::Frame(serde_json::to_vec(&frame).unwrap()));
+        }
+
+        // The other one is not the broker's to run.
+        replace(off);
+        assert_eq!(checks(3 * WATCH_QUIET), [] as [&str; 0]);
+        // A reload that comes first does not swallow the change.
+        replace(id);
+        set_enabled(&[id]);
+        assert_eq!(checks(Duration::from_secs(5)), [id]);
+
+        let down = ToShell::Unavailable {
+            extension: id.into(),
+        };
+        host.link_event(LinkEvent::Frame(serde_json::to_vec(&down).unwrap()));
+        assert_eq!(
+            host.registry.borrow().entry(id).unwrap().state,
+            State::Restarting
+        );
+        host.run(Vec::new());
+        assert_eq!(watched(), [id], "it restarts");
+        replace(id);
+        assert_eq!(checks(Duration::from_secs(5)), [id]);
+
+        set_enabled(&[off]);
+        assert_eq!(watched(), [off]);
+        set_enabled(&[]);
+        assert!(watched().is_empty());
+    }
+
+    /// `tuna-extensions dev` beside the extension broker: the shell runs
+    /// that one extension, of which the broker never hears.
+    fn broker_mode_runs_a_development_extension_in_the_shell() {
+        use std::io::Read;
+        use std::os::unix::fs::{symlink, PermissionsExt};
+        use tuna_extension::dev_dir as transport;
+
+        const ID: &str = "org.example.Installed";
+        const DEV: &str = "org.example.Developed";
+        let _dispatch = crate::test_dispatch_guard();
+        let host = Host::headless_with(Some(Remote::new("/nonexistent/shell.sock")));
+        let runtime = tempfile::tempdir().unwrap();
+        let private = std::fs::Permissions::from_mode(0o700);
+        std::fs::set_permissions(runtime.path(), private.clone()).unwrap();
+
+        // It writes down what the shell sends it.
+        let exec = runtime.path().join("developed");
+        let build = || {
+            let staging = runtime.path().join("staging");
+            std::fs::write(&staging, "#!/bin/sh\nexec cat >>\"$0.heard\"\n").unwrap();
+            std::fs::set_permissions(&staging, private.clone()).unwrap();
+            std::fs::rename(&staging, &exec).unwrap();
+        };
+        build();
+        let heard = || {
+            let heard = std::fs::read(runtime.path().join("developed.heard"));
+            String::from_utf8_lossy(&heard.unwrap_or_default()).into_owned()
+        };
+        let manifest = runtime.path().join(format!("{DEV}.toml"));
+        std::fs::write(
+            &manifest,
+            format!(
+                "id = \"{DEV}\"\nname = \"{DEV}\"\nexec = \"{}\"\napi = 1\n\
+                 capabilities = [\"add-indicator\", \"add-search-provider\"]\n\
+                 search-prefix = \"ts \"\n",
+                exec.display()
+            ),
+        )
+        .unwrap();
+        // The request `tuna-extensions dev` leaves for the shell.
+        let requests = transport::open_directory(runtime.path(), true).unwrap();
+        let request = |token: &str| {
+            let path = transport::pinned_path(&requests).join(token);
+            let listener =
+                std::os::unix::net::UnixListener::bind(path.with_extension(transport::SOCKET_EXT))
+                    .unwrap();
+            listener.set_nonblocking(true).unwrap();
+            symlink(&manifest, path.with_extension(transport::REQUEST_EXT)).unwrap();
+            listener
+        };
+        *host.dev_dir.borrow_mut() = Some(runtime.path().join(transport::SUBDIR));
+
+        let installed = Installed {
+            manifest: test_manifest(
+                ID,
+                &[Capability::AddIndicator, Capability::AddSearchProvider],
+            ),
+            path: PathBuf::from(format!("/x/{ID}.toml")),
+            origin: Origin::User,
+        };
+        // What a reload does, bar finding the installed extensions.
+        let reload = || {
+            let mut found = Found {
+                extensions: [(ID.to_owned(), installed.clone())].into(),
+                problems: Vec::new(),
+            };
+            let mut settings = Settings {
+                enabled: [ID.to_owned()].into(),
+                ..Settings::default()
+            };
+            host.load_development(&mut found, &mut settings);
+            let actions = host.registry.borrow_mut().reconcile(found, settings);
+            host.run(actions);
+            host.send_settings();
+            host.follow_broker();
+        };
+        let (out, sent) = std::sync::mpsc::sync_channel::<Vec<u8>>(64);
+        let told = || -> Vec<FromShell> {
+            sent.try_iter()
+                .map(|frame| serde_json::from_slice(&frame[4..]).unwrap())
+                .collect()
+        };
+        let from_broker = |frame: ToShell| {
+            host.link_event(LinkEvent::Frame(serde_json::to_vec(&frame).unwrap()));
+        };
+        let generation = || host.registry.borrow().entry(DEV).unwrap().generation;
+        let from_dev = |request: &Request| {
+            host.frame(DEV, generation(), &serde_json::to_vec(request).unwrap());
+        };
+        let hello = Request::Hello {
+            api: tuna_extension::API_VERSION,
+            id: DEV.into(),
+        };
+        let state = |id: &str| host.registry.borrow().entry(id).unwrap().state.clone();
+        let context = glib::MainContext::default();
+        let wait = |what: &str, done: &dyn Fn() -> bool| {
+            let deadline = Instant::now() + Duration::from_secs(5);
+            while !done() {
+                assert!(Instant::now() < deadline, "{what}");
+                while context.iteration(false) {}
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        };
+
+        host.link_event(LinkEvent::Connected(out));
+        let listener = request("0123456789abcdef");
+        told();
+        reload();
+        let (mut cli, _) = listener.accept().unwrap();
+        cli.set_read_timeout(Some(Duration::from_secs(1))).unwrap();
+        let mut answer = [0];
+        cli.read_exact(&mut answer).unwrap();
+        assert_eq!(answer, [transport::ACCEPTED]);
+        let only_installed = FromShell::SetExtensions {
+            manifests: vec![installed.path.clone()],
+        };
+        assert_eq!(told().get(1), Some(&only_installed));
+        let conns = || -> Vec<String> { host.conns.borrow().keys().cloned().collect() };
+        assert_eq!(conns(), [DEV]);
+        let watched = || -> Vec<String> { host.binary_watches.borrow().keys().cloned().collect() };
+        assert_eq!(watched(), [DEV, ID]);
+
+        from_broker(ToShell::SnapshotBegin);
+        from_broker(ToShell::Upsert {
+            extension: ID.into(),
+            key: "cell".into(),
+            contribution: Contribution::Indicator {
+                icon: "x".into(),
+                label: "Brokered".into(),
+                tooltip: String::new(),
+                area: IndicatorArea::Panel,
+                tone: Default::default(),
+            },
+        });
+        from_broker(ToShell::SnapshotEnd);
+        from_dev(&hello);
+        from_dev(&indicator("cell"));
+        assert_eq!((state(ID), state(DEV)), (State::Running, State::Running));
+        let list: serde_json::Value = serde_json::from_str(&host.list_json()).unwrap();
+        assert_eq!(list[0]["origin"], "development");
+        assert_eq!(list[0]["sandbox_status"], "not sandboxed");
+        assert_eq!(
+            list[1]["sandbox_status"],
+            "not reported by the extension broker"
+        );
+
+        // A press on each goes to whoever runs it.
+        host.press(DEV, "cell", false);
+        wait("the press never reached the extension", &|| {
+            heard().contains("activate")
+        });
+        assert_eq!(told(), []);
+        host.press(ID, "cell", false);
+        assert!(matches!(&told()[..], [FromShell::Press { extension, .. }] if extension == ID));
+
+        // Both declare the prefix, so both are asked.
+        let asked: Vec<String> = host
+            .search("ts lap")
+            .into_iter()
+            .map(|(id, _)| id)
+            .collect();
+        assert_eq!(asked, [DEV, ID]);
+        assert!(matches!(&told()[..], [FromShell::Search { extension, .. }] if extension == ID));
+        wait("the search never reached the extension", &|| {
+            heard().contains("lap")
+        });
+
+        // A rebuild is the shell's to notice and to run.
+        let before = generation();
+        build();
+        wait("the rebuilt executable did not run", &|| {
+            generation() > before && conns() == [DEV]
+        });
+        assert_eq!(told(), []);
+        from_dev(&hello);
+        from_dev(&indicator("cell"));
+
+        // The broker gone for good takes only its own extension along.
+        for _ in 0..4 {
+            host.link_event(LinkEvent::Lost("gone".into()));
+            assert_eq!(state(DEV), State::Running);
+        }
+        assert_eq!(state(ID), State::Failed(remote::UNAVAILABLE.into()));
+        assert_eq!(drawn_keys(&host, ID), [] as [&str; 0]);
+        assert_eq!(drawn_keys(&host, DEV), ["cell"]);
+        // Restart needs no link either.
+        let before = generation();
+        host.manual_restart(DEV);
+        assert!(generation() > before);
+        assert_eq!(conns(), [DEV]);
+        from_dev(&hello);
+        from_dev(&indicator("cell"));
+
+        // A failed one keeps its watch, for the rebuild that mends it.
+        host.fault(DEV, generation(), Fault::HelloTimeout);
+        assert!(matches!(state(DEV), State::Failed(_)));
+        assert!(conns().is_empty());
+        reload();
+        assert_eq!(watched(), [DEV, ID]);
+        let before = generation();
+        build();
+        wait("a rebuild did not restart the failed extension", &|| {
+            generation() > before && conns() == [DEV]
+        });
+        from_dev(&hello);
+        from_dev(&indicator("cell"));
+        assert_eq!(drawn_keys(&host, DEV), ["cell"]);
+
+        // The command ends: so do its process, its items and its watch.
+        host.development.borrow_mut().remove(DEV);
+        reload();
+        assert!(conns().is_empty());
+        assert_eq!(drawn_keys(&host, DEV), [] as [&str; 0]);
+        assert_eq!(watched(), [ID]);
+        assert!(host.registry.borrow().entry(DEV).is_none());
+    }
+
+    /// The overview's search over the broker's link, as
+    /// [`a_search_reaches_only_the_addressed_extension_and_its_rows_go_with_it`]
+    /// has it without one.
+    fn broker_mode_searches_only_the_addressed_extension() {
+        let _dispatch = crate::test_dispatch_guard();
+        let host = Host::headless_with(Some(Remote::new("/nonexistent/shell.sock")));
+        let (id, other) = ("org.example.Devices", "org.example.Other");
+        let installed = [
+            (id, Capability::AddSearchProvider),
+            (other, Capability::AddIndicator),
+        ]
+        .map(|(id, capability)| {
+            let installed = Installed {
+                manifest: test_manifest(id, &[capability]),
+                path: PathBuf::from(format!("/x/{id}.toml")),
+                origin: Origin::User,
+            };
+            (id.to_owned(), installed)
+        });
+        let set_enabled = |enabled: &[&str]| {
+            host.registry.borrow_mut().reconcile(
+                Found {
+                    extensions: installed.clone().into(),
+                    problems: Vec::new(),
+                },
+                Settings {
+                    enabled: enabled.iter().map(|id| id.to_string()).collect(),
+                    ..Settings::default()
+                },
+            );
+        };
+        set_enabled(&[id, other]);
+        let (out, sent) = std::sync::mpsc::sync_channel::<Vec<u8>>(32);
+        let next = || {
+            let frame = sent.try_recv().ok()?;
+            Some(serde_json::from_slice::<FromShell>(&frame[4..]).unwrap())
+        };
+        let frame = |frame: ToShell| {
+            host.link_event(LinkEvent::Frame(serde_json::to_vec(&frame).unwrap()));
+        };
+        let available = |id: &str| ToShell::Available {
+            extension: id.into(),
+            sandbox: None,
+        };
+        host.link_event(LinkEvent::Connected(out));
+        assert!(matches!(next(), Some(FromShell::SetRevoked { .. })));
+        assert!(matches!(next(), Some(FromShell::SetExtensions { .. })));
+        for id in [id, other] {
+            let extension = id.to_owned();
+            assert_eq!(next(), Some(FromShell::CheckExecutable { extension }));
+        }
+        frame(ToShell::SnapshotBegin);
+        frame(available(id));
+        frame(available(other));
+        frame(ToShell::SnapshotEnd);
+
+        let parent = gtk::Box::new(gtk::Orientation::Vertical, 0);
+        let selection = Rc::new(crate::search_nav::Selection::new(
+            vec![parent.clone().upcast()],
+            parent.clone().upcast(),
+            gtk::SearchEntry::new(),
+        ));
+        let search = crate::extension_search::ExtensionSearch::new(
+            host.clone(),
+            parent.clone(),
+            selection.clone(),
+            Rc::new(|| {}),
+        );
+        let asked = |serial, query: &str| {
+            Some(FromShell::Search {
+                extension: id.into(),
+                serial,
+                query: query.into(),
+            })
+        };
+        let answer = |serial| ToShell::SearchResults {
+            extension: id.into(),
+            serial,
+            results: vec![SearchResult {
+                id: "ssh:laptop".into(),
+                label: "SSH".into(),
+                subtitle: "laptop".into(),
+                icon: String::new(),
+            }],
+        };
+        for typed in ["t", "ts", "ts ", "secret", "my ts lap"] {
+            search.query(typed);
+            assert_eq!(next(), None, "{typed:?} crossed the link");
+            assert_eq!(children(&parent), 0);
+        }
+        search.query("ts l");
+        assert_eq!(next(), asked(6, "ts l"));
+        search.query("ts lap");
+        assert_eq!(next(), asked(7, "ts lap"));
+        assert_eq!(next(), None, "only the addressed one is asked");
+        frame(answer(6));
+        assert_eq!(selection.default_result(), None, "a stale answer");
+        frame(answer(7));
+        assert_eq!(shown_text(&parent), [id, "SSH", "laptop"]);
+        let row = selection.default_result().expect("a default result");
+        row.downcast::<gtk::Button>().unwrap().emit_clicked();
+        let chosen = FromShell::ActivateResult {
+            extension: id.into(),
+            serial: 7,
+            result: "ssh:laptop".into(),
+        };
+        assert_eq!(next(), Some(chosen));
+        // No longer addressed, it is told once, and only that.
+        search.query("secret");
+        assert_eq!(next(), asked(8, ""));
+        search.query("secrets");
+        assert_eq!(next(), None);
+
+        // Its rows go at once with its process, its grant and the link, and
+        // it is asked again only when the text changes.
+        let mut serial = 9;
+        let mut draw = || {
+            serial += 1;
+            search.query("ts lap");
+            assert_eq!(next(), asked(serial, "ts lap"));
+            frame(answer(serial));
+            assert_eq!(shown_text(&parent), [id, "SSH", "laptop"]);
+        };
+        draw();
+        frame(ToShell::Unavailable {
+            extension: id.into(),
+        });
+        assert_eq!(children(&parent), 0);
+        frame(available(id));
+        assert_eq!(next(), None);
+        draw();
+        set_enabled(&[other]);
+        host.follow_broker();
+        assert_eq!(children(&parent), 0);
+        set_enabled(&[id, other]);
+        draw();
+        host.link_event(LinkEvent::Lost("gone".into()));
+        assert_eq!(children(&parent), 0, "no dimmed rows");
+        assert_eq!(selection.default_result(), None);
+    }
+
+    /// Whether `widget`'s accessible description is `text`, or unset for
+    /// `None`.
+    fn described(widget: &gtk::Widget, text: Option<&str>) -> bool {
+        use gtk::glib::translate::{IntoGlib, ToGlibPtr};
+        let property = gtk::AccessibleProperty::Description;
+        let Some(text) = text else {
+            return !gtk::test_accessible_has_property(widget, property);
+        };
+        let accessible: &gtk::Accessible = widget.upcast_ref();
+        let text = std::ffi::CString::new(text).unwrap();
+        // SAFETY: the description's value is one string, which outlives the
+        // call; a mismatch comes back as a string to free.
+        unsafe {
+            let found = gtk::ffi::gtk_test_accessible_check_property(
+                accessible.to_glib_none().0,
+                property.into_glib(),
+                text.as_ptr(),
+            );
+            glib::ffi::g_free(found.cast());
+            found.is_null()
+        }
+    }
+
+    fn tones_set_the_icons_class_and_the_accessible_description() {
+        let _dispatch = crate::test_dispatch_guard();
+        let host = Host::headless();
+        host.attach_quick_settings(QsHooks {
+            add: Rc::new(|_, _, _, _| {}),
+            remove: Rc::new(|_| {}),
+        });
+        let id = "org.fuzz.Tone";
+        let _events = connected(
+            &host,
+            id,
+            &[
+                Capability::AddIndicator,
+                Capability::AddPanelMenu,
+                Capability::AddQuickSettingsToggle,
+            ],
+        );
+        // The icon, and the widget that carries the description.
+        let drawn = || match host.surfaces.borrow()[id].drawn.get("k") {
+            Some(Drawn::Panel { widget, image, .. }) => (image.clone(), widget.clone()),
+            Some(Drawn::Toggle { tile, .. }) => (tile.icon.clone(), tile.button.clone().upcast()),
+            Some(Drawn::Status { image }) => (image.clone(), image.clone().upcast()),
+            None => panic!("nothing drawn"),
+        };
+        // Each contribution, and the tooltip its description must keep.
+        for (request, tooltip) in [
+            (indicator("k"), Some("Connected")),
+            (menu("k", None), None),
+            (toggle("k", "Toggle", vec![]), None),
+            (
+                toggle("k", "Toggle", vec![MenuItem::action("a", "A")]),
+                None,
+            ),
+            (
+                Request::SetIndicator {
+                    key: "k".into(),
+                    icon: "network-vpn-symbolic".into(),
+                    label: "VPN".into(),
+                    tooltip: String::new(),
+                    area: IndicatorArea::QuickSettings,
+                    tone: Default::default(),
+                },
+                None,
+            ),
+        ] {
+            let mut first = None;
+            // From the first drawing on, then in place, there and back.
+            for tone in [
+                "warning",
+                "error",
+                "accent",
+                "normal",
+                "warning",
+                "unheard-of",
+            ] {
+                let mut json: serde_json::Value = serde_json::from_slice(&frame(&request)).unwrap();
+                json["tone"] = tone.into();
+                host.frame(id, 0, json.to_string().as_bytes());
+                let (image, widget) = drawn();
+                assert_eq!(*first.get_or_insert(image.clone()), image, "in place");
+                let known = ["accent", "warning", "error"];
+                for class in known {
+                    assert_eq!(image.has_css_class(class), class == tone, "{tone}: {class}");
+                }
+                let spoken = known.contains(&tone).then(|| match tooltip {
+                    Some(tooltip) => format!("{tooltip}, {tone}"),
+                    None => tone.to_owned(),
+                });
+                assert!(
+                    described(&widget, spoken.as_deref()),
+                    "{request:?}: {tone} is described as {spoken:?}"
+                );
+            }
+            render(&host, id, &Request::Remove { key: "k".into() });
+        }
     }
 
     /// `tuna-extensions dev` streams what the shell writes to the lease:
@@ -2980,6 +3854,7 @@ mod tests {
         let selection = Rc::new(crate::search_nav::Selection::new(
             vec![parent.clone().upcast()],
             parent.clone().upcast(),
+            gtk::SearchEntry::new(),
         ));
         let closed = Rc::new(Cell::new(0));
         let count = closed.clone();
@@ -3303,6 +4178,7 @@ mod tests {
                 label: "VPN".into(),
                 tooltip: String::new(),
                 area: IndicatorArea::QuickSettings,
+                tone: Default::default(),
             },
         );
         assert_eq!(children(&host.system_indicators()), 1);
@@ -3315,6 +4191,7 @@ mod tests {
                 label: "VPN2".into(),
                 tooltip: String::new(),
                 area: IndicatorArea::Panel,
+                tone: Default::default(),
             },
         );
         assert_eq!(children(&host.panel()), 2, "changing area rebuilds it");
@@ -3381,6 +4258,7 @@ mod tests {
                 label: String::new(),
                 tooltip: String::new(),
                 area: IndicatorArea::Panel,
+                tone: Default::default(),
             },
             Request::SetIndicator {
                 key: "bad-text".into(),
@@ -3388,6 +4266,7 @@ mod tests {
                 label: hostile_text.clone(),
                 tooltip: String::new(),
                 area: IndicatorArea::Panel,
+                tone: Default::default(),
             },
             Request::SetPanelMenu {
                 key: "bad-items".into(),
@@ -3396,6 +4275,7 @@ mod tests {
                 tooltip: String::new(),
                 items: many_items.clone(),
                 placement: None,
+                tone: Default::default(),
             },
         ] {
             render(&host, "org.fuzz.Hostile", &bad);
@@ -3461,6 +4341,7 @@ mod tests {
                     } else {
                         IndicatorArea::QuickSettings
                     },
+                    tone: Default::default(),
                 },
             };
             render_at(&host, "org.fuzz.Hostile", &request, now);

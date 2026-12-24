@@ -38,6 +38,21 @@ def load(name, path):
 
 
 guest = load("tuna_vm_suite_search", GUEST)
+SCHEMA = "org.gnome.desktop.search-providers"
+# As Flatpak exports it: the app's own file with DefaultDisabled added.
+INI = ("[Shell Search Provider]\nDesktopId=org.tunaos.{0}.desktop\nBusName=org.tunaos.{0}\n"
+       "ObjectPath=/org/tunaos/{0}/SearchProvider\nVersion=2\n")
+FLATPAK_INI = INI + "DefaultDisabled=true\n"
+COMPASS = suite.COMPASS
+
+
+def read_default_disabled(text):
+    with tempfile.TemporaryDirectory() as folder:
+        path = Path(folder, "provider.ini")
+        path.write_text(text)
+        return guest.default_disabled(path)
+
+
 OFFLINE = "error: Unable to load summary from remote flatpark: Could not resolve host: dl.flatpark.org"
 
 
@@ -50,6 +65,11 @@ class World:
         self.providers = {app: None for app in suite.APPS}
         self.windows, self.recent, self.serial, self.dialog = {}, {}, 0, True
         self.calls = []
+        # gsettings' own text, and when the shell has read the change.
+        self.settings = {"enabled": "['org.example.Kept.desktop']", "disabled": "@as []",
+                         "disable-external": "false", "sort-order": "['org.gnome.Settings.desktop']"}
+        self.opted_in = None
+        self.compass, self.clipboard = None, ""
 
     def sleep(self, seconds):
         self.now += seconds
@@ -75,10 +95,62 @@ class World:
                 if "never-exits" not in self.quirks:
                     self.providers[app] = None
 
+    def ini(self, app):
+        return (INI if "not-default-disabled" in self.quirks else FLATPAK_INI).format(app)
+
+    def selected(self, app):
+        """The shell's rule (crates/shell-gtk/src/providers.rs select)."""
+        if "only-before-opt-in" in self.quirks:
+            return self.opted_in is None
+        if "no-exports" in self.quirks:
+            return False
+        if "not-default-disabled" in self.quirks:
+            return True
+        return (self.opted_in is not None and self.now >= self.opted_in + 1
+                and f"{suite.app_id(app)}.desktop" in self.settings["enabled"])
+
+    def compass_rows(self):
+        """What Compass's section lists for the query, or nothing."""
+        on = self.quirks & {"compass-always-on", "compass-early"} or (
+            "org.tunaos.compass.desktop" in self.settings["enabled"] and "no-exports" not in self.quirks)
+        if not on or not self.query or "compass-silent" in self.quirks:
+            return []
+        self.compass = self.compass or self.now
+        # Its first start misses the shell's 5 s; the next search finds it running.
+        if self.now < self.compass + 6:
+            return []
+        secret = self.clipboard and self.query == self.clipboard
+        if secret:
+            return [f"{self.query} (window)"] if "compass-lists-windows" in self.quirks else []
+        if self.query != "settings":
+            return []
+        rows = ["Compass Settings", "Extension Settings", "Shortcut Settings"]
+        if "compass-four-rows" in self.quirks:
+            rows.append("Theme Settings")
+        if "compass-lists-clipboard" in self.quirks:
+            rows[2] = f"Paste {self.clipboard}"
+        if "compass-lists-ai" in self.quirks:
+            rows[2] = "Settings are preferences (generated)"
+        return rows
+
+    def gsettings(self, *command):
+        """The guest helper's call_user, for the search-providers schema."""
+        program, verb, schema, key, *value = command
+        assert (program, schema) == ("gsettings", SCHEMA), command
+        if verb == "get":
+            return self.settings[key]
+        assert verb == "set" and key == "enabled", command
+        self.opted_in = self.now
+        if "opt-in-lost" not in self.quirks:
+            self.settings[key], = value
+        return ""
+
     def type(self, query):
         self.query, self.asked = query, {}
         self.settle()
         for app in suite.APPS if query else ():
+            if not self.selected(app):
+                continue
             if self.providers[app] is None:
                 if f"{app}-not-started" in self.quirks:
                     continue
@@ -109,6 +181,13 @@ class World:
         for icon, name in self.sections().items():
             out += [(icon, [100, y, 60, 60]), (name, [200, y, 400, 40])]
             y += 72
+        rows = self.compass_rows()
+        for section in range(2 if "compass-twice" in self.quirks else 1) if rows else ():
+            out.append((suite.COMPASS_NAME, [100, y, 60, 60]))
+            for name in rows:
+                out.append((name, [200, y, 400, 40]))
+                y += 44
+            y += 28
         return out
 
     def scene(self):
@@ -139,6 +218,11 @@ class World:
             elif self.windows:
                 app, _ = self.windows.popitem()
                 self.providers[app]["used"] = self.now
+        elif names[0] == "ctrl":
+            if names[1] == "c":
+                self.clipboard = self.query
+            elif names[1] == "v" and "no-clipboard" not in self.quirks:
+                self.type(self.query + self.clipboard)
         else:
             self.type(self.query + names[0])
 
@@ -194,10 +278,18 @@ class World:
         for app in suite.APPS:
             missing = gone or f"{app}-broken" in self.quirks
             origin = "tuna-os" if f"{app}-elsewhere" in self.quirks else "flatpark"
-            apps[app] = dict.fromkeys(("ref", "commit", "origin", "ini", "service")) if missing else {
+            keys = ("ref", "commit", "origin", "ini", "default_disabled", "service")
+            apps[app] = dict.fromkeys(keys) if missing else {
                 "ref": f"app/{suite.app_id(app)}/x86_64/stable", "commit": "ab" * 32, "origin": origin,
-                "ini": None if "no-ini" in self.quirks else "[Shell Search Provider]",
+                "ini": None if "no-ini" in self.quirks else self.ini(app),
+                "default_disabled": None if "no-ini" in self.quirks else read_default_disabled(self.ini(app)),
                 "service": None if "no-service" in self.quirks else "[D-BUS Service]"}
+        missing = gone or "compass-broken" in self.quirks
+        apps[COMPASS] = {"ref": None if missing else "app/org.tunaos.compass/x86_64/stable",
+                         "commit": None if missing else "cd" * 32, "origin": None if missing else "flatpark",
+                         "ini": None if missing else "[Shell Search Provider]", "service": None if missing or
+                         "compass-no-service" in self.quirks else "[D-BUS Service]",
+                         "default_disabled": None if missing else "compass-always-on" not in self.quirks}
         remote = {"url": suite.FLATPARK_URL, "gpg-verify": "false" if "unsigned" in self.quirks else "true"}
         return {"apps": apps, "remotes": {} if gone else {"flatpark": remote}, "installed": "", "free_mib": 9000}
 
@@ -213,10 +305,18 @@ class World:
                                       {"pid": 42, "comm": app, "started": p["started"],
                                        "service": p["service"] and "not-a-service" not in self.quirks}])
             rows[app] = row
+        rows[COMPASS] = {"activatable": True, "owner": self.compass and ":1.99", "pid": None, "processes": [],
+                         "sandbox": self.compass and {"application": "org.example.Other" if "compass-impostor" in
+                                                      self.quirks else "org.tunaos.compass", "instance": "99"}}
         return {"now": self.now, "providers": rows}
 
     def suite_session(self):
-        return {"data_dirs": ["/var/lib/flatpak/exports/share"], **self.suite_state()}
+        exports = [] if "no-exports" in self.quirks else ["/var/lib/flatpak/exports/share/"]
+        return {"data_dirs": [*exports, "/usr/share"], **self.suite_state()}
+
+    def suite_enable(self, *apps):
+        with mock.patch.object(guest, "call_user", self.gsettings):
+            return guest.enable(apps)
 
     def suite_document(self, app, title):
         self.made = suite.file_name(app, title)
@@ -262,7 +362,8 @@ class EndToEnd(unittest.TestCase):
         self.assertEqual((world.overview, world.windows), (False, {}))
         self.assertIn("its provider not running before", world.records["V-SUITE-SEARCH-DECKS"][1])
         self.assertLessEqual({"install.json", "session.json", "letters-search.json", "tables-search.json",
-                              "decks-search.json", "idle.json", "steps.json"}, set(world.files))
+                              "decks-search.json", "idle.json", "steps.json",
+                              "before-opt-in.json", "enabled.json"}, set(world.files))
         # Evidence names each installed ref, commit and origin.
         saved = json.loads(world.files["install.json"])["inventory"]["apps"]["tables"]
         self.assertEqual((saved["origin"], saved["commit"]), ("flatpark", "ab" * 32))
@@ -279,12 +380,83 @@ class EndToEnd(unittest.TestCase):
                  "wrong-sandbox": ("ACTIVATION", "org.example.Other"),
                  "not-a-service": ("ACTIVATION", "runs as its D-Bus service"),
                  "search-only-stays": ("IDLE", "the last search ended; it was left running"),
-                 "second-search-empty": ("IDLE", "the second search")}
+                 "second-search-empty": ("IDLE", "the second search"),
+                 "compass-broken": ("COMPASS", "apply_extra script failed"),
+                 "compass-no-service": ("COMPASS", "exports no D-Bus service file"),
+                 "compass-always-on": ("COMPASS", "not off by default"),
+                 "compass-early": ("COMPASS", "shows Compass before it was enabled"),
+                 "compass-silent": ("COMPASS", "in 'enabled': yes"),
+                 "compass-four-rows": ("COMPASS", "shows 4 rows"),
+                 "compass-twice": ("COMPASS", "shows 2 Compass sections"),
+                 "compass-lists-windows": ("COMPASS", "answered the title of an open window"),
+                 "compass-lists-clipboard": ("COMPASS", "private or generated"),
+                 "compass-lists-ai": ("COMPASS", "private or generated"),
+                 "compass-impostor": ("COMPASS", "org.example.Other"),
+                 "no-clipboard": ("COMPASS", "the clipboard never held")}
         for quirk, (gate, message) in cases.items():
             with self.subTest(quirk):
                 world = run_world(quirk)
                 self.assertEqual(failed(world), {gate}, world.records)
                 self.assertIn(message, world.records[f"V-SUITE-SEARCH-{gate}"][1])
+
+    def test_the_providers_are_opted_in_as_in_settings(self):
+        world = run_world()
+        seen = json.loads(world.files["before-opt-in.json"])
+        self.assertEqual((seen["started"], seen["error"]), ([], None))
+        saved = json.loads(world.files["enabled.json"])
+        self.assertEqual(saved["before"]["enabled"], ["org.example.Kept.desktop"])
+        self.assertEqual(saved["after"]["enabled"], ["org.example.Kept.desktop", *(
+            f"org.tunaos.{app}.desktop" for app in suite.APPS)])
+        self.assertEqual(saved["default_disabled"], dict.fromkeys(suite.APPS, True))
+        self.assertEqual(world.logins, 1)
+
+    def test_compass_is_searched_before_and_after_it_is_enabled(self):
+        world = run_world()
+        saved = json.loads(world.files["compass.json"])
+        # Only Compass's own gate switches it on, after the suite's.
+        self.assertNotIn("org.tunaos.compass.desktop",
+                         json.loads(world.files["enabled.json"])["after"]["enabled"])
+        self.assertNotIn("org.tunaos.compass.desktop", saved["enabled"]["before"]["enabled"])
+        self.assertIn("org.tunaos.compass.desktop", saved["enabled"]["after"]["enabled"])
+        # The query it answers is one that showed nothing before.
+        off = {row["query"]: row for row in saved["searches"] if not row["enabled"]}
+        self.assertEqual((saved["answered"], off["settings"]["sections"]), ("settings", 0))
+        on = [row for row in saved["searches"] if row["enabled"]]
+        self.assertEqual([(row["sections"], len(row["rows"])) for row in on if row["query"] == "settings"], [(1, 3)])
+        # The last search is for what the window and the clipboard hold.
+        self.assertEqual((on[-1]["query"], on[-1]["sections"]), (world.clipboard, 0))
+        self.assertEqual(world.windows, {})
+
+    def test_an_app_that_did_not_install_is_not_opted_in(self):
+        after = json.loads(run_world("decks-broken").files["enabled.json"])["after"]["enabled"]
+        self.assertNotIn("org.tunaos.decks.desktop", after)
+        self.assertIn("org.tunaos.tables.desktop", after)
+
+    def test_a_provider_that_never_starts_is_diagnosed_in_the_message(self):
+        cases = {"opt-in-lost": "(shell's XDG_DATA_DIRS has Flatpak's exports: yes; DefaultDisabled: yes; "
+                                "in 'enabled': no)",
+                 "no-exports": "(shell's XDG_DATA_DIRS has Flatpak's exports: no; DefaultDisabled: yes; "
+                               "in 'enabled': yes)"}
+        for quirk, why in cases.items():
+            with self.subTest(quirk):
+                world = run_world(quirk)
+                self.assertEqual(failed(world), {"LETTERS", "TABLES", "DECKS", "ACTIVATION", "IDLE", "COMPASS"})
+                self.assertIn(why, world.records[suite.COMPASS_GATE][1])
+                self.assertIn(f"has no service process {why}", world.records["V-SUITE-SEARCH-TABLES"][1])
+                # All three apps' reasons survive the record's 900 characters.
+                self.assertEqual(world.records[suite.ACTIVATION][1].count(why), 3)
+
+    def test_the_search_before_the_opt_in_is_no_activation_evidence(self):
+        world = run_world("not-default-disabled")
+        self.assertEqual(failed(world), set(), world.records)
+        self.assertEqual(json.loads(world.files["before-opt-in.json"])["started"], list(suite.APPS))
+        self.assertEqual(json.loads(world.files["enabled.json"])["default_disabled"],
+                         dict.fromkeys(suite.APPS, False))
+        # Providers that only that search started prove nothing.
+        world = run_world("only-before-opt-in")
+        self.assertEqual(json.loads(world.files["before-opt-in.json"])["started"], list(suite.APPS))
+        self.assertEqual(failed(world), {"LETTERS", "TABLES", "DECKS", "ACTIVATION", "IDLE"})
+        self.assertIn("did not start org.tunaos.letters", world.records[suite.ACTIVATION][1])
 
     def test_a_provider_the_bus_cannot_start_is_named(self):
         world = run_world("tables-not-started")
@@ -336,6 +508,36 @@ class Observations(unittest.TestCase):
         self.assertEqual(suite.own_rows(shown, "letters", "b.md"), [(200, 316, 400, 40)])
         self.assertEqual(suite.own_rows(shown[:3], "letters", "a.md"), [])
 
+    def test_a_compass_section_is_its_icon_with_its_own_rows(self):
+        shown = [("Compass", (400, 20, 145, 145)),  # an app tile alone
+                 ("Settings", (100, 200, 60, 60)), ("Compass", (200, 200, 400, 40)),  # another provider's row
+                 ("Compass", (100, 272, 60, 60)), ("Compass", (200, 272, 400, 40)), ("About", (200, 316, 400, 40)),
+                 ("Tail", (100, 372, 60, 60)), ("other", (200, 372, 400, 40))]
+        self.assertEqual(suite.compass_section(shown), (1, [(200, 272, 400, 40), (200, 316, 400, 40)]))
+        self.assertEqual(suite.compass_section(shown[:3]), (0, []))
+        self.assertEqual(suite.compass_section([]), (0, []))
+
+    def test_compass_rows_are_read_with_their_descriptions(self):
+        def node(role, name, *extents):
+            return {"role": role, "name": name, "toplevel": "Search", "extents": list(extents)}
+        nodes = [node("push button", "Compass", 100, 100, 60, 60), node("label", "Compass", 105, 140, 50, 15),
+                 node("push button", "Settings", 200, 100, 400, 40), node("label", "Open vmsecret", 250, 120, 90, 15),
+                 node("push button", "Tail", 100, 172, 60, 60), node("push button", "vmsecret", 200, 172, 400, 40)]
+        seen = suite.compass_seen(nodes)
+        self.assertEqual(seen, {"sections": 1, "rows": [["Settings", "Open vmsecret"]]})
+        self.assertEqual(suite.compass_problems({"sections": 1, "rows": [["Settings"]]}, "vmsecret"), [])
+        self.assertIn("private or generated", suite.compass_problems(seen, "vmsecret")[0])
+        self.assertIn("private or generated", suite.compass_problems(
+            {"sections": 1, "rows": [["An answer", "Generated on this computer"]]}, "vmsecret")[0])
+        self.assertEqual(len(suite.compass_problems({"sections": 2, "rows": [["a"]] * 4}, "vmsecret")), 2)
+
+    def test_no_compass_query_shows_its_app_tile(self):
+        # A tile is a button called Compass too. Its desktop entry's words:
+        words = "compass application launcher search command palette org.tunaos.compass"
+        for query in suite.COMPASS_QUERIES:
+            self.assertRegex(query, r"^[a-z]+$")
+            self.assertNotIn(query, words)
+
     def test_titles_are_unique_typeable_and_accepted_by_the_guest(self):
         titles = suite.titles_for("0123456789abcdef" * 2)
         self.assertEqual(len(set(titles.values())), 3)
@@ -366,6 +568,28 @@ class Guest(unittest.TestCase):
         self.assertEqual(guest.APPS, suite.EXTENSIONS)
         self.assertEqual(list(suite.APPS), list(guest.APPS))
 
+    def test_compass_has_its_own_bus_name(self):
+        self.assertEqual(guest.COMPASS, suite.COMPASS)
+        self.assertEqual(guest.app_id("compass"), suite.app_id("compass"))
+        self.assertEqual([guest.bus_name(app) for app in ("letters", "compass")],
+                         ["org.tunaos.letters", "org.tunaos.compass.SearchProvider"])
+        with self.assertRaises(ValueError):
+            guest.app_id("other")
+
+    def test_the_inventory_reads_compass_exports_by_their_own_names(self):
+        with tempfile.TemporaryDirectory() as folder:
+            exports = Path(folder)
+            for path, text in (("gnome-shell/search-providers/org.tunaos.compass.search-provider.ini",
+                                FLATPAK_INI.format("compass")),
+                               ("dbus-1/services/org.tunaos.compass.SearchProvider.service", "[D-BUS Service]\n")):
+                (exports / path).parent.mkdir(parents=True)
+                (exports / path).write_text(text)
+            ok = {"status": 0, "output": "x\n"}
+            with mock.patch.multiple(guest, EXPORTS=exports, FLATPAK=exports, attempt=lambda *a, **k: ok), \
+                    mock.patch.object(guest.os, "statvfs", return_value=mock.Mock(f_bavail=1, f_frsize=1)):
+                facts = guest.inventory()["apps"]["compass"]
+        self.assertEqual((facts["service"], facts["default_disabled"]), ("[D-BUS Service]\n", True))
+
     def test_the_remote_is_flatparks_own_and_verified(self):
         self.assertTrue(guest.REMOTES["flatpark"].startswith(suite.FLATPARK_URL))
         source = GUEST.read_text()
@@ -374,6 +598,30 @@ class Guest(unittest.TestCase):
                                          '\ngpg-verify=true\ngpg-verify-summary=true\nxa.title=100%\n')
         self.assertEqual(settings, {"flatpark": {"url": suite.FLATPARK_URL, "gpg-verify": "true",
                                                  "gpg-verify-summary": "true"}})
+
+    def test_the_opt_in_keeps_entries_and_adds_no_duplicate(self):
+        world = World()
+        world.settings["enabled"] = "['org.example.Kept.desktop', 'org.tunaos.tables.desktop']"
+        with mock.patch.object(guest, "call_user", world.gsettings):
+            value = guest.enable(["letters", "tables"])
+            self.assertEqual(value["after"], {
+                "enabled": ["org.example.Kept.desktop", "org.tunaos.tables.desktop", "org.tunaos.letters.desktop"],
+                "disabled": [], "disable-external": False, "sort-order": ["org.gnome.Settings.desktop"]})
+            self.assertEqual(guest.enable(["letters", "tables"])["after"], value["after"])
+            world.settings["enabled"] = "@as []"
+            self.assertEqual(guest.enable(["decks"])["after"]["enabled"], ["org.tunaos.decks.desktop"])
+            with self.assertRaises(ValueError):
+                guest.enable(["decks", "other"])
+
+    def test_default_disabled_is_read_as_the_shell_reads_it(self):
+        ini = INI.format("letters")
+        self.assertIs(read_default_disabled(FLATPAK_INI.format("letters")), True)
+        # Flatpak's key comes last, past the text the inventory keeps.
+        self.assertIs(read_default_disabled(ini + "# note\n" * 200 + "DefaultDisabled=true\n"), True)
+        self.assertIs(read_default_disabled(ini), False)
+        self.assertIs(read_default_disabled(ini + "DefaultDisabled=false\n"), False)
+        self.assertIsNone(read_default_disabled("no key file"))
+        self.assertIsNone(guest.default_disabled(Path("/nonexistent/provider.ini")))
 
     def test_a_bounded_attempt_reports_its_end(self):
         self.assertEqual(guest.attempt("sh", "-c", "echo no >&2; exit 3", timeout=10)["status"], 3)

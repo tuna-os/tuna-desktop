@@ -60,6 +60,9 @@ SIGN_IN_URL = ("https://auth.example.org/authorize?response_type=code&client_id=
                "&code_challenge=E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM"
                "&code_challenge_method=S256")
 SIGN_IN_OPENED = SIGN_IN_URL + "&login_hint=mxid%3A%40ada%3Aexample.org"
+# The address a person's accounts are grouped under (docs/design/accounts-sso.md).
+ADDRESS = "ada@example.org"
+ADDRESS_OPENED = SIGN_IN_URL + "&login_hint=ada%40example.org"
 
 # (bus name, object path, interface XML) of each stand-in; the signatures
 # are the ones crates/portal-accounts/src/host.rs calls.
@@ -312,6 +315,16 @@ class Proof:
         result = self.call(APP, "SignIn", SIGN_IN_URL, "")
         require(result.get("reply") == [], f"SignIn answered {result}")
         require(self.opened[before:] == [SIGN_IN_OPENED], f"SignIn opened {self.opened[before:]}")
+        # An address the app names itself needs no grant: the refused app may
+        # use it, unasked, and the identity is not read.
+        before = len(self.opened)
+        asked = len(self.dialogs), len(self.identity_calls)
+        result = self.call(REFUSED_APP, "SignIn", SIGN_IN_URL, ADDRESS)
+        require(result.get("reply") == [], f"SignIn with an address answered {result}")
+        require(self.opened[before:] == [ADDRESS_OPENED],
+                f"SignIn with an address opened {self.opened[before:]}")
+        require((len(self.dialogs), len(self.identity_calls)) == asked,
+                "SignIn with an address asked the person or read the identity")
 
     def revoke(self):
         # Control: the grant covers this method too until it is revoked.
@@ -353,7 +366,8 @@ STEPS = (
     ("G-ACCOUNTS-DENY", Proof.deny, "An app whose dialog is refused gets AccessDenied and no "
      "identity, and is not asked again"),
     ("G-ACCOUNTS-SIGNIN", Proof.sign_in, "SignIn opens one URL, the app's own request plus the "
-     "encoded login_hint, and returns nothing"),
+     "encoded login_hint, and returns nothing; an account address the app names is the hint as it "
+     "is, with no grant"),
     ("G-ACCOUNTS-REVOKE", Proof.revoke, "Once the permission store says no, GetIdentity, "
      "ResolveCollaborators and SignIn are refused without data and no URL opens"),
     ("G-ACCOUNTS-NO-TOKEN", Proof.no_token, "No reply, error or opened URL holds the access token "

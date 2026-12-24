@@ -718,6 +718,14 @@ by disconnecting, and check that each surface's server-side data is
 dropped. The isolated diff is retained in XDG-DIALOG-CYCLE-PATCH.diff; the
 pinned version stays 0.7.0.
 
+Issue #588 additionally changes src/wayland/viewporter/mod.rs: a second
+get_viewport for a surface raises viewport_exists on the wp_viewporter, whose
+error enum defines it. It was raised on the wl_surface, where the same code
+(0) means invalid_scale. The regression is
+a_second_viewport_is_the_viewporters_viewport_exists_error in
+crates/compositor/tests/protocol_gaps.rs. The isolated diff is retained in
+VIEWPORT-EXISTS-ERROR-PATCH.diff.
+
 Issue #503 additionally changes GlesFrame::render_texture_from_to in
 src/backend/renderer/gles/mod.rs: a texture drawn texel for pixel (the
 source size, turned by the buffer transform, equals the destination size,
@@ -780,6 +788,22 @@ already visible to the Xwayland client only); Roost overrides its grab
 handler. The real Xwayland test in crates/compositor/src/xwayland_grab.rs
 sends the message from an X11 client. The isolated diff is retained in
 XWAYLAND-MAY-GRAB-PATCH.diff; the pinned version stays 0.7.0.
+
+Issue #364 additionally changes src/wayland/seat/{mod.rs,keyboard.rs} and
+src/input/keyboard/mod.rs: wl_seat is created at version 10, as Mutter 51
+(META_WL_SEAT_VERSION). Version 10 adds wl_keyboard.key_state.repeated, so
+as meta-wayland-keyboard.c does, version 10 keyboards get repeat_info(0, 0)
+and hear the seat's own repeats of a held key, and older keyboards get the
+rate and no repeats. The additive KeyboardHandle::next_key_repeat and
+repeat_key_if_due let the compositor's loop drive it, and
+KeysymHandle::repeats asks the keymap. A repeat starts only once a press
+reaches a focused version 10 keyboard; it ends with the key's release, a
+newer repeating key, a focus leave, clear_forwarded_pressed_keys or a zero
+rate, and is dropped when the key is no longer physically held. Keys that
+zwp_virtual_keyboard_v1 sends through Smithay's own dispatch do not start
+one; Roost dispatches that request itself. Tests are in
+crates/compositor/tests/input_protocols.rs. The isolated diff is retained in
+WL-SEAT-10-PATCH.diff; the pinned version stays 0.7.1.
 
 Issues #364 and #588 additionally change
 src/wayland/selection/data_device/mod.rs and dnd_grab.rs for
@@ -1027,19 +1051,54 @@ messages add, remove or toggle it as Mutter 51's window-x11.c does, announced
 as a `WindowType` property change (Mutter recalculates the window type). The
 isolated diff is retained in X11-MODAL-STATE-PATCH.diff.
 
+Issue #1045 additionally changes src/backend/drm/surface/gbm.rs. The additive
+GbmBufferedSurface::test_framebuffer and queue_framebuffer scan out a
+framebuffer that is not of the swapchain, such as a client's fullscreen
+buffer, and drop it and its keep-alive value once another buffer replaced it
+on the plane. The public API and behaviour of queue_buffer, test_next_buffer
+and frame_submitted for swapchain buffers are unchanged. Internally the
+current, pending and queued framebuffers are now held as a ScanoutFb enum (a
+swapchain slot, or an external framebuffer with its keep-alive), which
+queue_buffer wraps its slot in. The isolated diff applies on top of
+SLEEP-RESET-API-PATCH.diff and NATIVE-HDR-API-PATCH.diff and is retained in
+DIRECT-SCANOUT-API-PATCH.diff.
+
+Issue #2660 additionally changes src/backend/drm/surface/{mod,atomic,legacy,gbm}.rs
+and re-exports RefusedFlip from src/backend/drm/mod.rs. The additive
+DrmSurface::page_flip_async is page_flip with the kernel's ASYNC flag, and
+GbmBufferedSurface::flip_framebuffer_async shows a framebuffer that is not of
+the swapchain by one. It submits at once or hands the framebuffer, its
+keep-alive value and the user data back (RefusedFlip), so that the caller can
+use queue_framebuffer instead. page_flip and the existing GbmBufferedSurface
+API behave as before; internally the surfaces' page_flip now shares a body
+that takes extra flags. The isolated diff applies on top of
+DIRECT-SCANOUT-API-PATCH.diff and is retained in ASYNC-FLIP-API-PATCH.diff.
+
+Issue #2659 changes AtomicDrmSurface::use_vrr in
+src/backend/drm/surface/atomic.rs. Its atomic tests ran on the state before
+the change, so a kernel that refuses VRR_ENABLED was noticed only when the
+page flip failed, and a change that needs a modeset was committed without
+one. The tests now carry the requested value. The decision is in the helper
+stage_vrr, whose unit test needs no device; CI runs it with the backend_drm
+feature, for which Cargo.lock moved drm-sys to 0.8.1, the version of the
+workspace (drm-ffi 0.9.1 does not build with 0.8.0). The public API is
+unchanged. The isolated diff is retained in VRR-TEST-STATE-PATCH.diff.
+
 ## Patch count
 
-There are 50 `*-PATCH.diff` files in this directory: the 47 re-applied at the
+There are 55 `*-PATCH.diff` files in this directory: the 47 re-applied at the
 0.7.1 re-vendor (none was merged into another or dropped; the "48" in notes
-from before it does not match the files then on disk), plus three made
+from before it does not match the files then on disk), plus eight made
 against 0.7.1: X11-SELECTION-API-PATCH.diff (#587),
-X11-MODAL-STATE-PATCH.diff (#498) and EGL-ROBUSTNESS-API-PATCH.diff, for GPU
-reset recovery (#1639).
+X11-MODAL-STATE-PATCH.diff (#498), WL-SEAT-10-PATCH.diff (#364),
+EGL-ROBUSTNESS-API-PATCH.diff, for GPU reset recovery (#1639),
+DIRECT-SCANOUT-API-PATCH.diff (#1045), ASYNC-FLIP-API-PATCH.diff (#2660),
+VIEWPORT-EXISTS-ERROR-PATCH.diff and VRR-TEST-STATE-PATCH.diff (#2659).
 
-In addition to those 50 diffs, several in-tree changes in
+In addition to those 55 diffs, several in-tree changes in
 `third-party/smithay/` have no `*-PATCH.diff` file (and `MIPMAP-MINIFY-PATCH.diff`
 only holds a follow-up delta on top of an earlier un-diffed commit). A future
-re-vendor must re-apply the 50 diffs **and** preserve or re-apply every
+re-vendor must re-apply the 55 diffs **and** preserve or re-apply every
 un-diffed change below (or extract isolated diffs against upstream first):
 
 - `src/wayland/compositor/tree.rs` (commit `586e3a310`, issue #203):
@@ -1099,10 +1158,12 @@ Roost's shell; "tuna-specific" means keep it local.
 
 | Patch | Class | Reason |
 | --- | --- | --- |
+| ASYNC-FLIP-API-PATCH | upstream candidate | Async page flips on `DrmSurface` and `GbmBufferedSurface`; additive. |
 | CLIPBOARD-SOURCE-ALIVE-PATCH | upstream candidate | Selection source liveness check is a general correctness fix. |
 | COLOR-DAMAGE-API-PATCH | upstream candidate | Generic renderer damage API for color-managed surfaces. |
 | DENIED-SELECTION-CANCEL-PATCH | upstream candidate | Cancels denied selections for clients; protocol-correct behaviour. |
 | DND-CANCEL-API-PATCH | upstream candidate | Smithay has no way to cancel a client drag; general API. |
+| DIRECT-SCANOUT-API-PATCH | upstream candidate | Scanout of foreign framebuffers on `GbmBufferedSurface`; additive. |
 | DRM-LEASE-PATCH | upstream candidate | Fixes and API for DRM lease; usable by any compositor. |
 | DRM-SYNCOBJ-PATCH | upstream candidate | Commit-blocking fix in the syncobj protocol handling. |
 | FP16-SAMPLER-PRECISION-PATCH | upstream candidate | Shader precision fix for fp16 textures. |
@@ -1129,7 +1190,10 @@ Roost's shell; "tuna-specific" means keep it local.
 | TEXT-INPUT-V3-V2-PATCH | tuna-specific | text-input v2 bridging for Roost's input-method stack. |
 | TOUCH-SEQUENCE-API-PATCH | upstream candidate | Touch sequence API and touch DnD fix. |
 | UNSCALED-NEAREST-PATCH | tuna-specific | Sampling choice for Roost's scaling policy. |
+| VIEWPORT-EXISTS-ERROR-PATCH | upstream candidate | Raises `viewport_exists` on the object that defines it. |
 | WINDOW-TYPE-API-PATCH | upstream candidate | Completes EWMH window-type atoms; no match in tree is exhaustive. |
+| VRR-TEST-STATE-PATCH | upstream candidate | `use_vrr` tests the state it is about to commit. |
+| WL-SEAT-10-PATCH | upstream candidate | Seat-driven key repeat for wl_seat version 10; the compositor's loop calls it. |
 | X11-ACTIVE-WINDOW-API-PATCH | upstream candidate | `_NET_ACTIVE_WINDOW` support in the XWM. |
 | X11-DEMANDS-ATTENTION-API-PATCH | upstream candidate | Demands-attention state in the XWM. |
 | X11-EDGE-CONSTRAINTS-API-PATCH | upstream candidate | Edge-constraint state in the XWM. |
@@ -1160,6 +1224,7 @@ Un-diffed in-tree changes (no `*-PATCH.diff` file to send yet):
 | `src/backend/egl/display.rs` (`72146a2aa`) | upstream candidate | General thread-safety race fix in `EGLDisplay::new` / `DISPLAYS` / `eglTerminate`. |
 | `src/input/pointer/mod.rs` & `src/wayland/selection/data_device/` (`0460eaf1f`, `5e191a5ca`) | upstream candidate | `PointerHandle::pending_motion` and initial DnD target/surface-retention fix. |
 | `src/xwayland/xserver.rs` `DISPLAY_TEST_LOCK` (`72dc867ac`) | upstream candidate | Serializes `XWaylandSockets` tests against parallel display reuse (depends on `INITIAL-API-PATCH`). |
+| `src/xwayland/xserver.rs` `XWaylandClientData::process_id` (#410) | upstream candidate | Additive accessor for the spawned server's PID, which the compositor-made socket pair's peer credentials cannot give. |
 | Unused `tracing::error` import cleanups (`3ca601f89`) | upstream candidate | Trivial warning cleanup across 6 files. |
 | `src/backend/renderer/gles/{mod.rs,texture.rs}` mipmap base (`47dce90bf`) | tuna-specific | Base for `MIPMAP-MINIFY-PATCH` (`generate_mipmaps`, `mipmapped`, `mipmap_tests`). |
 | `Cargo.toml` / `Cargo.lock` / `.github/workflows/ci.yml` maintenance | tuna-specific | Local vendored dependency updates (`libloading`, `rand`, lockfiles) and CI pins. |

@@ -236,6 +236,7 @@ pub fn switch(item: &MenuItem, class: &str) -> (gtk::Button, LiveRow) {
         .can_target(false)
         .can_focus(false)
         .build();
+    crate::status_shapes::mark(&switch);
     line.append(&switch);
     let button = gtk::Button::builder()
         .accessible_role(gtk::AccessibleRole::Switch)

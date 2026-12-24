@@ -131,6 +131,9 @@ pub struct GtkButton {
     pub action: String,
     /// Its `target`, D-Bus encoded as a variant.
     pub target: Option<Vec<u8>>,
+    /// Its `purpose` asks for a typed reply
+    /// ([`crate::gtk_notifications::REPLY_PURPOSE`]).
+    pub reply: bool,
 }
 
 impl GtkOrigin {
@@ -138,6 +141,17 @@ impl GtkOrigin {
     /// ([`gtk_thread_prefix`]).
     pub fn thread_prefix(&self) -> Option<&str> {
         gtk_thread_prefix(&self.id)
+    }
+
+    /// Whether the action `key` is a button that takes a typed reply.
+    pub fn takes_reply(&self, key: &str) -> bool {
+        self.button(key).is_some_and(|button| button.reply)
+    }
+
+    /// The button whose action key is `key`.
+    pub(crate) fn button(&self, key: &str) -> Option<&GtkButton> {
+        let index = (0..self.buttons.len()).find(|n| gtk_button_key(*n) == key)?;
+        self.buttons.get(index)
     }
 }
 
@@ -224,8 +238,8 @@ pub struct Notification {
     /// on the lock screen.
     system_scope: bool,
     /// Filed by the shell itself, not over the bus: its action keys run
-    /// the shell's own callbacks. Not kept across restarts, since those
-    /// callbacks are not either.
+    /// the shell's own callbacks. Kept across restarts, where those
+    /// callbacks are not: its card then still offers no button.
     shell_owned: bool,
     /// The notification's own icon (GNOME's `Notification.gicon`, drawn
     /// as the message's icon beside its text): an icon name, path or
@@ -237,6 +251,10 @@ pub struct Notification {
     gtk: Option<GtkOrigin>,
     /// The conversation its `Notify` hints name.
     thread: Option<Thread>,
+    /// Sent with the `resident` hint (GNOME's `Notification.resident`): its
+    /// actions can be used again and leave it where it is, for the sender
+    /// to update in place.
+    resident: bool,
 }
 
 impl Notification {
@@ -312,6 +330,17 @@ impl Notification {
     /// Every action with its label, in sender order.
     pub fn actions(&self) -> &[NotificationAction] {
         &self.actions
+    }
+
+    /// Whether the shell filed it itself, so its action keys run the
+    /// shell's own callbacks.
+    pub fn shell_owned(&self) -> bool {
+        self.shell_owned
+    }
+
+    /// Whether an action leaves the notification in place.
+    pub fn resident(&self) -> bool {
+        self.resident
     }
 
     /// Action keys still available (never the consumed ones).
@@ -547,10 +576,17 @@ fn decode_notification(item: &serde_json::Value) -> Option<Notification> {
             .get("privacy_scope")
             .and_then(serde_json::Value::as_str)
             == Some("system"),
-        shell_owned: false,
+        shell_owned: item
+            .get("shell_owned")
+            .and_then(serde_json::Value::as_bool)
+            .unwrap_or(false),
         image: text("image"),
         gtk: item.get("gtk").and_then(decode_gtk),
         thread: item.get("thread").and_then(decode_thread),
+        resident: item
+            .get("resident")
+            .and_then(serde_json::Value::as_bool)
+            .unwrap_or(false),
     })
 }
 
@@ -579,6 +615,7 @@ fn encode_gtk(origin: &GtkOrigin) -> serde_json::Value {
         "buttons": origin.buttons.iter().map(|b| serde_json::json!({
             "action": b.action,
             "target": target(&b.target),
+            "reply": b.reply,
         })).collect::<Vec<_>>(),
     })
 }
@@ -608,6 +645,10 @@ fn decode_gtk(item: &serde_json::Value) -> Option<GtkOrigin> {
                     Some(GtkButton {
                         action: row.get("action")?.as_str()?.to_owned(),
                         target: target(row.get("target"))?,
+                        reply: row
+                            .get("reply")
+                            .and_then(serde_json::Value::as_bool)
+                            .unwrap_or(false),
                     })
                 })
                 .collect::<Option<Vec<_>>>()
@@ -681,6 +722,8 @@ pub struct Incoming {
     pub gtk: Option<GtkOrigin>,
     /// The conversation the `category` and `x-tuna-thread` hints name.
     pub thread: Option<Thread>,
+    /// The `resident` hint: its actions do not close it.
+    pub resident: bool,
 }
 
 /// The policy store behind a center (none: everything generic with the
@@ -849,10 +892,12 @@ impl NotificationCenter {
                     "id": a.id,
                     "label": a.label,
                 })).collect::<Vec<_>>(),
+                "shell_owned": n.shell_owned,
                 "urgency": n.urgency.as_str(),
                 "expanded": n.expanded,
                 "consumed": n.consumed.iter().collect::<Vec<_>>(),
                 "privacy_scope": if n.system_scope { "system" } else { "user" },
+                "resident": n.resident,
                 "hidden": hidden,
                 "image": n.image,
                 "gtk": n.gtk.as_ref().map(encode_gtk),
@@ -1009,6 +1054,7 @@ impl NotificationCenter {
             image: String::new(),
             gtk: None,
             thread: None,
+            resident: false,
         });
         if let Some(entry) = self
             .history
@@ -1088,6 +1134,7 @@ impl NotificationCenter {
                 entry.system_scope = false;
                 entry.gtk = None;
                 entry.thread = None;
+                entry.resident = false;
                 self.replacements += 1;
                 return (replaces, vec![old_image]);
             }
@@ -1129,6 +1176,7 @@ impl NotificationCenter {
             image: String::new(),
             gtk: None,
             thread: None,
+            resident: false,
         };
         if hidden {
             self.hidden.push_back(entry);
@@ -1315,6 +1363,7 @@ impl NotificationCenter {
             entry.image = n.image;
             entry.gtk = n.gtk;
             entry.thread = n.thread;
+            entry.resident = n.resident;
         }
         self.remove_unused_icons(dropped);
         if delivery.is_some_and(|d| d.banner) {
@@ -1444,13 +1493,20 @@ impl NotificationCenter {
     /// Invoke one action key. Single-use per notification: a second
     /// invocation of the same key fails with
     /// [`NotificationError::ActionReplayed`], like an activation-token
-    /// replay. Invoking dismisses the banner (history keeps the entry).
+    /// replay. Invoking dismisses the banner; history keeps the entry for
+    /// the dispatch, after which the shell [`remove`](Self::remove)s it.
+    ///
+    /// A resident notification's actions are not spent and its banner
+    /// stays, as messageTray.js returns before destroying it.
     pub fn invoke_action(&mut self, id: u64, action: &str) -> Result<(), NotificationError> {
         let Some(entry) = self.history.iter_mut().find(|n| n.id == id) else {
             return Err(NotificationError::UnknownNotification);
         };
         if !entry.actions.iter().any(|a| a.id == action) {
             return Err(NotificationError::UnknownAction);
+        }
+        if entry.resident {
+            return Ok(());
         }
         if !entry.consumed.insert(action.to_owned()) {
             return Err(NotificationError::ActionReplayed);
@@ -2057,6 +2113,14 @@ mod tests {
             c.invoke_action(id + 99, "open"),
             Err(NotificationError::UnknownNotification)
         );
+        // The shell removes what was acted on once it is dispatched: no
+        // key of it works again.
+        c.remove(id);
+        assert!(c.history().is_empty());
+        assert_eq!(
+            c.invoke_action(id, "default"),
+            Err(NotificationError::UnknownNotification)
+        );
     }
 
     #[test]
@@ -2122,10 +2186,12 @@ mod tests {
                 GtkButton {
                     action: "app.reply".into(),
                     target: None,
+                    reply: true,
                 },
                 GtkButton {
                     action: "snooze".into(),
                     target: Some(vec![1, b's', 0, 0, 1, 0, 0, 0, b'x', 0]),
+                    reply: false,
                 },
             ],
         };
@@ -2153,6 +2219,30 @@ mod tests {
             ..Incoming::default()
         });
         assert_eq!(c.gtk_notification("org.example.Notes", "n1"), None);
+    }
+
+    /// A queue file from before reply buttons has no `reply` field.
+    #[test]
+    fn a_gtk_button_without_a_reply_flag_loads_as_a_plain_one() {
+        let mut origin = GtkOrigin {
+            app_id: "org.example.Notes".into(),
+            id: "n1".into(),
+            buttons: vec![GtkButton {
+                action: "app.reply".into(),
+                target: None,
+                reply: true,
+            }],
+            ..GtkOrigin::default()
+        };
+        let mut saved = encode_gtk(&origin);
+        assert_eq!(decode_gtk(&saved).as_ref(), Some(&origin));
+        saved["buttons"][0]
+            .as_object_mut()
+            .unwrap()
+            .remove("reply")
+            .expect("the flag is saved");
+        origin.buttons[0].reply = false;
+        assert_eq!(decode_gtk(&saved), Some(origin));
     }
 
     fn thread(category: &str, id: &str) -> Option<Thread> {
@@ -2737,6 +2827,74 @@ mod tests {
         assert_eq!(c.history().len(), 2);
     }
 
+    /// The shell's callbacks end with it: after a restart its notices are
+    /// still known as its own, so no card offers a button that does nothing.
+    #[test]
+    fn a_restart_remembers_which_notices_are_the_shells() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("queue.json");
+        let mut c = center();
+        let own = c.notify(
+            "Shell",
+            "Own",
+            "",
+            vec![action("undo")],
+            Urgency::Normal,
+            None,
+        );
+        let sent = c.deliver(Incoming {
+            app: "Sender".to_owned(),
+            title: "Sent".to_owned(),
+            actions: vec![action("open")],
+            ..Incoming::default()
+        });
+        c.save(&path).expect("saved");
+        let back = NotificationCenter::load(&path);
+        let owned = |id: u64| {
+            let n = back.history().iter().find(|n| n.id == id);
+            n.expect("kept").shell_owned()
+        };
+        assert_eq!((owned(own), owned(sent)), (true, false));
+    }
+
+    /// messageTray.js returns before `destroy()` for a resident
+    /// notification: its actions work again and again, also after a
+    /// restart, until the sender updates it to be an ordinary one.
+    #[test]
+    fn a_resident_notifications_actions_are_not_spent() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("queue.json");
+        let mut c = center();
+        let player = |resident, replaces_id| Incoming {
+            app: "Player".to_owned(),
+            title: "Song".to_owned(),
+            actions: vec![action("next")],
+            resident,
+            replaces_id,
+            ..Incoming::default()
+        };
+        let id = c.deliver(player(true, None));
+        for _ in 0..2 {
+            assert_eq!(c.invoke_action(id, "next"), Ok(()));
+            assert_eq!(c.banners().len(), 1, "its banner stays");
+        }
+        assert_eq!(
+            c.invoke_action(id, "nope"),
+            Err(NotificationError::UnknownAction)
+        );
+        c.save(&path).expect("saved");
+        let mut c = NotificationCenter::load(&path);
+        assert!(c.history()[0].resident());
+        assert_eq!(c.history()[0].pending_actions(), ["next"]);
+        assert_eq!(c.deliver(player(false, Some(id))), id);
+        assert_eq!(c.invoke_action(id, "next"), Ok(()));
+        assert!(c.banners().is_empty());
+        assert_eq!(
+            c.invoke_action(id, "next"),
+            Err(NotificationError::ActionReplayed)
+        );
+    }
+
     #[test]
     fn only_a_senders_marked_up_body_is_read_as_markup() {
         let dir = tempfile::tempdir().expect("tempdir");
@@ -2806,6 +2964,7 @@ mod tests {
         let big_target = vec![0xabu8; MAX_NAME_BYTES + 1];
         let buttons = (0..MAX_ACTIONS + 4)
             .map(|i| GtkButton {
+                reply: false,
                 action: if i == 0 {
                     "x".repeat(MAX_NAME_BYTES + 1)
                 } else {

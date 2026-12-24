@@ -4,8 +4,9 @@ use std::collections::HashMap;
 
 use glib::{Variant, VariantDict};
 
-use crate::services::{Ask, Props, call};
+use crate::services::{Ask, Props, call, mobile_name};
 use crate::session::{Cmd, Quick, QuickMenu, QuickRow};
+use crate::words::trs_or;
 use crate::wwan::{
     self, CONNECTION, MM, MM_MODEM_3GPP_IFACE, MM_MODEM_IFACE, NM, NM_MODEM, WwanDevice,
 };
@@ -86,16 +87,19 @@ pub fn quick(modems: &[WwanDevice], on: bool) -> Option<Quick> {
     };
     toggle.visible.then(|| Quick {
         key: "mobile",
-        title: "Mobile Network",
+        title: mobile_name(),
         subtitle: toggle.subtitle,
         icon: toggle.icon.into(),
         on: toggle.checked,
         cmd: Cmd::Ask(Ask::Mobile(!toggle.checked)),
         menu: Some(QuickMenu {
             icon: "network-cellular-signal-excellent-symbolic".into(),
-            title: "Mobile Network".into(),
+            title: mobile_name().into(),
             rows: modems.iter().map(row).collect(),
-            settings: Some(("Mobile Network Settings", "wwan")),
+            settings: Some((
+                trs_or("Mobile Broadband Settings", "Mobile Network Settings"),
+                "wwan",
+            )),
             ..QuickMenu::default()
         }),
     })
