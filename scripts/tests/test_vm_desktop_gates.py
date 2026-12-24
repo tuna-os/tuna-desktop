@@ -1702,7 +1702,7 @@ class MultiOutput(unittest.TestCase):
                                           "V-PICKER-TEARDOWN",
                                           "V-GLOBAL-SHORTCUTS",
                                           "V-SWITCH-MONITOR", "V-SCALE-MIXED", "V-BACKGROUND-OUTPUTS",
-                                          "V-PICKER-OUTPUTS", "V-IME",
+                                          "V-PICKER-OUTPUTS", "V-REMOVABLE-MEDIA", "V-IME",
                                           "V-PROTOCOL-CLIENTS"})
         lane = (ROOT / "scripts" / "tuna-vm-lane").read_text()
         self.assertEqual(lane.count("for gate in app_integration.GATES:"), 2)

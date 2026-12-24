@@ -2217,7 +2217,11 @@ mod tests {
             (KEY_SCRIPTING, "true"),
         ];
         // Keys only the GTK shell reads; its `workspace_names` tests cover them.
-        const SHELL_ONLY: &[&str] = &["workspace-backgrounds", "workspace-colors"];
+        const SHELL_ONLY: &[&str] = &[
+            "workspace-backgrounds",
+            "workspace-colors",
+            "workspace-directories",
+        ];
         let dir = tempfile::tempdir().unwrap();
         std::fs::write(
             dir.path().join("ship.gschema.xml"),

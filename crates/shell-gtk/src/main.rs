@@ -156,7 +156,8 @@ mod keyring_exchange;
 mod keyring_prompter;
 mod launcher_entry;
 mod layout_mode;
-// The tour's window, which drives this, is a later part of #2015.
+// The tour's window, which drives this with the `layout_event`
+// feature, is a later part of #2015.
 #[cfg_attr(not(test), expect(dead_code))]
 mod layout_tour;
 mod live_apps;
@@ -3872,6 +3873,10 @@ fn build(app: &adw::Application) {
         },
     );
     workspace_names.set_active(active_workspace_position(&shell.borrow()));
+    // A workspace switch runs this with `shell` borrowed.
+    workspace_names.connect_directory(|directory| {
+        tuna_shell_host::apps::set_launch_directory(directory.map(Into::into));
+    });
     // Scroll mode's position bar (#2010).
     let strip_view_bar = strip_view::Bar::new();
     panel_left.append(strip_view_bar.widget());

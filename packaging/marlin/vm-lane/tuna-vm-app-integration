@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""CI-only root probes for V-PICKER, V-INTROSPECT (-PICK included), V-XWAYLAND, V-X11-*, V-GLOBAL-SHORTCUTS, V-SWITCH-MONITOR, V-PICKER-FLATPAK, V-PICKER-TEARDOWN, V-IME and V-PROTOCOL-CLIENTS (reached through tuna-vm-lifecycle).
+"""CI-only root probes for V-PICKER, V-INTROSPECT (-PICK included), V-XWAYLAND, V-X11-*, V-GLOBAL-SHORTCUTS, V-SWITCH-MONITOR, V-PICKER-FLATPAK, V-PICKER-TEARDOWN, V-REMOVABLE-MEDIA, V-IME and V-PROTOCOL-CLIENTS (reached through tuna-vm-lifecycle).
 
 Every action prints one JSON object. Clients run as the fixture session's
 own user with the session's real Wayland/X11 displays and session bus; this
@@ -54,6 +54,12 @@ DOCUMENTS_CLIENT = "tuna-vm-documents-client"
 IME_ENGINE = "/usr/libexec/tuna-ibus-test-engine"
 IME_ENGINE_NAME = "tuna-test"
 IME_PROCESSES = {"daemon": "/usr/bin/ibus-daemon", "bridge": "/usr/bin/tuna-ibus-bridge"}
+# V-REMOVABLE-MEDIA: the gate's sticks and their file
+# (scripts/lib/vm_removable_media.py), and the keys it may change.
+MEDIA_SERIAL = re.compile(r"TUNAMEDIA[0-9]{1,2}")
+MEDIA_FILE = "tuna-removable-media.txt"
+MEDIA_KEYS = ("automount", "autorun-never")
+FILES_APP = "org.gnome.Nautilus"
 # V-PROTOCOL-CLIENTS: crates/compositor/examples/protocol-probe.rs, installed
 # by Containerfile.protocol-clients, and the only subcommands it may run.
 PROTOCOL_PROBE = "/usr/libexec/tuna-vm-protocol-probe"
@@ -1449,6 +1455,156 @@ def ime(action, key):
     return actions[action](nonce(key))
 
 
+# ---- V-REMOVABLE-MEDIA -----------------------------------------------------
+
+def media_block(objects, serial):
+    """The one filesystem on the drive with this serial, as udisks has it."""
+    udisks = "org.freedesktop.UDisks2."
+
+    def text(value):
+        return bytes(value).rstrip(b"\0").decode()
+    drives = {path: value[udisks + "Drive"] for path, value in objects.items()
+              if value.get(udisks + "Drive", {}).get("Serial") == serial}
+    found = []
+    for value in objects.values():
+        block, filesystem = value.get(udisks + "Block"), value.get(udisks + "Filesystem")
+        if block is None or filesystem is None or block["Drive"] not in drives:
+            continue
+        drive = drives[block["Drive"]]
+        found.append({"device": text(block["Device"]), "label": block["IdLabel"],
+                      "mounts": [text(point) for point in filesystem["MountPoints"]],
+                      "hint_auto": block["HintAuto"], "hint_system": block["HintSystem"],
+                      "connection_bus": drive["ConnectionBus"], "removable": drive["Removable"]})
+    if len(found) > 1:
+        raise RuntimeError(f"{len(found)} filesystems on the stick {serial}")
+    return found[0] if found else None
+
+
+def mount_points(table, major, minor):
+    """Where a mountinfo table has this device mounted."""
+    rows = [line.split(" ") for line in table.splitlines()]
+    return [re.sub(r"\\([0-7]{3})", lambda code: chr(int(code[1], 8)), row[4])
+            for row in rows if row[2] == f"{major}:{minor}"]
+
+
+def user_json(*command):
+    value = json.loads(as_user(sys.executable, __file__, *command, timeout=30).stdout)
+    if "app_error" in value:
+        raise RuntimeError(value["app_error"])
+    return value
+
+
+def user_media_settings(values):
+    """Session user: set these media-handling keys (null resets one) and
+    return the user's own values, null where a key is at its default."""
+    from gi.repository import Gio, GLib
+    settings = Gio.Settings.new("org.gnome.desktop.media-handling")
+    for key, value in json.loads(values).items():
+        if value is None:
+            settings.reset(key)
+        elif not settings.set_value(key, GLib.Variant("b", value)):
+            raise RuntimeError(f"{key} is not writable")
+    Gio.Settings.sync()
+    own = {key: settings.get_user_value(key) for key in MEDIA_KEYS}
+    return {"user": {key: None if value is None else value.unpack() for key, value in own.items()},
+            "values": {key: settings.get_boolean(key) for key in MEDIA_KEYS}}
+
+
+def user_media_state(device):
+    """Session user: gvfs's volume on this device ("" for none), and the
+    locations Files' windows have open, as the running Files exports them
+    (nautilus 51.0 data/freedesktop-dbus-interfaces.xml). It starts no Files."""
+    from gi.repository import Gio, GLib
+    volume = None
+    for candidate in Gio.VolumeMonitor.get().get_volumes() if device else ():
+        if candidate.get_identifier("unix-device") == device:
+            mount = candidate.get_mount()
+            volume = {"name": candidate.get_name(), "should_automount": candidate.should_automount(),
+                      "mount": mount.get_root().get_path() if mount else None}
+    locations = set()
+    try:
+        properties = Gio.bus_get_sync(Gio.BusType.SESSION, None).call_sync(
+            "org.freedesktop.FileManager1", "/org/freedesktop/FileManager1", "org.freedesktop.DBus.Properties",
+            "GetAll", GLib.Variant("(s)", ("org.freedesktop.FileManager1",)), None,
+            Gio.DBusCallFlags.NO_AUTO_START, 5000, None).unpack()[0]
+        locations.update(properties.get("OpenLocations", ()))
+        for uris in properties.get("OpenWindowsWithLocations", {}).values():
+            locations.update(uris)
+    except GLib.Error:
+        pass  # Files is not running; its windows are read from the compositor
+    return {"volume": volume, "locations": sorted(locations)}
+
+
+def media_state(serial):
+    from gi.repository import Gio
+    objects = Gio.bus_get_sync(Gio.BusType.SYSTEM, None).call_sync(
+        "org.freedesktop.UDisks2", "/org/freedesktop/UDisks2", "org.freedesktop.DBus.ObjectManager",
+        "GetManagedObjects", None, None, Gio.DBusCallFlags.NONE, 10000, None).unpack()[0]
+    block = media_block(objects, serial)
+    mounts, content = [], None
+    if block:
+        try:
+            number = os.stat(block["device"]).st_rdev
+        except FileNotFoundError:
+            block = None  # unplugged since udisks answered
+        else:
+            table = pathlib.Path("/proc/1/mountinfo").read_text()
+            mounts = mount_points(table, os.major(number), os.minor(number))
+    if len(mounts) == 1:
+        # As the session user: root could read what they cannot.
+        read = as_user("head", "-c", "256", f"{mounts[0]}/{MEDIA_FILE}", check=False)
+        content = read.stdout if read.returncode == 0 else None
+    user = user_json("user-media-state", block["device"] if block else "")
+    current = scene()
+    windows = [window["id"] for window in current["windows"] if window.get("app_id") == FILES_APP]
+    return {"block": block, "mounts": mounts, "content": content, "volume": user["volume"],
+            "files": {"windows": windows, "locations": user["locations"]}, "locked": current["locked"]}
+
+
+def media_unmount(serial):
+    """The session user's own unmount, again while something still reads it."""
+    block = media_state(serial)["block"]
+    if block is None:
+        raise RuntimeError("the stick is not in the guest")
+
+    def done():
+        nonlocal result
+        result = as_user("udisksctl", "unmount", "--no-user-interaction", "--block-device", block["device"],
+                         check=False)
+        return result.returncode == 0
+    result = None
+    try:
+        wait_for(done, 15, "still mounted")
+    except RuntimeError as error:
+        raise RuntimeError(f"udisksctl unmount: {result.stderr.strip()[-300:]}") from error
+    return {"unmounted": block["device"]}
+
+
+def media_files_close():
+    def windows():
+        return [window["id"] for window in scene()["windows"] if window.get("app_id") == FILES_APP]
+    found = windows()
+    if found:
+        as_user("nautilus", "--quit", check=False)
+        wait_for(lambda: not windows(), 15, "Files did not close")
+    return {"closed": found}
+
+
+def media(action, *args):
+    if action == "files-close" and not args:
+        return media_files_close()
+    if action == "settings" and len(args) == 1:
+        values = json.loads(args[0])
+        if not set(values) <= set(MEDIA_KEYS) or any(type(v) not in (bool, type(None)) for v in values.values()):
+            raise ValueError("invalid media-handling settings")
+        return user_json("user-media-settings", args[0])
+    if action in ("state", "unmount") and len(args) == 1:
+        if not MEDIA_SERIAL.fullmatch(args[0]):
+            raise ValueError("invalid stick serial")
+        return media_state(args[0]) if action == "state" else media_unmount(args[0])
+    raise ValueError("unknown removable media action")
+
+
 # ---- V-PROTOCOL-CLIENTS ----------------------------------------------------
 def protocol_client(name):
     """Run one protocol-probe check as the session user, a client of the login
@@ -1477,6 +1633,10 @@ def protocol_client(name):
 def main():
     if len(sys.argv) in (2, 3) and sys.argv[1] == "user-ime-engine":
         print(json.dumps(user_ime_engine(*sys.argv[2:])))
+        return
+    if len(sys.argv) == 3 and sys.argv[1] in ("user-media-settings", "user-media-state"):
+        helper = user_media_settings if sys.argv[1].endswith("-settings") else user_media_state
+        print(json.dumps(helper(sys.argv[2])))
         return
     if len(sys.argv) == 3 and sys.argv[1] == "--ime-app":
         ime_app_worker(sys.argv[2])
@@ -1556,6 +1716,8 @@ def main():
         result = documents(action.removeprefix("app-documents-"), *sys.argv[2:])
     elif action.startswith("app-ime-"):
         result = ime(action.removeprefix("app-ime-"), sys.argv[2])
+    elif action.startswith("app-media-"):
+        result = media(action.removeprefix("app-media-"), *sys.argv[2:])
     elif action == "app-protocol-client":
         result = protocol_client(sys.argv[2])
     elif action == "app-service-boundary":

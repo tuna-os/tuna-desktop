@@ -21,6 +21,8 @@
 - proof:G-FOCUS-MOUSE
 - proof:G-FOCUS-RAISE-ON-CLICK
 - proof:G-FOCUS-MODIFIER
+- proof:V-FOCUS-MODES
+- proof:V-FOCUS-CLICK
 - cargo:sloppy_focus_follows_enter_without_raising_and_keeps_focus_on_the_desktop
 - cargo:mouse_focus_unfocuses_when_the_pointer_reaches_no_window
 - cargo:pointer_rest_focuses_only_once_the_pointer_stops
@@ -69,4 +71,7 @@ raise-on-click false focuses clicks and client (xdg-activation) activations with
 mouse-button-modifier selects the move/resize/menu modifier (Mod2/Mod3/Mod5 contribute nothing, a deliberate narrowing) and resize-with-right-button swaps resize and menu.
 In the scrollable strip, sloppy and mouse focus scroll the view at most `org.tuna.shell.strip focus-follows-mouse-max-scroll` (P-WM-15), and mouse keeps focus over gaps.
 Pointer-rest and sticky focus are unit-tested only;
-the nested proof drives sloppy, auto-raise, mouse, raise-on-click and modifier changes live
+the nested proof drives sloppy, auto-raise, mouse, raise-on-click and modifier changes live.
+On the installed Marlin image, with the VM's own tablet and keyboard over two native GTK windows (`scripts/lib/vm_wm_gates.py`), V-FOCUS-MODES proves that hovering does nothing in click mode, that sloppy focuses without raising and keeps focus over the desktop, that auto-raise waits for its delay, and that mouse focus lets go over the desktop;
+V-FOCUS-CLICK proves raise-on-click off and on, and that `mouse-button-modifier` `<Alt>` moves the window drag from Super to Alt.
+Still open: raise-on-click and the modifier on XWayland windows, persistence of these settings across a session restart, resize-with-right-button on the installed image, pointer-rest and sticky focus beyond unit tests, and `switch-`/`move-to-workspace-3`–`12` beyond unit tests
