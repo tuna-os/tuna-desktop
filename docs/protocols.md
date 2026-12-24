@@ -620,12 +620,19 @@ login session, in the `marlin-vm` job's integration leg:
 - V-PROTOCOL-CLIENTS runs the same probe client
   (`crates/compositor/examples/protocol-probe.rs`) there for xdg-foreign,
   presentation-time and fifo, idle-inhibit, xdg-dialog and xdg-activation.
+- V-VIEWPORTER maps the same client's cropped viewport there and reads its
+  pixels from the VM's scanout, after the protocol's three errors.
+- V-SHORTCUT-INHIBIT runs G-SHORTCUT-CONSENT's client
+  (`crates/compositor/examples/shortcut-inhibit-client.rs`) there and answers
+  the consent dialog with real keys: Allow gives the client Super until
+  Super+Escape, Deny does not, and the installed PermissionStore remembers
+  both.
 - V-SCALE-MIXED moves a GTK 4 window between outputs at 150% and 200% and
   checks the fractional scale it is told and the pixels shown.
 
-Viewporter's pixel check, cursor-shape and the keyboard-shortcuts-inhibit
-consent dialog are proven in the nested session only. The VM has a virtual
-GPU: direct scanout and physical GPUs are not measured by any of these gates.
+Of the protocols in the table only cursor-shape is proven in the nested session
+alone. The VM has a virtual GPU: direct scanout and physical GPUs are not
+measured by any of these gates.
 
 ## Deliberate differences
 
