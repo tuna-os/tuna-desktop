@@ -11,7 +11,8 @@
 # Every installed binary must load its libraries and report the package
 # version (a X.Y.Z~beta.N package carries X.Y.Z-beta.N binaries), and the
 # GTK shell must sit beside the compositor so the session
-# selects it ahead of the legacy shell. Last, the packaged activation file
+# selects it ahead of the legacy shell. The cloud drive service must be
+# installed and not enabled. Last, the packaged activation file
 # must start the identity service on a private session bus.
 set -eu
 
@@ -68,7 +69,7 @@ fail() { echo "check-deb-clean-install (container): $1" >&2; exit 1; }
 apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=20 -o Acquire::https::Timeout=20 update >/dev/null
 apt-get install -y --no-install-recommends "/pkg/$PKG_NAME" >/dev/null
 echo "installed tuna-desktop $(dpkg-query -W -f "\${Version}" tuna-desktop) on $(sed -n "s/^PRETTY_NAME=//p" /etc/os-release)"
-for bin in tuna-compositor tuna-session tuna-shell-gtk tuna-ibus-bridge tuna-wallpaper-svg tuna-x11-frames tuna-greeter tuna-identityd; do
+for bin in tuna-compositor tuna-session tuna-shell-gtk tuna-ibus-bridge tuna-wallpaper-svg tuna-x11-frames tuna-greeter tuna-identityd tuna-clouddrive; do
     path="/usr/bin/$bin"
     [ "$(stat -c "%u:%g %a" "$path")" = "0:0 755" ] || fail "$path not root-owned 0755"
     if ldd "$path" | grep "not found"; then fail "$bin missing a library on a clean install"; fi
@@ -143,6 +144,25 @@ for path in /usr/lib/systemd/user/tuna-identityd.service \
     [ -f "$path" ] && [ ! -L "$path" ] || fail "invalid identity service file $path"
     [ "$(stat -c "%u:%g %a" "$path")" = "0:0 644" ] || fail "$path not root-owned 0644"
 done
+# The cloud drive service (#1977, ADR 0020) is installed, and nothing enables
+# it (wants entry, alias or [Install] section), depends on or triggers it from a
+# unit or drop-in, or activates it over D-Bus.
+unit=/usr/lib/systemd/user/tuna-clouddrive.service
+[ -f "$unit" ] && [ ! -L "$unit" ] || fail "invalid cloud drive unit $unit"
+[ "$(stat -c "%u:%g %a" "$unit")" = "0:0 644" ] || fail "$unit not root-owned 0644"
+enabled="$(find /etc /usr/lib /usr/share \( -path "*.wants/tuna-clouddrive.service" \
+    -o -path "*.requires/tuna-clouddrive.service" -o -path "*.upholds/tuna-clouddrive.service" \
+    -o -lname "*tuna-clouddrive.service" -o -name tuna-clouddrive.timer \
+    -o -name tuna-clouddrive.socket -o -name tuna-clouddrive.path \))"
+[ -z "$enabled" ] || fail "the package enabled the cloud drive service: $enabled"
+# /usr/share/tuna-desktop holds drop-ins that an image copies into place.
+started="$(grep -rsIlE "^[[:space:]]*(Wants|Requires|BindsTo|Upholds|OnFailure|OnSuccess|Unit)[[:space:]]*=(.*[[:space:]])?tuna-clouddrive[.]service([[:space:]]|$)" \
+    /etc/systemd /usr/lib/systemd /usr/share/systemd /usr/share/tuna-desktop || true)"
+[ -z "$started" ] || fail "the package starts the cloud drive service: $started"
+if grep -Eq "^[[:space:]]*\[Install\]" "$unit"; then fail "$unit has an [Install] section"; fi
+activation="$(grep -rlE "^(Name=org[.]tuna[.]CloudDrive|SystemdService=tuna-clouddrive[.]service)[[:space:]]*$" /usr/share/dbus-1 || true)"
+[ -z "$activation" ] || fail "the package activates the cloud drive service: $activation"
+echo "cloud drive service: installed, not enabled"
 # The identity service starts from its packaged activation file (#1547): the
 # first call on a private bus starts it, and without Online Accounts it
 # answers NoAccount. Keep this last: the bus tools it installs must not hide

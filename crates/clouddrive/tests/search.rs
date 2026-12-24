@@ -204,6 +204,95 @@ fn a_cloud_result_outside_the_drive_is_dropped() {
     );
 }
 
+/// The engine's own checks, which the service's would otherwise hide.
+#[test]
+fn the_webdav_engine_finds_only_files_below_the_drive_and_no_more_than_asked() {
+    let server = DavServer::with(&[]);
+    server.answer(|request| {
+        if request.method != "SEARCH" {
+            return None;
+        }
+        let file = |name: &str| entry(&format!("{COLLECTION}/{name}"), "<d:resourcetype/>");
+        let folder = entry(
+            &format!("{COLLECTION}/folder"),
+            "<d:resourcetype><d:collection/></d:resourcetype>",
+        );
+        let entries = [
+            folder,
+            file("%2E/dot"),
+            file("%2E%2E/dots"),
+            file("a%2Fslash"),
+            file("one"),
+            file("two"),
+            file("three"),
+        ];
+        Some(multistatus(&entries.concat()))
+    });
+    let hits = server.account_engine().search("any", 2, &|| true).unwrap();
+    let paths: Vec<&str> = hits.iter().map(|hit| hit.path.as_str()).collect();
+    assert_eq!(paths, ["one", "two"]);
+}
+
+#[test]
+fn the_webdav_engine_sends_no_search_without_a_word_it_can_send() {
+    let server = DavServer::with(&[("plan.txt", "x")]);
+    let engine = server.account_engine();
+    // Without a word every file would match, and XML cannot hold the others.
+    for query in ["", "  ", "pl\u{1}an", "plan \u{ffff}"] {
+        assert_eq!(engine.search(query, 5, &|| true).unwrap(), []);
+    }
+    assert_eq!(server.requests(), [""; 0]);
+}
+
+#[test]
+fn a_webdav_server_without_search_is_told_apart() {
+    for answer in [
+        "404 Not Found",
+        "405 Method Not Allowed",
+        "501 Not Implemented",
+    ] {
+        let server = DavServer::with(&[]);
+        server.answer(move |request| (request.method == "SEARCH").then(|| status(answer)));
+        let found = server.account_engine().search("plan", 5, &|| true);
+        assert!(matches!(found, Err(EngineError::Unsupported)), "{found:?}");
+    }
+}
+
+/// Else a search would hold one of the drive's few turns for much longer than
+/// anybody waits for it.
+#[test]
+fn the_webdav_engine_gives_up_a_search_on_a_stuck_server() {
+    for method in ["PROPFIND", "SEARCH"] {
+        let server = DavServer::with(&[("plan.txt", "x")]);
+        let (_arrival, _release) = hold(&server, method);
+        let started = Instant::now();
+        let found = server.account_engine().search("plan", 5, &|| true);
+        assert!(started.elapsed() < SHELL_DEADLINE - Duration::from_secs(1));
+        assert!(found.is_err(), "{method}: {found:?}");
+    }
+}
+
+/// A file's path comes from the engine, which has it from a server.
+#[test]
+fn the_service_checks_and_caps_what_an_engine_finds() {
+    let engine = Fake {
+        asked: Arc::default(),
+        stuck: |_| false,
+        found: |_| {
+            let unsafe_paths = ["../up", "/absolute", "a/../../up", "line\nbreak", ""];
+            let safe = (0..9).map(|number| format!("{number}.txt"));
+            let paths = unsafe_paths.into_iter().map(str::to_owned).chain(safe);
+            paths.collect()
+        },
+        release: Release::default(),
+    };
+    let served = Served::new(vec![("Fake", Arc::new(engine))]);
+    let expected: Vec<String> = (0..5)
+        .map(|number| format!("{}/{number}.txt", served.roots[0]))
+        .collect();
+    assert_eq!(search(&served.client, &["any"]), expected);
+}
+
 #[test]
 fn a_stuck_server_neither_delays_a_cloud_search_nor_hides_other_drives() {
     let stuck = DavServer::with(&[("plan.txt", "x")]);
@@ -231,10 +320,11 @@ fn a_stuck_server_neither_delays_a_cloud_search_nor_hides_other_drives() {
 }
 
 /// Searches for the queries that `stuck` names do not end until the test says
-/// so. The others find a file named after the query.
-struct Slow {
+/// so. The others find what `found` names, however many were asked for.
+struct Fake {
     asked: Arc<Mutex<Vec<String>>>,
     stuck: fn(&str) -> bool,
+    found: fn(&str) -> Vec<String>,
     release: Release,
 }
 
@@ -246,7 +336,7 @@ fn end_the_stuck_searches((released, changed): &(Mutex<bool>, Condvar)) {
     changed.notify_all();
 }
 
-impl Engine for Slow {
+impl Engine for Fake {
     fn list(&self, _: &str) -> Result<Vec<RemoteItem>, EngineError> {
         Ok(Vec::new())
     }
@@ -265,11 +355,11 @@ impl Engine for Slow {
             drop(waited.unwrap());
             return Ok(Vec::new());
         }
-        let name = format!("{query}.txt");
-        Ok(vec![SearchHit {
-            path: name.clone(),
-            name,
-        }])
+        let hit = |path: String| SearchHit {
+            name: path.clone(),
+            path,
+        };
+        Ok((self.found)(query).into_iter().map(hit).collect())
     }
 
     fn revision(&self, _: &str) -> Result<Revision, EngineError> {
@@ -311,9 +401,10 @@ impl Engine for Slow {
 fn typing_does_not_pile_up_searches_on_a_stuck_drive() {
     let asked = Arc::new(Mutex::new(Vec::new()));
     let release = Release::default();
-    let engine = Slow {
+    let engine = Fake {
         asked: asked.clone(),
         stuck: |query| query.starts_with("pla"),
+        found: |query| vec![format!("{query}.txt")],
         release: release.clone(),
     };
     let served = Served::new(vec![("Slow", Arc::new(engine))]);
@@ -326,6 +417,9 @@ fn typing_does_not_pile_up_searches_on_a_stuck_drive() {
     assert_eq!(*asked.lock().unwrap(), ["pla", "plan", "plane"]);
     // Once they end, the next search is sent.
     end_the_stuck_searches(&release);
+    // The one that waited was given up at its deadline: nobody awaits it.
+    std::thread::sleep(Duration::from_millis(500));
+    assert_eq!(*asked.lock().unwrap(), ["pla", "plan", "plane"]);
     wait_until("another search", || {
         search(&served.client, &["later"]);
         asked.lock().unwrap().iter().any(|query| query == "later")
@@ -336,9 +430,10 @@ fn typing_does_not_pile_up_searches_on_a_stuck_drive() {
 fn the_last_query_typed_does_not_wait_for_a_slow_older_one() {
     let asked = Arc::new(Mutex::new(Vec::new()));
     let release = Release::default();
-    let engine = Slow {
+    let engine = Fake {
         asked: asked.clone(),
         stuck: |query| query == "pla",
+        found: |query| vec![format!("{query}.txt")],
         release: release.clone(),
     };
     let served = Served::new(vec![("Slow", Arc::new(engine))]);
@@ -447,9 +542,17 @@ fn an_account_with_files_off_is_not_searched() {
     assert_eq!(search(&followed.client, &["plan"]).len(), 1);
     assert_eq!(off.requests(), [""; 0]);
 
+    let ids = search(&followed.client, &["plan"]);
     followed.switch_files_off();
     let before = on.requests();
     assert_eq!(search(&followed.client, &["plan"]), [""; 0]);
+    // Nor for a result that is still shown.
+    assert_eq!(metas(&followed.client, &ids), []);
+    let () = provider(
+        &followed.client,
+        "ActivateResult",
+        &(&ids[0], &["plan"][..], 0_u32),
+    );
     assert_eq!(on.requests(), before);
     assert_eq!(off.requests(), [""; 0]);
 }
@@ -490,6 +593,9 @@ fn a_waiting_search_is_not_sent_once_files_is_switched_off() {
     std::thread::sleep(Duration::from_millis(500));
     // Only the one that was already there.
     assert_eq!(searches(&server), 1, "{:?}", server.requests());
+    // The three that were running had already asked for the user id. The one
+    // that waited does not even do that.
+    assert_eq!(server.requests().len(), 4, "{:?}", server.requests());
 }
 
 #[test]
