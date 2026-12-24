@@ -1243,6 +1243,8 @@ pub struct Runtime {
     /// The live `disable-lock-screen` key (#357), watched on its own GIO
     /// thread: a change wakes the loop, nothing polls it.
     lockdown_settings: crate::lockdown_settings::LockdownSettings,
+    /// The keys that lock the session, watched the same way.
+    lock_shortcut: crate::lock_shortcut::LockShortcut,
     /// GNOME's remembered Num Lock (#346): restore once, save changes.
     numlock: crate::numlock::NumlockMemory,
     /// On-demand XWayland server supervisor. Idle until the first X11
@@ -2371,6 +2373,10 @@ impl Runtime {
                 })
             },
             lockdown_settings: crate::lockdown_settings::LockdownSettings::start(&wake),
+            lock_shortcut: match session_locks(session.greeter) {
+                true => crate::lock_shortcut::LockShortcut::start(&wake),
+                false => crate::lock_shortcut::LockShortcut::idle(),
+            },
             wake,
             xwayland: XWaylandSupervisor::new(),
             loop_handle,
@@ -3104,6 +3110,23 @@ impl Runtime {
         self.sync_drm_pointer();
     }
 
+    /// The user's lock shortcut: locks in this pass, without the shell, as
+    /// its `Lock` command would have.
+    fn lock_for_shortcut(&mut self) {
+        if self.is_locked() {
+            return;
+        }
+        if !self.control.lock_screen_allowed() {
+            eprintln!("tuna-compositor: lock shortcut refused by administrator policy");
+            return;
+        }
+        self.engage_lock();
+        // `screenShield.js` `lock(true)`, as for the shell's command.
+        if self.is_locked() {
+            self.transitions.lock_manually();
+        }
+    }
+
     /// logind's `Lock` signal (`loginctl lock-session`): `screenShield.js`
     /// connects it to `lock()`, which the disable-lock-screen lockdown
     /// refuses.
@@ -3605,6 +3628,9 @@ impl Runtime {
             for (action, time, mode) in self.manager.take_accelerators_released() {
                 self.control
                     .queue_accelerator_deactivated(action, time, mode);
+            }
+            if self.manager.take_lock_pressed() {
+                self.lock_for_shortcut();
             }
             for (index, count) in self.manager.take_workspace_popups() {
                 self.control
@@ -8784,6 +8810,9 @@ impl Runtime {
         // maps the same key onto its idle sender too.
         if let Some(disabled) = self.lockdown_settings.poll() {
             self.control.set_lock_screen_disabled(disabled);
+        }
+        if let Some(keys) = self.lock_shortcut.poll() {
+            self.manager.set_lock_keys(keys);
         }
         // GNOME's remembered Num Lock (#346): apply the restore once it
         // lands and save every change, as mutter does.

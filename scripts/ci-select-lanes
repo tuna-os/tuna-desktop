@@ -837,7 +837,11 @@ OWNED = [
     ("scripts/tuna-scroll-proof", ["desktop-proofs"]),
     # The agent-driven session, its proof and the MCP server it drives live.
     ("scripts/tuna-agent*", ["desktop-proofs"]),
+    # readout.py also reads the login screen's entry (G-GREETER-ENTRY-DOTS).
+    ("scripts/lib/tuna_agent/readout.py", ["desktop-proofs", "gtk-shell"]),
     ("scripts/lib/tuna_agent/*", ["desktop-proofs"]),
+    # The shell's password prompts in live sessions.
+    ("scripts/tuna-prompt-entries-proof", ["desktop-proofs"]),
     ("scripts/tuna-drm-smoke", ["drm-smoke"]),
     # G-SCROLL-PARITY, run by the drm-smoke job after tuna-drm-smoke.
     ("scripts/tuna-scroll-parity-proof", ["drm-smoke"]),

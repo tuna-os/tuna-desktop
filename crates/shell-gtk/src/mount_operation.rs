@@ -16,6 +16,7 @@ use std::rc::Rc;
 use gtk4::prelude::*;
 use gtk4::{self as gtk, gio, glib};
 use gtk4_layer_shell::{Edge, KeyboardMode, Layer, LayerShell};
+use tuna_auth_prompt::secret_buffer;
 
 /// `REMEMBER_MOUNT_PASSWORD_KEY` in `org.gnome.shell`.
 const REMEMBER_KEY: &str = "remember-mount-password";
@@ -419,7 +420,7 @@ impl PasswordDialog {
     fn activate(&self) {
         let mut pim = 0;
         if let Some(entry) = &self.pim {
-            match parse_pim(&entry.text()) {
+            match parse_pim(&secret_buffer::typed(entry)) {
                 Some(value) => pim = value,
                 None => {
                     entry.set_text("");
@@ -436,7 +437,7 @@ impl PasswordDialog {
         }
         self.spinner.start();
         self.respond(PasswordResponse::Unlock {
-            password: self.password.text().to_string(),
+            password: secret_buffer::typed(&self.password).to_string(),
             remember,
             hidden_volume: self.hidden_volume.as_ref().is_some_and(|c| c.is_active()),
             system_volume: self.system_volume.as_ref().is_some_and(|c| c.is_active()),
