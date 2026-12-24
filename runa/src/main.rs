@@ -17,7 +17,12 @@ mod a11y;
 mod app_favorites;
 mod app_menu;
 mod auth;
+#[rustfmt::skip]
+#[path = "../../crates/shell-gtk/src/app_integration.rs"]
+#[allow(dead_code, clippy::collapsible_if)] // An older edition.
+mod app_integration;
 mod background;
+mod banner;
 #[rustfmt::skip]
 #[path = "../../crates/shell-gtk/src/bus_names.rs"]
 #[allow(dead_code)]
@@ -44,8 +49,14 @@ mod compass_windows;
 mod consent;
 mod core;
 mod dash;
+mod dates;
 mod dialogs;
+mod displays;
 mod drag;
+#[rustfmt::skip]
+#[path = "../../crates/shell-gtk/src/events.rs"]
+#[allow(dead_code, clippy::collapsible_if)]
+mod events;
 #[rustfmt::skip]
 #[path = "../../crates/shell-gtk/src/folders.rs"]
 #[allow(dead_code, clippy::collapsible_if)] // An older edition.
@@ -69,6 +80,9 @@ mod input_menu;
 mod input_source_policy;
 mod input_views;
 mod keyboard;
+#[rustfmt::skip]
+#[path = "../../crates/shell-gtk/src/i18n.rs"]
+mod i18n;
 #[rustfmt::skip]
 #[path = "../../crates/shell-gtk/src/introspect_forward.rs"]
 mod introspect_forward;
@@ -99,6 +113,39 @@ mod location;
 #[allow(dead_code)]
 mod logic;
 mod lock;
+/// What `mpris` says of a player, for the GTK shell's `lock_notifications.rs`.
+mod lock_notifications {
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    pub struct MediaEntry {
+        pub bus_name: String,
+        pub source: String,
+        pub source_icon: Option<String>,
+        pub title: String,
+        pub body: String,
+        pub cover_url: Option<String>,
+        pub playing: bool,
+        pub can_go_previous: bool,
+        pub can_go_next: bool,
+    }
+
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub enum MediaAction {
+        Previous,
+        PlayPause,
+        Next,
+    }
+}
+/// The one function `sound_feedback` needs from the GTK shell's `media_keys.rs`.
+mod media_keys {
+    pub fn sound_settings() -> Option<gio::Settings> {
+        crate::settings("org.gnome.desktop.sound")
+    }
+}
+mod messages;
+#[rustfmt::skip]
+#[path = "../../crates/shell-gtk/src/mpris.rs"]
+#[allow(dead_code, clippy::collapsible_if)] // An older edition.
+mod mpris;
 #[rustfmt::skip]
 #[path = "../../crates/shell-gtk/src/network_agent.rs"]
 #[allow(dead_code, clippy::collapsible_if)] // An older edition.
@@ -107,12 +154,35 @@ mod network_agent;
 #[path = "../../crates/shell-gtk/src/network_secrets.rs"]
 #[allow(dead_code, clippy::collapsible_if)] // An older edition.
 mod network_secrets;
+mod notices;
+/// The two functions `mpris` needs from the GTK shell's `notify.rs`.
+mod notify {
+    use gio::prelude::*;
+    use tuna_shell_host::apps::{self, AppEntry};
+
+    pub fn desktop_app(id: &str) -> Option<AppEntry> {
+        let files = apps::default_app_dirs();
+        let mut files = files.iter().map(|dir| dir.join(format!("{id}.desktop")));
+        apps::entry_from_file(&files.find(|path| path.is_file())?)
+    }
+
+    pub fn source_icon(icon: &str) -> Option<gio::Icon> {
+        match icon {
+            "" => None,
+            path if path.starts_with('/') => {
+                Some(gio::FileIcon::new(&gio::File::for_path(path)).upcast())
+            }
+            name => Some(gio::ThemedIcon::new(name).upcast()),
+        }
+    }
+}
 mod overview;
 mod panel;
 #[rustfmt::skip]
 #[path = "../../crates/shell-gtk/src/polkit.rs"]
 #[allow(dead_code, clippy::collapsible_if)]
 mod polkit;
+mod pictures;
 mod popups;
 mod power;
 /// The one type `audio_state` names from the GTK shell's `privacy.rs`, whose rest needs the
@@ -170,6 +240,10 @@ mod shortcuts;
 #[path = "../../crates/shell-gtk/src/shortcuts_overlay.rs"]
 #[allow(dead_code, clippy::collapsible_if)] // An older edition.
 mod shortcuts_overlay;
+#[rustfmt::skip]
+#[path = "../../crates/shell-gtk/src/sound_feedback.rs"]
+#[allow(dead_code, clippy::collapsible_if)] // An older edition; only notifications use it here.
+mod sound_feedback;
 mod surfaces;
 #[rustfmt::skip]
 #[path = "../../crates/shell-gtk/src/switcheroo.rs"]
@@ -187,6 +261,11 @@ mod a11y_tests;
 mod input_tests;
 #[cfg(test)]
 mod tests;
+#[rustfmt::skip]
+#[path = "../../crates/shell-gtk/src/weather.rs"]
+#[allow(dead_code, clippy::collapsible_if)]
+mod weather;
+mod words;
 /// The one function `compass_windows` needs from the GTK shell's `workspace_names.rs`.
 mod workspace_names {
     pub fn name_at(names: &[String], position: usize) -> Option<&str> {
@@ -194,6 +273,9 @@ mod workspace_names {
         (!name.trim().is_empty()).then_some(name.as_str())
     }
 }
+
+// Several of the GTK shell's files look for it here.
+use tuna_shell_control::gsettings::settings;
 
 /// Only one test at a time may use GLib's main context.
 #[cfg(test)]
@@ -203,6 +285,7 @@ fn test_dispatch_guard() -> impl Drop {
 }
 
 fn main() {
+    words::start();
     guard::start();
     adw::icon::add(include!(concat!(env!("OUT_DIR"), "/icons.rs")));
     surfaces::run();

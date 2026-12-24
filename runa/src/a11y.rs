@@ -10,8 +10,9 @@ use tuna_shell_control::gsettings::{COLOR_FILTER_SCHEMA, settings};
 use tuna_shell_host::control::ControlClient;
 
 use crate::core::has;
+use crate::notices::Notice;
 use crate::panel::MenuState;
-use crate::session::{Access, Cmd, Notice, Session};
+use crate::session::{Access, Cmd, Session};
 
 const INTERFACE: &str = "org.gnome.desktop.interface";
 const A11Y: &str = "org.gnome.desktop.a11y";
@@ -159,7 +160,7 @@ pub fn publish_reader(control: &mut ControlClient) {
 
 /// All that a banner says. Orca reads it by itself when one comes, after "notification".
 pub fn banner_words(n: &Notice) -> String {
-    let parts = [&n.app, &n.title, &n.body];
+    let parts = [&n.app, &n.title, &n.body.text];
     let parts: Vec<&str> = parts
         .into_iter()
         .map(String::as_str)
@@ -240,6 +241,7 @@ pub fn menu(m: &MenuState, cx: &mut Cx<MenuState>) -> El {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::notices::Styled;
     use crate::session::Window;
 
     #[test]
@@ -247,16 +249,13 @@ mod tests {
         let mut n = Notice {
             id: 1,
             app: "Tuna Proof".into(),
-            icon: String::new(),
             title: "Build finished".into(),
-            body: "All tests passed".into(),
-            received: 0,
-            actions: Vec::new(),
-            has_default: false,
+            body: Styled::read("All tests passed"),
+            ..Notice::default()
         };
         let all = "Tuna Proof, Build finished, All tests passed";
         assert_eq!(banner_words(&n), all);
-        n.body.clear();
+        n.body = Styled::default();
         assert_eq!(banner_words(&n), "Tuna Proof, Build finished");
     }
 

@@ -14,6 +14,7 @@ use tuna_shell_control::{
 };
 
 use crate::a11y;
+use crate::banner::{self, Banner};
 use crate::core;
 use crate::dash::{self, Named, Names};
 use crate::dialogs::{self, Run};
@@ -77,6 +78,12 @@ pub trait Content: 'static {
 }
 
 impl Content for Popup {
+    fn shown(&mut self) -> &mut bool {
+        &mut self.shown
+    }
+}
+
+impl Content for Banner {
     fn shown(&mut self) -> &mut bool {
         &mut self.shown
     }
@@ -333,16 +340,20 @@ pub fn run() {
         app.overlay(
             layer(
                 GTK_BANNERS_NAMESPACE,
-                popups::banner_size(),
+                banner::size(),
                 ScreenEdge::Top,
-                popups::banner_view,
+                banner::view,
             )
             .options(keys())
-            .on_key(popups::banner_key),
-            popup(),
+            .on_key(banner::key),
+            Banner::new(cmds.clone()),
         ),
         shell::DROP,
     );
+    let surface = banner.handle.clone();
+    banner
+        .handle
+        .update(move |b: &mut Banner, _| b.surface = Some(surface));
     let floating = |name, view| {
         layer(name, popups::osd_size(), ScreenEdge::Bottom, view)
             .margin(popups::OSD_MARGIN)
@@ -522,7 +533,7 @@ pub fn run() {
             bar.update(move |_, _| shell::set_look(look));
             bar.resize((s.screen.0, panel_height()));
             bar.set_exclusive_zone(ExclusiveZone::Reserve(panel_height() as u32));
-            banner.handle.resize(popups::banner_size());
+            banner.handle.resize(banner::size());
             osd.handle.resize(popups::osd_size());
             workspace.handle.resize(popups::osd_size());
         }
@@ -611,8 +622,21 @@ pub fn run() {
         {
             a11y::say(&switcher.handle, name);
         }
+        if on && s.banner.is_some() {
+            let next = s.clone();
+            banner.handle.update(move |b: &mut Banner, tx| {
+                if b.set(next) {
+                    tx.focus_when_shown("banner", true);
+                }
+            });
+        } else {
+            banner.handle.update(|b: &mut Banner, _| b.gone());
+        }
+        if s.locked {
+            banner.drop_now();
+        }
+        banner.set(on && s.banner.is_some());
         for (popup, on) in [
-            (&banner, on && s.banner.is_some()),
             (&osd, s.osd.is_some()),
             (&workspace, on && s.workspace_popup.is_some()),
         ] {
@@ -632,7 +656,7 @@ pub fn run() {
                     banner.handle.request_keys();
                     banner
                         .handle
-                        .update(|_: &mut Popup, tx| tx.focus_when_shown("banner", true));
+                        .update(|_: &mut Banner, tx| tx.focus_when_shown("banner", true));
                 }
                 false => banner.handle.release_keys(),
             }
