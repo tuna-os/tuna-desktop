@@ -209,8 +209,8 @@ class Selection(unittest.TestCase):
                              ["desktop-proofs", "gtk-shell"])
 
     def test_the_measured_overview_transitions_reference_runs_what_reads_it(self):
-        # The distiller's lane. The compositor tests that embed it (P-AN-07)
-        # run in check, on every pull request.
+        # The distiller's lane. The compositor and shell-gtk tests that embed
+        # it (P-AN-07) run in check, on every pull request.
         self.assertIn("check", m.WORKFLOW_ALWAYS_ON_JOBS)
         for run in (0, 4):
             self.assertEqual(pr("tests/gnome-reference/overview-transitions-reference.json", run=run),

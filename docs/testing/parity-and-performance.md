@@ -192,8 +192,12 @@ differs. All four directions are paired with what the compositor draws:
 duration, delay, easing, controls state, active workspace card) and
 `search_fades_match_the_gnome_51_capture` (search shown and cleared: duration,
 delay, easing, card rectangle and paint opacity). The `check` job runs both. The
-app display and search results are the GTK shell's and are not paired;
-[P-AN-07](../parity/P-AN-07.md) lists those open differences with their numbers.
+GTK shell's search fades are paired too:
+`search_results_and_app_display_match_the_gnome_51_capture` holds the results'
+opacity (search shown and cleared) and the app display's (search shown) within
+one byte level, and `G-SEARCH-FADE` samples the running shell. The app display's
+slide on Show Apps is not paired; [P-AN-07](../parity/P-AN-07.md) lists that open
+difference with its numbers.
 
 ## Runa against the GTK shell
 

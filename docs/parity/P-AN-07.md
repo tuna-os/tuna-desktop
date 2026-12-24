@@ -11,6 +11,7 @@
 - proof:G-OVERVIEW-EASING
 - proof:G-PANEL-TRANSITION
 - proof:G-OV-APPGRID
+- proof:G-SEARCH-FADE
 - proof:G-DASH-MOTION
 - proof:G-DASH-PIN-DND
 - proof:G-DASH-DRAG-FADE
@@ -19,6 +20,9 @@
 - cargo:opening_and_closing_match_the_gnome_51_capture
 - cargo:the_app_grid_swap_matches_the_gnome_51_capture
 - cargo:search_fades_match_the_gnome_51_capture
+- cargo:search_fade::tests::search_results_and_app_display_match_the_gnome_51_capture
+- cargo:search_fade::tests::a_reversed_search_fade_continues_from_the_drawn_opacity
+- cargo:search_fade::tests::search_fades_follow_reduced_motion_animations_off_and_slow_down
 - cargo:neighbouring_cards_carry_their_windows_through_the_transition
 - cargo:a_swipe_matches_the_gnome_51_capture
 - cargo:swipe_release_projects_velocity_like_gnome
@@ -74,13 +78,20 @@ Tuna draws the same, for the morph and for a held swipe.
 `search_fades_match_the_gnome_51_capture` holds duration, delay, easing, the card's rectangle and its paint opacity (within one byte level): GNOME paints the workspaces with the search fade twice over, and Tuna now does too, while the thumbnails strip fades once.
 Neither test compares pixels.
 
-Open differences from that capture, all in the GTK shell (`crates/shell-gtk`):
+The GTK shell fades its share of a search over 250 ms ease-out-quad (`crates/shell-gtk/src/search_fade.rs`, on `crate::anim_clock`): the app row and provider sections fade in on a search and out on its clear (`overview.rs`), and the app grid fades out under a search and, with Show Apps on, back in on the clear.
+A query typed or cleared mid-fade continues from the drawn opacity.
+Results fading out take no click or focus and are not Enter's target, and a grid fading out takes no click or focus.
+Reduced Motion keeps the fades, animations off is instant and the slow-down factor scales them.
+`search_results_and_app_display_match_the_gnome_51_capture` holds duration, delay, easing and opacity within one byte level at every sampled time;
+G-SEARCH-FADE samples results and grid at 0/125/250 ms on the frozen proof clock, then Reduced Motion and animations off.
+The capture clears its search on the window picker, where the app display is not visible, so the grid's fade back in follows `overviewControls.js` `_onSearchChanged` (gnome-shell 51.0), not a measured frame.
+GNOME 51 shows a session's first search without a fade (its search controller starts opaque); Tuna fades every search in.
+
+Open differences from that capture, in the GTK shell (`crates/shell-gtk`):
 
 | What | GNOME 51.2 | Tuna |
 | --- | --- | --- |
 | App display on Show Apps | slides from y=800 to y=232 over 250 ms ease-out-sine (624, 466, 340, 260 px at 50-200 ms), and back on hide; the sampled actor's opacity stays 255 | does not slide; its content fades over 400 ms ease-out-quad, 100 ms late in, `fade_grid` |
-| Search results, show and clear | fade over 250 ms ease-out-quad (0, 91, 163, 214, 244, 255 in; 255, 163, 91, 40, 10, 0 out) | appear and disappear at once |
-| App display under search | fades out over 250 ms ease-out-quad (255, 163, 91, 40, 10, 0) | is hidden at once (`suspend_grid_for_search`) |
 
 Window previews inside the card during the picker/app-grid swap are not sampled by the capture;
 Tuna blends them straight between their two rests.

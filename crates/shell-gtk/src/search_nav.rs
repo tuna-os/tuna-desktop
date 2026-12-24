@@ -342,6 +342,8 @@ pub struct Selection {
     /// The search entry, which the screen reader hears the default from.
     entry: gtk::SearchEntry,
     default: RefCell<Option<gtk::Widget>>,
+    /// The results are fading out after their search: none is the default.
+    dismissed: Cell<bool>,
     highlight: Cell<bool>,
     speech: RefCell<DefaultSpeech>,
     speech_wait: RefCell<Option<glib::SourceId>>,
@@ -389,6 +391,7 @@ impl Selection {
             surface,
             entry,
             default: RefCell::new(None),
+            dismissed: Cell::new(false),
             highlight: Cell::new(false),
             speech: RefCell::default(),
             speech_wait: RefCell::new(None),
@@ -448,6 +451,13 @@ impl Selection {
         }
     }
 
+    /// Results on their way out are no longer Enter's target, even if a
+    /// late answer refreshes the selection.
+    pub fn set_dismissed(self: &Rc<Self>, dismissed: bool) {
+        self.dismissed.set(dismissed);
+        self.refresh();
+    }
+
     /// The default result, if any.
     pub fn default_result(&self) -> Option<gtk::Widget> {
         self.default.borrow().clone()
@@ -487,7 +497,11 @@ impl Selection {
             is_result(result) && self.roots.iter().any(|root| result.is_ancestor(root))
         };
         let current = self.default.borrow().clone();
-        let first = keep_or_first(current, live, first);
+        let first = if self.dismissed.get() {
+            None
+        } else {
+            keep_or_first(current, live, first)
+        };
         let mut default = self.default.borrow_mut();
         if *default != first {
             if let Some(old) = default.as_ref() {

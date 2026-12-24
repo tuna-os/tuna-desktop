@@ -942,6 +942,9 @@ fn layer_window(app: &gtk::Application, namespace: &str, css: &str) -> gtk::Appl
 pub struct OverviewUi {
     search: gtk::ApplicationWindow,
     entry: gtk::SearchEntry,
+    /// Holds `results` and `provider_box`, which GNOME fades as one.
+    results_area: gtk::Box,
+    results_fade: Rc<crate::search_fade::Fade>,
     results: gtk::Box,
     /// One section per search provider with hits, in provider order.
     provider_box: gtk::Box,
@@ -1019,6 +1022,8 @@ pub struct OverviewUi {
     apps_shown: Cell<bool>,
     /// The grid's fade in and out (animateSwitch).
     grid_fade: Rc<crate::grid_animation::Slot>,
+    /// The grid's fade under a search and back.
+    grid_search_fade: Rc<crate::search_fade::Fade>,
     /// The next Show Apps toggle is a swipe's release: the grid eases
     /// over this many milliseconds instead of fading.
     swipe_settle: Cell<Option<f64>>,
@@ -1157,9 +1162,9 @@ impl OverviewUi {
         provider_box.add_css_class("overview-providers");
         provider_box.set_halign(gtk::Align::Center);
         provider_box.set_visible(false);
+        let results_area = search_results_area(&results, &provider_box);
         column.append(&entry);
-        column.append(&results);
-        column.append(&provider_box);
+        column.append(&results_area);
         search.set_child(Some(&column));
 
         // Search providers: bound when the bus is up, and loaded again
@@ -1281,6 +1286,8 @@ impl OverviewUi {
         let ui = Rc::new(RefCell::new(Self {
             search,
             entry,
+            results_area,
+            results_fade: Rc::default(),
             results,
             provider_box,
             remotes,
@@ -1333,6 +1340,7 @@ impl OverviewUi {
             ),
             apps_shown: Cell::new(false),
             grid_fade: Rc::new(crate::grid_animation::Slot::default()),
+            grid_search_fade: Rc::default(),
             swipe_settle: Cell::new(None),
             keynav: Cell::new(Keynav::Search),
             previews: RefCell::new(None),
@@ -1808,7 +1816,11 @@ impl OverviewUi {
         let tile = self
             .results
             .first_child()
-            .filter(|tile| self.results.is_visible() && tile.widget_name() == entry.app_id)
+            .filter(|tile| {
+                self.search_active.get()
+                    && self.results.is_visible()
+                    && tile.widget_name() == entry.app_id
+            })
             .and_downcast::<gtk::Button>();
         let result = activate_app(
             self.actions.as_ref(),
@@ -1902,8 +1914,9 @@ impl OverviewUi {
         }
     }
 
-    /// Hide the app grid without dropping Show Apps state so search results sit
-    /// cleanly on the overview background and clearing search restores the grid.
+    /// Fade the app grid out without dropping Show Apps state so search results
+    /// sit cleanly on the overview background and clearing search restores the
+    /// grid.
     fn suspend_grid_for_search(&self) {
         self.folder_dialog.close_now();
         self.menus.close();
@@ -1911,30 +1924,166 @@ impl OverviewUi {
             self.reset_keynav();
         }
         self.grid_fade.stop();
-        self.grid.set_visible(false);
-        if let Some(content) = self.grid.child() {
-            content.set_opacity(1.0);
-            content.set_can_target(true);
+        // Already on its way out: the next keystroke does not restart it.
+        if self.grid_search_fade.fading_out() {
+            return;
         }
+        let content = self.grid.child().filter(|_| self.grid.is_mapped());
+        let Some(content) = content else {
+            self.grid.set_visible(false);
+            if let Some(content) = self.grid.child() {
+                content.set_opacity(1.0);
+                content.set_can_target(true);
+            }
+            return;
+        };
+        content.set_can_target(false);
+        let grid = self.grid.downgrade();
+        self.grid_search_fade.start(
+            &self.grid,
+            "search-grid-out",
+            (content.opacity(), 0.0),
+            grid_content_opacity(&self.grid),
+            move || {
+                if let Some(grid) = grid.upgrade() {
+                    grid.set_visible(false);
+                    if let Some(content) = grid.child() {
+                        content.set_opacity(1.0);
+                        content.set_can_target(true);
+                        set_grid_slide(&content, 0.0);
+                    }
+                }
+            },
+        );
+    }
+
+    /// The search was cleared with Show Apps on: the grid fades back in.
+    fn restore_grid_after_search(&self) {
+        self.grid_fade.stop();
+        let Some(content) = self.grid.child() else {
+            return;
+        };
+        let from = if self.grid.is_visible() {
+            content.opacity()
+        } else {
+            0.0
+        };
+        content.set_opacity(from);
+        content.set_can_target(true);
+        self.grid.set_visible(true);
+        self.grid_search_fade.start(
+            &self.grid,
+            "search-grid-in",
+            (from, 1.0),
+            grid_content_opacity(&self.grid),
+            || {},
+        );
+    }
+
+    /// Fade the results of a new search in, from where they are drawn.
+    fn present_results(&self) {
+        self.results_fade.stop();
+        let area = &self.results_area;
+        let from = if area.get_visible() {
+            area.opacity()
+        } else {
+            0.0
+        };
+        area.set_opacity(from);
+        area.set_can_target(true);
+        area.set_can_focus(true);
+        area.set_visible(true);
+        self.selection.set_dismissed(false);
+        self.results_fade.start(
+            &self.search,
+            "search-results-in",
+            (from, 1.0),
+            widget_opacity(area),
+            || {},
+        );
+    }
+
+    /// The search was cleared: the results stay drawn while they fade out,
+    /// out of reach of the pointer, the keys and Enter, then go.
+    fn dismiss_results(&self) {
+        let area = &self.results_area;
+        area.set_can_target(false);
+        let focus = gtk::prelude::GtkWindowExt::focus(&self.search);
+        if focus.is_some_and(|f| f.is_ancestor(area)) {
+            self.entry.grab_focus();
+        }
+        area.set_can_focus(false);
+        self.selection.set_dismissed(true);
+        let done = {
+            let lists = [self.results.downgrade(), self.provider_box.downgrade()];
+            let area = area.downgrade();
+            let extensions = self.extension_search.borrow().clone();
+            move || {
+                // Their sections fade with the rest, then go.
+                if let Some(extensions) = extensions {
+                    extensions.query("");
+                }
+                for list in lists.iter().filter_map(|list| list.upgrade()) {
+                    clear_box(&list);
+                }
+                if let Some(area) = area.upgrade() {
+                    area.set_visible(false);
+                }
+            }
+        };
+        self.results_fade.start(
+            &self.search,
+            "search-results-out",
+            (area.opacity(), 0.0),
+            widget_opacity(area),
+            done,
+        );
+    }
+
+    /// Drop the results at once (the overview closing, or nothing shown).
+    fn reset_results(&self) {
+        self.results_fade.stop();
+        for list in [&self.results, &self.provider_box] {
+            clear_box(list);
+        }
+        self.results_area.set_visible(false);
+        self.results_area.set_opacity(1.0);
+        self.results_area.set_can_target(true);
+        self.results_area.set_can_focus(true);
+        self.selection.set_dismissed(false);
     }
 
     fn show_results(&self, query: &str) {
         let active = !query.trim().is_empty();
-        if self.search_active.replace(active) != active {
+        let was_active = self.search_active.replace(active);
+        if was_active != active {
             self.actions.set_search(active);
         }
         let grid_action = grid_action_for_search(
             self.open,
             self.apps_shown.get(),
-            self.grid.is_visible(),
+            self.grid.is_visible() && !self.grid_search_fade.fading_out(),
             active,
         );
         if grid_action == GridSearchAction::Hide {
             self.suspend_grid_for_search();
         }
-        while let Some(child) = self.results.first_child() {
-            self.results.remove(&child);
+        if active {
+            self.fill_results(query, !was_active);
+        } else {
+            self.end_search(was_active);
         }
+        if grid_action == GridSearchAction::Restore {
+            self.restore_grid_after_search();
+        }
+    }
+
+    /// Draw `query`'s results, fading them in when the search is new.
+    fn fill_results(&self, query: &str, new_search: bool) {
+        if new_search {
+            self.present_results();
+        }
+        clear_box(&self.results);
         let apps = self.apps.get();
         let hits = crate::logic::rank_apps(apps.apps(), query, MAX_RESULTS, fuzzy_app_search());
         for hit in &hits {
@@ -1967,8 +2116,24 @@ impl OverviewUi {
         self.selection.search(query);
         self.search_providers(query);
         self.selection.refresh();
-        if grid_action == GridSearchAction::Restore {
-            self.fade_grid(true);
+    }
+
+    /// The entry is blank. Nothing asks for results any more; those drawn
+    /// fade out over a live overview, and go at once otherwise.
+    fn end_search(&self, was_active: bool) {
+        if let Some(diagnostic) = self.public_diagnostic.borrow_mut().as_mut() {
+            diagnostic.withhold();
+        }
+        if let Some(search) = self.search_cancel.borrow_mut().take() {
+            search.cancel();
+        }
+        *self.first_remote_hit.borrow_mut() = None;
+        self.selection.search("");
+        if was_active && self.open && self.search.is_mapped() {
+            self.dismiss_results();
+        } else if !self.results_fade.fading_out() {
+            self.search_extensions("");
+            self.reset_results();
         }
     }
 
@@ -3562,6 +3727,7 @@ impl OverviewUi {
         }
         if self.grid.is_visible() {
             self.grid_fade.stop();
+            self.grid_search_fade.stop();
             content.set_opacity(shown);
             let dy = crate::grid_animation::swipe_slide(shown, self.grid_height());
             set_grid_slide(&content, dy);
@@ -3665,7 +3831,7 @@ impl OverviewUi {
             // The compositor resets search on close; start clean.
             me.search_active.set(false);
             me.entry.set_text("");
-            me.results.set_visible(false);
+            me.reset_results();
             me.search.set_keyboard_mode(KeyboardMode::Exclusive);
             // Ask for the content's size on every open: a layer surface
             // keeps the 200x200 size gtk4-layer-shell first asks for
@@ -3724,6 +3890,7 @@ impl OverviewUi {
                 me.dash_drag_fade.set(&me.dash, false);
             }
             me.grid_fade.stop();
+            me.grid_search_fade.stop();
             me.apps_shown.set(false);
             me.search_active.set(false);
             me.grid.set_visible(false);
@@ -3743,12 +3910,7 @@ impl OverviewUi {
                 search.cancel();
             }
             me.search_extensions("");
-            for list in [&me.results, &me.provider_box] {
-                while let Some(child) = list.first_child() {
-                    list.remove(&child);
-                }
-                list.set_visible(false);
-            }
+            me.reset_results();
             *me.first_remote_hit.borrow_mut() = None;
         }
     }
@@ -3956,6 +4118,7 @@ impl OverviewUi {
         at: impl Fn(f64) -> f64 + 'static,
     ) {
         self.apps_shown.set(shown);
+        self.grid_search_fade.stop();
         // Switching between the window picker and the grid starts again
         // from the search entry.
         self.reset_keynav();
@@ -5284,10 +5447,48 @@ enum GridSearchAction {
     Restore,
 }
 
+/// The box GNOME's search controller opacity applies to: the app row and
+/// the provider sections, hidden outside a search.
+fn search_results_area(results: &gtk::Box, provider_box: &gtk::Box) -> gtk::Box {
+    let area = gtk::Box::new(gtk::Orientation::Vertical, 12);
+    area.append(results);
+    area.append(provider_box);
+    area.set_visible(false);
+    area
+}
+
+/// Remove every child and hide the box.
+fn clear_box(list: &gtk::Box) {
+    while let Some(child) = list.first_child() {
+        list.remove(&child);
+    }
+    list.set_visible(false);
+}
+
+fn widget_opacity(widget: &gtk::Box) -> impl Fn(f64) + 'static {
+    let widget = widget.downgrade();
+    move |opacity| {
+        if let Some(widget) = widget.upgrade() {
+            widget.set_opacity(opacity);
+        }
+    }
+}
+
+/// The grid's content, whichever a rebuild mid-fade put there.
+fn grid_content_opacity(grid: &gtk::ApplicationWindow) -> impl Fn(f64) + 'static {
+    let grid = grid.downgrade();
+    move |opacity| {
+        if let Some(content) = grid.upgrade().and_then(|grid| grid.child()) {
+            content.set_opacity(opacity);
+        }
+    }
+}
+
 /// Whether search suspends a visible app grid or clearing search restores it.
-/// Any active query hides the grid immediately (including an in-flight fade)
-/// so grid icons never mix with or intercept search results; clearing the
-/// query while Show Apps stays active fades the grid back in.
+/// Any active query fades the grid out (including from an in-flight fade),
+/// its icons untargetable at once; clearing the query while Show Apps stays
+/// active fades the grid back in. `grid_visible` is false once it is on its
+/// way out.
 fn grid_action_for_search(
     open: bool,
     apps_shown: bool,
@@ -5377,8 +5578,7 @@ mod search_surface_tests {
         provider_box.set_halign(gtk::Align::Center);
         provider_box.set_visible(false);
         column.append(&entry);
-        column.append(&results);
-        column.append(&provider_box);
+        column.append(&search_results_area(&results, &provider_box));
         let (min_h, nat_h, _, _) = column.measure(gtk::Orientation::Vertical, -1);
         assert_eq!(
             min_h, nat_h,
