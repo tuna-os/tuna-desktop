@@ -581,8 +581,10 @@ jobs:
       - run: python3 scripts/tests/test_vm_unlock_wake.py
       - run: python3 scripts/tests/test_vm_usb_protection.py
       - run: python3 scripts/tests/test_vm_lock_fprint.py
+      - run: python3 scripts/tests/test_vm_lock_smartcard.py
       - run: python3 scripts/tests/test_vm_retention.py
       - run: python3 scripts/tests/test_vm_app_integration.py
+      - run: python3 scripts/tests/test_vm_removable_media.py
       - run: python3 scripts/tests/test_gnome_reference_guest.py
       - run: python3 scripts/tests/test_colour_registry_retry.py
       - run: python3 scripts/tests/test_native_switcher_reference.py
@@ -4336,8 +4338,9 @@ jobs:
           sudo mkdir -p /mnt/vm && sudo chown "$(id -u):$(id -g)" /mnt/vm
           df -h / /mnt
       # qemu-system-modules-opengl holds QEMU's D-Bus display (ui-dbus.so),
-      # which the app-integration boot uses for virtio-gpu output hotplug.
-      - run: scripts/ci-apt-get update -qq && scripts/ci-apt-get install -y --no-install-recommends qemu-system-x86 qemu-system-modules-opengl qemu-utils ovmf ffmpeg python3-pil fonts-dejavu-core zstd dbus-daemon libglib2.0-bin
+      # which the app-integration boot uses for virtio-gpu output hotplug;
+      # dosfstools and mtools make its V-REMOVABLE-MEDIA sticks.
+      - run: scripts/ci-apt-get update -qq && scripts/ci-apt-get install -y --no-install-recommends qemu-system-x86 qemu-system-modules-opengl qemu-utils ovmf ffmpeg python3-pil fonts-dejavu-core zstd dbus-daemon libglib2.0-bin dosfstools mtools
       - name: Install the owned virgl DEV launcher
         if: matrix.profile == 'colour'
         # libegl-mesa0 is only the Mesa vendor ICD; QEMU's gtk,gl=on display
@@ -4733,8 +4736,10 @@ jobs:
       # callers, Introspect ScreenSize and the top bar across virtio-gpu
       # hotplug/rotation/unplug with a window on the unplugged output, Flatpak
       # sandbox identity through xdg-desktop-portal-gnome, a Flatpak caller's
-      # file chooser and its document grants (V-PICKER-FLATPAK), and
-      # V-SWITCH-MONITOR: the Super+P popup mirroring and joining the two heads;
+      # file chooser and its document grants (V-PICKER-FLATPAK),
+      # V-SWITCH-MONITOR: the Super+P popup mirroring and joining the two heads,
+      # and V-REMOVABLE-MEDIA: hotplugged USB sticks through automount and autorun
+      # (their FAT images need the runner's own mkfs.vfat and mcopy);
       # V-PROTOCOL-CLIENTS runs protocol-probe as a client of that session.
       - name: App-integration boot (file chooser, Introspect display size and sandbox identity)
         if: ${{ !cancelled() && matrix.profile == 'integration' }}
