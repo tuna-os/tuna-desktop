@@ -1134,6 +1134,61 @@ fn hub_carries_the_switch_monitor_state_and_choices() {
     assert_eq!(client_read(&mut old), Message::Overview { open: true });
 }
 
+/// What the resize popup shows (#1946): broadcast when it changes, replayed
+/// to a newcomer only while it shows, never sent to a peer older than 0.104.
+#[test]
+fn hub_carries_the_resize_popup_and_replays_it() {
+    let popup = tuna_shell_control::ResizePopup {
+        connector: Some("winit".into()),
+        x: 100,
+        y: 50,
+        width: 800,
+        height: 480,
+        columns: 80,
+        rows: 24,
+    };
+    let shown = Message::ResizePopup {
+        popup: Some(popup.clone()),
+    };
+    let dir = private_tempdir();
+    let path = dir.path().join("control.sock");
+    let mut hub =
+        ControlHub::bind(path.clone(), std::rc::Rc::new(TokenStore::new()), SEAT_NAME).unwrap();
+    let mut model = StateModel::new();
+    let mut client = hub_client(&path);
+    hub_handshake(&mut hub, &mut model, &mut client);
+    // No popup is what a shell assumes: the next frame is the shown one.
+    hub.set_resize_popup(None);
+    hub.poll(&mut model);
+    hub.set_resize_popup(Some(popup.clone()));
+    hub.poll(&mut model);
+    assert_eq!(client_read(&mut client), shown);
+
+    let mut newcomer = hub_client(&path);
+    hub_handshake(&mut hub, &mut model, &mut newcomer);
+    assert_eq!(client_read(&mut newcomer), shown);
+
+    hub.set_resize_popup(None);
+    hub.poll(&mut model);
+    for peer in [&mut client, &mut newcomer] {
+        assert_eq!(client_read(peer), Message::ResizePopup { popup: None });
+    }
+
+    let (conn, mut old) = pair();
+    client_write(
+        &mut old,
+        &Message::Hello {
+            version: ProtocolVersion::new(CURRENT_VERSION.major, 103),
+        },
+    );
+    let mut session = Session::handshake(conn, &StateModel::new()).unwrap();
+    assert!(matches!(client_read(&mut old), Message::Hello { .. }));
+    assert!(matches!(client_read(&mut old), Message::Snapshot { .. }));
+    session.send_resize_popup(&Some(popup)).unwrap();
+    session.send_overview(true).unwrap();
+    assert_eq!(client_read(&mut old), Message::Overview { open: true });
+}
+
 /// `rotate-monitor` (#1536) requires negotiated minor 79, is denied while
 /// locked, and reaches the runtime poll outcome when unlocked.
 #[test]
@@ -2058,9 +2113,9 @@ fn strip_view_is_sent_on_change_and_to_newcomers_from_minor_94() {
 }
 
 /// The strip's minimap (#2010): sent on change, to a shell joining while
-/// Super is held, and never to a peer older than 0.104.
+/// Super is held, and never to a peer older than 0.105.
 #[test]
-fn strip_minimap_is_sent_on_change_and_to_newcomers_from_minor_104() {
+fn strip_minimap_is_sent_on_change_and_to_newcomers_from_minor_105() {
     let column = |start, end, window| tuna_shell_control::StripMinimapColumn {
         start,
         end,
@@ -2077,7 +2132,7 @@ fn strip_minimap_is_sent_on_change_and_to_newcomers_from_minor_104() {
             columns: vec![column(13, 494, 7), column(506, 988, 9)],
         })
     };
-    for minor in [103, 104] {
+    for minor in [104, 105] {
         let dir = private_tempdir();
         let path = dir.path().join("control.sock");
         let mut hub =
@@ -2115,7 +2170,7 @@ fn strip_minimap_is_sent_on_change_and_to_newcomers_from_minor_104() {
                 _ => {}
             }
         }
-        let expected = if minor >= 104 {
+        let expected = if minor >= 105 {
             vec![map(0), map(1), None]
         } else {
             vec![]

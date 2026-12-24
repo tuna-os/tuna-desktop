@@ -4,7 +4,7 @@
 
 **Status:** partial
 
-**Owner:** IBus deletions not touching the cursor are dropped, which is protocol parity with GNOME (text-input-v3 and input-method-v2 delete only around the cursor, and GNOME relays through the same protocols; not a gap); `SetCursorLocationRelative` is not applicable (only IBus's own GTK module sends it; the bridge sends global coordinates, as GNOME Shell does); the candidate popup has no on-screen-keyboard suggestions; the panel's IBus menu shows engine properties but does not list or choose the configured XKB/IBus input sources ([#592](https://github.com/tuna-os/tuna-desktop/issues/592)); an fcitx5-style input method takes over when it binds first; XWayland (XIM) composition is proven nested only; the installed-image gate runs on the source-built Marlin image, not a published one; no matched GNOME 51 capture
+**Owner:** IBus deletions not touching the cursor are dropped, which is protocol parity with GNOME (text-input-v3 and input-method-v2 delete only around the cursor, and GNOME relays through the same protocols; not a gap); `SetCursorLocationRelative` is not applicable (only IBus's own GTK module sends it; the bridge sends global coordinates, as GNOME Shell does); the candidate popup has no on-screen-keyboard suggestions; listing and choosing the configured XKB/IBus input sources is covered by [P-IN-06](P-IN-06.md); an fcitx5-style input method takes over when it binds first; XWayland (XIM) composition is proven nested only; the installed-image gate runs on the source-built Marlin image, not a published one; the GNOME 51 capture of the candidate popup is scripted (`scripts/tuna-gnome-reference --ibus-candidates`) but not yet run or compared ([#592](https://github.com/tuna-os/tuna-desktop/issues/592))
 
 **Tests:**
 

@@ -1886,6 +1886,21 @@ window.tuna-osd .level.after-label {
   margin-bottom: 4px;
 }
 
+/* GNOME 51's window size while resizing (_osd.scss `.resize-popup`): a plain
+   %osd_panel, 12px of padding all round and no bold, unlike .osd-window. */
+window.tuna-resize-popup {
+  background: none;
+  font-family: "Adwaita Sans", "Cantarell", sans-serif;
+  font-size: 11pt;
+}
+window.tuna-resize-popup .resize-popup {
+  color: #ffffff;
+  background-color: #2e2e33;
+  border: 1px solid rgba(255, 255, 255, 0.02);
+  border-radius: 999px;
+  padding: 12px;
+}
+
 /* GNOME 51's monitor labels (.osd-monitor-label): 3em numbers, 32px
    of padding, in the top-left corner of the monitor. */
 window.tuna-monitor-label {

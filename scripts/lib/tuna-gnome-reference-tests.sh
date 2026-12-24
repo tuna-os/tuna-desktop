@@ -13,7 +13,11 @@ case "$1" in
     image) printf 'sha256:fake-image\n'; exit 0 ;;
     run)
         case " $* " in
-            *" rpm -q "*) printf 'fake packages\n'; exit 0 ;;
+            *" rpm -q "*)
+                printf '%s\n' "$*" >"$TUNA_GREF_TEST_DIR/rpm-query"
+                printf 'fake packages\n'
+                exit 0
+                ;;
             *"/gref/run.sh"*)
                 state="${TUNA_GREF_TEST_DIR}/attempts"
                 attempt=1
@@ -37,6 +41,22 @@ case "$1" in
                 if [ "$TUNA_GREF_TEST_MODE" = pointer-a11y ]; then
                     printf 'script %s\nGREF pointer a11y done\n' "$(printf '%s\n' "$@" | grep '^GREF_SCRIPT=')"
                     exit 0
+                fi
+                if [ "$TUNA_GREF_TEST_MODE" = ibus-candidates ]; then
+                    printf 'script %s\nGREF ibus candidates done\n' "$(printf '%s\n' "$@" | grep '^GREF_SCRIPT=')"
+                    exit 0
+                fi
+                if [[ "$TUNA_GREF_TEST_MODE" = ibus-shutdown-* ]]; then
+                    for arg in "$@"; do
+                        case "$arg" in *:/out:Z) json="${arg%:/out:Z}/ibus-candidates.json" ;; esac
+                    done
+                    case "$TUNA_GREF_TEST_MODE" in
+                        *-good) printf '{"gnome_shell":"fake"}\n' >"$json" ;;
+                        *-error) printf '{"stage":"popup","error":"fake no popup"}\n' >"$json" ;;
+                    esac
+                    printf 'GREF ibus candidates done\n'
+                    printf 'gnome-shell session exit status: 139 (124 means timeout)\n'
+                    exit 139
                 fi
                 # Shutdown failures, as run.sh reports them: a-b-c is record
                 # a (good, none, error or broken), marker b (done or stall)
@@ -83,6 +103,18 @@ case "$1" in
                     for arg in "$@"; do
                         case "$arg" in
                             *:/out:Z) printf '{"stage":"overview-flick","error":"fake tracker boom"}\n' >"${arg%:/out:Z}/swipe-motion.json" ;;
+                        esac
+                    done
+                    exit 1
+                fi
+                if [ "$TUNA_GREF_TEST_MODE" = overview-transitions ]; then
+                    printf 'script %s\nGREF overview transitions done\n' "$(printf '%s\n' "$@" | grep '^GREF_SCRIPT=')"
+                    exit 0
+                fi
+                if [ "$TUNA_GREF_TEST_MODE" = overview-transitions-error ]; then
+                    for arg in "$@"; do
+                        case "$arg" in
+                            *:/out:Z) printf '{"stage":"search-show","error":"fake search boom"}\n' >"${arg%:/out:Z}/overview-transitions.json" ;;
                         esac
                     done
                     exit 1
@@ -431,6 +463,221 @@ check_annotation swipe-motion-error 'swipe-motion.js stage=overview-flick: fake 
 grep -Fq -- '# --swipe-motion runs swipe-motion.js' "$TMP/help"
 [ "$(tail -n 1 "$TMP/help")" = '# PODMAN overrides the podman command (e.g. PODMAN="sudo -n podman").' ]
 
+# --overview-transitions likewise.
+mkdir -p "$TMP/overview-transitions"
+TUNA_GREF_TEST_MODE=overview-transitions TUNA_GREF_TEST_DIR="$TMP/overview-transitions" \
+    PODMAN="$TMP/podman" "$ROOT/scripts/tuna-gnome-reference" \
+        --overview-transitions --out "$TMP/out-overview-transitions" >"$TMP/overview-transitions.stdout"
+grep -Fxq 'script GREF_SCRIPT=overview-transitions.js' "$TMP/out-overview-transitions/gnome-shell.log"
+check_failure_log swipe-motion 'GREF swipe motion done' --overview-transitions
+grep -Fq "capture incomplete (no 'GREF overview transitions done')" "$TMP/swipe-motion.stderr"
+check_failure_log overview-transitions-error \
+    'overview-transitions.json: stage=search-show error=fake search boom' --overview-transitions
+check_annotation overview-transitions-error 'overview-transitions.js stage=search-show: fake search boom'
+[ "$(grep -c 'overview-transitions\.js' "$ROOT/tests/gnome-reference/run.sh")" = 2 ]
+grep -Fq -- '# --overview-transitions runs overview-transitions.js' "$TMP/help"
+
+# overview-transitions.js itself, run against a fake GNOME whose transitions
+# move only when seeked, or when the script sleeps without holding them. Its
+# durations are made up. The record it saves must satisfy the distiller.
+cat >"$TMP/overview-transitions-tests.mjs" <<'NODE'
+import assert from 'node:assert/strict';
+import {readFileSync, writeFileSync} from 'node:fs';
+
+const source = readFileSync(process.argv[2], 'utf8')
+    .replace(/^import .*;$/gm, '').replace(/^export /gm, '');
+const out = process.argv[3];
+
+// `searches` is how many searches find something before they stop doing so.
+function load({searches = Infinity} = {}) {
+    const stdout = [];
+    const focused = [];
+    let saved = null;
+    class Transition {
+        constructor(target, name, to, {duration, delay = 0, mode, onComplete}) {
+            Object.assign(this, {target, name, to, duration, delay, mode, onComplete,
+                from: target[name], elapsed: 0, paused: false});
+        }
+        pause() { this.paused = true; }
+        get_duration() { return this.duration; }
+        get_delay() { return this.delay; }
+        get_progress_mode() { return this.mode; }
+        advance(ms) {
+            assert(this.paused && ms >= 0 && ms <= this.duration, `seeked to ${ms}`);
+            this.elapsed = ms;
+        }
+        emit(signal, ms) {
+            assert.deepEqual([signal, ms], ['new-frame', this.elapsed]);
+            this.target[this.name] = this.from + (this.to - this.from) * ms / this.duration;
+        }
+        start() {
+            assert.equal(this.elapsed, this.duration, `${this.name} released before its end`);
+            this.finish();
+        }
+        finish() {
+            this.target[this.name] = this.to;
+            this.target.transitions.delete(this.name);
+            this.onComplete?.();
+        }
+    }
+    class Animatable {
+        transitions = new Map();
+        get_transition(name) { return this.transitions.get(name) ?? null; }
+        animate(name, to, params) { this.transitions.set(name, new Transition(this, name, to, params)); }
+    }
+    class Actor extends Animatable {
+        static $gtype = {name: 'FakeActor'};
+        constructor(props = {}) {
+            super();
+            Object.assign(this, {visible: true, opacity: 255, children: [], ...props});
+        }
+        get_children() { return this.children; }
+        has_style_class_name(name) { return this.style === name; }
+        get_paint_opacity() { return this.opacity; }
+        get_transformed_position() { return [1, 2]; }
+        get_transformed_size() { return [3, 4]; }
+        ease({opacity, ...params}) { this.animate('opacity', opacity, params); }
+        ease_property() {}
+    }
+    class Adjustment extends Animatable {
+        static $gtype = {name: 'FakeAdjustment'};
+        value = 1;
+        ease(value, params) { this.animate('value', value, params); }
+    }
+    const card = new Actor({style: 'workspace-background'});
+    // As GNOME creates it: hidden, but opaque until a first search is cleared.
+    const search = new Actor({visible: false, _searchResults: {_scrollView: {visible: true}}});
+    const grid = new Actor();
+    const controls = {
+        _stateAdjustment: new Adjustment(),
+        _workspacesDisplay: {_workspacesViews: [{_workspaces: [new Actor(), new Actor({children: [card]})]}]},
+        _appDisplay: new Actor(),
+        _thumbnailsBox: null,
+        _searchController: search,
+        grab_key_focus() { focused.push('controls'); },
+    };
+    const fakes = {
+        Clutter: {Actor, AnimationMode: {EASE_OUT_QUAD: 3, EASE_OUT_SINE: 7}},
+        St: {Adjustment, Widget: Actor},
+        Gio: {
+            _promisify() {},
+            FileCreateFlags: {NONE: 0},
+            File: {new_for_path: path => ({replace: () => ({path, close() {}})})},
+        },
+        GLib: {
+            getenv: name => name === 'GREF_OUT' ? out : null,
+            file_set_contents: (path, text) => {
+                assert.equal(path, `${out}/overview-transitions.json`);
+                writeFileSync(path, text);
+                saved = JSON.parse(text);
+            },
+        },
+        Shell: {Screenshot: class {
+            async screenshot(_cursor, stream) { writeFileSync(stream.path, 'fake frame'); }
+        }},
+        Config: {PACKAGE_VERSION: 'fake, not GNOME output'},
+        Main: {
+            layoutManager: {primaryIndex: 0},
+            overview: {
+                visible: true, animationInProgress: false, _overview: {controls},
+                hide() { this.visible = false; },
+                show() { this.visible = true; },
+                dash: {showAppsButton: {set checked(on) {
+                    controls._stateAdjustment.ease(on ? 2 : 1, {duration: 200, mode: 7});
+                    // Longer than its delay leaves before the next sample.
+                    grid.ease({opacity: on ? 200 : 100, duration: 300, delay: 120, mode: 3});
+                    // Replaced at once: GNOME does not run the first one.
+                    controls._appDisplay.ease({opacity: 1, duration: 200, mode: 3});
+                    controls._appDisplay.ease({opacity: on ? 254 : 255, duration: 200, mode: 3});
+                }}},
+                searchEntry: {
+                    grab_key_focus() { focused.push('entry'); },
+                    set_text(text) {
+                        const on = text !== '';
+                        search._searchResults._scrollView.visible = on && searches-- > 0;
+                        search.visible = true;
+                        search.ease({opacity: on ? 255 : 0, duration: 200, mode: 3,
+                            onComplete: () => (search.visible = on)});
+                    },
+                },
+            },
+        },
+        Scripting: {sleep: async () => {
+            for (const target of [search, grid, controls._appDisplay, controls._stateAdjustment]) {
+                for (const transition of [...target.transitions.values()].filter(t => !t.paused))
+                    transition.finish();
+            }
+        }, disableHelperAutoExit: async () => {}},
+        global: {
+            workspace_manager: {get_active_workspace_index: () => 1},
+            stage: {
+                connect: (_name, callback) => setImmediate(callback),
+                disconnect() {},
+                queue_redraw() {},
+            },
+        },
+        print: line => stdout.push(line),
+        printerr() {},
+    };
+    const script = new Function(...Object.keys(fakes),
+        `"use strict";\n${source}\nreturn {run};`)(...Object.values(fakes));
+    return {script, stdout, focused, grid, saved: () => saved};
+}
+
+// A query without results fails, and the record says where: in the unsampled
+// first search, or in the sampled one.
+for (const [searches, stage, directions] of [
+    [0, 'fixture', []],
+    [1, 'search-show', ['app-grid-show', 'app-grid-hide', 'search-show']],
+]) {
+    const broken = load({searches});
+    await assert.rejects(broken.script.run(), /timed out waiting for results for calc/);
+    assert.equal(broken.saved().stage, stage);
+    assert.match(broken.saved().error, /results for calc/);
+    assert.deepEqual(broken.saved().directions.map(d => d.name), directions);
+    assert(!broken.stdout.includes('GREF overview transitions done'));
+}
+
+const fake = load();
+// The delayed fade as drawn at each sample.
+const fade = [];
+const emit = fake.grid.constructor.prototype.ease;
+fake.grid.ease = function (props) {
+    emit.call(this, props);
+    const transition = this.get_transition('opacity');
+    const advance = transition.advance;
+    transition.advance = function (ms) {
+        fade.push(ms);
+        advance.call(this, ms);
+    };
+};
+await fake.script.run();
+assert.equal(fake.stdout.at(-1), 'GREF overview transitions done');
+const [show, , search, clear] = fake.saved().directions;
+assert.deepEqual(fade.slice(0, 9), [0, 0, 0, 30, 80, 130, 180, 280, 300]);
+assert.deepEqual(show.transitions, [
+    {target: 'FakeAdjustment', property: 'value', duration_ms: 200, mode: 'EASE_OUT_SINE', delay_ms: 0, since_ms: 0},
+    {target: 'FakeActor', property: 'opacity', duration_ms: 300, mode: 'EASE_OUT_QUAD', delay_ms: 120, since_ms: 0},
+    {target: 'FakeActor', property: 'opacity', duration_ms: 200, mode: 'EASE_OUT_QUAD', delay_ms: 0, since_ms: 0},
+]);
+assert.deepEqual(show.samples.map(s => s.state), [1, 1.25, 1.5, 1.75, 2, 2, 2, 2, 2]);
+assert.deepEqual(show.samples[0].card, {visible: true, opacity: 255, paint_opacity: 255, rect: [1, 2, 3, 4]});
+assert.equal(show.samples[0].thumbnails, null);
+assert.deepEqual(search.samples.map(s => s.t_ms), [0, 50, 100, 150, 200, 250]);
+// The sampled search fades in from 0, as every search but a session's first does.
+assert.deepEqual(search.samples.map(s => s.search_results.paint_opacity), [0, 63.75, 127.5, 191.25, 255, 255]);
+assert.equal(search.settled.search_results.opacity, 255);
+assert.deepEqual(clear.samples.map(s => s.search_results.paint_opacity), [255, 191.25, 127.5, 63.75, 0, 0]);
+// The app grid is sampled with the search hidden and the entry unfocused.
+assert.deepEqual([...new Set(show.samples.map(s => s.search_results.visible))], [false]);
+assert.deepEqual(fake.focused, ['entry', 'controls', 'entry']);
+NODE
+mkdir "$TMP/fake-transitions"
+node "$TMP/overview-transitions-tests.mjs" "$ROOT/tests/gnome-reference/overview-transitions.js" "$TMP/fake-transitions"
+echo 'image fake' >"$TMP/fake-transitions/image.txt"
+"$ROOT/scripts/tuna-overview-transitions-reference" --capture "$TMP/fake-transitions" \
+    --out "$TMP/fake-transitions/reference.json" >/dev/null
+
 # --pointer-a11y runs its own script, with motion, and needs its own marker.
 mkdir -p "$TMP/pointer-a11y"
 TUNA_GREF_TEST_MODE=pointer-a11y TUNA_GREF_TEST_DIR="$TMP/pointer-a11y" \
@@ -482,6 +729,201 @@ if grep -q '^::warning ' "$TMP"/shutdown-{none,broken,error}-*.stderr "$TMP/shut
     echo 'a rejected capture must not be reported as kept' >&2
     exit 1
 fi
+
+# --ibus-candidates runs its own script and needs its own marker; a complete
+# record outlives a failed shutdown, as pointer-a11y's does.
+run_ibus_candidates() {
+    mkdir -p "$TMP/$1"
+    TUNA_GREF_TEST_MODE="$1" TUNA_GREF_TEST_DIR="$TMP/$1" \
+        PODMAN="$TMP/podman" "$ROOT/scripts/tuna-gnome-reference" \
+            --ibus-candidates --out "$TMP/out-$1" >"$TMP/$1.stdout" 2>"$TMP/$1.stderr"
+}
+run_ibus_candidates ibus-candidates
+grep -Fxq 'script GREF_SCRIPT=ibus-candidates.js' "$TMP/out-ibus-candidates/gnome-shell.log"
+# image.txt names the ibus the popup was drawn for.
+grep -Eq ' rpm -q .* ibus( |$)' "$TMP/ibus-candidates/rpm-query"
+if grep -q '^::' "$TMP/ibus-candidates.stderr"; then
+    echo 'a clean ibus-candidates capture must not be annotated' >&2
+    exit 1
+fi
+grep -Fq -- '# --ibus-candidates runs ibus-candidates.js' "$TMP/help"
+rm -f "$TMP/success/attempts"
+check_failure_log success 'GREF workspace motion done' --ibus-candidates
+grep -Fq "capture incomplete (no 'GREF ibus candidates done')" "$TMP/success.stderr"
+run_ibus_candidates ibus-shutdown-good
+[ "$(grep -c '^::warning title=GNOME 51 reference capture::ibus-candidates.js: ' "$TMP/ibus-shutdown-good.stderr")" = 1 ]
+check_failure_log ibus-shutdown-error 'GREF ibus candidates done' --ibus-candidates
+check_annotation ibus-shutdown-error 'ibus-candidates.js stage=popup: fake no popup (session exit 139)'
+
+# ibus-candidates.js itself, against a fake GNOME: its imports become
+# arguments, and typing "ni" shows the fake popup.
+cat >"$TMP/ibus-candidates-tests.mjs" <<'NODE'
+import assert from 'node:assert/strict';
+import {readFileSync, writeFileSync} from 'node:fs';
+
+const source = readFileSync(process.argv[2], 'utf8')
+    .replace(/^import .*;$/gm, '').replace(/^export /gm, '');
+
+function actor(rect, {classes = [], style = {}, ...more} = {}) {
+    return {
+        mapped: true, visible: true,
+        get_transformed_position: () => rect.slice(0, 2),
+        get_transformed_size: () => rect.slice(2),
+        has_style_pseudo_class: name => classes.includes(name),
+        get_theme_node: () => ({
+            get_length: name => style[name] ?? 0,
+            get_padding: () => 6,
+            get_border_width: () => 1,
+            get_border_radius: () => 8,
+            get_font: () => ({to_string: () => 'Fake 11'}),
+            get_background_color: () => ({to_string: () => '#010203ff'}),
+            get_foreground_color: () => ({to_string: () => '#040506ff'}),
+        }),
+        ...more,
+    };
+}
+const label = (rect, text) => actor(rect, {
+    text, clutter_text: {get_layout: () => ({get_unknown_glyphs_count: () => 0})},
+});
+
+// texts: what GNOME's popup shows; engineDies, engineReady, focus, popupShows: the fixture's faults.
+function load({texts = ['你', '尼', '泥'], engineReady = true, engineDies = false, focus = true, popupShows = true} = {}) {
+    const files = new Map(), log = [], typed = [], processes = [], windows = [];
+    const content = actor([600, 420, 100, 120], {style: {spacing: 6}});
+    const popup = actor([600, 414, 100, 126], {
+        mapped: false,
+        style: {'-arrow-rise': 6},
+        _arrowSide: 0,
+        bin: {get_child: () => content},
+        // No width: GTK 4 reports its caret so, and GNOME passes it on.
+        _dummyCursor: actor([610, 394, 0, 20]),
+        _candidateArea: Object.assign(actor([606, 426, 88, 108]), {
+            orientation: 1,
+            _buttonBox: actor([0, 0, 0, 0], {visible: false}),
+            _candidateBoxes: Array.from({length: 16}, (_, i) => actor([606, 426 + 36 * i, 88, 36], {
+                classes: i === 0 ? ['selected'] : [], visible: i < texts.length,
+                _indexLabel: label([618, 432 + 36 * i, 14, 24], `${i + 1}`),
+                _candidateLabel: label([632, 432 + 36 * i, 15, 24], texts[i]),
+            })),
+        }),
+    });
+    const manager = {_ready: true, _currentEngineName: 'xkb:us::eng', _candidatePopup: popup};
+    const Main = {
+        overview: {visible: true, hide() { this.visible = false; }},
+        inputMethod: {currentFocus: null},
+        layoutManager: {primaryMonitor: {width: 1280, height: 800}},
+    };
+    const display = {focus_window: null};
+    const fakes = {
+        Clutter: {
+            InputDeviceType: {KEYBOARD_DEVICE: 'keyboard'}, KeyState: {PRESSED: 1, RELEASED: 0},
+            Orientation: {VERTICAL: 1, HORIZONTAL: 0}, KEY_n: 'n', KEY_i: 'i',
+        },
+        Gio: {
+            _promisify() {},
+            SubprocessFlags: {NONE: 0},
+            SubprocessLauncher: class {
+                env = {};
+                setenv(name, value) { this.env[name] = value; }
+                set_stdout_file_path(path) { this.path = path; }
+                spawnv(argv) {
+                    const process = {argv, env: this.env, exited: false,
+                        get_identifier() { return this.exited ? null : '1'; },
+                        force_exit() { this.exited = true; }};
+                    processes.push(process);
+                    if (argv.some(a => a.includes('tuna-ibus-test-engine'))) {
+                        process.exited = engineDies;
+                        if (engineReady && !engineDies) {
+                            files.set(this.path, 'tuna-ibus-test-engine: ready\n');
+                            manager._currentEngineName = 'tuna-test';
+                        }
+                    } else {
+                        const window = {
+                            get_title: () => argv.at(-1),
+                            get_frame_rect: () => ({x: 400, y: 300, width: 480, height: 200}),
+                        };
+                        windows.push({mapped: true, meta_window: window});
+                        display.focus_window = window;
+                        Main.inputMethod.currentFocus = focus ? {} : null;
+                    }
+                    return process;
+                }
+            },
+            FileCreateFlags: {NONE: 0},
+            File: {new_for_path: path => ({replace: () => ({close: () => files.set(path, 'png')})})},
+            Settings: class { get_string() { return 'blue'; } },
+        },
+        GLib: {
+            getenv: () => null, get_monotonic_time: () => 0,
+            file_set_contents: (path, text) => files.set(path, text),
+            file_get_contents: path => {
+                if (!files.has(path))
+                    throw new Error('no such file');
+                return [true, new TextEncoder().encode(files.get(path))];
+            },
+        },
+        Shell: {Screenshot: class { async screenshot() {} }},
+        St: {
+            Side: {TOP: 0, RIGHT: 1, BOTTOM: 2, LEFT: 3}, Corner: {TOPLEFT: 0},
+        },
+        Config: {PACKAGE_VERSION: 'fake'},
+        getIBusManager: () => manager,
+        Main,
+        Scripting: {sleep: async () => {}, waitLeisure: async () => {}, disableHelperAutoExit: async () => {}},
+        global: {
+            display, get_window_actors: () => windows,
+            stage: {context: {get_backend: () => ({get_default_seat: () => ({create_virtual_device: () => ({
+                notify_keyval: (_time, key, state) => {
+                    if (state !== 1)
+                        return;
+                    typed.push(key);
+                    popup.mapped = popupShows && typed.join('') === 'ni';
+                },
+            })})})}},
+        },
+        print: line => log.push(line),
+        printerr: () => {},
+    };
+    const run = new Function(...Object.keys(fakes), `"use strict";\n${source}\nreturn run;`)(...Object.values(fakes));
+    return {run, log, typed, processes,
+        saved: () => JSON.parse(files.get('/out/ibus-candidates.json')), shot: () => files.has('/out/ibus-candidates.png')};
+}
+
+const complete = load();
+await complete.run();
+assert(complete.log.includes('GREF ibus candidates done'));
+assert.deepEqual(complete.typed, ['n', 'i']);
+assert(complete.shot());
+assert.equal(complete.processes.length, 2);
+assert.equal(complete.processes[1].env.GTK_IM_MODULE, 'wayland');
+assert(complete.processes.every(p => p.exited), 'the engine and the client were left running');
+writeFileSync(process.argv[3], JSON.stringify(complete.saved()));
+
+for (const [stage, error, faults] of [
+    ['engine', /ready/, {engineReady: false}],
+    ['engine', /exited/, {engineDies: true}],
+    ['client', /input method/, {focus: false}],
+    ['popup', /candidate popup/, {popupShows: false}],
+    ['candidates', /你,尼 /, {texts: ['你', '尼']}],
+    ['candidates', /你,泥,尼 /, {texts: ['你', '泥', '尼']}],
+]) {
+    const fake = load(faults);
+    await assert.rejects(fake.run(), error);
+    assert.equal(fake.saved().stage, stage);
+    assert.match(fake.saved().error, error);
+    assert.equal(fake.saved().popup, undefined);
+    assert(!fake.log.includes('GREF ibus candidates done'));
+    assert(fake.processes.length > 0 && fake.processes.every(p => p.exited), `${stage}: a process was left running`);
+}
+NODE
+mkdir -p "$TMP/ibus-record"
+node "$TMP/ibus-candidates-tests.mjs" "$ROOT/tests/gnome-reference/ibus-candidates.js" \
+    "$TMP/ibus-record/ibus-candidates.json"
+# The record the script writes is one the distiller takes.
+printf 'image fake\ngnome-shell-0-fake\nibus-0-fake\n' >"$TMP/ibus-record/image.txt"
+printf '\211PNG\r\n\032\nfake' >"$TMP/ibus-record/ibus-candidates.png"
+python3 -I "$ROOT/scripts/tuna-ibus-candidates-reference" --capture "$TMP/ibus-record" \
+    --out "$TMP/ibus-record/reference.json" >/dev/null
 
 # --close-dialog runs its own script and needs its own marker.
 mkdir -p "$TMP/close-dialog"
@@ -1024,6 +1466,8 @@ hung_line="$(capture_line 'tuna-test-window.py" Hung ')"
 
 python3 "$ROOT/scripts/lib/tuna-workspace-motion-reference-tests.py"
 python3 "$ROOT/scripts/lib/tuna-swipe-motion-reference-tests.py"
+python3 "$ROOT/scripts/lib/tuna-overview-transitions-reference-tests.py"
 python3 "$ROOT/scripts/lib/tuna-pointer-a11y-reference-tests.py"
+python3 "$ROOT/scripts/lib/tuna-ibus-candidates-reference-tests.py"
 
 echo 'tuna-gnome-reference tests: passed'

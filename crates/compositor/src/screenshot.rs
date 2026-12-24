@@ -216,6 +216,39 @@ impl WindowsService {
 
 #[zbus::interface(name = "org.gnome.Shell.Screenshot")]
 impl Service {
+    /// `() -> (success, uri)`: the shell's screenshot UI, for an app whose
+    /// portal request is `interactive`. As GNOME 51's
+    /// `InteractiveScreenshotAsync`, the caller is checked, the user's own
+    /// Capture is the consent, and closing the UI answers `(false, "")`.
+    /// There is no deadline: the user may take their time. The save-to-disk
+    /// lockdown is the UI's (`_storeScreenshot`): no file, so no URI.
+    async fn interactive_screenshot(
+        &self,
+        #[zbus(connection)] conn: &zbus::Connection,
+        #[zbus(header)] header: zbus::message::Header<'_>,
+    ) -> zbus::fdo::Result<(bool, String)> {
+        self.authority.authenticate(conn, &header).await?;
+        let failed = (false, String::new());
+        if self.authority.unlocked().is_err() {
+            return Ok(failed);
+        }
+        let answer = match self.authority.shell_owner(conn).await {
+            Some(shell) => shell_screenshot_ui(conn, &shell).await,
+            None => Err(zbus::Error::Failure("no supervised shell".into())),
+        };
+        match answer {
+            // A lock while the UI was open: nothing is handed out.
+            Ok((true, uri)) if !uri.is_empty() && self.authority.unlocked().is_ok() => {
+                Ok((true, uri))
+            }
+            Ok(_) => Ok(failed),
+            Err(e) => {
+                eprintln!("tuna-compositor: interactive screenshot: {e}");
+                Ok(failed)
+            }
+        }
+    }
+
     async fn flash_area(
         &self,
         x: i32,
@@ -280,6 +313,22 @@ impl Service {
         }
         self.request(filename, true, flash)
     }
+}
+
+/// Show the screenshot UI of `shell`, a unique name the supervised shell
+/// declared, and wait for the user.
+async fn shell_screenshot_ui(conn: &zbus::Connection, shell: &str) -> zbus::Result<(bool, String)> {
+    use tuna_shell_control::screenshot_ui::{INTERACTIVE_SCREENSHOT, INTERFACE, PATH};
+    conn.call_method(
+        Some(shell),
+        PATH,
+        Some(INTERFACE),
+        INTERACTIVE_SCREENSHOT,
+        &(),
+    )
+    .await?
+    .body()
+    .deserialize()
 }
 
 /// Administrative lockdown (#357): GNOME 51's `screenshot.js`
@@ -653,23 +702,18 @@ mod tests {
         over_the_bus_only_the_shell_reaches("ScreenshotOutputs", OUTPUTS_DIR, WINDOWS_DIR);
     }
 
-    /// The real `org.tuna.Screenshot` object on a private bus: `method`
-    /// reaches the compositor loop only from the supervised shell, only
-    /// while unlocked, and only into `$XDG_RUNTIME_DIR/name` (not even
-    /// into `other`, the sibling method's directory).
-    fn over_the_bus_only_the_shell_reaches(method: &str, name: &str, other: &str) {
+    struct Bus(std::process::Child);
+    impl Drop for Bus {
+        fn drop(&mut self) {
+            let _ = self.0.kill();
+            let _ = self.0.wait();
+        }
+    }
+
+    /// A private session bus and its address; dropping it stops the bus.
+    fn private_bus() -> (Bus, String) {
         use std::io::BufRead;
         use std::process::{Command, Stdio};
-        use std::sync::atomic::{AtomicBool, Ordering};
-        use std::sync::{Arc, Mutex};
-
-        struct Bus(std::process::Child);
-        impl Drop for Bus {
-            fn drop(&mut self) {
-                let _ = self.0.kill();
-                let _ = self.0.wait();
-            }
-        }
         let mut daemon = Bus(Command::new("dbus-daemon")
             .args(["--session", "--nofork", "--print-address=1"])
             .stdout(Stdio::piped())
@@ -679,7 +723,140 @@ mod tests {
         std::io::BufReader::new(daemon.0.stdout.take().unwrap())
             .read_line(&mut address)
             .unwrap();
-        let address = address.trim().to_owned();
+        (daemon, address.trim().to_owned())
+    }
+
+    /// The shell's screenshot UI for the test below: counts its openings
+    /// and answers what the test queued, after an optional lock.
+    struct FakeUi {
+        opened: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+        answer: (bool, String),
+        lock_first: Option<crate::capture_security::Authority>,
+    }
+
+    #[zbus::interface(name = "org.tuna.Shell.ScreenshotUi")]
+    impl FakeUi {
+        fn interactive_screenshot(&self) -> (bool, String) {
+            self.opened
+                .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            if let Some(authority) = &self.lock_first {
+                authority.publish(true, std::iter::empty());
+            }
+            self.answer.clone()
+        }
+    }
+
+    /// `InteractiveScreenshot` over a private bus: which callers reach the
+    /// supervised shell's UI, and what they get back.
+    #[test]
+    fn interactive_screenshot_opens_only_the_supervised_shells_ui_for_admitted_callers() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use tuna_shell_control::screenshot_ui::{PATH as UI_PATH, SHELL_NAME};
+
+        let (_daemon, address) = private_bus();
+        let connect = || {
+            zbus::block_on(
+                zbus::connection::Builder::address(address.as_str())
+                    .method_timeout(Duration::from_secs(5))
+                    .build(),
+            )
+            .unwrap()
+        };
+        let authority = crate::capture_security::Authority::default();
+        let (to_loop, _from_dbus) = calloop::channel::channel();
+        let server = zbus::block_on(
+            zbus::connection::Builder::address(address.as_str())
+                .serve_at(
+                    PATH,
+                    Service {
+                        authority: authority.clone(),
+                        to_loop,
+                    },
+                )
+                .build(),
+        )
+        .unwrap();
+        let server_name = server.unique_name().unwrap().to_string();
+        // This test's caller stands in for the installed portal: both are
+        // admitted by the same `authenticate_caller`.
+        let caller = connect();
+        let caller_name = caller.unique_name().unwrap().to_string();
+        let call = || {
+            zbus::block_on(caller.call_method(
+                Some(server_name.as_str()),
+                PATH,
+                Some(NAME),
+                "InteractiveScreenshot",
+                &(),
+            ))
+            .map(|reply| reply.body().deserialize::<(bool, String)>().unwrap())
+        };
+        let refused = (false, String::new());
+        let uri = "file:///home/u/Pictures/Screenshots/a%20b.png".to_owned();
+        let opened = std::sync::Arc::new(AtomicUsize::new(0));
+        let shell = |answer: (bool, String), lock_first| {
+            let conn = zbus::block_on(
+                zbus::connection::Builder::address(address.as_str())
+                    .serve_at(
+                        UI_PATH,
+                        FakeUi {
+                            opened: opened.clone(),
+                            answer,
+                            lock_first,
+                        },
+                    )
+                    .name(SHELL_NAME)
+                    .build(),
+            )
+            .unwrap();
+            let name = conn.unique_name().unwrap().to_string();
+            (conn, name)
+        };
+
+        // No shell at all: GNOME's failure tuple.
+        authority.publish(false, [caller_name.as_str()]);
+        assert_eq!(call().unwrap(), refused);
+
+        let (ui, ui_name) = shell((true, uri.clone()), None);
+        // An unadmitted caller is denied and opens nothing.
+        authority.publish(false, [ui_name.as_str()]);
+        let denied = call().unwrap_err().to_string();
+        assert!(denied.contains("AccessDenied"), "{denied}");
+        // An owner of the shell's name the shell never declared: not asked.
+        authority.publish(false, [caller_name.as_str()]);
+        assert_eq!(call().unwrap(), refused);
+        // Locked: the documented false result, and no UI.
+        authority.publish(true, [caller_name.as_str(), ui_name.as_str()]);
+        assert_eq!(call().unwrap(), refused);
+        assert_eq!(opened.load(Ordering::SeqCst), 0);
+        // Unlocked: the UI's own answer.
+        authority.publish(false, [caller_name.as_str(), ui_name.as_str()]);
+        assert_eq!(call().unwrap(), (true, uri.clone()));
+        assert_eq!(opened.load(Ordering::SeqCst), 1);
+        zbus::block_on(ui.close()).unwrap();
+
+        // The user closed the UI.
+        let (ui, ui_name) = shell(refused.clone(), None);
+        authority.publish(false, [caller_name.as_str(), ui_name.as_str()]);
+        assert_eq!(call().unwrap(), refused);
+        zbus::block_on(ui.close()).unwrap();
+
+        // Locked before the UI answered: its picture is not handed out.
+        let (_ui, ui_name) = shell((true, uri), Some(authority.clone()));
+        authority.publish(false, [caller_name.as_str(), ui_name.as_str()]);
+        assert_eq!(call().unwrap(), refused);
+        assert_eq!(opened.load(Ordering::SeqCst), 3);
+    }
+
+    /// The real `org.tuna.Screenshot` object on a private bus: `method`
+    /// reaches the compositor loop only from the supervised shell, only
+    /// while unlocked, and only into `$XDG_RUNTIME_DIR/name` (not even
+    /// into `other`, the sibling method's directory).
+    fn over_the_bus_only_the_shell_reaches(method: &str, name: &str, other: &str) {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        use std::sync::{Arc, Mutex};
+
+        let (_daemon, address) = private_bus();
         let builder = || {
             zbus::connection::Builder::address(address.as_str())
                 .method_timeout(Duration::from_secs(5))

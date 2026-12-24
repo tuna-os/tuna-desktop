@@ -286,8 +286,13 @@ before decoding.
   card. One answer uses up every offer of the request. `sssd_smartcard_valid`
   bounds the list (`MAX_AUTH_CHOICES`) and its texts. SSSD's token, module,
   key id, label and mechanism id stay in the compositor (#366).
-- Strip minimap (0.104): `Message::StripMinimap { map: Option<StripMinimap> }`
-  (compositor to shell, peers >=104) carries, while a strip navigation is under
+- Resize popup (0.104): `Message::ResizePopup { popup: Option<ResizePopup> }`
+  (appended, peers >=104) carries the client area of an X11 window with resize
+  increments while it is resized, and its size in them (a terminal's columns
+  and rows); `None` once the resize ends. Decoding bounds the rectangle as
+  `ShowCloseDialog`'s and refuses a negative count (#1946).
+- Strip minimap (0.105): `Message::StripMinimap { map: Option<StripMinimap> }`
+  (compositor to shell, peers >=105) carries, while a strip navigation is under
   way with Super held, the `StripView` with the selected column as the focused
   one, and each column's range in `STRIP_VIEW_SCALE` parts of the strip with
   its window ids. `StripMinimap::is_valid` bounds it
