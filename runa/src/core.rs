@@ -43,8 +43,8 @@ use crate::messages;
 use crate::monitors::Monitors;
 use crate::mount_operation::ShellMountOperation;
 use crate::mpris::Mpris;
-use crate::parts::{Part, Parts};
 use crate::notify::NotifyUi;
+use crate::parts::{Part, Parts};
 use crate::pictures::Pictures;
 use crate::power::{self, EndSession, Wanted};
 use crate::programs::{self, Asked, Programs};
@@ -63,8 +63,8 @@ use crate::shortcuts_overlay;
 use crate::switcher::{Follow, Switcher};
 use crate::tiles::{self, Tiles};
 use crate::tray::Tray;
-use crate::words::{ntr, ptr, ptrs, tr, tr_or, trs};
 use crate::window_attention::WindowAttention;
+use crate::words::{ntr, ptr, ptrs, tr, tr_or, trs};
 use crate::{attention, bus_names, captive_portal, keybindings, tray_switch};
 
 /// `osdWindow.HIDE_TIMEOUT` of GNOME Shell 51, and the workspace popup's `DISPLAY_TIMEOUT`.
