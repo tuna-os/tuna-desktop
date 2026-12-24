@@ -2210,6 +2210,14 @@ def run_lifecycle(qmp, agent, out, serial_path, record, strip_image=None, reconn
     if not ok:
         raise RuntimeError(f"lock-screen faillock not enforced: {detail}")
 
+    # Fingerprint unlock through GDM's worker, its gdm-fingerprint stack and
+    # the real pam_fprintd, with fprintd and the reader emulated (#366). Only
+    # the source-built layer installs fprintd and its mock.
+    if not published:
+        from vm_lock_fprint import run as prove_lock_fprint
+        prove_lock_fprint(qmp, agent, evidence, record, lambda: len(complete_serial(serial_path)),
+                          lambda mark: lock_password("tuna", mark=mark)[0], password_unlock)
+
     # Real distribution Orca owns a credential-verified bus name under the ordinary
     # session user. Settings writes trigger Tuna Desktop's consumer, not test start/stop.
     orca_observations = []
