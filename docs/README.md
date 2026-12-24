@@ -336,6 +336,9 @@ format. Architecture decisions are recorded there, not in other documents.
   password and consent dialogs in Runa, the proof of concept on Rune: shared
   service code, refusal where a dialog is missing, and where passwords may go.
   Proposed; the first version on the Runa branch needs a security review.
+- [0025](adr/0025-runa-lock-screen.md) — the Runa proof of concept draws its
+  own lock screen; the compositor keeps the lock and PAM, and the session
+  stays locked if Rune cannot draw. Proposed; needs a security review.
 
 Design proposals, not yet decisions:
 
