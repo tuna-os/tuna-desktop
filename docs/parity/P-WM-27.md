@@ -4,10 +4,11 @@
 
 **Status:** partial
 
-**Owner:** The tour's window and its offer, the practice windows, the menu and shortcuts overlay entries, and Mosaic's steps are tracked in #2015.
+**Owner:** The user starts the tour from the Window Layout menu, on their own windows. The automatic offer, the practice windows, the shortcuts overlay entry and Mosaic's steps are tracked in #2015.
 
 **Tests:**
 
+- proof:G-SCROLL-TOUR
 - proof:G-SCROLL-TOUR-EVENTS
 - cargo:layout_events_report_opening_but_not_closing_a_window
 - cargo:layout_events_report_focusing_and_moving_a_column
@@ -34,9 +35,18 @@
 - cargo:a_layout_event_is_one_byte_that_never_changes
 - cargo:what_changes_behind_the_lock_is_not_reported
 - cargo:a_step_advances_only_on_its_own_event
+- cargo:starting_the_tour_turns_scrolling_on_and_skip_restores_the_layout
+- cargo:leaving_scrolling_ends_the_tour_and_keeps_the_layout_chosen
+- cargo:a_wrong_event_leaves_the_guide_at_its_step
+- cargo:restarting_the_tour_goes_to_its_first_step_and_keeps_the_way_back
+- cargo:a_lock_ends_the_tour_and_none_starts_behind_it
+- cargo:only_a_whole_layout_event_is_taken_from_a_feature
+- cargo:an_on_demand_layer_takes_the_keyboard_on_a_press_and_gives_it_back
 
 **Evidence:**
 
 `crates/compositor/src/layout_events.rs` compares the strip's layout between ticks and sends what the user did as the named feature `layout_event`, never which window it was.
 Compositor tests with real Wayland clients prove it in the desktop-proofs lane.
-The shell has the steps (`crates/shell-gtk/src/layout_tour.rs`) but shows no tour yet.
+The shell has the steps (`crates/shell-gtk/src/layout_tour.rs`) and shows them on a card (`crates/shell-gtk/src/layout_tour_window.rs`) that the Window Layout menu opens.
+G-SCROLL-TOUR in the gtk-shell lane starts it, takes its first two steps, and leaves it with Skip and with Super+Shift+T.
+Nothing offers the tour automatically yet.

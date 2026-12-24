@@ -29,6 +29,23 @@ pub(crate) async fn current_session_path(
     }
 }
 
+/// Proof-only: `1` lets a nested compositor follow a logind session too.
+#[cfg(feature = "drm")]
+pub(crate) const PROOF_SESSION_ENV: &str = "TUNA_PROOF_LOGIND_SESSION";
+
+/// Whether the compositor follows its logind session. A `hardware` one
+/// always does. A nested one shares the host's session and leaves it alone,
+/// unless a proof asks for it (`proof`, [`PROOF_SESSION_ENV`]) and also names
+/// the `system_bus` (`DBUS_SYSTEM_BUS_ADDRESS`) its own logind is on.
+#[cfg(feature = "drm")]
+pub(crate) fn follows_session(
+    hardware: bool,
+    proof: Option<&std::ffi::OsStr>,
+    system_bus: Option<&std::ffi::OsStr>,
+) -> bool {
+    hardware || (proof.is_some_and(|on| on == "1") && system_bus.is_some_and(|bus| !bus.is_empty()))
+}
+
 #[cfg(feature = "drm")]
 pub use monitor::{Request, Session};
 
@@ -218,6 +235,35 @@ mod monitor {
                 std::thread::sleep(Duration::from_millis(10));
             }
             done()
+        }
+
+        #[test]
+        fn a_nested_session_follows_logind_only_for_a_proof_with_its_own_bus() {
+            use std::ffi::OsStr;
+            let bus = Some("unix:path=/proof/bus");
+            for (hardware, proof, system_bus, follows) in [
+                (true, None, None, true),
+                (true, None, bus, true),
+                (true, Some("1"), None, true),
+                (true, Some("1"), bus, true),
+                (false, None, None, false),
+                (false, None, bus, false),
+                (false, Some("1"), None, false),
+                (false, Some("1"), Some(""), false),
+                (false, Some("0"), bus, false),
+                (false, Some(""), bus, false),
+                (false, Some("1"), bus, true),
+            ] {
+                assert_eq!(
+                    crate::logind_session::follows_session(
+                        hardware,
+                        proof.map(OsStr::new),
+                        system_bus.map(OsStr::new),
+                    ),
+                    follows,
+                    "hardware {hardware}, proof {proof:?}, bus {system_bus:?}"
+                );
+            }
         }
 
         #[test]

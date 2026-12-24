@@ -1435,6 +1435,7 @@ const RIPPLE_GLOW: f64 = 2.0;
 /// One ring's `(scale, opacity)` `elapsed_ms` after the tap, `None`
 /// once finished. A ring shows its start values during its delay;
 /// opacity eases in-quad from `sqrt(start)` to 0, scale out-quad.
+/// GNOME eases from the start opacity its actor holds, cut to 8 bits.
 /// Ripples play even with animations off (`animationRequired`).
 pub fn ripple_ring(ring: usize, elapsed_ms: f64) -> Option<(f64, f64)> {
     let (delay, duration, start_scale, start_opacity, final_scale) = *RIPPLES.get(ring)?;
@@ -1445,7 +1446,8 @@ pub fn ripple_ring(ring: usize, elapsed_ms: f64) -> Option<(f64, f64)> {
     let out_quad = 1.0 - (1.0 - t) * (1.0 - t);
     let in_quad = t * t;
     let scale = start_scale + (final_scale - start_scale) * out_quad;
-    let opacity = start_opacity.sqrt() * (1.0 - in_quad);
+    let start_opacity = (start_opacity.sqrt() * 255.0).floor() / 255.0;
+    let opacity = start_opacity * (1.0 - in_quad);
     Some((scale, opacity))
 }
 
@@ -2626,7 +2628,7 @@ mod tests {
         // Ring 2 waits at its start values for its 50 ms delay.
         let (scale, opacity) = ripple_ring(1, 25.0).unwrap();
         assert_eq!(scale, 0.0);
-        assert!((opacity - 0.7f64.sqrt()).abs() < 1e-9);
+        assert!((opacity - 213.0 / 255.0).abs() < 1e-9);
         let (scale, opacity) = ripple_ring(0, 415.0).unwrap();
         assert!((scale - (0.25 + 1.25 * 0.75)).abs() < 1e-9);
         assert!((opacity - 0.75).abs() < 1e-9);
@@ -2634,6 +2636,64 @@ mod tests {
         assert!(ripple_ring(2, 1349.0).is_some());
         assert!(ripple_ring(2, 1350.0).is_none());
         assert_eq!(ripples_end_ms(), 1350.0);
+    }
+
+    /// The hot-corner ripples gnome-shell 51.2 drew
+    /// (`tests/gnome-reference/desktop-motion.js`).
+    #[test]
+    fn ripples_match_the_gnome_51_capture() {
+        let reference: serde_json::Value = serde_json::from_str(include_str!(
+            "../../../tests/gnome-reference/desktop-motion-reference.json"
+        ))
+        .unwrap();
+        let gnome = &reference["families"]["ripples"];
+        let transitions = gnome["transitions"].as_array().unwrap();
+        assert_eq!(transitions.len(), 3 * RIPPLES.len());
+        let samples = gnome["samples"].as_array().unwrap();
+        let times: Vec<_> = samples
+            .iter()
+            .map(|s| s["t_ms"].as_f64().unwrap())
+            .collect();
+        assert_eq!(
+            times,
+            [0.0, 50.0, 100.0, 200.0, 350.0, 500.0, 700.0, 830.0, 1050.0, 1200.0, 1350.0]
+        );
+        for (ring, (delay, duration, ..)) in RIPPLES.into_iter().enumerate() {
+            let actor = format!("ring{}", ring + 1);
+            for (property, mode) in [
+                ("opacity", "EASE_IN_QUAD"),
+                ("scale-x", "EASE_OUT_QUAD"),
+                ("scale-y", "EASE_OUT_QUAD"),
+            ] {
+                let transition = transitions
+                    .iter()
+                    .find(|t| t["actor"] == actor.as_str() && t["property"] == property)
+                    .unwrap();
+                assert_eq!(transition["mode"], mode, "{actor} {property}");
+                assert_eq!(transition["delay_ms"].as_f64(), Some(delay));
+                assert_eq!(transition["duration_ms"].as_f64(), Some(duration));
+            }
+            for (sample, &t) in samples.iter().zip(&times) {
+                let gnome = &sample[&actor];
+                let expected = gnome["opacity"].as_f64().unwrap() / 255.0;
+                let Some((scale, opacity)) = ripple_ring(ring, t) else {
+                    assert_eq!(expected, 0.0, "{actor} at {t} ms: Tuna has finished");
+                    continue;
+                };
+                // GNOME truncates opacity to 8 bits.
+                assert!(
+                    (opacity - expected).abs() < 1.0 / 255.0 + 1e-4,
+                    "{actor} at {t} ms: opacity {opacity}, GNOME {expected}"
+                );
+                for axis in 0..2 {
+                    let expected = gnome["scale"][axis].as_f64().unwrap();
+                    assert!(
+                        (scale - expected).abs() < 0.001,
+                        "{actor} at {t} ms: scale {scale}, GNOME {expected}"
+                    );
+                }
+            }
+        }
     }
 
     #[test]

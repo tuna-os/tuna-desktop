@@ -1,0 +1,342 @@
+//! Keeps the folders of a running service in step with the accounts.
+
+use std::collections::BTreeMap;
+use std::future::Future;
+use std::path::{Path, PathBuf};
+use std::pin::{pin, Pin};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
+use std::task::{Context, Poll, Waker};
+use std::time::{Duration, Instant};
+
+use futures_lite::StreamExt;
+use zbus::fdo::DBusProxy;
+use zbus::message::Type;
+use zbus::names::{BusName, OwnedUniqueName};
+use zbus::{Connection, MatchRule, MessageStream};
+use zeroize::Zeroizing;
+
+use super::{list, open_drive, password, usable, Account, Error, Names, Usable};
+use super::{BUS_NAME, MANAGER_PATH};
+use crate::schedule::{Alarm, Woken};
+use crate::service::{Served, Service};
+
+/// The usual delay of [`follow`]: one change in Settings is several signals.
+pub const SETTLE: Duration = Duration::from_millis(500);
+
+const BUS: &str = "org.freedesktop.DBus";
+
+/// Following of the accounts. Dropping it ends that, also a question for a
+/// password. The folders stay served.
+#[must_use = "dropping it stops following the accounts"]
+pub struct Following(Arc<Alarm>);
+
+impl Drop for Following {
+    fn drop(&mut self) {
+        self.0.stop();
+    }
+}
+
+/// Serves a drive for each account that [`open`](super::open) would open one
+/// for, on a `connection` that [serves](crate::service::serve) no folders yet,
+/// and adds and removes folders as the accounts change. Goes on until the
+/// result is dropped or the connection closes. Call it once for a service: two
+/// drives must not share a folder.
+///
+/// Lists the accounts now, and again `settle` after a signal that they or
+/// Online Accounts changed, for all signals up to then. A drive is closed if
+/// its account is gone, switched off or not usable, and opened again if the
+/// address or user name changed. A closed drive finishes its current file, its
+/// files and store stay as they are, and the account's next drive is opened
+/// only after that. If Online Accounts cannot list the accounts, everything
+/// stays as it is until the next signal, such as its return.
+///
+/// An account that could not be opened is tried again at the next listing.
+/// Online Accounts may wait for the user to unlock the keyring. That delays no
+/// other account, but `connection` should have a method timeout.
+///
+/// Has a thread of its own, which keeps the connection open, so drop the
+/// result before [`Connection::graceful_shutdown`].
+pub async fn follow(
+    connection: &Connection,
+    home: &Path,
+    state: &Path,
+    settle: Duration,
+) -> zbus::Result<Following> {
+    let service = Service::on(connection).await?;
+    // Before the first listing, so that no change between the two is lost.
+    let signals = Signals::subscribe(connection).await?;
+    let alarm = Arc::<Alarm>::default();
+    let following = Following(alarm.clone());
+    let follower = Follower {
+        connection: connection.clone(),
+        service,
+        home: home.to_owned(),
+        state: state.to_owned(),
+        settle,
+        alarm,
+        signals,
+        due: None,
+        listing: Some(Box::pin(list_first(connection.clone()))),
+        slots: BTreeMap::new(),
+    };
+    std::thread::Builder::new()
+        .name("clouddrive-accounts".into())
+        .spawn(move || follower.run())?;
+    Ok(following)
+}
+
+type Listed = Result<Option<Vec<Account>>, Error>;
+type Listing = Pin<Box<dyn Future<Output = Listed> + Send>>;
+type Password = Pin<Box<dyn Future<Output = Option<Zeroizing<String>>> + Send>>;
+
+/// May start Online Accounts.
+async fn list_first(connection: Connection) -> Listed {
+    list(&connection).await
+}
+
+/// Leaves Online Accounts alone if it does not run: one that crashes at each
+/// start would otherwise be started again and again.
+async fn list_again(connection: Connection) -> Listed {
+    if owner(&connection).await.is_none() {
+        return Ok(None);
+    }
+    list(&connection).await
+}
+
+/// The connection that has the name of Online Accounts.
+async fn owner(connection: &Connection) -> Option<OwnedUniqueName> {
+    let bus = DBusProxy::new(connection).await.ok()?;
+    let name = BusName::try_from(BUS_NAME).ok()?;
+    bus.get_name_owner(name).await.ok()
+}
+
+/// The signals that the accounts may have changed. What they say about it is
+/// not used.
+struct Signals {
+    accounts: MessageStream,
+    owners: MessageStream,
+    /// Whose signals count. The bus also delivers those that any program sends
+    /// to this connection directly.
+    owner: Option<OwnedUniqueName>,
+}
+
+impl Signals {
+    async fn subscribe(connection: &Connection) -> zbus::Result<Self> {
+        let accounts = MatchRule::builder()
+            .msg_type(Type::Signal)
+            .sender(BUS_NAME)
+            .path_namespace(MANAGER_PATH)
+            .build()?;
+        let owners = MatchRule::builder()
+            .msg_type(Type::Signal)
+            .sender(BUS)
+            .interface(BUS)
+            .member("NameOwnerChanged")
+            .add_arg(BUS_NAME)
+            .build()?;
+        Ok(Self {
+            accounts: MessageStream::for_match_rule(accounts, connection, None).await?,
+            owners: MessageStream::for_match_rule(owners, connection, None).await?,
+            // After the subscription: a later owner is in the stream.
+            owner: owner(connection).await,
+        })
+    }
+
+    /// Reads all there are, and tells whether one counts. A full queue would
+    /// hold up the whole connection.
+    fn poll(&mut self, cx: &mut Context<'_>) -> bool {
+        let mut changed = false;
+        while let Poll::Ready(Some(message)) = self.owners.poll_next(cx) {
+            let Ok(message) = message else { continue };
+            if message.header().sender().is_none_or(|name| name != BUS) {
+                continue;
+            }
+            let Ok((_, _, new)) = message.body().deserialize::<(String, String, String)>() else {
+                continue;
+            };
+            // Empty if there is none now.
+            self.owner = OwnedUniqueName::try_from(new).ok();
+            changed = true;
+        }
+        while let Poll::Ready(Some(message)) = self.accounts.poll_next(cx) {
+            let Ok(message) = message else { continue };
+            let header = message.header();
+            let from_owner = match (header.sender(), &self.owner) {
+                (Some(sender), Some(owner)) => sender == owner,
+                _ => false,
+            };
+            let member = header.member().map(|member| member.as_str());
+            changed |= from_owner
+                && matches!(
+                    member,
+                    Some("InterfacesAdded" | "InterfacesRemoved" | "PropertiesChanged")
+                );
+        }
+        changed
+    }
+}
+
+/// What there is for one account ID.
+#[derive(Default)]
+struct Slot {
+    /// The account in the last listing, if it can be used.
+    wanted: Option<Usable>,
+    /// The last listing was not acted upon yet: one try for each.
+    due: bool,
+    asking: Option<Asking>,
+    open: Option<Open>,
+    /// Whether the last drive is gone, which may be after it was closed. `None`
+    /// once it is, and if there was none.
+    released: Option<Arc<AtomicBool>>,
+}
+
+struct Asking {
+    identity: String,
+    password: Password,
+}
+
+struct Open {
+    identity: String,
+    served: Arc<Served>,
+}
+
+/// What the thread does: it polls everything it waits for, and sleeps until its
+/// alarm says that one of them may be ready.
+struct Follower {
+    connection: Connection,
+    service: Service,
+    home: PathBuf,
+    state: PathBuf,
+    settle: Duration,
+    alarm: Arc<Alarm>,
+    signals: Signals,
+    /// When the accounts are to be listed again.
+    due: Option<Instant>,
+    listing: Option<Listing>,
+    slots: BTreeMap<String, Slot>,
+}
+
+impl Follower {
+    fn run(mut self) {
+        let connection = self.connection.clone();
+        let mut closed = pin!(connection.closed());
+        let waker = Waker::from(self.alarm.clone());
+        let mut cx = Context::from_waker(&waker);
+        while closed.as_mut().poll(&mut cx).is_pending() {
+            self.advance(&mut cx);
+            // A listing that is running comes before the next one.
+            let due = self.due.filter(|_| self.listing.is_none());
+            if self.alarm.wait(due) == Woken::Stopped {
+                return;
+            }
+        }
+    }
+
+    /// Goes on with everything as far as it can without waiting.
+    fn advance(&mut self, cx: &mut Context<'_>) {
+        if self.signals.poll(cx) && self.due.is_none() {
+            self.due = Some(Instant::now() + self.settle);
+        }
+        if self.listing.is_none() && self.due.is_some_and(|due| due <= Instant::now()) {
+            self.due = None;
+            self.listing = Some(Box::pin(list_again(self.connection.clone())));
+        }
+        if let Some(listing) = &mut self.listing {
+            if let Poll::Ready(listed) = listing.as_mut().poll(cx) {
+                self.listing = None;
+                // Otherwise nothing is known, and nothing changes.
+                if let Ok(Some(accounts)) = listed {
+                    self.want(accounts);
+                }
+            }
+        }
+        let mut slots = std::mem::take(&mut self.slots);
+        slots.retain(|_, slot| self.advance_slot(slot, cx));
+        self.slots = slots;
+    }
+
+    fn want(&mut self, accounts: Vec<Account>) {
+        for slot in self.slots.values_mut() {
+            slot.wanted = None;
+        }
+        for account in usable(accounts)
+            .into_iter()
+            .filter_map(|(_, account)| account.ok())
+        {
+            let slot = self.slots.entry(account.id.clone()).or_default();
+            slot.wanted = Some(account);
+            slot.due = true;
+        }
+    }
+
+    /// Returns whether there is anything left to keep of the slot.
+    fn advance_slot(&self, slot: &mut Slot, cx: &mut Context<'_>) -> bool {
+        let identity = slot.wanted.as_ref().map(Usable::identity);
+        let is_wanted = |of: &String| Some(of) == identity.as_ref();
+        if let Some(open) = slot.open.take_if(|open| !is_wanted(&open.identity)) {
+            self.service.remove(&open.served);
+        }
+        // Dropping the question ends the wait for its answer.
+        slot.asking.take_if(|asking| !is_wanted(&asking.identity));
+
+        // Set before the alarm is given, so this cannot miss it.
+        let gone = |released: &mut Arc<AtomicBool>| released.load(Ordering::Acquire);
+        slot.released.take_if(gone);
+        let Some(account) = &slot.wanted else {
+            return slot.released.is_some();
+        };
+        while slot.released.is_none() {
+            if slot.asking.is_none() {
+                if !std::mem::take(&mut slot.due) {
+                    break;
+                }
+                slot.asking = self.ask(account);
+            }
+            let Some(asking) = &mut slot.asking else {
+                break;
+            };
+            let Poll::Ready(password) = asking.password.as_mut().poll(cx) else {
+                break;
+            };
+            slot.asking = None;
+            if let Some((open, released)) = self.open(account, password) {
+                slot.open = Some(open);
+                slot.released = Some(released);
+            }
+        }
+        true
+    }
+
+    /// `None` if the folder of the account is missing: that needs no password.
+    fn ask(&self, account: &Usable) -> Option<Asking> {
+        let names = Names::read(&self.home, &self.state).ok()?;
+        names.existing(&account.id).ok()?;
+        let (connection, path) = (self.connection.clone(), account.path.clone());
+        Some(Asking {
+            identity: account.identity(),
+            password: Box::pin(async move { password(&connection, &path).await }),
+        })
+    }
+
+    /// `None` if it cannot be opened now.
+    fn open(
+        &self,
+        account: &Usable,
+        password: Option<Zeroizing<String>>,
+    ) -> Option<(Open, Arc<AtomicBool>)> {
+        let mut names = Names::read(&self.home, &self.state).ok()?;
+        let folder = open_drive(account, password, &mut names).ok()?;
+        let released = Arc::<AtomicBool>::default();
+        let (tell, alarm) = (released.clone(), self.alarm.clone());
+        let served = self.service.add(folder, move || {
+            tell.store(true, Ordering::Release);
+            alarm.resume();
+        });
+        let open = Open {
+            identity: account.identity(),
+            served: served.ok()?,
+        };
+        Some((open, released))
+    }
+}

@@ -9,7 +9,11 @@
  *   ... --lease NAME --close-fd           end it by closing the lease fd
  *                                         instead (the compositor must send
  *                                         finished)
- * Either way the connector must be offered again. Exits nonzero on any
+ *   ... --lease NAME --hold               light the connector on the lease
+ *                                         fd and hold the lease until the
+ *                                         compositor ends it (finished),
+ *                                         then list the devices once more
+ * Unless held, the connector must be offered again. Exits nonzero on any
  * protocol step that does not happen within its deadline. */
 #define _POSIX_C_SOURCE 200809L
 #include <errno.h>
@@ -31,6 +35,7 @@
 #define MAX_DEVICES 4
 #define MAX_CONNECTORS 32
 #define DEADLINE_MS 5000
+#define HOLD_MS 60000
 
 struct connector {
     struct wp_drm_lease_connector_v1 *proxy;
@@ -61,8 +66,8 @@ static double now_ms(void) {
 }
 
 /* Dispatch until *flag holds or the deadline passes. */
-static bool dispatch_until(const bool *flag) {
-    double end = now_ms() + DEADLINE_MS;
+static bool dispatch_until(const bool *flag, int deadline_ms) {
+    double end = now_ms() + deadline_ms;
     while (!*flag) {
         if (wl_display_dispatch_pending(display) < 0) return false;
         if (*flag) break;
@@ -191,13 +196,33 @@ static int fail(const char *what) {
     return 1;
 }
 
+/* Show a dumb buffer on the leased connector in its first mode. */
+static bool light(uint32_t connector, uint32_t crtc) {
+    struct drm_mode_modeinfo modes[128];
+    struct drm_mode_get_connector conn = { .connector_id = connector };
+    if (ioctl(lease_fd, DRM_IOCTL_MODE_GETCONNECTOR, &conn) != 0 || conn.count_modes == 0 || conn.count_modes > 128)
+        return false;
+    struct drm_mode_get_connector list = { .connector_id = connector, .count_modes = conn.count_modes };
+    list.modes_ptr = (uint64_t)(uintptr_t)modes;
+    if (ioctl(lease_fd, DRM_IOCTL_MODE_GETCONNECTOR, &list) != 0) return false;
+    struct drm_mode_create_dumb dumb = { .width = modes[0].hdisplay, .height = modes[0].vdisplay, .bpp = 32 };
+    if (ioctl(lease_fd, DRM_IOCTL_MODE_CREATE_DUMB, &dumb) != 0) return false;
+    struct drm_mode_fb_cmd fb = { .width = dumb.width, .height = dumb.height, .pitch = dumb.pitch,
+                                  .bpp = 32, .depth = 24, .handle = dumb.handle };
+    if (ioctl(lease_fd, DRM_IOCTL_MODE_ADDFB, &fb) != 0) return false;
+    struct drm_mode_crtc set = { .set_connectors_ptr = (uint64_t)(uintptr_t)&connector, .count_connectors = 1,
+                                 .crtc_id = crtc, .fb_id = fb.fb_id, .mode_valid = 1, .mode = modes[0] };
+    return ioctl(lease_fd, DRM_IOCTL_MODE_SETCRTC, &set) == 0;
+}
+
 int main(int argc, char **argv) {
     const char *lease_name = NULL;
-    bool close_fd = false;
+    bool close_fd = false, hold = false;
     for (int i = 1; i < argc; i++) {
         if (strcmp(argv[i], "--lease") == 0 && i + 1 < argc) lease_name = argv[++i];
         else if (strcmp(argv[i], "--close-fd") == 0) close_fd = true;
-        else return fail("usage: tuna-drm-lease-probe [--lease NAME [--close-fd]]");
+        else if (strcmp(argv[i], "--hold") == 0) hold = true;
+        else return fail("usage: tuna-drm-lease-probe [--lease NAME [--close-fd | --hold]]");
     }
     display = wl_display_connect(NULL);
     if (!display) return fail("cannot connect to the Wayland display");
@@ -235,11 +260,15 @@ int main(int argc, char **argv) {
     struct drm_mode_card_res res = { 0 };
     if (ioctl(lease_fd, DRM_IOCTL_MODE_GETRESOURCES, &res) != 0) return fail("GETRESOURCES on the lease fd failed");
     uint32_t connectors[MAX_CONNECTORS] = { 0 };
-    if (res.count_connectors > MAX_CONNECTORS) return fail("lease fd lists too many connectors");
+    if (res.count_connectors > MAX_CONNECTORS || res.count_crtcs > MAX_CONNECTORS)
+        return fail("lease fd lists too many objects");
+    uint32_t crtcs[MAX_CONNECTORS] = { 0 };
     uint32_t n_crtcs = res.count_crtcs;
     struct drm_mode_card_res ids = { 0 };
     ids.count_connectors = res.count_connectors;
     ids.connector_id_ptr = (uint64_t)(uintptr_t)connectors;
+    ids.count_crtcs = res.count_crtcs;
+    ids.crtc_id_ptr = (uint64_t)(uintptr_t)crtcs;
     if (ioctl(lease_fd, DRM_IOCTL_MODE_GETRESOURCES, &ids) != 0) return fail("GETRESOURCES (ids) failed");
     printf("{\"event\":\"leased\",\"connector\":");
     json_string(lease_name);
@@ -257,11 +286,24 @@ int main(int argc, char **argv) {
     if (!target->withdrawn) return fail("the leased connector was not withdrawn");
     print_devices("withdrawn");
 
+    if (hold) {
+        if (!light(target_id, crtcs[0])) return fail("lighting the leased connector failed");
+        printf("{\"event\":\"holding\"}\n");
+        fflush(stdout);
+        if (!dispatch_until(&lease_finished, HOLD_MS)) return fail("the compositor never ended the held lease");
+        printf("{\"event\":\"finished\"}\n");
+        /* What came with finished: the connector may be offered or not. */
+        if (wl_display_roundtrip(display) < 0) return fail("roundtrip after the held lease failed");
+        print_devices("ended");
+        wl_display_disconnect(display);
+        return 0;
+    }
+
     dones = dev->dones;
     if (close_fd) {
         /* The kernel destroys the lessee; the compositor ends the lease. */
         close(lease_fd);
-        if (!dispatch_until(&lease_finished)) return fail("closing the lease fd did not finish the lease");
+        if (!dispatch_until(&lease_finished, DEADLINE_MS)) return fail("closing the lease fd did not finish the lease");
         printf("{\"event\":\"finished\"}\n");
         fflush(stdout);
     }

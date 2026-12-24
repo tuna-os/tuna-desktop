@@ -1,6 +1,8 @@
 //! Actual runtimes, supervised control peer and a controlled delayed PAM
 //! module (a preloaded pam_start): outer ownership, lock epochs and private PAM
-//! helper retirement. Not GTK UI, installed DRM, logind or S3.
+//! helper retirement. The conversation proof also takes `Lock` and `Unlock`
+//! from a logind stub on a private bus. Not GTK UI, installed DRM, a real
+//! logind or S3.
 use std::os::unix::fs::{DirBuilderExt, FileTypeExt, PermissionsExt};
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
@@ -548,11 +550,21 @@ fn conversation_client() {
         epoch,
         "no epoch is spent"
     );
-    // The release does not unlock by itself.
+    // Neither does logind's Unlock. The log line proves that the signal
+    // arrived: without it, a lost one would look like a refusal.
+    let refused = "logind unlock refused: parental time limit reached";
+    let log = || std::fs::read_to_string(root.join("compositor.log")).unwrap_or_default();
+    assert!(!log().contains(refused), "nothing has asked logind yet");
+    logind_emit("Unlock");
+    wait(|| log().contains(refused));
+    assert_eq!(state(&root)["locked"], true, "logind bypassed the limit");
+    // The release does not unlock by itself. The state file trails the log,
+    // so the one checked here is also the first surely from after the refusal.
     send(&mut a, 39, CommandKind::SetParentalLock { locked: false });
     result(&mut a, 39, true);
     wait(|| state(&root)["parental_locked"] == false);
     assert_eq!(state(&root)["locked"], true, "a release cannot unlock");
+    assert_eq!(state(&root)["auth_owner"]["epoch"], epoch);
     // Third conversation: every fresh correct answer unlocks.
     begin(&mut a, 40, AuthService::Password);
     query(&mut a, 40, 1, "Visible account challenge", false);
@@ -569,6 +581,11 @@ fn conversation_client() {
             && state(&root)["auth_owner"]["conversations"]["password"] == false
     });
     assert_unlock_restored_session_intact(&mut a);
+    // Without the limit the same signals lock and unlock.
+    logind_emit("Lock");
+    wait(|| state(&root)["locked"] == true);
+    logind_emit("Unlock");
+    wait(|| state(&root)["locked"] == false);
     // Unlocked: nothing to verify, so a new conversation is denied.
     begin(&mut a, 50, AuthService::Password);
     result(&mut a, 50, false);
@@ -584,12 +601,33 @@ fn conversation_client() {
             "wrong_pin_denied_with_problem": true,
             "cancel_denied_silently": true,
             "parental_limit_refuses_right_answers": true,
+            "parental_limit_refuses_logind_unlock": true,
             "fresh_answers_unlock": true,
             "unlock_restores_session_intact": true,
-            "scope": "actual nested Runtime + private PAM helper + controlled multi-prompt module; no GTK, reader or installed stack"
+            "scope": "actual nested Runtime + private PAM helper + controlled multi-prompt module + private-bus logind stub; no GTK, reader, real logind or installed stack"
         }),
     );
     std::thread::sleep(Duration::from_secs(2));
+}
+
+/// Have the logind stub emit `signal` (`Lock` or `Unlock`) for the session.
+#[track_caller]
+fn logind_emit(signal: &str) {
+    zbus::block_on(async {
+        let bus = zbus::connection::Builder::system()
+            .method_timeout(Duration::from_secs(10))
+            .build()
+            .await?;
+        bus.call_method(
+            Some(LOGIND),
+            LOGIND_PATH,
+            Some(LOGIND_PROOF),
+            "Emit",
+            &(signal,),
+        )
+        .await
+    })
+    .unwrap();
 }
 
 /// The production unlock (`Runtime::apply_verified_unlock`) hands the
@@ -1203,23 +1241,93 @@ impl StubDevice {
 
 const STUB_DEVICE: &str = "/net/reactivated/Fprint/Device/0";
 
-/// fprintd's probe surface (a swipe reader with one enrolled print) on a
-/// private bus handed to the compositor as its system bus. Verification
-/// itself is the PAM module's: the stub has no Claim or VerifyStart.
-struct FprintdStub {
+const LOGIND: &str = "org.freedesktop.login1";
+const LOGIND_PATH: &str = "/org/freedesktop/login1";
+const LOGIND_SESSION: &str = "/org/freedesktop/login1/session/_31";
+const LOGIND_PROOF: &str = "org.tuna.Proof.Logind";
+
+struct StubLogindManager;
+
+#[zbus::interface(name = "org.freedesktop.login1.Manager")]
+impl StubLogindManager {
+    fn get_session(&self, _id: String) -> zbus::OwnedObjectPath {
+        zbus::OwnedObjectPath::try_from(LOGIND_SESSION).unwrap()
+    }
+
+    #[zbus(name = "GetSessionByPID")]
+    fn get_session_by_pid(&self, _pid: u32) -> zbus::OwnedObjectPath {
+        zbus::OwnedObjectPath::try_from(LOGIND_SESSION).unwrap()
+    }
+}
+
+struct StubLogindSession;
+
+#[zbus::interface(name = "org.freedesktop.login1.Session")]
+impl StubLogindSession {
+    fn set_locked_hint(&self, _locked: bool) {}
+}
+
+/// Lets the supervised client, another process, have the owner of logind's
+/// name emit a session signal: the compositor ignores anyone else's.
+struct StubLogindProof;
+
+#[zbus::interface(name = "org.tuna.Proof.Logind")]
+impl StubLogindProof {
+    async fn emit(
+        &self,
+        signal: String,
+        #[zbus(connection)] bus: &zbus::Connection,
+    ) -> zbus::fdo::Result<()> {
+        bus.emit_signal(
+            None::<()>,
+            LOGIND_SESSION,
+            "org.freedesktop.login1.Session",
+            signal.as_str(),
+            &(),
+        )
+        .await?;
+        Ok(())
+    }
+}
+
+/// A service on a private bus handed to the compositor as its system bus.
+struct SystemBusStub {
     daemon: Child,
     address: String,
     _service: zbus::Connection,
 }
 
-impl FprintdStub {
-    fn spawn() -> Self {
+impl SystemBusStub {
+    /// fprintd's probe surface: a swipe reader with one enrolled print.
+    /// Verification itself is the PAM module's: the stub has no Claim or
+    /// VerifyStart.
+    fn fprintd() -> Self {
+        Self::spawn(|bus| {
+            bus.serve_at("/net/reactivated/Fprint/Manager", StubManager)
+                .serve_at(STUB_DEVICE, StubDevice)
+                .name("net.reactivated.Fprint")
+        })
+    }
+
+    /// The part of logind the compositor's session follows.
+    fn logind() -> Self {
+        Self::spawn(|bus| {
+            bus.serve_at(LOGIND_PATH, StubLogindManager)
+                .serve_at(LOGIND_PATH, StubLogindProof)
+                .serve_at(LOGIND_SESSION, StubLogindSession)
+                .name(LOGIND)
+        })
+    }
+
+    fn spawn(
+        serve: impl FnOnce(zbus::connection::Builder<'_>) -> zbus::connection::Builder<'_>,
+    ) -> Self {
         use std::io::BufRead;
         let mut daemon = Command::new("dbus-daemon")
             .args(["--session", "--nofork", "--print-address=1"])
             .stdout(Stdio::piped())
             .spawn()
-            .expect("private fprintd bus starts");
+            .expect("private system bus starts");
         let mut address = String::new();
         std::io::BufReader::new(daemon.stdout.take().unwrap())
             .read_line(&mut address)
@@ -1230,12 +1338,11 @@ impl FprintdStub {
         // listening in the background, so a client's first call could
         // arrive before it does and go unanswered.
         let service = zbus::block_on(
-            zbus::connection::Builder::address(address.as_str())
-                .method_timeout(Duration::from_secs(10))
-                .serve_at("/net/reactivated/Fprint/Manager", StubManager)
-                .serve_at(STUB_DEVICE, StubDevice)
-                .name("net.reactivated.Fprint")
-                .build(),
+            serve(
+                zbus::connection::Builder::address(address.as_str())
+                    .method_timeout(Duration::from_secs(10)),
+            )
+            .build(),
         )
         .unwrap();
         Self {
@@ -1246,7 +1353,7 @@ impl FprintdStub {
     }
 }
 
-impl Drop for FprintdStub {
+impl Drop for SystemBusStub {
     fn drop(&mut self) {
         let _ = self.daemon.kill();
         let _ = self.daemon.wait();
@@ -1450,7 +1557,9 @@ fn run_parent(bin: &Path, role: &str, kind: &str) {
     .unwrap();
     // A reader with an enrolled print, and GNOME's login-screen setting:
     // on for role 5, off for role 6.
-    let fprintd = fingerprint.then(FprintdStub::spawn);
+    let fprintd = fingerprint.then(SystemBusStub::fprintd);
+    // logind for the conversation proof, whose reader stays off.
+    let logind = (role == "4").then(SystemBusStub::logind);
     if fingerprint {
         login_screen_setting(
             root.path(),
@@ -1533,6 +1642,11 @@ fn run_parent(bin: &Path, role: &str, kind: &str) {
         None => {
             command.env("TUNA_FPRINTD_OFF", "1");
         }
+    }
+    if let Some(stub) = &logind {
+        command
+            .env("DBUS_SYSTEM_BUS_ADDRESS", &stub.address)
+            .env("TUNA_PROOF_LOGIND_SESSION", "1");
     }
     let mut child = OwnedChild(command.spawn().unwrap());
     publish_json(

@@ -23,6 +23,8 @@
 - proof:G-FOCUS-MODIFIER
 - proof:V-FOCUS-MODES
 - proof:V-FOCUS-CLICK
+- proof:V-FOCUS-X11
+- proof:V-FOCUS-PERSIST
 - cargo:sloppy_focus_follows_enter_without_raising_and_keeps_focus_on_the_desktop
 - cargo:mouse_focus_unfocuses_when_the_pointer_reaches_no_window
 - cargo:pointer_rest_focuses_only_once_the_pointer_stops
@@ -73,5 +75,7 @@ In the scrollable strip, sloppy and mouse focus scroll the view at most `org.tun
 Pointer-rest and sticky focus are unit-tested only;
 the nested proof drives sloppy, auto-raise, mouse, raise-on-click and modifier changes live.
 On the installed Marlin image, with the VM's own tablet and keyboard over two native GTK windows (`scripts/lib/vm_wm_gates.py`), V-FOCUS-MODES proves that hovering does nothing in click mode, that sloppy focuses without raising and keeps focus over the desktop, that auto-raise waits for its delay, and that mouse focus lets go over the desktop;
-V-FOCUS-CLICK proves raise-on-click off and on, and that `mouse-button-modifier` `<Alt>` moves the window drag from Super to Alt.
-Still open: raise-on-click and the modifier on XWayland windows, persistence of these settings across a session restart, resize-with-right-button on the installed image, pointer-rest and sticky focus beyond unit tests, and `switch-`/`move-to-workspace-3`–`12` beyond unit tests
+V-FOCUS-CLICK proves raise-on-click off and on, and that `mouse-button-modifier` `<Alt>` moves the window drag from Super to Alt;
+V-FOCUS-X11 proves the same on two XWayland windows, the clicked one also taking the X server's input focus, and that `resize-with-right-button` makes a modifier+right-drag resize the window from its bottom-right corner instead of opening the window menu;
+V-FOCUS-PERSIST proves that the six `org.gnome.desktop.wm.preferences` focus-policy keys keep non-default values over a real restart and that the next session's compositor reports them.
+Still open: pointer-rest and sticky focus beyond unit tests, and `switch-`/`move-to-workspace-3`–`12` beyond unit tests
