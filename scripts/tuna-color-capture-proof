@@ -20,6 +20,10 @@ prerequisites; repeat --client-arg=VALUE for its format/representation options.
 (wp_image_description_creator_icc_v1) and requires the surface feedback's
 preferred description to be the SDR output's sRGB/gamma 2.2; it records
 D-COLOR-ICC and D-COLOR-FEEDBACK instead of D-COLOR-CAPTURE.
+--mode cursor (winit on Xvfb only) records monitor and area casts with
+cursor-mode metadata, moves the real X pointer over a one-colour window and
+reads SPA_META_Cursor with the native consumer, with an embedded-mode
+control; it records G-SCREENCAST-CURSOR-METADATA.
 The raw cast buffers and actual negotiated SPA colour fields are retained;
 generated cast previews are only viewing aids, not producer PNG metadata evidence.
 An explicit --host-wayland-socket /absolute/socket instead nests only the
@@ -69,7 +73,7 @@ parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument('--compositor', type=Path, required=True)
 parser.add_argument('--color-client', type=Path, required=True)
 parser.add_argument('--artifacts', type=Path, required=True)
-parser.add_argument('--mode', choices=('all', 'pq', 'sdr', 'unmanaged', 'icc', 'external-yuv'), default='all')
+parser.add_argument('--mode', choices=('all', 'pq', 'sdr', 'unmanaged', 'icc', 'external-yuv', 'cursor'), default='all')
 parser.add_argument('--client-arg', action='append', default=[])
 parser.add_argument('--backend', choices=('winit', 'drm'), default='winit')
 parser.add_argument('--hdr', action='store_true')
@@ -595,6 +599,96 @@ def run_cases(prefix, hdr_active, night_light_kelvin=None, modes=None):
     return names
 
 
+def cursor_cases():
+    """cursor-mode metadata (#590), against a fullscreen one-colour window."""
+    assert args.backend == 'winit' and host_socket is None, 'the pointer is moved on Xvfb'
+    window = run(['xdotool', 'search', '--pid', str(core.pid), '--name', 'Smithay'])
+
+    def move(x, y):
+        run(['xdotool', 'mousemove', '--window', window, str(x), str(y)])
+
+    client = spawn([str(color_client), '--hide-cursor-corner', '--sdr'], 'client-cursor')
+    try:
+        wait(lambda: 'PRESENTED-CLOCK ' in (art / 'client-cursor.log').read_text(),
+             'presented cursor window')
+
+        def watch(name, target, cursor_mode, at, steps, area=(320, 200, 640, 400)):
+            """Each step: (pointer move or None, expected line)."""
+            move(*at)
+            source = area if target == 'area' else (0, 0, 1280, 800)
+            payload = {'id': name, 'action': 'cursor', 'target': target, 'area': area,
+                       'cursor_mode': cursor_mode, 'at': [at[0] - source[0], at[1] - source[1]]}
+            (art / 'capture-request.tmp').write_text(json.dumps(payload))
+            (art / 'capture-request.tmp').replace(art / 'capture-request.json')
+            log = art / (name + '.jsonl')
+            seen = []
+            for pointer, matches in steps:
+                if pointer:
+                    move(*pointer)
+
+                def matched():
+                    lines = [json.loads(line) for line in log.read_text().splitlines()]
+                    return next((line for line in lines[len(seen):] if matches(line)), None)
+
+                seen.append(wait(matched, f'{name} step {len(seen)}: see {log.name}'))
+            (art / (name + '.done')).touch()
+
+            def response():
+                value = read_json(art / 'capture-response.json')
+                return value if value['id'] == name else None
+
+            answer = wait(response, name + ' cursor consumer')
+            assert 'error' not in answer, answer
+            lines = [json.loads(line) for line in log.read_text().splitlines()]
+            report['cases'][name] = {'matched': seen, 'lines': lines}
+            return seen, lines
+
+        def shown(x, y, bitmap):
+            def matches(line):
+                cursor = line['cursor']
+                if not cursor or cursor['id'] != 1 or cursor['position'] != [x, y]:
+                    return False
+                return bool(cursor['bitmap']) == bitmap
+
+            return matches
+
+        def hidden(line):
+            return bool(line['cursor']) and line['cursor']['id'] == 0
+
+        for target, at, first, then, away in (
+                ('monitor', (400, 300), (400, 300), (700, 450), None),
+                ('area', (500, 300), (180, 100), (700, 450), (100, 100))):
+            moved = (then[0] - (320 if target == 'area' else 0),
+                     then[1] - (200 if target == 'area' else 0))
+            steps = [(None, shown(*first, True)), (then, shown(*moved, False))]
+            if away:
+                steps.append((away, hidden))
+            seen, lines = watch('cursor-' + target, target, 2, at, steps)
+            bitmap = seen[0]['cursor']['bitmap']
+            assert bitmap['width'] > 0 and bitmap['height'] > 0 and bitmap['opaque'] > 0, bitmap
+            hotspot = seen[0]['cursor']['hotspot']
+            assert 0 <= hotspot[0] < bitmap['width'] and 0 <= hotspot[1] < bitmap['height'], seen[0]
+            # The pointer travels beside the pixels, never in them.
+            assert all(line['differing'] == 0 for line in lines), lines
+        # The control: the same pointer drawn into the pixels is seen there.
+        watch('cursor-embedded', 'monitor', 1, (700, 450),
+              [(None, lambda line: line['cursor'] is None and line['differing'] > 0)])
+
+        # The client hides its cursor (last: it stays hidden): still id 1
+        # where the pointer is, with a bitmap that shows nothing.
+        def blank(line):
+            cursor = line['cursor']
+            return (shown(100, 700, True)(line) and cursor['bitmap']['opaque'] == 0
+                    and cursor['bitmap']['width'] == cursor['bitmap']['height'] == 1)
+
+        seen, lines = watch('cursor-hidden', 'monitor', 2, (400, 300),
+                            [(None, shown(400, 300, True)), ((100, 700), blank)])
+        assert seen[0]['cursor']['bitmap']['opaque'] > 0, seen[0]
+        assert all(line['differing'] == 0 for line in lines), lines
+    finally:
+        terminate(client)
+
+
 def registry_snapshot(label, output_count):
     binary = shutil.which('wayland-info')
     if binary is None:
@@ -759,7 +853,10 @@ try:
             'org.gnome.Mutter.ScreenCast', '/org/gnome/Mutter/ScreenCast',
             'org.gnome.Mutter.ScreenCast.CreateSession', ['{}'])}
     assert not (art / 'untrusted.png').exists()
-    report['initial_cases'] = run_cases('', args.hdr)
+    if args.mode == 'cursor':
+        cursor_cases()
+    else:
+        report['initial_cases'] = run_cases('', args.hdr)
     if args.hdr:
         report['hdr_highlights_exceed_sdr_reference_white'] = True
         night_light_state = set_night_light_temperature(connector, 2700)
@@ -850,7 +947,13 @@ finally:
                          'activated_pids': [pid for pid, _ in activated],
                          'runtime_removed': not runtime.exists()}
     (art / 'receipt.json').write_text(json.dumps(report, indent=2) + '\n')
-if report['passed'] and args.mode == 'icc':
+if report['passed'] and args.mode == 'cursor':
+    (art / 'assertions.txt').write_text(
+        'G-SCREENCAST-CURSOR-METADATA pass real PipeWire consumer reads SPA_META_Cursor from monitor '
+        'and area casts: position follows the moved pointer, the bitmap comes once, id 0 outside the '
+        'area, id 1 with a transparent bitmap when the client hides it, and the pointer is in no frame pixels (embedded-mode control draws it)\n')
+    print(json.dumps(report))
+elif report['passed'] and args.mode == 'icc':
     (art / 'assertions.txt').write_text(
         'D-COLOR-ICC pass ICC matrix-shaper (BT.2020, gamma 2.2) description from a real client is ready '
         'and its transform reaches real screenshot pixels and PipeWire monitor/window/area SDR bytes\n'
