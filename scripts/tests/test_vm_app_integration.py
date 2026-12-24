@@ -4036,11 +4036,14 @@ class PublishedNightly(unittest.TestCase):
 
 class RemoteGuest(CaptureGuest):
     """CaptureGuest for a RemoteDesktop caller: GNOME's dialog has the "Allow
-    Remote Interaction" row and Share; a granted caller injects by Notify* and
-    by EIS into the focused window, until the lock ends the grant."""
+    Remote Interaction" row and Share; each of two granted callers, one by
+    Notify* and one by EIS, injects into the focused window until the lock ends
+    its grant. A fault that starts "notify:" or "eis:" breaks that caller."""
     def __init__(self, clock, fault=None):
         super().__init__(clock, fault)
         self.allowed, self.typed, self.focused_window = False, [], False
+        self.locked_at = None
+        self.open_at_request = []  # the callers still open at each request
 
     def nodes(self):
         if not self.asking:
@@ -4073,9 +4076,11 @@ class RemoteGuest(CaptureGuest):
 
     def reply(self, response):
         value = self.clients[self.asking]
-        value.update(response=response, devices=(1 if self.fault == 'keyboard only' else 3) if response == 0 else None)
+        short = self.fault in ('keyboard only', f"{value['route']}: keyboard only")
+        value.update(response=response, devices=(1 if short else 3) if response == 0 else None)
         if response == 0:
-            value['stage'] = 'injecting'
+            if self.fault != f"{value['route']}: never ready":
+                value['stage'] = 'injecting'
             if value['route'] == 'eis' and self.fault != 'no eis':
                 value['eis'] = 'resumed'
         self.asking = None
@@ -4092,7 +4097,7 @@ class RemoteGuest(CaptureGuest):
         # A locked session hands the window nothing, whatever a route still accepts.
         lives = not self.locked and (not dead or (self.fault == 'input after unlock' and self.unlocked_again))
         eis = value['route'] == 'eis'
-        if lives and self.fault != 'no delivery' and not (eis and self.fault == 'eis not delivered'):
+        if lives and self.fault not in ('no delivery', f"{value['route']}: not delivered"):
             self.typed.append(48 if eis else 30)
             self.clicks += 1
         notify = dict.fromkeys(app.NOTIFY_CALLS, app.DBUS_ERROR + 'AccessDenied' if dead else None)
@@ -4127,6 +4132,7 @@ class RemoteGuest(CaptureGuest):
         if action in ('app-screencast-remote', 'app-screencast-notify'):
             self.started += 1
             self.consumer = args[0]
+            self.open_at_request.append([value['route'] for value in self.clients.values()])
             self.clients[args[0]] = {'response': None, 'devices': None, 'error': None, 'stage': 'Start', 'eis': None,
                                      'closed_at': None, 'eis_disconnected_at': None, 'attempts': [],
                                      'route': 'eis' if action.endswith('remote') else 'notify'}
@@ -4139,6 +4145,14 @@ class RemoteGuest(CaptureGuest):
         if action == 'app-screencast-state':
             value = self.clients[args[0]]
             value['now'] = self.clock.monotonic()
+            route = value['route']
+            if value['attempts'] and not self.locked_at:  # ended before any lock
+                if self.fault == f'{route}: closed early':
+                    value['closed_at'] = value['now']
+                elif self.fault == f'{route}: disconnected early':
+                    value['eis_disconnected_at'] = value['now']
+            if self.fault == f'{route}: late Closed' and self.locked_at and value['now'] >= self.locked_at + 5:
+                value['closed_at'] = value['closed_at'] or value['now']
             return copy.deepcopy(value)
         if action == 'app-screencast-inject':
             return self.inject(self.clients[args[0]])
@@ -4147,7 +4161,8 @@ class RemoteGuest(CaptureGuest):
         if action == 'lock-session':
             self.locked, self.locked_at = True, self.clock.monotonic()
             for value in self.clients.values():
-                if self.fault not in ('no Closed', 'nothing revoked'):
+                if self.fault not in ('no Closed', 'nothing revoked', f"{value['route']}: no Closed",
+                                      f"{value['route']}: late Closed"):
                     value['closed_at'] = self.clock.monotonic()
                 if value['route'] == 'eis' and self.fault not in ('no disconnect', 'nothing revoked'):
                     value['eis_disconnected_at'] = self.clock.monotonic()
@@ -4178,7 +4193,17 @@ class RemoteLock(unittest.TestCase):
         self.assertIn('closed_after', evidence['lock-revokes'])
         self.assertIn('eis_disconnected_after', evidence['lock-revokes'])
         self.assertEqual(evidence['asks-again']['answer']['response'], 1)
+        # The Notify* caller, then the EIS caller beside it, then, with both
+        # ended, the one that asks again.
+        self.assertEqual(guest.open_at_request, [[], ['notify'], []])
         self.assertEqual((guest.clients, guest.open, guest.asking, guest.locked), ({}, [], None, False))
+
+    def test_closed_is_timed_by_the_later_of_the_two_sessions(self):
+        for late in ('notify', 'eis'):
+            with self.subTest(late):
+                failures, evidence, _ = self.play(f'{late}: late Closed')
+                self.assertEqual(failures, [])
+                self.assertGreaterEqual(evidence['lock-revokes']['closed_after'], 5)
 
     def test_each_broken_contract_fails_its_case_and_leaves_nothing_behind(self):
         for fault, case, message in (
@@ -4187,7 +4212,16 @@ class RemoteLock(unittest.TestCase):
                 ('keyboard only', 'granted', 'devices 1'),
                 ('no eis', 'granted', 'EIS devices never resumed'),
                 ('no delivery', 'granted', 'did not reach the window'),
-                ('eis not delivered', 'granted', 'did not reach the window'),
+                ('eis: not delivered', 'granted', 'did not reach the window'),
+                ('notify: not delivered', 'granted', 'did not reach the window'),
+                ('notify: keyboard only', 'granted', 'devices 1'),
+                ('eis: keyboard only', 'granted', 'devices 1'),
+                ('notify: never ready', 'granted', 'the Notify caller never got ready'),
+                ('notify: closed early', 'granted', 'already ended'),
+                ('eis: closed early', 'granted', 'already ended'),
+                ('eis: disconnected early', 'granted', 'already ended'),
+                ('notify: no Closed', 'lock-revokes', 'no portal Closed 15 s'),
+                ('eis: no Closed', 'lock-revokes', 'no portal Closed 15 s'),
                 ('never locks', 'lock-revokes', 'never locked'),
                 ('nothing revoked', 'lock-revokes', 'no portal Closed or EIS disconnect'),
                 ('no Closed', 'lock-revokes', 'no portal Closed 15 s'),

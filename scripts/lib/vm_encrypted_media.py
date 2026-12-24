@@ -94,7 +94,7 @@ class Encrypted(Media):
             self.clicked = case["clicked"] = []
             try:
                 body(case)
-            except MediaError:
+            except Exception:  # run_case records it
                 case["failed"] = self.banner(DIALOG)
                 try:
                     self.lane.frame(f"encrypted-media-{name}-failure.png")

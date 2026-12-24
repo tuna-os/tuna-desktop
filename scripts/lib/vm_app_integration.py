@@ -137,10 +137,10 @@ REVOKE_SECONDS, SILENT_SECONDS = 15, 2
 PORTAL_GONE = tuple("org.freedesktop.DBus.Error." + name for name in (
     "Disconnected", "NameHasNoOwner", "NoReply", "NoServer", "ServiceUnknown", "Timeout", "TimedOut"))
 
-# V-REMOTE-LOCK: the same four cases for a RemoteDesktop grant; the switch in
-# GNOME's consent dialog; the evdev keys the caller injects through Notify* and
-# through EIS, and the one the lane types itself; and the installed program
-# behind each identity.
+# V-REMOTE-LOCK: the same four cases for two RemoteDesktop grants, one used by
+# Notify* and one by EIS; the switch in GNOME's consent dialog; the evdev keys
+# the callers inject through Notify* and through EIS, and the one the lane types
+# itself; and the installed program behind each identity.
 REMOTE_CASES = CAPTURE_CASES
 REMOTE_SWITCH = "Allow Remote Interaction"
 INJECTED_KEYS, REAL_KEY = (30, 48), ("c", 46)
@@ -634,10 +634,11 @@ def remote_identity_problems(rows):
 
 
 def route_problems(attempt, when):
-    """Both injection routes of a revoked RemoteDesktop session are dead: the
-    portal itself refused each Notify* call, the EIS client was disconnected
-    and the compositor closed its socket. A locked session hands the test
-    window no input, so this, unlike the window, shows a route left live."""
+    """Both revoked RemoteDesktop sessions' injection routes are dead: the
+    portal itself refused each of one session's Notify* calls, and the other
+    session's EIS client was disconnected and the compositor closed its socket.
+    A locked session hands the test window no input, so this, unlike the window,
+    shows a route left live."""
     problems = []
     live = [call for call in NOTIFY_CALLS
             if not (error := attempt["notify"].get(call)) or not error.startswith("org.freedesktop.")
@@ -2364,10 +2365,11 @@ class Lane:
 
     # ---- V-REMOTE-LOCK --------------------------------------------------
     def run_remote_lock(self):
-        """Locking the session ends a RemoteDesktop grant of keyboard and
-        pointer, and it stays ended. A grant is judged by what a test window
-        receives. A locked session hands that window nothing, so the end of a
-        grant is also judged by what each route answers (route_problems)."""
+        """Locking the session ends RemoteDesktop grants of keyboard and pointer,
+        one used by Notify* and one by EIS, and they stay ended. A grant is judged
+        by what a test window receives. A locked session hands that window
+        nothing, so the end of a grant is also judged by what each route answers
+        (route_problems)."""
         return self.run_lock_cases("remote-lock", REMOTE_CASES, (
             self.remote_granted, self.remote_revoked, self.remote_stays_revoked, self.remote_asks_again))
 
@@ -4547,11 +4549,12 @@ def run(qmp, connect, out, record, display_bus):
         remote = lane.run_remote_lock()
         record("V-REMOTE-LOCK", not remote,
                "; ".join(remote)[:900] if remote else
-               "a RemoteDesktop grant of keyboard and pointer, given with real keys in the GNOME consent dialog, "
-               "reaches a test window through Notify* and EIS; loginctl lock-session ends it (portal Closed and EIS "
-               "disconnect), and while locked and after unlock-session the portal refuses every Notify* call and the "
-               "EIS socket is hung up; after the unlock neither route reaches the window, while real input does; a "
-               "new request shows the dialog again and Escape grants nothing "
+               "two RemoteDesktop grants of keyboard and pointer, each given with real keys in the GNOME consent "
+               "dialog, reach a test window, one through Notify* and one through EIS; loginctl lock-session ends both "
+               "(portal Closed to each, EIS disconnect), and while locked and after unlock-session the portal refuses "
+               "every Notify* call and the EIS socket is hung up; after the unlock neither route reaches the window, "
+               "while real input does; with both callers ended, a new request shows the dialog again and Escape "
+               "grants nothing "
                "(app-integration/remote-lock.json)")
         shortcuts = lane.run_shortcuts()
         record("V-GLOBAL-SHORTCUTS", not shortcuts,
