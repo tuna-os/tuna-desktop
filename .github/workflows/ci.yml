@@ -5514,6 +5514,7 @@ jobs:
             --assertions ledger-in/gtk-shell/mosaic/assertions.txt \
             --assertions ledger-in/gtk-shell/osk/assertions.txt \
             --assertions ledger-in/gtk-shell/end-session-dialog-name/assertions.txt \
+            --assertions ledger-in/gtk-shell/run-dialog-role/assertions.txt \
             --assertions ledger-in/gtk-shell/end-session-users/assertions.txt \
             --assertions ledger-in/gtk-shell/auto-brightness/assertions.txt \
             --assertions ledger-in/gtk-shell/startup-animation/assertions.txt \
