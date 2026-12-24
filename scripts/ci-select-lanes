@@ -457,6 +457,8 @@ OWNED = [
     ("scripts/lib/tuna-desktop-motion-reference-tests.py", ["desktop-proofs"]),
     ("scripts/lib/tuna-desktop-motion-tests.mjs", ["desktop-proofs"]),
     ("tests/gnome-reference/desktop-motion.js", ["desktop-proofs"]),
+    # What it measured: G-SCREENSHOT-FLASH-CLOCK expects its opacities (P-AN-10).
+    ("tests/gnome-reference/desktop-motion-reference.json", ["desktop-proofs", "gtk-shell"]),
     ("scripts/tuna-transient-motion-reference", ["desktop-proofs"]),
     ("scripts/lib/tuna-transient-motion-reference-tests.py", ["desktop-proofs"]),
     ("scripts/lib/tuna-transient-motion-tests.mjs", ["desktop-proofs"]),
@@ -906,6 +908,7 @@ OWNED = [
     ("scripts/lib/tuna-fprintd-mock.py", [*CORE, "marlin-vm"]),
     ("scripts/lib/vm_retention.py", ["marlin-vm"]),
     ("scripts/lib/vm_datetime_persist.py", ["marlin-vm"]),
+    ("scripts/lib/vm_focus_persist.py", ["marlin-vm"]),
     ("scripts/lib/vm_guest_agent.py", ["marlin-vm"]),
     # The fresh-accounts journey (tuna-vm-lane --fresh-accounts).
     ("scripts/lib/fresh_accounts.py", ["marlin-vm"]),
@@ -935,7 +938,7 @@ OWNED = [
     ("tests/a11y/*.txt", [*CORE, "marlin-vm"]),
     # The nested tray proof's stub, also V-TRAY's fixture in the VM images.
     ("scripts/lib/tuna-tray-item-stub.py", ["gtk-shell", "journey", "marlin-vm"]),
-    # The nested focus-policy proof's targeting, also V-FOCUS-MODES' and V-FOCUS-CLICK's.
+    # The nested focus-policy proof's targeting, also that of the V-FOCUS-* gates.
     ("scripts/lib/tuna-focus-points.py", ["gtk-shell", "journey", "marlin-vm"]),
     # The nested G-IME proof's IBus engine, also V-IME's in the VM image.
     ("scripts/lib/tuna-ibus-test-engine.py", ["gtk-shell", "journey", "marlin-vm"]),

@@ -5,6 +5,7 @@ use std::process::{Child, Command, Stdio};
 use std::time::Duration;
 
 use zbus::connection::Builder;
+use zbus::Connection;
 
 /// A `dbus-daemon` of this test's own.
 pub struct Bus {
@@ -41,4 +42,26 @@ impl Drop for Bus {
 
 pub fn connect(address: &str) -> Builder<'_> {
     Builder::address(address).method_timeout(Duration::from_secs(10))
+}
+
+/// Calls the cloud drive service. An error is its name and text.
+pub fn call<B, R>(client: &Connection, method: &str, body: &B) -> Result<R, String>
+where
+    B: zbus::export::serde::Serialize + zbus::zvariant::DynamicType,
+    R: for<'d> zbus::zvariant::DynamicDeserialize<'d>,
+{
+    let reply = zbus::block_on(client.call_method(
+        Some("org.tuna.CloudDrive"),
+        "/org/tuna/CloudDrive",
+        Some("org.tuna.CloudDrive1"),
+        method,
+        body,
+    ));
+    match reply {
+        Ok(reply) => Ok(reply.body().deserialize().unwrap()),
+        Err(zbus::Error::MethodError(name, text, _)) => {
+            Err(format!("{name}: {}", text.unwrap_or_default()))
+        }
+        Err(error) => panic!("{method}: {error}"),
+    }
 }
