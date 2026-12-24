@@ -387,7 +387,7 @@ class JourneyFlowTests(unittest.TestCase):
         "1700000100.200000 arch tuna-session[910]: tuna-compositor: window sessions saved at exit: 2 open windows\n"
     ) + LogicTests.SCOPE
 
-    def test_session_restore_journey_passes_all_ten_steps_under_mocks(self):
+    def test_session_restore_journey_passes_all_twelve_steps_under_mocks(self):
         journey = load_journey()
         initial = [
             {"id": 1, "app_id": sr.APP_ID, "rect": [100, 100, 420, 300]},
@@ -412,6 +412,7 @@ class JourneyFlowTests(unittest.TestCase):
         ]
         phase = {"stage": "initial", "logged_in": False, "boot_id": "boot-1", "centre": 0}
         store_state = {"exists": False}
+        kills = []
 
         guest = Mock()
         guest.identity = Mock(target="tuna-q-variant-test")
@@ -431,6 +432,8 @@ class JourneyFlowTests(unittest.TestCase):
                 return 0, "1000", ""
             if "pgrep -u tuna-test -x tuna-shell-gtk" in cmd:
                 return (0, "200", "") if phase["logged_in"] else (1, "", "")
+            if "pgrep -u tuna-test -x tuna-compositor" in cmd:
+                return (0, "300", "") if phase["logged_in"] else (1, "", "")
             if "systemctl is-active user@" in cmd:
                 return 3, "inactive", ""
             if "qt6-pkg" in cmd:
@@ -450,6 +453,7 @@ class JourneyFlowTests(unittest.TestCase):
                     "reboot_arranged": reboot_arranged,
                     "after_reboot": reboot_arranged,
                     "plain": reboot_arranged + plain,
+                    "after_crash": reboot_arranged,
                 }
                 return 0, json.dumps({"windows": table[phase["stage"]]}), ""
             if "window-sessions.json" in cmd:
@@ -461,7 +465,7 @@ class JourneyFlowTests(unittest.TestCase):
                 return 0, json.dumps({"session_id": "sid-1", "sizes": [[540, 390], [1280, 768]],
                                        "events": ["session restored", "restored main", "configure main 540x390",
                                                   "restored aux", "configure aux 1280x768"]}), ""
-            if "session-3.json" in cmd and "cat " in cmd:
+            if ("session-3.json" in cmd or "session-4.json" in cmd) and "cat " in cmd:
                 return 0, json.dumps({"session_id": "sid-1", "sizes": [[540, 390], [1280, 768]],
                                        "events": ["session restored", "restored main", "configure main 540x390",
                                                   "restored aux", "configure aux 1280x768"]}), ""
@@ -487,6 +491,11 @@ class JourneyFlowTests(unittest.TestCase):
                 phase["stage"] = "after_reboot"
             elif "tuna-sr-plain" in cmd:
                 phase["stage"] = "plain"
+            elif "tuna-sr-session-4" in cmd:
+                phase["stage"] = "after_crash"
+            elif cmd.startswith("kill "):
+                kills.append(cmd)
+                phase["logged_in"] = False
             return ""
 
         guest.sh.side_effect = sh
@@ -556,7 +565,10 @@ class JourneyFlowTests(unittest.TestCase):
             runner = journey.SessionRestoreJourney(args, guest, console, receipt, Path(tmp))
             runner.run()
 
-        self.assertEqual([s["result"] for s in receipt["steps"]], ["pass"] * 10)
+        self.assertEqual([s["result"] for s in receipt["steps"]], ["pass"] * 12)
+        crash = receipt["session_restore"]["compositor_crash"]
+        self.assertEqual((crash["killed"], crash["signal"]), ("300", "KILL"))
+        self.assertEqual(kills, ["kill -KILL 300"])
         self.assertEqual(receipt["session_restore"]["shutdown_ordering"]["order"], "compositor_before_scope")
         self.assertEqual(receipt["session_restore"]["package_version"], "tuna-desktop 1.0.0-1")
 
