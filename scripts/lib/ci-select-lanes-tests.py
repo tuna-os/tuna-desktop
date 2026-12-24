@@ -457,9 +457,11 @@ class Selection(unittest.TestCase):
         self.assertEqual(pr("scripts/lib/vm_notify_lock.py"), ["arch-package", "marlin-vm"])
         self.assertEqual(pr("scripts/lib/vm_usb_protection.py"), ["arch-package", "marlin-vm"])
         self.assertEqual(pr("scripts/lib/vm_removable_media.py"), ["arch-package", "marlin-vm"])
+        self.assertEqual(pr("scripts/lib/vm_mount_handler.py"), ["arch-package", "marlin-vm"])
         self.assertEqual(pr("scripts/lib/vm_lock_fprint.py"), ["arch-package", "marlin-vm"])
         self.assertEqual(pr("scripts/lib/vm_lock_smartcard.py"), ["arch-package", "marlin-vm"])
         self.assertEqual(pr("scripts/lib/vm_lock_keyring.py"), ["arch-package", "marlin-vm"])
+        self.assertEqual(pr("scripts/lib/vm_lock_user_switch.py"), ["arch-package", "marlin-vm"])
         # The fprintd mock serves the nested lock proof and V-LOCK-FPRINT,
         # whichever lanes the rotation would pick.
         for run in range(len(m.ROTATION)):
@@ -468,6 +470,7 @@ class Selection(unittest.TestCase):
         self.assertEqual(pr("scripts/lib/vm_retention.py"), ["arch-package", "marlin-vm"])
         self.assertEqual(pr("scripts/lib/vm_datetime_persist.py"), ["arch-package", "marlin-vm"])
         self.assertEqual(pr("scripts/lib/vm_focus_persist.py"), ["arch-package", "marlin-vm"])
+        self.assertEqual(pr("scripts/lib/vm_background_persist.py"), ["arch-package", "marlin-vm"])
         self.assertEqual(pr("scripts/lib/vm_custom_shortcuts.py"), ["arch-package", "marlin-vm"])
         self.assertEqual(pr("packaging/marlin/vm-lane/tuna-vm-retention-tick.c"),
                          ["arch-package", "marlin-image", "marlin-vm"])
@@ -628,6 +631,12 @@ class Selection(unittest.TestCase):
                 with self.subTest(path=path, run=run):
                     lanes = pr(path, run=run)
                     self.assertTrue({"portal-security", "gtk-shell", "arch-package"} <= set(lanes))
+        # R-EIS-REFRESH (#590): only remote-security drives a genuine
+        # portal's libei connection through a keymap change.
+        for run in range(len(m.ROTATION)):
+            with self.subTest(run=run):
+                lanes = pr("crates/compositor/src/mutter/remote_eis.rs", run=run)
+                self.assertTrue({"remote-security", "hotplug", "arch-package"} <= set(lanes))
         # V-STOCK-SOUND-* (#1733, #2365, #2441): only portal-security drives
         # stock Settings' Sound panel; the sources keep the lanes they had.
         for path in ("crates/shell-gtk/src/audio_state.rs", "crates/shell-gtk/src/sound_feedback.rs",
@@ -957,21 +966,20 @@ class Selection(unittest.TestCase):
         # Control: the session target beside it still rotates journey.
         self.assertNotIn('journey', pr("share/systemd/user/tuna-session.target", run=1))
 
-    def test_clouddrive_runs_the_lane_that_proves_its_contract(self):
-        # #1977: G-CLOUDDRIVE-* run in desktop-proofs; no package has the
-        # service, so no other lane sees it.
+    def test_clouddrive_runs_the_lanes_that_prove_its_contract_and_package(self):
+        # #1977: G-CLOUDDRIVE-* run in desktop-proofs; the packages ship the
+        # binary and its user unit, which journey and arch-package check
+        # (G-CLOUDDRIVE-DEB).
         for path in ("crates/clouddrive/src/drive.rs",
                      "crates/clouddrive/src/main.rs",
-                     "crates/clouddrive/tests/contract.rs"):
+                     "crates/clouddrive/tests/contract.rs",
+                     "share/systemd/user/tuna-clouddrive.service"):
             for run in range(len(m.ROTATION)):
                 with self.subTest(path=path, run=run):
-                    self.assertIn('desktop-proofs', pr(path, run=run))
-                    self.assertNotIn('gtk-shell', pr(path, run=run))
-        # Its user unit, which no package has either.
-        for run in range(len(m.ROTATION)):
-            with self.subTest(run=run):
-                self.assertEqual(pr("share/systemd/user/tuna-clouddrive.service", run=run),
-                                 ['desktop-proofs'])
+                    lanes = pr(path, run=run)
+                    for lane in ('journey', 'arch-package', 'desktop-proofs'):
+                        self.assertIn(lane, lanes)
+                    self.assertNotIn('gtk-shell', lanes)
 
     def test_the_clouddrive_files_plugin_runs_the_lane_that_proves_it(self):
         # #1979: G-CLOUDDRIVE-FILES-MENU runs in desktop-proofs, beside the
@@ -1611,7 +1619,15 @@ class WorkflowSync(unittest.TestCase):
         script = steps[clean]['run']
         line = 'identity service: packaged D-Bus activation OK (WhoAmI answers NoAccount)'
         self.assertIn(f'echo "{line}"', (ROOT / 'scripts/check-deb-clean-install').read_text())
-        for output, status, passes in ((line, 0, True), (line, 1, False), ('no such line', 0, False)):
+        drive = 'cloud drive service: installed, not enabled'
+        self.assertIn(f'echo "{drive}"', (ROOT / 'scripts/check-deb-clean-install').read_text())
+        both = f'{drive}\n{line}'
+        for output, status, passes, gates in (
+                (both, 0, True, ['G-IDENTITY-DEB', 'G-CLOUDDRIVE-DEB']),
+                (both, 1, False, []),
+                ('no such line', 0, False, []),
+                # #1977: without its own line there is no cloud drive gate.
+                (line, 0, False, ['G-IDENTITY-DEB'])):
             with self.subTest(output=output, status=status), tempfile.TemporaryDirectory() as temp:
                 checker = Path(temp) / 'scripts/check-deb-clean-install'
                 checker.parent.mkdir()
@@ -1622,9 +1638,8 @@ class WorkflowSync(unittest.TestCase):
                                         env=dict(os.environ, RUNNER_TEMP=temp), timeout=30)
                 self.assertEqual(result.returncode == 0, passes)
                 assertions = Path(temp) / 'identity-deb/assertions.txt'
-                self.assertEqual(assertions.exists(), passes)
-                if passes:
-                    self.assertRegex(assertions.read_text(), r'\AG-IDENTITY-DEB pass \S.*\n\Z')
+                written = assertions.read_text().splitlines() if assertions.exists() else []
+                self.assertEqual([row.split(' pass ')[0] for row in written], gates)
         uploads = [step['with'] for step in steps[clean + 1:]
                    if step.get('uses', '').startswith('actions/upload-artifact@')]
         self.assertIn(('identity-deb', '${{ runner.temp }}/identity-deb/'),
@@ -1635,6 +1650,7 @@ class WorkflowSync(unittest.TestCase):
         self.assertIn('--assertions ledger-in/identity-deb/assertions.txt',
                       ' '.join(step.get('run', '') for step in ledger))
         self.assertIn('proof:G-IDENTITY-DEB', (ROOT / 'docs/parity/P-EX-IDENTITY.md').read_text())
+        self.assertIn('proof:G-CLOUDDRIVE-DEB', (ROOT / 'docs/parity/P-EX-CLOUDDRIVE.md').read_text())
 
     def test_journey_proves_the_installed_greeter(self):
         # The login screen from the installed .deb's own binaries, after

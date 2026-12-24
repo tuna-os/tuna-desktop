@@ -959,7 +959,7 @@ class Stress:
                 except GLib.Error:
                     results.append(-1)
             conn.call("org.gtk.MountOperationHandler", "/org/gtk/MountOperationHandler",
-                      "org.gtk.MountOperationHandler", "AskQuestion",
+                      "org.Gtk.MountOperationHandler", "AskQuestion",
                       GLib.Variant("(sssas)", (oid, "Stress prompt", "", ["Cancel"])),
                       GLib.VariantType.new("(ua{sv})"), Gio.DBusCallFlags.NONE, 30000, None, done)
 
@@ -969,7 +969,7 @@ class Stress:
             ask_async(conn_a, f"a-{index}", results_a)
         self.wait_for(lambda: results_a.count(1) >= 4, "mount per-sender cap refused extras", 15)
         self.call(conn_a, "org.gtk.MountOperationHandler", "/org/gtk/MountOperationHandler",
-                  "org.gtk.MountOperationHandler", "Close")
+                  "org.Gtk.MountOperationHandler", "Close")
         self.wait_for(lambda: sorted(results_a) == [1] * 4 + [2] * 8,
                       "Close answered the remaining mount prompts unhandled", 15)
         conn_a.close_sync(None)
@@ -996,7 +996,7 @@ class Stress:
         if results_c:
             raise Failure(f"fresh mount prompt unexpectedly failed: {results_c}")
         self.call(conn_c, "org.gtk.MountOperationHandler", "/org/gtk/MountOperationHandler",
-                  "org.gtk.MountOperationHandler", "Close")
+                  "org.Gtk.MountOperationHandler", "Close")
         self.wait_for(lambda: results_c == [2], "fresh mount prompt unhandled on Close", 15)
         conn_c.close_sync(None)
         self.wait_state(lambda s: not any(l["namespace"] == "tuna-mount-operation" for l in s["layers"]),

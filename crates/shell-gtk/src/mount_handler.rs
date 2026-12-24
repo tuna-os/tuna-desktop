@@ -31,8 +31,11 @@ use crate::services::{bus_watch_name, NameWatch, WatchBus};
 
 pub const NAME: &str = "org.gtk.MountOperationHandler";
 pub const PATH: &str = "/org/gtk/MountOperationHandler";
+/// The interface, unlike the name and the path, is `org.Gtk` in GTK's
+/// gtkdbusinterfaces.xml and in GNOME Shell's interface file.
+const INTERFACE: &str = "org.Gtk.MountOperationHandler";
 const XML: &str = r#"<node>
-  <interface name="org.gtk.MountOperationHandler">
+  <interface name="org.Gtk.MountOperationHandler">
     <method name="AskPassword">
       <arg type="s" name="object_id" direction="in"/>
       <arg type="s" name="message" direction="in"/>
@@ -465,7 +468,7 @@ impl Handler {
 pub fn start(app: &gtk::Application) {
     let Some(info) = gio::DBusNodeInfo::for_xml(XML)
         .ok()
-        .and_then(|node| node.lookup_interface(NAME))
+        .and_then(|node| node.lookup_interface(INTERFACE))
     else {
         eprintln!("tuna-shell-gtk: mount operation handler interface did not parse");
         return;
@@ -603,8 +606,12 @@ mod tests {
 
     #[test]
     fn interface_matches_gtks_mount_operation_handler() {
+        // GTK's gtkdbusinterfaces.xml and GNOME Shell's interface file spell
+        // it with a capital G, unlike the bus name and the object path.
         let node = gio::DBusNodeInfo::for_xml(XML).unwrap();
-        let iface = node.lookup_interface(NAME).unwrap();
+        let iface = node
+            .lookup_interface("org.Gtk.MountOperationHandler")
+            .expect("the interface GtkMountOperation calls");
         for m in ["AskPassword", "AskQuestion", "ShowProcesses", "Close"] {
             assert!(iface.lookup_method(m).is_some(), "{m}");
         }
