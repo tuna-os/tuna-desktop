@@ -75,12 +75,13 @@ Per phase, in `summary.json`:
 | Presented frames (page flips) per overview transition and per phase | the kernel's `drm_vblank_event_delivered` tracepoint, read from the tracefs trace buffer: one event per completed page flip on any driver (virtio-gpu included), so GNOME and Tuna are counted the same way and a desktop that renders faster than the display rate shows it (#1542). `None` in `summary.json` where tracefs or the event is unavailable |
 | Start-up | from the logind session's creation (GDM login) to `graphical-session.target` active in the user's manager; also each desktop unit's own time |
 | Power (`--power`, hardware only) | `/sys/class/powercap/intel-rapl:*/energy_uj` (package, core, uncore, psys) and the battery's `power_now` (or `current_now × voltage_now`) and `energy_now`, every second |
-| Package C-states (`--power`): `power_states.package_cstates`, the counts each state gained in the phase, and `deepest_package_cstate`, the deepest one that gained any | `/sys/kernel/debug/pmc_core/package_cstate_show`, at the start and end of the phase |
-| Frame buffer compression and panel self refresh (`--power`): `power_states.i915_fbc_status` and `i915_edp_psr_status` | `/sys/kernel/debug/dri/*/`, 5 s into the phase and every 30 s after (reading them wakes the GPU); the latest is kept |
+| Package C-states (`--power`): `power_states.package_cstates`, the counts each state gained in the phase, and `deepest_package_cstate`, the deepest one that gained any (0, shown as `none`, when the package entered none) | `/sys/kernel/debug/pmc_core/package_cstate_show`, at the start and end of the phase |
+| Frame buffer compression and panel self refresh (`--power`): `power_states.i915_fbc_status` and `i915_edp_psr_status` | `/sys/kernel/debug/dri/*/`, 5 s into the phase (in `typing` and `spinner`, 5 s after the window is up) and every 30 s after (reading them wakes the GPU); the latest is kept |
 
 A `power_states` value is `unreadable` where debugfs or the file is absent
 (not an Intel GPU, the `xe` driver without these files, or kernel lockdown
-under Secure Boot).
+under Secure Boot). The FBC and PSR status is `not sampled` when a phase's load
+ran for less than 5 s.
 
 The **desktop processes** are the ones that make up each desktop, matched by
 executable among the session user's processes:
@@ -179,7 +180,13 @@ brightness:
 A `REGRESSION` line means that, between the medians of the two releases, idle
 package or battery watts (`idle1`, `idle2`, `spinner`) rose by more than 10%
 and 0.1 W, or the deepest package C-state of `idle1` or `idle2` became
-shallower. The report then exits 3; it exits 2 when nothing could be compared.
+shallower; entering no package state at all is the shallowest. The report then
+exits 3; it exits 2 when nothing could be compared.
+
+A phase that did not measure its load is left out of the comparison: the screen
+was blanked, the spinner window was not mapped, or, for battery watts, the run
+started on AC power. `not compared` and `left out` lines name them;
+`himachal-bench.sh` prints them too. Read them before calling a release clean.
 
 **Unattended runs: not recommended for now.** A dedicated laptop would need
 something to recharge it and cut the power again before each run, automatic

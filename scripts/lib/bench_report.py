@@ -11,7 +11,9 @@ not counted.
 
 --previous names the runs of the previous release. A variant whose idle
 package or battery watts rose, or whose deepest package C-state became
-shallower, is flagged with a REGRESSION line. Exit 3 on a regression, 2 when
+shallower, is flagged with a REGRESSION line. A phase that did not measure
+its load (screen blanked, spinner window not mapped, battery figures on AC)
+is left out of the comparison and named. Exit 3 on a regression, 2 when
 nothing could be compared, 1 when ROOT has no complete run.
 """
 import argparse
@@ -113,6 +115,41 @@ def fmt(st, digits=1):
     return f"{m} ({st['min']:.{digits}f}–{st['max']:.{digits}f})"
 
 
+def state_name(n):
+    """A deepest_package_cstate: 0 is "none entered"."""
+    if not isinstance(n, int):
+        return str(n)
+    return f"C{n}" if n else "none"
+
+
+def invalid(s, p, what):
+    """Why phase P of run S did not measure what WHAT needs, or None."""
+    ph = phase(s, p) or {}
+    if ph.get("screensaver_active") is True:
+        return "screensaver on"
+    if p == "spinner" and (ph.get("workload") or {}).get("mapped") is not True:
+        return "spinner window not mapped"
+    if what == "battery watts" and (s.get("checks") or {}).get("on_ac_at_start"):
+        return "on AC power"
+    return None
+
+
+def usable(runs, p, what, path):
+    """The figure of every run that measured it, and why the others that
+    have it were left out."""
+    values, left_out = [], []
+    for s in runs:
+        x = get(s, ("phase:" + p,) + path)
+        if x is None:
+            continue
+        why = invalid(s, p, what)
+        if why:
+            left_out.append(f"{s['_dir']} {why}")
+        else:
+            values.append(x)
+    return values, left_out
+
+
 def compare(runs, previous):
     """Medians of each variant against the previous release's: the lines to
     print, the number of figures compared and the number that regressed."""
@@ -122,18 +159,22 @@ def compare(runs, previous):
     checks += [("deepest package state", p, ("power_states", "deepest_package_cstate")) for p in IDLE]
     for v in order(runs):
         for what, p, path in checks:
-            path = ("phase:" + p,) + path
-            new = [x for x in (get(s, path) for s in runs[v]) if x is not None]
-            old = [x for x in (get(s, path) for s in previous.get(v, [])) if x is not None]
+            new, new_out = usable(runs[v], p, what, path)
+            old, old_out = usable(previous.get(v, []), p, what, path)
+            why = "; ".join(f"{release} release: {', '.join(out)}"
+                            for release, out in (("this", new_out), ("previous", old_out)) if out)
             if not new or not old:
-                lines.append(f"- not compared: {v} {p}: {what} ({'this' if not new else 'previous'} release has none)")
+                why = why or f"{'this' if not new else 'previous'} release has none"
+                lines.append(f"- not compared: {v} {p}: {what} ({why})")
                 continue
+            if why:
+                lines.append(f"- left out: {v} {p}: {what} ({why})")
             compared += 1
             if what == "deepest package state":
                 new, old = statistics.median_low(new), statistics.median_low(old)
                 if new < old:
                     regressed += 1
-                    lines.append(f"- REGRESSION {v} {p}: {what} C{old} -> C{new}")
+                    lines.append(f"- REGRESSION {v} {p}: {what} {state_name(old)} -> {state_name(new)}")
             else:
                 new, old = statistics.median(new), statistics.median(old)
                 if new > old * (1 + WATTS_TOLERANCE) and new - old > WATTS_FLOOR:
@@ -144,7 +185,10 @@ def compare(runs, previous):
 
 def power_state_rows(runs):
     def line(text, prefix=""):
-        return next((x.strip() for x in str(text).splitlines() if x.startswith(prefix)), "n/a").replace("|", "/")
+        # The first line with the prefix, else the first line: a panel without
+        # PSR support has no "PSR mode" line.
+        lines = [x.strip() for x in str(text).splitlines()] or ["n/a"]
+        return next((x for x in lines if x.startswith(prefix)), lines[0]).replace("|", "/")
     rows = []
     for v in order(runs):
         for s in runs[v]:
@@ -155,9 +199,8 @@ def power_state_rows(runs):
                 deepest = st.get("deepest_package_cstate")
                 psr = st.get("i915_edp_psr_status", "n/a")
                 rows.append([NAMES.get(v, v), s["_dir"], p["name"],
-                             f"C{deepest}" if isinstance(deepest, int) else str(deepest),
-                             line(st.get("i915_fbc_status", "n/a")),
-                             line(psr) if psr == "unreadable" else line(psr, "PSR mode")])
+                             state_name(deepest), line(st.get("i915_fbc_status", "n/a")),
+                             line(psr, "PSR mode")])
     return rows
 
 
@@ -301,13 +344,15 @@ def main():
         for s in runs[v]:
             w = phase(s, "windows") or {}
             t = phase(s, "typing") or {}
+            sp = phase(s, "spinner") or {}
             rows.append([NAMES.get(v, v), s["_dir"],
                          f"{(w.get('workload') or {}).get('mapped', 'n/a')}/{(w.get('workload') or {}).get('windows', 'n/a')}",
                          f"{(t.get('workload') or {}).get('received', 'n/a')}/{(t.get('workload') or {}).get('typed', 'n/a')}",
+                         str((sp.get('workload') or {}).get('mapped', 'n/a')),
                          str((s.get('settle') or {}).get('seconds', 'n/a')),
                          gpu(s.get("meta") or {}),
                          str((s.get("meta") or {}).get("kernel", "n/a"))])
-    out.append(table(["Desktop", "Run", "Windows mapped", "Chars received/typed", "Settle s", "GPU", "Kernel"],
+    out.append(table(["Desktop", "Run", "Windows mapped", "Chars received/typed", "Spinner mapped", "Settle s", "GPU", "Kernel"],
                      rows))
     rows = []
     for v in variants:

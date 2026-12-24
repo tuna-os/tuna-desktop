@@ -10,6 +10,8 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from types import SimpleNamespace
+from unittest import mock
 
 HERE = Path(__file__).resolve().parent
 
@@ -217,7 +219,8 @@ class PowerStates(unittest.TestCase):
         b = {"C2": 30, "C6": 9, "C10": 7}
         self.assertEqual(wl.cstate_delta(a, b),
                          {"package_cstates": {"C2": 20, "C6": 4, "C10": 0}, "deepest_package_cstate": 6})
-        self.assertIsNone(wl.cstate_delta(a, a)["deepest_package_cstate"])
+        # Readable, and none entered: shallower than C2, not "no data".
+        self.assertEqual(wl.cstate_delta(a, a)["deepest_package_cstate"], 0)
 
     def test_phase_summary_records_the_states(self):
         class Sampler:
@@ -238,15 +241,120 @@ class PowerStates(unittest.TestCase):
         self.assertIn("spinner", wl.PHASES)
         self.assertIn("spinner", wl.PHASE_FN)
 
+    def test_status_is_sampled_counting_from_the_phase_and_its_load(self):
+        with tempfile.TemporaryDirectory() as d:
+            sampler = wl.Sampler(os.getuid(), "tuna", None, 5, Path(d) / "s.csv")
+            sampler.phase = "typing"
+            self.assertEqual([n for n in range(1, 66) if sampler.display_due()], [5, 35, 65])
+            # A load that starts late: what was read before it does not count.
+            sampler.display["typing"] = {"i915_fbc_status": "before the load"}
+            sampler.load_started()
+            self.assertNotIn("typing", sampler.display)
+            self.assertEqual([n for n in range(1, 10) if sampler.display_due()], [5])
+            sampler.csv.close()
+
+    def test_sampler_is_in_the_phase_only_between_its_snapshots(self):
+        seen = {}
+
+        class Sampler:
+            phase = "settle"
+            rows, battery_w, display = [], [], {}
+
+            def snapshot(self):
+                seen.setdefault("snapshots", []).append(self.phase)
+                return snap(1_000_000 * len(seen["snapshots"]), [])
+
+        sampler = Sampler()
+        ctx = SimpleNamespace(
+            flips=SimpleNamespace(count=lambda: None),
+            apps=SimpleNamespace(screensaver_active=lambda: seen.setdefault("after", sampler.phase) and False))
+
+        def before(_ctx):
+            seen["before"] = sampler.phase
+            return False
+
+        def body(_ctx):
+            seen["during"] = sampler.phase
+            return {}
+
+        with mock.patch.object(wl, "ensure_desktop", before), mock.patch.dict(wl.PHASE_FN, idle1=body), \
+                mock.patch.object(wl, "shot", lambda _name: None):
+            wl.run_phase(ctx, sampler, "idle1")
+        self.assertNotEqual(seen["before"], "idle1")
+        self.assertEqual(seen["during"], "idle1")
+        self.assertNotEqual(seen["after"], "idle1")
+
+    def test_spinner_that_dies_is_not_mapped(self):
+        for running in (True, False):
+            apps = SimpleNamespace(start=lambda *_: "marker", mapped=lambda _m: True,
+                                   running=lambda _u, r=running: r, stop=lambda _u: None)
+            ctx = SimpleNamespace(apps=apps, sampler=SimpleNamespace(load_started=lambda: None),
+                                  args=SimpleNamespace(spinner_seconds=0))
+            with mock.patch.object(wl, "shot", lambda _name: None):
+                self.assertEqual(wl.phase_spinner(ctx)["mapped"], running)
+
+    def test_every_short_pass_shortens_the_spinner(self):
+        for path in (HERE.parents[1] / ".github/workflows/bench-vs-gnome.yml", HERE.parent / "himachal-bench.sh"):
+            text = path.read_text()
+            self.assertEqual(text.count("--type-seconds"), text.count("--spinner-seconds"), path.name)
+
 
 class Regression(unittest.TestCase):
-    def tree(self, d, watts, deepest, label="tuna"):
-        phases = [{"name": p, "desktop": {}, "system": {},
-                   "power": {"intel-rapl:0:package-0": {"watts": watts}},
+    def tree(self, d, watts, deepest, label="tuna", run=1, mapped=True, screensaver=False, on_ac=False,
+             psr="PSR mode: PSR2 enabled"):
+        phases = [{"name": p, "desktop": {}, "system": {}, "screensaver_active": screensaver,
+                   "workload": {"mapped": mapped} if p == "spinner" else {},
+                   "power": {"intel-rapl:0:package-0": {"watts": watts}, "battery": {"watts_mean": watts}},
                    "power_states": {"deepest_package_cstate": deepest, "i915_fbc_status": "FBC enabled",
-                                    "i915_edp_psr_status": "PSR mode: PSR2 enabled"}} for p in wl.PHASES]
-        write(Path(d) / f"{label}-1" / "summary.json",
-              json.dumps({"label": label, "complete": True, "phases": phases}))
+                                    "i915_edp_psr_status": psr}} for p in wl.PHASES]
+        write(Path(d) / f"{label}-{run}" / "summary.json",
+              json.dumps({"label": label, "complete": True, "phases": phases, "checks": {"on_ac_at_start": on_ac}}))
+
+    def compare(self, new_runs, old_runs):
+        """Each run is (watts, deepest) or (watts, deepest, {tree options})."""
+        with tempfile.TemporaryDirectory() as d, tempfile.TemporaryDirectory() as prev:
+            for root, runs in ((d, new_runs), (prev, old_runs)):
+                for i, (watts, deepest, *kw) in enumerate(runs, 1):
+                    self.tree(root, watts, deepest, run=i, **(kw[0] if kw else {}))
+            return subprocess.run([sys.executable, str(HERE / "bench_report.py"), d, "--previous", prev],
+                                  capture_output=True, text=True)
+
+    def test_no_package_state_at_all_is_the_worst_regression(self):
+        for new in ([(2.0, 0)], [(2.0, 0), (2.0, 0), (2.0, 10)]):
+            r = self.compare(new, [(2.0, 10)])
+            self.assertEqual(r.returncode, 3, r.stdout)
+            self.assertIn("REGRESSION tuna idle1: deepest package state C10 -> none", r.stdout)
+            self.assertIn("| tuna | tuna-1 | idle1 | none |", r.stdout)
+
+    def test_unmapped_spinner_is_shown_and_not_compared(self):
+        bad = (1.0, 10, {"mapped": False})
+        r = self.compare([bad], [(2.0, 10)])
+        self.assertIn("not compared: tuna spinner: package watts (this release: tuna-1 spinner window not mapped)",
+                      r.stdout)
+        self.assertIn("| Spinner mapped |", r.stdout)
+        self.assertIn("| False |", r.stdout)
+        # Nor as the baseline, where it would raise a false regression.
+        r = self.compare([(2.0, 10)], [bad])
+        self.assertNotIn("REGRESSION tuna spinner", r.stdout)
+        self.assertIn("previous release: tuna-1 spinner window not mapped", r.stdout)
+        # The mapped runs of a variant still count, and the others are named.
+        r = self.compare([(3.0, 10), (1.0, 10, {"mapped": False, "screensaver": False})], [(2.0, 10)])
+        self.assertIn("REGRESSION tuna spinner: package watts 2.00 -> 3.00", r.stdout)
+        self.assertIn("left out: tuna spinner: package watts (this release: tuna-2 spinner window not mapped)",
+                      r.stdout)
+
+    def test_blanked_screen_and_ac_battery_are_not_compared(self):
+        r = self.compare([(2.0, 10)], [(1.0, 10, {"screensaver": True})])
+        self.assertEqual(r.returncode, 2, r.stdout)
+        self.assertIn("previous release: tuna-1 screensaver on", r.stdout)
+        r = self.compare([(2.0, 10)], [(1.0, 10, {"on_ac": True})])
+        self.assertNotIn("battery watts 1.00 -> 2.00", r.stdout)
+        self.assertIn("REGRESSION tuna idle1: package watts", r.stdout)
+        self.assertIn("previous release: tuna-1 on AC power", r.stdout)
+
+    def test_psr_status_without_a_mode_line_is_shown(self):
+        r = self.compare([(2.0, 10, {"psr": "Sink support: PSR = no"})], [(2.0, 10)])
+        self.assertIn("| FBC enabled | Sink support: PSR = no |", r.stdout)
 
     def report(self, new, old, **old_kw):
         with tempfile.TemporaryDirectory() as d, tempfile.TemporaryDirectory() as prev:

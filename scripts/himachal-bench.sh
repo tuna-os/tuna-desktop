@@ -225,5 +225,7 @@ if [ -n "$PREVIOUS" ]; then
 	3) warn "REGRESSION against $PREVIOUS:"; grep '^- REGRESSION' "$USER_HOME/bench/report.md" ;;
 	*) warn "nothing was compared against $PREVIOUS" ;;
 	esac
+	# A figure that was not compared is not a pass: say which.
+	grep -E '^- (not compared|left out)' "$USER_HOME/bench/report.md" || true
 fi
 say "done; report: $USER_HOME/bench/report.md"

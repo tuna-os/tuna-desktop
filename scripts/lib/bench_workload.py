@@ -345,6 +345,7 @@ def meminfo():
 
 DEBUGFS = Path("/sys/kernel/debug")
 UNREADABLE = "unreadable"
+NOT_SAMPLED = "not sampled"
 DISPLAY_FILES = ("i915_fbc_status", "i915_edp_psr_status")
 
 
@@ -357,13 +358,13 @@ def package_cstates(debugfs=DEBUGFS):
 
 
 def cstate_delta(a, b):
-    """What a phase added to each counter, and the deepest state entered
-    (None when no counter advanced)."""
+    """What a phase added to each counter, and the deepest state entered: 0
+    when no counter advanced, so the package never left C0."""
     if UNREADABLE in (a, b):
         return {"package_cstates": UNREADABLE, "deepest_package_cstate": UNREADABLE}
     delta = {k: v - a.get(k, 0) for k, v in b.items()}
     return {"package_cstates": delta,
-            "deepest_package_cstate": max((int(k[1:]) for k, v in delta.items() if v > 0), default=None)}
+            "deepest_package_cstate": max((int(k[1:]) for k, v in delta.items() if v > 0), default=0)}
 
 
 def display_status(name, debugfs=DEBUGFS):
@@ -466,6 +467,21 @@ class Sampler(threading.Thread):
         self.ticks_in_phase = ("", 0)
         self.errors = []
 
+    def display_due(self):
+        """Counts this phase's ticks: True 5 s in and every 30 s after, while
+        the load is up, and rarely: reading the i915 files wakes the GPU."""
+        phase, n = self.ticks_in_phase
+        n = n + 1 if phase == self.phase else 1
+        self.ticks_in_phase = (self.phase, n)
+        return n % 30 == 5
+
+    def load_started(self):
+        """For a phase whose load starts after an app maps: count from now,
+        and drop what was read before."""
+        with self.lock:
+            self.ticks_in_phase = ("", 0)
+            self.display.pop(self.phase, None)
+
     def scan(self):
         """Refresh the cumulative per-process counters of the session user."""
         seen = set()
@@ -552,12 +568,7 @@ class Sampler(threading.Thread):
                         row["on_ac"] = int(self.power.on_ac())
                         if w is not None:
                             self.battery_w.append((self.phase, w))
-                        phase, n = self.ticks_in_phase
-                        n = n + 1 if phase == self.phase else 1
-                        self.ticks_in_phase = (self.phase, n)
-                        # While the phase's own load is up, and rarely:
-                        # reading these wakes the GPU.
-                        if n % 30 == 5:
+                        if self.phase in PHASES and self.display_due():
                             self.display[self.phase] = display_statuses()
                     self.rows.append(row)
                     self.write(row)
@@ -780,6 +791,9 @@ class Apps:
     def mapped(self, marker):
         return Path(marker).exists()
 
+    def running(self, unit):
+        return user_systemctl(self.user, "is-active", unit + ".service", check=False).stdout.strip() == "active"
+
     def close(self):
         self.stop()
         shutil.rmtree(self.dir, ignore_errors=True)
@@ -979,6 +993,7 @@ def phase_typing(ctx):
     ctx.input.centre()
     ctx.input.click()
     time.sleep(0.5)
+    ctx.sampler.load_started()
     typed = 0
     end = time.monotonic() + ctx.args.type_seconds
     while time.monotonic() < end:
@@ -1003,8 +1018,10 @@ def phase_spinner(ctx):
     deadline = time.monotonic() + 20
     while not ctx.apps.mapped(marker) and time.monotonic() < deadline:
         time.sleep(0.2)
+    ctx.sampler.load_started()
     time.sleep(ctx.args.spinner_seconds)
-    mapped = ctx.apps.mapped(marker)
+    # The marker outlives the window: an app that exited measured nothing.
+    mapped = ctx.apps.mapped(marker) and ctx.apps.running("tuna-bench-spinner-0")
     shot("spinner")
     ctx.apps.stop("tuna-bench-spinner-0")
     return {"seconds": ctx.args.spinner_seconds, "mapped": mapped}
@@ -1123,7 +1140,7 @@ def summarise(name, a, b, rows, extra, sampler):
             power.setdefault("battery", {})["energy_wh"] = round(a["battery_wh"] - b["battery_wh"], 4)
         out["power"] = power
     if a.get("cstates") is not None:
-        display = sampler.display.get(name) or dict.fromkeys(DISPLAY_FILES, UNREADABLE)
+        display = sampler.display.get(name) or dict.fromkeys(DISPLAY_FILES, NOT_SAMPLED)
         out["power_states"] = {**cstate_delta(a["cstates"], b["cstates"]), **display}
     return out
 
@@ -1132,6 +1149,29 @@ def summarise(name, a, b, rows, extra, sampler):
 
 class Ctx:
     pass
+
+
+def run_phase(ctx, sampler, name):
+    """Run one phase: its summary and the snapshot at its end. The sampler is
+    in the phase only between the two snapshots, so that nothing before or
+    after the load counts as the phase's."""
+    ctx.phase = name
+    sampler.phase = "between"
+    before = ensure_desktop(ctx)
+    shot(f"start-{name}")
+    a = sampler.snapshot()
+    sampler.phase = name
+    flips_before = ctx.flips.count()
+    extra = PHASE_FN[name](ctx)
+    b = sampler.snapshot()
+    sampler.phase = "between"
+    flips_after = ctx.flips.count()
+    if flips_before is not None and flips_after is not None:
+        extra = {**(extra or {}), "flips_total": flips_after - flips_before}
+    phase = summarise(name, a, b, sampler.rows, extra, sampler)
+    phase["screensaver_active"] = ctx.apps.screensaver_active()
+    phase["overview_active_at_start"] = before
+    return phase, b
 
 
 def main():
@@ -1260,23 +1300,8 @@ def main():
         summary["meta"]["flips_source"] = ("tracefs drm_vblank_event_delivered" if ctx.flips.root
                                            else "unavailable")
         for name in phases:
-            ctx.phase = name
-            sampler.phase = name
             print(f"PHASE {name}", flush=True)
-            before = ensure_desktop(ctx)
-            shot(f"start-{name}")
-            a = sampler.snapshot()
-            flips_before = ctx.flips.count()
-            extra = PHASE_FN[name](ctx)
-            b = sampler.snapshot()
-            flips_after = ctx.flips.count()
-            if power and name not in sampler.display:  # a phase shorter than 5 s
-                sampler.display[name] = display_statuses()
-            if flips_before is not None and flips_after is not None:
-                extra = {**(extra or {}), "flips_total": flips_after - flips_before}
-            phase = summarise(name, a, b, sampler.rows, extra, sampler)
-            phase["screensaver_active"] = ctx.apps.screensaver_active()
-            phase["overview_active_at_start"] = before
+            phase, b = run_phase(ctx, sampler, name)
             summary["phases"].append(phase)
             processes[name] = process_table(b)
             print(f"{name}: {phase['seconds']}s desktop cpu {phase['desktop']['cpu_s']}s "
