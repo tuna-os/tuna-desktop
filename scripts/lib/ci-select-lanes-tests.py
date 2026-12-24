@@ -726,6 +726,14 @@ class Selection(unittest.TestCase):
             with self.subTest(run=run):
                 self.assertIn("orca-speech", pr("crates/compositor/src/popup_focus.rs", run=run, size=0))
 
+    def test_the_search_announcement_always_runs_the_speech_proof(self):
+        # G-ORCA-SPEECH-SEARCH is the only end-to-end proof that the default
+        # result is spoken: search_nav.rs decides it, overview.rs feeds it.
+        for path in ("crates/shell-gtk/src/search_nav.rs", "crates/shell-gtk/src/overview.rs"):
+            for run in range(len(m.ROTATION)):
+                with self.subTest(path=path, run=run):
+                    self.assertIn("orca-speech", pr(path, run=run, size=0))
+
     def test_gdm_reauthentication_always_runs_the_vm_lifecycle(self):
         # V-LOCK-FAILLOCK is the only gate that runs it against GDM itself;
         # a change never waits for the round-robin to pick marlin-vm.

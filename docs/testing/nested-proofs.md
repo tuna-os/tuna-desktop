@@ -920,8 +920,15 @@ The separate `gnome-orca-reference` workflow records GNOME 51's own Orca with
 `scripts/tuna-gnome-reference --orca`. What it said at each step, with the
 package versions, is in its `record` job log and check summary. The dash gate
 (`G-ORCA-SPEECH-DASH`) takes its string from there, and the calendar gate
-(`G-ORCA-SPEECH-CALENDAR`) is compared with it. The recording is a reference
-and qualifies nothing by itself.
+(`G-ORCA-SPEECH-CALENDAR`) is compared with it, as are the top bar, search,
+window previews, app grid tiles, quick settings, Alt+Tab and notification gates
+(run 51472733960; the differences are in
+[P-A11Y-06](../parity/P-A11Y-06.md)). The lock screen is not in the recording.
+The recording is a reference and qualifies nothing by itself.
+
+`G-ORCA-SPEECH-SEARCH` also needs the default search result announced while the
+query is typed, before any key moves into the results, and requires it to be the
+result Shift+Tab then returns to. Which app that is follows discovery order.
 
 This factory revision includes the executable-mode fix from
 [`tunaos-packages#960`](https://github.com/tuna-os/tunaos-packages/pull/960).
