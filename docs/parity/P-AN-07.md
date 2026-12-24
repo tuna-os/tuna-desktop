@@ -20,9 +20,6 @@
 - cargo:opening_and_closing_match_the_gnome_51_capture
 - cargo:the_app_grid_swap_matches_the_gnome_51_capture
 - cargo:search_fades_match_the_gnome_51_capture
-- cargo:search_fade::tests::search_results_and_app_display_match_the_gnome_51_capture
-- cargo:search_fade::tests::a_reversed_search_fade_continues_from_the_drawn_opacity
-- cargo:search_fade::tests::search_fades_follow_reduced_motion_animations_off_and_slow_down
 - cargo:neighbouring_cards_carry_their_windows_through_the_transition
 - cargo:a_swipe_matches_the_gnome_51_capture
 - cargo:swipe_release_projects_velocity_like_gnome
@@ -30,6 +27,10 @@
 - cargo:hover_grows_over_200_ms_out_quad
 - cargo:drags_shrink_then_snap_back_or_revert_like_gnome
 - cargo:search_fades_the_workspaces_over_250_ms
+- cargo:search_fade::tests::the_search_fades_match_the_gnome_51_capture
+- cargo:search_fade::tests::a_reversed_search_fade_starts_from_the_drawn_opacity
+- cargo:search_fade::tests::reduced_motion_keeps_the_search_fade_off_is_instant_and_slow_down_scales
+- cargo:overview::grid_search_tests::clearing_mid_fade_brings_the_still_visible_grid_back
 - cargo:dash_motion::tests::gnome_51_dash_durations
 - cargo:dash_motion::tests::items_zoom_and_fade_in_and_out_over_200_ms_ease_out_quad
 - cargo:dash_motion::tests::an_item_removed_while_zooming_in_shrinks_back_from_where_it_stands
@@ -77,17 +78,16 @@ Between the picker and the grid GNOME's card is up to 6 px taller and 10 px wide
 Tuna draws the same, for the morph and for a held swipe.
 `search_fades_match_the_gnome_51_capture` holds duration, delay, easing, the card's rectangle and its paint opacity (within one byte level): GNOME paints the workspaces with the search fade twice over, and Tuna now does too, while the thumbnails strip fades once.
 Neither test compares pixels.
-
-The GTK shell fades its share of a search over 250 ms ease-out-quad (`crates/shell-gtk/src/search_fade.rs`, on `crate::anim_clock`): the app row and provider sections fade in on a search and out on its clear (`overview.rs`), and the app grid fades out under a search and, with Show Apps on, back in on the clear.
-A query typed or cleared mid-fade continues from the drawn opacity.
-Results fading out take no click or focus and are not Enter's target, and a grid fading out takes no click or focus.
-Reduced Motion keeps the fades, animations off is instant and the slow-down factor scales them.
-`search_results_and_app_display_match_the_gnome_51_capture` holds duration, delay, easing and opacity within one byte level at every sampled time;
-G-SEARCH-FADE samples results and grid at 0/125/250 ms on the frozen proof clock, then Reduced Motion and animations off.
+The GTK shell's share of the search fade (`crates/shell-gtk/src/search_fade.rs`, `overviewControls.js` `_onSearchChanged`) fades the search results in as a search starts and out as it is cleared, and the app grid under it the other way, over 250 ms ease-out-quad on `crate::anim_clock`;
+Show Apps itself keeps its own timing.
+They are fades, so Reduced Motion keeps them, animations off lands at once and the slow-down factor scales them; a reversal starts from the drawn opacity.
+What fades out takes no pointer input, keyboard selection or Enter, the old result tiles stay until the fade ends and are then dropped, and closing the overview mid-fade restores both.
+`the_search_fades_match_the_gnome_51_capture` holds the results' opacity, both ways, and the app display's fade-out to the capture within one byte level;
+G-SEARCH-FADE traces both fades and their settle on the frozen proof clock, with Reduced Motion and animations off.
 The capture clears its search on the window picker, where the app display is not visible, so the grid's fade back in follows `overviewControls.js` `_onSearchChanged` (gnome-shell 51.0), not a measured frame.
 GNOME 51 shows a session's first search without a fade (its search controller starts opaque); Tuna fades every search in.
 
-Open differences from that capture, in the GTK shell (`crates/shell-gtk`):
+Open differences from that capture, all in the GTK shell (`crates/shell-gtk`):
 
 | What | GNOME 51.2 | Tuna |
 | --- | --- | --- |

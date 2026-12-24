@@ -147,9 +147,6 @@ pub const LAUNCH_SCALE: f64 = 3.0;
 /// fading in on the switch from the window picker, and out on the way back.
 pub const GRID_FADE_IN: Timing = Timing::new(400.0, Curve::OutQuad, Part::Fade).delayed(100.0);
 pub const GRID_FADE_OUT: Timing = Timing::new(400.0, Curve::OutQuad, Part::Fade);
-/// overviewControls.js `_onSearchChanged`: the search results and the app
-/// display fade over `SIDE_CONTROLS_ANIMATION_TIME`, ease-out-quad.
-pub const SEARCH_FADE: Timing = Timing::new(250.0, Curve::OutQuad, Part::Fade);
 /// `PAGE_SWITCH_TIME`: goToPage eases out-cubic over 300 ms from wherever
 /// the pages are drawn, even part of the way there.
 pub const PAGE_SWITCH: Timing = Timing::new(300.0, Curve::OutCubic, Part::Motion);

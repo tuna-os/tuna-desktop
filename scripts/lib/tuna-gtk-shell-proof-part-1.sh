@@ -2025,115 +2025,6 @@ sleep 1
 provider_settings_default a11y-provider-reset "after resetting every key"
 pass G-SEARCH-PROVIDER-SETTINGS "enabled, sort-order and disable-external change the overview's provider results without a restart"
 
-# GNOME's search fades (overviewControls.js `_onSearchChanged`): the
-# results fade in on a search and out on its clear, and the app grid the
-# other way, each over 250 ms ease-out-quad. The shell reads this proof's
-# animation clock, so its traced frames (TUNA_GRID_TRACE) are sampled at
-# exact delays. Reduced Motion keeps the fades; animations off is instant.
-search_fade_line() {
-    log_wait "$search_mark" "grid-anim $1" || fail G-SEARCH-FADE "$2"
-}
-# Escape until the overview is closed: a search or the grid takes the first.
-search_fade_close() {
-    xdotool key Escape
-    if ! cstate '.overview_open | not' "closed" 3; then
-        xdotool key Escape
-        cstate '.overview_open | not' "closed" || fail G-SEARCH-FADE "overview would not close"
-    fi
-}
-motion_policy Full
-xdotool key Super_L
-cstate '.overview_open and .overview_progress == 1' "overview for the search fade" ||
-    fail G-SEARCH-FADE "the overview did not open"
-sleep 1
-anim_clock 0
-cstate '.animation_clock_manual' "frozen search clock" ||
-    fail G-SEARCH-FADE "the clock file did not freeze animation time"
-search_mark="$(log_mark)"
-xdotool type --delay 40 "probe"
-search_fade_line "search-results-in start from=0.0000 to=1.0000 ms=250 motion=full clock=manual" \
-    "a search did not start fading its results in over 250 ms"
-anim_clock 125
-search_fade_line "search-results-in frame opacity=0.7500" \
-    "125 ms in, the results were not at ease-out-quad 75%"
-scrot "$ARTIFACTS/10d-search-fade-125ms.png" >/dev/null
-anim_clock 250
-search_fade_line "search-results-in settle opacity=1.0000" "the results did not settle 250 ms in"
-search_mark="$(log_mark)"
-xdotool key Escape
-search_fade_line "search-results-out start from=1.0000 to=0.0000 ms=250 motion=full clock=manual" \
-    "clearing the search did not start fading its results out"
-anim_clock 375
-search_fade_line "search-results-out frame opacity=0.2500" \
-    "125 ms out, the results were not at ease-out-quad 25%"
-anim_clock 500
-search_fade_line "search-results-out settle opacity=0.0000" "the results did not fade out in 250 ms"
-rm -f "$TUNA_ANIMATION_CLOCK"
-cstate '.animation_clock_manual | not' "real clock" ||
-    fail G-SEARCH-FADE "removing the clock file did not resume real time"
-# The app grid under a search, and back.
-search_mark="$(log_mark)"
-"$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-shell-gtk "$ARTIFACTS/a11y-search-fade.json" 20 --press "Show Apps" ||
-    fail G-SEARCH-FADE "could not press Show Apps"
-search_fade_line "grid-fade-in settle" "the grid's fade-in never settled"
-anim_clock 0
-cstate '.animation_clock_manual' "frozen search clock" ||
-    fail G-SEARCH-FADE "the clock file did not freeze animation time again"
-search_mark="$(log_mark)"
-xdotool type --delay 40 "probe"
-search_fade_line "search-grid-out start from=1.0000 to=0.0000 ms=250 motion=full clock=manual" \
-    "a search did not start fading the app grid out"
-anim_clock 125
-search_fade_line "search-grid-out frame opacity=0.2500" \
-    "125 ms out, the app grid was not at ease-out-quad 25%"
-anim_clock 250
-search_fade_line "search-grid-out settle opacity=0.0000" "the app grid did not fade out in 250 ms"
-search_mark="$(log_mark)"
-xdotool key Escape
-search_fade_line "search-grid-in start from=0.0000 to=1.0000 ms=250 motion=full clock=manual" \
-    "clearing the search did not start fading the app grid back in"
-anim_clock 375
-search_fade_line "search-grid-in frame opacity=0.7500" \
-    "125 ms in, the app grid was not at ease-out-quad 75%"
-anim_clock 500
-search_fade_line "search-grid-in settle opacity=1.0000" "the app grid did not come back in 250 ms"
-rm -f "$TUNA_ANIMATION_CLOCK"
-cstate '.animation_clock_manual | not' "real clock" ||
-    fail G-SEARCH-FADE "removing the clock file did not resume real time"
-search_fade_close
-# Reduced Motion keeps the fades; with animations off both are instant.
-for search_policy in FadesOnly Off; do
-    motion_policy "$search_policy"
-    xdotool key Super_L
-    cstate '.overview_open' "overview" || fail G-SEARCH-FADE "the overview did not reopen"
-    sleep 1
-    search_mark="$(log_mark)"
-    xdotool type --delay 40 "probe"
-    if [ "$search_policy" = Off ]; then
-        search_fade_line "search-results-in instant opacity=1.0000 motion=off" \
-            "animations off still faded the results in"
-    else
-        search_fade_line "search-results-in start from=0.0000 to=1.0000 ms=250 motion=fade-only" \
-            "Reduced Motion dropped the results' fade in"
-        search_fade_line "search-results-in settle opacity=1.0000" \
-            "Reduced Motion's fade in never settled"
-    fi
-    search_mark="$(log_mark)"
-    xdotool key Escape
-    if [ "$search_policy" = Off ]; then
-        search_fade_line "search-results-out instant opacity=0.0000 motion=off" \
-            "animations off still faded the results out"
-    else
-        search_fade_line "search-results-out start from=1.0000 to=0.0000 ms=250 motion=fade-only" \
-            "Reduced Motion dropped the results' fade out"
-        search_fade_line "search-results-out settle opacity=0.0000" \
-            "Reduced Motion's fade out never settled"
-    fi
-    search_fade_close
-done
-motion_policy Full
-pass G-SEARCH-FADE "search results fade in and out over 250 ms ease-out-quad and the app grid the other way; Reduced Motion keeps the fades, animations off is instant"
-
 xdotool key Super_L
 cstate '.overview_open' "overview" || fail G-OV-APPGRID "overview did not reopen"
 sleep 1
@@ -2649,6 +2540,79 @@ xdotool key Escape
 cstate '.overview_open | not' "drag-fade overview closed" ||
     fail G-DASH-DRAG-FADE "the overview would not close"
 pass G-DASH-DRAG-FADE "a window preview drag dims the dash to 128/255 and restores it over 125 ms ease-out-quad on the proof clock ($dash_before_px -> $dash_dim_px); Reduced Motion keeps the fade, animations off is instant"
+
+# GNOME 51 fades search in and out over 250 ms ease-out-quad, and the app
+# grid under it the other way (overviewControls.js `_onSearchChanged`,
+# #499).
+motion_policy Full
+xdotool key super+a
+cstate '.overview_open and .overview_app_grid' "app grid for search fade" ||
+    fail G-SEARCH-FADE "Super+A did not show the app grid"
+sleep 1.5
+anim_clock 0
+cstate '.animation_clock_manual' "frozen search-fade clock" ||
+    fail G-SEARCH-FADE "the clock file did not freeze animation time"
+search_fade_clock=0
+search_fade_after() {
+    search_fade_clock=$((search_fade_clock + $1))
+    anim_clock "$search_fade_clock"
+}
+# MARK, then each line the shell must have traced since.
+search_fade_traced() {
+    search_fade_mark="$1"
+    shift
+    for search_fade_line in "$@"; do
+        log_wait "$search_fade_mark" "grid-anim $search_fade_line" ||
+            { real_clock; fail G-SEARCH-FADE "no trace: $search_fade_line"; }
+    done
+}
+for search_fade_policy in Full:full FadesOnly:fade-only; do
+    motion_policy "${search_fade_policy%:*}"
+    sleep 0.3
+    search_fade_motion="ms=250 motion=${search_fade_policy#*:} clock=manual"
+    fade_mark="$(log_mark)"
+    xdotool type --delay 40 "report"
+    search_fade_traced "$fade_mark" "search-results in start from=0.0000 $search_fade_motion" \
+        "search-grid out start from=1.0000 $search_fade_motion"
+    search_fade_after 125
+    search_fade_traced "$fade_mark" "search-results frame opacity=0.7500" \
+        "search-grid frame opacity=0.2500"
+    search_fade_after 125
+    search_fade_traced "$fade_mark" "search-results settle opacity=1.0000" \
+        "search-grid settle opacity=0.0000"
+    fade_mark="$(log_mark)"
+    xdotool key Escape
+    search_fade_traced "$fade_mark" "search-results out start from=1.0000 $search_fade_motion" \
+        "search-grid in start from=0.0000 $search_fade_motion"
+    search_fade_after 125
+    search_fade_traced "$fade_mark" "search-results frame opacity=0.2500" \
+        "search-grid frame opacity=0.7500"
+    search_fade_after 125
+    search_fade_traced "$fade_mark" "search-results settle opacity=0.0000" \
+        "search-grid settle opacity=1.0000"
+done
+a11y_until "$ARTIFACTS/a11y-search-faded.json" \
+    'any(.[]; .name == "Quarterly Report.odt" and .showing) | not' 10 ||
+    { real_clock; fail G-SEARCH-FADE "a faded-out result stayed in the accessibility tree"; }
+motion_policy Off
+sleep 0.3
+fade_mark="$(log_mark)"
+xdotool type --delay 40 "report"
+search_fade_traced "$fade_mark" "search-results in instant motion=off" \
+    "search-grid out instant motion=off"
+fade_mark="$(log_mark)"
+xdotool key Escape
+search_fade_traced "$fade_mark" "search-results out instant motion=off" \
+    "search-grid in instant motion=off"
+motion_policy Full
+real_clock || fail G-SEARCH-FADE "removing the clock file did not resume real time"
+xdotool key Escape
+if ! cstate '.overview_open | not' "search-fade overview closed" 3; then
+    xdotool key Escape
+    cstate '.overview_open | not' "search-fade overview closed" ||
+        fail G-SEARCH-FADE "the overview would not close"
+fi
+pass G-SEARCH-FADE "search results fade in and out over 250 ms ease-out-quad on the proof clock, the app grid under them the other way; Reduced Motion keeps the fades, animations off is instant"
 
 # Notifications (#56). Close whatever the grid left open first (#97).
 xdotool key Escape

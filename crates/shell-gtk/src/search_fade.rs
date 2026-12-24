@@ -1,231 +1,239 @@
-//! GNOME 51's search fades (overviewControls.js `_onSearchChanged`): the
-//! search results fade in on a search and out on its clear, and the app
-//! display fades the other way, over 250 ms ease-out-quad.
+//! GNOME 51's search fade (`overviewControls.js` `_onSearchChanged`): the
+//! search results fade in as a search starts and out as it is cleared, and
+//! the app grid under them does the reverse, 250 ms ease-out-quad.
 //!
-//! Time comes from [`crate::anim_clock`] so frozen-clock proofs sample
-//! exact delays. A fade interrupted by another starts from the drawn
-//! opacity. Opacity only, so Reduced Motion keeps it; animations off
-//! lands at once and the slow-down factor scales its duration.
+//! Time comes from [`crate::anim_clock`] so frozen-clock proofs sample exact
+//! delays. These are fades, so Reduced Motion keeps them, animations off
+//! lands at once and the slow-down factor stretches them.
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::time::Duration;
 
-use gtk::glib;
-use gtk::prelude::*;
 use gtk4 as gtk;
+use gtk4::glib;
+use gtk4::prelude::*;
 
-use crate::grid_animation::{lerp, trace, Motion, SEARCH_FADE};
+use crate::dash_motion::Tween;
+use crate::grid_animation::{trace, Motion};
 
-/// One opacity fade on [`crate::anim_clock`].
-#[derive(Clone, Copy, Debug)]
-pub struct Tween {
-    pub from: f64,
-    pub to: f64,
-    pub start: Duration,
-    pub policy: Motion,
+/// `SIDE_CONTROLS_ANIMATION_TIME`.
+pub const SEARCH_FADE_MS: f64 = 250.0;
+
+/// From the opacity `drawn` now to shown or gone.
+pub fn search_tween(drawn: f64, shown: bool, start: Duration, policy: Motion) -> Tween {
+    let to = if shown { 1.0 } else { 0.0 };
+    Tween::new(
+        drawn,
+        to,
+        start,
+        SEARCH_FADE_MS,
+        policy.allows_fades(),
+        policy,
+    )
 }
 
-impl Tween {
-    /// The opacity at `now`, and whether the fade has landed.
-    pub fn at(&self, now: Duration) -> (f64, bool) {
-        let elapsed = now.saturating_sub(self.start).as_secs_f64() * 1000.0;
-        let done = elapsed >= SEARCH_FADE.end_ms(self.policy);
-        let opacity = lerp(self.from, self.to, SEARCH_FADE.at(elapsed, self.policy));
-        (opacity, done)
-    }
-}
-
-/// The running fade of one surface.
-#[derive(Default)]
-pub struct Fade {
+/// One search fade: the opacity it draws, on `anim_clock`, ticked on a
+/// widget's frames until it lands.
+pub struct SearchFade {
+    /// Its name in the `grid-anim` trace.
+    name: &'static str,
+    tween: Cell<Option<Tween>>,
+    /// The opacity drawn, exactly (GTK keeps a widget's in 1/255 steps).
+    drawn: Cell<f64>,
     tick: RefCell<Option<gtk::TickCallbackId>>,
-    /// Where the running fade ends; `None` at rest.
-    target: Cell<Option<f64>>,
+    done: RefCell<Option<Box<dyn FnOnce()>>>,
 }
 
-impl Fade {
-    /// Stop where it is drawn, without running its `done`.
-    pub fn stop(&self) {
-        self.target.set(None);
-        if let Some(tick) = self.tick.borrow_mut().take() {
-            tick.remove();
-        }
+impl SearchFade {
+    pub fn new(name: &'static str) -> Rc<Self> {
+        Rc::new(Self {
+            name,
+            tween: Cell::new(None),
+            drawn: Cell::new(0.0),
+            tick: RefCell::new(None),
+            done: RefCell::new(None),
+        })
     }
 
-    /// Whether a fade to nothing is running.
-    pub fn fading_out(&self) -> bool {
-        self.target.get() == Some(0.0)
+    /// The opacity last drawn.
+    pub fn drawn(&self) -> f64 {
+        self.drawn.get()
     }
 
-    /// Fade from `from` to `to` on `widget`'s frames, drawing each opacity
-    /// with `apply`, then run `done`.
+    /// Whether it is on its way out.
+    pub fn leaving(&self) -> bool {
+        self.tween.get().is_some_and(|tween| tween.to <= 0.0)
+    }
+
+    /// Fade from `from` to shown or gone: `apply` draws each opacity on
+    /// `tick_on`'s frames, then `done`. It replaces a running fade and drops
+    /// that one's `done`. Off screen there are no frames: it lands at once.
     pub fn start(
         self: &Rc<Self>,
-        widget: &impl IsA<gtk::Widget>,
-        name: &'static str,
-        (from, to): (f64, f64),
+        tick_on: &impl IsA<gtk::Widget>,
+        from: f64,
+        shown: bool,
         apply: impl Fn(f64) + 'static,
         done: impl FnOnce() + 'static,
     ) {
         self.stop();
-        let tween = Tween {
-            from,
-            to,
-            start: crate::anim_clock::now(),
-            policy: crate::motion::current(),
-        };
-        let motion = tween.policy.level.as_str();
-        let total = SEARCH_FADE.end_ms(tween.policy);
-        if total <= 0.0 {
-            apply(to);
+        let policy = crate::motion::current();
+        let start = crate::anim_clock::now();
+        let mut tween = search_tween(from, shown, start, policy);
+        if !tick_on.is_mapped() {
+            tween.duration_ms = 0.0;
+        }
+        let way = if shown { "in" } else { "out" };
+        if tween.duration_ms <= 0.0 {
             trace(
-                name,
-                format_args!("instant opacity={to:.4} motion={motion}"),
+                self.name,
+                format_args!("{way} instant motion={}", policy.level.as_str()),
             );
-            done();
+        } else {
+            trace(
+                self.name,
+                format_args!(
+                    "{way} start from={from:.4} ms={:.0} motion={} clock={}",
+                    tween.duration_ms,
+                    policy.level.as_str(),
+                    if crate::anim_clock::manual() {
+                        "manual"
+                    } else {
+                        "real"
+                    }
+                ),
+            );
+        }
+        self.drawn.set(from);
+        self.tween.set(Some(tween));
+        self.done.replace(Some(Box::new(done)));
+        if !self.step(&apply) {
             return;
         }
-        apply(from);
-        let clock = if crate::anim_clock::manual() {
-            "manual"
-        } else {
-            "real"
-        };
-        trace(
-            name,
-            format_args!(
-                "start from={from:.4} to={to:.4} ms={total:.0} motion={motion} clock={clock}"
-            ),
-        );
-        self.target.set(Some(to));
-        let drawn = Cell::new(from);
-        let done = RefCell::new(Some(done));
-        let weak = Rc::downgrade(self);
-        let id = widget.add_tick_callback(move |_, _| {
-            let (opacity, landed) = tween.at(crate::anim_clock::now());
-            if drawn.replace(opacity) != opacity {
-                apply(opacity);
-                if !landed {
-                    trace(name, format_args!("frame opacity={opacity:.4}"));
-                }
-            }
-            if !landed {
+        let me = Rc::downgrade(self);
+        let id = tick_on.add_tick_callback(move |_, _| {
+            let Some(me) = me.upgrade() else {
+                return glib::ControlFlow::Break;
+            };
+            // Out of the cell first: `done` runs inside the last step.
+            let id = me.tick.borrow_mut().take();
+            if me.step(&apply) {
+                me.tick.replace(id);
                 return glib::ControlFlow::Continue;
             }
-            trace(name, format_args!("settle opacity={opacity:.4}"));
-            if let Some(fade) = weak.upgrade() {
-                fade.target.set(None);
-                // Returning Break removes the callback; forget its id.
-                if let Some(id) = fade.tick.borrow_mut().take() {
-                    std::mem::forget(id);
-                }
-            }
-            if let Some(done) = done.borrow_mut().take() {
-                done();
+            // Returning Break removes the callback.
+            if let Some(id) = id {
+                std::mem::forget(id);
             }
             glib::ControlFlow::Break
         });
-        *self.tick.borrow_mut() = Some(id);
+        self.tick.replace(Some(id));
+    }
+
+    /// Stop where it is, without its `done`.
+    pub fn stop(&self) {
+        if let Some(tick) = self.tick.borrow_mut().take() {
+            tick.remove();
+        }
+        self.tween.set(None);
+        self.done.replace(None);
+    }
+
+    /// One frame: false once it has landed.
+    fn step(&self, apply: &impl Fn(f64)) -> bool {
+        let Some(tween) = self.tween.get() else {
+            return false;
+        };
+        let (opacity, landed) = tween.at(crate::anim_clock::now());
+        let changed = self.drawn.replace(opacity) != opacity;
+        apply(opacity);
+        if changed && tween.duration_ms > 0.0 {
+            trace(self.name, format_args!("frame opacity={opacity:.4}"));
+        }
+        if !landed {
+            return true;
+        }
+        self.tween.set(None);
+        if tween.duration_ms > 0.0 {
+            trace(self.name, format_args!("settle opacity={opacity:.4}"));
+        }
+        let done = self.done.borrow_mut().take();
+        if let Some(done) = done {
+            done();
+        }
+        false
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use tuna_shell_control::gsettings::derive_motion;
 
-    fn ms(ms: u64) -> Duration {
-        Duration::from_millis(ms)
+    const CAPTURE: &str =
+        include_str!("../../../tests/gnome-reference/overview-transitions-reference.json");
+
+    fn ms(ms: f64) -> Duration {
+        Duration::from_secs_f64(ms / 1000.0)
     }
 
-    fn tween(from: f64, to: f64, policy: Motion) -> Tween {
-        Tween {
-            from,
-            to,
-            start: ms(1000),
-            policy,
-        }
+    fn byte(tween: &Tween, at: f64) -> f64 {
+        (tween.at(ms(at)).0 * 255.0).floor()
     }
 
-    #[test]
-    fn search_results_and_app_display_match_the_gnome_51_capture() {
-        let reference: serde_json::Value = serde_json::from_str(include_str!(
-            "../../../tests/gnome-reference/overview-transitions-reference.json"
-        ))
-        .unwrap();
-        let full = Motion::from_gnome(true, false, 1.0);
-        for (direction, actor, target, from, to) in [
-            (
-                "search-show",
-                "search_results",
-                "Gjs_ui_searchController_SearchController",
-                0.0,
-                1.0,
-            ),
-            (
-                "search-clear",
-                "search_results",
-                "Gjs_ui_searchController_SearchController",
-                1.0,
-                0.0,
-            ),
-            (
-                "search-show",
-                "app_display",
-                "Gjs_ui_appDisplay_AppDisplay",
-                1.0,
-                0.0,
-            ),
-        ] {
-            let gnome = reference["directions"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .find(|d| d["name"] == direction)
-                .unwrap();
-            let transition = gnome["transitions"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .find(|t| t["target"] == target)
-                .unwrap();
-            assert_eq!(transition["mode"], "EASE_OUT_QUAD");
-            assert_eq!(
-                transition["duration_ms"].as_f64(),
-                Some(SEARCH_FADE.duration_ms)
+    fn follows(direction: &str, actor: &str, from: f64, shown: bool) {
+        let capture: serde_json::Value = serde_json::from_str(CAPTURE).unwrap();
+        let gnome = capture["directions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|d| d["name"] == direction)
+            .unwrap_or_else(|| panic!("no {direction} in the capture"));
+        let tween = search_tween(from, shown, Duration::ZERO, Motion::default());
+        let times = gnome["t_ms"].as_array().unwrap();
+        for (i, t) in times.iter().enumerate() {
+            let t = t.as_f64().unwrap();
+            let theirs = gnome[actor]["opacity"][i].as_f64().unwrap();
+            let ours = byte(&tween, t);
+            assert!(
+                (ours - theirs).abs() <= 1.0,
+                "{direction} {actor} {t} ms: {ours}, GNOME {theirs}"
             );
-            assert_eq!(transition["delay_ms"].as_f64(), Some(SEARCH_FADE.delay_ms));
-            let times = gnome["t_ms"].as_array().unwrap();
-            assert!(times.len() > 4);
-            for (i, t) in times.iter().enumerate() {
-                let drawn = tween(from, to, full).at(ms(1000 + t.as_u64().unwrap())).0 * 255.0;
-                let want = gnome[actor]["opacity"][i].as_f64().unwrap();
-                assert!(
-                    (drawn - want).abs() <= 1.0,
-                    "{direction} {actor} at {t} ms: {drawn} != {want}"
-                );
-            }
         }
     }
 
     #[test]
-    fn a_reversed_search_fade_continues_from_the_drawn_opacity() {
-        let full = Motion::from_gnome(true, false, 1.0);
-        let (drawn, done) = tween(0.0, 1.0, full).at(ms(1125));
-        assert_eq!((drawn, done), (0.75, false));
-        let back = tween(drawn, 0.0, full);
-        assert_eq!(back.at(ms(1000)), (0.75, false));
-        assert_eq!(back.at(ms(1125)), (0.1875, false));
-        assert_eq!(back.at(ms(1250)), (0.0, true));
+    fn the_search_fades_match_the_gnome_51_capture() {
+        follows("search-show", "search_results", 0.0, true);
+        follows("search-clear", "search_results", 1.0, false);
+        follows("search-show", "app_display", 1.0, false);
     }
 
     #[test]
-    fn search_fades_follow_reduced_motion_animations_off_and_slow_down() {
-        let reduced = Motion::from_gnome(true, true, 1.0);
-        assert_eq!(tween(0.0, 1.0, reduced).at(ms(1125)), (0.75, false));
-        let off = Motion::from_gnome(false, false, 1.0);
-        assert_eq!(tween(0.0, 1.0, off).at(ms(1000)), (1.0, true));
-        let slow = Motion::from_gnome(true, false, 2.0);
-        assert_eq!(tween(0.0, 1.0, slow).at(ms(1250)), (0.75, false));
-        assert_eq!(tween(0.0, 1.0, slow).at(ms(1500)), (1.0, true));
+    fn a_reversed_search_fade_starts_from_the_drawn_opacity() {
+        let policy = Motion::default();
+        let out = search_tween(1.0, false, Duration::ZERO, policy);
+        let drawn = out.at(ms(125.0)).0;
+        assert!((drawn - 0.25).abs() < 1e-9, "{drawn}");
+        let back = search_tween(drawn, true, ms(125.0), policy);
+        assert_eq!(back.at(ms(125.0)), (drawn, false));
+        assert!((back.at(ms(250.0)).0 - 0.8125).abs() < 1e-9);
+        assert_eq!(back.at(ms(375.0)), (1.0, true));
+    }
+
+    #[test]
+    fn reduced_motion_keeps_the_search_fade_off_is_instant_and_slow_down_scales() {
+        let reduced = derive_motion(Some(true), Some("reduce"), None);
+        let fade = search_tween(0.0, true, Duration::ZERO, reduced);
+        assert_eq!(fade.duration_ms, SEARCH_FADE_MS);
+        assert!(!fade.at(ms(125.0)).1);
+
+        let off = derive_motion(Some(false), None, None);
+        let fade = search_tween(1.0, false, Duration::ZERO, off);
+        assert_eq!(fade.at(Duration::ZERO), (0.0, true));
+
+        let slow = derive_motion(Some(true), None, Some("3"));
+        let fade = search_tween(0.0, true, Duration::ZERO, slow);
+        assert_eq!(fade.duration_ms, 3.0 * SEARCH_FADE_MS);
     }
 }
