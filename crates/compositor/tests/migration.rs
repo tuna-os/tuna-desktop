@@ -676,6 +676,28 @@ fn scaled_output_keeps_a_rehomed_window_below_the_panel() {
     assert_eq!(f.manager.geometry(f.id_a).unwrap(), alpha);
 }
 
+/// Run 51628235206, `01292-guest-desktop-state.json`: an 800x720 window
+/// at (240, 56) on a 1280x800 output scaled to 1024x640 was centred at
+/// (112, -28), its header bar above the output.
+#[test]
+fn scaled_output_keeps_the_title_bar_of_a_window_too_tall_for_it() {
+    let mut f = two_windows_dual();
+    assert!(f.manager.resize_window(f.id_a, 800, 720));
+    let geo = f.manager.geometry(f.id_a).unwrap();
+    assert!(f
+        .manager
+        .move_window(f.id_a, 240 - geo.loc.x, 56 - geo.loc.y));
+    assert!(f.manager.move_window(f.id_b, 1280, 0));
+    let before = f.comp.state.output_slices();
+    f.comp.state.add_output("left", None, 1024, 640);
+    f.comp.state.set_output_location("right", (1024, 0));
+    f.manager
+        .relocate_for_monitors_changed(&f.comp.state, &before);
+    let alpha = f.manager.geometry(f.id_a).unwrap();
+    assert_eq!((alpha.loc.x, alpha.loc.y), (112, 32));
+    assert_eq!((alpha.size.w, alpha.size.h), (800, 720));
+}
+
 /// A window larger than the output it lands on keeps its centre's
 /// relative place (the second branch of `move_rect_between_rects`).
 #[test]

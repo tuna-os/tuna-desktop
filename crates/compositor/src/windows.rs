@@ -14412,7 +14412,18 @@ impl WindowManager {
             if new_rect == old_rect {
                 return None;
             }
-            let (moved, constrained) = move_between_outputs(shown, free, *old_rect, *new_rect);
+            let (moved, mut constrained) = move_between_outputs(shown, free, *old_rect, *new_rect);
+            if new_name == old_name {
+                // The output stayed and changed its scale or mode.
+                if let Some((x, y, _, _)) = crate::output_constraints::keep_visible_on_same_output(
+                    rect_tuple(shown),
+                    floating_workarea((old_rect.loc.x, old_rect.loc.y), old_rect.size),
+                    rect_tuple(constrained),
+                    floating_workarea((new_rect.loc.x, new_rect.loc.y), new_rect.size),
+                ) {
+                    constrained.loc = (x, y).into();
+                }
+            }
             Some((new_name, moved, constrained))
         };
         let mut moved = 0;

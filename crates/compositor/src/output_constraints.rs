@@ -19,18 +19,11 @@ fn contains(area: Rect, window: Rect) -> bool {
 
 /// Mutter 51's `constrain_fully_onscreen` for a window an output change
 /// moved from `before` to `moved`: one wholly inside the old workarea `old`
-/// that fits the new workarea `new` ends wholly inside `new`. One too tall to
-/// fit keeps its title bar: its top never ends above `new`
-/// (`constrain_titlebar_visible`). `None` when it was not wholly visible or
-/// nothing has to move. Never resizes a client.
+/// that fits the new workarea `new` ends wholly inside `new`. `None` when it
+/// was not wholly visible, does not fit, or already sits inside. Never
+/// resizes a client.
 pub(crate) fn keep_fully_visible(before: Rect, old: Rect, moved: Rect, new: Rect) -> Option<Rect> {
-    if !contains(old, before) {
-        return None;
-    }
-    if moved.3 > new.3 && moved.1 < new.1 {
-        return Some((moved.0, new.1, moved.2, moved.3));
-    }
-    if moved.2 > new.2 || moved.3 > new.3 {
+    if !contains(old, before) || moved.2 > new.2 || moved.3 > new.3 {
         return None;
     }
     let max_x = i64::from(new.0) + i64::from(new.2) - i64::from(moved.2);
@@ -49,13 +42,28 @@ pub(crate) fn keep_fully_visible(before: Rect, old: Rect, moved: Rect, new: Rect
     (result != moved).then_some(result)
 }
 
+/// [`keep_fully_visible`] for an output that stayed and changed its scale or
+/// mode: a window too tall to fit also keeps its title bar, its top never
+/// ending above `new` (`constrain_titlebar_visible`).
+pub(crate) fn keep_visible_on_same_output(
+    before: Rect,
+    old: Rect,
+    moved: Rect,
+    new: Rect,
+) -> Option<Rect> {
+    if contains(old, before) && moved.3 > new.3 && moved.1 < new.1 {
+        return Some((moved.0, new.1, moved.2, moved.3));
+    }
+    keep_fully_visible(before, old, moved, new)
+}
+
 /// Move only when the old rectangle was wholly visible on the same named
 /// output. Never resize a client, migrate a removed output, or undo a user move.
 pub(crate) fn reposition(window: Rect, old: Rect, new: Rect) -> Option<Rect> {
     if old == new {
         return None;
     }
-    keep_fully_visible(window, old, window, new)
+    keep_visible_on_same_output(window, old, window, new)
 }
 
 /// Output identity is stable across scale changes; output removal has its own
@@ -140,7 +148,7 @@ mod tests {
     #[test]
     fn a_window_taller_than_the_new_workarea_keeps_its_title_bar_on_screen() {
         assert_eq!(
-            keep_fully_visible(
+            keep_visible_on_same_output(
                 (240, 56, 800, 720),
                 (0, 32, 1280, 768),
                 (112, -28, 800, 720),
