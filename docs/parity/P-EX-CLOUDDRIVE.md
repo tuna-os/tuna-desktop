@@ -21,6 +21,7 @@
 - proof:G-CLOUDDRIVE-SCHEDULE
 - proof:G-QS-CLOUD-DRIVES
 - proof:G-QS-CLOUD-DRIVES-ABSENT
+- proof:G-CLOUD-DRIVES-NOTIFY
 - cargo:a_listed_item_is_an_online_only_placeholder_until_it_is_opened
 - cargo:a_pinned_item_is_readable_offline_and_follows_the_remote
 - cargo:free_up_space_drops_only_synced_content
@@ -134,6 +135,12 @@
 - cargo:cloud_drives_click_sends_the_opposite
 - cargo:cloud_drives_ignore_a_root_that_is_not_absolute
 - cargo:cloud_drives_open_an_escaped_file_uri
+- cargo:cloud_drives_conflict_must_lie_below_one_listed_root
+- cargo:cloud_drives_conflicts_share_one_notification_with_a_count
+- cargo:cloud_drives_conflict_names_stay_plain_text_without_paths
+- cargo:cloud_drives_show_both_versions_by_escaped_uri
+- cargo:cloud_drives_error_is_told_once_until_up_to_date
+- cargo:cloud_drives_error_needs_the_tile_and_ends_with_the_service
 
 **Evidence:**
 
@@ -142,6 +149,6 @@ The WebDAV engine has not been tested against a real Nextcloud.
 The service can sync its drives by itself on a timer, which backs off after failures and respects the pause; nothing starts the service yet, and there is no file watch.
 The contract can give a file's web address, and a Files menu plugin (`share/nautilus-python/extensions/tuna-clouddrive.py`) uses it for Open in Browser and Copy Link on cloud items ([#1979](https://github.com/tuna-os/tuna-desktop/issues/1979)). The plugin's functions are tested against the service; it is not installed yet and has not been tested inside a running Nautilus.
 Items without bytes, such as native Google Docs, are web-only: the core never downloads them as an empty file. Opening them in the browser by default still needs placeholders on disk.
-The contract also gives the overall status and can pause syncing. The shell's Cloud Drives tile (`crates/shell-gtk/src/cloud_drives.rs`, [#1978](https://github.com/tuna-os/tuna-desktop/issues/1978)) shows it, pauses and resumes, and opens a drive's folder. It is proved in the nested shell against a stand-in for the service (`scripts/tuna-gtk-shell-proof --cloud-drives-only`), and stays hidden for users, because no service is installed yet.
-Nothing is installed or user-visible yet: no GOA accounts, OneDrive or Google Drive engine, FUSE placeholders, emblems, conflict notifications or Flatpak portal journey.
+The contract also gives the overall status and can pause syncing. The shell's Cloud Drives tile (`crates/shell-gtk/src/cloud_drives.rs`, [#1978](https://github.com/tuna-os/tuna-desktop/issues/1978)) shows it, pauses and resumes, and opens a drive's folder. The shell also shows a notification for conflicts, whose Show Conflict selects both versions in the file manager, and one when syncing fails. All of it is proved in the nested shell against a stand-in for the service (`scripts/tuna-gtk-shell-proof --cloud-drives-only`), and users see none of it yet, because no service is installed yet.
+Nothing is installed or user-visible yet: no GOA accounts, OneDrive or Google Drive engine, FUSE placeholders, emblems, Sign in again or Flatpak portal journey.
 Contract, data-safety rules and open questions: [ADR 0020](../adr/0020-cloud-drive-service.md).

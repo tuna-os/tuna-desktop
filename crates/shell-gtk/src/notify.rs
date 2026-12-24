@@ -635,6 +635,8 @@ pub struct NotifyUi {
     /// What the list last showed; `None` until the first refresh.
     shown: RefCell<Option<Shown>>,
     local_actions: RefCell<ActionDispatch>,
+    /// Listed notifications whose banner the user closed.
+    closed: RefCell<HashSet<u64>>,
     /// The next banner expiry (a one-shot timeout).
     deadline: RefCell<Option<glib::SourceId>>,
     /// The next try at the bus while it is not ours.
@@ -1188,6 +1190,7 @@ impl NotifyUi {
             history_stale: Cell::new(false),
             shown: RefCell::new(None),
             local_actions: RefCell::new(ActionDispatch::default()),
+            closed: RefCell::default(),
             deadline: RefCell::new(None),
             bus_retry: RefCell::new(None),
             user_watch: Cell::new(UserWatch::Off),
@@ -1335,6 +1338,7 @@ impl NotifyUi {
             center.set_source(id, icon, "");
             id
         };
+        self.closed.borrow_mut().remove(&id);
         // Arms the new banner's expiry, as for any other arrival.
         self.update();
         Some(id)
@@ -1369,6 +1373,19 @@ impl NotifyUi {
         // Arms the new banner's expiry, as for any other arrival.
         self.update();
         Some(id)
+    }
+
+    /// Whether a notification is still the user's to see: listed, its
+    /// banner not closed by the user and none of its actions used. One
+    /// that timed out, or that Do Not Disturb kept quiet, still is.
+    pub fn is_live(&self, id: u64) -> bool {
+        !self.closed.borrow().contains(&id)
+            && self.center.lock().is_ok_and(|center| {
+                center
+                    .history()
+                    .iter()
+                    .any(|n| n.id == id && n.pending_actions().len() == n.actions().len())
+            })
     }
 
     /// Change a notification's text in place, as `notification.set()`
@@ -2047,6 +2064,9 @@ impl NotifyUi {
         // remove/prune entries independently of this UI; stale widgets may
         // still exist, but their local callbacks must no longer own state.
         self.local_actions.borrow_mut().retain_history(&center);
+        self.closed
+            .borrow_mut()
+            .retain(|id| center.history().iter().any(|n| n.id == *id));
         let groups = history_groups(&center);
         let expanded = self.live_expanded(&groups);
         self.cards_expanded
@@ -2347,6 +2367,7 @@ impl NotifyUi {
             let (me, id) = (self.clone(), n.id);
             close.connect_clicked(move |_| {
                 let _ = me.bus.borrow().dismiss_banner(id as u32, REASON_DISMISSED);
+                me.closed.borrow_mut().insert(id);
                 me.retire_local_actions(id);
                 me.refresh();
             });
@@ -2363,6 +2384,7 @@ impl NotifyUi {
                     bus.invoke_action(id as u32, "default").ok()
                 } else {
                     let _ = bus.dismiss_banner(id as u32, REASON_DISMISSED);
+                    me.closed.borrow_mut().insert(id);
                     None
                 };
                 drop(bus);
@@ -4833,6 +4855,7 @@ mod gtk_action_lifecycle_tests {
             1,
             "Take wins exactly once, stale sibling stays inert"
         );
+        assert!(!ui.is_live(id), "acted on");
         assert_eq!(center.lock().unwrap().history().len(), 1);
         ui.clear.emit_clicked();
         assert!(center.lock().unwrap().history().is_empty());
@@ -4890,6 +4913,13 @@ mod gtk_action_lifecycle_tests {
                 "clear" => ui.clear.emit_clicked(),
                 _ => unreachable!(),
             }
+            // Timed out or updated it is still the user's to see; closed,
+            // or gone from the list, it is not.
+            assert_eq!(
+                ui.is_live(id),
+                matches!(terminal, "timeout" | "replacement"),
+                "live after {terminal}"
+            );
             assert!(
                 ui.local_actions.borrow().handlers.is_empty(),
                 "unused callbacks after {terminal}"
