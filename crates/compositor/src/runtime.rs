@@ -5408,8 +5408,9 @@ impl Runtime {
             return None;
         }
         let now = self.animation_clock.now();
+        let nominal = crate::screenshot_flash::FLASH_MS as f64;
         let duration =
-            Duration::from_secs_f64(self.input_settings.motion.adjust_ms(500.0) / 1000.0);
+            Duration::from_secs_f64(self.input_settings.motion.adjust_ms(nominal) / 1000.0);
         self.screenshot_flashes.trigger(area, now, duration);
         now.checked_add(duration)
     }

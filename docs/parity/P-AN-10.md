@@ -11,6 +11,9 @@
 - cargo:screenshot_flash::tests::white_then_quarter_opacity_at_half_time_and_absent_at_end
 - cargo:screenshot_flash::tests::concurrent_feedback_is_bounded_and_lock_clear_is_immediate
 - cargo:screenshot_flash::tests::disabled_motion_and_invalid_areas_create_no_feedback
+- cargo:screenshot_flash::tests::the_flash_matches_the_gnome_51_capture
+- cargo:wallpaper::tests::the_crossfade_matches_the_gnome_51_capture
+- cargo:transitions::tests::hot_corner_ripples_match_the_gnome_51_capture
 - proof:G-SCREENSHOT-FLASH-CLOCK
 - proof:G-SCREENSHOT-FLASH-AREA
 - proof:G-SCREENSHOT-FLASH-POLICY
@@ -120,4 +123,5 @@ pointer and touch input lights the manual lightbox off and still reaches the loc
 Tuna starts in the overview like GNOME (snapped open when `--startup-overview` starts the session), and only a session started that way (`tuna-session`'s `--startup-overview`) plays overviewControls.js:798-860 `runStartupAnimation` (controls fade in over 500 ms, search falls, dash rises after 500 ms, ease-out-quad; timeline in `crates/shell-gtk/src/startup_animation.rs`, played by `crates/shell-gtk/src/overview.rs` on the search and dash layer surfaces' margins and content opacity; a Dash to Dock dock only fades) on top of the compositor's black cover fade;
 `scripts/tuna-startup-animation-proof` (`scripts/lib/startup_anim_proof.py`) proves it nested on the frozen clock with layer geometry and `scrot` pixels at 0/250/500/750/1000 ms (`G-STARTUP-ANIM-CLOCK`), checks that closing/reopening and desktop-first sessions never play it (`G-STARTUP-ANIM-ONESHOT`), and checks Reduced Motion, animations off, slow-down factor 2 and Dash to Dock (`G-STARTUP-ANIM-POLICY`, [#1452](https://github.com/tuna-os/tuna-desktop/issues/1452));
 the uiGroup 0.75 scale is still not drawn;
-paired GNOME frames for every transition are missing ([#1455](https://github.com/tuna-os/tuna-desktop/issues/1455)): the GNOME 51 capture of the screenshot flash, wallpaper crossfade and hot-corner ripples is scripted (`scripts/tuna-gnome-reference --desktop-motion`, recorded by `.github/workflows/gnome-motion-reference.yml`), but no reference is committed yet, and the lock curtain, startup and monitor-change captures are not scripted
+the screenshot flash, wallpaper crossfade and hot-corner ripples are paired with GNOME 51 on timing and values, not on pixels: `tests/gnome-reference/desktop-motion-reference.json` (`scripts/tuna-gnome-reference --desktop-motion`, recorded by `.github/workflows/gnome-motion-reference.yml`) has GNOME's durations, delays, opacities and ring scales at fixed times, and the three `*_the_gnome_51_capture` unit tests require the same durations and delays, opacity within one step of 255 (two for the rings, whose start opacity GNOME also rounds down) and scale within 0.00001;
+paired GNOME frames for every transition are still missing ([#1455](https://github.com/tuna-os/tuna-desktop/issues/1455)), and the lock curtain, startup and monitor-change captures are not scripted

@@ -4474,6 +4474,43 @@ mod tests {
         assert_eq!(shown.len(), 2);
     }
 
+    /// GNOME 51's own background swap, sampled by
+    /// `tests/gnome-reference/desktop-motion.js`.
+    #[test]
+    fn the_crossfade_matches_the_gnome_51_capture() {
+        use std::time::Duration;
+        let reference: serde_json::Value = serde_json::from_str(include_str!(
+            "../../../tests/gnome-reference/desktop-motion-reference.json"
+        ))
+        .unwrap();
+        let family = &reference["families"]["wallpaper"];
+        let transitions = family["transitions"].as_array().unwrap();
+        assert_eq!(transitions.len(), 1);
+        assert_eq!(transitions[0]["actor"], "outgoing");
+        assert_eq!(transitions[0]["property"], "opacity");
+        assert_eq!(transitions[0]["delay_ms"], 0);
+        assert_eq!(transitions[0]["duration_ms"], tuna_wallpaper::CROSSFADE_MS);
+
+        let start = Duration::from_secs(5);
+        let size = Size::from((1280, 800));
+        let mut shown = Vec::new();
+        present(&mut shown, size, "a", "a", Some(1), start, false);
+        assert!(present(&mut shown, size, "b", "b", Some(2), start, false));
+        let samples = family["samples"].as_array().unwrap();
+        assert_eq!(samples.len(), 5);
+        for sample in samples {
+            let t = sample["t_ms"].as_u64().unwrap();
+            let ours = fading_at(&mut shown[0], start + Duration::from_millis(t), 1.0)
+                .map_or(0.0, |(_, alpha)| f64::from(alpha));
+            let gnome = sample["outgoing"]["opacity"].as_f64().unwrap() / 255.0;
+            // GNOME cuts an opacity to a whole step of 255.
+            assert!(
+                (ours - gnome).abs() <= 1.0 / 255.0,
+                "at {t} ms: {ours}, GNOME {gnome}"
+            );
+        }
+    }
+
     /// A picture that is missing, unreadable (EACCES) or undecodable
     /// shows the background color and shading GNOME's settings give,
     /// never a panic, a blank or a stale picture (Mutter draws

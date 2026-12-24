@@ -1275,6 +1275,65 @@ mod tests {
         }
     }
 
+    /// GNOME 51's own hot-corner ripples, sampled by
+    /// `tests/gnome-reference/desktop-motion.js`, against the rings
+    /// `overlay` draws on the effects' own timeline.
+    #[test]
+    fn hot_corner_ripples_match_the_gnome_51_capture() {
+        let reference: serde_json::Value = serde_json::from_str(include_str!(
+            "../../../tests/gnome-reference/desktop-motion-reference.json"
+        ))
+        .unwrap();
+        let family = &reference["families"]["ripples"];
+        let transitions = family["transitions"].as_array().unwrap();
+        let samples = family["samples"].as_array().unwrap();
+        assert_eq!(transitions.len(), 3 * RIPPLES.len());
+        assert_eq!(samples.len(), 11);
+        for (ring, (delay, duration, _, _, final_scale)) in RIPPLES.into_iter().enumerate() {
+            let actor = format!("ring{}", ring + 1);
+            let own: Vec<_> = transitions.iter().filter(|t| t["actor"] == actor).collect();
+            assert_eq!(own.len(), 3, "{actor}: opacity, scale-x and scale-y");
+            for transition in own {
+                assert_eq!(transition["delay_ms"].as_f64(), Some(delay), "{actor}");
+                assert_eq!(
+                    transition["duration_ms"].as_f64(),
+                    Some(duration),
+                    "{actor}"
+                );
+            }
+
+            let start = Duration::from_secs(5);
+            let mut fx = Transitions::new(start);
+            fx.advance(start, false, false, true);
+            fx.ripple((0, 0).into(), false);
+            for sample in samples {
+                let t = sample["t_ms"].as_u64().unwrap();
+                fx.advance(at(start, t), false, false, true);
+                // A finished ring is not drawn; GNOME leaves its actor at
+                // the final scale, invisible.
+                let (scale, opacity) = fx
+                    .ripples
+                    .and_then(|(_, _, since)| ripple_ring(ring, fx.elapsed(since)))
+                    .unwrap_or((final_scale, 0.0));
+                let gnome = sample[&actor]["opacity"].as_f64().unwrap() / 255.0;
+                // GNOME cuts an opacity to a whole step of 255 twice: the
+                // ring's start value, then each value eased from it.
+                assert!(
+                    (opacity - gnome).abs() <= 2.0 / 255.0,
+                    "{actor} opacity at {t} ms: {opacity}, GNOME {gnome}"
+                );
+                for axis in 0..2 {
+                    let gnome = sample[&actor]["scale"][axis].as_f64().unwrap();
+                    // The reference keeps five decimals.
+                    assert!(
+                        (scale - gnome).abs() <= 1e-5,
+                        "{actor} scale at {t} ms: {scale}, GNOME {gnome}"
+                    );
+                }
+            }
+        }
+    }
+
     #[test]
     fn ripples_start_at_the_pressed_monitors_corner() {
         let outputs = [

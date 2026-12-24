@@ -5,6 +5,10 @@ use std::time::Duration;
 
 pub const MAX_FLASHES: usize = 32;
 
+/// How long GNOME 51's Flashspot fades (`screenshot.js`), before the motion
+/// policy adjusts it.
+pub const FLASH_MS: u64 = 500;
+
 struct Entry {
     area: [i32; 4],
     started: Duration,
@@ -76,6 +80,43 @@ mod tests {
         assert!(flash.samples(Duration::from_millis(500)).is_empty());
         flash.expire(Duration::from_millis(500));
         assert!(flash.entries.is_empty());
+    }
+
+    /// GNOME 51's own flashes of the screen and of an area, sampled by
+    /// `tests/gnome-reference/desktop-motion.js`.
+    #[test]
+    fn the_flash_matches_the_gnome_51_capture() {
+        let reference: serde_json::Value = serde_json::from_str(include_str!(
+            "../../../tests/gnome-reference/desktop-motion-reference.json"
+        ))
+        .unwrap();
+        for name in ["flash-screen", "flash-area"] {
+            let family = &reference["families"][name];
+            let transitions = family["transitions"].as_array().unwrap();
+            assert_eq!(transitions.len(), 1, "{name}");
+            assert_eq!(transitions[0]["property"], "opacity", "{name}");
+            assert_eq!(transitions[0]["delay_ms"], 0, "{name}");
+            assert_eq!(transitions[0]["duration_ms"], FLASH_MS, "{name}");
+
+            let area: [i32; 4] = serde_json::from_value(family["area"].clone()).unwrap();
+            let mut flash = Flashes::default();
+            flash.trigger(area, Duration::ZERO, Duration::from_millis(FLASH_MS));
+            let samples = family["samples"].as_array().unwrap();
+            assert_eq!(samples.len(), 5, "{name}");
+            for sample in samples {
+                let t = sample["t_ms"].as_u64().unwrap();
+                let ours = flash
+                    .samples(Duration::from_millis(t))
+                    .first()
+                    .map_or(0.0, |(_, opacity)| f64::from(*opacity));
+                let gnome = sample["flash"]["opacity"].as_f64().unwrap() / 255.0;
+                // GNOME cuts an opacity to a whole step of 255.
+                assert!(
+                    (ours - gnome).abs() <= 1.0 / 255.0,
+                    "{name} at {t} ms: {ours}, GNOME {gnome}"
+                );
+            }
+        }
     }
 
     #[test]
