@@ -360,10 +360,10 @@ The engine says which items are like that; the core knows no provider's types.
 - The store does not hold the kind: the next listing tells it again.
 
 **Files menu (#1979).** `share/nautilus-python/extensions/tuna-clouddrive.py`, a
-nautilus-python plugin, adds Open in Browser and Copy Link to Files. Both use
-`GetWebUrl`, so neither creates a sharing link.
+nautilus-python plugin, adds Open in Browser, Copy Link and Version History to
+Files. The first two use `GetWebUrl`, so neither creates a sharing link.
 
-- Both show for exactly one local file strictly below a root from `ListFolders`,
+- All three show for exactly one local file strictly below a root from `ListFolders`,
   compared by whole path components. Several items, a folder, an address that
   is not `file:` and a path that is not UTF-8 have none.
 - Building the menu makes no call, as it would hold up Files. The plugin watches
@@ -373,16 +373,26 @@ nautilus-python plugin, adds Open in Browser and Copy Link to Files. Both use
 - A click asks for the address without blocking, for at most 30 seconds. Only an
   `https` address is used. Open in Browser gives it to the default handler, and
   Copy Link puts it on the clipboard as text.
-- A failure is one notification with a fixed text, chosen by the name of the
-  D-Bus error. The address and the error's own text are never shown or logged.
+- Version History calls `ListVersions` without blocking and shows a small GTK 4
+  dialog: the versions in the order returned, each with its local date and time,
+  its size and a Restore button, or a note that there are none. Restore asks
+  first, with Cancel as the default, and only then calls `RestoreVersion`, with
+  no timeout, as it may download the file. The Restore buttons are disabled
+  meanwhile. The outcome is told in the dialog, or in a notification if it has
+  been closed. As a restore can fail after the server has done it, the texts for
+  such failures do not say that nothing was restored.
+- A failure of the first two, or to list or show the versions, is one
+  notification with a fixed text, chosen by the name of the D-Bus error. An address, a version id and the error's own text are never shown
+  or logged.
 - No package installs the plugin yet, although the packages ship the service: a
   later slice installs it.
 - Limits: a placeholder is not a file on disk, so until that slice lands, Files
   can offer the items only for files with local content. GVFS locations are not
   covered. The roots have symlinks resolved, so a folder opened through one, such
   as `/home` where it links to `/var/home`, gets no items. The folders are read
-  once each time the service appears. The plugin has not been tested inside a
-  running Nautilus.
+  once each time the service appears. The dialog does not list the versions
+  again after a restore, and is not tied to the Files window. The plugin and its
+  dialog have not been tested inside a running Nautilus.
 
 **Version history (#1979).** `ListVersions` lists the earlier versions of a file,
 and `RestoreVersion` restores one.
@@ -469,10 +479,9 @@ Later slices of #1979:
 
 1. Opening a web-only item in the browser by default. This needs placeholders on
    disk: so far the core only refuses to download it.
-2. Version history: an entry in the Files menu to list and restore versions.
-3. Share: people, link scope, and view or edit access. This changes who can
+2. Share: people, link scope, and view or edit access. This changes who can
    see a file, so it needs its own design and security review.
-4. Send to a cloud folder from the share portal.
+3. Send to a cloud folder from the share portal.
 
 **Overall status and pause (#1978).**
 
@@ -587,11 +596,33 @@ later slice:
    the pause. A pause by the user, or for a reason the shell does not know, is
    only "Paused". Limit: the tile is proved in the nested shell only against a
    stub service.
-4. Remote search and Recent, once a real engine and GOA accounts exist. Search
-   is served as `org.gnome.Shell.SearchProvider2`, which the shell already
-   queries asynchronously with a deadline (`crates/shell-gtk/src/providers.rs`),
-   so it cannot hold up local results. No remote request is made for an account
-   whose Files switch is off in GOA.
+4. Search: done in the service for Nextcloud, not installed. **Next are Recent and
+   installing the provider** (its `.ini` and desktop file).
+   - The service serves `org.gnome.Shell.SearchProvider2` on its own name, at
+     `/org/tuna/CloudDrive/SearchProvider`. The shell already queries providers
+     asynchronously with a 5 second deadline (`crates/shell-gtk/src/providers.rs`),
+     so it cannot hold up local results.
+   - `Engine::search` is read-only. An engine without it says "not supported". The
+     WebDAV engine sends Nextcloud's `SEARCH` for files whose name contains every
+     word typed, in any order, below the drive's own root, and drops any result
+     outside it. The words are literal. Other WebDAV servers are not searched.
+   - Only the drives that are open are searched, so no request is made for an
+     account whose Files switch is off in GOA. A search that is waiting, or asking
+     for the user id, when the switch is turned off sends nothing further; a
+     request already sent cannot be taken back. A query below 3 characters is not
+     sent. A pause stops syncing only, not a search.
+   - The drives are searched at the same time, for 3 seconds at most. One that is
+     slow or fails gives nothing. Each drive has at most 3 searches running, and
+     of those that wait only the latest is sent. On a server so slow that all 3
+     are still running, the last query typed can get no results. Each drive gives
+     5 results at most, and they take turns, because the shell shows only the
+     first 3.
+   - A result's description is the drive's name. Activating it opens the file's web
+     address through the desktop portal (`OpenURI`), if it has one, and downloads
+     nothing. `LaunchSearch` does nothing.
+   - Limits: not tested against a real Nextcloud or portal. No provider `.ini` or
+     desktop file is installed, so users see nothing: the packages ship the
+     service, but no provider file, and nothing starts it.
 
 **So far.** `crates/clouddrive` has the contract, the `Engine`
 trait, the sync core with its store and its scan for new local files, the timer
@@ -599,7 +630,7 @@ that syncs the drives, the automatic pause, the WebDAV engine, and the drives fo
 Nextcloud accounts, which follow GOA while the service runs, and the service binary
 with its user unit, tested against an
 in-memory remote, a WebDAV test server and a stand-in for GOA.
-The Files menu plugin has Open in Browser and Copy Link.
+The Files menu plugin has Open in Browser, Copy Link and Version History.
 The packages ship the service binary and its user unit, but nothing enables or
 starts it; no package installs the plugin yet. A placeholder is a record and an explicit
 open call, not a file on disk.
@@ -696,14 +727,14 @@ For the service itself:
   CI records it as `G-CLOUDDRIVE-PLACEHOLDER`, `G-CLOUDDRIVE-PIN`,
   `G-CLOUDDRIVE-CONFLICT`, `G-CLOUDDRIVE-RESTART`, `G-CLOUDDRIVE-NEWFILE`,
   `G-CLOUDDRIVE-WEB-URL`, `G-CLOUDDRIVE-VERSIONS`, `G-CLOUDDRIVE-WEB-ONLY`,
-  `G-CLOUDDRIVE-FILES-MENU`, `G-CLOUDDRIVE-WEBDAV`,
+  `G-CLOUDDRIVE-FILES-MENU`, `G-CLOUDDRIVE-FILES-VERSIONS`, `G-CLOUDDRIVE-WEBDAV`,
   `G-CLOUDDRIVE-WEBDAV-VERSIONS`, `G-CLOUDDRIVE-RESTORE`,
   `G-CLOUDDRIVE-WEBDAV-RESTORE`, `G-CLOUDDRIVE-STATUS`,
   `G-CLOUDDRIVE-SCHEDULE`, `G-CLOUDDRIVE-AUTO-PAUSE`, `G-CLOUDDRIVE-ACCOUNT`,
   `G-CLOUDDRIVE-ACCOUNT-LIVE` and `G-CLOUDDRIVE-SERVICE` for ledger row
-  [P-EX-CLOUDDRIVE](../parity/P-EX-CLOUDDRIVE.md). The Files menu test runs the
-  plugin's own functions with PyGObject; only the launcher and the clipboard are
-  stand-ins.
+  [P-EX-CLOUDDRIVE](../parity/P-EX-CLOUDDRIVE.md). The Files menu tests run the
+  plugin's own functions with PyGObject; only the launcher, the clipboard and the
+  version dialog are stand-ins.
 - `crates/clouddrive/src/process.rs`: which folders the process uses, and the checks of
   its state folder.
 - `crates/clouddrive/tests/process.rs`: the arguments, failed starts, and that the unit
