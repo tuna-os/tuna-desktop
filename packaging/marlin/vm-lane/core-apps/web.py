@@ -590,16 +590,41 @@ def validate_vector_tile(data):
     return layers
 
 
+def _bounded(value, limit):
+    """Printable-ASCII tail for the failure record, whose JSON must stay small."""
+    return None if value is None else re.sub(r"[^ -~]", "?", str(value))[-limit:]
+
+
 def _map_tiles(context):
+    """The tile proof; a failure carries what it was looking at, since the guest
+    receipt drops exception text (run 51554044680 kept only the source line)."""
+    record = {"listed": 0, "started_ns": 0, "rows": [], "cached": None, "network": None}
+    try:
+        return _verify_map_tiles(context, record)
+    except Exception as error:
+        record["failed"] = _bounded(f"{error}", 160)
+        error.map_tiles = record
+        raise
+
+
+def _verify_map_tiles(context, record):
     started = _json_file(context.path("web/content-start.json"))["unix_ns"]
+    record["started_ns"] = started
     database = context.home / ".cache/shumate/cache.db"
     require(database.is_file(), "unavailable-content: real libshumate tile cache missing")
     with sqlite3.connect(database.as_uri() + "?mode=ro", uri=True) as connection:
-        names = [x[0] for x in connection.execute("SELECT filename FROM tiles ORDER BY rowid DESC LIMIT 16")]
+        rows = list(connection.execute("SELECT filename, etag FROM tiles ORDER BY rowid DESC LIMIT 16"))
+    names = [row[0] for row in rows]
+    record["listed"] = len(names)
     require(names, "unavailable-content: Maps did not acquire a real network tile")
     evidence = []
-    for name in names:
+    for name, etag in rows:
         path = Path(name)
+        # The path under the cache root names the source (libshumate's cache key).
+        record["rows"] = record["rows"][-3:] + [{
+            "file": _bounded(os.path.relpath(name, database.parent), 120), "etag": _bounded(etag, 80),
+            "mtime_ns": path.stat().st_mtime_ns if path.is_file() else None}]
+        record["cached"] = record["network"] = None
         require(path.resolve().is_relative_to(database.parent.resolve()), "tile path escapes real shumate cache")
         if not path.is_file() or path.stat().st_mtime_ns < started:
             continue
@@ -608,10 +633,15 @@ def _map_tiles(context):
         z, x, y = map(int, match.groups())
         require(0 <= z <= 14 and 0 <= x < 2 ** z and 0 <= y < 2 ** z, "invalid map tile coordinates")
         data = path.read_bytes()
+        record["cached"] = {"bytes": len(data), "sha256": digest(data)}
         layers = validate_vector_tile(data)
         url = f"https://tileserver.gnome.org/data/v3/{z}/{x}/{y}.pbf"
         request = urllib.request.Request(url, headers={"User-Agent": "TunaCoreAppQualification/397", "Accept-Encoding": "identity"})
         with urllib.request.urlopen(request, timeout=12) as response:
+            record["network"] = {"status": response.status,
+                "encoding": _bounded(response.headers.get("Content-Encoding"), 20),
+                "etag": _bounded(response.headers.get("ETag"), 80),
+                "age": _bounded(response.headers.get("Age"), 20)}
             network = response.read(32 * 1024 * 1024 + 1)
             require(response.status == 200 and response.url.startswith("https://tileserver.gnome.org/"), "real GNOME tile endpoint failed")
             encoding = response.headers.get("Content-Encoding", "identity").strip().lower()
@@ -624,6 +654,7 @@ def _map_tiles(context):
             decoder = zlib.decompressobj(16 + zlib.MAX_WBITS)
             network = decoder.decompress(network, 32 * 1024 * 1024 + 1)
             require(decoder.eof and len(network) <= 32 * 1024 * 1024, "GNOME tile gzip payload incomplete or over bound")
+        record["network"].update(bytes=len(network), sha256=digest(network))
         require(digest(network) == digest(data), "native Maps cache differs from actual GNOME tile provider payload")
         evidence.append({"path": str(path), "url": url, "bytes": len(data), "sha256": digest(data), "layers": layers})
         if len(evidence) == 2:
