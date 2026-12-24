@@ -428,6 +428,7 @@ fn a_webdav_error_status_removes_no_local_file() {
             upload(&engine, "x/new.txt", "x", None).map(drop),
             engine.delete("a.txt", &revision),
             engine.web_url("a.txt").map(drop),
+            engine.versions("a.txt").map(drop),
         ];
         for result in results {
             let expected = match &result {
@@ -490,6 +491,7 @@ fn a_webdav_folder_is_not_a_file() {
         not_found(engine.revision(path).map(drop));
         not_found(engine.fetch(path, &mut content).map(drop));
         not_found(engine.web_url(path).map(drop));
+        not_found(engine.versions(path).map(drop));
         not_found(engine.delete(path, &revision));
     }
     assert_eq!(content, b"");
@@ -682,6 +684,7 @@ fn a_path_outside_the_webdav_collection_is_never_requested() {
             upload(&engine, path, "mine", None).map(drop),
             engine.delete(path, &revision),
             engine.web_url(path).map(drop),
+            engine.versions(path).map(drop),
         ] {
             assert!(
                 matches!(result, Err(EngineError::Other(_))),
@@ -779,4 +782,16 @@ fn a_webdav_web_address_needs_a_nextcloud_file_id() {
     let url = server.url().replace(COLLECTION, "/dav");
     let engine = WebDav::new(&url, USER, PASSWORD).unwrap();
     assert_eq!(engine.web_url("a.txt").unwrap(), None);
+}
+
+#[test]
+fn a_webdav_file_has_no_version_history_yet() {
+    let server = DavServer::with(&[("a.txt", "one")]);
+    let engine = server.engine();
+    assert_eq!(engine.versions("a.txt").unwrap(), None);
+    let missing = engine.versions("missing");
+    assert!(matches!(missing, Err(EngineError::NotFound)), "{missing:?}");
+    // Only the files themselves are looked up.
+    let expected = ["a.txt", "missing"].map(|name| format!("PROPFIND {COLLECTION}/{name}"));
+    assert_eq!(server.requests(), expected);
 }

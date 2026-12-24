@@ -52,6 +52,7 @@ interface `org.tuna.CloudDrive1`. Paths are absolute local paths in UTF-8.
 | `Pin` | `s → ()` | Sync the file now and keep it on this device |
 | `FreeUpSpace` | `s → ()` | Drop the pin and the local content |
 | `GetWebUrl` | `s → s` | The `https` address of the file's page on the service |
+| `ListVersions` | `s → a(sxt)` | The file's earlier versions, newest first: opaque id, modified in Unix seconds, size in bytes |
 | `GetStatus` | `() → su` | The state over all drives, and how many files are syncing or waiting for a sync |
 | `SetPaused` | `b → ()` | Pause or resume syncing on all drives |
 | `ItemStateChanged` (signal) | `ss` | Path, new state |
@@ -59,8 +60,9 @@ interface `org.tuna.CloudDrive1`. Paths are absolute local paths in UTF-8.
 | `StatusChanged` (signal) | `su` | What `GetStatus` now returns |
 
 Errors are `org.tuna.CloudDrive.Error.` followed by `InvalidPath`, `NotFound`,
-`UnsyncedChanges`, `NoWebUrl`, `WebOnly`, `Offline` or `Failed`. `Pin`, `FreeUpSpace` and
-`GetWebUrl` take files, not folders. A file changed on one side and waiting for a sync is `syncing`.
+`UnsyncedChanges`, `NoWebUrl`, `NoVersions`, `WebOnly`, `Offline` or `Failed`. `Pin`,
+`FreeUpSpace`, `GetWebUrl` and `ListVersions` take files, not folders. A file
+changed on one side and waiting for a sync is `syncing`.
 
 **Data safety in the sync core.**
 
@@ -264,11 +266,29 @@ nautilus-python plugin, adds Open in Browser and Copy Link to Files. Both use
   once each time the service appears. The plugin has not been tested inside a
   running Nautilus.
 
+**Version history (#1979).** `ListVersions` lists the earlier versions of a file.
+
+- It is read-only: asking never creates, restores or deletes a version. It
+  downloads nothing, changes no state and does not wait for a transfer.
+- The current version is not in the list. The newest is first, and versions of
+  the same time are in the order of their ids.
+- An empty list means that the file has a history but no earlier version. A file
+  for which the service offers no history is `NoVersions`. A folder is
+  `NotFound`, and a web-only item `WebOnly`.
+- An id is opaque and untrusted. If any is empty, longer than 1024 bytes, has a
+  control character or occurs twice, the whole call is `Failed`, and the id is
+  not in the error or logged.
+- The WebDAV engine has no history yet, so each of its files is `NoVersions`.
+  Nextcloud keeps versions in a separate DAV collection, which the engine does
+  not ask. So far the list works only against the mock remote.
+
 Later slices of #1979:
 
 1. Opening a web-only item in the browser by default. This needs placeholders on
    disk: so far the core only refuses to download it.
-2. Version history: list revisions, then restore one.
+2. Version history: Nextcloud's versions in the WebDAV engine, then restoring a
+   version, which must go through the sync core so that unsynced local changes
+   are never lost, then an entry in the Files menu.
 3. Share: people, link scope, and view or edit access. This changes who can
    see a file, so it needs its own design and security review.
 4. Send to a cloud folder from the share portal.
@@ -439,7 +459,7 @@ For the service itself:
 - `crates/clouddrive/tests/sync.rs`: states, pinning, free up space,
   conflicts, races, hostile names, symlinks, new local files, what the scan
   leaves out or reports, clashes of a file with a folder, web addresses,
-  web-only items, the overall status and pausing.
+  earlier versions, web-only items, the overall status and pausing.
 - `crates/clouddrive/src/tree.rs`: the scan's limits on depth, unreadable
   folders and other file systems.
 - `crates/clouddrive/tests/store.rs`: restarts, rejected and out-of-date
@@ -448,9 +468,9 @@ For the service itself:
 - `crates/clouddrive/tests/contract.rs`: the interface on a private bus.
   CI records it as `G-CLOUDDRIVE-PLACEHOLDER`, `G-CLOUDDRIVE-PIN`,
   `G-CLOUDDRIVE-CONFLICT`, `G-CLOUDDRIVE-RESTART`, `G-CLOUDDRIVE-NEWFILE`,
-  `G-CLOUDDRIVE-WEB-URL`, `G-CLOUDDRIVE-WEB-ONLY`, `G-CLOUDDRIVE-FILES-MENU`,
-  `G-CLOUDDRIVE-WEBDAV`, `G-CLOUDDRIVE-STATUS` and `G-CLOUDDRIVE-SCHEDULE` for
-  ledger row
+  `G-CLOUDDRIVE-WEB-URL`, `G-CLOUDDRIVE-VERSIONS`, `G-CLOUDDRIVE-WEB-ONLY`,
+  `G-CLOUDDRIVE-FILES-MENU`, `G-CLOUDDRIVE-WEBDAV`, `G-CLOUDDRIVE-STATUS` and
+  `G-CLOUDDRIVE-SCHEDULE` for ledger row
   [P-EX-CLOUDDRIVE](../parity/P-EX-CLOUDDRIVE.md). The Files menu test runs the
   plugin's own functions with PyGObject; only the launcher and the clipboard are
   stand-ins.
