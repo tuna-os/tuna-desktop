@@ -4,7 +4,7 @@
 
 **Status:** partial
 
-**Owner:** Remaining under [#365](https://github.com/tuna-os/tuna-desktop/issues/365): no paired GNOME 51 capture for V-BACKGROUND-COLORS, V-ACCENT-COLOR, V-LOCK-BACKGROUND-COLORS, V-LOCK-POWER-MENU, V-ICON-THEME, V-SEARCH-DISABLE-EXTERNAL, V-SEARCH-ENABLED or `sort-order` (J-SEARCH-COMPOSE-SOURCES). Tracked elsewhere: the 11 `observable proof pending` keys in [#1049](https://github.com/tuna-os/tuna-desktop/issues/1049) (4 keyboard beeps, moved to the post-v1 hardware matrix), [#361](https://github.com/tuna-os/tuna-desktop/issues/361) (4 autorun keys) and [#356](https://github.com/tuna-os/tuna-desktop/issues/356) (3 privacy keys), and the 2 unimplemented keys in [#356](https://github.com/tuna-os/tuna-desktop/issues/356) and [#347](https://github.com/tuna-os/tuna-desktop/issues/347).
+**Owner:** Remaining under [#365](https://github.com/tuna-os/tuna-desktop/issues/365): V-LOCK-BACKGROUND-COLORS differs from GNOME 51 (its lock screen follows the desktop's background keys, not the screensaver's), and there is no paired GNOME 51 capture for V-LOCK-POWER-MENU. Tracked elsewhere: the 11 `observable proof pending` keys in [#1049](https://github.com/tuna-os/tuna-desktop/issues/1049) (4 keyboard beeps, moved to the post-v1 hardware matrix), [#361](https://github.com/tuna-os/tuna-desktop/issues/361) (4 autorun keys) and [#356](https://github.com/tuna-os/tuna-desktop/issues/356) (3 privacy keys), and the 2 unimplemented keys in [#356](https://github.com/tuna-os/tuna-desktop/issues/356) and [#347](https://github.com/tuna-os/tuna-desktop/issues/347).
 
 **Tests:**
 
@@ -46,19 +46,46 @@ V-BACKGROUND-COLORS (`scripts/lib/vm_desktop_gates.py`) proves all three on the 
 Nested gates also cover `accent-color`, on the compositor's tile preview (`proof:G-ACCENT-COLOR`; `proof:G-ACCENT-COLOR-RESTART` proves republication only), and `icon-theme`, on an overview search result (`proof:G-ICON-THEME`, `proof:G-ICON-THEME-RESTART`);
 V-ACCENT-COLOR (`scripts/lib/vm_shell_gates.py`) proves `accent-color` on the installed image's framebuffer, live from blue to red and back, on the tile preview only: the accent's other consumers have no pixel proof.
 V-ICON-THEME (`scripts/lib/vm_search_gates.py`) checks `icon-theme` on the installed image's framebuffer, live: inside one app's tile of an open overview search, a fixture theme's solid magenta icon appears and goes again when the key is restored.
-It covers that one icon, without a shell restart or a paired GNOME 51 capture.
+It covers that one icon, without a shell restart.
 V-BACKGROUND-COLORS and V-ACCENT-COLOR both passed in the `marlin-vm` job of [CI run 51467868304](https://github.com/tuna-os/tuna-desktop/actions/runs/51467868304) (2026-12-24), commit `b63c0b1cf01b95dc6f4eeb0b89cbd00570587386`: test image `sha256:a492825df91f2f1e7ee9a4517004dea4045cd0d8253e95583f980320b11f2969`, built on `ghcr.io/tuna-os/marlin:gnome@sha256:361011e6de4e6536159a88e085c100ac3e0bd7f5d0d46e95d846b33f8cf79758` with `tuna-desktop-1.0.0beta.3-1-x86_64.pkg.tar.zst`.
-Neither gate restarts the shell or compares with a paired GNOME 51 capture.
+Neither gate restarts the shell.
 The lock screen's own `picture-options`, `primary-color`, `secondary-color` and `color-shading-type` are shown on dimmed lock-screen pixels, apart from the desktop's colours (`proof:G-LOCK-BACKGROUND-COLORS`; of the placements only `none` and `zoom`), and `proof:G-LOCK-BACKGROUND-COLORS-RESTART` proves that a restarted shell publishes them again, not new lock pixels;
 V-LOCK-BACKGROUND-COLORS (`scripts/lib/vm_lockdown_gates.py`) checks `picture-options` `none` and the three colour keys on the installed image's locked framebuffer, live, at the setting times 0.65 and over a magenta desktop.
-Both lock-screen gates run on one output at scale 1, without a shell restart or a paired GNOME 51 capture.
+Both lock-screen gates run on one output at scale 1, without a shell restart.
 The search-provider keys `disable-external`, `enabled` and `sort-order` change the running overview's results live (`proof:G-SEARCH-PROVIDER-SETTINGS`, nested, with two fixture providers).
 On the installed image, `journey:J-SEARCH-COMPOSE-SOURCES` (`scripts/lib/vm_search_gates.py`, passed in the same run) shows the provider named in `sort-order` above the unlisted ones, though it answers last;
 V-SEARCH-DISABLE-EXTERNAL (`scripts/lib/vm_search_gates.py`) checks there that `disable-external`, set live, leaves a fresh search the app's tile with no provider row and no provider asked, and that the row returns when the key is restored;
-V-SEARCH-ENABLED (`scripts/lib/vm_search_gates.py`) checks there that a `DefaultDisabled` provider is not asked until `enabled`, set live, names it, that it is then asked and shows its rows, and that it is off again when the key is restored, while another provider answers the same query throughout;
-their paired GNOME 51 capture is unmeasured.
-The GNOME 51 side of the eight missing pairs has a capture: the `settings-scenes` mode of `.github/workflows/gnome-reference-capture.yml` (`scripts/tuna-gnome-reference --settings-scenes`), judged by `scripts/tuna-settings-scenes-reference` against what each gate expects of Tuna Desktop.
-It has not run on GNOME yet, so it is not evidence and all eight pairs stay unmeasured.
+V-SEARCH-ENABLED (`scripts/lib/vm_search_gates.py`) checks there that a `DefaultDisabled` provider is not asked until `enabled`, set live, names it, that it is then asked and shows its rows, and that it is off again when the key is restored, while another provider answers the same query throughout.
+No passing Marlin run is recorded here for V-ICON-THEME, V-SEARCH-DISABLE-EXTERNAL, V-SEARCH-ENABLED, V-LOCK-BACKGROUND-COLORS or V-LOCK-POWER-MENU.
+The GNOME 51 side of these pairs is the `settings-scenes` mode of `.github/workflows/gnome-reference-capture.yml` (`scripts/tuna-gnome-reference --settings-scenes`), judged by `scripts/tuna-settings-scenes-reference` against what each gate expects of Tuna Desktop.
+It ran in [capture run 51652681713](https://github.com/tuna-os/tuna-desktop/actions/runs/51652681713) on GNOME Shell 51.2 (`gnome-shell-51.2-1.fc45`, `mutter-51.2-1.fc45`, `gtk4-4.24.2-2.fc45`; `image.txt` image `8fccfcb9308d133564fb625511cc2c13c2539487a4ac8c3900dd611d5cfd1c9d`), headless at 1280x800:
+
+| Gate | GNOME 51.2 | What the verdict covers |
+|---|---|---|
+| V-BACKGROUND-COLORS | same | the three colour keys on the desktop, live |
+| V-ACCENT-COLOR | same | the tile preview only, opened directly rather than by a held drag |
+| V-LOCK-BACKGROUND-COLORS | differs | the locked screen, see below |
+| V-ICON-THEME | same | one search tile's icon, live |
+| V-SEARCH-DISABLE-EXTERNAL | same | fixture providers, live |
+| V-SEARCH-ENABLED | same | fixture providers, live |
+| `sort-order` | same | fixture providers' section order |
+| V-LOCK-POWER-MENU | inconclusive | nothing: unmeasured |
+
+V-LOCK-BACKGROUND-COLORS is not parity.
+With the screensaver keys set to red, yellow, blue and both gradients over a magenta desktop, GNOME showed dimmed magenta in every state; the judge's differences are:
+
+- `solid` shows `[[166, 0, 166] x3]`, not `[(166, 0, 0) x3]`
+- `solid-secondary` shows `[[166, 0, 166] x3]`, not `[(166, 0, 0) x3]`
+- `solid-primary` shows `[[166, 0, 166] x3]`, not `[(166, 166, 0) x3]`
+- `horizontal` shows `[[166, 0, 166] x3]`, not `[(166, 0, 0), (166, 0, 0), (0, 0, 166)]`
+- `vertical` shows `[[166, 0, 166] x3]`, not `[(166, 0, 0), (0, 0, 166), (0, 0, 166)]`
+
+GNOME Shell 51.2's `js/ui/unlockDialog.js` builds the lock background with `BackgroundManager`'s default schema, `org.gnome.desktop.background` (`js/ui/background.js`).
+So the inventory's `background.js` citations for the screensaver background keys do not show that GNOME reads them.
+Whether Tuna Desktop keeps this deviation or follows GNOME needs an owner decision.
+
+V-LOCK-POWER-MENU was inconclusive because of the capture's fixture: its `org.gnome.SessionManager` stand-in had no `CanReboot` and answered `CanShutdown` with the wrong type, so the unlocked session offered no `Restart…` or `Power Off…`.
+The fixture is fixed; a new `settings-scenes` capture is needed.
 Its accent scene opens GNOME's tile preview directly, not by a held drag.
 Its V-LOCK-POWER-MENU verdict covers the Power button and its rows only, not the gate's Escape, confirmation and Cancel steps.
 Key-count coverage is not behaviour coverage: 11 GNOME-Settings-exposed implemented keys still have only consumer tests (listed as `observable proof pending`), and 2 keys are unimplemented ([#356](https://github.com/tuna-os/tuna-desktop/issues/356) and [#347](https://github.com/tuna-os/tuna-desktop/issues/347))
