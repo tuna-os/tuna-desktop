@@ -57,6 +57,10 @@ GREF_FLAGS=""
 case "$GREF_SCRIPT" in motion.js | overview-motion.js | workspace-motion.js | workspace-swipe.js | swipe-motion.js | desktop-motion.js | transient-motion.js | popup-motion.js | shield-motion.js | overview-transitions.js | pointer-a11y.js) GREF_FLAGS="--force-animations" ;; esac
 export GREF_FLAGS
 export GREF_TIMEOUT=240
+# settings-scenes.js locks twice and waits out every provider and crossfade.
+if [ "$GREF_SCRIPT" = settings-scenes.js ]; then
+    GREF_TIMEOUT=600
+fi
 # orca.js records what Orca says in GNOME 51: speech-dispatcher, which Orca
 # autospawns, gets one generic module whose "synthesis" appends the
 # utterance to /out/spoken.log (the configuration of
@@ -99,6 +103,11 @@ fi
 if [ "$GREF_SCRIPT" = desktop-motion.js ] || [ "$GREF_SCRIPT" = shield-motion.js ]; then
     rm -f /usr/share/dbus-1/services/org.freedesktop.impl.portal.desktop.gnome.service
 fi
+# settings-scenes.js: the providers, apps and icon theme its scenes use, where
+# GNOME Shell reads them.
+if [ "$GREF_SCRIPT" = settings-scenes.js ]; then
+    python3 -I /gref/settings-fixtures.py install
+fi
 status=0
 # shellcheck disable=SC2016 # expands in the inner shell
 dbus-run-session -- sh -c '
@@ -109,6 +118,10 @@ dbus-run-session -- sh -c '
   # Search shows apps only: the host and the image have different
   # search providers installed.
   gsettings set org.gnome.desktop.search-providers disable-external true
+  if [ "$GREF_SCRIPT" = settings-scenes.js ]; then
+      python3 -I /gref/settings-fixtures.py serve >/out/settings-fixtures.log 2>&1 &
+      sleep 1
+  fi
   timeout "$GREF_TIMEOUT" gnome-shell --headless --wayland --virtual-monitor "${GREF_SIZE:-1280x800}" $GREF_FLAGS \
       --automation-script "/gref/$GREF_SCRIPT"
 ' || status=$?
