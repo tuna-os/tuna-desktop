@@ -41,6 +41,7 @@ use crate::pictures::Pictures;
 use crate::power::{self, EndSession, Wanted};
 use crate::programs::{self, Asked, Programs};
 use crate::prompts::Prompts;
+use crate::recording::{Area, Recording};
 use crate::run_completion::{command_completion, completion_dirs, completion_prefix};
 use crate::services::{Ask, Services, brightness_level};
 use crate::session::{
@@ -52,7 +53,8 @@ use crate::shell_dbus::{AcceleratorRequest, Service};
 use crate::shortcuts::{self, Does};
 use crate::shortcuts_overlay;
 use crate::tray::Tray;
-use crate::{bus_names, keybindings, tray_switch};
+use crate::words::tr;
+use crate::{bus_names, keybindings, screencast_recorder, tray_switch};
 
 /// `osdWindow.HIDE_TIMEOUT` of GNOME Shell 51, and the workspace popup's `DISPLAY_TIMEOUT`.
 const OSD_TIMEOUT: Duration = Duration::from_millis(1500);
@@ -160,6 +162,7 @@ struct Core {
     monitors: Option<Rc<Monitors>>,
     devices: Option<Rc<Devices>>,
     sharing: Sharing,
+    recording: Option<Rc<Recording>>,
     /// While other programs may put icons in the top bar.
     tray: Option<Tray>,
     session_bus: Option<gio::DBusConnection>,
@@ -279,6 +282,7 @@ fn run(
         monitors: None,
         devices: None,
         sharing: Sharing::default(),
+        recording: None,
         tray: None,
         session_bus: None,
         end_session: None,
@@ -306,6 +310,7 @@ fn run(
     };
     core.borrow_mut().services = Some(services);
     start_extras(&core);
+    start_recording(&core);
     follow_tray(&core);
 
     start_prompts(&core);
@@ -569,6 +574,13 @@ fn refresh(core: &Shared) {
         }
     }
     let c = &mut *core.borrow_mut();
+    if let Some(recording) = &c.recording {
+        // Nobody could see or stop it. The compositor ends it too.
+        if c.session.locked {
+            recording.stop();
+        }
+        c.session.recording = recording.seconds();
+    }
     let settings = c.clock.as_ref().map(clock_settings).unwrap_or_default();
     c.session.twelve_hour = settings.twelve_hour;
     let now = jiff::ZonedDateTime::now().datetime();
@@ -595,7 +607,7 @@ fn refresh(core: &Shared) {
         let night = c.session.toggles.night_light == Some(true);
         let night =
             night.then(|| Status::new(Place::NightLight, "night-light-symbolic", "Night Light"));
-        let recording = c.sharing.recording().then(|| {
+        let recording = c.sharing.recording(c.session.recording.is_some()).then(|| {
             let label = "Screen is being recorded";
             Status::private(Place::Recording, "media-record-symbolic", label)
         });
@@ -647,6 +659,12 @@ fn refresh(core: &Shared) {
     if redraw != Redraw::Nothing {
         (c.sink)(Arc::new(c.session.clone()), redraw);
     }
+}
+
+/// Whether the session is locked, once the compositor has said so.
+fn locked(c: &Core) -> Option<bool> {
+    let control = c.control.as_ref().filter(|c| !c.needs_snapshot());
+    control.map(|c| c.locked())
 }
 
 fn read_control(control: &ControlClient, launcher: &Launcher, session: &mut Session) {
@@ -923,6 +941,44 @@ fn start_extras(core: &Shared) {
     c.light = Some(light);
     c.devices = Some(devices);
     c.monitors = Some(monitors);
+}
+
+/// Gets ready to record the screen, for the screenshot tool only.
+fn start_recording(core: &Shared) {
+    let notify = {
+        let core = core.clone();
+        move |title: &str, body: &str| {
+            let (title, body) = (tr(title), body.to_owned());
+            let core = core.clone();
+            glib::idle_add_local_once(move || {
+                {
+                    let c = core.borrow();
+                    let mut center = c.center.lock().unwrap_or_else(|e| e.into_inner());
+                    let id = center.notify(
+                        "Screenshot",
+                        &title,
+                        &body,
+                        Vec::new(),
+                        Urgency::Normal,
+                        None,
+                    );
+                    center.set_source(id, "screencast-recorded-symbolic", "");
+                }
+                refresh_messages(&core);
+            });
+        }
+    };
+    let changed = {
+        let core = core.clone();
+        // It can come from inside `refresh`.
+        move || {
+            let core = core.clone();
+            glib::idle_add_local_once(move || refresh(&core));
+        }
+    };
+    let recording = Recording::new(Rc::new(notify), changed);
+    recording.serve();
+    core.borrow_mut().recording = Some(Rc::new(recording));
 }
 
 /// Has a tray for as long as the user wants one. Its name on the bus goes with it, so that no
@@ -1225,7 +1281,19 @@ fn execute(core: &Shared, cmd: Cmd) {
         return complete(core, line);
     }
     if let Cmd::OpenScreenshot = cmd {
-        return open_screenshot(core);
+        return open_screenshot(core, false);
+    }
+    if let Cmd::RecordingShown = cmd {
+        let recording = core.borrow().recording.clone();
+        return recording.iter().for_each(|r| r.shown());
+    }
+    if let Cmd::OpenRecording | Cmd::StopRecording = cmd {
+        let recording = core.borrow().recording.clone();
+        return match recording.filter(|r| r.seconds().is_some()) {
+            Some(recording) => recording.stop(),
+            None if cmd == Cmd::OpenRecording => open_screenshot(core, true),
+            None => {}
+        };
     }
     if let Cmd::Shot(shot) = cmd {
         return screenshot(core, shot);
@@ -2128,7 +2196,7 @@ fn complete(core: &Shared, line: String) {
 }
 
 /// Asks for the frozen screen, and opens the tool on it.
-fn open_screenshot(core: &Shared) {
+fn open_screenshot(core: &Shared, record: bool) {
     let bus = {
         let c = &mut *core.borrow_mut();
         // The compositor refuses too.
@@ -2147,6 +2215,9 @@ fn open_screenshot(core: &Shared) {
         {
             let c = &mut *core.borrow_mut();
             c.freezing = false;
+            let shot = &mut c.session.shot;
+            shot.records = screencast_recorder::supported();
+            shot.record = record && shot.records;
             c.session.shot.open = frozen.filter(|_| !c.session.locked).map(Same::new);
         }
         refresh(&core);
@@ -2169,6 +2240,10 @@ fn screenshot(core: &Shared, shot: Shot) {
         && !locked
         && !matches!(shot, Shot::Close | Shot::Copied)
     {
+        if let Shot::Record(area) = shot {
+            refresh(core);
+            return record(core, area);
+        }
         hold(core);
         let core = core.clone();
         glib::spawn_future_local(async move {
@@ -2176,6 +2251,15 @@ fn screenshot(core: &Shared, shot: Shot) {
         });
     }
     refresh(core);
+}
+
+/// Records a part of the desktop, unless the session is locked first.
+fn record(core: &Shared, area: Area) {
+    let recording = core.borrow().recording.clone();
+    if let Some(recording) = recording {
+        let core = core.clone();
+        recording.begin(area, move || locked(&core.borrow()) == Some(false));
+    }
 }
 
 /// Keeps the keyboard for the clipboard, but not for long.

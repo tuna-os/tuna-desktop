@@ -49,6 +49,7 @@ mod shared {
     pub mod remote_access_rules;
     pub mod rfkill;
     pub mod run_completion;
+    pub mod screencast_recorder;
     pub mod screenshot_rules;
     pub mod screenshot_screens;
     pub mod screenshot_selection;
@@ -104,10 +105,10 @@ use shared::{
     i18n, ibus_daemon, ibus_lookup, input_source_policy, introspect_forward, kbd_backlight,
     keybindings, keyring_exchange, keyring_prompter, layout_mode, location, logic,
     monitor_switch_rules, mpris, network_agent, network_secrets, polkit, printers, privacy,
-    providers, remote_access_rules, rfkill, run_completion, screenshot_rules, screenshot_screens,
-    screenshot_selection, shell_callers, shell_dbus, shortcut_consent, shortcuts_overlay,
-    sound_feedback, store, strip_focus_mode, strip_position, switcheroo, tray_switch, updates,
-    weather, wwan,
+    providers, remote_access_rules, rfkill, run_completion, screencast_recorder, screenshot_rules,
+    screenshot_screens, screenshot_selection, shell_callers, shell_dbus, shortcut_consent,
+    shortcuts_overlay, sound_feedback, store, strip_focus_mode, strip_position, switcheroo,
+    tray_switch, updates, weather, wwan,
 };
 mod a11y;
 mod app_menu;
@@ -159,6 +160,27 @@ mod launcher;
 mod light;
 mod live_apps;
 mod lock;
+/// What `screencast_recorder` asks of the GTK shell's `lockdown.rs`.
+mod lockdown {
+    pub struct Policy(Entries);
+
+    #[derive(Clone, Copy)]
+    pub struct Entries {
+        pub save_to_disk: bool,
+    }
+
+    impl Policy {
+        pub fn entry_visibility(&self) -> Entries {
+            self.0
+        }
+    }
+
+    pub fn read() -> Policy {
+        Policy(Entries {
+            save_to_disk: crate::capture::saves_to_disk(),
+        })
+    }
+}
 /// What `mpris` says of a player, for the GTK shell's `lock_notifications.rs`.
 mod lock_notifications {
     #[derive(Debug, Clone, PartialEq, Eq)]
@@ -214,6 +236,7 @@ mod power;
 mod programs;
 mod prompt;
 mod prompts;
+mod recording;
 mod results;
 mod screenshot;
 mod secret;
@@ -227,6 +250,12 @@ mod surfaces;
 mod tests;
 mod tray;
 mod tray_view;
+/// The one function `screencast_recorder` needs from the GTK shell's `wall_clock.rs`.
+mod wall_clock {
+    pub fn now() -> jiff::ZonedDateTime {
+        jiff::ZonedDateTime::now()
+    }
+}
 mod words;
 /// The one function `compass_windows` needs from the GTK shell's `workspace_names.rs`.
 mod workspace_names {

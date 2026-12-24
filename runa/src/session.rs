@@ -315,6 +315,8 @@ pub struct Session {
     pub status: Vec<Status>,
     /// Another program sees the screen, and can be stopped.
     pub shared: bool,
+    /// For how many seconds this shell has been recording the screen.
+    pub recording: Option<u64>,
     /// What other programs put in the top bar.
     pub tray: Vec<TrayItem>,
     pub volume: Option<Level>,
@@ -707,6 +709,9 @@ pub enum Cmd {
     Slid(bool),
     /// Ends all sharing of the screen.
     StopSharing,
+    StopRecording,
+    /// Its button is on the screen.
+    RecordingShown,
     /// Something for a program in the tray.
     Tray(TrayAsk),
     /// Flips a switch of the accessibility menu.
@@ -733,6 +738,8 @@ pub enum Cmd {
     Screenshot(Option<u64>),
     /// Opens the tool to choose what is on a screenshot.
     OpenScreenshot,
+    /// The same to record it, or ends the recording that goes on.
+    OpenRecording,
     /// Something of that tool.
     Shot(Shot),
     /// Says what was plugged in, and whether to open the settings for it.

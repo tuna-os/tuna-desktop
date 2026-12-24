@@ -52,19 +52,28 @@ fn frozen() -> Frozen {
 fn tool() -> Surface<Tool> {
     let mut s = session();
     s.shot.open = Some(Same::new(frozen()));
-    let mut tool = Surface::new(
+    let mut tool = closed();
+    open(&mut tool, s);
+    tool
+}
+
+fn closed() -> Surface<Tool> {
+    let tool = Surface::new(
         |_, cmds| Tool::new(cmds),
         screenshot::view,
         (1280.0, 800.0),
         session(),
     );
     assert!(!tool.read().contains("Capture"), "it is closed");
+    tool
+}
+
+fn open(tool: &mut Surface<Tool>, s: Session) {
     tool.runtime.update(move |t, tx| {
         assert!(t.set(Arc::new(s), tx));
         tx.focus_when_shown("screenshot", false);
     });
     tool.settle();
-    tool
 }
 
 fn press(tool: &mut Surface<Tool>, key: Key, mods: Mods) -> Vec<Cmd> {
@@ -123,13 +132,85 @@ fn a_key_needs_exactly_its_modifiers() {
     assert_eq!(press(&mut tool, Key::Enter, shift), []);
     press(&mut tool, text("S"), shift);
     assert!(tool.read().contains("Selected area"));
-    // Nothing records the screen here, so there is nothing to switch to.
-    assert_eq!(press(&mut tool, text("v"), plain()), []);
+    // This computer can't record, so there is nothing to switch to.
+    press(&mut tool, text("v"), plain());
+    assert!(!tool.runtime.state.records());
     assert_eq!(
         press(&mut tool, Key::Escape, plain()),
         [Cmd::Shot(Shot::Close)]
     );
     assert_eq!(tool.click("record"), []);
+    assert!(!tool.runtime.state.records());
+}
+
+/// The tool where the screen can be recorded, opened for that or not.
+fn recorder(record: bool) -> Surface<Tool> {
+    let mut tool = closed();
+    let mut s = session();
+    s.shot.open = Some(Same::new(frozen()));
+    (s.shot.records, s.shot.record) = (true, record);
+    open(&mut tool, s);
+    tool
+}
+
+#[test]
+fn the_tool_records_an_area_or_a_monitor_but_no_window() {
+    let mut tool = recorder(false);
+    let area = [Cmd::Shot(Shot::Record((480, 300, 320, 200)))];
+    tool.click("take-window");
+    press(&mut tool, text("v"), plain());
+    assert!(tool.runtime.state.records());
+    // There is the area again, and no way back to the windows.
+    assert_eq!(tool.click("capture"), area);
+    tool.click("take-window");
+    press(&mut tool, text("w"), plain());
+    assert_eq!(press(&mut tool, Key::Enter, plain()), area);
+    tool.click("take-screen");
+    press(&mut tool, Key::Right, plain());
+    let second = Shot::Record((1280, 0, 1280, 800));
+    assert_eq!(tool.click("capture"), [Cmd::Shot(second)]);
+    tool.click("photo");
+    assert_eq!(tool.click("capture"), [Cmd::Shot(Shot::Screen(1))]);
+    tool.click("record");
+    assert!(tool.runtime.state.records());
+}
+
+#[test]
+fn the_tool_opens_for_what_was_asked() {
+    assert!(recorder(true).runtime.state.records());
+    let mut tool = recorder(true);
+    let mut s = session();
+    let shut = s.clone();
+    tool.runtime
+        .update(move |t, tx| _ = t.set(Arc::new(shut), tx));
+    s.shot.open = Some(Same::new(frozen()));
+    s.shot.records = true;
+    open(&mut tool, s);
+    assert!(!tool.runtime.state.records(), "a screenshot was asked for");
+}
+
+#[test]
+fn a_recording_shows_its_time_and_ends_with_a_press() {
+    let make = |session, cmds| {
+        let mut panel = Panel::new(cmds);
+        panel.session = session;
+        panel
+    };
+    let bar = |recording| {
+        let s = Session {
+            recording,
+            ..session()
+        };
+        Surface::new(make, panel::view, (1280.0, 32.0), s)
+    };
+    assert!(bar(None).runtime.find("stop-recording").is_none());
+    let mut bar = bar(Some(65));
+    let read = bar.read();
+    assert!(
+        read.contains("Stop Screencast") && read.contains("1:05"),
+        "{read}"
+    );
+    assert_eq!(bar.click("stop-recording"), [Cmd::StopRecording]);
 }
 
 #[test]

@@ -429,7 +429,9 @@ time.sleep(60)
         self.shot("40-screenshot-area", 3)
         self.key("w")
         self.shot("41-screenshot-window")
-        self.key("s", "Escape")
+        self.key("s", "v")
+        self.shot("65-record")
+        self.key("Escape")
         time.sleep(0.8)
         self.run("gdbus", "call", "--session", "--dest", "org.gnome.Shell.AudioDeviceSelection",
                  "--object-path", "/org/gnome/Shell/AudioDeviceSelection", "--method",

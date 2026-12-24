@@ -12,6 +12,7 @@ use glib::Variant;
 use rune::{ClipboardImage, Pixels};
 use tuna_shell_control::gsettings::settings;
 
+use crate::recording::Area;
 use crate::screenshot_rules::{ShotWindow, file_name, parse_windows};
 use crate::screenshot_screens::{ShotOutput, parse_outputs};
 use crate::screenshot_selection::Rect;
@@ -68,6 +69,9 @@ impl Frozen {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Tool {
     pub open: Option<Same<Frozen>>,
+    /// This computer can record the screen, and the tool was opened for that.
+    pub records: bool,
+    pub record: bool,
     /// The surface keeps the keyboard, which the clipboard needs, but shows nothing.
     pub busy: bool,
     /// A picture for the clipboard, and a number that is another one for each.
@@ -86,6 +90,8 @@ pub enum Shot {
     Area(usize, Rect, (f64, f64)),
     Screen(usize),
     Window(usize),
+    /// Records this part of the desktop.
+    Record(Area),
 }
 
 /// What there is to say about a screenshot.
@@ -95,7 +101,7 @@ pub struct Taken {
 }
 
 /// Read for every picture, as in GNOME.
-fn saves_to_disk() -> bool {
+pub fn saves_to_disk() -> bool {
     settings("org.gnome.desktop.lockdown").is_none_or(|s| {
         !(crate::core::has(&s, "disable-save-to-disk") && s.boolean("disable-save-to-disk"))
     })
@@ -174,7 +180,7 @@ pub async fn take(frozen: Same<Frozen>, shot: Shot) -> Option<Taken> {
             Shot::Screen(i) => (*frozen.screens.get(i)?.1.image).clone(),
             Shot::Window(i) => (*frozen.windows.get(i)?.1.image).clone(),
             Shot::Area(i, area, size) => cut(&frozen.screens.get(i)?.1.pixels, area, size)?,
-            Shot::Close | Shot::Copied | Shot::Pointer(..) => return None,
+            Shot::Close | Shot::Copied | Shot::Pointer(..) | Shot::Record(_) => return None,
         };
         let file = to_disk.then(|| save(&image)).flatten();
         Some(Taken {

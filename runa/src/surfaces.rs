@@ -652,6 +652,7 @@ pub fn run() {
     let said = RefCell::new(None);
     let on_banner = Cell::new(false);
     let focused = Cell::new(0);
+    let recorded = Cell::new(false);
     let show = move |s: Arc<Session>, redraw: Redraw| {
         if looked.replace(s.look) != s.look {
             // Sizes are asked for on this thread, and everything is drawn on the other.
@@ -677,8 +678,23 @@ pub fn run() {
         }
 
         let next = s.clone();
-        bar.update(move |p: &mut Panel, tx| p.set(next, tx));
+        let recording = s.recording.is_some();
+        let begins = !recorded.replace(recording) && recording;
+        bar.update(move |p: &mut Panel, tx| {
+            p.set(next, tx);
+            if begins {
+                // The first picture has the whole button and not a part of its fade.
+                tx.instant();
+            }
+        });
         bar.show();
+        if begins {
+            bar.after_presented(|p, outcome, _| {
+                if outcome.is_presented() {
+                    p.cmds.send(Cmd::RecordingShown);
+                }
+            });
+        }
 
         let next = s.clone();
         search.handle.update(move |v: &mut Search, _| v.set(next));

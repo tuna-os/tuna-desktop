@@ -17,6 +17,7 @@ use crate::input_menu;
 use crate::logic;
 use crate::notices;
 use crate::remote_access_rules::STOP_SHARING;
+use crate::screencast_recorder::elapsed;
 use crate::services::Ask;
 use crate::session::{
     Cmd, Cmds, Level, OpenMenu, PowerAction, Quick, QuickMenu, QuickRow, QuickSlide, Session,
@@ -470,6 +471,11 @@ pub fn view(p: &Panel, cx: &mut Cx<Panel>) -> El {
         system = system.description(said.join(", "));
     }
 
+    let record = s.recording.map(|seconds| {
+        shell::panel_stop_recording("stop-recording", &tr("Stop Screencast"), &elapsed(seconds))
+            .a11y_value(elapsed(seconds))
+            .on_press(|p: &mut Panel| p.cmds.send(Cmd::StopRecording))
+    });
     let stop = s.shared.then(|| {
         shell::panel_stop_sharing("stop-sharing", STOP_SHARING)
             .on_press(|p: &mut Panel| p.cmds.send(Cmd::StopSharing))
@@ -500,6 +506,7 @@ pub fn view(p: &Panel, cx: &mut Cx<Panel>) -> El {
         .child(
             shell::panel_side()
                 .justify_end()
+                .children(record)
                 .children(tray_view::buttons(p))
                 .children(stop)
                 .children(access)

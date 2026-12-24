@@ -220,6 +220,7 @@ mod rfkill_tile;
 mod run_completion;
 mod run_dialog;
 mod screencast;
+mod screencast_recorder;
 mod screensaver;
 mod screenshot_rules;
 mod screenshot_screens;

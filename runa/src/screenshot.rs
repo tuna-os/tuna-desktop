@@ -12,6 +12,7 @@ use rune::edit::{Key, KeyEvent};
 use rune::*;
 
 use crate::capture::{Frozen, Shot};
+use crate::recording;
 use crate::screenshot_rules::{Grab, HANDLE, drag, hit, initially_selected};
 use crate::screenshot_screens::{layout, neighbour, selected_on_open};
 use crate::screenshot_selection::{Direction, Rect, SelectionKeys, initial_selection};
@@ -25,6 +26,8 @@ const TYPE: (f32, f32) = (89.0, 76.0);
 const CLOSE: f32 = 48.0;
 /// How many monitors can show the tool.
 pub const MONITORS: usize = 8;
+/// What the big button is filled with when it records.
+const RECORD: u32 = 0xc01c28;
 /// Around a window in the selector.
 const WINDOW_BORDER: f32 = 6.0;
 
@@ -69,6 +72,8 @@ enum Binding {
     Mode(Mode),
     Pointer,
     Reset,
+    /// Between pictures and recordings.
+    Record,
     Arrow(Direction, Mods),
     /// It is the tool's key, but does nothing.
     Nothing,
@@ -96,8 +101,7 @@ fn binding(key: &KeyEvent) -> Option<Binding> {
             "w" => Binding::Mode(Mode::Window),
             "p" => Binding::Pointer,
             "r" => Binding::Reset,
-            // There is no recording to switch to.
-            "v" => Binding::Nothing,
+            "v" => Binding::Record,
             _ => return None,
         },
         _ => return None,
@@ -111,6 +115,8 @@ struct Look {
     mode: Mode,
     chosen: usize,
     hovered: Option<usize>,
+    /// It records, and shows the screen as it is now.
+    record: bool,
 }
 
 /// The tool on the primary monitor, which has the keyboard.
@@ -170,10 +176,12 @@ impl Tool {
         }
         let before = std::mem::replace(&mut self.look.open, tool.open.clone());
         let opened = tool.open.is_some() && tool.open != before;
-        if let Some(frozen) = tool.open.as_ref().filter(|_| opened) {
-            self.opened(frozen);
-        }
+        let (open, record) = (tool.open.clone(), tool.record);
         self.session = session;
+        if let Some(frozen) = open.filter(|_| opened) {
+            self.opened(&frozen);
+            self.record(record);
+        }
         if opened || self.look.open != before {
             self.tell();
         }
@@ -231,8 +239,25 @@ impl Tool {
     }
 
     fn mode(&mut self, mode: Mode) {
+        if self.look.record && mode == Mode::Window {
+            return;
+        }
         self.look.mode = mode;
         self.tell();
+    }
+
+    /// Switches between pictures and recordings. A window alone can't be recorded.
+    fn record(&mut self, on: bool) {
+        self.look.record = on && self.session.shot.records;
+        if self.look.record && self.look.mode == Mode::Window {
+            self.look.mode = Mode::Area;
+        }
+        self.tell();
+    }
+
+    #[cfg(test)]
+    pub fn records(&self) -> bool {
+        self.look.record
     }
 
     fn choose(&mut self, screen: usize) {
@@ -258,6 +283,19 @@ impl Tool {
         let Some(open) = &self.look.open else {
             return;
         };
+        if self.look.record {
+            let screen = |i: usize| open.screens.get(i).map(|(o, _)| o.rect);
+            let Some(primary) = screen(open.primary()) else {
+                return;
+            };
+            let area = self.area.filter(|_| self.look.mode == Mode::Area);
+            let chosen =
+                recording::chosen(area, primary, screen(self.look.chosen).unwrap_or(primary));
+            if let Some(area) = chosen {
+                self.ask(Shot::Record(area));
+            }
+            return;
+        }
         let shot = match self.look.mode {
             Mode::Area => match self.area {
                 Some(a) if a.w >= 1.0 && a.h >= 1.0 => Shot::Area(open.primary(), a, self.size()),
@@ -343,6 +381,7 @@ impl Tool {
             Binding::Close => self.ask(Shot::Close),
             Binding::Capture => self.capture(),
             Binding::Mode(mode) => self.mode(mode),
+            Binding::Record => self.record(!self.look.record),
             Binding::Pointer => self.pointer = !self.pointer,
             Binding::Reset => {
                 let (w, h) = self.size();
@@ -415,9 +454,10 @@ fn black(amount: f32) -> Color {
     Color::BLACK.alpha(amount)
 }
 
-/// The monitor as it was when the tool was opened.
-fn frozen(open: &Frozen, screen: usize, (w, h): (f32, f32)) -> El {
-    match open.screens.get(screen) {
+/// The monitor as it was when the tool was opened, or as it is under the tool that records.
+fn frozen(look: &Look, screen: usize, (w, h): (f32, f32)) -> El {
+    let open = look.open.as_ref().filter(|_| !look.record);
+    match open.and_then(|open| open.screens.get(screen)) {
         Some((_, picture)) => el().absolute(0.0, 0.0).size(w, h).pixels(&picture.pixels),
         None => el(),
     }
@@ -492,7 +532,8 @@ fn type_button(t: &Tool, (mode, key, label, icon): (Mode, &str, &str, &str)) -> 
     let on = t.look.mode == mode;
     let fill = if on { 0x414148 } else { 0x2e2e33 };
     let hover = if on { 0x414148 } else { 0x38383d };
-    button(&format!("take-{key}"), label)
+    let missing = t.look.record && mode == Mode::Window;
+    let e = button(&format!("take-{key}"), label)
         .a11y_selected(on)
         .size(TYPE.0, TYPE.1)
         .gap(6.0)
@@ -501,12 +542,21 @@ fn type_button(t: &Tool, (mode, key, label, icon): (Mode, &str, &str, &str)) -> 
         .hover_fill(Color::srgb(hover))
         .child(symbolic(icon, 32.0, Color::WHITE))
         .child(shell::line(label, shell::small(400.0)).a11y_hidden())
-        .on_press(move |t: &mut Tool| t.mode(mode))
+        .on_press(move |t: &mut Tool| t.mode(mode));
+    match missing {
+        true => e.opacity(0.5).disabled(true).preserve_focus_on_press(true),
+        false => e,
+    }
 }
 
 fn panel(t: &Tool) -> El {
     let types = Mode::all().map(|mode| type_button(t, mode));
-    let small = |key: &str, label: &str, icon: &str, on: bool, color: Color| {
+    let small = |key: &str, label: &str, icon: &str, on: bool| {
+        let color = if on {
+            Color::srgb(0x2e2e33)
+        } else {
+            Color::WHITE
+        };
         button(key, label)
             .a11y_selected(on)
             .size(40.0, 28.0)
@@ -515,35 +565,35 @@ fn panel(t: &Tool) -> El {
             .child(symbolic(icon, 16.0, color))
     };
     let dark = Color::srgb(0x2e2e33);
-    let faint = Color::WHITE.alpha(0.5);
+    let (records, recording) = (t.session.shot.records, t.look.record);
+    let camera = small("record", "Record Screen", "camera-web-symbolic", recording);
+    let camera = match records {
+        true => camera.on_press(|t: &mut Tool| t.record(true)),
+        false => camera
+            .opacity(0.5)
+            .disabled(true)
+            .preserve_focus_on_press(true),
+    };
     let kinds = row()
         .padding(3.0)
         .gap(3.0)
         .radius(17.0)
         .fill(shell::tint(0.1))
-        .child(small(
-            "photo",
-            "Screenshot",
-            "camera-photo-symbolic",
-            true,
-            dark,
-        ))
         .child(
-            small(
-                "record",
-                "Record Screen",
-                "camera-web-symbolic",
-                false,
-                faint,
-            )
-            .disabled(true)
-            .preserve_focus_on_press(true),
-        );
+            small("photo", "Screenshot", "camera-photo-symbolic", !recording)
+                .on_press(|t: &mut Tool| t.record(false)),
+        )
+        .child(camera);
+    let fill = if recording {
+        Color::srgb(RECORD)
+    } else {
+        Color::WHITE
+    };
     let capture = button("capture", "Capture")
         .size(48.0, 48.0)
         .radius(24.0)
         .border(4.0, Color::WHITE)
-        .child(el().size(32.0, 32.0).radius(16.0).fill(Color::WHITE))
+        .child(el().size(32.0, 32.0).radius(16.0).fill(fill))
         .on_press(|t: &mut Tool| t.capture());
     let pointer = button("show-pointer", "Show Pointer")
         .a11y_selected(t.pointer)
@@ -647,11 +697,11 @@ pub fn view(t: &Tool, cx: &mut Cx<Tool>) -> El {
         Mode::Window => canvas.child(backdrop(size)),
         Mode::Screen => {
             let choice = screen_choice(&t.look, primary, size);
-            canvas.child(frozen(open, primary, size)).child(choice)
+            canvas.child(frozen(&t.look, primary, size)).child(choice)
         }
         Mode::Area => {
             let parts = t.area.iter().flat_map(|a| area(a, size));
-            canvas.child(frozen(open, primary, size)).children(parts)
+            canvas.child(frozen(&t.look, primary, size)).children(parts)
         }
     };
     let accent = hex(t.session.accent).unwrap_or(Color::srgb(0x3584e4));
@@ -694,7 +744,7 @@ pub fn view(t: &Tool, cx: &mut Cx<Tool>) -> El {
 
 pub fn other(o: &Other, _: &mut Cx<Other>) -> El {
     let shown = o.look.open.as_ref();
-    let Some((open, (output, _))) = shown.and_then(|f| Some((f, f.screens.get(o.screen)?))) else {
+    let Some((output, _)) = shown.and_then(|f| f.screens.get(o.screen)) else {
         return el();
     };
     let size = (px(output.rect.w), px(output.rect.h));
@@ -715,13 +765,13 @@ pub fn other(o: &Other, _: &mut Cx<Other>) -> El {
         });
     match o.look.mode {
         Mode::Window => page.child(backdrop(size)),
-        Mode::Area => page.child(frozen(open, o.screen, size)).child(
+        Mode::Area => page.child(frozen(&o.look, o.screen, size)).child(
             el().absolute(0.0, 0.0)
                 .size(size.0, size.1)
                 .fill(black(0.5)),
         ),
         Mode::Screen => page
-            .child(frozen(open, o.screen, size))
+            .child(frozen(&o.look, o.screen, size))
             .child(screen_choice(&o.look, o.screen, size)),
     }
 }

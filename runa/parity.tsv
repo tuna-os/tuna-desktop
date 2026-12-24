@@ -49,4 +49,5 @@ tray-icon	38-tray	1180,0,100,32	=	5.0
 tray-menu	39-tray-menu	1000,32,280,240	=	12.0
 screenshot-area	40-screenshot-area	0,0,1280,800	=	1.0
 screenshot-window	41-screenshot-window	0,0,1280,800	=	1.0
+screenshot-record	65-record	0,0,1280,800	=	1.0
 audio-device	42-audio-device	380,250,520,300	=	5.0

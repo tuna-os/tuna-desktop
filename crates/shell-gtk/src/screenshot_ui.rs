@@ -1212,7 +1212,7 @@ impl ScreenshotUi {
             self.close();
             let recorder = self.recorder.clone();
             glib::timeout_add_local_once(std::time::Duration::from_millis(150), move || {
-                recorder.start(Some(area), crate::screencast::TEMPLATE, None, |result| {
+                recorder.start(area, crate::screencast::TEMPLATE, None, |result| {
                     if let Err(e) = result {
                         eprintln!("tuna-shell-gtk: screencast did not start: {e}");
                     }
