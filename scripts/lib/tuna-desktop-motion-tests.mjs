@@ -14,7 +14,8 @@ const OUT = process.argv[2];
 const source = readFileSync(new URL('../../tests/gnome-reference/desktop-motion.js', import.meta.url), 'utf8')
     .replace(/^import .*;$/gm, '').replace(/^export /gm, '');
 
-// broken: 'corner' (GNOME made none), 'flash' (the service refuses).
+// broken: 'corner' (GNOME made none), 'flash' (the service refuses), 'name'
+// (another process owns the portal's bus name).
 function load({broken = null} = {}) {
     const files = new Map(), lines = [], seeks = [];
     const settings = {};
@@ -97,9 +98,30 @@ function load({broken = null} = {}) {
             });
         }},
     };
-    const context = {unsafe_mode: false};
-    const call = (_name, _path, _iface, method, {values}) => new Promise((resolve, reject) => {
-        assert.equal(context.unsafe_mode, true);
+    // Unsafe mode puts an icon in the top bar for as long as it is on (panel.js)
+    // and a notification banner that outlives it (main.js).
+    let unsafe = false, unsafeBanner = false;
+    const context = {
+        get unsafe_mode() { return unsafe; },
+        set unsafe_mode(on) { unsafe = on; unsafeBanner ||= on; },
+    };
+    // The service's caller check: unsafe mode, or an allowed bus name.
+    const owned = new Set();
+    const session = {
+        own_name(name, _flags, acquired, lost) {
+            waiting.push({at: time + 50, run: () => {
+                if (broken === 'name')
+                    return lost();
+                owned.add(name);
+                acquired();
+            }});
+            return name;
+        },
+        unown_name: name => void owned.delete(name),
+    };
+    session.call = (_name, _path, _iface, method, {values}) => new Promise((resolve, reject) => {
+        if (!unsafe && !owned.has('org.freedesktop.impl.portal.desktop.gnome'))
+            return reject(new Error(`${method} is not allowed`));
         assert.equal(values.at(-2), true, 'flash is on');
         if (broken === 'flash')
             return reject(new Error('fake refusal'));
@@ -117,7 +139,8 @@ function load({broken = null} = {}) {
         Flashspot,
         Gio: {
             _promisify() {},
-            DBus: {session: {call}},
+            DBus: {session},
+            BusNameOwnerFlags: {DO_NOT_QUEUE: 4},
             DBusCallFlags: {NONE: 0},
             FileCreateFlags: {NONE: 0},
             File: {new_for_path: path => ({replace: () => ({write: () => files.set(path, 'fake frame'), close() {}})})},
@@ -136,7 +159,13 @@ function load({broken = null} = {}) {
             Variant: class { constructor(type, values) { Object.assign(this, {type, values}); } },
             file_set_contents: (path, text) => files.set(path, text),
         },
-        Shell: {Screenshot: class { async screenshot(_cursor, stream) { stream.write(); } }},
+        Shell: {Screenshot: class {
+            async screenshot(_cursor, stream) {
+                assert(!unsafe, 'the unsafe-mode icon is in the frame');
+                assert(!unsafeBanner, 'the unsafe-mode notification is in the frame');
+                stream.write();
+            }
+        }},
         Config: {PACKAGE_VERSION: '51.fake'},
         Main: {overview, layoutManager: {
             primaryIndex: 0, _bgManagers: [manager], hotCorners: broken === 'corner' ? [] : [corner],
@@ -150,7 +179,7 @@ function load({broken = null} = {}) {
         printerr() {},
     };
     const run = new Function(...Object.keys(fakes), `"use strict";\n${source}\nreturn run;`)(...Object.values(fakes));
-    return {run, files, lines, seeks, settings, context, saved: () => JSON.parse(files.get('/out/desktop-motion.json'))};
+    return {run, files, lines, seeks, settings, owned, saved: () => JSON.parse(files.get('/out/desktop-motion.json'))};
 }
 
 const at = (family, ms) => family.samples.find(s => s.t_ms === ms).actors;
@@ -161,7 +190,7 @@ const tests = {
         const {families, error} = fake.saved();
         assert.equal(error, undefined);
         assert(fake.lines.includes('GREF desktop motion done'));
-        assert.equal(fake.context.unsafe_mode, false);
+        assert.equal(fake.owned.size, 0, 'the bus name is given back');
         assert.deepEqual(Object.keys(families), ['flash-screen', 'flash-area', 'wallpaper', 'ripples']);
 
         const {flash} = at(families['flash-area'], 0);
@@ -205,7 +234,15 @@ const tests = {
         assert.equal(saved.stage, 'flash-screen');
         assert.match(saved.families['flash-area'].error, /ScreenshotArea failed: fake refusal/);
         assert.equal(saved.families.ripples.samples.length, 11);
-        assert.equal(fake.context.unsafe_mode, false);
+        assert.equal(fake.owned.size, 0, 'the bus name is given back');
+    },
+    async 'a taken portal name is recorded and the others still run'() {
+        const fake = load({broken: 'name'});
+        await assert.rejects(fake.run(), /could not own org\.freedesktop\.impl\.portal\.desktop\.gnome/);
+        const saved = fake.saved();
+        assert.equal(saved.stage, 'flash-screen');
+        assert.match(saved.families['flash-area'].error, /could not own/);
+        assert.equal(saved.families.ripples.samples.length, 11);
     },
 };
 let failed = 0;

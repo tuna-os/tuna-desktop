@@ -20,6 +20,7 @@
 // Sources relied on, gnome-shell tag 51.0 (js/ui/), unchanged in 51.2:
 //   screenshot.js: ScreenshotService.ScreenshotAsync and ScreenshotAreaAsync
 //     flash through _flashAsync once the picture is taken; Flashspot.fire.
+//   misc/util.js: DBusSenderChecker serves the owner of an allowed bus name.
 //   background.js: BackgroundManager._swapBackgroundActor fades the old actor
 //     out over the new one, which is placed below it.
 //   layout.js: PressureBarrier._trigger, HotCorner._toggleOverview.
@@ -42,6 +43,8 @@ const FLASH_DELAYS = [0, 125, 250, 375, 500];
 const WALLPAPER_DELAYS = [0, 250, 500, 750, 1000];
 // Both sides of each ring's delay (0, 50, 350) and end (830, 1050, 1350).
 const RIPPLE_DELAYS = [0, 50, 100, 200, 350, 500, 700, 830, 1050, 1200, 1350];
+// A caller GNOME's screenshot service serves (screenshot.js, ScreenshotService).
+const PORTAL_NAME = 'org.freedesktop.impl.portal.desktop.gnome';
 const FLASH_AREA = [320, 200, 400, 300];
 const WALLPAPERS = ['l', 'd'].map(v => `file:///usr/share/backgrounds/gnome/adwaita-${v}.jxl`);
 
@@ -210,13 +213,33 @@ async function sample(name, family, {delays, trigger, find}) {
 }
 
 // ---- Families --------------------------------------------------------------
+// Owns PORTAL_NAME, which no portal in this session does; returns its release.
+async function ownPortalName() {
+    let state = null;
+    const id = Gio.DBus.session.own_name(PORTAL_NAME, Gio.BusNameOwnerFlags.DO_NOT_QUEUE,
+        () => (state = 'acquired'), () => (state = 'lost'));
+    const release = () => Gio.DBus.session.unown_name(id);
+    try {
+        await waitFor(`the bus name ${PORTAL_NAME}`, () => state);
+        if (state === 'lost')
+            throw new Error(`could not own ${PORTAL_NAME}`);
+        await Scripting.sleep(500); // the service's own watch sees the new owner
+    } catch (error) {
+        release();
+        throw error;
+    }
+    return release;
+}
+
 // A real call of GNOME's screenshot service with flash on. The service only
-// serves gnome-settings-daemon and the portal, unless in GNOME's unsafe mode.
+// serves gnome-settings-daemon and the portal, so this calls it as the portal.
+// GNOME's unsafe mode would open it too, but puts an icon in the top bar
+// (panel.js) and a notification banner (main.js) in the frames.
 async function flash(name, family, method, signature, args, area) {
     family.trigger = `org.gnome.Shell.Screenshot.${method} with flash`;
     family.area = area;
     let reply;
-    global.context.unsafe_mode = true;
+    const releaseName = await ownPortalName();
     try {
         await sample(name, family, {
             delays: FLASH_DELAYS,
@@ -238,7 +261,7 @@ async function flash(name, family, method, signature, args, area) {
         const answer = await Promise.race([reply, Scripting.sleep(1000)]);
         throw answer?.error ? new Error(`${error.message}; ${method} failed: ${answer.error.message}`) : error;
     } finally {
-        global.context.unsafe_mode = false;
+        releaseName();
     }
     const {result, error} = await reply;
     if (!result?.[0])
