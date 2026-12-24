@@ -118,6 +118,8 @@ jobs:
       - name: Measure
         env:
           SCALES: ${{ inputs.scales }}
+          # The runner's ~/.local belongs to root: its container storage is mounted there.
+          TUNA_AGENT_HOME: ${{ runner.temp }}/tuna-agent
           LD_LIBRARY_PATH: ${{ github.workspace }}/bin
         run: |
           chmod +x bin/tuna-compositor bin/tuna-shell-gtk bin/runa-tuna

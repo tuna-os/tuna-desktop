@@ -24,6 +24,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import traceback
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -234,6 +235,7 @@ def main():
             try:
                 result = measure(name, compositor, shell, scale, out)
             except Exception as error:  # the others still say something
+                traceback.print_exc()
                 failures.append(f"{name} at {scale}: {error!r}")
                 continue
             results.append(result)
