@@ -66,6 +66,27 @@ fn in_terminal(line: &str) -> Result<String, String> {
     }
 }
 
+/// What Tab adds to a path. The names come from another thread, so a slow disk delays nothing.
+pub async fn complete_path(word: &str) -> Option<String> {
+    let completer = gio::FilenameCompleter::new();
+    completer.set_dirs_only(false);
+    let (there, wait) = async_channel::bounded(1);
+    completer.connect_got_completion_data(move |_| {
+        let _ = there.try_send(());
+    });
+    // The first question only starts the reading.
+    let found = completer.completion_suffix(word);
+    if found.is_none() {
+        let limit = std::time::Duration::from_secs(2);
+        glib::future_with_timeout(limit, wait.recv())
+            .await
+            .ok()?
+            .ok()?;
+    }
+    let found = found.or_else(|| completer.completion_suffix(word))?;
+    Some(found.into()).filter(|f: &String| !f.is_empty())
+}
+
 /// Opens a panel of Tuna Settings, or of GNOME Settings where that isn't installed. Both go by the
 /// same names for the panels that the shell opens.
 pub fn settings_panel(panel: &str) {

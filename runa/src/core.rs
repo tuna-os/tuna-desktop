@@ -20,22 +20,32 @@ use tuna_shell_host::notification_policy::GioPolicyStore;
 use tuna_shell_host::notifications::{Notification, NotificationCenter, Urgency};
 
 use crate::auth::{Auth, Timers};
+use crate::battery;
+use crate::capture::{self, Shot, Taken};
 use crate::clock::{self, ClockSettings};
 use crate::commands;
+use crate::device_dialog::Devices;
+use crate::extras::Extras;
+use crate::indicators::{self, Place, Status};
 use crate::input::Input;
+use crate::light::Light;
 use crate::logic::{self, ClockFormat};
+use crate::monitors::Monitors;
 use crate::power::{self, EndSession, Wanted};
 use crate::programs::{self, Asked, Programs};
 use crate::prompts::Prompts;
-use crate::services::Services;
+use crate::run_completion::{command_completion, completion_dirs, completion_prefix};
+use crate::services::{Ask, Services, brightness_level};
 use crate::session::{
     App, Battery, Cmd, Dialog, Level, LockView, Notice, Osd, PowerAction, Redraw, RunCommand, Same,
     Session, Stuck, Toggles, Window, WindowMenu, WindowRow, match_app,
 };
+use crate::sharing::Sharing;
 use crate::shell_dbus::{AcceleratorRequest, Service};
 use crate::shortcuts::{self, Does};
 use crate::shortcuts_overlay;
-use crate::{bus_names, keybindings};
+use crate::tray::Tray;
+use crate::{bus_names, keybindings, tray_switch};
 
 /// `MessageTray.NOTIFICATION_TIMEOUT` and `osdWindow.HIDE_TIMEOUT` of GNOME
 /// Shell 51, and the workspace popup's `DISPLAY_TIMEOUT`.
@@ -118,6 +128,15 @@ struct Core {
     workspace_timer: Option<glib::SourceId>,
     banner_timer: Option<glib::SourceId>,
     services: Option<Rc<Services>>,
+    extras: Option<Rc<Extras>>,
+    /// The pictures for the screenshot tool are being taken.
+    freezing: bool,
+    light: Option<Rc<Light>>,
+    monitors: Option<Rc<Monitors>>,
+    devices: Option<Rc<Devices>>,
+    sharing: Sharing,
+    /// While other programs may put icons in the top bar.
+    tray: Option<Tray>,
     session_bus: Option<gio::DBusConnection>,
     end_session: Option<Rc<EndSession>>,
     /// The end-session dialog, and the seconds left of all it had.
@@ -188,6 +207,13 @@ fn run(commands: async_channel::Receiver<Cmd>, sink: Sink) {
         workspace_timer: None,
         banner_timer: None,
         services: None,
+        extras: None,
+        freezing: false,
+        light: None,
+        monitors: None,
+        devices: None,
+        sharing: Sharing::default(),
+        tray: None,
         session_bus: None,
         end_session: None,
         ending: None,
@@ -213,6 +239,8 @@ fn run(commands: async_channel::Receiver<Cmd>, sink: Sink) {
         })
     };
     core.borrow_mut().services = Some(services);
+    start_extras(&core);
+    follow_tray(&core);
 
     start_prompts(&core);
     let input = {
@@ -432,12 +460,42 @@ fn refresh(core: &Shared) {
         do_not_disturb: boolean(&c.notifications, "show-banners").map(|show| !show),
     };
     if let Some(services) = &c.services {
-        c.session.quick = services.quick();
-        c.session.status = c.located.iter().cloned().chain(services.status()).collect();
+        let extras = c.extras.as_ref();
+        c.session.quick = services.quick(extras.map(|e| e.printers()));
+        c.session.more = extras.map_or_else(Vec::new, |e| e.quick());
+        let located = c.located.iter();
+        let located = located.map(|icon| Status::private(Place::Location, icon, "Location in use"));
+        let night = c.session.toggles.night_light == Some(true);
+        let night =
+            night.then(|| Status::new(Place::NightLight, "night-light-symbolic", "Night Light"));
+        let recording = c.sharing.recording().then(|| {
+            let label = "Screen is being recorded";
+            Status::private(Place::Recording, "media-record-symbolic", label)
+        });
+        let status = services.status().into_iter();
+        let status = status.chain(extras.into_iter().flat_map(|e| e.status()));
+        let status = status.chain(located).chain(night).chain(recording);
+        c.session.status = indicators::arranged(status);
         c.session.volume = services.volume();
         c.session.outputs = services.outputs();
         c.session.microphone = services.microphone();
-        c.session.brightness = services.brightness();
+        c.session.inputs = services.inputs();
+        let own = c.light.as_ref().and_then(|l| l.level());
+        c.session.brightness = own.map(brightness_level).or(services.brightness());
+    }
+    if let (Some(light), Some(control)) = (&c.light, &c.control) {
+        light.follow(control.native_outputs());
+        light.set_locked(c.session.locked);
+    }
+    if c.session.locked {
+        c.session.shot.open = None;
+    }
+    c.session.monitors = c.monitors.as_ref().and_then(|m| m.choice());
+    c.session.devices = c.devices.as_ref().and_then(|d| d.asked());
+    c.session.shared = c.sharing.shown();
+    let in_bar = boolean(&c.interface, "show-battery-percentage") == Some(true);
+    if let Some(b) = &mut c.session.battery {
+        b.in_bar = in_bar;
     }
     let mut expiring = None;
     {
@@ -551,6 +609,90 @@ fn clock_settings(s: &gio::Settings) -> ClockSettings {
     }
 }
 
+/// Starts what belongs to the desktop rather than to a system service.
+fn start_extras(core: &Shared) {
+    let changed = {
+        let core = core.clone();
+        move || {
+            let core = core.clone();
+            glib::idle_add_local_once(move || refresh(&core));
+        }
+    };
+    let notify = {
+        let core = core.clone();
+        move |icon: &str, label: &str| {
+            let osd = Osd {
+                icon: icon.into(),
+                spoken: label.into(),
+                label: label.into(),
+                level: None,
+                limit: 1.0,
+            };
+            let core = core.clone();
+            glib::idle_add_local_once(move || {
+                show_osd(&core, &mut core.borrow_mut(), osd);
+                refresh(&core);
+            });
+        }
+    };
+    let light = Light::start(changed.clone());
+    let devices = Devices::start(changed.clone());
+    let choose = {
+        let core = core.clone();
+        move |config| {
+            if let Some(control) = core.borrow_mut().control.as_mut() {
+                let _ = control.switch_monitor(config);
+            }
+        }
+    };
+    let monitors = Monitors::new(choose, changed.clone());
+    let extras = Extras::start(changed, notify);
+    let c = &mut *core.borrow_mut();
+    c.extras = Some(extras);
+    c.light = Some(light);
+    c.devices = Some(devices);
+    c.monitors = Some(monitors);
+}
+
+/// Has a tray for as long as the user wants one. Its name on the bus goes with it, so that no
+/// program hides in a tray that isn't there.
+fn follow_tray(core: &Shared) {
+    let core = core.clone();
+    tray_switch::follow(move |on| {
+        // It can come from inside `execute`.
+        let core = core.clone();
+        glib::idle_add_local_once(move || {
+            if core.borrow().tray.is_some() == on {
+                return;
+            }
+            let shown = {
+                let core = core.clone();
+                move |items| {
+                    let on = core.borrow().tray.is_some();
+                    core.borrow_mut().session.tray = if on { items } else { Vec::new() };
+                    refresh(&core);
+                }
+            };
+            let tray = on.then(|| Tray::start(shown)).flatten();
+            core.borrow_mut().tray = tray;
+            core.borrow_mut().session.tray.clear();
+            refresh(&core);
+        });
+    });
+}
+
+/// Changes what is known of who sees the screen, and comes back when its button may go.
+fn share(core: &Shared, change: impl FnOnce(&mut Sharing, Instant) -> Option<Duration>) {
+    let wait = change(&mut core.borrow_mut().sharing, Instant::now());
+    if let Some(wait) = wait {
+        let core = core.clone();
+        glib::timeout_add_local_once(wait, move || {
+            share(&core, Sharing::settle);
+            refresh(&core);
+        });
+    }
+}
+
 /// Shows the time again when the next minute (or second) starts.
 fn tick_clock(core: &Shared) {
     let seconds = core
@@ -635,6 +777,7 @@ fn watch_control(core: &Shared) {
             let programs = source.borrow().programs.clone();
             programs.iter().for_each(|p| p.control_changed(now));
             if now != Some(generation) {
+                share(&source, |s, at| s.connected(now.unwrap_or(0), at));
                 authenticate(&source, Auth::reconnected);
                 watch_control(&source);
                 return glib::ControlFlow::Break;
@@ -737,6 +880,17 @@ fn handle(core: &Shared, message: Handled) {
         Handled::WindowMenu(request) => {
             core.borrow_mut().session.window_menu = Some(window_menu(&request));
         }
+        Handled::MonitorSwitch {
+            can_switch,
+            has_builtin,
+            current,
+        } => {
+            let monitors = core.borrow().monitors.clone();
+            monitors
+                .iter()
+                .for_each(|m| m.follow(can_switch, has_builtin, current));
+        }
+        Handled::RemoteAccess(handles) => share(core, |s, now| s.update(&handles, now)),
         Handled::Accelerator { action, time, mode } => {
             // One of the shell's own comes back as a call of `press`.
             let programs = core.borrow().programs.clone();
@@ -793,6 +947,30 @@ fn execute(core: &Shared, cmd: Cmd) {
         (Cmd::Permit(id, choice), Some(p)) => return p.permit(id, choice),
         (cmd, _) => cmd,
     };
+    if let Cmd::CompleteRun(line) = cmd {
+        return complete(core, line);
+    }
+    if let Cmd::OpenScreenshot = cmd {
+        return open_screenshot(core);
+    }
+    if let Cmd::Shot(shot) = cmd {
+        return screenshot(core, shot);
+    }
+    if let Cmd::Monitors(request) = cmd {
+        let monitors = core.borrow().monitors.clone();
+        return monitors.into_iter().for_each(|m| m.ask(request.clone()));
+    }
+    if let Cmd::Device(device, settings) = cmd {
+        let devices = core.borrow().devices.clone();
+        devices.into_iter().for_each(|d| d.answer(device));
+        if settings {
+            commands::settings_panel("sound");
+        }
+        if device.is_some() || settings {
+            execute(core, Cmd::CloseOverview);
+        }
+        return;
+    }
     if let Cmd::Input(request) = cmd {
         let input = core.borrow().input.clone();
         return input.into_iter().for_each(|i| i.ask(request.clone()));
@@ -860,6 +1038,38 @@ fn execute(core: &Shared, cmd: Cmd) {
         }
         (Cmd::QuickOpened, _) => {
             c.services.iter().for_each(|s| s.read_backlight());
+            c.extras.iter().for_each(|e| e.shown(true));
+            c.light.iter().for_each(|l| l.shown(true));
+            Ok(())
+        }
+        (Cmd::QuickClosed, _) => {
+            c.extras.iter().for_each(|e| e.shown(false));
+            c.light.iter().for_each(|l| l.shown(false));
+            Ok(())
+        }
+        (Cmd::Ask(Ask::Brightness(percent)), _)
+            if c.light.as_ref().is_some_and(|l| l.set(percent)) =>
+        {
+            Ok(())
+        }
+        (Cmd::Slid(output), _) => {
+            c.services.iter().for_each(|s| s.slid(output));
+            Ok(())
+        }
+        (Cmd::Tray(ask), _) => {
+            c.tray.iter().for_each(|t| t.ask(ask.clone()));
+            Ok(())
+        }
+        (Cmd::StopSharing, Some(control)) => {
+            let all = c.sharing.handles().into_iter();
+            all.map(|(kind, id)| control.stop_remote_access(kind, id).map(drop))
+                .fold(Ok(()), Result::and)
+        }
+        (Cmd::Ask(Ask::Extra(extra)), _) => {
+            // It may show something over everything, which takes the core.
+            if let Some(extras) = c.extras.clone() {
+                glib::idle_add_local_once(move || extras.ask(extra));
+            }
             Ok(())
         }
         (Cmd::Ask(ask), _) => {
@@ -908,6 +1118,7 @@ fn execute(core: &Shared, cmd: Cmd) {
                 Err(error) => Some(RunCommand {
                     error: Some(error),
                     history: commands::history(),
+                    completion: None,
                 }),
             };
             Ok(())
@@ -926,7 +1137,14 @@ fn execute(core: &Shared, cmd: Cmd) {
                 None => Ok(()),
             };
             if let Some(bus) = c.session_bus.clone() {
-                glib::spawn_future_local(take_screenshot(bus, window.is_some()));
+                let core = core.clone();
+                glib::spawn_future_local(async move {
+                    let shot = capture::shoot(bus, window.is_some()).await;
+                    if shot.as_ref().is_some_and(|s| s.image.is_some()) {
+                        hold(&core);
+                    }
+                    taken(&core, shot);
+                });
             }
             focused
         }
@@ -1009,7 +1227,7 @@ fn show_dialogs(c: &mut Core) {
     if free && c.session.prompt.is_none() {
         c.session.dialog = prompts.and_then(|p| p.permission());
     }
-    c.session.stuck = c.stuck.last().map(|r| {
+    let stuck = c.stuck.iter().map(|r| {
         let name = r.app_id.as_deref().map(|id| {
             let ids: Vec<&str> = c.session.apps.iter().map(|a| a.id.as_str()).collect();
             let app = match_app(id, &ids).and_then(|id| c.session.app(id));
@@ -1030,11 +1248,13 @@ fn show_dialogs(c: &mut Core) {
             cancel: Cmd::ForceQuit(r.window, false),
         };
         Stuck {
+            window: r.window,
             dialog,
             at: [x, y, w, h].map(|n| n as f32),
             monitor: r.connector.clone(),
         }
     });
+    c.session.stuck = stuck.collect();
 }
 
 /// Asks whether to keep a change of the displays. The compositor puts them back by itself when
@@ -1177,6 +1397,7 @@ fn try_press(core: &Shared, does: Does) -> Result<(), ControlError> {
             c.session.run = Some(RunCommand {
                 error: None,
                 history: commands::history(),
+                completion: None,
             });
         }
         Does::Menu(menu) => {
@@ -1189,21 +1410,37 @@ fn try_press(core: &Shared, does: Does) -> Result<(), ControlError> {
             // It stays for as long as the user is on it.
             c.banner_timer.take().into_iter().for_each(|t| t.remove());
         }
-        Does::Volume(change) => {
-            if let Some(level) = c.services.as_ref().and_then(|s| s.volume_key(change)) {
+        Does::Volume(change, quiet) => {
+            let services = c.services.as_ref();
+            if let Some(level) = services.and_then(|s| s.volume_key(change, quiet)) {
                 show_level(core, c, "Volume", level);
             }
         }
-        Does::Brightness(by) => {
-            if let Some(level) = c.services.as_ref().and_then(|s| s.brightness_key(by)) {
+        Does::Brightness(step, here) => {
+            let pointer = c.control.as_ref().and_then(|c| c.pointer_output());
+            let output = pointer.filter(|_| here).map(str::to_owned);
+            if here && output.is_none() {
+                return Ok(());
+            }
+            let shown = {
+                let core = core.clone();
+                move |percent| {
+                    let level = brightness_level(percent);
+                    show_level(&core, &mut core.borrow_mut(), "Brightness", level);
+                    refresh(&core);
+                }
+            };
+            let light = c.light.as_ref();
+            let known = light.is_some_and(|l| l.step(output.as_deref(), step, shown));
+            // A backlight that belongs to no known monitor isn't one monitor's either.
+            if !known
+                && !here
+                && let Some(level) = c.services.as_ref().and_then(|s| s.brightness_key(step))
+            {
                 show_level(core, c, "Brightness", level);
             }
         }
-        Does::BrightnessCycle => {
-            if let Some(level) = c.services.as_ref().and_then(|s| s.brightness_cycle()) {
-                show_level(core, c, "Brightness", level);
-            }
-        }
+        Does::SwitchMonitor { mods } => c.monitors.iter().for_each(|m| m.press(mods)),
         Does::NewWindow => {
             let focused = c.session.windows.iter().find(|w| w.focused);
             let entry = focused
@@ -1509,30 +1746,120 @@ fn end_session(core: &Shared, wanted: Option<Wanted>) {
     glib::idle_add_local_once(move || refresh(&core));
 }
 
-/// Has the compositor save a picture in the user's folder for screenshots.
-async fn take_screenshot(bus: gio::DBusConnection, window: bool) {
-    // The menu that asked goes away first.
-    glib::timeout_future(Duration::from_millis(400)).await;
-    let (method, args) = match window {
-        true => ("ScreenshotWindow", (true, false, true, "").to_variant()),
-        false => ("Screenshot", (false, true, "").to_variant()),
+/// Finds what Tab adds to a line in Run a Command.
+fn complete(core: &Shared, line: String) {
+    let core = core.clone();
+    glib::spawn_future_local(async move {
+        let word = completion_prefix(&line).to_owned();
+        let more = if word.contains('/') {
+            commands::complete_path(&word).await
+        } else {
+            let find = move || command_completion(&word, &completion_dirs());
+            gio::spawn_blocking(find).await.ok().flatten()
+        };
+        if let (Some(run), Some(more)) = (&mut core.borrow_mut().session.run, more) {
+            run.completion = Some(Same::new((line, more)));
+        }
+        refresh(&core);
+    });
+}
+
+/// Asks for the frozen screen, and opens the tool on it.
+fn open_screenshot(core: &Shared) {
+    let bus = {
+        let c = &mut *core.borrow_mut();
+        // The compositor refuses too.
+        if c.session.locked || c.freezing || c.session.shot.open.is_some() {
+            return;
+        }
+        let Some(bus) = c.session_bus.clone() else {
+            return;
+        };
+        c.freezing = true;
+        bus
     };
-    let name = "org.gnome.Shell.Screenshot";
-    let path = "/org/gnome/Shell/Screenshot";
-    let flags = gio::DBusCallFlags::NONE;
-    let reply = bus.call_future(
-        Some(name),
-        path,
-        name,
-        method,
-        Some(&args),
-        None,
-        flags,
-        10_000,
-    );
-    if let Err(e) = reply.await {
-        eprintln!("runa-tuna: {method}: {e}");
+    let core = core.clone();
+    glib::spawn_future_local(async move {
+        let frozen = capture::freeze(bus).await;
+        {
+            let c = &mut *core.borrow_mut();
+            c.freezing = false;
+            c.session.shot.open = frozen.filter(|_| !c.session.locked).map(Same::new);
+        }
+        refresh(&core);
+    });
+}
+
+fn screenshot(core: &Shared, shot: Shot) {
+    let (open, locked) = {
+        let c = &mut *core.borrow_mut();
+        if let Shot::Pointer(x, y) = shot {
+            if let Some(control) = &mut c.control {
+                let _ = control.move_screenshot_pointer(x, y);
+            }
+            return;
+        }
+        c.session.shot.busy = false;
+        (c.session.shot.open.take(), c.session.locked)
+    };
+    if let Some(frozen) = open
+        && !locked
+        && !matches!(shot, Shot::Close | Shot::Copied)
+    {
+        hold(core);
+        let core = core.clone();
+        glib::spawn_future_local(async move {
+            taken(&core, capture::take(frozen, shot).await);
+        });
     }
+    refresh(core);
+}
+
+/// Keeps the keyboard for the clipboard, but not for long.
+fn hold(core: &Shared) {
+    core.borrow_mut().session.shot.busy = true;
+    let core = core.clone();
+    glib::timeout_add_local_once(Duration::from_secs(3), move || {
+        core.borrow_mut().session.shot.busy = false;
+        refresh(&core);
+    });
+}
+
+/// Copies a screenshot where that is still to be done, and says that there is one.
+fn taken(core: &Shared, taken: Option<Taken>) {
+    let Some(Taken { image, file }) = taken else {
+        eprintln!("runa-tuna: there is no screenshot");
+        core.borrow_mut().session.shot.busy = false;
+        return refresh(core);
+    };
+    {
+        let c = &mut *core.borrow_mut();
+        let name = match &image {
+            Some(_) => None,
+            None => file.as_ref().and_then(|f| f.file_name()),
+        };
+        let body = name.map_or_else(
+            || "You can paste the image from the clipboard.".to_owned(),
+            |name| name.to_string_lossy().into_owned(),
+        );
+        if let Some(image) = image {
+            c.session.shot.busy = true;
+            let copy = &mut c.session.shot.copy;
+            *copy = (copy.0.wrapping_add(1), Some(Same::new(image)));
+        }
+        let mut center = c.center.lock().unwrap_or_else(|e| e.into_inner());
+        let title = "Screenshot captured";
+        let id = center.notify(
+            "Screenshot",
+            title,
+            &body,
+            Vec::new(),
+            Urgency::Normal,
+            None,
+        );
+        center.set_source(id, "screenshot-recorded-symbolic", "");
+    }
+    refresh(core);
 }
 
 fn report(written: Result<(), glib::BoolError>) {
@@ -1628,6 +1955,27 @@ fn watch_apps(core: &Shared) {
 }
 
 /// UPower's aggregate battery. Nothing is shown on a machine without one.
+/// The battery from UPower's properties; `None` without one.
+fn read_battery(get: impl Fn(&str) -> Option<glib::Variant>) -> Option<Battery> {
+    let is = |name| get(name).and_then(|v| v.get::<bool>()) == Some(true);
+    let time = |name| get(name).and_then(|v| v.get::<i64>()).unwrap_or(0);
+    let percentage = get("Percentage").and_then(|v| v.get::<f64>());
+    let known = battery::Battery {
+        percentage: percentage.unwrap_or(0.0),
+        state: get("State").and_then(|v| v.get::<u32>()).unwrap_or(0),
+        time_to_empty: time("TimeToEmpty"),
+        time_to_full: time("TimeToFull"),
+        charge_threshold: is("ChargeThresholdEnabled"),
+    };
+    is("IsPresent").then(|| Battery {
+        percent: known.percentage.round() as u8,
+        icon: known.icon(),
+        title: known.title(),
+        summary: known.summary(),
+        in_bar: false,
+    })
+}
+
 fn watch_battery(core: &Shared) {
     let core = core.clone();
     glib::spawn_future_local(async move {
@@ -1642,17 +1990,8 @@ fn watch_battery(core: &Shared) {
         .await;
         let Ok(device) = device else { return };
         let read = move |device: &gio::DBusProxy| {
-            let get = |name| device.cached_property(name);
-            let present = get("IsPresent").and_then(|v| v.get::<bool>()) == Some(true);
-            core.borrow_mut().session.battery = present.then(|| Battery {
-                percent: get("Percentage")
-                    .and_then(|v| v.get::<f64>())
-                    .unwrap_or(0.0)
-                    .round() as u8,
-                icon: get("IconName")
-                    .and_then(|v| v.get::<String>())
-                    .unwrap_or_default(),
-            });
+            let battery = read_battery(|name| device.cached_property(name));
+            core.borrow_mut().session.battery = battery;
             refresh(&core);
         };
         read(&device);

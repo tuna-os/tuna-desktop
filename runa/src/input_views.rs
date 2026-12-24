@@ -154,20 +154,30 @@ pub struct Chooser {
     /// The modifiers last told of.
     held: u32,
     focused: bool,
+    /// What it asks is for this one of the switchers, whose number that is.
+    wrap: fn(Request) -> Cmd,
+    number: fn(&Session) -> Option<u32>,
 }
 
 impl Chooser {
     pub fn new(cmds: Cmds) -> Self {
+        let number = |s: &Session| s.input.switcher.as_ref().map(|s| s.number);
+        Self::of(cmds, Cmd::Input, number)
+    }
+
+    pub fn of(cmds: Cmds, wrap: fn(Request) -> Cmd, number: fn(&Session) -> Option<u32>) -> Self {
         Self {
             session: Arc::default(),
             cmds,
             held: 0,
             focused: false,
+            wrap,
+            number,
         }
     }
 
-    fn ask(&self, request: Request) {
-        self.cmds.send(Cmd::Input(request));
+    pub fn ask(&self, request: Request) {
+        self.cmds.send((self.wrap)(request));
     }
 
     pub fn focus(&mut self, on: bool, mods: u32) {
@@ -181,8 +191,7 @@ impl Chooser {
     /// Two switchers in quick succession may share the keyboard's one arrival, and the second
     /// has to hear of it too.
     pub fn set(&mut self, session: Arc<Session>, mods: u32) {
-        let number = |s: &Session| s.input.switcher.as_ref().map(|s| s.number);
-        let another = number(&self.session) != number(&session);
+        let another = (self.number)(&self.session) != (self.number)(&session);
         self.session = session;
         if another && self.focused {
             self.focus(true, mods);
@@ -199,7 +208,7 @@ impl Chooser {
 }
 
 /// As the compositor's keys have them.
-fn held(mods: Mods) -> u32 {
+pub fn held(mods: Mods) -> u32 {
     [
         (mods.shift, MOD_SHIFT),
         (mods.ctrl, MOD_CTRL),
@@ -226,10 +235,30 @@ pub fn switcher_key(c: &mut Chooser, key: &KeyEvent, _: &mut Tx) -> bool {
     true
 }
 
+/// How high an [`item`] with a picture of this size is.
+pub fn item_height(picture: f32) -> f32 {
+    6.0 + picture + 6.0 + shell::body().line_height + 6.0
+}
+
+/// One of the things to choose from: a picture over its name.
+pub fn item(key: &str, name: &str, picture: El, on: bool) -> El {
+    col()
+        .key(key.to_owned())
+        .role("option")
+        .label(name.to_owned())
+        .a11y_selected(on)
+        .padding(6.0)
+        .gap(6.0)
+        .items_center()
+        .radius(16.0)
+        .fill(shell::tint(if on { 0.2 } else { 0.0 }))
+        .child(picture)
+        .child(shell::line(name, shell::body()).a11y_hidden())
+}
+
 fn switcher_height() -> f32 {
-    let item = 6.0 + SYMBOL + 6.0 + shell::body().line_height + 6.0;
     // The card's border and padding.
-    item + 2.0 * (13.0 + AROUND)
+    item_height(SYMBOL) + 2.0 * (13.0 + AROUND)
 }
 
 pub fn switcher(c: &Chooser, cx: &mut Cx<Chooser>) -> El {
@@ -240,24 +269,12 @@ pub fn switcher(c: &Chooser, cx: &mut Cx<Chooser>) -> El {
     };
     let symbol = shell::type_scale(SYMBOL_POINTS / 11.0, 400.0);
     let cells = items.iter().enumerate().map(|(i, (name, short))| {
-        let on = i == *chosen;
         let square = row()
             .size(SYMBOL, SYMBOL)
             .items_center()
             .justify_center()
             .child(shell::line(short, symbol).a11y_hidden());
-        col()
-            .key(format!("source-{i}"))
-            .role("option")
-            .label(name.clone())
-            .a11y_selected(on)
-            .padding(6.0)
-            .gap(6.0)
-            .items_center()
-            .radius(16.0)
-            .fill(shell::tint(if on { 0.2 } else { 0.0 }))
-            .child(square)
-            .child(shell::line(name, shell::body()).a11y_hidden())
+        item(&format!("source-{i}"), name, square, i == *chosen)
     });
     let card = shell::switcher()
         .key("sources")
