@@ -54,6 +54,7 @@ scripts/tuna-agent screenshot
 cd runa && cargo test                  # state and views, without a display
 runa/parity target/debug runa/target/debug/runa-tuna --out target/runa-parity --check
 runa/accessible target/debug runa/target/debug/runa-tuna  # by role, name and keyboard
+runa/speech target/debug runa/target/debug/runa-tuna      # what Orca says; needs Orca 50
 runa/locks target/debug runa/target/debug/runa-tuna       # tries to get past the lock screen
 runa/prompts target/debug runa/target/debug/runa-tuna     # passwords and permission
 runa/settings target/debug runa/target/debug/runa-tuna    # with Tuna Settings

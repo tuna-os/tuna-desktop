@@ -1,0 +1,249 @@
+#!/bin/sh
+# What Orca says of Runa: the steps of scripts/tuna-orca-speech-proof that Runa has a part in,
+# with the same words, on the same kind of session.
+#
+# Usage: runa/speech GTK_BIN_DIR RUNA_BINARY [ARTIFACTS]
+#
+# Orca (50 or later), speech-dispatcher, at-spi2-core, xdotool, jq and Xvfb are needed. Orca
+# speaks through the real speech-dispatcher into a log, and is asked for with Super+Alt+S. Keys
+# are typed into the nested session's window; the pointer isn't used. Every step is judged, then
+# the script fails if one of them did. It isn't called "orca", as Orca gives up beside another.
+set -eu
+[ $# -ge 2 ] || { sed -n '5p' "$0" | cut -c3-; exit 2; }
+ROOT=$(cd "$(dirname "$0")/.." && pwd)
+if [ -z "${TUNA_PROOF_PRIVATE_BUS:-}" ]; then
+    TUNA_PROOF_PRIVATE_BUS=1 exec "$ROOT/scripts/lib/tuna-proof-session" --bus -- "$0" "$@"
+fi
+export LANG=C.UTF-8 LC_ALL=C.UTF-8
+COMPOSITOR=$(realpath "$1")/tuna-compositor
+RUNA=$(realpath "$2")
+OUT=${3:-$(mktemp -d)}
+mkdir -p "$OUT"
+OUT=$(cd "$OUT" && pwd)
+LIB=$ROOT/scripts/lib/tuna-orca-speech.py
+PY=/usr/bin/python3
+SPOKEN=$OUT/spoken.log
+STATE=$OUT/state.json
+: >"$SPOKEN"
+mkdir -p "$OUT/data/applications"
+for app in Speech Grid; do
+    printf '[Desktop Entry]\nType=Application\nName=%s Probe\nExec=true\nIcon=utilities-terminal\n' \
+        "$app" >"$OUT/data/applications/tuna-$app-probe.desktop"
+done
+RUN=$(mktemp -d /tmp/runa-orca.XXXXXX)
+mkdir -p "$OUT/config/speech-dispatcher/modules" "$OUT/data" "$OUT/speechd" "$OUT/home"
+chmod 700 "$RUN"
+export XDG_RUNTIME_DIR="$RUN" HOME="$OUT/home" GSETTINGS_BACKEND=keyfile
+export XDG_CONFIG_HOME="$OUT/config" XDG_DATA_HOME="$OUT/data" XDG_CACHE_HOME="$OUT/cache"
+export XDG_STATE_HOME="$OUT/state" TUNA_COMPOSITOR_STATE="$STATE"
+
+PIDS=
+SESSION=
+cleanup() {
+    [ -z "$SESSION" ] || { kill "$SESSION" 2>/dev/null || true; wait "$SESSION" 2>/dev/null || true; }
+    for pid in $PIDS; do kill "$pid" 2>/dev/null || true; done
+    rm -rf "$RUN"
+}
+trap cleanup EXIT INT TERM
+FAILED=0
+ok() { echo "ok: $1"; }
+bad() { echo "FAIL: $1" >&2; FAILED=1; }
+die() { echo "FAIL: $1" >&2; tail -20 "$OUT/session.log" >&2 || true; exit 1; }
+state() { # state QUERY SECONDS
+    end=$(($(date +%s) + $2))
+    while [ "$(date +%s)" -le "$end" ]; do
+        jq -e "$1" "$STATE" >/dev/null 2>&1 && return 0
+        sleep 0.1
+    done
+    return 1
+}
+# step NAME KEYS...: what Orca says from here on belongs to NAME.
+step() {
+    name=$1; shift
+    echo "=== $name" >>"$SPOKEN"
+    [ $# = 0 ] || xdotool key --clearmodifiers "$@"
+}
+# said WHAT NAME LINE...: Orca said every LINE after step NAME, in order.
+said() {
+    what=$1 name=$2; shift 2
+    if "$PY" "$LIB" expect "$SPOKEN" "$name" 20 "$@" >/dev/null 2>"$OUT/said.err"; then
+        ok "$what"
+    else
+        bad "$what: $(tr '\n' ' ' <"$OUT/said.err")"
+    fi
+    # The rest of its words belong to this step too.
+    sleep 1
+}
+
+for tool in orca speech-dispatcher xdotool jq; do
+    command -v "$tool" >/dev/null || die "$tool is needed"
+done
+cat >"$OUT/config/speech-dispatcher/speechd.conf" <<CONF
+LogLevel 3
+LogDir "$OUT/speechd"
+AudioOutputMethod "alsa"
+AddModule "tunalog" "sd_generic" "tunalog.conf"
+DefaultModule tunalog
+DefaultLanguage "en"
+CONF
+cat >"$OUT/config/speech-dispatcher/modules/tunalog.conf" <<CONF
+GenericExecuteSynth "printf '%s\\\\n' \\'\$DATA\\' >> $SPOKEN"
+GenericLanguage "en" "en" "UTF-8"
+GenericDefaultCharset "UTF-8"
+AddVoice "en" "MALE1" "tuna"
+DefaultVoice "tuna"
+CONF
+printf 'pcm.!default { type null }\nctl.!default { type null }\n' >"$HOME/.asoundrc"
+gsettings set org.gnome.desktop.a11y.applications screen-reader-enabled false
+
+/usr/libexec/at-spi-bus-launcher --launch-immediately >"$OUT/atspi.log" 2>&1 &
+PIDS="$PIDS $!"
+"$ROOT/scripts/lib/tuna-xvfb" -displayfd 3 -screen 0 1280x800x24 3>"$OUT/display" >"$OUT/xvfb.log" 2>&1 &
+PIDS="$PIDS $!"
+for _ in $(seq 1 60); do [ -s "$OUT/display" ] && break; sleep 0.5; done
+[ -s "$OUT/display" ] || die "Xvfb has no display"
+DISPLAY=:$(cat "$OUT/display")
+export DISPLAY
+for _ in $(seq 1 30); do xdotool getdisplaygeometry >/dev/null 2>&1 && break; sleep 0.5; done
+speech-dispatcher --run-single --timeout 0 >"$OUT/speechd-server.log" 2>&1 &
+PIDS="$PIDS $!"
+for _ in $(seq 1 60); do [ -S "$RUN/speech-dispatcher/speechd.sock" ] && break; sleep 0.2; done
+[ -S "$RUN/speech-dispatcher/speechd.sock" ] || die "speech-dispatcher has no socket"
+
+SOCKET=runa-orca-$$
+mkdir "$RUN/bin"
+ln -s "$RUNA" "$RUN/bin/tuna-shell-gtk"
+"$COMPOSITOR" --backend winit --socket "$SOCKET" --screen-reader --width 1280 --height 800 \
+    --shell-bin "$RUN/bin/tuna-shell-gtk" >"$OUT/session.log" 2>&1 &
+SESSION=$!
+for _ in $(seq 1 60); do
+    WID=$(xdotool search --name Smithay 2>/dev/null | head -1 || true)
+    [ -n "$WID" ] && break
+    sleep 0.5
+done
+[ -n "$WID" ] || die "no nested window"
+xdotool windowfocus --sync "$WID"
+state '.layers | any(.namespace == "tuna-panel" and .rect == [0, 0, 1280, 32])' 60 || die "no top bar"
+sleep 2
+
+step on super+alt+s
+state '.screen_reader_state == "active" and .a11y_keyboard.owner != null' 90 || die "Super+Alt+S didn't start Orca"
+said "Super+Alt+S starts Orca" on "Screen reader on."
+sleep 3
+step learn Insert+h
+said "Orca has its own keys" learn "Entering learn mode."
+step learn-exit Escape
+said "and gives them back" learn-exit "Exiting learn mode."
+
+for title in Alpha Beta; do
+    WAYLAND_DISPLAY=$SOCKET "$PY" "$LIB" window "$title" >"$OUT/probe-$title.log" 2>&1 &
+    PIDS="$PIDS $!"
+    state ".windows | any(.app_id == \"org.tuna.Probe$title\")" 30 || die "no window $title"
+    sleep 2
+done
+state '.focused_app_id == "org.tuna.ProbeBeta"' 10 || die "Beta doesn't have the keyboard"
+
+step bar ctrl+alt+Tab
+said "the top bar" bar "Top Bar" "Activities" "toggle button not pressed."
+step bar-next Right
+said "Right goes to the clock" bar-next "Date and Time" "menu."
+step bar-leave Escape
+said "Escape goes back to the window" bar-leave "Beta button"
+
+step quick super+s
+said "quick settings" quick "Take Screenshot" "button."
+step quick-next Tab
+# Orca drops the role when it echoes the key late.
+said "Tab goes on" quick-next "Lock Screen"
+step quick-dark Tab Tab
+said "a switch" quick-dark "Dark Style" "toggle button not pressed."
+step quick-press space
+said "Space presses it" quick-press "pressed"
+step quick-again space
+said "and again" quick-again "not pressed"
+step quick-close Escape
+said "Escape goes back" quick-close "Beta button"
+
+step calendar super+v
+said "the calendar" calendar "Previous month" "button."
+step calendar-next Tab
+said "the next page" calendar-next "Next month" "button."
+step calendar-day Tab
+said "the first day" calendar-day "button."
+step calendar-week Down
+said "a week later" calendar-week "button."
+"$PY" "$LIB" week-later "$SPOKEN" calendar-day calendar-week "$(date +%Y-%m-%d)" >/dev/null 2>"$OUT/said.err" &&
+    ok "the days are a week apart" || bad "the days: $(cat "$OUT/said.err")"
+step calendar-close Escape
+said "Escape goes back" calendar-close "Beta button"
+
+step banner
+WAYLAND_DISPLAY=$SOCKET notify-send -a "Tuna Proof" "Build finished" "All tests passed"
+words="Tuna Proof, Build finished, All tests passed"
+said "a banner says all of itself" banner "notification" "$words Just now"
+times=$(sed '1,/^=== banner$/d' "$SPOKEN" | grep -c "$words" || true)
+[ "$times" = 1 ] && ok "once" || bad "the banner was said $times times"
+step banner-focus super+n
+said "Super+N goes to it" banner-focus "notification" "$words."
+step banner-leave Escape
+said "Escape goes back" banner-leave "Beta button"
+
+echo "=== switcher" >>"$SPOKEN"
+xdotool keydown alt key Tab
+said "Alt+Tab" switcher "org.tuna.ProbeAlpha: Alpha"
+echo "=== switcher-next" >>"$SPOKEN"
+xdotool key Tab
+said "the next window" switcher-next "org.tuna.ProbeBeta: Beta"
+xdotool keyup alt
+sleep 1
+
+step run alt+F2
+said "the run dialog" run "Run a Command" "entry."
+step run-close Escape
+said "Escape goes back" run-close "Beta button"
+
+step search super
+said "the overview" search "Search" "entry" "Type to search."
+echo "=== results" >>"$SPOKEN"
+xdotool type --delay 300 probe
+said "what is typed" results p r o b e
+found() { "$PY" "$LIB" count "$SPOKEN" "$1" "$2"; }
+# named NAME: the result that Orca named after step NAME.
+named() {
+    for _ in $(seq 100); do
+        app=$(sed "1,/^=== $1\$/d; /^===/,\$d" "$SPOKEN" | grep -xE '(Speech|Grid) Probe' || true)
+        [ -z "$app" ] || { sleep 1; echo "$app"; return; }
+        sleep 0.2
+    done
+}
+step result-next Tab
+next=$(named result-next)
+step result-other ISO_Left_Tab
+other=$(named result-other)
+if [ -n "$next" ] && [ -n "$other" ] && [ "$next" != "$other" ]; then
+    ok "Tab goes to a result, Shift+Tab to the other one"
+else
+    bad "Tab went to [$next], Shift+Tab to [$other]"
+fi
+step search-clear Escape
+step search-close Escape
+said "Escape goes back" search-close "Beta button"
+
+step access
+gsettings set org.gnome.desktop.a11y.applications screen-reader-enabled true
+step access-bar ctrl+alt+Tab
+said "the top bar once more" access-bar "Activities"
+step access-menu Right Right
+said "the accessibility menu" access-menu "Accessibility" "menu."
+step access-leave Escape
+said "Escape goes back" access-leave "Beta button"
+
+step off super+alt+s
+state '.screen_reader_state == "disabled"' 30 && ok "Super+Alt+S stops Orca" || bad "Orca goes on"
+kill -0 "$SESSION" 2>/dev/null || bad "the session is gone"
+if grep -qE "panicked|control socket closed" "$OUT/session.log"; then bad "Runa crashed"; fi
+if [ "$FAILED" != 0 ]; then
+    echo "All that Orca said is in $SPOKEN" >&2
+    exit 1
+fi
+echo "ok: Orca reads Runa"
