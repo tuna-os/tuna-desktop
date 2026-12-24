@@ -23,7 +23,8 @@ def synthetic_capture():
         "gnome_shell": "synthetic, not GNOME output", "monitor": [600, 400], "accent_color": "synthetic",
         "engine": "tuna-test", "png": "ibus-candidates.png",
         "client": {"title": "Fake", "rect": [100, 100, 300, 100]},
-        "caret": [150, 140, 1, 20],
+        # GTK 4 reports its caret with no width (gtktext.c, update_im_cursor_location).
+        "caret": [150, 140, 0, 20],
         "popup": {"rect": [130, 170, 90, 100], "boxpointer_rect": [130, 160, 90, 110], "arrow_side": "TOP"},
         "gap": 10,
         "orientation": "vertical", "selected_row": 0,
@@ -80,7 +81,7 @@ class IbusCandidatesReference(unittest.TestCase):
             reference["gnome"]["ibus_candidates_js_sha256"],
             hashlib.sha256((ROOT / "tests/gnome-reference/ibus-candidates.js").read_bytes()).hexdigest())
         self.assertEqual(reference["gap"], 10)
-        self.assertEqual(reference["caret"], [150, 140, 1, 20])
+        self.assertEqual(reference["caret"], [150, 140, 0, 20])
         self.assertEqual(reference["selected_row"], 0)
         self.assertEqual([c["text"] for c in reference["candidates"]], ["你", "尼", "泥"])
         self.assertEqual([c["label"] for c in reference["candidates"]], ["1", "2", "3"])
@@ -115,8 +116,12 @@ class IbusCandidatesReference(unittest.TestCase):
                 ("popup: rect", lambda c: c["popup"].update(rect=[1, 2, 3])),
                 ("popup: rect", lambda c: c["popup"].update(rect=[130, 170, 0, 100])),
                 ("popup: arrow_side", lambda c: c["popup"].pop("arrow_side")),
-                ("caret: rect", lambda c: c.update(caret=[150, 140, 1, 0])),
-                ("the caret is outside the client window", lambda c: c.update(caret=[0, 140, 1, 20])),
+                ("caret: rect has no height", lambda c: c.update(caret=[150, 140, 0, 0])),
+                ("caret: rect has a negative width", lambda c: c.update(caret=[150, 140, -1, 20])),
+                ("caret: rect is not 4 numbers", lambda c: c.update(caret=[150, 140, 20])),
+                ("caret: rect is not 4 numbers", lambda c: c.update(caret=[150, 140, float("nan"), 20])),
+                ("the caret is outside the client window", lambda c: c.update(caret=[0, 140, 0, 20])),
+                ("client: rect is empty", lambda c: c["client"].update(rect=[150, 100, 0, 100])),
                 ("the popup is outside the monitor", lambda c: c.update(monitor=[200, 400])),
                 ("gap was not recorded", lambda c: c.pop("gap")),
                 ("gap is 6", lambda c: c.update(gap=6)),
@@ -126,6 +131,8 @@ class IbusCandidatesReference(unittest.TestCase):
                 ("candidates are ['你', '尼']", lambda c: c["candidates"].pop()),
                 ("index labels are", lambda c: c["candidates"][2].update(label="4")),
                 ("candidate 1: text_rect", lambda c: c["candidates"][1].pop("text_rect")),
+                ("candidate 1: label_rect is empty",
+                 lambda c: c["candidates"][1].update(label_rect=[140, 210, 0, 20])),
                 ("candidate 1: rect is outside the popup", lambda c: c["candidates"][1].update(rect=[0, 205, 80, 30])),
                 ("candidate 1: label_rect is outside its row",
                  lambda c: c["candidates"][1].update(label_rect=[140, 180, 15, 20])),

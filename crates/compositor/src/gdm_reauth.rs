@@ -36,10 +36,11 @@
 //! as one question whose answer is one of its keys and goes back with
 //! `SelectChoice`. While `org.gnome.login-screen
 //! enable-switchable-authentication` is on it enables `CustomJSON` too, for
-//! web login and the passkey: `gdm-switchable-auth` then runs beside the
-//! password, and of the mechanisms SSSD offers there (`auth-mechanisms`) the
-//! lock relays `eidp` and `passkey`, of which one is answered. A service with
-//! nothing to offer is left
+//! web login, the passkey and SSSD's smart card: `gdm-switchable-auth` then
+//! runs beside the password, and of the mechanisms SSSD offers there
+//! (`auth-mechanisms`) the lock relays `eidp`, `passkey` and `smartcard` (the
+//! last while `enable-smartcard-authentication` is on), of which one is
+//! answered. A service with nothing to offer is left
 //! ([`Conversation::abandon`]), never cancelled, because `Cancel` would stop
 //! the password too. JSON on any other service has no handler and fails that
 //! conversation. A GDM without the extensions verifies as before, without
@@ -54,7 +55,7 @@ use std::sync::{mpsc, Arc, Condvar, LazyLock, Mutex, PoisonError, Weak};
 use std::time::{Duration, Instant};
 
 use gio::glib;
-use tuna_gdm::sssd::{Passkey, WebLogin};
+use tuna_gdm::sssd::{Certificate, Passkey, Smartcard, WebLogin};
 use tuna_gdm::{Call, Signal};
 
 use crate::pam_cancel::Cancellation;
@@ -66,7 +67,8 @@ pub const PASSWORD_SERVICE: &str = "gdm-password";
 pub const FINGERPRINT_SERVICE: &str = "gdm-fingerprint";
 /// GDM's smart-card service, which the lock's smart-card conversation runs.
 pub const SMARTCARD_SERVICE: &str = "gdm-smartcard";
-/// GDM's service for SSSD's mechanisms, which the lock's web login and passkey run.
+/// GDM's service for SSSD's mechanisms, which the lock's web login, passkey
+/// and SSSD smart card run.
 pub const WEB_LOGIN_SERVICE: &str = tuna_gdm::sssd::SERVICE;
 /// Bound on each D-Bus step: opening the channel, beginning, answering,
 /// cancelling.
@@ -74,8 +76,8 @@ const CALL_TIMEOUT: Duration = Duration::from_secs(5);
 /// The extensions the lock always handles.
 const EXTENSIONS: &[&str] = &[tuna_gdm::CHOICE_LIST];
 /// Those it handles while switchable authentication is on: SSSD's
-/// mechanisms, of which it offers web login and the passkey. With the setting off GDM must
-/// not offer them to its PAM modules.
+/// mechanisms, of which it offers web login, the passkey and the smart card.
+/// With the setting off GDM must not offer them to its PAM modules.
 const SWITCHABLE_EXTENSIONS: &[&str] = &[tuna_gdm::CHOICE_LIST, tuna_gdm::CUSTOM_JSON];
 /// Signals one conversation may have queued before it reads them.
 const QUEUE: usize = 64;
@@ -127,11 +129,13 @@ pub(crate) enum Step {
         prompt: String,
         choices: Vec<(String, String)>,
     },
-    /// Offer SSSD's web login, its passkey or both (never neither) and answer
-    /// one of them with its `JsonReply` once the user is done.
+    /// Offer SSSD's web login, its passkey and its smart card, those that are
+    /// there (at least one), and answer one of them with its `JsonReply` once
+    /// the user is done.
     Offer {
         web_login: Option<WebLogin>,
         passkey: Option<Box<Passkey>>,
+        smartcard: Option<Smartcard>,
     },
     /// The service has nothing to offer this user: leave it, quietly and
     /// without a `Cancel`.
@@ -168,6 +172,31 @@ pub(crate) struct Mapper {
     held: Option<String>,
     /// The web login service's offer went out.
     offered: bool,
+    /// `enable-smartcard-authentication`, asked for each request of SSSD's.
+    smartcard: Setting,
+}
+
+/// A login-screen setting, read afresh each time.
+type Setting = Arc<dyn Fn() -> bool + Send + Sync>;
+
+/// Whether the shell can be sent this smart card's certificates.
+fn smartcard_fits(card: &Smartcard) -> bool {
+    let certificates: Vec<_> = card
+        .certificates
+        .iter()
+        .zip(0..)
+        .map(|(certificate, sequence)| {
+            let (title, subtitle) = certificate.title_and_subtitle();
+            tuna_shell_control::SmartcardCertificate {
+                sequence,
+                title,
+                subtitle,
+                pin_prompt: certificate.pin_prompt.clone(),
+                uses_keypad: certificate.uses_keypad,
+            }
+        })
+        .collect();
+    tuna_shell_control::sssd_smartcard_valid(&certificates)
 }
 
 impl Mapper {
@@ -176,7 +205,15 @@ impl Mapper {
             service: service.into(),
             held: None,
             offered: false,
+            smartcard: Arc::new(|| false),
         }
+    }
+
+    /// The mapper of SSSD's mechanisms, which offers the smart card while
+    /// `setting` is on.
+    fn with_smartcard(mut self, setting: Setting) -> Self {
+        self.smartcard = setting;
+        self
     }
 
     fn generic(&self, text: &str) -> bool {
@@ -232,13 +269,16 @@ impl Mapper {
                         &offer.touch_instruction,
                     )
                 });
-                if web_login.is_none() && passkey.is_none() {
+                let smartcard = tuna_gdm::sssd::smartcard(json)
+                    .filter(|card| smartcard_fits(card) && (self.smartcard)());
+                if web_login.is_none() && passkey.is_none() && smartcard.is_none() {
                     return Some(Step::Decline);
                 }
                 self.offered = true;
                 Some(Step::Offer {
                     web_login,
                     passkey: passkey.map(Box::new),
+                    smartcard,
                 })
             }
             Signal::InfoQuery { .. }
@@ -628,6 +668,8 @@ pub struct Source {
     /// `enable-switchable-authentication`, asked for each channel and each
     /// web login.
     switchable: Box<dyn Fn() -> bool + Send + Sync>,
+    /// `enable-smartcard-authentication`, asked for each request of SSSD's.
+    smartcard: Setting,
 }
 
 impl Source {
@@ -640,6 +682,7 @@ impl Source {
                 started_by_gdm: Mutex::new(None),
                 shared: Mutex::new(Weak::new()),
                 switchable: Box::new(crate::runtime::auth::switchable_enabled),
+                smartcard: Arc::new(crate::runtime::auth::smartcard_enabled),
             })
         });
         SYSTEM.clone()
@@ -660,11 +703,23 @@ impl Source {
         started_by_gdm: bool,
         switchable: impl Fn() -> bool + Send + Sync + 'static,
     ) -> Arc<Self> {
+        Self::with_settings(address, started_by_gdm, switchable, || true)
+    }
+
+    /// [`Self::with_switchable`], with `enable-smartcard-authentication`.
+    #[doc(hidden)]
+    pub fn with_settings(
+        address: impl Into<String>,
+        started_by_gdm: bool,
+        switchable: impl Fn() -> bool + Send + Sync + 'static,
+        smartcard: impl Fn() -> bool + Send + Sync + 'static,
+    ) -> Arc<Self> {
         Arc::new(Self {
             manager: Some(address.into()),
             started_by_gdm: Mutex::new(Some(started_by_gdm)),
             shared: Mutex::new(Weak::new()),
             switchable: Box::new(switchable),
+            smartcard: Arc::new(smartcard),
         })
     }
 
@@ -895,7 +950,9 @@ impl Reauth {
                 return Start::Refuse;
             }
             let gate = channel.gate.clone();
-            if let Some(conversation) = Conversation::begin(channel, self.service, user) {
+            if let Some(mut conversation) = Conversation::begin(channel, self.service, user) {
+                conversation.mapper =
+                    Mapper::new(self.service).with_smartcard(self.source.smartcard.clone());
                 return Start::Gdm(conversation);
             }
             if !gate.is_closed() {
@@ -1020,6 +1077,19 @@ impl Conversation {
                 &passkey.kerberos,
                 &passkey.crypto_challenge,
             ),
+        })
+    }
+
+    /// GDM's `CustomJSON.Reply` with the PIN of a smart card's certificate.
+    pub(crate) fn smartcard_pin(
+        &self,
+        id: &str,
+        certificate: &Certificate,
+        pin: &str,
+    ) -> Result<(), String> {
+        self.channel.call(Call::JsonReply {
+            service: self.service.to_owned(),
+            json: tuna_gdm::sssd::smartcard_reply(id, pin, certificate),
         })
     }
 

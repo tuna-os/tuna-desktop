@@ -127,6 +127,14 @@ class BackendTests(unittest.TestCase):
         self.assertEqual(argv[3:], [IMAGE, str(self.vm.raw), "40G", f"{self.vm.key}.pub", "tuna-test"])
         self.assertEqual(stdin, b"tuna\n")
 
+    def test_the_receipt_states_the_kernel_arguments_the_helper_installs(self):
+        self.boot()
+        kargs = re.search(r"Kargs: \[\]string\{([^}]*)\}", corral_qemu.DISK_HELPER.read_text())[1]
+        installed = re.findall(r'"([^"]*)"', kargs)
+        self.assertEqual(self.provision["kernel_arguments"], installed)
+        # Published Marlin images ship sshd off; `corral wait` needs it.
+        self.assertIn("systemd.wants=sshd.service", installed)
+
     def test_wrong_profile_or_missing_kvm_is_refused(self):
         self.host.info["memory"] = "4G"
         with self.assertRaisesRegex(ValueError, "profile"):
@@ -295,11 +303,40 @@ class CommandLineTests(unittest.TestCase):
                 self.assertEqual(manifest["corral"]["source"], corral_qemu.CORRAL_SOURCE)
 
     def test_readiness_timeout_stops_the_run_and_still_cleans_up(self):
-        journey = load_journey()
-        with self.ready(journey, False):
-            outcome, manifest = self.run_main(journey, self.fake_vm())
-        self.assertIn("VM not ready", str(outcome))
-        self.assertEqual((manifest["steps"], manifest["cleanup"]), ([], {"deleted": True}))
+        def refuse(argv):
+            raise subprocess.TimeoutExpired(argv, 90)
+
+        def paint(argv):
+            Path(argv[-1]).write_bytes(b"frame")
+            return SimpleNamespace(returncode=0, stdout="written", stderr="")
+
+        def fail(argv):
+            return SimpleNamespace(returncode=1, stdout="", stderr="no display")
+
+        for screenshot, expected in ((paint, {"exit": 0, "stdout": "written", "frame": "not-ready.png"}),
+                                     (fail, {"exit": 1, "stderr": "no display"}),
+                                     (refuse, {"error": "TimeoutExpired"})):
+            journey, events = load_journey(), []
+
+            def command(argv, **kwargs):
+                if argv[1] == "screenshot":
+                    events.append(Path(argv[-1]).name)
+                    return screenshot(argv)
+                return SimpleNamespace(returncode=1, stdout=json.dumps({"ready": False}), stderr="")
+
+            vm = self.fake_vm()
+            vm.cleanup = lambda: events.append("cleanup") or {"deleted": True}
+            with self.subTest(screenshot=screenshot.__name__), patch.object(journey, "run", side_effect=command):
+                outcome, manifest = self.run_main(journey, vm)
+                self.assertIn("VM not ready", str(outcome))
+                self.assertIn("VM not ready", manifest["error"])
+                self.assertEqual((manifest["steps"], manifest["cleanup"]), ([], {"deleted": True}))
+                self.assertEqual((events[0], events[-1]), ("not-ready.png", "cleanup"))
+                capture = manifest["not_ready_capture"]
+                self.assertEqual(capture["argv"][:3], ["corral", "screenshot", "qemu//local/x"])
+                self.assertEqual("frame" in capture, screenshot is paint)
+                for key, value in expected.items():
+                    self.assertIn(str(value), str(capture[key]))
 
     def test_another_console_size_stops_the_run(self):
         journey = load_journey()

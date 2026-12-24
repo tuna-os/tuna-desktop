@@ -73,6 +73,17 @@ def rect(where, name, value):
     return value
 
 
+def caret_rect(where, name, value):
+    """A caret may have no width: GTK 4 reports its own so (gtktext.c,
+    update_im_cursor_location), and GNOME Shell passes that on."""
+    numbers(where, name, value, 4)
+    if value[2] < 0:
+        fail(f"{where}: {name} has a negative width")
+    if value[3] <= 0:
+        fail(f"{where}: {name} has no height")
+    return value
+
+
 def inside(inner, outer):
     return all(inner[i] >= outer[i] - SLACK
                and inner[i] + inner[i + 2] <= outer[i] + outer[i + 2] + SLACK for i in (0, 1))
@@ -82,7 +93,7 @@ def distil_popup(capture):
     popup = capture["popup"]
     box = rect("popup", "rect", popup.get("rect"))
     pointer = rect("popup", "boxpointer_rect", popup.get("boxpointer_rect"))
-    caret = rect("caret", "rect", capture["caret"])
+    caret = caret_rect("caret", "rect", capture["caret"])
     client = rect("client", "rect", capture["client"].get("rect"))
     if not inside(caret, client):
         fail(f"the caret is outside the client window: {caret} in {client}")

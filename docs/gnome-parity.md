@@ -193,6 +193,7 @@ virtual keyboard. When GNOME's popup shows 你, 尼 and 泥 it records the popup
 caret rectangles, the gap between them, each row's index label, text and
 rectangles, the selected row, the orientation, whether the page buttons show,
 and the theme's padding, spacing, fonts and colours, with one frame.
+GTK 4 reports its caret with no width, so the caret's width may be 0.
 
 ```sh
 scripts/tuna-gnome-reference --ibus-candidates

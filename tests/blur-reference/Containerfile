@@ -15,3 +15,7 @@ RUN dnf -y --enablerepo=updates-testing install gnome-shell mesa-dri-drivers \
 RUN dnf -y --setopt=install_weak_deps=False install libseat libinput libwacom libxkbcommon-x11 libXcursor libXi \
       libX11-xcb libglvnd-egl libglvnd-gles gtk4-layer-shell \
     && dnf clean all
+# A real browser whose tabs detach through xdg_toplevel_drag_v1
+# (run-toplevel-drag.sh).
+RUN dnf -y --setopt=install_weak_deps=False install chromium \
+    && dnf clean all

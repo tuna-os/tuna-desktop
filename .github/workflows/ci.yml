@@ -3062,7 +3062,7 @@ jobs:
           PY
       # Each proof's marker line is its assertions.txt ("<ID> pass <desc>"):
       # the parity ledger reads lock-idle-frames' (#1122).
-      - name: Prove real GTK OSD fade-out, panel menu close/switch (#501), lock curtain (#502), a settled lock screen's idle frame clock (#1122), the lock screen's end-session card (#365) and polkit dialog (#1637), remote access indicator (#1162 F2), quick-settings dimming (#1615), the end-session dialog's other users (#1210), the close dialog's scale-in (#2498) and the shortcuts card's fit (#2245)
+      - name: Prove real GTK OSD fade-out, panel menu close/switch (#501), lock curtain (#502), a settled lock screen's idle frame clock (#1122), the lock screen's end-session card (#365) and polkit dialog (#1637), the busy-volume prompt (#361), remote access indicator (#1162 F2), quick-settings dimming (#1615), the end-session dialog's other users (#1210), the close dialog's scale-in (#2498) and the shortcuts card's fit (#2245)
         run: |
           /usr/bin/python3 - <<'PY'
           import hashlib, json, os, pathlib, signal, subprocess
@@ -3085,6 +3085,7 @@ jobs:
               ('lock-idle-frames', 'TUNA_REQUIRE_LOCK_IDLE_FRAMES=1', 'lock::auth_transport_ui_tests::actual_gtk_settled_lock_screen_requests_no_frames', 'LOCK-IDLE-FRAMES pass ', 'actual GTK lock window, frame clock and layout under private X11; the session-lock surface and compositor-side frame callbacks are measured on the vkms replica (#1122)'),
               ('lock-power-card', 'TUNA_REQUIRE_LOCK_POWER_CARD=1', 'lock::auth_transport_ui_tests::actual_gtk_power_card_is_modal_and_follows_the_lock', 'LOCK-POWER-CARD pass ', 'actual GTK lock window and end-session dialog with their production controllers and timers under private X11 (#365); the session-lock surface, real input and the PAM unlock are proven by G-LOCK-POWER-MENU and G-LOCK-POWER-UNLOCK'),
               ('lock-polkit', 'TUNA_REQUIRE_LOCK_POLKIT=1', 'lock::auth_transport_ui_tests::actual_gtk_polkit_dialog_on_the_lock_screen', 'LOCK-POLKIT pass ', 'actual GTK lock windows and polkit agent under private X11, asked over a private D-Bus connection with a stand-in helper (#1637); the session-lock surface, real input and the PAM unlock are proven by G-POLKIT-LOCKED'),
+              ('mount-processes', 'TUNA_REQUIRE_MOUNT_DIALOG=1', 'mount_operation::tests::actual_gtk_processes_card_updates_in_place', 'MOUNT-PROCESSES pass ', 'actual GTK busy-volume card under private X11 (#361); the dialog of the running shell, its keys and its D-Bus answers are proven by G-MOUNT-HANDLER'),
               ('qs-dim', 'TUNA_REQUIRE_QS_DIM=1', 'qs_grid_tests::actual_gtk_every_grid_toggle_dims_under_any_open_menu', 'QS-DIM pass ', 'actual GTK quick-settings grid, toggles and menus under private X11 (#1615); the drawn dimming of the real panel is proven by G-QS-DIM-ALL'),
               ('end-session-users', 'TUNA_REQUIRE_END_SESSION_UI=1', 'power::tests::actual_gtk_other_users_show_before_accountsservice_answers', 'END-SESSION-USERS-PROMPT pass ', 'actual GTK end-session dialog widgets under private X11 with logind and AccountsService stand-ins on a private bus (#1210); the dialog of the running shell is proven by G-END-SESSION-USERS and G-END-SESSION-ACCOUNT-LIVE'),
               ('notify-stack', 'TUNA_REQUIRE_NOTIFY_UI=1', 'notify::gtk_action_lifecycle_tests::actual_gtk_captured_actions_obey_resident_lifecycle', 'NOTIFY-STACK pass ', 'actual GTK calendar message list layout under private X11 (#1561): an overflowing list keeps every message at its natural height without overlap; the layer-shell date menu on hardware was checked by hand'),
@@ -3451,6 +3452,10 @@ jobs:
       # prove blur absent before commit, present while the object lives,
       # and gone after destroy. tuna-shell-blur-tests.py is
       # G-SHELL-BLUR-OSK's judge on synthetic captures (#1946).
+      # G-TOPLEVEL-DRAG-BROWSER: the image also holds Fedora's Chromium, whose
+      # tab detaches, drops, reattaches and cancels through xdg_toplevel_drag
+      # on the same packaged compositor (#364). It runs whether or not the
+      # background-effect capture passed, for eight minutes at most.
       - name: Compare background blur with GNOME 51
         id: blur-parity
         if: ${{ !cancelled() && steps.candidate.outcome == 'success' && contains(fromJSON(needs.select-lanes.outputs.lanes), 'blur-parity') }}
@@ -3459,7 +3464,7 @@ jobs:
           trap 'podman rmi --force localhost/tuna-blur-reference || true' EXIT
           python3 scripts/lib/background-effect-oracle-tests.py
           python3 scripts/lib/tuna-shell-blur-tests.py
-          shellcheck scripts/tuna-blur-parity tests/blur-reference/run-gnome.sh tests/blur-reference/run-tuna.sh tests/blur-reference/run-shell.sh tests/blur-reference/run-background-effect.sh tests/blur-reference/no-shell.sh
+          shellcheck scripts/tuna-blur-parity tests/blur-reference/run-gnome.sh tests/blur-reference/run-tuna.sh tests/blur-reference/run-shell.sh tests/blur-reference/run-background-effect.sh tests/blur-reference/run-toplevel-drag.sh tests/blur-reference/no-shell.sh
           scripts/tuna-blur-parity --candidate "$RUNNER_TEMP/candidate" --out blur-parity-artifacts
           printf '%s\n' "$GITHUB_SHA" >blur-parity-artifacts/candidate-revision.txt
       - if: ${{ always() && contains(fromJSON(needs.select-lanes.outputs.lanes), 'blur-parity') }}
@@ -5301,6 +5306,7 @@ jobs:
             --assertions ledger-in/gtk-shell/dictation/assertions.txt \
             --assertions ledger-in/gtk-shell/lock-idle-frames/assertions.txt \
             --assertions ledger-in/gtk-shell/lock-polkit/assertions.txt \
+            --assertions ledger-in/gtk-shell/mount-processes/assertions.txt \
             --assertions ledger-in/gtk-shell/lock-power-card/assertions.txt \
             --assertions ledger-in/gtk-shell/close-dialog-scale-in/assertions.txt \
             --assertions ledger-in/gtk-shell/qs-dim/assertions.txt \
