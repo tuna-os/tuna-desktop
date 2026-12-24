@@ -293,6 +293,10 @@ CODE_OWNED = [
     # another monitor) needs two connectors: D-LID-DOCKED in drm-smoke's
     # two-output leg (scripts/tuna-drm-dual) is its only end-to-end proof.
     ("crates/compositor/src/display_config.rs", ["drm-smoke"]),
+    # Monitors for lease (#364) and the leases themselves: D-LEASE and, in
+    # the same leg, D-LEASE-CONFIGURED.
+    ("crates/compositor/src/monitors.rs", ["drm-smoke"]),
+    ("crates/compositor/src/drm/lease.rs", ["drm-smoke"]),
     ("crates/compositor/src/runtime/display.rs", ["drm-smoke"]),
     ("crates/compositor/src/runtime/orientation.rs", ["drm-smoke"]),
     # Hover click's pie timer and gesture crosshair on a second output:

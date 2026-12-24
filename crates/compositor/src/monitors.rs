@@ -67,6 +67,9 @@ pub struct MonitorsConfig {
     pub logical: Vec<LogicalMonitorConfig>,
     /// Monitors switched off (`<disabled>`).
     pub disabled: Vec<MonitorSpec>,
+    /// Switched-off monitors offered for DRM lease (`<forlease>`): each is
+    /// in `disabled` too, so the monitor set's key does not change.
+    pub for_lease: Vec<MonitorSpec>,
 }
 
 impl MonitorsConfig {
@@ -83,6 +86,14 @@ impl MonitorsConfig {
         names.sort_unstable();
         names.dedup();
         names
+    }
+
+    /// Mutter's `meta_verify_monitors_config`: every monitor for lease is
+    /// explicitly disabled.
+    pub fn leases_only_disabled(&self) -> bool {
+        self.for_lease
+            .iter()
+            .all(|spec| self.disabled.contains(spec))
     }
 
     /// The logical monitor showing this connector, and its monitor.
@@ -244,15 +255,21 @@ pub fn parse(xml: &str) -> Vec<MonitorsConfig> {
                     })
                 })
                 .collect();
-            let disabled = configuration
-                .children()
-                .filter(|n| n.has_tag_name("disabled"))
-                .flat_map(|d| d.children().filter(|c| c.has_tag_name("monitorspec")))
-                .filter_map(parse_spec)
-                .collect();
-            Some(MonitorsConfig { logical, disabled })
+            let specs = |list: &str| {
+                configuration
+                    .children()
+                    .filter(|n| n.has_tag_name(list))
+                    .flat_map(|d| d.children().filter(|c| c.has_tag_name("monitorspec")))
+                    .filter_map(parse_spec)
+                    .collect()
+            };
+            Some(MonitorsConfig {
+                logical,
+                disabled: specs("disabled"),
+                for_lease: specs("forlease"),
+            })
         })
-        .filter(|c| !c.logical.is_empty())
+        .filter(|c| !c.logical.is_empty() && c.leases_only_disabled())
         .collect()
 }
 
@@ -375,12 +392,18 @@ pub fn to_xml(configs: &[MonitorsConfig]) -> String {
             }
             out.push_str("    </logicalmonitor>\n");
         }
-        if !config.disabled.is_empty() {
-            out.push_str("    <disabled>\n");
-            for spec in &config.disabled {
+        for (list, specs) in [
+            ("disabled", &config.disabled),
+            ("forlease", &config.for_lease),
+        ] {
+            if specs.is_empty() {
+                continue;
+            }
+            out.push_str(&format!("    <{list}>\n"));
+            for spec in specs {
                 out.push_str(&spec_xml(spec, "      "));
             }
-            out.push_str("    </disabled>\n");
+            out.push_str(&format!("    </{list}>\n"));
         }
         out.push_str("  </configuration>\n");
     }
@@ -499,6 +522,7 @@ mod tests {
                 logical("HDMI-A-1", 1536, 1.0, false),
             ],
             disabled: Vec::new(),
+            for_lease: Vec::new(),
         }];
         let back = parse(&to_xml(&configs));
         assert_eq!(back, configs);
@@ -520,6 +544,7 @@ mod tests {
         let config = MonitorsConfig {
             logical: vec![mirrored],
             disabled: vec![spec("DP-1")],
+            for_lease: Vec::new(),
         };
         let xml = to_xml(std::slice::from_ref(&config));
         // Mutter's layout, byte for byte.
@@ -546,10 +571,12 @@ mod tests {
         let laptop = MonitorsConfig {
             logical: vec![logical("eDP-1", 0, 1.25, true)],
             disabled: Vec::new(),
+            for_lease: Vec::new(),
         };
         let docked = MonitorsConfig {
             logical: vec![logical("HDMI-A-1", 0, 1.0, true)],
             disabled: vec![spec("eDP-1")],
+            for_lease: Vec::new(),
         };
         let store = merge("", &laptop);
         let store = merge(&store, &docked);
@@ -604,6 +631,7 @@ mod tests {
         let normal = MonitorsConfig {
             logical: vec![logical("eDP-1", 0, 1.0, true)],
             disabled: Vec::new(),
+            for_lease: Vec::new(),
         };
         assert!(!to_xml(std::slice::from_ref(&normal)).contains("transform"));
         // Unknown rotations keep the arrangement readable at normal.
@@ -624,6 +652,7 @@ mod tests {
         let lid_closed = MonitorsConfig {
             logical: vec![logical("HDMI-A-1", 0, 1.0, true)],
             disabled: vec![spec("eDP-1")],
+            for_lease: Vec::new(),
         };
         let configs = vec![lid_closed.clone()];
         assert_eq!(
@@ -637,6 +666,7 @@ mod tests {
         let mut hdr = MonitorsConfig {
             logical: vec![logical("DP-1", 0, 1.0, true)],
             disabled: vec![],
+            for_lease: Vec::new(),
         };
         hdr.logical[0].monitors[0].color_mode = ColorMode::Bt2100;
         let xml = to_xml(std::slice::from_ref(&hdr));
@@ -653,5 +683,72 @@ mod tests {
         assert!(parse(&invalid).is_empty());
         hdr.logical[0].monitors[0].color_mode = ColorMode::Default;
         assert!(!to_xml(&[hdr]).contains("colormode"));
+    }
+
+    /// eDP-1 lit, HDMI-A-1 switched off and for lease.
+    fn leased_monitor() -> MonitorsConfig {
+        MonitorsConfig {
+            logical: vec![logical("eDP-1", 0, 1.0, true)],
+            disabled: vec![spec("DP-1"), spec("HDMI-A-1")],
+            for_lease: vec![spec("HDMI-A-1")],
+        }
+    }
+
+    #[test]
+    fn monitors_for_lease_round_trip_in_mutter_format() {
+        let config = leased_monitor();
+        let xml = to_xml(std::slice::from_ref(&config));
+        // Mutter's generate_config_xml: after <disabled>, same layout.
+        assert!(
+            xml.ends_with(
+                "    </disabled>\n    <forlease>\n      <monitorspec>\n        <connector>HDMI-A-1</connector>\n        <vendor>Tuna Desktop</vendor>\n        <product>HDMI-A-1</product>\n        <serial>HDMI-A-1</serial>\n      </monitorspec>\n    </forlease>\n  </configuration>\n</monitors>\n"
+            ),
+            "{xml}"
+        );
+        assert_eq!(parse(&xml), std::slice::from_ref(&config));
+        // The key counts it once, as disabled.
+        assert_eq!(config.connectors(), ["DP-1", "HDMI-A-1", "eDP-1"]);
+        let plain = MonitorsConfig {
+            for_lease: Vec::new(),
+            ..config
+        };
+        assert!(!to_xml(&[plain]).contains("forlease"));
+    }
+
+    #[test]
+    fn a_monitor_for_lease_that_is_not_disabled_invalidates_its_configuration() {
+        let mut lit = leased_monitor();
+        lit.for_lease = vec![spec("eDP-1")];
+        let mut unknown = leased_monitor();
+        unknown.for_lease.push(spec("DP-9"));
+        // The whole spec counts, not the connector alone.
+        let mut other = leased_monitor();
+        other.for_lease[0].serial = "another".into();
+        for invalid in [lit, unknown, other] {
+            let laptop = MonitorsConfig {
+                logical: vec![logical("eDP-1", 0, 1.0, true)],
+                ..MonitorsConfig::default()
+            };
+            // Only that configuration is dropped.
+            assert_eq!(parse(&to_xml(&[invalid, laptop.clone()])), [laptop]);
+        }
+    }
+
+    #[test]
+    fn saving_keeps_and_clears_the_lease_flag_of_a_monitor_set() {
+        let leased = leased_monitor();
+        let laptop = MonitorsConfig {
+            logical: vec![logical("eDP-1", 0, 1.25, true)],
+            ..MonitorsConfig::default()
+        };
+        // Another set's configuration leaves it alone.
+        let store = merge(&merge("", &leased), &laptop);
+        assert_eq!(parse(&store), [leased.clone(), laptop.clone()]);
+        // The same set without the flag replaces it.
+        let plain = MonitorsConfig {
+            for_lease: Vec::new(),
+            ..leased
+        };
+        assert_eq!(parse(&merge(&store, &plain)), [plain, laptop]);
     }
 }

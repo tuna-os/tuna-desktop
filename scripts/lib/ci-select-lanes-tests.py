@@ -360,6 +360,12 @@ class Selection(unittest.TestCase):
             for run in (0, 4, 19):
                 with self.subTest(path=path, run=run):
                     self.assertEqual(pr(path, run=run), ["drm-smoke", "arch-package", "marlin-vm"])
+        # Monitors configured for DRM lease: its D-LEASE-CONFIGURED.
+        for path in ("crates/compositor/src/monitors.rs", "crates/compositor/src/drm/lease.rs",
+                     "scripts/lib/tuna-drm-lease-probe.c"):
+            for run in (0, 4, 19):
+                with self.subTest(path=path, run=run):
+                    self.assertIn("drm-smoke", pr(path, run=run))
         self.assertEqual(pr("docs/walkthrough.tsv"), ["gtk-shell"])
         # The extension broker's gates (G-EXTENSION-BROKER,
         # G-EXTENSION-BROKER-SHELL) need no other lane.
