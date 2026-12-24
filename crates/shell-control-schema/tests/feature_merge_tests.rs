@@ -2,7 +2,7 @@
 //! (#2662), with no text conflict and nothing to renumber.
 
 // The generator `build.rs` runs, so the merged tree is read as a build reads it.
-#[path = "../build/features.rs"]
+#[path = "../build_features.rs"]
 mod generator;
 
 use std::path::Path;
@@ -81,10 +81,8 @@ fn two_branches_that_each_add_a_message_merge_in_both_orders() {
     let dir = tempfile::tempdir().unwrap();
     let repo = dir.path();
     let krate = Path::new(env!("CARGO_MANIFEST_DIR"));
-    for tree in ["src", "build"] {
-        copy_tree(&krate.join(tree), &repo.join(tree));
-    }
-    for file in ["Cargo.toml", "README.md", "build.rs"] {
+    copy_tree(&krate.join("src"), &repo.join("src"));
+    for file in ["Cargo.toml", "README.md", "build.rs", "build_features.rs"] {
         std::fs::copy(krate.join(file), repo.join(file)).unwrap();
     }
     git(repo, &["init", "--quiet", "--initial-branch=main"]);
