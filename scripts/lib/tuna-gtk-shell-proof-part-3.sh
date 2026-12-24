@@ -1677,13 +1677,14 @@ PY_IBUS_PHASE
     # Click the field, as G-IME-CANDIDATES does, and empty it.
     "$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-ime "$ARTIFACTS/a11y-ibus-source-field.json" 20 ||
         fail G-INPUT-SOURCE-IBUS "entry dump failed"
-    # shellcheck disable=SC2046 # four numbers
-    set -- $(jq -r '.windows[] | select(.app_id == "tuna-ime") | .rect | "\(.[0]) \(.[1]) \(.[2]) \(.[3])"' "$CSTATE")
-    ime_x=$1 ime_y=$2
-    # shellcheck disable=SC2046 # four numbers
-    set -- $(jq -r '[.[] | select(.name == "IME Field") | .bounds] | .[0] | "\(.[0]) \(.[1]) \(.[2]) \(.[3])"' "$ARTIFACTS/a11y-ibus-source-field.json")
-    { [ "$1" = null ] || [ -z "$1" ]; } && fail G-INPUT-SOURCE-IBUS "no IME Field bounds to click"
-    xdotool mousemove --window "$WID" $((ime_x + $1 + $3 / 2)) $((ime_y + $2 + $4 / 2)) click 1
+    read -r ime_x ime_y _ _ <<EOF
+$(jq -r '.windows[] | select(.app_id == "tuna-ime") | .rect | "\(.[0]) \(.[1]) \(.[2]) \(.[3])"' "$CSTATE")
+EOF
+    read -r ex ey ew eh <<EOF
+$(jq -r '[.[] | select(.name == "IME Field") | .bounds] | .[0] | "\(.[0]) \(.[1]) \(.[2]) \(.[3])"' "$ARTIFACTS/a11y-ibus-source-field.json")
+EOF
+    { [ "$ex" = null ] || [ -z "$ex" ]; } && fail G-INPUT-SOURCE-IBUS "no IME Field bounds to click"
+    xdotool mousemove --window "$WID" $((ime_x + ex + ew / 2)) $((ime_y + ey + eh / 2)) click 1
     ibus_source_field "clicking the field"
     xdotool key ctrl+a
     xdotool key BackSpace
