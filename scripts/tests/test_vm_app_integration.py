@@ -170,40 +170,46 @@ class Run(unittest.TestCase):
         recorded = []
         guest = Guest()
         with tempfile.TemporaryDirectory() as out, \
-                mock.patch.object(app.Lane, 'app', lambda lane, action, *args, **kwargs: {}), \
-                mock.patch.object(app.Lane, 'run_picker', lambda lane, role: []), \
-                mock.patch.object(app.Lane, 'run_picker_locked', lambda lane, role, method: []), \
-                mock.patch.object(app.Lane, 'run_screen_size', lambda lane, multi: []), \
-                mock.patch.object(app.Lane, 'run_sandbox', lambda lane: []), \
-                mock.patch.object(app.Lane, 'run_transient', lambda lane: []), \
-                mock.patch.object(app.Lane, 'run_service_boundary', lambda lane: (['unmeasured'], {})), \
-                mock.patch.object(app.Lane, 'run_picker_flatpak', lambda lane: ['OpenFile accept: no grant']), \
-                mock.patch.object(app.Lane, 'run_picker_teardown', lambda lane: ['x11 caller-exit: unmeasured']), \
-                mock.patch.object(app.Lane, 'run_capture_lock', lambda lane: ['lock-revokes: failed']), \
-                mock.patch.object(app.Lane, 'run_shortcuts', lambda lane: []), \
-                mock.patch.object(app.Lane, 'run_switch_monitor', lambda lane: ['Mirror never applied']), \
-                mock.patch.object(app.Lane, 'run_scale_mixed', lambda lane: []), \
-                mock.patch.object(app.Lane, 'run_background_outputs', lambda lane: ['spanned: repeated']), \
-                mock.patch.object(app.Lane, 'run_background_stock', lambda lane: ['light: magenta']), \
-                mock.patch.object(app.Lane, 'run_picker_outputs', lambda lane: ['x11: dialog off its output']), \
                 mock.patch('vm_removable_media.run', lambda lane: ['ask: never mounted']), \
                 mock.patch('vm_mount_handler.run', lambda lane: ['busy: no dialog']), \
-                mock.patch.object(app.Lane, 'run_ime', lambda lane: ['compose: no preedit']), \
-                mock.patch.object(app.Lane, 'run_protocol_clients', lambda lane: ['xdg-dialog: FAIL no dim']):
+                mock.patch.multiple(
+                    app.Lane,
+                    app=lambda lane, action, *args, **kwargs: {},
+                    run_picker=lambda lane, role: [],
+                    run_picker_locked=lambda lane, role, method: [],
+                    run_screen_size=lambda lane, multi: [],
+                    run_sandbox=lambda lane: [],
+                    run_transient=lambda lane: [],
+                    run_service_boundary=lambda lane: (['unmeasured'], {}),
+                    run_picker_flatpak=lambda lane: ['OpenFile accept: no grant'],
+                    run_picker_teardown=lambda lane: ['x11 caller-exit: unmeasured'],
+                    run_capture_lock=lambda lane: ['lock-revokes: failed'],
+                    run_shortcuts=lambda lane: [],
+                    run_switch_monitor=lambda lane: ['Mirror never applied'],
+                    run_scale_mixed=lambda lane: [],
+                    run_background_outputs=lambda lane: ['spanned: repeated'],
+                    run_background_stock=lambda lane: ['light: magenta'],
+                    run_picker_outputs=lambda lane: ['x11: dialog off its output'],
+                    run_ime=lambda lane: ['compose: no preedit'],
+                    run_shortcut_inhibit=lambda lane: ['deny: granted'],
+                    run_viewporter=lambda lane: ['wrong pixel'],
+                    run_protocol_clients=lambda lane: ['xdg-dialog: FAIL no dim']):
             app.run(guest, lambda: guest, out, lambda gate, ok, desc: recorded.append((gate, ok, desc)), 'unused')
         self.assertEqual([gate for gate, _, _ in recorded], list(app.GATES))
-        self.assertEqual(recorded[-13], ('V-PICKER-FLATPAK', False, 'OpenFile accept: no grant'))
-        self.assertEqual(recorded[-12], ('V-PICKER-TEARDOWN', False, 'x11 caller-exit: unmeasured'))
-        self.assertEqual(recorded[-11], ('V-CAPTURE-LOCK', False, 'lock-revokes: failed'))
-        self.assertEqual(recorded[-10][0:2], ('V-GLOBAL-SHORTCUTS', True))
-        self.assertEqual(recorded[-9], ('V-SWITCH-MONITOR', False, 'Mirror never applied'))
-        self.assertEqual(recorded[-8][0:2], ('V-SCALE-MIXED', True))
-        self.assertEqual(recorded[-7], ('V-BACKGROUND-OUTPUTS', False, 'spanned: repeated'))
-        self.assertEqual(recorded[-6], ('V-BACKGROUND-STOCK', False, 'light: magenta'))
-        self.assertEqual(recorded[-5], ('V-PICKER-OUTPUTS', False, 'x11: dialog off its output'))
-        self.assertEqual(recorded[-4], ('V-REMOVABLE-MEDIA', False, 'ask: never mounted'))
-        self.assertEqual(recorded[-3], ('V-MOUNT-HANDLER', False, 'busy: no dialog'))
-        self.assertEqual(recorded[-2], ('V-IME', False, 'compose: no preedit'))
+        self.assertEqual(recorded[-15], ('V-PICKER-FLATPAK', False, 'OpenFile accept: no grant'))
+        self.assertEqual(recorded[-14], ('V-PICKER-TEARDOWN', False, 'x11 caller-exit: unmeasured'))
+        self.assertEqual(recorded[-13], ('V-CAPTURE-LOCK', False, 'lock-revokes: failed'))
+        self.assertEqual(recorded[-12][0:2], ('V-GLOBAL-SHORTCUTS', True))
+        self.assertEqual(recorded[-11], ('V-SWITCH-MONITOR', False, 'Mirror never applied'))
+        self.assertEqual(recorded[-10][0:2], ('V-SCALE-MIXED', True))
+        self.assertEqual(recorded[-9], ('V-BACKGROUND-OUTPUTS', False, 'spanned: repeated'))
+        self.assertEqual(recorded[-8], ('V-BACKGROUND-STOCK', False, 'light: magenta'))
+        self.assertEqual(recorded[-7], ('V-PICKER-OUTPUTS', False, 'x11: dialog off its output'))
+        self.assertEqual(recorded[-6], ('V-REMOVABLE-MEDIA', False, 'ask: never mounted'))
+        self.assertEqual(recorded[-5], ('V-MOUNT-HANDLER', False, 'busy: no dialog'))
+        self.assertEqual(recorded[-4], ('V-IME', False, 'compose: no preedit'))
+        self.assertEqual(recorded[-3], ('V-SHORTCUT-INHIBIT', False, 'deny: granted'))
+        self.assertEqual(recorded[-2], ('V-VIEWPORTER', False, 'wrong pixel'))
         self.assertEqual(recorded[-1], ('V-PROTOCOL-CLIENTS', False, 'xdg-dialog: FAIL no dim'))
 
 
@@ -1696,13 +1702,24 @@ class ProtocolClients(unittest.TestCase):
         makepkg = next(i for i, step in enumerate(arch) if 'makepkg -f' in str(step.get('run', '')))
         build = next(i for i, step in enumerate(arch) if '--example protocol-probe' in str(step.get('run', '')))
         self.assertGreater(build, makepkg)
-        self.assertIn('cargo build --locked --release -p tuna-compositor --example protocol-probe', arch[build]['run'])
+        self.assertIn('cargo build --locked --release -p tuna-compositor --example protocol-probe '
+                      '--example shortcut-inhibit-client', arch[build]['run'])
         upload = next(step for step in arch if step.get('with', {}).get('name') == 'native-protocol-probe')
         for step in (arch[build], upload):
             self.assertEqual(step['if'], "contains(fromJSON(needs.select-lanes.outputs.lanes), 'marlin-vm')")
         self.assertEqual(upload['with']['if-no-files-found'], 'error')
+        # upload-artifact keeps paths below the files' common directory, so
+        # both land at the artifact's root, where the overlay copies from.
+        paths = upload['with']['path'].split()
+        self.assertEqual(paths, ['target/ci-arch/release/examples/protocol-probe',
+                                 'target/ci-arch/release/examples/shortcut-inhibit-client'])
+        root = os.path.commonpath([os.path.dirname(path) for path in paths])
+        overlay = (self.ROOT / 'packaging/marlin/vm-lane/Containerfile.protocol-clients').read_text()
+        self.assertEqual(re.findall(r'^COPY \S+ native-protocol-probe/(\S+) ', overlay, re.M),
+                         [os.path.relpath(path, root) for path in paths])
         # Never in the package or its artifact.
-        self.assertNotIn('protocol-probe', (self.ROOT / 'packaging/arch/PKGBUILD').read_text())
+        for client in ('protocol-probe', 'shortcut-inhibit-client'):
+            self.assertNotIn(client, (self.ROOT / 'packaging/arch/PKGBUILD').read_text())
 
         downloads = [(name, step) for name, job in jobs.items() for step in job.get('steps', ())
                      if step.get('with', {}).get('name') == 'native-protocol-probe' and name != 'arch-package']
@@ -1736,25 +1753,416 @@ class ProtocolClients(unittest.TestCase):
                 self.assertEqual('podman tag localhost/marlin-tuna-vm-protocol-clients:ci '
                                  'localhost/marlin-tuna-vm:ci' in log, built)
 
-    def test_the_overlay_adds_the_client_to_the_unchanged_product(self):
+    def test_the_overlay_adds_the_clients_to_the_unchanged_product(self):
         overlay = (self.ROOT / 'packaging/marlin/vm-lane/Containerfile.protocol-clients').read_text()
         self.assertIn('\nCOPY --chmod=0755 native-protocol-probe/protocol-probe /usr/libexec/tuna-vm-protocol-probe\n',
                       overlay)
+        self.assertIn('\nCOPY --chmod=0755 native-protocol-probe/shortcut-inhibit-client '
+                      '/usr/libexec/tuna-vm-shortcut-inhibit-client\n', overlay)
         self.assertIn('sha256sum --check /usr/share/tuna-vm/shipped-payload.sha256', overlay)
         self.assertIn('test "$(pacman -Q tuna-desktop)" = "$(cat /usr/share/tuna-vm/shipped-package.txt)"', overlay)
         check = re.search(r'^RUN (.*?)\nLABEL', overlay, re.M | re.S).group(1).replace('\\\n', ' ')
-        for ldd, status, passes in (('libc.so.6 => /usr/lib/libc.so.6', 0, True),
-                                    ('libdrm.so.2 => not found', 0, False),
-                                    ('not a dynamic executable', 1, False)):
-            with self.subTest(ldd), tempfile.TemporaryDirectory() as directory:
-                binary = Path(directory, 'probe')
-                binary.write_text('')
-                binary.chmod(0o755)
-                script = (f'sha256sum() {{ :; }}; pacman() {{ :; }}; cat() {{ :; }}; '
-                          f"ldd() {{ echo '{ldd}'; return {status}; }}; "
-                          + check.replace('/usr/libexec/tuna-vm-protocol-probe', str(binary)))
-                done = subprocess.run(['sh', '-c', script], capture_output=True, text=True, timeout=30)
-                self.assertEqual(done.returncode == 0, passes, done.stderr)
+        clients = ('/usr/libexec/tuna-vm-protocol-probe', '/usr/libexec/tuna-vm-shortcut-inhibit-client')
+        good = 'libc.so.6 => /usr/lib/libc.so.6'
+        # (what ldd says of one client, its status, that client's mode)
+        cases = [(good, 0, 0o755, True), ('libdrm.so.2 => not found', 0, 0o755, False),
+                 ('not a dynamic executable', 1, 0o755, False), (good, 0, 0o644, False)]
+        for broken in range(len(clients)):
+            for ldd, status, mode, passes in cases:
+                with self.subTest(client=clients[broken], ldd=ldd, mode=mode), \
+                        tempfile.TemporaryDirectory() as directory:
+                    script = check
+                    for index, client in enumerate(clients):
+                        binary = Path(directory, f'client-{index}')
+                        binary.write_text('')
+                        binary.chmod(mode if index == broken else 0o755)
+                        script = script.replace(client, str(binary))
+                    script = (f'sha256sum() {{ :; }}; pacman() {{ :; }}; cat() {{ :; }}; '
+                              f"ldd() {{ case $1 in *client-{broken}) echo '{ldd}'; return {status};; esac; "
+                              f"echo '{good}'; }}; " + script)
+                    done = subprocess.run(['sh', '-c', script], capture_output=True, text=True, timeout=30)
+                    self.assertEqual(done.returncode == 0, passes, done.stderr)
+
+
+class HeldClientGuest:
+    """A login session for V-SHORTCUT-INHIBIT and V-VIEWPORTER: a consent
+    question, PermissionStore, Super's overview and one focused client window,
+    driven by the same QMP keys as the VM. `broken` names one fault."""
+    APPS = {'allow': 'org.tuna.VmConsentAllow', 'deny': 'org.tuna.VmConsentDeny'}
+    NAMES = {'allow': 'Tuna VM consent allow', 'deny': 'Tuna VM consent deny'}
+    GREEN, RED = (51, 209, 122), (224, 27, 36)
+
+    def __init__(self, broken=None, scale=1.0):
+        self.broken, self.scale = broken, scale
+        self.clients, self.order, self.store = {}, [], {}
+        self.question = self.focus = None
+        self.overview, self.pointer, self.asked, self.frames = False, [640, 400], [], []
+        self.entries, self.taps = set(), []
+
+    # ---- the session
+    def top(self):
+        return self.clients[self.order[-1]] if self.order else None
+
+    def decide(self, client, allow, remember=True):
+        if remember:
+            self.store[self.APPS[client['role']] + '.desktop'] = ['GRANTED' if allow else 'DENIED']
+        if (allow and self.broken != 'never active') or (not allow and self.broken == 'deny grants'):
+            client['active'] = True
+            client['output'].append('ACTIVE')
+
+    def keys(self, *codes, hold_ms=80):
+        if self.question is not None:
+            client = self.clients[self.question]
+            if codes == ('tab',):
+                self.focus = 1 - self.focus
+            elif codes in (('ret',), ('esc',)):
+                allow = codes == ('ret',) and self.focus == 1
+                self.question = None
+                self.decide(client, allow)
+            return
+        client = self.top()
+        if codes == ('meta_l',):
+            self.taps.append((client or {}).get('role'))
+            if client and client['active'] and self.broken != 'super leaks':
+                return
+            if self.broken != 'no overview':
+                self.overview = not self.overview
+        elif codes == ('esc',):
+            if self.broken != 'stuck overview':
+                self.overview = False
+        elif codes == ('meta_l', 'esc') and client and client['active'] and self.broken != 'no escape':
+            client['active'] = False
+            client['output'].append('INACTIVE')
+
+    def cmd(self, command, **args):
+        if command == 'screendump':
+            return self.screendump(**args)
+        for event in args['events']:
+            axis, value = event['data']['axis'], event['data']['value']
+            size = (1280, 800)[axis == 'y'] / self.scale
+            self.pointer[axis == 'y'] = round(value * size / 32767)
+
+    def rect(self):
+        size = (320, 200) if self.broken == 'wrong size' else (480, 300)
+        return [101, 90, *size]
+
+    def screendump(self, filename, format, device, head):
+        assert (format, device, head) == ('ppm', 'tuna-gpu', 0)
+        if self.broken == 'no frame':
+            raise RuntimeError('screendump refused')
+        rects = []
+        if self.clients:
+            x, y, w, h = self.rect()
+            half = w // 2 if self.broken == 'uncropped' else 0
+            edge = w - 40 if self.broken == 'wrong right edge' else w
+            for left, right, colour in ((0, half, self.RED), (half, edge, self.GREEN), (edge, w, self.RED)):
+                rects.append((round((x + left) * self.scale), round(y * self.scale),
+                              round((right - left) * self.scale), round(h * self.scale), colour))
+        write_ppm(filename, 1280, 800, rects=rects)
+
+    def frame(self, path):
+        self.frames.append(Path(path).name)
+
+    # ---- the guest agent
+    def scene(self):
+        windows = [{'id': c['id'], 'app_id': c['app_id'], 'rect': self.rect()} for c in self.clients.values()]
+        focused = None if self.question or self.overview or not windows else windows[-1]['id']
+        return {'windows': windows, 'focused': focused, 'overview_open': self.overview,
+                'layers': [{'namespace': app.CONSENT_LAYER}] if self.question else [],
+                'pointer_position': list(self.pointer),
+                'outputs': [{'name': 'Virtual-1', 'primary': True,
+                             'rect': [0, 0, round(1280 / self.scale), round(800 / self.scale)]}]}
+
+    def run(self, action, *args, timeout=60):
+        if action == 'app-scene':
+            return self.scene()
+        if action == 'app-display':
+            return {'monitors': [{'connector': 'Virtual-1', 'current': [1280, 800]}],
+                    'logical': [logical(0, 0, ['Virtual-1'], True, scale=self.scale)]}
+        if action == 'gates-a11y':
+            if self.question is None:
+                return {'nodes': []}
+            role = self.clients[self.question]['role']
+            who = 'this app' if self.broken == 'unnamed' else self.NAMES[role]
+            rows = [(f'Allow {who} to inhibit shortcuts?', False), ('Deny', self.focus == 0), ('Allow', self.focus == 1)]
+            return {'nodes': [{'name': n, 'depth': 4, 'focused': f, 'toplevel': app.CONSENT_TITLE} for n, f in rows]}
+        if action == 'app-client-permissions':
+            return {'permissions': dict(self.store)}
+        role, key = args[:2]
+        if action == 'app-client-start':
+            if self.broken == 'missing client':
+                return {'app_error': 'RuntimeError: the client is not installed'}
+            self.entries.add(role)
+            self.order.append(key)
+            self.clients[key] = {'role': role, 'id': len(self.order), 'active': False, 'output': [],
+                                 'app_id': self.APPS.get(role, 'tuna-probe-viewport')}
+            if role == 'viewporter':
+                self.clients[key]['output'] = (['FAIL bad_value was not raised'] if self.broken == 'probe fails'
+                                               else ['ok three errors', 'ready'])
+            return {'role': role}
+        if action == 'app-client-stop':
+            if self.broken == 'stop fails':
+                raise TimeoutError('guest lifecycle timed out')
+            if self.broken != 'window stays':
+                self.clients.pop(key, None)
+                self.order = [k for k in self.order if k != key]
+            if self.question == key:
+                self.question = None
+            if 'keep' not in args:
+                self.entries.discard(role)
+                self.store.pop(self.APPS.get(role, '') + '.desktop', None)
+            return {'stopped': key}
+        client = self.clients[key]
+        if action == 'app-client-request':
+            client['output'].append('INACTIVE')
+            stored = None if self.broken == 'forgets' else self.store.get(client['app_id'] + '.desktop')
+            if self.broken == 'auto grant':
+                client['output'].append('ACTIVE')
+            if stored:
+                self.decide(client, stored == ['GRANTED'], remember=False)
+            else:
+                self.question, self.focus = key, 0
+                self.asked.append(client['role'])
+            if self.broken == 'wrong store':
+                self.store['org.tuna.VmConsentAllow.desktop'] = ['DENIED']
+            return {'requested': key}
+        assert action == 'app-client-state', action
+        scene = self.scene()
+        return {'alive': True, 'output': list(client['output']), 'scene': scene,
+                'window': next(w for w in scene['windows'] if w['id'] == client['id'])}
+
+    def close(self):
+        pass
+
+
+class HeldClients(unittest.TestCase):
+    """V-SHORTCUT-INHIBIT and V-VIEWPORTER on the simulated session."""
+    def drive(self, gate, evidence, **options):
+        guest = HeldClientGuest(**options)
+        with tempfile.TemporaryDirectory() as out, mock.patch.object(app, 'time', Clock()):
+            lane = app.Lane(guest, lambda: guest, out, None, 'unix:path=/unused')
+            failures = getattr(lane, gate)()
+            lane.close()
+            steps = json.loads((Path(out) / 'app-integration' / evidence).read_text())
+        return failures, steps, guest
+
+    def consent(self, broken=None):
+        return self.drive('run_shortcut_inhibit', 'shortcut-inhibit.json', broken=broken)
+
+    def viewport(self, broken=None, scale=1.0):
+        return self.drive('run_viewporter', 'viewporter.json', broken=broken, scale=scale)
+
+    def assert_quiet(self, guest):
+        """What V-PROTOCOL-CLIENTS' idle-inhibit check needs."""
+        self.assertEqual((guest.clients, guest.question, guest.overview, guest.entries, guest.store),
+                         ({}, None, False, set(), {}))
+
+    def test_consent_is_asked_once_and_the_answer_decides_who_gets_super(self):
+        failures, steps, guest = self.consent()
+        self.assertEqual(failures, [])
+        self.assertEqual(guest.asked, ['allow', 'deny'])
+        # Allow: held by the client, then again after Super+Escape; Deny: once.
+        self.assertEqual(guest.taps, ['allow', 'allow', 'deny'])
+        self.assertEqual(steps['permissions'], {'org.tuna.VmConsentAllow.desktop': ['GRANTED'],
+                                                'org.tuna.VmConsentDeny.desktop': ['DENIED']})
+        # What did not happen was watched for, and that is on record.
+        for role, watched in (('allow', ('before_answer', 'super_while_active')),
+                              ('deny', ('before_answer', 'after_deny', 'remembered_quiet'))):
+            for name in watched:
+                self.assertGreaterEqual(len(steps[role][name]), 3, name)
+        self.assertIn('shortcut-inhibit-allow-question.png', guest.frames)
+        self.assert_quiet(guest)
+
+    def test_each_broken_consent_contract_fails(self):
+        for broken, message in (('auto grant', 'before the answer'), ('super leaks', 'reached the shell'),
+                                ('no escape', 'Super+Escape'), ('deny grants', 'Deny'),
+                                ('forgets', 'asked again'), ('unnamed', 'does not name'),
+                                ('never active', 'Allow did not'), ('no overview', 'did not open the overview'),
+                                ('wrong store', 'PermissionStore'), ('missing client', 'not installed')):
+            with self.subTest(broken):
+                failures, steps, guest = self.consent(broken)
+                self.assertIn(message, '; '.join(failures))
+                self.assertTrue(steps['allow'] and steps['deny'])
+                self.assert_quiet(guest)
+
+    def test_a_failed_allow_still_measures_deny(self):
+        # `super leaks` leaves the overview open, `unnamed` the question.
+        for broken, roles in (('no escape', ['allow']), ('super leaks', ['allow']), ('unnamed', ['allow', 'deny'])):
+            with self.subTest(broken):
+                failures, steps, guest = self.consent(broken)
+                self.assertEqual(guest.asked, ['allow', 'deny'])
+                self.assertEqual([f.split(':')[0] for f in failures if not f.startswith('PermissionStore')], roles)
+                self.assertIn('before_answer', steps['deny'])
+
+    def test_a_cleanup_that_fails_fails_the_gate(self):
+        for broken, message in (('stop fails', 'timed out'), ('window stays', 'left behind'),
+                                ('stuck overview', 'overview')):
+            with self.subTest(broken):
+                self.assertIn(message, '; '.join(self.consent(broken)[0]))
+        for broken, message in (('stop fails', 'timed out'), ('window stays', 'left behind')):
+            with self.subTest(broken):
+                self.assertIn(message, '; '.join(self.viewport(broken)[0]))
+
+    def test_the_viewport_shows_the_cropped_half_at_every_output_scale(self):
+        for scale in (1.0, 1.25, 2.0):
+            with self.subTest(scale):
+                failures, steps, guest = self.viewport(scale=scale)
+                self.assertEqual(failures, [])
+                self.assertEqual(steps['pixels'], {place: [51, 209, 122] for place in ('left', 'middle', 'right')})
+                self.assertFalse(app.inside(guest.pointer, guest.rect()))
+                self.assert_quiet(guest)
+
+    def test_each_broken_viewport_fails(self):
+        for broken, message in (('uncropped', 'left'), ('wrong right edge', 'right'), ('wrong size', '480x300'),
+                                ('missing client', 'not installed'), ('probe fails', 'bad_value was not raised'),
+                                ('no frame', 'screendump')):
+            with self.subTest(broken):
+                failures, steps, guest = self.viewport(broken)
+                self.assertIn(message, '; '.join(failures))
+                self.assertTrue(steps)
+                self.assert_quiet(guest)
+
+
+class HeldClientHelper(unittest.TestCase):
+    """The guest side: tuna-vm-app-integration's app-client-* actions."""
+    KEY = '0123456789abcdef'
+
+    def setUp(self):
+        self.probe = ProtocolClients.guest_probe(self)
+        self.probe['__file__'] = '/usr/libexec/tuna-vm-app-integration'
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.work = Path(directory.name)
+        self.probe['RUNTIME'] = self.work
+        self.probe['OWNER'].pw_gid, self.probe['OWNER'].pw_dir = os.getgid(), str(self.work)
+        self.probe['user_env'] = lambda: {'WAYLAND_DISPLAY': 'wayland-0'}
+        self.probe['scene'] = lambda: {'windows': []}
+        self.users = []
+
+        def as_user(*command, **kwargs):
+            self.users.append(command)
+            if command[0] == 'sh':
+                return subprocess.run(command, check=True)
+            return mock.Mock(stdout='{"permissions": {}}')
+        self.probe['as_user'] = as_user
+
+    ROOT = ProtocolClients.ROOT
+
+    def test_only_the_fixed_clients_and_actions_run(self):
+        spawned = self.probe['spawn_user'] = mock.Mock()
+        self.assertEqual(sorted(self.probe['HELD_CLIENTS']), ['allow', 'deny', 'viewporter'])
+        for role in ('xdg-dialog', '', 'allow deny', '../allow', 'org.tuna.VmConsentAllow'):
+            for action in ('start', 'state', 'request', 'stop'):
+                with self.subTest(role=role, action=action), self.assertRaisesRegex(ValueError, 'unknown held client'):
+                    self.probe['held_client'](action, role, self.KEY)
+        with self.assertRaisesRegex(ValueError, 'nonce'):
+            self.probe['held_client']('start', 'allow', '../../etc')
+        with self.assertRaisesRegex(ValueError, 'action'):
+            self.probe['held_client']('exec', 'allow', self.KEY)
+        with self.assertRaisesRegex(ValueError, 'action'):
+            self.probe['held_client']('stop', 'allow', self.KEY, 'everything')
+        with self.assertRaisesRegex(ValueError, 'asks for nothing'):
+            self.probe['held_client']('request', 'viewporter', self.KEY)
+        spawned.assert_not_called()
+
+    def test_a_missing_binary_starts_nothing(self):
+        spawned = self.probe['spawn_user'] = mock.Mock()
+        for role in ('viewporter', 'allow', 'deny'):
+            with self.subTest(role), self.assertRaisesRegex(RuntimeError, 'is not installed'):
+                self.probe['held_client']('start', role, self.KEY)
+        spawned.assert_not_called()
+
+    def test_the_consent_client_waits_for_its_trigger_and_stop_leaves_nothing(self):
+        binary, source = self.work / 'client', self.work / 'client.c'
+        source.write_text('#include <stdio.h>\n#include <unistd.h>\n'
+                          'int main(int c, char **v) { printf("app %s\\n", v[1]); fflush(stdout);'
+                          ' while (access(v[2], F_OK)) usleep(1000);'
+                          ' for (int i = 0; i < 3000; i++) puts("INACTIVE"); printf("half"); fflush(stdout);'
+                          ' for (;;) pause(); }\n')
+        subprocess.run(['cc', str(source), '-o', str(binary)], check=True)
+        self.probe['HELD_CLIENTS'] = {role: str(binary) for role in ('allow', 'deny', 'viewporter')}
+        children = []
+
+        def spawn(*command, stdout, stderr):
+            children.append(subprocess.Popen(command, stdout=stdout, stderr=stderr))
+            self.addCleanup(children[-1].kill)
+            return children[-1].pid
+        self.probe['spawn_user'] = spawn
+
+        def state(done):
+            for _ in range(500):
+                value = self.probe['held_client']('state', 'allow', self.KEY)
+                if done(value):
+                    return value
+                threading.Event().wait(0.01)
+            self.fail(f'no such state: {value}')
+        self.probe['held_client']('start', 'allow', self.KEY)
+        # Bounded by `timeout`, whatever becomes of the lane.
+        self.assertEqual(children[0].args[0], 'timeout')
+        entry = self.work / '.local/share/applications/org.tuna.VmConsentAllow.desktop'
+        self.assertIn('Name=Tuna VM consent allow\n', entry.read_text())
+        self.assertIn('NoDisplay=true\n', entry.read_text())
+        waiting = state(lambda v: v['output'])
+        self.assertEqual((waiting['output'], waiting['alive']), (['app org.tuna.VmConsentAllow'], True))
+        with self.assertRaises(FileExistsError):
+            self.probe['held_client']('start', 'allow', self.KEY)
+        self.probe['held_client']('request', 'allow', self.KEY)
+        answered = state(lambda v: len(v['output']) > 1)
+        # Bounded, and no half line.
+        self.assertLess(len(json.dumps(answered)), 10000)
+        self.assertEqual(set(answered['output'][1:]), {'INACTIVE'})
+        # `keep` leaves the app and its decision for the next client.
+        self.probe['held_client']('stop', 'allow', self.KEY, 'keep')
+        children[0].wait(10)
+        self.assertTrue(entry.exists())
+        self.assertFalse([c for c in self.users if 'user-consent-forget' in c])
+        self.assertEqual(sorted(p.name for p in self.work.glob('tuna-vm-client-*')), [])
+        self.probe['held_client']('stop', 'allow', self.KEY)
+        self.assertFalse(entry.exists())
+        self.assertEqual([c[2:] for c in self.users if 'user-consent-forget' in c],
+                         [('user-consent-forget', 'org.tuna.VmConsentAllow.desktop')])
+
+    def test_only_the_proof_apps_permissions_are_read_or_deleted(self):
+        calls, table = [], {'org.tuna.VmConsentAllow.desktop': ['GRANTED'], 'org.example.Editor.desktop': ['DENIED']}
+
+        class RemoteError(Exception):
+            pass
+
+        class Bus:
+            def call_sync(self, name, path, interface, method, arguments, *rest):
+                calls.append((name, method, arguments))
+                if method == 'DeletePermission':
+                    table.pop(arguments[1][2])
+                return mock.Mock(unpack=lambda: (dict(table), 0))
+        gio = mock.Mock(bus_get_sync=lambda *_: Bus())
+        gio.DBusError.get_remote_error = lambda error: error.args[0]
+        glib = mock.Mock(Variant=lambda signature, values: (signature, values), Error=RemoteError)
+        modules = {'gi': mock.Mock(), 'gi.repository': mock.Mock(Gio=gio, GLib=glib)}
+        store = 'org.freedesktop.impl.portal.PermissionStore'
+        with mock.patch.dict(sys.modules, modules):
+            self.assertEqual(self.probe['user_consent_permissions'](),
+                             {'permissions': {'org.tuna.VmConsentAllow.desktop': ['GRANTED']}})
+            self.assertEqual(calls, [(store, 'Lookup', ('(ss)', ('gnome', 'shortcuts-inhibitor')))])
+            for other in ('org.example.Editor.desktop', 'org.tuna.VmConsentAllow', ''):
+                with self.subTest(other), self.assertRaisesRegex(ValueError, 'not a proof app'):
+                    self.probe['user_consent_permissions'](other)
+            self.assertEqual(self.probe['user_consent_permissions']('org.tuna.VmConsentAllow.desktop'),
+                             {'permissions': {}})
+            self.assertEqual(table, {'org.example.Editor.desktop': ['DENIED']})
+            # Nothing stored yet is an answer; any other D-Bus error is not.
+            for name, answered in (('org.freedesktop.portal.Error.NotFound', True),
+                                   ('org.freedesktop.DBus.Error.NoReply', False)):
+                with mock.patch.object(Bus, 'call_sync', side_effect=RemoteError(name)):
+                    if answered:
+                        self.assertEqual(self.probe['user_consent_permissions'](), {'permissions': {}})
+                    else:
+                        self.assertRaises(RemoteError, self.probe['user_consent_permissions'])
+
+    def test_the_scene_says_whether_the_overview_is_open(self):
+        probe = ProtocolClients.guest_probe(self)
+        probe['SCENE'] = self.work / 'state.json'
+        probe['SCENE'].write_text('{"overview_open": true}')
+        self.assertIs(probe['scene']()['overview_open'], True)
 
 
 class X11Guest:

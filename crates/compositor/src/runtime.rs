@@ -1104,15 +1104,35 @@ struct RemoteHeld {
     keysyms: std::collections::HashMap<u32, (u32, Option<u32>)>,
     /// Touch contacts this grant holds, by compositor slot.
     touches: std::collections::HashSet<u32>,
+    /// The grant has a virtual touchscreen: the seat advertises touch.
+    touchscreen: bool,
 }
 
 /// A remote contact's compositor slot: a prefix no physical device
-/// reports, then the session, then the caller's slot, so two grants (or a
+/// reports, then the session, then the caller's slot (17 bits: the
+/// `NotifyTouch*` slots and the EIS ones above them), so two grants (or a
 /// grant and the touchscreen) never share a contact.
 fn remote_touch_slot(session_id: u64, slot: u32) -> u32 {
-    0x4000_0000
-        | (((session_id & 0x3fff) as u32) << 16)
-        | (slot & crate::mutter::remote_desktop::MAX_TOUCH_SLOT)
+    0x4000_0000 | (((session_id & 0x1fff) as u32) << 17) | (slot & 0x1_ffff)
+}
+
+#[cfg(test)]
+mod remote_touch_slot_tests {
+    use super::remote_touch_slot;
+    use crate::mutter::remote_desktop::{EIS_TOUCH_SLOTS, MAX_TOUCH_SLOT};
+
+    #[test]
+    fn eis_legacy_and_other_sessions_contacts_never_collide() {
+        let slots = [
+            remote_touch_slot(1, 0),
+            remote_touch_slot(1, MAX_TOUCH_SLOT),
+            remote_touch_slot(1, EIS_TOUCH_SLOTS),
+            remote_touch_slot(2, 0),
+            remote_touch_slot(2, EIS_TOUCH_SLOTS),
+        ];
+        let unique: std::collections::HashSet<_> = slots.iter().collect();
+        assert_eq!(unique.len(), slots.len(), "{slots:x?}");
+    }
 }
 
 struct PendingScreenshotReply {
@@ -6510,6 +6530,54 @@ impl Runtime {
             self.manager
                 .on_input(&mut self.state, ManagerInput::TouchFrame { time });
         }
+        if held.touchscreen {
+            let present = self.has_touchscreen();
+            self.manager.set_touch_capability(&mut self.state, present);
+        }
+    }
+
+    /// A physical touchscreen or a remote grant's virtual one. The nested
+    /// backend lists no devices, so there only remote ones count and a
+    /// physical touch adds the capability again.
+    pub(super) fn has_touchscreen(&self) -> bool {
+        if self.remote_held.values().any(|held| held.touchscreen) {
+            return true;
+        }
+        #[cfg(feature = "drm")]
+        if let Backend::Drm(drm) = &self.backend {
+            return drm.touch_mode().has_touchscreen;
+        }
+        false
+    }
+
+    /// What `session_id` holds, from its first input or device on.
+    fn remote_held(
+        &mut self,
+        session_id: u64,
+        grant: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    ) -> &mut RemoteHeld {
+        self.remote_held
+            .entry(session_id)
+            .or_insert_with(|| RemoteHeld {
+                grant,
+                keys: Default::default(),
+                buttons: Default::default(),
+                keysyms: Default::default(),
+                touches: Default::default(),
+                touchscreen: false,
+            })
+    }
+
+    fn remote_touchscreen(
+        &mut self,
+        session_id: u64,
+        grant: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    ) {
+        if self.is_locked() || grant.load(std::sync::atomic::Ordering::SeqCst) {
+            return;
+        }
+        self.remote_held(session_id, grant).touchscreen = true;
+        self.manager.set_touch_capability(&mut self.state, true);
     }
 
     fn remote_input(
@@ -6527,16 +6595,11 @@ impl Runtime {
             self.remote_keysym(session_id, grant, keysym, pressed);
             return;
         }
-        let held = self
-            .remote_held
-            .entry(session_id)
-            .or_insert_with(|| RemoteHeld {
-                grant,
-                keys: Default::default(),
-                buttons: Default::default(),
-                keysyms: Default::default(),
-                touches: Default::default(),
-            });
+        if matches!(input, RemoteInput::TouchDown { .. }) {
+            // `NotifyTouchDown` makes mutter's virtual touchscreen too.
+            self.remote_touchscreen(session_id, grant.clone());
+        }
+        let held = self.remote_held(session_id, grant);
         let input = match input {
             RemoteInput::Key { evdev, pressed } => {
                 // ManagerInput uses evdev; WindowManager adds the XKB offset
@@ -6999,6 +7062,9 @@ impl Runtime {
                 self.remote_input(session_id, grant, input);
             }
             crate::mutter::ToLoop::RemoteStop { session_id } => self.stop_remote_input(session_id),
+            crate::mutter::ToLoop::RemoteTouchscreen { session_id, grant } => {
+                self.remote_touchscreen(session_id, grant)
+            }
             crate::mutter::ToLoop::InputCaptureWarp { x, y } => self.input_capture_warp(x, y),
             crate::mutter::ToLoop::RemoteClipboard(request) => {
                 let locked = self.is_locked();

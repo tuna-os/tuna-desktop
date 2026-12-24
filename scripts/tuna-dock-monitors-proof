@@ -33,6 +33,11 @@ With the dock off again, on the same two outputs:
                     maximized, as the pointer enters it near the top; 48 px
                     further down it floats there at its own 480x320, and
                     stays there when dropped
+  D-TOPLEVEL-DRAG-REMAXIMIZE
+                    with org.gnome.mutter edge-tiling off, the same window
+                    shaken loose on its output is maximized again as the
+                    pointer enters the other one near the top, and stays so
+                    when dropped
 
 Writes DIR/assertions.txt ("<ID> pass|fail <detail>"), DIR/state-*.json at
 each gate and the compositor and shell log. Needs what the hotplug lane
@@ -78,6 +83,10 @@ def run(out):
     schemas = out / "schemas"
     schemas.mkdir(exist_ok=True)
     shutil.copy(ROOT / "share/glib-2.0/schemas/org.tuna.shell.gschema.xml", schemas)
+    # Ubuntu's gsettings-desktop-schemas has no mutter schema (edge-tiling,
+    # D-TOPLEVEL-DRAG-REMAXIMIZE).
+    if subprocess.run(["gsettings", "range", "org.gnome.mutter", "edge-tiling"], capture_output=True).returncode:
+        shutil.copy(ROOT / "tests/settings/gnome51-mutter.gschema.xml", schemas)
     subprocess.run(["glib-compile-schemas", "--strict", str(schemas)], check=True)
     state_path = out / "state.json"
     env = {k: v for k, v in os.environ.items() if k not in ("DISPLAY", "WAYLAND_DISPLAY")}
@@ -306,7 +315,13 @@ def run(out):
             return f"pushes under the 100 px threshold leave the dock hidden; pushing past it on {A}'s bottom edge reveals it"
         gate("D-DOCK-PRESSURE", pressure_gate)
 
-        def toplevel_drag_gate():
+        def edge_tiling(enabled):
+            subprocess.run(["gsettings", "set", "org.gnome.mutter", "edge-tiling", str(enabled).lower()],
+                           env=env, check=True)
+            wait_for(f"the compositor to hear edge-tiling {enabled}",
+                     lambda: state().get("multitasking", {}).get("edge_tiling") is enabled)
+
+        def toplevel_drag_gate(remaximize=False):
             # No dock, and A and B alone, whatever an earlier gate left.
             for key in ("enabled", "multi-monitor", "autohide", "require-pressure-to-show"):
                 gset(key, "false")
@@ -338,9 +353,18 @@ def run(out):
                     return False
                 wait_for(what, there, 60)
 
-            probe_log = out / "toplevel-drag-probe.log"
+            name = "toplevel-drag-remaximize" if remaximize else "toplevel-drag"
+            probe_log = out / f"{name}-probe.log"
+            if remaximize:
+                edge_tiling(False)
             probe = launch([str(ROOT / "target/debug/examples/protocol-probe"), "toplevel-drag", "--maximized",
-                            "--state", str(state_path)], "toplevel-drag-probe", env | {"WAYLAND_DISPLAY": SOCKET})
+                            "--state", str(state_path)], f"{name}-probe", env | {"WAYLAND_DISPLAY": SOCKET})
+
+            def leaves():
+                """The probe leaves by itself, unless a protocol error ended it."""
+                if probe.wait(timeout=20) != 0:
+                    raise RuntimeError(f"protocol-probe exited with {probe.returncode}: "
+                                       f"{probe_log.read_text(errors='replace').strip()[-300:]}")
 
             def probe_says(line):
                 def said():
@@ -371,6 +395,17 @@ def run(out):
                 probe_says("dragging")
                 if window().get("layout") != "Maximized" or window()["rect"] != filled:
                     raise RuntimeError(f"the press alone changed the window: {window()}")
+                if remaximize:
+                    # Down on its own output, which shakes it loose, and
+                    # back into the top band, where it holds still.
+                    steer("the pointer 100 px down", press[0], press[1] + 100)
+                    wait_for(f"the window floating at 480x320 on {source}", lambda: window().get("layout")
+                             == "Floating" and window()["rect"][2:] == [480, 320]
+                             and inside(window()["rect"], src), 10)
+                    steer("the pointer back near the top", *press)
+                    time.sleep(0.5)
+                    if window().get("layout") != "Floating" or not inside(window()["rect"], src):
+                        raise RuntimeError(f"near the top of its own output the window went to {window()}")
                 # Across, at the height of the press: under the 48 px that
                 # would free it.
                 steer(f"the pointer on {target}", landing, press[1])
@@ -379,7 +414,16 @@ def run(out):
                 held = window()["rect"]
                 if held[2] != dst[2]:
                     raise RuntimeError(f"the maximized window {held} does not fill {target} {dst}")
-                snapshot("toplevel-drag-held")
+                snapshot(f"{name}-held")
+                if remaximize:
+                    send("release")
+                    probe_says("dropped")
+                    time.sleep(0.5)
+                    if window().get("layout") != "Maximized" or window()["rect"] != held:
+                        raise RuntimeError(f"dropped maximized at {held}, the window went to {window()}")
+                    leaves()
+                    return (f"with edge-tiling off, shaken loose on {source} and taken near the top of {target}, "
+                            f"the window is maximized again at {held} and stays when dropped")
                 steer("the pointer 100 px further down", landing, press[1] + 100)
                 wait_for(f"the window floating at 480x320 on {target}", lambda: window().get("layout") == "Floating"
                          and window()["rect"][2:] == [480, 320] and inside(window()["rect"], dst), 10)
@@ -391,10 +435,7 @@ def run(out):
                 if window().get("layout") != "Floating" or window()["rect"] != freed:
                     raise RuntimeError(f"dropped at {freed}, the window went to {window()}")
                 snapshot("toplevel-drag-dropped")
-                # It leaves by itself, unless a protocol error ended it.
-                if probe.wait(timeout=20) != 0:
-                    raise RuntimeError(f"protocol-probe exited with {probe.returncode}: "
-                                       f"{probe_log.read_text(errors='replace').strip()[-300:]}")
+                leaves()
                 return (f"dragged from {source} to {target} near the top, the window maximized at {filled} stays "
                         f"maximized at {held}; 100 px further down it floats at 480x320 and stays at {freed} when dropped")
             finally:
@@ -408,7 +449,10 @@ def run(out):
                             probe.wait(timeout=5)
                         except subprocess.TimeoutExpired:
                             os.killpg(probe.pid, 9)
+                    if remaximize:
+                        edge_tiling(True)
         gate("D-TOPLEVEL-DRAG-MONITOR", toplevel_drag_gate)
+        gate("D-TOPLEVEL-DRAG-REMAXIMIZE", lambda: toplevel_drag_gate(remaximize=True))
         alive = compositor.poll() is None and "panicked" not in log_path.read_text(errors="replace")
         assertions["D-DOCK-LIVE"] = [alive, "the compositor and shell stayed up" if alive else "the compositor exited or panicked"]
     except Exception as error:  # noqa: BLE001
