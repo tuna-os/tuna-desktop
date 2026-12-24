@@ -1,6 +1,7 @@
 //! What the surfaces draw: a plain copy of the session's state, and the
 //! commands and answers they send back. No GLib or socket in here.
 
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use rune::Pixels;
@@ -8,10 +9,13 @@ use tuna_auth_prompt::{Ask as Pick, DEFAULT_QUESTION};
 use tuna_shell_control::{PreviewInfo, WindowAction};
 
 use crate::consent::Choice;
+use crate::input::{InputState, Request};
+use crate::launcher::{Do, View};
 use crate::network_agent::WifiSecret;
 use crate::network_secrets::Field;
 use crate::secret::{Typed, never};
 use crate::services::Ask;
+use crate::shortcuts_overlay::Entry;
 
 /// An installed application.
 #[derive(Clone, Debug)]
@@ -52,10 +56,13 @@ pub struct Notice {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Osd {
     pub icon: String,
-    /// Read out and not drawn when there is a level.
+    /// Drawn, above the level when there is one.
     pub label: String,
-    /// From 0 to 1, as a bar.
+    /// What it says to those who can't see it.
+    pub spoken: String,
+    /// A bar, which is full at `limit`. Over 1 is louder than sound should be.
     pub level: Option<f32>,
+    pub limit: f32,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -215,6 +222,27 @@ pub enum Redraw {
     All,
 }
 
+/// A switch of the accessibility menu.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Access {
+    /// On or off.
+    Switch(bool),
+    /// The same, and an administrator says which.
+    Fixed(bool),
+    /// This computer doesn't have it.
+    Missing,
+}
+
+impl Access {
+    pub fn on(self) -> bool {
+        matches!(self, Self::Switch(true) | Self::Fixed(true))
+    }
+
+    pub fn can_change(self) -> bool {
+        matches!(self, Self::Switch(_))
+    }
+}
+
 /// One consistent view of the session.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Session {
@@ -229,6 +257,7 @@ pub struct Session {
     pub app_grid: bool,
     /// The search entry has text in it.
     pub searching: bool,
+    pub launcher: View,
     pub previews: Vec<PreviewInfo>,
     pub hovered: Option<u64>,
     /// The primary monitor.
@@ -269,8 +298,26 @@ pub struct Session {
     pub stuck: Option<Stuck>,
     pub run: Option<RunCommand>,
     pub window_menu: Option<WindowMenu>,
+    /// Input sources, input methods and the on-screen keyboard.
+    pub input: InputState,
     /// Counts up each time a key asks for a menu.
     pub open_menu: (u32, Option<OpenMenu>),
+    /// Counts up each time a key asks for the top bar.
+    pub focus_bar: u32,
+    /// The keyboard is on the banner.
+    pub on_banner: bool,
+    /// How the user wants everything to look.
+    pub look: adw::shell::Look,
+    /// The switches of the accessibility menu, and whether the top bar has its button.
+    pub access: Vec<Access>,
+    pub access_shown: bool,
+    /// Counts up each time the search entry has to be empty again, and to have the keyboard.
+    pub search_clears: u32,
+    pub search_focus: u32,
+    /// What Settings shows in a corner of each monitor, by connector.
+    pub labels: BTreeMap<String, String>,
+    /// The list of keyboard shortcuts, while it is open.
+    pub shortcuts: Option<Same<Vec<Entry>>>,
 }
 
 /// One item of the dash.
@@ -571,10 +618,13 @@ pub enum Cmd {
     Alive,
     ToggleOverview,
     CloseOverview,
+    CloseShortcuts,
     /// Shows the app grid (opening the overview) or goes back to the windows.
     AppGrid(bool),
     /// The search entry has text in it.
     Searching(bool),
+    /// Something with the apps of the overview.
+    Launcher(Do),
     CloseWindow(u64),
     /// Focuses the app's window, or launches it when it has none.
     OpenApp(String),
@@ -587,6 +637,10 @@ pub enum Cmd {
     ClearNotices,
     /// Quick settings have been opened.
     QuickOpened,
+    /// Flips a switch of the accessibility menu.
+    FlipAccess(usize),
+    /// Takes the keyboard off the banner.
+    LeaveBanner,
     /// Something for a system service.
     Ask(Ask),
     Lock,
@@ -603,6 +657,8 @@ pub enum Cmd {
     CloseWindowMenu(Option<(u64, WindowAction)>),
     /// Takes a picture of the screen, or of one window.
     Screenshot(Option<u64>),
+    /// Something about how text gets typed.
+    Input(Request),
 }
 
 /// What was typed, for whoever asked. It only moves, over a channel of its own.

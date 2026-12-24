@@ -145,8 +145,11 @@ mod grid_pager;
 mod group_animation;
 mod hotplug_sniffer;
 mod i18n;
+mod ibus_daemon;
+mod ibus_lookup;
 mod ibus_panel;
 mod ibus_property_menu;
+mod input_source_policy;
 mod input_sources;
 mod introspect_forward;
 mod kbd_a11y;
@@ -155,6 +158,7 @@ mod keybindings;
 mod keyring_dialog;
 mod keyring_exchange;
 mod keyring_prompter;
+mod keysyms;
 mod launcher_entry;
 mod layout_mode;
 // The tour's window, which drives this, is a later part of #2015.
@@ -214,9 +218,11 @@ mod screenshot_ui;
 mod search_nav;
 mod services;
 mod settings_probe;
+mod shell_callers;
 mod shell_dbus;
 mod shortcut_consent;
 mod shortcuts_overlay;
+mod shortcuts_window;
 mod sound_feedback;
 mod startup_animation;
 mod strip_focus_mode;
@@ -941,6 +947,13 @@ impl shell_dbus::ShellActions for GnomeShellDbus {
             generation: control.connection_generation(),
             id,
         })
+    }
+
+    fn activation_token(&self) -> Option<String> {
+        gtk::gdk::Display::default()?
+            .app_launch_context()
+            .startup_notify_id(None::<&gio::AppInfo>, &[])
+            .map(String::from)
     }
 }
 
@@ -3895,6 +3908,8 @@ fn build(app: &adw::Application) {
                 .is_none_or(|c| !c.input_method_actions_allowed())
         })
     });
+    // IBus input sources: their engines' names, and the global engine.
+    input_sources.connect_ibus(&ibus_properties);
     let input = ibus_properties.button.clone();
     // Escape inside a tray popover: the popover's grab delivers the key
     // to the popover, never to our window controller — each tray menu
@@ -4632,11 +4647,11 @@ fn build(app: &adw::Application) {
             overview: overview_ui.clone(),
             shell: shell.clone(),
         }),
-        Rc::new(CompassWindows {
+        Some(Rc::new(CompassWindows {
             shell: shell.clone(),
             consent: windows_consent::Consent::new(app.upcast_ref(), windows_consent::settings()),
             workspace_names: workspace_names.clone(),
-        }),
+        })),
     );
 
     // GNOME's screenshot UI (Print).
@@ -4685,7 +4700,7 @@ fn build(app: &adw::Application) {
     // GNOME's Run a Command dialog (Alt+F2, #357 lockdown gate inside).
     let run_dialog = run_dialog::RunDialog::new(app.upcast_ref());
     // Tuna's Super+? keyboard shortcuts overlay.
-    let shortcuts_overlay = shortcuts_overlay::ShortcutsOverlay::new(app.upcast_ref());
+    let shortcuts_overlay = shortcuts_window::ShortcutsOverlay::new(app.upcast_ref());
 
     // GNOME's on-screen keyboard (#349): typed through the compositor,
     // following its input-method focus and the current input source.

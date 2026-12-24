@@ -2,21 +2,26 @@
 
 use std::sync::Arc;
 
-use adw::shell::{self, Day, PANEL_HEIGHT};
+use adw::shell::{self, Day, panel_height};
 use jiff::ToSpan;
+use jiff::civil::Date;
+use rune::edit::Key;
 use rune::*;
 
-use crate::clock;
 use crate::core::{GNOME_SETTINGS, TUNA_SETTINGS};
+use crate::input_menu;
 use crate::services::Ask;
 use crate::session::{
     Cmd, Cmds, Level, Notice, OpenMenu, PowerAction, Quick, QuickMenu, QuickRow, Session,
 };
+use crate::{a11y, clock};
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Menu {
     Date,
+    Input,
     System,
+    Access,
 }
 
 pub struct Panel {
@@ -31,7 +36,11 @@ pub struct Panel {
     size: (f32, f32),
     /// Where the clock and the system button are, `[x, y, w, h]`.
     clock_at: [f32; 4],
+    input_at: [f32; 4],
     system_at: [f32; 4],
+    access_at: [f32; 4],
+    /// The keyboard was asked for with a key, and is given back with Escape.
+    pub held: bool,
 }
 
 impl Panel {
@@ -45,7 +54,10 @@ impl Panel {
             unfolded: None,
             size: (0.0, 0.0),
             clock_at: [0.0; 4],
+            input_at: [0.0; 4],
             system_at: [0.0; 4],
+            access_at: [0.0; 4],
+            held: false,
         }
     }
 
@@ -55,14 +67,26 @@ impl Panel {
         if asked.0 != self.session.open_menu.0 && !session.locked {
             self.session = session.clone();
             match asked.1 {
-                Some(OpenMenu::Date) => self.toggle(Menu::Date, tx),
-                Some(OpenMenu::System) => self.toggle(Menu::System, tx),
+                Some(OpenMenu::Date) => self.toggle(Menu::Date, true, tx),
+                Some(OpenMenu::System) => self.toggle(Menu::System, true, tx),
                 None => _ = self.close(),
             }
         }
+        if session.focus_bar != self.session.focus_bar && !session.locked {
+            self.close();
+            if let Some(bar) = &self.bar {
+                bar.request_keys();
+            }
+            self.held = true;
+            tx.focus_when_shown("activities", true);
+        }
         let close = session.overview && !self.session.overview;
         self.session = session.clone();
-        if close || self.session.locked {
+        let gone = self.is_open(Menu::Input) && self.session.input.current().is_none();
+        if close || gone || self.session.locked {
+            self.close();
+        }
+        if !self.session.access_shown && self.is_open(Menu::Access) {
             self.close();
         }
         if let Some((_, id)) = self.open {
@@ -89,22 +113,43 @@ impl Panel {
 
     /// Makes the menu's surface as big as what is in it.
     fn fit(&mut self) {
-        if let Some((Menu::System, id)) = self.open {
-            let size = system_size(&self.session, self.unfolded.as_deref());
+        if let Some((menu, id)) = self.open {
+            let (at, size) = self.room(menu);
             if size != self.size {
                 self.size = size;
-                let _ = self
-                    .host
-                    .reposition(id, self.placement(self.system_at, size));
+                let _ = self.host.reposition(id, self.placement(at, size));
             }
         }
+    }
+
+    /// Where the menu's button is, and how big the menu is.
+    fn room(&self, menu: Menu) -> ([f32; 4], (f32, f32)) {
+        match menu {
+            Menu::Date => (self.clock_at, date_size(&self.session)),
+            Menu::System => (
+                self.system_at,
+                system_size(&self.session, self.unfolded.as_deref()),
+            ),
+            Menu::Access => (self.access_at, a11y::menu_size(&self.session)),
+            Menu::Input => (self.input_at, input_menu::size(&self.session)),
+        }
+    }
+
+    /// Takes the keyboard off the bar.
+    fn leave(&mut self, tx: &mut Tx) -> bool {
+        let held = std::mem::take(&mut self.held);
+        if held {
+            tx.blur();
+            self.release_keys();
+        }
+        held
     }
 
     /// Under the middle of its button, unless that is too near an edge.
     fn placement(&self, at: [f32; 4], size: (f32, f32)) -> PopupPlacement {
         let room = (self.session.screen.0 - size.0).max(0.0);
         let x = (at[0] + (at[2] - size.0) / 2.0).round().clamp(0.0, room);
-        let anchor = PopupAnchorRect::new(x, 0.0, size.0, PANEL_HEIGHT);
+        let anchor = PopupAnchorRect::new(x, 0.0, size.0, panel_height());
         // The menu leaves the gap to the panel itself, for its shadow.
         PopupPlacement::below(anchor, size, 0.0)
     }
@@ -123,22 +168,23 @@ impl Panel {
         }
     }
 
-    fn toggle(&mut self, menu: Menu, tx: &mut Tx) {
+    /// `keyboard`: it was a key that asked, so the menu's first control gets the keyboard.
+    fn toggle(&mut self, menu: Menu, keyboard: bool, tx: &mut Tx) {
         if self.close() == Some(menu) {
+            tx.blur();
             return;
         }
         type View = fn(&MenuState, &mut Cx<MenuState>) -> El;
-        let (label, at, size, view): (_, _, _, View) = match menu {
-            Menu::Date => ("Date and Time", self.clock_at, DATE_SIZE, date_menu),
-            Menu::System => (
-                "Quick Settings",
-                self.system_at,
-                system_size(&self.session, None),
-                system_menu,
-            ),
+        let (label, view): (_, View) = match menu {
+            Menu::Date => ("Date and Time", date_menu),
+            Menu::System => ("Quick Settings", system_menu),
+            Menu::Access => ("Accessibility", a11y::menu),
+            Menu::Input => ("Keyboard", input_menu::view),
         };
-        self.size = size;
         self.unfolded = None;
+        let keyboard = keyboard || self.held;
+        let (at, size) = self.room(menu);
+        self.size = size;
         if menu == Menu::System {
             self.cmds.send(Cmd::QuickOpened);
         }
@@ -150,8 +196,10 @@ impl Panel {
             session,
             cmds,
             month: 0,
+            picked: None,
             unfolded: None,
             shown: false,
+            keyboard,
             sender: Some(sender),
         };
         match self.host.open_stateful(&spec, make, view) {
@@ -198,7 +246,9 @@ pub fn poll(panel: &mut Panel, _: f64, tx: &mut Tx) -> bool {
             && panel.open.is_some_and(|(_, open)| open == id)
         {
             panel.open = None;
+            panel.held = false;
             panel.release_keys();
+            tx.blur();
             changed = true;
         }
     }
@@ -217,25 +267,44 @@ pub fn view(p: &Panel, cx: &mut Cx<Panel>) -> El {
         .position(|id| *id == s.active_workspace)
         .unwrap_or(0);
     let activities = shell::panel_button("activities", "Activities", 12.0, s.overview)
-        .on_press(|p: &mut Panel| p.cmds.send(Cmd::ToggleOverview))
+        .checked(s.overview)
+        .on_press(|p: &mut Panel, tx: &mut Tx| {
+            p.leave(tx);
+            p.cmds.send(Cmd::ToggleOverview);
+        })
         .child(shell::workspace_dots(s.workspaces.len(), active));
 
     let open = p.is_open(Menu::Date);
-    let clock = shell::panel_button("clock", &s.clock, 12.0, open)
+    let clock = shell::panel_button("clock", "Date and Time", 12.0, open)
+        .role("menu")
+        .description(s.clock.clone())
         .expanded(open)
         .on_layout(|p: &mut Panel, at| p.clock_at = at)
-        .on_press(|p: &mut Panel, tx: &mut Tx| p.toggle(Menu::Date, tx))
+        .on_press(|p: &mut Panel, tx: &mut Tx| p.toggle(Menu::Date, false, tx))
         .child(shell::panel_text(s.clock.clone()));
     let clock = match s.toggles.do_not_disturb {
         Some(true) => clock.child(shell::panel_icon("notifications-disabled-symbolic")),
         _ => clock,
     };
 
+    let input = s.input.current().map(|short| {
+        let open = p.is_open(Menu::Input);
+        shell::panel_button("input", "Keyboard", 9.0, open)
+            .role("menu")
+            .mr(7.0)
+            .expanded(open)
+            .a11y_value(short.to_owned())
+            .on_layout(|p: &mut Panel, at| p.input_at = at)
+            .on_press(|p: &mut Panel, tx: &mut Tx| p.toggle(Menu::Input, false, tx))
+            .child(shell::panel_text(short))
+    });
+
     let open = p.is_open(Menu::System);
     let mut system = shell::panel_button("system", "System", 9.0, open)
+        .role("menu")
         .expanded(open)
         .on_layout(|p: &mut Panel, at| p.system_at = at)
-        .on_press(|p: &mut Panel, tx: &mut Tx| p.toggle(Menu::System, tx));
+        .on_press(|p: &mut Panel, tx: &mut Tx| p.toggle(Menu::System, false, tx));
     if s.toggles.night_light == Some(true) {
         system = system.child(shell::panel_icon("night-light-symbolic"));
     }
@@ -246,22 +315,35 @@ pub fn view(p: &Panel, cx: &mut Cx<Panel>) -> El {
         .map_or("system-shutdown-symbolic", |b| &b.icon);
     system = system.child(shell::panel_icon(power));
 
-    // Over the wallpaper in the overview, black otherwise, as in GNOME.
-    let bar = if s.overview {
-        shell::panel()
-    } else {
-        shell::panel().fill(Color::BLACK)
-    };
-    let bar = bar
+    let access = s.access_shown.then(|| {
+        let open = p.is_open(Menu::Access);
+        shell::panel_button("access", "Accessibility", 9.0, open)
+            .role("menu")
+            .expanded(open)
+            .on_layout(|p: &mut Panel, at| p.access_at = at)
+            .on_press(|p: &mut Panel, tx: &mut Tx| p.toggle(Menu::Access, false, tx))
+            .child(shell::panel_icon("accessibility-menu-symbolic"))
+    });
+
+    let bar = shell::panel()
         .key("bar")
         .focusable(true)
-        .on_key(|p: &mut Panel, key, _| match p.open {
+        .on_key(|p: &mut Panel, key, tx| match p.open {
             Some((_, id)) => p.host.forward_key(id, key),
-            None => false,
-        });
-    bar.child(shell::panel_side().child(activities))
+            None => key.key == Key::Escape && p.leave(tx),
+        })
+        .directional_focus();
+    // Over the wallpaper in the overview, black otherwise, as in GNOME.
+    bar.child(shell::panel_black(!s.overview))
+        .child(shell::panel_side().child(activities))
         .child(clock)
-        .child(shell::panel_side().justify_end().child(system))
+        .child(
+            shell::panel_side()
+                .justify_end()
+                .children(access)
+                .children(input)
+                .child(system),
+        )
 }
 
 /// What a menu draws from.
@@ -270,22 +352,31 @@ pub struct MenuState {
     pub cmds: Cmds,
     /// The month shown, counted from this one.
     pub month: i32,
+    /// The day the user picked in the calendar, unless that is today.
+    pub picked: Option<Date>,
     /// The part of quick settings that is open.
     pub unfolded: Option<String>,
     /// Not in the first frame, so that the menu moves in.
     pub shown: bool,
+    /// It was opened with a key: its first control gets the keyboard.
+    pub keyboard: bool,
     /// `None` in tests, which have no popup to close.
     pub sender: Option<PopupActionSender>,
 }
 
 impl MenuState {
     /// The menu, which moves in once its surface is there.
-    fn unfolding(&self, menu: El) -> El {
+    pub fn unfolding(&self, menu: El) -> El {
         let surface = col().w_full().h_full();
         match self.shown {
             true => surface.child(shell::unfolding(menu).enter_in_instant()),
             false => surface,
         }
+    }
+
+    /// Makes `e` the control that has the keyboard when the menu was opened with it.
+    pub fn first(&self, e: El) -> El {
+        if self.keyboard { e.autofocus() } else { e }
     }
 
     /// Makes `e` open an app and close the menu.
@@ -308,7 +399,7 @@ impl MenuState {
     }
 
     /// Makes `e` ask for something and close the menu, as picking a row does.
-    fn does(&self, e: El, cmd: Cmd) -> El {
+    pub fn does(&self, e: El, cmd: Cmd) -> El {
         let closes = self.sender.is_some();
         e.on_press(move |m: &mut MenuState, tx: &mut Tx| {
             m.cmds.send(cmd.clone());
@@ -368,7 +459,7 @@ fn toggles(s: &Session) -> Vec<Quick> {
 }
 
 /// The settings app that is installed.
-fn settings_app(s: &Session) -> Option<&'static str> {
+pub fn settings_app(s: &Session) -> Option<&'static str> {
     [TUNA_SETTINGS, GNOME_SETTINGS]
         .into_iter()
         .find(|id| s.app(id).is_some())
@@ -425,7 +516,7 @@ fn sliders(s: &Session) -> usize {
 
 fn system_size(s: &Session, unfolded: Option<&str>) -> (f32, f32) {
     let rows = toggles(s).len().div_ceil(2) as f32;
-    let (width, height) = shell::QUICK_TOGGLE;
+    let (width, height) = shell::quick_toggle_size();
     let gap = shell::QUICK_GAP;
     let mut content = shell::ROUND_BUTTON + rows * (height + gap);
     content += sliders(s) as f32 * (shell::QUICK_SLIDER + gap);
@@ -434,7 +525,7 @@ fn system_size(s: &Session, unfolded: Option<&str>) -> (f32, f32) {
     }
     let (width, height) = shell::menu_size((2.0 * width + gap, content), shell::QUICK_PADDING);
     // It scrolls where the screen is too low.
-    (width, height.min(s.screen.1 - PANEL_HEIGHT))
+    (width, height.min(s.screen.1 - panel_height()))
 }
 
 pub fn system_menu(m: &MenuState, cx: &mut Cx<MenuState>) -> El {
@@ -503,6 +594,7 @@ pub fn system_menu(m: &MenuState, cx: &mut Cx<MenuState>) -> El {
         content = menu_under(content.child(dim(line)), &keys);
     }
     let content = content.grow(1.0).min_h(0.0).scroll(ScrollSpec::default());
+    let content = content.directional_focus();
     m.unfolding(match menu {
         Some(_) => shell::dimmed_menu(36.0, shell::QUICK_PADDING, content),
         None => shell::menu(36.0, shell::QUICK_PADDING, content),
@@ -524,7 +616,7 @@ fn first_row(m: &MenuState) -> El {
         first = first.child(el().grow(1.0));
     }
     let take = shell::round_button("screenshot", "Take Screenshot", "screenshooter-symbolic");
-    first = first.child(m.does(take, Cmd::Screenshot(None)));
+    first = first.child(m.first(m.does(take, Cmd::Screenshot(None))));
     if let Some(app) = settings_app(s) {
         let button = shell::round_button("settings", "Settings", "org.gnome.Settings-symbolic");
         first = first.child(m.opens(button, app));
@@ -633,14 +725,24 @@ fn unfolded(m: &MenuState, key: &str, menu: &QuickMenu, accent: Option<Color>) -
 }
 
 /// GNOME's, with the calendar and one section below it.
-const DATE_SIZE: (f32, f32) = (766.0, 489.0);
+fn date_size(s: &Session) -> (f32, f32) {
+    // What bigger text adds to what is above and below the month.
+    let line = shell::body().line_height - 19.0;
+    let text = 2.0 * line + shell::large(800.0).line_height - 25.0;
+    let (width, height) = (shell::calendar_width(), shell::calendar_height());
+    let height = 489.0 + height - 307.0 + text;
+    (
+        766.0 + width - 280.0,
+        height.min(s.screen.1 - panel_height()),
+    )
+}
 /// The app behind Add World Clocks.
 const CLOCKS: &str = "org.gnome.clocks";
 
 /// The notifications that came in, and a calendar.
 pub fn date_menu(m: &MenuState, cx: &mut Cx<MenuState>) -> El {
     shell::focus_ring(cx);
-    let line = el().w(1.0).h_full().ml(6.0).mr(10.0).fill(shell::tint(0.1));
+    let line = shell::column_separator().ml(6.0).mr(10.0);
     let content = row()
         .grow(1.0)
         .min_h(0.0)
@@ -704,12 +806,23 @@ pub fn message<'a>(n: &'a Notice, time: &'a str) -> shell::Message<'a> {
     }
 }
 
+/// From the month one day is in to the other's.
+fn months_between(from: Date, to: Date) -> i32 {
+    let count = |d: Date| i32::from(d.year()) * 12 + i32::from(d.month());
+    count(to) - count(from)
+}
+
 fn calendar(m: &MenuState) -> El {
     let today = jiff::ZonedDateTime::now().date();
     let month = today.first_of_month() + m.month.months();
-    // Today can be pressed when another month shows.
-    let away = m.month != 0;
-    let shade = shell::tint(if away { 1.0 } else { 0.5 });
+    let picked = m.picked.unwrap_or(today);
+    // Today can be pressed when another month or day shows.
+    let away = m.month != 0 || picked != today;
+    let shade = shell::tint(if away || shell::look().high_contrast {
+        1.0
+    } else {
+        0.5
+    });
     let weekday = today.strftime("%A").to_string();
     let date = today.strftime("%B %-d %Y").to_string();
     let head = col()
@@ -725,14 +838,20 @@ fn calendar(m: &MenuState) -> El {
             .role("button")
             .label(date)
             .hover_fill(shell::tint(0.07))
-            .on_press(|m: &mut MenuState| m.month = 0),
+            .on_press(|m: &mut MenuState| {
+                m.month = 0;
+                m.picked = None;
+            }),
         false => head,
     };
 
-    let days: Vec<Day> = clock::month_page(month)
-        .map(|day| Day {
+    let page: Vec<Date> = clock::month_page(month).collect();
+    let days: Vec<Day> = page
+        .iter()
+        .map(|&day| Day {
             number: day.day() as u8,
             today: day == today,
+            selected: day == picked,
             weekend: clock::is_weekend(day),
             other_month: day.month() != month.month(),
         })
@@ -742,15 +861,31 @@ fn calendar(m: &MenuState) -> El {
         .strftime(if same_year { "%B" } else { "%B %Y" })
         .to_string();
     let pagers = [
-        shell::calendar_pager("previous-month", "Previous month", "pan-start-symbolic")
-            .on_press(|m: &mut MenuState| m.month -= 1),
+        m.first(shell::calendar_pager(
+            "previous-month",
+            "Previous month",
+            "pan-start-symbolic",
+        ))
+        .on_press(|m: &mut MenuState| m.month -= 1),
         shell::calendar_pager("next-month", "Next month", "pan-end-symbolic")
             .on_press(|m: &mut MenuState| m.month += 1),
     ];
     let weekdays = ["S", "M", "T", "W", "T", "F", "S"];
-    let page = shell::calendar(&title, weekdays, &days, hex(m.session.accent), pagers);
+    let weekdays = std::array::from_fn(|i| (weekdays[i], page[i].strftime("%A").to_string()));
+    let press = |i: usize, cell: El| {
+        let day = page[i];
+        cell.on_press(move |m: &mut MenuState| {
+            m.picked = Some(day);
+            m.month = months_between(today, day);
+        })
+    };
+    let accent = hex(m.session.accent);
+    let page = shell::calendar(&title, weekdays, &days, accent, pagers, press);
 
-    let column = col().w(290.0).child(head).child(page.mt(11.0).mx(5.0));
+    let column = col()
+        .w(shell::calendar_width() + 10.0)
+        .child(head)
+        .child(page.mt(11.0).mx(5.0));
     if m.session.app(CLOCKS).is_none() {
         return column;
     }

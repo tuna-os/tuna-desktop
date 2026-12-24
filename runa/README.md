@@ -44,7 +44,7 @@ mkdir -p /tmp/runa-bin
 ln -sf $PWD/target/debug/tuna-compositor /tmp/runa-bin/tuna-compositor
 ln -sf $PWD/runa/target/debug/runa-tuna /tmp/runa-bin/tuna-shell-gtk
 scripts/tuna-agent start --bin-dir /tmp/runa-bin
-scripts/tuna-agent click button:Activities
+scripts/tuna-agent click "toggle button:Activities"
 scripts/tuna-agent screenshot
 ```
 
@@ -54,6 +54,8 @@ scripts/tuna-agent screenshot
 cd runa && cargo test                  # state and views, without a display
 runa/parity target/debug runa/target/debug/runa-tuna --out target/runa-parity --check
 runa/accessible target/debug runa/target/debug/runa-tuna  # by role, name and keyboard
+runa/speech target/debug runa/target/debug/runa-tuna      # what Orca says; needs Orca 50
+runa/programs target/debug runa/target/debug/runa-tuna    # org.gnome.Shell, and keys of other programs
 runa/locks target/debug runa/target/debug/runa-tuna       # tries to get past the lock screen
 runa/prompts target/debug runa/target/debug/runa-tuna     # passwords and permission
 runa/settings target/debug runa/target/debug/runa-tuna    # with Tuna Settings
@@ -79,6 +81,9 @@ takes about a minute and needs `tuna-shell-gtk` built too. See
 | `src/bin/tuna-settings.rs` | Tuna Settings; the app itself is in rune-adwaita |
 | `src/guard.rs` | Starts the GTK shell where Runa can't draw |
 | `src/panel.rs`, `overview.rs`, `popups.rs`, `dialogs.rs`, `prompt.rs`, `lock.rs` | What is in them |
+| `src/grid.rs`, `dash.rs`, `sheet.rs`, `results.rs` | More of the overview: the app grid, what the dash does, folders and app menus, what search providers find |
+| `src/launcher.rs` | Pinned apps, folders and the order of the grid, and what menus and drags do with them |
+| `src/drag.rs`, `keynav.rs` | Dragging apps, and the keyboard between the overview's surfaces |
 | `src/services.rs`, `shortcuts.rs`, `auth.rs`, `prompts.rs` | Sound, networks and the like; keys; the lock's questions; those of other programs |
 | `adw::shell` in rune-adwaita | How it looks: sizes, colours and parts. Fix looks there |
 

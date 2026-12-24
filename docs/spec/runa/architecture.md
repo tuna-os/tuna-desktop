@@ -37,6 +37,9 @@ What must stay true, and where it is in `runa/src`.
   for stacking, input and blur go by them.
 - Menus of the bar are `xdg_popup`s of its surface, so that the compositor closes them on a click
   elsewhere. This needs `rune-layer-popups.patch`.
+- `rune-overlay-a11y.patch` tells assistive technology which surface has the keyboard. Rune does so
+  for windows only, and Orca says nothing of what is in a window that isn't active. It also reports
+  that an alert shows when it was there from the start, which is how Orca hears of a banner.
 - The compositor draws the window previews. Runa draws the icon, title and close button over them,
   and takes the pointer only on the button.
 - The wallpaper isn't drawn by the shell either: `background.rs` gives the compositor its address
@@ -44,7 +47,7 @@ What must stay true, and where it is in `runa/src`.
 
 ## Dependencies
 
-- Rune, rune-adwaita and the popup patch are pinned in `runa/Cargo.toml`; `runa/setup` refuses to
+- Rune, rune-adwaita and the patches are pinned in `runa/Cargo.toml`; `runa/setup` refuses to
   go on when rune-adwaita was made for another Rune.
 - `runa/` is its own workspace. The root workspace excludes it.
 - Icons that GNOME Shell brings itself come from `crates/shell-gtk/icons`, built in by `build.rs`.

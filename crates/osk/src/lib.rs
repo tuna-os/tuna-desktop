@@ -9,12 +9,18 @@
 //! (the lock screen's and the login screen's), which edits only that
 //! prompt. [`session::SessionKeyboard`] is the session keyboard, which
 //! types into other clients through the compositor: the shell's, and the
-//! greeter's in GNOME Initial Setup's session.
+//! greeter's in GNOME Initial Setup's session. Without the `gtk` feature
+//! there is only what draws nothing: [`layout`], [`model`], [`rules`] and
+//! [`xkb`].
 
 pub mod layout;
 pub mod model;
+#[cfg(feature = "gtk")]
 pub mod prompt;
+pub mod rules;
+#[cfg(feature = "gtk")]
 pub mod session;
+#[cfg(feature = "gtk")]
 pub mod view;
 pub mod xkb;
 
@@ -39,6 +45,7 @@ macro_rules! bundled_resource {
 pub(crate) use bundled_resource;
 
 /// Where the keyboard's own icons are in GLib's resources.
+#[cfg(any(feature = "gtk", test))]
 pub(crate) const ICONS_PATH: &str = "/org/tuna/Osk/icons";
 
 /// Register GNOME Shell's keyboard layouts and emoji list, and the
@@ -64,6 +71,7 @@ pub fn register_layouts() {
     });
 }
 
+#[cfg(feature = "gtk")]
 /// Put the keyboard's icons in `display`'s icon theme, once. The shell
 /// bundles GNOME Shell's icons for itself, but the greeter did not, so
 /// its keyboard drew Shift, Backspace, Enter and Hide as missing images.
@@ -111,6 +119,7 @@ mod tests {
         super::register_layouts();
         let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("osk-layouts");
         let mut names = symbolic_names(include_str!("view.rs"));
+        names.extend(symbolic_names(include_str!("rules.rs")));
         for entry in std::fs::read_dir(dir).unwrap() {
             let path = entry.unwrap().path();
             if path.extension().is_some_and(|e| e == "json") {

@@ -4,30 +4,35 @@ use std::cell::{Cell, RefCell};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
-use adw::shell::{self, PANEL_HEIGHT as PANEL};
+use adw::shell::{self, panel_height};
 use rune::*;
-use tuna_shell_control::app_grid::grid_top;
 use tuna_shell_control::{
     APP_GRID_NAMESPACE, CLOSE_DIALOG_NAMESPACE, DASH_NAMESPACE, END_SESSION_NAMESPACE,
-    GTK_BANNERS_NAMESPACE, GTK_PANEL_NAMESPACE, OSD_NAMESPACE, OVERVIEW_NAMESPACE,
-    POLKIT_NAMESPACE, PREVIEW_CHROME_NAMESPACE, SWITCHER_NAMESPACE, WINDOW_MENU_NAMESPACE,
-    WORKSPACE_POPUP_NAMESPACE,
+    FOLDER_DIALOG_NAMESPACE, GTK_BANNERS_NAMESPACE, GTK_PANEL_NAMESPACE, OSD_NAMESPACE,
+    OVERVIEW_NAMESPACE, POLKIT_NAMESPACE, PREVIEW_CHROME_NAMESPACE, SWITCHER_NAMESPACE,
+    WINDOW_MENU_NAMESPACE, WORKSPACE_POPUP_NAMESPACE,
 };
 
+use crate::a11y;
 use crate::core;
+use crate::dash::{self, Named, Names};
 use crate::dialogs::{self, Run};
+use crate::drag::{self, Carried, Links, Tell};
+use crate::grid::{self, Grid};
 use crate::guard;
+use crate::input_views;
+use crate::keyboard_shortcuts::{self, KeyboardShortcuts};
+use crate::keynav::{At, Keys, Place};
+use crate::labels::Labels;
 use crate::lock::Locker;
-use crate::overview::{self, Dash, Grid, Search};
+use crate::overview::{self, Dash, Previews, Search};
 use crate::panel::{self, Panel};
 use crate::popups::{self, Popup};
 use crate::prompt::{self, PromptUi};
 use crate::session::{Cmd, Cmds, Redraw, Session, Stuck};
+use crate::sheet::{self, Sheet};
 
-/// Space GNOME leaves under the app grid, for the dash.
-const GRID_BOTTOM: f32 = 127.0;
-
-fn layer<T: 'static>(
+pub fn layer<T: 'static>(
     name: &'static str,
     size: (f32, f32),
     edge: ScreenEdge,
@@ -43,7 +48,7 @@ fn layer<T: 'static>(
 }
 
 /// Takes the pointer where something is drawn, and passes on the rest.
-fn regions() -> OverlayOptions {
+pub fn regions() -> OverlayOptions {
     OverlayOptions {
         input: OverlayInput::Regions,
         ..Default::default()
@@ -51,14 +56,14 @@ fn regions() -> OverlayOptions {
 }
 
 /// Shows and hides a surface once per change.
-struct Shown<T: 'static> {
-    handle: OverlayHandle<T>,
+pub struct Shown<T: 'static> {
+    pub handle: OverlayHandle<T>,
     on: Cell<bool>,
 }
 
 /// A surface whose content comes and goes with a motion.
-struct Moving<T: 'static> {
-    handle: OverlayHandle<T>,
+pub struct Moving<T: 'static> {
+    pub handle: OverlayHandle<T>,
     /// How long going away takes.
     time: Duration,
     on: Cell<bool>,
@@ -67,7 +72,7 @@ struct Moving<T: 'static> {
 }
 
 /// What a [`Moving`] surface draws from.
-trait Content: 'static {
+pub trait Content: 'static {
     fn shown(&mut self) -> &mut bool;
 }
 
@@ -83,14 +88,26 @@ impl Content for Run {
     }
 }
 
+impl Content for KeyboardShortcuts {
+    fn shown(&mut self) -> &mut bool {
+        &mut self.shown
+    }
+}
+
 impl Content for PromptUi {
     fn shown(&mut self) -> &mut bool {
         &mut self.shown
     }
 }
 
+impl Content for Sheet {
+    fn shown(&mut self) -> &mut bool {
+        &mut self.shown
+    }
+}
+
 impl<T: Content> Moving<T> {
-    fn new(handle: OverlayHandle<T>, seconds: f32) -> Self {
+    pub fn new(handle: OverlayHandle<T>, seconds: f32) -> Self {
         Self {
             handle,
             time: Duration::from_secs_f32(seconds),
@@ -100,7 +117,7 @@ impl<T: Content> Moving<T> {
     }
 
     /// True when it has just been shown. On the thread of the main loop only.
-    fn set(&self, on: bool) -> bool {
+    pub fn set(&self, on: bool) -> bool {
         if self.on.replace(on) == on {
             if on {
                 self.handle.show();
@@ -141,7 +158,7 @@ impl<T: Content> Moving<T> {
     }
 
     /// Takes it off the screen at once.
-    fn drop_now(&self) {
+    pub fn drop_now(&self) {
         self.stay();
         self.on.set(false);
         self.handle.update(|content, _| *content.shown() = false);
@@ -150,7 +167,7 @@ impl<T: Content> Moving<T> {
 }
 
 impl<T: 'static> Shown<T> {
-    fn new(handle: OverlayHandle<T>) -> Self {
+    pub fn new(handle: OverlayHandle<T>) -> Self {
         Self {
             handle,
             on: Cell::new(false),
@@ -158,7 +175,7 @@ impl<T: 'static> Shown<T> {
     }
 
     /// True when it has just been shown.
-    fn set(&self, on: bool) -> bool {
+    pub fn set(&self, on: bool) -> bool {
         if self.on.replace(on) == on {
             // Its monitor may have been unplugged; this does nothing otherwise.
             if on {
@@ -194,11 +211,11 @@ pub fn run() {
     let bar = app.overlay(
         layer(
             GTK_PANEL_NAMESPACE,
-            (1280.0, PANEL),
+            (1280.0, panel_height()),
             ScreenEdge::Top,
             panel::view,
         )
-        .exclusive_zone(ExclusiveZone::Reserve(PANEL as u32))
+        .exclusive_zone(ExclusiveZone::Reserve(panel_height() as u32))
         .span_edge(true)
         .options(OverlayOptions {
             keys: KeyPolicy::Exclusive,
@@ -221,20 +238,27 @@ pub fn run() {
     bar.after_presented(|_, _, _| guard::drawn());
 
     let locker = Locker::new(&mut app, &cmds);
+    let labels = Labels::new(&mut app);
     let keys = || OverlayOptions {
         keys: KeyPolicy::Exclusive,
         ..regions()
+    };
+    let (nav, names, links) = (Keys::default(), Names::default(), Links::default());
+    // The whole surface takes the pointer, and the keyboard when it is sent there.
+    let held = || OverlayOptions {
+        keys: KeyPolicy::Exclusive,
+        ..Default::default()
     };
     let search = Shown::new(
         app.overlay(
             layer(
                 OVERVIEW_NAMESPACE,
-                overview::SEARCH_SIZE,
+                overview::search_size(&Session::default()),
                 ScreenEdge::Top,
                 overview::search,
             )
             .options(keys()),
-            Search::new(cmds.clone()),
+            Search::new(cmds.clone(), nav.clone()),
         ),
     );
     let grid = Shown::new(
@@ -243,14 +267,13 @@ pub fn run() {
                 APP_GRID_NAMESPACE,
                 (1280.0, 400.0),
                 ScreenEdge::Bottom,
-                overview::grid,
+                grid::grid,
             )
-            .margin(GRID_BOTTOM)
-            .span_edge(true),
-            Grid {
-                session: Arc::default(),
-                cmds: cmds.clone(),
-            },
+            .margin(grid::BOTTOM)
+            .span_edge(true)
+            .options(held())
+            .on_key(grid::key),
+            Grid::new(cmds.clone(), nav.clone(), links.clone()),
         ),
     );
     let dash = Shown::new(
@@ -261,11 +284,10 @@ pub fn run() {
                 ScreenEdge::Bottom,
                 overview::dash_view,
             )
-            .margin(overview::DASH_MARGIN),
-            Dash {
-                session: Arc::default(),
-                cmds: cmds.clone(),
-            },
+            .margin(overview::DASH_MARGIN)
+            .options(held())
+            .on_key(dash::key),
+            Dash::new(cmds.clone(), nav.clone(), names.clone(), links.clone()),
         ),
     );
 
@@ -284,8 +306,14 @@ pub fn run() {
                 overview::previews,
             )
             .exclusive_zone(ExclusiveZone::Ignore)
-            .options(regions()),
-            popup(),
+            .options(keys())
+            .on_key(overview::preview_key),
+            Previews {
+                session: Arc::default(),
+                cmds: cmds.clone(),
+                keys: nav.clone(),
+                focused: None,
+            },
         ),
     );
     let switcher = Shown::new(
@@ -306,17 +334,18 @@ pub fn run() {
         app.overlay(
             layer(
                 GTK_BANNERS_NAMESPACE,
-                popups::BANNER_SIZE,
+                popups::banner_size(),
                 ScreenEdge::Top,
                 popups::banner_view,
             )
-            .options(regions()),
+            .options(keys())
+            .on_key(popups::banner_key),
             popup(),
         ),
         shell::DROP,
     );
     let floating = |name, view| {
-        layer(name, popups::OSD_SIZE, ScreenEdge::Bottom, view)
+        layer(name, popups::osd_size(), ScreenEdge::Bottom, view)
             .margin(popups::OSD_MARGIN)
             .interactive(false)
             .wayland_layer(WaylandLayer::Overlay)
@@ -387,6 +416,14 @@ pub fn run() {
         shell::FADE,
     );
 
+    let mut list = over(keyboard_shortcuts::NAMESPACE, keyboard_shortcuts::view)
+        .on_key(keyboard_shortcuts::key);
+    // Rune has a method for this on windows only.
+    list.runtime.on_mods = Some(KeyboardShortcuts::hold);
+    let shortcuts = Moving::new(
+        app.overlay(list, KeyboardShortcuts::new(cmds.clone())),
+        shell::FADE,
+    );
     let prompt = Moving::new(
         app.overlay(
             over(POLKIT_NAMESPACE, prompt::view).on_key(prompt::key),
@@ -395,15 +432,107 @@ pub fn run() {
         shell::FADE,
     );
 
+    a11y::name(&bar, "Top Bar");
+    a11y::name(&search.handle, "Search");
+    a11y::name(&grid.handle, "App Grid");
+    a11y::name(&dash.handle, "Dash");
+    a11y::name(&previews.handle, "Window Previews");
+    a11y::name(&switcher.handle, "Switch Windows");
+    a11y::name(&banner.handle, "Notifications");
+    a11y::name(&osd.handle, "On-Screen Display");
+    a11y::name(&workspace.handle, "Workspace");
+    a11y::name(&dialog.handle, "Dialog");
+    a11y::name(&window_menu.handle, "Window Menu");
+    a11y::name(&stuck.handle, "Not Responding");
+    a11y::name(&run.handle, "Run a Command");
+    a11y::name(&prompt.handle, "Authentication");
+    let input = input_views::Surfaces::new(&mut app, &cmds);
+    let sheet = Moving::new(
+        app.overlay(
+            over(FOLDER_DIALOG_NAMESPACE, sheet::view)
+                .options(held())
+                .on_key(sheet::key),
+            Sheet::new(cmds.clone(), links.clone()),
+        ),
+        shell::UNFOLD,
+    );
+    a11y::name(&sheet.handle, "App Folder");
+    let carried = app.overlay(untouched("tuna-shell-drag", drag::carried), None::<Carried>);
+    let label = app.overlay(
+        untouched("tuna-shell-dash-label", dash::name),
+        None::<Named>,
+    );
+    navigate(
+        &nav,
+        &search.handle,
+        &grid.handle,
+        &previews.handle,
+        &dash.handle,
+    );
+    names.connect({
+        let label = label.clone();
+        move |named| {
+            let Some(named) = named else {
+                return label.hide();
+            };
+            let [x, y, width, height] = dash::name_rect(&named);
+            label.resize((width, height));
+            label.set_placement(Some(OverlayPlacement::Rect {
+                x,
+                y,
+                width,
+                height,
+            }));
+            label.update(move |shown, _| *shown = Some(named));
+            label.show();
+        }
+    });
+    links.connect({
+        let dash = dash.handle.clone();
+        move |what| match what {
+            Tell::Carry(None) => {
+                carried.hide();
+                carried.update(|c, _| *c = None);
+            }
+            Tell::Carry(Some(icon)) => {
+                carried.resize(icon.session.screen);
+                carried.update(move |c, _| *c = Some(icon));
+                carried.show();
+            }
+            Tell::Dash(over) => {
+                let handle = dash.clone();
+                dash.update(move |d: &mut Dash, _| {
+                    d.over = over;
+                    handle.resize(d.size());
+                });
+            }
+        }
+    });
+
     // Runs on the session thread, after every change.
     let asked = RefCell::new(None);
+    let looked = Cell::new(shell::Look::default());
+    let said = RefCell::new(None);
+    let on_banner = Cell::new(false);
+    let focused = Cell::new(0);
     let show = move |s: Arc<Session>, redraw: Redraw| {
+        if looked.replace(s.look) != s.look {
+            // Sizes are asked for on this thread, and everything is drawn on the other.
+            let look = s.look;
+            shell::set_look(look);
+            bar.update(move |_, _| shell::set_look(look));
+            bar.resize((s.screen.0, panel_height()));
+            bar.set_exclusive_zone(ExclusiveZone::Reserve(panel_height() as u32));
+            banner.handle.resize(popups::banner_size());
+            osd.handle.resize(popups::osd_size());
+            workspace.handle.resize(popups::osd_size());
+        }
         // The compositor draws the lock screen; nothing of ours may cover it.
         let open = s.overview && !s.locked;
         let next = s.clone();
         previews
             .handle
-            .update(move |v: &mut Popup, _| v.session = next);
+            .update(move |v: &mut Previews, _| v.session = next);
         previews.handle.resize(s.screen);
         previews.set(open && !s.searching && !s.previews.is_empty());
         if redraw != Redraw::All {
@@ -416,27 +545,58 @@ pub fn run() {
 
         let next = s.clone();
         search.handle.update(move |v: &mut Search, _| v.set(next));
-        if search.set(open) {
+        let wanted = focused.replace(s.search_focus) != s.search_focus;
+        if search.set(open) || (open && wanted) {
+            grid.handle.release_keys();
+            previews.handle.release_keys();
+            previews.handle.update(|p: &mut Previews, tx| {
+                p.focused = None;
+                tx.blur();
+            });
+            dash.handle.release_keys();
+            grid.handle.update(|_, tx| tx.blur());
+            dash.handle.update(|_, tx| tx.blur());
             search.handle.request_keys();
             search.handle.update(Search::focus);
         }
-        search.handle.resize(match s.searching {
-            true => (overview::SEARCH_SIZE.0, overview::RESULTS_HEIGHT),
-            false => overview::SEARCH_SIZE,
-        });
+        search.handle.resize(overview::search_size(&s));
 
         let next = s.clone();
-        grid.handle.update(move |v: &mut Grid, _| v.session = next);
-        let work = s.screen.1 - PANEL;
-        let height = work - grid_top(work as i32) as f32 - GRID_BOTTOM;
-        grid.handle.resize((s.screen.0, height.max(140.0)));
+        grid.handle.update(move |v: &mut Grid, _| v.set(next));
+        grid.handle.resize((s.screen.0, grid::height(s.screen)));
         grid.set(open && s.app_grid && !s.searching);
 
         locker.set(&s);
+        labels.set(&s);
+        input.set(&s);
         let next = s.clone();
-        dash.handle.update(move |v: &mut Dash, _| v.session = next);
-        dash.handle.resize(overview::dash_size(&s));
+        let handle = dash.handle.clone();
+        dash.handle.update(move |v: &mut Dash, _| {
+            v.session = next;
+            handle.resize(v.size());
+        });
         dash.set(open);
+        if !open || s.launcher.menu.is_some() {
+            label.hide();
+        }
+
+        let (folder, menu) = (&s.launcher.folder, &s.launcher.menu);
+        let sheets = open && (folder.is_some() || menu.is_some());
+        if sheets {
+            let next = s.clone();
+            sheet.handle.update(move |v: &mut Sheet, tx| {
+                tx.animated();
+                if let Some(key) = v.set(next) {
+                    tx.focus_when_shown(key, true);
+                }
+            });
+        }
+        sheet.handle.resize(s.screen);
+        if s.locked {
+            sheet.drop_now();
+        } else if sheet.set(sheets) {
+            sheet.handle.request_keys();
+        }
 
         let on = !s.locked;
         if on && s.switcher.is_some() {
@@ -446,6 +606,12 @@ pub fn run() {
                 .update(move |v: &mut Popup, _| v.session = next);
         }
         switcher.set(on && s.switcher.is_some());
+        let now = a11y::chosen(&s).filter(|_| on);
+        if said.replace(now.clone()) != now
+            && let Some(name) = now
+        {
+            a11y::say(&switcher.handle, name);
+        }
         for (popup, on) in [
             (&banner, on && s.banner.is_some()),
             (&osd, s.osd.is_some()),
@@ -459,6 +625,18 @@ pub fn run() {
                     .update(move |v: &mut Popup, _| v.session = next);
             }
             popup.set(on);
+        }
+        let keyboard = on && s.on_banner;
+        if on_banner.replace(keyboard) != keyboard {
+            match keyboard {
+                true => {
+                    banner.handle.request_keys();
+                    banner
+                        .handle
+                        .update(|_: &mut Popup, tx| tx.focus_when_shown("banner", true));
+                }
+                false => banner.handle.release_keys(),
+            }
         }
         for (surface, on) in [
             (&dialog, on && s.dialog.is_some()),
@@ -518,6 +696,7 @@ pub fn run() {
         }
         if s.locked {
             run.drop_now();
+            shortcuts.drop_now();
             prompt.drop_now();
         }
         prompt.handle.resize(s.screen);
@@ -540,6 +719,15 @@ pub fn run() {
             run.handle.request_keys();
             run.handle.update(Run::open);
         }
+        let next = s.clone();
+        shortcuts
+            .handle
+            .update(move |k: &mut KeyboardShortcuts, _| k.set(next));
+        shortcuts.handle.resize(s.screen);
+        if shortcuts.set(on && s.shortcuts.is_some()) {
+            shortcuts.handle.request_keys();
+            shortcuts.handle.update(KeyboardShortcuts::open);
+        }
         if s.switcher.is_some() {
             let [x, y, width, height] = popups::switcher_rect(&s);
             switcher.handle.resize((width, height));
@@ -554,6 +742,59 @@ pub fn run() {
     };
     core::spawn(commands, answers, show);
     app.on_displays(move |_, _| cmds.send(Cmd::Displays)).run();
+}
+
+/// A surface above the others that never takes the pointer.
+fn untouched<T: 'static>(name: &'static str, view: fn(&T, &mut Cx<T>) -> El) -> OverlaySpec<T> {
+    layer(name, (1280.0, 800.0), ScreenEdge::Top, view)
+        .interactive(false)
+        .wayland_layer(WaylandLayer::Overlay)
+        .exclusive_zone(ExclusiveZone::Ignore)
+}
+
+/// Lets the keyboard go from one surface of the overview to another: the compositor gives it to
+/// the one that asks for it, and otherwise to the search entry.
+fn navigate(
+    keys: &Keys,
+    search: &OverlayHandle<Search>,
+    grid: &OverlayHandle<Grid>,
+    previews: &OverlayHandle<Previews>,
+    dash: &OverlayHandle<Dash>,
+) {
+    let (search, grid) = (search.clone(), grid.clone());
+    let (previews, dash) = (previews.clone(), dash.clone());
+    keys.connect(move |place, at| {
+        if let At::Page(on) = at {
+            return grid.update(move |g, tx| g.turn(on, tx));
+        }
+        if place != Place::Grid {
+            grid.release_keys();
+            grid.update(|_, tx| tx.blur());
+        }
+        if place != Place::Previews {
+            previews.release_keys();
+            previews.update(|_, tx| tx.blur());
+        }
+        if place != Place::Dash {
+            dash.release_keys();
+            dash.update(|_, tx| tx.blur());
+        }
+        match place {
+            Place::Search => search.update(move |s, tx| s.enter(at, tx)),
+            Place::Grid => {
+                grid.request_keys();
+                grid.update(move |g, tx| g.enter(at, tx));
+            }
+            Place::Previews => {
+                previews.request_keys();
+                previews.update(move |p, tx| p.enter(at, tx));
+            }
+            Place::Dash => {
+                dash.request_keys();
+                dash.update(move |d, tx| d.enter(tx));
+            }
+        }
+    });
 }
 
 #[cfg(test)]

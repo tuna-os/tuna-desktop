@@ -666,6 +666,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "glib-build-tools"
+version = "0.22.8"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "f9871f38b67853c358b8190f77b9f878eb27d933a950f1045b244c4559a9f5f0"
+
+[[package]]
 name = "glib-macros"
 version = "0.21.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1489,6 +1495,8 @@ dependencies = [
  "tuna-auth-prompt",
  "tuna-background",
  "tuna-backlight",
+ "tuna-ibus",
+ "tuna-osk",
  "tuna-settings",
  "tuna-shell-control",
  "tuna-shell-host",
@@ -2636,6 +2644,18 @@ name = "tuna-ibus"
 version = "0.1.0"
 dependencies = [
  "gio 0.22.11",
+]
+
+[[package]]
+name = "tuna-osk"
+version = "0.1.0"
+dependencies = [
+ "gio 0.22.11",
+ "glib 0.22.11",
+ "glib-build-tools",
+ "roxmltree",
+ "serde_json",
+ "tuna-shell-control",
 ]
 
 [[package]]

@@ -5,6 +5,7 @@ use std::sync::Arc;
 
 use adw::icon::symbolic;
 use adw::shell;
+use rune::edit::{Key, KeyEvent};
 use rune::*;
 
 use crate::clock;
@@ -56,11 +57,11 @@ pub fn switcher(p: &Popup, cx: &mut Cx<Popup>) -> El {
         let on = Some(*id) == *chosen;
         let key = format!("switch-{id}");
         let window = s.window(*id);
-        let title = window.map_or("", |w| &w.title);
+        let words = crate::a11y::window_words(s, *id);
         let id = window.and_then(|w| w.app.as_deref()).unwrap_or_default();
         let app = s.app(id);
         let name = app.map_or(id, |a| &a.name);
-        shell::switcher_item(&key, title, name, s.icon(app), icon, on)
+        shell::switcher_item(&key, &words, name, s.icon(app), icon, on)
     });
     let row = row().gap(shell::SWITCHER_GAP).children(cells);
     col()
@@ -71,7 +72,23 @@ pub fn switcher(p: &Popup, cx: &mut Cx<Popup>) -> El {
 }
 
 /// Wide enough for GNOME's banner, and as high as the longest one.
-pub const BANNER_SIZE: (f32, f32) = (521.0, 260.0);
+pub fn banner_size() -> (f32, f32) {
+    (521.0, (260.0 * shell::look().text_scale.max(1.0)).ceil())
+}
+
+/// Escape gives the keyboard back to where it was, and Delete closes the notification.
+pub fn banner_key(p: &mut Popup, key: &KeyEvent, _: &mut Tx) -> bool {
+    match key.key {
+        Key::Escape => p.cmds.send(Cmd::LeaveBanner),
+        Key::Delete | Key::Backspace => {
+            if let Some(n) = &p.session.banner {
+                p.cmds.send(Cmd::Dismiss(n.id));
+            }
+        }
+        _ => return false,
+    }
+    true
+}
 
 pub fn banner_view(p: &Popup, cx: &mut Cx<Popup>) -> El {
     shell::focus_ring(cx);
@@ -85,13 +102,17 @@ pub fn banner_view(p: &Popup, cx: &mut Cx<Popup>) -> El {
     let mut card = shell::message(crate::panel::message(n, &ago), None, close)
         .key("banner")
         .role("alert")
-        .label(format!("{}: {}", n.title, n.body))
+        // Or it would be said twice.
+        .live_region(LiveRegion::Off)
+        .label(crate::a11y::banner_words(n))
+        .focusable(true)
         .hit();
-    if n.has_default {
-        card = card.on_press(move |p: &mut Popup| {
-            p.cmds.send(Cmd::Invoke(id, "default".into()));
-        });
-    }
+    // Pressing one that opens nothing closes it, as in GNOME.
+    let press = match n.has_default {
+        true => Cmd::Invoke(id, "default".into()),
+        false => Cmd::Dismiss(id),
+    };
+    card = card.on_press(move |p: &mut Popup| p.cmds.send(press.clone()));
     if !n.actions.is_empty() {
         let buttons = n.actions.iter().take(3).map(|(key, name)| {
             let action = key.clone();
@@ -107,10 +128,13 @@ pub fn banner_view(p: &Popup, cx: &mut Cx<Popup>) -> El {
 
 /// GNOME's OSDs and the workspace popup float this far above the bottom edge.
 pub const OSD_MARGIN: f32 = 59.0;
-pub const OSD_SIZE: (f32, f32) = (600.0, shell::OSD_HEIGHT);
+/// With room for a label above a level.
+pub fn osd_size() -> (f32, f32) {
+    (600.0, shell::osd_height() + 5.0)
+}
 
 fn floating(pill: El) -> El {
-    let page = row().w_full().h_full().justify_center();
+    let page = row().w_full().h_full().items_end().justify_center();
     page.child(shell::fading(pill))
 }
 
@@ -119,14 +143,22 @@ pub fn osd_view(p: &Popup, cx: &mut Cx<Popup>) -> El {
     let Some(o) = p.session.osd.as_ref().filter(|_| p.shown) else {
         return el();
     };
-    let mut pill = shell::osd("osd", &o.label);
+    let mut pill = shell::osd("osd", &o.spoken);
     if !o.icon.is_empty() {
         pill = pill.child(symbolic(&o.icon, 32.0, shell::tint(1.0)));
     }
+    let mut words = col().items_center().gap(8.0).pr(6.0);
+    if !o.label.is_empty() {
+        let label = shell::line(o.label.clone(), shell::bold());
+        words = words.child(label.h(19.0).a11y_hidden());
+    }
     if let Some(level) = o.level {
-        pill = pill.child(shell::osd_level(level));
-    } else if !o.label.is_empty() {
-        pill = pill.child(shell::line(o.label.clone(), shell::bold()).a11y_hidden());
+        // A level under a label sits a little higher.
+        let below = if o.label.is_empty() { 0.0 } else { 4.0 };
+        words = words.child(shell::osd_level_of(level, o.limit).mb(below));
+    }
+    if o.level.is_some() || !o.label.is_empty() {
+        pill = pill.child(words);
     }
     floating(pill)
 }

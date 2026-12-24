@@ -1,0 +1,413 @@
+//! What opens over the overview: a folder of the app grid and the menu of an app. One surface has
+//! both, as an app in a folder has a menu too.
+
+use std::sync::Arc;
+
+use adw::shell::{self, FOLDER_CARD};
+use rune::*;
+
+use crate::app_menu::{Menu, Row};
+use crate::drag::{self, Dragging, Links, Target};
+use crate::grid;
+use crate::keynav::{self, Step};
+use crate::launcher::{Do, Folder, Item};
+use crate::session::{Cmd, Cmds, Session};
+
+pub struct Sheet {
+    pub session: Arc<Session>,
+    pub cmds: Cmds,
+    /// False before it comes in and once it goes away.
+    pub shown: bool,
+    pub page: usize,
+    pub drag: Dragging,
+    /// The name of the folder while it is changed.
+    pub name: Option<TextEdit>,
+}
+
+/// How big an app is in an open folder, and how many a page has.
+const ICON: f32 = 96.0;
+const CELL: f32 = 145.0;
+const SIDE: usize = 3;
+const PAGE: usize = SIDE * SIDE;
+/// The part of a folder with its name, and the space over the folder.
+const HEAD: f32 = 75.0;
+const ABOVE: f32 = 24.0;
+
+/// Where the folder is on the screen.
+fn card_at(screen: (f32, f32)) -> [f32; 4] {
+    let top = shell::panel_height() + ABOVE;
+    let height = FOLDER_CARD.1.min(screen.1 - top - ABOVE);
+    let left = ((screen.0 - FOLDER_CARD.0) / 2.0).floor();
+    [left, top, FOLDER_CARD.0, height]
+}
+
+impl Sheet {
+    pub fn new(cmds: Cmds, links: Links) -> Self {
+        Self {
+            session: Arc::default(),
+            cmds,
+            shown: false,
+            page: 0,
+            drag: Dragging::new(links),
+            name: None,
+        }
+    }
+
+    /// Takes a new state. What the keyboard is to go to, when something was opened.
+    pub fn set(&mut self, session: Arc<Session>) -> Option<String> {
+        let (old, new) = (&self.session.launcher, &session.launcher);
+        let opened = new.folder.is_some() && old.folder != new.folder;
+        let menu = new.menu.as_ref().filter(|_| old.menu.is_none());
+        let back = old.menu.is_some() && new.menu.is_none() && new.folder.is_some();
+        let focus = if menu.is_some() {
+            // Without a ring when it was the pointer that asked.
+            menu.filter(|m| m.at.keyboard).and_then(|m| first(&m.rows))
+        } else if opened {
+            Some("rename".to_owned())
+        } else if back {
+            old.menu.as_ref().map(|m| format!("app-{}", m.app))
+        } else {
+            None
+        };
+        if opened {
+            (self.page, self.name) = (0, None);
+        }
+        self.session = session;
+        let pages = self.folder().map_or(0, |f| f.apps.len().div_ceil(PAGE));
+        self.page = self.page.min(pages.saturating_sub(1));
+        focus
+    }
+
+    fn folder(&self) -> Option<&Folder> {
+        self.session.launcher.open_folder()
+    }
+
+    fn send(&self, what: Do) {
+        self.cmds.send(Cmd::Launcher(what));
+    }
+
+    fn turn_to(&mut self, page: usize, tx: &mut Tx) {
+        if page != self.page {
+            self.page = page;
+            tx.animated();
+        }
+    }
+
+    /// Starts to change the name, or is done with it.
+    fn rename(&mut self, tx: &mut Tx) {
+        match self.name.take() {
+            None => {
+                let name = self.folder().map_or("", |f| &f.name);
+                let mut edit = TextEdit::new(name);
+                edit.set_selection(0, name.len());
+                self.name = Some(edit);
+                tx.focus_when_shown("name", false);
+            }
+            Some(edit) => {
+                if let Some(folder) = self.folder() {
+                    self.send(Do::RenameFolder(folder.id.clone(), edit.text.clone()));
+                }
+                tx.focus_when_shown("rename", true);
+            }
+        }
+    }
+
+    fn dragged(&mut self, app: &str, d: &mut Drag, tx: &mut Tx) {
+        let session = self.session.clone();
+        let folder = self.folder().map(|f| f.id.clone());
+        let [left, top, width, height] = card_at(session.screen);
+        let aim = |_: &drag::Held, [x, y]: [f32; 2]| {
+            let inside = (left..left + width).contains(&x) && (top..top + height).contains(&y);
+            (!inside).then_some(Target::Out)
+        };
+        let item = || (Item::App(app.to_owned()), folder);
+        let then = self.drag.follow(&session, d, [0.0; 2], item, aim);
+        if let drag::Then::Send(Do::Out(..)) = then {
+            self.send(Do::CloseFolder);
+        }
+        drag::finish(then, &self.cmds, tx);
+    }
+}
+
+fn first(rows: &[Row]) -> Option<String> {
+    let at = rows.iter().position(|r| matches!(r, Row::Item(..)))?;
+    Some(format!("menu-{at}"))
+}
+
+pub fn key(s: &mut Sheet, key: &KeyEvent, tx: &mut Tx) -> bool {
+    let Some(way) = keynav::way(key) else {
+        return false;
+    };
+    let focused = tx
+        .focused()
+        .map(|k| k.rsplit('/').next().unwrap_or(k).to_owned());
+    let focused = focused.unwrap_or_default();
+    let view = &s.session.launcher;
+    if let Some(menu) = &view.menu {
+        let rows = menu.rows.iter().enumerate();
+        let rows: Vec<String> = rows
+            .filter(|(_, r)| matches!(r, Row::Item(..)))
+            .map(|(i, _)| format!("menu-{i}"))
+            .collect();
+        let at = rows.iter().position(|r| *r == focused);
+        let last = rows.len().saturating_sub(1);
+        let to = match (way, at) {
+            (keynav::Way::Down | keynav::Way::Next, Some(at)) if at < last => at + 1,
+            (keynav::Way::Down | keynav::Way::Next, _) => 0,
+            (keynav::Way::Up | keynav::Way::Previous, Some(at)) if at > 0 => at - 1,
+            (keynav::Way::Up | keynav::Way::Previous, _) => last,
+            _ => return true,
+        };
+        if let Some(row) = rows.get(to) {
+            tx.focus(row.clone(), true);
+        }
+        return true;
+    }
+    let Some(folder) = s.folder().filter(|_| s.name.is_none()) else {
+        return false;
+    };
+    let apps: Vec<String> = folder.apps.iter().map(|id| format!("app-{id}")).collect();
+    let at = apps.iter().position(|a| *a == focused);
+    let counts: Vec<usize> = apps.chunks(PAGE).map(<[_]>::len).collect();
+    let to = match at {
+        Some(at) => keynav::step((at / PAGE, at % PAGE), &counts, SIDE, way),
+        // From the button beside the name.
+        None => Step::To(s.page, 0),
+    };
+    match to {
+        Step::To(page, at) => {
+            s.turn_to(page, tx);
+            if let Some(app) = apps.get(page * PAGE + at) {
+                tx.focus_when_shown(app.clone(), true);
+            }
+        }
+        Step::Before => tx.focus("rename", true),
+        // The keyboard stays in the folder.
+        Step::After if way == keynav::Way::Next => tx.focus("rename", true),
+        Step::After | Step::Stay => {}
+    }
+    true
+}
+
+pub fn view(s: &Sheet, cx: &mut Cx<Sheet>) -> El {
+    shell::focus_ring(cx);
+    let (width, height) = s.session.screen;
+    let mut page = el().size(width, height);
+    if !s.shown {
+        return page;
+    }
+    if let Some(folder) = s.folder() {
+        page = page.child(folder_view(s, folder));
+    }
+    if let Some(menu) = &s.session.launcher.menu {
+        page = page.child(menu_view(menu, (width, height)));
+    }
+    page
+}
+
+fn folder_view(s: &Sheet, folder: &Folder) -> El {
+    let (width, height) = s.session.screen;
+    let [left, top, card_width, card_height] = card_at(s.session.screen);
+    let (name, label, icon) = match &s.name {
+        None => {
+            let name = shell::line(&*folder.name, shell::folder_name());
+            let name = name
+                .color(shell::overview_text())
+                .max_w(500.0)
+                .role("heading");
+            (name, "Rename Folder", "document-edit-symbolic")
+        }
+        Some(edit) => {
+            let field = text_input(edit, shell::folder_name())
+                .key("name")
+                .label("Folder Name")
+                .single_line()
+                .grow(1.0)
+                .color(shell::overview_text())
+                .on_edit(|s: &mut Sheet| s.name.get_or_insert_default())
+                .on_submit(|s: &mut Sheet, tx| s.rename(tx))
+                .on_key_preview(|s: &mut Sheet, key, tx| {
+                    let leave = key.key == Key::Escape;
+                    if leave {
+                        s.name = None;
+                        tx.focus_when_shown("rename", true);
+                    }
+                    leave
+                });
+            (
+                shell::folder_entry().child(field),
+                "Save Name",
+                "object-select-symbolic",
+            )
+        }
+    };
+    let button = shell::folder_button("rename", label, icon)
+        .on_press(|s: &mut Sheet, tx: &mut Tx| s.rename(tx));
+    let head = row()
+        .size(card_width, HEAD)
+        .pt(24.0)
+        .items_center()
+        .justify_center()
+        .child(name)
+        .child(button.absolute(card_width - 36.0 - 40.0, 24.0 + 5.5));
+    let (_, body) = (0.0, card_height - HEAD);
+    let count = folder.apps.len().div_ceil(PAGE);
+    let below = if count > 1 {
+        shell::PAGE_DOT + 12.0
+    } else {
+        0.0
+    };
+    let side = SIDE as f32 * (CELL + grid::GAP) - grid::GAP;
+    let (x, y) = ((card_width - side) / 2.0, (body - below - side) / 2.0);
+    let near = folder.apps.chunks(PAGE).enumerate();
+    let pages = near
+        .filter(|(i, _)| i.abs_diff(s.page) <= 1)
+        .map(|(i, apps)| {
+            let cells = apps.iter().enumerate().map(|(n, id)| {
+                let place = |n: usize| n as f32 * (CELL + grid::GAP);
+                app(s, id).absolute((x + place(n % SIDE)).floor(), (y + place(n / SIDE)).floor())
+            });
+            (i, el().children(cells))
+        });
+    let turn = |on: bool| {
+        move |s: &mut Sheet, tx: &mut Tx| {
+            let last = s
+                .folder()
+                .map_or(0, |f| f.apps.len().div_ceil(PAGE))
+                .saturating_sub(1);
+            let page = if on {
+                s.page + 1
+            } else {
+                s.page.saturating_sub(1)
+            };
+            s.turn_to(page.min(last), tx);
+        }
+    };
+    let card = shell::folder_card(&folder.name)
+        .h(card_height)
+        .child(head)
+        .child(grid::strip((card_width, body - below), s.page, pages))
+        .child(grid::dots(count, s.page, Sheet::turn_to))
+        .on_wheel(move |s: &mut Sheet, w, tx| {
+            if w.dy != 0.0 {
+                turn(w.dy < 0.0)(s, tx);
+            }
+            true
+        });
+    let close = |s: &mut Sheet| s.send(Do::CloseFolder);
+    let shade = el()
+        .absolute(0.0, shell::panel_height())
+        .size(width, height - shell::panel_height())
+        .fill(Color::BLACK.alpha(0.8));
+    let card = el()
+        .absolute(left, top)
+        .child(shell::fading(card.modal(true, close)));
+    el().absolute(0.0, 0.0)
+        .size(width, height)
+        .child(shell::fading(shade))
+        .child(card)
+}
+
+fn app(s: &Sheet, id: &str) -> El {
+    let item = Item::App(id.to_owned());
+    let mut tile = grid::tile(&s.session, &item, ICON);
+    if s.drag.held.as_ref().is_some_and(|h| h.item == item) {
+        tile = tile.opacity(0.3);
+    }
+    let (open, new) = (Cmd::OpenApp(id.to_owned()), Cmd::LaunchApp(id.to_owned()));
+    let app = id.to_owned();
+    grid::menu(tile, id, |_: &Sheet| ([0.0; 2], false), |s| &s.cmds)
+        .click_slop(drag::FAR)
+        .on_drag(move |s: &mut Sheet, d, tx| s.dragged(&app, d, tx))
+        .on_press(move |s: &mut Sheet| s.cmds.send(open.clone()))
+        .on_middle_press(move |s: &mut Sheet| s.cmds.send(new.clone()))
+}
+
+/// The menu is as wide as GNOME's, and its rows no wider than 40 letters.
+const MENU_WIDTH: f32 = 234.0;
+const MENU_MAX: f32 = 380.0;
+/// The border and padding of the menu, and the space beside the icon.
+const MENU_AROUND: f32 = 7.0;
+const MENU_AWAY: f32 = 6.0;
+
+fn menu_height(rows: &[Row]) -> f32 {
+    let height = |row: &Row| match row {
+        Row::Item(..) => shell::window_menu_row_height(),
+        _ => shell::WINDOW_MENU_LINE,
+    };
+    rows.iter().map(height).sum::<f32>() + 2.0 * MENU_AROUND
+}
+
+/// About as wide as its longest row.
+fn menu_width(rows: &[Row]) -> f32 {
+    let letters = rows.iter().map(|row| match row {
+        Row::Item(label, _) => label.chars().count(),
+        _ => 0,
+    });
+    let longest = letters.max().unwrap_or(0) as f32;
+    (longest * 8.0 + 2.0 * (MENU_AROUND + 12.0)).clamp(MENU_WIDTH, MENU_MAX)
+}
+
+/// Where the menu goes: over the icon or to its right, or to the left when there is no room.
+fn menu_at(menu: &Menu, screen: (f32, f32)) -> (f32, f32) {
+    let (width, height) = (menu_width(&menu.rows), menu_height(&menu.rows));
+    let [x, y, w, h] = menu.at.icon;
+    let (mut left, up) = match menu.at.above {
+        true => (x + (w - width) / 2.0, y - height - MENU_AWAY),
+        false => (x + w + MENU_AWAY, y + (h - height) / 2.0),
+    };
+    if !menu.at.above && left + width > screen.0 {
+        left = x - width - MENU_AWAY;
+    }
+    let fit = |at: f32, size: f32, from: f32, to: f32| at.min(to - size).max(from).floor();
+    (
+        fit(left, width, 0.0, screen.0),
+        fit(up, height, shell::panel_height(), screen.1),
+    )
+}
+
+fn menu_view(menu: &Menu, screen: (f32, f32)) -> El {
+    let rows = menu.rows.iter().enumerate().map(|(i, row)| match row {
+        Row::Line => shell::window_menu_line(),
+        Row::Heading(name) => shell::app_menu_heading(name),
+        Row::Item(label, command) => {
+            let command = command.clone();
+            shell::app_menu_row(&format!("menu-{i}"), label)
+                .on_press(move |s: &mut Sheet| s.send(Do::Choose(command.clone())))
+        }
+    });
+    let (x, y) = menu_at(menu, screen);
+    let card = shell::app_menu("App Menu")
+        .absolute(x, y)
+        .w(menu_width(&menu.rows))
+        .children(rows);
+    let close = |s: &mut Sheet| s.send(Do::CloseMenu);
+    shell::unfolding(card).modal(true, close)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::app_menu::{Anchor, Command};
+
+    #[test]
+    fn the_menu_stays_on_the_screen() {
+        let menu = |icon, above| Menu {
+            app: "a".into(),
+            rows: vec![Row::Item("Quit".into(), Command::Quit)],
+            at: Anchor {
+                icon,
+                above,
+                keyboard: false,
+            },
+        };
+        let screen = (1280.0, 800.0);
+        let at = |icon, above| menu_at(&menu(icon, above), screen);
+        // Above the dash, in its middle.
+        assert_eq!(at([600.0, 700.0, 76.0, 76.0], true), (521.0, 643.0));
+        // Beside an app of the grid, on the side with room.
+        assert_eq!(at([200.0, 300.0, 113.0, 113.0], false).0, 319.0);
+        assert_eq!(at([1100.0, 300.0, 113.0, 113.0], false).0, 860.0);
+        assert_eq!(at([0.0, 700.0, 76.0, 76.0], true).0, 0.0);
+    }
+}

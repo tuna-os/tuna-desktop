@@ -34,7 +34,7 @@ scheme() { [ "$(agent run gsettings get org.gnome.desktop.interface color-scheme
 agent start --bin-dir "$bins" >/dev/null
 check "the bar has its buttons" shows 'button "Activities"'
 
-agent click button:System >/dev/null
+agent click menu:System >/dev/null
 check "quick settings are listed when open" shows 'frame "Quick Settings"'
 agent click "Dark Style" >/dev/null
 check "a switch can be pressed" scheme prefer-dark
@@ -47,8 +47,44 @@ check "Escape closes the menu" hides 'frame "Quick Settings"'
 
 agent click 640,16 >/dev/null
 check "the calendar is listed when open" shows 'button "Next month"'
+check "its days are buttons" shows 'button "15"'
 agent key Escape >/dev/null
 check "Escape closes the calendar" hides 'button "Next month"'
+
+focused() { agent snapshot | grep -F -- "$1" | grep -q "\[.*focused"; }
+agent key ctrl+alt+Tab >/dev/null
+check "Ctrl+Alt+Tab goes to the top bar" focused 'button "Activities"'
+agent key Right >/dev/null
+check "an arrow goes on" focused 'menu "Date and Time"'
+agent key space >/dev/null
+check "Space opens the menu, on its first control" focused 'button "Previous month"'
+for key in Tab Tab Down; do agent key "$key" >/dev/null; done
+check "arrows walk the days" focused 'button "'
+agent key Escape >/dev/null
+check "Escape closes it" hides 'button "Next month"'
+
+check "without a need for it there is no accessibility menu" hides 'menu "Accessibility"'
+agent run gsettings set org.gnome.desktop.a11y.interface high-contrast true >/dev/null
+check "high contrast brings the accessibility menu" shows 'menu "Accessibility"'
+agent run gsettings set org.gnome.desktop.interface text-scaling-factor 2.0 >/dev/null
+agent run gsettings set org.gnome.desktop.interface enable-animations false >/dev/null
+agent click "Accessibility" >/dev/null
+on() { agent snapshot | grep -F -- "$1" | grep -q "\[checked"; }
+check "its switches say what is on" on '"High Contrast"'
+agent click "Large Text" >/dev/null
+scale() { [ "$(agent run gsettings get org.gnome.desktop.interface text-scaling-factor)" = "$1" ]; }
+check "a switch of it can be pressed" scale 1.0
+agent key Escape >/dev/null
+check "Escape closes it as well" hides '"High Contrast"'
+agent run gsettings reset org.gnome.desktop.a11y.interface high-contrast >/dev/null
+agent run gsettings reset org.gnome.desktop.interface enable-animations >/dev/null
+
+agent run notify-send -a Proof "Build finished" "All tests passed" >/dev/null
+check "a banner is listed" shows 'Proof, Build finished, All tests passed'
+agent key super+n >/dev/null
+check "Super+N goes to it" focused 'Proof, Build'
+agent key Delete >/dev/null
+check "Delete closes it" hides 'Proof, Build'
 
 agent key super+s >/dev/null
 check "a shortcut opens quick settings" shows 'frame "Quick Settings"'
@@ -61,7 +97,7 @@ check "a command can be typed" shows 'text box "Run a Command"'
 agent key Escape >/dev/null
 check "Escape closes that" hides 'text box "Run a Command"'
 
-agent click button:Activities >/dev/null
+agent click "toggle button:Activities" >/dev/null
 check "the overview has a search field" shows 'text box "Search"'
 agent type calc >/dev/null
 check "results are listed" shows 'button "Calculator"'

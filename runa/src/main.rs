@@ -11,9 +11,17 @@
 #[path = "../../crates/shell-gtk/src"]
 #[allow(dead_code, clippy::collapsible_if)]
 mod shared {
+    pub mod app_favorites;
     pub mod audio_state;
     pub mod bus_names;
+    /// Runa doesn't offer it yet.
+    pub mod compass_windows;
     pub mod consent;
+    pub mod folders;
+    pub mod ibus_daemon;
+    pub mod ibus_lookup;
+    pub mod input_source_policy;
+    pub mod introspect_forward;
     pub mod keybindings;
     pub mod keyring_exchange;
     pub mod keyring_prompter;
@@ -22,7 +30,13 @@ mod shared {
     pub mod network_agent;
     pub mod network_secrets;
     pub mod polkit;
+    pub mod providers;
+    /// `org.gnome.Shell`. What it asks of this shell is in `programs.rs`.
+    pub mod shell_callers;
+    pub mod shell_dbus;
     pub mod shortcut_consent;
+    pub mod shortcuts_overlay;
+    pub mod switcheroo;
     /// For the shared files' own tests.
     #[cfg(test)]
     pub mod test_settings;
@@ -56,67 +70,72 @@ mod shared {
 #[cfg(test)]
 use shared::test_settings;
 use shared::{
-    audio_state, bus_names, consent, keybindings, keyring_exchange, keyring_prompter, location,
-    logic, network_agent, network_secrets, polkit, privacy, shortcut_consent,
+    app_favorites, audio_state, bus_names, compass_windows, consent, folders, ibus_daemon,
+    ibus_lookup, input_source_policy, introspect_forward, keybindings, keyring_exchange,
+    keyring_prompter, location, logic, network_agent, network_secrets, polkit, privacy, providers,
+    shell_callers, shell_dbus, shortcut_consent, shortcuts_overlay, switcheroo,
 };
+mod a11y;
+mod app_menu;
 mod auth;
 mod background;
+/// The GTK shell's clipboard history, which Runa doesn't have: it has no shortcuts.
+mod clipboard {
+    pub fn settings() -> Option<gio::Settings> {
+        None
+    }
+
+    pub fn accelerators(_: Option<&gio::Settings>) -> Vec<String> {
+        Vec::new()
+    }
+}
+#[cfg(test)]
+mod a11y_tests;
 mod clock;
 mod commands;
 mod core;
+mod dash;
 mod dialogs;
+mod drag;
+mod grid;
 mod guard;
+mod ibus;
+mod input;
+mod input_menu;
+#[cfg(test)]
+mod input_tests;
+mod input_views;
+mod keyboard;
+mod keyboard_shortcuts;
+mod keynav;
+mod keysyms;
+mod labels;
+mod launcher;
+mod live_apps;
 mod lock;
 mod overview;
 mod panel;
 mod popups;
 mod power;
-/// The one function `keybindings` needs from the GTK shell's `providers.rs`.
-mod providers {
-    use tuna_shell_host::apps::{AppEntry, AppProvider};
-
-    pub fn provider_app<'a>(apps: &'a AppProvider, id: &str) -> Option<&'a AppEntry> {
-        apps.entry(id.trim_end_matches(".desktop"))
-            .or_else(|| apps.entry(id))
-    }
-}
+mod programs;
 mod prompt;
 mod prompts;
+mod results;
 mod secret;
 mod services;
 mod session;
-/// The one function `keybindings` needs from the GTK shell's `shell_dbus.rs`, which uses GDK.
-mod shell_dbus {
-    use tuna_shell_control::{MOD_ALT, MOD_CTRL, MOD_LOGO, MOD_SHIFT};
-    use xkbcommon::xkb::{KEYSYM_NO_FLAGS, keysym_from_name};
-
-    /// `<Super>a` as a keysym and modifiers.
-    pub fn parse_accelerator(accelerator: &str) -> Option<(u32, u32)> {
-        let mut rest = accelerator.trim();
-        let mut mods = 0;
-        while let Some(after) = rest.strip_prefix('<') {
-            let (name, tail) = after.split_once('>')?;
-            mods |= match name.to_ascii_lowercase().as_str() {
-                "shift" => MOD_SHIFT,
-                "control" | "ctrl" | "primary" => MOD_CTRL,
-                "alt" | "mod1" | "meta" => MOD_ALT,
-                "super" | "mod4" | "hyper" => MOD_LOGO,
-                _ => return None,
-            };
-            rest = tail;
-        }
-        // Letters are grabbed in lower case.
-        let key = match rest.len() {
-            1 => keysym_from_name(&rest.to_ascii_lowercase(), KEYSYM_NO_FLAGS),
-            _ => keysym_from_name(rest, KEYSYM_NO_FLAGS),
-        };
-        (key.raw() != 0).then_some((key.raw(), mods))
-    }
-}
+mod sheet;
 mod shortcuts;
 mod surfaces;
 #[cfg(test)]
 mod tests;
+/// The one function `compass_windows` needs from the GTK shell's `workspace_names.rs`.
+mod workspace_names {
+    pub fn name_at(names: &[String], position: usize) -> Option<&str> {
+        let name = names.get(position)?;
+        (!name.trim().is_empty()).then_some(name.as_str())
+    }
+}
 
 /// Only one test at a time may use GLib's main context.
 #[cfg(test)]

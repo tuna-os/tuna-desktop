@@ -36,6 +36,9 @@ SIZE = (1280, 800)
 CORNER = (SIZE[0] - 4, SIZE[1] - 4)
 CLOCK = (SIZE[0] // 2, 16)
 SYSTEM = (SIZE[0] - 30, 16)
+INPUT = (SIZE[0] - 65, 16)
+# Apps for the grid, and how many of them are in a folder.
+MANY, FOLDER = 60, 5
 WINDOWS = (("Alpha", "#3584e4"), ("Beta", "#2ec27e"), ("Gamma", "#e66100"))
 SETTINGS = (
     ("org.gnome.desktop.interface", "icon-theme", "Adwaita"),
@@ -187,6 +190,7 @@ class Capture:
         time.sleep(0.6)
         self.key("Escape")
         self.overview(False)
+        self.launcher()
 
         env = dict(self.session.env, WAYLAND_DISPLAY=f"tuna-agent-parity-{self.name}")
         for count, (title, color) in enumerate(WINDOWS, 1):
@@ -243,6 +247,8 @@ class Capture:
         self.click(CLOCK)
         self.shot("09-calendar-with-notification")
         self.key("Escape")
+        self.osds()
+        self.input_sources()
         self.questions()
         self.key("super+l")
         self.until("locked", lambda s: s["locked"])
@@ -253,6 +259,149 @@ class Capture:
         self.shot("23-lock", 1.6)
         self.key("o")
         self.shot("24-lock-question", 1)
+
+    def osds(self):
+        """What the settings daemon shows; the states of scripts/tuna-parity-capture."""
+        time.sleep(0.5)
+        for state, request in (
+                ("12-osd-volume", "{'icon': <'audio-volume-medium-symbolic'>, 'level': <0.5>, 'max_level': <1.0>}"),
+                ("12b-osd-label", "{'icon': <'input-keyboard-symbolic'>, 'label': <'English (US)'>}"),
+                ("12c-osd-overdrive",
+                 "{'icon': <'audio-volume-overamplified-symbolic'>, 'level': <1.25>, 'max_level': <1.5>}"),
+                ("12d-osd-label-level", "{'icon': <'audio-volume-high-symbolic'>, 'label': <'Speakers'>, 'level': <0.8>}")):
+            self.shell("ShowOSD", request)
+            self.shot(state, 0.6)
+        time.sleep(1.8)
+        # They go with the program that asked for them.
+        output = self.session.state()["outputs"][0]["name"]
+        settings = subprocess.Popen(
+            [self.python, "-c", """import sys, time
+from gi.repository import Gio, GLib
+bus = Gio.bus_get_sync(Gio.BusType.SESSION, None)
+labels = GLib.Variant("(a{sv})", ({sys.argv[1]: GLib.Variant("i", 1)},))
+name = "org.gnome.Shell"
+bus.call_sync(name, "/org/gnome/Shell", name, "ShowMonitorLabels", labels, None, 0, 2000, None)
+time.sleep(60)
+""", output], env=self.session.env, stderr=subprocess.DEVNULL)
+        self.shot("29-monitor-label", 1.5)
+        settings.kill()
+        settings.wait()
+
+    def shell(self, method, *args):
+        self.run("gdbus", "call", "--session", "--dest", "org.gnome.Shell", "--object-path",
+                 "/org/gnome/Shell", "--method", f"org.gnome.Shell.{method}", *args)
+
+    def input_sources(self):
+        """Two keyboard layouts, and the keyboard on the screen."""
+        sources = ("org.gnome.desktop.input-sources", "sources")
+        self.run("gsettings", "set", *sources, "[('xkb', 'us'), ('xkb', 'de')]")
+        self.park()
+        self.shot("30-input-source", 1.5)
+        self.click(INPUT)
+        self.shot("31-input-menu")
+        self.key("Escape")
+        time.sleep(0.5)
+        self.run("xdotool", "keydown", "Super_L", "key", "space")
+        self.shot("32-input-switcher", 1)
+        self.run("xdotool", "keyup", "Super_L")
+        time.sleep(0.5)
+        self.run("gsettings", "reset", *sources)
+        keyboard = ("org.gnome.desktop.a11y.applications", "screen-keyboard-enabled")
+        self.run("gsettings", "set", *keyboard, "true")
+        log = open(self.session.dir / "field.log", "wb")
+        field = subprocess.Popen(
+            [self.python, str(ROOT / "scripts/lib/tuna-ime-window.py"),
+             str(self.session.dir / "field.txt")],
+            env=dict(self.session.env, WAYLAND_DISPLAY=f"tuna-agent-parity-{self.name}"),
+            stdout=log, stderr=log)
+        self.until("a text field", lambda s: self.field(s))
+        time.sleep(1)
+        x, y, width, _ = self.field(self.session.state())
+        self.click((x + width // 2, y + 54))
+        self.until("on-screen keyboard",
+                   lambda s: any(l["namespace"] == "tuna-osk" for l in s["layers"]))
+        self.shot("33-on-screen-keyboard", 1.5)
+        self.run("gsettings", "set", *keyboard, "false")
+        field.terminate()
+        field.wait()
+        self.until("no text field", lambda s: not self.field(s))
+        time.sleep(0.5)
+
+    @staticmethod
+    def field(state):
+        """Where the window with a text field is."""
+        return next((w["rect"] for w in state["windows"] if w["app_id"] == "tuna-ime"), None)
+
+    def launcher(self):
+        """Menus, more apps than a page has, a folder and what programs find."""
+        self.key("super")
+        self.overview(True)
+        time.sleep(1)
+        x, y, _, h = self.layer("tuna-shell-dash")
+        self.run("xdotool", "mousemove", str(x + 48), str(y + h // 2), "click", "3")
+        self.shot("34-dash-menu")
+        self.key("Escape")
+        time.sleep(0.4)
+        self.key("Escape")
+        self.overview(False)
+
+        data = self.session.dir / "home/.local/share"
+        apps, providers = data / "applications", data / "gnome-shell/search-providers"
+        for directory in (apps, providers):
+            directory.mkdir(parents=True, exist_ok=True)
+        for n in range(MANY):
+            (apps / f"proof-{n:02}.desktop").write_text(
+                f"[Desktop Entry]\nName=Proof {n:02}\nType=Application\nExec=/bin/true\n"
+                "Icon=application-x-executable\n")
+        (providers / "probe.ini").write_text(
+            "[Shell Search Provider]\nDesktopId=proof-00.desktop\nBusName=org.tuna.ProbeSearch\n"
+            "ObjectPath=/org/tuna/ProbeSearch\nVersion=2\n")
+        log = open(self.session.dir / "search.log", "wb")
+        provider = subprocess.Popen(
+            [self.python, str(ROOT / "scripts/lib/tuna-search-provider-stub.py"),
+             str(self.session.dir / "search.marker")], env=self.session.env, stdout=log, stderr=log)
+        folder = "org.gnome.desktop.app-folders.folder:/org/gnome/desktop/app-folders/folders/proof/"
+        self.run("gsettings", "set", folder, "name", "Proofs")
+        self.run("gsettings", "set", folder, "apps",
+                 str([f"proof-{n:02}.desktop" for n in range(FOLDER)]))
+        self.run("gsettings", "set", "org.gnome.desktop.app-folders", "folder-children", "['proof']")
+        self.run("gsettings", "set", "org.gnome.desktop.search-providers", "disable-external", "false")
+        time.sleep(3)
+        self.key("super")
+        self.overview(True)
+        time.sleep(1)
+        self.click(self.layer_right_end("tuna-shell-dash"))
+        time.sleep(1.5)
+        self.run("xdotool", "mousemove", "640", "400", "click", "5")
+        self.park()
+        self.shot("35-app-grid-page")
+        self.run("xdotool", "mousemove", "640", "400", "click", "5")
+        time.sleep(1)
+        # After the last of the apps by name: the first one in the third row.
+        self.click((202, 560))
+        self.shot("37-folder")
+        # Beside it.
+        self.click((40, 700))
+        time.sleep(0.6)
+        self.key("Escape")
+        time.sleep(0.6)
+        self.key("Escape")
+        self.overview(False)
+        time.sleep(0.6)
+        self.key("super")
+        self.overview(True)
+        self.run("xdotool", "type", "--delay", "80", "report")
+        self.shot("36-search-provider", 2)
+        self.key("Escape")
+        time.sleep(0.5)
+        self.key("Escape")
+        self.overview(False)
+        provider.kill()
+        provider.wait()
+        self.run("gsettings", "set", "org.gnome.desktop.search-providers", "disable-external", "true")
+        for file in apps.glob("proof-*.desktop"):
+            file.unlink()
+        time.sleep(1)
 
     def questions(self):
         """What other programs ask."""
@@ -286,13 +435,17 @@ class Capture:
         self.key("Escape")
         time.sleep(0.5)
 
+    def layer(self, namespace):
+        layer = next((l for l in self.session.state()["layers"] if l["namespace"] == namespace), None)
+        return layer and layer["rect"]
+
     def layer_right_end(self, namespace):
         """The middle of a dash's last item, Show Apps."""
-        layer = next((l for l in self.session.state()["layers"] if l["namespace"] == namespace), None)
+        layer = self.layer(namespace)
         if not layer:
             self.failures.append(f"{self.name}: no {namespace} layer")
             return CORNER
-        x, y, w, h = layer["rect"]
+        x, y, w, h = layer
         return (x + w - 50, y + h // 2)
 
 
@@ -323,6 +476,8 @@ def main():
     args = parser.parse_args()
     out = args.out.resolve()
 
+    # Lets this call org.gnome.Shell, as scripts/tuna-parity-capture does.
+    os.environ["TUNA_SHELL_DBUS_UNRESTRICTED"] = "1"
     # The harness starts the shell under the GTK shell's name.
     bins = out / "bin"
     bins.mkdir(parents=True, exist_ok=True)

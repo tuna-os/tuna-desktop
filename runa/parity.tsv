@@ -15,6 +15,11 @@ switcher	06b-switcher	400,280,480,240	=	3.8
 overview-windows	07-overview-windows	0,0,1280,800	=	0.8
 overview-hover	07b-overview-hover	400,360,500,340	=	0.8
 workspace-popup	15-workspace-popup	560,670,160,84	=	1.0
+osd-volume	12-osd-volume	500,680,280,64	=	0.5
+osd-label	12b-osd-label	500,680,280,64	=	5.6
+osd-overdrive	12c-osd-overdrive	500,680,280,64	=	0.5
+osd-label-level	12d-osd-label-level	500,680,280,64	=	4.7
+monitor-label	29-monitor-label	0,0,200,160	=	0.5
 banner	08-notification	370,32,540,115	=	7.0
 message-in-menu	09-calendar-with-notification	265,40,430,120	=	8.7
 window-menu	20-window-menu	0,0,1280,800	=	1.8
@@ -22,7 +27,15 @@ run-a-command	21-run	380,280,520,240	=	1.6
 log-out	22-log-out	380,280,520,240	=	3.6
 lock	23-lock	0,0,1280,800	=	0.9
 lock-question	24-lock-question	380,190,520,360	=	1.2
+input-source	30-input-source	1180,0,100,32	=	3.0
+input-switcher	32-input-switcher	500,310,280,180	=	3.8
+on-screen-keyboard	33-on-screen-keyboard	0,534,1280,266	=	1.5
 polkit	25-polkit	380,190,520,420	=	5.0
 polkit-wrong	26-polkit-wrong	380,190,520,420	=	5.0
 keyring	27-keyring	380,190,520,420	=	5.0
+app-menu	34-dash-menu	0,560,1280,240	=	7.1
+app-grid-page	35-app-grid-page	0,240,1280,440	=	1.7
+search-provider	36-search-provider	300,34,680,220	=	4.7
+folder	37-folder	0,32,1280,768	=	0.8
 # 28-location isn't scored: GNOME centres a question and shares the row between its buttons, as Runa does and the GTK shell doesn't.
+# 31-input-menu isn't scored: the GTK shell's rows are lower than GNOME's and its last two are bold buttons.

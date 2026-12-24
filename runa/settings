@@ -47,7 +47,7 @@ settings() { pgrep -cf "^$bins/path/tuna-settings|^tuna-settings" || true; }
 one() { [ "$(settings)" = 1 ]; }
 
 agent start --bin-dir "$bins" >/dev/null
-agent click button:System >/dev/null
+agent click menu:System >/dev/null
 check "quick settings have a Settings button" shows 'button "Settings"'
 agent click button:Settings >/dev/null
 check "it opens Tuna Settings" one
@@ -61,7 +61,7 @@ check "and there is no second one" one
 scheme() { [ "$(agent run env GSETTINGS_BACKEND=dconf gsettings get org.gnome.desktop.interface color-scheme)" = "'$1'" ]; }
 agent click "Dark" >/dev/null
 check "it changes the style" scheme prefer-dark
-agent click button:System >/dev/null
+agent click menu:System >/dev/null
 check "which quick settings show" shows 'toggle button "Dark Style"' '[pressed]'
 agent click "Dark Style" >/dev/null
 check "and can change back" scheme default
@@ -70,7 +70,7 @@ agent key Escape >/dev/null
 
 agent open gnome-calculator >/dev/null
 check "another window has the focus" shows 'focused: org.gnome.Calculator'
-agent click button:System >/dev/null
+agent click menu:System >/dev/null
 agent click button:Settings >/dev/null
 check "the button brings Settings back to the front" shows 'focused: org.tunaos.Settings'
 check "and still there is only one" one
