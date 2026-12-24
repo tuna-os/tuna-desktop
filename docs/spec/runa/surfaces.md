@@ -5,12 +5,12 @@ shortcuts. "Missing" is against `tuna-shell-gtk`.
 
 | Surface | Done | Missing |
 |---|---|---|
-| Top bar | Activities with workspace dots, clock in GNOME's formats, input source with its menu, accessibility and system buttons, other programs' [tray icons](#tray-icons) with their menus, what uses the microphone, the camera, the screen or the location, Stop Screen Sharing, the battery with its percentage, and the smaller indicators | An IBus engine's own settings in the input source menu, extensions, the Thunderbolt indicator, a submenu of the tray with the Right and Left keys |
+| Top bar | Activities with workspace dots, clock in GNOME's formats, input source with its menu, accessibility and system buttons, other programs' [tray icons](#tray-icons) with their menus, what uses the microphone, the camera, the screen or the location, Stop Screen Sharing, the recording that goes on, a Thunderbolt device that is looked at, the battery with its percentage, and the smaller indicators | An IBus engine's own settings in the input source menu, extensions |
 | Quick settings | Sound with its inputs and outputs and the sound when the volume changes, microphone, brightness, keyboard backlight, networks, mobile networks, Bluetooth, airplane mode, power mode, printers, window layouts, updates, Dark Style, Night Light, Do Not Disturb, Caffeine, screenshot, Tuna Settings, lock, power menu | The user's own order of the tiles |
 | Calendar | Month in the user's language and week order, pick a day, its events, world clocks, weather; notifications grouped per app, with pictures, markup and links, Clear; media players with cover art | Week numbers |
 | Banners | Text with markup and links, picture, actions, inline reply, expand, close, sound, per-app settings; critical ones stay, and one waits for a user who is away; Super+N opens it and goes to it | |
 | Search | Installed apps, ranked as the GTK shell does; search providers in GNOME's order and with its settings, which include the calculator and Settings | Results of extensions |
-| Dash | Pinned and running apps, running dots, Show Apps, menus, names, dragging to pin, move and unpin | The dock; Uninstall and store pages in menus |
+| Dash | Pinned and running apps, running dots, Show Apps, menus, names, dragging to pin, move and unpin, [counts and progress](#counts-on-icons) of apps | The dock; Uninstall and store pages in menus |
 | App grid | Pages by wheel, keys, arrows and dots; folders; menus; dragging to move, to make and fill folders, and to the dash | Items moving aside during a drag (a line shows the place), pages following fingers, dropping on another monitor |
 | Window previews | Icon, title, close button, keyboard navigation | Fading in |
 | Alt+Tab | Windows with icon and title | Previews, several windows of an app as one |
@@ -18,7 +18,8 @@ shortcuts. "Missing" is against `tuna-shell-gtk`.
 | Window menu | All of its rows | |
 | Dialogs | Log out, restart and power off, Run a Command with Tab completion, each window that doesn't answer, keep display changes, which audio device was plugged in | |
 | Shortcuts | GNOME's for windows, workspaces, the overview, volume, brightness (of all monitors or the one with the pointer), switching monitors (Super+P) and screenshots; those of other programs; the list of all of them (Super+?) | A choice of parts with Ctrl+Alt+Tab, magnifier zoom, the coding agent |
-| Screenshots | An area, a monitor or a window, with GNOME's keys; the whole screen or the focused window at once; only to the clipboard where saving is forbidden | [Recording](#screenshots), Open in Gradia; the pointer in a picture, as in the GTK shell |
+| Screenshots | An area, a monitor or a window, with GNOME's keys; the whole screen or the focused window at once; only to the clipboard where saving is forbidden; [recording](#recording) an area or a monitor | Open in Gradia; the pointer in a picture, as in the GTK shell |
+| Buttons of a tablet | The picture of its pad with what each button does, and choosing that, from Settings and from the pad (`runa/src/pad_osd.rs`) | Not tried with a tablet |
 | Input source switcher | Super+Space and Shift+Super+Space, with each source's short name | |
 | Input methods | IBus engines as sources, candidates with paging, at the text cursor | Engine settings |
 | On-screen keyboard | GNOME's layouts, shift and its lock, more characters, emoji, input sources, the edge swipe | On the lock screen, the arrow of its popups, word suggestions |
@@ -48,13 +49,35 @@ The compositor takes all pictures. The tool uses its `ScreenshotOutputs` and `Sc
 which answer the supervised shell only and not while the screen is locked; Runa takes their files
 away as it reads them. `disable-save-to-disk` is read for each picture.
 
-Recording is left out: the tool shows it as unavailable. It needs, all at once, the GTK shell's
-`screencast.rs` without GTK, its gate on `disable-save-to-disk`, the red indicator with the time
-that stops it, for recordings of other programs through `org.gnome.Shell.Screencast` too, and the
-end of a recording when the screen locks.
+## Recording
 
-The microphone and camera switches of Settings are not Runa's yet either: the GTK shell enforces
-them through PipeWire (`privacy.rs`).
+The GTK shell's recorder (`crates/shell-gtk/src/screencast_recorder.rs`), so the same files, gate on
+`disable-save-to-disk` and refusals. `runa/recording` checks what follows in a session.
+
+- The red button with the time comes first: `runa/src/recording.rs` starts the recorder when the
+  compositor says that the bar has shown it, and not at all when that takes over two seconds. So
+  under a full-screen window, which covers the bar, nothing is recorded.
+- The button, the shortcut that opens the tool for a recording, and the lock end it, each with a
+  whole file. The compositor cuts every recording off at the lock by itself as well.
+- `org.gnome.Shell.Screencast` refuses everybody, as in the GTK shell. Programs record through the
+  desktop portal, which asks the user. The bar shows those with its orange icon, or with Stop Screen
+  Sharing, and not with the red button.
+
+It needs `gst-launch-1.0` with PipeWire's and VP8's plugins; without, the tool can't be put to
+recording.
+
+## Counts on icons
+
+`com.canonical.Unity.LauncherEntry` of the apps on the session bus, read as the GTK shell's dock does
+(`crates/shell-gtk/src/launcher_entries.rs`): a count, a progress and whether it is urgent, until
+the app leaves the bus.
+
+## Microphone and camera switches
+
+Those of Settings aren't enforced by Runa yet. The GTK shell does it through PipeWire (`privacy.rs`,
+which has no GTK in it) and tells the camera portal (`privacy_portal.rs`). Runa needs the `pipewire`
+crate, the calls into the first that the GTK shell makes in `services.rs`, and the second without
+GTK.
 
 ## Accessibility
 
@@ -92,12 +115,14 @@ Who may call `org.gnome.Shell` is the GTK shell's own list, in the same file
 | Screenshots, idle time, displays, keyboard monitoring | The compositor's, with either shell |
 | `org.gnome.Shell.AudioDeviceSelection` | The same code as the GTK shell, under a dialog of Runa's |
 | `org.gnome.Shell.Brightness` (dimming when idle) | The same code as the GTK shell |
-| `org.gnome.Shell.Wacom.PadOsd` | Missing |
+| `org.gnome.Shell.Wacom.PadOsd` | The same code as the GTK shell |
 | `org.kde.StatusNotifierWatcher` | The same code as the GTK shell, while the tray is on |
-| `com.canonical.Unity.LauncherEntry`, IBus panel, extensions, Compass's windows | Missing |
+| `com.canonical.Unity.LauncherEntry` | The same code as the GTK shell |
+| `org.gnome.Shell.Screencast` | The same code as the GTK shell: [every caller is refused](#recording) |
+| IBus panel, extensions, Compass's windows | Missing |
 | `org.gtk.MountOperationHandler` | Missing. It asks for passwords |
 | `org.gnome.ScreenSaver` | Missing. It locks the session |
-| `org.gnome.Shell.Screencast`, the portal for the camera and microphone switches | Missing. They are about consent to capture |
+| The portal for the camera and microphone switches | Missing. It is about consent to capture |
 
 ## Rules for new surfaces
 
