@@ -4842,13 +4842,10 @@ fn build(app: &adw::Application) {
                 release_panel_focus(&panel_window, &held);
             }
             if group == Group::Windows {
-                // `focus_default_window`: the focused window keeps the
-                // keyboard; with none, the most recent one takes it.
+                // `focus_default_window`
                 let mut shell = shell.borrow_mut();
                 if let Some(control) = shell.control.as_mut() {
-                    let model = control.model();
-                    let unfocused = !model.windows().iter().any(|w| w.active);
-                    if let Some(id) = model.mru_order().first().copied().filter(|_| unfocused) {
+                    if let Some(id) = control.model().default_window() {
                         let _ = control.activate_window(id);
                     }
                 }

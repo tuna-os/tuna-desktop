@@ -280,6 +280,20 @@ impl ShellModel {
         &self.mru
     }
 
+    /// The window `global.display.focus_default_window` gives the keyboard:
+    /// none while a window holds it, else the most recently used one of the
+    /// active workspace. Activating any other would switch workspace.
+    pub fn default_window(&self) -> Option<u64> {
+        if self.selected().is_some() {
+            return None;
+        }
+        self.mru.iter().copied().find(|id| {
+            self.windows.iter().any(|w| {
+                w.id == *id && (w.on_all_workspaces || w.workspace == self.active_workspace)
+            })
+        })
+    }
+
     /// Whether the Alt-Tab switcher overlay is open.
     pub fn is_switcher_open(&self) -> bool {
         self.switcher_open
@@ -1073,6 +1087,34 @@ mod tests {
         // Unknown selections change nothing.
         assert!(!model.select_window(99));
         assert_eq!(model.mru_order(), &[2, 3, 1]);
+    }
+
+    #[test]
+    fn default_window_stays_on_the_active_workspace() {
+        let mut model = ShellModel::new();
+        let windows = vec![
+            WindowEntry::new(1, "elsewhere", false).with_workspace(1),
+            WindowEntry::new(2, "here", false).with_workspace(0),
+        ];
+        model.apply_window_list(windows.clone(), vec![0, 1, 2]);
+        // The most recent window is on another workspace: skip it, since
+        // activating it would switch there.
+        assert_eq!(model.mru_order().first(), Some(&1));
+        assert_eq!(model.default_window(), Some(2));
+
+        // An empty workspace has no default window.
+        model.set_active_workspace(2);
+        assert_eq!(model.default_window(), None);
+
+        // A window on all workspaces counts on any of them.
+        let mut sticky = windows;
+        sticky[0].on_all_workspaces = true;
+        model.apply_window_list(sticky, vec![0, 1, 2]);
+        assert_eq!(model.default_window(), Some(1));
+
+        // A focused window keeps the keyboard.
+        assert!(model.select_window(1));
+        assert_eq!(model.default_window(), None);
     }
 
     #[test]
