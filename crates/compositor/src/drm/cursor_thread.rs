@@ -164,6 +164,8 @@ struct Plane {
     id: u64,
     mover: Box<dyn MovePlane>,
     output: Rectangle<i32, Logical>,
+    /// The output's scale: the CRTC's pixels per logical one.
+    scale: f64,
     hotspot: (f64, f64),
     /// The plane shows the pointer, and goes on doing so.
     armed: bool,
@@ -178,8 +180,7 @@ impl Plane {
     /// disarms the plane.
     fn follow(&mut self, displayed: Point<f64, Logical>) -> io::Result<()> {
         let at = clamp_to_outputs(displayed, std::slice::from_ref(&self.output));
-        // Only in use at scale 1, where logical and physical pixels agree.
-        let local = (at - self.output.loc.to_f64()).to_physical(1.0);
+        let local = (at - self.output.loc.to_f64()).to_physical(self.scale);
         let position = origin(local, self.hotspot);
         if self.position == Some(position) {
             return Ok(());
@@ -304,6 +305,7 @@ impl SharedPointer {
             id,
             mover,
             output: Rectangle::default(),
+            scale: 1.0,
             hotspot: (0.0, 0.0),
             armed: false,
             position: None,
@@ -333,6 +335,8 @@ pub struct Show {
     /// The main loop's pointer.
     pub pointer: Point<f64, Logical>,
     pub output: Rectangle<i32, Logical>,
+    pub scale: f64,
+    /// In the image's pixels, which are the CRTC's.
     pub hotspot: (f64, f64),
     /// The plane showed nothing so far: its last position may be stale.
     pub anew: bool,
@@ -363,6 +367,7 @@ impl SharedPlane {
         self.with(|pointer, plane| {
             pointer.resync(show.pointer);
             plane.output = show.output;
+            plane.scale = show.scale;
             plane.hotspot = show.hotspot;
             if show.anew {
                 plane.position = None;

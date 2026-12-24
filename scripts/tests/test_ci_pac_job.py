@@ -295,8 +295,7 @@ class WorkflowSync(unittest.TestCase):
 
     def test_every_action_of_a_pac_job_has_a_cluster_mapping(self):
         jobs = m.load_yaml(ROOT / '.github/workflows/ci.yml')['jobs']
-        mapped = {'actions/checkout', 'dtolnay/rust-toolchain', 'Swatinem/rust-cache',
-                  'actions/upload-artifact'}
+        mapped = {'actions/checkout', 'Swatinem/rust-cache', 'actions/upload-artifact'}
         for name in PAC_JOBS:
             for step in jobs[name]['steps']:
                 uses = step.get('uses', '').split('@', 1)[0]
