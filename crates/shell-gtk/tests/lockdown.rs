@@ -272,3 +272,48 @@ fn password_peek_on_display() {
     while context.iteration(false) {}
     assert!(entry.shows_peek_icon());
 }
+
+/// A password entry gives every reader but `typed`, so also assistive
+/// technology, what it shows: dots, or the text once it is revealed.
+#[test]
+#[ignore = "requires a display (xvfb-run) for GTK widgets"]
+fn a_password_entry_reads_as_it_shows() {
+    use std::{cell::RefCell, rc::Rc};
+    use tuna_auth_prompt::secret_buffer::{guard, typed};
+    on_gtk_thread(|| {
+        for entry in [
+            gtk::PasswordEntry::new().upcast::<gtk::Editable>(),
+            gtk::Entry::new().upcast(),
+        ] {
+            let text = entry.delegate().and_downcast::<gtk::Text>().unwrap();
+            entry.set_text("ab");
+            text.set_visibility(false);
+            guard(&entry);
+            guard(&entry);
+            assert_eq!((&*entry.text(), &*typed(&entry)), ("●●", "ab"));
+            // What GTK's accessibility hears of an insertion.
+            let heard = Rc::new(RefCell::new(Vec::new()));
+            text.connect_local("insert-text", true, {
+                let heard = heard.clone();
+                move |values| {
+                    heard.borrow_mut().push(values[1].get::<String>().unwrap());
+                    None
+                }
+            });
+            let mut position = 1;
+            entry.insert_text("xé", &mut position);
+            assert_eq!(position, 3);
+            assert_eq!((&*entry.text(), &*typed(&entry)), ("●●●●", "axéb"));
+            entry.delete_text(1, 2);
+            assert_eq!((&*entry.text(), &*typed(&entry)), ("●●●", "aéb"));
+            assert_eq!(*heard.borrow(), ["●●"]);
+            text.set_visibility(true);
+            assert_eq!((&*entry.text(), &*typed(&entry)), ("aéb", "aéb"));
+            entry.insert_text("c", &mut position);
+            text.set_visibility(false);
+            assert_eq!((&*entry.text(), &*typed(&entry)), ("●●●●", "aébc"));
+            entry.set_text("");
+            assert_eq!((&*entry.text(), &*typed(&entry)), ("", ""));
+        }
+    });
+}

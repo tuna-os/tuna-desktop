@@ -1647,6 +1647,23 @@ jobs:
           name: agent-proof
           path: ${{ runner.temp }}/agent-proof/
           retention-days: ${{ contains(fromJSON('["pull_request", "merge_group"]'), github.event_name) && 7 || 14 }}
+      # Every password prompt of the shell in live sessions, on stand-in
+      # services and a pam_wrapper stack.
+      - name: Password prompts in live sessions
+        if: ${{ !cancelled() && steps.desktop-deps.outcome == 'success' }}
+        timeout-minutes: 15
+        env:
+          CARGO_TARGET_DIR: ${{ github.workspace }}/target/ci-grid/fixed
+        run: |
+          cargo build --locked -p tuna-compositor -p tuna-shell-gtk
+          /usr/bin/python3 scripts/tuna-prompt-entries-proof --bin-dir "$CARGO_TARGET_DIR/debug" \
+            --artifacts "$RUNNER_TEMP/prompt-entries"
+      - uses: actions/upload-artifact@v7.0.2
+        if: always()
+        with:
+          name: prompt-entries
+          path: ${{ runner.temp }}/prompt-entries/
+          retention-days: ${{ contains(fromJSON('["pull_request", "merge_group"]'), github.event_name) && 7 || 14 }}
       # A sandboxed app against the Accounts portal (P-EX-ACCOUNTS, #1548),
       # on a private bus without a display. bubblewrap makes the sandbox;
       # flatpak brings the AppArmor profile that may create user namespaces,
@@ -5398,6 +5415,10 @@ jobs:
           path: ledger-in/agent-proof
       - uses: actions/download-artifact@v8.0.2
         with:
+          name: prompt-entries
+          path: ledger-in/prompt-entries
+      - uses: actions/download-artifact@v8.0.2
+        with:
           name: accounts-portal
           path: ledger-in/accounts-portal
       - uses: actions/download-artifact@v8.0.2
@@ -5497,6 +5518,7 @@ jobs:
             --assertions ledger-in/assist/assertions.txt \
             --assertions ledger-in/scroll-client-dnd/assertions.txt \
             --assertions ledger-in/agent-proof/assertions.txt \
+            --assertions ledger-in/prompt-entries/assertions.txt \
             --assertions ledger-in/accounts-portal/assertions.txt \
             --assertions ledger-in/accounts-flatpak/assertions.txt \
             --assertions ledger-in/identity/assertions.txt \

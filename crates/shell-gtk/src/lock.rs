@@ -25,6 +25,7 @@ use gtk4::prelude::*;
 use gtk4_session_lock as session_lock;
 use tuna_auth_prompt::choice_list::ChoiceList;
 use tuna_auth_prompt::entry::PromptEntry;
+use tuna_auth_prompt::secret_buffer;
 use tuna_auth_prompt::web_login::WebLogin;
 use tuna_auth_prompt::{AuthMachine, Effect, Host, MessageKind, View};
 use tuna_shell_control::{AuthEvent, AuthService};
@@ -2447,7 +2448,7 @@ impl LockUi {
             let weak = Rc::downgrade(self);
             password.connect_activate(move |entry| {
                 if let Some(ui) = weak.upgrade() {
-                    ui.submit(entry.text().to_string());
+                    ui.submit(secret_buffer::typed(entry).to_string());
                 }
             });
         }
@@ -2799,7 +2800,7 @@ mod auth_transport_ui_tests {
         // The question refocused the entry: the wake character is kept,
         // unselected, so the next keys follow it.
         let typing = entry.editable();
-        assert_eq!(typing.text(), "f");
+        assert_eq!(secret_buffer::typed(&typing), "f");
         assert_eq!(typing.selection_bounds(), None);
         assert_eq!(typing.position(), 1);
         let mut at = typing.position();
@@ -2952,7 +2953,7 @@ mod auth_transport_ui_tests {
         lone.text.set_text("visible");
         lone.set_secret(true);
         assert!(lone.area.child().unwrap().is::<gtk::PasswordEntry>());
-        assert_eq!(lone.password.text(), "visible");
+        assert_eq!(secret_buffer::typed(&lone.password), "visible");
         assert_eq!(lone.text.text(), "");
         // Unlocked: the lock window goes, not just its state.
         entry.text.set_text("typed-after");
@@ -3580,7 +3581,7 @@ mod auth_transport_ui_tests {
                 s.input.choices.clone(),
             )
         };
-        assert_eq!(entry.password.text(), "f");
+        assert_eq!(secret_buffer::typed(&entry.password), "f");
         let list = |sequence| AuthEvent::ChoiceQuery {
             sequence,
             prompt: "Select a certificate".into(),

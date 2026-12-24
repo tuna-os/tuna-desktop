@@ -55,6 +55,7 @@
 #                        sends no SelectSession and starts Tuna
 #   G-GREETER-WRONG-PASSWORD GDM's problem shows, gdm-password begins
 #                        again, and the retry with the right password logs in
+#   G-GREETER-ENTRY-DOTS the typed password reads as dots to assistive technology
 #   G-GREETER-PASSWORD   the typed secret reaches AnswerQuery (its SHA-256
 #                        matches; it is in no log or artifact)
 #   G-GREETER-START      StartSessionWhenReady(gdm-password, true) after
@@ -222,7 +223,7 @@ while [ $# -gt 0 ]; do
         --display) DISPLAY_ARG="$2"; shift 2 ;;
         --artifacts) ARTIFACTS="$2"; shift 2 ;;
         --orca-only) ORCA_ONLY=1; shift ;;
-        --help|-h) sed -n '2,207p' "$0"; exit 0 ;;
+        --help|-h) sed -n '2,208p' "$0"; exit 0 ;;
         *) echo "tuna-greeter-proof: unknown argument $1" >&2; exit 2 ;;
     esac
 done
@@ -1739,7 +1740,21 @@ gwait "$gw" "$(call SelectSession '.args == ["gnome"] and .outcome == "ok"')" 10
 
 CURRENT_GATE=G-GREETER-PASSWORD
 gp="$(gmark)"
-type_password C-6-retry "$ADA_PASSWORD"
+"$PY" "$ROOT/scripts/lib/tuna_agent/readout.py" --events 4 >"$RUN_PRIV/readout" &
+readout=$!
+sleep 1
+focused C-6-retry "Password" || fail G-GREETER-PASSWORD "the Password entry does not have the keyboard focus"
+xdotool type --delay 40 "$ADA_PASSWORD"
+wait "$readout" || fail G-GREETER-ENTRY-DOTS "the accessible text could not be read"
+! grep -qF -- "$ADA_PASSWORD" "$RUN_PRIV/readout" || fail G-GREETER-ENTRY-DOTS "the typed password can be read"
+grep -q "Password: \['$(printf '●%.0s' $(seq "${#ADA_PASSWORD}"))'" "$RUN_PRIV/readout" ||
+    fail G-GREETER-ENTRY-DOTS "the typed password does not read as dots"
+grep -q "^TextChanged.*insert.*●" "$RUN_PRIV/readout" ||
+    fail G-GREETER-ENTRY-DOTS "typing was not announced"
+! grep "^TextChanged.*insert" "$RUN_PRIV/readout" | grep -qv "●" ||
+    fail G-GREETER-ENTRY-DOTS "typing was announced letter by letter"
+pass G-GREETER-ENTRY-DOTS "the typed password reads, and is announced, as dots to assistive technology"
+xdotool key Return
 gwait "$gp" "$(call AnswerQuery ".detail.matches_password == true and .detail.user == \"ada\" and .detail.answer_sha256 == \"$(sha "$ADA_PASSWORD")\"")" 10 ||
     fail G-GREETER-PASSWORD "ada's password did not reach AnswerQuery"
 pass G-GREETER-PASSWORD "the typed password reached AnswerQuery(gdm-password) on GDM's peer channel (SHA-256 matches ada's)"

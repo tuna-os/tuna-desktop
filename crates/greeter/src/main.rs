@@ -49,6 +49,7 @@ use gtk4::prelude::*;
 use gtk4_layer_shell::{Edge, KeyboardMode, Layer, LayerShell};
 use libadwaita as adw;
 use tuna_auth_prompt::entry::PromptEntry;
+use tuna_auth_prompt::secret_buffer;
 use tuna_auth_prompt::{Ask, AuthMachine, Effect, MessageKind, View};
 
 use conversation::{AuthPolicy, Conversations, Input, Mechanism};
@@ -282,6 +283,7 @@ impl Greeter {
         cancel_room.append(&cancel);
         let password = gtk::PasswordEntry::new();
         password.set_show_peek_icon(true);
+        secret_buffer::guard(&password);
         let text = gtk::Entry::new();
         let entry_area = gtk::Overlay::new();
         entry_area.add_css_class("login-dialog-prompt-entry-area");
@@ -512,7 +514,7 @@ impl Greeter {
         let weak = Rc::downgrade(self);
         password.connect_activate(move |entry| {
             if let Some(greeter) = weak.upgrade() {
-                greeter.submit(entry.text().to_string());
+                greeter.submit(secret_buffer::typed(entry).to_string());
             }
         });
         let weak = Rc::downgrade(self);

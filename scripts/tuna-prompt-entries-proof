@@ -1,0 +1,331 @@
+#!/usr/bin/env python3
+"""tuna-prompt-entries-proof — the password prompts.
+
+Usage: scripts/tuna-prompt-entries-proof [--bin-dir DIR] [--artifacts DIR] [--only TEXT]
+
+Needs built tuna-compositor and tuna-shell-gtk, and libpam-wrapper. Drives
+isolated sessions with scripts/lib/tuna_agent, whose system bus has the
+stand-ins of scripts/lib/tuna-service-stubs.py. Every password is random. Writes
+assertions.txt ("<ID> pass|fail <description>") and logs:
+
+  G-ENTRY-DOTS-*         what is typed into the prompt of polkit, a keyring,
+                         a network, a volume and the lock screen reads as dots
+                         to assistive technology, and arrives as typed
+  G-PROMPT-LOCKED        polkit's dialog leaves the accessible tree with the
+                         lock and comes back after it
+
+Exits 1 when any of them fails.
+"""
+import argparse
+import getpass
+import glob
+import os
+import secrets
+import subprocess
+import sys
+import tempfile
+import time
+import traceback
+from contextlib import contextmanager
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+LIB = ROOT / "scripts/lib"
+sys.path.insert(0, str(LIB))
+from tuna_agent import AgentError, Desktop, Session  # noqa: E402
+from tuna_agent.readout import Readout  # noqa: E402
+from tuna_agent.session import find_binaries, wait_for  # noqa: E402
+
+MEDIA_KEYS = "org.gnome.settings-daemon.plugins.media-keys"
+DOT = "●"
+
+
+def expect(what, check, seconds=10):
+    if not wait_for(check, seconds, 0.05):
+        raise AgentError(f"never happened: {what}")
+
+
+def password():
+    # Only keys that every layout types without a modifier.
+    return "".join(secrets.choice("abcdefghijkmnopqrstuvwxyz") for _ in range(14))
+
+
+class Proof:
+    def __init__(self, work, desktop, unlock):
+        self.work, self.desktop, self.unlock = work, desktop, unlock
+        self.session = desktop.session
+        self.readout = Readout(self.session)
+        expect("the shell's keys", lambda: "native volume and lock bindings" in (
+            self.session.dir / "session.log").read_text(errors="replace"), 30)
+        time.sleep(1)
+
+    # -- the session
+
+    def locked(self):
+        return self.session.state()["locked"]
+
+    def key(self, chord):
+        """A key press, without waiting for what it starts."""
+        self.session.run(["xdotool", "key", chord], check=True)
+
+    def shows(self, text):
+        return any(text in node.name for node in self.readout.tree.read().walk()
+                   if "showing" in node.states)
+
+    def unlock_session(self):
+        expect("the clock", lambda: self.shows("Click or press a key"))
+        self.desktop.type("a")
+        expect("the lock screen's question", lambda: self.entry("Password"))
+        self.desktop.key("BackSpace")
+        self.desktop.type(self.unlock)
+        self.desktop.key("Return")
+        expect("the unlock", lambda: not self.locked())
+
+    # -- the prompts
+
+    def entry(self, name):
+        return [ways for node, ways in self.readout.nodes()
+                if node.name == name and "showing" in node.states]
+
+    def reads_as_dots(self, name, typed):
+        """After `typed` went into the entry `name`: nothing but dots says so."""
+        expect(f"all of {name} in its entry", lambda: any(
+            len(ways[0]) == len(typed) for ways in self.entry(name)))
+        for ways in self.entry(name):
+            if any(set(way) - {DOT} for way in ways):
+                raise AgentError(f"{name} does not read as dots")
+        heard = self.readout.everything()
+        if any(typed[i:i + 6] in heard for i in range(len(typed) - 5)):
+            raise AgentError(f"{name} can be read")
+        announced = [line for line in self.readout.announced if "insert" in line]
+        if not announced:
+            raise AgentError(f"nothing was announced of {name}")
+        # One letter at a time: what each announcement adds.
+        if any(f"'{letter}'" in line for line in announced for letter in set(typed)):
+            raise AgentError(f"{name} is announced")
+        self.readout.announced.clear()
+
+    def log(self, name):
+        path = self.work / f"{name}.log"
+        return path.read_text() if path.exists() else ""
+
+    def system(self, *args, wait=True):
+        argv = ["gdbus", "call", "--address", os.environ["DBUS_SYSTEM_BUS_ADDRESS"],
+                "--timeout", "120", *args]
+        if not wait:
+            return subprocess.Popen(argv, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        return subprocess.run(argv, check=True, capture_output=True)
+
+    def ask_polkit(self):
+        expect("polkit's agent", lambda: self.log("polkit-agent"))
+        at, path = self.log("polkit-agent").split()[:2]
+        asked = self.system(
+            "--dest", at, "--object-path", path, "--method",
+            "org.freedesktop.PolicyKit1.AuthenticationAgent.BeginAuthentication",
+            "org.tuna.proof", "Change the time zone", "", "{}", secrets.token_hex(8),
+            f"[('unix-user', {{'uid': <uint32 {os.getuid()}>}})]", wait=False)
+        expect("polkit's dialog", lambda: self.shows("Change the time zone"))
+        expect("its entry", lambda: self.entry("Password"))
+        return asked
+
+    def polkit(self):
+        asked = self.ask_polkit()
+        typed = os.environ["TUNA_POLKIT_TEST_PASSWORD"]
+        self.desktop.type(typed)
+        self.reads_as_dots("Password", typed)
+        self.desktop.key("Return")
+        if asked.wait(20):
+            raise AgentError("polkit's helper did not get what was typed")
+
+    def keyring(self):
+        log = self.work / "keyring.log"
+        client = subprocess.Popen(
+            [sys.executable, LIB / "tuna-keyring-prompter-probe.py", log, "password"],
+            env=self.session.env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        expect("the keyring's dialog", lambda: self.entry("Password"))
+        typed = password()
+        self.desktop.type(typed)
+        self.reads_as_dots("Password", typed)
+        self.desktop.key("Return")
+        client.wait(20)
+        if f"secret {typed}" not in self.log("keyring").splitlines():
+            raise AgentError("the keyring did not get what was typed")
+
+    def network(self):
+        self.system("--dest", "org.freedesktop.NetworkManager", "--object-path",
+                    "/org/freedesktop/NetworkManager", "--method",
+                    "org.tuna.Proof.Network.RequestSecrets", "enterprise", "3")
+        expect("the network's dialog", lambda: self.entry("Password"))
+        self.desktop.key("Tab")
+        typed = password()
+        self.desktop.type(typed)
+        self.reads_as_dots("Password", typed)
+        self.desktop.key("Return")
+        expect("the network's password", lambda: f"password={typed}\n" in self.log("network"))
+
+    def volume(self):
+        call = ("import sys; from gi.repository import Gio, GLib; "
+                "n = 'org.gtk.MountOperationHandler'; "
+                "print(Gio.bus_get_sync(Gio.BusType.SESSION).call_sync(n, "
+                "'/org/gtk/MountOperationHandler', 'org.Gtk.MountOperationHandler', 'AskPassword', GLib.Variant('(sssssu)', "
+                "('proof', 'Unlock the volume', '', '', '', 1)), None, 0, 60000).unpack()[1]['password'])")
+        client = subprocess.Popen([sys.executable, "-c", call], env=self.session.env,
+                                  stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
+        expect("the volume's dialog", lambda: self.entry("Password"))
+        time.sleep(0.5)
+        typed = password()
+        self.desktop.type(typed)
+        self.reads_as_dots("Password", typed)
+        self.desktop.key("Return")
+        if client.communicate(timeout=20)[0].strip() != typed:
+            raise AgentError("the volume did not get what was typed")
+        self.session.run(["gdbus", "call", "--session", "--dest", "org.gtk.MountOperationHandler",
+                          "--object-path", "/org/gtk/MountOperationHandler",
+                          "--method", "org.Gtk.MountOperationHandler.Close"])
+
+    def lock_screen(self):
+        self.key("super+l")
+        expect("the clock", lambda: self.locked() and self.shows("Click or press a key"))
+        self.readout.announced.clear()
+        # The first key also brings the question up.
+        self.desktop.type(self.unlock[0])
+        expect("the lock screen's question", lambda: self.entry("Password"))
+        time.sleep(0.5)
+        self.desktop.type(self.unlock[1:])
+        self.reads_as_dots("Password", self.unlock)
+        self.desktop.key("Return")
+        expect("the unlock", lambda: not self.locked())
+
+    def prompt_under_lock(self):
+        asked = self.ask_polkit()
+        # The lock shortcut does nothing over a modal dialog.
+        self.session.run(["gdbus", "call", "--session", "--dest", "org.gnome.ScreenSaver",
+                          "--object-path", "/org/gnome/ScreenSaver",
+                          "--method", "org.gnome.ScreenSaver.Lock"])
+        expect("the lock", self.locked)
+        expect("the clock", lambda: self.shows("Click or press a key"))
+        time.sleep(1)
+        if "Change the time zone" in self.readout.everything():
+            raise AgentError("polkit's dialog can be read under the lock")
+        self.unlock_session()
+        expect("polkit's dialog, after the lock", lambda: self.shows("Change the time zone"))
+        self.desktop.type(os.environ["TUNA_POLKIT_TEST_PASSWORD"])
+        self.desktop.key("Return")
+        if asked.wait(20):
+            raise AgentError("polkit's question could not be answered after the lock")
+
+
+STEPS = (
+    ("G-ENTRY-DOTS-POLKIT", Proof.polkit, "polkit's password reads as dots and arrives as typed"),
+    ("G-ENTRY-DOTS-KEYRING", Proof.keyring, "A keyring's password does"),
+    ("G-ENTRY-DOTS-NETWORK", Proof.network, "A network's password does"),
+    ("G-ENTRY-DOTS-VOLUME", Proof.volume, "A volume's password does"),
+    ("G-ENTRY-DOTS-LOCK", Proof.lock_screen, "The lock screen's password does"),
+    ("G-PROMPT-LOCKED", Proof.prompt_under_lock,
+     "polkit's dialog leaves the accessible tree with the lock and comes back after it"),
+)
+
+
+@contextmanager
+def stand_ins(work, unlock):
+    """The environment of the sessions: PAM and system services of their own."""
+    def one(*patterns):
+        found = [path for pattern in patterns for path in glob.glob(pattern)]
+        if not found:
+            raise AgentError("libpam-wrapper is not installed")
+        return found[0]
+
+    wrapper = one("/usr/lib/*/libpam_wrapper.so", "/usr/lib64/libpam_wrapper.so")
+    matrix = one("/usr/lib/*/pam_wrapper/pam_matrix.so", "/usr/lib64/pam_wrapper/pam_matrix.so")
+    (work / "pam").mkdir()
+    (work / "passdb").write_text(f"{getpass.getuser()}:{unlock}:tuna-lock\n")
+    (work / "pam/tuna-lock").write_text(
+        "".join(f"{kind} required {matrix} passdb={work}/passdb\n" for kind in ("auth", "account")))
+    schemas = work / "share/glib-2.0/schemas"
+    schemas.mkdir(parents=True)
+    # For a machine without gnome-settings-daemon; an installed one's comes first.
+    (schemas / "proof.gschema.xml").write_text(
+        f"<schemalist><schema id='{MEDIA_KEYS}' path='/{MEDIA_KEYS.replace('.', '/')}/'>"
+        "<key name='screensaver' type='as'><default>['&lt;Super&gt;l']</default></key>"
+        "</schema></schemalist>")
+    subprocess.run(["glib-compile-schemas", schemas], check=True)
+    # The network's password is stored before it is sent.
+    (work / "bin").mkdir()
+    (work / "bin/secret-tool").write_text("#!/bin/sh\n[ $1 = store ] && cat >/dev/null\n")
+    (work / "bin/secret-tool").chmod(0o755)
+    data = os.environ.get("XDG_DATA_DIRS") or "/usr/local/share:/usr/share"
+    bus = subprocess.Popen(["dbus-daemon", "--session", "--nofork", "--print-address=1"],
+                           stdout=subprocess.PIPE, text=True)
+    os.environ.update({
+        "PATH": f"{work}/bin:{os.environ['PATH']}",
+        "XDG_DATA_DIRS": f"{data}:{work}/share",
+        "DBUS_SYSTEM_BUS_ADDRESS": bus.stdout.readline().strip(),
+        "TUNA_STUB_NM_LOG": f"{work}/network.log",
+        "TUNA_STUB_POLKIT_LOG": f"{work}/polkit-agent.log",
+        "TUNA_POLKIT_HELPER": f"{LIB}/tuna-polkit-helper-stub.py",
+        "TUNA_POLKIT_TEST_PASSWORD": password()})
+    with open(work / "stubs.log", "w") as log:
+        stubs = subprocess.Popen([sys.executable, LIB / "tuna-service-stubs.py", work], stdout=log,
+                                 stderr=log, env=dict(os.environ, TUNA_STUB_SERVICES="nm,polkit"))
+    try:
+        expect("the stand-ins", lambda: "ready" in (work / "stubs.log").read_text())
+        yield {"LD_PRELOAD": wrapper, "PAM_WRAPPER": "1",
+               "PAM_WRAPPER_SERVICE_DIR": f"{work}/pam"}
+    finally:
+        for process in (stubs, bus):
+            process.terminate()
+            process.wait(10)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__,
+                                     formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("--bin-dir")
+    parser.add_argument("--artifacts", type=Path, default=ROOT / "target/prompt-entries-proof")
+    parser.add_argument("--only", default="", help="only the assertions whose ID has this")
+    args = parser.parse_args()
+    artifacts = args.artifacts.resolve()
+    artifacts.mkdir(parents=True, exist_ok=True)
+    report = artifacts / "assertions.txt"
+    report.unlink(missing_ok=True)
+    binaries = find_binaries(args.bin_dir)
+    failed = 0
+    for ident, step, words in STEPS:
+        if args.only not in ident:
+            continue
+        with tempfile.TemporaryDirectory(prefix="tuna-prompt-entries.") as home:
+            work, unlock = Path(home), password()
+            os.environ["TUNA_AGENT_HOME"] = f"{home}/agent"
+            verdict, desktop = "fail", None
+            try:
+                with stand_ins(work, unlock) as wrapper:
+                    os.environ.update(wrapper)
+                    try:
+                        desktop = Desktop(Session.start("proof", bin_dir=binaries))
+                    finally:
+                        for name in wrapper:
+                            del os.environ[name]
+                    try:
+                        step(Proof(work, desktop, unlock))
+                        verdict = "pass"
+                    finally:
+                        log = desktop.session.dir / "session.log"
+                        (artifacts / f"{ident}.log").write_bytes(log.read_bytes())
+                        if verdict == "fail":
+                            desktop.screenshot(artifacts / f"{ident}.png")
+                        desktop.close()
+            except Exception:  # noqa: BLE001 - every step reports its own verdict
+                traceback.print_exc()
+            failed += verdict == "fail"
+            line = f"{ident} {verdict} {words}"
+            print(line, flush=True)
+            with report.open("a") as out:
+                out.write(line + "\n")
+    return 1 if failed else 0
+
+
+if __name__ == "__main__":
+    try:
+        sys.exit(main())
+    except AgentError as error:
+        sys.exit(f"tuna-prompt-entries-proof: {error}")
