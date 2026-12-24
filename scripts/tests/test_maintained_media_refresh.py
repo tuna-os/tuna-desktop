@@ -1,5 +1,6 @@
 """Real ZIP/byte and controlled API-admission tests; no UI qualification."""
 import base64
+import contextlib
 import copy
 import hashlib
 import json
@@ -8,6 +9,7 @@ import importlib.util
 import io
 from pathlib import Path
 import stat
+import sys
 import tempfile
 import subprocess
 import unittest
@@ -285,6 +287,90 @@ class Tests(unittest.TestCase):
                 self.assertFalse(refresh.same_native_product(changed, documents, index))
         self.assertFalse(refresh.same_native_product(original, documents, 'sha256:' + '6' * 64))
         self.assertEqual(json.loads(base64.b64decode(documents[0]['evidence']['image_receipt'])), original)
+
+
+class SkippedProducer(unittest.TestCase):
+    """main() against a controlled API: a successful source run without all its media."""
+    HEAD = 'a' * 40
+    # GitHub lists a skipped matrix job once, under its unexpanded name.
+    RAN = {'check': 'success', 'gtk-shell': 'success', 'gtk-shell-shard (1)': 'success',
+           'gtk-shell-shard (5)': 'success', 'marlin-vm': 'success', 'marlin-vm-autotz': 'success'}
+    GTK_SKIPPED = {'check': 'success', 'gtk-shell': 'skipped', 'gtk-shell-shard': 'skipped',
+                   'marlin-vm': 'success', 'marlin-vm-autotz': 'success'}
+
+    def refresh_run(self, jobs, artifacts=(), page_size=100):
+        rows = [{'name': name, 'conclusion': conclusion} for name, conclusion in jobs.items()]
+        artifacts = list(artifacts)
+
+        def api(path):
+            if path == 'actions/workflows/ci.yml':
+                return {'id': 11, 'path': '.github/workflows/ci.yml', 'name': 'ci'}
+            if path == 'actions/runs/10':
+                return {'id': 10, 'run_attempt': 2, 'workflow_id': 11, 'event': 'push', 'head_branch': 'main',
+                        'head_sha': self.HEAD, 'status': 'completed', 'conclusion': 'success',
+                        'repository': {'full_name': refresh.REPOSITORY},
+                        'head_repository': {'full_name': refresh.REPOSITORY}}
+            if path == 'git/ref/heads/main':
+                return {'object': {'sha': self.HEAD}}
+            listing, _, page = path.partition('?per_page=100&page=')
+            if listing == 'actions/runs/10/attempts/2/jobs':
+                start = (int(page) - 1) * page_size
+                return {'total_count': len(rows), 'jobs': rows[start:start + page_size]}
+            if listing == 'actions/runs/10/artifacts':
+                return {'total_count': len(artifacts), 'artifacts': artifacts}
+            raise AssertionError('unexpected API request: ' + path)
+
+        # Any other command (a git commit, a push, gh pr create) is a KeyError.
+        commands = {('git', 'rev-parse', 'HEAD'): self.HEAD,
+                    ('git', 'status', '--porcelain', '--untracked-files=no'): '',
+                    ('git', 'remote', 'get-url', 'origin'): 'https://github.com/tuna-os/tuna-desktop'}
+        log = io.StringIO()
+        with tempfile.TemporaryDirectory() as scratch:
+            output = Path(scratch) / 'refresh'
+            argv = ['refresh', '--run-id', '10', '--attempt', '2', '--source-sha', self.HEAD,
+                    '--output', str(output), '--create-pr']
+            with patch.object(sys, 'argv', argv), patch.object(refresh, 'api', side_effect=api), \
+                    patch.object(refresh, 'command', side_effect=lambda *args, **_: commands[args]), \
+                    patch.object(refresh.subprocess, 'run', side_effect=AssertionError('unexpected download')), \
+                    contextlib.redirect_stdout(log):
+                refresh.main()
+            self.assertFalse(output.exists())
+        return log.getvalue()
+
+    def test_skipped_producer_is_nothing_to_refresh(self):
+        # The VM evidence exists; a partial set must not even be downloaded.
+        vm = [{'id': 1, 'name': 'marlin-vm', 'expired': False, 'workflow_run': {'id': 10},
+               'size_in_bytes': 1, 'digest': 'sha256:' + '1' * 64}]
+        log = self.refresh_run(self.GTK_SKIPPED, vm)
+        self.assertIn('nothing to refresh', log)
+        self.assertIn('gtk-shell, overview-demo', log)
+        self.assertNotIn('marlin-vm', log)
+
+    def test_each_producer_is_recognised_when_skipped(self):
+        without_vm = {name: result for name, result in self.RAN.items() if not name.startswith('marlin-vm')}
+        without_shards = {name: result for name, result in self.RAN.items() if 'shard' not in name}
+        for jobs, artifacts in ((dict(self.RAN, **{'gtk-shell': 'skipped'}), 'gtk-shell'),
+                                (dict(without_shards, **{'gtk-shell-shard': 'skipped'}), 'overview-demo'),
+                                (dict(without_vm, **{'${{ matrix.artifact }}': 'skipped'}), 'marlin-vm, tuna-tour'),
+                                (dict(without_vm, **{'marlin-vm': 'skipped'}), 'marlin-vm, tuna-tour')):
+            with self.subTest(artifacts=artifacts):
+                self.assertIn('that makes ' + artifacts + ';', self.refresh_run(jobs))
+
+    def test_skipped_producer_on_a_later_job_page_is_found(self):
+        self.assertIn('nothing to refresh', self.refresh_run(self.GTK_SKIPPED, page_size=1))
+
+    def test_missing_or_expired_artifact_of_a_job_that_ran_still_fails(self):
+        expired = [{'id': 1, 'name': 'gtk-shell', 'expired': True}]
+        for artifacts in ([], expired):
+            with self.subTest(artifacts=artifacts), \
+                    self.assertRaisesRegex(refresh.ArtifactUnavailable, 'gtk-shell'):
+                self.refresh_run(self.RAN, artifacts)
+
+    def test_a_skipped_unrelated_or_unlisted_job_excuses_nothing(self):
+        unlisted = {name: result for name, result in self.RAN.items() if name != 'gtk-shell'}
+        for jobs in (dict(self.RAN, **{'gtk-shell-smoke': 'skipped'}), unlisted):
+            with self.subTest(jobs=jobs), self.assertRaises(refresh.ArtifactUnavailable):
+                self.refresh_run(jobs)
 
 
 class ProducerAssertions(unittest.TestCase):

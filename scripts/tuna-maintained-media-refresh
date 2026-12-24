@@ -21,6 +21,15 @@ from maintained_media import confined, inventory, inventory_rows, manifest_name,
 REPOSITORY = 'tuna-os/tuna-desktop'
 MAX_ARCHIVE = 512 * 1024 * 1024
 MAX_EXPANDED = 4 * 1024 * 1024 * 1024
+# The ci.yml job that uploads each required artifact, by the names the jobs API
+# can list it under when skipped. A skipped matrix job is one row with its
+# unexpanded name; one that ran has a row per leg, such as `gtk-shell-shard (5)`.
+PRODUCERS = {
+    'gtk-shell': {'gtk-shell'},
+    'marlin-vm': {'marlin-vm', '${{ matrix.artifact }}'},
+    'tuna-tour': {'marlin-vm', '${{ matrix.artifact }}'},
+    'overview-demo': {'gtk-shell-shard'},
+}
 
 
 def require(value, message):
@@ -109,6 +118,29 @@ def latest_is(head):
 def generated_paths(mapping):
     paths = {destination for rows in mapping.values() for _, destination in rows}
     return paths | {manifest_name(kind) for kind in mapping}
+
+
+def skipped_artifacts(run_id, attempt):
+    """Required artifacts whose producer this exact run attempt skipped.
+
+    A producer that ran, or that the listing does not name, is not reported,
+    so its missing artifact stays an error.
+    """
+    jobs, page = [], 1
+    while True:
+        result = api('actions/runs/%d/attempts/%d/jobs?per_page=100&page=%d' % (run_id, attempt, page))
+        jobs.extend(result['jobs'])
+        require(len(jobs) <= 1000, 'job listing bound')
+        if len(jobs) >= result['total_count']:
+            break
+        require(bool(result['jobs']), 'incomplete job listing')
+        page += 1
+    skipped = []
+    for artifact, names in PRODUCERS.items():
+        conclusions = {job.get('conclusion') for job in jobs if job.get('name') in names}
+        if conclusions == {'skipped'}:
+            skipped.append(artifact)
+    return skipped
 
 
 def download_artifacts(run_id, attempt, output, mapping, *, vm_tour_only=False):
@@ -287,6 +319,11 @@ def main():
     run = api('actions/runs/' + str(args.run_id))
     inspect_run(run, workflow['id'], args.run_id, args.attempt, args.source_sha)
     latest_is(args.source_sha)
+    skipped = skipped_artifacts(args.run_id, args.attempt)
+    if skipped:
+        print('::notice::Skipped: nothing to refresh. Source run %d attempt %d skipped the job that makes %s; '
+              'no media was published' % (args.run_id, args.attempt, ', '.join(skipped)))
+        return
     args.output.mkdir(parents=True, mode=0o700)
     mapping = inventory()
     roots, artifact_receipts = download_artifacts(args.run_id, args.attempt, args.output, mapping)
