@@ -2426,6 +2426,78 @@ for _ in 1 2 3 4 5; do xdotool key super+Right; sleep 0.2; done
 full_column_from_end ||
     fail G-SCROLL-PANEL-WHEEL "focus did not return to column $full_column"
 pass G-SCROLL-PANEL-WHEEL "a wheel over the top bar focuses a column to the right (down, $swipe_first to $panel_wheel_right) and one to the left (up), and the view follows"
+# PaperWM's minimap (#2010): while Super is held in a strip navigation a pill
+# under the top bar shows the strip's columns. A failure lets Super go first.
+minimap_fail() {
+    snapshot_state "$CSTATE" "$ARTIFACTS/scroll-minimap-fail.json" || true
+    scrot -o "$ARTIFACTS/24l-scroll-minimap-fail.png" >/dev/null || true
+    xdotool keyup super || true
+    fail G-SCROLL-MINIMAP "$1"
+}
+# From the first column, one step right with Super still down.
+minimap_open() {
+    for _ in 1 2 3 4 5; do xdotool key super+Left; sleep 0.2; done
+    cstate ".focused == $swipe_first and .strip_offset == 0 and .strip_minimap == null and (.layers | any(.namespace == \"tuna-strip-minimap\") | not)" "strip at its start without a minimap" ||
+        minimap_fail "the strip is not at its start, or a minimap shows, before Super is held"
+    xdotool keydown super key Right
+    cstate ".strip_minimap != null and .strip_minimap.view.focused == 1 and (.strip_minimap.columns | length) == .strip_minimap.view.columns and .focused == $swipe_first" "minimap with the second column selected" ||
+        minimap_fail "the compositor reports no minimap with the second column selected while Super is held: $(jq -c '[.focused, .strip_minimap]' "$CSTATE")"
+}
+minimap_gone='.strip_minimap == null and (.overview_open | not) and (.layers | any(.namespace == "tuna-strip-minimap") | not)'
+# Whether screenshot $1 shows the pill of snapshot $2: its background in the
+# padding, and the selected column brighter than it and unlike the first one.
+minimap_drawn() {
+    read -r minimap_pad_x minimap_first_x minimap_selected_x minimap_y <<EOF
+$(jq -r '.strip_minimap as $map | (.layers[] | select(.namespace == "tuna-strip-minimap") | .rect) as $rect |
+    def middle: $rect[0] + 13 + (.start + .end) / 2 * ($rect[2] - 26) / 1000 | floor;
+    "\($rect[0] + 7) \($map.columns[0] | middle) \($map.columns[1] | middle) \($rect[1] + $rect[3] / 2 | floor)"' "$2")
+EOF
+    # The columns are read near their top, over the icons in their middle.
+    minimap_top="$(jq '[.layers[] | select(.namespace == "tuna-strip-minimap")][0].rect[1] + 13 + 6 + 3' "$2")"
+    minimap_pad="$(px "$1" "$minimap_pad_x" "$minimap_y")"
+    minimap_first="$(px "$1" "$minimap_first_x" "$minimap_top")"
+    minimap_selected="$(px "$1" "$minimap_selected_x" "$minimap_top")"
+    echo "$minimap_pad $minimap_first $minimap_selected" | awk '
+        function abs(v) { return v < 0 ? -v : v }
+        function apart(a, b) { return abs($a - $b) + abs($(a + 1) - $(b + 1)) + abs($(a + 2) - $(b + 2)) }
+        { exit !(NF == 9 && abs($1 - 46) <= 6 && abs($2 - 46) <= 6 && abs($3 - 51) <= 6 &&
+                 apart(1, 4) >= 40 && apart(4, 7) >= 60) }'
+}
+minimap_open
+a11y_until "$ARTIFACTS/a11y-scroll-minimap.json" \
+    'any(.[]; .showing and (.name | startswith("Strip minimap: Column 2 of ")) and .bounds[2] > 0 and .bounds[3] > 0)' ||
+    minimap_fail "the accessibility tree has no strip minimap on the second column"
+cstate '.layers | any(.namespace == "tuna-strip-minimap" and .rect[2] > 26 and .rect[3] > 26)' "minimap layer" ||
+    minimap_fail "the minimap has no layer on screen"
+minimap_seen=
+for _ in 1 2 3 4 5 6 7 8 9 10; do
+    snapshot_state "$CSTATE" "$ARTIFACTS/scroll-minimap.json"
+    scrot -o "$ARTIFACTS/24l-scroll-minimap.png" >/dev/null
+    if minimap_drawn "$ARTIFACTS/24l-scroll-minimap.png" "$ARTIFACTS/scroll-minimap.json"; then
+        minimap_seen=1
+        break
+    fi
+    sleep 0.3
+done
+[ -n "$minimap_seen" ] ||
+    minimap_fail "the minimap is not drawn (padding $minimap_pad, first column $minimap_first, selected column $minimap_selected)"
+minimap_windows="$(jq -c '.strip_minimap.columns[1].windows' "$ARTIFACTS/scroll-minimap.json")"
+xdotool keyup super
+cstate "$minimap_gone and (.focused as \$focused | $minimap_windows | index(\$focused) != null)" "minimap gone and the selected column focused" ||
+    minimap_fail "Super's release did not hide the minimap and focus the selected column ($minimap_windows)"
+minimap_open
+cstate '.layers | any(.namespace == "tuna-strip-minimap")' "minimap layer before Escape" ||
+    minimap_fail "the minimap has no layer on screen the second time"
+xdotool key Escape
+cstate "$minimap_gone and .focused == $swipe_first and .strip_offset == 0" "minimap gone after Escape" ||
+    minimap_fail "Escape did not hide the minimap and keep the first column"
+xdotool keyup super
+cstate "$minimap_gone and .focused == $swipe_first" "first column focused after Escape" ||
+    minimap_fail "focus is not on the first column after Escape and Super's release"
+for _ in 1 2 3 4 5; do xdotool key super+Right; sleep 0.2; done
+full_column_from_end ||
+    minimap_fail "focus did not return to column $full_column"
+pass G-SCROLL-MINIMAP "while Super is held after a step along the strip, a minimap under the top bar shows the columns with the selected one highlighted; Super's release hides it and focuses that column, Escape hides it and keeps the first"
 strip_swipe begin 0 0 41000
 strip_swipe update 0 -240 41010
 strip_swipe end 0 0 41600

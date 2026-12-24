@@ -5182,6 +5182,86 @@ fn navigating() -> ThreeFixture {
     f
 }
 
+/// The minimap (#2010): there from the first step with Super held, and
+/// following every further one; gone on commit, cancel, lock and overview.
+#[test]
+fn strip_minimap_shows_only_during_a_strip_navigation() {
+    let mut f = navigating();
+    let (a, b, c) = (f.id_a, f.id_b, f.id_c);
+    let shown = |f: &ThreeFixture| f.manager.strip_minimap(&f.comp.state);
+    // Super alone shows nothing.
+    assert_eq!(shown(&f), None);
+    for (selected, view) in [(1, (0, 669)), (2, (331, 1000))] {
+        tap3(&mut f, ARROW_RIGHT_KEYCODE);
+        let map = shown(&f).unwrap();
+        assert!(map.is_valid(), "{map:?}");
+        assert_eq!(Some(map.view), f.manager.strip_view_position(&f.comp.state));
+        assert_eq!(map.view.focused, Some(selected));
+        assert_eq!((map.view.start, map.view.end), view);
+        let columns: Vec<_> = map
+            .columns
+            .iter()
+            .map(|column| (column.start, column.end, column.windows.clone()))
+            .collect();
+        assert_eq!(
+            columns,
+            [(8, 331, vec![a]), (339, 661, vec![b]), (669, 992, vec![c])]
+        );
+    }
+    // Back on the first column it stays, until Super's release.
+    tap3(&mut f, ARROW_LEFT_KEYCODE);
+    tap3(&mut f, ARROW_LEFT_KEYCODE);
+    assert_eq!(shown(&f).unwrap().view.focused, Some(0));
+    release(&mut f.manager, &mut f.comp, SUPER_LEFT_KEYCODE);
+    assert_eq!(shown(&f), None);
+
+    let mut f = navigating();
+    tap3(&mut f, ARROW_RIGHT_KEYCODE);
+    assert!(shown(&f).is_some());
+    tap3(&mut f, ESCAPE_KEYCODE);
+    assert_eq!(shown(&f), None);
+
+    for hide in [
+        WindowManager::set_session_locked as fn(&mut WindowManager),
+        |manager| manager.set_overview_open(true),
+    ] {
+        let mut f = navigating();
+        tap3(&mut f, ARROW_RIGHT_KEYCODE);
+        assert!(shown(&f).is_some());
+        hide(&mut f.manager);
+        assert_eq!(shown(&f), None);
+    }
+
+    // The panel wheel commits at once.
+    let mut f = navigating();
+    assert!(f.manager.focus_strip_column(&mut f.comp.state, 1));
+    assert_eq!(shown(&f), None);
+}
+
+/// Columns shared by several windows list them, and a lone column has no
+/// minimap.
+#[test]
+fn strip_minimap_lists_a_shared_columns_windows_from_two_columns_on() {
+    let mut f = three_windows();
+    f.manager.set_motion_allowed(false);
+    assert!(f.manager.set_scroll(&mut f.comp.state, true));
+    f.manager.focus(&mut f.comp.state, Some(f.id_a));
+    chord3(&mut f, &[SUPER_LEFT_KEYCODE, I_KEYCODE]);
+    let navigate = |f: &mut ThreeFixture| {
+        press(&mut f.manager, &mut f.comp, SUPER_LEFT_KEYCODE);
+        tap3(f, ARROW_DOWN_KEYCODE);
+        assert_eq!(f.manager.strip_selected(), Some(f.id_b));
+        let map = f.manager.strip_minimap(&f.comp.state);
+        tap3(f, ESCAPE_KEYCODE);
+        release(&mut f.manager, &mut f.comp, SUPER_LEFT_KEYCODE);
+        map.map(|map| map.columns.into_iter().map(|c| c.windows).collect())
+    };
+    let shared = vec![f.id_a, f.id_b];
+    assert_eq!(navigate(&mut f), Some(vec![shared, vec![f.id_c]]));
+    assert!(f.manager.move_to_workspace(&mut f.comp.state, f.id_c, 1));
+    assert_eq!(navigate(&mut f), None);
+}
+
 /// Super+Ctrl+wheel moves the selected column, sideways or to another
 /// workspace, not the one the navigation began on.
 #[test]

@@ -133,6 +133,22 @@ struct NextWake {
     flips: bool,
 }
 
+impl NextWake {
+    /// Also wake `after` from now, if that is earlier: at that very time,
+    /// not on the display rate's grid, as a commit timer under variable
+    /// refresh rate asks (#2659).
+    fn no_later_than(self, after: Option<Duration>) -> Self {
+        match after {
+            Some(after) if after <= self.after => Self {
+                after,
+                idle: false,
+                ..self
+            },
+            _ => self,
+        }
+    }
+}
+
 /// The DRM device's events (#503), on a loop of their own that the main
 /// loop holds as one descriptor. A full dispatch serves them as before.
 /// A wait that finds only them ready serves them alone, as Mutter's frame
@@ -4198,6 +4214,8 @@ impl Runtime {
         // One clock/sample also makes the diagnostic tuple internally coherent.
         let wellbeing_now = self.animation_clock.now();
         let wellbeing_sample = self.wellbeing_effects.sample(wellbeing_now);
+        // The minimap shown while Super is held (#2010).
+        doc["strip_minimap"] = serde_json::json!(self.manager.strip_minimap(&self.state));
         doc["wellbeing_effects"] = serde_json::json!({
             "desaturation": wellbeing_sample.desaturation,
             "brightness": wellbeing_sample.brightness,
@@ -4506,6 +4524,9 @@ impl Runtime {
             }
             if let Some(outputs) = drm.direct_scanout(self.state.offers_dmabuf_feedback()) {
                 doc["direct_scanout"] = serde_json::json!(outputs);
+            }
+            if let Some(outputs) = drm.vrr() {
+                doc["vrr"] = serde_json::json!(outputs);
             }
         }
         let doc = crate::grid_trace::operation(&self.state, "state_serialize", || doc.to_string());
@@ -7354,6 +7375,13 @@ impl Runtime {
         self.control.set_resize_popup(popup);
     }
 
+    /// The strip in small while Super is held in a strip navigation
+    /// (`StripMinimap`); `None` when locked or in the overview.
+    fn publish_strip_minimap(&mut self) {
+        self.control
+            .set_strip_minimap(self.manager.strip_minimap(&self.state));
+    }
+
     /// Which windows reach each GTK dash surface (`DockOverlap`), for
     /// Dash to Dock's intellihide; and when what layer surfaces reserve
     /// on the primary output changed (a fixed dock), maximized and tiled
@@ -7526,7 +7554,7 @@ impl Runtime {
     /// their event sources; this covers what only time moves, and
     /// coalesced motion falling due.
     fn next_wake(&self) -> NextWake {
-        let wake = self.producer_wake();
+        let wake = self.producer_wake().no_later_than(self.commit_timer_wake());
         match self.motion_wake() {
             Some(due) => NextWake {
                 after: wake.after.min(due),
@@ -7880,6 +7908,7 @@ impl Runtime {
             .display
             .dispatch_clients(&mut self.state)
             .map_err(|e| RuntimeError::Dispatch(e.to_string()))?;
+        let timers_released = self.release_due_timers();
         self.state.send_color_information();
         // Smithay has stored this dispatch's selections: copy a new one,
         // Clipboard history (#1556): nothing is recorded while locked.
@@ -8010,7 +8039,7 @@ impl Runtime {
         let outcome = self.control.poll(self.manager.model_mut());
         crate::grid_trace::stage(&self.state, "control_poll");
         // What reached a socket after an idle wait ended (`idle_tick`).
-        let arrived = requests > 0 || outcome.received;
+        let arrived = requests > 0 || outcome.received || timers_released;
         for workspace in outcome.departed_workspaces.iter().copied() {
             self.manager.keep_departed_workspace_alive(workspace);
         }
@@ -8670,6 +8699,7 @@ impl Runtime {
         self.publish_overview_previews();
         crate::grid_trace::stage(&self.state, "publish_overview_previews");
         self.publish_strip_view();
+        self.publish_strip_minimap();
         self.publish_panel_proximity();
         crate::grid_trace::stage(&self.state, "publish_panel_proximity");
         self.publish_resize_popup();
@@ -8797,7 +8827,7 @@ impl Runtime {
         if let Some(mut queued) = flip.flip {
             queued.feedback.presented::<_, Monotonic>(
                 time,
-                smithay::wayland::presentation::Refresh::fixed(flip.refresh),
+                crate::frame_timing::flip_refresh(flip.refresh, flip.varies),
                 flip.sequence,
                 flags,
             );
@@ -8805,8 +8835,18 @@ impl Runtime {
         }
         if flip.primary {
             self.performance_trace.presented(flip.time, flip.sequence);
+        }
+        if flip.primary || flip.varies {
             let roots = crate::frame_timing::frame_roots(&self.state, &self.manager);
-            self.state.refresh_cycle(&roots, time, flip.refresh);
+            let varying = self.varying();
+            self.state.output_refreshed(
+                &roots,
+                &varying,
+                flip.primary,
+                &flip.shows,
+                time,
+                flip.refresh,
+            );
         }
         if let Some(callbacks) = callbacks {
             callbacks.send(&self.state, time);
@@ -10231,6 +10271,7 @@ impl Runtime {
                     return Ok(());
                 }
                 let pointer = drm.pointer();
+                let varying = drm.varying();
                 let crate::drm::DrmBackend {
                     renderer,
                     outputs,
@@ -10285,6 +10326,7 @@ impl Runtime {
                     roots: &timing_roots,
                     drawn: &drawn_anywhere,
                     throttled: &throttled,
+                    varying: &varying,
                 };
                 let mut queued = false;
                 let mut timing_skipped = false;
@@ -10626,6 +10668,18 @@ impl Runtime {
                             tearing: false,
                         }
                     };
+                    // Before the frame is tested or queued: its commit
+                    // carries the change (#2659).
+                    if out.vrr.is_some() {
+                        let window = crate::drm::vrr::sole_window(
+                            &elements.elements,
+                            &elements.owners,
+                            view.scale,
+                            Rectangle::from_size(logical),
+                        )
+                        .filter(|id| self.manager.is_fullscreen(*id));
+                        out.vrr_frame(zoom_plan.is_some(), &signature, SCENE_PASS, window);
+                    }
                     // One opaque client buffer is all there is to show (#1045):
                     // the plane reads it itself.
                     let client_frame = out.client_frame(
@@ -10668,6 +10722,7 @@ impl Runtime {
                                 if let Some(direct) = &mut out.direct_scanout {
                                     direct.commit_failed(format, &e);
                                 }
+                                out.vrr_commit_failed(&e.to_string());
                                 out.last_frame = None;
                                 out.damage_tracker = None;
                                 owed = true;
@@ -10689,6 +10744,7 @@ impl Runtime {
                             direct.queued(true);
                             direct.flipped(wanted, used);
                         }
+                        out.vrr_queued(&mine);
                         out.trace_wake_submission();
                         out.pending = true;
                         out.scanout_lock.queued(locked);
@@ -10906,6 +10962,7 @@ impl Runtime {
                         queued_flip,
                     ) {
                         eprintln!("tuna-compositor: drm: queue_buffer {}: {e}", out.name);
+                        out.vrr_commit_failed(&e.to_string());
                         // Never reuse history after an unsubmitted partial update.
                         out.last_frame = None;
                         out.damage_tracker = None;
@@ -10925,6 +10982,7 @@ impl Runtime {
                     if let Some(direct) = &mut out.direct_scanout {
                         direct.queued(false);
                     }
+                    out.vrr_queued(&mine);
                     out.mode_committed();
                     out.trace_wake_submission();
                     out.pending = true;
@@ -11018,6 +11076,38 @@ impl Runtime {
             })
     }
 
+    /// The outputs with variable refresh rate (#2659).
+    fn varying(&self) -> crate::frame_timing::Varying {
+        #[cfg(feature = "drm")]
+        if let Backend::Drm(drm) = &self.backend {
+            return drm.varying();
+        }
+        crate::frame_timing::Varying::default()
+    }
+
+    /// Apply the timed updates that waited for their deadline and reached
+    /// it (#2659). True if any did: there may be something to draw.
+    fn release_due_timers(&mut self) -> bool {
+        let varying = self.varying();
+        if !varying.primary && varying.shown.is_empty() {
+            return false;
+        }
+        let roots = crate::frame_timing::frame_roots(&self.state, &self.manager);
+        let now = self.state.presentation_now();
+        self.state.release_due_timers(&roots, &varying, now)
+    }
+
+    /// How long until [`Self::release_due_timers`] has an update to apply.
+    fn commit_timer_wake(&self) -> Option<Duration> {
+        let varying = self.varying();
+        if !varying.primary && varying.shown.is_empty() {
+            return None;
+        }
+        let roots = crate::frame_timing::frame_roots(&self.state, &self.manager);
+        let due = crate::frame_timing::next_commit_timer(&roots, &varying)?;
+        Some(due.saturating_sub(Duration::from(self.state.presentation_now())))
+    }
+
     /// Dispatch what a skipped timing-only frame owed (#1180): frame
     /// callbacks and the refresh cycle, at most once per refresh, as
     /// [`power_save_flip`] does for a dummy flip. No scanout, no
@@ -11034,7 +11124,8 @@ impl Runtime {
         {
             return;
         }
-        if power_save_flip(&mut self.state, &self.manager, throttled) {
+        let varying = self.varying();
+        if flipless_cycle(&mut self.state, &self.manager, throttled, &varying) {
             self.timing_beat = Some(now);
             self.timing_waiting = false;
         }
@@ -11114,13 +11205,27 @@ fn power_save_flip(
     manager: &WindowManager,
     throttled: &[smithay::reexports::wayland_server::protocol::wl_surface::WlSurface],
 ) -> bool {
+    // No output refreshes at all, at a fixed rate or not.
+    flipless_cycle(state, manager, throttled, &Default::default())
+}
+
+/// A refresh cycle without a scanout: the frame callbacks, fifo barriers
+/// and due commit timers, but for those that wait for their deadline on an
+/// output of `varying`. False without an output.
+fn flipless_cycle(
+    state: &mut State,
+    manager: &WindowManager,
+    throttled: &[smithay::reexports::wayland_server::protocol::wl_surface::WlSurface],
+    varying: &crate::frame_timing::Varying,
+) -> bool {
     let Some(output) = state.primary_output() else {
         return false;
     };
     send_frame_callbacks(state, manager, throttled);
     let roots = crate::frame_timing::frame_roots(state, manager);
     let time = state.presentation_now();
-    state.refresh_cycle(&roots, time, crate::frame_timing::refresh_of(&output));
+    let refresh = crate::frame_timing::refresh_of(&output);
+    state.output_refreshed(&roots, varying, true, &[], time, refresh);
     true
 }
 
@@ -14867,6 +14972,34 @@ mod tests {
         let every = per_output_slide_distances(&widths, Some("A"), false);
         assert_eq!(every.get("A").and_then(|v| v.as_i64()), Some(1380));
         assert_eq!(every.get("B").and_then(|v| v.as_i64()), Some(900));
+    }
+}
+
+#[cfg(test)]
+mod commit_timer_wake_tests {
+    use super::{NextWake, FRAME_BUDGET};
+    use std::time::Duration;
+
+    /// #2659: the loop wakes for a commit timer at its deadline, also when
+    /// that is less than a frame away.
+    #[test]
+    fn a_commit_timer_wakes_the_loop_at_its_deadline() {
+        let far = Duration::from_secs(60);
+        let wake = NextWake {
+            after: far,
+            idle: true,
+            flips: true,
+        };
+        for after in [Duration::ZERO, FRAME_BUDGET / 5, FRAME_BUDGET * 5 / 2] {
+            let next = wake.no_later_than(Some(after));
+            assert_eq!(next.after, after);
+            assert!(!next.idle, "the tick that follows draws");
+            assert!(next.flips, "a flip before then is served alone");
+        }
+        for after in [None, Some(far * 2)] {
+            let next = wake.no_later_than(after);
+            assert_eq!((next.after, next.idle), (far, true));
+        }
     }
 }
 
