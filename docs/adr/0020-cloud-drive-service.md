@@ -594,8 +594,8 @@ watch because a watch cannot see remote changes, so a timer is needed anyway.
   - A file that an app saves in parts may be uploaded half-written, and again by
     a later sync.
 
-**Shell integration (#1978).** The Quick Settings tile uses this. Recent, in
-item 4, is a later slice:
+**Shell integration (#1978).** The Quick Settings tile uses this. Item 4 has
+search and, for the service only, Recent:
 
 1. Done: a "Cloud Drives" tile in Quick Settings, with Pause/Resume and Open
    folder (`crates/shell-gtk/src/cloud_drives.rs`). It is hidden while no service
@@ -619,7 +619,7 @@ item 4, is a later slice:
    only "Paused". Limit: the tile is proved in the nested shell only against a
    stub service.
 4. Search: done in the service for Nextcloud, and the provider is installed (its
-   `.ini` and `org.tuna.CloudDrive.desktop`). **Next is Recent.**
+   `.ini` and `org.tuna.CloudDrive.desktop`). Recent is below.
    - GNOME Shell, and so this shell, ignores a provider whose app entry should not
      show (`NoDisplay`). So "Cloud Drives" is a visible app, in the Tuna session
      only, and opens the Online Accounts settings. There is no D-Bus activation
@@ -650,6 +650,33 @@ item 4, is a later slice:
    - Limits: results appear only when a person has started the service by hand
      (`systemctl --user start tuna-clouddrive.service`). Not tested against a real
      Nextcloud or portal.
+
+**Recent (#2940).** What Recent lists depends on what each service knows:
+
+| Service | Recent lists | State |
+| --- | --- | --- |
+| Nextcloud | The files modified last. It has no equivalent of a "viewed by me" time. | `ListRecent` |
+| Google Drive | The files the person viewed last (`viewedByMeTime`). | Deferred until there is an engine |
+| OneDrive | Undecided. Graph's own list, `/me/drive/recent`, is [deprecated](https://learn.microsoft.com/en-us/graph/api/drive-recent) and stops returning data after November 2026. | Decide with its engine |
+
+A cloud-only entry opens at its web address (`GetWebUrl`, through the desktop
+portal) until placeholders are on disk, and as the local file after that. A file
+that is on this device opens as that file.
+
+- `ListRecent` returns `(path, modified in Unix seconds)` for the open drives,
+  the newest first, at most 20 for each drive. It downloads and changes nothing.
+  `Engine::recent` is read-only; the WebDAV engine sends Nextcloud's `SEARCH`
+  below the drive's own root, ordered by `getlastmodified`. Results outside the
+  drive or without a valid time are dropped. Other WebDAV servers are not asked.
+- It honors `org.gnome.desktop.privacy remember-recent-files`, read with
+  `gsettings` at each call. Unless that says `true`, the list is empty and no
+  request is sent; so too if it cannot be read.
+- As for search, only open drives are asked, so none for an account whose Files
+  switch is off, the drives have 3 seconds together, and each has at most 3
+  requests running. A pause does not stop it.
+- Limits: nothing calls `ListRecent` yet. Showing the entries in the file chooser
+  needs placeholders on disk and the document portal. Not tested against a real
+  Nextcloud.
 
 **So far.** `crates/clouddrive` has the contract, the `Engine`
 trait, the sync core with its store and its scan for new local files, the timer

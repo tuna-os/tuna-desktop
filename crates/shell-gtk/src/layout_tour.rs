@@ -19,6 +19,7 @@ use gio::prelude::*;
 use tuna_shell_control::{features, Feature, FeatureBody};
 
 use crate::layout_mode::{self, Layout};
+use crate::shell_dbus::parse_accelerator;
 use crate::shortcuts_overlay::{key_caps, Category, Entry};
 
 /// The value of an offer key before the tour was offered.
@@ -880,14 +881,28 @@ impl Guide {
     }
 }
 
-/// The first chord bound to the overlay's row `title`, as its key caps. The
-/// user names custom shortcuts, so one of those is never the row.
+/// The first chord bound to the overlay's row `title` that works in scroll
+/// mode, as its key caps; a keypad key only when there is no other. Scroll
+/// mode's own chords win over GNOME's, so one they take is left out of a
+/// GNOME row. The user names custom shortcuts, so one of those is never the
+/// row.
 fn chord(entries: &[Entry], title: &str) -> Option<String> {
-    entries
+    let row = entries
         .iter()
-        .find(|entry| entry.category != Category::Custom && entry.title == title)?
+        .find(|entry| entry.category != Category::Custom && entry.title == title)?;
+    let taken: Vec<_> = entries
+        .iter()
+        .filter(|entry| entry.scroll_mode && !row.scroll_mode)
+        .flat_map(|entry| &entry.accels)
+        .filter_map(|accel| parse_accelerator(accel))
+        .collect();
+    let mut free: Vec<&String> = row
         .accels
         .iter()
+        .filter(|accel| parse_accelerator(accel).is_none_or(|chord| !taken.contains(&chord)))
+        .collect();
+    free.sort_by_key(|accel| accel.contains(">KP_"));
+    free.into_iter()
         .find_map(|accel| key_caps(accel))
         .map(|caps| caps.join("+"))
 }
@@ -1643,6 +1658,29 @@ mod tests {
             "Take a window out of the column: Super+O"
         );
         assert_eq!(prompt(Event::OverviewOpened), "Open the overview: Super");
+    }
+
+    #[test]
+    fn a_prompt_leaves_out_a_chord_scroll_mode_takes() {
+        let all = entries(&defaults());
+        // Scroll mode moves the whole workspace with GNOME's first chord.
+        assert_eq!(
+            keys(tour_at(Event::WindowMovedToWorkspace).prompt(&all, swipes())),
+            "Move the window to another workspace: Super+Alt+Shift+← or Super+Alt+Shift+→"
+        );
+        // Rebound out of the way, it is the window's again.
+        let sources = Sources {
+            strip: strip_keys(|settings| {
+                for key in ["move-workspace-up", "move-workspace-down"] {
+                    settings.set_strv(key, Vec::<&str>::new()).unwrap();
+                }
+            }),
+            ..defaults()
+        };
+        assert_eq!(
+            keys(tour_at(Event::WindowMovedToWorkspace).prompt(&entries(&sources), swipes())),
+            "Move the window to another workspace: Super+Shift+Page Up or Super+Shift+Page Down"
+        );
     }
 
     #[test]

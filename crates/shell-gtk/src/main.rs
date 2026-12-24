@@ -214,6 +214,7 @@ mod screenshot_request;
 mod screenshot_screens;
 mod screenshot_selection;
 mod screenshot_ui;
+mod search_fade;
 mod search_nav;
 mod services;
 mod settings_probe;

@@ -462,7 +462,10 @@ fn search(body: &[u8], state: &State) -> Vec<u8> {
                 .collect()
         })
         .collect();
-    let (Some(below), false) = (below, patterns.is_empty()) else {
+    let recent = document
+        .descendants()
+        .any(|node| node.has_tag_name(("DAV:", "descending")));
+    let (Some(below), false) = (below, patterns.is_empty() && !recent) else {
         return status("400 Bad Request");
     };
     let limit = text("nresults").map_or(usize::MAX, |limit| limit.parse().unwrap());
@@ -472,9 +475,19 @@ fn search(body: &[u8], state: &State) -> Vec<u8> {
         let name: Vec<char> = name.chars().collect();
         inside && patterns.iter().all(|pattern| like(pattern, &name))
     };
-    let found = state.files.keys().filter(matches).take(limit);
+    let mut found: Vec<&String> = state.files.keys().filter(matches).collect();
+    if recent {
+        // The newest first. All times here are within one minute.
+        found.sort_by_key(|path| std::cmp::Reverse(state.modified(path)));
+    }
     let entries: String = found
-        .map(|path| entry(&href(COLLECTION, path), "<d:resourcetype/>"))
+        .into_iter()
+        .take(limit)
+        .map(|path| {
+            let time = [("d:getlastmodified", &*state.modified(path).unwrap())];
+            let properties = format!("<d:resourcetype/>{}", asked_for(&document, &time));
+            entry(&href(COLLECTION, path), &properties)
+        })
         .collect();
     multistatus(&entries)
 }
@@ -489,6 +502,19 @@ fn like(pattern: &[char], name: &[char]) -> bool {
             name.first() == Some(wanted) && like(rest, &name[1..])
         }
     }
+}
+
+/// As [`asked`], for the properties that a search selects.
+fn asked_for(document: &roxmltree::Document, properties: &[(&str, &str)]) -> String {
+    let selects = |name: &str| {
+        let name = name.trim_start_matches("d:");
+        let mut nodes = document.descendants();
+        nodes.any(|node| node.has_tag_name(("DAV:", name)))
+    };
+    let asked = properties.iter().filter(|(name, _)| selects(name));
+    asked
+        .map(|(name, value)| format!("<{name}>{value}</{name}>"))
+        .collect()
 }
 
 /// `properties` as XML, but only those the request asks for.

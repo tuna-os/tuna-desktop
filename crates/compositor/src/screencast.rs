@@ -8,10 +8,11 @@
 //! Window/area streams remain SDR, as in Mutter 51. dmabuf zero-copy and
 //! damage tracking are not implemented here.
 //!
-//! Monitor and area streams recorded with `cursor-mode` metadata carry
+//! Streams recorded with `cursor-mode` metadata carry
 //! `SPA_META_Cursor` as mutter 51.0's meta-stream-source.c writes it: id
 //! 1 with the pointer's position in frame pixels, or id 0 while there
-//! is no pointer information (outside the source, for one), and an RGBA
+//! is no pointer information (outside the source or, for a window
+//! stream, not over the window, for one), and an RGBA
 //! bitmap only when the image or its hotspot changes. A pointer a client
 //! hid is id 1 with a transparent bitmap, as mutter's blank cursor is. Every frame is a full one at [`FRAME_INTERVAL`], so a moved
 //! pointer needs no cursor-only buffer of mutter's kind.
@@ -244,6 +245,51 @@ pub fn frame_position(
     inside.then(|| (fx.round() as i32, fy.round() as i32))
 }
 
+/// What the compositor's hit test found at the pointer.
+#[derive(Debug, Default, Clone, Copy)]
+pub struct PointerHit {
+    /// A popup is on top: the window it belongs to, `None` for another
+    /// surface's (a panel menu).
+    pub popup: Option<Option<u64>>,
+    /// Something that is no window is on top: shell chrome, a layer or
+    /// unmanaged X11 surface, the overview, an edge preview, a tab or a
+    /// close dialog.
+    pub covered: bool,
+    /// The window under the pointer.
+    pub window: Option<u64>,
+}
+
+impl PointerHit {
+    /// Whether the pointer is in a stream of window `id`, as Mutter's
+    /// `meta_window_has_pointer` asks of its hit-tested actor. A window's
+    /// popups are in its frames, so they count as the window. A window
+    /// left out of captures has no pointer either.
+    pub fn in_window_stream(&self, id: u64, excluded: &std::collections::HashSet<u64>) -> bool {
+        let on_top = match self.popup {
+            Some(owner) => owner,
+            None if self.covered => None,
+            None => self.window,
+        };
+        on_top == Some(id) && !excluded.contains(&id)
+    }
+}
+
+/// Where global logical `pointer` is in a frame of `size` physical pixels
+/// showing a window at `scale`, whose surface is on screen as `placement`
+/// says and whose window geometry starts at `shadow` in it. `None`
+/// outside the frame.
+pub fn window_frame_position(
+    pointer: (f64, f64),
+    placement: crate::popup::SurfacePlacement,
+    shadow: (i32, i32),
+    scale: f64,
+    size: (i32, i32),
+) -> Option<(i32, i32)> {
+    let local = placement.to_local(pointer.into());
+    let local = (local.x - f64::from(shadow.0), local.y - f64::from(shadow.1));
+    frame_position(local, (0, 0), scale, (0, 0, size.0, size.1))
+}
+
 /// The hotspot and image a stream's consumer was last sent.
 #[derive(Default)]
 pub struct CursorSent(Option<((i32, i32), CursorImage)>);
@@ -376,9 +422,7 @@ impl PipeWire {
             hdr_available,
             cursor_mode,
         } = offer;
-        // Window streams carry no pointer metadata.
-        let cursor_metadata =
-            cursor_mode == CursorMode::Metadata && !matches!(target, CastTarget::Window(_));
+        let cursor_metadata = cursor_mode == CursorMode::Metadata;
         let session_signal = signal.clone();
         let stream = StreamRc::new(
             self.core.clone(),
@@ -596,7 +640,7 @@ pub struct Cast {
     inner: Rc<RefCell<Inner>>,
     last_frame: Option<Instant>,
     sequence: u64,
-    /// Monitor and area streams' `cursor-mode`.
+    /// The stream's `cursor-mode`.
     pub cursor_mode: CursorMode,
     cursor_sent: CursorSent,
 }
@@ -1150,6 +1194,75 @@ mod tests {
 
     fn word(meta: &[u8], at: usize) -> i32 {
         i32::from_ne_bytes(meta[at..at + 4].try_into().unwrap())
+    }
+
+    #[test]
+    fn window_cursor_position_skips_the_shadow_and_follows_the_scale() {
+        use crate::popup::SurfacePlacement;
+        // The window geometry is at (100, 50), 26x23 into its surface.
+        let placement = SurfacePlacement::at((74.0, 27.0).into());
+        let at =
+            |pointer, scale, size| window_frame_position(pointer, placement, (26, 23), scale, size);
+        assert_eq!(at((100.0, 50.0), 1.0, (400, 300)), Some((0, 0)));
+        assert_eq!(at((110.0, 70.0), 1.0, (400, 300)), Some((10, 20)));
+        assert_eq!(at((110.0, 70.0), 1.5, (600, 450)), Some((15, 30)));
+        assert_eq!(at((99.0, 70.0), 1.0, (400, 300)), None);
+        assert_eq!(at((500.0, 70.0), 1.0, (400, 300)), None);
+    }
+
+    #[test]
+    fn window_cursor_position_stays_inside_a_resized_stream() {
+        use crate::popup::SurfacePlacement;
+        // Frames are cropped or padded to the negotiated size, not scaled.
+        let placement = SurfacePlacement::at((0.0, 0.0).into());
+        let at = |size| window_frame_position((300.0, 200.0), placement, (0, 0), 1.0, size);
+        assert_eq!(at((400, 300)), Some((300, 200)));
+        assert_eq!(at((200, 300)), None);
+        assert_eq!(at((400, 150)), None);
+    }
+
+    #[test]
+    fn window_cursor_position_undoes_a_miniature() {
+        use crate::popup::SurfacePlacement;
+        let placement = SurfacePlacement {
+            origin: (100.0, 100.0).into(),
+            scale: (0.5, 0.5),
+        };
+        assert_eq!(
+            window_frame_position((150.0, 125.0), placement, (10, 10), 1.0, (400, 300)),
+            Some((90, 40))
+        );
+    }
+
+    #[test]
+    fn the_pointer_is_in_a_window_stream_only_on_that_window() {
+        let none = std::collections::HashSet::new();
+        let over = |window| PointerHit {
+            window,
+            ..PointerHit::default()
+        };
+        assert!(over(Some(7)).in_window_stream(7, &none), "inside");
+        assert!(!over(None).in_window_stream(7, &none), "outside");
+        assert!(!over(Some(8)).in_window_stream(7, &none), "occluded");
+        let covered = PointerHit {
+            covered: true,
+            ..over(Some(7))
+        };
+        assert!(!covered.in_window_stream(7, &none), "under chrome");
+        let own = PointerHit {
+            popup: Some(Some(7)),
+            ..over(None)
+        };
+        assert!(own.in_window_stream(7, &none), "its own popup");
+        for owner in [Some(8), None] {
+            let other = PointerHit {
+                popup: Some(owner),
+                ..over(Some(7))
+            };
+            assert!(!other.in_window_stream(7, &none), "under a popup");
+        }
+        let excluded = std::collections::HashSet::from([7]);
+        assert!(!over(Some(7)).in_window_stream(7, &excluded), "excluded");
     }
 
     #[test]
