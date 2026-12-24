@@ -90,7 +90,7 @@ rebound in `org.tuna.shell.strip.keybindings`, see
 | Super+Shift+F | Fullscreen |
 | Super+Return | Open another window of the focused app (PaperWM `new-window`); nothing for an app with a single main window or no desktop file |
 | Super+Backspace | Close the window |
-| Super+Ctrl+B | Hide the top bar, or show it again (PaperWM); windows keep their place, and the overview and an open top-bar menu still show it |
+| Super+Ctrl+B | Hide the top bar, or show it again (PaperWM); windows keep their place, and the overview and an open top-bar menu still show it. On a workspace in `workspaces-without-top-bar` it acts on that [name](#workspace-names) only |
 | Super+Up / Super+Down | Focus the window above or below in a shared column (with Shift: move it) |
 | Super+wheel right / left, Super+Shift+wheel down / up | Focus the column to the right or left (niri's default wheel binds) |
 | Super+wheel down / up | Focus the next or previous workspace, at most once per 150 ms (niri's `cooldown-ms=150`) |
@@ -590,11 +590,26 @@ colour before the active workspace's name. It is empty by default:
 - The colour marks the name in the panel only. It does not tint the desktop,
   and the name's text stays white.
 
+`gsettings set org.tuna.shell.strip workspaces-without-top-bar "['Mail']"`
+hides the top bar while a workspace with a listed name is active, as PaperWM's
+per-workspace top-bar setting does (`G-SCROLL-WS-TOP-BAR`). It is empty by
+default and applies only in scroll mode:
+
+- Names are compared as in `open-on-workspace`, but every workspace with a
+  listed name goes without the bar, not just the first. An unnamed workspace
+  never matches.
+- The bar's strip of the work area stays, so no window moves on a switch. The
+  overview, an open top-bar menu and keyboard focus on the bar still show it.
+- Super+Ctrl+B on a listed workspace shows the bar there, or hides it again, for
+  that name only. The choice lasts for the session, or until the name leaves
+  the list, and never changes the setting. On every other workspace the chord
+  hides or shows the bar on all workspaces that are not listed.
+
 Not planned: `empty-workspace-above-first`. Names go by position, so an empty
 first workspace would shift every name.
 
 Deferred in [#2006](https://github.com/tuna-os/tuna-desktop/issues/2006):
-PaperWM's per-workspace background, directory and top-bar visibility.
+PaperWM's per-workspace background and directory.
 
 ## Window rules
 
@@ -703,7 +718,7 @@ Audited on 2026-12-09 against niri v26.04 (`resources/default-config.kdl`,
 | Tabbed columns | Mod+W, Up/Down switch tabs | Super+W toggles; Super+Up/Down or a click on the indicator switch tabs; no `default-column-display` or `tab-indicator` options | [#1667](https://github.com/tuna-os/tuna-desktop/issues/1667) |
 | Floating | floating layer, Mod+V toggle, dialogs float | Super+Ctrl+V or the window menu, Super+Ctrl+Shift+V switches focus, dialogs float (`G-SCROLL-FLOAT`); no `open-floating` rule | [#1493](https://github.com/tuna-os/tuna-desktop/issues/1493), [#1668](https://github.com/tuna-os/tuna-desktop/issues/1668) |
 | Fullscreen / maximize | fullscreen column, maximize to edges | fullscreen covers output and restores the column; maximize requests and Super+Up make a full-width column (gaps kept) and unmaximize restores its width; no gapless maximize to edges | [#1670](https://github.com/tuna-os/tuna-desktop/issues/1670) |
-| Workspaces | per-workspace view, per-output layout, vertical | per-workspace view (ledger row P-WM-17); primary output only, GNOME's horizontal slide; vertical workspaces proposed in [ADR 0016](adr/0016-scroll-mode-vertical-workspaces.md); names from GNOME's `workspace-names`, the active one in the panel, kept while empty with `keep-named-workspaces`, and apps opened on them with `open-on-workspace` (see [Workspace names](#workspace-names)) | [#1669](https://github.com/tuna-os/tuna-desktop/issues/1669), [#2006](https://github.com/tuna-os/tuna-desktop/issues/2006) |
+| Workspaces | per-workspace view, per-output layout, vertical | per-workspace view (ledger row P-WM-17); primary output only, GNOME's horizontal slide; vertical workspaces proposed in [ADR 0016](adr/0016-scroll-mode-vertical-workspaces.md); names from GNOME's `workspace-names`, the active one in the panel, kept while empty with `keep-named-workspaces`, apps opened on them with `open-on-workspace`, and the top bar hidden on them with `workspaces-without-top-bar` (see [Workspace names](#workspace-names)) | [#1669](https://github.com/tuna-os/tuna-desktop/issues/1669), [#2006](https://github.com/tuna-os/tuna-desktop/issues/2006) |
 | Monitors | Mod+Shift+arrows focus, Mod+Shift+Ctrl+arrows move the column | none yet; chords decided in [Multiple monitors](#multiple-monitors), waiting for per-output strips (#1669), whose output model [ADR 0019](adr/0019-scroll-mode-output-model.md) proposes | [#2005](https://github.com/tuna-os/tuna-desktop/issues/2005) |
 | Interactive move | window leaves the layout, configurable 300px insert hint, right click or touch second-tap floats, touch Mod+drag scrolls, DnD edge scroll and hover activation | leaves the layout after 8px, without niri's longer start distance and rubber band (`move-leaves-layout` off keeps its slot); 300px insert hint that can be turned off, edge scroll for its own move and client DnD; client DnD hover activates windows; touch Mod+drag scrolls sideways or moves; no floating toggle during a move (#1668) | [#1672](https://github.com/tuna-os/tuna-desktop/issues/1672) |
 | Overview | zoomed-out workspaces, stacked vertically | GNOME's overview, with the workspace cards and thumbnails in a column (see [Overview](#overview)), a vertical workspace swipe, a vertical switcher popup and working up/down workspace keys; a sideways swipe still switches workspaces, where niri scrolls the hovered workspace's columns | [#2004](https://github.com/tuna-os/tuna-desktop/issues/2004) |

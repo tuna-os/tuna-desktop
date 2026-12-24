@@ -48,7 +48,9 @@ func main() {
 	}
 	_, err = (bootc.LocalBuilder{Sudo: true}).Build(bootc.BuildRequest{
 		Image: image, Dest: dest, Size: size, SSHKey: string(key), ProvisionScript: script,
-		Kargs: []string{"console=tty0", "console=ttyS0,115200n8"},
+		// Published Marlin images ship sshd off, and LocalBuilder installs the
+		// root key without turning it on; `corral wait` needs an SSH answer.
+		Kargs: []string{"console=tty0", "console=ttyS0,115200n8", "systemd.wants=sshd.service"},
 	}, func(message string) { fmt.Fprintln(os.Stderr, message) })
 	if err != nil {
 		fail(1, err)

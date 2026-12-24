@@ -507,6 +507,17 @@
         Applies only to the scrolling layout.
       </description>
     </key>
+    <key name="workspaces-without-top-bar" type="as">
+      <default>[]</default>
+      <summary>Named workspaces without the top bar in the scrolling layout</summary>
+      <description>
+        Workspace names from org.gnome.desktop.wm.preferences
+        workspace-names, for example ['Mail']. The top bar is hidden while
+        a workspace with one of these names is active, and no window moves.
+        The toggle-top-bar shortcut shows it there again for the session.
+        Applies only to the scrolling layout.
+      </description>
+    </key>
     <key name="default-column-width" type="d">
       <range min="0.0" max="1.0"/>
       <default>0.5</default>

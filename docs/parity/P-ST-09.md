@@ -24,6 +24,12 @@
 - cargo:interface_matches_gtks_mount_operation_handler
 - cargo:unlock_returns_the_gvfs_detail_keys
 - cargo:cancel_aborts_and_a_choice_returns_its_index
+- cargo:a_replaced_or_closed_call_is_unhandled_not_aborted
+- cargo:busy_apps_are_listed_once_in_the_callers_order
+- cargo:a_process_is_named_by_the_unit_that_holds_it
+- cargo:a_gio_launch_names_only_the_process_it_started
+- proof:G-MOUNT-HANDLER
+- proof:MOUNT-PROCESSES
 - proof:V-INTROSPECT-SANDBOX
 - proof:V-INTROSPECT-TRANSIENT
 - proof:V-GLOBAL-SHORTCUTS
@@ -42,6 +48,8 @@ the shipped (2026-10-15) build missed the chord's Activated, while this candidat
 The candidate sideloaded on the published image (`bootc usroverlay`) mounts a hotplugged removable volume and posts the "connected" notification whose Open with Files action opens it, mounts silently under `autorun-never`, leaves the volume unmounted while an automount inhibitor is held, defers a lock-time plug to unlock without autorun, and re-asks a wrong LUKS2 passphrase in the same dialog;
 Settings > Default Apps switching changes `xdg-mime` and the shell's open path follows it.
 GNOME Settings' per-app list is empty on the image (libmalcontent without the malcontent package, a tunaOS image packaging gap), so per-app permission toggles are unqualified.
-The shell also owns `org.gtk.MountOperationHandler` (`mount_handler.rs`: AskPassword, AskQuestion, ShowProcesses without the process list, Close, re-ask in the same dialog);
-unit-tested for the wire shape, not yet exercised from a real gvfs or sandboxed client.
+The shell also owns `org.gtk.MountOperationHandler` (`mount_handler.rs`: AskPassword, AskQuestion, ShowProcesses, Close, re-ask and update in the same dialog, a replaced or closed call answered unhandled as GNOME does).
+ShowProcesses names the apps holding the volume, found from GLib's launch record or the process's systemd app unit; GNOME matches the pid of an app's windows instead, so a helper process is listed here under its app and not there.
+In the nested session a D-Bus client drives all four methods through the real dialogs (G-MOUNT-HANDLER, MOUNT-PROCESSES);
+not yet exercised from a real gvfs or sandboxed client.
 Remaining: per-app permissions through Settings, a Corral run of the handler, the candidate in a published image, and physical USB/optical media ([#361](https://github.com/tuna-os/tuna-desktop/issues/361))
