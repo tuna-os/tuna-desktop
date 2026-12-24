@@ -1653,3 +1653,69 @@ fn the_service_process_pauses_by_itself_if_there_is_a_system_bus() {
     assert_eq!(reason(), "");
     wait_until("the first sync", || !server.requests().is_empty());
 }
+
+#[test]
+fn the_adr_contract_names_every_member_and_error_of_the_interface() {
+    let adr = include_str!("../../../docs/adr/0020-cloud-drive-service.md");
+    let (_, contract) = adr.split_once("\n**Contract.**").unwrap();
+    let (contract, _) = contract.split_once("\n**Data safety").unwrap();
+
+    let session = Session::start(&[]);
+    let reply = zbus::block_on(session.client.call_method(
+        Some("org.tuna.CloudDrive"),
+        "/org/tuna/CloudDrive",
+        Some("org.freedesktop.DBus.Introspectable"),
+        "Introspect",
+        &(),
+    ))
+    .unwrap();
+    let xml: String = reply.body().deserialize().unwrap();
+    let options = roxmltree::ParsingOptions {
+        allow_dtd: true,
+        ..Default::default()
+    };
+    let document = roxmltree::Document::parse_with_options(&xml, options).unwrap();
+    let interface = document
+        .descendants()
+        .find(|node| node.attribute("name") == Some("org.tuna.CloudDrive1"))
+        .unwrap();
+    for member in interface.children().filter(|node| node.is_element()) {
+        let name = member.attribute("name").unwrap();
+        let types = |direction: Option<&str>| -> String {
+            member
+                .children()
+                .filter(|node| node.has_tag_name("arg"))
+                .filter(|node| direction.is_none() || node.attribute("direction") == direction)
+                .map(|node| node.attribute("type").unwrap())
+                .collect()
+        };
+        let row = match member.tag_name().name() {
+            "signal" => format!("| `{name}` (signal) | `{}` |", types(None)),
+            _ => {
+                let or_unit = |types: String| match types.as_str() {
+                    "" => "()".to_owned(),
+                    _ => types,
+                };
+                let (input, output) = (or_unit(types(Some("in"))), or_unit(types(Some("out"))));
+                format!("| `{name}` | `{input} → {output}` |")
+            }
+        };
+        assert!(contract.contains(&row), "the contract lacks the row {row}");
+    }
+
+    // Errors are not part of introspection, so they are read from the source.
+    let source = include_str!("../src/service.rs");
+    let (_, errors) = source.split_once("pub enum Error {").unwrap();
+    let (errors, _) = errors.split_once('}').unwrap();
+    let (_, listed) = contract.split_once("Errors are").unwrap();
+    let (listed, _) = listed.split_once("`ListHeld`").unwrap();
+    for name in errors
+        .lines()
+        .filter_map(|line| line.trim().strip_suffix("(String),"))
+    {
+        assert!(
+            listed.contains(&format!("`{name}`")),
+            "the contract lacks the error {name}"
+        );
+    }
+}

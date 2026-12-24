@@ -56,6 +56,7 @@ interface `org.tuna.CloudDrive1`. Paths are absolute local paths in UTF-8.
 | `GetWebUrl` | `s → s` | The `https` address of the file's page on the service |
 | `ListVersions` | `s → a(sxt)` | The file's earlier versions, newest first: opaque id, modified in Unix seconds, size in bytes |
 | `RestoreVersion` | `ss → ()` | Make the earlier version with this id the file's content |
+| `ListShares` | `s → a(sss)` | The file's shares (Share, below): kind (`person`, `group`, `public-link` or `other`), access (`view` or `edit`), recipient's name or empty |
 | `GetStatus` | `() → su` | The state over all drives, and how many files are syncing or waiting for a sync |
 | `SetPaused` | `b → ()` | Pause or resume syncing on all drives |
 | `ListHeld` | `s → as` | The held files (Held local files, below) of the folder with this root, sorted, as its last completed sync found them; empty before one |
@@ -67,13 +68,13 @@ interface `org.tuna.CloudDrive1`. Paths are absolute local paths in UTF-8.
 | `PauseReasonChanged` (signal) | `s` | What `GetPauseReason` now returns |
 
 Errors are `org.tuna.CloudDrive.Error.` followed by `InvalidPath`, `NotFound`,
-`UnsyncedChanges`, `NoWebUrl`, `NoVersions`, `WebOnly`, `Offline`, `HeldChanged`
-or `Failed`. `ListHeld` and `AcceptLocalFiles` take a root that `ListFolders`
+`UnsyncedChanges`, `NoWebUrl`, `NoVersions`, `NoSharing`, `WebOnly`, `Offline`,
+`HeldChanged` or `Failed`. `ListHeld` and `AcceptLocalFiles` take a root that `ListFolders`
 returns; any other, such as that of a closed drive, is `InvalidPath`.
 `HeldChanged` is for `AcceptLocalFiles` alone: no sync has completed yet, or the
 paths are not the held files. `Pin`,
-`FreeUpSpace`, `GetWebUrl`, `ListVersions` and `RestoreVersion` take files, not
-folders. A file
+`FreeUpSpace`, `GetWebUrl`, `ListVersions`, `RestoreVersion` and `ListShares`
+take files, not folders (`ListShares` has one exception, under Share). A file
 changed on one side and waiting for a sync is `syncing`.
 
 **Data safety in the sync core.**
