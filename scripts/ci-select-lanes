@@ -411,7 +411,7 @@ OWNED = [
     ("crates/extension/tests/broker.rs", ["gtk-shell"]),
     # GNOME 51 reference capture diagnostics, its workspace-motion,
     # workspace-swipe, swipe-motion, overview-transitions, pointer-a11y,
-    # ibus-candidates and close-dialog scripts and the workspace-motion,
+    # ibus-candidates, close-dialog and keyring-prompt scripts and the workspace-motion,
     # swipe-motion, overview-transitions, pointer-a11y and ibus-candidates
     # distillers are tested without the container in desktop-proofs.
     ("scripts/tuna-gnome-reference", ["desktop-proofs"]),
@@ -441,6 +441,12 @@ OWNED = [
     # What it measured: G-CLOSE-DIALOG compares the dialog's sizes with it.
     ("tests/gnome-reference/close-dialog-reference.json", ["desktop-proofs", "gtk-shell"]),
     ("scripts/lib/tuna-close-dialog-compare", ["desktop-proofs"]),
+    # The keyring dialog's pair (P-SY-19); the measured reference is read by
+    # keyring_dialog.rs's tests (check) and G-KEYRING-PROMPTER.
+    ("tests/gnome-reference/keyring-prompt.js", ["desktop-proofs"]),
+    ("tests/gnome-reference/keyring-prompt-reference.json", ["gtk-shell"]),
+    ("scripts/lib/tuna-keyring-prompt-client.sh", ["desktop-proofs"]),
+    ("scripts/lib/tuna-keyring-prompt-compare", ["desktop-proofs"]),
     # Tuna Desktop's side of the pair: no lane runs the capture itself; the
     # same tests run its close-dialog helpers.
     ("scripts/tuna-parity-capture", ["desktop-proofs"]),

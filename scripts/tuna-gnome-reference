@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Capture GNOME 51 itself in the states Tuna Desktop recreates, for pixel parity.
 #
-# Usage: tuna-gnome-reference [--motion | --overview-motion | --workspace-motion | --workspace-swipe | --swipe-motion | --overview-transitions | --pointer-a11y | --ibus-candidates | --close-dialog | --orca] [--out DIR]
+# Usage: tuna-gnome-reference [--motion | --overview-motion | --workspace-motion | --workspace-swipe | --swipe-motion | --overview-transitions | --pointer-a11y | --ibus-candidates | --close-dialog | --keyring-prompt | --orca] [--out DIR]
 #
 # Builds tests/gnome-reference/Containerfile (Fedora 45, GNOME Shell
 # 51) with podman, runs gnome-shell headless at 1280x800 with
@@ -57,6 +57,11 @@
 # DIR stays target/gnome-reference, where scripts/tuna-parity-capture
 # --close-dialog-only finds GNOME's fonts, icons, schemas and wallpapers; the
 # frames of an earlier run there are removed, as by every run.
+# --keyring-prompt runs keyring-prompt.js: the keyring dialog the real
+# gnome-keyring asks for (a locked login keyring, a wrong password, a new
+# keyring), as DIR/25-keyring-unlock, 25b-keyring-wrong and 25c-keyring-new
+# .png and .json. DIR stays target/gnome-reference, for
+# scripts/tuna-parity-capture --keyring-prompt-only, as with --close-dialog.
 # --orca runs orca.js instead: GNOME 51's own Orca (screen reader) driven
 # through the dash, app grid, calendar and the Ctrl+Alt+Tab group switcher,
 # then the top bar, search, window previews, app grid tiles, quick settings,
@@ -82,8 +87,9 @@ while [ $# -gt 0 ]; do
         --pointer-a11y) SCRIPT=pointer-a11y.js; DONE='GREF pointer a11y done'; shift ;;
         --ibus-candidates) SCRIPT=ibus-candidates.js; DONE='GREF ibus candidates done'; shift ;;
         --close-dialog) SCRIPT=close-dialog.js; DONE='GREF close dialog done'; shift ;;
+        --keyring-prompt) SCRIPT=keyring-prompt.js; DONE='GREF keyring prompt done'; shift ;;
         --orca) SCRIPT=orca.js; DONE='GREF orca done'; shift ;;
-        --help|-h) sed -n '2,67p' "$0"; exit 0 ;;
+        --help|-h) sed -n '2,72p' "$0"; exit 0 ;;
         *) echo "tuna-gnome-reference: unknown argument $1" >&2; exit 1 ;;
     esac
 done
@@ -114,7 +120,7 @@ rm -rf "$OUT"/*.png "$OUT"/*.json "$OUT/share" "$OUT/spoken.log" "$OUT/spoken-re
 # The image identity and GNOME package versions behind these frames.
 {
     printf 'image %s\n' "$("${podman[@]}" image inspect --format '{{.Id}}' "$IMAGE")"
-    "${podman[@]}" run --rm "$IMAGE" rpm -q gnome-shell mutter gtk4 mesa-dri-drivers orca speech-dispatcher at-spi2-core ibus
+    "${podman[@]}" run --rm "$IMAGE" rpm -q gnome-shell mutter gtk4 mesa-dri-drivers orca speech-dispatcher at-spi2-core ibus gnome-keyring
 } >"$OUT/image.txt"
 # The unlock prompt shows the user's name; use the one Tuna Desktop's lock
 # screen will show for whoever runs the comparison (GECOS, else login).

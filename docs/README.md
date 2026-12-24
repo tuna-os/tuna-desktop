@@ -418,6 +418,8 @@ provenance; take current state from the living documents above.
   settings, privacy, RDP, polkit, published-image diagnosis).
 - [variants/2026-10-31/](variants/2026-10-31/) — variant qualification
   matrices and receipts.
+- [gnome-parity/](gnome-parity/) — paired GNOME 51 frames behind
+  [gnome-parity.md](gnome-parity.md).
 - [niri-parity/](niri-parity/) — paired niri frames behind
   [niri-parity.md](niri-parity.md).
 - [testing/frame-callback-clock/](testing/frame-callback-clock/) — the

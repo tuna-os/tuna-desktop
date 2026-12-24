@@ -34,6 +34,14 @@ case "$1" in
                     printf 'script %s\nGREF close dialog done\n' "$(printf '%s\n' "$@" | grep '^GREF_SCRIPT=')"
                     exit 0
                 fi
+                if [ "$TUNA_GREF_TEST_MODE" = keyring-prompt ]; then
+                    printf 'script %s\nGREF keyring prompt done\n' "$(printf '%s\n' "$@" | grep '^GREF_SCRIPT=')"
+                    exit 0
+                fi
+                if [ "$TUNA_GREF_TEST_MODE" = keyring-prompt-empty ]; then
+                    printf 'GREF keyring prompt error: 25-keyring-unlock.png is empty\n'
+                    exit 1
+                fi
                 if [ "$TUNA_GREF_TEST_MODE" = workspace-swipe ]; then
                     printf 'script %s\nGREF workspace swipe done\n' "$(printf '%s\n' "$@" | grep '^GREF_SCRIPT=')"
                     exit 0
@@ -1028,6 +1036,53 @@ if compare_pair other-app '[320,206,640,420]' true || grep '^::' "$TMP/pair/stdo
     exit 1
 fi
 
+# --keyring-prompt runs its own script and needs its own marker (P-SY-19, #2673).
+node --input-type=module --check <"$ROOT/tests/gnome-reference/keyring-prompt.js"
+mkdir -p "$TMP/keyring-prompt"
+TUNA_GREF_TEST_MODE=keyring-prompt TUNA_GREF_TEST_DIR="$TMP/keyring-prompt" \
+    PODMAN="$TMP/podman" "$ROOT/scripts/tuna-gnome-reference" \
+        --keyring-prompt --out "$TMP/out-keyring-prompt" >/dev/null 2>&1
+grep -Fxq 'script GREF_SCRIPT=keyring-prompt.js' "$TMP/out-keyring-prompt/gnome-shell.log"
+check_failure_log keyring-prompt-empty 'GREF keyring prompt error: 25-keyring-unlock.png is empty' --keyring-prompt
+
+# Its comparison crops to GNOME's card and distils GNOME's dialog; a side
+# without a frame, or a GNOME record without the dialog, fails.
+keyring_states="25-keyring-unlock 25b-keyring-wrong 25c-keyring-new"
+keyring_pair() {
+    rm -rf "$TMP/keyring-pair"
+    mkdir -p "$TMP/keyring-pair/gnome" "$TMP/keyring-pair/tuna"
+    printf 'image fake\ngnome-shell-51\ngtk4-4\n' >"$TMP/keyring-pair/gnome/image.txt"
+    for state in $keyring_states; do
+        echo frame | tee "$TMP/keyring-pair/gnome/$state.png" >"$TMP/keyring-pair/tuna/$state.png"
+        cat >"$TMP/keyring-pair/gnome/$state.json" <<'JSON'
+[{"class":"modal-dialog prompt-dialog","rect":[410,241,459,318],"font":"Sans 11","fg":"#ffffffff","bg":"#36363aff"},
+ {"class":"message-dialog-title","rect":[434,277,411,25],"text":"Title"},
+ {"class":"message-dialog-description","rect":[434,320,411,38],"text":"Description"},
+ {"class":"prompt-dialog-password-entry","rect":[484,376,311,43]},
+ {"class":"prompt-dialog-error-label","rect":[434,431,411,33],"text":""},
+ {"class":"modal-dialog-button","rect":[434,492,200,43],"text":"Cancel"},
+ {"class":"modal-dialog-button","rect":[646,492,199,43],"text":"Unlock"},
+ {"class":"modal-dialog-button","rect":[10,10,50,20],"text":"outside"}]
+JSON
+    done
+}
+keyring_compare() {
+    GITHUB_STEP_SUMMARY="" TUNA_COMPARE_PYTHON="$TMP/fake-python" "$ROOT/scripts/lib/tuna-keyring-prompt-compare" \
+        "$TMP/keyring-pair/gnome" "$TMP/keyring-pair/tuna" "$TMP/keyring-pair/out" 2>"$TMP/keyring-pair/stderr"
+}
+keyring_pair
+[ "$(keyring_compare | grep -c '^compared .*:410,241,459,318$')" = 3 ]
+[ "$(jq -c '[.gnome.packages, (.states | keys | length), (.states["25c-keyring-new"].buttons | map(.text)), .states["25-keyring-unlock"].entries[0].rect]' \
+    "$TMP/keyring-pair/out/keyring-prompt-reference.json")" = \
+    '[["image fake","gnome-shell-51"],3,["Cancel","Unlock"],[484,376,311,43]]' ]
+: >"$TMP/keyring-pair/gnome/25b-keyring-wrong.png"
+if keyring_compare >/dev/null; then echo 'expected an empty keyring frame to fail' >&2; exit 1; fi
+grep -Fq '25b-keyring-wrong.png is missing or empty' "$TMP/keyring-pair/stderr"
+keyring_pair
+echo '[]' >"$TMP/keyring-pair/gnome/25c-keyring-new.json"
+if keyring_compare >/dev/null; then echo 'expected a record without the keyring dialog to fail' >&2; exit 1; fi
+grep -Fq '25c-keyring-new.json holds no complete keyring dialog' "$TMP/keyring-pair/stderr"
+
 # An Orca recording publishes what was said, and fails when it is incomplete.
 # Usage: run_orca MODE GITHUB_ACTIONS (the log is $TMP/MODE/spoken.fixture)
 run_orca() {
@@ -1421,6 +1476,7 @@ PATH="${PATH#*:}"
 exec mkdir "$@"
 STUB
 chmod +x "$stale_bin/mkdir"
+stale_keyring="25-keyring-unlock.a11y.json 25-keyring-unlock.png 25b-keyring-wrong.json 25c-keyring-new.png keyring-client.log"
 stale_files="24-close-dialog.json 24-close-dialog.png close-dialog-failure.png compositor-state.json nested.log window-Hung.log"
 # Usage: stale_run MODE: which stale files a failed run in MODE keeps.
 stale_run() {
@@ -1439,11 +1495,16 @@ expect "$(grep '^::' "$TMP/stale--close-dialog-only.stderr")" \
 # The failed run's own screenshot is the only frame left.
 expect "$(cd "$TMP/stale--close-dialog-only" && echo *)" close-dialog-failure.png
 expect "$(stale_run --workspace-insertion-only)" "$stale_files"
+stale_files="$stale_keyring nested.log"
+expect "$(stale_run --keyring-prompt-only)" ''
 
-# The script runs these, and only in its --close-dialog-only path.
+# The script runs these in its --close-dialog-only path, and only there but for
+# the overview's close, which --keyring-prompt-only shares.
 for call in close_dialog_close_overview close_dialog_check_welcome close_dialog_wait_focus 'close_dialog_provoke '; do
     [ "$(sed -n '/^if \[ "\$CLOSE_DIALOG_ONLY" = 1 \]; then$/,/^fi$/p' "$ROOT/scripts/tuna-parity-capture" | grep -c "^    $call")" = 1 ]
-    [ "$(grep -c "$call" "$ROOT/scripts/tuna-parity-capture")" = 1 ]
+    calls=1
+    [ "$call" != close_dialog_close_overview ] || calls=2
+    [ "$(grep -c "$call" "$ROOT/scripts/tuna-parity-capture")" = "$calls" ]
 done
 # Usage: capture_line PATTERN: the line of the script's one match.
 capture_line() {
