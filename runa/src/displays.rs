@@ -23,7 +23,7 @@ pub const CLOCKS: &str = "org.gnome.clocks";
 const WEATHER: &str = "org.gnome.Weather";
 
 /// What the displays show. `None` hides one: there is no calendar, or its app isn't installed.
-#[derive(Clone, Default, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct Displays {
     /// Those of the month that is shown. What they say is private, so this has no `Debug`.
     pub events: Option<Vec<CalEvent>>,

@@ -2,6 +2,7 @@
 
 use adw::shell;
 use rune::edit::{Key, KeyEvent};
+use tuna_shell_control::Secret;
 
 use super::*;
 use crate::banner::{self, Banner};

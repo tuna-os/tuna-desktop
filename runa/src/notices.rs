@@ -184,6 +184,12 @@ pub struct Player {
     pub next: bool,
 }
 
+impl fmt::Debug for Player {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "Player({})", self.id)
+    }
+}
+
 /// Notifications shown as one until they are opened.
 pub struct Group<'a> {
     /// Which it is, for as long as it is there.

@@ -8,7 +8,7 @@ use std::time::Duration;
 use jiff::civil::Date;
 use rune::Pixels;
 use tuna_auth_prompt::{Ask as Pick, DEFAULT_QUESTION};
-use tuna_shell_control::{PreviewInfo, WindowAction};
+use tuna_shell_control::{PreviewInfo, Secret, WindowAction};
 
 use crate::audio_selection_service::Device;
 use crate::capture::Shot;
@@ -642,7 +642,7 @@ pub enum OpenMenu {
     System,
 }
 
-/// What a surface asks for. What is typed as an answer is never in it: see [`Answer`].
+/// What a surface asks for. What is typed as an answer to a prompt is never in it: see [`Answer`].
 #[derive(Clone, Debug, PartialEq)]
 pub enum Cmd {
     /// Asks for the password, or what else unlocks the session. True when something was typed to
