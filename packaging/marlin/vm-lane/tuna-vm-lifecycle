@@ -3395,6 +3395,10 @@ def strip_client(action, nonce):
         owner = {"nonce": nonce, "fixture_mode": mode, "boot_id": pathlib.Path("/proc/sys/kernel/random/boot_id").read_text().strip(),
                  "launch_state": "unknown", "launcher": None, "client": None, "core": strip_core(current)}
         strip_write_owner(owner, exclusive=True)
+        # The fixture turns Scrolling on: no card offering its tour (#2015)
+        # over the frames. An image from before the offer has no such key.
+        call("gsettings", "set", "org.tuna.shell.wm", "scrolling-tour-offer", "skip",
+             user=True, check=False)
         compositor = next(p for p in current["processes"] if p["executable"] == COMPOSITOR)
         launcher = subprocess.Popen(["runuser", "-u", OWNER.pw_name, "--", "env",
                                      f"XDG_RUNTIME_DIR={RUNTIME}",

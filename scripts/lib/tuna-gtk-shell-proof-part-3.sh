@@ -3471,6 +3471,36 @@ tuna_gsettings_reset org.tuna.shell.wm last-selected-layout-mode
 pass G-SCROLL-TOUR "Take the Scrolling Tour turns Scrolling on and shows one card without taking focus; opening a window and Super+Left move it on, Skip closes it and goes back to Windowed, and so does Super+Shift+T"
 sleep 1
 
+# The offer of the tour (#2015), made once, on the first switch to Scrolling.
+tour_offer_scrolling() {
+    tuna_gsettings_set org.tuna.shell.wm layout-mode "$1"
+    cstate ".session_mode == \"$2\"" "tour offer $1" ||
+        fail G-SCROLL-TOUR-OFFER "layout-mode $1 did not reach the compositor"
+}
+tuna_gsettings_reset org.tuna.shell.wm scrolling-tour-offer
+tour_offer_scrolling scrolling scroll
+cstate ".focused == $tour_window and ([.layers[] | select(.namespace == \"tuna-layout-tour\")] | length) == 1" "tour offered" ||
+    fail G-SCROLL-TOUR-OFFER "turning Scrolling on did not show one card and leave window $tour_window focused"
+a11y_until "$ARTIFACTS/a11y-scroll-tour-offer.json" \
+    '[.[] | select(.showing and (.role | test("button")) and (.name == "Start the Scrolling Tour" or .name == "Skip the Scrolling Tour")) | .name] | sort == ["Skip the Scrolling Tour", "Start the Scrolling Tour"]' ||
+    fail G-SCROLL-TOUR-OFFER "the card does not have Take the tour and Skip"
+scrot -o "$ARTIFACTS/24o-scroll-tour-offer.png" >/dev/null
+"$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-shell-gtk "$ARTIFACTS/a11y-scroll-tour-offer-skip.json" 20 --press "Skip the Scrolling Tour" ||
+    fail G-SCROLL-TOUR-OFFER "could not press Skip"
+cstate '.session_mode == "scroll" and all(.layers[]; .namespace != "tuna-layout-tour")' "tour offer closed" ||
+    fail G-SCROLL-TOUR-OFFER "Skip did not close the card and leave Scrolling on"
+[ "$(gsettings get org.tuna.shell.wm scrolling-tour-offer)" = "'skip'" ] ||
+    fail G-SCROLL-TOUR-OFFER "Skip was not remembered: $(gsettings get org.tuna.shell.wm scrolling-tour-offer)"
+tour_offer_scrolling windowed gnome
+tour_offer_scrolling scrolling scroll
+sleep 2
+cstate 'all(.layers[]; .namespace != "tuna-layout-tour")' "no second offer" ||
+    fail G-SCROLL-TOUR-OFFER "the tour was offered a second time"
+tour_offer_scrolling windowed gnome
+tuna_gsettings_reset org.tuna.shell.wm last-selected-layout-mode
+pass G-SCROLL-TOUR-OFFER "the first switch to Scrolling offers its tour on one card without taking focus; Skip is remembered, leaves Scrolling on, and the next switch offers nothing"
+sleep 1
+
 # Scroll mode's workspace name (#2006): GNOME's workspace-names, by
 # position, shown after Activities for the active workspace in scroll mode
 # only. The names start at the current workspace's position.
