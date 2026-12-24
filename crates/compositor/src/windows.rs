@@ -104,6 +104,7 @@ use smithay::{
 use wayland_protocols::xdg::shell::server::xdg_toplevel;
 
 use crate::{
+    a11y_keyboard::Under,
     popup::SurfacePlacement,
     state::{StateModel, WindowUpdate},
     window_rules::WindowRules,
@@ -8073,6 +8074,55 @@ impl WindowManager {
                 self.pointer_crossing(state, under);
             }
         }
+    }
+
+    /// The surface under the pointer as `PointerLocator` reports it: the
+    /// seat pointer's focus, as Mutter's current surface is, with the
+    /// surface-local point truncated to whole pixels
+    /// (`meta_compositor_query_pointer_a11y`). While `locked`, only the
+    /// lock surface is described.
+    pub fn pointer_under(&self, state: &State, locked: bool) -> Under {
+        let Some(surface) = self
+            .pointer
+            .as_ref()
+            .and_then(|pointer| pointer.current_focus())
+            .filter(|surface| surface.alive())
+        else {
+            return Under::Desktop;
+        };
+        let local = if locked {
+            let lock_surface = state
+                .output_entries()
+                .iter()
+                .any(|(name, ..)| state.lock_surface_for(name).as_ref() == Some(&surface));
+            lock_surface.then(|| self.pointer_pos - state.lock_surface_origin(&surface))
+        } else {
+            self.pointer_local
+        };
+        let Some(local) = local else {
+            return Under::Desktop;
+        };
+        Under::Client {
+            pid: self.surface_pid(state, &surface),
+            x: local.x.trunc(),
+            y: local.y.trunc(),
+        }
+    }
+
+    /// The process behind `surface`: the X11 window's `_NET_WM_PID`, else
+    /// the Wayland client's pinned peer.
+    fn surface_pid(&self, state: &State, surface: &WlSurface) -> Option<u32> {
+        #[cfg(feature = "xwayland")]
+        if let Some(x11) = self
+            .windows
+            .values()
+            .filter_map(|window| window.surface.x11_surface())
+            .chain(&self.x11_unmanaged)
+            .find(|x11| x11.wl_surface().as_ref() == Some(surface))
+        {
+            return x11.pid();
+        }
+        state.authenticated_client_pid(surface)
     }
 
     /// The surface the pointer at `pos` belongs to, with its origin, and

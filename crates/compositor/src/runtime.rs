@@ -9162,6 +9162,7 @@ impl Runtime {
             self.input_settings.motion,
         );
         crate::grid_trace::stage(&self.state, "dynamic_workspaces");
+        self.publish_a11y_pointer();
         self.sync_top_bar();
         self.publish_state();
         crate::grid_trace::stage(&self.state, "publish_state");
@@ -9924,6 +9925,23 @@ impl Runtime {
         if raw.mode == LayoutMode::Scrolling && raw.previous != previous {
             self.wm_preferences.write_previous_layout_mode(previous);
         }
+    }
+
+    /// `PointerLocator`'s view of the pointer, copied for the D-Bus thread
+    /// while a reader is admitted.
+    fn publish_a11y_pointer(&self) {
+        let Some(monitor) = self
+            .a11y_keyboard
+            .as_ref()
+            .filter(|monitor| monitor.wants_pointer())
+        else {
+            return;
+        };
+        let pos = self.manager.pointer_pos();
+        monitor.publish_pointer(
+            (pos.x, pos.y),
+            self.manager.pointer_under(&self.state, self.is_locked()),
+        );
     }
 
     /// Mutter's alive checks (#1035): pongs, ping timeouts and the close
