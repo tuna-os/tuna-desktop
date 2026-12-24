@@ -21,10 +21,10 @@ and plans under `.spektacular/` are historical records, not current state
 | GNOME 52's colour-management move and Tuna's upstream gate | [gnome-52-colour-management-spike.md](gnome-52-colour-management-spike.md) |
 | What is planned and in what order | [roadmap.md](roadmap.md) and the GitHub roadmap project |
 | Installing or test-driving a build | [install.md](install.md) |
-| Running checks locally before a pull request | [testing.md](testing.md#before-opening-a-pr) (`just check`) |
-| Which CI lanes a pull request runs | [testing.md](testing.md#which-lanes-a-pull-request-runs); `scripts/ci-select-lanes` is authoritative |
-| Running a nested proof | [testing.md](testing.md#nested-proofs) (`just proof <name>`) |
-| How the parity ledger is checked against test results | [testing.md](testing.md#parity-ledger-check) and [parity-ledger.md](parity-ledger.md#how-to-update) |
+| Running checks locally before a pull request | [testing/ci-lanes.md](testing/ci-lanes.md#before-opening-a-pr) (`just check`) |
+| Which CI lanes a pull request runs | [testing/ci-lanes.md](testing/ci-lanes.md#which-lanes-a-pull-request-runs); `scripts/ci-select-lanes` is authoritative |
+| Running a nested proof | [testing/nested-proofs.md](testing/nested-proofs.md#nested-proofs) (`just proof <name>`) |
+| How the parity ledger is checked against test results | [testing/ci-lanes.md](testing/ci-lanes.md#parity-ledger-check) and [parity-ledger.md](parity-ledger.md#how-to-update) |
 | The shell-control wire version and its rules | `ProtocolVersion::CURRENT` in [`crates/shell-control-schema/src/lib.rs`](../crates/shell-control-schema/src/lib.rs); rules in [api-stability.md](api-stability.md#shell-control-protocol-tuna-shell-control) |
 | Wayland globals Tuna Desktop advertises | [protocols.md](protocols.md) |
 | Every keyboard shortcut | [keymap.md](keymap.md), [keybinding-parity.md](keybinding-parity.md) |
@@ -87,9 +87,11 @@ and plans under `.spektacular/` are historical records, not current state
 
 - [development.md](development.md) — prerequisites, project structure,
   running the nested compositor, common tasks.
-- [testing.md](testing.md) — every CI check run locally: `just` recipes,
-  lane selection, nested proofs, the Marlin VM lane, the ledger check,
-  stress and fuzzing.
+- [testing.md](testing.md) — every CI check run locally. An index of
+  [CI lanes and `just` recipes](testing/ci-lanes.md),
+  [nested proofs, stress and fuzzing](testing/nested-proofs.md),
+  [VM and hotplug proofs](testing/vm-proofs.md) and
+  [parity and frame cost](testing/parity-and-performance.md).
 - [agent-testing.md](agent-testing.md) — drive a headless session from an
   agent or a script: snapshots, clicks by name, screenshots, MCP, Playwright.
 - [test-strategy.md](test-strategy.md) — verification layers and required
