@@ -1489,6 +1489,31 @@ fn window_menu_actions_follow_gnome() {
     );
 }
 
+/// `toggle-on-all-workspaces` twice: the window reports being on every
+/// workspace and follows the view, then stays where it was unstuck.
+#[test]
+fn toggle_sticky_twice_ends_on_the_workspace_in_view() {
+    use tuna_shell_control::WindowAction;
+    let mut f = two_windows();
+    let toggle = |f: &mut Fixture| {
+        assert!(f
+            .manager
+            .window_action(&mut f.comp.state, f.id_b, WindowAction::ToggleSticky));
+        f.manager.model().window(f.id_b).unwrap().on_all_workspaces
+    };
+    let shown_on = |f: &Fixture| {
+        let windows = f.manager.overview_windows();
+        windows.iter().find(|w| w.id == f.id_b).unwrap().workspace
+    };
+    assert!(toggle(&mut f));
+    assert!(f.manager.switch_relative(&mut f.comp.state, 1));
+    assert_eq!(shown_on(&f), 1);
+    assert!(f.manager.switch_relative(&mut f.comp.state, -1));
+    assert!(!toggle(&mut f));
+    assert!(f.manager.switch_relative(&mut f.comp.state, 1));
+    assert_eq!(shown_on(&f), 0);
+}
+
 #[test]
 fn switch_relative_creates_next_and_clamps_at_first() {
     let mut f = two_windows();
@@ -16467,6 +16492,530 @@ mod client_resize {
             assert_eq!(workspace_of(&f, id), 1, "late {late}");
             assert_eq!(super::active_strip(&f), before, "late {late}");
             assert!(f.manager.demands_attention(id), "late {late}");
+        }
+    }
+
+    /// Whether `id` is in the floating layer.
+    fn floats(f: &Fixture, id: u64) -> bool {
+        f.manager.strip_floated(id) == Some(true)
+    }
+
+    /// Draw the window of `window` at `size`, as its client chose, and let
+    /// the compositor place it.
+    fn draw_chosen(
+        f: &mut Fixture,
+        (conn, queue, client): (&Connection, &mut EventQueue<Client>, &mut Client),
+        chosen: (i32, i32),
+    ) {
+        assert_eq!(client.configure_sizes.last(), Some(&(0, 0)), "its choice");
+        draw(&mut f.comp, conn, queue, client, chosen);
+        f.manager.reconcile(&mut f.comp.state);
+        sync_client(&mut f.comp, conn, queue, client);
+    }
+
+    #[test]
+    fn strip_window_rule_opens_floating_at_the_size_the_client_chooses() {
+        for position in [OpenWindowPosition::Right, OpenWindowPosition::Below] {
+            let mut f = layout_windows();
+            assert!(f.manager.set_scroll(&mut f.comp.state, true));
+            f.manager.set_open_window_position(position);
+            set_rules(
+                &mut f,
+                "[{'app-id': <'org.tuna.Calc'>, 'open-floating': <true>,
+                   'default-column-width': <0.75>},
+                  {'title': <'delta'>, 'open-floating': <false>}]",
+            );
+            let columns = |f: &Fixture| [f.id_a, f.id_b].map(|id| f.manager.geometry(id));
+            let before = (columns(&f), f.manager.strip_offset());
+            let (conn, mut queue, mut client, calc) = open_app(&mut f, "gamma", "org.tuna.Calc");
+            assert!(floats(&f, calc), "{position:?}");
+            draw_chosen(&mut f, (&conn, &mut queue, &mut client), (420, 310));
+            assert_eq!(f.manager.window_layout(calc), Some(WindowLayout::Floating));
+            assert_eq!(size(&f, calc), (420, 310), "{position:?}");
+            assert_eq!(f.manager.model().focused(), Some(calc));
+            assert_eq!(f.manager.render_entries().last().unwrap().0, calc);
+            assert_eq!((columns(&f), f.manager.strip_offset()), before);
+
+            // The last rule that matches wins; others open as columns.
+            for (title, app_id) in [("delta", "org.tuna.Calc"), ("eps", "org.tuna.Other")] {
+                let (_conn, _queue, _client, id) = open_app(&mut f, title, app_id);
+                assert_eq!(f.manager.window_layout(id), Some(WindowLayout::Strip));
+                assert!(!floats(&f, id), "{title}");
+            }
+            assert!(floats(&f, calc));
+            assert_eq!(size(&f, calc), (420, 310));
+
+            // Into the strip by the user, with the width its rule sets.
+            assert!(f.manager.toggle_strip_float(&mut f.comp.state, calc));
+            assert_eq!(f.manager.window_layout(calc), Some(WindowLayout::Strip));
+            assert_eq!(size(&f, calc).0, 932);
+        }
+    }
+
+    /// What the window is called at its first commit decides, once. If it
+    /// was a column until then, the others are as if it had not been.
+    #[test]
+    fn strip_window_rule_opens_floating_by_a_late_title_once() {
+        for position in [
+            OpenWindowPosition::Right,
+            OpenWindowPosition::Left,
+            OpenWindowPosition::Below,
+            OpenWindowPosition::Above,
+        ] {
+            for by_title in [true, false] {
+                let case = format!("{position:?} by title {by_title}");
+                let mut f = layout_windows();
+                f.manager.set_motion_allowed(true);
+                assert!(f.manager.set_scroll(&mut f.comp.state, true));
+                f.manager.set_open_window_position(position);
+                set_rules(
+                    &mut f,
+                    "[{'title': <'gamma'>, 'open-floating': <true>},
+                      {'app-id': <'org.tuna.Calc'>, 'open-floating': <true>}]",
+                );
+                // A height the user chose for a window alone in its column.
+                for key in super::SHORTER_CHORD {
+                    press(&mut f.manager, &mut f.comp, key);
+                }
+                for key in super::SHORTER_CHORD.into_iter().rev() {
+                    release(&mut f.manager, &mut f.comp, key);
+                }
+                assert!(size(&f, f.id_b).1 < 736, "{case}");
+                f.manager.step_strip_view(1.0);
+                let columns = |f: &Fixture| {
+                    (
+                        [f.id_a, f.id_b].map(|id| f.manager.geometry(id)),
+                        [f.id_a, f.id_b].map(|id| f.manager.render_geometry(id)),
+                        f.manager.strip_offset(),
+                    )
+                };
+                let before = columns(&f);
+                let mut window = map_uncommitted(&mut f, |_| {});
+                let id = id_of(&f, "untitled");
+                assert!(!floats(&f, id), "{case}");
+                assert_ne!(columns(&f), before, "{case}: a column until now");
+                f.manager.step_strip_view(0.05);
+                first_commit(&mut f, &mut window, |toplevel| {
+                    if by_title {
+                        toplevel.set_title("gamma".to_owned());
+                    } else {
+                        toplevel.set_app_id("org.tuna.Calc".to_owned());
+                    }
+                });
+                assert!(floats(&f, id), "{case}");
+                assert_eq!(columns(&f), before, "{case}");
+                assert!(!f.manager.step_strip_view(0.01), "{case}: no animation");
+                assert_eq!(columns(&f), before, "{case}");
+                assert_eq!(f.manager.model().focused(), Some(id), "{case}");
+                let (conn, queue, client) = &mut window;
+                draw_chosen(&mut f, (conn, queue, client), (420, 310));
+                assert_eq!(size(&f, id), (420, 310), "{case}");
+                assert_eq!(columns(&f), before, "{case}");
+
+                // Neither a rename nor new rules touch an open window.
+                first_commit(&mut f, &mut window, |toplevel| {
+                    toplevel.set_title("other".to_owned());
+                    toplevel.set_app_id("org.tuna.Other".to_owned());
+                });
+                assert!(floats(&f, id), "{case}");
+                let mut plain =
+                    open_late(&mut f, |toplevel| toplevel.set_title("plain".to_owned()));
+                let id = id_of(&f, "plain");
+                first_commit(&mut f, &mut plain, |toplevel| {
+                    toplevel.set_title("gamma".to_owned());
+                });
+                assert!(!floats(&f, id), "{case}");
+            }
+        }
+    }
+
+    /// Windows that open together, each named only at its first commit: one
+    /// that floats then leaves no trace in the strip, whatever opened after
+    /// it and whichever commits first. Named before they map, the floating
+    /// ones never were columns, so both must come out the same.
+    #[test]
+    fn strip_window_rule_opens_floating_beside_other_opening_windows() {
+        /// Its title, and whether its client asks to be maximized.
+        type Opens = (&'static str, bool);
+        /// Windows in the order they map, and orders they commit in.
+        type Case = (&'static [Opens], &'static [&'static [usize]]);
+        const FLOAT: Opens = ("float", false);
+        const FLOAT_MAX: Opens = ("float", true);
+        const PLAIN: Opens = ("plain", false);
+        const PLAIN_MAX: Opens = ("plain", true);
+        let cases: [Case; 9] = [
+            (&[FLOAT, FLOAT], &[&[0, 1], &[1, 0]]),
+            (&[FLOAT, PLAIN], &[&[0, 1], &[1, 0]]),
+            (&[PLAIN, FLOAT], &[&[0, 1], &[1, 0]]),
+            (&[FLOAT_MAX, FLOAT], &[&[0, 1], &[1, 0]]),
+            (&[FLOAT_MAX, FLOAT_MAX], &[&[0, 1], &[1, 0]]),
+            (&[FLOAT_MAX, PLAIN], &[&[0, 1], &[1, 0]]),
+            (&[FLOAT_MAX, PLAIN_MAX], &[&[0, 1], &[1, 0]]),
+            (&[FLOAT, FLOAT, FLOAT], &[&[0, 2, 1], &[1, 0, 2]]),
+            (&[FLOAT, PLAIN, FLOAT], &[&[0, 1, 2], &[2, 0, 1]]),
+        ];
+        let run = |position, filled: bool, windows: &[Opens], order: &[usize], late: bool| {
+            let mut f = layout_windows();
+            assert!(f.manager.set_scroll(&mut f.comp.state, true));
+            let _c = open_column(&mut f, "c");
+            let _d = open_column(&mut f, "d");
+            let others = ["alpha", "beta", "c", "d"].map(|title| id_of(&f, title));
+            if filled {
+                f.manager.focus(&mut f.comp.state, Some(others[0]));
+                f.manager.focus(&mut f.comp.state, Some(others[1]));
+                // A height the user chose for a window alone in its column.
+                for key in super::SHORTER_CHORD {
+                    press(&mut f.manager, &mut f.comp, key);
+                }
+                for key in super::SHORTER_CHORD.into_iter().rev() {
+                    release(&mut f.manager, &mut f.comp, key);
+                }
+                assert_eq!(size(&f, others[1]), (616, 660));
+                assert_eq!(f.manager.strip_offset(), 0.0);
+            } else {
+                for id in others {
+                    assert!(f.manager.toggle_strip_float(&mut f.comp.state, id));
+                }
+            }
+            f.manager.set_open_window_position(position);
+            set_rules(&mut f, "[{'title': <'float'>, 'open-floating': <true>}]");
+            let mut ids = others.to_vec();
+            let mut clients: Vec<(Connection, EventQueue<Client>, Client)> = Vec::new();
+            for (title, maximized) in windows {
+                clients.push(map_uncommitted(&mut f, |toplevel| {
+                    if !late {
+                        toplevel.set_title((*title).to_owned());
+                    }
+                    if *maximized {
+                        toplevel.set_maximized();
+                    }
+                }));
+                let newest = f.manager.model().windows().map(|window| window.id).max();
+                ids.push(newest.unwrap());
+            }
+            for index in order {
+                first_commit(&mut f, &mut clients[*index], |toplevel| {
+                    toplevel.set_title(windows[*index].0.to_owned());
+                });
+            }
+            for (conn, queue, client) in &mut clients {
+                sync_client(&mut f.comp, conn, queue, client);
+            }
+            let shown: Vec<_> = ids
+                .iter()
+                .map(|id| {
+                    // Where a floating window is placed is not the strip's.
+                    let rect = (!floats(&f, *id)).then(|| f.manager.geometry(*id));
+                    (rect, f.manager.window_layout(*id))
+                })
+                .collect();
+            let told: Vec<_> = clients.iter().map(|window| told(&window.2)).collect();
+            (shown, told, f.manager.strip_offset())
+        };
+        for position in [
+            OpenWindowPosition::Right,
+            OpenWindowPosition::Left,
+            OpenWindowPosition::Below,
+            OpenWindowPosition::Above,
+        ] {
+            for (windows, orders) in cases {
+                for order in orders {
+                    for filled in [true, false] {
+                        assert_eq!(
+                            run(position, filled, windows, order, true),
+                            run(position, filled, windows, order, false),
+                            "{position:?} filled {filled} {windows:?} in order {order:?}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    /// A choice made for the shared column meanwhile is not undone with the
+    /// window that floats.
+    #[test]
+    fn strip_window_rule_floating_keeps_what_others_chose_meanwhile() {
+        for (asks, full) in [(false, true), (true, true), (true, false)] {
+            let mut f = layout_windows();
+            assert!(f.manager.set_scroll(&mut f.comp.state, true));
+            f.manager
+                .set_open_window_position(OpenWindowPosition::Below);
+            set_rules(&mut f, "[{'title': <'gamma'>, 'open-floating': <true>}]");
+            let mut window = map_uncommitted(&mut f, |toplevel| {
+                if asks {
+                    toplevel.set_maximized();
+                }
+            });
+            let id = id_of(&f, "untitled");
+            let width = |f: &Fixture| size(f, f.id_b).0;
+            assert_eq!(width(&f), if asks { 1248 } else { 616 });
+            // Beta, open before, takes the full width or gives it up.
+            assert!(f.manager.set_maximized(&mut f.comp.state, f.id_b, full));
+            first_commit(&mut f, &mut window, |toplevel| {
+                toplevel.set_title("gamma".to_owned());
+            });
+            assert!(floats(&f, id));
+            assert_eq!(width(&f), if full { 1248 } else { 616 }, "asks {asks}");
+            let layout = if asks && full {
+                WindowLayout::Maximized
+            } else {
+                WindowLayout::Floating
+            };
+            assert_eq!(f.manager.window_layout(id), Some(layout), "asks {asks}");
+        }
+    }
+
+    /// A rule that only matched what the window was called before its first
+    /// commit does not keep it floating: it opens as any column does.
+    #[test]
+    fn strip_window_rule_floating_ends_with_the_name_it_matched() {
+        for position in [
+            OpenWindowPosition::Right,
+            OpenWindowPosition::Left,
+            OpenWindowPosition::Start,
+            OpenWindowPosition::End,
+            OpenWindowPosition::Below,
+            OpenWindowPosition::Above,
+        ] {
+            for fullscreen in [false, true] {
+                let open = |rules: &str| {
+                    let mut f = layout_windows();
+                    assert!(f.manager.set_scroll(&mut f.comp.state, true));
+                    f.manager.focus(&mut f.comp.state, Some(f.id_a));
+                    f.manager.set_open_window_position(position);
+                    set_rules(&mut f, rules);
+                    let mut window = map_uncommitted(&mut f, |toplevel| {
+                        if fullscreen {
+                            toplevel.set_fullscreen(None);
+                        }
+                    });
+                    let id = id_of(&f, "untitled");
+                    let floated = floats(&f, id);
+                    first_commit(&mut f, &mut window, |toplevel| {
+                        toplevel.set_title("gamma".to_owned());
+                    });
+                    let layouts = [f.id_a, f.id_b, id].map(|id| {
+                        let manager = &f.manager;
+                        (manager.geometry(id), manager.window_layout(id))
+                    });
+                    assert_eq!(f.manager.model().focused(), Some(id));
+                    (floated, layouts, window.2.configure_sizes.last().copied())
+                };
+                let floated = open("[{'title': <'untitled'>, 'open-floating': <true>}]");
+                let usual = open("[]");
+                assert!(floated.0 && !usual.0);
+                assert_eq!(
+                    (floated.1, floated.2),
+                    (usual.1, usual.2),
+                    "{position:?} fullscreen {fullscreen}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn strip_window_rule_opens_floating_on_a_named_workspace() {
+        for position in [OpenWindowPosition::Right, OpenWindowPosition::Below] {
+            for late in [false, true] {
+                let case = format!("{position:?} late {late}");
+                let mut f = named_workspaces();
+                f.manager.set_open_window_position(position);
+                set_rules(
+                    &mut f,
+                    "[{'title': <'/Inbox/'>, 'open-on-workspace': <'Mail'>,
+                       'open-floating': <true>}]",
+                );
+                let before = (super::active_strip(&f), f.manager.strip_offset());
+                let (conn, mut queue, mut client) = if late {
+                    open_late(&mut f, |toplevel| toplevel.set_title("Inbox".to_owned()))
+                } else {
+                    let (conn, queue, client, _) = open_app(&mut f, "Inbox", "app.any");
+                    (conn, queue, client)
+                };
+                let id = id_of(&f, "Inbox");
+                assert_eq!(workspace_of(&f, id), 1, "{case}");
+                draw_chosen(&mut f, (&conn, &mut queue, &mut client), (420, 310));
+                assert!(floats(&f, id), "{case}");
+                assert_eq!(size(&f, id), (420, 310), "{case}");
+                let after = (super::active_strip(&f), f.manager.strip_offset());
+                assert_eq!(after, before, "{case}");
+            }
+        }
+    }
+
+    /// Fullscreen by the rule or the client's own request, before or with
+    /// its name, goes back to the floating layer at the client's own size.
+    #[test]
+    fn strip_window_rule_floating_combines_with_fullscreen() {
+        #[derive(Debug, Clone, Copy, PartialEq)]
+        enum Asks {
+            Rule,
+            BeforeName,
+            WithName,
+        }
+        for asks in [Asks::Rule, Asks::BeforeName, Asks::WithName] {
+            for late in [false, true] {
+                let case = format!("{asks:?} late {late}");
+                let mut f = layout_windows();
+                assert!(f.manager.set_scroll(&mut f.comp.state, true));
+                let rule = if asks == Asks::Rule {
+                    ", 'open-fullscreen': <true>"
+                } else {
+                    ""
+                };
+                set_rules(
+                    &mut f,
+                    &format!("[{{'title': <'gamma'>, 'open-floating': <true>{rule}}}]"),
+                );
+                let columns = |f: &Fixture| [f.id_a, f.id_b].map(|id| f.manager.geometry(id));
+                let before = columns(&f);
+                let mut window = map_uncommitted(&mut f, |toplevel| {
+                    if !late {
+                        toplevel.set_title("gamma".to_owned());
+                    }
+                    if asks == Asks::BeforeName {
+                        toplevel.set_fullscreen(None);
+                    }
+                });
+                first_commit(&mut f, &mut window, |toplevel| {
+                    toplevel.set_title("gamma".to_owned());
+                    if asks == Asks::WithName {
+                        toplevel.set_fullscreen(None);
+                    }
+                });
+                let id = id_of(&f, "gamma");
+                let layout = f.manager.window_layout(id);
+                assert_eq!(layout, Some(WindowLayout::Fullscreen), "{case}");
+                assert_eq!(size(&f, id), (1280, 800), "{case}");
+                let (conn, queue, client) = &mut window;
+                assert_eq!(client.configure_sizes.last(), Some(&(1280, 800)));
+                assert!(told(client).1, "{case}");
+                draw(&mut f.comp, conn, queue, client, (1280, 800));
+                f.manager.reconcile(&mut f.comp.state);
+
+                client.toplevel.as_ref().unwrap().unset_fullscreen();
+                sync_client(&mut f.comp, conn, queue, client);
+                f.manager.reconcile(&mut f.comp.state);
+                sync_client(&mut f.comp, conn, queue, client);
+                draw_chosen(&mut f, (conn, queue, client), (420, 310));
+                assert!(floats(&f, id), "{case}");
+                let layout = f.manager.window_layout(id);
+                assert_eq!(layout, Some(WindowLayout::Floating), "{case}");
+                assert_eq!(size(&f, id), (420, 310), "{case}");
+                assert_eq!(columns(&f), before, "{case}");
+            }
+        }
+    }
+
+    /// `open-maximized` makes full-width columns, so floating wins; only the
+    /// client's own request maximizes the window, over the strip.
+    #[test]
+    fn strip_window_rule_floating_wins_over_open_maximized() {
+        for late in [false, true] {
+            for asks in [false, true] {
+                let case = format!("late {late} asks {asks}");
+                let mut f = layout_windows();
+                assert!(f.manager.set_scroll(&mut f.comp.state, true));
+                f.manager
+                    .set_open_window_position(OpenWindowPosition::Below);
+                set_rules(
+                    &mut f,
+                    "[{'title': <'gamma'>, 'open-floating': <true>, 'open-maximized': <true>}]",
+                );
+                let columns = |f: &Fixture| [f.id_a, f.id_b].map(|id| f.manager.geometry(id));
+                let before = columns(&f);
+                let mut window = map_uncommitted(&mut f, |toplevel| {
+                    if !late {
+                        toplevel.set_title("gamma".to_owned());
+                    }
+                    if asks {
+                        toplevel.set_maximized();
+                    }
+                });
+                first_commit(&mut f, &mut window, |toplevel| {
+                    toplevel.set_title("gamma".to_owned());
+                });
+                let id = id_of(&f, "gamma");
+                assert!(floats(&f, id), "{case}");
+                assert_eq!(told(&window.2), (asks, false), "{case}");
+                if asks {
+                    let layout = f.manager.window_layout(id);
+                    assert_eq!(layout, Some(WindowLayout::Maximized), "{case}");
+                    assert!(f.manager.set_maximized(&mut f.comp.state, id, false));
+                    let (conn, queue, client) = &mut window;
+                    sync_client(&mut f.comp, conn, queue, client);
+                }
+                let (conn, queue, client) = &mut window;
+                draw_chosen(&mut f, (conn, queue, client), (420, 310));
+                assert_eq!(size(&f, id), (420, 310), "{case}");
+                assert_eq!(columns(&f), before, "{case}");
+            }
+        }
+    }
+
+    #[test]
+    fn strip_window_rule_floating_leaves_dialogs_and_other_modes_alone() {
+        const ALL: &str = "[{'title': <'/dialog|untitled|gnome/'>, 'open-floating': <true>}]";
+        let mut f = layout_windows();
+        set_rules(&mut f, ALL);
+        let (_conn_g, _queue_g, _client_g, gnome) = open_app(&mut f, "gnome", "a");
+        assert!(f.manager.set_scroll(&mut f.comp.state, true));
+        assert_eq!(f.manager.window_layout(gnome), Some(WindowLayout::Strip));
+
+        // It floats by the rule until its parent is known, over it then,
+        // and is a column once the parent lets go.
+        let (conn, mut queue, mut client, _) = open_app(&mut f, "parent", "a");
+        let qh = queue.handle();
+        let surface = client.compositor.as_ref().unwrap().create_surface(&qh, ());
+        let base = client.xdg_base.as_ref().unwrap();
+        let xdg_surface = base.get_xdg_surface(&surface, &qh, ());
+        let dialog = xdg_surface.get_toplevel(&qh, ());
+        sync_client(&mut f.comp, &conn, &mut queue, &mut client);
+        f.manager.reconcile(&mut f.comp.state);
+        let id = id_of(&f, "untitled");
+        assert!(floats(&f, id));
+        dialog.set_title("dialog".to_owned());
+        dialog.set_parent(client.toplevel.as_ref());
+        surface.commit();
+        sync_client(&mut f.comp, &conn, &mut queue, &mut client);
+        f.manager.reconcile(&mut f.comp.state);
+        assert_eq!(f.manager.strip_floated(id), None, "a dialog");
+        assert_eq!(f.manager.window_layout(id), Some(WindowLayout::Floating));
+        assert!(!f.manager.floats_over_strip(id), "its parent is a column");
+        dialog.set_parent(None);
+        sync_client(&mut f.comp, &conn, &mut queue, &mut client);
+        f.manager.reconcile(&mut f.comp.state);
+        assert_eq!(f.manager.window_layout(id), Some(WindowLayout::Strip));
+    }
+
+    /// What the user toggled before the rule was settled stays.
+    #[test]
+    fn strip_window_rule_floating_leaves_a_window_the_user_toggled() {
+        let mut f = layout_windows();
+        assert!(f.manager.set_scroll(&mut f.comp.state, true));
+        for (before, after) in [("early", "early"), ("late", "gamma"), ("early", "late")] {
+            for toggles in [1, 2] {
+                set_rules(
+                    &mut f,
+                    "[{'title': <'/early|gamma/'>, 'open-floating': <true>}]",
+                );
+                let mut window =
+                    map_uncommitted(&mut f, |toplevel| toplevel.set_title(before.to_owned()));
+                let id = id_of(&f, before);
+                assert_eq!(floats(&f, id), before == "early");
+                for _ in 0..toggles {
+                    assert!(f.manager.toggle_strip_float(&mut f.comp.state, id));
+                }
+                let chosen = floats(&f, id);
+                first_commit(&mut f, &mut window, |toplevel| {
+                    toplevel.set_title(after.to_owned());
+                });
+                assert_eq!(floats(&f, id), chosen, "{before} {after} {toggles}");
+                drop(window);
+                sync_client(&mut f.comp, &f.conn_a, &mut f.queue_a, &mut f.client_a);
+                f.manager.reconcile(&mut f.comp.state);
+            }
         }
     }
 

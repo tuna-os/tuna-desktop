@@ -122,6 +122,9 @@ class Selection(unittest.TestCase):
                      "tests/gnome-reference/ibus-client.py",
                      "tests/gnome-reference/close-dialog.js",
                      "scripts/lib/tuna-close-dialog-compare",
+                     "tests/gnome-reference/keyring-prompt.js",
+                     "scripts/lib/tuna-keyring-prompt-client.sh",
+                     "scripts/lib/tuna-keyring-prompt-compare",
                      "scripts/tuna-parity-capture",
                      "scripts/lib/tuna-parity-close-dialog.sh"):
             for run in (0, 4):
@@ -137,6 +140,19 @@ class Selection(unittest.TestCase):
         for run in (0, 4):
             self.assertEqual(pr("tests/gnome-reference/close-dialog-reference.json", run=run),
                              ["desktop-proofs", "gtk-shell"])
+
+    def test_the_measured_keyring_reference_runs_what_reads_it(self):
+        # G-KEYRING-PROMPTER's measured sizes.
+        for run in (0, 4):
+            self.assertEqual(pr("tests/gnome-reference/keyring-prompt-reference.json", run=run),
+                             ["gtk-shell"])
+
+    def test_the_keyring_gates_run_the_size_checks_own_test(self):
+        # tuna-gnome-reference-tests.sh runs its size check in desktop-proofs.
+        for run in (0, 4):
+            lanes = pr("scripts/lib/tuna-keyring-prompter-proof.sh", run=run)
+            self.assertIn("desktop-proofs", lanes)
+            self.assertIn("gtk-shell", lanes)
 
     def test_the_measured_swipe_reference_runs_what_reads_it(self):
         # The distiller's lane, and G-SWIPE-GNOME51's replay of the capture.
@@ -890,6 +906,10 @@ class Selection(unittest.TestCase):
                     # journey builds the .deb that ships it (G-IDENTITY-DEB).
                     self.assertIn('journey', pr(path, run=run))
                     self.assertNotIn('gtk-shell', pr(path, run=run))
+        # Its run against a real Synapse (G-IDENTITY-LIVE-*).
+        for path in ("scripts/tuna-identity-live-proof",
+                     "scripts/lib/synapse-requirements.txt"):
+            self.assertEqual(pr(path), ["desktop-proofs"])
         # Its unit and activation file: only the packages install them.
         for path in ("share/systemd/user/tuna-identityd.service",
                      "share/dbus-1/services/org.tunaos.Identity1.service"):
@@ -1933,6 +1953,18 @@ sys.exit(subprocess.run(["jq", "-r", query], input=json.dumps(page), text=True).
                     self.assertIn("marlin-vm", selected)
                     self.assertIn("arch-package", selected)
 
+    def test_the_protocol_probe_selects_its_installed_session_lane(self):
+        # V-PROTOCOL-CLIENTS runs protocol-probe in the marlin-vm integration
+        # leg; its nested gates keep every lane a compositor example selects.
+        probe = "crates/compositor/examples/protocol-probe.rs"
+        for run in range(len(m.ROTATION)):
+            with self.subTest(run=run):
+                selected = pr(probe, run=run, size=0)
+                self.assertLessEqual(set(pr("crates/compositor/examples/unlisted.rs", run=run, size=0)), set(selected))
+                self.assertLessEqual({"gtk-shell", "arch-package", "marlin-vm"}, set(selected))
+                self.assertIn("marlin-vm", pr("packaging/marlin/vm-lane/Containerfile.protocol-clients",
+                                              run=run, size=0))
+
     def test_night_light_geoclue_feed_selects_its_live_daemon_lane(self):
         # V-NIGHT-LIGHT-GEOCLUE (marlin-vm-autotz) alone runs a real GeoClue (#1204).
         for run in range(len(m.ROTATION)):
@@ -2099,6 +2131,12 @@ sys.exit(subprocess.run(["jq", "-r", query], input=json.dumps(page), text=True).
         for gate in ("G-IDENTITY-DEVICE-SIGNED pass", "G-IDENTITY-TAMPER pass",
                      "G-IDENTITY-ACCOUNT pass"):
             self.assertIn(gate, step["run"])
+        # The live proof appends to the same file before it is uploaded.
+        live = next(i for i, s in enumerate(job["steps"])
+                    if "scripts/tuna-identity-live-proof" in str(s.get("run", "")))
+        self.assertIn('--assertions "$RUNNER_TEMP/identity/assertions.txt"', job["steps"][live]["run"])
+        self.assertLess(job["steps"].index(step), live)
+        self.assertEqual(job["steps"][live + 1]["with"]["name"], "identity")
         self.assertIn("identity", m._upload_names(job))
         ledger = self.jobs["parity-ledger"]["steps"]
         self.assertIn("identity", [s.get("with", {}).get("name") for s in ledger])

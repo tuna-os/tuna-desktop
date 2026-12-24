@@ -17,7 +17,9 @@
 //! nothing here starts the tokio runtime that crate's dependencies link.
 //! The few client-server calls go through ureq on blocking threads.
 //!
-//! Follow-up on #1547: interactive SAS verification.
+//! It has no interactive SAS verification: the person verifies a peer (SAS
+//! or QR) in any Matrix client, and the daemon only reads the cross-signing
+//! signatures that leaves on the homeserver (`cross_signing`).
 
 mod backup;
 pub mod binding;

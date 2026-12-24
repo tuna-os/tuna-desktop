@@ -298,6 +298,7 @@ gtk-shell	assertions.txt	G-QS-WWAN-ABSENT
 gtk-shell	assertions.txt	G-REMOTE-ACCESS-INDICATOR
 gtk-shell	assertions.txt	G-RESIZE-BORDER
 gtk-shell	assertions.txt	G-SCREENCAST-DBUS
+gtk-shell	assertions.txt	G-SCREENCAST-POINTER
 gtk-shell	assertions.txt	G-SCREENCAST-UI
 gtk-shell	assertions.txt	G-SCREENSAVER
 gtk-shell	assertions.txt	G-SCREENSHOT-BUTTON
@@ -428,6 +429,7 @@ gtk-shell	assertions.txt	G-WINDOW-MENU-KEYS
 gtk-shell	assertions.txt	G-WINDOW-SWITCHER
 gtk-shell	assertions.txt	G-WINDOWS
 gtk-shell	assertions.txt	G-WM-KEYS
+gtk-shell	assertions.txt	G-WM-KEYS-NUMBERED
 gtk-shell	assertions.txt	G-WM-KEYS-PARITY
 gtk-shell	assertions.txt	G-WM-REBIND
 gtk-shell	assertions.txt	G-WORKSPACE-SLIDE
@@ -624,6 +626,7 @@ gtk-shell	initial-setup/assertions.txt	G-INITIAL-SETUP-A11Y
 gtk-shell	initial-setup/assertions.txt	G-INITIAL-SETUP-NO-LAUNCH
 gtk-shell	initial-setup/assertions.txt	G-INITIAL-SETUP-OSK
 gtk-shell	initial-setup/assertions.txt	G-INITIAL-SETUP-PANEL
+gtk-shell	keyring-dialog-entries/assertions.txt	KEYRING-DIALOG-ENTRIES
 gtk-shell	keyring-prompter/assertions.txt	G-KEYRING-GNOME-KEYRING
 gtk-shell	keyring-prompter/assertions.txt	G-KEYRING-ISOLATION
 gtk-shell	keyring-prompter/assertions.txt	G-KEYRING-PINENTRY
@@ -1232,6 +1235,7 @@ tuna-deb-installed-proof	controls/assertions.txt	G-QS-WWAN-ABSENT
 tuna-deb-installed-proof	controls/assertions.txt	G-REMOTE-ACCESS-INDICATOR
 tuna-deb-installed-proof	controls/assertions.txt	G-RESIZE-BORDER
 tuna-deb-installed-proof	controls/assertions.txt	G-SCREENCAST-DBUS
+tuna-deb-installed-proof	controls/assertions.txt	G-SCREENCAST-POINTER
 tuna-deb-installed-proof	controls/assertions.txt	G-SCREENCAST-UI
 tuna-deb-installed-proof	controls/assertions.txt	G-SCREENSAVER
 tuna-deb-installed-proof	controls/assertions.txt	G-SCREENSHOT-BUTTON
@@ -1359,6 +1363,7 @@ tuna-deb-installed-proof	controls/assertions.txt	G-WINDOW-MENU-KEYS
 tuna-deb-installed-proof	controls/assertions.txt	G-WINDOW-SWITCHER
 tuna-deb-installed-proof	controls/assertions.txt	G-WINDOWS
 tuna-deb-installed-proof	controls/assertions.txt	G-WM-KEYS
+tuna-deb-installed-proof	controls/assertions.txt	G-WM-KEYS-NUMBERED
 tuna-deb-installed-proof	controls/assertions.txt	G-WM-KEYS-PARITY
 tuna-deb-installed-proof	controls/assertions.txt	G-WM-REBIND
 tuna-deb-installed-proof	controls/assertions.txt	G-WORKSPACE-SLIDE

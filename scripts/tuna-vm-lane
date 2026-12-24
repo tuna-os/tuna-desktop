@@ -49,8 +49,8 @@ socket, polls it over the guest agent, retrieves its files into soak/
 writes soak/summary.md and soak/summary.json (docs/soak.md).
 
 With --app-integration (either image, its own single boot), the guest gets a
-second, hotpluggable head and the file-picker, Introspect, sandbox, output and
-IME gates of scripts/lib/vm_app_integration.py run instead of the tour.
+second, hotpluggable head and the file-picker, Introspect, sandbox, output,
+IME and protocol-client gates of scripts/lib/vm_app_integration.py run instead of the tour.
 
 Usage:
   scripts/tuna-vm-lane --disk DISK.raw [--out DIR] [--timeout S] [--tour]
