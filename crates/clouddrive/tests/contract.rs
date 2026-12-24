@@ -1,11 +1,11 @@
-//! `org.tuna.CloudDrive1` on a private bus, over the mock remote and, in two
+//! `org.tuna.CloudDrive1` on a private bus, over the mock remote and, in three
 //! tests, over the WebDAV engine and a test server (G-CLOUDDRIVE-WEBDAV,
 //! G-CLOUDDRIVE-PLACEHOLDER, G-CLOUDDRIVE-PIN, G-CLOUDDRIVE-CONFLICT,
 //! G-CLOUDDRIVE-RESTART, G-CLOUDDRIVE-NEWFILE, G-CLOUDDRIVE-WEB-URL,
 //! G-CLOUDDRIVE-VERSIONS, G-CLOUDDRIVE-WEB-ONLY, G-CLOUDDRIVE-FILES-MENU,
 //! G-CLOUDDRIVE-STATUS, G-CLOUDDRIVE-SCHEDULE, G-CLOUDDRIVE-AUTO-PAUSE,
-//! G-CLOUDDRIVE-ACCOUNT). The Files menu test needs `/usr/bin/python3` with
-//! PyGObject, and fails without.
+//! G-CLOUDDRIVE-ACCOUNT, G-CLOUDDRIVE-ACCOUNT-LIVE). The Files menu test
+//! needs `/usr/bin/python3` with PyGObject, and fails without.
 
 mod support;
 
@@ -15,11 +15,11 @@ use std::sync::{mpsc, Arc};
 use std::time::{Duration, Instant};
 
 use futures_lite::{future, StreamExt};
-use support::bus::{connect, Bus};
+use support::bus::{call, connect, Bus};
 use support::goa::{Account, Goa};
 use support::system::{self, NetworkManager, OddNetworkManager, OldPowerProfiles, PowerProfiles};
 use support::webdav::DavServer;
-use support::MockRemote;
+use support::{give_it_time, wait_until, MockRemote, FAST, ONCE};
 use tuna_clouddrive::accounts;
 use tuna_clouddrive::drive::Drive;
 use tuna_clouddrive::engine::Engine;
@@ -37,27 +37,6 @@ struct Session<E = MockRemote> {
     system: RefCell<Option<Connection>>,
     bus: Bus,
     dir: tempfile::TempDir,
-}
-
-fn call<B, R>(client: &Connection, method: &str, body: &B) -> Result<R, String>
-where
-    B: zbus::export::serde::Serialize + zbus::zvariant::DynamicType,
-    R: for<'d> zbus::zvariant::DynamicDeserialize<'d>,
-{
-    let reply = zbus::block_on(client.call_method(
-        Some("org.tuna.CloudDrive"),
-        "/org/tuna/CloudDrive",
-        Some("org.tuna.CloudDrive1"),
-        method,
-        body,
-    ));
-    match reply {
-        Ok(reply) => Ok(reply.body().deserialize().unwrap()),
-        Err(zbus::Error::MethodError(name, text, _)) => {
-            Err(format!("{name}: {}", text.unwrap_or_default()))
-        }
-        Err(error) => panic!("{method}: {error}"),
-    }
 }
 
 impl Session {
@@ -579,31 +558,6 @@ fn the_overall_status_and_pause_are_served_over_the_bus() {
     assert!(web_url.unwrap_err().contains("NoWebUrl"));
     assert_eq!(session.status(), status("up-to-date", 0));
     assert_eq!(status_signals(&mut stream), [status("up-to-date", 0)]);
-}
-
-/// Many syncs a second.
-const FAST: Schedule = Schedule {
-    shortest: Duration::from_millis(10),
-    longest: Duration::from_millis(50),
-};
-
-/// The first sync, and then none that a test could see.
-const ONCE: Schedule = Schedule {
-    shortest: Duration::from_secs(3600),
-    longest: Duration::from_secs(3600),
-};
-
-fn wait_until(what: &str, done: impl Fn() -> bool) {
-    let deadline = Instant::now() + Duration::from_secs(20);
-    while !done() {
-        assert!(Instant::now() < deadline, "not in time: {what}");
-        std::thread::sleep(Duration::from_millis(5));
-    }
-}
-
-/// Time for a sync that must not come. Being too short cannot fail a test.
-fn give_it_time() {
-    std::thread::sleep(Duration::from_millis(200));
 }
 
 impl Session {
@@ -1144,6 +1098,57 @@ fn a_nextcloud_account_gets_a_synced_folder_over_the_bus() {
         assert_eq!(folders, listed);
         uploaded("edited");
     });
+    // No second folder and no conflict copy.
+    assert_eq!(std::fs::read_dir(&home).unwrap().count(), 1);
+    assert_eq!(std::fs::read_dir(&root).unwrap().count(), 1);
+    assert_eq!(server.paths(), ["a.txt"]);
+}
+
+#[test]
+fn an_account_switched_off_and_on_is_followed_without_a_restart_over_the_bus() {
+    let bus = Bus::start();
+    let server = DavServer::with(&[]);
+    let goa = Goa::start(&bus.address, &[Account::nextcloud("account_1", &server)]);
+    goa.switch_files("account_1", false);
+    let dir = tempfile::tempdir().unwrap();
+    let (home, state) = (dir.path().join("home"), dir.path().join("state"));
+    std::fs::create_dir(&home).unwrap();
+    std::fs::create_dir(&state).unwrap();
+    let client = zbus::block_on(connect(&bus.address).build()).unwrap();
+    let builder = service::serve(connect(&bus.address), Vec::new());
+    let service = zbus::block_on(builder.build()).unwrap();
+    let _syncing = zbus::block_on(service::start_syncing(&service, FAST)).unwrap();
+    let settle = Duration::from_millis(20);
+    let following = accounts::follow(&service, &home, &state, settle);
+    let _following = zbus::block_on(following).unwrap();
+    let folders = || call::<_, Vec<Listed>>(&client, "ListFolders", &()).unwrap();
+    assert_eq!(folders(), []);
+
+    let root = home.canonicalize().unwrap().join("Nextcloud");
+    let listed = [("Nextcloud".to_owned(), root.to_str().unwrap().to_owned())];
+    let file = root.join("a.txt");
+    let state = || call::<_, String>(&client, "GetState", &(file.to_str().unwrap(),));
+    let uploaded = |content: &str| {
+        wait_until(content, || server.read("a.txt").as_deref() == Some(content));
+    };
+    goa.switch_files("account_1", true);
+    wait_until("the folder", || folders() == listed);
+    std::fs::write(&file, "one").unwrap();
+    uploaded("one");
+    wait_until("synced", || state().unwrap() == "synced");
+
+    goa.switch_files("account_1", false);
+    wait_until("no folder", || folders().is_empty());
+    let error = state().unwrap_err();
+    assert!(error.starts_with("org.tuna.CloudDrive.Error.InvalidPath"));
+    std::fs::write(&file, "edited").unwrap();
+    give_it_time();
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), "edited");
+    assert_eq!(server.read("a.txt").unwrap(), "one");
+
+    goa.switch_files("account_1", true);
+    uploaded("edited");
+    assert_eq!(folders(), listed);
     // No second folder and no conflict copy.
     assert_eq!(std::fs::read_dir(&home).unwrap().count(), 1);
     assert_eq!(std::fs::read_dir(&root).unwrap().count(), 1);

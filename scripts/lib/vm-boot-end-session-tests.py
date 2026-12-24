@@ -22,6 +22,7 @@ loader = importlib.machinery.SourceFileLoader("vm_boot_lane", str(Path(__file__)
 spec = importlib.util.spec_from_loader(loader.name, loader)
 lane = importlib.util.module_from_spec(spec)
 loader.exec_module(lane)
+import vm_focus_persist  # noqa: E402
 
 
 class S3AbsoluteDeadline(unittest.TestCase):
@@ -1303,6 +1304,11 @@ class EndSessionClientsAndAccounts(unittest.TestCase):
                     scope["accounts_realname"]("arbitrary")
 
 
+# The user's own focus policy, not GNOME's defaults.
+FOCUS_ORIGINAL = {"focus-mode": "mouse", "auto-raise": "false", "auto-raise-delay": "300", "raise-on-click": "true",
+                  "mouse-button-modifier": "<Super>", "resize-with-right-button": "false"}
+
+
 class FakePowerGuest(FakeEndSessionGuest):
     """The guest as V-LOCKDOWN leaves it: tuna-test still logged in, in a
     session whose power menu offers Suspend alone. It reboots, shows the
@@ -1322,6 +1328,9 @@ class FakePowerGuest(FakeEndSessionGuest):
                         "old-files-age": "uint32 30", "remove-old-trash-files": "false"}
         self.zone = "Etc/UTC"
         self.multitasking = {"num-workspaces": "4", "dynamic-workspaces": "true", "workspaces-only-on-primary": "true"}
+        self.focus_keys = dict(FOCUS_ORIGINAL)
+        self.focus_reads = 0
+        self.focus_probe_down = False
 
     @classmethod
     def whole_receipt(cls, method):
@@ -1460,7 +1469,49 @@ class FakePowerGuest(FakeEndSessionGuest):
                 "workspaces": list(range(2 if dynamic else count)), "active_workspace": 0,
                 "multitasking": {"dynamic_workspaces": dynamic, "num_workspaces": count,
                                  "workspaces_only_on_primary": self.multitasking["workspaces-only-on-primary"] == "true"}}}
+        if action.startswith("wm-focus-"):
+            return self.focus_probe(action, *arguments)
         return super().run(action, *arguments)
+
+    def focus_probe(self, action, *arguments):
+        """tuna-vm-wm-gates' focus actions: a failure is a gates_error."""
+        assert self.logged_in, "the focus policy belongs to a session"
+        restarted = self.boot == 3
+        stored = self.focus_keys["focus-mode"] == "sloppy"
+        hangs = {"focus-probe-hangs": True, "focus-hangs-once-set": stored and not restarted,
+                 "focus-hangs-after-restart": stored and restarted}.get(self.fault, False)
+        if hangs and not (self.focus_probe_down and self.fault != "focus-probe-hangs"):
+            self.poisoned = self.focus_probe_down = True
+            raise TimeoutError("focus probe")
+        if action == "wm-focus-policy":
+            verb, name, value = arguments
+            assert verb == "set" and name in FOCUS_ORIGINAL, arguments
+            if self.fault == "focus-set-refused" and (name, value) == ("raise-on-click", "false"):
+                return {"gates_error": "CalledProcessError: gsettings set returned 1"}
+            if self.fault == "focus-restore-refused" and restarted and name == "auto-raise-delay":
+                return {"gates_error": "CalledProcessError: gsettings set returned 1"}
+            self.focus_keys[name] = value
+            return {name: value}
+        assert action == "wm-focus-observe" and not arguments, (action, arguments)
+        self.clock += 0.3
+        if restarted:
+            self.focus_reads += 1
+            if self.fault == "focus-value-lost" and self.focus_reads == 1:
+                self.focus_keys["auto-raise-delay"] = "500"
+            if self.fault == "focus-late" and self.focus_reads == 1:
+                return {"gates_error": "FileNotFoundError: tuna-vm-state.json"}
+        applied = self.focus_keys
+        if (self.fault == "focus-not-applied" and restarted) or self.fault == "focus-never-applied" or (
+                self.fault == "focus-late" and restarted and self.focus_reads < 4):
+            applied = FOCUS_ORIGINAL
+        return {"boot_id": "boot-2" if self.fault == "focus-same-boot" else f"boot-{self.boot}",
+                "settings": dict(self.focus_keys), "focus_policy": {
+                    "focus_mode": applied["focus-mode"], "auto_raise": applied["auto-raise"] == "true",
+                    "auto_raise_delay_ms": int(applied["auto-raise-delay"]),
+                    "raise_on_click": applied["raise-on-click"] == "true",
+                    "modifier": {"<Super>": 64, "<Alt>": 8}[applied["mouse-button-modifier"]],
+                    "resize_with_right_button": applied["resize-with-right-button"] == "true",
+                    "focus_change_on_pointer_rest": True}}
 
 
 class ConfirmedPowerGates(unittest.TestCase):
@@ -1479,13 +1530,15 @@ class ConfirmedPowerGates(unittest.TestCase):
             def record(gate, ok, detail):
                 self.assertNotIn(gate, recorded, "one verdict per gate")
                 recorded[gate] = (ok, detail)
-            with patch.object(lane, "time", guest), \
+            with patch.object(lane, "time", guest), patch.object(vm_focus_persist, "time", guest), \
                     patch.object(lane.guest_agent, "GuestAgent", connect), \
                     patch.object(lane, "await_login", lambda agent, _deadline: (agent.logged_in, None)):
                 lane.run_confirmed_power_gates(guest, "unused.sock", out, serial, guest, record, published=published)
             evidence = json.loads(Path(out, "lifecycle", "confirmed-power.json").read_text())
+            focus = json.loads(Path(out, "lifecycle", "focus-persist.json").read_text())
+        guest.focus_report = focus
         self.assertEqual(set(recorded), {*lane.CONFIRMED_POWER_GATES, "V-PRIVACY-PERSIST", "V-DATETIME-PERSIST",
-                                         "V-WORKSPACES-PERSIST"})
+                                         "V-WORKSPACES-PERSIST", "V-FOCUS-PERSIST"})
         return guest, recorded, evidence
 
     def test_both_gates_pass_from_the_session_lockdown_left_logged_in(self):
@@ -1522,6 +1575,45 @@ class ConfirmedPowerGates(unittest.TestCase):
                 self.assertTrue(recorded["V-WORKSPACES-PERSIST"][0], recorded)
                 self.assertIn("boot-2 -> boot-3", recorded["V-WORKSPACES-PERSIST"][1])
                 self.assertEqual(guest.multitasking, FakePowerGuest(None).multitasking)
+    def test_the_focus_policy_is_read_back_after_the_restart_and_restored(self):
+        """#347: on the source-built and the published image, also when the
+        new session publishes its state, then the policy, a little late."""
+        for published, fault in ((False, None), (True, None), (False, "focus-late")):
+            with self.subTest(published=published, fault=fault):
+                guest, recorded, _ = self.drive(fault, published=published)
+                self.assertTrue(all(ok for ok, _ in recorded.values()), recorded)
+                self.assertIn("boot-2 -> boot-3", recorded["V-FOCUS-PERSIST"][1])
+                self.assertEqual(guest.focus_report["restarted"]["settings"], vm_focus_persist.VALUES)
+                self.assertEqual(guest.focus_keys, FOCUS_ORIGINAL)
+
+    def test_each_focus_persistence_fault_fails_that_gate_alone(self):
+        """The user's values come back, whatever failed and whichever
+        connection was lost."""
+        for fault, message in (("focus-value-lost", "lost over the restart: {'auto-raise-delay': '500'}"),
+                               ("focus-not-applied", "the new compositor does not report"),
+                               ("focus-never-applied", "never reached the compositor"),
+                               ("focus-same-boot", "boot ID did not change"),
+                               ("focus-set-refused", "gsettings set returned 1"),
+                               ("focus-hangs-once-set", "TimeoutError"),
+                               ("focus-hangs-after-restart", "TimeoutError"),
+                               ("focus-probe-hangs", "TimeoutError")):
+            with self.subTest(fault=fault):
+                guest, recorded, _ = self.drive(fault)
+                self.assertIn(message, recorded["V-FOCUS-PERSIST"][1])
+                self.assertEqual([gate for gate, (ok, _) in recorded.items() if not ok], ["V-FOCUS-PERSIST"], recorded)
+                self.assertEqual(guest.focus_keys, FOCUS_ORIGINAL)
+
+    def test_one_focus_value_that_cannot_be_restored_keeps_no_other(self):
+        guest, recorded, _ = self.drive("focus-restore-refused")
+        self.assertEqual([gate for gate, (ok, _) in recorded.items() if not ok], ["V-FOCUS-PERSIST"], recorded)
+        self.assertIn("not restored", recorded["V-FOCUS-PERSIST"][1])
+        self.assertEqual({k for k, v in guest.focus_keys.items() if v != FOCUS_ORIGINAL[k]}, {"auto-raise-delay"})
+
+    def test_a_focus_value_already_stored_proves_nothing(self):
+        with patch.dict(FOCUS_ORIGINAL, {"auto-raise": "true"}):
+            _, recorded, _ = self.drive()
+        self.assertFalse(recorded["V-FOCUS-PERSIST"][0])
+        self.assertIn("already set before the gate set them: ['auto-raise']", recorded["V-FOCUS-PERSIST"][1])
 
     def test_a_hanging_persistence_probe_costs_no_other_gate_its_verdict(self):
         """Its poisoned connection is replaced before the next probe."""

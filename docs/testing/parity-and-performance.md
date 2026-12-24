@@ -82,7 +82,16 @@ frame per time. `scripts/tuna-desktop-motion-reference` distils
 `desktop-motion.json` and rejects a failed, incomplete or implausible capture,
 but not one that differs from Tuna Desktop. The `gnome-motion-reference`
 workflow runs both and publishes the result as above, with one notice per
-transition if it is too long. No reference is committed yet
+transition if it is too long.
+
+The recorded reference is `tests/gnome-reference/desktop-motion-reference.json`.
+`cargo:flashes_match_the_gnome_51_capture`,
+`cargo:the_crossfade_matches_the_gnome_51_capture` and
+`cargo:ripples_match_the_gnome_51_capture` compare Tuna Desktop's timing,
+opacity and scale with it, and `G-SCREENSHOT-FLASH-CLOCK` takes the opacities it
+expects in the output pixels from it. The wallpaper's and the ripples' pixels
+are not compared with GNOME's. Captures of the lock curtain, startup and monitor
+change are not scripted yet
 ([#1455](https://github.com/tuna-os/tuna-desktop/issues/1455)).
 
 `scripts/tuna-gnome-reference --transient-motion` records GNOME 51's transient
