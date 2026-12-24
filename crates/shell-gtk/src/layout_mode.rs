@@ -20,6 +20,8 @@ pub const TITLE: &str = "Window Layout";
 /// (`extension_settings::builtins`, #2017).
 pub const SETTINGS_TITLE: &str = "Window Layout Settings";
 pub const SETTINGS_PAGE: &str = "window-layout";
+/// The menu's item that starts the Scrolling tour (`layout_tour`, #2015).
+pub const TOUR_TITLE: &str = "Take the Scrolling Tour";
 
 /// A window layout, in the tile's menu order.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -75,7 +77,8 @@ pub fn settings() -> Option<gio::Settings> {
     })
 }
 
-fn current(settings: &gio::Settings) -> Layout {
+/// The layout in force.
+pub fn current(settings: &gio::Settings) -> Layout {
     Layout::from_nick(&settings.string(KEY))
 }
 
@@ -84,7 +87,8 @@ pub fn scrolling(settings: &gio::Settings) -> bool {
     current(settings) == Layout::Scrolling
 }
 
-fn set(settings: &gio::Settings, layout: Layout) {
+/// Switch to `layout`; a failed write is logged.
+pub fn set(settings: &gio::Settings, layout: Layout) {
     if current(settings) != layout {
         if let Err(error) = settings.set_string(KEY, layout.nick()) {
             eprintln!("tuna-shell-gtk: saving {KEY} failed: {error}");

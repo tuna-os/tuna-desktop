@@ -1016,6 +1016,9 @@
 #                    opens its settings page (#2017), and pressing
 #                    the tile switches between Windowed and the last
 #                    other layout (#2016)
+#   G-SCROLL-TOUR    the same menu starts the Scrolling tour, whose card goes
+#                    on with what the user does; Skip and Super+Shift+T
+#                    close it (#2015)
 #   G-SCROLL-WS-NAME the panel shows the active workspace's GNOME
 #                    workspace-names entry after Activities, in scroll
 #                    mode only, and follows a workspace switch (#2006)

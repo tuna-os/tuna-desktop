@@ -1,13 +1,18 @@
 //! The hands-on tour of a window layout (#2015): what it asks for, step by
 //! step, and whether it was offered yet. It draws nothing and touches no
-//! window. Its owner feeds it what the compositor reports and shows
-//! [`Tour::prompt`].
+//! window. Its owner (`layout_tour_window`) feeds a [`Guide`] what the
+//! compositor reports and shows [`Guide::step`] and [`Guide::prompt`].
 //!
-//! Only Scrolling has steps so far; Mosaic has its offer key alone.
+//! Only Scrolling has steps so far; Mosaic has its offer key alone. Nothing
+//! offers a tour by itself yet: the user starts it from the Window Layout
+//! menu.
+
+use std::cell::{Cell, RefCell};
 
 use gio::prelude::*;
+use tuna_shell_control::{features, Feature, FeatureBody};
 
-use crate::layout_mode::Layout;
+use crate::layout_mode::{self, Layout};
 use crate::shortcuts_overlay::{key_caps, Category, Entry};
 
 /// The value of an offer key before the tour was offered.
@@ -16,6 +21,8 @@ const NOT_OFFERED: &str = "not-offered";
 const OFFERED: &str = "offered";
 
 /// The user's answer to the offer.
+// The automatic offer is a later part of #2015.
+#[cfg_attr(not(test), expect(dead_code))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Answer {
     /// "Take the tour".
@@ -54,6 +61,8 @@ fn installed_key(settings: &gio::Settings, layout: Layout) -> Option<&'static st
 /// Whether to offer `layout`'s tour now that the user turned it on: true
 /// once per layout. The offer is remembered before it is shown, so one left
 /// unanswered does not come back; one that cannot be remembered is not made.
+// The automatic offer is a later part of #2015.
+#[cfg_attr(not(test), expect(dead_code))]
 pub fn take_offer(settings: &gio::Settings, layout: Layout) -> bool {
     installed_key(settings, layout).is_some_and(|key| {
         settings.string(key) == NOT_OFFERED && settings.set_string(key, OFFERED).is_ok()
@@ -61,6 +70,8 @@ pub fn take_offer(settings: &gio::Settings, layout: Layout) -> bool {
 }
 
 /// Remember the user's answer to `layout`'s offer.
+// The automatic offer is a later part of #2015.
+#[cfg_attr(not(test), expect(dead_code))]
 pub fn remember_answer(settings: &gio::Settings, layout: Layout, answer: Answer) {
     if let Some(key) = installed_key(settings, layout) {
         if let Err(error) = settings.set_string(key, answer.nick()) {
@@ -73,6 +84,17 @@ pub fn remember_answer(settings: &gio::Settings, layout: Layout, answer: Answer)
 /// `layout_event` in `Handled::Feature`. `LayoutLeft` is what the last step
 /// asks for, and it ends the tour at any other.
 pub use tuna_shell_control::features::layout_event::LayoutEvent as Event;
+
+/// The event in a named feature's frame; `None` for another feature, and for
+/// a body that cannot be decoded, which is logged.
+pub fn event(name: &str, body: &FeatureBody) -> Option<Event> {
+    if name != Event::NAME {
+        return None;
+    }
+    features::decode(body)
+        .inspect_err(|error| eprintln!("tuna-shell-gtk: {name} not understood: {error}"))
+        .ok()
+}
 
 /// Scroll mode's touchpad swipes, as `org.tuna.shell.strip` sets them. The
 /// shortcuts overlay lists GNOME's, which differ: in scroll mode three
@@ -278,12 +300,13 @@ impl Tour {
         }
     }
 
-    /// Leave the tour at any step.
-    pub fn skip(&mut self) {
-        self.left = &[];
+    /// The current step's number, from 1, and how many there are.
+    pub fn step(&self) -> (usize, usize) {
+        let total = SCROLLING.len();
+        ((total - self.left.len() + 1).min(total), total)
     }
 
-    /// Whether the tour is over: every step done, skipped, or the layout left.
+    /// Whether the tour is over: every step done, or the layout left.
     pub fn finished(&self) -> bool {
         self.left.is_empty()
     }
@@ -308,6 +331,101 @@ impl Tour {
         .flatten()
         .collect();
         Some(format!("{}: {}", step.ask, ways.join("; or ")))
+    }
+}
+
+/// A [`Tour`] under way.
+struct Running {
+    tour: Tour,
+    /// The layout to go back to, when the tour turned its own on.
+    before: Option<Layout>,
+}
+
+/// Runs the Scrolling tour: at most one, with the layout on, in an unlocked
+/// session. It changes the layout, so it borrows nothing of its own while the
+/// setting's handlers run.
+pub struct Guide {
+    settings: gio::Settings,
+    running: RefCell<Option<Running>>,
+    locked: Cell<bool>,
+}
+
+impl Guide {
+    /// `settings` are [`layout_mode::settings`].
+    pub fn new(settings: gio::Settings) -> Self {
+        Self {
+            settings,
+            running: RefCell::default(),
+            locked: Cell::default(),
+        }
+    }
+
+    /// Start the tour from its first step, also when one is under way, and
+    /// turn Scrolling on for it.
+    pub fn start(&self) {
+        if self.locked.get() {
+            return;
+        }
+        let now = layout_mode::current(&self.settings);
+        let restarted = self.running.take();
+        let before = if now == Layout::Scrolling {
+            restarted.and_then(|running| running.before)
+        } else {
+            Some(now)
+        };
+        layout_mode::set(&self.settings, Layout::Scrolling);
+        if layout_mode::scrolling(&self.settings) {
+            let running = Tour::new(Layout::Scrolling).map(|tour| Running { tour, before });
+            self.running.replace(running);
+        }
+    }
+
+    /// Take a compositor event: true when the tour went on or ended.
+    pub fn handle(&self, event: Event) -> bool {
+        let mut running = self.running.borrow_mut();
+        let Some(tour) = running.as_mut().map(|running| &mut running.tour) else {
+            return false;
+        };
+        let moved = tour.handle(event);
+        if tour.finished() {
+            *running = None;
+        }
+        moved
+    }
+
+    /// End the tour, and turn Scrolling off again if the tour turned it on.
+    pub fn skip(&self) {
+        let before = self.running.take().and_then(|running| running.before);
+        if let Some(before) = before.filter(|_| layout_mode::scrolling(&self.settings)) {
+            layout_mode::set(&self.settings, before);
+        }
+    }
+
+    /// The layout setting changed: the tour is over once it is not
+    /// Scrolling, whose steps cannot be done then.
+    pub fn layout_changed(&self) {
+        if !layout_mode::scrolling(&self.settings) {
+            self.running.take();
+        }
+    }
+
+    /// The session locked, which ends the tour as [`Self::skip`] does, or
+    /// unlocked. None starts while it is locked.
+    pub fn set_locked(&self, locked: bool) {
+        self.locked.set(locked);
+        if locked {
+            self.skip();
+        }
+    }
+
+    /// [`Tour::step`] of the tour under way.
+    pub fn step(&self) -> Option<(usize, usize)> {
+        Some(self.running.borrow().as_ref()?.tour.step())
+    }
+
+    /// [`Tour::prompt`] of the tour under way.
+    pub fn prompt(&self, entries: &[Entry], swipes: Swipes) -> Option<String> {
+        self.running.borrow().as_ref()?.tour.prompt(entries, swipes)
     }
 }
 
@@ -407,14 +525,124 @@ mod tests {
         }
     }
 
+    /// A guide over fresh settings with `layout` on.
+    fn guide(fixture: &SettingsFixture, layout: Layout) -> Guide {
+        let settings = fixture.settings("org.tuna.shell.wm");
+        layout_mode::set(&settings, layout);
+        Guide::new(settings)
+    }
+
+    fn wm_fixture() -> SettingsFixture {
+        SettingsFixture::new(include_str!(
+            "../../../share/glib-2.0/schemas/org.tuna.shell.gschema.xml"
+        ))
+    }
+
     #[test]
-    fn skipping_ends_the_tour_at_any_step() {
+    fn starting_the_tour_turns_scrolling_on_and_skip_restores_the_layout() {
+        let _guard = crate::test_dispatch_guard();
+        let fixture = wm_fixture();
+        for before in [Layout::Windowed, Layout::Mosaic, Layout::Scrolling] {
+            let guide = guide(&fixture, before);
+            let layout = || layout_mode::current(&guide.settings);
+            assert_eq!(guide.step(), None);
+            guide.start();
+            assert_eq!(layout(), Layout::Scrolling, "from {before:?}");
+            assert_eq!(guide.step(), Some((1, 12)));
+            assert!(guide.handle(Event::WindowOpened));
+            assert_eq!(guide.step(), Some((2, 12)));
+            // Scrolling stays on when the tour found it on.
+            guide.skip();
+            assert_eq!(layout(), before);
+            assert_eq!(guide.step(), None);
+            assert_eq!(guide.prompt(&[], swipes()), None);
+            // With no tour an event goes nowhere, and Skip changes nothing.
+            assert!(!guide.handle(Event::WindowOpened));
+            layout_mode::set(&guide.settings, Layout::Scrolling);
+            guide.skip();
+            assert_eq!(layout(), Layout::Scrolling);
+        }
+    }
+
+    #[test]
+    fn leaving_scrolling_ends_the_tour_and_keeps_the_layout_chosen() {
+        let _guard = crate::test_dispatch_guard();
+        let fixture = wm_fixture();
+        for chosen in [Layout::Windowed, Layout::Mosaic] {
+            // The compositor's report and the setting come in either order.
+            for reported_first in [true, false] {
+                let guide = guide(&fixture, Layout::Windowed);
+                guide.start();
+                guide.layout_changed();
+                assert!(guide.step().is_some(), "Scrolling is still on");
+                if reported_first {
+                    assert!(guide.handle(Event::LayoutLeft));
+                    assert_eq!(guide.step(), None);
+                }
+                layout_mode::set(&guide.settings, chosen);
+                guide.layout_changed();
+                assert_eq!(guide.step(), None);
+                assert!(!guide.handle(Event::LayoutLeft));
+                guide.skip();
+                assert_eq!(layout_mode::current(&guide.settings), chosen);
+            }
+        }
+    }
+
+    #[test]
+    fn a_wrong_event_leaves_the_guide_at_its_step() {
+        let _guard = crate::test_dispatch_guard();
+        let fixture = wm_fixture();
+        let guide = guide(&fixture, Layout::Windowed);
+        guide.start();
+        assert!(!guide.handle(Event::ColumnMoved));
+        assert_eq!(guide.step(), Some((1, 12)));
+        // The last step's own event ends it.
         for step in &SCROLLING {
-            let mut tour = tour_at(step.done);
-            tour.skip();
-            assert!(tour.finished());
-            assert!(!tour.handle(step.done));
-            assert_eq!(tour.prompt(&entries(&defaults()), swipes()), None);
+            assert!(guide.step().is_some());
+            assert!(guide.handle(step.done));
+        }
+        assert_eq!(guide.step(), None);
+    }
+
+    #[test]
+    fn restarting_the_tour_goes_to_its_first_step_and_keeps_the_way_back() {
+        let _guard = crate::test_dispatch_guard();
+        let fixture = wm_fixture();
+        let guide = guide(&fixture, Layout::Mosaic);
+        guide.start();
+        assert!(guide.handle(Event::WindowOpened));
+        guide.start();
+        assert_eq!(guide.step(), Some((1, 12)));
+        // Scrolling was the first start's doing, not the user's.
+        guide.skip();
+        assert_eq!(layout_mode::current(&guide.settings), Layout::Mosaic);
+    }
+
+    #[test]
+    fn a_lock_ends_the_tour_and_none_starts_behind_it() {
+        let _guard = crate::test_dispatch_guard();
+        let fixture = wm_fixture();
+        let guide = guide(&fixture, Layout::Windowed);
+        guide.start();
+        guide.set_locked(true);
+        assert_eq!(guide.step(), None);
+        guide.start();
+        assert_eq!(guide.step(), None);
+        assert_eq!(layout_mode::current(&guide.settings), Layout::Windowed);
+        guide.set_locked(false);
+        assert_eq!(guide.step(), None, "an unlock brings no tour back");
+        guide.start();
+        assert_eq!(guide.step(), Some((1, 12)));
+    }
+
+    #[test]
+    fn only_a_whole_layout_event_is_taken_from_a_feature() {
+        let body = features::encode(&Event::ColumnMoved).unwrap();
+        assert_eq!(event("layout_event", &body), Some(Event::ColumnMoved));
+        assert_eq!(event("another_feature", &body), None);
+        for malformed in [vec![], vec![255], vec![0, 0]] {
+            assert_eq!(event("layout_event", &FeatureBody::new(malformed)), None);
         }
     }
 
