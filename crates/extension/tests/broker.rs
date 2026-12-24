@@ -1076,10 +1076,14 @@ fn a_spent_budget_is_reported_with_its_reason_until_a_manual_restart() {
         let frame: serde_json::Value = serde_json::from_slice(&frame).unwrap();
         if frame["type"] == "failed" {
             assert_eq!(frame["extension"], ID);
-            break frame["reason"].as_str().unwrap().to_owned();
+            assert_eq!(frame["reason"], REASON);
+            break frame["announce"].as_bool().expect("announce");
         }
     };
-    assert_eq!(reported(&mut shell_end, &mut reader), REASON);
+    assert!(
+        reported(&mut shell_end, &mut reader),
+        "a new failure asks for a notice"
+    );
     let launches = 1 + MAX_RESTARTS;
     let count = || std::fs::read_to_string(&pid_file).unwrap().lines().count();
     assert_eq!(count(), launches, "reported before the budget was spent");
@@ -1090,14 +1094,98 @@ fn a_spent_budget_is_reported_with_its_reason_until_a_manual_restart() {
     let mut shell_end = UnixStream::connect(&socket_path).unwrap();
     let mut reader = link_reader();
     set_extensions(&mut shell_end, &[&manifest]);
-    assert_eq!(reported(&mut shell_end, &mut reader), REASON);
+    assert!(
+        !reported(&mut shell_end, &mut reader),
+        "the first shell was already asked"
+    );
     std::thread::sleep(Duration::from_millis(500));
     assert_eq!(count(), launches);
 
-    // Restart gives it a whole new budget.
+    // Restart gives it a whole new budget, and spending it is news.
     restart(&mut shell_end, ID);
-    assert_eq!(reported(&mut shell_end, &mut reader), REASON);
+    assert!(reported(&mut shell_end, &mut reader));
     assert_eq!(count(), 2 * launches);
+
+    // Spent again while no shell is connected, the next one is asked.
+    restart(&mut shell_end, ID);
+    let mut view = ShellView::new();
+    read_until(
+        &mut shell_end,
+        &mut reader,
+        &mut view,
+        |message, _| matches!(message, ToShell::Unavailable { extension } if extension == ID),
+    );
+    drop(shell_end);
+    wait_for_pid_count(&pid_file, 3 * launches, Duration::from_secs(20));
+    std::thread::sleep(Duration::from_millis(500));
+    for announce in [true, false] {
+        let mut shell_end = UnixStream::connect(&socket_path).unwrap();
+        assert_eq!(reported(&mut shell_end, &mut link_reader()), announce);
+    }
+}
+
+#[test]
+fn the_sandbox_status_is_reported_at_launch_and_after_a_reconnect() {
+    let dir = tempdir().unwrap();
+    let plain = "org.tuna.extensions.Plain";
+    // Run directly: a sandboxed wrapper could not write its pid file.
+    let sandboxed_manifest = manifest_with_exec(dir.path(), ID, HELLO);
+    let mut text = std::fs::read_to_string(&sandboxed_manifest).unwrap();
+    text.push_str("[sandbox]\n");
+    std::fs::write(&sandboxed_manifest, text).unwrap();
+    let plain_manifest = manifest_with_exec(dir.path(), plain, HELLO);
+
+    let socket_path = dir.path().join("broker.sock");
+    let (broker_end, mut shell_end) = UnixStream::pair().unwrap();
+    let child = Command::new(BROKER)
+        .env("TUNA_EXTENSION_BROKER_SOCKET", &socket_path)
+        // Where the sandbox makes the extension's private directories.
+        .env("XDG_RUNTIME_DIR", subdirectory(dir.path(), "runtime"))
+        .env("XDG_CACHE_HOME", subdirectory(dir.path(), "cache"))
+        .stdin(Stdio::from(OwnedFd::from(broker_end)))
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let _broker = Broker(child);
+
+    let abi = tuna_extension::sandbox::landlock_abi();
+    let expected = BTreeMap::from([
+        (
+            ID.to_owned(),
+            serde_json::json!({
+                "filesystem": abi >= 1, "network": abi >= 4, "dbus": "undeclared",
+            }),
+        ),
+        (
+            plain.to_owned(),
+            serde_json::json!({
+                "filesystem": false, "network": false, "dbus": "undeclared",
+            }),
+        ),
+    ]);
+    let reported = |stream: &mut UnixStream, reader: &mut FrameReader| {
+        let mut statuses = BTreeMap::new();
+        while statuses.len() < expected.len() {
+            let frame: serde_json::Value = read(stream, reader);
+            if frame["type"] == "available" {
+                let id = frame["extension"].as_str().unwrap().to_owned();
+                statuses.insert(id, frame["sandbox"].clone());
+            }
+        }
+        statuses
+    };
+
+    // The first snapshot is empty, so these are the deltas.
+    let mut reader = link_reader();
+    revoke_nothing(&mut shell_end);
+    while read::<ToShell>(&mut shell_end, &mut reader) != ToShell::SnapshotEnd {}
+    set_extensions(&mut shell_end, &[&sandboxed_manifest, &plain_manifest]);
+    assert_eq!(reported(&mut shell_end, &mut reader), expected);
+
+    drop(shell_end);
+    let mut shell_end = UnixStream::connect(&socket_path).unwrap();
+    assert_eq!(reported(&mut shell_end, &mut link_reader()), expected);
 }
 
 #[test]

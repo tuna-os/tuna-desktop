@@ -28,6 +28,7 @@ use crate::broker::{Contribution, Session};
 use crate::capability::Capability;
 use crate::limits::MAX_FRAME;
 use crate::protocol::{write_frame_within, Event, FrameReader, NotifyAction};
+use crate::sandbox::Status;
 use crate::supervisor::{Decision, RestartBudget};
 
 /// Largest broker-to-shell frame. A contribution arrives in a request of
@@ -62,9 +63,12 @@ pub enum ToShell {
     /// The state since [`ToShell::SnapshotBegin`] is complete; it
     /// replaces whatever the shell remembered.
     SnapshotEnd,
-    /// The extension completed its hello.
+    /// The extension completed its hello. `sandbox` is the containment it
+    /// was launched with; a frame without it does not say.
     Available {
         extension: String,
+        #[serde(default)]
+        sandbox: Option<Status>,
     },
     Upsert {
         extension: String,
@@ -90,10 +94,14 @@ pub enum ToShell {
     },
     /// The extension's restart budget is spent: it is off for the session
     /// or until [`FromShell::Restart`]. `reason` is the last fault as the
-    /// user reads it ([`crate::broker::Fault`]'s display).
+    /// user reads it ([`crate::broker::Fault`]'s display). `announce` asks
+    /// the shell to tell the user: no frame about this failure was queued
+    /// to a shell before.
     Failed {
         extension: String,
         reason: String,
+        #[serde(default)]
+        announce: bool,
     },
     /// The extension is no longer enabled: the shell drops all it knows
     /// of it, as if a snapshot had left it out.
@@ -146,13 +154,32 @@ pub enum FromShell {
     },
 }
 
+/// Why an extension whose restart budget is spent is off.
+#[derive(Debug)]
+struct Failure {
+    reason: String,
+    /// A frame about it was queued to a shell ([`Hub::queued`]).
+    announced: bool,
+}
+
+impl Failure {
+    fn frame(&self, id: &str) -> ToShell {
+        ToShell::Failed {
+            extension: id.to_owned(),
+            reason: self.reason.clone(),
+            announce: !self.announced,
+        }
+    }
+}
+
 /// The broker's side: the sessions it owns.
 #[derive(Debug, Default)]
 pub struct Hub {
-    sessions: BTreeMap<String, Session>,
-    /// Extensions whose process is gone, with the reason once the restart
+    /// Each session with the containment its process was launched with.
+    sessions: BTreeMap<String, (Session, Status)>,
+    /// Extensions whose process is gone, with the failure once the restart
     /// budget is spent. They have no session.
-    down: BTreeMap<String, Option<String>>,
+    down: BTreeMap<String, Option<Failure>>,
 }
 
 impl Hub {
@@ -160,15 +187,29 @@ impl Hub {
         Self::default()
     }
 
-    /// Track `session` (a restarted extension replaces its old one).
-    pub fn insert(&mut self, session: Session) {
+    /// Track `session`, whose process was launched with `sandbox` (a
+    /// restarted extension replaces its old one).
+    pub fn insert(&mut self, session: Session, sandbox: Status) {
         let id = session.id().to_owned();
         self.down.remove(&id);
-        self.sessions.insert(id, session);
+        self.sessions.insert(id, (session, sandbox));
     }
 
     pub fn session_mut(&mut self, id: &str) -> Option<&mut Session> {
-        self.sessions.get_mut(id)
+        self.sessions.get_mut(id).map(|(session, _)| session)
+    }
+
+    fn session(&self, id: &str) -> Option<&Session> {
+        self.sessions.get(id).map(|(session, _)| session)
+    }
+
+    /// The delta for an extension that was just welcomed.
+    pub fn available(&self, id: &str) -> Option<ToShell> {
+        let (_, sandbox) = self.sessions.get(id)?;
+        Some(ToShell::Available {
+            extension: id.to_owned(),
+            sandbox: Some(*sandbox),
+        })
     }
 
     /// The extension's process is gone, and with it its session and
@@ -184,10 +225,22 @@ impl Hub {
     /// The extension is gone and stays off: its restart budget is spent.
     pub fn mark_failed(&mut self, id: &str, reason: String) -> ToShell {
         self.sessions.remove(id);
-        self.down.insert(id.to_owned(), Some(reason.clone()));
-        ToShell::Failed {
-            extension: id.to_owned(),
+        let failure = Failure {
             reason,
+            announced: false,
+        };
+        let frame = failure.frame(id);
+        self.down.insert(id.to_owned(), Some(failure));
+        frame
+    }
+
+    /// `message` is queued to a shell. A failure it carries is announced,
+    /// so later frames about it ask for no notice.
+    pub fn queued(&mut self, message: &ToShell) {
+        if let ToShell::Failed { extension, .. } = message {
+            if let Some(Some(failure)) = self.down.get_mut(extension) {
+                failure.announced = true;
+            }
         }
     }
 
@@ -204,13 +257,16 @@ impl Hub {
     /// The full state, as the frames to send a newly connected shell.
     pub fn snapshot(&self) -> Vec<ToShell> {
         let mut frames = vec![ToShell::SnapshotBegin];
-        for (id, session) in &self.sessions {
+        for (id, (session, sandbox)) in &self.sessions {
             let extension = id.clone();
             if !session.welcomed() {
                 frames.push(ToShell::Unavailable { extension });
                 continue;
             }
-            frames.push(ToShell::Available { extension });
+            frames.push(ToShell::Available {
+                extension,
+                sandbox: Some(*sandbox),
+            });
             frames.extend(session.contributions().iter().map(|(key, contribution)| {
                 ToShell::Upsert {
                     extension: id.clone(),
@@ -220,10 +276,7 @@ impl Hub {
             }));
         }
         frames.extend(self.down.iter().map(|(id, failed)| match failed {
-            Some(reason) => ToShell::Failed {
-                extension: id.clone(),
-                reason: reason.clone(),
-            },
+            Some(failure) => failure.frame(id),
             None => ToShell::Unavailable {
                 extension: id.clone(),
             },
@@ -234,7 +287,7 @@ impl Hub {
 
     /// The delta for `key` after its session changed, if it exists.
     pub fn upsert(&self, id: &str, key: &str) -> Option<ToShell> {
-        let contribution = self.sessions.get(id)?.contribution(key)?.clone();
+        let contribution = self.session(id)?.contribution(key)?.clone();
         Some(ToShell::Upsert {
             extension: id.to_owned(),
             key: key.to_owned(),
@@ -256,10 +309,7 @@ impl Hub {
                 extension,
                 key,
                 active,
-            } => (
-                extension,
-                self.sessions.get(extension)?.press(key, *active)?,
-            ),
+            } => (extension, self.session(extension)?.press(key, *active)?),
             FromShell::MenuItem {
                 extension,
                 key,
@@ -267,7 +317,7 @@ impl Hub {
                 value,
             } => (
                 extension,
-                self.sessions.get(extension)?.menu_item(key, item, *value)?,
+                self.session(extension)?.menu_item(key, item, *value)?,
             ),
             FromShell::NotificationAction {
                 extension,
@@ -275,9 +325,7 @@ impl Hub {
                 action,
             } => (
                 extension,
-                self.sessions
-                    .get(extension)?
-                    .notification_action(id, action)?,
+                self.session(extension)?.notification_action(id, action)?,
             ),
         };
         Some((id.clone(), event))
@@ -307,6 +355,8 @@ pub struct Shown<'a> {
 #[derive(Debug, Default)]
 struct ExtensionState {
     available: bool,
+    /// The containment it runs with, if the broker said.
+    sandbox: Option<Status>,
     /// Why it is off for the session, if it is.
     failed: Option<String>,
     contributions: BTreeMap<String, Contribution>,
@@ -352,9 +402,10 @@ impl ShellView {
                     self.state = LinkState::Connected;
                 }
             }
-            ToShell::Available { extension } => {
+            ToShell::Available { extension, sandbox } => {
                 let e = self.entry(extension);
                 e.available = true;
+                e.sandbox = sandbox;
                 e.failed = None;
             }
             ToShell::Upsert {
@@ -374,7 +425,10 @@ impl ShellView {
             ToShell::Unavailable { extension } => {
                 *self.entry(extension) = ExtensionState::default();
             }
-            ToShell::Failed { extension, reason } => {
+            // `announce` is an event for the shell, not state to keep.
+            ToShell::Failed {
+                extension, reason, ..
+            } => {
                 *self.entry(extension) = ExtensionState {
                     failed: Some(reason),
                     ..ExtensionState::default()
@@ -400,6 +454,15 @@ impl ShellView {
     /// Whether the extension is running, as far as the shell knows.
     pub fn available(&self, id: &str) -> bool {
         self.state == LinkState::Connected && self.extensions.get(id).is_some_and(|e| e.available)
+    }
+
+    /// The containment the extension runs with, if it runs and the broker
+    /// said.
+    pub fn sandbox(&self, id: &str) -> Option<Status> {
+        if !self.available(id) {
+            return None;
+        }
+        self.extensions.get(id)?.sandbox
     }
 
     /// Why the extension is off for the session, if its restart budget is
@@ -462,6 +525,12 @@ mod tests {
     use std::path::Path;
     use std::time::Duration;
 
+    const CONFINED: Status = Status {
+        filesystem: true,
+        network: true,
+        dbus: crate::sandbox::Dbus::Filtered,
+    };
+
     fn frame(value: &impl serde::Serialize) -> Vec<u8> {
         let mut wire = Vec::new();
         write_frame(&mut wire, value).unwrap();
@@ -506,7 +575,10 @@ mod tests {
             true,
         )
         .unwrap();
-        hub.insert(Session::new(&manifest, &BTreeSet::<Capability>::new(), now));
+        hub.insert(
+            Session::new(&manifest, &BTreeSet::<Capability>::new(), now),
+            CONFINED,
+        );
         let hello = frame(&Request::Hello {
             api: crate::API_VERSION,
             id: id.into(),
@@ -714,6 +786,77 @@ mod tests {
             .snapshot()
             .iter()
             .any(|f| matches!(f, ToShell::Failed { .. })));
+    }
+
+    #[test]
+    fn a_failure_is_announced_until_a_frame_about_it_is_queued() {
+        let id = "org.example.Test";
+        let announces = |hub: &Hub| {
+            hub.snapshot().iter().find_map(|f| match f {
+                ToShell::Failed { announce, .. } => Some(*announce),
+                _ => None,
+            })
+        };
+        let mut hub = Hub::new();
+        for _ in 0..2 {
+            let delta = hub.mark_failed(id, "stopped responding".into());
+            assert!(matches!(delta, ToShell::Failed { announce: true, .. }));
+            // Neither the dropped delta nor an unsent snapshot counts.
+            assert_eq!(announces(&hub), Some(true));
+            assert_eq!(announces(&hub), Some(true));
+            hub.queued(&delta);
+            assert_eq!(announces(&hub), Some(false));
+            // Restarted, a second failure is a new one.
+            hub.mark_down(id);
+            assert_eq!(announces(&hub), None);
+        }
+    }
+
+    #[test]
+    fn the_sandbox_status_lasts_as_long_as_the_process() {
+        let id = "org.example.Test";
+        let mut hub = Hub::new();
+        welcome(&mut hub, id, Instant::now());
+        let mut v = ShellView::new();
+        hub.snapshot().into_iter().for_each(|f| v.apply(f));
+        assert_eq!(v.sandbox(id), Some(CONFINED));
+        let delta = hub.available(id).unwrap();
+        for down in [
+            hub.mark_down(id),
+            hub.mark_failed(id, "crashed".into()),
+            hub.forget(id),
+        ] {
+            v.apply(delta.clone());
+            assert_eq!(v.sandbox(id), Some(CONFINED));
+            v.apply(down);
+            assert_eq!(v.sandbox(id), None);
+        }
+        assert_eq!(hub.available(id), None);
+
+        // Nothing runs, as far as the shell knows, without the link.
+        v.apply(delta);
+        v.lost(Instant::now());
+        assert_eq!(v.sandbox(id), None);
+    }
+
+    #[test]
+    fn frames_without_the_sandbox_or_announce_fields_still_parse() {
+        let parse = |json| serde_json::from_value::<ToShell>(json).unwrap();
+        assert_eq!(
+            parse(serde_json::json!({"type": "available", "extension": "a"})),
+            ToShell::Available {
+                extension: "a".into(),
+                sandbox: None,
+            }
+        );
+        assert_eq!(
+            parse(serde_json::json!({"type": "failed", "extension": "a", "reason": "crashed"})),
+            ToShell::Failed {
+                extension: "a".into(),
+                reason: "crashed".into(),
+                announce: false,
+            }
+        );
     }
 
     #[test]

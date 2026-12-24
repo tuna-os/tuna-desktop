@@ -102,6 +102,29 @@ incomplete capture and a direction that never moved. The
 and publishes the distilled JSON in its log, one job notice per direction and
 the step summary. No reference has been recorded yet.
 
+## Runa against the GTK shell
+
+Runa, the proof of concept on Rune ([ADR 0018](../adr/0018-rune-ui-framework-evaluation.md#the-runa-tuna-branch)),
+is on the branch `claude/upbeat-dirac-m6jn8d`. The `runa` workflow
+(`.github/workflows/runa.yml`) is on `main` and checks that branch out. It
+runs Runa's format check, clippy and tests, then compares its pixels with the
+GTK shell's and fails when an element is further off than the branch allows.
+The pairs are in the `runa-parity` artifact for 7 days. No pull request runs it:
+
+```sh
+gh workflow run runa.yml --ref main
+gh workflow run runa.yml --ref main -f prove_limits=true
+```
+
+The second sets every limit to 0 in the runner's checkout. Its step "Compare
+with the GTK shell" must fail with lines ending in `0.0% allowed`, which shows
+that an exceeded limit fails the run; a run that is red for another reason
+shows nothing. An earlier step fails, and the comparison does not run, when a
+setting it needs, such as `org.gnome.shell favorite-apps`, is not installed.
+`-f ref=<branch or commit>` tests something else than the branch's head. Pushes
+to the branch that touch Runa or the crates it shares start it too, once the
+branch has merged `main`.
+
 ## Rounded background blur parity
 
 The `blur-parity` lane runs `scripts/tuna-blur-parity --candidate DIR`

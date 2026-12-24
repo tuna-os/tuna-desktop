@@ -8,7 +8,8 @@
 //! everything else is composited as before. The commit goes through the
 //! output's `GbmBufferedSurface`, so page flips, presentation feedback and
 //! frame callbacks are those of any other frame. The client gets its buffer
-//! back only after another one replaced it on the plane.
+//! back only after another one replaced it on the plane. A surface may ask
+//! for an async flip instead ([`super::async_flip`]).
 //!
 //! A composited pointer is part of the frame, so an output with one is
 //! composited: direct scanout needs a hidden pointer, one on another output
@@ -19,12 +20,13 @@ use std::ffi::OsStr;
 use smithay::backend::allocator::{Buffer as _, Format, Modifier};
 use smithay::backend::drm::gbm::{framebuffer_from_dmabuf, GbmFramebuffer};
 use smithay::backend::renderer::{
-    element::{Element, RenderElement, UnderlyingStorage},
+    element::{Element, Id, RenderElement, UnderlyingStorage},
     gles::GlesRenderer,
     utils::Buffer,
 };
 use smithay::utils::Rectangle;
 
+use super::async_flip::Flip;
 use crate::native_repaint::FrameSignature;
 use crate::scaled_surface::ScaledSurface;
 
@@ -116,6 +118,8 @@ pub(crate) struct ClientFrame {
     /// Released to the client when dropped.
     pub buffer: Buffer,
     pub format: Format,
+    /// The element, and so the surface, it is of.
+    pub element: Id,
     /// Its place in the scene's elements.
     pub index: usize,
 }
@@ -137,6 +141,10 @@ pub struct DirectScanout {
     /// The last queued frame was a client's buffer.
     active: bool,
     frames: u64,
+    /// Of those, the ones flipped async (#2660).
+    async_frames: u64,
+    /// Async flips the kernel refused, shown by a normal flip instead.
+    async_refused: u64,
     fallback: Option<Fallback>,
     /// Kinds of buffer refused since the last frame that had no candidate:
     /// composited without asking for every frame again.
@@ -153,6 +161,8 @@ impl DirectScanout {
             name: name.to_owned(),
             active: false,
             frames: 0,
+            async_frames: 0,
+            async_refused: 0,
             fallback: None,
             refused: Vec::new(),
         }
@@ -241,6 +251,7 @@ impl DirectScanout {
                 fb,
                 buffer: buffer.clone(),
                 format,
+                element: element.id().clone(),
                 index,
             }),
             Err(error) => {
@@ -266,6 +277,16 @@ impl DirectScanout {
         self.frames += u64::from(direct);
     }
 
+    /// How a queued client buffer was `wanted` on screen, and the flip that
+    /// was `used`.
+    pub(crate) fn flipped(&mut self, wanted: Flip, used: Flip) {
+        match (wanted, used) {
+            (_, Flip::Async) => self.async_frames += 1,
+            (Flip::Async, Flip::Vsync) => self.async_refused += 1,
+            (Flip::Vsync, Flip::Vsync) => {}
+        }
+    }
+
     /// The plane shows a client's buffer, so the swapchain's buffers and
     /// their damage history miss what is on screen.
     pub(crate) fn active(&self) -> bool {
@@ -277,6 +298,8 @@ impl DirectScanout {
             "output": self.name,
             "in_use": self.active,
             "frames": self.frames,
+            "async_frames": self.async_frames,
+            "async_refused": self.async_refused,
             "fallback": self.fallback.map(|reason| format!("{reason:?}")),
         })
     }
@@ -469,12 +492,17 @@ mod tests {
         direct.queued(true);
         assert!(direct.active());
         assert_eq!(direct.snapshot()["frames"], 2);
+        direct.flipped(Flip::Async, Flip::Async);
+        direct.flipped(Flip::Async, Flip::Vsync);
+        direct.flipped(Flip::Async, Flip::Async);
+        direct.flipped(Flip::Vsync, Flip::Vsync);
         direct.decided(Some(Fallback::NotFullscreen));
         direct.queued(false);
         assert_eq!(
             direct.snapshot(),
             serde_json::json!({
-                "output": "Virtual-1", "in_use": false, "frames": 2, "fallback": "NotFullscreen",
+                "output": "Virtual-1", "in_use": false, "frames": 2,
+                "async_frames": 2, "async_refused": 1, "fallback": "NotFullscreen",
             })
         );
     }

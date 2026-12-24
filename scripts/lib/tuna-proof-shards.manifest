@@ -562,6 +562,7 @@ gtk-shell	greeter/assertions.txt	G-GREETER-INPUT-SOURCE
 gtk-shell	greeter/assertions.txt	G-GREETER-LARGE-TEXT
 gtk-shell	greeter/assertions.txt	G-GREETER-LIVE-USERS
 gtk-shell	greeter/assertions.txt	G-GREETER-LOGO
+gtk-shell	greeter/assertions.txt	G-GREETER-MENU-CLOSE
 gtk-shell	greeter/assertions.txt	G-GREETER-MENU-MOTION
 gtk-shell	greeter/assertions.txt	G-GREETER-MULTISTEP
 gtk-shell	greeter/assertions.txt	G-GREETER-NO-SHELL
@@ -829,6 +830,7 @@ gtk-shell	search-leak/assertions.txt	G-SEARCH-LEAK
 gtk-shell	search-leak/assertions.txt	G-SHELL-CAIRO
 gtk-shell	search-leak/assertions.txt	G-SHELL-STABLE
 gtk-shell	session-restore/assertions.txt	G-SESSION-RESTORE
+gtk-shell	session-restore/assertions.txt	G-SESSION-RESTORE-CRASH
 gtk-shell	session-restore/assertions.txt	G-SESSION-RESTORE-OPTIN
 gtk-shell	session-restore/assertions.txt	G-SESSION-RESTORE-ORDER
 gtk-shell	session-restore/assertions.txt	G-SESSION-RESTORE-STATE
@@ -926,6 +928,7 @@ journey-shots	greeter/assertions.txt	G-GREETER-INPUT-SOURCE
 journey-shots	greeter/assertions.txt	G-GREETER-LARGE-TEXT
 journey-shots	greeter/assertions.txt	G-GREETER-LIVE-USERS
 journey-shots	greeter/assertions.txt	G-GREETER-LOGO
+journey-shots	greeter/assertions.txt	G-GREETER-MENU-CLOSE
 journey-shots	greeter/assertions.txt	G-GREETER-MENU-MOTION
 journey-shots	greeter/assertions.txt	G-GREETER-MULTISTEP
 journey-shots	greeter/assertions.txt	G-GREETER-NO-SHELL

@@ -19,6 +19,7 @@ use tuna_extension::broker_process::RECONNECT_SOCKET_ENV;
 use tuna_extension::limits::{HEARTBEAT_SECONDS, MAX_QUEUED_EVENTS};
 use tuna_extension::link::{link_reader, FromShell, LinkState, ShellView, Shown, ToShell};
 use tuna_extension::protocol::{write_frame, FrameError};
+use tuna_extension::sandbox::Status;
 use tuna_extension::supervisor::Decision;
 
 use super::registry::{Registry, State};
@@ -75,6 +76,10 @@ pub struct Remote {
     /// decoration.
     started: BTreeMap<String, u64>,
     next_start: u64,
+    /// Failures the broker asked to announce that the user has not been
+    /// told of. The broker asks once, so they outlive a link lost before
+    /// the snapshot that carried them was complete.
+    unannounced: BTreeSet<String>,
 }
 
 impl Remote {
@@ -95,6 +100,7 @@ impl Remote {
             drawn: BTreeMap::new(),
             started: BTreeMap::new(),
             next_start: 0,
+            unannounced: BTreeSet::new(),
         }
     }
 
@@ -105,6 +111,11 @@ impl Remote {
 
     pub fn running(&self, id: &str) -> bool {
         self.view.available(id)
+    }
+
+    /// The containment `id` runs with, if it runs and the broker said.
+    pub fn sandbox(&self, id: &str) -> Option<Status> {
+        self.view.sandbox(id)
     }
 
     /// What the broker says of `id`, or that the broker itself is gone.
@@ -182,12 +193,33 @@ impl Remote {
     }
 
     pub fn apply(&mut self, frame: ToShell) {
-        match frame {
+        match &frame {
             ToShell::SnapshotBegin => self.in_snapshot = true,
             ToShell::SnapshotEnd => self.in_snapshot = false,
+            ToShell::Failed {
+                extension,
+                announce: true,
+                ..
+            } => {
+                self.unannounced.insert(extension.clone());
+            }
+            ToShell::Available { extension, .. }
+            | ToShell::Unavailable { extension }
+            | ToShell::Forgotten { extension } => {
+                self.unannounced.remove(extension);
+            }
             _ => {}
         }
         self.view.apply(frame);
+    }
+
+    /// The failures to tell the user of now, each once. A snapshot counts
+    /// once complete.
+    pub fn take_announced(&mut self) -> BTreeSet<String> {
+        if self.in_snapshot || self.view.state() != LinkState::Connected {
+            return BTreeSet::new();
+        }
+        std::mem::take(&mut self.unannounced)
     }
 
     pub fn lost(&mut self, now: Instant) -> Decision {
@@ -348,7 +380,7 @@ fn write_frames(mut stream: UnixStream, queued: &Receiver<Vec<u8>>) {
 #[cfg(test)]
 mod tests {
     use super::super::crash_guard::Recovery;
-    use super::super::registry::Settings;
+    use super::super::registry::{Action, Settings};
     use super::*;
     use std::os::unix::net::UnixListener;
     use tuna_extension::discovery::{Found, Installed, Origin};
@@ -535,6 +567,114 @@ mod tests {
         assert!(held.contributions().is_empty());
         assert!(held.contribution(A, "k").is_none());
         assert!(!held.allows(A) && held.allows(B));
+    }
+
+    fn failed(announce: bool) -> ToShell {
+        ToShell::Failed {
+            extension: A.into(),
+            reason: "stopped responding".into(),
+            announce,
+        }
+    }
+
+    /// The notices the shell posts for what `remote` has been told.
+    fn notices(remote: &mut Remote, registry: &mut Registry) -> Vec<Action> {
+        let announced = remote.take_announced();
+        let mut actions = registry.follow_broker(|id| remote.reported(id), &announced);
+        actions.retain(|action| matches!(action, Action::Notice { .. }));
+        actions
+    }
+
+    /// The notice for A, worded as when the shell runs the extension.
+    fn turned_off() -> Action {
+        Action::Notice {
+            id: A.into(),
+            title: format!("“{A}” was turned off"),
+            body: "The extension stopped responding and kept failing. It stays off until \
+                   you restart it or log in again."
+                .into(),
+        }
+    }
+
+    #[test]
+    fn remote_posts_one_notice_for_each_announced_failure() {
+        let mut registry = registry(&Recovery::default());
+        let mut remote = remote(&registry);
+        snapshot(&mut remote, "one");
+        assert_eq!(notices(&mut remote, &mut registry), []);
+        for _ in 0..2 {
+            remote.apply(ToShell::Unavailable {
+                extension: A.into(),
+            });
+            assert_eq!(notices(&mut remote, &mut registry), []);
+            remote.apply(failed(true));
+            assert_eq!(notices(&mut remote, &mut registry), [turned_off()]);
+            assert_eq!(notices(&mut remote, &mut registry), []);
+            // Nor again with a later snapshot.
+            for frame in [ToShell::SnapshotBegin, failed(false), ToShell::SnapshotEnd] {
+                remote.apply(frame);
+                assert_eq!(notices(&mut remote, &mut registry), []);
+            }
+        }
+    }
+
+    #[test]
+    fn remote_posts_a_snapshots_notice_once_it_is_complete() {
+        let mut registry = registry(&Recovery::default());
+        let mut remote = remote(&registry);
+        for frame in [ToShell::SnapshotBegin, failed(true)] {
+            remote.apply(frame);
+            assert_eq!(notices(&mut remote, &mut registry), []);
+        }
+        // The link drops first, and the broker does not ask again.
+        remote.lost(Instant::now());
+        assert_eq!(notices(&mut remote, &mut registry), []);
+        for frame in [ToShell::SnapshotBegin, failed(false)] {
+            remote.apply(frame);
+            assert_eq!(notices(&mut remote, &mut registry), []);
+        }
+        remote.apply(ToShell::SnapshotEnd);
+        assert_eq!(notices(&mut remote, &mut registry), [turned_off()]);
+    }
+
+    #[test]
+    fn remote_posts_no_notice_for_a_quarantined_or_disabled_extension() {
+        let quarantined = registry(&Recovery {
+            quarantined: [A.to_owned()].into(),
+            ..Recovery::default()
+        });
+        let mut disabled = registry(&Recovery::default());
+        let extensions = disabled.entries().iter();
+        let extensions = extensions.map(|(id, e)| (id.clone(), e.installed.clone()));
+        let found = Found {
+            extensions: extensions.collect(),
+            problems: Vec::new(),
+        };
+        disabled.reconcile(found, Settings::default());
+        for mut registry in [quarantined, disabled] {
+            let mut remote = remote(&registry);
+            for frame in [ToShell::SnapshotBegin, failed(true), ToShell::SnapshotEnd] {
+                remote.apply(frame);
+                assert_eq!(notices(&mut remote, &mut registry), []);
+            }
+        }
+    }
+
+    #[test]
+    fn remote_posts_no_notice_when_the_broker_is_unavailable() {
+        let mut registry = registry(&Recovery::default());
+        let mut remote = remote(&registry);
+        snapshot(&mut remote, "one");
+        // Not even for a failure whose snapshot was cut short.
+        remote.apply(ToShell::SnapshotBegin);
+        remote.apply(failed(true));
+        let now = Instant::now();
+        while remote.lost(now) != Decision::Disable {
+            assert_eq!(notices(&mut remote, &mut registry), []);
+        }
+        assert_eq!(notices(&mut remote, &mut registry), []);
+        let state = &registry.entry(A).unwrap().state;
+        assert_eq!(state.held(), Some(UNAVAILABLE));
     }
 
     /// Over a real socket, which appears late as a restarting broker's does.

@@ -1024,6 +1024,14 @@ class Selection(unittest.TestCase):
                          "crates/compositor/examples/tuna-scanout-client.rs"):
                 self.assertIn("drm-smoke", pr(path, run=run), (path, run))
 
+    def test_tearing_control_always_runs_drm_smoke(self):
+        # #2660: D-TEARING-CONTROL is the only proof against a kernel.
+        for run in range(len(m.ROTATION)):
+            for path in ("crates/compositor/src/drm/async_flip.rs",
+                         "crates/compositor/src/tearing_control.rs",
+                         "scripts/lib/drm_async_flip.py"):
+                self.assertIn("drm-smoke", pr(path, run=run), (path, run))
+
     def test_the_input_thread_always_runs_drm_smoke(self):
         # #1931: D-INPUT-THREAD is its only proof on real libinput.
         for run in range(len(m.ROTATION)):
@@ -2629,7 +2637,7 @@ class RustCaches(unittest.TestCase):
     def test_the_debug_builds_share_one_key(self):
         sharing = {name for name, (_, _, with_) in self.caches.items() if with_["shared-key"] == self.STABLE}
         self.assertEqual(sharing, {"ci/check", "ci/drm-smoke", "ci/hotplug", "ci/orca-speech",
-                                   "stress/churn", "stress/hotplug", "visual-capture/build"})
+                                   "runa/runa", "stress/churn", "stress/hotplug", "visual-capture/build"})
 
     def test_one_job_saves_each_entry(self):
         # Jobs sharing an entry build different crates, and the first to save
