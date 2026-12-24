@@ -5,13 +5,14 @@ mod features;
 
 use std::path::PathBuf;
 
-fn main() {
-    let dir = PathBuf::from(std::env::var_os("CARGO_MANIFEST_DIR").unwrap()).join("src/features");
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let dir = PathBuf::from(std::env::var("CARGO_MANIFEST_DIR")?).join("src/features");
     // A directory: cargo looks at every file in it.
     println!("cargo::rerun-if-changed=src/features");
     println!("cargo::rerun-if-changed=build.rs");
     println!("cargo::rerun-if-changed=build_features.rs");
-    let source = features::generate(&dir).unwrap_or_else(|error| panic!("{error}"));
-    let out = PathBuf::from(std::env::var_os("OUT_DIR").unwrap()).join("features.rs");
-    std::fs::write(out, source).unwrap();
+    let source = features::generate(&dir)?;
+    let out = PathBuf::from(std::env::var("OUT_DIR")?).join("features.rs");
+    std::fs::write(out, source)?;
+    Ok(())
 }

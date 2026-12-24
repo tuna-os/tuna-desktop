@@ -1,7 +1,6 @@
 //! Finds the named features in a directory and writes the Rust that declares
 //! them. `build.rs` runs it, and `tests/feature_merge_tests.rs` tests it.
 
-use std::fmt::Write;
 use std::path::Path;
 
 /// `MAX_FEATURE_NAME_LEN` of the crate, which a build script cannot import.
@@ -52,14 +51,12 @@ pub fn generate(dir: &Path) -> Result<String, String> {
         let path = path
             .to_str()
             .ok_or_else(|| format!("{}: not UTF-8", path.display()))?;
-        writeln!(source, "#[path = {path:?}]\npub mod {name};").unwrap();
+        source.push_str(&format!("#[path = {path:?}]\npub mod {name};\n"));
     }
-    writeln!(
-        source,
+    source.push_str(&format!(
         "/// The name of every feature this build understands, sorted.\n\
-         pub const FEATURES: &[&str] = &{names:?};"
-    )
-    .unwrap();
+         pub const FEATURES: &[&str] = &{names:?};\n"
+    ));
     Ok(source)
 }
 
