@@ -47,9 +47,7 @@ jobs:
           ref: ${{ inputs.ref || github.sha }}
           persist-credentials: false
       - run: test -x runa/parity || { echo "::error::The tested ref has no runa/parity. Pass the Runa branch as the ref input."; exit 1; }
-      - uses: dtolnay/rust-toolchain@v1
-        with:
-          toolchain: stable
+      - run: rustup toolchain install
       - name: Identify native cache platform
         id: cache-platform
         run: |

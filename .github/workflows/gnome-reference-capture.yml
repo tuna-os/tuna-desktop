@@ -198,12 +198,12 @@ jobs:
       - name: Install gtk4-layer-shell
         if: inputs.mode == 'close-dialog' || inputs.mode == 'keyring-prompt'
         run: scripts/ci-install-gtk4-layer-shell
-      # The runner image's own rustup; no toolchain or cache action.
+      # The runner image's own rustup and toolchain; no cache action.
       - name: Build the compositor and shell
         if: inputs.mode == 'close-dialog' || inputs.mode == 'keyring-prompt'
         run: |
-          rustup toolchain install stable --profile minimal
-          cargo +stable build -p tuna-compositor -p tuna-shell-gtk
+          rustup toolchain install
+          cargo build -p tuna-compositor -p tuna-shell-gtk
       - name: Capture the Tuna Desktop close dialog
         if: inputs.mode == 'close-dialog'
         env:

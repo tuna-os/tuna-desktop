@@ -339,11 +339,10 @@ jobs:
       # test list after the workspace tests pass.
       - name: Validate test strategy structure
         run: scripts/tuna-test-strategy --report "$RUNNER_TEMP/test-strategy-static-report.md"
+      # rust-toolchain.toml names the release and its components.
       - &check-toolchain
-        uses: dtolnay/rust-toolchain@v1
-        with:
-          toolchain: stable
-          components: rustfmt, clippy
+        name: Install the pinned Rust toolchain
+        run: rustup toolchain install
       # Jobs building the same target set (the workspace's debug profile, no
       # CARGO_* overrides, `. -> target`) share one dependency cache per
       # toolchain and native distro, rust-stable-<distro>; a job with another
@@ -497,6 +496,8 @@ jobs:
       - run: scripts/rename-to-tuna --check --no-cargo
       # The crate layering checker's self-test (its run is above, #784).
       - run: python3 scripts/tests/test_crate_boundaries.py
+      # One pinned Rust release for every lane and the runner image (#2859).
+      - run: python3 scripts/tests/test_rust_toolchain.py
       # The agent-driven session's targets, geometry and MCP server; the
       # desktop-proofs job drives a live one.
       - run: python3 scripts/tests/test_tuna_agent.py
@@ -834,9 +835,7 @@ jobs:
       - uses: actions/checkout@v7.0.1
         with:
           persist-credentials: false
-      - uses: dtolnay/rust-toolchain@v1
-        with:
-          toolchain: stable
+      - run: rustup toolchain install
       - name: Identify native cache platform
         id: cache-platform
         run: |
@@ -1151,9 +1150,7 @@ jobs:
       # Keep helper tests with this merge-ref checkout. The check job uses
       # the PR head, which may predate this helper on an older open PR.
       - run: /usr/bin/python3 scripts/tests/test_ci_install_vkms.py
-      - uses: dtolnay/rust-toolchain@v1
-        with:
-          toolchain: stable
+      - run: rustup toolchain install
       - name: Identify native cache platform
         id: cache-platform
         run: |
@@ -1327,9 +1324,7 @@ jobs:
         with:
           persist-credentials: false
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
-      - uses: dtolnay/rust-toolchain@v1
-        with:
-          toolchain: stable
+      - run: rustup toolchain install
       - uses: sigstore/cosign-installer@v4.1.4
       # Its own key: built without debuginfo (the CARGO_PROFILE_* above).
       - uses: Swatinem/rust-cache@v2.9.3
@@ -1456,9 +1451,7 @@ jobs:
       - uses: actions/checkout@v7.0.1
         with:
           persist-credentials: false
-      - uses: dtolnay/rust-toolchain@v1
-        with:
-          toolchain: stable
+      - run: rustup toolchain install
       - name: Identify native cache platform
         id: cache-platform
         run: |
@@ -1547,9 +1540,7 @@ jobs:
           node --input-type=module --check < tests/gnome-reference/pointer-a11y.js
           node --input-type=module --check < tests/gnome-reference/ibus-candidates.js
           python3 -m py_compile tests/gnome-reference/ibus-client.py
-      - uses: dtolnay/rust-toolchain@v1
-        with:
-          toolchain: stable
+      - run: rustup toolchain install
       - name: Identify native cache platform
         id: cache-platform
         run: |
@@ -2033,9 +2024,7 @@ jobs:
           persist-credentials: false
           ref: ${{ github.sha }}
           fetch-depth: 0
-      - uses: dtolnay/rust-toolchain@v1
-        with:
-          toolchain: stable
+      - run: rustup toolchain install
       - name: Identify native cache platform
         id: cache-platform
         run: |
@@ -2136,9 +2125,7 @@ jobs:
         with:
           persist-credentials: false
           ref: ${{ github.sha }}
-      - uses: dtolnay/rust-toolchain@v1
-        with:
-          toolchain: stable
+      - run: rustup toolchain install
       - name: Identify native cache platform
         id: cache-platform
         run: |
@@ -3061,9 +3048,7 @@ jobs:
             python3 scripts/lib/gtk_media_source.py merge "$PWD" gtk-shell-artifacts \
               shards/gtk-shell-shard-1 shards/gtk-shell-shard-2 shards/gtk-shell-shard-3 shards/gtk-shell-shard-4
           fi
-      - uses: dtolnay/rust-toolchain@v1
-        with:
-          toolchain: stable
+      - run: rustup toolchain install
       - name: Identify native cache platform
         id: cache-platform
         run: |
@@ -3307,9 +3292,7 @@ jobs:
       - uses: actions/checkout@v7.0.1
         with:
           persist-credentials: false
-      - uses: dtolnay/rust-toolchain@v1
-        with:
-          toolchain: stable
+      - run: rustup toolchain install
       - name: Identify native cache platform
         id: cache-platform
         run: |
@@ -3357,9 +3340,7 @@ jobs:
         with:
           persist-credentials: false
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
-      - uses: dtolnay/rust-toolchain@v1
-        with:
-          toolchain: stable
+      - run: rustup toolchain install
       - name: Identify native cache platform
         id: cache-platform
         run: |
@@ -3633,8 +3614,6 @@ jobs:
     if: ${{ !cancelled() && needs.select-lanes.result == 'success' && contains(fromJSON(needs.select-lanes.outputs.lanes), 'arch-package') }}
     timeout-minutes: 40
     container: archlinux:latest # zizmor: ignore[unpinned-images] lane tests the current rolling Arch release on purpose
-    env:
-      RUSTUP_TOOLCHAIN: stable
     steps:
       - run: pacman -Syu --noconfirm --needed base-devel git rust python pkgconf clang pipewire gtk4 gtk4-layer-shell libadwaita libgweather-4 libsecret libcanberra sound-theme-freedesktop libxkbcommon libxkbcommon-x11 mesa wayland dbus glib2 gnome-settings-daemon gnome-session colord gnome-color-manager seatd libinput systemd-libs libdrm librsvg glycin gdk-pixbuf2 fontconfig adwaita-fonts xdg-dbus-proxy namcap
       - uses: actions/checkout@v7.0.1
@@ -3668,7 +3647,7 @@ jobs:
           if [[ "$NATIVE_COLOUR_OVERLAY" == true ]]; then
             colour_out="$GITHUB_WORKSPACE/native-colour-overlay"
           fi
-          su builder -c "cd '$GITHUB_WORKSPACE/packaging/arch' && CARGO_HOME='$CARGO_HOME' CARGO_TARGET_DIR='$CARGO_TARGET_DIR' RUSTUP_TOOLCHAIN=stable TUNA_LOCAL_SRC='$GITHUB_WORKSPACE' TUNA_NATIVE_COLOUR_OUT='$colour_out' makepkg -f --noconfirm"
+          su builder -c "cd '$GITHUB_WORKSPACE/packaging/arch' && CARGO_HOME='$CARGO_HOME' CARGO_TARGET_DIR='$CARGO_TARGET_DIR' TUNA_LOCAL_SRC='$GITHUB_WORKSPACE' TUNA_NATIVE_COLOUR_OUT='$colour_out' makepkg -f --noconfirm"
       - name: Install and smoke the Arch package
         timeout-minutes: 10
         run: |
@@ -3741,7 +3720,7 @@ jobs:
             && for conf in /etc/makepkg.conf.d/*.conf; do if [ -r \"\$conf\" ]; then . \"\$conf\"; fi; done \
             && export CFLAGS CXXFLAGS LDFLAGS RUSTFLAGS \
             && export TUNA_VERSION=\"v\$(sed -n 's/^_semver=//p' packaging/arch/PKGBUILD)\" \
-            && CARGO_HOME='$CARGO_HOME' CARGO_TARGET_DIR='$CARGO_TARGET_DIR' RUSTUP_TOOLCHAIN=stable \
+            && CARGO_HOME='$CARGO_HOME' CARGO_TARGET_DIR='$CARGO_TARGET_DIR' \
                cargo build --locked --release -p tuna-compositor --example protocol-probe"
       - uses: actions/upload-artifact@v7.0.2
         if: contains(fromJSON(needs.select-lanes.outputs.lanes), 'marlin-vm')
@@ -3756,7 +3735,7 @@ jobs:
           # Native makepkg need not fetch other-target workspace dependencies.
           # Offline cargo metadata still resolves them; hydrate the same cache
           # explicitly without a target filter before immutable XML admission.
-          su builder -c "cd '$GITHUB_WORKSPACE' && CARGO_HOME='$CARGO_HOME' RUSTUP_TOOLCHAIN=stable cargo fetch --locked"
+          su builder -c "cd '$GITHUB_WORKSPACE' && CARGO_HOME='$CARGO_HOME' cargo fetch --locked"
       - name: Stage the exact locked native protocol XML
         if: contains(fromJSON(needs.select-lanes.outputs.lanes), 'marlin-vm')
         run: python3 scripts/tuna-protocol-xml-stage protocol-xml/wayland-protocols

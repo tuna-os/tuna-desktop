@@ -180,12 +180,13 @@ result for each mix of old and new peers.
 
 ## Minimum supported Rust version
 
-No crate declares `rust-version`, and there is no `rust-toolchain` file.
-The supported toolchain is **the current stable Rust release**. CI's
-build, lint and test jobs install `stable` through `dtolnay/rust-toolchain`
-(`.github/workflows/ci.yml`). Two workflows pin their own toolchains for
-reproducibility: fuzzing uses a dated nightly (`.github/workflows/fuzz.yml`)
-and measured coverage a fixed stable (`.github/workflows/measured-coverage.yml`).
+No crate declares `rust-version`. The supported toolchain is **the release
+[`rust-toolchain.toml`](../rust-toolchain.toml) pins**. Every CI job that uses
+rustup, the runner image and local rustup builds take it from that file, and
+Renovate proposes each new release as a pull request, so its new lints fail
+there and not on `main` (#2859). The exceptions are fuzzing, which needs a
+dated nightly (`.github/workflows/fuzz.yml`), and the Arch package lanes, which
+build with Arch's own Rust as Arch users do.
 
 This is deliberate:
 
@@ -203,7 +204,7 @@ compilers cannot build the workspace. List the declared values with:
 cargo metadata --format-version 1 --locked | jq -r '.packages[] | select(.rust_version) | "\(.rust_version) \(.name)"' | sort -V | tail -5
 ```
 
-Building with any toolchain older than current stable is unsupported, even
+Building with any toolchain older than the pinned one is unsupported, even
 if it works. A crate promoted to the unstable or stable tier must declare
 `rust-version` in its manifest and gain a CI job on that toolchain.
 
