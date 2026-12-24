@@ -695,7 +695,8 @@ impl Host {
             let mut remote = remote.borrow_mut();
             remote.note_running(registry.entries().keys());
             let before = states(&registry);
-            let actions = registry.follow_broker(|id| remote.reported(id));
+            let announced = remote.take_announced();
+            let actions = registry.follow_broker(|id| remote.reported(id), &announced);
             (actions, before != states(&registry))
         };
         self.run(actions);
@@ -1886,7 +1887,9 @@ impl Host {
                 };
                 let sandbox_status = conns
                     .get(&m.id)
-                    .map(|c| c.sandbox.describe())
+                    .map(|c| c.sandbox)
+                    .or_else(|| self.remote.as_ref()?.borrow().sandbox(&m.id))
+                    .map(|status| status.describe())
                     .unwrap_or_else(|| {
                         if running {
                             "not reported by the extension broker".to_owned()
@@ -2994,6 +2997,10 @@ mod tests {
             let list: serde_json::Value = serde_json::from_str(&host.list_json()).unwrap();
             (list[0]["state"].clone(), list[0]["error"].clone())
         };
+        let sandbox = || {
+            let list: serde_json::Value = serde_json::from_str(&host.list_json()).unwrap();
+            list[0]["sandbox_status"].clone()
+        };
         assert_eq!(state().0, "running");
         assert_eq!(shown_text(&host.panel()), ["Hello"]);
         let button = all::<gtk::Button>(&host.panel()).remove(0);
@@ -3021,8 +3028,10 @@ mod tests {
         frame(ToShell::Failed {
             extension: id.into(),
             reason: "stopped responding".into(),
+            announce: true,
         });
         assert_eq!(state(), ("failed".into(), "stopped responding".into()));
+        assert_eq!(sandbox(), "not sandboxed", "no process, as in-process");
         assert_eq!(children(&host.panel()), 0);
         // A failed extension stays the broker's to keep off or restart.
         host.remote
@@ -3039,7 +3048,18 @@ mod tests {
         });
         frame(ToShell::Available {
             extension: id.into(),
+            sandbox: None,
         });
+        assert_eq!(sandbox(), "not reported by the extension broker");
+        frame(ToShell::Available {
+            extension: id.into(),
+            sandbox: Some(tuna_extension::sandbox::Status {
+                filesystem: true,
+                network: true,
+                ..Default::default()
+            }),
+        });
+        assert_eq!(sandbox(), "filesystem confined, network denied");
         frame(cell());
         assert_eq!(state(), ("running".into(), serde_json::Value::Null));
         let button = all::<gtk::Button>(&host.panel()).remove(0);
@@ -3109,6 +3129,7 @@ mod tests {
             ToShell::SnapshotBegin,
             ToShell::Available {
                 extension: id.into(),
+                sandbox: None,
             },
             ToShell::SnapshotEnd,
         ] {

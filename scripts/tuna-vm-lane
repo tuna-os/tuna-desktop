@@ -20,6 +20,10 @@ then asserts from outside the guest:
   V-WAYLAND-0  the login session's compositor listens on wayland-0 and hands
              its shell WAYLAND_DISPLAY=wayland-0, as GNOME's does (source-built
              image only: published packages before it used tuna-nested-<pid>)
+  V-WAYLAND-INFO  wayland-info in that session lists every global GNOME 51's
+             native Marlin session does, at its version or newer, DRM lease
+             included (tests/protocols/marlin-gnome51-globals.tsv; source-built
+             image, lifecycle profile only)
   V-NO-UPDATER  the test layer's masked updaters never started, only vetted
              timers armed or fired, and the serial journal shows no updater
              or update notification (no gate depends on the time of day)
@@ -1273,6 +1277,38 @@ def record_wayland_0(owner, record):
     record("V-WAYLAND-0", ok,
            f"compositor listens on {displays.get('compositor')}, shell WAYLAND_DISPLAY "
            f"{displays.get('shell')}; GNOME's login session is wayland-0")
+
+
+def record_wayland_info(agent, out, record):
+    """V-WAYLAND-INFO: the installed login session offers what GNOME 51's
+    native Marlin session does. DRM lease is required: the native backend
+    advertises it even with nothing to lease. syncobj is not: this VM's GPU
+    has no timeline syncobj. A probe error fails this gate alone."""
+    root = os.path.dirname(HERE)
+    capture = os.path.join(out, "wayland-info.txt")
+    try:
+        probe = agent.run("wayland-info")
+        with open(capture, "w", encoding="utf-8") as stream:
+            stream.write(probe["text"])
+        if probe["exit"] != 0 or probe["truncated"] is not False:
+            raise RuntimeError(f"incomplete capture: wayland-info exit {probe['exit']}, "
+                               f"{len(probe['text'])} characters, truncated={probe['truncated']}")
+        compared = subprocess.run(
+            [sys.executable, os.path.join(HERE, "tuna-wayland-info-compare"), capture,
+             "--reference", os.path.join(root, "tests", "protocols", "marlin-gnome51-globals.tsv"),
+             "--require", "wp_drm_lease_device_v1",
+             "--report", os.path.join(out, "wayland-info-marlin-compare.txt")],
+            capture_output=True, text=True, timeout=30, check=False)
+        socket_name = probe["socket"]
+    except (OSError, RuntimeError, ValueError, KeyError, TypeError, subprocess.SubprocessError) as error:
+        record("V-WAYLAND-INFO", False, f"wayland-info probe failed: {type(error).__name__}: {error}")
+        return
+    if compared.returncode == 0:
+        detail = "every GNOME 51 native Marlin global at its version or newer, DRM lease included"
+    else:
+        failures = [line[len("FAIL "):] for line in compared.stdout.splitlines() if line.startswith("FAIL ")]
+        detail = "; ".join(failures or compared.stderr.splitlines()[-1:]) or f"comparer exit {compared.returncode}"
+    record("V-WAYLAND-INFO", compared.returncode == 0, f"installed session on {socket_name}: {detail}")
 
 
 def record_datetime_gates(result, published, record):
@@ -6050,6 +6086,8 @@ def main():
                     json.dump(owner, stream, indent=2)
                 if not a.published:
                     record_wayland_0(owner, record)
+                if not a.published and a.profile == "lifecycle":
+                    record_wayland_info(agent, out, record)
             except (OSError, RuntimeError, ValueError, subprocess.SubprocessError) as error:
                 log(f"guest session ownership probe failed: {error}")
             finally:
@@ -6208,6 +6246,8 @@ def main():
     results.setdefault("V-PANEL", (False, "session never came up, no screendump checked"))
     if not a.published:
         results.setdefault("V-WAYLAND-0", (False, "the session's socket was never read"))
+    if not a.published and a.profile == "lifecycle":
+        results.setdefault("V-WAYLAND-INFO", (False, "the session's globals were never read"))
     if a.profile == "colour":
         results.setdefault("V-COLOUR", (False, "native session never admitted; required colour consumer did not run"))
     if a.profile == "explicit-sync":

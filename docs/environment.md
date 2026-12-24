@@ -149,7 +149,7 @@ private, disposable session; never set them in a real one.
 
 | Variable | Read by | What it turns off | Source |
 |---|---|---|---|
-| `TUNA_SHELL_DBUS_UNRESTRICTED` | `tuna-shell-gtk` | `1` lets any D-Bus client call the shell's `org.gnome.Shell` methods, not just the allowlisted GNOME services. `scripts/tuna-parity-capture` uses it. | `crates/shell-gtk/src/shell_dbus.rs:372-376` |
+| `TUNA_SHELL_DBUS_UNRESTRICTED` | `tuna-shell-gtk` | `1` lets any D-Bus client call the shell's `org.gnome.Shell` methods, not just the allowlisted GNOME services. `scripts/tuna-parity-capture` uses it. | `crates/shell-gtk/src/shell_callers.rs` |
 | `TUNA_INTROSPECT_UNRESTRICTED` | compositor | `1` serves `org.gnome.Shell.Introspect` window data to every caller, without the capture authorization check. | `crates/compositor/src/introspect.rs:23`, `crates/compositor/src/introspect.rs:272` |
 | `TUNA_POLKIT_HELPER` | `tuna-shell-gtk` | The program the polkit agent runs to check an administrator password, instead of the system's `polkit-agent-helper-1`. The proofs point it at a stub. | `crates/shell-gtk/src/polkit.rs:127-135` |
 

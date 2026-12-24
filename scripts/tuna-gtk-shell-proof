@@ -1465,6 +1465,7 @@ HUNG_PID=""
 COVER_PID=""
 PERMISSIONS_PID=""
 DATEMENU_STUB_PID=""
+CD_STUB_PID=""
 INHIBITOR_PID=""
 SCROLL_PROBE_PID=""
 SIZES_PIDS=""
@@ -1494,6 +1495,7 @@ cleanup() {
     if [ -n "$INHIBITOR_PID" ]; then kill "$INHIBITOR_PID" 2>/dev/null || true; fi
     if [ -n "$PERMISSIONS_PID" ]; then kill "$PERMISSIONS_PID" 2>/dev/null || true; fi
     if [ -n "$DATEMENU_STUB_PID" ]; then kill "$DATEMENU_STUB_PID" 2>/dev/null || true; fi
+    if [ -n "$CD_STUB_PID" ]; then kill "$CD_STUB_PID" 2>/dev/null || true; fi
     if [ -n "${AM_PIDS:-}" ]; then
         for am_pid in $AM_PIDS; do kill "$am_pid" 2>/dev/null || true; done
     fi
@@ -1681,7 +1683,7 @@ notify_fail() {
 extension_broker_gate() {
     cargo test --locked --manifest-path "$ROOT/Cargo.toml" -p tuna-extension --lib --bin tuna-extension-broker --test broker -- --test-threads=1 ||
         fail G-EXTENSION-BROKER "the standalone broker's lifecycle, supervision, notification-link or resource-scope tests failed"
-    pass G-EXTENSION-BROKER "the standalone broker follows whole-set extension changes without disturbing the others, refuses a non-private socket directory, withholds revoked capabilities, restarts pre-Hello extensions, restarts one extension on request, reports a spent restart budget with its reason, routes notifications and their actions, asks for a resource-limited scope on every launch, and is itself restarted after a crash until a finite budget is spent and the shell's view shows the extensions unavailable"
+    pass G-EXTENSION-BROKER "the standalone broker follows whole-set extension changes without disturbing the others, refuses a non-private socket directory, withholds revoked capabilities, restarts pre-Hello extensions, restarts one extension on request, reports a spent restart budget with its reason and asks for one notice per failure, reports the sandbox status, routes notifications and their actions, asks for a resource-limited scope on every launch, and is itself restarted after a crash until a finite budget is spent and the shell's view shows the extensions unavailable"
 }
 
 showing() {
