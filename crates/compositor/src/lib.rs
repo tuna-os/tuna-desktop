@@ -141,6 +141,7 @@ pub mod introspect;
 pub mod keyboard_leds;
 pub mod layer;
 pub mod lock;
+pub(crate) mod lock_shortcut;
 pub mod lockdown;
 pub(crate) mod lockdown_settings;
 mod login_screen_saver;

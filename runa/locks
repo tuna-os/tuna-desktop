@@ -137,6 +137,18 @@ sleep 1
 agent type "$right" >/dev/null; sleep 1; agent key Return >/dev/null
 check "and unlocks again" unlocked
 
+# The compositor locks on the key itself, whatever the shell does, and only once.
+old=$(shell); kill -STOP "$old"
+timeout 5 "$python" "$root/scripts/tuna-agent" key --name "$name" super+l >/dev/null 2>&1 || true
+check "the shortcut locks while the shell is stopped" locked
+kill -CONT "$old"
+check "the lock screen comes when the shell goes on" shows 'Click or press a key'
+sleep 1
+agent type "$right" >/dev/null; sleep 1; agent key Return >/dev/null
+check "the password unlocks that too" unlocked
+for i in $(seq 10); do unlocked || fail "it doesn't lock again"; sleep 0.2; done
+echo "ok: it doesn't lock again"
+
 no_password_in_log
 
 # A shell that doesn't answer, in a session that locks by itself. First one that has stopped

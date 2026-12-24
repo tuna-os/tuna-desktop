@@ -9457,6 +9457,18 @@ impl WindowManager {
         self.switcher.set_keys(keys);
     }
 
+    /// The keys that lock the session: keysym and `MOD_*` bits. A press
+    /// that fires a grab of one is for [`Self::take_lock_pressed`] and not
+    /// for the shell.
+    pub fn set_lock_keys(&mut self, keys: Vec<(u32, u32)>) {
+        self.accelerators.set_lock_keys(keys);
+    }
+
+    /// Whether a key that locks the session was pressed since the last call.
+    pub fn take_lock_pressed(&mut self) -> bool {
+        self.accelerators.take_lock_pressed()
+    }
+
     /// Accelerators fired since the last call: `(action, time, mode)`.
     pub fn take_accelerators_fired(&mut self) -> Vec<(u32, u32, u32)> {
         self.accelerators.take_fired()
