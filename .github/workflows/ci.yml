@@ -3449,6 +3449,10 @@ jobs:
       # prove blur absent before commit, present while the object lives,
       # and gone after destroy. tuna-shell-blur-tests.py is
       # G-SHELL-BLUR-OSK's judge on synthetic captures (#1946).
+      # G-TOPLEVEL-DRAG-BROWSER: the image also holds Fedora's Chromium, whose
+      # tab detaches, drops, reattaches and cancels through xdg_toplevel_drag
+      # on the same packaged compositor (#364). It runs whether or not the
+      # background-effect capture passed, for eight minutes at most.
       - name: Compare background blur with GNOME 51
         id: blur-parity
         if: ${{ !cancelled() && steps.candidate.outcome == 'success' && contains(fromJSON(needs.select-lanes.outputs.lanes), 'blur-parity') }}
@@ -3457,7 +3461,7 @@ jobs:
           trap 'podman rmi --force localhost/tuna-blur-reference || true' EXIT
           python3 scripts/lib/background-effect-oracle-tests.py
           python3 scripts/lib/tuna-shell-blur-tests.py
-          shellcheck scripts/tuna-blur-parity tests/blur-reference/run-gnome.sh tests/blur-reference/run-tuna.sh tests/blur-reference/run-shell.sh tests/blur-reference/run-background-effect.sh tests/blur-reference/no-shell.sh
+          shellcheck scripts/tuna-blur-parity tests/blur-reference/run-gnome.sh tests/blur-reference/run-tuna.sh tests/blur-reference/run-shell.sh tests/blur-reference/run-background-effect.sh tests/blur-reference/run-toplevel-drag.sh tests/blur-reference/no-shell.sh
           scripts/tuna-blur-parity --candidate "$RUNNER_TEMP/candidate" --out blur-parity-artifacts
           printf '%s\n' "$GITHUB_SHA" >blur-parity-artifacts/candidate-revision.txt
       - if: ${{ always() && contains(fromJSON(needs.select-lanes.outputs.lanes), 'blur-parity') }}
