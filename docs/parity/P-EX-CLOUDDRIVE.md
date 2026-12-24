@@ -23,6 +23,7 @@
 - proof:G-CLOUDDRIVE-SCHEDULE
 - proof:G-CLOUDDRIVE-AUTO-PAUSE
 - proof:G-CLOUDDRIVE-ACCOUNT
+- proof:G-CLOUDDRIVE-ACCOUNT-LIVE
 - proof:G-QS-CLOUD-DRIVES
 - proof:G-QS-CLOUD-DRIVES-ABSENT
 - proof:G-CLOUD-DRIVES-NOTIFY
@@ -184,6 +185,22 @@
 - cargo:a_folder_whose_name_cannot_be_remembered_is_not_left_behind
 - cargo:a_failing_password_leaves_no_folder_and_does_not_stop_another_account
 - cargo:no_error_or_reason_names_the_account
+- cargo:an_account_added_while_the_service_runs_gets_a_synced_folder
+- cargo:an_account_removed_during_a_transfer_keeps_its_files_and_signals_no_more
+- cargo:an_account_that_needs_attention_is_closed_until_it_does_not
+- cargo:a_change_that_does_not_matter_neither_reopens_a_drive_nor_asks_again
+- cargo:a_burst_of_changes_is_one
+- cargo:a_restart_of_online_accounts_closes_nothing
+- cargo:an_account_back_during_a_transfer_waits_for_the_end_of_its_old_drive
+- cargo:an_account_added_while_paused_starts_paused
+- cargo:a_stuck_account_does_not_delay_another
+- cargo:an_account_switched_off_while_its_password_is_awaited_gets_no_folder
+- cargo:a_changed_address_opens_the_folder_again_and_holds_its_files
+- cargo:a_damaged_names_file_closes_only_what_is_gone_and_opens_nothing
+- cargo:only_signals_of_online_accounts_count
+- cargo:dropping_the_handle_stops_following_and_releases_the_connection
+- cargo:following_ends_when_the_connection_closes
+- cargo:an_account_switched_off_and_on_is_followed_without_a_restart_over_the_bus
 - cargo:the_delay_grows_with_the_duration_of_the_sync_between_its_limits
 - cargo:failures_double_the_delay_up_to_the_limit_and_a_success_resets_it
 - cargo:a_signal_given_before_the_wait_is_not_lost
@@ -207,10 +224,10 @@ The `org.tuna.CloudDrive1` D-Bus contract, the sync core and a WebDAV engine for
 The WebDAV engine has not been tested against a real Nextcloud.
 The service can sync its drives by itself on a timer, which backs off after failures and respects the pause; nothing starts the service yet, and there is no file watch.
 The service can also pause by itself on a metered connection and in power-saver mode, gives the reason over D-Bus, and lets a person override it until the reason ends. This is tested only against stand-ins for NetworkManager and the power profiles service. The shell's tile shows such a pause as paused and can override it, but does not give the reason yet.
-The library can open a drive, in a new folder of its own, for each Nextcloud account in GNOME Online Accounts (GOA) that has Files switched on. It reads the accounts once, at the start, and leaves the files of an account that is switched off or removed in place. This is tested only against a stand-in for GOA and the WebDAV test server.
+The library can open a drive, in a new folder of its own, for each Nextcloud account in GNOME Online Accounts (GOA) that has Files switched on. A running service follows accounts that are added, switched off or on, changed or removed, without a restart, and leaves the files of an account that is switched off or removed in place. This is tested only against a stand-in for GOA and the WebDAV test server.
 The contract can give a file's web address, and a Files menu plugin (`share/nautilus-python/extensions/tuna-clouddrive.py`) uses it for Open in Browser and Copy Link on cloud items ([#1979](https://github.com/tuna-os/tuna-desktop/issues/1979)). The plugin's functions are tested against the service; it is not installed yet and has not been tested inside a running Nautilus.
 The contract can list a file's earlier versions, and the WebDAV engine reads them from Nextcloud's versions collection. This works for the address that GOA gives every Nextcloud account, `remote.php/webdav`, where the engine asks the server for the user id, and for `remote.php/dav/files/<user id>`. It is tested only against the stand-in for GOA and the WebDAV test server, and no version can be restored.
 Items without bytes, such as native Google Docs, are web-only: the core never downloads them as an empty file. Opening them in the browser by default still needs placeholders on disk.
 The contract also gives the overall status and can pause syncing. The shell's Cloud Drives tile (`crates/shell-gtk/src/cloud_drives.rs`, [#1978](https://github.com/tuna-os/tuna-desktop/issues/1978)) shows it, pauses and resumes, and opens a drive's folder. The shell also shows a notification for conflicts, whose Show Conflict selects both versions in the file manager, and one when syncing fails. All of it is proved in the nested shell against a stand-in for the service (`scripts/tuna-gtk-shell-proof --cloud-drives-only`), and users see none of it yet, because no service is installed yet.
-Nothing is installed or user-visible yet: no reaction to accounts that change while the service runs, no question about unsynced changes, and no OneDrive or Google Drive engine, FUSE placeholders, emblems, Sign in again or Flatpak portal journey.
+Nothing is installed or user-visible yet: no service binary, no question about unsynced changes when an account is switched off, and no OneDrive or Google Drive engine, FUSE placeholders, emblems, Sign in again or Flatpak portal journey.
 Contract, data-safety rules and open questions: [ADR 0020](../adr/0020-cloud-drive-service.md).

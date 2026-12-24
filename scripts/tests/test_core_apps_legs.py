@@ -4,6 +4,7 @@ Pure host logic only. Nothing here boots a VM or qualifies an application.
 """
 import contextlib
 import copy
+import fnmatch
 import importlib.machinery
 import importlib.util
 import io
@@ -734,6 +735,186 @@ class JoinCommand(unittest.TestCase):
                 self.assertEqual((code, verdict['passed'], passed), (1, False, set()))
 
 
+class Evidence(unittest.TestCase):
+    """The bounded diagnostic copy of a finished lane directory; it judges nothing."""
+    MATRIX = '00004-incomplete-core-apps-matrix.json'
+
+    def setUp(self):
+        scratch = tempfile.TemporaryDirectory()
+        self.addCleanup(scratch.cleanup)
+        self.root = Path(scratch.name)
+        self.lane, self.out = self.root / 'lane', self.root / 'evidence'
+
+    def lane_file(self, name, content='{"completed_actual_app_results": []}', at=0):
+        path = self.lane / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(content)
+        os.utime(path, (1000 + at, 1000 + at))
+        return path
+
+    def collect(self, **caps):
+        timeline = legs.evidence(self.lane, self.out, **caps)
+        self.assertEqual(json.loads((self.out / 'timeline.json').read_text()), timeline)
+        return timeline
+
+    def copied(self):
+        return {str(path.relative_to(self.out)) for path in self.out.rglob('*')
+                if path.is_file()} - {'timeline.json'}
+
+    def core(self, *names):
+        return {'core-apps/' + name for name in names}
+
+    def test_timeline_orders_files_and_measures_gaps_and_labels(self):
+        # Created out of order; a frame precedes the JSON that shares its number.
+        self.lane_file('core-apps/00003-tree.json', 'x' * 30, at=10.5)
+        self.lane_file('core-apps/00002-tree.json', 'x' * 20, at=4)
+        self.lane_file('core-apps/00002-window.png', 'x' * 7, at=3)
+        self.lane_file('core-apps/00001-app-result-org.gnome.Contacts.json', 'x' * 5, at=1)
+        self.lane_file('core-apps/notes.txt', 'not numbered', at=2)
+        timeline = self.collect()
+        self.assertEqual(
+            [(row['sequence'], row['label'], row['bytes'], row['mtime'], row['seconds_since_previous_file'])
+             for row in timeline['files']],
+            [(1, 'app-result-org.gnome.Contacts', 5, 1001, None), (2, 'window', 7, 1003, 2),
+             (2, 'tree', 20, 1004, 1), (3, 'tree', 30, 1010.5, 6.5)])
+        self.assertEqual(timeline['labels'], [
+            {'label': 'tree', 'count': 2, 'seconds': 7.5, 'bytes': 50},
+            {'label': 'window', 'count': 1, 'seconds': 2, 'bytes': 7},
+            {'label': 'app-result-org.gnome.Contacts', 'count': 1, 'seconds': 0, 'bytes': 5}])
+        self.assertIn('everything since the previous retained file', timeline['gap_meaning'])
+        self.assertIn('no verdict', timeline['scope'])
+
+    def test_matrix_copy_is_reduced_to_the_completed_application_ids(self):
+        full = {'leg': 'data', 'completed_actual_app_results': [
+                    {'app': {'app_id': 'org.gnome.Nautilus'}, 'trees': ['x' * 5000]},
+                    {'app': {'app_id': 'org.gnome.Console'}, 'trees': ['x' * 5000]}],
+                'not_qualified_apps': ['org.gnome.Contacts'], 'opened_apps': ['org.gnome.Contacts'],
+                'failure_type': 'LegBudgetExhausted', 'failure_message': 'exhausted',
+                'unconfirmed_guest_child': {'pending_guest_pid': 7}}
+        original = self.lane_file('core-apps/' + self.MATRIX, json.dumps(full))
+        timeline = self.collect()
+        copy_path = self.out / 'core-apps' / self.MATRIX
+        self.assertEqual(json.loads(copy_path.read_text()), full | {
+            'completed_actual_app_results': ['org.gnome.Nautilus', 'org.gnome.Console']})
+        self.assertLess(copy_path.stat().st_size, 1000)
+        self.assertEqual(timeline['files'][0]['bytes'], original.stat().st_size)
+        self.assertEqual(json.loads(original.read_text()), full)
+
+    def test_selection_goes_back_from_the_matrix_and_cleanup_only_fills_room(self):
+        self.lane_file('assertions.txt', 'V-CORE-APPS-LEG fail\n')
+        self.lane_file(legs.RECEIPT_NAME)
+        for name in ('00001-failed-early.json', '00002-tree.json', '00003-window.png', self.MATRIX,
+                     '00005-cleanup-basic-cleanup.json', '00006-failed-late.json'):
+            self.lane_file('core-apps/' + name)
+        always = {'assertions.txt', legs.RECEIPT_NAME} | self.core(
+            self.MATRIX, '00001-failed-early.json', '00006-failed-late.json')
+        for files, more in ((6, ()), (7, ('00003-window.png',)), (8, ('00003-window.png', '00002-tree.json')),
+                            (9, ('00003-window.png', '00002-tree.json', '00005-cleanup-basic-cleanup.json'))):
+            with self.subTest(files=files):
+                shutil.rmtree(self.out, ignore_errors=True)
+                timeline = self.collect(max_files=files)
+                self.assertEqual(self.copied(), always | self.core(*more))
+                self.assertEqual(timeline['anchor'], {'file': self.MATRIX, 'kind': 'incomplete-matrix'})
+                self.assertEqual({row['file'] for row in timeline['files'] if row['copied']},
+                                 {Path(name).name for name in self.copied() if name.startswith('core-apps/')})
+                self.assertEqual(len(timeline['files']), 6)
+
+    def test_failures_are_copied_newest_first(self):
+        for name in ('00001-failed-early.json', '00002-data-required-operation-incomplete.json',
+                     '00003-failed-late.json', self.MATRIX):
+            self.lane_file('core-apps/' + name)
+        timeline = self.collect(max_files=4)
+        self.assertEqual(self.copied(), self.core(
+            self.MATRIX, '00003-failed-late.json', '00002-data-required-operation-incomplete.json'))
+        self.assertEqual(timeline['omitted']['failed_files'], ['00001-failed-early.json'])
+
+    def test_without_a_matrix_selection_goes_back_from_the_last_file(self):
+        for number in range(1, 6):
+            self.lane_file('core-apps/%05d-tree.json' % number)
+        timeline = self.collect(max_files=3)
+        self.assertEqual(self.copied(), self.core('00005-tree.json', '00004-tree.json'))
+        self.assertEqual(timeline['anchor'], {'file': '00005-tree.json', 'kind': 'last-numbered-file'})
+
+    def test_byte_cap_skips_an_oversized_file_and_continues(self):
+        self.lane_file('core-apps/00001-tree.json', 'a' * 100)
+        self.lane_file('core-apps/00002-failed-huge.json', 'b' * 50000)
+        self.lane_file('core-apps/00003-tree.json', 'c' * 100)
+        cap = 20000
+        timeline = self.collect(max_bytes=cap)
+        self.assertEqual(self.copied(), self.core('00001-tree.json', '00003-tree.json'))
+        self.assertEqual(timeline['omitted'], {
+            'files': 1, 'bytes': 50000, 'failed_files': ['00002-failed-huge.json']})
+        self.assertEqual(timeline['caps'], {'files': legs.EVIDENCE_MAX_FILES, 'bytes': cap})
+
+    def test_caps_cover_everything_written_and_all_legs_together(self):
+        for number in range(1, 200):
+            self.lane_file('core-apps/%05d-failed-tree.json' % number, 'x' * 997)
+        for files, size in ((50, 10 ** 6), (800, 100000)):
+            with self.subTest(files=files, size=size):
+                shutil.rmtree(self.out, ignore_errors=True)
+                timeline = self.collect(max_files=files, max_bytes=size)
+                written = [path for path in self.out.rglob('*') if path.is_file()]
+                self.assertLessEqual(len(written), files)
+                self.assertLessEqual(sum(path.stat().st_size for path in written), size)
+                self.assertGreater(len(written), 10)
+                self.assertEqual(timeline['omitted']['files'], 199 - (len(written) - 1))
+                self.assertEqual(len(timeline['omitted']['failed_files']), timeline['omitted']['files'])
+        self.assertLessEqual(legs.EVIDENCE_MAX_FILES * len(legs.LEGS), 4000)
+        self.assertLessEqual(legs.EVIDENCE_MAX_BYTES * len(legs.LEGS), 480 * 1024 * 1024)
+
+    def test_symlinks_and_special_files_are_refused(self):
+        secret = self.root / 'outside.json'
+        secret.write_text('outside')
+        self.lane_file('core-apps/00001-tree.json')
+        (self.lane / 'core-apps/00002-tree.json').symlink_to(secret)
+        os.mkfifo(self.lane / 'core-apps/00003-tree.json')
+        (self.lane / 'assertions.txt').symlink_to(secret)
+        timeline = self.collect()
+        self.assertEqual(self.copied(), self.core('00001-tree.json'))
+        self.assertEqual([row['file'] for row in timeline['files']], ['00001-tree.json'])
+        for name in ('core-apps/00002-tree.json', 'core-apps/00003-tree.json', 'assertions.txt'):
+            self.assertIn('refused, not a regular file: ' + name, timeline['problems'])
+
+    def test_symlinked_evidence_directory_is_refused(self):
+        real = self.root / 'real'
+        real.mkdir()
+        (real / '00001-tree.json').write_text('{}')
+        self.lane.mkdir()
+        (self.lane / 'core-apps').symlink_to(real)
+        self.assertEqual(self.collect()['files'], [])
+        self.assertEqual(self.copied(), set())
+
+    def test_output_directory_must_be_new_or_empty(self):
+        self.lane_file('core-apps/00001-tree.json')
+        self.out.mkdir()
+        self.collect()
+        with self.assertRaisesRegex(ValueError, 'empty'):
+            legs.evidence(self.lane, self.out)
+
+    def test_missing_empty_and_malformed_lanes_say_so_and_exit_zero(self):
+        def command():
+            shutil.rmtree(self.out, ignore_errors=True)
+            with redirect_stdout(io.StringIO()):
+                self.assertEqual(legs.main(['evidence', '--lane', str(self.lane), '--out', str(self.out)]), 0)
+            return json.loads((self.out / 'timeline.json').read_text())
+        self.assertIn('lane directory missing', command()['problems'])
+        self.lane.mkdir()
+        self.assertIn('no numbered evidence in core-apps/', command()['problems'])
+        self.lane_file('core-apps/00001-tree.json', '{truncated')
+        for content in ('{truncated', '[]', '{"completed_actual_app_results": [{}]}', '[' * 200000):
+            with self.subTest(content=content[:40]):
+                self.lane_file('core-apps/' + self.MATRIX, content)
+                timeline = command()
+                self.assertTrue(any(problem.startswith('malformed JSON: core-apps/' + self.MATRIX)
+                                    for problem in timeline['problems']), timeline['problems'])
+                self.assertEqual(timeline['anchor']['file'], self.MATRIX)
+                self.assertEqual(self.copied(), self.core('00001-tree.json'))
+                self.assertEqual(timeline['omitted']['files'], 1)
+        self.lane_file(legs.RECEIPT_NAME, '{truncated')
+        self.assertTrue(any(problem.startswith('malformed JSON: ' + legs.RECEIPT_NAME)
+                            for problem in command()['problems']))
+
+
 class Workflow(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -835,6 +1016,35 @@ class Workflow(unittest.TestCase):
                          [('always()', 'vm-lane-artifacts/' + legs.RECEIPT_NAME)])
         download = next(step['with'] for step in job['steps'] if 'pattern' in step.get('with', {}))
         self.assertEqual(download['pattern'], 'native-core-apps-receipt-*')
+
+    def test_bounded_evidence_is_uploaded_beside_the_unchanged_receipt_and_full_record(self):
+        steps = self.jobs['core-apps-leg']['steps']
+        collector = self.step(self.jobs['core-apps-leg'], 'Collect the bounded diagnostic evidence')
+        # It judges nothing, so it cannot fail the leg.
+        self.assertEqual((collector['if'], collector['continue-on-error']), ('always()', True))
+        self.assertEqual(collector['run'], 'python3 scripts/lib/core_apps_legs.py evidence '
+                                           '--lane vm-lane-artifacts --out native-core-apps-evidence')
+        lane = next(index for index, step in enumerate(steps) if '--core-leg' in step.get('run', ''))
+        self.assertGreater(steps.index(collector), lane)
+        uploads = {step['with']['name']: step for step in steps
+                   if step.get('uses', '').startswith('actions/upload-artifact@')}
+        receipt, evidence, full = (uploads.pop('native-core-apps-' + name + '${{ matrix.leg }}')
+                                   for name in ('receipt-', 'evidence-', ''))
+        self.assertEqual(uploads, {})
+        self.assertGreater(steps.index(evidence), steps.index(collector))
+        for step, path in ((receipt, 'vm-lane-artifacts/' + legs.RECEIPT_NAME),
+                           (evidence, 'native-core-apps-evidence/'), (full, 'vm-lane-artifacts/')):
+            self.assertEqual((step['if'], step['with']['path']), ('always()', path))
+            self.assertEqual((step['uses'], step['with']['retention-days']),
+                             (receipt['uses'], receipt['with']['retention-days']))
+        # The join downloads by pattern; no evidence artifact may match it.
+        pattern = next(step['with']['pattern'] for step in self.jobs['native-core-apps']['steps']
+                       if 'pattern' in step.get('with', {}))
+        for leg in legs.LEGS:
+            self.assertFalse(fnmatch.fnmatch('native-core-apps-evidence-' + leg, pattern))
+            self.assertTrue(fnmatch.fnmatch('native-core-apps-receipt-' + leg, pattern))
+        self.assertNotIn('evidence', self.step(
+            self.jobs['native-core-apps'], 'Join every leg into the complete native Core verdict')['run'])
 
     def test_ledger_reads_only_the_join_and_requires_it_when_selected(self):
         job = self.jobs['parity-ledger']
