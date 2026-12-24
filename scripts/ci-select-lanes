@@ -708,6 +708,9 @@ OWNED = [
     # desktop-proofs runs the built daemon (G-IDENTITY-*), and journey starts
     # it from the .deb's own activation file (G-IDENTITY-DEB).
     ("crates/identityd/*", ["journey", "arch-package", "desktop-proofs"]),
+    # Its run against a real Synapse, and the pinned server (G-IDENTITY-LIVE-*).
+    ("scripts/tuna-identity-live-proof", ["desktop-proofs"]),
+    ("scripts/lib/synapse-requirements.txt", ["desktop-proofs"]),
     ("share/systemd/user/tuna-identityd.service", ["journey", "arch-package"]),
     ("share/dbus-1/services/org.tunaos.Identity1.service", ["journey", "arch-package"]),
     # The Accounts portal (#1548): arch-package starts it from its packaged
