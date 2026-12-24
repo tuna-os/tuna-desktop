@@ -368,7 +368,7 @@ checks and are closed by #1171.
 - **R4. Name allowlist on `org.gnome.Shell`.** OSD, search, app-grid and
   accelerator-grab methods trust the owner of `org.gnome.Settings`,
   `org.gnome.SettingsDaemon.MediaKeys` or the portal name
-  (`crates/shell-gtk/src/shell_dbus.rs`), as GNOME's `DBusSenderChecker` does.
+  (`crates/shell-gtk/src/shell_callers.rs`), as GNOME's `DBusSenderChecker` does.
 - **R5. A stuck lock with no prompt (F3; closed by #1171).** Before #1171 a
   flood of foreign `ext_session_lock_v1` requests could replace the shell's
   pending request, and the GTK lock UI did not ask again, leaving a locked

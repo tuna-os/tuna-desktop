@@ -304,17 +304,40 @@ vets it. Missing evidence is a failure, never a pass.
 
 ## Report-only FlatPark suite search
 
-**No passing run yet.** `marlin-vm-suite-search` (`--profile suite-search
---require-kvm --boots 1`) first ran on an installed image in
-[run 51395463699](https://github.com/tuna-os/tuna-desktop/actions/runs/51395463699).
-The three apps installed, but the search started none of their providers: the
-journey lacked the opt-in that Flatpak's `DefaultDisabled` requires (below).
-That cause was inferred from the code and Flatpak's source, and the journey with
-the opt-in has not run on an installed image. A passing run is still owed, so
-nothing below is parity evidence yet. The leg asks what the
-`J-SEARCH-COMPOSE-*` fixtures cannot: whether the FlatPark builds of Letters,
-Tables and Decks are started by an overview search inside their own Flatpak
-sandboxes, answer within the shell's 5 s, and open the result (#1756).
+`marlin-vm-suite-search` (`--profile suite-search --require-kvm --boots 1`)
+asks what the `J-SEARCH-COMPOSE-*` fixtures cannot: whether the FlatPark builds
+of Letters, Tables and Decks are started by an overview search inside their own
+Flatpak sandboxes, answer within the shell's 5 s, and open the result (#1756).
+
+**Passed once, report-only.** The first run,
+[51395463699](https://github.com/tuna-os/tuna-desktop/actions/runs/51395463699),
+failed: the three apps installed, but the search started none of their
+providers, because the journey lacked the opt-in that Flatpak's
+`DefaultDisabled` requires (below). With the opt-in, all six assertions below
+passed on `main` in
+[run 51452332841](https://github.com/tuna-os/tuna-desktop/actions/runs/51452332841)
+(commit `e1e96e451c69bb9e2890ff948d533e5e98735055`, 2026-12-23); that run's
+overall failure came from other jobs. Its artifact records:
+
+- FlatPark commits (`install.json`): Letters `047081ffae40`, Tables
+  `a58ba41abcb0`, Decks `788693448408`.
+- Before the opt-in (`before-opt-in.json`), the search started none of the
+  three providers.
+- Idle exit (`idle.json`): Letters was gone 17.2 s after the journey began to
+  watch it, Tables and Decks after 0.2 s. The journey watches one app at a time
+  in that order, so 0.2 s means already gone when its turn came, not a 0.2 s
+  idle timeout.
+
+Limits of that pass:
+
+- The leg is report-only and the parity ledger does not read it.
+- It ran on the source-built Marlin fixture, not a published or Ohio image. The
+  base image's own first-boot `Preinstall Flatpaks` service had already
+  installed the three apps (`serial.log`), so the journey's install steps found
+  them present and did not exercise a download. The session then logged out and
+  in, so the pass does not cover a first login.
+- Lifafa and Mandelbrot are not covered: they wait for their FlatPark entries
+  (tuna-os/gtk-office-suite#2836).
 
 `scripts/ci-select-lanes` (`VM_REPORT_ONLY`) adds the leg on schedule and
 dispatch only, never on a pull request, merge group or push, and not on a
@@ -1478,6 +1501,7 @@ feature tour:
 | V-SOUND-PROFILE-RESTART | **Report-only**, like V-SOUND-PROFILE, and published as `sound-profile-restart-report (report-only)`. In the session V-RESTART logs in after the lane has rebooted the guest, the same USB card is plugged in again and must come back with the profile chosen in V-SOUND-PROFILE; it reports `not run` when that gate changed no profile. Its result is in `shell-gates/sound-profile-restart-result.json` |
 | V-TILING-KEYS | Super+Up fills the work area below the top bar (GTK reports maximized), Super+Left tiles the left half, Super+Left again restores the original rectangle, Super+Right tiles the right half, Super+Down restores; GTK's size follows each, and the fixture counts no arrow press (shell-gates/tiling.json) |
 | V-WORKSPACE-KEYS | Super+Page Down switches to a new empty workspace with no focus, the `tuna-workspace-popup` layer appearing and going (a guest watcher polls the state file), Super+Page Up returns focus to the window; Super+Shift+Page Down/Up move it and follow; each switch records one slide of 250 ms times the session's slow-down factor over more than one frame; the workspace list ends as it began and no Page key reaches the client (shell-gates/workspaces.json) |
+| V-TOUCHPAD-SWIPE | P-IN-02 on an emulated clickpad: QEMU has no multitouch touchpad, so `tuna-vm-desktop-gates gates-touchpad STEP` makes D-TOUCHPAD-SWIPE's uinput Synaptics clickpad (`scripts/lib/tuna-uinput-touchpad.py`) for each of five fixed steps, waits until the compositor lists it, swipes, samples the state file with the fingers held and after the release, and removes it. Three fingers up hold the overview part way, further as they move on and not yet open, and it opens on release; down closes it; a slow swipe lifted at rest short of half way settles back closed; left goes to the next workspace and right comes back, each one finished slide marked as a gesture. At the end the overview is closed, the first workspace is active, no swipe is active and the compositor no longer lists the clickpad. A guest kernel without uinput fails the gate, naming the missing module (shell-gates/touchpad-swipe.json) |
 | V-WINDOW-MOVE-RESIZE | QMP button presses and stepped tablet motion: a header-bar drag moves the window by the drag (at least half, as the nested G-APP-DRAG bound); drags from 4 px outside the geometry, in GTK's invisible shadow border, resize it from the right edge, bottom-right corner and left edge by exactly the drag; Super+left drag moves it without the client's press and without opening the overview; dragging the header to the left and top screen edges shows GNOME's tile preview over the half or the work area and tiles or maximizes on drop (Super+Down restores); leaving the edge drops the preview and tiles nothing (shell-gates/move-resize.json) |
 | V-ACCENT-COLOR | After V-WINDOW-MOVE-RESIZE (P-ST-11, #365): the main fixture is carried to the empty workspace after it (Super+Shift+Page Down) and its header bar held at the left screen edge. While GNOME's tile preview shows, `accent-color` goes blue, red and blue as the session user: in the QMP framebuffer a preview point clear of the window gains at least 60 red and loses at least 60 blue, then matches its first frame within 6, and a desktop point beside the preview stays within 6 throughout. The window leaves the edge before the drop, and the accent, the window's position and its workspace are put back whatever fails (shell-gates/accent-color.json, accent-*.png). Covers the tile preview only, not the accent's other consumers; no shell restart and no paired GNOME 51 capture |
 | V-OVERVIEW-FOCUS | Super then Escape returns keyboard focus to the window that had it, at its rectangle and on top, for the main fixture and then for the maximized one after a click focused it; a key typed afterwards reaches that client (shell-gates/overview-focus-*.json) |

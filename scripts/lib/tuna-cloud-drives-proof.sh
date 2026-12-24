@@ -18,7 +18,9 @@ CD_LOG="$ARTIFACTS/clouddrive-calls"
 CD_OPENED="$ARTIFACTS/cloud-folder-opened"
 
 # Before the shell starts: the private session's handler for folders
-# records what it is asked to open.
+# records what it is asked to open. GIO turns a file: URI into a local path
+# even for %u, unless the entry sets X-GIO-NoFuse; with it the handler gets
+# the URI as the shell launched it.
 cloud_drives_handler() {
     rm -f "$CD_OPENED"
     cat >"$ARTIFACTS/bin/tuna-folder-probe" <<CD_HANDLER
@@ -33,6 +35,7 @@ Exec=$ARTIFACTS/bin/tuna-folder-probe %u
 Type=Application
 MimeType=inode/directory;
 NoDisplay=true
+X-GIO-NoFuse=true
 CD_ENTRY
     # The file ends in its [Default Applications] group.
     echo 'inode/directory=tuna-folder-probe.desktop;' >>"$ARTIFACTS/config/mimeapps.list"
@@ -137,6 +140,7 @@ cloud_drives_gates() {
         fail G-QS-CLOUD-DRIVES-ABSENT "the tile was not showing before the service left"
     kill "$CD_STUB_PID"
     wait "$CD_STUB_PID" 2>/dev/null || true
+    CD_STUB_PID=""
     ak_until cloud-left "$(ak_absent "Cloud Drives") and (($(ak_toggle "Dark Style" false)) or ($(ak_toggle "Dark Style" true)))" ||
         fail G-QS-CLOUD-DRIVES-ABSENT "the tile stayed after the service left the bus"
     ak_frame cloud-04-absent

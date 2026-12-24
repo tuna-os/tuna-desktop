@@ -25,6 +25,8 @@ use std::os::fd::AsRawFd;
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 
+use serde::{Deserialize, Serialize};
+
 use crate::manifest::Manifest;
 
 const SYS_CREATE_RULESET: libc::c_long = 444;
@@ -53,7 +55,8 @@ const SYSTEM_READ: &[&str] = &[
 const DEV_WRITE: &[&str] = &["/dev/null"];
 
 /// What became of the manifest's `dbus-talk`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum Dbus {
     /// Not declared: the buses are not filtered.
     #[default]
@@ -65,7 +68,7 @@ pub enum Dbus {
 }
 
 /// What containment an extension launched with.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct Status {
     /// Filesystem rules are in force.
     pub filesystem: bool,

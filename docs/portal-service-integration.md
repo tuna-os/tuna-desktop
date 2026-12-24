@@ -100,7 +100,7 @@ show the expected level of provenance.
 
 **GTK shell (gio).** Interfaces are exported with `gio::bus_own_name` on
 the GLib main loop (`shell_dbus.rs:422`, `screensaver.rs:60`). Caller
-checks run in the method handler. `shell_dbus.rs:372-396` checks the
+checks run in the method handler. `shell_callers.rs` (`admit`) checks the
 sender against the owners of `ALLOWED_SENDERS`. `network_agent.rs:700-709`
 answers only NetworkManager's current unique owner.
 

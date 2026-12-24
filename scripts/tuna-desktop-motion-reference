@@ -1,0 +1,260 @@
+#!/usr/bin/python3
+"""Distil a GNOME 51 desktop-transition capture into tests/gnome-reference/desktop-motion-reference.json.
+
+Usage: tuna-desktop-motion-reference [--capture DIR] [--out FILE] [--publish]
+
+DIR is the output of `scripts/tuna-gnome-reference --desktop-motion`
+(desktop-motion.json, its frames and image.txt; default
+target/gnome-reference-desktop-motion). For the screenshot flash (screen and
+area), the wallpaper crossfade and the hot-corner ripples the reference keeps
+each transition's duration, delay and easing mode, and what GNOME drew at each
+time. A capture that failed, is not from GNOME Shell 51, lacks a family, time,
+frame or finite value, or does not start and end as such a transition must is
+rejected, so a partial capture cannot become the measured reference. Values are
+never compared with Tuna Desktop's: finding such differences is the purpose.
+
+--publish also prints the reference as one compact JSON line, the last line of
+stdout, prefixed DESKTOP-MOTION-REFERENCE; in GitHub Actions it adds a notice
+and the step summary. A reference too long for one notice is split into a
+notice for the identity and one for each family. A rejected capture still
+fails, after its raw measurements are printed on a line prefixed
+DESKTOP-MOTION-RAW, and emits no notice.
+"""
+import argparse
+import hashlib
+import json
+import math
+import os
+import re
+import sys
+from pathlib import Path
+
+root = Path(__file__).resolve().parent.parent
+SCRIPT = root / "tests/gnome-reference/desktop-motion.js"
+FLASH_DELAYS = [0, 125, 250, 375, 500]
+# Family: the times it is sampled at, and per actor the properties GNOME must
+# animate and the fields the reference keeps (each with its number of values).
+FLASH = {"flash": (("opacity",), {"opacity": 1, "color": 4, "position": 2, "size": 2})}
+RING = (("opacity", "scale-x", "scale-y"), {"opacity": 1, "scale": 2, "position": 2})
+FAMILIES = {
+    "flash-screen": (FLASH_DELAYS, FLASH),
+    "flash-area": (FLASH_DELAYS, FLASH),
+    "wallpaper": ([0, 250, 500, 750, 1000],
+                  {"outgoing": (("opacity",), {"opacity": 1}), "incoming": ((), {"opacity": 1})}),
+    "ripples": ([0, 50, 100, 200, 350, 500, 700, 830, 1050, 1200, 1350],
+                {"ring1": RING, "ring2": RING, "ring3": RING}),
+}
+NOTICE_LIMIT = 4096  # GitHub cuts a longer notice
+TITLE = "GNOME 51 desktop transitions"
+
+
+def fail(message):
+    raise SystemExit(f"tuna-desktop-motion-reference: {message}")
+
+
+def finite(where, name, value):
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
+        fail(f"{where}: {name} is {value}, not a finite number")
+    return value
+
+
+def field(where, record, name, count=1):
+    value = record.get(name)
+    if count == 1:
+        return finite(where, name, value)
+    if not isinstance(value, list) or len(value) != count:
+        fail(f"{where}: {name} is {value}, expected {count} numbers")
+    return [finite(where, name, v) for v in value]
+
+
+def distil_transitions(name, family, actors, end):
+    kept = []
+    for t in family["transitions"]:
+        where = f"{name} {t.get('actor')} {t.get('property')}"
+        times = {key: field(where, t, key) for key in ("duration_ms", "delay_ms")}
+        if times["duration_ms"] <= 0 or times["delay_ms"] < 0:
+            fail(f"{where}: implausible timing {times}")
+        if sum(times.values()) > end:
+            fail(f"{where}: runs until {sum(times.values())} ms, after the last sample at {end} ms")
+        if not isinstance(t.get("mode"), str) or not t["mode"]:
+            fail(f"{where}: missing the easing mode")
+        kept.append({"actor": t["actor"], "property": t["property"], **times, "mode": t["mode"]})
+    for actor, (properties, _) in actors.items():
+        started = [t["property"] for t in kept if t["actor"] == actor]
+        for wanted in properties:
+            if started.count(wanted) != 1:
+                fail(f"{name}: GNOME started {started.count(wanted)} {actor} {wanted} transitions, expected 1")
+    return kept
+
+
+def distil_samples(name, family, delays, actors, directory):
+    times = [s.get("t_ms") for s in family["samples"]]
+    if times != delays:
+        fail(f"{name}: sampled at {times} ms, expected {delays}")
+    kept = []
+    for s in family["samples"]:
+        path = directory / s["png"]
+        if not path.is_file() or not path.stat().st_size:
+            fail(f"{name}: frame {s['png']} is missing")
+        sample = {"t_ms": s["t_ms"]}
+        for actor, (_, fields) in actors.items():
+            where = f"{name} {actor} at {s['t_ms']} ms"
+            if actor not in s["actors"]:
+                fail(f"{where}: not recorded")
+            values = {f: field(where, s["actors"][actor], f, count) for f, count in fields.items()}
+            levels = [values["opacity"], *values.get("color", [])]
+            if min(levels) < 0 or max(levels) > 255:
+                fail(f"{where}: opacity or color is outside 0 to 255: {levels}")
+            sample[actor] = values
+        kept.append(sample)
+    return kept
+
+
+def check_fade(name, samples, actor):
+    """The actor fades from visible to nothing."""
+    levels = [s[actor]["opacity"] for s in samples]
+    if levels[0] <= 0 or levels[-1] != 0 or any(b > a for a, b in zip(levels, levels[1:])):
+        fail(f"{name}: {actor} does not fade out: opacity {levels}")
+
+
+def check_flash(name, samples, area, monitor):
+    check_fade(name, samples, "flash")
+    screen = [0, 0, *monitor]
+    x, y, width, height = area
+    if name == "flash-screen" and area != screen:
+        fail(f"{name}: asked for {area}, not the {screen} screen")
+    if name == "flash-area" and (area == screen or min(x, y) < 0 or min(width, height) <= 0
+                                 or x + width > monitor[0] or y + height > monitor[1]):
+        fail(f"{name}: {area} is not one area of the {screen} screen")
+    for s in samples:
+        drawn = s["flash"]["position"] + s["flash"]["size"]
+        if drawn != area:
+            fail(f"{name}: drawn over {drawn} at {s['t_ms']} ms, not {area}")
+
+
+def check_wallpaper(name, samples):
+    check_fade(name, samples, "outgoing")
+    if samples[-1]["incoming"]["opacity"] <= 0:
+        fail(f"{name}: the incoming background is not visible at the end")
+
+
+def check_ripples(name, samples, transitions):
+    for ring in ("ring1", "ring2", "ring3"):
+        check_fade(name, samples, ring)
+        first, last = samples[0][ring], samples[-1][ring]
+        if any(b <= a for a, b in zip(first["scale"], last["scale"])):
+            fail(f"{name}: {ring} does not grow: scale {first['scale']} to {last['scale']}")
+        delay = min(t["delay_ms"] for t in transitions if t["actor"] == ring)
+        for s in samples:
+            if s["t_ms"] <= delay and s[ring] != first:
+                fail(f"{name}: {ring} changed by {s['t_ms']} ms, within its {delay} ms delay")
+
+
+def distil_family(name, family, monitor, directory):
+    if family.get("error"):
+        fail(f"{name}: {family['error']}")
+    delays, actors = FAMILIES[name]
+    kept = {"trigger": family["trigger"]}
+    transitions = distil_transitions(name, family, actors, delays[-1])
+    samples = distil_samples(name, family, delays, actors, directory)
+    if name.startswith("flash-"):
+        kept["area"] = field(name, family, "area", 4)
+        check_flash(name, samples, kept["area"], monitor)
+    elif name == "wallpaper":
+        kept |= {"from": family["from"], "to": family["to"]}
+        check_wallpaper(name, samples)
+    else:
+        check_ripples(name, samples, transitions)
+    return kept | {"transitions": transitions, "samples": samples}
+
+
+def distil(capture, image, directory):
+    if capture.get("error"):
+        fail(f"capture failed in {capture.get('stage')}: {capture['error']}")
+    for name in ("gnome_shell", "monitor", "families"):
+        if capture.get(name) is None:
+            fail(f"capture is missing {name}")
+    if not re.match(r"51(\.|$)", str(capture["gnome_shell"])):
+        fail(f"captured on GNOME Shell {capture['gnome_shell']}, expected 51")
+    monitor = re.fullmatch(r"(\d+)x(\d+)", capture["monitor"])
+    if not monitor:
+        fail(f"monitor is {capture['monitor']}, expected WIDTHxHEIGHT")
+    identity = image.split()
+    if len(identity) < 2 or identity[0] != "image":
+        fail("image.txt has no image identity")
+    if set(capture["families"]) != set(FAMILIES):
+        fail(f"families are {list(capture['families'])}, expected {list(FAMILIES)}")
+    return rounded({
+        "gnome": {
+            "gnome_shell": capture["gnome_shell"],
+            "monitor": capture["monitor"],
+            "image": identity,
+            "desktop_motion_js_sha256": hashlib.sha256(SCRIPT.read_bytes()).hexdigest(),
+            "source": "https://gitlab.gnome.org/GNOME/gnome-shell/-/tree/51.0/js/ui",
+        },
+        "families": {name: distil_family(name, capture["families"][name], [int(v) for v in monitor.groups()], directory)
+                     for name in FAMILIES},
+    })
+
+
+def rounded(value):
+    if isinstance(value, float):
+        return round(value, 5)
+    if isinstance(value, list):
+        return [rounded(v) for v in value]
+    if isinstance(value, dict):
+        return {k: rounded(v) for k, v in value.items()}
+    return value
+
+
+def compact(value):
+    return json.dumps(value, separators=(",", ":"))
+
+
+def escaped(value):
+    return compact(value).replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
+
+
+def publish(reference):
+    if os.environ.get("GITHUB_ACTIONS") == "true":
+        notices = [(TITLE, reference)]
+        if len(escaped(reference)) > NOTICE_LIMIT:
+            notices = [(TITLE, {"gnome": reference["gnome"]}),
+                       *((f"{TITLE}: {name}", family) for name, family in reference["families"].items())]
+        for title, value in notices:
+            print(f"::notice title={title}::{escaped(value)}")
+    summary = os.environ.get("GITHUB_STEP_SUMMARY")
+    if summary:
+        with open(summary, "a") as f:
+            f.write(f"### {TITLE}\n\n```json\n{json.dumps(reference, indent=1)}\n```\n")
+    print(f"DESKTOP-MOTION-REFERENCE {compact(reference)}")
+
+
+def main(argv):
+    p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    p.add_argument("--capture", type=Path, default=root / "target/gnome-reference-desktop-motion")
+    p.add_argument("--out", type=Path, default=root / "tests/gnome-reference/desktop-motion-reference.json")
+    p.add_argument("--publish", action="store_true",
+                   help="print the reference, or a rejected capture's raw measurements, for the job log")
+    a = p.parse_args(argv)
+    try:
+        capture = json.loads((a.capture / "desktop-motion.json").read_text())
+        image = (a.capture / "image.txt").read_text()
+    except (OSError, ValueError) as e:
+        fail(f"cannot read the capture in {a.capture}: {e}")
+    try:
+        reference = distil(capture, image, a.capture)
+    except (SystemExit, AttributeError, KeyError, TypeError) as e:
+        if a.publish:
+            print(f"DESKTOP-MOTION-RAW {compact(capture)}", flush=True)
+        if isinstance(e, SystemExit):
+            raise
+        fail(f"capture is malformed: {e!r}")
+    a.out.parent.mkdir(parents=True, exist_ok=True)
+    a.out.write_text(json.dumps(reference, indent=1) + "\n")
+    print(f"tuna-desktop-motion-reference: GNOME {capture['gnome_shell']} desktop transitions -> {a.out}")
+    if a.publish:
+        publish(reference)
+
+
+main(sys.argv[1:])
