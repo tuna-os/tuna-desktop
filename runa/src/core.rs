@@ -963,6 +963,14 @@ fn start_own_notices(core: &Shared) {
     let attention = WindowAttention::new(notify.clone(), Rc::new(activate));
     let media = RemovableMedia::start(|_, _| ShellMountOperation::new(), notify.clone());
     captive_portal::start(notify);
+    let shell = core.borrow().shell.clone();
+    if let Some(shell) = &shell {
+        let core = core.clone();
+        crate::welcome::start(shell, move |welcome| {
+            core.borrow_mut().session.welcome = Some(welcome);
+            refresh(&core);
+        });
+    }
     let c = &mut *core.borrow_mut();
     c.attention = Some(attention);
     c.media = media;
@@ -1307,6 +1315,14 @@ fn execute(core: &Shared, cmd: Cmd) {
             commands::settings_panel("sound");
         }
         if device.is_some() || settings {
+            execute(core, Cmd::CloseOverview);
+        }
+        return;
+    }
+    if let Cmd::Welcomed(tour) = cmd {
+        core.borrow_mut().session.welcome = None;
+        if tour {
+            crate::welcome::take_tour();
             execute(core, Cmd::CloseOverview);
         }
         return;

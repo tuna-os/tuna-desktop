@@ -33,7 +33,7 @@ use crate::popups::{self, Popup};
 use crate::prompt::{self, PromptUi};
 use crate::session::{Cmd, Cmds, Redraw, Session, Stuck};
 use crate::sheet::{self, Sheet};
-use crate::{device_dialog, monitors, screenshot};
+use crate::{device_dialog, monitors, screenshot, welcome};
 
 /// Over how many windows that don't answer it can say so at once.
 const WARNINGS: usize = 8;
@@ -553,6 +553,10 @@ pub fn run() {
         app.overlay(over(device_dialog::NAMESPACE, device_dialog::view), popup()),
         shell::FADE,
     );
+    let welcomed = Moving::new(
+        app.overlay(over(welcome::NAMESPACE, welcome::view), popup()),
+        shell::FADE,
+    );
     let prompt = Moving::new(
         app.overlay(
             over(POLKIT_NAMESPACE, prompt::view).on_key(prompt::key),
@@ -583,6 +587,7 @@ pub fn run() {
     }
     a11y::name(&monitors.handle, "Switch Monitor");
     a11y::name(&devices.handle, "Select Audio Device");
+    a11y::name(&welcomed.handle, "Welcome");
     let input = input_views::Surfaces::new(&mut app, &cmds);
     let sheet = Moving::new(
         app.overlay(
@@ -793,6 +798,7 @@ pub fn run() {
             (&dialog, on && s.dialog.is_some()),
             (&window_menu, on && s.window_menu.is_some()),
             (&devices, on && s.devices.is_some()),
+            (&welcomed, on && s.welcome.is_some()),
         ] {
             if on {
                 let next = s.clone();
@@ -833,6 +839,13 @@ pub fn run() {
             devices
                 .handle
                 .update(move |_: &mut Popup, tx| tx.focus_when_shown(first, true));
+        }
+        welcomed.handle.resize(s.screen);
+        if welcomed.set(on && s.welcome.is_some()) {
+            welcomed.handle.request_keys();
+            welcomed
+                .handle
+                .update(|_: &mut Popup, tx| tx.focus_when_shown(welcome::TOUR, true));
         }
         let frozen = s.shot.open.as_ref().filter(|_| on);
         let primary = frozen.map_or(0, |f| f.primary());

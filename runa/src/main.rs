@@ -68,6 +68,7 @@ mod shared {
     pub mod tray_switch;
     pub mod updates;
     pub mod weather;
+    pub mod welcome_rules;
     pub mod window_attention;
     pub mod wwan;
     /// For the shared files' own tests.
@@ -111,7 +112,8 @@ use shared::{
     polkit, printers, privacy, providers, remote_access_rules, removable_media, rfkill,
     run_completion, screenshot_rules, screenshot_screens, screenshot_selection, shell_callers,
     shell_dbus, shortcut_consent, shortcuts_overlay, sound_feedback, store, strip_focus_mode,
-    strip_position, switcheroo, tray_switch, updates, weather, window_attention, wwan,
+    strip_position, switcheroo, tray_switch, updates, weather, welcome_rules, window_attention,
+    wwan,
 };
 mod a11y;
 mod app_menu;
@@ -246,6 +248,7 @@ mod surfaces;
 mod tests;
 mod tray;
 mod tray_view;
+mod welcome;
 mod words;
 /// The one function `compass_windows` needs from the GTK shell's `workspace_names.rs`.
 mod workspace_names {
