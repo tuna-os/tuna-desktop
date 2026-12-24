@@ -2050,17 +2050,16 @@ struct PanelIcons {
     shutdown: gtk::Image,
 }
 
-#[allow(clippy::too_many_arguments)]
 fn quick_settings_popover(
     app: &adw::Application,
     shell: &Rc<RefCell<Shell>>,
     notify: &Rc<notify::NotifyUi>,
     power_ui: &Rc<power::PowerUi>,
     brightness_controller: &Rc<brightness_service::Controller>,
-    power_saver: &Rc<services::PowerSaver>,
     icons: PanelIcons,
     extension_host: &Rc<extensions::Host>,
-) -> gtk::Popover {
+) -> (gtk::Popover, Rc<services::PowerSaver>) {
+    let power_saver = Rc::new(services::PowerSaver::default());
     let popover = transient::MenuPopover::new_popover();
     popover.add_css_class("tuna-shell-popover");
     popover.add_css_class("tuna-qs");
@@ -3121,7 +3120,7 @@ fn quick_settings_popover(
         });
     }
     popover.set_child(Some(&scroll));
-    popover
+    (popover, power_saver)
 }
 
 /// Open a GNOME Settings panel, as the quick-settings menus' "… Settings"
@@ -3781,14 +3780,12 @@ fn build(app: &adw::Application) {
             }
         });
     }
-    let power_saver = Rc::new(services::PowerSaver::default());
-    let qs = quick_settings_popover(
+    let (qs, power_saver) = quick_settings_popover(
         app,
         &shell,
         &notify,
         &power_ui,
         &brightness_controller,
-        &power_saver,
         PanelIcons {
             mic: panel_mic,
             camera: panel_camera,
