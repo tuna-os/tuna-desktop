@@ -21,6 +21,7 @@ with no input:
   changes those pixels (the control); turning them off takes both back.
 """
 import hashlib
+import itertools
 import json
 import os
 import re
@@ -43,6 +44,8 @@ FIXTURE_TIMEOUT = 60
 TREE_TIMEOUT = 75
 # Marker samples: the first notification, and a Shift that relit the output.
 ARRIVAL, SHIFT = "arrival", "shift"
+# The samples between the first notification and the gate's next act.
+WAKE = "wake"
 FRAME = "Lock Screen"
 # The source box round its labels: the icon to their left, padding elsewhere.
 PAD = (64, 10, 24, 10)
@@ -78,13 +81,22 @@ def blanked(value):
     return value["locked"] is True and value["power_save_mode"] == 3
 
 
-def woke(value):
-    return value["locked"] is True and value["power_save_mode"] == 0
-
-
 def lit(value):
     """On, and not under the compositor's own idle fade."""
     return value["power_save_mode"] == 0 and not value["idle_blank_alpha"]
+
+
+def woke(value):
+    return value["locked"] is True and lit(value)
+
+
+def arrival_wake(samples):
+    """The sample in which the first notification had lit the output, or None.
+    Only the WAKE samples straight after it count: later ones follow the
+    gate's other notifications or its Shift, and each of those wakes too."""
+    at = next((index for index, value in enumerate(samples) if value["step"] == ARRIVAL), len(samples))
+    window = itertools.takewhile(lambda value: value["step"] == WAKE, samples[at + 1:])
+    return next((value for value in window if woke(value)), None)
 
 
 def listed(nodes):
@@ -203,10 +215,7 @@ def problems(report):
     if not marks:
         found.append("no notification was sent to the blanked session")
     else:
-        after = samples[cut + 1:]
-        # Only what came before the gate's own next input can be the arrival's.
-        touched = next((index for index, value in enumerate(after) if value["step"] == SHIFT), len(after))
-        if not any(woke(value) for value in after[:touched]):
+        if arrival_wake(samples) is None:
             found.append("with no input, a notification for a source on the lock screen left the locked output blanked")
         names, sent = report["names"], report["texts"]
         for stage in FULL_TREES:
@@ -329,7 +338,7 @@ def run(qmp, agent, evidence, record, password_unlock, frame):
         if until("lock", lambda value: value["locked"] is True, LOCK_TIMEOUT) and until("blank", blanked, BLANK_TIMEOUT):
             mark(ARRIVAL)
             fixture("send", "private", *sent["first"], "normal")
-            until("wake", woke, WAKE_TIMEOUT)
+            until(WAKE, woke, WAKE_TIMEOUT)
             critical = fixture("send", "private", *sent["critical"], "critical")["id"]
             for role, urgency in (("detailed", "normal"), ("hidden", "normal"), ("off", "critical")):
                 fixture("send", role, *sent[role], urgency)
@@ -361,11 +370,11 @@ def run(qmp, agent, evidence, record, password_unlock, frame):
     if found:
         record(GATE, False, "; ".join(found)[:900])
     else:
-        at = next(index for index, value in enumerate(samples) if value["step"] == ARRIVAL)
-        lit_at = next(value for value in samples[at + 1:] if woke(value))
+        arrived = next(value for value in samples if value["step"] == ARRIVAL)
+        delay = round(arrival_wake(samples)["elapsed"] - arrived["elapsed"], 1)
         record(GATE, True,
                f"gsd-power blanked the locked output and a notification with no input lit it "
-               f"{round(lit_at['elapsed'] - samples[at]['elapsed'], 1)} s later, still locked; the lock screen names a "
+               f"{delay} s later, still locked; the lock screen names a "
                "default app with its count of 2 (one critical) and shows text only for the app with "
                "details-in-lock-screen; its text, and the apps with show-in-lock-screen or enable off, are nowhere in "
                f"the shell's accessible tree ({len(report['trees']['redacted']['nodes'])} nodes, showing or not) and no "

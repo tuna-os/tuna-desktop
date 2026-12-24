@@ -69,7 +69,8 @@ class Session:
             ident = int(replaces) or self.next_id
             self.next_id += 1
             self.sent[ident] = (role, title, body)
-            if self.mode == 3 and self.fault != "no-wake":
+            asleep = self.fault == "no-wake" or (self.fault == "first-no-wake" and len(self.sent) == 1)
+            if self.mode == 3 and not asleep:
                 self.mode = 0
             if self.fault == "unlocks" and role == "detailed":
                 self.locked = False
@@ -213,6 +214,12 @@ class Drive(unittest.TestCase):
     def test_no_wake_on_arrival_fails(self):
         self.fails("no-wake", "left the locked output blanked")
 
+    def test_a_wake_by_a_later_notification_is_not_the_arrivals(self):
+        session, written, _ = self.fails("first-no-wake", "left the locked output blanked")
+        self.assertNotIn(("shift",), session.inputs)
+        self.assertEqual({s["power_save_mode"] for s in written["samples"] if s["step"] == "wake"}, {3})
+        self.assertEqual(next(s for s in written["samples"] if s["step"] == "lit")["power_save_mode"], 0)
+
     def test_a_lock_that_never_lands_or_never_blanks_fails(self):
         self.fails("never-locks", "never locked")
         self.fails("never-blanks", "never blanked")
@@ -287,6 +294,22 @@ class Problems(unittest.TestCase):
             at = next(i for i, s in enumerate(report["samples"]) if s["step"] == gate.ARRIVAL)
             report["samples"].insert(at + 1, {"step": gate.SHIFT, "elapsed": 0})
         self.assertIn("left the locked output blanked", self.judged(shift_first)[0])
+
+    def test_only_what_precedes_the_next_send_is_the_arrivals_wake(self):
+        def late(report):
+            for value in report["samples"]:
+                if value["step"] == "wake":
+                    value["power_save_mode"] = 3
+        found = self.judged(late)
+        self.assertEqual(len(found), 1, found)
+        self.assertIn("left the locked output blanked", found[0])
+
+    def test_an_output_still_under_the_idle_fade_did_not_wake(self):
+        def faded(report):
+            for value in report["samples"]:
+                if value["step"] == "wake":
+                    value["idle_blank_alpha"] = 1.0
+        self.assertIn("left the locked output blanked", self.judged(faded)[0])
 
     def test_an_output_lit_before_the_arrival_proves_no_wake(self):
         def lit(report):
